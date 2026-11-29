@@ -1,6 +1,19 @@
-import { describe, expect, test } from "bun:test";
-import { env, overrideEnv } from "../env";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { env, overrideEnv, type ServerEnv } from "../env";
+import { OidcUpstreamError, type OidcUpstreamFailureDetails } from "../oidc/upstream-fetch";
 import { createIdpContentReaderScopeAdapter, createIdpTokenScopeAdapter } from "./idp-scope-adapter";
+
+function stubFetch(implementation: (...args: Parameters<typeof fetch>) => Promise<Response>) {
+  globalThis.fetch = Object.assign(implementation, { preconnect: fetch.preconnect });
+}
+
+async function expectUpstreamError(exchange: Promise<unknown>, details?: OidcUpstreamFailureDetails) {
+  const error: unknown = await exchange.catch((error: unknown) => error);
+  if (!(error instanceof OidcUpstreamError)) throw new Error("预期收到归一化的 OIDC 上游错误");
+  expect(error.message).toBe("OIDC upstream request failed");
+  expect(error.details).toEqual(details);
+  expect(error.cause).toBeUndefined();
+}
 
 describe("IdP token scope adapter", () => {
   test("exchanges user subject_token with confidential client credentials", async () => {
@@ -14,7 +27,7 @@ describe("IdP token scope adapter", () => {
         OIDC_CLIENT_ID: "web-client",
         OIDC_CLIENT_SECRET: "server-secret",
       });
-      globalThis.fetch = (async (url, init) => {
+      stubFetch(async (url, init) => {
         requests.push({
           url: url.toString(),
           headers: new Headers(init?.headers),
@@ -29,7 +42,7 @@ describe("IdP token scope adapter", () => {
           }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
-      }) as typeof fetch;
+      });
 
       const result = await createIdpTokenScopeAdapter().updateUserScope({
         subjectToken: "current-user-token",
@@ -56,7 +69,7 @@ describe("IdP token scope adapter", () => {
     }
   });
 
-  test("失败响应体里的 token / secret 值不会进入 error message", async () => {
+  test("工作区换票 4xx 仅保留归一化的上游状态", async () => {
     const previousEnv = { ...env };
     const previousFetch = globalThis.fetch;
 
@@ -66,7 +79,7 @@ describe("IdP token scope adapter", () => {
         OIDC_CLIENT_ID: "web-client",
         OIDC_CLIENT_SECRET: "server-secret",
       });
-      globalThis.fetch = (async () =>
+      stubFetch(async () =>
         new Response(
           JSON.stringify({
             error: "invalid_grant",
@@ -77,25 +90,15 @@ describe("IdP token scope adapter", () => {
             detail: { refresh_token: "leaked-refresh-token" },
           }),
           { status: 400, headers: { "content-type": "application/json" } },
-        )) as typeof fetch;
+        ));
 
-      expect.assertions(8);
-      try {
-        await createIdpTokenScopeAdapter().updateUserScope({
+      await expectUpstreamError(
+        createIdpTokenScopeAdapter().updateUserScope({
           subjectToken: "current-user-token",
           scope: { db: "ws_beta", ac: "participant" },
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        expect(message).toContain("400");
-        expect(message).toContain("invalid_grant");
-        expect(message).not.toContain("current-user-token");
-        expect(message).not.toContain("echoed-subject-token");
-        expect(message).not.toContain("leaked-access-token");
-        expect(message).not.toContain("leaked-id-token");
-        expect(message).not.toContain("leaked-client-secret");
-        expect(message).not.toContain("leaked-refresh-token");
-      }
+        }),
+        { reason: "upstream_status", upstreamStatus: 400 },
+      );
     } finally {
       overrideEnv(previousEnv);
       globalThis.fetch = previousFetch;
@@ -113,7 +116,7 @@ describe("IdP token scope adapter", () => {
         OIDC_CLIENT_ID: "web-client",
         OIDC_CLIENT_SECRET: "server-secret",
       });
-      globalThis.fetch = (async (url, init) => {
+      stubFetch(async (url, init) => {
         requests.push({
           url: url.toString(),
           headers: new Headers(init?.headers),
@@ -123,7 +126,7 @@ describe("IdP token scope adapter", () => {
           JSON.stringify({ access_token: "reader-token", expires_in: 120, token_type: "Bearer", scope: "openid profile" }),
           { status: 200, headers: { "content-type": "application/json", "cache-control": "no-store" } },
         );
-      }) as typeof fetch;
+      });
 
       const result = await createIdpContentReaderScopeAdapter().exchangeContentReaderScope({
         subjectToken: "current-user-token",
@@ -163,8 +166,8 @@ describe("IdP token scope adapter", () => {
         OIDC_CLIENT_ID: "web-client",
         OIDC_CLIENT_SECRET: "server-secret",
       });
-      globalThis.fetch = (async () =>
-        new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400 })) as typeof fetch;
+      stubFetch(async () =>
+        new Response(JSON.stringify({ error: "invalid_scope" }), { status: 400 }));
       const result = await createIdpContentReaderScopeAdapter().exchangeContentReaderScope({
         subjectToken: "t", database: "platform_content", workspaceId: "ws_a",
         entitlementRevision: "7", leaseEndSeconds: 1780000900,
@@ -187,13 +190,13 @@ describe("IdP token scope adapter", () => {
         OIDC_CLIENT_ID: "web-client",
         OIDC_CLIENT_SECRET: "server-secret",
       });
-      globalThis.fetch = (async (_url, init) => {
+      stubFetch(async (_url, init) => {
         requests.push({ body: JSON.parse(String(init?.body)) });
         return new Response(
           JSON.stringify({ access_token: "scoped-access-token", expires_in: 3600 }),
           { status: 200, headers: { "content-type": "application/json" } },
         );
-      }) as typeof fetch;
+      });
 
       await createIdpTokenScopeAdapter().updateUserScope({
         subjectToken: "current-user-token",
@@ -212,5 +215,139 @@ describe("IdP token scope adapter", () => {
       overrideEnv(previousEnv);
       globalThis.fetch = previousFetch;
     }
+  });
+});
+
+describe("IdP 换票故障分类", () => {
+  let previousEnv: ServerEnv;
+  let previousFetch: typeof fetch;
+
+  beforeEach(() => {
+    previousEnv = { ...env };
+    previousFetch = globalThis.fetch;
+    overrideEnv({
+      IDP_SCOPE_API_URL: "https://idp.example.test/t/ck/scope",
+      OIDC_CLIENT_ID: "web-client",
+      OIDC_CLIENT_SECRET: "fixture",
+    });
+  });
+
+  afterEach(() => {
+    overrideEnv(previousEnv);
+    globalThis.fetch = previousFetch;
+  });
+
+  const exchangeWorkspace = () => createIdpTokenScopeAdapter().updateUserScope({
+    subjectToken: "fixture",
+    scope: { db: "ws_alpha", ac: "admin" },
+  });
+  const exchangeContentReader = () => createIdpContentReaderScopeAdapter().exchangeContentReaderScope({
+    subjectToken: "fixture",
+    database: "platform_content",
+    workspaceId: "ws_alpha",
+    entitlementRevision: "7",
+    leaseEndSeconds: 1780000900,
+  });
+
+  for (const [label, exchange] of [
+    ["工作区", exchangeWorkspace],
+    ["内容读取", exchangeContentReader],
+  ] as const) {
+    describe(label, () => {
+      test("响应头超时后结束请求", async () => {
+        overrideEnv({ OIDC_UPSTREAM_TIMEOUT_MS: 25 });
+        let requests = 0;
+        stubFetch(async (_url, init) => {
+          requests += 1;
+          const signal = init?.signal;
+          if (!signal) throw new Error("换票请求缺少超时信号");
+          signal.throwIfAborted();
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+        });
+
+        await expectUpstreamError(exchange(), { reason: "timeout" });
+        expect(requests).toBe(1);
+      });
+
+      test("同一个超时信号覆盖响应体读取", async () => {
+        overrideEnv({ OIDC_UPSTREAM_TIMEOUT_MS: 25 });
+        stubFetch(async (_url, init) => {
+          const signal = init?.signal;
+          if (!signal) throw new Error("换票请求缺少超时信号");
+          return new Response(new ReadableStream({
+            start(controller) {
+              signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+            },
+          }));
+        });
+
+        await expectUpstreamError(exchange(), { reason: "timeout" });
+      });
+
+      test("已知的响应体断流错误归为 network", async () => {
+        stubFetch(async () => new Response(new ReadableStream({
+          start(controller) {
+            controller.error(new TypeError("fixture diagnostics", { cause: { code: "UND_ERR_SOCKET" } }));
+          },
+        })));
+
+        await expectUpstreamError(exchange(), { reason: "network" });
+      });
+
+      test.each(["fixture invalid json", "null", '{"access_token":""}'])("无效换票响应归为 invalid_json（%s）", async (body) => {
+        stubFetch(async () => new Response(body));
+
+        await expectUpstreamError(exchange(), { reason: "invalid_json" });
+      });
+
+      test.each(["请求", "响应体读取"] as const)("%s中的普通 TypeError 保留通用失败", async (phase) => {
+        const unexpected = new TypeError("fixture diagnostics", { cause: { code: "fixture-cause-code" } });
+        stubFetch(async () => {
+          if (phase === "请求") throw unexpected;
+          return new Response(new ReadableStream({
+            start(controller) {
+              controller.error(unexpected);
+            },
+          }));
+        });
+
+        await expectUpstreamError(exchange());
+      });
+    });
+  }
+
+  test("工作区换票 5xx 跳过响应体并分类为 upstream_status", async () => {
+    const response = new Response("fixture upstream response", { status: 503 });
+    const readBody = spyOn(response, "text");
+    stubFetch(async () => response);
+
+    await expectUpstreamError(exchangeWorkspace(), { reason: "upstream_status", upstreamStatus: 503 });
+    expect(readBody).not.toHaveBeenCalled();
+  });
+
+  test("内容换票 5xx 仅记录状态分类并返回固定契约错误", async () => {
+    const response = Response.json({ error: "invalid_grant", detail: "fixture upstream response" }, { status: 503 });
+    const readBody = spyOn(response, "text");
+    stubFetch(async () => response);
+    const log = spyOn(console, "error").mockImplementation(() => {});
+
+    try {
+      expect(await exchangeContentReader()).toEqual({ error: "temporarily_unavailable" });
+      expect(readBody).not.toHaveBeenCalled();
+      expect(log.mock.calls).toEqual([[
+        "[oidc] content reader scope upstream request failed",
+        { reason: "upstream_status", upstreamStatus: 503 },
+      ]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("内容换票 4xx 将未知错误字段归一为 temporarily_unavailable", async () => {
+    stubFetch(async () => Response.json({ error: "fixture error code and private context" }, { status: 400 }));
+
+    expect(await exchangeContentReader()).toEqual({ error: "temporarily_unavailable" });
   });
 });

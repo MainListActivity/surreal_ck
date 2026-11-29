@@ -1,7 +1,8 @@
 import type { MiddlewareHandler } from "hono";
-import { JWTClaimValidationFailed, JWTExpired } from "jose/errors";
+import { JWKSInvalid, JWTClaimValidationFailed, JWTExpired } from "jose/errors";
 import { HttpError } from "../http-error";
 import type { AppBindings } from "../hono-types";
+import { OidcUpstreamError } from "../oidc/upstream-fetch";
 import { verifyOidcToken } from "../oidc/verify";
 
 function toOidcHttpError(error: unknown): HttpError {
@@ -34,6 +35,10 @@ export function requireOidc(): MiddlewareHandler<AppBindings> {
     try {
       c.set("user", await verifyOidcToken(token));
     } catch (error) {
+      const details = error instanceof OidcUpstreamError
+        ? error.details
+        : error instanceof JWKSInvalid ? { reason: "invalid_json" } : undefined;
+      if (details) console.error("[oidc] JWKS upstream request failed", details);
       throw toOidcHttpError(error);
     }
 

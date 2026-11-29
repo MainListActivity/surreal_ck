@@ -4,6 +4,7 @@ import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
+import { OidcUpstreamError } from "../oidc/upstream-fetch";
 import type { IdpTokenScopeAdapter } from "../workspaces/idp-scope-adapter";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 
@@ -24,6 +25,15 @@ function readIssuedClaims(token: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
+}
+
+function scopeExchangeHttpError(error: unknown): HttpError {
+  return new HttpError(
+    502,
+    "idp-scope-exchange-failed",
+    "IdP token scope exchange failed",
+    error instanceof OidcUpstreamError ? error.details : undefined,
+  );
 }
 
 // 注意：链式 .get().post() 并让返回类型被推导（不要标 `: Hono<AppBindings>`），
@@ -72,13 +82,8 @@ export function createSessionRoutes(
           subjectToken: c.var.user.rawToken,
           scope: result.scope,
         });
-      } catch (e) {
-        // 不打印原始 error、不放进响应 details：上游 message 可能携带 token。
-        console.error("[session] idp scope exchange failed", {
-          scope: result.scope,
-          error: e instanceof Error ? e.name : typeof e,
-        });
-        throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed");
+      } catch (error) {
+        throw scopeExchangeHttpError(error);
       }
 
       return c.json({
@@ -132,12 +137,8 @@ export function createSessionRoutes(
           subjectToken: user.rawToken,
           scope: result.scope,
         });
-      } catch (e) {
-        console.error("[session] idp collaboration scope exchange failed", {
-          scope: result.scope,
-          error: e instanceof Error ? e.name : typeof e,
-        });
-        throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed");
+      } catch (error) {
+        throw scopeExchangeHttpError(error);
       }
 
       const issued = readIssuedClaims(scopeToken.accessToken);

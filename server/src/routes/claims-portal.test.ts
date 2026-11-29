@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
@@ -280,6 +280,33 @@ function jsonAttachment(bytes: Uint8Array): string {
 }
 
 describe("claims-portal routes", () => {
+  test("批量签发 CSV 转义名单文本并保留中文及空识别码", async () => {
+    const { app, service } = makeApp();
+    const firstPath = "/claims-portal/case-a/first";
+    const secondPath = "/claims-portal/case-a/second";
+    spyOn(service, "mintTokenBatch").mockResolvedValue([
+      { tokenPlaintext: "", tokenId: "claim_access_token:first", portalPath: firstPath, name: " ＝1", identityCode: "\t@1" },
+      { tokenPlaintext: "", tokenId: "claim_access_token:second", portalPath: secondPath, name: "测试债权人", identityCode: "" },
+    ]);
+
+    const res = await app.request("/api/workspaces/case-a/claims-portal/tokens:batch", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://portal.example.test" },
+      body: JSON.stringify({ rosterIds: ["creditor_roster:first", "creditor_roster:second"] }),
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/csv; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const csv = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await res.arrayBuffer());
+    expect(csv).toBe([
+      "\uFEFF名称,识别码,链接",
+      `' ＝1,'\t@1,https://portal.example.test${firstPath}`,
+      `测试债权人,,https://portal.example.test${secondPath}`,
+      "",
+    ].join("\r\n"));
+  });
+
   test("无 pepper → mint 501 claims-portal-not-configured", async () => {
     const { app } = makeApp({ pepper: null });
     const res = await app.request("/api/workspaces/case-a/claims-portal/tokens", {

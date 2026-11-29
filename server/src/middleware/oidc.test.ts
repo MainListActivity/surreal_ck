@@ -2,18 +2,22 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { Hono } from "hono";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import type { JWK } from "jose";
+import { env, overrideEnv, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
+import type { OidcUpstreamFailureDetails } from "../oidc/upstream-fetch";
 import { handleError } from "./error";
 import { requireOidc } from "./oidc";
 
-const issuer = "http://127.0.0.1:18081/issuer";
+const issuer = "https://idp.example.test/issuer";
 const audience = "surreal-ck-test";
-const jwksPort = 18081;
+const jwksDiagnostic = "[oidc] JWKS upstream request failed";
+const upstreamFixture = "fixture upstream error context";
 
 let privateKey: CryptoKey;
 let wrongPrivateKey: CryptoKey;
 let publicJwk: JWK;
 let jwksServer: ReturnType<typeof Bun.serve>;
+let jwksUrl: string;
 let jwksHits = 0;
 
 function createProtectedApp(): Hono<AppBindings> {
@@ -51,21 +55,13 @@ async function signToken(
     .sign(overrides.useWrongKey ? wrongPrivateKey : privateKey);
 }
 
-import { overrideEnv } from "../env";
-
-let originalEnv: any;
-
 describe("OIDC middleware", () => {
+  let originalEnv: ServerEnv;
   const originalError = console.error;
+  const originalFetch = globalThis.fetch;
 
   beforeAll(async () => {
-    const { env: currentEnv } = await import("../env");
-    originalEnv = { ...currentEnv };
-    overrideEnv({
-      OIDC_ISSUER: issuer,
-      OIDC_AUDIENCE: audience,
-      OIDC_JWKS_URL: `http://127.0.0.1:${jwksPort}/jwks`,
-    });
+    originalEnv = { ...env };
 
     const keyPair = await generateKeyPair("RS256", { extractable: true });
     const wrongKeyPair = await generateKeyPair("RS256", { extractable: true });
@@ -79,7 +75,8 @@ describe("OIDC middleware", () => {
     };
 
     jwksServer = Bun.serve({
-      port: jwksPort,
+      port: 0,
+      hostname: "127.0.0.1",
       fetch(request) {
         const url = new URL(request.url);
         if (url.pathname === "/jwks") {
@@ -89,17 +86,19 @@ describe("OIDC middleware", () => {
         return new Response("not found", { status: 404 });
       },
     });
+    jwksUrl = new URL("/jwks", jwksServer.url).href;
+    overrideEnv({ OIDC_ISSUER: issuer, OIDC_AUDIENCE: audience, OIDC_JWKS_URL: jwksUrl });
   });
 
   afterAll(() => {
     jwksServer.stop(true);
-    if (originalEnv) {
-      overrideEnv(originalEnv);
-    }
+    overrideEnv(originalEnv);
   });
 
   afterEach(() => {
     console.error = originalError;
+    globalThis.fetch = originalFetch;
+    overrideEnv({ OIDC_JWKS_URL: jwksUrl });
   });
 
   test("rejects protected routes without a bearer token", async () => {
@@ -142,7 +141,7 @@ describe("OIDC middleware", () => {
       new Request("http://localhost/protected", {
         headers: {
           authorization: `Bearer ${await signToken({
-            email: "yyx6953119@gmail.com",
+            email: "creditor@example.test",
           })}`,
         },
       }),
@@ -151,7 +150,7 @@ describe("OIDC middleware", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       subject: "user:ada",
-      email: "yyx6953119@gmail.com",
+      email: "creditor@example.test",
     });
   });
 
@@ -200,9 +199,77 @@ describe("OIDC middleware", () => {
     expect(await badSignature.json()).toMatchObject({ error: { code: "oidc-invalid" } });
     expect(badAudience.status).toBe(401);
     expect(await badAudience.json()).toMatchObject({ error: { code: "oidc-audience-invalid" } });
+    expect(logs.some((entry) => Array.isArray(entry) && entry[0] === jwksDiagnostic)).toBe(false);
     const logText = JSON.stringify(logs);
     expect(logText).not.toContain(expiredToken);
     expect(logText).not.toContain(badSignatureToken);
     expect(logText).not.toContain(badAudienceToken);
   });
+
+  const failures: readonly {
+    scenario: string;
+    request: () => Response;
+    details?: OidcUpstreamFailureDetails;
+  }[] = [
+    {
+      scenario: "请求超时",
+      request: () => { throw new DOMException(upstreamFixture, "TimeoutError"); },
+      details: { reason: "timeout" },
+    },
+    {
+      scenario: "连接失败",
+      request: () => { throw Object.assign(new Error(upstreamFixture), { code: "ConnectionRefused" }); },
+      details: { reason: "network" },
+    },
+    {
+      scenario: "响应体断流",
+      request: () => new Response(new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError(upstreamFixture, { cause: { code: "UND_ERR_SOCKET" } }));
+        },
+      })),
+      details: { reason: "network" },
+    },
+    {
+      scenario: "上游 5xx",
+      request: () => new Response(upstreamFixture, { status: 503, statusText: upstreamFixture }),
+      details: { reason: "upstream_status", upstreamStatus: 503 },
+    },
+    {
+      scenario: "无效 JSON",
+      request: () => new Response(upstreamFixture),
+      details: { reason: "invalid_json" },
+    },
+    {
+      scenario: "无效密钥集",
+      request: () => Response.json({ keys: upstreamFixture }),
+      details: { reason: "invalid_json" },
+    },
+    {
+      scenario: "普通 TypeError",
+      request: () => { throw new TypeError(upstreamFixture, { cause: { code: upstreamFixture } }); },
+    },
+  ];
+
+  for (const { scenario, request, details } of failures) {
+    test(`JWKS ${scenario}时保持安全的 401 响应`, async () => {
+      const logs: unknown[][] = [];
+      console.error = (...args: unknown[]) => { logs.push(args); };
+      overrideEnv({ OIDC_JWKS_URL: new URL("/jwks-failure", jwksServer.url).href });
+      globalThis.fetch = Object.assign(async () => request(), { preconnect: originalFetch.preconnect });
+      const bearer = await signToken();
+
+      const response = await createProtectedApp().request("/protected", {
+        headers: { authorization: `Bearer ${bearer}` },
+      });
+      const body: unknown = await response.json();
+
+      expect(response.status).toBe(401);
+      expect(body).toEqual({ error: { code: "oidc-invalid", message: "Invalid bearer token" } });
+      expect(logs.filter(([event]) => event === jwksDiagnostic)).toEqual(details ? [[jwksDiagnostic, details]] : []);
+      const output = JSON.stringify({ logs, body });
+      expect(output.includes(upstreamFixture)).toBe(false);
+      expect(output.includes(bearer)).toBe(false);
+    });
+  }
 });
