@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { DateTime, StringRecordId } from "surrealdb";
 import {
   assembleReconciliation,
+  buildClaimCorrespondenceCsv,
   buildClaimFollowUp,
   buildReconciliationCsv,
   computeCategories,
@@ -306,6 +307,42 @@ describe("buildReconciliationCsv", () => {
     const c01 = csv.trimEnd().split("\r\n").find((l) => l.startsWith("C01,"))!;
     expect(c01).toContain('"含""引号"", 与\n换行"');
   });
+
+  test("转义文本的公式前缀并保留负金额和空单元格", () => {
+    const row: ReconRow = {
+      ...find(rows, "C01"),
+      identity_code: "-01",
+      name: " =1",
+      subject_type: "＋1",
+      declared_principal: -12.5,
+      declared_penalty: null,
+      declared_status: "@1",
+      book_principal: 0,
+      book_interest: null,
+      calculation: null,
+      categories: [],
+    };
+    const csv = buildReconciliationCsv([row], [{
+      identity_code: row.identity_code,
+      state: "＠1",
+      manager_note: "\n补充说明",
+    }]);
+
+    expect(csv.split("\r\n")[1]).toBe([
+      "'-01", "' =1", "'＋1", "-12.50", "", "'@1", "0.00", "", "", "", "", "", "", "'＠1", '"\'\n补充说明"',
+    ].join(","));
+  });
+});
+
+test("往来 CSV 转义补正正文和审查理由", async () => {
+  const { conn } = fakeConn((sql) => sql.includes("FROM claim_supplement")
+    ? [{ identity_code: "C01", name: "测试债权人", body: "\t＝1" }]
+    : [{ identity_code: "C01", name: "测试债权人", reason: "\n审查说明", confirmed_principal: -12.5 }]);
+
+  const csv = await buildClaimCorrespondenceCsv(conn);
+  const [, supplement, decision] = csv.split("\r\n");
+  expect(supplement).toBe("C01,测试债权人,,补正回复,,,,,,,,,,'\t＝1");
+  expect(decision).toBe("C01,测试债权人,,审查结论,,,,,,-12.5,,,,\"'\n审查说明\"");
 });
 
 // ── 直连读写（fakeConn）────────────────────────────────────────────────────

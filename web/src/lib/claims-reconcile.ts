@@ -496,14 +496,8 @@ const CSV_HEADER = [
   "差异类别", "结论状态", "管理人结论",
 ];
 
-function csvCell(value: string | number | null | undefined): string {
-  if (value === null || value === undefined || value === "") return "";
-  const s = String(value);
-  return /[",\n\r]/.test(s) ? `"${s.replaceAll('"', '""')}"` : s;
-}
-
-function money(value: number | null): string | null {
-  return value === null ? null : value.toFixed(2);
+function money(value: number | null): string {
+  return value === null ? "" : value.toFixed(2);
 }
 
 export async function buildClaimCorrespondenceCsv(conn: SurrealConn, submissionId?: string): Promise<string> {
@@ -546,27 +540,28 @@ export function buildReconciliationCsv(
     const code = text(f.identity_code);
     if (code) findingByCode.set(code, f);
   }
-  const lines = [CSV_HEADER.map(csvCell).join(",")];
+  const lines = [CSV_HEADER.map(claimCsvCell).join(",")];
   for (const row of rows) {
     const finding = findingByCode.get(row.identity_code);
     const calc = row.calculation;
+    const findingState = text(finding?.state);
     lines.push([
-      row.identity_code,
-      row.name,
-      row.subject_type,
+      claimCsvCell(row.identity_code),
+      claimCsvCell(row.name),
+      claimCsvCell(row.subject_type),
       money(row.declared_principal),
       money(row.declared_penalty),
-      row.declared_status,
+      claimCsvCell(row.declared_status),
       money(row.book_principal),
       money(row.book_interest),
       money(calc ? num(calc.total_interest) : null),
       money(calc ? num(calc.penalty_amount) : null),
       money(calc ? num(calc.total_amount) : null),
-      calc?.rule_version ?? null,
-      row.categories.map((c) => RECON_CATEGORY_LABELS[c]).join("；"),
-      finding ? FINDING_STATE_LABELS[text(finding.state) ?? ""] ?? text(finding.state) : null,
-      text(finding?.manager_note),
-    ].map(csvCell).join(","));
+      claimCsvCell(calc?.rule_version),
+      claimCsvCell(row.categories.map((c) => RECON_CATEGORY_LABELS[c]).join("；")),
+      claimCsvCell(findingState === null ? null : FINDING_STATE_LABELS[findingState] ?? findingState),
+      claimCsvCell(text(finding?.manager_note)),
+    ].join(","));
   }
   return "﻿" + lines.join("\r\n") + "\r\n";
 }

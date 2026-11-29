@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { HttpError } from "../http-error";
 import type { AppBindings } from "../hono-types";
 import { env } from "../env";
+import { resolveOidcUpstreamTimeoutMs } from "../oidc/upstream-fetch";
 
 export type OidcTokenAuthMethod = "client_secret_basic" | "client_secret_post";
 
@@ -29,12 +30,6 @@ export type OidcOpsBrowserProxyOptions = {
 
 /** 上游失败脱敏分类：只暴露枚举与状态码，不回显凭据、code 或上游响应体。 */
 export type OidcUpstreamFailureReason = "timeout" | "network" | "invalid_json" | "upstream_status";
-
-const DEFAULT_UPSTREAM_TIMEOUT_MS = 15000;
-
-function resolveUpstreamTimeoutMs(configured?: number): number {
-  return configured ?? env.OIDC_UPSTREAM_TIMEOUT_MS ?? DEFAULT_UPSTREAM_TIMEOUT_MS;
-}
 
 // AbortSignal.timeout 触发时 fetch 以 TimeoutError 拒绝；测试桩可能直接抛
 // TimeoutError/AbortError 而不消费 signal，两者都归为 timeout，其余网络层异常归 network。
@@ -113,7 +108,7 @@ export function createAuthRoutes(
     }
 
     // 一次性 authorization code：超时或网络失败只抛 502，绝不自动重试。
-    const signal = AbortSignal.timeout(resolveUpstreamTimeoutMs(options.upstreamTimeoutMs));
+    const signal = AbortSignal.timeout(resolveOidcUpstreamTimeoutMs(env.OIDC_UPSTREAM_TIMEOUT_MS, options.upstreamTimeoutMs));
     let upstream: Response;
     try {
       upstream = await (options.fetch ?? fetch)(options.tokenEndpoint, {
@@ -160,7 +155,7 @@ export function createAuthRoutes(
     if (!opsBrowser) {
       throw new HttpError(501, "oidc-ops-proxy-not-configured", "Operations OIDC proxy is not configured");
     }
-    const signal = AbortSignal.timeout(resolveUpstreamTimeoutMs(opsBrowser.upstreamTimeoutMs));
+    const signal = AbortSignal.timeout(resolveOidcUpstreamTimeoutMs(env.OIDC_UPSTREAM_TIMEOUT_MS, opsBrowser.upstreamTimeoutMs));
     let upstream: Response;
     try {
       upstream = await (opsBrowser.fetch ?? fetch)(opsBrowser.jwksUrl, {
@@ -211,7 +206,7 @@ export function createAuthRoutes(
     params.delete("client_secret");
     params.set("client_id", clientId);
     // 一次性 authorization code：超时或网络失败只抛 502，绝不自动重试。
-    const signal = AbortSignal.timeout(resolveUpstreamTimeoutMs(opsBrowser.upstreamTimeoutMs));
+    const signal = AbortSignal.timeout(resolveOidcUpstreamTimeoutMs(env.OIDC_UPSTREAM_TIMEOUT_MS, opsBrowser.upstreamTimeoutMs));
     let upstream: Response;
     try {
       upstream = await (opsBrowser.fetch ?? fetch)(opsBrowser.tokenEndpoint, {
@@ -264,7 +259,7 @@ export function createAuthRoutes(
     }
     params.delete("client_secret");
     params.set("client_id", opsBrowser.clientId);
-    const signal = AbortSignal.timeout(resolveUpstreamTimeoutMs(opsBrowser.upstreamTimeoutMs));
+    const signal = AbortSignal.timeout(resolveOidcUpstreamTimeoutMs(env.OIDC_UPSTREAM_TIMEOUT_MS, opsBrowser.upstreamTimeoutMs));
     let upstream: Response;
     try {
       upstream = await (opsBrowser.fetch ?? fetch)(opsBrowser.revokeEndpoint, {

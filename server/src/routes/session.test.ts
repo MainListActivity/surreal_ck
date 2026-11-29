@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { MiddlewareHandler } from "hono";
 import { createApp } from "../app";
 import type { AppBindings } from "../hono-types";
+import { OidcUpstreamError } from "../oidc/upstream-fetch";
 import type { IdpTokenScopeAdapter } from "../workspaces/idp-scope-adapter";
 import type { SurrealTokenScope, WorkspaceScopeModule } from "../workspaces/workspace-scope";
 
@@ -280,7 +281,12 @@ describe("session workspace switch", () => {
     expect(adapterCalled).toBe(false);
   });
 
-  test("returns 502 without leaking the OIDC token to logs or response when IdP exchange fails", async () => {
+  test.each([
+    ["非网络错误", Object.assign(new TypeError("sensitive-user-token-abc"), { name: "fixture-raw-error-name" }), undefined],
+    ["上游状态错误", new OidcUpstreamError({ reason: "upstream_status", upstreamStatus: 503 }), {
+      reason: "upstream_status", upstreamStatus: 503,
+    }],
+  ] as const)("IdP 换票%s时返回脱敏的 502", async (_label, upstreamError, details) => {
     const logs: string[] = [];
     const originalConsoleError = console.error;
     const originalConsoleLog = console.log;
@@ -301,10 +307,7 @@ describe("session workspace switch", () => {
         requireUser: () => useSensitiveUser,
         idpTokenScopeAdapter: {
           async updateUserScope() {
-            // 模拟未脱敏的上游错误：message 直接含 subject token。
-            throw new Error(
-              'IdP scope update failed with 400, {"subject_token":"sensitive-user-token-abc"}',
-            );
+            throw upstreamError;
           },
         },
         workspaceScope: {
@@ -333,12 +336,15 @@ describe("session workspace switch", () => {
       );
 
       expect(response.status).toBe(502);
-      const responseText = JSON.stringify(await response.json());
-      expect(responseText).toContain("idp-scope-exchange-failed");
-      expect(responseText).not.toContain("sensitive-user-token-abc");
-
-      const logText = logs.join("\n");
-      expect(logText).not.toContain("sensitive-user-token-abc");
+      const body: unknown = await response.json();
+      expect(body).toEqual({ error: {
+        code: "idp-scope-exchange-failed",
+        message: "IdP token scope exchange failed",
+        ...(details === undefined ? {} : { details }),
+      } });
+      const output = JSON.stringify({ logs, body });
+      expect(output.includes("sensitive-user-token-abc")).toBe(false);
+      expect(output.includes("fixture-raw-error-name")).toBe(false);
     } finally {
       console.error = originalConsoleError;
       console.log = originalConsoleLog;
@@ -412,6 +418,7 @@ function collaborationApp(options: {
   raw: Record<string, unknown>;
   result?: CollaborationResult;
   issued?: Record<string, unknown>;
+  exchangeError?: OidcUpstreamError;
 }) {
   const resolveCalls: unknown[] = [];
   const switchCalls: unknown[] = [];
@@ -421,6 +428,7 @@ function collaborationApp(options: {
     idpTokenScopeAdapter: {
       async updateUserScope(input) {
         adapterCalls.push(input);
+        if (options.exchangeError) throw options.exchangeError;
         return {
           accessToken: unsignedJwt(
             options.issued ?? { sub: "user-123", db: input.scope.db, ac: input.scope.ac, exp: ADMIN_EXP },
@@ -461,6 +469,20 @@ function collaborationApp(options: {
 const ADMIN_RAW = { ac: "admin", db: "ws_recent", exp: ADMIN_EXP, RL: ["Owner"] };
 
 describe("session collaboration scope", () => {
+  test("降级换票超时返回既有 502 错误码和归一化原因", async () => {
+    const harness = collaborationApp({
+      raw: ADMIN_RAW,
+      exchangeError: new OidcUpstreamError({ reason: "timeout" }),
+    });
+
+    const response = await harness.post("/api/session/collaboration-scope", { workspaceSlug: "recent" });
+
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: { code: "idp-scope-exchange-failed", details: { reason: "timeout" } },
+    });
+  });
+
   test("downgrades a workspace admin to a same-subject participant token for the selected workspace", async () => {
     const harness = collaborationApp({ raw: ADMIN_RAW });
 
