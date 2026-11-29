@@ -47,6 +47,8 @@ mod roster_ui;
 #[cfg_attr(manual_update_preview, allow(dead_code))]
 mod startup;
 mod ui;
+#[cfg(not(manual_update_preview))]
+mod update_gate;
 mod verification_ui;
 use bridge::{Command, Update};
 use nsh_base::theme;
@@ -1234,73 +1236,7 @@ pub fn App() -> impl IntoElement {
 #[component]
 pub fn App() -> impl IntoElement {
     apply_theme();
-    let ready = signal(false);
-    let status = signal("正在验证更新…".to_owned());
-    let can_retry = signal(false);
-    let update_viewport_height = signal(0.0_f32);
-    check_update(ready, status, can_retry);
-    view()
-        .flex_1()
-        .child(when(
-            move || !ready.get(),
-            move || {
-                view()
-                    .flex_1()
-                    .p_safe_area()
-                    .bg(move || theme().background)
-                    .text_color(move || theme().foreground)
-                    .child(
-                        scroll()
-                            .test_id("update-scroll")
-                            .flex_1()
-                            .on_layout(move |bounds: &Bounds<Points>| {
-                                let height = bounds.size.height.0;
-                                if update_viewport_height.get_untracked() != height {
-                                    update_viewport_height.set(height);
-                                }
-                            })
-                            .child(
-                                view()
-                                    // Center when space permits; grow and scroll on short windows.
-                                    .min_h(move || px(update_viewport_height.get()))
-                                    .p_4()
-                                    .justify_center()
-                                    .items_center()
-                                    .gap_4()
-                                    .child(image(ui::brand()).w(px(64.0)).h(px(64.0)))
-                                    .child(text("吉吉 · 安全更新").text_size(px(24.0)))
-                                    .child(text(move || status.get()))
-                                    .child(ui::action(
-                                        "重新检查更新",
-                                        move || !can_retry.get(),
-                                        move || check_update(ready, status, can_retry),
-                                    ))
-                                    .child(
-                                        text("更新完成前不可进入协作空间。")
-                                            .text_color(move || theme().muted_foreground),
-                                    ),
-                            ),
-                    )
-            },
-        ))
-        .child(when(move || ready.get(), collaboration))
-}
-
-#[cfg(not(manual_update_preview))]
-fn check_update(ready: Signal<bool>, status: Signal<String>, can_retry: Signal<bool>) {
-    ready.set(false);
-    can_retry.set(false);
-    status.set("正在验证更新…".into());
-    let events = startup::start(startup::private_data_dir());
-    spawn(async move {
-        while let Ok(event) = events.recv().await {
-            match event {
-                startup::Event::Status(text) => status.set(text),
-                startup::Event::Ready => ready.set(true),
-            }
-        }
-        can_retry.set(!ready.get_untracked());
-    });
+    update_gate::mount(|| startup::start(startup::private_data_dir()))
 }
 
 fn apply_theme() {

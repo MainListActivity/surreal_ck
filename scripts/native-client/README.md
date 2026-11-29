@@ -7,7 +7,20 @@
 - `nsh package native-client --target macos` 只生成 ad-hoc 签名 `.app`，`--sign` 不能代替 macOS Developer ID 签名。脚本另外生成带 Applications 链接的 DMG，分别构建 Apple Silicon 与 Intel。
 - `--target windows` 仅生成可执行程序目录与 ZIP，脚本使用 GitHub Windows runner 已安装的 Inno Setup 6 生成每用户安装器，包含卸载程序，不要求管理员权限。
 - `--target android --abi arm64-v8a --abi x86_64` 生成可安装 APK，支持现代真机与 x86_64 模拟器，实测最低 Android 9/API 28（以最终 APK manifest 为准）。SDK 35 / build-tools 35.0.1 / NDK 29.0.14206865 固定。非 32 位 ARM 包。
-- Linux 输出 GTK4 可执行目录的 tar.gz，需要系统 GTK4 运行库，不声称是全静态包。
+- Linux 输出 x86_64 GTK4 可执行目录的 tar.gz。运行目标为 Debian 13 和 Ubuntu 24.04 LTS 图形桌面。
+
+## Linux 运行时及 Release 说明
+
+```sh
+sudo apt-get update
+sudo apt-get install libgtk-4-1 libgraphene-1.0-0 libcairo-script-interpreter2 liblzo2-2
+```
+
+APT 同时安装 GTK 依赖的 HarfBuzz、Pango、Cairo、GLib 等运行库。在图形桌面解包后进入 `Surreal Collaboration`，运行 `./check-runtime.sh`，再运行 `./SurrealCollaboration`。旧包可用 `ldd -r ./SurrealCollaboration` 查看缺失库。通话和屏幕共享另需系统 `ffmpeg` 包提供 `ffmpeg` 和 `ffplay`。[Debian 13 GTK 包依赖](https://packages.debian.org/trixie/libgtk-4-1) · [Ubuntu 24.04 GTK 包依赖](https://packages.ubuntu.com/noble/libgtk-4-1)
+
+`linux-runtime.py` 为干净镜像预检和安装说明提供同一份 APT 包列表。打包时在同一目录放入 `README.md` 与 `check-runtime.sh`，随后生成 tar.gz 和回执。CI 在干净的 Debian 13 与 Ubuntu 24.04 x86_64 镜像中只安装声明的运行时包及其依赖，然后对最终 tar.gz 执行预检。
+
+Linux 构建产物中的 `linux-release-notes.md` 与包内 README 内容一致。预置候选 GitHub Release 时，将该节并入发布说明，使用 `gh release create ... --notes-file <完整说明文件>` 提交。运行 `python3 scripts/native-client/linux-runtime.py notes x86_64` 可在本地预览这段说明。
 
 ## 客户端构建约定
 

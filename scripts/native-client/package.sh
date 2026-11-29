@@ -86,10 +86,15 @@ case "$target" in
     # Version marker is covered by the signed update policy's archive SHA256.
     app_name=$(python -c 'import json; print(json.load(open("native-client/nsh.json"))["name"])')
     app_version=$(python -c 'import json; print(json.load(open("native-client/nsh.json"))["version"])')
+    arch=$(uname -m)
     printf '%s\n' "$app_version" > "$out/raw/$app_name/release-version.txt"
     python scripts/native-client/check-version.py "$out/raw/$app_name/release-version.txt"
+    python scripts/native-client/linux-runtime.py notes "$arch" > "$out/linux-release-notes.md"
+    cp "$out/linux-release-notes.md" "$out/raw/$app_name/README.md"
+    install -m 755 scripts/native-client/check-linux-runtime.sh "$out/raw/$app_name/check-runtime.sh"
+    "$out/raw/$app_name/check-runtime.sh"
     tar -czf "$archive" -C "$out/raw" "$app_name"
-    cp "$archive" "$out/SurrealCK-linux-$(uname -m).tar.gz" ;;
+    cp "$archive" "$out/SurrealCK-linux-$arch.tar.gz" ;;
   macos)
     app="$out/raw/吉吉.app"
     test -d "$app"
