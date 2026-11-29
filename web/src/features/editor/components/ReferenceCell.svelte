@@ -10,15 +10,21 @@
    * 表格单元格内的引用展示：逗号分隔的可点击徽章。
    * - hover 600ms 后展示 ReferenceCard 浮窗
    * - 点击徽章打开右侧引用详情侧栏
+   *
+   * JJI-010：displayKey 是引用列定义的展示字段（如债权表的 `creditor_name`）。
+   * 不带它就只会回退到 name/display_name/email 链——债权表里没有这些字段，
+   * 于是徽章只能显示内部记录 id。
    */
   let {
     ids,
+    displayKey,
   }: {
     ids: RecordIdString[];
+    displayKey?: string;
   } = $props();
 
   $effect(() => {
-    referenceCache.ensure(ids);
+    referenceCache.ensure(ids, displayKey);
   });
 
   const previews = $derived(

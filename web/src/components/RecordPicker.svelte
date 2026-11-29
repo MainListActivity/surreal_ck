@@ -60,8 +60,9 @@
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   // 让 cache 知道当前 selected ids 需要 resolve（用于显示徽章 label）
+  // 带 displayKey：展示字段与列定义一致，徽章显示名称而不是内部记录 id（JJI-010）。
   $effect(() => {
-    untrack(() => referenceCache.ensure(selected));
+    untrack(() => referenceCache.ensure(selected, displayKey));
   });
 
   async function runSearch(q: string) {

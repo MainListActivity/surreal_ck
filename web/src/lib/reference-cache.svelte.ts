@@ -7,14 +7,27 @@ import { isLikelyRecordId, resolveReferences } from "./reference-cache";
  * 把结果镜像进 `$state.entries` 供 ReferenceCell / ReferenceCard / RecordPicker 响应式读取。
  *
  * 解析逻辑本身在 reference-cache.ts（已单测）；这里只管缓存策略与 runes 响应式。
+ *
+ * JJI-010：引用列要展示**可辨识名称**（如债权表的「债权人」显示单位名称，而不是
+ * `ent_xxx:abc` 这类内部记录 id）。展示字段由列定义的 referenceDisplayKey 决定
+ * （破产债权模板里是 `creditor_name`），因此 ensure 需要带上展示字段；
+ * 同一张表的展示字段变化时，已缓存的预览作废重取。
  */
 type CacheState = {
   /** id → preview。null 占位符表示「正在请求中」，避免重复发起。 */
   entries: Record<RecordIdString, ReferenceTargetPreview | null>;
+  /** 目标表 → 展示字段（referenceDisplayKey）。 */
+  displayKeys: Record<string, string | undefined>;
 };
 
+/** 取 id 的目标表名（`ent_items:abc` → `ent_items`）。 */
+function tableOf(id: string): string {
+  const index = id.indexOf(":");
+  return index > 0 ? id.slice(0, index) : "";
+}
+
 function createReferenceCache() {
-  const state = $state<CacheState>({ entries: {} });
+  const state = $state<CacheState>({ entries: {}, displayKeys: {} });
   /** 节流：把短时间内的多次 ensure 合并成一个请求。 */
   let pendingIds = new Set<RecordIdString>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -33,7 +46,7 @@ function createReferenceCache() {
     state.entries = next;
 
     try {
-      const items = await resolveReferences(getSurreal(), batch);
+      const items = await resolveReferences(getSurreal(), batch, state.displayKeys);
       const merged = { ...state.entries };
       for (const item of items) {
         merged[item.id] = item;
@@ -50,10 +63,32 @@ function createReferenceCache() {
     }
   }
 
-  function ensure(ids: Iterable<RecordIdString>): void {
+  /**
+   * 登记要解析的引用 id。
+   * @param displayKey 展示字段（列定义的 referenceDisplayKey，如 `creditor_name`）。
+   *   同一目标表换了展示字段时，该表已缓存的预览作废重取。
+   */
+  function ensure(ids: Iterable<RecordIdString>, displayKey?: string): void {
     let added = false;
     for (const id of ids) {
       if (typeof id !== "string" || !isLikelyRecordId(id)) continue;
+      const table = tableOf(id);
+      if (displayKey && table) {
+        const known = state.displayKeys[table];
+        if (known !== displayKey) {
+          state.displayKeys = { ...state.displayKeys, [table]: displayKey };
+          // 展示字段变了：这张表已解析的预览按旧规则取过名，作废重取。
+          const invalidated = { ...state.entries };
+          let dropped = false;
+          for (const key of Object.keys(invalidated)) {
+            if (tableOf(key) === table) {
+              delete invalidated[key];
+              dropped = true;
+            }
+          }
+          if (dropped) state.entries = invalidated;
+        }
+      }
       if (state.entries[id] !== undefined) continue; // 已缓存或请求中
       if (pendingIds.has(id)) continue;
       pendingIds.add(id);

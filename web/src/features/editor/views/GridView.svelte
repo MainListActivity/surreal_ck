@@ -94,9 +94,12 @@
     };
   }
 
-  /** 在单元格 DOM 内挂载 ReferenceCell 组件。RevoGrid 的 cellTemplate 支持函数式 vnode + ref 回调。 */
-  function mountReferenceCellInto(host: HTMLElement, ids: RecordIdString[]): () => void {
-    const app = mount(ReferenceCell, { target: host, props: { ids } });
+  /**
+   * 在单元格 DOM 内挂载 ReferenceCell 组件。RevoGrid 的 cellTemplate 支持函数式 vnode + ref 回调。
+   * displayKey 传列定义的 referenceDisplayKey——否则引用徽章只能显示内部记录 id（JJI-010）。
+   */
+  function mountReferenceCellInto(host: HTMLElement, ids: RecordIdString[], displayKey?: string): () => void {
+    const app = mount(ReferenceCell, { target: host, props: { ids, ...(displayKey ? { displayKey } : {}) } });
     return () => unmount(app);
   }
 
@@ -337,7 +340,7 @@
                 if (!el) return;
                 const host = el as HTMLElement & { __refDispose?: () => void };
                 host.__refDispose?.();
-                host.__refDispose = mountReferenceCellInto(el, ids);
+                host.__refDispose = mountReferenceCellInto(el, ids, col.referenceDisplayKey);
               },
             });
           };

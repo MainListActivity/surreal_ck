@@ -18,9 +18,22 @@ import {
   buildSupplementPrompt,
   explainSupplementMiss,
   keepValueMatchedProposals,
+  planAnchorEditProposal,
   planExplicitEditProposal,
   ROW_PROPOSAL_TOOL,
+  type AnchorContext,
 } from "./row-proposal-supplement";
+import {
+  readSessionMemory,
+  rememberAnswer,
+  repeatsPreviousAnswer,
+  resolveSessionKey,
+  selectAnchors,
+  selectReferralAnchor,
+  type RecordAnchor,
+} from "../session/ai-session-memory";
+import { resolveContextReferences, scrubRecordIds } from "../tools/reference-display";
+import { analyzeRowTool } from "../tools/row-analysis-tools";
 
 export type AgentExecutorOptions = {
   /** 调用 agent 时透传给 stream() 的最大步数。默认 4。 */
@@ -102,20 +115,45 @@ type AgentRunOutcome = {
  */
 export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = {}): SubAgentExecutor {
   return async ({ taskText, shared, surrealSession, onDelta, onToolCall, signal }) => {
+    // JJI-012：会话锚点记忆——同一会话内延续上一轮已查实的记录。
+    // 会话键按 database 隔离的调用者身份解析（fn::current_user），一次执行只查一次。
+    // 只有行分析执行器需要锚点（锚点由行分析工具写入），其余执行器不为此多查一次库。
+    const sessionKey = surrealSession && options.ensureExplicitEditProposal
+      ? await resolveSessionKey(surrealSession).catch(() => undefined)
+      : undefined;
+    const memory = readSessionMemory(sessionKey);
+    const scope = {
+      workbookId: shared.userContext.workbook?.id,
+      sheetId: shared.userContext.sheet?.id,
+    };
+    const anchors = selectAnchors(memory, scope);
+    const referral = selectReferralAnchor(anchors, memory?.lastAnswer);
+    const anchorContext = toAnchorContext(referral.anchor);
+
+    // JJI-010：上下文快照里的引用 id 先换成可辨识名称，再进模型提示词。
+    const resolvedContext = surrealSession
+      ? await resolveContextReferences(surrealSession, shared.userContext)
+      : { context: shared.userContext, labels: new Map<string, string>() };
+
     const prompt = [
       `子任务：${taskText}`,
       "",
       "用户上下文快照：",
-      JSON.stringify(serializeContextForAi(shared.userContext), null, 2),
+      JSON.stringify(serializeContextForAi(resolvedContext.context), null, 2),
       "",
       "已确认产出（前置步骤产生）：",
       JSON.stringify(shared.confirmed, null, 2),
+      ...buildAnchorPromptSection(anchors, referral.ambiguous),
     ].join("\n");
 
     // 会话走共享执行上下文 seam（tool 只从这里取）；Router 私有数据留在 ROUTER_RUNTIME_KEY。
     const requestContext = new RequestContext();
     if (surrealSession) {
-      setExecutionContext(requestContext, { surrealSession });
+      // 会话键一并透传：tool 写锚点时不必再查一次 current_user。
+      setExecutionContext(requestContext, {
+        surrealSession,
+        ...(sessionKey ? { sessionKey } : {}),
+      });
     }
     requestContext.set(ROUTER_RUNTIME_KEY, { userContext: shared.userContext });
 
@@ -241,12 +279,18 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     const plan = options.ensureExplicitEditProposal
       ? planExplicitEditProposal(taskText, mainRun.toolCalls)
       : { kind: "skip" as const };
+    // JJI-012：锚点续用判定——用户说「上一轮那一条」时用会话锚点定位目标行与字段。
+    const anchorPlan = options.ensureExplicitEditProposal
+      ? planAnchorEditProposal(taskText, { anchor: anchorContext, ambiguous: referral.ambiguous })
+      : { kind: "skip" as const };
     const allDeltas = [...mainRun.deltas];
     let modelText = mainRun.text;
     let reasoningSeen = mainRun.sawReasoning;
     let finalCalls = mainRun.toolCalls;
     // 未挂起时写给用户的明确原因（仅 FV06 启用且判定为显式改字段时产生）。
     let missReason = plan.kind === "blocked" ? plan.reason : undefined;
+    // 锚点路径的缺项说明（模型没定位到、锚点不唯一、字段没指清……）。
+    let anchorReason = anchorPlan.kind === "blocked" ? anchorPlan.reason : undefined;
 
     if (plan.kind === "supplement" && !signal?.aborted) {
       // 同一次请求内补一次强制提案：maxSteps=1，只开放 analyzeRow，工具选择指向它。
@@ -268,6 +312,25 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       missReason = explainSupplementMiss(supplement.toolCalls, plan.value);
     }
 
+    // JJI-012：模型本轮没有产出提案、但会话锚点能唯一定位目标行与字段时，
+    // 直接按锚点生成单字段写回提案（真实调用 analyzeRow，当前值由工具从库里读）。
+    if (
+      options.ensureExplicitEditProposal
+      && plan.kind !== "supplement"
+      && anchorPlan.kind === "proposal"
+      && !hasProposalIntent(finalCalls)
+      && !signal?.aborted
+    ) {
+      const proposalCall = await buildAnchorProposalCall(anchorPlan, requestContext);
+      if (proposalCall) {
+        finalCalls = [...finalCalls, proposalCall];
+        options.onToolCall?.(proposalCall);
+        onToolCall?.(proposalCall);
+        modelText = `已按上一轮指出的记录生成「${anchorPlan.field.label}」字段的写回提案，请确认后写入。`;
+        anchorReason = undefined;
+      }
+    }
+
     const suspend = deriveSuspendSignalFromToolCalls(finalCalls);
     if (suspend) missReason = undefined;
     let text = modelText;
@@ -275,14 +338,31 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     if (!text.trim() && !suspend) {
       // 无可见产出不静默：按是否走过推理通道归类；有明确原因时以原因收尾，否则交给调用方的契约文案。
       noOutput = finalCalls.length === 0 && reasoningSeen ? "reasoning-only" : "empty";
-      text = missReason ?? options.noOutputText ?? "";
+      text = missReason ?? anchorReason ?? options.noOutputText ?? "";
     } else if (missReason) {
-      text = `${text}\n${missReason}`;
+      // 模型只是把上轮答复重讲一遍时，用明确的缺项说明替换它（JJI-012）。
+      text = repeatsPreviousAnswer(text, memory?.lastAnswer) ? missReason : `${text}\n${missReason}`;
+    } else if (anchorReason) {
+      text = repeatsPreviousAnswer(text, memory?.lastAnswer) ? anchorReason : `${text}\n${anchorReason}`;
     }
     // 全丢弃说明确定性拼接（PG-1 诊断 §4-1）：无论模型是否有可见文本，
     // 只要 suggestions 全被归一化丢弃就给出数量/原因；保留模型原文、不 suspend、不伪造卡。
     const droppedNote = deriveDroppedProposalNote(finalCalls);
     if (droppedNote) text = text ? `${text}\n${droppedNote}` : droppedNote;
+    // JJI-011：聚合被扫描上限截断时，答案必须带「部分结果（仅覆盖 N/M 条）」，
+    // 不补这一句就等于允许把采样结果当全表总计。
+    const coverageNotice = derivePartialCoverageNotice(finalCalls);
+    if (coverageNotice && !text.includes("部分结果")) {
+      text = text ? `${text}\n${coverageNotice}` : coverageNotice;
+    }
+    // 行检索撞到返回上限时同样不能当作全量：提示改用全表聚合。
+    const locateNotice = deriveLocateLimitNotice(finalCalls);
+    if (locateNotice && !text.includes("aggregateRecords")) {
+      text = text ? `${text}\n${locateNotice}` : locateNotice;
+    }
+    // JJI-010：答复文本里的裸记录 id 换成可辨识名称/中文占位。
+    text = scrubRecordIds(text, resolvedContext.labels);
+    rememberAnswer(sessionKey, text);
     const citations = deriveCitationsFromToolCalls(finalCalls);
     return {
       text,
@@ -293,6 +373,125 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       ...(noOutput ? { noOutput } : {}),
     };
   };
+}
+
+/** 锚点记录 → 锚点上下文（供锚点续用判定使用）。 */
+function toAnchorContext(anchor: RecordAnchor | undefined): AnchorContext | undefined {
+  if (!anchor) return undefined;
+  return {
+    recordId: anchor.recordId,
+    sheetId: anchor.sheetId,
+    ...(anchor.workbookId ? { workbookId: anchor.workbookId } : {}),
+    ...(anchor.label ? { label: anchor.label } : {}),
+    ...(anchor.fields ? { fields: anchor.fields } : {}),
+    ...(anchor.values ? { values: anchor.values } : {}),
+  };
+}
+
+/**
+ * 提示词里的锚点段落（JJI-012）。
+ * 明确告诉模型「上一轮那一条」指哪条记录——模型看不到上一轮对话，
+ * 没有这段就只能回答「没有上轮锚点」。
+ */
+function buildAnchorPromptSection(anchors: readonly RecordAnchor[], ambiguous: boolean): string[] {
+  if (anchors.length === 0) return [];
+  const lines = anchors.map((anchor, index) => {
+    const fields = (anchor.fields ?? []).map((field) => field.label).slice(0, 12);
+    return [
+      `- ${index + 1}. 数据表 ${anchor.sheetId} / 记录 ${anchor.recordId}`,
+      anchor.label ? `   内容：${anchor.label}` : "",
+      fields.length > 0 ? `   可改字段：${fields.join("、")}` : "",
+    ].filter(Boolean).join("\n");
+  });
+  const rule = ambiguous
+    ? "以上锚点有多条，无法唯一定位：不要自行猜测，先向用户确认是哪一条（可请其给出债权人名称 + 申报金额等唯一字段）。"
+    : "用户说「上一轮那一条」时直接使用上面的锚点，不要回答「没有上一轮记录」，也不要重复上一轮的答复原文。";
+  return ["", "本会话已定位的记录锚点（按最近使用排序）：", ...lines, rule];
+}
+
+/** 本轮是否已经产出过可确认的提案（避免与锚点路径重复生成）。 */
+function hasProposalIntent(toolCalls: AiToolCallRecord[]): boolean {
+  return toolCalls.some((call) => {
+    const intent = readToolIntent(call);
+    if (!intent) return false;
+    if (intent.type !== "row-patch-proposal" && intent.type !== "record-write-proposal") return false;
+    return Array.isArray(intent.proposals) && intent.proposals.length > 0;
+  });
+}
+
+type AnalyzeRowExecute = (
+  input: {
+    sheetId: string;
+    recordId: string;
+    suggestions: Array<{
+      field: string;
+      suggestedValue: unknown;
+      basis: string;
+      confidence: "high" | "medium" | "low";
+    }>;
+  },
+  ctx: { requestContext: RequestContext },
+) => Promise<unknown>;
+
+/**
+ * 按锚点生成单字段写回提案（JJI-012）。
+ *
+ * 这里**真实调用** analyzeRow 工具：当前值由工具从库里读、字段名由工具按列定义归一，
+ * 产出的 intent 与模型路径完全同构——确认卡、栅栏、写入路径都不需要额外适配。
+ */
+async function buildAnchorProposalCall(
+  plan: { sheetId: string; recordId: string; value: string; field: { key: string; label: string } },
+  requestContext: RequestContext,
+): Promise<AiToolCallRecord | undefined> {
+  const execute = analyzeRowTool.execute as unknown as AnalyzeRowExecute;
+  const args = {
+    sheetId: plan.sheetId,
+    recordId: plan.recordId,
+    suggestions: [{
+      field: plan.field.key,
+      suggestedValue: plan.value,
+      basis: "用户在同一会话中指明上一轮记录并明确给出目标值",
+      confidence: "high" as const,
+    }],
+  };
+  try {
+    const result = await execute(args, { requestContext });
+    return { toolName: ROW_PROPOSAL_TOOL, args, result };
+  } catch {
+    // 锚点记录已不存在/不可读时不硬造提案——交给缺项说明兜底。
+    return undefined;
+  }
+}
+
+/**
+ * 聚合被扫描上限截断时的覆盖度提示（JJI-011）。
+ * 工具返回 coverage=partial 时必须让用户看到「部分结果（仅覆盖 N/M 条）」。
+ */
+function derivePartialCoverageNotice(toolCalls: AiToolCallRecord[]): string | undefined {
+  for (const call of toolCalls) {
+    const result = asRecord(call.result);
+    if (!result) continue;
+    if (result.coverage !== "partial") continue;
+    const notice = result.coverageNotice;
+    if (typeof notice === "string" && notice.trim()) return notice;
+  }
+  return undefined;
+}
+
+/**
+ * 行检索撞到返回上限时的提示（JJI-011）。
+ * findRecords 默认只返回 10 条（最多 20）——模型若拿它当全量统计就会少算，
+ * 这里明确把它引到 aggregateRecords。
+ */
+function deriveLocateLimitNotice(toolCalls: AiToolCallRecord[]): string | undefined {
+  for (const call of toolCalls) {
+    if (call.toolName !== "findRecords") continue;
+    const result = asRecord(call.result);
+    if (result?.truncated !== true) continue;
+    const returned = typeof result.returned === "number" ? result.returned : 0;
+    return `本次行检索已达返回上限（${returned} 条），结果可能不完整：统计条数或金额请改用 aggregateRecords 做全表聚合。`;
+  }
+  return undefined;
 }
 
 export function deriveCitationsFromToolCalls(toolCalls: AiToolCallRecord[]): ResourceCitationDTO[] {
