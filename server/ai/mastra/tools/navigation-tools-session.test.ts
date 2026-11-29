@@ -105,6 +105,17 @@ describe("searchRecord tool — 走调用者 session", () => {
     expect(result.intent.type).toBe("open-record");
     expect((result.intent as { type: "open-record"; recordId: string }).recordId).toBe("ent_pump:three");
   });
+
+  test("非法 fieldKey 在发出查询前被拒绝", async () => {
+    const session = makeFakeSession({ results: [] });
+    await expect(executeSearchRecord(session, {
+      sheetId: "sheet:pumps",
+      workbookId: "workbook:wb1",
+      query: "pump",
+      fieldKey: "invalid key",
+    })).rejects.toThrow("字段名不合法");
+    expect(session.calls).toEqual([]);
+  });
 });
 
 describe("searchWorkbook tool — 走调用者 session", () => {

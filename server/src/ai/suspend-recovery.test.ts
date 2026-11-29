@@ -107,6 +107,21 @@ describe("loadSuspendedRunDecision", () => {
     });
   });
 
+  test.each(["ambiguous", "resource-candidates"])("历史 %s 暂停候选为空时不恢复卡片", async (kind) => {
+    const session = makeSession({
+      status: "suspended",
+      state: {
+        context: {
+          "execute-one": {
+            status: "suspended",
+            suspendPayload: { kind, candidates: [] },
+          },
+        },
+      },
+    });
+    expect(await loadSuspendedRunDecision(session as never, "run-1")).toEqual({ status: "suspended" });
+  });
+
   test("run 已不在 suspended（已 resume 在跑 / 已完成）：返回状态不附带载荷", async () => {
     for (const status of ["running", "success", "failed", "canceled"]) {
       const session = makeSession({ status, state: suspendedRow.state });
@@ -170,7 +185,11 @@ describe("PG-1：recover 还原的卡必须带与原 stream 事件同一个 susp
   test("同一 run 的第二次暂停还原出的是第二个键（不会被第一张卡吞掉）", async () => {
     const session = makeSession({
       status: "suspended",
-      state: stateWith({ kind: "resource-candidates", suspendKey: "execute-one#1", candidates: [] }, 1),
+      state: stateWith({
+        kind: "resource-candidates",
+        suspendKey: "execute-one#1",
+        candidates: [{ id: "resource_item:r1", label: "资料一" }],
+      }, 1),
     });
     const decision = await loadSuspendedRunDecision(session as never, "run-1");
     expect(decision?.suspended?.kind).toBe("resource-candidates");

@@ -380,9 +380,11 @@
 
   async function sendPrompt(): Promise<void> {
     const next = prompt;
-    if (!next.trim()) return;
+    const context = contextSnapshot();
+    if (!next.trim() || !session.canSendMessage()) return;
+    const sending = session.sendMessage(next, context, { composerMode });
     prompt = "";
-    await session.sendMessage(next, contextSnapshot(), { composerMode });
+    await sending;
   }
 
   function useExample(text: string): void {
@@ -603,25 +605,18 @@
 
             {#each visiblePendingFor(message.id) as pending (pendingIntentKey(pending))}
               <div class="intent-card">
-                {#if pending.kind === "ambiguous-candidates"}
-                  <span>选择一个结果</span>
+                {#if pending.kind === "ambiguous-candidates" || pending.kind === "resource-candidates"}
+                  <span>{pending.kind === "ambiguous-candidates" ? "选择一个结果" : "选择资料"}</span>
                   <div class="candidate-list">
                     {#each pending.candidates ?? [] as candidate (candidate.id)}
-                      <button type="button" onclick={() => void session.chooseCandidate(pending.messageId, candidate.id, pending.suspendKey)}>
+                      <button type="button" disabled={drawerState.sending} onclick={() => void session.chooseCandidate(pending.messageId, candidate.id, pendingIntentKey(pending))}>
                         <strong>{candidate.label}</strong>
                         {#if candidate.summary}<small>{candidate.summary}</small>{/if}
                       </button>
                     {/each}
-                  </div>
-                {:else if pending.kind === "resource-candidates"}
-                  <span>选择资料</span>
-                  <div class="candidate-list">
-                    {#each pending.candidates ?? [] as candidate (candidate.id)}
-                      <button type="button" onclick={() => void session.chooseCandidate(pending.messageId, candidate.id, pending.suspendKey)}>
-                        <strong>{candidate.label}</strong>
-                        {#if candidate.summary}<small>{candidate.summary}</small>{/if}
-                      </button>
-                    {/each}
+                    <button type="button" disabled={drawerState.sending} onclick={() => session.dismissPendingIntent(pending.messageId, pendingIntentKey(pending))}>
+                      取消并重新提问
+                    </button>
                   </div>
                 {:else if pending.kind === "authorization_changed"}
                   <span>{pending.authorizationChange?.message}</span>
@@ -731,7 +726,7 @@
         >
           搜索资源
         </button>
-        <button type="submit" class="primary-btn" disabled={!prompt.trim() || (drawerState.sending && !!drawerState.activeRun)}>
+        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending}>
           <Send size={14} color="#fff" />{drawerState.sending ? "发送中" : "发送"}
         </button>
       </div>

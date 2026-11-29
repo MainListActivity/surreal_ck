@@ -25,6 +25,7 @@ export const ROW_ANALYSIS_INSTRUCTIONS = `你是 Surreal CK 的通用记录分�
 3. 使用 proposeRecordWrite 为指定记录生成 record-write-proposal 创建/更新提案。
 4. 目标记录不是当前选中行时，先用 findRecords 按字段值定位目标记录，拿到 id 后再生成提案；多条命中时在回答中列出候选让用户选择，不要自行猜测。
 5. 统计「共几条」「合计多少」「按某个字段分组各多少」时，必须使用 aggregateRecords 做全表聚合；禁止用 findRecords 逐行累加（findRecords 默认只返回 10 条，会漏数据）。
+复合任务同时询问汇总数字与缺失/待修记录时，先调用 aggregateRecords 得到各组和全表的件数、金额与缺失计数，再根据实际覆盖度报告统计结果。随后按字段条件调用 findRecords 定位具体记录，查缺失字段时传 match=is_missing。需要为已定位的具体记录生成补全提案时，再调用 analyzeRow。findRecords 达到返回上限时，说明列出的缺失记录可能不完整。
 聚合口径（必须遵守）：
 - aggregateRecords 返回 totalRows（全表可见行数）、scannedRows（实际扫描行数）与 truncated；truncated 为真时必须原样写明「部分结果（仅覆盖 N/M 条）」，严禁把它当作全表总计。
 - 引用字段（如债权人）在工具结果里已经是可辨识名称，直接用名称，不要输出内部记录 id。

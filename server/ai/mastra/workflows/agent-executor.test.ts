@@ -65,6 +65,20 @@ describe("agent executor tool result translation", () => {
     });
   });
 
+  test("空候选或非数组候选不会暂停，也不会挡住后续有效候选", () => {
+    const invalidCalls = [[], null].map((candidates) => ({
+      toolName: "searchRecord",
+      result: { intent: { type: "ambiguous", candidates } },
+    }));
+    expect(deriveSuspendSignalFromToolCalls(invalidCalls)).toBeUndefined();
+
+    const candidates = [{ id: "ent_items:1", label: "张三" }, { id: "ent_items:2", label: "张三（复核）" }];
+    expect(deriveSuspendSignalFromToolCalls([
+      ...invalidCalls,
+      { toolName: "searchRecord", result: { intent: { type: "ambiguous", candidates } } },
+    ])).toEqual({ kind: "ambiguous", candidates });
+  });
+
   test("write-side tool intent becomes await-write-confirm", () => {
     const signal = deriveSuspendSignalFromToolCalls([
       {

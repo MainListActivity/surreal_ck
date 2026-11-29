@@ -6,6 +6,45 @@ function fakeLlm(jsonReply: string): RouterLlmCaller {
   return async () => jsonReply;
 }
 
+describe("router classifier 数据汇总与缺失记录", () => {
+  const summary = "按全部审查状态汇总件数和金额";
+  const lookup = "找出缺失审定金额的记录";
+  const text = `${summary}，并${lookup}`;
+
+  test("组合问句保留完整任务，修正被模型拆到图表和导航的计划", async () => {
+    const llm = fakeLlm(JSON.stringify([
+      { category: "dashboard", taskText: summary },
+      { category: "navigation", taskText: lookup },
+    ]));
+
+    expect(await classifyTask({ text, llmCaller: llm })).toEqual([{ category: "row-analysis", taskText: text }]);
+  });
+
+  test("保留显式跳转子任务，仅修正查找缺失字段的步骤", async () => {
+    const openWorkbook = { category: "navigation", taskText: "打开债权工作簿" };
+    const llm = fakeLlm(JSON.stringify([openWorkbook, { category: "navigation", taskText: lookup }]));
+
+    expect(await classifyTask({ text: `${openWorkbook.taskText}，然后${lookup}`, llmCaller: llm })).toEqual([
+      openWorkbook,
+      { category: "row-analysis", taskText: lookup },
+    ]);
+  });
+
+  test.each(["全表统计金额", "按状态分组计数", "筛选状态为待复核的记录", "查找缺失审定金额的记录并补全"])(
+    "%s 单独提问时也走行分析",
+    async (taskText) => {
+      const llmCaller = fakeLlm(JSON.stringify([{ category: "navigation", taskText }]));
+      expect(await classifyTask({ text: taskText, llmCaller })).toEqual([{ category: "row-analysis", taskText }]);
+    },
+  );
+
+  test("明确要生成统计图仍由仪表盘处理", async () => {
+    const taskText = `${summary}，并生成统计图`;
+    const plan = [{ category: "dashboard", taskText }];
+    expect(await classifyTask({ text: taskText, llmCaller: fakeLlm(JSON.stringify(plan)) })).toEqual(plan);
+  });
+});
+
 describe("router classifier 单意图分类", () => {
   test("'打开工作簿 X' 走 navigation 类目", async () => {
     const llm = fakeLlm(`[{"category":"navigation","taskText":"打开工作簿 X"}]`);
@@ -122,6 +161,19 @@ describe("router classifier 决策模型路径", () => {
     expect(plan).toEqual([{ category: "navigation", taskText: "打开理赔工作簿" }]);
     expect(llmCalled).toBe(false);
     expect(jev.getCalls()).toBe(1);
+  });
+
+  test("决策模型将汇总和缺失记录判为导航时，完整问句交给行分析", async () => {
+    const text = "按全部审查状态汇总件数和金额，并找出缺失审定金额的记录";
+    const jev = fakeJev(jevAnswers(0.05, "navigation", 0.9));
+
+    const plan = await classifyTask({
+      text,
+      llmCaller: fakeLlm("[]"),
+      decisionModel: jev.caller,
+      onJevDecision: silentLog,
+    });
+    expect(plan).toEqual([{ category: "row-analysis", taskText: text }]);
   });
 
   test("多意图（multi noul 达阈值）→ 回退 LLM 出完整 plan", async () => {

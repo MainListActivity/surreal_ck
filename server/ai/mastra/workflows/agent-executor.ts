@@ -60,6 +60,7 @@ export type AgentExecutorOptions = {
  * - `empty`：没有任何可见输出（含调了工具但无可确认产出的情形）。
  */
 export type AgentExecutorNoOutput = "reasoning-only" | "empty";
+export const NO_CANDIDATE_MATCH_TEXT = "没有找到匹配结果。请检查名称或换一个关键词。";
 
 /**
  * LLM 流中途失败（provider 断流 / 网关错误）的显式错误态。
@@ -338,7 +339,11 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     if (!text.trim() && !suspend) {
       // 无可见产出不静默：按是否走过推理通道归类；有明确原因时以原因收尾，否则交给调用方的契约文案。
       noOutput = finalCalls.length === 0 && reasoningSeen ? "reasoning-only" : "empty";
-      text = missReason ?? anchorReason ?? options.noOutputText ?? "";
+      const lastCall = finalCalls.at(-1);
+      const lastIntent = lastCall ? readToolIntent(lastCall) : null;
+      const searchMiss = lastIntent?.type === "ambiguous"
+        && Array.isArray(lastIntent.candidates) && lastIntent.candidates.length === 0;
+      text = missReason ?? anchorReason ?? (searchMiss ? NO_CANDIDATE_MATCH_TEXT : options.noOutputText) ?? "";
     } else if (missReason) {
       // 模型只是把上轮答复重讲一遍时，用明确的缺项说明替换它（JJI-012）。
       text = repeatsPreviousAnswer(text, memory?.lastAnswer) ? missReason : `${text}\n${missReason}`;
@@ -535,7 +540,7 @@ export function deriveConfirmedFromToolCalls(toolCalls: AiToolCallRecord[]): Sha
 /**
  * 可 suspend 的 intent 白名单（PG-1 诊断 §5.4-b navigation 死卡修复）。
  * 只有前端 AiDrawer 能渲染确认卡的类型才允许挂起：
- * ambiguous（候选卡）、非空行分析提案（RowPatchCard）、dashboard-draft（DashboardDraftCard）。
+ * 非空 ambiguous（候选卡）、非空行分析提案（RowPatchCard）、dashboard-draft（DashboardDraftCard）。
  * 其余 intent（navigation 的 navigate/open-*、resource-draft、rowPatch、legacy dashboardDraft）
  * 前端无确认入口，suspend 会渲染无按钮的"等待确认"死卡并卡住 run——一律跳过，
  * 由 agent 的文本输出如实收尾（navigation agent 指令本就要求先文字说明建议）。
@@ -548,6 +553,7 @@ export function deriveSuspendSignalFromToolCalls(toolCalls: AiToolCallRecord[]):
     if (!intent) continue;
     if (!SUSPENDABLE_INTENT_TYPES.has(intent.type)) continue;
     if (intent.type === "ambiguous") {
+      if (!Array.isArray(intent.candidates) || intent.candidates.length === 0) continue;
       return { kind: "ambiguous", candidates: intent.candidates };
     }
     // 空提案不 suspend：无可确认字段时出空卡片等于伪造提案，run 以文本如实收尾。

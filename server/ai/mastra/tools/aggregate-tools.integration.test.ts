@@ -8,6 +8,7 @@ import { RequestContext } from "@mastra/core/request-context";
 import { setExecutionContext } from "../execution-context";
 import { readSessionMemory, rememberAnswer, resolveSessionKey } from "../session/ai-session-memory";
 import { aggregateRecordsTool } from "./aggregate-tools";
+import { findRecordsTool } from "./row-analysis-tools";
 import {
   BANKRUPTCY_CLAIM_COLUMNS,
   BANKRUPTCY_CLAIMS,
@@ -211,6 +212,39 @@ describe("aggregateRecords against local SurrealDB fork", () => {
     expect(result.truncated).toBe(true);
     expect(result.coverage).toBe("partial");
     expect(result.coverageNotice).toContain("部分结果（仅覆盖 5/12 条）");
+  });
+
+  localTest("先汇总全部审查状态，再按缺失审定金额定位记录（0 元不算缺失）", async () => {
+    if (!db) throw new Error("integration database not initialized");
+    await db.query(`
+      UPDATE ent_claims:c08 SET reviewed_amount = 0;
+      UPDATE ent_claims:c02 SET reviewed_amount = NULL;
+      UPDATE ent_claims:c12 SET reviewed_amount = "";
+    `);
+    try {
+      const result = await runAggregate({
+        sheetId: "sheet:claims", groupBy: "审查状态", valueFields: ["申报金额", "审定金额"],
+      });
+      expect(result.totalRows).toBe(12);
+      expect(result.groups.reduce((sum, group) => sum + group.records, 0)).toBe(12);
+      expect(result.totals).toEqual({ declared_amount: TOTAL_DECLARED_AMOUNT, reviewed_amount: 2585000 });
+
+      const execute = findRecordsTool.execute as unknown as (
+        input: { sheetId: string; field: string; match: "is_missing" },
+        ctx: { requestContext: RequestContext },
+      ) => Promise<{ matches: Array<{ id: string }>; truncated: boolean }>;
+      const missing = await execute(
+        { sheetId: "sheet:claims", field: "审定金额", match: "is_missing" },
+        ctxWithSession(db),
+      );
+      expect(missing.matches.map(({ id }) => id).sort()).toEqual([
+        "ent_claims:c01", "ent_claims:c02", "ent_claims:c04", "ent_claims:c05",
+        "ent_claims:c09", "ent_claims:c10", "ent_claims:c12",
+      ]);
+      expect(missing.truncated).toBe(false);
+    } finally {
+      await db.query("UPDATE [ent_claims:c02, ent_claims:c08, ent_claims:c12] UNSET reviewed_amount");
+    }
   });
 
   localTest("按债权人分组：给出债权人名称而不是裸记录 id（JJI-010）", async () => {

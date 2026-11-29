@@ -46,10 +46,6 @@ function firstStatementRows<T>(queryResult: unknown): T[] {
   return Array.isArray(first) ? (first as T[]) : [];
 }
 
-function candidates(value: unknown): CandidateOption[] | undefined {
-  return Array.isArray(value) ? (value as CandidateOption[]) : undefined;
-}
-
 /** 持久化 suspendPayload（SuspendPayloadSchema 形状）→ 面向前端的 WorkflowSuspendedEvent。 */
 function suspendedEventFromPayload(runId: string, payload: unknown, suspendKey: string): WorkflowSuspendedEvent | undefined {
   const p = asRecord(payload);
@@ -58,11 +54,14 @@ function suspendedEventFromPayload(runId: string, payload: unknown, suspendKey: 
     case "await-write-confirm":
       return { kind: "await-write-confirm", runId, suspendKey, intent: p.intent as never };
     case "ambiguous":
-      return { kind: "ambiguous-candidates", runId, suspendKey, candidates: candidates(p.candidates) as never,
-        truncated: p.truncated === true ? true : undefined };
     case "resource-candidates":
-      return { kind: "resource-candidates", runId, suspendKey, candidates: candidates(p.candidates) as never,
-        truncated: p.truncated === true ? true : undefined };
+      if (!Array.isArray(p.candidates) || p.candidates.length === 0) return undefined;
+      return {
+        kind: p.kind === "ambiguous" ? "ambiguous-candidates" : p.kind,
+        runId, suspendKey,
+        candidates: p.candidates as CandidateOption[],
+        truncated: p.truncated === true ? true : undefined,
+      };
     case "manual-research":
       return { kind: "manual-research", runId, suspendKey, sessionId: String(p.sessionId ?? ""),
         workspaceId: String(p.workspaceId ?? ""), query: String(p.query ?? ""), resourceType: String(p.resourceType ?? "") };

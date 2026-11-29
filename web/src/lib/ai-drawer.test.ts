@@ -657,6 +657,137 @@ describe("AI 抽屉会话", () => {
   });
 });
 
+describe("候选卡收口与重新提问", () => {
+  const storageKey = "sck.ai.pending:acme";
+
+  function withStorage() {
+    const values = new Map<string, string>();
+    let nextRun = 0;
+    const h = harness({
+      pendingStorage: {
+        getItem: (key) => values.get(key) ?? null,
+        setItem: (key, value) => { values.set(key, value); },
+        removeItem: (key) => { values.delete(key); },
+      },
+      startChat: async () => ({ runId: `run-${++nextRun}`, streamUrl: "/stream", streamToken: "token" }),
+    });
+    return { ...h, values };
+  }
+
+  test.each(["ambiguous-candidates", "resource-candidates"] as const)("%s 空卡转换为未命中答复并允许重发", async (kind) => {
+    const h = withStorage();
+    await h.session.sendMessage("找不存在的结果", context());
+    expect(h.values.get(storageKey)).toBe("run-1");
+    h.emit({ kind: "chunk", runId: "run-1", text: "请先选择一个候选。" });
+    h.emit({ kind: "suspend", runId: "run-1", payload: { kind, runId: "run-1", candidates: [] } });
+
+    const state = h.session.snapshot();
+    expect(state.pendingIntents).toEqual([]);
+    expect(state.messages.at(-1)?.content).toStartWith("没有找到");
+    expect(state.activeRun).toBeNull();
+    expect(state.progressHint).toBeNull();
+    expect(state.sending).toBe(false);
+    expect(h.handles[0]?.closed).toBe(true);
+    expect(h.values.has(storageKey)).toBe(false);
+
+    await h.session.sendMessage("查找华辰建设有限公司", context());
+    expect(h.starts[1]?.message).toBe("查找华辰建设有限公司");
+    expect(h.values.get(storageKey)).toBe("run-2");
+  });
+
+  test("候选等待时直接发送精确名称，旧卡关闭且迟到事件无法复活", async () => {
+    const h = withStorage();
+    await h.session.sendMessage("查找华辰", context());
+    const event: ChatStreamEvent = {
+      kind: "suspend",
+      runId: "run-1",
+      payload: { kind: "ambiguous-candidates", runId: "run-1", candidates: [{ id: "creditor:a", label: "华辰" }] },
+    };
+    h.emit(event);
+    expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(false);
+
+    const sending = h.session.sendMessage("查找华辰建设有限公司", context());
+    expect(h.values.has(storageKey)).toBe(false);
+    await sending;
+    h.emit(event);
+
+    expect(h.starts.map(({ message }) => message)).toEqual(["查找华辰", "查找华辰建设有限公司"]);
+    expect(h.session.snapshot().pendingIntents).toMatchObject([{ dismissed: true }]);
+    expect(h.session.snapshot().activeRun?.runId).toBe("run-2");
+    expect(h.values.get(storageKey)).toBe("run-2");
+  });
+
+  test("按暂停键取消指定卡片，最后一张取消时释放恢复指针", async () => {
+    const h = withStorage();
+    await h.session.sendMessage("查找记录和资料", context());
+    h.emit({ kind: "suspend", runId: "run-1", payload: {
+      kind: "ambiguous-candidates", runId: "run-1", suspendKey: "execute-one#0", candidates: [{ id: "r:a", label: "A" }],
+    } });
+    h.emit({ kind: "suspend", runId: "run-1", payload: {
+      kind: "resource-candidates", runId: "run-1", suspendKey: "execute-one#1", candidates: [{ id: "resource_item:b", label: "资料 B" }],
+    } });
+
+    h.session.dismissPendingIntent("id-2", "execute-one#1");
+    expect(h.session.snapshot().pendingIntents.map(({ dismissed }) => dismissed)).toEqual([false, true]);
+    expect(h.values.get(storageKey)).toBe("run-1");
+    expect(h.session.snapshot().activeRun?.runId).toBe("run-1");
+
+    h.session.dismissPendingIntent("id-2");
+    expect(h.session.snapshot().pendingIntents.every(({ dismissed }) => dismissed)).toBe(true);
+    expect(h.session.snapshot().activeRun).toBeNull();
+    expect(h.values.has(storageKey)).toBe(false);
+    expect(h.resumes).toEqual([]);
+  });
+
+  test("请求未返回和流式输出时均拦截并发提交，断开后可以开始新提问", async () => {
+    const h = harness();
+    const first = h.session.sendMessage("查找记录", context());
+    expect(h.session.canSendMessage()).toBe(false);
+    await h.session.sendMessage("不应被提交的消息", context());
+    expect(h.starts).toHaveLength(1);
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "token" });
+    await first;
+    expect(h.session.canSendMessage()).toBe(false);
+    await h.session.sendMessage("流式输出时也不应提交", context());
+    expect(h.starts).toHaveLength(1);
+
+    h.disconnect();
+    expect(h.session.canSendMessage()).toBe(true);
+    await h.session.sendMessage("重新提问", context());
+    expect(h.starts[1]?.message).toBe("重新提问");
+  });
+
+  test("确认写请求进行时，保留旧提案并拦截新提问直到写入请求返回", async () => {
+    const write = deferred<unknown>();
+    const h = harness({ writeProposal: () => write.promise });
+    const first = h.session.sendMessage("分析当前记录", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "token" });
+    await first;
+    h.emit({ kind: "suspend", runId: "run-1", payload: {
+      kind: "await-write-confirm",
+      runId: "run-1",
+      suspendKey: "execute-one#0",
+      intent: { type: "row-patch-proposal", sheetId: "sheet:s1", recordId: "ent_items:r1", proposals: [] },
+    } });
+
+    const writing = h.session.confirmProposalWrite({ messageId: "id-2", suspendKey: "execute-one#0", values: { amount: 500 } });
+    expect(h.session.canSendMessage()).toBe(false);
+    await h.session.sendMessage("下一条提问", context());
+    expect(h.starts).toHaveLength(1);
+    expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(false);
+
+    write.resolve(undefined);
+    await expect(writing).resolves.toEqual({ ok: true });
+    expect(h.session.canSendMessage()).toBe(true);
+  });
+
+  test("候选卡提供取消按钮，表单确认可发送后才清空草稿", async () => {
+    const source = await Bun.file(new URL("../components/AiDrawer.svelte", import.meta.url)).text();
+    expect(source).toMatch(/pending.kind === "ambiguous-candidates" \|\| pending.kind === "resource-candidates"[\s\S]*?onclick=\{\(\) => session\.dismissPendingIntent\(pending\.messageId, pendingIntentKey\(pending\)\)\}[\s\S]*?取消并重新提问/);
+    expect(source).toMatch(/function sendPrompt\([\s\S]*?!session\.canSendMessage\(\)[\s\S]*?session\.sendMessage\(next,[\s\S]*?prompt = ""/);
+  });
+});
+
 
 test("LCA07 authorization_changed：页面保留操作卡，并按所选动作重新授权恢复", async () => {
   const h = harness();

@@ -59,7 +59,7 @@ import {
   type SubAgentExecutors,
 } from "./router-workflow";
 import type { RouterLlmCaller } from "./router-classifier";
-import { WorkflowSuspendedEventSchema, type AiContextSnapshot } from "@surreal-ck/shared";
+import { WorkflowSuspendedEventSchema, type AiContextSnapshot, type WorkflowSuspendedEvent } from "@surreal-ck/shared";
 
 const emptyContext: AiContextSnapshot = {
   route: { screen: "home" },
@@ -92,6 +92,41 @@ function makeRuntime(overrides: Partial<RouterRuntime>): RouterRuntime {
 describe("router workflow suspend & resume", () => {
   beforeEach(() => {
     workflowRows.clear();
+  });
+
+  test.each([
+    ["ambiguous", "navigation"],
+    ["resource-candidates", "resource-retrieval"],
+  ] as const)("%s 候选为空时以未命中文案结束，无暂停事件或栅栏", async (kind, category) => {
+    const events: WorkflowSuspendedEvent[] = [];
+    const queries: string[] = [];
+    const emptyStep = async () => ({ text: "", confirmed: {} });
+    const executors: SubAgentExecutors = {
+      navigation: emptyStep,
+      dashboard: emptyStep,
+      "row-analysis": emptyStep,
+      chitchat: emptyStep,
+      [category]: async () => ({
+        text: "找到多个候选，请选择。",
+        confirmed: {},
+        suspend: { kind, candidates: [] },
+      }),
+    };
+    const rc = new RequestContext();
+    rc.set(ROUTER_RUNTIME_KEY, makeRuntime({
+      executors,
+      planOverride: [{ category, taskText: "查找不存在的结果" }],
+      onSuspend: (event) => events.push(event),
+      surrealSession: { query: async (sql: string) => { queries.push(sql); return [[]]; } } as never,
+    }));
+
+    const run = await buildMastra().getWorkflow(ROUTER_WORKFLOW_ID).createRun();
+    const result = await run.start({ inputData: { text: "查找不存在的结果" }, requestContext: rc });
+
+    expect(result).toMatchObject({ status: "success", result: { finalText: expect.stringContaining("没有找到") } });
+    expect(events).toEqual([]);
+    expect(queries.some((sql) => sql.includes("chat_write_fence"))).toBe(false);
+    expect(workflowRows.get(run.runId)?.status).toBe("success");
   });
 
   test("executor 返回 suspend.ambiguous 时 workflow 状态为 suspended，候选写入 storage", async () => {
@@ -247,6 +282,41 @@ describe("router workflow suspend & resume", () => {
       expect(resumed.result.finalText).toContain("[1][2]");
     }
     expect(seenResourceIds).toEqual([["resource_item:r1", "resource_item:r2"]]);
+  });
+
+  test("恢复检索时返回空资源候选，以未命中文案结束本步", async () => {
+    const events: WorkflowSuspendedEvent[] = [];
+    const emptyStep = async () => ({ text: "", confirmed: {} });
+    const executors: SubAgentExecutors = {
+      navigation: emptyStep,
+      dashboard: emptyStep,
+      "row-analysis": emptyStep,
+      chitchat: emptyStep,
+      "resource-retrieval": async ({ selectedResourceIds }) => ({
+        text: "",
+        confirmed: {},
+        suspend: {
+          kind: "resource-candidates",
+          candidates: selectedResourceIds ? [] : [{ id: "resource_item:r1", label: "资料一" }],
+        },
+      }),
+    };
+    const rc = new RequestContext();
+    rc.set(ROUTER_RUNTIME_KEY, makeRuntime({
+      executors,
+      planOverride: [{ category: "resource-retrieval", taskText: "查找合同资料" }],
+      openContentSession: async () => { throw new Error("该测试只模拟已恢复的检索 executor"); },
+      onSuspend: (event) => events.push(event),
+    }));
+    const run = await buildMastra().getWorkflow(ROUTER_WORKFLOW_ID).createRun();
+    expect((await run.start({ inputData: { text: "查找合同资料" }, requestContext: rc })).status).toBe("suspended");
+
+    const result = await run.resume({
+      resumeData: { decision: { kind: "resource-candidates-chosen", resourceIds: ["resource_item:r1"] } },
+      requestContext: rc,
+    });
+    expect(result).toMatchObject({ status: "success", result: { finalText: expect.stringContaining("没有找到相关资料") } });
+    expect(events).toHaveLength(1);
   });
 
   test("manual-research suspend 通过 onSuspend 暴露 sessionId", async () => {

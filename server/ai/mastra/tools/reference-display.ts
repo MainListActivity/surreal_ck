@@ -1,5 +1,6 @@
 import { StringRecordId, type Surreal } from "surrealdb";
 import type { AiContextSnapshot } from "@surreal-ck/shared";
+import { isSafeIdentifier } from "./surreal-identifier";
 
 /**
  * 引用列的可读化（JJI-010）。
@@ -40,10 +41,6 @@ function firstStatementRows<T>(queryResult: unknown): T[] {
   if (!Array.isArray(queryResult)) return [];
   const first = queryResult[0];
   return Array.isArray(first) ? (first as T[]) : [];
-}
-
-function isSafeIdentifier(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
 }
 
 /**
