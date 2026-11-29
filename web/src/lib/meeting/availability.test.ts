@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { loadMeetingAvailability, meetingAvailabilityNotice, MEETING_DISABLED_REASON, CHECKING_AVAILABILITY, type MeetingAvailabilityProbes } from "./availability";
 import { MeetingRpcError } from "./rpc";
-import { meetingV2GuestSiteStatus } from "./v2";
 
 const ok = async () => "meeting_v1";
 const unavailable = async () => { throw new MeetingRpcError("unavailable"); };
@@ -9,7 +8,7 @@ const status503 = async () => { throw Object.assign(new Error("名册会议服�
 const offline = async () => { throw new TypeError("Failed to fetch"); };
 
 function probes(overrides: Partial<MeetingAvailabilityProbes> = {}): MeetingAvailabilityProbes {
-  return { daily: ok, guestMember: ok, guestSite: async () => 403, sfu: async () => ({ enabled: true, maxSeats: 50 }), roster: async () => [], ...overrides };
+  return { daily: ok, guest: async () => ({ guestEnabled: true }), sfu: async () => ({ enabled: true, maxSeats: 50 }), roster: async () => [], ...overrides };
 }
 
 describe("会议入口能力预检（JJI-015）", () => {
@@ -22,8 +21,7 @@ describe("会议入口能力预检（JJI-015）", () => {
   test("trial 工作区未启用：首屏即给出三个入口的禁用原因与开通方式", async () => {
     const value = await loadMeetingAvailability(probes({
       daily: unavailable,
-      guestMember: unavailable,
-      guestSite: async () => 503,
+      guest: unavailable,
       sfu: async () => ({ enabled: false, maxSeats: 0 }),
       roster: status503,
     }));
@@ -35,19 +33,21 @@ describe("会议入口能力预检（JJI-015）", () => {
     expect(meetingAvailabilityNotice(value, false)?.lines).not.toContain(MEETING_DISABLED_REASON.roster);
   });
 
-  test("访客站点未配置（guest 端点 503）即判访客会议未启用，不必等到入会", async () => {
-    const value = await loadMeetingAvailability(probes({ guestSite: async () => 503 }));
+  test("member capability 返回 guestEnabled: false 即判访客会议未启用，不必等到入会", async () => {
+    const value = await loadMeetingAvailability(probes({ guest: async () => ({ guestEnabled: false }) }));
     expect(value.guest).toBe("disabled");
     expect(value.daily).toBe("enabled");
   });
 
-  test("SFU 未开通时名册会议直接禁用", async () => {
-    const value = await loadMeetingAvailability(probes({ sfu: async () => ({ enabled: false, maxSeats: 0 }) }));
-    expect(value.roster).toBe("disabled");
+  test("名册以列表探测为准：SFU 关闭但名册服务可用时不禁用；未探测时按 SFU 推断", async () => {
+    const sfuOff = { sfu: async () => ({ enabled: false, maxSeats: 0 }) };
+    expect((await loadMeetingAvailability(probes(sfuOff))).roster).toBe("enabled");
+    expect((await loadMeetingAvailability(probes({ ...sfuOff, roster: undefined }))).roster).toBe("disabled");
+    expect((await loadMeetingAvailability(probes({ roster: status503 }))).roster).toBe("disabled");
   });
 
   test("网络失败只记 unknown，不误拦入口，并给出中文说明", async () => {
-    const value = await loadMeetingAvailability(probes({ daily: offline, guestSite: offline, sfu: offline, roster: offline }));
+    const value = await loadMeetingAvailability(probes({ daily: offline, guest: offline, sfu: offline, roster: offline }));
     expect(value).toMatchObject({ daily: "unknown", guest: "unknown", sfu: "unknown", roster: "unknown" });
     expect(meetingAvailabilityNotice(value, true)).toEqual({ tone: "info", lines: ["暂时无法确认会议能力是否已开通，入会失败时请稍后重试"] });
   });
@@ -57,14 +57,3 @@ describe("会议入口能力预检（JJI-015）", () => {
   });
 });
 
-describe("访客端点探测", () => {
-  test("无 body / 无凭据 POST /api/meeting/v2/guest，只读状态码", async () => {
-    const seen: Array<{ url: string; init?: RequestInit }> = [];
-    const status = await meetingV2GuestSiteStatus((async (url: RequestInfo | URL, init?: RequestInit) => {
-      seen.push({ url: String(url), init });
-      return new Response(null, { status: 503 });
-    }) as typeof fetch);
-    expect(status).toBe(503);
-    expect(seen).toEqual([{ url: "/api/meeting/v2/guest", init: { method: "POST", cache: "no-store", credentials: "omit" } }]);
-  });
-});

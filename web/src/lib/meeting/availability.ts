@@ -10,16 +10,15 @@ export type MeetingAvailability = {
   guest: CapabilityState;
   /** 私有大会与名册会议依赖的 SFU 服务。 */
   sfu: CapabilityState;
-  /** 名册会议管理服务（仅管理员探测）。 */
+  /** 名册会议管理服务：以名册列表探测为准（仅管理员）；未探测时按 SFU 推断。 */
   roster: CapabilityState;
   maxSeats: number;
 };
 
 export type MeetingAvailabilityProbes = {
   daily(): Promise<unknown>;
-  guestMember(): Promise<unknown>;
-  /** 返回访客端点的 HTTP 状态；503 表示部署未启用访客会议。 */
-  guestSite(): Promise<number>;
+  /** 已认证 V2 member capability；`guestEnabled === false` 表示部署未配置访客站点。 */
+  guest(): Promise<{ guestEnabled?: boolean }>;
   sfu(): Promise<{ enabled: boolean; maxSeats: number }>;
   roster?: () => Promise<unknown>;
 };
@@ -62,19 +61,19 @@ async function probe(run: () => Promise<unknown>): Promise<CapabilityState> {
 }
 
 export async function loadMeetingAvailability(probes: MeetingAvailabilityProbes): Promise<MeetingAvailability> {
-  const [daily, guestMember, guestSite, sfu, roster] = await Promise.all([
+  const [daily, guest, sfu, roster] = await Promise.all([
     probe(probes.daily),
-    probe(probes.guestMember),
-    withTimeout(probes.guestSite()).then((status) => (status === 503 ? "disabled" : "enabled") as CapabilityState, () => "unknown" as const),
+    withTimeout(probes.guest()).then(
+      (value): CapabilityState => (value.guestEnabled === false ? "disabled" : "enabled"),
+      stateOf,
+    ),
     withTimeout(probes.sfu()).then(
       (value) => ({ state: (value.enabled ? "enabled" : "disabled") as CapabilityState, maxSeats: value.enabled ? value.maxSeats : 0 }),
       (error: unknown) => ({ state: stateOf(error), maxSeats: 0 }),
     ),
-    probes.roster ? probe(probes.roster) : Promise.resolve<CapabilityState>("unknown"),
+    probes.roster ? probe(probes.roster) : Promise.resolve<CapabilityState>("checking"),
   ]);
-  const guest: CapabilityState = guestMember === "disabled" || guestSite === "disabled" ? "disabled"
-    : guestMember === "enabled" && guestSite === "enabled" ? "enabled" : "unknown";
-  return { daily, guest, sfu: sfu.state, roster: sfu.state === "disabled" ? "disabled" : roster, maxSeats: sfu.maxSeats };
+  return { daily, guest, sfu: sfu.state, roster: roster !== "checking" ? roster : sfu.state === "disabled" ? "disabled" : "unknown", maxSeats: sfu.maxSeats };
 }
 
 const HOW_TO_ENABLE = "请联系工作区管理员向平台运营申请开通会议能力后再试";

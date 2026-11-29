@@ -29,11 +29,11 @@ export async function meetingV2Request<T>(kind: "member" | "guest", command: Com
   return (await response.json()) as T;
 }
 
-/** 无副作用探测访客端点：服务或访客站点未配置时服务端先返回 503，其余（如 403）表示已启用。 */
-export async function meetingV2GuestSiteStatus(fetcher: typeof fetch = fetch): Promise<number> {
-  const response = await fetcher(`${endpoint}guest`, { method: "POST", cache: "no-store", credentials: "omit" });
-  return response.status;
-}
+export type MeetingV2Capability = { version: string; guestEnabled?: boolean };
+
+/** 已认证的 member capability；`guestEnabled` 表示部署是否配置了访客站点。 */
+export const meetingV2Capability = (): Promise<MeetingV2Capability> =>
+  meetingV2Request<MeetingV2Capability>("member", { op: "capability" }, AbortSignal.timeout(2200));
 
 export function createMeetingV2Rpc(kind: "member" | "guest", connection?: string): MeetingRpc {
   const send = <T>(op: string, data: Command = {}) => meetingV2Request<T>(kind, { ...data, op, connection }, AbortSignal.timeout(2200));

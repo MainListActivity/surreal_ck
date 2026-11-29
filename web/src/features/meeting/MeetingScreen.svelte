@@ -45,7 +45,7 @@
   } from "../../lib/meeting/rpc";
   import type { MeetingSource } from "../../lib/meeting/sdp";
   import { createMeetingV1Connection } from "../../lib/meeting/v1-connection";
-  import { createMeetingV2Rpc, isV2MeetingCode, meetingV2GuestSiteStatus } from "../../lib/meeting/v2";
+  import { createMeetingV2Rpc, isV2MeetingCode, meetingV2Capability } from "../../lib/meeting/v2";
   import {
     CHECKING_AVAILABILITY,
     loadMeetingAvailability,
@@ -95,6 +95,7 @@
   const workspace = $derived(getCurrentWorkspace());
   let rosterOpen = $state(false);
   let availability = $state<MeetingAvailability>(CHECKING_AVAILABILITY);
+  const dailyCreateDisabled = $derived(availability.daily === "disabled" && selectMeetingTopology("daily", expectedSeats) !== "sfu");
   const availabilityNotice = $derived(meetingAvailabilityNotice(availability, workspace?.role === "admin"));
   let rosterHostRoom = $state("");
 
@@ -148,8 +149,7 @@
     const slug = workspace?.role === "admin" ? workspace.slug : "";
     availability = await loadMeetingAvailability({
       daily: () => rpc.capability(),
-      guestMember: () => createMeetingV2Rpc("member").capability(),
-      guestSite: () => meetingV2GuestSiteStatus(),
+      guest: () => meetingV2Capability(),
       sfu: () => import("../../lib/meeting/sfu").then(({ meetingSfuApi }) => meetingSfuApi.availability()),
       roster: slug ? () => createRosterAdminApi(slug).list() : undefined,
     });
@@ -411,8 +411,8 @@
           <label for="meeting-expected-count">预计参会人数</label>
           <input id="meeting-expected-count" type="number" min="1" max={Math.max(4, sfuMaxSeats)} bind:value={expectedSeats} />
         {/if}
-        <button class="primary" data-testid="meeting-create" disabled={availability.daily === "disabled"}
-          title={availability.daily === "disabled" ? MEETING_DISABLED_REASON.daily : undefined} onclick={planMeeting}>
+        <button class="primary" data-testid="meeting-create" disabled={dailyCreateDisabled}
+          title={dailyCreateDisabled ? MEETING_DISABLED_REASON.daily : undefined} onclick={planMeeting}>
           <Video size={16} />立即开会
         </button>
         <button data-testid="meeting-create-guest" disabled={availability.guest === "disabled"}
