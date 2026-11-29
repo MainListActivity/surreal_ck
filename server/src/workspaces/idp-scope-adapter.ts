@@ -4,6 +4,7 @@ import {
   OidcUpstreamError,
   oidcUpstreamStatusFailure,
   parseOidcUpstreamJson,
+  resolveOidcUpstreamTimeoutMs,
   runOidcUpstreamTransport,
 } from "../oidc/upstream-fetch";
 import type { SurrealTokenScope } from "./workspace-scope";
@@ -41,7 +42,7 @@ async function requestScope(subjectToken: string, claims: Record<string, unknown
     throw new Error("IdP scope adapter is not configured");
   }
 
-  const signal = AbortSignal.timeout(env.OIDC_UPSTREAM_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(resolveOidcUpstreamTimeoutMs(env.OIDC_UPSTREAM_TIMEOUT_MS));
   const response = await runOidcUpstreamTransport(() => fetch(endpoint, {
     method: "POST",
     headers: {

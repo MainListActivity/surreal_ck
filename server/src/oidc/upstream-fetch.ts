@@ -1,3 +1,18 @@
+export const DEFAULT_OIDC_UPSTREAM_TIMEOUT_MS = 15_000;
+
+// 使用 Bun 和 Node 定时器共同支持的毫秒范围。
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
+
+function isValidTimeoutMs(value: number | undefined): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0 && value <= MAX_TIMER_DELAY_MS;
+}
+
+export function resolveOidcUpstreamTimeoutMs(envTimeoutMs?: number, overrideMs?: number): number {
+  if (isValidTimeoutMs(overrideMs)) return overrideMs;
+  if (isValidTimeoutMs(envTimeoutMs)) return envTimeoutMs;
+  return DEFAULT_OIDC_UPSTREAM_TIMEOUT_MS;
+}
+
 /** 与授权码代理使用相同的脱敏失败原因。 */
 export type OidcUpstreamFailureDetails =
   | { reason: "timeout" | "network" | "invalid_json" }

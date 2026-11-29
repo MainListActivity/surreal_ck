@@ -249,6 +249,28 @@ describe("IdP 换票故障分类", () => {
     leaseEndSeconds: 1780000900,
   });
 
+  test.each([
+    ["缺失", undefined],
+    ["NaN", Number.NaN],
+    ["零", 0],
+    ["负数", -1],
+    ["非整数", 1.5],
+    ["无穷大", Number.POSITIVE_INFINITY],
+    ["超过定时器上限", Number.MAX_SAFE_INTEGER],
+  ] as const)("超时配置为 %s 时两条换票路径使用默认值", async (_label, configured) => {
+    overrideEnv({ OIDC_UPSTREAM_TIMEOUT_MS: configured });
+    const timeout = spyOn(AbortSignal, "timeout");
+    stubFetch(async () => Response.json({ access_token: "fixture" }));
+
+    try {
+      const exchanged = { accessToken: "fixture", expiresIn: null };
+      await expect(Promise.all([exchangeWorkspace(), exchangeContentReader()])).resolves.toEqual([exchanged, exchanged]);
+      expect(timeout.mock.calls).toEqual([[15_000], [15_000]]);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   for (const [label, exchange] of [
     ["工作区", exchangeWorkspace],
     ["内容读取", exchangeContentReader],

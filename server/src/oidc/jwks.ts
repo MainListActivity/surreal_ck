@@ -1,9 +1,14 @@
 import { createRemoteJWKSet, customFetch, type FetchImplementation } from "jose";
 import { env } from "../env";
-import { OidcUpstreamError, oidcUpstreamStatusFailure, parseOidcUpstreamJson, runOidcUpstreamTransport } from "./upstream-fetch";
+import {
+  OidcUpstreamError,
+  oidcUpstreamStatusFailure,
+  parseOidcUpstreamJson,
+  resolveOidcUpstreamTimeoutMs,
+  runOidcUpstreamTransport,
+} from "./upstream-fetch";
 
-let cachedJwks: ReturnType<typeof createRemoteJWKSet> | null = null;
-let cachedUrl: string | null = null;
+let cachedJwks: { url: string; timeoutMs: number; keySet: ReturnType<typeof createRemoteJWKSet> } | undefined;
 
 const fetchJwks: FetchImplementation = async (url, options) => {
   const response = await runOidcUpstreamTransport(() => fetch(url, options), options.signal);
@@ -16,14 +21,17 @@ const fetchJwks: FetchImplementation = async (url, options) => {
 };
 
 export function getJwks() {
-  if (cachedJwks && cachedUrl === env.OIDC_JWKS_URL) {
-    return cachedJwks;
+  const url = env.OIDC_JWKS_URL;
+  const timeoutMs = resolveOidcUpstreamTimeoutMs(env.OIDC_UPSTREAM_TIMEOUT_MS);
+  if (cachedJwks && cachedJwks.url === url && cachedJwks.timeoutMs === timeoutMs) {
+    return cachedJwks.keySet;
   }
-  cachedUrl = env.OIDC_JWKS_URL;
-  cachedJwks = createRemoteJWKSet(new URL(env.OIDC_JWKS_URL), {
+  const keySet = createRemoteJWKSet(new URL(url), {
     [customFetch]: fetchJwks,
+    timeoutDuration: timeoutMs,
     cacheMaxAge: 5 * 60 * 1000,
     cooldownDuration: 30 * 1000,
   });
-  return cachedJwks;
+  cachedJwks = { url, timeoutMs, keySet };
+  return keySet;
 }

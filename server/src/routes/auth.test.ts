@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createApp } from "../app";
-import { overrideEnv } from "../env";
+import { env, overrideEnv } from "../env";
 import { createOidcOpsBrowserProxyFromEnv, createOidcTokenExchangeFromEnv } from "./auth";
 
 const originalConsoleError = console.error;
@@ -638,6 +638,7 @@ describe("OIDC upstream timeout and failure classification", () => {
   }
 
   test("reads OIDC_UPSTREAM_TIMEOUT_MS from the environment for both proxies", () => {
+    const previousEnv = env;
     overrideEnv({
       OIDC_UPSTREAM_TIMEOUT_MS: 4321,
       OIDC_CLIENT_ID: "web-client",
@@ -650,13 +651,7 @@ describe("OIDC upstream timeout and failure classification", () => {
       expect(createOidcTokenExchangeFromEnv()?.upstreamTimeoutMs).toBe(4321);
       expect(createOidcOpsBrowserProxyFromEnv()?.upstreamTimeoutMs).toBe(4321);
     } finally {
-      overrideEnv({
-        OIDC_UPSTREAM_TIMEOUT_MS: undefined,
-        OIDC_CLIENT_ID: undefined,
-        OIDC_CLIENT_SECRET: undefined,
-        OIDC_TOKEN_ENDPOINT: undefined,
-        OIDC_JWKS_URL: undefined,
-      });
+      overrideEnv(previousEnv);
     }
   });
 });
