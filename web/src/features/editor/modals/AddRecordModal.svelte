@@ -3,6 +3,7 @@
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
+  import { runEditorMutation } from "../lib/editor-structure.svelte";
   import RecordForm from "../components/RecordForm.svelte";
   import { coerceGridFieldValue, validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 
@@ -44,7 +45,7 @@
     fieldErrors = nextErrors;
     if (Object.keys(nextErrors).length) return;
 
-    const ok = await editorStore.saveRows([{ values }]);
+    const ok = await runEditorMutation(() => editorStore.saveRows([{ values }]));
     if (ok) editorUi.showAdd = false;
   }
 </script>

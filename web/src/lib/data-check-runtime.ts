@@ -15,6 +15,20 @@ export const DATA_CHECK_RULES_VERSION = "field-constraints-v1";
 
 export type DataCheckStatus = "processing" | "completed" | "partial" | "failed" | "cancelled";
 
+/** 运行状态的中文说法；界面不再直接暴露 completed / partial 等内部状态码（JJI-017）。 */
+export const DATA_CHECK_STATUS_LABELS: Record<DataCheckStatus, string> = {
+  processing: "进行中",
+  completed: "已完成",
+  partial: "部分完成",
+  failed: "失败",
+  cancelled: "已取消",
+};
+
+export function dataCheckStatusLabel(status: DataCheckStatus | string | null | undefined): string {
+  if (!status) return "未知";
+  return DATA_CHECK_STATUS_LABELS[status as DataCheckStatus] ?? String(status);
+}
+
 export type DataCheckFinding = {
   id: string;
   category: "required" | "format" | "duplicate_candidate" | "reference_missing" | "reference_unverifiable" | "consistency";
@@ -29,6 +43,16 @@ export type DataCheckFinding = {
   resolutionReason: string | null;
 };
 
+/** 单张智能表的扫描明细：扫了多少条、发现多少问题、是否失败（JJI-017）。 */
+export type DataCheckSheetBreakdown = {
+  sheetId: string;
+  sheetLabel: string;
+  scannedCount: number;
+  findingCount: number;
+  status: "completed" | "failed";
+  error: string | null;
+};
+
 export type DataCheckRunSnapshot = {
   id: string;
   status: DataCheckStatus;
@@ -39,9 +63,16 @@ export type DataCheckRunSnapshot = {
   error: string | null;
   findings: DataCheckFinding[];
   rulesVersion: string;
+  /**
+   * 各智能表的扫描计数明细。
+   *
+   * 运行记录本身是 SCHEMAFULL，没有存放明细的字段，因此明细只在本次运行内
+   * 有效；重新打开历史运行只回到汇总口径（界面会说明这一点）。
+   */
+  sheetBreakdown: DataCheckSheetBreakdown[];
 };
 
-type StoredSheet = { id?: unknown; table_name?: unknown; template_sheet_key?: unknown };
+type StoredSheet = { id?: unknown; table_name?: unknown; template_sheet_key?: unknown; label?: unknown };
 type StoredRun = {
   id?: unknown; status?: unknown; scanned_count?: unknown; total_count?: unknown;
   finding_count?: unknown; stale?: unknown; error?: unknown; rules_version?: unknown;
@@ -60,7 +91,7 @@ export function createDataCheckService(conn: SurrealConn) {
     onProgress?: (snapshot: DataCheckRunSnapshot) => void;
   }): Promise<DataCheckRunSnapshot> {
     const sheets = await conn.query<StoredSheet>(
-      "SELECT id, table_name, template_sheet_key FROM sheet WHERE workbook = $workbook ORDER BY id ASC",
+      "SELECT id, table_name, template_sheet_key, label FROM sheet WHERE workbook = $workbook ORDER BY id ASC",
       { workbook: toRecordId(input.workbookId) },
     );
     const selected = input.sheetIds?.length
@@ -90,6 +121,9 @@ export function createDataCheckService(conn: SurrealConn) {
     let failedSheets = 0;
     const errors: string[] = [];
     const findings: DataCheckFinding[] = [];
+    /** 每张智能表的扫描明细：扫了多少条、发现多少问题（JJI-017）。 */
+    const sheetBreakdown: DataCheckSheetBreakdown[] = [];
+    const findingCountBySheet = new Map<string, number>();
     const scannedByTemplateKey = new Map<string, ScannedTemplateSheet>();
     const sheetIdByTemplateKey = new Map<string, string>();
     for (const sheet of selected) {
@@ -137,6 +171,10 @@ export function createDataCheckService(conn: SurrealConn) {
         rule_key: candidate.ruleKey, rule_version: candidate.ruleVersion, record: candidate.recordId,
         sheet: candidate.sheetId, field: candidate.field, evidence_fingerprint: candidate.evidenceFingerprint,
       }));
+      findingCountBySheet.set(
+        candidate.sheetId,
+        (findingCountBySheet.get(candidate.sheetId) ?? 0) + 1,
+      );
     }
 
     try {
@@ -157,6 +195,7 @@ export function createDataCheckService(conn: SurrealConn) {
             onProgress: (sheetCount) => input.onProgress?.({
               id: runId, status: "processing", scannedCount: scannedCount + sheetCount,
               totalCount, findingCount: findings.length, stale, error: null, findings: [...findings], rulesVersion,
+              sheetBreakdown: sheetBreakdown.map((item) => ({ ...item })),
             }),
           });
           scannedCount += scan.scannedCount;
@@ -181,10 +220,27 @@ export function createDataCheckService(conn: SurrealConn) {
               }
             }
           }
+          sheetBreakdown.push({
+            sheetId,
+            sheetLabel: sheetLabelOf(sheet),
+            scannedCount: scan.scannedCount,
+            findingCount: findingCountBySheet.get(sheetId) ?? 0,
+            status: "completed",
+            error: null,
+          });
         } catch (cause) {
           if (cause instanceof DOMException && cause.name === "AbortError") throw cause;
           failedSheets += 1;
-          errors.push(`${sheetId}: ${safeError(cause)}`);
+          const message = safeError(cause);
+          errors.push(`${sheetId}: ${message}`);
+          sheetBreakdown.push({
+            sheetId,
+            sheetLabel: sheetLabelOf(sheet),
+            scannedCount: 0,
+            findingCount: findingCountBySheet.get(sheetId) ?? 0,
+            status: "failed",
+            error: message,
+          });
         } finally {
           await runtime?.close().catch(() => undefined);
         }
@@ -213,15 +269,24 @@ export function createDataCheckService(conn: SurrealConn) {
           });
         }
       }
+      // 模板跨记录规则的问题在扫描之后才落库，这里回填各表的问题计数。
+      for (const item of sheetBreakdown) {
+        item.findingCount = findingCountBySheet.get(item.sheetId) ?? item.findingCount;
+      }
       const status: DataCheckStatus = failedSheets === 0 ? "completed" : failedSheets === selected.length ? "failed" : "partial";
-      const snapshot = { id: runId, status, scannedCount, totalCount, findingCount: findings.length, stale, error: errors.join("；") || null, findings, rulesVersion };
+      const snapshot = {
+        id: runId, status, scannedCount, totalCount, findingCount: findings.length, stale,
+        error: errors.join("；") || null, findings, rulesVersion,
+        sheetBreakdown: sheetBreakdown.map((item) => ({ ...item })),
+      };
       await finishRun(conn, snapshot);
       return snapshot;
     } catch (cause) {
       const cancelled = cause instanceof DOMException && cause.name === "AbortError";
       const snapshot: DataCheckRunSnapshot = {
         id: runId, status: cancelled ? "cancelled" : "failed", scannedCount, totalCount,
-        findingCount: findings.length, stale: true, error: cancelled ? "用户已取消" : safeError(cause), findings, rulesVersion,
+        findingCount: findings.length, stale: true, error: cancelled ? "用户已取消" : safeError(cause),
+        findings, rulesVersion, sheetBreakdown: sheetBreakdown.map((item) => ({ ...item })),
       };
       await finishRun(conn, snapshot);
       return snapshot;
@@ -242,6 +307,7 @@ export function createDataCheckService(conn: SurrealConn) {
       findingCount: Number(run.finding_count ?? findings.length), stale: run.stale === true,
       error: run.error == null ? null : String(run.error), findings: findings.map(mapFinding),
       rulesVersion: String(run.rules_version ?? DATA_CHECK_RULES_VERSION),
+      sheetBreakdown: [],
     };
   }
 
@@ -312,4 +378,12 @@ async function loadTemplateRules(conn: SurrealConn, workbookId: string) {
 
 function safeError(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** 智能表显示名：取 sheet.label，缺省回落到 RecordId 短标识。 */
+function sheetLabelOf(sheet: StoredSheet): string {
+  const label = typeof sheet.label === "string" ? sheet.label.trim() : "";
+  if (label) return label;
+  const id = recordIdString(sheet.id);
+  return id ? id.split(":").pop() ?? id : "未命名智能表";
 }

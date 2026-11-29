@@ -7,6 +7,8 @@
   import { listReferenceTargets } from "../../../lib/reference-cache";
   import { getSurreal } from "../../../lib/surreal";
   import { editorUi } from "../lib/editor-ui.svelte";
+  import { runEditorMutation } from "../lib/editor-structure.svelte";
+  import { FIELD_TYPE_FORMULA_NOTE, FORMULA_SUPPORT_TEXT } from "../lib/editor-help-text";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
   import {
     buildGridFieldDraft,
@@ -129,7 +131,7 @@
     }
 
     const nextColumns = editorStore.columns.map((column) => column.key === fieldKey ? updatedField : column);
-    const ok = await editorStore.updateFields(nextColumns);
+    const ok = await runEditorMutation(() => editorStore.updateFields(nextColumns));
     if (ok) close();
   }
 
@@ -153,7 +155,7 @@
       ? `这会永久删除 ${plan.affectedRecordCount} 条记录中的「${plan.fieldLabel}」数据。`
       : `这会永久删除字段「${plan.fieldLabel}」。`;
     if (!globalThis.confirm(`${impact}\n此操作不可撤销，是否继续？`)) return;
-    const ok = await editorStore.confirmFieldRemoval(plan.token);
+    const ok = await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
     if (ok) close();
     else draftError = editorStore.saveError;
   }
@@ -236,6 +238,7 @@
                 if (fieldDraft) fieldDraft.fieldType = next as GridColumnDef["fieldType"];
               }}
             />
+            <small class="field-note" title={FORMULA_SUPPORT_TEXT}>{FIELD_TYPE_FORMULA_NOTE}</small>
           </label>
           <div class="toggle-card">
             <span>校验</span>
@@ -632,6 +635,12 @@
     margin-right: auto;
     color: var(--error);
     font-size: 12px;
+  }
+
+  .field-note {
+    color: var(--text-3);
+    font-size: 11px;
+    line-height: 1.45;
   }
 
   .hint {

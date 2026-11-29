@@ -5,6 +5,7 @@
   import { editorStore } from "../../lib/editor-store.svelte";
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../lib/permissions.svelte";
   import { editorUi } from "./lib/editor-ui.svelte";
+  import { renameSheetLabel, sheetDisplayLabel, sheetRenameError } from "./lib/editor-structure.svelte";
   import type { SheetMeta } from "../../lib/editor-store.svelte";
 
   let { onswitchsheet }: { onswitchsheet?: (sheetId: string) => void } = $props();
@@ -15,6 +16,7 @@
   let renamingSheetId = $state<string | null>(null);
   let renameDraft = $state("");
   let committingRename = $state(false);
+  let renameError = $state<string | null>(null);
   let renameInputEl = $state<HTMLInputElement | null>(null);
 
   async function openSheet(sheetId: string) {
@@ -42,6 +44,7 @@
     if (!canWriteSharedStructure) return;
     renamingSheetId = sheet.id;
     renameDraft = label;
+    renameError = null;
     await tick();
     renameInputEl?.focus();
     renameInputEl?.select();
@@ -50,6 +53,7 @@
   function cancelRenameSheet() {
     renamingSheetId = null;
     renameDraft = "";
+    renameError = null;
   }
 
   async function commitRenameSheet() {
@@ -62,9 +66,16 @@
       return;
     }
     committingRename = true;
-    const ok = await editorStore.renameSheet(id, next);
+    renameError = null;
+    // 改名与结构变更串行执行：改名没落库前，加列 / 加记录不会启动（JJI-009）。
+    const outcome = await renameSheetLabel(id, next);
     committingRename = false;
-    if (ok) cancelRenameSheet();
+    if (outcome.ok) {
+      cancelRenameSheet();
+      return;
+    }
+    // 失败时保留待提交名称并明确报错，不静默丢弃（JJI-009）。
+    renameError = outcome.error ?? "智能表改名未保存";
   }
 
   function handleRenameKeydown(event: KeyboardEvent) {
@@ -112,7 +123,8 @@
           <div class="empty-hint">暂无智能表</div>
         {/if}
         {#each editorStore.sheets as sheet, index (sheet.id)}
-          {@const label = sheet.label || `智能表${index + 1}`}
+          {@const label = sheetDisplayLabel(sheet.id, sheet.label || `智能表${index + 1}`)}
+          {@const renameFailure = sheetRenameError(sheet.id)}
           {#if renamingSheetId === sheet.id}
             <div
               class="nav-item editing"
@@ -150,6 +162,9 @@
                 <X size={13} />
               </button>
             </div>
+            {#if renameError}
+              <p class="rename-error" role="alert">{renameError}</p>
+            {/if}
           {:else}
             <div
               class="nav-item"
@@ -168,6 +183,9 @@
             >
               <Grid3x3 size={15} />
               <span>{label}</span>
+              {#if renameFailure}
+                <span class="rename-badge" title={renameFailure} aria-label={renameFailure}>!</span>
+              {/if}
               {#if canWriteSharedStructure}
                 <button
                   type="button"
@@ -411,5 +429,26 @@
     padding: 10px 12px;
     color: var(--text-3);
     font-size: 12px;
+  }
+
+  .rename-error {
+    margin: 2px 0 4px 34px;
+    color: var(--error);
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .rename-badge {
+    display: inline-flex;
+    width: 16px;
+    height: 16px;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: center;
+    border-radius: 8px;
+    background: var(--error);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 700;
   }
 </style>

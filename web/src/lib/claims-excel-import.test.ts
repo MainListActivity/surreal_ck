@@ -2,11 +2,15 @@ import { describe, expect, test } from "bun:test";
 import {
   buildLedgerXlsx,
   buildRosterXlsx,
+  describeClaimsFieldSpec,
+  detectClaimsFieldMapping,
   formatClaimsImportSummary,
   importCreditorRoster,
   importEnterpriseLedger,
+  LEDGER_FIELD_SPEC,
   parseLedgerWorkbook,
   parseRosterWorkbook,
+  ROSTER_FIELD_SPEC,
   validateLedgerRows,
   validateRosterRows,
   type ClaimsImportWriteResult,
@@ -148,6 +152,108 @@ describe("claims excel 逐行校验", () => {
   });
 });
 
+describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
+  test("官方表头逐列一致时判定为精确匹配", () => {
+    const detection = detectClaimsFieldMapping(
+      ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
+      ROSTER_FIELD_SPEC,
+    );
+    expect(detection.exact).toBe(true);
+    expect(detection.missing).toEqual([]);
+    expect(detection.unmapped).toEqual([]);
+    expect(detection.columns).toEqual({
+      subject_type: 0, name: 1, identity_code: 2, contact_name: 3, contact_channel: 4,
+    });
+  });
+
+  test("常见同义表头给出建议映射，并标出无法判定的列", () => {
+    const detection = detectClaimsFieldMapping(
+      ["类型", "债权人名称", "识别码", "联系人", "电话", "备注"],
+      ROSTER_FIELD_SPEC,
+    );
+    expect(detection.exact).toBe(false);
+    expect(detection.missing).toEqual([]);
+    expect(detection.columns).toEqual({
+      subject_type: 0, name: 1, identity_code: 2, contact_name: 3, contact_channel: 4,
+    });
+    expect(detection.unmapped).toEqual([{ index: 5, header: "备注" }]);
+  });
+
+  test("缺少必填列时如实报告，不做猜测", () => {
+    const detection = detectClaimsFieldMapping(["类型", "备注"], ROSTER_FIELD_SPEC);
+    expect(detection.missing).toEqual(["name", "identity_code"]);
+    expect(detection.columns.subject_type).toBe(0);
+  });
+
+  test("严格校验仍然拒绝别名表头，并说明官方要求与映射入口", () => {
+    const result = validateRosterRows([
+      ["类型", "债权人名称", "识别码", "联系人", "电话"],
+      ["企业", "华辰建设有限公司", "91320100MA01HC001X", "张明", "13800000000"],
+    ]);
+    expect(result.accepted).toEqual([]);
+    expect(result.rejected[0]?.field).toBe("header");
+    expect(result.rejected[0]?.reason).toContain("主体类型");
+    expect(result.rejected[0]?.reason).toContain("唯一识别码");
+    expect(result.rejected[0]?.reason).toContain("列映射");
+  });
+
+  test("人工确认映射后按官方字段校验并接受数据行", () => {
+    const detection = detectClaimsFieldMapping(
+      ["类型", "债权人名称", "识别码", "联系人", "电话"],
+      ROSTER_FIELD_SPEC,
+    );
+    const result = validateRosterRows([
+      ["类型", "债权人名称", "识别码", "联系人", "电话"],
+      ["企业", "华辰建设有限公司", "91320100MA01HC001X", "张明", "13800000000"],
+      ["企业", "缺联系人公司", "91320100MA01HC002Y", "", "13900000000"],
+    ], new Set(), { columns: detection.columns });
+
+    expect(result.accepted.map((row) => row.record.identity_code)).toEqual(["91320100MA01HC001X"]);
+    expect(result.accepted[0]!.record.subject_type).toBe("enterprise");
+    expect(result.accepted[0]!.record.name).toBe("华辰建设有限公司");
+    expect(result.accepted[0]!.record.contact_name).toBe("张明");
+    expect(result.rejected).toEqual([
+      { rowNumber: 3, field: "contact_name", reason: "企业行必须填写对接联系人" },
+    ]);
+  });
+
+  test("映射缺少必填字段时拒绝整份文件", () => {
+    const result = validateRosterRows([
+      ["类型", "债权人名称", "识别码"],
+      ["企业", "华辰建设有限公司", "91320100MA01HC001X"],
+    ], new Set(), { columns: { subject_type: 0, name: 1 } });
+    expect(result.accepted).toEqual([]);
+    expect(result.rejected[0]?.reason).toContain("唯一识别码");
+  });
+
+  test("账面别名映射同样可用，值校验不放宽", () => {
+    const detection = detectClaimsFieldMapping(
+      ["识别码", "本金金额", "利息", "合同编号", "备注说明"],
+      LEDGER_FIELD_SPEC,
+    );
+    const result = validateLedgerRows([
+      ["识别码", "本金金额", "利息", "合同编号", "备注说明"],
+      ["CODE-OK", "100000", "5000", "合同-001", ""],
+      ["CODE-OK", "-1", "0", "", ""],
+    ], new Set(["CODE-OK"]), { columns: detection.columns });
+
+    expect(result.accepted).toHaveLength(1);
+    expect(result.accepted[0]!.record.principal).toBe(100000);
+    expect(result.accepted[0]!.record.book_interest).toBe(5000);
+    expect(result.rejected).toEqual([
+      { rowNumber: 3, field: "principal", reason: "本金不能为负数" },
+    ]);
+  });
+
+  test("字段要求说明标出必填项", () => {
+    const text = describeClaimsFieldSpec(ROSTER_FIELD_SPEC);
+    expect(text).toContain("主体类型（必填）");
+    expect(text).toContain("唯一识别码（必填）");
+    expect(text).toContain("联系方式");
+    expect(describeClaimsFieldSpec(LEDGER_FIELD_SPEC)).toContain("本金（必填）");
+  });
+});
+
 describe("claims excel 写入（假连接）", () => {
   function createFakeConn(seedCodes: string[] = []) {
     const created: Array<{ table: string; data: Record<string, unknown> }> = [];
@@ -214,6 +320,31 @@ describe("claims excel 写入（假连接）", () => {
     expect(fake.created.map((row) => row.data.identity_code)).toEqual(["CODE-OK", "CODE-P"]);
     expect(result.workbookId).toBeTruthy();
     expect(fake.queries.some((q) => /table_name: \$rosterTable/.test(q.sql) || q.bindings?.rosterTable === "creditor_roster")).toBe(true);
+  });
+
+  test("按人工确认的映射导入别名表头的名册", async () => {
+    const fake = createFakeConn();
+    const buffer = buildRosterXlsx([
+      ["企业", "华辰", "CODE-OK", "张明", "138"],
+    ]);
+    const detection = detectClaimsFieldMapping(
+      ["类型", "债权人名称", "识别码", "联系人", "电话"],
+      ROSTER_FIELD_SPEC,
+    );
+    const result = await importCreditorRoster(fake.conn, buffer, {
+      mapping: { columns: detection.columns },
+      generateKey: (() => {
+        let n = 0;
+        return () => `k${++n}`;
+      })(),
+    });
+    expect(result.importedCount).toBe(1);
+    expect(fake.created[0]!.data).toMatchObject({
+      subject_type: "enterprise",
+      name: "华辰",
+      identity_code: "CODE-OK",
+      contact_name: "张明",
+    });
   });
 
   test("导入账面拒绝名册外识别码，成功行写入 enterprise_ledger", async () => {
