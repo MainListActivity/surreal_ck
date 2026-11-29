@@ -67,18 +67,19 @@ describe("JJI-023 顶栏不出现占位头像", () => {
 });
 
 describe("JJI-024 数字字段空值显示「—」", () => {
-  test("看板与画廊卡片用统一取值口径", async () => {
+  test("看板、画廊和详情标题用统一取值口径", async () => {
     const [kanban, gallery, detail] = await Promise.all([
       read("views/KanbanView.svelte"),
       read("views/GalleryView.svelte"),
       read("panels/DetailPanel.svelte"),
     ]);
     for (const view of [kanban, gallery, detail]) {
-      expect(view).toContain("formatFieldValue");
+      expect(view).toContain("formatColumnValue");
       expect(view).not.toContain('?? "0"');
     }
     for (const view of [kanban, gallery]) {
-      expect(view).toContain("formatAmountValue");
+      expect(view).toContain("formatAmountValue(row.values[cols.amount.key])");
+      expect(view).toContain("formatFieldValue(row.values[cols.date.key])");
     }
   });
 
@@ -87,6 +88,28 @@ describe("JJI-024 数字字段空值显示「—」", () => {
     expect(grid).toContain("isBlankFieldValue");
     expect(grid).toContain("grid-empty-cell");
     expect(grid).toContain("未填写");
+  });
+});
+
+describe("JJI-025 卡片和详情标题显示引用名称", () => {
+  for (const [label, path, rows] of [
+    ["画廊", "views/GalleryView.svelte", "cardRows"],
+    ["看板", "views/KanbanView.svelte", "groups.flatMap((group) => group.rows)"],
+  ]) {
+    test(`${label}批量预加载可见卡片的标题和副标题引用`, async () => {
+      const view = await read(path);
+      expect(view).toContain("formatColumnValue(row.values[cols.title.key], cols.title, referenceCache)");
+      expect(view).toContain("formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache)");
+      expect(view).toMatch(/\$effect\(\(\) => \{\s*preloadReferenceFields\(/);
+      expect(view).toContain(`preloadReferenceFields(${rows}, [cols.title, cols.secondary], referenceCache)`);
+    });
+  }
+
+  test("右侧详情面板预加载所选记录的标题引用", async () => {
+    const detail = await read("panels/DetailPanel.svelte");
+    expect(detail).toContain("formatColumnValue(selectedRow.values[cols.title.key], cols.title, referenceCache)");
+    expect(detail).toMatch(/\$effect\(\(\) => \{\s*if \(selectedRow\) preloadReferenceFields\(/);
+    expect(detail).toContain("preloadReferenceFields([selectedRow], [cols.title], referenceCache)");
   });
 });
 
