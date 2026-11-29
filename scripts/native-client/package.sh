@@ -88,6 +88,9 @@ case "$target" in
     app_version=$(python -c 'import json; print(json.load(open("native-client/nsh.json"))["version"])')
     printf '%s\n' "$app_version" > "$out/raw/$app_name/release-version.txt"
     python scripts/native-client/check-version.py "$out/raw/$app_name/release-version.txt"
+    # 运行依赖：清单必须覆盖打包产物的动态库；说明与启动前自检随包发布。
+    python scripts/native-client/check-linux-runtime-deps.py verify-app "$out/raw/$app_name"
+    python scripts/native-client/check-linux-runtime-deps.py render "$out/raw/$app_name" --dist "$out"
     tar -czf "$archive" -C "$out/raw" "$app_name"
     cp "$archive" "$out/SurrealCK-linux-$(uname -m).tar.gz" ;;
   macos)

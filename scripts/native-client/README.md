@@ -7,7 +7,19 @@
 - `nsh package native-client --target macos` 只生成 ad-hoc 签名 `.app`，`--sign` 不能代替 macOS Developer ID 签名。脚本另外生成带 Applications 链接的 DMG，分别构建 Apple Silicon 与 Intel。
 - `--target windows` 仅生成可执行程序目录与 ZIP，脚本使用 GitHub Windows runner 已安装的 Inno Setup 6 生成每用户安装器，包含卸载程序，不要求管理员权限。
 - `--target android --abi arm64-v8a --abi x86_64` 生成可安装 APK，支持现代真机与 x86_64 模拟器，实测最低 Android 9/API 28（以最终 APK manifest 为准）。SDK 35 / build-tools 35.0.1 / NDK 29.0.14206865 固定。非 32 位 ARM 包。
-- Linux 输出 GTK4 可执行目录的 tar.gz，需要系统 GTK4 运行库，不声称是全静态包。
+- Linux 输出 GTK4 可执行目录的 tar.gz，需要系统 GTK4 运行库，不声称是全静态包。依赖声明与自检方式见 [Linux 运行依赖](#linux-运行依赖)。
+
+## Linux 运行依赖
+
+Linux 发行物不是全静态包：解包后直接运行会由动态链接器装载 GTK4 一代的系统运行库，缺库时进程在界面出现前就以退出码 127 结束，用户看不到任何提示。依赖声明只有一处来源：`scripts/native-client/linux-runtime-deps.json`。
+
+- 支持的发行版：Debian 13 (trixie) x86_64、Ubuntu 24.04 LTS (noble) x86_64。其他基于 Debian/Ubuntu 的发行版一般可用，但未做验收，不在此承诺。
+- 运行库安装：`sudo apt-get update && sudo apt-get install -y --no-install-recommends <清单里的 APT 包>`。清单覆盖 GTK4、graphene、cairo（含 script interpreter）、pango、glib、gdk-pixbuf、atk、wayland、X11、GStreamer 基础库以及 `liblzo2` 等。
+- 启动前自检：包内 `check-deps.sh` 用 `ldd` 检查运行库是否齐全，缺库时打印缺少的库名与上面的安装命令并以非零状态退出；它不启动应用，也不联网。
+- 包内说明：包内 `DEPENDENCIES.md` 给出同样的发行版、依赖、运行方式与缺库处理。
+- 发布页：Linux 发行物附带 `linux-<runner>-runtime-dependencies.md` 与 `.json`，随发布证据公开在 Release 上。
+
+打包与验收：`package.sh linux` 在生成归档前用 `check-linux-runtime-deps.py verify-app` 核对清单覆盖打包产物的每个动态库，未覆盖即失败；CI 另在 `debian:13` 干净容器里解包归档、只安装清单里的 APT 包，再用 `ldd` 证明没有缺失库，并运行包内自检脚本。这不改变打包与签名契约：清单只描述系统运行依赖，不参与更新策略签名，发布资产集合与校验流程保持原样。
 
 ## 客户端构建约定
 

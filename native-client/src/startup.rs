@@ -4,21 +4,38 @@ use surreal_ck_native_updater::runtime::{self, Progress, StartupOutcome};
 pub enum Event {
     Status(String),
     Ready,
+    /// 终态失败：门禁保持关闭。界面必须给出中文原因与脱敏提示，并允许重新检查。
+    /// 失败原因与提示来自信任核心，不含原始错误串、主机、地址或密钥。
+    Failed {
+        reason: String,
+        hint: String,
+    },
+}
+/// 发送终态失败：一次检查结束，界面据此恢复「重新检查更新」的可点状态。
+fn failed(tx: &async_channel::Sender<Event>, reason: &str, hint: &str) {
+    let _ = tx.send_blocking(Event::Failed {
+        reason: reason.to_owned(),
+        hint: hint.to_owned(),
+    });
 }
 pub fn start(data_dir: Option<PathBuf>) -> async_channel::Receiver<Event> {
     let (tx, rx) = async_channel::bounded(16);
     std::thread::spawn(move || {
         let config = option_env!("SURREAL_UPDATE_CONFIG_JSON");
         if config.is_none() {
-            let _ = tx.send_blocking(Event::Status(
-                "尚未配置可信更新服务，暂不能打开应用。".into(),
-            ));
+            failed(
+                &tx,
+                surreal_ck_native_updater::UpdateError::NotConfigured.reason(),
+                surreal_ck_native_updater::UpdateError::NotConfigured.hint(),
+            );
             return;
         }
         let Some(dir) = data_dir else {
-            let _ = tx.send_blocking(Event::Status(
-                "无法访问应用私有目录，更新验证已停止。".into(),
-            ));
+            failed(
+                &tx,
+                "无法访问应用私有目录，更新验证已停止。",
+                "请确认应用数据目录可写后重新启动应用。签名校验始终启用，应用保持锁定。",
+            );
             return;
         };
         let result = (|| {
@@ -58,25 +75,48 @@ pub fn start(data_dir: Option<PathBuf>) -> async_channel::Receiver<Event> {
                 ));
             }
             Ok(StartupOutcome::RestartRequired(path)) => {
-                if let Err(error) = runtime::restart_linux(&path) {
-                    let _ = tx.send_blocking(Event::Status(format!(
-                        "无法重新启动，应用保持锁定：{error}"
-                    )));
+                if let Err(_error) = runtime::restart_linux(&path) {
+                    failed(
+                        &tx,
+                        "更新已安装，但无法自动重新启动。",
+                        "请手动退出并重新启动应用以完成更新。签名校验已通过，应用在重启前保持锁定。",
+                    );
                 }
             }
-            Err(runtime::RuntimeError::SystemConsentRequired) => {
-                let _ = tx.send_blocking(Event::Status(
-                    "Android需要系统安装授权，应用保持锁定。请在系统设置授权后重新启动。".into(),
-                ));
-            }
             Err(error) => {
-                let _ = tx.send_blocking(Event::Status(format!(
-                    "更新验证未完成，应用保持锁定：{error}"
-                )));
+                failed(&tx, error.reason(), error.hint());
             }
         }
     });
     rx
+}
+
+/// 更新检查来源：生产恒为编译时固化的信任配置与真实网络。
+/// 单元测试可注入可控来源，验证失败后的重试路径；生产不使用该入口。
+pub fn source() -> async_channel::Receiver<Event> {
+    #[cfg(test)]
+    if let Some(fake) = test_source::get() {
+        return fake();
+    }
+    start(private_data_dir())
+}
+#[cfg(test)]
+pub(crate) mod test_source {
+    use super::Event;
+    use std::sync::{Arc, Mutex};
+    /// 可注入的更新来源：每次调用都应发起一次真实检查。
+    pub(crate) type Fake = Arc<dyn Fn() -> async_channel::Receiver<Event> + Send + Sync>;
+    static SOURCE: Mutex<Option<Fake>> = Mutex::new(None);
+    pub(crate) fn set(fake: Option<Fake>) {
+        let mut slot = SOURCE.lock().unwrap_or_else(|error| error.into_inner());
+        *slot = fake;
+    }
+    pub(crate) fn get() -> Option<Fake> {
+        SOURCE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
 }
 
 /// Android 0.4.0 Rust API 尚未暴露 Context.filesDir，缺原生桥时拒绝猜测沙箱路径。
@@ -318,6 +358,7 @@ mod callback_tests {
     fn status(receiver: &async_channel::Receiver<Event>) -> String {
         match receiver.recv_blocking().expect("status event") {
             Event::Status(text) => text,
+            Event::Failed { reason, .. } => reason,
             Event::Ready => panic!("callback must never unlock the application"),
         }
     }

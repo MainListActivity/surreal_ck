@@ -80,6 +80,52 @@ pub enum GateStatus {
     UpdateRequired(Release),
     Ready,
 }
+impl UpdateError {
+    /// 面向用户的中文失败原因：完整一句，不含密钥、内部地址或调试串。
+    /// 界面只显示这句话；排查提示见 [`UpdateError::hint`]。
+    pub fn reason(&self) -> &'static str {
+        match self {
+            UpdateError::NotConfigured => "尚未配置可信更新服务，暂不能打开应用。",
+            UpdateError::NetworkUnavailable => "无法连接更新服务，未能获取可信更新策略。",
+            UpdateError::InvalidEnvelope => "更新策略数据无法解析。",
+            UpdateError::InvalidSignature => "更新策略签名校验未通过。",
+            UpdateError::InvalidPolicy => "更新策略内容不符合约定。",
+            UpdateError::WrongApplication => "更新策略不属于本应用。",
+            UpdateError::Expired => "更新策略已过期。",
+            UpdateError::ClockRollback => "检测到系统时间回退。",
+            UpdateError::PolicyRollback => "检测到更新策略版本回退。",
+            UpdateError::UnsupportedTarget => "没有适用于当前系统的更新。",
+            UpdateError::InvalidVersion => "版本号不符合约定。",
+            UpdateError::Downgrade => "拒绝降级安装。",
+            UpdateError::UnsafeDownload => "下载地址不符合安全要求。",
+            UpdateError::ArtifactMismatch => "更新文件校验不一致。",
+            UpdateError::NativeInstallationRequired => "更新尚未通过平台签名验证。",
+        }
+    }
+    /// 面向用户的脱敏排查提示：只给可操作步骤，不含主机、地址、密钥或原始错误串。
+    pub fn hint(&self) -> &'static str {
+        match self {
+            UpdateError::NetworkUnavailable => {
+                "请检查网络连接、代理与防火墙设置后点击「重新检查更新」。签名校验始终启用，失败时应用保持锁定。"
+            }
+            UpdateError::NotConfigured => {
+                "当前版本未内置可信更新服务，请安装正式发行版本或联系管理员。应用保持锁定。"
+            }
+            UpdateError::Expired | UpdateError::PolicyRollback | UpdateError::ClockRollback => {
+                "请连接网络获取最新更新策略后点击「重新检查更新」。应用保持锁定。"
+            }
+            UpdateError::InvalidSignature
+            | UpdateError::InvalidEnvelope
+            | UpdateError::InvalidPolicy
+            | UpdateError::WrongApplication => {
+                "更新策略未通过安全校验，已阻止进入。请点击「重新检查更新」或联系管理员。应用保持锁定。"
+            }
+            _ => {
+                "请点击「重新检查更新」重试；若仍失败请联系管理员。签名校验始终启用，应用保持锁定。"
+            }
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Acceptance {
     pub sequence: u64,

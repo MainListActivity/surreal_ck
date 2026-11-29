@@ -21,6 +21,8 @@ mod enterprise_tools;
 mod file_dialogs;
 mod file_ui;
 mod first_screen;
+#[cfg(all(test, not(manual_update_preview)))]
+mod gate_ui_tests;
 #[cfg(manual_update_preview)]
 mod github_update_ui;
 mod identity_ui;
@@ -47,6 +49,8 @@ mod roster_ui;
 #[cfg_attr(manual_update_preview, allow(dead_code))]
 mod startup;
 mod ui;
+#[cfg_attr(manual_update_preview, allow(dead_code))]
+mod update_gate;
 mod verification_ui;
 use bridge::{Command, Update};
 use nsh_base::theme;
@@ -1235,10 +1239,9 @@ pub fn App() -> impl IntoElement {
 pub fn App() -> impl IntoElement {
     apply_theme();
     let ready = signal(false);
-    let status = signal("正在验证更新…".to_owned());
-    let can_retry = signal(false);
+    let gate = signal(update_gate::GateState::default());
     let update_viewport_height = signal(0.0_f32);
-    check_update(ready, status, can_retry);
+    check_update(ready, gate);
     view()
         .flex_1()
         .child(when(
@@ -1269,11 +1272,24 @@ pub fn App() -> impl IntoElement {
                                     .gap_4()
                                     .child(image(ui::brand()).w(px(64.0)).h(px(64.0)))
                                     .child(text("吉吉 · 安全更新").text_size(px(24.0)))
-                                    .child(text(move || status.get()))
+                                    .child(text(move || gate.get().status))
+                                    .child(when(
+                                        move || !gate.get().hint.is_empty(),
+                                        move || {
+                                            text(move || gate.get().hint)
+                                                .text_color(move || theme().muted_foreground)
+                                        },
+                                    ))
                                     .child(ui::action(
                                         "重新检查更新",
-                                        move || !can_retry.get(),
-                                        move || check_update(ready, status, can_retry),
+                                        move || !gate.get().can_retry,
+                                        move || {
+                                            // 检查进行中不接受重复点击；按钮本身此时也是禁用的。
+                                            if gate.get_untracked().in_flight {
+                                                return;
+                                            }
+                                            check_update(ready, gate);
+                                        },
                                     ))
                                     .child(
                                         text("更新完成前不可进入协作空间。")
@@ -1286,20 +1302,33 @@ pub fn App() -> impl IntoElement {
         .child(when(move || ready.get(), collaboration))
 }
 
+/// 发起一次更新检查：只有可信策略校验通过才解除锁定。
+/// 失败时保持锁定并恢复「重新检查更新」的可点状态，等待用户重试。
 #[cfg(not(manual_update_preview))]
-fn check_update(ready: Signal<bool>, status: Signal<String>, can_retry: Signal<bool>) {
+fn check_update(ready: Signal<bool>, gate: Signal<update_gate::GateState>) {
     ready.set(false);
-    can_retry.set(false);
-    status.set("正在验证更新…".into());
-    let events = startup::start(startup::private_data_dir());
+    gate.update(|state| state.begin_check());
+    let events = startup::source();
     spawn(async move {
+        let mut terminal = false;
         while let Ok(event) = events.recv().await {
             match event {
-                startup::Event::Status(text) => status.set(text),
-                startup::Event::Ready => ready.set(true),
+                startup::Event::Status(text) => gate.update(|state| state.on_status(text)),
+                startup::Event::Ready => {
+                    terminal = true;
+                    gate.update(|state| state.on_ready());
+                    ready.set(true);
+                }
+                startup::Event::Failed { reason, hint } => {
+                    terminal = true;
+                    gate.update(|state| state.on_failed(reason, hint));
+                }
             }
         }
-        can_retry.set(!ready.get_untracked());
+        // 通道关闭却没有终态：同样保持锁定并允许重新检查。
+        if !terminal {
+            gate.update(|state| state.on_interrupted());
+        }
     });
 }
 

@@ -169,6 +169,7 @@ jobs:
           python scripts/native-client/test_android_smoke.py
           python scripts/native-client/test_windows_smoke.py
           python scripts/native-client/test_media_runtime.py
+          python scripts/native-client/test_linux_runtime_deps.py
       - name: Install Linux build libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y clang llvm libgtk-4-dev libclang-dev libssl-dev pkg-config ffmpeg libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
@@ -334,6 +335,15 @@ jobs:
             unset ANDROID_KEYSTORE_BASE64
           fi
           bash scripts/native-client/package.sh '${{ matrix.target }}'
+      - name: Verify Linux runtime dependencies in a clean Debian 13 container
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          # Unpack the shipped archive in a clean container, install only the
+          # declared APT packages and prove every runtime library resolves.
+          archive=$(find dist/native-client/linux -maxdepth 1 -name 'SurrealCK-linux-*.tar.gz' -print -quit)
+          test -n "$archive"
+          python scripts/native-client/check-linux-runtime-deps.py verify-package "$archive" --container debian:13
       - name: Delete temporary macOS signing keychain
         if: always() && steps.macos-signing.outputs.ready == 'true'
         shell: bash

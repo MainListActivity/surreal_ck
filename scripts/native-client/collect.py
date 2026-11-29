@@ -48,7 +48,17 @@ elif target == 'android':
     evidence_path = dest / f'{target}-{runner}-package-evidence.json'
     shutil.copy2(evidence, evidence_path)
 manifest = dest / f'{target}-{runner}-SHA256SUMS.txt'
-manifest.write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in [*(dest / f.name for f in files), status, receipt_path, *([evidence_path] if evidence_path else [])]), encoding='utf-8')
+extra = []
+if target == 'linux':
+    # Linux 发行物不是全静态包：运行依赖说明随发布资产一起公开。
+    for name in ('linux-runtime-dependencies.md', 'linux-runtime-dependencies.json'):
+        note = source / name
+        if not note.is_file():
+            raise SystemExit('Linux runtime dependency note is required')
+        copied = dest / f'{target}-{runner}-runtime-dependencies{note.suffix}'
+        shutil.copy2(note, copied)
+        extra.append(copied)
+manifest.write_text(''.join(f'{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n' for p in [*(dest / f.name for f in files), status, receipt_path, *([evidence_path] if evidence_path else []), *extra]), encoding='utf-8')
 
 config_path = pathlib.Path('native-client/nsh.json')
 if config_path.exists():

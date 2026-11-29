@@ -60,6 +60,40 @@ impl std::fmt::Display for RuntimeError {
         write!(f, "{self:?}")
     }
 }
+impl RuntimeError {
+    /// 面向用户的中文失败原因：不含原始错误串、io 细节、主机或地址。
+    /// `Io` 只给固定文案，避免把本地路径或系统信息带给用户。
+    pub fn reason(&self) -> &'static str {
+        match self {
+            RuntimeError::Security(error) => error.reason(),
+            RuntimeError::Io(_) => "本地数据读写失败。",
+            RuntimeError::InvalidState => "更新状态异常。",
+            RuntimeError::Busy => "另一个更新检查正在进行。",
+            RuntimeError::UnsafeArchive => "更新包内容不安全。",
+            RuntimeError::UnsupportedInstaller => "当前系统不支持该更新安装方式。",
+            RuntimeError::SystemConsentRequired => "需要系统安装授权。",
+            RuntimeError::DownloadFailed => "更新文件下载失败。",
+        }
+    }
+    /// 面向用户的脱敏排查提示：不含主机、地址、密钥或原始错误串。
+    pub fn hint(&self) -> &'static str {
+        match self {
+            RuntimeError::Security(error) => error.hint(),
+            RuntimeError::SystemConsentRequired => {
+                "请在系统设置中允许安装更新后重新启动应用。签名校验始终启用，应用保持锁定。"
+            }
+            RuntimeError::Busy => {
+                "请稍候再次点击「重新检查更新」。签名校验始终启用，应用保持锁定。"
+            }
+            RuntimeError::DownloadFailed => {
+                "请检查网络连接后点击「重新检查更新」。签名校验始终启用，应用保持锁定。"
+            }
+            _ => {
+                "请点击「重新检查更新」重试；若仍失败请联系管理员。签名校验始终启用，应用保持锁定。"
+            }
+        }
+    }
+}
 impl std::error::Error for RuntimeError {}
 impl From<std::io::Error> for RuntimeError {
     fn from(e: std::io::Error) -> Self {

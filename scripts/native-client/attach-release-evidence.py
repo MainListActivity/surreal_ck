@@ -15,7 +15,7 @@ if report.get('result') != 'online-policy-and-public-artifact-bytes-match':
     raise SystemExit('Successful final online preflight required')
 assets = json.loads(subprocess.check_output(['gh','release','view',tag,'--json','assets'],text=True))['assets']
 existing = {a['name'] for a in assets}
-suffixes = ('-build-receipt.json','-assets.json','-SHA256SUMS.txt','-signing-status.txt')
+suffixes = ('-build-receipt.json','-assets.json','-SHA256SUMS.txt','-signing-status.txt','-runtime-dependencies.md','-runtime-dependencies.json')
 for file in sorted(root.iterdir()):
     if not file.is_file() or not (file.name.endswith(suffixes) or file.name in ('online-policy-preflight.json','android-apk-verification.txt')):
         continue
