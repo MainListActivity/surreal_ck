@@ -85,6 +85,19 @@ describe("POST /api/workspaces/:slug/office/bootstrap", () => {
     expect(calls).toHaveLength(0);
   });
 
+  test("只挂在 /api 前缀下：缺 /api 的路径不命中 bootstrap（生产由 Pages 静态域接住并回 405）", async () => {
+    const { app, calls } = appWith({ kind: "ok", employeeId: "user:ve_pm", outcome: "completed", triggerId: "t", taskId: "office_task:pm_initial" });
+    const res = await app.fetch(post("/workspaces/acme/office/bootstrap"));
+    expect(res.status).toBe(404);
+    expect(calls).toHaveLength(0);
+  });
+
+  test("错误体为 { error: { code, message } }，前端据此给出中文提示", async () => {
+    const { app } = appWith({ kind: "meta-incomplete", missing: ["goal"] });
+    const body = await (await app.fetch(post("/api/workspaces/acme/office/bootstrap"))).json();
+    expect(body).toEqual({ error: { code: "office-meta-incomplete", message: "office_meta 未就绪：缺少 goal" } });
+  });
+
   test("未知 workspace slug → 404", async () => {
     const { app } = appWith({ kind: "workspace-not-found" });
     const res = await app.fetch(post("/api/workspaces/ghost/office/bootstrap"));

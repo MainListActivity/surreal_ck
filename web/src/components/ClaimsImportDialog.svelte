@@ -1,12 +1,20 @@
 <script lang="ts">
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
+    describeClaimsFieldSpec,
+    detectClaimsFieldMapping,
     formatClaimsImportSummary,
     importCreditorRoster,
     importEnterpriseLedger,
+    LEDGER_FIELD_SPEC,
     LEDGER_TEMPLATE_PATH,
+    ROSTER_FIELD_SPEC,
     ROSTER_TEMPLATE_PATH,
+    type ClaimsFieldMapping,
     type ClaimsImportWriteResult,
+    type ClaimsMappingDetection,
+    parseLedgerWorkbook,
+    parseRosterWorkbook,
   } from "../lib/claims-excel-import";
   import { getSurreal } from "../lib/surreal";
   import { workbooksStore } from "../lib/workbooks.svelte";
@@ -19,47 +27,126 @@
     onopen?: (workbookId: string) => void;
   } = $props();
 
+  type ImportKind = "roster" | "ledger";
+
+  /** 待确认的导入文件：解析结果 + 建议映射 + 用户选择。 */
+  type PendingImport = {
+    kind: ImportKind;
+    fileName: string;
+    data: ArrayBuffer;
+    /** 源文件表头，按列顺序。 */
+    headers: string[];
+    detection: ClaimsMappingDetection;
+    /** 源列下标 → 官方字段 key（null 表示忽略该列）。 */
+    choice: Record<number, string | null>;
+  };
+
   let rosterInput = $state<HTMLInputElement>();
   let ledgerInput = $state<HTMLInputElement>();
   let busy = $state(false);
   let error = $state<string | null>(null);
   let lastResult = $state<ClaimsImportWriteResult | null>(null);
-  let lastKind = $state<"roster" | "ledger" | null>(null);
+  let lastKind = $state<ImportKind | null>(null);
+  let pending = $state<PendingImport | null>(null);
+  let mappingError = $state<string | null>(null);
 
-  async function runImport(kind: "roster" | "ledger", file: File | undefined) {
+  const rosterFields = Object.entries(ROSTER_FIELD_SPEC.labels);
+  const ledgerFields = Object.entries(LEDGER_FIELD_SPEC.labels);
+  const pendingFields = $derived(
+    pending?.kind === "ledger" ? ledgerFields : rosterFields,
+  );
+  const pendingSpec = $derived(pending?.kind === "ledger" ? LEDGER_FIELD_SPEC : ROSTER_FIELD_SPEC);
+
+  /** 解析文件并给出建议映射；不直接导入，先让用户确认列映射。 */
+  async function prepareImport(kind: ImportKind, file: File | undefined) {
     if (!file || busy) return;
-    busy = true;
     error = null;
     lastResult = null;
-    lastKind = kind;
+    mappingError = null;
+    pending = null;
     try {
       const data = await file.arrayBuffer();
-      const conn = getSurreal();
-      const result = kind === "roster"
-        ? await importCreditorRoster(conn, data)
-        : await importEnterpriseLedger(conn, data);
-      lastResult = result;
-      await workbooksStore.load();
-      if (result.importedCount > 0 && result.workbookId) {
-        // 保留对话框展示拒绝摘要，用户可手动打开工作簿。
+      const headers = kind === "roster"
+        ? parseRosterWorkbook(data)[0] ?? []
+        : parseLedgerWorkbook(data)[0] ?? [];
+      if (!headers.length || headers.every((cell) => !cell.trim())) {
+        error = "文件里没有读到表头行；请确认第一行是字段名，且使用了下方列出的官方字段或常见同义表头。";
+        return;
       }
+      const detection = detectClaimsFieldMapping(
+        headers,
+        kind === "roster" ? ROSTER_FIELD_SPEC : LEDGER_FIELD_SPEC,
+      );
+      const choice: Record<number, string | null> = {};
+      detection.sourceTargets.forEach((field, index) => {
+        choice[index] = field;
+      });
+      pending = { kind, fileName: file.name, data, headers, detection, choice };
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
-      busy = false;
       if (kind === "roster" && rosterInput) rosterInput.value = "";
       if (kind === "ledger" && ledgerInput) ledgerInput.value = "";
     }
   }
 
+  /** 用户确认后的列映射；同一官方字段被选两次时报错。 */
+  function confirmedMapping(item: PendingImport): ClaimsFieldMapping | null {
+    const columns: Record<string, number> = {};
+    for (const [index, field] of Object.entries(item.choice)) {
+      if (!field) continue;
+      if (columns[field] !== undefined) {
+        mappingError = `官方字段「${pendingSpec.labels[field] ?? field}」被映射了两次，请改选其中一列。`;
+        return null;
+      }
+      columns[field] = Number(index);
+    }
+    const missing = pendingSpec.required.filter((field) => columns[field] === undefined);
+    if (missing.length) {
+      mappingError = `还缺少必填字段：${missing.map((field) => `「${pendingSpec.labels[field] ?? field}」`).join("、")}`;
+      return null;
+    }
+    mappingError = null;
+    return { columns };
+  }
+
+  async function confirmImport() {
+    if (!pending || busy) return;
+    const mapping = confirmedMapping(pending);
+    if (!mapping) return;
+    const item = pending;
+    busy = true;
+    error = null;
+    lastResult = null;
+    lastKind = item.kind;
+    pending = null;
+    try {
+      const conn = getSurreal();
+      const result = item.kind === "roster"
+        ? await importCreditorRoster(conn, item.data, { mapping })
+        : await importEnterpriseLedger(conn, item.data, { mapping });
+      lastResult = result;
+      await workbooksStore.load();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function cancelPending() {
+    pending = null;
+    mappingError = null;
+  }
+
   function handleRosterChange(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
-    void runImport("roster", input.files?.[0]);
+    void prepareImport("roster", input.files?.[0]);
   }
 
   function handleLedgerChange(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
-    void runImport("ledger", input.files?.[0]);
+    void prepareImport("ledger", input.files?.[0]);
   }
 </script>
 
@@ -84,6 +171,18 @@
     <p class="hint">
       先下载模板填写，再导入。须先导名册，再导账面。企业行必须填对接联系人；识别码不能为空或重复；账面识别码必须已在名册。错误会指出 Excel 行号（表头为第 1 行）。
     </p>
+
+    <section class="panel">
+      <h3>官方字段要求</h3>
+      <ul class="requirements">
+        <li><strong>债权人名册</strong>：{describeClaimsFieldSpec(ROSTER_FIELD_SPEC)}</li>
+        <li><strong>企业账面</strong>：{describeClaimsFieldSpec(LEDGER_FIELD_SPEC)}</li>
+      </ul>
+      <p class="requirements-note">
+        表头需与官方字段一致（顺序不限，多余列忽略）。若你的文件使用常见同义表头（例如「类型」「债权人名称」「识别码」），
+        选择文件后会在下方出现列映射确认，确认映射后同样按官方字段校验导入。
+      </p>
+    </section>
 
     <section class="panel">
       <h3>债权人名册</h3>
@@ -124,6 +223,57 @@
         </button>
       </div>
     </section>
+
+    {#if pending}
+      <section class="panel mapping">
+        <h3>列映射确认 · {pending.kind === "roster" ? "债权人名册" : "企业账面"}</h3>
+        <p class="requirements-note">
+          文件：{pending.fileName}。请确认每个来源列对应的官方字段；不需要的列选「忽略此列」。
+          {pending.detection.exact ? "当前表头与官方字段完全一致。" : "当前表头与官方字段不完全一致，请核对下表。"}
+        </p>
+        <table class="mapping-table">
+          <thead><tr><th>来源列</th><th>映射到官方字段</th></tr></thead>
+          <tbody>
+            {#each Object.entries(pending.choice) as [index, field] (index)}
+              <tr>
+                <td>
+                  第 {Number(index) + 1} 列
+                  {#if pending.headers[Number(index)]}
+                    <em class="source-header">「{pending.headers[Number(index)]}」</em>
+                  {/if}
+                </td>
+                <td>
+                  <select
+                    value={field ?? ""}
+                    onchange={(event) => {
+                      const next = (event.currentTarget as HTMLSelectElement).value;
+                      if (pending) pending.choice[Number(index)] = next || null;
+                    }}
+                  >
+                    <option value="">忽略此列</option>
+                    {#each pendingFields as [key, label] (key)}
+                      <option value={key}>{label}</option>
+                    {/each}
+                  </select>
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+        {#if pending.detection.unmapped.length}
+          <p class="requirements-note">未识别的列：{pending.detection.unmapped.map((item) => `第 ${item.index + 1} 列「${item.header}」`).join("、")}</p>
+        {/if}
+        {#if mappingError}
+          <p class="status error" role="alert">{mappingError}</p>
+        {/if}
+        <div class="actions">
+          <button type="button" class="primary" disabled={busy} onclick={() => void confirmImport()}>
+            确认映射并导入
+          </button>
+          <button type="button" class="secondary-btn" disabled={busy} onclick={cancelPending}>取消</button>
+        </div>
+      </section>
+    {/if}
 
     {#if error}
       <div class="status error" role="alert">{error}</div>
@@ -171,7 +321,9 @@
     padding: 24px;
   }
   .dialog {
-    width: min(560px, 100%);
+    width: min(620px, 100%);
+    max-height: calc(100vh - 48px);
+    overflow: auto;
     background: var(--surface, #fff);
     color: var(--text-1, #0f172a);
     border-radius: 16px;
@@ -221,8 +373,49 @@
   .file-input {
     display: none;
   }
+  .requirements {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--text-2, #475569);
+  }
+  .requirements-note {
+    margin: 8px 0 0;
+    font-size: 12px;
+    line-height: 1.55;
+    color: var(--text-3, #64748b);
+  }
+  .mapping-table {
+    width: 100%;
+    margin-top: 8px;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .mapping-table th,
+  .mapping-table td {
+    padding: 5px 6px;
+    border-bottom: 1px solid var(--border, #e2e8f0);
+    text-align: left;
+  }
+  .mapping-table th {
+    color: var(--text-3, #64748b);
+    font-weight: 600;
+  }
+  .source-header {
+    color: var(--text-3, #64748b);
+    font-style: normal;
+  }
+  .mapping-table select {
+    width: 100%;
+    padding: 5px 6px;
+    border: 1px solid var(--border, #e2e8f0);
+    border-radius: 6px;
+    background: var(--surface, #fff);
+  }
   a.secondary,
   button.primary,
+  button.secondary-btn,
   button.open-btn,
   button.icon-btn {
     display: inline-flex;
@@ -240,12 +433,19 @@
     border-color: var(--border, #e2e8f0);
     color: var(--text-1, #0f172a);
   }
+  button.secondary-btn {
+    padding: 7px 12px;
+    background: transparent;
+    border-color: var(--border, #e2e8f0);
+    color: var(--text-1, #0f172a);
+  }
   button.primary {
     padding: 7px 12px;
     background: #0f766e;
     color: #fff;
   }
   button.primary:disabled,
+  button.secondary-btn:disabled,
   button.open-btn:disabled,
   button.icon-btn:disabled {
     opacity: 0.55;

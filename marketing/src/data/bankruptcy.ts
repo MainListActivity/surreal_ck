@@ -4,6 +4,7 @@ export const bankruptcyNavigation = [
   { label: "产品能力", href: "#capabilities" },
   { label: "上手路径", href: "#workflow" },
   { label: "试用说明", href: "#trial" },
+  { label: "客户端下载", href: "#download" },
 ] as const;
 
 export const capabilityCards: ReadonlyArray<{

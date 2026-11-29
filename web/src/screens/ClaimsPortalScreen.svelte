@@ -69,6 +69,11 @@
   let supplementBusy = $state(false);
   let submitted = $state(false);
   const writeBlocked = $derived(challengeRequired && !writeToken);
+
+  /** 仅服务端明确给出的非草稿状态才锁定；缺失状态视为草稿，服务端写接口仍按真实状态拒绝。 */
+  function isSubmissionLocked(status: string | null | undefined): boolean {
+    return typeof status === "string" && status !== "draft";
+  }
   const attachmentsLocked = $derived(submission?.status === "closed" || progress.stage === "final");
   const managerRequests = $derived(supplements.filter((row) => row.direction === "manager_request" && row.id));
   const attachmentNames = $derived(new Map(attachments.map((row) => [row.id, row.fileName])));
@@ -117,7 +122,7 @@
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
-      resetTurnstile();
+      if (phase === "open") resetTurnstile();
       busy = false;
     }
   }
@@ -155,7 +160,7 @@
       if (Array.isArray(submission.rateSegments) && submission.rateSegments.length > 1 && rateSegmentsJson === "") {
         rateSegmentsJson = JSON.stringify(submission.rateSegments, null, 2);
       }
-      submitted = submission.status !== "draft";
+      submitted = isSubmissionLocked(submission.status);
     }
   }
 
@@ -340,7 +345,11 @@
     {/if}
     <section class="card" aria-label="申报表单">
       {#if challengeRequired && !attachmentsLocked}
-        <p class="hint">提交申报、回复补正或上传附件前，请完成安全验证。</p>
+        {#if writeBlocked}
+          <p class="hint">提交申报、回复补正或上传附件前，请完成安全验证。</p>
+        {:else}
+          <p class="ok">安全验证已通过，可上传附件或提交申报。</p>
+        {/if}
         <PublicTurnstile action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
       {/if}
       {#if submitted}

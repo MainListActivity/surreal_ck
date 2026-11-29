@@ -13,7 +13,7 @@ import type { AiStructuredIntent, AiToolCallRecord } from "@surreal-ck/shared";
 export const ROW_PROPOSAL_TOOL = "analyzeRow";
 
 const LOCATE_TOOL = "findRecords";
-const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([LOCATE_TOOL, "fetchRelatedRecords"]);
+const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([LOCATE_TOOL, "fetchRelatedRecords", "aggregateRecords"]);
 /** findRecords 未传 limit 时的默认上限（与工具定义一致）。 */
 const DEFAULT_LOCATE_LIMIT = 10;
 
@@ -62,11 +62,114 @@ const REASON_NOT_PROVEN_UNIQUE = `${NO_PROPOSAL_PREFIX}无法确认目标行唯�
 const REASON_NO_FIELD = `${NO_PROPOSAL_PREFIX}没有为目标记录生成字段建议，请写明要修改的字段后重试。`;
 const REASON_FIELD_REJECTED = `${NO_PROPOSAL_PREFIX}建议的字段未通过校验，见下方说明。`;
 export const REASON_VALUE_UNCLEAR = `${NO_PROPOSAL_PREFIX}无法完整界定要写入的目标值，请把目标值放进「」里（例如：填为「待复核」）后重试。`;
+/** JJI-012：上一轮没有留下可复用的记录锚点。 */
+export const REASON_NO_ANCHOR = `${NO_PROPOSAL_PREFIX}上一轮没有留下可复用的记录锚点，请指明目标记录（债权人名称 + 申报金额，或记录编号）后重试。`;
+/** JJI-012：上一轮定位到多条记录，无法唯一定位。 */
+export const REASON_AMBIGUOUS_ANCHOR = `${NO_PROPOSAL_PREFIX}上一轮定位到多条记录，无法唯一定位目标行，请指明其中一条（债权人名称 + 申报金额）后重试。`;
 const reasonNotUnique = (hits: number) => `${NO_PROPOSAL_PREFIX}目标行不唯一（命中 ${hits} 条），请指定其中一条后重试。`;
 const reasonValueMismatch = (value: string) => `${NO_PROPOSAL_PREFIX}模型给出的建议值与您指定的「${value}」不一致，已忽略。`;
+/** JJI-012：未指明要改的字段——一次性说清缺哪一项，并列出可选字段。 */
+export const reasonNoFieldSpecified = (fields: readonly string[]) =>
+  `${NO_PROPOSAL_PREFIX}未指明要修改的字段${fields.length > 0 ? `（可选：${fields.join("、")}）` : ""}，请指明字段名后重试。`;
+/** JJI-012：字段有歧义（多个字段都命中）——一次性说清是哪几个。 */
+export const reasonFieldAmbiguous = (fields: readonly string[]) =>
+  `${NO_PROPOSAL_PREFIX}要修改的字段不唯一（${fields.join(" / ")}），请指明具体字段后重试。`;
 
 export type SupplementPlan = { kind: "supplement"; sheetId: string; recordId: string; value: string };
 export type ExplicitEditPlan = { kind: "skip" } | { kind: "blocked"; reason: string } | SupplementPlan;
+
+// ─── 锚点续用（JJI-012） ────────────────────────────────────────────────────────
+
+/** 锚点数据表的字段（key + 显示名）。 */
+export type AnchorField = { key: string; label: string };
+
+/** 会话锚点：上一轮已经查实的记录。 */
+export type AnchorContext = {
+  recordId: string;
+  sheetId: string;
+  workbookId?: string;
+  label?: string;
+  fields?: readonly AnchorField[];
+  values?: Record<string, unknown>;
+};
+
+/** 锚点续用的判定结果。 */
+export type AnchorEditPlan =
+  | { kind: "skip" }
+  | { kind: "blocked"; reason: string }
+  | { kind: "proposal"; sheetId: string; recordId: string; value: string; field: AnchorField };
+
+const CJK_PATTERN = /[一-鿿]/;
+
+/**
+ * 字段核心词：中文标签取末两字（「申报金额」→「金额」、「债权性质」→「性质」），
+ * 英文/数字标签取整词。用于从口语化请求里认出要改的字段。
+ */
+function coreWord(label: string): string | undefined {
+  const trimmed = label.trim();
+  if (!trimmed) return undefined;
+  if (!CJK_PATTERN.test(trimmed)) return trimmed;
+  if (trimmed.length <= 2) return trimmed;
+  return trimmed.slice(-2);
+}
+
+/**
+ * 从任务文本里认出要修改的字段：
+ * - 先按完整显示名匹配（「申报金额」）；
+ * - 再按核心词匹配（文本里的「金额」命中「申报金额」「审定金额」）——
+ *   命中多个即视为歧义，交由上层一次性说明该指哪个字段。
+ */
+export function matchAnchorField(
+  taskText: string,
+  fields: readonly AnchorField[],
+): { field?: AnchorField; candidates: AnchorField[] } {
+  const usable = fields.filter((item) => item.key && item.label);
+  const full = usable.filter((item) => taskText.includes(item.label));
+  if (full.length === 1) return { field: full[0], candidates: full };
+  if (full.length > 1) return { candidates: full };
+  const core = usable.filter((item) => {
+    const word = coreWord(item.label);
+    return word ? taskText.includes(word) : false;
+  });
+  if (core.length === 1) return { field: core[0], candidates: core };
+  return { candidates: core };
+}
+
+/**
+ * 锚点续用判定：用户说「上一轮那一条」时，用会话锚点直接定位目标行与目标字段。
+ * - 值界不清 → blocked（说明缺目标值）；
+ * - 锚点不唯一 → blocked（说明缺哪一项能唯一定位）；
+ * - 字段没指清/有歧义 → blocked（列出可选字段或歧义字段）。
+ */
+export function planAnchorEditProposal(
+  taskText: string,
+  options: { anchor?: AnchorContext; ambiguous?: boolean },
+): AnchorEditPlan {
+  const target = explicitEditTarget(taskText);
+  if (target.kind === "none") return { kind: "skip" };
+  if (target.kind === "unclear") return { kind: "blocked", reason: REASON_VALUE_UNCLEAR };
+  if (options.ambiguous) return { kind: "blocked", reason: REASON_AMBIGUOUS_ANCHOR };
+  const anchor = options.anchor;
+  if (!anchor) return { kind: "blocked", reason: REASON_NO_ANCHOR };
+  const fields = anchor.fields ?? [];
+  const matched = matchAnchorField(taskText, fields);
+  if (!matched.field) {
+    const labels = matched.candidates.map((item) => item.label);
+    return {
+      kind: "blocked",
+      reason: labels.length > 0
+        ? reasonFieldAmbiguous(labels)
+        : reasonNoFieldSpecified(fields.map((item) => item.label)),
+    };
+  }
+  return {
+    kind: "proposal",
+    sheetId: anchor.sheetId,
+    recordId: anchor.recordId,
+    value: target.value,
+    field: matched.field,
+  };
+}
 
 type RowProposalIntent = Extract<AiStructuredIntent, { type: "row-patch-proposal" }>;
 

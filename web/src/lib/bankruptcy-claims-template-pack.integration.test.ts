@@ -4,7 +4,7 @@ import { Surreal } from "surrealdb";
 import { listDashboardPages, loadDashboardPage } from "./dashboard-data";
 import { runDashboardWidgetQuery } from "./dashboard-query";
 import { createEditorStore } from "./editor-store";
-import { searchReferenceCandidates } from "./reference-cache";
+import { resolveReferences, searchReferenceCandidates } from "./reference-cache";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 import {
   createWorkbookTemplatesStore,
@@ -161,6 +161,15 @@ describe("CV-02 破产债权管理模板包（两表形状）", () => {
     // 十余笔申报样例，引用全部解析到本次实例的债权人记录。
     expect(editor.rows).toHaveLength(12);
     expect(editor.rows.every((row) => creditorIds.has(String(row.values.creditor)))).toBe(true);
+    // JJI-010：引用列按 referenceDisplayKey 解析出债权人名称——不能只剩内部记录 id。
+    const creditorColumn = editor.columns.find((column) => column.key === "creditor")!;
+    const creditorRefIds = editor.rows.map((row) => String(row.values.creditor));
+    const previews = await resolveReferences(conn, creditorRefIds, {
+      [creditorTable]: creditorColumn.referenceDisplayKey,
+    });
+    expect(previews).toHaveLength(12);
+    expect(previews.every((preview) => !preview.primaryLabel.includes(":"))).toBe(true);
+    expect(previews.map((preview) => preview.primaryLabel)).toContain("华辰建设有限公司");
     editor.reset();
   }, 15_000);
 

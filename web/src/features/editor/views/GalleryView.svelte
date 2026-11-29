@@ -3,6 +3,7 @@
   import { editorUi } from "../lib/editor-ui.svelte";
   import type { RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent, cardPillStyle } from "../lib/cell-style";
+  import { formatAmountValue, formatFieldValue } from "../lib/field-display";
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -20,9 +21,9 @@
         class="gallery-strip"
         style={`background:${cardAccent(cols.status ? row.values[cols.status.key] : "")}`}
       ></span>
-      <strong>{String(cols.title ? row.values[cols.title.key] ?? "—" : row.id)}</strong>
+      <strong>{cols.title ? formatFieldValue(row.values[cols.title.key]) : row.id}</strong>
       {#if cols.amount}
-        <span class="money">¥ {String(row.values[cols.amount.key] ?? "0")}</span>
+        <span class="money">{formatAmountValue(row.values[cols.amount.key])}</span>
       {/if}
       <div class="gallery-tags">
         {#if cols.status}
@@ -31,11 +32,11 @@
           </span>
         {/if}
         {#if cols.secondary}
-          <span>{String(row.values[cols.secondary.key] ?? "")}</span>
+          <span>{formatFieldValue(row.values[cols.secondary.key])}</span>
         {/if}
       </div>
       {#if cols.date}
-        <small>{String(row.values[cols.date.key] ?? "")}</small>
+        <small>{formatFieldValue(row.values[cols.date.key])}</small>
       {/if}
     </button>
   {/each}

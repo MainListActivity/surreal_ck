@@ -177,27 +177,63 @@ export async function resolveImport(
 
 // ── bootstrap / 投递 / 开岗（窄端点） ───────────────────────────────────────
 
-function messageFrom(body: unknown, status: number): string {
-  const raw =
-    body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
-      ? (body as { message: string }).message
-      : "";
-  return raw || `请求失败 (${status})`;
+/** 服务端统一错误体为 `{ error: { code, message } }`（middleware/error.ts）；兼容顶层 message。 */
+function bodyMessage(body: unknown): string {
+  if (!body || typeof body !== "object") return "";
+  const nested = (body as { error?: { message?: unknown } }).error?.message;
+  if (typeof nested === "string") return nested;
+  const top = (body as { message?: unknown }).message;
+  return typeof top === "string" ? top : "";
+}
+
+const RETRY_HINT = "已保存的目标与导入决议不受影响，可稍后重试";
+
+/**
+ * 把窄端点 HTTP 失败翻译成可恢复中文提示。405/404 且无业务 JSON 说明请求
+ * 没打到 Hono（被静态站点接住）；5xx 是后端暂不可用；其余优先透传后端 message。
+ */
+export function officeRequestErrorMessage(status: number, body: unknown): string {
+  const raw = bodyMessage(body);
+  if ((status === 404 || status === 405) && !raw) {
+    return `办公室服务暂时无法访问（HTTP ${status}）：请求未到达后端服务。${RETRY_HINT}；如持续出现请联系管理员检查部署路由`;
+  }
+  if (status >= 500) return `办公室服务暂时不可用（HTTP ${status}）${raw ? `：${raw}` : ""}。${RETRY_HINT}`;
+  return raw || `请求失败（HTTP ${status}）。${RETRY_HINT}`;
+}
+
+export const OFFICE_NETWORK_ERROR = `网络异常，无法连接办公室服务。${RETRY_HINT}`;
+
+type EndpointResponse = { ok: boolean; status: number; json(): Promise<unknown> };
+
+/** 网络层异常（fetch 抛错）转成可恢复提示；登录过期等带 status 的错误继续上抛给登录流程。 */
+async function send(request: () => Promise<EndpointResponse>): Promise<EndpointResponse | null> {
+  try {
+    return await request();
+  } catch (cause) {
+    if (cause instanceof Error && typeof (cause as { status?: unknown }).status === "number") throw cause;
+    return null;
+  }
+}
+
+/**
+ * 从 `lib/api` 的 hono client 根取出 `/api` 段：服务端路由挂在
+ * `/api/workspaces/:slug/office/*`，直接把根当 ApiLike 会丢掉 `/api` 前缀，
+ * POST 落到 Pages 静态域得到 405。
+ */
+export function officeApiFrom(client: { api: unknown }): ApiLike {
+  return client.api as ApiLike;
 }
 
 function missingFrom(body: unknown): string[] | undefined {
-  const message =
-    body && typeof body === "object" && typeof (body as { message?: unknown }).message === "string"
-      ? (body as { message: string }).message
-      : "";
-  const match = message.match(/缺少 (.+)$/);
+  const match = bodyMessage(body).match(/缺少 (.+)$/);
   return match ? match[1].split(/,\s*/) : undefined;
 }
 
 export async function submitBootstrap(api: ApiLike, slug: string): Promise<BootstrapOutcome> {
-  const response = await api.workspaces[":slug"].office.bootstrap.$post({
+  const response = await send(() => api.workspaces[":slug"].office.bootstrap.$post({
     param: { slug },
-  });
+  }));
+  if (!response) return { ok: false, message: OFFICE_NETWORK_ERROR };
   if (response.ok) {
     const body = (await response.json().catch(() => null)) as {
       employeeId?: unknown;
@@ -212,7 +248,7 @@ export async function submitBootstrap(api: ApiLike, slug: string): Promise<Boots
   const body = await response.json().catch(() => null);
   return {
     ok: false,
-    message: messageFrom(body, response.status),
+    message: officeRequestErrorMessage(response.status, body),
     missing: missingFrom(body),
   };
 }
@@ -222,12 +258,13 @@ export async function dispatchTask(
   slug: string,
   taskId: string,
 ): Promise<{ ok: boolean; message?: string }> {
-  const response = await api.workspaces[":slug"].office.tasks[":taskId"].dispatch.$post({
+  const response = await send(() => api.workspaces[":slug"].office.tasks[":taskId"].dispatch.$post({
     param: { slug, taskId },
-  });
+  }));
+  if (!response) return { ok: false, message: OFFICE_NETWORK_ERROR };
   if (response.ok) return { ok: true };
   const body = await response.json().catch(() => null);
-  return { ok: false, message: messageFrom(body, response.status) };
+  return { ok: false, message: officeRequestErrorMessage(response.status, body) };
 }
 
 /** office_role 种子只含 project-manager / data-analyst；onboarding 不暴露其他岗位。 */
@@ -245,10 +282,11 @@ export async function provisionOfficeEmployee(
   role: OnboardingRole,
   displayName: string,
 ): Promise<{ ok: true; employeeId: string } | { ok: false; message: string }> {
-  const response = await api.workspaces[":slug"].employees.$post({
+  const response = await send(() => api.workspaces[":slug"].employees.$post({
     param: { slug },
     json: { requestKey: officeRoleRequestKey(role), displayName, roleKey: role },
-  });
+  }));
+  if (!response) return { ok: false, message: OFFICE_NETWORK_ERROR };
   if (response.ok) {
     const body = (await response.json().catch(() => null)) as {
       employee?: { id?: unknown };
@@ -257,7 +295,7 @@ export async function provisionOfficeEmployee(
     return id ? { ok: true, employeeId: id } : { ok: false, message: "开岗响应缺少员工 id" };
   }
   const body = await response.json().catch(() => null);
-  return { ok: false, message: messageFrom(body, response.status) };
+  return { ok: false, message: officeRequestErrorMessage(response.status, body) };
 }
 
 // ── 分析任务创建（浏览器直连 + 幂等 id） ────────────────────────────────────

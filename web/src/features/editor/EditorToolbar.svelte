@@ -4,6 +4,7 @@
   import { editorUi } from "./lib/editor-ui.svelte";
   import { viewRegistry } from "./registries/views";
   import { toolRegistry, getTool } from "./registries/tools";
+  import { EXPORT_FORMAT_TEXT, IMPORT_FORMAT_TEXT } from "./lib/editor-help-text";
 
   const selectedCount = $derived(editorUi.selectedRowId ? 1 : 0);
 
@@ -58,11 +59,15 @@
   <div class="toolbar-fill"></div>
   <button
     class="tool-btn"
+    title={IMPORT_FORMAT_TEXT}
     disabled={!editorStore.activeSheetId || editorStore.saving}
     onclick={() => (editorUi.showTemplateImport = true)}
   >
     <Upload size={13} />导入文件
   </button>
+  <span class="format-hint" title={`${IMPORT_FORMAT_TEXT} ${EXPORT_FORMAT_TEXT}`}>
+    导入 CSV / Excel · 导出仅 CSV
+  </span>
   <button
     class="tool-btn"
     disabled={!editorStore.workbook?.id || editorStore.saving}
@@ -166,6 +171,12 @@
     margin-right: 8px;
     color: var(--text-3);
     font-size: 11px;
+  }
+
+  .format-hint {
+    color: var(--text-3);
+    font-size: 11px;
+    white-space: nowrap;
   }
 
   .tool-btn:disabled {

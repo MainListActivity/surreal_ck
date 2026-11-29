@@ -116,6 +116,26 @@ describe("resolveReferences — 直连按表分组解析展示值", () => {
     expect(calls[0].sql).toContain("title");
   });
 
+  test("JJI-010：债权表的引用列按 creditor_name 解析出债权人名称，而不是内部记录 id", async () => {
+    const { conn, calls } = setup({
+      ent_claims_creditors: [
+        { id: "ent_claims_creditors:huachen", creditor_name: "华辰建设有限公司" },
+        { id: "ent_claims_creditors:tax", creditor_name: "江州市税务局" },
+      ],
+    });
+
+    const items = await resolveReferences(
+      conn,
+      ["ent_claims_creditors:huachen", "ent_claims_creditors:tax"],
+      { ent_claims_creditors: "creditor_name" },
+    );
+
+    expect(items.map((item) => item.primaryLabel)).toEqual(["华辰建设有限公司", "江州市税务局"]);
+    expect(items.every((item) => !item.primaryLabel.includes(":"))).toBe(true);
+    // 展示字段必须进 SELECT 投影，否则查回来的记录里没有名称。
+    expect(calls[0].sql).toContain("creditor_name");
+  });
+
   test("库里查不到的 id → missing 占位", async () => {
     const { conn } = setup({ app_user: [] });
     const items = await resolveReferences(conn, ["app_user:gone"]);

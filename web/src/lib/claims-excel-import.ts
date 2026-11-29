@@ -36,6 +36,67 @@ export const LEDGER_EXPECTED_HEADERS = [
   "备注",
 ] as const;
 
+/** 缺少即拒绝整份文件的字段。 */
+export const ROSTER_REQUIRED_FIELDS = ["subject_type", "name", "identity_code"] as const;
+export const LEDGER_REQUIRED_FIELDS = ["identity_code", "principal", "book_interest"] as const;
+
+/** 官方字段 key → 官方表头文案。 */
+export const ROSTER_FIELD_LABELS: Record<string, string> = {
+  subject_type: "主体类型",
+  name: "名称",
+  identity_code: "唯一识别码",
+  contact_name: "对接联系人",
+  contact_channel: "联系方式",
+};
+
+export const LEDGER_FIELD_LABELS: Record<string, string> = {
+  identity_code: "唯一识别码",
+  principal: "本金",
+  book_interest: "账面利息",
+  contract_ref: "合同引用",
+  note: "备注",
+};
+
+/**
+ * 常见同义表头 → 官方字段 key。
+ *
+ * 导入前界面用这张表给出建议映射，用户人工确认后才按映射导入；
+ * 校验口径本身不放宽（值校验与必填规则保持不变）。
+ */
+export const ROSTER_FIELD_ALIASES: Record<string, readonly string[]> = {
+  subject_type: ["主体类型", "类型", "债权人类型", "主体类别", "类别", "主体"],
+  name: ["名称", "债权人名称", "债权人", "主体名称", "单位名称", "公司名称", "姓名"],
+  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "主体识别码"],
+  contact_name: ["对接联系人", "联系人", "对接人", "联系人姓名"],
+  contact_channel: ["联系方式", "联系渠道", "联系电话", "电话", "手机号", "手机", "邮箱", "联系邮箱"],
+};
+
+export const LEDGER_FIELD_ALIASES: Record<string, readonly string[]> = {
+  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "主体识别码"],
+  principal: ["本金", "本金金额", "本金余额", "债权本金"],
+  book_interest: ["账面利息", "利息", "利息金额", "账面利息额", "应付利息"],
+  contract_ref: ["合同引用", "合同编号", "合同号", "合同", "合同依据"],
+  note: ["备注", "备注说明", "备注信息", "说明"],
+};
+
+/** 人工确认后的列映射：官方字段 key → 源文件列下标。 */
+export type ClaimsFieldMapping = {
+  columns: Record<string, number>;
+};
+
+export type ClaimsMappingDetection = {
+  /** 建议映射：官方字段 key → 源文件列下标。 */
+  columns: Record<string, number>;
+  /** 每个源列对应的官方字段 key；未映射为 null。 */
+  sourceTargets: Array<string | null>;
+  /** 需要人工选择的列（表头无法自动判定）。 */
+  unmapped: Array<{ index: number; header: string }>;
+  /** 缺少的必填官方字段 key。 */
+  missing: string[];
+  /** 表头与官方列名完全一致。 */
+  exact: boolean;
+};
+
 export type ClaimsSubjectType = "enterprise" | "person";
 
 export type ClaimsImportRejectedRow = {
@@ -151,10 +212,132 @@ function assertHeaders(headerRow: string[] | undefined, expected: readonly strin
   }
   for (let i = 0; i < expected.length; i += 1) {
     if ((headerRow[i] ?? "").trim() !== expected[i]) {
-      return `表头第 ${i + 1} 列应为「${expected[i]}」，实际为「${(headerRow[i] ?? "").trim() || "空"}」`;
+      return `表头第 ${i + 1} 列应为「${expected[i]}」，实际为「${(headerRow[i] ?? "").trim() || "空"}」。官方表头要求：${expected.join(" / ")}；若你的文件使用同义表头，请在导入界面的列映射里人工确认后导入。`;
     }
   }
   return null;
+}
+
+/** 表头归一：去空白（含全角空格）与常见分隔符，便于同义表头匹配。 */
+function normalizeHeader(value: string): string {
+  return value.replace(/[\s　]/gu, "").replace(/[（(].*?[）)]/gu, "").trim();
+}
+
+/** 一类导入的字段规格：官方表头、同义表头、必填字段、字段文案。 */
+export type ClaimsFieldSpec = {
+  expected: readonly string[];
+  aliases: Record<string, readonly string[]>;
+  required: readonly string[];
+  labels: Record<string, string>;
+};
+
+export const ROSTER_FIELD_SPEC: ClaimsFieldSpec = {
+  expected: ROSTER_EXPECTED_HEADERS,
+  aliases: ROSTER_FIELD_ALIASES,
+  required: ROSTER_REQUIRED_FIELDS,
+  labels: ROSTER_FIELD_LABELS,
+};
+
+export const LEDGER_FIELD_SPEC: ClaimsFieldSpec = {
+  expected: LEDGER_EXPECTED_HEADERS,
+  aliases: LEDGER_FIELD_ALIASES,
+  required: LEDGER_REQUIRED_FIELDS,
+  labels: LEDGER_FIELD_LABELS,
+};
+
+/** 字段要求说明文案：导入前把官方表头与必填项讲清楚（JJI-018）。 */
+export function describeClaimsFieldSpec(spec: ClaimsFieldSpec): string {
+  return Object.keys(spec.labels)
+    .map((field) => `${spec.labels[field]}${spec.required.includes(field) ? "（必填）" : ""}`)
+    .join(" / ");
+}
+
+/**
+ * 按同义表头表给出建议映射。
+ *
+ * 只做「建议」：结果由用户在导入界面人工确认后才生效；
+ * 无法判定的列留在 unmapped 里等人工选择。
+ */
+export function detectClaimsFieldMapping(
+  headerRow: string[] | undefined,
+  spec: ClaimsFieldSpec,
+): ClaimsMappingDetection {
+  const headers = headerRow ?? [];
+  const sourceTargets: Array<string | null> = headers.map(() => null);
+  const columns: Record<string, number> = {};
+  const taken = new Set<string>();
+
+  const aliasToField = new Map<string, string>();
+  for (const [field, names] of Object.entries(spec.aliases)) {
+    for (const name of names) aliasToField.set(normalizeHeader(name), field);
+  }
+
+  headers.forEach((raw, index) => {
+    const header = normalizeHeader(raw);
+    if (!header) return;
+    const field = aliasToField.get(header);
+    if (!field || taken.has(field)) return;
+    taken.add(field);
+    columns[field] = index;
+    sourceTargets[index] = field;
+  });
+
+  const unmapped = headers
+    .map((raw, index) => ({ index, header: raw.trim() }))
+    .filter((item) => item.header && !sourceTargets[item.index]);
+  const missing = spec.required.filter((field) => columns[field] === undefined);
+  const exact = spec.expected.every((label, index) => (headers[index] ?? "").trim() === label)
+    && headers.length === spec.expected.length;
+
+  return { columns, sourceTargets, unmapped, missing, exact };
+}
+
+/** 映射解析结果：成功给出列下标，失败给出人可读的拒绝原因。 */
+type ResolvedColumns =
+  | { ok: true; indexes: Record<string, number>; width: number }
+  | { ok: false; reason: string };
+
+/**
+ * 解析导入用的列下标。
+ *
+ * 有映射：按人工确认的映射取列，缺必填列则拒绝（值校验口径不变）。
+ * 无映射：走严格表头校验，官方列名必须逐列一致。
+ */
+function resolveColumns(
+  headerRow: string[] | undefined,
+  spec: ClaimsFieldSpec,
+  mapping?: ClaimsFieldMapping,
+): ResolvedColumns {
+  const width = Math.max(headerRow?.length ?? 0, spec.expected.length);
+  if (mapping) {
+    const indexes: Record<string, number> = {};
+    for (const [field, index] of Object.entries(mapping.columns)) {
+      if (!Number.isInteger(index) || index < 0 || index >= width) continue;
+      indexes[field] = index;
+    }
+    const missing = spec.required.filter((field) => indexes[field] === undefined);
+    if (missing.length) {
+      return {
+        ok: false,
+        reason: `列映射缺少必填字段：${missing.map((field) => `「${spec.labels[field] ?? field}」`).join("、")}`,
+      };
+    }
+    return { ok: true, indexes, width };
+  }
+  const headerIssue = assertHeaders(headerRow, spec.expected);
+  if (headerIssue) return { ok: false, reason: headerIssue };
+  const indexes: Record<string, number> = {};
+  spec.expected.forEach((label, index) => {
+    const field = Object.keys(spec.aliases).find((key) => spec.aliases[key][0] === label);
+    if (field) indexes[field] = index;
+  });
+  return { ok: true, indexes, width };
+}
+
+function cellAt(cells: string[], indexes: Record<string, number>, field: string): string {
+  const index = indexes[field];
+  if (index === undefined) return "";
+  return cells[index] ?? "";
 }
 
 function isBlankDataRow(cells: string[], width: number): boolean {
@@ -171,14 +354,16 @@ function isBlankDataRow(cells: string[], width: number): boolean {
 export function validateRosterRows(
   rows: string[][],
   existingIdentityCodes: ReadonlySet<string> = new Set(),
+  mapping?: ClaimsFieldMapping,
 ): RosterValidateResult {
-  const headerIssue = assertHeaders(rows[0], ROSTER_EXPECTED_HEADERS);
-  if (headerIssue) {
+  const resolved = resolveColumns(rows[0], ROSTER_FIELD_SPEC, mapping);
+  if (!resolved.ok) {
     return {
       accepted: [],
-      rejected: [{ rowNumber: 1, field: "header", reason: headerIssue }],
+      rejected: [{ rowNumber: 1, field: "header", reason: resolved.reason }],
     };
   }
+  const indexes = resolved.indexes;
 
   const accepted: RosterValidateResult["accepted"] = [];
   const rejected: ClaimsImportRejectedRow[] = [];
@@ -187,13 +372,13 @@ export function validateRosterRows(
   for (let index = 1; index < rows.length; index += 1) {
     const rowNumber = index + 1;
     const cells = rows[index] ?? [];
-    if (isBlankDataRow(cells, ROSTER_EXPECTED_HEADERS.length)) continue;
+    if (isBlankDataRow(cells, resolved.width)) continue;
 
-    const subjectRaw = cells[0] ?? "";
-    const name = (cells[1] ?? "").trim();
-    const identityCode = (cells[2] ?? "").trim();
-    const contactName = optionalText(cells[3] ?? "");
-    const contactChannel = optionalText(cells[4] ?? "");
+    const subjectRaw = cellAt(cells, indexes, "subject_type");
+    const name = cellAt(cells, indexes, "name").trim();
+    const identityCode = cellAt(cells, indexes, "identity_code").trim();
+    const contactName = optionalText(cellAt(cells, indexes, "contact_name"));
+    const contactChannel = optionalText(cellAt(cells, indexes, "contact_channel"));
 
     const subjectType = mapSubjectType(subjectRaw);
     if (!subjectType) {
@@ -243,14 +428,16 @@ export function validateRosterRows(
 export function validateLedgerRows(
   rows: string[][],
   rosterIdentityCodes: ReadonlySet<string>,
+  mapping?: ClaimsFieldMapping,
 ): LedgerValidateResult {
-  const headerIssue = assertHeaders(rows[0], LEDGER_EXPECTED_HEADERS);
-  if (headerIssue) {
+  const resolved = resolveColumns(rows[0], LEDGER_FIELD_SPEC, mapping);
+  if (!resolved.ok) {
     return {
       accepted: [],
-      rejected: [{ rowNumber: 1, field: "header", reason: headerIssue }],
+      rejected: [{ rowNumber: 1, field: "header", reason: resolved.reason }],
     };
   }
+  const indexes = resolved.indexes;
 
   const accepted: LedgerValidateResult["accepted"] = [];
   const rejected: ClaimsImportRejectedRow[] = [];
@@ -258,13 +445,13 @@ export function validateLedgerRows(
   for (let index = 1; index < rows.length; index += 1) {
     const rowNumber = index + 1;
     const cells = rows[index] ?? [];
-    if (isBlankDataRow(cells, LEDGER_EXPECTED_HEADERS.length)) continue;
+    if (isBlankDataRow(cells, resolved.width)) continue;
 
-    const identityCode = (cells[0] ?? "").trim();
-    const principalRaw = cells[1] ?? "";
-    const interestRaw = cells[2] ?? "";
-    const contractRef = optionalText(cells[3] ?? "");
-    const note = optionalText(cells[4] ?? "");
+    const identityCode = cellAt(cells, indexes, "identity_code").trim();
+    const principalRaw = cellAt(cells, indexes, "principal");
+    const interestRaw = cellAt(cells, indexes, "book_interest");
+    const contractRef = optionalText(cellAt(cells, indexes, "contract_ref"));
+    const note = optionalText(cellAt(cells, indexes, "note"));
 
     if (!identityCode) {
       rejected.push({ rowNumber, field: "identity_code", reason: "唯一识别码不能为空" });
@@ -425,11 +612,11 @@ async function loadExistingIdentityCodes(conn: SurrealConn): Promise<Set<string>
 export async function importCreditorRoster(
   conn: SurrealConn,
   data: ArrayBuffer | Uint8Array,
-  options: { generateKey?: () => string } = {},
+  options: { generateKey?: () => string; mapping?: ClaimsFieldMapping } = {},
 ): Promise<ClaimsImportWriteResult> {
   const rows = parseRosterWorkbook(data);
   const existing = await loadExistingIdentityCodes(conn);
-  const validated = validateRosterRows(rows, existing);
+  const validated = validateRosterRows(rows, existing, options.mapping);
 
   for (const item of validated.accepted) {
     await conn.createRecord(
@@ -457,11 +644,11 @@ export async function importCreditorRoster(
 export async function importEnterpriseLedger(
   conn: SurrealConn,
   data: ArrayBuffer | Uint8Array,
-  options: { generateKey?: () => string } = {},
+  options: { generateKey?: () => string; mapping?: ClaimsFieldMapping } = {},
 ): Promise<ClaimsImportWriteResult> {
   const rows = parseLedgerWorkbook(data);
   const rosterCodes = await loadExistingIdentityCodes(conn);
-  const validated = validateLedgerRows(rows, rosterCodes);
+  const validated = validateLedgerRows(rows, rosterCodes, options.mapping);
 
   for (const item of validated.accepted) {
     await conn.createRecord(

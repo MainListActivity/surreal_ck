@@ -191,3 +191,23 @@ test("错误响应一致、锁房阻止新访客、同链接 5 次失败后限�
   expect(await check(other, "012345")).toEqual(wrong);
   expect((await f.request("guest", "open", { token, code: "012345", name: "访客" }, { Origin: "https://other.test" })).status).toBe(403);
 });
+
+test("member capability 附带 guestEnabled：访客站点是否配置由已认证端点给出", async () => {
+  const f = fixture(new MemoryMeetingStore());
+  const res = await f.request("member", "capability", {}, { authorization: "host" });
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ version: "meeting_v2", guestEnabled: true });
+
+  const bare = new Hono<AppBindings>().route("/", createMeetingV2Routes({
+    service: new MeetingV2(new MemoryMeetingStore(), key), origin: "", checkActivity: async () => true,
+    workspaceScope: { resolveCollaborationScope: async () => ({ kind: "participant", scope: { db: database, ac: "participant" } }) },
+    requireUser: () => async (c, next) => {
+      c.set("user", { subject: "host", rawToken: "host", email: "fixture@example.test", raw: { db: database, ac: "participant" } });
+      await next();
+    },
+  })).onError(handleError);
+  const off = await bare.request(endpoint + "/member", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: "capability" }),
+  });
+  expect(await off.json()).toMatchObject({ version: "meeting_v2", guestEnabled: false });
+});

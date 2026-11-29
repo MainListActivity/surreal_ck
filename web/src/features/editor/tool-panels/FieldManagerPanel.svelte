@@ -3,6 +3,7 @@
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
+  import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
 
   const hidden = $derived(new Set(editorStore.viewParams.hiddenFields ?? []));
@@ -42,12 +43,12 @@
       ? `这会永久删除 ${plan.affectedRecordCount} 条记录中的「${plan.fieldLabel}」数据。`
       : `这会永久删除字段「${plan.fieldLabel}」。`;
     if (!globalThis.confirm(`${impact}\n此操作不可撤销，是否继续？`)) return;
-    await editorStore.confirmFieldRemoval(plan.token);
+    await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
   }
 
   async function addField() {
     if (!canWriteSharedStructure) return;
-    await editorStore.addField();
+    await runEditorMutation(() => editorStore.addField());
   }
 
   function onDragStart(event: DragEvent, key: string) {
@@ -82,7 +83,7 @@
     if (from === -1 || to === -1) return;
     order.splice(from, 1);
     order.splice(to, 0, src);
-    await editorStore.reorderFields(order);
+    await runEditorMutation(() => editorStore.reorderFields(order));
   }
 
   function onDragEnd() {

@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { SurrealConn } from "./surreal";
-import { createDataCheckService } from "./data-check-runtime";
+import {
+  createDataCheckService,
+  dataCheckStatusLabel,
+  DATA_CHECK_STATUS_LABELS,
+} from "./data-check-runtime";
 
 function harness(options: { stale?: boolean; templateVersion?: { current: string } } = {}) {
   const records = Array.from({ length: 501 }, (_, index) => ({
@@ -121,6 +125,39 @@ describe("全范围数据体检公开接口", () => {
     const result = await createDataCheckService(h.conn).start({ workbookId: "workbook:w1", signal: controller.signal });
 
     expect(result).toMatchObject({ status: "cancelled", stale: true, error: "用户已取消" });
+  });
+
+  test("给出各表扫描计数明细与中文状态（JJI-017）", async () => {
+    const h = harness();
+    const service = createDataCheckService(h.conn);
+
+    const result = await service.start({ workbookId: "workbook:w1" });
+
+    expect(result.sheetBreakdown).toHaveLength(1);
+    expect(result.sheetBreakdown[0]).toMatchObject({
+      sheetId: "sheet:s1",
+      sheetLabel: "事项",
+      scannedCount: 501,
+      findingCount: 1,
+      status: "completed",
+    });
+    expect(dataCheckStatusLabel(result.status)).toBe("已完成");
+    expect(dataCheckStatusLabel("partial")).toBe("部分完成");
+    expect(dataCheckStatusLabel("processing")).toBe("进行中");
+    expect(dataCheckStatusLabel("failed")).toBe("失败");
+    expect(dataCheckStatusLabel("cancelled")).toBe("已取消");
+    expect(DATA_CHECK_STATUS_LABELS.completed).toBe("已完成");
+  });
+
+  test("历史运行只保留汇总口径，明细为空数组", async () => {
+    const h = harness();
+    const service = createDataCheckService(h.conn);
+
+    const result = await service.start({ workbookId: "workbook:w1" });
+    const recovered = await service.load(result.id);
+
+    expect(recovered.sheetBreakdown).toEqual([]);
+    expect(recovered.scannedCount).toBe(501);
   });
 
   test("模板规则跨 500 条分页产生候选，升级版本后不复用旧问题身份", async () => {

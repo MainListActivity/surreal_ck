@@ -26,6 +26,12 @@ describe("menuRegistry — 顶栏菜单注册表", () => {
     expect(called).toBe(1);
   });
 
+  test("导出项写明可用格式：只有 CSV，没有 XLSX 导出入口（JJI-020）", () => {
+    const exportItem = buildMenuRegistry(handlers).find((m) => m.id === "export");
+    expect(exportItem?.hint).toContain(".csv");
+    expect(exportItem?.hint).toContain("暂不支持 XLSX 导出");
+  });
+
   test("其余 action 仍为 noop，不抛错", () => {
     for (const item of buildMenuRegistry(handlers).filter((m) => m.id !== "export")) {
       expect(() => item.action()).not.toThrow();
