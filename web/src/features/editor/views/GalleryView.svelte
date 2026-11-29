@@ -1,12 +1,18 @@
 <script lang="ts">
   import { editorStore } from "../../../lib/editor-store.svelte";
+  import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import type { RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent, cardPillStyle } from "../lib/cell-style";
-  import { formatAmountValue, formatFieldValue } from "../lib/field-display";
+  import { formatAmountValue, formatColumnValue, formatFieldValue, preloadReferenceFields } from "../lib/field-display";
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
+  const cardRows = $derived(tableView.visibleRows.slice(0, 80));
+
+  $effect(() => {
+    preloadReferenceFields(cardRows, [cols.title, cols.secondary], referenceCache);
+  });
 
   function openRecordDetail(rowId: RecordIdString) {
     editorUi.selectRow(rowId);
@@ -15,13 +21,13 @@
 </script>
 
 <div class="gallery">
-  {#each tableView.visibleRows.slice(0, 80) as row}
+  {#each cardRows as row}
     <button class="gallery-card" onclick={() => openRecordDetail(row.id as RecordIdString)}>
       <span
         class="gallery-strip"
         style={`background:${cardAccent(cols.status ? row.values[cols.status.key] : "")}`}
       ></span>
-      <strong>{cols.title ? formatFieldValue(row.values[cols.title.key]) : row.id}</strong>
+      <strong>{cols.title ? formatColumnValue(row.values[cols.title.key], cols.title, referenceCache) : row.id}</strong>
       {#if cols.amount}
         <span class="money">{formatAmountValue(row.values[cols.amount.key])}</span>
       {/if}
@@ -32,7 +38,7 @@
           </span>
         {/if}
         {#if cols.secondary}
-          <span>{formatFieldValue(row.values[cols.secondary.key])}</span>
+          <span>{formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache)}</span>
         {/if}
       </div>
       {#if cols.date}
