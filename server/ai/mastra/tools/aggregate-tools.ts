@@ -4,6 +4,7 @@ import { StringRecordId } from "surrealdb";
 import type { GridColumnDef } from "@surreal-ck/shared";
 import { getSurrealSession, type ToolRequestContext } from "../execution-context";
 import { runBoundedTool } from "./bounded-tool";
+import { isSafeIdentifier } from "./surreal-identifier";
 import {
   collectReferenceSpecs,
   resolveReferenceLabels,
@@ -38,10 +39,6 @@ function firstStatementRows<T>(queryResult: unknown): T[] {
   if (!Array.isArray(queryResult)) return [];
   const first = queryResult[0];
   return Array.isArray(first) ? (first as T[]) : [];
-}
-
-function isSafeIdentifier(value: string): boolean {
-  return /^[A-Za-z_][A-Za-z0-9_]*$/.test(value);
 }
 
 type ColumnLike = {

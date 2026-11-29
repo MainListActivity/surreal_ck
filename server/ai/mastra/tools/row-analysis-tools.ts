@@ -5,6 +5,7 @@ import type { GridColumnDef, ProposalDropRecord, RecordWriteProposal } from "@su
 import { getSessionKey, getSurrealSession, type ToolRequestContext } from "../execution-context";
 import { runBoundedTool } from "./bounded-tool";
 import { aggregateRecordsTool } from "./aggregate-tools";
+import { isSafeIdentifier } from "./surreal-identifier";
 import {
   collectReferenceIds,
   collectReferenceIdsByKeys,
@@ -575,17 +576,22 @@ export const findRecordsTool = createTool({
   description: [
     "在指定数据表中按字段值检索记录，用于定位要分析或写入的目标行。",
     "传入 sheetId、要匹配的字段（key 或显示名）与期望值，返回匹配记录的 id 与当前字段值；不执行任何写入。",
+    "定位字段未填写的记录时传 match=is_missing，匹配未设置、NULL 或空字符串，零值仍表示已填写。",
     "唯一命中后把返回的 id 作为 recordId 传给 analyzeRow 或 proposeRecordWrite；多条命中时在回答中列出候选让用户选择。",
     "本工具有条数上限（默认 10，最多 20）：统计全表数量或金额必须改用 aggregateRecords。",
   ].join(" "),
   inputSchema: z.object({
     sheetId: z.string().describe("目标数据表 record id，例如 sheet:items"),
     field: z.string().describe("要匹配的字段 key 或显示名"),
-    value: z.string().describe("要匹配的字段值（不区分大小写的包含匹配）"),
+    match: z.enum(["contains", "is_missing"]).optional().describe("默认 contains；is_missing 筛选未填写的字段"),
+    value: z.string().optional().describe("contains 时必填，比较不区分大小写；is_missing 时省略"),
     limit: z.number().int().min(1).max(20).optional().describe("最多返回条数，默认 10"),
+  }).refine(({ match, value }) => match === "is_missing" || value !== undefined, {
+    path: ["value"],
+    message: "包含匹配需要提供要匹配的字段值。",
   }),
   outputSchema: FindRecordsOutputSchema,
-  execute: async ({ sheetId, field, value, limit }, ctx) =>
+  execute: async ({ sheetId, field, match, value, limit }, ctx) =>
     runBoundedTool("findRecords", ctx as ToolRequestContext, async () => {
       const db = getSurrealSession(ctx as ToolRequestContext);
       const sheetResult = await db.query(
@@ -599,12 +605,20 @@ export const findRecordsTool = createTool({
       // field 只允许落到已声明列的 key/label 上——既避免模型幻觉字段，也保证下界查询不拼接任意标识符。
       const fieldKey = normalizeProposalFieldKey(field, sheetRow.column_defs ?? []);
       if (!fieldKey) return { matches: [], truncated: false, returned: 0 };
+      if (!isSafeIdentifier(fieldKey)) throw new Error("搜索字段名不合法。");
       const effectiveLimit = limit ?? 10;
+      const missing = match === "is_missing";
+      const predicate = missing
+        ? `${fieldKey} IS NONE OR ${fieldKey} IS NULL OR ${fieldKey} = ""`
+        : `string::contains(string::lowercase(<string>(${fieldKey} ?? "")), $q)`;
       const rows = await db.query(
         `SELECT * FROM type::table($table)
-         WHERE string::contains(string::lowercase(<string>(${fieldKey} ?? "")), $q)
+         WHERE ${predicate}
          LIMIT $lim`,
-        { table: sheetRow.table_name, q: value.trim().toLowerCase(), lim: effectiveLimit },
+        {
+          table: sheetRow.table_name, lim: effectiveLimit,
+          ...(missing ? {} : { q: value?.trim().toLowerCase() ?? "" }),
+        },
       );
       const rawRows = firstStatementRows<Record<string, unknown>>(rows);
       // 引用列的值批量换成可辨识名称（JJI-010）：一次解析全部 id，裸 id 不进模型上下文。

@@ -102,6 +102,17 @@ beforeAll(async () => {
     CREATE ent_pump:one SET name = "离心泵A", code = "PUMP-01", serial = 8842;
     CREATE ent_pump:two SET name = "离心泵B", code = "PUMP-02", serial = 9917;
     CREATE ent_pump:three SET display_name = "轴流风机", code = "FAN-77";
+    DEFINE TABLE ent_creditor SCHEMALESS;
+    CREATE sheet:creditors SET
+      table_name = "ent_creditor",
+      column_defs = [
+        { key: "notes", label: "备注", field_type: "text" },
+        { key: "invalid key", label: "旧字段", field_type: "text" },
+        { key: "creditor_name", label: "债权人名称", field_type: "text" },
+        { key: "amount", label: "审定金额", field_type: "decimal" }
+      ];
+    CREATE ent_creditor:one SET name = "", creditor_name = "华辰建设有限公司", amount = 1200;
+    CREATE ent_creditor:two SET notes = "远航供应链";
   `);
 });
 
@@ -142,6 +153,21 @@ async function executeSearchRecord(input: {
 }
 
 describe("searchRecord tool against local SurrealDB fork", () => {
+  localTest("默认搜索自定义文本列、跳过非法列名，并使用命中的文本作为标签", async () => {
+    const input = { sheetId: "sheet:creditors", workbookId: "workbook:wb1" };
+    const result = await executeSearchRecord({ ...input, query: "华辰建设" });
+    expect(result.intent).toEqual({
+      type: "open-record",
+      ...input,
+      recordId: "ent_creditor:one",
+      label: "华辰建设有限公司",
+    });
+    expect((await executeSearchRecord({ ...input, query: "远航" })).intent).toMatchObject({
+      type: "open-record", recordId: "ent_creditor:two", label: "远航供应链",
+    });
+    expect((await executeSearchRecord({ ...input, query: "1200" })).intent).toEqual({ type: "ambiguous", candidates: [] });
+  });
+
   localTest(
     "无 fieldKey：按 name 检索在 fork 上返回行而非 Parse error",
     async () => {

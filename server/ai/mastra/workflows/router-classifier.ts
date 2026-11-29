@@ -50,9 +50,9 @@ export const DEFAULT_JEV_CONFIDENCE_THRESHOLD = 0.75;
  * 把数据操作归到这里等于把写入请求判死刑（生产三次复现的根因）。
  */
 const ROUTER_CATEGORY_DEFINITIONS: Record<RouterCategory, string> = {
-  navigation: "浏览/跳转/打开/搜索工作簿、数据表、记录、仪表盘等对象，只定位不改变数据",
+  navigation: "浏览、跳转或按名称搜索工作簿、数据表、记录、仪表盘等对象",
   dashboard: "让 AI 分析数据并生成统计图、图表、看板",
-  "row-analysis": "对具体记录的分析、补全或写入：查看/补全/修改某条记录的字段值、创建或更新记录（写入产出待用户逐字段确认的提案，不直接执行）",
+  "row-analysis": "按字段条件筛选记录、查找缺失或待补全的记录并分析；全表统计、汇总件数和金额、求和、按状态分组计数；查看/补全/修改字段值、创建或更新记录（写入产出待用户逐字段确认的提案，不直接执行）",
   "resource-retrieval": "检索、查找、引用已有资源/资料/知识库内容，或基于当前上下文找相似资料",
   chitchat: "与工作簿数据无关的闲聊、问候、自我介绍；兜底仅用于不涉及工作簿、数据表、记录或字段操作的消息",
 };
@@ -65,12 +65,15 @@ ${Object.entries(ROUTER_CATEGORY_DEFINITIONS).map(([category, definition]) => `-
 判定要点：
 - 要求新增、修改、填写、更新、删除记录或字段值的请求一律归入 row-analysis，绝不能归入 chitchat；
 - 只读提问（解释字段含义、查看记录内容、检索资料）不算写入，按语义归 navigation / row-analysis / resource-retrieval；
-- 「先定位记录再操作」的复合指令可拆成按顺序排列的多个子任务（先 navigation 定位，后其它操作）；
+- 按字段条件筛选或查找未填写的记录归 row-analysis；全表计数、求和、按状态分组或汇总也归 row-analysis；
+- 同一数据表的汇总与缺失记录查询放在同一个 row-analysis 子任务中，保留两个要求；
+- 分开处理明确的页面打开、跳转或图表生成请求，按用户要求的顺序排列；
 - 拿不准且与数据操作无关时才归 chitchat；涉及数据操作的含糊请求优先归 row-analysis。
 
 示例：
 - 「把「事项」为 A-001 的那一行的「状态」字段改为「待复核」」→ [{"category":"row-analysis","taskText":"把「事项」为 A-001 的那一行的「状态」字段改为「待复核」"}]
 - 「打开销售工作簿，然后把选中行标记为已完成」→ [{"category":"navigation","taskText":"打开销售工作簿"},{"category":"row-analysis","taskText":"把选中行标记为已完成"}]
+- 「按全部审查状态汇总件数和金额，并找出缺失审定金额的记录」→ [{"category":"row-analysis","taskText":"按全部审查状态汇总件数和金额，并找出缺失审定金额的记录"}]
 - 「你好」→ [{"category":"chitchat","taskText":"你好"}]
 
 输出严格 JSON 数组，元素形如 {"category": "...", "taskText": "..."}，taskText 是从用户原话切分得到的自然语言子任务描述。
@@ -223,6 +226,33 @@ export function applyWriteIntentGuard(
   return guarded;
 }
 
+const TABLE_AGGREGATION_PATTERN = /(?:^(?:请帮我|帮我|请)?\s*|全表\s*)(?:汇总|统计|计数|求和)|按[^，。；！？\n]+(?:汇总|统计|分组|计数|求和)|(?:总共|一共|合计)(?:有)?(?:多少|几)/u;
+const RECORD_FILTER_PATTERN = /(?:筛选|筛出|按条件(?:查找|查询)|(?:查找|查出|找出|列出|查询)[^，。；！？\n]*(?:缺失|缺少|未填|没有填写|空白|为空))[^，。；！？\n]*(?:记录|条目|行)/u;
+const NAVIGATION_ACTION_PATTERN = /(?:^|[，。；！？\n])\s*(?:(?:请帮我|帮我|请|然后|先|再|并)\s*)*(?:打开|跳转|切换到|前往)/u;
+const CHART_ACTION_PATTERN = /(?:做|生成|绘制|制作|创建)[^，。；！？\n]*(?:统计图|图表|仪表盘|看板)/u;
+
+function hasRowAnalysisSignal(text: string): boolean {
+  return (TABLE_AGGREGATION_PATTERN.test(text) || RECORD_FILTER_PATTERN.test(text))
+    && !NAVIGATION_ACTION_PATTERN.test(text) && !CHART_ACTION_PATTERN.test(text);
+}
+
+function applyPlanGuards(text: string, plan: RouterPlan, ctx?: AiContextSnapshot): RouterPlan {
+  const items = applyWriteIntentGuard(text, plan, ctx);
+  // 同一问句中的聚合和缺失定位要共享工具结果；用原文保住模型拆分时可能丢掉的条件。
+  const compound = TABLE_AGGREGATION_PATTERN.test(text) && RECORD_FILTER_PATTERN.test(text);
+  const sameAnalysis = compound && items.every((item) =>
+    item.category === "row-analysis" || hasRowAnalysisSignal(item.taskText),
+  );
+  if ((items.length === 1 || sameAnalysis) && hasRowAnalysisSignal(text)) {
+    return [{ category: "row-analysis", taskText: text }];
+  }
+  return items.map((item) =>
+    item.category !== "row-analysis" && hasRowAnalysisSignal(item.taskText)
+      ? { ...item, category: "row-analysis" }
+      : item,
+  );
+}
+
 function compactContext(ctx?: AiContextSnapshot) {
   if (!ctx) return undefined;
   return {
@@ -243,13 +273,14 @@ export function buildJevClassifyRequest(text: string, userContext?: AiContextSna
     questions: {
       multi_intent: {
         type: "noul",
-        instructions: "用户消息是否包含需要不同类别子任务分别处理的多个意图？",
+        instructions: "用户消息是否包含需要不同类别子任务分别处理的多个意图？同一表的汇总和缺失记录查询属于同一个 row-analysis 意图。",
       },
       category: {
         type: "choice",
         instructions:
           "用户消息最主要属于哪个类别？请结合 context 中的页面与选中状态判断。" +
-          "要求新增、修改、填写、更新、删除记录或字段值的消息属于 row-analysis，不属于 chitchat。",
+          "要求新增、修改、填写、更新、删除记录或字段值的消息属于 row-analysis，不属于 chitchat。" +
+          "按字段筛选记录、查找缺失值、全表统计、分组计数和求和属于 row-analysis。",
         criteria: JEV_CATEGORY_CRITERIA,
       },
     },
@@ -326,7 +357,7 @@ export async function classifyTask(input: ClassifyTaskInput): Promise<RouterPlan
       input.confidenceThreshold ?? DEFAULT_JEV_CONFIDENCE_THRESHOLD,
       input.onJevDecision ?? defaultJevLog,
     );
-    if (plan) return applyWriteIntentGuard(text, plan, input.userContext);
+    if (plan) return applyPlanGuards(text, plan, input.userContext);
   }
 
   const prompt = buildRouterPrompt(text);
@@ -335,10 +366,10 @@ export async function classifyTask(input: ClassifyTaskInput): Promise<RouterPlan
     const parsed = JSON.parse(raw);
     const validated = RouterPlanSchema.safeParse(parsed);
     const plan = validated.success ? validated.data : chitchatFallback(text);
-    return applyWriteIntentGuard(text, plan, input.userContext);
+    return applyPlanGuards(text, plan, input.userContext);
   } catch (error) {
     // PG-1：取消/超时不得被吞成 chitchat 兜底计划——重抛，让 run 以具名错误终止。
     if (input.signal?.aborted || outcomeForError(error) !== "failed") throw error;
-    return applyWriteIntentGuard(text, chitchatFallback(text), input.userContext);
+    return applyPlanGuards(text, chitchatFallback(text), input.userContext);
   }
 }

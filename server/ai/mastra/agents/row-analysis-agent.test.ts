@@ -48,6 +48,20 @@ function ctxWith(session: unknown, userContext: AiContextSnapshot): RequestConte
 }
 
 describe("row-analysis agent 模板 instructions", () => {
+  test("复合任务的模型提示要求先聚合，再按字段缺失定位记录", async () => {
+    const calls: ModelCall[] = [];
+    const model = await createPromptCapturingModel(calls);
+    const agent = createRowAnalysisAgent(fakeSettings, { model });
+
+    const stream = await agent.stream("按全部审查状态汇总件数和金额，并找出缺失审定金额的记录");
+    await stream.text;
+
+    const prompt = JSON.stringify(calls[0]?.prompt);
+    expect(prompt).toMatch(/先调用 aggregateRecords[\s\S]*随后[\s\S]*调用 findRecords/);
+    expect(prompt).toContain("is_missing");
+    expect(prompt).toContain("禁止用 findRecords 逐行累加");
+  });
+
   test("Agent.stream 把当前工作簿模板的领域背景、字段语义和检查重点交给模型", async () => {
     const modelCalls: ModelCall[] = [];
     const model = await createPromptCapturingModel(modelCalls);

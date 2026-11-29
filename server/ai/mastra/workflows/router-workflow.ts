@@ -1,5 +1,5 @@
 import { createStep, createWorkflow } from "@mastra/core/workflows";
-import { summarizeToolCallForAudit } from "./agent-executor";
+import { NO_CANDIDATE_MATCH_TEXT, summarizeToolCallForAudit } from "./agent-executor";
 import { z } from "zod";
 import { StringRecordId, type Surreal } from "surrealdb";
 import type {
@@ -488,6 +488,14 @@ function persistedResearchStep(item: { category: RouterCategory; taskText: strin
     citations: out.citations?.map(c => ({ ...c, evidence: [] })) };
 }
 
+function emptyCandidateReply(signal: SubAgentSuspendSignal | undefined): string | undefined {
+  if (signal?.kind !== "ambiguous" && signal?.kind !== "resource-candidates") return undefined;
+  if (Array.isArray(signal.candidates) && signal.candidates.length > 0) return undefined;
+  return signal.kind === "ambiguous"
+    ? NO_CANDIDATE_MATCH_TEXT
+    : "没有找到相关资料。请换一个关键词或补充检索条件。";
+}
+
 export function createRouterWorkflow() {
   // ── classifyStep：text → { plan }
   const classifyStep = createStep({
@@ -614,7 +622,10 @@ export function createRouterWorkflow() {
               selectedResourceIds: selected, expectedAuthorization: sus.kind === "manual-research" ? undefined : sus.authorization,
               acceptAuthorizationChange: sus.kind === "authorization_changed", signal: ctx.abortSignal }));
           guardAbort();
-          if (out.suspend) {
+          const noMatch = emptyCandidateReply(out.suspend);
+          if (noMatch) {
+            resumedStep = { ...item, text: noMatch };
+          } else if (out.suspend) {
             if (out.suspend.kind === "authorization_changed") {
               await suspendGuarded(out.suspend, { kind: "authorization_changed", query: item.taskText,
                 message: "授权或材料可用性已变化。请重新检索，或继续使用当前合法材料。" });
@@ -622,9 +633,10 @@ export function createRouterWorkflow() {
               await suspendGuarded(out.suspend, { kind: "resource-candidates", candidates: out.suspend.candidates });
             } else throw new Error("无法恢复研究步骤");
             return { plan: inputData.plan };
+          } else {
+            (runtime.researchOutputs ??= new Map()).set(state.cursor, out);
+            resumedStep = persistedResearchStep(item, out, selected);
           }
-          (runtime.researchOutputs ??= new Map()).set(state.cursor, out);
-          resumedStep = persistedResearchStep(item, out, selected);
         } else if (decision.kind === "resource-candidates-chosen" && sus?.kind === "resource-candidates") {
           if (decision.resourceIds.some(id => !sus.candidates.some(c => c.id === id))) throw new Error("所选候选不属于当前运行");
           const cursor = state.cursor;
@@ -724,7 +736,7 @@ export function createRouterWorkflow() {
       // PG-1 诊断 §4-2：工具调用持久化——full record 进 runtime.toolCalls（done 事件带出，
       // 经 chat_delivery envelope 持久），脱敏摘要随 step 进 workflow state。
       const stepCalls: AiToolCallRecord[] = [];
-      const out = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME[planItem.category] ?? planItem.category, () =>
+      const result = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME[planItem.category] ?? planItem.category, () =>
         executor({
           taskText: planItem.taskText,
           shared: {
@@ -743,6 +755,8 @@ export function createRouterWorkflow() {
         }));
       // 迟到结果防护：run 已取消时不得再推进 state / suspend / 事件。
       guardAbort();
+      const noMatch = emptyCandidateReply(result.suspend);
+      const out: SubAgentOutput = noMatch ? { text: noMatch, confirmed: result.confirmed } : result;
 
       // 非流式 executor 的 deltas 补播
       if (!out.deltas?.length && out.text) {
