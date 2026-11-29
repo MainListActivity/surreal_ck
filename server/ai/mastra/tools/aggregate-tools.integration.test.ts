@@ -1,12 +1,18 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { Surreal } from "surrealdb";
+import { RecordId, StringRecordId, Surreal, Table } from "surrealdb";
 import { RequestContext } from "@mastra/core/request-context";
+import type { AiContextSnapshot, WorkbookTemplateFieldDef, WorkbookTemplateSampleRecord } from "@surreal-ck/shared";
+import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
+import { buildSurrealFieldSchema, storedColumnToDTO } from "@surreal-ck/shared/field-schema";
+import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
+import { createRowAnalysisAgent } from "../agents/row-analysis-agent";
 import { setExecutionContext } from "../execution-context";
-import { readSessionMemory, rememberAnswer, resolveSessionKey } from "../session/ai-session-memory";
+import { readSessionMemory, rememberAnswer, resolveSessionKey, selectReferralAnchor } from "../session/ai-session-memory";
+import { makeAgentExecutor } from "../workflows/agent-executor";
 import { aggregateRecordsTool } from "./aggregate-tools";
 import { findRecordsTool } from "./row-analysis-tools";
 import {
@@ -28,7 +34,7 @@ import {
  */
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
-const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
+const surrealBinary = process.env.SURREAL_BINARY ?? join(homedir(), ".surrealdb", "surreal");
 const namespace = "main";
 const database = "ws_row_analysis_tools_test";
 
@@ -309,3 +315,194 @@ describe("aggregateRecords against local SurrealDB fork", () => {
     expect(keys.map((key) => readSessionMemory(key)?.lastAnswer)).toEqual([database, otherDatabase]);
   });
 });
+
+type StoredClaimsTemplate = {
+  id: RecordId;
+  sheet_defs: Array<{
+    key: "creditors" | "claims";
+    label: string;
+    column_defs: WorkbookTemplateFieldDef[];
+    sample_records: WorkbookTemplateSampleRecord[];
+  }>;
+};
+
+const templateTables = { creditors: "ent_followup_creditors", claims: "ent_followup_claims" };
+const templateWorkbookId = "workbook:followup";
+const templateClaimsSheetId = "sheet:followup_claims";
+
+// 与浏览器实例化模板时的 toRecordId 一样，通过 SDK 绑定把字符串写成 record 值。
+const toRecordId = (id: string) => new StringRecordId(id);
+
+async function seedBankruptcyTemplate(root: Surreal): Promise<StoredClaimsTemplate> {
+  await root.query(`
+    DEFINE TABLE workbook_template SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+    DEFINE TABLE workbook SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+    DEFINE TABLE sheet SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+    DEFINE TABLE user SCHEMALESS;
+    ${currentUserFunctionSql}
+    CREATE user:followup;
+    DEFINE ACCESS followup ON DATABASE TYPE RECORD
+      SIGNIN (SELECT * FROM ONLY user:followup) DURATION FOR SESSION 1h;
+  `).collect();
+  const [pack] = await loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims"] });
+  if (!pack) throw new Error("未加载破产债权管理模板");
+  await root.query(pack.sql).collect();
+  const [[template]] = await root.query<[StoredClaimsTemplate[]]>("SELECT id, sheet_defs FROM workbook_template").collect();
+  if (!template) throw new Error("破产债权管理模板未落库");
+
+  await root.insert(new Table("workbook"), { id: toRecordId(templateWorkbookId), template: template.id });
+  for (const sheet of template.sheet_defs) {
+    const table = templateTables[sheet.key];
+    const columnDefs = sheet.column_defs.map(({ reference_sheet_key, aliases: _aliases, ...column }) => ({
+      ...column,
+      ...(reference_sheet_key === "creditors" ? {
+        reference_table: templateTables.creditors, reference_sheet_id: "sheet:followup_creditors",
+      } : {}),
+    }));
+    const ddl = columnDefs.map((column) => {
+      const { fieldName, type, assert } = buildSurrealFieldSchema(storedColumnToDTO(column));
+      return `DEFINE FIELD ${fieldName} ON TABLE ${table} TYPE ${type}${assert};`;
+    });
+    await root.query(`
+      DEFINE TABLE ${table} SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+      DEFINE FIELD created_at ON TABLE ${table} TYPE datetime VALUE time::now() READONLY;
+      DEFINE FIELD updated_at ON TABLE ${table} TYPE datetime VALUE time::now();
+      ${ddl.join("\n")}
+    `).collect();
+    await root.insert(new Table("sheet"), {
+      id: toRecordId(`sheet:followup_${sheet.key}`), workbook: toRecordId(templateWorkbookId),
+      label: sheet.label, table_name: table, column_defs: columnDefs,
+    });
+    const records = sheet.sample_records.map(({ key, values }) => ({
+      ...values,
+      id: toRecordId(`${table}:${key}`),
+      ...(sheet.key === "claims" ? {
+        creditor: toRecordId(`${templateTables.creditors}:${(values.creditor as { record_key: string }).record_key}`),
+      } : {}),
+    }));
+    await root.insert(new Table(table), records);
+  }
+  return template;
+}
+
+localTest("正式破产债权模板：真实检索缺失的 8 条记录，追问首条生成审查意见确认卡", async () => {
+  if (!db) throw new Error("集成测试数据库未初始化");
+  const templateDatabase = "ws_row_analysis_template_test";
+  await db.query(`DEFINE DATABASE ${templateDatabase}`).collect();
+  const fixture = new Surreal();
+  const caller = new Surreal();
+  try {
+    await fixture.connect(`${endpoint}/rpc`, {
+      namespace, database: templateDatabase, authentication: { username: "root", password: "root" },
+    });
+    const template = await seedBankruptcyTemplate(fixture);
+    await caller.connect(`${endpoint}/rpc`, {
+      namespace, database: templateDatabase,
+      authentication: { namespace, database: templateDatabase, access: "followup", variables: {} },
+    });
+    const sessionKey = await resolveSessionKey(caller);
+    expect(sessionKey).toBe(`${templateDatabase}::user:followup`);
+    const firstId = `${templateTables.claims}:c01`;
+    const [[selected]] = await caller.query<[[{ creditor: RecordId }]]>("SELECT creditor FROM $record", { record: toRecordId(firstId) }).collect();
+    expect(selected?.creditor).toBeInstanceOf(RecordId);
+
+    const userContext: AiContextSnapshot = {
+      route: { screen: "editor", workbookId: templateWorkbookId, sheetId: templateClaimsSheetId },
+      workbook: { id: templateWorkbookId, name: "破产债权管理台账" },
+      sheet: { id: templateClaimsSheetId, label: "债权申报", tableName: templateTables.claims },
+      selectedRow: { id: firstId, label: "华辰建设有限公司", visibleValues: { creditor: selected.creditor.toString() } },
+      contextHint: "债权申报",
+    };
+    const suggestion = "待核实合同与签收单后审定";
+    const followup = `为刚才指出的第一条缺失审定金额的记录生成写入备注的提案，拟写入内容为：${suggestion}`;
+    const basis = "台账无「备注」列，此处的审查备注对应可编辑文本列「审查意见」。";
+    const confirmation = "已生成审查意见提案，请确认写入。";
+    // @ts-expect-error @mastra/core 1.36.0 的测试模型入口缺少声明文件
+    const { MastraLanguageModelV2Mock } = await import("@mastra/core/test-utils/llm-mock");
+    type FindOutput = { matches: Array<{ id: string; values: Record<string, unknown> }>; returned: number; truncated: boolean };
+    let lookup: FindOutput | undefined;
+    let followupPrompt = "";
+    let step = 0;
+    const model = new MastraLanguageModelV2Mock({
+      doStream: async ({ prompt }: { prompt: unknown }) => {
+        step += 1;
+        const toolName = step === 1 ? "findRecords" : step === 3 ? "analyzeRow" : undefined;
+        if (step === 3) followupPrompt = JSON.stringify(prompt);
+        const input = step === 1
+          ? { sheetId: templateClaimsSheetId, field: "审定金额", match: "is_missing" }
+          : {
+            workbookId: templateWorkbookId, sheetId: templateClaimsSheetId, recordId: firstId,
+            suggestions: [{ field: "review_opinion", suggestedValue: suggestion, basis, confidence: "high" }],
+          };
+        const text = step === 2 ? lookup?.matches.map(({ values }, index) =>
+          `${index + 1}. ${values.creditor}，申报金额 ${values.declared_amount} 元，${values.review_status}`).join("\n") : confirmation;
+        return {
+          stream: new ReadableStream({
+            start(controller) {
+              controller.enqueue({ type: "stream-start", warnings: [] });
+              if (toolName) {
+                controller.enqueue({ type: "tool-call", toolCallId: `步骤${step}`, toolName, input: JSON.stringify(input) });
+              } else {
+                controller.enqueue({ type: "text-start", id: "回答" });
+                controller.enqueue({ type: "text-delta", id: "回答", delta: text });
+                controller.enqueue({ type: "text-end", id: "回答" });
+              }
+              controller.enqueue({ type: "finish", finishReason: toolName ? "tool-calls" : "stop", usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } });
+              controller.close();
+            },
+          }),
+          warnings: [],
+        };
+      },
+    });
+    const executor = makeAgentExecutor(createRowAnalysisAgent({ provider: "openai", model: "集成测试模型" }, { model }), {
+      ensureExplicitEditProposal: true,
+      onToolCall: (call) => { if (call.toolName === "findRecords") lookup = call.result as FindOutput; },
+    });
+    const run = { shared: { userContext, confirmed: {} }, surrealSession: caller };
+    const first = await executor({ ...run, taskText: "列出缺失审定金额的债权申报记录" });
+
+    const claims = template.sheet_defs.find((sheet) => sheet.key === "claims")?.sample_records ?? [];
+    const creditors = template.sheet_defs.find((sheet) => sheet.key === "creditors")?.sample_records ?? [];
+    expect(claims).toHaveLength(12);
+    expect(creditors).toHaveLength(6);
+    const names = new Map(creditors.map(({ key, values }) => [key, values.creditor_name]));
+    const missing = claims.filter(({ values }) => values.reviewed_amount === undefined);
+    expect(missing).toHaveLength(8);
+    expect(lookup).toMatchObject({ returned: 8, truncated: false });
+    if (!lookup) throw new Error("真实检索工具未返回结果");
+    expect(lookup.matches.map(({ id }) => id).sort()).toEqual(missing.map(({ key }) => `${templateTables.claims}:${key}`).sort());
+    for (const { id, values } of lookup.matches) {
+      const sample = missing.find(({ key }) => `${templateTables.claims}:${key}` === id);
+      const reference = sample?.values.creditor as { record_key: string };
+      expect(values.creditor).toBe(names.get(reference.record_key));
+      expect(Object.keys(values)).not.toContain("id");
+      expect(JSON.stringify(values)).not.toContain("ent_followup_");
+    }
+    expect(first.text.split("\n")).toHaveLength(8);
+    expect(first.text).not.toContain("ent_followup_");
+    const memory = readSessionMemory(sessionKey);
+    expect(memory?.anchors.map(({ recordId }) => recordId)).toEqual(lookup.matches.map(({ id }) => id));
+    expect(memory?.anchors[0]).toMatchObject({ recordId: firstId, label: "华辰建设有限公司 || 2800000 || 待审查" });
+    expect(selectReferralAnchor(memory?.anchors ?? [], memory?.lastAnswer, followup)).toMatchObject({
+      anchor: { recordId: firstId }, ambiguous: false,
+    });
+
+    const second = await executor({ ...run, taskText: followup });
+    expect(followupPrompt).toContain("上一轮助手回复（仅供定位上一轮条目与上下文衔接，禁止原样复述）");
+    expect(followupPrompt).toContain(first.text.split("\n")[0]);
+    expect(followupPrompt).toContain("当前追问已唯一定位目标记录：华辰建设有限公司 || 2800000 || 待审查");
+    expect(followupPrompt).toContain(`recordId=${firstId}`);
+    expect(second.suspend).toMatchObject({ kind: "await-write-confirm", intent: {
+      type: "row-patch-proposal", sheetId: templateClaimsSheetId, recordId: firstId,
+      proposals: [{ field: "review_opinion", suggestedValue: suggestion, basis }],
+    } });
+    expect(second.text).toBe(confirmation);
+    const [[original]] = await caller.query<[[{ review_opinion?: string }]]>(
+      "SELECT review_opinion FROM $record", { record: toRecordId(firstId) },
+    ).collect();
+    expect(original?.review_opinion).toBeUndefined();
+  } finally {
+    await Promise.allSettled([caller.close(), fixture.close()]);
+  }
+}, 15_000);

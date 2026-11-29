@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { Agent } from "@mastra/core/agent";
+import type { RequestContext } from "@mastra/core/request-context";
 import type { Surreal } from "surrealdb";
-import type { AiContextSnapshot } from "@surreal-ck/shared";
+import type { AiContextSnapshot, AiToolCallRecord } from "@surreal-ck/shared";
+import { rememberResolvedLabels } from "../execution-context";
 import { makeAgentExecutor } from "./agent-executor";
-import { rememberAnchor, rememberAnswer } from "../session/ai-session-memory";
+import { rememberAnchor, rememberAnchors, rememberAnswer } from "../session/ai-session-memory";
+import { planAnchorEditProposal } from "./row-proposal-supplement";
 import {
   BANKRUPTCY_CLAIM_COLUMNS,
   BANKRUPTCY_CLAIMS,
@@ -74,10 +77,11 @@ function makeSession(options: { scanLimit?: number; sessionKey?: string } = {}) 
 }
 
 /** 记录提示词的 fake agent：只吐文本，不调工具（模拟「模型不产提案」）。 */
-function fakeTextAgent(text: string, captured: string[] = []) {
+function fakeTextAgent(text: string, captured: string[] = [], toolCall?: AiToolCallRecord) {
   return {
-    async stream(messages: unknown[]) {
+    async stream(messages: unknown[], options: { onStepFinish: (step: { toolResults: Array<{ payload: AiToolCallRecord }> }) => void }) {
       captured.push(JSON.stringify(messages));
+      if (toolCall) options.onStepFinish({ toolResults: [{ payload: toolCall }] });
       return {
         fullStream: (async function* () {
           yield { type: "text-delta", payload: { text } };
@@ -193,6 +197,61 @@ describe("会话锚点续用（JJI-012）", () => {
 
     expect(captured[0]).toContain("盛达企业咨询中心");
     expect(captured[0]).not.toContain("ent_claims_creditors:shengda");
+  });
+});
+
+describe("检索列表里的追问定位", () => {
+  test("提示词含上一轮答复与唯一记录，已有提案挂起时清除字段缺项说明", async () => {
+    const sessionKey = `${SESSION_KEY_PREFIX}ordinal`;
+    const first = { sheetId: "sheet:claims", workbookId: "workbook:claims", recordId: "ent_claims:c01",
+      label: "华辰建设有限公司 || 2800000 || 待审查", fields: [] };
+    rememberAnchors(sessionKey, [first, { ...first, recordId: "ent_claims:c12", label: "远航供应链有限公司 || 76000" }]);
+    const lastAnswer = "第一条为华辰建设有限公司，其申报金额为 2,800,000 元。";
+    rememberAnswer(sessionKey, `${lastAnswer}${"甲".repeat(1500)}不应进入提示词`);
+
+    const taskText = "为刚才指出的第一条缺失审定金额的记录生成写入备注的提案，拟写入内容为：待核实合同与签收单后审定";
+    expect(planAnchorEditProposal(taskText, { anchor: first })).toMatchObject({ kind: "blocked", reason: expect.stringContaining("未指明要修改的字段") });
+    const intent = {
+      type: "row-patch-proposal", sheetId: first.sheetId, recordId: first.recordId,
+      proposals: [{ field: "review_opinion", currentValue: null, suggestedValue: "待核实合同与签收单后审定", basis: "备注对应审查意见", confidence: "high" }],
+    };
+    const captured: string[] = [];
+    const text = "已生成审查意见提案，请确认写入。";
+    const out = await makeAgentExecutor(
+      fakeTextAgent(text, captured, { toolName: "analyzeRow", args: {}, result: { intent } }),
+      { ensureExplicitEditProposal: true },
+    )({ taskText, shared: { userContext: claimsContext, confirmed: {} }, surrealSession: makeSession({ sessionKey }) as unknown as Surreal });
+
+    expect(captured[0]).toContain("上一轮助手回复（仅供定位上一轮条目与上下文衔接，禁止原样复述）");
+    expect(captured[0]).toContain(lastAnswer);
+    expect(captured[0]).toContain(`当前追问已唯一定位目标记录：${first.label}`);
+    expect(captured[0]).toContain(`recordId=${first.recordId}`);
+    expect(captured[0]).not.toContain("ent_claims:c12");
+    expect(captured[0]).not.toContain("不应进入提示词");
+    expect(out.suspend).toEqual({ kind: "await-write-confirm", intent });
+    expect(out.text).toBe(text);
+  });
+
+  test("答复与流式增量都使用本轮解析及选中行的标签", async () => {
+    const agent = {
+      async stream(_messages: unknown, { requestContext }: { requestContext: RequestContext }) {
+        rememberResolvedLabels({ requestContext }, new Map([["ent_claims_creditors:huachen", "华辰建设有限公司"]]));
+        return {
+          fullStream: (async function* () {
+            yield { type: "text-delta", payload: { text: "ent_claims_credi" } };
+            yield { type: "text-delta", payload: { text: "tors:huachen 与 ent_claims_creditors:shengda。" } };
+          })(),
+        };
+      },
+    } as unknown as Agent;
+    const streamed: string[] = [];
+    const out = await makeAgentExecutor(agent, { ensureExplicitEditProposal: true })({
+      taskText: "列出债权人", shared: { userContext: claimsContext, confirmed: {} },
+      surrealSession: makeSession() as unknown as Surreal, onDelta: (delta) => streamed.push(delta),
+    });
+    expect(out.text).toBe("华辰建设有限公司 与 盛达企业咨询中心。");
+    expect(streamed.join("")).toBe(out.text);
+    expect(out.deltas?.join("")).toBe(out.text);
   });
 });
 

@@ -20,6 +20,8 @@ export type MastraExecutionContext = {
    * 由执行器解析一次后透传给 tool——tool 不再自行查 current_user，少一次往返。
    */
   sessionKey?: string;
+  /** 工具在本次执行中解析到的记录展示名，由执行器用于清理答复。 */
+  resolvedLabels?: Map<string, string>;
 };
 
 /** 在拉起 workflow run / agent.stream 前注入本次执行身份。 */
@@ -69,4 +71,14 @@ export function tryGetSurrealSession(ctx: ToolRequestContext | undefined): Surre
 /** 本次执行的会话记忆键；缺席表示执行器没解析（或解析失败）。 */
 export function getSessionKey(ctx: ToolRequestContext | undefined): string | undefined {
   return getExecutionContext(ctx?.requestContext)?.sessionKey;
+}
+
+/** 汇总本次执行中解析出的展示名。 */
+export function rememberResolvedLabels(
+  ctx: ToolRequestContext | undefined,
+  labels: Iterable<readonly [string, string]>,
+): void {
+  const resolved = getExecutionContext(ctx?.requestContext)?.resolvedLabels;
+  if (!resolved) return;
+  for (const [id, label] of labels) resolved.set(id, label);
 }

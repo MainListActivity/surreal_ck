@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { RecordId, type Surreal } from "surrealdb";
 import {
   readSessionMemory,
+  MAX_SESSION_ANCHORS,
   rememberAnchor,
+  rememberAnchors,
   rememberAnswer,
   repeatsPreviousAnswer,
   resolveSessionKey,
@@ -77,8 +79,8 @@ describe("会话锚点记忆（JJI-012）", () => {
 
   test("上轮答复点名的那条优先；点不出或有多条则视为无法唯一定位", () => {
     const anchors = [
-      anchor("ent_claims:c08", "盛达企业咨询中心 || 360000"),
-      anchor("ent_claims:c12", "远航供应链有限公司 || 76000"),
+      { ...anchor("ent_claims:c08", "盛达企业咨询中心 || 360000"), updatedAt: 1 },
+      { ...anchor("ent_claims:c12", "远航供应链有限公司 || 76000"), updatedAt: 1 },
     ];
 
     const named = selectReferralAnchor(anchors, "其中「远航供应链有限公司 || 76000」这条需要复核。");
@@ -91,6 +93,67 @@ describe("会话锚点记忆（JJI-012）", () => {
 
     const single = selectReferralAnchor([anchors[0]!], undefined);
     expect(single.anchor?.recordId).toBe("ent_claims:c08");
+  });
+
+  test("按上一轮答复里的实际顺序识别序数，金额支持千位分隔符", () => {
+    const anchors = [
+      { ...anchor("ent_claims:c01", "华辰建设有限公司 || 2800000 || 待审查"), updatedAt: 1 },
+      { ...anchor("ent_claims:c10", "华辰建设有限公司 || 220000 || 待审查"), updatedAt: 1 },
+      { ...anchor("ent_claims:c12", "远航供应链有限公司 || 76000 || 待审查"), updatedAt: 1 },
+    ];
+    const answer = "按审查状态汇总，审查中的申报金额合计 2,800,000 元。缺失的记录有：第一条，远航供应链有限公司。第二条，华辰建设有限公司，申报 2,800,000 元。最后一条，华辰建设有限公司，申报 220,000 元。";
+
+    for (const [task, id] of [
+      ["为首条生成提案", "ent_claims:c12"],
+      ["修改刚才的第 1 条", "ent_claims:c12"],
+      ["为第二条生成提案", "ent_claims:c01"],
+      ["修改第2行", "ent_claims:c01"],
+      ["给最后一条写备注", "ent_claims:c10"],
+    ]) {
+      expect(selectReferralAnchor(anchors, answer, task)).toMatchObject({ anchor: { recordId: id }, ambiguous: false });
+    }
+    expect(selectReferralAnchor(anchors, answer, "给第十二条写备注").ambiguous).toBe(true);
+    expect(selectReferralAnchor(anchors, answer, "给第一条写备注，拟写入内容为：第二条有相关证据").anchor?.recordId).toBe("ent_claims:c12");
+  });
+
+  test("追问唯一点名时优先用该名称，共同名称保持歧义", () => {
+    const anchors = [
+      { ...anchor("ent_claims:c01", "华辰建设有限公司 || 2800000"), updatedAt: 1 },
+      { ...anchor("ent_claims:c10", "华辰建设有限公司 || 220000"), updatedAt: 1 },
+      { ...anchor("ent_claims:c12", "远航供应链有限公司 || 76000"), updatedAt: 1 },
+    ];
+    expect(selectReferralAnchor(anchors, "华辰建设有限公司 || 2800000", "为远航供应链有限公司写备注")).toMatchObject({
+      anchor: { recordId: "ent_claims:c12" }, ambiguous: false,
+    });
+    expect(selectReferralAnchor(anchors, undefined, "给华辰建设有限公司写备注").ambiguous).toBe(true);
+  });
+
+  test("答复缺少可辨识名称时，序数使用最近一批的原序且跳过历史锚点", () => {
+    const key = "检索批次去重";
+    const first = anchor("ent_claims:c01", "华辰建设有限公司");
+    const second = anchor("ent_claims:c02", "远航供应链有限公司");
+    rememberAnchor(key, first);
+    rememberAnchor(key, anchor("ent_claims:c12", "历史记录"));
+    rememberAnchors(key, [first, second, first]);
+    const anchors = readSessionMemory(key)?.anchors ?? [];
+
+    expect(anchors.map(({ recordId }) => recordId)).toEqual(["ent_claims:c01", "ent_claims:c02", "ent_claims:c12"]);
+    expect(selectReferralAnchor(anchors, "共有两条记录。", "为第 1 条写备注").anchor?.recordId).toBe(first.recordId);
+    expect(selectReferralAnchor(anchors, undefined, "最后一条").anchor?.recordId).toBe(second.recordId);
+    for (const task of ["第零条", "第0条", "第三条", "第一条或第二条"]) {
+      expect(selectReferralAnchor(anchors, undefined, task)).toMatchObject({ ambiguous: true });
+    }
+  });
+
+  test("批次超出缓存上限时，最后一条不会指向缓存末尾", () => {
+    const key = "检索批次截断";
+    rememberAnchors(key, Array.from({ length: 20 }, (_, index) => anchor(`ent_claims:c${index}`, `申报 ${index}`)));
+    const anchors = readSessionMemory(key)?.anchors ?? [];
+    expect(anchors).toHaveLength(MAX_SESSION_ANCHORS);
+    expect(selectReferralAnchor(anchors, undefined, "为第八行写备注").anchor?.recordId).toBe("ent_claims:c7");
+    for (const task of ["第十九条", "第二十条", "第20行", "最后一条"]) {
+      expect(selectReferralAnchor(anchors, undefined, task).anchor).toBeUndefined();
+    }
   });
 });
 
