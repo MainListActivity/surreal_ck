@@ -18,11 +18,11 @@ Status: ready-for-agent
 ## 独立验收标准
 
 - [x] 留存老板对 PR `#59` 冻结状态的明确书面裁决（2026-11-28 UTC 老板明确书面解冻授权，按 Runbook 从 `synthetic_internal` 启动灰度切流并严格保留 24h/48h 观察窗）。
-- [ ] （解冻路径）完成账本回填与全部 cohort 晋级，附每阶段真实运行日志、零异常回滚记录及 48h 观察窗结论（`synthetic_internal` 31/31 已于 2026-11-28T03:53:29Z 完成并进入 24h 观察窗，余下 16 个 `standard` 工作区待观察窗结束后按 `one_percent → ten_percent → fifty_percent → remainder` 推进）。
+- [ ] （解冻路径）完成账本回填与全部 cohort 晋级，附每阶段真实运行日志、零异常回滚记录及 48h 观察窗结论（`synthetic_internal` 31/31 已通过 32.5h+ 零报错观察窗；**`one_percent`（1/16 `standard`：`sck-g2-r3-1791227485` / `ws_229157feb021`）已于 `2026-11-29T12:31:41.486Z` 完成切流并进入强制 24h 观察窗至 `2026-11-30T12:31:41.486Z`**，余下 15 个 `standard` 工作区待观察窗结束后按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 推进）。
 - [x] 生产测试工作区实测证实数据库原生配额策略生效（`synthetic_internal` 31/31 与 `_system` 均通过 `REBUILD QUOTA`、`DEFINE QUOTA`、`INFO FOR QUOTA` 回读及独立物理扫描零差异校验，既有数据完整保留）。
 - [x] `TODOS.md` 与 `docs/runbooks/pilot-production-acceptance.md` 同步更新为实测状态，不再存在“生产状态未知”的矛盾表述。
 
-**依赖**：P-01 首份生产异地备份与异机恢复回执已齐，老板已书面解冻，当前处于 `synthetic_internal` 24h 强制观察窗。
+**依赖**：P-01 首份生产异地备份与每日定时自跑回执已齐，老板已书面解冻，`synthetic_internal` 24h 观察窗已通过，当前处于 `one_percent` 24h 强制观察窗。
 
 **验证方式**：生产只读状态核查 + 老板裁决记录 + Runbook 分阶段运行回执。
 
@@ -38,4 +38,16 @@ Status: ready-for-agent
 - **强制观察窗与后续计划**：
   - `cutover_completed_at`: `2026-11-28T03:53:29.139Z`
   - `observe_until`（强制 24h）: **`2026-11-29T03:53:29.139Z`**
-  - 完整脱敏回执保存在 VPS `/var/lib/surreal-ck-backup/quota-migration-20261128/synthetic-internal-cutover-receipt.json`。观察窗零阻塞信号后，按 `one_percent`（24h）→ `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 依次晋级。[生产验真记录](../../../docs/runbooks/pilot-production-acceptance.md#原生配额生产只读基线)
+  - 完整脱敏回执保存在 VPS `/var/lib/surreal-ck-backup/quota-migration-20261128/synthetic-internal-cutover-receipt.json`。
+
+## 2026-11-29 UTC `one_percent` 切流回执
+
+- **前置 24h 观察窗验收通过**：截至 `2026-11-29T12:20Z`（已超过 `observe_until: 2026-11-29T03:53:29.139Z` 逾 8 小时、累计稳定运行 32.5 小时），`https://l.maplayer.top/health` 返回 `status: ok`，`quotaWorker` 全部 5 条循环（含 `native-audit` 283 ticks）均为 `ok: true, consecutiveErrors: 0, lastError: null`；VPS 定时备份亦于 `2026-11-28T19:45:00Z` 首次自动自跑成功（`surrealdb-20261128T194506522692Z.cms`，`sha256: c9fe8ceeaaa27999f4fd361968d31126ac67475bb4b19cbf200c8f45f11ca81a`）。
+- **`one_percent`（1 个 `standard` 工作区）切流实测**：
+  - 目标工作区：`sck-g2-r3-1791227485`（`ws_229157feb021`，`workspace:⟨4hjgkgp1hywnih9asywm⟩`）；
+  - 经 `SurrealNativeQuotaClient.rebuild` + `applyPolicy`（`native_generation: 1`）+ `QuotaObservationService.observe` + `SurrealQuotaPhysicalScanner` 逐表核对：`87 tables / 835 fields / 8 records`，**逐表差异 `per_table_mismatches: 0`**，`usage_trusted: true`，`sync_state: in_sync`，`legacy_events_found: 0`；
+  - 全局 `workspace_quota_runtime` 收敛为 `in_sync: 35 / external_drift: 15`（余下 15 个 `standard` 工作区未触碰，严格保留至后续批次）。
+- **强制观察窗与下一步**：
+  - `cutover_completed_at`: `2026-11-29T12:31:41.486Z`
+  - `observe_until`（强制 24h）: **`2026-11-30T12:31:41.486Z`**
+  - 完整脱敏回执保存在 VPS `/var/lib/surreal-ck-backup/quota-migration-20261128/one-percent-cutover-receipt.json`。观察窗零阻塞信号后，按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 依次晋级。[生产验真记录](../../../docs/runbooks/pilot-production-acceptance.md#原生配额生产只读基线)
