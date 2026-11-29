@@ -1,0 +1,175 @@
+---
+import { ArrowUpRight, Download, Globe, MonitorDown } from "@lucide/astro";
+import { desktopNotes, desktopPlatforms, desktopRelease } from "../data/desktop";
+
+interface Props {
+  webUrl: string;
+}
+
+const { webUrl } = Astro.props;
+---
+
+<section id="download" class="desktop-download" aria-labelledby="download-title">
+  <div class="container download-inner">
+    <div class="download-intro">
+      <p class="eyebrow">客户端下载</p>
+      <h2 id="download-title">桌面客户端 {desktopRelease.version} {desktopRelease.channel}</h2>
+      <p>安装包只在官方 GitHub Release 发布，请勿从其他渠道获取。无需安装也可以直接在浏览器中使用网页版。</p>
+      <div class="download-actions">
+        <a class="button button-primary" href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer">
+          <Download size={15} /> 前往 GitHub Release 下载
+        </a>
+        <a class="button button-secondary" data-login-trigger href={webUrl}><Globe size={15} /> 使用网页版</a>
+      </div>
+      <a class="download-history" href={desktopRelease.releasesUrl} target="_blank" rel="noopener noreferrer">
+        查看全部历史版本 <ArrowUpRight size={13} />
+      </a>
+    </div>
+    <div class="download-detail">
+      <ul class="platform-list" aria-label="支持平台">
+        {desktopPlatforms.map((platform) => (
+          <li class:list={[{ available: Boolean(platform.asset) }]}>
+            <MonitorDown size={17} />
+            <span><strong>{platform.name}</strong><small>{platform.detail}</small></span>
+            <em>{platform.status}</em>
+            {platform.asset && <code>{platform.asset}</code>}
+          </li>
+        ))}
+      </ul>
+      <dl class="download-notes">
+        {desktopNotes.map((note) => (
+          <div><dt>{note.title}</dt><dd>{note.description}</dd></div>
+        ))}
+      </dl>
+    </div>
+  </div>
+</section>
+
+<style>
+  .desktop-download {
+    padding: 120px 0;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+  }
+
+  .download-inner {
+    display: grid;
+    grid-template-columns: .9fr 1.1fr;
+    gap: 70px;
+    align-items: start;
+  }
+
+  .download-intro h2 {
+    margin: 18px 0 0;
+    font-family: var(--font-serif);
+    font-size: clamp(30px, 3.6vw, 44px);
+    font-weight: 600;
+    line-height: 1.22;
+  }
+
+  .download-intro > p:not(.eyebrow) {
+    margin: 20px 0 0;
+    color: var(--text-2);
+    font-size: 13px;
+    line-height: 1.85;
+  }
+
+  .download-actions {
+    display: flex;
+    margin-top: 28px;
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  .download-history {
+    display: inline-flex;
+    margin-top: 18px;
+    align-items: center;
+    gap: 5px;
+    color: var(--primary);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .download-history:hover {
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+
+  .platform-list {
+    display: grid;
+    margin: 0;
+    padding: 0;
+    gap: 8px;
+    list-style: none;
+  }
+
+  .platform-list li {
+    display: grid;
+    grid-template-columns: 22px 1fr auto;
+    align-items: center;
+    gap: 4px 12px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--bg);
+    color: var(--text-3);
+  }
+
+  .platform-list li.available {
+    border-color: rgba(47, 122, 76, .35);
+    background: var(--primary-light);
+    color: var(--primary);
+  }
+
+  .platform-list span {
+    display: grid;
+    gap: 3px;
+    color: var(--text-1);
+  }
+
+  .platform-list strong { font-size: 13px; }
+  .platform-list small { color: var(--text-2); font-size: 11px; }
+
+  .platform-list em {
+    font-size: 11px;
+    font-style: normal;
+    font-weight: 700;
+  }
+
+  .platform-list code {
+    grid-column: 2 / -1;
+    color: var(--text-2);
+    font-size: 11px;
+  }
+
+  .download-notes {
+    display: grid;
+    margin: 22px 0 0;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px 24px;
+  }
+
+  .download-notes dt {
+    color: var(--text-1);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .download-notes dd {
+    margin: 6px 0 0;
+    color: var(--text-2);
+    font-size: 12px;
+    line-height: 1.75;
+  }
+
+  @media (max-width: 920px) {
+    .download-inner { grid-template-columns: 1fr; gap: 42px; }
+  }
+
+  @media (max-width: 680px) {
+    .desktop-download { padding: 85px 0; }
+    .download-notes { grid-template-columns: 1fr; }
+    .download-actions { flex-direction: column; align-items: stretch; }
+  }
+</style>

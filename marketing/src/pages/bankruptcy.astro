@@ -15,6 +15,7 @@ import {
   X,
 } from "@lucide/astro";
 import Brand from "../components/Brand.astro";
+import DesktopDownload from "../components/DesktopDownload.astro";
 import LoginDialog from "../components/LoginDialog.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import {
@@ -190,6 +191,8 @@ const iconByName = {
           <p class="trial-note">AI 的分析与建议仅供审查参考，不构成法律意见；是否采纳由审查人判断并负责。</p>
         </div>
       </section>
+
+      <DesktopDownload webUrl={appUrl} />
 
       <section class="facts">
         <div class="container facts-grid">

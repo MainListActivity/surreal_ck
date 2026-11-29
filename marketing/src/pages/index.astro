@@ -14,8 +14,10 @@ import {
   Import,
   LayoutDashboard,
   Link2,
+  Lock,
   Menu,
   Rows3,
+  Scale,
   ShieldCheck,
   Sparkles,
   Table2,
@@ -24,11 +26,12 @@ import {
   X,
 } from "@lucide/astro";
 import Brand from "../components/Brand.astro";
+import DesktopDownload from "../components/DesktopDownload.astro";
 import LoginDialog from "../components/LoginDialog.astro";
 import ProductStage from "../components/ProductStage.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { legalLinks } from "../data/bankruptcy";
-import { capabilityCards, navigation, templateCards, workflowSteps } from "../data/product";
+import { capabilityCards, featuredTemplate, navigation, templateCards, workflowSteps } from "../data/product";
 
 // 静态营销站与应用不同源：登录类按钮必须落到应用域名，同域 /auth/login 会被
 // Pages fallback 吞成营销首页。可用 PUBLIC_APP_URL 覆盖（如预览环境）。
@@ -46,7 +49,7 @@ const iconByName = {
       <div class="container nav-inner">
         <a class="brand-link" href="#top" aria-label="吉吉首页"><Brand inverted /></a>
         <nav class="desktop-nav" aria-label="主导航">
-          {navigation.map((item) => <a href={item.href}>{item.label}</a>)}
+          {navigation.map((item) => <a class:list={[{ "nav-featured": item.featured }]} href={item.href}>{item.label}</a>)}
         </nav>
         <div class="nav-actions">
           <a class="login-link" data-login-trigger href={appUrl}>登录</a>
@@ -55,7 +58,7 @@ const iconByName = {
         <details class="mobile-nav">
           <summary aria-label="打开导航"><Menu class="menu-open" size={21} /><X class="menu-close" size={21} /></summary>
           <nav aria-label="移动端导航">
-            {navigation.map((item) => <a href={item.href}>{item.label}<ChevronRight size={14} /></a>)}
+            {navigation.map((item) => <a class:list={[{ "nav-featured": item.featured }]} href={item.href}>{item.label}<ChevronRight size={14} /></a>)}
             <a class="mobile-login" data-login-trigger href={appUrl}>进入工作空间 <ArrowRight size={14} /></a>
           </nav>
         </details>
@@ -234,14 +237,29 @@ const iconByName = {
             <p class="eyebrow">行业模板</p>
             <h2>从行业经验开始，<br />不必从空白表格开始。</h2>
             <p>字段、视图和工作流程已经按实际场景组织好。选择模板，导入资料，然后按照团队习惯继续调整。</p>
-            <a data-login-trigger href={appUrl}>浏览全部模板 <ArrowRight size={14} /></a>
+            <p class="template-login-note"><Lock size={13} /> 模板需在工作空间内创建：请先注册或登录吉吉账号，点击模板会打开登录窗口。</p>
+            <a data-login-trigger href={appUrl}>登录后浏览全部模板 <ArrowRight size={14} /></a>
           </div>
           <div class="template-list">
+            <a class="template-item template-featured" href={featuredTemplate.href}>
+              <span class="template-number">专题</span>
+              <span class="template-icon"><Scale size={18} /></span>
+              <span class="template-name">
+                <strong>{featuredTemplate.name}</strong>
+                <small>{featuredTemplate.meta}</small>
+                <em class="template-access">{featuredTemplate.badge} · 无需登录</em>
+              </span>
+              <ChevronRight size={18} />
+            </a>
             {templateCards.map((template) => (
-              <a class:list={["template-item", template.tone]} data-login-trigger href={appUrl}>
+              <a class:list={["template-item", template.tone]} data-login-trigger href={appUrl} aria-label={`${template.name}（登录后使用）`}>
                 <span class="template-number">{template.number}</span>
                 <span class="template-icon"><LayoutDashboard size={18} /></span>
-                <span class="template-name"><strong>{template.name}</strong><small>{template.meta}</small></span>
+                <span class="template-name">
+                  <strong>{template.name}</strong>
+                  <small>{template.meta}</small>
+                  <em class="template-access"><Lock size={10} /> 登录后使用</em>
+                </span>
                 <ChevronRight size={18} />
               </a>
             ))}
@@ -289,6 +307,8 @@ const iconByName = {
         </div>
       </section>
 
+      <DesktopDownload webUrl={appUrl} />
+
       <section class="final-cta" data-reveal>
         <div class="container final-inner">
           <div class="final-seed seed-a" aria-hidden="true"></div>
@@ -305,7 +325,7 @@ const iconByName = {
         <div><Brand inverted /><p>AI 原生的数据工作空间</p></div>
         <nav aria-label="页脚导航">
           {navigation.map((item) => <a href={item.href}>{item.label}</a>)}
-          <a href="/bankruptcy/">破产债权与保密会议</a>
+          <a href="#workflow">工作方式</a>
           {legalLinks.map((link) => <a href={link.href}>{link.label}</a>)}
         </nav>
         <a class="footer-login" data-login-trigger href={appUrl}>进入工作空间 <ArrowRight size={14} /></a>
@@ -378,6 +398,18 @@ const iconByName = {
 
   .desktop-nav a:hover {
     color: #d9ff91;
+  }
+
+  .desktop-nav a.nav-featured {
+    padding: 6px 11px;
+    border: 1px solid rgba(217, 255, 145, .42);
+    border-radius: 999px;
+    background: rgba(217, 255, 145, .1);
+    color: #d9ff91;
+  }
+
+  .desktop-nav a.nav-featured::after {
+    display: none;
   }
 
   .desktop-nav a:hover::after {
@@ -1117,6 +1149,12 @@ const iconByName = {
   .template-name strong { font-family: var(--font-serif); font-size: 17px; font-weight: 600; }
   .template-name small { color: var(--text-3); font-size: 9px; }
   .template-item > svg { color: var(--text-3); }
+  .template-featured { border-color: rgba(47, 122, 76, .45); background: var(--primary-light); }
+  .template-featured .template-number { color: var(--primary); font-family: var(--font-sans); font-weight: 700; }
+  .template-access { display: inline-flex; width: fit-content; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 999px; background: var(--soft); color: var(--text-2); font-size: 9px; font-style: normal; font-weight: 700; }
+  .template-featured .template-access { background: var(--primary); color: white; }
+  .template-intro > .template-login-note { display: flex; align-items: flex-start; gap: 7px; margin: 16px 0 0; color: var(--text-2); font-size: 12px; line-height: 1.7; }
+  .template-login-note svg { flex: 0 0 auto; margin-top: 4px; color: var(--primary); }
 
   .workflow {
     background: var(--surface);
@@ -1215,6 +1253,10 @@ const iconByName = {
   .footer-login { display: inline-flex; justify-self: end; align-items: center; gap: 7px; padding-bottom: 5px; border-bottom: 1px solid rgba(255,255,255,.22); color: #dfe8e1; font-size: 10px; font-weight: 700; }
   .footer-bottom { display: flex; justify-content: space-between; margin-top: 58px; padding-top: 19px; border-top: 1px solid rgba(255,255,255,.08); color: #64766a; font-size: 8px; }
 
+  @media (max-width: 1180px) {
+    .desktop-nav { gap: 20px; }
+  }
+
   @media (max-width: 920px) {
     .desktop-nav { display: none; }
     .nav-inner { grid-template-columns: 1fr auto; }
@@ -1229,6 +1271,7 @@ const iconByName = {
     .mobile-nav nav a { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--border); color: var(--text-2); font-size: 11px; }
     .mobile-nav nav a:last-child { border-bottom: 0; }
     .mobile-nav .mobile-login { background: var(--primary); color: white; font-weight: 700; }
+    .mobile-nav nav a.nav-featured { color: var(--primary); font-weight: 700; }
 
     .hero-grid { grid-template-columns: 1fr; gap: 70px; }
     .hero-copy { max-width: 760px; }

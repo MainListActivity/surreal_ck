@@ -28,6 +28,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
 <script>
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import { mountTurnstile } from "@surreal-ck/shared/turnstile-widget";
+  import { invalidTrialFields, summarizeTrialErrors, validateTrialDraft, type TrialField } from "../scripts/trial-validation";
 
   const form = document.querySelector<HTMLFormElement>("#trial-request");
   const widget = form?.querySelector<HTMLElement>("[data-turnstile]");
@@ -35,6 +36,36 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
   const button = form?.querySelector<HTMLButtonElement>("button");
   const { sitekey, endpoint } = form?.dataset ?? {};
   if (form && widget && message && button && sitekey && endpoint) {
+    // 由脚本接管校验：浏览器原生必填提示是英文。脚本未加载时仍保留原生约束兜底。
+    form.noValidate = true;
+    const fieldControl = (field: TrialField): HTMLInputElement | null =>
+      form.querySelector<HTMLInputElement>(`input[name="${field}"]`);
+    const readDraft = () => {
+      const formData = new FormData(form);
+      return {
+        organization: String(formData.get("organization") ?? ""),
+        name: String(formData.get("name") ?? ""),
+        contact: String(formData.get("contact") ?? ""),
+        scenes: formData.getAll("scenes").map(String),
+      };
+    };
+    const applyErrors = (fields: readonly TrialField[]): TrialField[] => {
+      const errors = validateTrialDraft(readDraft());
+      for (const field of fields) {
+        const control = fieldControl(field);
+        const error = errors[field] ?? "";
+        control?.setCustomValidity(error);
+        if (field === "scenes") form.querySelector("fieldset")?.toggleAttribute("aria-invalid", Boolean(error));
+        else control?.toggleAttribute("aria-invalid", Boolean(error));
+      }
+      message.textContent = summarizeTrialErrors(errors);
+      return invalidTrialFields(errors);
+    };
+    let validated = false;
+    form.addEventListener("input", event => {
+      if (!validated || !(event.target instanceof HTMLInputElement)) return;
+      applyErrors(["organization", "name", "contact", "scenes"]);
+    });
     let token = "";
     let busy = false;
     let accepted = false;
@@ -46,18 +77,24 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
     }, error => { if (error) message.textContent = error; });
     form.addEventListener("submit", async event => {
       event.preventDefault();
-      if (!token || busy || accepted) return;
-      const formData = new FormData(form);
-      const scenes = formData.getAll("scenes");
-      if (!scenes.length) {
-        message.textContent = "请选择至少一种使用场景。";
+      if (busy || accepted) return;
+      validated = true;
+      const invalid = applyErrors(["organization", "name", "contact", "scenes"]);
+      const first = invalid[0];
+      if (first) {
+        fieldControl(first)?.reportValidity();
         return;
       }
+      if (!token) {
+        message.textContent = "请先完成人机验证。";
+        return;
+      }
+      const draft = readDraft();
       const fields = {
-        organization: String(formData.get("organization") ?? "").trim(),
-        name: String(formData.get("name") ?? "").trim(),
-        contact: String(formData.get("contact") ?? "").trim(),
-        scenes,
+        organization: draft.organization.trim(),
+        name: draft.name.trim(),
+        contact: draft.contact.trim(),
+        scenes: draft.scenes,
       };
       const payload = JSON.stringify(fields);
       if (lastPayload !== payload) {
@@ -102,4 +139,5 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
   button { justify-self: start; background: #15482e; color: white; border-radius: .35rem; padding: .55rem 1rem; }
   button:disabled { opacity: .6; }
   [data-result] { overflow-wrap: anywhere; }
+  input[aria-invalid], fieldset[aria-invalid] { border-color: #c0492b; }
 </style>
