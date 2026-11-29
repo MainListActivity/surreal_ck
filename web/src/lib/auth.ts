@@ -1,5 +1,5 @@
-import { UserManager, WebStorageStateStore } from "oidc-client-ts";
-import type { SigninRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
+import { OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
+import type { SigninRedirectArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
 
 export type AuthSession = {
   accessToken: string;
@@ -10,6 +10,7 @@ type AuthClientOptions = {
   storage?: Storage;
   now?: () => Date;
   userManager?: AuthUserManager;
+  oidcClient?: Pick<OidcClient, "createSigninRequest">;
   currentPath?: () => string;
   navigate?: (url: string) => void;
 };
@@ -17,11 +18,14 @@ type AuthClientOptions = {
 export type AuthClient = {
   getToken(): string | null;
   getSession(): AuthSession | null;
+  getUserClaims(token: string): Promise<TokenUserClaims | null>;
   isAuthenticated(): boolean;
   handleCallback(currentUrl?: string): Promise<AuthCallbackResult>;
   refresh(): Promise<string | null>;
   storeAccessToken(accessToken: string, expiresIn?: number | null): string | null;
   logout(): Promise<void>;
+  switchAccount(): Promise<void>;
+  createAccountSwitchUrl(): Promise<string>;
   requireAuthenticatedRoute(path?: string): boolean;
   login(returnTo?: string): Promise<void>;
 };
@@ -40,16 +44,20 @@ type AuthUser = {
 };
 
 type AuthUserManager = {
+  getUser?(): Promise<AuthUser | null>;
+  removeUser?(): Promise<void>;
   signinRedirect?(args?: Pick<SigninRedirectArgs, "state">): Promise<void>;
   signinRedirectCallback?(url?: string): Promise<AuthUser>;
   signinSilent?(): Promise<AuthUser | null>;
-  signoutRedirect?(): Promise<void>;
+  signoutRedirect?(args?: Pick<SignoutRedirectArgs, "id_token_hint">): Promise<void>;
 };
 
 const ACCESS_TOKEN_KEY = "oidc.access_token";
 const EXP_KEY = "oidc.exp";
 const LEGACY_ID_TOKEN_KEY = "oidc.id_token";
 const LEGACY_CLAIMS_KEY = "oidc.claims";
+const SIGNED_OUT_URL = "/auth/login?signedOut=1";
+const SWITCH_ACCOUNT_URL = "/auth/login?switchAccount=1";
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 const OIDC_REQUEST_TIMEOUT_SECONDS = 15;
 
@@ -120,7 +128,7 @@ export function createOidcUserManagerSettings({
     redirect_uri: redirectUri,
     response_type: "code",
     scope: "openid profile email offline_access",
-    post_logout_redirect_uri: origin,
+    post_logout_redirect_uri: `${origin}${SIGNED_OUT_URL}`,
     automaticSilentRenew: false,
     includeIdTokenInSilentRenew: false,
     loadUserInfo: false,
@@ -285,6 +293,16 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   const userManager = options.userManager ?? createBrowserUserManager();
   const currentPath = options.currentPath ?? browserPath;
   const navigate = options.navigate ?? browserNavigate;
+  let sessionEnding = false;
+
+  function endLocalSession(): void {
+    sessionEnding = true;
+    clearStoredSession(storage);
+  }
+
+  async function removeOidcUser(): Promise<void> {
+    await userManager?.removeUser?.().catch(() => {});
+  }
 
   function redirectToLogin(): void {
     navigate(loginUrl(currentPath()));
@@ -301,6 +319,16 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
     },
     getSession() {
       return readStoredSession(storage);
+    },
+    async getUserClaims(token) {
+      const claims = parseUserFromToken(token);
+      if (!claims?.subject) return claims;
+
+      const user = await userManager?.getUser?.().catch(() => null);
+      const profile = objectRecord(user?.profile);
+      if (profile?.sub !== claims.subject) return claims;
+
+      return { ...readUserClaims(profile), ...claims };
     },
     isAuthenticated() {
       return isCurrentAuthenticated();
@@ -362,6 +390,11 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
 
       try {
         const user = await userManager.signinSilent();
+        if (sessionEnding) {
+          // SDK 可能在刷新完成时再次保存旧用户。
+          await removeOidcUser();
+          return null;
+        }
         const accessToken = user ? persistUser(storage, user, now) : null;
         if (accessToken) return accessToken;
 
@@ -369,17 +402,47 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         redirectToLogin();
         return null;
       } catch {
+        if (sessionEnding) return null;
         clearStoredSession(storage);
         redirectToLogin();
         return null;
       }
     },
     storeAccessToken(accessToken, expiresIn) {
+      if (sessionEnding) return null;
       return persistAccessToken(storage, accessToken, now, expiresIn);
     },
     async logout() {
-      clearStoredSession(storage);
-      if (userManager?.signoutRedirect) await userManager.signoutRedirect();
+      endLocalSession();
+      const user = await userManager?.getUser?.().catch(() => null);
+      await removeOidcUser();
+      try {
+        if (userManager?.signoutRedirect) {
+          await userManager.signoutRedirect(user?.id_token ? { id_token_hint: user.id_token } : undefined);
+          return;
+        }
+      } catch {
+        // ma_hono 未发布 end_session_endpoint，本地会话已清理。
+      }
+      navigate(SIGNED_OUT_URL);
+    },
+    async switchAccount() {
+      endLocalSession();
+      await removeOidcUser();
+      navigate(SWITCH_ACCOUNT_URL);
+    },
+    async createAccountSwitchUrl() {
+      const oidcClient = options.oidcClient ?? (userManager instanceof UserManager
+        ? new OidcClient(userManager.settings, userManager.metadataService)
+        : undefined);
+      if (!oidcClient) throw new Error("OIDC client is not configured");
+      // ma_hono 会复用 IdP cookie。账号切换页把授权请求放进隔离的登录窗口。
+      const request = await oidcClient.createSigninRequest({
+        request_type: "si:r",
+        prompt: "login",
+        state: { returnTo: "/" },
+      });
+      return request.url;
     },
     requireAuthenticatedRoute(path = currentPath()) {
       if (isAuthRoute(path) || isCurrentAuthenticated()) return true;
@@ -404,6 +467,10 @@ export function getToken(): string | null {
   return defaultAuth.getToken();
 }
 
+export function getUserClaims(token: string): Promise<TokenUserClaims | null> {
+  return defaultAuth.getUserClaims(token);
+}
+
 export function isAuthenticated(): boolean {
   return defaultAuth.isAuthenticated();
 }
@@ -424,6 +491,14 @@ export function logout(): Promise<void> {
   return defaultAuth.logout();
 }
 
+export function switchAccount(): Promise<void> {
+  return defaultAuth.switchAccount();
+}
+
+export function createAccountSwitchUrl(): Promise<string> {
+  return defaultAuth.createAccountSwitchUrl();
+}
+
 export function requireAuthenticatedRoute(path?: string): boolean {
   return defaultAuth.requireAuthenticatedRoute(path);
 }
@@ -432,24 +507,25 @@ export function login(returnTo?: string): Promise<void> {
   return defaultAuth.login(returnTo);
 }
 
-/** OIDC token 里的身份 claim（标准 sub / email / name；见 server/src/oidc/verify.ts）。 */
+/** OIDC token 里的身份 claim。 */
 export type TokenUserClaims = {
   subject?: string;
   email?: string;
   name?: string;
+  oidcDisplayName?: string;
 };
 
-/**
- * 从 access token 解析身份 claim，供进入 workspace 时初始化 currentUser。
- * 注意：这是 IdP 身份，不含 per-workspace 的 display_name——后者由个人中心
- * 保存后通过 setCurrentUserDisplayName 覆盖。解析失败返回 null（不抛）。
- */
-export function parseUserFromToken(token: string | null | undefined): TokenUserClaims | null {
-  const payload = decodeJwtPayload(token ?? undefined);
-  if (!payload) return null;
+function readUserClaims(payload: Record<string, unknown>): TokenUserClaims {
   const user: TokenUserClaims = {};
   if (typeof payload.sub === "string") user.subject = payload.sub;
   if (typeof payload.email === "string") user.email = payload.email;
   if (typeof payload.name === "string") user.name = payload.name;
+  if (typeof payload.display_name === "string") user.oidcDisplayName = payload.display_name;
   return user;
+}
+
+/** 从 access token 解析身份 claim，供进入工作区时初始化当前用户。 */
+export function parseUserFromToken(token: string | null | undefined): TokenUserClaims | null {
+  const payload = decodeJwtPayload(token ?? undefined);
+  return payload ? readUserClaims(payload) : null;
 }

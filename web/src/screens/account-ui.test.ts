@@ -1,0 +1,34 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+function source(path: string): string {
+  return readFileSync(new URL(path, import.meta.url), "utf8");
+}
+
+describe("吉吉首页与个人设置账号操作", () => {
+  test("JJI-021 首页和个人设置均挂载有退出和切换入口的账号操作组件", () => {
+    for (const path of ["./HomeScreen.svelte", "./ProfileScreen.svelte"]) {
+      expect(source(path)).toMatch(/<AccountActions\s*\/>/);
+    }
+
+    const actions = source("../components/AccountActions.svelte");
+    expect(actions).toMatch(/onclick=\{.*switchAccount.*\}[\s\S]*?切换账号/);
+    expect(actions).toMatch(/onclick=\{.*logout.*\}[\s\S]*?退出登录/);
+    const login = source("../routes/auth/login.svelte");
+    expect(login).toContain("已退出登录");
+    expect(login).toContain("createAccountSwitchUrl()");
+    expect(login).toContain('setAttribute("credentialless", "")');
+    expect(login).toContain("在新的无痕窗口打开此链接");
+  });
+
+  test("JJI-022 首页与侧栏共用显示名，个人设置的邮箱只读，保存会更新公共状态", () => {
+    expect(source("./HomeScreen.svelte")).toContain('currentUserDisplayName(currentUser, "你")');
+    expect(source("../components/SideNav.svelte")).toContain('currentUserDisplayName(user, "我")');
+
+    const profile = source("./ProfileScreen.svelte");
+    expect(profile).toContain("deriveDisplayName(");
+    expect(profile).toContain("nameDraft = editableDisplayName(next.displayName)");
+    expect(profile).toMatch(/邮箱<\/span>\s*<div class="readonly-value">\{profile\.email\}<\/div>/);
+    expect(profile).toContain("setCurrentUserDisplayName(result.displayName)");
+  });
+});

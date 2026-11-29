@@ -1,4 +1,5 @@
-import { parseUserFromToken } from "./auth";
+import { getUserClaims } from "./auth";
+import { loadCurrentUser } from "./profile-data";
 import { connectSurreal } from "./surreal";
 import {
   createWorkspaceState,
@@ -27,6 +28,7 @@ const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
   connect: connectSurreal,
+  loadCurrentUser,
   onChange(snapshot) {
     reactive.currentUser = snapshot.currentUser;
     reactive.currentWorkspace = snapshot.currentWorkspace;
@@ -34,11 +36,9 @@ const state = createWorkspaceState({
   },
 });
 
-export function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
-  // 调用方（switch / create / bootstrap）只传 rawToken，不带 user；在此从 token
-  // 解析身份 claim 初始化 currentUser，侧栏头像才能显示真实昵称而非占位「我」。
-  // per-workspace 的 display_name 随后由个人中心保存覆盖。
-  const user = input.user ?? parseUserFromToken(input.rawToken) ?? undefined;
+export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
+  // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
+  const user = input.user ?? (await getUserClaims(input.rawToken)) ?? undefined;
   return state.enterWorkspace({ ...input, user });
 }
 

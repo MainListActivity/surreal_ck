@@ -4,14 +4,15 @@ import {
   type MemberWriteResult,
   type WorkspaceMember,
 } from "./members-data";
+import { isWorkspaceAdmin } from "./permissions";
 import type { SurrealConn } from "./surreal";
+import type { CurrentWorkspace } from "./workspace-store";
 
 /**
  * 「邀请协作者」弹窗的 controller：复用 Workspace Scope 的
  * `POST /api/workspaces/:slug/members`（admin 门控，member-admin-forbidden → 403）。
- * 前端不预判调用者角色——权限由后端权威执行，非管理员提交拿到的 403
- * 直接以错误消息展示。成员列表走 workspace db 直连读（user 表
- * `FOR select WHERE $auth != NONE`，participant 可读）。
+ * 前端根据当前工作区角色控制提交；后端复核权限，拒绝时返回的消息仍展示给用户。
+ * 成员列表通过工作区数据库读取，普通成员也可查看。
  */
 export type InviteMemberRole = "participant" | "admin";
 
@@ -75,11 +76,12 @@ export function createInviteMemberController(deps: InviteMemberDeps = {}) {
 
     async submit(
       state: InviteMemberState,
-      slug: string,
+      workspace: Pick<CurrentWorkspace, "slug" | "role"> | null,
       conn: SurrealConn,
     ): Promise<InviteMemberState> {
+      const slug = workspace?.slug;
       const email = state.email.trim();
-      if (state.writing || !slug || email.length === 0) return state;
+      if (!isWorkspaceAdmin(workspace?.role) || state.writing || !slug || !email) return state;
 
       const submitting: InviteMemberState = {
         ...state,

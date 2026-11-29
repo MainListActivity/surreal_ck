@@ -11,6 +11,7 @@ import type {
   UpdateMemberRoleInput,
   UpdateMemberRoleResult,
 } from "../workspaces/member-manager";
+import { createMemberManager } from "../workspaces/member-manager";
 
 const testUser = {
   subject: "admin-sub",
@@ -58,6 +59,52 @@ function stubManager(handlers: {
 function appWith(manager: MemberManager, requireUser = () => useTestUser) {
   return createApp({ memberManager: manager, requireUser });
 }
+
+test.each([
+  { method: "POST", path: "", body: { email: "newbie@example.test", isAdmin: true } },
+  { method: "PATCH", path: "/member-id", body: { isAdmin: true } },
+  { method: "DELETE", path: "/member-id", body: undefined },
+])("JJI-016 $method 成员接口拒绝目标工作区中的普通成员，且不会写入", async ({ method, path, body }) => {
+  const databases: string[] = [];
+  const memberManager = createMemberManager({
+    async getDbSession(database) {
+      databases.push(database);
+      return {
+        async query(sql, params) {
+          if (database === "_system" && sql.startsWith("SELECT id, db_name, status FROM workspace")) {
+            expect(params).toEqual({ slug: "acme" });
+            return [[{ id: "workspace:acme", db_name: "ws_acme", status: "active" }]];
+          }
+          if (database === "ws_acme" && sql.startsWith("SELECT is_admin FROM user")) {
+            expect(params).toEqual({ callerSubject: "member-sub" });
+            expect(sql).toContain("kind = 'human'");
+            expect(sql).toContain("disabled_at = NONE");
+            return [[{ is_admin: false }]];
+          }
+          throw new Error(`成员写入校验前不应执行查询：${sql}`);
+        },
+      };
+    },
+  });
+  const app = appWith(memberManager, () => async (c, next) => {
+    c.set("user", {
+      subject: "member-sub",
+      rawToken: "test-token",
+      raw: { sub: "member-sub", db: "ws_other", ac: "admin" },
+    });
+    await next();
+  });
+
+  const response = await app.request(`/api/workspaces/acme/members${path}`, {
+    method,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: { code: "member-admin-forbidden" } });
+  expect(databases).toEqual(["_system", "ws_acme"]);
+});
 
 describe("POST /api/workspaces/:slug/members", () => {
   test("requires OIDC", async () => {

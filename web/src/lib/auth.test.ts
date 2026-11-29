@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { OidcClient } from "oidc-client-ts";
 import { createAuthClient, createOidcUserManagerSettings, parseUserFromToken } from "./auth";
 
 function memoryStorage(seed: Record<string, string> = {}): Storage {
@@ -338,19 +339,27 @@ describe("OIDC SPA auth client", () => {
     expect(navigations).toEqual(["/auth/login?returnTo=%2Fworkbooks%2Falpha"]);
   });
 
-  test("logout 清空 sessionStorage 并跳 IdP logout", async () => {
+  test("JJI-021 logout 先清理本地与 OIDC 会话，再请求 IdP 退出", async () => {
     const storage = memoryStorage({
       "oidc.access_token": "access-token",
       "oidc.id_token": "legacy-id-token",
       "oidc.exp": "1893456000",
       "oidc.claims": JSON.stringify({ email: "legacy@example.test" }),
     });
-    let signoutCalled = false;
+    const calls: string[] = [];
     const auth = createAuthClient({
       storage,
       userManager: {
-        async signoutRedirect() {
-          signoutCalled = true;
+        async getUser() {
+          return { id_token: "id-token" };
+        },
+        async removeUser() {
+          expect(storage.getItem("oidc.access_token")).toBeNull();
+          calls.push("local");
+        },
+        async signoutRedirect(args) {
+          expect(args?.id_token_hint).toBe("id-token");
+          calls.push("idp");
         },
       },
     });
@@ -361,7 +370,90 @@ describe("OIDC SPA auth client", () => {
     expect(storage.getItem("oidc.id_token")).toBeNull();
     expect(storage.getItem("oidc.exp")).toBeNull();
     expect(storage.getItem("oidc.claims")).toBeNull();
-    expect(signoutCalled).toBe(true);
+    expect(calls).toEqual(["local", "idp"]);
+  });
+
+  test("JJI-021 ma_hono 缺少 end_session_endpoint 时留在已退出的登录页", async () => {
+    const storage = memoryStorage({ "oidc.access_token": "access-token", "oidc.exp": "1893456000" });
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      navigate: (url) => navigations.push(url),
+      userManager: {
+        async signoutRedirect() {
+          throw new Error("No end session endpoint");
+        },
+      },
+    });
+
+    await expect(auth.logout()).resolves.toBeUndefined();
+    expect(auth.getToken()).toBeNull();
+    expect(navigations).toEqual(["/auth/login?signedOut=1"]);
+  });
+
+  test("JJI-021 切换账号清除旧身份，进入独立登录入口并回到新账号的默认工作区", async () => {
+    const storage = memoryStorage({ "oidc.access_token": "access-token", "oidc.exp": "1893456000" });
+    const settings = createOidcUserManagerSettings({
+      env: {
+        VITE_OIDC_ISSUER: "https://o.example.test/t/ck",
+        VITE_OIDC_CLIENT_ID: "web-client",
+        VITE_OIDC_REDIRECT_URI: "https://app.example.test/auth/callback",
+        VITE_OIDC_AUDIENCE: "https://auth.example.test",
+      },
+      origin: "https://app.example.test",
+      storage,
+    });
+    if (!settings) throw new Error("missing fixture settings");
+    const oidcClient = new OidcClient(settings);
+    const calls: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      currentPath: () => "/w/old-workspace/settings",
+      navigate: (url) => calls.push(url),
+      oidcClient,
+      userManager: {
+        async removeUser() {
+          calls.push("removeUser");
+        },
+      },
+    });
+
+    await auth.switchAccount();
+    expect(auth.getSession()).toBeNull();
+    expect(calls).toEqual(["removeUser", "/auth/login?switchAccount=1"]);
+
+    const authorize = new URL(await auth.createAccountSwitchUrl());
+    expect(authorize.origin + authorize.pathname).toBe("https://o.example.test/t/ck/authorize");
+    expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(authorize.searchParams.get("prompt")).toBe("login");
+    const callback = new URL("https://app.example.test/auth/callback");
+    callback.searchParams.set("state", authorize.searchParams.get("state") ?? "");
+    const { state } = await oidcClient.readSigninResponseState(callback.href);
+    expect(state.data).toEqual({ returnTo: "/" });
+  });
+
+  test("JJI-021 切换账号时已在途的静默刷新不会恢复旧令牌", async () => {
+    const storage = memoryStorage({ "oidc.access_token": "stale-token", "oidc.exp": "1800" });
+    const reply = Promise.withResolvers<{ access_token: string; expires_at: number }>();
+    let removals = 0;
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date(1700 * 1000),
+      userManager: {
+        signinSilent: () => reply.promise,
+        async removeUser() {
+          removals++;
+        },
+      },
+    });
+
+    const refresh = auth.refresh();
+    await auth.switchAccount();
+    reply.resolve({ access_token: "old-account-token", expires_at: 2500 });
+
+    await expect(refresh).resolves.toBeNull();
+    expect(auth.getToken()).toBeNull();
+    expect(removals).toBe(2);
   });
 
   test("未登录访问业务路由时跳到 login 并保留 returnTo", () => {
@@ -437,13 +529,14 @@ describe("OIDC SPA auth client", () => {
 });
 
 describe("parseUserFromToken", () => {
-  test("从 token 解析 sub / email / name 身份 claim", () => {
-    const token = unsignedJwt({ sub: "user:ada", email: "ada@example.test", name: "Ada" });
+  test("JJI-022 从 token 解析 sub / email / name / display_name 身份 claim", () => {
+    const token = unsignedJwt({ sub: "user:ada", email: "ada@example.test", name: "Ada", display_name: "艾达" });
 
     expect(parseUserFromToken(token)).toEqual({
       subject: "user:ada",
       email: "ada@example.test",
       name: "Ada",
+      oidcDisplayName: "艾达",
     });
   });
 
@@ -459,5 +552,24 @@ describe("parseUserFromToken", () => {
   test("无法解析时返回 null（不抛）", () => {
     expect(parseUserFromToken(null)).toBeNull();
     expect(parseUserFromToken("not-a-jwt")).toBeNull();
+  });
+
+  test("JJI-022 从同一账号的 OIDC profile 补齐名称，忽略旧账号的 profile", async () => {
+    const auth = createAuthClient({
+      storage: memoryStorage(),
+      userManager: {
+        async getUser() {
+          return { profile: { sub: "ada", display_name: "艾达", name: "Ada" } };
+        },
+      },
+    });
+
+    await expect(auth.getUserClaims(unsignedJwt({ sub: "ada", email: "ada@example.test" }))).resolves.toEqual({
+      subject: "ada",
+      email: "ada@example.test",
+      name: "Ada",
+      oidcDisplayName: "艾达",
+    });
+    await expect(auth.getUserClaims(unsignedJwt({ sub: "bea" }))).resolves.toEqual({ subject: "bea" });
   });
 });
