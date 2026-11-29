@@ -15,6 +15,11 @@ export const EXECUTION_CONTEXT_KEY = "mastraExecutionContext";
  */
 export type MastraExecutionContext = {
   surrealSession: Surreal;
+  /**
+   * 会话记忆键（按 database 隔离的调用者身份）。
+   * 由执行器解析一次后透传给 tool——tool 不再自行查 current_user，少一次往返。
+   */
+  sessionKey?: string;
 };
 
 /** 在拉起 workflow run / agent.stream 前注入本次执行身份。 */
@@ -51,4 +56,17 @@ export function getSurrealSession(ctx: ToolRequestContext | undefined): Surreal 
     );
   }
   return session;
+}
+
+/**
+ * fail-soft 版本：拿不到会话时返回 undefined 而不是抛错。
+ * 用于「增强项」路径（如会话锚点记忆）——缺会话时跳过增强，不中断主流程。
+ */
+export function tryGetSurrealSession(ctx: ToolRequestContext | undefined): Surreal | undefined {
+  return getExecutionContext(ctx?.requestContext)?.surrealSession;
+}
+
+/** 本次执行的会话记忆键；缺席表示执行器没解析（或解析失败）。 */
+export function getSessionKey(ctx: ToolRequestContext | undefined): string | undefined {
+  return getExecutionContext(ctx?.requestContext)?.sessionKey;
 }
