@@ -144,7 +144,8 @@ export function createMeetingV2Routes(options: Options) {
       const subjects = await (options.inviteSubjects ?? inviteSubjects)(c.var.user.rawToken, values.map(String));
       command.recipients = subjects.map((subject) => service.member(db, subject));
     }
-    return c.json(await service.memberCommand(db, service.member(db, c.var.user.subject), command));
+    const result = await service.memberCommand(db, service.member(db, c.var.user.subject), command);
+    return c.json(command.op === "capability" ? { ...(result as object), guestEnabled: Boolean(origin) } : result);
   });
 
   routes.post(`${path}/guest`, async (c) => {

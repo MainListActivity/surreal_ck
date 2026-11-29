@@ -29,6 +29,12 @@ export async function meetingV2Request<T>(kind: "member" | "guest", command: Com
   return (await response.json()) as T;
 }
 
+export type MeetingV2Capability = { version: string; guestEnabled?: boolean };
+
+/** 已认证的 member capability；`guestEnabled` 表示部署是否配置了访客站点。 */
+export const meetingV2Capability = (): Promise<MeetingV2Capability> =>
+  meetingV2Request<MeetingV2Capability>("member", { op: "capability" }, AbortSignal.timeout(2200));
+
 export function createMeetingV2Rpc(kind: "member" | "guest", connection?: string): MeetingRpc {
   const send = <T>(op: string, data: Command = {}) => meetingV2Request<T>(kind, { ...data, op, connection }, AbortSignal.timeout(2200));
   const bound = <T>(op: string, room: string, join_id: string) => send<T>(op, { room, join_id });

@@ -15,6 +15,7 @@
     loadBootstrapTrigger,
     loadEmployeeStatusByRole,
     loadOnboardingState,
+    officeApiFrom,
     provisionOfficeEmployee,
     resolveImport,
     saveOnboardingGoal,
@@ -45,7 +46,7 @@
   } = $props();
 
   const conn: SurrealConn = getSurreal();
-  const officeApi = api as unknown as ApiLike;
+  const officeApi: ApiLike = officeApiFrom(api);
 
   let onboard = $state<OnboardingState | null>(null);
   let goalDraft = $state("");
