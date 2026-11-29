@@ -20,7 +20,8 @@
   } from "@lucide/svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
-  import { canWriteSharedStructure as canWriteSharedStructureFn } from "../lib/permissions.svelte";
+  import { currentUserDisplayName } from "../lib/display-name";
+  import { canWriteSharedStructure as canWriteSharedStructureFn, isWorkspaceAdmin } from "../lib/permissions.svelte";
   import { getConnectionState, getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { getSurreal } from "../lib/surreal";
   import {
@@ -41,6 +42,7 @@
   import ClaimsTokenDialog from "../components/ClaimsTokenDialog.svelte";
   import ClaimsInterestDialog from "../components/ClaimsInterestDialog.svelte";
   import ClaimsReconcileDialog from "../components/ClaimsReconcileDialog.svelte";
+  import AccountActions from "../components/AccountActions.svelte";
   import InviteMemberDialog from "../components/InviteMemberDialog.svelte";
   import CsvImportDialog from "../components/CsvImportDialog.svelte";
   import XlsxImportDialog from "../components/XlsxImportDialog.svelte";
@@ -77,6 +79,7 @@
   ];
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
+  const canInviteMembers = $derived(isWorkspaceAdmin());
   const workspace = $derived(getCurrentWorkspace());
   const currentUser = $derived(getCurrentUser());
   const connectionState = $derived(getConnectionState());
@@ -99,7 +102,7 @@
   const greeting = $derived(homeGreetingForDate());
   const connectionDot = $derived(connectionDotPresentation(connectionState));
   const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || "当前工作区");
-  const userName = $derived(currentUser?.displayName || currentUser?.name || currentUser?.email || "你");
+  const userName = $derived(currentUserDisplayName(currentUser, "你"));
   const currentUserId = $derived(currentUser?.subject ? `user:${currentUser.subject}` : currentUser?.email);
   const filteredWorkbooks = $derived(
     filterHomeWorkbooks(workbooksStore.workbooks, { query, tab, currentUserId, pinnedIds }),
@@ -255,10 +258,17 @@
           {/if}
         </div>
       </div>
-      <button type="button" class="invite-btn" onclick={() => (inviteOpen = true)}>
-        <UserPlus size={16} />
-        邀请协作者
-      </button>
+      <div class="head-actions">
+        {#if canInviteMembers}
+          <button type="button" class="invite-btn" onclick={() => (inviteOpen = true)}>
+            <UserPlus size={16} />
+            邀请协作者
+          </button>
+        {:else}
+          <span class="invite-hint">仅工作区管理员可邀请协作者</span>
+        {/if}
+        <AccountActions />
+      </div>
     </header>
 
     {#if !query}
@@ -619,6 +629,7 @@
   /* ---------- header ---------- */
   .page-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     justify-content: space-between;
     gap: 24px;
@@ -628,6 +639,18 @@
 
   .head-text {
     min-width: 0;
+  }
+
+  .head-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .invite-hint {
+    color: var(--text-2);
+    font-size: 13px;
   }
 
   .hello {

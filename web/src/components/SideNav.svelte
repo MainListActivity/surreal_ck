@@ -4,6 +4,7 @@
   import QuotaNotificationMenu from "./quota/QuotaNotificationMenu.svelte";
   import WorkspaceSwitcherPanel from "./WorkspaceSwitcherPanel.svelte";
   import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video } from "@lucide/svelte";
+  import { currentUserDisplayName } from "../lib/display-name";
   import { getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import {
     canWriteSharedStructure as canWriteSharedStructureFn,
@@ -47,7 +48,7 @@
   const canOpenAdminConsole = $derived(isWorkspaceAdminFn());
   const user = $derived(getCurrentUser());
   const workspace = $derived(getCurrentWorkspace());
-  const userName = $derived(user?.displayName || user?.name || user?.email || "我");
+  const userName = $derived(currentUserDisplayName(user, "我"));
   const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || "当前工作区");
 
   let pickerOpen = $state(false);

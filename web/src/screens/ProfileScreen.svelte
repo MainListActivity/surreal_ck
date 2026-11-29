@@ -1,15 +1,17 @@
 <script lang="ts">
   import { AlertCircle } from "@lucide/svelte";
+  import AccountActions from "../components/AccountActions.svelte";
   import Avatar from "../components/Avatar.svelte";
   import EmptyState from "../components/EmptyState.svelte";
+  import { deriveDisplayName, editableDisplayName } from "../lib/display-name";
   import { loadCurrentUser, saveDisplayName, type CurrentUserProfile } from "../lib/profile-data";
   import { getSurreal } from "../lib/surreal";
-  import { getConnectionState } from "../lib/workspace-store.svelte";
-  import { setCurrentUserDisplayName } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentUser, getCurrentWorkspace, setCurrentUserDisplayName } from "../lib/workspace-store.svelte";
 
   // 个人中心身份卡：当前 workspace db 的个人账户页。唯一可写字段 display_name；
   // email / 角色只读，头像为字母头像（不上传）。读写直连 SurrealDB，db 为 SSOT。
   const connectionState = $derived(getConnectionState());
+  const currentUser = $derived(getCurrentUser());
 
   let profile = $state<CurrentUserProfile | null>(null);
   let loading = $state(true);
@@ -20,8 +22,13 @@
   let savedFlash = $state(false);
 
   const role = $derived(profile?.isAdmin ? "管理员" : "成员");
-  const avatarName = $derived(nameDraft.trim() || profile?.email || "我");
-  const dirty = $derived(profile !== null && nameDraft.trim() !== (profile.displayName ?? "").trim());
+  const defaultName = $derived(deriveDisplayName({
+    oidcDisplayName: currentUser?.oidcDisplayName,
+    name: currentUser?.name,
+    email: profile?.email ?? currentUser?.email,
+  }, "我"));
+  const avatarName = $derived(editableDisplayName(nameDraft) || defaultName);
+  const dirty = $derived(profile !== null && nameDraft.trim() !== editableDisplayName(profile.displayName));
 
   $effect(() => {
     if (connectionState !== "open") return;
@@ -39,9 +46,7 @@
         return;
       }
       profile = next;
-      nameDraft = next.displayName ?? "";
-      // db 是 SSOT：把读回的 display_name 同步进 store，侧栏头像随之显示真实昵称。
-      setCurrentUserDisplayName(next.displayName);
+      nameDraft = editableDisplayName(next.displayName);
     } catch {
       loadFailed = true;
       profile = null;
@@ -51,10 +56,16 @@
   }
 
   async function save() {
-    if (!profile || saving) return;
-    saving = true;
+    if (!profile || !dirty || saving) return;
     saveError = "";
     savedFlash = false;
+    if (nameDraft.trim() && !editableDisplayName(nameDraft)) {
+      saveError = "显示名称不能使用邮箱地址。请输入名称或留空。";
+      return;
+    }
+
+    saving = true;
+    const workspaceDb = getCurrentWorkspace()?.dbName;
     const result = await saveDisplayName(getSurreal(), profile.id, nameDraft);
     saving = false;
     if (!result.ok) {
@@ -63,12 +74,27 @@
     }
     profile = { ...profile, displayName: result.displayName };
     nameDraft = result.displayName ?? "";
-    setCurrentUserDisplayName(result.displayName);
+    if (getCurrentWorkspace()?.dbName === workspaceDb) {
+      setCurrentUserDisplayName(result.displayName);
+    }
     savedFlash = true;
   }
 </script>
 
 <section class="profile">
+  <header class="profile-head">
+    {#if profile && !loading && !loadFailed}
+      <div class="identity">
+        <Avatar name={avatarName} size={64} />
+        <div class="head-meta">
+          <h1>{avatarName}</h1>
+          <span class="role-badge">{role}</span>
+        </div>
+      </div>
+    {/if}
+    <AccountActions />
+  </header>
+
   {#if loadFailed}
     <EmptyState
       icon={AlertCircle}
@@ -78,28 +104,21 @@
   {:else if loading || !profile}
     <div class="loading">加载中…</div>
   {:else}
-    <header class="profile-head">
-      <Avatar name={avatarName} size={64} />
-      <div class="head-meta">
-        <h1>{nameDraft.trim() || "未命名"}</h1>
-        <span class="role-badge">{role}</span>
-      </div>
-    </header>
-
     <div class="card">
       <label class="field">
         <span class="field-label">显示名称</span>
         <input
           type="text"
           bind:value={nameDraft}
-          placeholder="留空将使用邮箱首字母"
+          placeholder={defaultName}
           maxlength="120"
+          disabled={saving}
           oninput={() => {
             saveError = "";
             savedFlash = false;
           }}
         />
-        <span class="field-hint">其他成员看到的名字，可留空。</span>
+        <span class="field-hint">留空时使用默认显示名。</span>
       </label>
 
       <div class="field">
@@ -145,6 +164,13 @@
   }
   .profile-head {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+  }
+  .identity {
+    display: flex;
+    flex: 1;
     align-items: center;
     gap: 16px;
   }

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SurrealConn, SurrealConnectInput } from "./surreal";
 import { createWorkspaceState } from "./workspace-store";
+import { currentUserDisplayName } from "./display-name";
 
 function fakeConn() {
   const listeners = new Map<string, (...payload: unknown[]) => void>();
@@ -104,6 +105,49 @@ describe("workspace 状态层", () => {
 
     fake.emit("connected", "ws://localhost:8000/rpc");
     expect(state.connectionState).toBe("open");
+  });
+
+  test("JJI-022 进入工作区就载入昵称，保存后订阅方同步显示新名称", async () => {
+    const fake = fakeConn();
+    const names: string[] = [];
+    const state = createWorkspaceState({
+      surrealUrl: "ws://localhost:8000/rpc",
+      namespace: "main",
+      connect: async () => fake.conn,
+      loadCurrentUser: async () => ({ displayName: "已保存的名称", email: "ada@example.test" }),
+      onChange: ({ currentUser }) => names.push(currentUserDisplayName(currentUser)),
+    });
+
+    await state.enterWorkspace(workspaceInput);
+    state.setCurrentUserDisplayName("新名称");
+    state.setCurrentUserDisplayName(null);
+
+    expect(names).toEqual(["Ada", "已保存的名称", "新名称", "Ada"]);
+  });
+
+  test("JJI-022 较旧的昵称读取结果不会覆盖新工作区及刚保存的名称", async () => {
+    const fake = fakeConn();
+    const first = Promise.withResolvers<{ displayName: string; email: string }>();
+    const second = Promise.withResolvers<{ displayName: string; email: string }>();
+    const profiles = [first, second];
+    const state = createWorkspaceState({
+      surrealUrl: "ws://localhost:8000/rpc",
+      namespace: "main",
+      connect: async () => fake.conn,
+      loadCurrentUser: () => profiles.shift()?.promise ?? Promise.resolve(null),
+    });
+
+    await state.enterWorkspace(workspaceInput);
+    await state.enterWorkspace({ ...workspaceInput, dbName: "ws_other" });
+    first.resolve({ displayName: "旧工作区名称", email: "ada@example.test" });
+    await first.promise;
+    expect(state.currentUser?.displayName).toBeUndefined();
+
+    state.setCurrentUserDisplayName("刚保存的名称");
+    second.resolve({ displayName: "更新前名称", email: "ada@example.test" });
+    await second.promise;
+
+    expect(state.currentUser?.displayName).toBe("刚保存的名称");
   });
 
   test("onChange 在进入 workspace 和断线/重连时推送最新快照", async () => {

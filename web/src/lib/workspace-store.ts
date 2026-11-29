@@ -1,12 +1,11 @@
+import type { TokenUserClaims } from "./auth";
+import type { CurrentUserProfile } from "./profile-data";
 import type { SurrealConn, SurrealConnectInput } from "./surreal";
 
 export type ConnectionState = "open" | "closing" | "closed";
 
-export type CurrentUser = {
-  subject?: string;
-  email?: string;
-  name?: string;
-  /** 当前 workspace db 里 user.display_name 的镜像；个人中心保存后回写，侧栏据此刷新。 */
+export type CurrentUser = TokenUserClaims & {
+  /** 工作区 user.display_name 的镜像，供首页与侧栏显示。 */
   displayName?: string | null;
 };
 
@@ -37,6 +36,7 @@ export type WorkspaceStateOptions = {
   surrealUrl: string;
   namespace: string;
   connect: (input: SurrealConnectInput) => Promise<SurrealConn>;
+  loadCurrentUser?: (conn: SurrealConn) => Promise<Pick<CurrentUserProfile, "displayName" | "email"> | null>;
   /** Notified after any field changes, so a reactive (runes) layer can mirror it. */
   onChange?: (snapshot: WorkspaceSnapshot) => void;
 };
@@ -46,7 +46,7 @@ export type WorkspaceState = {
   readonly currentWorkspace: CurrentWorkspace | null;
   readonly connectionState: ConnectionState;
   enterWorkspace(input: EnterWorkspaceInput): Promise<void>;
-  /** 个人中心保存 display_name 后回写，让侧栏等消费方同步刷新；未签入时 no-op。 */
+  /** 个人中心保存 display_name 后回写，让首页和侧栏同步刷新。 */
   setCurrentUserDisplayName(displayName: string | null): void;
   /** 工作区设置保存 name 后回写，让侧栏、标题等消费方同步刷新；未签入时 no-op。 */
   setCurrentWorkspaceName(name: string): void;
@@ -56,6 +56,7 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
   let currentUser: CurrentUser | null = null;
   let currentWorkspace: CurrentWorkspace | null = null;
   let connectionState: ConnectionState = "closed";
+  let profileRevision = 0;
   let unsubscribe: Array<() => void> = [];
 
   function emitChange(): void {
@@ -103,11 +104,18 @@ export function createWorkspaceState(options: WorkspaceStateOptions): WorkspaceS
 
       currentUser = input.user ?? null;
       currentWorkspace = workspace;
+      const revision = ++profileRevision;
       setConnectionState("open");
+      void options.loadCurrentUser?.(conn).then((profile) => {
+        if (!profile || revision !== profileRevision) return;
+        currentUser = { ...currentUser, email: profile.email, displayName: profile.displayName };
+        emitChange();
+      }).catch(() => { /* 读取失败时继续使用登录身份派生默认名。 */ });
     },
     setCurrentUserDisplayName(displayName) {
       // 即使 currentUser 尚未从 token 初始化（解析失败的兜底），保存后也要让消费方
       // 拿到新昵称，因此 null 时新建一个仅含 displayName 的最小用户对象。
+      profileRevision++;
       currentUser = { ...(currentUser ?? {}), displayName };
       emitChange();
     },

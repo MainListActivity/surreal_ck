@@ -15,22 +15,26 @@ function readEditorFile(name: string): string {
 }
 
 describe("首次价值04补缺 · 成员邀请产品路径", () => {
-  test("首页「邀请协作者」按钮打开 InviteMemberDialog，不再只切工作区面板", () => {
+  test("JJI-016 首页只给工作区管理员显示邀请入口，普通成员看到权限说明", () => {
     const home = readScreen("HomeScreen.svelte");
 
     expect(home).toContain('import InviteMemberDialog from "../components/InviteMemberDialog.svelte";');
-    expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}/);
+    expect(home).toContain("const canInviteMembers = $derived(isWorkspaceAdmin())");
+    expect(home).toMatch(/\{#if canInviteMembers\}\s*<button[^>]*class="invite-btn"/);
+    expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}[^>]*>[\s\S]*?邀请协作者[\s\S]*?\{:else\}\s*<[^>]*>仅工作区管理员可邀请协作者/);
     expect(home).toMatch(/\{#if inviteOpen\}\s*<InviteMemberDialog onclose=\{\(\) => \(inviteOpen = false\)\} \/>\s*\{\/if\}/);
     // 邀请按钮不得再绑到工作区切换器
     const inviteBtn = home.match(/<button[^>]*class="invite-btn"[\s\S]*?<\/button>/)?.[0] ?? "";
     expect(inviteBtn).not.toContain("onworkspaceclick");
   });
 
-  test("InviteMemberDialog 复用 controller 提交并展示后端拒绝错误", () => {
+  test("JJI-016 弹窗的表单受当前角色约束，名单独立显示", () => {
     const dialog = readComponent("InviteMemberDialog.svelte");
 
     expect(dialog).toContain('from "../lib/invite-member"');
-    expect(dialog).toContain("controller.submit(form, workspaceSlug, getSurreal())");
+    expect(dialog).toContain("const canInviteMembers = $derived(isWorkspaceAdmin())");
+    expect(dialog).toMatch(/\{#if canInviteMembers\}[\s\S]*?<form[\s\S]*?添加成员[\s\S]*?<\/form>[\s\S]*?\{:else\}\s*<[^>]*>仅工作区管理员可邀请协作者/);
+    expect(dialog).toMatch(/\{\/if\}\s*<section class="members"/);
     // 403 等后端拒绝以 role=alert 展示
     expect(dialog).toMatch(/form\.error[\s\S]*?role="alert"/);
     // 成员列表渲染当前成员

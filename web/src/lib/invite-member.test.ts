@@ -8,6 +8,7 @@ import type { WorkspaceMember } from "./members-data";
 import type { SurrealConn } from "./surreal";
 
 const conn = { status: "connected" } as unknown as SurrealConn;
+const adminWorkspace = { slug: "acme", role: "admin" };
 
 function member(partial: Partial<WorkspaceMember> = {}): WorkspaceMember {
   return {
@@ -44,7 +45,7 @@ describe("invite-member controller — 管理员邀请流程", () => {
       ],
     });
 
-    const next = await controller.submit(withEmail(), "acme", conn);
+    const next = await controller.submit(withEmail(), adminWorkspace, conn);
 
     expect(captured).toEqual({
       slug: "acme",
@@ -71,12 +72,30 @@ describe("invite-member controller — 管理员邀请流程", () => {
       loadMembers: async () => [],
     });
 
-    await controller.submit(withEmail({ role: "admin" }), "acme", conn);
+    await controller.submit(withEmail({ role: "admin" }), adminWorkspace, conn);
 
     expect(capturedIsAdmin).toBe(true);
   });
 
-  test("非管理员提交被后端 403 拒绝时展示错误消息", async () => {
+  test("JJI-016 普通成员或角色未知时可以读取名单，提交不会写入", async () => {
+    let writes = 0;
+    const controller = createInviteMemberController({
+      addMember: async () => {
+        writes++;
+        return { ok: true };
+      },
+      loadMembers: async () => [member()],
+    });
+    const state = await controller.reloadMembers(withEmail({ role: "admin" }), conn);
+
+    expect(state.members).toEqual([member()]);
+    for (const workspace of [{ slug: "acme", role: "participant" }, { slug: "acme" }, null]) {
+      expect(await controller.submit(state, workspace, conn)).toBe(state);
+    }
+    expect(writes).toBe(0);
+  });
+
+  test("权限发生变化后，后端 403 仍展示错误消息", async () => {
     const controller = createInviteMemberController({
       addMember: async () => ({
         ok: false,
@@ -87,7 +106,7 @@ describe("invite-member controller — 管理员邀请流程", () => {
       },
     });
 
-    const next = await controller.submit(withEmail(), "acme", conn);
+    const next = await controller.submit(withEmail(), adminWorkspace, conn);
 
     expect(next.writing).toBe(false);
     expect(next.error).toBe("Only a workspace admin can manage members");
@@ -106,7 +125,7 @@ describe("invite-member controller — 管理员邀请流程", () => {
       },
     });
 
-    const next = await controller.submit(withEmail({ email: "   " }), "acme", conn);
+    const next = await controller.submit(withEmail({ email: "   " }), adminWorkspace, conn);
 
     expect(called).toBe(false);
     expect(next.writing).toBe(false);

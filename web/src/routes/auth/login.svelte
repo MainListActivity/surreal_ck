@@ -1,10 +1,18 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
-  import { login } from "../../lib/auth";
+  import { createAccountSwitchUrl, handleCallback, login } from "../../lib/auth";
+
+  const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+  const signedOut = query.get("signedOut") === "1";
+  const switchingAccount = query.get("switchAccount") === "1";
+  const supportsIsolatedLogin = typeof HTMLIFrameElement !== "undefined"
+    && "credentialless" in HTMLIFrameElement.prototype;
+  const privateLoginUrl = typeof window === "undefined" ? "/auth/login" : new URL("/auth/login", window.location.origin).href;
 
   let error = $state<string | null>(null);
   let slow = $state(false);
+  let switchUrl = $state<string | null>(null);
 
   function callbackErrorMessage(value: unknown): string {
     return value instanceof Error ? value.message : String(value);
@@ -19,13 +27,48 @@
     error = null;
     slow = false;
     try {
-      await login(returnToFromLocation());
+      if (switchingAccount) {
+        switchUrl = await createAccountSwitchUrl();
+      } else {
+        await login(returnToFromLocation());
+      }
     } catch (value) {
       error = callbackErrorMessage(value);
     }
   }
 
+  function mountIsolatedLogin(frame: HTMLIFrameElement, url: string) {
+    frame.setAttribute("credentialless", "");
+    const loginLocation = new URL(url);
+    // ma_hono 的平台租户由协议域跳到登录域，通行密钥授权跟随登录域。
+    if (loginLocation.hostname.startsWith("o.") && loginLocation.pathname.startsWith("/t/")) {
+      loginLocation.hostname = `auth.${loginLocation.hostname.slice(2)}`;
+    }
+    frame.allow = `publickey-credentials-get ${loginLocation.origin}; publickey-credentials-create ${loginLocation.origin}`;
+    frame.src = url;
+  }
+
+  async function finishAccountSwitch(event: Event) {
+    const frame = event.currentTarget as HTMLIFrameElement;
+    let callback: URL;
+    try {
+      const url = frame.contentWindow?.location.href;
+      if (!url) return;
+      callback = new URL(url);
+    } catch {
+      // 授权和登录页面在 IdP 域上，回到本站后才能读取 URL。
+      return;
+    }
+    if (callback.origin !== window.location.origin || callback.pathname !== "/auth/callback") return;
+
+    switchUrl = null;
+    const result = await handleCallback(callback.href);
+    if (result.ok) window.location.replace(result.returnTo);
+    else error = result.error;
+  }
+
   onMount(() => {
+    if (signedOut || (switchingAccount && !supportsIsolatedLogin)) return;
     const timer = window.setTimeout(() => {
       slow = true;
     }, 8000);
@@ -34,22 +77,48 @@
   });
 </script>
 
+{#snippet privateWindowLogin()}
+  <label class="private-login">
+    在新的无痕窗口打开此链接，登录另一个账号。
+    <input type="url" value={privateLoginUrl} readonly onclick={(event) => event.currentTarget.select()} />
+  </label>
+{/snippet}
+
 <main class="auth-page">
-  <section class="auth-panel" aria-live="polite">
-    <div class="brand"><Logo /></div>
-    {#if error}
-      <h1>登录失败</h1>
-      <p class="message">{error}</p>
-      <button type="button" onclick={startLogin}>重试</button>
-    {:else}
-      <span class="spinner" aria-hidden="true"></span>
-      <h1>正在前往安全登录…</h1>
-      {#if slow}
-        <p class="message">跳转时间比预期更长。若页面一直停在这里，请重试。</p>
+  {#if switchUrl}
+    <section class="switch-panel">
+      <h1>切换账号</h1>
+      <iframe title="登录另一个吉吉账号" use:mountIsolatedLogin={switchUrl} onload={finishAccountSwitch}></iframe>
+      <details>
+        <summary>使用无痕窗口登录</summary>
+        {@render privateWindowLogin()}
+      </details>
+    </section>
+  {:else}
+    <section class="auth-panel" aria-live="polite">
+      <div class="brand"><Logo /></div>
+      {#if error}
+        <h1>登录失败</h1>
+        <p class="message">{error}</p>
         <button type="button" onclick={startLogin}>重试</button>
+        {#if switchingAccount}{@render privateWindowLogin()}{/if}
+      {:else if signedOut}
+        <h1>已退出登录</h1>
+        <button type="button" onclick={startLogin}>重新登录</button>
+        <p class="message"><a href="/auth/login?switchAccount=1">使用其他账号</a></p>
+      {:else if switchingAccount && !supportsIsolatedLogin}
+        <h1>切换账号</h1>
+        {@render privateWindowLogin()}
+      {:else}
+        <span class="spinner" aria-hidden="true"></span>
+        <h1>正在前往安全登录…</h1>
+        {#if slow}
+          <p class="message">跳转时间比预期更长。若页面一直停在这里，请重试。</p>
+          <button type="button" onclick={startLogin}>重试</button>
+        {/if}
       {/if}
-    {/if}
-  </section>
+    </section>
+  {/if}
 </main>
 
 <style>
@@ -71,6 +140,45 @@
     padding: 2.5rem 2rem;
     text-align: center;
     box-shadow: 0 24px 60px -30px rgba(34, 30, 23, 0.28);
+  }
+
+  .switch-panel {
+    width: min(100%, 36rem);
+    text-align: center;
+  }
+
+  iframe {
+    width: 100%;
+    height: min(42rem, 80vh);
+    margin-top: 1rem;
+    border: 0;
+    border-radius: 18px;
+    background: #fbfaf5;
+  }
+
+  details,
+  .private-login {
+    margin-top: .75rem;
+    color: #5c5447;
+    font-size: .875rem;
+  }
+
+  summary {
+    cursor: pointer;
+  }
+
+  .private-login {
+    display: grid;
+    gap: .5rem;
+  }
+
+  .private-login input {
+    width: 100%;
+    padding: .5rem;
+    border: 1px solid #e6dfd0;
+    border-radius: 8px;
+    background: #fbfaf5;
+    color: #221e17;
   }
 
   .brand {

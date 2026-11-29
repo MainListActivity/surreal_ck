@@ -12,6 +12,16 @@
   let embeddedDone = $state(false);
   let started = false;
 
+  function handledBySwitchAccountPage(): boolean {
+    if (!("credentialless" in window) || !window.credentialless || !isFramed()) return false;
+    try {
+      const parent = new URL(window.parent.location.href);
+      return parent.pathname === "/auth/login" && parent.searchParams.get("switchAccount") === "1";
+    } catch {
+      return false;
+    }
+  }
+
   async function completeLogin(): Promise<void> {
     const result = await handleCallback(window.location.href);
     if (result.ok) {
@@ -39,7 +49,8 @@
   }
 
   onMount(() => {
-    if (started) return;
+    // 切换账号的 PKCE 状态保存在外层登录页，由外层兑换授权码。
+    if (started || handledBySwitchAccountPage()) return;
     started = true;
     void completeLogin();
   });
