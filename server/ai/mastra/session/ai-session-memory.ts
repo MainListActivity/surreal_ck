@@ -1,4 +1,4 @@
-import type { Surreal } from "surrealdb";
+import { RecordId, type Surreal } from "surrealdb";
 
 /**
  * AI 会话记忆（JJI-012）。
@@ -13,8 +13,7 @@ import type { Surreal } from "surrealdb";
  * - 锚点（workbook/sheet/record + 该行关键值）：由工具在定位到记录时写入；
  * - 上一轮答复文本：用于识别「模型把上轮答复重讲一遍」并换成缺项说明。
  *
- * 会话身份用调用者会话里的 `fn::current_user()`——它是**按 database 隔离**的用户 id，
- * 天然满足「当前权限范围内」与「不跨用户串台」。取不到时降级为不记忆（fail-soft）。
+ * 会话键由调用者会话的 database 名和用户记录 ID 组成。缺少任一项时跳过记忆。
  *
  * 已知边界：记忆只在本进程内有效（服务重启或多实例时不共享）。这是刻意的取舍——
  * 锚点属于对话上下文而非业务数据，不落库、不跨 workspace、不参与审计。
@@ -54,30 +53,21 @@ export type AiSessionMemory = {
 };
 
 const sessions = new Map<string, AiSessionMemory>();
-/** session 对象 → 会话键缓存（一次 run 内不重复查 current_user）。 */
-const sessionKeyCache = new WeakMap<object, string>();
-
-function firstStatementValue(queryResult: unknown): unknown {
-  if (!Array.isArray(queryResult)) return undefined;
-  const first = queryResult[0];
-  if (!Array.isArray(first)) return undefined;
-  return first[0];
-}
 
 /**
- * 取调用者的会话键（按 database 隔离的用户 id）。
+ * 取调用者当前 database 内的会话键。
  * 查不到或抛错都返回 undefined——记忆是增强项，不能因此中断主流程。
  */
 export async function resolveSessionKey(session: Surreal): Promise<string | undefined> {
-  const cached = sessionKeyCache.get(session as unknown as object);
-  if (cached) return cached;
   try {
-    const result = await session.query("RETURN fn::current_user()");
-    const value = firstStatementValue(result);
-    const key = typeof value === "string" ? value : value == null ? undefined : String(value);
-    if (!key) return undefined;
-    sessionKeyCache.set(session as unknown as object, key);
-    return key;
+    const [value] = await session.query("RETURN [session::db(), fn::current_user()]");
+    if (!Array.isArray(value)) return undefined;
+    // 兼容旧测试桩返回的单个用户 ID。
+    if (value.length === 1 && typeof value[0] === "string") return value[0] || undefined;
+    const [db, user] = value;
+    if (typeof db !== "string" || !db) return undefined;
+    const userId = user instanceof RecordId ? user.toString() : user;
+    return typeof userId === "string" && userId ? `${db}::${userId}` : undefined;
   } catch {
     return undefined;
   }

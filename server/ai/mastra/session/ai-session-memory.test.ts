@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { RecordId, type Surreal } from "surrealdb";
 import {
   readSessionMemory,
   rememberAnchor,
   rememberAnswer,
   repeatsPreviousAnswer,
+  resolveSessionKey,
   selectAnchors,
   selectReferralAnchor,
 } from "./ai-session-memory";
@@ -15,6 +17,41 @@ function anchor(recordId: string, label: string, workbookId = "workbook:claims")
 }
 
 describe("会话锚点记忆（JJI-012）", () => {
+  test("同一用户切换工作区时，锚点与上一轮答复分别保留", async () => {
+    let database = "ws_claims_a";
+    const user = new RecordId("user", "same-user");
+    const session = {
+      query: async () => [[database, user]],
+    } as unknown as Surreal;
+
+    const keyA = await resolveSessionKey(session);
+    rememberAnchor(keyA, anchor("ent_claims:c01", "工作区 A"));
+    rememberAnswer(keyA, "工作区 A 的答复");
+
+    database = "ws_claims_b";
+    const keyB = await resolveSessionKey(session);
+    expect(readSessionMemory(keyB)).toBeUndefined();
+    rememberAnchor(keyB, anchor("ent_claims:c02", "工作区 B"));
+    rememberAnswer(keyB, "工作区 B 的答复");
+    expect(readSessionMemory(keyB)?.anchors.map((item) => item.recordId)).toEqual(["ent_claims:c02"]);
+    expect(readSessionMemory(keyB)?.lastAnswer).toBe("工作区 B 的答复");
+
+    database = "ws_claims_a";
+    const returned = readSessionMemory(await resolveSessionKey(session));
+    expect(returned?.anchors.map((item) => item.recordId)).toEqual(["ent_claims:c01"]);
+    expect(returned?.lastAnswer).toBe("工作区 A 的答复");
+  });
+
+  test("缺少数据库标识时跳过会话记忆", async () => {
+    const session = { query: async () => [[undefined, "user:same-user"]] } as unknown as Surreal;
+    expect(await resolveSessionKey(session)).toBeUndefined();
+  });
+
+  test("兼容仅返回用户 ID 的旧测试桩", async () => {
+    const session = { query: async () => [["user:legacy"]] } as unknown as Surreal;
+    expect(await resolveSessionKey(session)).toBe("user:legacy");
+  });
+
   test("写入后按最近使用排序，同一条记录覆盖更新不重复", () => {
     rememberAnchor(KEY, anchor("ent_claims:c01", "甲 || 100"));
     rememberAnchor(KEY, anchor("ent_claims:c02", "乙 || 200"));
