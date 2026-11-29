@@ -195,7 +195,31 @@ function issueError(cause: unknown): never {
   if (isRetryableConflict(cause) || error.includes("claim_access_token_one_active") || /transaction conflict/i.test(error)) {
     throw new HttpError(409, "claims-token-conflict", "链接已被其他操作更改，请刷新后重试");
   }
-  throw cause;
+  if (quota) {
+    console.error("[claims-portal] token issuance rejected by native quota", { code: quota.code });
+    throw new HttpError(503, "claims-token-quota-unavailable", "配额服务暂不可用，未创建任何链接，请稍后重试");
+  }
+  console.error("[claims-portal] token issuance transaction failed", cause);
+  throw new HttpError(500, "claims-token-issue-failed", "生成链接失败，签发结果未确认，请刷新链接列表核对后再重试");
+}
+
+/**
+ * 批量签发前的配额预检只用于提前给出友好提示；真正的配额裁决由 fork 引擎在签发事务内原子执行。
+ * 因此 INFO 不可读、契约不兼容或 ledger 不可信时跳过预检，不能把控制面读取失败变成签发失败。
+ */
+async function precheckTokenQuota(db: ClaimsQueryable, workspaceDb: string, requested: number): Promise<void> {
+  let remaining: number | bigint | null | undefined;
+  try {
+    const quota = await new SurrealNativeQuotaClient(db).info(workspaceDb);
+    if (!quota.ledger.usage_trusted) return;
+    remaining = quota.usage?.tables.find((row) => row.table === "claim_access_token")?.record.remaining;
+  } catch (cause) {
+    console.warn("[claims-portal] token quota precheck skipped", cause instanceof Error ? cause.message : cause);
+    return;
+  }
+  if (remaining != null && BigInt(remaining) < BigInt(requested)) {
+    throw new HttpError(409, "claims-token-quota", "案件记录配额不足，未更改任何链接");
+  }
 }
 
 export class ClaimsPortalService {
@@ -266,13 +290,7 @@ export class ClaimsPortalService {
     if (roster.length !== rosterIds.length) {
       throw new HttpError(404, "claims-roster-not-found", "名册中找不到所选债权人");
     }
-    if (precheck) {
-      const quota = await new SurrealNativeQuotaClient(db).info(input.workspaceDb);
-      const remaining = quota.usage?.tables.find((row) => row.table === "claim_access_token")?.record.remaining;
-      if (quota.ledger.usage_trusted && remaining != null && BigInt(remaining) < BigInt(roster.length)) {
-        throw new HttpError(409, "claims-token-quota", "案件记录配额不足，未更改任何链接");
-      }
-    }
+    if (precheck) await precheckTokenQuota(db, input.workspaceDb, roster.length);
     const issued = roster.map((row) => {
       const tokenPlaintext = generateToken();
       return {
