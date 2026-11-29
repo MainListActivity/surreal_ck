@@ -134,7 +134,7 @@ describe("批量签发债权人填报链接（JJI-013）", () => {
     expect(transactions).toHaveLength(1);
   });
 
-  test("事务内名册缺失映射为 404，未知事务错误给出“未创建任何链接”的明确提示而非 Internal server error", async () => {
+  test("事务内名册缺失映射为 404，未知事务错误提示核对签发结果而非 Internal server error", async () => {
     const missing = setup({ transaction: () => { throw new Error("An error occurred: claims-roster-not-found"); } });
     const notFound = await missing.batch();
     expect(notFound.status).toBe(404);
@@ -145,7 +145,8 @@ describe("批量签发债权人填报链接（JJI-013）", () => {
     expect(failed.status).toBe(500);
     const error = await errorOf(failed);
     expect(error.code).toBe("claims-token-issue-failed");
-    expect(error.message).toContain("未创建任何链接");
+    expect(error.message).toContain("请刷新链接列表核对");
+    expect(error.message).not.toContain("未创建");
     expect(error.message).not.toBe("Internal server error");
   });
 

@@ -200,7 +200,7 @@ function issueError(cause: unknown): never {
     throw new HttpError(503, "claims-token-quota-unavailable", "配额服务暂不可用，未创建任何链接，请稍后重试");
   }
   console.error("[claims-portal] token issuance transaction failed", cause);
-  throw new HttpError(500, "claims-token-issue-failed", "生成链接失败，未创建任何链接，请稍后重试");
+  throw new HttpError(500, "claims-token-issue-failed", "生成链接失败，签发结果未确认，请刷新链接列表核对后再重试");
 }
 
 /**
