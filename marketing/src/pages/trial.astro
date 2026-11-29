@@ -63,7 +63,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
     };
     let validated = false;
     form.addEventListener("input", event => {
-      if (!validated || !(event.target instanceof HTMLInputElement)) return;
+      if (!validated || busy || accepted || !(event.target instanceof HTMLInputElement)) return;
       applyErrors(["organization", "name", "contact", "scenes"]);
     });
     let token = "";
