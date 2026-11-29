@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Surreal } from "surrealdb";
 import { RequestContext } from "@mastra/core/request-context";
 import { setExecutionContext } from "../execution-context";
+import { readSessionMemory, rememberAnswer, resolveSessionKey } from "../session/ai-session-memory";
 import { aggregateRecordsTool } from "./aggregate-tools";
 import {
   BANKRUPTCY_CLAIM_COLUMNS,
@@ -19,7 +20,7 @@ import {
  * 针对公司 fork 的真实回归（JJI-011 / JJI-010）：
  * - aggregateRecords 的计数/有界扫描/分组聚合在 fork 上返回真实结果（12 条 / 7,481,000 元）；
  * - 按债权人分组时给出的是债权人名称而不是裸记录 id；
- * - fn::current_user() 在真实会话里可用（会话锚点记忆的会话键来源）。
+ * - 两个工作区的真实 RECORD 会话即使有相同用户 ID，也各自保留会话记忆。
  *
  * 运行：SURREAL_BINARY=$HOME/.surrealdb/surreal RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1 \
  *   bun test ./ai/mastra/tools/aggregate-tools.integration.test.ts --preload ./test/setup-env.ts
@@ -29,6 +30,19 @@ const localTest = test.skipIf(!RUN_INTEGRATION);
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
 const namespace = "main";
 const database = "ws_row_analysis_tools_test";
+
+// 与 shared/sql/workspace-template/009-fn-current-user.surql 同定义。
+const currentUserFunctionSql = `
+  DEFINE FUNCTION OVERWRITE fn::current_user() -> option<record<user>> {
+      IF $auth != NONE {
+          RETURN $auth.id;
+      };
+      IF $token != NONE AND $token.sub != NONE {
+          RETURN (SELECT VALUE id FROM ONLY user WHERE subject = $token.sub LIMIT 1);
+      };
+      RETURN NONE;
+  } PERMISSIONS FULL;
+`;
 
 let endpoint = "";
 let workingDirectory = "";
@@ -91,17 +105,7 @@ async function seedClaims(): Promise<void> {
     DEFINE TABLE ent_claims_creditors SCHEMALESS;
     DEFINE TABLE ent_claims SCHEMALESS;
     DEFINE TABLE user SCHEMALESS;
-    -- 与 shared/sql/workspace-template/009-fn-current-user.surql 同定义：
-    -- 会话锚点记忆的会话键来源（工作区库迁移后才有这个函数）。
-    DEFINE FUNCTION OVERWRITE fn::current_user() -> option<record<user>> {
-        IF $auth != NONE {
-            RETURN $auth.id;
-        };
-        IF $token != NONE AND $token.sub != NONE {
-            RETURN (SELECT VALUE id FROM ONLY user WHERE subject = $token.sub LIMIT 1);
-        };
-        RETURN NONE;
-    } PERMISSIONS FULL;
+    ${currentUserFunctionSql}
     CREATE sheet:claims SET
       table_name = "ent_claims",
       column_defs = ${JSON.stringify(BANKRUPTCY_CLAIM_COLUMNS)};
@@ -224,12 +228,50 @@ describe("aggregateRecords against local SurrealDB fork", () => {
     expect(huachen?.sums.declared_amount).toBe(3370000);
   });
 
-  localTest("fn::current_user() 在工作区库里可用（会话锚点记忆的会话键来源）", async () => {
+  localTest("同一数值字段可以同时用于分组和求和", async () => {
+    const result = await runAggregate({
+      sheetId: "sheet:claims",
+      groupBy: "申报金额",
+      valueFields: ["申报金额"],
+    });
+    expect(result.scannedRows).toBe(12);
+    expect(result.totals.declared_amount).toBe(TOTAL_DECLARED_AMOUNT);
+    expect(result.groups.find((group) => group.key === "2800000")?.sums.declared_amount).toBe(2800000);
+  });
+
+  localTest("真实 RECORD 会话的用户 ID 相同时仍按 database 隔离", async () => {
     if (!db) throw new Error("integration database not initialized");
-    // root 维护连接没有 $auth/$token → 函数返回 NONE（不是错误）。
-    // 真实工作区会话（participant / admin JWT）才返回 user record id。
-    const result = await db.query("RETURN fn::current_user()");
-    const value = Array.isArray(result) && Array.isArray(result[0]) ? result[0][0] : undefined;
-    expect(value === undefined || value === null).toBe(true);
+    const otherDatabase = "ws_row_analysis_tools_other";
+    await db.query("DEFINE DATABASE ws_row_analysis_tools_other");
+    expect(await resolveSessionKey(db)).toBeUndefined();
+
+    const keys: string[] = [];
+    for (const workspaceDatabase of [database, otherDatabase]) {
+      await db.use({ namespace, database: workspaceDatabase });
+      await db.query(`
+        DEFINE TABLE IF NOT EXISTS user SCHEMALESS;
+        ${currentUserFunctionSql}
+        CREATE user:session_memory_test;
+        DEFINE ACCESS session_memory_test ON DATABASE TYPE RECORD
+          SIGNIN (SELECT * FROM ONLY user:session_memory_test)
+          DURATION FOR SESSION 1h;
+      `);
+      const caller = new Surreal();
+      try {
+        await caller.connect(`${endpoint}/rpc`, {
+          authentication: { namespace, database: workspaceDatabase, access: "session_memory_test", variables: {} },
+          namespace,
+          database: workspaceDatabase,
+        });
+        const key = await resolveSessionKey(caller);
+        expect(key).toBe(`${workspaceDatabase}::user:session_memory_test`);
+        expect(readSessionMemory(key)).toBeUndefined();
+        rememberAnswer(key, workspaceDatabase);
+        keys.push(key!);
+      } finally {
+        await caller.close();
+      }
+    }
+    expect(keys.map((key) => readSessionMemory(key)?.lastAnswer)).toEqual([database, otherDatabase]);
   });
 });

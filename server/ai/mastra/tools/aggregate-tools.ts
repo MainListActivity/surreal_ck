@@ -239,6 +239,9 @@ export const aggregateRecordsTool = createTool({
       if (!groupColumn) {
         throw new Error(`分组字段不在该数据表的列定义里: ${groupBy}`);
       }
+      if (!isSafeIdentifier(groupColumn.key)) {
+        throw new Error(`分组字段名不合法: ${groupColumn.key}`);
+      }
 
       const numericColumns = columns.filter((column) => NUMERIC_FIELD_TYPES.has(column.fieldType));
       const valueColumns: ColumnLike[] = [];
@@ -257,10 +260,15 @@ export const aggregateRecordsTool = createTool({
         valueColumns.push(...numericColumns);
       }
 
+      const valueKeys = valueColumns.map((column) => column.key);
+      for (const key of valueKeys) {
+        if (!isSafeIdentifier(key)) {
+          throw new Error(`数值字段名不合法: ${key}`);
+        }
+      }
+
       const limit = Math.min(scanLimit ?? DEFAULT_AGGREGATE_SCAN_LIMIT, MAX_AGGREGATE_SCAN_LIMIT);
-      const projection = [groupColumn.key, ...valueColumns.map((column) => column.key)]
-        .filter((key) => isSafeIdentifier(key))
-        .join(", ");
+      const projection = Array.from(new Set([groupColumn.key, ...valueKeys])).join(", ");
 
       // ① 全表行数（调用者权限范围内的可见行数）。
       const countResult = await db.query(
@@ -281,7 +289,7 @@ export const aggregateRecordsTool = createTool({
 
       const aggregated = aggregateRows(rows, {
         groupKey: groupColumn.key,
-        valueKeys: valueColumns.map((column) => column.key),
+        valueKeys,
       });
 
       // 分组字段是引用列时（按债权人汇总），把记录 id 解析成可辨识名称（JJI-010）。

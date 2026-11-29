@@ -18,7 +18,11 @@ import {
  * 按 SQL 语义应答的 fake session：区分「读表定义」「计数」「扫描行」「解析引用」。
  * 这样测试能断言工具真实发出的查询形状（有界扫描 + 全表计数），而不只是断言返回值。
  */
-function makeClaimsSession(options: { rows?: Array<Record<string, unknown>>; total?: number } = {}) {
+function makeClaimsSession(options: {
+  rows?: Array<Record<string, unknown>>;
+  total?: number;
+  columnDefs?: ReadonlyArray<{ key: string; label: string; field_type: string }>;
+} = {}) {
   const rows = options.rows ?? BANKRUPTCY_CLAIMS.map((claim) => ({ ...claim }));
   const total = options.total ?? rows.length;
   const calls: { sql: string; vars?: Record<string, unknown> }[] = [];
@@ -29,7 +33,11 @@ function makeClaimsSession(options: { rows?: Array<Record<string, unknown>>; tot
       if (sql.includes("current_user")) return [["user:tester"]];
       if (sql.includes("count()")) return [[{ total }]];
       if (sql.includes("column_defs")) {
-        return [[{ id: "sheet:claims", table_name: "ent_claims", column_defs: BANKRUPTCY_CLAIM_COLUMNS }]];
+        return [[{
+          id: "sheet:claims",
+          table_name: "ent_claims",
+          column_defs: options.columnDefs ?? BANKRUPTCY_CLAIM_COLUMNS,
+        }]];
       }
       if (sql.includes("type::table($tb)") && vars?.tb === "ent_claims_creditors") {
         const wanted = new Set((vars.ids as Array<{ toString(): string }>).map((id) => String(id)));
@@ -187,6 +195,41 @@ describe("aggregateRecords 工具（JJI-011）", () => {
     await expect(
       runAggregate({ sheetId: "sheet:claims", groupBy: "不存在的字段" }, session),
     ).rejects.toThrow(/分组字段/);
+  });
+
+  test("拒绝列定义中含非法字段名的分组字段", async () => {
+    const session = makeClaimsSession({
+      columnDefs: [{ key: "review-status", label: "审查状态", field_type: "single_select" }],
+    });
+    await expect(
+      runAggregate({ sheetId: "sheet:claims", groupBy: "审查状态" }, session),
+    ).rejects.toThrow("分组字段名不合法: review-status");
+    expect(session.calls).toHaveLength(1);
+  });
+
+  test("拒绝列定义中含非法字段名的数值字段", async () => {
+    const session = makeClaimsSession({
+      columnDefs: [
+        ...BANKRUPTCY_CLAIM_COLUMNS,
+        { key: "declared-amount", label: "补充金额", field_type: "decimal" },
+      ],
+    });
+    await expect(
+      runAggregate({ sheetId: "sheet:claims", groupBy: "审查状态", valueFields: ["补充金额"] }, session),
+    ).rejects.toThrow("数值字段名不合法: declared-amount");
+    expect(session.calls).toHaveLength(1);
+  });
+
+  test("分组字段同时求和时只投影一次", async () => {
+    const session = makeClaimsSession();
+    const result = await runAggregate({
+      sheetId: "sheet:claims",
+      groupBy: "申报金额",
+      valueFields: ["declared_amount", "interest_amount"],
+    }, session);
+    const scan = session.calls.find((call) => call.sql.includes("LIMIT $lim"));
+    expect(scan?.sql).toBe("SELECT declared_amount, interest_amount FROM type::table($tb) LIMIT $lim");
+    expect(result.totals.declared_amount).toBe(TOTAL_DECLARED_AMOUNT);
   });
 
   test("扫描行数受 scanLimit 约束（有界扫描）", async () => {
