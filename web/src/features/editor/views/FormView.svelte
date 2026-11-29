@@ -4,6 +4,7 @@
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
+  import { runEditorMutation } from "../lib/editor-structure.svelte";
   import RecordForm from "../components/RecordForm.svelte";
   import type { GridColumnDef } from "@surreal-ck/shared/dto";
 
@@ -148,7 +149,7 @@
     fieldErrors = nextErrors;
     if (Object.keys(nextErrors).length) return;
 
-    const ok = await tableView.actions.saveRows([{ values }]);
+    const ok = await runEditorMutation(() => tableView.actions.saveRows([{ values }]));
     if (ok) {
       reset();
       lastSavedAt = new Date().toLocaleTimeString();

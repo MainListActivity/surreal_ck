@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { X } from "@lucide/svelte";
-  import { createDataCheckService, type DataCheckRunSnapshot } from "../../../lib/data-check-runtime";
+  import { createDataCheckService, dataCheckStatusLabel, type DataCheckRunSnapshot } from "../../../lib/data-check-runtime";
   import { getSurreal } from "../../../lib/surreal";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
@@ -224,11 +224,31 @@
     <header><div><h2 id="data-check-title">全范围数据体检</h2><p>检查字段约束及模板跨记录规则，不受当前 500 条视图窗口限制</p></div><button class="icon" aria-label="关闭" onclick={() => (editorUi.showDataCheck = false)}><X size={18} /></button></header>
     <div class="body">
       {#if result}
-        <div class="summary"><strong>{result.scannedCount}</strong><span>已扫描记录</span><strong>{result.findingCount}</strong><span>发现问题</span><strong>{result.status}</strong><span>运行状态</span></div>
+        <div class="summary"><strong>{result.scannedCount}</strong><span>已扫描记录</span><strong>{result.findingCount}</strong><span>发现问题</span><strong>{dataCheckStatusLabel(result.status)}</strong><span>运行状态</span></div>
         {#if result.stale}<p class="warning">扫描期间数据发生变化，结果待重检，不代表一致性快照。</p>{/if}
         {#if result.error}<p class="error">{result.error}</p>{/if}
         {#if result.status === "completed" && !result.stale && result.findingCount === 0}<p class="clean">完整扫描范围内未发现问题。</p>{/if}
-        <p class="version">规则版本：{result.rulesVersion}</p>
+        <section class="breakdown">
+          <div class="section-head"><strong>各表扫描明细</strong><span>体检覆盖工作簿下每张智能表，逐表给出扫描条数与问题数。</span></div>
+          {#if result.sheetBreakdown.length}
+            <table class="breakdown-table">
+              <thead><tr><th>智能表</th><th>已扫描</th><th>发现问题</th><th>结果</th></tr></thead>
+              <tbody>
+                {#each result.sheetBreakdown as item (item.sheetId)}
+                  <tr>
+                    <td>{item.sheetLabel}</td>
+                    <td>{item.scannedCount}</td>
+                    <td>{item.findingCount}</td>
+                    <td>{item.status === "completed" ? "已完成" : `未完成：${item.error ?? "读取失败"}`}</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          {:else}
+            <p class="breakdown-empty">本次打开的是历史运行记录，只保留汇总口径；重新检查后这里会逐表列出扫描条数。</p>
+          {/if}
+        </section>
+        <details class="version"><summary>诊断详情</summary><p>规则版本：{result.rulesVersion}</p><p>运行标识：{result.id}</p></details>
         {#if result.findings.length}<ul class="findings">{#each result.findings as finding}<li><div><strong>{categoryLabel(finding.category)} · {finding.field}</strong><span>{finding.explanation} · 规则 {finding.ruleKey}@{finding.ruleVersion}</span><small>{statusLabel(finding.status)} · {finding.sheetId} / {finding.recordId}</small></div><div class="finding-actions"><button onclick={() => void locate(finding.sheetId, finding.recordId)}>定位记录</button><button disabled={finding.status === "closed" || finding.status === "not_applicable"} onclick={() => void chooseFinding(finding)}>处理</button></div></li>{/each}</ul>{/if}
         {#if activeFinding}<section class="repair"><h3>处理问题</h3><p>{activeFinding.recordId} · {activeFinding.field}</p><small>确认时会重新核对原值；若他人已修改，本次操作不会覆盖。</small>
           {#if !activeFinding.field.includes(",") && activeFinding.category !== "duplicate_candidate"}
@@ -259,6 +279,14 @@
   .body { overflow: auto; padding: 20px 22px; } .summary { display: grid; grid-template-columns: repeat(3, auto 1fr); gap: 8px; align-items: baseline; padding: 12px; border-radius: 10px; background: var(--surface-2); } .summary strong { color: var(--primary); }
   .warning, .error, .clean, .empty { margin-top: 12px; padding: 10px; border-radius: 8px; font-size: 12px; } .warning { color: #8a4b00; background: #fff4df; } .error { color: var(--error); } .clean { color: var(--success); background: var(--surface-2); }
   .version { margin-top: 10px; color: var(--text-3); font-size: 11px; }
+  .version summary { cursor: pointer; color: var(--text-3); font-size: 11px; }
+  .breakdown { display: grid; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; }
+  .breakdown .section-head { display: grid; gap: 3px; }
+  .breakdown .section-head span { color: var(--text-3); font-size: 12px; }
+  .breakdown-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .breakdown-table th, .breakdown-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: left; }
+  .breakdown-table th { color: var(--text-3); font-weight: 600; }
+  .breakdown-empty { color: var(--text-3); font-size: 12px; }
   .findings { display: grid; gap: 8px; padding: 0; list-style: none; } .findings li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; } .findings div { display: grid; gap: 3px; } .findings span, .findings small { color: var(--text-3); font-size: 12px; }
   .finding-actions { display: flex !important; grid-auto-flow: column; } .repair { display: grid; gap: 10px; margin-top: 14px; padding: 14px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); } .repair h3 { margin: 0; } .repair label { display: grid; gap: 5px; font-size: 12px; } .repair input, .repair textarea { padding: 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); } .diff { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center; }
   .assignment { display: grid; gap: 8px; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--border); } .assignment h4 { margin: 0; }

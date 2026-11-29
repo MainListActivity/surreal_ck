@@ -7,6 +7,8 @@
 export type MenuItem = {
   id: string;
   label: string;
+  /** 次要说明：把能力边界写在菜单项旁边，避免用户误解导出格式（JJI-020）。 */
+  hint?: string;
   danger?: boolean;
   action: () => void | Promise<void>;
 };
@@ -19,7 +21,12 @@ const noop = () => {};
 
 export function buildMenuRegistry(handlers: MenuHandlers): MenuItem[] {
   return [
-    { id: "export", label: "导出为 CSV", action: handlers.exportCsv },
+    {
+      id: "export",
+      label: "导出为 CSV",
+      hint: "每张智能表导出一个 .csv 文件；暂不支持 XLSX 导出。",
+      action: handlers.exportCsv,
+    },
     { id: "print", label: "打印", action: noop },
     { id: "copyLink", label: "复制链接", action: noop },
     { id: "history", label: "版本历史", action: noop },

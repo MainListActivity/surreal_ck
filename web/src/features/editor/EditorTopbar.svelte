@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import Avatar from "../../components/Avatar.svelte";
   import Logo from "../../components/Logo.svelte";
   import { ChevronLeft, RefreshCw, AlertCircle, WifiOff, Check, Share, Ellipsis, Pencil, X } from "@lucide/svelte";
@@ -11,6 +11,9 @@
   import { getSurreal } from "../../lib/surreal";
   import { exportWorkbookCsv } from "../../lib/workbook-csv-export";
   import { editorUi } from "./lib/editor-ui.svelte";
+  import { editorCollaborators, loadEditorCollaborators } from "./lib/editor-collaborators.svelte";
+  import { collaboratorInitial, collaboratorTooltip } from "./lib/editor-collaborators";
+  import { editorStructure, renameWorkbookLabel } from "./lib/editor-structure.svelte";
   import { panelRegistry } from "./registries/panels";
   import { buildMenuRegistry } from "./registries/menu";
 
@@ -21,16 +24,27 @@
   // 徽标只反映权限事实：participant 能写数据行，不得标「只读」。
   const accessLevel = $derived(editorAccessLevelFn());
   const titleValue = $derived(editorStore.workbook?.name ?? workbookName);
+  /** 队列里还有未完成的操作时不能报「已保存」（JJI-009）。 */
+  const saving = $derived(editorStore.saving || editorStructure.busy);
+  /** 真实工作区成员；读不到就是空列表，不显示任何占位头像（JJI-023）。 */
+  const collaborators = $derived(editorCollaborators.members);
 
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let committingTitle = $state(false);
+  let titleError = $state<string | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
+
+  // 只在挂载时读一次成员：写状态放在 effect 里容易造成自触发更新。
+  onMount(() => {
+    void loadEditorCollaborators();
+  });
 
   async function startRenameTitle(event?: MouseEvent) {
     event?.stopPropagation();
     if (!canWriteSharedStructure || editorStore.loading || Boolean(editorStore.error)) return;
     titleDraft = titleValue || "未命名工作簿";
+    titleError = null;
     editingTitle = true;
     await tick();
     titleInputEl?.focus();
@@ -40,6 +54,7 @@
   function cancelRenameTitle() {
     editingTitle = false;
     titleDraft = "";
+    titleError = null;
   }
 
   async function commitRenameTitle() {
@@ -50,9 +65,15 @@
       return;
     }
     committingTitle = true;
-    const ok = await editorStore.renameWorkbook(next);
+    titleError = null;
+    const outcome = await renameWorkbookLabel(next);
     committingTitle = false;
-    if (ok) cancelRenameTitle();
+    if (outcome.ok) {
+      cancelRenameTitle();
+      return;
+    }
+    // 失败时保留待提交名称并明确报错，不静默丢弃用户输入（JJI-009）。
+    titleError = outcome.error ?? "工作簿改名未保存";
   }
 
   function handleTitleKeydown(event: KeyboardEvent) {
@@ -74,9 +95,6 @@
     event?.stopPropagation();
     editorUi.showShare = true;
   }
-
-  // 占位：真实成员列表应来自 workspace store
-  const quickMembers = ["王晓明", "李静"];
 
   async function exportWorkbook() {
     const workbook = editorStore.workbook;
@@ -110,9 +128,7 @@
   </button>
   <span class="divider"></span>
   <strong class="doc-title">
-    {#if editorStore.loading}加载中…
-    {:else if editorStore.error}加载失败
-    {:else if editingTitle}
+    {#if editingTitle}
       <input
         bind:this={titleInputEl}
         class="title-input"
@@ -133,6 +149,9 @@
       >
         <X size={13} />
       </button>
+      {#if titleError}
+        <span class="title-error" role="alert">{titleError}</span>
+      {/if}
     {:else}
       <button
         type="button"
@@ -160,11 +179,14 @@
     class="sync"
     class:error={Boolean(editorStore.saveError)}
     class:warning={accessLevel === "readonly"}
+    title={saving ? "仍有操作在保存中，完成后才会显示「已保存」" : undefined}
   >
-    {#if editorStore.saving}
+    {#if saving}
       <RefreshCw size={13} />保存中…
     {:else if editorStore.saveError}
       <AlertCircle size={13} />保存失败
+    {:else if editorStore.error}
+      <AlertCircle size={13} />加载失败
     {:else if accessLevel === "readonly"}
       <WifiOff size={13} />只读
     {:else}
@@ -195,11 +217,15 @@
   <button class="share-btn" onclick={openShare}>
     <Share size={13} color="#fff" />分享
   </button>
-  <div class="member-stack">
-    {#each quickMembers as member}
-      <Avatar name={member} size={28} />
-    {/each}
-  </div>
+  {#if collaborators.length}
+    <div class="member-stack" title={`工作区成员（共 ${collaborators.length} 人）`}>
+      {#each collaborators as member (member.id)}
+        <span class="member-avatar" title={collaboratorTooltip(member)}>
+          <Avatar name={collaboratorInitial(member.name)} size={28} />
+        </span>
+      {/each}
+    </div>
+  {/if}
   <div class="menu-wrap">
     <button class="icon-btn" onclick={toggleMenu} title="更多操作">
       <Ellipsis size={16} />
@@ -207,7 +233,7 @@
     {#if editorUi.showMenu}
       <div class="menu-pop">
         {#each menuItems as item}
-          <button class:danger={item.danger} onclick={() => runMenuItem(item)}>
+          <button class:danger={item.danger} title={item.hint} onclick={() => runMenuItem(item)}>
             {item.label}
           </button>
         {/each}
@@ -378,6 +404,20 @@
   .member-stack :global(.avatar) {
     margin-left: -6px;
     border: 2px solid #fff;
+  }
+
+  .member-avatar {
+    display: inline-flex;
+  }
+
+  .title-error {
+    max-width: 220px;
+    overflow: hidden;
+    color: var(--error);
+    font-size: 12px;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .menu-wrap {

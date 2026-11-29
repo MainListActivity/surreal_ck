@@ -6,6 +6,8 @@
   import { cardPillStyle } from "../lib/cell-style";
   import RecordForm from "../components/RecordForm.svelte";
   import { deriveColumns } from "../lib/derived-columns";
+  import { formatFieldValue } from "../lib/field-display";
+  import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { coerceGridFieldValue, validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 
   const cols = $derived(deriveColumns(editorStore.columns));
@@ -42,12 +44,12 @@
     if (Object.keys(nextErrors).length) return;
 
     if (isDraftRowId(selectedRow.id)) {
-      const result = await editorStore.commitDraftEdit(selectedRow.id, values);
+      const result = await runEditorMutation(() => editorStore.commitDraftEdit(selectedRow.id, values));
       if (result.promoted && result.newId) {
         editorUi.selectRow(result.newId);
       }
     } else {
-      await editorStore.saveRows([{ id: selectedRow.id, values }]);
+      await runEditorMutation(() => editorStore.saveRows([{ id: selectedRow.id, values }]));
     }
   }
 </script>
@@ -55,7 +57,7 @@
 {#if selectedRow}
   <div class="panel-hero">
     <strong>
-      {String(cols.title ? selectedRow.values[cols.title.key] ?? "—" : selectedRow.id)}
+      {cols.title ? formatFieldValue(selectedRow.values[cols.title.key]) : selectedRow.id}
     </strong>
     {#if cols.status}
       <span class="pill" style={cardPillStyle(selectedRow.values[cols.status.key])}>

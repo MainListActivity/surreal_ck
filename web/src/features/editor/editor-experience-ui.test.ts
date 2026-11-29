@@ -1,0 +1,132 @@
+import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+
+const root = new URL("./", import.meta.url);
+const read = (path: string) => readFile(new URL(path, root), "utf8");
+
+describe("JJI-009 工作表改名与结构变更并发不回退", () => {
+  test("侧栏改名走结构队列，失败时保留待提交名称并报错", async () => {
+    const nav = await read("EditorWorkbookNav.svelte");
+    expect(nav).toContain("renameSheetLabel");
+    expect(nav).toContain("sheetDisplayLabel");
+    expect(nav).toContain("sheetRenameError");
+    expect(nav).toContain("renameError");
+    expect(nav).toContain("智能表改名未保存");
+    // 名称来自登记表，旧快照不会把界面改回 Sheet 1。
+    expect(nav).toContain("sheetDisplayLabel(sheet.id");
+  });
+
+  test("改名后重新拉一次工作簿元数据，运行时快照带上新名", async () => {
+    const structure = await read("lib/editor-structure.svelte.ts");
+    expect(structure).toContain("refreshWorkbookMeta");
+    expect(structure).toContain("editorStore.loadWorkbook");
+    expect(structure).toContain("labels.commit");
+    expect(structure).toContain("labels.fail");
+  });
+
+  test("结构变更与写数据操作排队执行", async () => {
+    const structure = await read("lib/editor-structure.svelte.ts");
+    expect(structure).toContain("runEditorMutation");
+    const [grid, fields, fieldManager, addRecord, formView] = await Promise.all([
+      read("views/GridView.svelte"),
+      read("modals/FieldsModal.svelte"),
+      read("tool-panels/FieldManagerPanel.svelte"),
+      read("modals/AddRecordModal.svelte"),
+      read("views/FormView.svelte"),
+    ]);
+    expect(grid).toContain("runEditorMutation");
+    expect(fields).toContain("runEditorMutation");
+    expect(fieldManager).toContain("runEditorMutation");
+    expect(addRecord).toContain("runEditorMutation");
+    expect(formView).toContain("runEditorMutation");
+  });
+
+  test("顶栏在队列未清空时不报「已保存」", async () => {
+    const topbar = await read("EditorTopbar.svelte");
+    expect(topbar).toContain("editorStructure.busy");
+    expect(topbar).toContain("保存中…");
+    expect(topbar).toContain("titleError");
+  });
+});
+
+describe("JJI-023 顶栏不出现占位头像", () => {
+  test("顶栏头像来自真实工作区成员，没有写死的人名", async () => {
+    const topbar = await read("EditorTopbar.svelte");
+    expect(topbar).not.toContain("王晓明");
+    expect(topbar).not.toContain("李静");
+    expect(topbar).not.toContain("quickMembers");
+    expect(topbar).toContain("loadEditorCollaborators");
+    expect(topbar).toContain("collaboratorTooltip");
+    expect(topbar).toContain("工作区成员");
+  });
+
+  test("成员为空时不渲染头像容器", async () => {
+    const topbar = await read("EditorTopbar.svelte");
+    expect(topbar).toContain("{#if collaborators.length}");
+  });
+});
+
+describe("JJI-024 数字字段空值显示「—」", () => {
+  test("看板与画廊卡片用统一取值口径", async () => {
+    const [kanban, gallery, detail] = await Promise.all([
+      read("views/KanbanView.svelte"),
+      read("views/GalleryView.svelte"),
+      read("panels/DetailPanel.svelte"),
+    ]);
+    for (const view of [kanban, gallery, detail]) {
+      expect(view).toContain("formatFieldValue");
+      expect(view).not.toContain('?? "0"');
+    }
+    for (const view of [kanban, gallery]) {
+      expect(view).toContain("formatAmountValue");
+    }
+  });
+
+  test("表格单元格空值显示「—」，真实 0 仍显示 0", async () => {
+    const grid = await read("views/GridView.svelte");
+    expect(grid).toContain("isBlankFieldValue");
+    expect(grid).toContain("grid-empty-cell");
+    expect(grid).toContain("未填写");
+  });
+});
+
+describe("JJI-017 数据体检中文状态与分表计数", () => {
+  test("界面显示中文状态与各表扫描明细，规则版本移到诊断详情", async () => {
+    const dialog = await read("modals/DataCheckDialog.svelte");
+    expect(dialog).toContain("dataCheckStatusLabel");
+    expect(dialog).toContain("各表扫描明细");
+    expect(dialog).toContain("sheetBreakdown");
+    expect(dialog).toContain("诊断详情");
+    expect(dialog).toContain("规则版本");
+    expect(dialog).not.toContain("{result.status}</strong>");
+  });
+});
+
+describe("JJI-018 专用债权导入的字段要求与列映射", () => {
+  test("导入前给出官方字段要求，并支持人工确认列映射", async () => {
+    const dialog = await read("../../components/ClaimsImportDialog.svelte");
+    expect(dialog).toContain("官方字段要求");
+    expect(dialog).toContain("describeClaimsFieldSpec");
+    expect(dialog).toContain("列映射确认");
+    expect(dialog).toContain("确认映射并导入");
+    expect(dialog).toContain("同义表头");
+  });
+});
+
+describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
+  test("字段设置写明公式边界", async () => {
+    const fields = await read("modals/FieldsModal.svelte");
+    expect(fields).toContain("FIELD_TYPE_FORMULA_NOTE");
+    expect(fields).toContain("FORMULA_SUPPORT_TEXT");
+  });
+
+  test("工具栏与导出菜单写明可用导出格式", async () => {
+    const [toolbar, menu] = await Promise.all([
+      read("EditorToolbar.svelte"),
+      read("registries/menu.ts"),
+    ]);
+    expect(toolbar).toContain("导出仅 CSV");
+    expect(toolbar).toContain("IMPORT_FORMAT_TEXT");
+    expect(menu).toContain("暂不支持 XLSX 导出");
+  });
+});

@@ -10,6 +10,8 @@
   import { editorUi } from "../lib/editor-ui.svelte";
   import { canWriteEntityData as canWriteEntityDataFn, canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
   import { getFieldTypeIconPaths, getFieldTypeMeta } from "../lib/field-type-meta";
+  import { runEditorMutation } from "../lib/editor-structure.svelte";
+  import { isBlankFieldValue } from "../lib/field-display";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
 
@@ -263,7 +265,7 @@
           onClick: (event: MouseEvent) => {
             event.preventDefault();
             event.stopPropagation();
-            void editorStore.addField();
+            void runEditorMutation(() => editorStore.addField());
           },
         },
         h("span", { class: { "grid-add-field-header__icon": true }, "aria-hidden": "true" }, "+"),
@@ -304,6 +306,17 @@
               ],
             ),
         };
+        if (col.fieldType !== "date" && col.fieldType !== "reference") {
+          // 未填写（null / undefined / 空串）与真实数值 0 分开显示：未填写显示「—」，
+          // 与看板 / 画廊卡片同一口径（JJI-024）。真实 0 仍显示 0。
+          base.cellTemplate = (h, props: CellTemplateProp) => {
+            const raw = props.model?.[col.key];
+            if (isBlankFieldValue(raw)) {
+              return h("span", { class: { "grid-empty-cell": true }, title: "未填写" }, "—");
+            }
+            return String(raw);
+          };
+        }
         if (col.fieldType === "date") {
           // 只读展示；内联 DatePicker 编辑器 → 07e。
           base.cellTemplate = (h, props: CellTemplateProp) => formatDateValue(props.model?.[col.key], col.dateFormat);
@@ -386,7 +399,7 @@
       editorUi.clipboardStatus = "粘贴已应用,保存中…";
       const next = await grid.getSource?.();
       if (next?.length) {
-        const ok = await tableView.actions.saveFromSource(next.filter((r) => !r._isGroup));
+        const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
         editorUi.clipboardStatus = ok ? "已保存" : `保存失败: ${editorStore.saveError}`;
       }
     };
@@ -487,7 +500,7 @@
     if (!canWriteEntityData) return;
     const next = await gridRef?.getWebComponent()?.getSource?.();
     if (next?.length) {
-      const ok = await tableView.actions.saveFromSource(next.filter((r) => !r._isGroup));
+      const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
       if (!ok && editorStore.saveError) {
         editorUi.clipboardStatus = `保存失败: ${editorStore.saveError}`;
       }
@@ -897,6 +910,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-2);
+  }
+
+  :global(revo-grid .grid-empty-cell) {
+    color: var(--text-3);
   }
 
   :global(revo-grid .grid-reference-editor-host) {

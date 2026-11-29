@@ -3,6 +3,7 @@
   import { editorUi } from "../lib/editor-ui.svelte";
   import type { RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent } from "../lib/cell-style";
+  import { formatAmountValue, formatFieldValue } from "../lib/field-display";
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -36,13 +37,13 @@
       <div class="kanban-list">
         {#each rowsOf(status) as row}
           <button class="kanban-card" onclick={() => openRecordDetail(row.id as RecordIdString)}>
-            <strong>{String(cols.title ? row.values[cols.title.key] ?? "—" : row.id)}</strong>
+            <strong>{cols.title ? formatFieldValue(row.values[cols.title.key]) : row.id}</strong>
             {#if cols.amount}
-              <span class="money">¥ {String(row.values[cols.amount.key] ?? "0")}</span>
+              <span class="money">{formatAmountValue(row.values[cols.amount.key])}</span>
             {/if}
             <div class="kanban-meta">
-              {#if cols.secondary}<span>{String(row.values[cols.secondary.key] ?? "")}</span>{/if}
-              {#if cols.date}<span>{String(row.values[cols.date.key] ?? "")}</span>{/if}
+              {#if cols.secondary}<span>{formatFieldValue(row.values[cols.secondary.key])}</span>{/if}
+              {#if cols.date}<span>{formatFieldValue(row.values[cols.date.key])}</span>{/if}
             </div>
           </button>
         {/each}
