@@ -162,6 +162,7 @@ jobs:
           python scripts/native-client/test_development_media.py
           python scripts/native-client/test_sparkle_sdk.py
           python scripts/native-client/test_collect.py
+          python scripts/native-client/test_linux_runtime.py
           python scripts/native-client/test_native_host.py
           python scripts/native-client/test_release_readiness.py
           python scripts/native-client/test_update_policy.py
@@ -334,6 +335,27 @@ jobs:
             unset ANDROID_KEYSTORE_BASE64
           fi
           bash scripts/native-client/package.sh '${{ matrix.target }}'
+      - name: Verify Linux runtime dependencies and generate Release notes artifact
+        if: matrix.target == 'linux'
+        shell: bash
+        run: |
+          archive="$PWD/dist/native-client/linux/SurrealCK-linux-x86_64.tar.gz"
+          notes=dist/native-client/linux/linux-release-notes.md
+          tar -xOf "$archive" 'Surreal Collaboration/README.md' | cmp - "$notes"
+          packages=$(python scripts/native-client/linux-runtime.py packages)
+          read -r -a runtime_packages <<< "$packages"
+          for image in debian:13-slim ubuntu:24.04; do
+            docker run --rm --platform linux/amd64 \
+              --mount "type=bind,source=$archive,target=/tmp/client.tar.gz,readonly" \
+              "docker.io/library/$image" sh -ec '
+                apt-get update -qq
+                DEBIAN_FRONTEND=noninteractive apt-get install -qy --no-install-recommends "$@"
+                tar -xzf /tmp/client.tar.gz -C /tmp
+                cd "/tmp/Surreal Collaboration"
+                ./check-runtime.sh
+              ' sh "${runtime_packages[@]}"
+          done
+          cat "$notes" >> "$GITHUB_STEP_SUMMARY"
       - name: Delete temporary macOS signing keychain
         if: always() && steps.macos-signing.outputs.ready == 'true'
         shell: bash

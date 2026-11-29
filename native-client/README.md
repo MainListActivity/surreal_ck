@@ -45,6 +45,8 @@ cargo run --manifest-path native-client/Cargo.toml --features desktop
 
 Linux原生构建需要GTK >=4.14、GStreamer开发库和平台编译工具。desktop feature 只用于桌面binary；接入原生视频组件后，Linux测试也需要上述GTK开发库。NSH原生根App对Android可直接由NSH打包，无需desktop feature。
 
+官方 Linux x86_64 安装包支持 Debian 13 和 Ubuntu 24.04 LTS。在图形桌面解包后，按包内 `README.md` 安装 APT 运行库，先运行 `./check-runtime.sh`，再启动 `./SurrealCollaboration`。安全更新连接失败时，可以按页面提示检查网络、DNS 或代理，然后重新检查。通过可信更新策略验证后才能进入协作空间。[Linux 安装与发布说明](../scripts/native-client/README.md#linux-运行时及-release-说明)
+
 Linux 名册大会通过独立实验 feature 接入私有 LiveKit SFU，不使用内部会议 Mesh。安装 Clang 21、libc++ 21 和 libc++abi 21 后构建：
 
 ```sh
