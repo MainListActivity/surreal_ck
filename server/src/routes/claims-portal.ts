@@ -30,6 +30,14 @@ function assertAdminScope(user: AppBindings["Variables"]["user"], dbName: string
   }
 }
 
+function portalLinkOrigin(header: string | undefined, requestUrl: string): string {
+  if (header && URL.canParse(header)) {
+    const caller = new URL(header);
+    if (caller.protocol === "http:" || caller.protocol === "https:") return caller.origin;
+  }
+  return new URL(requestUrl).origin;
+}
+
 function readJsonBody(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -313,8 +321,7 @@ export function createClaimsPortalRoutes(
     const workspaceDb = await service.resolveWorkspaceDb(slug);
     assertAdminScope(c.var.user, workspaceDb);
     const body = readJsonBody(await c.req.json().catch(() => null));
-    const caller = URL.parse(c.req.header("origin") ?? "");
-    const origin = caller && ["http:", "https:"].includes(caller.protocol) ? caller.origin : new URL(c.req.url).origin;
+    const origin = portalLinkOrigin(c.req.header("origin"), c.req.url);
     const issued = await service.mintTokenBatch({
       workspaceDb, slug, rosterIds: body.rosterIds, createdBy: c.var.user.subject,
     });
