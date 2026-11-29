@@ -22,6 +22,8 @@ class CollectTests(unittest.TestCase):
                 (source / name).write_bytes(b'mock artifact')
                 (source / 'build-receipt.json').write_text(json.dumps(dict(host_arch='aarch64' if target=='macos' else 'x86_64', platform=target, filename=name, size=len(b'mock artifact'), sha256=hashlib.sha256(b'mock artifact').hexdigest(), version='0.1.0', update_config='absent-blocked')))
                 (source / 'signing-status.txt').write_text('signing=unsigned\n')
+                if target == 'linux':
+                    (source / 'linux-release-notes.md').write_bytes(b'mock release notes')
                 if target == 'android':
                     (source / 'apk-verification.txt').write_text('mock only')
                     (source / name).with_suffix('.verification.json').write_text(json.dumps({'apk_sha256': hashlib.sha256(b'mock artifact').hexdigest(), 'requested_host_mode': 'collaboration', 'runtime_validation': 'not-run'}), encoding='utf-8')
@@ -34,6 +36,10 @@ class CollectTests(unittest.TestCase):
                 self.assertEqual((release / name).read_bytes(), b'mock artifact')
                 manifest = (release / f'{target}-test-SHA256SUMS.txt').read_text()
                 self.assertIn(hashlib.sha256(b'mock artifact').hexdigest() + '  ' + name, manifest)
+                if target == 'linux':
+                    notes = release / 'linux-release-notes.md'
+                    self.assertEqual(notes.read_bytes(), b'mock release notes')
+                    self.assertIn(hashlib.sha256(notes.read_bytes()).hexdigest() + '  ' + notes.name, manifest)
                 if target in ('windows', 'macos', 'android'):
                     evidence = release / f'{target}-test-package-evidence.json'
                     self.assertEqual(json.loads(evidence.read_text())['runtime_validation'], 'not-run')
