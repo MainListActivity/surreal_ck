@@ -5,9 +5,11 @@
   "packageManager": "pnpm@10.32.1",
   "scripts": {
     "dev": "astro dev",
-    "build": "astro build && node scripts/prepare-sites.mjs",
+    "build": "astro build && node scripts/prepare-sites.mjs && node scripts/check-site.mjs",
     "preview": "astro preview",
-    "typecheck": "astro check"
+    "typecheck": "astro check",
+    "check:site": "node scripts/check-site.mjs",
+    "test": "bun test ./tests"
   },
   "dependencies": {
     "@lucide/astro": "^1.28.0",
