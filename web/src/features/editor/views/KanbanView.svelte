@@ -1,9 +1,10 @@
 <script lang="ts">
   import { editorStore } from "../../../lib/editor-store.svelte";
+  import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
-  import type { RecordIdString } from "@surreal-ck/shared/dto";
+  import type { GridRow, RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent } from "../lib/cell-style";
-  import { formatAmountValue, formatFieldValue } from "../lib/field-display";
+  import { formatAmountValue, formatColumnValue, formatFieldValue, preloadReferenceFields } from "../lib/field-display";
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -13,36 +14,46 @@
     editorUi.panelOpen = true;
   }
 
-  function statusOf(row: { values: Record<string, unknown> }) {
-    return String(cols.status ? row.values[cols.status.key] ?? "未分类" : "全部");
-  }
+  const groups = $derived.by(() => {
+    const rowsByStatus = new Map<string, GridRow[]>();
+    const statusColumn = cols.status;
+    for (const row of tableView.visibleRows) {
+      const status = String(statusColumn ? row.values[statusColumn.key] ?? "未分类" : "全部");
+      const rows = rowsByStatus.get(status);
+      if (rows) rows.push(row);
+      else rowsByStatus.set(status, [row]);
+    }
+    return Array.from(rowsByStatus).slice(0, 4).map(([status, rows]) => ({
+      status,
+      count: rows.length,
+      rows: rows.slice(0, 40),
+    }));
+  });
 
-  const groups = $derived(
-    Array.from(new Set(tableView.visibleRows.map(statusOf))).slice(0, 4),
-  );
-
-  function rowsOf(status: string) {
-    return tableView.visibleRows.filter((row) => statusOf(row) === status).slice(0, 40);
-  }
+  $effect(() => {
+    preloadReferenceFields(groups.flatMap((group) => group.rows), [cols.title, cols.secondary], referenceCache);
+  });
 </script>
 
 <div class="kanban">
-  {#each groups as status}
+  {#each groups as { status, count, rows }}
     <section class="kanban-col">
       <header>
         <span class="dot" style={`background:${cardAccent(status)}`}></span>
         <strong>{status}</strong>
-        <span>({tableView.visibleRows.filter((row) => statusOf(row) === status).length})</span>
+        <span>({count})</span>
       </header>
       <div class="kanban-list">
-        {#each rowsOf(status) as row}
+        {#each rows as row}
           <button class="kanban-card" onclick={() => openRecordDetail(row.id as RecordIdString)}>
-            <strong>{cols.title ? formatFieldValue(row.values[cols.title.key]) : row.id}</strong>
+            <strong>{cols.title ? formatColumnValue(row.values[cols.title.key], cols.title, referenceCache) : row.id}</strong>
             {#if cols.amount}
               <span class="money">{formatAmountValue(row.values[cols.amount.key])}</span>
             {/if}
             <div class="kanban-meta">
-              {#if cols.secondary}<span>{formatFieldValue(row.values[cols.secondary.key])}</span>{/if}
+              {#if cols.secondary}
+                <span>{formatColumnValue(row.values[cols.secondary.key], cols.secondary, referenceCache)}</span>
+              {/if}
               {#if cols.date}<span>{formatFieldValue(row.values[cols.date.key])}</span>{/if}
             </div>
           </button>

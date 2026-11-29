@@ -1,3 +1,6 @@
+import type { GridColumnDef, GridRow, RecordIdString, ReferenceTargetPreview } from "@surreal-ck/shared/dto";
+import { untrack } from "svelte";
+
 /**
  * 字段取值展示口径（JJI-024）。
  *
@@ -28,4 +31,41 @@ export function formatFieldValue(value: unknown): string {
 export function formatAmountValue(value: unknown): string {
   if (isBlankFieldValue(value)) return EMPTY_FIELD_TEXT;
   return `¥ ${String(value)}`;
+}
+
+type ReferenceDisplayCache = {
+  ensure(ids: Iterable<RecordIdString>, displayKey?: string): void;
+  get(id: RecordIdString): Pick<ReferenceTargetPreview, "primaryLabel"> | null | undefined;
+};
+
+function referenceIds(value: unknown): RecordIdString[] {
+  const ids: readonly unknown[] = Array.isArray(value) ? value : [value];
+  return ids.filter((id): id is RecordIdString => typeof id === "string" && id.trim() !== "");
+}
+
+/** 按列收集可见行的引用，交给缓存合并查询。 */
+export function preloadReferenceFields(
+  rows: readonly Pick<GridRow, "values">[],
+  columns: readonly (GridColumnDef | null | undefined)[],
+  referenceCache: Pick<ReferenceDisplayCache, "ensure">,
+): void {
+  for (const col of columns) {
+    if (col?.fieldType !== "reference") continue;
+    const ids = new Set(rows.flatMap((row) => referenceIds(row.values[col.key])));
+    if (ids.size === 0) continue;
+    const displayKey = col.referenceDisplayKey;
+    // 预加载跟踪行和列的变化，缓存写回只触发展示更新。
+    untrack(() => referenceCache.ensure(ids, displayKey));
+  }
+}
+
+export function formatColumnValue(
+  value: unknown,
+  col: Pick<GridColumnDef, "fieldType"> | null | undefined,
+  referenceCache: Pick<ReferenceDisplayCache, "get">,
+): string {
+  if (col?.fieldType !== "reference") return formatFieldValue(value);
+  const ids = referenceIds(value);
+  if (ids.length === 0) return EMPTY_FIELD_TEXT;
+  return ids.map((id) => referenceCache.get(id)?.primaryLabel ?? id).join("；");
 }

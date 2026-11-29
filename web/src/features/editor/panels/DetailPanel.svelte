@@ -2,11 +2,12 @@
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Info } from "@lucide/svelte";
   import { editorStore, isDraftRowId } from "../../../lib/editor-store.svelte";
+  import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { cardPillStyle } from "../lib/cell-style";
   import RecordForm from "../components/RecordForm.svelte";
   import { deriveColumns } from "../lib/derived-columns";
-  import { formatFieldValue } from "../lib/field-display";
+  import { formatColumnValue, preloadReferenceFields } from "../lib/field-display";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { coerceGridFieldValue, validateGridFieldValue } from "@surreal-ck/shared/field-schema";
 
@@ -16,6 +17,10 @@
       ? editorStore.rows.find((r) => r.id === editorUi.selectedRowId) ?? null
       : null,
   );
+
+  $effect(() => {
+    if (selectedRow) preloadReferenceFields([selectedRow], [cols.title], referenceCache);
+  });
 
   let draft = $state<Record<string, unknown>>({});
   let fieldErrors = $state<Record<string, string>>({});
@@ -57,7 +62,7 @@
 {#if selectedRow}
   <div class="panel-hero">
     <strong>
-      {cols.title ? formatFieldValue(selectedRow.values[cols.title.key]) : selectedRow.id}
+      {cols.title ? formatColumnValue(selectedRow.values[cols.title.key], cols.title, referenceCache) : selectedRow.id}
     </strong>
     {#if cols.status}
       <span class="pill" style={cardPillStyle(selectedRow.values[cols.status.key])}>
