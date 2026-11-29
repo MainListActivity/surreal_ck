@@ -45,7 +45,15 @@
   } from "../../lib/meeting/rpc";
   import type { MeetingSource } from "../../lib/meeting/sdp";
   import { createMeetingV1Connection } from "../../lib/meeting/v1-connection";
-  import { createMeetingV2Rpc, isV2MeetingCode } from "../../lib/meeting/v2";
+  import { createMeetingV2Rpc, isV2MeetingCode, meetingV2GuestSiteStatus } from "../../lib/meeting/v2";
+  import {
+    CHECKING_AVAILABILITY,
+    loadMeetingAvailability,
+    meetingAvailabilityNotice,
+    MEETING_DISABLED_REASON,
+    type MeetingAvailability,
+  } from "../../lib/meeting/availability";
+  import { createRosterAdminApi } from "../../lib/meeting/roster-admin";
 
   // M-05 浏览器会议：工作区内部成员免安装入会，与原生 App 共用 V1 网状房间。
   // 设备默认关闭，只在用户点击后申请权限；任何终态都立即 stop 全部本地轨道。
@@ -86,6 +94,8 @@
   let sfuOpen = $state(false);
   const workspace = $derived(getCurrentWorkspace());
   let rosterOpen = $state(false);
+  let availability = $state<MeetingAvailability>(CHECKING_AVAILABILITY);
+  const availabilityNotice = $derived(meetingAvailabilityNotice(availability, workspace?.role === "admin"));
   let rosterHostRoom = $state("");
 
   let controller: MeetingController | null = null;
@@ -134,6 +144,26 @@
     }
   }
 
+  async function checkAvailability(): Promise<void> {
+    const slug = workspace?.role === "admin" ? workspace.slug : "";
+    availability = await loadMeetingAvailability({
+      daily: () => rpc.capability(),
+      guestMember: () => createMeetingV2Rpc("member").capability(),
+      guestSite: () => meetingV2GuestSiteStatus(),
+      sfu: () => import("../../lib/meeting/sfu").then(({ meetingSfuApi }) => meetingSfuApi.availability()),
+      roster: slug ? () => createRosterAdminApi(slug).list() : undefined,
+    });
+    sfuMaxSeats = availability.maxSeats;
+  }
+
+  function openRoster(): void {
+    if (availability.roster === "disabled") {
+      lobbyError = MEETING_DISABLED_REASON.roster;
+      return;
+    }
+    rosterOpen = true;
+  }
+
   function planMeeting(): void {
     if (selectMeetingTopology("daily", expectedSeats) === "sfu") {
       void openPrivateMeeting();
@@ -146,8 +176,7 @@
     if (support.kind !== "supported") return;
     sfuInitialRoom = new URLSearchParams(window.location.search).get("sfu") ?? "";
     if (sfuInitialRoom) void openPrivateMeeting();
-    void import("../../lib/meeting/sfu").then(({ meetingSfuApi }) => meetingSfuApi.availability())
-      .then(({ enabled, maxSeats }) => { if (enabled) sfuMaxSeats = maxSeats; }).catch(() => undefined);
+    void checkAvailability();
     void loadMembers(getSurreal()).then((rows) => (members = rows)).catch(() => undefined);
     void refreshInvitations();
     invitationTimer = setInterval(() => void refreshInvitations(), 10_000);
@@ -199,6 +228,13 @@
 
   function openPrejoin(next: Pending): void {
     lobbyError = null;
+    if (next.kind === "create") {
+      const gate = next.external ? availability.guest : availability.daily;
+      if (gate === "disabled") {
+        lobbyError = next.external ? MEETING_DISABLED_REASON.guest : MEETING_DISABLED_REASON.daily;
+        return;
+      }
+    }
     if (next.kind === "join" && !/^[A-Za-z0-9]{4,64}$/.test(next.code.trim()) && !isV2MeetingCode(next.code.trim().toUpperCase())) {
       lobbyError = "请输入有效的会议号";
       return;
@@ -361,6 +397,12 @@
       <h1>会议</h1>
       <p>免安装浏览器会议，与 macOS / Windows / Android 协同 App 互通（当前每场最多 4 人）。</p>
     </header>
+    {#if availabilityNotice}
+      <div class={`availability ${availabilityNotice.tone}`} data-testid="meeting-availability"
+        role={availabilityNotice.tone === "warning" ? "alert" : "status"}>
+        {#each availabilityNotice.lines as line (line)}<p>{line}</p>{/each}
+      </div>
+    {/if}
     <div class="lobby">
       <div class="card">
         <h2>发起会议</h2>
@@ -369,10 +411,13 @@
           <label for="meeting-expected-count">预计参会人数</label>
           <input id="meeting-expected-count" type="number" min="1" max={Math.max(4, sfuMaxSeats)} bind:value={expectedSeats} />
         {/if}
-        <button class="primary" data-testid="meeting-create" onclick={planMeeting}>
+        <button class="primary" data-testid="meeting-create" disabled={availability.daily === "disabled"}
+          title={availability.daily === "disabled" ? MEETING_DISABLED_REASON.daily : undefined} onclick={planMeeting}>
           <Video size={16} />立即开会
         </button>
-        <button onclick={() => openPrejoin({ kind: "create", external: true })}>创建可邀请访客的会议</button>
+        <button data-testid="meeting-create-guest" disabled={availability.guest === "disabled"}
+          title={availability.guest === "disabled" ? MEETING_DISABLED_REASON.guest : undefined}
+          onclick={() => openPrejoin({ kind: "create", external: true })}>创建可邀请访客的会议</button>
       </div>
       <form class="card" onsubmit={(e) => { e.preventDefault(); openPrejoin({ kind: "join", code: joinCode }); }}>
         <h2>加入会议</h2>
@@ -405,7 +450,9 @@
       <button onclick={() => void openPrivateMeeting()}>创建或加入私有大会</button>
     {/if}
     {#if workspace?.role === "admin" && workspace.slug}
-      <button onclick={() => { rosterOpen = true; }}>管理名册会议</button>
+      <button data-testid="meeting-roster-admin" disabled={availability.roster === "disabled"}
+        title={availability.roster === "disabled" ? MEETING_DISABLED_REASON.roster : undefined}
+        onclick={openRoster}>管理名册会议</button>
     {/if}
     {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
   {:else if stage === "prejoin"}
@@ -569,6 +616,21 @@
     margin: 0;
     color: var(--text-3);
     font-size: 13px;
+  }
+  .availability {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+    margin-bottom: 16px;
+    font-size: 13px;
+    background: var(--surface);
+  }
+  .availability.warning {
+    border-color: var(--warning, #d97706);
+    color: var(--warning, #b45309);
+  }
+  .availability p {
+    margin: 0;
   }
   .lobby {
     display: grid;
