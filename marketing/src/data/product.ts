@@ -1,12 +1,20 @@
 export type ProductIcon = "database" | "layout" | "sparkles";
 export type ProductTone = "green" | "orange" | "purple" | "sand";
 
-export const navigation = [
+export const navigation: ReadonlyArray<{ label: string; href: string; featured?: boolean }> = [
   { label: "产品能力", href: "#capabilities" },
   { label: "行业模板", href: "#templates" },
-  { label: "工作方式", href: "#workflow" },
+  { label: "破产债权管理", href: "/bankruptcy/", featured: true },
   { label: "安全与权限", href: "#security" },
-] as const;
+  { label: "客户端下载", href: "#download" },
+];
+
+export const featuredTemplate = {
+  name: "破产债权管理",
+  meta: "债权人表 · 债权申报 · AI 逐项核对 · 法律研究",
+  href: "/bankruptcy/",
+  badge: "专题介绍",
+} as const;
 
 export const capabilityCards: ReadonlyArray<{
   icon: ProductIcon;
