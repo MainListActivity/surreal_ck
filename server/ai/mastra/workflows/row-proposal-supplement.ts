@@ -1,4 +1,5 @@
 import type { AiStructuredIntent, AiToolCallRecord } from "@surreal-ck/shared";
+import type { RecordAnchorField } from "../session/ai-session-memory";
 
 /**
  * 行分析「显式改字段」的提案补全（FV06）。
@@ -31,6 +32,9 @@ const WRITE_VERBS = [
   "更名为", "更名成", "重命名为", "重命名成", "改名为", "改名成",
 ];
 const WRITE_VERB = new RegExp(WRITE_VERBS.join("|"), "g");
+/** 冒号后为用户给出的完整写入内容，允许正文包含标点与空格。 */
+const LABELED_WRITE_VALUE = /(?:拟)?写入内容为\s*[：:]\s*/;
+const NAMED_WRITE_FIELD = /写入\s*(?:[「“"]([^」”"]+)[」”"]|([^\s，,。；;：:]{1,30}?))\s*(?:字段)?(?=\s*(?:的提案|[，,。；;]|$))/;
 /** 配对引号：只有引号内的文本才原样截取为目标值。 */
 const CLOSING_QUOTE = new Map([["「", "」"], ["“", "”"], ['"', '"']]);
 /** 配对引号内的文字（含引号本身）。开引号与闭引号之间又出现同类开引号的，不算一对，保持原样。 */
@@ -81,7 +85,7 @@ export type ExplicitEditPlan = { kind: "skip" } | { kind: "blocked"; reason: str
 // ─── 锚点续用（JJI-012） ────────────────────────────────────────────────────────
 
 /** 锚点数据表的字段（key + 显示名）。 */
-export type AnchorField = { key: string; label: string };
+export type AnchorField = RecordAnchorField;
 
 /** 会话锚点：上一轮已经查实的记录。 */
 export type AnchorContext = {
@@ -97,7 +101,7 @@ export type AnchorContext = {
 export type AnchorEditPlan =
   | { kind: "skip" }
   | { kind: "blocked"; reason: string }
-  | { kind: "proposal"; sheetId: string; recordId: string; value: string; field: AnchorField };
+  | { kind: "proposal"; workbookId?: string; sheetId: string; recordId: string; value: string; field: AnchorField; mappedFrom?: string };
 
 const CJK_PATTERN = /[一-鿿]/;
 
@@ -122,14 +126,26 @@ function coreWord(label: string): string | undefined {
 export function matchAnchorField(
   taskText: string,
   fields: readonly AnchorField[],
-): { field?: AnchorField; candidates: AnchorField[] } {
+): { field?: AnchorField; candidates: AnchorField[]; mappedFrom?: string } {
   const usable = fields.filter((item) => item.key && item.label);
-  const full = usable.filter((item) => taskText.includes(item.label));
+  // 显式的「写入某字段的提案」只在字段短语内匹配，跳过「缺失审定金额」等行定位描述。
+  const named = taskText.match(NAMED_WRITE_FIELD);
+  const fieldText = named?.[1] ?? named?.[2] ?? taskText;
+  const full = usable.filter((item) => named
+    ? fieldText === item.label || fieldText === item.key
+    : fieldText.includes(item.label));
   if (full.length === 1) return { field: full[0], candidates: full };
   if (full.length > 1) return { candidates: full };
+  if (/^(备注|说明|意见)$/.test(fieldText)) {
+    const textFields = usable.filter((item) => item.fieldType === "text");
+    const reviewOpinion = textFields.find((item) => item.key === "review_opinion" && item.label === "审查意见");
+    if (reviewOpinion) return { field: reviewOpinion, candidates: [reviewOpinion], mappedFrom: fieldText };
+    const notes = textFields.filter((item) => /备注|说明|意见|note|comment|opinion/i.test(`${item.key} ${item.label}`));
+    return notes.length === 1 ? { field: notes[0], candidates: notes, mappedFrom: fieldText } : { candidates: notes };
+  }
   const core = usable.filter((item) => {
     const word = coreWord(item.label);
-    return word ? taskText.includes(word) : false;
+    return word ? fieldText.includes(word) : false;
   });
   if (core.length === 1) return { field: core[0], candidates: core };
   return { candidates: core };
@@ -152,7 +168,7 @@ export function planAnchorEditProposal(
   const anchor = options.anchor;
   if (!anchor) return { kind: "blocked", reason: REASON_NO_ANCHOR };
   const fields = anchor.fields ?? [];
-  const matched = matchAnchorField(taskText, fields);
+  const matched = matchAnchorField(target.fieldText, fields);
   if (!matched.field) {
     const labels = matched.candidates.map((item) => item.label);
     return {
@@ -164,10 +180,12 @@ export function planAnchorEditProposal(
   }
   return {
     kind: "proposal",
+    ...(anchor.workbookId ? { workbookId: anchor.workbookId } : {}),
     sheetId: anchor.sheetId,
     recordId: anchor.recordId,
     value: target.value,
     field: matched.field,
+    ...(matched.mappedFrom ? { mappedFrom: matched.mappedFrom } : {}),
   };
 }
 
@@ -179,7 +197,7 @@ export function explicitEditTargetValue(taskText: string): string | undefined {
   return target.kind === "value" ? target.value : undefined;
 }
 
-type ExplicitTarget = { kind: "none" } | { kind: "unclear" } | { kind: "value"; value: string };
+type ExplicitTarget = { kind: "none" } | { kind: "unclear" } | { kind: "value"; value: string; fieldText: string };
 
 /**
  * 行定位短语与引号内的文字只作数据：换成等长占位符，位置与原文一一对应。
@@ -200,12 +218,16 @@ function maskData(text: string): string {
  */
 function explicitEditTarget(taskText: string): ExplicitTarget {
   const masked = maskData(taskText);
-  const verbs = [...masked.matchAll(WRITE_VERB)];
-  if (verbs.length === 0) return { kind: "none" };
-  const [verb] = verbs;
+  const labeled = masked.match(LABELED_WRITE_VALUE);
+  const verbs = [...(labeled ? masked.slice(0, labeled.index) : masked).matchAll(WRITE_VERB)];
+  const verb = labeled ?? verbs[0];
+  if (!verb) return { kind: "none" };
   const start = verb.index ?? 0;
-  if (QUESTION_BEFORE_VERB.test(masked.slice(0, start))) return { kind: "none" };
-  if (verbs.length > 1) return { kind: "unclear" };
+  const before = masked.slice(0, start);
+  if (QUESTION_BEFORE_VERB.test(before) || (labeled && QUESTION_MARK.test(before))) return { kind: "none" };
+  if (verbs.length > (labeled ? 0 : 1)) return { kind: "unclear" };
+  const beforeValue = taskText.slice(0, start);
+  const fieldText = labeled && !NAMED_WRITE_FIELD.test(beforeValue) ? "" : beforeValue;
   const verbEnd = start + verb[0].length;
   const after = taskText.slice(verbEnd).replace(VALUE_LEAD, "");
   const afterMasked = masked.slice(verbEnd).replace(VALUE_LEAD, "");
@@ -219,8 +241,9 @@ function explicitEditTarget(taskText: string): ExplicitTarget {
     if (!value || value.includes(opener)) return { kind: "unclear" };
     const tail = afterMasked.slice(end + closer.length).split(SENTENCE_END)[0] ?? "";
     if (isQuestion(tail)) return { kind: "none" };
-    return { kind: "value", value };
+    return { kind: "value", value, fieldText };
   }
+  if (labeled) return after.trim() ? { kind: "value", value: after.trim(), fieldText } : { kind: "unclear" };
 
   const stop = after.search(UNQUOTED_STOP);
   const run = stop < 0 ? after : after.slice(0, stop);
@@ -228,7 +251,7 @@ function explicitEditTarget(taskText: string): ExplicitTarget {
   if (isQuestion(run) || QUESTION_MARK.test(terminator)) return { kind: "none" };
   if (!run || PARTICLE.test(run)) return { kind: "unclear" };
   if (stop >= 0 && !SENTENCE_END.test(terminator)) return { kind: "unclear" };
-  return { kind: "value", value: run };
+  return { kind: "value", value: run, fieldText };
 }
 
 function isQuestion(text: string): boolean {

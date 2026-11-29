@@ -22,6 +22,7 @@ import {
   planExplicitEditProposal,
   ROW_PROPOSAL_TOOL,
   type AnchorContext,
+  type AnchorEditPlan,
 } from "./row-proposal-supplement";
 import {
   readSessionMemory,
@@ -30,6 +31,7 @@ import {
   resolveSessionKey,
   selectAnchors,
   selectReferralAnchor,
+  type AnchorReferral,
   type RecordAnchor,
 } from "../session/ai-session-memory";
 import { resolveContextReferences, scrubRecordIds } from "../tools/reference-display";
@@ -91,6 +93,8 @@ const ResourceCitationListSchema = z.array(z.object({
   })).optional(),
 }));
 
+const PREVIOUS_ANSWER_PROMPT_LIMIT = 1500;
+
 /** 单次 LLM 流的输入：主轮使用全部工具；FV06 补充轮只开放并强制提案工具。 */
 type AgentRunInput = {
   prompt: string;
@@ -123,12 +127,13 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       ? await resolveSessionKey(surrealSession).catch(() => undefined)
       : undefined;
     const memory = readSessionMemory(sessionKey);
+    const previousAnswer = memory?.lastAnswer;
     const scope = {
       workbookId: shared.userContext.workbook?.id,
       sheetId: shared.userContext.sheet?.id,
     };
     const anchors = selectAnchors(memory, scope);
-    const referral = selectReferralAnchor(anchors, memory?.lastAnswer);
+    const referral = selectReferralAnchor(anchors, previousAnswer, taskText);
     const anchorContext = toAnchorContext(referral.anchor);
 
     // JJI-010：上下文快照里的引用 id 先换成可辨识名称，再进模型提示词。
@@ -144,15 +149,23 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       "",
       "已确认产出（前置步骤产生）：",
       JSON.stringify(shared.confirmed, null, 2),
-      ...buildAnchorPromptSection(anchors, referral.ambiguous),
+      ...(previousAnswer ? [
+        "",
+        "上一轮助手回复（仅供定位上一轮条目与上下文衔接，禁止原样复述）：",
+        previousAnswer.slice(0, PREVIOUS_ANSWER_PROMPT_LIMIT),
+      ] : []),
+      ...buildAnchorPromptSection(referral),
     ].join("\n");
 
     // 会话走共享执行上下文 seam（tool 只从这里取）；Router 私有数据留在 ROUTER_RUNTIME_KEY。
     const requestContext = new RequestContext();
+    const runtimeLabels = new Map<string, string>();
+    const mergedLabels = () => new Map([...resolvedContext.labels, ...runtimeLabels]);
     if (surrealSession) {
       // 会话键一并透传：tool 写锚点时不必再查一次 current_user。
       setExecutionContext(requestContext, {
         surrealSession,
+        resolvedLabels: runtimeLabels,
         ...(sessionKey ? { sessionKey } : {}),
       });
     }
@@ -210,6 +223,12 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       // fullStream 同时暴露 reasoning-delta 与 error part，用于显式归类无产出与流中断。
       const deltas: string[] = [];
       let aggregated = "";
+      let pendingLine = "";
+      const emitDelta = (delta: string) => {
+        if (!delta) return;
+        deltas.push(delta);
+        onDelta?.(delta);
+      };
       let sawReasoning = false;
       let observedStreamError: unknown;
       try {
@@ -217,9 +236,18 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
           if (part.type === "text-delta") {
             const delta = part.payload?.text ?? "";
             if (!delta) continue;
-            deltas.push(delta);
             aggregated += delta;
-            onDelta?.(delta);
+            if (options.ensureExplicitEditProposal) {
+              // 记录标识可能被拆进多个增量，按完整行清理后再发送。
+              pendingLine += delta;
+              const end = pendingLine.lastIndexOf("\n") + 1;
+              if (end > 0) {
+                emitDelta(scrubRecordIds(pendingLine.slice(0, end), mergedLabels()));
+                pendingLine = pendingLine.slice(end);
+              }
+            } else {
+              emitDelta(delta);
+            }
             continue;
           }
           // 推理内容不进用户可见流：只记录「模型确实思考过」，供无产出归类与排障。
@@ -268,6 +296,7 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       // 双保险：error part 与 stream.error 任一出现都按中断处理，绝不以静默空回复收尾。
       const failure = streamFailure(stream) ?? streamFailure({ error: observedStreamError });
       if (failure) throw new AgentStreamInterruptedError(failure);
+      if (pendingLine) emitDelta(scrubRecordIds(pendingLine, mergedLabels()));
       return {
         text: aggregated || (await stream.text) || "",
         deltas,
@@ -333,7 +362,10 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     }
 
     const suspend = deriveSuspendSignalFromToolCalls(finalCalls);
-    if (suspend) missReason = undefined;
+    if (suspend) {
+      missReason = undefined;
+      anchorReason = undefined;
+    }
     let text = modelText;
     let noOutput: AgentExecutorNoOutput | undefined;
     if (!text.trim() && !suspend) {
@@ -346,9 +378,9 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       text = missReason ?? anchorReason ?? (searchMiss ? NO_CANDIDATE_MATCH_TEXT : options.noOutputText) ?? "";
     } else if (missReason) {
       // 模型只是把上轮答复重讲一遍时，用明确的缺项说明替换它（JJI-012）。
-      text = repeatsPreviousAnswer(text, memory?.lastAnswer) ? missReason : `${text}\n${missReason}`;
+      text = repeatsPreviousAnswer(text, previousAnswer) ? missReason : `${text}\n${missReason}`;
     } else if (anchorReason) {
-      text = repeatsPreviousAnswer(text, memory?.lastAnswer) ? anchorReason : `${text}\n${anchorReason}`;
+      text = repeatsPreviousAnswer(text, previousAnswer) ? anchorReason : `${text}\n${anchorReason}`;
     }
     // 全丢弃说明确定性拼接（PG-1 诊断 §4-1）：无论模型是否有可见文本，
     // 只要 suggestions 全被归一化丢弃就给出数量/原因；保留模型原文、不 suspend、不伪造卡。
@@ -366,7 +398,7 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       text = text ? `${text}\n${locateNotice}` : locateNotice;
     }
     // JJI-010：答复文本里的裸记录 id 换成可辨识名称/中文占位。
-    text = scrubRecordIds(text, resolvedContext.labels);
+    text = scrubRecordIds(text, mergedLabels());
     rememberAnswer(sessionKey, text);
     const citations = deriveCitationsFromToolCalls(finalCalls);
     return {
@@ -398,9 +430,20 @@ function toAnchorContext(anchor: RecordAnchor | undefined): AnchorContext | unde
  * 明确告诉模型「上一轮那一条」指哪条记录——模型看不到上一轮对话，
  * 没有这段就只能回答「没有上轮锚点」。
  */
-function buildAnchorPromptSection(anchors: readonly RecordAnchor[], ambiguous: boolean): string[] {
-  if (anchors.length === 0) return [];
-  const lines = anchors.map((anchor, index) => {
+function buildAnchorPromptSection(referral: AnchorReferral): string[] {
+  if (!referral.ambiguous && referral.anchor) {
+    const { label, workbookId, sheetId, recordId, fields } = referral.anchor;
+    const ids = [workbookId && `workbookId=${workbookId}`, `sheetId=${sheetId}`, `recordId=${recordId}`].filter(Boolean);
+    const editable = fields?.slice(0, 12).map((field) => `${field.label}（${field.key}）`).join("、");
+    return [
+      "",
+      `当前追问已唯一定位目标记录：${label || "已读取的记录"}（${ids.join("，")}）。`,
+      ...(editable ? [`可改字段：${editable}`] : []),
+      "若本子任务要对这条记录写入，直接使用上述目标调用 analyzeRow 生成待确认提案，无需再次检索或让用户重新确认目标记录。",
+    ];
+  }
+  if (referral.candidates.length === 0) return [];
+  const lines = referral.candidates.map((anchor, index) => {
     const fields = (anchor.fields ?? []).map((field) => field.label).slice(0, 12);
     return [
       `- ${index + 1}. 数据表 ${anchor.sheetId} / 记录 ${anchor.recordId}`,
@@ -408,10 +451,8 @@ function buildAnchorPromptSection(anchors: readonly RecordAnchor[], ambiguous: b
       fields.length > 0 ? `   可改字段：${fields.join("、")}` : "",
     ].filter(Boolean).join("\n");
   });
-  const rule = ambiguous
-    ? "以上锚点有多条，无法唯一定位：不要自行猜测，先向用户确认是哪一条（可请其给出债权人名称 + 申报金额等唯一字段）。"
-    : "用户说「上一轮那一条」时直接使用上面的锚点，不要回答「没有上一轮记录」，也不要重复上一轮的答复原文。";
-  return ["", "本会话已定位的记录锚点（按最近使用排序）：", ...lines, rule];
+  return ["", "本会话已定位的记录锚点：", ...lines,
+    "若当前追问引用上一轮记录，这些信息还不足以唯一定位，请用户提供债权人名称、申报金额等可辨识信息。"];
 }
 
 /** 本轮是否已经产出过可确认的提案（避免与锚点路径重复生成）。 */
@@ -426,6 +467,7 @@ function hasProposalIntent(toolCalls: AiToolCallRecord[]): boolean {
 
 type AnalyzeRowExecute = (
   input: {
+    workbookId?: string;
     sheetId: string;
     recordId: string;
     suggestions: Array<{
@@ -445,17 +487,20 @@ type AnalyzeRowExecute = (
  * 产出的 intent 与模型路径完全同构——确认卡、栅栏、写入路径都不需要额外适配。
  */
 async function buildAnchorProposalCall(
-  plan: { sheetId: string; recordId: string; value: string; field: { key: string; label: string } },
+  plan: Extract<AnchorEditPlan, { kind: "proposal" }>,
   requestContext: RequestContext,
 ): Promise<AiToolCallRecord | undefined> {
   const execute = analyzeRowTool.execute as unknown as AnalyzeRowExecute;
   const args = {
+    ...(plan.workbookId ? { workbookId: plan.workbookId } : {}),
     sheetId: plan.sheetId,
     recordId: plan.recordId,
     suggestions: [{
       field: plan.field.key,
       suggestedValue: plan.value,
-      basis: "用户在同一会话中指明上一轮记录并明确给出目标值",
+      basis: plan.mappedFrom
+        ? `用户明确给出写入内容，将「${plan.mappedFrom}」映射到可编辑文本列「${plan.field.label}」`
+        : "用户在同一会话中指明上一轮记录并明确给出目标值",
       confidence: "high" as const,
     }],
   };

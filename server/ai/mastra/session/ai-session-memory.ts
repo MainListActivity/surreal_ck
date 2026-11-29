@@ -1,4 +1,5 @@
-import { RecordId, type Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
+import { toRecordIdString, UNRESOLVED_REFERENCE_LABEL } from "../tools/reference-display";
 
 /**
  * AI 会话记忆（JJI-012）。
@@ -11,7 +12,7 @@ import { RecordId, type Surreal } from "surrealdb";
  *
  * 本模块提供**进程内**的会话记忆：
  * - 锚点（workbook/sheet/record + 该行关键值）：由工具在定位到记录时写入；
- * - 上一轮答复文本：用于识别「模型把上轮答复重讲一遍」并换成缺项说明。
+ * - 上一轮答复文本：供模型衔接上下文，并按答复中的条目顺序消解指代。
  *
  * 会话键由调用者会话的 database 名和用户记录 ID 组成。缺少任一项时跳过记忆。
  *
@@ -28,6 +29,8 @@ export const MAX_SESSION_ENTRIES = 500;
 /** 上一轮答复文本保留长度上限（超出截断，避免占内存）。 */
 const MAX_ANSWER_CHARS = 4000;
 
+export type RecordAnchorField = { key: string; label: string; fieldType?: string };
+
 export type RecordAnchor = {
   /** 锚点所属工作簿（跨工作簿不串台）。 */
   workbookId?: string;
@@ -40,14 +43,16 @@ export type RecordAnchor = {
   /** 锚点记录的关键字段值（供模型写回提案时给出当前值）。 */
   values?: Record<string, unknown>;
   /** 锚点数据表的字段清单（供模型挑出要改的字段、供缺项说明列出可选字段）。 */
-  fields?: Array<{ key: string; label: string }>;
+  fields?: RecordAnchorField[];
+  /** 最近一批检索中的位置和原始条数，旧锚点没有位置。 */
+  listPosition?: { index: number; size: number };
   /** 记录时间戳（毫秒）。 */
   updatedAt: number;
 };
 
 export type AiSessionMemory = {
   anchors: RecordAnchor[];
-  /** 上一轮助手答复文本（用于识别重复输出）。 */
+  /** 上一轮助手答复文本。 */
   lastAnswer?: string;
   updatedAt: number;
 };
@@ -66,8 +71,8 @@ export async function resolveSessionKey(session: Surreal): Promise<string | unde
     if (value.length === 1 && typeof value[0] === "string") return value[0] || undefined;
     const [db, user] = value;
     if (typeof db !== "string" || !db) return undefined;
-    const userId = user instanceof RecordId ? user.toString() : user;
-    return typeof userId === "string" && userId ? `${db}::${userId}` : undefined;
+    const userId = typeof user === "string" ? user : toRecordIdString(user);
+    return userId ? `${db}::${userId}` : undefined;
   } catch {
     return undefined;
   }
@@ -120,16 +125,39 @@ export function readSessionMemory(key: string | undefined): AiSessionMemory | un
  * 写入锚点。同一 (sheetId, recordId) 视为同一条，覆盖更新并置顶。
  * 没有会话键时静默跳过（不抛错）。
  */
-export function rememberAnchor(key: string | undefined, anchor: Omit<RecordAnchor, "updatedAt">): void {
-  if (!key) return;
+type NewAnchor = Omit<RecordAnchor, "updatedAt" | "listPosition">;
+
+export function rememberAnchor(key: string | undefined, anchor: NewAnchor): void {
+  updateAnchors(key, [anchor], false);
+}
+
+/** 将本次检索的结果按原顺序置顶，历史锚点去重后留在后面。 */
+export function rememberAnchors(key: string | undefined, anchors: readonly NewAnchor[]): void {
+  updateAnchors(key, anchors, true);
+}
+
+function updateAnchors(key: string | undefined, anchors: readonly NewAnchor[], ordered: boolean): void {
+  if (!key || anchors.length === 0) return;
+  const idOf = (anchor: NewAnchor) => JSON.stringify([anchor.sheetId, anchor.recordId]);
+  const unique = new Map<string, NewAnchor>();
+  for (const anchor of anchors) {
+    const id = idOf(anchor);
+    if (!unique.has(id)) unique.set(id, anchor);
+  }
   const now = Date.now();
   const memory = ensureSession(key, now);
-  const next: RecordAnchor = { ...anchor, updatedAt: now };
+  const nextBatch = [...unique.values()].map((anchor, index): RecordAnchor => ({
+    ...anchor,
+    updatedAt: now,
+    ...(ordered ? { listPosition: { index, size: unique.size } } : {}),
+  }));
+  const existingDeduped = memory.anchors
+    .filter((anchor) => !unique.has(idOf(anchor)))
+    .map(({ listPosition: _listPosition, ...anchor }) => anchor);
   memory.anchors = [
-    next,
-    ...memory.anchors.filter((item) => !(item.sheetId === anchor.sheetId && item.recordId === anchor.recordId)),
+    ...nextBatch,
+    ...existingDeduped,
   ].slice(0, MAX_SESSION_ANCHORS);
-  memory.updatedAt = now;
   prune(now);
 }
 
@@ -178,17 +206,78 @@ export type AnchorReferral = {
   ambiguous: boolean;
 };
 
-/**
- * 消解「上一轮指出的那一条」：
- * - 上轮答复里出现过锚点标签 → 以被点名的那条为准（唯一命中才算命中）；
- * - 上轮答复不可用但只有一条锚点 → 就是它；
- * - 其余情况 → 无法唯一定位（交由上层说明缺什么）。
- */
+const CHINESE_ORDINALS = [
+  "一", "二", "三", "四", "五", "六", "七", "八", "九", "十",
+  "十一", "十二", "十三", "十四", "十五", "十六", "十七", "十八", "十九", "二十",
+];
+const ORDINAL = /第\s*([0-9]+|[零一二三四五六七八九十]+)\s*[条行]|首\s*[条行]|最后\s*(?:[一1]\s*)?[条行]/g;
+const NUMERIC_KEY = /^-?\d+(?:\.\d+)?$/;
+
+function normalizeAmounts(text: string): string {
+  return text.replace(/(?<=\d)[,，](?=\d{3}(?!\d))/g, "");
+}
+
+/** 按唯一标签或业务值在文本中首次出现的位置排序。 */
+function mentionedAnchors(anchors: readonly RecordAnchor[], text: string, includeAmounts: boolean): RecordAnchor[] {
+  const comparable = normalizeAmounts(text);
+  const identities = anchors.map(({ label }) => {
+    const full = normalizeAmounts(label);
+    const [first, ...details] = full.split(" || ");
+    const name = first && !NUMERIC_KEY.test(first) ? first : undefined;
+    const keys = new Set([full, ...(name ? [name] : []), ...details.filter((value) => NUMERIC_KEY.test(value))]);
+    return { name, keys: [...keys].filter((value) =>
+      value.length >= 2 && value !== UNRESOLVED_REFERENCE_LABEL && (includeAmounts || !NUMERIC_KEY.test(value))) };
+  });
+  const namesInAnswer = identities.some(({ name }) => name && comparable.includes(name));
+  const numbers = includeAmounts ? [...comparable.matchAll(/[^。；;\n]+/g)].flatMap((segment) =>
+    [...segment[0].matchAll(/-?\d+(?:\.\d+)?/g)].map((match) => ({
+      value: match[0], position: segment.index + match.index, segment: segment[0],
+    }))) : [];
+  const occurrences = new Map<string, number>();
+  for (const { keys } of identities) {
+    for (const key of keys) occurrences.set(key, (occurrences.get(key) ?? 0) + 1);
+  }
+  return anchors.flatMap((anchor, index) => {
+    const { name, keys } = identities[index]!;
+    const positions = keys.filter((key) => occurrences.get(key) === 1).map((key) => {
+      if (!NUMERIC_KEY.test(key)) return comparable.indexOf(key);
+      // 答复包含债权人名称时，金额需与该行名称同段出现，避免把前面的分组小计误认成条目。
+      return numbers.find((number) => number.value === key && (!namesInAnswer || (name && number.segment.includes(name))))?.position ?? -1;
+    }).filter((position) => position >= 0);
+    return positions.length > 0 ? [{ anchor, position: Math.min(...positions) }] : [];
+  }).sort((a, b) => a.position - b.position).map(({ anchor }) => anchor);
+}
+
+/** 优先按追问中的序数或名称定位，保留无指名时的旧规则。 */
 export function selectReferralAnchor(
   anchors: readonly RecordAnchor[],
   previousAnswer: string | undefined,
+  taskText?: string,
 ): AnchorReferral {
   if (anchors.length === 0) return { candidates: [], ambiguous: false };
+  const unique = (anchor: RecordAnchor): AnchorReferral => ({ anchor, candidates: [anchor], ambiguous: false });
+  const targetText = taskText?.split(/(?:拟)?写入内容为\s*[：:]/, 1)[0] ?? "";
+  const ordinals = new Set([...targetText.matchAll(ORDINAL)].map(([phrase, number]) => {
+    if (phrase.startsWith("最后")) return "last" as const;
+    if (!number) return 0;
+    return /^\d+$/.test(number) ? Number(number) - 1 : CHINESE_ORDINALS.indexOf(number);
+  }));
+  if (ordinals.size > 0) {
+    const [index] = ordinals;
+    if (ordinals.size === 1 && (index === "last" || (index !== undefined && index >= 0))) {
+      const mentioned = previousAnswer ? mentionedAnchors(anchors, previousAnswer, true) : [];
+      const inAnswer = mentioned.at(index === "last" ? -1 : index);
+      if (inAnswer) return unique(inAnswer);
+      const inBatch = anchors.find(({ listPosition }) => listPosition
+        && listPosition.index === (index === "last" ? listPosition.size - 1 : index));
+      if (inBatch) return unique(inBatch);
+    }
+    return { candidates: [...anchors], ambiguous: true };
+  }
+  if (targetText) {
+    const [named, other] = mentionedAnchors(anchors, targetText, false);
+    if (named && !other) return unique(named);
+  }
   if (previousAnswer) {
     const mentioned = anchors.filter((anchor) => Boolean(anchor.label) && previousAnswer.includes(anchor.label));
     if (mentioned.length === 1) return { anchor: mentioned[0], candidates: mentioned, ambiguous: false };

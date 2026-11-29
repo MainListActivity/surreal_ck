@@ -1,8 +1,8 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import { StringRecordId, type Surreal } from "surrealdb";
-import type { GridColumnDef, ProposalDropRecord, RecordWriteProposal } from "@surreal-ck/shared";
-import { getSessionKey, getSurrealSession, type ToolRequestContext } from "../execution-context";
+import { Decimal, StringRecordId, type Surreal } from "surrealdb";
+import type { AiContextSnapshot, GridColumnDef, ProposalDropRecord, RecordWriteProposal } from "@surreal-ck/shared";
+import { getSessionKey, getSurrealSession, rememberResolvedLabels, tryGetSurrealSession, type ToolRequestContext } from "../execution-context";
 import { runBoundedTool } from "./bounded-tool";
 import { aggregateRecordsTool } from "./aggregate-tools";
 import { isSafeIdentifier } from "./surreal-identifier";
@@ -10,10 +10,17 @@ import {
   collectReferenceIds,
   collectReferenceIdsByKeys,
   collectReferenceSpecs,
+  labelsFromReferenceRows,
+  readRowColumnDefs,
   resolveReferenceLabels,
+  scrubRecordIds,
+  toRecordIdString,
+  UNRESOLVED_REFERENCE_LABEL,
+  type ReferenceSpec,
   withReferenceLabels,
 } from "./reference-display";
-import { rememberAnchor } from "../session/ai-session-memory";
+import { rememberAnchor, rememberAnchors, type RecordAnchor } from "../session/ai-session-memory";
+import { ROUTER_RUNTIME_KEY } from "../workflows/router-workflow";
 
 const SYSTEM_FIELDS = new Set(["id", "workspace", "created_by", "created_at", "updated_at"]);
 
@@ -119,7 +126,7 @@ async function resolveRowContext(
     `SELECT table_name, column_defs FROM $sheet LIMIT 1`,
     { sheet: new StringRecordId(input.sheetId) },
   );
-  const sheetRow = firstStatementRows<{ table_name: string; column_defs: GridColumnDef[] }>(sheetResult)[0];
+  const sheetRow = firstStatementRows<{ table_name: string; column_defs?: unknown }>(sheetResult)[0];
   if (!sheetRow) {
     throw new Error(`找不到数据表定义: ${input.sheetId}`);
   }
@@ -134,7 +141,7 @@ async function resolveRowContext(
 
   return {
     values: input.values ?? row,
-    fields: input.fields ?? sheetRow.column_defs ?? [],
+    fields: input.fields ?? readRowColumnDefs(sheetRow.column_defs),
   };
 }
 
@@ -142,12 +149,12 @@ async function resolveRowContext(
 async function resolveReferencesViaSession(
   session: Surreal,
   ids: string[],
-): Promise<{ items: unknown[] }> {
-  if (ids.length === 0) return { items: [] };
+): Promise<Record<string, unknown>[]> {
+  if (ids.length === 0) return [];
   const result = await session.query(`SELECT * FROM $ids`, {
     ids: ids.map((id) => new StringRecordId(id)),
   });
-  return { items: firstStatementRows<unknown>(result) };
+  return firstStatementRows<Record<string, unknown>>(result);
 }
 
 type RecordResourceRow = {
@@ -188,7 +195,7 @@ async function resolveRecordResourcesViaSession(
     items,
     citations: items.map((item, index) => ({
       index: index + 1,
-      resourceId: String(item.resource_id),
+      resourceId: toRecordIdString(item.resource_id) ?? String(item.resource_id),
       title: String(item.title),
       sourceUrl: typeof item.source_url === "string" ? item.source_url : undefined,
       evidence: Array.isArray(item.evidence)
@@ -275,14 +282,14 @@ function buildRowPatchProposal(input: {
 
 function isEditableField(field: GridColumnDef): boolean {
   if (!field.key || SYSTEM_FIELDS.has(field.key)) return false;
-  return field.fieldType !== "unknown";
+  return field.fieldType !== "unknown" && field.fieldType !== "reference";
 }
 
 export const analyzeRowTool = createTool({
   id: "analyzeRow",
   description: [
-    "为当前选中记录生成字段补全提案。",
-    "调用时传入用户上下文中的 workbookId、sheetId、recordId；tool 会通过主进程服务读取当前行 values 和字段定义。",
+    "为当前选中或已定位的目标记录生成字段补全提案。",
+    "调用时传入目标记录所属的 workbookId、sheetId、recordId，工具会读取该记录的当前值和字段定义。",
     "只返回需要用户确认的 row-patch-proposal，不直接写入数据库。",
   ].join(" "),
   inputSchema: AnalyzeRowInputSchema,
@@ -295,16 +302,17 @@ export const analyzeRowTool = createTool({
       const context = await resolveRowContext(parsed, session);
       // 引用列的值换成可辨识名称（JJI-010）；当前值里出现裸记录 id 会被模型原样写进答复。
       const values = session
-        ? (await resolveDisplayValues(session, context.values, context.fields)).display
+        ? await resolveDisplayValues(session, context.values, context.fields, ctx)
         : context.values;
-      if (session) {
-        rememberRecordAnchor(ctx as ToolRequestContext, {
-          ...(parsed.workbookId ? { workbookId: parsed.workbookId } : {}),
+      const sessionKey = getSessionKey(ctx);
+      if (session && sessionKey) {
+        rememberAnchor(sessionKey, buildRecordAnchor({
+          workbookId: parsed.workbookId ?? workbookIdFromContext(ctx),
           sheetId: parsed.sheetId,
           recordId: parsed.recordId,
           values,
           columnDefs: context.fields,
-        });
+        }));
       }
       return {
         intent: buildRowPatchProposal({
@@ -340,7 +348,8 @@ export const proposeRecordWriteTool = createTool({
     runBoundedTool("proposeRecordWrite", ctx as ToolRequestContext, async () => {
       // 有调用者 session 时按 sheet.column_defs 归一提案字段名（label→存储 key、丢弃未知字段）；
       // session/列定义不可用时保持透传（不引入强制 DB 依赖）。
-      const fields = await resolveProposalFieldDefs(input.sheetId, ctx as ToolRequestContext);
+      const session = tryGetSurrealSession(ctx);
+      const fields = session ? await resolveProposalFieldDefs(input.sheetId, session) : undefined;
       // session/列定义不可用时透传（不引入强制 DB 依赖），此时无归一化、无丢弃可记。
       let proposals = input.proposals;
       let dropped: ProposalDropRecord[] | undefined;
@@ -349,20 +358,29 @@ export const proposeRecordWriteTool = createTool({
         const lost: ProposalDropRecord[] = [];
         for (const item of input.proposals) {
           const key = normalizeProposalFieldKey(item.field, fields);
-          if (key) kept.push({ ...item, field: key });
-          else lost.push({ field: item.field, reason: describeProposalDropReason(item.field, fields) });
+          if (!key) {
+            lost.push({ field: item.field, reason: describeProposalDropReason(item.field, fields) });
+            continue;
+          }
+          kept.push(fields.some((field) => field.key === key && field.fieldType === "reference")
+            ? { ...item, field: key, currentValue: normalizeReferenceValue(item.currentValue), suggestedValue: normalizeReferenceValue(item.suggestedValue) }
+            : { ...item, field: key });
         }
         proposals = kept;
         if (lost.length > 0) dropped = lost;
       }
       // 写回提案命中已有记录时记住锚点（JJI-012）：下一轮「上一轮那一条」可直接复用。
-      if (input.operation === "update" && input.recordId) {
-        rememberRecordAnchor(ctx as ToolRequestContext, {
+      const sessionKey = getSessionKey(ctx);
+      if (sessionKey && input.operation === "update" && input.recordId) {
+        const currentValues = Object.fromEntries(proposals.map((item) => [item.field, item.currentValue]));
+        const values = session && fields ? await resolveDisplayValues(session, currentValues, fields, ctx) : currentValues;
+        rememberAnchor(sessionKey, buildRecordAnchor({
+          workbookId: workbookIdFromContext(ctx),
           sheetId: input.sheetId,
           recordId: input.recordId,
-          values: Object.fromEntries(proposals.map((item) => [item.field, item.currentValue])),
+          values,
           columnDefs: fields ?? [],
-        });
+        }));
       }
       return {
         intent: {
@@ -383,26 +401,20 @@ export const proposeRecordWriteTool = createTool({
  */
 async function resolveProposalFieldDefs(
   sheetId: string,
-  ctx: ToolRequestContext,
+  session: Surreal,
 ): Promise<GridColumnDef[] | undefined> {
-  let session: Surreal;
-  try {
-    session = getSurrealSession(ctx);
-  } catch {
-    return undefined;
-  }
   const result = await session.query(`SELECT column_defs FROM $sheet LIMIT 1`, {
     sheet: new StringRecordId(sheetId),
   });
   const row = firstStatementRows<{ column_defs?: unknown }>(result)[0];
-  const raw = Array.isArray(row?.column_defs) ? row.column_defs : [];
-  const defs = raw.flatMap((item) => {
-    const key = (item as { key?: unknown })?.key;
-    return typeof key === "string" && key.length > 0
-      ? [{ key, label: String((item as { label?: unknown })?.label ?? "") } as GridColumnDef]
-      : [];
-  });
+  const defs = readRowColumnDefs(row?.column_defs);
   return defs.length > 0 ? defs : undefined;
+}
+
+function normalizeReferenceValue(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map((item) => toRecordIdString(item) ?? item)
+    : toRecordIdString(value) ?? value;
 }
 
 const FetchRelatedRecordsOutputSchema = z.object({
@@ -446,12 +458,12 @@ export const fetchRelatedRecordsTool = createTool({
           return { source: "record-resources" as const, ...resources };
         }
       }
-      const referenceKeys = context.fields
-        .filter((field) => field.fieldType === "reference")
-        .map((field) => field.key);
-      const ids = collectReferenceIdsByKeys(context.values, referenceKeys);
+      const specs = collectReferenceSpecs(context.fields);
+      const ids = collectReferenceIdsByKeys(context.values, specs.keys());
       const related = await resolveReferencesViaSession(db, ids);
-      return { source: "related-records" as const, items: related.items, citations: [] };
+      rememberResolvedLabels(ctx, labelsFromReferenceRows(related, specs));
+      const items = related.map((row) => ({ ...row, id: toRecordIdString(row.id) ?? row.id }));
+      return { source: "related-records" as const, items, citations: [] };
     }),
 });
 
@@ -465,13 +477,13 @@ async function resolveDisplayValues(
   session: Surreal,
   values: Record<string, unknown>,
   columnDefs: readonly unknown[],
-): Promise<{ display: Record<string, unknown>; labels: Map<string, string> }> {
+  ctx: ToolRequestContext | undefined,
+): Promise<Record<string, unknown>> {
   const specs = collectReferenceSpecs(columnDefs);
-  if (specs.size === 0) return { display: values, labels: new Map<string, string>() };
   const ids = collectReferenceIds(values, specs);
-  if (ids.length === 0) return { display: values, labels: new Map<string, string>() };
   const labels = await resolveReferenceLabels(session, ids, specs);
-  return { display: withReferenceLabels(values, specs, labels), labels };
+  rememberResolvedLabels(ctx, labels);
+  return withReferenceLabels(values, specs, labels);
 }
 
 /**
@@ -481,9 +493,8 @@ async function resolveDisplayValues(
 async function resolveRowLabels(
   session: Surreal,
   rows: readonly Record<string, unknown>[],
-  columnDefs: readonly unknown[],
+  specs: ReadonlyMap<string, ReferenceSpec>,
 ): Promise<Map<string, string>> {
-  const specs = collectReferenceSpecs(columnDefs);
   if (specs.size === 0 || rows.length === 0) return new Map<string, string>();
   const ids = new Set<string>();
   for (const row of rows) {
@@ -493,67 +504,55 @@ async function resolveRowLabels(
   return await resolveReferenceLabels(session, [...ids], specs);
 }
 
-/** 列定义 → 锚点用的字段清单（key + 显示名）。 */
-function anchorFields(columnDefs: readonly unknown[]): Array<{ key: string; label: string }> {
-  if (!Array.isArray(columnDefs)) return [];
-  return columnDefs.flatMap((raw) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-    const def = raw as { key?: unknown; label?: unknown };
-    if (typeof def.key !== "string" || !def.key) return [];
-    return [{ key: def.key, label: typeof def.label === "string" ? def.label : def.key }];
-  });
+/** 列定义筛出可在字段补全提案中修改的字段。 */
+function anchorFields(columnDefs: readonly GridColumnDef[]): NonNullable<RecordAnchor["fields"]> {
+  return columnDefs.filter(isEditableField).map(({ key, label, fieldType }) => ({ key, label, fieldType }));
 }
 
-/**
- * 锚点标签：优先「名称类」字段（名称/姓名/单位/标题…），其次第一个非空业务值。
- * 标签给模型看，必须可辨识——不能是一串裸 id。
- */
-function buildAnchorLabel(values: Record<string, unknown>): string {
-  const entries = Object.entries(values).filter(([key, value]) => {
-    if (SYSTEM_FIELDS.has(key)) return false;
-    return value !== null && value !== undefined && value !== "";
+/** 先用已解析引用与名称辨识记录，再补充金额、状态和其他业务值。 */
+function buildAnchorLabel(values: Record<string, unknown>, columnDefs: readonly GridColumnDef[]): string {
+  const byKey = new Map(columnDefs.map((column) => [column.key, column]));
+  const entries = Object.entries(values).flatMap(([key, value]) => {
+    if (SYSTEM_FIELDS.has(key)) return [];
+    const column = byKey.get(key);
+    const reference = column?.fieldType === "reference";
+    const text = reference && Array.isArray(value)
+      ? value.map(anchorScalar).filter(Boolean).join("、")
+      : anchorScalar(value);
+    return text ? [{ text, reference, name: `${key} ${column?.label ?? ""}` }] : [];
   });
-  const named = entries.filter(([key]) => /name|名称|姓名|单位|title|标题|subject|主体/i.test(key));
-  const picked = (named.length > 0 ? named : entries).slice(0, 3);
-  return picked
-    .map(([, value]) => {
-      if (typeof value === "string") return value;
-      if (typeof value === "number" || typeof value === "bigint") return String(value);
-      return null;
-    })
-    .filter((value): value is string => Boolean(value))
-    .join(" || ");
+  const preferred = [
+    ...entries.filter(({ reference }) => reference),
+    ...entries.filter(({ name }) => /name|名称|姓名|单位|title|标题|subject|主体/i.test(name)),
+    entries.find(({ name }) => /amount|金额|数额|本金/i.test(name)),
+    entries.find(({ name }) => /status|状态/i.test(name)),
+    ...entries,
+  ];
+  return [...new Set(preferred.flatMap((entry) => entry ? [entry.text] : []))].slice(0, 3).join(" || ");
 }
 
-/**
- * 记住一条记录锚点（JJI-012）：同一会话里下一轮说「上一轮那一条」时能被复用。
- * 会话键由执行器解析后透传（tool 不自行查库）；取不到时静默跳过——
- * 记忆是增强项，不能因此中断工具调用。
- */
-function rememberRecordAnchor(
-  ctx: ToolRequestContext,
-  anchor: {
-    workbookId?: string;
-    sheetId: string;
-    recordId: string;
-    values: Record<string, unknown>;
-    columnDefs: readonly unknown[];
-  },
-): void {
-  try {
-    const sessionKey = getSessionKey(ctx);
-    if (!sessionKey) return;
-    rememberAnchor(sessionKey, {
-      ...(anchor.workbookId ? { workbookId: anchor.workbookId } : {}),
-      sheetId: anchor.sheetId,
-      recordId: anchor.recordId,
-      label: buildAnchorLabel(anchor.values),
-      values: anchor.values,
-      fields: anchorFields(anchor.columnDefs),
-    });
-  } catch {
-    // 记忆失败不影响主流程。
+function anchorScalar(value: unknown): string {
+  if (typeof value === "string") {
+    const text = value.trim();
+    return text === UNRESOLVED_REFERENCE_LABEL || scrubRecordIds(text) !== text ? "" : text;
   }
+  if (typeof value === "number" || typeof value === "bigint" || value instanceof Decimal) return String(value);
+  return "";
+}
+
+function workbookIdFromContext(ctx: ToolRequestContext | undefined): string | undefined {
+  const runtime = ctx?.requestContext?.get(ROUTER_RUNTIME_KEY) as { userContext?: AiContextSnapshot } | undefined;
+  return runtime?.userContext?.workbook?.id;
+}
+
+function buildRecordAnchor({ columnDefs, ...anchor }: {
+  workbookId?: string;
+  sheetId: string;
+  recordId: string;
+  values: Record<string, unknown>;
+  columnDefs: readonly GridColumnDef[];
+}): Omit<RecordAnchor, "updatedAt" | "listPosition"> {
+  return { ...anchor, label: buildAnchorLabel(anchor.values, columnDefs), fields: anchorFields(columnDefs) };
 }
 
 const FindRecordsOutputSchema = z.object({
@@ -578,6 +577,7 @@ export const findRecordsTool = createTool({
     "传入 sheetId、要匹配的字段（key 或显示名）与期望值，返回匹配记录的 id 与当前字段值；不执行任何写入。",
     "定位字段未填写的记录时传 match=is_missing，匹配未设置、NULL 或空字符串，零值仍表示已填写。",
     "唯一命中后把返回的 id 作为 recordId 传给 analyzeRow 或 proposeRecordWrite；多条命中时在回答中列出候选让用户选择。",
+    "向用户列举结果时，每条都用已解析名称（如债权人名称）搭配申报金额、审查状态等业务字段辨识。严禁输出内部记录 ID 或截断片段，例如「记录 3effcd65…」。",
     "本工具有条数上限（默认 10，最多 20）：统计全表数量或金额必须改用 aggregateRecords。",
   ].join(" "),
   inputSchema: z.object({
@@ -598,12 +598,13 @@ export const findRecordsTool = createTool({
         `SELECT table_name, column_defs FROM $sheet LIMIT 1`,
         { sheet: new StringRecordId(sheetId) },
       );
-      const sheetRow = firstStatementRows<{ table_name: string; column_defs?: GridColumnDef[] }>(sheetResult)[0];
+      const sheetRow = firstStatementRows<{ table_name: string; column_defs?: unknown }>(sheetResult)[0];
       if (!sheetRow) {
         throw new Error(`找不到数据表定义: ${sheetId}`);
       }
       // field 只允许落到已声明列的 key/label 上——既避免模型幻觉字段，也保证下界查询不拼接任意标识符。
-      const fieldKey = normalizeProposalFieldKey(field, sheetRow.column_defs ?? []);
+      const columnDefs = readRowColumnDefs(sheetRow.column_defs);
+      const fieldKey = normalizeProposalFieldKey(field, columnDefs);
       if (!fieldKey) return { matches: [], truncated: false, returned: 0 };
       if (!isSafeIdentifier(fieldKey)) throw new Error("搜索字段名不合法。");
       const effectiveLimit = limit ?? 10;
@@ -622,27 +623,25 @@ export const findRecordsTool = createTool({
       );
       const rawRows = firstStatementRows<Record<string, unknown>>(rows);
       // 引用列的值批量换成可辨识名称（JJI-010）：一次解析全部 id，裸 id 不进模型上下文。
-      const labels = await resolveRowLabels(db, rawRows, sheetRow.column_defs ?? []);
-      const matches: Array<{ id: string; values: Record<string, unknown> }> = [];
-      for (const row of rawRows) {
-        const id = String(row.id);
-        const display = withReferenceLabels(
-          row,
-          collectReferenceSpecs(sheetRow.column_defs ?? []),
-          labels,
-        );
-        matches.push({ id, values: display });
-        rememberRecordAnchor(ctx as ToolRequestContext, {
-          sheetId,
-          recordId: id,
-          values: display,
-          columnDefs: sheetRow.column_defs ?? [],
-        });
-      }
+      const specs = collectReferenceSpecs(columnDefs);
+      const labels = await resolveRowLabels(db, rawRows, specs);
+      const matches = rawRows.flatMap((row) => {
+        const id = toRecordIdString(row.id);
+        if (!id) return [];
+        const values = Object.fromEntries(Object.entries(row).filter(([key]) => !SYSTEM_FIELDS.has(key)));
+        return [{ id, values: withReferenceLabels(values, specs, labels) }];
+      });
+      const workbookId = workbookIdFromContext(ctx);
+      const anchors = matches.map(({ id: recordId, values }) => buildRecordAnchor({
+        workbookId, sheetId, recordId, values, columnDefs,
+      }));
+      rememberAnchors(getSessionKey(ctx), anchors);
+      rememberResolvedLabels(ctx, labels);
+      rememberResolvedLabels(ctx, anchors.flatMap(({ recordId, label }) => label ? [[recordId, label] as const] : []));
       return {
         matches,
         truncated: rawRows.length >= effectiveLimit,
-        returned: rawRows.length,
+        returned: matches.length,
       };
     }),
 });

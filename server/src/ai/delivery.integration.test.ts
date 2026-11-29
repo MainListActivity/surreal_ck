@@ -257,9 +257,9 @@ local("tampered encrypted result and disabled workspace member cannot recover", 
 });
 
 
-local("private evidence changes reject old answers; interrupted restart releases instead of rerunning", async () => {
-  await root.query(`DEFINE FIELD evidence.* ON resource_item TYPE object FLEXIBLE;
-    CREATE resource_item:d1 SET resource_type='generic_note', title='private', summary='private', evidence=[{text:'original quote'}], quality='user-confirmed', content_hash='c', evidence_hash='e', source_hash='s', created_by=user:member;`);
+local("私有证据变化后旧答复失效，中断后的恢复只释放额度", async () => {
+  // 工作区迁移 049 已将 evidence.* 定义为 FLEXIBLE，直接用真实 schema 写入夹具。
+  await root.query(`CREATE resource_item:d1 SET resource_type='generic_note', title='private', summary='private', evidence=[{text:'original quote'}], quality='user-confirmed', content_hash='c', evidence_hash='e', source_hash='s', created_by=user:member;`);
   const session = await caller();
   const proof = [{ authorization: { workspaceId: db, kind: "empty" as const }, platform: [], private: [{ resourceId: "resource_item:d1", quoteSha256: requestDigest("original quote") }] }];
   await authorizeDelivery(session, proof);

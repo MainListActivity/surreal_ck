@@ -1,5 +1,5 @@
-import { StringRecordId, type Surreal } from "surrealdb";
-import type { AiContextSnapshot } from "@surreal-ck/shared";
+import { RecordId, StringRecordId, Uuid, type Surreal } from "surrealdb";
+import type { AiContextSnapshot, GridColumnDef } from "@surreal-ck/shared";
 import { isSafeIdentifier } from "./surreal-identifier";
 
 /**
@@ -24,12 +24,13 @@ const DISPLAY_KEY_FALLBACK = ["name", "display_name", "email"] as const;
 
 /** 引用列的展示规格：字段 key → 目标表与展示字段。 */
 export type ReferenceSpec = {
-  table: string;
+  table?: string;
   displayKey?: string;
 };
 
 /** 记录 id 形态：`table:key`。裸 id 出现在文本里就替换成可读名称或中文占位。 */
-const RECORD_ID_PATTERN = /[A-Za-z_][A-Za-z0-9_]*:[A-Za-z0-9_][A-Za-z0-9_-]*/g;
+const RECORD_ID_PATTERN = /[A-Za-z_][A-Za-z0-9_]*:(?:⟨[^⟩\r\n]*⟩|`[^`\r\n]*`|[A-Za-z0-9_][A-Za-z0-9_-]*)/g;
+const RECORD_ID_FRAGMENT = /记录[ \t]+[`「“]?([a-f0-9]{8,})(?:…+|\.{3,})[`」”]?/gi;
 
 /**
  * 业务实体表前缀：只有这些表的记录 id 需要从文本里清掉。
@@ -43,39 +44,66 @@ function firstStatementRows<T>(queryResult: unknown): T[] {
   return Array.isArray(first) ? (first as T[]) : [];
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** 统一快照、SDK 回读和序列化对象中的记录标识。 */
+export function toRecordIdString(value: unknown): string | null {
+  if (typeof value === "string") return value.includes(":") ? value : null;
+  if (value instanceof RecordId || value instanceof StringRecordId) return value.toString();
+  if (!value || typeof value !== "object" || !("tb" in value) || !("id" in value)) return null;
+  const { tb, id } = value;
+  if (typeof tb !== "string" || !isSafeIdentifier(tb)) return null;
+  if (typeof id === "string" || typeof id === "bigint" || id instanceof Uuid || Array.isArray(id)
+    || (typeof id === "number" && Number.isSafeInteger(id))
+    || isPlainRecord(id)) {
+    try {
+      return new RecordId(tb, id).toString();
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 /**
  * 从列定义里提取引用列规格。
  * 同时接受两种形状：sheet.column_defs 的 stored 蛇形键（field_type/reference_table/…）
  * 与前端传入的 GridColumnDef 驼峰键（fieldType/referenceTable/…）。
- * 非引用列、缺目标表的列一律跳过——目标表缺失时只能走占位。
+ * 缺少有效目标表的引用列仍可用占位符展示。
  */
 export function collectReferenceSpecs(columnDefs: readonly unknown[]): Map<string, ReferenceSpec> {
   const specs = new Map<string, ReferenceSpec>();
-  for (const raw of columnDefs) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const def = raw as {
-      key?: unknown;
-      field_type?: unknown;
-      fieldType?: unknown;
-      reference_table?: unknown;
-      referenceTable?: unknown;
-      reference_display_key?: unknown;
-      referenceDisplayKey?: unknown;
-    };
-    if (typeof def.key !== "string" || !def.key) continue;
-    const fieldType = typeof def.field_type === "string" ? def.field_type : def.fieldType;
+  for (const { key, fieldType, referenceTable, referenceDisplayKey } of readRowColumnDefs(columnDefs)) {
     if (fieldType !== "reference") continue;
-    const table = typeof def.reference_table === "string" ? def.reference_table : def.referenceTable;
-    if (typeof table !== "string" || !isSafeIdentifier(table)) continue;
-    const rawDisplayKey = typeof def.reference_display_key === "string"
-      ? def.reference_display_key
-      : def.referenceDisplayKey;
-    const displayKey = typeof rawDisplayKey === "string" && isSafeIdentifier(rawDisplayKey)
-      ? rawDisplayKey
-      : undefined;
-    specs.set(def.key, { table, ...(displayKey ? { displayKey } : {}) });
+    specs.set(key, {
+      ...(referenceTable && isSafeIdentifier(referenceTable) ? { table: referenceTable } : {}),
+      ...(referenceDisplayKey && isSafeIdentifier(referenceDisplayKey) ? { displayKey: referenceDisplayKey } : {}),
+    });
   }
   return specs;
+}
+
+/** 将工具读到的列定义统一为驼峰键。 */
+export function readRowColumnDefs(value: unknown): GridColumnDef[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((raw) => {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    const def = raw as Record<string, unknown>;
+    const { key, label } = def;
+    if (typeof key !== "string" || !key) return [];
+    const fieldType = typeof def.field_type === "string" ? def.field_type : def.fieldType;
+    const referenceTable = typeof def.reference_table === "string" ? def.reference_table : def.referenceTable;
+    const referenceDisplayKey = typeof def.reference_display_key === "string" ? def.reference_display_key : def.referenceDisplayKey;
+    return [{
+      key,
+      label: typeof label === "string" ? label : key,
+      fieldType: typeof fieldType === "string" ? fieldType : "unknown",
+      ...(typeof referenceTable === "string" ? { referenceTable } : {}),
+      ...(typeof referenceDisplayKey === "string" ? { referenceDisplayKey } : {}),
+    }];
+  });
 }
 
 /** 从一行值里取出所有引用 id（单值与数组都处理）。 */
@@ -97,13 +125,10 @@ export function collectReferenceIdsByKeys(
   const ids: string[] = [];
   for (const key of keys) {
     const value = values[key];
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        if (typeof item === "string" && item.includes(":")) ids.push(item);
-      }
-      continue;
+    for (const item of Array.isArray(value) ? value : [value]) {
+      const id = toRecordIdString(item);
+      if (id) ids.push(id);
     }
-    if (typeof value === "string" && value.includes(":")) ids.push(value);
   }
   return Array.from(new Set(ids));
 }
@@ -117,9 +142,25 @@ function pickLabel(record: Record<string, unknown>, displayKey: string | undefin
   const cols = displayKey ? [displayKey, ...DISPLAY_KEY_FALLBACK] : [...DISPLAY_KEY_FALLBACK];
   for (const col of cols) {
     const value = record[col];
-    if (value != null && String(value) !== "") return String(value);
+    if ((typeof value === "string" && value.trim()) || typeof value === "number") return String(value);
   }
   return null;
+}
+
+/** 从关联记录预览复用已读取的展示列。 */
+export function labelsFromReferenceRows(
+  rows: readonly Record<string, unknown>[],
+  specs: ReadonlyMap<string, ReferenceSpec>,
+): Map<string, string> {
+  const labels = new Map<string, string>();
+  for (const row of rows) {
+    const id = toRecordIdString(row.id);
+    if (!id) continue;
+    const spec = [...specs.values()].find(({ table, displayKey }) => table && displayKey && id.startsWith(`${table}:`));
+    const label = pickLabel(row, spec?.displayKey);
+    if (label) labels.set(id, label);
+  }
+  return labels;
 }
 
 /**
@@ -136,8 +177,7 @@ export async function resolveReferenceLabels(
   for (const id of ids) {
     for (const spec of specs.values()) {
       // 只有与 id 的表前缀一致才归到该目标表，避免把 id 丢给错误的表查询。
-      const prefix = `${spec.table}:`;
-      if (!id.startsWith(prefix)) continue;
+      if (!spec.table || !id.startsWith(`${spec.table}:`)) continue;
       const set = byTable.get(spec.table);
       if (set) set.add(id);
       else byTable.set(spec.table, new Set([id]));
@@ -158,9 +198,9 @@ export async function resolveReferenceLabels(
         { tb: table, ids: [...tableIds].map((id) => new StringRecordId(id)) },
       );
       for (const record of firstStatementRows<Record<string, unknown>>(result)) {
-        const id = String(record.id);
+        const id = toRecordIdString(record.id);
         const label = pickLabel(record, displayKey);
-        if (label) labels.set(id, label);
+        if (id && label) labels.set(id, label);
       }
     } catch {
       // 目标表不可读（权限/不存在）→ 全部走占位，不抛错中断主流程。
@@ -185,14 +225,15 @@ export function withReferenceLabels(
 ): Record<string, unknown> {
   if (specs.size === 0) return values;
   const out: Record<string, unknown> = { ...values };
+  const display = (value: unknown) => {
+    const id = toRecordIdString(value);
+    if (id) return referenceLabel(id, labels);
+    return value && typeof value === "object" ? UNRESOLVED_REFERENCE_LABEL : value;
+  };
   for (const key of specs.keys()) {
     if (!(key in out)) continue;
     const value = out[key];
-    if (Array.isArray(value)) {
-      out[key] = value.map((item) => (typeof item === "string" ? referenceLabel(item, labels) : item));
-      continue;
-    }
-    if (typeof value === "string") out[key] = referenceLabel(value, labels);
+    out[key] = Array.isArray(value) ? value.map(display) : display(value);
   }
   return out;
 }
@@ -221,7 +262,6 @@ export async function resolveContextReferences(
     const specs = collectReferenceSpecs(columnDefs);
     if (specs.size === 0) return { context, labels: new Map<string, string>() };
     const ids = collectReferenceIds(selectedRow.visibleValues, specs);
-    if (ids.length === 0) return { context, labels: new Map<string, string>() };
     const labels = await resolveReferenceLabels(session, ids, specs);
     const visibleValues = withReferenceLabels(selectedRow.visibleValues, specs, labels);
     return {
@@ -253,5 +293,12 @@ export function scrubRecordIds(text: string, labels: ReadonlyMap<string, string>
     if (!isSafeIdentifier(table)) return token;
     if (!SCRUBBABLE_TABLE_PREFIXES.some((prefix) => table.startsWith(prefix))) return token;
     return UNRESOLVED_REFERENCE_LABEL;
+  }).replace(RECORD_ID_FRAGMENT, (_, fragment: string) => {
+    const matchingLabels = new Set<string>();
+    for (const [id, label] of labels) {
+      const key = id.slice(id.indexOf(":") + 1).replace(/^[⟨`]/, "");
+      if (key.toLowerCase().startsWith(fragment.toLowerCase())) matchingLabels.add(label);
+    }
+    return matchingLabels.size === 1 ? [...matchingLabels][0]! : UNRESOLVED_REFERENCE_LABEL;
   });
 }

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { RequestContext } from "@mastra/core/request-context";
+import { RecordId, type Surreal } from "surrealdb";
 import { setExecutionContext } from "../execution-context";
+import { readSessionMemory } from "../session/ai-session-memory";
+import { ROUTER_RUNTIME_KEY } from "../workflows/router-workflow";
 
 function makeFakeSession(results: unknown[]) {
   const calls: { sql: string; vars?: Record<string, unknown> }[] = [];
@@ -105,7 +108,7 @@ describe("row-analysis tools — 走调用者 session", () => {
 
     const result = await execute({
       recordId: "ent_devices:c1",
-      values: { vendor: "ent_vendor:a" },
+      values: { vendor: new RecordId("ent_vendor", "a") },
       fields: [{ key: "vendor", label: "供应商", fieldType: "reference" }],
     }, ctxWithSession(session));
 
@@ -123,27 +126,29 @@ describe("row-analysis tools — 走调用者 session", () => {
 
   test("当前记录无关联资源时回退读取普通 reference 字段", async () => {
     const session = makeFakeSession([
+      [[{ table_name: "ent_devices", column_defs: [
+        { key: "vendor", label: "供应商", field_type: "reference", reference_table: "ent_vendor" },
+      ] }]],
+      [[{ vendor: new RecordId("ent_vendor", "a") }]],
       [[]],
-      [[{ id: "ent_vendor:a", name: "甲公司" }]],
+      [[{ id: { tb: "ent_vendor", id: "a" }, name: "甲公司" }]],
     ]);
     const { fetchRelatedRecordsTool } = await import("./row-analysis-tools");
     const execute = fetchRelatedRecordsTool.execute as unknown as (
       input: {
+        sheetId: string;
         recordId: string;
-        values: Record<string, unknown>;
-        fields: { key: string; label: string; fieldType: string }[];
       },
       ctx: { requestContext: RequestContext },
     ) => Promise<{ source: string; items: unknown[]; citations: unknown[] }>;
 
     const result = await execute({
+      sheetId: "sheet:devices",
       recordId: "ent_devices:c1",
-      values: { vendor: "ent_vendor:a" },
-      fields: [{ key: "vendor", label: "供应商", fieldType: "reference" }],
     }, ctxWithSession(session));
 
-    expect(session.calls).toHaveLength(2);
-    expect(session.calls[1]!.sql).toBe("SELECT * FROM $ids");
+    expect(session.calls).toHaveLength(4);
+    expect(session.calls[3]!.sql).toBe("SELECT * FROM $ids");
     expect(result).toEqual({
       source: "related-records",
       items: [{ id: "ent_vendor:a", name: "甲公司" }],
@@ -222,10 +227,61 @@ describe("findRecords 按字段值定位记录（def-write-intent-misroute）", 
     expect(session.calls[1]!.sql).toContain("field_1");
     expect(session.calls[1]!.vars).toMatchObject({ table: "ent_items" });
     expect(result.matches).toEqual([
-      { id: "ent_items:a1", values: { id: "ent_items:a1", field_1: "FV06-ee1-admin-1015-1950-2", field_2: "进行中" } },
+      { id: "ent_items:a1", values: { field_1: "FV06-ee1-admin-1015-1950-2", field_2: "进行中" } },
     ]);
     // 返回纯数据、无 intent——不触发 executor 的 await-write-confirm 挂起
     expect((result as { intent?: unknown }).intent).toBeUndefined();
+  });
+
+  test("批量解析债权人，剥离系统字段并按原序记住同工作簿的可编辑锚点", async () => {
+    const columnDefs = [
+      { key: "creditor", label: "债权人", field_type: "reference", reference_table: "ent_creditors", reference_display_key: "creditor_name" },
+      { key: "declared_amount", label: "申报金额", field_type: "decimal" },
+      { key: "review_status", label: "审查状态", field_type: "single_select" },
+      { key: "reviewed_amount", label: "审定金额", field_type: "decimal" },
+      { key: "created_at", label: "创建时间", field_type: "date" },
+      { key: "computed", label: "未知列", field_type: "unknown" },
+    ];
+    const session = makeFakeSession([
+      [[{ table_name: "ent_claims", column_defs: columnDefs }]],
+      [[
+        {
+          id: new RecordId("ent_claims", "c01"), workspace: new RecordId("workspace", "test"),
+          created_by: new RecordId("user", "test"), created_at: "创建时间", updated_at: "更新时间",
+          creditor: new RecordId("ent_creditors", "huachen"), declared_amount: 2800000, review_status: "待审查",
+        },
+        {
+          id: { tb: "ent_claims", id: "c02" }, creditor: { tb: "ent_creditors", id: "yuanhang" },
+          declared_amount: 180000, review_status: "审查中",
+        },
+      ]],
+      [[
+        { id: new RecordId("ent_creditors", "huachen"), creditor_name: "华辰建设有限公司" },
+        { id: { tb: "ent_creditors", id: "yuanhang" }, creditor_name: "远航供应链有限公司" },
+      ]],
+    ]);
+    const requestContext = new RequestContext();
+    const sessionKey = "检索结果正序";
+    const resolvedLabels = new Map<string, string>();
+    setExecutionContext(requestContext, { surrealSession: session as unknown as Surreal, sessionKey, resolvedLabels });
+    requestContext.set(ROUTER_RUNTIME_KEY, { userContext: { workbook: { id: "workbook:claims" } } });
+    const { findRecordsTool } = await import("./row-analysis-tools");
+    const result = await findRecordsTool.execute!({ sheetId: "sheet:claims", field: "审定金额", match: "is_missing" }, { requestContext });
+
+    expect(result).toEqual({
+      matches: [
+        { id: "ent_claims:c01", values: { creditor: "华辰建设有限公司", declared_amount: 2800000, review_status: "待审查" } },
+        { id: "ent_claims:c02", values: { creditor: "远航供应链有限公司", declared_amount: 180000, review_status: "审查中" } },
+      ],
+      truncated: false,
+      returned: 2,
+    });
+    expect(session.calls).toHaveLength(3);
+    const anchors = readSessionMemory(sessionKey)?.anchors;
+    expect(anchors?.map(({ recordId }) => recordId)).toEqual(["ent_claims:c01", "ent_claims:c02"]);
+    expect(anchors?.[0]).toMatchObject({ workbookId: "workbook:claims", label: "华辰建设有限公司 || 2800000 || 待审查" });
+    expect(anchors?.[0]?.fields?.map(({ key }) => key)).toEqual(["declared_amount", "review_status", "reviewed_amount"]);
+    expect(resolvedLabels.get("ent_creditors:yuanhang")).toBe("远航供应链有限公司");
   });
 
   test("字段 key/label 都查不到列时返回空匹配，不发起第二条查询", async () => {

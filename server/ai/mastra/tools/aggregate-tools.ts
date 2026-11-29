@@ -1,13 +1,18 @@
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
-import { StringRecordId } from "surrealdb";
+import { Decimal, StringRecordId } from "surrealdb";
 import type { GridColumnDef } from "@surreal-ck/shared";
-import { getSurrealSession, type ToolRequestContext } from "../execution-context";
+import { getSurrealSession, rememberResolvedLabels, type ToolRequestContext } from "../execution-context";
 import { runBoundedTool } from "./bounded-tool";
 import { isSafeIdentifier } from "./surreal-identifier";
 import {
+  collectReferenceIds,
   collectReferenceSpecs,
+  readRowColumnDefs,
+  referenceLabel,
   resolveReferenceLabels,
+  toRecordIdString,
+  UNRESOLVED_REFERENCE_LABEL,
   type ReferenceSpec,
 } from "./reference-display";
 
@@ -41,39 +46,8 @@ function firstStatementRows<T>(queryResult: unknown): T[] {
   return Array.isArray(first) ? (first as T[]) : [];
 }
 
-type ColumnLike = {
-  key: string;
-  label: string;
-  fieldType: string;
-  referenceTable?: string;
-  referenceDisplayKey?: string;
-};
-
-/** sheet.column_defs（stored 蛇形键）→ 工具内部用的列形状。 */
-function readColumnDefs(columnDefs: unknown): ColumnLike[] {
-  if (!Array.isArray(columnDefs)) return [];
-  return columnDefs.flatMap((raw) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-    const def = raw as {
-      key?: unknown;
-      label?: unknown;
-      field_type?: unknown;
-      reference_table?: unknown;
-      reference_display_key?: unknown;
-    };
-    if (typeof def.key !== "string" || !def.key) return [];
-    return [{
-      key: def.key,
-      label: typeof def.label === "string" ? def.label : def.key,
-      fieldType: typeof def.field_type === "string" ? def.field_type : "unknown",
-      ...(typeof def.reference_table === "string" ? { referenceTable: def.reference_table } : {}),
-      ...(typeof def.reference_display_key === "string" ? { referenceDisplayKey: def.reference_display_key } : {}),
-    }];
-  });
-}
-
 /** 列 key 或 label → 列；命中多个（同 label）时返回 undefined（不猜）。 */
-function resolveColumn(columns: readonly ColumnLike[], name: string): ColumnLike | undefined {
+function resolveColumn(columns: readonly GridColumnDef[], name: string): GridColumnDef | undefined {
   const byKey = columns.find((column) => column.key === name);
   if (byKey) return byKey;
   const byLabel = columns.filter((column) => column.label === name);
@@ -102,8 +76,8 @@ export type AggregateResult = {
 /** 数值化：只接受有限数字；decimal 以字符串回传时同样接受。 */
 function toNumber(value: unknown): number | undefined {
   if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
+  if ((typeof value === "string" && value.trim() !== "") || value instanceof Decimal || typeof value === "bigint") {
+    const parsed = Number(String(value));
     return Number.isFinite(parsed) ? parsed : undefined;
   }
   return undefined;
@@ -112,6 +86,14 @@ function toNumber(value: unknown): number | undefined {
 /** 求和后按分取整，避免浮点噪声（如 0.1+0.2）。 */
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+const EMPTY_GROUP = "（空）";
+
+function groupKeyFor(value: unknown): string {
+  if (value == null || value === "") return EMPTY_GROUP;
+  if (Array.isArray(value)) return value.map((item) => toRecordIdString(item) ?? item).join(",");
+  return toRecordIdString(value) ?? String(value);
 }
 
 /**
@@ -131,8 +113,7 @@ export function aggregateRows(
   }
 
   for (const row of rows) {
-    const rawGroup = row[options.groupKey];
-    const groupKey = rawGroup == null || rawGroup === "" ? "（空）" : String(rawGroup);
+    const groupKey = groupKeyFor(row[options.groupKey]);
     let group = groups.get(groupKey);
     if (!group) {
       group = {
@@ -230,7 +211,7 @@ export const aggregateRecordsTool = createTool({
         throw new Error(`找不到数据表定义: ${sheetId}`);
       }
       const tableName = sheetRow.table_name;
-      const columns = readColumnDefs(sheetRow.column_defs);
+      const columns = readRowColumnDefs(sheetRow.column_defs);
 
       const groupColumn = resolveColumn(columns, groupBy);
       if (!groupColumn) {
@@ -241,7 +222,7 @@ export const aggregateRecordsTool = createTool({
       }
 
       const numericColumns = columns.filter((column) => NUMERIC_FIELD_TYPES.has(column.fieldType));
-      const valueColumns: ColumnLike[] = [];
+      const valueColumns: GridColumnDef[] = [];
       if (valueFields && valueFields.length > 0) {
         for (const name of valueFields) {
           const column = resolveColumn(columns, name);
@@ -290,22 +271,24 @@ export const aggregateRecordsTool = createTool({
       });
 
       // 分组字段是引用列时（按债权人汇总），把记录 id 解析成可辨识名称（JJI-010）。
-      const referenceSpecs = new Map<string, ReferenceSpec>();
-      if (groupColumn.fieldType === "reference" && groupColumn.referenceTable) {
-        referenceSpecs.set(groupColumn.key, {
-          table: groupColumn.referenceTable,
-          ...(groupColumn.referenceDisplayKey ? { displayKey: groupColumn.referenceDisplayKey } : {}),
-        });
-      }
+      const referenceSpecs = collectReferenceSpecs([groupColumn]);
       // 分组上限：按记录数降序取前 N 组，其余如实计数（不静默丢组）。
       const orderedGroups = [...aggregated.groups].sort((a, b) => b.records - a.records);
       const visibleGroups = orderedGroups.slice(0, MAX_AGGREGATE_GROUPS);
       const groupsTruncated = orderedGroups.length > visibleGroups.length;
 
-      const groupIds = visibleGroups.map((group) => group.key);
-      const labels = referenceSpecs.size > 0
-        ? await resolveReferenceLabels(db, groupIds, referenceSpecs)
-        : new Map<string, string>();
+      const refsByGroup = new Map<string, string[]>();
+      if (referenceSpecs.size > 0) {
+        const visibleKeys = new Set(visibleGroups.map(({ key }) => key));
+        for (const row of rows) {
+          const key = groupKeyFor(row[groupColumn.key]);
+          if (visibleKeys.has(key) && !refsByGroup.has(key)) {
+            refsByGroup.set(key, collectReferenceIds(row, referenceSpecs));
+          }
+        }
+      }
+      const labels = await resolveReferenceLabels(db, [...refsByGroup.values()].flat(), referenceSpecs);
+      rememberResolvedLabels(ctx, labels);
 
       return {
         sheetId,
@@ -318,13 +301,13 @@ export const aggregateRecordsTool = createTool({
         truncated,
         coverage: truncated ? ("partial" as const) : ("full" as const),
         coverageNotice: coverageNotice(scannedRows, totalRows),
-        groups: visibleGroups.map((group) => ({
-          key: group.key,
-          label: labels.get(group.key) ?? group.key,
-          records: group.records,
-          sums: group.sums,
-          missing: group.missing,
-        })),
+        groups: visibleGroups.map((group) => {
+          const ids = refsByGroup.get(group.key);
+          const label = ids && group.key !== EMPTY_GROUP && group.key !== ""
+            ? ids.map((id) => referenceLabel(id, labels)).join("、") || UNRESOLVED_REFERENCE_LABEL
+            : group.key;
+          return { ...group, label };
+        }),
         groupCount: orderedGroups.length,
         groupsTruncated,
         totals: aggregated.totals,
@@ -337,12 +320,5 @@ export const AGGREGATE_TOOL_ID = "aggregateRecords";
 
 /** 列定义 → 引用列规格（供其它工具复用）。 */
 export function referenceSpecsForColumns(columns: readonly GridColumnDef[]): Map<string, ReferenceSpec> {
-  return collectReferenceSpecs(
-    columns.map((column) => ({
-      key: column.key,
-      field_type: column.fieldType,
-      reference_table: column.referenceTable,
-      reference_display_key: column.referenceDisplayKey,
-    })),
-  );
+  return collectReferenceSpecs(columns);
 }
