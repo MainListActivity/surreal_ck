@@ -1,3 +1,4 @@
+import { createApiClient, OidcExpiredError } from "./api";
 import { describe, expect, test } from "bun:test";
 import type { SurrealConn } from "./surreal";
 import {
@@ -12,6 +13,9 @@ import {
   dispatchTask,
   provisionOfficeEmployee,
   submitBootstrap,
+  officeApiFrom,
+  officeRequestErrorMessage,
+  OFFICE_NETWORK_ERROR,
   type ApiLike,
   type ImportState,
   type OnboardingMeta,
@@ -298,5 +302,85 @@ describe("停滞诊断（区分模型/数据库/预算/员工状态）", () => {
         trigger: { status: "failed", errorMessage: error }, elapsedMs: 300_000,
       })).toMatchObject({ cause });
     }
+  });
+});
+
+describe("officeApi 路由拼接（JJI-008）", () => {
+  function recordingClient(status: number, body: unknown, baseUrl = "https://l.example.test") {
+    const requests: Array<{ url: string; method: string; auth: string | null }> = [];
+    const client = createApiClient({
+      baseUrl,
+      getToken: () => "tok",
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        requests.push({ url, method: init?.method ?? "GET", auth: new Headers(init?.headers).get("Authorization") });
+        return new Response(body === null ? "Method Not Allowed" : JSON.stringify(body), {
+          status,
+          headers: body === null ? {} : { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch,
+    });
+    return { client, requests };
+  }
+
+  test("bootstrap / dispatch / employees 都 POST 到 /api/workspaces/:slug/... 并带 token", async () => {
+    const { client, requests } = recordingClient(200, { ok: true, employeeId: "user:ve_pm", taskId: null, employee: { id: "user:ve_a" } });
+    const officeApi = officeApiFrom(client.api);
+    expect(await submitBootstrap(officeApi, "acme")).toMatchObject({ ok: true, employeeId: "user:ve_pm" });
+    await dispatchTask(officeApi, "acme", "office_task:utask_x");
+    await provisionOfficeEmployee(officeApi, "acme", "data-analyst", "数据分析师");
+    expect(requests.map((r) => [r.method, r.url, r.auth])).toEqual([
+      ["POST", "https://l.example.test/api/workspaces/acme/office/bootstrap", "Bearer tok"],
+      ["POST", "https://l.example.test/api/workspaces/acme/office/tasks/office_task:utask_x/dispatch", "Bearer tok"],
+      ["POST", "https://l.example.test/api/workspaces/acme/employees", "Bearer tok"],
+    ]);
+  });
+
+  test("同源部署（baseUrl 为空）也保留 /api 前缀", async () => {
+    const { client, requests } = recordingClient(200, { ok: true, employeeId: "user:ve_pm" }, "http://localhost");
+    await submitBootstrap(officeApiFrom(client.api), "my-ws");
+    expect(new URL(requests[0].url).pathname).toBe("/api/workspaces/my-ws/office/bootstrap");
+  });
+
+  test("Pages 静态域 405（无 JSON）→ 中文可恢复提示，不再是裸「请求失败 (405)」", async () => {
+    const { client } = recordingClient(405, null);
+    const outcome = await submitBootstrap(officeApiFrom(client.api), "acme");
+    expect(outcome.ok).toBe(false);
+    if (!outcome.ok) {
+      expect(outcome.message).toContain("HTTP 405");
+      expect(outcome.message).toContain("请求未到达后端服务");
+      expect(outcome.message).toContain("可稍后重试");
+      expect(outcome.message).not.toContain("请求失败 (405)");
+    }
+  });
+
+  test("网络异常 → 可恢复提示；401 仍抛 OidcExpiredError 交给登录流程", async () => {
+    const offline = createApiClient({
+      baseUrl: "https://l.example.test",
+      getToken: () => "tok",
+      fetch: (async () => { throw new TypeError("Failed to fetch"); }) as unknown as typeof fetch,
+    });
+    expect(await submitBootstrap(officeApiFrom(offline.api), "acme")).toEqual({ ok: false, message: OFFICE_NETWORK_ERROR });
+    const { client } = recordingClient(401, { message: "expired" });
+    await expect(submitBootstrap(officeApiFrom(client.api), "acme")).rejects.toBeInstanceOf(OidcExpiredError);
+  });
+
+  test("服务端真实错误体 { error: { code, message } }：透传中文并解析 missing", async () => {
+    const { client } = recordingClient(409, {
+      error: { code: "office-meta-incomplete", message: "office_meta 未就绪：缺少 goal, primary_contact" },
+    });
+    const outcome = await submitBootstrap(officeApiFrom(client.api), "acme");
+    expect(outcome).toEqual({
+      ok: false,
+      message: "office_meta 未就绪：缺少 goal, primary_contact",
+      missing: ["goal", "primary_contact"],
+    });
+  });
+
+  test("officeRequestErrorMessage：业务 message 透传，5xx/无说明给重试提示", () => {
+    expect(officeRequestErrorMessage(409, { message: "任务已终态" })).toBe("任务已终态");
+    expect(officeRequestErrorMessage(404, { message: "Workspace does not exist" })).toBe("Workspace does not exist");
+    expect(officeRequestErrorMessage(503, null)).toContain("办公室服务暂时不可用（HTTP 503）");
+    expect(officeRequestErrorMessage(418, null)).toContain("请求失败（HTTP 418）");
   });
 });
