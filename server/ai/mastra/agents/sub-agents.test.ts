@@ -40,6 +40,7 @@ describe("row-analysis agent", () => {
   test("row-analysis agent 注册行分析工具", async () => {
     const { ROW_ANALYSIS_INSTRUCTIONS, ROW_ANALYSIS_TOOLS } = await import("./row-analysis-agent");
     expect(Object.keys(ROW_ANALYSIS_TOOLS).sort()).toEqual([
+      "aggregateRecords",
       "analyzeRow",
       "fetchRelatedRecords",
       "findRecords",
@@ -50,6 +51,9 @@ describe("row-analysis agent", () => {
     expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("无关联资源");
     // 写入路径依赖：未选中目标行时先定位再提案
     expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("findRecords");
+    // JJI-011：全表统计必须走聚合工具，禁止用 findRecords 逐行累加
+    expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("aggregateRecords");
+    expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("部分结果（仅覆盖 N/M 条）");
   });
 });
 
