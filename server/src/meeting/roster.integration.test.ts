@@ -4,6 +4,7 @@ import { chown, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises"
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared";
+import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
@@ -1054,3 +1055,101 @@ test.skipIf(!binary || !chrome || !hookPort || !endpoint || !key || !secret || !
       await rm(directory, { recursive: true, force: true });
     }
   }), 75_000);
+
+test.skipIf(!binary)("真实 fork：破产债权模板建簿与数字开头十六进制 sheet ID 经预设及手动映射创建名册会议（JJI-NEW-004）",
+  () => withFork(async ({ root, rootSession, owner, login, adminToken, url, gateway }) => {
+    await login();
+    await root.query("UPDATE resource_quota_plan:max SET max_sheets = 20;").collect();
+    const packs = await loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims"] });
+    for (const script of packs) await root.query(script.sql).collect();
+    const [templates] = await owner.query("SELECT * FROM workbook_template WHERE key = 'bankruptcy-claims';").collect() as [Array<{
+      id: RecordId;
+      sheet_defs: Array<{ key: string; label: string; column_defs: unknown[] }>;
+    }>];
+    const tpl = templates[0]!;
+    const creditorDef = tpl.sheet_defs.find((item) => item.key === "creditors")!;
+    // 使用数字开头 16 位 hex ID，模拟浏览器 randomKey() 产出的带尖括号 RecordId（sheet:⟨1234567890abcdef⟩）
+    await owner.query(`
+      BEGIN TRANSACTION;
+      DEFINE TABLE IF NOT EXISTS ent_06dce16018587b25_1234567890abcdef SCHEMALESS CHANGEFEED 7d ${ENTITY_TABLE_MEMBER_PERMISSIONS};
+      CREATE workbook:⟨06dce16018587b25⟩ CONTENT { name: "星海精密破产债权台账", template: $template };
+      CREATE sheet:⟨1234567890abcdef⟩ CONTENT {
+        workbook: workbook:⟨06dce16018587b25⟩,
+        label: $label,
+        table_name: "ent_06dce16018587b25_1234567890abcdef",
+        column_defs: $columnDefs,
+        template_sheet_key: "creditors"
+      };
+      CREATE ent_06dce16018587b25_1234567890abcdef:first SET creditor_name = "华东精密", identity_number = "91320100MA01HD001A";
+      COMMIT TRANSACTION;
+    `, {
+      template: tpl.id,
+      label: creditorDef.label,
+      columnDefs: creditorDef.column_defs,
+    }).collect();
+
+    const callerToken = await adminToken();
+    const service = new RosterMeetingService({
+      getPepper: () => pepper,
+      getSession: gateway.session.bind(gateway),
+      readQuota: (db) => new SurrealNativeQuotaClient(root).info(db),
+      resolveWorkspace: async () => ({ dbName: database }),
+    });
+    const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+      service,
+      origin,
+      workspaceScope: createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" }),
+      openCallerSession: (token, options) => createCallerSession(token, { ...options, surrealUrl: url }),
+      requireUser: () => async (c, next) => {
+        c.set("user", { subject: "fixture-admin", rawToken: callerToken, raw: { db: database, ac: "admin", exp: Date.now() / 1000 + 60 } });
+        await next();
+      },
+    }));
+
+    const sheetId = "sheet:⟨1234567890abcdef⟩";
+    const presetRes = await app.request(admin, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "第一次债权人会议（预设）",
+        scheduled_at: new Date(Date.now() + 60_000).toISOString(),
+        sheet_id: sheetId,
+        preset_key: "creditor-meeting",
+      }),
+    });
+    expect(presetRes.status).toBe(201);
+    const presetMeeting = await presetRes.json() as { id: string; display_field: string; check_field?: string };
+    expect(presetMeeting.display_field).toBe("creditor_name");
+    expect(presetMeeting.check_field).toBe("identity_number");
+
+    const manualRes = await app.request(admin, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "第一次债权人会议（手动映射）",
+        scheduled_at: new Date(Date.now() + 120_000).toISOString(),
+        sheet_id: sheetId,
+        display_field: "creditor_name",
+        check_field: "identity_number",
+        check_mode: "suffix4",
+        check_label: "证件号码",
+        admission: "waiting",
+        concurrency: "replace",
+      }),
+    });
+    expect(manualRes.status).toBe(201);
+
+    const listRes = await app.request(admin);
+    expect(listRes.status).toBe(200);
+    const { meetings } = await listRes.json() as { meetings: Array<{ id: string; title: string }> };
+    expect(meetings.map((m) => m.title)).toContain("第一次债权人会议（预设）");
+    expect(meetings.map((m) => m.title)).toContain("第一次债权人会议（手动映射）");
+
+    const passRes = await app.request(`${admin}/${encodeURIComponent(presetMeeting.id)}/passes`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ row_ids: ["ent_06dce16018587b25_1234567890abcdef:first"] }),
+    });
+    expect(passRes.status).toBe(200);
+    expect(await passRes.text()).toContain("华东精密");
+  }), 30_000);

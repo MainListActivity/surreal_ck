@@ -81,6 +81,8 @@ const RecordWriteProposalIntentSchema = z.object({
   }),
 });
 
+const SuggestionModeSchema = z.enum(["replace", "append"]);
+
 const AnalyzeRowInputSchema = z.object({
   workbookId: z.string().optional().describe("当前工作簿 record id，例如 workbook:demo；当未直接提供 values/fields 时必填"),
   sheetId: z.string().describe("当前数据表 record id，例如 sheet:items"),
@@ -92,6 +94,8 @@ const AnalyzeRowInputSchema = z.object({
     suggestedValue: z.unknown(),
     basis: z.string(),
     confidence: ConfidenceSchema,
+    mode: SuggestionModeSchema.optional().describe("写入模式：replace=整体替换（默认）；append=在当前值末尾保留原文并追加"),
+    separator: z.string().optional().describe("append 模式下原值与新增内容之间的分隔符，默认换行符"),
   })).describe("基于当前记录和关联上下文生成的字段补全建议"),
 });
 
@@ -237,6 +241,38 @@ function describeProposalDropReason(
   return byLabel.length > 1 ? "ambiguous-label" : "unknown-field";
 }
 
+const APPEND_BASIS_PATTERN = /(?:追加|补[充写]|保留原|不覆盖|在原.{0,12}基础|原意见.{0,8}保留|原内容.{0,8}保留|末尾(?:加入|补充|追加)|新增说明)/u;
+
+/**
+ * 防止「追加/保留原文」变成静默覆盖（JJI-NEW-003）：
+ * 当显式指定 mode="append"，或 basis 明确宣称保留原值/追加而 suggestedValue 未包含原值时，
+ * 自动把原值与新增内容合并为完整的待写入值，确保确认卡片与落库结果一致。
+ */
+function resolveEffectiveSuggestedValue(input: {
+  currentValue: unknown;
+  suggestedValue: unknown;
+  basis: string;
+  mode?: "replace" | "append";
+  separator?: string;
+}): unknown {
+  if (input.mode !== "append" && !APPEND_BASIS_PATTERN.test(input.basis)) {
+    return input.suggestedValue;
+  }
+  if (typeof input.currentValue !== "string" || typeof input.suggestedValue !== "string") {
+    return input.suggestedValue;
+  }
+  const current = input.currentValue.trim();
+  const addition = input.suggestedValue.trim();
+  if (!current || !addition) {
+    return input.suggestedValue;
+  }
+  if (addition.includes(current)) {
+    return input.suggestedValue;
+  }
+  const separator = input.separator ?? "\n";
+  return `${input.currentValue.replace(/\s+$/u, "")}${separator}${addition}`;
+}
+
 function buildRowPatchProposal(input: {
   sheetId: string;
   recordId: string;
@@ -262,10 +298,17 @@ function buildRowPatchProposal(input: {
       dropped.push({ field: suggestion.field, reason: "non-editable" });
       continue;
     }
+    const currentValue = input.values[key];
     proposals.push({
       field: key,
-      currentValue: input.values[key],
-      suggestedValue: suggestion.suggestedValue,
+      currentValue,
+      suggestedValue: resolveEffectiveSuggestedValue({
+        currentValue,
+        suggestedValue: suggestion.suggestedValue,
+        basis: suggestion.basis,
+        mode: suggestion.mode,
+        separator: suggestion.separator,
+      }),
       basis: suggestion.basis,
       confidence: suggestion.confidence,
     });
@@ -326,6 +369,11 @@ export const analyzeRowTool = createTool({
     }),
 });
 
+const RecordWriteProposalInputItemSchema = RowPatchProposalItemSchema.extend({
+  mode: SuggestionModeSchema.optional().describe("写入模式：replace=整体替换（默认）；append=在当前值末尾保留原文并追加"),
+  separator: z.string().optional().describe("append 模式下原值与新增内容之间的分隔符，默认换行符"),
+});
+
 export const proposeRecordWriteTool = createTool({
   id: "proposeRecordWrite",
   description: [
@@ -337,7 +385,7 @@ export const proposeRecordWriteTool = createTool({
     operation: z.enum(["create", "update"]),
     sheetId: z.string(),
     recordId: z.string().optional(),
-    proposals: z.array(RowPatchProposalItemSchema),
+    proposals: z.array(RecordWriteProposalInputItemSchema),
   }).superRefine((value, ctx) => {
     if (value.operation === "update" && !value.recordId) {
       ctx.addIssue({ code: "custom", path: ["recordId"], message: "更新记录时必须提供 recordId" });
@@ -350,11 +398,14 @@ export const proposeRecordWriteTool = createTool({
       // session/列定义不可用时保持透传（不引入强制 DB 依赖）。
       const session = tryGetSurrealSession(ctx);
       const fields = session ? await resolveProposalFieldDefs(input.sheetId, session) : undefined;
+      const authoritativeRow = session && input.operation === "update" && input.recordId
+        ? await resolveAuthoritativeRecordValues(input.recordId, session)
+        : undefined;
       // session/列定义不可用时透传（不引入强制 DB 依赖），此时无归一化、无丢弃可记。
-      let proposals = input.proposals;
+      let proposals: z.infer<typeof RowPatchProposalItemSchema>[] = [];
       let dropped: ProposalDropRecord[] | undefined;
       if (fields) {
-        const kept: typeof proposals = [];
+        const kept: z.infer<typeof RowPatchProposalItemSchema>[] = [];
         const lost: ProposalDropRecord[] = [];
         for (const item of input.proposals) {
           const key = normalizeProposalFieldKey(item.field, fields);
@@ -362,12 +413,45 @@ export const proposeRecordWriteTool = createTool({
             lost.push({ field: item.field, reason: describeProposalDropReason(item.field, fields) });
             continue;
           }
-          kept.push(fields.some((field) => field.key === key && field.fieldType === "reference")
-            ? { ...item, field: key, currentValue: normalizeReferenceValue(item.currentValue), suggestedValue: normalizeReferenceValue(item.suggestedValue) }
-            : { ...item, field: key });
+          const isRef = fields.some((field) => field.key === key && field.fieldType === "reference");
+          const rawCurrent = authoritativeRow && key in authoritativeRow ? authoritativeRow[key] : item.currentValue;
+          const currentValue = isRef ? normalizeReferenceValue(rawCurrent) : rawCurrent;
+          const suggestedValue = isRef
+            ? normalizeReferenceValue(item.suggestedValue)
+            : resolveEffectiveSuggestedValue({
+                currentValue,
+                suggestedValue: item.suggestedValue,
+                basis: item.basis,
+                mode: item.mode,
+                separator: item.separator,
+              });
+          kept.push({
+            field: key,
+            currentValue,
+            suggestedValue,
+            basis: item.basis,
+            confidence: item.confidence,
+          });
         }
         proposals = kept;
         if (lost.length > 0) dropped = lost;
+      } else {
+        proposals = input.proposals.map(({ mode, separator, ...item }) => {
+          const currentValue = authoritativeRow && item.field in authoritativeRow
+            ? authoritativeRow[item.field]
+            : item.currentValue;
+          return {
+            ...item,
+            currentValue,
+            suggestedValue: resolveEffectiveSuggestedValue({
+              currentValue,
+              suggestedValue: item.suggestedValue,
+              basis: item.basis,
+              mode,
+              separator,
+            }),
+          };
+        });
       }
       // 写回提案命中已有记录时记住锚点（JJI-012）：下一轮「上一轮那一条」可直接复用。
       const sessionKey = getSessionKey(ctx);
@@ -394,6 +478,20 @@ export const proposeRecordWriteTool = createTool({
       };
     }),
 });
+
+async function resolveAuthoritativeRecordValues(
+  recordId: string,
+  session: Surreal,
+): Promise<Record<string, unknown> | undefined> {
+  try {
+    const result = await session.query(`SELECT * FROM $record LIMIT 1`, {
+      record: new StringRecordId(recordId),
+    });
+    return firstStatementRows<Record<string, unknown>>(result)[0];
+  } catch {
+    return undefined;
+  }
+}
 
 /**
  * 读 sheet.column_defs 供提案字段归一。无调用者 session 或列定义缺失返回 undefined；

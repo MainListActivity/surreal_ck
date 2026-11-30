@@ -8,6 +8,7 @@ import * as XLSX from "xlsx";
 import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
 import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
+import { parseCsvRows } from "./csv-import";
 import type { SurrealConn } from "./surreal";
 import { toRecordId } from "./record-id";
 
@@ -187,23 +188,84 @@ function mapSubjectType(raw: string): ClaimsSubjectType | null {
   return null;
 }
 
+const SCIENTIFIC_NOTATION_RE = /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/u;
+const PRECISION_LOSS_REASON = "唯一识别码在表格中被存为数值或科学计数法且可能已丢失精度，请在原表格中将该列设为文本格式后重新导出";
+const precisionLostCellsByRows = new WeakMap<string[][], Set<string>>();
+
+function toBytes(data: ArrayBuffer | Uint8Array): Uint8Array {
+  return data instanceof Uint8Array
+    ? data
+    : new Uint8Array(data);
+}
+
+/** 识别 ZIP (XLSX) 或 OLE2 (XLS) 二进制工作簿；其余输入按 UTF-8 CSV 文本无损解析。 */
+function isBinarySpreadsheet(bytes: Uint8Array): boolean {
+  if (bytes.length < 4) return false;
+  const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+  const isOle2 = bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+  return isZip || isOle2;
+}
+
+function isPrecisionLostNumericCell(cell: XLSX.CellObject): boolean {
+  if (cell.t !== "n" || typeof cell.v !== "number") return false;
+  if (!Number.isFinite(cell.v) || Math.abs(cell.v) > Number.MAX_SAFE_INTEGER) return true;
+  return typeof cell.w === "string" && SCIENTIFIC_NOTATION_RE.test(cell.w.trim());
+}
+
+function hasIdentityPrecisionLoss(rows: string[][], rowIndex: number, columnIndex: number | undefined, identityCode: string): boolean {
+  if (SCIENTIFIC_NOTATION_RE.test(identityCode)) return true;
+  if (columnIndex === undefined) return false;
+  return precisionLostCellsByRows.get(rows)?.has(`${rowIndex}:${columnIndex}`) ?? false;
+}
+
+function parseCsvSheetRows(bytes: Uint8Array): string[][] {
+  const decoded = new TextDecoder("utf-8").decode(bytes);
+  const text = decoded.charCodeAt(0) === 0xfeff ? decoded.slice(1) : decoded;
+  return parseCsvRows(text)
+    .map((row) => row.map((cell) => cell.trim()))
+    .filter((row) => row.some((cell) => cell.length > 0));
+}
+
 function sheetRows(data: ArrayBuffer | Uint8Array, expectedSheetName: string): string[][] {
-  const workbook = XLSX.read(data, { type: "array", cellDates: true });
+  const bytes = toBytes(data);
+  if (!isBinarySpreadsheet(bytes)) {
+    return parseCsvSheetRows(bytes);
+  }
+
+  const workbook = XLSX.read(bytes, { type: "array", cellDates: true, cellText: true });
   const sheetName = workbook.SheetNames.find((name) => name === expectedSheetName)
     ?? workbook.SheetNames[0];
   if (!sheetName) return [];
   const worksheet = workbook.Sheets[sheetName];
-  if (!worksheet) return [];
-  const raw = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
-    header: 1,
-    raw: true,
-    defval: "",
-    blankrows: false,
-  });
-  return raw.map((row) => {
-    const cells = Array.isArray(row) ? row : [];
-    return cells.map(cellText);
-  });
+  if (!worksheet || !worksheet["!ref"]) return [];
+
+  const range = XLSX.utils.decode_range(worksheet["!ref"]);
+  const rows: string[][] = [];
+  const lost = new Set<string>();
+  for (let r = range.s.r; r <= range.e.r; r += 1) {
+    const row: string[] = [];
+    for (let c = range.s.c; c <= range.e.c; c += 1) {
+      const cell = worksheet[XLSX.utils.encode_cell({ r, c })] as XLSX.CellObject | undefined;
+      if (!cell || cell.t === "z") {
+        row.push("");
+        continue;
+      }
+      if (isPrecisionLostNumericCell(cell)) {
+        lost.add(`${rows.length}:${c - range.s.c}`);
+        const rawText = typeof cell.w === "string" && SCIENTIFIC_NOTATION_RE.test(cell.w.trim())
+          ? cell.w.trim()
+          : cellText(cell.v);
+        row.push(rawText);
+        continue;
+      }
+      row.push(cellText(cell.v));
+    }
+    if (row.some((cell) => cell.length > 0)) {
+      rows.push(row);
+    }
+  }
+  if (lost.size > 0) precisionLostCellsByRows.set(rows, lost);
+  return rows;
 }
 
 function assertHeaders(headerRow: string[] | undefined, expected: readonly string[]): string | null {
@@ -393,6 +455,10 @@ export function validateRosterRows(
       rejected.push({ rowNumber, field: "identity_code", reason: "唯一识别码不能为空" });
       continue;
     }
+    if (hasIdentityPrecisionLoss(rows, index, indexes.identity_code, identityCode)) {
+      rejected.push({ rowNumber, field: "identity_code", reason: PRECISION_LOSS_REASON });
+      continue;
+    }
     if (seenInFile.has(identityCode)) {
       rejected.push({ rowNumber, field: "identity_code", reason: "唯一识别码在本文件名册内重复" });
       continue;
@@ -455,6 +521,10 @@ export function validateLedgerRows(
 
     if (!identityCode) {
       rejected.push({ rowNumber, field: "identity_code", reason: "唯一识别码不能为空" });
+      continue;
+    }
+    if (hasIdentityPrecisionLoss(rows, index, indexes.identity_code, identityCode)) {
+      rejected.push({ rowNumber, field: "identity_code", reason: PRECISION_LOSS_REASON });
       continue;
     }
     if (!rosterIdentityCodes.has(identityCode)) {

@@ -51,6 +51,25 @@ describe("buildSheetCsv — 工作簿 CSV 导出", () => {
     const row = csv.slice(1).split("\r\n")[1];
     expect(row.split(",")[2]).toBe("2026-03-05");
   });
+
+  test("中和公式型前缀：半角/全角 =+-@ 与前导制表符转义，数值列负数保持原样（JJI-NEW-001）", () => {
+    const dangerousColumns: GridColumnDef[] = [
+      { key: "name", label: "=危险列头", fieldType: "text" },
+      { key: "note", label: "说明", fieldType: "text" },
+      { key: "tags", label: "标签", fieldType: "multi_select" },
+      { key: "amount", label: "金额", fieldType: "decimal" },
+    ];
+    const csv = buildSheetCsv(dangerousColumns, [
+      { id: "ent_a:1", values: { name: "=宏远设备制造有限公司", note: " =leading", tags: ["=SUM(1)", "普通"], amount: -12.5 } },
+      { id: "ent_a:2", values: { name: "+1+1", note: "@SUM(1,1)", tags: null, amount: "-99.00" } },
+      { id: "ent_a:3", values: { name: "＝全角公式", note: "\t=cmd", tags: null, amount: "100" } },
+    ]);
+    const lines = csv.slice(1).split("\r\n").filter(Boolean);
+    expect(lines[0]).toBe("'=危险列头,说明,标签,金额");
+    expect(lines[1]).toBe("'=宏远设备制造有限公司,' =leading,'=SUM(1)；普通,-12.5");
+    expect(lines[2]).toBe(`'+1+1,"'@SUM(1,1)",,-99.00`);
+    expect(lines[3]).toBe("'＝全角公式,'\t=cmd,,100");
+  });
 });
 
 describe("buildWorkbookCsvFiles — 逐表读取", () => {

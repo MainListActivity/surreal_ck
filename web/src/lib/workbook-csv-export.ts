@@ -1,3 +1,4 @@
+import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatDateValue } from "@surreal-ck/shared/date-format";
 import type { GridColumnDef, GridRow, ViewParams } from "@surreal-ck/shared/dto";
 import { openDataTableRuntime, type DataTableRuntime } from "./data-table-runtime";
@@ -29,10 +30,17 @@ const FULL_TABLE_VIEW: ViewParams = {
   groupBy: null,
 };
 
-function csvCell(value: unknown): string {
+const NUMERIC_COLUMN_TYPES = new Set(["number", "decimal"]);
+const PLAIN_NUMBER_RE = /^-?\d+(?:\.\d+)?$/u;
+
+function csvCell(value: unknown, column?: GridColumnDef): string {
   if (value === null || value === undefined || value === "") return "";
+  if (column && NUMERIC_COLUMN_TYPES.has(column.fieldType)) {
+    if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
+    if (typeof value === "string" && PLAIN_NUMBER_RE.test(value.trim())) return value.trim();
+  }
   const text = Array.isArray(value) ? value.map(String).join("；") : String(value);
-  return /[",\n\r]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+  return claimCsvCell(text);
 }
 
 /** 与表格页相同的展示口径：日期按字段 dateFormat 格式化，其余值原样写出。 */
@@ -43,9 +51,9 @@ function cellText(column: GridColumnDef, value: unknown): unknown {
 
 /** 生成单表 CSV（UTF-8 BOM，CRLF）。列头用字段标签，行数等于读到的记录数。 */
 export function buildSheetCsv(columns: GridColumnDef[], rows: GridRow[]): string {
-  const lines = [columns.map((column) => csvCell(column.label)).join(",")];
+  const lines = [columns.map((column) => claimCsvCell(column.label)).join(",")];
   for (const row of rows) {
-    lines.push(columns.map((column) => csvCell(cellText(column, row.values[column.key]))).join(","));
+    lines.push(columns.map((column) => csvCell(cellText(column, row.values[column.key]), column)).join(","));
   }
   return CSV_BOM + lines.join("\r\n") + "\r\n";
 }

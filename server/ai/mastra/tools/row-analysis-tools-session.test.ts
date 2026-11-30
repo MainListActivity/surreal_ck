@@ -200,6 +200,101 @@ describe("proposeRecordWrite 提案字段名归一化（session 读 column_defs�
     expect(passthrough.intent.proposals.map((p) => p.field)).toEqual(["状态"]);
     expect(passthrough.intent.dropped).toBeUndefined();
   });
+
+  test("追加模式与保留原意依据不会静默覆盖原有文本（JJI-NEW-003）", async () => {
+    const { analyzeRowTool, proposeRecordWriteTool } = await import("./row-analysis-tools");
+    const analyze = analyzeRowTool.execute as unknown as (input: {
+      sheetId: string;
+      recordId: string;
+      values: Record<string, unknown>;
+      fields: { key: string; label: string; fieldType: string }[];
+      suggestions: Array<{
+        field: string;
+        suggestedValue: unknown;
+        basis: string;
+        confidence: "high" | "medium" | "low";
+        mode?: "replace" | "append";
+        separator?: string;
+      }>;
+    }) => Promise<{ intent: { proposals: Array<{ field: string; currentValue: unknown; suggestedValue: unknown }> } }>;
+
+    const explicitAppend = await analyze({
+      sheetId: "sheet:claims",
+      recordId: "ent_claims:c1",
+      values: { review_opinion: "已核对合同原件。" },
+      fields: [{ key: "review_opinion", label: "审查意见", fieldType: "text" }],
+      suggestions: [
+        { field: "review_opinion", suggestedValue: "待补充银行流水。", basis: "增加说明", confidence: "high", mode: "append" },
+      ],
+    });
+    expect(explicitAppend.intent.proposals[0]).toMatchObject({
+      field: "review_opinion",
+      currentValue: "已核对合同原件。",
+      suggestedValue: "已核对合同原件。\n待补充银行流水。",
+    });
+
+    const implicitAppend = await analyze({
+      sheetId: "sheet:claims",
+      recordId: "ent_claims:c1",
+      values: { review_opinion: "原意见：合同有效。" },
+      fields: [{ key: "review_opinion", label: "审查意见", fieldType: "text" }],
+      suggestions: [
+        { field: "review_opinion", suggestedValue: "仅新增这一句。", basis: "保留原意见，在末尾追加说明。", confidence: "medium" },
+      ],
+    });
+    expect(implicitAppend.intent.proposals[0]!.suggestedValue).toBe("原意见：合同有效。\n仅新增这一句。");
+
+    const alreadyMerged = await analyze({
+      sheetId: "sheet:claims",
+      recordId: "ent_claims:c1",
+      values: { review_opinion: "原意见：合同有效。" },
+      fields: [{ key: "review_opinion", label: "审查意见", fieldType: "text" }],
+      suggestions: [
+        { field: "review_opinion", suggestedValue: "原意见：合同有效。\n仅新增这一句。", basis: "保留原意见并追加说明。", confidence: "high", mode: "append" },
+      ],
+    });
+    expect(alreadyMerged.intent.proposals[0]!.suggestedValue).toBe("原意见：合同有效。\n仅新增这一句。");
+
+    const explicitReplace = await analyze({
+      sheetId: "sheet:claims",
+      recordId: "ent_claims:c1",
+      values: { review_opinion: "旧错误意见" },
+      fields: [{ key: "review_opinion", label: "审查意见", fieldType: "text" }],
+      suggestions: [
+        { field: "review_opinion", suggestedValue: "更正后的完整结论", basis: "根据最新终审结论改写", confidence: "high" },
+      ],
+    });
+    expect(explicitReplace.intent.proposals[0]!.suggestedValue).toBe("更正后的完整结论");
+
+    // proposeRecordWrite 在 update 时优先以 DB 权威 currentValue 合成完整值
+    const session = makeFakeSession([
+      [[{ column_defs: [{ key: "review_opinion", label: "审查意见", field_type: "text" }] }]],
+      [[{ id: "ent_claims:c1", review_opinion: "数据库里的原始审查意见。" }]],
+    ]);
+    const propose = proposeRecordWriteTool.execute as unknown as (
+      input: {
+        operation: "update";
+        sheetId: string;
+        recordId: string;
+        proposals: Array<{ field: string; currentValue: unknown; suggestedValue: unknown; basis: string; confidence: "high" }>;
+      },
+      ctx?: { requestContext: RequestContext },
+    ) => Promise<{ intent: { proposals: Array<{ field: string; currentValue: unknown; suggestedValue: unknown }> } }>;
+
+    const writeRes = await propose({
+      operation: "update",
+      sheetId: "sheet:claims",
+      recordId: "ent_claims:c1",
+      proposals: [
+        { field: "审查意见", currentValue: "模型误填的空值", suggestedValue: "追加说明：复核无误。", basis: "保留原审查意见并补充说明", confidence: "high" },
+      ],
+    }, ctxWithSession(session));
+    expect(writeRes.intent.proposals[0]).toMatchObject({
+      field: "review_opinion",
+      currentValue: "数据库里的原始审查意见。",
+      suggestedValue: "数据库里的原始审查意见。\n追加说明：复核无误。",
+    });
+  });
 });
 
 describe("findRecords 按字段值定位记录（def-write-intent-misroute）", () => {
