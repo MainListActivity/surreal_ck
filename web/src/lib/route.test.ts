@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { creditorAnnouncementsPath } from "@surreal-ck/shared/creditor-announcements";
+import { creditorApiUrl } from "./creditor-announcements-api";
 import {
   billingQuotaPath,
   claimsPortalPath,
@@ -26,6 +27,12 @@ describe("parseRoute", () => {
     expect(path).toBe("/announcements/case%202026");
     expect(parseRoute(path)).toEqual({ kind: "public-announcements", slug: "case 2026" });
     expect(parseRoute("/announcements/case/extra")).toEqual({ kind: "home" });
+  });
+
+  test("公告与申报接口兼容开发代理基址和源站基址", () => {
+    const path = "/api/public/announcements/case-a";
+    expect(creditorApiUrl(path, "/api")).toBe(path);
+    expect(creditorApiUrl(path, "https://app.example.test/")).toBe(`https://app.example.test${path}`);
   });
 
   test("独立配额运营与计费账户路由不依赖 workspace slug", () => {

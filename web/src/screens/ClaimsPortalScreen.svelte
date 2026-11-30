@@ -22,7 +22,7 @@
     type PublishedClaimDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
-  import { fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
+  import { creditorApiUrl, fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
 
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
@@ -139,12 +139,8 @@
     rateSegmentsJson = segments && segments.length > 1 ? JSON.stringify(segments, null, 2) : "";
   }
 
-  function apiBase(): string {
-    return import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, "") ?? "";
-  }
-
   function portalUrl(suffix: string): string {
-    return `${apiBase()}/api/claims-portal/${encodeURIComponent(slug)}/${encodeURIComponent(token)}${suffix}`;
+    return creditorApiUrl(`/api/claims-portal/${encodeURIComponent(slug)}/${encodeURIComponent(token)}${suffix}`);
   }
 
   async function readError(res: Response): Promise<string> {
