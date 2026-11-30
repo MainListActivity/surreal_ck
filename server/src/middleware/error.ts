@@ -8,7 +8,8 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   const isHttpError = err instanceof HttpError;
   const status = isHttpError ? err.status : 500;
   const code = isHttpError ? err.code : "internal";
-  const message = isHttpError ? err.message : "Internal server error";
+  const entry = publicEntry(c.req.path);
+  const message = isHttpError ? err.message : entry?.area === "claims" ? "操作暂未完成，请稍后重试" : "Internal server error";
 
   console.error("[http] unhandled error", {
     method: c.req.method,
@@ -18,7 +19,7 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
     stack: err instanceof Error ? err.stack : undefined,
   });
 
-  if (status === 429 && publicEntry(c.req.path)) return publicRateLimited();
+  if (status === 429 && entry) return publicRateLimited();
 
   const body: ApiError = {
     error: {

@@ -134,15 +134,16 @@ export function employeeRuntimeHealth(): EmployeeRuntimeMetrics & {
   };
 }
 
-/** slug → active workspace db_name（root 只读 _system 索引）。 */
-export async function resolveWorkspaceBySlug(slug: string): Promise<{ dbName: string } | null> {
+/** slug → active workspace（root 只读 _system 索引）。 */
+export async function resolveWorkspaceBySlug(slug: string): Promise<{ dbName: string; name?: string } | null> {
   const system = await getRootDatabaseSession("_system");
-  const [rows] = await system.query<[{ db_name?: unknown }[]]>(
-    'SELECT db_name FROM workspace WHERE slug = $slug AND status = "active" LIMIT 1;',
+  const [rows] = await system.query<[{ db_name?: unknown; name?: unknown }[]]>(
+    'SELECT db_name, name FROM workspace WHERE slug = $slug AND status = "active" LIMIT 1;',
     { slug },
   );
-  const dbName = rows?.[0]?.db_name;
-  return typeof dbName === "string" && dbName ? { dbName } : null;
+  const row = rows?.[0];
+  if (typeof row?.db_name !== "string" || !row.db_name) return null;
+  return { dbName: row.db_name, name: typeof row.name === "string" ? row.name : undefined };
 }
 
 export function createProductionEmployeeLifecycle(): EmployeeLifecycle {

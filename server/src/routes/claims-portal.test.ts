@@ -106,30 +106,31 @@ function createMemoryDb(store: Store): ClaimsQueryable {
         return [[row]];
       }
       if (sql.includes("SELECT * FROM claim_submission ORDER BY")) return [[...store.submissions]];
-      if (sql.includes("UPDATE $id SET") && sql.includes("principal")) {
+      if (sql.startsWith("UPDATE $id SET") && sql.includes("WHERE status = $status")) {
         const row = store.submissions.find((item) => String(item.id) === idStr);
-        if (row) {
+        if (!row || row.status !== vars.status || row.portal_stage === "final" || row.updated_at !== vars.updatedAt) return [[]];
+        if (sql.includes("claim_items =")) {
           Object.assign(row, {
+            claim_items: vars.claimItems,
             principal: vars.principal,
+            fixed_interest: vars.fixedInterest,
             rate_segments: vars.rateSegments,
             interest_start: vars.interestStart,
             interest_end: vars.interestEnd,
             interest_method: vars.interestMethod,
             penalty: vars.penalty,
             statement: vars.statement,
-            status: "draft",
           });
         }
-        return [[row].filter(Boolean)];
-      }
-      if (sql.includes("UPDATE $id SET") && sql.includes("status = \"submitted\"")) {
-        const row = store.submissions.find((item) => String(item.id) === idStr);
-        if (row) {
+        if (sql.includes('status = "submitted"')) {
           row.status = "submitted";
+          row.portal_stage = "submitted";
           row.submitted_at = row.submitted_at ?? new Date().toISOString();
         }
-        return [[row].filter(Boolean)];
+        row.updated_at = new Date().toISOString();
+        return [[row]];
       }
+
       if (sql.includes("FROM claim_attachment WHERE submission_id")) {
         return [store.attachments.filter((item) => String(item.submission_id) === submissionStr)];
       }
@@ -545,6 +546,7 @@ describe("claims-portal routes", () => {
       },
     );
     const cookie = (open.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const fileName = "采购合同.pdf";
     const pdfBytes = new TextEncoder().encode("%PDF-1.4 mock");
     const upload = await app.request(
       `/api/claims-portal/case-a/${minted.tokenPlaintext}/attachments`,
@@ -556,7 +558,7 @@ describe("claims-portal routes", () => {
         },
         body: JSON.stringify({
           attachmentType: "contract",
-          fileName: "a.pdf",
+          fileName,
           contentType: "application/pdf",
           byteSize: pdfBytes.byteLength,
           bytesBase64: Buffer.from(pdfBytes).toString("base64"),
@@ -590,7 +592,8 @@ describe("claims-portal routes", () => {
     expect(download.status).toBe(200);
     expect(download.headers.get("content-type")).toBe("application/pdf");
     expect(download.headers.get("cache-control")).toContain("no-store");
-    expect(download.headers.get("content-disposition")).toContain("a.pdf");
+    expect(download.headers.get("content-disposition")).toContain(`filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    expect(download.headers.get("x-content-type-options")).toBe("nosniff");
     expect(await download.text()).toBe("%PDF-1.4 mock");
   });
 

@@ -25,6 +25,7 @@
     "@embedpdf/fonts-sc": "1.0.0",
     "@mastra/core": "^1.36.0",
     "@modelcontextprotocol/sdk": "^1.30.0",
+    "@remix-run/multipart-parser": "1.1.2",
     "@surreal-ck/shared": "workspace:*",
     "hono": "^4.12.14",
     "jose": "^6.1.3",

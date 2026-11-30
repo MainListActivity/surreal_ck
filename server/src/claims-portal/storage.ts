@@ -24,7 +24,7 @@ function mapAttachmentStorageUploadError(status: number | null, detail = ""): Ht
     return new HttpError(507, "attachment-storage-full", "附件存储空间不足，请稍后重试");
   }
   if (status === 413 || /entity ?too ?large/i.test(detail)) {
-    return new HttpError(413, "attachment-too-large", "附件超出大小限制");
+    return new HttpError(413, "attachment-too-large", "单个附件不得超过 20MB");
   }
   return new HttpError(502, "attachment-upload-failed", "附件上传失败，请稍后重试");
 }
@@ -120,17 +120,14 @@ export function createCloudflareApiAttachmentStorage(
     const response = await fetch(url, {
       method: "GET",
       headers: { Authorization: `Bearer ${config.secretAccessKey}` },
+    }).catch(() => {
+      throw new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");
     });
     if (response.status === 404) {
-      throw new HttpError(404, "attachment-object-missing", "Attachment object not found in storage");
+      throw new HttpError(404, "attachment-object-missing", "附件文件已无法读取，请联系案件管理人");
     }
     if (!response.ok) {
-      const detail = await response.text().catch(() => "");
-      throw new HttpError(
-        502,
-        "attachment-download-failed",
-        `R2 download failed (${response.status})${detail ? `: ${detail.slice(0, 200)}` : ""}`,
-      );
+      throw new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");
     }
     const body = new Uint8Array(await response.arrayBuffer());
     const contentType = response.headers.get("content-type") || "application/octet-stream";
@@ -165,7 +162,7 @@ export function createS3AttachmentStorage(config: ClaimsAttachmentConfig): Claim
       const file = client.file(key);
       const exists = await file.exists();
       if (!exists) {
-        throw new HttpError(404, "attachment-object-missing", "Attachment object not found in storage");
+        throw new HttpError(404, "attachment-object-missing", "附件文件已无法读取，请联系案件管理人");
       }
       const body = new Uint8Array(await file.arrayBuffer());
       const stat = await file.stat().catch(() => null);
@@ -176,8 +173,7 @@ export function createS3AttachmentStorage(config: ClaimsAttachmentConfig): Claim
       return { body, contentType, contentLength: body.byteLength };
     } catch (error) {
       if (error instanceof HttpError) throw error;
-      const message = error instanceof Error ? error.message : "unknown";
-      throw new HttpError(502, "attachment-download-failed", `R2 S3 download failed: ${message.slice(0, 200)}`);
+      throw new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");
     }
   }
 

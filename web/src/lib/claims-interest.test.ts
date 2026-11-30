@@ -1,11 +1,39 @@
 import { describe, expect, test } from "bun:test";
 import { DateTime } from "surrealdb";
 import {
+  buildPortalInterestDraft,
+  hasCompleteClaimRateSegment,
   listClaimSubmissions,
   listInterestCalculations,
   parseRateSegmentsJson,
   recalculateSubmission,
 } from "./claims-interest";
+
+test("仅本金或仅填写计息区间时不发送利率，忽略旧版空区间的默认分段", () => {
+  expect(hasCompleteClaimRateSegment({ annual_rate: 0.06, start: null, end: null })).toBe(false);
+  expect(buildPortalInterestDraft({ start: "", end: "", segmentsJson: "" })).toEqual({
+    ok: true,
+    fields: { interest_start: null, interest_end: null, interest_method: null },
+  });
+  expect(buildPortalInterestDraft({ start: "2026-01-01", end: "2026-02-01", segmentsJson: "" })).toEqual({
+    ok: true,
+    fields: { interest_start: "2026-01-01T00:00:00.000Z", interest_end: "2026-02-01T00:00:00.000Z", interest_method: null },
+  });
+});
+
+test("主动填写年利率与有效日期后才生成计息分段", () => {
+  const input = { annualRate: 0, segmentsJson: "", start: "2026-01-01", end: "2026-02-01" };
+  expect(buildPortalInterestDraft({ ...input, end: "" })).toMatchObject({ ok: false });
+  expect(buildPortalInterestDraft(input)).toMatchObject({
+    ok: true, fields: { rate_segments: [{ annual_rate: 0, start: input.start, end: input.end }], interest_method: "simple" },
+  });
+  expect(buildPortalInterestDraft({ start: "", end: "", segmentsJson: JSON.stringify([
+    { annual_rate: 0.05, start: input.start, end: input.end },
+    { annual_rate: 0.08, start: input.end, end: "2026-03-01" },
+  ]) })).toMatchObject({
+    ok: true, fields: { interest_start: "2026-01-01T00:00:00.000Z", interest_end: "2026-03-01T00:00:00.000Z" },
+  });
+});
 import type { SurrealConn } from "./surreal";
 
 type Call = { kind: "query"; sql: string } | { kind: "create"; table: string; data: Record<string, unknown> };

@@ -1,3 +1,57 @@
+import { roundCents } from "./claims-interest";
+
+export const CLAIM_ATTACHMENT_LABELS = {
+  contract: "合同协议",
+  statement: "对账/申报明细",
+  judgment: "裁判文书",
+  invoice: "发票/回单",
+  other: "其他材料",
+} as const;
+
+export type ClaimAttachmentType = keyof typeof CLAIM_ATTACHMENT_LABELS;
+export const MAX_CLAIM_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+
+export function isClaimAttachmentType(value: unknown): value is ClaimAttachmentType {
+  return typeof value === "string" && Object.hasOwn(CLAIM_ATTACHMENT_LABELS, value);
+}
+
+export const CLAIM_NATURE_LABELS = {
+  ordinary: "普通债权",
+  employee: "职工债权",
+  secured: "有财产担保债权",
+  construction_priority: "建设工程价款优先受偿权",
+  tax: "税收债权",
+  other: "其他",
+} as const;
+
+export type ClaimNature = keyof typeof CLAIM_NATURE_LABELS;
+
+export type ClaimItem = {
+  title: string;
+  nature: ClaimNature;
+  principal: number | null;
+  fixed_interest: number | null;
+  penalty: number | null;
+  priority_claim: string | null;
+  note: string | null;
+};
+
+export function isClaimNature(value: unknown): value is ClaimNature {
+  return typeof value === "string" && Object.hasOwn(CLAIM_NATURE_LABELS, value);
+}
+
+export function summarizeClaimItems(items: readonly ClaimItem[]) {
+  function sum(field: "principal" | "fixed_interest" | "penalty"): number | null {
+    let total: number | null = null;
+    for (const item of items) {
+      const amount = item[field];
+      if (amount !== null) total = (total ?? 0) + amount;
+    }
+    return total === null ? null : roundCents(total);
+  }
+  return { principal: sum("principal"), fixed_interest: sum("fixed_interest"), penalty: sum("penalty") };
+}
+
 export const CLAIM_PROGRESS_LABELS = {
   submitted: "已提交",
   accepted: "已受理",
@@ -9,6 +63,49 @@ export const CLAIM_PROGRESS_LABELS = {
 } as const;
 
 export type ClaimProgressStage = keyof typeof CLAIM_PROGRESS_LABELS;
+
+export type ClaimPortalSubmission = {
+  id: string | null;
+  rosterId: string | null;
+  identityCode: string | null;
+  claimItems: ClaimItem[] | null;
+  principal: number | null;
+  fixedInterest: number | null;
+  rateSegments: Record<string, unknown>[] | null;
+  interestStart: string | null;
+  interestEnd: string | null;
+  interestMethod: string | null;
+  penalty: number | null;
+  statement: string | null;
+  status: string | null;
+  portalStage: ClaimProgressStage | null;
+  submittedAt: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+};
+
+export type ClaimPortalAttachment = {
+  id: string | null;
+  submissionId: string | null;
+  attachmentType: ClaimAttachmentType | null;
+  fileName: string | null;
+  contentType: string | null;
+  byteSize: number | null;
+  uploadedAt: string | null;
+  createdAt: string | null;
+};
+
+export type ClaimPortalSupplement = {
+  id: string | null;
+  submissionId: string | null;
+  direction: string | null;
+  body: string | null;
+  actor: string | null;
+  createdAt: string | null;
+  dueAt: string | null;
+  requestId: string | null;
+  attachmentIds: string[];
+};
 
 export type PublishedClaimDecision = {
   version: number;
@@ -32,6 +129,26 @@ export function publicClaimStage(value: unknown, submissionStatus: unknown): Cla
   if (submissionStatus === "closed") return "final";
   if (submissionStatus === "submitted" || submissionStatus === "needs_info") return submissionStatus;
   return null;
+}
+
+export function canAmendClaim(status: unknown, stage: unknown): boolean {
+  return (status === "submitted" || status === "needs_info") && stage !== "final";
+}
+
+const beijingTime = new Intl.DateTimeFormat("sv-SE", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hourCycle: "h23",
+});
+
+export function formatClaimPortalTime(value: string | null | undefined): string {
+  const timestamp = value ? Date.parse(value) : NaN;
+  return Number.isFinite(timestamp) ? beijingTime.format(timestamp) : "—";
 }
 
 export type ClaimProgressEvent = {

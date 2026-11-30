@@ -56,6 +56,8 @@
     pending?.kind === "ledger" ? ledgerFields : rosterFields,
   );
   const pendingSpec = $derived(pending?.kind === "ledger" ? LEDGER_FIELD_SPEC : ROSTER_FIELD_SPEC);
+  const inferSubjectType = $derived(pending?.kind === "roster" && !Object.values(pending.choice).includes("subject_type"));
+  const fileAccept = ".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.csv,text/csv";
 
   /** 解析文件并给出建议映射；不直接导入，先让用户确认列映射。 */
   async function prepareImport(kind: ImportKind, file: File | undefined) {
@@ -169,7 +171,7 @@
     </header>
 
     <p class="hint">
-      先下载模板填写，再导入。须先导名册，再导账面。企业行必须填对接联系人；识别码不能为空或重复；账面识别码必须已在名册。错误会指出 Excel 行号（表头为第 1 行）。
+      支持 XLSX 和 UTF-8 CSV。请先导入债权人名册，再导入企业账面。企业行须填写对接联系人，识别码须唯一，账面识别码须已在名册。错误提示会标出行号（表头为第 1 行）。
     </p>
 
     <section class="panel">
@@ -179,8 +181,7 @@
         <li><strong>企业账面</strong>：{describeClaimsFieldSpec(LEDGER_FIELD_SPEC)}</li>
       </ul>
       <p class="requirements-note">
-        表头需与官方字段一致（顺序不限，多余列忽略）。若你的文件使用常见同义表头（例如「类型」「债权人名称」「识别码」），
-        选择文件后会在下方出现列映射确认，确认映射后同样按官方字段校验导入。
+        可使用官方字段名或常见同义表头，例如「类型」「债权人名称」「识别码」。选择文件后请确认列映射，多余列可忽略。
       </p>
     </section>
 
@@ -194,7 +195,7 @@
           class="file-input"
           bind:this={rosterInput}
           type="file"
-          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          accept={fileAccept}
           disabled={busy}
           onchange={handleRosterChange}
         />
@@ -214,7 +215,7 @@
           class="file-input"
           bind:this={ledgerInput}
           type="file"
-          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+          accept={fileAccept}
           disabled={busy}
           onchange={handleLedgerChange}
         />
@@ -262,6 +263,9 @@
         </table>
         {#if pending.detection.unmapped.length}
           <p class="requirements-note">未识别的列：{pending.detection.unmapped.map((item) => `第 ${item.index + 1} 列「${item.header}」`).join("、")}</p>
+        {/if}
+        {#if inferSubjectType}
+          <p class="requirements-note">当前未映射「主体类型」，导入时会根据识别码和名称推断。符合企业统一社会信用代码格式或名称含企业特征的行归为企业，其余归为个人。</p>
         {/if}
         {#if mappingError}
           <p class="status error" role="alert">{mappingError}</p>

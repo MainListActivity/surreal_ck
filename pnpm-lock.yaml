@@ -62,6 +62,9 @@ importers:
       '@modelcontextprotocol/sdk':
         specifier: ^1.30.0
         version: 1.30.0(zod@4.3.6)
+      '@remix-run/multipart-parser':
+        specifier: 1.1.2
+        version: 1.1.2
       '@surreal-ck/shared':
         specifier: workspace:*
         version: link:../shared
@@ -1046,6 +1049,12 @@ packages:
 
   '@posthog/types@1.376.0':
     resolution: {integrity: sha512-gbFfxCuZDs/D4QZMwdE+smD1jsuqgGpS6yKGHZZ19foxMy8RYHsU1E47iG1b88n/uN02fAabLibVwuxLtq8juw==}
+
+  '@remix-run/headers@1.1.1':
+    resolution: {integrity: sha512-pIUErNdqYYx8zCVqMcLfZbrXC8BDufMliG2wvaYy57LJKz5OvkYHrqXl5yMlDcM/dac+DpM36A4nOzGx60ZfGg==}
+
+  '@remix-run/multipart-parser@1.1.2':
+    resolution: {integrity: sha512-LECkecmc1rmiF73uYxzoBLZOlLX+gTKmYz05yVgxljp+ePrjynKGVtniT797Tc5uo8gBRtoRqpkESmXAm0s8Ng==}
 
   '@revolist/revogrid@4.21.4':
     resolution: {integrity: sha512-DJ/ni5mZWcdtsRotNw4tJWO78NHYDs7cghSpqrsKHa2C3nQx4EVIg5K8/Ac9epG8hz0/Llj6ROZfcKUicogPNg==}
@@ -4557,6 +4566,12 @@ snapshots:
       '@posthog/types': 1.376.0
 
   '@posthog/types@1.376.0': {}
+
+  '@remix-run/headers@1.1.1': {}
+
+  '@remix-run/multipart-parser@1.1.2':
+    dependencies:
+      '@remix-run/headers': 1.1.1
 
   '@revolist/revogrid@4.21.4': {}
 

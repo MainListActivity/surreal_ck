@@ -18,7 +18,7 @@ describe("claims-portal validation", () => {
   test("附件类型 / MIME / 大小超限拒绝", () => {
     expect(() =>
       assertAttachmentMeta({
-        attachmentType: "invoice",
+        attachmentType: "unknown",
         fileName: "a.pdf",
         contentType: "application/pdf",
         byteSize: 10,
@@ -51,5 +51,59 @@ describe("claims-portal validation", () => {
         byteSize: 100,
       }).attachmentType,
     ).toBe("judgment");
+  });
+
+  test("按允许的扩展名回退，归一化 CSV 和 JPEG MIME", () => {
+    const csv = "text/csv";
+    for (const [fileName, contentType, expected] of [
+      ["材料.DOCX", "", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+      ["明细.XLSX", "application/octet-stream", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+      ["旧明细.xls", undefined, "application/vnd.ms-excel"],
+      ["明细.CSV", "text/plain; charset=UTF-8", csv],
+      ["明细.csv", "application/vnd.ms-excel", csv],
+      ["明细.csv", "application/csv", csv],
+      ["回单.JPG", "image/jpg", "image/jpeg"],
+    ] as const) {
+      expect(assertAttachmentMeta({ attachmentType: "invoice", fileName, contentType, byteSize: 10 }))
+        .toMatchObject({ attachmentType: "invoice", fileName, contentType: expected });
+    }
+  });
+
+  test("回退拒绝不支持的扩展名、明确不符的 MIME 与伪装路径", () => {
+    const attachment = { attachmentType: "other", byteSize: 1 };
+    for (const [fileName, contentType] of [
+      ["明细.xlsx.html", "application/octet-stream"],
+      ["明细.xlsx", "text/html"],
+      ["明细.csv", "application/pdf"],
+      ["明细.txt", "text/plain"],
+      ["回单.pdf", "application/octet-stream"],
+    ]) {
+      expect(() => assertAttachmentMeta({ ...attachment, fileName, contentType }))
+        .toThrow("请上传 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS 或 CSV 文件");
+    }
+    expect(() => assertAttachmentMeta({ ...attachment, fileName: "../明细.csv", contentType: "" }))
+      .toThrow("请使用 512 字以内且不含路径或控制字符的文件名");
+  });
+
+  test("多笔债权按明细汇总，保留未填固定利息与显式的零", () => {
+    const draft = normalizeDraft({
+      principal: 10000,
+      fixed_interest: 20,
+      penalty: 50,
+      claim_items: [
+        { title: " 货款 ", nature: "ordinary", principal: 10.1 },
+        { title: "工程款", nature: "construction_priority", principal: 20.2, penalty: 0, priority_claim: "工程价款" },
+      ],
+    });
+    expect(draft).toMatchObject({
+      principal: 30.3, fixed_interest: null, penalty: 0, rate_segments: null,
+      claim_items: [{ title: "货款" }, { priority_claim: "工程价款" }],
+    });
+    expect(normalizeDraft({ principal: 100, fixed_interest: 20, penalty: 10 }))
+      .toMatchObject({ claim_items: null, principal: 100, fixed_interest: 20, penalty: 10 });
+    expect(() => normalizeDraft({ claim_items: [{ title: "税款", nature: "tax", fixed_interest: -1 }] }))
+      .toThrow("第 1 笔债权固定利息须填写大于或等于 0 的数字");
+    expect(() => normalizeDraft({ claim_items: [{ title: "税款", nature: "unknown" }] }))
+      .toThrow("请选择第 1 笔债权的债权性质");
   });
 });
