@@ -51,7 +51,7 @@ test("源站目标预算在业务处理前拒绝请求，窗口过期后恢复",
   expect((await app.request(path, { method: "POST" })).status).toBe(200);
 });
 
-test("边缘超限先于 origin 转发，预算键不含邀请凭证", async () => {
+test("边缘超限先于 origin 转发，覆盖公告且预算键不含邀请凭证", async () => {
   const keys: string[] = [];
   const limiter = { limit: async ({ key }: { key: string }) => {
     keys.push(key);
@@ -63,19 +63,29 @@ test("边缘超限先于 origin 转发，预算键不含邀请凭证", async () 
     PUBLIC_ENTRY_LIMIT: limiter,
     PUBLIC_MEETING_LIMIT: limiter,
   };
-  for (const path of [
-    "/api/claims-portal/workspace/private-token/session",
-    "/api/meeting/roster/verify",
+  for (const [path, method] of [
+    ["/api/claims-portal/workspace/private-token/session", "POST"],
+    ["/api/meeting/roster/verify", "POST"],
+    ["/api/public/announcements/case-a?summary=1", "GET"],
   ]) {
     const request = new Request("https://app.example" + path, {
-      method: "POST", headers: { "cf-connecting-ip": "192.0.2.1" },
+      method, headers: { "cf-connecting-ip": "192.0.2.1" },
     });
     const response = await edge.fetch(request, env);
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("60");
   }
-  expect(keys).toEqual(["claims:192.0.2.1", "roster:192.0.2.1"]);
+  expect(keys).toEqual(["claims:192.0.2.1", "roster:192.0.2.1", "announcements:192.0.2.1"]);
 
+});
+
+test("公开公告全文与摘要共享源站限流预算", async () => {
+  const { traffic } = createPublicProtection({ enabled: true, source: () => "192.0.2.1" });
+  const app = new Hono().use("*", traffic).get("/api/public/announcements/:slug", (c) => c.json({}));
+  const path = "/api/public/announcements/case-a";
+  for (let i = 0; i < 120; i++) expect((await app.request(path)).status).toBe(200);
+  expect((await app.request(`${path}?summary=1`)).status).toBe(429);
+  expect((await app.request("/api/public/announcements/case-b")).status).toBe(200);
 });
 
 test("试用申请仅在通过校验后转发，联系人放入联系字段", async () => {

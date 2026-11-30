@@ -2,6 +2,8 @@
   Cache-Control: no-store
 /auth/*
   Content-Security-Policy: frame-ancestors 'self' https://www.maplayer.top
+/claims/*
+  Referrer-Policy: no-referrer
 /.well-known/oauth-protected-resource*
   Access-Control-Allow-Origin: *
   Cache-Control: no-store

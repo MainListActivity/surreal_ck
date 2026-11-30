@@ -29,6 +29,8 @@ import { createInternalIdpRoutes } from "./routes/internal-idp";
 import { createMemberRoutes } from "./routes/members";
 import { createClaimsPortalRoutes } from "./routes/claims-portal";
 import { ClaimsPortalService } from "./claims-portal/service";
+import { createCreditorAnnouncementRoutes } from "./routes/creditor-announcements";
+import { createPublicAnnouncementReader } from "./creditor-announcements/public-reader";
 import { createSessionRoutes } from "./routes/session";
 import { createMeetingIceRoutes } from "./routes/meeting-ice";
 import { createMeetingSfuRoutes, createPrivateMeetingSfu } from "./routes/meeting-sfu";
@@ -464,6 +466,8 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     );
 
   const base = new Hono<AppBindings>();
+  const publicAnnouncements = createPublicAnnouncementReader();
+  const resolvePortalWorkspace = options.employeeWorkspaceResolver ?? resolveWorkspaceBySlug;
   const meetingEvidence = configuredMeetingEvidence();
   const recording = configuredTrackRecording();
   let roster: RosterMeetingService;
@@ -504,10 +508,17 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator), options.requireUser))
     .route("/", createWorkspaceRoutes(workspaceCreator, workspaceScope, options.requireUser, workspaceSettingsManager))
     .route("/", createMemberRoutes(memberManager, options.requireUser))
+    .route("/", createCreditorAnnouncementRoutes({
+      workspaceScope,
+      resolveWorkspace: resolvePortalWorkspace,
+      publicReader: publicAnnouncements,
+      requireUser: options.requireUser,
+    }))
     .route("/", createClaimsPortalRoutes({
       service: options.claimsPortalService ?? new ClaimsPortalService({
-        resolveWorkspace: options.employeeWorkspaceResolver ?? resolveWorkspaceBySlug,
+        resolveWorkspace: resolvePortalWorkspace,
       }),
+      getAnnouncementSummary: publicAnnouncements.summary,
       requireUser: options.requireUser,
     }))
     .route("/", createEmployeeRoutes({

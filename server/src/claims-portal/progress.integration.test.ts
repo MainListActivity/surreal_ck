@@ -2,12 +2,20 @@ import { afterEach, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import type { ClaimPortalAttachment, ClaimPortalSubmission } from "@surreal-ck/shared/claims-portal";
-import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
 import { StringRecordId, Surreal } from "surrealdb";
+import { Hono } from "hono";
+import type { CreditorAnnouncementChange, CreditorAnnouncementInput, ManagedCreditorAnnouncement } from "@surreal-ck/shared/creditor-announcements";
 import { ClaimsPortalService } from "./service";
 import { SESSION_COOKIE_NAME } from "./constants";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
+import { createCreditorAnnouncementRoutes } from "../routes/creditor-announcements";
+import { createCallerSession } from "../ai/caller-session";
+import { createPublicAnnouncementReader } from "../creditor-announcements/public-reader";
+import { createPublicProtection } from "../public-entry/protection";
 import { handleError } from "../middleware/error";
+import { HttpError } from "../http-error";
+import type { AppBindings } from "../hono-types";
 import type { GetObjectResult } from "./storage";
 
 const binary = process.env.SURREAL_BINARY;
@@ -62,8 +70,8 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
   for (const script of scripts.filter((entry) => entry.version <= maxVersion)) {
     await root.query(script.sql).collect();
   }
-  async function login(access: "admin" | "participant") {
-    const token = await new SignJWT({
+  function sign(access: "admin" | "participant") {
+    return new SignJWT({
       ns: namespace,
       db: database,
       ac: access,
@@ -76,6 +84,9 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
       .setExpirationTime("120s")
       .setProtectedHeader({ alg: "ES256", kid: "fixture" })
       .sign(privateKey);
+  }
+  async function login(access: "admin" | "participant") {
+    const token = await sign(access);
     const client = new Surreal();
     openClients.push(client);
     await client.connect(url);
@@ -94,8 +105,205 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
     }),
     checkDiskSpace: async () => Number.MAX_SAFE_INTEGER,
   });
-  return { root, database, login, service, scripts, objects };
+  const verify = (token: string) => jwtVerify(token, publicKey, { issuer });
+  return { root, database, login, service, scripts, objects, sign, verify, url, namespace };
 }
+
+forkTest("076：公告发布及更正隔离私有数据，申报门户返回置顶公告摘要", async () => {
+  const { root, database, scripts, service, sign, verify, url, namespace } = await fixture(75);
+  await root.query(`
+    CREATE creditor_roster:own SET name = "测试债权人", identity_code = "PRIVATE-IDENTITY", subject_type = "enterprise";
+    CREATE enterprise_ledger:own SET identity_code = "PRIVATE-IDENTITY", principal = 91234.56,
+      book_interest = 0, note = "账面密注";
+    CREATE claim_submission:own SET roster_id = creditor_roster:own, identity_code = "PRIVATE-IDENTITY",
+      status = "draft", principal = 100;
+  `).collect();
+  const migration = scripts.find(({ version }) => version === 76)!;
+  expect(migration.name).toBe("076-creditor-announcements.surql");
+  await root.query(migration.sql).collect();
+  const loadProof = async () => (await root.query<[string]>(
+    "SELECT VALUE secret FROM ONLY creditor_announcement_reader:origin;",
+  ))[0];
+  const originalProof = await loadProof();
+  await root.query(migration.sql).collect();
+  expect(await loadProof()).toBe(originalProof);
+  expect(await service.getSubmission({ workspaceDb: database, rosterId: "creditor_roster:own" })).toMatchObject({
+    submission: { status: "draft", principal: 100 },
+  });
+
+  const dbApi = new URL(url);
+  dbApi.protocol = "http:";
+  dbApi.pathname = `/api/${namespace}/${database}/internal/creditor-announcements`;
+  const direct = (proof: string) => fetch(dbApi, {
+    method: "POST", headers: { "content-type": "application/json", accept: "application/json" }, body: JSON.stringify({ proof }),
+  });
+  expect((await direct("invalid")).status).toBe(404);
+  const internal = await direct(originalProof);
+  expect(internal.status, await internal.text()).toBe(200);
+
+  const slug = "case-a";
+  const reader = createPublicAnnouncementReader({ url, namespace, loadProof });
+  const app = new Hono<AppBindings>().onError(handleError)
+    .use("*", createPublicProtection({ enabled: true, source: () => "127.0.0.1" }).traffic)
+    .route("/", createCreditorAnnouncementRoutes({
+      workspaceScope: { async resolveCollaborationScope(input) {
+        return input.workspaceSlug === slug && input.dbName === database && input.subject === "participant"
+          ? { kind: "participant", scope: { db: database, ac: "participant" } } : { kind: "forbidden" };
+      } },
+      resolveWorkspace: async (value) => value === slug ? { dbName: database } : null,
+      publicReader: reader,
+      openCallerSession: (token) => createCallerSession(token, { surrealUrl: url, logQueries: false }),
+      requireUser: () => async (c, next) => {
+        const token = c.req.header("authorization")?.slice("Bearer ".length);
+        if (!token) throw new HttpError(401, "oidc-missing", "请登录");
+        const { payload } = await verify(token);
+        c.set("user", { raw: payload, rawToken: token, subject: payload.sub! });
+        await next();
+      },
+    }))
+    .route("/", createClaimsPortalRoutes({ service, getAnnouncementSummary: reader.summary }));
+  const publicPath = `/api/public/announcements/${slug}`;
+  const adminPath = `/api/workspaces/${slug}/creditor-announcements`;
+  const headers = { authorization: `Bearer ${await sign("participant")}`, "content-type": "application/json" };
+  const { tokenPlaintext } = await service.mintToken({
+    workspaceDb: database, slug, rosterId: "creditor_roster:own", createdBy: "test-mint",
+  });
+  const portalPath = `/api/claims-portal/${slug}/${tokenPlaintext}`;
+  const base: CreditorAnnouncementInput = {
+    title: "受理公告", category: "acceptance", case_name: "测试破产案件", debtor_name: "测试债务人",
+    body_markdown: "## 申报事项\n请按期报送材料。", filing_deadline: "2098-12-31",
+    meeting_preview: "第一次债权人会议将另行通知", contact_info: "010-00000000",
+  };
+  async function create(input: typeof base) {
+    const response = await app.request(adminPath, { method: "POST", headers, body: JSON.stringify(input) });
+    expect(response.status).toBe(201);
+    return (await response.json() as { announcement: ManagedCreditorAnnouncement }).announcement;
+  }
+  function change(row: ManagedCreditorAnnouncement, changeInput: CreditorAnnouncementChange) {
+    return app.request(`${adminPath}/${encodeURIComponent(row.id)}/actions`, {
+      method: "POST", headers, body: JSON.stringify({ expected_updated_at: row.updated_at, change: changeInput }),
+    });
+  }
+  async function apply(row: ManagedCreditorAnnouncement, changeInput: CreditorAnnouncementChange) {
+    const response = await change(row, changeInput);
+    expect(response.status).toBe(200);
+    return (await response.json() as { announcement: ManagedCreditorAnnouncement }).announcement;
+  }
+  const publicList = () => app.request(publicPath).then((response) => response.json());
+  expect((await app.request(adminPath)).status).toBe(401);
+  expect((await app.request(adminPath.replace(slug, "other-case"), { headers })).status).toBe(403);
+  expect(await publicList()).toEqual({ announcements: [] });
+
+  const draft = await create(base);
+  expect(draft).toMatchObject({ status: "draft", pinned: false, version: 1, published_at: null });
+  await create({ ...base, title: "未发布草稿" });
+  const edited = await apply(draft, {
+    action: "edit", content: { ...base, title: "已编辑的受理公告", contact_info: null },
+  });
+  expect(edited.contact_info).toBeNull();
+  expect(await publicList()).toEqual({ announcements: [] });
+  const first = await apply(edited, { action: "publish" });
+  const pinned = await apply(first, { action: "pin", pinned: true });
+  expect((await change(first, { action: "archive" })).status).toBe(409);
+
+  const accidentalLink = `https://example.test/claims/${slug}/${tokenPlaintext}`;
+  const rejected = await app.request(adminPath, { method: "POST", headers, body: JSON.stringify({ ...base, contact_info: accidentalLink }) });
+  expect(rejected.status).toBe(400);
+  await root.query(`
+    CREATE creditor_announcement:direct SET title = "后来公告", case_name = $caseName, debtor_name = $debtor,
+      category = "general", status = "published", published_at = time::now(), body_markdown = $body;
+  `, { caseName: base.case_name, debtor: base.debtor_name, body: `错误粘贴 [专属链接](${accidentalLink})` }).collect();
+
+  const list = await publicList();
+  expect(list).toEqual({ announcements: [
+    {
+      ...base, title: edited.title, contact_info: null, pinned: true, version: 1, published_at: expect.any(String),
+    },
+    {
+      title: "后来公告", category: "general", case_name: base.case_name, debtor_name: base.debtor_name,
+      body_markdown: "错误粘贴 [专属链接](［专属申报链接已隐藏］)", filing_deadline: null,
+      meeting_preview: null, contact_info: null, pinned: false, version: 1, published_at: expect.any(String),
+    },
+  ] });
+  for (const privateValue of ["未发布草稿", "PRIVATE-IDENTITY", "账面密注", "created_by", "token_hash", tokenPlaintext]) {
+    expect(JSON.stringify(list)).not.toContain(privateValue);
+  }
+
+  const content = { ...base, category: "correction" as const, title: "受理更正公告", contact_info: "010-88888888" };
+  const revisions = await Promise.all([change(pinned, { action: "revise", content }), change(pinned, { action: "revise", content })]);
+  expect(revisions.map((response) => response.status).sort()).toEqual([200, 409]);
+  const corrected = (await revisions.find((response) => response.ok)!.json() as { announcement: ManagedCreditorAnnouncement }).announcement;
+  expect(corrected).toMatchObject({ status: "published", category: "correction", version: 2, pinned: true });
+  expect((await app.request(adminPath, { headers }).then((response) => response.json())))
+    .toMatchObject({ announcements: expect.arrayContaining([{ ...pinned, status: "archived", pinned: false, updated_at: expect.any(String) }]) });
+  expect(await publicList()).toMatchObject({ announcements: [{ title: corrected.title, version: 2 }, { title: "后来公告" }] });
+
+  const summary = {
+    title: content.title, case_name: content.case_name, debtor_name: content.debtor_name, filing_deadline: content.filing_deadline,
+    meeting_preview: content.meeting_preview, contact_info: content.contact_info, path: `/announcements/${slug}`,
+  };
+  expect(await app.request(`${publicPath}?summary=1`).then((response) => response.json())).toEqual({ announcement: summary });
+  const open = await app.request(`${portalPath}/session`, {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ name: "测试债权人", identityCode: "PRIVATE-IDENTITY" }),
+  });
+  expect(open.status).toBe(200);
+  expect(await open.json()).toMatchObject({ announcement: summary });
+  const cookie = open.headers.get("set-cookie")!.split(";")[0]!;
+  const readPortal = () => app.request(`${portalPath}/submission`, { headers: { cookie } }).then((response) => response.json());
+  expect(await readPortal()).toMatchObject({ announcement: summary });
+  const saved = await app.request(`${portalPath}/submission`, {
+    method: "PUT", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ principal: 150 }),
+  });
+  expect(saved.status).toBe(200);
+  expect(await saved.json()).toMatchObject({ announcement: summary });
+
+  await root.query(`
+    CREATE creditor_roster:waiting SET name = "待补正债权人", identity_code = "WAITING", subject_type = "enterprise";
+    CREATE creditor_roster:reviewing SET name = "待定债权人", identity_code = "REVIEWING", subject_type = "enterprise";
+    CREATE creditor_roster:decided SET name = "已有结论债权人", identity_code = "DECIDED", subject_type = "enterprise";
+    CREATE claim_submission:waiting SET roster_id = creditor_roster:waiting, identity_code = "WAITING", status = "needs_info";
+    CREATE claim_submission:reviewing SET roster_id = creditor_roster:reviewing, identity_code = "REVIEWING", status = "submitted";
+    CREATE claim_submission:decided SET roster_id = creditor_roster:decided, identity_code = "DECIDED",
+      status = "submitted", portal_stage = "under_review";
+    CREATE user:fixture_admin SET subject = "admin", email = "admin@example.test", kind = "human", is_admin = true;
+    CREATE roster_meeting:first SET title = "第一次会议", roster_sheet = sheet:fixture, display_field = "name",
+      status = "closed", admission = "direct", created_by = "admin", scheduled_at = d"2026-10-20T09:00:00Z";
+    CREATE roster_meeting:second SET title = "第二次会议", roster_sheet = sheet:fixture, display_field = "name",
+      status = "open", admission = "direct", created_by = "admin", scheduled_at = d"2026-11-20T09:00:00Z";
+  `).collect();
+  const admin = await createCallerSession(await sign("admin"), { surrealUrl: url, logQueries: false });
+  openClients.push(admin);
+  for (const version of [1, 2]) {
+    await admin.query(`CREATE claim_decision SET submission_id = claim_submission:decided, version = $version,
+      confirmed_principal = 100, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 10, reason = "测试结论";`, { version }).collect();
+  }
+  const progress = await app.request(`${adminPath}/progress`, { headers });
+  expect(progress.status).toBe(200);
+  expect(await progress.json()).toEqual({ progress: {
+    publishedAnnouncements: 2, latestFilingDeadline: base.filing_deadline, rosterSize: 4,
+    externalSubmitted: 3, needsInfo: 1, pendingDecision: 1, publishedDecisions: 1, rosterMeetingCount: 2,
+    latestOpenMeeting: { title: "第二次会议", scheduledAt: expect.stringMatching(/^2026-11-20T09:00:00/) },
+  } });
+
+  const unpinned = await apply(corrected, { action: "pin", pinned: false });
+  expect(await publicList()).toMatchObject({ announcements: [{ title: corrected.title }, { title: "后来公告" }] });
+  const unpublished = await apply(unpinned, { action: "unpublish" });
+  expect(unpublished).toMatchObject({ status: "draft", pinned: false, published_at: null });
+  await apply(unpublished, { action: "archive" });
+  const latestSummary = { title: "后来公告", path: `/announcements/${slug}` };
+  expect(await readPortal()).toMatchObject({ announcement: latestSummary });
+  const form = new FormData();
+  form.set("attachmentType", "contract");
+  form.set("file", new File(["测试材料"], "合同.pdf", { type: "application/pdf" }));
+  expect((await app.request(`${portalPath}/attachments`, { method: "POST", headers: { cookie }, body: form })).status).toBe(200);
+  const submitted = await app.request(`${portalPath}/submission/submit`, {
+    method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ principal: 150 }),
+  });
+  expect(submitted.status).toBe(200);
+  expect(await submitted.json()).toMatchObject({ announcement: latestSummary });
+  expect(await app.request("/api/public/announcements/nonexistent").then((response) => response.json())).toEqual({ announcements: [] });
+}, 30000);
 
 forkTest("升级已有工作区：保留申报与补正历史，并处理 v1 重复有效链接", async () => {
   const { root, database, service, scripts } = await fixture(63);

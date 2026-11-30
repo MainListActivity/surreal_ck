@@ -678,12 +678,14 @@ describe("workspace template scripts", () => {
     expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
-  test("075：债权申报明细迁移紧接名册会议网关", async () => {
+  test("076：债权人公告迁移紧接 075 申报明细", async () => {
     const scripts = await loadTemplateScripts();
-    expect(scripts.filter(({ version }) => version === 74 || version === 75).map(({ name }) => name)).toEqual([
+    expect(scripts.filter(({ version }) => version >= 74 && version <= 76).map(({ name }) => name)).toEqual([
       "074-roster-meeting-gateway.surql",
       "075-claims-portal-multiclaim.surql",
+      "076-creditor-announcements.surql",
     ]);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
   test("068 在既有元素字段修正和门户迁移后放宽模板列数组", async () => {

@@ -12,6 +12,7 @@
   import PlaceholderScreen from "./screens/PlaceholderScreen.svelte";
   import DiscoverScreen from "./screens/DiscoverScreen.svelte";
   import ClaimsPortalScreen from "./screens/ClaimsPortalScreen.svelte";
+  import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
   import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
   import QuotaOperationsScreen from "./screens/QuotaOperationsScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
@@ -40,6 +41,7 @@
       || value.kind === "form-success"
       || value.kind === "discover"
       || value.kind === "claims-portal"
+      || value.kind === "public-announcements"
     );
   }
 
@@ -119,16 +121,7 @@
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
   async function ensureWorkspace(): Promise<void> {
     const r = route;
-    if (
-      r.kind === "login"
-      || r.kind === "callback"
-      || r.kind === "form"
-      || r.kind === "form-success"
-      || r.kind === "discover"
-      || r.kind === "claims-portal"
-      || r.kind === "ops"
-      || r.kind === "billing-quota"
-    ) {
+    if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota") {
       return;
     }
 
@@ -175,17 +168,7 @@
   onMount(() => {
     syncRoute();
 
-    if (route.kind === "login" || route.kind === "callback") {
-      ready = true;
-      return;
-    }
-
-    if (
-      route.kind === "form"
-      || route.kind === "form-success"
-      || route.kind === "discover"
-      || route.kind === "claims-portal"
-    ) {
+    if (isPublicRoute(route)) {
       // 公开路由不强制登录；已登录访客静默刷新 token，让 evaluate 可走成员路径。
       ready = true;
       if (route.kind === "discover" && isAuthenticated()) void refreshSession();
@@ -240,7 +223,13 @@
 {:else if route.kind === "discover"}
   <DiscoverScreen onlogin={() => navigateTo("/auth/login")} />
 {:else if route.kind === "claims-portal"}
-  <ClaimsPortalScreen slug={route.slug} token={route.token} />
+  {#key route.slug + "/" + route.token}
+    <ClaimsPortalScreen slug={route.slug} token={route.token} />
+  {/key}
+{:else if route.kind === "public-announcements"}
+  {#key route.slug}
+    <PublicAnnouncementsScreen slug={route.slug} />
+  {/key}
 {:else if ready && isAuthenticated()}
   {#if route.kind === "ops"}
     <QuotaOperationsScreen
