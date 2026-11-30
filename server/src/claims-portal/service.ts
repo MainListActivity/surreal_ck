@@ -1,6 +1,18 @@
 import { DateTime, isRetryableConflict, RecordId, StringRecordId } from "surrealdb";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { claimProgressStage, publicClaimStage, type ClaimProgressEvent, type ClaimProgressStage, type PublishedClaimDecision } from "@surreal-ck/shared/claims-portal";
+import {
+  canAmendClaim,
+  claimProgressStage,
+  isClaimAttachmentType,
+  publicClaimStage,
+  type ClaimItem,
+  type ClaimPortalAttachment,
+  type ClaimPortalSubmission,
+  type ClaimPortalSupplement,
+  type ClaimProgressEvent,
+  type ClaimProgressStage,
+  type PublishedClaimDecision,
+} from "@surreal-ck/shared/claims-portal";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { toIsoDateTimeString, toStringRecordId, toSurrealNone } from "../db/surreal-values";
@@ -26,6 +38,7 @@ import {
 import {
   assertAttachmentMeta,
   normalizeDraft,
+  type NormalizedDraft,
   type SubmissionDraftInput,
 } from "./validation";
 
@@ -33,9 +46,11 @@ export type ClaimsQueryable = {
   query: (sql: string, vars?: Record<string, unknown>) => Promise<unknown>;
 };
 
+type PortalWorkspace = { dbName: string; name?: string };
+
 export type ClaimsPortalDeps = {
   getSession?: (workspaceDb: string) => Promise<ClaimsQueryable>;
-  resolveWorkspace?: (slug: string) => Promise<{ dbName: string } | null>;
+  resolveWorkspace?: (slug: string) => Promise<PortalWorkspace | null>;
   getPepper?: () => string | null;
   getAttachmentConfig?: () => ReturnType<typeof getClaimsAttachmentConfig>;
   /** 注入存储实现；缺省按附件配置创建（CF API 或 S3）。 */
@@ -69,7 +84,9 @@ type SubmissionRow = {
   id?: unknown;
   roster_id?: unknown;
   identity_code?: unknown;
+  claim_items?: ClaimItem[];
   principal?: unknown;
+  fixed_interest?: unknown;
   rate_segments?: unknown;
   interest_start?: unknown;
   interest_end?: unknown;
@@ -129,7 +146,7 @@ function rowsOf<T>(result: unknown): T[] {
 function requirePepper(getPepper: () => string | null): string {
   const pepper = getPepper();
   if (!pepper) {
-    throw new HttpError(501, "claims-portal-not-configured", "CLAIMS_PORTAL_TOKEN_PEPPER is not configured");
+    throw new HttpError(501, "claims-portal-not-configured", "债权申报门户暂未启用，请联系案件管理人");
   }
   return pepper;
 }
@@ -157,7 +174,7 @@ function requireAttachmentConfig(getConfig: () => ReturnType<typeof getClaimsAtt
     throw new HttpError(
       501,
       "attachment-storage-not-configured",
-      "CLAIMS_ATTACHMENT_* env keys are incomplete",
+      "附件上传暂不可用，请稍后重试或联系案件管理人",
     );
   }
   return config;
@@ -224,7 +241,7 @@ async function precheckTokenQuota(db: ClaimsQueryable, workspaceDb: string, requ
 
 export class ClaimsPortalService {
   private readonly getSession: (workspaceDb: string) => Promise<ClaimsQueryable>;
-  private readonly resolveWorkspace: (slug: string) => Promise<{ dbName: string } | null>;
+  private readonly resolveWorkspace: (slug: string) => Promise<PortalWorkspace | null>;
   private readonly getPepper: () => string | null;
   private readonly getAttachmentConfig: () => ReturnType<typeof getClaimsAttachmentConfig>;
   private readonly createStorage: (
@@ -243,12 +260,16 @@ export class ClaimsPortalService {
     this.now = deps.now ?? (() => Date.now());
   }
 
-  async resolveWorkspaceDb(slug: string): Promise<string> {
+  async resolvePortalWorkspace(slug: string): Promise<PortalWorkspace> {
     const workspace = await this.resolveWorkspace(slug);
     if (!workspace?.dbName) {
-      throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
+      throw new HttpError(404, "workspace-not-found", "案件不存在或暂未开放申报");
     }
-    return workspace.dbName;
+    return workspace;
+  }
+
+  async resolveWorkspaceDb(slug: string): Promise<string> {
+    return (await this.resolvePortalWorkspace(slug)).dbName;
   }
 
   async mintToken(input: {
@@ -582,9 +603,9 @@ export class ClaimsPortalService {
     workspaceDb: string;
     rosterId: string;
   }): Promise<{
-    submission: Record<string, unknown> | null;
-    attachments: Array<Record<string, unknown>>;
-    supplements: Array<Record<string, unknown>>;
+    submission: ClaimPortalSubmission | null;
+    attachments: ClaimPortalAttachment[];
+    supplements: ClaimPortalSupplement[];
     progress: { stage: ClaimProgressStage | null; events: ClaimProgressEvent[] };
     decisions: PublishedClaimDecision[];
   }> {
@@ -602,7 +623,7 @@ export class ClaimsPortalService {
     const attachments = rowsOf<AttachmentRow>(
       await db.query(
         `SELECT id, submission_id, attachment_type, file_name, content_type, byte_size, uploaded_at, created_at
-         FROM claim_attachment WHERE submission_id = $submission;`,
+         FROM claim_attachment WHERE submission_id = $submission ORDER BY uploaded_at ASC, id ASC;`,
         { submission: new StringRecordId(submissionId) },
       ),
     );
@@ -675,10 +696,10 @@ export class ClaimsPortalService {
     body: string;
     requestId?: unknown;
     attachmentIds?: unknown;
-  }): Promise<Record<string, unknown>> {
+  }): Promise<ClaimPortalSupplement> {
     const body = typeof input.body === "string" ? input.body.trim() : "";
     if (body.length === 0 || body.length > 4000) {
-      throw new HttpError(400, "claims-supplement-invalid", "Supplement reply must be 1-4000 characters");
+      throw new HttpError(400, "claims-supplement-invalid", "请填写 1 至 4000 字的补正回复");
     }
     const db = await this.getSession(input.workspaceDb);
     const [submissionRows, rosterRows] = await Promise.all([
@@ -694,10 +715,10 @@ export class ClaimsPortalService {
     const submission = firstRow<SubmissionRow>(submissionRows);
     const roster = firstRow<RosterRow>(rosterRows);
     if (!submission?.id) {
-      throw new HttpError(404, "claims-submission-not-found", "Submission not found");
+      throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
-    if (publicClaimStage(submission.portal_stage, submission.status) === "final") {
-      throw new HttpError(409, "claims-submission-locked", "Closed submissions cannot accept supplement replies");
+    if (submission.status === "closed" || submission.portal_stage === "final") {
+      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再回复补正要求");
     }
     const submissionId = new StringRecordId(idOf(submission.id)!);
     const requestId = input.requestId === undefined ? undefined : supplementRecord(input.requestId, "claim_supplement");
@@ -725,7 +746,7 @@ export class ClaimsPortalService {
     }
     const actor = typeof roster?.name === "string" && roster.name.length > 0
       ? roster.name
-      : (typeof roster?.identity_code === "string" ? roster.identity_code : "creditor");
+      : (typeof roster?.identity_code === "string" ? roster.identity_code : "债权人");
     const created = firstRow<SupplementRow>(
       await db.query(
         `INSERT INTO claim_supplement {
@@ -747,7 +768,7 @@ export class ClaimsPortalService {
       ),
     );
     if (!created?.id) {
-      throw new HttpError(500, "claims-supplement-failed", "Failed to record supplement reply");
+      throw new HttpError(500, "claims-supplement-failed", "回复未能保存，请稍后重试");
     }
     return this.serializeSupplement(created);
   }
@@ -756,102 +777,110 @@ export class ClaimsPortalService {
     workspaceDb: string;
     rosterId: string;
     draft: SubmissionDraftInput;
-  }): Promise<Record<string, unknown>> {
+  }): Promise<ClaimPortalSubmission> {
     const normalized = normalizeDraft(input.draft);
     const db = await this.getSession(input.workspaceDb);
-    const existing = firstRow<SubmissionRow>(
-      await db.query(
-        `SELECT id, status, portal_stage FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
-        { roster: new StringRecordId(input.rosterId) },
-      ),
-    );
-    if (!existing?.id) {
-      throw new HttpError(404, "claims-submission-not-found", "Submission draft not found");
+    const existing = await this.findSubmissionForWrite(db, input.rosterId);
+    if (existing.status === "closed" || existing.portal_stage === "final") {
+      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再修改申报明细");
     }
     if (existing.status !== "draft") {
-      throw new HttpError(409, "claims-submission-locked", "Submitted claims cannot be edited as draft");
+      throw new HttpError(409, "claims-submission-locked", "已提交的申报请通过「追加/修改申报明细」更新");
     }
-
-    // JS null → Surreal NULL，option<> 字段与 type::datetime 会 500；用 toSurrealNone → NONE。
-    const updated = firstRow<SubmissionRow>(
-      await db.query(
-        `UPDATE $id SET
-          principal = $principal,
-          rate_segments = $rateSegments,
-          interest_start = $interestStart,
-          interest_end = $interestEnd,
-          interest_method = $interestMethod,
-          penalty = $penalty,
-          statement = $statement,
-          status = "draft",
-          updated_at = time::now()
-        WHERE status = "draft" RETURN AFTER;`,
-        {
-          id: new StringRecordId(idOf(existing.id)!),
-          principal: toSurrealNone(normalized.principal),
-          rateSegments: toSurrealNone(normalized.rate_segments),
-          interestStart: toSurrealNone(
-            normalized.interest_start ? new DateTime(normalized.interest_start) : null,
-          ),
-          interestEnd: toSurrealNone(
-            normalized.interest_end ? new DateTime(normalized.interest_end) : null,
-          ),
-          interestMethod: toSurrealNone(normalized.interest_method),
-          penalty: toSurrealNone(normalized.penalty),
-          statement: toSurrealNone(normalized.statement),
-        },
-      ),
-    );
-    if (!updated) {
-      throw new HttpError(409, "claims-submission-locked", "Submitted claims cannot be edited as draft");
-    }
-    return this.serializeSubmissionForCreditor(updated);
+    return this.writeSubmission(db, existing, normalized, false);
   }
 
   async submit(input: {
     workspaceDb: string;
     rosterId: string;
-  }): Promise<Record<string, unknown>> {
+    draft?: SubmissionDraftInput;
+  }): Promise<ClaimPortalSubmission> {
     const db = await this.getSession(input.workspaceDb);
-    const existing = firstRow<SubmissionRow>(
-      await db.query(
-        `SELECT * FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
-        { roster: new StringRecordId(input.rosterId) },
-      ),
-    );
-    if (!existing?.id) {
-      throw new HttpError(404, "claims-submission-not-found", "Submission not found");
+    const existing = await this.findSubmissionForWrite(db, input.rosterId);
+    const firstSubmit = existing.status === "draft";
+    if (!firstSubmit && !input.draft) return this.serializeSubmissionForCreditor(existing);
+    if (existing.portal_stage === "final" || (!firstSubmit && !canAmendClaim(existing.status, existing.portal_stage))) {
+      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再修改申报明细");
     }
-    if (existing.status !== "draft") return this.serializeSubmissionForCreditor(existing);
-    if (typeof existing.principal !== "number") {
-      throw new HttpError(400, "claims-submit-incomplete", "principal is required before submit");
+    const normalized = input.draft ? normalizeDraft(input.draft) : undefined;
+    const items = normalized ? normalized.claim_items : existing.claim_items;
+    const incomplete = items?.findIndex((item) => !item.title.trim() || item.principal == null) ?? -1;
+    if (incomplete >= 0) {
+      throw new HttpError(400, "claims-submit-incomplete", `请填写第 ${incomplete + 1} 笔债权的名称和本金`);
     }
-    const submissionId = idOf(existing.id)!;
+    if (typeof (normalized ? normalized.principal : existing.principal) !== "number") {
+      throw new HttpError(400, "claims-submit-incomplete", "请填写申报本金后再提交");
+    }
     const attachments = rowsOf<AttachmentRow>(
       await db.query(
-        `SELECT id FROM claim_attachment WHERE submission_id = $submission;`,
-        { submission: new StringRecordId(submissionId) },
+        `SELECT id FROM claim_attachment WHERE submission_id = $submission LIMIT 1;`,
+        { submission: new StringRecordId(idOf(existing.id)!) },
       ),
     );
     if (attachments.length < 1) {
-      throw new HttpError(400, "claims-submit-needs-attachment", "At least one attachment is required");
+      throw new HttpError(400, "claims-submit-needs-attachment", "请至少上传一份申报附件后再提交");
     }
+    return this.writeSubmission(db, existing, normalized, firstSubmit);
+  }
 
-    const updated = firstRow<SubmissionRow>(
-      await db.query(
-        `UPDATE $id SET
-          status = "submitted",
-          portal_stage = "submitted",
-          portal_stage_by = "creditor",
-          submitted_at = IF submitted_at = NONE THEN time::now() ELSE submitted_at END,
-          updated_at = time::now()
-        WHERE status = "draft" RETURN AFTER;`,
-        { id: new StringRecordId(submissionId) },
-      ),
-    );
-    if (!updated) {
-      throw new HttpError(409, "claims-submission-locked", "申报状态已变化，请重新加载");
+  private async findSubmissionForWrite(db: ClaimsQueryable, rosterId: string): Promise<SubmissionRow> {
+    const existing = firstRow<SubmissionRow>(await db.query(
+      `SELECT * FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
+      { roster: new StringRecordId(rosterId) },
+    ));
+    if (!existing?.id) {
+      throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
+    return existing;
+  }
+
+  private async writeSubmission(
+    db: ClaimsQueryable,
+    existing: SubmissionRow,
+    draft: NormalizedDraft | undefined,
+    firstSubmit: boolean,
+  ): Promise<ClaimPortalSubmission> {
+    const changed = () => new HttpError(409, "claims-submission-locked", "申报状态或内容已变化，请刷新后重试");
+    // 提交与明细写入共用一次有条件更新；追加申报保留首次提交时间与管理人进度。
+    const result = await db.query(
+      `UPDATE $id SET
+        ${draft ? `claim_items = $claimItems,
+        principal = $principal,
+        fixed_interest = $fixedInterest,
+        rate_segments = $rateSegments,
+        interest_start = $interestStart,
+        interest_end = $interestEnd,
+        interest_method = $interestMethod,
+        penalty = $penalty,
+        statement = $statement,` : ""}
+        ${firstSubmit ? `status = "submitted",
+        portal_stage = "submitted",
+        portal_stage_by = "creditor",
+        submitted_at = submitted_at ?? time::now(),` : ""}
+        updated_at = time::now()
+      WHERE status = $status AND (portal_stage ?? "") != "final" AND updated_at = $updatedAt RETURN AFTER;`,
+      {
+        id: new StringRecordId(idOf(existing.id)!),
+        status: existing.status,
+        updatedAt: existing.updated_at,
+        ...(draft && {
+          claimItems: toSurrealNone(draft.claim_items),
+          principal: toSurrealNone(draft.principal),
+          fixedInterest: toSurrealNone(draft.fixed_interest),
+          rateSegments: toSurrealNone(draft.rate_segments),
+          interestStart: draft.interest_start ? new DateTime(new Date(draft.interest_start).toISOString()) : undefined,
+          interestEnd: draft.interest_end ? new DateTime(new Date(draft.interest_end).toISOString()) : undefined,
+          interestMethod: toSurrealNone(draft.interest_method),
+          penalty: toSurrealNone(draft.penalty),
+          statement: toSurrealNone(draft.statement),
+        }),
+      },
+    ).catch((cause: unknown) => {
+      if (isRetryableConflict(cause)) throw changed();
+      throw cause;
+    });
+    const updated = firstRow<SubmissionRow>(result);
+    if (!updated?.id) throw changed();
     return this.serializeSubmissionForCreditor(updated);
   }
 
@@ -869,7 +898,7 @@ export class ClaimsPortalService {
     storageKey?: string;
     /** 设为 true 时跳过「必须有附件存储配置」检查（仅单测元数据路径）。 */
     allowWithoutStorageConfig?: boolean;
-  }): Promise<Record<string, unknown>> {
+  }): Promise<ClaimPortalAttachment> {
     if (!input.allowWithoutStorageConfig) {
       requireAttachmentConfig(this.getAttachmentConfig);
     }
@@ -882,15 +911,15 @@ export class ClaimsPortalService {
     const db = await this.getSession(input.workspaceDb);
     const submission = firstRow<SubmissionRow>(
       await db.query(
-        `SELECT id, status FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
+        `SELECT id, status, portal_stage FROM claim_submission WHERE roster_id = $roster LIMIT 1;`,
         { roster: new StringRecordId(input.rosterId) },
       ),
     );
     if (!submission?.id) {
-      throw new HttpError(404, "claims-submission-not-found", "Submission not found");
+      throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
     if (submission.status === "closed" || submission.portal_stage === "final") {
-      throw new HttpError(409, "claims-submission-locked", "Closed submissions cannot accept attachments");
+      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再上传附件");
     }
     const submissionId = idOf(submission.id)!;
     const storageKey =
@@ -921,7 +950,7 @@ export class ClaimsPortalService {
       ),
     );
     if (!created?.id) {
-      throw new HttpError(500, "claims-attachment-create-failed", "Failed to register attachment metadata");
+      throw new HttpError(500, "claims-attachment-create-failed", "附件未能登记，请稍后重新上传");
     }
     return this.serializeAttachment(created);
   }
@@ -961,11 +990,11 @@ export class ClaimsPortalService {
     contentType: unknown;
     byteSize: unknown;
     bytes?: Uint8Array;
-  }): Promise<Record<string, unknown>> {
+  }): Promise<ClaimPortalAttachment> {
     const config = requireAttachmentConfig(this.getAttachmentConfig);
     // 请求体还包含编码和元数据，附件上限按解码后的字节执行。
     if (input.bytes && input.bytes.byteLength > MAX_ATTACHMENT_BYTES) {
-      throw new HttpError(413, "attachment-too-large", "附件超出大小限制");
+      throw new HttpError(413, "attachment-too-large", "单个附件不得超过 20MB");
     }
     const meta = assertAttachmentMeta({
       attachmentType: input.attachmentType,
@@ -974,10 +1003,10 @@ export class ClaimsPortalService {
       byteSize: input.byteSize,
     });
     if (!input.bytes || input.bytes.byteLength === 0) {
-      throw new HttpError(400, "attachment-bytes-required", "Attachment bytes are required");
+      throw new HttpError(400, "attachment-bytes-required", "请选择有内容的附件文件");
     }
     if (input.bytes.byteLength !== meta.byteSize) {
-      throw new HttpError(400, "claims-attachment-size-mismatch", "byte_size does not match uploaded bytes");
+      throw new HttpError(400, "claims-attachment-size-mismatch", "附件大小与实际文件不一致，请重新上传");
     }
 
     const db = await this.getSession(input.workspaceDb);
@@ -988,10 +1017,10 @@ export class ClaimsPortalService {
       ),
     );
     if (!submission?.id) {
-      throw new HttpError(404, "claims-submission-not-found", "Submission not found");
+      throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
     if (submission.status === "closed" || submission.portal_stage === "final") {
-      throw new HttpError(409, "claims-submission-locked", "Closed submissions cannot accept attachments");
+      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再上传附件");
     }
     const submissionId = idOf(submission.id)!;
     const attachmentId = crypto.randomUUID();
@@ -1037,18 +1066,21 @@ export class ClaimsPortalService {
       ),
     );
     if (!created?.id) {
-      throw new HttpError(500, "claims-attachment-create-failed", "Failed to register attachment metadata");
+      throw new HttpError(500, "claims-attachment-create-failed", "附件未能登记，请稍后重新上传");
     }
     return this.serializeAttachment(created);
   }
 
-  async managerListSubmissions(input: { workspaceDb: string }): Promise<Array<Record<string, unknown>>> {
+  async managerListSubmissions(input: { workspaceDb: string }): Promise<Array<ClaimPortalSubmission & { managerNote: string | null }>> {
     requirePepper(this.getPepper);
     const db = await this.getSession(input.workspaceDb);
     const rows = rowsOf<SubmissionRow>(
       await db.query(`SELECT * FROM claim_submission ORDER BY updated_at DESC;`),
     );
-    return rows.map((row) => this.serializeSubmission(row));
+    return rows.map((row) => ({
+      ...this.serializeSubmissionForCreditor(row),
+      managerNote: typeof row.manager_note === "string" ? row.manager_note : null,
+    }));
   }
 
   /**
@@ -1073,12 +1105,12 @@ export class ClaimsPortalService {
       ),
     );
     if (!row?.id || typeof row.storage_key !== "string" || row.storage_key.length === 0) {
-      throw new HttpError(404, "claims-attachment-not-found", "Attachment not found");
+      throw new HttpError(404, "claims-attachment-not-found", "未找到该附件");
     }
     // 对象键必须属于本 workspace，防止跨库串读。
     const expectedPrefix = `claims/${input.workspaceDb}/`;
     if (!row.storage_key.startsWith(expectedPrefix)) {
-      throw new HttpError(403, "claims-attachment-workspace-mismatch", "Attachment does not belong to this workspace");
+      throw new HttpError(403, "claims-attachment-workspace-mismatch", "该附件不属于当前案件");
     }
 
     const storage = this.createStorage(config);
@@ -1109,12 +1141,14 @@ export class ClaimsPortalService {
     return this.managerDownload(input);
   }
 
-  private serializeSubmission(row: SubmissionRow): Record<string, unknown> {
+  private serializeSubmissionForCreditor(row: SubmissionRow): ClaimPortalSubmission {
     return {
       id: idOf(row.id),
       rosterId: idOf(row.roster_id),
       identityCode: typeof row.identity_code === "string" ? row.identity_code : null,
+      claimItems: Array.isArray(row.claim_items) ? row.claim_items : null,
       principal: typeof row.principal === "number" ? row.principal : null,
+      fixedInterest: typeof row.fixed_interest === "number" ? row.fixed_interest : null,
       rateSegments: Array.isArray(row.rate_segments) ? row.rate_segments : null,
       interestStart: asDateMs(row.interest_start) !== null ? toIso(asDateMs(row.interest_start)!) : null,
       interestEnd: asDateMs(row.interest_end) !== null ? toIso(asDateMs(row.interest_end)!) : null,
@@ -1122,24 +1156,14 @@ export class ClaimsPortalService {
       penalty: typeof row.penalty === "number" ? row.penalty : null,
       statement: typeof row.statement === "string" ? row.statement : null,
       status: typeof row.status === "string" ? row.status : null,
+      portalStage: claimProgressStage(row.portal_stage),
       submittedAt: asDateMs(row.submitted_at) !== null ? toIso(asDateMs(row.submitted_at)!) : null,
-      managerNote: typeof row.manager_note === "string" ? row.manager_note : null,
       createdAt: asDateMs(row.created_at) !== null ? toIso(asDateMs(row.created_at)!) : null,
       updatedAt: asDateMs(row.updated_at) !== null ? toIso(asDateMs(row.updated_at)!) : null,
     };
   }
 
-  /**
-   * 债权人可见的申报序列化：管理人笔记 managerNote 是内部字段，
-   * 与账面数据 / 重算快照一样不出现在债权人响应里。
-   */
-  private serializeSubmissionForCreditor(row: SubmissionRow): Record<string, unknown> {
-    const full = this.serializeSubmission(row);
-    delete full.managerNote;
-    return full;
-  }
-
-  private serializeSupplement(row: SupplementRow): Record<string, unknown> {
+  private serializeSupplement(row: SupplementRow): ClaimPortalSupplement {
     return {
       id: idOf(row.id),
       submissionId: idOf(row.submission_id),
@@ -1153,11 +1177,11 @@ export class ClaimsPortalService {
     };
   }
 
-  private serializeAttachment(row: AttachmentRow): Record<string, unknown> {
+  private serializeAttachment(row: AttachmentRow): ClaimPortalAttachment {
     return {
       id: idOf(row.id),
       submissionId: idOf(row.submission_id),
-      attachmentType: typeof row.attachment_type === "string" ? row.attachment_type : null,
+      attachmentType: isClaimAttachmentType(row.attachment_type) ? row.attachment_type : null,
       fileName: typeof row.file_name === "string" ? row.file_name : null,
       contentType: typeof row.content_type === "string" ? row.content_type : null,
       byteSize: typeof row.byte_size === "number" ? row.byte_size : null,

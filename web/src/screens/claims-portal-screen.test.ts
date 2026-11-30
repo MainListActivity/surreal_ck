@@ -8,36 +8,36 @@ const screen = read("./ClaimsPortalScreen.svelte");
 const turnstile = read("../components/PublicTurnstile.svelte");
 const compact = (source: string) => source.replace(/\s+/g, " ");
 
-function lockPredicate(): (status: unknown) => boolean {
-  const match = screen.match(/function isSubmissionLocked\(status: [^)]*\): boolean \{([\s\S]*?)\n {2}\}/);
-  expect(match).not.toBeNull();
-  return new Function("status", match![1]!) as (status: unknown) => boolean;
-}
-
-describe("外部债权人门户填报解锁（JJI-014）", () => {
-  test("submission.status 为 draft / null / undefined 时可编辑；submitted / closed 等非草稿状态锁定", () => {
-    const locked = lockPredicate();
-    expect([locked("draft"), locked(null), locked(undefined)]).toEqual([false, false, false]);
-    expect([locked("submitted"), locked("closed"), locked("final")]).toEqual([true, true, true]);
-    expect(screen).toContain("submitted = isSubmissionLocked(submission.status);");
-    expect(screen).not.toContain('submitted = submission.status !== "draft"');
+describe("外部债权人门户填报", () => {
+  test("明细字段、汇总、草稿反馈和追加申报入口齐全", () => {
+    for (const text of ["+ 添加一笔债权", "债权性质", "总申报本金", "固定利息合计", "担保或优先权主张", "追加/修改申报明细", "重新提交申报", "草稿已保存 ·"]) {
+      expect(screen).toContain(text);
+    }
+    expect(screen).toContain('let rateAnnual = $state<number>();');
+    expect(screen).toContain('canAmendClaim(submission?.status, progress.stage)');
   });
 
-  test("草稿字段与保存草稿只受 submitted 锁定；附件与提交另需真实持有 writeToken", () => {
+  test("附件、补正和提交需要单独安全验证，草稿可直接保存", () => {
     const source = compact(screen);
-    for (const field of ["principal", "interestStart", "interestEnd"]) {
-      expect(source).toContain(`bind:value={${field}} disabled={busy || submitted}`);
-    }
-    expect(source).toContain('disabled={busy || submitted} onclick={() => void saveDraft()}');
+    expect(source).toContain('<fieldset class="claim-fields" disabled={formLocked}>');
+    expect(source).toContain('disabled={formLocked} onclick={() => void saveDraft()}');
     expect(source).toContain("const writeBlocked = $derived(challengeRequired && !writeToken);");
     expect(source).toContain("disabled={busy || supplementBusy || writeBlocked || attachmentsLocked}");
-    expect(source).toContain("disabled={busy || supplementBusy || writeBlocked || submitted} onclick={() => void submitClaim()}");
+    expect(source).toContain("disabled={formLocked || writeBlocked} onclick={() => void submitClaim()}");
     expect(source.match(/"x-turnstile-token": writeToken/g)).toHaveLength(3);
+  });
+
+  test("申报附件与补正附件使用相同的格式和中文分类", () => {
+    expect(screen).toContain(".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv");
+    expect(screen).toContain("单文件最大 20MB");
+    expect(screen.match(/accept=\{attachmentAccept\}/g)).toHaveLength(2);
+    expect(screen).toContain('CLAIM_ATTACHMENT_LABELS[item.attachmentType ?? "other"]');
+    expect(screen).toContain('form.set("attachmentType", type)');
   });
 
   test("open → form：会话成功后不再重置已卸载的 open widget，write widget 独立绑定 writeToken/resetWrite", () => {
     const source = compact(screen);
-    expect(source).toContain('phase = "form"; await loadSubmission();');
+    expect(source).toContain('if (await loadSubmission()) { fillForm(submission); phase = "form"; }');
     expect(source).toContain('finally { if (phase === "open") resetTurnstile(); busy = false; }');
     expect(source).toContain("bind:token={turnstileToken} bind:reset={resetTurnstile}");
     expect(source).toContain("bind:token={writeToken} bind:reset={resetWrite}");

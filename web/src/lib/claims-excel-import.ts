@@ -38,7 +38,7 @@ export const LEDGER_EXPECTED_HEADERS = [
 ] as const;
 
 /** 缺少即拒绝整份文件的字段。 */
-export const ROSTER_REQUIRED_FIELDS = ["subject_type", "name", "identity_code"] as const;
+export const ROSTER_REQUIRED_FIELDS = ["name", "identity_code"] as const;
 export const LEDGER_REQUIRED_FIELDS = ["identity_code", "principal", "book_interest"] as const;
 
 /** 官方字段 key → 官方表头文案。 */
@@ -62,7 +62,7 @@ export const LEDGER_FIELD_LABELS: Record<string, string> = {
  * 常见同义表头 → 官方字段 key。
  *
  * 导入前界面用这张表给出建议映射，用户人工确认后才按映射导入；
- * 校验口径本身不放宽（值校验与必填规则保持不变）。
+ * 缺少主体类型列时按识别码与名称推断，已映射字段按原值校验。
  */
 export const ROSTER_FIELD_ALIASES: Record<string, readonly string[]> = {
   subject_type: ["主体类型", "类型", "债权人类型", "主体类别", "类别", "主体"],
@@ -98,7 +98,7 @@ export type ClaimsMappingDetection = {
   exact: boolean;
 };
 
-export type ClaimsSubjectType = "enterprise" | "person";
+export type ClaimsSubjectType = "enterprise" | "person" | "individual";
 
 export type ClaimsImportRejectedRow = {
   rowNumber: number;
@@ -141,7 +141,7 @@ export type ClaimsImportWriteResult = {
 };
 
 export const ROSTER_COLUMN_DEFS: GridColumnDef[] = [
-  { key: "subject_type", label: "主体类型", fieldType: "single_select", required: true, options: ["enterprise", "person"] },
+  { key: "subject_type", label: "主体类型", fieldType: "single_select", required: true, options: ["enterprise", "person", "individual"] },
   { key: "name", label: "名称", fieldType: "text", required: true },
   { key: "identity_code", label: "唯一识别码", fieldType: "text", required: true },
   { key: "contact_name", label: "对接联系人", fieldType: "text", required: false },
@@ -185,7 +185,14 @@ function mapSubjectType(raw: string): ClaimsSubjectType | null {
   const value = raw.trim();
   if (value === "企业" || value === "enterprise") return "enterprise";
   if (value === "个人" || value === "person") return "person";
+  if (value === "individual") return "individual";
   return null;
+}
+
+function inferSubjectType(identityCode: string, name: string): ClaimsSubjectType {
+  const isEnterpriseCode = /^9[1239][0-9A-HJ-NP-RTUW-Y]{16}$/iu.test(identityCode);
+  const isEnterpriseName = /公司|厂|有限|集团|合作社|事务所/u.test(name);
+  return isEnterpriseCode || isEnterpriseName ? "enterprise" : "individual";
 }
 
 const SCIENTIFIC_NOTATION_RE = /^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$/u;
@@ -418,6 +425,12 @@ export function validateRosterRows(
   existingIdentityCodes: ReadonlySet<string> = new Set(),
   mapping?: ClaimsFieldMapping,
 ): RosterValidateResult {
+  if (!mapping) {
+    const detected = detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC);
+    if (detected.columns.subject_type === undefined && detected.missing.length === 0) {
+      mapping = { columns: detected.columns };
+    }
+  }
   const resolved = resolveColumns(rows[0], ROSTER_FIELD_SPEC, mapping);
   if (!resolved.ok) {
     return {
@@ -442,7 +455,9 @@ export function validateRosterRows(
     const contactName = optionalText(cellAt(cells, indexes, "contact_name"));
     const contactChannel = optionalText(cellAt(cells, indexes, "contact_channel"));
 
-    const subjectType = mapSubjectType(subjectRaw);
+    const subjectType = indexes.subject_type === undefined
+      ? inferSubjectType(identityCode, name)
+      : mapSubjectType(subjectRaw);
     if (!subjectType) {
       rejected.push({ rowNumber, field: "subject_type", reason: "主体类型须为「企业」或「个人」" });
       continue;

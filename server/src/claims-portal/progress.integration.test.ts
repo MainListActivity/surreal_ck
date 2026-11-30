@@ -1,12 +1,14 @@
 import { afterEach, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
+import type { ClaimPortalAttachment, ClaimPortalSubmission } from "@surreal-ck/shared/claims-portal";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { Surreal } from "surrealdb";
+import { StringRecordId, Surreal } from "surrealdb";
 import { ClaimsPortalService } from "./service";
 import { SESSION_COOKIE_NAME } from "./constants";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
 import { handleError } from "../middleware/error";
+import type { GetObjectResult } from "./storage";
 
 const binary = process.env.SURREAL_BINARY;
 const forkTest = test.skipIf(!binary);
@@ -80,12 +82,19 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
     await client.authenticate(token);
     return client;
   }
+  const objects = new Map<string, GetObjectResult>();
   const service = new ClaimsPortalService({
     getSession: async () => ({ query: (sql, params) => root.query(sql, params).collect() }),
-    resolveWorkspace: async () => ({ dbName: database }),
+    resolveWorkspace: async () => ({ dbName: database, name: "测试破产案件" }),
     getPepper: () => "test-claims-portal-pepper-32bytes-min!!",
+    getAttachmentConfig: () => ({ accountId: "fixture", accessKeyId: "fixture", secretAccessKey: "fixture", bucket: "fixture", endpoint: "https://fixture.test" }),
+    createStorage: () => ({
+      async putObject({ key, bytes, contentType }) { objects.set(key, { body: bytes, contentType, contentLength: bytes.byteLength }); },
+      async getObject(key) { return objects.get(key)!; },
+    }),
+    checkDiskSpace: async () => Number.MAX_SAFE_INTEGER,
   });
-  return { root, database, login, service, scripts };
+  return { root, database, login, service, scripts, objects };
 }
 
 forkTest("升级已有工作区：保留申报与补正历史，并处理 v1 重复有效链接", async () => {
@@ -126,6 +135,139 @@ forkTest("安装债权模板包后可编辑补正话术，重新播种保留自�
     `SELECT body FROM claim_supplement_template WHERE key = "contract";`,
   ).collect();
   expect(rows).toEqual([{ body: "本案定制问法" }]);
+}, 30000);
+
+forkTest("075 增量升级保留历史申报、附件与名册，可更新旧版待补正记录", async () => {
+  const { root, database, service, scripts } = await fixture(74);
+  await root.query(`
+    CREATE creditor_roster:legacy SET name = "旧个人", identity_code = "LEGACY", subject_type = "person";
+    CREATE claim_submission:legacy SET roster_id = creditor_roster:legacy, identity_code = "LEGACY", status = "needs_info",
+      principal = 100, penalty = 5, statement = "旧申报说明", submitted_at = d"2025-03-01T00:00:00Z",
+      interest_start = d"2025-01-01T00:00:00Z", interest_end = d"2025-03-01T00:00:00Z", interest_method = "simple",
+      rate_segments = [{ start: "2025-01-01", end: "2025-03-01", annual_rate: 0.05 }];
+    CREATE claim_attachment:legacy SET submission_id = claim_submission:legacy, attachment_type = "judgment",
+      file_name = "裁判文书.pdf", content_type = "application/pdf", byte_size = 20,
+      storage_key = "fixture/legacy.pdf", uploaded_at = time::now();
+  `).collect();
+  const input = { workspaceDb: database, rosterId: "creditor_roster:legacy" };
+  const before = await service.getSubmission(input);
+  const migration = scripts.find(({ version }) => version === 75)!;
+  expect(migration.name).toBe("075-claims-portal-multiclaim.surql");
+  await root.query(migration.sql).collect();
+  await root.query(migration.sql).collect();
+  expect(await service.getSubmission(input)).toEqual(before);
+
+  const [legacy, individual] = await root.query<[string[], string[]]>(`
+    SELECT VALUE subject_type FROM creditor_roster:legacy;
+    CREATE creditor_roster:individual SET name = "新个人", identity_code = "IND", subject_type = "individual" RETURN VALUE subject_type;
+  `).collect();
+  expect(legacy).toEqual(["person"]);
+  expect(individual).toEqual(["individual"]);
+  await expect(root.query(`CREATE claim_submission SET roster_id = creditor_roster:legacy, identity_code = "LEGACY", status = "draft";`).collect())
+    .rejects.toThrow();
+  await expect(root.query("UPDATE claim_submission:legacy SET fixed_interest = -1;").collect()).rejects.toThrow();
+  expect(await service.submit({ ...input, draft: {
+    claim_items: [{ title: "补正后本金", nature: "other", principal: 110, fixed_interest: 8 }],
+  } })).toMatchObject({ id: "claim_submission:legacy", status: "needs_info", principal: 110, fixedInterest: 8, submittedAt: before.submission?.submittedAt });
+  expect((await service.getSubmission(input)).attachments).toEqual(before.attachments);
+}, 30000);
+
+forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁定已终结申报", async () => {
+  const { root, database, login, service, objects } = await fixture();
+  const rosterId = "creditor_roster:own";
+  await root.query(`CREATE creditor_roster:own SET name = "测试债权人", identity_code = "OWN", subject_type = "enterprise";`).collect();
+  const mint = await service.mintToken({ workspaceDb: database, slug: "case-a", createdBy: "admin", rosterId });
+  const app = createClaimsPortalRoutes({ service }).onError(handleError);
+  const base = `/api/claims-portal/case-a/${mint.tokenPlaintext}`;
+  const open = await app.request(`${base}/session`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "测试债权人", identityCode: "OWN" }),
+  });
+  expect(open.status).toBe(200);
+  const cookie = open.headers.get("set-cookie")!.split(";")[0];
+  const read = () => app.request(`${base}/submission`, { headers: { cookie } });
+  const submit = (body: unknown, draft = false) => app.request(`${base}/submission${draft ? "" : "/submit"}`, {
+    method: draft ? "PUT" : "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const upload = (fileName: string, mime: string, type: string) => {
+    const form = new FormData();
+    form.set("attachmentType", type);
+    form.set("file", new File(["测试材料"], fileName, { type: mime }));
+    return app.request(`${base}/attachments`, { method: "POST", headers: { cookie }, body: form });
+  };
+  const claimItems = [
+    { title: "设备货款", nature: "ordinary", principal: 100.05, fixed_interest: 10.25, penalty: 2.50 },
+    { title: "工程款", nature: "construction_priority", principal: 300.20, fixed_interest: 20, penalty: 5, priority_claim: "工程价款优先权", note: "截至受理日" },
+  ];
+  const payload = { claim_items: claimItems, principal: 9, fixed_interest: 8, penalty: 7, statement: "共两笔债权" };
+  const saved = await submit(payload, true);
+  expect(saved.status).toBe(200);
+  const draft = (await saved.json() as { submission: ClaimPortalSubmission }).submission;
+  expect(draft).toMatchObject({ status: "draft", principal: 400.25, fixedInterest: 30.25, penalty: 7.5, rateSegments: null, claimItems });
+  expect(draft.updatedAt).toBeTruthy();
+  const missing = await submit(payload);
+  expect(missing.status).toBe(400);
+  expect(await missing.json()).toMatchObject({ error: { code: "claims-submit-needs-attachment", message: "请至少上传一份申报附件后再提交" } });
+
+  for (const [name, mime] of [["材料.xlsx.html", "application/octet-stream"], ["材料.XLSX", "text/html"]]) {
+    const invalid = await upload(name, mime, "other");
+    expect(invalid.status).toBe(400);
+    expect(await invalid.json()).toMatchObject({ error: { code: "claims-attachment-mime-invalid" } });
+  }
+  expect(objects.size).toBe(0);
+
+  const accepted = [
+    ["合同.pdf", "application/pdf", "contract", "application/pdf"],
+    ["截图.png", "image/png", "other", "image/png"],
+    ["裁判文书.jpeg", "image/jpeg", "judgment", "image/jpeg"],
+    ["发票.JPG", "image/jpg", "invoice", "image/jpeg"],
+    ["合同.DOCX", "", "contract", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"],
+    ["对账.XLSX", "application/octet-stream", "statement", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+    ["回单.xls", "application/vnd.ms-excel", "invoice", "application/vnd.ms-excel"],
+    ["名册.csv", "text/plain", "statement", "text/csv"],
+  ] as const;
+  for (const [name, mime, type, canonical] of accepted) {
+    const response = await upload(name, mime, type);
+    expect({ name, status: response.status }).toEqual({ name, status: 200 });
+    expect(await response.json()).toMatchObject({ attachment: { fileName: name, contentType: canonical, attachmentType: type } });
+  }
+  expect([...objects.values()].map((object) => object.contentType)).toEqual(accepted.map((entry) => entry[3]));
+
+  const incomplete = await submit({ ...payload, claim_items: [...claimItems, { nature: "secured" }] });
+  expect(incomplete.status).toBe(400);
+  expect(await incomplete.json()).toMatchObject({ error: { code: "claims-submit-incomplete" } });
+  const first = await submit(payload);
+  expect(first.status).toBe(200);
+  const receipt = (await first.json() as { submission: ClaimPortalSubmission }).submission;
+  expect(receipt).toMatchObject({ id: draft.id, status: "submitted", portalStage: "submitted", claimItems });
+  const submission = new StringRecordId(receipt.id!);
+  const admin = await login("admin");
+  await admin.query(`CREATE claim_supplement SET submission_id = $submission, direction = "manager_request",
+    body = "请补充工资款", actor = "管理人", created_at = time::now();`, { submission }).collect();
+  const amendedItems = [...claimItems, { title: "工资款", nature: "employee", principal: 50 }];
+  const amended = await submit({ claim_items: amendedItems });
+  expect(amended.status).toBe(200);
+  expect(await amended.json()).toMatchObject({ submission: {
+    id: receipt.id, status: "submitted", portalStage: "needs_info", submittedAt: receipt.submittedAt,
+    principal: 450.25, fixedInterest: 30.25, penalty: 7.5, claimItems: amendedItems, rateSegments: null,
+  } });
+  const view = await read();
+  const data = await view.json() as { submission: ClaimPortalSubmission; attachments: ClaimPortalAttachment[]; progress: { events: { stage: string }[] } };
+  expect(data.attachments).toHaveLength(accepted.length);
+  expect(data.progress.events.map(({ stage }) => stage)).toEqual(["submitted", "accepted", "needs_info"]);
+  expect(JSON.stringify(data)).not.toContain("storageKey");
+
+  await admin.query(`
+    UPDATE $submission SET portal_stage = "under_review", portal_stage_by = "管理人";
+    CREATE claim_decision SET submission_id = $submission, version = 1, confirmed_principal = 450.25,
+      confirmed_interest = 30.25, confirmed_penalty = 7.5, unconfirmed_amount = 0, reason = "已审查";
+    UPDATE $submission SET portal_stage = "final", portal_stage_by = "管理人";
+  `, { submission }).collect();
+  for (const response of [await submit(payload), await upload("回单.csv", "text/csv", "invoice")]) {
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "claims-submission-locked" } });
+  }
+  expect(await (await read()).json()).toMatchObject({ submission: { principal: 450.25, claimItems: amendedItems, portalStage: "final" } });
+  expect(objects.size).toBe(accepted.length);
 }, 30000);
 
 forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、附件归属与幂等提交", async () => {

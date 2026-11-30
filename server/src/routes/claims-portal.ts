@@ -1,4 +1,12 @@
 import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+import {
+  MaxFileSizeExceededError,
+  MaxHeaderSizeExceededError,
+  MaxPartsExceededError,
+  MaxTotalSizeExceededError,
+  parseMultipartRequest,
+  type MultipartPart,
+} from "@remix-run/multipart-parser";
 import { bodyLimit } from "hono/body-limit";
 import { publicProtection } from "../public-entry/protection";
 import { Hono } from "hono";
@@ -9,6 +17,7 @@ import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
 import { ClaimsPortalService } from "../claims-portal/service";
+import type { SubmissionDraftInput } from "../claims-portal/validation";
 import { renderClaimRecordPdf } from "../claims-portal/record-pdf";
 import { MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE, SESSION_COOKIE_NAME } from "../claims-portal/constants";
 
@@ -22,6 +31,27 @@ export type ClaimsPortalRouteOptions = {
 const ATTACHMENT_REQUEST_OVERHEAD_BYTES = 64 * 1024;
 const MAX_MULTIPART_ATTACHMENT_REQUEST_BYTES = MAX_ATTACHMENT_BYTES + ATTACHMENT_REQUEST_OVERHEAD_BYTES;
 const MAX_JSON_ATTACHMENT_REQUEST_BYTES = 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3) + ATTACHMENT_REQUEST_OVERHEAD_BYTES;
+
+async function readMultipartAttachment(request: Request) {
+  const parts = new Map<string, MultipartPart>();
+  try {
+    // 读取请求中的原始 MIME，避免 Bun 根据文件名重推 File.type。
+    for await (const part of parseMultipartRequest(request, {
+      maxFileSize: MAX_ATTACHMENT_BYTES,
+      maxTotalSize: MAX_MULTIPART_ATTACHMENT_REQUEST_BYTES,
+      maxParts: 16,
+    })) {
+      if (part.name) parts.set(part.name, part);
+    }
+  } catch (error) {
+    if (error instanceof MaxFileSizeExceededError || error instanceof MaxTotalSizeExceededError
+        || error instanceof MaxPartsExceededError || error instanceof MaxHeaderSizeExceededError) {
+      throw new HttpError(413, "attachment-too-large", "附件请求超出大小限制，请选择单个 20MB 以内的文件");
+    }
+    throw new HttpError(400, "attachment-bytes-required", "附件读取失败，请重新选择文件");
+  }
+  return parts;
+}
 
 function assertAdminScope(user: AppBindings["Variables"]["user"], dbName: string): void {
   const raw = user.raw as { db?: unknown; ac?: unknown };
@@ -44,6 +74,14 @@ function readJsonBody(value: unknown): Record<string, unknown> {
     : {};
 }
 
+async function readSubmissionDraft(c: Context<AppBindings>): Promise<SubmissionDraftInput> {
+  const value: unknown = await c.req.json().catch(() => null);
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "claims-draft-invalid", "申报内容格式有误，请重新填写后提交");
+  }
+  return value;
+}
+
 export function createClaimsPortalRoutes(
   options: ClaimsPortalRouteOptions = {},
 ): Hono<AppBindings> {
@@ -55,7 +93,10 @@ export function createClaimsPortalRoutes(
   // ── 公开：债权人令牌入口 ──────────────────────────────────────────────
 
   const denied = () => new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);
-  routes.post("/api/claims-portal/:slug/:token/session", bodyLimit({ maxSize: 8192 }), async (c) => {
+  routes.post("/api/claims-portal/:slug/:token/session", bodyLimit({
+    maxSize: 8192,
+    onError: () => { throw new HttpError(413, "claims-open-invalid", "姓名或识别码过长，请核对后重试"); },
+  }), async (c) => {
     const slug = c.req.param("slug");
     const token = c.req.param("token");
     const body = readJsonBody(await c.req.json().catch(() => null));
@@ -69,7 +110,7 @@ export function createClaimsPortalRoutes(
           ? body.identity_code
           : "";
     if (!name.trim() || !identityCode.trim()) {
-      throw new HttpError(400, "claims-open-invalid", "name and identityCode are required");
+      throw new HttpError(400, "claims-open-invalid", "请填写姓名或名称及唯一识别码");
     }
 
     const opened = await (async () => {
@@ -97,7 +138,7 @@ export function createClaimsPortalRoutes(
   async function readPortalRecord(c: Context<AppBindings, "/api/claims-portal/:slug/:token/submission">) {
     const slug = c.req.param("slug");
     const token = c.req.param("token");
-    const workspaceDb = await service.resolveWorkspaceDb(slug);
+    const { dbName: workspaceDb, name } = await service.resolvePortalWorkspace(slug);
     const session = service.verifyPortalSession({
       cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
       slug,
@@ -109,10 +150,11 @@ export function createClaimsPortalRoutes(
       tokenId: session.tokenId,
       rosterId: session.rosterId,
     });
-    return service.getSubmission({
+    const record = await service.getSubmission({
       workspaceDb,
       rosterId: session.rosterId,
     });
+    return { record, workspaceName: name?.trim() || slug };
   }
 
   const verifyWrite: MiddlewareHandler<AppBindings, "/api/claims-portal/:slug/:token/*"> = async (c, next) => {
@@ -122,16 +164,16 @@ export function createClaimsPortalRoutes(
   };
 
   routes.get("/api/claims-portal/:slug/:token/submission", async (c) => {
-    const result = await readPortalRecord(c);
-    return c.json({ ok: true, ...result });
+    const { record } = await readPortalRecord(c);
+    return c.json({ ok: true, ...record });
   });
 
   routes.get("/api/claims-portal/:slug/:token/submission.pdf", async (c) => {
-    const record = await readPortalRecord(c);
+    const { record, workspaceName } = await readPortalRecord(c);
     if (!record.submission || record.submission.status === "draft") {
       throw new HttpError(409, "claims-not-submitted", "提交申报后才能下载往来记录");
     }
-    const pdf = await renderClaimRecordPdf(record, record.submission);
+    const pdf = await renderClaimRecordPdf(record, record.submission, workspaceName);
     return c.body(new Uint8Array(pdf), 200, {
       "Cache-Control": "private, no-store",
       "Content-Type": "application/pdf",
@@ -143,7 +185,6 @@ export function createClaimsPortalRoutes(
   routes.put("/api/claims-portal/:slug/:token/submission", async (c) => {
     const slug = c.req.param("slug");
     const token = c.req.param("token");
-    const body = readJsonBody(await c.req.json().catch(() => null));
     const workspaceDb = await service.resolveWorkspaceDb(slug);
     const session = service.verifyPortalSession({
       cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
@@ -159,7 +200,7 @@ export function createClaimsPortalRoutes(
     const submission = await service.saveDraft({
       workspaceDb,
       rosterId: session.rosterId,
-      draft: body,
+      draft: await readSubmissionDraft(c),
     });
     return c.json({ ok: true, submission });
   });
@@ -182,6 +223,7 @@ export function createClaimsPortalRoutes(
     const submission = await service.submit({
       workspaceDb,
       rosterId: session.rosterId,
+      draft: c.req.raw.body ? await readSubmissionDraft(c) : undefined,
     });
     return c.json({ ok: true, submission });
   });
@@ -231,11 +273,11 @@ export function createClaimsPortalRoutes(
     // 缺附件存储配置时先 fail-closed，不把 multipart/字节体读入内存再 501。
     service.assertAttachmentStorageConfigured();
     const contentType = c.req.header("content-type") ?? "";
-    const multipart = contentType.startsWith("multipart/form-data");
+    const multipart = contentType.toLowerCase().startsWith("multipart/form-data");
     const maxRequestBytes = multipart ? MAX_MULTIPART_ATTACHMENT_REQUEST_BYTES : MAX_JSON_ATTACHMENT_REQUEST_BYTES;
     const length = Number(c.req.header("content-length"));
     if (length > maxRequestBytes) {
-      throw new HttpError(413, "attachment-too-large", "附件请求超出大小限制");
+      throw new HttpError(413, "attachment-too-large", "单个附件不得超过 20MB");
     }
     const declaredBytes = Number.isSafeInteger(length) && length > 0 ? length : 0;
     await service.assertUploadDiskHeadroom(declaredBytes);
@@ -247,19 +289,23 @@ export function createClaimsPortalRoutes(
     let bytes: Uint8Array | undefined;
 
     if (multipart) {
-      const form = await c.req.parseBody();
-      attachmentType = form.attachmentType ?? form.attachment_type;
-      const file = form.file;
-      if (file instanceof File) {
-        fileName = file.name;
-        mime = file.type || form.contentType || form.content_type;
-        const buffer = new Uint8Array(await file.arrayBuffer());
-        bytes = buffer;
-        byteSize = buffer.byteLength;
+      const parts = await readMultipartAttachment(c.req.raw);
+      const field = (name: string) => {
+        const part = parts.get(name);
+        return part?.isText ? part.text : undefined;
+      };
+      attachmentType = field("attachmentType") ?? field("attachment_type");
+      const declaredMime = field("contentType") ?? field("content_type");
+      const file = parts.get("file");
+      if (file?.isFile) {
+        fileName = file.filename;
+        mime = file.headers["content-type"] ?? declaredMime;
+        bytes = file.bytes;
+        byteSize = file.size;
       } else {
-        fileName = form.fileName ?? form.file_name;
-        mime = form.contentType ?? form.content_type;
-        byteSize = form.byteSize ?? form.byte_size;
+        fileName = field("fileName") ?? field("file_name");
+        mime = declaredMime;
+        byteSize = field("byteSize") ?? field("byte_size");
       }
     } else {
       const body = readJsonBody(await c.req.json().catch(() => null));
@@ -298,7 +344,7 @@ export function createClaimsPortalRoutes(
         ? body.roster_id
         : "";
     if (!rosterId) {
-      throw new HttpError(400, "claims-roster-id-required", "rosterId is required");
+      throw new HttpError(400, "claims-roster-id-required", "请选择要发放申报链接的债权人");
     }
     const minted = await service.mintToken({
       workspaceDb,
@@ -365,13 +411,16 @@ export function createClaimsPortalRoutes(
       const workspaceDb = await service.resolveWorkspaceDb(slug);
       assertAdminScope(c.var.user, workspaceDb);
       const downloaded = await service.managerDownload({ workspaceDb, attachmentId });
-      const safeName = downloaded.fileName.replace(/["\r\n]/g, "_");
+      const fileName = downloaded.fileName.replace(/[/\\\r\n]/gu, "_");
+      const safeName = fileName.replace(/[^ -~]|"/gu, "_");
+      const encodedName = encodeURIComponent(fileName).replace(/[!'()*]/gu, (character) => `%${character.charCodeAt(0).toString(16)}`);
       return new Response(downloaded.body, {
         status: 200,
         headers: {
           "content-type": downloaded.contentType,
           "content-length": String(downloaded.byteSize),
-          "content-disposition": `attachment; filename="${safeName}"`,
+          "content-disposition": `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
+          "x-content-type-options": "nosniff",
           "cache-control": "private, no-store",
         },
       });

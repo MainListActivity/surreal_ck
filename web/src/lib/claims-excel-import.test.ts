@@ -248,10 +248,36 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
 
   test("字段要求说明标出必填项", () => {
     const text = describeClaimsFieldSpec(ROSTER_FIELD_SPEC);
-    expect(text).toContain("主体类型（必填）");
+    expect(text).toContain("主体类型 /");
     expect(text).toContain("唯一识别码（必填）");
     expect(text).toContain("联系方式");
     expect(describeClaimsFieldSpec(LEDGER_FIELD_SPEC)).toContain("本金（必填）");
+  });
+
+  test("CSV 未映射主体类型时按识别码和名称推断，识别码按文本保留", () => {
+    const bytes = new TextEncoder().encode([
+      "\uFEFF债权人名称,识别码,联系人",
+      "华辰,91320100MA01HC001X,张明",
+      "双河,92320100MA01HC001X,张明",
+      "清源,93320100MA01HC001X,张明",
+      "星海事务所,UNIT-01,李某",
+      "王某,110102198805120018,",
+      "赵某,000125,",
+    ].join("\r\n"));
+    const rows = parseRosterWorkbook(bytes);
+    const detection = detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC);
+    expect(detection.missing).toEqual([]);
+    const confirmed = validateRosterRows(rows, new Set(), { columns: detection.columns });
+    expect(confirmed.rejected).toEqual([]);
+    expect(confirmed.accepted.map(({ record }) => [record.identity_code, record.subject_type])).toEqual([
+      ["91320100MA01HC001X", "enterprise"],
+      ["92320100MA01HC001X", "enterprise"],
+      ["93320100MA01HC001X", "enterprise"],
+      ["UNIT-01", "enterprise"],
+      ["110102198805120018", "individual"],
+      ["000125", "individual"],
+    ]);
+    expect(validateRosterRows(rows)).toEqual(confirmed);
   });
 });
 

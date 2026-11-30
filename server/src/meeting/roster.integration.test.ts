@@ -143,7 +143,9 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>) {
     await seedWorkspaceScope(await rootSession("_system"));
     const migrationOptions = { namespace: "main", loadScripts: async () => migrations };
     const upgraded = await migrateAllWorkspaces(await rootSession("_system"), migrationOptions);
-    expect(upgraded.migrated).toEqual([expect.objectContaining({ dbName: database, fromVersion: 73, toVersion: 74 })]);
+    expect(upgraded.migrated).toEqual([expect.objectContaining({
+      dbName: database, fromVersion: 73, toVersion: migrations.at(-1)?.version,
+    })]);
     const rechecked = await migrateAllWorkspaces(await rootSession("_system"), migrationOptions);
     expect(rechecked).toEqual({ total: 1, migrated: [] });
     await run({ root, member, owner, url, rootSession, adminToken, gateway,

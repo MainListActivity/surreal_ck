@@ -1,5 +1,19 @@
 import { describe, expect, test } from "bun:test";
-import { claimCsvCell } from "./claims-portal";
+import { canAmendClaim, claimCsvCell, formatClaimPortalTime } from "./claims-portal";
+
+test("门户时间以北京时间显示，跨日与零点格式固定", () => {
+  expect(formatClaimPortalTime("2026-11-30T08:33:13Z")).toBe("2026-11-30 16:33:13");
+  expect(formatClaimPortalTime("2026-11-30T16:00:00Z")).toBe("2026-12-01 00:00:00");
+  expect(formatClaimPortalTime(null)).toBe("—");
+});
+
+test("已提交或待补正的申报在管理人最终确认前可更新", () => {
+  expect(canAmendClaim("submitted", "decision_published")).toBe(true);
+  expect(canAmendClaim("needs_info", null)).toBe(true);
+  expect(canAmendClaim("submitted", "final")).toBe(false);
+  expect(canAmendClaim("closed", null)).toBe(false);
+  expect(canAmendClaim("draft", null)).toBe(false);
+});
 
 describe("claimCsvCell", () => {
   test.each(["=", "+", "-", "@", "＝", "＋", "－", "＠"])("转义公式前缀 %s 及其前导空白", (prefix) => {

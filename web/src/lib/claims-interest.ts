@@ -173,3 +173,46 @@ export function parseRateSegmentsJson(
   }
   return { ok: true, segments: parsed as Array<Record<string, unknown>> };
 }
+
+/** 跳过旧门户写入的无起止日的默认分段。 */
+export function hasCompleteClaimRateSegment(segment: Record<string, unknown>): segment is Record<string, unknown> & { annual_rate: number } {
+  return typeof segment.annual_rate === "number" && Number.isFinite(segment.annual_rate)
+    && toDayIso(segment.start) !== null && toDayIso(segment.end) !== null;
+}
+
+type PortalInterestFields = {
+  rate_segments?: Array<Record<string, unknown>>;
+  interest_start: string | null;
+  interest_end: string | null;
+  interest_method: "simple" | null;
+};
+
+export function buildPortalInterestDraft(input: {
+  annualRate?: number;
+  start: string;
+  end: string;
+  segmentsJson: string;
+}): { ok: true; fields: PortalInterestFields } | { ok: false; error: string } {
+  const parsed = parseRateSegmentsJson(input.segmentsJson);
+  if (!parsed.ok) return parsed;
+  if (!parsed.segments && input.annualRate !== undefined && (!input.start || !input.end)) {
+    return { ok: false, error: "填写年利率时，请同时填写计息起始日和终止日" };
+  }
+  const start = input.start || toDayIso(parsed.segments?.[0]?.start);
+  const end = input.end || toDayIso(parsed.segments?.at(-1)?.end);
+  const segments = parsed.segments ?? (input.annualRate === undefined ? null : [{
+    annual_rate: input.annualRate, start, end,
+  }]);
+  if (segments && !calculateInterest({ principal: 0, rate_segments: segments, interest_start: start, interest_end: end }).ok) {
+    return { ok: false, error: "请填写有效的年利率和计息日期。分段计息时，各段须连续并覆盖整个计息区间" };
+  }
+  return {
+    ok: true,
+    fields: {
+      ...(segments && { rate_segments: segments }),
+      interest_start: start ? `${start}T00:00:00.000Z` : null,
+      interest_end: end ? `${end}T00:00:00.000Z` : null,
+      interest_method: segments ? "simple" : null,
+    },
+  };
+}
