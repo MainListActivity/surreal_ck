@@ -1,7 +1,14 @@
 import { buildAiContextSnapshot } from "@surreal-ck/shared/ai-context";
-import type { GridColumnDef, GridRow, RecordIdString } from "@surreal-ck/shared/dto";
+import type { GridColumnDef, GridRow, RecordIdString, RecordWriteProposal, RowPatchProposal } from "@surreal-ck/shared/dto";
+import { deriveColumns } from "../features/editor/lib/derived-columns";
+import {
+  EMPTY_FIELD_TEXT,
+  formatColumnValue,
+  preloadReferenceFields,
+  type ReferenceDisplayCache,
+} from "../features/editor/lib/field-display";
 import type { AiDrawerContextSnapshot } from "./ai-drawer";
-import type { SheetMeta, WorkbookMeta } from "./editor-store";
+import type { EditorSnapshot, SheetMeta, WorkbookMeta } from "./editor-store";
 
 /** 构建抽屉快照所需的编辑器选择态切片（editorStore + editorUi 的当前值）。 */
 export type DrawerEditorState = {
@@ -42,4 +49,81 @@ export function buildDrawerContextSnapshot(input: DrawerContextInput): AiDrawerC
   });
 
   return { ...snapshot, workspaceSlug: input.workspaceSlug ?? undefined };
+}
+
+type DrawerLabelEditorState = Pick<EditorSnapshot, "activeSheetId" | "columns" | "rows" | "sheets">;
+type DrawerRowTarget = { sheetId?: RecordIdString; recordId?: RecordIdString };
+
+function readableLabel(value: string | null | undefined): string | null {
+  const label = value?.trim();
+  // 历史数据表名称和标题字段可能直接使用内部标识。
+  return label && !/\b(?:ent_[a-z0-9_]+|(?:sheet|workbook|app_user):\S+)/i.test(label) ? label : null;
+}
+
+function findLoadedRow(editor: DrawerLabelEditorState, { sheetId, recordId }: DrawerRowTarget): GridRow | undefined {
+  if (!sheetId || sheetId !== editor.activeSheetId || !recordId) return undefined;
+  return editor.rows.find((row) => row.id === recordId);
+}
+
+function buildLoadedRowTitle(
+  editor: DrawerLabelEditorState,
+  target: DrawerRowTarget,
+  cache: Pick<ReferenceDisplayCache, "get">,
+): string | null {
+  const row = findLoadedRow(editor, target);
+  if (!row) return null;
+  const { title } = deriveColumns(editor.columns);
+  if (!title) return null;
+
+  const value = row.values[title.key];
+  if (title.fieldType !== "reference" && !["string", "number", "boolean", "bigint"].includes(typeof value)) {
+    return null;
+  }
+  const label = readableLabel(formatColumnValue(value, title, cache, { resolvedReferencesOnly: true }));
+  return label === EMPTY_FIELD_TEXT || label === row.id ? null : label;
+}
+
+export function preloadDrawerRowTitles(
+  editor: DrawerLabelEditorState,
+  targets: readonly DrawerRowTarget[],
+  cache: Pick<ReferenceDisplayCache, "ensure">,
+): void {
+  const { title } = deriveColumns(editor.columns);
+  if (title?.fieldType !== "reference") return;
+  const rows = targets.flatMap((target) => {
+    const row = findLoadedRow(editor, target);
+    return row ? [row] : [];
+  });
+  preloadReferenceFields(rows, [title], cache);
+}
+
+export function buildDrawerHeaderContextHint(
+  snapshot: AiDrawerContextSnapshot,
+  editor: DrawerLabelEditorState,
+  cache: Pick<ReferenceDisplayCache, "get">,
+): string {
+  const workbookName = readableLabel(snapshot.workbook?.name);
+  if (snapshot.route.screen !== "editor" || !snapshot.sheet) {
+    return readableLabel(snapshot.contextHint) ?? workbookName ?? "当前页面";
+  }
+
+  const sheetLabel = readableLabel(snapshot.sheet.label) ?? "当前数据表";
+  if (!snapshot.selectedRow) return workbookName ? `${workbookName} / ${sheetLabel}` : sheetLabel;
+
+  const title = buildLoadedRowTitle(editor, { sheetId: snapshot.sheet.id, recordId: snapshot.selectedRow.id }, cache);
+  return `${sheetLabel} / ${title ?? "当前选中记录"}`;
+}
+
+export function buildProposalTargetLabel(
+  proposal: RowPatchProposal | RecordWriteProposal,
+  editor: DrawerLabelEditorState,
+  cache: Pick<ReferenceDisplayCache, "get">,
+): string {
+  const sheetLabel = readableLabel(editor.sheets.find((sheet) => sheet.id === proposal.sheetId)?.label);
+  if (proposal.type === "record-write-proposal" && proposal.operation === "create") {
+    return sheetLabel ?? "当前数据表";
+  }
+
+  const title = buildLoadedRowTitle(editor, proposal, cache) ?? "目标记录";
+  return sheetLabel ? `${sheetLabel} · ${title}` : title;
 }
