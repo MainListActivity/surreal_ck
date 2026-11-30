@@ -19,6 +19,10 @@ export type RosterPass = {
 };
 export type RosterWaiting = { id: string; name: string; generation: number };
 export type RosterAdminModeration = RosterMeetingModeration & { room_id: string };
+export type RosterLiveState = {
+  status: RosterMeeting["status"]; room_id: string | null;
+  passes: RosterPass[]; waiting: RosterWaiting[]; moderation: RosterAdminModeration | null; polls: RosterPollResult[];
+};
 export type EvidenceStatus = { root: string; sealedAt: string; retainUntil: string; backupReminder: boolean };
 
 export function createRosterAdminApi(slug: string, getToken: () => Promise<string | null> = refresh, fetcher?: typeof fetch) {
@@ -44,6 +48,7 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   return {
     list: async () => (await json<{ meetings: RosterMeeting[] }>("")).meetings,
     create: (input: RosterMeetingInput) => json<RosterMeeting>("", "POST", input),
+    liveState: (id: string) => json<RosterLiveState>(`${meetingPath(id)}/live-state`),
     passes: async (id: string) => (await json<{ passes: RosterPass[] }>(`${meetingPath(id)}/passes`)).passes,
     issue: async (id: string, row_ids: string[]) => (await request(`${meetingPath(id)}/passes`, "POST", { row_ids })).blob(),
     reissue: async (id: string, row_id: string) => (await request(`${meetingPath(id)}/passes/reissue`, "POST", { row_id })).blob(),

@@ -49,6 +49,22 @@ test("终止状态和核验错误文案不会暴露原因", async () => {
   expect(rosterVerifyMessage(new RosterRequestError(401, "不应显示"))).toBe("无法验证参会凭证");
 });
 
+test("会话可一次恢复 Cookie 并获取表决，后续请求沿用本场作用域", async () => {
+  const meetingId = "roster_meeting:a";
+  const session = { meetingId, state: "admitted", title: "名册会议", name: "示例", polls: [] };
+  const requests: [string, string | null][] = [];
+  const api = createPublicRosterApi(Object.assign(async (url: unknown, init?: RequestInit) => {
+    requests.push([String(url), new Headers(init?.headers).get("X-Roster-Meeting")]);
+    return Response.json(session);
+  }, { preconnect: () => {} }));
+  expect(await api.session({ includePolls: true })).toEqual(session);
+  await api.session({ includePolls: true });
+  expect(requests).toEqual([
+    ["/api/meeting/roster/session?include=polls", null],
+    ["/api/meeting/roster/session?include=polls", encodeURIComponent(meetingId)],
+  ]);
+});
+
 test("名册表决沿用 Cookie，并以 PDF 原样下载个人回执", async () => {
   const seen: { path: unknown; init?: RequestInit }[] = [];
   const meetingId = "roster_meeting:a";

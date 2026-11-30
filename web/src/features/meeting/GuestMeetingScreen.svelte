@@ -6,6 +6,7 @@
   let resetTurnstile = $state<() => void>(() => {});
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
   import { onMount, untrack } from "svelte";
+  import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { checkMeetingSupport, OPEN_IN_SYSTEM_BROWSER, readMeetingSupportEnv } from "../../lib/meeting/browser-support";
   import { MeetingController, type MeetingView } from "../../lib/meeting/controller";
   import { BrowserMeetingEdge } from "../../lib/meeting/edge";
@@ -32,6 +33,7 @@
   let grant: MeetingController | null = null;
   let unwatch: (() => void) | undefined;
   let active = true;
+  let poller: AdaptivePoller | undefined;
 
   async function toggle(source: MeetingSource) {
     if (media.has(source)) {
@@ -58,6 +60,7 @@
       code = "";
       media.stopAll();
       stage = "waiting";
+      poller?.nudge();
     } catch (cause) {
       error = meetingErrorCode(cause) === "rate_limited" ? "尝试过于频繁，请稍后再试" : "访客链接或访问码无效";
     } finally {
@@ -67,7 +70,7 @@
   }
 
   async function poll() {
-    if (stage !== "waiting" || busy || support.kind !== "supported") return;
+    if (!active || stage !== "waiting" || busy) return;
     busy = true;
     try {
       const status = await meetingV2Request<{ status: "waiting" | "admitted" }>("guest", { op: "status" }, AbortSignal.timeout(2200));
@@ -89,10 +92,11 @@
       stage = "live";
       await controller.attach(snapshot, requested);
     } catch (cause) {
-      if (meetingErrorCode(cause) === "not_found" || meetingErrorCode(cause) === "denied") {
+      if (active && (isTerminalPollingError(cause) || meetingErrorCode(cause) === "expired")) {
         media.stopAll();
         stage = "finished";
       }
+      throw cause;
     } finally {
       busy = false;
     }
@@ -112,12 +116,18 @@
       local = { ...local, [source]: track };
       void grant?.setLocalTrack(source, track);
     });
-    void poll();
-    const timer = setInterval(() => void poll(), 800);
+    if (support.kind === "supported") {
+      poller = createAdaptivePoller({
+        refresh: poll,
+        getIntervalMs: () => stage === "waiting" ? 3_000 : null,
+        isTerminalError: (cause) => meetingErrorCode(cause) === "expired",
+      });
+      if (stage === "waiting") poller.nudge();
+    }
     window.addEventListener("pagehide", pagehide);
     return () => {
       active = false;
-      clearInterval(timer);
+      poller?.destroy();
       window.removeEventListener("pagehide", pagehide);
       pagehide();
       unsubscribe();

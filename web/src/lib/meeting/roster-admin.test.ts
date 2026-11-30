@@ -43,6 +43,19 @@ test("主持人客户端按会议读写表决与归档配置", async () => {
   expect(requests[3]?.init?.body).toBe(JSON.stringify(config));
 });
 
+test("管理端通过一个带管理员令牌的请求获取会议实时状态", async () => {
+  const snapshot = { status: "open", room_id: null, passes: [], waiting: [], moderation: null, polls: [] };
+  const requests: [string, string | undefined, string | null][] = [];
+  const api = createRosterAdminApi("例", async () => "fixture-token", Object.assign(async (url: unknown, init?: RequestInit) => {
+    requests.push([String(url), init?.method, new Headers(init?.headers).get("Authorization")]);
+    return Response.json(snapshot);
+  }, { preconnect: () => {} }));
+  expect(await api.liveState("roster_meeting:a/b")).toEqual(snapshot);
+  expect(requests).toEqual([[
+    "/api/workspaces/%E4%BE%8B/roster-meetings/roster_meeting%3Aa%2Fb/live-state", "GET", "Bearer fixture-token",
+  ]]);
+});
+
 test("主持端识别媒体房间丢失，保留其他会控错误", async () => {
   let code = "meeting-roster-room-unavailable";
   const api = createRosterAdminApi("fixture", async () => "fixture-token", Object.assign(async () => (

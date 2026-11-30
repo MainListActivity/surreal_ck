@@ -24,7 +24,7 @@ export async function meetingV2Request<T>(kind: "member" | "guest", command: Com
       : response.status === 429 ? "rate_limited"
       : response.status === 403 ? "denied"
       : response.status === 503 ? "unavailable" : "unknown";
-    throw new MeetingRpcError(mapped);
+    throw new MeetingRpcError(mapped, response.status);
   }
   return (await response.json()) as T;
 }

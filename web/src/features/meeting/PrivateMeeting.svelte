@@ -6,6 +6,7 @@
   import type { MeetingSfuCredentials, MeetingSfuParticipant, MeetingSfuRole } from "@surreal-ck/shared";
   import { loadMemberRows } from "../../lib/members-data";
   import { getSurreal } from "../../lib/surreal";
+  import { createAdaptivePoller, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { fetchMeetingIce } from "../../lib/meeting/ice";
   import { meetingSfuApi, selectedMeetingSubscriptions, SfuRequestError, type MeetingRecordingState } from "../../lib/meeting/sfu";
 
@@ -43,7 +44,7 @@
   let renewing = false;
   let attempt = 0;
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
-  let recordingTimer: ReturnType<typeof setInterval> | undefined;
+  let recordingPoller: AdaptivePoller | undefined;
   let recordingRevision = 0;
 
   $effect(() => { inputId = initialRoom; });
@@ -139,8 +140,12 @@
           syncDevices(current);
         }
       })
-      .on(RoomEvent.Reconnecting, () => { status = "reconnecting"; })
-      .on(RoomEvent.Reconnected, () => { status = "connected"; reconcile(current); })
+      .on(RoomEvent.Reconnecting, () => { status = "reconnecting"; recordingPoller?.stop(); })
+      .on(RoomEvent.Reconnected, () => {
+        status = "connected";
+        reconcile(current);
+        if (!recordingStopped) recordingPoller?.nudge();
+      })
       .on(RoomEvent.Disconnected, (reason) => {
         if (room !== current || status === "idle") return;
         disconnect();
@@ -176,12 +181,17 @@
     status = "connected";
     reconcile(current);
     refreshTimer = setInterval(() => { void refreshLease(); }, 30_000);
-    if (!state.consentRequired) recordingTimer = setInterval(() => {
-      const revision = recordingRevision;
-      void meetingSfuApi.recording(id).then((state) => {
-        if (room === current && revision === recordingRevision) applyRecording(state);
-      }).catch(() => undefined);
-    }, 2_000);
+    if (!state.consentRequired) {
+      recordingPoller = createAdaptivePoller({
+        getIntervalMs: () => status === "connected" && !recordingStopped ? 15_000 : null,
+        refresh: async () => {
+          const revision = recordingRevision;
+          const state = await meetingSfuApi.recording(id);
+          if (room === current && revision === recordingRevision) applyRecording(state);
+        },
+      });
+      recordingPoller.restart();
+    }
     if (role === "host") {
       if (!rosterManaged) void refreshAttendees();
       void loadMemberRows(getSurreal()).then((rows) => {
@@ -202,6 +212,7 @@
     if (room === current) {
       recordingRevision++;
       applyRecording(state);
+      recordingPoller?.restart();
     }
   }
 
@@ -209,8 +220,8 @@
     attempt++;
     if (refreshTimer) clearInterval(refreshTimer);
     refreshTimer = undefined;
-    clearInterval(recordingTimer);
-    recordingTimer = undefined;
+    recordingPoller?.destroy();
+    recordingPoller = undefined;
     const current = room;
     room = undefined;
     status = "idle";
