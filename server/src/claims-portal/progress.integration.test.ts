@@ -322,6 +322,8 @@ forkTest("升级已有工作区：保留申报与补正历史，并处理 v1 重
       status = "needs_info", submitted_at = d"2025-03-01T00:00:00Z";
     CREATE claim_supplement:legacy SET submission_id = claim_submission:legacy, direction = "manager_request",
       body = "历史补正", actor = "历史管理人", created_at = d"2025-03-02T00:00:00Z";
+    CREATE claim_supplement:legacy_reply SET submission_id = claim_submission:legacy, direction = "creditor_reply",
+      body = "历史回复", actor = "旧名册", created_at = d"2025-03-03T00:00:00Z";
     CREATE claim_access_token:older SET roster_id = creditor_roster:legacy, token_hash = "older-fixture",
       status = "active", created_at = d"2025-03-01T00:00:00Z";
     CREATE claim_access_token:newer SET roster_id = creditor_roster:legacy, token_hash = "newer-fixture",
@@ -333,9 +335,14 @@ forkTest("升级已有工作区：保留申报与补正历史，并处理 v1 重
   const result = await service.getSubmission({ workspaceDb: database, rosterId: "creditor_roster:legacy" });
   expect(result.progress).toEqual({
     stage: "needs_info",
-    events: [{ stage: "submitted", actor: "本人", createdAt: "2025-03-01T00:00:00.000Z" }],
+    events: [
+      { stage: "submitted", actor: "本人", createdAt: "2025-03-01T00:00:00.000Z" },
+      { stage: "creditor_reply", actor: "本人", createdAt: "2025-03-03T00:00:00.000Z" },
+    ],
   });
-  expect(result.supplements).toMatchObject([{ body: "历史补正", actor: "管理人", dueAt: null }]);
+  expect(result.supplements).toMatchObject([
+    { body: "历史补正", actor: "管理人", dueAt: null }, { body: "历史回复", actor: "旧名册" },
+  ]);
   const tokens = await service.listTokens({ workspaceDb: database });
   expect(tokens.filter((entry) => entry.status === "active").map((entry) => entry.id))
     .toEqual(["claim_access_token:newer"]);
@@ -589,7 +596,10 @@ forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、�
   expect(Date.parse(String(persisted.updated_at))).toBeGreaterThanOrEqual(Date.parse(saved.createdAt!));
   expect(result.submission?.submittedAt).toBe(before.submission?.submittedAt);
   expect(result.progress.stage).toBe("needs_info");
-  expect(result.progress.events.map((event) => event.actor)).toEqual(["本人", "管理人", "管理人"]);
+  expect(result.progress.events).toEqual([
+    ...before.progress.events,
+    { stage: "creditor_reply", actor: "本人", createdAt: saved.createdAt },
+  ]);
   expect(result.supplements).toHaveLength(2);
   expect(result.supplements[0]).toMatchObject({ dueAt: "2027-01-10T12:00:00.000Z", actor: "管理人" });
   expect(result.supplements[1]).toMatchObject({
@@ -602,7 +612,9 @@ forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、�
   try {
     const pdf = await app.request(path + ".pdf", { headers });
     expect(pdf.status).toBe(200);
-    expect(drawText.mock.calls.map(([line]) => line)).toContain(`最近更新时间：${formatClaimPortalTime(result.submission?.updatedAt)} (UTC+8)`);
+    const lines = drawText.mock.calls.map(([line]) => line);
+    expect(lines).toContain(`最近更新时间：${formatClaimPortalTime(result.submission?.updatedAt)} (UTC+8)`);
+    expect(lines).toContain(`${formatClaimPortalTime(saved.createdAt)} (UTC+8) · 补正回复 · 本人`);
   } finally {
     drawText.mockRestore();
   }

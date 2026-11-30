@@ -14,9 +14,11 @@ export type RosterMeeting = Omit<RosterMeetingInput, "admission" | "concurrency"
 };
 export type RosterPass = {
   id: string; row_id: string; status: "active" | "revoked"; opened_at?: string;
+  failure_count: number; locked_until: string | null;
   lease_state?: "waiting" | "admitted" | "kicked"; generation: number;
 };
 export type RosterWaiting = { id: string; name: string; generation: number };
+export type RosterAdminModeration = RosterMeetingModeration & { room_id: string };
 export type EvidenceStatus = { root: string; sealedAt: string; retainUntil: string; backupReminder: boolean };
 
 export function createRosterAdminApi(slug: string, getToken: () => Promise<string | null> = refresh, fetcher?: typeof fetch) {
@@ -30,6 +32,14 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   }
   async function json<T>(path: string, method?: "POST", body?: unknown) {
     return (await request(path, method, body)).json() as Promise<T>;
+  }
+  async function moderation(id: string, command?: RosterMeetingCommand) {
+    try {
+      return await json<RosterAdminModeration>(`${meetingPath(id)}/moderation`, command ? "POST" : undefined, command);
+    } catch (cause) {
+      if (cause instanceof RosterRequestError && cause.status === 409 && cause.code === "meeting-roster-room-unavailable") return null;
+      throw cause;
+    }
   }
   return {
     list: async () => (await json<{ meetings: RosterMeeting[] }>("")).meetings,
@@ -58,9 +68,8 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
       }
       return request(`${path}/download${grant.search}`, undefined, undefined, true);
     },
-    moderation: (id: string) => json<RosterMeetingModeration>(`${meetingPath(id)}/moderation`),
-    moderate: (id: string, command: RosterMeetingCommand) =>
-      json<RosterMeetingModeration>(`${meetingPath(id)}/moderation`, "POST", command),
+    moderation: (id: string) => moderation(id),
+    moderate: (id: string, command: RosterMeetingCommand) => moderation(id, command),
     waiting: async (id: string) => (await json<{ waiting: RosterWaiting[] }>(`${meetingPath(id)}/waiting`)).waiting,
     decide: (id: string, pass: string, generation: number, action: "admit" | "reject" | "kick") =>
       request(`${passPath(id, pass)}/${action}`, "POST", { generation }),

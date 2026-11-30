@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { createRosterAdminApi } from "./roster-admin";
 
 test("管理员客户端使用访问令牌并安全编码路径，CSV 不作为 JSON 读取", async () => {
@@ -40,6 +41,23 @@ test("主持人客户端按会议读写表决与归档配置", async () => {
   ]);
   expect(requests[1]?.init?.body).toBe(JSON.stringify(poll));
   expect(requests[3]?.init?.body).toBe(JSON.stringify(config));
+});
+
+test("主持端识别媒体房间丢失，保留其他会控错误", async () => {
+  let code = "meeting-roster-room-unavailable";
+  const api = createRosterAdminApi("fixture", async () => "fixture-token", Object.assign(async () => (
+    Response.json({ error: { code, message: "会议状态变化" } }, { status: 409 })
+  ), { preconnect: () => {} }));
+  expect(await api.moderation("roster_meeting:a")).toBeNull();
+  expect(await api.moderate("roster_meeting:a", { action: "mute-all" })).toBeNull();
+  code = "meeting-roster-conflict";
+  await expect(api.moderation("roster_meeting:a")).rejects.toMatchObject({ code, status: 409 });
+
+  const screen = readFileSync(new URL("../../features/meeting/RosterMeetingAdmin.svelte", import.meta.url), "utf8");
+  expect(screen).toContain("媒体房间已不可用，可以重新开启或直接结束大会。");
+  expect(screen).toContain("重新开启媒体房间");
+  expect(screen).toContain("item.failure_count > 0");
+  expect(screen).toContain("Date.parse(lockedUntil) > Date.now()");
 });
 
 test.each(["%E2%9F%A82fixture%E2%9F%A9", "⟨2fixture⟩"])("存证下载识别带括号的会议编号（%s）并返回流", async (grantId) => {

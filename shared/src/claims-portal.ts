@@ -64,6 +64,8 @@ export const CLAIM_PROGRESS_LABELS = {
 
 export type ClaimProgressStage = keyof typeof CLAIM_PROGRESS_LABELS;
 
+export const CLAIM_PROGRESS_EVENT_LABELS = { ...CLAIM_PROGRESS_LABELS, creditor_reply: "补正回复" } as const;
+
 export type ClaimPortalSubmission = {
   id: string | null;
   rosterId: string | null;
@@ -152,7 +154,7 @@ export function formatClaimPortalTime(value: string | null | undefined): string 
 }
 
 export type ClaimProgressEvent = {
-  stage: ClaimProgressStage;
+  stage: keyof typeof CLAIM_PROGRESS_EVENT_LABELS;
   createdAt: string;
   actor: "本人" | "管理人";
 };

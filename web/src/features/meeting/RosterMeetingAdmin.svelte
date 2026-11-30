@@ -1,8 +1,8 @@
 <script lang="ts">
-  import type { RosterMeetingCommand, RosterMeetingModeration } from "@surreal-ck/shared";
+  import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { onMount } from "svelte";
   import { getSurreal } from "../../lib/surreal";
-  import { createRosterAdminApi, type EvidenceStatus, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
+  import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
   import type { RosterWorkbookSheet } from "../../lib/meeting/roster-archive";
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
 
@@ -18,8 +18,9 @@
   let meeting = $derived(meetings.find(({ id }) => id === meetingId));
   let passes = $state<RosterPass[]>([]);
   let waiting = $state<RosterWaiting[]>([]);
-  let moderation = $state<RosterMeetingModeration>();
+  let moderation = $state<RosterAdminModeration | null>();
   let moderationRevision = 0;
+  let moderationPollPending = false;
   let rows = $state<{ id: string; name: string }[]>([]);
   let rowIds = $state<string[]>([]);
   let page = $state(0);
@@ -73,17 +74,28 @@
     if (!disposed && meetingId === target.id) { passes = nextPasses; waiting = nextWaiting; }
   }
 
+  function applyModeration(target: RosterMeeting, next: RosterAdminModeration | null) {
+    moderation = next;
+    if (target.room_id && target.room_id !== next?.room_id) onend(target.room_id);
+    if (next && target.room_id !== next.room_id) {
+      meetings = meetings.map((item) => item.id === target.id ? { ...item, room_id: next.room_id } : item);
+    }
+  }
+
   async function refreshModeration(target: RosterMeeting) {
-    if (!target.room_id || target.status !== "open") return;
-    const revision = moderationRevision;
-    const next = await api.moderation(target.id).catch(() => undefined);
-    if (!disposed && meetingId === target.id && revision === moderationRevision) moderation = next;
+    const revision = ++moderationRevision;
+    const next = await api.moderation(target.id);
+    if (!disposed && meetingId === target.id && revision === moderationRevision) {
+      applyModeration(target, next);
+      return next;
+    }
   }
 
   function moderate(target: RosterMeeting, command: RosterMeetingCommand) {
     return run(async () => {
       moderationRevision++;
-      moderation = await api.moderate(target.id, command);
+      const next = await api.moderate(target.id, command);
+      if (!disposed && meetingId === target.id) applyModeration(target, next);
     });
   }
 
@@ -92,7 +104,9 @@
     moderation = undefined;
     moderationRevision++;
     passes = []; waiting = []; rows = []; rowIds = []; more = false; page = 0;
-    await Promise.all([refreshPasses(target), readRows(target, 0), refreshModeration(target)]);
+    await Promise.all([refreshPasses(target), readRows(target, 0),
+      target.room_id && target.status === "open" ? refreshModeration(target) : undefined,
+    ]);
   }
 
   async function create(event: SubmitEvent) {
@@ -144,7 +158,10 @@
     }, 4000);
     const moderationTimer = setInterval(() => {
       const target = meeting;
-      if (target?.room_id && !busy) void refreshModeration(target);
+      if (target?.room_id && target.status === "open" && moderation !== null && !busy && !moderationPollPending) {
+        moderationPollPending = true;
+        void refreshModeration(target).catch(() => undefined).finally(() => { moderationPollPending = false; });
+      }
     }, 1500);
     return () => { disposed = true; clearInterval(timer); clearInterval(moderationTimer); };
   });
@@ -201,13 +218,22 @@
     {@const current = meeting}
     {#if current.status === "open"}
       <div class="actions">
-        {#if current.room_id}<button onclick={() => { if (current.room_id) onhost(current.room_id); }}>进入主持席</button>{/if}
-        <button disabled={busy} onclick={() => void run(async () => {
-          const room = await api.start(current.id);
-          onhost(room.id);
-          meetings = await api.list();
-          if (meeting) await refreshModeration(meeting);
-        })}>启动媒体房间</button>
+        {#if moderation}
+          <button disabled={busy} onclick={() => void run(async () => {
+            const active = await refreshModeration(current);
+            if (active) onhost(active.room_id);
+          })}>进入主持席</button>
+        {:else if !current.room_id || moderation === null}
+          <button disabled={busy} onclick={() => void run(async () => {
+            const active = await refreshModeration(current);
+            if (active) { onhost(active.room_id); return; }
+            const room = await api.start(current.id);
+            const target = { ...current, room_id: room.id };
+            meetings = meetings.map((item) => item.id === current.id ? target : item);
+            const opened = await refreshModeration(target);
+            if (opened) onhost(opened.room_id);
+          })}>{current.room_id ? "重新开启媒体房间" : "启动媒体房间"}</button>
+        {/if}
         <button disabled={busy} onclick={() => void run(async () => {
           if (!window.confirm("确定结束此名册会议？")) return;
           moderationRevision++;
@@ -218,6 +244,9 @@
           moderation = undefined;
         })}>结束全体会议</button>
       </div>
+      {#if current.room_id && moderation === null}
+        <p role="status">媒体房间已不可用，可以重新开启或直接结束大会。</p>
+      {/if}
       {#if moderation}
         {@const controls = moderation}
         <h3>主持秩序控制</h3>
@@ -336,9 +365,14 @@
     {#if !passes.length}<p>尚未签发凭证。</p>{/if}
     <ul>
       {#each passes as item (item.id)}
+        {@const lockedUntil = item.locked_until}
         <li>
           <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id} · {item.status === "revoked" ? "已吊销" : "有效"}
             · {item.opened_at ? `已核验 ${new Date(item.opened_at).toLocaleString()}` : "未核验"}</span>
+          {#if item.failure_count > 0}<span>核验失败 {item.failure_count} 次</span>{/if}
+          {#if lockedUntil && Date.parse(lockedUntil) > Date.now()}
+            <span>核验已锁定至 <time datetime={lockedUntil}>{new Date(lockedUntil).toLocaleString()}</time></span>
+          {/if}
           {#if item.status === "active" && current.status === "open"}
             <button disabled={busy} onclick={() => void run(async () => {
               download(await api.reissue(current.id, item.row_id)); await refreshPasses(current);

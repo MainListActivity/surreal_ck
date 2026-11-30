@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { CLAIM_PROGRESS_EVENT_LABELS } from "@surreal-ck/shared/claims-portal";
 import { compile } from "svelte/compiler";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
@@ -40,6 +41,8 @@ describe("外部债权人门户填报", () => {
     const progress = source.match(/aria-label="申报进度".*?<\/section>/)?.[0];
     expect(progress).toContain('首次提交时间</dt><dd><time datetime={submission.submittedAt}');
     expect(progress).toContain('最近更新时间</dt><dd><time datetime={submission.updatedAt}');
+    expect(progress).toContain('{CLAIM_PROGRESS_EVENT_LABELS[event.stage]} · {event.actor} · <time datetime={event.createdAt}>');
+    expect(CLAIM_PROGRESS_EVENT_LABELS.creditor_reply).toBe("补正回复");
   });
 
   test("申报附件与补正附件使用相同的格式和中文分类", () => {

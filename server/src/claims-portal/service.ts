@@ -683,12 +683,15 @@ export class ClaimsPortalService {
     });
     const publicSubmission = this.serializeSubmissionForCreditor(submission);
     const publicSupplements = supplements.map((row) => this.serializeSupplement(row));
-    // 旧版追加的回复没有更新申报记录，门户和回执也要显示这些回复的时间。
+    // 旧版回复可能未更新申报记录，仍从补正往来补齐门户和回执的时间线。
     for (const reply of publicSupplements) {
-      if (reply.direction === "creditor_reply" && reply.createdAt && (!publicSubmission.updatedAt || reply.createdAt > publicSubmission.updatedAt)) {
+      if (reply.direction !== "creditor_reply" || !reply.createdAt) continue;
+      events.push({ stage: "creditor_reply", createdAt: reply.createdAt, actor: "本人" });
+      if (!publicSubmission.updatedAt || reply.createdAt > publicSubmission.updatedAt) {
         publicSubmission.updatedAt = reply.createdAt;
       }
     }
+    events.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     return {
       submission: publicSubmission,
       attachments: attachments.map((row) => this.serializeAttachment(row)),

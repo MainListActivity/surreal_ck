@@ -55,7 +55,7 @@ type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_UR
   | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV">;
 type Options = {
   config?: Config;
-  workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope">;
+  workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope" | "hasCurrentAdminScope">;
   requireUser?: () => MiddlewareHandler<AppBindings>;
   checkTokenActivity?: OidcTokenActivityChecker;
   service?: PrivateMeetingSfu;
@@ -143,8 +143,9 @@ export function createMeetingSfuRoutes({
       throw new HttpError(403, "workspace-forbidden", "无法访问当前工作区");
     }
     if (!(await checkTokenActivity(user.rawToken))) throw new HttpError(401, "oidc-revoked", "登录会话已失效");
+    const workspaceAdmin = ac === "admin" && await workspaceScope.hasCurrentAdminScope({ subject: user.subject, dbName: db });
     actors.set(c.req.raw, {
-      workspace: db, subject: user.subject, expiresAt, workspaceAdmin: ac === "admin",
+      workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
       name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : "参会人",
     });
     c.header("Cache-Control", "no-store");

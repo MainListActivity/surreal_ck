@@ -26,7 +26,7 @@
         <h4><ClipboardList size={16} aria-hidden="true" /> 申报收集</h4>
         <dl>
           <div><dt>名册债权人</dt><dd>{progress.rosterSize} 位</dd></div>
-          <div><dt>外部已提交</dt><dd>{progress.externalSubmitted} 笔</dd></div>
+          <div><dt>外部已提交</dt><dd>{progress.externalSubmitted} 户</dd></div>
           <div><dt>待补正</dt><dd>{progress.needsInfo} 笔</dd></div>
         </dl>
       </section>

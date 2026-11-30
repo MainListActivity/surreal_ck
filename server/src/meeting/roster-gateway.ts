@@ -1,10 +1,11 @@
 import { createHash, createHmac } from "node:crypto";
-import { RecordId, Surreal, type SurrealSession } from "surrealdb";
+import { RecordId, type Surreal, type SurrealSession } from "surrealdb";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { env } from "../env";
 import { HttpError } from "../http-error";
+import { connectMeetingGateway, MeetingGatewaySessions, meetingGatewayExpiry } from "./gateway-sessions";
 
 export type RosterQuery = { query(sql: string, vars?: Record<string, unknown>): Promise<unknown> };
 const rosterGatewayPrefix = "/internal/roster-meeting";
@@ -22,74 +23,42 @@ type Config = {
   namespace: string;
   credentialSession: (database: string, namespace: string) => Promise<Pick<SurrealSession, "update">>;
 };
-type Connection = { db: Promise<Surreal>; expires: number; inUse: number };
-
 const access = "roster_meeting_gateway";
 const credential = new RecordId(access, "origin");
 const unavailable = () => new HttpError(503, "meeting-roster-gateway-unavailable", "会议数据库会话暂不可用");
 
 export class RosterMeetingGateway {
-  private readonly connections = new Map<string, Connection>();
+  private readonly sessions = new MeetingGatewaySessions((db, database) => this.connect(db, database));
 
   constructor(private readonly key: () => string | undefined, private readonly config: Config) {}
 
-  private async connect(database: string): Promise<Surreal> {
+  private async connect(db: Surreal, database: string): Promise<number> {
     const key = this.key();
     if (!key || !/^ws_[a-z0-9_]+$/u.test(database)) throw unavailable();
     const { url, namespace, credentialSession } = this.config;
     const proof = createHmac("sha256", key).update(JSON.stringify([access, namespace, database])).digest("hex");
-    const db = new Surreal();
-    const signin = () => db.signin({ namespace, database, access, variables: { proof } });
     try {
-      await db.connect(url, { reconnect: false });
+      await connectMeetingGateway(db, url, { namespace, database, access, variables: { proof } });
       try {
-        await signin();
+        return await meetingGatewayExpiry(db, access);
       } catch {
         const root = await credentialSession(database, namespace);
         const verifier = createHash("sha256").update(proof).digest("hex");
         // 只更新迁移创建的固定凭证槽。库未迁移时，UPDATE 不会创建记录。
         if (!await retryAtomicConflict(() => root.update(credential).merge({ verifier }))) throw unavailable();
-        await signin();
+        return await meetingGatewayExpiry(db, access);
       }
-      return db;
     } catch {
-      await db.close().catch(() => undefined);
       throw unavailable();
     }
   }
 
-  private retire(database: string, current: Connection) {
-    if (this.connections.get(database) === current) this.connections.delete(database);
-    if (current.inUse === 0) void current.db.then((db) => db.close()).catch(() => undefined);
-  }
-
   async session(database: string): Promise<RosterQuery> {
-    return { query: async (sql, vars) => {
-      const now = Date.now();
-      for (const [name, value] of this.connections) {
-        if (value.expires <= now || (this.connections.size >= 64 && name !== database && value.inUse === 0)) {
-          this.retire(name, value);
-        }
-      }
-      let current = this.connections.get(database);
-      if (!current) {
-        current = { db: this.connect(database), expires: now + 50 * 60_000, inUse: 0 };
-        this.connections.set(database, current);
-      }
-      current.inUse++;
-      let db: Surreal | undefined;
-      try {
-        db = await current.db;
-        return await db.query(sql, vars).collect();
-      } finally {
-        current.inUse--;
-        if (!db?.isConnected || this.connections.get(database) !== current) this.retire(database, current);
-      }
-    } };
+    return { query: (sql, vars) => this.sessions.use(database, (db) => db.query(sql, vars).collect()) };
   }
 
   close() {
-    for (const [database, current] of this.connections) this.retire(database, current);
+    this.sessions.close();
   }
 }
 

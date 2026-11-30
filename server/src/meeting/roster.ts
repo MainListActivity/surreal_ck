@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { DateTime, RecordId, TextCodec } from "surrealdb";
-import type { RosterMeetingCommand } from "@surreal-ck/shared";
+import type { MeetingSfuRoom, RosterMeetingCommand } from "@surreal-ck/shared";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { ROSTER_VERIFY_DENIED } from "@surreal-ck/shared/public-entry";
 import { isSafeSheetTableName } from "@surreal-ck/shared/resource-quota";
@@ -17,10 +17,10 @@ import { evidenceJson, type EvidenceJson } from "./evidence-vault";
 import { renderEvidenceSummary } from "./roster-receipt-pdf";
 import type { MeetingTrackRecording } from "./evidence-recording";
 import type { EvidenceJob, EvidenceJobs } from "./evidence-jobs";
-import type { EvidenceArtifact } from "./evidence-ledger";
+import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { castVote, participantPolls, publishPoll, receipt, recordDigest, voteAgendaSchema, voteResults } from "./roster-votes";
-import { rosterRoomLocked, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
+import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 const PASS_TABLE = "roster_meeting_pass";
 const MEETING_TABLE = "roster_meeting";
@@ -175,6 +175,7 @@ function passView(row: Pass) {
   return {
     id: String(row.id), row_id: String(row.roster_row), status: row.status,
     opened_at: toIsoDateTimeString(row.opened_at), expires_at: toIsoDateTimeString(row.expires_at),
+    failure_count: row.failure_count ?? 0, locked_until: toIsoDateTimeString(row.locked_until),
     lease_state: row.lease_state, generation: row.lease_generation,
   };
 }
@@ -388,7 +389,7 @@ export class RosterMeetingService {
     const db = await this.getSession(database);
     const meeting = await this.requireMeeting(db, meetingId);
     return statement<Pass>(await db.query(`
-      SELECT id, roster_row, status, opened_at, expires_at, lease_state, lease_generation
+      SELECT id, roster_row, status, opened_at, expires_at, failure_count, locked_until, lease_state, lease_generation
         FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY id;
     `, { meeting: meeting.id })).map(passView);
   }
@@ -678,7 +679,7 @@ export class RosterMeetingService {
   raiseHand(raw: string | undefined) {
     return this.withSession(raw, async ({ database, meeting, pass, state }) => {
       if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
-      if (!meeting.room_id || !this.media) throw noRoom();
+      if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
       await this.media.raiseRosterHand(database, meeting.room_id, rosterSubject(pass.id), pass.lease_session);
     });
   }
@@ -720,7 +721,7 @@ export class RosterMeetingService {
     return this.withWorkspace(actor.workspace, async () => {
       const db = await this.getSession(actor.workspace);
       const meeting = await this.requireMeeting(db, meetingId);
-      if (!meeting.room_id || !this.media) throw noRoom();
+      if (!meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
       this.media.assertRosterHost(actor, meeting.room_id);
       const poll = await publishPoll(db, meeting, input);
       await this.appendEvidence(actor.workspace, String(meeting.id), poll.id, "poll", this.now(), {
@@ -879,10 +880,30 @@ export class RosterMeetingService {
       await this.appendEvidence(workspace, meetingId, `${room}:end`, "recording-ended",
         Date.parse(endedAt), { actor, room });
     }
-    const start = events.find(({ id, kind }) => id === room && kind === "recording-started");
-    if (!start) throw new Error("会议缺少录制起始事件");
-    const { files, skipped } = await recording.collect(room, meetingId, Date.parse(start.at), Date.parse(endedAt), readEvents);
-    for (const event of skipped) await evidence.append(workspace, meetingId, event);
+    const starts = new Map(events.filter(({ kind }) => kind === "recording-started").map((event) => [event.id, event]));
+    const segments: EvidenceEvent[] = [];
+    // 从数据库确认的房间回溯，忽略未成功绑定到会议的启动尝试。
+    for (let id: string | undefined = room; id;) {
+      const start = starts.get(id);
+      if (!start) throw new Error("会议缺少录制起始事件");
+      segments.unshift(start);
+      starts.delete(id);
+      id = (start.payload as { previousRoom?: string | null } | null)?.previousRoom ?? undefined;
+    }
+    const files = new Map<string, EvidenceArtifact>();
+    for (const [index, start] of segments.entries()) {
+      const startedAt = Date.parse(start.at);
+      const next = segments[index + 1];
+      const expiresAt = (start.payload as { expiresAt?: number } | null)?.expiresAt ?? startedAt + SFU_ROOM_TTL_MS;
+      const end = next ? Math.min(Date.parse(next.at), expiresAt) : Date.parse(endedAt);
+      const readSegment = async () => (await readEvents()).filter(({ payload }) => {
+        const eventRoom = (payload as { room?: string } | null)?.room;
+        return eventRoom ? eventRoom === start.id : index === 0;
+      });
+      const segment = await recording.collect(start.id, meetingId, startedAt, end, readSegment, next ? `room-${start.id}-` : "");
+      for (const [path, artifact] of segment.files) files.set(path, artifact);
+      for (const event of segment.skipped) await evidence.append(workspace, meetingId, event);
+    }
     await this.sealEvidence(workspace, meetingId, files);
   }
 
@@ -891,9 +912,10 @@ export class RosterMeetingService {
     return this.withWorkspace(actor.workspace, async () => {
       const db = await this.getSession(actor.workspace);
       const meeting = await this.requireMeeting(db, meetingId);
-      if (!this.open(meeting) || !meeting.room_id || !this.media) throw noRoom();
-      if (command) return this.media.moderateRoster(actor, meeting.room_id, command);
-      return this.media.rosterModeration(actor, meeting.room_id);
+      if (!this.open(meeting) || !meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
+      const controls = command ? await this.media.moderateRoster(actor, meeting.room_id, command)
+        : this.media.rosterModeration(actor, meeting.room_id);
+      return { ...controls, room_id: meeting.room_id };
     });
   }
 
@@ -986,22 +1008,26 @@ export class RosterMeetingService {
       if (this.requireEvidence && (!this.evidence || !this.recording)) throw unavailable();
       const db = await this.getSession(actor.workspace);
       const meeting = await this.requireMeeting(db, meetingId);
-      if (!this.open(meeting) || (meeting.room_id && (this.evidence || media.hasRosterRoom(actor.workspace, meeting.room_id)))) throw conflict();
+      if (!this.open(meeting) || (meeting.room_id && media.hasRosterRoom(actor.workspace, meeting.room_id))) throw conflict();
+      if (meeting.room_id && this.evidence && await this.evidenceJobs?.hasQueued({
+        kind: "roster", workspace: actor.workspace, meeting: String(meeting.id),
+      })) throw conflict();
       if (!(await this.boundSheets(db, meeting)).some(({ id }) => String(id) === String(meeting.roster_sheet))) throw missing();
       const snapshot = meeting.roster_snapshot ?? await this.snapshotRoster(db, meeting);
       if (this.evidence) {
         if (!this.recording) throw unavailable();
         await this.recording.ready();
       }
-      const room = await media.startRoster(actor, Math.min(media.maxSeats, snapshot.length + 2),
+      if (meeting.room_id) await media.endRoster(actor.workspace, meeting.room_id);
+      const room: MeetingSfuRoom = await media.startRoster(actor, Math.min(media.maxSeats, snapshot.length + 2),
         dateTimeTimestamp(meeting.ends_at) || undefined, this.evidence && {
           append: async (id, kind, at, payload) => {
-            await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, payload);
+            await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room.id });
           },
         });
       try {
         await this.appendEvidence(actor.workspace, String(meeting.id), room.id, "recording-started", this.now(),
-          { actor: actor.subject, room: room.id });
+          { actor: actor.subject, room: room.id, previousRoom: meeting.room_id ?? null, expiresAt: room.expiresAt });
         const rows = statement(await db.query(
           "UPDATE $id SET room_id = $room, roster_snapshot = $snapshot WHERE status = 'open' AND room_id = $previous RETURN id;",
           { id: meeting.id, room: room.id, previous: meeting.room_id, snapshot },
