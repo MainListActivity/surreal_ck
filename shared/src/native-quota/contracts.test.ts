@@ -79,6 +79,51 @@ describe("native quota capability contract", () => {
     expect(result.ok).toBe(true);
   });
 
+  test("accepts every release in the compatible fork set", () => {
+    const capability = compatibleCapability();
+    capability.fork.release = "4.0.1-native-quota.2";
+    capability.cli.release = "4.0.1-native-quota.2";
+    expect(validateNativeQuotaCapability(capability, { production: true }).ok).toBe(true);
+    capability.storage.marker.minimum_compatible_fork_release = "4.0.1-native-quota.2";
+    expect(validateNativeQuotaCapability(capability, { production: true }).ok).toBe(true);
+    expect(
+      createNativeQuotaCompatibilityManifest({
+        appRelease: "0.1.0",
+        forkImageDigest: `sha256:${"b".repeat(64)}`,
+        capability,
+      }),
+    ).toMatchObject({
+      engine: { fork_release: "4.0.1-native-quota.2" },
+      cli: { release: "4.0.1-native-quota.2" },
+    });
+  });
+
+  test("rejects fork releases outside the compatible set", () => {
+    const capability = compatibleCapability();
+    capability.fork.release = "4.0.1-native-quota.3";
+    capability.cli.release = "4.0.1-native-quota.3";
+    expect(validateNativeQuotaCapability(capability, { production: true })).toMatchObject({
+      ok: false,
+      code: "incompatible_fork",
+      issues: ["fork.release=4.0.1-native-quota.3", "cli.release=4.0.1-native-quota.3"],
+    });
+
+    const mismatched = compatibleCapability();
+    mismatched.fork.release = "4.0.1-native-quota.2";
+    expect(validateNativeQuotaCapability(mismatched, { production: true })).toMatchObject({
+      ok: false,
+      code: "incompatible_fork",
+      issues: ["cli.release=4.0.1-native-quota.1"],
+    });
+
+    const marker = compatibleCapability();
+    marker.storage.marker.minimum_compatible_fork_release = "4.0.1-native-quota.3";
+    expect(validateNativeQuotaCapability(marker, { production: true })).toMatchObject({
+      ok: false,
+      code: "storage_not_ready",
+    });
+  });
+
   test("accepts the manifest-certified TiKV backend", () => {
     const capability = compatibleCapability();
     capability.storage.backend = "tikv";

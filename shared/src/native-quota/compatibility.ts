@@ -21,6 +21,7 @@ export const NATIVE_QUOTA_EXPECTED_CONTRACT = {
   quotaCatalogFormatRevision: 1,
   quotaUsageFormatRevision: 1,
   cliRelease: "4.0.1-native-quota.1",
+  compatibleForkReleases: ["4.0.1-native-quota.1", "4.0.1-native-quota.2"],
   surrealDbJsVersion: "2.2.2",
   imageRepository: "ghcr.io/mainlistactivity/surrealdb-native-quota",
   backendCertificationRevision: "native-quota-contract-v1",
@@ -35,6 +36,14 @@ export const NATIVE_QUOTA_EXPECTED_CONTRACT = {
     "rebuild-epoch",
   ],
 } as const;
+
+export type NativeQuotaCompatibleForkRelease =
+  (typeof NATIVE_QUOTA_EXPECTED_CONTRACT.compatibleForkReleases)[number];
+
+/** 应用可接入的 fork release 集合：同一存储格式、同一配额契约；集合外的版本一律拒绝。 */
+export function isCompatibleForkRelease(release: unknown): release is NativeQuotaCompatibleForkRelease {
+  return (NATIVE_QUOTA_EXPECTED_CONTRACT.compatibleForkReleases as readonly unknown[]).includes(release);
+}
 
 const REQUIRED_RESOURCES = ["table", "field", "record"] as const;
 
@@ -94,8 +103,10 @@ export function validateNativeQuotaCapability(
       ? null
       : `manifest_revision=${capability.manifest_revision}`,
     capability.fork.id === expected.forkId ? null : `fork.id=${capability.fork.id}`,
-    capability.fork.release === expected.forkRelease ? null : `fork.release=${capability.fork.release}`,
-    capability.cli.release === expected.cliRelease ? null : `cli.release=${capability.cli.release}`,
+    isCompatibleForkRelease(capability.fork.release) ? null : `fork.release=${capability.fork.release}`,
+    isCompatibleForkRelease(capability.cli.release) && capability.cli.release === capability.fork.release
+      ? null
+      : `cli.release=${capability.cli.release}`,
     capability.cli.requires_exact_release_for_destructive_operations
       ? null
       : "cli.requires_exact_release_for_destructive_operations=false",
@@ -157,7 +168,7 @@ export function validateNativeQuotaCapability(
     marker?.quota_usage_format_revision === expected.quotaUsageFormatRevision
       ? null
       : `storage.marker.quota_usage_format_revision=${String(marker?.quota_usage_format_revision)}`,
-    marker?.minimum_compatible_fork_release === expected.forkRelease
+    isCompatibleForkRelease(marker?.minimum_compatible_fork_release)
       ? null
       : `storage.marker.minimum_compatible_fork_release=${String(marker?.minimum_compatible_fork_release)}`,
     marker?.migration_state === "clean"
@@ -209,7 +220,7 @@ export const NativeQuotaCompatibilityManifestSchema = z.object({
   engine: z.object({
     manifest_revision: z.literal(NATIVE_QUOTA_EXPECTED_CONTRACT.manifestRevision),
     fork_id: z.literal(NATIVE_QUOTA_EXPECTED_CONTRACT.forkId),
-    fork_release: z.literal(NATIVE_QUOTA_EXPECTED_CONTRACT.forkRelease),
+    fork_release: z.enum(NATIVE_QUOTA_EXPECTED_CONTRACT.compatibleForkReleases),
     git_sha: z.string().min(1),
   }),
   sdk: z.object({
@@ -218,7 +229,7 @@ export const NativeQuotaCompatibilityManifestSchema = z.object({
     protocols: z.tuple([z.literal("http"), z.literal("ws")]),
   }),
   cli: z.object({
-    release: z.literal(NATIVE_QUOTA_EXPECTED_CONTRACT.cliRelease),
+    release: z.enum(NATIVE_QUOTA_EXPECTED_CONTRACT.compatibleForkReleases),
   }),
   contracts: z.object({
     quota_major: z.literal(NATIVE_QUOTA_EXPECTED_CONTRACT.quotaContractMajor),
