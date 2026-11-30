@@ -11,7 +11,7 @@
     readMeetingSupportEnv,
   } from "../../lib/meeting/browser-support";
   import {
-    createPublicRosterApi, rosterCheckLabel, rosterExitMessage, rosterVerifyMessage, RosterRequestError,
+    createPublicRosterApi, rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError,
     type parseRosterInvitation, type RosterSession,
   } from "../../lib/meeting/roster";
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
@@ -20,7 +20,8 @@
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY?.trim();
-  const api = createPublicRosterApi();
+  const tabMeetingKey = "roster-meeting-id";
+  const api = createPublicRosterApi(undefined, restoreMeetingId());
   const supportEnv = readMeetingSupportEnv();
   const support = checkMeetingSupport(supportEnv);
   const browserBlocked = support.kind === "in-app" || (!supportEnv.isSecureContext || !supportEnv.hasPeerConnection);
@@ -32,7 +33,9 @@
   let exit = $state("");
   let busy = $state(false);
   let connected = $state(false);
+  let mediaDisconnected = $state(false);
   let consent = $state(false);
+  const needsConsent = $derived(!!(session?.recording && !consent && !session.ended));
   let audioOnly = $state(false);
   let needsAudio = $state(false);
   let canSpeak = $state(false);
@@ -46,6 +49,15 @@
   let allowJoin = $state(true);
   let renewAt = 0;
   let leaseUntil = 0;
+
+  function restoreMeetingId() {
+    try {
+      if (pass) window.sessionStorage.removeItem(tabMeetingKey);
+      else return window.sessionStorage.getItem(tabMeetingKey) ?? undefined;
+    } catch {
+      // 禁用浏览器存储时，本页仍可绑定核验后的会话。
+    }
+  }
 
   function reconcile(current: Room) {
     if (room !== current) return;
@@ -86,8 +98,21 @@
     void current?.disconnect(true).catch(() => undefined);
   }
 
-  function applySession(next: RosterSession) {
+  function handleMediaDisconnect() {
+    allowJoin = false;
+    detach();
+    mediaDisconnected = true;
+    error = "";
+  }
+
+  function applySession(next: RosterSession): boolean {
+    if (session && next.meetingId !== session.meetingId) return false;
+    if (!session) {
+      try { window.sessionStorage.setItem(tabMeetingKey, next.meetingId); }
+      catch { /* 本页实例仍持有场次绑定。 */ }
+    }
     const focusChanged = session?.focus !== next.focus;
+    if (session?.title !== next.title) document.title = next.title;
     session = next;
     const message = next.ended ? "主持人已结束会议" : rosterExitMessage(next.state);
     if (message) {
@@ -96,6 +121,7 @@
       allowJoin = false;
       detach();
     } else if (focusChanged && room) reconcile(room);
+    return true;
   }
 
   async function stopMicrophone(current: Room) {
@@ -144,7 +170,7 @@
     catch (cause) {
       if (room !== current) return;
       raised = false;
-      error = cause instanceof Error ? cause.message : "举手失败，请重试。";
+      error = rosterErrorText(cause, "举手失败，请重试。");
     }
   }
 
@@ -154,7 +180,7 @@
   }
 
   async function join() {
-    if (session?.recording && !consent) return;
+    if (needsConsent) return;
     const grant = await api.credentials(consent);
     if (stopped || exit || !allowJoin) return;
     if (grant.role !== "listener") throw new Error("名册会议仅允许接收媒体");
@@ -172,9 +198,7 @@
     });
     current.on(RoomEvent.Disconnected, () => {
       if (room !== current) return;
-      allowJoin = false;
-      detach();
-      error = "连接已断开。若会议仍开放，可重新连接。";
+      handleMediaDisconnect();
       void poll();
     });
     try {
@@ -186,6 +210,7 @@
     if (room !== current) return;
     allowJoin = false;
     connected = true;
+    mediaDisconnected = false;
     error = "";
     needsAudio = !current.canPlaybackAudio;
     syncPermission(current);
@@ -198,8 +223,7 @@
     try {
       const next = await api.session();
       if (stopped || busy) return;
-      applySession(next);
-      if (exit || next.state !== "admitted") return;
+      if (!applySession(next) || exit || next.state !== "admitted") return;
       if (!room && allowJoin) await join();
       else if (room && Date.now() >= renewAt) updateLease((await api.credentials(consent)).leaseExpiresAt);
     } catch (cause) {
@@ -212,11 +236,7 @@
       } else if (session?.state === "admitted" && !room && allowJoin) {
         error = cause instanceof RosterRequestError && cause.status === 423 ? cause.message : "暂无法加入会议，正在等待媒体服务。";
       }
-      if (room && Date.now() >= leaseUntil) {
-        allowJoin = false;
-        detach();
-        error = "连接已断开。若会议仍开放，可重新连接。";
-      }
+      if (room && Date.now() >= leaseUntil) handleMediaDisconnect();
     } finally {
       polling = false;
     }
@@ -271,9 +291,9 @@
     {#if session.recording && connected}
       <p class="recording" role="status">● 存证录制中</p>
     {/if}
-    {#if session.recording && !connected && !consent}
+    {#if needsConsent}
       <p>本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
-      <label><input type="checkbox" bind:checked={consent} onchange={() => void poll()} /> 我已知情并确认进入录制会议</label>
+      <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void poll()} /> 我已知情并确认进入录制会议</label>
     {/if}
     {#if session.state === "waiting"}
       <p role="status">正在等候主持人准入，请保持此页面打开。</p>
@@ -300,12 +320,15 @@
         </button>
         <button onclick={() => { allowJoin = false; detach(); }}>离开</button>
       </div>
-    {:else if session.recording && !consent}
-      <p>请先确认存证录制告知。</p>
-    {:else if allowJoin}
-      <p role="status">已获准入，正在连接私有媒体…</p>
-    {:else}
-      <button onclick={() => { error = ""; allowJoin = true; void poll(); }}>重新连接</button>
+    {:else if !needsConsent}
+      {#if allowJoin}
+        <p role="status">已获准入，正在连接私有媒体…</p>
+      {:else}
+        {#if mediaDisconnected}
+          <p role="alert">音视频已断开，表决仍可正常提交并下载回执；如需举手发言请先点击重新连接</p>
+        {/if}
+        <button onclick={() => { error = ""; allowJoin = true; void poll(); }}>重新连接</button>
+      {/if}
     {/if}
   {:else if pass}
     <form onsubmit={verify}>
@@ -317,8 +340,10 @@
   {:else}
     <p role="alert">当前地址缺少参会凭证，请重新打开主持人发送的专属参会链接。</p>
   {/if}
-  {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit)}
-    <RosterMeetingPolls {api} ended={!!session.ended} />
+  {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
+    {#key session.meetingId}
+      <RosterMeetingPolls {api} ended={!!session.ended} />
+    {/key}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </main>
@@ -326,6 +351,8 @@
 <style>
   main { width: min(52rem, 100%); margin: 2rem auto; padding: 1.25rem; display: grid; gap: 1rem; }
   form, label { display: grid; gap: 0.5rem; }
+  .recording-consent { display: flex; align-items: center; justify-content: flex-start; }
+  .recording-consent input { margin: 0; flex: none; }
   form { max-width: 26rem; }
   input, button { padding: 0.55rem 0.7rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
   button { justify-self: start; }

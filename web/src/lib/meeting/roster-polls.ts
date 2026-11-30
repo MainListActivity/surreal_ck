@@ -1,11 +1,25 @@
+import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
+import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+
 export type RosterPollOption = { key: string; label: string };
 export type RosterPollAgenda = { title: string; options: RosterPollOption[]; allowChange: boolean };
 export type RosterPollInput = RosterPollAgenda & { deadline: string };
-export type RosterBallot = { option: string; note?: string; at: string };
+export type RosterBallot = { option: string; note?: string; at: string; readonly receiptNo: string };
+export type RosterBallotDetail = RosterBallot & { name: string; label: string; weight: string; version: string; revision: number };
 export type RosterPoll = RosterPollInput & { id: string; version: string; ballot?: RosterBallot };
 export type RosterPollResult = RosterPollInput & {
   id: string; version: string; results: (RosterPollOption & { count: number; weight: number })[];
+  ballots: RosterBallotDetail[];
 };
+
+export function buildRosterBallotsCsv(ballots: readonly RosterBallotDetail[]): string {
+  const lines = ["姓名,选项,权重,书面意见,提交时间（北京时间）,议题版本,提交序号,回执编号"];
+  for (const ballot of ballots) {
+    lines.push([ballot.name, ballot.label, ballot.weight, ballot.note, formatBeijingTime(ballot.at),
+      ballot.version, ballot.revision, ballot.receiptNo].map(claimCsvCell).join(","));
+  }
+  return "\uFEFF" + lines.join("\r\n") + "\r\n";
+}
 
 export function isPollClosed(deadline: string, now: number): boolean {
   const end = Date.parse(deadline);

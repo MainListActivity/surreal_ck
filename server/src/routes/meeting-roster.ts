@@ -1,5 +1,6 @@
 import { PUBLIC_ACTION, ROSTER_VERIFY_MAX_BYTES, ROSTER_VERIFY_PATH } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
+import { createHash } from "node:crypto";
 import { isIP } from "node:net";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
@@ -8,7 +9,7 @@ import { createCallerSession } from "../ai/caller-session";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService, warnRosterVerifyRejected, type RosterInvitation } from "../meeting/roster";
+import { MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService, warnRosterVerifyRejected, type RosterInvitation, type RosterSessionCookie } from "../meeting/roster";
 import { archiveConfigSchema } from "../meeting/roster-archive";
 import type { MeetingEvidenceArchive } from "../meeting/evidence-archive";
 import type { RosterQuery } from "../meeting/roster-gateway";
@@ -63,6 +64,26 @@ type Options = {
   sourceIp?: (c: Context<AppBindings>) => string;
   evidence?: MeetingEvidenceArchive;
 };
+
+function scopedCookieName(meetingId: string): string {
+  return `${cookieName}-${createHash("sha256").update(meetingId).digest("hex").slice(0, 8)}`;
+}
+
+function rosterCookie(c: Context<AppBindings>): RosterSessionCookie {
+  const header = c.req.header("X-Roster-Meeting");
+  if (header === undefined) return { raw: getCookie(c, cookieName) };
+  // Record ID 可能含有 Unicode 括号，由客户端百分号编码后放入 HTTP 头。
+  if (!header || header.length > 1536) throw rosterDenied();
+  let meetingId: string;
+  try { meetingId = decodeURIComponent(header); }
+  catch { throw rosterDenied(); }
+  if (!meetingId.startsWith("roster_meeting:") || meetingId.length > 512) throw rosterDenied();
+  return { raw: getCookie(c, scopedCookieName(meetingId)), meetingId };
+}
+
+function setRosterCookie(c: Context<AppBindings>, name: string, value: string, maxAge: number) {
+  setCookie(c, name, value, { path: publicPath, secure: true, httpOnly: true, sameSite: "Strict", maxAge });
+}
 
 function csvCell(value: string): string {
   const safe = /^[\s\uFEFF]*[=+\-@＝＋－＠]/u.test(value) || /^[\r\n\t]/u.test(value) ? `'${value}` : value;
@@ -203,26 +224,35 @@ export function createMeetingRosterRoutes(options: Options) {
       if (protection.enabled && error instanceof HttpError && error.status === 429) throw rosterDenied();
       throw error;
     });
-    setCookie(c, cookieName, result.cookie, {
-      path: publicPath, secure: true, httpOnly: true, sameSite: "Strict", maxAge: result.maxAge,
-    });
-    return c.json({ state: result.state, title: result.title, name: result.name, check_label: result.check_label, recording: result.recording });
+    const { cookie, maxAge, meetingId, state, title, name, check_label, recording } = result;
+    setRosterCookie(c, cookieName, cookie, maxAge);
+    setRosterCookie(c, scopedCookieName(meetingId), cookie, maxAge);
+    return c.json({ meetingId, state, title, name, check_label, recording });
   });
-  app.get(publicPath + "/session", async (c) => c.json(await service.session(getCookie(c, cookieName))));
+  app.get(publicPath + "/session", async (c) => {
+    const cookie = rosterCookie(c);
+    const { maxAge, ...session } = await service.session(cookie);
+    // 将升级前签发的全局 Cookie 补写到本场作用域，过期时间沿用签名里的值。
+    if (cookie.meetingId === undefined && cookie.raw && maxAge > 0) {
+      const name = scopedCookieName(session.meetingId);
+      if (!getCookie(c, name)) setRosterCookie(c, name, cookie.raw, maxAge);
+    }
+    return c.json(session);
+  });
   app.post(publicPath + "/credentials", requireOrigin, async (c) => {
     const confirmation = await json(c, 256);
     const consent = z.strictObject({ consent: z.literal(true) }).safeParse(confirmation).success;
-    return c.json(await service.credentials(getCookie(c, cookieName), consent));
+    return c.json(await service.credentials(rosterCookie(c), consent));
   });
   app.post(publicPath + "/raise-hand", requireOrigin, async (c) => {
-    await service.raiseHand(getCookie(c, cookieName));
+    await service.raiseHand(rosterCookie(c));
     return c.body(null, 204);
   });
-  app.get(publicPath + "/polls", async (c) => c.json({ polls: await service.polls(getCookie(c, cookieName)) }));
+  app.get(publicPath + "/polls", async (c) => c.json(await service.polls(rosterCookie(c))));
   app.post(publicPath + "/polls/:poll/vote", requireOrigin, async (c) =>
-    c.json(await service.vote(getCookie(c, cookieName), param(c, "poll"), await input(c, castVoteSchema))));
+    c.json(await service.vote(rosterCookie(c), param(c, "poll"), await input(c, castVoteSchema))));
   app.get(publicPath + "/polls/:poll/receipt.pdf", async (c) => {
-    const pdf = await renderVoteReceipt(await service.voteReceipt(getCookie(c, cookieName), param(c, "poll")));
+    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")));
     return c.body(new Uint8Array(pdf), 200, {
       "Content-Type": "application/pdf",
       "Content-Disposition": 'attachment; filename="meeting-vote-receipt.pdf"',

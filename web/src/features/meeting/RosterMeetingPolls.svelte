@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { RosterRequestError, type createPublicRosterApi } from "../../lib/meeting/roster";
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { rosterErrorText, RosterRequestError, type createPublicRosterApi } from "../../lib/meeting/roster";
   import { canCastRosterBallot, downloadMeetingFile, isPollClosed, type RosterPoll } from "../../lib/meeting/roster-polls";
 
   let { api, ended }: { api: ReturnType<typeof createPublicRosterApi>; ended: boolean } = $props();
@@ -25,7 +26,7 @@
       if (!disposed && requested === revision) { polls = next; loadError = ""; }
     } catch (cause) {
       if (!disposed && requested === revision) {
-        loadError = cause instanceof RosterRequestError ? cause.message : "暂时无法加载表决，将自动重试。";
+        loadError = rosterErrorText(cause, "暂时无法加载表决，将自动重试。");
         if (cause instanceof RosterRequestError && [401, 403].includes(cause.status)) {
           polls = [];
           drafts = {};
@@ -60,7 +61,9 @@
         delete drafts[poll.id];
       }
     } catch (cause) {
-      actionError = cause instanceof RosterRequestError ? cause.message : "提交表决失败，请重试。";
+      if (!disposed) {
+        actionError = rosterErrorText(cause, "暂无法确认表决是否提交成功。请先核对页面上的提交记录或个人回执，请勿盲目重复点击提交。");
+      }
     } finally {
       busy = "";
       void refresh();
@@ -73,9 +76,9 @@
     busy = poll.id;
     try {
       const file = await api.receipt(poll.id);
-      if (!disposed) downloadMeetingFile(file, `个人表决回执-${poll.title}-${poll.version}.pdf`);
+      if (!disposed) downloadMeetingFile(file, `个人表决回执-${poll.title}.pdf`);
     } catch (cause) {
-      actionError = cause instanceof RosterRequestError ? cause.message : "下载个人回执失败，请重试。";
+      if (!disposed) actionError = rosterErrorText(cause, "下载个人回执失败，请稍后重试。");
     } finally { busy = ""; }
   }
 
@@ -98,12 +101,14 @@
     {@const draft = drafts[poll.id]}
     {@const editable = canCastRosterBallot(poll, now, ended)}
     <article>
-      <h3>{poll.title} · 版本 {poll.version}</h3>
-      <p>{ended || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"} · 截止 {new Date(poll.deadline).toLocaleString()} ·
-        {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
+      <h3>{poll.title}</h3>
+      <p>{ended || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"} · {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
+      <p>截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      <details><summary>议题版本</summary><code>{poll.version}</code></details>
       {#if poll.ballot}
-        <p>已提交：{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}
-          · {new Date(poll.ballot.at).toLocaleString()}</p>
+        <p>已提交：{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
+        <p>提交时间（北京时间）<time datetime={poll.ballot.at}>{formatBeijingTime(poll.ballot.at)}</time></p>
+        <p>回执编号 <code>{poll.ballot.receiptNo}</code></p>
         {#if poll.ballot.note}<p>书面意见：{poll.ballot.note}</p>{/if}
         <button disabled={!!busy} onclick={() => void receipt(poll)}>下载个人回执 PDF</button>
       {/if}
@@ -135,6 +140,7 @@
 <style>
   section, article, form, label { display: grid; gap: 0.5rem; }
   article { padding: 0.75rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
+  code { overflow-wrap: anywhere; }
   button, select, textarea { padding: 0.45rem 0.6rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
   button { justify-self: start; }
 </style>

@@ -24,6 +24,7 @@ export function rosterCheckLabel(label: string, mode?: CheckMode): string {
 }
 
 export type RosterSession = {
+  readonly meetingId: string;
   state: "waiting" | "admitted" | "replaced" | "kicked" | "revoked";
   title: string;
   name: string;
@@ -55,16 +56,24 @@ export function rosterVerifyMessage(error: unknown): string {
   return "名册会议服务暂不可用，请稍后再试";
 }
 
+export function rosterErrorText(error: unknown, fallback: string): string {
+  return error instanceof RosterRequestError && error.status < 500 && /\p{Script=Han}/u.test(error.message) ? error.message : fallback;
+}
+
 export async function rosterRequest(path: string, options: {
   method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; token?: string; fetcher?: typeof fetch;
-  credentials?: "same-origin" | "include"; streaming?: boolean;
+  credentials?: "same-origin" | "include"; streaming?: boolean; meetingId?: string;
 } = {}): Promise<Response> {
-  const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin" } = options;
+  const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId } = options;
   const controller = options.streaming ? new AbortController() : undefined;
   const timeout = controller && setTimeout(() => controller.abort(), 10_000);
   const response = await fetcher(path, {
     method, credentials: token ? "omit" : credentials, cache: "no-store",
-    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(meetingId ? { "X-Roster-Meeting": encodeURIComponent(meetingId) } : {}),
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: controller?.signal ?? AbortSignal.timeout(10_000),
   }).finally(() => clearTimeout(timeout));
@@ -75,20 +84,33 @@ export async function rosterRequest(path: string, options: {
   return response;
 }
 
-export function createPublicRosterApi(fetcher?: typeof fetch) {
-  const request = async <T>(operation: string, method?: "POST", body?: unknown): Promise<T> =>
-    (await rosterRequest(`${publicBase}/${operation}`, { method, body, fetcher })).json() as Promise<T>;
+export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?: string) {
+  let meetingId = initialMeetingId;
+  function requireMeetingId(): string {
+    if (!meetingId) throw new RosterRequestError(401, "请先核验本场参会凭证");
+    return meetingId;
+  }
+  async function request<T extends { readonly meetingId: string }>(operation: string, method?: "POST", body?: unknown): Promise<T> {
+    const scope = operation === "verify" ? undefined : operation === "session" ? meetingId : requireMeetingId();
+    const response = await rosterRequest(`${publicBase}/${operation}`, { method, body, fetcher, meetingId: scope });
+    const data = await response.json() as T;
+    if (typeof data?.meetingId !== "string" || !data.meetingId || (meetingId && meetingId !== data.meetingId)) {
+      throw new RosterRequestError(409, "会议响应与本标签页不一致，请稍后重试");
+    }
+    meetingId ??= data.meetingId;
+    return data;
+  }
   const pollPath = (poll: string) => `polls/${encodeURIComponent(poll)}`;
   return {
     verify: (pass: string, code: string, check?: string, turnstileToken?: string) =>
       request<RosterSession>("verify", "POST", { pass, code, check, turnstileToken }),
     session: () => request<RosterSession>("session"),
-    credentials: (consent = false) => request<MeetingSfuCredentials>("credentials", "POST", consent ? { consent } : undefined),
-    raiseHand: () => rosterRequest(`${publicBase}/raise-hand`, { method: "POST", fetcher }),
-    polls: async () => (await request<{ polls: RosterPoll[] }>("polls")).polls,
+    credentials: (consent = false) => request<MeetingSfuCredentials & { readonly meetingId: string }>("credentials", "POST", consent ? { consent } : undefined),
+    raiseHand: async () => rosterRequest(`${publicBase}/raise-hand`, { method: "POST", fetcher, meetingId: requireMeetingId() }),
+    polls: async () => (await request<{ readonly meetingId: string; polls: RosterPoll[] }>("polls")).polls,
     vote: (poll: string, input: { option: string; note?: string; requestId?: string }) =>
-      request<RosterBallot>(`${pollPath(poll)}/vote`, "POST", input),
+      request<RosterBallot & { readonly meetingId: string }>(`${pollPath(poll)}/vote`, "POST", input),
     receipt: async (poll: string) =>
-      (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, { fetcher, credentials: "include" })).blob(),
+      (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, { fetcher, credentials: "include", meetingId: requireMeetingId() })).blob(),
   };
 }

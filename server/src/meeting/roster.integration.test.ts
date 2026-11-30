@@ -11,7 +11,7 @@ import { EDGE_IP_HEADER, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { Hono, type MiddlewareHandler } from "hono";
 import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError, WebhookEvent } from "livekit-server-sdk";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
-import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
+import { DateTime, RecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
 import edge from "../../../cloudflare/edge-proxy";
 import { createCallerSession } from "../ai/caller-session";
 import { migrateAllWorkspaces } from "../db/migration-runner";
@@ -33,6 +33,7 @@ import { MeetingTrackRecording } from "./evidence-recording";
 import { EvidenceVault, deriveEvidenceWorkspaceKey, evidenceHash } from "./evidence-vault";
 import { RosterMeetingService } from "./roster";
 import { callRosterGateway, RosterMeetingGateway } from "./roster-gateway";
+import { publishPoll } from "./roster-votes";
 import { PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 const binary = process.env.SURREAL_BINARY;
@@ -460,6 +461,165 @@ test.skipIf(!binary)("真实 fork：经 Worker 的两场名册会议可通过校
   }
 }), 30_000);
 
+test.skipIf(!binary)("真实 fork：两场会议共享浏览器 Cookie 时，会话、轮询、投票与回执按场次隔离", () => withFork(async ({ root, gateway, owner, login }) => {
+  await login();
+  const session = await gateway.session(database);
+  const service = new RosterMeetingService({ getPepper: () => pepper, getSession: () => Promise.resolve(session),
+    readQuota: (db) => new SurrealNativeQuotaClient(root).info(db),
+    resolveWorkspace: async (name) => name === slug ? { dbName: database } : null,
+  });
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    origin, service, workspaceScope: { async hasCurrentAdminScope() { return false; } },
+  }));
+  const legacy = "__Secure-meeting-roster";
+  const jar = new Map<string, string>();
+  const request = (path: string, meetingId?: string, body?: object, cookies = jar) => app.request(pub + path, {
+    method: body ? "POST" : "GET",
+    headers: { origin, cookie: [...cookies.values()].join("; "),
+      ...(meetingId === undefined ? {} : { "X-Roster-Meeting": encodeURIComponent(meetingId) }),
+    },
+    body: body && JSON.stringify(body),
+  });
+  function storeCookies(response: Response) {
+    const cookies = response.headers.getSetCookie();
+    for (const cookie of cookies) {
+      const pair = cookie.split(";")[0]!;
+      jar.set(pair.split("=")[0]!, pair);
+    }
+    return cookies;
+  }
+  async function open(title: string) {
+    const { id } = await service.create(owner, "fixture-admin", {
+      title, scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name", admission: "direct",
+    });
+    const [pass] = await service.issue(database, slug, id, ["test_roster:first"], "fixture-admin");
+    const poll = await publishPoll(session, { id: TextCodec.parseRecordId(id) }, {
+      title, deadline: new Date(Date.now() + 60_000).toISOString(), allowChange: false,
+      options: [{ key: "yes", label: "同意" }, { key: "no", label: "反对" }],
+    });
+    const verify = await request("/verify", undefined, { pass: pass!.pass, code: pass!.code });
+    expect(verify.status).toBe(200);
+    const scoped = `${legacy}-${createHash("sha256").update(id).digest("hex").slice(0, 8)}`;
+    const cookies = storeCookies(verify);
+    expect(cookies).toHaveLength(2);
+    for (const flag of ["Secure", "HttpOnly", "SameSite=Strict", "Path=/api/meeting/roster"]) {
+      expect(cookies.every((cookie) => cookie.includes(flag))).toBe(true);
+    }
+    expect(jar.has(scoped)).toBe(true);
+    expect(await verify.json()).toMatchObject({ meetingId: id, title });
+    return { id, poll: poll.id, scoped, title };
+  }
+  const first = await open("第一场");
+  const second = await open("第二场");
+  const legacyOnly = new Map([[legacy, jar.get(legacy)!]]);
+  const restored = await request("/session", undefined, undefined, legacyOnly);
+  expect(await restored.json()).toMatchObject({ meetingId: second.id });
+  expect(restored.headers.getSetCookie()).toEqual([expect.stringContaining(second.scoped + "=")]);
+  for (const [meeting, choice] of [[first, "yes"], [second, "no"]] as const) {
+    expect(await (await request("/session", meeting.id)).json()).toMatchObject({ meetingId: meeting.id, title: meeting.title });
+    const path = `/polls/${encodeURIComponent(meeting.poll)}`;
+    expect(await (await request(path + "/vote", meeting.id, { option: choice })).json()).toMatchObject({
+      meetingId: meeting.id, option: choice, receiptNo: expect.stringMatching(/^VOT-[A-F0-9]{12}$/u),
+    });
+    expect(await (await request("/polls", meeting.id)).json()).toMatchObject({
+      meetingId: meeting.id, polls: [{ id: meeting.poll, ballot: { option: choice } }],
+    });
+    expect((await request(path + "/receipt.pdf", meeting.id)).status).toBe(200);
+  }
+  expect((await request(`/polls/${encodeURIComponent(first.poll)}/vote`, second.id, { option: "no" })).status).toBe(404);
+  expect((await request("/session", first.id, undefined, legacyOnly)).status).toBe(401);
+  expect((await request("/session", second.id, undefined, legacyOnly)).status).toBe(401);
+  jar.set(first.scoped, `${first.scoped}=${jar.get(second.scoped)!.slice(second.scoped.length + 1)}`);
+  expect((await request("/session", first.id)).status).toBe(401);
+  expect((await request("/polls", first.id)).status).toBe(401);
+}), 30_000);
+
+test.skipIf(!binary)("真实 fork：发议题与投票发生原生配额冲突后各提交一次，持续冲突返回 409", () => withFork(async ({ root, gateway, owner, login }) => {
+  await login();
+  const db = await gateway.session(database);
+  let widenRace = false;
+  let nativeConflict: unknown;
+  let replayConflict = false;
+  let attempts = 0;
+  let startRace = Promise.withResolvers<void>();
+  const contentionDb = { query: async (sql: string, vars?: Record<string, unknown>) => {
+    // 扩大两条真实事务的重叠窗口，使它们从同一版配额账本写入。
+    if (!sql.includes("COMMIT TRANSACTION") || (!vars?.version && !vars?.ballot)) return db.query(sql, vars);
+    const attempt = ++attempts;
+    if (replayConflict) throw nativeConflict;
+    const racing = widenRace && attempt <= 2;
+    if (racing) {
+      if (attempt === 2) startRace.resolve();
+      await startRace.promise;
+    }
+    try {
+      return await db.query(racing ? sql.replace("COMMIT TRANSACTION;", "FOR $iteration IN 0..50000 { CONTINUE; }; COMMIT TRANSACTION;") : sql, vars);
+    } catch (error) {
+      if (extractNativeQuotaError(error)?.code === "quota_conflict") nativeConflict = error;
+      throw error;
+    }
+  } };
+  const makeService = () => new RosterMeetingService({
+    getPepper: () => pepper, getSession: async () => contentionDb,
+    readQuota: (db) => new SurrealNativeQuotaClient(root).info(db),
+    resolveWorkspace: async (name) => name === slug ? { dbName: database } : null,
+  });
+  const service = makeService();
+  const meeting = await service.create(owner, "fixture-admin", {
+    title: "配额争用测试", scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name", admission: "direct",
+  });
+  const invitations = await service.issue(database, slug, meeting.id, ["test_roster:first", "test_roster:second", "test_roster:third"], "fixture-admin");
+  const cookies: string[] = [];
+  for (const { pass, code } of invitations) cookies.push((await service.verify({ pass, code }, "192.0.2.1")).cookie);
+  await root.query(`DEFINE QUOTA ON DATABASE ${database}
+    RULE vote_records FOR RECORD MATCH REGEX /^roster_meeting_(poll|ballot)$/ LIMIT 20;`).collect();
+  const publish = (title: string) => publishPoll(contentionDb, { id: TextCodec.parseRecordId(meeting.id) }, {
+    title, deadline: new Date(Date.now() + 60_000).toISOString(), allowChange: false,
+    options: [{ key: "yes", label: "同意" }, { key: "no", label: "反对" }],
+  });
+  widenRace = true;
+  const [poll] = await Promise.all([publish("议题一"), publish("议题二")]);
+  expect(extractNativeQuotaError(nativeConflict)?.code).toBe("quota_conflict");
+  expect(attempts).toBeGreaterThan(2);
+  expect(await root.query("SELECT VALUE title FROM roster_meeting_poll ORDER BY title;").collect()).toEqual([["议题一", "议题二"]]);
+
+  nativeConflict = undefined;
+  attempts = 0;
+  startRace = Promise.withResolvers<void>();
+  const makeApp = (service: RosterMeetingService) => new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    origin, service, workspaceScope: { async hasCurrentAdminScope() { return false; } },
+  }));
+  const app = makeApp(service);
+  const otherApp = makeApp(makeService());
+  const cast = (target: typeof app, cookie: string, option: string) => target.request(`${pub}/polls/${encodeURIComponent(poll.id)}/vote`, {
+    method: "POST", headers: { origin, cookie: `__Secure-meeting-roster=${cookie}` }, body: JSON.stringify({ option, requestId: crypto.randomUUID() }),
+  });
+  const [first, second] = await Promise.all([cast(app, cookies[0]!, "yes"), cast(otherApp, cookies[1]!, "no")]);
+  expect([first.status, second.status]).toEqual([200, 200]);
+  expect(extractNativeQuotaError(nativeConflict)?.code).toBe("quota_conflict");
+  expect(attempts).toBeGreaterThan(2);
+
+  // 回放真实 fork 的错误，使持续冲突的 HTTP 响应及重试耗尽可重复验证。
+  replayConflict = true;
+  attempts = 0;
+  const busy = await cast(app, cookies[2]!, "yes");
+  expect(busy.status).toBe(409);
+  expect(await busy.json()).toMatchObject({ error: { message: "表决繁忙，请稍后重试（不会重复计票）" } });
+  expect(attempts).toBeGreaterThan(1);
+  expect(await root.query("SELECT VALUE revision FROM roster_meeting_ballot; SELECT VALUE count() FROM roster_meeting_ballot_head GROUP ALL;").collect())
+    .toEqual([[1, 1], [2]]);
+
+  // 原生配额拒绝真实写入，选票及其计票指针均不得部分提交。
+  replayConflict = false;
+  widenRace = false;
+  await root.query(`DEFINE QUOTA OVERWRITE ON DATABASE ${database} EXPECT GENERATION 1
+    RULE vote_cap FOR RECORD MATCH EXACT roster_meeting_ballot LIMIT 2;`).collect();
+  const exceeded = await cast(app, cookies[2]!, "yes");
+  expect(exceeded.status).toBe(409);
+  expect(await exceeded.json()).toMatchObject({ error: { message: "表决记录配额不足，请联系会议管理人" } });
+  expect(await root.query("SELECT VALUE count() FROM roster_meeting_ballot_head GROUP ALL;").collect()).toEqual([[2]]);
+}), 30_000);
+
 test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等候、吊销与数据隔离",
   () => withFork(async ({ root, rootSession, member, owner, login, adminToken, url, gateway }) => {
     const drops: Array<{ room: string; subject: string }> = [];
@@ -547,7 +707,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       request(pub + "/verify", { body: { pass, code, check }, ip });
     async function verified(res: Response, state: string, name = "=示例") {
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ state, title: "名册大会", name });
+      expect(await res.json()).toEqual({ state, title: "名册大会", name, meetingId: expect.stringMatching(/^roster_meeting:/u) });
       const header = res.headers.get("Set-Cookie")!;
       for (const flag of ["Secure", "HttpOnly", "SameSite=Strict"]) expect(header).toContain(flag);
       return header.split(";")[0]!;
@@ -621,11 +781,20 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     expect(a.status).toBe(200);
     expect(b.status).toBe(200);
     expect(await (await cast(old, poll, firstVote)).json()).toEqual(await a.json());
-    expect((await cast(old, poll, { option: "yes", note: "更正票", requestId: crypto.randomUUID() })).status).toBe(200);
-    expect(await (await cast(old, poll, firstVote)).json()).toMatchObject({ option: "no", note: firstVote.note });
-    expect(await (await request(room + "/polls")).json()).toMatchObject({ polls: [{ results: [
-      { key: "yes", count: 2, weight: 18.75 }, { key: "no", count: 0, weight: 0 },
-    ] }] });
+    const revision = await cast(old, poll, { option: "yes", note: "更正票", requestId: crypto.randomUUID() });
+    expect(revision.status).toBe(200);
+    const { receiptNo } = await revision.json() as { receiptNo: string };
+    const priorVote = await (await cast(old, poll, firstVote)).json() as { receiptNo: string };
+    expect(priorVote).toMatchObject({ option: "no", note: firstVote.note, receiptNo: expect.stringMatching(/^VOT-[A-F0-9]{12}$/u) });
+    expect(receiptNo).not.toBe(priorVote.receiptNo);
+    expect(await (await request(room + "/polls")).json()).toMatchObject({ polls: [{
+      results: [{ key: "yes", count: 2, weight: 18.75 }, { key: "no", count: 0, weight: 0 }],
+      ballots: expect.arrayContaining([
+        expect.objectContaining({ name: "=示例", label: "同意", weight: "7.25", note: "更正票", revision: 2, receiptNo,
+          at: expect.any(String), version: expect.stringMatching(/^[a-f0-9]{64}$/u) }),
+        expect.objectContaining({ name: "示例二", label: "同意", weight: "11.5", note: "他人说明", revision: 1 }),
+      ]),
+    }] });
     expect(JSON.stringify(await (await request(pub + "/polls", { cookie: other })).json())).not.toMatch(/更正票|本人书面异议/);
     const pdf = await receipt(other, poll);
     expect(pdf.status).toBe(200);
@@ -1236,8 +1405,8 @@ test.skipIf(!binary || !chrome || !hookPort || !endpoint || !key || !secret || !
       const guest = await service.verify({ pass: first!.pass, code: first!.code, check: "1234" }, "192.0.2.1");
       const secondGuest = await service.verify({ pass: second!.pass, code: second!.code, check: "5678" }, "192.0.2.2");
       const hostGrant = await media.credentials(host, room.id, true);
-      const guestGrant = await service.credentials(guest.cookie, true);
-      const secondGrant = await service.credentials(secondGuest.cookie, true);
+      const guestGrant = await service.credentials({ raw: guest.cookie }, true);
+      const secondGrant = await service.credentials({ raw: secondGuest.cookie }, true);
       await evaluate(`(async () => {
         window.connect = async (token) => { const room = new lk.Room(); await room.connect(${JSON.stringify(endpoint)}, token); return room; };
         window.host = await connect(${JSON.stringify(hostGrant.token)});
@@ -1269,7 +1438,7 @@ test.skipIf(!binary || !chrome || !hookPort || !endpoint || !key || !secret || !
       }, "缺少重新入会事件");
       await evaluate('window.color = "lime"');
       await Bun.sleep(800);
-      await service.raiseHand(guest.cookie);
+      await service.raiseHand({ raw: guest.cookie });
       const target = (await service.moderation(host, meeting)).participants.find(({ raisedAt }) => raisedAt)!;
       await service.moderation(host, meeting, { action: "allow", identity: target.id });
       const allowed = await event("allowed");
@@ -1277,7 +1446,7 @@ test.skipIf(!binary || !chrome || !hookPort || !endpoint || !key || !secret || !
       await Bun.sleep(800);
       const poll = await service.openPoll(host, meeting, { title: "议题", deadline: new Date(Date.now() + 60_000).toISOString(),
         options: [{ key: "yes", label: "同意" }, { key: "no", label: "反对" }], allowChange: false });
-      await service.vote(guest.cookie, poll.id, { option: "no", note: "记录异议" });
+      await service.vote({ raw: guest.cookie }, poll.id, { option: "no", note: "记录异议" });
       const voted = await event("ballot");
       await evaluate('window.color = "white"');
       // 让真实的 startTrackEgress 在主持人收回真实 Chrome 音轨之后调用。
