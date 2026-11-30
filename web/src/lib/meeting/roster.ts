@@ -33,6 +33,7 @@ export type RosterSession = {
   ended?: boolean;
   canReadReceipt?: boolean;
   recording?: boolean;
+  polls?: RosterPoll[];
 };
 
 export class RosterRequestError extends Error {
@@ -90,9 +91,11 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
     if (!meetingId) throw new RosterRequestError(401, "请先核验本场参会凭证");
     return meetingId;
   }
-  async function request<T extends { readonly meetingId: string }>(operation: string, method?: "POST", body?: unknown): Promise<T> {
+  async function request<T extends { readonly meetingId: string }>(
+    operation: string, { method, body, query = "" }: { method?: "POST"; body?: unknown; query?: string } = {},
+  ): Promise<T> {
     const scope = operation === "verify" ? undefined : operation === "session" ? meetingId : requireMeetingId();
-    const response = await rosterRequest(`${publicBase}/${operation}`, { method, body, fetcher, meetingId: scope });
+    const response = await rosterRequest(`${publicBase}/${operation}${query}`, { method, body, fetcher, meetingId: scope });
     const data = await response.json() as T;
     if (typeof data?.meetingId !== "string" || !data.meetingId || (meetingId && meetingId !== data.meetingId)) {
       throw new RosterRequestError(409, "会议响应与本标签页不一致，请稍后重试");
@@ -103,13 +106,15 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
   const pollPath = (poll: string) => `polls/${encodeURIComponent(poll)}`;
   return {
     verify: (pass: string, code: string, check?: string, turnstileToken?: string) =>
-      request<RosterSession>("verify", "POST", { pass, code, check, turnstileToken }),
-    session: () => request<RosterSession>("session"),
-    credentials: (consent = false) => request<MeetingSfuCredentials & { readonly meetingId: string }>("credentials", "POST", consent ? { consent } : undefined),
+      request<RosterSession>("verify", { method: "POST", body: { pass, code, check, turnstileToken } }),
+    session: ({ includePolls = false } = {}) => request<RosterSession>("session", { query: includePolls ? "?include=polls" : "" }),
+    credentials: (consent = false) => request<MeetingSfuCredentials & { readonly meetingId: string }>(
+      "credentials", { method: "POST", body: consent ? { consent } : undefined },
+    ),
     raiseHand: async () => rosterRequest(`${publicBase}/raise-hand`, { method: "POST", fetcher, meetingId: requireMeetingId() }),
     polls: async () => (await request<{ readonly meetingId: string; polls: RosterPoll[] }>("polls")).polls,
     vote: (poll: string, input: { option: string; note?: string; requestId?: string }) =>
-      request<RosterBallot & { readonly meetingId: string }>(`${pollPath(poll)}/vote`, "POST", input),
+      request<RosterBallot & { readonly meetingId: string }>(`${pollPath(poll)}/vote`, { method: "POST", body: input }),
     receipt: async (poll: string) =>
       (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, { fetcher, credentials: "include", meetingId: requireMeetingId() })).blob(),
   };

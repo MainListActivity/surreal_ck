@@ -1,41 +1,50 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
-  import { rosterErrorText, RosterRequestError, type createPublicRosterApi } from "../../lib/meeting/roster";
-  import { canCastRosterBallot, downloadMeetingFile, isPollClosed, type RosterPoll } from "../../lib/meeting/roster-polls";
+  import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
+  import { rosterErrorText, type createPublicRosterApi } from "../../lib/meeting/roster";
+  import { canCastRosterBallot, downloadMeetingFile, isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
 
-  let { api, ended }: { api: ReturnType<typeof createPublicRosterApi>; ended: boolean } = $props();
-  let polls = $state<RosterPoll[]>([]);
+  let { api, ended, polls: providedPolls, onrefresh, onvote }: {
+    api: ReturnType<typeof createPublicRosterApi>; ended: boolean; polls?: RosterPoll[];
+    onrefresh?: () => void; onvote?: (id: string, ballot: RosterBallot) => void;
+  } = $props();
+  let localPolls = $state<RosterPoll[]>();
+  const polls = $derived(providedPolls ?? localPolls);
   let now = $state(Date.now());
-  let loading = $state(true);
   let loadError = $state("");
   let actionError = $state("");
   let busy = $state("");
   type Attempt = { option: string; note?: string; requestId: string };
   let drafts = $state<Record<string, { option: string; note: string; attempt?: Attempt }>>({});
   let disposed = false;
-  let refreshing = false;
+  let poller: AdaptivePoller | undefined;
+  let wasEnded: boolean | undefined;
   let revision = 0;
 
   async function refresh() {
-    if (refreshing || busy || disposed) return;
+    if (busy || disposed) return;
     const requested = revision;
-    refreshing = true;
     try {
       const next = await api.polls();
-      if (!disposed && requested === revision) { polls = next; loadError = ""; }
+      if (!disposed && requested === revision) { localPolls = next; loadError = ""; }
     } catch (cause) {
       if (!disposed && requested === revision) {
-        loadError = rosterErrorText(cause, "暂时无法加载表决，将自动重试。");
-        if (cause instanceof RosterRequestError && [401, 403].includes(cause.status)) {
-          polls = [];
+        loadError = rosterErrorText(cause, "暂时无法加载表决。");
+        if (isTerminalPollingError(cause)) {
+          localPolls = [];
           drafts = {};
         }
       }
-    } finally {
-      refreshing = false;
-      loading = false;
+      throw cause;
     }
+  }
+
+  function requestRefresh() {
+    if (disposed) return;
+    now = Date.now();
+    if (onrefresh) onrefresh();
+    else poller?.nudge();
   }
 
   function edit(poll: RosterPoll) {
@@ -49,7 +58,6 @@
     if (busy || !draft?.option || !canCastRosterBallot(poll, Date.now(), ended)) return;
     busy = poll.id;
     actionError = "";
-    revision++;
     try {
       const note = draft.note.trim() || undefined;
       const attempt = draft.attempt?.option === draft.option && draft.attempt.note === note
@@ -57,7 +65,9 @@
       draft.attempt = attempt;
       const ballot = await api.vote(poll.id, attempt);
       if (!disposed) {
-        polls = polls.map((item) => item.id === poll.id ? { ...item, ballot } : item);
+        revision++;
+        if (onvote) onvote(poll.id, ballot);
+        else localPolls = localPolls?.map((item) => item.id === poll.id ? { ...item, ballot } : item);
         delete drafts[poll.id];
       }
     } catch (cause) {
@@ -66,7 +76,7 @@
       }
     } finally {
       busy = "";
-      void refresh();
+      requestRefresh();
     }
   }
 
@@ -82,22 +92,31 @@
     } finally { busy = ""; }
   }
 
+  $effect(() => {
+    if (ended && wasEnded === false) poller?.stop();
+    wasEnded = ended;
+    if (polls) now = Date.now();
+  });
+
   onMount(() => {
-    void refresh();
-    const timer = setInterval(() => {
-      now = Date.now();
-      void refresh();
-    }, 2000);
-    return () => { disposed = true; clearInterval(timer); };
+    if (!onrefresh && providedPolls === undefined) {
+      poller = createAdaptivePoller({
+        refresh,
+        getIntervalMs: () => ended ? null : localPolls?.some(({ deadline }) => !isPollClosed(deadline, Date.now())) ? 6_000 : 12_000,
+      });
+      poller.nudge();
+    }
+    return () => { disposed = true; poller?.destroy(); };
   });
 </script>
 
 <section aria-label="会议表决">
   <h2>会议表决</h2>
-  {#if loading}<p role="status">正在加载表决…</p>{/if}
+  <button disabled={!!busy} onclick={requestRefresh}>刷新表决</button>
+  {#if !polls && !loadError}<p role="status">正在加载表决…</p>{/if}
   {#if loadError}<p role="alert">{loadError}</p>{/if}
   {#if actionError}<p role="alert">{actionError}</p>{/if}
-  {#each polls as poll (poll.id)}
+  {#each polls ?? [] as poll (poll.id)}
     {@const draft = drafts[poll.id]}
     {@const editable = canCastRosterBallot(poll, now, ended)}
     <article>
@@ -133,7 +152,7 @@
       {/if}
     </article>
   {:else}
-    {#if !loading && !loadError}<p>暂无表决议题。</p>{/if}
+    {#if polls && !loadError}<p>暂无表决议题。</p>{/if}
   {/each}
 </section>
 

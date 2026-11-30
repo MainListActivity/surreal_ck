@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { createAdaptivePoller, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { meetingV2Request } from "../../lib/meeting/v2";
-  import { meetingErrorMessage } from "../../lib/meeting/rpc";
+  import { meetingErrorCode, meetingErrorMessage } from "../../lib/meeting/rpc";
 
   let { room, join }: { room: string; join: string } = $props();
   type Status = { enabled: boolean; locked: boolean; expires: number | null; guests: { id: string; name: string; status: "waiting" | "admitted" }[] };
@@ -10,17 +11,28 @@
   let link = $state("");
   let busy = $state(false);
   let error = $state("");
+  let statusError = $state("");
+  let poller: AdaptivePoller | undefined;
+  let revision = 0;
+  let disposed = false;
 
   const command = <T,>(action: string, extra = {}) => meetingV2Request<T>("member", {
     op: "guest_host", action, room, join_id: join, ...extra,
   }, AbortSignal.timeout(4000));
 
   async function refresh() {
+    if (busy || disposed) return;
+    const requested = revision;
     try {
-      status = await command<Status>("status");
+      const next = await command<Status>("status");
+      if (disposed || requested !== revision) return;
+      status = next;
+      statusError = "";
       if (!status.enabled) link = "";
     } catch (cause) {
-      error = meetingErrorMessage(cause);
+      if (disposed || requested !== revision) return;
+      statusError = meetingErrorMessage(cause);
+      throw cause;
     }
   }
 
@@ -30,11 +42,18 @@
     error = "";
     try {
       const result = await command<{ token: string } | null>(action, { id, code });
+      if (disposed) return;
+      revision++;
       if (result) {
         link = new URL(`/meeting/guest#${result.token}`, location.origin).href;
         code = "";
+        if (status) status = { ...status, enabled: true, expires: null, guests: [] };
       }
-      await refresh();
+      if (action === "close" && status) {
+        status = { ...status, enabled: false, expires: null, guests: [] };
+        link = "";
+      }
+      poller?.nudge();
     } catch (cause) {
       error = meetingErrorMessage(cause);
     } finally {
@@ -43,9 +62,13 @@
   }
 
   onMount(() => {
-    void refresh();
-    const timer = setInterval(() => { if (!busy) void refresh(); }, 900);
-    return () => clearInterval(timer);
+    poller = createAdaptivePoller({
+      refresh,
+      getIntervalMs: () => status?.enabled ? 4_000 : null,
+      isTerminalError: (cause) => meetingErrorCode(cause) === "expired",
+    });
+    poller.nudge();
+    return () => { disposed = true; poller?.destroy(); };
   });
 </script>
 
@@ -78,7 +101,8 @@
       {/each}
     </ul>
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error || statusError}<p role="alert">{error || statusError}</p>{/if}
+  {#if statusError}<button disabled={busy} onclick={() => poller?.nudge()}>刷新访客状态</button>{/if}
 </section>
 
 <style>

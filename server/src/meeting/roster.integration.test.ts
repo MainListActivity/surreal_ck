@@ -224,7 +224,8 @@ test.skipIf(!binary)("真实 fork：旧管理员 JWT 无法绕过成员、配额
   const headers = { authorization: `Bearer ${token}` };
   expect((await app.request(admin, { headers })).status).toBe(200);
   const deny = async () => {
-    for (const path of [admin, admin + "/roster_meeting:fixture/passes", admin + "/roster_meeting:fixture/evidence/grant"]) {
+    for (const path of [admin, admin + "/roster_meeting:fixture/passes", admin + "/roster_meeting:fixture/live-state",
+      admin + "/roster_meeting:fixture/evidence/grant"]) {
       const response = await app.request(path, { headers, method: path.endsWith("/grant") ? "POST" : "GET" });
       expect(response.status).toBe(403);
     }
@@ -524,6 +525,9 @@ test.skipIf(!binary)("真实 fork：两场会议共享浏览器 Cookie 时，会
     expect(await (await request("/polls", meeting.id)).json()).toMatchObject({
       meetingId: meeting.id, polls: [{ id: meeting.poll, ballot: { option: choice } }],
     });
+    expect(await (await request("/session?include=polls", meeting.id)).json()).toMatchObject({
+      meetingId: meeting.id, polls: [{ id: meeting.poll, ballot: { option: choice } }],
+    });
     expect((await request(path + "/receipt.pdf", meeting.id)).status).toBe(200);
   }
   expect((await request(`/polls/${encodeURIComponent(first.poll)}/vote`, second.id, { option: "no" })).status).toBe(404);
@@ -531,6 +535,7 @@ test.skipIf(!binary)("真实 fork：两场会议共享浏览器 Cookie 时，会
   expect((await request("/session", second.id, undefined, legacyOnly)).status).toBe(401);
   jar.set(first.scoped, `${first.scoped}=${jar.get(second.scoped)!.slice(second.scoped.length + 1)}`);
   expect((await request("/session", first.id)).status).toBe(401);
+  expect((await request("/session?include=polls", first.id)).status).toBe(401);
   expect((await request("/polls", first.id)).status).toBe(401);
 }), 30_000);
 
@@ -626,6 +631,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const rooms = new Set<string>();
     const calls: SfuActor[] = [];
     let locked = false;
+    let mediaUnavailable = false;
     let raises = 0;
     let transactions = 0;
     let recordMediaEvent: ((event: RosterSfuEvent) => Promise<void>) | undefined;
@@ -653,7 +659,10 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
         isRosterLocked: () => locked,
         rosterFocus: () => "auto",
         async raiseRosterHand() { raises++; },
-        rosterModeration: () => ({ locked, focus: "auto", participants: [] }),
+        rosterModeration: () => {
+          if (mediaUnavailable) throw new Error("媒体服务暂不可用");
+          return { locked, focus: "auto", participants: [] };
+        },
         async moderateRoster(_actor, _room, command) {
           if (command.action === "lock") locked = command.locked;
           return { locked, focus: "auto", participants: [] };
@@ -745,6 +754,15 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const passes = async (roomPath: string) => (await (await request(roomPath + "/passes")).json() as {
       passes: { id: string; row_id: string; generation: number; status: string; opened_at: string | null; locked_until: string | null }[];
     }).passes;
+    async function liveState(roomPath: string) {
+      const response = await request(roomPath + "/live-state");
+      expect(response.status).toBe(200);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      return response.json();
+    }
+    expect(await liveState(room)).toEqual({
+      status: "open", room_id: null, passes: await passes(room), waiting: [], moderation: null, polls: [],
+    });
     expect(await passes(room)).toEqual([expect.objectContaining({ status: "active", opened_at: null, failure_count: 0, locked_until: null })]);
     expect(JSON.stringify(await passes(room))).not.toMatch(/hash|fixture\./);
     const bad = await verify({ pass: initial.pass, code: "invalid-code" });
@@ -787,7 +805,8 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const priorVote = await (await cast(old, poll, firstVote)).json() as { receiptNo: string };
     expect(priorVote).toMatchObject({ option: "no", note: firstVote.note, receiptNo: expect.stringMatching(/^VOT-[A-F0-9]{12}$/u) });
     expect(receiptNo).not.toBe(priorVote.receiptNo);
-    expect(await (await request(room + "/polls")).json()).toMatchObject({ polls: [{
+    const hostResults = await (await request(room + "/polls")).json();
+    expect(hostResults).toMatchObject({ polls: [{
       results: [{ key: "yes", count: 2, weight: 18.75 }, { key: "no", count: 0, weight: 0 }],
       ballots: expect.arrayContaining([
         expect.objectContaining({ name: "=示例", label: "同意", weight: "7.25", note: "更正票", revision: 2, receiptNo,
@@ -795,7 +814,20 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
         expect.objectContaining({ name: "示例二", label: "同意", weight: "11.5", note: "他人说明", revision: 1 }),
       ]),
     }] });
-    expect(JSON.stringify(await (await request(pub + "/polls", { cookie: other })).json())).not.toMatch(/更正票|本人书面异议/);
+    const otherPolls = await (await request(pub + "/polls", { cookie: other })).json();
+    const otherSession = await (await request(pub + "/session", { cookie: other })).json();
+    expect(otherSession).not.toHaveProperty("polls");
+    const combined = await request(pub + "/session?include=polls", { cookie: other });
+    expect(combined.status).toBe(200);
+    const combinedBody = await combined.json();
+    expect(combinedBody).toEqual({ ...otherSession, ...otherPolls });
+    expect(JSON.stringify(combinedBody)).not.toMatch(/更正票|本人书面异议/);
+    const moderation = await (await request(room + "/moderation")).json();
+    const live = { status: "open", room_id: moderation.room_id, passes: await passes(room), waiting: [], moderation, ...hostResults };
+    expect(await liveState(room)).toEqual(live);
+    mediaUnavailable = true;
+    expect(await liveState(room)).toEqual({ ...live, moderation: null });
+    mediaUnavailable = false;
     const pdf = await receipt(other, poll);
     expect(pdf.status).toBe(200);
     expect(pdf.headers.get("Cache-Control")).toBe("no-store");
@@ -837,12 +869,18 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     expect((await media(waiting)).status).toBe(401);
     expect((await verify(waitingPass)).status).toBe(409);
     const [queued] = (await (await request(waitingRoom + "/waiting")).json() as { waiting: { id: string; generation: number }[] }).waiting;
+    expect(await liveState(waitingRoom)).toMatchObject({ waiting: [queued] });
+    const waitingSession = await request(pub + "/session?include=polls", { cookie: waiting });
+    expect(waitingSession.status).toBe(200);
+    expect(await waitingSession.json()).not.toHaveProperty("polls");
+    expect((await request(pub + "/polls", { cookie: waiting })).status).toBe(401);
     const target = waitingRoom + "/passes/" + encodeURIComponent(queued!.id);
     expect((await request(target + "/admit", { body: { generation: queued!.generation + 1 } })).status).toBe(409);
     expect((await request(target + "/admit", { body: { generation: queued!.generation } })).status).toBe(204);
     expect(await state(waiting)).toBe("admitted");
     expect((await request(target + "/kick", { body: { generation: queued!.generation } })).status).toBe(204);
     expect(await state(waiting)).toBe("kicked");
+    expect(await (await request(pub + "/session?include=polls", { cookie: waiting })).json()).not.toHaveProperty("polls");
     expect(await (await verify(waitingPass)).json()).toEqual(error);
     const rejectedPass = await invitation(await request(waitingRoom + "/passes/reissue", { body: { row_id: "test_roster:first" } }));
     const rejected = await verified(await verify(rejectedPass), "waiting");
@@ -885,6 +923,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     await root.query(`DEFINE QUOTA OVERWRITE ON DATABASE ${database} EXPECT GENERATION 4
       RULE writeback_cap FOR RECORD MATCH EXACT ent_test_votes LIMIT 4;`).collect();
     expect((await request(room + "/end", { method: "POST" })).status).toBe(204);
+    expect(await liveState(room)).toMatchObject({ status: "closed", waiting: [], moderation: null, polls: expect.any(Array) });
     for (let i = 0; i < 2; i++) expect(await (await request(room + "/archive", { method: "POST" })).json())
       .toEqual({ attendanceSheet: binding.attendanceSheet, voteSheet: binding.voteSheet });
     const [attendance, summary] = await root.query<[Array<{ subject_id: string; segments: string }>, unknown[]]>(
@@ -908,12 +947,15 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     await expect(root.query("DELETE roster_meeting_event;").collect()).rejects.toThrow("append only");
     await expect(root.query("DELETE roster_meeting_ballot;").collect()).rejects.toThrow("append only");
     expect(await state(lastSession)).toBe("revoked");
-    expect(await (await request(pub + "/session", { cookie: lastSession })).json())
-      .toMatchObject({ ended: true, canReadReceipt: true });
+    expect(await (await request(pub + "/session?include=polls", { cookie: lastSession })).json()).toMatchObject({
+      ended: true, canReadReceipt: true,
+      polls: expect.arrayContaining([expect.objectContaining({ ballot: expect.objectContaining({ note: "更正票" }) })]),
+    });
     expect((await receipt(lastSession, poll)).status).toBe(200);
     expect((await (await request(pub + "/session", { cookie: old })).json() as { canReadReceipt?: boolean })
       .canReadReceipt).toBeUndefined();
     expect((await receipt(old, poll)).status).toBe(401);
+    expect(await (await request(pub + "/session?include=polls", { cookie: old })).json()).not.toHaveProperty("polls");
     expect(await (await verify(lastPass)).json()).toEqual(error);
     expect(rooms.size).toBe(0);
 

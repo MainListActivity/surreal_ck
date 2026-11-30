@@ -21,7 +21,7 @@ function fixture(value: string | undefined, proxy = false) {
     workspaceScope: { async hasCurrentAdminScope({ dbName }) { return dbName === "ws_fixture"; } },
     service, origin: site, trustedProxy: proxy, requireUser: () => async (c, next) => {
       c.set("user", { subject: "fixture", rawToken: "", raw: {
-        db: c.req.header("workspace") ?? "ws_fixture", ac: c.req.header("access") ?? "admin",
+        db: c.req.header("workspace") ?? "ws_fixture", ac: c.req.header("access") ?? "admin", exp: Date.now() / 1000 + 60,
       } });
       await next();
     },
@@ -30,7 +30,7 @@ function fixture(value: string | undefined, proxy = false) {
 
 test("名册会议列表仅对目标工作区的管理员开放；空列表可读，未配置时返回 503", async () => {
   const app = fixture(pepper);
-  for (const relative of ["", "/roster_meeting:a/passes"]) {
+  for (const relative of ["", "/roster_meeting:a/passes", "/roster_meeting:a/live-state"]) {
     expect((await app.request(path + relative, { headers: { access: "participant" } })).status).toBe(403);
     expect((await app.request(path + relative, { headers: { workspace: "ws_other" } })).status).toBe(403);
   }
@@ -38,6 +38,16 @@ test("名册会议列表仅对目标工作区的管理员开放；空列表可�
   expect(res.headers.get("Cache-Control")).toBe("no-store");
   expect(await res.json()).toEqual({ meetings: [] });
   expect((await fixture(undefined).request(path)).status).toBe(503);
+});
+
+test("名册聚合接口沿用工作区管理员及公开会话的鉴权", async () => {
+  const app = fixture(pepper);
+  const missing = await app.request(path + "/roster_meeting:missing/live-state");
+  expect(missing.status).toBe(404);
+  expect(await missing.json()).toMatchObject({ error: { code: "meeting-roster-not-found" } });
+  const denied = await app.request(guest + "/session?include=polls");
+  expect(denied.status).toBe(401);
+  expect(await denied.json()).toEqual(await (await app.request(guest + "/session")).json());
 });
 
 test("超过名册批签上限时返回中文 400", async () => {

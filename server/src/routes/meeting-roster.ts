@@ -231,7 +231,7 @@ export function createMeetingRosterRoutes(options: Options) {
   });
   app.get(publicPath + "/session", async (c) => {
     const cookie = rosterCookie(c);
-    const { maxAge, ...session } = await service.session(cookie);
+    const { maxAge, ...session } = await service.session(cookie, c.req.query("include") === "polls");
     // 将升级前签发的全局 Cookie 补写到本场作用域，过期时间沿用签名里的值。
     if (cookie.meetingId === undefined && cookie.raw && maxAge > 0) {
       const name = scopedCookieName(session.meetingId);
@@ -295,6 +295,8 @@ export function createMeetingRosterRoutes(options: Options) {
     const body = await input(c, createBody);
     return c.json(await withCaller(c, (db) => service.create(db, c.var.user.subject, body)), 201);
   });
+  app.get(adminPath + "/:meeting/live-state", async (c) =>
+    c.json(await service.liveState(hostActor(c), param(c, "meeting"))));
   app.get(adminPath + "/:meeting/passes", async (c) => c.json({
     passes: await service.passes(database(c), param(c, "meeting")),
   }));

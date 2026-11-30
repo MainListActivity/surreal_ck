@@ -2,9 +2,11 @@
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { onMount } from "svelte";
   import { getSurreal } from "../../lib/surreal";
+  import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { RosterRequestError } from "../../lib/meeting/roster";
   import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
   import type { RosterWorkbookSheet } from "../../lib/meeting/roster-archive";
+  import type { RosterPollResult } from "../../lib/meeting/roster-polls";
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
 
   let { slug, onhost, onend, onback }: {
@@ -21,8 +23,10 @@
   const activePasses = $derived(new Map(passes.filter(({ status }) => status === "active").map((pass) => [pass.row_id, pass])));
   let waiting = $state<RosterWaiting[]>([]);
   let moderation = $state<RosterAdminModeration | null>();
-  let moderationRevision = 0;
-  let moderationPollPending = false;
+  let polls = $state<RosterPollResult[]>();
+  let liveError = $state("");
+  let liveRevision = 0;
+  let livePoller: AdaptivePoller | undefined;
   let rows = $state<{ id: string; name: string }[]>([]);
   let rowIds = $state<string[]>([]);
   let page = $state(0);
@@ -89,52 +93,77 @@
     more = result.length > 100;
   }
 
-  async function refreshPasses(target: RosterMeeting) {
-    const [nextPasses, nextWaiting] = await Promise.all([
-      api.passes(target.id), target.admission === "waiting" ? api.waiting(target.id) : Promise.resolve([]),
-    ]);
-    if (!disposed && meetingId === target.id) {
-      passes = nextPasses;
-      waiting = nextWaiting;
+  async function refreshLiveState() {
+    const target = meeting;
+    if (!target || disposed) return;
+    const requested = liveRevision;
+    try {
+      const next = await api.liveState(target.id);
+      if (disposed || requested !== liveRevision) return;
+      passes = next.passes;
+      waiting = next.waiting;
+      moderation = next.moderation;
+      polls = next.polls;
+      liveError = "";
       rowIds = rowIds.filter((id) => !activePasses.has(id));
+      const roomId = next.room_id ?? undefined;
+      if (target.status !== next.status || target.room_id !== roomId) {
+        if (target.room_id && (next.status === "closed" || target.room_id !== roomId)) onend(target.room_id);
+        meetings = meetings.map((item) => item.id === target.id ? { ...item, status: next.status, room_id: roomId } : item);
+      }
+    } catch (cause) {
+      if (disposed || requested !== liveRevision) return;
+      liveError = cause instanceof RosterRequestError && cause.status < 500 ? cause.message : "无法加载会议实时状态。";
+      if (isTerminalPollingError(cause)) {
+        passes = []; waiting = []; moderation = undefined; polls = undefined;
+      }
+      throw cause;
     }
   }
 
-  function applyModeration(target: RosterMeeting, next: RosterAdminModeration | null) {
-    moderation = next;
-    if (target.room_id && target.room_id !== next?.room_id) onend(target.room_id);
-    if (next && target.room_id !== next.room_id) {
-      meetings = meetings.map((item) => item.id === target.id ? { ...item, room_id: next.room_id } : item);
-    }
+  function nudgeLiveState() {
+    liveRevision++;
+    livePoller?.nudge();
   }
 
-  async function refreshModeration(target: RosterMeeting) {
-    const revision = ++moderationRevision;
-    const next = await api.moderation(target.id);
-    if (!disposed && meetingId === target.id && revision === moderationRevision) {
-      applyModeration(target, next);
-      return next;
+  async function enterHostRoom(target: RosterMeeting, startIfUnavailable = false) {
+    const active = await api.moderation(target.id);
+    if (disposed || meetingId !== target.id) return;
+    if (!active && !startIfUnavailable) {
+      moderation = null;
+      onend(target.room_id);
+      nudgeLiveState();
+      return;
     }
+    const roomId = active?.room_id ?? (await api.start(target.id)).id;
+    if (disposed || meetingId !== target.id) return;
+    if (target.room_id && target.room_id !== roomId) onend(target.room_id);
+    moderation = active ?? undefined;
+    meetings = meetings.map((item) => item.id === target.id ? { ...item, room_id: roomId } : item);
+    nudgeLiveState();
+    onhost(roomId);
   }
 
   function moderate(target: RosterMeeting, command: RosterMeetingCommand) {
     return run(async () => {
-      moderationRevision++;
       const next = await api.moderate(target.id, command);
-      if (!disposed && meetingId === target.id) applyModeration(target, next);
+      if (disposed || meetingId !== target.id) return;
+      moderation = next;
+      nudgeLiveState();
     });
   }
 
   async function select(target: RosterMeeting) {
+    livePoller?.stop();
     meetingId = target.id;
     moderation = undefined;
-    moderationRevision++;
+    polls = undefined;
+    liveError = "";
     passes = []; waiting = []; rows = []; rowIds = []; more = false; page = 0;
     evidenceStatus = undefined;
     evidenceConflict = false;
-    await Promise.all([refreshPasses(target), readRows(target, 0),
-      target.room_id && target.status === "open" ? refreshModeration(target) : undefined,
-    ]);
+    nudgeLiveState();
+    await readRows(target, 0);
   }
 
   async function create(event: SubmitEvent) {
@@ -171,27 +200,20 @@
 
   async function decide(target: RosterMeeting, item: RosterWaiting | RosterPass, action: "admit" | "reject" | "kick") {
     await api.decide(target.id, item.id, item.generation, action);
-    await refreshPasses(target);
+    nudgeLiveState();
   }
 
   onMount(() => {
+    livePoller = createAdaptivePoller({
+      refresh: refreshLiveState,
+      getIntervalMs: () => meeting?.status === "open" ? meeting.room_id ? 4_000 : 6_000 : null,
+    });
     void run(async () => {
       [sheets, meetings] = await Promise.all([getSurreal().query<Sheet>(
         "SELECT id, label, table_name, column_defs, template_sheet_key, workbook.name AS workbook_name, workbook.template.roster_meeting_presets AS presets FROM sheet ORDER BY label",
       ), api.list()]);
     });
-    const timer = setInterval(() => {
-      const target = meeting;
-      if (target?.status === "open" && !busy) void refreshPasses(target).catch(() => undefined);
-    }, 4000);
-    const moderationTimer = setInterval(() => {
-      const target = meeting;
-      if (target?.room_id && target.status === "open" && moderation !== null && !busy && !moderationPollPending) {
-        moderationPollPending = true;
-        void refreshModeration(target).catch(() => undefined).finally(() => { moderationPollPending = false; });
-      }
-    }, 1500);
-    return () => { disposed = true; clearInterval(timer); clearInterval(moderationTimer); };
+    return () => { disposed = true; livePoller?.destroy(); };
   });
 </script>
 
@@ -247,29 +269,21 @@
     {#if current.status === "open"}
       <div class="actions">
         {#if moderation}
-          <button disabled={busy} onclick={() => void run(async () => {
-            const active = await refreshModeration(current);
-            if (active) onhost(active.room_id);
-          })}>进入主持席</button>
+          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>进入主持席</button>
         {:else if !current.room_id || moderation === null}
-          <button disabled={busy} onclick={() => void run(async () => {
-            const active = await refreshModeration(current);
-            if (active) { onhost(active.room_id); return; }
-            const room = await api.start(current.id);
-            const target = { ...current, room_id: room.id };
-            meetings = meetings.map((item) => item.id === current.id ? target : item);
-            const opened = await refreshModeration(target);
-            if (opened) onhost(opened.room_id);
-          })}>{current.room_id ? "重新开启媒体房间" : "启动媒体房间"}</button>
+          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true))}>
+            {current.room_id ? "重新开启媒体房间" : "启动媒体房间"}
+          </button>
         {/if}
         <button disabled={busy} onclick={() => void run(async () => {
           if (!window.confirm("确定结束此名册会议？")) return;
-          moderationRevision++;
           await api.end(current.id);
+          if (disposed || meetingId !== current.id) return;
           onend(current.room_id);
-          meetings = await api.list();
+          meetings = meetings.map((item) => item.id === current.id ? { ...item, status: "closed" } : item);
           waiting = [];
           moderation = undefined;
+          nudgeLiveState();
         })}>结束全体会议</button>
       </div>
       {#if current.room_id && moderation === null}
@@ -306,9 +320,8 @@
               })}>{participant.speaking ? "收回发言权" : "允许发言"}</button>
               <button disabled={busy} onclick={() => void run(async () => {
                 if (!window.confirm(`移出并吊销 ${participant.name} 的本场资格？`)) return;
-                moderationRevision++;
                 await api.revoke(current.id, participant.pass);
-                await Promise.all([refreshPasses(current), refreshModeration(current)]);
+                nudgeLiveState();
               })}>移出并吊销本场资格</button>
             </li>
           {:else}
@@ -337,7 +350,7 @@
         <span>第 {page + 1} 页</span>
         <button disabled={busy || !more} onclick={() => void run(() => readRows(current, page + 1))}>下一页</button>
         <button disabled={busy || !rowIds.length} onclick={() => void run(async () => {
-          download(await api.issue(current.id, rowIds)); rowIds = []; await refreshPasses(current);
+          download(await api.issue(current.id, rowIds)); rowIds = []; nudgeLiveState();
         })}>签发并下载 CSV（{rowIds.length}/500）</button>
       </div>
     {/if}
@@ -355,7 +368,7 @@
       </ul>
     {/if}
     {#key current.id}
-      <RosterMeetingRecords {api} meeting={current} {sheets} />
+      <RosterMeetingRecords {api} meeting={current} {sheets} {polls} pollsError={liveError} onrefresh={nudgeLiveState} />
       {#if current.status === "closed" && current.room_id}
         <h3>会议存证</h3>
         <button disabled={busy} onclick={() => void runEvidence(async () => {
@@ -414,10 +427,10 @@
           {/if}
           {#if item.status === "active" && current.status === "open"}
             <button disabled={busy} onclick={() => void run(async () => {
-              download(await api.reissue(current.id, item.row_id)); await refreshPasses(current);
+              download(await api.reissue(current.id, item.row_id)); nudgeLiveState();
             })}>重签</button>
             <button disabled={busy} onclick={() => void run(async () => {
-              await api.revoke(current.id, item.id); await refreshPasses(current);
+              await api.revoke(current.id, item.id); nudgeLiveState();
             })}>吊销</button>
             {#if item.lease_state === "admitted"}
               <button disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>踢出</button>

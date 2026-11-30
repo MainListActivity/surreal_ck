@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { getSurreal } from "../../lib/surreal";
+  import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting } from "../../lib/meeting/roster-admin";
   import {
     archiveFields, buildRosterArchiveCsv, isRosterArchiveSheet, printRosterArchive, readRosterArchive,
@@ -9,14 +10,16 @@
   } from "../../lib/meeting/roster-archive";
   import { buildRosterBallotsCsv, downloadMeetingFile, isPollClosed, type RosterPollOption, type RosterPollResult } from "../../lib/meeting/roster-polls";
 
-  let { api, meeting, sheets }: {
+  let { api, meeting, sheets, polls: providedPolls, pollsError: providedError, onrefresh }: {
     api: ReturnType<typeof createRosterAdminApi>; meeting: RosterMeeting; sheets: RosterWorkbookSheet[];
+    polls?: RosterPollResult[]; pollsError?: string; onrefresh?: () => void;
   } = $props();
-  let polls = $state<RosterPollResult[]>([]);
+  let localPolls = $state<RosterPollResult[]>();
+  let localError = $state("");
+  const polls = $derived(providedPolls ?? localPolls);
+  const pollsError = $derived(providedError ?? localError);
   let expandedBallots = $state<Record<string, boolean>>({});
   let now = $state(Date.now());
-  let loadingPolls = $state(true);
-  let pollsError = $state("");
   let creating = $state(false);
   let createError = $state("");
   let agendaIndex = $state("");
@@ -37,9 +40,9 @@
   let archiveError = $state("");
   let archiveNotice = $state("");
   let disposed = false;
-  let refreshing = false;
+  let poller: AdaptivePoller | undefined;
   let revision = 0;
-  let lastRequestedStatus: RosterMeeting["status"] | undefined;
+  let wasOpen = false;
   const weightColumns = $derived(
     sheets.find((entry) => String(entry.id) === meeting.sheet_id)?.column_defs?.filter(
       ({ field_type }) => field_type === "number" || field_type === "decimal",
@@ -57,16 +60,18 @@
   }
 
   async function refreshPolls() {
-    if (refreshing || creating || disposed) return;
+    if (creating || disposed) return;
     const requested = revision;
-    refreshing = true;
-    lastRequestedStatus = meeting.status;
     try {
       const next = await api.polls(meeting.id);
-      if (!disposed && requested === revision) { polls = next; pollsError = ""; }
+      if (!disposed && requested === revision) { localPolls = next; localError = ""; }
     } catch (cause) {
-      if (!disposed && requested === revision) pollsError = errorText(cause, "无法加载表决议题。");
-    } finally { refreshing = false; loadingPolls = false; }
+      if (!disposed && requested === revision) {
+        localError = errorText(cause, "无法加载表决议题。");
+        if (isTerminalPollingError(cause)) localPolls = undefined;
+      }
+      throw cause;
+    }
   }
 
   function applyAgenda(value: string) {
@@ -104,7 +109,13 @@
       options = [{ key: "option_1", label: "" }, { key: "option_2", label: "" }];
       nextOption = 3;
     } catch (cause) { createError = errorText(cause, "无法发起表决。"); }
-    finally { creating = false; void refreshPolls(); }
+    finally {
+      creating = false;
+      if (!disposed) {
+        if (onrefresh) onrefresh();
+        else poller?.nudge();
+      }
+    }
   }
 
   function exportBallots(poll: RosterPollResult) {
@@ -184,14 +195,20 @@
     });
   }
 
+  $effect(() => {
+    const open = meeting.status === "open";
+    if (wasOpen && !open) poller?.stop();
+    wasOpen = open;
+    if (polls) now = Date.now();
+  });
+
   onMount(() => {
-    void refreshPolls();
+    if (!onrefresh && providedPolls === undefined) {
+      poller = createAdaptivePoller({ refresh: refreshPolls, getIntervalMs: () => meeting.status === "open" ? 4_000 : null });
+      poller.nudge();
+    }
     void loadConfig();
-    const timer = setInterval(() => {
-      now = Date.now();
-      if (meeting.status === "open" || meeting.status !== lastRequestedStatus || pollsError) void refreshPolls();
-    }, 4000);
-    return () => { disposed = true; clearInterval(timer); };
+    return () => { disposed = true; poller?.destroy(); };
   });
 </script>
 
@@ -224,9 +241,9 @@
     </form>
     {#if createError}<p role="alert">{createError}</p>{/if}
   {/if}
-  {#if loadingPolls}<p role="status">正在加载表决结果…</p>{/if}
+  {#if !polls && !pollsError}<p role="status">正在加载表决结果…</p>{/if}
   {#if pollsError}<p role="alert">{pollsError}</p>{/if}
-  {#each polls as poll (poll.id)}
+  {#each polls ?? [] as poll (poll.id)}
     <article>
       <h4>{poll.title}</h4>
       <p>{meeting.status === "closed" || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"}
@@ -273,7 +290,7 @@
       <button disabled={!poll.ballots.length} onclick={() => exportBallots(poll)}>导出逐票明细 CSV</button>
     </article>
   {:else}
-    {#if !loadingPolls && !pollsError}<p>暂无表决议题。</p>{/if}
+    {#if polls && !pollsError}<p>暂无表决议题。</p>{/if}
   {/each}
 
   <h3>会议归档</h3>

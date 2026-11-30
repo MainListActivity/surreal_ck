@@ -121,7 +121,7 @@ const ERROR_MESSAGES: Record<MeetingErrorCode, string> = {
 };
 
 export class MeetingRpcError extends Error {
-  constructor(readonly code: MeetingErrorCode) {
+  constructor(readonly code: MeetingErrorCode, readonly status?: number) {
     super(ERROR_MESSAGES[code]);
     this.name = "MeetingRpcError";
   }

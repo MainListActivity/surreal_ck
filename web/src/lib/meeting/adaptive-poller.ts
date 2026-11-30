@@ -1,0 +1,114 @@
+export type AdaptivePoller = {
+  nudge(): void;
+  restart(): void;
+  stop(): void;
+  destroy(): void;
+};
+
+type Options = {
+  refresh: () => Promise<unknown>;
+  getIntervalMs: () => number | null;
+  isTerminalError?: (cause: unknown) => boolean;
+};
+
+type PollingEnvironment = {
+  document: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+  window: Pick<Window, "setTimeout" | "clearTimeout" | "addEventListener" | "removeEventListener">;
+};
+
+export function isTerminalPollingError(cause: unknown): boolean {
+  if (typeof cause !== "object" || cause === null || !("status" in cause)) return false;
+  return cause.status === 401 || cause.status === 403 || cause.status === 404;
+}
+
+export function createAdaptivePoller(
+  { refresh, getIntervalMs, isTerminalError }: Options,
+  { document: page, window: browser }: PollingEnvironment = { document, window },
+): AdaptivePoller {
+  let timer: number | undefined;
+  let enabled = false;
+  let running = false;
+  let pending = false;
+  let destroyed = false;
+  let failures = 0;
+  let generation = 0;
+
+  function clearTimer() {
+    if (timer !== undefined) browser.clearTimeout(timer);
+    timer = undefined;
+  }
+
+  function stop() {
+    clearTimer();
+    enabled = pending = false;
+    failures = 0;
+    generation++;
+  }
+
+  function schedule(immediate = false) {
+    clearTimer();
+    if (!enabled) return;
+    const interval = pending ? 0 : getIntervalMs();
+    if (interval === null) { stop(); return; }
+    if (running || page.visibilityState === "hidden") return;
+    const delay = immediate || pending ? 0
+      : failures === 0 ? interval : Math.min(60_000, interval * 2 ** failures);
+    timer = browser.setTimeout(() => {
+      timer = undefined;
+      if (page.visibilityState === "hidden") return;
+      if (!pending && getIntervalMs() === null) { stop(); return; }
+      void run();
+    }, delay);
+  }
+
+  async function run() {
+    const started = generation;
+    running = true;
+    pending = false;
+    try {
+      await refresh();
+      if (started === generation) failures = 0;
+    } catch (cause) {
+      if (started === generation) {
+        if (isTerminalPollingError(cause) || isTerminalError?.(cause)) stop();
+        else failures++;
+      }
+    } finally {
+      running = false;
+      schedule();
+    }
+  }
+
+  function wake() {
+    if (!running) schedule(true);
+  }
+
+  function visibilityChanged() {
+    if (page.visibilityState === "hidden") clearTimer();
+    else wake();
+  }
+
+  page.addEventListener("visibilitychange", visibilityChanged);
+  browser.addEventListener("online", wake);
+  return {
+    // 操作后的刷新可以读取一次终态快照。同一请求期间的多次操作合并为一次后续刷新。
+    nudge() {
+      if (destroyed) return;
+      enabled = pending = true;
+      schedule();
+    },
+    restart() {
+      if (destroyed) return;
+      stop();
+      enabled = true;
+      schedule();
+    },
+    stop,
+    destroy() {
+      destroyed = true;
+      stop();
+      page.removeEventListener("visibilitychange", visibilityChanged);
+      browser.removeEventListener("online", wake);
+    },
+  };
+}

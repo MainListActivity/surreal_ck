@@ -388,7 +388,10 @@ export class RosterMeetingService {
   async passes(database: string, meetingId: string) {
     this.assertEnabled();
     const db = await this.getSession(database);
-    const meeting = await this.requireMeeting(db, meetingId);
+    return this.readPasses(db, await this.requireMeeting(db, meetingId));
+  }
+
+  private async readPasses(db: Query, meeting: Meeting) {
     return statement<Pass>(await db.query(`
       SELECT id, roster_row, status, opened_at, expires_at, failure_count, locked_until, lease_state, lease_generation
         FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY id;
@@ -655,13 +658,14 @@ export class RosterMeetingService {
     });
   }
 
-  session(cookie: RosterSessionCookie) {
-    return this.withSession(cookie, async ({ database, state, meeting, name, canReadReceipt, expiresAt }) => ({
+  session(cookie: RosterSessionCookie, includePolls = false) {
+    return this.withSession(cookie, async ({ db, database, state, meeting, pass, name, canReadReceipt, expiresAt }) => ({
       state, meetingId: String(meeting.id), title: meeting.title, name, check_label: meeting.check_label,
       ended: meeting.status === "closed" ? true : undefined,
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
       recording: this.evidence && this.open(meeting) ? true : undefined,
       focus: state === "admitted" && meeting.room_id ? this.media?.rosterFocus(database, meeting.room_id) : undefined,
+      ...(includePolls && canReadReceipt ? { polls: await participantPolls(db, meeting, pass.roster_row) } : {}),
       maxAge: Math.floor((expiresAt - this.now()) / 1000),
     } as const));
   }
@@ -719,6 +723,21 @@ export class RosterMeetingService {
     return this.withWorkspace(database, async () => {
       const db = await this.getSession(database);
       return voteResults(db, await this.requireMeeting(db, meetingId));
+    });
+  }
+
+  liveState(actor: Actor, meetingId: string) {
+    this.assertEnabled();
+    return this.withWorkspace(actor.workspace, async () => {
+      const db = await this.getSession(actor.workspace);
+      const meeting = await this.requireMeeting(db, meetingId);
+      const [passes, waiting, moderation, polls] = await Promise.all([
+        this.readPasses(db, meeting),
+        meeting.admission === "waiting" ? this.readWaiting(db, meeting) : [],
+        this.open(meeting) && meeting.room_id ? this.readModeration(actor, meeting).catch(() => null) : null,
+        voteResults(db, meeting),
+      ]);
+      return { status: meeting.status, room_id: meeting.room_id ?? null, passes, waiting, moderation, polls };
     });
   }
 
@@ -916,12 +935,15 @@ export class RosterMeetingService {
     this.assertEnabled();
     return this.withWorkspace(actor.workspace, async () => {
       const db = await this.getSession(actor.workspace);
-      const meeting = await this.requireMeeting(db, meetingId);
-      if (!this.open(meeting) || !meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
-      const controls = command ? await this.media.moderateRoster(actor, meeting.room_id, command)
-        : this.media.rosterModeration(actor, meeting.room_id);
-      return { ...controls, room_id: meeting.room_id };
+      return this.readModeration(actor, await this.requireMeeting(db, meetingId), command);
     });
+  }
+
+  private async readModeration(actor: Actor, meeting: Meeting, command?: RosterMeetingCommand) {
+    if (!this.open(meeting) || !meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
+    const controls = command ? await this.media.moderateRoster(actor, meeting.room_id, command)
+      : this.media.rosterModeration(actor, meeting.room_id);
+    return { ...controls, room_id: meeting.room_id };
   }
 
   private async meetingPass(db: Query, meeting: Meeting, passId: string) {
@@ -956,12 +978,16 @@ export class RosterMeetingService {
     const db = await this.getSession(database);
     const meeting = await this.requireMeeting(db, meetingId);
     if (meeting.admission !== "waiting") throw conflict();
+    return this.readWaiting(db, meeting);
+  }
+
+  private async readWaiting(db: Query, meeting: Meeting) {
+    if (!this.open(meeting)) return [];
     const entries = statement<Pass>(await db.query(`
       SELECT id, roster_row, opened_at, lease_generation
         FROM roster_meeting_pass WHERE meeting = $meeting AND status = "active"
           AND lease_state = "waiting" AND lease_expires_at > time::now() AND expires_at > time::now() ORDER BY opened_at;
     `, { meeting: meeting.id }));
-    if (!this.open(meeting)) return [];
     return Promise.all(entries.map(async (pass) => {
       const row = await this.row(db, pass, meeting);
       return { id: String(pass.id), generation: pass.lease_generation, name: fieldText(row?.name) };
