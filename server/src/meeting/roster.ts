@@ -2,6 +2,7 @@ import { randomInt } from "node:crypto";
 import { DateTime, RecordId, TextCodec } from "surrealdb";
 import type { RosterMeetingCommand } from "@surreal-ck/shared";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { ROSTER_VERIFY_DENIED } from "@surreal-ck/shared/public-entry";
 import { isSafeSheetTableName } from "@surreal-ck/shared/resource-quota";
 import { z } from "zod";
 import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
@@ -80,6 +81,8 @@ type Pass = {
 };
 type Sheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown; template_sheet_key?: string };
 type RosterRow = { id: RecordId; name: unknown; check_value?: unknown };
+type CheckMode = z.infer<typeof checkModeSchema>;
+export type RosterInvitation = { name: string; pass: string; code: string; checkLabel?: string; checkMode?: CheckMode };
 type Actor = SfuActor;
 type Create = {
   title: string; scheduled_at: string; ends_at?: string; sheet_id: string; display_field?: string;
@@ -87,8 +90,20 @@ type Create = {
   admission?: Admission; concurrency?: Meeting["concurrency"]; preset_key?: string;
 };
 
-export const rosterDenied = () => new HttpError(401, "meeting-roster-denied", "无法验证参会凭证");
-const rateLimited = () => new HttpError(429, "meeting-roster-rate-limit", "请求过于频繁，请稍后重试");
+type VerifyFailure = "pass_not_found" | "pass_inactive" | "meeting_closed" | "row_missing" | "code_mismatch" | "check_mismatch";
+type VerifyRateLimit = "source_rate_limited" | "pass_rate_limited" | "rate_limit_capacity";
+type VerifyRejection = VerifyFailure | VerifyRateLimit | "invalid_pass" | "workspace_missing" | "origin_mismatch" |
+  "invalid_body" | "turnstile_missing" | "turnstile_failed" | "challenge_rate_limited" | "room_locked" | "concurrent_session";
+
+export function warnRosterVerifyRejected(reason: VerifyRejection): void {
+  console.warn("[meeting-roster] verify rejected", { reason });
+}
+
+export const rosterDenied = () => new HttpError(401, ROSTER_VERIFY_DENIED.code, ROSTER_VERIFY_DENIED.message);
+const rateLimited = (reason: VerifyRateLimit) => {
+  warnRosterVerifyRejected(reason);
+  return new HttpError(429, "meeting-roster-rate-limit", "请求过于频繁，请稍后重试");
+};
 const missing = () => new HttpError(404, "meeting-roster-not-found", "没有找到会议或名册记录");
 const invalid = () => new HttpError(400, "meeting-roster-invalid", "名册会议参数无效");
 const unavailable = () => new HttpError(503, "meeting-roster-unavailable", "名册会议服务尚未启用");
@@ -133,7 +148,14 @@ function rosterSubject(id: RecordId): string {
 }
 
 function fieldText(value: unknown): string {
-  return typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+  return typeof value === "string" || typeof value === "number" || typeof value === "bigint" ? String(value).trim() : "";
+}
+
+function checkText(value: unknown, mode: CheckMode | undefined): string {
+  const text = fieldText(value);
+  if (mode !== "suffix4") return text;
+  // 校对识别码时，末尾 ASCII 字母的大小写不影响后四位。
+  return text.length < 4 ? "" : text.slice(-4).replace(/[a-z]/g, (letter) => letter.toUpperCase());
 }
 
 function codeDigest(code: string, pepper: string, salt = generateToken(16)): string {
@@ -166,7 +188,7 @@ class VerifyLimits {
   private bucket(map: Map<string, Bucket>, key: string, now: number): Bucket {
     const previous = map.get(key);
     if (previous && Math.max(previous.until, previous.lockedUntil ?? 0) > now) return previous;
-    if (!previous && map.size >= MAX_BUCKETS) throw rateLimited();
+    if (!previous && map.size >= MAX_BUCKETS) throw rateLimited("rate_limit_capacity");
     const current = { count: 0, until: now + WINDOW };
     map.set(key, current);
     return current;
@@ -181,12 +203,12 @@ class VerifyLimits {
         }
       }
     }
-    if (++this.bucket(this.sources, source, now).count > 30) throw rateLimited();
+    if (++this.bucket(this.sources, source, now).count > 30) throw rateLimited("source_rate_limited");
     this.check(hash, now);
   }
 
   check(hash: string, now: number): void {
-    if ((this.bucket(this.passes, hash, now).lockedUntil ?? 0) > now) throw rateLimited();
+    if ((this.bucket(this.passes, hash, now).lockedUntil ?? 0) > now) throw rateLimited("pass_rate_limited");
   }
 
   fail(hash: string, now: number): void {
@@ -371,7 +393,7 @@ export class RosterMeetingService {
     `, { meeting: meeting.id })).map(passView);
   }
 
-  async issue(database: string, slug: string, meetingId: string, rows: string[], actor: string, replace = false) {
+  async issue(database: string, slug: string, meetingId: string, rows: string[], actor: string, replace = false): Promise<RosterInvitation[]> {
     const pepper = this.assertEnabled();
     if (rows.length > MAX_ROSTER_BATCH) {
       throw new HttpError(400, "meeting-roster-invalid", `每次最多签发 ${MAX_ROSTER_BATCH} 份参会凭证`);
@@ -401,7 +423,7 @@ export class RosterMeetingService {
       if (roster.length !== ids.length) throw missing();
       const entries = roster.map((row) => {
         const name = fieldText(row.name);
-        if (!name || (meeting.check_field && !this.checkValue(meeting, row))) {
+        if (!name || (meeting.check_field && !checkText(row.check_value, meeting.check_mode))) {
           throw new HttpError(400, "meeting-roster-invalid", "所选名册记录缺少姓名或有效的校对信息");
         }
         const pass = `${slug}.${generateToken()}`;
@@ -444,13 +466,9 @@ export class RosterMeetingService {
       }
       return entries.map(({ name, pass, code }) => ({
         name, pass, code, checkLabel: meeting.check_field ? meeting.check_label || "名册校对" : undefined,
+        checkMode: meeting.check_field ? meeting.check_mode ?? "full" : undefined,
       }));
     });
-  }
-
-  private checkValue(meeting: Meeting, row: RosterRow): string {
-    const raw = fieldText(row.check_value);
-    return meeting.check_mode === "suffix4" ? (raw.length >= 4 ? raw.slice(-4) : "") : raw;
   }
 
   private async pass(db: Query, id: RecordId): Promise<Pass | undefined> {
@@ -481,7 +499,8 @@ export class RosterMeetingService {
     await db.query("CREATE roster_meeting_audit SET action = $action, target = $target, actor = $actor;", { action, target, actor });
   }
 
-  private async failure(db: Query, pass: Pass | undefined, hash: string, now: number): Promise<never> {
+  private async failure(db: Query, pass: Pass | undefined, hash: string, now: number, reason: VerifyFailure): Promise<never> {
+    warnRosterVerifyRejected(reason);
     this.limits.fail(hash, now);
     if (!pass) {
       await this.audit(db, "verify_failed", new RecordId(PASS_TABLE, "unknown"), "anonymous");
@@ -509,6 +528,7 @@ export class RosterMeetingService {
     const slug = passPattern.exec(input.pass)?.[1];
     const workspace = slug && await this.resolveWorkspace(slug);
     if (!slug || !workspace) {
+      warnRosterVerifyRejected(slug ? "workspace_missing" : "invalid_pass");
       this.limits.fail(hash, this.now());
       throw rosterDenied();
     }
@@ -518,22 +538,33 @@ export class RosterMeetingService {
       const now = this.now();
       this.limits.check(hash, now);
       const [pass] = statement<Pass>(await db.query("SELECT * FROM roster_meeting_pass WHERE pass_hash = $hash LIMIT 1;", { hash }));
-      if (dateTimeTimestamp(pass?.locked_until) > now) throw rateLimited();
-      const meeting = pass && await this.meeting(db, pass.meeting);
-      const row = pass?.status === "active" && pass.lease_state !== "kicked" && dateTimeTimestamp(pass.expires_at) > now
-        && meeting && this.open(meeting, now) && await this.row(db, pass, meeting);
+      if (dateTimeTimestamp(pass?.locked_until) > now) throw rateLimited("pass_rate_limited");
       const salt = pass?.code_hash.split(".")[0] || "invalid";
       const correct = safeTextEqual(codeDigest(input.code, pepper, salt), pass?.code_hash ?? "invalid");
-      const name = row && fieldText(row.name);
-      const expectedCheck = row && meeting && this.checkValue(meeting, row);
-      if (!pass || !meeting || !row || !name || !correct
-        || (meeting.check_field && (!expectedCheck || !safeTextEqual(expectedCheck, input.check?.trim() ?? "")))) {
-        return this.failure(db, pass, hash, now);
+      if (!pass) return this.failure(db, pass, hash, now, "pass_not_found");
+      if (pass.status !== "active" || pass.lease_state === "kicked" || dateTimeTimestamp(pass.expires_at) <= now) {
+        return this.failure(db, pass, hash, now, "pass_inactive");
       }
-      if (meeting.room_id && this.media?.isRosterLocked(database, meeting.room_id)) throw rosterRoomLocked();
-      const current = Boolean(pass.lease_session && pass.lease_state !== "kicked" && dateTimeTimestamp(pass.lease_expires_at) > now);
+      const meeting = await this.meeting(db, pass.meeting);
+      if (!meeting || !this.open(meeting, now)) return this.failure(db, pass, hash, now, "meeting_closed");
+      const row = await this.row(db, pass, meeting);
+      const name = fieldText(row?.name);
+      if (!name) return this.failure(db, pass, hash, now, "row_missing");
+      if (!correct) return this.failure(db, pass, hash, now, "code_mismatch");
+      if (meeting.check_field) {
+        const expected = checkText(row?.check_value, meeting.check_mode);
+        if (!expected || !safeTextEqual(expected, checkText(input.check, meeting.check_mode))) {
+          return this.failure(db, pass, hash, now, "check_mismatch");
+        }
+      }
+      if (meeting.room_id && this.media?.isRosterLocked(database, meeting.room_id)) {
+        warnRosterVerifyRejected("room_locked");
+        throw rosterRoomLocked();
+      }
+      const current = Boolean(pass.lease_session && dateTimeTimestamp(pass.lease_expires_at) > now);
       const subject = rosterSubject(pass.id);
       if (meeting.concurrency === "reject" && current) {
+        warnRosterVerifyRejected("concurrent_session");
         await this.audit(db, "rejected_concurrent", pass.id, subject);
         throw new HttpError(409, "meeting-roster-concurrent", "此参会凭证已有活动会话");
       }

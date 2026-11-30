@@ -7,11 +7,12 @@ import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+import { EDGE_IP_HEADER, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { Hono } from "hono";
 import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError } from "livekit-server-sdk";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
+import edge from "../../../cloudflare/edge-proxy";
 import { createCallerSession } from "../ai/caller-session";
 import { migrateAllWorkspaces } from "../db/migration-runner";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
@@ -326,36 +327,98 @@ test.skipIf(!binary)("真实 fork：名册网关仅可访问会议授权数据�
     DELETE roster_meeting_event:entry; SELECT VALUE actor FROM roster_meeting_event:entry;`)).toEqual([[], [], ["fixture"]]);
 }), 30_000);
 
-test.skipIf(!binary)("真实 fork：公开名册需要已通过 Turnstile 的浏览器会话", () => withFork(async ({ root, gateway, owner, login }) => {
+test.skipIf(!binary)("真实 fork：经 Worker 的两场名册会议可通过校对进入等候室", () => withFork(async ({ root, gateway, owner, login, rootSession }) => {
   await login();
+  await root.query(`
+    UPDATE test_roster:first SET check = " FIXTURE1234x ";
+    UPDATE test_roster:second SET check = 987654321012345678;
+  `).collect();
+  const system = await rootSession("_system");
   const service = new RosterMeetingService({ getPepper: () => pepper, getSession: gateway.session.bind(gateway),
-    readQuota: (db) => new SurrealNativeQuotaClient(root).info(db), resolveWorkspace: async () => ({ dbName: database }) });
-  const meeting = await service.create(owner, "fixture-admin", { title: "公开入口", scheduled_at: new Date().toISOString(),
-    sheet_id: "sheet:roster", display_field: "name", admission: "direct" });
-  const [invitation] = await service.issue(database, slug, meeting.id, ["test_roster:first"], "fixture-admin");
-  const challenge = crypto.randomUUID();
+    readQuota: (db) => new SurrealNativeQuotaClient(root).info(db),
+    resolveWorkspace: async (slug) => {
+      const [rows] = await system.query<[{ db_name: string }[]]>(
+        'SELECT db_name FROM workspace WHERE slug = $slug AND status = "active" LIMIT 1;', { slug },
+      ).collect();
+      return rows[0] ? { dbName: rows[0].db_name } : null;
+    },
+  });
+  const meeting = (title: string) => service.create(owner, "fixture-admin", {
+    title, scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name",
+    check_field: "check", check_label: "唯一识别码", check_mode: "suffix4", admission: "waiting",
+  });
+  const first = await meeting("第一场");
+  const second = await meeting("第二场");
+  const [firstPass] = await service.issue(database, slug, first.id, ["test_roster:first"], "fixture-admin");
+  const [secondPass] = await service.issue(database, slug, second.id, ["test_roster:first"], "fixture-admin");
+  const clientIp = "192.0.2.18";
+  const challenges = new Set<string>();
+  const token = () => {
+    const value = crypto.randomUUID();
+    challenges.add(value);
+    return value;
+  };
   const siteverify: typeof fetch = Object.assign(async (_request: RequestInfo | URL, init?: RequestInit) => {
-    const success = init?.body instanceof URLSearchParams && init.body.get("response") === challenge;
+    const success = init?.body instanceof URLSearchParams && init.body.get("remoteip") === clientIp &&
+      challenges.has(init.body.get("response") ?? "");
     return Response.json({ success, hostname: new URL(origin).hostname, action: PUBLIC_ACTION.roster });
   }, { preconnect: fetch.preconnect });
-  const protection = createPublicProtection({ enabled: true, verify: createSiteverify("fixture", [new URL(origin).hostname], siteverify) });
+  const protection = createPublicProtection({
+    enabled: true, verify: createSiteverify("fixture", [new URL(origin).hostname], siteverify),
+    source: (c) => c.req.header(EDGE_IP_HEADER) ?? "unknown",
+  });
   const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
     origin, service, protection, workspaceScope: { async hasCurrentAdminScope() { return false; } },
   }));
-  const verify = (site: string, turnstileToken?: string) => app.request(pub + "/verify", {
-    method: "POST", headers: { origin: site }, body: JSON.stringify({ pass: invitation!.pass, code: invitation!.code, turnstileToken }),
+  const ingress = Bun.serve({
+    hostname: "127.0.0.1", port: 0, fetch(request) {
+      expect(request.headers.get("x-edge-proxy-secret")).toBe("fixture");
+      expect(request.headers.get("x-surreal-ck-public-host")).toBe("meeting.test");
+      expect(request.headers.get("x-surreal-ck-public-proto")).toBe("https");
+      const url = new URL(request.url);
+      expect(url.pathname.startsWith("/__surreal_ck_hono/")).toBe(true);
+      url.pathname = url.pathname.slice("/__surreal_ck_hono".length);
+      return app.fetch(new Request(url, request));
+    },
   });
-  for (const response of [await verify("https://wrong.test", challenge), await verify(origin), await verify(origin, "invalid")]) {
-    expect(response.status).toBe(401);
-    expect(response.headers.has("Set-Cookie")).toBe(false);
+  const keys: string[] = [];
+  const limiter = { async limit({ key }: { key: string }) { keys.push(key); return { success: true }; } };
+  const edgeEnv = { ORIGIN_BASE_URL: ingress.url.href, EDGE_PROXY_SECRET: "fixture", PUBLIC_ENTRY_LIMIT: limiter, PUBLIC_MEETING_LIMIT: limiter };
+  const verify = (credentials: { pass: string; code: string }, check: string, turnstileToken?: string, site = origin) =>
+    edge.fetch(new Request(origin + pub + "/verify", {
+      method: "POST", headers: { origin: site, "content-type": "application/json", "cf-connecting-ip": clientIp },
+      body: JSON.stringify({ pass: credentials.pass, code: credentials.code, check, turnstileToken }),
+    }), edgeEnv);
+  const denied = { error: { code: "meeting-roster-denied", message: "无法验证参会凭证" } };
+  try {
+    for (const response of [await verify(firstPass!, "234X", token(), "https://wrong.test"),
+      await verify(firstPass!, "234X"), await verify(firstPass!, "234X", "invalid")]) {
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual(denied);
+      expect(response.headers.has("Set-Cookie")).toBe(false);
+    }
+    const firstToken = token();
+    async function waitInLobby(pass: NonNullable<typeof firstPass>, check: string, challenge: string, title: string) {
+      const response = await verify(pass, check, challenge);
+      expect(await response.json()).toMatchObject({ state: "waiting", name: pass.name, title });
+      expect(response.status).toBe(200);
+      const cookie = response.headers.get("Set-Cookie")!;
+      for (const attribute of ["HttpOnly", "Secure", "SameSite=Strict", "Path=/api/meeting/roster"]) expect(cookie).toContain(attribute);
+      const session = await edge.fetch(new Request(origin + pub + "/session", {
+        headers: { cookie: cookie.split(";")[0]! },
+      }), edgeEnv);
+      expect(await session.json()).toMatchObject({ state: "waiting", title });
+      expect(keys).toContain(`roster:${clientIp}:${createHash("sha256").update(pass.pass).digest("hex")}`);
+    }
+    await waitInLobby(firstPass!, "234X", firstToken, "第一场");
+    await waitInLobby(secondPass!, " FIXTURE1234X ", token(), "第二场");
+    const [numericPass] = await service.issue(database, slug, first.id, ["test_roster:second"], "fixture-admin");
+    await waitInLobby(numericPass!, "5678", token(), "第一场");
+    expect((await app.request(pub + "/session")).status).toBe(401);
+    expect(await (await verify(firstPass!, "234X", firstToken)).json()).toEqual(denied);
+  } finally {
+    ingress.stop(true);
   }
-  const admitted = await verify(origin, challenge);
-  expect(admitted.status).toBe(200);
-  const cookie = admitted.headers.get("Set-Cookie")!;
-  expect(cookie).toMatch(/HttpOnly/u);
-  expect((await app.request(pub + "/session")).status).toBe(401);
-  expect((await app.request(pub + "/session", { headers: { cookie: cookie.split(";")[0]! } })).status).toBe(200);
-  expect((await verify(origin, challenge)).status).toBe(401);
 }), 30_000);
 
 test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等候、吊销与数据隔离",
@@ -436,6 +499,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       const fragment = new URLSearchParams(new URL(link!).hash.slice(1));
       const pass = fragment.get("pass")!;
       expect(fragment.get("check_label")).toBe("名册校对");
+      expect(fragment.get("check_mode")).toBe("suffix4");
       expect(code).toMatch(/^\d{6}$/);
       expect(pass).toMatch(/^fixture\./);
       return { name, code, pass };

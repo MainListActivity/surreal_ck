@@ -1,4 +1,7 @@
-import { EDGE_IP_HEADER, publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
+import {
+  EDGE_IP_HEADER, MEETING_GUEST_MAX_BYTES, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES,
+  ROSTER_VERIFY_PATH, publicEntry, publicRateLimited,
+} from "@surreal-ck/shared/public-entry";
 
 type RateLimit = { limit(options: { key: string }): Promise<{ success: boolean }> };
 
@@ -10,9 +13,9 @@ export interface Env {
   PUBLIC_MEETING_LIMIT: RateLimit;
 }
 
-function jsonError(status: number, code: string): Response {
+function jsonError(status: number, code: string, message?: string): Response {
   return Response.json(
-    { error: { code } },
+    { error: { code, message } },
     {
       status,
       headers: { "cache-control": "no-store" },
@@ -20,32 +23,42 @@ function jsonError(status: number, code: string): Response {
   );
 }
 
-async function entryTarget(request: Request, path: string, fallback: string): Promise<string> {
-  if (request.method !== "POST" ||
-    (path !== "/api/meeting/roster/verify" && path !== "/api/meeting/v2/guest")) return fallback;
-  const reader = request.clone().body?.getReader();
-  if (!reader) return fallback;
+async function readMeetingBody(request: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (Number(request.headers.get("content-length")) > maxBytes) throw new Error("Meeting body too large");
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  const chunks: Uint8Array[] = [];
   let size = 0;
-  let json = "";
-  const decoder = new TextDecoder();
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       size += value.byteLength;
-      if (size > 8192) return fallback;
-      json += decoder.decode(value, { stream: true });
+      if (size > maxBytes) throw new Error("Meeting body too large");
+      chunks.push(value);
     }
-    const data: unknown = JSON.parse(json + decoder.decode());
+    const body = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      body.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return body;
+  } finally {
+    void reader.cancel().catch(() => undefined);
+  }
+}
+
+function meetingTarget(body: Uint8Array | null, rosterVerify: boolean, fallback: string): string {
+  if (!body || body.byteLength > ROSTER_VERIFY_MAX_BYTES) return fallback;
+  try {
+    const data: unknown = JSON.parse(new TextDecoder().decode(body));
     if (!data || typeof data !== "object") return fallback;
-    if (path.endsWith("/verify") && "pass" in data && typeof data.pass === "string") return data.pass.slice(0, 160);
-    if ("op" in data && data.op === "open" && "token" in data && typeof data.token === "string") return data.token.slice(0, 256);
+    if (rosterVerify && "pass" in data && typeof data.pass === "string") return data.pass.slice(0, 160);
+    if (!rosterVerify && "op" in data && data.op === "open" && "token" in data && typeof data.token === "string") return data.token.slice(0, 256);
     return fallback;
   } catch {
     return fallback;
-  } finally {
-    // 另一条分支仍要传给源站，不能在转发前等待 tee 的取消完成。
-    void reader.cancel().catch(() => undefined);
   }
 }
 
@@ -61,6 +74,9 @@ export default {
     }
     const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
     const entry = publicEntry(incoming.pathname);
+    const rosterVerify = incoming.pathname === ROSTER_VERIFY_PATH;
+    const readBody = request.method === "POST" && (rosterVerify || incoming.pathname === "/api/meeting/v2/guest");
+    let meetingBody: Uint8Array<ArrayBuffer> | null = null;
     const rateResponse = (response: Response) => {
       const origin = request.headers.get("origin");
       if (entry?.area === "trial" && origin && origin === env.TRIAL_REQUEST_ORIGIN) {
@@ -75,7 +91,17 @@ export default {
         const source = `${entry.area}:${clientIp}`;
         const limiter = entry.area === "guest" || entry.area === "roster" ? env.PUBLIC_MEETING_LIMIT : env.PUBLIC_ENTRY_LIMIT;
         if (!(await limiter.limit({ key: source })).success) return rateResponse(publicRateLimited());
-        const key = await entryTarget(request, incoming.pathname, entry.target);
+        if (readBody) {
+          try {
+            // 用同一份有上限的原始字节解析目标并转发，避免复制或重写请求流。
+            meetingBody = await readMeetingBody(request, rosterVerify ? ROSTER_VERIFY_MAX_BYTES : MEETING_GUEST_MAX_BYTES);
+          } catch {
+            return rosterVerify
+              ? jsonError(401, ROSTER_VERIFY_DENIED.code, ROSTER_VERIFY_DENIED.message)
+              : jsonError(403, "meeting-denied", "会议请求被拒绝");
+          }
+        }
+        const key = readBody ? meetingTarget(meetingBody, rosterVerify, entry.target) : entry.target;
         const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
         const target = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
         if (!(await limiter.limit({ key: `${source}:${target}` })).success) return rateResponse(publicRateLimited());
@@ -98,7 +124,11 @@ export default {
     headers.set("x-surreal-ck-public-proto", incoming.protocol.slice(0, -1));
     headers.delete("host");
 
-    const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+    if (readBody) {
+      headers.delete("content-length");
+      headers.delete("transfer-encoding");
+    }
+    const body = readBody ? meetingBody : request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
 
     try {
       // Keep Upgrade intact: Cloudflare Workers can pass the WebSocket handshake

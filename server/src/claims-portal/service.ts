@@ -14,6 +14,7 @@ import {
   type PublishedClaimDecision,
 } from "@surreal-ck/shared/claims-portal";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { toIsoDateTimeString, toStringRecordId, toSurrealNone } from "../db/surreal-values";
 import { HttpError } from "../http-error";
@@ -680,10 +681,18 @@ export class ClaimsPortalService {
         publishedAt: toIso(publishedAt),
       }];
     });
+    const publicSubmission = this.serializeSubmissionForCreditor(submission);
+    const publicSupplements = supplements.map((row) => this.serializeSupplement(row));
+    // 旧版追加的回复没有更新申报记录，门户和回执也要显示这些回复的时间。
+    for (const reply of publicSupplements) {
+      if (reply.direction === "creditor_reply" && reply.createdAt && (!publicSubmission.updatedAt || reply.createdAt > publicSubmission.updatedAt)) {
+        publicSubmission.updatedAt = reply.createdAt;
+      }
+    }
     return {
-      submission: this.serializeSubmissionForCreditor(submission),
+      submission: publicSubmission,
       attachments: attachments.map((row) => this.serializeAttachment(row)),
-      supplements: supplements.map((row) => this.serializeSupplement(row)),
+      supplements: publicSupplements,
       progress: { stage: publicClaimStage(submission.portal_stage, submission.status), events },
       decisions,
     };
@@ -720,8 +729,9 @@ export class ClaimsPortalService {
     if (!submission?.id) {
       throw new HttpError(404, "claims-submission-not-found", "未找到申报记录，请重新进入申报门户");
     }
+    const locked = () => new HttpError(409, "claims-submission-locked", "该申报已结案，无法再回复补正要求");
     if (submission.status === "closed" || submission.portal_stage === "final") {
-      throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再回复补正要求");
+      throw locked();
     }
     const submissionId = new StringRecordId(idOf(submission.id)!);
     const requestId = input.requestId === undefined ? undefined : supplementRecord(input.requestId, "claim_supplement");
@@ -750,26 +760,37 @@ export class ClaimsPortalService {
     const actor = typeof roster?.name === "string" && roster.name.length > 0
       ? roster.name
       : (typeof roster?.identity_code === "string" ? roster.identity_code : "债权人");
-    const created = firstRow<SupplementRow>(
-      await db.query(
-        `INSERT INTO claim_supplement {
-          submission_id: $submission,
-          direction: "creditor_reply",
-          body: $body,
-          actor: $actor,
-          request_id: $request,
-          attachment_ids: $attachments,
-          created_at: time::now()
-        } RETURN AFTER;`,
-        {
-          submission: submissionId,
-          body,
-          actor,
-          request: requestId,
-          attachments: attachmentIds.length > 0 ? attachmentIds : undefined,
-        },
-      ),
-    );
+    const lockedDuringWrite = "claims-supplement-submission-locked";
+    const result = await retryAtomicConflict(() => db.query(
+      `BEGIN TRANSACTION;
+      LET $reply = INSERT INTO claim_supplement {
+        submission_id: $submission,
+        direction: "creditor_reply",
+        body: $body,
+        actor: $actor,
+        request_id: $request,
+        attachment_ids: $attachments,
+        created_at: time::now()
+      } RETURN AFTER;
+      LET $updated = UPDATE $submission SET updated_at = time::now()
+        WHERE roster_id = $roster AND status != "closed" AND (portal_stage ?? "") != "final" RETURN id;
+      IF array::len($updated) != 1 { THROW "${lockedDuringWrite}"; };
+      RETURN $reply;
+      COMMIT TRANSACTION;`,
+      {
+        submission: submissionId,
+        roster: new StringRecordId(input.rosterId),
+        body,
+        actor,
+        request: requestId,
+        attachments: attachmentIds.length > 0 ? attachmentIds : undefined,
+      },
+    )).catch((cause: unknown) => {
+      if (cause instanceof Error && cause.message.includes(lockedDuringWrite)) throw locked();
+      throw cause;
+    });
+    // 只有 RETURN 语句返回结果行，位于 COMMIT 之前。
+    const created = Array.isArray(result) ? firstRow<SupplementRow>(result.slice(-2)) : null;
     if (!created?.id) {
       throw new HttpError(500, "claims-supplement-failed", "回复未能保存，请稍后重试");
     }

@@ -1,5 +1,19 @@
 import { expect, test } from "bun:test";
-import { createPublicRosterApi, rosterExitMessage, rosterVerifyMessage, RosterRequestError } from "./roster";
+import { createPublicRosterApi, parseRosterInvitation, rosterCheckLabel, rosterExitMessage, rosterVerifyMessage, RosterRequestError } from "./roster";
+
+test("邀请链接读取校对方式，兼容旧链接和缺少凭证的地址", () => {
+  const fragment = new URLSearchParams({ pass: "fixture-pass", check_label: "唯一识别码", check_mode: "suffix4" });
+  const parsed = parseRosterInvitation(`#${fragment}`);
+  expect(parsed).toEqual({ pass: "fixture-pass", checkLabel: "唯一识别码", checkMode: "suffix4" });
+  expect(rosterCheckLabel(parsed.checkLabel, parsed.checkMode)).toBe("唯一识别码（后四位）");
+  fragment.set("check_mode", "full");
+  const full = parseRosterInvitation(`#${fragment}`);
+  expect(rosterCheckLabel(full.checkLabel, full.checkMode)).toBe("唯一识别码（完整内容）");
+  expect(rosterCheckLabel("证件号码后四位", "suffix4")).toBe("证件号码后四位");
+  expect(parseRosterInvitation("#pass=legacy&check_mode=unknown").checkMode).toBeUndefined();
+  expect(rosterCheckLabel("", parseRosterInvitation("").checkMode)).toBe("名册校对（如有要求）");
+  expect(parseRosterInvitation("").pass).toBe("");
+});
 
 test("公开客户端同源使用 Cookie，不发送登录或数据库凭证", async () => {
   const seen: { input: unknown; init?: RequestInit }[] = [];

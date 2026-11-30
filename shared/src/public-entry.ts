@@ -7,6 +7,10 @@ export const PUBLIC_ACTION = {
 } as const;
 
 export const TRIAL_PATH = "/api/public/trial-request";
+export const ROSTER_VERIFY_PATH = "/api/meeting/roster/verify";
+export const ROSTER_VERIFY_MAX_BYTES = 8192;
+export const MEETING_GUEST_MAX_BYTES = 110_000;
+export const ROSTER_VERIFY_DENIED = { code: "meeting-roster-denied", message: "无法验证参会凭证" } as const;
 export const EDGE_IP_HEADER = "x-surreal-ck-client-ip";
 export const PUBLIC_LIMIT_SECONDS = 60;
 

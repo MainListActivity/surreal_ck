@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
-import { PUBLIC_ACTION, TRIAL_PATH } from "@surreal-ck/shared/public-entry";
+import { MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES, TRIAL_PATH } from "@surreal-ck/shared/public-entry";
 import edge from "../../../cloudflare/edge-proxy";
 import { HttpError } from "../http-error";
 import { handleError } from "../middleware/error";
@@ -77,6 +77,46 @@ test("边缘超限先于 origin 转发，覆盖公告且预算键不含邀请凭
   }
   expect(keys).toEqual(["claims:192.0.2.1", "roster:192.0.2.1", "announcements:192.0.2.1"]);
 
+});
+
+test("Worker 原样转发分片的会议请求字节，并拒绝超出各入口上限的请求", async () => {
+  const forwarded: { origin: string | null; bytes: Uint8Array }[] = [];
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    forwarded.push({ origin: request.headers.get("origin"), bytes: await request.bytes() });
+    return new Response(null, { status: 204 });
+  } });
+  const limiter = { limit: async () => ({ success: true }) };
+  const env = { ORIGIN_BASE_URL: upstream.url.href, EDGE_PROXY_SECRET: "fixture", PUBLIC_ENTRY_LIMIT: limiter, PUBLIC_MEETING_LIMIT: limiter };
+  const origin = "https://app.example";
+  const roster = "/api/meeting/roster/verify";
+  const guest = "/api/meeting/v2/guest";
+  const send = (path: string, bytes: Uint8Array) => edge.fetch(new Request(origin + path, {
+    method: "POST", headers: { origin, "content-type": "application/json" },
+    body: new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 1));
+        controller.enqueue(bytes.subarray(1));
+        controller.close();
+      },
+    }),
+  }), env);
+  try {
+    const encoder = new TextEncoder();
+    const rosterBody = encoder.encode(' {"pass":"fixture", "check":"校对值", "turnstileToken":"test"}');
+    const guestBody = encoder.encode(JSON.stringify({ op: "signal", sdp: "a".repeat(9000) }));
+    expect((await send(roster, rosterBody)).status).toBe(204);
+    expect((await send(guest, guestBody)).status).toBe(204);
+    expect(forwarded).toEqual([{ origin, bytes: rosterBody }, { origin, bytes: guestBody }]);
+
+    const denied = await send(roster, new Uint8Array(ROSTER_VERIFY_MAX_BYTES + 1));
+    expect(denied.status).toBe(401);
+    expect(await denied.json()).toEqual({ error: ROSTER_VERIFY_DENIED });
+    const tooLarge = await send(guest, new Uint8Array(MEETING_GUEST_MAX_BYTES + 1));
+    expect(tooLarge.status).toBe(403);
+    expect(forwarded).toHaveLength(2);
+  } finally {
+    upstream.stop(true);
+  }
 });
 
 test("公开公告全文与摘要共享源站限流预算", async () => {
