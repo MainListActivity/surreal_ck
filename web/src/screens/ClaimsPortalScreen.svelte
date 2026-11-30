@@ -793,6 +793,7 @@
   }
   .card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 14px;
     padding: 20px;
     border-radius: 16px;
@@ -802,11 +803,14 @@
   }
   label {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     font-size: 0.9rem;
     font-weight: 600;
   }
   input, textarea, select {
+    min-width: 0;
+    max-width: 100%;
     font: inherit;
     font-weight: 400;
     padding: 10px 12px;
@@ -877,6 +881,10 @@
   .supplements h2 {
     margin: 0 0 8px;
   }
+  .supplements {
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 100%;
+  }
   .reply-attachment {
     display: flex;
     align-items: center;
@@ -893,12 +901,16 @@
     margin: 0 0 12px;
     padding: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
   .thread li {
+    min-width: 0;
     border-radius: 10px;
     padding: 10px 12px;
     font-size: 0.85rem;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
   .thread .from-manager {
     background: rgba(59, 130, 246, 0.08);
@@ -915,7 +927,6 @@
   }
   .thread .msg {
     white-space: pre-wrap;
-    word-break: break-word;
   }
   .attachments h2 {
     margin: 0;
@@ -972,6 +983,8 @@
     color: #047857;
   }
   @media (max-width: 640px) {
-    .row, .row.amounts { grid-template-columns: 1fr; }
+    .portal { padding-inline: 12px; }
+    .card { padding-inline: 14px; }
+    .row, .row.amounts { grid-template-columns: minmax(0, 1fr); }
   }
 </style>

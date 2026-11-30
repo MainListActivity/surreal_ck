@@ -1,7 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
+import { RecordId } from "surrealdb";
 import { RosterMeetingService } from "../meeting/roster";
 import { handleError } from "../middleware/error";
+import { createPublicProtection } from "../public-entry/protection";
+import { hashToken, signPayload } from "../secure-token";
 import { createMeetingRosterRoutes } from "./meeting-roster";
 
 const site = "https://meeting.test";
@@ -65,6 +68,68 @@ test("公开错误统一、校验 Origin；仅在配置后信任代理的来源�
   expect((await verify(app, "another", "192.0.2.100")).status).toBe(429);
   const trusted = fixture(pepper, true);
   for (let i = 0; i < 31; i++) expect((await verify(trusted, `unknown${i}`, `198.51.100.${i + 1}`)).status).toBe(401);
+});
+
+test("核验拒绝只记录固定原因，不泄漏凭证、名册数据或来源 IP", async () => {
+  const pass = "fixture." + "a".repeat(43);
+  const code = "867530";
+  const check = "VISITOR-CHECK-117X";
+  const name = "敏感姓名示例";
+  const ip = "192.0.2.137";
+  const turnstileToken = "valid-fixture-challenge";
+  const id = new RecordId("roster_meeting_pass", "test");
+  const meeting = new RecordId("roster_meeting", "test");
+  const salt = "fixture";
+  const codeHash = `${salt}.${signPayload(`access-code:${salt}:${code}`, pepper)}`;
+  const service = new RosterMeetingService({
+    getPepper: () => pepper,
+    resolveWorkspace: async (slug) => slug === "fixture" ? { dbName: "ws_fixture" } : null,
+    getSession: async () => ({ query: async (sql, vars) => {
+      if (sql.startsWith("SELECT * FROM roster_meeting_pass")) {
+        return vars?.hash === hashToken(pass, pepper) ? [[{
+          id, meeting, status: "active", code_hash: codeHash, failure_count: 0,
+          expires_at: new Date(Date.now() + 60_000), roster_row: new RecordId("roster", "test"),
+        }]] : [[]];
+      }
+      if (sql.startsWith("SELECT * FROM $id")) return [[{ id: meeting, status: "open", check_field: "check", check_mode: "full" }]];
+      if (sql.startsWith("RETURN api::invoke")) return [{ status: 200, body: [{ name, check_value: "STORED-CHECK-117X" }] }];
+      return [[]];
+    } }),
+  });
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    service, origin: site, sourceIp: () => ip, workspaceScope: { async hasCurrentAdminScope() { return false; } },
+    protection: createPublicProtection({ enabled: true, source: () => ip, verify: async (token) => token === turnstileToken }),
+  }));
+  const payload = { pass, code, check, turnstileToken };
+  const verify = (body: object, origin = site) => app.request(guest + "/verify", {
+    method: "POST", headers: { origin, "cf-connecting-ip": ip }, body: JSON.stringify(body),
+  });
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const responses = [
+      await verify(payload, "https://wrong.test"),
+      await verify({ ...payload, name }),
+      await verify({ ...payload, turnstileToken: undefined }),
+      await verify({ ...payload, turnstileToken: "invalid-fixture-challenge" }),
+      await verify({ ...payload, pass: "missing." + "b".repeat(43) }),
+      await verify({ ...payload, pass: "fixture." + "b".repeat(43) }),
+      await verify({ ...payload, code: "invalid-fixture-code" }),
+    ];
+    for (let i = 0; i < 5; i++) responses.push(await verify(payload));
+    for (const response of responses) {
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: { code: "meeting-roster-denied", message: "无法验证参会凭证" } });
+      expect(response.headers.has("Set-Cookie")).toBe(false);
+    }
+    expect(warn.mock.calls).toEqual([
+      "origin_mismatch", "invalid_body", "turnstile_missing", "turnstile_failed", "workspace_missing",
+      "pass_not_found", "code_mismatch", ...Array<string>(4).fill("check_mismatch"), "pass_rate_limited",
+    ].map(reason => ["[meeting-roster] verify rejected", { reason }]));
+    const logs = JSON.stringify(warn.mock.calls);
+    for (const secret of [pass, code, check, name, ip, turnstileToken, "STORED-CHECK-117X"]) expect(logs).not.toContain(secret);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("普通参会身份不能读取或调用任一主持管控接口", async () => {

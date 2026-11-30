@@ -3,6 +3,26 @@ import type { RosterBallot, RosterPoll } from "./roster-polls";
 
 const publicBase = "/api/meeting/roster";
 
+type CheckMode = "suffix4" | "full";
+type RosterInvitation = { pass: string; checkLabel: string; checkMode?: CheckMode };
+
+export function parseRosterInvitation(hash: string): RosterInvitation {
+  const fragment = new URLSearchParams(hash.slice(1));
+  const mode = fragment.get("check_mode");
+  return {
+    pass: fragment.get("pass") ?? "",
+    checkLabel: fragment.get("check_label") ?? "",
+    checkMode: mode === "suffix4" || mode === "full" ? mode : undefined,
+  };
+}
+
+export function rosterCheckLabel(label: string, mode?: CheckMode): string {
+  if (!mode) return label || "名册校对（如有要求）";
+  const field = label || "名册校对";
+  const hint = mode === "suffix4" ? "后四位" : "完整内容";
+  return field.endsWith(hint) || field.endsWith(`（${hint}）`) ? field : `${field}（${hint}）`;
+}
+
 export type RosterSession = {
   state: "waiting" | "admitted" | "replaced" | "kicked" | "revoked";
   title: string;

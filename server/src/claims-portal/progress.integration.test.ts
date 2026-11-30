@@ -1,10 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
-import type { ClaimPortalAttachment, ClaimPortalSubmission } from "@surreal-ck/shared/claims-portal";
+import { formatClaimPortalTime, type ClaimPortalAttachment, type ClaimPortalSubmission, type ClaimPortalSupplement } from "@surreal-ck/shared/claims-portal";
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
 import { StringRecordId, Surreal } from "surrealdb";
 import { Hono } from "hono";
+import PDFDocument from "pdfkit";
 import type { CreditorAnnouncementChange, CreditorAnnouncementInput, ManagedCreditorAnnouncement } from "@surreal-ck/shared/creditor-announcements";
 import { ClaimsPortalService } from "./service";
 import { SESSION_COOKIE_NAME } from "./constants";
@@ -562,8 +563,31 @@ forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、�
     .rejects.toMatchObject({ status: 400 });
   await expect(service.addCreditorSupplementReply({ ...reply, requestId: "claim_supplement:other" }))
     .rejects.toMatchObject({ status: 400 });
-  await service.addCreditorSupplementReply({ ...reply, attachmentIds: ["claim_attachment:own"] });
-  const result = await service.getSubmission(input);
+  const before = await service.getSubmission(input);
+  const invite = await service.mintToken({ workspaceDb: database, slug: "case-a", rosterId: input.rosterId, createdBy: "admin" });
+  const session = await service.openSession({
+    workspaceDb: database, slug: "case-a", tokenPlaintext: invite.tokenPlaintext, name: "测试债权人", identityCode: "OWN",
+  });
+  const app = createClaimsPortalRoutes({ service }).onError(handleError);
+  const path = `/api/claims-portal/case-a/${invite.tokenPlaintext}/submission`;
+  const headers = { Cookie: `${SESSION_COOKIE_NAME}=${session.cookieValue}`, "Content-Type": "application/json" };
+  await Bun.sleep(5);
+  const response = await app.request(path + "/supplement", {
+    method: "POST", headers, body: JSON.stringify({
+      body: reply.body, requestId: reply.requestId, attachmentIds: ["claim_attachment:own"],
+    }),
+  });
+  expect(response.status).toBe(200);
+  const { supplement: saved } = await response.json() as { supplement: ClaimPortalSupplement };
+  const read = await app.request(path, { headers });
+  expect(read.status).toBe(200);
+  const result = await read.json() as Awaited<ReturnType<ClaimsPortalService["getSubmission"]>>;
+  const [[persisted]] = await root.query<[[{ updated_at: unknown }]]>(
+    "SELECT updated_at FROM claim_submission:own;",
+  ).collect();
+  expect(Date.parse(result.submission!.updatedAt!)).toBeGreaterThan(Date.parse(before.submission!.updatedAt!));
+  expect(Date.parse(String(persisted.updated_at))).toBeGreaterThanOrEqual(Date.parse(saved.createdAt!));
+  expect(result.submission?.submittedAt).toBe(before.submission?.submittedAt);
   expect(result.progress.stage).toBe("needs_info");
   expect(result.progress.events.map((event) => event.actor)).toEqual(["本人", "管理人", "管理人"]);
   expect(result.supplements).toHaveLength(2);
@@ -573,6 +597,23 @@ forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、�
     attachmentIds: ["claim_attachment:own"],
   });
   expect(JSON.stringify(result)).not.toContain("内部管理人");
+
+  const drawText = spyOn(PDFDocument.prototype, "text");
+  try {
+    const pdf = await app.request(path + ".pdf", { headers });
+    expect(pdf.status).toBe(200);
+    expect(drawText.mock.calls.map(([line]) => line)).toContain(`最近更新时间：${formatClaimPortalTime(result.submission?.updatedAt)} (UTC+8)`);
+  } finally {
+    drawText.mockRestore();
+  }
+
+  // 模拟管理人在债权人写入前刚结案，查询到的旧状态不能留下孤立的回复。
+  const closingService = new ClaimsPortalService({ getSession: async () => ({ async query(sql, vars) {
+    if (sql.includes("INSERT INTO claim_supplement")) await root.query('UPDATE claim_submission:own SET status = "closed";').collect();
+    return root.query(sql, vars).collect();
+  } }) });
+  await expect(closingService.addCreditorSupplementReply(reply)).rejects.toMatchObject({ status: 409 });
+  expect((await service.getSubmission(input)).supplements).toHaveLength(2);
 }, 30000);
 
 forkTest("留存 PDF 只允许本人用仍有效的令牌会话下载", async () => {

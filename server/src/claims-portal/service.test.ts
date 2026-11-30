@@ -184,6 +184,10 @@ function createMemoryDb(store: Store): ClaimsQueryable {
       }
 
       if (sql.includes("INSERT INTO claim_supplement")) {
+        const submission = store.submissions.find((item) => String(item.id) === String(vars.submission));
+        if (!submission || submission.status === "closed" || submission.portal_stage === "final") {
+          throw new Error("claims-supplement-submission-locked");
+        }
         store.seq += 1;
         const row = {
           id: `claim_supplement:sp${store.seq}`,
@@ -194,7 +198,8 @@ function createMemoryDb(store: Store): ClaimsQueryable {
           created_at: new Date().toISOString(),
         };
         store.supplements.push(row);
-        return [[row]];
+        submission.updated_at = row.created_at;
+        return [undefined, undefined, undefined, undefined, [row], undefined];
       }
 
       if (sql.includes("FROM $roster")) {
@@ -697,6 +702,12 @@ describe("ClaimsPortalService", () => {
     const after = await service.getSubmission({ workspaceDb: "ws_case_a", rosterId: "creditor_roster:r1" });
     expect(after.supplements).toHaveLength(2);
     expect(after.supplements.map((item) => item.direction)).toEqual(["manager_request", "creditor_reply"]);
+    expect(after.submission?.updatedAt).toBe(reply.createdAt!);
+
+    // 历史回复已存在但更新时间仍停留在回复前。
+    store.submissions[0]!.updated_at = "2025-01-01T00:00:00.000Z";
+    const reloaded = await service.getSubmission({ workspaceDb: "ws_case_a", rosterId: "creditor_roster:r1" });
+    expect(reloaded.submission?.updatedAt).toBe(reply.createdAt!);
   });
 
   test("补充回复边界：空文本 400、无申报 404、closed 409", async () => {

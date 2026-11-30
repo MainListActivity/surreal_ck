@@ -1,4 +1,4 @@
-import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+import { MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
 import { createHmac } from "node:crypto";
 import { isIP } from "node:net";
@@ -88,7 +88,7 @@ function ip(c: Context<AppBindings>, proxy: boolean): string {
 
 async function body(c: Context<AppBindings>) {
   const length = Number(c.req.header("content-length") ?? "0");
-  if (length > 110_000) throw forbidden();
+  if (length > MEETING_GUEST_MAX_BYTES) throw forbidden();
   const reader = c.req.raw.body?.getReader();
   if (!reader) throw forbidden();
   const decoder = new TextDecoder();
@@ -99,7 +99,7 @@ async function body(c: Context<AppBindings>) {
       const part = await reader.read();
       if (part.done) break;
       bytes += part.value.byteLength;
-      if (bytes > 110_000) throw forbidden();
+      if (bytes > MEETING_GUEST_MAX_BYTES) throw forbidden();
       json += decoder.decode(part.value, { stream: true });
     }
     return commandObject(JSON.parse(json + decoder.decode()) as unknown);

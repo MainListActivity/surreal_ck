@@ -1,4 +1,4 @@
-import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+import { PUBLIC_ACTION, ROSTER_VERIFY_MAX_BYTES, ROSTER_VERIFY_PATH } from "@surreal-ck/shared/public-entry";
 import { publicClientIp, publicProtection } from "../public-entry/protection";
 import { isIP } from "node:net";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
@@ -8,7 +8,7 @@ import { createCallerSession } from "../ai/caller-session";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService } from "../meeting/roster";
+import { MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService, warnRosterVerifyRejected, type RosterInvitation } from "../meeting/roster";
 import { archiveConfigSchema } from "../meeting/roster-archive";
 import type { MeetingEvidenceArchive } from "../meeting/evidence-archive";
 import type { RosterQuery } from "../meeting/roster-gateway";
@@ -165,24 +165,39 @@ export function createMeetingRosterRoutes(options: Options) {
   };
   const requireOrigin: MiddlewareHandler<AppBindings> = async (c, next) => {
     service.assertEnabled();
-    if (c.req.header("origin") !== configuredOrigin(origin)) throw rosterDenied();
+    if (c.req.header("origin") !== configuredOrigin(origin)) {
+      if (c.req.path === ROSTER_VERIFY_PATH) warnRosterVerifyRejected("origin_mismatch");
+      throw rosterDenied();
+    }
     await next();
   };
-  const csv = (c: Context<AppBindings>, site: string, entries: { name: string; code: string; pass: string; checkLabel?: string }[]) => {
+  const csv = (c: Context<AppBindings>, site: string, entries: RosterInvitation[]) => {
     c.header("Content-Type", "text/csv; charset=utf-8");
     c.header("Content-Disposition", 'attachment; filename="roster-meeting-invitations.csv"');
-    return c.body("\uFEFF姓名,访问码,参会链接\r\n" + entries.map(({ name, code, pass, checkLabel }) => {
-      const hint = checkLabel ? `&check_label=${encodeURIComponent(checkLabel)}` : "";
-      return [name, code, `${site}/meeting/roster#pass=${encodeURIComponent(pass)}${hint}`].map(csvCell).join(",");
+    return c.body("\uFEFF姓名,访问码,参会链接\r\n" + entries.map(({ name, code, pass, checkLabel, checkMode }) => {
+      const fragment = new URLSearchParams({ pass });
+      if (checkLabel) fragment.set("check_label", checkLabel);
+      if (checkMode) fragment.set("check_mode", checkMode);
+      return [name, code, `${site}/meeting/roster#${fragment}`].map(csvCell).join(",");
     }).join("\r\n") + "\r\n");
   };
 
   app.use(publicPath + "/*", headers);
-  app.post(publicPath + "/verify", requireOrigin, async (c) => {
-    const parsed = verifyBody.safeParse(await json(c, 8192));
-    const { pass, code, check, turnstileToken } = parsed.success ? parsed.data : { pass: "", code: "" };
-    const blocked = await protection.challenge(c, PUBLIC_ACTION.roster, pass, turnstileToken, rosterDenied);
-    if (blocked) return blocked;
+  app.post(ROSTER_VERIFY_PATH, requireOrigin, async (c) => {
+    const parsed = verifyBody.safeParse(await json(c, ROSTER_VERIFY_MAX_BYTES));
+    if (!parsed.success) {
+      warnRosterVerifyRejected("invalid_body");
+      throw rosterDenied();
+    }
+    const { pass, code, check, turnstileToken } = parsed.data;
+    const blocked = await protection.challenge(c, PUBLIC_ACTION.roster, pass, turnstileToken, () => {
+      warnRosterVerifyRejected(turnstileToken?.trim() ? "turnstile_failed" : "turnstile_missing");
+      return rosterDenied();
+    });
+    if (blocked) {
+      warnRosterVerifyRejected("challenge_rate_limited");
+      return blocked;
+    }
     const source = options.sourceIp?.(c) ?? (protection.enabled ? publicClientIp(c) : clientIp(c, proxy));
     const result = await service.verify({ pass, code, check }, source, c.req.header("user-agent")).catch((error: unknown) => {
       if (protection.enabled && error instanceof HttpError && error.status === 429) throw rosterDenied();

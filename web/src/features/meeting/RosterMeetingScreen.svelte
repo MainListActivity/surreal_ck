@@ -1,10 +1,6 @@
 <script lang="ts">
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
-
-  let turnstileToken = $state("");
-  let resetTurnstile = $state<() => void>(() => {});
-  const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
   import { onMount } from "svelte";
   import RosterMeetingPolls from "./RosterMeetingPolls.svelte";
   import { Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
@@ -14,10 +10,16 @@
     OPEN_IN_SYSTEM_BROWSER,
     readMeetingSupportEnv,
   } from "../../lib/meeting/browser-support";
-  import { createPublicRosterApi, rosterExitMessage, rosterVerifyMessage, RosterRequestError, type RosterSession } from "../../lib/meeting/roster";
+  import {
+    createPublicRosterApi, rosterCheckLabel, rosterExitMessage, rosterVerifyMessage, RosterRequestError,
+    type parseRosterInvitation, type RosterSession,
+  } from "../../lib/meeting/roster";
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
 
-  let { pass, checkLabel }: { pass: string; checkLabel: string } = $props();
+  let { pass, checkLabel, checkMode }: ReturnType<typeof parseRosterInvitation> = $props();
+  let turnstileToken = $state("");
+  let resetTurnstile = $state<() => void>(() => {});
+  const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY?.trim();
   const api = createPublicRosterApi();
   const supportEnv = readMeetingSupportEnv();
   const support = checkMeetingSupport(supportEnv);
@@ -222,18 +224,21 @@
 
   async function verify(event: SubmitEvent) {
     event.preventDefault();
-    if (!pass || busy || (challengeRequired && !turnstileToken)) return;
+    const token = turnstileToken;
+    if (!pass || busy || session || stopped || (challengeRequired && !token)) return;
     busy = true;
+    turnstileToken = "";
     error = "";
     try {
-      const next = await api.verify(pass, code, check.trim() || undefined, turnstileToken);
-      if (!stopped) applySession(next);
+      const next = await api.verify(pass, code, check.trim() || undefined, token || undefined);
+      if (!stopped) {
+        code = check = "";
+        applySession(next);
+      }
     } catch (cause) {
-      error = rosterVerifyMessage(cause);
+      if (!stopped) error = rosterVerifyMessage(cause);
     } finally {
-      resetTurnstile();
-      code = "";
-      check = "";
+      if (!session && !stopped) resetTurnstile();
       busy = false;
       if (session) void poll();
     }
@@ -305,12 +310,12 @@
   {:else if pass}
     <form onsubmit={verify}>
       <label>访问码 <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
-      <label>{checkLabel || "名册校对（如有要求）"} <input type="password" maxlength="512" autocomplete="off" bind:value={check} /></label>
+      <label>{rosterCheckLabel(checkLabel, checkMode)} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
       <PublicTurnstile action={PUBLIC_ACTION.roster} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       <button disabled={busy || (challengeRequired && !turnstileToken)}>核验并参会</button>
     </form>
   {:else}
-    <p>请打开主持人提供的专属参会链接。</p>
+    <p role="alert">当前地址缺少参会凭证，请重新打开主持人发送的专属参会链接。</p>
   {/if}
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit)}
     <RosterMeetingPolls {api} ended={!!session.ended} />

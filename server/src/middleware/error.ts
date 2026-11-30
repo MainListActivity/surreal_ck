@@ -1,4 +1,4 @@
-import { publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
+import { ROSTER_VERIFY_DENIED, ROSTER_VERIFY_PATH, publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
 import type { ErrorHandler } from "hono";
 import type { ApiError } from "@surreal-ck/shared";
 import { HttpError } from "../http-error";
@@ -11,13 +11,17 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   const entry = publicEntry(c.req.path);
   const message = isHttpError ? err.message : entry?.area === "claims" ? "操作暂未完成，请稍后重试" : "Internal server error";
 
-  console.error("[http] unhandled error", {
-    method: c.req.method,
-    path: c.req.path.replace(/^\/api\/claims-portal\/([^/]+)\/[^/]+/u, "/api/claims-portal/$1/[redacted]"),
-    status,
-    code,
-    stack: err instanceof Error ? err.stack : undefined,
-  });
+  const rosterVerify = c.req.path === ROSTER_VERIFY_PATH;
+  if (!rosterVerify || code !== ROSTER_VERIFY_DENIED.code) {
+    console.error("[http] unhandled error", {
+      method: c.req.method,
+      path: c.req.path.replace(/^\/api\/claims-portal\/([^/]+)\/[^/]+/u, "/api/claims-portal/$1/[redacted]"),
+      status,
+      code,
+      // 数据库或上游错误的文本可能包含核验请求涉及的数据。
+      stack: !rosterVerify && err instanceof Error ? err.stack : undefined,
+    });
+  }
 
   if (status === 429 && entry) return publicRateLimited();
 
