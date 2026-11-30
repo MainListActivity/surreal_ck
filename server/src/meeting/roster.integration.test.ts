@@ -205,6 +205,63 @@ test.skipIf(!binary)("真实 fork：旧管理员 JWT 无法绕过成员、配额
   expect((await app.request(admin, { headers })).status).toBe(200);
 }), 30_000);
 
+test.skipIf(!binary)("真实 fork：同一工作区的多场正式会议为同三位债权人批量签发，并发配额冲突可恢复", () => withFork(async ({
+  root, rootSession, url, adminToken, verifyToken, gateway,
+}) => {
+  const makeService = () => new RosterMeetingService({
+    getPepper: () => pepper,
+    getSession: (db) => gateway.session(db),
+    readQuota: async (db) => new SurrealNativeQuotaClient(await rootSession(db)).info(db),
+  });
+  const makeApp = () => new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    service: makeService(), origin, workspaceScope: createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" }),
+    openCallerSession: (token, options) => createCallerSession(token, { ...options, surrealUrl: url }),
+    requireUser: () => async (c, next) => {
+      const rawToken = (c.req.header("authorization") ?? "").slice(7);
+      const { payload } = await verifyToken(rawToken);
+      c.set("user", { subject: payload.sub!, raw: payload, rawToken });
+      await next();
+    },
+  }));
+  const app = makeApp();
+  const otherApp = makeApp();
+  const headers = { authorization: `Bearer ${await adminToken()}`, "content-type": "application/json" };
+  const post = (path: string, body: unknown, originApp = app) =>
+    originApp.request(path, { method: "POST", headers, body: JSON.stringify(body) });
+  const row_ids = ["test_roster:first", "test_roster:second", "test_roster:third"];
+  await root.query(`DEFINE QUOTA ON DATABASE ${database} RULE pass_cap FOR RECORD MATCH EXACT roster_meeting_pass LIMIT 9;`).collect();
+  async function createMeeting(title: string) {
+    const created = await post(admin, {
+      title, scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", preset_key: "entry",
+    });
+    expect(created.status).toBe(201);
+    const { id } = await created.json() as { id: string };
+    return `${admin}/${encodeURIComponent(id)}/passes`;
+  }
+  async function expectIssued(path: string, issued: Response) {
+    expect(issued.status).toBe(200);
+    expect((await issued.text()).trim().split("\r\n")).toHaveLength(4);
+    const list = await app.request(path, { headers });
+    expect(list.status).toBe(200);
+    const { passes } = await list.json() as { passes: Array<{ row_id: string; status: string }> };
+    expect(passes.map((pass) => pass.row_id).sort()).toEqual(row_ids);
+    expect(passes.every((pass) => pass.status === "active")).toBe(true);
+  }
+  const first = await createMeeting("第一场正式会议");
+  await expectIssued(first, await post(first, { row_ids }));
+  const second = await createMeeting("第二场正式会议");
+  const third = await createMeeting("第三场正式会议");
+  const invalid = await post(second, { row_ids: [...row_ids.slice(0, 2), "test_roster:["] });
+  expect(invalid.status).toBe(400);
+  expect(await invalid.json()).toMatchObject({ error: { message: "所选名册记录无效，请刷新名册后重试" } });
+
+  // 两个服务实例的工作区队列独立，真实写入会竞争同一配额计数。
+  const [secondBatch, thirdBatch] = await Promise.all([post(second, { row_ids }), post(third, { row_ids }, otherApp)]);
+  await expectIssued(second, secondBatch);
+  await expectIssued(third, thirdBatch);
+  expect(await root.query("SELECT VALUE count() FROM roster_meeting_audit WHERE action = 'issued' GROUP ALL;").collect()).toEqual([[9]]);
+}), 30_000);
+
 test.skipIf(!binary)("真实 fork：工作区 A 的名册网关无法读取或更改工作区 B", () => withFork(async ({ root, rootSession, gateway }) => {
   await root.query("DEFINE DATABASE ws_other_roster;").collect();
   const other = await rootSession("ws_other_roster");

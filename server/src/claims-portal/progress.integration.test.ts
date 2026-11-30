@@ -127,6 +127,7 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
   const originalProof = await loadProof();
   await root.query(migration.sql).collect();
   expect(await loadProof()).toBe(originalProof);
+  await root.query(scripts.find(({ version }) => version === 77)!.sql).collect();
   expect(await service.getSubmission({ workspaceDb: database, rosterId: "creditor_roster:own" })).toMatchObject({
     submission: { status: "draft", principal: 100 },
   });
@@ -193,6 +194,11 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
   expect((await app.request(adminPath)).status).toBe(401);
   expect((await app.request(adminPath.replace(slug, "other-case"), { headers })).status).toBe(403);
   expect(await publicList()).toEqual({ announcements: [] });
+  const emptyMeetings = await app.request(`${adminPath}/progress`, { headers });
+  expect(emptyMeetings.status).toBe(200);
+  expect(await emptyMeetings.json()).toMatchObject({ progress: {
+    rosterMeetingCount: 0, openRosterMeetingCount: 0, latestOpenMeeting: null,
+  } });
 
   const draft = await create(base);
   expect(draft).toMatchObject({ status: "draft", pinned: false, version: 1, published_at: null });
@@ -271,6 +277,8 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
       status = "closed", admission = "direct", created_by = "admin", scheduled_at = d"2026-10-20T09:00:00Z";
     CREATE roster_meeting:second SET title = "第二次会议", roster_sheet = sheet:fixture, display_field = "name",
       status = "open", admission = "direct", created_by = "admin", scheduled_at = d"2026-11-20T09:00:00Z";
+    CREATE roster_meeting:expired SET title = "已到期会议", roster_sheet = sheet:fixture, display_field = "name",
+      status = "open", admission = "direct", created_by = "admin", scheduled_at = time::now() - 2h, ends_at = time::now() - 1h;
   `).collect();
   const admin = await createCallerSession(await sign("admin"), { surrealUrl: url, logQueries: false });
   openClients.push(admin);
@@ -282,7 +290,7 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
   expect(progress.status).toBe(200);
   expect(await progress.json()).toEqual({ progress: {
     publishedAnnouncements: 2, latestFilingDeadline: base.filing_deadline, rosterSize: 4,
-    externalSubmitted: 3, needsInfo: 1, pendingDecision: 1, publishedDecisions: 1, rosterMeetingCount: 2,
+    externalSubmitted: 3, needsInfo: 1, pendingDecision: 1, publishedDecisions: 1, rosterMeetingCount: 3, openRosterMeetingCount: 1,
     latestOpenMeeting: { title: "第二次会议", scheduledAt: expect.stringMatching(/^2026-11-20T09:00:00/) },
   } });
 
@@ -381,11 +389,17 @@ forkTest("075 增量升级保留历史申报、附件与名册，可更新旧版
 }, 30000);
 
 forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁定已终结申报", async () => {
-  const { root, database, login, service, objects } = await fixture();
+  const { root, database, login, service, objects, sign, verify } = await fixture();
   const rosterId = "creditor_roster:own";
   await root.query(`CREATE creditor_roster:own SET name = "测试债权人", identity_code = "OWN", subject_type = "enterprise";`).collect();
   const mint = await service.mintToken({ workspaceDb: database, slug: "case-a", createdBy: "admin", rosterId });
-  const app = createClaimsPortalRoutes({ service }).onError(handleError);
+  const app = createClaimsPortalRoutes({ service, requireUser: () => async (c, next) => {
+    const token = c.req.header("authorization")?.slice("Bearer ".length);
+    if (!token) throw new HttpError(401, "oidc-missing", "请登录");
+    const { payload } = await verify(token);
+    c.set("user", { raw: payload, rawToken: token, subject: payload.sub! });
+    await next();
+  } }).onError(handleError);
   const base = `/api/claims-portal/case-a/${mint.tokenPlaintext}`;
   const open = await app.request(`${base}/session`, {
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "测试债权人", identityCode: "OWN" }),
@@ -474,6 +488,18 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
   expect(Date.parse(data.submission.updatedAt!)).toBeGreaterThan(Date.parse(receipt.updatedAt!));
   expect(data.progress.events.map(({ stage }) => stage)).toEqual(["submitted", "accepted", "needs_info"]);
   expect(JSON.stringify(data)).not.toContain("storageKey");
+
+  const adminHeaders = { authorization: `Bearer ${await sign("admin")}` };
+  for (const attachment of data.attachments) {
+    const response = await app.request(
+      `/api/workspaces/case-a/claims-portal/attachments/${encodeURIComponent(attachment.id!)}/download`,
+      { headers: adminHeaders },
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe(attachment.contentType);
+    expect(response.headers.get("content-disposition")).toContain(`filename*=UTF-8''${encodeURIComponent(attachment.fileName!)}`);
+    expect(await response.text()).toBe("测试材料");
+  }
 
   await admin.query(`
     UPDATE $submission SET portal_stage = "under_review", portal_stage_by = "管理人";

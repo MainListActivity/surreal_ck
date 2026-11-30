@@ -106,7 +106,7 @@ export async function changeAnnouncement(
 
 type MeetingResponse = {
   status: number;
-  body: { total: number; latest?: { title: string; scheduled_at: DateTime } };
+  body: { total: number; open: number; latest?: { title: string; scheduled_at: DateTime } };
 };
 type ProgressResult = {
   published: number;
@@ -152,6 +152,7 @@ export async function caseProgress(db: AnnouncementSession): Promise<CreditorCas
     pendingDecision,
     publishedDecisions,
     rosterMeetingCount: meetings.body.total,
+    openRosterMeetingCount: meetings.body.open,
     latestOpenMeeting: latest ? { title: latest.title, scheduledAt: latest.scheduled_at.toISOString() } : null,
   };
 }

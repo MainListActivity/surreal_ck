@@ -107,9 +107,9 @@ async function json(c: Context<AppBindings>, limit: number): Promise<unknown> {
   }
 }
 
-async function input<T>(c: Context<AppBindings>, schema: z.ZodType<T>, limit = 4096): Promise<T> {
+async function input<T>(c: Context<AppBindings>, schema: z.ZodType<T>, limit = 4096, message = "名册会议参数无效"): Promise<T> {
   const parsed = schema.safeParse(await json(c, limit));
-  if (!parsed.success) throw new HttpError(400, "meeting-roster-invalid", "名册会议参数无效");
+  if (!parsed.success) throw new HttpError(400, "meeting-roster-invalid", message);
   return parsed.data;
 }
 
@@ -255,7 +255,7 @@ export function createMeetingRosterRoutes(options: Options) {
   }));
   app.post(adminPath + "/:meeting/passes", async (c) => {
     const site = configuredOrigin(origin);
-    const { row_ids } = await input(c, batchBody, 512_000);
+    const { row_ids } = await input(c, batchBody, 512_000, `请选择 1 至 ${MAX_ROSTER_BATCH} 位有效的名册人员`);
     return csv(c, site, await service.issue(database(c), param(c, "slug"), param(c, "meeting"), row_ids, c.var.user.subject));
   });
   app.post(adminPath + "/:meeting/passes/reissue", async (c) => {

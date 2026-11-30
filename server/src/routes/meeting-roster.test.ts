@@ -37,6 +37,15 @@ test("名册会议列表仅对目标工作区的管理员开放；空列表可�
   expect((await fixture(undefined).request(path)).status).toBe(503);
 });
 
+test("超过名册批签上限时返回中文 400", async () => {
+  const response = await fixture(pepper).request(`${path}/roster_meeting:a/passes`, {
+    method: "POST",
+    body: JSON.stringify({ row_ids: Array.from({ length: 501 }, (_, i) => `ent_roster:${i}`) }),
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: { code: "meeting-roster-invalid", message: "请选择 1 至 500 位有效的名册人员" } });
+});
+
 test("公开错误统一、校验 Origin；仅在配置后信任代理的来源地址", async () => {
   const verify = (app: ReturnType<typeof fixture>, pass: string, ip = "192.0.2.1", origin = site) =>
     app.request(guest + "/verify", {

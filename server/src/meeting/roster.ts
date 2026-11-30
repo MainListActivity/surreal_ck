@@ -1,10 +1,11 @@
 import { randomInt } from "node:crypto";
-import { DateTime, isRetryableConflict, RecordId, StringRecordId } from "surrealdb";
+import { DateTime, RecordId, TextCodec } from "surrealdb";
 import type { RosterMeetingCommand } from "@surreal-ck/shared";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { isSafeSheetTableName } from "@surreal-ck/shared/resource-quota";
 import { z } from "zod";
 import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
+import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { HttpError } from "../http-error";
@@ -92,15 +93,20 @@ const missing = () => new HttpError(404, "meeting-roster-not-found", "没有找�
 const invalid = () => new HttpError(400, "meeting-roster-invalid", "名册会议参数无效");
 const unavailable = () => new HttpError(503, "meeting-roster-unavailable", "名册会议服务尚未启用");
 const conflict = () => new HttpError(409, "meeting-roster-conflict", "会议状态已改变，请刷新后重试");
-const quotaError = () => new HttpError(409, "meeting-roster-quota", "参会凭证记录配额不足，未更改任何凭证");
+const quotaError = () => new HttpError(409, "meeting-roster-quota", "名册会议记录配额不足，未更改任何凭证");
 const noRoom = () => new HttpError(409, "meeting-roster-room-unavailable", "大会尚未开始或媒体服务需要重新开启");
 
 function writeError(cause: unknown): never {
   const message = cause instanceof Error ? cause.message : "";
-  if (extractNativeQuotaError(cause)?.code === "quota_exceeded") throw quotaError();
+  const quota = extractNativeQuotaError(cause);
+  if (quota?.code === "quota_exceeded") throw quotaError();
   if (message.includes("roster-row-missing")) throw missing();
-  if (isRetryableConflict(cause) || /roster-pass-conflict|roster_meeting_pass_(one_active|hash_unique)|transaction conflict/iu.test(message)) {
+  if (quota?.code === "quota_conflict" || quota?.code === "quota_policy_changed" || isAtomicConflict(cause)
+    || /roster-pass-conflict|roster_meeting_pass_(one_active|hash_unique)|transaction conflict/iu.test(message)) {
     throw conflict();
+  }
+  if (quota?.code === "quota_ledger_unavailable" || quota?.code === "quota_ledger_rebuilding") {
+    throw new HttpError(503, "meeting-roster-quota-unavailable", "会议配额暂不可用，请稍后重试");
   }
   throw cause;
 }
@@ -110,12 +116,19 @@ function statement<T>(result: unknown, index = 0): T[] {
   return result[index] as T[];
 }
 
-function record(table: string, value: string): StringRecordId {
-  if (!value.startsWith(`${table}:`) || value.length <= table.length + 1 || value.length > 512) throw invalid();
-  return new StringRecordId(value);
+function record(table: string, value: string, onInvalid = invalid): RecordId {
+  if (value.startsWith(`${table}:`) && value.length <= 512) {
+    try {
+      const id = TextCodec.parseRecordId(value);
+      if (id.table.name === table) return id;
+    } catch {
+      // 无法解析的 ID 直接按参数错误处理，避免在数据库绑定阶段抛出 500。
+    }
+  }
+  throw onInvalid();
 }
 
-function rosterSubject(id: RecordId | StringRecordId): string {
+function rosterSubject(id: RecordId): string {
   return `roster:${id}`;
 }
 
@@ -268,7 +281,7 @@ export class RosterMeetingService {
     return meeting.status === "open" && (!meeting.ends_at || dateTimeTimestamp(meeting.ends_at) > now);
   }
 
-  private async sheet(db: Query, id: RecordId | StringRecordId): Promise<Sheet> {
+  private async sheet(db: Query, id: RecordId): Promise<Sheet> {
     let sheet = statement<Sheet>(await db.query(
       "SELECT id, workbook, table_name, column_defs, template_sheet_key FROM $id;", { id },
     ))[0];
@@ -360,61 +373,74 @@ export class RosterMeetingService {
 
   async issue(database: string, slug: string, meetingId: string, rows: string[], actor: string, replace = false) {
     const pepper = this.assertEnabled();
-    if (!rows.length || rows.length > MAX_ROSTER_BATCH || (replace && rows.length !== 1)) throw invalid();
+    if (rows.length > MAX_ROSTER_BATCH) {
+      throw new HttpError(400, "meeting-roster-invalid", `每次最多签发 ${MAX_ROSTER_BATCH} 份参会凭证`);
+    }
+    if (!rows.length || (replace && rows.length !== 1)) throw invalid();
     return this.withWorkspace(database, async () => {
       const db = await this.getSession(database);
       const meeting = await this.requireMeeting(db, meetingId);
       if (!this.open(meeting)) throw conflict();
       const sheet = (await this.boundSheets(db, meeting)).find(({ id }) => String(id) === String(meeting.roster_sheet));
       if (!sheet) throw missing();
-      const ids = rows.map((row) => record(sheet.table_name, row));
-      if (new Set(ids.map(String)).size !== rows.length) throw invalid();
-      const quota = await this.readQuota(database);
-      const remaining = quota.usage?.tables.find((row) => row.table === PASS_TABLE)?.record.remaining;
-      if (quota.ledger.usage_trusted && remaining != null && BigInt(remaining) < BigInt(rows.length)) throw quotaError();
+      const ids = rows.map((row) => record(sheet.table_name, row, () =>
+        new HttpError(400, "meeting-roster-invalid", "所选名册记录无效，请刷新名册后重试")));
+      if (new Set(ids.map(String)).size !== rows.length) {
+        throw new HttpError(400, "meeting-roster-invalid", "同一批次不能重复选择同一位名册人员");
+      }
+      const quota = await this.readQuota(database).catch((cause: unknown) => {
+        // 快照预检用于提前提示，签发事务仍由引擎原子裁决配额。
+        console.warn("[meeting-roster] pass quota precheck unavailable", { code: extractNativeQuotaError(cause)?.code });
+        return null;
+      });
+      const remaining = quota?.ledger.usage_trusted
+        ? quota.usage?.tables.find((row) => row.table === PASS_TABLE)?.record.remaining
+        : null;
+      if (remaining != null && BigInt(remaining) < BigInt(rows.length)) throw quotaError();
       const roster = await this.rosterRows(db, meeting, ids);
       if (roster.length !== ids.length) throw missing();
       const entries = roster.map((row) => {
         const name = fieldText(row.name);
-        if (!name || (meeting.check_field && !this.checkValue(meeting, row))) throw invalid();
+        if (!name || (meeting.check_field && !this.checkValue(meeting, row))) {
+          throw new HttpError(400, "meeting-roster-invalid", "所选名册记录缺少姓名或有效的校对信息");
+        }
         const pass = `${slug}.${generateToken()}`;
         const code = String(randomInt(100_000, 1_000_000));
         return { row: row.id, id: new RecordId(PASS_TABLE, crypto.randomUUID()), name, pass, code,
           passHash: hashToken(pass, pepper), codeHash: codeDigest(code, pepper) };
       });
-      const old = replace ? statement<{ id: RecordId }>(await db.query(`
-        SELECT id FROM roster_meeting_pass WHERE meeting = $meeting AND roster_row INSIDE $ids AND status = "active";
-      `, { meeting: meeting.id, ids })) : [];
       const expires = Math.min(this.now() + PASS_TTL, dateTimeTimestamp(meeting.ends_at) || Infinity);
-      try {
-        await db.query(`
+      // 不同场会议仍会竞争同一工作区的配额计数。仅在确定回滚时重试整笔签发。
+      const result = await retryAtomicConflict(() => db.query(`
           BEGIN TRANSACTION;
           IF !(SELECT VALUE id FROM $meeting WHERE status = "open" AND (ends_at = NONE OR ends_at > time::now()))[0] {
             THROW "roster-pass-conflict";
           };
           LET $roster = api::invoke('${rosterRowsApi}', { method: 'post', body: { meeting: $meeting, ids: $ids } });
           IF $roster.status != 200 OR array::len($roster.body) != array::len($ids) { THROW "roster-row-missing"; };
+          LET $retired = IF $replace {
+            UPDATE roster_meeting_pass SET status = "revoked", lease_generation += 1
+            WHERE meeting = $meeting AND roster_row = $ids[0] AND status = "active" RETURN id, roster_row
+          } ELSE { [] };
+          FOR $item IN $retired {
+            CREATE roster_meeting_audit SET action = "revoked", target = $item.id, actor = $actor;
+            CREATE roster_meeting_event SET meeting = $meeting, pass = $item.id, subject = $item.roster_row, kind = "revoked", actor = $actor;
+          };
           FOR $entry IN $entries {
-            IF $replace {
-              LET $retired = UPDATE roster_meeting_pass SET status = "revoked", lease_generation += 1
-                WHERE meeting = $meeting AND roster_row = $entry.row AND status = "active" RETURN id;
-              FOR $item IN $retired {
-                CREATE roster_meeting_audit SET action = "revoked", target = $item.id, actor = $actor;
-                CREATE roster_meeting_event SET meeting = $meeting, pass = $item.id, subject = $entry.row, kind = "revoked", actor = $actor;
-              };
-            };
             CREATE $entry.id SET meeting = $meeting, roster_row = $entry.row,
               pass_hash = $entry.passHash, code_hash = $entry.codeHash, expires_at = $expires;
             CREATE roster_meeting_audit SET action = "issued", target = $entry.id, actor = $actor;
           };
+          RETURN $retired;
           COMMIT TRANSACTION;
         `, {
           entries: entries.map(({ row, id, passHash, codeHash }) => ({ row, id, passHash, codeHash })),
           meeting: meeting.id, ids, expires: new DateTime(new Date(expires)), replace, actor,
-        });
-      } catch (cause) { writeError(cause); }
+        })).catch(writeError);
       if (meeting.room_id && this.media) {
-        for (const row of old) await this.media.dropRoster(database, meeting.room_id, rosterSubject(row.id));
+        for (const row of statement<{ id: RecordId }>(result)) {
+          await this.media.dropRoster(database, meeting.room_id, rosterSubject(row.id));
+        }
       }
       return entries.map(({ name, pass, code }) => ({
         name, pass, code, checkLabel: meeting.check_field ? meeting.check_label || "名册校对" : undefined,
@@ -427,7 +453,7 @@ export class RosterMeetingService {
     return meeting.check_mode === "suffix4" ? (raw.length >= 4 ? raw.slice(-4) : "") : raw;
   }
 
-  private async pass(db: Query, id: StringRecordId): Promise<Pass | undefined> {
+  private async pass(db: Query, id: RecordId): Promise<Pass | undefined> {
     return statement<Pass>(await db.query("SELECT * FROM $id;", { id }))[0];
   }
 
@@ -437,7 +463,7 @@ export class RosterMeetingService {
     return result.body.filter((sheet) => isSafeSheetTableName(sheet.table_name));
   }
 
-  private async rosterRows(db: Query, meeting: Meeting, ids?: (RecordId | StringRecordId)[]): Promise<RosterRow[]> {
+  private async rosterRows(db: Query, meeting: Meeting, ids?: RecordId[]): Promise<RosterRow[]> {
     const result = await callRosterGateway<RosterRow[]>(db, "rows", { meeting: meeting.id, ids });
     if (result.status === 400 || result.status === 404) {
       if (!ids) throw missing();

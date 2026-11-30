@@ -20,6 +20,7 @@
     UserPlus,
     Users,
   } from "@lucide/svelte";
+  import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { currentUserDisplayName } from "../lib/display-name";
@@ -51,6 +52,7 @@
   import XlsxImportDialog from "../components/XlsxImportDialog.svelte";
   import JijiAssistant from "../components/JijiAssistant.svelte";
   import { parseCsvImport, type ParsedCsvImport } from "../lib/csv-import";
+  import { createCreditorAnnouncementsApi } from "../lib/creditor-announcements-api";
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { createXlsxParseTask } from "../lib/xlsx-parse-task";
   import { workspacePath } from "../lib/route";
@@ -103,6 +105,7 @@
   let creditorAnnouncementsOpen = $state(false);
   let inviteOpen = $state(false);
   let memberMetric = $state<HomeWorkspaceMetric | null>(null);
+  let caseProgress = $state<{ slug: string; progress: CreditorCaseProgress } | null>(null);
 
   const greeting = $derived(homeGreetingForDate());
   const connectionDot = $derived(connectionDotPresentation(connectionState));
@@ -118,6 +121,14 @@
       : filteredWorkbooks,
   );
   const totalCount = $derived(workbooksStore.workbooks.length);
+  const caseOverview = $derived.by(() => {
+    if (!caseProgress || caseProgress.slug !== workspace?.slug) return null;
+    const { progress } = caseProgress;
+    const hasCaseData = progress.publishedAnnouncements > 0 || progress.rosterSize > 0 || progress.externalSubmitted > 0
+      || progress.publishedDecisions > 0 || progress.rosterMeetingCount > 0;
+    const hasBankruptcyTemplate = workbookTemplatesStore.templates.some(({ key }) => key === "bankruptcy-claims");
+    return hasCaseData || hasBankruptcyTemplate ? progress : null;
+  });
 
   // templateRef → 模板的解析：类型语义只活在 workbook_template 数据里，这里按引用查回模板，
   // 卡片展示（图标 / 强调色 / 类型名）全部由模板派生，前端不硬编码类型。
@@ -154,6 +165,16 @@
     return () => {
       active = false;
     };
+  });
+
+  $effect(() => {
+    const slug = workspace?.slug;
+    if (!slug || connectionState !== "open" || claimsReconcileOpen || creditorAnnouncementsOpen) return;
+    const request = new AbortController();
+    void createCreditorAnnouncementsApi(slug).progress(request.signal).then((progress) => {
+      if (!request.signal.aborted) caseProgress = { slug, progress };
+    }, () => undefined);
+    return () => request.abort();
   });
 
   async function handleCreateBlank() {
@@ -277,6 +298,36 @@
     </header>
 
     {#if !query}
+      {#if caseOverview && workspace?.slug}
+        <section class="case-overview" aria-labelledby="case-overview-title">
+          <div class="case-overview-header">
+            <h2 id="case-overview-title">案件阶段进度概览</h2>
+            <nav class="case-links" aria-label="案件管理快捷入口">
+              <button type="button" onclick={() => (creditorAnnouncementsOpen = true)}>债权人公告</button>
+              <button type="button" disabled={!canWriteSharedStructure} onclick={() => (claimsReconcileOpen = true)}>债权对账</button>
+              {#if workspace.role === "admin"}
+                <a href={`${workspacePath(workspace.slug, "meeting")}?roster=1`}>名册会议管理</a>
+              {/if}
+            </nav>
+          </div>
+          <dl class="case-metrics">
+            <div><dt>已发布公告</dt><dd>{caseOverview.publishedAnnouncements} 份</dd></div>
+            <div>
+              <dt>申报截止日期</dt>
+              <dd>
+                {#if caseOverview.latestFilingDeadline}
+                  <time datetime={caseOverview.latestFilingDeadline}>{caseOverview.latestFilingDeadline}</time>
+                {:else}
+                  待公布
+                {/if}
+              </dd>
+            </div>
+            <div><dt>已提交申报</dt><dd>{caseOverview.externalSubmitted} 笔</dd></div>
+            <div><dt>待审查 / 已公布结论</dt><dd>{caseOverview.pendingDecision} / {caseOverview.publishedDecisions} 笔</dd></div>
+            <div><dt>开放中正式会议</dt><dd>{caseOverview.openRosterMeetingCount} 场</dd></div>
+          </dl>
+        </section>
+      {/if}
       <div class="quick-actions">
         <button
           type="button"
@@ -352,34 +403,31 @@
             <small>{canWriteSharedStructure ? "按合同分段单利重算并保存快照" : "需要管理员权限"}</small>
           </span>
         </button>
-        <button
-          type="button"
-          class="qa qa-neutral"
-          onclick={() => (claimsReconcileOpen = true)}
-          disabled={!canWriteSharedStructure}
-        >
-          <span class="qa-icon"><GitCompareArrows size={21} /></span>
-          <span class="qa-text">
-            <strong>债权对账</strong>
-            <small>{canWriteSharedStructure ? "申报/账面/重算并排差异、结论、补充往返与导出" : "需要管理员权限"}</small>
-          </span>
-        </button>
-        {#if workspace?.slug}
-          <button type="button" class="qa qa-neutral" onclick={() => (creditorAnnouncementsOpen = true)}>
-            <span class="qa-icon"><Megaphone size={21} /></span>
+        {#if !caseOverview}
+          <button type="button" class="qa qa-neutral" onclick={() => (claimsReconcileOpen = true)} disabled={!canWriteSharedStructure}>
+            <span class="qa-icon"><GitCompareArrows size={21} /></span>
             <span class="qa-text">
-              <strong>债权人公告</strong>
-              <small>发布公开公告 · 查看案件进度</small>
+              <strong>债权对账</strong>
+              <small>{canWriteSharedStructure ? "申报/账面/重算并排差异、结论、补充往返与导出" : "需要管理员权限"}</small>
             </span>
           </button>
-          {#if workspace.role === "admin"}
-            <a class="qa qa-neutral" href={`${workspacePath(workspace.slug, "meeting")}?roster=1`}>
-              <span class="qa-icon"><Users size={21} /></span>
+          {#if workspace?.slug}
+            <button type="button" class="qa qa-neutral" onclick={() => (creditorAnnouncementsOpen = true)}>
+              <span class="qa-icon"><Megaphone size={21} /></span>
               <span class="qa-text">
-                <strong>名册会议管理</strong>
-                <small>安排会议 · 管理参会名单</small>
+                <strong>债权人公告</strong>
+                <small>发布公开公告 · 查看案件进度</small>
               </span>
-            </a>
+            </button>
+            {#if workspace.role === "admin"}
+              <a class="qa qa-neutral" href={`${workspacePath(workspace.slug, "meeting")}?roster=1`}>
+                <span class="qa-icon"><Users size={21} /></span>
+                <span class="qa-text">
+                  <strong>名册会议管理</strong>
+                  <small>安排会议 · 管理参会名单</small>
+                </span>
+              </a>
+            {/if}
           {/if}
         {/if}
       </div>
@@ -581,7 +629,9 @@
 {/if}
 
 {#if claimsReconcileOpen}
-  <ClaimsReconcileDialog onclose={() => (claimsReconcileOpen = false)} />
+  {#key workspace?.dbName}
+    <ClaimsReconcileDialog slug={workspace?.slug} onclose={() => (claimsReconcileOpen = false)} />
+  {/key}
 {/if}
 
 {#if creditorAnnouncementsOpen && workspace?.slug}
@@ -676,6 +726,49 @@
     align-items: center;
     gap: 12px;
   }
+
+  .case-overview {
+    display: grid;
+    gap: 10px;
+    margin-bottom: 18px;
+    padding: 14px 16px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+
+  .case-overview-header,
+  .case-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 14px;
+    row-gap: 4px;
+  }
+
+  .case-overview-header { justify-content: space-between; }
+  .case-overview h2 { color: var(--text-1); font-size: 14px; font-weight: 650; }
+  .case-links button, .case-links a {
+    border: 0;
+    padding: 4px 0;
+    background: transparent;
+    color: var(--primary);
+    font-size: 12px;
+    cursor: pointer;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .case-links button:disabled { color: var(--text-3); cursor: default; text-decoration: none; }
+
+  .case-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    margin: 0;
+    gap: 8px;
+  }
+  .case-metrics div { padding: 6px 9px; border-left: 2px solid var(--border-dark); }
+  .case-metrics dt { color: var(--text-2); font-size: 12px; }
+  .case-metrics dd { margin: 3px 0 0; color: var(--text-1); font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
 
   .invite-hint {
     color: var(--text-2);

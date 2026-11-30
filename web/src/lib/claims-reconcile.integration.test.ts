@@ -1,8 +1,8 @@
 // 本地公司 fork 集成测试：对真实 workspace 模板跑对账的实际 SQL——
 // loadReconciliation 并行读取（含 ORDER BY 投影约束）、finding UPSERT、
 // supplement 追加与排序、ALLINSIDE 四类枚举断言。
-//   surreal start --user root --pass root memory --bind 127.0.0.1:8000
-//   RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/claims-reconcile.integration.test.ts
+//   "$HOME/.surrealdb/surreal" start --user root --pass root memory --bind 127.0.0.1:8000
+//   SURREAL_BINARY="$HOME/.surrealdb/surreal" RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/claims-reconcile.integration.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
 import { Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
@@ -43,6 +43,50 @@ async function setupWorkspace(): Promise<{ conn: SurrealConn }> {
 }
 
 describe("债权对账 · 真实 fork 模板集成", () => {
+  localSurrealTest("管理人可以从对账读取分笔申报和下载所需的附件元数据", async () => {
+    const { conn } = await setupWorkspace();
+    await conn.query(`
+      CREATE creditor_roster:multi SET subject_type = "enterprise", name = "多笔申报债权人", identity_code = "MULTI";
+      CREATE creditor_roster:legacy SET subject_type = "person", name = "旧申报债权人", identity_code = "LEGACY";
+      CREATE claim_submission:multi SET roster_id = creditor_roster:multi, identity_code = "MULTI", status = "submitted",
+        principal = 400, fixed_interest = 50, penalty = 10, claim_items = [
+          { title: "购销合同", nature: "ordinary", principal: 100, fixed_interest: 0 },
+          { title: "工程款", nature: "construction_priority", principal: 300, fixed_interest: 50, penalty: 10,
+            priority_claim: "建设工程价款优先权", note: "截至受理日" }
+        ];
+      CREATE claim_submission:legacy SET roster_id = creditor_roster:legacy, identity_code = "LEGACY", status = "submitted", principal = 1;
+      CREATE claim_attachment:contract SET submission_id = claim_submission:multi, attachment_type = "contract",
+        file_name = "C3.docx", content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        byte_size = 1024, storage_key = "fixture/contract", uploaded_at = d"2026-10-01T12:00:00Z";
+      CREATE claim_attachment:statement SET submission_id = claim_submission:multi, attachment_type = "statement",
+        file_name = "C4.xlsx", content_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        byte_size = 2048, storage_key = "fixture/statement", uploaded_at = d"2026-10-01T12:00:01Z";
+      CREATE claim_attachment:other SET submission_id = claim_submission:multi, attachment_type = "other",
+        file_name = "C5.csv", content_type = "text/csv", byte_size = 10, storage_key = "fixture/other",
+        uploaded_at = d"2026-10-01T12:00:02Z";
+    `);
+    const { rows } = await loadReconciliation(conn);
+    expect(rows.find((row) => row.identity_code === "LEGACY")).toMatchObject({
+      declared_principal: 1, declared_fixed_interest: null, claim_items: [], attachments: [],
+    });
+    const multi = rows.find((row) => row.identity_code === "MULTI");
+    expect(multi).toMatchObject({
+      declared_principal: 400, declared_fixed_interest: 50, declared_penalty: 10,
+      claim_items: [
+        { title: "购销合同", nature: "ordinary", principal: 100, fixed_interest: 0, penalty: null, priority_claim: null, note: null },
+        { title: "工程款", nature: "construction_priority", principal: 300, fixed_interest: 50, penalty: 10,
+          priority_claim: "建设工程价款优先权", note: "截至受理日" },
+      ],
+      attachments: [
+        { id: "claim_attachment:contract", attachment_type: "contract", file_name: "C3.docx", byte_size: 1024 },
+        { id: "claim_attachment:statement", attachment_type: "statement", file_name: "C4.xlsx", byte_size: 2048 },
+        { id: "claim_attachment:other", attachment_type: "other", file_name: "C5.csv", content_type: "text/csv",
+          byte_size: 10, uploaded_at: "2026-10-01T12:00:02.000Z" },
+      ],
+    });
+    expect(JSON.stringify(multi?.attachments)).not.toContain("storage_key");
+  });
+
   localSurrealTest("往来 CSV 可按本人或全案导出补正、回复及结论版本，并保护公式单元格", async () => {
     const { conn } = await setupWorkspace();
     await conn.query(`
