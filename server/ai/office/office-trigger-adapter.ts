@@ -442,6 +442,11 @@ export type OfficeReconcileResult = {
  *    已完成即 coalesced）；
  * 3. 扫所有"分给 active 虚拟员工且未终态"的任务 → 按 office-task:<id> 幂等补投。
  */
+function isMissingOfficeMetaTable(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  return message.includes("'office_meta'") && message.includes("does not exist");
+}
+
 export async function reconcileOfficeWorkspace(deps: {
   runtime: EmployeeTriggerRuntime;
   root: Queryable;
@@ -456,9 +461,16 @@ export async function reconcileOfficeWorkspace(deps: {
     failed: 0,
   };
 
-  const [metaRows] = await root.query<[{ goal?: unknown; primary_contact?: unknown }[]]>(
-    `SELECT goal, primary_contact FROM ${OFFICE_META_ID};`,
-  );
+  let metaRows: { goal?: unknown; primary_contact?: unknown }[] | undefined;
+  try {
+    [metaRows] = await root.query<[{ goal?: unknown; primary_contact?: unknown }[]]>(
+      `SELECT goal, primary_contact FROM ${OFFICE_META_ID};`,
+    );
+  } catch (cause) {
+    // schema 尚未迁移到办公室领域的 workspace 没有 office_meta 表：视为未开办，不算失败。
+    if (isMissingOfficeMetaTable(cause)) return summary;
+    throw cause;
+  }
   const meta = metaRows?.[0];
   const ready =
     typeof meta?.goal === "string" && meta.goal.trim() !== "" && meta.primary_contact != null;
