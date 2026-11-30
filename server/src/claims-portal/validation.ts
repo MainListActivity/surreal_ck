@@ -19,15 +19,17 @@ export type SubmissionDraftInput = {
   statement?: unknown;
 };
 
-export type NormalizedDraft = {
+type ClaimAmounts = Pick<ClaimItem, "principal" | "fixed_interest" | "penalty">;
+
+export type NormalizedSubmissionAmounts = ClaimAmounts & {
   claim_items: ClaimItem[] | null;
-  principal: number | null;
-  fixed_interest: number | null;
+};
+
+export type NormalizedDraft = NormalizedSubmissionAmounts & {
   rate_segments: Array<Record<string, unknown>> | null;
   interest_start: string | null;
   interest_end: string | null;
   interest_method: typeof INTEREST_METHOD_SIMPLE | null;
-  penalty: number | null;
   statement: string | null;
 };
 
@@ -41,6 +43,20 @@ function optionalAmount(value: unknown, label: string): number | null {
     draftError(`${label}须填写大于或等于 0 的数字`);
   }
   return value;
+}
+
+function hasPositiveAmount({ principal, fixed_interest, penalty }: ClaimAmounts): boolean {
+  return (principal ?? 0) > 0 || (fixed_interest ?? 0) > 0 || (penalty ?? 0) > 0;
+}
+
+function normalizeAmounts(input: SubmissionDraftInput, label = ""): ClaimAmounts {
+  const amounts = {
+    principal: optionalAmount(input.principal, `${label}本金`),
+    fixed_interest: optionalAmount(input.fixed_interest, `${label}固定利息`),
+    penalty: optionalAmount(input.penalty, `${label}违约金或其他费用`),
+  };
+  if (amounts.principal === null && hasPositiveAmount(amounts)) amounts.principal = 0;
+  return amounts;
 }
 
 function optionalText(value: unknown, label: string, maxLength: number): string | null {
@@ -63,26 +79,40 @@ function normalizeClaimItems(input: unknown): ClaimItem[] | null {
     return {
       title: optionalText(fields.title, `${label}名称`, 512)?.trim() ?? "",
       nature: fields.nature,
-      principal: optionalAmount(fields.principal, `${label}本金`),
-      fixed_interest: optionalAmount(fields.fixed_interest, `${label}固定利息`),
-      penalty: optionalAmount(fields.penalty, `${label}违约金或其他费用`),
+      ...normalizeAmounts(fields, label),
       priority_claim: optionalText(fields.priority_claim, `${label}担保或优先权说明`, 4096),
       note: optionalText(fields.note, `${label}备注`, 4096),
     };
   });
 }
 
-export function normalizeDraft(input: SubmissionDraftInput): NormalizedDraft {
+export function normalizeSubmissionAmounts(input: SubmissionDraftInput): NormalizedSubmissionAmounts {
   const claim_items = normalizeClaimItems(input.claim_items);
-  const amounts = claim_items ? summarizeClaimItems(claim_items) : {
-    principal: optionalAmount(input.principal, "本金"),
-    fixed_interest: optionalAmount(input.fixed_interest, "固定利息"),
-    penalty: optionalAmount(input.penalty, "违约金或其他费用"),
-  };
+  const amounts = claim_items ? summarizeClaimItems(claim_items) : normalizeAmounts(input);
   if (Object.values(amounts).some((amount) => amount !== null && !Number.isFinite(amount))) {
     draftError("债权金额合计超出可处理范围，请核对后重试");
   }
+  return { claim_items, ...amounts };
+}
 
+export function assertSubmissionComplete(amounts: NormalizedSubmissionAmounts): void {
+  const items = amounts.claim_items;
+  if (!items && !hasPositiveAmount(amounts)) {
+    throw new HttpError(400, "claims-submit-incomplete", "请至少填写一项大于 0 的申报金额");
+  }
+  for (const [index, item] of items?.entries() ?? []) {
+    const label = `第 ${index + 1} 笔债权`;
+    if (!hasPositiveAmount(item)) {
+      throw new HttpError(400, "claims-submit-incomplete", `${label}请至少填写一项大于 0 的金额`);
+    }
+    if (!item.title) {
+      throw new HttpError(400, "claims-submit-incomplete", `请填写${label}的名称`);
+    }
+  }
+}
+
+export function normalizeDraft(input: SubmissionDraftInput): NormalizedDraft {
+  const amounts = normalizeSubmissionAmounts(input);
   let rate_segments: Array<Record<string, unknown>> | null = null;
   if (input.rate_segments !== undefined && input.rate_segments !== null) {
     if (!Array.isArray(input.rate_segments)) {
@@ -125,7 +155,6 @@ export function normalizeDraft(input: SubmissionDraftInput): NormalizedDraft {
   }
 
   return {
-    claim_items,
     ...amounts,
     rate_segments,
     interest_start,

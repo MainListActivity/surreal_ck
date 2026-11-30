@@ -11,6 +11,7 @@
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
     formatClaimPortalTime,
+    isClaimNature,
     summarizeClaimItems,
     type ClaimAttachmentType,
     type ClaimItem,
@@ -56,6 +57,16 @@
     note: string;
   };
 
+  type AmendmentDraft = {
+    claimItems: ClaimItem[];
+    interestStart: string;
+    interestEnd: string;
+    statement: string;
+    rateAnnual?: number;
+    rateSegmentsJson: string;
+    savedAt: string;
+  };
+
   let phase = $state<"open" | "form">("open");
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -90,6 +101,7 @@
   const attachmentsLocked = $derived(submission?.status === "closed" || (submission?.portalStage ?? progress.stage) === "final");
   const amendable = $derived(canAmendClaim(submission?.status, progress.stage) && !attachmentsLocked);
   const formLocked = $derived(busy || supplementBusy || (submitted && (!editing || !amendable)));
+  const amendmentDraftKey = $derived(submission?.id ? `claims-portal:amendment-draft:v1:${JSON.stringify([slug, submission.id])}` : null);
   const managerRequests = $derived(supplements.filter((row) => row.direction === "manager_request" && row.id));
   const attachmentNames = $derived(new Map(attachments.map((row) => [row.id, row.fileName])));
   const claimItems = $derived(items.map((item): ClaimItem => ({
@@ -222,12 +234,30 @@
   }
 
   async function saveDraft() {
-    if (formLocked || submitted) return;
+    if (formLocked) return;
+    error = null;
+    feedback = null;
+    if (editing) {
+      if (!amendmentDraftKey) {
+        error = "未找到申报记录，请重新进入申报门户";
+        return;
+      }
+      const draft: AmendmentDraft = {
+        claimItems, interestStart, interestEnd, statement, rateAnnual, rateSegmentsJson, savedAt: new Date().toISOString(),
+      };
+      try {
+        // 已提交的明细仅在重新提交时更新，编辑中的草稿保留在当前标签页。
+        sessionStorage.setItem(amendmentDraftKey, JSON.stringify(draft));
+        feedback = `草稿已保存到当前标签页 · ${formatClaimPortalTime(draft.savedAt)}`;
+      } catch {
+        error = "当前标签页无法保存草稿，请重新提交申报以保存修改。";
+      }
+      return;
+    }
+
     const payload = draftPayload();
     if (!payload) return;
     busy = true;
-    error = null;
-    feedback = null;
     try {
       const res = await fetch(portalUrl("/submission"), {
         method: "PUT",
@@ -332,6 +362,9 @@
       }
       const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
       applyAnnouncementContext(body);
+      if (editing && amendmentDraftKey) {
+        try { sessionStorage.removeItem(amendmentDraftKey); } catch { /* 浏览器可能已禁用存储。 */ }
+      }
       submission = body.submission;
       feedback = `${editing ? "申报明细已更新" : "申报已提交"} · ${formatClaimPortalTime(submission.updatedAt)}`;
       editing = false;
@@ -345,10 +378,39 @@
     }
   }
 
+  function startEdit() {
+    editing = true;
+    error = null;
+    feedback = null;
+    if (!amendmentDraftKey) return;
+    try {
+      const raw = sessionStorage.getItem(amendmentDraftKey);
+      if (!raw) return;
+      const draft = JSON.parse(raw) as Partial<AmendmentDraft> | null;
+      if (!draft || !Array.isArray(draft.claimItems) || draft.claimItems.length === 0
+          || !draft.claimItems.every((item) => item && typeof item.title === "string" && isClaimNature(item.nature)
+            && (item.priority_claim === null || typeof item.priority_claim === "string")
+            && (item.note === null || typeof item.note === "string"))
+          || typeof draft.interestStart !== "string" || typeof draft.interestEnd !== "string"
+          || typeof draft.statement !== "string" || typeof draft.rateSegmentsJson !== "string"
+          || typeof draft.savedAt !== "string") return;
+      items = draft.claimItems.map(itemForm);
+      interestStart = draft.interestStart;
+      interestEnd = draft.interestEnd;
+      statement = draft.statement;
+      rateAnnual = draft.rateAnnual;
+      rateSegmentsJson = draft.rateSegmentsJson;
+      feedback = `已恢复本标签页草稿 · ${formatClaimPortalTime(draft.savedAt)}`;
+    } catch {
+      // 草稿读取失败时仍可继续编辑已提交的明细。
+    }
+  }
+
   function cancelEdit() {
     fillForm(submission);
     editing = false;
     error = null;
+    feedback = null;
   }
 </script>
 
@@ -404,11 +466,23 @@
       </button>
     </section>
   {:else}
-    {#if progress.stage}
+    {#if progress.stage || submitted}
       <section class="card" aria-label="申报进度">
-        <h2>申报进度：{CLAIM_PROGRESS_LABELS[progress.stage]}</h2>
-        {#if progress.events.length > 0}
+        <h2>申报进度{progress.stage ? `：${CLAIM_PROGRESS_LABELS[progress.stage]}` : ""}</h2>
+        {#if submission?.submittedAt || submission?.updatedAt || progress.events.length > 0}
           <p class="hint">以下时间均为北京时间（UTC+8）。</p>
+        {/if}
+        {#if submission?.submittedAt || submission?.updatedAt}
+          <dl class="progress-times">
+            {#if submission.submittedAt}
+              <div><dt>首次提交时间</dt><dd><time datetime={submission.submittedAt}>{formatClaimPortalTime(submission.submittedAt)}</time></dd></div>
+            {/if}
+            {#if submission.updatedAt}
+              <div><dt>最近更新时间</dt><dd><time datetime={submission.updatedAt}>{formatClaimPortalTime(submission.updatedAt)}</time></dd></div>
+            {/if}
+          </dl>
+        {/if}
+        {#if progress.events.length > 0}
           <ol class="thread">
             {#each progress.events as event}
               <li>{CLAIM_PROGRESS_LABELS[event.stage]} · {event.actor} · <time datetime={event.createdAt}>{formatClaimPortalTime(event.createdAt)}</time></li>
@@ -448,7 +522,7 @@
         <div class="actions submission-actions">
           <a href={portalUrl("/submission.pdf")} rel="noreferrer" download="claim-record.pdf">下载申报回执与往来记录（PDF）</a>
           {#if amendable && !editing}
-            <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={() => { editing = true; feedback = null; }}>
+            <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={startEdit}>
               追加/修改申报明细
             </button>
           {/if}
@@ -475,8 +549,8 @@
             </div>
             <div class="row amounts">
               <label>
-                本金（元）
-                <input type="number" min="0" step="0.01" bind:value={item.principal} required />
+                本金（元，纯利息或违约金项可填 0 或留空）
+                <input type="number" min="0" step="0.01" bind:value={item.principal} />
               </label>
               <label>
                 固定利息（元，选填）
@@ -530,7 +604,7 @@
           <details open={Boolean(rateSegmentsJson)}>
             <summary>分段利率（选填）</summary>
             <label>
-              以 JSON 填写各段利率及起止日期，日期用 YYYY-MM-DD
+              请按示例填写各段利率和起止日期（如 2024-01-01）
               <textarea rows="3" bind:value={rateSegmentsJson} placeholder={SEGMENTS_PLACEHOLDER}></textarea>
             </label>
           </details>
@@ -580,9 +654,8 @@
         <div class="actions">
           {#if editing}
             <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={cancelEdit}>取消修改</button>
-          {:else}
-            <button type="button" class="secondary" disabled={formLocked} onclick={() => void saveDraft()}>保存草稿</button>
           {/if}
+          <button type="button" class="secondary" disabled={formLocked} onclick={() => void saveDraft()}>保存草稿</button>
           <button type="button" class="primary" disabled={formLocked || writeBlocked} onclick={() => void submitClaim()}>
             {editing ? "重新提交申报" : "提交申报"}
           </button>
@@ -787,6 +860,14 @@
     font-weight: 650;
     overflow-wrap: anywhere;
   }
+  .progress-times {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    margin: 0;
+  }
+  .progress-times dt { color: var(--text-2, #64748b); font-size: 0.85rem; }
+  .progress-times dd { margin: 4px 0 0; font-weight: 650; }
   .interest-fields h2, .interest-fields p {
     margin: 0;
   }

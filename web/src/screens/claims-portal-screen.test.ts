@@ -27,6 +27,21 @@ describe("外部债权人门户填报", () => {
     expect(source.match(/"x-turnstile-token": writeToken/g)).toHaveLength(3);
   });
 
+  test("纯利息或违约金明细可留空本金，日期格式用实例说明", () => {
+    expect(screen).toContain("纯利息或违约金项可填 0 或留空");
+    expect(screen).toMatch(/bind:value=\{item\.principal\}\s*\/>/);
+    expect(screen).not.toContain("YYYY-MM-DD");
+  });
+
+  test("提交和追加编辑共用保存草稿入口，进度展示首次提交与最近更新时间", () => {
+    const source = compact(screen);
+    expect(source).toMatch(/<button [^>]*onclick=\{cancelEdit\}>取消修改<\/button> \{\/if\} <button [^>]*onclick=\{\(\) => void saveDraft\(\)\}>保存草稿<\/button>/);
+    expect(source).toContain("草稿已保存到当前标签页");
+    const progress = source.match(/aria-label="申报进度".*?<\/section>/)?.[0];
+    expect(progress).toContain('首次提交时间</dt><dd><time datetime={submission.submittedAt}');
+    expect(progress).toContain('最近更新时间</dt><dd><time datetime={submission.updatedAt}');
+  });
+
   test("申报附件与补正附件使用相同的格式和中文分类", () => {
     expect(screen).toContain(".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv");
     expect(screen).toContain("单文件最大 20MB");

@@ -106,4 +106,16 @@ describe("claims-portal validation", () => {
     expect(() => normalizeDraft({ claim_items: [{ title: "税款", nature: "unknown" }] }))
       .toThrow("请选择第 1 笔债权的债权性质");
   });
+
+  test("纯固定利息、纯违约金的空本金按 0 汇总，全空明细仍可暂存", () => {
+    const draft = normalizeDraft({ claim_items: [
+      { title: "逾期利息", nature: "ordinary", fixed_interest: 10.25 },
+      { title: "违约金", nature: "ordinary", penalty: 5 },
+      { title: "待录入", nature: "ordinary" },
+    ] });
+    expect(draft).toMatchObject({
+      principal: 0, fixed_interest: 10.25, penalty: 5,
+      claim_items: [{ principal: 0 }, { principal: 0 }, { principal: null }],
+    });
+  });
 });
