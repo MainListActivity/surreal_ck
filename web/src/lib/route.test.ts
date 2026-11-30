@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { creditorAnnouncementsPath } from "@surreal-ck/shared/creditor-announcements";
 import {
   billingQuotaPath,
   claimsPortalPath,
@@ -18,6 +19,13 @@ describe("parseRoute", () => {
   test("根路径与未知路径落 home", () => {
     expect(parseRoute("/")).toEqual({ kind: "home" });
     expect(parseRoute("/whatever")).toEqual({ kind: "home" });
+  });
+
+  test("债权人公告有独立公开路径，保留编码后的工作区 slug", () => {
+    const path = creditorAnnouncementsPath("case 2026");
+    expect(path).toBe("/announcements/case%202026");
+    expect(parseRoute(path)).toEqual({ kind: "public-announcements", slug: "case 2026" });
+    expect(parseRoute("/announcements/case/extra")).toEqual({ kind: "home" });
   });
 
   test("独立配额运营与计费账户路由不依赖 workspace slug", () => {

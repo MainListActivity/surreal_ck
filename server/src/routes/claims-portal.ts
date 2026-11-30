@@ -13,6 +13,7 @@ import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
+import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
@@ -25,6 +26,7 @@ export type ClaimsPortalRouteOptions = {
   protection?: typeof publicProtection;
   service?: ClaimsPortalService;
   requireUser?: () => MiddlewareHandler<AppBindings>;
+  getAnnouncementSummary?: (workspaceDb: string, slug: string) => Promise<CreditorAnnouncementSummary | null>;
 };
 
 /** 两种上传格式都需要为文件名、类型和编码信封留出空间。 */
@@ -90,6 +92,12 @@ export function createClaimsPortalRoutes(
   const service = options.service ?? new ClaimsPortalService();
   const requireUser = options.requireUser ?? requireOidc;
 
+  async function announcementContext(workspaceDb: string, slug: string) {
+    // 公告读取失败时，申报会话与写入响应仍按原结果返回。
+    const announcement = await options.getAnnouncementSummary?.(workspaceDb, slug).catch(() => null);
+    return { announcement: announcement ?? null };
+  }
+
   // ── 公开：债权人令牌入口 ──────────────────────────────────────────────
 
   const denied = () => new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);
@@ -116,7 +124,8 @@ export function createClaimsPortalRoutes(
     const opened = await (async () => {
       try {
         const workspaceDb = await service.resolveWorkspaceDb(slug);
-        return await service.openSession({ workspaceDb, slug, tokenPlaintext: token, name, identityCode });
+        const session = await service.openSession({ workspaceDb, slug, tokenPlaintext: token, name, identityCode });
+        return { ...session, workspaceDb };
       } catch (error) {
         if (protection.enabled && error instanceof HttpError &&
           ["workspace-not-found", "claims-token-locked"].includes(error.code)) throw denied();
@@ -132,7 +141,7 @@ export function createClaimsPortalRoutes(
       secure: true,
     });
 
-    return c.json({ ok: true, rosterId: opened.rosterId, exp: opened.exp });
+    return c.json({ ok: true, rosterId: opened.rosterId, exp: opened.exp, ...await announcementContext(opened.workspaceDb, slug) });
   });
 
   async function readPortalRecord(c: Context<AppBindings, "/api/claims-portal/:slug/:token/submission">) {
@@ -154,7 +163,7 @@ export function createClaimsPortalRoutes(
       workspaceDb,
       rosterId: session.rosterId,
     });
-    return { record, workspaceName: name?.trim() || slug };
+    return { record, workspaceName: name?.trim() || slug, workspaceDb, slug };
   }
 
   const verifyWrite: MiddlewareHandler<AppBindings, "/api/claims-portal/:slug/:token/*"> = async (c, next) => {
@@ -164,8 +173,8 @@ export function createClaimsPortalRoutes(
   };
 
   routes.get("/api/claims-portal/:slug/:token/submission", async (c) => {
-    const { record } = await readPortalRecord(c);
-    return c.json({ ok: true, ...record });
+    const { record, workspaceDb, slug } = await readPortalRecord(c);
+    return c.json({ ok: true, ...record, ...await announcementContext(workspaceDb, slug) });
   });
 
   routes.get("/api/claims-portal/:slug/:token/submission.pdf", async (c) => {
@@ -202,7 +211,7 @@ export function createClaimsPortalRoutes(
       rosterId: session.rosterId,
       draft: await readSubmissionDraft(c),
     });
-    return c.json({ ok: true, submission });
+    return c.json({ ok: true, submission, ...await announcementContext(workspaceDb, slug) });
   });
 
   routes.post("/api/claims-portal/:slug/:token/submission/submit", verifyWrite, async (c) => {
@@ -225,7 +234,7 @@ export function createClaimsPortalRoutes(
       rosterId: session.rosterId,
       draft: c.req.raw.body ? await readSubmissionDraft(c) : undefined,
     });
-    return c.json({ ok: true, submission });
+    return c.json({ ok: true, submission, ...await announcementContext(workspaceDb, slug) });
   });
 
   routes.post("/api/claims-portal/:slug/:token/submission/supplement", verifyWrite, async (c) => {

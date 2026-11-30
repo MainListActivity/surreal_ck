@@ -10,6 +10,7 @@
     Link2,
     List,
     ListFilter,
+    Megaphone,
     MoreHorizontal,
     Pin,
     Plus,
@@ -17,6 +18,7 @@
     Scale,
     Upload,
     UserPlus,
+    Users,
   } from "@lucide/svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
@@ -42,6 +44,7 @@
   import ClaimsTokenDialog from "../components/ClaimsTokenDialog.svelte";
   import ClaimsInterestDialog from "../components/ClaimsInterestDialog.svelte";
   import ClaimsReconcileDialog from "../components/ClaimsReconcileDialog.svelte";
+  import CreditorAnnouncementsDialog from "../components/CreditorAnnouncementsDialog.svelte";
   import AccountActions from "../components/AccountActions.svelte";
   import InviteMemberDialog from "../components/InviteMemberDialog.svelte";
   import CsvImportDialog from "../components/CsvImportDialog.svelte";
@@ -50,6 +53,7 @@
   import { parseCsvImport, type ParsedCsvImport } from "../lib/csv-import";
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { createXlsxParseTask } from "../lib/xlsx-parse-task";
+  import { workspacePath } from "../lib/route";
 
   // workspace 首页：真实 workbook 列表（直连 SurrealDB）+ quick actions。
   // 跨 workspace 隔离靠 db 边界，列表查询不带鉴权过滤；写权限由 access 类型卡死，
@@ -96,6 +100,7 @@
   let claimsTokenOpen = $state(false);
   let claimsInterestOpen = $state(false);
   let claimsReconcileOpen = $state(false);
+  let creditorAnnouncementsOpen = $state(false);
   let inviteOpen = $state(false);
   let memberMetric = $state<HomeWorkspaceMetric | null>(null);
 
@@ -359,6 +364,24 @@
             <small>{canWriteSharedStructure ? "申报/账面/重算并排差异、结论、补充往返与导出" : "需要管理员权限"}</small>
           </span>
         </button>
+        {#if workspace?.slug}
+          <button type="button" class="qa qa-neutral" onclick={() => (creditorAnnouncementsOpen = true)}>
+            <span class="qa-icon"><Megaphone size={21} /></span>
+            <span class="qa-text">
+              <strong>债权人公告</strong>
+              <small>发布公开公告 · 查看案件进度</small>
+            </span>
+          </button>
+          {#if workspace.role === "admin"}
+            <a class="qa qa-neutral" href={`${workspacePath(workspace.slug, "meeting")}?roster=1`}>
+              <span class="qa-icon"><Users size={21} /></span>
+              <span class="qa-text">
+                <strong>名册会议管理</strong>
+                <small>安排会议 · 管理参会名单</small>
+              </span>
+            </a>
+          {/if}
+        {/if}
       </div>
       {#if importStatus}
         <div class="inline-note">{importStatus}{#if xlsxParseTask}<button type="button" onclick={cancelImportParsing}>取消解析</button>{/if}</div>
@@ -559,6 +582,12 @@
 
 {#if claimsReconcileOpen}
   <ClaimsReconcileDialog onclose={() => (claimsReconcileOpen = false)} />
+{/if}
+
+{#if creditorAnnouncementsOpen && workspace?.slug}
+  {#key workspace.slug}
+    <CreditorAnnouncementsDialog slug={workspace.slug} onclose={() => (creditorAnnouncementsOpen = false)} />
+  {/key}
 {/if}
 
 {#if inviteOpen}

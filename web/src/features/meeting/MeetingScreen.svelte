@@ -174,9 +174,12 @@
 
   onMount(() => {
     if (support.kind !== "supported") return;
-    sfuInitialRoom = new URLSearchParams(window.location.search).get("sfu") ?? "";
+    const params = new URLSearchParams(window.location.search);
+    sfuInitialRoom = params.get("sfu") ?? "";
     if (sfuInitialRoom) void openPrivateMeeting();
-    void checkAvailability();
+    void checkAvailability().then(() => {
+      if (!sfuInitialRoom && params.get("roster") === "1" && workspace?.role === "admin") openRoster();
+    });
     void loadMembers(getSurreal()).then((rows) => (members = rows)).catch(() => undefined);
     void refreshInvitations();
     invitationTimer = setInterval(() => void refreshInvitations(), 10_000);

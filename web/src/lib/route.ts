@@ -16,6 +16,7 @@
  * - `/form` / `/form-success`                      → 公开表单占位页
  * - `/discover`                                    → 公开发现预览（访客可用）
  * - `/claims/:slug/:token`                         → 债权人令牌填报入口（公开）
+ * - `/announcements/:slug`                         → 债权人公告（公开）
  * - 其余                                            → home
  */
 export type WorkspacePage =
@@ -39,6 +40,7 @@ export type Route =
   | { kind: "form-success" }
   | { kind: "discover" }
   | { kind: "claims-portal"; slug: string; token: string }
+  | { kind: "public-announcements"; slug: string }
   | { kind: "ops" }
   | { kind: "billing-quota"; accountKey: string }
   | { kind: "workspace"; slug: string; page: WorkspacePage }
@@ -68,6 +70,13 @@ export function parseRoute(pathname: string): Route {
   if (pathname === "/discover") return { kind: "discover" };
 
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0] === "announcements" && segments[1] && segments.length === 2) {
+    try {
+      return { kind: "public-announcements", slug: decodeURIComponent(segments[1]) };
+    } catch {
+      return { kind: "public-announcements", slug: segments[1] };
+    }
+  }
   if (segments[0] === "claims" && segments[1] && segments[2] && segments.length === 3) {
     return {
       kind: "claims-portal",

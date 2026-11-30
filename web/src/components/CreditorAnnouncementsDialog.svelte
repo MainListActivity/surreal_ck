@@ -1,0 +1,317 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { Copy, ExternalLink, Megaphone, Pin, Plus, RefreshCw, X } from "@lucide/svelte";
+  import {
+    ANNOUNCEMENT_CATEGORIES,
+    ANNOUNCEMENT_CATEGORY_LABELS,
+    creditorAnnouncementsPath,
+    type AnnouncementStatus,
+    type CreditorAnnouncementChange,
+    type CreditorAnnouncementInput,
+    type CreditorCaseProgress,
+    type ManagedCreditorAnnouncement,
+  } from "@surreal-ck/shared/creditor-announcements";
+  import { Button } from "$lib/components/ui/button";
+  import * as Dialog from "$lib/components/ui/dialog";
+  import { createCreditorAnnouncementsApi } from "../lib/creditor-announcements-api";
+  import CreditorAnnouncementArticle from "./CreditorAnnouncementArticle.svelte";
+  import CreditorCaseProgressCard from "./CreditorCaseProgressCard.svelte";
+
+  let { slug, onclose }: { slug: string; onclose: () => void } = $props();
+  const api = $derived(createCreditorAnnouncementsApi(slug));
+  const publicPath = $derived(creditorAnnouncementsPath(slug));
+  const statuses: Record<AnnouncementStatus, string> = { draft: "草稿", published: "已发布", archived: "已归档" };
+
+  function formValues(row?: CreditorAnnouncementInput | null) {
+    return {
+      title: row?.title ?? "",
+      category: row?.category ?? "acceptance",
+      case_name: row?.case_name ?? "",
+      debtor_name: row?.debtor_name ?? "",
+      body_markdown: row?.body_markdown ?? "",
+      filing_deadline: row?.filing_deadline ?? "",
+      meeting_preview: row?.meeting_preview ?? "",
+      contact_info: row?.contact_info ?? "",
+    };
+  }
+
+  let rows = $state<ManagedCreditorAnnouncement[]>([]);
+  let selected = $state<ManagedCreditorAnnouncement | null>(null);
+  let progress = $state<CreditorCaseProgress | null>(null);
+  let form = $state(formValues());
+  let savedForm = $state(JSON.stringify(formValues()));
+  let revising = $state(false);
+  let previewing = $state(false);
+  let loading = $state(true);
+  let saving = $state(false);
+  let listError = $state("");
+  let progressError = $state("");
+  let error = $state("");
+  let notice = $state("");
+
+  const busy = $derived(loading || saving);
+  const editing = $derived(selected === null || selected.status === "draft" || revising);
+  const dirty = $derived(JSON.stringify(form) !== savedForm);
+  const content: CreditorAnnouncementInput = $derived({
+    title: form.title.trim(),
+    category: form.category,
+    case_name: form.case_name.trim(),
+    debtor_name: form.debtor_name.trim(),
+    body_markdown: form.body_markdown.trim(),
+    filing_deadline: form.filing_deadline || null,
+    meeting_preview: form.meeting_preview.trim() || null,
+    contact_info: form.contact_info.trim() || null,
+  });
+  const valid = $derived(Boolean(content.title && content.case_name && content.debtor_name && content.body_markdown));
+
+  function select(row: ManagedCreditorAnnouncement | null) {
+    selected = row;
+    form = formValues(row);
+    savedForm = JSON.stringify(form);
+    revising = false;
+    previewing = false;
+    error = "";
+  }
+
+  function startRevision(row: ManagedCreditorAnnouncement) {
+    select(row);
+    revising = true;
+    form.category = "correction";
+  }
+
+  async function load(selectSaved = false) {
+    loading = true;
+    listError = "";
+    progressError = "";
+    const [list, latest] = await Promise.allSettled([api.list(), api.progress()]);
+    if (list.status === "fulfilled") {
+      rows = list.value;
+      if (selectSaved) select(rows.find((row) => row.id === selected?.id) ?? rows[0] ?? null);
+    } else {
+      listError = list.reason instanceof Error ? list.reason.message : "公告列表加载失败";
+    }
+    if (latest.status === "fulfilled") progress = latest.value;
+    else progressError = latest.reason instanceof Error ? latest.reason.message : "案件进度加载失败";
+    loading = false;
+  }
+
+  async function mutate(run: () => Promise<ManagedCreditorAnnouncement>, message: string) {
+    if (busy) return;
+    saving = true;
+    error = "";
+    notice = "";
+    const previous = selected;
+    try {
+      const row = await run();
+      rows = [row, ...rows.filter((item) => item.id !== row.id).map((item) => (
+        revising && item.id === previous?.id ? { ...item, status: "archived" as const, pinned: false } : item
+      ))];
+      select(row);
+      notice = message;
+      await load();
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : "操作未完成，请稍后重试";
+    } finally {
+      saving = false;
+    }
+  }
+
+  function change(row: ManagedCreditorAnnouncement, action: CreditorAnnouncementChange, message: string) {
+    return mutate(() => api.change(row, action), message);
+  }
+
+  function save(event: SubmitEvent) {
+    event.preventDefault();
+    if (!editing || !valid) return;
+    if (!selected) return mutate(() => api.create(content), "草稿已保存");
+    return revising ? change(selected, { action: "revise", content }, "更正版已发布，原公告已归档")
+      : change(selected, { action: "edit", content }, "草稿已保存");
+  }
+
+  async function copyLink() {
+    error = "";
+    try {
+      await navigator.clipboard.writeText(new URL(publicPath, location.origin).href);
+      notice = "已复制公开链接";
+    } catch {
+      error = "复制失败，请打开公开页并复制地址栏链接";
+    }
+  }
+
+  function refresh() {
+    if (!dirty || window.confirm("刷新会放弃未保存的修改。继续刷新吗？")) void load(true);
+  }
+
+  onMount(() => void load(true));
+</script>
+
+<Dialog.Root open={true} onOpenChange={(open) => { if (!open && !saving) onclose(); }}>
+  <Dialog.Content class="creditor-announcements-dialog" showCloseButton={false}>
+    <header class="header">
+      <div class="heading">
+        <Megaphone size={22} aria-hidden="true" />
+        <Dialog.Title>债权人公告</Dialog.Title>
+      </div>
+      <Button variant="ghost" size="icon-sm" aria-label="关闭债权人公告" disabled={saving} onclick={onclose}><X /></Button>
+    </header>
+    <Dialog.Description>发布后的公告可通过公开链接免登录查看。</Dialog.Description>
+
+    <div class="toolbar">
+      <Button href={publicPath} variant="outline" target="_blank" rel="noopener noreferrer"><ExternalLink /> 打开公开页</Button>
+      <Button variant="outline" onclick={() => void copyLink()}><Copy /> 复制公开链接</Button>
+      <Button variant="ghost" disabled={busy} onclick={refresh}><RefreshCw /> 刷新</Button>
+    </div>
+
+    <CreditorCaseProgressCard {progress} {loading} error={progressError} />
+
+    <div class="editor">
+      <section class="catalog" aria-label="公告列表">
+        <Button disabled={busy} onclick={() => select(null)}><Plus /> 起草公告</Button>
+        {#if listError}<p role="alert" class="error">{listError}</p>{/if}
+        {#if !loading && !listError && rows.length === 0}<p class="muted">暂无公告。</p>{/if}
+        <ul>
+          {#each rows as row (row.id)}
+            <li>
+              <button type="button" class="entry" aria-current={selected?.id === row.id ? "true" : undefined}
+                disabled={busy} onclick={() => select(row)}>
+                <strong>{row.title}</strong>
+                <span>
+                  {statuses[row.status]} · 第 {row.version} 版
+                  {#if row.pinned}<Pin size={12} aria-label="已置顶" />{/if}
+                </span>
+              </button>
+            </li>
+          {/each}
+        </ul>
+      </section>
+
+      <form class="workspace" onsubmit={save}>
+        {#if editing && !previewing}
+          <fieldset disabled={busy}>
+            <h3>{revising ? "起草更正公告" : selected ? "编辑草稿" : "起草公告"}</h3>
+            <label>公告标题 <input required maxlength={200} bind:value={form.title} /></label>
+            <div class="fields">
+              <label>公告类别
+                <select bind:value={form.category} disabled={revising}>
+                  {#each ANNOUNCEMENT_CATEGORIES as category}
+                    <option value={category}>{ANNOUNCEMENT_CATEGORY_LABELS[category]}</option>
+                  {/each}
+                </select>
+              </label>
+              <label>申报截止日期（北京时间） <input type="date" bind:value={form.filing_deadline} /></label>
+              <label>案件名称 <input required maxlength={200} bind:value={form.case_name} /></label>
+              <label>债务人 <input required maxlength={200} bind:value={form.debtor_name} /></label>
+            </div>
+            <label>公告正文（Markdown） <textarea required rows={7} maxlength={24000} bind:value={form.body_markdown}></textarea></label>
+            <label>会议预告（选填）
+              <textarea rows={3} maxlength={2000} bind:value={form.meeting_preview} placeholder="第一次、第二次、第三次债权人会议的安排"></textarea>
+            </label>
+            <label>管理人联系方式（选填） <textarea rows={2} maxlength={1000} bind:value={form.contact_info}></textarea></label>
+            <p class="muted">请勿填写债权人名册、账面数据或专属申报链接。</p>
+          </fieldset>
+        {:else}
+          {#if previewing}<h3>公告预览</h3>{/if}
+          <CreditorAnnouncementArticle announcement={{
+            ...content,
+            published_at: revising ? null : selected?.published_at ?? null,
+            pinned: selected?.pinned ?? false,
+            version: (selected?.version ?? 1) + (revising ? 1 : 0),
+          }} />
+        {/if}
+
+        {#if error}<p role="alert" class="error">{error}</p>{/if}
+        {#if notice}<p role="status" class="notice">{notice}</p>{/if}
+        <div class="toolbar">
+          {#if editing}
+            <Button variant="outline" disabled={busy} onclick={() => (previewing = !previewing)}>
+              {previewing ? "返回编辑" : "预览"}
+            </Button>
+            <Button type="submit" disabled={busy || !valid}>{revising ? "发布更正版" : "保存草稿"}</Button>
+            {#if revising && selected}
+              {@const original = selected}
+              <Button variant="ghost" disabled={busy} onclick={() => select(original)}>取消更正</Button>
+            {:else if selected?.status === "draft"}
+              {@const draft = selected}
+              <Button variant="outline" disabled={busy || dirty}
+                onclick={() => void change(draft, { action: "publish" }, "公告已发布")}>发布公告</Button>
+              <Button variant="ghost" disabled={busy || dirty}
+                onclick={() => void change(draft, { action: "archive" }, "草稿已归档")}>归档</Button>
+              {#if dirty}<span class="muted">保存草稿后即可发布</span>{/if}
+            {/if}
+          {:else if selected?.status === "published"}
+            {@const published = selected}
+            <Button disabled={busy} onclick={() => startRevision(published)}>起草更正版</Button>
+            <Button variant="outline" disabled={busy} onclick={() => void change(
+              published, { action: "pin", pinned: !published.pinned }, published.pinned ? "已取消置顶" : "公告已置顶",
+            )}>{published.pinned ? "取消置顶" : "置顶"}</Button>
+            <Button variant="outline" disabled={busy}
+              onclick={() => void change(published, { action: "unpublish" }, "已撤下公告并转为草稿")}>取消发布</Button>
+            <Button variant="ghost" disabled={busy}
+              onclick={() => void change(published, { action: "archive" }, "公告已归档")}>归档</Button>
+          {/if}
+        </div>
+      </form>
+    </div>
+  </Dialog.Content>
+</Dialog.Root>
+
+<style>
+  :global([data-slot="dialog-content"].creditor-announcements-dialog) {
+    max-width: min(100% - 1.5rem, 65rem);
+    max-height: calc(100dvh - 1.5rem);
+    overflow-y: auto;
+    padding: clamp(13px, 3vw, 22px);
+    --notice-surface: var(--background);
+    --notice-subtle: var(--muted);
+    --notice-ink: var(--foreground);
+    --notice-border: var(--border);
+    --notice-muted: var(--muted-foreground);
+  }
+  .header, .heading, .toolbar { display: flex; align-items: center; gap: 8px; }
+  .header { justify-content: space-between; }
+  .heading :global(svg) { color: #31638f; }
+  .toolbar { flex-wrap: wrap; }
+  .editor { display: grid; grid-template-columns: minmax(165px, 0.75fr) minmax(0, 2fr); gap: 15px; align-items: start; }
+  .catalog { display: grid; gap: 8px; min-width: 0; }
+  .catalog :global([data-slot="button"]) { justify-self: start; }
+  .catalog ul { display: grid; gap: 5px; max-height: 360px; overflow: auto; }
+  .entry {
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 8px 10px;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .entry[aria-current="true"] { background: var(--muted); border-color: #759ab9; }
+  .entry span { display: flex; gap: 4px; align-items: center; margin-top: 2px; color: var(--muted-foreground); font-size: 0.78rem; }
+  .workspace, fieldset { display: grid; min-width: 0; gap: 10px; }
+  .workspace {
+    padding: 14px;
+    background: var(--background);
+    border: 1px solid var(--border);
+    border-radius: 11px;
+  }
+  h3 { font-size: 0.95rem; font-weight: 680; }
+  .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
+  label { display: grid; gap: 4px; min-width: 0; font-weight: 550; }
+  input, select, textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    font: inherit;
+    font-weight: 400;
+  }
+  textarea { resize: vertical; }
+  .muted { color: var(--muted-foreground); font-size: 0.82rem; }
+  .error { color: var(--destructive); }
+  .notice { color: #267454; }
+  @media (max-width: 650px) {
+    .editor { grid-template-columns: minmax(0, 1fr); }
+    .catalog ul { max-height: 145px; }
+  }
+  @media (max-width: 400px) { .fields { grid-template-columns: minmax(0, 1fr); } }
+</style>

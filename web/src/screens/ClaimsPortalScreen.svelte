@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onMount } from "svelte";
+  import { ExternalLink, Megaphone } from "@lucide/svelte";
+  import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
   import PublicTurnstile from "../components/PublicTurnstile.svelte";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import {
@@ -19,6 +22,7 @@
     type PublishedClaimDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
+  import { fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
 
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
@@ -27,6 +31,21 @@
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
 
   let { slug, token }: { slug: string; token: string } = $props();
+
+  let announcement = $state<CreditorAnnouncementSummary | null>(null);
+  const initialAnnouncement = new AbortController();
+  onMount(() => {
+    void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
+      if (!initialAnnouncement.signal.aborted) announcement = summary;
+    }).catch(() => undefined);
+    return () => initialAnnouncement.abort();
+  });
+
+  function applyAnnouncementContext(body: { announcement?: CreditorAnnouncementSummary | null }) {
+    if (body.announcement === undefined) return;
+    initialAnnouncement.abort();
+    announcement = body.announcement;
+  }
 
   type ClaimItemForm = Pick<ClaimItem, "title" | "nature"> & {
     key: number;
@@ -153,6 +172,7 @@
         error = await readError(res);
         return;
       }
+      applyAnnouncementContext(await res.json());
       if (await loadSubmission()) {
         fillForm(submission);
         phase = "form";
@@ -177,7 +197,9 @@
       supplements?: ClaimPortalSupplement[];
       progress?: typeof progress;
       decisions?: PublishedClaimDecision[];
+      announcement?: CreditorAnnouncementSummary | null;
     };
+    applyAnnouncementContext(body);
     submission = body.submission ?? null;
     attachments = body.attachments ?? [];
     supplements = body.supplements ?? [];
@@ -221,7 +243,8 @@
         error = await readError(res);
         return;
       }
-      const body = await res.json() as { submission: ClaimPortalSubmission };
+      const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
+      applyAnnouncementContext(body);
       submission = body.submission;
       feedback = `草稿已保存 · ${formatClaimPortalTime(submission.updatedAt)}`;
     } catch {
@@ -311,7 +334,8 @@
         error = await readError(res);
         return;
       }
-      const body = await res.json() as { submission: ClaimPortalSubmission };
+      const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
+      applyAnnouncementContext(body);
       submission = body.submission;
       feedback = `${editing ? "申报明细已更新" : "申报已提交"} · ${formatClaimPortalTime(submission.updatedAt)}`;
       editing = false;
@@ -343,6 +367,30 @@
     <h1>债权申报</h1>
     <p>请按管理人提供的链接填写。系统不会向你展示名册中的其他信息。</p>
   </header>
+
+  {#if announcement}
+    <section class="case-banner" aria-label="案件公告">
+      <div class="case-heading">
+        <Megaphone size={18} aria-hidden="true" />
+        <div>
+          <h2>{announcement.case_name}</h2>
+          <p>{announcement.title}</p>
+        </div>
+      </div>
+      <dl class="case-details">
+        <div><dt>债务人</dt><dd>{announcement.debtor_name}</dd></div>
+        {#if announcement.filing_deadline}
+          <div><dt>申报截止日期（北京时间）</dt><dd><time datetime={announcement.filing_deadline}>{announcement.filing_deadline}</time></dd></div>
+        {/if}
+        {#if announcement.contact_info}
+          <div><dt>管理人联系方式</dt><dd>{announcement.contact_info}</dd></div>
+        {/if}
+      </dl>
+      <a href={announcement.path} target="_blank" rel="noopener noreferrer">
+        查看完整公告 <ExternalLink size={14} aria-hidden="true" />
+      </a>
+    </section>
+  {/if}
 
   {#if phase === "open"}
     <section class="card" aria-label="打开会话">
@@ -639,6 +687,40 @@
   .hero p {
     margin: 0 0 20px;
     color: var(--text-2, #475569);
+  }
+  .case-banner {
+    display: grid;
+    gap: 13px;
+    margin-bottom: 18px;
+    padding: 16px 19px;
+    border: 1px solid #c7d9eb;
+    border-left: 4px solid #235c91;
+    border-radius: 12px;
+    background: #f1f6fc;
+    color: #172a40;
+    overflow-wrap: anywhere;
+  }
+  .case-heading { display: flex; align-items: flex-start; gap: 10px; }
+  .case-heading :global(svg) { flex: none; margin-top: 3px; color: #235c91; }
+  .case-heading h2 { margin: 0; font-size: 1.12rem; font-weight: 700; }
+  .case-heading p { margin: 2px 0 0; color: #475e76; font-size: 0.9rem; }
+  .case-details {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));
+    gap: 9px 16px;
+  }
+  .case-details dt { color: #475e76; font-size: 0.8rem; }
+  .case-details dd { margin: 2px 0 0; font-weight: 550; white-space: pre-wrap; }
+  .case-banner a {
+    justify-self: start;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #185889;
+    font-weight: 650;
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .card {
     display: grid;

@@ -13,6 +13,8 @@ export const PUBLIC_LIMIT_SECONDS = 60;
 export function publicEntry(path: string) {
   const claims = /^\/api\/claims-portal\/([^/]+)\/([^/]+)\//u.exec(path);
   if (claims) return { area: "claims", target: claims[2] ?? "" } as const;
+  const announcements = /^\/api\/public\/announcements\/([^/]+)$/u.exec(path);
+  if (announcements) return { area: "announcements", target: announcements[1] ?? "" } as const;
   if (path.startsWith("/api/meeting/roster/")) return { area: "roster", target: path } as const;
   if (path === "/api/meeting/v2/guest") return { area: "guest", target: path } as const;
   if (path === TRIAL_PATH) return { area: "trial", target: path } as const;
