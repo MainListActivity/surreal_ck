@@ -80,9 +80,16 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
     document.once("end", () => resolve(Buffer.concat(chunks)));
     document.once("error", reject);
   });
-  document.font(fontPath).fontSize(18).text(title).moveDown();
+  document.font(fontPath).fontSize(18).text(title).moveDown().fontSize(11);
   const number = submission.id?.replace(/^claim_submission:/u, "");
-  document.fontSize(11).text(`申报编号：${number ? `CLM-${number}` : "—"}`);
+  const reference = `申报编号：${number ? `CLM-${number}` : "—"}`;
+  const referenceX = document.x;
+  const availableWidth = document.page.width - document.page.margins.right - referenceX;
+  const referenceFontSize = Math.min(11, 11 * availableWidth / document.widthOfString(reference));
+  document.fontSize(referenceFontSize).text(reference, { lineBreak: false });
+  // 单行文本只移动横向光标，下一项从原左边距另起一行。
+  document.x = referenceX;
+  document.fontSize(11).moveDown();
   document.text(`工作区/案件名称：${workspaceName}`);
   document.text(`识别码：${value(submission.identityCode)}`);
   document.text(`首次提交时间：${time(submission.submittedAt)}`);

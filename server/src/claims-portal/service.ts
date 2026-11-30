@@ -37,8 +37,11 @@ import {
 } from "./storage";
 import {
   assertAttachmentMeta,
+  assertSubmissionComplete,
   normalizeDraft,
+  normalizeSubmissionAmounts,
   type NormalizedDraft,
+  type NormalizedSubmissionAmounts,
   type SubmissionDraftInput,
 } from "./validation";
 
@@ -802,15 +805,8 @@ export class ClaimsPortalService {
     if (existing.portal_stage === "final" || (!firstSubmit && !canAmendClaim(existing.status, existing.portal_stage))) {
       throw new HttpError(409, "claims-submission-locked", "该申报已结案，无法再修改申报明细");
     }
-    const normalized = input.draft ? normalizeDraft(input.draft) : undefined;
-    const items = normalized ? normalized.claim_items : existing.claim_items;
-    const incomplete = items?.findIndex((item) => !item.title.trim() || item.principal == null) ?? -1;
-    if (incomplete >= 0) {
-      throw new HttpError(400, "claims-submit-incomplete", `请填写第 ${incomplete + 1} 笔债权的名称和本金`);
-    }
-    if (typeof (normalized ? normalized.principal : existing.principal) !== "number") {
-      throw new HttpError(400, "claims-submit-incomplete", "请填写申报本金后再提交");
-    }
+    const normalized = input.draft ? normalizeDraft(input.draft) : normalizeSubmissionAmounts(existing);
+    assertSubmissionComplete(normalized);
     const attachments = rowsOf<AttachmentRow>(
       await db.query(
         `SELECT id FROM claim_attachment WHERE submission_id = $submission LIMIT 1;`,
@@ -837,21 +833,22 @@ export class ClaimsPortalService {
   private async writeSubmission(
     db: ClaimsQueryable,
     existing: SubmissionRow,
-    draft: NormalizedDraft | undefined,
+    update: NormalizedDraft | NormalizedSubmissionAmounts,
     firstSubmit: boolean,
   ): Promise<ClaimPortalSubmission> {
     const changed = () => new HttpError(409, "claims-submission-locked", "申报状态或内容已变化，请刷新后重试");
+    const draft = "interest_method" in update ? update : undefined;
     // 提交与明细写入共用一次有条件更新；追加申报保留首次提交时间与管理人进度。
     const result = await db.query(
       `UPDATE $id SET
-        ${draft ? `claim_items = $claimItems,
+        claim_items = $claimItems,
         principal = $principal,
         fixed_interest = $fixedInterest,
-        rate_segments = $rateSegments,
+        penalty = $penalty,
+        ${draft ? `rate_segments = $rateSegments,
         interest_start = $interestStart,
         interest_end = $interestEnd,
         interest_method = $interestMethod,
-        penalty = $penalty,
         statement = $statement,` : ""}
         ${firstSubmit ? `status = "submitted",
         portal_stage = "submitted",
@@ -863,15 +860,15 @@ export class ClaimsPortalService {
         id: new StringRecordId(idOf(existing.id)!),
         status: existing.status,
         updatedAt: existing.updated_at,
+        claimItems: toSurrealNone(update.claim_items),
+        principal: toSurrealNone(update.principal),
+        fixedInterest: toSurrealNone(update.fixed_interest),
+        penalty: toSurrealNone(update.penalty),
         ...(draft && {
-          claimItems: toSurrealNone(draft.claim_items),
-          principal: toSurrealNone(draft.principal),
-          fixedInterest: toSurrealNone(draft.fixed_interest),
           rateSegments: toSurrealNone(draft.rate_segments),
           interestStart: draft.interest_start ? new DateTime(new Date(draft.interest_start).toISOString()) : undefined,
           interestEnd: draft.interest_end ? new DateTime(new Date(draft.interest_end).toISOString()) : undefined,
           interestMethod: toSurrealNone(draft.interest_method),
-          penalty: toSurrealNone(draft.penalty),
           statement: toSurrealNone(draft.statement),
         }),
       },

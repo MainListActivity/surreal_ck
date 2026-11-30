@@ -6,8 +6,8 @@ function source(path: string): string {
 }
 
 describe("吉吉首页与个人设置账号操作", () => {
-  test("JJI-021 首页和个人设置均挂载有退出和切换入口的账号操作组件", () => {
-    for (const path of ["./HomeScreen.svelte", "./ProfileScreen.svelte"]) {
+  test("JJI-021 首页、个人设置和无工作区页均挂载有退出和切换入口的账号操作组件", () => {
+    for (const path of ["./HomeScreen.svelte", "./ProfileScreen.svelte", "./NoWorkspaceScreen.svelte"]) {
       expect(source(path)).toMatch(/<AccountActions\s*\/>/);
     }
 

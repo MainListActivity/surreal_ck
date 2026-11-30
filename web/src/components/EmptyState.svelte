@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Component } from "svelte";
+  import type { Component, Snippet } from "svelte";
   import { Info } from "@lucide/svelte";
 
   let {
@@ -8,12 +8,14 @@
     desc = "",
     action = "",
     onAction,
+    children,
   }: {
     icon?: Component;
     title: string;
     desc?: string;
     action?: string;
     onAction?: () => void;
+    children?: Snippet;
   } = $props();
 </script>
 
@@ -22,6 +24,7 @@
   <strong>{title}</strong>
   {#if desc}<p>{desc}</p>{/if}
   {#if action}<button class="primary-btn" onclick={onAction}>{action}</button>{/if}
+  {#if children}<div class="secondary-actions">{@render children()}</div>{/if}
 </div>
 
 <style>
@@ -61,5 +64,9 @@
   button {
     margin-top: 20px;
     padding: 8px 20px;
+  }
+
+  .secondary-actions {
+    margin-top: 16px;
   }
 </style>

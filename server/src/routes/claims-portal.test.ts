@@ -114,11 +114,15 @@ function createMemoryDb(store: Store): ClaimsQueryable {
             claim_items: vars.claimItems,
             principal: vars.principal,
             fixed_interest: vars.fixedInterest,
+            penalty: vars.penalty,
+          });
+        }
+        if (sql.includes("rate_segments =")) {
+          Object.assign(row, {
             rate_segments: vars.rateSegments,
             interest_start: vars.interestStart,
             interest_end: vars.interestEnd,
             interest_method: vars.interestMethod,
-            penalty: vars.penalty,
             statement: vars.statement,
           });
         }

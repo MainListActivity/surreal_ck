@@ -443,6 +443,13 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
   const incomplete = await submit({ ...payload, claim_items: [...claimItems, { nature: "secured" }] });
   expect(incomplete.status).toBe(400);
   expect(await incomplete.json()).toMatchObject({ error: { code: "claims-submit-incomplete" } });
+  for (const amounts of [{}, { principal: 0, fixed_interest: 0, penalty: 0 }]) {
+    const empty = await submit({ claim_items: [...claimItems, { title: "未填写金额", nature: "ordinary", ...amounts }] });
+    expect(empty.status).toBe(400);
+    expect(await empty.json()).toMatchObject({ error: {
+      code: "claims-submit-incomplete", message: "第 3 笔债权请至少填写一项大于 0 的金额",
+    } });
+  }
   const first = await submit(payload);
   expect(first.status).toBe(200);
   const receipt = (await first.json() as { submission: ClaimPortalSubmission }).submission;
@@ -451,30 +458,34 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
   const admin = await login("admin");
   await admin.query(`CREATE claim_supplement SET submission_id = $submission, direction = "manager_request",
     body = "请补充工资款", actor = "管理人", created_at = time::now();`, { submission }).collect();
-  const amendedItems = [...claimItems, { title: "工资款", nature: "employee", principal: 50 }];
-  const amended = await submit({ claim_items: amendedItems });
+  const interestOnly = { title: "逾期利息", nature: "ordinary", fixed_interest: 12.5 };
+  const penaltyOnly = { title: "违约金", nature: "ordinary", penalty: 5 };
+  const amended = await submit({ claim_items: [...claimItems, interestOnly, penaltyOnly] });
   expect(amended.status).toBe(200);
+  const amendedItems = [...claimItems, { ...interestOnly, principal: 0 }, { ...penaltyOnly, principal: 0 }];
   expect(await amended.json()).toMatchObject({ submission: {
     id: receipt.id, status: "submitted", portalStage: "needs_info", submittedAt: receipt.submittedAt,
-    principal: 450.25, fixedInterest: 30.25, penalty: 7.5, claimItems: amendedItems, rateSegments: null,
+    principal: 400.25, fixedInterest: 42.75, penalty: 12.5, claimItems: amendedItems, rateSegments: null,
   } });
   const view = await read();
   const data = await view.json() as { submission: ClaimPortalSubmission; attachments: ClaimPortalAttachment[]; progress: { events: { stage: string }[] } };
   expect(data.attachments).toHaveLength(accepted.length);
+  expect(data.submission.submittedAt).toBe(receipt.submittedAt);
+  expect(Date.parse(data.submission.updatedAt!)).toBeGreaterThan(Date.parse(receipt.updatedAt!));
   expect(data.progress.events.map(({ stage }) => stage)).toEqual(["submitted", "accepted", "needs_info"]);
   expect(JSON.stringify(data)).not.toContain("storageKey");
 
   await admin.query(`
     UPDATE $submission SET portal_stage = "under_review", portal_stage_by = "管理人";
-    CREATE claim_decision SET submission_id = $submission, version = 1, confirmed_principal = 450.25,
-      confirmed_interest = 30.25, confirmed_penalty = 7.5, unconfirmed_amount = 0, reason = "已审查";
+    CREATE claim_decision SET submission_id = $submission, version = 1, confirmed_principal = 400.25,
+      confirmed_interest = 42.75, confirmed_penalty = 12.5, unconfirmed_amount = 0, reason = "已审查";
     UPDATE $submission SET portal_stage = "final", portal_stage_by = "管理人";
   `, { submission }).collect();
   for (const response of [await submit(payload), await upload("回单.csv", "text/csv", "invoice")]) {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ error: { code: "claims-submission-locked" } });
   }
-  expect(await (await read()).json()).toMatchObject({ submission: { principal: 450.25, claimItems: amendedItems, portalStage: "final" } });
+  expect(await (await read()).json()).toMatchObject({ submission: { principal: 400.25, claimItems: amendedItems, portalStage: "final" } });
   expect(objects.size).toBe(accepted.length);
 }, 30000);
 

@@ -122,11 +122,15 @@ function createMemoryDb(store: Store): ClaimsQueryable {
             claim_items: vars.claimItems,
             principal: vars.principal,
             fixed_interest: vars.fixedInterest,
+            penalty: vars.penalty,
+          });
+        }
+        if (sql.includes("rate_segments =")) {
+          Object.assign(row, {
             rate_segments: vars.rateSegments,
             interest_start: vars.interestStart,
             interest_end: vars.interestEnd,
             interest_method: vars.interestMethod,
-            penalty: vars.penalty,
             statement: vars.statement,
           });
         }
@@ -568,7 +572,7 @@ describe("ClaimsPortalService", () => {
     expect(full.statement).toBe("说明");
   });
 
-  test("submit 无附件 → 拒绝；有附件可提交", async () => {
+  test("无附件时拒绝提交，有附件时补齐旧草稿的空本金并保留计息配置", async () => {
     const { service, store } = makeService();
     const minted = await service.mintToken({
       workspaceDb: "ws_case_a",
@@ -587,6 +591,11 @@ describe("ClaimsPortalService", () => {
       workspaceDb: "ws_case_a",
       rosterId: "creditor_roster:r1",
       draft: { principal: 1000, interest_method: "simple" },
+    });
+    Object.assign(store.submissions[0]!, {
+      principal: undefined,
+      fixed_interest: 10,
+      claim_items: [{ title: "逾期利息", nature: "ordinary", principal: null, fixed_interest: 10 }],
     });
 
     await expect(
@@ -608,7 +617,10 @@ describe("ClaimsPortalService", () => {
       workspaceDb: "ws_case_a",
       rosterId: "creditor_roster:r1",
     });
-    expect(submitted.status).toBe("submitted");
+    expect(submitted).toMatchObject({
+      status: "submitted", principal: 0, fixedInterest: 10, interestMethod: "simple",
+      claimItems: [{ title: "逾期利息", principal: 0, fixed_interest: 10 }],
+    });
   });
 
 
