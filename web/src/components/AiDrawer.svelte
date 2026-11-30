@@ -11,9 +11,15 @@
   import { completeResearchSession } from "../lib/research-data";
   import { api } from "../lib/api";
   import { connectWs } from "../lib/ws";
-  import { buildDrawerContextSnapshot } from "../lib/ai-context-source";
+  import {
+    buildDrawerContextSnapshot,
+    buildDrawerHeaderContextHint,
+    buildProposalTargetLabel,
+    preloadDrawerRowTitles,
+  } from "../lib/ai-context-source";
   import { presentAiQuickTasks, submitAiQuickTask } from "../lib/ai-quick-tasks";
   import { editorStore } from "../lib/editor-store.svelte";
+  import { referenceCache } from "../lib/reference-cache.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { templateSheetKeyForInstance } from "../lib/workbook-templates";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
@@ -361,8 +367,20 @@
     });
   }
 
-  // 头部提示与提交的快照走同一构建函数，保证「所见即所发」。
-  const contextHint = $derived(contextSnapshot().contextHint);
+  const currentContext = $derived(contextSnapshot());
+  const headerContextHint = $derived(buildDrawerHeaderContextHint(currentContext, editorStore, referenceCache));
+
+  $effect(() => {
+    if (!open) return;
+    const proposals = drawerState.pendingIntents.flatMap((pending) =>
+      !pending.dismissed && pending.proposal ? [pending.proposal] : [],
+    );
+    preloadDrawerRowTitles(editorStore, [
+      { sheetId: currentContext.sheet?.id, recordId: currentContext.selectedRow?.id },
+      ...proposals,
+    ], referenceCache);
+  });
+
   const activeSheet = $derived(
     editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId),
   );
@@ -476,7 +494,7 @@
       <JijiAssistant state={jijiState} size={46} interactive oninteract={interactWithJiji} />
       <div class="header-copy">
         <strong>问问吉吉</strong>
-        <span title={contextHint}>{contextHint}</span>
+        <span title={headerContextHint}>{headerContextHint}</span>
       </div>
       <button type="button" class="icon-btn" aria-label="关闭问问吉吉" onclick={() => onclose?.()}>
         <X size={16} />
@@ -535,7 +553,7 @@
         <div class="empty">
           <JijiAssistant state={jijiState} size={148} interactive oninteract={interactWithJiji} />
           <strong>有事就问问吉吉</strong>
-          <small>{contextHint}</small>
+          <small>{headerContextHint}</small>
         </div>
       {:else}
         <div class="message-list">
@@ -634,6 +652,7 @@
                 {:else if pending.proposal}
                   <RowPatchCard
                     proposal={pending.proposal}
+                    targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache)}
                     session={session}
                     messageId={pending.messageId}
                     suspendKey={pending.suspendKey}

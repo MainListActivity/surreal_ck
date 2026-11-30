@@ -33,9 +33,9 @@ export function formatAmountValue(value: unknown): string {
   return `¥ ${String(value)}`;
 }
 
-type ReferenceDisplayCache = {
+export type ReferenceDisplayCache = {
   ensure(ids: Iterable<RecordIdString>, displayKey?: string): void;
-  get(id: RecordIdString): Pick<ReferenceTargetPreview, "primaryLabel"> | null | undefined;
+  get(id: RecordIdString): Pick<ReferenceTargetPreview, "primaryLabel" | "missing"> | null | undefined;
 };
 
 function referenceIds(value: unknown): RecordIdString[] {
@@ -63,9 +63,15 @@ export function formatColumnValue(
   value: unknown,
   col: Pick<GridColumnDef, "fieldType"> | null | undefined,
   referenceCache: Pick<ReferenceDisplayCache, "get">,
+  { resolvedReferencesOnly = false }: { resolvedReferencesOnly?: boolean } = {},
 ): string {
   if (col?.fieldType !== "reference") return formatFieldValue(value);
   const ids = referenceIds(value);
-  if (ids.length === 0) return EMPTY_FIELD_TEXT;
-  return ids.map((id) => referenceCache.get(id)?.primaryLabel ?? id).join("；");
+  const labels = ids.flatMap((id) => {
+    const preview = referenceCache.get(id);
+    if (!resolvedReferencesOnly) return [preview?.primaryLabel ?? id];
+    const label = preview?.primaryLabel.trim();
+    return !preview?.missing && label && label !== id.trim() ? [label] : [];
+  });
+  return labels.length ? labels.join("；") : EMPTY_FIELD_TEXT;
 }

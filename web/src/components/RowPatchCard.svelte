@@ -16,6 +16,7 @@
 
   type Props = {
     proposal: RowPatchProposal | RecordWriteProposal;
+    targetLabel?: string;
     /** 承载该卡的会话：确认写与 resume 都经它发，写因此带上服务端栅栏键。 */
     session: AiDrawerSession;
     messageId: string;
@@ -24,7 +25,7 @@
     resume: (decision: RowPatchResumeDecision) => Promise<void>;
   };
 
-  let { proposal, session, messageId, suspendKey, resume }: Props = $props();
+  let { proposal, targetLabel, session, messageId, suspendKey, resume }: Props = $props();
 
   /**
    * PG-1：确认写走服务端受栅栏端点，写与「消费该 suspend」同一事务原子完成。
@@ -53,6 +54,7 @@
 
   let cardState: RowPatchCardState = $state(card.snapshot());
 
+  const isCreate = $derived(proposal.type === "record-write-proposal" && proposal.operation === "create");
   const acceptedCount = $derived(cardState.fields.filter((field) => field.accepted).length);
   const busy = $derived(cardState.status === "writing" || cardState.status === "rejecting");
   // stale = 服务端已具名拒绝（该 suspend 已被另一实例消费，或 run 已终态）：本次零写入是
@@ -68,8 +70,8 @@
 
 <div class="row-patch-card" aria-label="行分析提案">
   <header>
-    <strong>{proposal.type === "record-write-proposal" && proposal.operation === "create" ? "AI 新建建议" : "AI 修改建议"}</strong>
-    <small>{proposal.recordId ?? proposal.sheetId}</small>
+    <strong>{isCreate ? "AI 新建建议" : "AI 修改建议"}</strong>
+    <small>{targetLabel?.trim() || (isCreate ? "当前数据表" : "目标记录")}</small>
   </header>
 
   <ul class="proposal-list">
@@ -140,6 +142,8 @@
   header small {
     color: #64748b;
     font-size: 11px;
+    overflow-wrap: anywhere;
+    text-align: right;
   }
 
   .proposal-list {
