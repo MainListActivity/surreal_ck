@@ -2,6 +2,7 @@
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { onMount } from "svelte";
   import { getSurreal } from "../../lib/surreal";
+  import { RosterRequestError } from "../../lib/meeting/roster";
   import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
   import type { RosterWorkbookSheet } from "../../lib/meeting/roster-archive";
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
@@ -17,6 +18,7 @@
   let meetingId = $state("");
   let meeting = $derived(meetings.find(({ id }) => id === meetingId));
   let passes = $state<RosterPass[]>([]);
+  const activePasses = $derived(new Map(passes.filter(({ status }) => status === "active").map((pass) => [pass.row_id, pass])));
   let waiting = $state<RosterWaiting[]>([]);
   let moderation = $state<RosterAdminModeration | null>();
   let moderationRevision = 0;
@@ -40,7 +42,15 @@
   let error = $state("");
   let notice = $state("");
   let evidenceStatus = $state<{ meeting: string; status: EvidenceStatus }>();
+  let evidenceConflict = $state(false);
   let disposed = false;
+
+  function passStatus(pass: RosterPass) {
+    if (pass.status === "revoked") return "已吊销";
+    if (pass.lease_state === "kicked") return "已移出";
+    if (pass.expires_at && Date.parse(pass.expires_at) <= Date.now()) return "已过期";
+    return "有效";
+  }
 
   async function run(action: () => Promise<unknown>) {
     if (busy) return;
@@ -50,6 +60,18 @@
     try { await action(); }
     catch (cause) { error = cause instanceof Error ? cause.message : "无法完成名册会议操作"; }
     finally { busy = false; }
+  }
+
+  function runEvidence(action: () => Promise<void>) {
+    return run(async () => {
+      evidenceConflict = false;
+      try { await action(); }
+      catch (cause) {
+        if (!(cause instanceof RosterRequestError) || cause.code !== "meeting-evidence-conflict") throw cause;
+        evidenceStatus = undefined;
+        evidenceConflict = true;
+      }
+    });
   }
 
   async function readRows(target: RosterMeeting, index: number) {
@@ -71,7 +93,11 @@
     const [nextPasses, nextWaiting] = await Promise.all([
       api.passes(target.id), target.admission === "waiting" ? api.waiting(target.id) : Promise.resolve([]),
     ]);
-    if (!disposed && meetingId === target.id) { passes = nextPasses; waiting = nextWaiting; }
+    if (!disposed && meetingId === target.id) {
+      passes = nextPasses;
+      waiting = nextWaiting;
+      rowIds = rowIds.filter((id) => !activePasses.has(id));
+    }
   }
 
   function applyModeration(target: RosterMeeting, next: RosterAdminModeration | null) {
@@ -104,6 +130,8 @@
     moderation = undefined;
     moderationRevision++;
     passes = []; waiting = []; rows = []; rowIds = []; more = false; page = 0;
+    evidenceStatus = undefined;
+    evidenceConflict = false;
     await Promise.all([refreshPasses(target), readRows(target, 0),
       target.room_id && target.status === "open" ? refreshModeration(target) : undefined,
     ]);
@@ -289,12 +317,19 @@
         </ul>
       {/if}
       <h3>批量签发</h3>
+      {#if activePasses.size}<p>已有凭证的人员请在下方「参会凭证」中选择「重签」覆盖。</p>{/if}
       {#if rows.length === 0}<p>当前页面没有可选名册行。</p>{/if}
       <ul>
         {#each rows as row (row.id)}
-          <li><label><input type="checkbox" checked={rowIds.includes(row.id)}
+          {@const issued = activePasses.get(row.id)}
+          <li><label><input type="checkbox" checked={!issued && rowIds.includes(row.id)}
             onchange={(event) => { rowIds = event.currentTarget.checked ? [...rowIds, row.id] : rowIds.filter((id) => id !== row.id); }}
-            disabled={busy || (rowIds.length >= 500 && !rowIds.includes(row.id))} /> {row.name || row.id}</label></li>
+            disabled={!!issued || busy || (rowIds.length >= 500 && !rowIds.includes(row.id))} /> {row.name || row.id}</label>
+            {#if issued}
+              {@const status = passStatus(issued)}
+              <span>{status === "有效" ? "已发有效证" : `已发凭证（${status}）`}</span>
+            {/if}
+          </li>
         {/each}
       </ul>
       <div class="actions">
@@ -323,20 +358,24 @@
       <RosterMeetingRecords {api} meeting={current} {sheets} />
       {#if current.status === "closed" && current.room_id}
         <h3>会议存证</h3>
-        <button disabled={busy} onclick={() => void run(async () => {
+        <button disabled={busy} onclick={() => void runEvidence(async () => {
+          evidenceStatus = undefined;
           evidenceStatus = { meeting: current.id, status: await api.evidenceStatus(current.id) };
         })}>检查可信根与备份期限</button>
-        <button disabled={busy} onclick={() => void run(async () => {
+        <button disabled={busy} onclick={() => void runEvidence(async () => {
           await api.finalizeEvidence(current.id);
-          notice = "已请求封存，请稍后检查可信根。";
+          notice = "已请求封存，请稍后点击「检查可信根与备份期限」。";
         })}>请求重新封存</button>
+        {#if evidenceConflict}
+          <p role="alert">会议存证尚未封存或可信根不一致。若仍在封存，请稍后重新检查。若尚未开始封存，请点击「请求重新封存」。若持续提示不一致，请联系运维核对可信根与工作区记录，确认一致后再下载。</p>
+        {/if}
         {#if evidenceStatus?.meeting === current.id}
           <p>可信根 SHA-256：<code>{evidenceStatus.status.root}</code></p>
           <p>保留期限：{evidenceStatus.status.retainUntil}</p>
           {#if evidenceStatus.status.backupReminder}
             <p role="alert">请立即下载并离线备份存证包；未归档证据不会自动删除。</p>
           {/if}
-          <button disabled={busy} onclick={() => void run(async () => {
+          <button disabled={busy} onclick={() => void runEvidence(async () => {
             const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) =>
               Promise<{ createWritable(): Promise<WritableStream<Uint8Array>> }> }).showSaveFilePicker;
             if (picker) {
@@ -367,7 +406,7 @@
       {#each passes as item (item.id)}
         {@const lockedUntil = item.locked_until}
         <li>
-          <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id} · {item.status === "revoked" ? "已吊销" : "有效"}
+          <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id} · {passStatus(item)}
             · {item.opened_at ? `已核验 ${new Date(item.opened_at).toLocaleString()}` : "未核验"}</span>
           {#if item.failure_count > 0}<span>核验失败 {item.failure_count} 次</span>{/if}
           {#if lockedUntil && Date.parse(lockedUntil) > Date.now()}
@@ -376,7 +415,7 @@
           {#if item.status === "active" && current.status === "open"}
             <button disabled={busy} onclick={() => void run(async () => {
               download(await api.reissue(current.id, item.row_id)); await refreshPasses(current);
-            })}>补发</button>
+            })}>重签</button>
             <button disabled={busy} onclick={() => void run(async () => {
               await api.revoke(current.id, item.id); await refreshPasses(current);
             })}>吊销</button>

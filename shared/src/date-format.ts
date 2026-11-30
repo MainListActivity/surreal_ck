@@ -26,6 +26,19 @@ export const DATE_FORMAT_PRESETS: DateFormatPreset[] = [
 ];
 
 const TIME_TOKENS = /[HhmsSAa]/;
+const beijingDateTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai", hourCycle: "h23",
+  year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+});
+
+export function formatBeijingTime(value: string | null | undefined): string {
+  const timestamp = value ? Date.parse(value) : NaN;
+  if (!Number.isFinite(timestamp)) return "—";
+  const { year, month, day, hour, minute, second } = Object.fromEntries(
+    beijingDateTime.formatToParts(timestamp).map(({ type, value }) => [type, value]),
+  );
+  return `${year}-${month}-${day} ${hour}:${minute}:${second}`;
+}
 
 /** 判断格式串里是否含有时间部分。 */
 export function dateFormatHasTime(format: string | undefined | null): boolean {

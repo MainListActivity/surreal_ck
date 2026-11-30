@@ -9,7 +9,8 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   const status = isHttpError ? err.status : 500;
   const code = isHttpError ? err.code : "internal";
   const entry = publicEntry(c.req.path);
-  const message = isHttpError ? err.message : entry?.area === "claims" ? "操作暂未完成，请稍后重试" : "Internal server error";
+  const message = isHttpError ? err.message : entry?.area === "roster" ? "名册会议服务暂不可用，请稍后重试"
+    : entry?.area === "claims" ? "操作暂未完成，请稍后重试" : "Internal server error";
 
   const rosterVerify = c.req.path === ROSTER_VERIFY_PATH;
   if (!rosterVerify || code !== ROSTER_VERIFY_DENIED.code) {

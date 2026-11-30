@@ -137,6 +137,7 @@ test("普通参会身份不能读取或调用任一主持管控接口", async ()
   const base = path + "/roster_meeting:a";
   const headers = { access: "participant" };
   expect((await app.request(base + "/moderation", { headers })).status).toBe(403);
+  expect((await app.request(base + "/polls", { headers })).status).toBe(403);
   for (const body of [
     { action: "lock", locked: true }, { action: "focus", focus: "screen" },
     { action: "allow", identity: crypto.randomUUID() }, { action: "withdraw", identity: crypto.randomUUID() }, { action: "mute-all" },
@@ -146,4 +147,17 @@ test("普通参会身份不能读取或调用任一主持管控接口", async ()
   expect((await app.request(base + "/end", { method: "POST", headers })).status).toBe(403);
   expect((await app.request(base + "/passes/roster_meeting_pass:a", { method: "DELETE", headers })).status).toBe(403);
   expect((await app.request(guest + "/raise-hand", { method: "POST", headers: { origin: site } })).status).toBe(401);
+});
+
+test("名册公开接口的未捕获错误返回中文提示", async () => {
+  const app = new Hono().onError(handleError);
+  app.get(guest + "/polls", () => { throw new Error("unexpected database failure"); });
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const response = await app.request(guest + "/polls");
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({ error: { code: "internal", message: "名册会议服务暂不可用，请稍后重试" } });
+  } finally {
+    log.mockRestore();
+  }
 });

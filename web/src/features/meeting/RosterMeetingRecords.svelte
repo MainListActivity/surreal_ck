@@ -1,17 +1,19 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { getSurreal } from "../../lib/surreal";
   import type { createRosterAdminApi, RosterMeeting } from "../../lib/meeting/roster-admin";
   import {
     archiveFields, buildRosterArchiveCsv, isRosterArchiveSheet, printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
-  import { downloadMeetingFile, isPollClosed, type RosterPollOption, type RosterPollResult } from "../../lib/meeting/roster-polls";
+  import { buildRosterBallotsCsv, downloadMeetingFile, isPollClosed, type RosterPollOption, type RosterPollResult } from "../../lib/meeting/roster-polls";
 
   let { api, meeting, sheets }: {
     api: ReturnType<typeof createRosterAdminApi>; meeting: RosterMeeting; sheets: RosterWorkbookSheet[];
   } = $props();
   let polls = $state<RosterPollResult[]>([]);
+  let expandedBallots = $state<Record<string, boolean>>({});
   let now = $state(Date.now());
   let loadingPolls = $state(true);
   let pollsError = $state("");
@@ -84,8 +86,8 @@
   async function createPoll(event: SubmitEvent) {
     event.preventDefault();
     if (creating || meeting.status !== "open") return;
-    const due = new Date(deadline);
-    if (isPollClosed(deadline, Date.now())) { createError = "截止时间必须晚于当前时间。"; return; }
+    const deadlineAt = `${deadline}+08:00`;
+    if (isPollClosed(deadlineAt, Date.now())) { createError = "截止时间必须晚于当前时间。"; return; }
     const trimmed = options.map(({ key, label }) => ({ key, label: label.trim() }));
     if (!title.trim() || trimmed.length < 2 || trimmed.some(({ label }) => !label)
         || new Set(trimmed.map(({ label }) => label)).size !== trimmed.length) {
@@ -96,13 +98,18 @@
     createError = "";
     revision++;
     try {
-      await api.createPoll(meeting.id, { title: title.trim(), deadline: due.toISOString(), options: trimmed, allowChange });
+      await api.createPoll(meeting.id, { title: title.trim(), deadline: new Date(deadlineAt).toISOString(), options: trimmed, allowChange });
       title = deadline = agendaIndex = "";
       allowChange = false;
       options = [{ key: "option_1", label: "" }, { key: "option_2", label: "" }];
       nextOption = 3;
     } catch (cause) { createError = errorText(cause, "无法发起表决。"); }
     finally { creating = false; void refreshPolls(); }
+  }
+
+  function exportBallots(poll: RosterPollResult) {
+    const csv = new Blob([buildRosterBallotsCsv(poll.ballots)], { type: "text/csv;charset=utf-8" });
+    downloadMeetingFile(csv, `${poll.title}-逐票明细.csv`);
   }
 
   async function loadConfig() {
@@ -201,7 +208,7 @@
         </label>
       {/if}
       <label>议题 <input required bind:value={title} disabled={creating} /></label>
-      <label>截止时间（本地时间）<input type="datetime-local" required bind:value={deadline} disabled={creating} /></label>
+      <label>截止时间（北京时间）<input type="datetime-local" required bind:value={deadline} disabled={creating} /></label>
       {#each options as option, index (option.key)}
         <div class="actions">
           <label>选项 {index + 1} <input required bind:value={option.label} disabled={creating} /></label>
@@ -221,9 +228,11 @@
   {#if pollsError}<p role="alert">{pollsError}</p>{/if}
   {#each polls as poll (poll.id)}
     <article>
-      <h4>{poll.title} · 版本 {poll.version}</h4>
+      <h4>{poll.title}</h4>
       <p>{meeting.status === "closed" || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"}
-        · 截止 {new Date(poll.deadline).toLocaleString()} · {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
+        · {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
+      <p>截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      <details><summary>议题版本</summary><code>{poll.version}</code></details>
       <table aria-label={`${poll.title}表决结果`}>
         <thead><tr><th scope="col">选项</th><th scope="col">人数</th><th scope="col">权重合计</th></tr></thead>
         <tbody>
@@ -232,6 +241,36 @@
           {/each}
         </tbody>
       </table>
+      <details ontoggle={(event) => { expandedBallots[poll.id] = event.currentTarget.open; }}>
+        <summary>逐票明细（{poll.ballots.length} 票）</summary>
+        {#if expandedBallots[poll.id]}
+          {#if poll.ballots.length}
+            <div class="ballot-table">
+              <table aria-label={`${poll.title}逐票明细`}>
+                <thead>
+                  <tr>
+                    <th scope="col">姓名</th><th scope="col">选项</th><th scope="col">权重</th><th scope="col">书面意见</th>
+                    <th scope="col">提交时间（北京时间）</th><th scope="col">议题版本</th><th scope="col">提交序号</th><th scope="col">回执编号</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each poll.ballots as ballot (ballot.receiptNo)}
+                    <tr>
+                      <th scope="row">{ballot.name}</th><td>{ballot.label}</td><td>{ballot.weight}</td>
+                      <td class="ballot-note">{ballot.note || "—"}</td>
+                      <td><time datetime={ballot.at}>{formatBeijingTime(ballot.at)}</time></td>
+                      <td><code>{ballot.version}</code></td><td>{ballot.revision}</td><td>{ballot.receiptNo}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {:else}
+            <p>当前议题暂无选票。</p>
+          {/if}
+        {/if}
+      </details>
+      <button disabled={!poll.ballots.length} onclick={() => exportBallots(poll)}>导出逐票明细 CSV</button>
     </article>
   {:else}
     {#if !loadingPolls && !pollsError}<p>暂无表决议题。</p>{/if}
@@ -303,6 +342,9 @@
   .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
   .actions label:has(input[type="checkbox"]) { display: flex; align-items: center; }
   th, td { padding: 0.25rem 0.5rem; text-align: start; }
+  .ballot-table { overflow-x: auto; }
+  .ballot-note { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 10rem; }
+  code { overflow-wrap: anywhere; }
   button, input:not([type="checkbox"]), select { padding: 0.45rem 0.6rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
   button { justify-self: start; }
 </style>

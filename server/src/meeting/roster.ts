@@ -48,6 +48,7 @@ const cookieSchema = z.strictObject({
 });
 
 type Cookie = z.infer<typeof cookieSchema>;
+export type RosterSessionCookie = { raw: string | undefined; meetingId?: string };
 type Admission = z.infer<typeof admissionSchema>;
 type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
@@ -607,13 +608,14 @@ export class RosterMeetingService {
         { subject: String(pass.roster_row), generation });
       if (pass.lease_session && meeting.room_id) await this.media?.dropRoster(database, meeting.room_id, subject);
       this.limits.success(hash);
-      const payload = Buffer.from(JSON.stringify({ slug, meeting: String(meeting.id), pass: String(pass.id), generation, session, exp } satisfies Cookie)).toString("base64url");
+      const meetingId = String(meeting.id);
+      const payload = Buffer.from(JSON.stringify({ slug, meeting: meetingId, pass: String(pass.id), generation, session, exp } satisfies Cookie)).toString("base64url");
       return { cookie: `${payload}.${signPayload(payload, pepper)}`, maxAge: Math.floor((exp - now) / 1000), state, title: meeting.title, name,
-        check_label: meeting.check_label, recording: this.evidence ? true : undefined };
+        meetingId, check_label: meeting.check_label, recording: this.evidence ? true : undefined } as const;
     });
   }
 
-  private readCookie(raw: string | undefined): Cookie {
+  private readCookie({ raw, meetingId }: RosterSessionCookie): Cookie {
     const pepper = this.assertEnabled();
     if (!raw || raw.length > 2048) throw rosterDenied();
     const [payload, signature, trailing] = raw.split(".");
@@ -622,15 +624,15 @@ export class RosterMeetingService {
     try { body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown; }
     catch { throw rosterDenied(); }
     const parsed = cookieSchema.safeParse(body);
-    if (!parsed.success || parsed.data.exp <= this.now()) throw rosterDenied();
+    if (!parsed.success || parsed.data.exp <= this.now() || (meetingId !== undefined && parsed.data.meeting !== meetingId)) throw rosterDenied();
     return parsed.data;
   }
 
-  private async withSession<T>(raw: string | undefined, run: (data: {
+  private async withSession<T>(input: RosterSessionCookie, run: (data: {
     db: Query; database: string; meeting: Meeting; pass: Pass; state: LeaseState | "replaced" | "revoked"; name: string;
-    canReadReceipt: boolean;
+    canReadReceipt: boolean; expiresAt: number;
   }) => Promise<T>) {
-    const cookie = this.readCookie(raw);
+    const cookie = this.readCookie(input);
     const workspace = await this.resolveWorkspace(cookie.slug);
     if (!workspace) throw rosterDenied();
     const database = workspace.dbName;
@@ -649,62 +651,65 @@ export class RosterMeetingService {
       else state = pass.lease_state;
       const canReadReceipt = pass.status === "active" && pass.lease_state === "admitted"
         && pass.lease_session === cookie.session && pass.lease_generation === cookie.generation;
-      return run({ db, database, meeting, pass, state, name: name || "", canReadReceipt });
+      return run({ db, database, meeting, pass, state, name: name || "", canReadReceipt, expiresAt: cookie.exp });
     });
   }
 
-  session(raw: string | undefined) {
-    return this.withSession(raw, async ({ database, state, meeting, name, canReadReceipt }) => ({
-      state, title: meeting.title, name, check_label: meeting.check_label,
+  session(cookie: RosterSessionCookie) {
+    return this.withSession(cookie, async ({ database, state, meeting, name, canReadReceipt, expiresAt }) => ({
+      state, meetingId: String(meeting.id), title: meeting.title, name, check_label: meeting.check_label,
       ended: meeting.status === "closed" ? true : undefined,
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
       recording: this.evidence && this.open(meeting) ? true : undefined,
       focus: state === "admitted" && meeting.room_id ? this.media?.rosterFocus(database, meeting.room_id) : undefined,
-    }));
+      maxAge: Math.floor((expiresAt - this.now()) / 1000),
+    } as const));
   }
 
-  credentials(raw: string | undefined, consent = false) {
-    return this.withSession(raw, async ({ database, meeting, pass, state, name }) => {
+  credentials(cookie: RosterSessionCookie, consent = false) {
+    return this.withSession(cookie, async ({ database, meeting, pass, state, name }) => {
       if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
       if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
       if (this.evidence && !consent) {
         throw new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
       }
-      return this.media.rosterCredentials({
+      const credentials = await this.media.rosterCredentials({
         workspace: database, subject: rosterSubject(pass.id), name, expiresAt: dateTimeTimestamp(pass.lease_expires_at),
       }, meeting.room_id, pass.lease_session, consent);
+      return { ...credentials, meetingId: String(meeting.id) };
     });
   }
 
-  raiseHand(raw: string | undefined) {
-    return this.withSession(raw, async ({ database, meeting, pass, state }) => {
+  raiseHand(cookie: RosterSessionCookie) {
+    return this.withSession(cookie, async ({ database, meeting, pass, state }) => {
       if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
       if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
       await this.media.raiseRosterHand(database, meeting.room_id, rosterSubject(pass.id), pass.lease_session);
     });
   }
 
-  polls(raw: string | undefined) {
-    return this.withSession(raw, async ({ db, meeting, pass, canReadReceipt }) => {
+  polls(cookie: RosterSessionCookie) {
+    return this.withSession(cookie, async ({ db, meeting, pass, canReadReceipt }) => {
       if (!canReadReceipt) throw rosterDenied();
-      return participantPolls(db, meeting, pass.roster_row);
+      return { meetingId: String(meeting.id), polls: await participantPolls(db, meeting, pass.roster_row) };
     });
   }
 
-  vote(raw: string | undefined, poll: string, input: Parameters<typeof castVote>[5]) {
-    return this.withSession(raw, async ({ db, database, meeting, pass, state, name, canReadReceipt }) => {
+  vote(cookie: RosterSessionCookie, poll: string, input: Parameters<typeof castVote>[5]) {
+    return this.withSession(cookie, async ({ db, database, meeting, pass, state, name, canReadReceipt }) => {
       if (!canReadReceipt || (state !== "admitted" && this.open(meeting))) throw rosterDenied();
-      return castVote(db, meeting, pass, name, poll, input, async (ballot, version) => {
+      const saved = await castVote(db, meeting, pass, name, poll, input, async (ballot, version) => {
         await this.appendEvidence(database, String(meeting.id), String(ballot.id), "ballot", dateTimeTimestamp(ballot.at), {
             subject: String(pass.roster_row), name: ballot.name, poll, version, revision: ballot.revision,
             option: ballot.choice, note: ballot.note ?? null, weight: String(ballot.weight),
           });
       });
+      return { ...saved, meetingId: String(meeting.id) } as const;
     });
   }
 
-  voteReceipt(raw: string | undefined, poll: string) {
-    return this.withSession(raw, async ({ db, meeting, pass, canReadReceipt }) => {
+  voteReceipt(cookie: RosterSessionCookie, poll: string) {
+    return this.withSession(cookie, async ({ db, meeting, pass, canReadReceipt }) => {
       if (!canReadReceipt) throw rosterDenied();
       return receipt(db, meeting, pass.roster_row, poll);
     });

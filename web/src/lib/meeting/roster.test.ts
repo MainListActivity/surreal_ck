@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createPublicRosterApi, parseRosterInvitation, rosterCheckLabel, rosterExitMessage, rosterVerifyMessage, RosterRequestError } from "./roster";
+import { createPublicRosterApi, parseRosterInvitation, rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError } from "./roster";
 
 test("邀请链接读取校对方式，兼容旧链接和缺少凭证的地址", () => {
   const fragment = new URLSearchParams({ pass: "fixture-pass", check_label: "唯一识别码", check_mode: "suffix4" });
@@ -17,9 +17,10 @@ test("邀请链接读取校对方式，兼容旧链接和缺少凭证的地址",
 
 test("公开客户端同源使用 Cookie，不发送登录或数据库凭证", async () => {
   const seen: { input: unknown; init?: RequestInit }[] = [];
+  const meetingId = "roster_meeting:a";
   const fetcher = Object.assign(async (input: unknown, init?: RequestInit) => {
     seen.push({ input, init });
-    return Response.json({ state: "waiting", title: "名册会议", name: "示例" });
+    return Response.json({ meetingId, state: "waiting", title: "名册会议", name: "示例" });
   }, { preconnect: () => {} });
   const api = createPublicRosterApi(fetcher);
   expect((await api.verify("pass-fixture", "123456")).state).toBe("waiting");
@@ -29,6 +30,7 @@ test("公开客户端同源使用 Cookie，不发送登录或数据库凭证", a
     ["/api/meeting/roster/verify", "POST"], ["/api/meeting/roster/session", "GET"], ["/api/meeting/roster/credentials", "POST"],
   ]);
   expect(seen[0]?.init?.body).toBe(JSON.stringify({ pass: "pass-fixture", code: "123456" }));
+  expect(new Headers(seen[1]?.init?.headers).get("X-Roster-Meeting")).toBe(encodeURIComponent(meetingId));
   for (const { init } of seen) {
     expect(init?.credentials).toBe("same-origin");
     expect(new Headers(init?.headers).has("Authorization")).toBe(false);
@@ -49,13 +51,14 @@ test("终止状态和核验错误文案不会暴露原因", async () => {
 
 test("名册表决沿用 Cookie，并以 PDF 原样下载个人回执", async () => {
   const seen: { path: unknown; init?: RequestInit }[] = [];
-  const ballot = { option: "no", note: "保留意见", at: "2026-11-26T00:00:00Z" };
+  const meetingId = "roster_meeting:a";
+  const ballot = { meetingId, option: "no", note: "保留意见", at: "2026-11-26T00:00:00Z", receiptNo: "VOT-A91B0000312D" };
   const api = createPublicRosterApi(Object.assign(async (path: unknown, init?: RequestInit) => {
     seen.push({ path, init });
     if (init?.method === "POST") return Response.json(ballot);
     if (String(path).endsWith(".pdf")) return new Response("%PDF", { headers: { "Content-Type": "application/pdf" } });
-    return Response.json({ polls: [] });
-  }, { preconnect: () => {} }));
+    return Response.json({ meetingId, polls: [] });
+  }, { preconnect: () => {} }), meetingId);
   const vote = { option: "no", note: "保留意见", requestId: "4fede346-5465-4e77-826a-c697f7b76638" };
   expect(await api.polls()).toEqual([]);
   expect(await api.vote("poll:a/b", vote)).toEqual(ballot);
@@ -70,4 +73,60 @@ test("名册表决沿用 Cookie，并以 PDF 原样下载个人回执", async ()
   expect(seen[1]?.init?.body).toBe(JSON.stringify(vote));
   expect(seen[2]?.init?.credentials).toBe("include");
   for (const { init } of seen) expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+});
+
+test("表决请求优先展示明确中文规则，对英文、网络错误及 5xx 使用兜底", () => {
+  const fallback = "请先核对提交记录，请勿盲目重复点击提交。";
+  for (const error of [new RosterRequestError(409, "Transaction conflict"),
+    new RosterRequestError(503, "暂不可用"), new TypeError("Failed to fetch")]) {
+    expect(rosterErrorText(error, fallback)).toBe(fallback);
+  }
+  expect(rosterErrorText(new RosterRequestError(409, "表决已截止"), fallback)).toBe("表决已截止");
+});
+
+test("两场会议的客户端实例分别绑定会话、轮询、投票及媒体请求，刷新仍使用原场次", async () => {
+  const first = "roster_meeting:⟨1fixture⟩";
+  const second = "roster_meeting:meetingB";
+  const vote = { option: "yes" };
+  const calls: string[] = [];
+  let sharedMeeting = "";
+  let forceOtherMeeting = false;
+  const fetcher = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url);
+    const scoped = new Headers(init?.headers).get("X-Roster-Meeting");
+    if (path.endsWith("/verify")) {
+      expect(scoped).toBeNull();
+      sharedMeeting = init?.body === JSON.stringify({ pass: "first", code: "123456" }) ? first : second;
+    }
+    const meetingId = forceOtherMeeting ? second : scoped ? decodeURIComponent(scoped) : sharedMeeting;
+    calls.push(`${path.split("/").at(-1)}|${meetingId}`);
+    if (path.endsWith("/polls")) return Response.json({ meetingId, polls: [{ title: meetingId }] });
+    if (path.endsWith("/vote")) return Response.json({ meetingId, option: vote.option, note: meetingId });
+    if (path.endsWith("/receipt.pdf")) return new Response(meetingId);
+    if (path.endsWith("/raise-hand")) return new Response(null, { status: 204 });
+    if (path.endsWith("/credentials")) return Response.json({ meetingId, url: meetingId });
+    return Response.json({ meetingId, state: "admitted", title: meetingId, name: "示例" });
+  }, { preconnect: () => {} });
+  const a = createPublicRosterApi(fetcher);
+  const b = createPublicRosterApi(fetcher);
+  const aSession = await a.verify("first", "123456");
+  await b.verify("second", "123456");
+  expect(sharedMeeting).toBe(second);
+  const restoredA = createPublicRosterApi(fetcher, aSession.meetingId);
+  const restoredB = createPublicRosterApi(fetcher);
+  for (const [api, expected] of [[a, first], [b, second], [restoredA, first], [restoredB, second]] as const) {
+    expect((await api.session()).meetingId).toBe(expected);
+    expect((await api.polls()).map(({ title }) => title)).toEqual([expected]);
+    expect((await api.vote("poll:fixture", vote)).note).toBe(expected);
+    expect((await api.credentials()).url).toBe(expected);
+    await api.raiseHand();
+    expect(calls.at(-1)).toBe(`raise-hand|${expected}`);
+    expect(await (await api.receipt("poll:fixture")).text()).toBe(expected);
+  }
+  forceOtherMeeting = true;
+  for (const request of [() => a.session(), () => a.polls(), () => a.vote("poll:fixture", vote), () => a.credentials()]) {
+    await expect(request()).rejects.toThrow("会议响应与本标签页不一致");
+  }
+  forceOtherMeeting = false;
+  expect((await a.session()).meetingId).toBe(first);
 });

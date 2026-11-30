@@ -14,7 +14,7 @@ export type RosterMeeting = Omit<RosterMeetingInput, "admission" | "concurrency"
 };
 export type RosterPass = {
   id: string; row_id: string; status: "active" | "revoked"; opened_at?: string;
-  failure_count: number; locked_until: string | null;
+  expires_at: string | null; failure_count: number; locked_until: string | null;
   lease_state?: "waiting" | "admitted" | "kicked"; generation: number;
 };
 export type RosterWaiting = { id: string; name: string; generation: number };

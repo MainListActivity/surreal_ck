@@ -1,4 +1,5 @@
 import { fileURLToPath } from "node:url";
+import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import PDFDocument from "pdfkit";
 import type { receipt } from "./roster-votes";
 import type { EvidenceEvent } from "./evidence-ledger";
@@ -14,11 +15,12 @@ export function renderVoteReceipt(record: Awaited<ReturnType<typeof receipt>>): 
     document.once("end", () => resolve(Buffer.concat(chunks)));
     document.once("error", reject);
     document.font(font).fontSize(18).text(title).moveDown().fontSize(11);
+    document.text(`回执编号：${record.receiptNo}`);
     document.text(`核验姓名：${record.name}`);
     document.text(`议题：${record.title}`);
     document.text(`议题版本：${record.version}`);
-    document.text(`截止时间（UTC）：${record.deadline}`);
-    document.text(`提交时间（UTC）：${record.at}`);
+    document.text(`截止时间（北京时间）：${formatBeijingTime(record.deadline)}`);
+    document.text(`提交时间（北京时间）：${formatBeijingTime(record.at)}`);
     document.text(`提交序号：${record.revision}`);
     document.text(`选择：${record.label}`);
     if (record.note) document.text(`本人说明：${record.note}`);
