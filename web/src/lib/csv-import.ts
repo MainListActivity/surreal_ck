@@ -93,7 +93,7 @@ export function convertCsvImportRows(
   return { records, skipped };
 }
 
-function parseCsvRows(source: string): string[][] {
+export function parseCsvRows(source: string): string[][] {
   if (!source) return [];
   const rows: string[][] = [];
   let row: string[] = [];

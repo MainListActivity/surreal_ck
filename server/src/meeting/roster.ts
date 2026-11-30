@@ -269,10 +269,27 @@ export class RosterMeetingService {
   }
 
   private async sheet(db: Query, id: RecordId | StringRecordId): Promise<Sheet> {
-    const sheet = statement<Sheet>(await db.query(
-      "SELECT id, workbook, table_name, column_defs, template_sheet_key FROM $id WHERE workbook != NONE AND workbook.id != NONE;", { id },
+    let sheet = statement<Sheet>(await db.query(
+      "SELECT id, workbook, table_name, column_defs, template_sheet_key FROM $id;", { id },
     ))[0];
-    if (!sheet || !isSafeSheetTableName(sheet.table_name)) throw missing();
+    if (!sheet) {
+      sheet = statement<Sheet>(await db.query(
+        "SELECT id, workbook, table_name, column_defs, template_sheet_key FROM sheet WHERE id = $id LIMIT 1;", { id },
+      ))[0];
+    }
+    const workbookId = sheet?.workbook
+      ? statement<RecordId>(await db.query("SELECT VALUE id FROM $workbook LIMIT 1;", { workbook: sheet.workbook }))[0]
+      : undefined;
+    if (!sheet || !workbookId || !isSafeSheetTableName(sheet.table_name)) {
+      console.warn("[meeting-roster] sheet lookup rejected", {
+        reason: !sheet ? "sheet-missing" : !sheet.workbook ? "workbook-ref-missing" : !workbookId ? "workbook-missing" : "unsafe-table-name",
+        hasSheet: Boolean(sheet),
+        hasWorkbookRef: Boolean(sheet?.workbook),
+        workbookExists: Boolean(workbookId),
+        safeTableName: sheet ? isSafeSheetTableName(sheet.table_name) : false,
+      });
+      throw missing();
+    }
     return sheet;
   }
 
@@ -314,7 +331,14 @@ export class RosterMeetingService {
     ));
     const parsed = z.array(presetSchema).safeParse(row?.presets);
     const preset = parsed.success && parsed.data.find((item) => item.key === key && item.sheet_key === sheet.template_sheet_key);
-    if (!preset) throw missing();
+    if (!preset) {
+      console.warn("[meeting-roster] preset lookup rejected", {
+        reason: !parsed.success ? "presets-missing-or-invalid" : "preset-not-found",
+        presetCount: parsed.success ? parsed.data.length : 0,
+        hasTemplateSheetKey: Boolean(sheet.template_sheet_key),
+      });
+      throw missing();
+    }
     return preset;
   }
 

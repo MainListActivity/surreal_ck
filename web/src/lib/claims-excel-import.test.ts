@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as XLSX from "xlsx";
 import {
   buildLedgerXlsx,
   buildRosterXlsx,
@@ -363,5 +364,66 @@ describe("claims excel 写入（假连接）", () => {
     expect(fake.created).toHaveLength(1);
     expect(fake.created[0]!.table).toBe("enterprise_ledger");
     expect(fake.created[0]!.data.principal).toBe(100);
+  });
+});
+
+describe("身份识别码高精度导入与有损拦截（JJI-NEW-002）", () => {
+  test("UTF-8 无 BOM 与带 BOM CSV 完整保留 18 位身份证及前导零，不发生浮点舍入", () => {
+    const csvNoBom = [
+      "主体类型,名称,唯一识别码,对接联系人,联系方式",
+      "个人,陈志远,320102198504120319,,13800001111",
+      "企业,苏州精密零件厂,001234567890123456,李工,13900002222",
+    ].join("\r\n");
+
+    for (const payload of [csvNoBom, `\uFEFF${csvNoBom}`]) {
+      const bytes = new TextEncoder().encode(payload);
+      const parsed = parseRosterWorkbook(bytes);
+      expect(parsed[0]).toEqual(["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"]);
+      const validated = validateRosterRows(parsed);
+      expect(validated.rejected).toEqual([]);
+      expect(validated.accepted.map((row) => row.record.identity_code)).toEqual([
+        "320102198504120319",
+        "001234567890123456",
+      ]);
+    }
+
+    const ledgerCsv = new TextEncoder().encode([
+      "唯一识别码,本金,账面利息,合同引用,备注",
+      "320102198504120319,18000,0,HT-01,无损",
+    ].join("\n"));
+    const ledgerParsed = parseLedgerWorkbook(ledgerCsv);
+    const ledgerValidated = validateLedgerRows(ledgerParsed, new Set(["320102198504120319"]));
+    expect(ledgerValidated.rejected).toEqual([]);
+    expect(ledgerValidated.accepted[0]!.record.identity_code).toBe("320102198504120319");
+  });
+
+  test("XLSX 文本格 18 位识别码无损保留；数值格超安全整数或科学计数法在校验时显式拒绝", () => {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([
+      ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
+      ["个人", "文本无损行", "320102198504120319", "", "13800000001"],
+      ["个人", "超安全整数数值行", 320102198504120300, "", "13800000002"],
+      ["个人", "科学计数法行", "3.20102E+17", "", "13800000003"],
+    ]);
+    // 确保第 2 行第 3 列显式以字符串保存
+    ws.C2 = { t: "s", v: "320102198504120319" };
+    XLSX.utils.book_append_sheet(wb, ws, "名册");
+    const buffer = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const parsed = parseRosterWorkbook(buffer);
+    const validated = validateRosterRows(parsed);
+    expect(validated.accepted.map((row) => row.record.identity_code)).toEqual(["320102198504120319"]);
+    expect(validated.rejected).toEqual([
+      {
+        rowNumber: 3,
+        field: "identity_code",
+        reason: "唯一识别码在表格中被存为数值或科学计数法且可能已丢失精度，请在原表格中将该列设为文本格式后重新导出",
+      },
+      {
+        rowNumber: 4,
+        field: "identity_code",
+        reason: "唯一识别码在表格中被存为数值或科学计数法且可能已丢失精度，请在原表格中将该列设为文本格式后重新导出",
+      },
+    ]);
   });
 });
