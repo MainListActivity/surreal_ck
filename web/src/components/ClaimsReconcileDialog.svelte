@@ -2,7 +2,13 @@
   import { Download, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
-  import { CLAIM_PROGRESS_LABELS } from "@surreal-ck/shared/claims-portal";
+  import {
+    CLAIM_ATTACHMENT_LABELS,
+    CLAIM_NATURE_LABELS,
+    CLAIM_PROGRESS_LABELS,
+    formatClaimPortalTime,
+  } from "@surreal-ck/shared/claims-portal";
+  import { authFetch, OidcExpiredError } from "../lib/api";
   import { recalculateSubmission } from "../lib/claims-interest";
   import {
     CLAIM_FOLLOW_UP_LABELS,
@@ -19,16 +25,18 @@
     sendSupplementRequest,
     type ClaimFollowUpState,
     type ClaimSupplement,
+    type ReconAttachment,
     type ReconCategory,
     type ReconFinding,
     type ReconRow,
     type SupplementTemplate,
   } from "../lib/claims-reconcile";
+  import { downloadFile } from "../lib/download-file";
   import { loadCurrentUser } from "../lib/profile-data";
   import { getSurreal } from "../lib/surreal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
-  let { onclose }: { onclose?: () => void } = $props();
+  let { slug, onclose }: { slug?: string; onclose?: () => void } = $props();
 
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -43,6 +51,8 @@
   let followUp = $state<Awaited<ReturnType<typeof loadReconciliation>>["followUp"]>(new Map());
   let recalcBusy = $state(false);
   let actionBusy = $state(false);
+  let downloadingId = $state<string | null>(null);
+  let downloadError = $state("");
 
   // 结论表单
   let findingState = $state<"open" | "waiting_creditor" | "resolved">("open");
@@ -70,6 +80,40 @@
 
   function fmtAmount(value: number | null | undefined): string {
     return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "—";
+  }
+
+  function fmtFileSize(bytes: number | null): string {
+    if (bytes === null) return "大小未知";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  }
+
+  async function downloadAttachment(attachment: ReconAttachment) {
+    if (downloadingId) return;
+    downloadError = "";
+    if (!slug) {
+      downloadError = "当前工作区缺少地址标识，无法下载附件。";
+      return;
+    }
+    downloadingId = attachment.id;
+    try {
+      const response = await authFetch(
+        `/api/workspaces/${encodeURIComponent(slug)}/claims-portal/attachments/${encodeURIComponent(attachment.id)}/download`,
+        { cache: "no-store", credentials: "omit" },
+      );
+      if (response.ok) {
+        downloadFile(await response.blob(), attachment.file_name ?? "申报附件");
+      } else {
+        const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+        const message = body?.error?.message;
+        downloadError = message && /\p{Script=Han}/u.test(message) ? message : "附件下载失败，请稍后重试。";
+      }
+    } catch (cause) {
+      downloadError = cause instanceof OidcExpiredError ? "登录已失效，请重新登录后下载。" : "附件下载失败，请稍后重试。";
+    } finally {
+      downloadingId = null;
+    }
   }
 
   function fmtTime(value: unknown): string {
@@ -117,6 +161,7 @@
 
   function selectRow(row: ReconRow) {
     selected = row;
+    downloadError = "";
     supplementBody = "";
     supplementDueAt = "";
     supplementTemplateKey = "";
@@ -448,6 +493,70 @@
             <Download size={13} />导出此人往来
           </button>
         {/if}
+        {#if selected.submission_id}
+          <h4 id="claim-items-heading">申报分笔明细</h4>
+          {#if selected.claim_items.length > 0}
+            <div class="claim-items">
+              <table aria-labelledby="claim-items-heading">
+                <thead>
+                  <tr>
+                    <th scope="col">债权名称</th>
+                    <th scope="col">性质</th>
+                    <th scope="col" class="num">本金</th>
+                    <th scope="col" class="num">固定利息</th>
+                    <th scope="col" class="num">违约金</th>
+                    <th scope="col">担保或优先受偿权主张</th>
+                    <th scope="col">备注</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each selected.claim_items as item}
+                    <tr>
+                      <td>{item.title ?? "—"}</td>
+                      <td>{item.nature ? CLAIM_NATURE_LABELS[item.nature] : "—"}</td>
+                      <td class="num">{fmtAmount(item.principal)}</td>
+                      <td class="num">{fmtAmount(item.fixed_interest)}</td>
+                      <td class="num">{fmtAmount(item.penalty)}</td>
+                      <td>{item.priority_claim ?? "—"}</td>
+                      <td>{item.note ?? "—"}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {:else}
+            <p class="muted">这份申报暂无分笔明细。</p>
+          {/if}
+          {#if selected.declared_fixed_interest !== null}
+            <p class="muted">申报固定利息合计 ¥{fmtAmount(selected.declared_fixed_interest)}</p>
+          {/if}
+
+          <h4>申报附件（{selected.attachments.length} 份）</h4>
+          <ul class="claim-files">
+            {#each selected.attachments as attachment (attachment.id)}
+              <li>
+                <span class="file-info">
+                  <strong title={attachment.content_type ?? undefined}>{attachment.file_name ?? "未命名附件"}</strong>
+                  <span class="muted">
+                    {attachment.attachment_type ? CLAIM_ATTACHMENT_LABELS[attachment.attachment_type] : "其他材料"}
+                    · {fmtFileSize(attachment.byte_size)}
+                    {#if attachment.uploaded_at}
+                      · <time datetime={attachment.uploaded_at}>{formatClaimPortalTime(attachment.uploaded_at)}（北京时间）</time>
+                    {/if}
+                  </span>
+                </span>
+                <button type="button" class="ghost sm" disabled={downloadingId !== null}
+                  aria-label={`下载 ${attachment.file_name ?? "申报附件"}`}
+                  onclick={() => void downloadAttachment(attachment)}>
+                  <Download size={13} />{downloadingId === attachment.id ? "下载中…" : "下载"}
+                </button>
+              </li>
+            {:else}
+              <li class="muted">暂无申报附件。</li>
+            {/each}
+          </ul>
+          {#if downloadError}<p class="status error" role="alert">{downloadError}</p>{/if}
+        {/if}
         <div class="detail-grid">
           <div>
             <h4>重算分段 {selected.calculation ? `（${selected.calculation.rule_version}）` : ""}</h4>
@@ -480,9 +589,6 @@
               <button type="button" class="ghost sm" disabled={recalcBusy || actionBusy} onclick={() => void recalcSelected()}>
                 <RefreshCw size={13} />{recalcBusy ? "重算中…" : "重新计算"}
               </button>
-            {/if}
-            {#if selected.attachments.length > 0}
-              <p class="muted">附件 {selected.attachments.length} 份（{selected.attachments.map((a) => a.attachment_type ?? "?").join(" / ")}）</p>
             {/if}
           </div>
 
@@ -748,6 +854,22 @@
     color: #15803d;
     border-color: rgb(34 197 94 / 0.35);
   }
+
+  .claim-items { overflow-x: auto; }
+  .claim-items table { min-width: 630px; overflow-wrap: anywhere; }
+  .claim-items tbody tr { cursor: default; }
+  .claim-items .num { white-space: nowrap; }
+  .claim-files { list-style: none; margin: 0; padding: 0; }
+  .claim-files li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--color-border, #e2e8f0);
+  }
+  .claim-files button { flex: none; }
+  .file-info { display: grid; gap: 3px; overflow-wrap: anywhere; }
 
   .detail-grid {
     display: grid;

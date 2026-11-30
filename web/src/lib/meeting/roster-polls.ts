@@ -16,11 +16,4 @@ export function canCastRosterBallot(poll: RosterPoll, now: number, ended: boolea
   return !ended && !isPollClosed(poll.deadline, now) && (!poll.ballot || poll.allowChange);
 }
 
-export function downloadMeetingFile(file: Blob, filename: string) {
-  const url = URL.createObjectURL(file);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename.replace(/[\\/:*?"<>|\r\n]/g, "_");
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+export { downloadFile as downloadMeetingFile } from "../download-file";

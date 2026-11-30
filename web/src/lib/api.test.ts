@@ -57,4 +57,15 @@ describe("API client", () => {
     expect(calls).toHaveLength(1);
     expect(new Headers(calls[0].init?.headers).has("Authorization")).toBe(false);
   });
+
+  test("authFetch 保留附件原始字节，并复用认证与开发代理路径", async () => {
+    const bytes = new Uint8Array([0, 0xff, 1]);
+    const { fetchImpl, calls } = fakeFetch(() => new Response(bytes));
+    const client = createApiClient({ baseUrl: "/api/", getToken: () => "raw.jwt", fetch: fetchImpl });
+    const path = "/api/workspaces/case-a/claims-portal/attachments/claim_attachment%3Aexample/download";
+    const response = await client.authFetch(path, { cache: "no-store", credentials: "omit" });
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+    expect(calls[0]?.url).toBe(path);
+    expect(new Headers(calls[0]?.init?.headers).get("Authorization")).toBe("Bearer raw.jwt");
+  });
 });

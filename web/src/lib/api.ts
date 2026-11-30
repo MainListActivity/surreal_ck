@@ -39,11 +39,17 @@ function isPublicPath(url: string): boolean {
 export type ApiClient = {
   /** hono/client 实例，端到端类型来自 server 的 AppType。 */
   api: ReturnType<typeof hc<AppType>>;
+  authFetch: (path: `/api/${string}`, init?: RequestInit) => Promise<Response>;
 };
 
 function viteBaseUrl(): string {
   const env = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
   return env?.VITE_API_BASE_URL ?? "";
+}
+
+export function apiUrl(path: `/api/${string}`, baseUrl = viteBaseUrl()): string {
+  const base = baseUrl.trim().replace(/\/+$/u, "");
+  return `${base.endsWith("/api") ? base.slice(0, -4) : base}${path}`;
 }
 
 export function createApiClient(options: ApiClientOptions = {}): ApiClient {
@@ -69,9 +75,10 @@ export function createApiClient(options: ApiClientOptions = {}): ApiClient {
 
   const api = hc<AppType>(baseUrl, { fetch: authedFetch });
 
-  return { api };
+  return { api, authFetch: (path, init) => authedFetch(apiUrl(path, baseUrl), init) };
 }
 
 const defaultClient = createApiClient();
 
 export const api = defaultClient.api;
+export const authFetch = defaultClient.authFetch;

@@ -6,15 +6,13 @@ import type {
   ManagedCreditorAnnouncement,
   PublishedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
+import { apiUrl } from "./api";
 import { getToken } from "./auth";
 
-export function creditorApiUrl(path: `/api/${string}`, baseUrl = import.meta.env.VITE_API_BASE_URL ?? ""): string {
-  const base = baseUrl.trim().replace(/\/+$/u, "");
-  return `${base.endsWith("/api") ? base.slice(0, -4) : base}${path}`;
-}
+export { apiUrl as creditorApiUrl };
 
 async function read<T>(path: `/api/${string}`, init: RequestInit): Promise<T> {
-  const response = await fetch(creditorApiUrl(path), init);
+  const response = await fetch(apiUrl(path), init);
   if (response.ok) return await response.json() as T;
   if (response.status === 401) throw new Error("登录已失效，请重新登录");
   const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
@@ -40,16 +38,16 @@ export async function fetchPublicAnnouncementSummary(slug: string, signal: Abort
 
 export function createCreditorAnnouncementsApi(slug: string) {
   const path = `/api/workspaces/${encodeURIComponent(slug)}/creditor-announcements` as const;
-  function member<T>(suffix: string, body?: object) {
+  function member<T>(suffix: string, body?: object, signal?: AbortSignal) {
     const token = getToken();
     if (!token) throw new Error("请先登录工作区");
     const headers = new Headers({ authorization: `Bearer ${token}` });
     if (body) headers.set("content-type", "application/json");
-    return read<T>(`${path}${suffix}`, { headers, method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined });
+    return read<T>(`${path}${suffix}`, { headers, method: body ? "POST" : "GET", body: body ? JSON.stringify(body) : undefined, signal });
   }
   return {
     list: async () => (await member<{ announcements: ManagedCreditorAnnouncement[] }>("")).announcements,
-    progress: async () => (await member<{ progress: CreditorCaseProgress }>("/progress")).progress,
+    progress: async (signal?: AbortSignal) => (await member<{ progress: CreditorCaseProgress }>("/progress", undefined, signal)).progress,
     create: async (content: CreditorAnnouncementInput) =>
       (await member<{ announcement: ManagedCreditorAnnouncement }>("", content)).announcement,
     change: async (row: ManagedCreditorAnnouncement, change: CreditorAnnouncementChange) =>

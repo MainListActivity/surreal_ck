@@ -54,6 +54,7 @@ export type CreditorCaseProgress = {
   pendingDecision: number;
   publishedDecisions: number;
   rosterMeetingCount: number;
+  openRosterMeetingCount: number;
   latestOpenMeeting: { title: string; scheduledAt: string } | null;
 };
 

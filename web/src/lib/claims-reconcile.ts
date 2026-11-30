@@ -4,7 +4,16 @@
 // 四类差异枚举与 docs/claims-reconciliation/data-model.md 一致，不允许第五类。
 
 import { DateTime, StringRecordId } from "surrealdb";
-import { claimCsvCell, publicClaimStage, type ClaimProgressStage } from "@surreal-ck/shared/claims-portal";
+import {
+  claimCsvCell,
+  isClaimAttachmentType,
+  isClaimNature,
+  publicClaimStage,
+  type ClaimAttachmentType,
+  type ClaimItem,
+  type ClaimNature,
+  type ClaimProgressStage,
+} from "@surreal-ck/shared/claims-portal";
 import type { InterestCalculationRow } from "./claims-interest";
 import type { SurrealConn } from "./surreal";
 
@@ -48,7 +57,9 @@ export type SubmissionInput = {
   roster_id?: unknown;
   identity_code?: unknown;
   principal?: unknown;
+  fixed_interest?: unknown;
   penalty?: unknown;
+  claim_items?: unknown;
   interest_start?: unknown;
   interest_end?: unknown;
   interest_method?: unknown;
@@ -60,6 +71,24 @@ export type AttachmentInput = {
   id?: unknown;
   submission_id?: unknown;
   attachment_type?: unknown;
+  file_name?: unknown;
+  content_type?: unknown;
+  byte_size?: unknown;
+  uploaded_at?: unknown;
+};
+
+type ReconClaimItem = Omit<ClaimItem, "title" | "nature"> & {
+  title: string | null;
+  nature: ClaimNature | null;
+};
+
+export type ReconAttachment = {
+  id: string;
+  attachment_type: ClaimAttachmentType | null;
+  file_name: string | null;
+  content_type: string | null;
+  byte_size: number | null;
+  uploaded_at: string | null;
 };
 
 /** 某一债权人的三列并排视图。 */
@@ -69,17 +98,19 @@ export type ReconRow = {
   subject_type: string | null;
   roster_id: string | null;
   submission_id: string | null;
-  /** 申报列：本金 / 违约金 / 申报状态。 */
+  /** 申报列：本金 / 固定利息 / 违约金 / 申报状态。 */
   declared_principal: number | null;
+  declared_fixed_interest: number | null;
   declared_penalty: number | null;
   declared_status: string | null;
+  claim_items: ReconClaimItem[];
   portal_stage: ClaimProgressStage | null;
   /** 账面列：多条账面按识别码聚合求和。 */
   book_principal: number | null;
   book_interest: number | null;
   /** 重算列：最新一条 interest_calculation 快照（无快照则全 null）。 */
   calculation: InterestCalculationRow | null;
-  attachments: { id: string; attachment_type: string | null }[];
+  attachments: ReconAttachment[];
   categories: ReconCategory[];
 };
 
@@ -179,6 +210,23 @@ function text(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+function claimItems(value: unknown): ReconClaimItem[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((entry: unknown) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
+    const item = entry as Record<string, unknown>;
+    return [{
+      title: text(item.title),
+      nature: isClaimNature(item.nature) ? item.nature : null,
+      principal: num(item.principal),
+      fixed_interest: num(item.fixed_interest),
+      penalty: num(item.penalty),
+      priority_claim: text(item.priority_claim),
+      note: text(item.note),
+    }];
+  });
+}
+
 function differs(a: number | null, b: number | null): boolean {
   if (a === null || b === null) return false;
   return Math.abs(a - b) > CENT;
@@ -261,13 +309,20 @@ export function assembleReconciliation(input: {
   }
   const calcBySubmission = new Map<string, InterestCalculationRow>();
   latestCalculation(input.calculations, calcBySubmission);
-  const attachBySubmission = new Map<string, { id: string; attachment_type: string | null }[]>();
+  const attachBySubmission = new Map<string, ReconAttachment[]>();
   for (const a of input.attachments) {
     const sub = idStr(a.submission_id);
     const id = idStr(a.id);
     if (!sub || !id) continue;
     const list = attachBySubmission.get(sub) ?? [];
-    list.push({ id, attachment_type: text(a.attachment_type) });
+    list.push({
+      id,
+      attachment_type: isClaimAttachmentType(a.attachment_type) ? a.attachment_type : null,
+      file_name: text(a.file_name),
+      content_type: text(a.content_type),
+      byte_size: num(a.byte_size),
+      uploaded_at: a.uploaded_at instanceof DateTime ? a.uploaded_at.toISOString() : text(a.uploaded_at),
+    });
     attachBySubmission.set(sub, list);
   }
 
@@ -292,8 +347,10 @@ export function assembleReconciliation(input: {
       roster_id: roster ? idStr(roster.id) : null,
       submission_id: submissionId,
       declared_principal: num(submission?.principal),
+      declared_fixed_interest: num(submission?.fixed_interest),
       declared_penalty: num(submission?.penalty),
       declared_status: text(submission?.status),
+      claim_items: claimItems(submission?.claim_items),
       portal_stage: publicClaimStage(submission?.portal_stage, submission?.status),
       book_principal: ledger ? Math.round(ledger.principal * 100) / 100 : null,
       book_interest: ledger ? Math.round(ledger.book_interest * 100) / 100 : null,
@@ -329,7 +386,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
     conn.query<RosterInput>(`SELECT id, identity_code, name, subject_type FROM creditor_roster;`),
     conn.query<LedgerInput>(`SELECT id, identity_code, principal, book_interest FROM enterprise_ledger;`),
     conn.query<SubmissionInput>(
-      `SELECT id, roster_id, identity_code, principal, penalty,
+      `SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
               interest_start, interest_end, interest_method, status, portal_stage
        FROM claim_submission;`,
     ),
@@ -338,7 +395,10 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
               days_total, total_interest, penalty_amount, total_amount, calculated_at
        FROM interest_calculation;`,
     ),
-    conn.query<AttachmentInput>(`SELECT id, submission_id, attachment_type FROM claim_attachment;`),
+    conn.query<AttachmentInput>(
+      `SELECT id, submission_id, attachment_type, file_name, content_type, byte_size, uploaded_at
+       FROM claim_attachment ORDER BY uploaded_at ASC, id ASC;`,
+    ),
     conn.query<ReconFinding>(
       `SELECT id, identity_code, categories, manager_note, state, linked_submission_id, updated_by, updated_at
        FROM reconciliation_finding;`,
