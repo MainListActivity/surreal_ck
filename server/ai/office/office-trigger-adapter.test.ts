@@ -278,6 +278,36 @@ describe("office task dispatch + reconcile", () => {
     expect(summary.failed).toBe(0);
   });
 
+  test("reconcile：workspace 尚无 office_meta 表时跳过且不报错，其他错误照常抛出", async () => {
+    const { runtime, enqueued } = fakeRuntime();
+    const queries: string[] = [];
+    const summary = await reconcileOfficeWorkspace({
+      runtime,
+      root: {
+        async query(sql: string) {
+          queries.push(sql);
+          throw new Error("The table 'office_meta' does not exist");
+        },
+      },
+      database: "ws_legacy",
+    });
+    expect(summary).toEqual({ database: "ws_legacy", employees: 0, dispatched: 0, coalesced: 0, failed: 0 });
+    expect(queries).toHaveLength(1);
+    expect(enqueued).toHaveLength(0);
+
+    await expect(
+      reconcileOfficeWorkspace({
+        runtime,
+        root: {
+          async query() {
+            throw new Error("The table 'office_task' does not exist");
+          },
+        },
+        database: "ws_broken",
+      }),
+    ).rejects.toThrow("office_task");
+  });
+
   test("reconcile：meta 就绪但尚无在岗员工时不投递（首次开岗只能经 bootstrap）", async () => {
     const db = "ws_nopm";
     const { runtime, enqueued, reconciled } = fakeRuntime("completed");
