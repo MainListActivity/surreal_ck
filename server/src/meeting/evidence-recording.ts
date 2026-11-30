@@ -60,8 +60,8 @@ export class MeetingTrackRecording {
     return this.requests.get(key)!;
   }
 
-  collect(id: string, meeting: string, start: number, end: number, readEvents: () => Promise<readonly EvidenceEvent[]> = async () => []) {
-    const operation = this.synthesis.then(() => this.synthesize(`ck-meeting-${id}`, meeting, start, end, readEvents));
+  collect(id: string, meeting: string, start: number, end: number, readEvents: () => Promise<readonly EvidenceEvent[]> = async () => [], prefix = "") {
+    const operation = this.synthesis.then(() => this.synthesize(`ck-meeting-${id}`, meeting, start, end, readEvents, prefix));
     this.synthesis = operation.then(() => undefined, () => undefined);
     return operation;
   }
@@ -138,7 +138,7 @@ export class MeetingTrackRecording {
     return { completed, skipped };
   }
 
-  private async synthesize(room: string, meeting: string, start: number, end: number, readEvents: () => Promise<readonly EvidenceEvent[]>) {
+  private async synthesize(room: string, meeting: string, start: number, end: number, readEvents: () => Promise<readonly EvidenceEvent[]>, prefix: string) {
     let tracks = await this.stopTracks(room);
     for (let retry = 0; retry < 30 && tracks.some(({ status }) => active(status)); retry++) {
       await Bun.sleep(1000);
@@ -153,7 +153,7 @@ export class MeetingTrackRecording {
     const store = async (path: string, name: string) => {
       const file = Bun.file(path);
       if ((await stat(path)).size === 0) throw new Error("会议录制轨道为空");
-      artifacts.set(name, file);
+      artifacts.set(prefix + name, file);
     };
     const input: string[] = [];
     const filters: string[] = [];
@@ -174,7 +174,7 @@ export class MeetingTrackRecording {
       const index = input.length / 2 + 2;
       input.push("-i", rendered);
       const offset = Math.max(0, Number((entry.startedAt || item.startedAt) / 1_000_000n) - start);
-      indexEntries.push({ track: trackId, file: name, startUtc: new Date(start + offset).toISOString() });
+      indexEntries.push({ track: trackId, file: prefix + name, startUtc: new Date(start + offset).toISOString() });
       if (name.includes("-audio.")) {
         const label = `[a${index}]`;
         filters.push(`[${index}:a]adelay=${offset}:all=1${label}`);
@@ -204,7 +204,7 @@ export class MeetingTrackRecording {
       } finally { await rm(temporary, { force: true }); }
     }
     await store(output, "archive.mp4");
-    artifacts.set("media-index.json", Buffer.from(JSON.stringify(indexEntries)));
+    artifacts.set(prefix + "media-index.json", Buffer.from(JSON.stringify(indexEntries)));
     for (const key of requested) {
       this.requested.delete(key);
       this.failedStarts.delete(key);

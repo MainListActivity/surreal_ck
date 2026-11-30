@@ -3,7 +3,7 @@ import PDFDocument from "pdfkit";
 import {
   CLAIM_ATTACHMENT_LABELS,
   CLAIM_NATURE_LABELS,
-  CLAIM_PROGRESS_LABELS,
+  CLAIM_PROGRESS_EVENT_LABELS,
   formatClaimPortalTime,
   type ClaimPortalSubmission,
 } from "@surreal-ck/shared/claims-portal";
@@ -110,7 +110,7 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
   if (record.progress.events.length) {
     document.moveDown().fontSize(14).text("申报进度").fontSize(11);
     for (const event of record.progress.events) {
-      document.text(`${time(event.createdAt)} · ${CLAIM_PROGRESS_LABELS[event.stage]} · ${event.actor}`);
+      document.text(`${time(event.createdAt)} · ${CLAIM_PROGRESS_EVENT_LABELS[event.stage]} · ${event.actor}`);
     }
   }
   const attachments = new Map(record.attachments.map((entry) => [entry.id, entry.fileName]));

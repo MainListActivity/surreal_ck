@@ -86,7 +86,7 @@ export interface WorkspaceScopeModule {
   listWorkspaces(input: { subject: string; email?: string }): Promise<ListWorkspacesResult>;
   switchWorkspace(input: SwitchWorkspaceInput): Promise<SwitchWorkspaceResult>;
   resolveCollaborationScope(input: CollaborationScopeInput): Promise<CollaborationScopeResult>;
-  hasCurrentAdminScope(input: Required<CollaborationScopeInput>): Promise<boolean>;
+  hasCurrentAdminScope(input: CollaborationScopeInput & { dbName: string }): Promise<boolean>;
 }
 
 type Queryable = {

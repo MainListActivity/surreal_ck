@@ -33,6 +33,9 @@ const topologyFixture = (service?: PrivateMeetingSfu) => createMeetingSfuRoutes(
   config,
   service,
   workspaceScope: {
+    async hasCurrentAdminScope({ subject }) {
+      return subject === "roster-host" || subject === "roster-admin2";
+    },
     async resolveCollaborationScope({ subject, dbName }) {
       if (subject === "disabled") return { kind: "member-missing" };
       return { kind: "participant", scope: { ac: "participant", db: dbName! } };
@@ -43,7 +46,7 @@ const topologyFixture = (service?: PrivateMeetingSfu) => createMeetingSfuRoutes(
     const [subject = "host", db = "workspace1"] = rawToken.split("|");
     c.set("user", {
       subject, rawToken,
-      raw: { db, ac: subject === "roster-host" ? "admin" : "participant", exp: Math.floor(Date.now() / 1000) + 600, name: subject },
+      raw: { db, ac: subject.startsWith("roster-") ? "admin" : "participant", exp: Math.floor(Date.now() / 1000) + 600, name: subject },
     });
     await next();
   },
@@ -53,7 +56,7 @@ const topologyFixture = (service?: PrivateMeetingSfu) => createMeetingSfuRoutes(
 test("does not expose a management API or signal entry when SFU is not configured", async () => {
   const app = createMeetingSfuRoutes({
     config: { ...config, NODE_ENV: "production", MEETING_SFU_PRIVATE_URL: "http://203.0.113.10:7880", MEETING_SFU_SIGNAL_URL: "https://signal.example" },
-    workspaceScope: { async resolveCollaborationScope() { return { kind: "forbidden" }; } },
+    workspaceScope: { async resolveCollaborationScope() { return { kind: "forbidden" }; }, async hasCurrentAdminScope() { return false; } },
     requireUser: () => (_c, next) => next(),
   }).onError(handleError);
   const signal = await app.request("/api/meeting/sfu/signal/rtc/validate");
@@ -131,6 +134,34 @@ function rosterTelemetryFixture(recordTrack?: ConstructorParameters<typeof Priva
     JSON.stringify({ event, room: { name: `ck-meeting-${roomId}` }, participant: { identity, sid }, createdAt: String(at / 1000) });
   return { service, host, pass, guest, app, webhook, body, post, participants, now: () => now, advance: () => { now += 1000; } };
 }
+
+test("普通大会只允许创建者主持，名册大会允许同工作区的现任管理员进入主持席", async () => {
+  const { service, host, app } = rosterTelemetryFixture();
+  const coadmin = { ...host, subject: "roster-admin2" };
+  const request = (room: string, member: string, operation: "recording" | "credentials") => app.request(
+    `/api/meeting/sfu/rooms/${room}/${operation}`,
+    { method: operation === "recording" ? "GET" : "POST", headers: { Authorization: member } },
+  );
+  try {
+    const daily = await service.create(host, 2);
+    await expect(service.credentials(coadmin, daily.id)).rejects.toMatchObject({ status: 403 });
+    await expect(service.end(coadmin, daily.id)).rejects.toMatchObject({ status: 403 });
+    await service.end(host, daily.id);
+
+    const managed = await service.startRoster(host, 2);
+    await service.invite(host, managed.id, "assistant", "cohost");
+    expect((await request(managed.id, `${coadmin.subject}|${host.workspace}`, "recording")).status).toBe(200);
+    expect(await (await request(managed.id, `${coadmin.subject}|${host.workspace}`, "credentials")).json())
+      .toMatchObject({ role: "host" });
+    for (const member of [`${coadmin.subject}|other-workspace`, "roster-former-admin|workspace1", "member|workspace1"]) {
+      expect((await request(managed.id, member, "credentials")).status).toBe(403);
+    }
+    expect((await service.credentials({ ...coadmin, subject: "assistant", workspaceAdmin: false }, managed.id)).role).toBe("cohost");
+    expect(await service.moderateRoster(coadmin, managed.id, { action: "lock", locked: true })).toMatchObject({ locked: true });
+  } finally {
+    service.close();
+  }
+});
 
 test("受控房间要求主持人与访客确认，只有受控房间派发已签名轨道录制事件", async () => {
   const tracks: string[] = [];
@@ -535,7 +566,7 @@ describe.skipIf(!binary)("Bun signal gate and real private LiveKit", () => {
       expect((await control(`${path}/credentials`, "assistant|other", "POST")).status).toBe(403);
       expect((await control(`${path}/participants`, member)).status).toBe(403);
       expect((await control(path, member, "DELETE")).status).toBe(403);
-      await expect(media.moderateRoster({ ...host, subject: "assistant" }, room.id, { action: "focus", focus: "screen" }))
+      await expect(media.moderateRoster({ ...host, subject: "assistant", workspaceAdmin: false }, room.id, { action: "focus", focus: "screen" }))
         .rejects.toMatchObject({ status: 403 });
       await media.moderateRoster(host, room.id, { action: "lock", locked: true });
       expect((await control(`${path}/credentials`, member, "POST")).status).toBe(423);

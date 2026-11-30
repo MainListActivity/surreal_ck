@@ -322,7 +322,7 @@
                 {/if}
               </dd>
             </div>
-            <div><dt>已提交申报</dt><dd>{caseOverview.externalSubmitted} 笔</dd></div>
+            <div><dt>已提交申报</dt><dd>{caseOverview.externalSubmitted} 户</dd></div>
             <div><dt>待审查 / 已公布结论</dt><dd>{caseOverview.pendingDecision} / {caseOverview.publishedDecisions} 笔</dd></div>
             <div><dt>开放中正式会议</dt><dd>{caseOverview.openRosterMeetingCount} 场</dd></div>
           </dl>

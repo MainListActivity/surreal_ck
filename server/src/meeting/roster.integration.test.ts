@@ -8,8 +8,8 @@ import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { EDGE_IP_HEADER, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
-import { Hono } from "hono";
-import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError } from "livekit-server-sdk";
+import { Hono, type MiddlewareHandler } from "hono";
+import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError, WebhookEvent } from "livekit-server-sdk";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
 import edge from "../../../cloudflare/edge-proxy";
@@ -17,10 +17,13 @@ import { createCallerSession } from "../ai/caller-session";
 import { migrateAllWorkspaces } from "../db/migration-runner";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
 import { createPublicProtection, createSiteverify } from "../public-entry/protection";
 import { createMeetingRosterRoutes } from "../routes/meeting-roster";
 import { createMeetingSfuRoutes } from "../routes/meeting-sfu";
+import type { MeetingRoomState } from "../routes/meeting-v2-state";
+import { SurrealMeetingStore } from "../routes/meeting-v2-store";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { MeetingEvidenceArchive } from "./evidence-archive";
 import { recordingBrowser } from "./evidence-browser-fixture";
@@ -165,6 +168,42 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>) {
     jwks.stop(true);
   }
 }
+
+test.skipIf(!binary)("真实 fork：两种会议网关的短期 token 失效后，并发读写仍使用网关身份", () => withFork(async ({ root, url, rootSession, gateway }) => {
+  await root.query(`
+    ALTER ACCESS roster_meeting_gateway ON DATABASE DURATION FOR TOKEN 4s, FOR SESSION 1h;
+    ALTER ACCESS meeting_v2_gateway ON DATABASE DURATION FOR TOKEN 4s, FOR SESSION 1h;
+  `).collect();
+  const meeting = new RecordId("roster_meeting", "legacy");
+  const roster = await gateway.session(database);
+  const rosterIdentity = () => roster.query("RETURN session::ac(); SELECT title FROM ONLY $id;", { id: meeting });
+  const store = new SurrealMeetingStore(pepper, { url, namespace: "main", credentialSession: rootSession });
+  const state: MeetingRoomState = {
+    host: "fixture-admin", expires: Date.now() + 60_000, ended: false, version: 1, locked: false,
+    invite: null, members: [], invitees: [], guests: {}, signals: [],
+  };
+  try {
+    await expect(rosterIdentity()).resolves.toEqual(["roster_meeting_gateway", { title: "已有会议" }]);
+    expect(await store.write(database, "short-token", null, state)).toBe(true);
+    expect(await store.read(database, "short-token")).toEqual({ revision: 0, state });
+
+    // SDK 对短于提前续期窗口的 token 在 exp 时失效。等时钟越过两个连接的 exp。
+    await Bun.sleep(4_500);
+    const [identity, rosterWrite, v2Read, v2Write] = await Promise.all([
+      rosterIdentity(),
+      roster.query("UPDATE $id SET room_id = 'after-expiry' RETURN VALUE room_id;", { id: meeting }),
+      store.read(database, "short-token").then((row) => row?.state.host),
+      store.write(database, "short-token", 0, { ...state, locked: true }),
+    ]);
+    expect({ identity, rosterWrite, v2Read, v2Write }).toEqual({
+      identity: ["roster_meeting_gateway", { title: "已有会议" }], rosterWrite: [["after-expiry"]],
+      v2Read: state.host, v2Write: true,
+    });
+    expect(await store.read(database, "short-token")).toEqual({ revision: 1, state: { ...state, locked: true } });
+  } finally {
+    store.close();
+  }
+}), 30_000);
 
 test.skipIf(!binary)("真实 fork：旧管理员 JWT 无法绕过成员、配额和服务模式复核", () => withFork(async (fixture) => {
   const { root, rootSession, adminToken, verifyToken, gateway } = fixture;
@@ -544,9 +583,9 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const duplicate = await request(room + "/passes", { body: { row_ids: ["test_roster:second", "test_roster:first"] } });
     expect(duplicate.status).toBe(409);
     const passes = async (roomPath: string) => (await (await request(roomPath + "/passes")).json() as {
-      passes: { id: string; row_id: string; generation: number; status: string; opened_at: string | null }[];
+      passes: { id: string; row_id: string; generation: number; status: string; opened_at: string | null; locked_until: string | null }[];
     }).passes;
-    expect(await passes(room)).toEqual([expect.objectContaining({ status: "active", opened_at: null })]);
+    expect(await passes(room)).toEqual([expect.objectContaining({ status: "active", opened_at: null, failure_count: 0, locked_until: null })]);
     expect(JSON.stringify(await passes(room))).not.toMatch(/hash|fixture\./);
     const bad = await verify({ pass: initial.pass, code: "invalid-code" });
     expect(bad.status).toBe(401);
@@ -555,6 +594,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual(error);
     }
+    expect(await passes(room)).toEqual([expect.objectContaining({ failure_count: 2, locked_until: null })]);
     const start = await request(room + "/start", { method: "POST" });
     expect(start.status).toBe(201);
     expect(await start.json()).toMatchObject({ seats: 3 });
@@ -712,6 +752,10 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const rate = await invitation(await request(rateRoom + "/passes", { body: { row_ids: ["test_roster:first"] } }));
     for (let i = 0; i < 5; i++) expect((await verify(rate, "wrong", "192.0.2.5")).status).toBe(401);
     expect((await verify(rate, "1234", "192.0.2.6")).status).toBe(429);
+    const lockedPasses = await passes(rateRoom);
+    expect(lockedPasses).toEqual([expect.objectContaining({ failure_count: 5, locked_until: expect.any(String) })]);
+    expect(Date.parse(lockedPasses[0]!.locked_until!)).toBeGreaterThan(Date.now());
+    expect(JSON.stringify(lockedPasses)).not.toMatch(/pass_hash|code_hash|last_attempt_at|lease_session|fixture\./);
     const expiring = await invitation(await request(rateRoom + "/passes/reissue", { body: { row_id: "test_roster:first" } }));
     await root.query("UPDATE roster_meeting_pass SET expires_at = $past WHERE status = 'active';",
       { past: new DateTime(new Date(Date.now() - 1000)) }).collect();
@@ -763,6 +807,133 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const [actions] = await root.query<[string[]]>("SELECT VALUE action FROM roster_meeting_audit;").collect();
     expect(actions).toEqual(expect.arrayContaining(["issued", "revoked", "verify_ok", "verify_failed", "replaced", "kicked", "rejected_concurrent"]));
   }), 30_000);
+
+test.skipIf(!binary)("真实 fork：协办管理员可主持，媒体重启后可重新开启或直接结束并封存", () => withFork(async ({ root, rootSession, gateway }) => {
+  await root.query(`
+    CREATE user:coadmin SET email = 'coadmin@example.test', subject = 'fixture-coadmin', kind = 'human', is_admin = true;
+    CREATE roster_meeting:direct_end SET title = '直接结束', roster_sheet = sheet:roster, display_field = 'name',
+      admission = 'direct', created_by = 'fixture-admin', scheduled_at = time::now();
+  `).collect();
+  await (await rootSession("_system")).query(`
+    CREATE user_workspace_index:coadmin SET subject = 'fixture-coadmin', db_name = $database, workspace = workspace:fixture, role = 'admin';
+  `, { database }).collect();
+
+  let now = Date.now();
+  const objects = new Map<string, Uint8Array>();
+  const vault = new EvidenceVault({
+    read: async (key) => objects.get(key) ?? null,
+    async create(key, content) {
+      if (objects.has(key)) return false;
+      objects.set(key, content);
+      return true;
+    },
+    async list(prefix) {
+      return [...objects.keys()].filter((key) => key.startsWith(prefix + "/")).map((key) => key.slice(prefix.length + 1));
+    },
+  }, deriveEvidenceWorkspaceKey(crypto.getRandomValues(new Uint8Array(32))));
+  const getSession = gateway.session.bind(gateway);
+  const archive = new MeetingEvidenceArchive(vault, "fixture", 60, getSession, () => now);
+  const collected: { room: string; start: number; end: number; tracks: string[] }[] = [];
+  const recording: Pick<MeetingTrackRecording, "ready" | "collect"> = {
+    async ready() {},
+    async collect(room, _meeting, start, end, readEvents, prefix = "") {
+      const tracks = (await readEvents?.() ?? []).filter(({ kind }) => kind === "track-published").map(({ id }) => id);
+      collected.push({ room, start, end, tracks });
+      return { files: new Map([[prefix + "archive.mp4", Buffer.from(room)]]), skipped: [] };
+    },
+  };
+  const workspaceScope = createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" });
+  const requireUser = (): MiddlewareHandler<AppBindings> => async (c, next) => {
+    const rawToken = c.req.header("authorization") ?? "";
+    c.set("user", { subject: rawToken, rawToken, raw: { db: database, ac: "admin", exp: now / 1000 + 60 } });
+    await next();
+  };
+  const config = { privateUrl: "http://127.0.0.1:7880", signalUrl: "https://sfu.example.test", key: "fixture", secret: pepper, maxSeats: 12 };
+  const newMedia = () => new PrivateMeetingSfu(config, {
+    createRoom: async ({ name }) => new Room({ name }), listRooms: async () => [], deleteRoom: async () => {},
+    removeParticipant: async () => {}, updateParticipant: async () => new ParticipantInfo(),
+  }, () => now, async () => {});
+  let service: RosterMeetingService;
+  const evidenceJobs = archive.finalization((job) => service.finalizeEvidence(job));
+  const newOrigin = (media: PrivateMeetingSfu) => {
+    service = new RosterMeetingService({ media, evidence: archive, recording, evidenceJobs, requireEvidence: true, getSession,
+      getPepper: () => pepper, now: () => now });
+    return new Hono().onError(handleError)
+      .route("/", createMeetingRosterRoutes({ service, origin, evidence: archive, workspaceScope, requireUser }))
+      .route("/", createMeetingSfuRoutes({ service: media, workspaceScope, requireUser, checkTokenActivity: async () => true }));
+  };
+  const original = newMedia();
+  const recovered = newMedia();
+  let app = newOrigin(original);
+  const meetingPath = (id: string) => `${admin}/${encodeURIComponent(id)}`;
+  const meeting = "roster_meeting:legacy";
+  const directEnd = "roster_meeting:direct_end";
+  const request = (path: string, subject = "fixture-coadmin", method = "GET", body?: unknown) => app.request(path, {
+    method, headers: { authorization: subject, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  const start = async (id: string, subject: string) => {
+    const response = await request(meetingPath(id) + "/start", subject, "POST");
+    expect(response.status).toBe(201);
+    return (await response.json() as { id: string }).id;
+  };
+  const moderation = meetingPath(meeting) + "/moderation";
+  try {
+    const firstStart = now;
+    const firstRoom = await start(meeting, "fixture-admin");
+    const lostRoom = await start(directEnd, "fixture-admin");
+    const locked = await request(moderation, "fixture-coadmin", "POST", { action: "lock", locked: true });
+    expect(await locked.json()).toMatchObject({ room_id: firstRoom, locked: true });
+    const mediaPath = `/api/meeting/sfu/rooms/${firstRoom}`;
+    expect(await (await request(mediaPath + "/recording")).json()).toMatchObject({ recording: true, consentRequired: true });
+    expect(await (await request(mediaPath + "/credentials", "fixture-coadmin", "POST", { consent: true })).json()).toMatchObject({ role: "host" });
+    await archive.append(database, meeting, { id: "TR_legacy:published", kind: "track-published",
+      at: new Date(now + 500).toISOString(), payload: { track: "TR_legacy" } });
+
+    original.close();
+    now += 10_000;
+    app = newOrigin(recovered);
+    expect(recovered.hasRosterRoom(database, firstRoom)).toBe(false);
+    for (const response of [await request(moderation), await request(moderation, "fixture-coadmin", "POST", { action: "mute-all" })]) {
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: "meeting-roster-room-unavailable" } });
+    }
+    expect((await request(meetingPath(directEnd) + "/end", "fixture-coadmin", "POST")).status).toBe(204);
+    await evidenceJobs.resume();
+    expect(await archive.hasRoot(database, directEnd)).toBe(true);
+
+    const secondStart = now;
+    const secondRoom = await start(meeting, "fixture-coadmin");
+    expect(secondRoom).not.toBe(firstRoom);
+    expect(await (await request(moderation, "fixture-admin")).json()).toMatchObject({ room_id: secondRoom, locked: false });
+    const grant = await request(`/api/meeting/sfu/rooms/${secondRoom}/credentials`, "fixture-admin", "POST", { consent: true });
+    expect(grant.status).toBe(200);
+    const { token } = await grant.json() as { token: string };
+    await recovered.observeRecording(WebhookEvent.fromJson({
+      event: "track_published", createdAt: String(Math.floor(now / 1000)), room: { name: `ck-meeting-${secondRoom}` },
+      participant: { identity: decodeJwt(token).sub! }, track: { sid: "TR_new", source: "MICROPHONE", type: "AUDIO" },
+    }));
+    now += 10_000;
+    expect((await request(meetingPath(meeting) + "/end", "fixture-admin", "POST")).status).toBe(204);
+    await evidenceJobs.resume();
+    expect(await archive.hasRoot(database, meeting)).toBe(true);
+    const { root: trustedRoot } = await archive.status(database, meeting);
+    const scope = { workspace: database, meeting: evidenceHash(Buffer.from(meeting)).toString("hex") };
+    const manifest = await new MeetingEvidenceLedger(vault).verifiedManifest(scope, trustedRoot);
+    expect(manifest.files.map(({ path }) => path)).toEqual(expect.arrayContaining(["archive.mp4", `room-${firstRoom}-archive.mp4`]));
+    expect(collected).toEqual([
+      { room: lostRoom, start: firstStart, end: secondStart, tracks: [] },
+      { room: firstRoom, start: firstStart, end: secondStart, tracks: ["TR_legacy:published"] },
+      { room: secondRoom, start: secondStart, end: now, tracks: ["TR_new:published"] },
+    ]);
+    expect(await (await request(admin)).json()).toMatchObject({ meetings: expect.arrayContaining([
+      expect.objectContaining({ id: meeting, status: "closed", room_id: secondRoom }),
+      expect.objectContaining({ id: directEnd, status: "closed", room_id: lostRoom }),
+    ]) });
+  } finally {
+    original.close();
+    recovered.close();
+  }
+}), 30_000);
 
 test.skipIf(!binary)("真实 fork：会议存证投影拒绝改删且独立核验发现投影丢失",
   () => withFork(async ({ root, rootSession, member, owner, login, gateway }) => {
@@ -921,7 +1092,7 @@ for (const [title, scenario] of [
         service: media,
         config: { NODE_ENV: "test", MEETING_SFU_PRIVATE_URL: endpoint, MEETING_SFU_SIGNAL_URL: signalUrl,
           MEETING_SFU_KEY: key, MEETING_SFU_SECRET: secret, MEETING_SFU_MAX_SEATS: 8 },
-        workspaceScope: { async resolveCollaborationScope() { return { kind: "forbidden" }; } },
+        workspaceScope: { async resolveCollaborationScope() { return { kind: "forbidden" }; }, async hasCurrentAdminScope() { return false; } },
       }));
       await login();
       const host = { workspace: database, subject: "fixture-admin", name: "主持人", expiresAt: now + 60_000, workspaceAdmin: true };
@@ -1038,7 +1209,7 @@ test.skipIf(!binary || !chrome || !hookPort || !endpoint || !key || !secret || !
     const routes = createMeetingSfuRoutes({ service: media,
       config: { NODE_ENV: "test", MEETING_SFU_PRIVATE_URL: endpoint!, MEETING_SFU_SIGNAL_URL: signalUrl,
         MEETING_SFU_KEY: key!, MEETING_SFU_SECRET: secret!, MEETING_SFU_MAX_SEATS: 8 },
-      workspaceScope: { async resolveCollaborationScope() { return { kind: "forbidden" }; } },
+      workspaceScope: { async resolveCollaborationScope() { return { kind: "forbidden" }; }, async hasCurrentAdminScope() { return false; } },
     }).onError(handleError);
     const hook = Bun.serve({ hostname: "127.0.0.1", port: Number(hookPort), fetch: routes.fetch });
     const host = { workspace: database, subject: "fixture-host", name: "主持人", expiresAt: Date.now() + 180_000, workspaceAdmin: true };

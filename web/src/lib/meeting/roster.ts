@@ -35,7 +35,7 @@ export type RosterSession = {
 };
 
 export class RosterRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -69,8 +69,8 @@ export async function rosterRequest(path: string, options: {
     signal: controller?.signal ?? AbortSignal.timeout(10_000),
   }).finally(() => clearTimeout(timeout));
   if (!response.ok) {
-    const data = await response.json().catch(() => null) as { error?: { message?: string } } | null;
-    throw new RosterRequestError(response.status, data?.error?.message ?? "名册会议请求失败");
+    const data = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
+    throw new RosterRequestError(response.status, data?.error?.message ?? "名册会议请求失败", data?.error?.code);
   }
   return response;
 }

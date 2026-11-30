@@ -7,7 +7,8 @@
   import {
     CLAIM_ATTACHMENT_LABELS,
     CLAIM_NATURE_LABELS,
-    CLAIM_PROGRESS_LABELS,
+  CLAIM_PROGRESS_EVENT_LABELS,
+  CLAIM_PROGRESS_LABELS,
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
     formatClaimPortalTime,
@@ -466,7 +467,7 @@
       </button>
     </section>
   {:else}
-    {#if progress.stage || submitted}
+    {#if progress.stage || submitted || progress.events.length > 0}
       <section class="card" aria-label="申报进度">
         <h2>申报进度{progress.stage ? `：${CLAIM_PROGRESS_LABELS[progress.stage]}` : ""}</h2>
         {#if submission?.submittedAt || submission?.updatedAt || progress.events.length > 0}
@@ -485,7 +486,7 @@
         {#if progress.events.length > 0}
           <ol class="thread">
             {#each progress.events as event}
-              <li>{CLAIM_PROGRESS_LABELS[event.stage]} · {event.actor} · <time datetime={event.createdAt}>{formatClaimPortalTime(event.createdAt)}</time></li>
+              <li>{CLAIM_PROGRESS_EVENT_LABELS[event.stage]} · {event.actor} · <time datetime={event.createdAt}>{formatClaimPortalTime(event.createdAt)}</time></li>
             {/each}
           </ol>
         {/if}

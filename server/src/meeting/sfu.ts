@@ -16,6 +16,7 @@ import type { TrackStartOutcome } from "./evidence-recording";
 
 const ROOM_PREFIX = "ck-meeting-";
 const ROOM_SECONDS = 2 * 60 * 60;
+export const SFU_ROOM_TTL_MS = ROOM_SECONDS * 1000;
 const JOIN_TOKEN_SECONDS = 90;
 const LEASE_MS = 2 * 60_000;
 const TICK_MS = 5_000;
@@ -87,7 +88,13 @@ const denied = () => new HttpError(403, "meeting-sfu-denied", "没有权限进�
 const full = () => new HttpError(409, "meeting-sfu-capacity", "私有会议容量已满，请减少预计人数或稍后重试");
 const unavailable = () => new HttpError(503, "meeting-sfu-unavailable", "私有会议服务暂不可用，请稍后重试");
 const expired = () => new HttpError(401, "meeting-sfu-session-expired", "登录会话已过期");
+const consentRequired = () => new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
 export const rosterRoomLocked = () => new HttpError(423, "meeting-roster-locked", "会议已锁定，暂不接受新入场");
+
+function canHost(room: Room, actor: SfuActor): boolean {
+  return room.managed ? actor.workspaceAdmin === true && !actor.subject.startsWith(ROSTER_SUBJECT_PREFIX)
+    : room.host === actor.subject;
+}
 
 function permissions(role: MeetingSfuRole) {
   return {
@@ -409,7 +416,7 @@ export class PrivateMeetingSfu {
       const id = randomUUID();
       const room: Room = {
         id, seats, topology: "sfu", workspace: actor.workspace, host: actor.subject,
-        expiresAt: Math.min(endsAt, this.now() + ROOM_SECONDS * 1000), closing: false, managed, locked: false, focus: "auto",
+        expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, locked: false, focus: "auto",
         nextHand: 0, participants: new Map(), bySubject: new Map(), recording, recordingWrites: new Set(), publishedTracks: new Map(),
       };
       this.addParticipant(room, actor.subject, actor.name, "host");
@@ -442,14 +449,14 @@ export class PrivateMeetingSfu {
     const room = this.rooms.get(roomId);
     if (actor.expiresAt <= this.now()) throw expired();
     if (!room || room.closing || room.expiresAt <= this.now() || room.workspace !== actor.workspace
-      || (host && room.host !== actor.subject)) throw denied();
+      || (host && !canHost(room, actor))) throw denied();
     return room;
   }
 
   invite(actor: SfuActor, roomId: string, subject: string, role: Exclude<MeetingSfuRole, "host">) {
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
-      if (room.managed !== (role === "cohost") || (room.managed && (!actor.workspaceAdmin || subject.startsWith("roster:")))) throw denied();
+      if (room.managed !== (role === "cohost") || (room.managed && subject.startsWith(ROSTER_SUBJECT_PREFIX))) throw denied();
       const existing = room.bySubject.get(subject);
       if (existing?.revoked || existing?.role === "host" || (existing && existing.role !== role)) throw denied();
       return participantView(existing ?? this.addParticipant(room, subject, "参会人", role));
@@ -458,13 +465,12 @@ export class PrivateMeetingSfu {
 
   participants(actor: SfuActor, roomId: string) {
     const room = this.access(actor, roomId, true);
-    if (room.managed && !actor.workspaceAdmin) throw denied();
     return [...room.participants.values()].map(participantView);
   }
 
   recording(actor: SfuActor, roomId: string): boolean {
     const room = this.access(actor, roomId);
-    if (!room.bySubject.has(actor.subject)) throw denied();
+    if (!room.bySubject.has(actor.subject) && !(room.managed && canHost(room, actor))) throw denied();
     return Boolean(room.recording);
   }
 
@@ -519,9 +525,19 @@ export class PrivateMeetingSfu {
   credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
     return this.serial(async () => {
       const room = this.access(actor, roomId);
-      const participant = room.bySubject.get(actor.subject);
-      if (!participant || participant.externalSession || (room.managed
-        && participant.role !== "cohost" && !actor.workspaceAdmin)) throw denied();
+      let participant = room.bySubject.get(actor.subject);
+      if (participant?.externalSession) throw denied();
+      if (room.managed && canHost(room, actor)) {
+        if (room.recording && !participant?.recordingConsent && !consent) throw consentRequired();
+        if (!participant) {
+          if (room.participants.size >= room.seats) {
+            const idleHost = [...room.participants.values()].find((entry) => entry.role === "host" && entry.leaseUntil <= this.now());
+            if (idleHost) await this.removeRoster(room, idleHost);
+          }
+          participant = this.addParticipant(room, actor.subject, actor.name, "host");
+        }
+        participant.role = "host";
+      } else if (!participant || (room.managed && participant.role !== "cohost")) throw denied();
       if (room.locked && participant.role === "cohost" && !participant.entered) throw rosterRoomLocked();
       return this.mintCredentials(room, participant, actor, consent);
     });
@@ -534,7 +550,7 @@ export class PrivateMeetingSfu {
     const ttl = Math.min(JOIN_TOKEN_SECONDS, Math.floor((leaseExpiresAt - now) / 1000));
     if (ttl < 1) throw expired();
     if (room.managed && room.recording && !participant.recordingConsent) {
-      if (!consent) throw new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
+      if (!consent) throw consentRequired();
       await room.recording.append(`${participant.id}:consent`, "consent", now,
         { subject: actor.subject, name: actor.name, role: participant.role });
       participant.recordingConsent = true;
@@ -563,9 +579,7 @@ export class PrivateMeetingSfu {
     return this.serial(async () => {
       const room = this.access(actor, roomId);
       if (!room.managed) throw denied();
-      if (room.recording && !consent) {
-        throw new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
-      }
+      if (room.recording && !consent) throw consentRequired();
       let participant = room.bySubject.get(actor.subject);
       if (participant && !participant.externalSession) throw denied();
       if (room.locked && (!participant?.entered || participant.externalSession !== session)) throw rosterRoomLocked();
@@ -607,7 +621,7 @@ export class PrivateMeetingSfu {
   }
 
   assertRosterHost(actor: SfuActor, roomId: string) {
-    if (!this.access(actor, roomId, true).managed || !actor.workspaceAdmin) throw denied();
+    if (!this.access(actor, roomId, true).managed) throw denied();
   }
 
   rosterModeration(actor: SfuActor, roomId: string): RosterMeetingModeration {

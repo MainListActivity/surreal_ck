@@ -10,7 +10,8 @@ export type EvidenceJob = {
 };
 
 const scope = { workspace: "evidence-jobs", meeting: "finalization" };
-const keyFor = (job: EvidenceJob) => evidenceHash(evidenceJson([job.kind, job.workspace, job.meeting])).toString("hex");
+type JobKey = Pick<EvidenceJob, "kind" | "workspace" | "meeting">;
+const keyFor = (job: JobKey) => evidenceHash(evidenceJson([job.kind, job.workspace, job.meeting])).toString("hex");
 
 export class EvidenceJobs {
   private running?: Promise<void>;
@@ -19,6 +20,10 @@ export class EvidenceJobs {
 
   async enqueue(job: EvidenceJob) {
     await this.vault.create(scope, `pending/${keyFor(job)}`, evidenceJson(job));
+  }
+
+  async hasQueued(job: JobKey): Promise<boolean> {
+    return await this.vault.read(scope, `pending/${keyFor(job)}`) !== null;
   }
 
   resume() {
