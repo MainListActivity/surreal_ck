@@ -157,7 +157,10 @@ async function runSurrealCli(
   if (exitCode !== (expectFailure ? 1 : 0)) {
     throw new Error(`unexpected surreal sql exit (${exitCode}): ${stdout}\n${stderr}`);
   }
-  return `${stdout}\n${stderr}`;
+  // 公司 fork 的 SQL REPL 即使通过 stdin 接收命令，也会输出当前命名空间和数据库提示符。
+  const prompt = `${namespace}/${database}> `;
+  const output = stdout.split("\n").map((line) => line.startsWith(prompt) ? line.slice(prompt.length) : line).join("\n");
+  return `${output}\n${stderr}`;
 }
 
 function expectSuccessful(output: string): void {

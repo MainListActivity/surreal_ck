@@ -330,9 +330,10 @@ describe("Web 会议状态机（V1 网状房间）", () => {
     expect(l.terminated).toEqual(["left"]);
   });
 
-  test("聊天只送达已打开 chat-v1 的边，并记录本端消息", async () => {
+  test("关闭麦克风与摄像头也可邀请团队成员，聊天送达已打开 chat-v1 的边", async () => {
     const h = harness();
     await h.controller.create();
+    expect(await h.controller.invite(["9"])).toEqual(["9"]);
     h.setMembers([ME, HIGH]);
     await h.controller.tick();
     expect(h.controller.sendChat("你好")).toBe(0);

@@ -112,7 +112,7 @@
 
 <section aria-label="会议表决">
   <h2>会议表决</h2>
-  <button disabled={!!busy} onclick={requestRefresh}>刷新表决</button>
+  {#if !ended}<button disabled={!!busy} onclick={requestRefresh}>刷新表决</button>{/if}
   {#if !polls && !loadError}<p role="status">正在加载表决…</p>{/if}
   {#if loadError}<p role="alert">{loadError}</p>{/if}
   {#if actionError}<p role="alert">{actionError}</p>{/if}
@@ -125,7 +125,7 @@
       <p>截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <details><summary>议题版本</summary><code>{poll.version}</code></details>
       {#if poll.ballot}
-        <p>已提交：{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
+        <p role="status">表决已记入：{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
         <p>提交时间（北京时间）<time datetime={poll.ballot.at}>{formatBeijingTime(poll.ballot.at)}</time></p>
         <p>回执编号 <code>{poll.ballot.receiptNo}</code></p>
         {#if poll.ballot.note}<p>书面意见：{poll.ballot.note}</p>{/if}

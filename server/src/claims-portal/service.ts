@@ -38,6 +38,7 @@ import {
 } from "./storage";
 import {
   assertAttachmentMeta,
+  assertPlainTextAttachment,
   assertSubmissionComplete,
   normalizeDraft,
   normalizeSubmissionAmounts,
@@ -1029,6 +1030,7 @@ export class ClaimsPortalService {
     if (input.bytes.byteLength !== meta.byteSize) {
       throw new HttpError(400, "claims-attachment-size-mismatch", "附件大小与实际文件不一致，请重新上传");
     }
+    if (meta.contentType === "text/plain") assertPlainTextAttachment(input.bytes);
 
     const db = await this.getSession(input.workspaceDb);
     const submission = firstRow<SubmissionRow>(

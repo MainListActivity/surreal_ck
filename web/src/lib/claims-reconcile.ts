@@ -6,6 +6,7 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import {
   claimCsvCell,
+  CLAIM_NATURE_LABELS,
   isClaimAttachmentType,
   isClaimNature,
   publicClaimStage,
@@ -250,7 +251,8 @@ function claimItems(value: unknown): ReconClaimItem[] {
     const item = entry as Record<string, unknown>;
     return [{
       title: text(item.title),
-      nature: isClaimNature(item.nature) ? item.nature : null,
+      nature: isClaimNature(item.nature) ? item.nature
+        : text(item.nature) === CLAIM_NATURE_LABELS.subordinated ? "subordinated" : null,
       principal: num(item.principal),
       fixed_interest: num(item.fixed_interest),
       penalty: num(item.penalty),

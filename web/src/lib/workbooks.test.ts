@@ -167,6 +167,34 @@ describe("createBlank — 管理员建空白 workbook", () => {
 });
 
 describe("createFromTemplate — 从业务模板建工作簿（带类型）", () => {
+  test.each([true, false])("模板建簿遇到配额事务冲突后原样重试（包含样例：%s）", async (includeSampleData) => {
+    const writes: Array<{ sql: string; bindings?: Record<string, unknown> }> = [];
+    const conn = {
+      async query(sql: string, bindings?: Record<string, unknown>) {
+        if (!sql.startsWith("BEGIN TRANSACTION")) return [];
+        writes.push({ sql, bindings });
+        if (writes.length === 1) throw new Error("Quota admission conflicted with another transaction");
+        return [];
+      },
+    } as unknown as SurrealConn;
+    let keys = 0;
+    const store = createWorkbooksStore({ getConn: () => conn, generateKey: () => `fixture_${++keys}` });
+    const workbook = await store.createFromTemplate({
+      id: "workbook_template:items",
+      sheets: [{
+        key: "items", label: "事项", columns: [{ key: "name", label: "名称", fieldType: "text" }],
+        sampleRecords: [{ key: "example", values: { name: "示例" } }],
+      }],
+    }, "办案台账", { includeSampleData });
+    expect(workbook?.id).toBe("workbook:fixture_1");
+    expect(store.workbooks).toEqual([workbook!]);
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.sql).toBe(writes[1]?.sql);
+    expect(writes[0]?.bindings).toBe(writes[1]?.bindings);
+    expect(writes[0]?.bindings?.sampleRecords !== undefined).toBe(includeSampleData);
+    expect(keys).toBe(includeSampleData ? 3 : 2);
+  });
+
   test("列表组件缺少展示字段时在事务前拒绝整个模板", async () => {
     const { store, rec } = setup();
 

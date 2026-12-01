@@ -86,7 +86,7 @@
   let appliedInitialDraft = false;
 
   async function load(selectSaved = false) {
-    loading = true;
+    if (!saving) loading = true;
     listError = "";
     progressError = "";
     const [list, latest] = await Promise.allSettled([api.list(), api.progress()]);
@@ -128,9 +128,9 @@
       rows = [row, ...rows.filter((item) => item.id !== row.id).map((item) => (
         revising && item.id === previous?.id ? { ...item, status: "archived" as const, pinned: false } : item
       ))];
+      await load();
       select(row);
       notice = message;
-      await load();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "操作未完成，请稍后重试";
     } finally {
@@ -144,7 +144,7 @@
 
   function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!editing || !valid) return;
+    if (busy || !editing || !valid) return;
     if (!selected) return mutate(() => api.create(content), "草稿已保存");
     return revising ? change(selected, { action: "revise", content }, "更正版已发布，原公告已归档")
       : change(selected, { action: "edit", content }, "草稿已保存");
@@ -168,7 +168,9 @@
 </script>
 
 <Dialog.Root open={true} onOpenChange={(open) => { if (!open && !saving) onclose(); }}>
-  <Dialog.Content class="creditor-announcements-dialog" showCloseButton={false}>
+  <Dialog.Content class="creditor-announcements-dialog" showCloseButton={false}
+    escapeKeydownBehavior={saving ? "ignore" : "close"}
+    interactOutsideBehavior={saving ? "ignore" : "close"}>
     <header class="header">
       <div class="heading">
         <Megaphone size={22} aria-hidden="true" />
@@ -207,7 +209,7 @@
         </ul>
       </section>
 
-      <form class="workspace" onsubmit={save}>
+      <form class="workspace" aria-busy={saving} onsubmit={save}>
         {#if editing && !previewing}
           <fieldset disabled={busy}>
             <h3>{revising ? "起草更正公告" : selected ? "编辑草稿" : "起草公告"}</h3>
@@ -248,7 +250,9 @@
             <Button variant="outline" disabled={busy} onclick={() => (previewing = !previewing)}>
               {previewing ? "返回编辑" : "预览"}
             </Button>
-            <Button type="submit" disabled={busy || !valid}>{revising ? "发布更正版" : "保存草稿"}</Button>
+            <Button type="submit" class="min-w-24" disabled={busy || !valid}>
+              {saving ? (revising ? "发布中…" : "处理中…") : (revising ? "发布更正版" : "保存草稿")}
+            </Button>
             {#if revising && selected}
               {@const original = selected}
               <Button variant="ghost" disabled={busy} onclick={() => select(original)}>取消更正</Button>

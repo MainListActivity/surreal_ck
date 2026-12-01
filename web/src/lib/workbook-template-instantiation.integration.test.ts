@@ -10,6 +10,7 @@ import {
 } from "./dashboard-data";
 import { runDashboardWidgetQuery } from "./dashboard-query";
 import { createEditorStore } from "./editor-store";
+import { createMissingArchiveSheets } from "./meeting/roster-archive";
 import { searchReferenceCandidates } from "./reference-cache";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 import { buildCreateWorkbookTransaction, createWorkbooksStore } from "./workbooks";
@@ -78,6 +79,25 @@ async function setupDatabase(): Promise<{ conn: SurrealConn; inspector: Surreal 
 }
 
 describe("OIP-02 多数据表模板实例化", () => {
+  localSurrealTest("归档建表从数字开头的随机键生成可直接绑定的记录 ID", async () => {
+    const { conn, inspector } = await setupDatabase();
+    await inspector.query("CREATE workbook:archive SET name = '会议归档';").collect();
+    const keys = ["1001a", "2002b", "3003c"];
+    const created = await createMissingArchiveSheets(conn, "workbook:archive", [], "sheet:roster",
+      { generateKey: () => keys.shift()! });
+    expect(created).toMatchObject({
+      attendanceSheet: "sheet:arch_1001a", voteSheet: "sheet:arch_2002b", ballotSheet: "sheet:arch_3003c",
+      createdCount: 3, reusedCount: 0,
+    });
+    const ids = [created.attendanceSheet, created.voteSheet, created.ballotSheet];
+    const rows = await conn.query<{ id: unknown; table_name: string }>(
+      "SELECT id, table_name FROM $ids ORDER BY id;", { ids: ids.map((id) => new StringRecordId(id)) },
+    );
+    expect(rows.map((row) => [String(row.id), row.table_name])).toEqual([
+      [ids[0]!, "ent_arch_1001a"], [ids[1]!, "ent_arch_2002b"], [ids[2]!, "ent_arch_3003c"],
+    ]);
+  });
+
   localSurrealTest("固定 FOR 样例/回执保持顺序 upsert、NONE、空批次和事务回滚", async () => {
     const { inspector } = await setupDatabase();
     await inspector.query('DEFINE FUNCTION fn::current_user() { RETURN user:fixture; };').collect();

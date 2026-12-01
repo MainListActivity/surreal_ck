@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { CLAIM_PROGRESS_EVENT_LABELS } from "@surreal-ck/shared/claims-portal";
+import { CLAIM_NATURE_LABELS, CLAIM_PROGRESS_EVENT_LABELS, isClaimNature } from "@surreal-ck/shared/claims-portal";
 import { compile } from "svelte/compiler";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
@@ -23,7 +23,7 @@ describe("外部债权人门户填报", () => {
     expect(source).toContain('<fieldset class="claim-fields" disabled={formLocked}>');
     expect(source).toContain('disabled={formLocked} onclick={() => void saveDraft()}');
     expect(source).toContain("const writeBlocked = $derived(challengeRequired && !writeToken);");
-    expect(source).toContain("disabled={busy || supplementBusy || writeBlocked || attachmentsLocked}");
+    expect(source).toContain("disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}");
     expect(source).toContain("disabled={formLocked || writeBlocked} onclick={() => void submitClaim()}");
     expect(source.match(/"x-turnstile-token": writeToken/g)).toHaveLength(3);
   });
@@ -46,20 +46,32 @@ describe("外部债权人门户填报", () => {
   });
 
   test("申报附件与补正附件使用相同的格式和中文分类", () => {
-    expect(screen).toContain(".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv");
+    expect(screen).toContain(".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv,.txt,text/plain");
     expect(screen).toContain("单文件最大 20MB");
-    expect(screen.match(/accept=\{attachmentAccept\}/g)).toHaveLength(2);
+    expect(screen).toContain("accept={attachmentAccept}");
+    expect(screen).toContain("{@render attachmentPicker(attachmentType)}");
+    expect(screen).toContain("{@render attachmentPicker(replyAttachmentType, true)}");
+    expect(screen).toContain("选中文件后自动上传");
     expect(screen).toContain('CLAIM_ATTACHMENT_LABELS[item.attachmentType ?? "other"]');
     expect(screen).toContain('form.set("attachmentType", type)');
   });
 
   test("open → form：会话成功后不再重置已卸载的 open widget，write widget 独立绑定 writeToken/resetWrite", () => {
     const source = compact(screen);
-    expect(source).toContain('if (await loadSubmission()) { fillForm(submission); phase = "form"; }');
+    expect(source).toMatch(/if \(await loadSubmission\(\)\) \{ sessionExpiresAt = [^;]*; fillForm\(submission\); phase = "form"; \}/u);
     expect(source).toContain('finally { if (phase === "open") resetTurnstile(); busy = false; }');
     expect(source).toContain("bind:token={turnstileToken} bind:reset={resetTurnstile}");
     expect(source).toContain("bind:token={writeToken} bind:reset={resetWrite}");
     expect(source).toMatch(/\{#if writeBlocked\} <p class="hint">提交申报、回复补正或上传附件前，请完成安全验证。<\/p> \{:else\} <p class="ok">安全验证已通过/);
+  });
+
+  test("根据案名设置标题、标示会话有效期并展示劣后债权选项", () => {
+    expect(screen).toContain("announcement?.case_name || workspaceName");
+    expect(screen).toContain("债权申报 - 吉吉</title>");
+    expect(screen).toContain("本次会话有效至");
+    expect(screen).toContain("Object.entries(CLAIM_NATURE_LABELS)");
+    expect(CLAIM_NATURE_LABELS.subordinated).toBe("劣后债权");
+    expect(isClaimNature("subordinated")).toBe(true);
   });
 
   test("PublicTurnstile 失败时展示中文错误与重试按钮，卸载时清空 token 与 reset", () => {

@@ -173,8 +173,8 @@ export function createClaimsPortalRoutes(
   };
 
   routes.get("/api/claims-portal/:slug/:token/submission", async (c) => {
-    const { record, workspaceDb, slug } = await readPortalRecord(c);
-    return c.json({ ok: true, ...record, ...await announcementContext(workspaceDb, slug) });
+    const { record, workspaceName, workspaceDb, slug } = await readPortalRecord(c);
+    return c.json({ ok: true, ...record, workspaceName, ...await announcementContext(workspaceDb, slug) });
   });
 
   routes.get("/api/claims-portal/:slug/:token/submission.pdf", async (c) => {

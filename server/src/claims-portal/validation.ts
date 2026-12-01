@@ -1,3 +1,4 @@
+import { TextDecoder } from "node:util";
 import { isClaimAttachmentType, isClaimNature, summarizeClaimItems, type ClaimAttachmentType, type ClaimItem } from "@surreal-ck/shared/claims-portal";
 import { HttpError } from "../http-error";
 import {
@@ -169,6 +170,7 @@ const attachmentMimeByExtension: Readonly<Record<string, string>> = {
   png: "image/png",
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
+  txt: "text/plain",
   ...ATTACHMENT_OFFICE_MIME_BY_EXTENSION,
 };
 
@@ -179,7 +181,7 @@ function attachmentMime(fileName: string, contentType: unknown): string {
   const suppliedMime = typeof contentType === "string" ? contentType.trim() : contentType;
   const mime = typeof suppliedMime === "string" ? suppliedMime.split(";", 1)[0].trim().toLowerCase() : suppliedMime;
 
-  if (expectedMime && Object.hasOwn(ATTACHMENT_OFFICE_MIME_BY_EXTENSION, extension)
+  if (expectedMime && (extension === "txt" || Object.hasOwn(ATTACHMENT_OFFICE_MIME_BY_EXTENSION, extension))
       && (suppliedMime == null || suppliedMime === "" || mime === "application/octet-stream")) {
     return expectedMime;
   }
@@ -188,9 +190,23 @@ function attachmentMime(fileName: string, contentType: unknown): string {
   }
   if (typeof mime === "string" && (ALLOWED_ATTACHMENT_MIME as readonly string[]).includes(mime)) {
     const canonical = mime === "image/jpg" ? "image/jpeg" : mime === "application/csv" ? "text/csv" : mime;
-    if (dot < 0 || expectedMime === canonical) return canonical;
+    if ((dot < 0 && canonical !== "text/plain") || expectedMime === canonical) return canonical;
   }
-  throw new HttpError(400, "claims-attachment-mime-invalid", "请上传 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS 或 CSV 文件，并确认文件格式与扩展名一致");
+  throw new HttpError(400, "claims-attachment-mime-invalid", "请上传 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS、CSV 或 TXT 文件，并确认文件格式与扩展名一致");
+}
+
+export function assertPlainTextAttachment(bytes: Uint8Array): void {
+  const encodings = bytes[0] === 0xff && bytes[1] === 0xfe ? ["utf-16le"]
+    : bytes[0] === 0xfe && bytes[1] === 0xff ? ["utf-16be"]
+      : ["utf-8", "gb18030"];
+  for (const encoding of encodings) {
+    try {
+      const text = new TextDecoder(encoding, { fatal: true }).decode(bytes);
+      // TXT 没有统一魔数。按常见编码解码后，排除二进制控制字符及 PDF 文件头。
+      if (!/[^\P{Cc}\t\r\n]/u.test(text) && !text.startsWith("%PDF-")) return;
+    } catch { /* 尝试下一种文本编码。 */ }
+  }
+  throw new HttpError(400, "claims-attachment-text-invalid", "TXT 附件须为纯文本，请检查文件格式后重新上传");
 }
 
 export function assertAttachmentMeta(input: {

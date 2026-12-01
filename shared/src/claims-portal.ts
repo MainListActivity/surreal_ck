@@ -21,6 +21,7 @@ export const CLAIM_NATURE_LABELS = {
   secured: "有财产担保债权",
   construction_priority: "建设工程价款优先受偿权",
   tax: "税收债权",
+  subordinated: "劣后债权",
   other: "其他",
 } as const;
 

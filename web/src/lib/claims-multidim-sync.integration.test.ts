@@ -109,6 +109,34 @@ async function setupAdminWorkspace(): Promise<{ conn: SurrealConn; root: Surreal
 }
 
 describe("PR 2 · 债权多维表同步与破产财产分配测算（真实 SurrealDB fork）", () => {
+  localSurrealTest("部分审定优先扣除劣后子项，零审定额仍写入债权申报表", async () => {
+    const { conn, root } = await setupAdminWorkspace();
+    await root.query(`
+      CREATE creditor_roster:mixed SET subject_type = "enterprise", name = "示例债权人", identity_code = "FIXTURE1001";
+      CREATE claim_submission:mixed SET roster_id = creditor_roster:mixed, identity_code = "FIXTURE1001",
+        principal = 450000, status = "submitted", portal_stage = "decision_published", submitted_at = time::now(),
+        claim_items = [
+          { title: "货款", nature: "ordinary", principal: 400000 },
+          { title: "违约金", nature: "subordinated", principal: 50000 }
+        ];
+      CREATE claim_decision SET submission_id = claim_submission:mixed, version = 1,
+        confirmed_principal = 400000, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 50000,
+        reason = "劣后部分不予确认";
+    `).collect();
+    const { rows } = await loadReconciliation(conn);
+    expect(rows[0]?.claim_items.map((item) => item.nature)).toEqual(["ordinary", "subordinated"]);
+    let key = 0;
+    const synced = await syncClaimsToMultidimSheets(conn, { rows }, { generateKey: () => `mixed_${++key}` });
+    const claims = await conn.query<{ claim_nature: string; reviewed_amount: number }>(
+      "SELECT claim_nature, reviewed_amount FROM type::table($table) ORDER BY reviewed_amount DESC;",
+      { table: synced.claimsTableName },
+    );
+    expect(claims.map(({ claim_nature, reviewed_amount }) => [claim_nature, Number(reviewed_amount)])).toEqual([
+      ["普通债权", 400_000], ["劣后债权", 0],
+    ]);
+    expect(buildDistributionClaimsFromReconRows(rows)).toMatchObject([{ claimNature: "普通债权", confirmedAmount: 400_000 }]);
+  });
+
   localSurrealTest("同步按需建表、幂等 Upsert、升级结论重同步不重复、且可被 aggregateRows 准确聚合", async () => {
     const { conn, root } = await setupAdminWorkspace();
 

@@ -3,6 +3,7 @@
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
+  import { recordIdString } from "../../lib/record-id";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting, RosterPass } from "../../lib/meeting/roster-admin";
@@ -329,31 +330,32 @@
 
   function oneClickCreateAndBind() {
     if (archiveBusy) return;
-    if (!rosterSheet?.workbook) {
+    const workbookId = recordIdString(rosterSheet?.workbook);
+    const rosterSheetId = recordIdString(rosterSheet?.id);
+    if (!workbookId || !rosterSheetId) {
       archiveError = "无法识别当前名册所属工作簿，请刷新页面后重试。";
       return;
     }
-    const workbookId = String(rosterSheet.workbook);
     void runArchive(async () => {
       const created = await createMissingArchiveSheets(
         getSurreal(),
         workbookId,
         sheets,
-        String(rosterSheet.id),
+        rosterSheetId,
         { getWorkspaceQuotaView: () => loadWorkspaceQuota(slug).catch(() => null) },
       );
       await onSheetsCreated?.();
       const input: RosterArchiveSheets & { weightField?: string } = {
-        attendanceSheet: created.attendanceSheet,
-        voteSheet: created.voteSheet,
-        ballotSheet: created.ballotSheet,
+        attendanceSheet: String(created.attendanceSheet),
+        voteSheet: String(created.voteSheet),
+        ballotSheet: String(created.ballotSheet),
         weightField: weightField || undefined,
       };
       await api.saveArchiveConfig(meeting.id, input);
       if (disposed) return;
-      attendanceSheet = created.attendanceSheet;
-      voteSheet = created.voteSheet;
-      ballotSheet = created.ballotSheet;
+      attendanceSheet = input.attendanceSheet;
+      voteSheet = input.voteSheet;
+      ballotSheet = input.ballotSheet ?? "";
       saved = input;
       archiveNeedsBindPrompt = false;
       archiveNotice = created.createdCount > 0

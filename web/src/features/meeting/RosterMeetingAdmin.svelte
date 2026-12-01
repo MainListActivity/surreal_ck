@@ -271,13 +271,8 @@
   }
 
   function download(data: Blob) {
-    const url = URL.createObjectURL(data);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "roster-meeting-invitations.csv";
-    anchor.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    notice = "已下载邀请 CSV。访问码仅在此文件中，请妥善保管。";
+    downloadMeetingFile(data, "roster-meeting-invitations.csv");
+    notice = "已下载含身份尾号的邀请 CSV。访问码仅在此文件中，请妥善保管。";
   }
 
   function exportStatementsCsv() {

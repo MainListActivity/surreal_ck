@@ -57,6 +57,8 @@ describe("claims-multidim-sync 纯逻辑", () => {
     expect(mapClaimItemNature({ nature: "construction_priority" })).toBe("有财产担保债权");
     expect(mapClaimItemNature({ nature: "employee" })).toBe("劳动债权");
     expect(mapClaimItemNature({ nature: "tax" })).toBe("税款债权");
+    expect(mapClaimItemNature({ nature: "subordinated" })).toBe("劣后债权");
+    expect(mapClaimItemNature({ nature: "劣后债权" })).toBe("劣后债权");
     expect(mapClaimItemNature({ nature: "other", note: "约定劣后债权" })).toBe("劣后债权");
     expect(mapClaimItemNature({ nature: "other" })).toBe("普通债权");
   });
@@ -137,6 +139,42 @@ describe("claims-multidim-sync 纯逻辑", () => {
     expect(alloc.totalConfirmedCents).toBe(10_000);
     expect(alloc.itemCents).toEqual([3334, 3333, 3333]);
     expect(alloc.itemCents.reduce((a, b) => a + b, 0)).toBe(10_000);
+  });
+
+  test.each([
+    { unconfirmed: 25_000, expected: [40_000_000, 2_500_000] },
+    { unconfirmed: 50_000, expected: [40_000_000, 0] },
+    { unconfirmed: 60_000, expected: [39_000_000, 0] },
+  ])("混合申报不予确认 $unconfirmed 元时优先核减劣后子项", ({ unconfirmed, expected }) => {
+    const details = { fixed_interest: null, penalty: null, priority_claim: null, note: null };
+    const confirmed = 450_000 - unconfirmed;
+    const row = baseRow({
+      claim_items: [
+        { ...details, title: "货款", nature: "ordinary", principal: 400_000 },
+        { ...details, title: "违约金", nature: "subordinated", principal: 50_000 },
+      ],
+      latest_decision: {
+        version: 1, confirmed_principal: confirmed, confirmed_interest: 0, confirmed_penalty: 0,
+        unconfirmed_amount: unconfirmed, reason: "部分审定", published_at: null,
+      },
+    });
+    expect(allocateDecisionToItemsCents(row)).toEqual({ totalConfirmedCents: confirmed * 100, itemCents: expected });
+  });
+
+  test("劣后项扣至零后，剩余不予确认额按比例分摊给普通与优先项", () => {
+    const details = { fixed_interest: 0, penalty: 0, priority_claim: null, note: null };
+    const row = baseRow({
+      claim_items: [
+        { ...details, title: "约定劣后", nature: "other", principal: 100 },
+        { ...details, title: "货款", nature: "ordinary", principal: 300 },
+        { ...details, title: "担保", nature: "secured", principal: 600 },
+      ],
+      latest_decision: {
+        version: 1, confirmed_principal: 899.99, confirmed_interest: 0, confirmed_penalty: 0,
+        unconfirmed_amount: 100.01, reason: "部分审定", published_at: null,
+      },
+    });
+    expect(allocateDecisionToItemsCents(row)?.itemCents).toEqual([0, 30_000, 59_999]);
   });
 
   test("buildEvidenceNote 汇总分笔说明与附件名称", () => {

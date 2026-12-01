@@ -25,7 +25,7 @@ export const ATTACHMENT_OFFICE_MIME_BY_EXTENSION = {
 } as const;
 
 export const ALLOWED_ATTACHMENT_MIME = [
-  "application/pdf", "image/png", "image/jpeg", "image/jpg", "application/csv",
+  "application/pdf", "image/png", "image/jpeg", "image/jpg", "application/csv", "text/plain",
   ...Object.values(ATTACHMENT_OFFICE_MIME_BY_EXTENSION),
 ] as const;
 

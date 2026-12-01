@@ -94,11 +94,14 @@ test("逐票明细归档表识别支持 decimal/number 权重列并支持一键�
   }, "ballot")).toBe(false);
 
   const queries: string[] = [];
+  const definitions: Array<Record<string, unknown> | undefined> = [];
   let seq = 0;
   const conn: Pick<SurrealConn, "query"> = {
-    async query<T>(sql: string): Promise<T[]> {
+    async query<T>(sql: string, bindings?: Record<string, unknown>): Promise<T[]> {
       queries.push(sql);
       if (sql.includes("record::exists")) return [false] as unknown as T[];
+      definitions.push(bindings);
+      if (definitions.length === 1) throw new Error("Quota admission conflicted with another transaction");
       return [] as T[];
     },
   };
@@ -107,23 +110,46 @@ test("逐票明细归档表识别支持 decimal/number 权重列并支持一键�
     "workbook:w1",
     [ballotSheet],
     "sheet:roster",
-    { generateKey: () => `k${++seq}00000000000000` },
+    { generateKey: () => `${++seq}abcdef000000000` },
   );
   expect(result.reusedCount).toBe(1);
   expect(result.createdCount).toBe(2);
   expect(result.ballotSheet).toBe("sheet:ballot1");
-  expect(result.attendanceSheet).toMatch(/^sheet:/);
-  expect(result.voteSheet).toMatch(/^sheet:/);
-  expect(queries.at(-1)).toContain("DEFINE TABLE IF NOT EXISTS ent_arch_");
+  expect(result.attendanceSheet).toBe("sheet:arch_1abcdef000000000");
+  expect(result.voteSheet).toBe("sheet:arch_2abcdef000000000");
+  expect(String(definitions[0]?.sheetId0)).toBe(result.attendanceSheet);
+  expect(String(definitions[0]?.sheetId1)).toBe(result.voteSheet);
+  expect(queries[1]).toContain("DEFINE TABLE IF NOT EXISTS ent_arch_1abcdef000000000");
+  expect(queries[1]).toBe(queries[2]);
+  expect(definitions[0]).toBe(definitions[1]);
+  expect(seq).toBe(2);
 });
 
 test("一键创建归档多维表命中套餐配额时给出友好中文提示", async () => {
+  let writes = 0;
   const conn: Pick<SurrealConn, "query"> = {
     async query<T>(sql: string): Promise<T[]> {
       if (sql.includes("record::exists")) return [false] as unknown as T[];
+      writes++;
       throw new Error("quota-sheets-exceeded");
     },
   };
   await expect(createMissingArchiveSheets(conn, "workbook:w1", [], "sheet:roster"))
     .rejects.toThrow("当前套餐的数据表数量已达上限");
+  expect(writes).toBe(1);
+});
+
+test("归档建表持续事务冲突达到四次重试后停止", async () => {
+  let writes = 0;
+  const cause = new Error("Cannot COMMIT: Transaction conflict: fixture. This transaction can be retried");
+  const conn: Pick<SurrealConn, "query"> = {
+    async query<T>(sql: string): Promise<T[]> {
+      if (!sql.startsWith("BEGIN TRANSACTION")) return [];
+      writes++;
+      throw cause;
+    },
+  };
+  await expect(createMissingArchiveSheets(conn, "workbook:w1", [], "sheet:roster"))
+    .rejects.toMatchObject({ cause });
+  expect(writes).toBe(5);
 });

@@ -229,6 +229,8 @@
     .mark { display: none; }
     .kicker, .debtor { color: #334155; }
     .content { padding: 14px 0 0; max-width: none; }
+    .list { display: block; }
+    .list > :global(.announcement + .announcement) { margin-block-start: 18px; }
     .no-print { display: none !important; }
   }
 </style>

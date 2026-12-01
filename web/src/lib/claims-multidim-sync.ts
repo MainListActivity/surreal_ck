@@ -4,6 +4,7 @@ import {
   DISTRIBUTION_CLAIM_NATURES,
   DISTRIBUTION_SHEET_COLUMNS,
   DISTRIBUTION_SHEET_LABEL,
+  normalizeClaimNatureLabel,
   toCents,
   type ClaimsDistributionResult,
   type DistributionClaimInput,
@@ -193,19 +194,7 @@ export function mapClaimItemNature(item: {
 }): DistributionClaimNature {
   const hint = `${item.title ?? ""} ${item.priority_claim ?? ""} ${item.note ?? ""}`;
   if (/劣后/u.test(hint)) return "劣后债权";
-  switch (item.nature) {
-    case "secured":
-    case "construction_priority":
-      return "有财产担保债权";
-    case "employee":
-      return "劳动债权";
-    case "tax":
-      return "税款债权";
-    case "ordinary":
-    case "other":
-    default:
-      return "普通债权";
-  }
+  return normalizeClaimNatureLabel(item.nature ?? "");
 }
 
 export function deriveReviewStatus(row: ReconRow): ClaimsReviewStatus {
@@ -260,8 +249,8 @@ export function buildEvidenceNote(
 }
 
 /**
- * 将已发布审查结论的总确认额以整数分粒度按申报项分摊（Hamilton method），
- * 确保各分摊额之和严格等于 confirmed_principal + confirmed_interest + confirmed_penalty。
+ * 已发布的结论先从劣后项扣减不予确认金额，再以剩余申报金额为权重分摊总确认额。
+ * 全程按整数分分配，单项确认额以其申报金额为上限。
  */
 export function allocateDecisionToItemsCents(
   row: ReconRow,
@@ -279,6 +268,16 @@ export function allocateDecisionToItemsCents(
     toCents((item.principal ?? 0) + (item.fixed_interest ?? 0) + (item.penalty ?? 0)),
   );
   const weightSum = rawWeights.reduce((sum, w) => sum + w, 0);
+  const unconfirmedCents = toCents(row.latest_decision.unconfirmed_amount);
+  const deduction = Math.min(unconfirmedCents, weightSum - totalConfirmedCents);
+  if (deduction > 0) {
+    const subordinated = row.claim_items.map((item) => mapClaimItemNature(item) === "劣后债权");
+    if (subordinated.some(Boolean) && subordinated.some((isSubordinated) => !isSubordinated)) {
+      const deductions = allocateProRataCents(deduction, rawWeights.map((weight, index) => subordinated[index] ? weight : 0));
+      const remainingWeights = rawWeights.map((weight, index) => weight - deductions[index]!);
+      return { totalConfirmedCents, itemCents: allocateProRataCents(totalConfirmedCents, remainingWeights) };
+    }
+  }
   const weights = weightSum > 0 ? rawWeights : row.claim_items.map(() => 1);
   return {
     totalConfirmedCents,
@@ -549,7 +548,7 @@ function pickClaimsWorkbookAndSheets(
  * 一、债权审查结论一键同步多维表格台账：
  * - 定位或按需创建《债权人》(creditors) 与《债权申报》(claims) 多维表；
  * - 幂等 Upsert 债权人（含根据已发布 claim_decision 计算的 voting_weight）；
- * - 幂等 Upsert 债权申报（分笔按比例+最大余额法分摊核定总额，确保重复点击不产生重复行）。
+ * - 幂等 Upsert 债权申报（优先核减劣后项，再分摊审定额）。
  */
 export async function syncClaimsToMultidimSheets(
   conn: Pick<SurrealConn, "query">,

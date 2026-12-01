@@ -16,7 +16,7 @@
   } from "@lucide/svelte";
   import MediaTrackView from "./MediaTrackView.svelte";
   import type PrivateMeetingView from "./PrivateMeeting.svelte";
-  import { selectMeetingTopology } from "@surreal-ck/shared/meeting-sfu";
+  import { LEGACY_MEETING_MESH_LIMIT } from "@surreal-ck/shared/meeting-sfu";
   import GuestHostPanel from "./GuestHostPanel.svelte";
   import RosterMeetingAdmin from "./RosterMeetingAdmin.svelte";
   import { getSurreal } from "../../lib/surreal";
@@ -87,7 +87,6 @@
   let inviteSelection = $state<string[]>([]);
   let inviteNotice = $state<string | null>(null);
   let copied = $state(false);
-  let expectedSeats = $state(4);
   let sfuMaxSeats = $state(0);
   let sfuInitialRoom = $state("");
   let PrivateMeeting = $state<typeof PrivateMeetingView>();
@@ -95,7 +94,7 @@
   const workspace = $derived(getCurrentWorkspace());
   let rosterOpen = $state(false);
   let availability = $state<MeetingAvailability>(CHECKING_AVAILABILITY);
-  const dailyCreateDisabled = $derived(availability.daily === "disabled" && selectMeetingTopology("daily", expectedSeats) !== "sfu");
+  const dailyCreateDisabled = $derived(availability.daily === "disabled");
   const availabilityNotice = $derived(meetingAvailabilityNotice(availability, workspace?.role === "admin"));
   let rosterHostRoom = $state("");
 
@@ -164,12 +163,14 @@
     rosterOpen = true;
   }
 
-  function planMeeting(): void {
-    if (selectMeetingTopology("daily", expectedSeats) === "sfu") {
-      void openPrivateMeeting();
-      return;
+  function returnToTeamMeeting(): void {
+    sfuOpen = false;
+    if (sfuInitialRoom) {
+      sfuInitialRoom = "";
+      const url = new URL(window.location.href);
+      url.searchParams.delete("sfu");
+      window.history.replaceState(window.history.state, "", url);
     }
-    openPrejoin({ kind: "create" });
   }
 
   onMount(() => {
@@ -381,7 +382,7 @@
       <p>{support.reason}。请使用最新版 Chrome、Edge 或 Safari。</p>
     </div>
   {:else if sfuOpen && PrivateMeeting}
-    <PrivateMeeting initialRoom={sfuInitialRoom} initialSeats={expectedSeats} maxSeats={sfuMaxSeats} onback={() => { sfuOpen = false; }} />
+    <PrivateMeeting initialRoom={sfuInitialRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats} onback={returnToTeamMeeting} />
   {:else if rosterOpen && workspace?.role === "admin" && workspace.slug}
     {#key workspace.slug}
       <RosterMeetingAdmin slug={workspace.slug} onhost={(room) => void openPrivateMeeting(room)}
@@ -389,7 +390,7 @@
         onback={() => { rosterOpen = false; rosterHostRoom = ""; }} />
       {#if rosterHostRoom && PrivateMeeting}
         {#key rosterHostRoom}
-          <PrivateMeeting initialRoom={rosterHostRoom} initialSeats={expectedSeats} maxSeats={sfuMaxSeats}
+          <PrivateMeeting initialRoom={rosterHostRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats}
             rosterManaged onback={() => { rosterHostRoom = ""; }} />
         {/key}
       {/if}
@@ -398,7 +399,6 @@
   {:else if stage === "lobby"}
     <header class="head">
       <h1>会议</h1>
-      <p>免安装浏览器会议，与 macOS / Windows / Android 协同 App 互通（当前每场最多 4 人）。</p>
     </header>
     {#if availabilityNotice}
       <div class={`availability ${availabilityNotice.tone}`} data-testid="meeting-availability"
@@ -408,15 +408,11 @@
     {/if}
     <div class="lobby">
       <div class="card">
-        <h2>发起会议</h2>
-        <p>创建会议后可邀请工作区成员，被邀请者凭会议号加入。</p>
-        {#if sfuMaxSeats > 0}
-          <label for="meeting-expected-count">预计参会人数</label>
-          <input id="meeting-expected-count" type="number" min="1" max={Math.max(4, sfuMaxSeats)} bind:value={expectedSeats} />
-        {/if}
+        <h2>团队内部会议</h2>
+        <p>支持邀请工作区成员。关闭摄像头和麦克风也能入会进行文字合议，每场最多 {LEGACY_MEETING_MESH_LIMIT} 人。</p>
         <button class="primary" data-testid="meeting-create" disabled={dailyCreateDisabled}
-          title={dailyCreateDisabled ? MEETING_DISABLED_REASON.daily : undefined} onclick={planMeeting}>
-          <Video size={16} />立即开会
+          title={dailyCreateDisabled ? MEETING_DISABLED_REASON.daily : undefined} onclick={() => openPrejoin({ kind: "create" })}>
+          <Video size={16} />发起团队会议
         </button>
         <button data-testid="meeting-create-guest" disabled={availability.guest === "disabled"}
           title={availability.guest === "disabled" ? MEETING_DISABLED_REASON.guest : undefined}
@@ -449,9 +445,17 @@
         {/if}
       </div>
     </div>
-    {#if sfuMaxSeats > 0}
-      <button onclick={() => void openPrivateMeeting()}>创建或加入私有大会</button>
-    {/if}
+    <details class="card private-entry">
+      <summary>私有大会（实验 / 私有媒体节点）</summary>
+      {#if availability.sfu === "checking"}
+        <p role="status">正在检查私有媒体节点…</p>
+      {:else if availability.sfu !== "enabled"}
+        <p>私有媒体节点暂不可用，请先使用团队内部会议进行文字合议。</p>
+      {/if}
+      {#if availability.sfu === "enabled"}
+        <button onclick={() => void openPrivateMeeting()}>创建或加入私有大会</button>
+      {/if}
+    </details>
     {#if workspace?.role === "admin" && workspace.slug}
       <button data-testid="meeting-roster-admin" disabled={availability.roster === "disabled"}
         title={availability.roster === "disabled" ? MEETING_DISABLED_REASON.roster : undefined}
@@ -461,7 +465,7 @@
   {:else if stage === "prejoin"}
     <header class="head">
       <h1>{pending?.kind === "create" ? "发起会议" : `加入会议 ${pending?.kind === "join" ? pending.code.toUpperCase() : ""}`}</h1>
-      <p>入会前检查设备。摄像头和麦克风都可以不开，仅收听也能入会。</p>
+      <p>摄像头和麦克风默认关闭。可直接入会使用文字聊天，或按需开启设备。</p>
     </header>
     <div class="prejoin">
       <div class="preview">
@@ -484,7 +488,7 @@
         <div class="actions">
           <button onclick={cancelPrejoin}>返回</button>
           <button class="primary" data-testid="prejoin-enter" disabled={busy} onclick={enter}>
-            {busy ? "正在入会…" : local.camera ? "入会" : "纯音频入会"}
+            {busy ? "正在入会…" : "入会"}
           </button>
         </div>
         {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
@@ -667,6 +671,9 @@
     font-size: 13px;
     color: var(--text-2);
   }
+  .private-entry { display: block; }
+  .private-entry summary { cursor: pointer; font-weight: 600; }
+  .private-entry p, .private-entry button { margin-top: 10px; }
   .strong {
     font-weight: 600;
     color: var(--primary) !important;

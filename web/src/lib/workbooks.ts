@@ -23,6 +23,7 @@ import type {
 import type { SurrealConn } from "./surreal";
 import { describeWriteError } from "./workbook-data";
 import { quotaExceededMessage } from "./quota/presentation";
+import { retryConflictedTransaction } from "./quota/transaction-retry";
 import { toRecordId } from "./record-id";
 import { compileDashboardWidgetQuery } from "./dashboard-query";
 import {
@@ -655,9 +656,9 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
    * 检查，表不存在时返回 false 而不抛错。探测失败按在线处理：装配的硬化
    * 事件在表缺失时自动失效，安全方向偏向保守。
    */
-  async function detectLegacyRecordQuota(): Promise<boolean> {
+  async function detectLegacyRecordQuota(conn: Pick<SurrealConn, "query">): Promise<boolean> {
     try {
-      const result = await deps.getConn().query<boolean>(
+      const result = await conn.query<boolean>(
         "RETURN record::exists(workspace_resource_quota:current);",
       );
       // query 契约（surreal.ts）：collect()[0] 是首个语句的结果——SELECT 是
@@ -687,8 +688,9 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     state[errorScope] = null;
     let workbookId: RecordIdString;
     try {
+      const conn = deps.getConn();
       // 先探测配额模式（只读点查），再一次性构造事务；构造错误会在写入前抛出。
-      const legacyRecordQuota = await detectLegacyRecordQuota();
+      const legacyRecordQuota = await detectLegacyRecordQuota(conn);
       const transaction = buildCreateWorkbookTransaction(name, { ...options, legacyRecordQuota }, deps.generateKey);
       workbookId = transaction.workbookId;
       const { sql, bindings } = transaction;
@@ -712,7 +714,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
           }
         } catch { /* 配额读数不可用 → 引擎兜底 */ }
       }
-      await deps.getConn().query(sql, bindings);
+      await retryConflictedTransaction(() => conn.query(sql, bindings));
     } catch (err) {
       if (extractNativeQuotaError(err)) {
         // 建簿事务是 DDL：产品访问模型下只有 workspace admin 能执行（participant

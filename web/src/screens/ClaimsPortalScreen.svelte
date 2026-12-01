@@ -7,8 +7,8 @@
   import {
     CLAIM_ATTACHMENT_LABELS,
     CLAIM_NATURE_LABELS,
-  CLAIM_PROGRESS_EVENT_LABELS,
-  CLAIM_PROGRESS_LABELS,
+    CLAIM_PROGRESS_EVENT_LABELS,
+    CLAIM_PROGRESS_LABELS,
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
     formatClaimPortalTime,
@@ -35,6 +35,8 @@
   let { slug, token }: { slug: string; token: string } = $props();
 
   let announcement = $state<CreditorAnnouncementSummary | null>(null);
+  let workspaceName = $state("");
+  const caseName = $derived(announcement?.case_name || workspaceName);
   const initialAnnouncement = new AbortController();
   onMount(() => {
     void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
@@ -69,6 +71,7 @@
   };
 
   let phase = $state<"open" | "form">("open");
+  let sessionExpiresAt = $state("");
   let busy = $state(false);
   let error = $state<string | null>(null);
   let feedback = $state<string | null>(null);
@@ -82,8 +85,8 @@
   let rateAnnual = $state<number>();
   let rateSegmentsJson = $state("");
   const SEGMENTS_PLACEHOLDER = '[{"start":"2024-01-01","end":"2024-07-01","annual_rate":0.05},{"start":"2024-07-01","end":"2025-01-01","annual_rate":0.08}]';
-  const attachmentAccept = ".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv";
-  const attachmentFormatHint = "支持 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS、CSV，单文件最大 20MB。";
+  const attachmentAccept = ".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv,.txt,text/plain";
+  const attachmentFormatHint = "支持 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS、CSV 和 TXT，单文件最大 20MB。";
   const requestFailed = "请求未完成，请检查网络后重试";
   let submission = $state<ClaimPortalSubmission | null>(null);
   let attachments = $state<ClaimPortalAttachment[]>([]);
@@ -181,8 +184,10 @@
         error = await readError(res);
         return;
       }
-      applyAnnouncementContext(await res.json());
+      const body = await res.json() as { exp?: number; announcement?: CreditorAnnouncementSummary | null };
+      applyAnnouncementContext(body);
       if (await loadSubmission()) {
+        sessionExpiresAt = typeof body.exp === "number" && Number.isFinite(body.exp) ? new Date(body.exp).toISOString() : "";
         fillForm(submission);
         phase = "form";
       }
@@ -207,8 +212,10 @@
       progress?: typeof progress;
       decisions?: PublishedClaimDecision[];
       announcement?: CreditorAnnouncementSummary | null;
+      workspaceName?: string;
     };
     applyAnnouncementContext(body);
+    workspaceName = body.workspaceName ?? "";
     submission = body.submission ?? null;
     attachments = body.attachments ?? [];
     supplements = body.supplements ?? [];
@@ -421,6 +428,28 @@
   {/each}
 {/snippet}
 
+{#snippet attachmentPicker(type: ClaimAttachmentType, reply = false)}
+  <label class="file-picker">
+    <span class="secondary">{reply ? "选择并上传补正附件" : "选择并上传附件"}</span>
+    <span class="hint">{reply ? "上传后自动关联到本次回复。" : "选中文件后自动上传。"}</span>
+    <input
+      class="sr-only"
+      type="file"
+      accept={attachmentAccept}
+      disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}
+      onchange={(event) => {
+        const input = event.currentTarget;
+        void uploadAttachment(input.files?.[0], type, reply);
+        input.value = "";
+      }}
+    />
+  </label>
+{/snippet}
+
+<svelte:head>
+  <title>{caseName ? `${caseName} - ` : ""}债权申报 - 吉吉</title>
+</svelte:head>
+
 <main class="portal" lang="zh-CN">
   <header class="hero">
     <h1>债权申报</h1>
@@ -467,6 +496,9 @@
       </button>
     </section>
   {:else}
+    <p class="ok" role="status">
+      身份已核验{#if sessionExpiresAt}，本次会话有效至 <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>（北京时间）{/if}。
+    </p>
     {#if progress.stage || submitted || progress.events.length > 0}
       <section class="card" aria-label="申报进度">
         <h2>申报进度{progress.stage ? `：${CLAIM_PROGRESS_LABELS[progress.stage]}` : ""}</h2>
@@ -634,19 +666,7 @@
                 {@render attachmentOptions()}
               </select>
             </label>
-            <label>
-              选择附件
-              <input
-                type="file"
-                accept={attachmentAccept}
-                disabled={busy || supplementBusy || writeBlocked || attachmentsLocked}
-                onchange={(event) => {
-                  const input = event.currentTarget;
-                  void uploadAttachment(input.files?.[0], attachmentType);
-                  input.value = "";
-                }}
-              />
-            </label>
+            {@render attachmentPicker(attachmentType)}
           </div>
         {/if}
       </div>
@@ -708,16 +728,7 @@
                   {@render attachmentOptions()}
                 </select>
               </label>
-              <label>
-                上传并关联到本次回复
-                <input type="file" accept={attachmentAccept}
-                  disabled={busy || supplementBusy || writeBlocked || replyAttachments.length >= 20}
-                  onchange={(event) => {
-                    const input = event.currentTarget;
-                    void uploadAttachment(input.files?.[0], replyAttachmentType, true);
-                    input.value = "";
-                  }} />
-              </label>
+              {@render attachmentPicker(replyAttachmentType, true)}
             </div>
             {#each attachments as item}
               {#if item.id}
@@ -818,6 +829,11 @@
     border-radius: 10px;
     border: 1px solid var(--border, #cbd5e1);
   }
+  .file-picker { align-content: center; justify-items: start; }
+  .file-picker .secondary { padding: 10px 14px; border-radius: 10px; cursor: pointer; }
+  .file-picker:focus-within .secondary { outline: 2px solid currentColor; outline-offset: 2px; }
+  .file-picker:has(input:disabled) { opacity: 0.6; }
+  .file-picker:has(input:disabled) .secondary { cursor: default; }
   .row {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));

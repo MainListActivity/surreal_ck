@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
 import {
   clearRosterInvitation, createPublicRosterApi, parseRosterInvitation, restoreRosterInvitation,
-  rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
+  rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterPassSlot, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
 } from "./roster";
+
+function tabStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
+  const store = new Map<string, string>();
+  return {
+    getItem: (key) => store.get(key) ?? null,
+    setItem: (key, value) => { store.set(key, value); },
+    removeItem: (key) => { store.delete(key); },
+  };
+}
 
 test("邀请链接读取校对方式，兼容旧链接和缺少凭证的地址", () => {
   const fragment = new URLSearchParams({ pass: "fixture-pass", check_label: "唯一识别码", check_mode: "suffix4" });
@@ -37,6 +46,7 @@ test("公开客户端同源使用 Cookie，不发送登录或数据库凭证", a
   for (const { init } of seen) {
     expect(init?.credentials).toBe("same-origin");
     expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+    expect(new Headers(init?.headers).get("X-Roster-Pass-Slot")).toMatch(/^[a-f0-9]{12}$/u);
   }
 });
 
@@ -164,25 +174,76 @@ test("两场会议的客户端实例分别绑定会话、轮询、投票及媒�
   expect((await a.session()).meetingId).toBe(first);
 });
 
-test("sessionStorage 按 meetingId 作用域保存与恢复 #pass=，退场即清理且不串场", () => {
-  const store = new Map<string, string>();
-  const storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
-    getItem: (k) => store.get(k) ?? null,
-    setItem: (k, v) => { store.set(k, v); },
-    removeItem: (k) => { store.delete(k); },
-  };
-  const invA = { pass: "ws.passA", checkLabel: "证件号", checkMode: "suffix4" as const };
-  expect(restoreRosterInvitation(storage, invA)).toEqual(invA);
-  // 刷新前 hash 丢失但尚未核验，从 pending 恢复
-  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" })).toEqual(invA);
-  // 核验后绑定到 meetingA
-  saveRosterInvitation(storage, invA, "roster_meeting:A");
-  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" }, "roster_meeting:A")).toEqual(invA);
-  // 其他场次 B 不会读到 A 的 pass
-  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" }, "roster_meeting:B").pass).toBe("");
-  // 退场清理 A
-  clearRosterInvitation(storage, "roster_meeting:A");
-  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" }, "roster_meeting:A").pass).toBe("");
+test("会话凭证在当前标签页恢复，重新打开同一链接保留场次，不同凭证重新核验", () => {
+  const storage = tabStorage();
+  const meetingId = "roster_meeting:A";
+  const empty = parseRosterInvitation("");
+  const first = { pass: crypto.randomUUID(), checkLabel: "唯一识别码", checkMode: "suffix4" as const };
+  const second = { ...first, pass: crypto.randomUUID() };
+  const slot = rosterPassSlot(first.pass);
+  expect(slot).toMatch(/^[a-f0-9]{12}$/u);
+  expect(rosterPassSlot(second.pass)).not.toBe(slot);
+  expect(restoreRosterInvitation(storage, first)).toMatchObject({ ...first, slot, meetingId: undefined });
+  expect(restoreRosterInvitation(storage, empty)).toMatchObject({ ...first, slot, meetingId: undefined });
+  saveRosterInvitation(storage, first, meetingId);
+  expect(restoreRosterInvitation(storage, empty)).toMatchObject({ ...first, slot, meetingId });
+  expect(restoreRosterInvitation(storage, first)).toMatchObject({ ...first, slot, meetingId });
+  expect(restoreRosterInvitation(storage, second)).toMatchObject({ ...second, meetingId: undefined });
+  expect(restoreRosterInvitation(storage, empty)).toMatchObject({ ...second, meetingId: undefined });
+  expect(restoreRosterInvitation(tabStorage(), empty).meetingId).toBeUndefined();
+  storage.setItem(`roster-meeting-invitation:${meetingId}`, JSON.stringify({ ...first, meetingId, slot: rosterPassSlot(second.pass) }));
+  expect(restoreRosterInvitation(storage, first).meetingId).toBeUndefined();
+  clearRosterInvitation(storage, meetingId);
+  expect(restoreRosterInvitation(storage, empty)).toMatchObject({ pass: "", meetingId: undefined });
+});
+
+test("四个同场参会客户端刷新后仍全程使用各自的槽位", async () => {
+  const meetingId = "roster_meeting:⟨1fixture⟩";
+  const identities = new Map<string, string>();
+  const fetcher = Object.assign(async (url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url);
+    const headers = new Headers(init?.headers);
+    const slot = headers.get("X-Roster-Pass-Slot") ?? "";
+    expect(slot).toMatch(/^[a-f0-9]{12}$/u);
+    if (path.endsWith("/verify")) {
+      const { pass, check } = JSON.parse(String(init?.body)) as { pass: string; check: string };
+      expect(slot).toBe(rosterPassSlot(pass));
+      identities.set(slot, check);
+    } else {
+      expect(headers.get("X-Roster-Meeting")).toBe(encodeURIComponent(meetingId));
+    }
+    const identityHint = identities.get(slot);
+    if (path.endsWith("/receipt.pdf")) return new Response(identityHint);
+    if (path.endsWith("/raise-hand")) return new Response(null, { status: 204 });
+    return Response.json({
+      meetingId, identityHint, state: "admitted", polls: [{ title: identityHint }],
+      statements: [{ identity_hint: identityHint }], statement: { identity_hint: identityHint },
+      note: identityHint, url: identityHint, streamToken: identityHint,
+    });
+  }, { preconnect: () => {} });
+  const tabs = await Promise.all(["尾号 1001", "尾号 2002", "尾号 3003", "尾号 4004"].map(async (hint) => {
+    const storage = tabStorage();
+    const parsed = parseRosterInvitation("#" + new URLSearchParams({ pass: crypto.randomUUID() }));
+    const api = createPublicRosterApi(fetcher);
+    const session = await api.verify(parsed.pass, "", hint);
+    saveRosterInvitation(storage, parsed, session.meetingId);
+    return { storage, parsed, hint };
+  }));
+  expect(identities.size).toBe(4);
+  for (const [index, { storage, parsed, hint }] of tabs.entries()) {
+    // 两种刷新入口分别覆盖浏览器移除 hash 和重新从专属链接进入。
+    const restored = restoreRosterInvitation(storage, index % 2 ? parsed : parseRosterInvitation(""));
+    const api = createPublicRosterApi(fetcher, restored.meetingId, restored.slot);
+    expect((await api.session({ includePolls: true })).identityHint).toBe(hint);
+    expect((await api.polls())[0]?.title).toBe(hint);
+    expect((await api.vote("poll:fixture", { option: "yes" })).note).toBe(hint);
+    expect((await api.credentials()).url).toBe(hint);
+    await api.raiseHand();
+    expect((await api.streamToken()).streamToken).toBe(hint);
+    expect((await api.statements())[0]?.identity_hint).toBe(hint);
+    expect((await api.submitStatement({ kind: "question", content: "会议提问" })).statement.identity_hint).toBe(hint);
+    expect(await (await api.receipt("poll:fixture")).text()).toBe(hint);
+  }
 });
 
 test("参会端书面发言/提问接口沿用本场作用域与 Cookie", async () => {

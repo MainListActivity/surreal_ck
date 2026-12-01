@@ -12,6 +12,7 @@ import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { StringRecordId } from "surrealdb";
 import { quotaExceededMessage } from "../quota/presentation";
+import { retryConflictedTransaction } from "../quota/transaction-retry";
 import { toRecordId } from "../record-id";
 import type { SurrealConn } from "../surreal";
 import { describeWriteError } from "../workbook-data";
@@ -133,7 +134,7 @@ export function buildCreateArchiveSheetsTransaction(
   const generateKey = options.generateKey ?? randomHexKey;
   const created = specs.map((spec, index) => {
     const sheetKey = generateKey();
-    const sheetId = `sheet:${sheetKey}`;
+    const sheetId = `sheet:arch_${sheetKey}`;
     const tableName = `ent_arch_${sheetKey}`;
     return { ...spec, index, sheetId, tableName };
   });
@@ -155,7 +156,7 @@ DEFINE FIELD IF NOT EXISTS updated_at ON TABLE ${item.tableName} TYPE datetime V
 ${fieldDdl}
 ${quotaGuard}
 DEFINE EVENT OVERWRITE record_activity ON TABLE ${item.tableName} WHEN $event = "CREATE" OR $event = "UPDATE" OR $event = "DELETE" THEN { LET $verb = IF $event = "DELETE" { "record.delete" } ELSE { "record.write" }; LET $rec = IF $event = "DELETE" { $before } ELSE { $after }; CREATE activity_event CONTENT { verb: $verb, target_kind: "record", target: $rec.id }; };
-CREATE ${item.sheetId} CONTENT { workbook: $workbook, label: $label${item.index}, table_name: $tableName${item.index}, column_defs: $columnDefs${item.index} };`;
+CREATE $sheetId${item.index} CONTENT { workbook: $workbook, label: $label${item.index}, table_name: $tableName${item.index}, column_defs: $columnDefs${item.index} };`;
   });
 
   const bindings: Record<string, unknown> = {
@@ -163,6 +164,7 @@ CREATE ${item.sheetId} CONTENT { workbook: $workbook, label: $label${item.index}
   };
   const createdIds: Partial<Record<ArchiveKind, string>> = {};
   for (const item of created) {
+    bindings[`sheetId${item.index}`] = toRecordId(item.sheetId);
     bindings[`label${item.index}`] = item.label;
     bindings[`tableName${item.index}`] = item.tableName;
     bindings[`columnDefs${item.index}`] = item.columns.map(gridColumnToStoredDef);
@@ -272,7 +274,7 @@ export async function createMissingArchiveSheets(
       generateKey: options.generateKey,
     });
     try {
-      await conn.query(txn.sql, txn.bindings);
+      await retryConflictedTransaction(() => conn.query(txn.sql, txn.bindings));
     } catch (err) {
       throw new Error(formatArchiveQuotaError(err), { cause: err });
     }

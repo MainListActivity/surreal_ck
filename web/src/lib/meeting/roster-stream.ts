@@ -9,7 +9,9 @@ const RETRY_DELAYS_MS = [1_000, 2_000, 5_000, 10_000, 30_000] as const;
 const CONNECT_TIMEOUT_MS = 8_000;
 const HEARTBEAT_TIMEOUT_MS = ROSTER_STREAM_HEARTBEAT_MS * 2 + 10_000;
 
-export function rosterStreamUrl(path: string, origin = import.meta.env?.VITE_MEETING_STREAM_ORIGIN, pageOrigin = location.origin): URL {
+export function rosterStreamUrl(path: string, {
+  origin = import.meta.env?.VITE_MEETING_STREAM_ORIGIN, pageOrigin = location.origin, meetingId, slot,
+}: { origin?: string; pageOrigin?: string; meetingId?: string; slot?: string } = {}): URL {
   const url = new URL(origin?.trim() || pageOrigin);
   if (url.pathname !== "/" || url.username || url.password || url.search || url.hash) throw new Error("名册会议实时连接源无效");
   if (url.protocol === "https:") url.protocol = "wss:";
@@ -17,7 +19,10 @@ export function rosterStreamUrl(path: string, origin = import.meta.env?.VITE_MEE
   if (url.protocol !== "wss:" && (url.protocol !== "ws:" || pageOrigin.startsWith("https:"))) {
     throw new Error("名册会议实时连接协议无效");
   }
-  return new URL(path, url);
+  const stream = new URL(path, url);
+  if (meetingId) stream.searchParams.set("meeting", meetingId);
+  if (slot) stream.searchParams.set("slot", slot);
+  return stream;
 }
 
 export function rosterCookieOnStream(url: URL, pageOrigin = location.origin): boolean {

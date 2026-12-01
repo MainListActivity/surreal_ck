@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { loadMeetingAvailability, meetingAvailabilityNotice, MEETING_DISABLED_REASON, CHECKING_AVAILABILITY, type MeetingAvailabilityProbes } from "./availability";
 import { MeetingRpcError } from "./rpc";
 
@@ -54,6 +55,16 @@ describe("会议入口能力预检（JJI-015）", () => {
 
   test("检查中显示加载提示", () => {
     expect(meetingAvailabilityNotice(CHECKING_AVAILABILITY, false)?.lines).toEqual(["正在检查当前工作区的会议能力…"]);
+  });
+
+  test("团队会议使用普通入会入口，私有媒体节点位于折叠入口并提示文字合议", () => {
+    const screen = readFileSync(new URL("../../features/meeting/MeetingScreen.svelte", import.meta.url), "utf8");
+    const privateMeeting = readFileSync(new URL("../../features/meeting/PrivateMeeting.svelte", import.meta.url), "utf8");
+    expect(screen).toContain("<h2>团队内部会议</h2>");
+    expect(screen).toMatch(/data-testid="meeting-create"[^>]*onclick=\{\(\) => openPrejoin\(\{ kind: "create" \}\)\}/u);
+    expect(screen).toMatch(/<details class="card private-entry">\s*<summary>私有大会/u);
+    expect(privateMeeting).toContain("返回团队内部会议");
+    expect(privateMeeting).toContain("继续文字合议");
   });
 });
 
