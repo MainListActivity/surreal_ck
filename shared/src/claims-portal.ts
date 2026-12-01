@@ -87,6 +87,11 @@ export type ClaimPortalSubmission = {
   updatedAt: string | null;
 };
 
+export function claimReceiptNo(submissionId?: string | null): string | null {
+  const id = submissionId?.replace(/^claim_submission:/u, "");
+  return id ? `CLM-${id}` : null;
+}
+
 export type ClaimPortalAttachment = {
   id: string | null;
   submissionId: string | null;

@@ -1,4 +1,5 @@
 import { meetingErrorCode } from "./rpc";
+import { MEETING_V2_TIMEOUT_MS } from "./v2";
 
 /** 会议入口首屏能力预检：在进入设备检查前就确定各入口是否可用。 */
 export type CapabilityState = "checking" | "enabled" | "disabled" | "unknown";
@@ -33,9 +34,9 @@ export const CHECKING_AVAILABILITY: MeetingAvailability = {
 
 const PROBE_TIMEOUT_MS = 5000;
 
-function withTimeout<T>(promise: Promise<T>): Promise<T> {
+function withTimeout<T>(promise: Promise<T>, timeoutMs = PROBE_TIMEOUT_MS): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("timeout")), PROBE_TIMEOUT_MS);
+    const timer = setTimeout(() => reject(new Error("timeout")), timeoutMs);
     promise.then(resolve, reject).finally(() => clearTimeout(timer));
   });
 }
@@ -63,7 +64,7 @@ async function probe(run: () => Promise<unknown>): Promise<CapabilityState> {
 export async function loadMeetingAvailability(probes: MeetingAvailabilityProbes): Promise<MeetingAvailability> {
   const [daily, guest, sfu, roster] = await Promise.all([
     probe(probes.daily),
-    withTimeout(probes.guest()).then(
+    withTimeout(probes.guest(), MEETING_V2_TIMEOUT_MS).then(
       (value): CapabilityState => (value.guestEnabled === false ? "disabled" : "enabled"),
       stateOf,
     ),

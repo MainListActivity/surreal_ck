@@ -1,7 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { loadMeetingAvailability, meetingAvailabilityNotice, MEETING_DISABLED_REASON, CHECKING_AVAILABILITY, type MeetingAvailabilityProbes } from "./availability";
 import { MeetingRpcError } from "./rpc";
+import { createMeetingV2Rpc, fetchGuestIce, meetingV2Capability } from "./v2";
 
 const ok = async () => "meeting_v1";
 const unavailable = async () => { throw new MeetingRpcError("unavailable"); };
@@ -34,10 +35,37 @@ describe("会议入口能力预检（JJI-015）", () => {
     expect(meetingAvailabilityNotice(value, false)?.lines).not.toContain(MEETING_DISABLED_REASON.roster);
   });
 
-  test("member capability 返回 guestEnabled: false 即判访客会议未启用，不必等到入会", async () => {
-    const value = await loadMeetingAvailability(probes({ guest: async () => ({ guestEnabled: false }) }));
-    expect(value.guest).toBe("disabled");
-    expect(value.daily).toBe("enabled");
+  test("6 秒后返回 guestEnabled: false 时禁用访客会议入口", async () => {
+    const fetcher = spyOn(globalThis, "fetch").mockImplementationOnce(async (_url, init) => {
+      await Bun.sleep(6_000);
+      init?.signal?.throwIfAborted();
+      return Response.json({ version: "meeting_v2", guestEnabled: false });
+    });
+    try {
+      const value = await loadMeetingAvailability(probes({ guest: meetingV2Capability }));
+      expect(value.guest).toBe("disabled");
+      expect(value.daily).toBe("enabled");
+      expect(meetingAvailabilityNotice(value, true)?.lines).toEqual([MEETING_DISABLED_REASON.guest]);
+    } finally {
+      fetcher.mockRestore();
+    }
+  }, 12_000);
+
+  test("V2 能力、会议 RPC 和访客 ICE 均使用 10 秒超时", async () => {
+    const deadline = spyOn(AbortSignal, "timeout");
+    const fetcher = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({ version: "meeting_v2", guestEnabled: false }))
+      .mockResolvedValueOnce(Response.json({ version: "meeting_v2" }))
+      .mockResolvedValueOnce(Response.json({ iceServers: [], ttlSeconds: 60 }));
+    try {
+      expect((await meetingV2Capability()).guestEnabled).toBe(false);
+      expect(await createMeetingV2Rpc("member").capability()).toBe("meeting_v2");
+      expect((await fetchGuestIce("fixture-connection")).relay).toEqual([]);
+      expect(deadline.mock.calls).toEqual([[10_000], [10_000], [10_000]]);
+    } finally {
+      deadline.mockRestore();
+      fetcher.mockRestore();
+    }
   });
 
   test("名册以列表探测为准：SFU 关闭但名册服务可用时不禁用；未探测时按 SFU 推断", async () => {

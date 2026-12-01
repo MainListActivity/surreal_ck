@@ -101,6 +101,7 @@
   let controller: MeetingController | null = null;
   let unsubscribe: (() => void) | null = null;
   let invitationTimer: ReturnType<typeof setInterval> | null = null;
+  let membersRequest = 0;
 
   const unsubscribeMedia = media.subscribe((source, track) => {
     local = { ...local, [source]: track };
@@ -123,6 +124,18 @@
 
   function memberKey(id: string): string {
     return id.replace(/^user:/, "").replace(/^[⟨`]|[⟩`]$/g, "");
+  }
+
+  function refreshMembers(): void {
+    const requested = ++membersRequest;
+    void loadMembers(getSurreal()).then((rows) => {
+      if (requested === membersRequest) members = rows;
+    }).catch(() => undefined);
+  }
+
+  function toggleInvite(): void {
+    showInvite = !showInvite;
+    if (showInvite) refreshMembers();
   }
 
   async function refreshInvitations(): Promise<void> {
@@ -181,7 +194,7 @@
     void checkAvailability().then(() => {
       if (!sfuInitialRoom && params.get("roster") === "1" && workspace?.role === "admin") openRoster();
     });
-    void loadMembers(getSurreal()).then((rows) => (members = rows)).catch(() => undefined);
+    refreshMembers();
     void refreshInvitations();
     invitationTimer = setInterval(() => void refreshInvitations(), 10_000);
     window.addEventListener("pagehide", onPageHide);
@@ -542,7 +555,7 @@
           {/each}
         </ul>
         {#if view.isHost}
-          <button onclick={() => (showInvite = !showInvite)}><UserPlus size={14} />邀请成员</button>
+          <button onclick={toggleInvite}><UserPlus size={14} />邀请成员</button>
           {#if showInvite}
             <div class="invite-box">
               {#each inviteCandidates as member (member.id)}

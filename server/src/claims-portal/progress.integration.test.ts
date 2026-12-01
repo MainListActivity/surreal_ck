@@ -656,6 +656,9 @@ forkTest("留存 PDF 只允许本人用仍有效的令牌会话下载", async ()
   const pdf = await app.request(path(own.tokenPlaintext), request);
   expect(pdf.status).toBe(200);
   expect(pdf.headers.get("content-type")).toBe("application/pdf");
+  expect(pdf.headers.get("content-disposition")).toBe(
+    `attachment; filename="claim-receipt-CLM-own.pdf"; filename*=UTF-8''${encodeURIComponent("申报回执-CLM-own.pdf")}`,
+  );
   expect(pdf.headers.get("cache-control")).toContain("no-store");
   expect(new TextDecoder().decode((await pdf.bytes()).subarray(0, 5))).toBe("%PDF-");
   await service.revokeToken({ workspaceDb: database, tokenId: own.tokenId, actor: "admin" });

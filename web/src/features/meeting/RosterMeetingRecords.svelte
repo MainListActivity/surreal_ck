@@ -8,7 +8,7 @@
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting, RosterPass } from "../../lib/meeting/roster-admin";
   import {
-    archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, isRosterArchiveSheet,
+    archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField, isRosterArchiveSheet,
     printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
@@ -58,7 +58,8 @@
   let voteSheet = $state("");
   let ballotSheet = $state("");
   let weightField = $state("");
-  let saved = $state<(RosterArchiveSheets & { weightField?: string })>();
+  let saved = $state<RosterArchiveSheets>();
+  let savedWeightField = $state("");
   let archiveLoading = $state(true);
   let archiveBusy = $state(false);
   let archiveReady = $state(false);
@@ -70,7 +71,7 @@
   let poller: AdaptivePoller | undefined;
   let revision = 0;
   let wasOpen = false;
-  let lastLoadedWeightKey = "";
+  let weightRequest = 0;
 
   const rosterSheet = $derived(sheets.find((entry) => String(entry.id) === meeting.sheet_id));
   const weightColumns = $derived(
@@ -90,7 +91,7 @@
     saved?.attendanceSheet !== attendanceSheet
     || saved?.voteSheet !== voteSheet
     || (saved?.ballotSheet ?? "") !== ballotSheet
-    || (saved?.weightField ?? "") !== weightField,
+    || savedWeightField !== weightField,
   );
 
   // 自动统计有效出席有表决权总人数与无财产担保债权总额
@@ -105,9 +106,7 @@
     Math.max(0, ...(polls ?? []).map((poll) => poll.results.reduce((sum, r) => sum + r.weight, 0))),
   );
   const defaultTotalUnsecuredWeight = $derived(
-    weightField
-      ? (rosterWeightTotal !== null && rosterWeightTotal > 0 ? rosterWeightTotal : maxBallotWeight)
-      : defaultTotalAttendees,
+    savedWeightField ? rosterWeightTotal ?? maxBallotWeight : defaultTotalAttendees,
   );
   const effectiveTotalAttendees = $derived((() => {
     const trimmed = attendeeBasisOverride.trim();
@@ -163,28 +162,22 @@
   }
 
   async function refreshRosterWeightTotal(fieldKey: string) {
-    if (!fieldKey || !rosterSheet?.table_name) {
-      rosterWeightTotal = null;
-      return;
-    }
-    const cacheKey = `${rosterSheet.table_name}:${fieldKey}`;
-    if (lastLoadedWeightKey === cacheKey) return;
-    lastLoadedWeightKey = cacheKey;
+    const requested = ++weightRequest;
+    rosterWeightTotal = null;
+    if (!fieldKey || !rosterSheet?.table_name) return;
     try {
       const records = await getSurreal().query<Record<string, unknown>>(
         "SELECT id, $this[$field] AS weight_value FROM type::table($table) LIMIT 10001",
         { table: rosterSheet.table_name, field: fieldKey },
       );
-      if (disposed) return;
+      if (disposed || requested !== weightRequest) return;
       let sum = 0;
       for (const row of records) {
         const val = Number(row.weight_value);
         if (Number.isFinite(val) && val > 0) sum += val;
       }
       rosterWeightTotal = Math.round(sum * 100) / 100;
-    } catch {
-      if (!disposed) rosterWeightTotal = null;
-    }
+    } catch { /* 汇总不可用时沿用已投票权重口径。 */ }
   }
 
   function errorText(cause: unknown, fallback: string) {
@@ -267,11 +260,12 @@
       voteSheet = config.voteSheet ?? "";
       ballotSheet = config.ballotSheet ?? "";
       saved = attendanceSheet && voteSheet
-        ? { attendanceSheet, voteSheet, ballotSheet: ballotSheet || null, weightField: config.weightField }
+        ? { attendanceSheet, voteSheet, ballotSheet: ballotSheet || null }
         : undefined;
-      weightField = saved ? saved.weightField ?? "" : config.defaults?.weightField ?? "";
+      savedWeightField = config.weightField ?? "";
+      weightField = savedWeightField;
       archiveReady = true;
-      if (weightField) void refreshRosterWeightTotal(weightField);
+      void refreshRosterWeightTotal(savedWeightField);
     } catch (cause) { archiveError = errorText(cause, "无法加载归档配置。"); }
     finally { archiveLoading = false; }
   }
@@ -286,21 +280,29 @@
     finally { archiveBusy = false; }
   }
 
+  async function persistArchiveConfig(input: RosterArchiveSheets & { weightField?: string }, notice: string) {
+    await api.saveArchiveConfig(meeting.id, input);
+    if (disposed) return;
+    attendanceSheet = input.attendanceSheet;
+    voteSheet = input.voteSheet;
+    ballotSheet = input.ballotSheet ?? "";
+    saved = input;
+    savedWeightField = input.weightField ?? "";
+    weightField = savedWeightField;
+    archiveNeedsBindPrompt = false;
+    archiveNotice = notice;
+    void refreshRosterWeightTotal(savedWeightField);
+  }
+
   function saveConfig(event: SubmitEvent) {
     event.preventDefault();
     if (!archiveReady || !targetsAvailable) return;
-    void runArchive(async () => {
-      const input: RosterArchiveSheets & { weightField?: string } = {
-        attendanceSheet,
-        voteSheet,
-        ballotSheet: ballotSheet || null,
-        weightField: weightField || undefined,
-      };
-      await api.saveArchiveConfig(meeting.id, input);
-      saved = input;
-      archiveNeedsBindPrompt = false;
-      archiveNotice = "归档配置已保存。";
-    });
+    void runArchive(() => persistArchiveConfig({
+      attendanceSheet,
+      voteSheet,
+      ballotSheet: ballotSheet || null,
+      weightField: weightField || undefined,
+    }, "归档配置已保存。"));
   }
 
   async function performArchiveWrite() {
@@ -310,7 +312,6 @@
         attendanceSheet: written.attendanceSheet,
         voteSheet: written.voteSheet,
         ballotSheet: written.ballotSheet ?? saved?.ballotSheet ?? null,
-        weightField: saved?.weightField,
       };
       attendanceSheet = written.attendanceSheet;
       voteSheet = written.voteSheet;
@@ -349,18 +350,11 @@
         attendanceSheet: String(created.attendanceSheet),
         voteSheet: String(created.voteSheet),
         ballotSheet: String(created.ballotSheet),
-        weightField: weightField || undefined,
+        weightField: weightField || defaultRosterWeightField(weightColumns, defaults?.weightField),
       };
-      await api.saveArchiveConfig(meeting.id, input);
-      if (disposed) return;
-      attendanceSheet = input.attendanceSheet;
-      voteSheet = input.voteSheet;
-      ballotSheet = input.ballotSheet ?? "";
-      saved = input;
-      archiveNeedsBindPrompt = false;
-      archiveNotice = created.createdCount > 0
+      await persistArchiveConfig(input, created.createdCount > 0
         ? `已创建 ${created.createdCount} 张并绑定三张归档多维表（《会议签到归档》《会议表决统计》《会议逐票明细》）。`
-        : "已复用工作簿内现有三张归档多维表并完成绑定。";
+        : "已复用工作簿内现有三张归档多维表并完成绑定。");
     });
   }
 
@@ -422,10 +416,6 @@
     if (wasOpen && !open) poller?.stop();
     wasOpen = open;
     if (polls) now = Date.now();
-  });
-
-  $effect(() => {
-    if (weightField) void refreshRosterWeightTotal(weightField);
   });
 
   onMount(() => {
@@ -490,7 +480,7 @@
       </button>
     </div>
     <p class="hint">
-      口径说明：人数默认按本场已核验参会人数（与已投票数取较大值）统计；债权总额默认自动汇总名册表{weightField ? `「${weightField}」列` : "（未绑定权重字段，暂按 1 人 = 1 票计）"}，可随时手动微调基准。
+      口径说明：人数默认按本场已核验参会人数（与已投票数取较大值）统计；债权总额默认自动汇总名册表{savedWeightField ? `「${savedWeightField}」列` : "（未绑定权重字段，暂按 1 人 = 1 票计）"}，可随时手动微调基准。
     </p>
   </div>
 
