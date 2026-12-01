@@ -19,9 +19,9 @@ const attendanceFields = { meeting_id: "text", subject_id: "text", name: "text",
 const voteFields = { meeting_id: "text", poll_id: "text", title: "text", version: "text", option: "text",
   label: "text", count: "number", weight: "number", ballots: "text" };
 const ballotFields = {
-  meeting_id: "text", meeting_title: "text", poll_id: "text", poll_title: "text",
-  pass_id: "text", attendee_name: "text", identity_hint: "text",
-  option_key: "text", option_label: "text", weight: "decimal", voted_at: "date", is_final: "checkbox",
+  meeting_id: "text", poll_id: "text", poll_title: "text",
+  attendee_name: "text", identity_hint: "text",
+  option_label: "text", weight: "decimal", voted_at: "date", is_final: "checkbox",
 };
 
 const safeEntTable = /^ent_[a-z0-9_]{1,59}$/u;
@@ -202,13 +202,10 @@ export async function archiveMeeting(
         id: new RecordId(ballotTable, "meeting_" + recordDigest(meetingId, String(ballot.id))),
         values: {
           meeting_id: meetingId,
-          meeting_title: meeting.title,
           poll_id: String(ballot.poll),
           poll_title: poll?.title ?? "",
-          pass_id: passId,
           attendee_name: ballot.name,
           identity_hint: formatIdentityHint(checkValuesBySubject?.get(subjectKey), passId),
-          option_key: ballot.choice,
           option_label: optionLabel,
           weight: Number(jsonify(ballot.weight)),
           voted_at: ballot.at,

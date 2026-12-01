@@ -1812,20 +1812,17 @@ test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类�
   ).collect();
   expect(createdAnnouncement[0]?.category).toBe("resolution");
 
-  // 2. 创建第三张逐票明细归档表
+  // 2. 创建第三张逐票明细归档表（9 个高价值业务列 + 2 个系统列 = 11 物理字段）
   await root.query(`
-    UPDATE resource_quota_plan:max SET max_sheets = 10, max_fields_per_sheet = 40;
+    UPDATE resource_quota_plan:max SET max_sheets = 10;
     DEFINE TABLE ent_test_ballots SCHEMALESS;
     CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "ent_test_ballots",
       column_defs = [
         { key: "meeting_id", field_type: "text" },
-        { key: "meeting_title", field_type: "text" },
         { key: "poll_id", field_type: "text" },
         { key: "poll_title", field_type: "text" },
-        { key: "pass_id", field_type: "text" },
         { key: "attendee_name", field_type: "text" },
         { key: "identity_hint", field_type: "text" },
-        { key: "option_key", field_type: "text" },
         { key: "option_label", field_type: "text" },
         { key: "weight", field_type: "decimal" },
         { key: "voted_at", field_type: "date" },
@@ -2026,30 +2023,33 @@ test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类�
 
     // 幂等重跑归档不重复写行
     expect((await app.request(room + "/archive", { method: "POST", headers: authHeaders })).status).toBe(200);
+    const bareMeetingId = meetingId.replace(/^([^:]+):⟨(.+)⟩$/u, "$1:$2");
     const [ballotRows] = await root.query<[Array<{
-      meeting_id: string; meeting_title: string; poll_title: string; attendee_name: string;
-      identity_hint: string; option_key: string; option_label: string; weight: number; is_final: boolean;
-    }>]>("SELECT * FROM ent_test_ballots ORDER BY is_final;").collect();
+      meeting_id: string; poll_id: string; poll_title: string; attendee_name: string;
+      identity_hint: string; option_label: string; weight: number; voted_at: unknown; is_final: boolean;
+    }>]>(
+      "SELECT * FROM ent_test_ballots WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY is_final;",
+      { meeting: meetingId, bareMeeting: bareMeetingId },
+    ).collect();
     expect(ballotRows).toHaveLength(2);
-    expect(ballotRows).toEqual([
+    const stripAngles = (id: string) => id.replace(/[⟨⟩]/gu, "");
+    expect(ballotRows.map((row) => ({ ...row, meeting_id: stripAngles(row.meeting_id) }))).toEqual([
       expect.objectContaining({
-        meeting_id: meetingId,
-        meeting_title: "三表归档联调会",
+        meeting_id: stripAngles(meetingId),
+        poll_id: pollId,
         poll_title: "核查债权表",
         attendee_name: "=示例",
         identity_hint: "尾号 1234",
-        option_key: "reject",
         option_label: "反对",
         weight: 7.25,
         is_final: false,
       }),
       expect.objectContaining({
-        meeting_id: meetingId,
-        meeting_title: "三表归档联调会",
+        meeting_id: stripAngles(meetingId),
+        poll_id: pollId,
         poll_title: "核查债权表",
         attendee_name: "=示例",
         identity_hint: "尾号 1234",
-        option_key: "approve",
         option_label: "赞成",
         weight: 7.25,
         is_final: true,

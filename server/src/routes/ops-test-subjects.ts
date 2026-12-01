@@ -49,7 +49,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   now?: () => Date;
   /** 代办开通 createWorkspace（app.ts 注入真实 creator；测试注入替身）。 */
   workspaceCreator?: WorkspaceCreator;
-  /** 测试 workspace 的容量修订；缺省 env.TEST_SUBJECT_QUOTA_PLAN_REVISION ?? trial_v2。 */
+  /** 测试 workspace 的容量修订；缺省 env.TEST_SUBJECT_QUOTA_PLAN_REVISION ?? trial_v3。 */
   quotaPlanRevisionId?: string;
 }> = {}) {
   const requireOperator = input.requireOperator ?? (() => requirePlatformOperator("test.manage"));
@@ -247,7 +247,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
       }
       const revisionId = input.quotaPlanRevisionId
         ?? env.TEST_SUBJECT_QUOTA_PLAN_REVISION
-        ?? "quota_plan_revision:trial_v2";
+        ?? "quota_plan_revision:trial_v3";
       const created = await input.workspaceCreator.createWorkspace({
         subject,
         email: stored.email ?? "",

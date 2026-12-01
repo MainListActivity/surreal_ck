@@ -4,9 +4,13 @@ import {
   commercialProductRules,
   MAX_V2_LIMITS,
   MAX_V2_REVISION_KEY,
+  MAX_V3_LIMITS,
+  MAX_V3_REVISION_KEY,
   SEEDED_PLAN_LIMITS,
   TRIAL_V2_LIMITS,
   TRIAL_V2_REVISION_KEY,
+  TRIAL_V3_LIMITS,
+  TRIAL_V3_REVISION_KEY,
   type SeededPlanKey,
 } from "./quota-plan-rules";
 
@@ -117,66 +121,87 @@ export async function seedQuotaPlans(
     );
   }
 
-  // CV02：不可变的 Max 第二修订（物理口径 3/11/12），v1 保持不碰；随后把
-  // quota_plan:max 的 active_revision 收敛到 v2，使新供给工作区直接获得
-  // 可容纳破产债权模板包的额度。既有 workspace 的订阅项仍指向各自
-  // plan_revision 快照，由正常运营事件（subscription_upsert）升级。
-  const maxV2Rules = commercialProductRules(MAX_V2_LIMITS);
-  await systemDb.query(
-    `
+  // CV02：不可变修订（max_v2 / trial_v2 / max_v3 / trial_v3）。
+  // max_v1 / max_v2 / trial_v1 / trial_v2 保持不可变留存；max.active_revision
+  // 依次收敛至最新 max_v3（8 表 / 每张 14 物理字段 / 每张 100 记录），不改
+  // quota_plan:trial.active_revision，确保显式试用的产品修订门控不受影响。
+  const seedImmutableRevision = async (opts: {
+    planKey: "max" | "trial";
+    revisionKey: string;
+    revision: number;
+    templateKind: "commercial" | "trial";
+    limits: { tables: number; fields: number; records: number };
+    correlationId: string;
+    updateActiveRevision?: boolean;
+  }) => {
+    const updateSql = opts.updateActiveRevision
+      ? `
+      UPDATE type::record("quota_plan", "${opts.planKey}") SET
+        active_revision = type::record("quota_plan_revision", $revisionKey);`
+      : "";
+    await systemDb.query(
+      `
       LET $existing = (
         SELECT VALUE id FROM type::record("quota_plan_revision", $revisionKey) LIMIT 1
       );
       IF array::len($existing) = 0 {
         CREATE type::record("quota_plan_revision", $revisionKey) CONTENT {
-          plan: type::record("quota_plan", "max"),
-          revision: 2,
-          template_kind: "commercial",
+          plan: type::record("quota_plan", "${opts.planKey}"),
+          revision: ${opts.revision},
+          template_kind: "${opts.templateKind}",
           rules: $rules,
           created_by_subject: $createdBySubject,
           published_at: time::now(),
           correlation_id: $correlationId
         };
-      };
-      UPDATE type::record("quota_plan", "max") SET
-        active_revision = type::record("quota_plan_revision", $revisionKey);
+      };${updateSql}
     `,
-    {
-      revisionKey: MAX_V2_REVISION_KEY,
-      rules: maxV2Rules,
-      createdBySubject,
-      correlationId: `seed-plan-max-v2`,
-    },
-  );
+      {
+        revisionKey: opts.revisionKey,
+        rules: commercialProductRules(opts.limits),
+        createdBySubject,
+        correlationId: opts.correlationId,
+      },
+    );
+  };
 
-  // 试用容量匹配：trial 第二修订（3/11/12，与 max_v2 物理口径一致）。只新增
-  // 不可变修订，不改 quota_plan:trial.active_revision，也不改 trial_v1 与既有
-  // 试用订阅；显式试用的容量由审批产品修订引用本修订决定。
-  const trialV2Rules = commercialProductRules(TRIAL_V2_LIMITS);
-  await systemDb.query(
-    `
-      LET $existing = (
-        SELECT VALUE id FROM type::record("quota_plan_revision", $revisionKey) LIMIT 1
-      );
-      IF array::len($existing) = 0 {
-        CREATE type::record("quota_plan_revision", $revisionKey) CONTENT {
-          plan: type::record("quota_plan", "trial"),
-          revision: 2,
-          template_kind: "trial",
-          rules: $rules,
-          created_by_subject: $createdBySubject,
-          published_at: time::now(),
-          correlation_id: $correlationId
-        };
-      };
-    `,
-    {
-      revisionKey: TRIAL_V2_REVISION_KEY,
-      rules: trialV2Rules,
-      createdBySubject,
-      correlationId: `seed-plan-trial-v2`,
-    },
-  );
+  await seedImmutableRevision({
+    planKey: "max",
+    revisionKey: MAX_V2_REVISION_KEY,
+    revision: 2,
+    templateKind: "commercial",
+    limits: MAX_V2_LIMITS,
+    correlationId: "seed-plan-max-v2",
+    updateActiveRevision: true,
+  });
+
+  await seedImmutableRevision({
+    planKey: "trial",
+    revisionKey: TRIAL_V2_REVISION_KEY,
+    revision: 2,
+    templateKind: "trial",
+    limits: TRIAL_V2_LIMITS,
+    correlationId: "seed-plan-trial-v2",
+  });
+
+  await seedImmutableRevision({
+    planKey: "max",
+    revisionKey: MAX_V3_REVISION_KEY,
+    revision: 3,
+    templateKind: "commercial",
+    limits: MAX_V3_LIMITS,
+    correlationId: "seed-plan-max-v3",
+    updateActiveRevision: true,
+  });
+
+  await seedImmutableRevision({
+    planKey: "trial",
+    revisionKey: TRIAL_V3_REVISION_KEY,
+    revision: 3,
+    templateKind: "trial",
+    limits: TRIAL_V3_LIMITS,
+    correlationId: "seed-plan-trial-v3",
+  });
 
   return { planKeys: PLAN_SPECS.map((spec) => spec.planKey) };
 }

@@ -20,13 +20,16 @@ workspace database 的 `workspace_resource_quota:current`，因此不存在跨�
 > 规则执行。商业套餐修订见 `_system.quota_plan_revision`；CV02 起 Max 的
 > 默认供给修订为 `max_v2`（3 表 / 每张 11 物理字段 / 每张 12 记录，可容纳
 > 破产债权模板包：creditors 6+2 字段、claims 9+2 字段、12 条样例记录）。
-> `max_v1`（3/9/6）保持不可变留存，既有工作区订阅快照不受影响，经
-> `subscription_upsert` 指向 `max_v2` 完成升级。
+> `max_v1`（3/9/6）与 `max_v2`（3/11/12）均保持不可变留存；随后起
+> Max 的默认供给修订升级为 `max_v3`（8 表 / 每张 14 物理字段 / 每张 100 记录，
+> 可同时容纳破产债权模板包、会议名册与三表 AI 友好型会议归档），既有工作区
+> 订阅快照不受影响，经 `subscription_upsert` 指向最新修订完成升级。
 >
-> 试用同样新增不可变修订 `trial_v2`（3 表 / 每张 11 物理字段 / 每张 12 记录，
-> 与 `max_v2` 物理口径相同）。`trial_v1`（1/3/2）保持不可变留存，`quota_plan:trial`
-> 的 `active_revision` 不变，既有试用与订阅不迁移。显式七日 Pro 试用的容量
-> 由经批准的产品修订引用 `trial_v2` 决定，价格与是否启用由老板在关口决定。
+> 试用同样依次保留不可变修订 `trial_v1`（1/3/2）、`trial_v2`（3/11/12），并
+> 新增不可变修订 `trial_v3`（8 表 / 每张 14 物理字段 / 每张 100 记录，与 `max_v3`
+> 物理口径相同）。`quota_plan:trial` 的 `active_revision` 不变，既有试用与
+> 订阅不迁移。显式七日 Pro 试用的容量仍由经批准的产品修订引用决定，价格与
+> 是否启用由老板在关口决定。
 
 套餐记录位于 `resource_quota_plan:plus`、`:pro`、`:max`。数据表创建和字段变化由
 `sheet` 上的同步事件检查；记录创建和删除由每张动态实体表自己的

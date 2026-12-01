@@ -28,13 +28,13 @@ test("浏览器按数据表 ID 解析物理表，再分页读取本场会议的�
       return result as T[];
     },
   };
-  const table = await readRosterArchive(conn, "roster_meeting:a", "sheet:a", "vote");
+  const table = await readRosterArchive(conn, "roster_meeting:⟨1m9fl⟩", "sheet:a", "vote");
   expect(String(calls[0]?.bindings?.sheet)).toBe("sheet:a");
   expect(calls.slice(1).map(({ bindings }) => bindings)).toEqual([
-    { table: "ent_votes", meeting: "roster_meeting:a", limit: 500, offset: 0 },
-    { table: "ent_votes", meeting: "roster_meeting:a", limit: 500, offset: 500 },
+    { table: "ent_votes", meeting: "roster_meeting:⟨1m9fl⟩", bareMeeting: "roster_meeting:1m9fl", limit: 500, offset: 0 },
+    { table: "ent_votes", meeting: "roster_meeting:⟨1m9fl⟩", bareMeeting: "roster_meeting:1m9fl", limit: 500, offset: 500 },
   ]);
-  expect(calls[1]?.sql).toContain("WHERE meeting_id = $meeting ORDER BY id");
+  expect(calls[1]?.sql).toContain("WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY id");
   expect(table.rows).toHaveLength(501);
   const csv = buildRosterArchiveCsv(table);
   expect(csv).toStartWith("\uFEFFmeeting_id,poll_id,title,version,option,label,count,weight,ballots\r\n");
@@ -61,6 +61,28 @@ test("逐票明细归档表识别支持 decimal/number 权重列并支持一键�
     table_name: "ent_arch_b1",
     column_defs: ARCHIVE_SHEET_SPECS.ballot.columns.map((c) => ({ key: c.key, field_type: c.fieldType })),
   };
+  expect(ARCHIVE_SHEET_SPECS.ballot.columns.map((c) => c.key)).toEqual([
+    "meeting_id",
+    "poll_id",
+    "poll_title",
+    "attendee_name",
+    "identity_hint",
+    "option_label",
+    "weight",
+    "voted_at",
+    "is_final",
+  ]);
+  expect(Object.keys(archiveFields.ballot)).toEqual([
+    "meeting_id",
+    "poll_id",
+    "poll_title",
+    "attendee_name",
+    "identity_hint",
+    "option_label",
+    "weight",
+    "voted_at",
+    "is_final",
+  ]);
   expect(isRosterArchiveSheet(ballotSheet, "ballot")).toBe(true);
   expect(isRosterArchiveSheet({
     ...ballotSheet,

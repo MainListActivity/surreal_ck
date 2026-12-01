@@ -100,3 +100,14 @@ export const MAX_V2_LIMITS = { tables: 3, fields: 11, records: 12 } as const;
  */
 export const TRIAL_V2_REVISION_KEY = "trial_v2";
 export const TRIAL_V2_LIMITS = { tables: 3, fields: 11, records: 12 } as const;
+
+/**
+ * CV02 第三修订：支持三表 AI 友好会议归档（含 9 业务列 + 2 系统列 = 11 物理字段的
+ * 逐票明细表，与现有 3 张基础表/归档表共存，共计 8 表额度冗余安全边界）与日常破产案件记录容量。
+ * max_v1 / max_v2 / trial_v1 / trial_v2 保持不可变留存。
+ */
+export const MAX_V3_REVISION_KEY = "max_v3";
+export const MAX_V3_LIMITS = { tables: 8, fields: 14, records: 100 } as const;
+
+export const TRIAL_V3_REVISION_KEY = "trial_v3";
+export const TRIAL_V3_LIMITS = { tables: 8, fields: 14, records: 100 } as const;

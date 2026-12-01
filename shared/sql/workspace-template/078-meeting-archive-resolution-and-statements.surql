@@ -102,9 +102,9 @@ DEFINE API OVERWRITE '/internal/roster-meeting/archive'
         };
       } ELSE IF $ballot != NONE AND record::tb($id) = $ballot.table_name {
         UPSERT $id MERGE {
-          meeting_id: $meeting_id, meeting_title: $row.meeting_title, poll_id: $row.poll_id, poll_title: $row.poll_title,
-          pass_id: $row.pass_id, attendee_name: $row.attendee_name, identity_hint: $row.identity_hint,
-          option_key: $row.option_key, option_label: $row.option_label, weight: $row.weight,
+          meeting_id: $meeting_id, poll_id: $row.poll_id, poll_title: $row.poll_title,
+          attendee_name: $row.attendee_name, identity_hint: $row.identity_hint,
+          option_label: $row.option_label, weight: $row.weight,
           voted_at: $row.voted_at, is_final: $row.is_final
         };
       };
@@ -113,9 +113,9 @@ DEFINE API OVERWRITE '/internal/roster-meeting/archive'
       LET $id = <record>$entry.id;
       LET $row = <object>$entry.values;
       UPSERT $id MERGE {
-        meeting_id: $meeting_id, meeting_title: $row.meeting_title, poll_id: $row.poll_id, poll_title: $row.poll_title,
-        pass_id: $row.pass_id, attendee_name: $row.attendee_name, identity_hint: $row.identity_hint,
-        option_key: $row.option_key, option_label: $row.option_label, weight: $row.weight,
+        meeting_id: $meeting_id, poll_id: $row.poll_id, poll_title: $row.poll_title,
+        attendee_name: $row.attendee_name, identity_hint: $row.identity_hint,
+        option_label: $row.option_label, weight: $row.weight,
         voted_at: $row.voted_at, is_final: $row.is_final
       };
     };

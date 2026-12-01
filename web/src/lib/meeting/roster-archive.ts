@@ -41,9 +41,9 @@ export const archiveFields = {
     label: "text", count: "number", weight: "number", ballots: "text",
   },
   ballot: {
-    meeting_id: "text", meeting_title: "text", poll_id: "text", poll_title: "text",
-    pass_id: "text", attendee_name: "text", identity_hint: "text",
-    option_key: "text", option_label: "text", weight: "decimal",
+    meeting_id: "text", poll_id: "text", poll_title: "text",
+    attendee_name: "text", identity_hint: "text",
+    option_label: "text", weight: "decimal",
     voted_at: "date", is_final: "checkbox",
   },
 };
@@ -81,13 +81,10 @@ export const ARCHIVE_SHEET_SPECS: Record<ArchiveKind, { label: string; columns: 
     label: "《会议逐票明细》",
     columns: [
       { key: "meeting_id", label: "会议ID", fieldType: "text" },
-      { key: "meeting_title", label: "会议名称", fieldType: "text" },
       { key: "poll_id", label: "议题ID", fieldType: "text" },
       { key: "poll_title", label: "议题名称", fieldType: "text" },
-      { key: "pass_id", label: "参会凭证ID", fieldType: "text" },
       { key: "attendee_name", label: "债权人/参会人", fieldType: "text" },
       { key: "identity_hint", label: "身份尾号", fieldType: "text" },
-      { key: "option_key", label: "选项标识", fieldType: "text" },
       { key: "option_label", label: "表决选项", fieldType: "text" },
       { key: "weight", label: "表决权数额", fieldType: "decimal" },
       { key: "voted_at", label: "投票时间", fieldType: "date" },
@@ -301,12 +298,13 @@ export async function readRosterArchive(
     "SELECT table_name FROM $sheet", { sheet: new StringRecordId(sheetId) },
   );
   if (!sheet?.table_name) throw new Error("找不到对应的归档数据表。");
+  const bareMeeting = meeting.replace(/^([^:]+):⟨(.+)⟩$/u, "$1:$2");
   const rows: ArchiveTable["rows"] = [];
   const limit = 500;
   for (let offset = 0; ; offset += limit) {
     const page = await conn.query<Record<string, unknown>>(
-      "SELECT * FROM type::table($table) WHERE meeting_id = $meeting ORDER BY id LIMIT $limit START $offset",
-      { table: sheet.table_name, meeting, limit, offset },
+      "SELECT * FROM type::table($table) WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY id LIMIT $limit START $offset",
+      { table: sheet.table_name, meeting, bareMeeting, limit, offset },
     );
     rows.push(...page);
     if (page.length < limit) break;
