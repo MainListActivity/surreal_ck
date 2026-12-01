@@ -80,7 +80,7 @@
   let selectedPlanId = $state("");
   let billingAccount = $state("");
   let overrideRuleKey = $state("");
-  let overrideLimit = $state("");
+  let overrideLimit = $state<number | string | null>("");
   let overrideUnlimited = $state(false);
   let overrideExpiresAt = $state("");
   let preflight = $state<QuotaOpsIntentPreflightView | null>(null);
@@ -108,13 +108,19 @@
     selectedAction?.kind === "override_schedule"
       || selectedAction?.kind === "drift_to_override",
   );
+  const parsedOverrideLimit = $derived(Number(overrideLimit));
+  const validOverrideLimit = $derived(
+    String(overrideLimit ?? "").trim() !== ""
+    && Number.isFinite(parsedOverrideLimit)
+    && parsedOverrideLimit >= 0,
+  );
   const canPreflight = $derived(Boolean(
     selectedAction
     && customerReason.trim()
     && operatorReason.trim()
     && requestId.trim()
     && (!requiresPlan || (selectedPlanId && billingAccount.trim()))
-    && (!requiresOverride || (overrideRuleKey.trim() && (overrideUnlimited || overrideLimit.trim())))
+    && (!requiresOverride || (overrideRuleKey.trim() && (overrideUnlimited || validOverrideLimit)))
     && (
       selectedAction?.kind !== "subscription_end"
       || detail?.operator.current_subscription
@@ -188,7 +194,7 @@
           action: "replace",
           limit: overrideUnlimited
             ? { kind: "unlimited" }
-            : { kind: "finite", value: Number(overrideLimit) },
+            : { kind: "finite", value: parsedOverrideLimit },
         }],
         ...(overrideExpiresAt ? { expires_at: toIso(overrideExpiresAt) } : {}),
       };
