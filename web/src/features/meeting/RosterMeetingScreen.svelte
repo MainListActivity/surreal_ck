@@ -16,6 +16,7 @@
     type parseRosterInvitation, type RosterSession,
   } from "../../lib/meeting/roster";
   import { isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
+  import { connectRosterStream, rosterCookieOnStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
 
   let { pass, checkLabel, checkMode }: ReturnType<typeof parseRosterInvitation> = $props();
@@ -50,9 +51,11 @@
   let room: Room | undefined;
   let stopped = false;
   let poller: AdaptivePoller | undefined;
+  let stream: RosterStream | undefined;
   let ballotRevision = 0;
   let allowJoin = $state(true);
-  let renewAt = 0;
+  let mediaTimer: ReturnType<typeof setTimeout> | undefined;
+  let syncingMedia = false;
   let leaseUntil = 0;
 
   function restoreMeetingId() {
@@ -94,6 +97,7 @@
   }
 
   function detach() {
+    clearTimeout(mediaTimer);
     const current = room;
     room = undefined;
     tracks = [];
@@ -126,6 +130,7 @@
       allowJoin = false;
       detach();
       poller?.stop();
+      stream?.stop();
     } else if (focusChanged && room) reconcile(room);
     return true;
   }
@@ -182,18 +187,24 @@
 
   function updateLease(deadline: number) {
     leaseUntil = deadline;
-    // 为最长 12 秒的会话同步间隔和网络往返预留续租时间。
-    renewAt = Math.min(Date.now() + 30_000, deadline - 25_000);
+    scheduleMedia(Math.max(1_000, Math.min(30_000, deadline - Date.now() - 25_000)));
+  }
+
+  function scheduleMedia(delay: number) {
+    clearTimeout(mediaTimer);
+    mediaTimer = setTimeout(() => { void syncMedia(); }, delay);
+  }
+
+  function mediaCredentials() {
+    return stream?.online ? stream.renewMedia(consent) : api.credentials(consent);
   }
 
   async function join() {
-    if (needsConsent) return;
-    const grant = await api.credentials(consent);
+    const grant = await mediaCredentials();
     if (stopped || exit || !allowJoin) return;
     if (grant.role !== "listener") throw new Error("名册会议仅允许接收媒体");
     const current = new Room({ adaptiveStream: true, dynacast: true, reconnectPolicy: { nextRetryDelayInMs: () => null } });
     room = current;
-    updateLease(grant.leaseExpiresAt);
     for (const event of [RoomEvent.TrackPublished, RoomEvent.TrackUnpublished, RoomEvent.TrackMuted,
       RoomEvent.TrackUnmuted, RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed, RoomEvent.ParticipantConnected,
       RoomEvent.ParticipantDisconnected, RoomEvent.ActiveSpeakersChanged, RoomEvent.Reconnected] as const) {
@@ -206,7 +217,7 @@
     current.on(RoomEvent.Disconnected, () => {
       if (room !== current) return;
       handleMediaDisconnect();
-      poller?.nudge();
+      requestRefresh();
     });
     try {
       await current.connect(grant.url, grant.token, { autoSubscribe: false, maxRetries: 0 });
@@ -217,6 +228,7 @@
     if (room !== current) return;
     allowJoin = false;
     connected = true;
+    updateLease(grant.leaseExpiresAt);
     mediaDisconnected = false;
     error = "";
     needsAudio = !current.canPlaybackAudio;
@@ -226,54 +238,103 @@
 
   function applyBallot(id: string, ballot: RosterBallot) {
     ballotRevision++;
-    polls = polls?.map((poll) => poll.id === id ? { ...poll, ballot } : poll);
+    polls = polls?.map((poll) => poll.id === id && (!poll.ballot || Date.parse(poll.ballot.at) <= Date.parse(ballot.at))
+      ? { ...poll, ballot } : poll);
   }
 
   async function syncMedia() {
+    if (stopped || exit || session?.state !== "admitted" || needsConsent || syncingMedia) return;
     const current = room;
+    if (!current && !allowJoin) return;
+    if (current && Date.now() >= leaseUntil) { handleMediaDisconnect(); return; }
+    syncingMedia = true;
     try {
-      if (!current && allowJoin) await join();
-      else if (current && Date.now() >= renewAt) {
-        const grant = await api.credentials(consent);
+      if (!current) await join();
+      else {
+        const grant = await mediaCredentials();
         if (room === current) updateLease(grant.leaseExpiresAt);
       }
     } catch (cause) {
-      if (!isTerminalPollingError(cause)) throw cause;
-      // 媒体授权与表决会话独立。暂停自动连接后继续同步会话，以接收结会状态与回执。
-      if (!stopped && (current ? room === current : allowJoin)) handleMediaDisconnect();
+      if (stopped || exit) return;
+      if (current) {
+        if (room !== current) return;
+        if (isTerminalPollingError(cause) || Date.now() >= leaseUntil) handleMediaDisconnect();
+        else scheduleMedia(Math.min(10_000, leaseUntil - Date.now()));
+      } else if (allowJoin) {
+        if (isTerminalPollingError(cause)) handleMediaDisconnect();
+        else {
+          error = rosterErrorText(cause, "暂无法加入会议，正在等待媒体服务。");
+          if (stream?.online && !(cause instanceof RosterRequestError && (cause.status === 409 || cause.status === 423))) {
+            scheduleMedia(6_000);
+          }
+        }
+      }
+    } finally {
+      syncingMedia = false;
     }
   }
 
-  async function poll() {
-    if (stopped || busy || (exit && !session?.canReadReceipt) || (pass && !session)) return;
+  function sessionDenied() {
+    if (!session) return;
+    syncError = "";
+    polls = [];
+    applySession({ ...session, state: "revoked" });
+  }
+
+  function startStream(meetingId: string) {
+    stream = connectRosterStream<{ type: "snapshot"; session: RosterSession; polls: RosterPoll[] }>({
+      async url(signal) {
+        const url = rosterStreamUrl("/api/meeting/roster/stream");
+        url.searchParams.set("meeting", meetingId);
+        if (!rosterCookieOnStream(url)) {
+          const { streamToken } = await api.streamToken(signal);
+          url.searchParams.set("token", streamToken);
+        }
+        return url;
+      },
+      onOnline: () => poller?.stop(),
+      onFallback: () => poller?.restart(),
+      onDenied: sessionDenied,
+      onSnapshot(frame) {
+        if (frame.session?.meetingId !== meetingId || !Array.isArray(frame.polls) || !applySession(frame.session)) return;
+        polls = frame.polls;
+        syncError = "";
+        if (!room) void syncMedia();
+        return !!exit;
+      },
+    });
+  }
+
+  function requestRefresh() {
+    if (stopped || exit || !session) return;
+    if (stream?.online) stream.refresh();
+    else poller?.nudge();
+  }
+
+  async function poll(signal: AbortSignal) {
+    if (stopped || signal.aborted || busy || exit || stream?.online || (pass && !session)) return;
     const requestedBallotRevision = ballotRevision;
     try {
-      const { polls: nextPolls, ...next } = await api.session({ includePolls: true });
-      if (stopped || busy) return;
+      const { polls: nextPolls, ...next } = await api.session({ includePolls: true, signal });
+      if (stopped || signal.aborted || busy) return;
       if (!applySession(next)) return;
       syncError = "";
       if (exit || requestedBallotRevision === ballotRevision) polls = nextPolls ?? [];
-      if (!exit && next.state === "admitted") await syncMedia();
-    } catch (cause) {
-      if (stopped || busy) return;
-      if (isTerminalPollingError(cause) && session) {
-        syncError = "";
-        polls = [];
-        if (session.ended) error = "参会会话已失效，请查看已下载的表决回执。";
-        else applySession({ ...session, state: "revoked" });
-      } else if (session?.state === "admitted" && !room && allowJoin) {
-        error = cause instanceof RosterRequestError && cause.status === 423 ? cause.message : "暂无法加入会议，正在等待媒体服务。";
-      } else {
-        syncError = "暂时无法同步会议状态，请稍后重试。";
+      if (!exit) {
+        if (!stream) startStream(next.meetingId);
+        else if (!room) void syncMedia();
       }
-      if (room && Date.now() >= leaseUntil) handleMediaDisconnect();
+    } catch (cause) {
+      if (stopped || signal.aborted || busy) return;
+      if (isTerminalPollingError(cause)) sessionDenied();
+      else syncError = "暂时无法同步会议状态，请稍后重试。";
       throw cause;
     }
   }
 
   function pollInterval() {
-    if (exit || session?.ended || (pass && !session)) return null;
-    if (!session || session.state === "waiting") return 4_000;
+    if (!session || exit || session.ended || stream?.online) return null;
+    if (session.state === "waiting") return 4_000;
     if (allowJoin && !room && !needsConsent) return 3_000;
     const now = Date.now();
     return polls?.some(({ deadline }) => !isPollClosed(deadline, now)) ? 6_000 : 12_000;
@@ -291,13 +352,13 @@
       if (!stopped) {
         code = check = "";
         applySession(next);
+        startStream(next.meetingId);
       }
     } catch (cause) {
       if (!stopped) error = rosterVerifyMessage(cause);
     } finally {
       if (!session && !stopped) resetTurnstile();
       busy = false;
-      if (session) poller?.nudge();
     }
   }
 
@@ -307,6 +368,7 @@
     if (!pass) poller.nudge();
     return () => {
       stopped = true;
+      stream?.stop();
       detach();
       poller?.destroy();
     };
@@ -328,7 +390,7 @@
     {/if}
     {#if needsConsent}
       <p>本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
-      <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => poller?.nudge()} /> 我已知情并确认进入录制会议</label>
+      <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void syncMedia()} /> 我已知情并确认进入录制会议</label>
     {/if}
     {#if session.state === "waiting"}
       <p role="status">正在等候主持人准入，请保持此页面打开。</p>
@@ -362,7 +424,7 @@
         {#if mediaDisconnected}
           <p role="alert">音视频已断开，表决仍可正常提交并下载回执；如需举手发言请先点击重新连接</p>
         {/if}
-        <button onclick={() => { error = ""; allowJoin = true; poller?.nudge(); }}>重新连接</button>
+        <button onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>重新连接</button>
       {/if}
     {/if}
   {:else if pass}
@@ -377,7 +439,7 @@
   {/if}
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
     {#key session.meetingId}
-      <RosterMeetingPolls {api} {polls} ended={!!session.ended} onrefresh={() => poller?.nudge()} onvote={applyBallot} />
+      <RosterMeetingPolls {api} {polls} ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
     {/key}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}

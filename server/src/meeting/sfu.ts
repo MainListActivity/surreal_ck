@@ -10,7 +10,7 @@ import {
   type RosterMeetingModeration,
 } from "@surreal-ck/shared";
 import { jwtVerify } from "jose";
-import { AccessToken, RoomServiceClient, TrackSource, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient, TrackSource, type EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
 import { HttpError } from "../http-error";
 import type { TrackStartOutcome } from "./evidence-recording";
 
@@ -34,6 +34,7 @@ export type RosterSfuEvent = {
   key: string;
 };
 type RosterEventSink = (event: RosterSfuEvent) => Promise<void>;
+type RosterRoomChange = (audience: "admin" | "all") => void;
 type Presence = {
   roomId: string;
   workspace: string;
@@ -49,6 +50,8 @@ type Room = MeetingSfuRoom & {
   host: string;
   closing: boolean;
   managed: boolean;
+  onRosterChange?: RosterRoomChange;
+  egressStatus?: Map<string, EgressStatus>;
   recording?: RoomRecording;
   recordingWrites: Set<Promise<void>>;
   dailyRecording?: Awaited<ReturnType<DailyRecording>>;
@@ -238,6 +241,39 @@ export class PrivateMeetingSfu {
     return presence.roomId;
   }
 
+  observeRosterRoom(event: WebhookEvent): void {
+    const name = event.room?.name || event.egressInfo?.roomName;
+    if (!name?.startsWith(ROOM_PREFIX)) return;
+    const room = this.rooms.get(name.slice(ROOM_PREFIX.length));
+    if (!room?.onRosterChange || room.closing) return;
+    switch (event.event) {
+      case "room_finished":
+        // 释放失效的媒体房间，由主持人决定是否重新开启媒体。
+        room.closing = true;
+        room.onRosterChange("all");
+        break;
+      case "room_started":
+        room.onRosterChange("all");
+        break;
+      case "egress_started":
+      case "egress_updated":
+      case "egress_ended":
+        if (event.egressInfo?.egressId) {
+          const { egressId, status } = event.egressInfo;
+          const statuses = room.egressStatus ??= new Map();
+          if (statuses.get(egressId) !== status) {
+            statuses.set(egressId, status);
+            room.onRosterChange("all");
+          }
+        }
+        break;
+      case "participant_joined":
+      case "participant_left":
+        room.onRosterChange("admin");
+        break;
+    }
+  }
+
   observeRecording(event: WebhookEvent) {
     const name = event.room?.name;
     if (!name?.startsWith(ROOM_PREFIX)) return;
@@ -349,6 +385,7 @@ export class PrivateMeetingSfu {
   }
 
   private async closeRoom(room: Room): Promise<void> {
+    if (!room.closing) room.onRosterChange?.("all");
     room.closing = true;
     for (const participant of room.participants.values()) participant.closeSignal?.();
     const daily = room.recording && room.dailyRecording;
@@ -401,12 +438,13 @@ export class PrivateMeetingSfu {
     return this.createRoom(actor, seats, false);
   }
 
-  startRoster(actor: SfuActor, seats: number, endsAt?: number, recording?: RoomRecording) {
+  startRoster(actor: SfuActor, seats: number, endsAt?: number, recording?: RoomRecording, onChange?: RosterRoomChange) {
     if (recording && !this.recordTrack) throw unavailable();
-    return this.createRoom(actor, seats, true, endsAt, recording);
+    return this.createRoom(actor, seats, true, endsAt, recording, onChange);
   }
 
-  private createRoom(actor: SfuActor, seats: number, managed: boolean, endsAt = Infinity, recording?: RoomRecording) {
+  private createRoom(actor: SfuActor, seats: number, managed: boolean, endsAt = Infinity, recording?: RoomRecording,
+    onRosterChange?: RosterRoomChange) {
     return this.serial(async () => {
       await this.initialize();
       if (Math.min(actor.expiresAt, endsAt) <= this.now()) throw expired();
@@ -416,7 +454,7 @@ export class PrivateMeetingSfu {
       const id = randomUUID();
       const room: Room = {
         id, seats, topology: "sfu", workspace: actor.workspace, host: actor.subject,
-        expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, locked: false, focus: "auto",
+        expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, onRosterChange, locked: false, focus: "auto",
         nextHand: 0, participants: new Map(), bySubject: new Map(), recording, recordingWrites: new Set(), publishedTracks: new Map(),
       };
       this.addParticipant(room, actor.subject, actor.name, "host");
@@ -562,7 +600,9 @@ export class PrivateMeetingSfu {
     });
     jwt.addGrant({ room: ROOM_PREFIX + room.id, roomJoin: true, ...permissions(participant.role) });
     const token = await jwt.toJwt();
+    const joinedRoster = participant.externalSession && participant.leaseUntil <= now;
     participant.leaseUntil = leaseExpiresAt;
+    if (joinedRoster) room.onRosterChange?.("admin");
     return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role };
   }
 
@@ -680,6 +720,7 @@ export class PrivateMeetingSfu {
   }
 
   private async removeRoster(room: Room, target: SfuParticipant): Promise<void> {
+    if (!target.revoked && target.externalSession) room.onRosterChange?.("admin");
     target.revoked = true;
     target.leaseUntil = 0;
     await this.upstream(() => this.dropParticipant(room, target));

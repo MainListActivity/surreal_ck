@@ -6,7 +6,6 @@ import {
 } from "@surreal-ck/shared";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
-import { upgradeWebSocket } from "hono/bun";
 import { WebhookReceiver } from "livekit-server-sdk";
 import { z } from "zod";
 import { env, type ServerEnv } from "../env";
@@ -16,6 +15,7 @@ import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease } from 
 import { requireOidc } from "../middleware/oidc";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { upgradeWebSocket } from "../websocket";
 
 const apiPath = "/api/meeting/sfu";
 const rtcPath = `${MEETING_SFU_SIGNAL_PATH}/rtc`;
@@ -197,6 +197,7 @@ export function createMeetingSfuRoutes({
         const raw = await c.req.text();
         const event = await webhook.receive(raw, auth).catch(() => undefined);
         if (!event) return c.body(null, 403);
+        sfu.observeRosterRoom(event);
         const roomId = sfu.observeLiveKitPresence(event);
         if (roomId && !await sfu.flushRosterEvents(roomId)) return c.body(null, 503);
         await sfu.observeRecording(event);

@@ -6,7 +6,7 @@ export type AdaptivePoller = {
 };
 
 type Options = {
-  refresh: () => Promise<unknown>;
+  refresh: (signal: AbortSignal) => Promise<unknown>;
   getIntervalMs: () => number | null;
   isTerminalError?: (cause: unknown) => boolean;
 };
@@ -27,7 +27,7 @@ export function createAdaptivePoller(
 ): AdaptivePoller {
   let timer: number | undefined;
   let enabled = false;
-  let running = false;
+  let running: AbortController | undefined;
   let pending = false;
   let destroyed = false;
   let failures = 0;
@@ -40,6 +40,7 @@ export function createAdaptivePoller(
 
   function stop() {
     clearTimer();
+    running?.abort();
     enabled = pending = false;
     failures = 0;
     generation++;
@@ -63,10 +64,10 @@ export function createAdaptivePoller(
 
   async function run() {
     const started = generation;
-    running = true;
+    running = new AbortController();
     pending = false;
     try {
-      await refresh();
+      await refresh(running.signal);
       if (started === generation) failures = 0;
     } catch (cause) {
       if (started === generation) {
@@ -74,7 +75,7 @@ export function createAdaptivePoller(
         else failures++;
       }
     } finally {
-      running = false;
+      running = undefined;
       schedule();
     }
   }

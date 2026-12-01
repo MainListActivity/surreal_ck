@@ -25,7 +25,7 @@ export function rosterCheckLabel(label: string, mode?: CheckMode): string {
 
 export type RosterSession = {
   readonly meetingId: string;
-  state: "waiting" | "admitted" | "replaced" | "kicked" | "revoked";
+  state: "waiting" | "admitted" | "replaced" | "kicked" | "revoked" | "rejected";
   title: string;
   name: string;
   check_label?: string;
@@ -44,6 +44,7 @@ export class RosterRequestError extends Error {
 
 export function rosterExitMessage(state: RosterSession["state"]): string {
   if (state === "replaced") return "您的参会凭证已在其他设备登录，本端已下线";
+  if (state === "rejected") return "主持人已拒绝您的入场请求";
   if (state === "kicked" || state === "revoked") return "您已被移出会议";
   return "";
 }
@@ -63,11 +64,13 @@ export function rosterErrorText(error: unknown, fallback: string): string {
 
 export async function rosterRequest(path: string, options: {
   method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; token?: string; fetcher?: typeof fetch;
-  credentials?: "same-origin" | "include"; streaming?: boolean; meetingId?: string;
+  credentials?: "same-origin" | "include"; streaming?: boolean; meetingId?: string; signal?: AbortSignal;
 } = {}): Promise<Response> {
+  options.signal?.throwIfAborted();
   const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId } = options;
   const controller = options.streaming ? new AbortController() : undefined;
   const timeout = controller && setTimeout(() => controller.abort(), 10_000);
+  const deadline = controller?.signal ?? AbortSignal.timeout(10_000);
   const response = await fetcher(path, {
     method, credentials: token ? "omit" : credentials, cache: "no-store",
     headers: {
@@ -76,7 +79,7 @@ export async function rosterRequest(path: string, options: {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: controller?.signal ?? AbortSignal.timeout(10_000),
+    signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline,
   }).finally(() => clearTimeout(timeout));
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
@@ -92,10 +95,10 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
     return meetingId;
   }
   async function request<T extends { readonly meetingId: string }>(
-    operation: string, { method, body, query = "" }: { method?: "POST"; body?: unknown; query?: string } = {},
+    operation: string, { method, body, query = "", signal }: { method?: "POST"; body?: unknown; query?: string; signal?: AbortSignal } = {},
   ): Promise<T> {
     const scope = operation === "verify" ? undefined : operation === "session" ? meetingId : requireMeetingId();
-    const response = await rosterRequest(`${publicBase}/${operation}${query}`, { method, body, fetcher, meetingId: scope });
+    const response = await rosterRequest(`${publicBase}/${operation}${query}`, { method, body, fetcher, meetingId: scope, signal });
     const data = await response.json() as T;
     if (typeof data?.meetingId !== "string" || !data.meetingId || (meetingId && meetingId !== data.meetingId)) {
       throw new RosterRequestError(409, "会议响应与本标签页不一致，请稍后重试");
@@ -107,7 +110,10 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
   return {
     verify: (pass: string, code: string, check?: string, turnstileToken?: string) =>
       request<RosterSession>("verify", { method: "POST", body: { pass, code, check, turnstileToken } }),
-    session: ({ includePolls = false } = {}) => request<RosterSession>("session", { query: includePolls ? "?include=polls" : "" }),
+    session: ({ includePolls = false, signal }: { includePolls?: boolean; signal?: AbortSignal } = {}) =>
+      request<RosterSession>("session", { query: includePolls ? "?include=polls" : "", signal }),
+    streamToken: (signal?: AbortSignal) =>
+      request<{ readonly meetingId: string; streamToken: string; expiresInSec: number }>("stream-token", { method: "POST", signal }),
     credentials: (consent = false) => request<MeetingSfuCredentials & { readonly meetingId: string }>(
       "credentials", { method: "POST", body: consent ? { consent } : undefined },
     ),

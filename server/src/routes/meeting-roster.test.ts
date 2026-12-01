@@ -1,10 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
+import { createHash, randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { RecordId } from "surrealdb";
 import { RosterMeetingService } from "../meeting/roster";
 import { handleError } from "../middleware/error";
 import { createPublicProtection } from "../public-entry/protection";
 import { hashToken, signPayload } from "../secure-token";
+import { websocket } from "../websocket";
+import { websocketProbe } from "../../test/websocket-probe";
 import { createMeetingRosterRoutes } from "./meeting-roster";
 
 const site = "https://meeting.test";
@@ -169,5 +172,112 @@ test("名册公开接口的未捕获错误返回中文提示", async () => {
     expect(await response.json()).toEqual({ error: { code: "internal", message: "名册会议服务暂不可用，请稍后重试" } });
   } finally {
     log.mockRestore();
+  }
+});
+
+test("Bun 升级前检查 Origin、票据角色与有效期、管理员工作区和会话 Cookie", async () => {
+  const meeting = "roster_meeting:a";
+  const other = "roster_meeting:b";
+  const pass = "roster_meeting_pass:a";
+  const exp = Date.now() + 180_000;
+  let now = Date.now();
+  let allowedDatabase = "ws_fixture";
+  const service = new RosterMeetingService({
+    getPepper: () => pepper,
+    resolveWorkspace: async () => ({ dbName: "ws_fixture" }),
+    getSession: async () => ({ query: async (sql, params) => {
+      if (sql.startsWith("RETURN api::invoke")) return [{ status: 200, body: [{ name: "测试债权人" }] }];
+      if (String(params?.id) === pass) return [[{
+        id: new RecordId("roster_meeting_pass", "a"), meeting: new RecordId("roster_meeting", "a"),
+        status: "active", expires_at: new Date(exp), roster_row: new RecordId("test_roster", "a"),
+        lease_state: "waiting", lease_generation: 1, lease_session: "current", lease_expires_at: new Date(exp),
+      }]];
+      if (String(params?.id) === meeting) return [[{
+        id: new RecordId("roster_meeting", "a"), title: "测试会议", status: "open", admission: "waiting",
+      }]];
+      return [[]];
+    } }),
+  });
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    service, origin: site, streamNow: () => now,
+    workspaceScope: { async hasCurrentAdminScope({ workspaceSlug, dbName }) {
+      return workspaceSlug === "fixture" && dbName === allowedDatabase;
+    } },
+    requireUser: () => async (c, next) => {
+      c.set("user", { subject: "fixture", rawToken: "", raw: {
+        db: "ws_fixture", ac: c.req.header("access") ?? "admin", exp: exp / 1000,
+      } });
+      await next();
+    },
+  }));
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  const adminStream = `${path}/${encodeURIComponent(meeting)}/stream`;
+  const creditorStream = (id: string) => `${guest}/stream?meeting=${encodeURIComponent(id)}`;
+  const fetchAt = (path: string, init?: RequestInit) => fetch(new URL(path, server.url), init);
+  const rejectUpgrade = (path: string, headers: Record<string, string>) => fetchAt(path, { headers: {
+    connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13",
+    "sec-websocket-key": randomBytes(16).toString("base64"), ...headers,
+  } });
+  function cookie(id: string, cookieMeeting = id, deadline = exp) {
+    const name = "__Secure-meeting-roster-" + createHash("sha256").update(id).digest("hex").slice(0, 8);
+    const body = Buffer.from(JSON.stringify({ slug: "fixture", meeting: cookieMeeting, pass, generation: 1, session: "current", exp: deadline }))
+      .toString("base64url");
+    return `${name}=${body}.${signPayload(body, pepper)}`;
+  }
+  async function issue(path: string, headers: Record<string, string> = {}, body?: object) {
+    const response = await fetchAt(path, { method: "POST", headers, body: body && JSON.stringify(body) });
+    expect(response.status).toBe(200);
+    return await response.json() as { streamToken: string; meetingId?: string; expiresInSec: number };
+  }
+  try {
+    const tokenPath = adminStream + "-token";
+    expect((await fetchAt(tokenPath, { method: "POST", headers: { access: "participant" } })).status).toBe(403);
+    const adminTicket = await issue(tokenPath);
+    const publicTicket = await issue(guest + "/stream-token", { origin: site, cookie: cookie(meeting) }, { meetingId: meeting });
+    expect(publicTicket).toMatchObject({ meetingId: meeting, expiresInSec: 60 });
+    const scopedHeader = { origin: site, cookie: cookie(meeting), "X-Roster-Meeting": encodeURIComponent(meeting) };
+    expect(await issue(guest + "/stream-token", scopedHeader)).toMatchObject({ meetingId: meeting, expiresInSec: 60 });
+    expect((await fetchAt(guest + "/stream-token", { method: "POST", headers: scopedHeader, body: JSON.stringify({ meetingId: other }) })).status).toBe(401);
+
+    const hostUrl = `${adminStream}?token=${adminTicket.streamToken}`;
+    const guestUrl = creditorStream(meeting);
+    for (const origin of [undefined, "null", "https://meeting.test.evil", "https://meeting.test/"]) {
+      const headers = origin === undefined ? {} : { origin };
+      expect((await rejectUpgrade(hostUrl, headers)).status).toBe(401);
+      expect((await rejectUpgrade(guestUrl, { ...headers, cookie: cookie(meeting) })).status).toBe(401);
+    }
+    for (const url of [
+      adminStream + "?token=invalid",
+      adminStream.replace(encodeURIComponent(meeting), encodeURIComponent(other)) + "?token=" + adminTicket.streamToken,
+      hostUrl.replace("/fixture/", "/other/"),
+      adminStream + "?token=" + publicTicket.streamToken,
+      guestUrl + "&token=" + adminTicket.streamToken,
+      creditorStream(other) + "&token=" + publicTicket.streamToken,
+    ]) expect((await rejectUpgrade(url, { origin: site })).status).toBe(401);
+    for (const invalid of ["", cookie(other), cookie(meeting, other), cookie(meeting, meeting, Date.now() - 1)]) {
+      expect((await rejectUpgrade(guestUrl, { origin: site, cookie: invalid })).status).toBe(401);
+    }
+    expect((await rejectUpgrade(guestUrl + "&token=invalid", scopedHeader)).status).toBe(401);
+    const adminWs = websocketProbe(server.url, hostUrl, { origin: site });
+    expect(await adminWs.next(0)).toMatchObject({ type: "snapshot", state: { status: "open", polls: [] } });
+    expect((await rejectUpgrade(hostUrl, { origin: site })).status).toBe(401);
+    const cookieWs = websocketProbe(server.url, guestUrl, { origin: site, cookie: cookie(meeting) });
+    const tokenWs = websocketProbe(server.url, guestUrl + "&token=" + publicTicket.streamToken, { origin: site });
+    const initial = { type: "snapshot", session: { state: "waiting", meetingId: meeting }, polls: [] };
+    expect(await cookieWs.next(0)).toMatchObject(initial);
+    expect(await tokenWs.next(0)).toMatchObject(initial);
+
+    const wrongDb = await issue(tokenPath);
+    allowedDatabase = "ws_other";
+    expect((await rejectUpgrade(`${adminStream}?token=${wrongDb.streamToken}`, { origin: site })).status).toBe(403);
+    service.events.publish("ws_fixture", meeting, "admin");
+    expect(await adminWs.closed()).toBe(4403);
+    allowedDatabase = "ws_fixture";
+    const [expiredAdmin, expiredCreditor] = await Promise.all([issue(tokenPath), issue(guest + "/stream-token", scopedHeader)]);
+    now += 60_000;
+    expect((await rejectUpgrade(`${adminStream}?token=${expiredAdmin.streamToken}`, { origin: site })).status).toBe(401);
+    expect((await rejectUpgrade(`${guestUrl}&token=${expiredCreditor.streamToken}`, { origin: site })).status).toBe(401);
+  } finally {
+    server.stop(true);
   }
 });

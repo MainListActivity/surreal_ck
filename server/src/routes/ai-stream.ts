@@ -1,10 +1,9 @@
 import { Hono } from "hono";
-import { createBunWebSocket } from "hono/bun";
-import type { ServerWebSocket } from "bun";
 import type { ChatStreamEvent } from "@surreal-ck/shared";
 import type { AppBindings } from "../hono-types";
 import type { RunBus } from "../ai/run-bus";
 import type { RunRegistry } from "../ai/run-registry";
+import { upgradeWebSocket } from "../websocket";
 
 /** WS 写出 / 关闭抽象，便于把握手 + 转发逻辑与 Bun WSContext 解耦做单测。 */
 export type StreamSink = {
@@ -78,11 +77,7 @@ const HEARTBEAT_MS = 25_000;
  * 不允许把 OIDC token 放进 query string（代理 / 日志泄漏）；鉴权用 POST /api/chat
  * 返回的短期 streamToken（run-scoped，TTL 5min）。
  */
-export function createAiStreamRoutes(deps: AiStreamRoutesDeps): {
-  routes: Hono<AppBindings>;
-  websocket: ReturnType<typeof createBunWebSocket<ServerWebSocket>>["websocket"];
-} {
-  const { upgradeWebSocket, websocket } = createBunWebSocket<ServerWebSocket>();
+export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
   const routes = new Hono<AppBindings>();
 
   routes.get(
@@ -127,5 +122,5 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps): {
     }),
   );
 
-  return { routes, websocket };
+  return routes;
 }

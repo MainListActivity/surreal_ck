@@ -3,7 +3,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { ParticipantInfo, Room, SignalRequest, SignalResponse, TrackSource, TrackType } from "@livekit/protocol";
 import type { MeetingSfuCredentials, MeetingSfuParticipant, MeetingSfuRoom } from "@surreal-ck/shared";
 import { Hono } from "hono";
-import { websocket } from "hono/bun";
+import { websocketProbe } from "../../test/websocket-probe";
+import { websocket } from "../websocket";
 import { decodeJwt, SignJWT } from "jose";
 import { handleError } from "../middleware/error";
 import { PrivateMeetingSfu, type RosterSfuEvent } from "../meeting/sfu";
@@ -29,8 +30,8 @@ const configBody = [
   "  use_external_ip: false", "  node_ip: 127.0.0.1", "  stun_servers: [127.0.0.1:3478]",
   "room:", "  auto_create: false", "logging:", "  level: error",
 ].join("\n");
-const topologyFixture = (service?: PrivateMeetingSfu) => createMeetingSfuRoutes({
-  config,
+const topologyFixture = (service?: PrivateMeetingSfu, routeConfig = config) => createMeetingSfuRoutes({
+  config: routeConfig,
   service,
   workspaceScope: {
     async hasCurrentAdminScope({ subject }) {
@@ -51,6 +52,45 @@ const topologyFixture = (service?: PrivateMeetingSfu) => createMeetingSfuRoutes(
     await next();
   },
   checkTokenActivity: async (rawToken) => rawToken !== "expired|workspace1",
+});
+
+test("共享 Bun handler 可升级 LiveKit 信令并双向转发帧", async () => {
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request, server) {
+      if (new URL(request.url).pathname === "/rtc" && server.upgrade(request)) return;
+      return new Response(null, { status: 404 });
+    },
+    websocket: {
+      open(socket) { socket.send(JSON.stringify({ signal: "connected" })); },
+      message(socket, data) { socket.send(data); },
+    },
+  });
+  const privateUrl = upstream.url.origin;
+  const service = new PrivateMeetingSfu({ privateUrl, signalUrl: signalAddress, key, secret, maxSeats: 4 }, {
+    createRoom: async ({ name }) => new Room({ name }),
+    listRooms: async () => [],
+    deleteRoom: async () => {},
+    removeParticipant: async () => {},
+    updateParticipant: async () => new ParticipantInfo(),
+  });
+  const app = topologyFixture(service, { ...config, MEETING_SFU_PRIVATE_URL: privateUrl });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  try {
+    const host = { workspace: "workspace1", subject: "host", name: "主持人", expiresAt: Date.now() + 60_000 };
+    const room = await service.create(host, 4);
+    const grant = await service.credentials(host, room.id);
+    const client = websocketProbe(server.url, `/api/meeting/sfu/signal/rtc?access_token=${grant.token}`, { origin: appOrigin });
+    expect(await client.next(0)).toEqual({ signal: "connected" });
+    client.socket.send(JSON.stringify({ signal: "offer" }));
+    expect(await client.next(1)).toEqual({ signal: "offer" });
+    await service.end(host, room.id);
+    await client.closed();
+  } finally {
+    server.stop(true);
+    service.close();
+    upstream.stop(true);
+  }
 });
 
 test("does not expose a management API or signal entry when SFU is not configured", async () => {
@@ -306,6 +346,28 @@ test("名册出席仅来自签名媒体事件，同一参与者 SID 的信令恢
   } finally {
     service.close();
   }
+});
+
+test("已签名的名册房间和 Egress 状态变化通知订阅者，重复状态不触发刷新", async () => {
+  const { service, host, app, webhook, post } = rosterTelemetryFixture();
+  const changes: string[] = [];
+  try {
+    const room = await service.startRoster(host, 2, undefined, undefined, (audience) => { changes.push(audience); });
+    const name = `ck-meeting-${room.id}`;
+    const started = JSON.stringify({ event: "room_started", room: { name } });
+    const egress = (event: string, status: string) => JSON.stringify({ event, egressInfo: { roomName: name, egressId: "EG_test", status } });
+    expect((await app.request(webhook, { method: "POST", body: started })).status).toBe(403);
+    expect(changes).toEqual([]);
+    for (const raw of [started, egress("egress_started", "EGRESS_STARTING"), egress("egress_updated", "EGRESS_ACTIVE"),
+      egress("egress_updated", "EGRESS_ACTIVE"), egress("egress_ended", "EGRESS_COMPLETE")]) {
+      expect((await post(raw)).status).toBe(204);
+    }
+    expect(changes).toEqual(["all", "all", "all", "all"]);
+    expect((await post(JSON.stringify({ event: "room_finished", room: { name } }))).status).toBe(204);
+    expect(changes).toHaveLength(5);
+    expect(service.hasRosterRoom(host.workspace, room.id)).toBe(false);
+    await service.endRoster(host.workspace, room.id);
+  } finally { service.close(); }
 });
 
 test("重连、替换、踢出和散会均关闭对应出席片段，迟到的旧事件不重开片段", async () => {
