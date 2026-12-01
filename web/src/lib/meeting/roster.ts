@@ -5,6 +5,7 @@ const publicBase = "/api/meeting/roster";
 
 type CheckMode = "suffix4" | "full";
 export type RosterInvitation = { pass: string; checkLabel: string; checkMode?: CheckMode };
+type RestoredRosterInvitation = RosterInvitation & { slot?: string; meetingId?: string };
 export type RosterStatementKind = "question" | "statement";
 export type RosterStatement = {
   id: string;
@@ -16,20 +17,33 @@ export type RosterStatement = {
 };
 
 const PENDING_INVITATION_KEY = "roster-meeting-pending-invitation";
+const TAB_MEETING_KEY = "roster-meeting-id";
 const invitationKeyForMeeting = (meetingId: string) => `roster-meeting-invitation:${meetingId}`;
+
+/** FNV-1a 摘要仅用于选取 Cookie，凭证校验仍由服务端签名会话完成。 */
+export function rosterPassSlot(pass: string): string | undefined {
+  if (!pass) return undefined;
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(pass)) {
+    hash = BigInt.asUintN(64, (hash ^ BigInt(byte)) * 0x100000001b3n);
+  }
+  return hash.toString(16).padStart(16, "0").slice(-12);
+}
 
 export function saveRosterInvitation(
   storage: Pick<Storage, "setItem" | "removeItem"> | undefined,
   invitation: RosterInvitation,
   meetingId?: string,
 ): void {
-  if (!storage || !invitation.pass) return;
+  if (!storage) return;
   try {
-    const serialized = JSON.stringify(invitation);
+    const { pass, checkLabel, checkMode } = invitation;
+    const serialized = JSON.stringify({ pass, checkLabel, checkMode, slot: rosterPassSlot(pass), meetingId });
     if (meetingId) {
-      storage.setItem(invitationKeyForMeeting(meetingId), serialized);
+      if (pass) storage.setItem(invitationKeyForMeeting(meetingId), serialized);
+      storage.setItem(TAB_MEETING_KEY, meetingId);
       storage.removeItem(PENDING_INVITATION_KEY);
-    } else {
+    } else if (pass) {
       storage.setItem(PENDING_INVITATION_KEY, serialized);
     }
   } catch {
@@ -40,33 +54,36 @@ export function saveRosterInvitation(
 export function restoreRosterInvitation(
   storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined,
   parsed: RosterInvitation,
-  meetingId?: string,
-): RosterInvitation {
-  if (parsed.pass) {
-    saveRosterInvitation(storage, parsed);
-    return parsed;
-  }
-  if (!storage) return parsed;
-  const readStored = (key: string): RosterInvitation | null => {
+): RestoredRosterInvitation {
+  const readStored = (key: string, meetingId?: string): RestoredRosterInvitation | undefined => {
     try {
-      const raw = storage.getItem(key);
-      if (!raw) return null;
-      const data = JSON.parse(raw) as Partial<RosterInvitation>;
-      if (typeof data?.pass !== "string" || !data.pass) return null;
+      const raw = storage?.getItem(key);
+      if (!raw) return;
+      const data = JSON.parse(raw) as Partial<RestoredRosterInvitation>;
+      if (typeof data?.pass !== "string" || !data.pass) return;
+      const slot = rosterPassSlot(data.pass);
       return {
         pass: data.pass,
+        slot,
+        meetingId: data.meetingId === meetingId && data.slot === slot ? meetingId : undefined,
         checkLabel: typeof data.checkLabel === "string" ? data.checkLabel : "",
         checkMode: data.checkMode === "suffix4" || data.checkMode === "full" ? data.checkMode : undefined,
       };
     } catch {
-      return null;
+      return undefined;
     }
   };
-  if (meetingId) {
-    const scoped = readStored(invitationKeyForMeeting(meetingId));
-    if (scoped) return scoped;
+  let meetingId: string | undefined;
+  try { meetingId = storage?.getItem(TAB_MEETING_KEY) || undefined; }
+  catch { /* 禁用存储时仅使用链接中的凭证。 */ }
+  const scoped = meetingId ? readStored(invitationKeyForMeeting(meetingId), meetingId) : undefined;
+  if (parsed.pass) {
+    const slot = rosterPassSlot(parsed.pass);
+    const matchedMeetingId = scoped?.pass === parsed.pass && scoped.slot === slot ? scoped.meetingId : undefined;
+    saveRosterInvitation(storage, parsed, matchedMeetingId);
+    return { ...parsed, slot, meetingId: matchedMeetingId };
   }
-  return readStored(PENDING_INVITATION_KEY) ?? parsed;
+  return readStored(PENDING_INVITATION_KEY) ?? scoped ?? { ...parsed, meetingId };
 }
 
 export function clearRosterInvitation(
@@ -76,6 +93,7 @@ export function clearRosterInvitation(
   if (!storage) return;
   try {
     storage.removeItem(PENDING_INVITATION_KEY);
+    storage.removeItem(TAB_MEETING_KEY);
     if (meetingId) storage.removeItem(invitationKeyForMeeting(meetingId));
   } catch {
     // 忽略存储异常。
@@ -104,6 +122,7 @@ export type RosterSession = {
   state: "waiting" | "admitted" | "replaced" | "kicked" | "revoked" | "rejected";
   title: string;
   name: string;
+  identityHint?: string;
   check_label?: string;
   focus?: RosterMeetingFocus;
   ended?: boolean;
@@ -140,10 +159,10 @@ export function rosterErrorText(error: unknown, fallback: string): string {
 
 export async function rosterRequest(path: string, options: {
   method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; token?: string; fetcher?: typeof fetch;
-  credentials?: "same-origin" | "include"; streaming?: boolean; meetingId?: string; signal?: AbortSignal;
+  credentials?: "same-origin" | "include"; streaming?: boolean; meetingId?: string; slot?: string; signal?: AbortSignal;
 } = {}): Promise<Response> {
   options.signal?.throwIfAborted();
-  const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId } = options;
+  const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId, slot } = options;
   const controller = options.streaming ? new AbortController() : undefined;
   const timeout = controller && setTimeout(() => controller.abort(), 10_000);
   const deadline = controller?.signal ?? AbortSignal.timeout(10_000);
@@ -152,6 +171,7 @@ export async function rosterRequest(path: string, options: {
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(meetingId ? { "X-Roster-Meeting": encodeURIComponent(meetingId) } : {}),
+      ...(slot ? { "X-Roster-Pass-Slot": slot } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -164,17 +184,23 @@ export async function rosterRequest(path: string, options: {
   return response;
 }
 
-export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?: string) {
+export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?: string, initialSlot?: string) {
   let meetingId = initialMeetingId;
+  let slot = initialSlot;
   function requireMeetingId(): string {
     if (!meetingId) throw new RosterRequestError(401, "请先核验本场参会凭证");
     return meetingId;
   }
   async function request<T extends { readonly meetingId: string }>(
-    operation: string, { method, body, query = "", signal }: { method?: "POST"; body?: unknown; query?: string; signal?: AbortSignal } = {},
+    operation: string,
+    { method, body, query = "", signal, requestSlot = slot }: {
+      method?: "POST"; body?: unknown; query?: string; signal?: AbortSignal; requestSlot?: string;
+    } = {},
   ): Promise<T> {
     const scope = operation === "verify" ? undefined : operation === "session" ? meetingId : requireMeetingId();
-    const response = await rosterRequest(`${publicBase}/${operation}${query}`, { method, body, fetcher, meetingId: scope, signal });
+    const response = await rosterRequest(`${publicBase}/${operation}${query}`, {
+      method, body, fetcher, meetingId: scope, slot: requestSlot, signal,
+    });
     const data = await response.json() as T;
     if (typeof data?.meetingId !== "string" || !data.meetingId || (meetingId && meetingId !== data.meetingId)) {
       throw new RosterRequestError(409, "会议响应与本标签页不一致，请稍后重试");
@@ -184,8 +210,14 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
   }
   const pollPath = (poll: string) => `polls/${encodeURIComponent(poll)}`;
   return {
-    verify: (pass: string, code: string, check?: string, turnstileToken?: string) =>
-      request<RosterSession>("verify", { method: "POST", body: { pass, code, check, turnstileToken } }),
+    async verify(pass: string, code: string, check?: string, turnstileToken?: string) {
+      const requestSlot = rosterPassSlot(pass);
+      const session = await request<RosterSession>("verify", {
+        method: "POST", body: { pass, code, check, turnstileToken }, requestSlot,
+      });
+      slot = requestSlot;
+      return session;
+    },
     session: ({ includePolls = false, signal }: { includePolls?: boolean; signal?: AbortSignal } = {}) =>
       request<RosterSession>("session", { query: includePolls ? "?include=polls" : "", signal }),
     streamToken: (signal?: AbortSignal) =>
@@ -193,12 +225,14 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
     credentials: (consent = false) => request<MeetingSfuCredentials & { readonly meetingId: string }>(
       "credentials", { method: "POST", body: consent ? { consent } : undefined },
     ),
-    raiseHand: async () => rosterRequest(`${publicBase}/raise-hand`, { method: "POST", fetcher, meetingId: requireMeetingId() }),
+    raiseHand: async () => rosterRequest(`${publicBase}/raise-hand`, { method: "POST", fetcher, meetingId: requireMeetingId(), slot }),
     polls: async () => (await request<{ readonly meetingId: string; polls: RosterPoll[] }>("polls")).polls,
     vote: (poll: string, input: { option: string; note?: string; requestId?: string }) =>
       request<RosterBallot & { readonly meetingId: string }>(`${pollPath(poll)}/vote`, { method: "POST", body: input }),
     receipt: async (poll: string) =>
-      (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, { fetcher, credentials: "include", meetingId: requireMeetingId() })).blob(),
+      (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, {
+        fetcher, credentials: "include", meetingId: requireMeetingId(), slot,
+      })).blob(),
     statements: async () =>
       (await request<{ readonly meetingId: string; statements: RosterStatement[] }>("statements")).statements,
     submitStatement: (input: { kind: RosterStatementKind; content: string; requestId?: string }) =>

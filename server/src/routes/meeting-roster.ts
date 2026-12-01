@@ -82,19 +82,28 @@ type Options = {
 type AdminStream = { role: "admin"; database: string; meetingId: string; slug: string; actor: SfuActor };
 const adminRequired = () => new HttpError(403, "meeting-roster-admin-required", "需要目标工作区的管理员身份");
 
-function scopedCookieName(meetingId: string): string {
-  return `${cookieName}-${createHash("sha256").update(meetingId).digest("hex").slice(0, 8)}`;
+function rosterPassSlot(value: string | undefined): string | undefined {
+  if (value !== undefined && (value.length !== 12 || !/^[a-f0-9]{12}$/u.test(value))) throw rosterDenied();
+  return value;
 }
 
-function scopedRosterCookie(c: Context<AppBindings>, meetingId: string) {
+function scopedCookieName(meetingId: string, slot?: string): string {
+  const meetingHash = createHash("sha256").update(meetingId).digest("hex").slice(0, 8);
+  return `${cookieName}-${meetingHash}${slot ? `-${slot}` : ""}`;
+}
+
+function scopedRosterCookie(c: Context<AppBindings>, meetingId: string, slot?: string): RosterSessionCookie {
   if (!meetingScope.safeParse(meetingId).success) throw rosterDenied();
-  return { raw: getCookie(c, scopedCookieName(meetingId)), meetingId };
+  return { raw: getCookie(c, scopedCookieName(meetingId, slot)), meetingId, slot };
 }
 
 function rosterCookie(c: Context<AppBindings>, requestedMeeting?: string): RosterSessionCookie {
   const header = c.req.header("X-Roster-Meeting");
+  const slot = rosterPassSlot(c.req.header("X-Roster-Pass-Slot"));
   if (header === undefined) {
-    return requestedMeeting === undefined ? { raw: getCookie(c, cookieName) } : scopedRosterCookie(c, requestedMeeting);
+    if (requestedMeeting !== undefined) return scopedRosterCookie(c, requestedMeeting, slot);
+    if (slot !== undefined) throw rosterDenied();
+    return { raw: getCookie(c, cookieName) };
   }
   // Record ID 可能含有 Unicode 括号，由客户端百分号编码后放入 HTTP 头。
   if (!header || header.length > 1536) throw rosterDenied();
@@ -102,7 +111,7 @@ function rosterCookie(c: Context<AppBindings>, requestedMeeting?: string): Roste
   try { meetingId = decodeURIComponent(header); }
   catch { throw rosterDenied(); }
   if (requestedMeeting !== undefined && requestedMeeting !== meetingId) throw rosterDenied();
-  return scopedRosterCookie(c, meetingId);
+  return scopedRosterCookie(c, meetingId, slot);
 }
 
 function setRosterCookie(c: Context<AppBindings>, name: string, value: string, maxAge: number) {
@@ -228,16 +237,17 @@ export function createMeetingRosterRoutes(options: Options) {
   const csv = (c: Context<AppBindings>, site: string, entries: RosterInvitation[]) => {
     c.header("Content-Type", "text/csv; charset=utf-8");
     c.header("Content-Disposition", 'attachment; filename="roster-meeting-invitations.csv"');
-    return c.body("\uFEFF姓名,访问码,参会链接\r\n" + entries.map(({ name, code, pass, checkLabel, checkMode }) => {
+    return c.body("\uFEFF姓名,访问码,参会链接,身份尾号\r\n" + entries.map(({ name, code, pass, checkLabel, checkMode, identityHint }) => {
       const fragment = new URLSearchParams({ pass });
       if (checkLabel) fragment.set("check_label", checkLabel);
       if (checkMode) fragment.set("check_mode", checkMode);
-      return [name, code, `${site}/meeting/roster#${fragment}`].map(csvCell).join(",");
+      return [name, code, `${site}/meeting/roster#${fragment}`, identityHint].map(csvCell).join(",");
     }).join("\r\n") + "\r\n");
   };
 
   app.use(publicPath + "/*", headers);
   app.post(ROSTER_VERIFY_PATH, requireOrigin, async (c) => {
+    const slot = rosterPassSlot(c.req.header("X-Roster-Pass-Slot"));
     const parsed = verifyBody.safeParse(await json(c, ROSTER_VERIFY_MAX_BYTES));
     if (!parsed.success) {
       warnRosterVerifyRejected("invalid_body");
@@ -253,14 +263,14 @@ export function createMeetingRosterRoutes(options: Options) {
       return blocked;
     }
     const source = options.sourceIp?.(c) ?? (protection.enabled ? publicClientIp(c) : clientIp(c, proxy));
-    const result = await service.verify({ pass, code, check }, source, c.req.header("user-agent")).catch((error: unknown) => {
+    const result = await service.verify({ pass, code, check, slot }, source, c.req.header("user-agent")).catch((error: unknown) => {
       if (protection.enabled && error instanceof HttpError && error.status === 429) throw rosterDenied();
       throw error;
     });
-    const { cookie, maxAge, meetingId, state, title, name, check_label, recording } = result;
-    setRosterCookie(c, cookieName, cookie, maxAge);
-    setRosterCookie(c, scopedCookieName(meetingId), cookie, maxAge);
-    return c.json({ meetingId, state, title, name, check_label, recording });
+    const { cookie, maxAge, meetingId, state, title, name, identityHint, check_label, recording } = result;
+    if (slot === undefined) setRosterCookie(c, cookieName, cookie, maxAge);
+    setRosterCookie(c, scopedCookieName(meetingId, slot), cookie, maxAge);
+    return c.json({ meetingId, state, title, name, identityHint, check_label, recording });
   });
   app.get(publicPath + "/session", async (c) => {
     const cookie = rosterCookie(c);
@@ -283,15 +293,17 @@ export function createMeetingRosterRoutes(options: Options) {
   app.get(publicPath + "/stream", requireOrigin, requireUpgrade, async (c) => {
     const [meetingId, ...extraMeetings] = c.req.queries("meeting") ?? [];
     const [token, ...extraTokens] = c.req.queries("token") ?? [];
-    if (!meetingId || extraMeetings.length || extraTokens.length) throw rosterDenied();
-    const cookie = scopedRosterCookie(c, meetingId);
+    const [requestedSlot, ...extraSlots] = c.req.queries("slot") ?? [];
+    if (!meetingId || extraMeetings.length || extraTokens.length || extraSlots.length) throw rosterDenied();
+    const slot = rosterPassSlot(requestedSlot);
+    const cookie = scopedRosterCookie(c, meetingId, slot);
     let identity: RosterCreditorStream;
     if (token === undefined) {
       identity = await service.streamIdentity(cookie);
     } else {
       const cookieIdentity = cookie.raw === undefined ? undefined : await service.streamIdentity(cookie);
       const binding = tokens.redeem(token, (entry) =>
-        entry.role === "creditor" && entry.meetingId === meetingId
+        entry.role === "creditor" && entry.meetingId === meetingId && entry.slot === slot
         && (!cookieIdentity || (entry.database === cookieIdentity.database && entry.passId === cookieIdentity.passId
           && entry.generation === cookieIdentity.generation && entry.session === cookieIdentity.session)));
       if (!binding || binding.role !== "creditor") throw rosterDenied();

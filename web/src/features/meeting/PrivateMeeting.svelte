@@ -299,7 +299,7 @@
 <div class="private-meeting" data-testid="private-meeting">
   <header>
     <h2>{rosterManaged ? "名册会议主持席" : "私有大会"}</h2>
-    <button onclick={() => { disconnect(); onback(); }}>{rosterManaged ? "关闭主持席" : "返回普通会议"}</button>
+    <button onclick={() => { disconnect(); onback(); }}>{rosterManaged ? "关闭主持席" : "返回团队内部会议"}</button>
   </header>
   {#if status === "idle"}
     {#if consentRequired && consentRoom !== roomId}
@@ -428,7 +428,12 @@
       </ul>
     {/if}
   {/if}
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}
+    <p role="alert">{error}</p>
+    {#if !rosterManaged && status === "idle"}
+      <p>可返回团队内部会议，邀请成员入会后继续文字合议。</p>
+    {/if}
+  {/if}
   {#if feedback}<p role="status">{feedback}</p>{/if}
 </div>
 

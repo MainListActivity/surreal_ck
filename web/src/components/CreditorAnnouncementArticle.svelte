@@ -1,6 +1,6 @@
 <script lang="ts">
   import { CalendarDays, Pin } from "@lucide/svelte";
-  import { formatClaimPortalTime } from "@surreal-ck/shared/claims-portal";
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import {
     ANNOUNCEMENT_CATEGORY_LABELS,
     type PublishedCreditorAnnouncement,
@@ -24,7 +24,7 @@
     {#if announcement.published_at}
       <p class="published">
         <CalendarDays size={15} aria-hidden="true" />
-        <time datetime={announcement.published_at}>{formatClaimPortalTime(announcement.published_at)}</time>
+        <time datetime={announcement.published_at}>{formatBeijingTime(announcement.published_at)}</time>
         <span>北京时间</span>
       </p>
     {/if}
@@ -64,7 +64,8 @@
   .announcement[data-category="resolution"] { border-left: 4px solid #1e7a52; }
   .pin { background: #dcebf9; color: #144775; gap: 4px; }
   h2 { margin: 10px 0 0; font-size: clamp(1.25rem, 3.2vw, 1.9rem); line-height: 1.4; font-weight: 700; }
-  .published { margin: 8px 0 0; color: var(--notice-muted, #475e76); font-size: 0.85rem; }
+  .published { margin: 8px 0 0; color: var(--notice-muted, #475e76); font-size: 0.85rem; column-gap: 0.55rem; row-gap: 0.25rem; }
+  .published time { white-space: nowrap; font-variant-numeric: tabular-nums; }
   dl {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
@@ -99,12 +100,12 @@
       border: 1px solid #cbd5e1;
       border-radius: 6px;
       padding: 16px;
-      break-inside: avoid-page;
-      page-break-inside: avoid;
       background: #fff;
       color: #000;
     }
+    header, dl, .body :global(tr) { break-inside: avoid; }
     dl { background: #f8fafc; }
+    .body { overflow: visible; }
     .body :global(a) { color: #000; text-decoration: underline; }
     .body :global(a)::after { content: " (" attr(href) ")"; font-size: 0.85em; color: #475569; }
   }

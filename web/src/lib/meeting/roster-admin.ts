@@ -38,6 +38,10 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   async function json<T>(path: string, method?: "POST", body?: unknown, signal?: AbortSignal) {
     return (await request(path, method, body, undefined, signal)).json() as Promise<T>;
   }
+  async function invitationsCsv(path: string, body: { row_ids: string[] } | { row_id: string }): Promise<Blob> {
+    // 直接保留服务端生成的 CSV、身份尾号与 UTF-8 BOM。
+    return (await request(path, "POST", body)).blob();
+  }
   async function moderation(id: string, command?: RosterMeetingCommand) {
     try {
       return await json<RosterAdminModeration>(`${meetingPath(id)}/moderation`, command ? "POST" : undefined, command);
@@ -55,8 +59,8 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
       `${meetingPath(id)}/stream-token`, "POST", undefined, signal,
     ),
     passes: async (id: string) => (await json<{ passes: RosterPass[] }>(`${meetingPath(id)}/passes`)).passes,
-    issue: async (id: string, row_ids: string[]) => (await request(`${meetingPath(id)}/passes`, "POST", { row_ids })).blob(),
-    reissue: async (id: string, row_id: string) => (await request(`${meetingPath(id)}/passes/reissue`, "POST", { row_id })).blob(),
+    issue: (id: string, row_ids: string[]) => invitationsCsv(`${meetingPath(id)}/passes`, { row_ids }),
+    reissue: (id: string, row_id: string) => invitationsCsv(`${meetingPath(id)}/passes/reissue`, { row_id }),
     revoke: (id: string, pass: string) => request(passPath(id, pass), "DELETE"),
     start: (id: string) => json<MeetingSfuRoom>(`${meetingPath(id)}/start`, "POST"),
     end: (id: string) => request(`${meetingPath(id)}/end`, "POST"),

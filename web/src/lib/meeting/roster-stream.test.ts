@@ -68,15 +68,19 @@ function fixture(extra: Partial<Parameters<typeof connectRosterStream<Frame>>[0]
 test("同源保留 Cookie，跨源使用独立会议源并拒绝 HTTPS 页面的明文连接", () => {
   const path = "/api/meeting/roster/stream";
   const base = "https://l.maplayer.top";
-  const local = rosterStreamUrl(path, "", base);
-  expect(local.href).toBe("wss://l.maplayer.top" + path);
+  const meetingId = "roster_meeting:⟨1fixture⟩";
+  const slot = "0123456789ab";
+  const local = rosterStreamUrl(path, { origin: "", pageOrigin: base, meetingId, slot });
+  expect(local.origin).toBe("wss://l.maplayer.top");
+  expect(local.pathname).toBe(path);
+  expect([...local.searchParams]).toEqual([["meeting", meetingId], ["slot", slot]]);
   expect(rosterCookieOnStream(local, base)).toBe(true);
-  const external = rosterStreamUrl(path, "https://data.maplayer.top", base);
+  const external = rosterStreamUrl(path, { origin: "https://data.maplayer.top", pageOrigin: base });
   expect(external.href).toBe("wss://data.maplayer.top" + path);
   expect(rosterCookieOnStream(external, base)).toBe(false);
-  expect(rosterStreamUrl(path, "ws://localhost:5173", "http://localhost:5173").href).toBe("ws://localhost:5173" + path);
-  expect(() => rosterStreamUrl(path, "ws://elsewhere.test", base)).toThrow();
-  expect(() => rosterStreamUrl(path, "https://data.maplayer.top/rpc", base)).toThrow();
+  expect(rosterStreamUrl(path, { origin: "ws://localhost:5173", pageOrigin: "http://localhost:5173" }).href).toBe("ws://localhost:5173" + path);
+  expect(() => rosterStreamUrl(path, { origin: "ws://elsewhere.test", pageOrigin: base })).toThrow();
+  expect(() => rosterStreamUrl(path, { origin: "https://data.maplayer.top/rpc", pageOrigin: base })).toThrow();
 });
 
 test("在线两分钟没有轮询，断线时降级，重新打开即终止在途轮询", async () => {

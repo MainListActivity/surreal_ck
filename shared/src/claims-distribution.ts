@@ -165,7 +165,7 @@ export function maskIdentityHint(identityCode: string): string {
 /** 将各类债权性质标识归一化为五类法定性质之一。 */
 export function normalizeClaimNatureLabel(nature: string): DistributionClaimNature {
   const trimmed = nature.trim();
-  return NATURE_ALIASES[trimmed] ?? "普通债权";
+  return Object.hasOwn(NATURE_ALIASES, trimmed) ? NATURE_ALIASES[trimmed]! : "普通债权";
 }
 
 /**

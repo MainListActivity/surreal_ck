@@ -418,14 +418,14 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
   const submit = (body: unknown, draft = false) => app.request(`${base}/submission${draft ? "" : "/submit"}`, {
     method: draft ? "PUT" : "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
   });
-  const upload = (fileName: string, mime: string, type: string) => {
+  const upload = (fileName: string, mime: string, type: string, content: BlobPart = "测试材料") => {
     const form = new FormData();
     form.set("attachmentType", type);
-    form.set("file", new File(["测试材料"], fileName, { type: mime }));
+    form.set("file", new File([content], fileName, { type: mime }));
     return app.request(`${base}/attachments`, { method: "POST", headers: { cookie }, body: form });
   };
   const claimItems = [
-    { title: "设备货款", nature: "ordinary", principal: 100.05, fixed_interest: 10.25, penalty: 2.50 },
+    { title: "设备货款", nature: "subordinated", principal: 100.05, fixed_interest: 10.25, penalty: 2.50 },
     { title: "工程款", nature: "construction_priority", principal: 300.20, fixed_interest: 20, penalty: 5, priority_claim: "工程价款优先权", note: "截至受理日" },
   ];
   const payload = { claim_items: claimItems, principal: 9, fixed_interest: 8, penalty: 7, statement: "共两笔债权" };
@@ -443,6 +443,9 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
     expect(invalid.status).toBe(400);
     expect(await invalid.json()).toMatchObject({ error: { code: "claims-attachment-mime-invalid" } });
   }
+  const disguised = await upload("伪装.txt", "text/plain", "other", new Uint8Array([0x50, 0x4b, 3, 4]));
+  expect(disguised.status).toBe(400);
+  expect(await disguised.json()).toMatchObject({ error: { code: "claims-attachment-text-invalid" } });
   expect(objects.size).toBe(0);
 
   const accepted = [
@@ -454,6 +457,7 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
     ["对账.XLSX", "application/octet-stream", "statement", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
     ["回单.xls", "application/vnd.ms-excel", "invoice", "application/vnd.ms-excel"],
     ["名册.csv", "text/plain", "statement", "text/csv"],
+    ["情况说明.txt", "text/plain", "other", "text/plain"],
   ] as const;
   for (const [name, mime, type, canonical] of accepted) {
     const response = await upload(name, mime, type);

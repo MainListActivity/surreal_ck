@@ -46,12 +46,14 @@ const presetSchema = z.object({
 const cookieSchema = z.strictObject({
   slug: z.string().regex(slugPattern), meeting: z.string(), pass: z.string(),
   generation: z.number().int().positive(), session: z.string(), exp: z.number().int().positive(),
+  slot: z.string().length(12).regex(/^[a-f0-9]{12}$/u).optional(),
 });
 
 type Cookie = z.infer<typeof cookieSchema>;
-export type RosterSessionCookie = { raw: string | undefined; meetingId?: string };
+export type RosterSessionCookie = { raw: string | undefined; meetingId?: string; slot?: string };
 export type RosterCreditorStream = {
   role: "creditor"; database: string; meetingId: string; passId: string; generation: number; session: string; expiresAt: number;
+  slot?: string;
 };
 type Admission = z.infer<typeof admissionSchema>;
 type LeaseState = "waiting" | "admitted" | "kicked";
@@ -94,12 +96,12 @@ type Pass = {
 };
 type SessionContext = {
   db: Query; database: string; meeting: Meeting; pass: Pass; state: LeaseState | "replaced" | "revoked"; name: string;
-  canReadReceipt: boolean; expiresAt: number;
+  identityHint: string; canReadReceipt: boolean; expiresAt: number;
 };
 type Sheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown; template_sheet_key?: string };
 type RosterRow = { id: RecordId; name: unknown; check_value?: unknown };
 type CheckMode = z.infer<typeof checkModeSchema>;
-export type RosterInvitation = { name: string; pass: string; code: string; checkLabel?: string; checkMode?: CheckMode };
+export type RosterInvitation = { name: string; pass: string; code: string; identityHint: string; checkLabel?: string; checkMode?: CheckMode };
 type Actor = SfuActor;
 type Create = {
   title: string; scheduled_at: string; ends_at?: string; sheet_id: string; display_field?: string;
@@ -512,7 +514,8 @@ export class RosterMeetingService {
         }
         const pass = `${slug}.${generateToken()}`;
         const code = String(randomInt(100_000, 1_000_000));
-        return { row: row.id, id: new RecordId(PASS_TABLE, crypto.randomUUID()), name, pass, code,
+        const id = new RecordId(PASS_TABLE, crypto.randomUUID());
+        return { row: row.id, id, name, pass, code, identityHint: formatIdentityHint(row.check_value, String(id)),
           passHash: hashToken(pass, pepper), codeHash: codeDigest(code, pepper) };
       });
       const expires = Math.min(this.now() + PASS_TTL, dateTimeTimestamp(meeting.ends_at) || Infinity);
@@ -550,8 +553,8 @@ export class RosterMeetingService {
       if (meeting.room_id) {
         for (const { id } of retired) await this.media?.dropRoster(database, meeting.room_id, rosterSubject(id));
       }
-      return entries.map(({ name, pass, code }) => ({
-        name, pass, code, checkLabel: meeting.check_field ? meeting.check_label || "名册校对" : undefined,
+      return entries.map(({ name, pass, code, identityHint }) => ({
+        name, pass, code, identityHint, checkLabel: meeting.check_field ? meeting.check_label || "名册校对" : undefined,
         checkMode: meeting.check_field ? meeting.check_mode ?? "full" : undefined,
       }));
     });
@@ -608,7 +611,7 @@ export class RosterMeetingService {
     throw rosterDenied();
   }
 
-  async verify(input: { pass: string; code: string; check?: string }, source: string, userAgent = "") {
+  async verify(input: { pass: string; code: string; check?: string; slot?: string }, source: string, userAgent = "") {
     const pepper = this.assertEnabled();
     const hash = hashToken(input.pass, pepper);
     this.limits.start(source, hash, this.now());
@@ -695,13 +698,16 @@ export class RosterMeetingService {
       if (pass.lease_session && meeting.room_id) await this.media?.dropRoster(database, meeting.room_id, subject);
       this.limits.success(hash);
       const meetingId = String(meeting.id);
-      const payload = Buffer.from(JSON.stringify({ slug, meeting: meetingId, pass: String(pass.id), generation, session, exp } satisfies Cookie)).toString("base64url");
+      const payload = Buffer.from(JSON.stringify({
+        slug, meeting: meetingId, pass: String(pass.id), generation, session, exp, slot: input.slot,
+      } satisfies Cookie)).toString("base64url");
       return { cookie: `${payload}.${signPayload(payload, pepper)}`, maxAge: Math.floor((exp - now) / 1000), state, title: meeting.title, name,
+        identityHint: formatIdentityHint(row?.check_value, String(pass.id)),
         meetingId, check_label: meeting.check_label, recording: this.evidence ? true : undefined } as const;
     });
   }
 
-  private readCookie({ raw, meetingId }: RosterSessionCookie): Cookie {
+  private readCookie({ raw, meetingId, slot }: RosterSessionCookie): Cookie {
     const pepper = this.assertEnabled();
     if (!raw || raw.length > 2048) throw rosterDenied();
     const [payload, signature, trailing] = raw.split(".");
@@ -710,7 +716,8 @@ export class RosterMeetingService {
     try { body = JSON.parse(Buffer.from(payload, "base64url").toString("utf8")) as unknown; }
     catch { throw rosterDenied(); }
     const parsed = cookieSchema.safeParse(body);
-    if (!parsed.success || parsed.data.exp <= this.now() || (meetingId !== undefined && parsed.data.meeting !== meetingId)) throw rosterDenied();
+    if (!parsed.success || parsed.data.exp <= this.now() || parsed.data.slot !== slot
+      || (meetingId !== undefined && parsed.data.meeting !== meetingId)) throw rosterDenied();
     return parsed.data;
   }
 
@@ -719,10 +726,10 @@ export class RosterMeetingService {
   }
 
   async streamIdentity(input: RosterSessionCookie): Promise<RosterCreditorStream> {
-    const { slug, meeting, pass, generation, session, exp } = this.readCookie(input);
+    const { slug, meeting, pass, generation, session, exp, slot } = this.readCookie(input);
     const workspace = await this.resolveWorkspace(slug);
     if (!workspace) throw rosterDenied();
-    return { role: "creditor", database: workspace.dbName, meetingId: meeting, passId: pass, generation, session, expiresAt: exp };
+    return { role: "creditor", database: workspace.dbName, meetingId: meeting, passId: pass, generation, session, expiresAt: exp, slot };
   }
 
   async assertStreamSession(identity: RosterCreditorStream) {
@@ -753,13 +760,14 @@ export class RosterMeetingService {
       else state = pass.lease_state;
       const canReadReceipt = pass.status === "active" && pass.lease_state === "admitted"
         && pass.lease_session === session && pass.lease_generation === generation;
-      return run({ db, database, meeting, pass, state, name: name || "", canReadReceipt, expiresAt });
+      const identityHint = formatIdentityHint(row?.check_value, String(pass.id));
+      return run({ db, database, meeting, pass, state, name: name || "", identityHint, canReadReceipt, expiresAt });
     });
   }
 
-  private async readSession({ db, database, state, meeting, pass, name, canReadReceipt, expiresAt }: SessionContext, includePolls: boolean) {
+  private async readSession({ db, database, state, meeting, pass, name, identityHint, canReadReceipt, expiresAt }: SessionContext, includePolls: boolean) {
     return {
-      state, meetingId: String(meeting.id), title: meeting.title, name, check_label: meeting.check_label,
+      state, meetingId: String(meeting.id), title: meeting.title, name, identityHint, check_label: meeting.check_label,
       ended: meeting.status === "closed" ? true : undefined,
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
       recording: this.evidence && this.open(meeting) ? true : undefined,

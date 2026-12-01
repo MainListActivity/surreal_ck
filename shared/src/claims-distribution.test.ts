@@ -39,6 +39,8 @@ describe("破产财产分配测算 · 辅助函数", () => {
     expect(normalizeClaimNatureLabel("税收债权")).toBe("税款债权");
     expect(normalizeClaimNatureLabel("ordinary")).toBe("普通债权");
     expect(normalizeClaimNatureLabel("劣后债权")).toBe("劣后债权");
+    expect(normalizeClaimNatureLabel("subordinated")).toBe("劣后债权");
+    expect(normalizeClaimNatureLabel("__proto__")).toBe("普通债权");
   });
 
   test("最大余额法 allocateProRataCents 在 1 分粒度精确配平且无大数溢出", () => {

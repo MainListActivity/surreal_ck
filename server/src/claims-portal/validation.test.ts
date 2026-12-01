@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { HttpError } from "../http-error";
 import { MAX_ATTACHMENT_BYTES } from "./constants";
-import { assertAttachmentMeta, normalizeDraft } from "./validation";
+import { assertAttachmentMeta, assertPlainTextAttachment, normalizeDraft } from "./validation";
 
 describe("claims-portal validation", () => {
   test("normalizeDraft 拒绝非法 interest_method 与颠倒日期", () => {
@@ -63,6 +63,8 @@ describe("claims-portal validation", () => {
       ["明细.csv", "application/vnd.ms-excel", csv],
       ["明细.csv", "application/csv", csv],
       ["回单.JPG", "image/jpg", "image/jpeg"],
+      ["情况说明.TXT", "text/plain; charset=UTF-8", "text/plain"],
+      ["情况说明.txt", "application/octet-stream", "text/plain"],
     ] as const) {
       expect(assertAttachmentMeta({ attachmentType: "invoice", fileName, contentType, byteSize: 10 }))
         .toMatchObject({ attachmentType: "invoice", fileName, contentType: expected });
@@ -75,14 +77,28 @@ describe("claims-portal validation", () => {
       ["明细.xlsx.html", "application/octet-stream"],
       ["明细.xlsx", "text/html"],
       ["明细.csv", "application/pdf"],
-      ["明细.txt", "text/plain"],
+      ["明细.txt", "application/pdf"],
+      ["明细.txt.html", "text/plain"],
+      ["无扩展名", "text/plain"],
       ["回单.pdf", "application/octet-stream"],
     ]) {
       expect(() => assertAttachmentMeta({ ...attachment, fileName, contentType }))
-        .toThrow("请上传 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS 或 CSV 文件");
+        .toThrow("请上传 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS、CSV 或 TXT 文件");
     }
     expect(() => assertAttachmentMeta({ ...attachment, fileName: "../明细.csv", contentType: "" }))
       .toThrow("请使用 512 字以内且不含路径或控制字符的文件名");
+  });
+
+  test("TXT 内容接受中文及换行，拒绝二进制伪装和超限附件", () => {
+    const encoder = new TextEncoder();
+    expect(() => assertPlainTextAttachment(encoder.encode("情况说明\r\n测试\t材料"))).not.toThrow();
+    expect(() => assertPlainTextAttachment(new Uint8Array([0xff, 0xfe, 0x2d, 0x4e]))).not.toThrow();
+    for (const bytes of [new Uint8Array([0x50, 0x4b, 3, 4]), new Uint8Array([0]), encoder.encode("%PDF-1.7")]) {
+      expect(() => assertPlainTextAttachment(bytes)).toThrow("TXT 附件须为纯文本");
+    }
+    expect(() => assertAttachmentMeta({
+      attachmentType: "other", fileName: "情况说明.txt", contentType: "text/plain", byteSize: MAX_ATTACHMENT_BYTES + 1,
+    })).toThrow("单个附件不得超过 20MB");
   });
 
   test("多笔债权按明细汇总，保留未填固定利息与显式的零", () => {
@@ -105,6 +121,11 @@ describe("claims-portal validation", () => {
       .toThrow("第 1 笔债权固定利息须填写大于或等于 0 的数字");
     expect(() => normalizeDraft({ claim_items: [{ title: "税款", nature: "unknown" }] }))
       .toThrow("请选择第 1 笔债权的债权性质");
+  });
+
+  test("申报明细接受劣后债权枚举并保留审核所需的原值", () => {
+    expect(normalizeDraft({ claim_items: [{ title: "补充款项", nature: "subordinated", principal: 50 }] }))
+      .toMatchObject({ principal: 50, claim_items: [{ nature: "subordinated", principal: 50 }] });
   });
 
   test("纯固定利息、纯违约金的空本金按 0 汇总，全空明细仍可暂存", () => {

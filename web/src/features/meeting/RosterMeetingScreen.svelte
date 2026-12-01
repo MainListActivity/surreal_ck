@@ -25,23 +25,21 @@
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY?.trim();
-  const tabMeetingKey = "roster-meeting-id";
   const initialInvitation = untrack(() => ({
     pass: initialProps.pass,
     checkLabel: initialProps.checkLabel,
     checkMode: initialProps.checkMode,
   }));
-  const initialMeetingId = restoreMeetingId();
-  const restoredInvitation = restoreRosterInvitation(safeSessionStorage(), initialInvitation, initialMeetingId);
-  const pass = restoredInvitation.pass;
-  const checkLabel = restoredInvitation.checkLabel;
-  const checkMode = restoredInvitation.checkMode;
-  const api = createPublicRosterApi(undefined, initialMeetingId);
+  const restoredInvitation = restoreRosterInvitation(safeSessionStorage(), initialInvitation);
+  const { pass, checkLabel, checkMode, meetingId: initialMeetingId, slot } = restoredInvitation;
+  const api = createPublicRosterApi(undefined, initialMeetingId, initialMeetingId ? slot : undefined);
   const supportEnv = readMeetingSupportEnv();
   const support = checkMeetingSupport(supportEnv);
   const browserBlocked = support.kind === "in-app" || (!supportEnv.isSecureContext || !supportEnv.hasPeerConnection);
   const mobile = window.matchMedia("(pointer: coarse)").matches;
   let session = $state<RosterSession>();
+  const attendeeLabel = $derived([session?.name, session?.identityHint].filter(Boolean).join(" · "));
+  let restoring = $state(!!initialMeetingId);
   let polls = $state<RosterPoll[]>();
   let statements = $state<RosterStatement[]>([]);
   let statementKind = $state<RosterStatementKind>("question");
@@ -83,15 +81,6 @@
       return window.sessionStorage;
     } catch {
       return undefined;
-    }
-  }
-
-  function restoreMeetingId() {
-    try {
-      if (initialInvitation.pass) window.sessionStorage.removeItem(tabMeetingKey);
-      else return window.sessionStorage.getItem(tabMeetingKey) ?? undefined;
-    } catch {
-      // 禁用浏览器存储时，本页仍可绑定核验后的会话。
     }
   }
 
@@ -147,7 +136,10 @@
     loadedStatementsFor = meetingId;
     try {
       const list = await api.statements();
-      if (!stopped && session?.meetingId === meetingId) statements = list;
+      if (!stopped && session?.meetingId === meetingId) {
+        const ids = new Set(list.map(({ id }) => id));
+        statements = [...list, ...statements.filter(({ id }) => !ids.has(id))];
+      }
     } catch {
       loadedStatementsFor = "";
     }
@@ -155,13 +147,8 @@
 
   function applySession(next: RosterSession): boolean {
     if (session && next.meetingId !== session.meetingId) return false;
-    if (!session) {
-      try { window.sessionStorage.setItem(tabMeetingKey, next.meetingId); }
-      catch { /* 本页实例仍持有场次绑定。 */ }
-      saveRosterInvitation(safeSessionStorage(), restoredInvitation, next.meetingId);
-    }
+    if (!session) saveRosterInvitation(safeSessionStorage(), restoredInvitation, next.meetingId);
     const focusChanged = session?.focus !== next.focus;
-    if (session?.title !== next.title) document.title = next.title;
     session = next;
     const message = next.ended ? "主持人已结束会议" : rosterExitMessage(next.state);
     if (message) {
@@ -201,7 +188,9 @@
         }
         statementContent = "";
         statementAttemptId = "";
-        statementNotice = "已提交，主持人可实时查看。";
+        statementNotice = statement.kind === "question"
+          ? "已发出书面提问，主持人可实时查看。"
+          : "已提交书面发言，主持人可实时查看。";
       }
     } catch (cause) {
       if (!stopped) {
@@ -361,8 +350,7 @@
   function startStream(meetingId: string) {
     stream = connectRosterStream<{ type: "snapshot"; session: RosterSession; polls: RosterPoll[] }>({
       async url(signal) {
-        const url = rosterStreamUrl("/api/meeting/roster/stream");
-        url.searchParams.set("meeting", meetingId);
+        const url = rosterStreamUrl("/api/meeting/roster/stream", { meetingId, slot });
         if (!rosterCookieOnStream(url)) {
           const { streamToken } = await api.streamToken(signal);
           url.searchParams.set("token", streamToken);
@@ -406,6 +394,8 @@
       if (isTerminalPollingError(cause)) sessionDenied();
       else syncError = "暂时无法同步会议状态，请稍后重试。";
       throw cause;
+    } finally {
+      if (!stopped && !signal.aborted) restoring = false;
     }
   }
 
@@ -420,7 +410,7 @@
   async function verify(event: SubmitEvent) {
     event.preventDefault();
     const token = turnstileToken;
-    if (!pass || busy || session || stopped || (challengeRequired && !token)) return;
+    if (!pass || restoring || busy || session || stopped || (challengeRequired && !token)) return;
     busy = true;
     turnstileToken = "";
     error = "";
@@ -452,8 +442,15 @@
   });
 </script>
 
+<svelte:head>
+  <title>{session?.title ?? "名册会议"}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
+</svelte:head>
+
 <main>
-  <h1>{session?.title ?? "名册会议"}</h1>
+  <header>
+    <h1>{session?.title ?? "名册会议"}</h1>
+    {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
+  </header>
   {#if support.kind === "in-app"}
     <p role="alert">{IN_APP_LABELS[support.app]}内置浏览器不支持会议音视频。{OPEN_IN_SYSTEM_BROWSER}</p>
   {:else if browserBlocked && support.kind === "unsupported"}
@@ -462,7 +459,6 @@
     <p role="alert">{exit}</p>
   {:else if session}
     {#if exit}<p role="status">{exit}</p>{/if}
-    <label>参会显示名 <input value={session.name} readonly /></label>
     {#if session.recording && connected}
       <p class="recording" role="status">● 存证录制中</p>
     {/if}
@@ -507,6 +503,8 @@
         {/if}
       {/if}
     {/if}
+  {:else if restoring}
+    <p role="status">正在恢复参会会话…</p>
   {:else if pass}
     <form onsubmit={verify}>
       <label>访问码 <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
@@ -529,48 +527,50 @@
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
     {#key session.meetingId}
       <RosterMeetingPolls {api} {polls} ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
-      <section class="statement-box" aria-label="书面发言与现场提问">
-        <h2>书面发言 / 现场提问（图文兜底通道）</h2>
-        <p class="hint">无论音视频是否接通，您均可在此提交书面发言或现场提问，主持人端将实时收到并记录。</p>
-        {#if !session.ended}
-          <form onsubmit={submitWrittenStatement}>
-            <label>提交类型
-              <select bind:value={statementKind} disabled={statementBusy}>
-                <option value="question">现场提问</option>
-                <option value="statement">书面发言</option>
-              </select>
-            </label>
-            <label>内容（最多 2000 字）
-              <textarea
-                required
-                rows={3}
-                maxlength="2000"
-                bind:value={statementContent}
-                disabled={statementBusy}
-                oninput={() => { statementAttemptId = ""; }}
-                placeholder="请输入您的书面发言或提问内容…"
-              ></textarea>
-            </label>
-            <button disabled={statementBusy || !statementContent.trim()}>提交发言 / 提问</button>
-          </form>
-          {#if statementError}<p role="alert">{statementError}</p>{/if}
-          {#if statementNotice}<p role="status">{statementNotice}</p>{/if}
-        {/if}
-        {#if statements.length}
-          <h3>已提交记录</h3>
-          <ul>
-            {#each statements as item (item.id)}
-              <li>
-                <div class="statement-meta">
-                  <span class="kind-tag">{item.kind === "question" ? "现场提问" : "书面发言"}</span>
-                  <time datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
-                </div>
-                <p>{item.content}</p>
-              </li>
-            {/each}
-          </ul>
-        {/if}
-      </section>
+      {#if !session.ended || statements.length}
+        <section class="statement-box" aria-label="书面发言与现场提问">
+          <h2>书面发言 / 现场提问</h2>
+          {#if !session.ended}
+            <p class="hint">音视频断开时也可提交书面发言或现场提问，主持人可实时查看。</p>
+            <form onsubmit={submitWrittenStatement}>
+              <label>提交类型
+                <select bind:value={statementKind} disabled={statementBusy} onchange={() => { statementAttemptId = ""; }}>
+                  <option value="question">现场提问</option>
+                  <option value="statement">书面发言</option>
+                </select>
+              </label>
+              <label>内容（最多 2000 字）
+                <textarea
+                  required
+                  rows={3}
+                  maxlength="2000"
+                  bind:value={statementContent}
+                  disabled={statementBusy}
+                  oninput={() => { statementAttemptId = ""; }}
+                  placeholder="请输入您的书面发言或提问内容…"
+                ></textarea>
+              </label>
+              <button disabled={statementBusy || !statementContent.trim()}>提交发言 / 提问</button>
+            </form>
+            {#if statementError}<p role="alert">{statementError}</p>{/if}
+            {#if statementNotice}<p role="status">{statementNotice}</p>{/if}
+          {/if}
+          {#if statements.length}
+            <h3>已提交记录</h3>
+            <ul>
+              {#each statements as item (item.id)}
+                <li>
+                  <div class="statement-meta">
+                    <span class="kind-tag">{item.kind === "question" ? "现场提问" : "书面发言"}</span>
+                    <time datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
+                  </div>
+                  <p>{item.content}</p>
+                </li>
+              {/each}
+            </ul>
+          {/if}
+        </section>
+      {/if}
     {/key}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}

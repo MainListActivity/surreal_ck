@@ -62,6 +62,36 @@ test("超过名册批签上限时返回中文 400", async () => {
   expect(await response.json()).toEqual({ error: { code: "meeting-roster-invalid", message: "请选择 1 至 500 位有效的名册人员" } });
 });
 
+test("批签与重签 CSV 保留尾号列并安全转义同名债权人", async () => {
+  const service = new RosterMeetingService({ getPepper: () => pepper });
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    service, origin: site, workspaceScope: { async hasCurrentAdminScope() { return true; } },
+    requireUser: () => async (c, next) => {
+      c.set("user", { subject: "fixture", rawToken: "", raw: { db: "ws_fixture", ac: "admin" } });
+      await next();
+    },
+  }));
+  const entries = ["尾号 1001", "尾号 2002"].map((identityHint) => ({
+    name: "＝同名债权人", pass: crypto.randomUUID(), code: "100000", identityHint, checkMode: "suffix4" as const,
+  }));
+  const issue = spyOn(service, "issue").mockResolvedValueOnce(entries).mockResolvedValueOnce(entries.slice(1));
+  const batch = path + "/roster_meeting:a/passes";
+  for (const [endpoint, body, tails] of [
+    [batch, { row_ids: ["test_roster:first", "test_roster:second"] }, ["尾号 1001", "尾号 2002"]],
+    [batch + "/reissue", { row_id: "test_roster:second" }, ["尾号 2002"]],
+  ] as const) {
+    const response = await app.request(endpoint, { method: "POST", body: JSON.stringify(body) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    expect(response.headers.get("Content-Type")).toContain("text/csv");
+    const [header, ...rows] = (await response.text()).trim().split("\r\n");
+    expect(header).toBe("姓名,访问码,参会链接,身份尾号");
+    expect(rows.map((row) => row.split(",").at(-1))).toEqual(tails);
+    expect(rows.every((row) => row.startsWith("'＝同名债权人,") && row.includes("check_mode=suffix4"))).toBe(true);
+  }
+  expect(issue).toHaveBeenCalledTimes(2);
+});
+
 test("公开错误统一、校验 Origin；仅在配置后信任代理的来源地址", async () => {
   const verify = (app: ReturnType<typeof fixture>, pass: string, ip = "192.0.2.1", origin = site) =>
     app.request(guest + "/verify", {
@@ -223,9 +253,9 @@ test("Bun 升级前检查 Origin、票据角色与有效期、管理员工作区
     connection: "Upgrade", upgrade: "websocket", "sec-websocket-version": "13",
     "sec-websocket-key": randomBytes(16).toString("base64"), ...headers,
   } });
-  function cookie(id: string, cookieMeeting = id, deadline = exp) {
-    const name = "__Secure-meeting-roster-" + createHash("sha256").update(id).digest("hex").slice(0, 8);
-    const body = Buffer.from(JSON.stringify({ slug: "fixture", meeting: cookieMeeting, pass, generation: 1, session: "current", exp: deadline }))
+  function cookie(id: string, cookieMeeting = id, deadline = exp, slot?: string) {
+    const name = "__Secure-meeting-roster-" + createHash("sha256").update(id).digest("hex").slice(0, 8) + (slot ? `-${slot}` : "");
+    const body = Buffer.from(JSON.stringify({ slug: "fixture", meeting: cookieMeeting, pass, generation: 1, session: "current", exp: deadline, slot }))
       .toString("base64url");
     return `${name}=${body}.${signPayload(body, pepper)}`;
   }
@@ -243,6 +273,16 @@ test("Bun 升级前检查 Origin、票据角色与有效期、管理员工作区
     const scopedHeader = { origin: site, cookie: cookie(meeting), "X-Roster-Meeting": encodeURIComponent(meeting) };
     expect(await issue(guest + "/stream-token", scopedHeader)).toMatchObject({ meetingId: meeting, expiresInSec: 60 });
     expect((await fetchAt(guest + "/stream-token", { method: "POST", headers: scopedHeader, body: JSON.stringify({ meetingId: other }) })).status).toBe(401);
+    const slot = "0123456789ab";
+    const otherSlot = "abcdef012345";
+    const bothCookies = cookie(meeting) + "; " + cookie(meeting, meeting, exp, slot);
+    const slotHeaders = { ...scopedHeader, cookie: bothCookies, "X-Roster-Pass-Slot": slot };
+    expect((await fetchAt(guest + "/session", { headers: slotHeaders })).status).toBe(200);
+    for (const value of ["", "ABCDEF012345", "0123456789a", "0123456789abc", slot + "," + otherSlot, otherSlot]) {
+      expect((await fetchAt(guest + "/session", { headers: { ...slotHeaders, "X-Roster-Pass-Slot": value } })).status).toBe(401);
+    }
+    expect((await fetchAt(guest + "/session", { headers: { cookie: bothCookies, "X-Roster-Pass-Slot": slot } })).status).toBe(401);
+    const slotTicket = await issue(guest + "/stream-token", slotHeaders);
 
     const hostUrl = `${adminStream}?token=${adminTicket.streamToken}`;
     const guestUrl = creditorStream(meeting);
@@ -271,6 +311,17 @@ test("Bun 升级前检查 Origin、票据角色与有效期、管理员工作区
     const initial = { type: "snapshot", session: { state: "waiting", meetingId: meeting }, polls: [] };
     expect(await cookieWs.next(0)).toMatchObject(initial);
     expect(await tokenWs.next(0)).toMatchObject(initial);
+    const slottedUrl = guestUrl + "&slot=" + slot;
+    const ticketQuery = "&token=" + slotTicket.streamToken;
+    for (const url of [guestUrl + ticketQuery, guestUrl + "&slot=" + otherSlot + ticketQuery,
+      slottedUrl + "&slot=" + slot, slottedUrl.replace(slot, slot + "%0A")]) {
+      expect((await rejectUpgrade(url, { origin: site, cookie: bothCookies })).status).toBe(401);
+    }
+    expect((await rejectUpgrade(slottedUrl, { origin: site, cookie: cookie(meeting) })).status).toBe(401);
+    const slottedCookieWs = websocketProbe(server.url, slottedUrl, { origin: site, cookie: bothCookies });
+    const slottedTicketWs = websocketProbe(server.url, slottedUrl + ticketQuery, { origin: site });
+    expect(await slottedCookieWs.next(0)).toMatchObject(initial);
+    expect(await slottedTicketWs.next(0)).toMatchObject(initial);
 
     const wrongDb = await issue(tokenPath);
     allowedDatabase = "ws_other";

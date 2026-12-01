@@ -4,14 +4,19 @@ import { createRosterAdminApi } from "./roster-admin";
 
 test("管理员客户端使用访问令牌并安全编码路径，CSV 不作为 JSON 读取", async () => {
   const requests: { path: unknown; options?: RequestInit }[] = [];
+  const csv = "姓名,访问码,参会链接,身份尾号\r\n同名债权人,,,尾号 1001\r\n同名债权人,,,尾号 2002\r\n";
   const api = createRosterAdminApi("fixture", async () => "fixture-token", Object.assign(async (path: unknown, options?: RequestInit) => {
     requests.push({ path, options });
-    return requests.length === 1 ? Response.json({ meetings: [] }) : new Response("CSV");
+    return requests.length === 1 ? Response.json({ meetings: [] }) : new Response("\uFEFF" + csv, { headers: { "Content-Type": "text/csv" } });
   }, { preconnect: () => {} }));
   expect(await api.list()).toEqual([]);
-  expect(await (await api.issue("roster_meeting:a", ["ent_fixture:b"])).text()).toBe("CSV");
+  const issued = await api.issue("roster_meeting:a", ["ent_fixture:b", "ent_fixture:c"]);
+  expect(await issued.text()).toBe(csv);
+  expect(new Uint8Array(await issued.arrayBuffer()).slice(0, 3)).toEqual(new Uint8Array([0xef, 0xbb, 0xbf]));
+  expect(await (await api.reissue("roster_meeting:a", "ent_fixture:b")).text()).toBe(csv);
   expect(requests[1]?.path).toBe("/api/workspaces/fixture/roster-meetings/roster_meeting%3Aa/passes");
-  expect(requests[1]?.options?.body).toBe(JSON.stringify({ row_ids: ["ent_fixture:b"] }));
+  expect(requests[1]?.options?.body).toBe(JSON.stringify({ row_ids: ["ent_fixture:b", "ent_fixture:c"] }));
+  expect(requests[2]?.path).toBe("/api/workspaces/fixture/roster-meetings/roster_meeting%3Aa/passes/reissue");
   expect(requests[1]?.options?.credentials).toBe("omit");
   expect(new Headers(requests[1]?.options?.headers).get("Authorization")).toBe("Bearer fixture-token");
   await expect(createRosterAdminApi("fixture", async () => null).list()).rejects.toMatchObject({ status: 401 });
