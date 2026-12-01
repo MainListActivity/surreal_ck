@@ -1793,3 +1793,269 @@ test.skipIf(!binary)("真实 fork：破产债权模板建簿与数字开头十�
     expect(passRes.status).toBe(200);
     expect(await passRes.text()).toContain("华东精密");
   }), 30_000);
+
+test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类、书面发言 WS 推送与尾号脱敏", () => withFork(async ({
+  root, rootSession, owner, member, login, url, adminToken, verifyToken, gateway,
+}) => {
+  await login();
+  // 1. 验证 creditor_announcement 支持 resolution 分类
+  const [createdAnnouncement] = await owner.query<[Array<{ id: RecordId; category: string }>]>(
+    `CREATE creditor_announcement CONTENT {
+      title: "第一次债权人会议决议公告",
+      category: "resolution",
+      case_name: "某破产重整案",
+      debtor_name: "某公司",
+      body_markdown: "# 决议公告\n\n双过半通过。",
+      status: "published",
+      published_at: time::now()
+    };`,
+  ).collect();
+  expect(createdAnnouncement[0]?.category).toBe("resolution");
+
+  // 2. 创建第三张逐票明细归档表
+  await root.query(`
+    UPDATE resource_quota_plan:max SET max_sheets = 10, max_fields_per_sheet = 40;
+    DEFINE TABLE ent_test_ballots SCHEMALESS;
+    CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "ent_test_ballots",
+      column_defs = [
+        { key: "meeting_id", field_type: "text" },
+        { key: "meeting_title", field_type: "text" },
+        { key: "poll_id", field_type: "text" },
+        { key: "poll_title", field_type: "text" },
+        { key: "pass_id", field_type: "text" },
+        { key: "attendee_name", field_type: "text" },
+        { key: "identity_hint", field_type: "text" },
+        { key: "option_key", field_type: "text" },
+        { key: "option_label", field_type: "text" },
+        { key: "weight", field_type: "decimal" },
+        { key: "voted_at", field_type: "date" },
+        { key: "is_final", field_type: "checkbox" }
+      ];
+  `).collect();
+
+  const media: NonNullable<ConstructorParameters<typeof RosterMeetingService>[0]["media"]> = {
+    maxSeats: 16,
+    startRoster: async (actor) => ({ id: "room-078", seats: 16, expiresAt: Date.now() + 60_000, host: actor.subject }),
+    endRoster: async () => {},
+    hasRosterRoom: () => true,
+    rosterCredentials: async () => ({ url: "wss://sfu.test", token: "sfu-token", role: "listener", leaseExpiresAt: Date.now() + 60_000 }),
+    dropRoster: async () => {},
+    isRosterLocked: () => false,
+    rosterFocus: () => "auto",
+    raiseRosterHand: async () => {},
+    rosterModeration: () => ({ locked: false, focus: "auto", participants: [] }),
+    moderateRoster: async () => ({ locked: false, focus: "auto", participants: [] }),
+    assertRosterHost: () => {},
+  };
+  const service = new RosterMeetingService({
+    getPepper: () => pepper,
+    getSession: gateway.session.bind(gateway),
+    readQuota: async (db) => new SurrealNativeQuotaClient(await rootSession(db)).info(db),
+    resolveWorkspace: async () => ({ dbName: database }),
+    media,
+  });
+  const callerToken = await adminToken();
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    service,
+    origin,
+    workspaceScope: createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" }),
+    openCallerSession: (token, options) => createCallerSession(token, { ...options, surrealUrl: url }),
+    requireUser: () => async (c, next) => {
+      const rawToken = (c.req.header("authorization") ?? "").slice(7) || callerToken;
+      const { payload } = await verifyToken(rawToken);
+      c.set("user", { subject: payload.sub!, raw: payload, rawToken });
+      await next();
+    },
+  }));
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  try {
+    const authHeaders = { authorization: `Bearer ${callerToken}`, "content-type": "application/json" };
+    const createRes = await app.request(admin, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        title: "三表归档联调会",
+        scheduled_at: new Date().toISOString(),
+        sheet_id: "sheet:roster",
+        preset_key: "entry",
+      }),
+    });
+    expect(createRes.status).toBe(201);
+    const { id: meetingId } = await createRes.json() as { id: string };
+    const room = `${admin}/${encodeURIComponent(meetingId)}`;
+
+    expect((await app.request(room + "/start", { method: "POST", headers: authHeaders })).status).toBe(201);
+
+    // 签发凭证并核验尾号脱敏（不泄露完整 check_value "A1234"）
+    const csvRes = await app.request(room + "/passes", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ row_ids: ["test_roster:first"] }),
+    });
+    expect(csvRes.status).toBe(200);
+    const csvLine = (await csvRes.text()).trim().split("\r\n")[1]!;
+    const [, code, link] = csvLine.split(",");
+    const pass = new URLSearchParams(new URL(link!).hash.slice(1)).get("pass")!;
+
+    const passesRes = await app.request(room + "/passes", { headers: authHeaders });
+    const { passes } = await passesRes.json() as { passes: Array<{ identityHint?: string; id: string }> };
+    expect(passes[0]?.identityHint).toBe("尾号 1234");
+    expect(JSON.stringify(passes)).not.toContain("A1234");
+    expect(JSON.stringify(passes)).not.toContain(pass);
+
+    // 参会人核验进入等候室，检查 waiting 列表带尾号脱敏
+    const verifyRes = await app.request(pub + "/verify", {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ pass, code, check: "1234" }),
+    });
+    expect(verifyRes.status).toBe(200);
+    const cookieHeader = verifyRes.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ");
+
+    const waitingRes = await app.request(room + "/waiting", { headers: authHeaders });
+    const { waiting } = await waitingRes.json() as { waiting: Array<{ id: string; generation: number; identityHint?: string }> };
+    expect(waiting[0]?.identityHint).toBe("尾号 1234");
+
+    // 管理员建立 WS 订阅，准入参会人
+    const tokenRes = await app.request(room + "/stream-token", { method: "POST", headers: authHeaders });
+    const { streamToken } = await tokenRes.json() as { streamToken: string };
+    type AdminFrame = Awaited<ReturnType<typeof service.streamLiveState>>["frame"];
+    const adminWs = websocketProbe<AdminFrame>(server.url, `${room}/stream?token=${streamToken}`, { origin });
+    await adminWs.next(0);
+
+    expect((await app.request(`${room}/passes/${encodeURIComponent(waiting[0]!.id)}/admit`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ generation: waiting[0]!.generation }),
+    })).status).toBe(204);
+
+    // 参会人发送书面发言/现场提问（无需接通 WebRTC），验证 WS 实时推送到管理端
+    const beforeSubmitFrames = adminWs.frames.length;
+    const stmtRes = await app.request(pub + "/statements", {
+      method: "POST",
+      headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
+      body: JSON.stringify({ kind: "question", content: "请问重整方案预计清偿比例？", requestId: crypto.randomUUID() }),
+    });
+    expect(stmtRes.status).toBe(201);
+    const stmtFrame = await adminWs.next(beforeSubmitFrames);
+    expect(stmtFrame).toMatchObject({
+      type: "snapshot",
+      state: {
+        statements: [expect.objectContaining({
+          kind: "question",
+          attendee_name: "=示例",
+          identity_hint: "尾号 1234",
+          content: "请问重整方案预计清偿比例？",
+        })],
+      },
+    });
+    expect(JSON.stringify(stmtFrame)).not.toContain("A1234");
+    expect(JSON.stringify(stmtFrame)).not.toContain(pass);
+
+    const myStatements = await (await app.request(pub + "/statements", { headers: { cookie: cookieHeader } })).json();
+    expect(myStatements.statements).toHaveLength(1);
+    const hostStatements = await (await app.request(room + "/statements", { headers: authHeaders })).json();
+    expect(hostStatements.statements).toHaveLength(1);
+
+    // 验证 roster_meeting_statement 只追加、不可改删，非管理员不可直读
+    expect(await member.query("SELECT * FROM roster_meeting_statement;")).toEqual([[]]);
+    await expect(root.query("UPDATE roster_meeting_statement SET content = '篡改';").collect()).rejects.toThrow("readonly");
+    await expect(root.query("DELETE roster_meeting_statement;").collect()).rejects.toThrow("append only");
+
+    // 先绑定三表归档配置（含权重字段），再发起表决
+    const gwSession = await gateway.session(database);
+    await gwSession.query("UPDATE type::record($id) SET ballot_sheet = sheet:roster;", { id: meetingId });
+    expect((await app.request(room + "/archive-config", {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({
+        attendanceSheet: "sheet:attendance",
+        voteSheet: "sheet:votes",
+        ballotSheet: "sheet:ballots",
+        weightField: "weight",
+      }),
+    })).status).toBe(200);
+    expect(await (await app.request(room + "/archive-config", { headers: authHeaders })).json()).toMatchObject({
+      attendanceSheet: "sheet:attendance",
+      voteSheet: "sheet:votes",
+      ballotSheet: "sheet:ballots",
+      weightField: "weight",
+    });
+
+    // 发起表决并改票一次（形成 2 条逐票记录：revision 1 is_final=false, revision 2 is_final=true）
+    const pollRes = await app.request(room + "/polls", {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        title: "核查债权表",
+        deadline: new Date(Date.now() + 60_000).toISOString(),
+        options: [{ key: "approve", label: "赞成" }, { key: "reject", label: "反对" }],
+        allowChange: true,
+      }),
+    });
+    expect(pollRes.status).toBe(201);
+    const { id: pollId } = await pollRes.json() as { id: string };
+    expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/vote`, {
+      method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
+      body: JSON.stringify({ option: "reject", requestId: crypto.randomUUID() }),
+    })).status).toBe(200);
+    expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/vote`, {
+      method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
+      body: JSON.stringify({ option: "approve", requestId: crypto.randomUUID() }),
+    })).status).toBe(200);
+
+    // 闭会时若归档命中配额上限，不阻塞结束会议（返回 204）；提升配额后重试归档写入三表
+    await root.query(`DEFINE QUOTA ON DATABASE ${database}
+      RULE ballot_cap FOR RECORD MATCH EXACT ent_test_ballots LIMIT 1;`).collect();
+    expect((await app.request(room + "/end", { method: "POST", headers: authHeaders })).status).toBe(204);
+    const closedLive = await (await app.request(room + "/live-state", { headers: authHeaders })).json();
+    expect(closedLive.status).toBe("closed");
+
+    const retryQuotaFail = await app.request(room + "/archive", { method: "POST", headers: authHeaders });
+    expect(retryQuotaFail.status).toBe(409);
+
+    await root.query(`DEFINE QUOTA OVERWRITE ON DATABASE ${database} EXPECT GENERATION 1
+      RULE ballot_cap FOR RECORD MATCH EXACT ent_test_ballots LIMIT 20;`).collect();
+    const archiveOk = await app.request(room + "/archive", { method: "POST", headers: authHeaders });
+    expect(archiveOk.status).toBe(200);
+    expect(await archiveOk.json()).toEqual({
+      attendanceSheet: "sheet:attendance",
+      voteSheet: "sheet:votes",
+      ballotSheet: "sheet:ballots",
+    });
+
+    // 幂等重跑归档不重复写行
+    expect((await app.request(room + "/archive", { method: "POST", headers: authHeaders })).status).toBe(200);
+    const [ballotRows] = await root.query<[Array<{
+      meeting_id: string; meeting_title: string; poll_title: string; attendee_name: string;
+      identity_hint: string; option_key: string; option_label: string; weight: number; is_final: boolean;
+    }>]>("SELECT * FROM ent_test_ballots ORDER BY is_final;").collect();
+    expect(ballotRows).toHaveLength(2);
+    expect(ballotRows).toEqual([
+      expect.objectContaining({
+        meeting_id: meetingId,
+        meeting_title: "三表归档联调会",
+        poll_title: "核查债权表",
+        attendee_name: "=示例",
+        identity_hint: "尾号 1234",
+        option_key: "reject",
+        option_label: "反对",
+        weight: 7.25,
+        is_final: false,
+      }),
+      expect.objectContaining({
+        meeting_id: meetingId,
+        meeting_title: "三表归档联调会",
+        poll_title: "核查债权表",
+        attendee_name: "=示例",
+        identity_hint: "尾号 1234",
+        option_key: "approve",
+        option_label: "赞成",
+        weight: 7.25,
+        is_final: true,
+      }),
+    ]);
+  } finally {
+    server.stop(true);
+  }
+}), 30_000);

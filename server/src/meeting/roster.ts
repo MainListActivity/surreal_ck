@@ -11,7 +11,7 @@ import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { HttpError } from "../http-error";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
-import { archiveMeeting, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
+import { archiveMeeting, formatIdentityHint, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
 import type { MeetingEvidenceArchive } from "./evidence-archive";
 import { evidenceJson, type EvidenceJson } from "./evidence-vault";
 import { renderEvidenceSummary } from "./roster-receipt-pdf";
@@ -76,8 +76,16 @@ type Meeting = {
   check_mode?: z.infer<typeof checkModeSchema>; check_label?: string; admission: Admission;
   concurrency: z.infer<typeof concurrencySchema>; status: "open" | "closed"; scheduled_at: unknown; ends_at?: unknown; room_id?: string;
   vote_weight_key?: string; vote_agenda?: z.infer<typeof voteAgendaSchema>;
-  roster_snapshot?: ExpectedSubject[]; attendance_sheet?: RecordId; vote_sheet?: RecordId;
+  roster_snapshot?: ExpectedSubject[]; attendance_sheet?: RecordId; vote_sheet?: RecordId; ballot_sheet?: RecordId;
   archived_at?: unknown; ended_at?: unknown;
+};
+type StatementRow = {
+  id: RecordId; meeting: RecordId; pass: RecordId; attendee_name: string; identity_hint: string;
+  kind: "question" | "statement"; content: string; created_at: unknown;
+};
+export type RosterStatementView = {
+  id: string; kind: "question" | "statement"; content: string;
+  attendee_name: string; identity_hint: string; created_at: string;
 };
 type Pass = {
   id: RecordId; meeting: RecordId; roster_row: RecordId; status: "active" | "revoked"; code_hash: string;
@@ -185,13 +193,48 @@ function meetingView(row: Meeting) {
   };
 }
 
-function passView(row: Pass) {
+function passView(row: Pass, identityHint: string) {
   return {
     id: String(row.id), row_id: String(row.roster_row), status: row.status,
     opened_at: toIsoDateTimeString(row.opened_at), expires_at: toIsoDateTimeString(row.expires_at),
     failure_count: row.failure_count ?? 0, locked_until: toIsoDateTimeString(row.locked_until),
-    lease_state: row.lease_state, generation: row.lease_generation,
+    lease_state: row.lease_state, generation: row.lease_generation, identityHint,
   };
+}
+
+function statementView(row: StatementRow): RosterStatementView {
+  return {
+    id: String(row.id),
+    kind: row.kind,
+    content: row.content,
+    attendee_name: row.attendee_name,
+    identity_hint: row.identity_hint,
+    created_at: toIsoDateTimeString(row.created_at) ?? new Date().toISOString(),
+  };
+}
+
+class StatementLimits {
+  private readonly passes = new Map<string, { count: number; until: number }>();
+  private nextCleanup = 0;
+
+  consume(passId: string, now: number): void {
+    if (now >= this.nextCleanup) {
+      this.nextCleanup = now + 60_000;
+      for (const [key, bucket] of this.passes) {
+        if (bucket.until <= now) this.passes.delete(key);
+      }
+    }
+    const previous = this.passes.get(passId);
+    const current = previous && previous.until > now ? previous : { count: 0, until: now + WINDOW };
+    if (!previous && this.passes.size >= MAX_BUCKETS) {
+      throw new HttpError(429, "meeting-roster-rate-limit", "发言提交过于频繁，请稍后重试");
+    }
+    if (current.count >= 20) {
+      throw new HttpError(429, "meeting-roster-rate-limit", "发言提交过于频繁，请稍后重试");
+    }
+    current.count += 1;
+    this.passes.set(passId, current);
+  }
 }
 
 type Bucket = { count: number; until: number; lockedUntil?: number };
@@ -248,6 +291,7 @@ export class RosterMeetingService {
   private readonly evidenceJobs?: EvidenceJobs;
   private readonly now: () => number;
   private readonly limits = new VerifyLimits();
+  private readonly statementLimits = new StatementLimits();
   private readonly queues = new Map<string, Promise<unknown>>();
 
   constructor(deps: Deps = {}) {
@@ -405,11 +449,32 @@ export class RosterMeetingService {
     return this.readPasses(db, await this.requireMeeting(db, meetingId));
   }
 
+  private async checkValuesBySubject(db: Query, meeting: Meeting, rowIds: RecordId[]): Promise<Map<string, unknown>> {
+    const values = new Map<string, unknown>();
+    if (!meeting.check_field || !rowIds.length) return values;
+    const unique = [...new Map(rowIds.map((id) => [String(id), id])).values()];
+    for (let index = 0; index < unique.length; index += MAX_ROSTER_BATCH) {
+      const batch = unique.slice(index, index + MAX_ROSTER_BATCH);
+      const fetched = await this.rosterRows(db, meeting, batch).catch(() => [] as RosterRow[]);
+      for (const row of fetched) {
+        if (row?.id) values.set(String(row.id), row.check_value);
+      }
+    }
+    return values;
+  }
+
   private async readPasses(db: Query, meeting: Meeting) {
-    return statement<Pass>(await db.query(`
+    const passes = statement<Pass>(await db.query(`
       SELECT id, roster_row, status, opened_at, expires_at, failure_count, locked_until, lease_state, lease_generation
         FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY id;
-    `, { meeting: meeting.id })).map(passView);
+    `, { meeting: meeting.id }));
+    const checkValues = passes.length
+      ? await this.checkValuesBySubject(db, meeting, passes.map((pass) => pass.roster_row))
+      : new Map<string, unknown>();
+    return passes.map((pass) => passView(
+      pass,
+      formatIdentityHint(checkValues.get(String(pass.roster_row)), String(pass.id)),
+    ));
   }
 
   async issue(database: string, slug: string, meetingId: string, rows: string[], actor: string, replace = false): Promise<RosterInvitation[]> {
@@ -781,6 +846,97 @@ export class RosterMeetingService {
     });
   }
 
+  private async readStatements(db: Query, meeting: Meeting, passId?: RecordId): Promise<RosterStatementView[]> {
+    const sql = passId
+      ? "SELECT * FROM roster_meeting_statement WHERE meeting = $meeting AND pass = $pass ORDER BY created_at, id;"
+      : "SELECT * FROM roster_meeting_statement WHERE meeting = $meeting ORDER BY created_at, id;";
+    return statement<StatementRow>(await db.query(sql, { meeting: meeting.id, ...(passId ? { pass: passId } : {}) }))
+      .map(statementView);
+  }
+
+  creditorStatements(cookie: RosterSessionCookie) {
+    return this.withSession(cookie, async ({ db, meeting, pass, canReadReceipt }) => {
+      if (!canReadReceipt) throw rosterDenied();
+      return { meetingId: String(meeting.id), statements: await this.readStatements(db, meeting, pass.id) };
+    });
+  }
+
+  submitStatement(
+    cookie: RosterSessionCookie,
+    input: { kind: "question" | "statement"; content: string; requestId?: string },
+  ) {
+    return this.withSession(cookie, async ({ db, database, meeting, pass, state, name }) => {
+      if (!this.open(meeting)) {
+        throw new HttpError(409, "meeting-roster-closed", "会议已结束，无法继续提交书面发言或提问");
+      }
+      if (state !== "admitted") throw rosterDenied();
+      const content = input.content.trim();
+      if (!content || content.length > 2000) throw invalid();
+      const now = this.now();
+      this.statementLimits.consume(String(pass.id), now);
+      const row = await this.row(db, pass, meeting);
+      const identityHint = formatIdentityHint(row?.check_value, String(pass.id));
+      const statementId = new RecordId(
+        "roster_meeting_statement",
+        input.requestId ? recordDigest(String(pass.id), input.requestId) : crypto.randomUUID(),
+      );
+      try {
+        await db.query(`
+          BEGIN TRANSACTION;
+          IF !(SELECT VALUE id FROM $meeting WHERE status = "open" AND (ends_at = NONE OR ends_at > $at))[0] {
+            THROW "roster-statement-closed";
+          };
+          IF !(SELECT VALUE id FROM $pass WHERE meeting = $meeting AND status = "active"
+            AND lease_state = "admitted" AND lease_generation = $generation
+            AND lease_expires_at > $at AND expires_at > $at)[0] {
+            THROW "roster-statement-denied";
+          };
+          IF !record::exists($id) {
+            CREATE $id SET meeting = $meeting, pass = $pass, attendee_name = $name,
+              identity_hint = $identityHint, kind = $kind, content = $content, created_at = $at;
+          };
+          COMMIT TRANSACTION;
+        `, {
+          id: statementId,
+          meeting: meeting.id,
+          pass: pass.id,
+          generation: pass.lease_generation,
+          name,
+          identityHint,
+          kind: input.kind,
+          content,
+          at: new DateTime(new Date(now)),
+        });
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : "";
+        if (message.includes("roster-statement-closed")) {
+          throw new HttpError(409, "meeting-roster-closed", "会议已结束，无法继续提交书面发言或提问");
+        }
+        if (message.includes("roster-statement-denied")) throw rosterDenied();
+        writeError(cause);
+      }
+      const [saved] = statement<StatementRow>(await db.query("SELECT * FROM $id;", { id: statementId }));
+      if (!saved) throw conflict();
+      this.events.publish(database, String(meeting.id), "admin");
+      await this.appendEvidence(database, String(meeting.id), String(statementId), "statement", now, {
+        subject: String(pass.roster_row),
+        pass: String(pass.id),
+        kind: saved.kind,
+        identityHint: saved.identity_hint,
+        content: saved.content,
+      });
+      return { meetingId: String(meeting.id), statement: statementView(saved) };
+    });
+  }
+
+  hostStatements(database: string, meetingId: string) {
+    this.assertEnabled();
+    return this.withWorkspace(database, async () => {
+      const db = await this.getSession(database);
+      return this.readStatements(db, await this.requireMeeting(db, meetingId));
+    });
+  }
+
   hostPolls(database: string, meetingId: string) {
     return this.withWorkspace(database, async () => {
       const db = await this.getSession(database);
@@ -806,15 +962,17 @@ export class RosterMeetingService {
     return this.withWorkspace(actor.workspace, async () => {
       const db = await this.getSession(actor.workspace);
       const meeting = await this.requireMeeting(db, meetingId);
-      const [passes, waiting, moderation, polls] = await Promise.all([
+      const [passes, waiting, moderation, polls, statements] = await Promise.all([
         this.readPasses(db, meeting),
         meeting.admission === "waiting" ? this.readWaiting(db, meeting) : [],
         this.open(meeting) && meeting.room_id ? this.readModeration(actor, meeting).catch(() => null) : null,
         voteResults(db, meeting),
+        this.readStatements(db, meeting),
       ]);
       return {
         state: { status: meeting.status, room_id: meeting.room_id ?? null, passes,
-          waiting: waiting.map(({ expiresAt: _expiresAt, ...entry }) => entry), moderation, polls },
+          waiting: waiting.map(({ expiresAt: _expiresAt, ...entry }) => entry), moderation, polls,
+          ...(statements.length ? { statements } : {}) },
         refreshAt: nextRefresh(this.now(), [
           dateTimeTimestamp(meeting.ends_at), ...waiting.map(({ expiresAt }) => expiresAt),
           ...passes.flatMap(({ expires_at, locked_until }) => [Date.parse(expires_at ?? ""), Date.parse(locked_until ?? "")]),
@@ -845,6 +1003,7 @@ export class RosterMeetingService {
     return {
       attendanceSheet: meeting.attendance_sheet && String(meeting.attendance_sheet),
       voteSheet: meeting.vote_sheet && String(meeting.vote_sheet),
+      ...(meeting.ballot_sheet ? { ballotSheet: String(meeting.ballot_sheet) } : {}),
       weightField: meeting.vote_weight_key,
       defaults: { agenda: meeting.vote_agenda ?? [], weightField: meeting.vote_weight_key },
     };
@@ -854,20 +1013,25 @@ export class RosterMeetingService {
     return this.withWorkspace(database, async () => {
       const meeting = await this.requireMeeting(db, meetingId);
       if (meeting.archived_at && (String(meeting.attendance_sheet) !== input.attendanceSheet
-        || String(meeting.vote_sheet) !== input.voteSheet)) {
+        || String(meeting.vote_sheet) !== input.voteSheet
+        || String(meeting.ballot_sheet ?? "") !== (input.ballotSheet ?? ""))) {
         throw new HttpError(409, "meeting-archive-already-written", "已有归档记录，不能更换归档工作表");
       }
-      const [roster, attendance, vote] = await Promise.all([
+      const [roster, attendance, vote, ballot] = await Promise.all([
         this.sheet(db, meeting.roster_sheet),
         this.sheet(db, record("sheet", input.attendanceSheet)),
         this.sheet(db, record("sheet", input.voteSheet)),
+        input.ballotSheet ? this.sheet(db, record("sheet", input.ballotSheet)) : Promise.resolve(undefined),
       ]);
-      verifyArchiveSheets(roster, attendance, vote, input.weightField);
+      verifyArchiveSheets(roster, attendance, vote, input.weightField, ballot);
       try {
         const updated = statement<RecordId>(await db.query(`
-          UPDATE $id SET attendance_sheet = $attendance, vote_sheet = $vote, vote_weight_key = $weight
-          WHERE roster_sheet = $roster AND (archived_at = NONE OR (attendance_sheet = $attendance AND vote_sheet = $vote)) RETURN VALUE id;
-        `, { id: meeting.id, roster: roster.id, attendance: attendance.id, vote: vote.id, weight: input.weightField }));
+          UPDATE $id SET attendance_sheet = $attendance, vote_sheet = $vote, ballot_sheet = $ballot, vote_weight_key = $weight
+          WHERE roster_sheet = $roster AND (archived_at = NONE OR (attendance_sheet = $attendance AND vote_sheet = $vote AND ballot_sheet = $ballot)) RETURN VALUE id;
+        `, {
+          id: meeting.id, roster: roster.id, attendance: attendance.id, vote: vote.id,
+          ballot: ballot?.id, weight: input.weightField,
+        }));
         if (updated.length !== 1) throw conflict();
       } catch (cause) { writeError(cause); }
       return this.archiveConfig(database, meetingId);
@@ -894,11 +1058,15 @@ export class RosterMeetingService {
     const roster = sheets.get(String(meeting.roster_sheet));
     const attendance = sheets.get(String(meeting.attendance_sheet));
     const vote = sheets.get(String(meeting.vote_sheet));
-    if (!roster || !attendance || !vote) throw missing();
-    verifyArchiveSheets(roster, attendance, vote);
+    const ballot = meeting.ballot_sheet ? sheets.get(String(meeting.ballot_sheet)) : undefined;
+    if (!roster || !attendance || !vote || (meeting.ballot_sheet && !ballot)) throw missing();
+    verifyArchiveSheets(roster, attendance, vote, undefined, ballot);
     const subjects = meeting.roster_snapshot ?? await this.snapshotRoster(db, meeting);
+    const checkValues = ballot && meeting.check_field
+      ? await this.checkValuesBySubject(db, meeting, subjects.map(({ subject }) => record(roster.table_name, subject)))
+      : undefined;
     const cutoff = Math.min(this.now(), dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity);
-    return archiveMeeting(db, meeting, { attendance, vote }, subjects, cutoff, await this.readQuota(database));
+    return archiveMeeting(db, meeting, { attendance, vote, ballot }, subjects, cutoff, await this.readQuota(database), checkValues);
   }
 
   archive(actor: Actor, meetingId: string) {
@@ -1085,6 +1253,7 @@ export class RosterMeetingService {
     return Promise.all(entries.map(async (pass) => {
       const row = await this.row(db, pass, meeting);
       return { id: String(pass.id), generation: pass.lease_generation, name: fieldText(row?.name),
+        identityHint: formatIdentityHint(row?.check_value, String(pass.id)),
         expiresAt: Math.min(dateTimeTimestamp(pass.lease_expires_at), dateTimeTimestamp(pass.expires_at)) };
     }));
   }
@@ -1193,7 +1362,15 @@ export class RosterMeetingService {
             dateTimeTimestamp(closed.ended_at), { actor: actor.subject, room: meeting.room_id });
         }
         if (meeting.attendance_sheet && meeting.vote_sheet) {
-          await this.writeArchive(db, database, await this.requireMeeting(db, meetingId));
+          try {
+            await this.writeArchive(db, database, await this.requireMeeting(db, meetingId));
+          } catch (cause) {
+            // 闭会动作本身已提交，归档异常不得阻塞结束会议，前端将展示明确重试提示。
+            console.warn("[meeting-roster] auto archive on end failed", {
+              meetingId: String(meeting.id),
+              code: cause instanceof HttpError ? cause.code : "unknown",
+            });
+          }
         }
       });
     } finally { this.wakeEvidence(); }

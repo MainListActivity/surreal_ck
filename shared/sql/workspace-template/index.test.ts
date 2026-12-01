@@ -790,4 +790,22 @@ describe("workspace template scripts", () => {
     // 纯新增：没有任何改写或删除已有数据的语句。
     expect(sql).not.toMatch(/^\s*(UPDATE|DELETE|REMOVE|OVERWRITE)\b/im);
   });
+
+  test("078：会议多维归档、决议公告分类与书面发言表按顺序追加", async () => {
+    const scripts = await loadTemplateScripts();
+    const migration = scripts.find((script) => script.version === 78);
+    expect(migration?.name).toBe("078-meeting-archive-resolution-and-statements.surql");
+    expect(WORKSPACE_TEMPLATE_VERSION).toBe(78);
+    const sql = migration?.sql ?? "";
+    expect(sql).toContain('"resolution"');
+    expect(sql).toContain("DEFINE FIELD IF NOT EXISTS ballot_sheet ON TABLE roster_meeting TYPE option<record<sheet>>");
+    expect(sql).toContain("FOR select, create FULL FOR update NONE");
+    expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/sheets'");
+    expect(sql).toContain("$meeting.ballot_sheet");
+    expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/archive'");
+    expect(sql).toContain("DEFINE TABLE IF NOT EXISTS roster_meeting_statement SCHEMAFULL");
+    expect(sql).toContain('ASSERT $value INSIDE ["question", "statement"]');
+    expect(sql).toContain("FOR select, create WHERE fn::is_roster_meeting_gateway()");
+    expect(sql).toContain("FOR update, delete NONE");
+  });
 });

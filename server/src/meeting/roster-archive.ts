@@ -9,6 +9,8 @@ import { recordDigest, rows, voteResults, type Ballot } from "./roster-votes";
 export const archiveConfigSchema = z.strictObject({
   attendanceSheet: z.string().min(7).max(512),
   voteSheet: z.string().min(7).max(512),
+  ballotSheet: z.union([z.string().trim().min(7).max(512), z.literal(""), z.null()]).optional()
+    .transform((value) => (value ? value : null)),
   weightField: z.string().trim().min(1).max(128).optional(),
 });
 
@@ -16,33 +18,67 @@ const attendanceFields = { meeting_id: "text", subject_id: "text", name: "text",
   duration_ms: "number", segments: "text", timeline: "text" };
 const voteFields = { meeting_id: "text", poll_id: "text", title: "text", version: "text", option: "text",
   label: "text", count: "number", weight: "number", ballots: "text" };
+const ballotFields = {
+  meeting_id: "text", meeting_title: "text", poll_id: "text", poll_title: "text",
+  pass_id: "text", attendee_name: "text", identity_hint: "text",
+  option_key: "text", option_label: "text", weight: "decimal", voted_at: "date", is_final: "checkbox",
+};
+
+const safeEntTable = /^ent_[a-z0-9_]{1,59}$/u;
 
 export type ArchiveSheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown };
 export type ExpectedSubject = { subject: string; name: string };
-type ArchiveMeeting = { id: RecordId; roster_snapshot?: ExpectedSubject[]; vote_weight_key?: string };
+type ArchiveMeeting = { id: RecordId; title: string; roster_snapshot?: ExpectedSubject[]; vote_weight_key?: string };
 export type TimelineEvent = {
   id: RecordId; subject: RecordId; pass: RecordId; kind: string; at: DateTime; connection?: string; actor?: string; name?: string;
 };
 
 const configError = () => new HttpError(400, "meeting-archive-config-invalid",
-  "请选择同一工作簿内符合字段要求的独立签到表和表决表，权重须绑定名册的数值列");
+  "请选择同一工作簿内符合字段要求的独立签到表、表决表和逐票明细表，权重须绑定名册的数值列");
 const quotaError = () => new HttpError(409, "meeting-archive-quota", "会议归档记录配额不足，签到与表决均未写入");
 const archiveConflict = () => new HttpError(409, "meeting-archive-conflict", "归档工作表已改变，请刷新后重试");
 const archiveUnavailable = () => new HttpError(503, "meeting-archive-unavailable", "会议归档暂不可写入");
+
+export function formatIdentityHint(checkValue: unknown, passId: string): string {
+  const raw = typeof checkValue === "string" || typeof checkValue === "number" || typeof checkValue === "bigint"
+    ? String(checkValue).trim().replace(/\s+/gu, "")
+    : "";
+  if (raw.length >= 4) return `尾号 ${raw.slice(-4).toUpperCase()}`;
+  const cleanedPass = passId.replace(/^roster_meeting_pass:/u, "").replace(/[^a-zA-Z0-9]/gu, "");
+  return `尾号 ${cleanedPass.slice(-4).toUpperCase() || "0000"}`;
+}
 
 function columns(sheet: ArchiveSheet): Map<string, string> {
   const parsed = z.array(z.object({ key: z.string(), field_type: z.string().optional() })).safeParse(sheet.column_defs);
   return new Map(parsed.success ? parsed.data.map((column) => [column.key, column.field_type ?? "text"]) : []);
 }
 
-export function verifyArchiveSheets(roster: ArchiveSheet, attendance: ArchiveSheet, vote: ArchiveSheet, weightField?: string) {
-  const targets = [attendance, vote];
-  if (new Set([roster.table_name, attendance.table_name, vote.table_name]).size !== 3
-    || targets.some((sheet) => String(sheet.workbook) !== String(roster.workbook) || !sheet.table_name.startsWith("ent_"))
+function matchesFieldType(actual: string | undefined, key: string, expected: string): boolean {
+  if (key === "weight" && (expected === "number" || expected === "decimal")) {
+    return actual === "number" || actual === "decimal";
+  }
+  return actual === expected;
+}
+
+export function verifyArchiveSheets(
+  roster: ArchiveSheet,
+  attendance: ArchiveSheet,
+  vote: ArchiveSheet,
+  weightField?: string,
+  ballot?: ArchiveSheet,
+) {
+  const targets = ballot ? [attendance, vote, ballot] : [attendance, vote];
+  if (new Set([roster.table_name, ...targets.map((sheet) => sheet.table_name)]).size !== targets.length + 1
+    || targets.some((sheet) => String(sheet.workbook) !== String(roster.workbook) || !safeEntTable.test(sheet.table_name))
     || (weightField && !["number", "decimal"].includes(columns(roster).get(weightField) ?? ""))) throw configError();
-  for (const [target, required] of [[attendance, attendanceFields], [vote, voteFields]] as const) {
+  const pairs: readonly [ArchiveSheet, Record<string, string>][] = ballot
+    ? [[attendance, attendanceFields], [vote, voteFields], [ballot, ballotFields]]
+    : [[attendance, attendanceFields], [vote, voteFields]];
+  for (const [target, required] of pairs) {
     const fields = columns(target);
-    if (Object.entries(required).some(([key, fieldType]) => fields.get(key) !== fieldType)) throw configError();
+    if (Object.entries(required).some(([key, fieldType]) => !matchesFieldType(fields.get(key), key, fieldType))) {
+      throw configError();
+    }
   }
 }
 
@@ -92,9 +128,15 @@ function exportBallot(ballot: Ballot) {
     revision: ballot.revision, weight: jsonify(ballot.weight) };
 }
 
-export async function archiveMeeting(db: RosterQuery, meeting: ArchiveMeeting, targets: {
-  attendance: ArchiveSheet; vote: ArchiveSheet;
-}, subjects: ExpectedSubject[], cutoff: number, quota: NativeQuotaInfo) {
+export async function archiveMeeting(
+  db: RosterQuery,
+  meeting: ArchiveMeeting,
+  targets: { attendance: ArchiveSheet; vote: ArchiveSheet; ballot?: ArchiveSheet },
+  subjects: ExpectedSubject[],
+  cutoff: number,
+  quota: NativeQuotaInfo,
+  checkValuesBySubject?: ReadonlyMap<string, unknown>,
+) {
   const meetingId = String(meeting.id);
   const events = rows<TimelineEvent>(await db.query(
     "SELECT * FROM roster_meeting_event WHERE meeting = $meeting AND at <= $cutoff ORDER BY at, id;",
@@ -126,7 +168,8 @@ export async function archiveMeeting(db: RosterQuery, meeting: ArchiveMeeting, t
     groups.set(subject, revisions);
     ballotsByPoll.set(poll, groups);
   }
-  const votes = (await voteResults(db, meeting)).flatMap((poll) => poll.results.map((result) => ({
+  const pollResults = await voteResults(db, meeting);
+  const votes = pollResults.flatMap((poll) => poll.results.map((result) => ({
     id: new RecordId(targets.vote.table_name, "meeting_" + recordDigest(meetingId, poll.id, result.key)),
     values: { poll_id: poll.id, title: poll.title, version: poll.version,
       option: result.key, label: result.label, count: result.count, weight: result.weight,
@@ -134,16 +177,61 @@ export async function archiveMeeting(db: RosterQuery, meeting: ArchiveMeeting, t
         revisions.at(-1)?.choice === result.key ? [{ subject, revisions: revisions.map(exportBallot) }] : [])) },
   })));
 
+  let ballotEntries: Array<{ id: RecordId; values: Record<string, unknown> }> = [];
+  if (targets.ballot) {
+    const [passRows, headIds] = await Promise.all([
+      db.query("SELECT id, roster_row FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;", {
+        meeting: meeting.id,
+      }).then((res) => rows<{ id: RecordId; roster_row: RecordId }>(res)),
+      db.query("SELECT VALUE ballot FROM roster_meeting_ballot_head WHERE meeting = $meeting;", {
+        meeting: meeting.id,
+      }).then((res) => new Set(rows<RecordId>(res).map(String))),
+    ]);
+    const passBySubject = new Map<string, string>();
+    for (const passRow of passRows) {
+      passBySubject.set(String(passRow.roster_row), String(passRow.id));
+    }
+    const pollById = new Map(pollResults.map((poll) => [poll.id, poll]));
+    const ballotTable = targets.ballot.table_name;
+    ballotEntries = ballots.map((ballot) => {
+      const poll = pollById.get(String(ballot.poll));
+      const subjectKey = String(ballot.subject);
+      const passId = passBySubject.get(subjectKey) ?? "";
+      const optionLabel = poll?.results.find(({ key }) => key === ballot.choice)?.label ?? ballot.choice;
+      return {
+        id: new RecordId(ballotTable, "meeting_" + recordDigest(meetingId, String(ballot.id))),
+        values: {
+          meeting_id: meetingId,
+          meeting_title: meeting.title,
+          poll_id: String(ballot.poll),
+          poll_title: poll?.title ?? "",
+          pass_id: passId,
+          attendee_name: ballot.name,
+          identity_hint: formatIdentityHint(checkValuesBySubject?.get(subjectKey), passId),
+          option_key: ballot.choice,
+          option_label: optionLabel,
+          weight: Number(jsonify(ballot.weight)),
+          voted_at: ballot.at,
+          is_final: headIds.has(String(ballot.id)),
+        },
+      };
+    });
+  }
+
   const binding = {
     meeting: meeting.id,
     attendance: { id: targets.attendance.id, table: targets.attendance.table_name },
     vote: { id: targets.vote.id, table: targets.vote.table_name },
+    ...(targets.ballot ? { ballot: { id: targets.ballot.id, table: targets.ballot.table_name } } : {}),
   };
   if (quota.policy) {
     if (!quota.ledger.usage_trusted || !quota.usage) {
       throw new HttpError(503, "meeting-archive-quota-unavailable", "暂时无法核实记录配额，未写入会议归档");
     }
-    for (const [target, entries] of [[targets.attendance, attendance], [targets.vote, votes]] as const) {
+    const quotaChecks: readonly [ArchiveSheet, Array<{ id: RecordId }>][] = targets.ballot
+      ? [[targets.attendance, attendance], [targets.vote, votes], [targets.ballot, ballotEntries]]
+      : [[targets.attendance, attendance], [targets.vote, votes]];
+    for (const [target, entries] of quotaChecks) {
       if (!entries.length) continue;
       const usage = quota.usage.tables.find((row) => row.table === target.table_name)?.record;
       if (!usage) throw new HttpError(503, "meeting-archive-quota-unavailable", "暂时无法核实目标表配额，未写入会议归档");
@@ -165,7 +253,15 @@ export async function archiveMeeting(db: RosterQuery, meeting: ArchiveMeeting, t
       IF $archive.status = 409 { THROW "archive-binding-changed"; };
       IF $archive.status != 200 { THROW "archive-write-failed"; };
       COMMIT TRANSACTION;
-    `, { body: { ...binding, mode: "write", entries: [...attendance, ...votes], subjects } });
+    `, {
+      body: {
+        ...binding,
+        mode: "write",
+        entries: [...attendance, ...votes],
+        ...(targets.ballot ? { ballots: ballotEntries } : {}),
+        subjects,
+      },
+    });
   } catch (error) {
     if (extractNativeQuotaError(error)?.code === "quota_exceeded" || (error instanceof Error && error.message.includes("quota-records-exceeded"))) {
       throw quotaError();
@@ -176,5 +272,9 @@ export async function archiveMeeting(db: RosterQuery, meeting: ArchiveMeeting, t
     if (error instanceof Error && error.message.includes("archive-write-failed")) throw archiveUnavailable();
     throw error;
   }
-  return { attendanceSheet: String(targets.attendance.id), voteSheet: String(targets.vote.id) };
+  return {
+    attendanceSheet: String(targets.attendance.id),
+    voteSheet: String(targets.vote.id),
+    ...(targets.ballot ? { ballotSheet: String(targets.ballot.id) } : {}),
+  };
 }

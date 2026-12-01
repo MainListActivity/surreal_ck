@@ -22,7 +22,8 @@ const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const rosterGatewayTables = new Set([
   "roster_meeting_gateway", "roster_meeting", "roster_meeting_pass", "roster_meeting_audit", "roster_meeting_event",
-  "roster_meeting_poll", "roster_meeting_ballot", "roster_meeting_ballot_head", "meeting_evidence_archive",
+  "roster_meeting_poll", "roster_meeting_ballot", "roster_meeting_ballot_head", "roster_meeting_statement",
+  "meeting_evidence_archive",
 ]);
 const dml = ["select", "create", "update", "delete"] as const;
 const permission = z.union([z.boolean(), z.string().min(1)]);

@@ -1,6 +1,6 @@
 import type { MeetingSfuRoom, RosterMeetingCommand, RosterMeetingModeration } from "@surreal-ck/shared";
 import { refresh } from "../auth";
-import { RosterRequestError, rosterRequest } from "./roster";
+import { RosterRequestError, rosterRequest, type RosterStatement } from "./roster";
 import type { RosterArchiveConfig, RosterArchiveSheets } from "./roster-archive";
 import type { RosterPollInput, RosterPollResult } from "./roster-polls";
 
@@ -15,13 +15,14 @@ export type RosterMeeting = Omit<RosterMeetingInput, "admission" | "concurrency"
 export type RosterPass = {
   id: string; row_id: string; status: "active" | "revoked"; opened_at?: string;
   expires_at: string | null; failure_count: number; locked_until: string | null;
-  lease_state?: "waiting" | "admitted" | "kicked"; generation: number;
+  lease_state?: "waiting" | "admitted" | "kicked"; generation: number; identityHint?: string;
 };
-export type RosterWaiting = { id: string; name: string; generation: number };
+export type RosterWaiting = { id: string; name: string; generation: number; identityHint?: string };
 export type RosterAdminModeration = RosterMeetingModeration & { room_id: string };
 export type RosterLiveState = {
   status: RosterMeeting["status"]; room_id: string | null;
   passes: RosterPass[]; waiting: RosterWaiting[]; moderation: RosterAdminModeration | null; polls: RosterPollResult[];
+  statements?: RosterStatement[];
 };
 export type EvidenceStatus = { root: string; sealedAt: string; retainUntil: string; backupReminder: boolean };
 
@@ -65,6 +66,7 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
     saveArchiveConfig: (id: string, input: RosterArchiveSheets & { weightField?: string }) =>
       request(`${meetingPath(id)}/archive-config`, "PUT", input),
     archive: (id: string) => json<RosterArchiveSheets>(`${meetingPath(id)}/archive`, "POST"),
+    statements: async (id: string) => (await json<{ statements: RosterStatement[] }>(`${meetingPath(id)}/statements`)).statements,
     evidenceStatus: (id: string) => json<EvidenceStatus>(`${meetingPath(id)}/evidence/status`),
     finalizeEvidence: (id: string) => request(`${meetingPath(id)}/evidence/finalize`, "POST"),
     downloadEvidence: async (id: string) => {

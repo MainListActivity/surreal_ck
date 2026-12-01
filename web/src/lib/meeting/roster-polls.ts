@@ -1,5 +1,15 @@
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+import type { RosterStatement } from "./roster";
+
+export {
+  buildResolutionAnnouncementDraft,
+  detectApproveOptionKey,
+  evaluateBankruptcyArticle64,
+  RESOLUTION_THRESHOLD_LABELS,
+  type Article64Evaluation,
+  type ResolutionThresholdKind,
+} from "@surreal-ck/shared/roster-polls";
 
 export type RosterPollOption = { key: string; label: string };
 export type RosterPollAgenda = { title: string; options: RosterPollOption[]; allowChange: boolean };
@@ -28,6 +38,21 @@ export function isPollClosed(deadline: string, now: number): boolean {
 
 export function canCastRosterBallot(poll: RosterPoll, now: number, ended: boolean): boolean {
   return !ended && !isPollClosed(poll.deadline, now) && (!poll.ballot || poll.allowChange);
+}
+
+export function buildRosterStatementsCsv(statements: readonly RosterStatement[]): string {
+  const lines = ["类型,姓名,身份尾号,内容,提交时间（北京时间）"];
+  for (const item of statements) {
+    const kindLabel = item.kind === "question" ? "现场提问" : "书面发言";
+    lines.push([
+      kindLabel,
+      item.attendee_name,
+      item.identity_hint,
+      item.content,
+      formatBeijingTime(item.created_at),
+    ].map(claimCsvCell).join(","));
+  }
+  return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 
 export { downloadFile as downloadMeetingFile } from "../download-file";

@@ -35,3 +35,4 @@ export * from "./claims-interest";
 export * from "./workspace-migration-manifest";
 export * from "./chat-write-fence";
 export * from "./proposal-write";
+export * from "./roster-polls";

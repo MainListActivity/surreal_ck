@@ -1,12 +1,13 @@
 <script lang="ts">
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { onMount } from "svelte";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
-  import { RosterRequestError } from "../../lib/meeting/roster";
+  import { RosterRequestError, type RosterStatement } from "../../lib/meeting/roster";
   import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterLiveState, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
   import type { RosterWorkbookSheet } from "../../lib/meeting/roster-archive";
-  import type { RosterPollResult } from "../../lib/meeting/roster-polls";
+  import { buildRosterStatementsCsv, downloadMeetingFile, type RosterPollResult } from "../../lib/meeting/roster-polls";
   import { connectRosterStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
 
@@ -14,7 +15,7 @@
     slug: string; onhost: (room: string) => void; onend: (room: string | undefined) => void; onback: () => void;
   } = $props();
   const api = $derived(createRosterAdminApi(slug));
-  type Preset = { key: string; label: string; sheet_key: string };
+  type Preset = { key: string; label: string; sheet_key: string; check_mode?: "full" | "suffix4"; admission?: "direct" | "waiting" };
   type Sheet = RosterWorkbookSheet & { template_sheet_key?: string; presets?: Preset[] };
   let sheets = $state<Sheet[]>([]);
   let meetings = $state<RosterMeeting[]>([]);
@@ -22,14 +23,16 @@
   let meeting = $derived(meetings.find(({ id }) => id === meetingId));
   let passes = $state<RosterPass[]>([]);
   const activePasses = $derived(new Map(passes.filter(({ status }) => status === "active").map((pass) => [pass.row_id, pass])));
+  const passHintsById = $derived(new Map(passes.map((pass) => [pass.id, pass.identityHint])));
   let waiting = $state<RosterWaiting[]>([]);
   let moderation = $state<RosterAdminModeration | null>();
   let polls = $state<RosterPollResult[]>();
+  let statements = $state<RosterStatement[]>([]);
   let liveError = $state("");
   let liveRevision = 0;
   let livePoller: AdaptivePoller | undefined;
   let liveStream: RosterStream | undefined;
-  let rows = $state<{ id: string; name: string }[]>([]);
+  let rows = $state<{ id: string; name: string; identityHint?: string }[]>([]);
   let rowIds = $state<string[]>([]);
   let page = $state(0);
   let more = $state(false);
@@ -38,6 +41,7 @@
   let sheetId = $state("");
   const sheet = $derived(sheets.find(({ id }) => String(id) === sheetId));
   const presets = $derived(sheet?.presets?.filter((preset) => preset.sheet_key === sheet?.template_sheet_key) ?? []);
+  const selectedPreset = $derived(presets.find((preset) => preset.key === presetKey));
   let presetKey = $state("");
   let displayField = $state("");
   let checkField = $state("");
@@ -49,6 +53,7 @@
   let notice = $state("");
   let evidenceStatus = $state<{ meeting: string; status: EvidenceStatus }>();
   let evidenceConflict = $state(false);
+  let recordsRef = $state<{ syncArchiveAfterClose?: () => Promise<void> }>();
   let disposed = false;
 
   function passStatus(pass: RosterPass) {
@@ -56,6 +61,30 @@
     if (pass.lease_state === "kicked") return "已移出";
     if (pass.expires_at && Date.parse(pass.expires_at) <= Date.now()) return "已过期";
     return "有效";
+  }
+
+  function rowIdentityHint(item: Record<string, unknown>, checkKey?: string): string | undefined {
+    if (!checkKey) return undefined;
+    const raw = item[checkKey];
+    const text = typeof raw === "string" || typeof raw === "number" || typeof raw === "bigint"
+      ? String(raw).trim().replace(/\s+/gu, "")
+      : "";
+    return text.length >= 4 ? `尾号 ${text.slice(-4).toUpperCase()}` : undefined;
+  }
+
+  function checkModeSummary(target: RosterMeeting): string {
+    if (!target.check_field) return "仅访问码验证（无需证件校对）";
+    return target.check_mode === "suffix4" ? "校对后四位" : "校对完整内容";
+  }
+
+  function admissionSummary(target: RosterMeeting): string {
+    return target.admission === "direct" ? "免审直接入场" : "需主持人核准准入（等候室）";
+  }
+
+  async function loadSheets() {
+    sheets = await getSurreal().query<Sheet>(
+      "SELECT id, label, table_name, column_defs, template_sheet_key, workbook, workbook.name AS workbook_name, workbook.template.roster_meeting_presets AS presets FROM sheet ORDER BY label",
+    );
   }
 
   async function run(action: () => Promise<unknown>) {
@@ -89,7 +118,11 @@
     );
     rows = result.slice(0, 100).map((item) => {
       const value = item[target.display_field ?? ""];
-      return { id: String(item.id), name: typeof value === "string" || typeof value === "number" ? String(value) : "" };
+      return {
+        id: String(item.id),
+        name: typeof value === "string" || typeof value === "number" ? String(value) : "",
+        identityHint: rowIdentityHint(item, target.check_field),
+      };
     });
     page = index;
     more = result.length > 100;
@@ -107,6 +140,7 @@
     waiting = next.waiting;
     moderation = next.moderation;
     polls = next.polls;
+    statements = next.statements ?? [];
     liveError = "";
     rowIds = rowIds.filter((id) => !activePasses.has(id));
     const roomId = next.room_id ?? undefined;
@@ -122,7 +156,7 @@
     if (isTerminalPollingError(cause)) {
       stopLiveSync();
       onend(meeting?.room_id);
-      passes = []; waiting = []; moderation = undefined; polls = undefined;
+      passes = []; waiting = []; moderation = undefined; polls = undefined; statements = [];
     }
   }
 
@@ -200,6 +234,7 @@
     meetingId = target.id;
     moderation = undefined;
     polls = undefined;
+    statements = [];
     liveError = "";
     passes = []; waiting = []; rows = []; rowIds = []; more = false; page = 0;
     evidenceStatus = undefined;
@@ -207,7 +242,9 @@
     if (target.status === "open") startLiveStream(target.id);
     await Promise.all([
       readRows(target, 0),
-      target.status === "closed" ? refreshLiveState().catch(() => undefined) : undefined,
+      target.status === "closed"
+        ? refreshLiveState().catch(() => undefined)
+        : api.statements(target.id).then((list) => { if (!disposed && meetingId === target.id && !statements.length) statements = list; }).catch(() => undefined),
     ]);
   }
 
@@ -243,6 +280,12 @@
     notice = "已下载邀请 CSV。访问码仅在此文件中，请妥善保管。";
   }
 
+  function exportStatementsCsv() {
+    if (!meeting || !statements.length) return;
+    const csv = new Blob([buildRosterStatementsCsv(statements)], { type: "text/csv;charset=utf-8" });
+    downloadMeetingFile(csv, `${meeting.title}-书面发言与现场提问纪要.csv`);
+  }
+
   async function decide(target: RosterMeeting, item: RosterWaiting | RosterPass, action: "admit" | "reject" | "kick") {
     await api.decide(target.id, item.id, item.generation, action);
     nudgeLiveState();
@@ -254,9 +297,8 @@
       getIntervalMs: () => liveStream && !liveStream.online && meeting?.status === "open" ? meeting.room_id ? 4_000 : 6_000 : null,
     });
     void run(async () => {
-      [sheets, meetings] = await Promise.all([getSurreal().query<Sheet>(
-        "SELECT id, label, table_name, column_defs, template_sheet_key, workbook.name AS workbook_name, workbook.template.roster_meeting_presets AS presets FROM sheet ORDER BY label",
-      ), api.list()]);
+      await loadSheets();
+      meetings = await api.list();
     });
     return () => { disposed = true; stopLiveSync(); livePoller?.destroy(); };
   });
@@ -283,6 +325,12 @@
           {#each presets as preset (preset.key)}<option value={preset.key}>{preset.label}</option>{/each}
         </select>
       </label>
+      {#if selectedPreset}
+        <p class="hint">
+          预设规则：{selectedPreset.admission === "direct" ? "免审直接入场" : "需主持人核准准入（等候室）"} ·
+          {selectedPreset.check_mode === "suffix4" ? "校对指定字段后四位" : selectedPreset.check_mode === "full" ? "校对指定字段完整内容" : "按模板默认校对方式"}。
+        </p>
+      {/if}
     {/if}
     {#if sheet && !presetKey}
       <label>显示名字段 <select required bind:value={displayField}>
@@ -290,12 +338,18 @@
         {#each sheet.column_defs ?? [] as column (column.key)}<option value={column.key}>{column.label || column.key}</option>{/each}
       </select></label>
       <label>校对字段 <select bind:value={checkField}>
-        <option value="">无需校对</option>
+        <option value="">无需校对（仅凭访问码）</option>
         {#each sheet.column_defs ?? [] as column (column.key)}<option value={column.key}>{column.label || column.key}</option>{/each}
       </select></label>
-      {#if checkField}<label>校对方式 <select bind:value={checkMode}><option value="full">完整匹配</option><option value="suffix4">后四位</option></select></label>{/if}
-      <label>准入 <select bind:value={admission}><option value="waiting">等候主持人</option><option value="direct">直接入会</option></select></label>
-      <label>并发 <select bind:value={concurrency}><option value="replace">替换旧会话</option><option value="reject">拒绝新会话</option></select></label>
+      {#if checkField}
+        <label>校对方式 <select bind:value={checkMode}><option value="full">完整匹配</option><option value="suffix4">后四位</option></select></label>
+        <p class="hint">{checkMode === "suffix4" ? "参会人仅需输入证件号/识别码后 4 位（字母不区分大小写）。" : "参会人须输入所选字段的完整内容。"}</p>
+      {:else}
+        <p class="hint">仅凭 6 位访问码验证，无需参会人额外输入证件信息。</p>
+      {/if}
+      <label>准入方式 <select bind:value={admission}><option value="waiting">等候主持人核准（人工准入）</option><option value="direct">免审直接入场</option></select></label>
+      <p class="hint">{admission === "direct" ? "核验通过后立即直接进入会场并可接收表决。" : "核验通过后先进入等候室，需由主持人点击「准入」后方可入场表决。"}</p>
+      <label>并发策略 <select bind:value={concurrency}><option value="replace">替换旧会话</option><option value="reject">拒绝新会话</option></select></label>
     {/if}
     <button disabled={busy || !sheetId}>创建会议</button>
   </form>
@@ -311,6 +365,9 @@
   </label>
   {#if meeting}
     {@const current = meeting}
+    <p class="hint">
+      本场模式：<span class="hint-badge">{admissionSummary(current)}</span> · <span class="hint-badge">{checkModeSummary(current)}</span>
+    </p>
     {#if current.status === "open"}
       <div class="actions">
         {#if moderation}
@@ -324,8 +381,10 @@
           if (!window.confirm("确定结束此名册会议？")) return;
           await api.end(current.id);
           if (disposed || meetingId !== current.id) return;
+          meetings = meetings.map((item) => item.id === current.id ? { ...item, status: "closed" } : item);
           onend(current.room_id);
           nudgeLiveState();
+          await recordsRef?.syncArchiveAfterClose?.();
         })}>结束全体会议</button>
       </div>
       {#if current.room_id && moderation === null}
@@ -354,8 +413,11 @@
         <h4>举手队列与参会人</h4>
         <ul>
           {#each controls.participants as participant (participant.id)}
+            {@const hint = passHintsById.get(participant.pass)}
             <li>
-              <span>{participant.name} · {participant.raisedAt !== undefined
+              <span>{participant.name}
+                {#if hint}<span class="identity-badge">{hint}</span>{/if}
+                · {participant.raisedAt !== undefined
                 ? `举手 ${new Date(participant.raisedAt).toLocaleTimeString()}` : participant.speaking ? "可发言" : "只听"}</span>
               <button disabled={busy} onclick={() => void moderate(current, {
                 action: participant.speaking ? "withdraw" : "allow", identity: participant.id,
@@ -379,7 +441,8 @@
           {@const issued = activePasses.get(row.id)}
           <li><label><input type="checkbox" checked={!issued && rowIds.includes(row.id)}
             onchange={(event) => { rowIds = event.currentTarget.checked ? [...rowIds, row.id] : rowIds.filter((id) => id !== row.id); }}
-            disabled={!!issued || busy || (rowIds.length >= 500 && !rowIds.includes(row.id))} /> {row.name || row.id}</label>
+            disabled={!!issued || busy || (rowIds.length >= 500 && !rowIds.includes(row.id))} /> {row.name || row.id}
+            {#if row.identityHint}<span class="identity-badge">{row.identityHint}</span>{/if}</label>
             {#if issued}
               {@const status = passStatus(issued)}
               <span>{status === "有效" ? "已发有效证" : `已发凭证（${status}）`}</span>
@@ -402,15 +465,53 @@
       {#if !waiting.length}<p>暂无等候者。</p>{/if}
       <ul>
         {#each waiting as item (item.id)}
-          <li>{item.name}
+          <li>
+            <span>{item.name}</span>
+            {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
             <button disabled={busy || moderation?.locked} onclick={() => void run(() => decide(current, item, "admit"))}>准入</button>
             <button disabled={busy} onclick={() => void run(() => decide(current, item, "reject"))}>拒绝</button>
           </li>
         {/each}
       </ul>
     {/if}
+
+    <section class="statements-panel" aria-label="书面发言与现场提问">
+      <div class="actions">
+        <h3>书面发言与现场提问（实时图文通道）</h3>
+        <button type="button" disabled={!statements.length} onclick={exportStatementsCsv}>导出问答纪要 CSV</button>
+      </div>
+      {#if !statements.length}
+        <p class="hint">暂无参会人书面发言或提问。</p>
+      {:else}
+        <ul>
+          {#each statements as item (item.id)}
+            <li class="statement-item">
+              <div class="actions">
+                <span class="hint-badge">{item.kind === "question" ? "现场提问" : "书面发言"}</span>
+                <strong>{item.attendee_name}</strong>
+                {#if item.identity_hint}<span class="identity-badge">{item.identity_hint}</span>{/if}
+                <time class="hint" datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
+              </div>
+              <p class="statement-content">{item.content}</p>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </section>
+
     {#key current.id}
-      <RosterMeetingRecords {api} meeting={current} {sheets} {polls} pollsError={liveError} onrefresh={nudgeLiveState} />
+      <RosterMeetingRecords
+        bind:this={recordsRef}
+        {api}
+        {slug}
+        meeting={current}
+        {sheets}
+        {passes}
+        {polls}
+        pollsError={liveError}
+        onrefresh={nudgeLiveState}
+        onSheetsCreated={loadSheets}
+      />
       {#if current.status === "closed" && current.room_id}
         <h3>会议存证</h3>
         <button disabled={busy} onclick={() => void runEvidence(async () => {
@@ -461,7 +562,9 @@
       {#each passes as item (item.id)}
         {@const lockedUntil = item.locked_until}
         <li>
-          <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id} · {passStatus(item)}
+          <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id}
+            {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
+            · {passStatus(item)}
             · {item.opened_at ? `已核验 ${new Date(item.opened_at).toLocaleString()}` : "未核验"}</span>
           {#if item.failure_count > 0}<span>核验失败 {item.failure_count} 次</span>{/if}
           {#if lockedUntil && Date.parse(lockedUntil) > Date.now()}
@@ -494,6 +597,27 @@
   label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
   input, select, button { padding: 0.35rem 0.6rem; border: 1px solid var(--border, #aaa); border-radius: 0.35rem; }
   ul { display: grid; gap: 0.4rem; }
+  .hint { margin: 0; font-size: 0.85rem; color: var(--muted-foreground, #52606d); }
+  .identity-badge {
+    display: inline-block;
+    padding: 0.1rem 0.45rem;
+    border-radius: 999px;
+    background: var(--muted, #f1f5f9);
+    color: var(--muted-foreground, #475569);
+    font-size: 0.78rem;
+  }
+  .hint-badge {
+    display: inline-block;
+    padding: 0.12rem 0.5rem;
+    border-radius: 0.35rem;
+    background: #edf2f8;
+    color: #274b6e;
+    font-size: 0.8rem;
+    font-weight: 550;
+  }
+  .statements-panel { padding: 0.75rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
+  .statement-item { display: grid; gap: 0.25rem; padding: 0.5rem; border: 1px solid var(--border, #e2e8f0); border-radius: 0.4rem; }
+  .statement-content { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   button:disabled { opacity: 0.5; }
   [role="alert"] { color: var(--danger, #b22); }
 </style>

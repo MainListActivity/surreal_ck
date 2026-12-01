@@ -158,8 +158,13 @@ test("普通参会身份不能读取或调用任一主持管控接口", async ()
     expect((await app.request(base + "/moderation", { method: "POST", headers, body: JSON.stringify(body) })).status).toBe(403);
   }
   expect((await app.request(base + "/end", { method: "POST", headers })).status).toBe(403);
+  expect((await app.request(base + "/statements", { headers })).status).toBe(403);
   expect((await app.request(base + "/passes/roster_meeting_pass:a", { method: "DELETE", headers })).status).toBe(403);
   expect((await app.request(guest + "/raise-hand", { method: "POST", headers: { origin: site } })).status).toBe(401);
+  expect((await app.request(guest + "/statements")).status).toBe(401);
+  expect((await app.request(guest + "/statements", {
+    method: "POST", headers: { origin: site }, body: JSON.stringify({ kind: "question", content: "提问" }),
+  })).status).toBe(401);
 });
 
 test("名册公开接口的未捕获错误返回中文提示", async () => {

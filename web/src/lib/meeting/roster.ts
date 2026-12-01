@@ -4,7 +4,83 @@ import type { RosterBallot, RosterPoll } from "./roster-polls";
 const publicBase = "/api/meeting/roster";
 
 type CheckMode = "suffix4" | "full";
-type RosterInvitation = { pass: string; checkLabel: string; checkMode?: CheckMode };
+export type RosterInvitation = { pass: string; checkLabel: string; checkMode?: CheckMode };
+export type RosterStatementKind = "question" | "statement";
+export type RosterStatement = {
+  id: string;
+  kind: RosterStatementKind;
+  content: string;
+  attendee_name: string;
+  identity_hint: string;
+  created_at: string;
+};
+
+const PENDING_INVITATION_KEY = "roster-meeting-pending-invitation";
+const invitationKeyForMeeting = (meetingId: string) => `roster-meeting-invitation:${meetingId}`;
+
+export function saveRosterInvitation(
+  storage: Pick<Storage, "setItem" | "removeItem"> | undefined,
+  invitation: RosterInvitation,
+  meetingId?: string,
+): void {
+  if (!storage || !invitation.pass) return;
+  try {
+    const serialized = JSON.stringify(invitation);
+    if (meetingId) {
+      storage.setItem(invitationKeyForMeeting(meetingId), serialized);
+      storage.removeItem(PENDING_INVITATION_KEY);
+    } else {
+      storage.setItem(PENDING_INVITATION_KEY, serialized);
+    }
+  } catch {
+    // 禁用存储时保持内存态即可。
+  }
+}
+
+export function restoreRosterInvitation(
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | undefined,
+  parsed: RosterInvitation,
+  meetingId?: string,
+): RosterInvitation {
+  if (parsed.pass) {
+    saveRosterInvitation(storage, parsed);
+    return parsed;
+  }
+  if (!storage) return parsed;
+  const readStored = (key: string): RosterInvitation | null => {
+    try {
+      const raw = storage.getItem(key);
+      if (!raw) return null;
+      const data = JSON.parse(raw) as Partial<RosterInvitation>;
+      if (typeof data?.pass !== "string" || !data.pass) return null;
+      return {
+        pass: data.pass,
+        checkLabel: typeof data.checkLabel === "string" ? data.checkLabel : "",
+        checkMode: data.checkMode === "suffix4" || data.checkMode === "full" ? data.checkMode : undefined,
+      };
+    } catch {
+      return null;
+    }
+  };
+  if (meetingId) {
+    const scoped = readStored(invitationKeyForMeeting(meetingId));
+    if (scoped) return scoped;
+  }
+  return readStored(PENDING_INVITATION_KEY) ?? parsed;
+}
+
+export function clearRosterInvitation(
+  storage: Pick<Storage, "removeItem"> | undefined,
+  meetingId?: string,
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(PENDING_INVITATION_KEY);
+    if (meetingId) storage.removeItem(invitationKeyForMeeting(meetingId));
+  } catch {
+    // 忽略存储异常。
+  }
+}
 
 export function parseRosterInvitation(hash: string): RosterInvitation {
   const fragment = new URLSearchParams(hash.slice(1));
@@ -123,5 +199,9 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
       request<RosterBallot & { readonly meetingId: string }>(`${pollPath(poll)}/vote`, { method: "POST", body: input }),
     receipt: async (poll: string) =>
       (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, { fetcher, credentials: "include", meetingId: requireMeetingId() })).blob(),
+    statements: async () =>
+      (await request<{ readonly meetingId: string; statements: RosterStatement[] }>("statements")).statements,
+    submitStatement: (input: { kind: RosterStatementKind; content: string; requestId?: string }) =>
+      request<{ readonly meetingId: string; statement: RosterStatement }>("statements", { method: "POST", body: input }),
   };
 }

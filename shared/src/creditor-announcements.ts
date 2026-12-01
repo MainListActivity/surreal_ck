@@ -1,9 +1,10 @@
-export const ANNOUNCEMENT_CATEGORIES = ["acceptance", "meeting", "correction", "general"] as const;
+export const ANNOUNCEMENT_CATEGORIES = ["acceptance", "meeting", "resolution", "correction", "general"] as const;
 export type AnnouncementCategory = typeof ANNOUNCEMENT_CATEGORIES[number];
 
 export const ANNOUNCEMENT_CATEGORY_LABELS: Record<AnnouncementCategory, string> = {
   acceptance: "受理公告",
   meeting: "会议公告",
+  resolution: "会议决议公告",
   correction: "更正公告",
   general: "其他公告",
 };

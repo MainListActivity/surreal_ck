@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { createPublicRosterApi, parseRosterInvitation, rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError } from "./roster";
+import {
+  clearRosterInvitation, createPublicRosterApi, parseRosterInvitation, restoreRosterInvitation,
+  rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
+} from "./roster";
 
 test("邀请链接读取校对方式，兼容旧链接和缺少凭证的地址", () => {
   const fragment = new URLSearchParams({ pass: "fixture-pass", check_label: "唯一识别码", check_mode: "suffix4" });
@@ -159,4 +162,56 @@ test("两场会议的客户端实例分别绑定会话、轮询、投票及媒�
   }
   forceOtherMeeting = false;
   expect((await a.session()).meetingId).toBe(first);
+});
+
+test("sessionStorage 按 meetingId 作用域保存与恢复 #pass=，退场即清理且不串场", () => {
+  const store = new Map<string, string>();
+  const storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> = {
+    getItem: (k) => store.get(k) ?? null,
+    setItem: (k, v) => { store.set(k, v); },
+    removeItem: (k) => { store.delete(k); },
+  };
+  const invA = { pass: "ws.passA", checkLabel: "证件号", checkMode: "suffix4" as const };
+  expect(restoreRosterInvitation(storage, invA)).toEqual(invA);
+  // 刷新前 hash 丢失但尚未核验，从 pending 恢复
+  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" })).toEqual(invA);
+  // 核验后绑定到 meetingA
+  saveRosterInvitation(storage, invA, "roster_meeting:A");
+  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" }, "roster_meeting:A")).toEqual(invA);
+  // 其他场次 B 不会读到 A 的 pass
+  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" }, "roster_meeting:B").pass).toBe("");
+  // 退场清理 A
+  clearRosterInvitation(storage, "roster_meeting:A");
+  expect(restoreRosterInvitation(storage, { pass: "", checkLabel: "" }, "roster_meeting:A").pass).toBe("");
+});
+
+test("参会端书面发言/提问接口沿用本场作用域与 Cookie", async () => {
+  const seen: { url: string; method?: string; body?: string; hasAuth: boolean }[] = [];
+  const meetingId = "roster_meeting:a";
+  const statement = {
+    id: "roster_meeting_statement:1",
+    kind: "question",
+    content: "请问管理人抵押权优先范围？",
+    attendee_name: "张三",
+    identity_hint: "尾号 1234",
+    created_at: "2026-12-01T02:00:00Z",
+  };
+  const api = createPublicRosterApi(Object.assign(async (url: unknown, init?: RequestInit) => {
+    seen.push({
+      url: String(url),
+      method: init?.method,
+      body: typeof init?.body === "string" ? init.body : undefined,
+      hasAuth: new Headers(init?.headers).has("Authorization"),
+    });
+    return Response.json(init?.method === "POST"
+      ? { meetingId, statement }
+      : { meetingId, statements: [statement] });
+  }, { preconnect: () => {} }), meetingId);
+
+  expect(await api.statements()).toEqual([statement]);
+  expect((await api.submitStatement({ kind: "question", content: statement.content })).statement).toEqual(statement);
+  expect(seen.map((s) => [s.url, s.method, s.hasAuth])).toEqual([
+    ["/api/meeting/roster/statements", "GET", false],
+    ["/api/meeting/roster/statements", "POST", false],
+  ]);
 });
