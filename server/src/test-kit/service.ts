@@ -188,7 +188,7 @@ export class TestKitService {
       workspaceSlug,
       workspaceName,
       planKey: "trial",
-      quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? "quota_plan_revision:trial_v2",
+      quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? "quota_plan_revision:trial_v3",
       aiAllowance: {
         amount: TEST_KIT_AI_AMOUNT,
         expiresAt: new Date(this.now().getTime() + (TEST_KIT_TTL_DAYS + 1) * DAY_MS).toISOString(),

@@ -53,6 +53,11 @@ const verifyBody = z.strictObject({
 const batchBody = z.strictObject({ row_ids: z.array(recordId).min(1).max(MAX_ROSTER_BATCH) });
 const reissueBody = z.strictObject({ row_id: recordId });
 const generationBody = z.strictObject({ generation: z.number().int().positive() });
+const statementBody = z.strictObject({
+  kind: z.enum(["question", "statement"]),
+  content: z.string().trim().min(1).max(2000),
+  requestId: z.uuid().optional(),
+});
 const moderationBody = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("lock"), locked: z.boolean() }),
   z.strictObject({ action: z.literal("focus"), focus: z.enum(["auto", "speaker", "screen"]) }),
@@ -319,6 +324,9 @@ export function createMeetingRosterRoutes(options: Options) {
       "X-Content-Type-Options": "nosniff",
     });
   });
+  app.get(publicPath + "/statements", async (c) => c.json(await service.creditorStatements(rosterCookie(c))));
+  app.post(publicPath + "/statements", requireOrigin, async (c) =>
+    c.json(await service.submitStatement(rosterCookie(c), await input(c, statementBody, 8192)), 201));
 
   const evidencePath = adminPath + "/:meeting/evidence";
   app.use(evidencePath + "/*", (c, next) => {
@@ -416,6 +424,8 @@ export function createMeetingRosterRoutes(options: Options) {
   });
   app.post(adminPath + "/:meeting/archive", async (c) =>
     c.json(await service.archive(hostActor(c), param(c, "meeting"))));
+  app.get(adminPath + "/:meeting/statements", async (c) =>
+    c.json({ statements: await service.hostStatements(database(c), param(c, "meeting")) }));
   app.get(adminPath + "/:meeting/waiting", async (c) => c.json({
     waiting: await service.waiting(database(c), param(c, "meeting")),
   }));

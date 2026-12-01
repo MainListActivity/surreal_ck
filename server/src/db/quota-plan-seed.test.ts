@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { seedQuotaPlans, type QuotaPlanSeedClient } from "./quota-plan-seed";
-import { MAX_V2_LIMITS, SEEDED_PLAN_LIMITS, TRIAL_V2_LIMITS, TRIAL_V2_REVISION_KEY } from "./quota-plan-rules";
+import {
+  MAX_V2_LIMITS,
+  MAX_V3_LIMITS,
+  MAX_V3_REVISION_KEY,
+  SEEDED_PLAN_LIMITS,
+  TRIAL_V2_LIMITS,
+  TRIAL_V2_REVISION_KEY,
+  TRIAL_V3_LIMITS,
+  TRIAL_V3_REVISION_KEY,
+} from "./quota-plan-rules";
 import type { ProductQuotaRule } from "@surreal-ck/shared/native-quota";
 
 type Captured = { sql: string; params?: Record<string, unknown> };
@@ -77,6 +86,54 @@ describe("seedQuotaPlans", () => {
     );
     expect(trialV1Update!.params!.revisionKey).toBe("trial_v1");
     expect(trialV1Update!.sql).toContain('active_revision = type::record("quota_plan_revision", $revisionKey)');
+  });
+
+  test("CV02：补齐不可变的 max_v3（8/14/100）并把 max.active_revision 指向它，保留 max_v2", async () => {
+    const { client, calls } = fakeClient();
+    await seedQuotaPlans({ getDbSession: async () => client, namespace: "main" });
+
+    const maxCalls = calls.filter((call) =>
+      call.sql.includes('UPDATE type::record("quota_plan", "max") SET'),
+    );
+    expect(maxCalls.map((call) => call.params?.revisionKey)).toEqual(["max_v2", "max_v3"]);
+
+    const v3 = calls.find((call) => call.params?.revisionKey === MAX_V3_REVISION_KEY);
+    expect(v3).toBeDefined();
+    expect(v3!.sql).toContain('type::record("quota_plan_revision", $revisionKey)');
+    expect(v3!.sql).toContain("IF array::len($existing) = 0");
+    expect(v3!.sql).toContain("revision: 3");
+    expect(v3!.sql).toContain('template_kind: "commercial"');
+    expect(v3!.sql).toContain('active_revision = type::record("quota_plan_revision", $revisionKey)');
+    expect(v3!.params!.correlationId).toBe("seed-plan-max-v3");
+    const rules = v3!.params!.rules as ProductQuotaRule[];
+    expect(entityRuleValue(rules, "table")).toBe(MAX_V3_LIMITS.tables);
+    expect(entityRuleValue(rules, "field")).toBe(MAX_V3_LIMITS.fields);
+    expect(entityRuleValue(rules, "record")).toBe(MAX_V3_LIMITS.records);
+    expect(entityRuleValue(rules, "table")).toBe(8);
+    expect(entityRuleValue(rules, "field")).toBe(14);
+    expect(entityRuleValue(rules, "record")).toBe(100);
+  });
+
+  test("试用容量匹配：补齐不可变的 trial_v3（8/14/100），不改 trial 的 active_revision", async () => {
+    const { client, calls } = fakeClient();
+    await seedQuotaPlans({ getDbSession: async () => client, namespace: "main" });
+
+    const v3 = calls.find((call) => call.params?.revisionKey === TRIAL_V3_REVISION_KEY);
+    expect(v3).toBeDefined();
+    expect(v3!.sql).toContain('type::record("quota_plan_revision", $revisionKey)');
+    expect(v3!.sql).toContain("IF array::len($existing) = 0");
+    expect(v3!.sql).toContain('plan: type::record("quota_plan", "trial")');
+    expect(v3!.sql).toContain("revision: 3");
+    expect(v3!.sql).toContain('template_kind: "trial"');
+    expect(v3!.sql).not.toContain("UPDATE");
+    expect(v3!.params!.correlationId).toBe("seed-plan-trial-v3");
+    const rules = v3!.params!.rules as ProductQuotaRule[];
+    expect(entityRuleValue(rules, "table")).toBe(TRIAL_V3_LIMITS.tables);
+    expect(entityRuleValue(rules, "field")).toBe(TRIAL_V3_LIMITS.fields);
+    expect(entityRuleValue(rules, "record")).toBe(TRIAL_V3_LIMITS.records);
+    expect(entityRuleValue(rules, "table")).toBe(8);
+    expect(entityRuleValue(rules, "field")).toBe(14);
+    expect(entityRuleValue(rules, "record")).toBe(100);
   });
 
   test("v1 修订照常 seed 且数值不变（既有订阅/审计对照不动）", async () => {

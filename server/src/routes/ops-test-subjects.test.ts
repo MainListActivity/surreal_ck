@@ -248,7 +248,7 @@ describe("POST /api/ops/test-subjects/:subject/workspaces", () => {
     expect(body.testExpiresAt).toBe("2030-01-01T00:00:00.000Z");
     expect(calls[0]).toMatchObject({
       subject: "sub_live", email: "t@x.y", slug: "ws-t1",
-      resourceSource: { planKey: "trial", sourceKind: "manual", revisionId: "quota_plan_revision:trial_v2" },
+      resourceSource: { planKey: "trial", sourceKind: "manual", revisionId: "quota_plan_revision:trial_v3" },
     });
     expect(calls[0].subjectToken).toBeUndefined();
   });

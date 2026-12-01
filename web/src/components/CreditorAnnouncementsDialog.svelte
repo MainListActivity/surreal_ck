@@ -17,12 +17,16 @@
   import CreditorAnnouncementArticle from "./CreditorAnnouncementArticle.svelte";
   import CreditorCaseProgressCard from "./CreditorCaseProgressCard.svelte";
 
-  let { slug, onclose }: { slug: string; onclose: () => void } = $props();
+  let { slug, onclose, initialDraft }: {
+    slug: string;
+    onclose: () => void;
+    initialDraft?: Partial<CreditorAnnouncementInput>;
+  } = $props();
   const api = $derived(createCreditorAnnouncementsApi(slug));
   const publicPath = $derived(creditorAnnouncementsPath(slug));
   const statuses: Record<AnnouncementStatus, string> = { draft: "草稿", published: "已发布", archived: "已归档" };
 
-  function formValues(row?: CreditorAnnouncementInput | null) {
+  function formValues(row?: Partial<CreditorAnnouncementInput> | null) {
     return {
       title: row?.title ?? "",
       category: row?.category ?? "acceptance",
@@ -79,6 +83,8 @@
     form.category = "correction";
   }
 
+  let appliedInitialDraft = false;
+
   async function load(selectSaved = false) {
     loading = true;
     listError = "";
@@ -86,7 +92,23 @@
     const [list, latest] = await Promise.allSettled([api.list(), api.progress()]);
     if (list.status === "fulfilled") {
       rows = list.value;
-      if (selectSaved) select(rows.find((row) => row.id === selected?.id) ?? rows[0] ?? null);
+      if (initialDraft && !appliedInitialDraft) {
+        appliedInitialDraft = true;
+        const reference = rows[0];
+        selected = null;
+        revising = false;
+        previewing = false;
+        form = formValues({
+          case_name: reference?.case_name ?? "",
+          debtor_name: reference?.debtor_name ?? "",
+          contact_info: reference?.contact_info ?? "",
+          ...initialDraft,
+        });
+        savedForm = JSON.stringify(formValues());
+        notice = "已预填会议决议公告草稿，请核对案名与债务人信息后保存并发布。";
+      } else if (selectSaved) {
+        select(rows.find((row) => row.id === selected?.id) ?? rows[0] ?? null);
+      }
     } else {
       listError = list.reason instanceof Error ? list.reason.message : "公告列表加载失败";
     }

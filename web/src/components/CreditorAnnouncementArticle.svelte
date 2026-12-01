@@ -13,11 +13,11 @@
   const body = $derived(renderAnnouncementMarkdown(announcement.body_markdown));
 </script>
 
-<article class="announcement" class:pinned={announcement.pinned}>
+<article class="announcement" class:pinned={announcement.pinned} data-category={announcement.category}>
   <header>
     <div class="labels">
       {#if announcement.pinned}<span class="pin"><Pin size={13} aria-hidden="true" /> 置顶</span>{/if}
-      <span class="category">{ANNOUNCEMENT_CATEGORY_LABELS[announcement.category]}</span>
+      <span class="category" data-category={announcement.category}>{ANNOUNCEMENT_CATEGORY_LABELS[announcement.category]}</span>
       <span>第 {announcement.version} 版</span>
     </div>
     <h2>{announcement.title || "未填写标题"}</h2>
@@ -60,6 +60,8 @@
   .labels { font-size: 0.82rem; color: var(--notice-muted, #475e76); }
   .category, .pin { border-radius: 5px; padding: 3px 8px; font-weight: 650; }
   .category { background: #edf2f8; color: #274b6e; }
+  .category[data-category="resolution"] { background: #e3f5ec; color: #165e3f; border: 1px solid #b5dfc9; }
+  .announcement[data-category="resolution"] { border-left: 4px solid #1e7a52; }
   .pin { background: #dcebf9; color: #144775; gap: 4px; }
   h2 { margin: 10px 0 0; font-size: clamp(1.25rem, 3.2vw, 1.9rem); line-height: 1.4; font-weight: 700; }
   .published { margin: 8px 0 0; color: var(--notice-muted, #475e76); font-size: 0.85rem; }
@@ -92,4 +94,18 @@
   .body :global(pre) { white-space: pre-wrap; }
   .body :global(th), .body :global(td) { padding: 0.25em 0.5em; border: 1px solid var(--notice-border, #dce4ee); }
   .body :global(:last-child) { margin-bottom: 0; }
+  @media print {
+    .announcement {
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+      padding: 16px;
+      break-inside: avoid-page;
+      page-break-inside: avoid;
+      background: #fff;
+      color: #000;
+    }
+    dl { background: #f8fafc; }
+    .body :global(a) { color: #000; text-decoration: underline; }
+    .body :global(a)::after { content: " (" attr(href) ")"; font-size: 0.85em; color: #475569; }
+  }
 </style>

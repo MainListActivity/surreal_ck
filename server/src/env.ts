@@ -70,7 +70,7 @@ const EnvSchema = z.object({
   /** 每个 agent 同时持有的未到期测试账号上限，默认 10。 */
   TEST_KIT_MAX_ACTIVE: z.coerce.number().int().min(1).max(50).default(10),
   TEST_SUBJECT_REAPER_INTERVAL_SEC: z.coerce.number().int().min(60).default(6 * 3600),
-  /** 运营代办开通测试 workspace 的容量修订；缺省 trial_v2（与 max_v2 同物理口径）。 */
+  /** 运营代办开通测试 workspace 的容量修订；缺省 trial_v3（与 max_v3 同物理口径）。 */
   TEST_SUBJECT_QUOTA_PLAN_REVISION: z.string().optional(),
   // 运营端登出撤销 access/refresh token 的 RFC 7009 端点；缺省按 issuer 推导 /revoke。
   OIDC_REVOKE_ENDPOINT: z.string().url().optional(),

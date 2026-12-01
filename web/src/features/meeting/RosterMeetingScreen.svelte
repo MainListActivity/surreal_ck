@@ -1,7 +1,8 @@
 <script lang="ts">
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import RosterMeetingPolls from "./RosterMeetingPolls.svelte";
   import { Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
@@ -12,25 +13,44 @@
     readMeetingSupportEnv,
   } from "../../lib/meeting/browser-support";
   import {
-    createPublicRosterApi, rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError,
-    type parseRosterInvitation, type RosterSession,
+    clearRosterInvitation, createPublicRosterApi, restoreRosterInvitation, rosterCheckLabel,
+    rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
+    type parseRosterInvitation, type RosterSession, type RosterStatement, type RosterStatementKind,
   } from "../../lib/meeting/roster";
   import { isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
   import { connectRosterStream, rosterCookieOnStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
 
-  let { pass, checkLabel, checkMode }: ReturnType<typeof parseRosterInvitation> = $props();
+  let initialProps: ReturnType<typeof parseRosterInvitation> = $props();
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY?.trim();
   const tabMeetingKey = "roster-meeting-id";
-  const api = createPublicRosterApi(undefined, restoreMeetingId());
+  const initialInvitation = untrack(() => ({
+    pass: initialProps.pass,
+    checkLabel: initialProps.checkLabel,
+    checkMode: initialProps.checkMode,
+  }));
+  const initialMeetingId = restoreMeetingId();
+  const restoredInvitation = restoreRosterInvitation(safeSessionStorage(), initialInvitation, initialMeetingId);
+  const pass = restoredInvitation.pass;
+  const checkLabel = restoredInvitation.checkLabel;
+  const checkMode = restoredInvitation.checkMode;
+  const api = createPublicRosterApi(undefined, initialMeetingId);
   const supportEnv = readMeetingSupportEnv();
   const support = checkMeetingSupport(supportEnv);
   const browserBlocked = support.kind === "in-app" || (!supportEnv.isSecureContext || !supportEnv.hasPeerConnection);
   const mobile = window.matchMedia("(pointer: coarse)").matches;
   let session = $state<RosterSession>();
   let polls = $state<RosterPoll[]>();
+  let statements = $state<RosterStatement[]>([]);
+  let statementKind = $state<RosterStatementKind>("question");
+  let statementContent = $state("");
+  let statementAttemptId = "";
+  let statementBusy = $state(false);
+  let statementError = $state("");
+  let statementNotice = $state("");
+  let loadedStatementsFor = "";
   let code = $state("");
   let check = $state("");
   let error = $state("");
@@ -58,9 +78,17 @@
   let syncingMedia = false;
   let leaseUntil = 0;
 
+  function safeSessionStorage(): Storage | undefined {
+    try {
+      return window.sessionStorage;
+    } catch {
+      return undefined;
+    }
+  }
+
   function restoreMeetingId() {
     try {
-      if (pass) window.sessionStorage.removeItem(tabMeetingKey);
+      if (initialInvitation.pass) window.sessionStorage.removeItem(tabMeetingKey);
       else return window.sessionStorage.getItem(tabMeetingKey) ?? undefined;
     } catch {
       // 禁用浏览器存储时，本页仍可绑定核验后的会话。
@@ -114,11 +142,23 @@
     error = "";
   }
 
+  async function loadMyStatements(meetingId: string) {
+    if (loadedStatementsFor === meetingId || stopped) return;
+    loadedStatementsFor = meetingId;
+    try {
+      const list = await api.statements();
+      if (!stopped && session?.meetingId === meetingId) statements = list;
+    } catch {
+      loadedStatementsFor = "";
+    }
+  }
+
   function applySession(next: RosterSession): boolean {
     if (session && next.meetingId !== session.meetingId) return false;
     if (!session) {
       try { window.sessionStorage.setItem(tabMeetingKey, next.meetingId); }
       catch { /* 本页实例仍持有场次绑定。 */ }
+      saveRosterInvitation(safeSessionStorage(), restoredInvitation, next.meetingId);
     }
     const focusChanged = session?.focus !== next.focus;
     if (session?.title !== next.title) document.title = next.title;
@@ -131,8 +171,45 @@
       detach();
       poller?.stop();
       stream?.stop();
+      if (!next.ended) {
+        clearRosterInvitation(safeSessionStorage(), next.meetingId);
+      }
     } else if (focusChanged && room) reconcile(room);
+    if (next.ended ? next.canReadReceipt : next.state === "admitted" && !exit) {
+      void loadMyStatements(next.meetingId);
+    }
     return true;
+  }
+
+  async function submitWrittenStatement(event: SubmitEvent) {
+    event.preventDefault();
+    const content = statementContent.trim();
+    if (!content || statementBusy || !session || session.ended || session.state !== "admitted") return;
+    statementBusy = true;
+    statementError = "";
+    statementNotice = "";
+    if (!statementAttemptId) statementAttemptId = crypto.randomUUID();
+    try {
+      const { statement } = await api.submitStatement({
+        kind: statementKind,
+        content,
+        requestId: statementAttemptId,
+      });
+      if (!stopped) {
+        if (!statements.some((item) => item.id === statement.id)) {
+          statements = [...statements, statement];
+        }
+        statementContent = "";
+        statementAttemptId = "";
+        statementNotice = "已提交，主持人可实时查看。";
+      }
+    } catch (cause) {
+      if (!stopped) {
+        statementError = rosterErrorText(cause, "提交失败，请稍后重试。");
+      }
+    } finally {
+      statementBusy = false;
+    }
   }
 
   async function stopMicrophone(current: Room) {
@@ -312,7 +389,7 @@
   }
 
   async function poll(signal: AbortSignal) {
-    if (stopped || signal.aborted || busy || exit || stream?.online || (pass && !session)) return;
+    if (stopped || signal.aborted || busy || exit || stream?.online || (pass && !session && !initialMeetingId)) return;
     const requestedBallotRevision = ballotRevision;
     try {
       const { polls: nextPolls, ...next } = await api.session({ includePolls: true, signal });
@@ -365,7 +442,7 @@
   onMount(() => {
     if (browserBlocked) return;
     poller = createAdaptivePoller({ refresh: poll, getIntervalMs: pollInterval });
-    if (!pass) poller.nudge();
+    if (!pass || initialMeetingId) poller.nudge();
     return () => {
       stopped = true;
       stream?.stop();
@@ -381,9 +458,10 @@
     <p role="alert">{IN_APP_LABELS[support.app]}内置浏览器不支持会议音视频。{OPEN_IN_SYSTEM_BROWSER}</p>
   {:else if browserBlocked && support.kind === "unsupported"}
     <p role="alert">{support.reason}。请使用最新版 Chrome、Edge 或 Safari。</p>
-  {:else if exit}
+  {:else if exit && !(session?.ended && session?.canReadReceipt)}
     <p role="alert">{exit}</p>
   {:else if session}
+    {#if exit}<p role="status">{exit}</p>{/if}
     <label>参会显示名 <input value={session.name} readonly /></label>
     {#if session.recording && connected}
       <p class="recording" role="status">● 存证录制中</p>
@@ -393,44 +471,55 @@
       <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void syncMedia()} /> 我已知情并确认进入录制会议</label>
     {/if}
     {#if session.state === "waiting"}
-      <p role="status">正在等候主持人准入，请保持此页面打开。</p>
-    {:else if connected}
-      <p role="status">已连接 · {canSpeak ? "主持人已允许发言" : raised ? "已举手，等待主持人" : "只听"}</p>
-      <div class="media">
-        {#each tracks as track (track)}
-          {#if track.kind === Track.Kind.Video}
-            <video use:attach={track} autoplay playsinline aria-label="大会视频"></video>
+      <p role="status">您已通过身份核验。本场为「需主持人核准准入」模式，请保持此页面打开，等待主持人准入后即可参与表决与发言。</p>
+    {:else if !session.ended}
+      {#if connected}
+        <p role="status">已连接 · {canSpeak ? "主持人已允许发言" : raised ? "已举手，等待主持人" : "只听"}</p>
+        <div class="media">
+          {#each tracks as track (track)}
+            {#if track.kind === Track.Kind.Video}
+              <video use:attach={track} autoplay playsinline aria-label="大会视频"></video>
+            {:else}
+              <audio use:attach={track} autoplay></audio>
+            {/if}
+          {/each}
+        </div>
+        <div class="controls">
+          {#if canSpeak}
+            <button disabled={micBusy} aria-pressed={mic} onclick={() => void toggleMic()}>{mic ? "关闭麦克风" : "打开麦克风"}</button>
           {:else}
-            <audio use:attach={track} autoplay></audio>
+            <button disabled={raised} onclick={() => void raiseHand()}>举手申请发言</button>
           {/if}
-        {/each}
-      </div>
-      <div class="controls">
-        {#if canSpeak}
-          <button disabled={micBusy} aria-pressed={mic} onclick={() => void toggleMic()}>{mic ? "关闭麦克风" : "打开麦克风"}</button>
+          {#if needsAudio}<button onclick={() => void room?.startAudio().catch(() => undefined)}>开启声音</button>{/if}
+          <button aria-pressed={audioOnly} onclick={() => { audioOnly = !audioOnly; if (room) reconcile(room); }}>
+            {audioOnly ? "恢复视频接收" : "纯音频省流模式"}
+          </button>
+          <button onclick={() => { allowJoin = false; detach(); }}>离开</button>
+        </div>
+      {:else if !needsConsent}
+        {#if allowJoin}
+          <p role="status">已获准入，正在连接私有媒体…</p>
         {:else}
-          <button disabled={raised} onclick={() => void raiseHand()}>举手申请发言</button>
+          {#if mediaDisconnected}
+            <p role="alert">音视频已断开，表决与书面发言/提问通道仍可正常使用；如需举手发言请先点击重新连接</p>
+          {/if}
+          <button onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>重新连接</button>
         {/if}
-        {#if needsAudio}<button onclick={() => void room?.startAudio().catch(() => undefined)}>开启声音</button>{/if}
-        <button aria-pressed={audioOnly} onclick={() => { audioOnly = !audioOnly; if (room) reconcile(room); }}>
-          {audioOnly ? "恢复视频接收" : "纯音频省流模式"}
-        </button>
-        <button onclick={() => { allowJoin = false; detach(); }}>离开</button>
-      </div>
-    {:else if !needsConsent}
-      {#if allowJoin}
-        <p role="status">已获准入，正在连接私有媒体…</p>
-      {:else}
-        {#if mediaDisconnected}
-          <p role="alert">音视频已断开，表决仍可正常提交并下载回执；如需举手发言请先点击重新连接</p>
-        {/if}
-        <button onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>重新连接</button>
       {/if}
     {/if}
   {:else if pass}
     <form onsubmit={verify}>
       <label>访问码 <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
       <label>{rosterCheckLabel(checkLabel, checkMode)} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
+      <p class="hint">
+        {#if checkMode === "suffix4"}
+          校对说明：请输入登记{checkLabel || "证件号码"}的后 4 位字符（不区分大小写）。
+        {:else if checkMode === "full"}
+          校对说明：请输入登记{checkLabel || "校对信息"}的完整内容。
+        {:else}
+          校对说明：如主持人未要求额外校对，此项可留空，仅凭 6 位访问码即可核验。
+        {/if}
+      </p>
       <PublicTurnstile action={PUBLIC_ACTION.roster} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       <button disabled={busy || (challengeRequired && !turnstileToken)}>核验并参会</button>
     </form>
@@ -440,6 +529,48 @@
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
     {#key session.meetingId}
       <RosterMeetingPolls {api} {polls} ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
+      <section class="statement-box" aria-label="书面发言与现场提问">
+        <h2>书面发言 / 现场提问（图文兜底通道）</h2>
+        <p class="hint">无论音视频是否接通，您均可在此提交书面发言或现场提问，主持人端将实时收到并记录。</p>
+        {#if !session.ended}
+          <form onsubmit={submitWrittenStatement}>
+            <label>提交类型
+              <select bind:value={statementKind} disabled={statementBusy}>
+                <option value="question">现场提问</option>
+                <option value="statement">书面发言</option>
+              </select>
+            </label>
+            <label>内容（最多 2000 字）
+              <textarea
+                required
+                rows={3}
+                maxlength="2000"
+                bind:value={statementContent}
+                disabled={statementBusy}
+                oninput={() => { statementAttemptId = ""; }}
+                placeholder="请输入您的书面发言或提问内容…"
+              ></textarea>
+            </label>
+            <button disabled={statementBusy || !statementContent.trim()}>提交发言 / 提问</button>
+          </form>
+          {#if statementError}<p role="alert">{statementError}</p>{/if}
+          {#if statementNotice}<p role="status">{statementNotice}</p>{/if}
+        {/if}
+        {#if statements.length}
+          <h3>已提交记录</h3>
+          <ul>
+            {#each statements as item (item.id)}
+              <li>
+                <div class="statement-meta">
+                  <span class="kind-tag">{item.kind === "question" ? "现场提问" : "书面发言"}</span>
+                  <time datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
+                </div>
+                <p>{item.content}</p>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     {/key}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
@@ -452,11 +583,18 @@
   .recording-consent { display: flex; align-items: center; justify-content: flex-start; }
   .recording-consent input { margin: 0; flex: none; }
   form { max-width: 26rem; }
-  input, button { padding: 0.55rem 0.7rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
+  input, button, select, textarea { padding: 0.55rem 0.7rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
   button { justify-self: start; }
   .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; }
   video { width: 100%; max-height: 65vh; background: #141414; }
   .recording { position: sticky; top: 0; z-index: 1; margin: 0; padding: 0.5rem; background: #a40018; color: white; }
+  .hint { margin: 0; font-size: 0.85rem; color: #52606d; }
+  .statement-box { display: grid; gap: 0.75rem; padding: 0.85rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
+  .statement-box ul { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
+  .statement-box li { display: grid; gap: 0.25rem; padding: 0.55rem; border: 1px solid var(--border, #dce4ee); border-radius: 0.4rem; }
+  .statement-box li p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .statement-meta { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; color: #52606d; }
+  .kind-tag { padding: 0.1rem 0.45rem; border-radius: 0.3rem; background: #edf2f8; color: #274b6e; font-weight: 550; }
   [role="alert"] { color: var(--danger, #b22); }
   @media (pointer: coarse) { main { margin-block: 0; } button { min-height: 44px; } }
 </style>

@@ -1,14 +1,20 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { jsonify, Surreal } from "surrealdb";
 import { seedQuotaPlans, type QuotaPlanSeedClient } from "./quota-plan-seed";
-import { MAX_V2_LIMITS, SEEDED_PLAN_LIMITS, TRIAL_V2_LIMITS } from "./quota-plan-rules";
+import {
+  MAX_V2_LIMITS,
+  MAX_V3_LIMITS,
+  SEEDED_PLAN_LIMITS,
+  TRIAL_V2_LIMITS,
+  TRIAL_V3_LIMITS,
+} from "./quota-plan-rules";
 
 /**
  * CV02：seedQuotaPlans 在公司 fork 真机上的幂等验证。
  * quota_plan / quota_plan_revision 是 _system 控制面表；测试实例里用
  * SCHEMALESS 占位（真实字段约束由 shared/sql/system 迁移链保证，seed 只依赖
- * 记录读写）。两次执行后：max_v2 修订仅一行、v1 修订保留、
- * quota_plan:max.active_revision 指向 v2。
+ * 记录读写）。两次执行后：v1 / v2 / v3 修订各一行、
+ * quota_plan:max.active_revision 指向 max_v3，quota_plan:trial 仍指向 trial_v1。
  */
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -25,8 +31,8 @@ const AUTH = {
   password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
 };
 
-describe("seedQuotaPlans — Max v2 修订（公司 fork 真机）", () => {
-  localSurrealTest("两次 seed 幂等：max_v2 一行、v1 保留、active_revision 指向 v2", async () => {
+describe("seedQuotaPlans — Max v2/v3 修订（公司 fork 真机）", () => {
+  localSurrealTest("两次 seed 幂等：max_v1/v2/v3 各一行、active_revision 指向 max_v3，trial 保留 v1/v2/v3", async () => {
     const database = `cv02_seed_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
     const db = new Surreal();
     opened.push(db);
@@ -53,33 +59,44 @@ describe("seedQuotaPlans — Max v2 修订（公司 fork 真机）", () => {
 
     const revisions = jsonify(
       (await db.query<[unknown[]]>(
-        "SELECT id, revision FROM quota_plan_revision WHERE id IN [quota_plan_revision:max_v1, quota_plan_revision:max_v2];",
+        "SELECT id, revision FROM quota_plan_revision WHERE id IN [quota_plan_revision:max_v1, quota_plan_revision:max_v2, quota_plan_revision:max_v3];",
       ))[0],
     ) as Array<{ id: string; revision: number }>;
-    expect(revisions).toHaveLength(2);
+    expect(revisions).toHaveLength(3);
     expect(revisions.map((row) => row.id).sort()).toEqual([
       "quota_plan_revision:max_v1",
       "quota_plan_revision:max_v2",
+      "quota_plan_revision:max_v3",
     ]);
+
+    const entLimit = (rules: Array<{ resource: string; selector: { kind: string; value: string }; limit: { kind: string; value?: number } }>, resource: string) =>
+      rules.find((rule) => rule.resource === resource && rule.selector.kind === "regex" && rule.selector.value === "^ent_")
+        ?.limit;
 
     const v2Rules = jsonify(
       (await db.query<[{ rules: unknown[] }]>(
         "SELECT rules FROM ONLY quota_plan_revision:max_v2;",
       ))[0]?.rules,
     ) as Array<{ resource: string; selector: { kind: string; value: string }; limit: { kind: string; value?: number } }>;
-    const entLimit = (resource: string) => v2Rules.find(
-      (rule) => rule.resource === resource && rule.selector.kind === "regex" && rule.selector.value === "^ent_",
-    )?.limit;
-    expect(entLimit("table")).toEqual({ kind: "finite", value: MAX_V2_LIMITS.tables });
-    expect(entLimit("field")).toEqual({ kind: "finite", value: MAX_V2_LIMITS.fields });
-    expect(entLimit("record")).toEqual({ kind: "finite", value: MAX_V2_LIMITS.records });
+    expect(entLimit(v2Rules, "table")).toEqual({ kind: "finite", value: MAX_V2_LIMITS.tables });
+    expect(entLimit(v2Rules, "field")).toEqual({ kind: "finite", value: MAX_V2_LIMITS.fields });
+    expect(entLimit(v2Rules, "record")).toEqual({ kind: "finite", value: MAX_V2_LIMITS.records });
+
+    const v3Rules = jsonify(
+      (await db.query<[{ rules: unknown[] }]>(
+        "SELECT rules FROM ONLY quota_plan_revision:max_v3;",
+      ))[0]?.rules,
+    ) as Array<{ resource: string; selector: { kind: string; value: string }; limit: { kind: string; value?: number } }>;
+    expect(entLimit(v3Rules, "table")).toEqual({ kind: "finite", value: MAX_V3_LIMITS.tables });
+    expect(entLimit(v3Rules, "field")).toEqual({ kind: "finite", value: MAX_V3_LIMITS.fields });
+    expect(entLimit(v3Rules, "record")).toEqual({ kind: "finite", value: MAX_V3_LIMITS.records });
 
     const plan = jsonify(
       (await db.query<[{ active_revision: string }]>(
         "SELECT active_revision FROM ONLY quota_plan:max;",
       ))[0],
     );
-    expect(plan?.active_revision).toBe("quota_plan_revision:max_v2");
+    expect(plan?.active_revision).toBe("quota_plan_revision:max_v3");
 
     // 其他套餐仍指向各自 v1，未受影响。
     for (const key of ["plus", "pro", "trial"] as const) {
@@ -92,25 +109,31 @@ describe("seedQuotaPlans — Max v2 修订（公司 fork 真机）", () => {
       expect(SEEDED_PLAN_LIMITS[key]).toBeDefined();
     }
 
-    // 试用容量匹配：trial_v2 只新增一行（3/11/12），trial_v1 保留（1/3/2）。
+    // 试用容量匹配：trial_v2（3/11/12）与 trial_v3（8/14/100）只新增不可变行，trial_v1 保留（1/3/2）。
     const trialRevisions = jsonify(
       (await db.query<[unknown[]]>(
-        "SELECT id, revision, template_kind FROM quota_plan_revision WHERE id IN [quota_plan_revision:trial_v1, quota_plan_revision:trial_v2];",
+        "SELECT id, revision, template_kind FROM quota_plan_revision WHERE id IN [quota_plan_revision:trial_v1, quota_plan_revision:trial_v2, quota_plan_revision:trial_v3];",
       ))[0],
     ) as Array<{ id: string; revision: number; template_kind: string }>;
     expect(trialRevisions.map((row) => row.id).sort()).toEqual([
       "quota_plan_revision:trial_v1",
       "quota_plan_revision:trial_v2",
+      "quota_plan_revision:trial_v3",
     ]);
     expect(trialRevisions.find((row) => row.id.endsWith("trial_v2"))).toMatchObject({ revision: 2, template_kind: "trial" });
+    expect(trialRevisions.find((row) => row.id.endsWith("trial_v3"))).toMatchObject({ revision: 3, template_kind: "trial" });
     const trialV2 = jsonify(
       (await db.query<[{ rules: unknown[] }]>("SELECT rules FROM ONLY quota_plan_revision:trial_v2;"))[0]?.rules,
     ) as Array<{ resource: string; selector: { kind: string; value: string }; limit: { kind: string; value?: number } }>;
-    const trialEntLimit = (resource: string) => trialV2.find(
-      (rule) => rule.resource === resource && rule.selector.kind === "regex" && rule.selector.value === "^ent_",
-    )?.limit;
-    expect(trialEntLimit("table")).toEqual({ kind: "finite", value: TRIAL_V2_LIMITS.tables });
-    expect(trialEntLimit("field")).toEqual({ kind: "finite", value: TRIAL_V2_LIMITS.fields });
-    expect(trialEntLimit("record")).toEqual({ kind: "finite", value: TRIAL_V2_LIMITS.records });
+    expect(entLimit(trialV2, "table")).toEqual({ kind: "finite", value: TRIAL_V2_LIMITS.tables });
+    expect(entLimit(trialV2, "field")).toEqual({ kind: "finite", value: TRIAL_V2_LIMITS.fields });
+    expect(entLimit(trialV2, "record")).toEqual({ kind: "finite", value: TRIAL_V2_LIMITS.records });
+
+    const trialV3 = jsonify(
+      (await db.query<[{ rules: unknown[] }]>("SELECT rules FROM ONLY quota_plan_revision:trial_v3;"))[0]?.rules,
+    ) as Array<{ resource: string; selector: { kind: string; value: string }; limit: { kind: string; value?: number } }>;
+    expect(entLimit(trialV3, "table")).toEqual({ kind: "finite", value: TRIAL_V3_LIMITS.tables });
+    expect(entLimit(trialV3, "field")).toEqual({ kind: "finite", value: TRIAL_V3_LIMITS.fields });
+    expect(entLimit(trialV3, "record")).toEqual({ kind: "finite", value: TRIAL_V3_LIMITS.records });
   }, 30_000);
 });

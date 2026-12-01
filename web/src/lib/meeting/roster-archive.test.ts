@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { SurrealConn } from "../surreal";
-import { archiveFields, buildRosterArchiveCsv, isRosterArchiveSheet, readRosterArchive } from "./roster-archive";
+import {
+  ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets,
+  isRosterArchiveSheet, readRosterArchive,
+} from "./roster-archive";
 
 test("归档仅选择包含所需字段和字段类型的目标表", () => {
   const sheet = {
@@ -25,13 +28,13 @@ test("浏览器按数据表 ID 解析物理表，再分页读取本场会议的�
       return result as T[];
     },
   };
-  const table = await readRosterArchive(conn, "roster_meeting:a", "sheet:a", "vote");
+  const table = await readRosterArchive(conn, "roster_meeting:⟨1m9fl⟩", "sheet:a", "vote");
   expect(String(calls[0]?.bindings?.sheet)).toBe("sheet:a");
   expect(calls.slice(1).map(({ bindings }) => bindings)).toEqual([
-    { table: "ent_votes", meeting: "roster_meeting:a", limit: 500, offset: 0 },
-    { table: "ent_votes", meeting: "roster_meeting:a", limit: 500, offset: 500 },
+    { table: "ent_votes", meeting: "roster_meeting:⟨1m9fl⟩", bareMeeting: "roster_meeting:1m9fl", limit: 500, offset: 0 },
+    { table: "ent_votes", meeting: "roster_meeting:⟨1m9fl⟩", bareMeeting: "roster_meeting:1m9fl", limit: 500, offset: 500 },
   ]);
-  expect(calls[1]?.sql).toContain("WHERE meeting_id = $meeting ORDER BY id");
+  expect(calls[1]?.sql).toContain("WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY id");
   expect(table.rows).toHaveLength(501);
   const csv = buildRosterArchiveCsv(table);
   expect(csv).toStartWith("\uFEFFmeeting_id,poll_id,title,version,option,label,count,weight,ballots\r\n");
@@ -48,4 +51,79 @@ test("归档 CSV 转义名册中以全角公式字符开头的中文文本", () 
   const names = ["＝合成债权人", "　＋合成债权人", "－合成债权人", "＠合成债权人", "合成债权人"];
   const csv = buildRosterArchiveCsv({ label: "签到", fields: ["name"], rows: names.map((name) => ({ name })) });
   expect(csv).toBe("\uFEFFname\r\n'＝合成债权人\r\n'　＋合成债权人\r\n'－合成债权人\r\n'＠合成债权人\r\n合成债权人\r\n");
+});
+
+test("逐票明细归档表识别支持 decimal/number 权重列并支持一键创建缺失表", async () => {
+  const ballotSheet = {
+    id: "sheet:ballot1",
+    workbook: "workbook:w1",
+    label: ARCHIVE_SHEET_SPECS.ballot.label,
+    table_name: "ent_arch_b1",
+    column_defs: ARCHIVE_SHEET_SPECS.ballot.columns.map((c) => ({ key: c.key, field_type: c.fieldType })),
+  };
+  expect(ARCHIVE_SHEET_SPECS.ballot.columns.map((c) => c.key)).toEqual([
+    "meeting_id",
+    "poll_id",
+    "poll_title",
+    "attendee_name",
+    "identity_hint",
+    "option_label",
+    "weight",
+    "voted_at",
+    "is_final",
+  ]);
+  expect(Object.keys(archiveFields.ballot)).toEqual([
+    "meeting_id",
+    "poll_id",
+    "poll_title",
+    "attendee_name",
+    "identity_hint",
+    "option_label",
+    "weight",
+    "voted_at",
+    "is_final",
+  ]);
+  expect(isRosterArchiveSheet(ballotSheet, "ballot")).toBe(true);
+  expect(isRosterArchiveSheet({
+    ...ballotSheet,
+    column_defs: ballotSheet.column_defs.map((c) => c.key === "weight" ? { ...c, field_type: "number" } : c),
+  }, "ballot")).toBe(true);
+  expect(isRosterArchiveSheet({
+    ...ballotSheet,
+    column_defs: ballotSheet.column_defs.filter((c) => c.key !== "is_final"),
+  }, "ballot")).toBe(false);
+
+  const queries: string[] = [];
+  let seq = 0;
+  const conn: Pick<SurrealConn, "query"> = {
+    async query<T>(sql: string): Promise<T[]> {
+      queries.push(sql);
+      if (sql.includes("record::exists")) return [false] as unknown as T[];
+      return [] as T[];
+    },
+  };
+  const result = await createMissingArchiveSheets(
+    conn,
+    "workbook:w1",
+    [ballotSheet],
+    "sheet:roster",
+    { generateKey: () => `k${++seq}00000000000000` },
+  );
+  expect(result.reusedCount).toBe(1);
+  expect(result.createdCount).toBe(2);
+  expect(result.ballotSheet).toBe("sheet:ballot1");
+  expect(result.attendanceSheet).toMatch(/^sheet:/);
+  expect(result.voteSheet).toMatch(/^sheet:/);
+  expect(queries.at(-1)).toContain("DEFINE TABLE IF NOT EXISTS ent_arch_");
+});
+
+test("一键创建归档多维表命中套餐配额时给出友好中文提示", async () => {
+  const conn: Pick<SurrealConn, "query"> = {
+    async query<T>(sql: string): Promise<T[]> {
+      if (sql.includes("record::exists")) return [false] as unknown as T[];
+      throw new Error("quota-sheets-exceeded");
+    },
+  };
+  await expect(createMissingArchiveSheets(conn, "workbook:w1", [], "sheet:roster"))
+    .rejects.toThrow("当前套餐的数据表数量已达上限");
 });

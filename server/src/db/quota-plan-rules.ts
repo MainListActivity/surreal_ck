@@ -7,8 +7,12 @@ export {
   commercialProductRules,
   MAX_V2_LIMITS,
   MAX_V2_REVISION_KEY,
+  MAX_V3_LIMITS,
+  MAX_V3_REVISION_KEY,
   SEEDED_PLAN_LIMITS,
   TRIAL_V2_LIMITS,
   TRIAL_V2_REVISION_KEY,
+  TRIAL_V3_LIMITS,
+  TRIAL_V3_REVISION_KEY,
 } from "@surreal-ck/shared/native-quota";
 export type { SeededPlanKey } from "@surreal-ck/shared/native-quota";
