@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { Download, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
+  import { Calculator, Download, FileSpreadsheet, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
+  import { calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
   import {
     CLAIM_ATTACHMENT_LABELS,
     CLAIM_NATURE_LABELS,
@@ -10,6 +11,11 @@
   } from "@surreal-ck/shared/claims-portal";
   import { authFetch, OidcExpiredError } from "../lib/api";
   import { recalculateSubmission } from "../lib/claims-interest";
+  import {
+    buildDistributionClaimsFromReconRows,
+    syncClaimsToMultidimSheets,
+    writeDistributionSheet,
+  } from "../lib/claims-multidim-sync";
   import {
     CLAIM_FOLLOW_UP_LABELS,
     FINDING_STATE_LABELS,
@@ -33,6 +39,7 @@
   } from "../lib/claims-reconcile";
   import { downloadFile } from "../lib/download-file";
   import { loadCurrentUser } from "../lib/profile-data";
+  import { loadWorkspaceQuota } from "../lib/quota/client";
   import { getSurreal } from "../lib/surreal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
@@ -51,6 +58,16 @@
   let followUp = $state<Awaited<ReturnType<typeof loadReconciliation>>["followUp"]>(new Map());
   let recalcBusy = $state(false);
   let actionBusy = $state(false);
+  let syncBusy = $state(false);
+  let syncNotice = $state<string | null>(null);
+  let distOpen = $state(false);
+  let distAvailableEstate = $state<number>(0);
+  let distBankruptcyCosts = $state<number>(0);
+  let distSecuredCollateralValue = $state<number>(0);
+  let distIncludeUnpublished = $state(false);
+  let distWriteBusy = $state(false);
+  let distNotice = $state<string | null>(null);
+  let distError = $state<string | null>(null);
   let downloadingId = $state<string | null>(null);
   let downloadError = $state("");
 
@@ -77,6 +94,79 @@
   const canRequestSupplement = $derived(selected?.portal_stage != null &&
     ["submitted", "accepted", "needs_info", "under_review"].includes(selected.portal_stage));
   const selectedTemplate = $derived(supplementTemplates.find((entry) => entry.key === supplementTemplateKey));
+  const publishedDecisionCount = $derived(rows.filter((row) => row.latest_decision != null).length);
+  const distClaimInputs = $derived(
+    buildDistributionClaimsFromReconRows(rows, { includeUnpublished: distIncludeUnpublished }),
+  );
+  const distPreview = $derived.by(() => {
+    try {
+      const available = Number.isFinite(distAvailableEstate) ? distAvailableEstate : 0;
+      const costs = Number.isFinite(distBankruptcyCosts) ? distBankruptcyCosts : 0;
+      const secured = Number.isFinite(distSecuredCollateralValue) ? distSecuredCollateralValue : 0;
+      return {
+        ok: true as const,
+        result: calculateClaimsDistribution({
+          availableEstate: available,
+          bankruptcyCosts: costs,
+          securedCollateralValue: secured,
+          claims: distClaimInputs,
+        }),
+      };
+    } catch (cause) {
+      return {
+        ok: false as const,
+        message: cause instanceof Error ? cause.message : String(cause),
+      };
+    }
+  });
+
+  function quotaViewProvider() {
+    if (!slug) return undefined;
+    return () => loadWorkspaceQuota(slug).catch(() => null);
+  }
+
+  async function syncToMultidim() {
+    if (!isAdmin || syncBusy || busy || rows.length === 0) return;
+    syncBusy = true;
+    syncNotice = null;
+    error = null;
+    try {
+      const res = await syncClaimsToMultidimSheets(
+        getSurreal(),
+        { rows, findings },
+        { getWorkspaceQuotaView: quotaViewProvider() },
+      );
+      syncNotice = `已同步至多维表格台账：更新/写入 ${res.syncedCreditors} 户债权人（《${res.creditorsSheetLabel}》）、${res.syncedClaims} 笔申报记录（《${res.claimsSheetLabel}》）。`;
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+      syncBusy = false;
+    }
+  }
+
+  function openDistributionModal() {
+    if (!isAdmin) return;
+    distNotice = null;
+    distError = null;
+    distOpen = true;
+  }
+
+  async function writeDistributionToSheet() {
+    if (!isAdmin || distWriteBusy || !distPreview.ok || distPreview.result.rows.length === 0) return;
+    distWriteBusy = true;
+    distNotice = null;
+    distError = null;
+    try {
+      const res = await writeDistributionSheet(getSurreal(), distPreview.result, {
+        getWorkspaceQuotaView: quotaViewProvider(),
+      });
+      distNotice = `已写入 ${res.sheetLabel} 多维表（共 ${res.writtenRows} 行，表名 ${res.tableName}）。`;
+    } catch (cause) {
+      distError = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+      distWriteBusy = false;
+    }
+  }
 
   function fmtAmount(value: number | null | undefined): string {
     return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "—";
@@ -374,6 +464,22 @@
           <Download size={13} />导出 CSV
         </button>
         {#if isAdmin}
+          <button
+            type="button"
+            class="primary sm"
+            disabled={busy || actionBusy || syncBusy || distWriteBusy || rows.length === 0}
+            onclick={() => void syncToMultidim()}
+          >
+            <FileSpreadsheet size={13} />{syncBusy ? "同步中…" : "同步至多维表格台账"}
+          </button>
+          <button
+            type="button"
+            class="ghost sm"
+            disabled={busy || actionBusy || syncBusy || distWriteBusy}
+            onclick={openDistributionModal}
+          >
+            <Calculator size={13} />生成破产财产分配测算表
+          </button>
           <button type="button" class="ghost sm" disabled={busy || actionBusy} onclick={() => void exportCorrespondence()}>
             <Download size={13} />导出全案往来
           </button>
@@ -419,6 +525,9 @@
 
     {#if error}
       <div class="status error" role="alert">{error}</div>
+    {/if}
+    {#if syncNotice}
+      <div class="status ok" role="status">{syncNotice}</div>
     {/if}
 
     <section class="panel">
@@ -621,6 +730,25 @@
 
             <h4>对外申报进度</h4>
             <p>{selected.portal_stage ? CLAIM_PROGRESS_LABELS[selected.portal_stage] : "未提交"}</p>
+            {#if selected.latest_decision}
+              {@const decision = selected.latest_decision}
+              <div class="decision-box">
+                <div class="meta">
+                  最新已发布审查结论 v{decision.version}
+                  {#if decision.published_at}· {fmtTime(decision.published_at)} UTC{/if}
+                </div>
+                <p>
+                  确认本金 ¥{fmtAmount(decision.confirmed_principal)} ·
+                  利息 ¥{fmtAmount(decision.confirmed_interest)} ·
+                  违约金 ¥{fmtAmount(decision.confirmed_penalty)} ·
+                  合计确认 ¥{fmtAmount(decision.confirmed_principal + decision.confirmed_interest + decision.confirmed_penalty)} ·
+                  未确认 ¥{fmtAmount(decision.unconfirmed_amount)}
+                </p>
+                {#if decision.reason}
+                  <p class="muted">理由：{decision.reason}</p>
+                {/if}
+              </div>
+            {/if}
             {#if nextStage && isAdmin}
               <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => void updateProgress()}>
                 {nextStage === "accepted" ? "受理申报" : nextStage === "under_review" ? "进入审查" : "确认结案"}
@@ -698,6 +826,159 @@
           </div>
         </div>
       </section>
+    {/if}
+    {#if distOpen}
+      <div class="overlay nested" role="presentation" onclick={() => !distWriteBusy && (distOpen = false)}>
+        <div
+          class="dialog wide"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="claims-distribution-title"
+          onclick={(event) => event.stopPropagation()}
+        >
+          <header class="header">
+            <div class="title-wrap">
+              <Calculator size={18} />
+              <h2 id="claims-distribution-title">破产财产分配测算</h2>
+            </div>
+            <div class="header-actions">
+              <button
+                type="button"
+                class="primary sm"
+                disabled={distWriteBusy || !distPreview.ok || distPreview.result.rows.length === 0}
+                onclick={() => void writeDistributionToSheet()}
+              >
+                <FileSpreadsheet size={13} />{distWriteBusy ? "写入中…" : "写入《破产财产分配测算》多维表"}
+              </button>
+              <button
+                type="button"
+                class="icon-btn"
+                aria-label="关闭分配测算"
+                disabled={distWriteBusy}
+                onclick={() => (distOpen = false)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+          </header>
+
+          <p class="hint">
+            依据《企业破产法》第 109、113 条以「分」整数及最大余额法计算：特定担保财产优先清偿有财产担保债权，不足部分自动转入第三顺位·普通；一般破产财产扣除破产费用与共益债务后依次按职工、税款、普通清偿，劣后债权不参与分配。
+          </p>
+
+          <div class="dist-controls">
+            <label>
+              一般破产财产总额（元）
+              <input type="number" min="0" step="0.01" bind:value={distAvailableEstate} />
+            </label>
+            <label>
+              破产费用与共益债务（元）
+              <input type="number" min="0" step="0.01" bind:value={distBankruptcyCosts} />
+            </label>
+            <label>
+              特定担保财产变现额（元）
+              <input type="number" min="0" step="0.01" bind:value={distSecuredCollateralValue} />
+            </label>
+          </div>
+
+          <div class="filters">
+            <span class="muted">
+              已纳入 {publishedDecisionCount} 户已发布审查结论（共 {distClaimInputs.length} 笔待测算条目）
+            </span>
+            <label class="checkbox-inline">
+              <input type="checkbox" bind:checked={distIncludeUnpublished} />
+              包含尚未发布结论的申报（按申报/重算金额试算）
+            </label>
+          </div>
+
+          {#if distError}
+            <div class="status error" role="alert">{distError}</div>
+          {/if}
+          {#if distNotice}
+            <div class="status ok" role="status">{distNotice}</div>
+          {/if}
+
+          {#if !distPreview.ok}
+            <div class="status error" role="alert">{distPreview.message}</div>
+          {:else}
+            {@const preview = distPreview.result}
+            <div class="dist-totals">
+              <span>一般财产净可分配：¥{fmtAmount(preview.totals.generalPoolForCreditors)}</span>
+              {#if preview.totals.unpaidBankruptcyCosts > 0}
+                <span>未付破产费用：¥{fmtAmount(preview.totals.unpaidBankruptcyCosts)}</span>
+              {/if}
+              <span>担保池已用/结余：¥{fmtAmount(preview.totals.securedPoolUsed)} / ¥{fmtAmount(preview.totals.securedCollateralSurplus)}</span>
+              <span>确认总额：¥{fmtAmount(preview.totals.totalConfirmed)}</span>
+              <span>实发总额：¥{fmtAmount(preview.totals.totalAllocated)}</span>
+              <span>未偿总额：¥{fmtAmount(preview.totals.totalUnpaid)}</span>
+            </div>
+
+            <section class="panel">
+              <h3>顺位汇总</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>清偿顺位</th>
+                    <th class="num">条目数</th>
+                    <th class="num">确认金额</th>
+                    <th class="num">清偿率%</th>
+                    <th class="num">实发金额</th>
+                    <th class="num">未偿余额</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each preview.tierSummaries as tier (tier.priority_tier)}
+                    <tr>
+                      <td>{tier.priority_tier}</td>
+                      <td class="num">{tier.count}</td>
+                      <td class="num">{fmtAmount(tier.confirmed_amount)}</td>
+                      <td class="num">{tier.payout_rate_pct.toFixed(2)}%</td>
+                      <td class="num">{fmtAmount(tier.allocated_amount)}</td>
+                      <td class="num">{fmtAmount(tier.unpaid_amount)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </section>
+
+            <section class="panel">
+              <h3>测算明细预览（{preview.rows.length} 行，证件号已脱敏）</h3>
+              {#if preview.rows.length === 0}
+                <p class="muted">暂无可测算的确认债权条目。请先发布审查结论，或勾选上方「按申报/重算金额试算」。</p>
+              {:else}
+                <table>
+                  <thead>
+                    <tr>
+                      <th>债权人名称</th>
+                      <th>身份尾号</th>
+                      <th>清偿顺位</th>
+                      <th class="num">确认金额</th>
+                      <th class="num">清偿率%</th>
+                      <th class="num">实发金额</th>
+                      <th class="num">未偿余额</th>
+                      <th>测算说明</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {#each preview.rows as row (`${row.identity_hint}-${row.priority_tier}-${row.creditor_name}`)}
+                      <tr>
+                        <td>{row.creditor_name}</td>
+                        <td>{row.identity_hint}</td>
+                        <td>{row.priority_tier}</td>
+                        <td class="num">{fmtAmount(row.confirmed_amount)}</td>
+                        <td class="num">{row.payout_rate_pct.toFixed(2)}%</td>
+                        <td class="num">{fmtAmount(row.allocated_amount)}</td>
+                        <td class="num">{fmtAmount(row.unpaid_amount)}</td>
+                        <td>{row.note}</td>
+                      </tr>
+                    {/each}
+                  </tbody>
+                </table>
+              {/if}
+            </section>
+          {/if}
+        </div>
+      </div>
     {/if}
   </div>
 </div>
@@ -987,5 +1268,79 @@
     padding: 8px 10px;
     font-size: 12px;
     margin-top: 8px;
+  }
+
+  .status.ok {
+    border: 1px solid rgb(34 197 94 / 0.4);
+    background: rgb(34 197 94 / 0.08);
+    color: #15803d;
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-size: 12px;
+    margin-top: 8px;
+  }
+
+  .decision-box {
+    border: 1px solid var(--color-border, #e2e8f0);
+    background: rgb(59 130 246 / 0.05);
+    border-radius: 6px;
+    padding: 8px 10px;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+
+  .decision-box p {
+    margin: 4px 0 0;
+  }
+
+  .overlay.nested {
+    z-index: 70;
+  }
+
+  .dist-controls {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin: 10px 0;
+  }
+
+  .dist-controls label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--color-muted, #64748b);
+  }
+
+  .dist-controls input {
+    font: inherit;
+    font-size: 12px;
+    border: 1px solid var(--color-border, #e2e8f0);
+    border-radius: 6px;
+    padding: 6px 8px;
+    background: var(--color-bg, #fff);
+    color: inherit;
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .checkbox-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    cursor: pointer;
+  }
+
+  .dist-totals {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin: 10px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: rgb(148 163 184 / 0.1);
+    font-size: 12px;
+    font-weight: 500;
   }
 </style>

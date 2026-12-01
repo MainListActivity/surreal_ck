@@ -119,6 +119,23 @@ describe("债权对账 · 真实 fork 模板集成", () => {
     expect(single).not.toContain("不要导出内部笔记");
     expect(single).not.toContain("乙公司");
     expect(await buildClaimCorrespondenceCsv(conn)).toContain("乙公司专用");
+
+    // 验证 loadReconciliation 能拉取最高 version 的最新 claim_decision
+    await conn.query(`
+      CREATE claim_decision SET submission_id = claim_submission:own, version = 2, reason = "复核调整确认",
+        confirmed_principal = 120, confirmed_interest = 10, confirmed_penalty = 0, unconfirmed_amount = 0;
+    `);
+    const recon = await loadReconciliation(conn);
+    const ownRow = recon.rows.find((row) => row.identity_code === "OWN");
+    expect(ownRow?.latest_decision).toMatchObject({
+      version: 2,
+      confirmed_principal: 120,
+      confirmed_interest: 10,
+      confirmed_penalty: 0,
+      unconfirmed_amount: 0,
+      reason: "复核调整确认",
+    });
+    expect(ownRow?.latest_decision?.published_at).toBeTruthy();
   });
 
   localSurrealTest("v1 已提交申报可受理并补正，状态与时间线在同一事务更新", async () => {

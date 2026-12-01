@@ -1,0 +1,314 @@
+import { describe, expect, test } from "bun:test";
+import { DISTRIBUTION_SHEET_COLUMNS, calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
+import type { QuotaApiWorkspaceView } from "@surreal-ck/shared/native-quota";
+import type { ReconRow } from "./claims-reconcile";
+import {
+  allocateDecisionToItemsCents,
+  buildDistributionClaimsFromReconRows,
+  buildEvidenceNote,
+  deriveReviewStatus,
+  deterministicSyncRecordKey,
+  mapClaimItemNature,
+  syncClaimsToMultidimSheets,
+  writeDistributionSheet,
+} from "./claims-multidim-sync";
+import type { SurrealConn } from "./surreal";
+
+function baseRow(overrides: Partial<ReconRow> = {}): ReconRow {
+  return {
+    identity_code: "91320100MA01HC001X",
+    name: "华辰建设有限公司",
+    subject_type: "enterprise",
+    contact_name: "张明",
+    contact_channel: "13800001001",
+    roster_id: "creditor_roster:r1",
+    submission_id: "claim_submission:s1",
+    declared_principal: 1000,
+    declared_fixed_interest: 100,
+    declared_penalty: 50,
+    declared_status: "submitted",
+    claim_items: [],
+    portal_stage: "under_review",
+    submitted_at: "2026-06-02T00:00:00.000Z",
+    manager_note: null,
+    latest_decision: null,
+    book_principal: 1000,
+    book_interest: 100,
+    calculation: null,
+    attachments: [],
+    categories: [],
+    ...overrides,
+  };
+}
+
+describe("claims-multidim-sync 纯逻辑", () => {
+  test("deterministicSyncRecordKey 同一输入恒定且合法安全", () => {
+    const k1 = deterministicSyncRecordKey("creditor::91320100MA01HC001X");
+    const k2 = deterministicSyncRecordKey("creditor::91320100MA01HC001X");
+    const k3 = deterministicSyncRecordKey("creditor::320102198805120018");
+    expect(k1).toBe(k2);
+    expect(k1).not.toBe(k3);
+    expect(k1).toMatch(/^sync_[0-9a-f]{24}$/);
+  });
+
+  test("mapClaimItemNature 映射到五类单选值", () => {
+    expect(mapClaimItemNature({ nature: "ordinary" })).toBe("普通债权");
+    expect(mapClaimItemNature({ nature: "secured" })).toBe("有财产担保债权");
+    expect(mapClaimItemNature({ nature: "construction_priority" })).toBe("有财产担保债权");
+    expect(mapClaimItemNature({ nature: "employee" })).toBe("劳动债权");
+    expect(mapClaimItemNature({ nature: "tax" })).toBe("税款债权");
+    expect(mapClaimItemNature({ nature: "other", note: "约定劣后债权" })).toBe("劣后债权");
+    expect(mapClaimItemNature({ nature: "other" })).toBe("普通债权");
+  });
+
+  test("deriveReviewStatus 按最新 claim_decision 或 portal_stage 判定审查状态", () => {
+    expect(deriveReviewStatus(baseRow({ portal_stage: "submitted" }))).toBe("待审查");
+    expect(deriveReviewStatus(baseRow({ portal_stage: "accepted" }))).toBe("待审查");
+    expect(deriveReviewStatus(baseRow({ portal_stage: "under_review" }))).toBe("审查中");
+    expect(deriveReviewStatus(baseRow({ portal_stage: "needs_info" }))).toBe("审查中");
+
+    expect(
+      deriveReviewStatus(
+        baseRow({
+          latest_decision: {
+            version: 1,
+            confirmed_principal: 1000,
+            confirmed_interest: 100,
+            confirmed_penalty: 0,
+            unconfirmed_amount: 0,
+            reason: "全额确认",
+            published_at: "2026-06-10T00:00:00Z",
+          },
+        }),
+      ),
+    ).toBe("已审定");
+
+    expect(
+      deriveReviewStatus(
+        baseRow({
+          latest_decision: {
+            version: 1,
+            confirmed_principal: 800,
+            confirmed_interest: 0,
+            confirmed_penalty: 0,
+            unconfirmed_amount: 200,
+            reason: "部分确认",
+            published_at: "2026-06-10T00:00:00Z",
+          },
+        }),
+      ),
+    ).toBe("部分审定");
+
+    expect(
+      deriveReviewStatus(
+        baseRow({
+          latest_decision: {
+            version: 1,
+            confirmed_principal: 0,
+            confirmed_interest: 0,
+            confirmed_penalty: 0,
+            unconfirmed_amount: 1000,
+            reason: "依据不足不予确认",
+            published_at: "2026-06-10T00:00:00Z",
+          },
+        }),
+      ),
+    ).toBe("不予审定");
+  });
+
+  test("allocateDecisionToItemsCents 在分粒度精确分摊总核定额", () => {
+    const row = baseRow({
+      claim_items: [
+        { title: "A", nature: "ordinary", principal: 100, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+        { title: "B", nature: "ordinary", principal: 100, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+        { title: "C", nature: "ordinary", principal: 100, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+      ],
+      latest_decision: {
+        version: 1,
+        confirmed_principal: 100,
+        confirmed_interest: 0,
+        confirmed_penalty: 0,
+        unconfirmed_amount: 200,
+        reason: "按三分之一确认",
+        published_at: null,
+      },
+    });
+    const alloc = allocateDecisionToItemsCents(row)!;
+    expect(alloc.totalConfirmedCents).toBe(10_000);
+    expect(alloc.itemCents).toEqual([3334, 3333, 3333]);
+    expect(alloc.itemCents.reduce((a, b) => a + b, 0)).toBe(10_000);
+  });
+
+  test("buildEvidenceNote 汇总分笔说明与附件名称", () => {
+    const note = buildEvidenceNote(
+      baseRow({
+        attachments: [
+          { id: "a1", attachment_type: "contract", file_name: "购销合同.pdf", content_type: "application/pdf", byte_size: 100, uploaded_at: null },
+          { id: "a2", attachment_type: "invoice", file_name: "发票.jpg", content_type: "image/jpeg", byte_size: 200, uploaded_at: null },
+        ],
+      }),
+      { title: "货款", nature: "ordinary", principal: 100, fixed_interest: null, penalty: null, priority_claim: null, note: "2025年批次" },
+    );
+    expect(note).toContain("[货款] 2025年批次");
+    expect(note).toContain("已上传附件(2)：合同协议：购销合同.pdf；发票/回单：发票.jpg");
+  });
+
+  test("buildDistributionClaimsFromReconRows 默认仅纳入已发布结论并按分笔分配", () => {
+    const published = baseRow({
+      identity_code: "PUB1",
+      name: "已审定债权人",
+      claim_items: [
+        { title: "抵押贷款", nature: "secured", principal: 300, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+        { title: "货款", nature: "ordinary", principal: 100, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+      ],
+      latest_decision: {
+        version: 1,
+        confirmed_principal: 400,
+        confirmed_interest: 0,
+        confirmed_penalty: 0,
+        unconfirmed_amount: 0,
+        reason: "全额确认",
+        published_at: null,
+      },
+    });
+    const unpublished = baseRow({
+      identity_code: "UNPUB1",
+      name: "未出结论债权人",
+      submission_id: "claim_submission:s2",
+      declared_principal: 500,
+      latest_decision: null,
+    });
+
+    expect(buildDistributionClaimsFromReconRows([published, unpublished])).toEqual([
+      { creditorName: "已审定债权人", identityCode: "PUB1", claimNature: "有财产担保债权", confirmedAmount: 300 },
+      { creditorName: "已审定债权人", identityCode: "PUB1", claimNature: "普通债权", confirmedAmount: 100 },
+    ]);
+
+    expect(buildDistributionClaimsFromReconRows([published, unpublished], { includeUnpublished: true })).toHaveLength(3);
+  });
+
+  test("无 claim_decision 同步不覆盖既有手工 voting_weight；有 decision 排除劣后", async () => {
+    const queries: Array<{ sql: string; vars?: Record<string, unknown> }> = [];
+    const conn: Pick<SurrealConn, "query"> = {
+      async query<T>(sql: string, vars?: Record<string, unknown>): Promise<T[]> {
+        queries.push({ sql, vars });
+        if (sql.includes("FROM workbook ")) return [{ id: "workbook:wb1", name: "破产债权管理台账" }] as T[];
+        if (sql.includes("FROM sheet")) {
+          return [
+            {
+              id: "sheet:cred",
+              workbook: "workbook:wb1",
+              label: "债权人",
+              table_name: "ent_cred_1",
+              column_defs: [
+                { key: "creditor_name", field_type: "text" },
+                { key: "identity_number", field_type: "text" },
+                { key: "voting_weight", field_type: "decimal" },
+              ],
+            },
+            {
+              id: "sheet:clm",
+              workbook: "workbook:wb1",
+              label: "债权申报",
+              table_name: "ent_clm_1",
+              column_defs: [
+                { key: "creditor", field_type: "reference" },
+                { key: "declared_amount", field_type: "decimal" },
+                { key: "claim_nature", field_type: "single_select" },
+                { key: "review_status", field_type: "single_select" },
+                { key: "reviewed_amount", field_type: "decimal" },
+              ],
+            },
+          ] as T[];
+        }
+        if (sql.includes("FROM type::table")) {
+          return [{ id: "ent_cred_1:manual1", identity_number: "NO_DECISION", identity_type: "身份证", voting_weight: 888 }] as T[];
+        }
+        return [] as T[];
+      },
+    };
+
+    const rowNoDecision = baseRow({
+      identity_code: "NO_DECISION",
+      name: "保留权重债权人",
+      subject_type: "person",
+      submission_id: null,
+      latest_decision: null,
+    });
+    const rowWithSubordinated = baseRow({
+      identity_code: "SUB_MIX",
+      name: "含劣后债权人",
+      submission_id: "claim_submission:sub",
+      claim_items: [
+        { title: "货款", nature: "ordinary", principal: 300, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+        { title: "劣后违约金", nature: "other", principal: 0, fixed_interest: 0, penalty: 100, priority_claim: null, note: "劣后" },
+      ],
+      latest_decision: {
+        version: 1,
+        confirmed_principal: 300,
+        confirmed_interest: 0,
+        confirmed_penalty: 100,
+        unconfirmed_amount: 0,
+        reason: "确认",
+        published_at: null,
+      },
+    });
+
+    const result = await syncClaimsToMultidimSheets(conn, { rows: [rowNoDecision, rowWithSubordinated] });
+    expect(result.syncedCreditors).toBe(2);
+    expect(result.syncedClaims).toBe(2);
+
+    const upserts = queries.filter((q) => q.sql.startsWith("UPSERT $target"));
+    expect(upserts).toHaveLength(4);
+    expect((upserts[0]!.vars!.data as Record<string, unknown>).voting_weight).toBeUndefined();
+    expect(String(upserts[0]!.vars!.target)).toBe("ent_cred_1:manual1");
+    expect((upserts[1]!.vars!.data as Record<string, unknown>).voting_weight).toBe(300);
+  });
+
+  test("配额预检命中表/字段上限时提前阻断并给出中文缺口提示", async () => {
+    const conn: Pick<SurrealConn, "query"> = {
+      async query<T>(): Promise<T[]> {
+        return [] as T[];
+      },
+    };
+    const fullQuotaView = {
+      resources: [
+        {
+          key: "table",
+          resource: "table",
+          label: "实体数据表数",
+          selector: { kind: "regex", pattern: "^ent_", description: "ent_*" },
+          usage: { kind: "finite", used: 3, limit: 3, remaining: 0 },
+        },
+        {
+          key: "field",
+          resource: "field",
+          label: "每张实体表字段数",
+          selector: { kind: "regex", pattern: "^ent_", description: "ent_*" },
+          usage: { kind: "finite", used: 0, limit: 11, remaining: 11 },
+        },
+        {
+          key: "record",
+          resource: "record",
+          label: "每张实体表记录数",
+          selector: { kind: "regex", pattern: "^ent_", description: "ent_*" },
+          usage: { kind: "finite", used: 0, limit: 1000, remaining: 1000 },
+        },
+      ],
+    } as unknown as QuotaApiWorkspaceView;
+
+    const dist = calculateClaimsDistribution({
+      availableEstate: 1000,
+      bankruptcyCosts: 0,
+      securedCollateralValue: 0,
+      claims: [{ creditorName: "甲", identityCode: "ID0001", claimNature: "普通债权", confirmedAmount: 1000 }],
+    });
+
+    await expect(
+      writeDistributionSheet(conn, dist, {
+        getWorkspaceQuotaView: async () => fullQuotaView,
+      }),
+    ).rejects.toThrow("当前套餐容量不足");
+    expect(DISTRIBUTION_SHEET_COLUMNS).toHaveLength(8);
+  });
+});
