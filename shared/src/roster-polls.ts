@@ -60,6 +60,26 @@ function toSafeNonNegative(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 0;
 }
 
+export function resolveBasisOverride(
+  raw: number | string | null | undefined,
+  fallback: number,
+  integer = false,
+): number {
+  if (raw === null || raw === undefined) return fallback;
+
+  let parsed: number;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (trimmed === "") return fallback;
+    parsed = Number(trimmed);
+  } else {
+    parsed = raw;
+  }
+
+  if (!Number.isFinite(parsed) || parsed < 0) return fallback;
+  return integer ? Math.floor(parsed) : parsed;
+}
+
 function formatRatioPercent(numerator: number, denominator: number): string {
   if (denominator <= 0) return "—";
   const pct = (numerator / denominator) * 100;

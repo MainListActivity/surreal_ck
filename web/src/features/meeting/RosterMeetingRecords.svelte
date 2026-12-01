@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { resolveBasisOverride } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
   import { recordIdString } from "../../lib/record-id";
@@ -47,8 +48,8 @@
   // 破产法第 64 条双过半实时判定状态
   let threshold = $state<ResolutionThresholdKind>("ordinary");
   let approveKeys = $state<Record<string, string>>({});
-  let attendeeBasisOverride = $state("");
-  let weightBasisOverride = $state("");
+  let attendeeBasisOverride = $state<number | string | null>("");
+  let weightBasisOverride = $state<number | string | null>("");
   let rosterWeightTotal = $state<number | null>(null);
   let resolutionDialogOpen = $state(false);
   let resolutionDraft = $state<{ title: string; category: "resolution"; body_markdown: string }>();
@@ -108,18 +109,12 @@
   const defaultTotalUnsecuredWeight = $derived(
     savedWeightField ? rosterWeightTotal ?? maxBallotWeight : defaultTotalAttendees,
   );
-  const effectiveTotalAttendees = $derived((() => {
-    const trimmed = attendeeBasisOverride.trim();
-    if (!trimmed) return defaultTotalAttendees;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : defaultTotalAttendees;
-  })());
-  const effectiveTotalUnsecuredWeight = $derived((() => {
-    const trimmed = weightBasisOverride.trim();
-    if (!trimmed) return defaultTotalUnsecuredWeight;
-    const parsed = Number(trimmed);
-    return Number.isFinite(parsed) && parsed >= 0 ? parsed : defaultTotalUnsecuredWeight;
-  })());
+  const effectiveTotalAttendees = $derived(
+    resolveBasisOverride(attendeeBasisOverride, defaultTotalAttendees, true),
+  );
+  const effectiveTotalUnsecuredWeight = $derived(
+    resolveBasisOverride(weightBasisOverride, defaultTotalUnsecuredWeight),
+  );
 
   function approveKeyFor(poll: RosterPollResult): string {
     const custom = approveKeys[poll.id];

@@ -3,7 +3,30 @@ import {
   buildResolutionAnnouncementDraft,
   detectApproveOptionKey,
   evaluateBankruptcyArticle64,
+  resolveBasisOverride,
 } from "./roster-polls";
+
+describe("表决基数覆盖值", () => {
+  test.each(["", "   ", null, undefined, -1, "-1", NaN, Infinity, "Infinity", "abc"])(
+    "空值或无效值 %p 使用默认基数",
+    (raw) => {
+      expect(resolveBasisOverride(raw, 42.5)).toBe(42.5);
+      expect(resolveBasisOverride(raw, 42.5, true)).toBe(42.5);
+    },
+  );
+
+  test.each([2650000, "2650000", " 2650000 ", 0, "0"])(
+    "接受非负有限数 %p",
+    (raw) => {
+      expect(resolveBasisOverride(raw, 42)).toBe(Number(raw));
+    },
+  );
+
+  test.each([12.9, " 12.9 "])("按基数类型处理小数 %p", (raw) => {
+    expect(resolveBasisOverride(raw, 42, true)).toBe(12);
+    expect(resolveBasisOverride(raw, 42, false)).toBe(12.9);
+  });
+});
 
 describe("破产法第 64 条双过半判定", () => {
   test("一般决议要求出席人数严格过半 (>50%) 且债权额 >= 50%", () => {
