@@ -1032,7 +1032,7 @@
     border-radius: 99px;
     background: rgba(255, 255, 255, .18);
     color: #eaf6e9;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: .6px;
   }
@@ -1055,7 +1055,7 @@
     padding: 0 20px;
     border: 0;
     border-radius: 12px;
-    background: #fff;
+    background: var(--surface-2);
     color: var(--brand-strong);
     font-size: 13px;
     font-weight: 700;
@@ -1348,7 +1348,7 @@
     flex-shrink: 0;
     padding: 1px 8px;
     border-radius: 5px;
-    font-size: 10.5px;
+    font-size: 11px;
   }
 
   .list-main small {

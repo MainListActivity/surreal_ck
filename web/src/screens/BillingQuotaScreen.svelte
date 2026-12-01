@@ -175,7 +175,7 @@
   .brand { display: flex; align-items: center; gap: 8px; color: var(--primary); font-size: 13px; }
   main { width: min(1120px, calc(100% - 40px)); margin: 0 auto; padding: 44px 0 70px; }
   .hero { padding: 10px 2px 30px; }
-  .eyebrow { display: inline-flex; align-items: center; gap: 6px; color: var(--primary); font-size: 10px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 6px; color: var(--primary); font-size: 11px; font-weight: 750; letter-spacing: .12em; text-transform: uppercase; }
   h1, h2, p { margin: 0; }
   h1 { margin-top: 8px; font-size: clamp(28px, 4vw, 42px); letter-spacing: -.035em; }
   .hero p { margin-top: 8px; color: var(--text-2); font-size: 13px; }
@@ -190,13 +190,13 @@
     gap: 18px;
     align-items: center;
   }
-  .table-head { padding: 10px 18px; background: var(--surface); color: var(--text-3); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .table-head { padding: 10px 18px; background: var(--surface); color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
   .table-row {
     width: 100%;
     padding: 15px 18px;
     border: 0;
     border-top: 1px solid var(--border);
-    background: #fff;
+    background: var(--surface-2);
     color: inherit;
     text-align: left;
     cursor: pointer;
@@ -204,7 +204,7 @@
   .table-row:hover { background: #f9fbf6; }
   .table-row div { display: grid; min-width: 0; gap: 4px; }
   .table-row strong { overflow: hidden; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-  .table-row small { color: var(--text-3); font-size: 10px; }
+  .table-row small { color: var(--text-3); font-size: 11px; }
   [data-tone="positive"] { color: var(--success); }
   [data-tone="warning"] { color: var(--warning); }
   [data-tone="critical"] { color: #b63f33; }

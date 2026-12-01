@@ -250,16 +250,16 @@
     color: #344054;
   }
   .field input {
-    border: 1px solid #c8d0dc;
+    border: 1px solid var(--border-dark);
     border-radius: 6px;
     padding: 0.55rem 0.65rem;
     font: inherit;
-    color: #16181d;
+    color: var(--text-1);
   }
   .field input:focus {
-    outline: 2px solid #1f6feb;
+    outline: 2px solid var(--primary);
     outline-offset: 0;
-    border-color: #1f6feb;
+    border-color: var(--primary);
   }
   .field small {
     color: #667085;
@@ -268,7 +268,7 @@
 
   .error {
     margin: 0;
-    color: #b42318;
+    color: var(--error);
     font-size: 0.85rem;
   }
 
@@ -289,19 +289,19 @@
     opacity: 0.6;
   }
   .cancel {
-    border: 1px solid #c8d0dc;
-    background: #ffffff;
+    border: 1px solid var(--border-dark);
+    background: var(--surface-2);
     color: #344054;
   }
   .confirm {
-    border: 1px solid #1f6feb;
-    background: #1f6feb;
+    border: 1px solid var(--primary);
+    background: var(--primary);
     color: #ffffff;
   }
   .retry {
-    border: 1px solid #d97706;
+    border: 1px solid var(--warning);
     background: #fff7ed;
-    color: #b45309;
+    color: var(--warning);
     margin-right: auto;
   }
 </style>

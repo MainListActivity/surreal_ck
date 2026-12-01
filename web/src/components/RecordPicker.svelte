@@ -244,7 +244,7 @@
     padding: 4px 8px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: var(--surface, #fff);
+    background: var(--surface);
     color: var(--text-1);
     font-size: 12px;
     text-align: left;
@@ -293,7 +293,7 @@
 
   .badge.missing {
     background: #fdecec;
-    color: var(--error, #e54848);
+    color: var(--error);
   }
 
   .badge-x {
@@ -323,7 +323,7 @@
     align-items: center;
     gap: 6px;
     padding: 8px 10px;
-    border-bottom: 1px solid #edf1f6;
+    border-bottom: 1px solid var(--border);
   }
 
   .clear-btn {
@@ -335,7 +335,7 @@
   }
 
   .clear-btn:hover {
-    color: var(--error, #e54848);
+    color: var(--error);
   }
 
   :global(.candidates) {
@@ -374,7 +374,7 @@
     justify-content: center;
     border: 1px solid var(--border);
     border-radius: 3px;
-    background: #fff;
+    background: var(--surface-2);
   }
 
   .check.on {
@@ -412,7 +412,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 8px 10px;
-    border-top: 1px solid #edf1f6;
+    border-top: 1px solid var(--border);
   }
 
   .footer .muted {

@@ -337,7 +337,7 @@
     padding: 0 10px;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: #fff;
+    background: var(--surface-2);
     color: var(--text-1);
     font: inherit;
   }
@@ -424,7 +424,7 @@
     flex: 1;
     border: 1px solid var(--border);
     border-radius: 10px;
-    background: #fff;
+    background: var(--surface-2);
     color: var(--text-2);
     font-weight: 600;
     cursor: pointer;
@@ -456,7 +456,7 @@
     min-width: 0;
     min-height: 0;
     flex-direction: column;
-    background: #fff;
+    background: var(--surface-2);
   }
 
   .preview-head {

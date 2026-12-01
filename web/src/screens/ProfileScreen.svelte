@@ -189,7 +189,7 @@
     align-self: flex-start;
     padding: 2px 10px;
     border-radius: 999px;
-    background: var(--bg-2, rgba(0, 0, 0, 0.05));
+    background: var(--soft);
     color: var(--text-2);
     font-size: 12px;
   }
@@ -199,9 +199,9 @@
     flex-direction: column;
     gap: 20px;
     padding: 24px;
-    border: 1px solid var(--border, rgba(0, 0, 0, 0.08));
+    border: 1px solid var(--border);
     border-radius: 12px;
-    background: var(--surface, #fff);
+    background: var(--surface);
   }
   .field {
     display: flex;
@@ -219,31 +219,31 @@
   }
   .field input {
     padding: 8px 10px;
-    border: 1px solid var(--border, rgba(0, 0, 0, 0.12));
+    border: 1px solid var(--border);
     border-radius: 8px;
     background: var(--bg);
     color: var(--text-1);
     font-size: 14px;
   }
   .field input:focus {
-    border-color: var(--ring, #5b78f6);
+    border-color: var(--ring);
     outline: none;
   }
   .readonly-value {
     padding: 8px 10px;
     border-radius: 8px;
-    background: var(--bg-2, rgba(0, 0, 0, 0.04));
+    background: var(--soft);
     color: var(--text-2);
     font-size: 14px;
   }
   .save-error {
     margin: 0;
-    color: var(--danger, #e86b4f);
+    color: var(--danger);
     font-size: 13px;
   }
   .save-ok {
     margin: 0;
-    color: var(--success, #54c07b);
+    color: var(--success);
     font-size: 13px;
   }
   .actions {
@@ -254,8 +254,8 @@
     padding: 8px 18px;
     border: none;
     border-radius: 8px;
-    background: var(--primary, #5b78f6);
-    color: var(--primary-foreground, #fff);
+    background: var(--primary);
+    color: var(--primary-foreground);
     font-size: 14px;
     cursor: pointer;
   }

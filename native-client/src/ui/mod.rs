@@ -14,18 +14,22 @@ pub const CONTENT_MAX: f32 = 760.0;
 /// 半透明品牌金，叠在明暗背景上都能表达「我发出的」和「已选中」。
 pub const GOLD_TINT: u32 = 0xF5C54238;
 
+use std::rc::Rc;
+
 use nsh_base::{button, input, theme};
 use nsh_core::{element::ImageSrc, prelude::*};
 
-use self::icons::{INK, Icon, MUTED};
+use self::icons::{INK, Icon, MUTED, WARN};
 
 pub fn action(
     label: &'static str,
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let disabled = Rc::new(disabled);
+    let gate = disabled.clone();
     button()
-        .disabled(disabled)
+        .disabled(move || gate())
         .on_press(press)
         .self_start()
         .px_4()
@@ -34,12 +38,20 @@ pub fn action(
         .bg(move || theme().primary)
         .hover(|s| s.opacity(0.9))
         .active(|s| s.opacity(0.65))
-        .disabled_style(|s| s.opacity(0.4))
+        // 禁用态换成中性底与中性字：半透明金色像「加载中」或「坏了」，
+        // 墨黑字在暗色中性底上又看不见，所以文字颜色随禁用状态切换。
+        .disabled_style(|s| s.bg(theme().muted))
         .child(
             text(label)
                 .text_size(px(14.0))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(move || theme().primary_foreground),
+                .text_color(move || {
+                    if disabled() {
+                        theme().muted_foreground
+                    } else {
+                        theme().primary_foreground
+                    }
+                }),
         )
 }
 
@@ -129,7 +141,8 @@ pub fn note(content: impl Fn() -> String + 'static) -> impl IntoElement {
 }
 
 #[cfg_attr(not(manual_update_preview), allow(dead_code))]
-/// 单选项：只改变选择，不触发任何网络请求。文字前缀标明选中状态，不只依赖颜色。
+/// 单选项：只改变选择，不触发任何网络请求。
+/// 选中状态同时用实心圆点、主色描边和无障碍名称「…，已选中」表达，不只依赖颜色。
 pub fn radio(
     label: &'static str,
     selected: impl Fn() -> bool + Copy + 'static,
@@ -137,23 +150,68 @@ pub fn radio(
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
     button()
+        .accessibility_label(move || {
+            Some(SharedString::from(if selected() {
+                format!("{label}，已选中")
+            } else {
+                label.to_owned()
+            }))
+        })
         .disabled(disabled)
         .on_press(press)
+        .flex_row()
+        .items_center()
+        .gap_2()
         .px_3()
         .py_2()
         .border_1()
         .border_color(move || {
             if selected() {
-                theme().primary
+                theme().ring
             } else {
                 theme().border
             }
         })
-        .rounded(move || theme().radius)
-        .disabled_style(|s| s.opacity(0.4))
-        .child(text(move || {
-            format!("{} {label}", if selected() { "◉" } else { "○" })
-        }))
+        .rounded(px(8.0))
+        .bg(move || {
+            if selected() {
+                theme().accent
+            } else {
+                theme().card
+            }
+        })
+        .hover(|s| s.opacity(0.85))
+        .disabled_style(|s| s.opacity(0.45))
+        .child(
+            view()
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded_full()
+                .border_1()
+                .border_color(move || {
+                    if selected() {
+                        theme().ring
+                    } else {
+                        theme().input
+                    }
+                })
+                .items_center()
+                .justify_center()
+                .child(
+                    view()
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .rounded_full()
+                        .bg(move || theme().ring)
+                        .style_when(move || !selected(), |style| style.hidden()),
+                ),
+        )
+        .child(
+            text(label)
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground),
+        )
 }
 
 /// 导航项：线框图标在上、短标签在下；选中为金色圆角块。
@@ -264,9 +322,9 @@ pub fn secondary(
         .border_1()
         .border_color(move || theme().input)
         .bg(move || theme().card)
-        .hover(|s| s.opacity(0.85))
+        .hover(|s| s.bg(theme().muted))
         .active(|s| s.opacity(0.65))
-        .disabled_style(|s| s.opacity(0.4))
+        .disabled_style(|s| s.bg(theme().muted).opacity(0.55))
         .child(
             text(label)
                 .text_size(px(14.0))
@@ -306,9 +364,11 @@ pub fn send_control(
     disabled: impl Fn() -> bool + 'static,
     press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    let disabled = Rc::new(disabled);
+    let gate = disabled.clone();
     button()
         .accessibility_label(label)
-        .disabled(disabled)
+        .disabled(move || gate())
         .on_press(press)
         .w(px(40.0))
         .h(px(36.0))
@@ -318,8 +378,12 @@ pub fn send_control(
         .bg(move || theme().primary)
         .hover(|s| s.opacity(0.9))
         .active(|s| s.opacity(0.65))
-        .disabled_style(|s| s.opacity(0.35))
-        .child(Icon::Send.view(INK, 18.0))
+        .disabled_style(|s| s.bg(theme().muted))
+        .child(
+            image(move || Icon::Send.src(if disabled() { MUTED } else { INK }))
+                .w(px(18.0))
+                .h(px(18.0)),
+        )
 }
 
 pub fn page_title(label: &'static str) -> impl IntoElement {
@@ -343,8 +407,8 @@ pub fn page_header(
 /// 分组小标题，例如「进行中」「关于」。
 pub fn section_label(label: &'static str) -> impl IntoElement {
     text(label)
-        .text_size(px(12.0))
-        .font_weight(FontWeight::MEDIUM)
+        .text_size(px(13.0))
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(move || theme().muted_foreground)
 }
 
@@ -409,7 +473,7 @@ pub fn entry_card(
                         theme().muted
                     }
                 })
-                .child(icon.view(INK, 22.0)),
+                .child(image(icon.src(if highlighted { INK } else { MUTED })).w(px(22.0)).h(px(22.0))),
         )
         .child(
             view()
@@ -497,6 +561,7 @@ pub fn status_dot(
         .child(note(label))
 }
 
+/// 警示条：预览版、风险提示。颜色取主题的 accent，明暗模式都可读。
 pub fn warning_card(message: &'static str) -> impl IntoElement {
     view()
         .flex_row()
@@ -504,12 +569,34 @@ pub fn warning_card(message: &'static str) -> impl IntoElement {
         .gap_3()
         .p_3()
         .rounded(px(10.0))
-        .bg(rgb(0xF8EFC6).to_hsla())
-        .child(Icon::Warning.view(INK, 18.0))
+        .border_1()
+        .border_color(move || theme().ring)
+        .bg(move || theme().accent)
+        .child(Icon::Warning.view(WARN, 18.0))
         .child(
             text(message)
                 .flex_1()
                 .text_size(px(13.0))
-                .text_color(rgb(0x161513).to_hsla()),
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().accent_foreground),
+        )
+}
+
+/// 说明条：某项能力暂不可用、需要先登录等中性提示，比散落的一行灰字更容易注意到。
+pub fn notice(message: impl Fn() -> String + 'static) -> impl IntoElement {
+    view()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .rounded(px(10.0))
+        .bg(move || theme().muted)
+        .child(Icon::Warning.view(MUTED, 16.0))
+        .child(
+            text(message)
+                .flex_1()
+                .text_size(px(13.0))
+                .text_color(move || theme().muted_foreground),
         )
 }

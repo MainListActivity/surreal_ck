@@ -131,7 +131,7 @@
     border-radius: 20px;
     background: var(--pill-bg, var(--bg));
     color: var(--pill-color, var(--text-3));
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 600;
   }
 </style>

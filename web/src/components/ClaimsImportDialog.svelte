@@ -328,8 +328,8 @@
     width: min(620px, 100%);
     max-height: calc(100vh - 48px);
     overflow: auto;
-    background: var(--surface, #fff);
-    color: var(--text-1, #0f172a);
+    background: var(--surface);
+    color: var(--text-1);
     border-radius: 16px;
     box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
     padding: 20px 22px 22px;
@@ -361,13 +361,13 @@
     margin: 0;
     font-size: 13px;
     line-height: 1.5;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
   .panel {
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 12px 14px;
-    background: var(--surface-2, #f8fafc);
+    background: var(--surface-2);
   }
   .actions {
     display: flex;
@@ -382,13 +382,13 @@
     padding-left: 18px;
     font-size: 12px;
     line-height: 1.6;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
   .requirements-note {
     margin: 8px 0 0;
     font-size: 12px;
     line-height: 1.55;
-    color: var(--text-3, #64748b);
+    color: var(--text-3);
   }
   .mapping-table {
     width: 100%;
@@ -399,23 +399,23 @@
   .mapping-table th,
   .mapping-table td {
     padding: 5px 6px;
-    border-bottom: 1px solid var(--border, #e2e8f0);
+    border-bottom: 1px solid var(--border);
     text-align: left;
   }
   .mapping-table th {
-    color: var(--text-3, #64748b);
+    color: var(--text-3);
     font-weight: 600;
   }
   .source-header {
-    color: var(--text-3, #64748b);
+    color: var(--text-3);
     font-style: normal;
   }
   .mapping-table select {
     width: 100%;
     padding: 5px 6px;
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
-    background: var(--surface, #fff);
+    background: var(--surface);
   }
   a.secondary,
   button.primary,
@@ -433,19 +433,19 @@
   }
   a.secondary {
     padding: 7px 10px;
-    background: #fff;
-    border-color: var(--border, #e2e8f0);
-    color: var(--text-1, #0f172a);
+    background: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text-1);
   }
   button.secondary-btn {
     padding: 7px 12px;
     background: transparent;
-    border-color: var(--border, #e2e8f0);
-    color: var(--text-1, #0f172a);
+    border-color: var(--border);
+    color: var(--text-1);
   }
   button.primary {
     padding: 7px 12px;
-    background: #0f766e;
+    background: var(--primary);
     color: #fff;
   }
   button.primary:disabled,
@@ -458,12 +458,12 @@
   button.icon-btn {
     padding: 6px;
     background: transparent;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
   button.open-btn {
     justify-content: center;
     padding: 9px 12px;
-    background: #0f172a;
+    background: var(--text-1);
     color: #fff;
   }
   .status {
@@ -471,7 +471,7 @@
     line-height: 1.45;
     padding: 10px 12px;
     border-radius: 10px;
-    background: #ecfdf5;
+    background: var(--success-bg);
     color: #065f46;
   }
   .status.partial {
@@ -479,14 +479,14 @@
     color: #9a3412;
   }
   .status.error {
-    background: #fef2f2;
+    background: var(--error-bg);
     color: #991b1b;
   }
   .rejects {
     margin: 0;
     padding-left: 18px;
     font-size: 12px;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
     max-height: 160px;
     overflow: auto;
   }

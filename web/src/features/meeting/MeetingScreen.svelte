@@ -646,8 +646,8 @@
     background: var(--surface);
   }
   .availability.warning {
-    border-color: var(--warning, #d97706);
-    color: var(--warning, #b45309);
+    border-color: var(--warning);
+    color: var(--warning);
   }
   .availability p {
     margin: 0;

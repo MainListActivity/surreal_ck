@@ -155,8 +155,8 @@
     width: min(560px, 100%);
     max-height: min(80vh, 720px);
     overflow: auto;
-    background: var(--surface, #fff);
-    color: var(--text-1, #0f172a);
+    background: var(--surface);
+    color: var(--text-1);
     border-radius: 16px;
     box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
     padding: 20px 22px 22px;
@@ -179,10 +179,10 @@
   h3 {
     margin: 0;
     font-size: 0.9rem;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
   .hint {
-    color: var(--text-2, #475569);
+    color: var(--text-2);
     font-size: 0.9rem;
   }
   .invite-form {
@@ -199,7 +199,7 @@
     gap: 6px;
   }
   label span {
-    color: var(--text-2, #475569);
+    color: var(--text-2);
     font-size: 0.75rem;
     font-weight: 600;
   }
@@ -208,15 +208,15 @@
     width: 100%;
     height: 36px;
     padding: 0 10px;
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: var(--bg, #f8fafc);
-    color: var(--text-1, #0f172a);
+    background: var(--bg);
+    color: var(--text-1);
     font-size: 0.85rem;
   }
   input:focus,
   select:focus {
-    border-color: var(--primary, #0f766e);
+    border-color: var(--primary);
     outline: none;
   }
   .members {
@@ -234,23 +234,23 @@
     justify-content: space-between;
     gap: 12px;
     padding: 9px 12px;
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 12px;
   }
   .row small {
     display: block;
-    color: var(--text-2, #64748b);
+    color: var(--text-2);
   }
   .badge {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     font-size: 0.75rem;
-    color: #0f766e;
+    color: var(--primary);
     white-space: nowrap;
   }
   .empty {
-    color: var(--text-2, #64748b);
+    color: var(--text-2);
     margin: 0;
   }
   .status {
@@ -260,12 +260,12 @@
     font-size: 0.85rem;
   }
   .status.error {
-    background: #fef2f2;
-    color: #b91c1c;
+    background: var(--error-bg);
+    color: var(--error);
   }
   .status.ok {
-    background: #ecfdf5;
-    color: #047857;
+    background: var(--success-bg);
+    color: var(--success);
   }
   button {
     border: 0;
@@ -278,7 +278,7 @@
     gap: 6px;
   }
   .primary {
-    background: var(--primary, #0f766e);
+    background: var(--primary);
     color: #fff;
     white-space: nowrap;
   }

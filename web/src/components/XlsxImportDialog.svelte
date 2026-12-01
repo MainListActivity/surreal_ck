@@ -344,7 +344,7 @@
 
 <style>
   .overlay { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(20 28 24 / 48%); }
-  .dialog { display: flex; width: min(980px, 100%); max-height: min(850px, calc(100vh - 48px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 18px; background: var(--surface, #fff); box-shadow: 0 24px 70px rgb(20 40 30 / 24%); }
+  .dialog { display: flex; width: min(980px, 100%); max-height: min(850px, calc(100vh - 48px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 70px rgb(20 40 30 / 24%); }
   header, footer { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--border); }
   footer { justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border); border-bottom: 0; }
   .title { display: flex; align-items: center; gap: 12px; color: var(--brand); }
@@ -357,7 +357,7 @@
   .sheet-list { display: grid; gap: 8px; }
   .sheet-row { display: grid; grid-template-columns: minmax(0, 1fr) 180px; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 10px; }
   .sheet-row.active { border-color: var(--brand); } .sheet-row > button { display: grid; gap: 3px; border: 0; text-align: left; background: transparent; cursor: pointer; }
-  .issue { grid-column: 1 / -1; color: var(--danger, #b42318); font-size: 12px; }
+  .issue { grid-column: 1 / -1; color: var(--danger); font-size: 12px; }
   .section-head { display: flex; align-items: end; justify-content: space-between; }
   .mapping-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; } .mapping-list label { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); align-items: center; gap: 8px; font-size: 12px; }
   .table-wrap { max-height: 280px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
@@ -365,10 +365,10 @@
   th { position: sticky; top: 0; background: var(--surface-2); }
   .summary { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; } .summary div { display: grid; gap: 4px; padding: 18px; border-radius: 12px; background: var(--surface-2); text-align: center; } .summary strong { color: var(--brand); font-size: 28px; } .summary span { font-size: 12px; }
   .batch-state { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); font-size: 12px; } .batch-state strong { margin-left: auto; }
-  .undo-preview { margin-bottom: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; } .undo-preview h3 { margin-top: 0; } .undo-preview p, .undo-preview li { font-size: 12px; } button.danger { border: 1px solid var(--danger, #b42318); border-radius: 9px; padding: 9px 16px; color: #fff; background: var(--danger, #b42318); font: inherit; font-weight: 600; cursor: pointer; }
-  .results { display: grid; gap: 8px; padding: 0; list-style: none; } .results li { display: flex; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; } .results li.item-failed { border-color: var(--danger, #b42318); } .results span { color: var(--text-3); font-size: 12px; }
-  .results li:has(.rejections) { flex-wrap: wrap; } .rejections { width: 100%; margin: 8px 0 0; padding-left: 20px; color: var(--danger, #b42318); font-size: 12px; } .rejections li { display: list-item; padding: 3px 0; border: 0; }
-  .error { margin-top: 14px; color: var(--danger, #b42318); }
+  .undo-preview { margin-bottom: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; } .undo-preview h3 { margin-top: 0; } .undo-preview p, .undo-preview li { font-size: 12px; } button.danger { border: 1px solid var(--danger); border-radius: 9px; padding: 9px 16px; color: #fff; background: var(--danger); font: inherit; font-weight: 600; cursor: pointer; }
+  .results { display: grid; gap: 8px; padding: 0; list-style: none; } .results li { display: flex; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; } .results li.item-failed { border-color: var(--danger); } .results span { color: var(--text-3); font-size: 12px; }
+  .results li:has(.rejections) { flex-wrap: wrap; } .rejections { width: 100%; margin: 8px 0 0; padding-left: 20px; color: var(--danger); font-size: 12px; } .rejections li { display: list-item; padding: 3px 0; border: 0; }
+  .error { margin-top: 14px; color: var(--danger); }
   th small { display: block; margin-top: 2px; color: var(--text-3); font-weight: 400; } .download { margin-top: 8px; border: 0; color: var(--brand); background: transparent; cursor: pointer; }
   button.primary, button.secondary { border-radius: 9px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; } button.primary { border: 1px solid var(--brand); color: #fff; background: var(--brand); } button.secondary { border: 1px solid var(--border); background: transparent; } button:disabled { opacity: .55; }
 </style>

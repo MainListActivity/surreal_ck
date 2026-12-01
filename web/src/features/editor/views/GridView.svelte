@@ -868,7 +868,7 @@
   }
 
   /* 用 .grid-card 提升特异性：RevoGrid 自带样式表在 `revo-grid {}` 里硬声明
-     --revo-grid-background:#fff 等默认值，同特异性靠后会盖掉我们的覆盖。
+     --revo-grid-background:var(--surface-2) 等默认值，同特异性靠后会盖掉我们的覆盖。
      加一层祖先选择器（0,1,1 > 0,0,1）确保纸色 token 稳赢。 */
   :global(.grid-card revo-grid) {
     --revo-grid-font-family: var(--font-sans);
@@ -1116,12 +1116,12 @@
   }
 
   .row-menu .menu-item.danger {
-    color: var(--error, #c0492b);
+    color: var(--error);
   }
 
   .row-menu .menu-item.danger:hover:not(:disabled) {
-    background: var(--error-bg, #f6e3dc);
-    color: var(--error, #c0492b);
+    background: var(--error-bg);
+    color: var(--error);
   }
 
   .row-menu .menu-sep {

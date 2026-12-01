@@ -311,7 +311,7 @@
 
 <style>
   .onboarding {
-    border: 1px solid var(--border, #2a2f3a);
+    border: 1px solid var(--border);
     border-radius: 10px;
     padding: 14px;
     margin-bottom: 14px;
@@ -324,7 +324,7 @@
   .field input, .fields input {
     padding: 8px 10px;
     border-radius: 8px;
-    border: 1px solid var(--border, #2a2f3a);
+    border: 1px solid var(--border);
     background: transparent;
     color: inherit;
   }
@@ -333,10 +333,10 @@
   button {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 8px 14px; border-radius: 8px;
-    border: 1px solid var(--border, #2a2f3a);
+    border: 1px solid var(--border);
     background: transparent; color: inherit; cursor: pointer;
   }
-  button.primary { background: var(--accent, #4f7cff); border-color: transparent; color: #fff; }
+  button.primary { background: var(--primary); border-color: transparent; color: #fff; }
   button:disabled { opacity: 0.5; cursor: not-allowed; }
   .hint { font-size: 13px; opacity: 0.7; margin: 0; }
   .warn { font-size: 13px; color: #e0a33e; margin: 0; display: flex; gap: 6px; align-items: center; }

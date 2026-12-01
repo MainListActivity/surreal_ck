@@ -275,17 +275,17 @@
   .state.error { color: var(--error); }
   article { overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2); }
   article.urgent { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); }
-  article.request { border-color: color-mix(in srgb, var(--primary, #2563eb) 35%, var(--border)); }
+  article.request { border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); }
   article.request.resolved { opacity: 0.75; }
   .summary { display: grid; width: 100%; grid-template-columns: 4px 1fr auto; gap: 8px; padding: 9px; border: 0; background: transparent; color: var(--text-1); text-align: left; cursor: pointer; align-items: center; }
   .summary .severity { border-radius: 99px; background: var(--warning); }
   .urgent .summary .severity { background: var(--error); }
-  .summary .severity.request-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; background: var(--primary, #2563eb); color: #fff; }
+  .summary .severity.request-icon { display: inline-flex; align-items: center; justify-content: center; width: 14px; height: 14px; background: var(--primary); color: #fff; }
   .summary span:nth-child(2) { display: flex; min-width: 0; flex-direction: column; gap: 2px; }
   .summary strong { font-size: 12px; }
-  .summary small { overflow: hidden; color: var(--text-3); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
-  .badge { padding: 2px 6px; border-radius: 99px; background: var(--soft); color: var(--text-3); font-size: 10px; white-space: nowrap; }
-  .badge.pending { color: var(--primary, #2563eb); }
+  .summary small { overflow: hidden; color: var(--text-3); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { padding: 2px 6px; border-radius: 99px; background: var(--soft); color: var(--text-3); font-size: 11px; white-space: nowrap; }
+  .badge.pending { color: var(--primary); }
   .detail { padding: 0 10px 10px 22px; color: var(--text-2); font-size: 11px; }
   .detail p { margin: 0 0 8px; line-height: 1.5; }
   dl { display: flex; flex-direction: column; gap: 4px; margin: 0 0 9px; }
@@ -294,10 +294,10 @@
   dd { margin: 0; overflow-wrap: anywhere; }
   textarea { width: 100%; box-sizing: border-box; margin: 0 0 6px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text-1); font-size: 11px; font-family: inherit; resize: vertical; }
   .options { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 6px; }
-  .option { padding: 3px 8px; border: 1px solid var(--border); border-radius: 99px; background: var(--surface); color: var(--text-2); font-size: 10px; cursor: pointer; }
-  .option.selected { border-color: var(--primary, #2563eb); color: var(--primary, #2563eb); }
-  .request-error { margin: 0 0 6px; color: var(--error); font-size: 10px; }
+  .option { padding: 3px 8px; border: 1px solid var(--border); border-radius: 99px; background: var(--surface); color: var(--text-2); font-size: 11px; cursor: pointer; }
+  .option.selected { border-color: var(--primary); color: var(--primary); }
+  .request-error { margin: 0 0 6px; color: var(--error); font-size: 11px; }
   .actions { display: flex; flex-wrap: wrap; gap: 5px; }
-  .actions button { display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-2); font-size: 10px; cursor: pointer; }
+  .actions button { display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-2); font-size: 11px; cursor: pointer; }
   .actions button:disabled { opacity: 0.5; cursor: default; }
 </style>

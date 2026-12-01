@@ -603,7 +603,7 @@ pub fn Collaboration() -> impl IntoElement {
                     .child(ui::secondary("加入", || true, || {})),
                 ),
         )
-        .child(ui::note(move || {
+        .child(ui::notice(move || {
             first_screen::meeting_unavailable(&identity.get()).to_owned()
         }))
         .child(ui::section_label("进行中"))

@@ -381,7 +381,7 @@
     gap: 6px;
     margin-bottom: 6px;
     color: var(--primary);
-    font-size: 10px;
+    font-size: 11px;
     font-weight: 750;
     letter-spacing: .12em;
     text-transform: uppercase;
@@ -466,8 +466,8 @@
   }
   .plan-card.current { border-color: rgba(47, 122, 76, .28); background: var(--success-bg); }
   .plan-card.pending { border-style: dashed; }
-  .plan-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 11px; background: #fff; color: var(--primary); }
-  .plan-card span { color: var(--text-3); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
+  .plan-icon { display: grid; width: 38px; height: 38px; place-items: center; border-radius: 11px; background: var(--surface-2); color: var(--primary); }
+  .plan-card span { color: var(--text-3); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; }
   .plan-card h3 { margin-top: 3px; font-size: 17px; }
   .plan-card p { margin-top: 3px; color: var(--text-2); font-size: 11px; }
   .plan-check { margin-left: auto; color: var(--success); }
@@ -495,7 +495,7 @@
     border-radius: 13px;
     background: var(--surface);
   }
-  .status-card > span { color: var(--text-3); font-size: 10px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+  .status-card > span { color: var(--text-3); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
   .status-card strong { display: block; margin-top: 7px; font-size: 14px; }
   .status-card p { margin-top: 6px; color: var(--text-3); font-size: 11px; line-height: 1.45; }
   .status-card[data-tone="positive"] strong { color: var(--success); }
@@ -510,14 +510,14 @@
     padding: 4px 26px 12px;
   }
   .usage-head h3 { font-size: 14px; }
-  .usage-head > span { padding: 4px 8px; border-radius: 999px; background: var(--soft); color: var(--text-3); font-size: 10px; font-weight: 700; }
+  .usage-head > span { padding: 4px 8px; border-radius: 999px; background: var(--soft); color: var(--text-3); font-size: 11px; font-weight: 700; }
   .usage-head > span.trusted { background: var(--success-bg); color: var(--success); }
 
   .resource-list { display: grid; gap: 9px; padding: 0 26px 26px; }
-  .resource-card { padding: 15px 16px; border: 1px solid var(--border); border-radius: 13px; background: #fff; }
+  .resource-card { padding: 15px 16px; border: 1px solid var(--border); border-radius: 13px; background: var(--surface-2); }
   .resource-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
   .resource-title > div:first-child { min-width: 0; }
-  .resource-kind { margin-right: 7px; padding: 2px 5px; border-radius: 5px; background: var(--primary-light); color: var(--primary); font-size: 9px; font-weight: 750; text-transform: uppercase; }
+  .resource-kind { margin-right: 7px; padding: 2px 5px; border-radius: 5px; background: var(--primary-light); color: var(--primary); font-size: 11px; font-weight: 750; text-transform: uppercase; }
   .resource-title strong { font-size: 13px; }
   .resource-title p { margin-top: 5px; color: var(--text-3); font-size: 11px; }
   .resource-count { flex-shrink: 0; color: var(--text-3); font-size: 11px; }
@@ -528,7 +528,7 @@
   .meter.over span { background: #b63f33; }
   .meter.unknown { background: repeating-linear-gradient(135deg, var(--soft), var(--soft) 5px, #e2dccf 5px, #e2dccf 10px); }
 
-  .resource-meta { display: flex; min-width: 0; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; color: var(--text-3); font-size: 10px; }
+  .resource-meta { display: flex; min-width: 0; flex-wrap: wrap; gap: 8px 12px; margin-top: 8px; color: var(--text-3); font-size: 11px; }
   .resource-meta code { max-width: 100%; overflow: hidden; padding: 2px 5px; border-radius: 4px; background: var(--soft); color: var(--text-2); text-overflow: ellipsis; white-space: nowrap; }
   .empty-usage { padding: 24px; border: 1px dashed var(--border-dark); border-radius: 13px; color: var(--text-3); font-size: 12px; text-align: center; }
 

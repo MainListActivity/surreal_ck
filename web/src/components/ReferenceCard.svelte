@@ -70,7 +70,7 @@
   .head {
     margin-bottom: 8px;
     padding-bottom: 8px;
-    border-bottom: 1px solid #edf1f6;
+    border-bottom: 1px solid var(--border);
   }
 
   .head strong {
@@ -132,6 +132,6 @@
   }
 
   .missing {
-    color: var(--error, #e54848);
+    color: var(--error);
   }
 </style>

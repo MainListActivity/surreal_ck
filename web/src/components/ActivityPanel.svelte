@@ -200,12 +200,12 @@
   .notification-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--error); }
 
   .panel-tab:hover:not(.active) {
-    background: var(--soft, rgba(0 0 0 / .04));
+    background: var(--soft);
     color: var(--text-2);
   }
 
   .panel-tab.active {
-    background: var(--soft, rgba(0 0 0 / .06));
+    background: var(--soft);
     color: var(--text-1);
     font-weight: 600;
   }
@@ -241,7 +241,7 @@
   }
 
   .activity-item:hover {
-    background: var(--soft, rgba(0 0 0 / .04));
+    background: var(--soft);
   }
 
   .activity-content {
@@ -269,7 +269,7 @@
 
   /* overview: insight card */
   .insight-card {
-    background: var(--soft, rgba(0 0 0 / .04));
+    background: var(--soft);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 12px;
@@ -311,7 +311,7 @@
 
   .mini-bar {
     flex: 1;
-    background: var(--primary, #2563eb);
+    background: var(--primary);
     opacity: 0.45;
     border-radius: 2px 2px 0 0;
     min-height: 3px;
@@ -330,7 +330,7 @@
 
   .chart-labels span {
     flex: 1;
-    font-size: 9px;
+    font-size: 11px;
     color: var(--text-3);
     text-align: center;
   }

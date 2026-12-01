@@ -336,11 +336,12 @@ fn manual_update_preview_opens_and_offers_sources() -> Result<(), String> {
     app.wait_for("远端版本：未知（尚未成功检查）")?;
     app.wait_for("安装方式：预览版仅下载并校验，需手动安装；不会自动升级。")?;
     app.wait_for("下载来源")?;
-    app.wait_for("◉ GitHub")?;
+    app.wait_for("label:GitHub，已选中")?;
     // 切换下载来源只是单选，不发起网络请求，也不改变检查结果。
-    app.press("○ 第三方代理")?;
-    app.wait_for("◉ 第三方代理")?;
-    app.wait_for("○ GitHub")?;
+    app.press("label:第三方代理")?;
+    app.wait_for("label:第三方代理，已选中")?;
+    app.wait_for("label:GitHub")?;
+    assert!(!app.shows("label:GitHub，已选中"), "单选只能有一个选中项");
     app.wait_for("尚未检查。点击“检查更新”联网查询 GitHub Release。")?;
     assert!(app.shows("检查更新"));
     assert!(app.press("下载并校验").is_err(), "未检查出新版本前不能下载");

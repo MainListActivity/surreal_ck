@@ -996,8 +996,8 @@
   }
 
   .dialog {
-    background: var(--color-bg, #fff);
-    color: var(--color-fg, #0f172a);
+    background: var(--surface-2);
+    color: var(--text-1);
     border-radius: 12px;
     box-shadow: 0 20px 60px rgb(0 0 0 / 0.25);
     padding: 20px 24px;
@@ -1035,7 +1035,7 @@
   }
 
   .hint, .muted {
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
     font-size: 12px;
   }
 
@@ -1047,7 +1047,7 @@
   }
 
   .chip {
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     background: transparent;
     border-radius: 999px;
     padding: 3px 10px;
@@ -1057,12 +1057,12 @@
   }
 
   .chip.active {
-    background: var(--color-fg, #0f172a);
-    color: var(--color-bg, #fff);
+    background: var(--text-1);
+    color: var(--surface-2);
   }
 
   .panel {
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 12px 14px;
     margin-top: 12px;
@@ -1076,7 +1076,7 @@
   .panel h4 {
     margin: 12px 0 6px;
     font-size: 12px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
   }
 
   table {
@@ -1088,7 +1088,7 @@
   th, td {
     text-align: left;
     padding: 5px 8px;
-    border-bottom: 1px solid var(--color-border, #e2e8f0);
+    border-bottom: 1px solid var(--border);
   }
 
   .num {
@@ -1115,7 +1115,7 @@
 
   .creditor .code {
     font-size: 11px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
     font-family: ui-monospace, monospace;
   }
 
@@ -1132,7 +1132,7 @@
 
   .badge.ok {
     background: rgb(34 197 94 / 0.12);
-    color: #15803d;
+    color: var(--success);
     border-color: rgb(34 197 94 / 0.35);
   }
 
@@ -1170,16 +1170,16 @@
     flex-direction: column;
     gap: 4px;
     font-size: 12px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
   }
 
   select, textarea {
     font: inherit;
     font-size: 12px;
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 6px 8px;
-    background: var(--color-bg, #fff);
+    background: var(--surface-2);
     color: inherit;
     width: 100%;
     box-sizing: border-box;
@@ -1211,7 +1211,7 @@
 
   .thread .from-manager {
     background: rgb(59 130 246 / 0.08);
-    border-left: 3px solid #3b82f6;
+    border-left: 3px solid var(--primary);
   }
 
   .thread .from-creditor {
@@ -1220,7 +1220,7 @@
   }
 
   .thread .meta {
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
     font-size: 11px;
     margin-bottom: 2px;
   }
@@ -1234,12 +1234,12 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 5px 11px;
     font-size: 12px;
     cursor: pointer;
-    background: var(--color-bg, #fff);
+    background: var(--surface-2);
     color: inherit;
   }
 
@@ -1249,9 +1249,9 @@
   }
 
   button.primary {
-    background: var(--color-fg, #0f172a);
-    color: var(--color-bg, #fff);
-    border-color: var(--color-fg, #0f172a);
+    background: var(--text-1);
+    color: var(--surface-2);
+    border-color: var(--text-1);
   }
 
   button.icon-btn {
@@ -1263,7 +1263,7 @@
   .status.error {
     border: 1px solid rgb(239 68 68 / 0.4);
     background: rgb(239 68 68 / 0.08);
-    color: #b91c1c;
+    color: var(--error);
     border-radius: 6px;
     padding: 8px 10px;
     font-size: 12px;

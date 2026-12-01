@@ -348,7 +348,7 @@
     overflow: auto;
     padding: 28px 24px;
     border-right: 1px solid var(--border);
-    background: #fff;
+    background: var(--surface-2);
   }
 
   .panel-head {
@@ -391,7 +391,7 @@
     padding: 0 12px;
     border: 1px dashed var(--border);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--surface);
     color: var(--text-2);
     font-size: 13px;
   }
@@ -399,7 +399,7 @@
   .add-row:hover {
     border-style: solid;
     border-color: var(--primary);
-    background: #fff;
+    background: var(--surface-2);
   }
 
   .add-row .col-name {
@@ -481,7 +481,7 @@
     padding: 8px 10px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #fbfbfc;
+    background: var(--surface);
     color: var(--text-1);
     font-size: 13px;
   }
@@ -518,7 +518,7 @@
     padding: 8px 10px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #fbfbfc;
+    background: var(--surface);
     color: var(--text-1);
     font-size: 12px;
     line-height: 1.5;
@@ -566,7 +566,7 @@
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fbfbfc;
+    background: var(--surface);
     transition: border-color .12s ease, background .12s ease, opacity .12s ease, transform .12s ease;
   }
 
@@ -625,7 +625,7 @@
     height: 26px;
     border: 1px solid var(--border);
     border-radius: 6px;
-    background: #fff;
+    background: var(--surface-2);
     color: var(--text-2);
     font-size: 13px;
     line-height: 1;
@@ -720,7 +720,7 @@
     height: 18px;
     margin: 2px 2px 2px 18px;
     border-radius: 50%;
-    background: #fff;
+    background: var(--surface-2);
     content: "";
   }
 
@@ -745,7 +745,7 @@
     padding: 12px 0;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface-2);
     color: var(--text-2);
     font-size: 12px;
     line-height: 1.2;

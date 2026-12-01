@@ -289,8 +289,8 @@
     width: min(640px, 100%);
     max-height: min(80vh, 720px);
     overflow: auto;
-    background: var(--surface, #fff);
-    color: var(--text-1, #0f172a);
+    background: var(--surface);
+    color: var(--text-1);
     border-radius: 16px;
     box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
     padding: 20px 22px 22px;
@@ -311,7 +311,7 @@
     font-size: 1.1rem;
   }
   .hint {
-    color: var(--text-2, #475569);
+    color: var(--text-2);
     font-size: 0.9rem;
   }
   .once {
@@ -319,7 +319,7 @@
     gap: 8px;
     padding: 12px;
     border-radius: 12px;
-    background: #ecfdf5;
+    background: var(--success-bg);
     border: 1px solid #a7f3d0;
   }
   code {
@@ -337,12 +337,12 @@
     justify-content: space-between;
     gap: 12px;
     padding: 10px 12px;
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 12px;
   }
   .row small {
     display: block;
-    color: var(--text-2, #64748b);
+    color: var(--text-2);
   }
   .actions {
     display: flex;
@@ -352,14 +352,14 @@
     display: inline-block;
     margin-top: 4px;
     font-size: 0.75rem;
-    color: #0f766e;
+    color: var(--primary);
   }
   .empty {
-    color: var(--text-2, #64748b);
+    color: var(--text-2);
   }
   .status.error {
-    background: #fef2f2;
-    color: #b91c1c;
+    background: var(--error-bg);
+    color: var(--error);
     padding: 10px 12px;
     border-radius: 10px;
   }
@@ -374,11 +374,11 @@
     gap: 6px;
   }
   .primary {
-    background: #0f766e;
+    background: var(--primary);
     color: #fff;
   }
   .secondary {
-    background: #e2e8f0;
+    background: var(--border);
   }
   .icon-btn {
     background: transparent;
