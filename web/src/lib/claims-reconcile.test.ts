@@ -377,7 +377,50 @@ describe("loadReconciliation", () => {
     });
     const result = await loadReconciliation(conn);
     expect(result.rows).toHaveLength(21);
-    expect(calls.filter((c) => c.kind === "query")).toHaveLength(8);
+    expect(calls.filter((c) => c.kind === "query")).toHaveLength(9);
+  });
+
+  test("assembleReconciliation 按 submission_id 取最高 version 的已发布审查结论", () => {
+    const rows = assembleReconciliation({
+      roster: [roster("C01")],
+      ledger: [ledger("C01", 50000, 3000)],
+      submissions: [submission("C01", 50000)],
+      calculations: [calculation("C01", 3000)],
+      attachments: [attachment("C01", "contract")],
+      decisions: [
+        {
+          id: "claim_decision:v1",
+          submission_id: new StringRecordId("claim_submission:C01"),
+          version: 1,
+          confirmed_principal: 40000,
+          confirmed_interest: 2000,
+          confirmed_penalty: 0,
+          unconfirmed_amount: 11000,
+          reason: "初审",
+          published_at: new DateTime("2026-06-01T00:00:00Z"),
+        },
+        {
+          id: "claim_decision:v2",
+          submission_id: new StringRecordId("claim_submission:C01"),
+          version: 2,
+          confirmed_principal: 50000,
+          confirmed_interest: 3000,
+          confirmed_penalty: 0,
+          unconfirmed_amount: 0,
+          reason: "复核全额确认",
+          published_at: new DateTime("2026-06-10T00:00:00Z"),
+        },
+      ],
+    });
+    expect(find(rows, "C01").latest_decision).toEqual({
+      version: 2,
+      confirmed_principal: 50000,
+      confirmed_interest: 3000,
+      confirmed_penalty: 0,
+      unconfirmed_amount: 0,
+      reason: "复核全额确认",
+      published_at: "2026-06-10T00:00:00.000Z",
+    });
   });
 });
 

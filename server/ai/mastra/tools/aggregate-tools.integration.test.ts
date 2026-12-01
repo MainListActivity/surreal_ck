@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { RecordId, StringRecordId, Surreal, Table } from "surrealdb";
 import { RequestContext } from "@mastra/core/request-context";
 import type { AiContextSnapshot, WorkbookTemplateFieldDef, WorkbookTemplateSampleRecord } from "@surreal-ck/shared";
+import { calculateClaimsDistribution, DISTRIBUTION_SHEET_COLUMNS } from "@surreal-ck/shared/claims-distribution";
 import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
-import { buildSurrealFieldSchema, storedColumnToDTO } from "@surreal-ck/shared/field-schema";
+import { buildSurrealFieldSchema, gridColumnToStoredDef, storedColumnToDTO } from "@surreal-ck/shared/field-schema";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { createRowAnalysisAgent } from "../agents/row-analysis-agent";
 import { setExecutionContext } from "../execution-context";
@@ -506,3 +507,50 @@ localTest("正式破产债权模板：真实检索缺失的 8 条记录，追问
     await Promise.allSettled([caller.close(), fixture.close()]);
   }
 }, 15_000);
+
+localTest("《破产财产分配测算》8 业务列可被 aggregateRecords 按清偿顺位分组求和", async () => {
+  if (!db) throw new Error("integration database not initialized");
+  const dist = calculateClaimsDistribution({
+    availableEstate: 350_000,
+    bankruptcyCosts: 50_000,
+    securedCollateralValue: 500_000,
+    claims: [
+      { creditorName: "华辰建设", identityCode: "91320100HC001X", claimNature: "有财产担保债权", confirmedAmount: 700_000 },
+      { creditorName: "李某", identityCode: "320102198805120018", claimNature: "劳动债权", confirmedAmount: 150_000 },
+      { creditorName: "普通甲", identityCode: "91320100PT002Y", claimNature: "普通债权", confirmedAmount: 300_000 },
+      { creditorName: "盛达", identityCode: "92320100SD005N", claimNature: "劣后债权", confirmedAmount: 80_000 },
+    ],
+  });
+  const tableName = "ent_dist_agg_test";
+  const fieldDdl = DISTRIBUTION_SHEET_COLUMNS
+    .map((column) => {
+      const schema = buildSurrealFieldSchema(column);
+      return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${tableName} TYPE ${schema.type}${schema.assert};`;
+    })
+    .join("\n");
+  await db.query(`
+    DEFINE TABLE IF NOT EXISTS ${tableName} SCHEMALESS;
+    ${fieldDdl}
+    CREATE sheet:dist_agg_test SET
+      table_name = $tableName,
+      column_defs = $columnDefs;
+    FOR $row IN $rows {
+      CREATE ${tableName} CONTENT $row;
+    };
+  `, {
+    tableName,
+    columnDefs: DISTRIBUTION_SHEET_COLUMNS.map(gridColumnToStoredDef),
+    rows: dist.rows,
+  });
+
+  const result = await runAggregate({ sheetId: "sheet:dist_agg_test", groupBy: "清偿顺位" });
+  expect(result.totalRows).toBe(5);
+  expect(result.totals.confirmed_amount).toBe(1_230_000);
+  expect(result.totals.allocated_amount).toBe(800_000); // 500k 担保 + 150k 职工 + 150k 普通
+  expect(result.totals.unpaid_amount).toBe(430_000);
+  const byTier = Object.fromEntries(result.groups.map((g) => [g.key, g]));
+  expect(byTier["担保优先"]?.sums.allocated_amount).toBe(500_000);
+  expect(byTier["第一顺位·职工"]?.sums.allocated_amount).toBe(150_000);
+  expect(byTier["第三顺位·普通"]?.sums.allocated_amount).toBe(150_000);
+  expect(byTier["劣后不予分配"]?.sums.allocated_amount).toBe(0);
+});

@@ -43,6 +43,8 @@ export type RosterInput = {
   identity_code?: unknown;
   name?: unknown;
   subject_type?: unknown;
+  contact_name?: unknown;
+  contact_channel?: unknown;
 };
 
 export type LedgerInput = {
@@ -65,6 +67,31 @@ export type SubmissionInput = {
   interest_method?: unknown;
   status?: unknown;
   portal_stage?: unknown;
+  submitted_at?: unknown;
+  created_at?: unknown;
+  manager_note?: unknown;
+};
+
+export type DecisionInput = {
+  id?: unknown;
+  submission_id?: unknown;
+  version?: unknown;
+  confirmed_principal?: unknown;
+  confirmed_interest?: unknown;
+  confirmed_penalty?: unknown;
+  unconfirmed_amount?: unknown;
+  reason?: unknown;
+  published_at?: unknown;
+};
+
+export type ReconDecision = {
+  version: number;
+  confirmed_principal: number;
+  confirmed_interest: number;
+  confirmed_penalty: number;
+  unconfirmed_amount: number;
+  reason: string;
+  published_at: string | null;
 };
 
 export type AttachmentInput = {
@@ -96,6 +123,8 @@ export type ReconRow = {
   identity_code: string;
   name: string | null;
   subject_type: string | null;
+  contact_name: string | null;
+  contact_channel: string | null;
   roster_id: string | null;
   submission_id: string | null;
   /** 申报列：本金 / 固定利息 / 违约金 / 申报状态。 */
@@ -105,6 +134,10 @@ export type ReconRow = {
   declared_status: string | null;
   claim_items: ReconClaimItem[];
   portal_stage: ClaimProgressStage | null;
+  submitted_at: string | null;
+  manager_note: string | null;
+  /** 最新已发布的审查结论（按 submission_id 取最高 version）。 */
+  latest_decision: ReconDecision | null;
   /** 账面列：多条账面按识别码聚合求和。 */
   book_principal: number | null;
   book_interest: number | null;
@@ -275,13 +308,55 @@ function latestCalculation(
   }
 }
 
-/** 按识别码把名册/账面/申报/快照/附件装配为三列并排行（纯函数）。 */
+function isoTime(value: unknown): string | null {
+  if (value instanceof DateTime) return value.toISOString();
+  if (value instanceof Date) return value.toISOString();
+  return text(value);
+}
+
+function latestDecision(decisions: readonly DecisionInput[]): Map<string, ReconDecision> {
+  const bySubmission = new Map<string, ReconDecision>();
+  for (const row of decisions) {
+    const key = idStr(row.submission_id);
+    const version = num(row.version);
+    const confirmedPrincipal = num(row.confirmed_principal);
+    const confirmedInterest = num(row.confirmed_interest);
+    const confirmedPenalty = num(row.confirmed_penalty);
+    const unconfirmedAmount = num(row.unconfirmed_amount);
+    if (
+      !key
+      || version === null
+      || confirmedPrincipal === null
+      || confirmedInterest === null
+      || confirmedPenalty === null
+      || unconfirmedAmount === null
+    ) {
+      continue;
+    }
+    const prev = bySubmission.get(key);
+    if (!prev || version > prev.version) {
+      bySubmission.set(key, {
+        version,
+        confirmed_principal: confirmedPrincipal,
+        confirmed_interest: confirmedInterest,
+        confirmed_penalty: confirmedPenalty,
+        unconfirmed_amount: unconfirmedAmount,
+        reason: text(row.reason) ?? "",
+        published_at: isoTime(row.published_at),
+      });
+    }
+  }
+  return bySubmission;
+}
+
+/** 按识别码把名册/账面/申报/快照/附件/最新结论装配为三列并排行（纯函数）。 */
 export function assembleReconciliation(input: {
   roster: RosterInput[];
   ledger: LedgerInput[];
   submissions: SubmissionInput[];
   calculations: InterestCalculationRow[];
   attachments: AttachmentInput[];
+  decisions?: DecisionInput[];
 }): ReconRow[] {
   const rosterByCode = new Map<string, RosterInput>();
   for (const r of input.roster) {
@@ -309,6 +384,7 @@ export function assembleReconciliation(input: {
   }
   const calcBySubmission = new Map<string, InterestCalculationRow>();
   latestCalculation(input.calculations, calcBySubmission);
+  const decisionBySubmission = latestDecision(input.decisions ?? []);
   const attachBySubmission = new Map<string, ReconAttachment[]>();
   for (const a of input.attachments) {
     const sub = idStr(a.submission_id);
@@ -340,10 +416,13 @@ export function assembleReconciliation(input: {
     const submissionId = submission ? idStr(submission.id) : null;
     const calc = submissionId ? calcBySubmission.get(submissionId) ?? null : null;
     const attachments = submissionId ? attachBySubmission.get(submissionId) ?? [] : [];
+    const latest = submissionId ? decisionBySubmission.get(submissionId) ?? null : null;
     const row: ReconRow = {
       identity_code: code,
       name: text(roster?.name),
       subject_type: text(roster?.subject_type),
+      contact_name: text(roster?.contact_name),
+      contact_channel: text(roster?.contact_channel),
       roster_id: roster ? idStr(roster.id) : null,
       submission_id: submissionId,
       declared_principal: num(submission?.principal),
@@ -352,6 +431,9 @@ export function assembleReconciliation(input: {
       declared_status: text(submission?.status),
       claim_items: claimItems(submission?.claim_items),
       portal_stage: publicClaimStage(submission?.portal_stage, submission?.status),
+      submitted_at: isoTime(submission?.submitted_at) ?? isoTime(submission?.created_at),
+      manager_note: text(submission?.manager_note),
+      latest_decision: latest,
       book_principal: ledger ? Math.round(ledger.principal * 100) / 100 : null,
       book_interest: ledger ? Math.round(ledger.book_interest * 100) / 100 : null,
       calculation: calc,
@@ -382,12 +464,13 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
   supplements: ClaimSupplement[];
   followUp: Map<string, ClaimFollowUp>;
 }> {
-  const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens] = await Promise.all([
-    conn.query<RosterInput>(`SELECT id, identity_code, name, subject_type FROM creditor_roster;`),
+  const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens, decisions] = await Promise.all([
+    conn.query<RosterInput>(`SELECT id, identity_code, name, subject_type, contact_name, contact_channel FROM creditor_roster;`),
     conn.query<LedgerInput>(`SELECT id, identity_code, principal, book_interest FROM enterprise_ledger;`),
     conn.query<SubmissionInput>(
       `SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
-              interest_start, interest_end, interest_method, status, portal_stage
+              interest_start, interest_end, interest_method, status, portal_stage,
+              submitted_at, created_at, manager_note
        FROM claim_submission;`,
     ),
     conn.query<InterestCalculationRow>(
@@ -409,9 +492,14 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
        ORDER BY created_at ASC, id ASC;`,
     ),
     conn.query<ClaimFollowUpToken>(`SELECT roster_id, status, opened_at FROM claim_access_token WHERE status = "active";`),
+    conn.query<DecisionInput>(
+      `SELECT id, submission_id, version, confirmed_principal, confirmed_interest,
+              confirmed_penalty, unconfirmed_amount, reason, published_at
+       FROM claim_decision;`,
+    ),
   ]);
   return {
-    rows: assembleReconciliation({ roster, ledger, submissions, calculations, attachments }),
+    rows: assembleReconciliation({ roster, ledger, submissions, calculations, attachments, decisions }),
     findings,
     supplements,
     followUp: buildClaimFollowUp({ submissions, tokens, supplements, now: Date.now() }),
