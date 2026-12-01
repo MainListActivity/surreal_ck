@@ -1147,7 +1147,7 @@
     justify-content: space-between;
     gap: 12px;
     padding: 6px 8px;
-    border-bottom: 1px solid var(--color-border, #e2e8f0);
+    border-bottom: 1px solid var(--border);
   }
   .claim-files button { flex: none; }
   .file-info { display: grid; gap: 3px; overflow-wrap: anywhere; }
@@ -1273,7 +1273,7 @@
   .status.ok {
     border: 1px solid rgb(34 197 94 / 0.4);
     background: rgb(34 197 94 / 0.08);
-    color: #15803d;
+    color: var(--success);
     border-radius: 6px;
     padding: 8px 10px;
     font-size: 12px;
@@ -1281,7 +1281,7 @@
   }
 
   .decision-box {
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     background: rgb(59 130 246 / 0.05);
     border-radius: 6px;
     padding: 8px 10px;
@@ -1309,16 +1309,16 @@
     flex-direction: column;
     gap: 4px;
     font-size: 12px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
   }
 
   .dist-controls input {
     font: inherit;
     font-size: 12px;
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 6px 8px;
-    background: var(--color-bg, #fff);
+    background: var(--surface-2);
     color: inherit;
     width: 100%;
     box-sizing: border-box;

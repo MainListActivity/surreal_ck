@@ -72,13 +72,13 @@
   });
 </script>
 
-<section aria-label="访客等候室">
+<section class="ui-native guest-panel" aria-label="访客等候室">
   <h3>外部访客与等候室</h3>
   {#if status}
-    <p aria-live="polite">{status.guests.filter((guest) => guest.status === "waiting").length} 人正在等候</p>
-    <p>{status.enabled ? "允许访客申请入会" : "外部访客入口已关闭"}{status.locked ? " · 会议已锁定" : ""}</p>
+    <p class="waiting" aria-live="polite">{status.guests.filter((guest) => guest.status === "waiting").length} 人正在等候</p>
+    <p class="muted">{status.enabled ? "允许访客申请入会" : "外部访客入口已关闭"}{status.locked ? " · 会议已锁定" : ""}</p>
     <label>可选 6 位访问码 <input type="text" inputmode="numeric" maxlength="6" bind:value={code} /></label>
-    <button disabled={busy || (!!code && !/^[0-9]{6}$/.test(code))} onclick={() => act("rotate")}>
+    <button class="primary" disabled={busy || (!!code && !/^[0-9]{6}$/.test(code))} onclick={() => act("rotate")}>
       {status.enabled ? "重置访客链接" : "允许外部访客并生成链接"}
     </button>
     {#if status.enabled}
@@ -90,12 +90,12 @@
     <ul>
       {#each status.guests as guest (guest.id)}
         <li>
-          {guest.name}
+          <span class="name">{guest.name}</span>
           {#if guest.status === "waiting"}
-            <button disabled={busy || status.locked} onclick={() => act("admit", guest.id)}>放行</button>
+            <button class="primary" disabled={busy || status.locked} onclick={() => act("admit", guest.id)}>放行</button>
             <button disabled={busy} onclick={() => act("reject", guest.id)}>拒绝</button>
           {:else}
-            <button disabled={busy} onclick={() => act("remove", guest.id)}>移出并禁止本次重入</button>
+            <button class="danger" disabled={busy} onclick={() => act("remove", guest.id)}>移出并禁止本次重入</button>
           {/if}
         </li>
       {/each}
@@ -106,7 +106,13 @@
 </section>
 
 <style>
-  section { display: grid; gap: .5rem; padding: .75rem; border: 1px solid currentColor; border-radius: .5rem; }
-  input { background: transparent; border: 1px solid currentColor; padding: .25rem; max-width: 100%; }
-  button { border: 1px solid currentColor; border-radius: .25rem; padding: .25rem .5rem; }
+  .guest-panel { display: grid; gap: 0.6rem; padding: 1rem 1.1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  .guest-panel > :global(button) { justify-self: start; }
+  p { margin: 0; }
+  .waiting { color: var(--text-1); font-weight: 650; }
+  .muted, span { color: var(--text-3); font-size: var(--fs-sm); }
+  label { display: grid; gap: 0.35rem; max-width: 28rem; }
+  ul { display: grid; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+  li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding: 0.5rem 0.65rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
+  .name { flex: 1; color: var(--text-1); font-size: var(--fs-md); font-weight: 600; }
 </style>

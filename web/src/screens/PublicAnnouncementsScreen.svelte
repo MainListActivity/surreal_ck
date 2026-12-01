@@ -167,7 +167,7 @@
     padding: 6px 12px;
     border: 1px solid #cbd7e6;
     border-radius: 999px;
-    background: #fff;
+    background: var(--surface-2);
     color: #274b6e;
     font-size: 0.86rem;
     font-weight: 550;
@@ -189,7 +189,7 @@
     padding: 7px 14px;
     border: 1px solid #274b6e;
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface-2);
     color: #142e49;
     font-size: 0.88rem;
     font-weight: 600;
@@ -207,7 +207,7 @@
     justify-content: center;
     border: 1px solid #dce4ee;
     border-radius: 16px;
-    background: #fff;
+    background: var(--surface-2);
     padding: 20px;
     text-align: center;
   }
@@ -216,18 +216,18 @@
   @media print {
     .public-announcements {
       min-height: auto;
-      background: #fff;
+      background: var(--surface-2);
       color: #000;
       padding-bottom: 0;
     }
     .hero {
-      background: #fff;
+      background: var(--surface-2);
       color: #000;
       border-bottom: 2px solid #142e49;
     }
     .hero-inner { padding: 0 0 12px; }
     .mark { display: none; }
-    .kicker, .debtor { color: #334155; }
+    .kicker, .debtor { color: var(--text-2); }
     .content { padding: 14px 0 0; max-width: none; }
     .list { display: block; }
     .list > :global(.announcement + .announcement) { margin-block-start: 18px; }

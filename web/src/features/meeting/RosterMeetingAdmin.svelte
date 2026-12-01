@@ -299,7 +299,7 @@
   });
 </script>
 
-<section>
+<section class="ui-native roster-admin">
   <header><h2>名册会议管理</h2><button onclick={onback}>返回会议</button></header>
   <form onsubmit={create}>
     <h3>创建名册会议</h3>
@@ -346,7 +346,7 @@
       <p class="hint">{admission === "direct" ? "核验通过后立即直接进入会场并可接收表决。" : "核验通过后先进入等候室，需由主持人点击「准入」后方可入场表决。"}</p>
       <label>并发策略 <select bind:value={concurrency}><option value="replace">替换旧会话</option><option value="reject">拒绝新会话</option></select></label>
     {/if}
-    <button disabled={busy || !sheetId}>创建会议</button>
+    <button class="primary" disabled={busy || !sheetId}>创建会议</button>
   </form>
 
   <label>已创建的会议
@@ -366,7 +366,7 @@
     {#if current.status === "open"}
       <div class="actions">
         {#if moderation}
-          <button disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>进入主持席</button>
+          <button class="primary" disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>进入主持席</button>
         {:else if !current.room_id || moderation === null}
           <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true))}>
             {current.room_id ? "重新开启媒体房间" : "启动媒体房间"}
@@ -463,7 +463,7 @@
           <li>
             <span>{item.name}</span>
             {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
-            <button disabled={busy || moderation?.locked} onclick={() => void run(() => decide(current, item, "admit"))}>准入</button>
+            <button class="primary" disabled={busy || moderation?.locked} onclick={() => void run(() => decide(current, item, "admit"))}>准入</button>
             <button disabled={busy} onclick={() => void run(() => decide(current, item, "reject"))}>拒绝</button>
           </li>
         {/each}
@@ -573,7 +573,7 @@
               await api.revoke(current.id, item.id); nudgeLiveState();
             })}>吊销</button>
             {#if item.lease_state === "admitted"}
-              <button disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>踢出</button>
+              <button class="danger" disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>踢出</button>
             {/if}
           {/if}
         </li>
@@ -585,34 +585,37 @@
 </section>
 
 <style>
-  section { display: grid; gap: 0.8rem; padding: 1rem; border: 1px solid var(--border, #aaa); border-radius: 0.75rem; }
+  section { display: grid; gap: 0.85rem; padding: 1.1rem 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  .roster-admin { padding: 1.25rem; box-shadow: var(--shadow-xs); }
+  .roster-admin > :global(*) { min-width: 0; }
+  section section { background: var(--surface); box-shadow: none; }
   header, .actions, li { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
   header { justify-content: space-between; }
-  form { display: grid; gap: 0.65rem; max-width: 36rem; }
-  label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; }
-  input, select, button { padding: 0.35rem 0.6rem; border: 1px solid var(--border, #aaa); border-radius: 0.35rem; }
-  ul { display: grid; gap: 0.4rem; }
-  .hint { margin: 0; font-size: 0.85rem; color: var(--muted-foreground, #52606d); }
+  .roster-admin > header { padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
+  form { display: grid; gap: 0.75rem; max-width: 36rem; }
+  label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
+  ul { display: grid; gap: 0.4rem; margin: 0; padding: 0; list-style: none; }
+  li { padding: 0.45rem 0.65rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
+  .hint { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
   .identity-badge {
     display: inline-block;
-    padding: 0.1rem 0.45rem;
-    border-radius: 999px;
-    background: var(--muted, #f1f5f9);
-    color: var(--muted-foreground, #475569);
-    font-size: 0.78rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: var(--radius-pill);
+    background: var(--soft);
+    color: var(--text-2);
+    font-size: var(--fs-xs);
+    font-weight: 600;
   }
   .hint-badge {
     display: inline-block;
     padding: 0.12rem 0.5rem;
-    border-radius: 0.35rem;
-    background: #edf2f8;
-    color: #274b6e;
-    font-size: 0.8rem;
-    font-weight: 550;
+    border-radius: var(--radius-pill);
+    background: var(--info-bg);
+    color: var(--info);
+    font-size: var(--fs-xs);
+    font-weight: 600;
   }
-  .statements-panel { padding: 0.75rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
-  .statement-item { display: grid; gap: 0.25rem; padding: 0.5rem; border: 1px solid var(--border, #e2e8f0); border-radius: 0.4rem; }
+  .statements-panel { display: grid; gap: 0.5rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
+  .statement-item { display: grid; gap: 0.25rem; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
   .statement-content { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  button:disabled { opacity: 0.5; }
-  [role="alert"] { color: var(--danger, #b22); }
 </style>

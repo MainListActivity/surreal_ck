@@ -97,16 +97,16 @@
   .body :global(:last-child) { margin-bottom: 0; }
   @media print {
     .announcement {
-      border: 1px solid #cbd5e1;
+      border: 1px solid var(--border-dark);
       border-radius: 6px;
       padding: 16px;
-      background: #fff;
+      background: var(--surface-2);
       color: #000;
     }
     header, dl, .body :global(tr) { break-inside: avoid; }
-    dl { background: #f8fafc; }
+    dl { background: var(--surface); }
     .body { overflow: visible; }
     .body :global(a) { color: #000; text-decoration: underline; }
-    .body :global(a)::after { content: " (" attr(href) ")"; font-size: 0.85em; color: #475569; }
+    .body :global(a)::after { content: " (" attr(href) ")"; font-size: 0.85em; color: var(--text-2); }
   }
 </style>

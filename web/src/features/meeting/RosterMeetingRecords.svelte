@@ -423,7 +423,7 @@
   });
 </script>
 
-<section aria-label="表决与会议归档">
+<section class="ui-native records" aria-label="表决与会议归档">
   <h3>会议表决</h3>
   {#if meeting.status === "open"}
     <form onsubmit={createPoll}>
@@ -447,7 +447,7 @@
       <div class="actions">
         <button type="button" disabled={creating} onclick={addOption}>添加选项</button>
         <label><input type="checkbox" bind:checked={allowChange} disabled={creating} /> 允许截止前改票</label>
-        <button disabled={creating}>发起表决</button>
+        <button class="primary" disabled={creating}>发起表决</button>
       </div>
     </form>
     {#if createError}<p role="alert">{createError}</p>{/if}
@@ -625,7 +625,7 @@
       {#if attendanceSheet && (attendanceSheet === voteSheet || (ballotSheet && (ballotSheet === attendanceSheet || ballotSheet === voteSheet)))}
         <p role="alert">请选择互不相同的归档数据表。</p>
       {/if}
-      <button disabled={archiveBusy || !dirty || !targetsAvailable}>保存归档配置</button>
+      <button class="primary" disabled={archiveBusy || !dirty || !targetsAvailable}>保存归档配置</button>
     </form>
     {#if saved && !dirty}
       <div class="actions">
@@ -666,20 +666,21 @@
 
 <style>
   section, article, form, label { display: grid; gap: 0.5rem; }
-  section, article, .article64-panel { padding: 0.75rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
-  .article64-panel { display: grid; gap: 0.5rem; background: var(--muted, #f8fafc); }
+  section, article, .article64-panel { padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  .records { gap: 0.85rem; padding: 1.25rem; box-shadow: var(--shadow-xs); }
+  .records > :global(*) { min-width: 0; }
+  article { border-radius: var(--radius-control); background: var(--surface); }
+  .article64-panel { display: grid; gap: 0.5rem; border-radius: var(--radius-control); background: var(--surface); }
   .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
   .actions label:has(input[type="checkbox"]) { display: flex; align-items: center; }
-  .hint { margin: 0; font-size: 0.85rem; color: var(--muted-foreground, #52606d); }
-  .badge { padding: 0.15rem 0.55rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
-  .badge-pass { background: #e3f5ec; color: #165e3f; border: 1px solid #b5dfc9; }
-  .badge-fail { background: #fdecec; color: #9b1c1c; border: 1px solid #f5bcbc; }
-  .badge-pending { background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; }
-  th, td { padding: 0.25rem 0.5rem; text-align: start; }
+  .hint { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
+  .badge { width: fit-content; padding: 0.1rem 0.55rem; border: 1px solid transparent; border-radius: var(--radius-pill); font-size: var(--fs-xs); font-weight: 600; }
+  .badge-pass { border-color: color-mix(in srgb, var(--success) 25%, transparent); background: var(--success-bg); color: var(--success); }
+  .badge-fail { border-color: color-mix(in srgb, var(--error) 25%, transparent); background: var(--error-bg); color: var(--error); }
+  .badge-pending { border-color: color-mix(in srgb, var(--warning) 25%, transparent); background: var(--warning-bg); color: var(--warning); }
+  th, td { padding: 0.4rem 0.6rem; text-align: start; }
   .ballot-table { overflow-x: auto; }
   .ballot-note { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 10rem; }
   code { overflow-wrap: anywhere; }
-  button, input:not([type="checkbox"]), select { padding: 0.45rem 0.6rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
-  button { justify-self: start; }
-  [role="alert"] { color: var(--danger, #b22); }
+  .records :global(button) { justify-self: start; }
 </style>
