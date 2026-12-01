@@ -29,13 +29,13 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   const base = `/api/workspaces/${encodeURIComponent(slug)}/roster-meetings`;
   const meetingPath = (id: string) => `/${encodeURIComponent(id)}`;
   const passPath = (meeting: string, id: string) => `${meetingPath(meeting)}/passes/${encodeURIComponent(id)}`;
-  async function request(path: string, method?: "POST" | "PUT" | "DELETE", body?: unknown, streaming?: boolean) {
+  async function request(path: string, method?: "POST" | "PUT" | "DELETE", body?: unknown, streaming?: boolean, signal?: AbortSignal) {
     const token = await getToken();
     if (!token) throw new RosterRequestError(401, "请重新登录后再管理名册会议");
-    return rosterRequest(base + path, { token, method, body, fetcher, streaming });
+    return rosterRequest(base + path, { token, method, body, fetcher, streaming, signal });
   }
-  async function json<T>(path: string, method?: "POST", body?: unknown) {
-    return (await request(path, method, body)).json() as Promise<T>;
+  async function json<T>(path: string, method?: "POST", body?: unknown, signal?: AbortSignal) {
+    return (await request(path, method, body, undefined, signal)).json() as Promise<T>;
   }
   async function moderation(id: string, command?: RosterMeetingCommand) {
     try {
@@ -48,7 +48,11 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   return {
     list: async () => (await json<{ meetings: RosterMeeting[] }>("")).meetings,
     create: (input: RosterMeetingInput) => json<RosterMeeting>("", "POST", input),
-    liveState: (id: string) => json<RosterLiveState>(`${meetingPath(id)}/live-state`),
+    liveState: (id: string, signal?: AbortSignal) => json<RosterLiveState>(`${meetingPath(id)}/live-state`, undefined, undefined, signal),
+    streamPath: (id: string) => `${base}${meetingPath(id)}/stream`,
+    streamToken: (id: string, signal?: AbortSignal) => json<{ streamToken: string; expiresInSec: number }>(
+      `${meetingPath(id)}/stream-token`, "POST", undefined, signal,
+    ),
     passes: async (id: string) => (await json<{ passes: RosterPass[] }>(`${meetingPath(id)}/passes`)).passes,
     issue: async (id: string, row_ids: string[]) => (await request(`${meetingPath(id)}/passes`, "POST", { row_ids })).blob(),
     reissue: async (id: string, row_id: string) => (await request(`${meetingPath(id)}/passes/reissue`, "POST", { row_id })).blob(),

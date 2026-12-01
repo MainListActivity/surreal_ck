@@ -119,6 +119,52 @@ test("Worker 原样转发分片的会议请求字节，并拒绝超出各入口�
   }
 });
 
+test("Worker 保留名册会议 Upgrade、Origin 与作用域 Cookie，重连票据共用路径预算", async () => {
+  const origin = "https://app.example";
+  const publicRoot = "/api/meeting/roster";
+  const adminStream = "/api/workspaces/fixture/roster-meetings/roster_meeting%3Aa/stream";
+  const forwarded: { path: string; upgrade: string | null; origin: string | null; cookie: string | null; body: string }[] = [];
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    const url = new URL(request.url);
+    forwarded.push({
+      path: url.pathname + url.search, upgrade: request.headers.get("upgrade"),
+      origin: request.headers.get("origin"), cookie: request.headers.get("cookie"), body: await request.text(),
+    });
+    return new Response(null, { status: 204 });
+  } });
+  const keys: string[] = [];
+  const limiter = { limit: async ({ key }: { key: string }) => { keys.push(key); return { success: true }; } };
+  const env = { ORIGIN_BASE_URL: upstream.url.href, EDGE_PROXY_SECRET: "fixture", PUBLIC_ENTRY_LIMIT: limiter, PUBLIC_MEETING_LIMIT: limiter };
+  const cookie = "__Secure-meeting-roster-f00d1234=fixture-session";
+  try {
+    const paths = [
+      `${publicRoot}/stream?meeting=roster_meeting%3Aa`,
+      `${publicRoot}/stream?meeting=roster_meeting%3Aa&token=opaque-reconnect`,
+      `${adminStream}?token=opaque-admin`,
+    ];
+    for (const path of paths) {
+      expect((await edge.fetch(new Request(origin + path, {
+        headers: { origin, cookie, upgrade: "websocket", connection: "Upgrade", "cf-connecting-ip": "192.0.2.1" },
+      }), env)).status).toBe(204);
+    }
+    const tokenBody = JSON.stringify({ meetingId: "roster_meeting:a" });
+    expect((await edge.fetch(new Request(origin + publicRoot + "/stream-token", {
+      method: "POST", headers: { origin, cookie, "content-type": "application/json", "cf-connecting-ip": "192.0.2.1" }, body: tokenBody,
+    }), env)).status).toBe(204);
+    expect(forwarded).toEqual([
+      ...paths.map((path) => ({ path: "/__surreal_ck_hono" + path, upgrade: "websocket", origin, cookie, body: "" })),
+      { path: "/__surreal_ck_hono" + publicRoot + "/stream-token", upgrade: null, origin, cookie, body: tokenBody },
+    ]);
+    expect(keys).toHaveLength(6);
+    expect(keys.slice(0, 2)).toEqual(keys.slice(2, 4));
+    expect(keys[0]).toBe("roster:192.0.2.1");
+    expect(keys[4]).toBe(keys[0]!);
+    expect(keys[5]).not.toBe(keys[1]!);
+  } finally {
+    upstream.stop(true);
+  }
+});
+
 test("公开公告全文与摘要共享源站限流预算", async () => {
   const { traffic } = createPublicProtection({ enabled: true, source: () => "192.0.2.1" });
   const app = new Hono().use("*", traffic).get("/api/public/announcements/:slug", (c) => c.json({}));

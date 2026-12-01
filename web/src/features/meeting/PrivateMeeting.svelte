@@ -96,7 +96,7 @@
       const grant = await meetingSfuApi.credentials(roomId, recording && consentRoom === roomId);
       if (current !== room) return;
       applyLease(grant);
-      if (role === "host") await refreshAttendees();
+      if (role === "host" && !rosterManaged) await refreshAttendees();
     } catch (cause) {
       if (current !== room) return;
       if ((cause instanceof SfuRequestError && (cause.status === 401 || cause.status === 403)) || Date.now() >= leaseUntil) {
@@ -181,7 +181,7 @@
     status = "connected";
     reconcile(current);
     refreshTimer = setInterval(() => { void refreshLease(); }, 30_000);
-    if (!state.consentRequired) {
+    if (!rosterManaged && !state.consentRequired && !recordingStopped) {
       recordingPoller = createAdaptivePoller({
         getIntervalMs: () => status === "connected" && !recordingStopped ? 15_000 : null,
         refresh: async () => {

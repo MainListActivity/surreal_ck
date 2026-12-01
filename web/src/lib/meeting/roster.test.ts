@@ -65,6 +65,20 @@ test("会话可一次恢复 Cookie 并获取表决，后续请求沿用本场作
   ]);
 });
 
+test("债权人通过原站的作用域 Cookie 换取流票据", async () => {
+  const meetingId = "roster_meeting:⟨1fixture⟩";
+  const ticket = { meetingId, streamToken: "fixture-ticket", expiresInSec: 60 };
+  const api = createPublicRosterApi(Object.assign(async (url: unknown, init?: RequestInit) => {
+    expect(url).toBe("/api/meeting/roster/stream-token");
+    expect(init).toMatchObject({ method: "POST", credentials: "same-origin" });
+    expect(init?.body).toBeUndefined();
+    expect(new Headers(init?.headers).get("X-Roster-Meeting")).toBe(encodeURIComponent(meetingId));
+    expect(new Headers(init?.headers).has("Authorization")).toBe(false);
+    return Response.json(ticket);
+  }, { preconnect: () => {} }), meetingId);
+  expect(await api.streamToken()).toEqual(ticket);
+});
+
 test("名册表决沿用 Cookie，并以 PDF 原样下载个人回执", async () => {
   const seen: { path: unknown; init?: RequestInit }[] = [];
   const meetingId = "roster_meeting:a";

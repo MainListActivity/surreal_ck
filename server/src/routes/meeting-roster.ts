@@ -9,19 +9,27 @@ import { createCallerSession } from "../ai/caller-session";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService, warnRosterVerifyRejected, type RosterInvitation, type RosterSessionCookie } from "../meeting/roster";
+import {
+  MAX_ROSTER_BATCH, rosterDenied, RosterMeetingService, warnRosterVerifyRejected,
+  type RosterCreditorStream, type RosterInvitation, type RosterSessionCookie,
+} from "../meeting/roster";
 import { archiveConfigSchema } from "../meeting/roster-archive";
 import type { MeetingEvidenceArchive } from "../meeting/evidence-archive";
 import type { RosterQuery } from "../meeting/roster-gateway";
 import { renderVoteReceipt } from "../meeting/roster-receipt-pdf";
+import { rosterStream, RosterStreamTokens } from "../meeting/roster-stream";
 import { castVoteSchema, openPollSchema } from "../meeting/roster-votes";
+import type { SfuActor } from "../meeting/sfu";
 import { requireOidc } from "../middleware/oidc";
+import { upgradeWebSocket } from "../websocket";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 
 const adminPath = "/api/workspaces/:slug/roster-meetings";
 const publicPath = "/api/meeting/roster";
 const cookieName = "__Secure-meeting-roster";
 const recordId = z.string().min(3).max(512);
+const meetingScope = z.string().startsWith("roster_meeting:").min("roster_meeting:x".length).max(512);
+const streamTokenBody = z.strictObject({ meetingId: meetingScope.optional() });
 const key = z.string().trim().min(1).max(128);
 const createBody = z.strictObject({
   title: z.string().trim().min(1).max(200),
@@ -63,22 +71,33 @@ type Options = {
   requireUser?: () => MiddlewareHandler<AppBindings>;
   sourceIp?: (c: Context<AppBindings>) => string;
   evidence?: MeetingEvidenceArchive;
+  streamNow?: () => number;
 };
+
+type AdminStream = { role: "admin"; database: string; meetingId: string; slug: string; actor: SfuActor };
+const adminRequired = () => new HttpError(403, "meeting-roster-admin-required", "需要目标工作区的管理员身份");
 
 function scopedCookieName(meetingId: string): string {
   return `${cookieName}-${createHash("sha256").update(meetingId).digest("hex").slice(0, 8)}`;
 }
 
-function rosterCookie(c: Context<AppBindings>): RosterSessionCookie {
+function scopedRosterCookie(c: Context<AppBindings>, meetingId: string) {
+  if (!meetingScope.safeParse(meetingId).success) throw rosterDenied();
+  return { raw: getCookie(c, scopedCookieName(meetingId)), meetingId };
+}
+
+function rosterCookie(c: Context<AppBindings>, requestedMeeting?: string): RosterSessionCookie {
   const header = c.req.header("X-Roster-Meeting");
-  if (header === undefined) return { raw: getCookie(c, cookieName) };
+  if (header === undefined) {
+    return requestedMeeting === undefined ? { raw: getCookie(c, cookieName) } : scopedRosterCookie(c, requestedMeeting);
+  }
   // Record ID 可能含有 Unicode 括号，由客户端百分号编码后放入 HTTP 头。
   if (!header || header.length > 1536) throw rosterDenied();
   let meetingId: string;
   try { meetingId = decodeURIComponent(header); }
   catch { throw rosterDenied(); }
-  if (!meetingId.startsWith("roster_meeting:") || meetingId.length > 512) throw rosterDenied();
-  return { raw: getCookie(c, scopedCookieName(meetingId)), meetingId };
+  if (requestedMeeting !== undefined && requestedMeeting !== meetingId) throw rosterDenied();
+  return scopedRosterCookie(c, meetingId);
 }
 
 function setRosterCookie(c: Context<AppBindings>, name: string, value: string, maxAge: number) {
@@ -144,6 +163,7 @@ export function createMeetingRosterRoutes(options: Options) {
   const app = new Hono<AppBindings>();
   const protection = options.protection ?? publicProtection;
   const service = options.service ?? new RosterMeetingService();
+  const tokens = new RosterStreamTokens<AdminStream | RosterCreditorStream>(options.streamNow);
   const origin = options.origin ?? env.MEETING_ROSTER_ORIGIN;
   const proxy = options.trustedProxy ?? env.MEETING_GUEST_TRUST_PROXY === "1";
   const oidc = (options.requireUser ?? requireOidc)();
@@ -159,7 +179,7 @@ export function createMeetingRosterRoutes(options: Options) {
     if (typeof db !== "string" || !db || ac !== "admin" || !await options.workspaceScope.hasCurrentAdminScope({
       subject: c.var.user.subject, workspaceSlug: param(c, "slug"), dbName: db,
     })) {
-      throw new HttpError(403, "meeting-roster-admin-required", "需要目标工作区的管理员身份");
+      throw adminRequired();
     }
     service.assertEnabled();
     dbs.set(c.req.raw, db);
@@ -168,7 +188,7 @@ export function createMeetingRosterRoutes(options: Options) {
   const database = (c: Context<AppBindings>) => dbs.get(c.req.raw)!;
   const withCaller = async <T>(c: Context<AppBindings>, run: (db: RosterQuery) => Promise<T>) => {
     const db = await (options.openCallerSession ?? createCallerSession)(c.var.user.rawToken, { logQueries: false }).catch(() => {
-      throw new HttpError(403, "meeting-roster-admin-required", "需要目标工作区的管理员身份");
+      throw adminRequired();
     });
     try {
       return await run(db);
@@ -191,6 +211,14 @@ export function createMeetingRosterRoutes(options: Options) {
       throw rosterDenied();
     }
     await next();
+  };
+  const requireUpgrade: MiddlewareHandler<AppBindings> = async (c, next) =>
+    c.req.header("upgrade")?.toLowerCase() === "websocket" ? next() : c.body(null, 426);
+  const authorizeAdminStream = async ({ actor, slug, database }: AdminStream) => {
+    if (actor.expiresAt <= Date.now()) throw rosterDenied();
+    if (!await options.workspaceScope.hasCurrentAdminScope({ subject: actor.subject, workspaceSlug: slug, dbName: database })) {
+      throw adminRequired();
+    }
   };
   const csv = (c: Context<AppBindings>, site: string, entries: RosterInvitation[]) => {
     c.header("Content-Type", "text/csv; charset=utf-8");
@@ -239,6 +267,38 @@ export function createMeetingRosterRoutes(options: Options) {
     }
     return c.json(session);
   });
+  app.post(publicPath + "/stream-token", requireOrigin, async (c) => {
+    const body = c.req.raw.body ? await input(c, streamTokenBody, 4096) : {};
+    const cookie = rosterCookie(c, body.meetingId);
+    const scoped = cookie.meetingId === undefined ? scopedRosterCookie(c, service.cookieMeetingId(cookie)) : cookie;
+    const identity = await service.streamIdentity(scoped);
+    await service.assertStreamSession(identity);
+    return c.json({ ...tokens.issue(identity), meetingId: identity.meetingId });
+  });
+  app.get(publicPath + "/stream", requireOrigin, requireUpgrade, async (c) => {
+    const [meetingId, ...extraMeetings] = c.req.queries("meeting") ?? [];
+    const [token, ...extraTokens] = c.req.queries("token") ?? [];
+    if (!meetingId || extraMeetings.length || extraTokens.length) throw rosterDenied();
+    const cookie = scopedRosterCookie(c, meetingId);
+    let identity: RosterCreditorStream;
+    if (token === undefined) {
+      identity = await service.streamIdentity(cookie);
+    } else {
+      const cookieIdentity = cookie.raw === undefined ? undefined : await service.streamIdentity(cookie);
+      const binding = tokens.redeem(token, (entry) =>
+        entry.role === "creditor" && entry.meetingId === meetingId
+        && (!cookieIdentity || (entry.database === cookieIdentity.database && entry.passId === cookieIdentity.passId
+          && entry.generation === cookieIdentity.generation && entry.session === cookieIdentity.session)));
+      if (!binding || binding.role !== "creditor") throw rosterDenied();
+      identity = binding;
+    }
+    await service.assertStreamSession(identity);
+    return upgradeWebSocket(c, rosterStream({
+      events: service.events, subscriber: identity,
+      snapshot: () => service.streamSession(identity),
+      credentials: (consent) => service.streamCredentials(identity, consent),
+    }));
+  });
   app.post(publicPath + "/credentials", requireOrigin, async (c) => {
     const confirmation = await json(c, 256);
     const consent = z.strictObject({ consent: z.literal(true) }).safeParse(confirmation).success;
@@ -264,6 +324,21 @@ export function createMeetingRosterRoutes(options: Options) {
   app.use(evidencePath + "/*", (c, next) => {
     if (!c.req.header("authorization")) throw new HttpError(403, "meeting-evidence-denied", "无权下载会议存证包");
     return next();
+  });
+  // 浏览器的 Upgrade 请求使用流票据。签发端点仍走下方的 OIDC 中间件。
+  app.get(adminPath + "/:meeting/stream", headers, requireOrigin, requireUpgrade, async (c) => {
+    const [token, ...extraTokens] = c.req.queries("token") ?? [];
+    const meetingId = param(c, "meeting");
+    const slug = param(c, "slug");
+    if (extraTokens.length) throw rosterDenied();
+    const binding = tokens.redeem(token, (entry) => entry.role === "admin" && entry.meetingId === meetingId && entry.slug === slug);
+    if (!binding || binding.role !== "admin") throw rosterDenied();
+    const authorize = () => authorizeAdminStream(binding);
+    await authorize();
+    return upgradeWebSocket(c, rosterStream({
+      events: service.events, subscriber: binding, authorize, authExpiresAt: binding.actor.expiresAt,
+      snapshot: () => service.streamLiveState(binding.actor, meetingId),
+    }));
   });
   app.use(adminPath + "/:meeting/*", headers, oidc, admin);
   const evidence = () => {
@@ -297,6 +372,11 @@ export function createMeetingRosterRoutes(options: Options) {
   });
   app.get(adminPath + "/:meeting/live-state", async (c) =>
     c.json(await service.liveState(hostActor(c), param(c, "meeting"))));
+  app.post(adminPath + "/:meeting/stream-token", async (c) => {
+    const actor = hostActor(c);
+    const meetingId = await service.streamMeetingId(actor.workspace, param(c, "meeting"));
+    return c.json(tokens.issue({ role: "admin", database: actor.workspace, slug: param(c, "slug"), meetingId, actor }));
+  });
   app.get(adminPath + "/:meeting/passes", async (c) => c.json({
     passes: await service.passes(database(c), param(c, "meeting")),
   }));

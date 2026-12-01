@@ -13,6 +13,7 @@ import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantIn
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import { DateTime, RecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
 import edge from "../../../cloudflare/edge-proxy";
+import { websocketProbe } from "../../test/websocket-probe";
 import { createCallerSession } from "../ai/caller-session";
 import { migrateAllWorkspaces } from "../db/migration-runner";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
@@ -25,6 +26,7 @@ import { createMeetingSfuRoutes } from "../routes/meeting-sfu";
 import type { MeetingRoomState } from "../routes/meeting-v2-state";
 import { SurrealMeetingStore } from "../routes/meeting-v2-store";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { websocket } from "../websocket";
 import { MeetingEvidenceArchive } from "./evidence-archive";
 import { recordingBrowser } from "./evidence-browser-fixture";
 import { privateEvidenceDirectory } from "./evidence-filesystem";
@@ -537,6 +539,139 @@ test.skipIf(!binary)("真实 fork：两场会议共享浏览器 Cookie 时，会
   expect((await request("/session", first.id)).status).toBe(401);
   expect((await request("/session?include=polls", first.id)).status).toBe(401);
   expect((await request("/polls", first.id)).status).toBe(401);
+}), 30_000);
+
+test.skipIf(!binary)("真实 Bun 与公司 fork：准入与表决定向推送，结会快照保留个人回执并主动关闭", () => withFork(async ({
+  root, rootSession, gateway, owner, login, adminToken, verifyToken,
+}) => {
+  await login();
+  const media = new PrivateMeetingSfu({ privateUrl: "http://localhost:7880", signalUrl: "https://signal.test",
+    key: "fixture", secret: "x".repeat(32), maxSeats: 8 }, {
+    createRoom: async ({ name }) => new Room({ name }),
+    listRooms: async () => [],
+    deleteRoom: async () => {},
+    removeParticipant: async () => {},
+    updateParticipant: async () => new ParticipantInfo(),
+  });
+  const service = new RosterMeetingService({
+    getPepper: () => pepper, getSession: gateway.session.bind(gateway),
+    resolveWorkspace: async (value) => value === slug ? { dbName: database } : null,
+    readQuota: (db) => new SurrealNativeQuotaClient(root).info(db),
+    media,
+  });
+  const scope = createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" });
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    origin, service, workspaceScope: scope,
+    requireUser: () => async (c, next) => {
+      const rawToken = c.req.header("authorization")?.replace(/^Bearer /u, "");
+      if (!rawToken) return c.body(null, 401);
+      const { payload } = await verifyToken(rawToken);
+      c.set("user", { subject: payload.sub!, rawToken, raw: payload });
+      await next();
+    },
+  }));
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  try {
+    const { id } = await service.create(owner, "fixture-admin", {
+      title: "实时名册会议", scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name", admission: "waiting",
+    });
+    const meeting = admin + "/" + encodeURIComponent(id);
+    const authorization = `Bearer ${await adminToken()}`;
+    const fetchAt = (path: string, headers: Record<string, string>, method = "GET", body?: object) =>
+      fetch(new URL(path, server.url), { method, headers: { origin, ...headers },
+        ...(method === "POST" && body ? { body: JSON.stringify(body) } : {}),
+      });
+    const host = (suffix: string, method?: string, body?: object) => fetchAt(meeting + suffix, { authorization }, method, body);
+    const guests = (suffix: string, cookie: string, method?: string, body?: object) =>
+      fetchAt(pub + suffix, { cookie, "x-roster-meeting": encodeURIComponent(id) }, method, body);
+    const ticket = await host("/stream-token", "POST");
+    expect(ticket.status).toBe(200);
+    const { streamToken } = await ticket.json() as { streamToken: string };
+    type AdminFrame = Awaited<ReturnType<typeof service.streamLiveState>>["frame"];
+    type GuestFrame = Awaited<ReturnType<typeof service.streamSession>>["frame"];
+    const adminWs = websocketProbe<AdminFrame>(server.url, `${meeting}/stream?token=${streamToken}`, { origin });
+    expect(await adminWs.next(0)).toEqual({ type: "snapshot", state: await (await host("/live-state")).json() });
+    expect((await host("/start", "POST")).status).toBe(201);
+    expect(await adminWs.next(1)).toMatchObject({ type: "snapshot", state: { room_id: expect.any(String), moderation: { focus: "auto" } } });
+
+    const invited = await service.issue(database, slug, id, ["test_roster:first", "test_roster:second"], "fixture-admin");
+    expect((await adminWs.next(2)).state.passes).toHaveLength(2);
+    const projection = await host("/polls", "POST", {
+      title: "公开议题", deadline: new Date(Date.now() + 60_000).toISOString(), allowChange: true,
+      options: [{ key: "yes", label: "同意" }, { key: "no", label: "反对" }],
+    });
+    expect(projection.status).toBe(201);
+    const poll = await projection.json() as { id: string };
+    expect((await adminWs.next(3)).state.polls).toMatchObject([{ id: poll.id, ballots: [] }]);
+
+    async function verify(invitation: typeof invited[number]) {
+      const { pass, code } = invitation;
+      const response = await fetchAt(pub + "/verify", {}, "POST", { pass, code });
+      expect(response.status).toBe(200);
+      const cookie = response.headers.getSetCookie()[1]!.split(";")[0]!;
+      const socket = websocketProbe<GuestFrame>(server.url, pub + "/stream?meeting=" + encodeURIComponent(id), { origin, cookie });
+      const first = await socket.next(0);
+      expect(first).toEqual({ type: "snapshot", session: await (await guests("/session?include=polls", cookie)).json(), polls: [] });
+      expect(first.session.state).toBe("waiting");
+      return { socket, cookie };
+    }
+    const [a, b] = await Promise.all(invited.map(verify));
+    const waiting = (await (await host("/waiting")).json() as { waiting: { id: string; name: string; generation: number }[] }).waiting;
+    const admit = async (name: string) => {
+      const pass = waiting.find((entry) => entry.name === name)!;
+      expect((await host(`/passes/${encodeURIComponent(pass.id)}/admit`, "POST", { generation: pass.generation })).status).toBe(204);
+    };
+    await admit("=示例");
+    expect(await a!.socket.next(1)).toMatchObject({ session: { state: "admitted" }, polls: [{ id: poll.id }] });
+    expect(b!.socket.frames).toHaveLength(1);
+    await admit("示例二");
+    expect(await b!.socket.next(1)).toMatchObject({ session: { state: "admitted" }, polls: [{ id: poll.id }] });
+
+    a!.socket.socket.send(JSON.stringify({ type: "renew-media", id: 1, consent: false }));
+    expect(await a!.socket.next(2)).toMatchObject({ type: "media", id: 1, credentials: { role: "listener", meetingId: id } });
+    // 等待上一轮准入与媒体更新完成后，检查这一票的扇出范围。
+    await Bun.sleep(400);
+    const adminFrames = adminWs.frames.length;
+    const aFrames = a!.socket.frames.length;
+    const bFrames = b!.socket.frames.length;
+    const vote = await guests(`/polls/${encodeURIComponent(poll.id)}/vote`, a!.cookie, "POST", { option: "no", note: "仅第一位债权人可见的说明" });
+    expect(vote.status).toBe(200);
+    const saved = await vote.json() as { receiptNo: string };
+    expect(await a!.socket.next(aFrames)).toMatchObject({ polls: [{ ballot: { receiptNo: saved.receiptNo } }] });
+    expect(await adminWs.next(adminFrames)).toMatchObject({ state: { polls: [{ ballots: [{ receiptNo: saved.receiptNo }] }] } });
+    await Bun.sleep(450);
+    expect(b!.socket.frames).toHaveLength(bFrames);
+    const { polls: fallbackPolls, ...fallbackSession } = await (await guests("/session?include=polls", b!.cookie)).json();
+    expect(b!.socket.frames.at(-1)).toEqual({ type: "snapshot", session: fallbackSession, polls: fallbackPolls });
+    expect(JSON.stringify(fallbackPolls)).not.toContain(saved.receiptNo);
+
+    const cutoff = Date.now() + 2_000;
+    const newPoll = await host("/polls", "POST", {
+      title: "限时表决", deadline: new Date(cutoff).toISOString(), allowChange: false,
+      options: [{ key: "yes", label: "同意" }, { key: "no", label: "反对" }],
+    });
+    expect(newPoll.status).toBe(201);
+    const { id: timedPoll } = await newPoll.json() as { id: string };
+    const published = await b!.socket.next(bFrames);
+    expect(published.polls).toContainEqual(expect.objectContaining({ id: timedPoll }));
+    expect(await b!.socket.next(bFrames + 1, 5_000)).toEqual(published);
+    expect(Date.now()).toBeGreaterThanOrEqual(cutoff);
+
+    expect((await host("/end", "POST")).status).toBe(204);
+    expect(await adminWs.closed()).toBe(1000);
+    expect(await a!.socket.closed()).toBe(1000);
+    expect(await b!.socket.closed()).toBe(1000);
+    expect(adminWs.frames.at(-1)).toMatchObject({ type: "snapshot", state: { status: "closed" } });
+    const finalA = a!.socket.frames.at(-1);
+    const finalB = b!.socket.frames.at(-1);
+    expect(finalA).toMatchObject({ type: "snapshot", session: { ended: true, canReadReceipt: true } });
+    expect(finalA?.polls.find(({ id }) => id === poll.id)?.ballot?.receiptNo).toBe(saved.receiptNo);
+    expect(finalB).toMatchObject({ type: "snapshot", session: { ended: true, canReadReceipt: true } });
+    expect(finalB?.polls.find(({ id }) => id === poll.id)?.ballot).toBeUndefined();
+  } finally {
+    server.stop(true);
+    media.close();
+  }
 }), 30_000);
 
 test.skipIf(!binary)("真实 fork：发议题与投票发生原生配额冲突后各提交一次，持续冲突返回 409", () => withFork(async ({ root, gateway, owner, login }) => {

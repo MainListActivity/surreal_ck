@@ -18,6 +18,7 @@ import { requestLogger } from "./middleware/logger";
 import { healthRoutes } from "./routes/health";
 import { createAiChatRoutes, type AiChatService, type CallerSessionFactory } from "./routes/ai-chat";
 import { createAiStreamRoutes } from "./routes/ai-stream";
+import { websocket } from "./websocket";
 import type { SessionUser } from "@surreal-ck/shared";
 import { ChatDeliveryStore, type DeliveryPlatformVerifier } from "./ai/delivery-store";
 import { createDeliveryVerifierFactory } from "./ai/delivery-verify";
@@ -265,11 +266,9 @@ export type AppOptions = {
   claimsPortalService?: ClaimsPortalService;
 };
 
-type AiStreamWebSocket = ReturnType<typeof createAiStreamRoutes>["websocket"];
-
 /** createApp 返回的 Hono 实例上额外挂载的 Bun WS handler；startup 把它透传给 Bun.serve。 */
 export type AppWithWebSocket = Hono<AppBindings> & {
-  websocket: AiStreamWebSocket;
+  websocket: typeof websocket;
 };
 
 /**
@@ -648,7 +647,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       tenantSlug: idpTenantSlug,
       requireOperator: options.requireOperator,
     }))
-    .route("/", aiStream.routes)
+    .route("/", aiStream)
     .route(
       "/",
       createResourceRoutes({
@@ -670,5 +669,5 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const app = buildRoutes({ ...options, runRegistry, runBus }, aiStream);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(app, { websocket: aiStream.websocket }) as unknown as AppWithWebSocket;
+  return Object.assign(app, { websocket }) as unknown as AppWithWebSocket;
 }

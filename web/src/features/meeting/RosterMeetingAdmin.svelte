@@ -4,9 +4,10 @@
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { RosterRequestError } from "../../lib/meeting/roster";
-  import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
+  import { createRosterAdminApi, type EvidenceStatus, type RosterAdminModeration, type RosterLiveState, type RosterMeeting, type RosterMeetingInput, type RosterPass, type RosterWaiting } from "../../lib/meeting/roster-admin";
   import type { RosterWorkbookSheet } from "../../lib/meeting/roster-archive";
   import type { RosterPollResult } from "../../lib/meeting/roster-polls";
+  import { connectRosterStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
 
   let { slug, onhost, onend, onback }: {
@@ -27,6 +28,7 @@
   let liveError = $state("");
   let liveRevision = 0;
   let livePoller: AdaptivePoller | undefined;
+  let liveStream: RosterStream | undefined;
   let rows = $state<{ id: string; name: string }[]>([]);
   let rowIds = $state<string[]>([]);
   let page = $state(0);
@@ -93,35 +95,74 @@
     more = result.length > 100;
   }
 
-  async function refreshLiveState() {
-    const target = meeting;
-    if (!target || disposed) return;
+  function stopLiveSync() {
+    liveRevision++;
+    liveStream?.stop();
+    liveStream = undefined;
+    livePoller?.stop();
+  }
+
+  function applyLiveState(target: RosterMeeting, next: RosterLiveState) {
+    passes = next.passes;
+    waiting = next.waiting;
+    moderation = next.moderation;
+    polls = next.polls;
+    liveError = "";
+    rowIds = rowIds.filter((id) => !activePasses.has(id));
+    const roomId = next.room_id ?? undefined;
+    if (target.status !== next.status || target.room_id !== roomId) {
+      if (target.room_id && (next.status === "closed" || target.room_id !== roomId)) onend(target.room_id);
+      meetings = meetings.map((item) => item.id === target.id ? { ...item, status: next.status, room_id: roomId } : item);
+    }
+    if (next.status === "closed") stopLiveSync();
+  }
+
+  function liveFailure(cause: unknown) {
+    liveError = cause instanceof RosterRequestError && cause.status < 500 ? cause.message : "无法加载会议实时状态。";
+    if (isTerminalPollingError(cause)) {
+      stopLiveSync();
+      onend(meeting?.room_id);
+      passes = []; waiting = []; moderation = undefined; polls = undefined;
+    }
+  }
+
+  async function refreshLiveState(signal?: AbortSignal) {
+    const targetId = meetingId;
+    if (!targetId || disposed || liveStream?.online) return;
     const requested = liveRevision;
     try {
-      const next = await api.liveState(target.id);
-      if (disposed || requested !== liveRevision) return;
-      passes = next.passes;
-      waiting = next.waiting;
-      moderation = next.moderation;
-      polls = next.polls;
-      liveError = "";
-      rowIds = rowIds.filter((id) => !activePasses.has(id));
-      const roomId = next.room_id ?? undefined;
-      if (target.status !== next.status || target.room_id !== roomId) {
-        if (target.room_id && (next.status === "closed" || target.room_id !== roomId)) onend(target.room_id);
-        meetings = meetings.map((item) => item.id === target.id ? { ...item, status: next.status, room_id: roomId } : item);
-      }
+      const next = await api.liveState(targetId, signal);
+      if (disposed || signal?.aborted || requested !== liveRevision || meeting?.id !== targetId) return;
+      applyLiveState(meeting, next);
     } catch (cause) {
-      if (disposed || requested !== liveRevision) return;
-      liveError = cause instanceof RosterRequestError && cause.status < 500 ? cause.message : "无法加载会议实时状态。";
-      if (isTerminalPollingError(cause)) {
-        passes = []; waiting = []; moderation = undefined; polls = undefined;
-      }
+      if (disposed || signal?.aborted || requested !== liveRevision) return;
+      liveFailure(cause);
       throw cause;
     }
   }
 
+  function startLiveStream(id: string) {
+    liveStream = connectRosterStream<{ type: "snapshot"; state: RosterLiveState }>({
+      async url(signal) {
+        const url = rosterStreamUrl(api.streamPath(id));
+        const { streamToken } = await api.streamToken(id, signal);
+        url.searchParams.set("token", streamToken);
+        return url;
+      },
+      onOnline: () => livePoller?.stop(),
+      onFallback: () => livePoller?.restart(),
+      onDenied: liveFailure,
+      onSnapshot({ state }) {
+        if (meeting?.id !== id || (state?.status !== "open" && state?.status !== "closed")) return;
+        applyLiveState(meeting, state);
+        return state.status === "closed";
+      },
+    });
+  }
+
   function nudgeLiveState() {
+    if (!liveStream || meeting?.status !== "open") return;
+    if (liveStream.online) return;
     liveRevision++;
     livePoller?.nudge();
   }
@@ -154,7 +195,8 @@
   }
 
   async function select(target: RosterMeeting) {
-    livePoller?.stop();
+    if (meeting && meeting.id !== target.id) onend(meeting.room_id);
+    stopLiveSync();
     meetingId = target.id;
     moderation = undefined;
     polls = undefined;
@@ -162,8 +204,11 @@
     passes = []; waiting = []; rows = []; rowIds = []; more = false; page = 0;
     evidenceStatus = undefined;
     evidenceConflict = false;
-    nudgeLiveState();
-    await readRows(target, 0);
+    if (target.status === "open") startLiveStream(target.id);
+    await Promise.all([
+      readRows(target, 0),
+      target.status === "closed" ? refreshLiveState().catch(() => undefined) : undefined,
+    ]);
   }
 
   async function create(event: SubmitEvent) {
@@ -206,14 +251,14 @@
   onMount(() => {
     livePoller = createAdaptivePoller({
       refresh: refreshLiveState,
-      getIntervalMs: () => meeting?.status === "open" ? meeting.room_id ? 4_000 : 6_000 : null,
+      getIntervalMs: () => liveStream && !liveStream.online && meeting?.status === "open" ? meeting.room_id ? 4_000 : 6_000 : null,
     });
     void run(async () => {
       [sheets, meetings] = await Promise.all([getSurreal().query<Sheet>(
         "SELECT id, label, table_name, column_defs, template_sheet_key, workbook.name AS workbook_name, workbook.template.roster_meeting_presets AS presets FROM sheet ORDER BY label",
       ), api.list()]);
     });
-    return () => { disposed = true; livePoller?.destroy(); };
+    return () => { disposed = true; stopLiveSync(); livePoller?.destroy(); };
   });
 </script>
 
@@ -280,9 +325,6 @@
           await api.end(current.id);
           if (disposed || meetingId !== current.id) return;
           onend(current.room_id);
-          meetings = meetings.map((item) => item.id === current.id ? { ...item, status: "closed" } : item);
-          waiting = [];
-          moderation = undefined;
           nudgeLiveState();
         })}>结束全体会议</button>
       </div>

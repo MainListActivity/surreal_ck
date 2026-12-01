@@ -56,6 +56,19 @@ test("管理端通过一个带管理员令牌的请求获取会议实时状态",
   ]]);
 });
 
+test("管理端只在 HTTPS 签发请求携带 OIDC，WebSocket 路径与 HTTP 聚合路径独立", async () => {
+  const meeting = "roster_meeting:a/b";
+  const path = "/api/workspaces/%E4%BE%8B/roster-meetings/roster_meeting%3Aa%2Fb/stream";
+  const api = createRosterAdminApi("例", async () => "fixture-oidc", Object.assign(async (url: unknown, init?: RequestInit) => {
+    expect(url).toBe(path + "-token");
+    expect(init?.method).toBe("POST");
+    expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer fixture-oidc");
+    return Response.json({ streamToken: "fixture-stream", expiresInSec: 60 });
+  }, { preconnect: () => {} }));
+  expect(api.streamPath(meeting)).toBe(path);
+  expect(await api.streamToken(meeting)).toEqual({ streamToken: "fixture-stream", expiresInSec: 60 });
+});
+
 test("主持端识别媒体房间丢失，保留其他会控错误", async () => {
   let code = "meeting-roster-room-unavailable";
   const api = createRosterAdminApi("fixture", async () => "fixture-token", Object.assign(async () => (

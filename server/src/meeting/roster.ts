@@ -19,6 +19,7 @@ import type { MeetingTrackRecording } from "./evidence-recording";
 import type { EvidenceJob, EvidenceJobs } from "./evidence-jobs";
 import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
+import { RosterMeetingEvents } from "./roster-stream";
 import { castVote, participantPolls, publishPoll, receipt, recordDigest, voteAgendaSchema, voteResults } from "./roster-votes";
 import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
@@ -49,6 +50,9 @@ const cookieSchema = z.strictObject({
 
 type Cookie = z.infer<typeof cookieSchema>;
 export type RosterSessionCookie = { raw: string | undefined; meetingId?: string };
+export type RosterCreditorStream = {
+  role: "creditor"; database: string; meetingId: string; passId: string; generation: number; session: string; expiresAt: number;
+};
 type Admission = z.infer<typeof admissionSchema>;
 type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
@@ -79,6 +83,10 @@ type Pass = {
   id: RecordId; meeting: RecordId; roster_row: RecordId; status: "active" | "revoked"; code_hash: string;
   expires_at: unknown; opened_at?: unknown; failure_count: number; failure_window_at?: unknown; locked_until?: unknown;
   lease_generation: number; lease_session?: string; lease_expires_at?: unknown; lease_verified_at?: unknown; lease_state?: LeaseState;
+};
+type SessionContext = {
+  db: Query; database: string; meeting: Meeting; pass: Pass; state: LeaseState | "replaced" | "revoked"; name: string;
+  canReadReceipt: boolean; expiresAt: number;
 };
 type Sheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown; template_sheet_key?: string };
 type RosterRow = { id: RecordId; name: unknown; check_value?: unknown };
@@ -146,6 +154,11 @@ function record(table: string, value: string, onInvalid = invalid): RecordId {
 
 function rosterSubject(id: RecordId): string {
   return `roster:${id}`;
+}
+
+function nextRefresh(now: number, deadlines: number[]): number | undefined {
+  const next = Math.min(...deadlines.filter((deadline) => deadline > now));
+  return Number.isFinite(next) ? next : undefined;
 }
 
 function fieldText(value: unknown): string {
@@ -223,6 +236,7 @@ class VerifyLimits {
 }
 
 export class RosterMeetingService {
+  readonly events = new RosterMeetingEvents();
   private readonly getSession: NonNullable<Deps["getSession"]>;
   private readonly resolveWorkspace: typeof resolveWorkspaceBySlug;
   private readonly getPepper: NonNullable<Deps["getPepper"]>;
@@ -464,10 +478,12 @@ export class RosterMeetingService {
           entries: entries.map(({ row, id, passHash, codeHash }) => ({ row, id, passHash, codeHash })),
           meeting: meeting.id, ids, expires: new DateTime(new Date(expires)), replace, actor,
         })).catch(writeError);
-      if (meeting.room_id && this.media) {
-        for (const row of statement<{ id: RecordId }>(result)) {
-          await this.media.dropRoster(database, meeting.room_id, rosterSubject(row.id));
-        }
+      const retired = statement<{ id: RecordId }>(result);
+      const scope = String(meeting.id);
+      if (!retired.length) this.events.publish(database, scope, "admin");
+      for (const { id } of retired) this.events.publish(database, scope, { targetPassId: String(id) });
+      if (meeting.room_id) {
+        for (const { id } of retired) await this.media?.dropRoster(database, meeting.room_id, rosterSubject(id));
       }
       return entries.map(({ name, pass, code }) => ({
         name, pass, code, checkLabel: meeting.check_field ? meeting.check_label || "名册校对" : undefined,
@@ -504,7 +520,7 @@ export class RosterMeetingService {
     await db.query("CREATE roster_meeting_audit SET action = $action, target = $target, actor = $actor;", { action, target, actor });
   }
 
-  private async failure(db: Query, pass: Pass | undefined, hash: string, now: number, reason: VerifyFailure): Promise<never> {
+  private async failure(database: string, db: Query, pass: Pass | undefined, hash: string, now: number, reason: VerifyFailure): Promise<never> {
     warnRosterVerifyRejected(reason);
     this.limits.fail(hash, now);
     if (!pass) {
@@ -522,6 +538,7 @@ export class RosterMeetingService {
         id: pass.id, failures, at: new DateTime(new Date(now)), window: new DateTime(new Date(inWindow ? previousWindow : now)),
         until: failures >= 5 ? new DateTime(new Date(now + LOCK)) : undefined, actor: rosterSubject(pass.id),
       });
+      this.events.publish(database, String(pass.meeting), "admin");
     }
     throw rosterDenied();
   }
@@ -546,20 +563,20 @@ export class RosterMeetingService {
       if (dateTimeTimestamp(pass?.locked_until) > now) throw rateLimited("pass_rate_limited");
       const salt = pass?.code_hash.split(".")[0] || "invalid";
       const correct = safeTextEqual(codeDigest(input.code, pepper, salt), pass?.code_hash ?? "invalid");
-      if (!pass) return this.failure(db, pass, hash, now, "pass_not_found");
+      if (!pass) return this.failure(database, db, pass, hash, now, "pass_not_found");
       if (pass.status !== "active" || pass.lease_state === "kicked" || dateTimeTimestamp(pass.expires_at) <= now) {
-        return this.failure(db, pass, hash, now, "pass_inactive");
+        return this.failure(database, db, pass, hash, now, "pass_inactive");
       }
       const meeting = await this.meeting(db, pass.meeting);
-      if (!meeting || !this.open(meeting, now)) return this.failure(db, pass, hash, now, "meeting_closed");
+      if (!meeting || !this.open(meeting, now)) return this.failure(database, db, pass, hash, now, "meeting_closed");
       const row = await this.row(db, pass, meeting);
       const name = fieldText(row?.name);
-      if (!name) return this.failure(db, pass, hash, now, "row_missing");
-      if (!correct) return this.failure(db, pass, hash, now, "code_mismatch");
+      if (!name) return this.failure(database, db, pass, hash, now, "row_missing");
+      if (!correct) return this.failure(database, db, pass, hash, now, "code_mismatch");
       if (meeting.check_field) {
         const expected = checkText(row?.check_value, meeting.check_mode);
         if (!expected || !safeTextEqual(expected, checkText(input.check, meeting.check_mode))) {
-          return this.failure(db, pass, hash, now, "check_mismatch");
+          return this.failure(database, db, pass, hash, now, "check_mismatch");
         }
       }
       if (meeting.room_id && this.media?.isRosterLocked(database, meeting.room_id)) {
@@ -601,6 +618,7 @@ export class RosterMeetingService {
           deadline: new DateTime(new Date(state === "waiting" ? Math.min(exp, now + WINDOW) : exp)),
         });
       } catch (cause) { writeError(cause); }
+      this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
       await this.appendEvidence(database, String(meeting.id), recordDigest(String(pass.id), String(generation), "verified"), "verified", now, {
         subject: String(pass.roster_row), name, passDigest: hash,
         networkDigest: signPayload(`evidence:${database}:${source}`, pepper),
@@ -631,35 +649,51 @@ export class RosterMeetingService {
     return parsed.data;
   }
 
-  private async withSession<T>(input: RosterSessionCookie, run: (data: {
-    db: Query; database: string; meeting: Meeting; pass: Pass; state: LeaseState | "replaced" | "revoked"; name: string;
-    canReadReceipt: boolean; expiresAt: number;
-  }) => Promise<T>) {
-    const cookie = this.readCookie(input);
-    const workspace = await this.resolveWorkspace(cookie.slug);
+  cookieMeetingId(cookie: RosterSessionCookie) {
+    return this.readCookie(cookie).meeting;
+  }
+
+  async streamIdentity(input: RosterSessionCookie): Promise<RosterCreditorStream> {
+    const { slug, meeting, pass, generation, session, exp } = this.readCookie(input);
+    const workspace = await this.resolveWorkspace(slug);
     if (!workspace) throw rosterDenied();
-    const database = workspace.dbName;
+    return { role: "creditor", database: workspace.dbName, meetingId: meeting, passId: pass, generation, session, expiresAt: exp };
+  }
+
+  async assertStreamSession(identity: RosterCreditorStream) {
+    await this.withIdentity(identity, async ({ state }) => {
+      if (state !== "admitted" && state !== "waiting") throw rosterDenied();
+    });
+  }
+
+  private async withSession<T>(cookie: RosterSessionCookie, run: (data: SessionContext) => Promise<T>) {
+    return this.withIdentity(await this.streamIdentity(cookie), run);
+  }
+
+  private withIdentity<T>(identity: RosterCreditorStream, run: (data: SessionContext) => Promise<T>) {
+    const { database, passId, meetingId, generation, session, expiresAt } = identity;
     return this.withWorkspace(database, async () => {
+      if (expiresAt <= this.now()) throw rosterDenied();
       const db = await this.getSession(database);
-      const pass = await this.pass(db, record(PASS_TABLE, cookie.pass));
-      const meeting = pass && String(pass.meeting) === cookie.meeting && await this.meeting(db, pass.meeting);
-      if (!pass || !meeting || cookie.exp <= this.now()) throw rosterDenied();
+      const pass = await this.pass(db, record(PASS_TABLE, passId));
+      const meeting = pass && String(pass.meeting) === meetingId && await this.meeting(db, pass.meeting);
+      if (!pass || !meeting || expiresAt <= this.now()) throw rosterDenied();
       const row = await this.row(db, pass, meeting);
       const name = row && fieldText(row.name);
       let state: LeaseState | "replaced" | "revoked";
       if (!this.open(meeting) || pass.status !== "active" || dateTimeTimestamp(pass.expires_at) <= this.now() || !name) state = "revoked";
-      else if (pass.lease_session !== cookie.session) state = "replaced";
+      else if (pass.lease_session !== session) state = "replaced";
       else if (pass.lease_state === "kicked") state = "kicked";
-      else if (!pass.lease_state || pass.lease_generation !== cookie.generation || dateTimeTimestamp(pass.lease_expires_at) <= this.now()) state = "revoked";
+      else if (!pass.lease_state || pass.lease_generation !== generation || dateTimeTimestamp(pass.lease_expires_at) <= this.now()) state = "revoked";
       else state = pass.lease_state;
       const canReadReceipt = pass.status === "active" && pass.lease_state === "admitted"
-        && pass.lease_session === cookie.session && pass.lease_generation === cookie.generation;
-      return run({ db, database, meeting, pass, state, name: name || "", canReadReceipt, expiresAt: cookie.exp });
+        && pass.lease_session === session && pass.lease_generation === generation;
+      return run({ db, database, meeting, pass, state, name: name || "", canReadReceipt, expiresAt });
     });
   }
 
-  session(cookie: RosterSessionCookie, includePolls = false) {
-    return this.withSession(cookie, async ({ db, database, state, meeting, pass, name, canReadReceipt, expiresAt }) => ({
+  private async readSession({ db, database, state, meeting, pass, name, canReadReceipt, expiresAt }: SessionContext, includePolls: boolean) {
+    return {
       state, meetingId: String(meeting.id), title: meeting.title, name, check_label: meeting.check_label,
       ended: meeting.status === "closed" ? true : undefined,
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
@@ -667,21 +701,47 @@ export class RosterMeetingService {
       focus: state === "admitted" && meeting.room_id ? this.media?.rosterFocus(database, meeting.room_id) : undefined,
       ...(includePolls && canReadReceipt ? { polls: await participantPolls(db, meeting, pass.roster_row) } : {}),
       maxAge: Math.floor((expiresAt - this.now()) / 1000),
-    } as const));
+    } as const;
+  }
+
+  session(cookie: RosterSessionCookie, includePolls = false) {
+    return this.withSession(cookie, (data) => this.readSession(data, includePolls));
+  }
+
+  streamSession(identity: RosterCreditorStream) {
+    return this.withIdentity(identity, async (data) => {
+      const { pass, meeting, expiresAt } = data;
+      const now = this.now();
+      const { maxAge: _maxAge, polls = [], ...session } = await this.readSession(data, true);
+      return {
+        frame: { type: "snapshot", session, polls } as const,
+        terminal: Boolean(session.ended) || (session.state !== "waiting" && session.state !== "admitted"),
+        refreshAt: nextRefresh(now, [
+          expiresAt, dateTimeTimestamp(pass.lease_expires_at), dateTimeTimestamp(pass.expires_at),
+          dateTimeTimestamp(meeting.ends_at), ...polls.map(({ deadline }) => Date.parse(deadline ?? "")),
+        ]),
+      };
+    });
   }
 
   credentials(cookie: RosterSessionCookie, consent = false) {
-    return this.withSession(cookie, async ({ database, meeting, pass, state, name }) => {
-      if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
-      if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
-      if (this.evidence && !consent) {
-        throw new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
-      }
-      const credentials = await this.media.rosterCredentials({
-        workspace: database, subject: rosterSubject(pass.id), name, expiresAt: dateTimeTimestamp(pass.lease_expires_at),
-      }, meeting.room_id, pass.lease_session, consent);
-      return { ...credentials, meetingId: String(meeting.id) };
-    });
+    return this.withSession(cookie, (data) => this.readCredentials(data, consent));
+  }
+
+  streamCredentials(identity: RosterCreditorStream, consent: boolean) {
+    return this.withIdentity(identity, (data) => this.readCredentials(data, consent));
+  }
+
+  private async readCredentials({ database, meeting, pass, state, name }: SessionContext, consent: boolean) {
+    if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
+    if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
+    if (this.evidence && !consent) {
+      throw new HttpError(403, "meeting-recording-consent-required", "入场前必须确认会议存证录制告知");
+    }
+    const credentials = await this.media.rosterCredentials({
+      workspace: database, subject: rosterSubject(pass.id), name, expiresAt: dateTimeTimestamp(pass.lease_expires_at),
+    }, meeting.room_id, pass.lease_session, consent);
+    return { ...credentials, meetingId: String(meeting.id) };
   }
 
   raiseHand(cookie: RosterSessionCookie) {
@@ -689,6 +749,7 @@ export class RosterMeetingService {
       if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
       if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
       await this.media.raiseRosterHand(database, meeting.room_id, rosterSubject(pass.id), pass.lease_session);
+      this.events.publish(database, String(meeting.id), "admin");
     });
   }
 
@@ -703,6 +764,7 @@ export class RosterMeetingService {
     return this.withSession(cookie, async ({ db, database, meeting, pass, state, name, canReadReceipt }) => {
       if (!canReadReceipt || (state !== "admitted" && this.open(meeting))) throw rosterDenied();
       const saved = await castVote(db, meeting, pass, name, poll, input, async (ballot, version) => {
+        this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
         await this.appendEvidence(database, String(meeting.id), String(ballot.id), "ballot", dateTimeTimestamp(ballot.at), {
             subject: String(pass.roster_row), name: ballot.name, poll, version, revision: ballot.revision,
             option: ballot.choice, note: ballot.note ?? null, weight: String(ballot.weight),
@@ -727,6 +789,19 @@ export class RosterMeetingService {
   }
 
   liveState(actor: Actor, meetingId: string) {
+    return this.readLiveState(actor, meetingId).then(({ state }) => state);
+  }
+
+  async streamMeetingId(database: string, meetingId: string) {
+    return String((await this.requireMeeting(await this.getSession(database), meetingId)).id);
+  }
+
+  async streamLiveState(actor: Actor, meetingId: string) {
+    const { state, refreshAt } = await this.readLiveState(actor, meetingId);
+    return { frame: { type: "snapshot", state } as const, terminal: state.status === "closed", refreshAt };
+  }
+
+  private readLiveState(actor: Actor, meetingId: string) {
     this.assertEnabled();
     return this.withWorkspace(actor.workspace, async () => {
       const db = await this.getSession(actor.workspace);
@@ -737,7 +812,15 @@ export class RosterMeetingService {
         this.open(meeting) && meeting.room_id ? this.readModeration(actor, meeting).catch(() => null) : null,
         voteResults(db, meeting),
       ]);
-      return { status: meeting.status, room_id: meeting.room_id ?? null, passes, waiting, moderation, polls };
+      return {
+        state: { status: meeting.status, room_id: meeting.room_id ?? null, passes,
+          waiting: waiting.map(({ expiresAt: _expiresAt, ...entry }) => entry), moderation, polls },
+        refreshAt: nextRefresh(this.now(), [
+          dateTimeTimestamp(meeting.ends_at), ...waiting.map(({ expiresAt }) => expiresAt),
+          ...passes.flatMap(({ expires_at, locked_until }) => [Date.parse(expires_at ?? ""), Date.parse(locked_until ?? "")]),
+          ...polls.map(({ deadline }) => Date.parse(deadline ?? "")),
+        ]),
+      };
     });
   }
 
@@ -748,6 +831,7 @@ export class RosterMeetingService {
       if (!meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
       this.media.assertRosterHost(actor, meeting.room_id);
       const poll = await publishPoll(db, meeting, input);
+      this.events.publish(actor.workspace, String(meeting.id), "all");
       await this.appendEvidence(actor.workspace, String(meeting.id), poll.id, "poll", this.now(), {
         title: poll.title, deadline: poll.deadline, version: poll.version, options: poll.options, actor: actor.subject,
       });
@@ -889,6 +973,7 @@ export class RosterMeetingService {
       if (meeting.status !== "closed" || !meeting.ended_at) {
         await db.query("UPDATE $id SET status = 'closed', ended_at = ended_at ?? $at;",
           { id: meeting.id, at: new DateTime(new Date(at)) });
+        this.events.publish(workspace, String(meeting.id), "all");
       }
       await this.media?.endRoster(workspace, room);
       const closed = await this.requireMeeting(db, meetingId);
@@ -941,9 +1026,17 @@ export class RosterMeetingService {
 
   private async readModeration(actor: Actor, meeting: Meeting, command?: RosterMeetingCommand) {
     if (!this.open(meeting) || !meeting.room_id || !this.media?.hasRosterRoom(actor.workspace, meeting.room_id)) throw noRoom();
-    const controls = command ? await this.media.moderateRoster(actor, meeting.room_id, command)
-      : this.media.rosterModeration(actor, meeting.room_id);
-    return { ...controls, room_id: meeting.room_id };
+    try {
+      const controls = command ? await this.media.moderateRoster(actor, meeting.room_id, command)
+        : this.media.rosterModeration(actor, meeting.room_id);
+      return { ...controls, room_id: meeting.room_id };
+    } finally {
+      // 全员静音可能部分成功，失败后也要刷新主持状态。
+      if (command) {
+        const audience = command.action === "focus" || command.action === "lock" ? "all" : "admin";
+        this.events.publish(actor.workspace, String(meeting.id), audience);
+      }
+    }
   }
 
   private async meetingPass(db: Query, meeting: Meeting, passId: string) {
@@ -969,6 +1062,7 @@ export class RosterMeetingService {
           COMMIT TRANSACTION;
         `, { id: pass.id, actor, meeting: meeting.id, row: pass.roster_row });
       } catch (cause) { writeError(cause); }
+      this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
       if (meeting.room_id) await this.media?.dropRoster(database, meeting.room_id, rosterSubject(pass.id));
     });
   }
@@ -978,19 +1072,20 @@ export class RosterMeetingService {
     const db = await this.getSession(database);
     const meeting = await this.requireMeeting(db, meetingId);
     if (meeting.admission !== "waiting") throw conflict();
-    return this.readWaiting(db, meeting);
+    return (await this.readWaiting(db, meeting)).map(({ expiresAt: _expiresAt, ...entry }) => entry);
   }
 
   private async readWaiting(db: Query, meeting: Meeting) {
     if (!this.open(meeting)) return [];
     const entries = statement<Pass>(await db.query(`
-      SELECT id, roster_row, opened_at, lease_generation
+      SELECT id, roster_row, opened_at, lease_generation, lease_expires_at, expires_at
         FROM roster_meeting_pass WHERE meeting = $meeting AND status = "active"
           AND lease_state = "waiting" AND lease_expires_at > time::now() AND expires_at > time::now() ORDER BY opened_at;
     `, { meeting: meeting.id }));
     return Promise.all(entries.map(async (pass) => {
       const row = await this.row(db, pass, meeting);
-      return { id: String(pass.id), generation: pass.lease_generation, name: fieldText(row?.name) };
+      return { id: String(pass.id), generation: pass.lease_generation, name: fieldText(row?.name),
+        expiresAt: Math.min(dateTimeTimestamp(pass.lease_expires_at), dateTimeTimestamp(pass.expires_at)) };
     }));
   }
 
@@ -1025,6 +1120,7 @@ export class RosterMeetingService {
           audit: admitting ? undefined : "kicked", kind: admitting ? "admitted" : action === "reject" ? "rejected" : "kicked", actor,
         });
       } catch (cause) { writeError(cause); }
+      this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
       await this.appendEvidence(database, String(meeting.id), recordDigest(String(pass.id), String(generation), action),
         admitting ? "admitted" : action === "reject" ? "rejected" : "kicked", now, { subject: String(pass.roster_row) });
       if (!admitting && meeting.room_id) await this.media?.dropRoster(database, meeting.room_id, rosterSubject(pass.id));
@@ -1055,7 +1151,7 @@ export class RosterMeetingService {
           append: async (id, kind, at, payload) => {
             await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room.id });
           },
-        });
+        }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience));
       try {
         await this.appendEvidence(actor.workspace, String(meeting.id), room.id, "recording-started", this.now(),
           { actor: actor.subject, room: room.id, previousRoom: meeting.room_id ?? null, expiresAt: room.expiresAt });
@@ -1068,6 +1164,7 @@ export class RosterMeetingService {
         await media.endRoster(actor.workspace, room.id);
         writeError(cause);
       }
+      this.events.publish(actor.workspace, String(meeting.id), "all");
       return room;
     });
   }
@@ -1087,6 +1184,7 @@ export class RosterMeetingService {
             room: meeting.room_id, actor: actor.subject, at: new Date(at).toISOString() });
         }
         await db.query("UPDATE $id SET status = 'closed';", { id: meeting.id });
+        this.events.publish(database, String(meeting.id), "all");
         if (meeting.room_id) await this.media?.endRoster(database, meeting.room_id);
         await db.query("UPDATE $id SET ended_at = ended_at ?? $at;", { id: meeting.id, at: new DateTime(new Date(at)) });
         if (this.evidence && meeting.room_id && meeting.status !== "closed") {

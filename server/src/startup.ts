@@ -45,7 +45,7 @@ import {
 
 type AppLike = {
   fetch: ReturnType<typeof createApp>["fetch"];
-  /** Bun WS handler（createApp 挂载）；透传给 Bun.serve 才能升级 /api/chat/stream。 */
+  /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
 };
 

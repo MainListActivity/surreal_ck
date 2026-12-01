@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import type { ChatStreamEvent } from "@surreal-ck/shared";
+import { createApp } from "../app";
 import { createRunBus } from "../ai/run-bus";
 import { createRunRegistry } from "../ai/run-registry";
 import { attachStream, createAiStreamRoutes, type StreamSink } from "./ai-stream";
+import { websocket } from "../websocket";
 
 function fakeSink() {
   const sent: string[] = [];
@@ -96,8 +98,8 @@ describe("attachStream", () => {
 test("installed Bun/Hono WS sends a real 25s heartbeat, then closes exactly after done", async () => {
   const registry = createRunRegistry(); const bus = createRunBus();
   const { streamToken } = registry.register({ runId: "long", ownerSubject: "member", authorize: async () => {} });
-  const { routes, websocket } = createAiStreamRoutes({ registry, bus });
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: routes.fetch, websocket });
+  const app = createApp({ runRegistry: registry, runBus: bus });
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: app.fetch, websocket: app.websocket });
   const frames: ChatStreamEvent[] = [];
   const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/chat/stream?runId=long&streamToken=${streamToken}`);
   try {
@@ -113,7 +115,7 @@ test("cached result is not sent when current WS authorization rejects", async ()
   const registry = createRunRegistry(); const bus = createRunBus();
   const { streamToken } = registry.register({ runId: "revoked", ownerSubject: "member", authorize: async () => { throw new Error("revoked"); } });
   bus.publish("revoked", { kind: "done", runId: "revoked", message: {} as never, toolCalls: [] });
-  const { routes, websocket } = createAiStreamRoutes({ registry, bus });
+  const routes = createAiStreamRoutes({ registry, bus });
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: routes.fetch, websocket });
   const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/chat/stream?runId=revoked&streamToken=${streamToken}`);
   let frames = 0;
@@ -126,7 +128,7 @@ test("WS closed while authorization is pending does not attach late or send cach
   let release!: () => void; let entered!: () => void;
   const started = new Promise<void>(r => { entered = r; }); const held = new Promise<void>(r => { release = r; });
   const { streamToken } = registry.register({ runId: "closing", ownerSubject: "member", authorize: async () => { entered(); await held; } });
-  const { routes, websocket } = createAiStreamRoutes({ registry, bus });
+  const routes = createAiStreamRoutes({ registry, bus });
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: routes.fetch, websocket });
   const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/chat/stream?runId=closing&streamToken=${streamToken}`);
   try {
