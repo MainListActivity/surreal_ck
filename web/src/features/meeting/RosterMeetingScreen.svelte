@@ -526,7 +526,7 @@
   {/if}
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
     {#key session.meetingId}
-      <RosterMeetingPolls {api} {polls} ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
+      <RosterMeetingPolls {api} {polls} attendeeName={session.name} ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
       {#if !session.ended || statements.length}
         <section class="statement-box" aria-label="书面发言与现场提问">
           <h2>书面发言 / 现场提问</h2>

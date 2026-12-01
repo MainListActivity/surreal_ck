@@ -34,6 +34,12 @@ describe("外部债权人门户填报", () => {
     expect(screen).not.toContain("YYYY-MM-DD");
   });
 
+  test("提交成功后展示与 PDF 相同的申报回执编号", () => {
+    expect(screen).toContain("claimReceiptNo(submission?.id)");
+    expect(screen).toContain("申报回执编号 <code>{receiptNo}</code>");
+    expect(screen).not.toContain("claim-record.pdf");
+  });
+
   test("提交和追加编辑共用保存草稿入口，进度展示首次提交与最近更新时间", () => {
     const source = compact(screen);
     expect(source).toMatch(/<button [^>]*onclick=\{cancelEdit\}>取消修改<\/button> \{\/if\} <button [^>]*onclick=\{\(\) => void saveDraft\(\)\}>保存草稿<\/button>/);

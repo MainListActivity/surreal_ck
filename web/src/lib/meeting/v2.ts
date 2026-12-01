@@ -5,6 +5,7 @@ import type { MeetingIceServersResponse } from "@surreal-ck/shared/meeting-ice";
 
 type Command = Record<string, unknown>;
 const endpoint = "/api/meeting/v2/";
+export const MEETING_V2_TIMEOUT_MS = 10_000;
 export const isV2MeetingCode = (code: string): boolean => /^V2[0-9A-F]{64}$/u.test(code);
 
 export async function meetingV2Request<T>(kind: "member" | "guest", command: Command, signal?: AbortSignal): Promise<T> {
@@ -33,10 +34,11 @@ export type MeetingV2Capability = { version: string; guestEnabled?: boolean };
 
 /** 已认证的 member capability；`guestEnabled` 表示部署是否配置了访客站点。 */
 export const meetingV2Capability = (): Promise<MeetingV2Capability> =>
-  meetingV2Request<MeetingV2Capability>("member", { op: "capability" }, AbortSignal.timeout(2200));
+  meetingV2Request<MeetingV2Capability>("member", { op: "capability" }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS));
 
 export function createMeetingV2Rpc(kind: "member" | "guest", connection?: string): MeetingRpc {
-  const send = <T>(op: string, data: Command = {}) => meetingV2Request<T>(kind, { ...data, op, connection }, AbortSignal.timeout(2200));
+  const send = <T>(op: string, data: Command = {}) =>
+    meetingV2Request<T>(kind, { ...data, op, connection }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS));
   const bound = <T>(op: string, room: string, join_id: string) => send<T>(op, { room, join_id });
   return {
     capability: async () => (await send<{ version: string }>("capability")).version,
@@ -67,7 +69,9 @@ export async function connectGuest() {
 
 export async function fetchGuestIce(connection: string) {
   try {
-    return splitIceServers(await meetingV2Request<MeetingIceServersResponse>("guest", { op: "ice", connection }, AbortSignal.timeout(2200)));
+    return splitIceServers(await meetingV2Request<MeetingIceServersResponse>(
+      "guest", { op: "ice", connection }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS),
+    ));
   } catch (error) {
     if (error instanceof MeetingRpcError && error.code === "unavailable") return NO_MEETING_ICE;
     throw error;

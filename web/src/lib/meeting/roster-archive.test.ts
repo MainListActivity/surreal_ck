@@ -1,9 +1,19 @@
 import { expect, test } from "bun:test";
 import type { SurrealConn } from "../surreal";
 import {
-  ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets,
+  ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
   isRosterArchiveSheet, readRosterArchive,
 } from "./roster-archive";
+
+test("一键绑定优先选择存在的预置权重列，其次选择名册表决权列", () => {
+  const custom = { key: "unsecured_amount", label: "表决权数额", field_type: "decimal" };
+  const conventional = { key: "voting_weight", field_type: "number" };
+  const unrelated = { key: "sequence", field_type: "number" };
+  expect(defaultRosterWeightField([unrelated, custom, conventional], custom.key)).toBe(custom.key);
+  expect(defaultRosterWeightField([unrelated, custom, conventional], "deleted_field")).toBe(conventional.key);
+  expect(defaultRosterWeightField([unrelated, custom])).toBe(custom.key);
+  expect(defaultRosterWeightField([unrelated])).toBeUndefined();
+});
 
 test("归档仅选择包含所需字段和字段类型的目标表", () => {
   const sheet = {

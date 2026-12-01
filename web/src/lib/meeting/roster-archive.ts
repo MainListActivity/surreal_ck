@@ -32,6 +32,12 @@ export type RosterWorkbookSheet = {
   column_defs?: { key: string; label?: string; field_type?: string }[];
 };
 
+export function defaultRosterWeightField(weightColumns: readonly { key: string; label?: string }[], preferred?: string): string | undefined {
+  return weightColumns.find(({ key }) => key === preferred)?.key
+    ?? weightColumns.find(({ key }) => key === "voting_weight")?.key
+    ?? weightColumns.find(({ key, label }) => key === "weight" || label?.trim() === "表决权数额")?.key;
+}
+
 export const archiveFields = {
   attendance: {
     meeting_id: "text", subject_id: "text", name: "text", attended: "checkbox",

@@ -11,6 +11,7 @@
     CLAIM_PROGRESS_LABELS,
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
+    claimReceiptNo,
     formatClaimPortalTime,
     isClaimNature,
     summarizeClaimItems,
@@ -102,6 +103,7 @@
   let editing = $state(false);
   const writeBlocked = $derived(challengeRequired && !writeToken);
   const submitted = $derived(submission?.status != null && submission.status !== "draft");
+  const receiptNo = $derived(claimReceiptNo(submission?.id));
   const attachmentsLocked = $derived(submission?.status === "closed" || (submission?.portalStage ?? progress.stage) === "final");
   const amendable = $derived(canAmendClaim(submission?.status, progress.stage) && !attachmentsLocked);
   const formLocked = $derived(busy || supplementBusy || (submitted && (!editing || !amendable)));
@@ -552,8 +554,9 @@
       {/if}
       {#if submitted}
         <p class="ok">{amendable ? "申报已提交。管理人确认前，你可以修改申报明细或补传附件。" : "申报已结案。你可以下载申报回执和往来记录。"}</p>
+        {#if receiptNo}<p class="receipt-number">申报回执编号 <code>{receiptNo}</code></p>{/if}
         <div class="actions submission-actions">
-          <a href={portalUrl("/submission.pdf")} rel="noreferrer" download="claim-record.pdf">下载申报回执与往来记录（PDF）</a>
+          <a href={portalUrl("/submission.pdf")} rel="noreferrer">下载申报回执与往来记录（PDF）</a>
           {#if amendable && !editing}
             <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={startEdit}>
               追加/修改申报明细
@@ -962,6 +965,7 @@
     gap: 10px;
     justify-content: flex-end;
   }
+  .receipt-number { margin: 0; overflow-wrap: anywhere; }
   .submission-actions {
     align-items: center;
     justify-content: space-between;

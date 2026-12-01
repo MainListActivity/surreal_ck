@@ -5,8 +5,8 @@
   import { rosterErrorText, type createPublicRosterApi } from "../../lib/meeting/roster";
   import { canCastRosterBallot, downloadMeetingFile, isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
 
-  let { api, ended, polls: providedPolls, onrefresh, onvote }: {
-    api: ReturnType<typeof createPublicRosterApi>; ended: boolean; polls?: RosterPoll[];
+  let { api, attendeeName, ended, polls: providedPolls, onrefresh, onvote }: {
+    api: ReturnType<typeof createPublicRosterApi>; attendeeName: string; ended: boolean; polls?: RosterPoll[];
     onrefresh?: () => void; onvote?: (id: string, ballot: RosterBallot) => void;
   } = $props();
   let localPolls = $state<RosterPoll[]>();
@@ -81,12 +81,15 @@
   }
 
   async function receipt(poll: RosterPoll) {
-    if (busy) return;
+    if (busy || !poll.ballot) return;
+    const { receiptNo } = poll.ballot;
+    const attendee = Array.from(attendeeName.trim() || "参会人").slice(0, 20).join("");
+    const title = Array.from(poll.title).slice(0, 32).join("");
     actionError = "";
     busy = poll.id;
     try {
       const file = await api.receipt(poll.id);
-      if (!disposed) downloadMeetingFile(file, `个人表决回执-${poll.title}.pdf`);
+      if (!disposed) downloadMeetingFile(file, `${attendee}-${title}-${receiptNo}.pdf`);
     } catch (cause) {
       if (!disposed) actionError = rosterErrorText(cause, "下载个人回执失败，请稍后重试。");
     } finally { busy = ""; }

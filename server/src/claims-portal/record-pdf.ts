@@ -4,6 +4,7 @@ import {
   CLAIM_ATTACHMENT_LABELS,
   CLAIM_NATURE_LABELS,
   CLAIM_PROGRESS_EVENT_LABELS,
+  claimReceiptNo,
   formatClaimPortalTime,
   type ClaimPortalSubmission,
 } from "@surreal-ck/shared/claims-portal";
@@ -81,8 +82,7 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
     document.once("error", reject);
   });
   document.font(fontPath).fontSize(18).text(title).moveDown().fontSize(11);
-  const number = submission.id?.replace(/^claim_submission:/u, "");
-  const reference = `申报编号：${number ? `CLM-${number}` : "—"}`;
+  const reference = `申报编号：${claimReceiptNo(submission.id) ?? "—"}`;
   const referenceX = document.x;
   const availableWidth = document.page.width - document.page.margins.right - referenceX;
   const referenceFontSize = Math.min(11, 11 * availableWidth / document.widthOfString(reference));

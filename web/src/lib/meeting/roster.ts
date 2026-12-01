@@ -2,6 +2,7 @@ import type { MeetingSfuCredentials, RosterMeetingFocus } from "@surreal-ck/shar
 import type { RosterBallot, RosterPoll } from "./roster-polls";
 
 const publicBase = "/api/meeting/roster";
+const ROSTER_REQUEST_TIMEOUT_MS = 25_000;
 
 type CheckMode = "suffix4" | "full";
 export type RosterInvitation = { pass: string; checkLabel: string; checkMode?: CheckMode };
@@ -164,8 +165,8 @@ export async function rosterRequest(path: string, options: {
   options.signal?.throwIfAborted();
   const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId, slot } = options;
   const controller = options.streaming ? new AbortController() : undefined;
-  const timeout = controller && setTimeout(() => controller.abort(), 10_000);
-  const deadline = controller?.signal ?? AbortSignal.timeout(10_000);
+  const timeout = controller && setTimeout(() => controller.abort(), ROSTER_REQUEST_TIMEOUT_MS);
+  const deadline = controller?.signal ?? AbortSignal.timeout(ROSTER_REQUEST_TIMEOUT_MS);
   const response = await fetcher(path, {
     method, credentials: token ? "omit" : credentials, cache: "no-store",
     headers: {

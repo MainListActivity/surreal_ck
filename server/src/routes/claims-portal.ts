@@ -12,7 +12,7 @@ import { publicProtection } from "../public-entry/protection";
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
 import { getCookie, setCookie } from "hono/cookie";
-import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
+import { claimCsvCell, claimReceiptNo } from "@surreal-ck/shared/claims-portal";
 import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
@@ -33,6 +33,13 @@ export type ClaimsPortalRouteOptions = {
 const ATTACHMENT_REQUEST_OVERHEAD_BYTES = 64 * 1024;
 const MAX_MULTIPART_ATTACHMENT_REQUEST_BYTES = MAX_ATTACHMENT_BYTES + ATTACHMENT_REQUEST_OVERHEAD_BYTES;
 const MAX_JSON_ATTACHMENT_REQUEST_BYTES = 4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3) + ATTACHMENT_REQUEST_OVERHEAD_BYTES;
+
+function attachmentDisposition(name: string, fallback = name): string {
+  const fileName = name.replace(/[/\\\r\n]/gu, "_");
+  const safeName = fallback.replace(/[^ -~]|["/\\]/gu, "_");
+  const encodedName = encodeURIComponent(fileName).replace(/[!'()*]/gu, (character) => `%${character.charCodeAt(0).toString(16)}`);
+  return `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`;
+}
 
 async function readMultipartAttachment(request: Request) {
   const parts = new Map<string, MultipartPart>();
@@ -182,11 +189,13 @@ export function createClaimsPortalRoutes(
     if (!record.submission || record.submission.status === "draft") {
       throw new HttpError(409, "claims-not-submitted", "提交申报后才能下载往来记录");
     }
+    const receiptNo = claimReceiptNo(record.submission.id);
+    const suffix = receiptNo ? `-${receiptNo}.pdf` : ".pdf";
     const pdf = await renderClaimRecordPdf(record, record.submission, workspaceName);
     return c.body(new Uint8Array(pdf), 200, {
       "Cache-Control": "private, no-store",
       "Content-Type": "application/pdf",
-      "Content-Disposition": 'attachment; filename="claim-record.pdf"',
+      "Content-Disposition": attachmentDisposition(`申报回执${suffix}`, `claim-receipt${suffix}`),
       "Referrer-Policy": "no-referrer",
     });
   });
@@ -420,15 +429,12 @@ export function createClaimsPortalRoutes(
       const workspaceDb = await service.resolveWorkspaceDb(slug);
       assertAdminScope(c.var.user, workspaceDb);
       const downloaded = await service.managerDownload({ workspaceDb, attachmentId });
-      const fileName = downloaded.fileName.replace(/[/\\\r\n]/gu, "_");
-      const safeName = fileName.replace(/[^ -~]|"/gu, "_");
-      const encodedName = encodeURIComponent(fileName).replace(/[!'()*]/gu, (character) => `%${character.charCodeAt(0).toString(16)}`);
       return new Response(downloaded.body, {
         status: 200,
         headers: {
           "content-type": downloaded.contentType,
           "content-length": String(downloaded.byteSize),
-          "content-disposition": `attachment; filename="${safeName}"; filename*=UTF-8''${encodedName}`,
+          "content-disposition": attachmentDisposition(downloaded.fileName),
           "x-content-type-options": "nosniff",
           "cache-control": "private, no-store",
         },

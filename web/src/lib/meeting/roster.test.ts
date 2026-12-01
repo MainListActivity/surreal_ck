@@ -1,8 +1,23 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import {
   clearRosterInvitation, createPublicRosterApi, parseRosterInvitation, restoreRosterInvitation,
-  rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterPassSlot, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
+  rosterCheckLabel, rosterErrorText, rosterExitMessage, rosterPassSlot, rosterRequest, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
 } from "./roster";
+
+test("名册普通请求和流式下载默认至少等待 25 秒", async () => {
+  const deadline = spyOn(AbortSignal, "timeout");
+  const timer = spyOn(globalThis, "setTimeout");
+  const fetcher = Object.assign(async () => new Response(), { preconnect: () => {} });
+  try {
+    await rosterRequest("/roster-meetings", { fetcher });
+    await rosterRequest("/evidence/download", { fetcher, streaming: true });
+    expect(deadline.mock.calls[0]?.[0]).toBeGreaterThanOrEqual(25_000);
+    expect(timer.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(25_000);
+  } finally {
+    deadline.mockRestore();
+    timer.mockRestore();
+  }
+});
 
 function tabStorage(): Pick<Storage, "getItem" | "setItem" | "removeItem"> {
   const store = new Map<string, string>();
