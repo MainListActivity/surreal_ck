@@ -473,7 +473,11 @@ pub fn entry_card(
                         theme().muted
                     }
                 })
-                .child(image(icon.src(if highlighted { INK } else { MUTED })).w(px(22.0)).h(px(22.0))),
+                .child(
+                    image(icon.src(if highlighted { INK } else { MUTED }))
+                        .w(px(22.0))
+                        .h(px(22.0)),
+                ),
         )
         .child(
             view()
