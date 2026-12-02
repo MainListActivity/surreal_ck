@@ -20,6 +20,7 @@
   import { isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
   import { connectRosterStream, rosterCookieOnStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
+  import { watchMicLevel } from "../../lib/meeting/mic-level";
 
   let initialProps: ReturnType<typeof parseRosterInvitation> = $props();
   let turnstileToken = $state("");
@@ -65,6 +66,9 @@
   let raised = $state(false);
   let mic = $state(false);
   let micBusy = $state(false);
+  /** 本地麦克风音量（0–1），只用于提示声音是否送出。 */
+  let level = $state(0);
+  let stopLevel: (() => void) | undefined;
   let tracks = $state<RemoteTrack[]>([]);
   let room: Room | undefined;
   let stopped = false;
@@ -121,6 +125,8 @@
     connected = false;
     needsAudio = false;
     canSpeak = raised = mic = false;
+    stopLevel?.();
+    stopLevel = undefined;
     void current?.disconnect(true).catch(() => undefined);
   }
 
@@ -201,7 +207,21 @@
     }
   }
 
+  function meterMicrophone(current: Room) {
+    stopLevel?.();
+    stopLevel = undefined;
+    const track = current.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
+    if (!track) return;
+    try {
+      stopLevel = watchMicLevel(track, (value) => { level = value; });
+    } catch {
+      // 浏览器不支持音频分析时不显示音量，不影响发言。
+    }
+  }
+
   async function stopMicrophone(current: Room) {
+    stopLevel?.();
+    stopLevel = undefined;
     const local = current.localParticipant;
     const track = local.getTrackPublication(Track.Source.Microphone)?.track;
     if (track) {
@@ -231,7 +251,10 @@
       if (mic) await stopMicrophone(current);
       else await current.localParticipant.setMicrophoneEnabled(true);
       if (room !== current || !canSpeak) await stopMicrophone(current);
-      else mic = current.localParticipant.isMicrophoneEnabled;
+      else {
+        mic = current.localParticipant.isMicrophoneEnabled;
+        if (mic) meterMicrophone(current);
+      }
     } catch {
       if (room === current && canSpeak) error = "无法开启麦克风，请检查浏览器权限。";
     } finally {
@@ -435,6 +458,7 @@
     if (!pass || initialMeetingId) poller.nudge();
     return () => {
       stopped = true;
+      stopLevel?.();
       stream?.stop();
       detach();
       poller?.destroy();
@@ -465,6 +489,9 @@
     {/if}
     {#if session.transcribing && connected}
       <p class="transcribing" role="status">主持人已开启 AI 实时转写，发言将被转写为文字并保存为会议记录</p>
+      {#if session.transcriptionPaused}
+        <p class="notice" role="alert">AI 转写暂时中断，正在自动恢复；中断期间最近约 1 分钟的发言会在恢复后补转写。如发言较长，可在恢复后简要复述要点。</p>
+      {/if}
     {/if}
     {#if needsConsent}
       <p class="notice">本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
@@ -487,6 +514,10 @@
         <div class="controls">
           {#if canSpeak}
             <button disabled={micBusy} aria-pressed={mic} onclick={() => void toggleMic()}>{mic ? "关闭麦克风" : "打开麦克风"}</button>
+            {#if mic}
+              <span class="mic-level" role="meter" aria-label="麦克风音量" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(level * 100)}
+                title={level > 0.05 ? "正在收到你的声音" : "未检测到声音，请检查麦克风"}><span style:width={`${Math.round(level * 100)}%`}></span></span>
+            {/if}
           {:else}
             <button class="primary" disabled={raised} onclick={() => void raiseHand()}>举手申请发言</button>
           {/if}
@@ -612,6 +643,8 @@
   .controls :global(button) { min-height: 36px; }
   .controls :global(.leave) { margin-left: auto; }
   .recording { position: sticky; top: 0.5rem; z-index: 2; display: flex; width: fit-content; align-items: center; gap: 0.5rem; padding: 0.4rem 0.85rem; border-radius: var(--radius-pill); background: #a40018; color: #fff; font-size: var(--fs-sm); font-weight: 650; box-shadow: var(--shadow-md); }
+  .mic-level { display: inline-flex; align-self: center; width: 72px; height: 8px; border-radius: var(--radius-pill); background: var(--surface-2); overflow: hidden; }
+  .mic-level span { display: block; height: 100%; background: var(--seed, var(--primary)); transition: width 80ms linear; }
   .transcribing { display: flex; width: fit-content; margin: 0; padding: 0.35rem 0.8rem; border-radius: var(--radius-pill); background: var(--seed-soft); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600; }
   .recording .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--surface-2); animation: pulse 1.6s ease-in-out infinite; }
   .hint { color: var(--text-3); font-size: var(--fs-sm); line-height: 1.55; }

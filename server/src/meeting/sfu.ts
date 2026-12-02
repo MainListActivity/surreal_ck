@@ -560,6 +560,13 @@ export class PrivateMeetingSfu {
     return Boolean(room && !room.closing && room.workspace === workspace && room.transcribing);
   }
 
+  /** 转写开着但所有提供方都在冷却：发言暂不能转写，恢复后补转写最近约 60 秒。 */
+  isTranscriptionPaused(workspace: string, roomId: string): boolean {
+    const router = this.router;
+    return this.isTranscribing(workspace, roomId) && Boolean(router?.providers.length)
+      && router!.providers.every((provider) => !router!.health.available(provider.name));
+  }
+
   /** 参会成员读取转写文字；after 为上次读到的顺序号。 */
   transcript(actor: SfuActor, roomId: string, after: number) {
     const room = this.access(actor, roomId);

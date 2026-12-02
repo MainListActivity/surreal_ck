@@ -131,6 +131,8 @@ export type RosterSession = {
   recording?: boolean;
   /** 主持人开启了 AI 实时转写。 */
   transcribing?: boolean;
+  /** 转写服务暂时中断（自动恢复后补转写最近约 60 秒）。 */
+  transcriptionPaused?: boolean;
   polls?: RosterPoll[];
 };
 
