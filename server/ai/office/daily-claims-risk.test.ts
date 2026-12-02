@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import type { BankruptcyDeadlineFacts } from "@surreal-ck/shared/bankruptcy-deadlines";
 import {
   runDailyClaimsRiskCheck,
   type ClaimsRiskStore,
@@ -15,6 +16,7 @@ class MemoryRiskStore implements ClaimsRiskStore {
   begunRuns = 0;
   workbooks: Awaited<ReturnType<ClaimsRiskStore["loadEnabledWorkbooks"]>> = [];
   recordsByTable = new Map<string, Array<Record<string, unknown>>>();
+  deadlineFacts: BankruptcyDeadlineFacts | null = null;
 
   async beginDailyRun(checkDate: string): Promise<DailyRunState> {
     this.begunRuns += 1;
@@ -37,6 +39,10 @@ class MemoryRiskStore implements ClaimsRiskStore {
     return this.recordsByTable.get(tableName) ?? [];
   }
 
+  async loadBankruptcyDeadlineFacts() {
+    return this.deadlineFacts;
+  }
+
   async saveReminder(reminder: RiskReminder) {
     this.saved.push(reminder);
     return true;
@@ -52,6 +58,26 @@ class MemoryRiskStore implements ClaimsRiskStore {
 }
 
 describe("OIP-18 每日债权风险提醒", () => {
+  test("法定时限按北京时间的检查日期汇总为工作区级提醒", async () => {
+    const store = new MemoryRiskStore();
+    store.workbooks = [
+      { id: "workbook:claims", name: "债权台账", sheets: {} },
+      { id: "workbook:copy", name: "另一债权台账", sheets: {} },
+    ];
+    store.deadlineFacts = {
+      procedureType: "liquidation", acceptanceDate: "2026-06-23", filingDeadline: "2026-07-24",
+      firstMeetingDate: "2026-08-01", lastDistributionNoticeDate: "2026-05-16",
+    };
+    const result = await runDailyClaimsRiskCheck(store, { checkDate: "2026-07-17", checkedAt: new Date("2026-07-16T17:00:00Z") });
+    expect(result.remindersCreated).toBe(4);
+    expect(store.saved.map(({ recordId, riskType, matchedFields }) => [recordId, riskType, matchedFields])).toEqual([
+      ["bankruptcy_case:current", "statutory-deadline", { due_date: "2026-07-18", status: "urgent" }],
+      ["bankruptcy_case:current", "statutory-deadline", { due_date: "2026-07-24", status: "upcoming" }],
+      ["bankruptcy_case:current", "statutory-deadline", { due_date: "2026-07-17", status: "urgent" }],
+      ["bankruptcy_case:current", "statutory-deadline", { due_date: "2026-07-16", status: "overdue" }],
+    ]);
+  });
+
   test("同一工作区同一天成功完成后不再重复检查", async () => {
     const store = new MemoryRiskStore();
     store.workbooks = [{ id: "workbook:claims", name: "债权台账", sheets: {} }];

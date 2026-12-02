@@ -1,15 +1,16 @@
 <script lang="ts">
   import { onMount, untrack } from "svelte";
-  import { calculateClaimsDistribution, DISTRIBUTION_DISPOSITION_LABELS } from "@surreal-ck/shared/claims-distribution";
+  import { calculateAdministratorRemuneration, calculateClaimsDistribution, DISTRIBUTION_DISPOSITION_LABELS } from "@surreal-ck/shared/claims-distribution";
   import { listCourtRulings, loadBankruptcyCase, type CourtRuling } from "../lib/bankruptcy-case";
   import { buildDistributionClaimsFromReconRows, writeDistributionSheet } from "../lib/claims-multidim-sync";
   import {
     buildBankPayoutCsv, buildEscrowRegisterCsv, distributionAmountFor, employeeDistributionClaims,
     listDistributionBatches, listDistributionBatchItems, loadDistributionSources, nextPayoutStatus,
+    loadSupplementalDistribution, saveSupplementalDistribution,
     PAYOUT_STATUS_LABELS, saveDistributionBatch, saveDistributionReceipt,
-    type DistributionBatch, type DistributionBatchItem,
+    type DistributionBatch, type DistributionBatchItem, type ReceiptStatus, type SupplementalDistributionPreview,
   } from "../lib/distribution-execution";
-  import { estateCollateralInputs, estateExpenseTotal } from "../lib/estate-ledger";
+  import { estateCollateralInputs, estateDistributionCosts } from "../lib/estate-ledger";
   import { loadWorkspaceQuota } from "../lib/quota/client";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
@@ -26,26 +27,31 @@
   let useLedger = $state(true);
   let includeEmployees = $state(true);
   let includeUnpublished = $state(false);
+  let reserveDisputedLitigation = $state(true);
   let availableEstate = $state<number | undefined>(0);
   let costs = $state<number | undefined>(0);
   let secured = $state<number | undefined>(0);
   let liquidation = $state(false);
+  let approvedRemuneration = $state<number>();
   let approvals = $state<CourtRuling[]>([]);
   let batches = $state<DistributionBatch[]>([]);
   let batchItems = $state<DistributionBatchItem[]>([]);
   let batchName = $state("");
   let approvalId = $state("");
   let selectedBatch = $state("");
-  let receiptRow = $state<DistributionBatchItem | null>(null);
+  let receipt = $state<{ row: DistributionBatchItem; status: ReceiptStatus } | null>(null);
   let receiptNo = $state("");
+  let judgmentNote = $state("");
+  let supplemental = $state<SupplementalDistributionPreview | null>(null);
+  let showSupplementalPreview = $state(false);
+  let supplementalName = $state("");
   let busy = $state(false);
   let ready = $state(false);
   let error = $state("");
   let notice = $state("");
   let active = false;
 
-  const availableApprovals = $derived(approvals.filter((ruling) =>
-    !batches.some((batch) => String(batch.ruling_id) === String(ruling.id))));
+  const ledgerCosts = $derived(sources ? estateDistributionCosts(sources.expenses, approvedRemuneration) : null);
   const preview = $derived.by(() => {
     if (!sources) return null;
     try {
@@ -57,18 +63,23 @@
       }
       return calculateClaimsDistribution({
         claims,
+        reserveDisputedLitigation,
         payoutRosterIds: sources.payoutRosterIds,
         ...(useLedger ? {
           assets: estateCollateralInputs(sources.assets),
-          bankruptcyCosts: estateExpenseTotal(sources.expenses),
+          bankruptcyCosts: ledgerCosts?.total ?? 0,
         } : {
-          availableEstate, bankruptcyCosts: costs ?? 0, securedCollateralValue: secured,
+          availableEstate, bankruptcyCosts: (costs ?? 0) + (ledgerCosts?.remuneration ?? 0), securedCollateralValue: secured,
         }),
       });
     } catch {
       return null;
     }
   });
+  const statutoryRemuneration = $derived(preview ? calculateAdministratorRemuneration(
+    preview.totals.availableEstate + preview.totals.securedCollateralSurplus,
+    { securedRealizationValue: preview.totals.securedPoolUsed },
+  ) : null);
   const pendingBankRows = $derived(batchItems.some((row) =>
     row.disposition === "payable" && row.payout_status === "pending" && row.allocated_amount > 0));
   const escrowRows = $derived(batchItems.some((row) =>
@@ -90,22 +101,27 @@
   }
 
   async function selectBatch(conn: SurrealConn, name: string) {
-    batchItems = name ? await listDistributionBatchItems(conn, name) : [];
+    [batchItems, supplemental] = name ? await Promise.all([
+      listDistributionBatchItems(conn, name), loadSupplementalDistribution(conn, name),
+    ]) : [[], null];
     selectedBatch = name;
-    receiptRow = null;
+    receipt = null;
+    showSupplementalPreview = false;
   }
 
   async function reload(conn: SurrealConn) {
-    const [nextBatches, plan] = await Promise.all([
+    const [nextBatches, plan, caseRecord] = await Promise.all([
       listDistributionBatches(conn),
-      mode === "execute" ? null : Promise.all([loadDistributionSources(conn), listCourtRulings(conn), loadBankruptcyCase(conn)]),
+      mode === "execute" ? null : Promise.all([loadDistributionSources(conn), listCourtRulings(conn)]),
+      loadBankruptcyCase(conn),
     ]);
     if (plan) {
-      const [nextSources, rulings, caseRecord] = plan;
+      const [nextSources, rulings] = plan;
       sources = nextSources;
       approvals = rulings.filter((ruling) => ruling.ruling_type === "distribution_approval");
-      liquidation = !caseRecord || caseRecord.procedure_type === "liquidation";
     }
+    liquidation = !caseRecord || caseRecord.procedure_type === "liquidation";
+    approvedRemuneration = caseRecord?.court_approved_remuneration;
     batches = nextBatches;
     if (mode !== "plan") {
       await selectBatch(conn, nextBatches.some((batch) => batch.batch_name === selectedBatch)
@@ -152,14 +168,42 @@
 
   function recordReceipt(event: SubmitEvent) {
     event.preventDefault();
-    const row = receiptRow;
-    if (!canEdit || !row) return;
+    const draft = receipt;
+    if (!canEdit || !draft) return;
     void run(async (conn) => {
-      await saveDistributionReceipt(conn, row, receiptNo);
+      await saveDistributionReceipt(conn, draft.row, receiptNo, draft.status, judgmentNote);
       await selectBatch(conn, selectedBatch);
       onupdated?.();
       notice = "已登记执行回单。";
     }, "回单登记失败，请核对最新执行状态及未决异议");
+  }
+
+  function openReceipt(row: DistributionBatchItem, status: ReceiptStatus) {
+    receipt = { row, status };
+    receiptNo = "";
+    judgmentNote = "";
+  }
+
+  function previewSupplemental() {
+    void run(async (conn) => {
+      supplemental = await loadSupplementalDistribution(conn, selectedBatch);
+      showSupplementalPreview = true;
+      supplementalName = `${selectedBatch.slice(0, 139)} · 第二次追加分配`;
+      if (!supplemental) notice = "该批次的冲回资金已全部登记。";
+    }, "暂时无法计算追加分配，请刷新批次后重试");
+  }
+
+  function createSupplemental(event: SubmitEvent) {
+    event.preventDefault();
+    const preview = supplemental;
+    if (!canEdit || !liquidation || !preview?.rows.length) return;
+    void run(async (conn) => {
+      const saved = await saveSupplementalDistribution(conn, supplementalName, preview);
+      selectedBatch = saved;
+      await reload(conn);
+      onupdated?.();
+      notice = `已登记「${saved}」，可导出代发清单并登记执行回单。`;
+    }, "登记追加分配失败，请刷新后重新测算");
   }
 
   function downloadBankList() {
@@ -194,13 +238,14 @@
         <label class="inline"><input type="checkbox" bind:checked={useLedger} />使用财产与费用台账</label>
         <label class="inline"><input type="checkbox" bind:checked={includeEmployees} />并入第 48 条已公示职工债权</label>
         <label class="inline"><input type="checkbox" bind:checked={includeUnpublished} />按尚未公布结论的申报金额试算</label>
+        <label class="inline"><input type="checkbox" bind:checked={reserveDisputedLitigation} />预留第 119 条涉诉未决争议差额（推荐）</label>
       </div>
       {#if useLedger}
         <p class="muted">以已变现的净额为基数，扣除登记的破产费用、共益债务与报酬（含已支付）。</p>
       {:else}
         <div class="fields">
           <label>一般破产财产（元）<input type="number" min="0" step="0.01" bind:value={availableEstate} /></label>
-          <label>破产费用与共益债务（元）<input type="number" min="0" step="0.01" bind:value={costs} /></label>
+          <label>其他破产费用与共益债务（元）<input type="number" min="0" step="0.01" bind:value={costs} /></label>
           <label>特定担保财产合计（元）<input type="number" min="0" step="0.01" bind:value={secured} /></label>
         </div>
       {/if}
@@ -208,13 +253,22 @@
         <p class="muted">职工公示清单按登记金额并入第一顺位，请核对其中是否有重复申报的劳动债权。</p>
       {/if}
       {#if preview}
+        {#if statutoryRemuneration && ledgerCosts}
+          <dl class="totals">
+            <div><dt>最高院七级超额累进报酬法定上限试算</dt>
+              <dd>¥{statutoryRemuneration.maximum.toFixed(2)}</dd><small>另列第 13 条担保物报酬上限 ¥{statutoryRemuneration.securedMaximum.toFixed(2)}</small></div>
+            <div><dt>当前实际计入／法院核定管理人报酬</dt>
+              <dd>¥{ledgerCosts.remuneration.toFixed(2)}</dd><small>{approvedRemuneration === undefined ? "取自费用台账，法院核定金额待登记" : `法院核定，费用台账已登记 ¥${ledgerCosts.recordedRemuneration.toFixed(2)}`}</small></div>
+          </dl>
+        {/if}
         <dl class="totals">
           <div><dt>担保专款受偿</dt><dd>¥{preview.totals.securedPoolUsed.toFixed(2)}</dd></div>
           <div><dt>回流一般财产的担保溢价</dt><dd>¥{preview.totals.securedCollateralSurplus.toFixed(2)}</dd></div>
           <div><dt>一般财产扣费后可分配</dt><dd>¥{preview.totals.generalPoolForCreditors.toFixed(2)}</dd></div>
           <div><dt>拟划付</dt><dd>¥{distributionAmountFor(preview.rows, "payable").toFixed(2)}</dd></div>
           <div><dt>拟提存</dt><dd>¥{distributionAmountFor(preview.rows, "escrow_litigation", "escrow_unclaimed").toFixed(2)}</dd></div>
-          <div><dt>不予确认（已排除）</dt><dd>¥{preview.totals.unconfirmed.toFixed(2)}</dd></div>
+          <div><dt>计入测算的涉诉争议差额</dt><dd>¥{preview.totals.disputedReserve.toFixed(2)}</dd></div>
+          <div><dt>未计入的不予确认金额</dt><dd>¥{(preview.totals.unconfirmed - preview.totals.disputedReserve).toFixed(2)}</dd></div>
         </dl>
         {#if preview.totals.unpaidBankruptcyCosts > 0}<p class="error">一般财产不足以支付费用，未付 ¥{preview.totals.unpaidBankruptcyCosts.toFixed(2)}。</p>{/if}
         {#if preview.totals.unmatchedSecuredCollateral > 0}
@@ -231,10 +285,10 @@
           </div>
           <div class="table-scroll">
             <table aria-label="债权分配测算明细">
-              <thead><tr><th>债权人</th><th>顺位</th><th>分配金额</th><th>清偿率</th><th>处置与说明</th></tr></thead>
+              <thead><tr><th>债权人</th><th>顺位</th><th>计入金额</th><th>分配金额</th><th>清偿率</th><th>处置与说明</th></tr></thead>
               <tbody>{#each preview.rows as row}
                 <tr><td>{row.creditor_name} <small>{row.identity_hint}</small></td><td>{row.priority_tier}</td>
-                  <td class="num">{row.allocated_amount.toFixed(2)}</td>
+                  <td class="num">{row.confirmed_amount.toFixed(2)}</td><td class="num">{row.allocated_amount.toFixed(2)}</td>
                   <td class="num">{(row.original_secured_payout_rate_pct ?? row.payout_rate_pct).toFixed(2)}%</td><td>{row.note}</td></tr>
               {/each}</tbody>
             </table>
@@ -244,12 +298,12 @@
           <div class="toolbar">
             <button type="button" disabled={busy || !preview.rows.length || includeUnpublished} onclick={writeSheet}>写入《破产财产分配测算》多维表</button>
           </div>
-          {#if liquidation && availableApprovals.length}
+          {#if liquidation && approvals.length}
             <form class="fields" onsubmit={createBatch}>
               <label>执行批次名称<input maxlength="160" required bind:value={batchName} /></label>
               <label>认可分配方案裁定<select required bind:value={approvalId}>
                 <option value="">选择裁定</option>
-                {#each availableApprovals as ruling (String(ruling.id))}
+                {#each approvals as ruling (String(ruling.id))}
                   <option value={String(ruling.id)}>{ruling.ruling_number} · {ruling.ruled_at}</option>
                 {/each}
               </select></label>
@@ -258,8 +312,9 @@
                 按本次测算登记执行批次
               </button></div>
             </form>
+            <p class="muted">同一认可分配方案裁定可用于首批和追加分配。以已冲回的提存资金办理追加分配时，请使用分配执行页的「二次追加分配」。</p>
           {:else if liquidation}
-            <p class="muted">登记执行批次需选择尚未使用的法院认可分配方案裁定。每份裁定对应一个执行批次。</p>
+            <p class="muted">登记执行批次需选择法院认可分配方案裁定。</p>
           {/if}
         {/if}
       {:else}
@@ -284,13 +339,18 @@
         {#if escrowRows}
           <p class="muted">第 118 条自最后分配公告起满两个月仍未受领，第 119 条自程序终结起满两年仍不能受领的，按对应条文办理再分配。</p>
         {/if}
-        {#if receiptRow}
-          <form class="toolbar" onsubmit={recordReceipt}>
-            <label>回单编号（{receiptRow.creditor_name} · 第 {receiptRow.line_no} 行）
+        {#if receipt}
+          <form class="fields" onsubmit={recordReceipt}>
+            <label>{receipt.status === "forfeited" ? "冲回凭据编号" : receipt.status === "released" ? "银行划付回单号" : "回单编号"}（{receipt.row.creditor_name} · 第 {receipt.row.line_no} 行）
               <input required maxlength="256" autocomplete="off" bind:value={receiptNo} />
             </label>
-            <button class="primary-btn" type="submit" disabled={busy}>保存回单</button>
-            <button type="button" onclick={() => { receiptRow = null; }}>取消</button>
+            {#if receipt.status === "released" || receipt.status === "forfeited"}
+              <label>{receipt.status === "released" ? "生效判决或解付条件说明" : "生效文书或届满说明"}
+                <textarea required maxlength="2000" rows="2" bind:value={judgmentNote}></textarea>
+              </label>
+            {/if}
+            <div class="toolbar"><button class="primary-btn" type="submit" disabled={busy}>保存回单</button>
+              <button type="button" onclick={() => { receipt = null; }}>取消</button></div>
           </form>
         {/if}
         <div class="table-scroll">
@@ -300,15 +360,57 @@
               {@const next = nextPayoutStatus(row)}
               <tr>
                 <td>{row.line_no}</td><td>{row.creditor_name} <small>{row.identity_hint}</small></td><td>{row.priority_tier}</td>
-                <td class="num">{row.allocated_amount.toFixed(2)}</td><td>{DISTRIBUTION_DISPOSITION_LABELS[row.disposition]}</td>
+                <td class="num">{row.allocated_amount.toFixed(2)}</td><td>{DISTRIBUTION_DISPOSITION_LABELS[row.disposition]}{#if row.is_disputed_reserve}<small>第119条涉诉未决争议差额</small>{/if}</td>
                 <td>{row.allocated_amount === 0 ? "无需划付" : PAYOUT_STATUS_LABELS[row.payout_status]}</td>
-                <td>{row.receipt_no || "—"}{#if row.payout_status === "released"}<small>提存凭据 {row.escrow_receipt_no}</small>{/if}</td>
-                {#if canEdit}<td>{#if next}<button type="button" disabled={busy}
-                  onclick={() => { receiptRow = row; receiptNo = ""; }}>登记{PAYOUT_STATUS_LABELS[next]}</button>{/if}</td>{/if}
+                <td>{row.receipt_no || "—"}
+                  {#if row.payout_status === "released" || row.payout_status === "forfeited"}<small>提存凭据 {row.escrow_receipt_no}</small>{/if}
+                  {#if row.judgment_note}<small>{row.judgment_note}</small>{/if}
+                </td>
+                {#if canEdit}<td>{#if row.payout_status === "escrowed"}
+                    <div class="toolbar">
+                      <button type="button" disabled={busy} onclick={() => openReceipt(row, "released")}>胜诉/具备条件解付</button>
+                      <button type="button" disabled={busy} onclick={() => openReceipt(row, "forfeited")}>败诉/逾期届满冲回追加池</button>
+                    </div>
+                  {:else if next}<button type="button" disabled={busy} onclick={() => openReceipt(row, next)}>登记{PAYOUT_STATUS_LABELS[next]}</button>{/if}</td>{/if}
               </tr>
             {/each}</tbody>
           </table>
         </div>
+        {#if supplemental}
+          <section class="section" aria-label="二次追加分配">
+            <div class="toolbar">
+              <h3>二次追加分配</h3>
+              <strong>可追加分配 ¥{supplemental.poolAmount.toFixed(2)}</strong>
+              <button type="button" disabled={busy} onclick={previewSupplemental}>按法定顺位重新测算</button>
+            </div>
+            <p class="muted">冲回来源「{selectedBatch}」。已扣除后续批次登记的分配额。</p>
+            <ul class="sources">
+              {#each supplemental.sources as source (String(source.id))}
+                <li>第 {source.line_no} 行 · {source.creditor_name} · ¥{source.allocated_amount.toFixed(2)} · 冲回凭据 {source.receipt_no}</li>
+              {/each}
+            </ul>
+            {#if showSupplementalPreview}
+              {#if supplemental.rows.length}
+                <p>拟分配 ¥{supplemental.allocatedAmount.toFixed(2)} · 池内剩余 ¥{supplemental.remainingPool.toFixed(2)}</p>
+                <div class="table-scroll">
+                  <table aria-label="追加分配预览">
+                    <thead><tr><th>债权人</th><th>顺位</th><th>原未偿余额</th><th>追加金额</th><th>处置方式</th></tr></thead>
+                    <tbody>{#each supplemental.rows as row (row.originalItemId)}
+                      <tr><td>{row.creditor_name} <small>{row.identity_hint}</small></td><td>{row.priority_tier}</td>
+                        <td class="num">{row.confirmed_amount.toFixed(2)}</td><td class="num">{row.allocated_amount.toFixed(2)}</td><td>{row.note}</td></tr>
+                    {/each}</tbody>
+                  </table>
+                </div>
+                {#if canEdit && liquidation}
+                  <form class="toolbar" onsubmit={createSupplemental}>
+                    <label>追加批次名称<input required maxlength="160" bind:value={supplementalName} /></label>
+                    <button type="submit" class="primary-btn" disabled={busy}>登记《第二次追加分配批次》</button>
+                  </form>
+                {/if}
+              {:else}<p class="muted">来源批次暂无符合条件的未偿债权。</p>{/if}
+            {/if}
+          </section>
+        {/if}
       {:else}<p class="muted">尚无分配执行批次。</p>{/if}
     </div>
   {/if}
@@ -326,7 +428,7 @@
   h3, p, dl { margin: 0; }
   h3 { font-size: var(--fs-md); }
   label { display: grid; gap: 4px; }
-  button, input, select { min-width: 0; padding: 6px 9px; border: 1px solid var(--border-dark); background: var(--surface-2); border-radius: var(--radius-control); font: inherit; color: inherit; }
+  button, input, select, textarea { min-width: 0; padding: 6px 9px; border: 1px solid var(--border-dark); background: var(--surface-2); border-radius: var(--radius-control); font: inherit; color: inherit; }
   button { cursor: pointer; }
   button:disabled { opacity: .55; cursor: default; }
   .table-scroll { overflow-x: auto; }
@@ -337,4 +439,5 @@
   .muted { color: var(--text-3); font-size: var(--fs-sm); }
   .error { color: var(--error); }
   .success { color: var(--success); }
+  .sources { margin: 0; padding-left: 20px; font-size: var(--fs-sm); }
 </style>

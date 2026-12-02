@@ -71,6 +71,13 @@ export function estateExpenseTotal(expenses: readonly EstateExpenseInput[]): num
   return centsToYuan(expenses.reduce((sum, entry) => sum + toCents(entry.amount), 0));
 }
 
+export function estateDistributionCosts(expenses: readonly EstateExpenseInput[], courtApproved?: number) {
+  const recordedRemuneration = estateExpenseTotal(expenses.filter((entry) => entry.kind === "administrator_fee"));
+  const remuneration = courtApproved ?? recordedRemuneration;
+  const otherCosts = estateExpenseTotal(expenses.filter((entry) => entry.kind !== "administrator_fee"));
+  return { remuneration, recordedRemuneration, total: centsToYuan(toCents(otherCosts) + toCents(remuneration)) };
+}
+
 function titleField(value: string, label: string): string {
   const title = value.trim();
   if (!title || title.length > 256) throw new Error(`请填写 1 至 256 字的${label}`);

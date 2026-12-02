@@ -3,10 +3,12 @@ import {
   allocateProRataCents,
   calculateAdministratorRemuneration,
   calculateClaimsDistribution,
+  calculateSupplementalDistribution,
   DISTRIBUTION_SHEET_COLUMNS,
   maskIdentityHint,
   normalizeClaimNatureLabel,
   toCents,
+  type SupplementalDistributionClaim,
 } from "./claims-distribution";
 
 describe("破产财产分配测算 · 辅助函数", () => {
@@ -86,6 +88,7 @@ describe("calculateClaimsDistribution · 法定清偿顺位与分平衡", () => 
       securedCollateralSurplus: 100_000,
       unmatchedSecuredCollateral: 0,
       unconfirmed: 0,
+      disputedReserve: 0,
       remainingGeneralEstate: 0,
       totalConfirmed: 1_850_000,
       totalAllocated: 1_400_000, // 400k 担保 + 1,000k 一般财产
@@ -296,7 +299,7 @@ test("逐笔担保优先按标签，再按名册或申报识别信息匹配，�
 test("争议债权全额进入分母且分项提存，账户缺失与不予确认分别处理", () => {
   const ordinary = { creditorName: "测试债权人", identityCode: "fixture party", claimNature: "ordinary", confirmedAmount: 100 };
   const result = calculateClaimsDistribution({
-    availableEstate: 200, bankruptcyCosts: 0,
+    availableEstate: 200, bankruptcyCosts: 0, reserveDisputedLitigation: false,
     payoutRosterIds: new Set(["creditor_roster:payee"]),
     claims: [
       { ...ordinary, rosterId: "creditor_roster:payee", submissionId: "claim_submission:a", portalStage: "objected", unconfirmedAmount: 75 },
@@ -314,4 +317,58 @@ test("争议债权全额进入分母且分项提存，账户缺失与不予确�
   expect(result.rows.find((row) => row.disposition === "payable")?.submission_ids).toEqual(["claim_submission:b"]);
   expect(result.rows.find((row) => row.disposition === "subordinated_zero")?.note).toContain("已确认劣后债权");
   expect(result.totals).toMatchObject({ unconfirmed: 195, totalConfirmed: 500, totalAllocated: 200 });
+});
+
+test("第119条默认将争议差额单列，已审定金额与无审定部分按同顺位参与试算", () => {
+  const result = calculateClaimsDistribution({
+    availableEstate: 100.01,
+    bankruptcyCosts: 0,
+    claims: [
+      { creditorName: "部分审定", identityCode: "PART", claimNature: "ordinary", confirmedAmount: 50, unconfirmedAmount: 50,
+        portalStage: "litigation_pending", submissionId: "claim_submission:part" },
+      { creditorName: "全额争议", identityCode: "OPEN", confirmedAmount: 0, unconfirmedAmount: 50, portalStage: "objected" },
+      { creditorName: "无异议", identityCode: "FINAL", claimNature: "ordinary", confirmedAmount: 50, unconfirmedAmount: 50, portalStage: "final" },
+    ],
+  });
+  expect(result.rows.map((row) => [row.creditor_name, row.confirmed_amount, row.allocated_amount, row.is_disputed_reserve]))
+    .toEqual(expect.arrayContaining([
+      ["部分审定", 50, 25.01, undefined], ["部分审定", 50, 25, true], ["全额争议", 50, 25, true], ["无异议", 50, 25, undefined],
+    ]));
+  for (const row of result.rows.filter((entry) => entry.is_disputed_reserve)) {
+    expect(row).toMatchObject({ disposition: "escrow_litigation", priority_tier: "第三顺位·普通" });
+    expect(row.note).toContain("第119条涉诉未决争议差额预留提存");
+  }
+  expect(result.totals).toMatchObject({ disputedReserve: 100, unconfirmed: 150, totalConfirmed: 200, totalAllocated: 100.01 });
+});
+
+test("追加资金精确分配到分，先补足职工与税款，再按普通债权未偿额分配", () => {
+  const claim: SupplementalDistributionClaim = {
+    identityHint: "尾号 —", creditorName: "普通", submissionIds: [], priorityTier: "第三顺位·普通", unpaidAmount: 1, canPay: true,
+  };
+  const result = calculateSupplementalDistribution(2.01, [
+    { ...claim, originalItemId: "ordinary1" },
+    { ...claim, originalItemId: "ordinary2", canPay: false },
+    { ...claim, originalItemId: "worker", priorityTier: "第一顺位·职工", unpaidAmount: 0.49 },
+    { ...claim, originalItemId: "tax", priorityTier: "第二顺位·税款", unpaidAmount: 0.51 },
+    { ...claim, originalItemId: "forfeited", priorityTier: "第一顺位·职工", forfeited: true, isDisputedReserve: true },
+    { ...claim, originalItemId: "secured", priorityTier: "担保优先" },
+  ]);
+  expect(result.rows.map((row) => [row.originalItemId, row.allocated_amount, row.disposition])).toEqual([
+    ["worker", 0.49, "payable"], ["tax", 0.51, "payable"], ["ordinary1", 0.51, "payable"], ["ordinary2", 0.5, "escrow_unclaimed"],
+  ]);
+  expect(result).toMatchObject({ allocatedAmount: 2.01, remainingPool: 0 });
+  expect(calculateSupplementalDistribution(5.01, [claim])).toMatchObject({ allocatedAmount: 1, remainingPool: 4.01 });
+});
+
+test("同笔败诉预留的担保差额及普通部分同时排除，已审定部分继续参加追加分配", () => {
+  const claim = {
+    creditorName: "部分审定", identityHint: "尾号 5012", submissionIds: ["claim_submission:part"], unpaidAmount: 10, canPay: true,
+  };
+  const { rows } = calculateSupplementalDistribution(15, [
+    { ...claim, priorityTier: "担保优先", isDisputedReserve: true, forfeited: true },
+    { ...claim, priorityTier: "第三顺位·普通", isDisputedReserve: true },
+    { ...claim, priorityTier: "第三顺位·普通" },
+  ]);
+  expect(rows).toEqual([expect.objectContaining({ allocated_amount: 10, disposition: "payable" })]);
+  expect(rows[0]?.is_disputed_reserve).toBeUndefined();
 });

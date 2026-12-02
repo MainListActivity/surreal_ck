@@ -1,6 +1,8 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import type { EmployeeClaimPublicityStatus } from "@surreal-ck/shared/claims-portal";
 import { roundCents } from "@surreal-ck/shared/claims-interest";
+import { centsToYuan, toCents } from "@surreal-ck/shared/claims-distribution";
+import { isBankruptcyDate } from "@surreal-ck/shared/bankruptcy-deadlines";
 import type { SurrealConn } from "./surreal";
 
 export const CASE_PROCEDURE_LABELS = {
@@ -34,6 +36,11 @@ export type BankruptcyCaseInput = {
   acceptance_date?: string;
   filing_deadline?: string;
   reorg_plan_deadline?: string;
+  reorg_order_date?: string;
+  first_meeting_date?: string;
+  claims_table_published_date?: string;
+  last_distribution_notice_date?: string;
+  court_approved_remuneration?: number;
   bankruptcy_declared_at?: string;
   require_partner_approval?: boolean;
 };
@@ -48,6 +55,7 @@ export type ProcedureConversion = {
 export type BankruptcyCase = BankruptcyCaseInput & {
   updated_at: DateTime;
   procedure_conversions?: ProcedureConversion[];
+  reorg_supervision_report?: string;
 };
 
 export type EmployeeClaimInput = {
@@ -87,10 +95,7 @@ export function liquidationConversionRuling(procedure: CaseProcedure): CourtRuli
 
 function dateField(value: string | undefined, label: string): string | undefined {
   if (!value) return undefined;
-  const date = new Date(`${value}T00:00:00Z`);
-  if (!/^\d{4}-\d{2}-\d{2}$/u.test(value) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
-    throw new Error(`请核对${label}`);
-  }
+  if (!isBankruptcyDate(value)) throw new Error(`请核对${label}`);
   return value;
 }
 
@@ -117,6 +122,14 @@ export async function saveBankruptcyCase(
     filing_deadline: dateField(input.filing_deadline, "申报截止日"),
     reorg_plan_deadline: dateField(input.reorg_plan_deadline, "重整计划提交期限"),
     bankruptcy_declared_at: dateField(input.bankruptcy_declared_at, "宣告破产日"),
+    ...("reorg_order_date" in input && { reorg_order_date: dateField(input.reorg_order_date, "裁定重整日") }),
+    ...("first_meeting_date" in input && { first_meeting_date: dateField(input.first_meeting_date, "第一次债权人会议日期") }),
+    ...("claims_table_published_date" in input && { claims_table_published_date: dateField(input.claims_table_published_date, "最近债权表公布日") }),
+    ...("last_distribution_notice_date" in input && { last_distribution_notice_date: dateField(input.last_distribution_notice_date, "最后分配公告日") }),
+    ...("court_approved_remuneration" in input && {
+      court_approved_remuneration: input.court_approved_remuneration === undefined ? undefined
+        : centsToYuan(toCents(input.court_approved_remuneration, "法院核定管理人报酬")),
+    }),
     ...(input.require_partner_approval !== undefined && {
       require_partner_approval: input.require_partner_approval,
     }),

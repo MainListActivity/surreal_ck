@@ -1,5 +1,7 @@
 import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
+import { loadBankruptcyDeadlineFacts, type BankruptcyDeadlineFacts } from "@surreal-ck/shared/bankruptcy-deadlines";
 import { loadBankruptcyCase, type BankruptcyCase, type CourtRulingType } from "./bankruptcy-case";
+import { isReorgApproval, isReorgProcedure } from "./reorg-execution";
 import type { SurrealConn } from "./surreal";
 
 export const CASE_STEP_KEYS = [
@@ -91,10 +93,11 @@ type WorkflowCounts = {
 export type CaseWorkflowDetails = WorkflowCounts & {
   caseRecord: BankruptcyCase | null;
   rulings: CourtRulingType[];
+  deadlineFacts?: BankruptcyDeadlineFacts | null;
 };
 
 export async function loadCaseWorkflowDetails(conn: Pick<SurrealConn, "query">): Promise<CaseWorkflowDetails> {
-  const [caseRecord, [counts], rulings] = await Promise.all([
+  const [caseRecord, [counts], rulings, deadlineFacts] = await Promise.all([
     loadBankruptcyCase(conn),
     conn.query<WorkflowCounts>(`RETURN [{
       employees: (SELECT VALUE count() FROM employee_claim GROUP ALL)[0] ?? 0,
@@ -106,6 +109,7 @@ export async function loadCaseWorkflowDetails(conn: Pick<SurrealConn, "query">):
       batchItems: (SELECT VALUE count() FROM distribution_batch_item GROUP ALL)[0] ?? 0
     }];`),
     conn.query<{ ruling_type: CourtRulingType }>("SELECT ruling_type FROM court_ruling GROUP BY ruling_type;"),
+    loadBankruptcyDeadlineFacts(conn),
   ]);
   return {
     caseRecord,
@@ -117,6 +121,7 @@ export async function loadCaseWorkflowDetails(conn: Pick<SurrealConn, "query">):
     pendingPayouts: counts?.pendingPayouts ?? 0,
     batchItems: counts?.batchItems ?? 0,
     rulings: rulings.map(({ ruling_type }) => ruling_type),
+    deadlineFacts,
   };
 }
 
@@ -192,6 +197,14 @@ function procedureSteps(progress: CreditorCaseProgress, details: CaseWorkflowDet
         primary: { action: "payout", label: "管理分配执行" },
         hint: "导出网银代发和法定提存清单，登记执行回单及法院终结裁定。",
       },
+      {
+        key: "outcome",
+        title: "结案与电子卷宗归档",
+        metric: hasRuling("closure") ? "已登记终结裁定" : "待登记终结裁定",
+        done: hasRuling("closure"),
+        primary: { action: "outcome", label: "汇总全案卷宗" },
+        hint: "汇总案件材料、履行记录与执行回单，导出全案工作报告及电子卷宗目录。",
+      },
     ];
   }
 
@@ -223,6 +236,21 @@ function procedureSteps(progress: CreditorCaseProgress, details: CaseWorkflowDet
       primary: { action: "outcome", label: "登记裁定与程序结果" },
       hint: "按法院裁定登记执行结果。收到终止程序并宣告破产裁定时，可直接衔接清算。",
     },
+    ...(isReorgProcedure(record.procedure_type) && details.rulings.some(isReorgApproval) ? [{
+      key: "distribution",
+      title: "重整清偿分期",
+      metric: "已生效计划",
+      done: false,
+      primary: { action: "distribution", label: "管理清偿分期" },
+      hint: "按法院批准的重整计划登记各组别、各期应清偿额及实付金额。",
+    }, {
+      key: "payout",
+      title: "重整履约监督",
+      metric: "已生效计划",
+      done: false,
+      primary: { action: "payout", label: "监督履约" },
+      hint: "跟进投资款到位、分期履约和违约情况，登记监督期报告。",
+    }] satisfies StepDraft[] : []),
   ];
 }
 

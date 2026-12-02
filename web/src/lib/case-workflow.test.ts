@@ -57,7 +57,7 @@ test("工作台步骤参数与首页跳转目标", () => {
 });
 
 
-test("重整、预重整、和解与清算各有八步，转换后保留共同进度与旧链接", () => {
+test("重整、预重整与和解保留共同进度，批准重整后开放监督步骤，清算可进入归档", () => {
   const progress = { ...empty, rosterSize: 3, publishedAnnouncements: 2, externalSubmitted: 2, publishedDecisions: 2 };
   const details: CaseWorkflowDetails = {
     caseRecord: {
@@ -74,6 +74,8 @@ test("重整、预重整、和解与清算各有八步，转换后保留共同�
   expect(initial[4]).toMatchObject({ state: "current", metric: "1 笔异议或诉讼未决" });
   const preReorg = caseWorkflowSteps(progress, { ...details, caseRecord: { ...details.caseRecord!, procedure_type: "pre_reorganization" } });
   expect(preReorg).toEqual(initial);
+  const approved = caseWorkflowSteps(progress, { ...details, rulings: ["reorg_cramdown"] });
+  expect(approved.slice(-2).map(({ key }) => key)).toEqual(["distribution", "payout"]);
   const conciliation = caseWorkflowSteps(progress, { ...details, caseRecord: { ...details.caseRecord!, procedure_type: "conciliation" } });
   expect(conciliation).toHaveLength(8);
   expect(conciliation[6]?.title).toContain("第97条");
@@ -83,10 +85,10 @@ test("重整、预重整、和解与清算各有八步，转换后保留共同�
     caseRecord: { ...details.caseRecord!, procedure_type: "liquidation" },
     rulings: ["reorg_to_liquidation"],
   });
-  expect(liquidation.map(({ key }) => key)).toEqual(["roster", "announce", "review", "claim-table", "meeting", "assets", "distribution", "payout"]);
+  expect(liquidation.map(({ key }) => key)).toEqual(["roster", "announce", "review", "claim-table", "meeting", "assets", "distribution", "payout", "outcome"]);
   expect(liquidation[0]?.metric).toBe(initial[1]?.metric);
   expect(liquidation[3]?.metric).toBe(initial[4]?.metric);
-  expect(resolveCaseStep(liquidation, "outcome")).toBe("roster");
+  expect(resolveCaseStep(liquidation, "outcome")).toBe("outcome");
   expect(resolveCaseStep(initial, "collect")).toBe("announce");
   expect(resolveCaseStep(initial, null)).toBe("case");
 });

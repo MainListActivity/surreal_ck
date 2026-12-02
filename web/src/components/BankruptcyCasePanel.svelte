@@ -53,8 +53,12 @@
   const dateFields = [
     ["acceptance_date", "裁定受理日"],
     ["filing_deadline", "申报截止日"],
+    ["first_meeting_date", "第一次债权人会议日期"],
+    ["claims_table_published_date", "最近债权表公布日"],
+    ["reorg_order_date", "裁定重整日"],
     ["reorg_plan_deadline", "重整计划提交期限"],
     ["bankruptcy_declared_at", "宣告破产日"],
+    ["last_distribution_notice_date", "最后分配公告日"],
   ] as const;
 
   async function load() {
@@ -188,6 +192,7 @@
             {#each dateFields as [key, label] (key)}
               <label>{label}<input type="date" bind:value={caseDraft[key]} /></label>
             {/each}
+            <label>法院核定管理人报酬（元）<input type="number" min="0" step="0.01" bind:value={caseDraft.court_approved_remuneration} /></label>
             <label class="choice"><input type="checkbox" bind:checked={caseDraft.require_partner_approval} />债权审查结论须经另一名管理人负责人复核签发</label>
             {#if caseRecord && caseRecord.procedure_type !== caseDraft.procedure_type}
               <label>程序转换日期<input type="date" required bind:value={convertedAt} /></label>
@@ -201,6 +206,7 @@
             <div><dt>程序类型</dt><dd>{CASE_PROCEDURE_LABELS[caseRecord.procedure_type]}</dd></div>
             <div><dt>债权结论复核签发</dt><dd>{caseRecord.require_partner_approval ? "已启用" : "未启用"}</dd></div>
             {#each dateFields as [key, label] (key)}<div><dt>{label}</dt><dd>{caseRecord[key] || "—"}</dd></div>{/each}
+            <div><dt>法院核定管理人报酬</dt><dd>{caseRecord.court_approved_remuneration?.toFixed(2) ?? "待登记"}</dd></div>
           </dl>
         {:else}
           <p>尚未建立案件主档。</p>

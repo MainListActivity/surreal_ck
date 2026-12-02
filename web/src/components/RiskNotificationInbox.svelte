@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from "svelte";
   import { Bell, Check, ExternalLink, MessageCircleQuestion, Sparkles, X } from "@lucide/svelte";
   import { getSurreal } from "$lib/surreal";
+  import { workspacePath } from "$lib/route";
   import OfficeDdlCard from "./OfficeDdlCard.svelte";
   import {
     loadClaimsReminderSettings,
@@ -254,7 +255,11 @@
                 <div><dt>检查时间</dt><dd>{formatTime(notification.checkedAt)}</dd></div>
               </dl>
               <div class="actions">
-                <button onclick={() => void openRecord(notification)}><ExternalLink size={12} />打开记录</button>
+                {#if notification.riskType === "statutory-deadline" && slug}
+                  <a href={workspacePath(slug, "case")}><ExternalLink size={12} />查看案件时限</a>
+                {:else}
+                  <button onclick={() => void openRecord(notification)}><ExternalLink size={12} />打开记录</button>
+                {/if}
                 <button onclick={() => onaskai?.(notification)}><Sparkles size={12} />问问吉吉</button>
                 <button onclick={() => void markResolved(notification)}><Check size={12} />已处理</button>
               </div>
@@ -298,6 +303,6 @@
   .option.selected { border-color: var(--primary); color: var(--primary); }
   .request-error { margin: 0 0 6px; color: var(--error); font-size: 11px; }
   .actions { display: flex; flex-wrap: wrap; gap: 5px; }
-  .actions button { display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-2); font-size: 11px; cursor: pointer; }
+  .actions button, .actions a { display: inline-flex; align-items: center; gap: 3px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 5px; background: var(--surface); color: var(--text-2); font-size: 11px; cursor: pointer; text-decoration: none; }
   .actions button:disabled { opacity: 0.5; cursor: default; }
 </style>
