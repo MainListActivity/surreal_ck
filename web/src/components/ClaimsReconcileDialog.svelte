@@ -12,6 +12,7 @@
     type SupplementFeeStatus,
     claimIdentityHint,
     formatClaimPortalTime,
+    formatClaimPrioritySummary,
     type ClaimItemDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { authFetch, OidcExpiredError } from "../lib/api";
@@ -871,7 +872,7 @@
                       <td class="num">{fmtAmount(item.principal)}</td>
                       <td class="num">{fmtAmount(item.fixed_interest)}</td>
                       <td class="num">{fmtAmount(item.penalty)}</td>
-                      <td>{item.priority_claim ?? "—"}</td>
+                      <td>{formatClaimPrioritySummary(item)}</td>
                       <td>{item.note ?? "—"}</td>
                     </tr>
                   {/each}

@@ -6,6 +6,7 @@ import {
   CLAIM_PROGRESS_EVENT_LABELS,
   claimReceiptNo,
   formatClaimPortalTime,
+  formatClaimPrioritySummary,
   type ClaimPortalSubmission,
 } from "@surreal-ck/shared/claims-portal";
 import type { ClaimsPortalService } from "./service";
@@ -43,7 +44,7 @@ function renderClaimItems(document: PDFKit.PDFDocument, submission: ClaimPortalS
   const rows = items.map((item, index) => {
     const label = `第 ${index + 1} 笔`;
     const title = value(item.title);
-    const priority = value(item.priority_claim);
+    const priority = formatClaimPrioritySummary(item);
     // 表格中的长文本转到表后，交由 PDFKit 正文自动分页。
     const titleFits = document.heightOfString(title, { width: widths[0] - 12 }) <= 100;
     const priorityFits = document.heightOfString(priority, { width: widths[5] - 12 }) <= 100;

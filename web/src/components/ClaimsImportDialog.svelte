@@ -25,11 +25,13 @@
   let {
     onclose,
     onopen,
+    onupdated,
     layout = "modal",
   }: {
     layout?: "modal" | "page";
     onclose?: () => void;
     onopen?: (workbookId: string) => void;
+    onupdated?: () => void;
   } = $props();
 
   type ImportKind = "roster" | "ledger";
@@ -168,6 +170,7 @@
         : await importEnterpriseLedger(conn, item.data, { mapping });
       lastResult = result;
       await workbooksStore.load();
+      onupdated?.();
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
