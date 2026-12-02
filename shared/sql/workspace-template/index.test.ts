@@ -835,8 +835,7 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("legal_result: $row.legal_result");
   });
   test("081：财产、费用与执行批次继承成员读权限、管理员写权限及网关隔离", async () => {
-    const migration = (await loadTemplateScripts()).at(-1);
-    expect(WORKSPACE_TEMPLATE_VERSION).toBe(81);
+    const migration = (await loadTemplateScripts()).find((script) => script.version === 81);
     expect(migration?.name).toBe("081-estate-assets-and-distribution.surql");
     const sql = migration?.sql ?? "";
     for (const table of ["estate_asset", "estate_expense", "distribution_batch_item"]) {
@@ -851,4 +850,19 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("'conciliation_to_liquidation'");
   });
 
+  test("082：会议文字记录与纪要成员可读、仅主持人可写、发言只追加且网关隔离", async () => {
+    const migration = (await loadTemplateScripts()).at(-1);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBe(82);
+    expect(migration?.name).toBe("082-meeting-notes.surql");
+    const sql = migration?.sql ?? "";
+    for (const table of ["meeting_note", "meeting_utterance"]) {
+      const permissions = sql.split(`DEFINE TABLE IF NOT EXISTS ${table} SCHEMAFULL PERMISSIONS`)[1]?.split(";")[0];
+      expect(permissions?.match(/IF session::ac\(\) = 'roster_meeting_gateway' \{ false \}/gu)).toHaveLength(2);
+      expect(permissions).toContain('fn::current_user().kind = "human"');
+    }
+    expect(sql).toContain("AND host = fn::current_user()");
+    expect(sql).toContain("AND note.host = fn::current_user()");
+    expect(sql).toContain("FOR update, delete NONE;");
+    expect(sql).toContain('ASSERT $value INSIDE ["none", "generating", "ready", "failed"]');
+  });
 });

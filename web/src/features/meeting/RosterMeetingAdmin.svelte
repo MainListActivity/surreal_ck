@@ -12,7 +12,7 @@
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
 
   let { slug, onhost, onend, onback }: {
-    slug: string; onhost: (room: string) => void; onend: (room: string | undefined) => void; onback: () => void;
+    slug: string; onhost: (room: string, title: string) => void; onend: (room: string | undefined) => void; onback: () => void;
   } = $props();
   const api = $derived(createRosterAdminApi(slug));
   type Preset = { key: string; label: string; sheet_key: string; check_mode?: "full" | "suffix4"; admission?: "direct" | "waiting" };
@@ -217,7 +217,7 @@
     moderation = active ?? undefined;
     meetings = meetings.map((item) => item.id === target.id ? { ...item, room_id: roomId } : item);
     nudgeLiveState();
-    onhost(roomId);
+    onhost(roomId, target.title);
   }
 
   function moderate(target: RosterMeeting, command: RosterMeetingCommand) {

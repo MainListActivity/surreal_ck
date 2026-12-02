@@ -618,7 +618,7 @@ export class PrivateMeetingSfu {
     const name = this.transcriptSpeaker(lease, speaker);
     const room = this.rooms.get(lease.roomId);
     room?.transcript?.setLive(speaker, "", "", this.now());
-    if (name && text && room?.transcript) room.transcript.append(name, text, this.now());
+    if (name && text && room?.transcript) room.transcript.append(name, text, this.now(), speaker);
   }
 
   startDailyRecording(actor: SfuActor, roomId: string) {

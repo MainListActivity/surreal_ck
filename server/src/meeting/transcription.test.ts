@@ -48,10 +48,13 @@ test("清理模型输出里的占位与引号", () => {
 
 test("房间文字只保留最近若干段，实时文字按发言人覆盖与清除", () => {
   const transcript = new RoomTranscript();
-  for (let index = 0; index < 405; index++) transcript.append("甲", `第${index}段`, index);
-  expect(transcript.latest).toBe(405);
-  expect(transcript.after(0)).toHaveLength(400);
-  expect(transcript.after(403).map((segment) => segment.seq)).toEqual([404, 405]);
+  for (let index = 0; index < 2_005; index++) transcript.append("甲", `第${index}段`, index, "PA_1");
+  expect(transcript.latest).toBe(2_005);
+  expect(transcript.after(0)).toHaveLength(2_000);
+  expect(transcript.after(2_003)).toEqual([
+    { seq: 2_004, speaker: "甲", text: "第2003段", at: 2_003, speakerId: "PA_1" },
+    { seq: 2_005, speaker: "甲", text: "第2004段", at: 2_004, speakerId: "PA_1" },
+  ]);
   transcript.setLive("PA_1", "甲", "各位", 10);
   transcript.setLive("PA_1", "甲", "各位债权人", 20);
   transcript.setLive("PA_2", "乙", "好", 15);

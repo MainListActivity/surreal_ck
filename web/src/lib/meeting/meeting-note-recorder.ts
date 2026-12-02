@@ -1,0 +1,124 @@
+/**
+ * 主持人端的会议文字记录器：开启转写后为本场会议建档，把轮询到的定稿发言按顺序写入数据库，
+ * 写失败的保留在队列里随下次轮询重试；参会人名单变化时同步到记录；结束时补齐结束时间并请求生成纪要。
+ */
+import type { MeetingNoteKind, MeetingNoteParticipant, UtteranceInput } from "./meeting-notes";
+
+export type RecorderStore = {
+  open(input: { room: string; kind: MeetingNoteKind; title: string; startedAt: Date; participants: MeetingNoteParticipant[] }): Promise<void>;
+  save(room: string, segments: readonly UtteranceInput[]): Promise<void>;
+  update(room: string, patch: { participants?: MeetingNoteParticipant[]; endedAt?: Date }): Promise<void>;
+  minutes(room: string): Promise<void>;
+};
+
+export type RecorderOptions = {
+  room: string;
+  kind: MeetingNoteKind;
+  title: string;
+  store: RecorderStore;
+  /** 保存状态提示；空串表示恢复正常。 */
+  onstatus: (message: string) => void;
+  now?: () => Date;
+};
+
+const BATCH = 100;
+
+export class MeetingNoteRecorder {
+  private opened?: Promise<void>;
+  private readonly queue: UtteranceInput[] = [];
+  private readonly saved = new Set<string>();
+  private flushing?: Promise<void>;
+  private readonly people = new Map<string, MeetingNoteParticipant>();
+  private peopleKey = "";
+  private syncedPeople = "";
+  private failed = false;
+
+  constructor(private readonly options: RecorderOptions) {}
+
+  private now(): Date {
+    return this.options.now?.() ?? new Date();
+  }
+
+  private ensure(): Promise<void> {
+    this.opened ??= this.options.store.open({
+      room: this.options.room, kind: this.options.kind, title: this.options.title, startedAt: this.now(),
+      participants: [...this.people.values()],
+    }).then(() => { this.syncedPeople = this.peopleKey; }, (error: unknown) => {
+      this.opened = undefined;
+      throw error;
+    });
+    return this.opened;
+  }
+
+  /** 开启转写时调用；失败会在下次 flush 时重试。 */
+  start(): void {
+    void this.flush();
+  }
+
+  /** 登记参会人（含发言人）；名单有变化时随下次 flush 写回。 */
+  participants(list: readonly MeetingNoteParticipant[]): void {
+    for (const person of list) {
+      const known = this.people.get(person.id);
+      if (!known || (known.role === "speaker" && person.role !== "speaker") || known.name !== person.name) {
+        this.people.set(person.id, known && person.role === "speaker" ? { ...person, role: known.role } : person);
+      }
+    }
+    this.peopleKey = JSON.stringify([...this.people.values()].sort((a, b) => a.id.localeCompare(b.id)));
+  }
+
+  add(segments: readonly UtteranceInput[]): void {
+    for (const segment of segments) {
+      const key = `${segment.at}:${segment.seq}`;
+      if (this.saved.has(key) || this.queue.some((item) => `${item.at}:${item.seq}` === key)) continue;
+      this.queue.push(segment);
+      if (segment.speakerId) this.participants([{ id: segment.speakerId, name: segment.speaker, role: "speaker" }]);
+    }
+    void this.flush();
+  }
+
+  get pending(): number {
+    return this.queue.length;
+  }
+
+  /** 把队列写入数据库；并发调用合并为一次。 */
+  flush(): Promise<void> {
+    this.flushing ??= this.drain().finally(() => { this.flushing = undefined; });
+    return this.flushing;
+  }
+
+  private async drain(): Promise<void> {
+    try {
+      await this.ensure();
+      while (this.queue.length) {
+        const batch = this.queue.slice(0, BATCH);
+        await this.options.store.save(this.options.room, batch);
+        this.queue.splice(0, batch.length);
+        for (const item of batch) this.saved.add(`${item.at}:${item.seq}`);
+      }
+      if (this.peopleKey && this.peopleKey !== this.syncedPeople) {
+        const key = this.peopleKey;
+        await this.options.store.update(this.options.room, { participants: [...this.people.values()] });
+        this.syncedPeople = key;
+      }
+      if (this.failed) this.options.onstatus("");
+      this.failed = false;
+    } catch {
+      this.failed = true;
+      this.options.onstatus("文字记录暂未保存，正在重试；请勿关闭页面。");
+    }
+  }
+
+  /** 会议结束或停止转写：写完剩余发言、记下结束时间，再请服务端生成纪要。 */
+  async finish(): Promise<"requested" | "empty" | "failed"> {
+    await this.flush();
+    if (this.queue.length || !this.opened) return "failed";
+    try {
+      await this.options.store.update(this.options.room, { endedAt: this.now() });
+      await this.options.store.minutes(this.options.room);
+      return "requested";
+    } catch (error) {
+      // 刷新页面后本地没有已存计数，是否有发言以服务端判断为准（409 = 尚无转写文字）。
+      return (error as { status?: unknown } | null)?.status === 409 ? "empty" : "failed";
+    }
+  }
+}

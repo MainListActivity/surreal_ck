@@ -45,10 +45,12 @@ const EnvSchema = z.object({
   MEETING_TRANSCRIBE_LANGUAGE: z.preprocess((v) => v === "" ? undefined : v, z.string().regex(/^[A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?$/u).default("zh-CN")),
   MEETING_OPENAI_API_KEY: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).optional()),
   MEETING_OPENAI_TRANSCRIBE_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).default("gpt-live-transcribe")),
-  /** 单行服务账号 JSON（需 Vertex AI User 角色）；project_id 取自其中。 */
+  /** 服务账号 JSON 的 base64（也接受单行 JSON；需 Vertex AI User 角色）；project_id 取自其中。 */
   MEETING_GOOGLE_SA_JSON: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).optional()),
   MEETING_GOOGLE_LOCATION: z.preprocess((v) => v === "" ? undefined : v, z.string().regex(/^[a-z0-9-]+$/u).default("global")),
   MEETING_GOOGLE_TRANSCRIBE_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).default("gemini-3.5-transcribe-live")),
+  /** 生成会议纪要的 Vertex Gemini 模型，凭据同 MEETING_GOOGLE_SA_JSON。 */
+  MEETING_MINUTES_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().regex(/^[a-z0-9.-]+$/u).default("gemini-3.5-flash")),
   MEETING_ROSTER_PEPPER: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),

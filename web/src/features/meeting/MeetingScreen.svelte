@@ -19,6 +19,7 @@
   import { LEGACY_MEETING_MESH_LIMIT } from "@surreal-ck/shared/meeting-sfu";
   import GuestHostPanel from "./GuestHostPanel.svelte";
   import RosterMeetingAdmin from "./RosterMeetingAdmin.svelte";
+  import MeetingNotes from "./MeetingNotes.svelte";
   import { getSurreal } from "../../lib/surreal";
   import { getCurrentWorkspace } from "../../lib/workspace-store.svelte";
   import { loadMembers, type WorkspaceMember } from "../../lib/members-data";
@@ -97,6 +98,7 @@
   const dailyCreateDisabled = $derived(availability.daily === "disabled");
   const availabilityNotice = $derived(meetingAvailabilityNotice(availability, workspace?.role === "admin"));
   let rosterHostRoom = $state("");
+  let rosterHostTitle = $state("");
 
   let controller: MeetingController | null = null;
   let unsubscribe: (() => void) | null = null;
@@ -398,13 +400,13 @@
     <PrivateMeeting initialRoom={sfuInitialRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats} onback={returnToTeamMeeting} />
   {:else if rosterOpen && workspace?.role === "admin" && workspace.slug}
     {#key workspace.slug}
-      <RosterMeetingAdmin slug={workspace.slug} onhost={(room) => void openPrivateMeeting(room)}
+      <RosterMeetingAdmin slug={workspace.slug} onhost={(room, title) => { rosterHostTitle = title; void openPrivateMeeting(room); }}
         onend={(room) => { if (room === rosterHostRoom) rosterHostRoom = ""; }}
         onback={() => { rosterOpen = false; rosterHostRoom = ""; }} />
       {#if rosterHostRoom && PrivateMeeting}
         {#key rosterHostRoom}
           <PrivateMeeting initialRoom={rosterHostRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats}
-            rosterManaged onback={() => { rosterHostRoom = ""; }} />
+            rosterManaged meetingTitle={rosterHostTitle} onback={() => { rosterHostRoom = ""; }} />
         {/key}
       {/if}
       {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
@@ -480,6 +482,7 @@
         <button onclick={() => void openPrivateMeeting()}>创建或加入私有大会</button>
       {/if}
     </details>
+    <MeetingNotes />
     {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
   {:else if stage === "prejoin"}
     <header class="head">

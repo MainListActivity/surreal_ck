@@ -41,6 +41,7 @@ import { configuredMeetingEvidence } from "./meeting/evidence-archive";
 import { configuredTrackRecording } from "./meeting/evidence-recording";
 import { RosterMeetingService } from "./meeting/roster";
 import { createMeetingV2Routes } from "./routes/meeting-v2";
+import { createMeetingNotesRoutes } from "./routes/meeting-notes";
 import { createWorkspaceRoutes } from "./routes/workspaces";
 import {
   createAuthRoutes,
@@ -498,6 +499,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       service: roster, workspaceScope,
     }))
     .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser }))
+    .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createInternalAiIdentityRoutes({ db: async () => getRootDatabaseSession("_system"), requireUser: options.requireUser?.() }))
     .route("/", createContentReaderRoutes({
       exchange: options.contentReaderExchange ?? createContentReaderExchangeHandler({ rolloutGates }),

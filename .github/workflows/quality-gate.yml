@@ -96,6 +96,7 @@ jobs:
         run: |
           set -euo pipefail
           "$SURREAL_BINARY" validate shared/sql/workspace-template/081-estate-assets-and-distribution.surql
+          "$SURREAL_BINARY" validate shared/sql/workspace-template/082-meeting-notes.surql
           export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
           "$SURREAL_BINARY" start --no-banner --log none --allow-all --bind 127.0.0.1:18000 \
             --user "$LOCAL_SURREAL_ROOT_USER" --pass "$LOCAL_SURREAL_ROOT_PASS" memory >/dev/null 2>&1 &
@@ -106,9 +107,11 @@ jobs:
             sleep 0.1
           done
           curl -fsS http://127.0.0.1:18000/health >/dev/null
-          pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts --preload ./test/setup-env.ts
+          pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts \
+            ./src/db/meeting-notes.integration.test.ts --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
-            ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts
+            ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
+            ./src/lib/meeting/meeting-notes.integration.test.ts
 
       - name: Install Python 3.10 for production maintenance tests
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0

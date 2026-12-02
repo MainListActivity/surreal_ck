@@ -15,9 +15,15 @@
   import { MeetingTranscriber } from "../../lib/meeting/meeting-transcriber";
   import { TranscriptSocket } from "../../lib/meeting/transcript-socket";
   import { transcriptToText } from "../../lib/meeting/transcript-text";
+  import { MeetingNoteRecorder } from "../../lib/meeting/meeting-note-recorder";
+  import {
+    defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, type MeetingNoteParticipant,
+  } from "../../lib/meeting/meeting-notes";
 
-  let { initialRoom, initialSeats, maxSeats, onback, rosterManaged = false }: {
+  let { initialRoom, initialSeats, maxSeats, onback, rosterManaged = false, meetingTitle = "" }: {
     initialRoom: string; initialSeats: number; maxSeats: number; onback: () => void; rosterManaged?: boolean;
+    /** 名册会议标题，作为会议记录的默认名称。 */
+    meetingTitle?: string;
   } = $props();
   let inputId = $state("");
   let seats = $state(10);
@@ -54,6 +60,12 @@
   let transcriptSocket: TranscriptSocket | undefined;
   let transcriptPoller: AdaptivePoller | undefined;
   let transcriptSeq = 0;
+  // 会议记录：主持人端把定稿发言写入工作区数据库，结束时请求生成 AI 纪要。
+  let recorder: MeetingNoteRecorder | undefined;
+  let noting = $state(false);
+  let noteStatus = $state("");
+  let noteTitle = $state("");
+  let noteContext = $state("");
 
   let room: Room | undefined;
   let destroyed = false;
@@ -115,6 +127,7 @@
   function addSegments(list: MeetingTranscriptSegment[]) {
     const fresh = list.filter((segment) => segment.seq > transcriptSeq && !segments.some((item) => item.seq === segment.seq));
     if (!fresh.length) return;
+    if (role === "host") recorder?.add(fresh);
     segments = [...segments, ...fresh].sort((a, b) => a.seq - b.seq).slice(-400);
     transcriptSeq = Math.max(transcriptSeq, ...fresh.map((segment) => segment.seq));
     queueMicrotask(() => transcriptList?.lastElementChild?.scrollIntoView({ block: "nearest" }));
@@ -132,6 +145,7 @@
         if (room !== current) return;
         transcribing = state.transcribing;
         addSegments(state.segments);
+        if (recorder?.pending) void recorder.flush();
         liveLines = transcribing ? state.live ?? [] : [];
         if (!transcribing && transcriber) stopTranscriber();
         // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
@@ -141,9 +155,58 @@
     transcriptPoller.restart();
   }
 
+  function noteParticipants(): MeetingNoteParticipant[] {
+    return attendees.filter((person) => !person.revoked).map((person) => ({ id: person.id, name: person.name, role: person.role }));
+  }
+
+  /** 主持人开启（或恢复）转写时为本场会议建档。 */
+  function ensureRecorder(id: string) {
+    if (role !== "host" || recorder) return;
+    const conn = getSurreal();
+    const kind = rosterManaged ? "roster" : "private";
+    noteTitle ||= meetingTitle.trim() || defaultNoteTitle(kind, new Date());
+    recorder = new MeetingNoteRecorder({
+      room: id, kind, title: noteTitle,
+      onstatus: (message) => { noteStatus = message; },
+      store: {
+        open: (input) => openMeetingNote(conn, input),
+        save: (room, list) => saveUtterances(conn, room, list),
+        update: (room, patch) => updateMeetingNote(conn, room, patch),
+        minutes: requestMinutes,
+      },
+    });
+    recorder.participants(noteParticipants());
+    recorder.start();
+    noting = true;
+  }
+
+  async function saveNoteMeta() {
+    const current = recorder;
+    if (!current || !roomId) return;
+    await current.flush();
+    await updateMeetingNote(getSurreal(), roomId, { title: noteTitle.trim() || defaultNoteTitle(rosterManaged ? "roster" : "private", new Date()), context: noteContext })
+      .then(() => { noteStatus = ""; }, () => { noteStatus = "会议名称或背景未能保存，请稍后再改一次。"; });
+  }
+
+  /** 停止转写或结束会议：取回最后的定稿、写完记录并请求生成纪要。 */
+  async function finishNote(id: string) {
+    const current = recorder;
+    if (!current) return;
+    recorder = undefined;
+    noting = false;
+    // 还有人「正在说」时，最后一句的定稿通常在几秒内到达，稍等再取。
+    if (liveLines.length) await new Promise((resolve) => setTimeout(resolve, 4_000));
+    const last = await meetingSfuApi.transcript(id, transcriptSeq).catch(() => undefined);
+    if (last) current.add(last.segments);
+    const result = await current.finish();
+    if (result === "requested") feedback = "会议纪要正在生成，稍后可在「会议记录」中查看。";
+    else if (result === "failed") error = "部分文字记录未能保存或纪要请求失败，可稍后在「会议记录」中重新生成。";
+  }
+
   function startTranscriber(current: Room, id: string) {
     stopTranscriber();
     transcriptError = "";
+    ensureRecorder(id);
     const socket = new TranscriptSocket({
       ticket: async () => (await meetingSfuApi.transcriptTicket(id)).ticket,
       url: transcriptStreamUrl,
@@ -167,6 +230,7 @@
     const current = room;
     if (!current) return;
     const id = roomId;
+    if (!active) await finishNote(id);
     const state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
     if (room !== current) return;
     transcribing = state.transcribing === true;
@@ -254,6 +318,7 @@
       })
       .on(RoomEvent.Disconnected, (reason) => {
         if (room !== current || status === "idle") return;
+        if (reason === DisconnectReason.ROOM_DELETED && recorder) void finishNote(id);
         disconnect();
         if (reason === DisconnectReason.ROOM_DELETED || reason === DisconnectReason.PARTICIPANT_REMOVED
           || reason === DisconnectReason.DUPLICATE_IDENTITY) {
@@ -337,6 +402,10 @@
     transcriptPoller = undefined;
     stopTranscriber();
     transcribing = false;
+    // 主持人离开但未结束会议：写完已收到的发言，回来续记时沿用同一份记录。
+    if (recorder) void recorder.flush();
+    recorder = undefined;
+    noting = false;
     const current = room;
     room = undefined;
     status = "idle";
@@ -361,7 +430,10 @@
   async function refreshAttendees() {
     const current = room;
     const list = await meetingSfuApi.list(roomId).catch(() => undefined);
-    if (list && room === current) attendees = list;
+    if (list && room === current) {
+      attendees = list;
+      recorder?.participants(noteParticipants());
+    }
   }
 
   function syncDevices(current: Room) {
@@ -451,7 +523,7 @@
     {/if}
   {:else}
     {#if recording}<p class="recording" role="status">● 存证录制中</p>{/if}
-    {#if transcribing}<p class="transcribing" role="status">AI 实时转写中 · 发言会被转写为文字</p>{/if}
+    {#if transcribing}<p class="transcribing" role="status">AI 实时转写中 · 发言会被转写为文字并保存为会议记录</p>{/if}
     <p aria-live="polite">{status === "reconnecting" ? "网络变化，正在自动重连…" : "已连接 · 私有媒体"}{role === "listener" ? " · 只听" : role === "cohost" ? " · 协办人（仅可共享屏幕）" : ""}</p>
     <div class="media">
       {#each tracks as track (track)}
@@ -483,7 +555,7 @@
           <button aria-pressed="true" disabled={busy} onclick={() => void run(() => changeTranscription(false))}>停止实时转写</button>
         {:else}
           <button disabled={busy} onclick={() => {
-            if (window.confirm("开启后，参会人的发言会实时发送至 AI 模型转写为文字，所有参会人都会看到提示；音频不保存。确认开启？")) {
+            if (window.confirm("开启后，参会人的发言会实时发送至 AI 模型转写为文字，所有参会人都会看到提示。转写文字会保存到本工作区的「会议记录」，会后自动生成 AI 会议纪要；音频不保存。确认开启？")) {
               void run(() => changeTranscription(true));
             }
           }}>开启实时转写</button>
@@ -502,7 +574,11 @@
       {/if}
       <button class="danger" onclick={disconnect}>离开</button>
       {#if role === "host" && !rosterManaged}
-        <button disabled={busy} onclick={() => void run(async () => { await meetingSfuApi.end(roomId); disconnect(); })}>结束大会</button>
+        <button disabled={busy} onclick={() => void run(async () => {
+          await finishNote(roomId);
+          await meetingSfuApi.end(roomId);
+          disconnect();
+        })}>结束大会</button>
       {/if}
     </div>
     {#if transcribing || segments.length}
@@ -513,6 +589,17 @@
           {#if segments.length}<button type="button" onclick={downloadTranscript}>下载文字记录</button>{/if}
         </header>
         {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError}</p>{/if}
+        {#if noteStatus && role === "host"}<p class="transcript-error" role="alert">{noteStatus}</p>{/if}
+        {#if noting && role === "host"}
+          <details class="note-meta">
+            <summary>文字记录会保存到「会议记录」，结束后自动生成 AI 纪要 · 补充会议名称与背景</summary>
+            <label>会议名称 <input maxlength="200" bind:value={noteTitle} onchange={() => void saveNoteMeta()} /></label>
+            <label>背景与议程
+              <textarea rows="3" maxlength="4000" bind:value={noteContext} onchange={() => void saveNoteMeta()}
+                placeholder="例如：讨论债权审查进度与第二次债权人会议准备；可写下会上会提到的人名、公司名和专有名词，帮助 AI 准确理解。"></textarea>
+            </label>
+          </details>
+        {/if}
         {#if segments.length || liveLines.length}
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
@@ -618,5 +705,9 @@
   .transcript-error { color: var(--error); }
   .transcript li.live p { color: var(--text-2); }
   .transcript li.live .meta span { color: var(--text-3); font-size: var(--fs-xs, 12px); }
+  .note-meta { display: grid; gap: 0.5rem; font-size: var(--fs-sm); color: var(--text-2); }
+  .note-meta summary { cursor: pointer; }
+  .note-meta label { display: grid; gap: 0.3rem; }
+  .note-meta input, .note-meta textarea { width: 100%; font: inherit; }
   li { margin-block: 0.4rem; color: var(--text-2); }
 </style>
