@@ -12,6 +12,7 @@ import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease } from "../meeting/sfu";
+import { TRANSCRIPT_MAX_BYTES, transcribeWav } from "../meeting/transcription";
 import { requireOidc } from "../middleware/oidc";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -86,7 +87,18 @@ function resolveConfig(config: Config) {
 export function createPrivateMeetingSfu(config: Config = env, recordTrack?: ConstructorParameters<typeof PrivateMeetingSfu>[3],
   startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4]): PrivateMeetingSfu | undefined {
   const resolved = resolveConfig(config);
-  return resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily);
+  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily);
+  sfu?.setTranscriber(meetingTranscriberFromEnv());
+  return sfu;
+}
+
+/** AI 网关与密钥齐备、且模型未设为 off 时才开放会议转写。 */
+export function meetingTranscriberFromEnv(
+  source: Pick<ServerEnv, "AI_BASE_URL" | "AI_API_KEY" | "MEETING_TRANSCRIBE_MODEL"> = env,
+) {
+  const { AI_BASE_URL: baseUrl, AI_API_KEY: apiKey, MEETING_TRANSCRIBE_MODEL: model } = source;
+  if (!baseUrl || !apiKey || !model || model === "off") return undefined;
+  return (wav: Uint8Array) => transcribeWav({ baseUrl, apiKey, model }, wav);
 }
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -204,7 +216,9 @@ export function createMeetingSfuRoutes({
         return c.body(null, 204);
       },
     )
-    .get(`${apiPath}/availability`, requireUser(), (c) => c.json({ enabled: Boolean(sfu), maxSeats: resolved?.maxSeats ?? 0 }))
+    .get(`${apiPath}/availability`, requireUser(), (c) => c.json({
+      enabled: Boolean(sfu), maxSeats: resolved?.maxSeats ?? 0, transcription: Boolean(sfu?.transcriptionAvailable),
+    }))
     .post(`${apiPath}/rooms`, requireUser(), authenticate, async (c) => {
       const options = validate(newRoom, await c.req.json().catch(() => null));
       if (options.seats > PRIVATE_MEETING_MAX_SEATS) {
@@ -238,6 +252,30 @@ export function createMeetingSfuRoutes({
       c.json(await requireSfu().startDailyRecording(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
     .delete(`${apiPath}/rooms/:roomId/recording`, requireUser(), authenticate, async (c) =>
       c.json(await requireSfu().stopDailyRecording(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    .get(`${apiPath}/rooms/:roomId/transcript`, requireUser(), authenticate, (c) => {
+      const after = Number(c.req.query("after") ?? 0);
+      return c.json(requireSfu().transcript(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")),
+        Number.isSafeInteger(after) && after > 0 ? after : 0));
+    })
+    .post(`${apiPath}/rooms/:roomId/transcription`, requireUser(), authenticate, (c) =>
+      c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), true)))
+    .delete(`${apiPath}/rooms/:roomId/transcription`, requireUser(), authenticate, (c) =>
+      c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), false)))
+    .post(
+      `${apiPath}/rooms/:roomId/transcription/segments`,
+      requireUser(),
+      bodyLimit({
+        maxSize: TRANSCRIPT_MAX_BYTES,
+        onError: () => { throw new HttpError(413, "meeting-transcript-too-large", "音频段过长"); },
+      }),
+      authenticate,
+      async (c) => {
+        const speaker = c.req.query("speaker") ?? "";
+        if (!speaker || speaker.length > 256) throw new HttpError(400, "meeting-transcript-speaker", "发言人不在本场会议中");
+        const wav = new Uint8Array(await c.req.arrayBuffer());
+        return c.json(await requireSfu().transcribe(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), speaker, wav));
+      },
+    )
     .post(`${apiPath}/rooms/:roomId/credentials`, requireUser(), bodyLimit({ maxSize: 256 }), authenticate, async (c) => {
       const actor = actors.get(c.req.raw)!;
       const consent = z.strictObject({ consent: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;

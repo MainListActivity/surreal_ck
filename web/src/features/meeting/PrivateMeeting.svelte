@@ -8,7 +8,11 @@
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { fetchMeetingIce } from "../../lib/meeting/ice";
-  import { meetingSfuApi, selectedMeetingSubscriptions, SfuRequestError, type MeetingRecordingState } from "../../lib/meeting/sfu";
+  import {
+    meetingSfuApi, selectedMeetingSubscriptions, SfuRequestError, type MeetingRecordingState, type MeetingTranscriptSegment,
+  } from "../../lib/meeting/sfu";
+  import { MeetingTranscriber } from "../../lib/meeting/meeting-transcriber";
+  import { transcriptToText } from "../../lib/meeting/transcript-text";
 
   let { initialRoom, initialSeats, maxSeats, onback, rosterManaged = false }: {
     initialRoom: string; initialSeats: number; maxSeats: number; onback: () => void; rosterManaged?: boolean;
@@ -37,6 +41,15 @@
   let inviteSubject = $state("");
   let inviteRole = $state<"speaker" | "listener">("listener");
   const mobile = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+  // 实时转写：主持人浏览器采集各发言人音轨上传，所有参会成员轮询读取文字。
+  let transcriptionAvailable = $state(false);
+  let transcribing = $state(false);
+  let segments = $state<MeetingTranscriptSegment[]>([]);
+  let transcriptError = $state("");
+  let transcriptList = $state<HTMLOListElement>();
+  let transcriber: MeetingTranscriber | undefined;
+  let transcriptPoller: AdaptivePoller | undefined;
+  let transcriptSeq = 0;
 
   let room: Room | undefined;
   let destroyed = false;
@@ -76,6 +89,89 @@
       if (publication.isDesired !== subscribe) publication.setSubscribed(subscribe);
     }
     tracks = publications.flatMap((p) => wanted.has(p.trackSid) && p.track ? [p.track] : []);
+    syncTranscriber(current);
+  }
+
+  /** 主持人端：本人麦克风 + 已订阅的他人麦克风，各作为一位发言人交给转写器。 */
+  function syncTranscriber(current: Room) {
+    if (!transcriber || room !== current) return;
+    const sources: { speaker: string; track: MediaStreamTrack }[] = [];
+    const own = current.localParticipant.getTrackPublication(Track.Source.Microphone)?.track?.mediaStreamTrack;
+    if (own && current.localParticipant.isMicrophoneEnabled) sources.push({ speaker: current.localParticipant.identity, track: own });
+    for (const person of current.remoteParticipants.values()) {
+      const publication = person.getTrackPublication(Track.Source.Microphone);
+      const track = publication && !publication.isMuted ? publication.track?.mediaStreamTrack : undefined;
+      if (track) sources.push({ speaker: person.identity, track });
+    }
+    void transcriber.sync(sources).catch(() => {
+      transcriptError = "浏览器无法采集会议音频，实时转写已暂停。";
+    });
+  }
+
+  function addSegments(list: MeetingTranscriptSegment[]) {
+    const fresh = list.filter((segment) => segment.seq > transcriptSeq && !segments.some((item) => item.seq === segment.seq));
+    if (!fresh.length) return;
+    segments = [...segments, ...fresh].sort((a, b) => a.seq - b.seq).slice(-400);
+    transcriptSeq = Math.max(transcriptSeq, ...fresh.map((segment) => segment.seq));
+    queueMicrotask(() => transcriptList?.lastElementChild?.scrollIntoView({ block: "nearest" }));
+  }
+
+  function startTranscriptPoller(current: Room, id: string) {
+    transcriptPoller?.destroy();
+    segments = [];
+    transcriptSeq = 0;
+    transcriptPoller = createAdaptivePoller({
+      getIntervalMs: () => status !== "connected" ? null : transcribing ? 2_500 : 15_000,
+      refresh: async () => {
+        const state = await meetingSfuApi.transcript(id, transcriptSeq);
+        if (room !== current) return;
+        transcribing = state.transcribing;
+        addSegments(state.segments);
+        if (!transcribing && transcriber) stopTranscriber();
+        // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
+        if (transcribing && !transcriber && role === "host") startTranscriber(current, id);
+      },
+    });
+    transcriptPoller.restart();
+  }
+
+  function startTranscriber(current: Room, id: string) {
+    transcriber?.stop();
+    transcriptError = "";
+    transcriber = new MeetingTranscriber(async (speaker, wav) => {
+      const { segment } = await meetingSfuApi.transcribe(id, speaker, wav);
+      if (room === current && segment) addSegments([segment]);
+    }, (cause) => {
+      if (room !== current) return;
+      transcriptError = cause instanceof SfuRequestError ? cause.message : "部分发言转写失败，已继续转写后续发言。";
+    });
+    syncTranscriber(current);
+  }
+
+  function stopTranscriber() {
+    transcriber?.stop();
+    transcriber = undefined;
+  }
+
+  async function changeTranscription(active: boolean) {
+    const current = room;
+    if (!current) return;
+    const id = roomId;
+    const state = await (active ? meetingSfuApi.startTranscription(id) : meetingSfuApi.stopTranscription(id));
+    if (room !== current) return;
+    transcribing = state.transcribing === true;
+    if (transcribing) startTranscriber(current, id);
+    else stopTranscriber();
+    transcriptPoller?.restart();
+  }
+
+  function downloadTranscript() {
+    const blob = new Blob([transcriptToText(segments)], { type: "text/plain;charset=utf-8" });
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = `会议转写-${new Date().toISOString().slice(0, 10)}.txt`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 0);
   }
 
   function attach(element: HTMLMediaElement, track: RemoteTrack) {
@@ -181,6 +277,7 @@
     status = "connected";
     reconcile(current);
     refreshTimer = setInterval(() => { void refreshLease(); }, 30_000);
+    startTranscriptPoller(current, id);
     if (!rosterManaged && !state.consentRequired && !recordingStopped) {
       recordingPoller = createAdaptivePoller({
         getIntervalMs: () => status === "connected" && !recordingStopped ? 15_000 : null,
@@ -193,6 +290,9 @@
       recordingPoller.restart();
     }
     if (role === "host") {
+      void meetingSfuApi.availability().then((info) => {
+        if (room === current) transcriptionAvailable = info.transcription === true;
+      }).catch(() => undefined);
       if (!rosterManaged) void refreshAttendees();
       void loadMemberRows(getSurreal()).then((rows) => {
         if (room === current) contacts = rows.flatMap(({ subject, ...member }) => subject ? [{ ...member, subject }] : []);
@@ -202,6 +302,7 @@
 
   function applyRecording(state: MeetingRecordingState) {
     recording = state.recording;
+    if (state.transcribing !== undefined) transcribing = state.transcribing;
     recordingStopped = state.stopped === true;
     consentRequired = state.consentRequired;
   }
@@ -222,6 +323,10 @@
     refreshTimer = undefined;
     recordingPoller?.destroy();
     recordingPoller = undefined;
+    transcriptPoller?.destroy();
+    transcriptPoller = undefined;
+    stopTranscriber();
+    transcribing = false;
     const current = room;
     room = undefined;
     status = "idle";
@@ -267,7 +372,10 @@
       } catch {
         throw new Error("无法启用设备，请检查浏览器权限及主持人授权");
       } finally {
-        if (room === current) syncDevices(current);
+        if (room === current) {
+          syncDevices(current);
+          syncTranscriber(current);
+        }
       }
     });
   }
@@ -333,6 +441,7 @@
     {/if}
   {:else}
     {#if recording}<p class="recording" role="status">● 存证录制中</p>{/if}
+    {#if transcribing}<p class="transcribing" role="status">AI 实时转写中 · 发言会被转写为文字</p>{/if}
     <p aria-live="polite">{status === "reconnecting" ? "网络变化，正在自动重连…" : "已连接 · 私有媒体"}{role === "listener" ? " · 只听" : role === "cohost" ? " · 协办人（仅可共享屏幕）" : ""}</p>
     <div class="media">
       {#each tracks as track (track)}
@@ -359,6 +468,17 @@
           }}>开始录制</button>
         {/if}
       {/if}
+      {#if role === "host" && transcriptionAvailable}
+        {#if transcribing}
+          <button aria-pressed="true" disabled={busy} onclick={() => void run(() => changeTranscription(false))}>停止实时转写</button>
+        {:else}
+          <button disabled={busy} onclick={() => {
+            if (window.confirm("开启后，参会人的发言会实时发送至 AI 模型转写为文字，所有参会人都会看到提示；音频不保存。确认开启？")) {
+              void run(() => changeTranscription(true));
+            }
+          }}>开启实时转写</button>
+        {/if}
+      {/if}
       {#if needsAudio}
         <button onclick={() => void run(() => room?.startAudio() ?? Promise.resolve())}>开启声音</button>
       {/if}
@@ -375,6 +495,28 @@
         <button disabled={busy} onclick={() => void run(async () => { await meetingSfuApi.end(roomId); disconnect(); })}>结束大会</button>
       {/if}
     </div>
+    {#if transcribing || segments.length}
+      <section class="transcript" aria-labelledby="transcript-title">
+        <header>
+          <h3 id="transcript-title">实时转写</h3>
+          <span class="hint">AI 生成，仅供参考</span>
+          {#if segments.length}<button type="button" onclick={downloadTranscript}>下载文字记录</button>{/if}
+        </header>
+        {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError}</p>{/if}
+        {#if segments.length}
+          <ol bind:this={transcriptList} aria-live="polite">
+            {#each segments as segment (segment.seq)}
+              <li>
+                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString("zh-CN", { hour12: false })}</time></div>
+                <p>{segment.text}</p>
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <p class="empty">等待发言… 有人说话后几秒内会出现文字。</p>
+        {/if}
+      </section>
+    {/if}
     {#if role === "host" && rosterManaged}
       <form onsubmit={(event) => { event.preventDefault(); void run(async () => {
         await meetingSfuApi.invite(roomId, inviteSubject, "cohost");
@@ -446,5 +588,17 @@
   label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
   video { width: 100%; max-height: 65vh; border-radius: var(--radius-card); background: var(--ink); }
   ul { margin: 0; padding-left: 1.1rem; }
+  .transcribing { display: flex; width: fit-content; margin: 0; padding: 0.35rem 0.8rem; border-radius: var(--radius-pill); background: var(--seed-soft); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600; }
+  .transcript { display: grid; gap: 0.6rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface); }
+  .transcript header { padding-bottom: 0.5rem; justify-content: flex-start; }
+  .transcript h3 { margin: 0; font-size: var(--fs-lg); }
+  .transcript .hint { color: var(--text-3); font-size: var(--fs-xs); margin-right: auto; }
+  .transcript ol { display: grid; gap: 0.7rem; max-height: 22rem; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+  .transcript li { margin: 0; color: var(--text-1); }
+  .transcript .meta { display: flex; align-items: baseline; gap: 0.5rem; font-size: var(--fs-sm); }
+  .transcript time { color: var(--text-3); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+  .transcript li p { margin: 0.15rem 0 0; font-size: var(--fs-md); line-height: 1.6; }
+  .transcript .empty, .transcript-error { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
+  .transcript-error { color: var(--error); }
   li { margin-block: 0.4rem; color: var(--text-2); }
 </style>

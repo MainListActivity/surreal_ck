@@ -13,6 +13,7 @@ import { jwtVerify } from "jose";
 import { AccessToken, RoomServiceClient, TrackSource, type EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
 import { HttpError } from "../http-error";
 import type { TrackStartOutcome } from "./evidence-recording";
+import { RoomTranscript, TranscriptLimits, validateTranscriptWav, type TranscriptSegment } from "./transcription";
 
 const ROOM_PREFIX = "ck-meeting-";
 const ROOM_SECONDS = 2 * 60 * 60;
@@ -61,7 +62,11 @@ type Room = MeetingSfuRoom & {
   nextHand: number;
   participants: Map<string, SfuParticipant>;
   bySubject: Map<string, SfuParticipant>;
+  /** 主持人开启 AI 实时转写；文字只在内存里，房间关闭即清空。 */
+  transcribing?: boolean;
+  transcript?: RoomTranscript;
 };
+export type MeetingTranscriber = (wav: Uint8Array) => Promise<string>;
 type RecordingPayload = { subject: string; name: string; role: string; track?: string; source?: number } | { track: string };
 export type RoomRecording = {
   append: (id: string, kind: string, at: number, payload: RecordingPayload) => Promise<void>;
@@ -130,6 +135,8 @@ export class PrivateMeetingSfu {
   private readonly rosterEvents = new Map<string, RosterSfuEvent[]>();
   private readonly rosterDeliveries = new Map<string, Promise<void>>();
   private rosterSink?: RosterEventSink;
+  private transcriber?: MeetingTranscriber;
+  private readonly transcriptLimits = new TranscriptLimits();
   private readonly admin: Admin;
   private readonly verifyKey: Uint8Array;
   private queue: Promise<unknown> = Promise.resolve();
@@ -152,6 +159,14 @@ export class PrivateMeetingSfu {
 
   setRosterEventSink(sink: RosterEventSink): void {
     this.rosterSink = sink;
+  }
+
+  setTranscriber(transcriber: MeetingTranscriber | undefined): void {
+    this.transcriber = transcriber;
+  }
+
+  get transcriptionAvailable(): boolean {
+    return Boolean(this.transcriber);
   }
 
   async flushRosterEvents(roomId: string, timeout = 2000): Promise<boolean> {
@@ -516,7 +531,53 @@ export class PrivateMeetingSfu {
     const room = this.access(actor, roomId);
     const recording = this.recording(actor, roomId);
     return { recording, consentRequired: recording && room.managed,
-      ...(room.dailyRecording && !recording ? { stopped: true } : {}) };
+      ...(room.dailyRecording && !recording ? { stopped: true } : {}),
+      ...(room.transcribing ? { transcribing: true } : {}) };
+  }
+
+  /** 主持人开关 AI 实时转写；名册会议同步通知债权人端显示提示。 */
+  setTranscribing(actor: SfuActor, roomId: string, on: boolean) {
+    const room = this.access(actor, roomId, true);
+    if (on && !this.transcriber) throw unavailable();
+    if (Boolean(room.transcribing) !== on) {
+      room.transcribing = on;
+      if (on) room.transcript ??= new RoomTranscript();
+      room.onRosterChange?.("all");
+    }
+    return this.recordingState(actor, roomId);
+  }
+
+  isTranscribing(workspace: string, roomId: string): boolean {
+    const room = this.rooms.get(roomId);
+    return Boolean(room && !room.closing && room.workspace === workspace && room.transcribing);
+  }
+
+  /** 参会成员读取转写文字；after 为上次读到的顺序号。 */
+  transcript(actor: SfuActor, roomId: string, after: number) {
+    const room = this.access(actor, roomId);
+    if (!room.bySubject.has(actor.subject) && !(room.managed && canHost(room, actor))) throw denied();
+    return {
+      transcribing: Boolean(room.transcribing),
+      latest: room.transcript?.latest ?? 0,
+      segments: room.transcript?.after(after) ?? [],
+    };
+  }
+
+  /** 主持人浏览器上传某位发言人的一段音频；只在转写开启时转给模型。 */
+  async transcribe(actor: SfuActor, roomId: string, speaker: string, wav: Uint8Array): Promise<{ segment: TranscriptSegment | null }> {
+    const room = this.access(actor, roomId, true);
+    const transcriber = this.transcriber;
+    if (!transcriber) throw unavailable();
+    if (!room.transcribing) throw new HttpError(409, "meeting-transcript-off", "实时转写未开启");
+    const person = room.participants.get(speaker);
+    if (!person || person.revoked) throw new HttpError(400, "meeting-transcript-speaker", "发言人不在本场会议中");
+    validateTranscriptWav(wav);
+    const release = this.transcriptLimits.acquire(room.id);
+    let text: string;
+    try { text = await transcriber(wav); }
+    finally { release(); }
+    if (!text || room.closing || !room.transcribing || !room.transcript) return { segment: null };
+    return { segment: room.transcript.append(person.name, text, this.now()) };
   }
 
   startDailyRecording(actor: SfuActor, roomId: string) {
