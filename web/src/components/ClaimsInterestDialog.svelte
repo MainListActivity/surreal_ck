@@ -96,7 +96,7 @@
     </header>
 
     <p class="hint">
-      按合同分段利率对债权人申报做单利重算（interest-rules/v1，半开区间 [起,止)，年日因子 365，逐段到分）。
+      按合同分段利率对债权人申报做单利重算（含起日、不含止日，年日因子 365，逐段计算到分；规则版本 interest-rules/v1）。
       每次重算追加一条不可变快照；只读申报数据，不改名册和账面。
     </p>
 
@@ -105,7 +105,7 @@
       {#if busy}
         <p class="muted">加载中…</p>
       {:else if submissions.length === 0}
-        <p class="muted">暂无申报。债权人经令牌链接填写并「保存草稿」后即出现在此列表。</p>
+        <p class="muted">暂无申报。债权人经填报链接填写（含保存草稿）后即出现在此列表。</p>
       {:else}
         <table class="submissions">
           <thead>

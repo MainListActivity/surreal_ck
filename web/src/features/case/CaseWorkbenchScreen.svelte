@@ -151,7 +151,7 @@
             <p>开放中：<strong>{currentProgress.latestOpenMeeting.title}</strong></p>
           {/if}
           {#if isAdmin}
-            <button type="button" class="primary-btn" onclick={openRosterMeetings}>进入名册会议管理</button>
+            <button type="button" class="primary-btn" onclick={openRosterMeetings}>进入债权人会议管理</button>
           {:else}
             <p class="locked" role="status">安排和主持名册会议需要工作区管理员权限。</p>
           {/if}

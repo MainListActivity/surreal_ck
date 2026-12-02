@@ -304,7 +304,7 @@
 <section class="ui-native roster-admin">
   <header>
     <div class="head-text">
-      <h2>名册会议管理</h2>
+      <h2>债权人会议管理</h2>
       <p class="hint">按名册签发参会凭证，主持准入、表决与归档。</p>
     </div>
     <div class="actions">

@@ -27,7 +27,7 @@ export function caseWorkflowSteps(progress: CreditorCaseProgress): CaseStep[] {
       metric: progress.rosterSize > 0 ? `${progress.rosterSize} 位债权人` : "尚未导入",
       done: progress.rosterSize > 0,
       primary: { action: "import", label: progress.rosterSize > 0 ? "补充导入" : "导入名册" },
-      hint: "先导入名册和企业账面，后续的填报链接、对账都以名册为准。",
+      hint: "先导入名册和企业账面：填报链接按名册中的已知债权人签发，审查时将申报与账面核对。",
     },
     {
       key: "announce",
@@ -37,7 +37,7 @@ export function caseWorkflowSteps(progress: CreditorCaseProgress): CaseStep[] {
         : "尚未发布",
       done: progress.publishedAnnouncements > 0,
       primary: { action: "announcements", label: progress.publishedAnnouncements > 0 ? "管理公告" : "起草公告" },
-      hint: "发布受理及债权申报公告，写明申报截止日期，债权人可免登录查看。",
+      hint: "发布受理及债权申报公告，写明申报期限与第一次债权人会议的时间、地点，债权人可免登录查看。",
     },
     {
       key: "collect",

@@ -419,6 +419,17 @@
         {#each availabilityNotice.lines as line (line)}<p>{line}</p>{/each}
       </div>
     {/if}
+    {#if workspace?.role === "admin" && workspace.slug}
+      <section class="card creditor-meeting" aria-labelledby="creditor-meeting-title">
+        <div>
+          <h2 id="creditor-meeting-title">债权人会议</h2>
+          <p>正式会议：按债权人名册签发参会凭证，现场准入、表决并归档会议记录。与下方团队内部会议分开管理。</p>
+        </div>
+        <button class="primary" data-testid="meeting-roster-admin" disabled={availability.roster === "disabled"}
+          title={availability.roster === "disabled" ? MEETING_DISABLED_REASON.roster : undefined}
+          onclick={openRoster}>管理债权人会议</button>
+      </section>
+    {/if}
     <div class="lobby">
       <div class="card">
         <h2>团队内部会议</h2>
@@ -469,11 +480,6 @@
         <button onclick={() => void openPrivateMeeting()}>创建或加入私有大会</button>
       {/if}
     </details>
-    {#if workspace?.role === "admin" && workspace.slug}
-      <button data-testid="meeting-roster-admin" disabled={availability.roster === "disabled"}
-        title={availability.roster === "disabled" ? MEETING_DISABLED_REASON.roster : undefined}
-        onclick={openRoster}>管理名册会议</button>
-    {/if}
     {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
   {:else if stage === "prejoin"}
     <header class="head">
@@ -684,6 +690,9 @@
     font-size: 13px;
     color: var(--text-2);
   }
+  .creditor-meeting { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 16px; border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); background: color-mix(in srgb, var(--primary) 5%, var(--surface)); }
+  .creditor-meeting > div { display: grid; gap: 4px; flex: 1 1 280px; }
+  .creditor-meeting h2 { font-size: 16px; }
   .private-entry { display: block; }
   .private-entry summary { cursor: pointer; font-weight: 600; }
   .private-entry p, .private-entry button { margin-top: 10px; }
