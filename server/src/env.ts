@@ -39,9 +39,16 @@ const EnvSchema = z.object({
   MEETING_SFU_KEY: z.preprocess((v) => v === "" ? undefined : v, z.string().min(8).optional()),
   MEETING_SFU_SECRET: z.preprocess((v) => v === "" ? undefined : v, z.string().min(32).optional()),
   MEETING_SFU_MAX_SEATS: z.coerce.number().int().min(1).max(30).default(30),
-  // 会议实时转写：复用 AI_BASE_URL / AI_API_KEY 的 OpenAI 兼容网关，模型需支持 input_audio。
-  // 空串等价默认；设为 "off" 关闭转写入口。
-  MEETING_TRANSCRIBE_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).default("gcp-ai/gemini-3.5-flash")),
+  // 会议实时转写：服务端直连 OpenAI Realtime 转写与 Google Vertex AI Live API，按 PROVIDERS 顺序故障转移；
+  // 只有配了凭据的提供方生效，都没配则不开放转写入口。空串等价未配置。
+  MEETING_TRANSCRIBE_PROVIDERS: z.preprocess((v) => v === "" ? undefined : v, z.string().regex(/^(?:openai|google)(?:,(?:openai|google))*$/u).default("google,openai")),
+  MEETING_TRANSCRIBE_LANGUAGE: z.preprocess((v) => v === "" ? undefined : v, z.string().regex(/^[A-Za-z]{2,3}(?:-[A-Za-z]{2,4})?$/u).default("zh-CN")),
+  MEETING_OPENAI_API_KEY: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).optional()),
+  MEETING_OPENAI_TRANSCRIBE_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).default("gpt-live-transcribe")),
+  /** 单行服务账号 JSON（需 Vertex AI User 角色）；project_id 取自其中。 */
+  MEETING_GOOGLE_SA_JSON: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).optional()),
+  MEETING_GOOGLE_LOCATION: z.preprocess((v) => v === "" ? undefined : v, z.string().regex(/^[a-z0-9-]+$/u).default("global")),
+  MEETING_GOOGLE_TRANSCRIBE_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).default("gemini-3.5-transcribe-live")),
   MEETING_ROSTER_PEPPER: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),

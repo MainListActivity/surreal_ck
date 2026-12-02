@@ -11,8 +11,11 @@ import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease } from "../meeting/sfu";
-import { TRANSCRIPT_MAX_BYTES, transcribeWav } from "../meeting/transcription";
+import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
+import {
+  googleProvider, openAiProvider, parseServiceAccount, serviceAccountToken, STREAM_SAMPLE_RATE, type TranscribeProvider,
+} from "../meeting/transcribe-providers";
+import { ProviderHealth, SpeakerStream, type TranscribeRouter } from "../meeting/transcribe-stream";
 import { requireOidc } from "../middleware/oidc";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -88,18 +91,42 @@ export function createPrivateMeetingSfu(config: Config = env, recordTrack?: Cons
   startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4]): PrivateMeetingSfu | undefined {
   const resolved = resolveConfig(config);
   const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily);
-  sfu?.setTranscriber(meetingTranscriberFromEnv());
+  sfu?.setTranscribeRouter(meetingTranscribeRouterFromEnv());
   return sfu;
 }
 
-/** AI 网关与密钥齐备、且模型未设为 off 时才开放会议转写。 */
-export function meetingTranscriberFromEnv(
-  source: Pick<ServerEnv, "AI_BASE_URL" | "AI_API_KEY" | "MEETING_TRANSCRIBE_MODEL"> = env,
-) {
-  const { AI_BASE_URL: baseUrl, AI_API_KEY: apiKey, MEETING_TRANSCRIBE_MODEL: model } = source;
-  if (!baseUrl || !apiKey || !model || model === "off") return undefined;
-  return (wav: Uint8Array) => transcribeWav({ baseUrl, apiKey, model }, wav);
+type TranscribeEnv = Pick<ServerEnv, "MEETING_TRANSCRIBE_PROVIDERS" | "MEETING_TRANSCRIBE_LANGUAGE" | "MEETING_OPENAI_API_KEY"
+  | "MEETING_OPENAI_TRANSCRIBE_MODEL" | "MEETING_GOOGLE_SA_JSON" | "MEETING_GOOGLE_LOCATION" | "MEETING_GOOGLE_TRANSCRIBE_MODEL">;
+
+/** 按 PROVIDERS 顺序组装配了凭据的提供方；一个都没有则不开放转写。 */
+export function meetingTranscribeRouterFromEnv(source: TranscribeEnv = env): TranscribeRouter | undefined {
+  const account = parseServiceAccount(source.MEETING_GOOGLE_SA_JSON);
+  if (source.MEETING_GOOGLE_SA_JSON && !account) console.warn("[meeting-transcript] MEETING_GOOGLE_SA_JSON is not a service account key");
+  const providers: TranscribeProvider[] = [];
+  for (const name of new Set(source.MEETING_TRANSCRIBE_PROVIDERS.split(","))) {
+    if (name === "openai" && source.MEETING_OPENAI_API_KEY) {
+      providers.push(openAiProvider({
+        apiKey: source.MEETING_OPENAI_API_KEY, model: source.MEETING_OPENAI_TRANSCRIBE_MODEL, language: source.MEETING_TRANSCRIBE_LANGUAGE,
+      }));
+    } else if (name === "google" && account) {
+      providers.push(googleProvider({
+        project: account.project_id, location: source.MEETING_GOOGLE_LOCATION, model: source.MEETING_GOOGLE_TRANSCRIBE_MODEL,
+        language: source.MEETING_TRANSCRIBE_LANGUAGE, token: serviceAccountToken(account),
+      }));
+    }
+  }
+  return providers.length ? { providers, health: new ProviderHealth() } : undefined;
 }
+
+/** 浏览器每帧最多送 1 秒音频，单发言人 10 秒窗口内最多 1.5 倍实时量。 */
+const MAX_AUDIO_FRAME = 1 + STREAM_SAMPLE_RATE * 2;
+const AUDIO_WINDOW_MS = 10_000;
+const AUDIO_WINDOW_BYTES = STREAM_SAMPLE_RATE * 2 * 15;
+const MAX_STREAM_SPEAKERS = 64;
+const streamControl = z.discriminatedUnion("t", [
+  z.strictObject({ t: z.literal("speaker"), i: z.number().int().min(0).max(MAX_STREAM_SPEAKERS - 1), id: z.string().min(1).max(256) }),
+  z.strictObject({ t: z.enum(["start", "end", "leave"]), i: z.number().int().min(0).max(MAX_STREAM_SPEAKERS - 1) }),
+]);
 
 function validate<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -142,6 +169,16 @@ export function createMeetingSfuRoutes({
   }
 
   const actors = new WeakMap<Request, SfuActor>();
+  const streamLeases = new WeakMap<Request, TranscriptStreamLease>();
+  const transcriptTicket: MiddlewareHandler<AppBindings> = async (c, next) => {
+    c.header("Cache-Control", "no-store");
+    if (!sfu?.transcribeRouter) return c.text("Not available", 503);
+    const ticket = c.req.query("ticket") ?? "";
+    const lease = /^[A-Za-z0-9_-]{43}$/u.test(ticket) ? sfu.claimTranscriptTicket(ticket) : undefined;
+    if (!lease) return c.text("Forbidden", 403);
+    streamLeases.set(c.req.raw, lease);
+    await next();
+  };
   const authenticate: MiddlewareHandler<AppBindings> = async (c, next) => {
     requireSfu();
     const user = c.var.user;
@@ -261,21 +298,83 @@ export function createMeetingSfuRoutes({
       c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), true)))
     .delete(`${apiPath}/rooms/:roomId/transcription`, requireUser(), authenticate, (c) =>
       c.json(requireSfu().setTranscribing(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), false)))
-    .post(
-      `${apiPath}/rooms/:roomId/transcription/segments`,
-      requireUser(),
-      bodyLimit({
-        maxSize: TRANSCRIPT_MAX_BYTES,
-        onError: () => { throw new HttpError(413, "meeting-transcript-too-large", "音频段过长"); },
-      }),
-      authenticate,
-      async (c) => {
-        const speaker = c.req.query("speaker") ?? "";
-        if (!speaker || speaker.length > 256) throw new HttpError(400, "meeting-transcript-speaker", "发言人不在本场会议中");
-        const wav = new Uint8Array(await c.req.arrayBuffer());
-        return c.json(await requireSfu().transcribe(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")), speaker, wav));
-      },
-    )
+    .post(`${apiPath}/rooms/:roomId/transcription/ticket`, requireUser(), authenticate, (c) =>
+      c.json(requireSfu().issueTranscriptTicket(actors.get(c.req.raw)!, requireRoomId(c.req.param("roomId")))))
+    .get(`${apiPath}/transcription/stream`, transcriptTicket, upgradeWebSocket((c) => {
+      const lease = streamLeases.get(c.req.raw)!;
+      const service = requireSfu();
+      const speakers = new Map<number, { id: string; stream: SpeakerStream; since: number; bytes: number }>();
+      let timer: ReturnType<typeof setInterval> | undefined;
+      const drop = (index: number) => {
+        speakers.get(index)?.stream.close();
+        speakers.delete(index);
+      };
+      const shutdown = () => {
+        if (timer) clearInterval(timer);
+        timer = undefined;
+        for (const index of [...speakers.keys()]) drop(index);
+      };
+      return {
+        onOpen(_event, socket) {
+          timer = setInterval(() => {
+            if (!service.transcriptStreamOpen(lease)) socket.close(1000, "meeting-transcript-closed");
+          }, 5_000);
+        },
+        onMessage({ data }, socket) {
+          const router = service.transcribeRouter;
+          if (!router || !service.transcriptStreamOpen(lease)) return socket.close(1000, "meeting-transcript-closed");
+          if (typeof data === "string") {
+            let message: z.infer<typeof streamControl>;
+            try {
+              message = streamControl.parse(JSON.parse(data));
+            } catch {
+              return socket.close(1008, "meeting-transcript-message");
+            }
+            if (message.t === "speaker") {
+              if (speakers.get(message.i)?.id === message.id) return;
+              drop(message.i);
+              if (!service.transcriptSpeaker(lease, message.id)) {
+                socket.send(JSON.stringify({ t: "error", i: message.i, m: "发言人不在本场会议中" }));
+                return;
+              }
+              const id = message.id;
+              const stream = new SpeakerStream(router, {
+                partial: (text) => service.transcriptPartial(lease, id, text),
+                final: (text) => service.transcriptFinal(lease, id, text),
+                unavailable: (reason) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", i: message.i, m: reason })); },
+                provider: (name) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "provider", i: message.i, p: name })); },
+              });
+              speakers.set(message.i, { id, stream, since: Date.now(), bytes: 0 });
+            } else if (message.t === "leave") {
+              drop(message.i);
+            } else {
+              const speaker = speakers.get(message.i);
+              if (message.t === "start") speaker?.stream.start();
+              else speaker?.stream.end();
+            }
+            return;
+          }
+          if (data instanceof Blob) return socket.close(1008, "meeting-transcript-type");
+          const bytes = new Uint8Array(data as ArrayBufferLike);
+          if (bytes.byteLength < 3 || bytes.byteLength > MAX_AUDIO_FRAME || (bytes.byteLength - 1) % 2 !== 0) {
+            return socket.close(1008, "meeting-transcript-frame");
+          }
+          const speaker = speakers.get(bytes[0]!);
+          if (!speaker) return;
+          const now = Date.now();
+          if (now - speaker.since >= AUDIO_WINDOW_MS) {
+            speaker.since = now;
+            speaker.bytes = 0;
+          }
+          speaker.bytes += bytes.byteLength - 1;
+          if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
+          // 复制到对齐的新缓冲区再按 16 位解读。
+          speaker.stream.audio(new Int16Array(bytes.slice(1).buffer));
+        },
+        onClose: shutdown,
+        onError: shutdown,
+      };
+    }), (c) => c.text("WebSocket required", 426))
     .post(`${apiPath}/rooms/:roomId/credentials`, requireUser(), bodyLimit({ maxSize: 256 }), authenticate, async (c) => {
       const actor = actors.get(c.req.raw)!;
       const consent = z.strictObject({ consent: z.literal(true) }).safeParse(await c.req.json().catch(() => null)).success;

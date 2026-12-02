@@ -10,8 +10,10 @@
   import { fetchMeetingIce } from "../../lib/meeting/ice";
   import {
     meetingSfuApi, selectedMeetingSubscriptions, SfuRequestError, type MeetingRecordingState, type MeetingTranscriptSegment,
+    type MeetingTranscriptLive, transcriptStreamUrl,
   } from "../../lib/meeting/sfu";
   import { MeetingTranscriber } from "../../lib/meeting/meeting-transcriber";
+  import { TranscriptSocket } from "../../lib/meeting/transcript-socket";
   import { transcriptToText } from "../../lib/meeting/transcript-text";
 
   let { initialRoom, initialSeats, maxSeats, onback, rosterManaged = false }: {
@@ -45,9 +47,11 @@
   let transcriptionAvailable = $state(false);
   let transcribing = $state(false);
   let segments = $state<MeetingTranscriptSegment[]>([]);
+  let liveLines = $state<MeetingTranscriptLive[]>([]);
   let transcriptError = $state("");
   let transcriptList = $state<HTMLOListElement>();
   let transcriber: MeetingTranscriber | undefined;
+  let transcriptSocket: TranscriptSocket | undefined;
   let transcriptPoller: AdaptivePoller | undefined;
   let transcriptSeq = 0;
 
@@ -119,14 +123,16 @@
   function startTranscriptPoller(current: Room, id: string) {
     transcriptPoller?.destroy();
     segments = [];
+    liveLines = [];
     transcriptSeq = 0;
     transcriptPoller = createAdaptivePoller({
-      getIntervalMs: () => status !== "connected" ? null : transcribing ? 2_500 : 15_000,
+      getIntervalMs: () => status !== "connected" ? null : transcribing ? 1_000 : 15_000,
       refresh: async () => {
         const state = await meetingSfuApi.transcript(id, transcriptSeq);
         if (room !== current) return;
         transcribing = state.transcribing;
         addSegments(state.segments);
+        liveLines = transcribing ? state.live ?? [] : [];
         if (!transcribing && transcriber) stopTranscriber();
         // 主持人重连或刷新后，服务端仍在转写则自动恢复本地采集。
         if (transcribing && !transcriber && role === "host") startTranscriber(current, id);
@@ -136,21 +142,25 @@
   }
 
   function startTranscriber(current: Room, id: string) {
-    transcriber?.stop();
+    stopTranscriber();
     transcriptError = "";
-    transcriber = new MeetingTranscriber(async (speaker, wav) => {
-      const { segment } = await meetingSfuApi.transcribe(id, speaker, wav);
-      if (room === current && segment) addSegments([segment]);
-    }, (cause) => {
-      if (room !== current) return;
-      transcriptError = cause instanceof SfuRequestError ? cause.message : "部分发言转写失败，已继续转写后续发言。";
+    const socket = new TranscriptSocket({
+      ticket: async () => (await meetingSfuApi.transcriptTicket(id)).ticket,
+      url: transcriptStreamUrl,
+      speakers: () => transcriber?.speakers() ?? [],
+      onerror: (message) => { if (room === current) transcriptError = message; },
+      fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
+    transcriptSocket = socket;
+    transcriber = new MeetingTranscriber(socket);
     syncTranscriber(current);
   }
 
   function stopTranscriber() {
     transcriber?.stop();
     transcriber = undefined;
+    transcriptSocket?.close();
+    transcriptSocket = undefined;
   }
 
   async function changeTranscription(active: boolean) {
@@ -503,7 +513,7 @@
           {#if segments.length}<button type="button" onclick={downloadTranscript}>下载文字记录</button>{/if}
         </header>
         {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError}</p>{/if}
-        {#if segments.length}
+        {#if segments.length || liveLines.length}
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
               <li>
@@ -511,9 +521,15 @@
                 <p>{segment.text}</p>
               </li>
             {/each}
+            {#each liveLines as line (line.speaker + line.at)}
+              <li class="live" aria-live="off">
+                <div class="meta"><strong>{line.speaker}</strong><span>正在说…</span></div>
+                <p>{line.text}</p>
+              </li>
+            {/each}
           </ol>
         {:else}
-          <p class="empty">等待发言… 有人说话后几秒内会出现文字。</p>
+          <p class="empty">等待发言… 有人说话时文字会实时出现。</p>
         {/if}
       </section>
     {/if}
@@ -600,5 +616,7 @@
   .transcript li p { margin: 0.15rem 0 0; font-size: var(--fs-md); line-height: 1.6; }
   .transcript .empty, .transcript-error { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }
   .transcript-error { color: var(--error); }
+  .transcript li.live p { color: var(--text-2); }
+  .transcript li.live .meta span { color: var(--text-3); font-size: var(--fs-xs, 12px); }
   li { margin-block: 0.4rem; color: var(--text-2); }
 </style>

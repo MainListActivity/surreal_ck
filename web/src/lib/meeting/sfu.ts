@@ -71,12 +71,11 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
     method,
     headers: {
       Authorization: `Bearer ${token}`,
-      ...(body instanceof Blob ? { "Content-Type": "audio/wav" } : body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
-    ...(method !== "GET" && body !== undefined ? { body: body instanceof Blob ? body : JSON.stringify(body) } : {}),
+    ...(method !== "GET" && body !== undefined ? { body: JSON.stringify(body) } : {}),
     cache: "no-store",
-    // 音频转写要等模型返回，给足时间；其余请求保持 10 秒。
-    signal: AbortSignal.timeout(body instanceof Blob ? 30_000 : 10_000),
+    signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: { message?: string } } | null;
@@ -89,7 +88,16 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`;
 export type MeetingRecordingState = { recording: boolean; consentRequired: boolean; stopped?: boolean; transcribing?: boolean };
 export type MeetingTranscriptSegment = { seq: number; speaker: string; text: string; at: number };
-export type MeetingTranscript = { transcribing: boolean; latest: number; segments: MeetingTranscriptSegment[] };
+/** 某位发言人正在说、尚未定稿的文字。 */
+export type MeetingTranscriptLive = { speaker: string; text: string; at: number };
+export type MeetingTranscript = { transcribing: boolean; latest: number; segments: MeetingTranscriptSegment[]; live?: MeetingTranscriptLive[] };
+/** 转写音频流的 WebSocket 地址；VITE_API_BASE_URL 为空时与页面同源。 */
+export function transcriptStreamUrl(ticket: string, base = import.meta.env.VITE_API_BASE_URL ?? "", page = window.location.href): string {
+  const url = new URL(`${base}/api/meeting/sfu/transcription/stream`, page);
+  url.protocol = url.protocol === "http:" ? "ws:" : "wss:";
+  url.searchParams.set("ticket", ticket);
+  return url.toString();
+}
 export const meetingSfuApi = {
   availability: () => request<{ enabled: boolean; maxSeats: number; transcription?: boolean }>("/availability"),
   create: (seats: number) => request<MeetingSfuRoom>("/rooms", "POST", { seats, mode: "daily", large: true }),
@@ -99,9 +107,8 @@ export const meetingSfuApi = {
   startTranscription: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/transcription`, "POST"),
   stopTranscription: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/transcription`, "DELETE"),
   transcript: (id: string, after = 0) => request<MeetingTranscript>(`${roomPath(id)}/transcript?after=${after}`),
-  transcribe: (id: string, speaker: string, wav: Blob) =>
-    request<{ segment: MeetingTranscriptSegment | null }>(
-      `${roomPath(id)}/transcription/segments?speaker=${encodeURIComponent(speaker)}`, "POST", wav),
+  /** 主持人开音频流前换取一次性票据（30 秒内有效）。 */
+  transcriptTicket: (id: string) => request<{ ticket: string }>(`${roomPath(id)}/transcription/ticket`, "POST"),
   credentials: (id: string, consent = false) =>
     request<MeetingSfuCredentials>(`${roomPath(id)}/credentials`, "POST", consent ? { consent } : undefined),
   list: (id: string) => request<MeetingSfuParticipant[]>(`${roomPath(id)}/participants`),
