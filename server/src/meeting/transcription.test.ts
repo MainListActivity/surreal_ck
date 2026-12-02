@@ -41,6 +41,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 test("清理模型输出里的占位与引号", () => {
   expect(cleanTranscriptText(" “各位债权人好。” ")).toBe("各位债权人好。");
   expect(cleanTranscriptText("（无人声）")).toBe("");
+  expect(cleanTranscriptText("案件的债 权 审定进 度，请 各位 review PR 386")).toBe("案件的债权审定进度，请各位 review PR 386");
   expect(cleanTranscriptText("```\n现在开始表决\n```")).toBe("现在开始表决");
   expect(cleanTranscriptText(42)).toBe("");
 });

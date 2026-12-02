@@ -12,9 +12,16 @@ export type TranscriptSegment = { seq: number; speaker: string; text: string; at
 export type TranscriptLive = { speaker: string; text: string; at: number };
 
 /** 模型偶尔会回「（无）」「无人声」之类占位或包一层引号；统一清理成纯文本，空即丢弃。 */
+/** 流式转写在汉字之间偶尔夹空格（如「债 权」），中文之间的空白一律去掉，英文单词间保留。 */
+const CJK_GAP = /(?<=[\p{Script=Han}\u3000-\u303f\uff00-\uffef])\s+(?=[\p{Script=Han}\u3000-\u303f\uff00-\uffef])/gu;
+
+export function joinCjkSpaces(text: string): string {
+  return text.replace(CJK_GAP, "");
+}
+
 export function cleanTranscriptText(raw: unknown): string {
   if (typeof raw !== "string") return "";
-  let text = raw.trim().replace(/^```[a-z]*\s*|\s*```$/giu, "").trim();
+  let text = joinCjkSpaces(raw.trim()).replace(/^```[a-z]*\s*|\s*```$/giu, "").trim();
   text = text.replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/gu, "").trim();
   if (/^[（(]?(?:无|无内容|无人声|没有(?:清晰的)?人声|静音|空|空字符串|silence|no speech)[）)]?[。.]?$/iu.test(text)) return "";
   return text.slice(0, MAX_TEXT);
@@ -35,7 +42,7 @@ export class RoomTranscript {
 
   /** key 为发言人 identity；text 为空即清除。 */
   setLive(key: string, speaker: string, text: string, at: number): void {
-    const clean = text.trim();
+    const clean = joinCjkSpaces(text.trim());
     if (!clean) {
       this.live.delete(key);
       return;
