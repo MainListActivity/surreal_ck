@@ -3,7 +3,8 @@
   import Logo from "./Logo.svelte";
   import QuotaNotificationMenu from "./quota/QuotaNotificationMenu.svelte";
   import WorkspaceSwitcherPanel from "./WorkspaceSwitcherPanel.svelte";
-  import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video } from "@lucide/svelte";
+  import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video, Scale } from "@lucide/svelte";
+  import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { currentUserDisplayName } from "../lib/display-name";
   import { getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import {
@@ -46,6 +47,16 @@
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const canOpenAdminConsole = $derived(isWorkspaceAdminFn());
+  // 只有装了破产债权模板的工作区才是案件工作区，才显示「案件办理」。
+  const hasCaseTemplate = $derived(workbookTemplatesStore.templates.some(({ key }) => key === "bankruptcy-claims"));
+  // 直接打开子页面时首页没挂载，模板列表需要在这里按工作区补读一次。
+  let templatesLoadedFor = "";
+  $effect(() => {
+    const db = workspace?.dbName;
+    if (!db || templatesLoadedFor === db) return;
+    templatesLoadedFor = db;
+    void workbookTemplatesStore.load();
+  });
   const user = $derived(getCurrentUser());
   const workspace = $derived(getCurrentWorkspace());
   const userName = $derived(currentUserDisplayName(user, "我"));
@@ -99,6 +110,11 @@
       <button class:active={page === "home"} onclick={() => go("home")}>
         <House size={16} />首页
       </button>
+      {#if hasCaseTemplate}
+        <button class:active={page === "case"} onclick={() => go("case")}>
+          <Scale size={16} />案件办理
+        </button>
+      {/if}
       <button class:active={page === "dashboard"} onclick={() => go("dashboard")}>
         <Coins size={16} />仪表盘
       </button>

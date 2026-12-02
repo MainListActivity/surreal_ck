@@ -52,6 +52,7 @@ describe("parseRoute", () => {
     expect(parseRoute("/w/acme")).toEqual({ kind: "workspace", slug: "acme", page: "home" });
     expect(parseRoute("/w/acme/docs")).toEqual({ kind: "workspace", slug: "acme", page: "docs" });
     expect(parseRoute("/w/acme/content")).toEqual({ kind: "workspace", slug: "acme", page: "content" });
+    expect(parseRoute("/w/acme/case")).toEqual({ kind: "workspace", slug: "acme", page: "case" });
     expect(parseRoute("/w/acme/templates")).toEqual({
       kind: "workspace",
       slug: "acme",

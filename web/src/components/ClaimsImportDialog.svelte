@@ -25,7 +25,9 @@
   let {
     onclose,
     onopen,
+    layout = "modal",
   }: {
+    layout?: "modal" | "page";
     onclose?: () => void;
     onopen?: (workbookId: string) => void;
   } = $props();
@@ -189,24 +191,17 @@
   }
 </script>
 
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
-  <div
-    class="dialog"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-import-title"
-    onclick={(event) => event.stopPropagation()}
-  >
+{#snippet content()}
     <header class="header">
       <div class="title-wrap">
         <FileSpreadsheet size={18} />
         <h2 id="claims-import-title">债权对账 · 名册与账面导入</h2>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
-        <X size={16} />
-      </button>
+      {#if layout !== "page"}
+        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+          <X size={16} />
+        </button>
+      {/if}
     </header>
 
     <p class="hint">
@@ -366,10 +361,38 @@
         </button>
       {/if}
     {/if}
+{/snippet}
+
+{#if layout === "page"}
+  <section class="dialog page-layout" aria-labelledby="claims-import-title">
+    {@render content()}
+  </section>
+{:else}
+<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+  <div
+    class="dialog"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
+    aria-labelledby="claims-import-title"
+    onclick={(event) => event.stopPropagation()}
+  >
+    {@render content()}
   </div>
 </div>
+{/if}
 
 <style>
+  .dialog.page-layout {
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    box-shadow: none;
+    border: 1px solid var(--border);
+  }
+
   .overlay {
     position: fixed;
     inset: 0;

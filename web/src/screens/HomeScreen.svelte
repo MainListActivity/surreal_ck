@@ -41,11 +41,6 @@
     type WorkbookViewMode,
   } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
-  import ClaimsImportDialog from "../components/ClaimsImportDialog.svelte";
-  import ClaimsTokenDialog from "../components/ClaimsTokenDialog.svelte";
-  import ClaimsInterestDialog from "../components/ClaimsInterestDialog.svelte";
-  import ClaimsReconcileDialog from "../components/ClaimsReconcileDialog.svelte";
-  import CreditorAnnouncementsDialog from "../components/CreditorAnnouncementsDialog.svelte";
   import AccountActions from "../components/AccountActions.svelte";
   import InviteMemberDialog from "../components/InviteMemberDialog.svelte";
   import CsvImportDialog from "../components/CsvImportDialog.svelte";
@@ -56,7 +51,8 @@
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { createXlsxParseTask } from "../lib/xlsx-parse-task";
   import { workspacePath } from "../lib/route";
-  import { caseWorkflowSteps, type CaseStepAction } from "../lib/case-workflow";
+  import { caseActionTarget, casePagePath, caseWorkflowSteps, type CaseStepAction } from "../lib/case-workflow";
+  import CaseWorkflowSteps from "../features/case/CaseWorkflowSteps.svelte";
   import { createBrowserNavigate } from "../lib/browser-navigate";
 
   const navigateInApp = createBrowserNavigate(window);
@@ -102,11 +98,6 @@
   let csvImport = $state<ParsedCsvImport | null>(null);
   let xlsxImport = $state<ParsedXlsxImport | null>(null);
   let xlsxParseTask = $state<ReturnType<typeof createXlsxParseTask> | null>(null);
-  let claimsImportOpen = $state(false);
-  let claimsTokenOpen = $state(false);
-  let claimsInterestOpen = $state(false);
-  let claimsReconcileOpen = $state(false);
-  let creditorAnnouncementsOpen = $state(false);
   let inviteOpen = $state(false);
   let memberMetric = $state<HomeWorkspaceMetric | null>(null);
   let caseProgress = $state<{ slug: string; progress: CreditorCaseProgress } | null>(null);
@@ -148,12 +139,10 @@
 
   function runCaseAction(action: CaseStepAction): void {
     if (caseActionDisabled(action)) return;
-    if (action === "import") claimsImportOpen = true;
-    else if (action === "announcements") creditorAnnouncementsOpen = true;
-    else if (action === "tokens") claimsTokenOpen = true;
-    else if (action === "reconcile") claimsReconcileOpen = true;
-    else if (action === "interest") claimsInterestOpen = true;
-    else if (workspace?.slug) navigateInApp(`${workspacePath(workspace.slug, "meeting")}?roster=1`);
+    if (!workspace?.slug) return;
+    // 债权工具都在案件工作台里以页面形态打开；会议仍进名册会议管理。
+    if (action === "meeting") navigateInApp(`${workspacePath(workspace.slug, "meeting")}?roster=1`);
+    else navigateInApp(casePagePath(workspacePath(workspace.slug, "case"), caseActionTarget(action)));
   }
 
   // templateRef → 模板的解析：类型语义只活在 workbook_template 数据里，这里按引用查回模板，
@@ -195,7 +184,7 @@
 
   $effect(() => {
     const slug = workspace?.slug;
-    if (!slug || connectionState !== "open" || claimsReconcileOpen || creditorAnnouncementsOpen) return;
+    if (!slug || connectionState !== "open") return;
     const request = new AbortController();
     void createCreditorAnnouncementsApi(slug).progress(request.signal).then((progress) => {
       if (!request.signal.aborted) caseProgress = { slug, progress };
@@ -328,6 +317,10 @@
         <section class="case-flow" aria-labelledby="case-flow-title">
           <header class="case-flow-header">
             <h2 id="case-flow-title">案件办理</h2>
+            {#if workspace?.slug}
+              <a class="case-open" href={workspacePath(workspace.slug, "case")}
+                onclick={(event) => { event.preventDefault(); if (workspace?.slug) navigateInApp(workspacePath(workspace.slug, "case")); }}>打开案件工作台 →</a>
+            {/if}
             {#if caseOverview}
               <p>已提交申报 {caseOverview.externalSubmitted} 户 · 开放中正式会议 {caseOverview.openRosterMeetingCount} 场</p>
             {:else}
@@ -335,29 +328,7 @@
             {/if}
           </header>
           {#if caseSteps.length}
-            <ol class="case-steps">
-              {#each caseSteps as step, index (step.key)}
-                <li class={`case-step ${step.state}`} aria-current={step.state === "current" ? "step" : undefined}>
-                  <span class="step-index" aria-hidden="true">{step.state === "done" ? "✓" : index + 1}</span>
-                  <div class="step-body">
-                    <strong>{step.title}</strong>
-                    <span class="step-metric">{step.metric}</span>
-                    {#if step.state === "current"}<span class="step-hint">{step.hint}</span>{/if}
-                  </div>
-                  <div class="step-actions">
-                    <button type="button" class={step.state === "current" ? "step-btn primary" : "step-btn"}
-                      disabled={caseActionDisabled(step.primary.action)}
-                      title={caseActionDisabled(step.primary.action) ? "需要管理员权限" : undefined}
-                      onclick={() => runCaseAction(step.primary.action)}>{step.primary.label}</button>
-                    {#if step.secondary}
-                      {@const secondary = step.secondary}
-                      <button type="button" class="step-btn ghost" disabled={caseActionDisabled(secondary.action)}
-                        onclick={() => runCaseAction(secondary.action)}>{secondary.label}</button>
-                    {/if}
-                  </div>
-                </li>
-              {/each}
-            </ol>
+            <CaseWorkflowSteps steps={caseSteps} disabled={caseActionDisabled} onaction={runCaseAction} />
           {/if}
         </section>
       {/if}
@@ -586,32 +557,10 @@
   />
 {/if}
 
-{#if claimsImportOpen}
-  <ClaimsImportDialog
-    onclose={() => (claimsImportOpen = false)}
-    onopen={(workbookId) => onopen?.(workbookId)}
-  />
-{/if}
 
-{#if claimsTokenOpen}
-  <ClaimsTokenDialog onclose={() => (claimsTokenOpen = false)} />
-{/if}
 
-{#if claimsInterestOpen}
-  <ClaimsInterestDialog onclose={() => (claimsInterestOpen = false)} />
-{/if}
 
-{#if claimsReconcileOpen}
-  {#key workspace?.dbName}
-    <ClaimsReconcileDialog slug={workspace?.slug} onclose={() => (claimsReconcileOpen = false)} />
-  {/key}
-{/if}
 
-{#if creditorAnnouncementsOpen && workspace?.slug}
-  {#key workspace.slug}
-    <CreditorAnnouncementsDialog slug={workspace.slug} onclose={() => (creditorAnnouncementsOpen = false)} />
-  {/key}
-{/if}
 
 {#if inviteOpen}
   <InviteMemberDialog onclose={() => (inviteOpen = false)} />
@@ -725,58 +674,8 @@
   .case-flow-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
   .case-flow-header h2 { margin: 0; color: var(--text-1); font-size: var(--fs-lg); font-weight: 650; }
   .case-flow-header p { margin: 0; color: var(--text-2); font-size: var(--fs-sm); }
-  .case-steps { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
-  .case-step {
-    display: grid;
-    grid-template-columns: 28px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 12px;
-    padding: 10px 12px;
-    border: 1px solid transparent;
-    border-radius: var(--radius-control);
-  }
-  .case-step.current { border-color: var(--primary); background: var(--primary-light); }
-  .step-index {
-    display: grid;
-    place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 50%;
-    border: 1.5px solid var(--border-dark);
-    color: var(--text-2);
-    font-size: var(--fs-sm);
-    font-weight: 650;
-  }
-  .case-step.done .step-index { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
-  .case-step.current .step-index { border-color: var(--primary); color: var(--primary); background: var(--surface-2); }
-  .step-body { display: grid; gap: 2px; min-width: 0; }
-  .step-body strong { color: var(--text-1); font-size: var(--fs-md); font-weight: 600; }
-  .case-step.todo .step-body strong { color: var(--text-2); }
-  .step-metric { color: var(--text-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
-  .step-hint { color: var(--text-1); font-size: var(--fs-sm); }
-  .step-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
-  .step-btn {
-    height: 32px;
-    padding: 0 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-control);
-    background: var(--surface-2);
-    color: var(--text-1);
-    font: inherit;
-    font-size: var(--fs-sm);
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .step-btn:hover:not(:disabled) { border-color: var(--border-dark); background: var(--soft); }
-  .step-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
-  .step-btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
-  .step-btn.ghost { border-color: transparent; background: transparent; color: var(--primary); }
-  .step-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-  .step-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
-  @media (max-width: 640px) {
-    .case-step { grid-template-columns: 28px minmax(0, 1fr); }
-    .step-actions { grid-column: 2; justify-content: flex-start; }
-  }
+  .case-open { color: var(--primary); font-size: var(--fs-sm); font-weight: 600; text-decoration: none; }
+  .case-open:hover { text-decoration: underline; text-underline-offset: 3px; }
 
   .invite-hint {
     color: var(--text-2);

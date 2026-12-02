@@ -17,9 +17,10 @@
   import CreditorAnnouncementArticle from "./CreditorAnnouncementArticle.svelte";
   import CreditorCaseProgressCard from "./CreditorCaseProgressCard.svelte";
 
-  let { slug, onclose, initialDraft }: {
+  let { slug, onclose, initialDraft, layout = "modal" }: {
     slug: string;
     onclose: () => void;
+    layout?: "modal" | "page";
     initialDraft?: Partial<CreditorAnnouncementInput>;
   } = $props();
   const api = $derived(createCreditorAnnouncementsApi(slug));
@@ -167,26 +168,16 @@
   onMount(() => void load(true));
 </script>
 
-<Dialog.Root open={true} onOpenChange={(open) => { if (!open && !saving) onclose(); }}>
-  <Dialog.Content class="creditor-announcements-dialog" showCloseButton={false}
-    escapeKeydownBehavior={saving ? "ignore" : "close"}
-    interactOutsideBehavior={saving ? "ignore" : "close"}>
-    <header class="header">
-      <div class="heading">
-        <Megaphone size={22} aria-hidden="true" />
-        <Dialog.Title>债权人公告</Dialog.Title>
-      </div>
-      <Button variant="ghost" size="icon-sm" aria-label="关闭债权人公告" disabled={saving} onclick={onclose}><X /></Button>
-    </header>
-    <Dialog.Description>发布后的公告可通过公开链接免登录查看。</Dialog.Description>
-
+{#snippet announcementsBody()}
     <div class="toolbar">
       <Button href={publicPath} variant="outline" target="_blank" rel="noopener noreferrer"><ExternalLink /> 打开公开页</Button>
       <Button variant="outline" onclick={() => void copyLink()}><Copy /> 复制公开链接</Button>
       <Button variant="ghost" disabled={busy} onclick={refresh}><RefreshCw /> 刷新</Button>
     </div>
 
-    <CreditorCaseProgressCard {progress} {loading} error={progressError} />
+    {#if layout !== "page"}
+      <CreditorCaseProgressCard {progress} {loading} error={progressError} />
+    {/if}
 
     <div class="editor">
       <section class="catalog" aria-label="公告列表">
@@ -278,10 +269,54 @@
         </div>
       </form>
     </div>
+{/snippet}
+
+{#if layout === "page"}
+  <section class="announcements-page" aria-labelledby="creditor-announcements-page-title">
+    <header class="header">
+      <div class="heading">
+        <Megaphone size={22} aria-hidden="true" />
+        <h2 id="creditor-announcements-page-title">债权人公告</h2>
+      </div>
+    </header>
+    <p class="page-description">发布后的公告可通过公开链接免登录查看。</p>
+    {@render announcementsBody()}
+  </section>
+{:else}
+<Dialog.Root open={true} onOpenChange={(open) => { if (!open && !saving) onclose(); }}>
+  <Dialog.Content class="creditor-announcements-dialog" showCloseButton={false}
+    escapeKeydownBehavior={saving ? "ignore" : "close"}
+    interactOutsideBehavior={saving ? "ignore" : "close"}>
+    <header class="header">
+      <div class="heading">
+        <Megaphone size={22} aria-hidden="true" />
+        <Dialog.Title>债权人公告</Dialog.Title>
+      </div>
+      <Button variant="ghost" size="icon-sm" aria-label="关闭债权人公告" disabled={saving} onclick={onclose}><X /></Button>
+    </header>
+    <Dialog.Description>发布后的公告可通过公开链接免登录查看。</Dialog.Description>
+
+    {@render announcementsBody()}
   </Dialog.Content>
 </Dialog.Root>
+{/if}
 
 <style>
+  .announcements-page {
+    display: grid;
+    gap: 12px;
+    padding: clamp(13px, 3vw, 22px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--surface-2);
+    --notice-surface: var(--background);
+    --notice-subtle: var(--muted);
+    --notice-ink: var(--foreground);
+    --notice-border: var(--border);
+    --notice-muted: var(--muted-foreground);
+  }
+  .announcements-page h2 { margin: 0; font-size: var(--fs-lg); }
+  .page-description { margin: 0; color: var(--text-2); font-size: var(--fs-sm); }
   :global([data-slot="dialog-content"].creditor-announcements-dialog) {
     max-width: min(100% - 1.5rem, 65rem);
     max-height: calc(100dvh - 1.5rem);

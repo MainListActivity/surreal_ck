@@ -7,6 +7,7 @@
   import HomeScreen from "./HomeScreen.svelte";
   import OfficeScreen from "./OfficeScreen.svelte";
   import MeetingScreen from "../features/meeting/MeetingScreen.svelte";
+  import CaseWorkbenchScreen from "../features/case/CaseWorkbenchScreen.svelte";
   import ContentEntryScreen from "./ContentEntryScreen.svelte";
   import TemplatesScreen from "./TemplatesScreen.svelte";
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
@@ -146,6 +147,8 @@
       <OfficeScreen {slug} />
     {:else if page === "meeting"}
       <MeetingScreen />
+    {:else if page === "case"}
+      <CaseWorkbenchScreen onopenworkbook={(id) => onopenworkbook?.(id)} />
     {:else if page === "admin"}
       <WorkspaceSettingsScreen />
     {:else if page === "admin-console"}

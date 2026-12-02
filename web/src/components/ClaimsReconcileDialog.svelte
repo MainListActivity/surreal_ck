@@ -44,7 +44,7 @@
   import { getSurreal } from "../lib/surreal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
-  let { slug, onclose }: { slug?: string; onclose?: () => void } = $props();
+  let { slug, onclose, layout = "modal" }: { slug?: string; onclose?: () => void; layout?: "modal" | "page" } = $props();
 
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -444,16 +444,7 @@
   });
 </script>
 
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
-  <div
-    class="dialog wide"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-reconcile-title"
-    onclick={(event) => event.stopPropagation()}
-  >
+{#snippet content()}
     <header class="header">
       <div class="title-wrap">
         <GitCompareArrows size={18} />
@@ -487,9 +478,11 @@
             <Download size={13} />导出全案往来
           </button>
         {/if}
-        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
-          <X size={16} />
-        </button>
+        {#if layout !== "page"}
+          <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+            <X size={16} />
+          </button>
+        {/if}
       </div>
     </header>
 
@@ -985,10 +978,38 @@
         </div>
       </div>
     {/if}
+{/snippet}
+
+{#if layout === "page"}
+  <section class="dialog page-layout" aria-labelledby="claims-reconcile-title">
+    {@render content()}
+  </section>
+{:else}
+<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+  <div
+    class="dialog wide"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
+    aria-labelledby="claims-reconcile-title"
+    onclick={(event) => event.stopPropagation()}
+  >
+    {@render content()}
   </div>
 </div>
+{/if}
 
 <style>
+  .dialog.page-layout {
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    box-shadow: none;
+    border: 1px solid var(--border);
+  }
+
   .overlay {
     position: fixed;
     inset: 0;
