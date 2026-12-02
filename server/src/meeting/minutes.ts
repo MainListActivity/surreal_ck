@@ -46,7 +46,7 @@ export const meetingMinutesSchema = z.object({
   })).default([]),
   openQuestions: z.array(z.object({ content: z.string().min(1), refs: ref })).default([]),
   requests: z.array(z.object({
-    party: z.string().min(1), content: z.string().min(1), status: z.enum(["已回应", "未回应"]),
+    party: z.string().min(1), content: z.string().min(1), status: z.enum(["已回应", "部分回应", "未回应"]),
     response: z.string().nullable().default(null), refs: ref,
   })).default([]),
   checks: z.array(z.object({ kind: z.enum(CHECK_KINDS), content: z.string().min(1), refs: ref })).default([]),
@@ -74,7 +74,7 @@ const SYSTEM_INSTRUCTION = `你是律师事务所与破产管理人团队的会�
 4. 发言人按参会设备的麦克风音轨识别：同一台设备旁可能坐着多人，因此标注的发言人不一定是实际说话人。「会议信息」写明了本场有几个音轨；只有一个音轨而发言内容涉及多人时，在 checks 中写一条 kind=发言人，说明全部发言来自同一设备、无法区分实际说话人。判断某人是否参会时，参会人列表和主持人补充的背景只要任一处出现就算列明，不要误报「未列出」。内容与标注发言人明显不符时用「有参会人提出」等中性表述。标为「未设置姓名」的发言人没有登记真实姓名，不要把它当作人名写进纪要，用「主持人」或「有参会人」指代，并在 checks 中写一条 kind=发言人 提示补全姓名。债权人会议中发言人显示的是名册登记的单位名称；发言中自报代理人身份的（如「我是某公司的代理人张律师」），纪要中写成「某公司（代理人张律师）」，并在 checks 中写一条 kind=发言人，提示与名册登记的代理人核对。
 5. decisions 只收录会议作出的决定：有人提出并得到明确表态同意，或主持人以会议名义宣布确定的事项。只有一人发言、没有他人表态同意的指示，不是决定，除非主持人明确以会议名义宣布「决定」「定下来」。主持人给具体人员布置工作（谁在何时前做什么、按什么口径做）只写入 actionItems，不要再写成决定；转述法律规定、既有事实或工作要求的，也不是决定。确实是决定的写「已决定」，decidedBy 写宣布人或表态同意的人；提出了但没有明确定下来的写「待确认」。不得把个别人的观点写成集体决定。参会人（如债权人及其代理人）提出的请求、主张或异议，一律写入 requests，不写入 decisions。
 6. 待办事项：只有会上明确由谁负责的才填写 owner（用会上的称呼），否则为 null。dueSaid 原样抄写会上说的期限原话（如「下周三之前」「月底前」「12月15日」），未提期限为 null。due 写按会议日期（北京时间，见「会议信息」）换算出的具体日期，格式 YYYY-MM-DD；原话已是具体日期的直接转写；无法确定的为 null。原话是「之前」「前」而没有说明是否含当天的，在 checks 中写一条 kind=日期，提示确认截止日是否含当日。不要自行补充会上没有提到的任务。
-7. requests 记录参会各方提出的请求、主张、异议：party 写提出方（如「某某有限公司（代理人李律师）」），content 写诉求内容；主持人或管理人在会上作了回应的，status=已回应，response 概括如何回应；没有回应的 status=未回应、response 为 null。待办事项里区分「承诺」与「要求」：发言人自己承诺要做的事写明是其承诺，主持人要求某方做的写明是主持人要求，不要把一方自己的承诺说成主持人布置的。
+7. requests 记录参会各方提出的请求、主张、异议：party 写提出方（如「某某有限公司（代理人李律师）」），content 写诉求内容；回应必须针对这项诉求本身：主持人或管理人对诉求的每一部分都作了答复的，status=已回应；只答复了其中一部分的，status=部分回应，并在 response 里写明答复了什么、哪部分没有答复；只就相关事项另作安排（如要求对方补交材料）而没有答复诉求本身的，不算回应，status=未回应，response 可写明会上的相关安排。待办事项里区分「承诺」与「要求」：发言人自己承诺要做的事写明是其承诺，主持人要求某方做的写明是主持人要求，不要把一方自己的承诺说成主持人布置的。
 8. 不得添加原话没有的程度、评价或修饰，例如会上只说「下次再议」，就写「留待下次会议讨论」，不要写「未作深入讨论」「经充分讨论」。summary 中只说会上实际发生的事，没有讨论过程的不要写「讨论了」，可写「会议布置了」「会议提出」。
 9. 每条要点、决定、待办、诉求、问题和核对项都要在 refs 中列出所依据的发言编号（方括号中 # 后的数字），只引用真实存在、且直接包含该内容的发言；不要因为话题相关就顺带引用别的发言，例如某方自己承诺的事项，不引用主持人对另一方的安排。
 10. 发言记录很短或没有实质内容时，如实说明，不要扩写或编造。
@@ -208,7 +208,7 @@ export const VERTEX_MINUTES_SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          party: { type: "STRING" }, content: { type: "STRING" }, status: { type: "STRING", enum: ["已回应", "未回应"] },
+          party: { type: "STRING" }, content: { type: "STRING" }, status: { type: "STRING", enum: ["已回应", "部分回应", "未回应"] },
           response: { type: "STRING", nullable: true }, refs: refsSchema,
         },
         required: ["party", "content", "status", "response", "refs"],

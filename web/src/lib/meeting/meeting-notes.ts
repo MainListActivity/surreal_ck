@@ -16,7 +16,7 @@ export type MeetingMinutes = {
   actionItems: { task: string; owner: string | null; due: string | null; dueSaid?: string | null; refs: number[] }[];
   openQuestions: { content: string; refs: number[] }[];
   /** 参会各方的请求、主张、异议及是否得到回应；早期纪要没有此项。 */
-  requests?: { party: string; content: string; status: "已回应" | "未回应"; response: string | null; refs: number[] }[];
+  requests?: { party: string; content: string; status: "已回应" | "部分回应" | "未回应"; response: string | null; refs: number[] }[];
   /** 需人工核对的名称、金额、日期、发言人；早期纪要没有此项。 */
   checks?: { kind: MinutesCheckKind; content: string; refs: number[] }[];
   caveats: string[];

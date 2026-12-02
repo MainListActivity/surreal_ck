@@ -214,7 +214,7 @@
               {#each minutes.requests as item, index (index)}
                 <li>
                   <strong>{item.party}</strong>：{item.content} {@render refLinks(item.refs)}
-                  <div class="response"><span class="badge" class:pending={item.status === "未回应"}>{item.status}</span>{item.response ?? "会上未作回应"}</div>
+                  <div class="response"><span class="badge" class:pending={item.status !== "已回应"}>{item.status}</span>{item.response ?? "会上未作回应"}</div>
                 </li>
               {/each}
             </ul>
