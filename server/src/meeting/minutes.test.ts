@@ -58,6 +58,7 @@ test("解析纪要：补默认值、去掉越界与重复的发言编号", () =>
   expect(minutes.requests).toEqual([{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "未回应", response: null, refs: [3] }]);
   expect(parseMinutes(JSON.stringify({ summary: "旧版纪要", caveats: ["x"] }), 1)).toMatchObject({ checks: [], requests: [] });
   expect(() => parseMinutes(JSON.stringify({ summary: "x", checks: [{ kind: "瞎写", content: "y" }] }), 3)).toThrow();
+  expect(parseMinutes(JSON.stringify({ summary: "x", requests: [{ party: "甲", content: "复核", status: "部分回应", response: "只答复了期限" }] }), 1).requests[0]?.status).toBe("部分回应");
   expect(minutes.openQuestions).toEqual([]);
   expect(minutes.caveats).toEqual([]);
   expect(() => parseMinutes(JSON.stringify({ summary: "x", decisions: [{ content: "y", status: "通过", refs: [] }] }), 3)).toThrow();
