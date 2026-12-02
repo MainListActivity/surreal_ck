@@ -21,7 +21,7 @@ import type {
   WorkbookTemplateDefaultDashboard,
 } from "@surreal-ck/shared/dto";
 import type { SurrealConn } from "./surreal";
-import { describeWriteError } from "./workbook-data";
+import { describeLoadError, describeWriteError } from "./workbook-data";
 import { quotaExceededMessage } from "./quota/presentation";
 import { retryConflictedTransaction } from "./quota/transaction-retry";
 import { toRecordId } from "./record-id";
@@ -643,7 +643,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         .query<Record<string, unknown>>("SELECT * FROM workbook ORDER BY updated_at DESC");
       state.workbooks = records.map(recordToWorkbook);
     } catch (err) {
-      state.error = String(err);
+      console.error("加载工作簿列表失败", err);
+      state.error = describeLoadError(err);
     } finally {
       state.loading = false;
       emit();

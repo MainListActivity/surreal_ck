@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
@@ -86,6 +87,8 @@
     class="dialog"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-interest-title"
     onclick={(event) => event.stopPropagation()}
   >

@@ -198,32 +198,32 @@ export function syncPresentation(
   const values: Record<QuotaSyncState, QuotaStatusPresentation> = {
     pending: {
       label: "待应用",
-      description: "desired 变更尚未通过 native INFO 读回。",
+      description: "套餐变更已提交，正在等待数据库确认。",
       tone: "warning",
     },
     applying: {
       label: "应用中",
-      description: "调和器正在应用原生配额策略。",
+      description: "正在把新的套餐限额应用到数据库。",
       tone: "warning",
     },
     in_sync: {
       label: "已同步",
-      description: "applied projection 与 native policy 一致。",
+      description: "套餐限额已在数据库生效。",
       tone: "positive",
     },
     error: {
       label: "同步失败",
-      description: "最后一次调和失败，当前 applied 配额仍是有效边界。",
+      description: "最近一次应用限额失败，当前仍按原限额执行。",
       tone: "critical",
     },
     external_drift: {
       label: "检测到漂移",
-      description: "原生策略与 applied projection 不一致。",
+      description: "数据库中的限额与套餐记录不一致，平台运营会处理。",
       tone: "critical",
     },
     paused: {
       label: "自动调和已暂停",
-      description: "原生 enforcement 仍然生效。",
+      description: "自动同步已暂停，现有限额继续生效。",
       tone: "warning",
     },
   };
@@ -244,7 +244,7 @@ function serviceModePresentation(
   value: QuotaServiceMode,
 ): QuotaStatusPresentation {
   return value === "standard"
-    ? { label: "标准服务", description: "按当前 applied 权益运行。", tone: "positive" }
+    ? { label: "标准服务", description: "按当前套餐正常提供服务。", tone: "positive" }
     : value === "grace"
       ? { label: "宽限期", description: "付款异常宽限中，请联系计费管理员。", tone: "warning" }
       : { label: "保留模式", description: "只保留最低恢复能力，不会自动删数。", tone: "critical" };

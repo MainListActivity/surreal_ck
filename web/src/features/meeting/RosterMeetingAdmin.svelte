@@ -49,6 +49,7 @@
   let admission = $state<"direct" | "waiting">("waiting");
   let concurrency = $state<"replace" | "reject">("replace");
   let busy = $state(false);
+  let creating = $state(false);
   let error = $state("");
   let notice = $state("");
   let evidenceStatus = $state<{ meeting: string; status: EvidenceStatus }>();
@@ -266,6 +267,7 @@
       const created = await api.create(input);
       meetings = await api.list();
       title = "";
+      creating = false;
       await select(created);
     });
   }
@@ -300,8 +302,20 @@
 </script>
 
 <section class="ui-native roster-admin">
-  <header><h2>名册会议管理</h2><button onclick={onback}>返回会议</button></header>
-  <form onsubmit={create}>
+  <header>
+    <div class="head-text">
+      <h2>名册会议管理</h2>
+      <p class="hint">按名册签发参会凭证，主持准入、表决与归档。</p>
+    </div>
+    <div class="actions">
+      {#if meetings.length}
+        <button class="primary" aria-expanded={creating} onclick={() => (creating = !creating)}>{creating ? "收起新建" : "新建会议"}</button>
+      {/if}
+      <button onclick={onback}>返回会议</button>
+    </div>
+  </header>
+  {#if creating || meetings.length === 0}
+  <form class="create-form" onsubmit={create}>
     <h3>创建名册会议</h3>
     <label>会议标题 <input required maxlength="200" bind:value={title} /></label>
     <label>计划时间 <input required type="datetime-local" bind:value={scheduled} /></label>
@@ -346,18 +360,28 @@
       <p class="hint">{admission === "direct" ? "核验通过后立即直接进入会场并可接收表决。" : "核验通过后先进入等候室，需由主持人点击「准入」后方可入场表决。"}</p>
       <label>并发策略 <select bind:value={concurrency}><option value="replace">替换旧会话</option><option value="reject">拒绝新会话</option></select></label>
     {/if}
-    <button class="primary" disabled={busy || !sheetId}>创建会议</button>
+    <div class="actions">
+      <button class="primary" disabled={busy || !sheetId}>创建会议</button>
+      {#if meetings.length}<button type="button" disabled={busy} onclick={() => (creating = false)}>取消</button>{/if}
+    </div>
   </form>
+  {/if}
 
-  <label>已创建的会议
-    <select value={meetingId} disabled={busy} onchange={(event) => {
-      const target = meetings.find(({ id }) => id === event.currentTarget.value);
-      if (target) void run(() => select(target));
-    }}>
-      <option value="" disabled>选择会议</option>
-      {#each meetings as item (item.id)}<option value={item.id}>{item.title} · {item.status === "open" ? "开放" : "已结束"}</option>{/each}
-    </select>
-  </label>
+  {#if meetings.length}
+    <nav class="meeting-list" aria-label="已创建的会议">
+      {#each meetings as item (item.id)}
+        <button type="button" class="meeting-item" aria-current={item.id === meetingId ? "true" : undefined}
+          disabled={busy} onclick={() => { if (item.id !== meetingId) void run(() => select(item)); }}>
+          <span class="meeting-title">{item.title}</span>
+          <span class="meeting-meta">
+            <span class="status-chip" class:open={item.status === "open"}>{item.status === "open" ? "开放中" : "已结束"}</span>
+            <time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time>
+          </span>
+        </button>
+      {/each}
+    </nav>
+    {#if !meeting}<p class="hint">选择一场会议查看签发、准入与表决。</p>{/if}
+  {/if}
   {#if meeting}
     {@const current = meeting}
     <p class="hint">
@@ -615,6 +639,22 @@
     font-size: var(--fs-xs);
     font-weight: 600;
   }
+  .head-text { display: grid; gap: 0.2rem; }
+  .head-text h2 { margin: 0; font-size: var(--fs-lg); }
+  .create-form { max-width: none; padding: 1rem 1.1rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
+  .create-form h3 { margin: 0; font-size: var(--fs-md); }
+  .create-form label { display: grid; gap: 0.3rem; max-width: 32rem; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
+  .meeting-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.6rem; }
+  .meeting-item {
+    display: grid; gap: 0.35rem; justify-items: start; height: auto; padding: 0.7rem 0.85rem; text-align: left;
+    border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); font-weight: 500;
+  }
+  .meeting-item:hover:not(:disabled) { border-color: var(--border-dark); background: var(--surface); }
+  .meeting-item[aria-current="true"] { border-color: var(--primary); box-shadow: var(--focus-ring); }
+  .meeting-title { font-weight: 600; color: var(--text-1); overflow-wrap: anywhere; }
+  .meeting-meta { display: flex; align-items: center; gap: 0.5rem; color: var(--text-3); font-size: var(--fs-xs); }
+  .status-chip { padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--soft); color: var(--text-2); font-weight: 600; }
+  .status-chip.open { background: var(--primary-light); color: var(--primary); }
   .statements-panel { display: grid; gap: 0.5rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
   .statement-item { display: grid; gap: 0.25rem; padding: 0.55rem 0.75rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); }
   .statement-content { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }

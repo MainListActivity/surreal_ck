@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { Copy, Download, Link2, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { getToken } from "../lib/auth";
@@ -206,6 +207,8 @@
     class="dialog"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-token-title"
     onclick={(event) => event.stopPropagation()}
   >

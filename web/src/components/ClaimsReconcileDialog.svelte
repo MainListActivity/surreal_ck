@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, Download, FileSpreadsheet, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
@@ -448,6 +449,8 @@
     class="dialog wide"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-reconcile-title"
     onclick={(event) => event.stopPropagation()}
   >
@@ -534,7 +537,7 @@
       {#if busy && rows.length === 0}
         <p class="muted">加载中…</p>
       {:else if filteredRows.length === 0}
-        <p class="muted">无匹配行。导入名册 / 台账并收债权人申报后出现在此。</p>
+        <p class="muted">还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。</p>
       {:else}
         <table class="recon">
           <thead>
@@ -833,6 +836,8 @@
           class="dialog wide"
           role="dialog"
           aria-modal="true"
+          tabindex="-1"
+          use:modalDialog={{ onescape: () => !distWriteBusy && (distOpen = false) }}
           aria-labelledby="claims-distribution-title"
           onclick={(event) => event.stopPropagation()}
         >
@@ -1012,8 +1017,10 @@
 
   .header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 10px 16px;
     margin-bottom: 8px;
   }
 
@@ -1030,13 +1037,16 @@
 
   .header-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
   }
 
   .hint, .muted {
-    color: var(--text-3);
-    font-size: 12px;
+    color: var(--text-2);
+    font-size: 13px;
+    line-height: 1.6;
   }
 
   .filters {

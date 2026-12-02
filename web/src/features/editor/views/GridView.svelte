@@ -14,6 +14,7 @@
   import { isBlankFieldValue } from "../lib/field-display";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
+  import { formatGridNumber } from "../lib/number-display";
 
   // ── 范围裁定 ──────────────────────────────────────────────────
   //  - 引用单元格（07e）：ReferenceCell 徽章展示目标记录展示值 + RecordPicker 内联编辑器。
@@ -316,6 +317,15 @@
             const raw = props.model?.[col.key];
             if (isBlankFieldValue(raw)) {
               return h("span", { class: { "grid-empty-cell": true }, title: "未填写" }, "—");
+            }
+            if (col.fieldType === "single_select" && typeof raw === "string") {
+              // 选项按定义顺序取一组固定色调，同一选项在各行颜色一致，便于扫读状态。
+              const index = col.options?.indexOf(raw) ?? -1;
+              const tone = index < 0 ? "none" : String(index % 5);
+              return h("span", { class: { "grid-option-pill": true, [`tone-${tone}`]: true } }, raw);
+            }
+            if (col.fieldType === "number" || col.fieldType === "decimal") {
+              return h("span", { class: { "grid-number-cell": true } }, formatGridNumber(raw));
             }
             return String(raw);
           };
@@ -913,6 +923,31 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--text-2);
+  }
+
+  :global(revo-grid .grid-option-pill) {
+    display: inline-block;
+    max-width: 100%;
+    padding: 1px 8px;
+    border-radius: var(--radius-pill);
+    background: var(--soft);
+    color: var(--text-1);
+    font-size: var(--fs-sm);
+    line-height: 20px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+  }
+  :global(revo-grid .grid-option-pill.tone-0) { background: var(--soft); color: var(--text-1); }
+  :global(revo-grid .grid-option-pill.tone-1) { background: var(--info-bg); color: var(--info); }
+  :global(revo-grid .grid-option-pill.tone-2) { background: var(--success-bg); color: var(--success); }
+  :global(revo-grid .grid-option-pill.tone-3) { background: var(--warning-bg); color: var(--warning); }
+  :global(revo-grid .grid-option-pill.tone-4) { background: var(--error-bg); color: var(--error); }
+
+  :global(revo-grid .grid-number-cell) {
+    display: block;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
   }
 
   :global(revo-grid .grid-empty-cell) {

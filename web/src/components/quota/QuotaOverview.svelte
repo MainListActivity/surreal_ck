@@ -138,9 +138,9 @@
   {:else if trialError}<p role="status">{trialError}</p>{/if}
   <header class="quota-head">
     <div>
-      <span class="eyebrow"><Gauge size={13} />原生资源配额</span>
+      <span class="eyebrow"><Gauge size={13} />资源配额</span>
       <h2>套餐与用量</h2>
-      <p>额度由数据库原生 enforcement 判断；这里的摘要只用于解释和运营。</p>
+      <p>限额由数据库直接执行，这里展示当前套餐与用量。</p>
     </div>
     <button
       type="button"
@@ -199,9 +199,9 @@
           <span>当前已应用</span>
           <h3>{detailed.applied?.plan_name ?? "尚未应用计划"}</h3>
           {#if detailed.applied}
-            <p>{detailed.applied.source} · revision {detailed.applied.plan_revision}</p>
+            <p>套餐版本 {detailed.applied.plan_revision}</p>
           {:else}
-            <p>等待资源权益和 native policy 物化</p>
+            <p>套餐正在开通，稍后刷新查看</p>
           {/if}
         </div>
         {#if detailed.applied}
@@ -259,7 +259,7 @@
       <div>
         <h3>资源用量</h3>
         <p>
-          原生 INFO 观测于 {formatQuotaDate(detailed.observed_at)}
+          用量读取于 {formatQuotaDate(detailed.observed_at)}
           {#if detailed.cache_age_ms !== null} · 缓存 {Math.round(detailed.cache_age_ms / 1000)} 秒{/if}
         </p>
       </div>
@@ -310,7 +310,7 @@
           </div>
         </article>
       {:else}
-        <div class="empty-usage">当前尚无可展示的 applied 配额规则。</div>
+        <div class="empty-usage">当前套餐还没有可展示的限额规则。</div>
       {/each}
     </div>
   {/if}

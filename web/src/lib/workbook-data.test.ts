@@ -3,6 +3,7 @@ import { StringRecordId } from "surrealdb";
 import type { GridColumnDef, ViewParams } from "@surreal-ck/shared/dto";
 import {
   buildSelect,
+  describeLoadError,
   describeWriteError,
   prepareRecordFields,
 } from "./workbook-data";
@@ -76,5 +77,19 @@ describe("DataTableRuntime 共用的纯边界辅助", () => {
 
   test("权限错误转换为统一中文语义", () => {
     expect(describeWriteError(new Error("IAM error: Not enough permissions"))).toContain("权限");
+  });
+});
+
+describe("describeLoadError", () => {
+  test("连接中断不暴露 SDK 异常类名", () => {
+    const err = Object.assign(new Error("The call has been terminated because the connection was closed"), { name: "CallTerminatedError" });
+    const text = describeLoadError(err);
+    expect(text).toBe("与数据库的连接中断，工作簿列表没有加载出来。");
+    expect(text).not.toContain("CallTerminatedError");
+  });
+
+  test("权限与未知错误给出中文说明", () => {
+    expect(describeLoadError(new Error("IAM error: Not enough permissions"))).toBe("没有权限读取工作簿列表。");
+    expect(describeLoadError("boom")).toBe("工作簿列表加载失败。");
   });
 });
