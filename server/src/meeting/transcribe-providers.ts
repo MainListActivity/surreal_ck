@@ -321,10 +321,15 @@ export function vertexLiveUrl(location: string): string {
 
 /** 句末没有 turnComplete 时多久把已收文字定稿（Live API 在静音结尾时可能不再回消息）。 */
 const GOOGLE_SETTLE_MS = 3_000;
+/** 句末后迟迟没收到文字时额外再等的次数，之后按空句定稿，避免被误判为故障。 */
+const GOOGLE_SETTLE_RETRIES = 2;
 
 class GoogleSession extends SocketSession {
   private text = "";
   private settle?: ReturnType<typeof setTimeout>;
+  /** 已结束但尚未定稿的语句数；下一句紧接着开口也不能取消上一句的定稿。 */
+  private ends = 0;
+  private retries = 0;
 
   constructor(config: GoogleConfig, events: TranscribeEvents, socketFactory: SocketFactory) {
     super("google", events);
@@ -349,23 +354,38 @@ class GoogleSession extends SocketSession {
 
   append(pcm: Int16Array): void {
     if (!pcm.length) return;
-    if (this.settle) clearTimeout(this.settle);
-    this.settle = undefined;
     this.send({ realtimeInput: { audio: { mimeType: `audio/pcm;rate=${STREAM_SAMPLE_RATE}`, data: base64(pcm) } } });
   }
 
   end(): void {
     this.send({ realtimeInput: { audioStreamEnd: true } });
-    if (this.settle) clearTimeout(this.settle);
-    this.settle = setTimeout(() => this.flush(), GOOGLE_SETTLE_MS);
+    this.ends += 1;
+    this.arm();
   }
 
-  private flush(): void {
+  private arm(): void {
+    if (this.settle) return;
+    this.settle = setTimeout(() => {
+      this.settle = undefined;
+      if (!cleanTranscriptText(this.text) && this.retries < GOOGLE_SETTLE_RETRIES) {
+        this.retries += 1;
+        this.arm();
+        return;
+      }
+      this.flush(true);
+    }, GOOGLE_SETTLE_MS);
+  }
+
+  /** 定稿已收文字；由句末计时触发时即使没有文字也回一个空定稿，表示这一句已处理完。 */
+  private flush(timed = false): void {
     if (this.settle) clearTimeout(this.settle);
     this.settle = undefined;
+    this.retries = 0;
     const text = cleanTranscriptText(this.text);
     this.text = "";
-    if (text) this.events.final(text);
+    if (this.ends > 0) this.ends -= 1;
+    if (text || timed) this.events.final(text);
+    if (this.ends > 0) this.arm();
   }
 
   protected receive(message: Record<string, unknown>): void {

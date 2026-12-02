@@ -2,7 +2,7 @@
  * 转写音频流：主持人浏览器与服务端之间的一条 WebSocket，多位发言人按槽位复用。
  * - 文本帧为控制消息：{t:"speaker",i,id} 声明槽位、{t:"start"|"end"|"leave",i}；
  * - 二进制帧为 [槽位号 1 字节][16kHz 16 位小端 PCM]；
- * - 服务端回 {t:"error",m} 表示当前所有转写提供方都不可用等可读原因。
+ * - 服务端回 {t:"error",m} 表示当前所有转写提供方都不可用等可读原因；{t:"provider"} 表示已接通某家提供方。
  * 握手不能带 Authorization，先用登录会话换 30 秒一次性票据；断线按退避自动重连并重新声明槽位。
  */
 import type { TranscriptSink } from "./meeting-transcriber";
@@ -13,6 +13,8 @@ export type SocketOptions = {
   /** 重连后要重新声明的槽位。 */
   speakers: () => { slot: number; id: string }[];
   onerror: (message: string) => void;
+  /** 服务端重新接通了转写提供方，之前的不可用提示可以撤下。 */
+  onrecover?: () => void;
   /** 票据换取失败且不应再重试（如转写已关闭、无权限）。 */
   fatal?: (error: unknown) => boolean;
   socket?: (url: string) => WebSocket;
@@ -63,6 +65,7 @@ export class TranscriptSocket implements TranscriptSink {
       try {
         const message = JSON.parse(data) as { t?: unknown; m?: unknown };
         if (message.t === "error" && typeof message.m === "string") this.options.onerror(message.m);
+        else if (message.t === "provider") this.options.onrecover?.();
       } catch { /* 忽略无法解析的消息 */ }
     };
     socket.onclose = ({ code }: CloseEvent) => {

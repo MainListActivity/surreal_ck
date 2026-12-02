@@ -26,6 +26,7 @@ test("票据换地址、声明槽位、二进制帧带槽位号，服务端错�
     url: (ticket) => `wss://app.example/stream?ticket=${ticket}`,
     speakers: () => [{ slot: 2, id: "PA_host" }],
     onerror: (message) => errors.push(message),
+    onrecover: () => errors.push("recovered"),
     socket: (url) => { const fake = new FakeSocket(url); sockets.push(fake); return fake as unknown as WebSocket; },
   });
   await tick();
@@ -40,7 +41,8 @@ test("票据换地址、声明槽位、二进制帧带槽位号，服务端错�
   expect([...(sockets[0]!.sent[2] as Uint8Array)]).toEqual([2, 1, 0, 255, 255]);
   expect(JSON.parse(sockets[0]!.sent[3] as string)).toEqual({ t: "end", i: 2 });
   sockets[0]!.onmessage?.({ data: JSON.stringify({ t: "error", i: 2, m: "实时转写服务暂不可用" }) });
-  expect(errors).toEqual(["实时转写服务暂不可用"]);
+  sockets[0]!.onmessage?.({ data: JSON.stringify({ t: "provider", i: 2, p: "google" }) });
+  expect(errors).toEqual(["实时转写服务暂不可用", "recovered"]);
   socket.close();
   expect(sockets[0]!.readyState).toBe(3);
 });

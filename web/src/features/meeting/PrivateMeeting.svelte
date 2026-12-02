@@ -212,6 +212,7 @@
       url: transcriptStreamUrl,
       speakers: () => transcriber?.speakers() ?? [],
       onerror: (message) => { if (room === current) transcriptError = message; },
+      onrecover: () => { if (room === current && transcriptError.startsWith("实时转写服务暂不可用")) transcriptError = ""; },
       fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
     transcriptSocket = socket;
