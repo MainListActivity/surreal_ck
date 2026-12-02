@@ -101,6 +101,13 @@ export type ReorgVotingBallot = {
   reorgGroups: Readonly<ReorgVotingShares>;
   attendeeName?: string;
 };
+export type EmployeeOfflineBallot = {
+  approveCount: number;
+  approveAmount: number;
+  nonApproveCount: number;
+  nonApproveAmount: number;
+  reference: string;
+};
 export type ReorgVotingGroupResult = ReorgVotingGroupBasis & {
   key: ReorgVotingGroupKey;
   approveCount: number;
@@ -266,6 +273,7 @@ export function evaluateReorganizationGroupedPoll(
   ballots: readonly ReorgVotingBallot[],
   approveOptionKey: string,
   bases: Readonly<ReorgVotingBases>,
+  employeeOfflineBallot?: EmployeeOfflineBallot,
 ): ReorganizationGroupedEvaluation {
   const finalBallots = [...new Map(ballots.map((ballot) => [ballot.subject, ballot])).values()];
   const groups: ReorgVotingGroupResult[] = [];
@@ -274,10 +282,11 @@ export function evaluateReorganizationGroupedPoll(
     const totalAttendees = Math.floor(toSafeNonNegative(basis?.totalAttendees ?? 0));
     const totalAmount = toSafeNonNegative(basis?.totalAmount ?? 0);
     const scaledTotal = scaleFixed4(totalAmount);
-    let votedCount = 0;
-    let votedAmount = 0n;
-    let approveCount = 0;
-    let scaledApprove = 0n;
+    const offline = key === "employee" ? employeeOfflineBallot : undefined;
+    let approveCount = offline?.approveCount ?? 0;
+    let votedCount = approveCount + (offline?.nonApproveCount ?? 0);
+    let scaledApprove = scaleFixed4(offline?.approveAmount ?? 0);
+    let votedAmount = scaledApprove + scaleFixed4(offline?.nonApproveAmount ?? 0);
     for (const ballot of finalBallots) {
       const share = scaleFixed4(ballot.reorgGroups[key] ?? 0);
       if (share <= 0n) continue;
@@ -331,7 +340,8 @@ export type ResolutionAnnouncementPollSummary = {
   results: readonly { key: string; label: string; count: number; weight: number }[];
 } & (
   | { threshold: UnsecuredResolutionThreshold; evaluation: Article64Evaluation }
-  | { threshold: "reorganization_grouped"; reorganizationGroups?: ReorganizationGroupedEvaluation }
+  | { threshold: "reorganization_grouped"; reorganizationGroups?: ReorganizationGroupedEvaluation;
+      employeeOfflineBallot?: EmployeeOfflineBallot }
 );
 
 export type ResolutionAnnouncementDraftInput = {

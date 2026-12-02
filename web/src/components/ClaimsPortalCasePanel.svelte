@@ -5,6 +5,7 @@
     CLAIM_PROGRESS_LABELS,
     EMPLOYEE_CLAIM_PUBLICITY_LABELS,
     OPEN_CLAIM_OBJECTION_STATUSES,
+    claimCsvCell,
     claimReceiptNo,
     formatClaimPortalTime,
     type ClaimPortalObjection,
@@ -13,6 +14,7 @@
     type PublicClaimsSchedule,
     type PublicClaimsScheduleEntry,
   } from "@surreal-ck/shared/claims-portal";
+  import { downloadCsvFile } from "../lib/workbook-csv-export";
 
   let {
     apiBase, ownSubmissionId, stage, submitted, objections, payoutAccount, writeBlocked, writeToken,
@@ -58,6 +60,22 @@
   }));
 
   const amount = (value: number | null) => value === null ? "—" : value.toFixed(2);
+
+  function exportSchedule() {
+    if (!schedule) return;
+    const rows = schedule.entries.map((entry) => [
+      entry.receiptNo, entry.creditorName, entry.identityHint,
+      entry.claimNatures.map((nature) => CLAIM_NATURE_LABELS[nature]).join("、"), entry.collateralSummary,
+      amount(entry.declaredTotal), amount(entry.confirmedTotal), amount(entry.unconfirmedTotal),
+      entry.stageLabel, entry.isLateSupplement ? "是" : "否",
+    ]);
+    const headings = ["申报回执", "债权人", "识别码尾号", "债权性质与顺位", "担保物摘要", "申报金额（元）",
+      "审定金额（元）", "不予确认（元）", "进度", "逾期补充申报"];
+    downloadCsvFile({
+      fileName: "债权表.csv",
+      content: "\uFEFF" + [headings, ...rows].map((row) => row.map(claimCsvCell).join(",")).join("\r\n"),
+    });
+  }
 
   async function loadSchedule() {
     if (scheduleBusy) return;
@@ -171,19 +189,21 @@
       <div class="toolbar">
         <label>查找债权人<input type="search" bind:value={filter} placeholder="名称、回执或识别码尾号" /></label>
         <button type="button" disabled={scheduleBusy} onclick={() => void loadSchedule()}>刷新债权表</button>
+        <button type="button" disabled={scheduleBusy || !schedule.entries.length} onclick={exportSchedule}>导出《债权表》CSV</button>
       </div>
       {#if !submitted}<p class="muted">提交本人的申报后可对债权表提出异议。</p>{/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (键盘用户可滚动债权表) -->
       <div class="table-scroll" role="region" aria-label="全案债权表" tabindex="0">
         <table aria-label="全案债权表">
           <thead>
-            <tr><th>债权人</th><th>债权性质与顺位</th><th>申报金额</th><th>审定金额</th><th>不予确认</th><th>进度</th><th>异议</th></tr>
+            <tr><th>债权人</th><th>债权性质与顺位</th><th>担保物摘要</th><th>申报金额</th><th>审定金额</th><th>不予确认</th><th>进度</th><th>异议</th></tr>
           </thead>
           <tbody>
             {#each filtered as entry (entry.submissionId)}
               <tr>
                 <td>{entry.creditorName}<small>{entry.receiptNo}{entry.identityHint ? ` · ${entry.identityHint}` : ""}</small></td>
                 <td>{entry.claimNatures.map((nature) => CLAIM_NATURE_LABELS[nature]).join("、")}</td>
+                <td>{entry.collateralSummary ?? "—"}</td>
                 <td class="num">{amount(entry.declaredTotal)}</td>
                 <td class="num">{amount(entry.confirmedTotal)}</td>
                 <td class="num">{amount(entry.unconfirmedTotal)}</td>
@@ -246,7 +266,7 @@
     <h3>异议与管理人复核</h3>
     {#each objections as objection (objection.id)}
       <article class="reply">
-        <strong>{objection.submittedByMe ? "本人提出" : "其他债权人提出"} · {claimReceiptNo(objection.targetSubmissionId)} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
+        <strong>{objection.submittedByMe ? "本人提出" : "其他债权人提出"} · {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
         <small>{formatClaimPortalTime(objection.createdAt)}</small>
         {#if objection.grounds}<p>{objection.grounds}</p>{/if}
         {#if objection.requestedAmount !== null}<p>请求金额 {amount(objection.requestedAmount)} 元</p>{/if}

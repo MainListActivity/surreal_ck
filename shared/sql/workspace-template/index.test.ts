@@ -851,8 +851,7 @@ describe("workspace template scripts", () => {
   });
 
   test("082：会议文字记录与纪要成员可读、仅主持人可写、发言只追加且网关隔离", async () => {
-    const migration = (await loadTemplateScripts()).at(-1);
-    expect(WORKSPACE_TEMPLATE_VERSION).toBe(82);
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 82);
     expect(migration?.name).toBe("082-meeting-notes.surql");
     const sql = migration?.sql ?? "";
     for (const table of ["meeting_note", "meeting_utterance"]) {
@@ -865,4 +864,37 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("FOR update, delete NONE;");
     expect(sql).toContain('ASSERT $value INSIDE ["none", "generating", "ready", "failed"]');
   });
+
+  test("按顺序注册 082 会议纪要与 083 债权审查迁移", async () => {
+    const scripts = await loadTemplateScripts();
+    expect(scripts.filter(({ version }) => version >= 82 && version <= 83).map(({ version, name }) => ({ version, name }))).toEqual([
+      { version: 82, name: "082-meeting-notes.surql" },
+      { version: 83, name: "083-dispute-integrity-approval-and-transfer.surql" },
+    ]);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBeGreaterThanOrEqual(83);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
+  });
+
+  test("083：拟稿和转让台账隔离门户与会议网关", async () => {
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 83);
+    expect(migration?.name).toBe("083-dispute-integrity-approval-and-transfer.surql");
+    const sql = migration?.sql ?? "";
+    const gatewayFence = "WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {";
+    const portalFence = "session::ac() != 'creditor_portal'";
+    const externalFence = "session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']";
+    const draft = sql.split("DEFINE TABLE IF NOT EXISTS claim_decision_draft SCHEMAFULL PERMISSIONS")[1]?.split(";")[0];
+    expect(draft).toContain(`FOR select, create, update ${gatewayFence}`);
+    expect(draft).toContain(portalFence);
+    expect(draft).toContain("FOR delete NONE");
+    const transfer = sql.split("DEFINE TABLE IF NOT EXISTS claim_transfer_record SCHEMAFULL PERMISSIONS")[1]?.split(";")[0];
+    expect(transfer).toContain(`FOR select ${gatewayFence}`);
+    expect(transfer).toContain(`FOR create ${gatewayFence}`);
+    expect(transfer?.split(portalFence)).toHaveLength(3);
+    expect(transfer).toContain("FOR update, delete NONE");
+    for (const field of ["account_name", "bank_name", "account_number", "bank_code"]) {
+      const definition = sql.split(`DEFINE FIELD IF NOT EXISTS ${field} ON TABLE employee_claim`)[1]?.split(";")[0];
+      expect(definition).toContain(`FOR select, create, update WHERE ${externalFence}`);
+    }
+  });
+
 });

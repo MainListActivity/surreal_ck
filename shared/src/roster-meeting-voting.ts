@@ -24,6 +24,15 @@ export const MAX_VOTING_ROSTER = 10_000;
 
 const amount = z.number().nonnegative();
 const count = z.int().nonnegative();
+export const employeeOfflineBallotSchema = z.strictObject({
+  approveCount: count,
+  approveAmount: amount,
+  nonApproveCount: count,
+  nonApproveAmount: amount,
+  reference: z.string().trim().min(1).max(1000),
+}).refine((entry) => entry.approveCount + entry.nonApproveCount > 0
+  && (entry.approveCount > 0 || entry.approveAmount === 0)
+  && (entry.nonApproveCount > 0 || entry.nonApproveAmount === 0));
 export const rosterVotingSettingsSchema = z.strictObject({
   threshold: z.enum(RESOLUTION_THRESHOLD_KINDS).optional(),
   totalAttendees: count.optional(),
@@ -33,6 +42,7 @@ export const rosterVotingSettingsSchema = z.strictObject({
     totalAmount: amount.optional(),
   })).optional(),
   approveKeys: z.record(z.string(), z.string()).optional(),
+  employeeOfflineBallots: z.record(z.string(), employeeOfflineBallotSchema).optional(),
 });
 export type RosterVotingSettings = z.infer<typeof rosterVotingSettingsSchema>;
 
@@ -48,7 +58,7 @@ export function canonicalRosterWeightField(columns: unknown): string | undefined
   )) return ROSTER_VOTING_WEIGHT_FIELD;
 }
 
-export type RosterVotingRow = { id: unknown; voting_weight?: unknown; reorg_group_summary?: unknown };
+export type RosterVotingRow = { id: unknown; voting_weight?: unknown; reorg_group_summary?: unknown; employee_only?: boolean };
 export type RosterVotingSource = {
   hasWeightField: boolean;
   rows: readonly RosterVotingRow[];
@@ -104,6 +114,7 @@ export function buildRosterMeetingVoting(
   for (const row of source.rows) {
     const subject = String(row.id);
     if (source.hasWeightField) weights.set(subject, scaledVotingAmount(row.voting_weight));
+    if (row.employee_only) weights.set(subject, 0n);
     if (threshold === "reorganization_grouped") groupsBySubject.set(subject, parseReorgGroupSummary(row.reorg_group_summary));
   }
   const defaultUnsecured = calculateUnsecuredVotingBasis(weights, attended);
@@ -154,16 +165,30 @@ export function buildRosterMeetingVoting(
       const groupedBallots = finalBallots.map(({ subject, option, name }) => ({
         subject, optionKey: option, attendeeName: name, reorgGroups: groupsBySubject.get(subject) ?? {},
       }));
+      const offline = settings.employeeOfflineBallots?.[poll.id];
+      const employeeBasis = groupBases.employee;
+      const totalEmployeeAttendees = settings.groups?.employee?.totalAttendees
+        ?? (employeeBasis?.totalAttendees ?? 0) + (offline ? offline.approveCount + offline.nonApproveCount : 0);
+      const bases = offline ? {
+        ...groupBases,
+        employee: {
+          totalAmount: employeeBasis?.totalAmount ?? 0,
+          totalAttendees: totalEmployeeAttendees,
+          totalMembers: (employeeBasis?.totalMembers ?? 0) >= totalEmployeeAttendees ? employeeBasis?.totalMembers : undefined,
+        },
+      } : groupBases;
       evaluations.set(poll.id, {
         title: poll.title, threshold, approveKey, approveOptionLabel, results: poll.results,
-        reorganizationGroups: evaluateReorganizationGroupedPoll(groupedBallots, approveKey, groupBases),
+        reorganizationGroups: evaluateReorganizationGroupedPoll(groupedBallots, approveKey, bases, offline),
+        ...(offline && { employeeOfflineBallot: offline }),
       });
       continue;
     }
 
     const byOption = new Map<string, { count: number; weight: bigint }>();
     for (const ballot of finalBallots) {
-      const weight = source.hasWeightField ? weights.get(ballot.subject) ?? 0n : scaledVotingAmount(ballot.weight);
+      const weight = weights.get(ballot.subject) === 0n || source.hasWeightField ? weights.get(ballot.subject) ?? 0n
+        : scaledVotingAmount(ballot.weight);
       if (weight <= 0n) continue;
       const tally = byOption.get(ballot.option) ?? { count: 0, weight: 0n };
       tally.count++;

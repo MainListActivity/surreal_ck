@@ -291,3 +291,8 @@ test("参会端书面发言/提问接口沿用本场作用域与 Cookie", async 
     ["/api/meeting/roster/statements", "POST", false],
   ]);
 });
+
+test("结束场次的核验提示引导参会人使用最新链接", () => {
+  expect(rosterVerifyMessage(new RosterRequestError(410, "closed", "meeting_closed")))
+    .toBe("本场债权人会议已结束，请使用最新场次参会链接");
+});

@@ -35,6 +35,7 @@ export type BankruptcyCaseInput = {
   filing_deadline?: string;
   reorg_plan_deadline?: string;
   bankruptcy_declared_at?: string;
+  require_partner_approval?: boolean;
 };
 
 export type ProcedureConversion = {
@@ -56,11 +57,16 @@ export type EmployeeClaimInput = {
   compensation_amount: number;
   publicity_status: EmployeeClaimPublicityStatus;
   note?: string;
+  account_name?: string;
+  bank_name?: string;
+  account_number?: string;
+  bank_code?: string;
 };
 
 export type EmployeeClaim = EmployeeClaimInput & {
   id: unknown;
   total_amount: number;
+  roster_id?: unknown;
 };
 
 export type CourtRulingInput = {
@@ -111,6 +117,9 @@ export async function saveBankruptcyCase(
     filing_deadline: dateField(input.filing_deadline, "申报截止日"),
     reorg_plan_deadline: dateField(input.reorg_plan_deadline, "重整计划提交期限"),
     bankruptcy_declared_at: dateField(input.bankruptcy_declared_at, "宣告破产日"),
+    ...(input.require_partner_approval !== undefined && {
+      require_partner_approval: input.require_partner_approval,
+    }),
   };
   await conn.transaction(async (tx) => {
     const current = await loadBankruptcyCase(tx);
@@ -142,6 +151,7 @@ export async function convertCaseToLiquidation(
   conn: SurrealConn,
   expected: BankruptcyCase,
   ruling: Pick<CourtRulingInput, "ruling_number" | "ruled_at" | "summary">,
+  updateCaseName = true,
 ): Promise<void> {
   const rulingType = liquidationConversionRuling(expected.procedure_type);
   if (!rulingType) throw new Error("请确认当前案件处于重整、预重整或和解程序");
@@ -165,14 +175,19 @@ export async function convertCaseToLiquidation(
       from: current.procedure_type, to: "liquidation", converted_at: date, ruling_number: number,
     }];
     const saved = await tx.query(`UPDATE bankruptcy_case:current SET procedure_type = 'liquidation',
-      bankruptcy_declared_at = $date, procedure_conversions = $conversions
-      WHERE updated_at = $updated RETURN id; /* redact */`, { date, conversions, updated: expected.updated_at });
+      bankruptcy_declared_at = $date, procedure_conversions = $conversions, case_name = $name
+      WHERE updated_at = $updated RETURN id; /* redact */`, {
+      date, conversions, updated: expected.updated_at,
+      name: updateCaseName ? current.case_name.replace(/(?:破产)?(?:预重整|重整|和解)/gu, "破产清算") : current.case_name,
+    });
     if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");
   });
 }
 
 export function listEmployeeClaims(conn: Pick<SurrealConn, "query">): Promise<EmployeeClaim[]> {
-  return conn.query<EmployeeClaim>("SELECT * FROM employee_claim ORDER BY employee_name, id; /* redact */");
+  return conn.query<EmployeeClaim>(`SELECT *, (SELECT VALUE id FROM ONLY creditor_roster
+    WHERE employee_claim_id = $parent.id LIMIT 1) AS roster_id
+    FROM employee_claim ORDER BY employee_name, id; /* redact */`);
 }
 
 export async function saveEmployeeClaim(conn: SurrealConn, input: EmployeeClaimInput, id?: string): Promise<void> {
@@ -183,6 +198,15 @@ export async function saveEmployeeClaim(conn: SurrealConn, input: EmployeeClaimI
   }
   const wage = roundCents(input.wage_amount);
   const compensation = roundCents(input.compensation_amount);
+  const accountName = input.account_name?.trim();
+  const bankName = input.bank_name?.trim();
+  const accountNumber = input.account_number?.replace(/\s/gu, "");
+  const bankCode = input.bank_code?.trim();
+  if ((accountName || bankName || accountNumber || bankCode)
+    && (!accountName || !bankName || !accountNumber || !/^\d{5,32}$/u.test(accountNumber)
+      || (bankCode && !/^\d{12}$/u.test(bankCode)))) {
+    throw new Error("请填写收款户名、开户行、银行账号及可选的 12 位联行号");
+  }
   const data = {
     employee_name: employeeName,
     ...(input.identity_code !== undefined && { identity_code: input.identity_code.trim() || undefined }),
@@ -191,12 +215,53 @@ export async function saveEmployeeClaim(conn: SurrealConn, input: EmployeeClaimI
     total_amount: roundCents(wage + compensation),
     publicity_status: input.publicity_status,
     note: input.note?.trim() || undefined,
+    account_name: accountName || undefined,
+    bank_name: bankName || undefined,
+    account_number: accountNumber || undefined,
+    bank_code: bankCode || undefined,
   };
   const saved = await conn.query(
     id ? "UPDATE $id MERGE $data RETURN id; /* redact */" : "CREATE employee_claim CONTENT $data RETURN id; /* redact */",
     { data, ...(id && { id: new StringRecordId(id) }) },
   );
   if (saved.length !== 1) throw new Error("未能保存职工债权，请确认管理员权限");
+}
+
+export async function syncEmployeeClaimsToRoster(conn: SurrealConn): Promise<number> {
+  return conn.transaction(async (tx) => {
+    const employees = await listEmployeeClaims(tx);
+    let synced = 0;
+    for (const employee of employees) {
+      const eligible = employee.publicity_status === "publicized" || employee.publicity_status === "confirmed";
+      if (!eligible && !employee.roster_id) continue;
+      const id = new StringRecordId(String(employee.id));
+      const [roster] = await tx.query<{ id: unknown }>(`
+        UPSERT type::record("creditor_roster", "employee_" + crypto::sha256(<string>$employee)) SET
+          employee_claim_id = $employee, subject_type = "person", name = $employee.employee_name,
+          identity_code = "EMPLOYEE-" + crypto::sha256(<string>$employee),
+          voting_weight = 0, reorg_group_summary = $summary
+        RETURN id; /* redact */`, {
+        employee: id, summary: eligible ? `职工债权 ${employee.total_amount.toFixed(2)}` : undefined,
+      });
+      if (!roster) throw new Error("未能同步职工债权，请确认管理员权限");
+      const rosterId = new StringRecordId(String(roster.id));
+      if (eligible && employee.account_name && employee.bank_name && employee.account_number) {
+        const [account] = await tx.query(`
+          INSERT INTO creditor_payout_account {
+            roster_id: $roster, account_name: $employee.account_name, bank_name: $employee.bank_name,
+            account_number: $employee.account_number, bank_code: $employee.bank_code
+          }
+          ON DUPLICATE KEY UPDATE account_name = $employee.account_name, bank_name = $employee.bank_name,
+            account_number = $employee.account_number, bank_code = $employee.bank_code RETURN id; /* redact */`,
+        { roster: rosterId, employee: id });
+        if (!account) throw new Error("未能同步职工收款账户，请确认管理员权限");
+      } else {
+        await tx.query("DELETE creditor_payout_account WHERE roster_id = $roster RETURN NONE;", { roster: rosterId });
+      }
+      if (eligible) synced += 1;
+    }
+    return synced;
+  });
 }
 
 export function listCourtRulings(conn: Pick<SurrealConn, "query">): Promise<CourtRuling[]> {

@@ -24,6 +24,7 @@ import {
 } from "@surreal-ck/shared/native-quota";
 import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
 import { ROSTER_REORG_SUMMARY_FIELD, ROSTER_VOTING_WEIGHT_FIELD } from "@surreal-ck/shared/roster-meeting-voting";
+import { parseReorgGroupSummary } from "@surreal-ck/shared/roster-polls";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { DateTime } from "surrealdb";
 import type { ReconFinding, ReconRow } from "./claims-reconcile";
@@ -322,7 +323,8 @@ export function buildCreditorVotingSummary(row: ReconRow): { votingWeight: numbe
   if (!allocation) return null;
   const decisions = itemDecisionsByIndex(row);
   const groups = new Map<string, number>();
-  let votingCents = toCents(row.latest_decision?.temporary_voting_weight ?? 0);
+  const temporaryWeight = row.latest_decision?.temporary_voting_weight ?? 0;
+  let votingCents = 0;
   if (!row.claim_items.length) {
     votingCents += allocation.totalConfirmedCents;
     if (allocation.totalConfirmedCents > 0) groups.set("普通债权", allocation.totalConfirmedCents);
@@ -335,8 +337,17 @@ export function buildCreditorVotingSummary(row: ReconRow): { votingWeight: numbe
     const waivedSecured = decision?.waived_priority === true && nature === "有财产担保债权";
     const ordinary = decision ? decision.nature === "ordinary" : nature === "普通债权" && item.nature !== "other";
     if (ordinary || waivedSecured) votingCents += cents;
+    if (temporaryWeight > 0 && (ordinary || waivedSecured)) continue;
     const group = decision?.voting_group || (waivedSecured ? "普通债权" : nature);
     groups.set(group, (groups.get(group) ?? 0) + cents);
+  }
+  if (temporaryWeight > 0) {
+    for (const group of groups.keys()) {
+      const shares = parseReorgGroupSummary({ [group]: 1 });
+      if (shares.ordinary || shares.small_ordinary) groups.delete(group);
+    }
+    votingCents = toCents(temporaryWeight);
+    groups.set("普通债权", votingCents);
   }
   return {
     votingWeight: centsToYuan(votingCents),
@@ -744,11 +755,13 @@ export async function syncClaimsToMultidimSheets(
     // 1. 幂等 Upsert 《债权人》
     for (const row of input.rows) {
       // 未在名册且无申报的纯账面异常行（identity_mismatch）暂不写入债权人表
-      if (!row.roster_id && !row.submission_id && !row.name) continue;
+      if (row.transfer_identity_pending || (!row.roster_id && !row.submission_id && !row.name)) continue;
       const normCode = normalizeIdentityCode(row.identity_code);
       if (!normCode) continue;
 
-      const existing = existingByCode.get(normCode);
+      const existing = existingByCode.get(normCode) ?? row.previous_identity_codes?.map(
+        (code) => existingByCode.get(normalizeIdentityCode(code)),
+      ).find((entry) => entry !== undefined);
       const targetId = existing?.id
         ? String(existing.id)
         : `${creditorsTableName}:${deterministicSyncRecordKey(`creditor::${normCode}`)}`;

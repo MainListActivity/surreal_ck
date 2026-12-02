@@ -18,12 +18,15 @@ import {
   writeDistributionSheet,
 } from "./claims-multidim-sync";
 import { loadReconciliation, publishClaimDecision } from "./claims-reconcile";
+import { listEmployeeClaims, saveEmployeeClaim, syncEmployeeClaimsToRoster } from "./bankruptcy-case";
+import { employeeDistributionClaims } from "./distribution-execution";
 import { runDashboardWidgetQuery } from "./dashboard-query";
 import { resolveReferences } from "./reference-cache";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const opened: Surreal[] = [];
+const stopJwks: Array<() => void> = [];
 let serverProc: ReturnType<typeof Bun.spawn> | null = null;
 let url = process.env.LOCAL_SURREAL_URL ?? "";
 const NS = "main";
@@ -67,6 +70,7 @@ beforeAll(async () => {
 
 afterEach(async () => {
   await Promise.allSettled(opened.splice(0).map((db) => db.close()));
+  for (const stop of stopJwks.splice(0)) stop();
 });
 
 afterAll(async () => {
@@ -76,7 +80,7 @@ afterAll(async () => {
   }
 });
 
-async function setupAdminWorkspace(): Promise<{ conn: SurrealConn; root: Surreal }> {
+async function setupAdminWorkspace(realAdmin = false): Promise<{ conn: SurrealConn; root: Surreal }> {
   const database = `claims_sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
   const root = new Surreal();
   opened.push(root);
@@ -84,7 +88,15 @@ async function setupAdminWorkspace(): Promise<{ conn: SurrealConn; root: Surreal
   await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${NS}; USE NS ${NS}; DEFINE DATABASE IF NOT EXISTS ${database};`).collect();
   await root.use({ namespace: NS, database });
 
-  for (const script of await loadTemplateScripts({ oidcJwksUrl: "https://issuer.example.test/jwks.json" })) {
+  const keys = realAdmin ? await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]) : undefined;
+  let oidcJwksUrl = "https://issuer.example.test/jwks.json";
+  if (keys) {
+    const jwk = { ...await crypto.subtle.exportKey("jwk", keys.publicKey), kid: "fixture", alg: "ES256", use: "sig" };
+    const jwks = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ keys: [jwk] }) });
+    stopJwks.push(() => jwks.stop(true));
+    oidcJwksUrl = `http://127.0.0.1:${jwks.port}/jwks.json`;
+  }
+  for (const script of await loadTemplateScripts({ oidcJwksUrl })) {
     await root.query(script.sql).collect();
   }
   for (const pack of await loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims"] })) {
@@ -103,13 +115,20 @@ async function setupAdminWorkspace(): Promise<{ conn: SurrealConn; root: Surreal
 
   const admin = new Surreal();
   opened.push(admin);
-  await admin.connect(url, {
-    authentication: auth,
-    namespace: NS,
-    database,
-  });
-  const conn = createBrowserConn(admin as never);
-  return { conn, root };
+  if (keys) {
+    await admin.connect(url);
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const payload = encode({
+      ns: NS, db: database, ac: "admin", RL: ["Owner"], sub: "owner", email: "owner@example.test",
+      iss: new URL(oidcJwksUrl).origin, exp: Math.floor(Date.now() / 1000) + 120,
+    });
+    const data = `${encode({ alg: "ES256", kid: "fixture" })}.${payload}`;
+    const signature = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, new TextEncoder().encode(data));
+    await admin.authenticate(`${data}.${Buffer.from(signature).toString("base64url")}`);
+  } else {
+    await admin.connect(url, { authentication: auth, namespace: NS, database });
+  }
+  return { conn: createBrowserConn(admin), root };
 }
 
 describe("PR 2 · 债权多维表同步与破产财产分配测算（真实 SurrealDB fork）", () => {
@@ -420,8 +439,8 @@ localSurrealTest("逐笔审定同步真实金额和状态，为原有债权人�
   const [creditor] = await conn.query<{ voting_weight: number; reorg_group_summary: string }>(
     `SELECT voting_weight, reorg_group_summary FROM ${sheets.creditorsTableName};`,
   );
-  expect(creditor?.voting_weight).toBe(152.5);
-  expect(creditor?.reorg_group_summary).toContain("普通组 140.00");
+  expect(creditor?.voting_weight).toBe(12.5);
+  expect(creditor?.reorg_group_summary).toBe("有财产担保债权 65.00；税款债权 20.00；普通债权 12.50");
   const [sheet] = await conn.query<{ column_defs: Array<{ key: string }> }>(`SELECT column_defs FROM ${sheets.creditorsSheetId};`);
   expect(sheet?.column_defs.filter((column) => column.key === "reorg_group_summary")).toHaveLength(1);
   const claims = await conn.query<{ reviewed_amount: number; review_status: string }>(
@@ -430,4 +449,29 @@ localSurrealTest("逐笔审定同步真实金额和状态，为原有债权人�
   expect(claims.map((claim) => [claim.reviewed_amount, claim.review_status])).toEqual([
     [100, "已审定"], [65, "部分审定"], [40, "部分审定"], [20, "部分审定"], [0, "不予审定"], [0, "不予审定"],
   ]);
+}, 30_000);
+
+localSurrealTest("职工同步使用真实管理员身份，幂等写入分组和银行账户", async () => {
+  const { conn } = await setupAdminWorkspace(true);
+  const employee = {
+    employee_name: "测试职工", wage_amount: 100.05, compensation_amount: 25.01,
+    account_name: "测试职工", bank_name: "样本银行", account_number: "000033335555",
+  };
+  await saveEmployeeClaim(conn, { ...employee, publicity_status: "publicized" });
+  await saveEmployeeClaim(conn, { ...employee, employee_name: "未公示职工", publicity_status: "draft" });
+  expect(await syncEmployeeClaimsToRoster(conn)).toBe(1);
+  expect(await syncEmployeeClaimsToRoster(conn)).toBe(1);
+  const roster = await conn.query<{ id: unknown }>(`SELECT id, name, voting_weight, reorg_group_summary FROM creditor_roster;`);
+  expect(roster).toMatchObject([{ name: "测试职工", voting_weight: 0, reorg_group_summary: "职工债权 125.06" }]);
+  expect(await conn.query("SELECT account_name, account_number FROM creditor_payout_account;"))
+    .toEqual([{ account_name: "测试职工", account_number: "000033335555" }]);
+  const employees = await listEmployeeClaims(conn);
+  expect(employeeDistributionClaims(employees, new Map())).toMatchObject([
+    { rosterId: String(roster[0]?.id), confirmedAmount: 125.06, claimNature: "劳动债权" },
+  ]);
+  const synced = employees.find((row) => row.publicity_status === "publicized")!;
+  await saveEmployeeClaim(conn, { ...employee, publicity_status: "objected" }, String(synced.id));
+  expect(await syncEmployeeClaimsToRoster(conn)).toBe(0);
+  expect(await conn.query("SELECT voting_weight, reorg_group_summary FROM creditor_roster;")).toEqual([{ voting_weight: 0 }]);
+  expect(await conn.query("SELECT id FROM creditor_payout_account;")).toEqual([]);
 }, 30_000);

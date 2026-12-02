@@ -148,6 +148,9 @@ export function rosterExitMessage(state: RosterSession["state"]): string {
 }
 
 export function rosterVerifyMessage(error: unknown): string {
+  if (error instanceof RosterRequestError && error.code === "meeting_closed") {
+    return "本场债权人会议已结束，请使用最新场次参会链接";
+  }
   const status = error instanceof RosterRequestError ? error.status : undefined;
   if (status === 429) return "尝试次数过多，请稍后再试";
   if (status === 409) return "此参会凭证已有活动会话";

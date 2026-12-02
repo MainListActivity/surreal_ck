@@ -140,3 +140,18 @@ describe("claims-portal validation", () => {
     });
   });
 });
+
+test("留空的止息日以有效受理日规范化，显式终止日优先", () => {
+  expect(normalizeDraft({ interest_start: "2025-01-01", interest_end: " " }, "2025-03-01").interest_end).toBe("2025-03-01");
+  expect(normalizeDraft({ interest_start: "2025-01-01" }, "2025-02-30").interest_end).toBeNull();
+  expect(normalizeDraft({ interest_start: "2025-01-01", interest_end: "2025-02-01" }, "2025-03-01").interest_end).toBe("2025-02-01");
+  const rate_segments = [
+    { start: "2025-01-01", end: "2025-02-01", annual_rate: 0.05 },
+    { start: "2025-02-01", end: "2025-04-01", annual_rate: 0.06 },
+    { start: "2025-04-01", end: "2025-05-01", annual_rate: 0.07 },
+  ];
+  expect(normalizeDraft({ rate_segments }, "2025-03-01")).toMatchObject({
+    interest_start: "2025-01-01", interest_end: "2025-03-01",
+    rate_segments: [rate_segments[0], { ...rate_segments[1], end: "2025-03-01" }],
+  });
+});

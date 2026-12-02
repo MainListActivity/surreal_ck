@@ -374,12 +374,16 @@ describe("loadReconciliation", () => {
       if (sql.includes("FROM interest_calculation")) return data.calculations;
       if (sql.includes("FROM claim_attachment")) return data.attachments;
       if (sql.includes("FROM claim_objection")) return [{ kind: "cross_creditor", status: "pending" }];
+      if (sql.includes("FROM claim_decision_draft")) return [{ status: "pending_approval" }];
+      if (sql.includes("FROM bankruptcy_case:current")) return [{ require_partner_approval: true }];
       return [];
     });
     const result = await loadReconciliation(conn);
     expect(result.rows).toHaveLength(21);
     expect(result.objections).toMatchObject([{ kind: "cross_creditor", status: "pending" }]);
-    expect(calls.filter((c) => c.kind === "query")).toHaveLength(10);
+    expect(result.decisionDrafts).toMatchObject([{ status: "pending_approval" }]);
+    expect(result.requirePartnerApproval).toBe(true);
+    expect(calls.filter((c) => c.kind === "query")).toHaveLength(13);
   });
 
   test("assembleReconciliation 按 submission_id 取最高 version 的已发布审查结论", () => {

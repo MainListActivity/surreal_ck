@@ -107,7 +107,7 @@ test("主持端从所选名册投影份额，从非草稿职工台账读取合�
   const conn: Pick<SurrealConn, "query"> = {
     async query<T>(sql: string, vars?: Record<string, unknown>): Promise<T[]> {
       calls.push({ sql, vars });
-      if (sql.includes("employee_claim")) return [300] as T[];
+      if (sql.includes("FROM employee_claim")) return [300] as T[];
       if (sql.includes("voting_settings")) return ["roster_meeting:example"] as T[];
       return rosterRows as T[];
     },

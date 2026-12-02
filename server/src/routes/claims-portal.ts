@@ -172,7 +172,7 @@ export function createClaimsPortalRoutes(
       tokenId: session.tokenId,
       rosterId: session.rosterId,
     });
-    return { workspaceDb, rosterId: session.rosterId, workspaceName: name?.trim() || slug, slug };
+    return { workspaceDb, rosterId: session.rosterId, tokenId: session.tokenId, workspaceName: name?.trim() || slug, slug };
   }
 
   async function readPortalRecord(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
@@ -252,6 +252,7 @@ export function createClaimsPortalRoutes(
     const submission = await service.saveDraft({
       workspaceDb,
       rosterId: session.rosterId,
+      tokenId: session.tokenId,
       draft: await readSubmissionDraft(c),
     });
     return c.json({ ok: true, submission, ...await announcementContext(workspaceDb, slug) });
@@ -275,6 +276,7 @@ export function createClaimsPortalRoutes(
     const submission = await service.submit({
       workspaceDb,
       rosterId: session.rosterId,
+      tokenId: session.tokenId,
       draft: c.req.raw.body ? await readSubmissionDraft(c) : undefined,
     });
     return c.json({ ok: true, submission, ...await announcementContext(workspaceDb, slug) });

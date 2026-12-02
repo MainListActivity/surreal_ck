@@ -114,7 +114,12 @@ export function assertSubmissionComplete(amounts: NormalizedSubmissionAmounts): 
   }
 }
 
-export function normalizeDraft(input: SubmissionDraftInput): NormalizedDraft {
+export function needsDefaultInterestEnd(input: SubmissionDraftInput): boolean {
+  return (input.interest_end == null || (typeof input.interest_end === "string" && !input.interest_end.trim()))
+    && (Boolean(input.interest_start) || (Array.isArray(input.rate_segments) && input.rate_segments.length > 0));
+}
+
+export function normalizeDraft(input: SubmissionDraftInput, acceptanceDate?: unknown): NormalizedDraft {
   const amounts = normalizeSubmissionAmounts(input);
   let rate_segments: Array<Record<string, unknown>> | null = null;
   if (input.rate_segments !== undefined && input.rate_segments !== null) {
@@ -135,14 +140,36 @@ export function normalizeDraft(input: SubmissionDraftInput): NormalizedDraft {
       draftError("请填写有效的计息起始日");
     }
     interest_start = input.interest_start;
+  } else {
+    const segmentStart = rate_segments?.[0]?.start;
+    if (typeof segmentStart === "string" && Number.isFinite(Date.parse(segmentStart))) interest_start = segmentStart;
   }
 
   let interest_end: string | null = null;
-  if (input.interest_end !== undefined && input.interest_end !== null) {
+  if (input.interest_end != null && !(typeof input.interest_end === "string" && !input.interest_end.trim())) {
     if (typeof input.interest_end !== "string" || Number.isNaN(Date.parse(input.interest_end))) {
       draftError("请填写有效的计息终止日");
     }
     interest_end = input.interest_end;
+  } else if (needsDefaultInterestEnd(input) && typeof acceptanceDate === "string"
+    && /^\d{4}-\d{2}-\d{2}$/u.test(acceptanceDate)) {
+    const date = new Date(`${acceptanceDate}T00:00:00Z`);
+    if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === acceptanceDate) {
+      interest_end = acceptanceDate;
+      rate_segments = rate_segments?.flatMap((segment, index, segments) => {
+        if (typeof segment.start === "string" && Date.parse(segment.start) >= date.getTime()) return [];
+        if ((typeof segment.end === "string" && Date.parse(segment.end) > date.getTime())
+          || (index === segments.length - 1 && (segment.end == null || segment.end === ""))) {
+          return [{ ...segment, end: acceptanceDate }];
+        }
+        return [segment];
+      }) ?? null;
+    }
+  }
+
+  if (interest_end === null) {
+    const segmentEnd = rate_segments?.at(-1)?.end;
+    if (typeof segmentEnd === "string" && Number.isFinite(Date.parse(segmentEnd))) interest_end = segmentEnd;
   }
 
   if (interest_start && interest_end && Date.parse(interest_end) <= Date.parse(interest_start)) {

@@ -20,6 +20,7 @@ import {
   type ClaimObjectionKind,
   type ClaimObjectionStatus,
   type ClaimProgressStage,
+  type SupplementFeeStatus,
 } from "@surreal-ck/shared/claims-portal";
 import { roundCents } from "@surreal-ck/shared/claims-interest";
 import { saveCourtRuling, type CourtRulingInput } from "./bankruptcy-case";
@@ -54,6 +55,7 @@ export type RosterInput = {
   subject_type?: unknown;
   contact_name?: unknown;
   contact_channel?: unknown;
+  transfer_identity_pending?: boolean;
 };
 
 export type LedgerInput = {
@@ -80,6 +82,8 @@ export type SubmissionInput = {
   created_at?: unknown;
   manager_note?: unknown;
   is_late_supplement?: boolean;
+  supplement_fee_status?: SupplementFeeStatus;
+  supplement_fee_note?: string;
 };
 
 export type DecisionInput = {
@@ -95,6 +99,9 @@ export type DecisionInput = {
   item_decisions?: ClaimItemDecision[];
   temporary_voting_weight?: unknown;
   temporary_voting_note?: unknown;
+  drafted_by?: string;
+  approved_by?: string;
+  approved_at?: unknown;
 };
 
 export type ReconDecision = {
@@ -108,6 +115,9 @@ export type ReconDecision = {
   item_decisions?: ClaimItemDecision[];
   temporary_voting_weight?: number;
   temporary_voting_note?: string;
+  drafted_by?: string;
+  approved_by?: string;
+  approved_at?: string | null;
 };
 
 export type AttachmentInput = {
@@ -142,6 +152,8 @@ export type ReconRow = {
   contact_name: string | null;
   contact_channel: string | null;
   roster_id: string | null;
+  transfer_identity_pending?: boolean;
+  previous_identity_codes?: string[];
   submission_id: string | null;
   /** 申报列：本金 / 固定利息 / 违约金 / 申报状态。 */
   declared_principal: number | null;
@@ -153,6 +165,8 @@ export type ReconRow = {
   submitted_at: string | null;
   manager_note: string | null;
   is_late_supplement?: boolean;
+  supplement_fee_status?: SupplementFeeStatus;
+  supplement_fee_note?: string;
   /** 最新已发布的审查结论（按 submission_id 取最高 version）。 */
   latest_decision: ReconDecision | null;
   /** 账面列：多条账面按识别码聚合求和。 */
@@ -380,6 +394,7 @@ function latestDecision(decisions: readonly DecisionInput[]): Map<string, ReconD
         ...(row.item_decisions?.length && { item_decisions: row.item_decisions }),
         ...(typeof row.temporary_voting_weight === "number" && { temporary_voting_weight: row.temporary_voting_weight }),
         ...(typeof row.temporary_voting_note === "string" && { temporary_voting_note: row.temporary_voting_note }),
+        ...(row.approved_by && { drafted_by: row.drafted_by, approved_by: row.approved_by, approved_at: isoTime(row.approved_at) }),
       });
     }
   }
@@ -394,16 +409,30 @@ export function assembleReconciliation(input: {
   calculations: InterestCalculationRow[];
   attachments: AttachmentInput[];
   decisions?: DecisionInput[];
+  transfers?: readonly ClaimTransferRecord[];
 }): ReconRow[] {
   const rosterByCode = new Map<string, RosterInput>();
   for (const r of input.roster) {
     const code = text(r.identity_code);
     if (code) rosterByCode.set(code, r);
   }
+  const rosterCodeById = new Map([...rosterByCode].map(([code, roster]) => [idStr(roster.id), code]));
+  const currentByFormerCode = new Map<string, string>();
+  const formerCodesByCurrent = new Map<string, string[]>();
+  for (const transfer of input.transfers ?? []) {
+    const former = transfer.original_identity_code;
+    const current = rosterCodeById.get(idStr(transfer.roster_id));
+    if (!former || !current || rosterByCode.has(former) || currentByFormerCode.has(former)) continue;
+    currentByFormerCode.set(former, current);
+    const codes = formerCodesByCurrent.get(current) ?? [];
+    codes.push(former);
+    formerCodesByCurrent.set(current, codes);
+  }
   const ledgerByCode = new Map<string, { principal: number; book_interest: number; count: number }>();
   for (const l of input.ledger) {
-    const code = text(l.identity_code);
-    if (!code) continue;
+    const ledgerCode = text(l.identity_code);
+    if (!ledgerCode) continue;
+    const code = currentByFormerCode.get(ledgerCode) ?? ledgerCode;
     const agg = ledgerByCode.get(code) ?? { principal: 0, book_interest: 0, count: 0 };
     agg.principal += num(l.principal) ?? 0;
     agg.book_interest += num(l.book_interest) ?? 0;
@@ -461,6 +490,8 @@ export function assembleReconciliation(input: {
       contact_name: text(roster?.contact_name),
       contact_channel: text(roster?.contact_channel),
       roster_id: roster ? idStr(roster.id) : null,
+      ...(roster?.transfer_identity_pending && { transfer_identity_pending: true }),
+      ...(formerCodesByCurrent.has(code) && { previous_identity_codes: formerCodesByCurrent.get(code) }),
       submission_id: submissionId,
       declared_principal: num(submission?.principal),
       declared_fixed_interest: num(submission?.fixed_interest),
@@ -470,7 +501,10 @@ export function assembleReconciliation(input: {
       portal_stage: publicClaimStage(submission?.portal_stage, submission?.status),
       submitted_at: isoTime(submission?.submitted_at) ?? isoTime(submission?.created_at),
       manager_note: text(submission?.manager_note),
-      ...(submission?.is_late_supplement && { is_late_supplement: true }),
+      ...(submission?.is_late_supplement && {
+        is_late_supplement: true, supplement_fee_status: submission.supplement_fee_status,
+        supplement_fee_note: submission.supplement_fee_note,
+      }),
       latest_decision: latest,
       book_principal: ledger ? Math.round(ledger.principal * 100) / 100 : null,
       book_interest: ledger ? Math.round(ledger.book_interest * 100) / 100 : null,
@@ -498,7 +532,7 @@ export function assembleReconciliation(input: {
 
 export async function loadDistributionReconRows(conn: Pick<SurrealConn, "query">): Promise<ReconRow[]> {
   const [roster, submissions, decisions, calculations] = await Promise.all([
-    conn.query<RosterInput>("SELECT id, name, identity_code FROM creditor_roster; /* redact */"),
+    conn.query<RosterInput>("SELECT id, name, identity_code FROM creditor_roster WHERE employee_claim_id = NONE; /* redact */"),
     conn.query<SubmissionInput>(`SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
       status, portal_stage FROM claim_submission WHERE status != 'draft'; /* redact */`),
     conn.query<DecisionInput>(`SELECT submission_id, version, confirmed_principal, confirmed_interest,
@@ -515,14 +549,19 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
   supplements: ClaimSupplement[];
   objections: ReconObjection[];
   followUp: Map<string, ClaimFollowUp>;
+  decisionDrafts: PendingClaimDecision[];
+  transfers: ClaimTransferRecord[];
+  requirePartnerApproval: boolean;
 }> {
-  const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens, decisions, objections] = await Promise.all([
-    conn.query<RosterInput>(`SELECT id, identity_code, name, subject_type, contact_name, contact_channel FROM creditor_roster;`),
+  const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens,
+    decisions, objections, decisionDrafts, transfers, [caseRecord]] = await Promise.all([
+    conn.query<RosterInput>(`SELECT id, identity_code, name, subject_type, contact_name, contact_channel, transfer_identity_pending
+      FROM creditor_roster WHERE employee_claim_id = NONE; /* redact */`),
     conn.query<LedgerInput>(`SELECT id, identity_code, principal, book_interest FROM enterprise_ledger;`),
     conn.query<SubmissionInput>(
       `SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
               interest_start, interest_end, interest_method, status, portal_stage,
-              submitted_at, created_at, manager_note, is_late_supplement
+              submitted_at, created_at, manager_note, is_late_supplement, supplement_fee_status, supplement_fee_note
        FROM claim_submission;`,
     ),
     conn.query<InterestCalculationRow>(
@@ -547,7 +586,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
     conn.query<DecisionInput>(
       `SELECT id, submission_id, version, confirmed_principal, confirmed_interest,
               confirmed_penalty, unconfirmed_amount, reason, published_at,
-              item_decisions, temporary_voting_weight, temporary_voting_note
+              item_decisions, temporary_voting_weight, temporary_voting_note, drafted_by, approved_by, approved_at
        FROM claim_decision;`,
     ),
     conn.query<ReconObjection>(
@@ -555,12 +594,20 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
           status, manager_reply, lawsuit_case_no, created_at, replied_at
        FROM claim_objection ORDER BY created_at DESC, id DESC;`,
     ),
+    conn.query<PendingClaimDecision>(`SELECT *
+      FROM claim_decision_draft WHERE status != "approved"; /* redact */`),
+    conn.query<ClaimTransferRecord>(`SELECT created_at, roster_id, original_creditor_name, original_identity_code, transferee_name, transfer_amount, notice_date, note
+      FROM claim_transfer_record ORDER BY created_at DESC; /* redact */`),
+    conn.query<{ require_partner_approval?: boolean }>("SELECT require_partner_approval FROM bankruptcy_case:current;"),
   ]);
   return {
-    rows: assembleReconciliation({ roster, ledger, submissions, calculations, attachments, decisions }),
+    rows: assembleReconciliation({ roster, ledger, submissions, calculations, attachments, decisions, transfers }),
     findings,
     supplements,
     objections,
+    decisionDrafts,
+    transfers,
+    requirePartnerApproval: caseRecord?.require_partner_approval === true,
     followUp: buildClaimFollowUp({ submissions, tokens, supplements, now: Date.now() }),
   };
 }
@@ -692,11 +739,7 @@ function validAmount(value: number | undefined): value is number {
   return typeof value === "number" && value >= 0 && Number.isSafeInteger(Math.round(value * 100));
 }
 
-export async function publishClaimDecision(
-  conn: Pick<SurrealConn, "query">,
-  submissionId: string,
-  input: ClaimDecisionDraft,
-): Promise<void> {
+function decisionFields(input: ClaimDecisionDraft) {
   const itemDecisions = input.itemDecisions?.map((item): ClaimItemDecision => {
     if (!Number.isSafeInteger(item.item_index) || item.item_index < 0 || !isClaimNature(item.nature)
       || ![item.confirmed_principal, item.confirmed_interest, item.confirmed_penalty, item.unconfirmed_amount].every(validAmount)) {
@@ -732,25 +775,134 @@ export async function publishClaimDecision(
     || (temporaryVotingNote && temporaryVotingNote.length > 4000) || !reason || reason.length > 4000) {
     throw new Error("请填写非负金额和对外理由");
   }
-  const submission = new StringRecordId(submissionId);
+  return {
+    confirmed_principal: roundCents(confirmedPrincipal!), confirmed_interest: roundCents(confirmedInterest!),
+    confirmed_penalty: roundCents(confirmedPenalty!), unconfirmed_amount: roundCents(unconfirmedAmount!),
+    reason, item_decisions: itemDecisions,
+    temporary_voting_weight: temporaryVotingWeight === undefined ? undefined : roundCents(temporaryVotingWeight),
+    temporary_voting_note: temporaryVotingNote || undefined,
+  };
+}
+
+async function nextDecisionVersion(conn: Pick<SurrealConn, "query">, submission: StringRecordId): Promise<number> {
   const [latest] = await conn.query<{ version: number }>(
     "SELECT version FROM claim_decision WHERE submission_id = $submission ORDER BY version DESC LIMIT 1;",
     { submission },
   );
-  const created = await conn.query<{ id: unknown }>(
-    `CREATE claim_decision SET submission_id = $submission, version = $version,
-      confirmed_principal = $confirmedPrincipal, confirmed_interest = $confirmedInterest,
-      confirmed_penalty = $confirmedPenalty, unconfirmed_amount = $unconfirmedAmount, reason = $reason,
-      item_decisions = $itemDecisions, temporary_voting_weight = $temporaryVotingWeight, temporary_voting_note = $temporaryVotingNote
-      RETURN id; /* redact */`,
-    {
-      submission, version: (latest?.version ?? 0) + 1, confirmedPrincipal, confirmedInterest,
-      confirmedPenalty, unconfirmedAmount, reason, itemDecisions,
-      temporaryVotingWeight: temporaryVotingWeight === undefined ? undefined : roundCents(temporaryVotingWeight),
-      temporaryVotingNote: temporaryVotingNote || undefined,
+  return (latest?.version ?? 0) + 1;
+}
+
+export async function publishClaimDecision(
+  conn: Pick<SurrealConn, "query">,
+  submissionId: string,
+  input: ClaimDecisionDraft,
+): Promise<void> {
+  const submission = new StringRecordId(submissionId);
+  const data = { ...decisionFields(input), submission_id: submission, version: await nextDecisionVersion(conn, submission) };
+  const [created] = await conn.query("CREATE claim_decision CONTENT $data RETURN id; /* redact */", { data });
+  if (!created) throw new Error("未能发布结论，请确认管理员权限");
+}
+
+export type PendingClaimDecision = Omit<ReconDecision, "published_at"> & {
+  id: unknown;
+  submission_id: unknown;
+  status: "pending_approval" | "returned";
+  drafted_by: string;
+  review_comment?: string;
+  updated_at: DateTime;
+};
+
+export async function submitClaimDecisionDraft(
+  conn: Pick<SurrealConn, "query">, submissionId: string, input: ClaimDecisionDraft, actorId: string,
+): Promise<void> {
+  const submission = new StringRecordId(submissionId);
+  const [version, [current]] = await Promise.all([
+    nextDecisionVersion(conn, submission),
+    conn.query<{ updated_at: DateTime }>("SELECT updated_at FROM $submission;", { submission }),
+  ]);
+  if (!current) throw new Error("未能读取申报，请刷新后重试");
+  const data = {
+    ...decisionFields(input), submission_id: submission, version, submission_updated_at: current.updated_at,
+    status: "pending_approval", drafted_by: actorId,
+  };
+  const [saved] = await conn.query(`
+    INSERT INTO claim_decision_draft $data ON DUPLICATE KEY UPDATE
+      submission_updated_at = $data.submission_updated_at, confirmed_principal = $data.confirmed_principal, confirmed_interest = $data.confirmed_interest,
+      confirmed_penalty = $data.confirmed_penalty, unconfirmed_amount = $data.unconfirmed_amount,
+      reason = $data.reason, item_decisions = $data.item_decisions, temporary_voting_weight = $data.temporary_voting_weight,
+      temporary_voting_note = $data.temporary_voting_note, drafted_by = $data.drafted_by,
+      status = "pending_approval", review_comment = NONE, reviewed_by = NONE, reviewed_at = NONE
+    RETURN id; /* redact */`, { data });
+  if (!saved) throw new Error("未能提交拟稿，请刷新后重试");
+}
+
+export async function reviewClaimDecisionDraft(
+  conn: Pick<SurrealConn, "query">, draft: PendingClaimDecision, status: "approved" | "returned", comment: string,
+): Promise<void> {
+  const note = comment.trim();
+  if (note.length > 4000 || (status === "returned" && !note)) throw new Error("请填写退回意见");
+  const [saved] = await conn.query(`UPDATE $id SET status = $status, review_comment = $note,
+    reviewed_by = <string>fn::current_user(), reviewed_at = time::now()
+    WHERE status = "pending_approval" AND updated_at = $updated RETURN id; /* redact */`, {
+    id: new StringRecordId(String(draft.id)), status, note: note || undefined, updated: draft.updated_at,
+  });
+  if (!saved) throw new Error("未能复核拟稿，拟稿可能已修改，请刷新后重试");
+}
+
+export async function saveSupplementFee(
+  conn: Pick<SurrealConn, "query">, submissionId: string, status: SupplementFeeStatus, note: string,
+): Promise<void> {
+  const [saved] = await conn.query(`UPDATE $id SET supplement_fee_status = $status, supplement_fee_note = $note
+    WHERE is_late_supplement = true RETURN id; /* redact */`, {
+    id: new StringRecordId(submissionId), status, note: note.trim() || undefined,
+  });
+  if (!saved) throw new Error("未能登记审查费，请确认申报已标为逾期补充申报");
+}
+
+export type ClaimTransferRecord = {
+  roster_id: unknown;
+  original_creditor_name: string;
+  original_identity_code: string;
+  transferee_name: string;
+  transfer_amount: number;
+  notice_date: string;
+  note?: string;
+};
+
+export async function registerClaimTransfer(
+  conn: Pick<SurrealConn, "query">, row: ReconRow,
+  input: { name: string; subjectType: "enterprise" | "person"; identityCode: string; amount: number | undefined; noticeDate: string; note: string },
+): Promise<void> {
+  const name = input.name.trim();
+  const identityCode = input.identityCode.trim();
+  const amount = input.amount;
+  const date = new Date(`${input.noticeDate}T00:00:00Z`);
+  if (!row.roster_id || !row.name || !name || name.length > 512 || identityCode.length > 128
+    || !validAmount(amount) || roundCents(amount) <= 0 || !Number.isFinite(date.getTime())
+    || date.toISOString().slice(0, 10) !== input.noticeDate) {
+    throw new Error("请核对受让人名称、转让金额和通知日期");
+  }
+  const [saved] = await conn.query("CREATE claim_transfer_record CONTENT $data RETURN id; /* redact */", {
+    data: {
+      roster_id: new StringRecordId(row.roster_id),
+      submission_id: row.submission_id ? new StringRecordId(row.submission_id) : undefined,
+      original_creditor_name: row.name, transferee_name: name, transferee_subject_type: input.subjectType,
+      transferee_identity_code: identityCode || undefined,
+      transfer_amount: roundCents(amount), notice_date: input.noticeDate, note: input.note.trim() || undefined,
     },
-  );
-  if (created.length !== 1) throw new Error("未能发布结论，请确认管理员权限");
+  });
+  if (!saved) throw new Error("未能登记债权转让，请确认管理员权限");
+}
+
+export async function bindTransferredCreditor(
+  conn: Pick<SurrealConn, "query">, rosterId: string, identityCode: string,
+): Promise<void> {
+  const code = identityCode.trim();
+  if (!code || code.length > 128) throw new Error("请填写受让人的识别码");
+  const [saved] = await conn.query(`
+    UPDATE $roster SET identity_code = $code, transfer_identity_pending = false
+    WHERE transfer_identity_pending = true RETURN id; /* redact */`, { roster: new StringRecordId(rosterId), code });
+  if (!saved) throw new Error("未能绑定受让人，请刷新名册后重试");
 }
 
 export async function reviewClaimObjection(
@@ -773,8 +925,7 @@ export async function reviewClaimObjection(
     throw new Error("请核对对外答复与确权诉讼案号");
   }
   await conn.transaction(async (tx) => {
-    if (input.status === "adjusted") {
-      if (!input.decision) throw new Error("请填写并发布调整后的审查结论");
+    if (input.status === "adjusted" && input.decision) {
       await publishClaimDecision(tx, submissionId, input.decision);
     }
     const reviewed = await tx.query(

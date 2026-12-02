@@ -1,5 +1,5 @@
 import { readdir, readFile } from "node:fs/promises";
-import { readdirSync } from "node:fs";
+import { readdirSync, type Dirent } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -26,10 +26,6 @@ function toTemplateFile(name: string): TemplateFile | null {
   return match ? { version: Number(match[1]), name } : null;
 }
 
-function sortByVersion(files: TemplateFile[]): TemplateFile[] {
-  return files.sort((left, right) => left.version - right.version);
-}
-
 function rejectDuplicateVersions(files: TemplateFile[]): void {
   for (let index = 1; index < files.length; index += 1) {
     const previous = files[index - 1];
@@ -51,39 +47,31 @@ function rejectVersionGaps(files: TemplateFile[]): void {
   }
 }
 
-async function discoverTemplateFiles(migrationsDir: string): Promise<TemplateFile[]> {
-  const entries = await readdir(migrationsDir, { withFileTypes: true });
+function registerTemplateFiles(entries: Dirent[]): TemplateFile[] {
   const invalidFile = entries.find(
     (entry) => entry.isFile() && entry.name.endsWith(".surql") && !TEMPLATE_FILE_PATTERN.test(entry.name),
   );
   if (invalidFile) {
     throw new Error(`invalid workspace template migration filename: ${invalidFile.name}`);
   }
-  const files = sortByVersion(
-    entries.flatMap((entry) => {
-      if (!entry.isFile()) return [];
-      const file = toTemplateFile(entry.name);
-      return file ? [file] : [];
-    }),
-  );
+  const files = entries.flatMap((entry) => {
+    if (!entry.isFile()) return [];
+    const file = toTemplateFile(entry.name);
+    return file ? [file] : [];
+  }).sort((left, right) => left.version - right.version);
   rejectDuplicateVersions(files);
   rejectVersionGaps(files);
   return files;
 }
 
-const DEFAULT_TEMPLATE_FILES = sortByVersion(
-  readdirSync(DEFAULT_MIGRATIONS_DIR, { withFileTypes: true }).flatMap((entry) => {
-    if (!entry.isFile()) return [];
-    const file = toTemplateFile(entry.name);
-    return file ? [file] : [];
-  }),
-);
+const DEFAULT_TEMPLATE_FILES = registerTemplateFiles(readdirSync(DEFAULT_MIGRATIONS_DIR, { withFileTypes: true }));
 
 export const WORKSPACE_TEMPLATE_VERSION = DEFAULT_TEMPLATE_FILES.at(-1)?.version ?? 0;
 
 export async function loadTemplateScripts(options: LoadTemplateScriptsOptions = {}): Promise<WorkspaceTemplateScript[]> {
   const migrationsDir = options.migrationsDir ?? DEFAULT_MIGRATIONS_DIR;
-  const files = await discoverTemplateFiles(migrationsDir);
+  const files = options.migrationsDir === undefined ? DEFAULT_TEMPLATE_FILES
+    : registerTemplateFiles(await readdir(migrationsDir, { withFileTypes: true }));
 
   return Promise.all(
     files.map(async (file) => {

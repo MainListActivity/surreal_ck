@@ -76,23 +76,23 @@ async function fixture(maxVersion = Number.POSITIVE_INFINITY) {
   for (const script of scripts.filter((entry) => entry.version <= maxVersion)) {
     await root.query(script.sql).collect();
   }
-  function sign(access: "admin" | "participant") {
+  function sign(access: "admin" | "participant", subject: string = access) {
     return new SignJWT({
       ns: namespace,
       db: database,
       ac: access,
       RL: access === "admin" ? ["Owner"] : ["Editor"],
-      email: `${access}@example.test`,
+      email: `${subject}@example.test`,
     })
-      .setSubject(access)
+      .setSubject(subject)
       .setIssuer(issuer)
       .setIssuedAt()
       .setExpirationTime("120s")
       .setProtectedHeader({ alg: "ES256", kid: "fixture" })
       .sign(privateKey);
   }
-  async function login(access: "admin" | "participant") {
-    const token = await sign(access);
+  async function login(access: "admin" | "participant", subject?: string) {
+    const token = await sign(access, subject);
     const client = new Surreal();
     openClients.push(client);
     await client.connect(url);
@@ -836,6 +836,10 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
     CREATE employee_claim:draft SET employee_name = "未公示职工", total_amount = 300;
   `, { identity: identities[2] }).collect();
 
+  for (const script of scripts.filter(({ version }) => version > 79)) {
+    await root.query(script.sql).collect();
+  }
+
   const app = new Hono<AppBindings>().onError(handleError).route("/", createClaimsPortalRoutes({
     service, protection: createPublicProtection({ enabled: false }),
   }));
@@ -869,7 +873,7 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
   expect(schedule.entries[0]).toEqual({
     submissionId: "claim_submission:s0", receiptNo: "CLM-s0", creditorName: "测试债权人 0",
     identityHint: "尾号 1001", claimNatures: ["ordinary"], declaredTotal: 164, confirmedTotal: 107,
-    unconfirmedTotal: 57, stageLabel: "已出结论", isLateSupplement: true,
+    unconfirmedTotal: 57, stageLabel: "已出结论", isLateSupplement: true, isOwnSubmission: true, collateralSummary: null,
   });
   expect(schedule.employeeClaims).toEqual({
     entries: [{
@@ -1061,4 +1065,191 @@ forkTest("081：增量迁移后成员只读财产与执行批次，会议网关�
   expect((await gateway.query<unknown[][]>(readSql).collect()).flat()).toHaveLength(0);
   await root.query('UPDATE user SET disabled_at = time::now() WHERE subject = "participant";').collect();
   expect((await member.query<unknown[][]>(readSql).collect()).flat()).toHaveLength(0);
+}, 30_000);
+
+forkTest("083：真实成员拟稿和负责人签发，以及门户和会议网关的读写隔离", async () => {
+  const { root, login, scripts, url, namespace, database } = await fixture(82);
+  const migration = scripts.find(({ version }) => version === 83)!;
+  await root.query(migration.sql).collect();
+  await root.query(migration.sql).collect();
+  const proof = crypto.randomUUID();
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "复核测试案件", require_partner_approval = true;
+    CREATE creditor_roster:approval SET name = "债权人甲", identity_code = "APPROVAL", subject_type = "person";
+    CREATE claim_submission:approval SET roster_id = creditor_roster:approval, identity_code = "APPROVAL",
+      status = "submitted", portal_stage = "under_review", is_late_supplement = true;
+    CREATE employee_claim:private_bank SET employee_name = "测试职工", account_number = "0000012345";
+    UPSERT roster_meeting_gateway:origin SET verifier = crypto::sha256($proof) RETURN NONE;
+  `, { proof }).collect();
+  const member = await login("participant");
+  const admin = await login("admin");
+  const otherAdmin = await login("admin", "reviewer");
+  await root.query(`DEFINE ACCESS creditor_portal ON DATABASE TYPE RECORD
+    SIGNIN { RETURN (SELECT VALUE id FROM ONLY user WHERE subject = "participant" LIMIT 1); };`).collect();
+
+  const draftSql = `INSERT INTO claim_decision_draft {
+    submission_id: claim_submission:approval, version: 1, submission_updated_at: claim_submission:approval.updated_at,
+    confirmed_principal: 100, confirmed_interest: 0,
+    confirmed_penalty: 0, unconfirmed_amount: 0, reason: "经办拟稿", drafted_by: <string>fn::current_user()
+  } ON DUPLICATE KEY UPDATE reason = "经办补充理由", drafted_by = <string>fn::current_user(),
+    submission_updated_at = claim_submission:approval.updated_at,
+    status = "pending_approval", reviewed_by = NONE, reviewed_at = NONE, review_comment = NONE RETURN AFTER;`;
+  const reviewSql = `UPDATE claim_decision_draft SET status = $next, reviewed_by = <string>fn::current_user(),
+    reviewed_at = time::now(), review_comment = $note WHERE status = "pending_approval" RETURN id;`;
+  await expect(admin.query(`CREATE claim_decision SET submission_id = claim_submission:approval, version = 1,
+    confirmed_principal = 100, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 0, reason = "越过复核";`)
+    .collect()).rejects.toThrow("partner approval required");
+
+  await member.query(draftSql).collect();
+  await expect(member.query(reviewSql, { next: "approved" }).collect()).rejects.toThrow("invalid review");
+  await admin.query(reviewSql, { next: "returned", note: "请补充理由" }).collect();
+  expect(await member.query("SELECT status, review_comment FROM claim_decision_draft;").collect())
+    .toMatchObject([[{ status: "returned", review_comment: "请补充理由" }]]);
+  await admin.query(draftSql).collect();
+  await expect(admin.query(reviewSql, { next: "approved" }).collect()).rejects.toThrow("separate approver required");
+  await root.query("UPDATE claim_submission:approval SET principal = 101;").collect();
+  await expect(otherAdmin.query(reviewSql, { next: "approved" }).collect()).rejects.toThrow("submission changed");
+  await admin.query(draftSql).collect();
+  await otherAdmin.query(reviewSql, { next: "approved" }).collect();
+  expect(await root.query(`
+    SELECT version, reason, drafted_by, approved_by, approved_at FROM claim_decision;
+    SELECT status FROM claim_decision_draft;
+    SELECT portal_stage FROM claim_submission:approval;
+  `).collect()).toMatchObject([
+    [{ version: 1, reason: "经办补充理由", drafted_by: expect.any(String), approved_by: expect.any(String), approved_at: expect.anything() }],
+    [{ status: "approved" }], [{ portal_stage: "decision_published" }],
+  ]);
+  const transferSql = `CREATE claim_transfer_record SET roster_id = creditor_roster:approval, submission_id = claim_submission:approval,
+    original_creditor_name = "债权人甲", transferee_name = "受让人", transferee_identity_code = "TRANSFERRED",
+    transfer_amount = 100, notice_date = "2026-10-01" RETURN id;`;
+  expect(await member.query(transferSql).collect()).toEqual([[]]);
+  await admin.query(transferSql).collect();
+  await admin.query(`UPDATE claim_submission:approval SET supplement_fee_status = "waived", supplement_fee_note = "已免收";`).collect();
+  for (const access of ["creditor_portal", "roster_meeting_gateway"] as const) {
+    const external = new Surreal();
+    openClients.push(external);
+    await external.connect(url, { namespace, database });
+    await external.signin({ namespace, database, access, variables: access === "roster_meeting_gateway" ? { proof } : {} });
+    const externalWrites = await external.query<unknown[][]>(`
+      SELECT * FROM claim_decision_draft;
+      SELECT * FROM claim_transfer_record;
+      ${draftSql.replaceAll("claim_submission:approval.updated_at", 'd"2026-01-01T00:00:00Z"')}
+      ${transferSql}
+      UPDATE claim_decision_draft SET reason = "外部门户越权" RETURN id;
+      UPDATE claim_transfer_record SET note = "外部门户越权" RETURN id;
+      DELETE claim_decision_draft RETURN id;
+      DELETE claim_transfer_record RETURN id;
+      UPDATE claim_submission:approval SET supplement_fee_status = "paid" RETURN id;
+    `).collect();
+    expect(externalWrites.flat()).toEqual([]);
+    expect(JSON.stringify(await external.query("SELECT account_number FROM employee_claim;").collect())).not.toContain("0000012345");
+  }
+  expect(await member.query("SELECT status FROM claim_decision_draft; SELECT transferee_name FROM claim_transfer_record;").collect())
+    .toMatchObject([[{ status: "approved" }], [{ transferee_name: "受让人" }]]);
+  expect(await root.query("SELECT supplement_fee_status FROM claim_submission:approval;").collect())
+    .toEqual([[{ supplement_fee_status: "waived" }]]);
+}, 30_000);
+
+forkTest("083：发布调整结论保留未决诉讼，结案后按剩余异议恢复状态", async () => {
+  const { root, login } = await fixture();
+  await root.query(`
+    CREATE creditor_roster:lit SET name = "测试债权人", identity_code = "LITIGATION", subject_type = "person";
+    CREATE creditor_roster:other_lit SET name = "其他债权人", identity_code = "OTHER-LITIGATION", subject_type = "person";
+    CREATE claim_submission:lit SET roster_id = creditor_roster:lit, identity_code = "LITIGATION",
+      status = "submitted", portal_stage = "under_review";
+    CREATE claim_submission:other_lit SET roster_id = creditor_roster:other_lit, identity_code = "OTHER-LITIGATION", status = "submitted";
+  `).collect();
+  const admin = await login("admin");
+  const publish = (version: number) => admin.query(`CREATE claim_decision SET submission_id = claim_submission:lit,
+    version = $version, confirmed_principal = 100, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 0,
+    reason = "测试结论";`, { version }).collect();
+  const stage = () => root.query("SELECT VALUE portal_stage FROM claim_submission:lit;").collect();
+  await publish(1);
+  await root.query(`
+    CREATE claim_objection:self_lit SET target_submission_id = claim_submission:lit, objector_roster_id = creditor_roster:lit,
+      objector_name = "测试债权人", kind = "self", grounds = "本人异议";
+    CREATE claim_objection:cross_lit SET target_submission_id = claim_submission:lit,
+      objector_roster_id = creditor_roster:other_lit, objector_name = "其他债权人", kind = "cross_creditor", grounds = "他户异议";
+  `).collect();
+  await admin.query(`UPDATE claim_objection:self_lit SET status = "litigation_pending",
+    lawsuit_case_no = "案号一", replied_at = time::now();`).collect();
+  await expect(admin.query(`UPDATE claim_objection:self_lit SET status = "adjusted",
+    manager_reply = "判决调整", replied_at = time::now();`).collect()).rejects.toThrow("revised decision required");
+  await admin.query('UPDATE claim_objection:self_lit SET lawsuit_case_no = "案号二";').collect();
+  await expect(admin.query("UPDATE claim_objection:self_lit SET lawsuit_case_no = NONE;").collect()).rejects.toThrow("invalid review");
+  await publish(2);
+  expect(await stage()).toEqual([["litigation_pending"]]);
+  await admin.query(`UPDATE claim_objection:self_lit SET status = "adjusted", manager_reply = "判决调整", replied_at = time::now();`).collect();
+  expect(await stage()).toEqual([["objected"]]);
+  await publish(3);
+  expect(await stage()).toEqual([["objected"]]);
+  await admin.query(`UPDATE claim_objection:cross_lit SET status = "litigation_pending",
+    lawsuit_case_no = "案号三", replied_at = time::now();`).collect();
+  await admin.query(`UPDATE claim_objection:cross_lit SET status = "upheld", manager_reply = "生效判决维持", replied_at = time::now();`).collect();
+  expect(await stage()).toEqual([["decision_published"]]);
+  expect(await root.query("SELECT VALUE version FROM claim_decision ORDER BY version;").collect()).toEqual([[1, 2, 3]]);
+  expect(await root.query(`SELECT VALUE stage FROM claim_progress_event WHERE submission_id = claim_submission:lit AND
+    stage = "decision_published";`).collect()).toEqual([["decision_published", "decision_published"]]);
+}, 30_000);
+
+forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整债权转让后的重新绑定", async () => {
+  const { root, login, service, database } = await fixture();
+  const own = { workspaceDb: database, rosterId: "creditor_roster:transfer" };
+  const slug = "case-a";
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "测试案件", acceptance_date = "2025-04-01", filing_deadline = "2025-07-01";
+    CREATE creditor_roster:transfer SET name = "原债权人", identity_code = "ORIGINAL1234", subject_type = "person";
+    CREATE creditor_roster:other SET name = "其他债权人", identity_code = "OTHER1234", subject_type = "person";
+    CREATE claim_submission:transfer SET roster_id = creditor_roster:transfer, identity_code = "ORIGINAL1234", status = "draft";
+    CREATE claim_submission:⟨42_other⟩ SET roster_id = creditor_roster:other, identity_code = "OTHER1234", status = "submitted",
+      claim_items = [{ title: "私有标题", nature: "secured", principal: 120, collateral_tag: "测试厂房 银行账号1234567890",
+        priority_claim: "抵押；内部说明：仅管理员可见", note: "私有明细备注" }], principal = 120;
+    CREATE claim_attachment:transfer SET submission_id = claim_submission:transfer, attachment_type = "contract",
+      file_name = "申报合同.pdf", content_type = "application/pdf", byte_size = 10, storage_key = "fixture/transfer",
+      uploaded_at = time::now();
+  `).collect();
+  const old = await service.mintToken({ ...own, slug, createdBy: "管理员" });
+  const oldSession = { ...own, tokenId: old.tokenId };
+  const draft = await service.saveDraft({ ...oldSession, draft: {
+    principal: 100, interest_start: "2025-01-01", interest_end: "", interest_method: "simple",
+    rate_segments: [{ start: "2025-01-01", annual_rate: 0.04 }],
+  } });
+  expect(draft).toMatchObject({
+    interestEnd: "2025-04-01T00:00:00.000Z",
+    rateSegments: [{ start: "2025-01-01", end: "2025-04-01", annual_rate: 0.04 }],
+  });
+  await root.query(`UPDATE claim_submission:transfer SET interest_end = NONE;`).collect();
+  const submitted = await service.submit(oldSession);
+  expect(submitted).toMatchObject({
+    status: "submitted", interestEnd: "2025-04-01T00:00:00.000Z", isLateSupplement: true, supplementFeeStatus: "unpaid",
+  });
+  const schedule = await service.getClaimsSchedule(own);
+  expect(schedule.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ receiptNo: "CLM-transfer", isOwnSubmission: true }),
+    expect.objectContaining({ receiptNo: "CLM-****ther", isOwnSubmission: false, collateralSummary: "测试厂房 银行 · 抵押" }),
+  ]));
+  expect(JSON.stringify(schedule)).not.toMatch(/1234567890|OTHER1234|私有标题|私有明细备注|内部说明/gu);
+
+  const payout = { accountName: "原债权人", bankName: "样本银行", accountNumber: "0012345678" };
+  await service.savePayoutAccount(oldSession, payout);
+  const admin = await login("admin");
+  await admin.query(`UPDATE claim_submission:transfer SET supplement_fee_status = "paid", supplement_fee_note = "已核对凭证";`).collect();
+  expect((await service.getSubmission(own)).submission).toMatchObject({ supplementFeeStatus: "paid", supplementFeeNote: "已核对凭证" });
+
+  const transfer = (amount: number) => admin.query(`CREATE claim_transfer_record SET roster_id = creditor_roster:transfer,
+    submission_id = claim_submission:transfer, original_creditor_name = "原债权人", transferee_name = "受让人",
+    transfer_amount = $amount, notice_date = "2026-08-01";`, { amount }).collect();
+  await expect(transfer(99)).rejects.toThrow("full amount required");
+  await transfer(100);
+  await expect(service.assertTokenMatchesSession({ ...oldSession, tokenPlaintext: old.tokenPlaintext })).rejects.toMatchObject({ status: 401 });
+  await expect(service.savePayoutAccount(oldSession, payout)).rejects.toMatchObject({ status: 401 });
+  expect(await service.getPayoutAccount(own)).toBeNull();
+  await expect(service.mintToken({ ...own, slug, createdBy: "管理员" })).rejects.toMatchObject({ code: "claims-roster-ineligible" });
+  expect(await root.query("SELECT original_identity_code, transferee_name FROM claim_transfer_record;").collect())
+    .toEqual([[{ original_identity_code: "ORIGINAL1234", transferee_name: "受让人" }]]);
+  await admin.query(`UPDATE creditor_roster:transfer SET identity_code = "NEW5678", transfer_identity_pending = false;`).collect();
+  const renewed = await service.mintToken({ ...own, slug, createdBy: "管理员" });
+  expect(await service.openSession({ ...own, slug, tokenPlaintext: renewed.tokenPlaintext, name: "受让人", identityCode: "NEW5678" }))
+    .toMatchObject({ rosterId: own.rosterId });
+  expect((await service.getSubmission(own)).submission).toMatchObject({ identityCode: "NEW5678", principal: 100 });
 }, 30_000);

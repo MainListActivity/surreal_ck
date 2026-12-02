@@ -633,10 +633,13 @@ export class RosterMeetingService {
       const salt = pass?.code_hash.split(".")[0] || "invalid";
       const correct = safeTextEqual(codeDigest(input.code, pepper, salt), pass?.code_hash ?? "invalid");
       if (!pass) return this.failure(database, db, pass, hash, now, "pass_not_found");
+      const meeting = await this.meeting(db, pass.meeting);
+      if (meeting?.status === "closed" && correct && pass.status === "active" && pass.lease_state !== "kicked") {
+        throw new HttpError(410, "meeting_closed", "本场债权人会议已结束，请使用最新场次参会链接");
+      }
       if (pass.status !== "active" || pass.lease_state === "kicked" || dateTimeTimestamp(pass.expires_at) <= now) {
         return this.failure(database, db, pass, hash, now, "pass_inactive");
       }
-      const meeting = await this.meeting(db, pass.meeting);
       if (!meeting || !this.open(meeting, now)) return this.failure(database, db, pass, hash, now, "meeting_closed");
       const row = await this.row(db, pass, meeting);
       const name = fieldText(row?.name);
