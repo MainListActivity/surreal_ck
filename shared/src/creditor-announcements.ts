@@ -11,6 +11,10 @@ export const ANNOUNCEMENT_CATEGORY_LABELS: Record<AnnouncementCategory, string> 
 
 export type AnnouncementStatus = "draft" | "published" | "archived";
 
+export function defaultAnnouncementRevisionCategory(category: AnnouncementCategory): AnnouncementCategory {
+  return category === "resolution" ? category : "correction";
+}
+
 export type CreditorAnnouncementInput = {
   title: string;
   category: AnnouncementCategory;

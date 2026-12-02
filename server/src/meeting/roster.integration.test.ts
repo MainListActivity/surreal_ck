@@ -1889,7 +1889,7 @@ test.skipIf(!binary)("真实 fork：破产债权模板建簿与数字开头十�
     expect(await passRes.text()).toContain("华东精密");
   }), 30_000);
 
-test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类、书面发言 WS 推送与尾号脱敏", () => withFork(async ({
+test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议分类、书面发言与尾号脱敏", () => withFork(async ({
   root, rootSession, owner, member, login, url, adminToken, verifyToken, gateway,
 }) => {
   await login();
@@ -1910,6 +1910,11 @@ test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类�
   // 2. 创建第三张逐票明细归档表（9 个高价值业务列 + 2 个系统列 = 11 物理字段）
   await root.query(`
     UPDATE resource_quota_plan:max SET max_sheets = 10;
+    UPSERT bankruptcy_case:current SET case_name = "重整计票测试", procedure_type = "reorganization";
+    CREATE employee_claim:publicized SET employee_name = "合成职工", total_amount = 300, publicity_status = "publicized";
+    CREATE employee_claim:draft SET employee_name = "合成草稿", total_amount = 5000;
+    UPDATE test_roster:first SET reorg_group_summary = "有财产担保债权 800000；普通债权 400000；劳动债权 200";
+    UPDATE test_roster:second SET reorg_group_summary = { ordinary: 100000 };
     DEFINE TABLE ent_test_ballots SCHEMALESS;
     CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "ent_test_ballots",
       column_defs = [
@@ -2087,6 +2092,15 @@ test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类�
     });
     expect(pollRes.status).toBe(201);
     const { id: pollId } = await pollRes.json() as { id: string };
+    const votingSettings = { groups: { ordinary: { totalAmount: 600_000 } }, approveKeys: { [pollId]: "approve" } };
+    await owner.query("UPDATE type::record($id) SET voting_settings = $settings;", { id: meetingId, settings: votingSettings }).collect();
+    const votingMigration = (await loadTemplateScripts()).find(({ version }) => version === 80)!;
+    await root.query(votingMigration.sql).collect();
+    await gwSession.query("UPDATE type::record($id) SET voting_settings = { threshold: 'special' };", { id: meetingId });
+    expect(await member.query("UPDATE type::record($id) SET voting_settings = { threshold: 'ordinary' } RETURN VALUE id;",
+      { id: meetingId }).collect()).toEqual([[]]);
+    expect(await gwSession.query("SELECT id FROM employee_claim; SELECT id FROM bankruptcy_case;")).toEqual([[], []]);
+    expect(await (await app.request(room + "/archive-config", { headers: authHeaders })).json()).toMatchObject({ votingSettings });
     expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/vote`, {
       method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
       body: JSON.stringify({ option: "reject", requestId: crypto.randomUUID() }),
@@ -2095,6 +2109,8 @@ test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类�
       method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
       body: JSON.stringify({ option: "approve", requestId: crypto.randomUUID() }),
     })).status).toBe(200);
+    const hostVotes = await (await app.request(room + "/polls", { headers: authHeaders })).json();
+    expect(hostVotes).toMatchObject({ polls: [{ ballots: [{ subject: "test_roster:first", option: "approve" }] }] });
 
     // 闭会时若归档命中配额上限，不阻塞结束会议（返回 204）；提升配额后重试归档写入三表
     await root.query(`DEFINE QUOTA ON DATABASE ${database}
@@ -2119,6 +2135,28 @@ test.skipIf(!binary)("真实 fork：078 三表多维归档、决议公告分类�
     // 幂等重跑归档不重复写行
     expect((await app.request(room + "/archive", { method: "POST", headers: authHeaders })).status).toBe(200);
     const bareMeetingId = meetingId.replace(/^([^:]+):⟨(.+)⟩$/u, "$1:$2");
+    const [voteRows] = await root.query<[Array<{ option: string; ballots: string; legal_result?: string }>]>(
+      "SELECT option, ballots, legal_result FROM ent_test_votes WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY option;",
+      { meeting: meetingId, bareMeeting: bareMeetingId },
+    ).collect();
+    expect(voteRows).toHaveLength(2);
+    const [approved, rejected] = voteRows;
+    expect(approved?.option).toBe("approve");
+    expect(rejected?.legal_result).toBeUndefined();
+    expect(JSON.parse(approved?.legal_result ?? "null")).toMatchObject({
+      threshold: "reorganization_grouped",
+      reorganizationGroups: {
+        status: "all_passed",
+        groups: [
+          { key: "secured", totalAttendees: 1, approveAmount: 800_000 },
+          { key: "employee", totalAttendees: 1, approveAmount: 200, totalAmount: 300 },
+          { key: "ordinary", totalAttendees: 1, totalMembers: 2, approveAmount: 400_000, totalAmount: 600_000 },
+        ],
+      },
+    });
+    expect(JSON.parse(approved?.ballots ?? "null")).toMatchObject([
+      { subject: "test_roster:first", reorgGroups: { secured: 800_000, employee: 200, ordinary: 400_000 } },
+    ]);
     const [ballotRows] = await root.query<[Array<{
       meeting_id: string; poll_id: string; poll_title: string; attendee_name: string;
       identity_hint: string; option_label: string; weight: number; voted_at: unknown; is_final: boolean;

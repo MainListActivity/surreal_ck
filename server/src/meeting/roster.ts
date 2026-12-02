@@ -4,6 +4,7 @@ import type { MeetingSfuRoom, RosterMeetingCommand } from "@surreal-ck/shared";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { ROSTER_VERIFY_DENIED } from "@surreal-ck/shared/public-entry";
 import { isSafeSheetTableName } from "@surreal-ck/shared/resource-quota";
+import { canonicalRosterWeightField, MAX_VOTING_ROSTER, rosterVotingSettingsSchema } from "@surreal-ck/shared/roster-meeting-voting";
 import { z } from "zod";
 import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -30,7 +31,6 @@ const LOCK = 30 * 60_000;
 const SESSION_TTL = 2 * 60 * 60_000;
 const PASS_TTL = 7 * 24 * 60 * 60_000;
 const MAX_BUCKETS = 20_000;
-const MAX_ARCHIVE_ROSTER = 10_000;
 export const MAX_ROSTER_BATCH = 500;
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,62}$/u;
 const passPattern = /^([a-z0-9][a-z0-9-]{0,62})\.[A-Za-z0-9_-]{43}$/u;
@@ -77,7 +77,7 @@ type Meeting = {
   id: RecordId; title: string; roster_sheet: RecordId; display_field: string; check_field?: string;
   check_mode?: z.infer<typeof checkModeSchema>; check_label?: string; admission: Admission;
   concurrency: z.infer<typeof concurrencySchema>; status: "open" | "closed"; scheduled_at: unknown; ends_at?: unknown; room_id?: string;
-  vote_weight_key?: string; vote_agenda?: z.infer<typeof voteAgendaSchema>;
+  vote_weight_key?: string; vote_agenda?: z.infer<typeof voteAgendaSchema>; voting_settings?: unknown;
   roster_snapshot?: ExpectedSubject[]; attendance_sheet?: RecordId; vote_sheet?: RecordId; ballot_sheet?: RecordId;
   archived_at?: unknown; ended_at?: unknown;
 };
@@ -416,7 +416,8 @@ export class RosterMeetingService {
       title: input.title, sheet: sheet.id, scheduled: new DateTime(new Date(scheduled)),
       ends: ends === undefined ? undefined : new DateTime(new Date(ends)),
       display, check, checkMode, checkLabel, admission, concurrency, subject,
-      weightKey: (preset || undefined)?.vote_weight_key, agenda: (preset || undefined)?.vote_agenda,
+      weightKey: (preset || undefined)?.vote_weight_key ?? canonicalRosterWeightField(sheet.column_defs),
+      agenda: (preset || undefined)?.vote_agenda,
     }));
     if (!created) throw conflict();
     return meetingView(created);
@@ -1014,6 +1015,7 @@ export class RosterMeetingService {
       voteSheet: meeting.vote_sheet && String(meeting.vote_sheet),
       ...(meeting.ballot_sheet ? { ballotSheet: String(meeting.ballot_sheet) } : {}),
       weightField: meeting.vote_weight_key,
+      votingSettings: rosterVotingSettingsSchema.safeParse(meeting.voting_settings).data,
       defaults: { agenda: meeting.vote_agenda ?? [], weightField: meeting.vote_weight_key },
     };
   }
@@ -1039,7 +1041,7 @@ export class RosterMeetingService {
           WHERE roster_sheet = $roster AND (archived_at = NONE OR (attendance_sheet = $attendance AND vote_sheet = $vote AND ballot_sheet = $ballot)) RETURN VALUE id;
         `, {
           id: meeting.id, roster: roster.id, attendance: attendance.id, vote: vote.id,
-          ballot: ballot?.id, weight: input.weightField,
+          ballot: ballot?.id, weight: input.weightField ?? canonicalRosterWeightField(roster.column_defs),
         }));
         if (updated.length !== 1) throw conflict();
       } catch (cause) { writeError(cause); }
@@ -1049,7 +1051,7 @@ export class RosterMeetingService {
 
   private async snapshotRoster(db: Query, meeting: Meeting): Promise<ExpectedSubject[]> {
     const subjects = await this.rosterRows(db, meeting);
-    if (subjects.length > MAX_ARCHIVE_ROSTER) {
+    if (subjects.length > MAX_VOTING_ROSTER) {
       throw new HttpError(409, "meeting-archive-roster-limit", "此会议名册超过归档人数上限，请缩小名册范围");
     }
     return subjects.map((subject) => ({ subject: String(subject.id), name: fieldText(subject.name) }));

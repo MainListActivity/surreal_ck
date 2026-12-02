@@ -6,7 +6,12 @@ import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
 import { StringRecordId, Surreal } from "surrealdb";
 import { Hono } from "hono";
 import PDFDocument from "pdfkit";
-import type { CreditorAnnouncementChange, CreditorAnnouncementInput, ManagedCreditorAnnouncement } from "@surreal-ck/shared/creditor-announcements";
+import {
+  defaultAnnouncementRevisionCategory,
+  type CreditorAnnouncementChange,
+  type CreditorAnnouncementInput,
+  type ManagedCreditorAnnouncement,
+} from "@surreal-ck/shared/creditor-announcements";
 import { ClaimsPortalService } from "./service";
 import { SESSION_COOKIE_NAME } from "./constants";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
@@ -314,6 +319,17 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
   expect(submitted.status).toBe(200);
   expect(await submitted.json()).toMatchObject({ announcement: latestSummary });
   expect(await app.request("/api/public/announcements/nonexistent").then((response) => response.json())).toEqual({ announcements: [] });
+
+  const resolution = await apply(await create({ ...base, category: "resolution", title: "会议决议公告" }), { action: "publish" });
+  const amended = await apply(resolution, {
+    action: "revise",
+    content: { ...base, category: defaultAnnouncementRevisionCategory(resolution.category), title: "会议决议公告更正版" },
+  });
+  const publicResolution = await publicList() as { announcements: Array<Pick<ManagedCreditorAnnouncement, "title" | "category" | "version">> };
+  expect(publicResolution.announcements.filter(({ category }) => category === "resolution")).toMatchObject([
+    { title: amended.title, category: "resolution", version: 2 },
+  ]);
+  expect(defaultAnnouncementRevisionCategory("acceptance")).toBe("correction");
 }, 30000);
 
 forkTest("升级已有工作区：保留申报与补正历史，并处理 v1 重复有效链接", async () => {
@@ -809,8 +825,8 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
         unconfirmed_amount = 57, reason = "本人可见的私有结论";
     };
   `, { ids: identities }).collect();
-  const migration = scripts.at(-1)!;
-  expect(migration.version).toBe(79);
+  const migration = scripts.find(({ version }) => version === 79)!;
+  expect(migration.name).toBe("079-bankruptcy-case-objections-and-payout.surql");
   await root.query(migration.sql).collect();
   await root.query(migration.sql).collect();
   await root.query(`

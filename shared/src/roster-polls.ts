@@ -1,14 +1,17 @@
 import { formatBeijingTime } from "./date-format";
 
-export type ResolutionThresholdKind = "ordinary" | "special";
+export const RESOLUTION_THRESHOLD_KINDS = ["ordinary", "special", "reorganization_grouped"] as const;
+export type ResolutionThresholdKind = typeof RESOLUTION_THRESHOLD_KINDS[number];
+export type UnsecuredResolutionThreshold = Exclude<ResolutionThresholdKind, "reorganization_grouped">;
 
 export const RESOLUTION_THRESHOLD_LABELS: Record<ResolutionThresholdKind, string> = {
-  ordinary: "一般决议（人数 > 50% 且债权额 ≥ 50%）",
-  special: "重整计划 / 和解特别决议（人数 > 50% 且债权额 ≥ 2/3）",
+  ordinary: "破产清算 / 一般决议（人数 > 50% 且无担保债权额 ≥ 50%，第 64 条）",
+  special: "破产和解 / 特别决议（人数 > 50% 且无担保债权额 ≥ 2/3，第 97 条）",
+  reorganization_grouped: "破产重整计划草案分组表决（各债权组均需人数 > 50% 且本组额 ≥ 2/3，第 82/84 条）",
 };
 
 export type Article64EvaluationInput = {
-  threshold: ResolutionThresholdKind;
+  threshold: UnsecuredResolutionThreshold;
   approveCount: number;
   approveWeight: number;
   totalAttendees: number;
@@ -16,7 +19,7 @@ export type Article64EvaluationInput = {
 };
 
 export type Article64Evaluation = {
-  threshold: ResolutionThresholdKind;
+  threshold: UnsecuredResolutionThreshold;
   approveCount: number;
   approveWeight: number;
   totalAttendees: number;
@@ -30,6 +33,85 @@ export type Article64Evaluation = {
   weightPassed: boolean;
   passed: boolean;
   basisInsufficient: boolean;
+  summaryText: string;
+};
+
+export const REORG_VOTING_GROUP_KEYS = ["secured", "employee", "tax", "ordinary", "small_ordinary", "equity"] as const;
+export type ReorgVotingGroupKey = typeof REORG_VOTING_GROUP_KEYS[number];
+export type ReorgVotingShares = Partial<Record<ReorgVotingGroupKey, number>>;
+export const REORG_VOTING_GROUP_LABELS: Record<ReorgVotingGroupKey, string> = {
+  secured: "有财产担保债权组",
+  employee: "职工债权组",
+  tax: "税款债权组",
+  ordinary: "普通债权组",
+  small_ordinary: "小额普通债权组",
+  equity: "出资人组",
+};
+const REORG_GROUP_ALIASES: Record<ReorgVotingGroupKey, readonly string[]> = {
+  secured: ["有财产担保债权", "担保债权", "担保债权组", "担保组"],
+  employee: ["劳动债权", "劳动债权组", "职工债权", "职工组"],
+  tax: ["税款债权", "税收债权", "税收债权组", "税款组"],
+  ordinary: ["普通债权", "普通组", "无财产担保债权"],
+  small_ordinary: ["小额普通债权", "小额债权", "小额债权组", "smallordinary"],
+  equity: ["出资人", "股东组"],
+};
+const groupByAlias = new Map(REORG_VOTING_GROUP_KEYS.flatMap((key) =>
+  [key, REORG_VOTING_GROUP_LABELS[key], ...REORG_GROUP_ALIASES[key]].map((label) => [label, key] as const),
+));
+
+/** 同一主体可以同时在多个表决组持有份额。同组重复条目按金额相加。 */
+export function parseReorgGroupSummary(summary: unknown): ReorgVotingShares {
+  if (typeof summary === "string") {
+    const text = summary.normalize("NFKC").trim();
+    if (text.startsWith("{")) {
+      try { return parseReorgGroupSummary(JSON.parse(text)); }
+      catch { return {}; }
+    }
+    return sumReorgGroupEntries(text.split(/[;\r\n]+/u).flatMap((entry) => {
+      const match = /^(.*?)\s*[:=]?\s*([+-]?[\d,.]+)\s*元?$/u.exec(entry.trim());
+      return match ? [[match[1], match[2]]] : [];
+    }));
+  }
+  return summary !== null && typeof summary === "object" && !Array.isArray(summary)
+    ? sumReorgGroupEntries(Object.entries(summary))
+    : {};
+}
+
+function sumReorgGroupEntries(entries: readonly (readonly [unknown, unknown])[]): ReorgVotingShares {
+  const totals = new Map<ReorgVotingGroupKey, bigint>();
+  for (const [label, value] of entries) {
+    if (typeof label !== "string") continue;
+    const key = groupByAlias.get(label.normalize("NFKC").trim().toLowerCase().replace(/[\s-]+/gu, "_"));
+    if (!key) continue;
+    const amount = typeof value === "string" ? value.normalize("NFKC").trim() : value;
+    const normalized = typeof amount === "string" && /^\+?\d{1,3}(?:,\d{3})+(?:\.\d+)?$/u.test(amount)
+      ? amount.replaceAll(",", "")
+      : amount;
+    const scaled = scaleFixed4(typeof normalized === "string" || typeof normalized === "number" ? normalized : 0);
+    if (scaled > 0n) totals.set(key, (totals.get(key) ?? 0n) + scaled);
+  }
+  return Object.fromEntries([...totals].map(([key, total]) => [key, fixed4ToNumber(total)]));
+}
+
+export type ReorgVotingGroupBasis = { totalAttendees: number; totalAmount: number; totalMembers?: number };
+export type ReorgVotingBases = Partial<Record<ReorgVotingGroupKey, ReorgVotingGroupBasis>>;
+export type ReorgVotingBallot = {
+  subject: string;
+  optionKey: string;
+  reorgGroups: Readonly<ReorgVotingShares>;
+  attendeeName?: string;
+};
+export type ReorgVotingGroupResult = ReorgVotingGroupBasis & {
+  key: ReorgVotingGroupKey;
+  approveCount: number;
+  approveAmount: number;
+  countPercentText: string;
+  amountPercentText: string;
+  status: "passed" | "failed" | "basis_insufficient";
+};
+export type ReorganizationGroupedEvaluation = {
+  status: "all_passed" | "partial_failed" | "all_failed" | "basis_insufficient";
+  groups: ReorgVotingGroupResult[];
   summaryText: string;
 };
 
@@ -86,22 +168,50 @@ function formatRatioPercent(numerator: number, denominator: number): string {
   return `${pct.toFixed(2)}%`;
 }
 
-/** 按 1e-4 精度定点放大，避免 2/3 或 0.1+0.2 浮点误差破坏法定边界判定。 */
-function scaleFixed4(value: number): bigint {
-  return BigInt(Math.round(value * 10_000));
+/** 先按十进制四舍五入，再以整数比较法定门槛。 */
+export function scaleFixed4(value: number | string): bigint {
+  const match = /^\+?(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/iu.exec(String(value));
+  if (!match || !Number.isFinite(Number(value)) || Number(value) <= 0) return 0n;
+  const [, integer, fraction = "", exponent = "0"] = match;
+  const digits = BigInt(integer + fraction);
+  const shift = 4 + Number(exponent) - fraction.length;
+  if (shift >= 0) return digits * 10n ** BigInt(shift);
+  const divisor = 10n ** BigInt(-shift);
+  return (digits + divisor / 2n) / divisor;
+}
+
+export function fixed4ToNumber(value: bigint): number {
+  return Number(value / 10_000n) + Number(value % 10_000n) / 10_000;
+}
+
+/** 出席人数只计正权重主体，债权额取全体正权重主体的合计。 */
+export function calculateUnsecuredVotingBasis(
+  scaledWeights: ReadonlyMap<string, bigint>,
+  attended: ReadonlySet<string>,
+): { totalAttendees: number; totalUnsecuredWeight: number } {
+  let totalAttendees = 0;
+  let total = 0n;
+  for (const [subject, weight] of scaledWeights) {
+    if (weight <= 0n) continue;
+    total += weight;
+    if (attended.has(subject)) totalAttendees++;
+  }
+  return { totalAttendees, totalUnsecuredWeight: fixed4ToNumber(total) };
 }
 
 /**
- * 《企业破产法》第 64 条（及第 84/97 条特别决议）双过半实时判定纯函数。
+ * 《企业破产法》第 64 条一般决议及第 97 条和解特别决议实时判定。
  * - 一般决议：出席会议的有表决权债权人过半数（严格 > 50%），且所代表债权额占无财产担保债权总额半数以上（≥ 50%）。
- * - 特别决议（重整计划/和解）：出席人数过半（> 50%），且所代表债权额占总额三分之二以上（≥ 2/3）。
+ * - 和解特别决议：出席人数过半（> 50%），且所代表债权额占无财产担保债权总额三分之二以上（≥ 2/3）。
  */
 export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Article64Evaluation {
   const approveCount = Math.max(0, Math.floor(toSafeNonNegative(input.approveCount)));
   const approveWeight = toSafeNonNegative(input.approveWeight);
   const totalAttendees = Math.max(0, Math.floor(toSafeNonNegative(input.totalAttendees)));
   const totalUnsecuredWeight = toSafeNonNegative(input.totalUnsecuredWeight);
-  const basisInsufficient = totalAttendees <= 0 || totalUnsecuredWeight <= 0;
+  const scaledApprove = scaleFixed4(approveWeight);
+  const scaledTotal = scaleFixed4(totalUnsecuredWeight);
+  const basisInsufficient = totalAttendees <= 0 || scaledTotal <= 0n;
 
   const countRatio = totalAttendees > 0 ? approveCount / totalAttendees : 0;
   const weightRatio = totalUnsecuredWeight > 0 ? approveWeight / totalUnsecuredWeight : 0;
@@ -109,9 +219,7 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
   // 人数须严格过半：approveCount * 2 > totalAttendees
   const countPassed = totalAttendees > 0 && approveCount * 2 > totalAttendees;
 
-  const scaledApprove = scaleFixed4(approveWeight);
-  const scaledTotal = scaleFixed4(totalUnsecuredWeight);
-  const weightPassed = totalUnsecuredWeight > 0 && (
+  const weightPassed = scaledTotal > 0n && (
     input.threshold === "special"
       ? scaledApprove * 3n >= scaledTotal * 2n
       : scaledApprove * 2n >= scaledTotal
@@ -153,13 +261,78 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
   };
 }
 
+/** 债权组分别过人数与金额门槛。出资人组按核定的出资额基准判定。 */
+export function evaluateReorganizationGroupedPoll(
+  ballots: readonly ReorgVotingBallot[],
+  approveOptionKey: string,
+  bases: Readonly<ReorgVotingBases>,
+): ReorganizationGroupedEvaluation {
+  const finalBallots = [...new Map(ballots.map((ballot) => [ballot.subject, ballot])).values()];
+  const groups: ReorgVotingGroupResult[] = [];
+  for (const key of REORG_VOTING_GROUP_KEYS) {
+    const basis = bases[key];
+    const totalAttendees = Math.floor(toSafeNonNegative(basis?.totalAttendees ?? 0));
+    const totalAmount = toSafeNonNegative(basis?.totalAmount ?? 0);
+    const scaledTotal = scaleFixed4(totalAmount);
+    let votedCount = 0;
+    let votedAmount = 0n;
+    let approveCount = 0;
+    let scaledApprove = 0n;
+    for (const ballot of finalBallots) {
+      const share = scaleFixed4(ballot.reorgGroups[key] ?? 0);
+      if (share <= 0n) continue;
+      votedCount++;
+      votedAmount += share;
+      if (ballot.optionKey === approveOptionKey) {
+        approveCount++;
+        scaledApprove += share;
+      }
+    }
+    if (!basis && !votedCount) continue;
+    const countRequired = key !== "equity";
+    const basisInsufficient = scaledTotal <= 0n || votedAmount > scaledTotal
+      || (countRequired && votedCount > totalAttendees);
+    const passed = (!countRequired || approveCount * 2 > totalAttendees) && scaledApprove * 3n >= scaledTotal * 2n;
+    const approveAmount = fixed4ToNumber(scaledApprove);
+    groups.push({
+      key, totalAttendees, totalAmount, totalMembers: basis?.totalMembers, approveCount, approveAmount,
+      countPercentText: formatRatioPercent(approveCount, totalAttendees),
+      amountPercentText: formatRatioPercent(approveAmount, totalAmount),
+      status: basisInsufficient ? "basis_insufficient" : passed ? "passed" : "failed",
+    });
+  }
+
+  if (!groups.length || groups.some(({ status }) => status === "basis_insufficient")) {
+    return { groups, status: "basis_insufficient", summaryText: "待核定分组基准" };
+  }
+  const failed = groups.filter(({ status }) => status === "failed");
+  if (!failed.length) {
+    return { groups, status: "all_passed", summaryText: "各表决组均获通过（第 86 条：自通过之日起 10 日内提请人民法院批准重整计划）" };
+  }
+  if (failed.length === groups.length) {
+    return { groups, status: "all_failed", summaryText: "重整计划未获任何有份额表决组通过（第 88 条：未依第 87 条获批时，由人民法院裁定终止重整程序并宣告破产）" };
+  }
+  const names = failed.map(({ key }) => REORG_VOTING_GROUP_LABELS[key]).join("、");
+  return {
+    groups, status: "partial_failed",
+    summaryText: `部分表决组未通过（未通过：${names}。第 87 条允许协商后再表决一次，符合法定条件的可提请法院批准。未获批准时依第 88 条裁定终止重整程序并宣告破产）`,
+  };
+}
+
+export const REORG_GROUP_RESULT_LABELS: Record<ReorgVotingGroupResult["status"], string> = {
+  passed: "通过",
+  failed: "未通过",
+  basis_insufficient: "待核定",
+};
+
 export type ResolutionAnnouncementPollSummary = {
   title: string;
-  threshold: ResolutionThresholdKind;
   approveOptionLabel: string;
   results: readonly { key: string; label: string; count: number; weight: number }[];
-  evaluation: Article64Evaluation;
-};
+} & (
+  | { threshold: UnsecuredResolutionThreshold; evaluation: Article64Evaluation }
+  | { threshold: "reorganization_grouped"; reorganizationGroups?: ReorganizationGroupedEvaluation }
+);
 
 export type ResolutionAnnouncementDraftInput = {
   meetingTitle: string;
@@ -170,8 +343,9 @@ export type ResolutionAnnouncementDraftInput = {
   polls: readonly ResolutionAnnouncementPollSummary[];
 };
 
-function formatAmount(value: number): string {
-  return new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 2 }).format(value);
+const amountFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
+export function formatVotingAmount(value: number): string {
+  return amountFormatter.format(value);
 }
 
 /**
@@ -192,36 +366,50 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
     "",
     `- **会议名称**：${input.meetingTitle}`,
     `- **召开时间（北京时间）**：${scheduledText}${endedText ? ` 至 ${endedText}` : ""}`,
-    `- **有效出席有表决权债权人人数**：${input.totalAttendees} 人`,
-    `- **核定无财产担保债权总额**：${formatAmount(input.totalUnsecuredWeight)}`,
-    "",
-    "## 二、议题表决结果与法定判定",
-    "",
   ];
+  if (!input.polls.length || input.polls.some(({ threshold }) => threshold !== "reorganization_grouped")) {
+    lines.push(`- **有效出席有表决权债权人人数**：${input.totalAttendees} 人`);
+    lines.push(`- **核定无财产担保债权总额**：${formatVotingAmount(input.totalUnsecuredWeight)}`);
+  }
+  lines.push("", "## 二、议题表决结果与法定判定", "");
 
   if (!input.polls.length) {
     lines.push("本次会议暂未产生正式表决议题记录。");
   } else {
     input.polls.forEach((poll, index) => {
+      lines.push(`### 议题 ${index + 1}：${poll.title}`, "");
+      lines.push(`- **适用标准**：${RESOLUTION_THRESHOLD_LABELS[poll.threshold]}`);
+      lines.push(`- **赞成计票选项**：「${poll.approveOptionLabel}」`);
+      if (poll.threshold === "reorganization_grouped") {
+        const grouped = poll.reorganizationGroups;
+        lines.push(`- **表决结论**：${grouped?.summaryText ?? "待核定分组基准"}`, "");
+        if (grouped?.groups.length) {
+          lines.push("| 表决组 | 出席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |", "| --- | --- | --- | --- | --- |");
+          for (const group of grouped.groups) {
+            lines.push(`| ${REORG_VOTING_GROUP_LABELS[group.key]} | ${group.totalAttendees}/${group.totalMembers ?? "—"} | ${group.approveCount}（${group.countPercentText}） | ${formatVotingAmount(group.approveAmount)} / ${formatVotingAmount(group.totalAmount)}（${group.amountPercentText}） | ${REORG_GROUP_RESULT_LABELS[group.status]} |`);
+          }
+          lines.push("");
+          if (grouped.groups.some(({ key }) => key === "equity")) {
+            lines.push("出资人组按赞成出资额达到核定出资额的三分之二判定。人数仅供参考。", "");
+          }
+        }
+        return;
+      }
       const verdict = poll.evaluation.basisInsufficient
         ? "待核定基准"
         : poll.evaluation.passed
           ? "表决通过（符合法定双过半）"
           : "未获通过（未达法定双过半）";
-      lines.push(`### 议题 ${index + 1}：${poll.title}`);
-      lines.push("");
-      lines.push(`- **适用标准**：${RESOLUTION_THRESHOLD_LABELS[poll.threshold]}`);
-      lines.push(`- **赞成计票选项**：「${poll.approveOptionLabel}」`);
       lines.push(
         `- **双过半统计**：赞成人数 ${poll.evaluation.approveCount}/${poll.evaluation.totalAttendees} 人（${poll.evaluation.countPercentText}）；`
-        + `赞成债权额 ${formatAmount(poll.evaluation.approveWeight)} / ${formatAmount(poll.evaluation.totalUnsecuredWeight)}（${poll.evaluation.weightPercentText}）`,
+        + `赞成债权额 ${formatVotingAmount(poll.evaluation.approveWeight)} / ${formatVotingAmount(poll.evaluation.totalUnsecuredWeight)}（${poll.evaluation.weightPercentText}）`,
       );
       lines.push(`- **表决结论**：**${verdict}**`);
       lines.push("");
       lines.push("| 表决选项 | 人数 | 代表债权额 |");
       lines.push("| --- | --- | --- |");
       for (const option of poll.results) {
-        lines.push(`| ${option.label} | ${option.count} | ${formatAmount(option.weight)} |`);
+        lines.push(`| ${option.label.replaceAll("|", "\\|")} | ${option.count} | ${formatVotingAmount(option.weight)} |`);
       }
       lines.push("");
     });

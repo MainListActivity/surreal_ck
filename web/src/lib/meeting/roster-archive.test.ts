@@ -57,6 +57,18 @@ test("归档 CSV 对公式型文本进行转义，保留数字和布尔值", () 
   ] })).toBe("\uFEFFname,attended,duration_ms\r\n' =1+1,false,0\r\n");
 });
 
+test("已绑定的旧表决统计表可从归档导出法定分组结果", async () => {
+  const legalResult = '{"reorganizationGroups":{"status":"all_passed"}}';
+  const conn: Pick<SurrealConn, "query"> = {
+    async query<T>(sql: string): Promise<T[]> {
+      return (sql.includes("SELECT table_name") ? [{ table_name: "ent_votes" }] : [{ legal_result: legalResult }]) as T[];
+    },
+  };
+  const table = await readRosterArchive(conn, "roster_meeting:example", "sheet:votes", "vote");
+  expect(table.fields.at(-1)).toBe("legal_result");
+  expect(buildRosterArchiveCsv(table)).toContain('"{""reorganizationGroups"":{""status"":""all_passed""}}"');
+});
+
 test("归档 CSV 转义名册中以全角公式字符开头的中文文本", () => {
   const names = ["＝合成债权人", "　＋合成债权人", "－合成债权人", "＠合成债权人", "合成债权人"];
   const csv = buildRosterArchiveCsv({ label: "签到", fields: ["name"], rows: names.map((name) => ({ name })) });

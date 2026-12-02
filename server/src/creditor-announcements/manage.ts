@@ -73,7 +73,8 @@ export async function changeAnnouncement(
           WHERE status = "published" AND updated_at = $expected RETURN BEFORE);
         IF !$previous { THROW "creditor-announcement-conflict"; };
         LET $created = (CREATE ONLY $next CONTENT object::extend($content, {
-          status: "published", pinned: $previous.pinned, category: "correction",
+          status: "published", pinned: $previous.pinned,
+          category: IF $previous.category = "resolution" { "resolution" } ELSE { "correction" },
           version: $previous.version + 1, previous_version: $id, published_at: time::now()
         }));
         IF !$created { THROW "creditor-announcement-conflict"; };

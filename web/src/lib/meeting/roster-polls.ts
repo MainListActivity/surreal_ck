@@ -1,26 +1,57 @@
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+import {
+  MAX_VOTING_ROSTER, ROSTER_REORG_SUMMARY_FIELD, rosterVotingSettingsSchema,
+  type RosterVotingRow, type RosterVotingSettings, type RosterVotingSource,
+} from "@surreal-ck/shared/roster-meeting-voting";
+import { toRecordId } from "../record-id";
+import type { SurrealConn } from "../surreal";
 import type { RosterStatement } from "./roster";
-
-export {
-  buildResolutionAnnouncementDraft,
-  detectApproveOptionKey,
-  evaluateBankruptcyArticle64,
-  RESOLUTION_THRESHOLD_LABELS,
-  type Article64Evaluation,
-  type ResolutionThresholdKind,
-} from "@surreal-ck/shared/roster-polls";
 
 export type RosterPollOption = { key: string; label: string };
 export type RosterPollAgenda = { title: string; options: RosterPollOption[]; allowChange: boolean };
 export type RosterPollInput = RosterPollAgenda & { deadline: string };
 export type RosterBallot = { option: string; note?: string; at: string; readonly receiptNo: string };
-export type RosterBallotDetail = RosterBallot & { name: string; label: string; weight: string; version: string; revision: number };
+export type RosterBallotDetail = RosterBallot & {
+  subject: string; name: string; label: string; weight: string; version: string; revision: number;
+};
 export type RosterPoll = RosterPollInput & { id: string; version: string; ballot?: RosterBallot };
 export type RosterPollResult = RosterPollInput & {
   id: string; version: string; results: (RosterPollOption & { count: number; weight: number })[];
   ballots: RosterBallotDetail[];
 };
+
+export async function readRosterVotingSource(
+  conn: Pick<SurrealConn, "query">,
+  table: string,
+  weightField: string | undefined,
+  grouped: boolean,
+): Promise<RosterVotingSource> {
+  const [rows, [employeeTotalAmount]] = await Promise.all([
+    conn.query<RosterVotingRow>(`
+      SELECT id, IF $weight != NONE { $this[$weight] } AS voting_weight,
+        IF $grouped { $this[$summary] } AS reorg_group_summary
+      FROM type::table($table) ORDER BY id LIMIT $limit;
+    `, { table, weight: weightField, grouped, summary: ROSTER_REORG_SUMMARY_FIELD, limit: MAX_VOTING_ROSTER + 1 }),
+    grouped
+      ? conn.query("SELECT VALUE math::sum(total_amount) FROM employee_claim WHERE publicity_status != 'draft' GROUP ALL;")
+      : [],
+  ]);
+  if (rows.length > MAX_VOTING_ROSTER) throw new Error("会议名册超过计票人数上限。");
+  return { rows, hasWeightField: !!weightField, employeeTotalAmount };
+}
+
+export async function writeRosterVotingSettings(
+  conn: Pick<SurrealConn, "query">,
+  meeting: string,
+  settings: RosterVotingSettings,
+): Promise<void> {
+  const [saved] = await conn.query<unknown>(
+    "UPDATE $meeting SET voting_settings = $settings RETURN VALUE id; /* redact */",
+    { meeting: toRecordId(meeting), settings: rosterVotingSettingsSchema.parse(settings) },
+  );
+  if (!saved) throw new Error("未能保存会议计票设置，请刷新后重试。");
+}
 
 export function buildRosterBallotsCsv(ballots: readonly RosterBallotDetail[]): string {
   const lines = ["姓名,选项,权重,书面意见,提交时间（北京时间）,议题版本,提交序号,回执编号"];

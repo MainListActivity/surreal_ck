@@ -5,6 +5,7 @@
     ANNOUNCEMENT_CATEGORIES,
     ANNOUNCEMENT_CATEGORY_LABELS,
     creditorAnnouncementsPath,
+    defaultAnnouncementRevisionCategory,
     type AnnouncementStatus,
     type CreditorAnnouncementChange,
     type CreditorAnnouncementInput,
@@ -81,7 +82,7 @@
   function startRevision(row: ManagedCreditorAnnouncement) {
     select(row);
     revising = true;
-    form.category = "correction";
+    form.category = defaultAnnouncementRevisionCategory(row.category);
   }
 
   let appliedInitialDraft = false;

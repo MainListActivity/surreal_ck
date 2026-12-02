@@ -54,7 +54,7 @@
   let notice = $state("");
   let evidenceStatus = $state<{ meeting: string; status: EvidenceStatus }>();
   let evidenceConflict = $state(false);
-  let recordsRef = $state<{ syncArchiveAfterClose?: () => Promise<void> }>();
+  let recordsRef = $state<{ persistVotingSettings: () => Promise<void>; syncArchiveAfterClose: () => Promise<void> }>();
   let disposed = false;
 
   function passStatus(pass: RosterPass) {
@@ -398,12 +398,14 @@
         {/if}
         <button disabled={busy} onclick={() => void run(async () => {
           if (!window.confirm("确定结束此名册会议？")) return;
+          try { await recordsRef?.persistVotingSettings(); }
+          catch { /* 闭会后由归档流程重试计票设置写入。 */ }
           await api.end(current.id);
           if (disposed || meetingId !== current.id) return;
           meetings = meetings.map((item) => item.id === current.id ? { ...item, status: "closed" } : item);
           onend(current.room_id);
           nudgeLiveState();
-          await recordsRef?.syncArchiveAfterClose?.();
+          await recordsRef?.syncArchiveAfterClose();
         })}>结束全体会议</button>
       </div>
       {#if current.room_id && moderation === null}
