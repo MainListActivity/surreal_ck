@@ -4,6 +4,7 @@ import {
   DISTRIBUTION_CLAIM_NATURES,
   DISTRIBUTION_SHEET_COLUMNS,
   DISTRIBUTION_SHEET_LABEL,
+  isDisputed,
   normalizeClaimNatureLabel,
   toCents,
   type ClaimsDistributionResult,
@@ -369,16 +370,24 @@ export function buildDistributionClaimsFromReconRows(
       submissionId: row.submission_id ?? undefined,
       portalStage: row.portal_stage,
     };
+    const disputed = isDisputed(row.portal_stage);
     if (row.latest_decision) {
       const allocation = allocateDecisionToItemsCents(row);
       if (!allocation) continue;
-      const unconfirmed = row.latest_decision.unconfirmed_amount;
-      if (row.claim_items.length > 0 && allocation.totalConfirmedCents > 0) {
+      const unconfirmedCents = toCents(row.latest_decision.unconfirmed_amount);
+      if (row.claim_items.length > 0 && (disputed || allocation.totalConfirmedCents > 0)) {
         const decisions = itemDecisionsByIndex(row);
+        const reserve = disputed ? allocateProRataCents(unconfirmedCents, row.claim_items.map((item, index) => {
+          const itemDecision = decisions.get(index);
+          if (itemDecision) return toCents(itemDecision.unconfirmed_amount);
+          const claimed = toCents((item.principal ?? 0) + (item.fixed_interest ?? 0) + (item.penalty ?? 0));
+          return Math.max(0, claimed - (allocation.itemCents[index] ?? 0));
+        })) : [];
         const firstConfirmedIndex = allocation.itemCents.findIndex((cents) => cents > 0);
         row.claim_items.forEach((item, index) => {
           const confirmedAmount = centsToYuan(allocation.itemCents[index] ?? 0);
-          if (confirmedAmount <= 0) return;
+          const unconfirmedAmount = centsToYuan(disputed ? reserve[index] ?? 0 : index === firstConfirmedIndex ? unconfirmedCents : 0);
+          if (!confirmedAmount && !unconfirmedAmount) return;
           const decision = decisions.get(index);
           const nature = adjudicatedNature(item, decision);
           const waived = nature === "有财产担保债权" && decision?.waived_priority === true;
@@ -387,22 +396,24 @@ export function buildDistributionClaimsFromReconRows(
             claimNature: waived ? "普通债权" : nature,
             collateralTag: decision?.collateral_tag || item.collateral_tag,
             confirmedAmount,
-            unconfirmedAmount: index === firstConfirmedIndex ? unconfirmed : 0,
+            unconfirmedAmount,
           });
         });
+        const remaining = disputed ? unconfirmedCents - reserve.reduce((sum, cents) => sum + cents, 0) : 0;
+        if (remaining > 0) out.push({ ...claim, confirmedAmount: 0, unconfirmedAmount: centsToYuan(remaining) });
       } else {
         out.push({
           ...claim,
           claimNature: "普通债权",
           confirmedAmount: centsToYuan(allocation.totalConfirmedCents),
-          unconfirmedAmount: unconfirmed,
+          unconfirmedAmount: centsToYuan(unconfirmedCents),
         });
       }
       continue;
     }
 
-    const disputed = row.portal_stage === "objected" || row.portal_stage === "litigation_pending";
     if ((!options.includeUnpublished && !disputed) || !row.submission_id || row.declared_status === "draft") continue;
+    const amounts = (amount: number) => disputed ? { confirmedAmount: 0, unconfirmedAmount: amount } : { confirmedAmount: amount };
     if (row.claim_items.length > 0) {
       for (const item of row.claim_items) {
         const amount = centsToYuan(
@@ -413,14 +424,14 @@ export function buildDistributionClaimsFromReconRows(
           ...claim,
           claimNature: mapClaimItemNature(item),
           collateralTag: item.collateral_tag,
-          confirmedAmount: amount,
+          ...amounts(amount),
         });
       }
     } else {
       const fallbackInterest = row.declared_fixed_interest ?? row.calculation?.total_interest ?? 0;
       const fallbackPenalty = row.declared_penalty ?? row.calculation?.penalty_amount ?? 0;
       const amount = centsToYuan(toCents((row.declared_principal ?? 0) + fallbackInterest + fallbackPenalty));
-      if (amount > 0) out.push({ ...claim, claimNature: "普通债权", confirmedAmount: amount });
+      if (amount > 0) out.push({ ...claim, claimNature: "普通债权", ...amounts(amount) });
     }
   }
   return out;

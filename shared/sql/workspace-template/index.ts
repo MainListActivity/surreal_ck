@@ -64,6 +64,7 @@ function registerTemplateFiles(entries: Dirent[]): TemplateFile[] {
   return files;
 }
 
+// 同目录的连续编号 .surql 文件即工作区迁移注册表。
 const DEFAULT_TEMPLATE_FILES = registerTemplateFiles(readdirSync(DEFAULT_MIGRATIONS_DIR, { withFileTypes: true }));
 
 export const WORKSPACE_TEMPLATE_VERSION = DEFAULT_TEMPLATE_FILES.at(-1)?.version ?? 0;

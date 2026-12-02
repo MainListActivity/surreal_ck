@@ -12,7 +12,7 @@ export type RiskNotification = {
   workbookId: string;
   workbookName: string;
   recordId: string;
-  riskType: "missing-material" | "due-within-seven-days" | "amount-anomaly" | null;
+  riskType: "missing-material" | "due-within-seven-days" | "amount-anomaly" | "statutory-deadline" | null;
   title: string;
   body: string;
   severity: "info" | "warning" | "urgent";

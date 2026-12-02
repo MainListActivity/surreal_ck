@@ -97,6 +97,7 @@ jobs:
           set -euo pipefail
           "$SURREAL_BINARY" validate shared/sql/workspace-template/081-estate-assets-and-distribution.surql
           "$SURREAL_BINARY" validate shared/sql/workspace-template/082-meeting-notes.surql
+          "$SURREAL_BINARY" validate shared/sql/workspace-template/084-reorg-execution-and-supplemental-distribution.surql
           export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
           "$SURREAL_BINARY" start --no-banner --log none --allow-all --bind 127.0.0.1:18000 \
             --user "$LOCAL_SURREAL_ROOT_USER" --pass "$LOCAL_SURREAL_ROOT_PASS" memory >/dev/null 2>&1 &

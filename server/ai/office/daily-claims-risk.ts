@@ -1,3 +1,7 @@
+import {
+  BANKRUPTCY_DEADLINE_STATUS_LABELS, evaluateBankruptcyDeadlines, type BankruptcyDeadlineFacts,
+} from "@surreal-ck/shared/bankruptcy-deadlines";
+
 export type DailyRunState = "acquired" | "completed";
 
 export type ClaimsWorkbook = {
@@ -6,7 +10,7 @@ export type ClaimsWorkbook = {
   sheets: Partial<Record<"creditors" | "materials" | "tasks", string>>;
 };
 
-export type RiskReminderType = "missing-material" | "due-within-seven-days" | "amount-anomaly";
+export type RiskReminderType = "missing-material" | "due-within-seven-days" | "amount-anomaly" | "statutory-deadline";
 
 export type RiskReminder = {
   dedupeKey: string;
@@ -27,6 +31,7 @@ export type ClaimsRiskStore = {
   beginDailyRun(checkDate: string): Promise<DailyRunState>;
   loadEnabledWorkbooks(): Promise<ClaimsWorkbook[]>;
   loadSheetRecords(tableName: string): Promise<Array<Record<string, unknown>>>;
+  loadBankruptcyDeadlineFacts?(): Promise<BankruptcyDeadlineFacts | null>;
   saveReminder(reminder: RiskReminder): Promise<boolean>;
   completeDailyRun(checkDate: string, checkedAt: Date): Promise<void>;
   failDailyRun(checkDate: string, cause: unknown): Promise<void>;
@@ -40,7 +45,6 @@ export type DailyClaimsRiskCheckResult = {
 function text(value: unknown, fallback: string): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
-
 function missingMaterialReminder(
   workbook: ClaimsWorkbook,
   record: Record<string, unknown>,
@@ -153,6 +157,26 @@ export async function runDailyClaimsRiskCheck(
 
   try {
     let remindersCreated = 0;
+    const facts = await store.loadBankruptcyDeadlineFacts?.();
+    if (facts) {
+      const workbook = workbooks[0]!;
+      for (const deadline of evaluateBankruptcyDeadlines({ ...facts, referenceDate: input.checkDate })) {
+        if (deadline.status !== "urgent" && deadline.daysRemaining !== 7 && deadline.daysRemaining !== -1) continue;
+        if (await store.saveReminder({
+          ...input,
+          dedupeKey: `${input.checkDate}|bankruptcy_case:current|${deadline.key}`,
+          workbookId: workbook.id,
+          workbookName: workbook.name,
+          recordId: "bankruptcy_case:current",
+          riskType: "statutory-deadline",
+          title: `${BANKRUPTCY_DEADLINE_STATUS_LABELS[deadline.status]} · ${deadline.label}`,
+          body: `${deadline.article} · ${deadline.dueDate}。请在案件工作台核对办理状态。`,
+          severity: deadline.status === "upcoming" ? "warning" : "urgent",
+          matchedFields: { due_date: deadline.dueDate, status: deadline.status },
+          rule: deadline.basis,
+        })) remindersCreated += 1;
+      }
+    }
     for (const workbook of workbooks) {
       const materialsTable = workbook.sheets.materials;
       if (materialsTable) {

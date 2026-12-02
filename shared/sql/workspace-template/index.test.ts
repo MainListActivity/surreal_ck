@@ -865,13 +865,14 @@ describe("workspace template scripts", () => {
     expect(sql).toContain('ASSERT $value INSIDE ["none", "generating", "ready", "failed"]');
   });
 
-  test("按顺序注册 082 会议纪要与 083 债权审查迁移", async () => {
+  test("按顺序注册 082 会议纪要、083 债权审查及 084 追加分配与重整执行迁移", async () => {
     const scripts = await loadTemplateScripts();
-    expect(scripts.filter(({ version }) => version >= 82 && version <= 83).map(({ version, name }) => ({ version, name }))).toEqual([
+    expect(scripts.filter(({ version }) => version >= 82 && version <= 84).map(({ version, name }) => ({ version, name }))).toEqual([
       { version: 82, name: "082-meeting-notes.surql" },
       { version: 83, name: "083-dispute-integrity-approval-and-transfer.surql" },
+      { version: 84, name: "084-reorg-execution-and-supplemental-distribution.surql" },
     ]);
-    expect(WORKSPACE_TEMPLATE_VERSION).toBeGreaterThanOrEqual(83);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBeGreaterThanOrEqual(84);
     expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
@@ -895,6 +896,51 @@ describe("workspace template scripts", () => {
       const definition = sql.split(`DEFINE FIELD IF NOT EXISTS ${field} ON TABLE employee_claim`)[1]?.split(";")[0];
       expect(definition).toContain(`FOR select, create, update WHERE ${externalFence}`);
     }
+  });
+
+  test("084：新台账和新增字段显式隔离债权门户及名册会议网关", async () => {
+    const scripts = await loadTemplateScripts();
+    const { sql } = scripts.find(({ version }) => version === 84)!;
+    const gatewayFence = "WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {";
+    const portalFence = "session::ac() != 'creditor_portal'";
+    const fence = "session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']";
+    const priorMigration = scripts.find(({ version }) => version === 81)!;
+    expect(priorMigration.sql).toContain("distribution_batch_by_name ON TABLE distribution_batch_item COLUMNS batch_name, line_no UNIQUE");
+    expect(sql).toContain("REMOVE INDEX IF EXISTS distribution_batch_by_ruling ON TABLE distribution_batch_item");
+    for (const header of [
+      "DEFINE TABLE IF NOT EXISTS reorg_investor SCHEMAFULL PERMISSIONS",
+      "DEFINE TABLE IF NOT EXISTS reorg_plan_milestone SCHEMAFULL PERMISSIONS",
+      "ALTER TABLE distribution_batch_item PERMISSIONS",
+      "ALTER TABLE bankruptcy_case PERMISSIONS",
+    ]) {
+      const permissions = sql.split(header)[1]?.split(";")[0];
+      expect(permissions).toContain(`FOR select ${gatewayFence}`);
+      expect(permissions).toContain(`FOR create, update ${gatewayFence}`);
+      expect(permissions?.split(portalFence)).toHaveLength(3);
+      expect(permissions).toContain("FOR delete NONE");
+    }
+    const guard = sql.split("distribution_supplemental_guard SCHEMAFULL PERMISSIONS")[1]?.split(";")[0];
+    expect(guard).toContain(`FOR select ${gatewayFence}`);
+    expect(guard).toContain(portalFence);
+    expect(guard).toContain("FOR create, update, delete NONE");
+    for (const [table, fields] of [
+      ["distribution_batch_item", ["is_disputed_reserve", "parent_batch_name", "original_item_id", "judgment_note", "payout_status"]],
+      ["bankruptcy_case", ["court_approved_remuneration", "last_distribution_notice_date", "claims_table_published_date",
+        "first_meeting_date", "reorg_order_date", "reorg_supervision_report"]],
+    ] as const) {
+      for (const field of fields) {
+        const definition = sql.split(`${field} ON TABLE ${table} TYPE`)[1]?.split(";")[0];
+        expect(definition).toContain(`FOR select, create, update WHERE ${fence}`);
+      }
+    }
+  });
+
+  test("084：通知风险类型仅扩展 041 的枚举，保留可空、只读和字段权限", async () => {
+    const scripts = await loadTemplateScripts();
+    const definition = /DEFINE FIELD OVERWRITE risk_type ON TABLE user_notification[^;]+;/u;
+    const prior = definition.exec(scripts.find(({ version }) => version === 41)!.sql)![0];
+    const current = definition.exec(scripts.find(({ version }) => version === 84)!.sql)?.[0];
+    expect(current).toBe(prior.replace('"amount-anomaly"]', '"amount-anomaly", "statutory-deadline"]'));
   });
 
 });

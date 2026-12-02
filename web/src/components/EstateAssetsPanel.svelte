@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { calculateAdministratorRemuneration, calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
+  import { loadBankruptcyCase } from "../lib/bankruptcy-case";
   import { buildDistributionClaimsFromReconRows } from "../lib/claims-multidim-sync";
   import { loadDistributionReconRows } from "../lib/claims-reconcile";
   import {
     ESTATE_ASSET_CATEGORIES, ESTATE_ASSET_STATUSES, ESTATE_EXPENSE_KINDS,
-    estateCollateralInputs, estateExpenseTotal, listEstateAssets, listEstateExpenses,
+    estateCollateralInputs, estateDistributionCosts, estateExpenseTotal, listEstateAssets, listEstateExpenses,
     removeEstateEntry, saveEstateAsset, saveEstateExpense,
     type EstateAsset, type EstateAssetInput, type EstateCreditor, type EstateExpense, type EstateExpenseInput,
   } from "../lib/estate-ledger";
@@ -23,6 +24,7 @@
   let distributableValue = $state<number | undefined>(0);
   let securedValue = $state<number | undefined>(0);
   let rates = $state<"statutory" | "scenario">("statutory");
+  let approvedRemuneration = $state<number>();
   const remuneration = $derived.by(() => {
     try {
       return calculateAdministratorRemuneration(distributableValue ?? 0, { securedRealizationValue: securedValue, rates });
@@ -30,17 +32,22 @@
       return null;
     }
   });
+  const statutoryRemuneration = $derived(remuneration && (rates === "statutory" ? remuneration
+    : calculateAdministratorRemuneration(distributableValue ?? 0, { securedRealizationValue: securedValue })));
+  const remunerationCosts = $derived(estateDistributionCosts(expenses, approvedRemuneration));
   const creditorNames = $derived(new Map(creditors.map((creditor) => [String(creditor.id), creditor.name])));
 
   async function reload(conn: SurrealConn) {
-    const [nextAssets, nextExpenses, nextCreditors] = await Promise.all([
+    const [nextAssets, nextExpenses, nextCreditors, caseRecord] = await Promise.all([
       listEstateAssets(conn),
       listEstateExpenses(conn),
       conn.query<EstateCreditor>("SELECT id, name FROM creditor_roster ORDER BY name, id; /* redact */"),
+      loadBankruptcyCase(conn),
     ]);
     assets = nextAssets;
     expenses = nextExpenses;
     creditors = nextCreditors;
+    approvedRemuneration = caseRecord?.court_approved_remuneration;
     ready = true;
   }
 
@@ -79,13 +86,14 @@
   }
 
   function prefillFee() {
-    if (rates !== "statutory" || !remuneration || !canEdit) return;
+    const amount = approvedRemuneration;
+    if (amount === undefined || !canEdit) return;
     const prior = expenses.find((row) => row.kind === "administrator_fee" && !row.paid);
-    editExpense(prior, remuneration.maximum);
+    editExpense(prior, amount);
     if (!expenseDraft) return;
     expenseDraft.data.kind = "administrator_fee";
     expenseDraft.data.title = prior?.title ?? "管理人报酬";
-    expenseDraft.data.amount = remuneration.maximum;
+    expenseDraft.data.amount = amount;
   }
 
   function save(event: SubmitEvent, kind: "asset" | "expense") {
@@ -186,7 +194,13 @@
       <label>担保权人优先受偿价值（元）<input type="number" min="0" step="0.01" bind:value={securedValue} /></label>
       <label>计算口径<select bind:value={rates}><option value="statutory">最高法第 2 条（后两档 1%／0.5%）</option><option value="scenario">自定义测算（后两档 2%／1%）</option></select></label>
     </div>
-    {#if remuneration}
+    {#if remuneration && statutoryRemuneration}
+      <dl class="fee-facts">
+        <div><dt>最高院七级超额累进报酬法定上限试算</dt><dd>¥{statutoryRemuneration.maximum.toFixed(2)}</dd>
+          <small>另列第 13 条担保物报酬上限 ¥{statutoryRemuneration.securedMaximum.toFixed(2)}</small></div>
+        <div><dt>当前实际计入／法院核定管理人报酬</dt><dd>¥{remunerationCosts.remuneration.toFixed(2)}</dd>
+          <small>{approvedRemuneration === undefined ? "取自费用台账，法院核定金额待登记" : `法院核定，费用台账已登记 ¥${remunerationCosts.recordedRemuneration.toFixed(2)}`}</small></div>
+      </dl>
       <div class="table-scroll">
         <table aria-label="管理人报酬七档明细">
           <thead><tr><th>分档区间（万元）</th><th>比例</th><th>本档财产价值（元）</th><th>本档上限（元）</th></tr></thead>
@@ -195,9 +209,9 @@
           {/each}</tbody>
         </table>
       </div>
-      <p>一般财产报酬{rates === "statutory" ? "上限" : "测算值"} <strong>¥{remuneration.maximum.toFixed(2)}</strong> · 第 13 条担保物报酬上限 <strong>¥{remuneration.securedMaximum.toFixed(2)}</strong>（第 2 条分档限额的 10%）</p>
-      {#if canEdit && ready && rates === "statutory"}
-        <button class="primary-btn" type="button" disabled={busy || remuneration.maximum <= 0} onclick={prefillFee}>填入管理人报酬费用</button>
+      {#if rates === "scenario"}<p>自定义口径试算 <strong>¥{remuneration.maximum.toFixed(2)}</strong></p>{/if}
+      {#if canEdit && ready && approvedRemuneration !== undefined}
+        <button class="primary-btn" type="button" disabled={busy} onclick={prefillFee}>按法院核定金额预填费用</button>
       {/if}
     {:else}
       <p class="error" role="alert">请核对金额，填写可计算的非负数值。</p>
@@ -240,6 +254,10 @@
 </section>
 
 <style>
+  .fee-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr)); gap: 8px; margin: 0; }
+  .fee-facts div { background: var(--soft); padding: 8px 10px; border-radius: var(--radius-control); }
+  .fee-facts dd { margin: 2px 0; font-weight: 650; }
+  .fee-facts small { color: var(--text-3); }
   .ledger, .section { display: grid; gap: 12px; min-width: 0; }
   .ledger { padding: 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
   .section { border-top: 1px solid var(--border); padding-top: 14px; }

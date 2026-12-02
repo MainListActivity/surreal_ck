@@ -79,7 +79,7 @@ export type DistributionClaimInput = {
   identityCode: string;
   rosterId?: string;
   submissionId?: string;
-  claimNature: string;
+  claimNature?: string;
   collateralTag?: string;
   portalStage?: ClaimProgressStage | null;
   confirmedAmount: number;
@@ -103,6 +103,7 @@ export type ClaimsDistributionInput = {
   securedPools?: readonly SecuredCollateralPool[];
   assets?: readonly (SecuredCollateralPool & { status: string })[];
   payoutRosterIds?: ReadonlySet<string>;
+  reserveDisputedLitigation?: boolean;
   claims: readonly DistributionClaimInput[];
 };
 
@@ -117,6 +118,7 @@ export type DistributionRow = {
   allocated_amount: number;
   unpaid_amount: number;
   disposition: DistributionDisposition;
+  is_disputed_reserve?: boolean;
   original_secured_amount?: number;
   original_secured_payout_rate_pct?: number;
   note: string;
@@ -145,6 +147,7 @@ export type ClaimsDistributionResult = {
     securedCollateralSurplus: number;
     unmatchedSecuredCollateral: number;
     unconfirmed: number;
+    disputedReserve: number;
     remainingGeneralEstate: number;
     totalConfirmed: number;
     totalAllocated: number;
@@ -313,15 +316,17 @@ type InternalItem = {
   collateralTag?: string;
   disposition: DistributionDisposition;
   confirmedCents: number;
+  isDisputedReserve?: boolean;
 };
 
-type GroupedItem = Pick<InternalItem, "creditorName" | "identityHint" | "rosterId" | "disposition" | "confirmedCents"> & {
+type GroupedItem = Pick<InternalItem,
+  "creditorName" | "identityHint" | "rosterId" | "disposition" | "confirmedCents" | "isDisputedReserve"> & {
   submissionIds: Set<string>;
   originalSecuredCents: number;
   notes: Set<string>;
 };
 
-function isDisputed(stage: DistributionClaimInput["portalStage"]): boolean {
+export function isDisputed(stage: DistributionClaimInput["portalStage"]): boolean {
   return stage === "objected" || stage === "litigation_pending";
 }
 
@@ -332,12 +337,16 @@ function groupItem(
   options: { note?: string; securedOriginal?: number; separateByTag?: boolean } = {},
 ): void {
   if (!confirmedCents) return;
-  const key = JSON.stringify([item.groupKey, item.disposition, options.separateByTag ? item.collateralTag : null]);
+  const key = JSON.stringify([
+    item.groupKey, item.disposition, options.separateByTag ? item.collateralTag : null,
+    item.isDisputedReserve ? item.submissionId ?? true : false,
+  ]);
   const group = groups.get(key) ?? {
     creditorName: item.creditorName,
     identityHint: item.identityHint,
     rosterId: item.rosterId,
     disposition: item.disposition,
+    isDisputedReserve: item.isDisputedReserve,
     confirmedCents: 0,
     submissionIds: new Set<string>(),
     originalSecuredCents: 0,
@@ -366,6 +375,7 @@ function distributeTierRows(
     const details = original > 0
       ? [`特定变现专款受偿 ${centsToYuan(allocated).toFixed(2)} 元，占原担保债权清偿率 ${originalRate.toFixed(2)}%`]
       : [];
+    if (item.isDisputedReserve) details.push("第119条涉诉未决争议差额预留提存");
     return {
       creditor_name: item.creditorName,
       identity_hint: item.identityHint,
@@ -377,6 +387,7 @@ function distributeTierRows(
       allocated_amount: centsToYuan(allocated),
       unpaid_amount: centsToYuan(item.confirmedCents - allocated),
       disposition: item.disposition,
+      ...(item.isDisputedReserve && { is_disputed_reserve: true }),
       ...(original > 0 && {
         original_secured_amount: centsToYuan(original),
         original_secured_payout_rate_pct: originalRate,
@@ -473,16 +484,20 @@ export function calculateClaimsDistribution(input: ClaimsDistributionInput): Cla
     劣后债权: "劣后不予分配",
   } as const;
   let unconfirmed = 0;
+  let disputedReserve = 0;
   for (const claim of input.claims) {
-    unconfirmed = sumCents([unconfirmed, toCents(claim.unconfirmedAmount ?? 0, "不予确认金额")]);
+    const unconfirmedCents = toCents(claim.unconfirmedAmount ?? 0, "不予确认金额");
+    unconfirmed = sumCents([unconfirmed, unconfirmedCents]);
     const confirmedCents = toCents(claim.confirmedAmount, "确认金额");
-    if (!confirmedCents) continue;
+    const disputed = isDisputed(claim.portalStage);
+    const reserveCents = input.reserveDisputedLitigation !== false && disputed ? unconfirmedCents : 0;
+    if (!confirmedCents && !reserveCents) continue;
 
-    const nature = normalizeClaimNatureLabel(claim.claimNature);
+    const nature = normalizeClaimNatureLabel(claim.claimNature ?? "");
     const creditorName = claim.creditorName.trim() || "未命名债权人";
     const identityCode = claim.identityCode.trim().toUpperCase();
     const disposition = nature === "劣后债权" ? "subordinated_zero"
-      : isDisputed(claim.portalStage) ? "escrow_litigation"
+      : disputed ? "escrow_litigation"
       : claim.rosterId && input.payoutRosterIds?.has(claim.rosterId) ? "payable" : "escrow_unclaimed";
     const item: InternalItem = {
       groupKey: claim.rosterId || identityCode || claim.submissionId || creditorName,
@@ -495,8 +510,15 @@ export function calculateClaimsDistribution(input: ClaimsDistributionInput): Cla
       disposition,
       confirmedCents,
     };
-    if (nature === "有财产担保债权") secured.push(item);
-    else groupItem(grouped.get(claimTiers[nature])!, item, confirmedCents);
+    const add = (entry: InternalItem) => {
+      if (nature === "有财产担保债权") secured.push(entry);
+      else groupItem(grouped.get(claimTiers[nature])!, entry, entry.confirmedCents);
+    };
+    if (confirmedCents) add(item);
+    if (reserveCents) {
+      disputedReserve = sumCents([disputedReserve, reserveCents]);
+      add({ ...item, confirmedCents: reserveCents, disposition: "escrow_litigation", isDisputedReserve: true });
+    }
   }
 
   const { remaining, surplus, unmatched } = allocateCollateral(secured, collateral.pools, collateral.detailed);
@@ -550,10 +572,71 @@ export function calculateClaimsDistribution(input: ClaimsDistributionInput): Cla
       securedCollateralSurplus: centsToYuan(surplus),
       unmatchedSecuredCollateral: centsToYuan(unmatched),
       unconfirmed: centsToYuan(unconfirmed),
+      disputedReserve: centsToYuan(disputedReserve),
       remainingGeneralEstate: centsToYuan(remainingGeneral),
       totalConfirmed: centsToYuan(totalConfirmed),
       totalAllocated: centsToYuan(totalAllocated),
       totalUnpaid: centsToYuan(totalConfirmed - totalAllocated),
     },
   };
+}
+
+export const SUPPLEMENTAL_PRIORITY_TIERS = ["第一顺位·职工", "第二顺位·税款", "第三顺位·普通"] as const;
+
+export type SupplementalDistributionClaim = {
+  originalItemId?: string;
+  creditorName: string;
+  identityHint: string;
+  rosterId?: string;
+  submissionIds: readonly string[];
+  priorityTier: DistributionPriorityTier;
+  unpaidAmount: number;
+  canPay: boolean;
+  litigationPending?: boolean;
+  isDisputedReserve?: boolean;
+  forfeited?: boolean;
+};
+
+/** 冲回款进入一般财产，同顺位按未偿余额比例分配。 */
+export function calculateSupplementalDistribution(
+  poolAmount: number,
+  claims: readonly SupplementalDistributionClaim[],
+) {
+  const poolCents = toCents(poolAmount, "可追加分配资金");
+  const lostReserveSubmissions = new Set(claims.flatMap((claim) =>
+    claim.forfeited && claim.isDisputedReserve ? claim.submissionIds : []));
+  let remaining = poolCents;
+  const rows: (DistributionRow & { originalItemId?: string })[] = [];
+  for (const tier of SUPPLEMENTAL_PRIORITY_TIERS) {
+    if (remaining === 0) break;
+    const eligible = claims.filter((claim) => !claim.forfeited && claim.priorityTier === tier
+      && !(claim.isDisputedReserve && claim.submissionIds.some((id) => lostReserveSubmissions.has(id))));
+    const weights = eligible.map((claim) => toCents(claim.unpaidAmount, "未偿余额"));
+    const amounts = allocateProRataCents(remaining, weights);
+    eligible.forEach((claim, index) => {
+      const allocated = amounts[index]!;
+      if (allocated === 0) return;
+      const unpaid = weights[index]!;
+      const disputed = claim.litigationPending ?? claim.isDisputedReserve;
+      const disposition = disputed ? "escrow_litigation" : claim.canPay ? "payable" : "escrow_unclaimed";
+      rows.push({
+        originalItemId: claim.originalItemId,
+        creditor_name: claim.creditorName,
+        identity_hint: claim.identityHint,
+        roster_id: claim.rosterId,
+        submission_ids: [...claim.submissionIds],
+        priority_tier: tier,
+        confirmed_amount: centsToYuan(unpaid),
+        allocated_amount: centsToYuan(allocated),
+        unpaid_amount: centsToYuan(unpaid - allocated),
+        payout_rate_pct: pctFromCents(allocated, unpaid),
+        disposition,
+        ...(claim.isDisputedReserve && { is_disputed_reserve: true }),
+        note: claim.isDisputedReserve && disputed
+          ? "第119条涉诉未决争议差额预留提存" : DISTRIBUTION_DISPOSITION_LABELS[disposition],
+      });
+    });
+    remaining -= sumCents(amounts);
+  }
+  return { rows, allocatedAmount: centsToYuan(poolCents - remaining), remainingPool: centsToYuan(remaining) };
 }

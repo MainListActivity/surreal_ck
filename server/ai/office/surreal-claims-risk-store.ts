@@ -1,4 +1,5 @@
 import { StringRecordId } from "surrealdb";
+import { loadBankruptcyDeadlineFacts } from "@surreal-ck/shared/bankruptcy-deadlines";
 import type {
   ClaimsRiskStore,
   ClaimsWorkbook,
@@ -81,6 +82,8 @@ export function createSurrealClaimsRiskStore(session: EmployeeQuerySession): Cla
     loadSheetRecords(tableName: string) {
       return session.query<Record<string, unknown>>("SELECT * FROM type::table($table)", { table: tableName });
     },
+
+    loadBankruptcyDeadlineFacts: () => loadBankruptcyDeadlineFacts(session),
 
     async saveReminder(reminder: RiskReminder): Promise<boolean> {
       const toUser = await owner();

@@ -1150,6 +1150,79 @@ forkTest("083：真实成员拟稿和负责人签发，以及门户和会议网�
     .toEqual([[{ supplement_fee_status: "waived" }]]);
 }, 30_000);
 
+forkTest("084：升级保留旧批次，成员可读，门户和会议网关无法读写重整及分配台账", async () => {
+  const { root, login, scripts, url, namespace, database } = await fixture(83);
+  const proof = crypto.randomUUID();
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "旧案件";
+    CREATE court_ruling:approval SET ruling_type = "distribution_approval", ruling_number = "测试裁定", ruled_at = "2026-06-01";
+    CREATE distribution_batch_item:old SET ruling_id = court_ruling:approval, batch_name = "旧批次", line_no = 1,
+      creditor_name = "提存测试", identity_hint = "尾号 —", priority_tier = "第三顺位·普通",
+      disposition = "escrow_unclaimed", confirmed_amount = 100, allocated_amount = 20;
+    CREATE roster_meeting:first SET title = "首场会议", scheduled_at = d"2026-01-05T02:00:00Z",
+      roster_sheet = sheet:fixture, display_field = "name", admission = "direct", created_by = "fixture";
+    CREATE creditor_announcement:notice SET title = "申报公告", category = "acceptance", case_name = "旧案件",
+      debtor_name = "测试债务人", body_markdown = "申报公告正文", status = "published", published_at = time::now(), filing_deadline = "2026-03-20";
+    UPSERT roster_meeting_gateway:origin SET verifier = crypto::sha256($proof) RETURN NONE;
+  `, { proof }).collect();
+  await root.query(scripts.find(({ version }) => version === 84)!.sql).collect();
+
+  const admin = await login("admin");
+  const member = await login("participant");
+  await root.query(`DEFINE ACCESS creditor_portal ON DATABASE TYPE RECORD
+    SIGNIN { RETURN (SELECT VALUE id FROM ONLY user WHERE subject = "participant" LIMIT 1); };`).collect();
+  await admin.query(`
+    UPDATE bankruptcy_case:current SET court_approved_remuneration = 123, reorg_supervision_report = "监督摘要",
+      claims_table_published_date = "2026-01-02", first_meeting_date = "2026-01-03",
+      reorg_order_date = "2026-01-04", last_distribution_notice_date = "2026-06-01";
+    CREATE reorg_investor:fixture SET investor_name = "投资人", committed_amount = 200;
+    CREATE reorg_plan_milestone:fixture SET installment_title = "首期", target_group = "普通组", due_date = "2026-07-01";
+    UPDATE distribution_batch_item:old SET payout_status = "escrowed", receipt_no = "旧提存", escrow_receipt_no = "旧提存";
+    UPDATE distribution_batch_item:old SET payout_status = "forfeited", receipt_no = "冲回凭证", judgment_note = "最后分配公告满期";
+  `).collect();
+  const reads = `
+    SELECT investor_name FROM reorg_investor;
+    SELECT installment_title FROM reorg_plan_milestone;
+    SELECT payout_status, parent_batch_name, is_disputed_reserve, original_item_id, judgment_note FROM distribution_batch_item;
+    SELECT court_approved_remuneration, reorg_supervision_report, claims_table_published_date, reorg_order_date,
+      first_meeting_date, last_distribution_notice_date FROM bankruptcy_case;
+  `;
+  expect(await member.query(reads).collect()).toMatchObject([
+    [{ investor_name: "投资人" }], [{ installment_title: "首期" }],
+    [{ payout_status: "forfeited", judgment_note: "最后分配公告满期" }],
+    [{ court_approved_remuneration: 123, reorg_supervision_report: "监督摘要" }],
+  ]);
+  expect(await member.query("UPDATE reorg_investor:fixture SET status = 'defaulted' RETURN id;").collect()).toEqual([[]]);
+  await expect(admin.query("DELETE reorg_plan_milestone:fixture;").collect()).rejects.toThrow("milestone cannot be deleted");
+  await expect(admin.query("DELETE reorg_investor:fixture;").collect()).rejects.toThrow("investor cannot be deleted");
+  const scheduleSql = "RETURN api::invoke('/internal/bankruptcy-deadline-schedule', { method: 'post' });";
+  expect(await member.query(scheduleSql).collect()).toMatchObject([{
+    status: 200, body: { filing_deadline: "2026-03-20", first_meeting_date: "2026-01-05T02:00:00Z" },
+  }]);
+
+  for (const access of ["creditor_portal", "roster_meeting_gateway"] as const) {
+    const external = new Surreal();
+    openClients.push(external);
+    await external.connect(url, { namespace, database });
+    await external.signin({ namespace, database, access, variables: access === "roster_meeting_gateway" ? { proof } : {} });
+    expect((await external.query<unknown[][]>(reads).collect()).flat()).toEqual([]);
+    const results = await external.query<unknown[][]>(`
+      CREATE reorg_investor SET investor_name = "越权" RETURN id;
+      CREATE reorg_plan_milestone SET installment_title = "越权", target_group = "普通组", due_date = "2026-07-01" RETURN id;
+      UPDATE reorg_investor:fixture SET committed_amount = 500 RETURN id;
+      UPDATE reorg_plan_milestone:fixture SET status = "completed" RETURN id;
+      DELETE reorg_plan_milestone:fixture RETURN id;
+      DELETE reorg_investor:fixture RETURN id;
+      UPDATE distribution_batch_item:old SET judgment_note = "越权" RETURN id;
+      UPDATE bankruptcy_case:current SET court_approved_remuneration = 999 RETURN id;
+      SELECT revision FROM distribution_supplemental_guard;
+    `).collect();
+    expect(results.flat()).toEqual([]);
+    expect(await external.query(scheduleSql).collect()).toMatchObject([{ status: 403 }]);
+  }
+  expect(await member.query(reads).collect()).toEqual(await admin.query(reads).collect());
+}, 30_000);
+
 forkTest("083：发布调整结论保留未决诉讼，结案后按剩余异议恢复状态", async () => {
   const { root, login } = await fixture();
   await root.query(`

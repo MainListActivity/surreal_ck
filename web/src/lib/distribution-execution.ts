@@ -1,10 +1,12 @@
 import {
   DISTRIBUTION_DISPOSITION_LABELS,
+  calculateSupplementalDistribution,
   toCents,
   centsToYuan,
   type ClaimsDistributionResult,
   type DistributionDisposition,
   type DistributionPriorityTier,
+  type DistributionRow,
 } from "@surreal-ck/shared/claims-distribution";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { StringRecordId, type DateTime, type RecordId } from "surrealdb";
@@ -19,6 +21,7 @@ export const PAYOUT_STATUS_LABELS = {
   paid: "已划付",
   escrowed: "已提存",
   released: "已解除提存",
+  forfeited: "已冲回追加池",
 } as const;
 
 export type PayoutStatus = keyof typeof PAYOUT_STATUS_LABELS;
@@ -27,9 +30,14 @@ export type DistributionBatch = { batch_name: string; ruling_id: RecordId; line_
 export type DistributionBatchItem = {
   id: RecordId;
   batch_name: string;
+  ruling_id: RecordId;
   line_no: number;
   creditor_name: string;
   roster_id?: RecordId;
+  submission_ids?: RecordId[];
+  parent_batch_name?: string;
+  original_item_id?: RecordId;
+  is_disputed_reserve?: boolean;
   identity_hint: string;
   priority_tier: DistributionPriorityTier;
   confirmed_amount: number;
@@ -38,6 +46,7 @@ export type DistributionBatchItem = {
   payout_status: PayoutStatus;
   receipt_no?: string;
   escrow_receipt_no?: string;
+  judgment_note?: string;
   updated_at: DateTime;
 };
 
@@ -91,16 +100,26 @@ export function listDistributionBatchItems(conn: QueryConn, batch: string): Prom
 }
 
 export async function saveDistributionBatch(conn: QueryConn, name: string, rulingId: string, result: ClaimsDistributionResult) {
-  const batchName = name.trim();
-  if (!batchName || batchName.length > 160) throw new Error("请填写 1 至 160 字的批次名称");
   if (!rulingId.startsWith("court_ruling:")) throw new Error("请选择认可本分配方案的法院裁定");
   if (!result.rows.length || result.totals.unmatchedSecuredCollateral > 0) {
     throw new Error("请核对分配明细及未匹配担保物后再登记批次");
   }
 
-  const rows = result.rows.map((row, index) => ({
+  return await insertDistributionBatch(conn, name, new StringRecordId(rulingId), result.rows);
+}
+
+async function insertDistributionBatch(
+  conn: QueryConn,
+  name: string,
+  rulingId: RecordId | StringRecordId,
+  items: readonly (DistributionRow & { originalItemId?: string })[],
+  parentBatchName?: string,
+) {
+  const batchName = name.trim();
+  if (!batchName || batchName.length > 160) throw new Error("请填写 1 至 160 字的批次名称");
+  const rows = items.map((row, index) => ({
     batch_name: batchName,
-    ruling_id: new StringRecordId(rulingId),
+    ruling_id: rulingId,
     line_no: index + 1,
     creditor_name: row.creditor_name,
     roster_id: row.roster_id ? new StringRecordId(row.roster_id) : undefined,
@@ -110,29 +129,44 @@ export async function saveDistributionBatch(conn: QueryConn, name: string, rulin
     confirmed_amount: row.confirmed_amount,
     allocated_amount: row.allocated_amount,
     disposition: row.disposition,
+    is_disputed_reserve: row.is_disputed_reserve,
+    parent_batch_name: parentBatchName,
+    original_item_id: row.originalItemId ? new StringRecordId(row.originalItemId) : undefined,
   }));
-  // 一条 INSERT 原子登记整批，名称和裁定的唯一索引防止重复生成。
+  // 一条 INSERT 原子登记整批，批次名称及行号的唯一索引阻止重复登记。
   const saved = await conn.query("INSERT INTO distribution_batch_item $rows RETURN id; /* redact */", { rows });
   if (saved.length !== rows.length) throw new Error("批次登记失败，请确认管理员权限");
   return batchName;
 }
 
-export function nextPayoutStatus(row: DistributionBatchItem): Exclude<PayoutStatus, "pending"> | undefined {
+export type ReceiptStatus = Exclude<PayoutStatus, "pending">;
+
+export function nextPayoutStatus(row: DistributionBatchItem): "paid" | "escrowed" | undefined {
   if (row.allocated_amount <= 0) return;
-  if (row.payout_status === "escrowed") return "released";
   if (row.payout_status !== "pending") return;
   if (row.disposition === "payable") return "paid";
   if (row.disposition !== "subordinated_zero") return "escrowed";
 }
 
-export async function saveDistributionReceipt(conn: QueryConn, row: DistributionBatchItem, receipt: string): Promise<void> {
-  const status = nextPayoutStatus(row);
+export async function saveDistributionReceipt(
+  conn: QueryConn,
+  row: DistributionBatchItem,
+  receipt: string,
+  status: ReceiptStatus | undefined = nextPayoutStatus(row),
+  judgmentNote?: string,
+): Promise<void> {
+  const resolvesEscrow = status === "released" || status === "forfeited";
   const receiptNo = receipt.trim();
-  if (!status || !receiptNo || receiptNo.length > 256) throw new Error("请核对执行状态及 1 至 256 字的回单编号");
+  const validStatus = resolvesEscrow ? row.payout_status === "escrowed" && row.allocated_amount > 0
+    : status !== undefined && status === nextPayoutStatus(row);
+  if (!validStatus || !receiptNo || receiptNo.length > 256) throw new Error("请核对执行状态及 1 至 256 字的回单编号");
+  const note = judgmentNote?.trim();
+  if (resolvesEscrow && (!note || note.length > 2000)) throw new Error("请填写 1 至 2000 字的解付或冲回依据");
   const data = {
     payout_status: status,
     receipt_no: receiptNo,
     ...(status === "escrowed" && { escrow_receipt_no: receiptNo }),
+    ...(resolvesEscrow && { judgment_note: note }),
   };
   const updated = await conn.query(
     "UPDATE $id MERGE $data WHERE updated_at = $updated RETURN id; /* redact */",
@@ -141,13 +175,74 @@ export async function saveDistributionReceipt(conn: QueryConn, row: Distribution
   if (updated.length !== 1) throw new Error("执行记录已更新或无法登记回单，请刷新后重试");
 }
 
+export async function loadSupplementalDistribution(conn: QueryConn, batch: string) {
+  const entries = await conn.query<DistributionBatchItem & { root_batch_name?: string }>(`
+    SELECT *, original_item_id.batch_name AS root_batch_name FROM distribution_batch_item
+    WHERE batch_name = $batch OR parent_batch_name = $batch ORDER BY batch_name, line_no; /* redact */`, { batch });
+  const sources = entries.filter((row) => row.batch_name === batch && row.payout_status === "forfeited");
+  const first = sources[0];
+  if (!first) return null;
+  const poolAmount = centsToYuan(sources.reduce((total, row) => total + toCents(row.allocated_amount), 0)
+    - entries.filter((row) => row.parent_batch_name === batch).reduce((total, row) => total + toCents(row.allocated_amount), 0));
+  if (poolAmount <= 0) return null;
+
+  const originals = await conn.query<DistributionBatchItem & { disputed: boolean; can_pay: boolean }>(`
+    SELECT *, (array::any(submission_ids ?? [], |$id| $id.portal_stage INSIDE ['objected', 'litigation_pending'])
+      OR roster_id.employee_claim_id.publicity_status = 'objected') AS disputed,
+      (SELECT VALUE id FROM ONLY creditor_payout_account WHERE roster_id = $parent.roster_id LIMIT 1) != NONE AS can_pay
+    FROM distribution_batch_item WHERE batch_name = $root ORDER BY line_no; /* redact */`, { root: first.root_batch_name ?? batch });
+  const prior = await conn.query<Pick<DistributionBatchItem, "original_item_id" | "allocated_amount" | "payout_status">>(`
+    SELECT original_item_id, allocated_amount, payout_status FROM distribution_batch_item
+    WHERE original_item_id INSIDE $ids; /* redact */`, { ids: originals.map((row) => row.id) });
+  const committed = new Map<string, number>();
+  const forfeited = new Set<string>();
+  for (const row of prior) {
+    const key = String(row.original_item_id);
+    committed.set(key, (committed.get(key) ?? 0) + toCents(row.allocated_amount));
+    if (row.payout_status === "forfeited") forfeited.add(key);
+  }
+  const calculated = calculateSupplementalDistribution(poolAmount, originals.map((row) => ({
+    originalItemId: String(row.id),
+    creditorName: row.creditor_name,
+    identityHint: row.identity_hint,
+    rosterId: row.roster_id ? String(row.roster_id) : undefined,
+    submissionIds: (row.submission_ids ?? []).map(String),
+    priorityTier: row.priority_tier,
+    unpaidAmount: centsToYuan(Math.max(0, toCents(row.confirmed_amount) - toCents(row.allocated_amount)
+      - (committed.get(String(row.id)) ?? 0))),
+    canPay: row.can_pay,
+    litigationPending: row.disputed || Boolean(row.is_disputed_reserve && row.payout_status !== "released"),
+    isDisputedReserve: row.is_disputed_reserve,
+    forfeited: row.payout_status === "forfeited" || forfeited.has(String(row.id)),
+  })));
+  return { ...calculated, poolAmount, sources, parentBatchName: batch, rulingId: first.ruling_id };
+}
+
+export type SupplementalDistributionPreview = NonNullable<Awaited<ReturnType<typeof loadSupplementalDistribution>>>;
+
+export async function saveSupplementalDistribution(
+  conn: Pick<SurrealConn, "transaction">,
+  name: string,
+  preview: SupplementalDistributionPreview,
+): Promise<string> {
+  return await conn.transaction(async (tx) => {
+    const current = await loadSupplementalDistribution(tx, preview.parentBatchName);
+    if (!current?.rows.length || current.poolAmount !== preview.poolAmount
+      || JSON.stringify(current.rows) !== JSON.stringify(preview.rows)) {
+      throw new Error("请刷新并重新测算，冲回资金或未偿债权已更新");
+    }
+    return await insertDistributionBatch(tx, name, current.rulingId, current.rows, current.parentBatchName);
+  });
+}
+
 function csv(rows: readonly (readonly unknown[])[]): string {
   return "\uFEFF" + rows.map((row) => row.map(claimCsvCell).join(",")).join("\r\n") + "\r\n";
 }
 
 export async function buildBankPayoutCsv(conn: QueryConn, batch: string): Promise<WorkbookCsvFile> {
   const rows = await conn.query<DistributionBatchItem & { disputed: boolean }>(`
-    SELECT *, array::any(submission_ids ?? [], |$id| $id.portal_stage INSIDE ['objected', 'litigation_pending']) AS disputed
+    SELECT *, (array::any(submission_ids ?? [], |$id| $id.portal_stage INSIDE ['objected', 'litigation_pending'])
+      OR roster_id.employee_claim_id.publicity_status = 'objected') AS disputed
     FROM distribution_batch_item WHERE batch_name = $batch AND disposition = 'payable'
       AND payout_status = 'pending' AND allocated_amount > 0 ORDER BY line_no; /* redact */`, { batch });
   if (!rows.length) throw new Error("该批次没有待划付金额");
@@ -171,12 +266,12 @@ export function buildEscrowRegisterCsv(rows: readonly DistributionBatchItem[]): 
   return {
     fileName: "法定提存专户备查清单.csv",
     content: csv([
-      ["批次名称", "行号", "债权人名称", "身份尾号", "清偿顺位", "确认金额", "提存金额", "处置方式", "执行状态", "提存回单编号", "最新回单编号", "更新时间"],
+      ["批次名称", "行号", "债权人名称", "身份尾号", "清偿顺位", "计入金额", "提存金额", "处置方式", "执行状态", "提存回单编号", "最新回单编号", "处置依据", "更新时间"],
       ...records.map((row) => [
         row.batch_name, row.line_no, row.creditor_name, row.identity_hint, row.priority_tier,
         row.confirmed_amount.toFixed(2), row.allocated_amount.toFixed(2),
         DISTRIBUTION_DISPOSITION_LABELS[row.disposition], PAYOUT_STATUS_LABELS[row.payout_status],
-        row.escrow_receipt_no, row.receipt_no, row.updated_at.toISOString(),
+        row.escrow_receipt_no, row.receipt_no, row.judgment_note, row.updated_at.toISOString(),
       ]),
     ]),
   };

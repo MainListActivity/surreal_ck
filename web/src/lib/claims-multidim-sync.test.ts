@@ -253,6 +253,34 @@ describe("claims-multidim-sync 纯逻辑", () => {
     expect(buildDistributionClaimsFromReconRows([published, unpublished], { includeUnpublished: true })).toHaveLength(3);
   });
 
+  test("涉诉差额继承分笔清偿顺位，全部未审定的分笔仍可预留", () => {
+    const fields = { fixed_interest: null, penalty: null, priority_claim: null, note: null };
+    const row = baseRow({
+      portal_stage: "litigation_pending",
+      claim_items: [
+        { ...fields, title: "税款", nature: "tax", principal: 20 },
+        { ...fields, title: "货款", nature: "ordinary", principal: 80 },
+      ],
+      latest_decision: { version: 1, confirmed_principal: 40, confirmed_interest: 0, confirmed_penalty: 0,
+        unconfirmed_amount: 60, reason: "部分审定", published_at: null,
+        item_decisions: [
+          { item_index: 0, title: "税款", nature: "tax", confirmed_principal: 0, confirmed_interest: 0, confirmed_penalty: 0, unconfirmed_amount: 20 },
+          { item_index: 1, title: "货款", nature: "ordinary", confirmed_principal: 40, confirmed_interest: 0, confirmed_penalty: 0, unconfirmed_amount: 40 },
+        ],
+      },
+    });
+    const claims = buildDistributionClaimsFromReconRows([row]);
+    expect(claims).toMatchObject([
+      { claimNature: "税款债权", confirmedAmount: 0, unconfirmedAmount: 20 },
+      { claimNature: "普通债权", confirmedAmount: 40, unconfirmedAmount: 40 },
+    ]);
+    const result = calculateClaimsDistribution({ claims, availableEstate: 30, bankruptcyCosts: 0 });
+    expect(result.rows.filter((entry) => entry.is_disputed_reserve)).toMatchObject([
+      { priority_tier: "第二顺位·税款", allocated_amount: 20 },
+      { priority_tier: "第三顺位·普通", allocated_amount: 5 },
+    ]);
+  });
+
   test("无 claim_decision 同步不覆盖既有手工 voting_weight；有 decision 排除劣后", async () => {
     const queries: Array<{ sql: string; vars?: Record<string, unknown> }> = [];
     const conn: Pick<SurrealConn, "query"> = {
