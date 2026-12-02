@@ -195,7 +195,7 @@
     <header class="header">
       <div class="title-wrap">
         <FileSpreadsheet size={18} />
-        <h2 id="claims-import-title">债权对账 · 名册与账面导入</h2>
+        <h2 id="claims-import-title">名册与账面导入</h2>
       </div>
       {#if layout !== "page"}
         <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
@@ -205,7 +205,7 @@
     </header>
 
     <p class="hint">
-      支持 XLSX 和 UTF-8 CSV。请先导入债权人名册，再导入企业账面。企业行须填写对接联系人，识别码须唯一，账面识别码须已在名册。错误提示会标出行号（表头为第 1 行）。
+      支持 XLSX 和 UTF-8 CSV。请先导入债权人名册，再导入企业账面。名册中的企业债权人须填写对接联系人，识别码须唯一，账面识别码须已在名册。错误提示会标出行号（表头为第 1 行）。
     </p>
 
     <section class="panel">
