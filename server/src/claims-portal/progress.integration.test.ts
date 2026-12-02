@@ -23,6 +23,13 @@ import { handleError } from "../middleware/error";
 import { HttpError } from "../http-error";
 import type { AppBindings } from "../hono-types";
 import type { GetObjectResult } from "./storage";
+import {
+  loadReconciliation,
+  reviewClaimDecisionDraft,
+  sameRecordActor,
+  submitClaimDecisionDraft,
+} from "../../../web/src/lib/claims-reconcile";
+import type { SurrealConn } from "../../../web/src/lib/surreal";
 
 const binary = process.env.SURREAL_BINARY;
 const forkTest = test.skipIf(!binary);
@@ -1325,4 +1332,55 @@ forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整�
   expect(await service.openSession({ ...own, slug, tokenPlaintext: renewed.tokenPlaintext, name: "受让人", identityCode: "NEW5678" }))
     .toMatchObject({ rosterId: own.rosterId });
   expect((await service.getSubmission(own)).submission).toMatchObject({ identityCode: "NEW5678", principal: 100 });
+}, 30_000);
+
+forkTest("083：带连字符 UUID 用户使用 submitClaimDecisionDraft（逐笔审定）及跨合伙人复核签发", async () => {
+  const { root, login } = await fixture();
+  const drafterSub = "9eb8ce5e-6ca5-4d0f-8ff7-85598ae0e253";
+  const reviewerSub = "5095ebb4-6b33-46d3-80e1-649f5673bd06";
+  await root.query(`
+    CREATE type::record("user", $drafterSub) SET kind = "human", subject = $drafterSub, email = "drafter@example.test", is_admin = true;
+    CREATE type::record("user", $reviewerSub) SET kind = "human", subject = $reviewerSub, email = "reviewer@example.test", is_admin = true;
+    CREATE bankruptcy_case:current SET case_name = "UUID 四眼复核案件", require_partner_approval = true;
+    CREATE creditor_roster:uuid_case SET name = "苏州太湖商业银行", identity_code = "91320500MA1TAIHU11", subject_type = "enterprise";
+    CREATE claim_submission:uuid_case SET roster_id = creditor_roster:uuid_case, identity_code = "91320500MA1TAIHU11",
+      principal = 800000, status = "submitted", portal_stage = "under_review",
+      claim_items = [
+        { title: "担保借款", nature: "secured", principal: 500000, collateral_tag: "plant-3" },
+        { title: "流动资金贷款", nature: "ordinary", principal: 300000 }
+      ];
+  `, { drafterSub, reviewerSub }).collect();
+
+  const wrap = (client: Surreal): SurrealConn => ({
+    query: async <T>(sql: string, vars?: Record<string, unknown>) => {
+      const [rows] = await client.query<[T[]]>(sql, vars).collect();
+      return rows ?? [];
+    },
+  } as unknown as SurrealConn);
+
+  const drafterConn = wrap(await login("admin", drafterSub));
+  const reviewerConn = wrap(await login("admin", reviewerSub));
+
+  await submitClaimDecisionDraft(drafterConn, "claim_submission:uuid_case", {
+    confirmedPrincipal: 800000,
+    confirmedInterest: 24197.26,
+    confirmedPenalty: 0,
+    unconfirmedAmount: 0,
+    reason: "逐笔核定本金与担保份额",
+    itemDecisions: [
+      { item_index: 0, title: "担保借款", nature: "secured", collateral_tag: "plant-3", confirmed_principal: 500000, confirmed_interest: 0, confirmed_penalty: 0, unconfirmed_amount: 0 },
+      { item_index: 1, title: "流动资金贷款", nature: "ordinary", confirmed_principal: 300000, confirmed_interest: 24197.26, confirmed_penalty: 0, unconfirmed_amount: 0 },
+    ],
+  });
+
+  const [meRow] = await drafterConn.query<{ id: { toString(): string } }>("SELECT id FROM user WHERE id = fn::current_user() LIMIT 1;");
+  const loaded = await loadReconciliation(reviewerConn);
+  const draft = loaded.decisionDrafts[0]!;
+  expect(sameRecordActor(draft.drafted_by, meRow!.id.toString())).toBe(true);
+
+  await expect(reviewClaimDecisionDraft(drafterConn, draft, "approved", "自审越权")).rejects.toThrow("separate approver required");
+  await reviewClaimDecisionDraft(reviewerConn, draft, "approved", "复核确认");
+  const after = await loadReconciliation(reviewerConn);
+  expect(after.decisionDrafts).toEqual([]);
+  expect(after.rows[0]?.latest_decision).toMatchObject({ confirmed_principal: 800000, confirmed_interest: 24197.26 });
 }, 30_000);

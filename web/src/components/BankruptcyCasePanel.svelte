@@ -243,8 +243,8 @@
             <label>管理人备注<input maxlength="1000" bind:value={employeeDraft.data.note} /></label>
             <label>收款户名（选填）<input maxlength="256" bind:value={employeeDraft.data.account_name} /></label>
             <label>开户行（选填）<input maxlength="256" bind:value={employeeDraft.data.bank_name} /></label>
-            <label>银行账号（选填）<input inputmode="numeric" autocomplete="off" maxlength="32" bind:value={employeeDraft.data.account_number} /></label>
-            <label>联行号（选填）<input inputmode="numeric" maxlength="12" bind:value={employeeDraft.data.bank_code} /></label>
+            <label>银行账号（选填）<input inputmode="numeric" autocomplete="off" maxlength="32" title="请输入 5 至 32 位数字银行账号" bind:value={employeeDraft.data.account_number} /></label>
+            <label>联行号（选填）<input inputmode="numeric" pattern={"[0-9]{12}"} maxlength="12" placeholder="12位数字联行号（选填）" title="请填写 12 位数字支付系统行号（联行号），或留空" bind:value={employeeDraft.data.bank_code} /></label>
             <div class="toolbar"><button type="submit" disabled={busy}>保存职工债权</button><button type="button" disabled={busy} onclick={() => { employeeDraft = null; }}>取消</button></div>
           </form>
         {/if}
@@ -312,6 +312,7 @@
   summary { display: list-item; width: 100%; box-sizing: border-box; padding: 14px 16px; font-weight: 650; cursor: pointer; }
   .content, .section { display: grid; gap: 10px; min-width: 0; }
   .content { padding: 0 16px 16px; }
+  .case:not([open]) > .content { display: none; }
   .section, .ruling { padding-top: 10px; border-top: 1px solid var(--border); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .facts, .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }

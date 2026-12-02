@@ -294,8 +294,8 @@
     <form class="form" onsubmit={savePayout}>
       <label>户名<input required maxlength="256" bind:value={accountName} /></label>
       <label>开户行（含支行）<input required maxlength="256" bind:value={bankName} /></label>
-      <label>银行账号<input required inputmode="numeric" autocomplete="off" maxlength="48" bind:value={accountNumber} /></label>
-      <label>联行号（选填）<input inputmode="numeric" pattern="[0-9]{12}" maxlength="12" bind:value={bankCode} /></label>
+      <label>银行账号<input required inputmode="numeric" autocomplete="off" maxlength="48" title="请输入 5 至 32 位数字银行账号" bind:value={accountNumber} /></label>
+      <label>联行号（选填）<input inputmode="numeric" pattern={"[0-9]{12}"} maxlength="12" placeholder="12位数字联行号（选填）" title="请填写 12 位数字支付系统行号（联行号），或留空" bind:value={bankCode} /></label>
       <div class="toolbar">
         <button type="submit" class="primary" disabled={writeBlocked || writeBusy}>确认收款账户</button>
         <button type="button" disabled={writeBusy} onclick={() => { editPayout = false; accountNumber = ""; }}>取消</button>
@@ -306,12 +306,14 @@
   {:else}
     <button type="button" onclick={startPayoutEdit}>{payoutAccount ? "更新收款账户" : "登记收款账户"}</button>
   {/if}
+  <p class="muted">未登记收款账户的，后续分配款将依法提存。</p>
 </section>
 
 <style>
   .panel { border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); min-width: 0; }
   summary { padding: 16px 20px; font-weight: 650; cursor: pointer; }
   .content { display: grid; gap: 12px; padding: 16px 20px; }
+  details:not([open]) > .content { display: none; }
   h2, h3, p, dl { margin: 0; }
   h2 { font-size: var(--fs-lg); }
   h3 { font-size: var(--fs-md); }

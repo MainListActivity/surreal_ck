@@ -38,6 +38,12 @@ export type ClaimItem = {
   note: string | null;
 };
 
+export function formatClaimPrioritySummary(item: { collateral_tag?: string | null; priority_claim?: string | null }): string {
+  const tag = item.collateral_tag?.trim();
+  const claim = item.priority_claim?.trim();
+  return [tag ? `担保物：${tag}` : "", claim].filter(Boolean).join("；") || "—";
+}
+
 export function isClaimNature(value: unknown): value is ClaimNature {
   return typeof value === "string" && Object.hasOwn(CLAIM_NATURE_LABELS, value);
 }

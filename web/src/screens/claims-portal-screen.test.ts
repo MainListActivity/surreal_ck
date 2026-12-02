@@ -91,4 +91,30 @@ describe("外部债权人门户填报", () => {
       expect(() => compile(source, { filename: name, generate: "client" })).not.toThrow();
     }
   });
+
+  test("联行号 pattern 保留花括号量词且门户/案件面板修复折叠态与提示文案", () => {
+    const casePanel = read("../components/ClaimsPortalCasePanel.svelte");
+    const bankruptcyPanel = read("../components/BankruptcyCasePanel.svelte");
+    const importDialog = read("../components/ClaimsImportDialog.svelte");
+    const workbench = read("../features/case/CaseWorkbenchScreen.svelte");
+    const reconcileDialog = read("../components/ClaimsReconcileDialog.svelte");
+
+    for (const [name, source] of [
+      ["ClaimsPortalCasePanel.svelte", casePanel],
+      ["BankruptcyCasePanel.svelte", bankruptcyPanel],
+    ] as const) {
+      const compiled = compile(source, { filename: name, generate: "client" });
+      expect(compiled.js.code).toContain("[0-9]{12}");
+      expect(compiled.js.code).not.toContain("[0-9]12");
+    }
+
+    expect(casePanel).toContain("未登记收款账户的，后续分配款将依法提存");
+    expect(casePanel).toContain('title="请输入 5 至 32 位数字银行账号"');
+    expect(casePanel).toContain("details:not([open]) > .content { display: none; }");
+    expect(bankruptcyPanel).toContain(".case:not([open]) > .content { display: none; }");
+    expect(screen).toContain('placeholder="统一社会信用代码或身份证件号码"');
+    expect(importDialog).toContain("onupdated?.()");
+    expect(workbench).toContain('<ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++}');
+    expect(reconcileDialog).toContain("formatClaimPrioritySummary(item)");
+  });
 });

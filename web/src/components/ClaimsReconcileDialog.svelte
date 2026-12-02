@@ -12,6 +12,7 @@
     type SupplementFeeStatus,
     claimIdentityHint,
     formatClaimPortalTime,
+    formatClaimPrioritySummary,
     type ClaimItemDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { authFetch, OidcExpiredError } from "../lib/api";
@@ -32,6 +33,7 @@
     loadSupplementTemplates,
     openClaimObjectionTargets,
     publishClaimDecision,
+    sameRecordActor,
     submitClaimDecisionDraft,
     reviewClaimDecisionDraft,
     saveSupplementFee,
@@ -138,7 +140,7 @@
   const checkedForCourt = $derived(checkedRows.length > 0 && checkedRows.every((row) => canConfirmClaim(row, openObjectionTargets)));
   const selectedDraft = $derived(decisionDrafts.find((draft) => idStr(draft.submission_id) === selected?.submission_id
     && draft.version === (selected?.latest_decision?.version ?? 0) + 1));
-  const draftingLocked = $derived(requirePartnerApproval && selectedDraft?.status === "pending_approval" && selectedDraft.drafted_by !== currentUserId);
+  const draftingLocked = $derived(requirePartnerApproval && selectedDraft?.status === "pending_approval" && !sameRecordActor(selectedDraft.drafted_by, currentUserId));
   const selectedTransfers = $derived(transfers.filter((record) => idStr(record.roster_id) === selected?.roster_id));
   const canDraft = $derived((requirePartnerApproval ? !!currentUserId : isAdmin) && selected?.portal_stage != null &&
     ["under_review", "decision_published", "objected", "litigation_pending"].includes(selected.portal_stage));
@@ -871,7 +873,7 @@
                       <td class="num">{fmtAmount(item.principal)}</td>
                       <td class="num">{fmtAmount(item.fixed_interest)}</td>
                       <td class="num">{fmtAmount(item.penalty)}</td>
-                      <td>{item.priority_claim ?? "—"}</td>
+                      <td>{formatClaimPrioritySummary(item)}</td>
                       <td>{item.note ?? "—"}</td>
                     </tr>
                   {/each}

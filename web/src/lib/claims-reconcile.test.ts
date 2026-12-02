@@ -7,8 +7,10 @@ import {
   buildReconciliationCsv,
   computeCategories,
   loadReconciliation,
+  sameRecordActor,
   saveFinding,
   sendSupplementRequest,
+  submitClaimDecisionDraft,
   type AttachmentInput,
   type LedgerInput,
   type ReconRow,
@@ -487,5 +489,31 @@ describe("sendSupplementRequest", () => {
     const { conn } = fakeConn();
     await expect(sendSupplementRequest(conn, { submission_id: "claim_submission:D01", body: "   ", actor: "x" })).rejects.toThrow("1–4000");
     await expect(sendSupplementRequest(conn, { submission_id: "claim_submission:D01", body: "x".repeat(4001), actor: "x" })).rejects.toThrow("1–4000");
+  });
+});
+
+describe("四眼复核拟稿与操作者标识比对", () => {
+  test("sameRecordActor 兼容 SurrealDB 反引号与 JS SDK 尖括号序列化", () => {
+    expect(sameRecordActor("user:`9eb8ce5e-6ca5-4d0f-8ff7-85598ae0e253`", "user:⟨9eb8ce5e-6ca5-4d0f-8ff7-85598ae0e253⟩")).toBe(true);
+    expect(sameRecordActor("user:admin", "user:admin")).toBe(true);
+    expect(sameRecordActor("user:`9eb8ce5e-6ca5-4d0f-8ff7-85598ae0e253`", "user:⟨5095ebb4-6b33-46d3-80e1-649f5673bd06⟩")).toBe(false);
+    expect(sameRecordActor("", "user:admin")).toBe(false);
+  });
+
+  test("submitClaimDecisionDraft 从数据库读取 <string>fn::current_user() 并写入 drafted_by", async () => {
+    const updatedAt = new DateTime("2026-12-02T12:00:00Z");
+    const dbActor = "user:`9eb8ce5e-6ca5-4d0f-8ff7-85598ae0e253`";
+    const { conn, calls } = fakeConn((sql) => {
+      if (sql.includes("FROM claim_decision")) return [];
+      if (sql.includes("<string>fn::current_user() AS actor")) return [{ updated_at: updatedAt, actor: dbActor }];
+      if (sql.includes("INSERT INTO claim_decision_draft")) return [{ id: "claim_decision_draft:1" }];
+      return [];
+    });
+    await submitClaimDecisionDraft(conn, "claim_submission:s1", {
+      confirmedPrincipal: 500, confirmedInterest: 0, confirmedPenalty: 0, unconfirmedAmount: 0, reason: "逐笔审定确认",
+    });
+    const insertCall = calls.find((c) => c.kind === "query" && c.sql.includes("INSERT INTO claim_decision_draft"));
+    expect(insertCall?.kind).toBe("query");
+    expect((insertCall as { vars?: { data?: { drafted_by?: string } } }).vars?.data?.drafted_by).toBe(dbActor);
   });
 });

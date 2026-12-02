@@ -505,7 +505,7 @@
       </label>
       <label>
         唯一识别码
-        <input bind:value={identityCode} autocomplete="off" disabled={busy} />
+        <input bind:value={identityCode} placeholder="统一社会信用代码或身份证件号码" autocomplete="off" disabled={busy} />
       </label>
       <PublicTurnstile action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       <button type="button" class="primary" disabled={busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
@@ -559,6 +559,7 @@
                 {#each decision.itemDecisions as item (item.item_index)}
                   <li>
                     <strong>{item.title || `第 ${item.item_index + 1} 笔`} · {CLAIM_NATURE_LABELS[item.nature]}</strong>
+                    {#if item.collateral_tag}<div>担保物：{item.collateral_tag}</div>{/if}
                     <div>确认本金 {item.confirmed_principal.toFixed(2)} 元 · 利息 {item.confirmed_interest.toFixed(2)} 元 · 违约金 {item.confirmed_penalty.toFixed(2)} 元</div>
                     <div>不予确认 {item.unconfirmed_amount.toFixed(2)} 元</div>
                   </li>
@@ -635,7 +636,7 @@
                 <input type="number" min="0" step="0.01" bind:value={item.penalty} />
               </label>
             </div>
-            {#if item.nature === "secured" || item.nature === "construction_priority"}
+            {#if item.nature === "secured" || item.nature === "construction_priority" || item.collateral_tag.trim()}
               <label>担保物标签（选填）<input maxlength="256" bind:value={item.collateral_tag} /></label>
             {/if}
             <label>
