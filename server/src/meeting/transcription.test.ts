@@ -4,7 +4,7 @@ import { ParticipantInfo, Room } from "@livekit/protocol";
 import { meetingTranscribeRouterFromEnv } from "../routes/meeting-sfu";
 import { PrivateMeetingSfu } from "./sfu";
 import {
-  googleProvider, openAiProvider, serviceAccountToken, upsampleTo24k,
+  googleProvider, openAiProvider, parseServiceAccount, serviceAccountToken, upsampleTo24k,
   type ProviderFailure, type ProviderSession, type SocketLike, type TranscribeEvents, type TranscribeProvider,
 } from "./transcribe-providers";
 import { ProviderHealth, SpeakerStream } from "./transcribe-stream";
@@ -299,4 +299,15 @@ test("音频流票据：仅主持人在转写开启后可换取、一次性、�
   expect(service.transcriptStreamOpen(lease)).toBe(false);
   service.transcriptFinal(lease, guest.id, "关闭后不再写入");
   expect(service.transcript(member, room.id, 0).latest).toBe(1);
+});
+
+test("服务账号 JSON 接受 base64 与原样两种写法，私钥里字面的 \\n 还原为换行", () => {
+  const account = { type: "service_account", project_id: "p", client_email: "sa@p.iam.gserviceaccount.com", private_key: "-----BEGIN PRIVATE KEY-----\nAAA\n-----END PRIVATE KEY-----\n" };
+  const json = JSON.stringify(account);
+  expect(parseServiceAccount(json)?.private_key).toBe(account.private_key);
+  expect(parseServiceAccount(` ${Buffer.from(json).toString("base64")}\n`)).toMatchObject({ project_id: "p", private_key: account.private_key });
+  const doubled = JSON.stringify({ ...account, private_key: account.private_key.replace(/\n/g, "\\n") });
+  expect(parseServiceAccount(doubled)?.private_key).toBe(account.private_key);
+  expect(parseServiceAccount("not-json")).toBeUndefined();
+  expect(parseServiceAccount("")).toBeUndefined();
 });

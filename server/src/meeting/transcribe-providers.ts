@@ -248,13 +248,19 @@ export function openAiProvider(config: OpenAiConfig, socketFactory: SocketFactor
 
 export type GoogleServiceAccount = { client_email: string; private_key: string; project_id: string; token_uri?: string; private_key_id?: string };
 
+/**
+ * 服务账号 JSON 可以原样或 base64 编码后放进环境变量。部署链路写 server.env 时会改写反斜杠转义，
+ * 私钥里的换行转义可能被破坏，生产应使用 base64（`jq -c . key.json | base64`）。
+ */
 export function parseServiceAccount(raw: string | undefined): GoogleServiceAccount | undefined {
-  if (!raw) return;
+  const text = raw?.trim();
+  if (!text) return;
+  const json = text.startsWith("{") ? text : Buffer.from(text, "base64").toString("utf8");
   try {
-    const value = JSON.parse(raw) as Partial<GoogleServiceAccount>;
+    const value = JSON.parse(json) as Partial<GoogleServiceAccount>;
     if (typeof value.client_email !== "string" || typeof value.private_key !== "string" || typeof value.project_id !== "string") return;
     return {
-      client_email: value.client_email, private_key: value.private_key, project_id: value.project_id,
+      client_email: value.client_email, private_key: value.private_key.replace(/\\n/g, "\n"), project_id: value.project_id,
       token_uri: typeof value.token_uri === "string" ? value.token_uri : undefined,
       private_key_id: typeof value.private_key_id === "string" ? value.private_key_id : undefined,
     };
