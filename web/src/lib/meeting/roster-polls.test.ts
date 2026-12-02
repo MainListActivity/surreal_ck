@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
-import { buildRosterBallotsCsv, buildRosterStatementsCsv, canCastRosterBallot, type RosterPoll } from "./roster-polls";
+import { buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold } from "@surreal-ck/shared/roster-meeting-voting";
+import type { SurrealConn } from "../surreal";
+import {
+  buildRosterBallotsCsv, buildRosterStatementsCsv, canCastRosterBallot, readRosterVotingSource, writeRosterVotingSettings,
+  type RosterPoll, type RosterPollResult,
+} from "./roster-polls";
 
 test("截止时刻、结束会议和禁止改票都会阻止表决", () => {
   const deadline = "2026-11-26T00:00:00.000Z";
@@ -19,11 +24,102 @@ test("逐票明细保留权重精度、书面意见和北京时间，转义 CSV 
   const at = "2026-11-26T16:05:03Z";
   expect(formatBeijingTime(at)).toBe("2026-11-27 00:05:03");
   const csv = buildRosterBallotsCsv([{
-    name: "=示例", label: "不同意", option: "no", weight: "9007199254740993.01",
+    subject: "ent_example:one", name: "=示例", label: "不同意", option: "no", weight: "9007199254740993.01",
     note: '核对 "A,B"\n仍有异议', at, version: "a".repeat(64), revision: 2, receiptNo: "VOT-A91B0000312D",
   }]);
   expect(csv).toBe("\uFEFF姓名,选项,权重,书面意见,提交时间（北京时间）,议题版本,提交序号,回执编号\r\n"
     + `'=示例,不同意,9007199254740993.01,"核对 ""A,B""\n仍有异议",2026-11-27 00:05:03,${"a".repeat(64)},2,VOT-A91B0000312D\r\n`);
+});
+
+const verifiedAt = "2026-12-01T02:00:00.000Z";
+const rosterRows = [
+  { id: "ent_example:one", voting_weight: 400_000, reorg_group_summary: "担保债权组 800000；普通债权组 400000" },
+  { id: "ent_example:two", voting_weight: 0, reorg_group_summary: "劳动债权 200" },
+  { id: "ent_example:three", voting_weight: 100_000, reorg_group_summary: { ordinary: 100_000 } },
+  { id: "ent_example:four", voting_weight: 100_000, reorg_group_summary: { ordinary: 100_000 } },
+];
+const votes = [
+  { subject: "ent_example:one", option: "yes", weight: "1", receiptNo: "VOT-ONE" },
+  { subject: "ent_example:two", option: "yes", weight: "1", receiptNo: "VOT-TWO" },
+].map((ballot) => ({ ...ballot, name: "同名合成主体", label: "赞成", revision: 1, version: "1", at: verifiedAt }));
+const meetingPoll: RosterPollResult = {
+  id: "poll:example", title: "表决议题", version: "1", deadline: verifiedAt, allowChange: true,
+  options: [{ key: "yes", label: "赞成" }, { key: "no", label: "反对" }], ballots: votes,
+  results: [{ key: "yes", label: "赞成", count: 2, weight: 2 }, { key: "no", label: "反对", count: 0, weight: 0 }],
+};
+
+test("清算与和解按名册主体去重，只计正权重的核验参会者和最终选票", () => {
+  for (const threshold of ["ordinary", "special"] as const) {
+    const voting = buildRosterMeetingVoting({ rows: rosterRows, hasWeightField: true }, [
+      { row_id: "ent_example:one", opened_at: verifiedAt, status: "active" },
+      { row_id: "ent_example:two", opened_at: verifiedAt, status: "active" },
+      { row_id: "ent_example:three", opened_at: verifiedAt, status: "active", lease_state: "waiting" },
+      { row_id: "ent_example:one", opened_at: verifiedAt, status: "revoked" },
+    ], [meetingPoll], threshold);
+    expect(voting.defaultUnsecured).toEqual({ totalAttendees: 1, totalUnsecuredWeight: 600_000 });
+    expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({
+      threshold, evaluation: { approveCount: 1, approveWeight: 400_000, passed: true },
+      results: [{ count: 1, weight: 400_000 }, { count: 0, weight: 0 }],
+    });
+  }
+});
+
+test("案件程序给出默认门槛，组数及金额可核定，职工台账和名册合计避免重复计算", () => {
+  expect(defaultResolutionThreshold("conciliation")).toBe("special");
+  expect(defaultResolutionThreshold(undefined)).toBe("ordinary");
+  expect(canonicalRosterWeightField([{ key: "voting_weight", field_type: "decimal" }])).toBe("voting_weight");
+  expect(canonicalRosterWeightField([{ key: "voting_weight", field_type: "text" }])).toBeUndefined();
+  const source = { rows: rosterRows, hasWeightField: true, employeeTotalAmount: 300 };
+  const threshold = defaultResolutionThreshold("reorganization");
+  const voting = buildRosterMeetingVoting(source, [], [meetingPoll], threshold, {
+    groups: { ordinary: { totalAttendees: 2, totalAmount: 600_000 }, employee: { totalAmount: 0 } },
+  });
+  expect(voting.threshold).toBe("reorganization_grouped");
+  expect(voting.defaultGroups.employee).toMatchObject({ totalAttendees: 1, totalAmount: 300 });
+  expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({
+    reorganizationGroups: {
+      status: "basis_insufficient",
+      groups: [
+        { key: "secured", approveAmount: 800_000, status: "passed" },
+        { key: "employee", totalAmount: 0, status: "basis_insufficient" },
+        { key: "ordinary", totalMembers: 3, totalAttendees: 2, approveAmount: 400_000, status: "failed" },
+      ],
+    },
+  });
+  const manual = buildRosterMeetingVoting(source, [], [meetingPoll], threshold, {
+    threshold: "special", totalAttendees: 2, totalUnsecuredWeight: 100_000,
+  });
+  expect(manual.evaluations.get(meetingPoll.id)).toMatchObject({
+    threshold: "special", evaluation: { totalAttendees: 2, totalUnsecuredWeight: 100_000, passed: false },
+  });
+});
+
+test("无权重列的旧会议保留按人计票，已投票出席者与核验者取并集", () => {
+  const voting = buildRosterMeetingVoting({ rows: [], hasWeightField: false }, [
+    { row_id: "ent_example:three", opened_at: verifiedAt, status: "active" },
+  ], [meetingPoll], "ordinary");
+  expect(voting.defaultUnsecured).toEqual({ totalAttendees: 3, totalUnsecuredWeight: 3 });
+  expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({ evaluation: { approveCount: 2, passed: true } });
+});
+
+test("主持端从所选名册投影份额，从非草稿职工台账读取合计并保存核定设置", async () => {
+  const calls: { sql: string; vars?: Record<string, unknown> }[] = [];
+  const conn: Pick<SurrealConn, "query"> = {
+    async query<T>(sql: string, vars?: Record<string, unknown>): Promise<T[]> {
+      calls.push({ sql, vars });
+      if (sql.includes("employee_claim")) return [300] as T[];
+      if (sql.includes("voting_settings")) return ["roster_meeting:example"] as T[];
+      return rosterRows as T[];
+    },
+  };
+  expect(await readRosterVotingSource(conn, "ent_example", "voting_weight", true)).toEqual({
+    rows: rosterRows, hasWeightField: true, employeeTotalAmount: 300,
+  });
+  expect(calls[0]?.vars).toMatchObject({ table: "ent_example", weight: "voting_weight", summary: "reorg_group_summary" });
+  expect(calls[1]?.sql).toContain("publicity_status != 'draft'");
+  await writeRosterVotingSettings(conn, "roster_meeting:example", { threshold: "special" });
+  expect(calls[2]?.vars?.settings).toEqual({ threshold: "special" });
+  expect(String(calls[2]?.vars?.meeting)).toBe("roster_meeting:example");
 });
 
 test("问答纪要 CSV 转义公式前缀并保留身份尾号与北京时间", () => {

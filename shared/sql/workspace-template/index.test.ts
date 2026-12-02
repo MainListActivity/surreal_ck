@@ -809,8 +809,7 @@ describe("workspace template scripts", () => {
   });
 
   test("079：案件主档、职工调查清单、异议、收款账户及法院裁定按顺序追加", async () => {
-    const migration = (await loadTemplateScripts()).at(-1);
-    expect(WORKSPACE_TEMPLATE_VERSION).toBe(79);
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 79);
     expect(migration?.name).toBe("079-bankruptcy-case-objections-and-payout.surql");
     const sql = migration?.sql ?? "";
     for (const table of ["bankruptcy_case", "employee_claim", "claim_objection", "creditor_payout_account", "court_ruling"]) {
@@ -823,5 +822,17 @@ describe("workspace template scripts", () => {
     expect(sql).toContain('IF $stage NOTINSIDE ["under_review", "decision_published", "objected", "litigation_pending"]');
     expect(sql).toContain("court_ruling_confirm_claims");
     expect(sql).toContain("creditor_payout_account_roster ON TABLE creditor_payout_account COLUMNS roster_id UNIQUE");
+  });
+
+  test("080：会议计票设置、名册计票投影及归档字段按顺序追加", async () => {
+    const migration = (await loadTemplateScripts()).at(-1);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBe(80);
+    expect(migration?.name).toBe("080-roster-meeting-voting-groups.surql");
+    const sql = migration?.sql ?? "";
+    expect(sql).toContain("DEFINE FIELD IF NOT EXISTS voting_settings ON TABLE roster_meeting");
+    expect(sql).toContain("IF session::ac() = 'roster_meeting_gateway' { false }");
+    expect(sql).toContain("fn::current_user().is_admin = true");
+    expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/voting-basis'");
+    expect(sql).toContain("legal_result: $row.legal_result");
   });
 });

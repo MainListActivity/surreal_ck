@@ -1,7 +1,15 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
-  import { resolveBasisOverride } from "@surreal-ck/shared/roster-polls";
+  import {
+    buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold,
+    type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
+  } from "@surreal-ck/shared/roster-meeting-voting";
+  import {
+    buildResolutionAnnouncementDraft, formatVotingAmount, REORG_GROUP_RESULT_LABELS,
+    REORG_VOTING_GROUP_KEYS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_KINDS, RESOLUTION_THRESHOLD_LABELS,
+    type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
+  } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
   import { recordIdString } from "../../lib/record-id";
@@ -14,9 +22,8 @@
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
   import {
-    buildResolutionAnnouncementDraft, buildRosterBallotsCsv, detectApproveOptionKey, downloadMeetingFile,
-    evaluateBankruptcyArticle64, isPollClosed, RESOLUTION_THRESHOLD_LABELS,
-    type Article64Evaluation, type ResolutionThresholdKind, type RosterPollOption, type RosterPollResult,
+    buildRosterBallotsCsv, downloadMeetingFile, isPollClosed, readRosterVotingSource, writeRosterVotingSettings,
+    type RosterPollOption, type RosterPollResult,
   } from "../../lib/meeting/roster-polls";
 
   let { api, slug, meeting, sheets, passes = [], polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
@@ -45,12 +52,14 @@
   let options = $state<RosterPollOption[]>([{ key: "option_1", label: "" }, { key: "option_2", label: "" }]);
   let nextOption = 3;
 
-  // 破产法第 64 条双过半实时判定状态
-  let threshold = $state<ResolutionThresholdKind>("ordinary");
-  let approveKeys = $state<Record<string, string>>({});
-  let attendeeBasisOverride = $state<number | string | null>("");
-  let weightBasisOverride = $state<number | string | null>("");
-  let rosterWeightTotal = $state<number | null>(null);
+  let defaultThreshold = $state<ResolutionThresholdKind>("ordinary");
+  let votingSettings = $state<RosterVotingSettings>({});
+  let savedVotingSettings = $state("{}");
+  let votingSource = $state.raw<RosterVotingSource>();
+  let votingSourceLoading = $state(false);
+  let votingSourceError = $state("");
+  let votingSourceRequest = 0;
+  let restoredSettings = false;
   let resolutionDialogOpen = $state(false);
   let resolutionDraft = $state<{ title: string; category: "resolution"; body_markdown: string }>();
 
@@ -72,9 +81,17 @@
   let poller: AdaptivePoller | undefined;
   let revision = 0;
   let wasOpen = false;
-  let weightRequest = 0;
 
   const rosterSheet = $derived(sheets.find((entry) => String(entry.id) === meeting.sheet_id));
+  const rosterWeightField = $derived(savedWeightField || canonicalRosterWeightField(rosterSheet?.column_defs));
+  const threshold = $derived(votingSettings.threshold ?? defaultThreshold);
+  const voting = $derived(buildRosterMeetingVoting(
+    votingSource ?? { rows: [], hasWeightField: !!rosterWeightField },
+    passes, polls ?? [], defaultThreshold, votingSettings,
+  ));
+  const groupedVerdicts: Record<ReorganizationGroupedEvaluation["status"], string> = {
+    all_passed: "各组通过", partial_failed: "部分组未通过", all_failed: "全部未通过", basis_insufficient: "待核定分组基准",
+  };
   const weightColumns = $derived(
     rosterSheet?.column_defs?.filter(({ field_type }) => field_type === "number" || field_type === "decimal") ?? [],
   );
@@ -95,84 +112,58 @@
     || savedWeightField !== weightField,
   );
 
-  // 自动统计有效出席有表决权总人数与无财产担保债权总额
-  const attendingPassesCount = $derived(
-    passes.filter((item) => item.status === "active" && item.lease_state !== "kicked" && !!item.opened_at).length,
-  );
-  const maxBallotCount = $derived(
-    Math.max(0, ...(polls ?? []).map((poll) => poll.results.reduce((sum, r) => sum + r.count, 0))),
-  );
-  const defaultTotalAttendees = $derived(Math.max(attendingPassesCount, maxBallotCount));
-  const maxBallotWeight = $derived(
-    Math.max(0, ...(polls ?? []).map((poll) => poll.results.reduce((sum, r) => sum + r.weight, 0))),
-  );
-  const defaultTotalUnsecuredWeight = $derived(
-    savedWeightField ? rosterWeightTotal ?? maxBallotWeight : defaultTotalAttendees,
-  );
-  const effectiveTotalAttendees = $derived(
-    resolveBasisOverride(attendeeBasisOverride, defaultTotalAttendees, true),
-  );
-  const effectiveTotalUnsecuredWeight = $derived(
-    resolveBasisOverride(weightBasisOverride, defaultTotalUnsecuredWeight),
-  );
-
-  function approveKeyFor(poll: RosterPollResult): string {
-    const custom = approveKeys[poll.id];
-    if (custom && poll.results.some((r) => r.key === custom)) return custom;
-    return detectApproveOptionKey(poll.results);
+  function inputBasis(value: number, whole = false) {
+    if (!Number.isFinite(value) || value < 0) return undefined;
+    return whole ? Math.floor(value) : value;
   }
 
-  function evaluatePoll(poll: RosterPollResult): { approveKey: string; approveLabel: string; evaluation: Article64Evaluation } {
-    const approveKey = approveKeyFor(poll);
-    const matched = poll.results.find((r) => r.key === approveKey);
-    const evaluation = evaluateBankruptcyArticle64({
-      threshold,
-      approveCount: matched?.count ?? 0,
-      approveWeight: matched?.weight ?? 0,
-      totalAttendees: effectiveTotalAttendees,
-      totalUnsecuredWeight: effectiveTotalUnsecuredWeight,
-    });
-    return { approveKey, approveLabel: matched?.label ?? approveKey, evaluation };
+  function setGroupBasis(key: ReorgVotingGroupKey, field: RosterVotingBasisField, value: number) {
+    votingSettings.groups = {
+      ...votingSettings.groups,
+      [key]: { ...votingSettings.groups?.[key], [field]: inputBasis(value, field === "totalAttendees") },
+    };
   }
 
   function openResolutionAnnouncement() {
-    const pollSummaries = (polls ?? []).map((poll) => {
-      const { approveLabel, evaluation } = evaluatePoll(poll);
-      return {
-        title: poll.title,
-        threshold,
-        approveOptionLabel: approveLabel,
-        results: poll.results.map(({ key, label, count, weight }) => ({ key, label, count, weight })),
-        evaluation,
-      };
-    });
     resolutionDraft = buildResolutionAnnouncementDraft({
       meetingTitle: meeting.title,
       scheduledAt: meeting.scheduled_at,
-      totalAttendees: effectiveTotalAttendees,
-      totalUnsecuredWeight: effectiveTotalUnsecuredWeight,
-      polls: pollSummaries,
+      totalAttendees: voting.totalAttendees,
+      totalUnsecuredWeight: voting.totalUnsecuredWeight,
+      polls: [...voting.evaluations.values()],
     });
     resolutionDialogOpen = true;
   }
 
-  async function refreshRosterWeightTotal(fieldKey: string) {
-    const requested = ++weightRequest;
-    rosterWeightTotal = null;
-    if (!fieldKey || !rosterSheet?.table_name) return;
+  async function refreshRosterBasis(table: string | undefined, field: string | undefined, grouped: boolean) {
+    const requested = ++votingSourceRequest;
+    votingSource = undefined;
+    votingSourceError = "";
+    votingSourceLoading = !!table;
+    if (!table) return;
     try {
-      const records = await getSurreal().query<Record<string, unknown>>(
-        "SELECT id, $this[$field] AS weight_value FROM type::table($table) LIMIT 10001",
-        { table: rosterSheet.table_name, field: fieldKey },
-      );
-      if (disposed || requested !== weightRequest) return;
-      let sum = 0;
-      for (const row of records) {
-        const val = Number(row.weight_value);
-        if (Number.isFinite(val) && val > 0) sum += val;
-      }
-      rosterWeightTotal = Math.round(sum * 100) / 100;
-    } catch { /* 汇总不可用时沿用已投票权重口径。 */ }
+      const source = await readRosterVotingSource(getSurreal(), table, field, grouped);
+      if (!disposed && requested === votingSourceRequest) votingSource = source;
+    } catch {
+      if (!disposed && requested === votingSourceRequest) votingSourceError = "无法读取名册表决基数，请刷新重试。";
+    } finally {
+      if (!disposed && requested === votingSourceRequest) votingSourceLoading = false;
+    }
+  }
+
+  async function loadProcedure() {
+    try {
+      const [procedureType] = await getSurreal().query<string>("SELECT VALUE procedure_type FROM bankruptcy_case:current;");
+      if (!disposed) defaultThreshold = defaultResolutionThreshold(procedureType);
+    } catch { /* 未建主档或无读取权限时沿用一般决议。 */ }
+  }
+
+  export async function persistVotingSettings() {
+    const settings = $state.snapshot(votingSettings);
+    const serialized = JSON.stringify(settings);
+    if (serialized === savedVotingSettings) return;
+    await writeRosterVotingSettings(getSurreal(), meeting.id, settings);
+    if (!disposed) savedVotingSettings = serialized;
   }
 
   function errorText(cause: unknown, fallback: string) {
@@ -257,10 +248,16 @@
       saved = attendanceSheet && voteSheet
         ? { attendanceSheet, voteSheet, ballotSheet: ballotSheet || null }
         : undefined;
-      savedWeightField = config.weightField ?? "";
+      savedWeightField = config.weightField ?? canonicalRosterWeightField(rosterSheet?.column_defs) ?? "";
       weightField = savedWeightField;
+      if (!restoredSettings) {
+        if (JSON.stringify(votingSettings) === savedVotingSettings) {
+          votingSettings = config.votingSettings ?? {};
+          savedVotingSettings = JSON.stringify(votingSettings);
+        }
+        restoredSettings = true;
+      }
       archiveReady = true;
-      void refreshRosterWeightTotal(savedWeightField);
     } catch (cause) { archiveError = errorText(cause, "无法加载归档配置。"); }
     finally { archiveLoading = false; }
   }
@@ -282,11 +279,10 @@
     voteSheet = input.voteSheet;
     ballotSheet = input.ballotSheet ?? "";
     saved = input;
-    savedWeightField = input.weightField ?? "";
+    savedWeightField = input.weightField ?? canonicalRosterWeightField(rosterSheet?.column_defs) ?? "";
     weightField = savedWeightField;
     archiveNeedsBindPrompt = false;
     archiveNotice = notice;
-    void refreshRosterWeightTotal(savedWeightField);
   }
 
   function saveConfig(event: SubmitEvent) {
@@ -301,6 +297,7 @@
   }
 
   async function performArchiveWrite() {
+    await persistVotingSettings();
     const written = await api.archive(meeting.id);
     if (!disposed) {
       saved = {
@@ -413,12 +410,17 @@
     if (polls) now = Date.now();
   });
 
+  $effect(() => {
+    void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped");
+  });
+
   onMount(() => {
     if (!onrefresh && providedPolls === undefined) {
       poller = createAdaptivePoller({ refresh: refreshPolls, getIntervalMs: () => meeting.status === "open" ? 4_000 : null });
       poller.nudge();
     }
     void loadConfig();
+    void loadProcedure();
     return () => { disposed = true; poller?.destroy(); };
   });
 </script>
@@ -453,48 +455,108 @@
     {#if createError}<p role="alert">{createError}</p>{/if}
   {/if}
 
-  <div class="article64-panel">
+  <div class="voting-panel">
     <div class="actions">
-      <strong>《企业破产法》第 64 条双过半实时判定</strong>
+      {#if threshold === "reorganization_grouped"}
+        <strong>破产重整计划分组表决实时计票台（《企业破产法》第 82、84 条）</strong>
+      {:else}
+        <strong>法定表决实时计票</strong>
+      {/if}
       <label>表决门槛
-        <select bind:value={threshold}>
-          <option value="ordinary">{RESOLUTION_THRESHOLD_LABELS.ordinary}</option>
-          <option value="special">{RESOLUTION_THRESHOLD_LABELS.special}</option>
+        <select value={threshold} onchange={(event) => { votingSettings.threshold = event.currentTarget.value as ResolutionThresholdKind; }}>
+          {#each RESOLUTION_THRESHOLD_KINDS as kind (kind)}
+            <option value={kind}>{RESOLUTION_THRESHOLD_LABELS[kind]}</option>
+          {/each}
         </select>
       </label>
     </div>
+    {#if threshold === "reorganization_grouped"}
+      <p class="hint">同一参会人的最终选票按名册份额计入其所属各组。职工组取名册与非草稿职工债权台账两者中较高的合计额，可按核定结果调整。出资人组按出资额判定，人数仅供参考。</p>
+      <details>
+        <summary>调整各组出席人数和金额基数</summary>
+        <div class="ballot-table">
+          <table aria-label="各组计票基数">
+            <thead><tr><th scope="col">表决组</th><th scope="col">出席人数</th><th scope="col">总金额</th></tr></thead>
+            <tbody>
+              {#each REORG_VOTING_GROUP_KEYS as key (key)}
+                {@const label = REORG_VOTING_GROUP_LABELS[key]}
+                {@const basis = voting.defaultGroups[key]}
+                <tr>
+                  <th scope="row">{label}</th>
+                  <td><input type="number" min="0" step="1" aria-label={`${label}出席人数`}
+                    value={votingSettings.groups?.[key]?.totalAttendees} placeholder={String(basis?.totalAttendees ?? 0)}
+                    oninput={(event) => setGroupBasis(key, "totalAttendees", event.currentTarget.valueAsNumber)} /></td>
+                  <td><input type="number" min="0" step="0.0001" aria-label={`${label}总金额`}
+                    value={votingSettings.groups?.[key]?.totalAmount} placeholder={String(basis?.totalAmount ?? 0)}
+                    oninput={(event) => setGroupBasis(key, "totalAmount", event.currentTarget.valueAsNumber)} /></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      </details>
+    {:else}
+      <div class="actions">
+        <label>出席有表决权总人数
+          <input type="number" min="0" step="1" value={votingSettings.totalAttendees}
+            placeholder={String(voting.defaultUnsecured.totalAttendees)}
+            oninput={(event) => { votingSettings.totalAttendees = inputBasis(event.currentTarget.valueAsNumber, true); }} />
+        </label>
+        <label>无财产担保债权总额
+          <input type="number" min="0" step="0.0001" value={votingSettings.totalUnsecuredWeight}
+            placeholder={String(voting.defaultUnsecured.totalUnsecuredWeight)}
+            oninput={(event) => { votingSettings.totalUnsecuredWeight = inputBasis(event.currentTarget.valueAsNumber); }} />
+        </label>
+      </div>
+      <p class="hint">
+        {#if rosterWeightField}
+          默认以已核验且获准参会或已投票的名册主体统计出席人数。人数与债权总额均只计入「{rosterWeightField}」大于 0 的主体。
+        {:else}
+          名册未配置权重列，沿用每人一票或原选票权重。可手动核定债权总额。
+        {/if}
+      </p>
+    {/if}
+    {#if votingSourceLoading}<p role="status">正在读取名册表决基数…</p>{/if}
+    {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
     <div class="actions">
-      <label>出席有表决权总人数
-        <input type="number" min="0" step="1" bind:value={attendeeBasisOverride} placeholder={String(defaultTotalAttendees)} />
-      </label>
-      <label>无财产担保债权总额
-        <input type="number" min="0" step="0.01" bind:value={weightBasisOverride} placeholder={String(defaultTotalUnsecuredWeight)} />
-      </label>
-      <button type="button" disabled={polls === undefined} onclick={openResolutionAnnouncement}>
+      <button type="button" disabled={votingSourceLoading || !rosterSheet?.table_name}
+        onclick={() => void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped")}>
+        刷新名册基数
+      </button>
+      <button type="button" disabled={archiveBusy || JSON.stringify(votingSettings) === savedVotingSettings}
+        onclick={() => void runArchive(async () => { await persistVotingSettings(); archiveNotice = "计票设置已保存。"; })}>
+        保存计票设置
+      </button>
+      <button type="button" disabled={polls === undefined || votingSourceLoading} onclick={openResolutionAnnouncement}>
         一键生成会议决议公告
       </button>
     </div>
-    <p class="hint">
-      口径说明：人数默认按本场已核验参会人数（与已投票数取较大值）统计；债权总额默认自动汇总名册表{savedWeightField ? `「${savedWeightField}」列` : "（未绑定权重字段，暂按 1 人 = 1 票计）"}，可随时手动微调基准。
-    </p>
   </div>
 
   {#if !polls && !pollsError}<p role="status">正在加载表决结果…</p>{/if}
   {#if pollsError}<p role="alert">{pollsError}</p>{/if}
   {#each polls ?? [] as poll (poll.id)}
-    {@const assessment = evaluatePoll(poll)}
+    {@const assessment = voting.evaluations.get(poll.id)!}
+    {@const grouped = assessment.threshold === "reorganization_grouped" ? assessment.reorganizationGroups : undefined}
+    {@const evaluation = assessment.threshold === "reorganization_grouped" ? undefined : assessment.evaluation}
+    {@const pending = votingSourceLoading || grouped?.status === "basis_insufficient" || evaluation?.basisInsufficient}
+    {@const passed = grouped ? grouped.status === "all_passed" : evaluation?.passed}
     <article>
       <div class="actions">
         <h4>{poll.title}</h4>
         <span
           class="badge"
-          class:badge-pass={assessment.evaluation.passed}
-          class:badge-fail={!assessment.evaluation.basisInsufficient && !assessment.evaluation.passed}
-          class:badge-pending={assessment.evaluation.basisInsufficient}
+          class:badge-pass={!pending && passed}
+          class:badge-fail={!pending && !passed}
+          class:badge-pending={pending}
         >
-          {#if assessment.evaluation.basisInsufficient}
+          {#if votingSourceLoading}
+            正在计算
+          {:else if grouped}
+            {groupedVerdicts[grouped.status]}
+          {:else if pending}
             待核定基准
-          {:else if assessment.evaluation.passed}
+          {:else if passed}
             双过半通过
           {:else}
             未达双过半
@@ -506,23 +568,47 @@
       <p>截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <div class="actions">
         <label>赞成/通过选项
-          <select value={assessment.approveKey} onchange={(event) => { approveKeys = { ...approveKeys, [poll.id]: event.currentTarget.value }; }}>
+          <select value={assessment.approveKey} onchange={(event) => {
+            votingSettings.approveKeys = { ...votingSettings.approveKeys, [poll.id]: event.currentTarget.value };
+          }}>
             {#each poll.results as result (result.key)}
               <option value={result.key}>{result.label}</option>
             {/each}
           </select>
         </label>
-        <span class="hint">{assessment.evaluation.summaryText}</span>
+        {#if !votingSourceLoading}<span class="hint">{grouped?.summaryText ?? evaluation?.summaryText}</span>{/if}
       </div>
       <details><summary>议题版本</summary><code>{poll.version}</code></details>
-      <table aria-label={`${poll.title}表决结果`}>
-        <thead><tr><th scope="col">选项</th><th scope="col">人数</th><th scope="col">权重合计</th></tr></thead>
-        <tbody>
-          {#each poll.results as result (result.key)}
-            <tr><th scope="row">{result.label}</th><td>{result.count}</td><td>{result.weight}</td></tr>
-          {/each}
-        </tbody>
-      </table>
+      {#if grouped?.groups.length}
+        <div class="ballot-table">
+          <table aria-label={`${poll.title}分组表决结果`}>
+            <thead><tr>
+              <th scope="col">表决组</th><th scope="col">出席 / 总人数</th><th scope="col">赞成人数（比例）</th>
+              <th scope="col">赞成金额 / 组总额（比例）</th><th scope="col">本组判定</th>
+            </tr></thead>
+            <tbody>
+              {#each grouped.groups as group (group.key)}
+                <tr>
+                  <th scope="row">{REORG_VOTING_GROUP_LABELS[group.key]}</th>
+                  <td>{group.totalAttendees} / {group.totalMembers ?? "—"}</td>
+                  <td>{group.approveCount}（{group.countPercentText}）</td>
+                  <td>{formatVotingAmount(group.approveAmount)} / {formatVotingAmount(group.totalAmount)}（{group.amountPercentText}）</td>
+                  <td>{REORG_GROUP_RESULT_LABELS[group.status]}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+      {:else if evaluation}
+        <table aria-label={`${poll.title}表决结果`}>
+          <thead><tr><th scope="col">选项</th><th scope="col">有效人数</th><th scope="col">权重合计</th></tr></thead>
+          <tbody>
+            {#each assessment.results as result (result.key)}
+              <tr><th scope="row">{result.label}</th><td>{result.count}</td><td>{formatVotingAmount(result.weight)}</td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
       <details ontoggle={(event) => { expandedBallots[poll.id] = event.currentTarget.open; }}>
         <summary>逐票明细（{poll.ballots.length} 票）</summary>
         {#if expandedBallots[poll.id]}
@@ -666,11 +752,13 @@
 
 <style>
   section, article, form, label { display: grid; gap: 0.5rem; }
-  section, article, .article64-panel { padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  section, article, .voting-panel { padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
   .records { gap: 0.85rem; padding: 1.25rem; box-shadow: var(--shadow-xs); }
   .records > :global(*) { min-width: 0; }
   article { border-radius: var(--radius-control); background: var(--surface); }
-  .article64-panel { display: grid; gap: 0.5rem; border-radius: var(--radius-control); background: var(--surface); }
+  .voting-panel { display: grid; gap: 0.5rem; border-radius: var(--radius-control); background: var(--surface); }
+  .voting-panel select { max-width: 100%; }
+  .voting-panel td input { width: 8rem; }
   .actions { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem; }
   .actions label:has(input[type="checkbox"]) { display: flex; align-items: center; }
   .hint { margin: 0; color: var(--text-3); font-size: var(--fs-sm); }

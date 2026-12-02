@@ -1,6 +1,10 @@
 import { DateTime, isRetryableConflict, jsonify, RecordId } from "surrealdb";
 import { z } from "zod";
 import { extractNativeQuotaError, type NativeQuotaInfo } from "@surreal-ck/shared/native-quota";
+import {
+  buildRosterMeetingVoting, defaultResolutionThreshold, MAX_VOTING_ROSTER, rosterVotingSettingsSchema,
+  type RosterMeetingVoting, type RosterVotingPass, type RosterVotingSource,
+} from "@surreal-ck/shared/roster-meeting-voting";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
@@ -28,7 +32,8 @@ const safeEntTable = /^ent_[a-z0-9_]{1,59}$/u;
 
 export type ArchiveSheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown };
 export type ExpectedSubject = { subject: string; name: string };
-type ArchiveMeeting = { id: RecordId; title: string; roster_snapshot?: ExpectedSubject[]; vote_weight_key?: string };
+type ArchiveMeeting = { id: RecordId; title: string; vote_weight_key?: string };
+type ArchivePass = Pick<RosterVotingPass, "status" | "lease_state"> & { id: RecordId; roster_row: RecordId; opened_at?: DateTime };
 export type TimelineEvent = {
   id: RecordId; subject: RecordId; pass: RecordId; kind: string; at: DateTime; connection?: string; actor?: string; name?: string;
 };
@@ -169,24 +174,48 @@ export async function archiveMeeting(
     ballotsByPoll.set(poll, groups);
   }
   const pollResults = await voteResults(db, meeting);
+  const passRows = pollResults.length || targets.ballot
+    ? rows<ArchivePass>(await db.query(`
+      SELECT id, roster_row, status, lease_state, opened_at FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;
+    `, { meeting: meeting.id }))
+    : [];
+  let voting: RosterMeetingVoting | undefined;
+  if (pollResults.length) {
+    const response = await callRosterGateway<RosterVotingSource & { procedureType?: unknown; votingSettings?: unknown }>(
+      db, "voting-basis", { meeting: meeting.id },
+    );
+    if (response.status !== 200) throw archiveUnavailable();
+    if (response.body.rows.length > MAX_VOTING_ROSTER) {
+      throw new HttpError(409, "meeting-archive-roster-limit", "此会议名册超过归档人数上限，请缩小名册范围");
+    }
+    voting = buildRosterMeetingVoting(
+      response.body,
+      passRows.map((pass) => ({
+        row_id: String(pass.roster_row), status: pass.status, lease_state: pass.lease_state,
+        opened_at: toIsoDateTimeString(pass.opened_at),
+      })),
+      pollResults,
+      defaultResolutionThreshold(response.body.procedureType),
+      rosterVotingSettingsSchema.safeParse(response.body.votingSettings).data,
+    );
+  }
   const votes = pollResults.flatMap((poll) => poll.results.map((result) => ({
     id: new RecordId(targets.vote.table_name, "meeting_" + recordDigest(meetingId, poll.id, result.key)),
     values: { poll_id: poll.id, title: poll.title, version: poll.version,
       option: result.key, label: result.label, count: result.count, weight: result.weight,
+      legal_result: voting?.evaluations.get(poll.id)?.approveKey === result.key
+        ? JSON.stringify(voting.evaluations.get(poll.id)) : undefined,
       ballots: JSON.stringify([...(ballotsByPoll.get(poll.id) ?? [])].flatMap(([subject, revisions]) =>
-        revisions.at(-1)?.choice === result.key ? [{ subject, revisions: revisions.map(exportBallot) }] : [])) },
+        revisions.at(-1)?.choice === result.key ? [{
+          subject, revisions: revisions.map(exportBallot), reorgGroups: voting?.groupsBySubject.get(subject),
+        }] : [])) },
   })));
 
   let ballotEntries: Array<{ id: RecordId; values: Record<string, unknown> }> = [];
   if (targets.ballot) {
-    const [passRows, headIds] = await Promise.all([
-      db.query("SELECT id, roster_row FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;", {
-        meeting: meeting.id,
-      }).then((res) => rows<{ id: RecordId; roster_row: RecordId }>(res)),
-      db.query("SELECT VALUE ballot FROM roster_meeting_ballot_head WHERE meeting = $meeting;", {
-        meeting: meeting.id,
-      }).then((res) => new Set(rows<RecordId>(res).map(String))),
-    ]);
+    const headIds = new Set(rows<RecordId>(await db.query(
+      "SELECT VALUE ballot FROM roster_meeting_ballot_head WHERE meeting = $meeting;", { meeting: meeting.id },
+    )).map(String));
     const passBySubject = new Map<string, string>();
     for (const passRow of passRows) {
       passBySubject.set(String(passRow.roster_row), String(passRow.id));

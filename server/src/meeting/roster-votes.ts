@@ -233,7 +233,7 @@ export async function voteResults(db: RosterQuery, meeting: VotingMeeting) {
       return { ...option, count: row?.count ?? 0, weight: Number(jsonify(row?.weight ?? 0)) };
     }),
     ballots: (byPoll.get(String(poll.id)) ?? []).map((ballot) => ({
-      ...publicBallot(ballot), name: ballot.name, weight: String(ballot.weight),
+      ...publicBallot(ballot), subject: String(ballot.subject), name: ballot.name, weight: String(ballot.weight),
       label: poll.options.find(({ key }) => key === ballot.choice)?.label ?? ballot.choice,
       revision: ballot.revision, version: poll.version,
     })),

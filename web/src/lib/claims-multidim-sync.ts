@@ -23,6 +23,7 @@ import {
   type QuotaApiWorkspaceView,
 } from "@surreal-ck/shared/native-quota";
 import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
+import { ROSTER_REORG_SUMMARY_FIELD, ROSTER_VOTING_WEIGHT_FIELD } from "@surreal-ck/shared/roster-meeting-voting";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { DateTime } from "surrealdb";
 import type { ReconFinding, ReconRow } from "./claims-reconcile";
@@ -75,7 +76,7 @@ export type DistributionSheetWriteResult = {
   createdSheet: boolean;
 };
 
-const CREDITOR_REQUIRED_KEYS = ["creditor_name", "identity_number", "voting_weight"] as const;
+const CREDITOR_REQUIRED_KEYS = ["creditor_name", "identity_number", ROSTER_VOTING_WEIGHT_FIELD] as const;
 const CLAIM_REQUIRED_KEYS = [
   "creditor",
   "declared_amount",
@@ -86,7 +87,7 @@ const CLAIM_REQUIRED_KEYS = [
 const DISTRIBUTION_REQUIRED_KEYS = DISTRIBUTION_SHEET_COLUMNS.map((c) => c.key);
 
 const REORG_GROUP_SUMMARY_COLUMN: GridColumnDef = {
-  key: "reorg_group_summary", label: "重整表决组摘要", fieldType: "text",
+  key: ROSTER_REORG_SUMMARY_FIELD, label: "重整表决组摘要", fieldType: "text",
 };
 
 const CREDITORS_SHEET_COLUMNS: GridColumnDef[] = [
@@ -96,7 +97,7 @@ const CREDITORS_SHEET_COLUMNS: GridColumnDef[] = [
   { key: "contact_name", label: "联系人", fieldType: "text" },
   { key: "contact_phone", label: "联系方式", fieldType: "text" },
   { key: "address", label: "地址", fieldType: "text" },
-  { key: "voting_weight", label: "表决权数额", fieldType: "decimal", constraints: { min: 0 } },
+  { key: ROSTER_VOTING_WEIGHT_FIELD, label: "表决权数额", fieldType: "decimal", constraints: { min: 0 } },
   REORG_GROUP_SUMMARY_COLUMN,
 ];
 
@@ -763,7 +764,10 @@ export async function syncClaimsToMultidimSheets(
         identity_number: row.identity_code.trim(),
         ...(row.contact_name ? { contact_name: row.contact_name } : {}),
         ...(row.contact_channel ? { contact_phone: row.contact_channel } : {}),
-        ...(voting && { voting_weight: voting.votingWeight, reorg_group_summary: voting.reorgGroupSummary }),
+        ...(voting && {
+          [ROSTER_VOTING_WEIGHT_FIELD]: voting.votingWeight,
+          [ROSTER_REORG_SUMMARY_FIELD]: voting.reorgGroupSummary,
+        }),
       });
 
       await conn.query("UPSERT $target MERGE $data; /* redact */", {

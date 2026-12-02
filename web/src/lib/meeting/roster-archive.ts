@@ -9,6 +9,7 @@ import {
   type QuotaApiWorkspaceView,
 } from "@surreal-ck/shared/native-quota";
 import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
+import { ROSTER_VOTING_WEIGHT_FIELD, type RosterVotingSettings } from "@surreal-ck/shared/roster-meeting-voting";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { StringRecordId } from "surrealdb";
 import { quotaExceededMessage } from "../quota/presentation";
@@ -25,6 +26,7 @@ export type RosterArchiveSheets = {
 };
 export type RosterArchiveConfig = Partial<RosterArchiveSheets> & {
   weightField?: string;
+  votingSettings?: RosterVotingSettings;
   defaults?: { agenda?: RosterPollAgenda[]; weightField?: string };
 };
 export type RosterWorkbookSheet = {
@@ -34,7 +36,7 @@ export type RosterWorkbookSheet = {
 
 export function defaultRosterWeightField(weightColumns: readonly { key: string; label?: string }[], preferred?: string): string | undefined {
   return weightColumns.find(({ key }) => key === preferred)?.key
-    ?? weightColumns.find(({ key }) => key === "voting_weight")?.key
+    ?? weightColumns.find(({ key }) => key === ROSTER_VOTING_WEIGHT_FIELD)?.key
     ?? weightColumns.find(({ key, label }) => key === "weight" || label?.trim() === "表决权数额")?.key;
 }
 
@@ -82,6 +84,7 @@ export const ARCHIVE_SHEET_SPECS: Record<ArchiveKind, { label: string; columns: 
       { key: "count", label: "投票人数", fieldType: "number" },
       { key: "weight", label: "表决权数额", fieldType: "decimal" },
       { key: "ballots", label: "选票明细JSON", fieldType: "text" },
+      { key: "legal_result", label: "法定计票结果JSON", fieldType: "text" },
     ],
   },
   ballot: {
@@ -318,7 +321,9 @@ export async function readRosterArchive(
     if (page.length < limit) break;
   }
   const label = kind === "attendance" ? "会议签到" : kind === "vote" ? "表决统计" : "逐票明细";
-  return { label, fields: Object.keys(archiveFields[kind]), rows };
+  const fields = Object.keys(archiveFields[kind]);
+  if (kind === "vote" && rows.some((row) => typeof row.legal_result === "string")) fields.push("legal_result");
+  return { label, fields, rows };
 }
 
 function archiveText(value: unknown): string {

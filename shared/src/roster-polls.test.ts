@@ -1,9 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildResolutionAnnouncementDraft,
+  calculateUnsecuredVotingBasis,
   detectApproveOptionKey,
   evaluateBankruptcyArticle64,
+  evaluateReorganizationGroupedPoll,
+  parseReorgGroupSummary,
   resolveBasisOverride,
+  scaleFixed4,
+  type ReorgVotingBallot,
 } from "./roster-polls";
 
 describe("表决基数覆盖值", () => {
@@ -29,6 +34,13 @@ describe("表决基数覆盖值", () => {
 });
 
 describe("破产法第 64 条双过半判定", () => {
+  test("有效出席基数过滤零权重与未知主体，金额包括未出席的有权主体", () => {
+    const weights = new Map([["a", scaleFixed4(0.1)], ["b", 0n], ["c", scaleFixed4(0.2)]]);
+    expect(calculateUnsecuredVotingBasis(weights, new Set(["a", "b", "unknown"]))).toEqual({
+      totalAttendees: 1, totalUnsecuredWeight: 0.3,
+    });
+  });
+
   test("一般决议要求出席人数严格过半 (>50%) 且债权额 >= 50%", () => {
     // 人数刚好 50%（2/4）不通过，需严格 > 50%
     const halfCount = evaluateBankruptcyArticle64({
@@ -68,7 +80,7 @@ describe("破产法第 64 条双过半判定", () => {
     expect(shortWeight.passed).toBe(false);
   });
 
-  test("重整计划/和解特别决议要求出席人数 > 50% 且债权额 >= 2/3", () => {
+  test("和解特别决议要求出席人数 > 50% 且无担保债权额 >= 2/3", () => {
     const exactlyTwoThirds = evaluateBankruptcyArticle64({
       threshold: "special",
       approveCount: 2,
@@ -149,5 +161,125 @@ describe("破产法第 64 条双过半判定", () => {
     expect(draft.body_markdown).toContain("表决通过（符合法定双过半）");
     expect(draft.body_markdown).toContain("| 赞成 | 3 | 750 |");
     expect(draft.body_markdown).toContain("75.00%");
+  });
+});
+
+describe("破产重整计划分组表决", () => {
+  test("解析名册多组摘要、英文键和 JSON，合并同组并忽略无效金额", () => {
+    expect(parseReorgGroupSummary("有财产担保债权 800000.00；普通债权 400000.00")).toEqual({
+      secured: 800_000, ordinary: 400_000,
+    });
+    expect(parseReorgGroupSummary("劳动债权：１，０００.５０００；职工债权组 0.0001\n税款组 30 元；普通债权 -25")).toEqual({
+      employee: 1000.5001, tax: 30,
+    });
+    expect(parseReorgGroupSummary({ SECURED: 40, "担保债权组": "5", "small-ordinary": "10.25", equity: 0, "其他": 100 })).toEqual({
+      secured: 45, small_ordinary: 10.25,
+    });
+    expect(parseReorgGroupSummary('{"税收债权":9,"出资人组":200,"ordinary":12,"员工":1}')).toEqual({
+      tax: 9, equity: 200, ordinary: 12,
+    });
+    for (const input of [null, undefined, 1, [], "{坏数据", "普通债权 1,2；劳动债权 0", { employee: -1, tax: Infinity }]) {
+      expect(parseReorgGroupSummary(input)).toEqual({});
+    }
+  });
+
+  test("同一债权人分别计入担保组与普通组，按六组各自基数判定通过", () => {
+    const ballots: ReorgVotingBallot[] = [
+      { subject: "a", optionKey: "yes", reorgGroups: { secured: 800_000, ordinary: 400_000, equity: 200 } },
+      { subject: "b", optionKey: "yes", reorgGroups: { employee: 80, tax: 40, small_ordinary: 30 } },
+      { subject: "c", optionKey: "no", reorgGroups: { equity: 50 } },
+    ];
+    const result = evaluateReorganizationGroupedPoll(ballots, "yes", {
+      secured: { totalAttendees: 1, totalMembers: 2, totalAmount: 1_200_000 },
+      ordinary: { totalAttendees: 1, totalMembers: 1, totalAmount: 600_000 },
+      employee: { totalAttendees: 1, totalAmount: 120 },
+      tax: { totalAttendees: 1, totalAmount: 60 },
+      small_ordinary: { totalAttendees: 1, totalAmount: 45 },
+      equity: { totalAttendees: 4, totalAmount: 300 },
+    });
+    expect(result.status).toBe("all_passed");
+    expect(result.summaryText).toContain("第 86 条");
+    expect(result.summaryText).toContain("10 日内");
+    expect(result.groups).toHaveLength(6);
+    expect(result.groups).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: "secured", approveCount: 1, approveAmount: 800_000 }),
+      expect.objectContaining({ key: "ordinary", approveCount: 1, approveAmount: 400_000 }),
+      expect.objectContaining({ key: "equity", approveCount: 1, countPercentText: "25.00%", status: "passed" }),
+    ]));
+  });
+
+  test("金额精确按四位小数比较，恰好半数人数和低于三分之二的金额均不过", () => {
+    const result = evaluateReorganizationGroupedPoll([
+      { subject: "a", optionKey: "yes", reorgGroups: { ordinary: 0.1, secured: 3, small_ordinary: 2.0001 } },
+      { subject: "b", optionKey: "yes", reorgGroups: { ordinary: 0.2, small_ordinary: 0.0001 } },
+    ], "yes", {
+      ordinary: { totalAttendees: 3, totalAmount: 0.45 },
+      secured: { totalAttendees: 2, totalAmount: 3 },
+      small_ordinary: { totalAttendees: 2, totalAmount: 3.0004 },
+    });
+    expect(result.status).toBe("partial_failed");
+    expect(result.groups.map(({ key, status }) => [key, status])).toEqual([
+      ["secured", "failed"], ["ordinary", "passed"], ["small_ordinary", "failed"],
+    ]);
+    expect(result.summaryText).toContain("未通过：有财产担保债权组、小额普通债权组");
+    expect(result.summaryText).toContain("第 87 条");
+    expect(result.summaryText).toContain("第 88 条");
+  });
+
+  test("同一主体采用最后交付的最终选票，全部失败时提示第 88 条", () => {
+    const result = evaluateReorganizationGroupedPoll([
+      { subject: "a", optionKey: "yes", reorgGroups: { ordinary: 2, equity: 2 } },
+      { subject: "a", optionKey: "no", reorgGroups: { ordinary: 2, equity: 2 } },
+    ], "yes", {
+      ordinary: { totalAttendees: 1, totalAmount: 3 },
+      equity: { totalAttendees: 0, totalAmount: 3 },
+    });
+    expect(result.status).toBe("all_failed");
+    expect(result.summaryText).toContain("第 88 条");
+    expect(result.groups.map(({ approveCount }) => approveCount)).toEqual([0, 0]);
+  });
+
+  test("完全缺少基准、已投票组没有基准或基准小于有效选票时均待核定", () => {
+    expect(evaluateReorganizationGroupedPoll([], "yes", {}).status).toBe("basis_insufficient");
+    const ballots: ReorgVotingBallot[] = [{ subject: "a", optionKey: "yes", reorgGroups: { ordinary: 1, tax: 0 } }];
+    for (const basis of [{}, { ordinary: { totalAttendees: 0, totalAmount: 1 } }, { ordinary: { totalAttendees: 1, totalAmount: 0.9 } }]) {
+      const result = evaluateReorganizationGroupedPoll(ballots, "yes", basis);
+      expect(result.status).toBe("basis_insufficient");
+      expect(result.groups.map(({ key, status }) => [key, status])).toEqual([["ordinary", "basis_insufficient"]]);
+    }
+    expect(evaluateReorganizationGroupedPoll([
+      { subject: "a", optionKey: "yes", reorgGroups: { equity: 2 } },
+    ], "yes", { equity: { totalAttendees: 0, totalAmount: 3 } }).status).toBe("all_passed");
+  });
+
+  test("有债权额但无人出席的组未通过，未设立的组不计入判定", () => {
+    expect(evaluateReorganizationGroupedPoll([], "yes", { tax: { totalAttendees: 0, totalAmount: 300 } })).toMatchObject({
+      status: "all_failed", groups: [{ key: "tax", status: "failed", countPercentText: "—" }],
+    });
+  });
+
+  test("决议草稿含各组人数、金额、判定和法条，公开文本仅含汇总", () => {
+    const reorganizationGroups = evaluateReorganizationGroupedPoll([
+      { subject: "ent_example:fictional", attendeeName: "合成参会人", optionKey: "yes", reorgGroups: { ordinary: 400, equity: 2 } },
+    ], "yes", {
+      ordinary: { totalAttendees: 1, totalMembers: 2, totalAmount: 600 },
+      equity: { totalAttendees: 1, totalMembers: 3, totalAmount: 4 },
+    });
+    const draft = buildResolutionAnnouncementDraft({
+      meetingTitle: "重整表决",
+      scheduledAt: "2026-12-01T02:00:00.000Z",
+      totalAttendees: 1,
+      totalUnsecuredWeight: 600,
+      polls: [{
+        title: "重整计划草案", threshold: "reorganization_grouped", approveOptionLabel: "赞成",
+        results: [], reorganizationGroups,
+      }],
+    });
+    expect(draft.category).toBe("resolution");
+    expect(draft.body_markdown).toContain("| 表决组 | 出席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |");
+    expect(draft.body_markdown).toContain("| 普通债权组 | 1/2 | 1（100.00%） | 400 / 600（66.67%） | 通过 |");
+    expect(draft.body_markdown).toContain("| 出资人组 | 1/3 | 1（100.00%） | 2 / 4（50.00%） | 未通过 |");
+    expect(draft.body_markdown).toContain("第 87 条");
+    expect(draft.body_markdown).not.toMatch(/合成参会人|ent_example|核定无财产担保债权总额/);
   });
 });
