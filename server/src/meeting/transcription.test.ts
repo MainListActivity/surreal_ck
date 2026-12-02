@@ -216,11 +216,16 @@ test("发言人流：提供方故障时冷却并转移到下一家，重放未�
   stream.audio(new Int16Array(800));
   openai.sessions[0]!.events.fail({ provider: "openai", reason: "insufficient_quota", long: true });
   expect(out.unavailable).toHaveLength(1);
+  expect(health.failures()).toEqual([
+    { provider: "google", reason: "连接关闭 1011" },
+    { provider: "openai", reason: "insufficient_quota" },
+  ]);
   stream.audio(new Int16Array(800));
   expect(out.unavailable).toHaveLength(1);
 
   // Google 短冷却到期后恢复。
   now = 31_000;
+  expect(health.failures()).toEqual([{ provider: "openai", reason: "insufficient_quota" }]);
   stream.audio(new Int16Array(800));
   expect(google.sessions).toHaveLength(2);
   expect(google.sessions[1]!.audio).toBe(800);
