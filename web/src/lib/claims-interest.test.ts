@@ -23,7 +23,9 @@ test("仅本金或仅填写计息区间时不发送利率，忽略旧版空区�
 
 test("主动填写年利率与有效日期后才生成计息分段", () => {
   const input = { annualRate: 0, segmentsJson: "", start: "2026-01-01", end: "2026-02-01" };
-  expect(buildPortalInterestDraft({ ...input, end: "" })).toMatchObject({ ok: false });
+  expect(buildPortalInterestDraft({ ...input, end: "" })).toMatchObject({
+    ok: true, fields: { interest_end: null, rate_segments: [{ annual_rate: 0, start: input.start }] },
+  });
   expect(buildPortalInterestDraft(input)).toMatchObject({
     ok: true, fields: { rate_segments: [{ annual_rate: 0, start: input.start, end: input.end }], interest_method: "simple" },
   });
@@ -31,7 +33,7 @@ test("主动填写年利率与有效日期后才生成计息分段", () => {
     { annual_rate: 0.05, start: input.start, end: input.end },
     { annual_rate: 0.08, start: input.end, end: "2026-03-01" },
   ]) })).toMatchObject({
-    ok: true, fields: { interest_start: "2026-01-01T00:00:00.000Z", interest_end: "2026-03-01T00:00:00.000Z" },
+    ok: true, fields: { interest_start: "2026-01-01T00:00:00.000Z", interest_end: null },
   });
 });
 import type { SurrealConn } from "./surreal";

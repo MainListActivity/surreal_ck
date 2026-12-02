@@ -13,6 +13,7 @@
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
     claimReceiptNo,
+    SUPPLEMENT_FEE_STATUS_LABELS,
     formatClaimPortalTime,
     isClaimNature,
     summarizeClaimItems,
@@ -161,7 +162,8 @@
     statement = saved?.statement ?? "";
     const segments = saved?.rateSegments;
     const firstSegment = segments?.[0];
-    rateAnnual = firstSegment && hasCompleteClaimRateSegment(firstSegment) ? firstSegment.annual_rate : undefined;
+    rateAnnual = firstSegment && (hasCompleteClaimRateSegment(firstSegment) || (!interestEnd && interestStart))
+      && typeof firstSegment.annual_rate === "number" ? firstSegment.annual_rate : undefined;
     rateSegmentsJson = segments && segments.length > 1 ? JSON.stringify(segments, null, 2) : "";
   }
 
@@ -582,6 +584,11 @@
       {resetWrite} onobjection={async () => { await loadSubmission(); }} onpayout={(account) => { payoutAccount = account; }} />
 
     <section class="card" aria-label="申报表单">
+      {#if submission?.isLateSupplement}
+        <p>逾期补充申报审查费（第 56 条） · {submission.supplementFeeStatus
+          ? SUPPLEMENT_FEE_STATUS_LABELS[submission.supplementFeeStatus] : "待管理人登记"}</p>
+        {#if submission.supplementFeeNote}<p class="hint">{submission.supplementFeeNote}</p>{/if}
+      {/if}
       {#if submitted}
         <p class="ok">{amendable ? "申报已提交。管理人确认前，你可以修改申报明细或补传附件。"
           : attachmentsLocked ? "申报已确认。你可以下载申报回执和往来记录。" : "管理人已发布逐笔结论。如需更正，请在债权表中提出异议。"}</p>
@@ -669,6 +676,7 @@
             <label>
               计息终止日（不含）
               <input type="date" bind:value={interestEnd} />
+              <small>留空默认按法院裁定受理日依法止息（以受理日为准）</small>
             </label>
           </div>
           <details open={Boolean(rateSegmentsJson)}>

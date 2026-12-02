@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canAmendClaim, claimCsvCell, formatClaimPortalTime } from "./claims-portal";
+import { canAmendClaim, claimCsvCell, claimReceiptNo, formatClaimPortalTime } from "./claims-portal";
 
 test("门户时间以北京时间显示，跨日与零点格式固定", () => {
   expect(formatClaimPortalTime("2026-11-30T08:33:13Z")).toBe("2026-11-30 16:33:13");
@@ -45,4 +45,11 @@ describe("claimCsvCell", () => {
     expect(claimCsvCell('名称,"备注"\r\n补充')).toBe('"名称,""备注""\r\n补充"');
     expect(claimCsvCell('＝"备注",\r\n补充')).toBe('"\'＝""备注"",\r\n补充"');
   });
+});
+
+test("回执显示兼容带尖括号的历史记录 ID，公开行仅显示尾号", () => {
+  expect(claimReceiptNo("claim_submission:⟨abc123⟩")).toBe("CLM-abc123");
+  expect(claimReceiptNo("claim_submission:abc123")).toBe("CLM-abc123");
+  expect(claimReceiptNo("claim_submission:⟨abc123⟩", true)).toBe("CLM-****c123");
+  expect(claimReceiptNo("claim_submission:⟨⟩")).toBeNull();
 });

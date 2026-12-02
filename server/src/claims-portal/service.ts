@@ -5,6 +5,7 @@ import {
   claimIdentityHint,
   claimProgressStage,
   claimReceiptNo,
+  CLAIM_NATURE_LABELS,
   CLAIM_PROGRESS_LABELS,
   isClaimAttachmentType,
   isClaimNature,
@@ -22,6 +23,7 @@ import {
   type PublicClaimsScheduleEntry,
   type PublicEmployeeClaim,
   type PublishedClaimDecision,
+  type SupplementFeeStatus,
 } from "@surreal-ck/shared/claims-portal";
 import { roundCents } from "@surreal-ck/shared/claims-interest";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -51,6 +53,7 @@ import {
   assertAttachmentMeta,
   assertPlainTextAttachment,
   assertSubmissionComplete,
+  needsDefaultInterestEnd,
   normalizeDraft,
   normalizeSubmissionAmounts,
   type NormalizedDraft,
@@ -94,6 +97,8 @@ type RosterRow = {
   id?: unknown;
   name?: unknown;
   identity_code?: unknown;
+  transfer_identity_pending?: boolean;
+  employee_claim_id?: RecordId;
 };
 
 type SubmissionRow = {
@@ -112,6 +117,9 @@ type SubmissionRow = {
   status?: unknown;
   submitted_at?: unknown;
   portal_stage?: unknown;
+  is_late_supplement?: boolean;
+  supplement_fee_status?: SupplementFeeStatus;
+  supplement_fee_note?: string;
   manager_note?: unknown;
   created_at?: unknown;
   updated_at?: unknown;
@@ -172,9 +180,11 @@ type DecisionAmounts = {
 
 type ClaimsScheduleRow = {
   id: RecordId;
+  roster_id: RecordId;
   creditor_name?: string;
   identity_code: string;
   declared_natures?: unknown[];
+  collateral_items?: Pick<ClaimItem, "nature" | "collateral_tag" | "priority_claim">[];
   status: string;
   portal_stage?: string;
   principal?: number;
@@ -194,7 +204,20 @@ type EmployeePublicityRow = {
   publicity_status: PublicEmployeeClaim["publicityStatus"];
 };
 
-type PortalAccount = { workspaceDb: string; rosterId: string };
+type PortalAccount = { workspaceDb: string; rosterId: string; tokenId?: string };
+
+function collateralSummary(items: ClaimsScheduleRow["collateral_items"]): string | null {
+  const summaries = (items ?? []).flatMap(({ nature, collateral_tag, priority_claim }) => {
+    if (nature !== "secured" && nature !== "construction_priority") return [];
+    const label = typeof collateral_tag === "string" ? collateral_tag.trim()
+      .normalize("NFKC").replace(/[\r\n]+.*$/su, "")
+      .replace(/(?:账号|账户|卡号|证件号|身份证号|附件|备注).*/u, "")
+      .replace(/(?:\d[\s-]*){5,}[\dXx]?/gu, "****").trim().slice(0, 80) : "";
+    const priority = typeof priority_claim === "string" ? priority_claim.match(/抵押|质押|留置/u)?.[0] : undefined;
+    return [[label, priority ?? CLAIM_NATURE_LABELS[nature]].filter(Boolean).join(" · ")];
+  });
+  return [...new Set(summaries)].slice(0, 10).join("；") || null;
+}
 
 function toPublicObjection(row: ObjectionRow, rosterId: string): ClaimPortalObjection {
   const submittedByMe = String(row.objector_roster_id) === rosterId;
@@ -304,6 +327,9 @@ function issueError(cause: unknown): never {
     throw new HttpError(409, "claims-token-quota", "案件记录配额不足，未更改任何链接");
   }
   const error = cause instanceof Error ? cause.message : "";
+  if (error.includes("claims-roster-ineligible")) {
+    throw new HttpError(409, "claims-roster-ineligible", "名册中有职工专用记录或待绑定受让人，请核对后签发");
+  }
   if (error.includes("claims-roster-not-found")) {
     throw new HttpError(404, "claims-roster-not-found", "名册中找不到所选债权人");
   }
@@ -403,11 +429,14 @@ export class ClaimsPortalService {
     }
     const db = await this.getSession(input.workspaceDb);
     const roster = rowsOf<RosterRow>(await db.query(
-      "SELECT id, name, identity_code FROM creditor_roster WHERE id INSIDE $rosterIds;",
+      "SELECT id, name, identity_code, employee_claim_id, transfer_identity_pending FROM creditor_roster WHERE id INSIDE $rosterIds;",
       { rosterIds },
     ));
     if (roster.length !== rosterIds.length) {
       throw new HttpError(404, "claims-roster-not-found", "名册中找不到所选债权人");
+    }
+    if (roster.some((row) => row.employee_claim_id || row.transfer_identity_pending)) {
+      throw new HttpError(409, "claims-roster-ineligible", "名册中有职工专用记录或待绑定受让人，请核对后签发");
     }
     if (precheck) await precheckTokenQuota(db, input.workspaceDb, roster.length);
     const issued = roster.map((row) => {
@@ -427,6 +456,10 @@ export class ClaimsPortalService {
           IF !(SELECT VALUE id FROM $entry.roster LIMIT 1)[0] {
             THROW "claims-roster-not-found";
           };
+          LET $current = UPDATE $entry.roster SET updated_at = time::now()
+            WHERE identity_code = $entry.identityCode AND name = $entry.name
+              AND employee_claim_id = NONE AND transfer_identity_pending != true RETURN id;
+          IF array::len($current) != 1 { THROW "claims-roster-ineligible"; };
           LET $revoked = UPDATE claim_access_token SET status = "revoked"
             WHERE roster_id = $entry.roster AND status = "active" RETURN id;
           FOR $old IN $revoked {
@@ -438,7 +471,10 @@ export class ClaimsPortalService {
         };
         COMMIT TRANSACTION;`,
         {
-          entries: issued.map((item) => ({ roster: item.roster, token: item.tokenId, hash: hashToken(item.tokenPlaintext, pepper) })),
+          entries: issued.map((item) => ({
+            roster: item.roster, token: item.tokenId, hash: hashToken(item.tokenPlaintext, pepper),
+            name: item.name, identityCode: item.identityCode,
+          })),
           createdBy: input.createdBy,
         },
       );
@@ -701,8 +737,11 @@ export class ClaimsPortalService {
     const db = await this.getSession(input.workspaceDb);
     const [claims, employees] = await Promise.all([
       db.query(
-        `SELECT id, roster_id.name AS creditor_name, identity_code, status, portal_stage, is_late_supplement,
+        `SELECT id, roster_id, roster_id.name AS creditor_name, identity_code, status, portal_stage, is_late_supplement,
           principal, fixed_interest, penalty, claim_items.nature AS declared_natures,
+          (claim_items ?? []).map(|$item| {
+            nature: $item.nature, collateral_tag: $item.collateral_tag, priority_claim: $item.priority_claim
+          }) AS collateral_items,
           (SELECT version, confirmed_principal, confirmed_interest, confirmed_penalty, unconfirmed_amount,
             item_decisions.nature AS natures FROM ONLY claim_decision WHERE submission_id = $parent.id
             ORDER BY version DESC LIMIT 1) AS decision
@@ -718,9 +757,12 @@ export class ClaimsPortalService {
       const decision = row.decision;
       const natures = [...new Set((decision?.natures ?? row.declared_natures ?? []).filter(isClaimNature))];
       const stage = publicClaimStage(row.portal_stage, row.status);
+      const isOwnSubmission = String(row.roster_id) === input.rosterId;
       return {
         submissionId,
-        receiptNo: claimReceiptNo(submissionId)!,
+        isOwnSubmission,
+        receiptNo: claimReceiptNo(submissionId, !isOwnSubmission)!,
+        collateralSummary: collateralSummary(row.collateral_items),
         creditorName: row.creditor_name || "债权人",
         identityHint: claimIdentityHint(row.identity_code),
         claimNatures: natures.length ? natures : ["ordinary"],
@@ -810,14 +852,26 @@ export class ClaimsPortalService {
       throw new HttpError(400, "claims-payout-account-invalid", "请填写户名、开户行、银行账号及可选的 12 位联行号");
     }
     const db = await this.getSession(input.workspaceDb);
-    const row = firstRow<PayoutRow>(await retryAtomicConflict(() => db.query(
-      `INSERT INTO creditor_payout_account {
-         roster_id: $roster, account_name: $accountName, bank_name: $bankName,
-         account_number: $accountNumber, bank_code: $bankCode
-       } ON DUPLICATE KEY UPDATE account_name = $accountName, bank_name = $bankName,
-         account_number = $accountNumber, bank_code = $bankCode RETURN AFTER; /* redact */`,
-      { roster: new StringRecordId(input.rosterId), accountName, bankName, accountNumber, bankCode: bankCode || undefined },
-    )));
+    const write = `INSERT INTO creditor_payout_account {
+      roster_id: $roster, account_name: $accountName, bank_name: $bankName,
+      account_number: $accountNumber, bank_code: $bankCode
+    } ON DUPLICATE KEY UPDATE account_name = $accountName, bank_name = $bankName,
+      account_number = $accountNumber, bank_code = $bankCode RETURN AFTER`;
+    const tokenRow = input.tokenId ? new StringRecordId(input.tokenId) : undefined;
+    const sql = tokenRow ? `BEGIN TRANSACTION;
+      LET $active = UPDATE $tokenRow SET updated_at = time::now()
+        WHERE roster_id = $roster AND status = "active" RETURN id;
+      IF array::len($active) != 1 { THROW "claims-session-invalid"; };
+      RETURN (${write});
+      COMMIT TRANSACTION; /* redact */` : `${write}; /* redact */`;
+    const result = await retryAtomicConflict(() => db.query(sql, {
+      roster: new StringRecordId(input.rosterId), accountName, bankName, accountNumber,
+      bankCode: bankCode || undefined, tokenRow,
+    })).catch((cause: unknown) => {
+      if (cause instanceof Error && cause.message.includes("claims-session-invalid")) throw invalidPortalSession();
+      throw cause;
+    });
+    const row = firstRow<PayoutRow>(tokenRow && Array.isArray(result) ? result.slice(-2) : result);
     if (!row) throw new HttpError(500, "claims-payout-account-save-failed", "收款账户未能保存，请稍后重试");
     return toPublicPayoutAccount(row);
   }
@@ -863,15 +917,16 @@ export class ClaimsPortalService {
         { submission: new StringRecordId(submissionId) },
       ),
     );
-    const events = rowsOf<{ stage: unknown; created_at: unknown }>(await db.query(
-      `SELECT stage, created_at, id FROM claim_progress_event WHERE submission_id = $submission
+    const events = rowsOf<{ stage: unknown; created_at: unknown; actor?: string }>(await db.query(
+      `SELECT stage, created_at, id, actor FROM claim_progress_event WHERE submission_id = $submission
        ORDER BY created_at ASC, id ASC;`,
       { submission: new StringRecordId(submissionId) },
     )).flatMap((row): ClaimProgressEvent[] => {
       const stage = claimProgressStage(row.stage);
       const time = asDateMs(row.created_at);
+      const byCreditor = stage === "submitted" || (stage === "objected" && !row.actor?.startsWith("user:"));
       return stage && time !== null
-        ? [{ stage, createdAt: toIso(time), actor: stage === "submitted" || stage === "objected" ? "本人" : "管理人" }]
+        ? [{ stage, createdAt: toIso(time), actor: byCreditor ? "本人" : "管理人" }]
         : [];
     });
     const submittedAt = asDateMs(submission.submitted_at);
@@ -1035,12 +1090,10 @@ export class ClaimsPortalService {
   }
 
   async saveDraft(input: {
-    workspaceDb: string;
-    rosterId: string;
     draft: SubmissionDraftInput;
-  }): Promise<ClaimPortalSubmission> {
-    const normalized = normalizeDraft(input.draft);
+  } & PortalAccount): Promise<ClaimPortalSubmission> {
     const db = await this.getSession(input.workspaceDb);
+    const normalized = await this.normalizeDraftWithCutoff(db, input.draft);
     const existing = await this.findSubmissionForWrite(db, input.rosterId);
     if (existing.status === "closed" || existing.portal_stage === "final") {
       throw new HttpError(409, "claims-submission-locked", "当前申报状态不允许修改申报明细");
@@ -1048,14 +1101,12 @@ export class ClaimsPortalService {
     if (existing.status !== "draft") {
       throw new HttpError(409, "claims-submission-locked", "已提交的申报请通过「追加/修改申报明细」更新");
     }
-    return this.writeSubmission(db, existing, normalized, false);
+    return this.writeSubmission(db, existing, normalized, false, input.tokenId);
   }
 
   async submit(input: {
-    workspaceDb: string;
-    rosterId: string;
     draft?: SubmissionDraftInput;
-  }): Promise<ClaimPortalSubmission> {
+  } & PortalAccount): Promise<ClaimPortalSubmission> {
     const db = await this.getSession(input.workspaceDb);
     const existing = await this.findSubmissionForWrite(db, input.rosterId);
     const firstSubmit = existing.status === "draft";
@@ -1063,7 +1114,14 @@ export class ClaimsPortalService {
     if (existing.portal_stage === "final" || (!firstSubmit && !canAmendClaim(existing.status, existing.portal_stage))) {
       throw new HttpError(409, "claims-submission-locked", "当前申报状态不允许修改申报明细");
     }
-    const normalized = input.draft ? normalizeDraft(input.draft) : normalizeSubmissionAmounts(existing);
+    const savedDraft = {
+      ...existing,
+      interest_start: toIsoDateTimeString(existing.interest_start),
+      interest_end: toIsoDateTimeString(existing.interest_end),
+    };
+    const normalized = input.draft ? await this.normalizeDraftWithCutoff(db, input.draft)
+      : needsDefaultInterestEnd(savedDraft) ? await this.normalizeDraftWithCutoff(db, savedDraft)
+        : normalizeSubmissionAmounts(existing);
     assertSubmissionComplete(normalized);
     const attachments = rowsOf<AttachmentRow>(
       await db.query(
@@ -1074,7 +1132,14 @@ export class ClaimsPortalService {
     if (attachments.length < 1) {
       throw new HttpError(400, "claims-submit-needs-attachment", "请至少上传一份申报附件后再提交");
     }
-    return this.writeSubmission(db, existing, normalized, firstSubmit);
+    return this.writeSubmission(db, existing, normalized, firstSubmit, input.tokenId);
+  }
+
+  private async normalizeDraftWithCutoff(db: ClaimsQueryable, draft: SubmissionDraftInput): Promise<NormalizedDraft> {
+    const caseRecord = needsDefaultInterestEnd(draft) ? firstRow<{ acceptance_date?: string }>(
+      await db.query("SELECT acceptance_date FROM ONLY bankruptcy_case:current;"),
+    ) : null;
+    return normalizeDraft(draft, caseRecord?.acceptance_date);
   }
 
   private async findSubmissionForWrite(db: ClaimsQueryable, rosterId: string): Promise<SubmissionRow> {
@@ -1093,6 +1158,7 @@ export class ClaimsPortalService {
     existing: SubmissionRow,
     update: NormalizedDraft | NormalizedSubmissionAmounts,
     firstSubmit: boolean,
+    tokenId?: string,
   ): Promise<ClaimPortalSubmission> {
     const changed = () => new HttpError(409, "claims-submission-locked", "申报状态或内容已变化，请刷新后重试");
     const draft = "interest_method" in update ? update : undefined;
@@ -1114,14 +1180,20 @@ export class ClaimsPortalService {
         is_late_supplement = IF bankruptcy_case:current.filing_deadline != NONE {
           time::format(time::now() + 8h, "%Y-%m-%d") > bankruptcy_case:current.filing_deadline
         } ELSE { NONE },
+        supplement_fee_status = IF bankruptcy_case:current.filing_deadline != NONE
+          AND time::format(time::now() + 8h, "%Y-%m-%d") > bankruptcy_case:current.filing_deadline {
+          supplement_fee_status ?? "unpaid"
+        } ELSE { NONE },
         submitted_at = submitted_at ?? time::now(),` : ""}
         updated_at = time::now()
       WHERE status = $status AND (portal_stage ?? "") != "final" AND updated_at = $updatedAt
+        AND ($tokenRow = NONE OR $tokenRow.status = "active")
         AND (SELECT version, item_decisions FROM ONLY claim_decision WHERE submission_id = $id
           ORDER BY version DESC LIMIT 1).item_decisions = NONE
       RETURN AFTER; /* redact */`,
       {
         id: new StringRecordId(idOf(existing.id)!),
+        tokenRow: tokenId ? new StringRecordId(tokenId) : undefined,
         status: existing.status,
         updatedAt: existing.updated_at,
         claimItems: toSurrealNone(update.claim_items),
@@ -1419,6 +1491,11 @@ export class ClaimsPortalService {
       statement: typeof row.statement === "string" ? row.statement : null,
       status: typeof row.status === "string" ? row.status : null,
       portalStage: claimProgressStage(row.portal_stage),
+      ...(row.is_late_supplement && {
+        isLateSupplement: true,
+        supplementFeeStatus: row.supplement_fee_status ?? null,
+        supplementFeeNote: row.supplement_fee_note ?? null,
+      }),
       submittedAt: asDateMs(row.submitted_at) !== null ? toIso(asDateMs(row.submitted_at)!) : null,
       createdAt: asDateMs(row.created_at) !== null ? toIso(asDateMs(row.created_at)!) : null,
       updatedAt: asDateMs(row.updated_at) !== null ? toIso(asDateMs(row.updated_at)!) : null,

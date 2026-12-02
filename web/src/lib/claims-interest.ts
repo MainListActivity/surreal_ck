@@ -247,15 +247,16 @@ export function buildPortalInterestDraft(input: {
 }): { ok: true; fields: PortalInterestFields } | { ok: false; error: string } {
   const parsed = parseRateSegmentsJson(input.segmentsJson);
   if (!parsed.ok) return parsed;
-  if (!parsed.segments && input.annualRate !== undefined && (!input.start || !input.end)) {
-    return { ok: false, error: "填写年利率时，请同时填写计息起始日和终止日" };
+  if (!parsed.segments && input.annualRate !== undefined
+    && (!input.start || !Number.isFinite(input.annualRate) || input.annualRate < 0)) {
+    return { ok: false, error: "请填写有效的年利率和计息起始日" };
   }
   const start = input.start || toDayIso(parsed.segments?.[0]?.start);
   const end = input.end || toDayIso(parsed.segments?.at(-1)?.end);
   const segments = parsed.segments ?? (input.annualRate === undefined ? null : [{
     annual_rate: input.annualRate, start, end,
   }]);
-  if (segments && !calculateInterest({ principal: 0, rate_segments: segments, interest_start: start, interest_end: end }).ok) {
+  if (segments && end && !calculateInterest({ principal: 0, rate_segments: segments, interest_start: start, interest_end: end }).ok) {
     return { ok: false, error: "请填写有效的年利率和计息日期。分段计息时，各段须连续并覆盖整个计息区间" };
   }
   return {
@@ -263,7 +264,7 @@ export function buildPortalInterestDraft(input: {
     fields: {
       ...(segments && { rate_segments: segments }),
       interest_start: start ? `${start}T00:00:00.000Z` : null,
-      interest_end: end ? `${end}T00:00:00.000Z` : null,
+      interest_end: input.end ? `${input.end}T00:00:00.000Z` : null,
       interest_method: segments ? "simple" : null,
     },
   };

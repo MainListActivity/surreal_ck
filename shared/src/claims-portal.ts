@@ -69,6 +69,9 @@ export type ClaimProgressStage = keyof typeof CLAIM_PROGRESS_LABELS;
 
 export const CLAIM_PROGRESS_EVENT_LABELS = { ...CLAIM_PROGRESS_LABELS, creditor_reply: "补正回复" } as const;
 
+export const SUPPLEMENT_FEE_STATUS_LABELS = { unpaid: "未缴", waived: "免收", paid: "已缴" } as const;
+export type SupplementFeeStatus = keyof typeof SUPPLEMENT_FEE_STATUS_LABELS;
+
 export type ClaimPortalSubmission = {
   id: string | null;
   rosterId: string | null;
@@ -84,14 +87,17 @@ export type ClaimPortalSubmission = {
   statement: string | null;
   status: string | null;
   portalStage: ClaimProgressStage | null;
+  isLateSupplement?: boolean;
+  supplementFeeStatus?: SupplementFeeStatus | null;
+  supplementFeeNote?: string | null;
   submittedAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;
 };
 
-export function claimReceiptNo(submissionId?: string | null): string | null {
-  const id = submissionId?.replace(/^claim_submission:/u, "");
-  return id ? `CLM-${id}` : null;
+export function claimReceiptNo(submissionId?: string | null, masked = false): string | null {
+  const id = submissionId?.replace(/^claim_submission:/u, "").replace(/[⟨⟩]/gu, "");
+  return id ? `CLM-${masked ? "****" + id.slice(-4) : id}` : null;
 }
 
 export type ClaimPortalAttachment = {
@@ -152,6 +158,8 @@ export type PublicClaimsScheduleEntry = {
   unconfirmedTotal: number | null;
   stageLabel: string;
   isLateSupplement: boolean;
+  collateralSummary?: string | null;
+  isOwnSubmission: boolean;
 };
 
 export const EMPLOYEE_CLAIM_PUBLICITY_LABELS = {

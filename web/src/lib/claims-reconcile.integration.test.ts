@@ -302,7 +302,7 @@ localSurrealTest("业务直连保存主档、程序转换、职工公示与一�
 localSurrealTest("081：终止重整与主档切换原子提交，重试保留全部案件档案", async () => {
   const { conn } = await setupWorkspace();
   await saveBankruptcyCase(conn, {
-    case_name: "转换集成案件", procedure_type: "reorganization", case_number: "转换集成案号",
+    case_name: "转换集成破产重整案件", procedure_type: "reorganization", case_number: "转换集成案号",
     acceptance_date: "2026-01-01", reorg_plan_deadline: "2026-07-01",
   });
   await saveEmployeeClaim(conn, {
@@ -335,7 +335,7 @@ localSurrealTest("081：终止重整与主档切换原子提交，重试保留�
   expect(after).toMatchObject({
     assets: 1, publicized: 1,
     caseRecord: {
-      procedure_type: "liquidation", acceptance_date: "2026-01-01", bankruptcy_declared_at: "2026-04-15",
+      case_name: "转换集成破产清算案件", procedure_type: "liquidation", acceptance_date: "2026-01-01", bankruptcy_declared_at: "2026-04-15",
       procedure_conversions: [{ from: "reorganization", to: "liquidation", converted_at: "2026-04-15", ruling_number: ruling.ruling_number }],
     },
   });
@@ -368,7 +368,11 @@ localSurrealTest("081：真实台账测算、法院裁定批次、118/119 提存
       unconfirmedAmount: 0, reason: "确认测试金额",
     });
   }
-  await conn.query(`UPDATE claim_submission:litigation SET portal_stage = 'litigation_pending', portal_stage_by = '测试管理人';`);
+  await conn.query(`
+    CREATE claim_objection:distribution SET target_submission_id = claim_submission:litigation, objector_roster_id = creditor_roster:litigation,
+      objector_name = "测试争议债权人", kind = "self", grounds = "债权金额待确权";
+    UPDATE claim_objection:distribution SET status = "litigation_pending", lawsuit_case_no = "测试诉讼案号", replied_at = time::now();
+  `);
   await saveEmployeeClaim(conn, { employee_name: "公示职工", wage_amount: 15, compensation_amount: 5, publicity_status: "publicized" });
   await saveEmployeeClaim(conn, { employee_name: "草稿职工", wage_amount: 900, compensation_amount: 0, publicity_status: "draft" });
   await saveEstateAsset(conn, {
@@ -419,7 +423,7 @@ localSurrealTest("081：真实台账测算、法院裁定批次、118/119 提存
   await saveDistributionReceipt(conn, rows[2]!, "测试提存回单");
   const [, , proposedRelease] = await listDistributionBatchItems(conn, batch);
   await expect(saveDistributionReceipt(conn, proposedRelease!, "未决不可划付")).rejects.toThrow();
-  await conn.query(`UPDATE claim_submission:litigation SET portal_stage = 'decision_published', portal_stage_by = '测试管理人';`);
+  await conn.query(`UPDATE claim_objection:distribution SET status = "withdrawn", replied_at = time::now();`);
   await saveDistributionReceipt(conn, proposedRelease!, "测试解除提存回单");
   expect((await listDistributionBatchItems(conn, batch))[2]).toMatchObject({
     payout_status: "released", receipt_no: "测试解除提存回单", escrow_receipt_no: "测试提存回单",

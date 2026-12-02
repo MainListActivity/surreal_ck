@@ -2,13 +2,13 @@
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import {
-    buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold,
+    buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema,
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
   } from "@surreal-ck/shared/roster-meeting-voting";
   import {
     buildResolutionAnnouncementDraft, formatVotingAmount, REORG_GROUP_RESULT_LABELS,
     REORG_VOTING_GROUP_KEYS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_KINDS, RESOLUTION_THRESHOLD_LABELS,
-    type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
+    type EmployeeOfflineBallot, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
@@ -60,6 +60,9 @@
   let votingSourceError = $state("");
   let votingSourceRequest = 0;
   let restoredSettings = false;
+  let offlineForm = $state<{ pollId: string; entries: Partial<EmployeeOfflineBallot> } | null>(null);
+  let offlineSaving = $state(false);
+  let offlineError = $state("");
   let resolutionDialogOpen = $state(false);
   let resolutionDraft = $state<{ title: string; category: "resolution"; body_markdown: string }>();
 
@@ -122,6 +125,42 @@
       ...votingSettings.groups,
       [key]: { ...votingSettings.groups?.[key], [field]: inputBasis(value, field === "totalAttendees") },
     };
+  }
+
+  function editEmployeeOfflineBallot(pollId: string) {
+    offlineError = "";
+    offlineForm = {
+      pollId,
+      entries: { approveCount: 0, approveAmount: 0, nonApproveCount: 0, nonApproveAmount: 0,
+        ...votingSettings.employeeOfflineBallots?.[pollId] },
+    };
+  }
+
+  async function saveEmployeeOfflineBallot(event: SubmitEvent) {
+    event.preventDefault();
+    const form = offlineForm;
+    if (!form || offlineSaving || archiveBusy) return;
+    const entry = employeeOfflineBallotSchema.safeParse(form.entries);
+    if (!entry.success) {
+      offlineError = "请核对职工出席人数、金额和决议文号或说明";
+      return;
+    }
+    offlineSaving = true;
+    offlineError = "";
+    try {
+      const settings = $state.snapshot(votingSettings);
+      settings.employeeOfflineBallots = { ...settings.employeeOfflineBallots, [form.pollId]: entry.data };
+      await writeRosterVotingSettings(getSurreal(), meeting.id, settings);
+      if (!disposed) {
+        votingSettings = settings;
+        savedVotingSettings = JSON.stringify(settings);
+        offlineForm = null;
+      }
+    } catch {
+      offlineError = "未能保存职代会备案，请刷新后重试";
+    } finally {
+      offlineSaving = false;
+    }
   }
 
   function openResolutionAnnouncement() {
@@ -578,6 +617,38 @@
         </label>
         {#if !votingSourceLoading}<span class="hint">{grouped?.summaryText ?? evaluation?.summaryText}</span>{/if}
       </div>
+      {#if assessment.threshold === "reorganization_grouped"}
+        {@const offline = assessment.employeeOfflineBallot}
+        <section class="offline-ballot" aria-label="线下职工代表大会表决备案">
+          <h5>职工债权组 · 线下职代会表决</h5>
+          {#if offline}
+            <p>同意 {offline.approveCount} 人 · ¥{formatVotingAmount(offline.approveAmount)}，
+              反对或未同意 {offline.nonApproveCount} 人 · ¥{formatVotingAmount(offline.nonApproveAmount)}</p>
+            <p>决议文号或说明 · {offline.reference}</p>
+          {/if}
+          {#if offlineForm?.pollId === poll.id}
+            <p class="hint">填写仅在线下出席的职工表决结果。债权额以全组核定总额为基数，赞成人数须过半，赞成债权额须达到三分之二。</p>
+            <form class="offline-ballot" onsubmit={saveEmployeeOfflineBallot}>
+              <div class="actions">
+                <label>同意人数<input required type="number" min="0" step="1" bind:value={offlineForm.entries.approveCount} /></label>
+                <label>同意金额（元）<input required type="number" min="0" step="0.01" bind:value={offlineForm.entries.approveAmount} /></label>
+                <label>反对或未同意人数<input required type="number" min="0" step="1" bind:value={offlineForm.entries.nonApproveCount} /></label>
+                <label>反对或未同意金额（元）<input required type="number" min="0" step="0.01" bind:value={offlineForm.entries.nonApproveAmount} /></label>
+              </div>
+              <label>职代会决议文号或说明<input required maxlength="1000" bind:value={offlineForm.entries.reference} /></label>
+              {#if offlineError}<p class="error" role="alert">{offlineError}</p>{/if}
+              <div class="actions">
+                <button type="submit" disabled={offlineSaving || archiveBusy}>保存职代会表决备案</button>
+                <button type="button" disabled={offlineSaving} onclick={() => { offlineForm = null; }}>取消</button>
+              </div>
+            </form>
+          {:else}
+            <button type="button" disabled={offlineSaving || archiveBusy} onclick={() => editEmployeeOfflineBallot(poll.id)}>
+              {offline ? "编辑职代会备案" : "登记职代会表决"}
+            </button>
+          {/if}
+        </section>
+      {/if}
       <details><summary>议题版本</summary><code>{poll.version}</code></details>
       {#if grouped?.groups.length}
         <div class="ballot-table">
@@ -751,6 +822,7 @@
 {/if}
 
 <style>
+  .offline-ballot { display: grid; gap: 8px; margin-block: 8px; }
   section, article, form, label { display: grid; gap: 0.5rem; }
   section, article, .voting-panel { padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
   .records { gap: 0.85rem; padding: 1.25rem; box-shadow: var(--shadow-xs); }

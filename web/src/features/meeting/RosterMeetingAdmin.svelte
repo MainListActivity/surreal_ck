@@ -252,7 +252,7 @@
   async function create(event: SubmitEvent) {
     event.preventDefault();
     await run(async () => {
-      const input: RosterMeetingInput = { title, scheduled_at: new Date(scheduled).toISOString(), sheet_id: sheetId };
+      const input: RosterMeetingInput = { title, scheduled_at: new Date(`${scheduled}+08:00`).toISOString(), sheet_id: sheetId };
       if (presetKey) input.preset_key = presetKey;
       else {
         input.display_field = displayField;
@@ -318,7 +318,7 @@
   <form class="create-form" onsubmit={create}>
     <h3>创建名册会议</h3>
     <label>会议标题 <input required maxlength="200" bind:value={title} /></label>
-    <label>计划时间 <input required type="datetime-local" bind:value={scheduled} /></label>
+    <label>计划时间（北京时间）<input required type="datetime-local" bind:value={scheduled} /></label>
     <label>名册表
       <select required bind:value={sheetId} onchange={() => { presetKey = ""; displayField = ""; checkField = ""; }}>
         <option value="">选择名册表</option>
@@ -375,7 +375,7 @@
           <span class="meeting-title">{item.title}</span>
           <span class="meeting-meta">
             <span class="status-chip" class:open={item.status === "open"}>{item.status === "open" ? "开放中" : "已结束"}</span>
-            <time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time>
+            <span>计划时间（北京时间）<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
           </span>
         </button>
       {/each}

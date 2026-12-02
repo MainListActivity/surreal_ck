@@ -43,7 +43,7 @@ function baseRow(overrides: Partial<ReconRow> = {}): ReconRow {
 }
 
 describe("claims-multidim-sync 纯逻辑", () => {
-  test("逐笔审定按索引匹配，表决权仅计普通、已放弃优先受偿权和临时额", () => {
+  test("逐笔审定按索引匹配，临时表决权替换已审定普通份额并保留其他分组", () => {
     const natures = ["ordinary", "secured", "secured", "employee", "tax", "subordinated", "other"] as const;
     const row = baseRow({
       claim_items: natures.map((nature, index) => ({
@@ -61,8 +61,12 @@ describe("claims-multidim-sync 纯逻辑", () => {
       },
     });
     expect(allocateDecisionToItemsCents(row)?.itemCents).toEqual([1000, 2000, 3000, 4000, 5000, 6000, 7000]);
-    expect(buildCreditorVotingSummary(row)).toMatchObject({ votingWeight: 51.25 });
-    expect(buildCreditorVotingSummary(row)?.reorgGroupSummary).toContain("普通组 40.00");
+    expect(buildCreditorVotingSummary(row)).toMatchObject({ votingWeight: 11.25 });
+    expect(buildCreditorVotingSummary(row)?.reorgGroupSummary).toContain("普通债权 11.25");
+    expect(buildCreditorVotingSummary(row)?.reorgGroupSummary).toContain("有财产担保债权 20.00");
+    expect(buildCreditorVotingSummary(row)?.reorgGroupSummary).not.toContain("普通组");
+    expect(buildCreditorVotingSummary({ ...row, latest_decision: { ...row.latest_decision!, temporary_voting_weight: 0 } }))
+      .toMatchObject({ votingWeight: 40 });
     expect(buildDistributionClaimsFromReconRows([row]).map((claim) => claim.confirmedAmount)).toEqual([10, 20, 30, 40, 50, 60, 70]);
   });
 

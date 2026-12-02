@@ -11,6 +11,7 @@
     saveBankruptcyCase,
     saveCourtRuling,
     saveEmployeeClaim,
+    syncEmployeeClaimsToRoster,
     type BankruptcyCase,
     type BankruptcyCaseInput,
     type CourtRuling,
@@ -20,6 +21,7 @@
     type EmployeeClaimInput,
   } from "../lib/bankruptcy-case";
   import { getSurreal } from "../lib/surreal";
+  import { ensureClaimsWorkbook } from "../lib/claims-excel-import";
 
   let { canEdit, expanded = false, section = "all", defaultRuling = "acceptance", onupdated }: {
     canEdit: boolean;
@@ -34,6 +36,7 @@
   let ready = $state(false);
   let busy = $state(false);
   let error = $state("");
+  let syncNotice = $state("");
   let caseDraft = $state<BankruptcyCaseInput | null>(null);
   let convertedAt = $state("");
   let conversionRulingNo = $state("");
@@ -69,14 +72,14 @@
     try {
       await operation();
     } catch (cause) {
-      error = cause instanceof Error && /^(请|案件主档|未能保存|改选程序)/u.test(cause.message) ? cause.message : failure;
+      error = cause instanceof Error && /^(请|案件主档|未能|改选程序)/u.test(cause.message) ? cause.message : failure;
     } finally {
       busy = false;
     }
   }
 
   function startCase() {
-    caseDraft = caseRecord ? { ...caseRecord } : { case_name: "", procedure_type: "liquidation" };
+    caseDraft = caseRecord ? { ...caseRecord } : { case_name: "", procedure_type: "liquidation", require_partner_approval: false };
     convertedAt = "";
     conversionRulingNo = "";
   }
@@ -90,6 +93,10 @@
         compensation_amount: row.compensation_amount,
         publicity_status: row.publicity_status,
         note: row.note,
+        account_name: row.account_name,
+        bank_name: row.bank_name,
+        account_number: row.account_number,
+        bank_code: row.bank_code,
       },
     } : { data: { employee_name: "", wage_amount: 0, compensation_amount: 0, publicity_status: "draft" } };
   }
@@ -121,6 +128,21 @@
       await load();
       onupdated?.();
     }, "职工债权保存失败，请核对填写内容");
+  }
+
+  function syncEmployees() {
+    if (!canEdit) return;
+    syncNotice = "";
+    void run(async () => {
+      const conn = getSurreal();
+      if (employees.some((row) => row.publicity_status === "publicized" || row.publicity_status === "confirmed")) {
+        await ensureClaimsWorkbook(conn);
+      }
+      const count = await syncEmployeeClaimsToRoster(conn);
+      syncNotice = `已同步 ${count} 笔职工债权至《债权人名册》`;
+      await load();
+      onupdated?.();
+    }, "未能同步职工债权，请核对名册和收款信息");
   }
 
   function saveRuling(event: SubmitEvent) {
@@ -166,6 +188,7 @@
             {#each dateFields as [key, label] (key)}
               <label>{label}<input type="date" bind:value={caseDraft[key]} /></label>
             {/each}
+            <label class="choice"><input type="checkbox" bind:checked={caseDraft.require_partner_approval} />债权审查结论须经另一名管理人负责人复核签发</label>
             {#if caseRecord && caseRecord.procedure_type !== caseDraft.procedure_type}
               <label>程序转换日期<input type="date" required bind:value={convertedAt} /></label>
               <label>转换裁定文号<input maxlength="256" bind:value={conversionRulingNo} /></label>
@@ -176,6 +199,7 @@
           <dl class="facts">
             {#each textFields as [key, label] (key)}<div><dt>{label}</dt><dd>{caseRecord[key] || "—"}</dd></div>{/each}
             <div><dt>程序类型</dt><dd>{CASE_PROCEDURE_LABELS[caseRecord.procedure_type]}</dd></div>
+            <div><dt>债权结论复核签发</dt><dd>{caseRecord.require_partner_approval ? "已启用" : "未启用"}</dd></div>
             {#each dateFields as [key, label] (key)}<div><dt>{label}</dt><dd>{caseRecord[key] || "—"}</dd></div>{/each}
           </dl>
         {:else}
@@ -193,7 +217,14 @@
 
       {#if section === "employees" || section === "all"}
       <section class="section">
-        <div class="toolbar"><h3>职工债权调查清单（第 48 条）</h3>{#if canEdit && !employeeDraft}<button type="button" disabled={busy} onclick={() => startEmployee()}>新增职工债权</button>{/if}</div>
+        <div class="toolbar">
+          <h3>职工债权调查清单（第 48 条）</h3>
+          {#if canEdit && !employeeDraft}
+            <button type="button" disabled={busy} onclick={() => startEmployee()}>新增职工债权</button>
+            <button type="button" disabled={busy || !employees.length} onclick={syncEmployees}>同步至《债权人名册》</button>
+          {/if}
+        </div>
+        {#if syncNotice}<p role="status">{syncNotice}</p>{/if}
         {#if employeeDraft}
           <form class="form" onsubmit={saveEmployee}>
             <label>职工姓名<input required maxlength="256" bind:value={employeeDraft.data.employee_name} /></label>
@@ -204,6 +235,10 @@
               {#each Object.entries(EMPLOYEE_CLAIM_PUBLICITY_LABELS) as [key, label] (key)}<option value={key}>{label}</option>{/each}
             </select></label>
             <label>管理人备注<input maxlength="1000" bind:value={employeeDraft.data.note} /></label>
+            <label>收款户名（选填）<input maxlength="256" bind:value={employeeDraft.data.account_name} /></label>
+            <label>开户行（选填）<input maxlength="256" bind:value={employeeDraft.data.bank_name} /></label>
+            <label>银行账号（选填）<input inputmode="numeric" autocomplete="off" maxlength="32" bind:value={employeeDraft.data.account_number} /></label>
+            <label>联行号（选填）<input inputmode="numeric" maxlength="12" bind:value={employeeDraft.data.bank_code} /></label>
             <div class="toolbar"><button type="submit" disabled={busy}>保存职工债权</button><button type="button" disabled={busy} onclick={() => { employeeDraft = null; }}>取消</button></div>
           </form>
         {/if}
@@ -268,7 +303,7 @@
 
 <style>
   .case { border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
-  summary { padding: 14px 16px; font-weight: 650; cursor: pointer; }
+  summary { display: list-item; width: 100%; box-sizing: border-box; padding: 14px 16px; font-weight: 650; cursor: pointer; }
   .content, .section { display: grid; gap: 10px; min-width: 0; }
   .content { padding: 0 16px 16px; }
   .section, .ruling { padding-top: 10px; border-top: 1px solid var(--border); }
@@ -276,6 +311,7 @@
   .facts, .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
   .form .toolbar { grid-column: 1 / -1; }
   label { display: grid; gap: 4px; }
+  .choice { display: flex; align-items: center; gap: 8px; }
   h3, dl, p { margin: 0; }
   h3 { font-size: var(--fs-md); }
   dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }

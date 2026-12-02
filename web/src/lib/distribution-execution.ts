@@ -72,7 +72,7 @@ export function employeeDistributionClaims(
     return {
       creditorName: row.employee_name,
       identityCode,
-      rosterId: rosterByCode.get(identityCode),
+      rosterId: row.roster_id ? String(row.roster_id) : rosterByCode.get(identityCode),
       claimNature: "劳动债权",
       confirmedAmount: row.total_amount,
       portalStage: row.publicity_status === "objected" ? "objected" as const : null,

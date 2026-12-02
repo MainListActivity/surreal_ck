@@ -1186,7 +1186,9 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       .canReadReceipt).toBeUndefined();
     expect((await receipt(old, poll)).status).toBe(401);
     expect(await (await request(pub + "/session?include=polls", { cookie: old })).json()).not.toHaveProperty("polls");
-    expect(await (await verify(lastPass)).json()).toEqual(error);
+    const verifyClosed = await verify(lastPass);
+    expect(verifyClosed.status).toBe(410);
+    expect(await verifyClosed.json()).toMatchObject({ error: { code: "meeting_closed" } });
     expect(rooms.size).toBe(0);
 
     const rateRoom = await create();
@@ -2092,10 +2094,14 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     });
     expect(pollRes.status).toBe(201);
     const { id: pollId } = await pollRes.json() as { id: string };
-    const votingSettings = { groups: { ordinary: { totalAmount: 600_000 } }, approveKeys: { [pollId]: "approve" } };
+    const offline = { approveCount: 2, approveAmount: 75, nonApproveCount: 1, nonApproveAmount: 25, reference: "职代会 1 号" };
+    const votingSettings = { groups: { ordinary: { totalAmount: 600_000 } }, approveKeys: { [pollId]: "approve" },
+      employeeOfflineBallots: { [pollId]: offline } };
     await owner.query("UPDATE type::record($id) SET voting_settings = $settings;", { id: meetingId, settings: votingSettings }).collect();
     const votingMigration = (await loadTemplateScripts()).find(({ version }) => version === 80)!;
     await root.query(votingMigration.sql).collect();
+    const integrity = (await loadTemplateScripts()).find(({ version }) => version === 83)!;
+    await root.query(integrity.sql).collect();
     await gwSession.query("UPDATE type::record($id) SET voting_settings = { threshold: 'special' };", { id: meetingId });
     expect(await member.query("UPDATE type::record($id) SET voting_settings = { threshold: 'ordinary' } RETURN VALUE id;",
       { id: meetingId }).collect()).toEqual([[]]);
@@ -2118,6 +2124,14 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     expect((await app.request(room + "/end", { method: "POST", headers: authHeaders })).status).toBe(204);
     const closedLive = await (await app.request(room + "/live-state", { headers: authHeaders })).json();
     expect(closedLive.status).toBe("closed");
+    const closedVerify = await app.request(pub + "/verify", {
+      method: "POST", headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ pass, code, check: "1234" }),
+    });
+    expect(closedVerify.status).toBe(410);
+    expect(await closedVerify.json()).toMatchObject({
+      error: { code: "meeting_closed", message: "本场债权人会议已结束，请使用最新场次参会链接" },
+    });
 
     const retryQuotaFail = await app.request(room + "/archive", { method: "POST", headers: authHeaders });
     expect(retryQuotaFail.status).toBe(409);
@@ -2145,11 +2159,12 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     expect(rejected?.legal_result).toBeUndefined();
     expect(JSON.parse(approved?.legal_result ?? "null")).toMatchObject({
       threshold: "reorganization_grouped",
+      employeeOfflineBallot: offline,
       reorganizationGroups: {
         status: "all_passed",
         groups: [
           { key: "secured", totalAttendees: 1, approveAmount: 800_000 },
-          { key: "employee", totalAttendees: 1, approveAmount: 200, totalAmount: 300 },
+          { key: "employee", totalAttendees: 4, approveCount: 3, approveAmount: 275, totalAmount: 300, status: "passed" },
           { key: "ordinary", totalAttendees: 1, totalMembers: 2, approveAmount: 400_000, totalAmount: 600_000 },
         ],
       },

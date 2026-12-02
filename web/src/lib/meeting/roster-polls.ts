@@ -30,7 +30,8 @@ export async function readRosterVotingSource(
   const [rows, [employeeTotalAmount]] = await Promise.all([
     conn.query<RosterVotingRow>(`
       SELECT id, IF $weight != NONE { $this[$weight] } AS voting_weight,
-        IF $grouped { $this[$summary] } AS reorg_group_summary
+        IF $grouped { $this[$summary] } AS reorg_group_summary,
+        ($table = "creditor_roster" AND employee_claim_id != NONE) AS employee_only
       FROM type::table($table) ORDER BY id LIMIT $limit;
     `, { table, weight: weightField, grouped, summary: ROSTER_REORG_SUMMARY_FIELD, limit: MAX_VOTING_ROSTER + 1 }),
     grouped

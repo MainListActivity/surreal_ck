@@ -51,7 +51,8 @@
   async function loadRoster() {
     const db = getSurreal();
     const rows = await db.query<{ id: unknown; name?: unknown; identity_code?: unknown }>(
-      "SELECT id, name, identity_code FROM creditor_roster ORDER BY name ASC;",
+      `SELECT id, name, identity_code FROM creditor_roster
+        WHERE employee_claim_id = NONE AND transfer_identity_pending != true ORDER BY name ASC;`,
     );
     roster = (rows ?? []).flatMap((row) => {
       const id = recordId(row.id);

@@ -42,6 +42,7 @@
   let conversionNumber = $state("");
   let conversionDate = $state("");
   let conversionSummary = $state("");
+  let updateCaseName = $state(true);
   let conversionError = $state("");
   let converting = $state(false);
 
@@ -124,6 +125,7 @@
     conversionNumber = "";
     conversionDate = "";
     conversionSummary = "";
+    updateCaseName = true;
     conversionError = "";
   }
 
@@ -138,7 +140,7 @@
       const conn = getSurreal();
       await convertCaseToLiquidation(conn, current, {
         ruling_number: conversionNumber, ruled_at: conversionDate, summary: conversionSummary,
-      });
+      }, updateCaseName);
       if (workspace?.slug !== slug) return;
       convertAt = null;
       reloadTick++;
@@ -157,6 +159,7 @@
     <label>裁定文号<input required maxlength="256" bind:value={conversionNumber} /></label>
     <label>裁定日期<input required type="date" min={caseRecord?.acceptance_date} bind:value={conversionDate} /></label>
     <label>裁定摘要（选填）<input maxlength="4000" bind:value={conversionSummary} /></label>
+    <label><span><input type="checkbox" bind:checked={updateCaseName} /> 同步更新案件名称（如将“重整”替换为“破产清算”）</span></label>
     <p>登记后按清算流程继续办理。债权、职工清单、财产台账与历史会议档案随案保留。</p>
     {#if conversionError}<p class="head-note" role="alert">{conversionError}</p>{/if}
     <div class="case-actions">

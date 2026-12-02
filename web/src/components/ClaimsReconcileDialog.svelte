@@ -8,6 +8,8 @@
     CLAIM_NATURE_LABELS,
     CLAIM_OBJECTION_STATUS_LABELS,
     CLAIM_PROGRESS_LABELS,
+    SUPPLEMENT_FEE_STATUS_LABELS,
+    type SupplementFeeStatus,
     claimIdentityHint,
     formatClaimPortalTime,
     type ClaimItemDecision,
@@ -30,6 +32,11 @@
     loadSupplementTemplates,
     openClaimObjectionTargets,
     publishClaimDecision,
+    submitClaimDecisionDraft,
+    reviewClaimDecisionDraft,
+    saveSupplementFee,
+    registerClaimTransfer,
+    bindTransferredCreditor,
     registerClaimsConfirmation,
     reviewClaimObjection,
     saveFinding,
@@ -37,6 +44,8 @@
     sendSupplementRequest,
     type ClaimFollowUpState,
     type ClaimDecisionDraft,
+    type PendingClaimDecision,
+    type ClaimTransferRecord,
     type ClaimSupplement,
     type ReconAttachment,
     type ReconCategory,
@@ -68,6 +77,15 @@
   let selected = $state<ReconRow | null>(null);
   let actorName = $state("管理人");
   let isAdmin = $state(false);
+  let currentUserId = $state("");
+  let requirePartnerApproval = $state(false);
+  let decisionDrafts = $state<PendingClaimDecision[]>([]);
+  let transfers = $state<ClaimTransferRecord[]>([]);
+  let reviewComment = $state("");
+  let feeStatus = $state<SupplementFeeStatus>("unpaid");
+  let feeNote = $state("");
+  let transferForm = $state<{ name: string; subjectType: "enterprise" | "person"; identityCode: string; amount?: number; noticeDate: string; note: string } | null>(null);
+  let bindingCode = $state("");
   let filter = $state<"all" | ReconCategory>("all");
   let followUpFilter = $state<"all" | ClaimFollowUpState>("all");
   let followUp = $state<Awaited<ReturnType<typeof loadReconciliation>>["followUp"]>(new Map());
@@ -118,8 +136,13 @@
   const checkedRows = $derived(rows.filter((row) => row.submission_id && checkedIds.includes(row.submission_id)));
   const courtCandidates = $derived(rows.filter((row) => canConfirmClaim(row, openObjectionTargets)));
   const checkedForCourt = $derived(checkedRows.length > 0 && checkedRows.every((row) => canConfirmClaim(row, openObjectionTargets)));
-  const canPublish = $derived(isAdmin && selected?.portal_stage != null &&
+  const selectedDraft = $derived(decisionDrafts.find((draft) => idStr(draft.submission_id) === selected?.submission_id
+    && draft.version === (selected?.latest_decision?.version ?? 0) + 1));
+  const draftingLocked = $derived(requirePartnerApproval && selectedDraft?.status === "pending_approval" && selectedDraft.drafted_by !== currentUserId);
+  const selectedTransfers = $derived(transfers.filter((record) => idStr(record.roster_id) === selected?.roster_id));
+  const canDraft = $derived((requirePartnerApproval ? !!currentUserId : isAdmin) && selected?.portal_stage != null &&
     ["under_review", "decision_published", "objected", "litigation_pending"].includes(selected.portal_stage));
+  const canPublish = $derived(canDraft && isAdmin && !requirePartnerApproval);
   const nextStage = $derived(
     selected?.portal_stage === "submitted" ? "accepted"
       : selected?.portal_stage === "accepted" || selected?.portal_stage === "needs_info" ? "under_review" : null,
@@ -239,6 +262,11 @@
     supplementDueAt = "";
     supplementTemplateKey = "";
     reviewId = "";
+    reviewComment = "";
+    feeStatus = row.supplement_fee_status ?? "unpaid";
+    feeNote = row.supplement_fee_note ?? "";
+    transferForm = null;
+    bindingCode = "";
     resetDecision(row);
     const finding = findingFor(row);
     findingState = (finding?.state as typeof findingState) ?? "open";
@@ -246,7 +274,9 @@
   }
 
   function resetDecision(row: ReconRow | null) {
-    const decision = row?.latest_decision;
+    const draft = decisionDrafts.find((entry) => idStr(entry.submission_id) === row?.submission_id
+      && entry.version === (row?.latest_decision?.version ?? 0) + 1);
+    const decision = (requirePartnerApproval ? draft : undefined) ?? row?.latest_decision;
     confirmedPrincipal = decision?.confirmed_principal;
     confirmedInterest = decision?.confirmed_interest;
     confirmedPenalty = decision?.confirmed_penalty;
@@ -286,22 +316,92 @@
     if (cause.message.includes("unresolved objections")) return "选中申报中有待复核异议或未结诉讼，请刷新";
     if (cause.message.includes("court ruling: only published")) return "有申报已推进到其他状态，请刷新后重新选择";
     if (cause.message.includes("claim decision: version changed")) return "已有新的结论版本，请刷新后重试";
+    if (cause.message.includes("partner approval required")) return "案件已启用四眼复核，请先提交拟稿";
+    if (cause.message.includes("separate approver required")) return "请由另一名管理人负责人复核签发";
+    if (cause.message.includes("claim draft: submission changed")) return "申报已更新，请经办人重新核对并提交拟稿";
+    if (cause.message.includes("claim draft: invalid")) return "拟稿或案件进度已变化，请刷新后重试";
+    if (cause.message.includes("claim objection: revised decision required")) return "请先发布异议提出后的调整结论，再登记本次调整";
+    if (cause.message.includes("claim transfer: full")) return "请填写该户全部在册金额。部分转让需先拆分债权份额";
+    if (cause.message.includes("claim transfer: roster changed")) return "名册或受让人识别码已变化，请刷新后核对";
+    if (cause.message.includes("creditor_roster_identity_code_unique")) return "受让人识别码已在名册中，请先核对相关债权";
     if (cause.message.includes("claim decision: item coverage mismatch")) return "申报明细已变更，请刷新后逐笔审定";
     if (cause.message.includes("claim objection: invalid review")) return "当前申报进度与异议处理方式不匹配，请刷新";
     return /^(请|异议已更新|审查结论已有|部分申报状态已变更|未能)/u.test(cause.message) ? cause.message : fallback;
   }
 
   async function publishDecision() {
-    if (!selected?.submission_id || !canPublish || actionBusy) return;
+    if (!selected?.submission_id || !canDraft || actionBusy || (requirePartnerApproval && draftingLocked)) return;
     actionBusy = true;
     error = null;
     try {
-      await publishClaimDecision(getSurreal(), selected.submission_id, decisionDraft());
+      if (requirePartnerApproval) {
+        await submitClaimDecisionDraft(getSurreal(), selected.submission_id, decisionDraft(), currentUserId);
+        actionNotice = "已提交拟稿，待另一名管理人负责人复核签发";
+      } else {
+        await publishClaimDecision(getSurreal(), selected.submission_id, decisionDraft());
+      }
       await reload();
       resetDecision(selected);
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "发布结论失败，请核对填写内容");
+      error = actionError(cause, "未能保存审查结论，请核对填写内容");
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function reviewDraft(status: "approved" | "returned") {
+    if (!isAdmin || !selectedDraft || actionBusy) return;
+    actionBusy = true;
+    error = null;
+    try {
+      await reviewClaimDecisionDraft(getSurreal(), selectedDraft, status, reviewComment);
+      actionNotice = status === "approved" ? "已复核签发审查结论" : "拟稿已退回";
+      reviewComment = "";
+      await reload();
+      resetDecision(selected);
+      onupdated?.();
+    } catch (cause) {
+      error = actionError(cause, "拟稿复核失败，请刷新后重试");
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function updateFee() {
+    if (!isAdmin || !selected?.submission_id || actionBusy) return;
+    actionBusy = true;
+    error = null;
+    try {
+      await saveSupplementFee(getSurreal(), selected.submission_id, feeStatus, feeNote);
+      actionNotice = "已登记逾期补充申报审查费";
+      await reload();
+    } catch (cause) {
+      error = actionError(cause, "未能保存审查费状态");
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function submitTransfer(event: SubmitEvent) {
+    event.preventDefault();
+    if (!isAdmin || !selected?.roster_id || actionBusy) return;
+    actionBusy = true;
+    error = null;
+    try {
+      if (transferForm) {
+        await registerClaimTransfer(getSurreal(), selected, { ...transferForm, amount: transferForm.amount });
+        transferForm = null;
+        actionNotice = "转让已登记，旧申报链接及原收款账户已失效。请为受让人重新签发链接、核对收款账户并同步多维台账。";
+      } else {
+        await bindTransferredCreditor(getSurreal(), selected.roster_id, bindingCode);
+        bindingCode = "";
+        actionNotice = "受让人身份已绑定。请重新签发申报链接并核对收款账户。";
+      }
+      await reload();
+      onupdated?.();
+    } catch (cause) {
+      error = actionError(cause, "未能登记转让或绑定受让人，请核对名册");
     } finally {
       actionBusy = false;
     }
@@ -318,8 +418,13 @@
       supplements = data.supplements;
       objections = data.objections;
       followUp = data.followUp;
+      decisionDrafts = data.decisionDrafts;
+      transfers = data.transfers;
+      requirePartnerApproval = data.requirePartnerApproval;
       if (selected) {
-        selected = rows.find((r) => r.identity_code === selected!.identity_code) ?? null;
+        const { roster_id, identity_code } = selected;
+        selected = rows.find((row) => roster_id ? row.roster_id === roster_id : row.identity_code === identity_code) ?? null;
+        if (requirePartnerApproval) resetDecision(selected);
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -342,7 +447,7 @@
     try {
       await reviewClaimObjection(getSurreal(), objection, {
         status: reviewStatus, reply: managerReply, lawsuitCaseNo,
-        decision: reviewStatus === "adjusted" ? decisionDraft() : undefined,
+        decision: reviewStatus === "adjusted" && canPublish ? decisionDraft() : undefined,
       });
       reviewId = "";
       await reload();
@@ -521,6 +626,7 @@
       if (me) {
         actorName = me.displayName && !me.displayName.includes("@") ? me.displayName : "管理人";
         isAdmin = me.isAdmin;
+        currentUserId = me.id;
       }
     } catch {
       // actor 解析失败不阻塞加载，落库仍记录「管理人」。
@@ -833,7 +939,50 @@
             {:else}
               <p class="muted">{selected.submission_id ? "尚无重算快照。" : "无申报，不可重算。"}</p>
             {/if}
-            {#if selected.submission_id}
+            {#if selected.roster_id}
+            <div class="decision-box">
+              <h4>债权转让登记</h4>
+              {#each selectedTransfers as transfer}
+                <p>{transfer.notice_date} · {transfer.original_creditor_name} → {transfer.transferee_name} · ¥{fmtAmount(transfer.transfer_amount)}</p>
+              {/each}
+              {#if selected.transfer_identity_pending}
+                <p>受让人身份待绑定。绑定后请重新签发申报链接，并请受让人登记收款账户。</p>
+                {#if isAdmin}
+                  <form class="form-row" onsubmit={submitTransfer}>
+                    <label>受让人识别码<input required maxlength="128" autocomplete="off" bind:value={bindingCode} /></label>
+                    <button type="submit" class="secondary sm" disabled={actionBusy}>绑定受让人</button>
+                  </form>
+                {/if}
+              {:else if isAdmin}
+                {#if transferForm}
+                  <form class="decision-fields" onsubmit={submitTransfer}>
+                    <label>受让人名称<input required maxlength="512" bind:value={transferForm.name} /></label>
+                    <label>受让人主体<select bind:value={transferForm.subjectType}>
+                      <option value="enterprise">单位</option><option value="person">个人</option>
+                    </select></label>
+                    <label>受让人识别码（选填）<input maxlength="128" autocomplete="off" bind:value={transferForm.identityCode} /></label>
+                    <label>转让金额（元）<input required type="number" min="0.01" step="0.01" bind:value={transferForm.amount} /></label>
+                    <label>通知日期<input required type="date" bind:value={transferForm.noticeDate} /></label>
+                    <label>备注（选填）<input maxlength="1000" bind:value={transferForm.note} /></label>
+                    <p class="muted">完整转让该户在册债权。登记后请重新签发申报链接，并由受让人核对收款账户。</p>
+                    <div class="form-row">
+                      <button type="submit" class="primary sm" disabled={actionBusy}>确认登记转让</button>
+                      <button type="button" class="ghost sm" onclick={() => { transferForm = null; }} disabled={actionBusy}>取消</button>
+                    </div>
+                  </form>
+                {:else}
+                  <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => {
+                    transferForm = { name: "", subjectType: selected?.subject_type === "enterprise" ? "enterprise" : "person",
+                      identityCode: "", noticeDate: "", note: "",
+                      amount: selected?.latest_decision ? selected.latest_decision.confirmed_principal
+                        + selected.latest_decision.confirmed_interest + selected.latest_decision.confirmed_penalty : undefined };
+                  }}>登记债权转让</button>
+                {/if}
+              {/if}
+            </div>
+          {/if}
+
+          {#if selected.submission_id}
               <button type="button" class="ghost sm" disabled={recalcBusy || actionBusy} onclick={() => void recalcSelected()}>
                 <RefreshCw size={13} />{recalcBusy ? "重算中…" : "重新计算"}
               </button>
@@ -869,6 +1018,22 @@
 
             <h4>对外申报进度</h4>
             <p>{selected.portal_stage ? CLAIM_PROGRESS_LABELS[selected.portal_stage] : "未提交"}</p>
+            {#if selected.is_late_supplement}
+              <h4>逾期补充申报审查费（第 56 条）</h4>
+              {#if isAdmin}
+                <div class="form-row">
+                  <label>缴费状态<select bind:value={feeStatus}>
+                    {#each Object.entries(SUPPLEMENT_FEE_STATUS_LABELS) as [value, label] (value)}
+                      <option {value}>{label}</option>
+                    {/each}
+                  </select></label>
+                  <label>对外说明（选填）<input maxlength="1000" bind:value={feeNote} /></label>
+                  <button class="secondary sm" type="button" disabled={actionBusy} onclick={() => void updateFee()}>登记审查费</button>
+                </div>
+              {:else}
+                <p>{selected.supplement_fee_status ? SUPPLEMENT_FEE_STATUS_LABELS[selected.supplement_fee_status] : "待登记"}</p>
+              {/if}
+            {/if}
             {#if selected.latest_decision}
               {@const decision = selected.latest_decision}
               <div class="decision-box">
@@ -883,11 +1048,12 @@
                   合计确认 ¥{fmtAmount(decision.confirmed_principal + decision.confirmed_interest + decision.confirmed_penalty)} ·
                   未确认 ¥{fmtAmount(decision.unconfirmed_amount)}
                 </p>
+                {#if decision.approved_by}<p class="muted">已复核签发 · {fmtTime(decision.approved_at)} UTC</p>{/if}
                 {#if decision.reason}
                   <p class="muted">理由：{decision.reason}</p>
                 {/if}
                 {#if decision.temporary_voting_weight !== undefined}
-                  <p>法院临时表决权额 ¥{fmtAmount(decision.temporary_voting_weight)}{decision.temporary_voting_note ? ` · ${decision.temporary_voting_note}` : ""}</p>
+                  <p>临时无担保表决权总额 ¥{fmtAmount(decision.temporary_voting_weight)}{decision.temporary_voting_note ? ` · ${decision.temporary_voting_note}` : ""}</p>
                 {/if}
               </div>
             {/if}
@@ -897,8 +1063,13 @@
               </button>
             {/if}
 
-            {#if canPublish}
-              <h4>对外审查结论</h4>
+            {#if canDraft}
+              <h4>{requirePartnerApproval ? "管理人拟稿与复核签发" : "对外审查结论"}</h4>
+              {#if requirePartnerApproval && selectedDraft}
+                <p>{selectedDraft.status === "returned" ? "拟稿已退回" : `拟稿 v${selectedDraft.version} 待复核`}</p>
+                {#if selectedDraft.review_comment}<p>复核意见 · {selectedDraft.review_comment}</p>{/if}
+              {/if}
+              <fieldset class="decision-form" disabled={actionBusy || draftingLocked}>
               {#if decisionsByItem.length}
                 <label class="choice"><input type="checkbox" bind:checked={useItemDecisions} />逐笔审定</label>
               {/if}
@@ -929,12 +1100,24 @@
                   <label>未确认金额 <input type="number" min="0" step="0.01" bind:value={unconfirmedAmount} /></label>
                 </div>
               {/if}
-              <label>法院核定临时表决权额（第 59 条）<input type="number" min="0" step="0.01" bind:value={temporaryVotingWeight} /></label>
+              <label>临时无担保表决权总额（第 59 条）<input type="number" min="0" step="0.01" bind:value={temporaryVotingWeight} /></label>
+              <p class="muted">填写大于零的金额时，以该户核定的无担保临时表决权总额计票。重整普通债权组同步采用该金额，有财产担保部分按相应分组计票。</p>
               <label>临时表决权依据（选填）<input maxlength="4000" bind:value={temporaryVotingNote} /></label>
               <label>对外理由 <textarea rows="3" maxlength="4000" bind:value={decisionReason}></textarea></label>
-              <button type="button" class="primary sm" disabled={actionBusy || !decisionReason.trim() || (reviewId !== "" && reviewStatus === "adjusted")} onclick={() => void publishDecision()}>
-                发布新版本
-              </button>
+              {#if !draftingLocked}
+                <button type="button" class="primary sm" disabled={!decisionReason.trim() || (canPublish && reviewId !== "" && reviewStatus === "adjusted")} onclick={() => void publishDecision()}>
+                  {requirePartnerApproval ? "提交拟稿复核" : "发布新版本"}
+                </button>
+              {/if}
+              </fieldset>
+              {#if requirePartnerApproval && isAdmin && selectedDraft?.status === "pending_approval"}
+                <label>复核意见（退回必填）<textarea rows="2" maxlength="4000" bind:value={reviewComment}></textarea></label>
+                <div class="form-row">
+                  <button class="primary sm" type="button" disabled={actionBusy || !draftingLocked} onclick={() => void reviewDraft("approved")}>复核签发</button>
+                  <button class="secondary sm" type="button" disabled={actionBusy || !reviewComment.trim()} onclick={() => void reviewDraft("returned")}>退回拟稿</button>
+                </div>
+                {#if !draftingLocked}<p class="muted">请由另一名管理人负责人复核签发。</p>{/if}
+              {/if}
             {/if}
 
             <h4>异议复核与确权诉讼（第 58 条）</h4>
@@ -953,7 +1136,9 @@
                     <label>处理方式<select bind:value={reviewStatus}>
                       {#if canReview}
                         <option value="upheld">维持原结论</option>
-                        {#if canPublish}<option value="adjusted">采纳并发布调整结论</option>{/if}
+                        {#if selected.latest_decision}
+                          <option value="adjusted">{requirePartnerApproval ? "按已签发结论登记调整" : "采纳并发布调整结论"}</option>
+                        {/if}
                         <option value="withdrawn">登记异议撤回</option>
                       {/if}
                       {#if canRegisterLawsuit}
@@ -964,7 +1149,10 @@
                     {#if reviewStatus === "litigation_pending" || lawsuitCaseNo}
                       <label>确权诉讼案号<input maxlength="256" bind:value={lawsuitCaseNo} /></label>
                     {/if}
-                    {#if reviewStatus === "adjusted"}<p class="muted">填写上方调整后结论，保存时一并发布。</p>{/if}
+                    {#if reviewStatus === "adjusted"}
+                      <p class="muted">{requirePartnerApproval ? "请先完成调整结论的拟稿和复核签发，再登记异议处理结果。"
+                        : "填写上方调整后结论，保存时一并发布。"}</p>
+                    {/if}
                     <div class="form-row">
                       <button type="button" class="primary sm" disabled={actionBusy} onclick={() => void reviewObjection(objection)}>保存异议处理</button>
                       <button type="button" class="ghost sm" disabled={actionBusy} onclick={() => { reviewId = ""; }}>取消</button>
@@ -1073,6 +1261,7 @@
 {/if}
 
 <style>
+  .decision-form { border: 0; margin: 0; padding: 0; min-width: 0; display: grid; gap: 8px; }
   .batch { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); }
   .batch summary { cursor: pointer; font-weight: 650; padding: 6px 0; }
   .batch .form-row { flex-wrap: wrap; }
