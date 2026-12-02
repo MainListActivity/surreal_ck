@@ -37,6 +37,15 @@ macOS 双架构与 Windows 的原生候选探针、真实 Transfer、子进程�
 
 Rust 1.97+，建议使用固定工具链。NSH CLI 0.4.0。
 
+本机磁盘有限时，所有本地 cargo 命令改走防护脚本：所有 worktree 共用一个编译目录（默认 `~/.cache/surreal-ck/nsh-target`），本地只保留行号调试信息并关闭增量编译，剩余空间低于 `NSH_MIN_FREE_GB`（默认 8G）拒绝编译，编译目录超过 `NSH_MAX_TARGET_GB`（默认 12G）自动清理。只用环境变量覆盖本地构建，不改 `Cargo.toml`，CI 与发布构建不受影响。
+
+```sh
+scripts/native-client/cargo-guarded.sh test --manifest-path native-client/Cargo.toml --lib --tests
+scripts/native-client/cargo-guarded.sh run --manifest-path native-client/Cargo.toml --features desktop
+# 改界面后截取四个主页面（明/暗 + 窄屏）做对比
+scripts/native-client/nsh-screenshots.sh /tmp/nsh-shots
+```
+
 ```sh
 cargo test --manifest-path native-client/Cargo.toml --lib --tests
 cargo clippy --manifest-path native-client/Cargo.toml --lib --tests -- -D warnings

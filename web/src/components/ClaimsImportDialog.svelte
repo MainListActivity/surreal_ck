@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
     describeClaimsFieldSpec,
@@ -17,6 +18,8 @@
     parseRosterWorkbook,
   } from "../lib/claims-excel-import";
   import { getSurreal } from "../lib/surreal";
+  import { listLedgerSheets, readSheetAsCsv, type LedgerSheetOption } from "../lib/claims-sheet-source";
+  import { onMount } from "svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
 
   let {
@@ -49,6 +52,18 @@
   let lastKind = $state<ImportKind | null>(null);
   let pending = $state<PendingImport | null>(null);
   let mappingError = $state<string | null>(null);
+  let ledgerSheets = $state<LedgerSheetOption[]>([]);
+  let sourceSheetId = $state("");
+
+  onMount(() => {
+    // 台账表列表只用于「从台账表带入名册」；读取失败时保留文件导入，不打断弹窗。
+    listLedgerSheets(getSurreal())
+      .then((sheets) => {
+        ledgerSheets = sheets;
+        sourceSheetId = sheets.find((sheet) => /债权人/u.test(sheet.label))?.id ?? sheets[0]?.id ?? "";
+      })
+      .catch((cause: unknown) => console.warn("读取台账表列表失败", cause));
+  });
 
   const rosterFields = Object.entries(ROSTER_FIELD_SPEC.labels);
   const ledgerFields = Object.entries(LEDGER_FIELD_SPEC.labels);
@@ -62,12 +77,37 @@
   /** 解析文件并给出建议映射；不直接导入，先让用户确认列映射。 */
   async function prepareImport(kind: ImportKind, file: File | undefined) {
     if (!file || busy) return;
+    try {
+      await prepareSource(kind, file.name, () => file.arrayBuffer());
+    } finally {
+      if (kind === "roster" && rosterInput) rosterInput.value = "";
+      if (kind === "ledger" && ledgerInput) ledgerInput.value = "";
+    }
+  }
+
+  /** 把台账表的行转成 CSV，走与上传文件完全相同的映射确认与校验流程。 */
+  async function prepareFromSheet() {
+    const sheet = ledgerSheets.find((item) => item.id === sourceSheetId);
+    if (!sheet || busy) return;
+    busy = true;
+    try {
+      await prepareSource("roster", `台账「${sheet.workbookName ? `${sheet.workbookName} / ` : ""}${sheet.label}」`, async () => {
+        const { data, rowCount } = await readSheetAsCsv(getSurreal(), sheet);
+        if (rowCount === 0) throw new Error(`「${sheet.label}」还没有数据行。`);
+        return data;
+      });
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function prepareSource(kind: ImportKind, fileName: string, load: () => Promise<ArrayBuffer>) {
     error = null;
     lastResult = null;
     mappingError = null;
     pending = null;
     try {
-      const data = await file.arrayBuffer();
+      const data = await load();
       const headers = kind === "roster"
         ? parseRosterWorkbook(data)[0] ?? []
         : parseLedgerWorkbook(data)[0] ?? [];
@@ -83,12 +123,9 @@
       detection.sourceTargets.forEach((field, index) => {
         choice[index] = field;
       });
-      pending = { kind, fileName: file.name, data, headers, detection, choice };
+      pending = { kind, fileName, data, headers, detection, choice };
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
-    } finally {
-      if (kind === "roster" && rosterInput) rosterInput.value = "";
-      if (kind === "ledger" && ledgerInput) ledgerInput.value = "";
     }
   }
 
@@ -157,6 +194,8 @@
     class="dialog"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-import-title"
     onclick={(event) => event.stopPropagation()}
   >
@@ -203,6 +242,22 @@
           <Upload size={14} />{busy && lastKind === "roster" ? "导入中…" : "导入名册"}
         </button>
       </div>
+      {#if ledgerSheets.length}
+        <div class="sheet-source">
+          <label for="claims-roster-sheet">或从工作区台账表带入</label>
+          <div class="actions">
+            <select id="claims-roster-sheet" bind:value={sourceSheetId} disabled={busy}>
+              {#each ledgerSheets as sheet (sheet.id)}
+                <option value={sheet.id}>{sheet.workbookName ? `${sheet.workbookName} / ` : ""}{sheet.label}</option>
+              {/each}
+            </select>
+            <button type="button" class="secondary-btn" disabled={busy || !sourceSheetId} onclick={() => void prepareFromSheet()}>
+              <FileSpreadsheet size={14} />从台账表带入
+            </button>
+          </div>
+          <p class="requirements-note">读取所选表的数据后，同样需要确认列映射并逐行校验，不会修改台账本身。</p>
+        </div>
+      {/if}
     </section>
 
     <section class="panel">
@@ -229,7 +284,7 @@
       <section class="panel mapping">
         <h3>列映射确认 · {pending.kind === "roster" ? "债权人名册" : "企业账面"}</h3>
         <p class="requirements-note">
-          文件：{pending.fileName}。请确认每个来源列对应的官方字段；不需要的列选「忽略此列」。
+          来源：{pending.fileName}。请确认每个来源列对应的官方字段；不需要的列选「忽略此列」。
           {pending.detection.exact ? "当前表头与官方字段完全一致。" : "当前表头与官方字段不完全一致，请核对下表。"}
         </p>
         <table class="mapping-table">
@@ -328,8 +383,8 @@
     width: min(620px, 100%);
     max-height: calc(100vh - 48px);
     overflow: auto;
-    background: var(--surface, #fff);
-    color: var(--text-1, #0f172a);
+    background: var(--surface);
+    color: var(--text-1);
     border-radius: 16px;
     box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
     padding: 20px 22px 22px;
@@ -361,13 +416,13 @@
     margin: 0;
     font-size: 13px;
     line-height: 1.5;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
   .panel {
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 12px 14px;
-    background: var(--surface-2, #f8fafc);
+    background: var(--surface-2);
   }
   .actions {
     display: flex;
@@ -382,13 +437,34 @@
     padding-left: 18px;
     font-size: 12px;
     line-height: 1.6;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
+  .sheet-source {
+    display: grid;
+    gap: 6px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed var(--border);
+  }
+  .sheet-source label { color: var(--text-2); font-size: 13px; font-weight: 600; }
+  .sheet-source select {
+    min-width: 0;
+    flex: 1 1 14rem;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--border-dark);
+    border-radius: var(--radius-control);
+    background: var(--surface-2);
+    color: var(--text-1);
+    font: inherit;
+    font-size: 13px;
+  }
+  .sheet-source select:focus-visible { outline: none; border-color: var(--primary); box-shadow: var(--focus-ring); }
   .requirements-note {
     margin: 8px 0 0;
     font-size: 12px;
     line-height: 1.55;
-    color: var(--text-3, #64748b);
+    color: var(--text-3);
   }
   .mapping-table {
     width: 100%;
@@ -399,23 +475,23 @@
   .mapping-table th,
   .mapping-table td {
     padding: 5px 6px;
-    border-bottom: 1px solid var(--border, #e2e8f0);
+    border-bottom: 1px solid var(--border);
     text-align: left;
   }
   .mapping-table th {
-    color: var(--text-3, #64748b);
+    color: var(--text-3);
     font-weight: 600;
   }
   .source-header {
-    color: var(--text-3, #64748b);
+    color: var(--text-3);
     font-style: normal;
   }
   .mapping-table select {
     width: 100%;
     padding: 5px 6px;
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
-    background: var(--surface, #fff);
+    background: var(--surface);
   }
   a.secondary,
   button.primary,
@@ -433,19 +509,19 @@
   }
   a.secondary {
     padding: 7px 10px;
-    background: #fff;
-    border-color: var(--border, #e2e8f0);
-    color: var(--text-1, #0f172a);
+    background: var(--surface-2);
+    border-color: var(--border);
+    color: var(--text-1);
   }
   button.secondary-btn {
     padding: 7px 12px;
     background: transparent;
-    border-color: var(--border, #e2e8f0);
-    color: var(--text-1, #0f172a);
+    border-color: var(--border);
+    color: var(--text-1);
   }
   button.primary {
     padding: 7px 12px;
-    background: #0f766e;
+    background: var(--primary);
     color: #fff;
   }
   button.primary:disabled,
@@ -458,12 +534,12 @@
   button.icon-btn {
     padding: 6px;
     background: transparent;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
   }
   button.open-btn {
     justify-content: center;
     padding: 9px 12px;
-    background: #0f172a;
+    background: var(--text-1);
     color: #fff;
   }
   .status {
@@ -471,7 +547,7 @@
     line-height: 1.45;
     padding: 10px 12px;
     border-radius: 10px;
-    background: #ecfdf5;
+    background: var(--success-bg);
     color: #065f46;
   }
   .status.partial {
@@ -479,14 +555,14 @@
     color: #9a3412;
   }
   .status.error {
-    background: #fef2f2;
+    background: var(--error-bg);
     color: #991b1b;
   }
   .rejects {
     margin: 0;
     padding-left: 18px;
     font-size: 12px;
-    color: var(--text-2, #475569);
+    color: var(--text-2);
     max-height: 160px;
     overflow: auto;
   }

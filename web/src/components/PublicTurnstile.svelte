@@ -35,3 +35,13 @@
   <button type="button" class="secondary" onclick={() => handle?.retry()}>重试</button>
 {/if}
 {#if import.meta.env.PROD && !sitekey}<p role="alert">安全验证暂未配置。</p>{/if}
+
+<style>
+  [role="alert"] { margin: 0; color: var(--error); font-size: var(--fs-sm); }
+  .secondary {
+    display: inline-flex; width: fit-content; min-height: 32px; align-items: center; padding: 0 12px;
+    border: 1px solid var(--border-dark); border-radius: var(--radius-control);
+    background: var(--surface-2); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600;
+  }
+  .secondary:hover { background: var(--surface); }
+</style>

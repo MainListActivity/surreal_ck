@@ -113,9 +113,9 @@
   });
 </script>
 
-<section aria-label="会议表决">
-  <h2>会议表决</h2>
-  {#if !ended}<button disabled={!!busy} onclick={requestRefresh}>刷新表决</button>{/if}
+<section class="ui-native polls" aria-label="会议表决">
+  <header class="polls-head"><h2>会议表决</h2>
+  {#if !ended}<button class="refresh" disabled={!!busy} onclick={requestRefresh}>刷新表决</button>{/if}</header>
   {#if !polls && !loadError}<p role="status">正在加载表决…</p>{/if}
   {#if loadError}<p role="alert">{loadError}</p>{/if}
   {#if actionError}<p role="alert">{actionError}</p>{/if}
@@ -124,11 +124,11 @@
     {@const editable = canCastRosterBallot(poll, now, ended)}
     <article>
       <h3>{poll.title}</h3>
-      <p>{ended || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"} · {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
-      <p>截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      <p class="meta"><span class="tag" class:open={!(ended || isPollClosed(poll.deadline, now))}>{ended || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"}</span> {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
+      <p class="meta">截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <details><summary>议题版本</summary><code>{poll.version}</code></details>
       {#if poll.ballot}
-        <p role="status">表决已记入：{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
+        <p class="recorded" role="status">表决已记入：{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
         <p>提交时间（北京时间）<time datetime={poll.ballot.at}>{formatBeijingTime(poll.ballot.at)}</time></p>
         <p>回执编号 <code>{poll.ballot.receiptNo}</code></p>
         {#if poll.ballot.note}<p>书面意见：{poll.ballot.note}</p>{/if}
@@ -144,13 +144,13 @@
               </select>
             </label>
             <label>书面异议或意见（选填）<textarea bind:value={draft.note} disabled={!!busy}></textarea></label>
-            <div>
-              <button disabled={!!busy || !draft.option}>确认提交</button>
+            <div class="actions">
+              <button class="primary" disabled={!!busy || !draft.option}>确认提交</button>
               <button type="button" disabled={!!busy} onclick={() => { delete drafts[poll.id]; }}>取消</button>
             </div>
           </form>
         {:else}
-          <button disabled={!!busy} onclick={() => edit(poll)}>{poll.ballot ? "修改表决" : "填写表决"}</button>
+          <button class="primary" disabled={!!busy} onclick={() => edit(poll)}>{poll.ballot ? "修改表决" : "填写表决"}</button>
         {/if}
       {/if}
     </article>
@@ -160,9 +160,21 @@
 </section>
 
 <style>
-  section, article, form, label { display: grid; gap: 0.5rem; }
-  article { padding: 0.75rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
-  code { overflow-wrap: anywhere; }
-  button, select, textarea { padding: 0.45rem 0.6rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
-  button { justify-self: start; }
+  .polls { display: grid; gap: 0.75rem; }
+  .polls-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-top: 0.5rem; }
+  article, form, label { display: grid; gap: 0.5rem; }
+  article { gap: 0.6rem; padding: 1.1rem 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
+  article > :global(button) { justify-self: start; }
+  p { margin: 0; color: var(--text-1); font-size: var(--fs-md); }
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; color: var(--text-3); font-size: var(--fs-sm); }
+  .tag { padding: 0.05rem 0.55rem; border-radius: var(--radius-pill); background: var(--soft); color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
+  .tag.open { background: var(--success-bg); color: var(--success); }
+  .recorded { padding: 0.55rem 0.8rem; border-radius: var(--radius-control); background: var(--primary-light); color: var(--primary-hover); font-weight: 650; }
+  details { color: var(--text-3); font-size: var(--fs-sm); }
+  summary { cursor: pointer; }
+  code { overflow-wrap: anywhere; font-size: var(--fs-sm); }
+  form { gap: 0.85rem; padding-top: 0.75rem; border-top: 1px dashed var(--border); }
+  label { color: var(--text-1); font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+  @media (pointer: coarse), (max-width: 640px) { .polls :global(button) { min-height: 44px; } }
 </style>

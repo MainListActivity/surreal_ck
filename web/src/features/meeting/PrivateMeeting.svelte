@@ -296,7 +296,7 @@
 
 <svelte:window ononline={() => void refreshLease()} onpagehide={disconnect} />
 
-<div class="private-meeting" data-testid="private-meeting">
+<div class="ui-native private-meeting" data-testid="private-meeting">
   <header>
     <h2>{rosterManaged ? "名册会议主持席" : "私有大会"}</h2>
     <button onclick={() => { disconnect(); onback(); }}>{rosterManaged ? "关闭主持席" : "返回团队内部会议"}</button>
@@ -312,7 +312,7 @@
       }} /> 我已知情并确认进入录制会议</label>
     {:else}
     {#if rosterManaged}
-      <button disabled={busy} onclick={() => void run(() => enter(initialRoom))}>连接主持席</button>
+      <button class="primary" disabled={busy} onclick={() => void run(() => enter(initialRoom))}>连接主持席</button>
     {:else}
     <p>媒体由公司私有节点转发，仅获邀请的工作区成员可进入。默认关闭录制。</p>
     {#if maxSeats > 0}
@@ -322,12 +322,12 @@
         await enter(created.id);
       }); }}>
         <label>预计参会人数 <input type="number" min="1" max={maxSeats} required bind:value={seats} /></label>
-        <button disabled={busy}>创建私有大会</button>
+        <button class="primary" disabled={busy}>创建私有大会</button>
       </form>
     {/if}
     <form onsubmit={(event) => { event.preventDefault(); void run(() => enter(inputId.trim())); }}>
       <label>大会编号 <input required bind:value={inputId} autocomplete="off" /></label>
-      <button disabled={busy}>加入大会</button>
+      <button class="primary" disabled={busy}>加入大会</button>
     </form>
     {/if}
     {/if}
@@ -370,7 +370,7 @@
       {#if role !== "listener" && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function"}
         <button disabled={busy || audioOnly} onclick={() => device("screen")}>{screen ? "停止共享" : "共享屏幕"}</button>
       {/if}
-      <button onclick={disconnect}>离开</button>
+      <button class="danger" onclick={disconnect}>离开</button>
       {#if role === "host" && !rosterManaged}
         <button disabled={busy} onclick={() => void run(async () => { await meetingSfuApi.end(roomId); disconnect(); })}>结束大会</button>
       {/if}
@@ -438,15 +438,13 @@
 </div>
 
 <style>
-  .recording { position: sticky; top: 0; z-index: 1; margin: 0; padding: 0.5rem; background: #a40018; color: white; }
-  .private-meeting { display: grid; gap: 1rem; padding: 1.25rem; border: 1px solid var(--border, #bbb); border-radius: 0.75rem; }
-  header, form, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.75rem; }
-  header { justify-content: space-between; }
+  .recording { position: sticky; top: 0.5rem; z-index: 2; display: flex; width: fit-content; align-items: center; gap: 0.5rem; margin: 0; padding: 0.4rem 0.85rem; border-radius: var(--radius-pill); background: #a40018; color: #fff; font-size: var(--fs-sm); font-weight: 650; box-shadow: var(--shadow-md); }
+  .private-meeting { display: grid; gap: 1rem; padding: 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
+  .private-meeting > :global(*) { min-width: 0; }
+  header, form, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; }
+  header { justify-content: space-between; padding-bottom: 0.75rem; border-bottom: 1px solid var(--border); }
   label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
-  button, input, select { padding: 0.45rem 0.7rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
-  button[aria-pressed="true"] { font-weight: 700; }
-  button:disabled { opacity: 0.5; }
-  video { width: 100%; background: #141414; max-height: 65vh; }
-  li { margin-block: 0.4rem; }
-  [role="alert"] { color: var(--danger, #b22); }
+  video { width: 100%; max-height: 65vh; border-radius: var(--radius-card); background: var(--ink); }
+  ul { margin: 0; padding-left: 1.1rem; }
+  li { margin-block: 0.4rem; color: var(--text-2); }
 </style>

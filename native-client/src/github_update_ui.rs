@@ -2,6 +2,7 @@
 //! 版本与 SHA-256 只来自 GitHub API；第三方代理只承载安装包字节。
 //! 预览版只下载并校验，安装由用户手动完成，绝不把下载成功称为升级成功。
 use crate::ui;
+use nsh_base::theme;
 use nsh_core::prelude::*;
 use surreal_ck_native_updater::github::{
     self, CheckReport, Downloaded, GithubAsset, Source, UpdateCheckError,
@@ -73,12 +74,25 @@ pub fn GithubUpdatePanel() -> impl IntoElement {
     let busy = signal(false);
     let view_state = signal(UpdateView::default());
     view()
-        .gap_2()
-        .child(text("软件更新").text_size(px(18.0)))
-        .child(text(UpdateView::local_line()))
-        .child(text(move || view_state.get().remote_line()))
-        .child(text(INSTALL_MODE))
-        .child(text("下载来源"))
+        .gap_3()
+        .child(
+            text("软件更新")
+                .text_size(px(16.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(move || theme().foreground),
+        )
+        // 版本与安装方式：三行事实信息，放在浅底信息块里与操作区分开。
+        .child(
+            view()
+                .gap_1()
+                .p_3()
+                .rounded(px(8.0))
+                .bg(move || theme().muted)
+                .child(fact(UpdateView::local_line))
+                .child(fact(move || view_state.get().remote_line()))
+                .child(fact(|| INSTALL_MODE.to_owned())),
+        )
+        .child(ui::section_label("下载来源"))
         .child(
             view()
                 .flex_row()
@@ -97,7 +111,13 @@ pub fn GithubUpdatePanel() -> impl IntoElement {
                 )),
         )
         .child(ui::note(|| SOURCE_NOTE.to_owned()))
-        .child(text(move || view_state.get().result).test_id("update-result"))
+        .child(
+            text(move || view_state.get().result)
+                .test_id("update-result")
+                .text_size(px(14.0))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(move || theme().foreground),
+        )
         .child(
             view()
                 .flex_row()
@@ -152,6 +172,13 @@ pub fn GithubUpdatePanel() -> impl IntoElement {
                     },
                 )),
         )
+}
+
+/// 信息块中的一行事实。
+fn fact(content: impl Fn() -> String + 'static) -> impl IntoElement {
+    text(content)
+        .text_size(px(13.0))
+        .text_color(move || theme().foreground)
 }
 
 #[cfg(test)]

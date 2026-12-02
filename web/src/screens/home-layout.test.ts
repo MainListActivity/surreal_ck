@@ -107,15 +107,18 @@ describe("HR-02 首页搜索状态提升", () => {
 });
 
 describe("HR-05 首页快捷操作与 AI 入口", () => {
-  test("HomeScreen 渲染快捷操作卡片，空白工作簿、CSV/XLSX 与债权对账导入都有可用入口", () => {
+  test("HomeScreen 渲染快捷操作卡片，空白工作簿、CSV/XLSX 有入口，债权工具按办案步骤进入", () => {
     const home = readScreen("HomeScreen.svelte");
+    const workflow = readFileSync(new URL("../lib/case-workflow.ts", import.meta.url), "utf8");
 
     expect(home).toContain('class="quick-actions"');
     expect(home).toContain("空白工作簿");
     expect(home).toContain("从模板创建");
     expect(home).toContain("导入文件");
-    expect(home).toContain("债权对账导入");
-    expect(home).toContain("债权人填报链接");
+    expect(workflow).toContain("导入名册");
+    expect(workflow).toContain("签发填报链接");
+    expect(home).toContain('if (action === "import") claimsImportOpen = true;');
+    expect(home).toContain('else if (action === "tokens") claimsTokenOpen = true;');
     expect(home).toContain("<ClaimsImportDialog");
     expect(home).toContain("<ClaimsTokenDialog");
     expect(home).not.toContain("导入文件功能尚未迁移");

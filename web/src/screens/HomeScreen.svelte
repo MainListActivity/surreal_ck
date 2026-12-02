@@ -23,7 +23,7 @@
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
-  import { currentUserDisplayName } from "../lib/display-name";
+  import { currentUserDisplayName, editableDisplayName } from "../lib/display-name";
   import { canWriteSharedStructure as canWriteSharedStructureFn, isWorkspaceAdmin } from "../lib/permissions.svelte";
   import { getConnectionState, getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { getSurreal } from "../lib/surreal";
@@ -56,6 +56,10 @@
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { createXlsxParseTask } from "../lib/xlsx-parse-task";
   import { workspacePath } from "../lib/route";
+  import { caseWorkflowSteps, type CaseStepAction } from "../lib/case-workflow";
+  import { createBrowserNavigate } from "../lib/browser-navigate";
+
+  const navigateInApp = createBrowserNavigate(window);
 
   // workspace 首页：真实 workbook 列表（直连 SurrealDB）+ quick actions。
   // 跨 workspace 隔离靠 db 边界，列表查询不带鉴权过滤；写权限由 access 类型卡死，
@@ -111,6 +115,9 @@
   const connectionDot = $derived(connectionDotPresentation(connectionState));
   const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || "当前工作区");
   const userName = $derived(currentUserDisplayName(currentUser, "你"));
+  // 没有设置称呼时只显示问候语，不把邮箱前缀当名字。
+  const hasChosenName = $derived(!!(editableDisplayName(currentUser?.displayName)
+    || editableDisplayName(currentUser?.oidcDisplayName) || editableDisplayName(currentUser?.name)));
   const currentUserId = $derived(currentUser?.subject ? `user:${currentUser.subject}` : currentUser?.email);
   const filteredWorkbooks = $derived(
     filterHomeWorkbooks(workbooksStore.workbooks, { query, tab, currentUserId, pinnedIds }),
@@ -121,14 +128,33 @@
       : filteredWorkbooks,
   );
   const totalCount = $derived(workbooksStore.workbooks.length);
+  const hasBankruptcyTemplate = $derived(workbookTemplatesStore.templates.some(({ key }) => key === "bankruptcy-claims"));
   const caseOverview = $derived.by(() => {
     if (!caseProgress || caseProgress.slug !== workspace?.slug) return null;
     const { progress } = caseProgress;
     const hasCaseData = progress.publishedAnnouncements > 0 || progress.rosterSize > 0 || progress.externalSubmitted > 0
       || progress.publishedDecisions > 0 || progress.rosterMeetingCount > 0;
-    const hasBankruptcyTemplate = workbookTemplatesStore.templates.some(({ key }) => key === "bankruptcy-claims");
     return hasCaseData || hasBankruptcyTemplate ? progress : null;
   });
+  const showCaseWorkflow = $derived(!!workspace?.slug && (!!caseOverview || hasBankruptcyTemplate));
+  const caseSteps = $derived(caseOverview ? caseWorkflowSteps(caseOverview) : []);
+  const isAdmin = $derived(workspace?.role === "admin");
+
+  function caseActionDisabled(action: CaseStepAction): boolean {
+    if (action === "announcements") return false;
+    if (action === "meeting") return !isAdmin;
+    return !canWriteSharedStructure;
+  }
+
+  function runCaseAction(action: CaseStepAction): void {
+    if (caseActionDisabled(action)) return;
+    if (action === "import") claimsImportOpen = true;
+    else if (action === "announcements") creditorAnnouncementsOpen = true;
+    else if (action === "tokens") claimsTokenOpen = true;
+    else if (action === "reconcile") claimsReconcileOpen = true;
+    else if (action === "interest") claimsInterestOpen = true;
+    else if (workspace?.slug) navigateInApp(`${workspacePath(workspace.slug, "meeting")}?roster=1`);
+  }
 
   // templateRef → 模板的解析：类型语义只活在 workbook_template 数据里，这里按引用查回模板，
   // 卡片展示（图标 / 强调色 / 类型名）全部由模板派生，前端不硬编码类型。
@@ -261,7 +287,7 @@
   <div class="content">
     <header class="page-head">
       <div class="head-text">
-        <p class="hello">{greeting}，{userName} 👋</p>
+        <p class="hello">{hasChosenName ? `${greeting}，${userName}` : greeting} 👋</p>
         <h1>
           <button type="button" class="workspace-title" onclick={() => onworkspaceclick?.()}>
             {workspaceName}
@@ -298,34 +324,41 @@
     </header>
 
     {#if !query}
-      {#if caseOverview && workspace?.slug}
-        <section class="case-overview" aria-labelledby="case-overview-title">
-          <div class="case-overview-header">
-            <h2 id="case-overview-title">案件阶段进度概览</h2>
-            <nav class="case-links" aria-label="案件管理快捷入口">
-              <button type="button" onclick={() => (creditorAnnouncementsOpen = true)}>债权人公告</button>
-              <button type="button" disabled={!canWriteSharedStructure} onclick={() => (claimsReconcileOpen = true)}>债权对账</button>
-              {#if workspace.role === "admin"}
-                <a href={`${workspacePath(workspace.slug, "meeting")}?roster=1`}>名册会议管理</a>
-              {/if}
-            </nav>
-          </div>
-          <dl class="case-metrics">
-            <div><dt>已发布公告</dt><dd>{caseOverview.publishedAnnouncements} 份</dd></div>
-            <div>
-              <dt>申报截止日期</dt>
-              <dd>
-                {#if caseOverview.latestFilingDeadline}
-                  <time datetime={caseOverview.latestFilingDeadline}>{caseOverview.latestFilingDeadline}</time>
-                {:else}
-                  待公布
-                {/if}
-              </dd>
-            </div>
-            <div><dt>已提交申报</dt><dd>{caseOverview.externalSubmitted} 户</dd></div>
-            <div><dt>待审查 / 已公布结论</dt><dd>{caseOverview.pendingDecision} / {caseOverview.publishedDecisions} 笔</dd></div>
-            <div><dt>开放中正式会议</dt><dd>{caseOverview.openRosterMeetingCount} 场</dd></div>
-          </dl>
+      {#if showCaseWorkflow}
+        <section class="case-flow" aria-labelledby="case-flow-title">
+          <header class="case-flow-header">
+            <h2 id="case-flow-title">案件办理</h2>
+            {#if caseOverview}
+              <p>已提交申报 {caseOverview.externalSubmitted} 户 · 开放中正式会议 {caseOverview.openRosterMeetingCount} 场</p>
+            {:else}
+              <p>正在读取案件进度…</p>
+            {/if}
+          </header>
+          {#if caseSteps.length}
+            <ol class="case-steps">
+              {#each caseSteps as step, index (step.key)}
+                <li class={`case-step ${step.state}`} aria-current={step.state === "current" ? "step" : undefined}>
+                  <span class="step-index" aria-hidden="true">{step.state === "done" ? "✓" : index + 1}</span>
+                  <div class="step-body">
+                    <strong>{step.title}</strong>
+                    <span class="step-metric">{step.metric}</span>
+                    {#if step.state === "current"}<span class="step-hint">{step.hint}</span>{/if}
+                  </div>
+                  <div class="step-actions">
+                    <button type="button" class={step.state === "current" ? "step-btn primary" : "step-btn"}
+                      disabled={caseActionDisabled(step.primary.action)}
+                      title={caseActionDisabled(step.primary.action) ? "需要管理员权限" : undefined}
+                      onclick={() => runCaseAction(step.primary.action)}>{step.primary.label}</button>
+                    {#if step.secondary}
+                      {@const secondary = step.secondary}
+                      <button type="button" class="step-btn ghost" disabled={caseActionDisabled(secondary.action)}
+                        onclick={() => runCaseAction(secondary.action)}>{secondary.label}</button>
+                    {/if}
+                  </div>
+                </li>
+              {/each}
+            </ol>
+          {/if}
         </section>
       {/if}
       <div class="quick-actions">
@@ -367,69 +400,6 @@
             <small>{canWriteSharedStructure ? "Excel / CSV · 自动识别字段" : "需要管理员权限"}</small>
           </span>
         </button>
-        <button
-          type="button"
-          class="qa qa-neutral"
-          onclick={() => (claimsImportOpen = true)}
-          disabled={!canWriteSharedStructure}
-        >
-          <span class="qa-icon"><Scale size={21} /></span>
-          <span class="qa-text">
-            <strong>债权对账导入</strong>
-            <small>{canWriteSharedStructure ? "名册 / 账面模板与逐行校验" : "需要管理员权限"}</small>
-          </span>
-        </button>
-        <button
-          type="button"
-          class="qa qa-neutral"
-          onclick={() => (claimsTokenOpen = true)}
-          disabled={!canWriteSharedStructure}
-        >
-          <span class="qa-icon"><Link2 size={21} /></span>
-          <span class="qa-text">
-            <strong>债权人填报链接</strong>
-            <small>{canWriteSharedStructure ? "生成令牌链接供债权人申报" : "需要管理员权限"}</small>
-          </span>
-        </button>
-        <button
-          type="button"
-          class="qa qa-neutral"
-          onclick={() => (claimsInterestOpen = true)}
-          disabled={!canWriteSharedStructure}
-        >
-          <span class="qa-icon"><Calculator size={21} /></span>
-          <span class="qa-text">
-            <strong>债权利息重算</strong>
-            <small>{canWriteSharedStructure ? "按合同分段单利重算并保存快照" : "需要管理员权限"}</small>
-          </span>
-        </button>
-        {#if !caseOverview}
-          <button type="button" class="qa qa-neutral" onclick={() => (claimsReconcileOpen = true)} disabled={!canWriteSharedStructure}>
-            <span class="qa-icon"><GitCompareArrows size={21} /></span>
-            <span class="qa-text">
-              <strong>债权对账</strong>
-              <small>{canWriteSharedStructure ? "申报/账面/重算并排差异、结论、补充往返与导出" : "需要管理员权限"}</small>
-            </span>
-          </button>
-          {#if workspace?.slug}
-            <button type="button" class="qa qa-neutral" onclick={() => (creditorAnnouncementsOpen = true)}>
-              <span class="qa-icon"><Megaphone size={21} /></span>
-              <span class="qa-text">
-                <strong>债权人公告</strong>
-                <small>发布公开公告 · 查看案件进度</small>
-              </span>
-            </button>
-            {#if workspace.role === "admin"}
-              <a class="qa qa-neutral" href={`${workspacePath(workspace.slug, "meeting")}?roster=1`}>
-                <span class="qa-icon"><Users size={21} /></span>
-                <span class="qa-text">
-                  <strong>名册会议管理</strong>
-                  <small>安排会议 · 管理参会名单</small>
-                </span>
-              </a>
-            {/if}
-          {/if}
-        {/if}
       </div>
       {#if importStatus}
         <div class="inline-note">{importStatus}{#if xlsxParseTask}<button type="button" onclick={cancelImportParsing}>取消解析</button>{/if}</div>
@@ -504,7 +474,10 @@
       {#if workbooksStore.loading}
         <div class="state-msg">加载中…</div>
       {:else if workbooksStore.error}
-        <div class="state-msg error">{workbooksStore.error}</div>
+        <div class="state-msg error" role="alert">
+          {workbooksStore.error}
+          <button type="button" class="retry-btn" onclick={() => void workbooksStore.load()}>重试</button>
+        </div>
       {:else if visibleWorkbooks.length === 0}
         <div class="empty">
           <span class="empty-icon"><LayoutTemplate size={26} color="var(--primary)" /></span>
@@ -727,48 +700,83 @@
     gap: 12px;
   }
 
-  .case-overview {
-    display: grid;
-    gap: 10px;
-    margin-bottom: 18px;
-    padding: 14px 16px;
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    background: var(--surface);
-  }
-
-  .case-overview-header,
-  .case-links {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    column-gap: 14px;
-    row-gap: 4px;
-  }
-
-  .case-overview-header { justify-content: space-between; }
-  .case-overview h2 { color: var(--text-1); font-size: 14px; font-weight: 650; }
-  .case-links button, .case-links a {
-    border: 0;
-    padding: 4px 0;
+  .retry-btn {
+    margin-left: 10px;
+    height: 28px;
+    padding: 0 12px;
+    border: 1px solid currentColor;
+    border-radius: var(--radius-control);
     background: transparent;
-    color: var(--primary);
-    font-size: 12px;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
     cursor: pointer;
-    text-decoration: underline;
-    text-underline-offset: 3px;
   }
-  .case-links button:disabled { color: var(--text-3); cursor: default; text-decoration: none; }
-
-  .case-metrics {
+  .case-flow {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
-    margin: 0;
-    gap: 8px;
+    gap: 12px;
+    margin-bottom: 18px;
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-card);
+    background: var(--surface-2);
+    box-shadow: var(--shadow-xs);
   }
-  .case-metrics div { padding: 6px 9px; border-left: 2px solid var(--border-dark); }
-  .case-metrics dt { color: var(--text-2); font-size: 12px; }
-  .case-metrics dd { margin: 3px 0 0; color: var(--text-1); font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; }
+  .case-flow-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 14px; }
+  .case-flow-header h2 { margin: 0; color: var(--text-1); font-size: var(--fs-lg); font-weight: 650; }
+  .case-flow-header p { margin: 0; color: var(--text-2); font-size: var(--fs-sm); }
+  .case-steps { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+  .case-step {
+    display: grid;
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+  }
+  .case-step.current { border-color: var(--primary); background: var(--primary-light); }
+  .step-index {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: 1.5px solid var(--border-dark);
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    font-weight: 650;
+  }
+  .case-step.done .step-index { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+  .case-step.current .step-index { border-color: var(--primary); color: var(--primary); background: var(--surface-2); }
+  .step-body { display: grid; gap: 2px; min-width: 0; }
+  .step-body strong { color: var(--text-1); font-size: var(--fs-md); font-weight: 600; }
+  .case-step.todo .step-body strong { color: var(--text-2); }
+  .step-metric { color: var(--text-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+  .step-hint { color: var(--text-1); font-size: var(--fs-sm); }
+  .step-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+  .step-btn {
+    height: 32px;
+    padding: 0 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-control);
+    background: var(--surface-2);
+    color: var(--text-1);
+    font: inherit;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .step-btn:hover:not(:disabled) { border-color: var(--border-dark); background: var(--soft); }
+  .step-btn.primary { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+  .step-btn.primary:hover:not(:disabled) { background: var(--primary-hover); }
+  .step-btn.ghost { border-color: transparent; background: transparent; color: var(--primary); }
+  .step-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .step-btn:focus-visible { outline: none; box-shadow: var(--focus-ring); }
+  @media (max-width: 640px) {
+    .case-step { grid-template-columns: 28px minmax(0, 1fr); }
+    .step-actions { grid-column: 2; justify-content: flex-start; }
+  }
 
   .invite-hint {
     color: var(--text-2);
@@ -1032,7 +1040,7 @@
     border-radius: 99px;
     background: rgba(255, 255, 255, .18);
     color: #eaf6e9;
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: .6px;
   }
@@ -1055,7 +1063,7 @@
     padding: 0 20px;
     border: 0;
     border-radius: 12px;
-    background: #fff;
+    background: var(--surface-2);
     color: var(--brand-strong);
     font-size: 13px;
     font-weight: 700;
@@ -1348,7 +1356,7 @@
     flex-shrink: 0;
     padding: 1px 8px;
     border-radius: 5px;
-    font-size: 10.5px;
+    font-size: 11px;
   }
 
   .list-main small {

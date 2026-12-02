@@ -67,13 +67,13 @@ export const LEDGER_FIELD_LABELS: Record<string, string> = {
 export const ROSTER_FIELD_ALIASES: Record<string, readonly string[]> = {
   subject_type: ["主体类型", "类型", "债权人类型", "主体类别", "类别", "主体"],
   name: ["名称", "债权人名称", "债权人", "主体名称", "单位名称", "公司名称", "姓名"],
-  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "主体识别码"],
+  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "证件号码", "主体识别码"],
   contact_name: ["对接联系人", "联系人", "对接人", "联系人姓名"],
   contact_channel: ["联系方式", "联系渠道", "联系电话", "电话", "手机号", "手机", "邮箱", "联系邮箱"],
 };
 
 export const LEDGER_FIELD_ALIASES: Record<string, readonly string[]> = {
-  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "主体识别码"],
+  identity_code: ["唯一识别码", "识别码", "唯一标识", "统一社会信用代码", "社会信用代码", "身份证号", "身份证号码", "证件号", "证件号码", "主体识别码"],
   principal: ["本金", "本金金额", "本金余额", "债权本金"],
   book_interest: ["账面利息", "利息", "利息金额", "账面利息额", "应付利息"],
   contract_ref: ["合同引用", "合同编号", "合同号", "合同", "合同依据"],

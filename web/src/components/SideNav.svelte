@@ -300,7 +300,7 @@
   .nav-label {
     padding: 0 22px 8px;
     color: var(--text-3);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: 1.5px;
     text-transform: uppercase;
@@ -440,7 +440,7 @@
 
   .pinned-title {
     color: var(--text-3);
-    font-size: 10.5px;
+    font-size: 11px;
     font-weight: 600;
     letter-spacing: 1.5px;
     text-transform: uppercase;

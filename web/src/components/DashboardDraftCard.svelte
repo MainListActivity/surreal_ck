@@ -101,13 +101,13 @@
   }
 
   header small {
-    color: #64748b;
+    color: var(--text-3);
     font-size: 11px;
   }
 
   .explanation {
     margin: 0;
-    color: #475569;
+    color: var(--text-2);
     font-size: 12px;
     line-height: 1.5;
   }
@@ -115,24 +115,24 @@
   .preview-loading {
     margin: 0;
     padding: 14px 8px;
-    color: #64748b;
+    color: var(--text-3);
     font-size: 12px;
     text-align: center;
   }
 
   .preview {
     padding: 8px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface-2);
   }
 
   .card-error {
     margin: 0;
     padding: 6px 8px;
     border-radius: 6px;
-    background: #fef2f2;
-    color: #b91c1c;
+    background: var(--error-bg);
+    color: var(--error);
     font-size: 12px;
   }
 
@@ -159,10 +159,10 @@
 
   .ghost-btn {
     padding: 6px 12px;
-    border: 1px solid #e2e8f0;
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
-    color: #475569;
+    background: var(--surface-2);
+    color: var(--text-2);
     font-size: 12px;
     cursor: pointer;
   }

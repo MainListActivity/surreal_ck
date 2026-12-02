@@ -648,7 +648,7 @@
     border-color: var(--border);
     border-radius: 8px;
     background: transparent;
-    color: var(--danger, #e86b4f);
+    color: var(--danger);
   }
 
   .ghost-btn:disabled,
@@ -689,11 +689,11 @@
   }
 
   .action-msg.error {
-    color: var(--danger, #e86b4f);
+    color: var(--danger);
   }
 
   .action-msg.ok {
-    color: var(--success, #54c07b);
+    color: var(--success);
   }
 
   .loading,
@@ -791,8 +791,8 @@
   }
 
   .status-cell span.pending {
-    background: var(--seed-soft, #f7eadf);
-    color: var(--seed, #cc6b3a);
+    background: var(--seed-soft);
+    color: var(--seed);
   }
 
   .actions-cell {

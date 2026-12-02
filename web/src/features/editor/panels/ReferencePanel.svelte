@@ -108,7 +108,7 @@
 
   .rid {
     color: var(--text-3);
-    font-size: 10.5px;
+    font-size: 11px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     word-break: break-all;
   }
@@ -148,6 +148,6 @@
   }
 
   .empty.error {
-    color: var(--error, #e54848);
+    color: var(--error);
   }
 </style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, Download, FileSpreadsheet, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
@@ -448,6 +449,8 @@
     class="dialog wide"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-reconcile-title"
     onclick={(event) => event.stopPropagation()}
   >
@@ -534,7 +537,7 @@
       {#if busy && rows.length === 0}
         <p class="muted">加载中…</p>
       {:else if filteredRows.length === 0}
-        <p class="muted">无匹配行。导入名册 / 台账并收债权人申报后出现在此。</p>
+        <p class="muted">还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。</p>
       {:else}
         <table class="recon">
           <thead>
@@ -833,6 +836,8 @@
           class="dialog wide"
           role="dialog"
           aria-modal="true"
+          tabindex="-1"
+          use:modalDialog={{ onescape: () => !distWriteBusy && (distOpen = false) }}
           aria-labelledby="claims-distribution-title"
           onclick={(event) => event.stopPropagation()}
         >
@@ -996,8 +1001,8 @@
   }
 
   .dialog {
-    background: var(--color-bg, #fff);
-    color: var(--color-fg, #0f172a);
+    background: var(--surface-2);
+    color: var(--text-1);
     border-radius: 12px;
     box-shadow: 0 20px 60px rgb(0 0 0 / 0.25);
     padding: 20px 24px;
@@ -1012,8 +1017,10 @@
 
   .header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 10px 16px;
     margin-bottom: 8px;
   }
 
@@ -1030,13 +1037,16 @@
 
   .header-actions {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
   }
 
   .hint, .muted {
-    color: var(--color-muted, #64748b);
-    font-size: 12px;
+    color: var(--text-2);
+    font-size: 13px;
+    line-height: 1.6;
   }
 
   .filters {
@@ -1047,7 +1057,7 @@
   }
 
   .chip {
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     background: transparent;
     border-radius: 999px;
     padding: 3px 10px;
@@ -1057,12 +1067,12 @@
   }
 
   .chip.active {
-    background: var(--color-fg, #0f172a);
-    color: var(--color-bg, #fff);
+    background: var(--text-1);
+    color: var(--surface-2);
   }
 
   .panel {
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 8px;
     padding: 12px 14px;
     margin-top: 12px;
@@ -1076,7 +1086,7 @@
   .panel h4 {
     margin: 12px 0 6px;
     font-size: 12px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
   }
 
   table {
@@ -1088,7 +1098,7 @@
   th, td {
     text-align: left;
     padding: 5px 8px;
-    border-bottom: 1px solid var(--color-border, #e2e8f0);
+    border-bottom: 1px solid var(--border);
   }
 
   .num {
@@ -1115,7 +1125,7 @@
 
   .creditor .code {
     font-size: 11px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
     font-family: ui-monospace, monospace;
   }
 
@@ -1132,7 +1142,7 @@
 
   .badge.ok {
     background: rgb(34 197 94 / 0.12);
-    color: #15803d;
+    color: var(--success);
     border-color: rgb(34 197 94 / 0.35);
   }
 
@@ -1147,7 +1157,7 @@
     justify-content: space-between;
     gap: 12px;
     padding: 6px 8px;
-    border-bottom: 1px solid var(--color-border, #e2e8f0);
+    border-bottom: 1px solid var(--border);
   }
   .claim-files button { flex: none; }
   .file-info { display: grid; gap: 3px; overflow-wrap: anywhere; }
@@ -1170,16 +1180,16 @@
     flex-direction: column;
     gap: 4px;
     font-size: 12px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
   }
 
   select, textarea {
     font: inherit;
     font-size: 12px;
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 6px 8px;
-    background: var(--color-bg, #fff);
+    background: var(--surface-2);
     color: inherit;
     width: 100%;
     box-sizing: border-box;
@@ -1211,7 +1221,7 @@
 
   .thread .from-manager {
     background: rgb(59 130 246 / 0.08);
-    border-left: 3px solid #3b82f6;
+    border-left: 3px solid var(--primary);
   }
 
   .thread .from-creditor {
@@ -1220,7 +1230,7 @@
   }
 
   .thread .meta {
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
     font-size: 11px;
     margin-bottom: 2px;
   }
@@ -1234,12 +1244,12 @@
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 5px 11px;
     font-size: 12px;
     cursor: pointer;
-    background: var(--color-bg, #fff);
+    background: var(--surface-2);
     color: inherit;
   }
 
@@ -1249,9 +1259,9 @@
   }
 
   button.primary {
-    background: var(--color-fg, #0f172a);
-    color: var(--color-bg, #fff);
-    border-color: var(--color-fg, #0f172a);
+    background: var(--text-1);
+    color: var(--surface-2);
+    border-color: var(--text-1);
   }
 
   button.icon-btn {
@@ -1263,7 +1273,7 @@
   .status.error {
     border: 1px solid rgb(239 68 68 / 0.4);
     background: rgb(239 68 68 / 0.08);
-    color: #b91c1c;
+    color: var(--error);
     border-radius: 6px;
     padding: 8px 10px;
     font-size: 12px;
@@ -1273,7 +1283,7 @@
   .status.ok {
     border: 1px solid rgb(34 197 94 / 0.4);
     background: rgb(34 197 94 / 0.08);
-    color: #15803d;
+    color: var(--success);
     border-radius: 6px;
     padding: 8px 10px;
     font-size: 12px;
@@ -1281,7 +1291,7 @@
   }
 
   .decision-box {
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     background: rgb(59 130 246 / 0.05);
     border-radius: 6px;
     padding: 8px 10px;
@@ -1309,16 +1319,16 @@
     flex-direction: column;
     gap: 4px;
     font-size: 12px;
-    color: var(--color-muted, #64748b);
+    color: var(--text-3);
   }
 
   .dist-controls input {
     font: inherit;
     font-size: 12px;
-    border: 1px solid var(--color-border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 6px;
     padding: 6px 8px;
-    background: var(--color-bg, #fff);
+    background: var(--surface-2);
     color: inherit;
     width: 100%;
     box-sizing: border-box;

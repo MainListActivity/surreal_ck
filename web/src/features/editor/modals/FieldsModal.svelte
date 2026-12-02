@@ -563,7 +563,7 @@
     display: grid;
     gap: 12px;
     padding: 14px;
-    border: 1px solid #edf1f6;
+    border: 1px solid var(--border);
     border-radius: 12px;
     background: #fafbfd;
   }

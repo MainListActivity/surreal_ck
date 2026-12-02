@@ -2,73 +2,125 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * 吉吉设计 token：全产品唯一来源。
+ *
+ * - 品牌层（--bg / --surface / --text-1 … / --primary …）供组件 <style> 直接使用。
+ * - shadcn 语义层（--background / --foreground / --muted …）全部映射到品牌层，
+ *   保证 bits-ui 组件和手写样式是同一套颜色，不要再在这里写独立色值。
+ * - 独立挂载的页面（/meeting/roster、/meeting/guest）不经过 App.svelte，
+ *   所以 token 必须放在全局样式里。
+ */
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.141 0.005 285.823);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.141 0.005 285.823);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.141 0.005 285.823);
-  --primary: oklch(0.21 0.006 285.885);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.967 0.001 286.375);
-  --secondary-foreground: oklch(0.21 0.006 285.885);
-  --muted: oklch(0.967 0.001 286.375);
-  --muted-foreground: oklch(0.552 0.016 285.938);
-  --accent: oklch(0.967 0.001 286.375);
-  --accent-foreground: oklch(0.21 0.006 285.885);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.92 0.004 286.32);
-  --input: oklch(0.92 0.004 286.32);
-  --ring: oklch(0.705 0.015 286.067);
-  --chart-1: oklch(0.871 0.006 286.286);
-  --chart-2: oklch(0.552 0.016 285.938);
-  --chart-3: oklch(0.442 0.017 285.786);
-  --chart-4: oklch(0.37 0.013 285.805);
-  --chart-5: oklch(0.274 0.006 286.033);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.141 0.005 285.823);
-  --sidebar-primary: oklch(0.21 0.006 285.885);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.967 0.001 286.375);
-  --sidebar-accent-foreground: oklch(0.21 0.006 285.885);
-  --sidebar-border: oklch(0.92 0.004 286.32);
-  --sidebar-ring: oklch(0.705 0.015 286.067);
-}
+  /* 画布与表面：暖白纸张 */
+  --bg: #efebe2;
+  --surface: #fbfaf5;
+  --surface-2: #ffffff;
+  --soft: #ece7db;
 
-.dark {
-  --background: oklch(0.141 0.005 285.823);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.21 0.006 285.885);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.21 0.006 285.885);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.92 0.004 286.32);
-  --primary-foreground: oklch(0.21 0.006 285.885);
-  --secondary: oklch(0.274 0.006 286.033);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.274 0.006 286.033);
-  --muted-foreground: oklch(0.705 0.015 286.067);
-  --accent: oklch(0.274 0.006 286.033);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.552 0.016 285.938);
-  --chart-1: oklch(0.871 0.006 286.286);
-  --chart-2: oklch(0.552 0.016 285.938);
-  --chart-3: oklch(0.442 0.017 285.786);
-  --chart-4: oklch(0.37 0.013 285.805);
-  --chart-5: oklch(0.274 0.006 286.033);
-  --sidebar: oklch(0.21 0.006 285.885);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.488 0.243 264.376);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.274 0.006 286.033);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.552 0.016 285.938);
+  /* 文字：三级灰阶，--text-3 在 --surface 上对比度 ≥ 4.5 */
+  --text-1: #221e17;
+  --text-2: #5c5447;
+  --text-3: #7a7161;
+
+  /* 描边 */
+  --border: #e6dfd0;
+  --border-dark: #d6ccb8;
+
+  /* 交互主色：低干扰暖绿 */
+  --primary: #2f7a4c;
+  --primary-hover: #266340;
+  --primary-light: #e7f0e4;
+  --primary-foreground: #ffffff;
+  --brand: #2f7a4c;
+  --brand-strong: #266340;
+  --brand-mid: #6db87a;
+  --brand-soft: #e7f0e4;
+
+  /* 品牌标识：墨黑 + 琥珀金（Logo、AI 入口等品牌位） */
+  --ink: #161513;
+  --ink-2: #24221e;
+  --ink-foreground: #f6f1e7;
+  --gold: #f5c542;
+
+  /* 状态色：*-bg 为浅底，文字色在 --surface 上均满足 AA */
+  --success: #2f7a4c;
+  --success-bg: #e7f0e4;
+  --warning: #a85a2c;
+  --warning-bg: #f7e7da;
+  --error: #c0492b;
+  --error-bg: #f6e3dc;
+  --danger: var(--error);
+  --info: #2f5f8a;
+  --info-bg: #e3ecf4;
+  --purple: #8a5a8f;
+  --purple-bg: #f0e7f1;
+
+  /* 种子 / 陶土暖橙强调色（装饰与插画） */
+  --seed: #cc6b3a;
+  --seed-strong: #b65b2e;
+  --seed-soft: #f7e7da;
+
+  /* 字体 */
+  --font-serif: "Spectral", "Noto Serif SC", serif;
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
+
+  /* 字号阶梯：正文 14，辅助 12，最小不低于 11 */
+  --fs-2xs: 11px;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-md: 14px;
+  --fs-lg: 16px;
+  --fs-xl: 20px;
+  --fs-2xl: 26px;
+
+  /* 圆角阶梯 */
+  --radius: 0.625rem;
+  --radius-xs: 4px;
+  --radius-control: 8px;
+  --radius-card: 12px;
+  --radius-panel: 16px;
+  --radius-pill: 999px;
+
+  /* 阴影 */
+  --shadow-xs: 0 1px 2px rgba(34, 30, 23, 0.06);
+  --shadow-sm: 0 1px 3px rgba(34, 30, 23, 0.08), 0 1px 2px rgba(34, 30, 23, 0.04);
+  --shadow-md: 0 6px 16px rgba(34, 30, 23, 0.08), 0 2px 4px rgba(34, 30, 23, 0.04);
+  --shadow-lg: 0 16px 40px rgba(34, 30, 23, 0.14), 0 4px 10px rgba(34, 30, 23, 0.06);
+
+  /* 焦点环 */
+  --focus-ring: 0 0 0 3px color-mix(in srgb, var(--primary) 28%, transparent);
+
+  /* shadcn 语义层 → 品牌层 */
+  --background: var(--bg);
+  --foreground: var(--text-1);
+  --card: var(--surface-2);
+  --card-foreground: var(--text-1);
+  --popover: var(--surface-2);
+  --popover-foreground: var(--text-1);
+  --secondary: var(--soft);
+  --secondary-foreground: var(--text-1);
+  --muted: var(--soft);
+  --muted-foreground: var(--text-3);
+  --accent: var(--soft);
+  --accent-foreground: var(--text-1);
+  --destructive: var(--error);
+  --input: var(--border-dark);
+  --ring: var(--primary);
+  --chart-1: #2f7a4c;
+  --chart-2: #cc6b3a;
+  --chart-3: #2f5f8a;
+  --chart-4: #8a5a8f;
+  --chart-5: #b8962e;
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--text-1);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--soft);
+  --sidebar-accent-foreground: var(--text-1);
+  --sidebar-border: var(--border);
+  --sidebar-ring: var(--primary);
 }
 
 @theme inline {
@@ -76,6 +128,8 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -94,6 +148,14 @@
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
+  --color-success: var(--success);
+  --color-success-bg: var(--success-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-error-bg: var(--error-bg);
+  --color-info: var(--info);
+  --color-info-bg: var(--info-bg);
+  --color-surface: var(--surface);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);
@@ -110,10 +172,313 @@
 }
 
 @layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
   * {
     @apply border-border outline-ring/50;
   }
+
+  html,
+  body,
+  #app {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+  }
+
   body {
-    @apply bg-background text-foreground;
+    background: var(--bg);
+    color: var(--text-1);
+    font-family: var(--font-sans);
+    font-size: var(--fs-md);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--primary) 60%, transparent);
+    outline-offset: 2px;
+  }
+
+  /* 原生复选、单选、进度条跟随主色 */
+  input[type="checkbox"],
+  input[type="radio"],
+  input[type="range"],
+  progress {
+    accent-color: var(--primary);
+  }
+
+  code,
+  kbd,
+  samp,
+  pre {
+    font-family: var(--font-mono);
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 22%, transparent);
+  }
+}
+
+/*
+ * 旧页面通用按钮类。新代码优先用 $lib/components/ui/button 的 <Button>；
+ * 这里与 Button 的尺寸、圆角、焦点表现保持一致，保证新旧页面观感统一。
+ */
+@layer components {
+  .primary-btn,
+  .secondary-btn,
+  .ghost-btn,
+  .danger-btn,
+  .icon-btn {
+    display: inline-flex;
+    min-height: 32px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius-control);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      color 0.15s ease,
+      box-shadow 0.15s ease;
+  }
+
+  .primary-btn:focus-visible,
+  .secondary-btn:focus-visible,
+  .ghost-btn:focus-visible,
+  .danger-btn:focus-visible,
+  .icon-btn:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  .primary-btn:disabled,
+  .secondary-btn:disabled,
+  .ghost-btn:disabled,
+  .danger-btn:disabled,
+  .icon-btn:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+
+  .primary-btn {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .primary-btn:hover:not(:disabled) {
+    background: var(--primary-hover);
+  }
+
+  .secondary-btn {
+    border-color: var(--border-dark);
+    background: var(--surface-2);
+    color: var(--text-1);
+    box-shadow: var(--shadow-xs);
+  }
+
+  .secondary-btn:hover:not(:disabled) {
+    background: var(--surface);
+    border-color: var(--text-3);
+  }
+
+  .danger-btn {
+    background: var(--error-bg);
+    color: var(--error);
+  }
+
+  .danger-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--error) 18%, var(--error-bg));
+  }
+
+  .ghost-btn,
+  .icon-btn {
+    background: transparent;
+    color: var(--text-2);
+  }
+
+  .ghost-btn:hover:not(:disabled),
+  .icon-btn:hover:not(:disabled) {
+    background: var(--soft);
+    color: var(--text-1);
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+  }
+
+  /*
+   * .ui-native：给容器内的原生 button / input / select / textarea 统一外观，
+   * 与 $lib/components/ui 的 Button、Input、NativeSelect 尺寸和配色一致。
+   * 用于逻辑复杂、暂不适合逐个改写成组件的旧页面；新代码直接用组件。
+   * 默认按钮为描边次按钮；type="submit" 或 .primary 为主按钮；.danger 为危险操作。
+   */
+  .ui-native :where(button:not([data-slot])) {
+    display: inline-flex;
+    min-height: 32px;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 0 12px;
+    border: 1px solid var(--border-dark);
+    border-radius: var(--radius-control);
+    background: var(--surface-2);
+    color: var(--text-1);
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    line-height: 1.2;
+    white-space: nowrap;
+    box-shadow: var(--shadow-xs);
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }
+  .ui-native :where(button:not([data-slot])):hover:not(:disabled) {
+    background: var(--surface);
+    border-color: var(--text-3);
+  }
+  .ui-native :where(button[type="submit"]:not([data-slot]), button.primary:not([data-slot])) {
+    border-color: transparent;
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+  .ui-native :where(button[type="submit"]:not([data-slot]), button.primary:not([data-slot])):hover:not(:disabled) {
+    background: var(--primary-hover);
+    border-color: transparent;
+  }
+  .ui-native :where(button.danger:not([data-slot])) {
+    border-color: color-mix(in srgb, var(--error) 30%, transparent);
+    background: var(--error-bg);
+    color: var(--error);
+  }
+  .ui-native :where(button[aria-pressed="true"]:not([data-slot])) {
+    border-color: var(--primary);
+    background: var(--primary-light);
+    color: var(--primary-hover);
+  }
+  .ui-native :where(button:not([data-slot])):disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  .ui-native :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="file"]):not([data-slot]), select:not([data-slot]), textarea:not([data-slot])) {
+    min-height: 32px;
+    max-width: 100%;
+    padding: 4px 10px;
+    border: 1px solid var(--border-dark);
+    border-radius: var(--radius-control);
+    background: var(--surface-2);
+    color: var(--text-1);
+    font-size: var(--fs-sm);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .ui-native :where(textarea:not([data-slot])) {
+    min-height: 64px;
+    padding: 8px 10px;
+    line-height: 1.5;
+  }
+  .ui-native :where(input, select, textarea, button):focus-visible {
+    outline: none;
+    border-color: var(--primary);
+    box-shadow: var(--focus-ring);
+  }
+  .ui-native :where(input, select, textarea):disabled {
+    background: var(--soft);
+    cursor: not-allowed;
+  }
+  .ui-native :where(input[type="file"]:not([data-slot])) {
+    font-size: var(--fs-sm);
+  }
+  .ui-native :where(input[type="file"])::file-selector-button {
+    margin-right: 8px;
+    padding: 4px 10px;
+    border: 1px solid var(--border-dark);
+    border-radius: 6px;
+    background: var(--surface-2);
+    color: var(--text-1);
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .ui-native :where(h2) {
+    margin: 0;
+    color: var(--text-1);
+    font-size: var(--fs-lg);
+    font-weight: 700;
+  }
+  .ui-native :where(h3) {
+    margin: 0;
+    color: var(--text-1);
+    font-size: var(--fs-md);
+    font-weight: 650;
+  }
+  .ui-native :where(label) {
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+    font-weight: 500;
+  }
+  .ui-native :where(table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: var(--fs-sm);
+  }
+  .ui-native :where(th) {
+    color: var(--text-3);
+    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+  }
+  .ui-native :where(td) {
+    border-bottom: 1px solid var(--border);
+  }
+  .ui-native :where([role="alert"]) {
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid color-mix(in srgb, var(--error) 25%, transparent);
+    border-radius: var(--radius-control);
+    background: var(--error-bg);
+    color: var(--error);
+    font-size: var(--fs-sm);
+  }
+
+  /* 加载旋转 */
+  .ui-spin {
+    display: inline-flex;
+    animation: ui-spin 0.8s linear infinite;
+  }
+
+  @keyframes ui-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ui-spin {
+      animation: none;
+    }
   }
 }

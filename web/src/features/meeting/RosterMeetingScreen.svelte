@@ -446,8 +446,9 @@
   <title>{session?.title ?? "名册会议"}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
 </svelte:head>
 
-<main>
-  <header>
+<main class="ui-native roster-page" class:narrow={!session && !!pass}>
+  <header class="page-head">
+    <span class="eyebrow">吉吉 · 名册会议</span>
     <h1>{session?.title ?? "名册会议"}</h1>
     {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
   </header>
@@ -460,17 +461,17 @@
   {:else if session}
     {#if exit}<p role="status">{exit}</p>{/if}
     {#if session.recording && connected}
-      <p class="recording" role="status">● 存证录制中</p>
+      <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>存证录制中</p>
     {/if}
     {#if needsConsent}
-      <p>本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
+      <p class="notice">本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
       <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void syncMedia()} /> 我已知情并确认进入录制会议</label>
     {/if}
     {#if session.state === "waiting"}
-      <p role="status">您已通过身份核验。本场为「需主持人核准准入」模式，请保持此页面打开，等待主持人准入后即可参与表决与发言。</p>
+      <p class="state waiting" role="status"><span class="pulse" aria-hidden="true"></span>您已通过身份核验。本场为「需主持人核准准入」模式，请保持此页面打开，等待主持人准入后即可参与表决与发言。</p>
     {:else if !session.ended}
       {#if connected}
-        <p role="status">已连接 · {canSpeak ? "主持人已允许发言" : raised ? "已举手，等待主持人" : "只听"}</p>
+        <p class="state live" role="status">已连接 · {canSpeak ? "主持人已允许发言" : raised ? "已举手，等待主持人" : "只听"}</p>
         <div class="media">
           {#each tracks as track (track)}
             {#if track.kind === Track.Kind.Video}
@@ -484,13 +485,13 @@
           {#if canSpeak}
             <button disabled={micBusy} aria-pressed={mic} onclick={() => void toggleMic()}>{mic ? "关闭麦克风" : "打开麦克风"}</button>
           {:else}
-            <button disabled={raised} onclick={() => void raiseHand()}>举手申请发言</button>
+            <button class="primary" disabled={raised} onclick={() => void raiseHand()}>举手申请发言</button>
           {/if}
           {#if needsAudio}<button onclick={() => void room?.startAudio().catch(() => undefined)}>开启声音</button>{/if}
           <button aria-pressed={audioOnly} onclick={() => { audioOnly = !audioOnly; if (room) reconcile(room); }}>
             {audioOnly ? "恢复视频接收" : "纯音频省流模式"}
           </button>
-          <button onclick={() => { allowJoin = false; detach(); }}>离开</button>
+          <button class="danger leave" onclick={() => { allowJoin = false; detach(); }}>离开</button>
         </div>
       {:else if !needsConsent}
         {#if allowJoin}
@@ -499,14 +500,14 @@
           {#if mediaDisconnected}
             <p role="alert">音视频已断开，表决与书面发言/提问通道仍可正常使用；如需举手发言请先点击重新连接</p>
           {/if}
-          <button onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>重新连接</button>
+          <button class="primary" onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>重新连接</button>
         {/if}
       {/if}
     {/if}
   {:else if restoring}
     <p role="status">正在恢复参会会话…</p>
   {:else if pass}
-    <form onsubmit={verify}>
+    <form class="verify-card" onsubmit={verify}>
       <label>访问码 <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
       <label>{rosterCheckLabel(checkLabel, checkMode)} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
       <p class="hint">
@@ -519,7 +520,7 @@
         {/if}
       </p>
       <PublicTurnstile action={PUBLIC_ACTION.roster} bind:token={turnstileToken} bind:reset={resetTurnstile} />
-      <button disabled={busy || (challengeRequired && !turnstileToken)}>核验并参会</button>
+      <button class="primary" disabled={busy || (challengeRequired && !turnstileToken)}>核验并参会</button>
     </form>
   {:else}
     <p role="alert">当前地址缺少参会凭证，请重新打开主持人发送的专属参会链接。</p>
@@ -550,7 +551,7 @@
                   placeholder="请输入您的书面发言或提问内容…"
                 ></textarea>
               </label>
-              <button disabled={statementBusy || !statementContent.trim()}>提交发言 / 提问</button>
+              <button class="primary" disabled={statementBusy || !statementContent.trim()}>提交发言 / 提问</button>
             </form>
             {#if statementError}<p role="alert">{statementError}</p>{/if}
             {#if statementNotice}<p role="status">{statementNotice}</p>{/if}
@@ -578,23 +579,50 @@
 </main>
 
 <style>
-  main { width: min(52rem, 100%); margin: 2rem auto; padding: 1.25rem; display: grid; gap: 1rem; }
-  form, label { display: grid; gap: 0.5rem; }
-  .recording-consent { display: flex; align-items: center; justify-content: flex-start; }
-  .recording-consent input { margin: 0; flex: none; }
-  form { max-width: 26rem; }
-  input, button, select, textarea { padding: 0.55rem 0.7rem; border: 1px solid var(--border, #aaa); border-radius: 0.4rem; }
-  button { justify-self: start; }
-  .controls { display: flex; flex-wrap: wrap; gap: 0.75rem; }
-  video { width: 100%; max-height: 65vh; background: #141414; }
-  .recording { position: sticky; top: 0; z-index: 1; margin: 0; padding: 0.5rem; background: #a40018; color: white; }
-  .hint { margin: 0; font-size: 0.85rem; color: #52606d; }
-  .statement-box { display: grid; gap: 0.75rem; padding: 0.85rem; border: 1px solid var(--border, #aaa); border-radius: 0.5rem; }
+  /* 外部参会页：与债权申报门户同一视觉语言；原生控件外观来自 app.css 的 .ui-native。 */
+  .roster-page { width: min(56rem, 100%); margin: 0 auto; padding: 2.5rem 1.25rem 4rem; display: grid; gap: 1rem; color: var(--text-1); }
+  .roster-page.narrow { width: min(30rem, 100%); padding-top: 10vh; }
+  .roster-page > :global(*) { min-width: 0; }
+  .page-head { display: grid; gap: 0.25rem; }
+  .page-head p { margin: 0; color: var(--text-2); font-size: var(--fs-md); }
+  .eyebrow { color: var(--primary); font-size: var(--fs-xs); font-weight: 650; letter-spacing: 0.06em; }
+  h1 { margin: 0; font-size: var(--fs-2xl); font-weight: 700; letter-spacing: -0.01em; line-height: 1.25; }
+  p { margin: 0; }
+  form, label { display: grid; gap: 0.4rem; }
+  form { gap: 0.9rem; }
+  label { color: var(--text-1); font-weight: 600; }
+  .verify-card { padding: 1.4rem 1.5rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
+  .verify-card :global(input) { min-height: 40px; font-size: var(--fs-md); }
+  .verify-card > :global(button.primary) { width: 100%; min-height: 40px; font-size: var(--fs-md); }
+  .notice { padding: 0.7rem 0.9rem; border: 1px solid color-mix(in srgb, var(--info) 25%, transparent); border-radius: var(--radius-control); background: var(--info-bg); color: var(--info); font-size: var(--fs-sm); }
+  .recording-consent { display: flex; align-items: center; justify-content: flex-start; gap: 0.6rem; padding: 0.7rem 0.85rem; border: 1px solid var(--border-dark); border-radius: var(--radius-control); background: var(--surface-2); color: var(--text-1); font-size: var(--fs-md); font-weight: 600; cursor: pointer; }
+  .recording-consent input { margin: 0; flex: none; width: 16px; height: 16px; }
+  .state { display: flex; align-items: center; gap: 0.5rem; color: var(--text-2); font-size: var(--fs-md); }
+  .state.live { color: var(--success); font-weight: 600; }
+  .state.waiting { align-items: flex-start; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); color: var(--text-1); font-weight: 600; line-height: 1.6; }
+  .pulse { flex-shrink: 0; width: 0.55rem; height: 0.55rem; margin-top: 0.5rem; border-radius: 50%; background: var(--warning); animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .media { display: grid; gap: 0.5rem; }
+  .media:empty { display: none; }
+  video { width: 100%; max-height: 65vh; border-radius: var(--radius-card); background: var(--ink); }
+  .controls { display: flex; flex-wrap: wrap; gap: 0.6rem; }
+  .controls :global(button) { min-height: 36px; }
+  .controls :global(.leave) { margin-left: auto; }
+  .recording { position: sticky; top: 0.5rem; z-index: 2; display: flex; width: fit-content; align-items: center; gap: 0.5rem; padding: 0.4rem 0.85rem; border-radius: var(--radius-pill); background: #a40018; color: #fff; font-size: var(--fs-sm); font-weight: 650; box-shadow: var(--shadow-md); }
+  .recording .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--surface-2); animation: pulse 1.6s ease-in-out infinite; }
+  .hint { color: var(--text-3); font-size: var(--fs-sm); line-height: 1.55; }
+  .statement-box { display: grid; gap: 0.75rem; padding: 1.1rem 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
+  .statement-box form > :global(button) { justify-self: start; }
   .statement-box ul { display: grid; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
-  .statement-box li { display: grid; gap: 0.25rem; padding: 0.55rem; border: 1px solid var(--border, #dce4ee); border-radius: 0.4rem; }
-  .statement-box li p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .statement-meta { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; color: #52606d; }
-  .kind-tag { padding: 0.1rem 0.45rem; border-radius: 0.3rem; background: #edf2f8; color: #274b6e; font-weight: 550; }
-  [role="alert"] { color: var(--danger, #b22); }
-  @media (pointer: coarse) { main { margin-block: 0; } button { min-height: 44px; } }
+  .statement-box li { display: grid; gap: 0.3rem; padding: 0.65rem 0.8rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
+  .statement-box li p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .statement-meta { display: flex; align-items: center; gap: 0.5rem; color: var(--text-3); font-size: var(--fs-xs); }
+  .kind-tag { padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info); font-weight: 600; }
+  @media (prefers-reduced-motion: reduce) { .pulse, .recording .dot { animation: none; } }
+  @media (pointer: coarse), (max-width: 640px) {
+    .roster-page, .roster-page.narrow { padding-top: 1.25rem; }
+    .roster-page :global(button) { min-height: 44px; }
+    .controls :global(.leave) { margin-left: 0; }
+    .verify-card { padding: 1.1rem 1rem; }
+  }
 </style>

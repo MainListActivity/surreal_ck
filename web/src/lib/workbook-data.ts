@@ -83,6 +83,16 @@ export function prepareRecordFields(
   return omitNullishSurrealFields(out);
 }
 
+/** 读取失败的用户可读说明：连接中断类错误不把 SDK 异常类名露给用户。 */
+export function describeLoadError(err: unknown): string {
+  const message = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  if (/CallTerminated|connection (?:was )?closed|WebSocket|Failed to fetch|NetworkError|timed? ?out/i.test(message)) {
+    return "与数据库的连接中断，工作簿列表没有加载出来。";
+  }
+  if (/permission|not allowed|IAM/i.test(message)) return "没有权限读取工作簿列表。";
+  return "工作簿列表加载失败。";
+}
+
 /** 把引擎错误归一成 UI 可读消息。 */
 export function describeWriteError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);

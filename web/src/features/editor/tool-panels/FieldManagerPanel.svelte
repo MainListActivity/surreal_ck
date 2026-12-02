@@ -329,7 +329,7 @@
   }
 
   .row-menu-item.danger {
-    color: var(--error, #e54848);
+    color: var(--error);
   }
 
   .row-menu-item.danger:hover:not(:disabled) {

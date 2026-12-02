@@ -180,15 +180,15 @@
   }
 
   .conn[data-state="open"] {
-    background: #16a34a;
+    background: var(--success);
   }
 
   .conn[data-state="closing"] {
-    background: #d97706;
+    background: var(--warning);
   }
 
   .conn[data-state="closed"] {
-    background: #dc2626;
+    background: var(--error);
   }
 
   .workspace-list {

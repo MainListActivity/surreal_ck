@@ -163,7 +163,7 @@
 
 <style>
   .csv-overlay { position: fixed; z-index: 80; inset: 0; display: grid; place-items: center; padding: 24px; background: rgb(20 28 24 / 48%); }
-  .csv-dialog { display: flex; width: min(920px, 100%); max-height: min(820px, calc(100vh - 48px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 18px; background: var(--surface, #fff); box-shadow: 0 24px 70px rgb(20 40 30 / 24%); }
+  .csv-dialog { display: flex; width: min(920px, 100%); max-height: min(820px, calc(100vh - 48px)); flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 18px; background: var(--surface); box-shadow: 0 24px 70px rgb(20 40 30 / 24%); }
   header, footer { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; padding: 18px 22px; border-bottom: 1px solid var(--border); }
   footer { justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border); border-bottom: 0; }
   .title-row { display: flex; align-items: center; gap: 12px; }
@@ -174,7 +174,7 @@
   .icon-button { display: grid; width: 34px; height: 34px; place-items: center; border: 0; border-radius: 8px; color: var(--text-2); background: transparent; cursor: pointer; }
   .body, .complete { overflow: auto; padding: 20px 22px; }
   .workbook-name { display: grid; gap: 7px; color: var(--text-2); font-size: 13px; font-weight: 600; }
-  input, select { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; color: var(--text-1); background: var(--surface, #fff); font: inherit; }
+  input, select { min-width: 0; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; color: var(--text-1); background: var(--surface); font: inherit; }
   .mapping, .preview { margin-top: 20px; }
   .section-head { display: flex; align-items: end; justify-content: space-between; margin-bottom: 10px; }
   .section-head h3, .recognized-fields h3 { font-size: 14px; }
@@ -183,14 +183,14 @@
   .table-wrap { max-height: 300px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; white-space: nowrap; }
   th, td { max-width: 240px; overflow: hidden; padding: 8px 10px; border-right: 1px solid var(--border); border-bottom: 1px solid var(--border); text-align: left; text-overflow: ellipsis; }
-  th { position: sticky; top: 0; color: var(--text-2); background: var(--surface-2, #f7f9f7); }
-  .error { margin-top: 14px; color: var(--danger, #b42318); font-size: 13px; }
+  th { position: sticky; top: 0; color: var(--text-2); background: var(--surface-2); }
+  .error { margin-top: 14px; color: var(--danger); font-size: 13px; }
   button.primary, button.secondary { border-radius: 9px; padding: 9px 16px; font: inherit; font-weight: 600; cursor: pointer; }
   button.primary { border: 1px solid var(--brand); color: #fff; background: var(--brand); }
   button.secondary { border: 1px solid var(--border); color: var(--text-2); background: transparent; }
   button:disabled { cursor: wait; opacity: .55; }
   .result-counts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-  .result-counts div { display: grid; gap: 4px; padding: 18px; border-radius: 12px; background: var(--surface-2, #f7f9f7); text-align: center; }
+  .result-counts div { display: grid; gap: 4px; padding: 18px; border-radius: 12px; background: var(--surface-2); text-align: center; }
   .result-counts strong { color: var(--brand); font-size: 28px; }
   .result-counts span { color: var(--text-3); font-size: 12px; }
   .recognized-fields { margin-top: 22px; }

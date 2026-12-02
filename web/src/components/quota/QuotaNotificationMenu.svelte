@@ -147,9 +147,10 @@
     padding: 0 3px;
     border: 2px solid var(--surface);
     border-radius: 999px;
-    background: #c44c3c;
+    background: var(--error);
     color: #fff;
-    font-size: 8px;
+    /* 15px 高的计数角标：数字保持紧凑，不跟随正文最小字号。 */
+    font-size: 9px;
     font-weight: 800;
   }
   .popover {
@@ -173,7 +174,7 @@
   }
   header div { display: grid; gap: 2px; }
   header strong { font-size: 13px; }
-  header span { color: var(--text-3); font-size: 10px; }
+  header span { color: var(--text-3); font-size: 11px; }
   header button {
     display: grid;
     width: 28px;
@@ -194,7 +195,7 @@
     padding: 12px 14px;
     border: 0;
     border-bottom: 1px solid var(--border);
-    background: #fff;
+    background: var(--surface-2);
     color: inherit;
     text-align: left;
     cursor: pointer;
@@ -205,7 +206,7 @@
   .unread .dot { background: var(--primary); }
   .list strong { font-size: 12px; }
   .list p { margin: 3px 0; color: var(--text-2); font-size: 11px; }
-  .list small { color: var(--text-3); font-size: 10px; }
+  .list small { color: var(--text-3); font-size: 11px; }
   .state {
     display: flex;
     min-height: 90px;

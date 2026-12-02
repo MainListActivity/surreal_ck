@@ -126,7 +126,7 @@
     border: 0;
     border-radius: 999px;
     background: #eef2ff;
-    color: var(--primary, #2563eb);
+    color: var(--primary);
     font-size: 11px;
     line-height: 1.5;
     text-overflow: ellipsis;
@@ -140,7 +140,7 @@
 
   .badge.missing {
     background: #fdecec;
-    color: var(--error, #e54848);
+    color: var(--error);
   }
 
   .badge.loading {

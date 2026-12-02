@@ -57,3 +57,5 @@ impl Icon {
 pub const INK: &str = "#161513";
 /// 中性灰线条：未选中的导航与说明图标，在明暗背景上都可辨认。
 pub const MUTED: &str = "#8F8A82";
+/// 警示金线条：在浅色 accent 与深色 accent 底上都清晰。
+pub const WARN: &str = "#B8860B";

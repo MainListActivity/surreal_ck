@@ -32,7 +32,7 @@ describe("导入错误归属向导作用域", () => {
     flags.failRead = true;
     await store.load();
     const pageError = store.error;
-    expect(pageError).toBe("Error: 列表读取失败");
+    expect(pageError).toBe("工作簿列表加载失败。");
 
     flags.failWrite = true;
     const parsed = parseCsvImport("姓名\n张三", "成员.csv");

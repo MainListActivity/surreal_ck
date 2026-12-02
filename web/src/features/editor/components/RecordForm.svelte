@@ -212,7 +212,7 @@
     outline: none;
     color: var(--text-1);
     font-size: 13px;
-    background: #fbfbfc;
+    background: var(--surface);
     transition: border-color .14s ease, box-shadow .14s ease, background .14s ease;
   }
 

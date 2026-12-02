@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
@@ -86,6 +87,8 @@
     class="dialog"
     role="dialog"
     aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-interest-title"
     onclick={(event) => event.stopPropagation()}
   >
@@ -210,8 +213,8 @@
     width: min(760px, 100%);
     max-height: 86vh;
     overflow-y: auto;
-    background: var(--surface, #fff);
-    color: var(--text-1, #0f172a);
+    background: var(--surface);
+    color: var(--text-1);
     border-radius: 16px;
     box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
     padding: 20px 22px 22px;
@@ -223,38 +226,38 @@
   h2 { margin: 0; font-size: 16px; font-weight: 650; }
   h3 { margin: 0 0 10px; font-size: 13px; font-weight: 600; }
   .history-title { margin-top: 14px; }
-  .hint { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-2, #475569); }
-  .muted { color: var(--text-2, #64748b); font-size: 12.5px; margin: 0; }
+  .hint { margin: 0; font-size: 13px; line-height: 1.5; color: var(--text-2); }
+  .muted { color: var(--text-2); font-size: 12.5px; margin: 0; }
   .mono { font-family: ui-monospace, monospace; font-size: 12px; }
   .panel {
-    border: 1px solid var(--border, #e2e8f0);
+    border: 1px solid var(--border);
     border-radius: 12px;
     padding: 12px 14px;
-    background: var(--surface-2, #f8fafc);
+    background: var(--surface-2);
   }
   table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border, #e2e8f0); }
-  th { font-weight: 600; color: var(--text-2, #475569); }
+  th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+  th { font-weight: 600; color: var(--text-2); }
   td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   tr.selected td { background: rgba(37, 99, 235, 0.06); }
   button.link {
     background: none; border: none; padding: 0; cursor: pointer;
-    color: var(--accent, #2563eb); font: inherit; text-decoration: underline;
+    color: var(--primary); font: inherit; text-decoration: underline;
   }
   button.primary {
     display: inline-flex; align-items: center; gap: 6px;
     border: none; border-radius: 8px; cursor: pointer; font: inherit;
-    background: var(--accent, #2563eb); color: #fff; padding: 6px 12px; font-size: 12.5px;
+    background: var(--primary); color: #fff; padding: 6px 12px; font-size: 12.5px;
   }
   button.primary.sm { padding: 4px 10px; }
   button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
   button.icon-btn {
     display: inline-flex; align-items: center; justify-content: center;
-    border: none; background: none; cursor: pointer; color: var(--text-2, #475569);
+    border: none; background: none; cursor: pointer; color: var(--text-2);
     border-radius: 6px; padding: 4px;
   }
-  .status { border-radius: 10px; padding: 10px 12px; font-size: 13px; background: #f1f5f9; }
-  .status.error { background: #fef2f2; color: #b91c1c; }
+  .status { border-radius: 10px; padding: 10px 12px; font-size: 13px; background: var(--soft); }
+  .status.error { background: var(--error-bg); color: var(--error); }
   .totals { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 10px; font-size: 13px; align-items: baseline; }
   .history { margin: 0; padding-left: 18px; font-size: 12.5px; display: grid; gap: 4px; }
 </style>

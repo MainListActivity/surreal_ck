@@ -769,7 +769,7 @@
   }
 
   .dp-title:hover:not(:disabled) {
-    background: linear-gradient(180deg, #edf3ff 0%, #e5edff 100%);
+    background: linear-gradient(180deg, var(--primary-light) 0%, #e5edff 100%);
     color: var(--primary);
   }
 
@@ -834,18 +834,18 @@
   }
 
   .dp-day:hover:not(:disabled):not(.dp-day-selected) {
-    background: #edf3ff;
+    background: var(--primary-light);
     color: var(--primary);
     transform: translateY(-1px);
   }
 
   .dp-day:disabled {
-    color: #c8cfdb;
+    color: var(--border-dark);
     cursor: not-allowed;
   }
 
   .dp-day-out {
-    color: #c8cfdb;
+    color: var(--border-dark);
   }
 
   .dp-day-today {
@@ -888,13 +888,13 @@
 
   .dp-month-cell:hover:not(:disabled):not(.dp-month-selected) {
     border-color: rgba(22, 100, 255, .14);
-    background: #edf3ff;
+    background: var(--primary-light);
     color: var(--primary);
     transform: translateY(-1px);
   }
 
   .dp-month-cell:disabled {
-    color: #c8cfdb;
+    color: var(--border-dark);
     cursor: not-allowed;
   }
 
@@ -957,7 +957,7 @@
 
   .dp-time-heading-subtitle {
     color: var(--text-3);
-    font-size: 10px;
+    font-size: 11px;
     line-height: 1.4;
   }
 
@@ -1060,7 +1060,7 @@
   .dp-tc-input:focus {
     border-color: var(--primary);
     outline: none;
-    background: #fff;
+    background: var(--surface-2);
     box-shadow: 0 0 0 3px rgba(22, 100, 255, .12), 0 8px 18px rgba(22, 100, 255, .08);
   }
 
@@ -1086,7 +1086,7 @@
   }
 
   .dp-link:hover {
-    background: #edf3ff;
+    background: var(--primary-light);
     color: var(--primary);
   }
 

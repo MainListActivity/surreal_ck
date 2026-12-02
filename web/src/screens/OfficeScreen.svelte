@@ -532,7 +532,7 @@
     align-self: flex-start;
     padding: 2px 8px;
     border-radius: 999px;
-    font-size: 10.5px;
+    font-size: 11px;
   }
 
   .status-active { background: var(--success-bg); color: var(--success); }
@@ -555,7 +555,7 @@
     border-radius: 5px;
     background: var(--surface-2);
     color: var(--text-2);
-    font-size: 10.5px;
+    font-size: 11px;
     cursor: pointer;
   }
 
@@ -613,7 +613,7 @@
     border-radius: 999px;
     background: var(--soft);
     color: var(--text-2);
-    font-size: 10px;
+    font-size: 11px;
   }
 
   .kind-task { background: var(--primary-light); color: var(--brand-strong); }
@@ -632,7 +632,7 @@
     align-items: center;
     gap: 4px;
     color: var(--text-3);
-    font-size: 10.5px;
+    font-size: 11px;
   }
 
   .drilldown {

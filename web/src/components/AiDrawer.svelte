@@ -848,7 +848,7 @@
   .template-actions button small {
     width: 100%;
     color: var(--text-3);
-    font-size: 10px;
+    font-size: 11px;
   }
 
   .template-actions button:disabled {
@@ -1092,12 +1092,12 @@
     align-items: center;
     gap: 6px;
     padding: 6px 18px 0;
-    color: var(--text-muted, #6b7280);
+    color: var(--text-3);
     font-size: 12px;
   }
 
   .allowance-line .allowance-low {
-    color: var(--error, #dc2626);
+    color: var(--error);
     font-weight: 600;
   }
 
@@ -1109,7 +1109,7 @@
 
   .allowance-ledger {
     padding: 2px 18px 0;
-    color: var(--text-muted, #6b7280);
+    color: var(--text-3);
     font-size: 12px;
   }
 
@@ -1135,7 +1135,7 @@
 
   .allowance-buckets .bucket-label {
     flex-shrink: 0;
-    color: var(--text, #374151);
+    color: var(--text-1);
   }
 
   .allowance-buckets .bucket-meta,
@@ -1152,7 +1152,7 @@
   .allowance-entries .entry-amount {
     flex-shrink: 0;
     font-variant-numeric: tabular-nums;
-    color: var(--text, #374151);
+    color: var(--text-1);
   }
 
   .allowance-entries .entry-note {
@@ -1222,7 +1222,7 @@
     border: 1px solid var(--border);
     border-radius: 6px;
     background: transparent;
-    color: var(--text-secondary, #475569);
+    color: var(--text-2);
     cursor: pointer;
   }
 
