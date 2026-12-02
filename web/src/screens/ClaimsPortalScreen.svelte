@@ -61,6 +61,7 @@
     fixed_interest?: number;
     penalty?: number;
     priority_claim: string;
+    collateral_tag: string;
     note: string;
   };
 
@@ -122,6 +123,7 @@
     fixed_interest: item.fixed_interest ?? null,
     penalty: item.penalty ?? null,
     priority_claim: item.priority_claim.trim() || null,
+    ...(item.collateral_tag.trim() && { collateral_tag: item.collateral_tag.trim() }),
     note: item.note.trim() || null,
   })));
   const totals = $derived(summarizeClaimItems(claimItems));
@@ -135,6 +137,7 @@
       fixed_interest: item?.fixed_interest ?? undefined,
       penalty: item?.penalty ?? undefined,
       priority_claim: item?.priority_claim ?? "",
+      collateral_tag: item?.collateral_tag ?? "",
       note: item?.note ?? "",
     };
   }
@@ -409,6 +412,7 @@
       if (!draft || !Array.isArray(draft.claimItems) || draft.claimItems.length === 0
           || !draft.claimItems.every((item) => item && typeof item.title === "string" && isClaimNature(item.nature)
             && (item.priority_claim === null || typeof item.priority_claim === "string")
+            && (item.collateral_tag === undefined || typeof item.collateral_tag === "string")
             && (item.note === null || typeof item.note === "string"))
           || typeof draft.interestStart !== "string" || typeof draft.interestEnd !== "string"
           || typeof draft.statement !== "string" || typeof draft.rateSegmentsJson !== "string"
@@ -624,6 +628,9 @@
                 <input type="number" min="0" step="0.01" bind:value={item.penalty} />
               </label>
             </div>
+            {#if item.nature === "secured" || item.nature === "construction_priority"}
+              <label>担保物标签（选填）<input maxlength="256" bind:value={item.collateral_tag} /></label>
+            {/if}
             <label>
               担保或优先权主张（选填）
               <textarea rows="2" maxlength="4096" bind:value={item.priority_claim}></textarea>

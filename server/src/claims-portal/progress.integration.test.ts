@@ -1017,3 +1017,48 @@ forkTest("079：业务成员可读，已停用成员和名册会议网关不能�
   await root.query('UPDATE user SET disabled_at = time::now() WHERE subject = "participant";').collect();
   expect((await member.query<unknown[][]>(tableReads).collect()).flat()).toHaveLength(0);
 }, 30_000);
+
+
+forkTest("081：增量迁移后成员只读财产与执行批次，会议网关无权访问", async () => {
+  const { root, login, scripts, url, namespace, database } = await fixture(80);
+  const proof = crypto.randomUUID();
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "既有清算案件";
+    CREATE court_ruling:approval SET ruling_type = "distribution_approval", ruling_number = "测试认可裁定", ruled_at = "2026-02-01";
+    UPSERT roster_meeting_gateway:origin SET verifier = crypto::sha256($proof) RETURN NONE;
+  `, { proof }).collect();
+  const migration = scripts.find(({ version }) => version === 81)!;
+  await root.query(migration.sql).collect();
+  const admin = await login("admin");
+  await admin.query(`
+    CREATE estate_asset:fixture SET asset_name = "测试财产", category = "cash";
+    CREATE estate_expense:fixture SET kind = "administrator_fee", title = "测试报酬", amount = 10;
+    CREATE distribution_batch_item:fixture SET ruling_id = court_ruling:approval, line_no = 1, batch_name = "执行批次",
+      creditor_name = "测试债权人", identity_hint = "尾号 —", priority_tier = "第三顺位·普通", confirmed_amount = 100,
+      allocated_amount = 20, disposition = "escrow_unclaimed";
+    UPDATE estate_asset:fixture SET realized_net_value = 30;
+  `).collect();
+  const member = await login("participant");
+  const readSql = "SELECT id FROM estate_asset; SELECT id FROM estate_expense; SELECT id FROM distribution_batch_item;";
+  expect((await member.query<unknown[][]>(readSql).collect()).map((rows) => rows.length)).toEqual([1, 1, 1]);
+  for (const sql of [
+    "CREATE estate_asset:blocked SET asset_name = '越权财产', category = 'cash';",
+    "UPDATE estate_expense:fixture SET amount = 900;",
+    "UPDATE distribution_batch_item:fixture SET payout_status = 'escrowed', receipt_no = '越权', escrow_receipt_no = '越权';",
+  ]) {
+    const [response] = await member.query<unknown[][]>(sql).responses();
+    if (response?.success) expect(response.result).toEqual([]);
+  }
+  const [[expense], [item]] = await admin.query<[{ amount: number }[], { payout_status: string }[]]>(
+    "SELECT amount FROM estate_expense:fixture; SELECT payout_status FROM distribution_batch_item:fixture;",
+  ).collect();
+  expect(expense?.amount).toBe(10);
+  expect(item?.payout_status).toBe("pending");
+  const gateway = new Surreal();
+  openClients.push(gateway);
+  await gateway.connect(url, { namespace, database });
+  await gateway.signin({ namespace, database, access: "roster_meeting_gateway", variables: { proof } });
+  expect((await gateway.query<unknown[][]>(readSql).collect()).flat()).toHaveLength(0);
+  await root.query('UPDATE user SET disabled_at = time::now() WHERE subject = "participant";').collect();
+  expect((await member.query<unknown[][]>(readSql).collect()).flat()).toHaveLength(0);
+}, 30_000);

@@ -279,6 +279,7 @@ function claimItems(value: unknown): ReconClaimItem[] {
   return value.flatMap((entry: unknown) => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return [];
     const item = entry as Record<string, unknown>;
+    const collateralTag = text(item.collateral_tag);
     return [{
       title: text(item.title),
       nature: isClaimNature(item.nature) ? item.nature
@@ -287,6 +288,7 @@ function claimItems(value: unknown): ReconClaimItem[] {
       fixed_interest: num(item.fixed_interest),
       penalty: num(item.penalty),
       priority_claim: text(item.priority_claim),
+      ...(collateralTag && { collateral_tag: collateralTag }),
       note: text(item.note),
     }];
   });
@@ -493,6 +495,19 @@ export function assembleReconciliation(input: {
 }
 
 // ── 直连读写 ──────────────────────────────────────────────────────────────
+
+export async function loadDistributionReconRows(conn: Pick<SurrealConn, "query">): Promise<ReconRow[]> {
+  const [roster, submissions, decisions, calculations] = await Promise.all([
+    conn.query<RosterInput>("SELECT id, name, identity_code FROM creditor_roster; /* redact */"),
+    conn.query<SubmissionInput>(`SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
+      status, portal_stage FROM claim_submission WHERE status != 'draft'; /* redact */`),
+    conn.query<DecisionInput>(`SELECT submission_id, version, confirmed_principal, confirmed_interest,
+      confirmed_penalty, unconfirmed_amount, item_decisions FROM claim_decision; /* redact */`),
+    conn.query<InterestCalculationRow>(`SELECT submission_id, total_interest, penalty_amount, calculated_at
+      FROM interest_calculation; /* redact */`),
+  ]);
+  return assembleReconciliation({ roster, submissions, decisions, calculations, ledger: [], attachments: [] });
+}
 
 export async function loadReconciliation(conn: SurrealConn): Promise<{
   rows: ReconRow[];

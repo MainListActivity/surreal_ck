@@ -1,3 +1,4 @@
+import type { ClaimProgressStage } from "./claims-portal";
 import type { GridColumnDef } from "./dto/editor";
 
 export const DISTRIBUTION_PRIORITY_TIERS = [
@@ -64,31 +65,60 @@ export const DISTRIBUTION_SHEET_COLUMNS: GridColumnDef[] = [
   { key: "note", label: "测算说明", fieldType: "text", required: false },
 ];
 
+export const DISTRIBUTION_DISPOSITION_LABELS = {
+  payable: "可划付",
+  escrow_litigation: "依法提存（异议/诉讼未决，第119条）",
+  escrow_unclaimed: "待受领提存（第118条）",
+  subordinated_zero: "已确认劣后债权（顺位未及清偿 0.00）",
+} as const;
+
+export type DistributionDisposition = keyof typeof DISTRIBUTION_DISPOSITION_LABELS;
+
 export type DistributionClaimInput = {
   creditorName: string;
   identityCode: string;
+  rosterId?: string;
+  submissionId?: string;
   claimNature: string;
+  collateralTag?: string;
+  portalStage?: ClaimProgressStage | null;
   confirmedAmount: number;
+  unconfirmedAmount?: number;
+};
+
+export type SecuredCollateralPool = {
+  collateralTag?: string;
+  identityCode?: string;
+  rosterId?: string;
+  realizedNetValue: number;
 };
 
 export type ClaimsDistributionInput = {
-  /** 一般破产财产总额（不含特定担保物变现专款）。 */
-  availableEstate: number;
-  /** 破产费用与共益债务（从一般破产财产最先全额扣除）。 */
+  /** 辅助录入的一般财产，不含下列台账变现额。 */
+  availableEstate?: number;
   bankruptcyCosts: number;
-  /** 特定担保财产变现额（优先清偿有财产担保债权；不足部分转入第三顺位·普通）。 */
-  securedCollateralValue: number;
+  /** 兼容旧测算。提供逐笔资金池或台账时，以明细为准。 */
+  securedCollateralValue?: number;
+  /** 额外的特定变现专款，与 assets 中的台账资产分别计入。 */
+  securedPools?: readonly SecuredCollateralPool[];
+  assets?: readonly (SecuredCollateralPool & { status: string })[];
+  payoutRosterIds?: ReadonlySet<string>;
   claims: readonly DistributionClaimInput[];
 };
 
 export type DistributionRow = {
   creditor_name: string;
   identity_hint: string;
+  roster_id?: string;
+  submission_ids: string[];
   priority_tier: DistributionPriorityTier;
   confirmed_amount: number;
   payout_rate_pct: number;
   allocated_amount: number;
   unpaid_amount: number;
+  disposition: DistributionDisposition;
+  original_secured_amount?: number;
+  original_secured_payout_rate_pct?: number;
   note: string;
 };
 
@@ -113,16 +143,14 @@ export type ClaimsDistributionResult = {
     securedCollateralValue: number;
     securedPoolUsed: number;
     securedCollateralSurplus: number;
+    unmatchedSecuredCollateral: number;
+    unconfirmed: number;
     remainingGeneralEstate: number;
     totalConfirmed: number;
     totalAllocated: number;
     totalUnpaid: number;
   };
 };
-
-const TIER_ORDER = new Map<DistributionPriorityTier, number>(
-  DISTRIBUTION_PRIORITY_TIERS.map((tier, index) => [tier, index]),
-);
 
 const NATURE_ALIASES: Record<string, DistributionClaimNature> = {
   普通债权: "普通债权",
@@ -147,7 +175,9 @@ export function toCents(amount: number, fieldLabel = "金额"): number {
   if (typeof amount !== "number" || !Number.isFinite(amount) || amount < 0) {
     throw new Error(`${fieldLabel}必须为非负有限数字`);
   }
-  return Math.round(amount * 100 + 1e-9);
+  const cents = Math.round(amount * 100 + 1e-9);
+  if (!Number.isSafeInteger(cents)) throw new Error(`${fieldLabel}超出可计算范围`);
+  return cents;
 }
 
 /** 整数分转元（保留两位小数）。 */
@@ -159,7 +189,8 @@ export function centsToYuan(cents: number): number {
 export function maskIdentityHint(identityCode: string): string {
   const cleaned = identityCode.trim();
   if (!cleaned) return "尾号 —";
-  return `尾号 ${cleaned.slice(-4)}`;
+  const visible = cleaned.length > 4 ? cleaned.slice(-4) : cleaned.slice(1);
+  return `尾号 ${(visible || "*").replace(/[^A-Z0-9*]/giu, "*")}`;
 }
 
 /** 将各类债权性质标识归一化为五类法定性质之一。 */
@@ -180,7 +211,7 @@ export function allocateProRataCents(
 ): number[] {
   const n = weightsCents.length;
   if (n === 0) return [];
-  const totalWeight = weightsCents.reduce((sum, w) => sum + (w > 0 ? w : 0), 0);
+  const totalWeight = sumCents(weightsCents.map((cents) => Math.max(0, cents)));
   if (poolCents <= 0 || totalWeight <= 0) {
     return Array.from<number>({ length: n }).fill(0);
   }
@@ -225,275 +256,304 @@ function pctFromCents(allocatedCents: number, confirmedCents: number): number {
   return Math.round(((allocatedCents * 10000) / confirmedCents) + 1e-9) / 100;
 }
 
+function sumCents(values: Iterable<number>): number {
+  let total = 0;
+  for (const value of values) total += value;
+  if (!Number.isSafeInteger(total)) throw new Error("合计金额超出可计算范围");
+  return total;
+}
+
+const REMUNERATION_BANDS = [
+  [1_000_000, 1200],
+  [5_000_000, 1000],
+  [10_000_000, 800],
+  [50_000_000, 600],
+  [100_000_000, 300],
+  [500_000_000, 100],
+  [Number.POSITIVE_INFINITY, 50],
+] as const;
+
+/** 第 2 条按一般财产（含担保溢价）分档，第 13 条另按第 2 条各档限额的 10% 计算。 */
+export function calculateAdministratorRemuneration(
+  distributableValue: number,
+  options: { securedRealizationValue?: number; rates?: "statutory" | "scenario" } = {},
+) {
+  const valueCents = toCents(distributableValue, "可分配财产价值");
+  const securedCents = toCents(options.securedRealizationValue ?? 0, "担保物价值");
+  let start = 0;
+  let total = 0;
+  let securedTotal = 0;
+  const bands = REMUNERATION_BANDS.map(([limit, statutoryRate], index) => {
+    const rate = options.rates === "scenario" && index >= 5 ? statutoryRate * 2 : statutoryRate;
+    const portion = (cents: number) => Math.max(0, Math.min(limit * 100, cents) - start * 100);
+    const amount = portion(valueCents);
+    const maximum = Number(BigInt(amount) * BigInt(rate) / 10_000n);
+    total += maximum;
+    securedTotal += Number(BigInt(portion(securedCents)) * BigInt(statutoryRate) / 100_000n);
+    const band = {
+      from: start,
+      to: Number.isFinite(limit) ? limit : null,
+      ratePct: rate / 100,
+      value: centsToYuan(amount),
+      maximum: centsToYuan(maximum),
+    };
+    start = limit;
+    return band;
+  });
+  return { bands, maximum: centsToYuan(total), securedMaximum: centsToYuan(securedTotal) };
+}
+
 type InternalItem = {
   groupKey: string;
   creditorName: string;
   identityHint: string;
+  identityCode: string;
+  rosterId?: string;
+  submissionId?: string;
+  collateralTag?: string;
+  disposition: DistributionDisposition;
   confirmedCents: number;
+};
+
+type GroupedItem = Pick<InternalItem, "creditorName" | "identityHint" | "rosterId" | "disposition" | "confirmedCents"> & {
+  submissionIds: Set<string>;
+  originalSecuredCents: number;
   notes: Set<string>;
 };
 
-function pushGroupedItem(
-  map: Map<string, InternalItem>,
-  entry: {
-    groupKey: string;
-    creditorName: string;
-    identityHint: string;
-    confirmedCents: number;
-    note?: string;
-  },
+function isDisputed(stage: DistributionClaimInput["portalStage"]): boolean {
+  return stage === "objected" || stage === "litigation_pending";
+}
+
+function groupItem(
+  groups: Map<string, GroupedItem>,
+  item: InternalItem,
+  confirmedCents: number,
+  options: { note?: string; securedOriginal?: number; separateByTag?: boolean } = {},
 ): void {
-  if (entry.confirmedCents <= 0) return;
-  const existing = map.get(entry.groupKey);
-  if (existing) {
-    existing.confirmedCents += entry.confirmedCents;
-    if (entry.note) existing.notes.add(entry.note);
-    return;
-  }
-  const notes = new Set<string>();
-  if (entry.note) notes.add(entry.note);
-  map.set(entry.groupKey, {
-    groupKey: entry.groupKey,
-    creditorName: entry.creditorName,
-    identityHint: entry.identityHint,
-    confirmedCents: entry.confirmedCents,
-    notes,
-  });
+  if (!confirmedCents) return;
+  const key = JSON.stringify([item.groupKey, item.disposition, options.separateByTag ? item.collateralTag : null]);
+  const group = groups.get(key) ?? {
+    creditorName: item.creditorName,
+    identityHint: item.identityHint,
+    rosterId: item.rosterId,
+    disposition: item.disposition,
+    confirmedCents: 0,
+    submissionIds: new Set<string>(),
+    originalSecuredCents: 0,
+    notes: new Set<string>(),
+  };
+  group.confirmedCents += confirmedCents;
+  group.originalSecuredCents += options.securedOriginal ?? 0;
+  if (options.note) group.notes.add(options.note);
+  if (item.submissionId) group.submissionIds.add(item.submissionId);
+  groups.set(key, group);
 }
 
 function distributeTierRows(
   tier: DistributionPriorityTier,
-  items: readonly InternalItem[],
+  items: Iterable<GroupedItem>,
   poolCents: number,
-  defaultNote: string,
-): {
-  rows: DistributionRow[];
-  allocatedTotalCents: number;
-  confirmedTotalCents: number;
-} {
-  const confirmedTotalCents = items.reduce((sum, item) => sum + item.confirmedCents, 0);
-  const weights = items.map((item) => item.confirmedCents);
+): { rows: DistributionRow[]; allocatedTotalCents: number; confirmedTotalCents: number } {
+  const groups = [...items];
+  const weights = groups.map((item) => item.confirmedCents);
+  const confirmedTotalCents = sumCents(weights);
   const allocations = allocateProRataCents(poolCents, weights);
-  let allocatedTotalCents = 0;
-
-  const rows: DistributionRow[] = items.map((item, idx) => {
-    const allocatedCents = allocations[idx]!;
-    const unpaidCents = item.confirmedCents - allocatedCents;
-    allocatedTotalCents += allocatedCents;
-    const note = item.notes.size > 0 ? [...item.notes].join("；") : defaultNote;
+  const rows = groups.map((item, index): DistributionRow => {
+    const allocated = allocations[index]!;
+    const original = item.originalSecuredCents;
+    const originalRate = pctFromCents(allocated, original);
+    const details = original > 0
+      ? [`特定变现专款受偿 ${centsToYuan(allocated).toFixed(2)} 元，占原担保债权清偿率 ${originalRate.toFixed(2)}%`]
+      : [];
     return {
       creditor_name: item.creditorName,
       identity_hint: item.identityHint,
+      roster_id: item.rosterId,
+      submission_ids: [...item.submissionIds],
       priority_tier: tier,
       confirmed_amount: centsToYuan(item.confirmedCents),
-      payout_rate_pct: pctFromCents(allocatedCents, item.confirmedCents),
-      allocated_amount: centsToYuan(allocatedCents),
-      unpaid_amount: centsToYuan(unpaidCents),
-      note,
+      payout_rate_pct: pctFromCents(allocated, item.confirmedCents),
+      allocated_amount: centsToYuan(allocated),
+      unpaid_amount: centsToYuan(item.confirmedCents - allocated),
+      disposition: item.disposition,
+      ...(original > 0 && {
+        original_secured_amount: centsToYuan(original),
+        original_secured_payout_rate_pct: originalRate,
+      }),
+      note: [...details, ...item.notes, DISTRIBUTION_DISPOSITION_LABELS[item.disposition]].join("；"),
     };
   });
-
-  return { rows, allocatedTotalCents, confirmedTotalCents };
+  return { rows, allocatedTotalCents: sumCents(allocations), confirmedTotalCents };
 }
 
-/**
- * 依据《企业破产法》第 109、113 条计算破产财产分配方案：
- * 1) 特定担保财产变现额优先清偿「有财产担保债权」，未受偿差额转入「第三顺位·普通」；
- * 2) 一般破产财产先扣减「破产费用与共益债务」；
- * 3) 依次按「第一顺位·职工」->「第二顺位·税款」->「第三顺位·普通」比例分配；
- * 4) 「劣后债权」归入「劣后不予分配」（清偿率 0%、实发 0）。
- */
-export function calculateClaimsDistribution(
-  input: ClaimsDistributionInput,
-): ClaimsDistributionResult {
-  const availableEstateCents = toCents(input.availableEstate, "一般破产财产总额");
-  const bankruptcyCostsCents = toCents(input.bankruptcyCosts, "破产费用与共益债务");
-  const securedCollateralCents = toCents(input.securedCollateralValue, "特定担保财产变现额");
+type CollateralPool = { tag?: string; owner?: string; cents: number };
 
-  const securedRaw = new Map<string, InternalItem>();
-  const employeeRaw = new Map<string, InternalItem>();
-  const taxRaw = new Map<string, InternalItem>();
-  const ordinaryRaw = new Map<string, InternalItem>();
-  const subordinatedRaw = new Map<string, InternalItem>();
+function readCollateral(input: ClaimsDistributionInput) {
+  const pools = new Map<string, CollateralPool>();
+  const generalAmounts = [toCents(input.availableEstate ?? 0, "一般破产财产总额")];
+  const detailed = input.assets !== undefined || input.securedPools !== undefined;
+  function addPool(asset: SecuredCollateralPool, generalWhenUnbound: boolean) {
+    const cents = toCents(asset.realizedNetValue, "财产变现净额");
+    const tag = asset.collateralTag?.trim() || undefined;
+    const owner = asset.rosterId?.trim() || asset.identityCode?.trim().toUpperCase() || undefined;
+    if (!tag && !owner && generalWhenUnbound) {
+      generalAmounts.push(cents);
+      return;
+    }
+    const key = JSON.stringify([tag, owner]);
+    const pool = pools.get(key) ?? { tag, owner, cents: 0 };
+    pool.cents = sumCents([pool.cents, cents]);
+    pools.set(key, pool);
+  }
+  for (const pool of input.securedPools ?? []) addPool(pool, false);
+  for (const asset of input.assets ?? []) {
+    if (asset.status === "realized") addPool(asset, true);
+  }
+  if (!detailed) addPool({ realizedNetValue: input.securedCollateralValue ?? 0 }, false);
+  const priority = (pool: CollateralPool) => (pool.tag ? 2 : 0) + (pool.owner ? 1 : 0);
+  return {
+    detailed,
+    general: sumCents(generalAmounts),
+    pools: [...pools.values()].sort((left, right) => priority(right) - priority(left)),
+  };
+}
 
+function allocateCollateral(items: readonly InternalItem[], pools: readonly CollateralPool[], detailed: boolean) {
+  const original = items.map((item) => item.confirmedCents);
+  const remaining = [...original];
+  const byTag = new Map<string, number[]>();
+  const byOwner = new Map<string, number[]>();
+  function indexBy(index: Map<string, number[]>, key: string | undefined, value: number) {
+    if (!key) return;
+    const entries = index.get(key) ?? [];
+    entries.push(value);
+    index.set(key, entries);
+  }
+  for (const [index, item] of items.entries()) {
+    indexBy(byTag, item.collateralTag, index);
+    indexBy(byOwner, item.identityCode, index);
+    indexBy(byOwner, item.rosterId, index);
+  }
+
+  let surplus = 0;
+  let unmatched = 0;
+  for (const pool of pools) {
+    if (!pool.cents) continue;
+    const ownerItems = pool.owner ? byOwner.get(pool.owner) ?? [] : undefined;
+    const tagged = pool.tag ? byTag.get(pool.tag) ?? [] : undefined;
+    let eligible = tagged ?? ownerItems ?? items.map((_, index) => index);
+    if (tagged && ownerItems) {
+      const ownerSet = new Set(ownerItems);
+      eligible = tagged.filter((index) => ownerSet.has(index));
+      if (eligible.length === 0) eligible = ownerItems.filter((index) => !items[index]!.collateralTag);
+    }
+    if (detailed && eligible.length === 0) {
+      unmatched += pool.cents;
+      continue;
+    }
+    const allocated = allocateProRataCents(pool.cents, eligible.map((index) => remaining[index]!));
+    eligible.forEach((index, position) => { remaining[index] = remaining[index]! - allocated[position]!; });
+    surplus += pool.cents - sumCents(allocated);
+  }
+  return { remaining, surplus, unmatched };
+}
+
+/** 逐笔担保分配、剩余一般财产按法定顺位分配，全部以整数分运算。 */
+export function calculateClaimsDistribution(input: ClaimsDistributionInput): ClaimsDistributionResult {
+  const bankruptcyCosts = toCents(input.bankruptcyCosts, "破产费用与共益债务");
+  const collateral = readCollateral(input);
+  const securedValue = sumCents(collateral.pools.map((pool) => pool.cents));
+  const secured: InternalItem[] = [];
+  const grouped = new Map(DISTRIBUTION_PRIORITY_TIERS.map((tier) => [tier, new Map<string, GroupedItem>()]));
+  const claimTiers = {
+    劳动债权: "第一顺位·职工",
+    税款债权: "第二顺位·税款",
+    普通债权: "第三顺位·普通",
+    劣后债权: "劣后不予分配",
+  } as const;
+  let unconfirmed = 0;
   for (const claim of input.claims) {
-    const creditorName = claim.creditorName.trim() || "未命名债权人";
-    const identityHint = maskIdentityHint(claim.identityCode);
-    const groupKey = claim.identityCode.trim().toUpperCase() || creditorName;
-    const confirmedCents = toCents(claim.confirmedAmount, `${creditorName} 确认金额`);
-    if (confirmedCents <= 0) continue;
+    unconfirmed = sumCents([unconfirmed, toCents(claim.unconfirmedAmount ?? 0, "不予确认金额")]);
+    const confirmedCents = toCents(claim.confirmedAmount, "确认金额");
+    if (!confirmedCents) continue;
 
     const nature = normalizeClaimNatureLabel(claim.claimNature);
-    switch (nature) {
-      case "有财产担保债权":
-        pushGroupedItem(securedRaw, { groupKey, creditorName, identityHint, confirmedCents });
-        break;
-      case "劳动债权":
-        pushGroupedItem(employeeRaw, { groupKey, creditorName, identityHint, confirmedCents });
-        break;
-      case "税款债权":
-        pushGroupedItem(taxRaw, { groupKey, creditorName, identityHint, confirmedCents });
-        break;
-      case "劣后债权":
-        pushGroupedItem(subordinatedRaw, {
-          groupKey,
-          creditorName,
-          identityHint,
-          confirmedCents,
-          note: "劣后债权，依法不参与普通破产财产分配",
-        });
-        break;
-      case "普通债权":
-      default:
-        pushGroupedItem(ordinaryRaw, { groupKey, creditorName, identityHint, confirmedCents });
-        break;
-    }
+    const creditorName = claim.creditorName.trim() || "未命名债权人";
+    const identityCode = claim.identityCode.trim().toUpperCase();
+    const disposition = nature === "劣后债权" ? "subordinated_zero"
+      : isDisputed(claim.portalStage) ? "escrow_litigation"
+      : claim.rosterId && input.payoutRosterIds?.has(claim.rosterId) ? "payable" : "escrow_unclaimed";
+    const item: InternalItem = {
+      groupKey: claim.rosterId || identityCode || claim.submissionId || creditorName,
+      creditorName,
+      identityHint: maskIdentityHint(claim.identityCode),
+      identityCode,
+      rosterId: claim.rosterId,
+      submissionId: claim.submissionId,
+      collateralTag: claim.collateralTag?.trim() || undefined,
+      disposition,
+      confirmedCents,
+    };
+    if (nature === "有财产担保债权") secured.push(item);
+    else groupItem(grouped.get(claimTiers[nature])!, item, confirmedCents);
   }
 
-  // 1. 担保优先与未受偿差额转普通
-  const securedItems = [...securedRaw.values()];
-  const securedTotalCents = securedItems.reduce((sum, item) => sum + item.confirmedCents, 0);
-  const securedPoolUsedCents = Math.min(securedCollateralCents, securedTotalCents);
-  const securedCollateralSurplusCents = securedCollateralCents - securedPoolUsedCents;
-  const securedAllocations = allocateProRataCents(
-    securedPoolUsedCents,
-    securedItems.map((item) => item.confirmedCents),
-  );
-
-  const securedPriorityItems: InternalItem[] = [];
-  for (let i = 0; i < securedItems.length; i += 1) {
-    const item = securedItems[i]!;
-    const paidByCollateral = securedAllocations[i]!;
-    const shortfallCents = item.confirmedCents - paidByCollateral;
-    if (paidByCollateral > 0) {
-      const notes = new Set<string>();
-      notes.add(
-        shortfallCents > 0
-          ? `特定担保财产优先受偿；差额 ${centsToYuan(shortfallCents).toFixed(2)} 元转入第三顺位·普通`
-          : "特定担保财产全额优先受偿",
-      );
-      securedPriorityItems.push({
-        groupKey: item.groupKey,
-        creditorName: item.creditorName,
-        identityHint: item.identityHint,
-        confirmedCents: paidByCollateral,
-        notes,
-      });
-    }
-    if (shortfallCents > 0) {
-      pushGroupedItem(ordinaryRaw, {
-        groupKey: item.groupKey,
-        creditorName: item.creditorName,
-        identityHint: item.identityHint,
-        confirmedCents: shortfallCents,
-        note: "担保物变现不足转普通债权",
-      });
-    }
-  }
-
-  // 2. 扣减破产费用与共益债务
-  const paidBankruptcyCostsCents = Math.min(availableEstateCents, bankruptcyCostsCents);
-  const unpaidBankruptcyCostsCents = bankruptcyCostsCents - paidBankruptcyCostsCents;
-  let remainingGeneralPoolCents = availableEstateCents - paidBankruptcyCostsCents;
-  const generalPoolForCreditorsCents = remainingGeneralPoolCents;
-
-  // 3. 逐顺位分配
-  const securedTier = distributeTierRows(
-    "担保优先",
-    securedPriorityItems,
-    securedPoolUsedCents,
-    "特定担保财产优先受偿",
-  );
-
-  const employeeItems = [...employeeRaw.values()];
-  const employeeNeedCents = employeeItems.reduce((sum, item) => sum + item.confirmedCents, 0);
-  const employeePoolCents = Math.min(remainingGeneralPoolCents, employeeNeedCents);
-  remainingGeneralPoolCents -= employeePoolCents;
-  const employeeTier = distributeTierRows(
-    "第一顺位·职工",
-    employeeItems,
-    employeePoolCents,
-    employeePoolCents >= employeeNeedCents ? "第一顺位全额清偿" : "第一顺位按比例清偿",
-  );
-
-  const taxItems = [...taxRaw.values()];
-  const taxNeedCents = taxItems.reduce((sum, item) => sum + item.confirmedCents, 0);
-  const taxPoolCents = Math.min(remainingGeneralPoolCents, taxNeedCents);
-  remainingGeneralPoolCents -= taxPoolCents;
-  const taxTier = distributeTierRows(
-    "第二顺位·税款",
-    taxItems,
-    taxPoolCents,
-    taxPoolCents >= taxNeedCents ? "第二顺位全额清偿" : "第二顺位按比例清偿",
-  );
-
-  const ordinaryItems = [...ordinaryRaw.values()];
-  const ordinaryNeedCents = ordinaryItems.reduce((sum, item) => sum + item.confirmedCents, 0);
-  const ordinaryPoolCents = Math.min(remainingGeneralPoolCents, ordinaryNeedCents);
-  remainingGeneralPoolCents -= ordinaryPoolCents;
-  const ordinaryTier = distributeTierRows(
-    "第三顺位·普通",
-    ordinaryItems,
-    ordinaryPoolCents,
-    ordinaryPoolCents >= ordinaryNeedCents ? "第三顺位全额清偿" : "第三顺位按比例清偿",
-  );
-
-  const subordinatedItems = [...subordinatedRaw.values()];
-  const subordinatedTier = distributeTierRows(
-    "劣后不予分配",
-    subordinatedItems,
-    0,
-    "劣后债权，依法不参与普通破产财产分配",
-  );
-
-  const tierEntries: Array<{
-    tier: DistributionPriorityTier;
-    result: ReturnType<typeof distributeTierRows>;
-  }> = [
-    { tier: "担保优先", result: securedTier },
-    { tier: "第一顺位·职工", result: employeeTier },
-    { tier: "第二顺位·税款", result: taxTier },
-    { tier: "第三顺位·普通", result: ordinaryTier },
-    { tier: "劣后不予分配", result: subordinatedTier },
-  ];
-
-  const allRows = tierEntries
-    .flatMap((entry) => entry.result.rows)
-    .sort((a, b) => {
-      const orderDiff = (TIER_ORDER.get(a.priority_tier) ?? 99) - (TIER_ORDER.get(b.priority_tier) ?? 99);
-      if (orderDiff !== 0) return orderDiff;
-      if (b.confirmed_amount !== a.confirmed_amount) return b.confirmed_amount - a.confirmed_amount;
-      return a.creditor_name.localeCompare(b.creditor_name, "zh-Hans-CN");
+  const { remaining, surplus, unmatched } = allocateCollateral(secured, collateral.pools, collateral.detailed);
+  const securedUsed = securedValue - surplus - unmatched;
+  secured.forEach((item, index) => {
+    const shortfall = remaining[index]!;
+    const paid = item.confirmedCents - shortfall;
+    groupItem(grouped.get("担保优先")!, item, paid, {
+      securedOriginal: item.confirmedCents,
+      separateByTag: collateral.detailed,
+      note: shortfall > 0 ? `差额 ${centsToYuan(shortfall).toFixed(2)} 元转入第三顺位·普通` : undefined,
     });
+    groupItem(grouped.get("第三顺位·普通")!, item, shortfall, {
+      note: paid > 0 ? "担保物变现不足转普通债权" : "担保物变现不足转普通债权（专款受偿 0.00 元，原担保清偿率 0.00%）",
+    });
+  });
 
-  const tierSummaries: DistributionTierSummary[] = tierEntries.map(({ tier, result }) => ({
-    priority_tier: tier,
-    count: result.rows.length,
-    confirmed_amount: centsToYuan(result.confirmedTotalCents),
-    payout_rate_pct: pctFromCents(result.allocatedTotalCents, result.confirmedTotalCents),
-    allocated_amount: centsToYuan(result.allocatedTotalCents),
-    unpaid_amount: centsToYuan(result.confirmedTotalCents - result.allocatedTotalCents),
-  }));
-
-  const totalConfirmedCents = tierEntries.reduce((sum, e) => sum + e.result.confirmedTotalCents, 0);
-  const totalAllocatedCents = tierEntries.reduce((sum, e) => sum + e.result.allocatedTotalCents, 0);
-
+  const grossGeneral = sumCents([collateral.general, surplus]);
+  const paidCosts = Math.min(grossGeneral, bankruptcyCosts);
+  const generalPool = grossGeneral - paidCosts;
+  let remainingGeneral = generalPool;
+  const rows: DistributionRow[] = [];
+  const tierSummaries = DISTRIBUTION_PRIORITY_TIERS.map((tier): DistributionTierSummary => {
+    const pool = tier === "担保优先" ? securedUsed : tier === "劣后不予分配" ? 0 : remainingGeneral;
+    const result = distributeTierRows(tier, grouped.get(tier)!.values(), pool);
+    if (tier !== "担保优先") remainingGeneral -= result.allocatedTotalCents;
+    rows.push(...result.rows.sort((a, b) =>
+      b.confirmed_amount - a.confirmed_amount || a.creditor_name.localeCompare(b.creditor_name, "zh-Hans-CN")));
+    return {
+      priority_tier: tier,
+      count: result.rows.length,
+      confirmed_amount: centsToYuan(result.confirmedTotalCents),
+      payout_rate_pct: pctFromCents(result.allocatedTotalCents, result.confirmedTotalCents),
+      allocated_amount: centsToYuan(result.allocatedTotalCents),
+      unpaid_amount: centsToYuan(result.confirmedTotalCents - result.allocatedTotalCents),
+    };
+  });
+  const totalConfirmed = sumCents(tierSummaries.map((tier) => toCents(tier.confirmed_amount)));
+  const totalAllocated = sumCents(tierSummaries.map((tier) => toCents(tier.allocated_amount)));
   return {
-    rows: allRows,
+    rows,
     tierSummaries,
     totals: {
-      availableEstate: centsToYuan(availableEstateCents),
-      bankruptcyCosts: centsToYuan(bankruptcyCostsCents),
-      paidBankruptcyCosts: centsToYuan(paidBankruptcyCostsCents),
-      unpaidBankruptcyCosts: centsToYuan(unpaidBankruptcyCostsCents),
-      generalPoolForCreditors: centsToYuan(generalPoolForCreditorsCents),
-      securedCollateralValue: centsToYuan(securedCollateralCents),
-      securedPoolUsed: centsToYuan(securedPoolUsedCents),
-      securedCollateralSurplus: centsToYuan(securedCollateralSurplusCents),
-      remainingGeneralEstate: centsToYuan(remainingGeneralPoolCents),
-      totalConfirmed: centsToYuan(totalConfirmedCents),
-      totalAllocated: centsToYuan(totalAllocatedCents),
-      totalUnpaid: centsToYuan(totalConfirmedCents - totalAllocatedCents),
+      availableEstate: centsToYuan(collateral.general),
+      bankruptcyCosts: centsToYuan(bankruptcyCosts),
+      paidBankruptcyCosts: centsToYuan(paidCosts),
+      unpaidBankruptcyCosts: centsToYuan(bankruptcyCosts - paidCosts),
+      generalPoolForCreditors: centsToYuan(generalPool),
+      securedCollateralValue: centsToYuan(securedValue),
+      securedPoolUsed: centsToYuan(securedUsed),
+      securedCollateralSurplus: centsToYuan(surplus),
+      unmatchedSecuredCollateral: centsToYuan(unmatched),
+      unconfirmed: centsToYuan(unconfirmed),
+      remainingGeneralEstate: centsToYuan(remainingGeneral),
+      totalConfirmed: centsToYuan(totalConfirmed),
+      totalAllocated: centsToYuan(totalAllocated),
+      totalUnpaid: centsToYuan(totalConfirmed - totalAllocated),
     },
   };
 }

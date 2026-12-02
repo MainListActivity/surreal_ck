@@ -397,6 +397,17 @@ localTest("正式破产债权模板：真实检索缺失的 8 条记录，追问
       namespace, database: templateDatabase, authentication: { username: "root", password: "root" },
     });
     const template = await seedBankruptcyTemplate(fixture);
+    await fixture.query(`
+      CREATE sheet:poll_summary SET workbook = workbook:followup, label = "会议表决统计",
+        table_name = "ent_schema_poll", column_defs = [{ key: "result", label: "决议结果", field_type: "text", options: ["选项夹具乙"] }];
+      CREATE sheet:ballots SET workbook = workbook:followup, label = "会议逐票明细",
+        table_name = "ent_schema_ballot", column_defs = [{ key: "vote_amount", label: "票权金额", field_type: "decimal" }];
+      CREATE sheet:distribution SET workbook = workbook:followup, label = "《破产财产分配测算》",
+        table_name = "ent_schema_dist", column_defs = [{ key: "allocated_amount", label: "实发金额", field_type: "decimal" }];
+      CREATE workbook:outside;
+      CREATE sheet:outside SET workbook = workbook:outside, label = "其他工作簿表夹具",
+        table_name = "ent_schema_outside", column_defs = [];
+    `).collect();
     await caller.connect(`${endpoint}/rpc`, {
       namespace, database: templateDatabase,
       authentication: { namespace, database: templateDatabase, access: "followup", variables: {} },
@@ -494,6 +505,12 @@ localTest("正式破产债权模板：真实检索缺失的 8 条记录，追问
     expect(followupPrompt).toContain(first.text.split("\n")[0]);
     expect(followupPrompt).toContain("当前追问已唯一定位目标记录：华辰建设有限公司 || 2800000 || 待审查");
     expect(followupPrompt).toContain(`recordId=${firstId}`);
+    expect(followupPrompt).toContain("当前工作簿全表 Schema");
+    for (const metadata of ["会议表决统计", "会议逐票明细", "债权申报", "《破产财产分配测算》", "sheet:distribution", "allocated_amount", "实发金额"]) {
+      expect(followupPrompt).toContain(metadata);
+    }
+    expect(followupPrompt).not.toContain("其他工作簿表夹具");
+    expect(followupPrompt).not.toContain("选项夹具乙");
     expect(second.suspend).toMatchObject({ kind: "await-write-confirm", intent: {
       type: "row-patch-proposal", sheetId: templateClaimsSheetId, recordId: firstId,
       proposals: [{ field: "review_opinion", suggestedValue: suggestion, basis }],

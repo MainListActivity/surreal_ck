@@ -5,6 +5,7 @@
 //   SURREAL_BINARY="$HOME/.surrealdb/surreal" RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/claims-reconcile.integration.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
 import { StringRecordId, Surreal } from "surrealdb";
+import { calculateAdministratorRemuneration, calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   buildClaimCorrespondenceCsv,
@@ -19,7 +20,14 @@ import {
   saveFinding,
   sendSupplementRequest,
 } from "./claims-reconcile";
-import { listCourtRulings, listEmployeeClaims, loadBankruptcyCase, saveBankruptcyCase, saveCourtRuling, saveEmployeeClaim } from "./bankruptcy-case";
+import { convertCaseToLiquidation, listCourtRulings, listEmployeeClaims, loadBankruptcyCase, saveBankruptcyCase, saveCourtRuling, saveEmployeeClaim } from "./bankruptcy-case";
+import { caseWorkflowSteps, loadCaseWorkflowDetails } from "./case-workflow";
+import { buildDistributionClaimsFromReconRows } from "./claims-multidim-sync";
+import {
+  buildBankPayoutCsv, buildEscrowRegisterCsv, employeeDistributionClaims, listDistributionBatches,
+  listDistributionBatchItems, loadDistributionSources, saveDistributionBatch, saveDistributionReceipt,
+} from "./distribution-execution";
+import { estateCollateralInputs, estateExpenseTotal, listEstateAssets, saveEstateAsset, saveEstateExpense } from "./estate-ledger";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -290,6 +298,134 @@ localSurrealTest("业务直连保存主档、程序转换、职工公示与一�
   await saveCourtRuling(conn, { ruling_type: "reorg_approval", ruling_number: "重整裁定", ruled_at: "2026-04-18" });
   expect(await listCourtRulings(conn)).toMatchObject([{ ruling_type: "reorg_approval", ruled_at: "2026-04-18" }]);
 }, 30_000);
+
+localSurrealTest("081：终止重整与主档切换原子提交，重试保留全部案件档案", async () => {
+  const { conn } = await setupWorkspace();
+  await saveBankruptcyCase(conn, {
+    case_name: "转换集成案件", procedure_type: "reorganization", case_number: "转换集成案号",
+    acceptance_date: "2026-01-01", reorg_plan_deadline: "2026-07-01",
+  });
+  await saveEmployeeClaim(conn, {
+    employee_name: "测试职工", wage_amount: 15, compensation_amount: 0, publicity_status: "publicized",
+  });
+  await saveEstateAsset(conn, {
+    asset_name: "测试设备", category: "equipment", status: "auctioning", appraisal_value: 100, realized_net_value: 0,
+  });
+  await conn.query(`
+    CREATE creditor_roster:conversion SET name = "测试债权人", subject_type = "person", identity_code = "fixture-conversion";
+    CREATE claim_submission:conversion SET roster_id = creditor_roster:conversion, identity_code = "fixture-conversion",
+      status = "submitted", principal = 30;
+    CREATE roster_meeting:archived SET title = "历史重整会议", roster_sheet = sheet:fixture, display_field = "name",
+      scheduled_at = d"2026-04-10T00:00:00Z", admission = "direct", status = "closed", created_by = "测试主持人";
+  `);
+  const progress = {
+    rosterSize: 1, externalSubmitted: 1, needsInfo: 0, publishedAnnouncements: 0, latestFilingDeadline: null,
+    pendingDecision: 1, publishedDecisions: 0, rosterMeetingCount: 1, openRosterMeetingCount: 0, latestOpenMeeting: null,
+  };
+  const before = await loadCaseWorkflowDetails(conn);
+  expect(before).toMatchObject({ employees: 1, publicized: 1, assets: 1, resolvedAssets: 0 });
+  expect(caseWorkflowSteps(progress, before).at(-1)?.key).toBe("outcome");
+  const ruling = { ruling_number: "转换集成裁定", ruled_at: "2026-04-15" };
+  await expect(convertCaseToLiquidation(conn, before.caseRecord!, { ...ruling, ruled_at: "2025-12-31" })).rejects.toThrow("裁定日期");
+  expect(await listCourtRulings(conn)).toHaveLength(0);
+
+  await convertCaseToLiquidation(conn, before.caseRecord!, ruling);
+  await convertCaseToLiquidation(conn, before.caseRecord!, ruling);
+  const after = await loadCaseWorkflowDetails(conn);
+  expect(after).toMatchObject({
+    assets: 1, publicized: 1,
+    caseRecord: {
+      procedure_type: "liquidation", acceptance_date: "2026-01-01", bankruptcy_declared_at: "2026-04-15",
+      procedure_conversions: [{ from: "reorganization", to: "liquidation", converted_at: "2026-04-15", ruling_number: ruling.ruling_number }],
+    },
+  });
+  expect(await listCourtRulings(conn)).toMatchObject([{ ruling_type: "reorg_to_liquidation", ...ruling }]);
+  expect(caseWorkflowSteps(progress, after).at(-1)?.key).toBe("payout");
+  expect((await loadReconciliation(conn)).rows).toMatchObject([{ submission_id: "claim_submission:conversion" }]);
+  expect(await listEstateAssets(conn)).toMatchObject([{ asset_name: "测试设备" }]);
+  expect(await conn.query("SELECT title, status FROM roster_meeting:archived;"))
+    .toMatchObject([{ title: "历史重整会议", status: "closed" }]);
+}, 30_000);
+
+localSurrealTest("081：真实台账测算、法院裁定批次、118/119 提存以及回单不可重复登记", async () => {
+  const { conn } = await setupWorkspace();
+  await saveBankruptcyCase(conn, { case_name: "分配集成案件", procedure_type: "liquidation" });
+  await conn.query(`
+    CREATE creditor_roster:bank SET name = "测试收款人", subject_type = "person", identity_code = "fixture-bank";
+    CREATE creditor_roster:litigation SET name = "测试争议债权人", subject_type = "person", identity_code = "fixture-dispute";
+    CREATE claim_submission:bank SET roster_id = creditor_roster:bank, identity_code = "fixture-bank", status = "submitted",
+      portal_stage = "under_review", principal = 100, claim_items = [{ title: "抵押权", nature: "secured", principal: 100, collateral_tag: "资产甲" }];
+    CREATE claim_submission:litigation SET roster_id = creditor_roster:litigation, identity_code = "fixture-dispute",
+      status = "submitted", portal_stage = "under_review", principal = 80;
+    CREATE creditor_payout_account SET roster_id = creditor_roster:bank,
+      account_name = "测试收款人", bank_name = "测试银行", account_number = $account, bank_code = $bank_code;
+    CREATE creditor_payout_account SET roster_id = creditor_roster:litigation,
+      account_name = "测试争议债权人", bank_name = "测试银行", account_number = $account;
+  `, { account: "0".repeat(8) + "5013", bank_code: "0".repeat(12) });
+  for (const [submission_id, amount] of [["claim_submission:bank", 100], ["claim_submission:litigation", 80]] as const) {
+    await publishClaimDecision(conn, submission_id, {
+      confirmedPrincipal: amount, confirmedInterest: 0, confirmedPenalty: 0,
+      unconfirmedAmount: 0, reason: "确认测试金额",
+    });
+  }
+  await conn.query(`UPDATE claim_submission:litigation SET portal_stage = 'litigation_pending', portal_stage_by = '测试管理人';`);
+  await saveEmployeeClaim(conn, { employee_name: "公示职工", wage_amount: 15, compensation_amount: 5, publicity_status: "publicized" });
+  await saveEmployeeClaim(conn, { employee_name: "草稿职工", wage_amount: 900, compensation_amount: 0, publicity_status: "draft" });
+  await saveEstateAsset(conn, {
+    asset_name: "已变价设备", collateral_tag: "资产甲", category: "equipment", status: "realized", appraisal_value: 140, realized_net_value: 130,
+  });
+  await saveEstateAsset(conn, { asset_name: "现金", category: "cash", status: "realized", appraisal_value: 50, realized_net_value: 50 });
+  const { totals: feeBase } = calculateClaimsDistribution({
+    claims: buildDistributionClaimsFromReconRows((await loadDistributionSources(conn)).reconRows),
+    assets: estateCollateralInputs(await listEstateAssets(conn)),
+    bankruptcyCosts: 0,
+  });
+  const remuneration = calculateAdministratorRemuneration(feeBase.generalPoolForCreditors, {
+    securedRealizationValue: feeBase.securedPoolUsed,
+  });
+  expect(remuneration).toMatchObject({ maximum: 9.6, securedMaximum: 1.2 });
+  await saveEstateExpense(conn, { title: "管理人报酬", kind: "administrator_fee", amount: remuneration.maximum, paid: true });
+  await saveEstateExpense(conn, { title: "破产费用", kind: "bankruptcy_cost", amount: 0.4, paid: false });
+  const sources = await loadDistributionSources(conn);
+  const result = calculateClaimsDistribution({
+    claims: [...buildDistributionClaimsFromReconRows(sources.reconRows), ...employeeDistributionClaims(sources.employees, new Map())],
+    assets: estateCollateralInputs(sources.assets),
+    bankruptcyCosts: estateExpenseTotal(sources.expenses),
+    payoutRosterIds: sources.payoutRosterIds,
+  });
+  expect(result.totals).toMatchObject({ securedCollateralSurplus: 30, generalPoolForCreditors: 70, totalAllocated: 170 });
+  await expect(saveDistributionBatch(conn, "测试执行", "court_ruling:missing", result)).rejects.toThrow();
+  expect(await listDistributionBatches(conn)).toHaveLength(0);
+  await saveCourtRuling(conn, { ruling_type: "distribution_approval", ruling_number: "分配集成裁定", ruled_at: "2026-06-01" });
+  const [approval] = await listCourtRulings(conn);
+  const batch = await saveDistributionBatch(conn, "测试执行", String(approval!.id), result);
+  await expect(saveDistributionBatch(conn, "重复批次", String(approval!.id), result)).rejects.toThrow();
+  expect(await listDistributionBatches(conn)).toMatchObject([{ batch_name: batch, line_count: 3 }]);
+  const rows = await listDistributionBatchItems(conn, batch);
+  expect(rows.map(({ disposition, allocated_amount }) => [disposition, allocated_amount])).toEqual([
+    ["payable", 100], ["escrow_unclaimed", 20], ["escrow_litigation", 50],
+  ]);
+  const bank = await buildBankPayoutCsv(conn, batch);
+  expect(bank.content.split("\r\n")).toHaveLength(3);
+  expect(bank.content).toContain("测试收款人,测试银行,");
+  expect(bank.content).not.toContain("测试争议债权人");
+  const escrow = buildEscrowRegisterCsv(rows);
+  expect(escrow.content).toContain("第118条");
+  expect(escrow.content).toContain("第119条");
+  expect(escrow.content).not.toContain("fixture-dispute");
+  await saveDistributionReceipt(conn, rows[0]!, "测试划付回单");
+  await expect(saveDistributionReceipt(conn, rows[0]!, "过时状态")).rejects.toThrow("执行记录已更新");
+  await expect(buildBankPayoutCsv(conn, batch)).rejects.toThrow("没有待划付");
+  await saveDistributionReceipt(conn, rows[2]!, "测试提存回单");
+  const [, , proposedRelease] = await listDistributionBatchItems(conn, batch);
+  await expect(saveDistributionReceipt(conn, proposedRelease!, "未决不可划付")).rejects.toThrow();
+  await conn.query(`UPDATE claim_submission:litigation SET portal_stage = 'decision_published', portal_stage_by = '测试管理人';`);
+  await saveDistributionReceipt(conn, proposedRelease!, "测试解除提存回单");
+  expect((await listDistributionBatchItems(conn, batch))[2]).toMatchObject({
+    payout_status: "released", receipt_no: "测试解除提存回单", escrow_receipt_no: "测试提存回单",
+  });
+}, 30_000);
+
 
 localSurrealTest("对账批量受理、复核调增和确权批次均在真实事务中执行", async () => {
   const { conn } = await setupWorkspace();

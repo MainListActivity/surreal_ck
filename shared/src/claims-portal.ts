@@ -34,6 +34,7 @@ export type ClaimItem = {
   fixed_interest: number | null;
   penalty: number | null;
   priority_claim: string | null;
+  collateral_tag?: string;
   note: string | null;
 };
 
