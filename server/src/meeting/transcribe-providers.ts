@@ -290,8 +290,11 @@ export function serviceAccountToken(account: GoogleServiceAccount, fetcher: Toke
           body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", assertion }).toString(),
           signal: AbortSignal.timeout(10_000),
         });
-        const body = await response.json().catch(() => undefined) as { access_token?: unknown; expires_in?: unknown } | undefined;
-        if (!response.ok || typeof body?.access_token !== "string") throw new Error(`token ${response.status}`);
+        const body = await response.json().catch(() => undefined) as { access_token?: unknown; expires_in?: unknown; error?: unknown; error_description?: unknown } | undefined;
+        if (!response.ok || typeof body?.access_token !== "string") {
+          const detail = [body?.error, body?.error_description].filter((item) => typeof item === "string").join(" ").slice(0, 160);
+          throw new Error(`token ${response.status}${detail ? ` ${detail}` : ""}`);
+        }
         const seconds = typeof body.expires_in === "number" ? body.expires_in : 3600;
         cached = { token: body.access_token, until: now() + Math.max(60, seconds - 300) * 1000 };
         return cached.token;

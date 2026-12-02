@@ -17,6 +17,7 @@ const REPLAY_SAMPLES = 16_000 * 60;
 
 export class ProviderHealth {
   private readonly down = new Map<string, number>();
+  private readonly reasons = new Map<string, string>();
 
   constructor(private readonly now = Date.now) {}
 
@@ -28,6 +29,13 @@ export class ProviderHealth {
     if (failure.rotate) return;
     const until = this.now() + (failure.long ? LONG_COOLDOWN_MS : SHORT_COOLDOWN_MS);
     this.down.set(failure.provider, Math.max(this.down.get(failure.provider) ?? 0, until));
+    this.reasons.set(failure.provider, failure.reason);
+  }
+
+  /** 冷却中的提供方及最近一次失败原因，供主持人端排障显示（不含凭据）。 */
+  failures(): { provider: string; reason: string }[] {
+    return [...this.down].filter(([name]) => !this.available(name))
+      .map(([provider]) => ({ provider, reason: this.reasons.get(provider) ?? "" }));
   }
 }
 

@@ -341,7 +341,7 @@ export function createMeetingSfuRoutes({
               const stream = new SpeakerStream(router, {
                 partial: (text) => service.transcriptPartial(lease, id, text),
                 final: (text) => service.transcriptFinal(lease, id, text),
-                unavailable: (reason) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", i: message.i, m: reason })); },
+                unavailable: (reason) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", i: message.i, m: reason, d: router.health.failures() })); },
                 provider: (name) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "provider", i: message.i, p: name })); },
               });
               speakers.set(message.i, { id, stream, since: Date.now(), bytes: 0 });
