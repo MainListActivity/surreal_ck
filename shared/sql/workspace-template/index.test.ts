@@ -900,18 +900,24 @@ describe("workspace template scripts", () => {
 
   test("084：新台账和新增字段显式隔离债权门户及名册会议网关", async () => {
     const migration = (await loadTemplateScripts()).find(({ version }) => version === 84)!;
+    const gatewayFence = "WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {";
+    const portalFence = "session::ac() != 'creditor_portal'";
     const fence = "session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']";
     const sql = migration.sql;
     const priorMigration = (await loadTemplateScripts()).find(({ version }) => version === 81)!;
     expect(priorMigration.sql).toContain("distribution_batch_by_name ON TABLE distribution_batch_item COLUMNS batch_name, line_no UNIQUE");
     expect(sql).toContain("REMOVE INDEX IF EXISTS distribution_batch_by_ruling ON TABLE distribution_batch_item");
-    for (const table of ["reorg_investor", "reorg_plan_milestone", "distribution_batch_item"]) {
+    for (const table of ["reorg_investor", "reorg_plan_milestone", "distribution_batch_item", "bankruptcy_case"]) {
       const permissions = sql.split(`${table} SCHEMAFULL PERMISSIONS`)[1]?.split(";")[0];
-      expect(permissions).toContain(`FOR select WHERE ${fence}`);
-      expect(permissions).toContain(`FOR create, update WHERE ${fence}`);
+      expect(permissions).toContain(`FOR select ${gatewayFence}`);
+      expect(permissions).toContain(`FOR create, update ${gatewayFence}`);
+      expect(permissions?.split(portalFence)).toHaveLength(3);
       expect(permissions).toContain("FOR delete NONE");
     }
-    expect(sql.split("distribution_supplemental_guard SCHEMAFULL")[1]?.split(";")[0]).toContain(`FOR select WHERE ${fence}`);
+    const guard = sql.split("distribution_supplemental_guard SCHEMAFULL PERMISSIONS")[1]?.split(";")[0];
+    expect(guard).toContain(`FOR select ${gatewayFence}`);
+    expect(guard).toContain(portalFence);
+    expect(guard).toContain("FOR create, update, delete NONE");
     for (const [table, fields] of [
       ["distribution_batch_item", ["is_disputed_reserve", "parent_batch_name", "original_item_id", "judgment_note", "payout_status"]],
       ["bankruptcy_case", ["court_approved_remuneration", "last_distribution_notice_date", "claims_table_published_date",
@@ -923,6 +929,9 @@ describe("workspace template scripts", () => {
         expect(definition).toContain(`FOR select, create, update WHERE ${fence}`);
       }
     }
+    const riskTypeDef = sql.split("risk_type ON TABLE user_notification TYPE")[1]?.split(";")[0];
+    expect(riskTypeDef).toContain("option<string> READONLY");
+    expect(riskTypeDef).toContain("$value = NONE OR $value INSIDE");
   });
 
 });

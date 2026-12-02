@@ -1,10 +1,12 @@
 REMOVE INDEX IF EXISTS distribution_batch_by_ruling ON TABLE distribution_batch_item;
 
 DEFINE TABLE OVERWRITE distribution_batch_item SCHEMAFULL PERMISSIONS
-  FOR select WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
-  FOR create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
+  })
+  FOR create, update WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  })
   FOR delete NONE;
 DEFINE FIELD IF NOT EXISTS is_disputed_reserve ON TABLE distribution_batch_item TYPE option<bool> READONLY
   PERMISSIONS FOR select, create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway'];
@@ -24,8 +26,9 @@ DEFINE INDEX IF NOT EXISTS distribution_batch_by_original_item ON TABLE distribu
 
 -- 同一原始批次的各代追加共享一条事务写入记录，防止并发登记使用同一笔资金或未偿余额。
 DEFINE TABLE IF NOT EXISTS distribution_supplemental_guard SCHEMAFULL PERMISSIONS
-  FOR select WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  })
   FOR create, update, delete NONE;
 DEFINE FIELD IF NOT EXISTS revision ON TABLE distribution_supplemental_guard TYPE int DEFAULT 0;
 
@@ -115,10 +118,12 @@ DEFINE EVENT OVERWRITE distribution_batch_receipt ON TABLE distribution_batch_it
 };
 
 DEFINE TABLE OVERWRITE bankruptcy_case SCHEMAFULL PERMISSIONS
-  FOR select WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
-  FOR create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
+  })
+  FOR create, update WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  })
   FOR delete NONE;
 DEFINE FIELD IF NOT EXISTS court_approved_remuneration ON TABLE bankruptcy_case TYPE option<number>
   ASSERT $value = NONE OR $value >= 0
@@ -154,10 +159,12 @@ DEFINE API OVERWRITE '/internal/bankruptcy-deadline-schedule'
   THEN { RETURN { status: 200, body: fn::bankruptcy_deadline_schedule() }; } SECURITY DEFINER;
 
 DEFINE TABLE IF NOT EXISTS reorg_investor SCHEMAFULL PERMISSIONS
-  FOR select WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
-  FOR create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
+  })
+  FOR create, update WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  })
   FOR delete NONE;
 DEFINE FIELD IF NOT EXISTS investor_name ON TABLE reorg_investor TYPE string
   ASSERT string::len(string::trim($value)) INSIDE 1..=256;
@@ -177,10 +184,12 @@ DEFINE EVENT OVERWRITE reorg_investor_no_delete ON TABLE reorg_investor WHEN $ev
 };
 
 DEFINE TABLE IF NOT EXISTS reorg_plan_milestone SCHEMAFULL PERMISSIONS
-  FOR select WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
-  FOR create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']
-    AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
+  })
+  FOR create, update WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
+    session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE AND fn::current_user().is_admin = true
+  })
   FOR delete NONE;
 DEFINE FIELD IF NOT EXISTS installment_title ON TABLE reorg_plan_milestone TYPE string
   ASSERT string::len(string::trim($value)) INSIDE 1..=256;
@@ -200,6 +209,6 @@ DEFINE EVENT OVERWRITE reorg_plan_milestone_no_delete ON TABLE reorg_plan_milest
   THROW 'reorganization ledger: milestone cannot be deleted';
 };
 
-DEFINE FIELD OVERWRITE risk_type ON TABLE user_notification TYPE string
-  ASSERT $value INSIDE ['missing-material', 'due-within-seven-days', 'amount-anomaly', 'statutory-deadline']
+DEFINE FIELD OVERWRITE risk_type ON TABLE user_notification TYPE option<string> READONLY
+  ASSERT $value = NONE OR $value INSIDE ['missing-material', 'due-within-seven-days', 'amount-anomaly', 'statutory-deadline']
   PERMISSIONS FOR select, create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway'];
