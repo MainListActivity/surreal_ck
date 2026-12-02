@@ -5,7 +5,8 @@
 import type { MeetingNoteKind, MeetingNoteParticipant, UtteranceInput } from "./meeting-notes";
 
 export type RecorderStore = {
-  open(input: { room: string; kind: MeetingNoteKind; title: string; startedAt: Date; participants: MeetingNoteParticipant[] }): Promise<void>;
+  /** 建档或续记；返回记录里已有的参会人，续记时与本次名单合并而不是覆盖。 */
+  open(input: { room: string; kind: MeetingNoteKind; title: string; startedAt: Date; participants: MeetingNoteParticipant[] }): Promise<MeetingNoteParticipant[]>;
   save(room: string, segments: readonly UtteranceInput[]): Promise<void>;
   update(room: string, patch: { participants?: MeetingNoteParticipant[]; endedAt?: Date }): Promise<void>;
   minutes(room: string): Promise<void>;
@@ -22,6 +23,10 @@ export type RecorderOptions = {
 };
 
 const BATCH = 100;
+
+function keyOf(people: readonly MeetingNoteParticipant[]): string {
+  return JSON.stringify([...people].sort((a, b) => a.id.localeCompare(b.id)));
+}
 
 export class MeetingNoteRecorder {
   private opened?: Promise<void>;
@@ -43,7 +48,12 @@ export class MeetingNoteRecorder {
     this.opened ??= this.options.store.open({
       room: this.options.room, kind: this.options.kind, title: this.options.title, startedAt: this.now(),
       participants: [...this.people.values()],
-    }).then(() => { this.syncedPeople = this.peopleKey; }, (error: unknown) => {
+    }).then((existing) => {
+      const before = keyOf(existing);
+      for (const person of existing) if (!this.people.has(person.id)) this.people.set(person.id, person);
+      this.peopleKey = keyOf([...this.people.values()]);
+      this.syncedPeople = before;
+    }, (error: unknown) => {
       this.opened = undefined;
       throw error;
     });
@@ -63,7 +73,7 @@ export class MeetingNoteRecorder {
         this.people.set(person.id, known && person.role === "speaker" ? { ...person, role: known.role } : person);
       }
     }
-    this.peopleKey = JSON.stringify([...this.people.values()].sort((a, b) => a.id.localeCompare(b.id)));
+    this.peopleKey = keyOf([...this.people.values()]);
   }
 
   add(segments: readonly UtteranceInput[]): void {

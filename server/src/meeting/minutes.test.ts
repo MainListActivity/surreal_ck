@@ -32,9 +32,9 @@ test("提示词带会议信息、案件背景、议程，发言按顺序编号�
     participants: [{ id: "PA_wang", name: "未设置姓名", role: "host" }],
     utterances: [{ speakerId: "PA_wang", speakerName: "未设置姓名", text: "好。", at: base }, { speakerId: "PA_x", speakerName: "参会人", text: "嗯。", at: base }],
   });
-  expect(unnamed).toContain("- 未识别姓名（主持人）：发言 1 条");
-  expect(unnamed).toContain("[#1 10:00:00] 未识别姓名（主持人）：好。\n[#2 10:00:00] 未识别姓名：嗯。");
-  expect(unnamed).not.toContain("未设置姓名");
+  expect(unnamed).toContain("- 未设置姓名（主持人）：发言 1 条");
+  expect(unnamed).toContain("[#1 10:00:00] 未设置姓名（主持人）：好。\n[#2 10:00:00] 未设置姓名：嗯。");
+  expect(unnamed).not.toContain("参会人：");
   expect(prompt).toContain("- 案号：（2026）沪03破12号");
   expect(prompt).toContain("- 程序类型：破产清算");
   expect(prompt).not.toContain("受理法院");
@@ -50,11 +50,13 @@ test("解析纪要：补默认值、去掉越界与重复的发言编号", () =>
     decisions: [{ content: "继续审查", status: "待确认", refs: [1] }],
     actionItems: [{ task: "发补正通知", owner: null, due: "2026-12-09", dueSaid: "下周三之前", refs: [3] }],
     checks: [{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [5, 1] }],
+    requests: [{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "未回应", response: null, refs: [3, 3] }],
   }) + "\n```", 3);
   expect(minutes.topics[0]!.refs).toEqual([2]);
   expect(minutes.actionItems[0]).toMatchObject({ due: "2026-12-09", dueSaid: "下周三之前" });
   expect(minutes.checks).toEqual([{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [1] }]);
-  expect(parseMinutes(JSON.stringify({ summary: "旧版纪要", caveats: ["x"] }), 1).checks).toEqual([]);
+  expect(minutes.requests).toEqual([{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "未回应", response: null, refs: [3] }]);
+  expect(parseMinutes(JSON.stringify({ summary: "旧版纪要", caveats: ["x"] }), 1)).toMatchObject({ checks: [], requests: [] });
   expect(() => parseMinutes(JSON.stringify({ summary: "x", checks: [{ kind: "瞎写", content: "y" }] }), 3)).toThrow();
   expect(minutes.openQuestions).toEqual([]);
   expect(minutes.caveats).toEqual([]);
@@ -78,6 +80,7 @@ test("调 Vertex：带系统提示、结构约束与令牌；跳过思考片段�
   expect(generation.responseMimeType).toBe("application/json");
   expect(generation.responseSchema.required).toContain("actionItems");
   expect(generation.responseSchema.required).toContain("checks");
+  expect(generation.responseSchema.required).toContain("requests");
   expect(JSON.stringify(calls[0]!.body.systemInstruction)).toContain("发言人按参会设备的麦克风音轨识别");
 
   await expect(generateMinutes(input, { ...config, location: "us-central1" }, reply(429, { error: { message: "Resource exhausted" } })))

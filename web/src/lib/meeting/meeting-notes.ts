@@ -15,11 +15,13 @@ export type MeetingMinutes = {
   decisions: { content: string; status: "已决定" | "待确认"; decidedBy?: string | null; refs: number[] }[];
   actionItems: { task: string; owner: string | null; due: string | null; dueSaid?: string | null; refs: number[] }[];
   openQuestions: { content: string; refs: number[] }[];
+  /** 参会各方的请求、主张、异议及是否得到回应；早期纪要没有此项。 */
+  requests?: { party: string; content: string; status: "已回应" | "未回应"; response: string | null; refs: number[] }[];
   /** 需人工核对的名称、金额、日期、发言人；早期纪要没有此项。 */
   checks?: { kind: MinutesCheckKind; content: string; refs: number[] }[];
   caveats: string[];
 };
-export type MinutesCheckKind = "名称" | "金额" | "日期" | "发言人" | "其他";
+export type MinutesCheckKind = "名称" | "用语" | "金额" | "日期" | "发言人" | "其他";
 
 /** 会议记录统一按北京时间展示，与纪要换算期限所用的会议日期一致。 */
 export const MEETING_TIME_ZONE = "Asia/Shanghai";
@@ -69,16 +71,17 @@ export function defaultNoteTitle(kind: MeetingNoteKind, at: Date): string {
   return `${kind === "roster" ? "债权人会议" : "私有大会"} ${time}`;
 }
 
-/** 建档（已存在则保留原标题与开始时间），并清除结束时间以便续记。 */
+/** 建档（已存在则保留原标题与开始时间），并清除结束时间以便续记；返回记录里已有的参会人。 */
 export async function openMeetingNote(conn: SurrealConn, input: {
   room: string; kind: MeetingNoteKind; title: string; startedAt: Date; participants: MeetingNoteParticipant[];
-}): Promise<void> {
+}): Promise<MeetingNoteParticipant[]> {
   const id = noteId(input.room);
   await conn.query(
     "INSERT IGNORE INTO meeting_note { id: $id, kind: $kind, host: fn::current_user(), title: $title, started_at: $at, participants: $participants }",
     { id, kind: input.kind, title: input.title.slice(0, 200), at: input.startedAt, participants: input.participants },
   );
-  await conn.query("UPDATE $id SET ended_at = NONE", { id });
+  const [row] = await conn.query<{ participants?: MeetingNoteParticipant[] }>("UPDATE $id SET ended_at = NONE RETURN participants", { id });
+  return row?.participants ?? [];
 }
 
 export async function updateMeetingNote(conn: SurrealConn, room: string, patch: {
@@ -178,7 +181,11 @@ export function dueLabel(item: { due: string | null; dueSaid?: string | null }):
   const iso = item.due?.match(/^(\d{4})-(\d{2})-(\d{2})$/u);
   const date = iso ? `${Number(iso[1])}年${Number(iso[2])}月${Number(iso[3])}日` : item.due?.trim();
   const said = item.dueSaid?.trim();
-  if (date && said && said !== item.due) return `${date}（推算，原话「${said}」）`;
+  if (date && said && said !== item.due) {
+    // 原话本身写明了同一个月日（如「12月15日前」）时不是推算，只附原话。
+    const explicit = iso && new RegExp(`(^|\\D)${Number(iso[2])}\\s*月\\s*${Number(iso[3])}\\s*[日号]`, "u").test(said);
+    return `${date}（${explicit ? "" : "推算，"}原话「${said}」）`;
+  }
   return date || said || "未明确";
 }
 
@@ -206,6 +213,13 @@ export function meetingNoteMarkdown(note: MeetingNoteDetail, utterances: readonl
     }
     if (minutes.decisions.length) {
       lines.push("## 决定事项", "", ...minutes.decisions.map((item) => `- 【${item.status}】${item.content}${item.decidedBy ? `（${item.decidedBy}）` : ""}${refs(item.refs)}`), "");
+    }
+    if (minutes.requests?.length) {
+      lines.push("## 各方诉求与主张", "");
+      for (const item of minutes.requests) {
+        lines.push(`- **${item.party}**：${item.content}${refs(item.refs)}`, `  - ${item.status}${item.response ? `：${item.response}` : ""}`);
+      }
+      lines.push("");
     }
     if (minutes.actionItems.length) {
       lines.push("## 待办事项", "", "| 事项 | 负责人 | 期限 | 依据 |", "| --- | --- | --- | --- |");

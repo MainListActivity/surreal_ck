@@ -143,7 +143,7 @@
       <header>
         <div>
           <h3>{detail.title}</h3>
-          <p>{when(detail.startedAt)} · {duration(detail)}{detail.participants.length ? ` · 参会：${detail.participants.map((person) => person.name).join("、")}` : ""}</p>
+          <p>{when(detail.startedAt)}（北京时间） · {duration(detail)}{detail.participants.length ? ` · 参会：${detail.participants.map((person) => person.name).join("、")}` : ""}</p>
         </div>
         <div class="actions">
           <button type="button" onclick={download} disabled={!utterances.length}>下载纪要与记录</button>
@@ -205,6 +205,17 @@
             <ul>
               {#each minutes.decisions as item, index (index)}
                 <li><span class="badge" class:pending={item.status === "待确认"}>{item.status}</span>{item.content}{item.decidedBy ? `（${item.decidedBy}）` : ""} {@render refLinks(item.refs)}</li>
+              {/each}
+            </ul>
+          {/if}
+          {#if minutes.requests?.length}
+            <h4>各方诉求与主张</h4>
+            <ul class="requests">
+              {#each minutes.requests as item, index (index)}
+                <li>
+                  <strong>{item.party}</strong>：{item.content} {@render refLinks(item.refs)}
+                  <div class="response"><span class="badge" class:pending={item.status === "未回应"}>{item.status}</span>{item.response ?? "会上未作回应"}</div>
+                </li>
               {/each}
             </ul>
           {/if}
@@ -291,6 +302,7 @@
   th, td { padding: 6px 8px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
   th { background: var(--surface-2); font-weight: 600; }
   .caveats li { color: var(--text-2); }
+  .requests .response { margin-top: 2px; color: var(--text-2); font-size: 13px; }
   .checks { margin: 8px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--warning, #b45309) 40%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--warning, #b45309) 6%, var(--surface)); }
   .checks h4 { margin-top: 0; }
   .checks .badge { background: color-mix(in srgb, var(--warning, #b45309) 14%, var(--surface)); color: var(--warning, #b45309); }
