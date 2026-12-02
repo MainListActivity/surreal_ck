@@ -7,7 +7,7 @@
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { claimsPortalPath } from "../lib/route";
 
-  let { onclose }: { onclose?: () => void } = $props();
+  let { onclose, layout = "modal" }: { onclose?: () => void; layout?: "modal" | "page" } = $props();
 
   type RosterRow = {
     id: string;
@@ -202,24 +202,17 @@
   });
 </script>
 
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
-  <div
-    class="dialog"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-token-title"
-    onclick={(event) => event.stopPropagation()}
-  >
+{#snippet content()}
     <header class="header">
       <div class="title-wrap">
         <Link2 size={18} />
         <h2 id="claims-token-title">债权人填报链接</h2>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
-        <X size={16} />
-      </button>
+      {#if layout !== "page"}
+        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+          <X size={16} />
+        </button>
+      {/if}
     </header>
 
     <p class="hint">
@@ -275,10 +268,38 @@
         <p class="empty">名册为空。请先通过「债权对账导入」导入债权人名册。</p>
       {/each}
     </div>
+{/snippet}
+
+{#if layout === "page"}
+  <section class="dialog page-layout" aria-labelledby="claims-token-title">
+    {@render content()}
+  </section>
+{:else}
+<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+  <div
+    class="dialog"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
+    aria-labelledby="claims-token-title"
+    onclick={(event) => event.stopPropagation()}
+  >
+    {@render content()}
   </div>
 </div>
+{/if}
 
 <style>
+  .dialog.page-layout {
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    box-shadow: none;
+    border: 1px solid var(--border);
+  }
+
   .overlay {
     position: fixed;
     inset: 0;

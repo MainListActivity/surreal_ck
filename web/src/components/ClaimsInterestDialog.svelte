@@ -13,7 +13,7 @@
   } from "../lib/claims-interest";
   import { getSurreal } from "../lib/surreal";
 
-  let { onclose }: { onclose?: () => void } = $props();
+  let { onclose, layout = "modal" }: { onclose?: () => void; layout?: "modal" | "page" } = $props();
 
   let busy = $state(false);
   let error = $state<string | null>(null);
@@ -82,24 +82,17 @@
   });
 </script>
 
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
-  <div
-    class="dialog"
-    role="dialog"
-    aria-modal="true"
-    tabindex="-1"
-    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-interest-title"
-    onclick={(event) => event.stopPropagation()}
-  >
+{#snippet content()}
     <header class="header">
       <div class="title-wrap">
         <Calculator size={18} />
         <h2 id="claims-interest-title">债权对账 · 利息重算</h2>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
-        <X size={16} />
-      </button>
+      {#if layout !== "page"}
+        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+          <X size={16} />
+        </button>
+      {/if}
     </header>
 
     <p class="hint">
@@ -196,10 +189,38 @@
     {#if error}
       <div class="status error" role="alert">{error}</div>
     {/if}
+{/snippet}
+
+{#if layout === "page"}
+  <section class="dialog page-layout" aria-labelledby="claims-interest-title">
+    {@render content()}
+  </section>
+{:else}
+<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+  <div
+    class="dialog"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    use:modalDialog={{ onescape: () => !busy && onclose?.() }}
+    aria-labelledby="claims-interest-title"
+    onclick={(event) => event.stopPropagation()}
+  >
+    {@render content()}
   </div>
 </div>
+{/if}
 
 <style>
+  .dialog.page-layout {
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    overflow: visible;
+    box-shadow: none;
+    border: 1px solid var(--border);
+  }
+
   .overlay {
     position: fixed;
     inset: 0;

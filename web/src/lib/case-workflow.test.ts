@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
-import { caseWorkflowSteps } from "./case-workflow";
+import { caseActionTarget, casePagePath, caseWorkflowSteps, parseCaseStep } from "./case-workflow";
 
 const empty: CreditorCaseProgress = {
   publishedAnnouncements: 0,
@@ -44,4 +44,13 @@ test("会议开放中不算完成，结束后整条流程完成", () => {
   const finished = caseWorkflowSteps({ ...base, rosterMeetingCount: 1 });
   expect(finished.every(({ state }) => state === "done")).toBe(true);
   expect(finished.at(-1)?.metric).toBe("已开 1 场");
+});
+
+test("工作台步骤参数与首页跳转目标", () => {
+  expect(parseCaseStep("review")).toBe("review");
+  expect(parseCaseStep("bogus")).toBe("roster");
+  expect(parseCaseStep(null)).toBe("roster");
+  expect(caseActionTarget("interest")).toEqual({ step: "review", view: "interest" });
+  expect(caseActionTarget("tokens")).toEqual({ step: "collect" });
+  expect(casePagePath("/w/a/case", { step: "review", view: "interest" })).toBe("/w/a/case?step=review&view=interest");
 });

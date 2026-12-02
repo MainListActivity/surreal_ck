@@ -75,3 +75,25 @@ export function caseWorkflowSteps(progress: CreditorCaseProgress): CaseStep[] {
     state: done ? "done" : index === currentIndex ? "current" : "todo",
   }));
 }
+
+/** 工作台 URL 上的步骤参数；未知值回落到第一步。 */
+export const CASE_STEP_KEYS: readonly CaseStepKey[] = ["roster", "announce", "collect", "review", "meeting"];
+
+export function parseCaseStep(value: string | null | undefined): CaseStepKey {
+  return CASE_STEP_KEYS.find((key) => key === value) ?? "roster";
+}
+
+/** 首页步骤按钮跳到工作台的哪一步；利息重算属于审查对账步骤下的子视图。 */
+export function caseActionTarget(action: Exclude<CaseStepAction, "meeting">): { step: CaseStepKey; view?: "interest" } {
+  if (action === "import") return { step: "roster" };
+  if (action === "announcements") return { step: "announce" };
+  if (action === "tokens") return { step: "collect" };
+  if (action === "interest") return { step: "review", view: "interest" };
+  return { step: "review" };
+}
+
+export function casePagePath(base: string, target: { step: CaseStepKey; view?: "interest" }): string {
+  const params = new URLSearchParams({ step: target.step });
+  if (target.view) params.set("view", target.view);
+  return `${base}?${params.toString()}`;
+}
