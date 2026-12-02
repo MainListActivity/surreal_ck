@@ -8,8 +8,9 @@ function fakeStore() {
   const updates: { participants?: MeetingNoteParticipant[]; endedAt?: Date }[] = [];
   let failSaves = 0;
   let minutesStatus = 202;
+  let existing: MeetingNoteParticipant[] = [];
   const store: RecorderStore = {
-    open: async (input) => { log.push(`open:${input.title}:${input.participants.length}`); },
+    open: async (input) => { log.push(`open:${input.title}:${input.participants.length}`); return existing; },
     save: async (_room, segments) => {
       if (failSaves > 0) { failSaves--; throw new Error("network"); }
       saved.push(...segments);
@@ -25,6 +26,7 @@ function fakeStore() {
     store, log, saved, updates,
     failNext: (count: number) => { failSaves = count; },
     minutesReply: (status: number) => { minutesStatus = status; },
+    existing: (list: MeetingNoteParticipant[]) => { existing = list; },
   };
 }
 
@@ -80,4 +82,21 @@ test("结束时补写、记结束时间并请求纪要；服务端说无发言�
   fake.failNext(5);
   recorder.add([segment(2)]);
   expect(await recorder.finish()).toBe("failed");
+});
+
+test("续记（停止后再次开启转写）时合并记录里已有的参会人，不覆盖前一段的发言人", async () => {
+  const fake = fakeStore();
+  fake.existing([
+    { id: "PA_host", name: "王律师", role: "host" },
+    { id: "R_hengtai", name: "恒泰设备制造有限公司", role: "speaker" },
+  ]);
+  const recorder = new MeetingNoteRecorder({ room: "r1", kind: "roster", title: "债权人会议", store: fake.store, onstatus: () => undefined });
+  recorder.participants([{ id: "PA_host", name: "王律师", role: "host" }]);
+  recorder.add([segment(9)]);
+  await recorder.flush();
+  // 名单与记录一致：不写，更不会只剩本段的主持人。
+  expect(fake.updates.filter((patch) => patch.participants)).toEqual([]);
+  recorder.add([segment(10, "R_huachen", "华辰建设有限公司")]);
+  await recorder.flush();
+  expect(fake.updates.at(-1)?.participants?.map((person) => person.id).sort()).toEqual(["PA_host", "R_hengtai", "R_huachen"]);
 });
