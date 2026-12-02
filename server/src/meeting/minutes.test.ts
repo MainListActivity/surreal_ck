@@ -9,6 +9,7 @@ const input: MinutesInput = {
   startedAt: base,
   participants: [{ id: "PA_wang", name: "王律师", role: "host" }, { id: "PA_li", name: "李助理", role: "speaker" }],
   caseInfo: { caseName: "华东机械有限公司破产清算案", caseNumber: "（2026）沪03破12号", procedureType: "liquidation" },
+  names: ["中兴银行股份有限公司", " 华东精密供应链有限公司 ", "中兴银行股份有限公司", "", "张三"],
   utterances: [
     { speakerId: "PA_wang", speakerName: "王律师", text: "好，我们开始。", at: base },
     { speakerId: "PA_li", speakerName: "李助理", text: "审查完了九十八笔。", at: new Date(base.getTime() + 60_000) },
@@ -23,6 +24,17 @@ test("提示词带会议信息、案件背景、议程，发言按顺序编号�
   expect(prompt).toContain("2026年12月2日 星期三 10:00 开始，约 2 分钟（北京时间）");
   expect(prompt).toContain("- 王律师（主持人）：发言 1 条");
   expect(prompt).toContain("- 访客：发言 1 条");
+  expect(prompt).toContain("- 发言音轨：3 个（每个参会设备一个音轨）");
+  expect(prompt).toContain("## 案件名单（工作区登记的债权人及联系人，仅用于核对名称写法）\n中兴银行股份有限公司、华东精密供应链有限公司、张三");
+  expect(buildMinutesPrompt({ ...input, names: [] })).not.toContain("## 案件名单");
+  const unnamed = buildMinutesPrompt({
+    ...input,
+    participants: [{ id: "PA_wang", name: "未设置姓名", role: "host" }],
+    utterances: [{ speakerId: "PA_wang", speakerName: "未设置姓名", text: "好。", at: base }, { speakerId: "PA_x", speakerName: "参会人", text: "嗯。", at: base }],
+  });
+  expect(unnamed).toContain("- 未识别姓名（主持人）：发言 1 条");
+  expect(unnamed).toContain("[#1 10:00:00] 未识别姓名（主持人）：好。\n[#2 10:00:00] 未识别姓名：嗯。");
+  expect(unnamed).not.toContain("未设置姓名");
   expect(prompt).toContain("- 案号：（2026）沪03破12号");
   expect(prompt).toContain("- 程序类型：破产清算");
   expect(prompt).not.toContain("受理法院");
@@ -36,9 +48,14 @@ test("解析纪要：补默认值、去掉越界与重复的发言编号", () =>
     summary: "讨论了审查进度。",
     topics: [{ title: "债权审查", points: ["已审九十八笔"], refs: [2, 2, 9, 0] }],
     decisions: [{ content: "继续审查", status: "待确认", refs: [1] }],
-    actionItems: [{ task: "发补正通知", owner: null, due: null, refs: [3] }],
+    actionItems: [{ task: "发补正通知", owner: null, due: "2026-12-09", dueSaid: "下周三之前", refs: [3] }],
+    checks: [{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [5, 1] }],
   }) + "\n```", 3);
   expect(minutes.topics[0]!.refs).toEqual([2]);
+  expect(minutes.actionItems[0]).toMatchObject({ due: "2026-12-09", dueSaid: "下周三之前" });
+  expect(minutes.checks).toEqual([{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [1] }]);
+  expect(parseMinutes(JSON.stringify({ summary: "旧版纪要", caveats: ["x"] }), 1).checks).toEqual([]);
+  expect(() => parseMinutes(JSON.stringify({ summary: "x", checks: [{ kind: "瞎写", content: "y" }] }), 3)).toThrow();
   expect(minutes.openQuestions).toEqual([]);
   expect(minutes.caveats).toEqual([]);
   expect(() => parseMinutes(JSON.stringify({ summary: "x", decisions: [{ content: "y", status: "通过", refs: [] }] }), 3)).toThrow();
@@ -60,6 +77,7 @@ test("调 Vertex：带系统提示、结构约束与令牌；跳过思考片段�
   const generation = calls[0]!.body.generationConfig as { responseMimeType: string; responseSchema: { required: string[] } };
   expect(generation.responseMimeType).toBe("application/json");
   expect(generation.responseSchema.required).toContain("actionItems");
+  expect(generation.responseSchema.required).toContain("checks");
   expect(JSON.stringify(calls[0]!.body.systemInstruction)).toContain("发言人按参会设备的麦克风音轨识别");
 
   await expect(generateMinutes(input, { ...config, location: "us-central1" }, reply(429, { error: { message: "Resource exhausted" } })))

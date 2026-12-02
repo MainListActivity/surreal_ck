@@ -11,6 +11,7 @@ import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
+import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
 import {
   googleProvider, openAiProvider, parseServiceAccount, serviceAccountToken, STREAM_SAMPLE_RATE, type TranscribeProvider,
@@ -195,7 +196,7 @@ export function createMeetingSfuRoutes({
     const workspaceAdmin = ac === "admin" && await workspaceScope.hasCurrentAdminScope({ subject: user.subject, dbName: db });
     actors.set(c.req.raw, {
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
-      name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : "参会人",
+      name: typeof name === "string" && name.trim() ? name.trim().slice(0, 96) : UNNAMED_PARTICIPANT,
     });
     c.header("Cache-Control", "no-store");
     await next();

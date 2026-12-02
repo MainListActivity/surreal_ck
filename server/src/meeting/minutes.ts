@@ -8,6 +8,10 @@
 import { z } from "zod";
 import type { AccessTokenSource } from "./transcribe-providers";
 
+/** 登录凭证没有姓名时会议使用的占位名；纪要不能把它当成人名。 */
+export const UNNAMED_PARTICIPANT = "未设置姓名";
+const PLACEHOLDER_NAMES = new Set([UNNAMED_PARTICIPANT, "参会人"]);
+
 export type MinutesParticipant = { id: string; name: string; role: string };
 export type MinutesUtterance = { speakerId: string; speakerName: string; text: string; at: Date };
 export type MinutesCase = {
@@ -23,23 +27,34 @@ export type MinutesInput = {
   participants: MinutesParticipant[];
   utterances: MinutesUtterance[];
   caseInfo?: MinutesCase;
+  /** 工作区登记的债权人名称及联系人，用于纠正转写中的同音错字。 */
+  names?: string[];
 };
 
+/** 需人工核对项的类别。 */
+export const CHECK_KINDS = ["名称", "金额", "日期", "发言人", "其他"] as const;
 const ref = z.array(z.number().int()).default([]);
 export const meetingMinutesSchema = z.object({
   summary: z.string().min(1),
   topics: z.array(z.object({ title: z.string().min(1), points: z.array(z.string().min(1)).default([]), refs: ref })).default([]),
-  decisions: z.array(z.object({ content: z.string().min(1), status: z.enum(["已决定", "待确认"]), refs: ref })).default([]),
+  decisions: z.array(z.object({
+    content: z.string().min(1), status: z.enum(["已决定", "待确认"]), decidedBy: z.string().nullable().default(null), refs: ref,
+  })).default([]),
   actionItems: z.array(z.object({
-    task: z.string().min(1), owner: z.string().nullable().default(null), due: z.string().nullable().default(null), refs: ref,
+    task: z.string().min(1), owner: z.string().nullable().default(null), due: z.string().nullable().default(null),
+    dueSaid: z.string().nullable().default(null), refs: ref,
   })).default([]),
   openQuestions: z.array(z.object({ content: z.string().min(1), refs: ref })).default([]),
+  checks: z.array(z.object({ kind: z.enum(CHECK_KINDS), content: z.string().min(1), refs: ref })).default([]),
   caveats: z.array(z.string().min(1)).default([]),
 });
 export type MeetingMinutes = z.infer<typeof meetingMinutesSchema>;
 
 /** 发言记录上限（字符）；约等于十余小时会议，超出说明数据异常。 */
 export const MAX_TRANSCRIPT_CHARS = 400_000;
+
+/** 名单词表上限，避免超大名册挤占提示词。 */
+export const MAX_NAMES = 2000;
 
 const ROLE_LABELS: Record<string, string> = { host: "主持人", cohost: "协办人", speaker: "发言人", listener: "旁听" };
 const PROCEDURE_LABELS: Record<string, string> = {
@@ -49,16 +64,17 @@ const PROCEDURE_LABELS: Record<string, string> = {
 const SYSTEM_INSTRUCTION = `你是律师事务所与破产管理人团队的会议纪要秘书，根据会议的语音转写记录整理正式会议纪要，供存档和后续执行使用。
 
 必须遵守：
-1. 只依据「发言记录」整理纪要。「会议信息」「案件背景」「主持人补充的背景与议程」只用于理解语境、人名和术语，不得当作会上讨论过的内容写入纪要；议程里有但会上没谈到的事项，不要写成已讨论。
-2. 发言记录来自语音自动转写，可能有同音错字、断句错误、漏字或重复。请结合上下文、案件背景和下方术语表理解原意；明显的转写错误可在纪要中改用正确用语，但对人名、公司名、金额、日期、案号、比例等关键信息，只有在上下文能确定时才更正，无法确定的保留原文并在 caveats 中写明。
-3. 发言人按参会设备的麦克风音轨识别：同一台设备旁可能坐着多人，主持人的麦克风也可能收进旁人的声音，因此标注的发言人不一定准确。若内容与标注发言人明显不符，不要强行归属，用「有参会人提出」等中性表述，并在 caveats 中说明。
-4. 决定事项：只有会上明确表态同意、确定或拍板的，status 才写「已决定」；仅提出建议、讨论倾向、个人意见或尚待他人确认的，写「待确认」。不得把个别人的观点写成集体决定。
-5. 待办事项：只有会上明确由谁负责的才填写 owner（用会上的称呼），否则为 null；due 只采用会上明确提到的期限，原话是相对时间（如「下周三」「月底前」）时，按会议日期换算为具体日期并在括号中保留原话，未提期限为 null。不要自行补充会上没有提到的任务。
-6. 金额、数量、日期、比例、案号等数字必须与原话一致，不得四舍五入、合计或推算。
-7. 每条要点、决定、待办和问题都要在 refs 中列出所依据的发言编号（方括号中 # 后的数字），只引用真实存在的编号。
-8. 发言记录很短或没有实质内容时，如实说明，不要扩写或编造。
-9. 使用简体中文，措辞正式、简洁、客观，不加评价。summary 用三到六句话概括会议目的、主要讨论和结论。
-10. caveats 记录转写质量、发言人归属、信息缺失等需要人工核对的地方；没有则为空数组。
+1. 只依据「发言记录」整理纪要。「会议信息」「案件背景」「案件名单」「主持人补充的背景与议程」只用于理解语境、人名和术语，不得当作会上讨论过的内容写入纪要；议程里有但会上没谈到的事项，不要写成已讨论。议题标题用会上实际说的事项命名，不要套用议程措辞；互不相关的事项分成不同议题。
+2. 发言记录来自语音自动转写，常有同音、近音错字，机构简称尤其容易被听成读音相近的另一家机构。机构名、人名与「案件名单」或背景里的名称读音相近而字不同时，按名单或背景更正，并在 checks 中写一条 kind=名称：「转写为某某，已按名单更正为某某」。名单和背景里都没有的机构名、人名，保留原文，同样在 checks 中列一条 kind=名称，提示对照录音核实写法。其他明显的错别字可直接更正。
+3. 金额、数量、比例、案号必须与原话一致，不得四舍五入、合计、推算或补上原话没有的单位、币种；会上出现的每一个金额、案号、比例都在 checks 中列一条 kind=金额，写明原话的说法，提示对照录音和申报材料核实。
+4. 发言人按参会设备的麦克风音轨识别：同一台设备旁可能坐着多人，因此标注的发言人不一定是实际说话人。「会议信息」写明了本场有几个音轨；只有一个音轨而发言内容涉及多人时，在 checks 中写一条 kind=发言人，说明全部发言来自同一设备、无法区分实际说话人。判断某人是否参会时，参会人列表和主持人补充的背景只要任一处出现就算列明，不要误报「未列出」。内容与标注发言人明显不符时用「有参会人提出」等中性表述。标为「未识别姓名」的发言人没有登记真实姓名，不要把占位名当作人名写进纪要，用「主持人」或「有参会人」指代，并在 checks 中写一条 kind=发言人 提示补全姓名。
+5. decisions 只收录会议作出的决定：有人提出并得到明确表态同意，或主持人以会议名义宣布确定的事项。只有一人发言、没有他人表态同意的指示，不是决定，除非主持人明确以会议名义宣布「决定」「定下来」。主持人给具体人员布置工作（谁在何时前做什么、按什么口径做）只写入 actionItems，不要再写成决定；转述法律规定、既有事实或工作要求的，也不是决定。确实是决定的写「已决定」，decidedBy 写宣布人或表态同意的人；提出了但没有明确定下来的写「待确认」。不得把个别人的观点写成集体决定。
+6. 待办事项：只有会上明确由谁负责的才填写 owner（用会上的称呼），否则为 null。dueSaid 原样抄写会上说的期限原话（如「下周三之前」「月底前」「12月15日」），未提期限为 null。due 写按会议日期（北京时间，见「会议信息」）换算出的具体日期，格式 YYYY-MM-DD；原话已是具体日期的直接转写；无法确定的为 null。原话是「之前」「前」而没有说明是否含当天的，在 checks 中写一条 kind=日期，提示确认截止日是否含当日。不要自行补充会上没有提到的任务。
+7. 不得添加原话没有的程度、评价或修饰，例如会上只说「下次再议」，就写「留待下次会议讨论」，不要写「未作深入讨论」「经充分讨论」。summary 中只说会上实际发生的事，没有讨论过程的不要写「讨论了」，可写「会议布置了」「会议提出」。
+8. 每条要点、决定、待办、问题和核对项都要在 refs 中列出所依据的发言编号（方括号中 # 后的数字），只引用真实存在的编号。
+9. 发言记录很短或没有实质内容时，如实说明，不要扩写或编造。
+10. 使用简体中文，措辞正式、简洁、客观，不加评价。summary 用三到六句话概括会议目的、主要事项和结论。
+11. checks 是给人工核对的清单，按上面第 2、3、4、6 条逐项列出；caveats 只写不属于这些类别的整体性提示（如转写质量很差、录音中断），没有则为空数组。
 
 常用术语（供识别转写错误）：管理人、债权人会议、债权人委员会、债权申报、债权审查、债权确认、债权表、无异议债权、异议债权、债权确认之诉、有财产担保债权、别除权、取回权、抵销权、职工债权、税款债权、普通债权、劣后债权、共益债务、破产费用、破产财产、财产变价方案、财产分配方案、提存、重整计划（草案）、和解协议、表决、表决组、出资人组、清偿率、受理裁定、宣告破产、终结破产程序、管理人报告、审计报告、评估报告、受理法院、合议庭、债务人、投资人、招募。`;
 
@@ -88,6 +104,10 @@ function caseSection(info: MinutesCase): string {
   return rows.flatMap(([label, value]) => value?.trim() ? [`- ${label}：${value.trim()}`] : []).join("\n");
 }
 
+function shown(name: string): string {
+  return PLACEHOLDER_NAMES.has(name.trim()) ? "未识别姓名" : name;
+}
+
 /** 组装提示词；发言按给定顺序（调用方已按时间、序号排序）从 1 编号，纪要中的 refs 即引用这些编号，页面按同样顺序展示。 */
 export function buildMinutesPrompt(input: MinutesInput): string {
   const utterances = input.utterances;
@@ -101,8 +121,8 @@ export function buildMinutesPrompt(input: MinutesInput): string {
     speakers.set(item.speakerId, entry);
   }
   const people = new Map<string, string>();
-  for (const person of input.participants) people.set(person.id, `- ${person.name}（${ROLE_LABELS[person.role] ?? person.role}）`);
-  for (const [id, { name }] of speakers) if (!people.has(id)) people.set(id, `- ${name}`);
+  for (const person of input.participants) people.set(person.id, `- ${shown(person.name)}（${ROLE_LABELS[person.role] ?? person.role}）`);
+  for (const [id, { name }] of speakers) if (!people.has(id)) people.set(id, `- ${shown(name)}`);
   const counted = [...people].map(([id, line]) => {
     const count = speakers.get(id)?.count ?? 0;
     return `${line}：发言 ${count} 条`;
@@ -113,6 +133,7 @@ export function buildMinutesPrompt(input: MinutesInput): string {
     `- 会议名称：${input.title}`,
     `- 会议类型：${input.kind === "roster" ? "债权人会议（名册会议，参会者为核验身份后的债权人等）" : "团队内部会议（工作区成员）"}`,
     `- 会议时间：${dateTime(input.startedAt)} 开始，约 ${minutesBetween(input.startedAt, end)} 分钟（北京时间）`,
+    `- 发言音轨：${speakers.size} 个（每个参会设备一个音轨）`,
     "- 参会人（括号内为会议角色）：",
     ...counted,
   ];
@@ -120,13 +141,15 @@ export function buildMinutesPrompt(input: MinutesInput): string {
     const info = caseSection(input.caseInfo);
     if (info) sections.push("", "## 案件背景（工作区登记信息，仅供理解语境）", info);
   }
+  const names = [...new Set((input.names ?? []).map((name) => name.trim()).filter(Boolean))].slice(0, MAX_NAMES);
+  if (names.length) sections.push("", "## 案件名单（工作区登记的债权人及联系人，仅用于核对名称写法）", names.join("、"));
   if (input.context?.trim()) sections.push("", "## 主持人补充的背景与议程（仅供理解语境）", input.context.trim());
   sections.push(
     "",
     `## 发言记录（共 ${utterances.length} 条，语音自动转写，可能有错字）`,
     ...utterances.map((item, index) => {
       const role = roleOf.get(item.speakerId);
-      return `[#${index + 1} ${time(item.at)}] ${item.speakerName}${role ? `（${role}）` : ""}：${item.text}`;
+      return `[#${index + 1} ${time(item.at)}] ${shown(item.speakerName)}${role ? `（${role}）` : ""}：${item.text}`;
     }),
   );
   return sections.join("\n");
@@ -151,8 +174,11 @@ export const VERTEX_MINUTES_SCHEMA = {
       type: "ARRAY",
       items: {
         type: "OBJECT",
-        properties: { content: { type: "STRING" }, status: { type: "STRING", enum: ["已决定", "待确认"] }, refs: refsSchema },
-        required: ["content", "status", "refs"],
+        properties: {
+          content: { type: "STRING" }, status: { type: "STRING", enum: ["已决定", "待确认"] },
+          decidedBy: { type: "STRING", nullable: true, description: "谁宣布或谁表态同意" }, refs: refsSchema,
+        },
+        required: ["content", "status", "decidedBy", "refs"],
       },
     },
     actionItems: {
@@ -160,18 +186,29 @@ export const VERTEX_MINUTES_SCHEMA = {
       items: {
         type: "OBJECT",
         properties: {
-          task: { type: "STRING" }, owner: { type: "STRING", nullable: true }, due: { type: "STRING", nullable: true }, refs: refsSchema,
+          task: { type: "STRING" }, owner: { type: "STRING", nullable: true },
+          due: { type: "STRING", nullable: true, description: "按会议日期换算的具体日期 YYYY-MM-DD" },
+          dueSaid: { type: "STRING", nullable: true, description: "会上说的期限原话" }, refs: refsSchema,
         },
-        required: ["task", "owner", "due", "refs"],
+        required: ["task", "owner", "due", "dueSaid", "refs"],
       },
     },
     openQuestions: {
       type: "ARRAY",
       items: { type: "OBJECT", properties: { content: { type: "STRING" }, refs: refsSchema }, required: ["content", "refs"] },
     },
+    checks: {
+      type: "ARRAY",
+      description: "需人工核对的名称、金额、日期、发言人等",
+      items: {
+        type: "OBJECT",
+        properties: { kind: { type: "STRING", enum: [...CHECK_KINDS] }, content: { type: "STRING" }, refs: refsSchema },
+        required: ["kind", "content", "refs"],
+      },
+    },
     caveats: { type: "ARRAY", items: { type: "STRING" } },
   },
-  required: ["summary", "topics", "decisions", "actionItems", "openQuestions", "caveats"],
+  required: ["summary", "topics", "decisions", "actionItems", "openQuestions", "checks", "caveats"],
 } as const;
 
 /** 解析模型输出并去掉越界的发言编号。 */
@@ -185,6 +222,7 @@ export function parseMinutes(raw: string, utteranceCount: number): MeetingMinute
     decisions: minutes.decisions.map((item) => ({ ...item, refs: clean(item.refs) })),
     actionItems: minutes.actionItems.map((item) => ({ ...item, refs: clean(item.refs) })),
     openQuestions: minutes.openQuestions.map((item) => ({ ...item, refs: clean(item.refs) })),
+    checks: minutes.checks.map((item) => ({ ...item, refs: clean(item.refs) })),
   };
 }
 

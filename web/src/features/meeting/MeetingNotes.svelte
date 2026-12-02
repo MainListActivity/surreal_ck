@@ -5,6 +5,7 @@
   import {
     listMeetingNotes, loadMeetingNote, meetingNoteMarkdown, requestMinutes, updateMeetingNote,
     type MeetingNoteDetail, type MeetingNoteSummary, type MeetingUtterance, type MinutesStatus,
+    dueLabel, MEETING_TIME_ZONE,
   } from "../../lib/meeting/meeting-notes";
 
   const STATUS: Record<MinutesStatus, string> = { none: "未生成纪要", generating: "纪要生成中", ready: "已有纪要", failed: "纪要生成失败" };
@@ -23,10 +24,10 @@
   let disposed = false;
 
   function when(date: Date): string {
-    return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: MEETING_TIME_ZONE });
   }
   function clock(date: Date): string {
-    return date.toLocaleTimeString("zh-CN", { hour12: false });
+    return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: MEETING_TIME_ZONE });
   }
   function duration(note: MeetingNoteSummary): string {
     if (!note.endedAt) return "未结束";
@@ -91,7 +92,7 @@
 
   function download() {
     if (!detail) return;
-    const date = detail.startedAt.toLocaleDateString("sv-SE");
+    const date = detail.startedAt.toLocaleDateString("sv-SE", { timeZone: MEETING_TIME_ZONE });
     downloadFile(new Blob([meetingNoteMarkdown(detail, utterances)], { type: "text/markdown;charset=utf-8" }), `${detail.title}-${date}.md`);
   }
 
@@ -182,6 +183,16 @@
           <p class="disclaimer">AI 根据语音转写生成，仅供参考；#数字为所依据的发言编号，点击可定位核对。</p>
           <h4>会议概述</h4>
           <p>{minutes.summary}</p>
+          {#if minutes.checks?.length}
+            <div class="checks" data-testid="minutes-checks">
+              <h4>需人工核对（{minutes.checks.length}）</h4>
+              <ul>
+                {#each minutes.checks as item, index (index)}
+                  <li><span class="badge">{item.kind}</span>{item.content} {@render refLinks(item.refs)}</li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
           {#if minutes.topics.length}
             <h4>议题与讨论</h4>
             {#each minutes.topics as topic, index (index)}
@@ -193,7 +204,7 @@
             <h4>决定事项</h4>
             <ul>
               {#each minutes.decisions as item, index (index)}
-                <li><span class="badge" class:pending={item.status === "待确认"}>{item.status}</span>{item.content} {@render refLinks(item.refs)}</li>
+                <li><span class="badge" class:pending={item.status === "待确认"}>{item.status}</span>{item.content}{item.decidedBy ? `（${item.decidedBy}）` : ""} {@render refLinks(item.refs)}</li>
               {/each}
             </ul>
           {/if}
@@ -203,7 +214,7 @@
               <thead><tr><th>事项</th><th>负责人</th><th>期限</th><th>依据</th></tr></thead>
               <tbody>
                 {#each minutes.actionItems as item, index (index)}
-                  <tr><td>{item.task}</td><td>{item.owner ?? "未明确"}</td><td>{item.due ?? "未明确"}</td><td>{@render refLinks(item.refs)}</td></tr>
+                  <tr><td>{item.task}</td><td>{item.owner ?? "未明确"}</td><td>{dueLabel(item)}</td><td>{@render refLinks(item.refs)}</td></tr>
                 {/each}
               </tbody>
             </table>
@@ -213,7 +224,7 @@
             <ul>{#each minutes.openQuestions as item, index (index)}<li>{item.content} {@render refLinks(item.refs)}</li>{/each}</ul>
           {/if}
           {#if minutes.caveats.length}
-            <h4>需人工核对</h4>
+            <h4>{minutes.checks?.length ? "其他提示" : "需人工核对"}</h4>
             <ul class="caveats">{#each minutes.caveats as item, index (index)}<li>{item}</li>{/each}</ul>
           {/if}
           {#if detail.minutesAt}<p class="muted">生成于 {when(detail.minutesAt)}{detail.minutesModel ? ` · ${detail.minutesModel}` : ""}</p>{/if}
@@ -280,6 +291,9 @@
   th, td { padding: 6px 8px; border: 1px solid var(--border); text-align: left; vertical-align: top; }
   th { background: var(--surface-2); font-weight: 600; }
   .caveats li { color: var(--text-2); }
+  .checks { margin: 8px 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--warning, #b45309) 40%, var(--border)); border-radius: 6px; background: color-mix(in srgb, var(--warning, #b45309) 6%, var(--surface)); }
+  .checks h4 { margin-top: 0; }
+  .checks .badge { background: color-mix(in srgb, var(--warning, #b45309) 14%, var(--surface)); color: var(--warning, #b45309); }
   .transcript summary { cursor: pointer; font-weight: 600; font-size: 13px; }
   .transcript ol { display: grid; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; max-height: 420px; overflow-y: auto; }
   .transcript li { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 13px; line-height: 1.6; scroll-margin: 40px; }
