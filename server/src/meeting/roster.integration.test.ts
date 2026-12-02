@@ -331,9 +331,13 @@ test.skipIf(!binary)("真实 fork：名册网关仅可访问会议授权数据�
   await expect(session.query("SHOW CHANGES FOR TABLE user SINCE d'2000-01-01T00:00:00Z';")).rejects.toThrow(/permission/iu);
   expect(await root.query("SELECT VALUE value FROM ent_unrelated:sample;").collect()).toEqual([["fixture"]]);
   const migration = (await loadTemplateScripts()).find(({ version }) => version === 74)!;
+  const fieldsSql = "INFO FOR TABLE bankruptcy_case; INFO FOR TABLE distribution_batch_item; INFO FOR TABLE user_notification;";
+  const before = await root.query<{ fields: Record<string, string> }[]>(fieldsSql).collect();
   const replay = await materializeWorkspaceMigrationSql(root, migration);
   await root.query(replay).collect();
   expect(await materializeWorkspaceMigrationSql(root, migration)).toBe(replay);
+  const after = await root.query<{ fields: Record<string, string> }[]>(fieldsSql).collect();
+  expect(after.map(({ fields }) => fields)).toEqual(before.map(({ fields }) => fields));
   expect(await root.query("SELECT VALUE verifier != NONE FROM ONLY roster_meeting_gateway:origin;").collect()).toEqual([true]);
   await root.query(`DEFINE TABLE ent_created_later SCHEMALESS ${ENTITY_TABLE_MEMBER_PERMISSIONS}; CREATE ent_created_later:fixture;`).collect();
   expect(await session.query("SELECT id FROM ent_created_later;")).toEqual([[]]);

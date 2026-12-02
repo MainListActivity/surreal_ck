@@ -899,16 +899,21 @@ describe("workspace template scripts", () => {
   });
 
   test("084：新台账和新增字段显式隔离债权门户及名册会议网关", async () => {
-    const migration = (await loadTemplateScripts()).find(({ version }) => version === 84)!;
+    const scripts = await loadTemplateScripts();
+    const { sql } = scripts.find(({ version }) => version === 84)!;
     const gatewayFence = "WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {";
     const portalFence = "session::ac() != 'creditor_portal'";
     const fence = "session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']";
-    const sql = migration.sql;
-    const priorMigration = (await loadTemplateScripts()).find(({ version }) => version === 81)!;
+    const priorMigration = scripts.find(({ version }) => version === 81)!;
     expect(priorMigration.sql).toContain("distribution_batch_by_name ON TABLE distribution_batch_item COLUMNS batch_name, line_no UNIQUE");
     expect(sql).toContain("REMOVE INDEX IF EXISTS distribution_batch_by_ruling ON TABLE distribution_batch_item");
-    for (const table of ["reorg_investor", "reorg_plan_milestone", "distribution_batch_item", "bankruptcy_case"]) {
-      const permissions = sql.split(`${table} SCHEMAFULL PERMISSIONS`)[1]?.split(";")[0];
+    for (const header of [
+      "DEFINE TABLE IF NOT EXISTS reorg_investor SCHEMAFULL PERMISSIONS",
+      "DEFINE TABLE IF NOT EXISTS reorg_plan_milestone SCHEMAFULL PERMISSIONS",
+      "ALTER TABLE distribution_batch_item PERMISSIONS",
+      "ALTER TABLE bankruptcy_case PERMISSIONS",
+    ]) {
+      const permissions = sql.split(header)[1]?.split(";")[0];
       expect(permissions).toContain(`FOR select ${gatewayFence}`);
       expect(permissions).toContain(`FOR create, update ${gatewayFence}`);
       expect(permissions?.split(portalFence)).toHaveLength(3);
@@ -922,16 +927,20 @@ describe("workspace template scripts", () => {
       ["distribution_batch_item", ["is_disputed_reserve", "parent_batch_name", "original_item_id", "judgment_note", "payout_status"]],
       ["bankruptcy_case", ["court_approved_remuneration", "last_distribution_notice_date", "claims_table_published_date",
         "first_meeting_date", "reorg_order_date", "reorg_supervision_report"]],
-      ["user_notification", ["risk_type"]],
     ] as const) {
       for (const field of fields) {
         const definition = sql.split(`${field} ON TABLE ${table} TYPE`)[1]?.split(";")[0];
         expect(definition).toContain(`FOR select, create, update WHERE ${fence}`);
       }
     }
-    const riskTypeDef = sql.split("risk_type ON TABLE user_notification TYPE")[1]?.split(";")[0];
-    expect(riskTypeDef).toContain("option<string> READONLY");
-    expect(riskTypeDef).toContain("$value = NONE OR $value INSIDE");
+  });
+
+  test("084：通知风险类型仅扩展 041 的枚举，保留可空、只读和字段权限", async () => {
+    const scripts = await loadTemplateScripts();
+    const definition = /DEFINE FIELD OVERWRITE risk_type ON TABLE user_notification[^;]+;/u;
+    const prior = definition.exec(scripts.find(({ version }) => version === 41)!.sql)![0];
+    const current = definition.exec(scripts.find(({ version }) => version === 84)!.sql)?.[0];
+    expect(current).toBe(prior.replace('"amount-anomaly"]', '"amount-anomaly", "statutory-deadline"]'));
   });
 
 });

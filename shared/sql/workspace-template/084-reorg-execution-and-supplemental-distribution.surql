@@ -1,6 +1,6 @@
 REMOVE INDEX IF EXISTS distribution_batch_by_ruling ON TABLE distribution_batch_item;
 
-DEFINE TABLE OVERWRITE distribution_batch_item SCHEMAFULL PERMISSIONS
+ALTER TABLE distribution_batch_item PERMISSIONS
   FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
     session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
   })
@@ -117,7 +117,7 @@ DEFINE EVENT OVERWRITE distribution_batch_receipt ON TABLE distribution_batch_it
   };
 };
 
-DEFINE TABLE OVERWRITE bankruptcy_case SCHEMAFULL PERMISSIONS
+ALTER TABLE bankruptcy_case PERMISSIONS
   FOR select WHERE (IF session::ac() = 'roster_meeting_gateway' { false } ELSE {
     session::ac() != 'creditor_portal' AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE
   })
@@ -210,5 +210,4 @@ DEFINE EVENT OVERWRITE reorg_plan_milestone_no_delete ON TABLE reorg_plan_milest
 };
 
 DEFINE FIELD OVERWRITE risk_type ON TABLE user_notification TYPE option<string> READONLY
-  ASSERT $value = NONE OR $value INSIDE ['missing-material', 'due-within-seven-days', 'amount-anomaly', 'statutory-deadline']
-  PERMISSIONS FOR select, create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway'];
+  ASSERT $value = NONE OR $value INSIDE ["missing-material", "due-within-seven-days", "amount-anomaly", "statutory-deadline"];
