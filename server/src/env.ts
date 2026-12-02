@@ -36,6 +36,9 @@ const EnvSchema = z.object({
   MEETING_SFU_KEY: z.preprocess((v) => v === "" ? undefined : v, z.string().min(8).optional()),
   MEETING_SFU_SECRET: z.preprocess((v) => v === "" ? undefined : v, z.string().min(32).optional()),
   MEETING_SFU_MAX_SEATS: z.coerce.number().int().min(1).max(30).default(30),
+  // 会议实时转写：复用 AI_BASE_URL / AI_API_KEY 的 OpenAI 兼容网关，模型需支持 input_audio。
+  // 空串等价默认；设为 "off" 关闭转写入口。
+  MEETING_TRANSCRIBE_MODEL: z.preprocess((v) => v === "" ? undefined : v, z.string().min(1).default("gcp-ai/gemini-3.5-flash")),
   MEETING_ROSTER_PEPPER: z.preprocess(
     (value) => value === "" ? undefined : value,
     z.string().min(32).optional(),

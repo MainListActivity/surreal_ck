@@ -129,6 +129,8 @@ export type RosterSession = {
   ended?: boolean;
   canReadReceipt?: boolean;
   recording?: boolean;
+  /** 主持人开启了 AI 实时转写。 */
+  transcribing?: boolean;
   polls?: RosterPoll[];
 };
 

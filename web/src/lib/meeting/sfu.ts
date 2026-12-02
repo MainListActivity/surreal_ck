@@ -69,10 +69,14 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
   if (!token) throw new SfuRequestError(401, "请重新登录后再进入大会");
   const response = await fetch(`${import.meta.env.VITE_API_BASE_URL ?? ""}/api/meeting/sfu${path}`, {
     method,
-    headers: { Authorization: `Bearer ${token}`, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
-    ...(method !== "GET" && body !== undefined ? { body: JSON.stringify(body) } : {}),
+    headers: {
+      Authorization: `Bearer ${token}`,
+      ...(body instanceof Blob ? { "Content-Type": "audio/wav" } : body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    ...(method !== "GET" && body !== undefined ? { body: body instanceof Blob ? body : JSON.stringify(body) } : {}),
     cache: "no-store",
-    signal: AbortSignal.timeout(10_000),
+    // 音频转写要等模型返回，给足时间；其余请求保持 10 秒。
+    signal: AbortSignal.timeout(body instanceof Blob ? 30_000 : 10_000),
   });
   if (!response.ok) {
     const data = await response.json().catch(() => null) as { error?: { message?: string } } | null;
@@ -83,13 +87,21 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
 }
 
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`;
-export type MeetingRecordingState = { recording: boolean; consentRequired: boolean; stopped?: boolean };
+export type MeetingRecordingState = { recording: boolean; consentRequired: boolean; stopped?: boolean; transcribing?: boolean };
+export type MeetingTranscriptSegment = { seq: number; speaker: string; text: string; at: number };
+export type MeetingTranscript = { transcribing: boolean; latest: number; segments: MeetingTranscriptSegment[] };
 export const meetingSfuApi = {
-  availability: () => request<{ enabled: boolean; maxSeats: number }>("/availability"),
+  availability: () => request<{ enabled: boolean; maxSeats: number; transcription?: boolean }>("/availability"),
   create: (seats: number) => request<MeetingSfuRoom>("/rooms", "POST", { seats, mode: "daily", large: true }),
   recording: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/recording`),
   startRecording: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/recording`, "POST"),
   stopRecording: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/recording`, "DELETE"),
+  startTranscription: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/transcription`, "POST"),
+  stopTranscription: (id: string) => request<MeetingRecordingState>(`${roomPath(id)}/transcription`, "DELETE"),
+  transcript: (id: string, after = 0) => request<MeetingTranscript>(`${roomPath(id)}/transcript?after=${after}`),
+  transcribe: (id: string, speaker: string, wav: Blob) =>
+    request<{ segment: MeetingTranscriptSegment | null }>(
+      `${roomPath(id)}/transcription/segments?speaker=${encodeURIComponent(speaker)}`, "POST", wav),
   credentials: (id: string, consent = false) =>
     request<MeetingSfuCredentials>(`${roomPath(id)}/credentials`, "POST", consent ? { consent } : undefined),
   list: (id: string) => request<MeetingSfuParticipant[]>(`${roomPath(id)}/participants`),

@@ -60,7 +60,7 @@ type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
 type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | "hasRosterRoom" | "rosterCredentials" | "dropRoster"
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
-  & Partial<Pick<PrivateMeetingSfu, "setRosterEventSink" | "flushRosterEvents">>;
+  & Partial<Pick<PrivateMeetingSfu, "setRosterEventSink" | "flushRosterEvents" | "isTranscribing">>;
 type Deps = {
   getSession?: (db: string) => Promise<Query>;
   resolveWorkspace?: typeof resolveWorkspaceBySlug;
@@ -772,6 +772,7 @@ export class RosterMeetingService {
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
       recording: this.evidence && this.open(meeting) ? true : undefined,
       focus: state === "admitted" && meeting.room_id ? this.media?.rosterFocus(database, meeting.room_id) : undefined,
+      transcribing: state === "admitted" && meeting.room_id && this.media?.isTranscribing?.(database, meeting.room_id) ? true : undefined,
       ...(includePolls && canReadReceipt ? { polls: await participantPolls(db, meeting, pass.roster_row) } : {}),
       maxAge: Math.floor((expiresAt - this.now()) / 1000),
     } as const;

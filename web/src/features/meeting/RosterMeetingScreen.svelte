@@ -463,6 +463,9 @@
     {#if session.recording && connected}
       <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>存证录制中</p>
     {/if}
+    {#if session.transcribing && connected}
+      <p class="transcribing" role="status">主持人已开启 AI 实时转写，发言将被转写为文字</p>
+    {/if}
     {#if needsConsent}
       <p class="notice">本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
       <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void syncMedia()} /> 我已知情并确认进入录制会议</label>
@@ -609,6 +612,7 @@
   .controls :global(button) { min-height: 36px; }
   .controls :global(.leave) { margin-left: auto; }
   .recording { position: sticky; top: 0.5rem; z-index: 2; display: flex; width: fit-content; align-items: center; gap: 0.5rem; padding: 0.4rem 0.85rem; border-radius: var(--radius-pill); background: #a40018; color: #fff; font-size: var(--fs-sm); font-weight: 650; box-shadow: var(--shadow-md); }
+  .transcribing { display: flex; width: fit-content; margin: 0; padding: 0.35rem 0.8rem; border-radius: var(--radius-pill); background: var(--seed-soft); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600; }
   .recording .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--surface-2); animation: pulse 1.6s ease-in-out infinite; }
   .hint { color: var(--text-3); font-size: var(--fs-sm); line-height: 1.55; }
   .statement-box { display: grid; gap: 0.75rem; padding: 1.1rem 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
