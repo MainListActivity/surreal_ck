@@ -87,7 +87,8 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
 
 const roomPath = (id: string) => `/rooms/${encodeURIComponent(id)}`;
 export type MeetingRecordingState = { recording: boolean; consentRequired: boolean; stopped?: boolean; transcribing?: boolean };
-export type MeetingTranscriptSegment = { seq: number; speaker: string; text: string; at: number };
+/** speakerId 为参会人 identity（新版服务端返回），用于持久化「谁说了什么」。 */
+export type MeetingTranscriptSegment = { seq: number; speaker: string; text: string; at: number; speakerId?: string };
 /** 某位发言人正在说、尚未定稿的文字。 */
 export type MeetingTranscriptLive = { speaker: string; text: string; at: number };
 export type MeetingTranscript = { transcribing: boolean; latest: number; segments: MeetingTranscriptSegment[]; live?: MeetingTranscriptLive[] };

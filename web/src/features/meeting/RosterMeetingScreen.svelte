@@ -464,7 +464,7 @@
       <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>存证录制中</p>
     {/if}
     {#if session.transcribing && connected}
-      <p class="transcribing" role="status">主持人已开启 AI 实时转写，发言将被转写为文字</p>
+      <p class="transcribing" role="status">主持人已开启 AI 实时转写，发言将被转写为文字并保存为会议记录</p>
     {/if}
     {#if needsConsent}
       <p class="notice">本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>

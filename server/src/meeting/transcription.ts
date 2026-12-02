@@ -4,11 +4,11 @@
  * 中间结果与定稿写到这里。音频不落盘、不入证据账本；文字只在会议房间内存里保留最近若干段，
  * 供参会人实时查看，会议结束即清空。
  */
-const MAX_SEGMENTS = 400;
+const MAX_SEGMENTS = 2_000;
 const MAX_TEXT = 2_000;
 const MAX_LIVE_TEXT = 600;
 
-export type TranscriptSegment = { seq: number; speaker: string; text: string; at: number };
+export type TranscriptSegment = { seq: number; speaker: string; text: string; at: number; speakerId?: string };
 export type TranscriptLive = { speaker: string; text: string; at: number };
 
 /** 模型偶尔会回「（无）」「无人声」之类占位或包一层引号；统一清理成纯文本，空即丢弃。 */
@@ -33,8 +33,9 @@ export class RoomTranscript {
   private readonly live = new Map<string, TranscriptLive>();
   private seq = 0;
 
-  append(speaker: string, text: string, at: number): TranscriptSegment {
-    const segment = { seq: ++this.seq, speaker, text, at };
+  /** speakerId 为参会人 identity，供主持人端持久化「谁说了什么」。 */
+  append(speaker: string, text: string, at: number, speakerId?: string): TranscriptSegment {
+    const segment: TranscriptSegment = { seq: ++this.seq, speaker, text, at, ...(speakerId ? { speakerId } : {}) };
     this.segments.push(segment);
     if (this.segments.length > MAX_SEGMENTS) this.segments.splice(0, this.segments.length - MAX_SEGMENTS);
     return segment;
