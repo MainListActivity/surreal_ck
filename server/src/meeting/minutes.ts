@@ -66,8 +66,13 @@ function time(date: Date): string {
   return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
 }
 
+/** 北京时间「2026年12月2日 星期三 10:00」；自行拼接，避免不同 ICU 版本的格式差异。 */
 function dateTime(date: Date): string {
-  return date.toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai", dateStyle: "full", timeStyle: "short" });
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Shanghai", year: "numeric", month: "numeric", day: "numeric", weekday: "long",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(date).map((part) => [part.type, part.value]));
+  return `${parts.year}年${parts.month}月${parts.day}日 ${parts.weekday} ${parts.hour}:${parts.minute}`;
 }
 
 function minutesBetween(start: Date, end: Date): number {
