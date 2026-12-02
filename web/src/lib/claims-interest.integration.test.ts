@@ -101,3 +101,25 @@ describe("利息重算 · 真实 fork 模板集成", () => {
     expect(n[0]?.n ?? 0).toBe(0);
   });
 });
+
+localSurrealTest("案件受理日早于申报止息日，从合同补录起息日和利率后按受理日写入快照", async () => {
+  const { conn } = await setupWorkspace();
+  await conn.query(`
+    CREATE bankruptcy_case:current SET case_name = "利息截止日测试", acceptance_date = "2026-02-01";
+    CREATE creditor_roster:start_missing SET subject_type = "enterprise", name = "测试债权人", identity_code = "fixture-no-start";
+    CREATE claim_submission:start_missing SET roster_id = creditor_roster:start_missing, identity_code = "fixture-no-start",
+      principal = 36500, interest_end = d"2026-03-01T00:00:00Z", status = "submitted";
+  `);
+  expect(await recalculateSubmission(conn, "claim_submission:start_missing")).toMatchObject({
+    ok: false, error: { code: "missing-interest-start" },
+  });
+  expect(await recalculateSubmission(conn, "claim_submission:start_missing", {
+    interestStartOverride: "2026-01-01", annualRateOverride: 0.05,
+  })).toMatchObject({ ok: true, result: { interest_end: "2026-02-01", total_interest: 155 } });
+  expect(await listInterestCalculations(conn, "claim_submission:start_missing")).toMatchObject([{
+    inputs: {
+      interest_start_override: "2026-01-01", annual_rate_override: 0.05, acceptance_date: "2026-02-01",
+      interest_end: "2026-02-01", rate_segments: [{ start: "2026-01-01", end: "2026-02-01", annual_rate: 0.05 }],
+    },
+  }]);
+});

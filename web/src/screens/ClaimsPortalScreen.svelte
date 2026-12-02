@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { ExternalLink, Megaphone } from "@lucide/svelte";
   import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
+  import ClaimsPortalCasePanel from "../components/ClaimsPortalCasePanel.svelte";
   import PublicTurnstile from "../components/PublicTurnstile.svelte";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import {
@@ -18,10 +19,12 @@
     type ClaimAttachmentType,
     type ClaimItem,
     type ClaimPortalAttachment,
+    type ClaimPortalObjection,
     type ClaimPortalSubmission,
     type ClaimPortalSupplement,
     type ClaimProgressEvent,
     type ClaimProgressStage,
+    type CreditorPayoutAccount,
     type PublishedClaimDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
@@ -96,6 +99,8 @@
   let supplements = $state<ClaimPortalSupplement[]>([]);
   let progress = $state<{ stage: ClaimProgressStage | null; events: ClaimProgressEvent[] }>({ stage: null, events: [] });
   let decisions = $state<PublishedClaimDecision[]>([]);
+  let objections = $state<ClaimPortalObjection[]>([]);
+  let payoutAccount = $state<CreditorPayoutAccount | null>(null);
   let requestId = $state("");
   let replyAttachments = $state<string[]>([]);
   let supplementReply = $state("");
@@ -105,7 +110,7 @@
   const submitted = $derived(submission?.status != null && submission.status !== "draft");
   const receiptNo = $derived(claimReceiptNo(submission?.id));
   const attachmentsLocked = $derived(submission?.status === "closed" || (submission?.portalStage ?? progress.stage) === "final");
-  const amendable = $derived(canAmendClaim(submission?.status, progress.stage) && !attachmentsLocked);
+  const amendable = $derived(canAmendClaim(submission?.status, progress.stage) && !attachmentsLocked && !decisions[0]?.itemDecisions?.length);
   const formLocked = $derived(busy || supplementBusy || (submitted && (!editing || !amendable)));
   const amendmentDraftKey = $derived(submission?.id ? `claims-portal:amendment-draft:v1:${JSON.stringify([slug, submission.id])}` : null);
   const managerRequests = $derived(supplements.filter((row) => row.direction === "manager_request" && row.id));
@@ -213,6 +218,8 @@
       supplements?: ClaimPortalSupplement[];
       progress?: typeof progress;
       decisions?: PublishedClaimDecision[];
+      objections?: ClaimPortalObjection[];
+      payoutAccount?: CreditorPayoutAccount | null;
       announcement?: CreditorAnnouncementSummary | null;
       workspaceName?: string;
     };
@@ -223,6 +230,8 @@
     supplements = body.supplements ?? [];
     progress = body.progress ?? { stage: null, events: [] };
     decisions = body.decisions ?? [];
+    objections = body.objections ?? [];
+    payoutAccount = body.payoutAccount ?? null;
     if (!managerRequests.some((row) => row.id === requestId)) {
       requestId = managerRequests.at(-1)?.id ?? "";
     }
@@ -455,7 +464,7 @@
 <main class="portal" lang="zh-CN">
   <header class="hero">
     <h1>债权申报</h1>
-    <p>请按管理人提供的链接填写。系统不会向你展示名册中的其他信息。</p>
+    <p>申报债权、查看审查进度和核查全案《债权表》。</p>
   </header>
 
   {#if announcement}
@@ -539,21 +548,39 @@
               <dt>未确认金额</dt><dd>{decision.unconfirmedAmount.toFixed(2)}</dd>
               <dt>理由</dt><dd>{decision.reason}</dd>
             </dl>
+            {#if decision.itemDecisions?.length}
+              <ul class="thread">
+                {#each decision.itemDecisions as item (item.item_index)}
+                  <li>
+                    <strong>{item.title || `第 ${item.item_index + 1} 笔`} · {CLAIM_NATURE_LABELS[item.nature]}</strong>
+                    <div>确认本金 {item.confirmed_principal.toFixed(2)} 元 · 利息 {item.confirmed_interest.toFixed(2)} 元 · 违约金 {item.confirmed_penalty.toFixed(2)} 元</div>
+                    <div>不予确认 {item.unconfirmed_amount.toFixed(2)} 元</div>
+                  </li>
+                {/each}
+              </ul>
+            {/if}
           </details>
         {/each}
       </section>
     {/if}
-    <section class="card" aria-label="申报表单">
-      {#if challengeRequired && !attachmentsLocked}
+    {#if challengeRequired}
+      <section class="card" aria-label="提交前安全验证">
         {#if writeBlocked}
-          <p class="hint">提交申报、回复补正或上传附件前，请完成安全验证。</p>
+          <p class="hint">请完成安全验证后提交申报、异议或收款账户。</p>
         {:else}
-          <p class="ok">安全验证已通过，可上传附件或提交申报。</p>
+          <p class="ok">安全验证已通过。</p>
         {/if}
         <PublicTurnstile action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
-      {/if}
+      </section>
+    {/if}
+    <ClaimsPortalCasePanel apiBase={portalUrl("")} ownSubmissionId={submission?.id ?? null}
+      stage={progress.stage} {submitted} {objections} {payoutAccount} {writeBlocked} {writeToken} {readError}
+      {resetWrite} onobjection={async () => { await loadSubmission(); }} onpayout={(account) => { payoutAccount = account; }} />
+
+    <section class="card" aria-label="申报表单">
       {#if submitted}
-        <p class="ok">{amendable ? "申报已提交。管理人确认前，你可以修改申报明细或补传附件。" : "申报已结案。你可以下载申报回执和往来记录。"}</p>
+        <p class="ok">{amendable ? "申报已提交。管理人确认前，你可以修改申报明细或补传附件。"
+          : attachmentsLocked ? "申报已确认。你可以下载申报回执和往来记录。" : "管理人已发布逐笔结论。如需更正，请在债权表中提出异议。"}</p>
         {#if receiptNo}<p class="receipt-number">申报回执编号 <code>{receiptNo}</code></p>{/if}
         <div class="actions submission-actions">
           <a href={portalUrl("/submission.pdf")} rel="noreferrer">下载申报回执与往来记录（PDF）</a>

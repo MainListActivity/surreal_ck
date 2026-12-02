@@ -60,13 +60,13 @@ describe("OIP-18 风险提醒 SurrealDB access contract", () => {
         email: "risk@virtual.local", subject: "risk", kind: "virtual", is_admin: false
       };
       CREATE employee_credential:risk CONTENT { employee: user:risk, secret: "risk-pass" };
-      CREATE workbook:claims CONTENT { name: "债权台账" };
       CREATE ent_material:m1 CONTENT { is_missing: true };
     `).collect();
 
     const migration = (await loadTemplateScripts()).find((item) => item.version === 19);
     if (!migration) throw new Error("missing OIP-18 migration");
     await root.query(migration.sql).collect();
+    await root.query('CREATE workbook:claims CONTENT { name: "债权台账" };').collect();
 
     const employee = new Surreal();
     opened.push(employee);

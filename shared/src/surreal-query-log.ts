@@ -136,11 +136,12 @@ export function createSurrealQueryLogger(options: SurrealQueryLoggerOptions): Su
     const log = options.logger ?? console;
     const now = options.now ?? Date.now;
     const startedAt = now();
+    const redact = sql.trimEnd().endsWith("/* redact */");
     const base = {
       source: options.source,
       scope: options.getScope?.(),
       sql: normalizeSurrealQuery(sql),
-      params: params ?? {},
+      params: redact ? {} : params ?? {},
     };
 
     try {
@@ -150,8 +151,8 @@ export function createSurrealQueryLogger(options: SurrealQueryLoggerOptions): Su
         log.warn("[surrealdb:query:error]", {
           ...base,
           durationMs: Math.round(now() - startedAt),
-          response,
-          error: firstResponseError(response) ?? "SurrealDB query returned an error status",
+          response: redact ? { status: response.status } : response,
+          error: (!redact && firstResponseError(response)) || "SurrealDB query returned an error status",
         });
       }
       return result;
@@ -160,7 +161,7 @@ export function createSurrealQueryLogger(options: SurrealQueryLoggerOptions): Su
         ...base,
         durationMs: Math.round(now() - startedAt),
         response: { status: "THROWN" } satisfies SurrealQueryErrorResponseLog,
-        error: error instanceof Error ? error.message : String(error),
+        error: redact ? "SurrealDB query failed" : error instanceof Error ? error.message : String(error),
       });
       throw error;
     }

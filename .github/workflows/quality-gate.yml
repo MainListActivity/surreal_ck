@@ -88,6 +88,27 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Test bankruptcy case lifecycle against the company fork
+        env:
+          RUN_LOCAL_SURREALDB_TESTS: "1"
+          LOCAL_SURREAL_URL: ws://127.0.0.1:18000/rpc
+          LOCAL_SURREAL_ROOT_USER: fixture
+        run: |
+          set -euo pipefail
+          export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
+          "$SURREAL_BINARY" start --no-banner --log none --allow-all --bind 127.0.0.1:18000 \
+            --user "$LOCAL_SURREAL_ROOT_USER" --pass "$LOCAL_SURREAL_ROOT_PASS" memory >/dev/null 2>&1 &
+          fork_pid=$!
+          trap 'kill "$fork_pid" 2>/dev/null || true' EXIT
+          for attempt in {1..100}; do
+            if curl -fsS http://127.0.0.1:18000/health >/dev/null 2>&1; then break; fi
+            sleep 0.1
+          done
+          curl -fsS http://127.0.0.1:18000/health >/dev/null
+          pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts --preload ./test/setup-env.ts
+          pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
+            ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts
+
       - name: Install Python 3.10 for production maintenance tests
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:

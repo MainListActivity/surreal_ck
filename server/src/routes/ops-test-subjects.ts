@@ -49,7 +49,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   now?: () => Date;
   /** 代办开通 createWorkspace（app.ts 注入真实 creator；测试注入替身）。 */
   workspaceCreator?: WorkspaceCreator;
-  /** 测试 workspace 的容量修订；缺省 env.TEST_SUBJECT_QUOTA_PLAN_REVISION ?? trial_v3。 */
+  /** 测试 workspace 的容量修订，缺省取服务端配置。 */
   quotaPlanRevisionId?: string;
 }> = {}) {
   const requireOperator = input.requireOperator ?? (() => requirePlatformOperator("test.manage"));
@@ -246,8 +246,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
         throw new HttpError(500, "test-subject-workspace-creator-missing", "workspace creator 未注入");
       }
       const revisionId = input.quotaPlanRevisionId
-        ?? env.TEST_SUBJECT_QUOTA_PLAN_REVISION
-        ?? "quota_plan_revision:trial_v3";
+        ?? env.TEST_SUBJECT_QUOTA_PLAN_REVISION;
       const created = await input.workspaceCreator.createWorkspace({
         subject,
         email: stored.email ?? "",

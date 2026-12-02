@@ -107,6 +107,12 @@ export function createClaimsPortalRoutes(
 
   // ── 公开：债权人令牌入口 ──────────────────────────────────────────────
 
+  routes.use("/api/claims-portal/:slug/:token/*", async (c, next) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("Referrer-Policy", "no-referrer");
+    await next();
+  });
+
   const denied = () => new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);
   routes.post("/api/claims-portal/:slug/:token/session", bodyLimit({
     maxSize: 8192,
@@ -151,7 +157,7 @@ export function createClaimsPortalRoutes(
     return c.json({ ok: true, rosterId: opened.rosterId, exp: opened.exp, ...await announcementContext(opened.workspaceDb, slug) });
   });
 
-  async function readPortalRecord(c: Context<AppBindings, "/api/claims-portal/:slug/:token/submission">) {
+  async function authenticatedCreditor(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
     const slug = c.req.param("slug");
     const token = c.req.param("token");
     const { dbName: workspaceDb, name } = await service.resolvePortalWorkspace(slug);
@@ -166,11 +172,12 @@ export function createClaimsPortalRoutes(
       tokenId: session.tokenId,
       rosterId: session.rosterId,
     });
-    const record = await service.getSubmission({
-      workspaceDb,
-      rosterId: session.rosterId,
-    });
-    return { record, workspaceName: name?.trim() || slug, workspaceDb, slug };
+    return { workspaceDb, rosterId: session.rosterId, workspaceName: name?.trim() || slug, slug };
+  }
+
+  async function readPortalRecord(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
+    const creditor = await authenticatedCreditor(c);
+    return { ...creditor, record: await service.getSubmission(creditor) };
   }
 
   const verifyWrite: MiddlewareHandler<AppBindings, "/api/claims-portal/:slug/:token/*"> = async (c, next) => {
@@ -178,6 +185,33 @@ export function createClaimsPortalRoutes(
     const blocked = await protection.challenge(c, PUBLIC_ACTION.claimsWrite, key, c.req.header("x-turnstile-token"), denied);
     return blocked ?? next();
   };
+
+  const limitPortalWrite = bodyLimit({
+    maxSize: 32 * 1024,
+    onError: () => { throw new HttpError(413, "claims-portal-body-too-large", "提交内容过长，请缩短后重试"); },
+  });
+
+  routes.get("/api/claims-portal/:slug/:token/claims-schedule", async (c) => {
+    const schedule = await service.getClaimsSchedule(await authenticatedCreditor(c));
+    return c.json({ ok: true, ...schedule });
+  });
+
+  routes.post("/api/claims-portal/:slug/:token/objections", limitPortalWrite, verifyWrite, async (c) => {
+    const creditor = await authenticatedCreditor(c);
+    const objection = await service.fileObjection(creditor, readJsonBody(await c.req.json().catch(() => null)));
+    return c.json({ ok: true, objection }, 201);
+  });
+
+  routes.get("/api/claims-portal/:slug/:token/payout-account", async (c) => {
+    const payoutAccount = await service.getPayoutAccount(await authenticatedCreditor(c));
+    return c.json({ ok: true, payoutAccount });
+  });
+
+  routes.put("/api/claims-portal/:slug/:token/payout-account", limitPortalWrite, verifyWrite, async (c) => {
+    const creditor = await authenticatedCreditor(c);
+    const payoutAccount = await service.savePayoutAccount(creditor, readJsonBody(await c.req.json().catch(() => null)));
+    return c.json({ ok: true, payoutAccount });
+  });
 
   routes.get("/api/claims-portal/:slug/:token/submission", async (c) => {
     const { record, workspaceName, workspaceDb, slug } = await readPortalRecord(c);

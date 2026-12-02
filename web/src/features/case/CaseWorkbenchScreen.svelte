@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
+  import BankruptcyCasePanel from "../../components/BankruptcyCasePanel.svelte";
   import ClaimsImportDialog from "../../components/ClaimsImportDialog.svelte";
   import ClaimsInterestDialog from "../../components/ClaimsInterestDialog.svelte";
   import ClaimsReconcileDialog from "../../components/ClaimsReconcileDialog.svelte";
@@ -106,6 +107,11 @@
     </nav>
 
     <div class="panel-col">
+      {#if workspace?.slug && connectionState === "open"}
+        {#key workspace.slug}
+          <BankruptcyCasePanel canEdit={isAdmin && canWrite} />
+        {/key}
+      {/if}
       {#if selected}
         <div class="step-intro">
           <h2>{selected.title}</h2>

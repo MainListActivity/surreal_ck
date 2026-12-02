@@ -20,7 +20,7 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
       status,
       code,
       // 数据库或上游错误的文本可能包含核验请求涉及的数据。
-      stack: !rosterVerify && err instanceof Error ? err.stack : undefined,
+      stack: !rosterVerify && entry?.area !== "claims" && err instanceof Error ? err.stack : undefined,
     });
   }
 

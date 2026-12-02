@@ -159,6 +159,7 @@ function createMemoryDb(store: Store): ClaimsQueryable {
         return [[row].filter(Boolean)];
       }
       if (sql.includes("FROM claim_progress_event") || sql.includes("FROM claim_decision")) return [[]];
+      if (sql.includes("FROM claim_objection") || sql.includes("FROM creditor_payout_account")) return [[]];
       if (sql.includes("FROM claim_supplement WHERE submission_id")) {
         const rows = store.supplements
           .filter((item) => String(item.submission_id) === submissionStr)

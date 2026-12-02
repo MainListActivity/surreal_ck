@@ -137,3 +137,16 @@ describe("surreal query logging", () => {
     expect(warns).toEqual([]);
   });
 });
+
+test("私密查询在响应出错或抛异常时隐藏绑定值和错误详情", async () => {
+  const warnings: unknown[][] = [];
+  const log = createSurrealQueryLogger({
+    enabled: true, source: "fixture", logger: { warn: (...args) => warnings.push(args), info: () => undefined },
+  });
+  const privateValue = crypto.randomUUID();
+  const sql = "UPDATE $id MERGE $data; /* redact */";
+  await log(sql, { data: privateValue }, async () => [{ status: "ERR", detail: privateValue }]);
+  await expect(log(sql, { data: privateValue }, async () => { throw new Error(privateValue); })).rejects.toThrow();
+  expect(warnings).toHaveLength(2);
+  expect(JSON.stringify(warnings).includes(privateValue)).toBe(false);
+});

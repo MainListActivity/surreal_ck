@@ -27,6 +27,7 @@ import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subj
 import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
+import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
 
 export class TestKitError extends Error {
   constructor(readonly code: string, message: string) {
@@ -188,7 +189,7 @@ export class TestKitService {
       workspaceSlug,
       workspaceName,
       planKey: "trial",
-      quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? "quota_plan_revision:trial_v3",
+      quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
       aiAllowance: {
         amount: TEST_KIT_AI_AMOUNT,
         expiresAt: new Date(this.now().getTime() + (TEST_KIT_TTL_DAYS + 1) * DAY_MS).toISOString(),

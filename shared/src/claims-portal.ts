@@ -60,6 +60,7 @@ export const CLAIM_PROGRESS_LABELS = {
   under_review: "审查中",
   decision_published: "已出结论",
   objected: "有异议",
+  litigation_pending: "确权诉讼中",
   final: "已确认",
 } as const;
 
@@ -115,6 +116,19 @@ export type ClaimPortalSupplement = {
   attachmentIds: string[];
 };
 
+export type ClaimItemDecision = {
+  item_index: number;
+  title: string;
+  nature: ClaimNature;
+  collateral_tag?: string;
+  confirmed_principal: number;
+  confirmed_interest: number;
+  confirmed_penalty: number;
+  unconfirmed_amount: number;
+  voting_group?: string;
+  waived_priority?: boolean;
+};
+
 export type PublishedClaimDecision = {
   version: number;
   confirmedPrincipal: number;
@@ -123,7 +137,88 @@ export type PublishedClaimDecision = {
   unconfirmedAmount: number;
   reason: string;
   publishedAt: string;
+  itemDecisions?: ClaimItemDecision[];
 };
+
+export type PublicClaimsScheduleEntry = {
+  submissionId: string;
+  receiptNo: string;
+  creditorName: string;
+  identityHint: string | null;
+  claimNatures: ClaimNature[];
+  declaredTotal: number;
+  confirmedTotal: number | null;
+  unconfirmedTotal: number | null;
+  stageLabel: string;
+  isLateSupplement: boolean;
+};
+
+export const EMPLOYEE_CLAIM_PUBLICITY_LABELS = {
+  draft: "草稿",
+  publicized: "已公示",
+  objected: "有异议",
+  confirmed: "已确认",
+} as const;
+export type EmployeeClaimPublicityStatus = keyof typeof EMPLOYEE_CLAIM_PUBLICITY_LABELS;
+
+export type PublicEmployeeClaim = {
+  id: string;
+  employeeName: string;
+  identityHint: string | null;
+  wageAmount: number;
+  compensationAmount: number;
+  totalAmount: number;
+  publicityStatus: Exclude<EmployeeClaimPublicityStatus, "draft">;
+};
+
+export type PublicClaimsSchedule = {
+  entries: PublicClaimsScheduleEntry[];
+  employeeClaims: {
+    entries: PublicEmployeeClaim[];
+    totalWage: number;
+    totalCompensation: number;
+    totalAmount: number;
+  };
+};
+
+export const CLAIM_OBJECTION_STATUS_LABELS = {
+  pending: "待复核",
+  upheld: "维持原结论",
+  adjusted: "已调整",
+  litigation_pending: "确权诉讼中",
+  withdrawn: "已撤回",
+} as const;
+export const OPEN_CLAIM_OBJECTION_STATUSES = ["pending", "litigation_pending"] as const;
+export type ClaimObjectionStatus = keyof typeof CLAIM_OBJECTION_STATUS_LABELS;
+export type ClaimObjectionKind = "self" | "cross_creditor";
+
+export type ClaimPortalObjection = {
+  id: string;
+  targetSubmissionId: string;
+  kind: ClaimObjectionKind;
+  submittedByMe: boolean;
+  grounds: string | null;
+  requestedAmount: number | null;
+  status: ClaimObjectionStatus;
+  managerReply: string | null;
+  lawsuitCaseNo: string | null;
+  createdAt: string;
+  repliedAt: string | null;
+};
+
+export type CreditorPayoutAccount = {
+  accountName: string;
+  bankName: string;
+  accountNumberHint: string;
+  bankCode: string | null;
+  confirmedAt: string;
+};
+
+export function claimIdentityHint(value: string | null | undefined): string | null {
+  const code = value?.replace(/\s+/gu, "") ?? "";
+  const suffix = code.length > 4 ? code.match(/[a-z\d]{4}$/iu)?.[0] : undefined;
+  return suffix ? `尾号 ${suffix}` : null;
+}
 
 export function claimProgressStage(value: unknown): ClaimProgressStage | null {
   return typeof value === "string" && Object.hasOwn(CLAIM_PROGRESS_LABELS, value)

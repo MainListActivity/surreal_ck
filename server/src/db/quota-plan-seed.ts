@@ -6,11 +6,15 @@ import {
   MAX_V2_REVISION_KEY,
   MAX_V3_LIMITS,
   MAX_V3_REVISION_KEY,
+  MAX_V4_LIMITS,
+  MAX_V4_REVISION_KEY,
   SEEDED_PLAN_LIMITS,
   TRIAL_V2_LIMITS,
   TRIAL_V2_REVISION_KEY,
   TRIAL_V3_LIMITS,
   TRIAL_V3_REVISION_KEY,
+  TRIAL_V4_LIMITS,
+  TRIAL_V4_REVISION_KEY,
   type SeededPlanKey,
 } from "./quota-plan-rules";
 
@@ -121,10 +125,7 @@ export async function seedQuotaPlans(
     );
   }
 
-  // CV02：不可变修订（max_v2 / trial_v2 / max_v3 / trial_v3）。
-  // max_v1 / max_v2 / trial_v1 / trial_v2 保持不可变留存；max.active_revision
-  // 依次收敛至最新 max_v3（8 表 / 每张 14 物理字段 / 每张 100 记录），不改
-  // quota_plan:trial.active_revision，确保显式试用的产品修订门控不受影响。
+  // 历史修订供既有订阅与审计引用。Max 默认供给指向最新修订，试用按产品配置显式引用修订。
   const seedImmutableRevision = async (opts: {
     planKey: "max" | "trial";
     revisionKey: string;
@@ -201,6 +202,25 @@ export async function seedQuotaPlans(
     templateKind: "trial",
     limits: TRIAL_V3_LIMITS,
     correlationId: "seed-plan-trial-v3",
+  });
+
+  await seedImmutableRevision({
+    planKey: "max",
+    revisionKey: MAX_V4_REVISION_KEY,
+    revision: 4,
+    templateKind: "commercial",
+    limits: MAX_V4_LIMITS,
+    correlationId: "seed-plan-max-v4",
+    updateActiveRevision: true,
+  });
+
+  await seedImmutableRevision({
+    planKey: "trial",
+    revisionKey: TRIAL_V4_REVISION_KEY,
+    revision: 4,
+    templateKind: "trial",
+    limits: TRIAL_V4_LIMITS,
+    correlationId: "seed-plan-trial-v4",
   });
 
   return { planKeys: PLAN_SPECS.map((spec) => spec.planKey) };

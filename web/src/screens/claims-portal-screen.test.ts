@@ -68,7 +68,7 @@ describe("外部债权人门户填报", () => {
     expect(source).toContain('finally { if (phase === "open") resetTurnstile(); busy = false; }');
     expect(source).toContain("bind:token={turnstileToken} bind:reset={resetTurnstile}");
     expect(source).toContain("bind:token={writeToken} bind:reset={resetWrite}");
-    expect(source).toMatch(/\{#if writeBlocked\} <p class="hint">提交申报、回复补正或上传附件前，请完成安全验证。<\/p> \{:else\} <p class="ok">安全验证已通过/);
+    expect(source).toMatch(/\{#if writeBlocked\} <p class="hint">请完成安全验证后提交申报、异议或收款账户。<\/p> \{:else\} <p class="ok">安全验证已通过/);
   });
 
   test("根据案名设置标题、标示会话有效期并展示劣后债权选项", () => {

@@ -1,5 +1,8 @@
 import { z } from "zod";
+import { TRIAL_V4_REVISION_KEY } from "@surreal-ck/shared/native-quota";
 import { DEFAULT_OIDC_UPSTREAM_TIMEOUT_MS } from "./oidc/upstream-fetch";
+
+export const DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION = `quota_plan_revision:${TRIAL_V4_REVISION_KEY}`;
 
 function iceUrls(pattern: RegExp, message: string) {
   return z.string().default("")
@@ -73,8 +76,8 @@ const EnvSchema = z.object({
   /** 每个 agent 同时持有的未到期测试账号上限，默认 10。 */
   TEST_KIT_MAX_ACTIVE: z.coerce.number().int().min(1).max(50).default(10),
   TEST_SUBJECT_REAPER_INTERVAL_SEC: z.coerce.number().int().min(60).default(6 * 3600),
-  /** 运营代办开通测试 workspace 的容量修订；缺省 trial_v3（与 max_v3 同物理口径）。 */
-  TEST_SUBJECT_QUOTA_PLAN_REVISION: z.string().optional(),
+  /** 运营和测试物料自助开通 workspace 的容量修订。 */
+  TEST_SUBJECT_QUOTA_PLAN_REVISION: z.string().default(DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION),
   // 运营端登出撤销 access/refresh token 的 RFC 7009 端点；缺省按 issuer 推导 /revoke。
   OIDC_REVOKE_ENDPOINT: z.string().url().optional(),
   OIDC_CLIENT_ID: z.string().min(1).optional(),

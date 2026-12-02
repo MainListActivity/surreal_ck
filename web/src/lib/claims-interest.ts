@@ -19,6 +19,7 @@ export type ClaimSubmissionRow = {
   interest_end?: unknown;
   interest_method?: unknown;
   penalty?: unknown;
+  acceptance_date?: string;
 };
 
 export type InterestCalculationRow = {
@@ -43,14 +44,41 @@ export type RecalculateResult =
   | { ok: true; calculation_id: string; result: Extract<ClaimsInterestResult, { ok: true }> }
   | RecalculateFailure;
 
+export type InterestOverrides = {
+  interestStartOverride?: string;
+  interestEndOverride?: string;
+  annualRateOverride?: number;
+};
+
 function toDayIso(value: unknown): string | null {
   if (value instanceof DateTime) return value.toDate().toISOString().slice(0, 10);
   if (value instanceof Date) return value.toISOString().slice(0, 10);
   if (typeof value === "string") {
     const ms = Date.parse(value);
-    return Number.isNaN(ms) ? null : new Date(ms).toISOString().slice(0, 10);
+    if (Number.isNaN(ms)) return null;
+    const day = new Date(ms).toISOString().slice(0, 10);
+    return /^\d{4}-\d{2}-\d{2}$/u.test(value) && day !== value ? null : day;
   }
   return null;
+}
+
+export function capInterestEnd(end: string | null, acceptanceDate: string | null): string | null {
+  return acceptanceDate && (!end || end > acceptanceDate) ? acceptanceDate : end;
+}
+
+function adjustRateSegments(segments: unknown, start: string, end: string): unknown {
+  if (!Array.isArray(segments)) return segments;
+  return segments.flatMap((value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return [value];
+    const segment = value as Record<string, unknown>;
+    if (segments.length === 1) return [{ ...segment, start, end }];
+    const originalStart = toDayIso(segment.start);
+    const originalEnd = toDayIso(segment.end);
+    if (!originalStart || !originalEnd || originalStart >= originalEnd) return [segment];
+    const clippedStart = originalStart < start ? start : originalStart;
+    const clippedEnd = originalEnd > end ? end : originalEnd;
+    return clippedStart < clippedEnd ? [{ ...segment, start: clippedStart, end: clippedEnd }] : [];
+  });
 }
 
 /**
@@ -60,9 +88,11 @@ function toDayIso(value: unknown): string | null {
 export async function recalculateSubmission(
   conn: SurrealConn,
   submissionId: string,
+  overrides: InterestOverrides = {},
 ): Promise<RecalculateResult> {
   const rows = await conn.query<ClaimSubmissionRow>(
-    `SELECT id, principal, rate_segments, interest_start, interest_end, interest_method, penalty
+    `SELECT id, principal, rate_segments, interest_start, interest_end, interest_method, penalty,
+       bankruptcy_case:current.acceptance_date AS acceptance_date
      FROM $submission;`,
     { submission: new StringRecordId(submissionId) },
   );
@@ -71,11 +101,25 @@ export async function recalculateSubmission(
     return { ok: false, error: { code: "submission-not-found", message: `claim_submission ${submissionId} 不存在` } };
   }
 
+  const start = overrides.interestStartOverride || (toDayIso(row.interest_start) ?? row.interest_start);
+  const requestedEnd = overrides.interestEndOverride || (toDayIso(row.interest_end) ?? row.interest_end);
+  const startDay = toDayIso(start);
+  const requestedEndDay = toDayIso(requestedEnd);
+  const acceptanceDate = toDayIso(row.acceptance_date);
+  const end = requestedEnd && !requestedEndDay ? requestedEnd : capInterestEnd(requestedEndDay, acceptanceDate);
+  const endDay = toDayIso(end);
+  let rateSegments = row.rate_segments;
+  if (overrides.annualRateOverride !== undefined) {
+    rateSegments = [{ start, end, annual_rate: overrides.annualRateOverride }];
+  } else if (startDay && endDay && (overrides.interestStartOverride || overrides.interestEndOverride || endDay !== requestedEndDay)) {
+    rateSegments = adjustRateSegments(rateSegments, startDay, endDay);
+  }
+
   const result = calculateInterest({
     principal: row.principal,
-    rate_segments: row.rate_segments,
-    interest_start: toDayIso(row.interest_start) ?? row.interest_start,
-    interest_end: toDayIso(row.interest_end) ?? row.interest_end,
+    rate_segments: rateSegments,
+    interest_start: startDay ?? start,
+    interest_end: endDay ?? end,
     interest_method: row.interest_method,
     penalty: row.penalty,
   });
@@ -86,11 +130,15 @@ export async function recalculateSubmission(
     rule_version: result.rule_version,
     inputs: {
       principal: result.principal,
-      rate_segments: Array.isArray(row.rate_segments) ? row.rate_segments : [],
+      rate_segments: Array.isArray(rateSegments) ? rateSegments : [],
       interest_start: result.interest_start,
       interest_end: result.interest_end,
       interest_method: result.interest_method,
       penalty: row.penalty ?? null,
+      ...(acceptanceDate && { acceptance_date: acceptanceDate }),
+      ...(overrides.interestStartOverride && { interest_start_override: overrides.interestStartOverride }),
+      ...(overrides.interestEndOverride && { interest_end_override: overrides.interestEndOverride }),
+      ...(overrides.annualRateOverride !== undefined && { annual_rate_override: overrides.annualRateOverride }),
     },
     segments: result.segments,
     days_total: result.days_total,
@@ -124,12 +172,14 @@ export type ClaimSubmissionListItem = {
   status: string;
   principal: number | null;
   submitted_at: string | null;
+  interest_start?: string | null;
+  interest_end?: string | null;
 };
 
 /** 管理人对账入口：列出全部申报行（只读 claim_submission）。 */
 export async function listClaimSubmissions(conn: SurrealConn): Promise<ClaimSubmissionListItem[]> {
   const rows = await conn.query<ClaimSubmissionRow & { identity_code?: unknown; status?: unknown; submitted_at?: unknown; created_at?: unknown }>(
-    `SELECT id, identity_code, status, principal, submitted_at, created_at
+    `SELECT id, identity_code, status, principal, interest_start, interest_end, submitted_at, created_at
      FROM claim_submission
      ORDER BY created_at DESC;`,
   );
@@ -145,6 +195,8 @@ export async function listClaimSubmissions(conn: SurrealConn): Promise<ClaimSubm
       status: typeof row.status === "string" ? row.status : "unknown",
       principal: typeof row.principal === "number" ? row.principal : null,
       submitted_at: submittedAt,
+      interest_start: toDayIso(row.interest_start),
+      interest_end: toDayIso(row.interest_end),
     }];
   });
 }

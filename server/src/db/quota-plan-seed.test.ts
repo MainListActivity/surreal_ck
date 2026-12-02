@@ -4,11 +4,13 @@ import {
   MAX_V2_LIMITS,
   MAX_V3_LIMITS,
   MAX_V3_REVISION_KEY,
+  MAX_V4_REVISION_KEY,
   SEEDED_PLAN_LIMITS,
   TRIAL_V2_LIMITS,
   TRIAL_V2_REVISION_KEY,
   TRIAL_V3_LIMITS,
   TRIAL_V3_REVISION_KEY,
+  TRIAL_V4_REVISION_KEY,
 } from "./quota-plan-rules";
 import type { ProductQuotaRule } from "@surreal-ck/shared/native-quota";
 
@@ -95,7 +97,7 @@ describe("seedQuotaPlans", () => {
     const maxCalls = calls.filter((call) =>
       call.sql.includes('UPDATE type::record("quota_plan", "max") SET'),
     );
-    expect(maxCalls.map((call) => call.params?.revisionKey)).toEqual(["max_v2", "max_v3"]);
+    expect(maxCalls.map((call) => call.params?.revisionKey)).toEqual(["max_v2", "max_v3", "max_v4"]);
 
     const v3 = calls.find((call) => call.params?.revisionKey === MAX_V3_REVISION_KEY);
     expect(v3).toBeDefined();
@@ -147,6 +149,19 @@ describe("seedQuotaPlans", () => {
       expect(entityRuleValue(rules, "table")).toBe(limits.tables);
       expect(entityRuleValue(rules, "field")).toBe(limits.fields);
       expect(entityRuleValue(rules, "record")).toBe(limits.records);
+    }
+  });
+
+  test("P0：Max 和测试试用的 v4 容量均为 20 表、每表 24 物理字段、5000 条记录", async () => {
+    const { client, calls } = fakeClient();
+    await seedQuotaPlans({ getDbSession: async () => client, namespace: "main" });
+    for (const key of [MAX_V4_REVISION_KEY, TRIAL_V4_REVISION_KEY]) {
+      const revision = calls.find((call) => call.params?.revisionKey === key)!;
+      expect(revision.sql).toContain("revision: 4");
+      expect(revision.sql).toContain("IF array::len($existing) = 0");
+      expect(revision.sql.includes("active_revision =")).toBe(key === MAX_V4_REVISION_KEY);
+      const rules = revision.params?.rules as ProductQuotaRule[];
+      expect(["table", "field", "record"].map((resource) => entityRuleValue(rules, resource))).toEqual([20, 24, 5000]);
     }
   });
 
