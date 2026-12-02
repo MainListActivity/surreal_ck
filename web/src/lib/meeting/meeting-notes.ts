@@ -12,11 +12,17 @@ export type MeetingNoteParticipant = { id: string; name: string; role: string };
 export type MeetingMinutes = {
   summary: string;
   topics: { title: string; points: string[]; refs: number[] }[];
-  decisions: { content: string; status: "已决定" | "待确认"; refs: number[] }[];
-  actionItems: { task: string; owner: string | null; due: string | null; refs: number[] }[];
+  decisions: { content: string; status: "已决定" | "待确认"; decidedBy?: string | null; refs: number[] }[];
+  actionItems: { task: string; owner: string | null; due: string | null; dueSaid?: string | null; refs: number[] }[];
   openQuestions: { content: string; refs: number[] }[];
+  /** 需人工核对的名称、金额、日期、发言人；早期纪要没有此项。 */
+  checks?: { kind: MinutesCheckKind; content: string; refs: number[] }[];
   caveats: string[];
 };
+export type MinutesCheckKind = "名称" | "金额" | "日期" | "发言人" | "其他";
+
+/** 会议记录统一按北京时间展示，与纪要换算期限所用的会议日期一致。 */
+export const MEETING_TIME_ZONE = "Asia/Shanghai";
 export type MeetingNoteSummary = {
   room: string;
   title: string;
@@ -59,7 +65,7 @@ function roomOf(id: RecordId): string {
 }
 
 export function defaultNoteTitle(kind: MeetingNoteKind, at: Date): string {
-  const time = at.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+  const time = at.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: MEETING_TIME_ZONE });
   return `${kind === "roster" ? "债权人会议" : "私有大会"} ${time}`;
 }
 
@@ -164,7 +170,16 @@ export async function requestMinutes(room: string): Promise<void> {
 }
 
 function clock(date: Date): string {
-  return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" });
+  return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: MEETING_TIME_ZONE });
+}
+
+/** 待办期限：换算日期标明「推算」并附原话，便于核对；早期纪要只有 due 文本。 */
+export function dueLabel(item: { due: string | null; dueSaid?: string | null }): string {
+  const iso = item.due?.match(/^(\d{4})-(\d{2})-(\d{2})$/u);
+  const date = iso ? `${Number(iso[1])}年${Number(iso[2])}月${Number(iso[3])}日` : item.due?.trim();
+  const said = item.dueSaid?.trim();
+  if (date && said && said !== item.due) return `${date}（推算，原话「${said}」）`;
+  return date || said || "未明确";
 }
 
 function refs(list: number[]): string {
@@ -174,12 +189,15 @@ function refs(list: number[]): string {
 /** 纪要 + 完整文字记录的 Markdown，用于下载存档。 */
 export function meetingNoteMarkdown(note: MeetingNoteDetail, utterances: readonly MeetingUtterance[]): string {
   const lines = [`# ${note.title}`, ""];
-  lines.push(`- 时间：${note.startedAt.toLocaleString("zh-CN", { hour12: false, timeZone: "Asia/Shanghai" })}`);
+  lines.push(`- 时间：${note.startedAt.toLocaleString("zh-CN", { hour12: false, timeZone: MEETING_TIME_ZONE })}（北京时间）`);
   if (note.participants.length) lines.push(`- 参会人：${note.participants.map((person) => person.name).join("、")}`);
   lines.push("", "> 本纪要由 AI 根据语音转写生成，仅供参考，请以会议录音录像和人工核对为准。", "");
   const minutes = note.minutes;
   if (minutes) {
     lines.push("## 会议概述", "", minutes.summary, "");
+    if (minutes.checks?.length) {
+      lines.push("## 需人工核对", "", ...minutes.checks.map((item) => `- 【${item.kind}】${item.content}${refs(item.refs)}`), "");
+    }
     if (minutes.topics.length) {
       lines.push("## 议题与讨论", "");
       for (const topic of minutes.topics) {
@@ -187,20 +205,20 @@ export function meetingNoteMarkdown(note: MeetingNoteDetail, utterances: readonl
       }
     }
     if (minutes.decisions.length) {
-      lines.push("## 决定事项", "", ...minutes.decisions.map((item) => `- 【${item.status}】${item.content}${refs(item.refs)}`), "");
+      lines.push("## 决定事项", "", ...minutes.decisions.map((item) => `- 【${item.status}】${item.content}${item.decidedBy ? `（${item.decidedBy}）` : ""}${refs(item.refs)}`), "");
     }
     if (minutes.actionItems.length) {
       lines.push("## 待办事项", "", "| 事项 | 负责人 | 期限 | 依据 |", "| --- | --- | --- | --- |");
       for (const item of minutes.actionItems) {
         const cell = (value: string) => value.replace(/\|/gu, "\\|").replace(/\n/gu, " ");
-        lines.push(`| ${cell(item.task)} | ${cell(item.owner ?? "未明确")} | ${cell(item.due ?? "未明确")} | ${item.refs.map((value) => `#${value}`).join(" ")} |`);
+        lines.push(`| ${cell(item.task)} | ${cell(item.owner ?? "未明确")} | ${cell(dueLabel(item))} | ${item.refs.map((value) => `#${value}`).join(" ")} |`);
       }
       lines.push("");
     }
     if (minutes.openQuestions.length) {
       lines.push("## 待议问题", "", ...minutes.openQuestions.map((item) => `- ${item.content}${refs(item.refs)}`), "");
     }
-    if (minutes.caveats.length) lines.push("## 需人工核对", "", ...minutes.caveats.map((item) => `- ${item}`), "");
+    if (minutes.caveats.length) lines.push(minutes.checks?.length ? "## 其他提示" : "## 需人工核对", "", ...minutes.caveats.map((item) => `- ${item}`), "");
   }
   lines.push("## 发言记录", "");
   utterances.forEach((item, index) => lines.push(`${index + 1}. [${clock(item.at)}] **${item.speakerName}**：${item.text}`));

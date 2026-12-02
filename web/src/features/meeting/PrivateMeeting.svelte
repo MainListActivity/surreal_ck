@@ -17,7 +17,7 @@
   import { transcriptToText } from "../../lib/meeting/transcript-text";
   import { MeetingNoteRecorder } from "../../lib/meeting/meeting-note-recorder";
   import {
-    defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, type MeetingNoteParticipant,
+    defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, MEETING_TIME_ZONE, type MeetingNoteParticipant,
   } from "../../lib/meeting/meeting-notes";
 
   let { initialRoom, initialSeats, maxSeats, onback, rosterManaged = false, meetingTitle = "" }: {
@@ -604,7 +604,7 @@
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
               <li>
-                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString("zh-CN", { hour12: false })}</time></div>
+                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString("zh-CN", { hour12: false, timeZone: MEETING_TIME_ZONE })}</time></div>
                 <p>{segment.text}</p>
               </li>
             {/each}

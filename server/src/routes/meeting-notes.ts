@@ -10,7 +10,7 @@ import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { isSfuRoomId } from "../meeting/sfu";
-import { generateMinutes, MinutesError, type MeetingMinutes, type MinutesCase, type MinutesInput } from "../meeting/minutes";
+import { generateMinutes, MAX_NAMES, MinutesError, type MeetingMinutes, type MinutesCase, type MinutesInput } from "../meeting/minutes";
 import { parseServiceAccount, serviceAccountToken } from "../meeting/transcribe-providers";
 import { requireOidc } from "../middleware/oidc";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -75,6 +75,18 @@ async function readCase(session: NotesSession): Promise<MinutesCase | undefined>
   }
 }
 
+/** 债权人名称与联系人，作为纪要纠正同音错字的名单；没有名册表时为空。 */
+async function readNames(session: NotesSession): Promise<string[]> {
+  try {
+    const [rows] = await session.query<[{ name?: string; contact_name?: string }[]]>(
+      "SELECT name, contact_name FROM creditor_roster LIMIT $limit", { limit: MAX_NAMES },
+    ).collect();
+    return rows.flatMap((row) => [row.name, row.contact_name].filter((value): value is string => typeof value === "string" && !!value.trim()));
+  } catch {
+    return [];
+  }
+}
+
 export function createMeetingNotesRoutes(options: Options) {
   const routes = new Hono<AppBindings>();
   const user = (options.requireUser ?? requireOidc)();
@@ -116,6 +128,7 @@ export function createMeetingNotesRoutes(options: Options) {
         endedAt: row.ended_at ? toDate(row.ended_at) : undefined, participants: row.participants ?? [],
         utterances: utterances.map((item) => ({ speakerId: item.speaker_id, speakerName: item.speaker_name, text: item.text, at: toDate(item.at) })),
         caseInfo: await readCase(session),
+        names: await readNames(session),
       };
       await session.query("UPDATE $note SET minutes_status = 'generating', minutes_error = NONE", { note }).collect();
     } catch (error) {
