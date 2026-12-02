@@ -59,7 +59,7 @@ test("转写请求走 OpenAI 兼容 chat/completions 的 input_audio，失败不
 
   const failure = transcribeWav({ baseUrl: "https://gw.example/v1", apiKey: "k", model: "m" }, wav(1_000),
     async () => new Response("secret upstream detail", { status: 500 }));
-  await expect(failure).rejects.toMatchObject({ status: 502, message: "转写服务暂不可用，请稍后重试" });
+  await expect(failure).rejects.toMatchObject({ status: 503, message: "转写服务暂不可用（上游 500），请稍后重试" });
 });
 
 test("房间文字只保留最近若干段，按顺序号增量读取", () => {

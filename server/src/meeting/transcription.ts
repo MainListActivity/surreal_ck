@@ -56,7 +56,11 @@ export async function transcribeWav(
   wav: Uint8Array,
   fetcher: TranscribeFetch = fetch,
 ): Promise<string> {
-  const unavailable = () => new HttpError(502, "meeting-transcript-upstream", "转写服务暂不可用，请稍后重试");
+  // 用 503 而非 502：Cloudflare 会把源站 502 换成自己的错误页，前端拿不到可读原因。
+  const unavailable = (reason: string) => {
+    console.warn("[meeting-transcript] upstream failed", { model: config.model, reason });
+    return new HttpError(503, "meeting-transcript-upstream", `转写服务暂不可用（${reason}），请稍后重试`);
+  };
   let response: Response;
   try {
     response = await fetcher(`${config.baseUrl.replace(/\/+$/u, "")}/chat/completions`, {
@@ -75,17 +79,17 @@ export async function transcribeWav(
       }),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
-  } catch {
-    throw unavailable();
+  } catch (error) {
+    throw unavailable(error instanceof Error && error.name === "TimeoutError" ? "上游超时" : "网络错误");
   }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
-    throw unavailable();
+    throw unavailable(`上游 ${response.status}`);
   }
   const payload = await response.json().catch(() => undefined) as
     { choices?: { message?: { content?: unknown } }[] } | undefined;
   const content = payload?.choices?.[0]?.message?.content;
-  if (content === undefined) throw unavailable();
+  if (content === undefined) throw unavailable("上游响应无内容");
   return cleanTranscriptText(content);
 }
 
