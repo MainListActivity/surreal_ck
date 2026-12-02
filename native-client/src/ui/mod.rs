@@ -587,6 +587,7 @@ pub fn warning_card(message: &'static str) -> impl IntoElement {
 }
 
 /// 说明条：某项能力暂不可用、需要先登录等中性提示，比散落的一行灰字更容易注意到。
+#[cfg(not(feature = "experimental-enterprise-meeting"))]
 pub fn notice(message: impl Fn() -> String + 'static) -> impl IntoElement {
     view()
         .flex_row()
