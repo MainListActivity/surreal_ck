@@ -812,18 +812,28 @@ export type PendingClaimDecision = Omit<ReconDecision, "published_at"> & {
   updated_at: DateTime;
 };
 
+export function sameRecordActor(left: string | undefined, right: string | undefined): boolean {
+  const normalize = (value: string | undefined) => (value ?? "").replace(/[`⟨⟩]/gu, "").trim();
+  const a = normalize(left);
+  const b = normalize(right);
+  return a.length > 0 && a === b;
+}
+
 export async function submitClaimDecisionDraft(
-  conn: Pick<SurrealConn, "query">, submissionId: string, input: ClaimDecisionDraft, actorId: string,
+  conn: Pick<SurrealConn, "query">, submissionId: string, input: ClaimDecisionDraft, _actorId?: string,
 ): Promise<void> {
   const submission = new StringRecordId(submissionId);
   const [version, [current]] = await Promise.all([
     nextDecisionVersion(conn, submission),
-    conn.query<{ updated_at: DateTime }>("SELECT updated_at FROM $submission;", { submission }),
+    conn.query<{ updated_at: DateTime; actor: string }>(
+      "SELECT updated_at, <string>fn::current_user() AS actor FROM $submission;",
+      { submission },
+    ),
   ]);
-  if (!current) throw new Error("未能读取申报，请刷新后重试");
+  if (!current || !current.actor) throw new Error("未能读取申报，请刷新后重试");
   const data = {
     ...decisionFields(input), submission_id: submission, version, submission_updated_at: current.updated_at,
-    status: "pending_approval", drafted_by: actorId,
+    status: "pending_approval", drafted_by: current.actor,
   };
   const [saved] = await conn.query(`
     INSERT INTO claim_decision_draft $data ON DUPLICATE KEY UPDATE
