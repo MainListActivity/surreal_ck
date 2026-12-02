@@ -331,9 +331,17 @@ test("音频流票据：仅主持人在转写开启后可换取、一次性、�
 
   expect(() => service.setTranscribing(host, room.id, true)).toThrow();
   const google = fakeProvider("google");
-  service.setTranscribeRouter({ providers: [google.provider], health: new ProviderHealth() });
+  const health = new ProviderHealth(() => now);
+  service.setTranscribeRouter({ providers: [google.provider], health });
   expect(() => service.issueTranscriptTicket(host, room.id)).toThrow("实时转写未开启");
+  expect(service.isTranscriptionPaused("workspace1", room.id)).toBe(false);
   service.setTranscribing(host, room.id, true);
+  // 唯一的提供方冷却中：参会人端据此显示「转写暂时中断」，冷却到期自动恢复。
+  health.markDown({ provider: "google", reason: "等待定稿超时", long: false });
+  expect(service.isTranscriptionPaused("workspace1", room.id)).toBe(true);
+  expect(service.isTranscriptionPaused("other", room.id)).toBe(false);
+  now += 30_001;
+  expect(service.isTranscriptionPaused("workspace1", room.id)).toBe(false);
   expect(() => service.issueTranscriptTicket(member, room.id)).toThrow();
 
   const { ticket } = service.issueTranscriptTicket(host, room.id);
