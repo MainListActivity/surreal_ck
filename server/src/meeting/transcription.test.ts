@@ -153,6 +153,32 @@ test("Google Live 转写会话：OAuth 头、setup 后才送音频、中间结�
   expect(seen.fail[0]).toMatchObject({ provider: "google", rotate: true, long: false });
 });
 
+test("Google Live：下一句紧接着开口也按时定稿上一句；句末一直没文字时回空定稿", async () => {
+  let socket!: FakeSocket;
+  const provider = googleProvider({
+    project: "p", location: "global", model: "gemini-3.5-transcribe-live", token: async () => "t",
+  }, (url, headers) => (socket = new FakeSocket(url, headers)));
+  const { seen, events } = recorder();
+  const session = provider.open(events);
+  await tick();
+  socket.open();
+  socket.receive({ setupComplete: {} });
+  session.append(new Int16Array(800));
+  socket.receive({ serverContent: { inputTranscription: { text: "第一句。" } } });
+  session.end();
+  // 不到 1 秒就开始下一句：旧实现会因此取消上一句的定稿计时，导致 15 秒后被判故障。
+  session.append(new Int16Array(800));
+  socket.receive({ serverContent: { inputTranscription: { text: "第二" } } });
+  await new Promise((resolve) => setTimeout(resolve, 3_100));
+  expect(seen.final).toEqual(["第一句。第二"]);
+  session.end();
+  // 第二句结束后没有任何新文字：重试两次后回空定稿，释放等待。
+  await new Promise((resolve) => setTimeout(resolve, 9_200));
+  expect(seen.final).toEqual(["第一句。第二", ""]);
+  expect(seen.fail).toEqual([]);
+  session.close();
+}, 20_000);
+
 test("服务账号 JWT 换取并缓存 access token", async () => {
   const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   let calls = 0;
@@ -226,14 +252,44 @@ test("发言人流：提供方故障时冷却并转移到下一家，重放未�
   stream.audio(new Int16Array(800));
   expect(out.unavailable).toHaveLength(1);
 
-  // Google 短冷却到期后恢复。
+  // Google 短冷却到期后恢复：不可用期间缓冲的未定稿语音一并重放，不丢发言。
   now = 31_000;
   expect(health.failures()).toEqual([{ provider: "openai", reason: "insufficient_quota" }]);
+  expect(health.msUntilAvailable()).toBe(600_000 - 31_000);
   stream.audio(new Int16Array(800));
   expect(google.sessions).toHaveLength(2);
-  expect(google.sessions[1]!.audio).toBe(800);
+  expect(google.sessions[1]!.audio).toBe(2_400);
+  stream.audio(new Int16Array(400));
+  expect(google.sessions[1]!.audio).toBe(2_800);
   stream.close();
   expect(google.sessions[1]!.closed).toBe(true);
+});
+
+test("发言人流：全部冷却时保留语音，冷却到期自动重开会话补转写", async () => {
+  let now = 0;
+  const google = fakeProvider("google");
+  const health = new ProviderHealth(() => now);
+  const out = { final: [] as string[], unavailable: [] as string[] };
+  const stream = new SpeakerStream({ providers: [google.provider], health }, {
+    partial: () => {}, final: (text) => out.final.push(text), unavailable: (reason) => out.unavailable.push(reason),
+  }, { idleMs: 60_000, finalMs: 60_000, retryMs: 20 });
+  stream.start();
+  stream.audio(new Int16Array(1_000));
+  google.sessions[0]!.events.fail({ provider: "google", reason: "连接关闭 1011", long: false });
+  stream.audio(new Int16Array(1_000));
+  stream.end();
+  expect(out.unavailable).toHaveLength(1);
+  expect(google.sessions).toHaveLength(1);
+  // 冷却未到期时按间隔复查、继续缓冲；到期后无需新语音即自动重放整句并请求定稿。
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(google.sessions).toHaveLength(1);
+  now = 30_000;
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(google.sessions).toHaveLength(2);
+  expect(google.sessions[1]).toMatchObject({ audio: 2_000, ends: 1 });
+  google.sessions[1]!.events.final("补上的一句");
+  expect(out.final).toEqual(["补上的一句"]);
+  stream.close();
 });
 
 test("发言人流：句末久等不到定稿视为故障并转移", async () => {
