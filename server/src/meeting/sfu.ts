@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   MEETING_SFU_SIGNAL_PATH,
   type MeetingSfuCredentials,
@@ -13,7 +13,8 @@ import { jwtVerify } from "jose";
 import { AccessToken, RoomServiceClient, TrackSource, type EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
 import { HttpError } from "../http-error";
 import type { TrackStartOutcome } from "./evidence-recording";
-import { RoomTranscript, TranscriptLimits, validateTranscriptWav, type TranscriptSegment } from "./transcription";
+import type { TranscribeRouter } from "./transcribe-stream";
+import { RoomTranscript } from "./transcription";
 
 const ROOM_PREFIX = "ck-meeting-";
 const ROOM_SECONDS = 2 * 60 * 60;
@@ -66,7 +67,9 @@ type Room = MeetingSfuRoom & {
   transcribing?: boolean;
   transcript?: RoomTranscript;
 };
-export type MeetingTranscriber = (wav: Uint8Array) => Promise<string>;
+/** 主持人浏览器开转写音频流前换取的一次性票据；WebSocket 握手无法带 Authorization 头。 */
+export type TranscriptStreamLease = { actor: SfuActor; roomId: string };
+const TRANSCRIPT_TICKET_MS = 30_000;
 type RecordingPayload = { subject: string; name: string; role: string; track?: string; source?: number } | { track: string };
 export type RoomRecording = {
   append: (id: string, kind: string, at: number, payload: RecordingPayload) => Promise<void>;
@@ -135,8 +138,8 @@ export class PrivateMeetingSfu {
   private readonly rosterEvents = new Map<string, RosterSfuEvent[]>();
   private readonly rosterDeliveries = new Map<string, Promise<void>>();
   private rosterSink?: RosterEventSink;
-  private transcriber?: MeetingTranscriber;
-  private readonly transcriptLimits = new TranscriptLimits();
+  private router?: TranscribeRouter;
+  private readonly transcriptTickets = new Map<string, TranscriptStreamLease & { until: number }>();
   private readonly admin: Admin;
   private readonly verifyKey: Uint8Array;
   private queue: Promise<unknown> = Promise.resolve();
@@ -161,12 +164,16 @@ export class PrivateMeetingSfu {
     this.rosterSink = sink;
   }
 
-  setTranscriber(transcriber: MeetingTranscriber | undefined): void {
-    this.transcriber = transcriber;
+  setTranscribeRouter(router: TranscribeRouter | undefined): void {
+    this.router = router;
+  }
+
+  get transcribeRouter(): TranscribeRouter | undefined {
+    return this.router;
   }
 
   get transcriptionAvailable(): boolean {
-    return Boolean(this.transcriber);
+    return Boolean(this.router?.providers.length);
   }
 
   async flushRosterEvents(roomId: string, timeout = 2000): Promise<boolean> {
@@ -538,10 +545,11 @@ export class PrivateMeetingSfu {
   /** 主持人开关 AI 实时转写；名册会议同步通知债权人端显示提示。 */
   setTranscribing(actor: SfuActor, roomId: string, on: boolean) {
     const room = this.access(actor, roomId, true);
-    if (on && !this.transcriber) throw unavailable();
+    if (on && !this.transcriptionAvailable) throw unavailable();
     if (Boolean(room.transcribing) !== on) {
       room.transcribing = on;
       if (on) room.transcript ??= new RoomTranscript();
+      else room.transcript?.clearLive();
       room.onRosterChange?.("all");
     }
     return this.recordingState(actor, roomId);
@@ -560,24 +568,57 @@ export class PrivateMeetingSfu {
       transcribing: Boolean(room.transcribing),
       latest: room.transcript?.latest ?? 0,
       segments: room.transcript?.after(after) ?? [],
+      live: room.transcribing ? room.transcript?.liveText() ?? [] : [],
     };
   }
 
-  /** 主持人浏览器上传某位发言人的一段音频；只在转写开启时转给模型。 */
-  async transcribe(actor: SfuActor, roomId: string, speaker: string, wav: Uint8Array): Promise<{ segment: TranscriptSegment | null }> {
+  /** 主持人换取音频流票据：30 秒内一次性有效，只在转写开启时签发。 */
+  issueTranscriptTicket(actor: SfuActor, roomId: string): { ticket: string } {
     const room = this.access(actor, roomId, true);
-    const transcriber = this.transcriber;
-    if (!transcriber) throw unavailable();
+    if (!this.transcriptionAvailable) throw unavailable();
     if (!room.transcribing) throw new HttpError(409, "meeting-transcript-off", "实时转写未开启");
-    const person = room.participants.get(speaker);
-    if (!person || person.revoked) throw new HttpError(400, "meeting-transcript-speaker", "发言人不在本场会议中");
-    validateTranscriptWav(wav);
-    const release = this.transcriptLimits.acquire(room.id);
-    let text: string;
-    try { text = await transcriber(wav); }
-    finally { release(); }
-    if (!text || room.closing || !room.transcribing || !room.transcript) return { segment: null };
-    return { segment: room.transcript.append(person.name, text, this.now()) };
+    const now = this.now();
+    for (const [key, lease] of this.transcriptTickets) if (lease.until <= now) this.transcriptTickets.delete(key);
+    const ticket = randomBytes(32).toString("base64url");
+    this.transcriptTickets.set(ticket, { actor, roomId, until: now + TRANSCRIPT_TICKET_MS });
+    return { ticket };
+  }
+
+  claimTranscriptTicket(ticket: string): TranscriptStreamLease | undefined {
+    const lease = this.transcriptTickets.get(ticket);
+    this.transcriptTickets.delete(ticket);
+    if (!lease || lease.until <= this.now()) return;
+    return { actor: lease.actor, roomId: lease.roomId };
+  }
+
+  /** 音频流是否仍可继续：主持人身份、房间、转写开关与登录会话都要有效。 */
+  transcriptStreamOpen(lease: TranscriptStreamLease): boolean {
+    try {
+      return Boolean(this.access(lease.actor, lease.roomId, true).transcribing);
+    } catch {
+      return false;
+    }
+  }
+
+  /** 发言人须是本场未被移出的参会人；返回其显示名。 */
+  transcriptSpeaker(lease: TranscriptStreamLease, speaker: string): string | undefined {
+    if (!this.transcriptStreamOpen(lease)) return;
+    const person = this.rooms.get(lease.roomId)?.participants.get(speaker);
+    return person && !person.revoked ? person.name : undefined;
+  }
+
+  transcriptPartial(lease: TranscriptStreamLease, speaker: string, text: string): void {
+    const name = this.transcriptSpeaker(lease, speaker);
+    const room = this.rooms.get(lease.roomId);
+    if (name && room?.transcript) room.transcript.setLive(speaker, name, text, this.now());
+    else room?.transcript?.setLive(speaker, "", "", this.now());
+  }
+
+  transcriptFinal(lease: TranscriptStreamLease, speaker: string, text: string): void {
+    const name = this.transcriptSpeaker(lease, speaker);
+    const room = this.rooms.get(lease.roomId);
+    room?.transcript?.setLive(speaker, "", "", this.now());
+    if (name && text && room?.transcript) room.transcript.append(name, text, this.now());
   }
 
   startDailyRecording(actor: SfuActor, roomId: string) {

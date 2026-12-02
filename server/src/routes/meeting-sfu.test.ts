@@ -9,6 +9,8 @@ import { decodeJwt, SignJWT } from "jose";
 import { handleError } from "../middleware/error";
 import { PrivateMeetingSfu, type RosterSfuEvent } from "../meeting/sfu";
 import { createMeetingSfuRoutes } from "./meeting-sfu";
+import { ProviderHealth } from "../meeting/transcribe-stream";
+import type { TranscribeEvents } from "../meeting/transcribe-providers";
 
 const key = "ck-tests";
 const secret = randomBytes(32).toString("hex");
@@ -199,6 +201,63 @@ test("普通大会只允许创建者主持，名册大会允许同工作区的�
     expect((await service.credentials({ ...coadmin, subject: "assistant", workspaceAdmin: false }, managed.id)).role).toBe("cohost");
     expect(await service.moderateRoster(coadmin, managed.id, { action: "lock", locked: true })).toMatchObject({ locked: true });
   } finally {
+    service.close();
+  }
+});
+
+test("转写音频流：票据一次性，WebSocket 按槽位把 PCM 送进提供方，定稿写入房间文字", async () => {
+  const { service, host, app } = rosterTelemetryFixture();
+  const heard: number[] = [];
+  let events: TranscribeEvents | undefined;
+  service.setTranscribeRouter({
+    health: new ProviderHealth(),
+    providers: [{ name: "fake", open(handlers) {
+      events = handlers;
+      return { append: (pcm) => heard.push(pcm.length), end: () => handlers.final("现在开始表决"), close: () => {} };
+    } }],
+  });
+  const daily = await service.create({ ...host, subject: "host", workspaceAdmin: false }, 2);
+  const auth = { Authorization: "host|workspace1" };
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  try {
+    expect((await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcription/ticket`, { method: "POST", headers: auth })).status).toBe(409);
+    expect((await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcription`, { method: "POST", headers: auth })).status).toBe(200);
+    const { ticket } = await (await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcription/ticket`,
+      { method: "POST", headers: auth })).json() as { ticket: string };
+    const speaker = (await (await app.request(`/api/meeting/sfu/rooms/${daily.id}/participants`, { headers: auth })).json() as
+      MeetingSfuParticipant[]).find((person) => person.role === "host")!.id;
+
+    const client = websocketProbe<{ t: string }>(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
+    await new Promise((resolve) => client.socket.addEventListener("open", resolve, { once: true }));
+    client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker }));
+    client.socket.send(JSON.stringify({ t: "start", i: 3 }));
+    const frame = new Uint8Array(1 + 3_200);
+    frame[0] = 3;
+    client.socket.send(frame);
+    await client.next(0);
+    expect(client.frames[0]).toMatchObject({ t: "provider", p: "fake" });
+    events!.partial("现在开始");
+    const live = await (await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcript`, { headers: auth })).json();
+    expect(live).toMatchObject({ transcribing: true, live: [{ text: "现在开始" }] });
+    client.socket.send(JSON.stringify({ t: "end", i: 3 }));
+    const deadline = Date.now() + 2_000;
+    let state: { latest: number; segments: { text: string }[]; live: unknown[] } | undefined;
+    while (Date.now() < deadline) {
+      state = await (await app.request(`/api/meeting/sfu/rooms/${daily.id}/transcript`, { headers: auth })).json() as typeof state;
+      if (state!.latest) break;
+      await Bun.sleep(10);
+    }
+    expect(heard).toEqual([1_600]);
+    expect(state).toMatchObject({ latest: 1, live: [], segments: [{ text: "现在开始表决" }] });
+
+    // 奇数字节帧违反协议，直接断开。
+    client.socket.send(new Uint8Array([3, 1]));
+    expect(await client.closed()).toBe(1008);
+    // 票据已用过，不能再连。
+    const reuse = websocketProbe(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
+    expect(await reuse.closed()).not.toBe(1000);
+  } finally {
+    server.stop(true);
     service.close();
   }
 });

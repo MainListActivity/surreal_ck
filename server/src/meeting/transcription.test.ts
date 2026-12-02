@@ -1,97 +1,255 @@
 import { expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { generateKeyPairSync, randomBytes } from "node:crypto";
 import { ParticipantInfo, Room } from "@livekit/protocol";
-import { meetingTranscriberFromEnv } from "../routes/meeting-sfu";
+import { meetingTranscribeRouterFromEnv } from "../routes/meeting-sfu";
 import { PrivateMeetingSfu } from "./sfu";
 import {
-  cleanTranscriptText, RoomTranscript, TRANSCRIPT_SAMPLE_RATE, TranscriptLimits, transcribeWav, validateTranscriptWav,
-} from "./transcription";
+  googleProvider, openAiProvider, serviceAccountToken, upsampleTo24k,
+  type ProviderFailure, type ProviderSession, type SocketLike, type TranscribeEvents, type TranscribeProvider,
+} from "./transcribe-providers";
+import { ProviderHealth, SpeakerStream } from "./transcribe-stream";
+import { cleanTranscriptText, RoomTranscript } from "./transcription";
 
-function wav(ms: number, { rate = TRANSCRIPT_SAMPLE_RATE, channels = 1, bits = 16 } = {}) {
-  const samples = Math.round((rate * ms) / 1000);
-  const bytes = new Uint8Array(44 + samples * 2);
-  const view = new DataView(bytes.buffer);
-  bytes.set(new TextEncoder().encode("RIFF"), 0);
-  view.setUint32(4, 36 + samples * 2, true);
-  bytes.set(new TextEncoder().encode("WAVEfmt "), 8);
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, channels, true);
-  view.setUint32(24, rate, true);
-  view.setUint32(28, rate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, bits, true);
-  bytes.set(new TextEncoder().encode("data"), 36);
-  view.setUint32(40, samples * 2, true);
-  return bytes;
+class FakeSocket implements SocketLike {
+  readyState = 0;
+  binaryType = "";
+  sent: Record<string, unknown>[] = [];
+  closed = false;
+  onopen: ((event: unknown) => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onerror: ((event: unknown) => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  constructor(readonly url: string, readonly headers: Record<string, string>) {}
+  send(data: string) { this.sent.push(JSON.parse(data) as Record<string, unknown>); }
+  close() { this.closed = true; this.readyState = 3; }
+  open() { this.readyState = 1; this.onopen?.({}); }
+  receive(message: unknown) { this.onmessage?.({ data: JSON.stringify(message) }); }
 }
 
-test("只接受 16kHz 单声道 16 位、0.4–15 秒的 WAV", () => {
-  expect(validateTranscriptWav(wav(2_000)).durationMs).toBe(2_000);
-  expect(() => validateTranscriptWav(wav(200))).toThrow("音频格式无效");
-  expect(() => validateTranscriptWav(wav(2_000, { rate: 48_000 }))).toThrow("音频格式无效");
-  expect(() => validateTranscriptWav(wav(2_000, { channels: 2 }))).toThrow("音频格式无效");
-  expect(() => validateTranscriptWav(new Uint8Array(100))).toThrow("音频格式无效");
-  const truncated = wav(2_000).subarray(0, 1_000);
-  expect(() => validateTranscriptWav(truncated)).toThrow("音频格式无效");
-});
+function recorder() {
+  const seen = { partial: [] as string[], final: [] as string[], fail: [] as ProviderFailure[] };
+  const events: TranscribeEvents = {
+    partial: (text) => seen.partial.push(text),
+    final: (text) => seen.final.push(text),
+    fail: (failure) => seen.fail.push(failure),
+  };
+  return { seen, events };
+}
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 test("清理模型输出里的占位与引号", () => {
   expect(cleanTranscriptText(" “各位债权人好。” ")).toBe("各位债权人好。");
   expect(cleanTranscriptText("（无人声）")).toBe("");
-  expect(cleanTranscriptText("无")).toBe("");
   expect(cleanTranscriptText("```\n现在开始表决\n```")).toBe("现在开始表决");
   expect(cleanTranscriptText(42)).toBe("");
 });
 
-test("转写请求走 OpenAI 兼容 chat/completions 的 input_audio，失败不泄露上游细节", async () => {
-  let seen: { url: string; body: Record<string, unknown>; auth: string | null } | undefined;
-  const text = await transcribeWav({ baseUrl: "https://gw.example/v1/", apiKey: "k", model: "gcp-ai/gemini-3.5-flash" }, wav(1_000),
-    async (url, init) => {
-      seen = { url, body: JSON.parse(String(init.body)), auth: new Headers(init.headers).get("authorization") };
-      return Response.json({ choices: [{ message: { content: "现在开始第一次债权人会议。" } }] });
-    });
-  expect(text).toBe("现在开始第一次债权人会议。");
-  expect(seen?.url).toBe("https://gw.example/v1/chat/completions");
-  expect(seen?.auth).toBe("Bearer k");
-  expect(seen?.body.model).toBe("gcp-ai/gemini-3.5-flash");
-  expect(JSON.stringify(seen?.body)).toContain('"type":"input_audio"');
-
-  const failure = transcribeWav({ baseUrl: "https://gw.example/v1", apiKey: "k", model: "m" }, wav(1_000),
-    async () => new Response("secret upstream detail", { status: 500 }));
-  await expect(failure).rejects.toMatchObject({ status: 503, message: "转写服务暂不可用（上游 500），请稍后重试" });
-});
-
-test("房间文字只保留最近若干段，按顺序号增量读取", () => {
+test("房间文字只保留最近若干段，实时文字按发言人覆盖与清除", () => {
   const transcript = new RoomTranscript();
   for (let index = 0; index < 405; index++) transcript.append("甲", `第${index}段`, index);
   expect(transcript.latest).toBe(405);
   expect(transcript.after(0)).toHaveLength(400);
   expect(transcript.after(403).map((segment) => segment.seq)).toEqual([404, 405]);
+  transcript.setLive("PA_1", "甲", "各位", 10);
+  transcript.setLive("PA_1", "甲", "各位债权人", 20);
+  transcript.setLive("PA_2", "乙", "好", 15);
+  expect(transcript.liveText()).toEqual([{ speaker: "甲", text: "各位债权人", at: 10 }, { speaker: "乙", text: "好", at: 15 }]);
+  transcript.setLive("PA_1", "甲", "", 30);
+  expect(transcript.liveText().map((item) => item.speaker)).toEqual(["乙"]);
 });
 
-test("每房间限制并发与每分钟段数", () => {
+test("只为配了凭据的提供方组装路由，按配置顺序排列", () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const sa = JSON.stringify({
+    client_email: "svc@p.iam.gserviceaccount.com", project_id: "p", private_key: privateKey.export({ type: "pkcs8", format: "pem" }),
+  });
+  const base = {
+    MEETING_TRANSCRIBE_PROVIDERS: "google,openai", MEETING_TRANSCRIBE_LANGUAGE: "zh-CN", MEETING_OPENAI_API_KEY: undefined,
+    MEETING_OPENAI_TRANSCRIBE_MODEL: "gpt-live-transcribe", MEETING_GOOGLE_SA_JSON: undefined, MEETING_GOOGLE_LOCATION: "global",
+    MEETING_GOOGLE_TRANSCRIBE_MODEL: "gemini-3.5-transcribe-live",
+  };
+  expect(meetingTranscribeRouterFromEnv(base)).toBeUndefined();
+  expect(meetingTranscribeRouterFromEnv({ ...base, MEETING_GOOGLE_SA_JSON: "{not json" })).toBeUndefined();
+  expect(meetingTranscribeRouterFromEnv({ ...base, MEETING_OPENAI_API_KEY: "k" })?.providers.map((item) => item.name)).toEqual(["openai"]);
+  expect(meetingTranscribeRouterFromEnv({ ...base, MEETING_OPENAI_API_KEY: "k", MEETING_GOOGLE_SA_JSON: sa })?.providers
+    .map((item) => item.name)).toEqual(["google", "openai"]);
+  expect(meetingTranscribeRouterFromEnv({ ...base, MEETING_TRANSCRIBE_PROVIDERS: "openai,google", MEETING_OPENAI_API_KEY: "k",
+    MEETING_GOOGLE_SA_JSON: sa })?.providers.map((item) => item.name)).toEqual(["openai", "google"]);
+});
+
+test("OpenAI 转写会话：会话配置、24kHz 音频、句末 commit、增量与定稿、额度错误长冷却", () => {
+  let socket!: FakeSocket;
+  const provider = openAiProvider({ apiKey: "sk-test", model: "gpt-live-transcribe", language: "zh-CN" },
+    (url, headers) => (socket = new FakeSocket(url, headers)));
+  const { seen, events } = recorder();
+  const session = provider.open(events);
+  session.append(new Int16Array(1_600));
+  expect(socket.url).toBe("wss://api.openai.com/v1/realtime?intent=transcription");
+  expect(socket.headers.Authorization).toBe("Bearer sk-test");
+  expect(socket.sent).toHaveLength(0);
+  socket.open();
+  expect(socket.sent[0]).toMatchObject({
+    type: "session.update",
+    session: { type: "transcription", audio: { input: {
+      format: { type: "audio/pcm", rate: 24_000 }, transcription: { model: "gpt-live-transcribe", languages: ["zh-cn"] }, turn_detection: null,
+    } } },
+  });
+  const append = socket.sent[1] as { type: string; audio: string };
+  expect(append.type).toBe("input_audio_buffer.append");
+  expect(Buffer.from(append.audio, "base64").byteLength).toBe(2_400 * 2);
+  session.end();
+  session.end();
+  expect(socket.sent.filter((message) => message.type === "input_audio_buffer.commit")).toHaveLength(1);
+
+  socket.receive({ type: "conversation.item.input_audio_transcription.delta", item_id: "i1", delta: "各位" });
+  socket.receive({ type: "conversation.item.input_audio_transcription.delta", item_id: "i1", delta: "债权人好" });
+  socket.receive({ type: "conversation.item.input_audio_transcription.completed", item_id: "i1", transcript: "各位债权人好。" });
+  expect(seen.partial).toEqual(["各位", "各位债权人好"]);
+  expect(seen.final).toEqual(["各位债权人好。"]);
+  socket.receive({ type: "error", error: { type: "invalid_request_error", code: "input_audio_buffer_commit_empty" } });
+  expect(seen.fail).toHaveLength(0);
+  socket.receive({ type: "error", error: { type: "insufficient_quota", code: "insufficient_quota" } });
+  expect(seen.fail).toEqual([{ provider: "openai", reason: "insufficient_quota", long: true, rotate: undefined }]);
+  expect(socket.closed).toBe(true);
+  socket.onclose?.({ code: 1006, reason: "" });
+  expect(seen.fail).toHaveLength(1);
+});
+
+test("Google Live 转写会话：OAuth 头、setup 后才送音频、中间结果与定稿、goAway 轮换", async () => {
+  let socket!: FakeSocket;
+  const provider = googleProvider({
+    project: "p", location: "global", model: "gemini-3.5-transcribe-live", language: "zh-CN", token: async () => "ya29.test",
+  }, (url, headers) => (socket = new FakeSocket(url, headers)));
+  const { seen, events } = recorder();
+  const session = provider.open(events);
+  session.append(new Int16Array(800));
+  await tick();
+  expect(socket.url).toBe("wss://aiplatform.googleapis.com/ws/google.cloud.aiplatform.v1.LlmBidiService/BidiGenerateContent");
+  expect(socket.headers.Authorization).toBe("Bearer ya29.test");
+  socket.open();
+  expect(socket.sent).toEqual([{ setup: {
+    model: "projects/p/locations/global/publishers/google/models/gemini-3.5-transcribe-live",
+    generationConfig: { responseModalities: ["TEXT"] },
+    inputAudioTranscription: { languageCodes: ["zh-CN"] },
+  } }]);
+  socket.receive({ setupComplete: {} });
+  expect(socket.sent[1]).toMatchObject({ realtimeInput: { audio: { mimeType: "audio/pcm;rate=16000" } } });
+  socket.receive({ serverContent: { interimInputTranscription: { text: "现在开" } } });
+  socket.receive({ serverContent: { inputTranscription: { text: "现在开始" } } });
+  socket.receive({ serverContent: { interimInputTranscription: { text: "表决" } } });
+  socket.receive({ serverContent: { inputTranscription: { text: "表决。", finished: true } } });
+  expect(seen.partial).toEqual(["现在开", "现在开始", "现在开始表决", "现在开始表决。"]);
+  expect(seen.final).toEqual(["现在开始表决。"]);
+  session.end();
+  expect(socket.sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } });
+  socket.receive({ serverContent: { inputTranscription: { text: "散会" } } });
+  socket.receive({ goAway: { timeLeft: "60s" } });
+  expect(seen.final).toEqual(["现在开始表决。", "散会"]);
+  expect(seen.fail[0]).toMatchObject({ provider: "google", rotate: true, long: false });
+});
+
+test("服务账号 JWT 换取并缓存 access token", async () => {
+  const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  let calls = 0;
+  let body = "";
+  const token = serviceAccountToken({
+    client_email: "svc@p.iam.gserviceaccount.com", project_id: "p", private_key: privateKey.export({ type: "pkcs8", format: "pem" }) as string,
+  }, async (url, init) => {
+    calls++;
+    body = String(init.body);
+    expect(url).toBe("https://oauth2.googleapis.com/token");
+    return Response.json({ access_token: "ya29.x", expires_in: 3600 });
+  });
+  expect(await token()).toBe("ya29.x");
+  expect(await token()).toBe("ya29.x");
+  expect(calls).toBe(1);
+  expect(new URLSearchParams(body).get("grant_type")).toBe("urn:ietf:params:oauth:grant-type:jwt-bearer");
+});
+
+type FakeHandle = ProviderSession & { audio: number; ends: number; closed: boolean; events: TranscribeEvents };
+function fakeProvider(name: string) {
+  const sessions: FakeHandle[] = [];
+  const provider: TranscribeProvider = {
+    name,
+    open(events) {
+      const handle: FakeHandle = {
+        audio: 0, ends: 0, closed: false, events,
+        append(pcm) { handle.audio += pcm.length; },
+        end() { handle.ends++; },
+        close() { handle.closed = true; },
+      };
+      sessions.push(handle);
+      return handle;
+    },
+  };
+  return { provider, sessions };
+}
+
+test("发言人流：提供方故障时冷却并转移到下一家，重放未定稿语句；全部不可用时报告一次", async () => {
   let now = 0;
-  const limits = new TranscriptLimits(2, 3, () => now);
-  const first = limits.acquire("r");
-  limits.acquire("r");
-  expect(() => limits.acquire("r")).toThrow("转写请求过于频繁");
-  first();
-  first();
-  limits.acquire("r");
-  expect(() => limits.acquire("r")).toThrow("转写请求过于频繁");
-  now = 61_000;
-  expect(() => limits.acquire("other")).not.toThrow();
+  const google = fakeProvider("google");
+  const openai = fakeProvider("openai");
+  const health = new ProviderHealth(() => now);
+  const out = { partial: [] as string[], final: [] as string[], unavailable: [] as string[], provider: [] as string[] };
+  const stream = new SpeakerStream({ providers: [google.provider, openai.provider], health }, {
+    partial: (text) => out.partial.push(text),
+    final: (text) => out.final.push(text),
+    unavailable: (reason) => out.unavailable.push(reason),
+    provider: (name) => out.provider.push(name),
+  }, { idleMs: 60_000, finalMs: 60_000 });
+
+  stream.start();
+  stream.audio(new Int16Array(1_600));
+  stream.audio(new Int16Array(1_600));
+  stream.end();
+  expect(google.sessions[0]).toMatchObject({ audio: 3_200, ends: 1 });
+  google.sessions[0]!.events.fail({ provider: "google", reason: "连接关闭 1011", long: false });
+  expect(google.sessions[0]!.closed).toBe(true);
+  expect(openai.sessions[0]).toMatchObject({ audio: 3_200, ends: 1 });
+  expect(out.provider).toEqual(["google", "openai"]);
+  openai.sessions[0]!.events.final("第一句");
+  expect(out.final).toEqual(["第一句"]);
+
+  // 已定稿的语句不再重放；冷却未到期时仍用 OpenAI。
+  stream.audio(new Int16Array(800));
+  openai.sessions[0]!.events.fail({ provider: "openai", reason: "insufficient_quota", long: true });
+  expect(out.unavailable).toHaveLength(1);
+  stream.audio(new Int16Array(800));
+  expect(out.unavailable).toHaveLength(1);
+
+  // Google 短冷却到期后恢复。
+  now = 31_000;
+  stream.audio(new Int16Array(800));
+  expect(google.sessions).toHaveLength(2);
+  expect(google.sessions[1]!.audio).toBe(800);
+  stream.close();
+  expect(google.sessions[1]!.closed).toBe(true);
 });
 
-test("网关配置齐备且模型非 off 才开放转写", () => {
-  const base = { AI_BASE_URL: "https://gw.example/v1", AI_API_KEY: "k", MEETING_TRANSCRIBE_MODEL: "gcp-ai/gemini-3.5-flash" };
-  expect(meetingTranscriberFromEnv(base)).toBeFunction();
-  expect(meetingTranscriberFromEnv({ ...base, MEETING_TRANSCRIBE_MODEL: "off" })).toBeUndefined();
-  expect(meetingTranscriberFromEnv({ ...base, AI_API_KEY: undefined })).toBeUndefined();
+test("发言人流：句末久等不到定稿视为故障并转移", async () => {
+  const google = fakeProvider("google");
+  const openai = fakeProvider("openai");
+  const stream = new SpeakerStream({ providers: [google.provider, openai.provider], health: new ProviderHealth() }, {
+    partial: () => {}, final: () => {}, unavailable: () => {},
+  }, { idleMs: 60_000, finalMs: 5 });
+  stream.audio(new Int16Array(1_600));
+  stream.end();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(google.sessions[0]!.closed).toBe(true);
+  expect(openai.sessions[0]).toMatchObject({ audio: 1_600, ends: 1 });
+  stream.close();
 });
 
-test("只有主持人在开启转写后能上传音频，参会成员可读文字", async () => {
+test("16kHz 转 24kHz 长度为 1.5 倍且端点不变", () => {
+  const out = upsampleTo24k(Int16Array.from([0, 300, 600, 900]));
+  expect(out).toHaveLength(6);
+  expect(out[0]).toBe(0);
+  expect(out[3]).toBe(600);
+});
+
+test("音频流票据：仅主持人在转写开启后可换取、一次性、过期作废；文字写入房间", async () => {
+  let now = 1_000;
   const service = new PrivateMeetingSfu({
     privateUrl: "http://127.0.0.1:1", signalUrl: "http://127.0.0.1:2", key: "ck-tests", secret: randomBytes(32).toString("hex"), maxSeats: 4,
   }, {
@@ -100,34 +258,39 @@ test("只有主持人在开启转写后能上传音频，参会成员可读文�
     deleteRoom: async () => {},
     removeParticipant: async () => {},
     updateParticipant: async () => new ParticipantInfo(),
-  });
-  const host = { workspace: "workspace1", subject: "host", name: "主持人", expiresAt: Date.now() + 60_000 };
+  }, () => now);
+  const host = { workspace: "workspace1", subject: "host", name: "主持人", expiresAt: now + 600_000 };
   const member = { ...host, subject: "member", name: "成员" };
   const room = await service.create(host, 2);
   const guest = await service.invite(host, room.id, member.subject, "speaker");
-  const hostIdentity = service.participants(host, room.id).find((person) => person.role === "host")!.id;
 
-  await expect(service.transcribe(host, room.id, hostIdentity, wav(1_000))).rejects.toMatchObject({ status: 503 });
   expect(() => service.setTranscribing(host, room.id, true)).toThrow();
+  const google = fakeProvider("google");
+  service.setTranscribeRouter({ providers: [google.provider], health: new ProviderHealth() });
+  expect(() => service.issueTranscriptTicket(host, room.id)).toThrow("实时转写未开启");
+  service.setTranscribing(host, room.id, true);
+  expect(() => service.issueTranscriptTicket(member, room.id)).toThrow();
 
-  const heard: number[] = [];
-  service.setTranscriber(async (audio) => { heard.push(audio.byteLength); return "各位债权人好"; });
-  await expect(service.transcribe(host, room.id, hostIdentity, wav(1_000))).rejects.toMatchObject({ status: 409 });
-  expect(service.setTranscribing(host, room.id, true)).toMatchObject({ transcribing: true });
-  expect(() => service.setTranscribing(member, room.id, false)).toThrow();
-  expect(service.recordingState(member, room.id)).toMatchObject({ transcribing: true });
+  const { ticket } = service.issueTranscriptTicket(host, room.id);
+  const lease = service.claimTranscriptTicket(ticket)!;
+  expect(lease.roomId).toBe(room.id);
+  expect(service.claimTranscriptTicket(ticket)).toBeUndefined();
+  const late = service.issueTranscriptTicket(host, room.id).ticket;
+  now += 31_000;
+  expect(service.claimTranscriptTicket(late)).toBeUndefined();
 
-  await expect(service.transcribe(member, room.id, guest.id, wav(1_000))).rejects.toMatchObject({ status: 403 });
-  await expect(service.transcribe(host, room.id, "PA_unknown", wav(1_000))).rejects.toMatchObject({ status: 400 });
-  await expect(service.transcribe(host, room.id, guest.id, wav(100))).rejects.toMatchObject({ status: 400 });
-  expect(heard).toHaveLength(0);
-
-  const { segment } = await service.transcribe(host, room.id, guest.id, wav(1_000));
-  expect(segment).toMatchObject({ seq: 1, speaker: guest.name, text: "各位债权人好" });
-  expect(service.transcript(member, room.id, 0).segments).toHaveLength(1);
-  expect(service.transcript(member, room.id, 1).segments).toHaveLength(0);
+  expect(service.transcriptSpeaker(lease, "PA_unknown")).toBeUndefined();
+  expect(service.transcriptSpeaker(lease, guest.id)).toBe(guest.name);
+  service.transcriptPartial(lease, guest.id, "各位债权");
+  expect(service.transcript(member, room.id, 0).live).toEqual([{ speaker: guest.name, text: "各位债权", at: now }]);
+  service.transcriptFinal(lease, guest.id, "各位债权人好");
+  expect(service.transcript(member, room.id, 0)).toMatchObject({
+    transcribing: true, latest: 1, live: [], segments: [{ seq: 1, speaker: guest.name, text: "各位债权人好" }],
+  });
   expect(() => service.transcript({ ...host, subject: "stranger" }, room.id, 0)).toThrow();
 
-  expect(service.setTranscribing(host, room.id, false)).not.toHaveProperty("transcribing");
-  await expect(service.transcribe(host, room.id, guest.id, wav(1_000))).rejects.toMatchObject({ status: 409 });
+  service.setTranscribing(host, room.id, false);
+  expect(service.transcriptStreamOpen(lease)).toBe(false);
+  service.transcriptFinal(lease, guest.id, "关闭后不再写入");
+  expect(service.transcript(member, room.id, 0).latest).toBe(1);
 });
