@@ -111,3 +111,9 @@ export const MAX_V3_LIMITS = { tables: 8, fields: 14, records: 100 } as const;
 
 export const TRIAL_V3_REVISION_KEY = "trial_v3";
 export const TRIAL_V3_LIMITS = { tables: 8, fields: 14, records: 100 } as const;
+
+export const MAX_V4_REVISION_KEY = "max_v4";
+export const MAX_V4_LIMITS = { tables: 20, fields: 24, records: 5000 } as const;
+
+export const TRIAL_V4_REVISION_KEY = "trial_v4";
+export const TRIAL_V4_LIMITS = { tables: 20, fields: 24, records: 5000 } as const;

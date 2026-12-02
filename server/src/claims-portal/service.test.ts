@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { QueryError } from "surrealdb";
+import { DateTime, QueryError } from "surrealdb";
 import { HttpError } from "../http-error";
 import { hashToken } from "./crypto";
 import {
@@ -176,6 +176,7 @@ function createMemoryDb(store: Store): ClaimsQueryable {
       }
 
       if (sql.includes("FROM claim_progress_event") || sql.includes("FROM claim_decision")) return [[]];
+      if (sql.includes("FROM claim_objection") || sql.includes("FROM creditor_payout_account")) return [[]];
       if (sql.includes("FROM claim_supplement WHERE submission_id")) {
         const rows = store.supplements
           .filter((item) => String(item.submission_id) === String(vars.submission))
@@ -737,4 +738,51 @@ describe("ClaimsPortalService", () => {
       service.addCreditorSupplementReply({ workspaceDb: "ws_case_a", rosterId: "creditor_roster:r1", body: "hi" }),
     ).rejects.toMatchObject({ status: 409, code: "claims-submission-locked" });
   });
+});
+
+test("门户拒绝无效异议和收款账户参数，且不访问数据库", async () => {
+  let sessions = 0;
+  const service = new ClaimsPortalService({
+    getSession: async () => {
+      sessions += 1;
+      return { query: async () => [] };
+    },
+  });
+  const scope = { workspaceDb: "ws_case_a", rosterId: "creditor_roster:own" };
+  await expect(service.fileObjection(scope, {
+    targetSubmissionId: "creditor_roster:other", kind: "self", grounds: "复核",
+  })).rejects.toMatchObject({ code: "claims-objection-invalid", status: 400 });
+  await expect(service.fileObjection(scope, {
+    targetSubmissionId: "claim_submission:other", kind: "cross_creditor", grounds: " ",
+  })).rejects.toMatchObject({ code: "claims-objection-invalid", status: 400 });
+  await expect(service.savePayoutAccount(scope, {
+    accountName: "户名", bankName: "开户行", accountNumber: "1234",
+  })).rejects.toMatchObject({ code: "claims-payout-account-invalid", status: 400 });
+  expect(sessions).toBe(0);
+});
+
+test("门户收款写入使用会话名册，且回显只含账号尾号", async () => {
+  const accountNumber = `${"0".repeat(9)}9876`;
+  const seenRosters: string[] = [];
+  const service = new ClaimsPortalService({
+    getSession: async () => ({
+      async query(sql, params) {
+        expect(sql).toContain("ON DUPLICATE KEY UPDATE");
+        expect(sql).toContain("/* redact */");
+        seenRosters.push(String(params?.roster));
+        return [[{
+          account_name: params?.accountName, bank_name: params?.bankName, account_number: params?.accountNumber,
+          updated_at: new DateTime("2026-01-01T00:00:00Z"),
+        }]];
+      },
+    }),
+  });
+  const result = await service.savePayoutAccount({ workspaceDb: "ws_case_a", rosterId: "creditor_roster:owner" }, {
+    accountName: "户名", bankName: "开户行", accountNumber, rosterId: "creditor_roster:other",
+  });
+  expect(seenRosters).toEqual(["creditor_roster:owner"]);
+  expect(result).toEqual({
+    accountName: "户名", bankName: "开户行", accountNumberHint: "尾号 9876", bankCode: null, confirmedAt: "2026-01-01T00:00:00.000Z",
+  });
+  expect(JSON.stringify(result).includes(accountNumber)).toBe(false);
 });

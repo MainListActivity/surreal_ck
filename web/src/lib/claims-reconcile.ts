@@ -6,15 +6,23 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import {
   claimCsvCell,
+  claimIdentityHint,
+  claimReceiptNo,
   CLAIM_NATURE_LABELS,
   isClaimAttachmentType,
   isClaimNature,
+  OPEN_CLAIM_OBJECTION_STATUSES,
   publicClaimStage,
   type ClaimAttachmentType,
   type ClaimItem,
+  type ClaimItemDecision,
   type ClaimNature,
+  type ClaimObjectionKind,
+  type ClaimObjectionStatus,
   type ClaimProgressStage,
 } from "@surreal-ck/shared/claims-portal";
+import { roundCents } from "@surreal-ck/shared/claims-interest";
+import { saveCourtRuling, type CourtRulingInput } from "./bankruptcy-case";
 import type { InterestCalculationRow } from "./claims-interest";
 import type { SurrealConn } from "./surreal";
 
@@ -71,6 +79,7 @@ export type SubmissionInput = {
   submitted_at?: unknown;
   created_at?: unknown;
   manager_note?: unknown;
+  is_late_supplement?: boolean;
 };
 
 export type DecisionInput = {
@@ -83,6 +92,9 @@ export type DecisionInput = {
   unconfirmed_amount?: unknown;
   reason?: unknown;
   published_at?: unknown;
+  item_decisions?: ClaimItemDecision[];
+  temporary_voting_weight?: unknown;
+  temporary_voting_note?: unknown;
 };
 
 export type ReconDecision = {
@@ -93,6 +105,9 @@ export type ReconDecision = {
   unconfirmed_amount: number;
   reason: string;
   published_at: string | null;
+  item_decisions?: ClaimItemDecision[];
+  temporary_voting_weight?: number;
+  temporary_voting_note?: string;
 };
 
 export type AttachmentInput = {
@@ -137,6 +152,7 @@ export type ReconRow = {
   portal_stage: ClaimProgressStage | null;
   submitted_at: string | null;
   manager_note: string | null;
+  is_late_supplement?: boolean;
   /** 最新已发布的审查结论（按 submission_id 取最高 version）。 */
   latest_decision: ReconDecision | null;
   /** 账面列：多条账面按识别码聚合求和。 */
@@ -169,6 +185,20 @@ export type ClaimSupplement = {
   due_at?: unknown;
   request_id?: unknown;
   attachment_ids?: unknown;
+};
+
+export type ReconObjection = {
+  id: unknown;
+  target_submission_id: unknown;
+  objector_name: string;
+  kind: ClaimObjectionKind;
+  grounds: string;
+  requested_amount?: number;
+  status: ClaimObjectionStatus;
+  manager_reply?: string;
+  lawsuit_case_no?: string;
+  created_at: DateTime;
+  replied_at?: DateTime;
 };
 
 type ClaimFollowUpToken = { roster_id?: unknown; status?: unknown; opened_at?: unknown };
@@ -345,6 +375,9 @@ function latestDecision(decisions: readonly DecisionInput[]): Map<string, ReconD
         unconfirmed_amount: unconfirmedAmount,
         reason: text(row.reason) ?? "",
         published_at: isoTime(row.published_at),
+        ...(row.item_decisions?.length && { item_decisions: row.item_decisions }),
+        ...(typeof row.temporary_voting_weight === "number" && { temporary_voting_weight: row.temporary_voting_weight }),
+        ...(typeof row.temporary_voting_note === "string" && { temporary_voting_note: row.temporary_voting_note }),
       });
     }
   }
@@ -435,6 +468,7 @@ export function assembleReconciliation(input: {
       portal_stage: publicClaimStage(submission?.portal_stage, submission?.status),
       submitted_at: isoTime(submission?.submitted_at) ?? isoTime(submission?.created_at),
       manager_note: text(submission?.manager_note),
+      ...(submission?.is_late_supplement && { is_late_supplement: true }),
       latest_decision: latest,
       book_principal: ledger ? Math.round(ledger.principal * 100) / 100 : null,
       book_interest: ledger ? Math.round(ledger.book_interest * 100) / 100 : null,
@@ -464,15 +498,16 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
   rows: ReconRow[];
   findings: ReconFinding[];
   supplements: ClaimSupplement[];
+  objections: ReconObjection[];
   followUp: Map<string, ClaimFollowUp>;
 }> {
-  const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens, decisions] = await Promise.all([
+  const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens, decisions, objections] = await Promise.all([
     conn.query<RosterInput>(`SELECT id, identity_code, name, subject_type, contact_name, contact_channel FROM creditor_roster;`),
     conn.query<LedgerInput>(`SELECT id, identity_code, principal, book_interest FROM enterprise_ledger;`),
     conn.query<SubmissionInput>(
       `SELECT id, roster_id, identity_code, principal, fixed_interest, penalty, claim_items,
               interest_start, interest_end, interest_method, status, portal_stage,
-              submitted_at, created_at, manager_note
+              submitted_at, created_at, manager_note, is_late_supplement
        FROM claim_submission;`,
     ),
     conn.query<InterestCalculationRow>(
@@ -496,14 +531,21 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
     conn.query<ClaimFollowUpToken>(`SELECT roster_id, status, opened_at FROM claim_access_token WHERE status = "active";`),
     conn.query<DecisionInput>(
       `SELECT id, submission_id, version, confirmed_principal, confirmed_interest,
-              confirmed_penalty, unconfirmed_amount, reason, published_at
+              confirmed_penalty, unconfirmed_amount, reason, published_at,
+              item_decisions, temporary_voting_weight, temporary_voting_note
        FROM claim_decision;`,
+    ),
+    conn.query<ReconObjection>(
+      `SELECT id, target_submission_id, objector_name, kind, grounds, requested_amount,
+          status, manager_reply, lawsuit_case_no, created_at, replied_at
+       FROM claim_objection ORDER BY created_at DESC, id DESC;`,
     ),
   ]);
   return {
     rows: assembleReconciliation({ roster, ledger, submissions, calculations, attachments, decisions }),
     findings,
     supplements,
+    objections,
     followUp: buildClaimFollowUp({ submissions, tokens, supplements, now: Date.now() }),
   };
 }
@@ -583,6 +625,23 @@ export async function advanceClaimProgress(
   if (changed.length !== 1) throw new Error("未能更新申报进度，请确认管理员权限");
 }
 
+export async function advanceClaimProgressBatch(
+  conn: SurrealConn,
+  input: { submissionIds: string[]; stage: "accepted" | "under_review"; actor: string },
+): Promise<void> {
+  const ids = [...new Set(input.submissionIds)].map((id) => new StringRecordId(id));
+  if (!ids.length) throw new Error("请先勾选要推进的申报");
+  const allowed = input.stage === "accepted" ? ["submitted"] : ["accepted", "needs_info"];
+  await conn.transaction(async (tx) => {
+    const changed = await tx.query(
+      `UPDATE claim_submission SET portal_stage = $stage, portal_stage_by = $actor
+       WHERE id INSIDE $ids AND (portal_stage ?? status) INSIDE $allowed RETURN id;`,
+      { ids, stage: input.stage, actor: input.actor, allowed },
+    );
+    if (changed.length !== ids.length) throw new Error("部分申报状态已变更，整批未推进。请刷新后重试");
+  });
+}
+
 export type SupplementTemplate = { key: string; label: string; body: string };
 
 export function loadSupplementTemplates(conn: SurrealConn): Promise<SupplementTemplate[]> {
@@ -603,22 +662,59 @@ export async function saveSupplementTemplate(conn: SurrealConn, template: Supple
   if (saved.length !== 1) throw new Error("未能保存补正模板，请确认管理员权限");
 }
 
+export type ClaimDecisionDraft = {
+  confirmedPrincipal: number | undefined;
+  confirmedInterest: number | undefined;
+  confirmedPenalty: number | undefined;
+  unconfirmedAmount: number | undefined;
+  reason: string;
+  itemDecisions?: readonly ClaimItemDecision[];
+  temporaryVotingWeight?: number;
+  temporaryVotingNote?: string;
+};
+
+function validAmount(value: number | undefined): value is number {
+  return typeof value === "number" && value >= 0 && Number.isSafeInteger(Math.round(value * 100));
+}
+
 export async function publishClaimDecision(
-  conn: SurrealConn,
+  conn: Pick<SurrealConn, "query">,
   submissionId: string,
-  input: {
-    confirmedPrincipal: number | undefined;
-    confirmedInterest: number | undefined;
-    confirmedPenalty: number | undefined;
-    unconfirmedAmount: number | undefined;
-    reason: string;
-  },
+  input: ClaimDecisionDraft,
 ): Promise<void> {
-  const { confirmedPrincipal, confirmedInterest, confirmedPenalty, unconfirmedAmount } = input;
+  const itemDecisions = input.itemDecisions?.map((item): ClaimItemDecision => {
+    if (!Number.isSafeInteger(item.item_index) || item.item_index < 0 || !isClaimNature(item.nature)
+      || ![item.confirmed_principal, item.confirmed_interest, item.confirmed_penalty, item.unconfirmed_amount].every(validAmount)) {
+      throw new Error("每笔明细都需要有效的债权性质和非负金额");
+    }
+    const collateralTag = item.collateral_tag?.trim();
+    const votingGroup = item.voting_group?.trim();
+    return {
+      item_index: item.item_index, title: item.title, nature: item.nature,
+      confirmed_principal: roundCents(item.confirmed_principal),
+      confirmed_interest: roundCents(item.confirmed_interest),
+      confirmed_penalty: roundCents(item.confirmed_penalty),
+      unconfirmed_amount: roundCents(item.unconfirmed_amount),
+      ...(collateralTag && { collateral_tag: collateralTag }),
+      ...(votingGroup && { voting_group: votingGroup }),
+      ...(item.waived_priority && { waived_priority: true }),
+    };
+  });
+  if (itemDecisions && (itemDecisions.length === 0 || new Set(itemDecisions.map((item) => item.item_index)).size !== itemDecisions.length)) {
+    throw new Error("请逐笔填写所有申报明细");
+  }
+  const sum = (field: "confirmed_principal" | "confirmed_interest" | "confirmed_penalty" | "unconfirmed_amount") =>
+    itemDecisions ? roundCents(itemDecisions.reduce((total, item) => total + item[field], 0)) : undefined;
+  const confirmedPrincipal = sum("confirmed_principal") ?? input.confirmedPrincipal;
+  const confirmedInterest = sum("confirmed_interest") ?? input.confirmedInterest;
+  const confirmedPenalty = sum("confirmed_penalty") ?? input.confirmedPenalty;
+  const unconfirmedAmount = sum("unconfirmed_amount") ?? input.unconfirmedAmount;
   const reason = input.reason.trim();
-  if ([confirmedPrincipal, confirmedInterest, confirmedPenalty, unconfirmedAmount]
-    .some((amount) => typeof amount !== "number" || !Number.isFinite(amount) || amount < 0)
-    || !reason || reason.length > 4000) {
+  const temporaryVotingNote = input.temporaryVotingNote?.trim();
+  const temporaryVotingWeight = input.temporaryVotingWeight;
+  if (![confirmedPrincipal, confirmedInterest, confirmedPenalty, unconfirmedAmount].every(validAmount)
+    || (temporaryVotingWeight !== undefined && !validAmount(temporaryVotingWeight))
+    || (temporaryVotingNote && temporaryVotingNote.length > 4000) || !reason || reason.length > 4000) {
     throw new Error("请填写非负金额和对外理由");
   }
   const submission = new StringRecordId(submissionId);
@@ -629,11 +725,103 @@ export async function publishClaimDecision(
   const created = await conn.query<{ id: unknown }>(
     `CREATE claim_decision SET submission_id = $submission, version = $version,
       confirmed_principal = $confirmedPrincipal, confirmed_interest = $confirmedInterest,
-      confirmed_penalty = $confirmedPenalty, unconfirmed_amount = $unconfirmedAmount, reason = $reason
-      RETURN id;`,
-    { submission, version: (latest?.version ?? 0) + 1, confirmedPrincipal, confirmedInterest, confirmedPenalty, unconfirmedAmount, reason },
+      confirmed_penalty = $confirmedPenalty, unconfirmed_amount = $unconfirmedAmount, reason = $reason,
+      item_decisions = $itemDecisions, temporary_voting_weight = $temporaryVotingWeight, temporary_voting_note = $temporaryVotingNote
+      RETURN id; /* redact */`,
+    {
+      submission, version: (latest?.version ?? 0) + 1, confirmedPrincipal, confirmedInterest,
+      confirmedPenalty, unconfirmedAmount, reason, itemDecisions,
+      temporaryVotingWeight: temporaryVotingWeight === undefined ? undefined : roundCents(temporaryVotingWeight),
+      temporaryVotingNote: temporaryVotingNote || undefined,
+    },
   );
   if (created.length !== 1) throw new Error("未能发布结论，请确认管理员权限");
+}
+
+export async function reviewClaimObjection(
+  conn: SurrealConn,
+  objection: ReconObjection,
+  input: {
+    status: Exclude<ClaimObjectionStatus, "pending">;
+    reply: string;
+    lawsuitCaseNo?: string;
+    decision?: ClaimDecisionDraft;
+  },
+): Promise<void> {
+  const id = idStr(objection.id);
+  const submissionId = idStr(objection.target_submission_id);
+  const reply = input.reply.trim();
+  const lawsuitCaseNo = input.lawsuitCaseNo?.trim() || objection.lawsuit_case_no;
+  if (!id || !submissionId
+    || ((input.status === "upheld" || input.status === "adjusted") && !reply) || reply.length > 4000
+    || (input.status === "litigation_pending" && !lawsuitCaseNo) || (lawsuitCaseNo && lawsuitCaseNo.length > 256)) {
+    throw new Error("请核对对外答复与确权诉讼案号");
+  }
+  await conn.transaction(async (tx) => {
+    if (input.status === "adjusted") {
+      if (!input.decision) throw new Error("请填写并发布调整后的审查结论");
+      await publishClaimDecision(tx, submissionId, input.decision);
+    }
+    const reviewed = await tx.query(
+      `UPDATE $id SET status = $status, manager_reply = $reply, lawsuit_case_no = $lawsuit, replied_at = time::now()
+       WHERE target_submission_id = $submission AND status = $previous RETURN id; /* redact */`,
+      {
+        id: new StringRecordId(id), submission: new StringRecordId(submissionId), previous: objection.status,
+        status: input.status, reply: reply || undefined, lawsuit: lawsuitCaseNo,
+      },
+    );
+    if (reviewed.length !== 1) throw new Error("异议已更新，请刷新后重试");
+  });
+}
+
+export function canConfirmClaim(row: ReconRow, openObjectionTargets: ReadonlySet<string>): boolean {
+  return row.submission_id !== null && row.portal_stage === "decision_published"
+    && row.latest_decision !== null && !openObjectionTargets.has(row.submission_id);
+}
+
+export function openClaimObjectionTargets(objections: readonly ReconObjection[]): Set<string> {
+  return new Set(objections
+    .filter((row) => OPEN_CLAIM_OBJECTION_STATUSES.some((status) => status === row.status))
+    .flatMap((row) => {
+      const id = idStr(row.target_submission_id);
+      return id ? [id] : [];
+    }));
+}
+
+export async function registerClaimsConfirmation(
+  conn: SurrealConn,
+  ruling: Pick<CourtRulingInput, "ruling_number" | "ruled_at" | "summary">,
+  rows: readonly ReconRow[],
+): Promise<void> {
+  const submissionIds = rows.flatMap((row) => row.submission_id ? [row.submission_id] : []);
+  if (!submissionIds.length || rows.some((row) => !row.submission_id || !row.latest_decision)) {
+    throw new Error("请勾选已有审查结论的无异议申报");
+  }
+  await conn.transaction(async (tx) => {
+    const decisions = await tx.query<{ submission_id: unknown; version: number }>(
+      "SELECT submission_id, version FROM claim_decision WHERE submission_id INSIDE $ids ORDER BY version ASC;",
+      { ids: submissionIds.map((id) => new StringRecordId(id)) },
+    );
+    const latest = new Map(decisions.map((decision) => [idStr(decision.submission_id), decision.version]));
+    if (rows.some((row) => latest.get(row.submission_id) !== row.latest_decision?.version)) {
+      throw new Error("审查结论已有新版本，请刷新并重新生成《无异议债权表》");
+    }
+    await saveCourtRuling(tx, { ...ruling, ruling_type: "claims_confirmation", submission_ids: submissionIds });
+  });
+}
+
+export function buildUndisputedClaimsCsv(rows: readonly ReconRow[]): string {
+  const columns = ["申报回执", "债权人", "识别码尾号", "债权性质", "确认本金", "确认利息", "确认违约金", "不予确认金额", "结论版本", "逾期补充申报"];
+  const lines = rows.flatMap((row) => {
+    const decision = row.latest_decision;
+    if (!decision || !row.submission_id) return [];
+    const natures = decision.item_decisions?.map((item) => item.nature) ?? row.claim_items.map((item) => item.nature);
+    const labels = [...new Set(natures.map((nature) => CLAIM_NATURE_LABELS[nature ?? "ordinary"]))];
+    return [[claimReceiptNo(row.submission_id), row.name, claimIdentityHint(row.identity_code), labels.join("、") || CLAIM_NATURE_LABELS.ordinary,
+      money(decision.confirmed_principal), money(decision.confirmed_interest), money(decision.confirmed_penalty),
+      money(decision.unconfirmed_amount), decision.version, row.is_late_supplement ? "是" : "否"]];
+  });
+  return [columns, ...lines].map((row) => row.map(claimCsvCell).join(",")).join("\r\n");
 }
 
 // ── CSV 导出 ────────────────────────────────────────────────────────────────

@@ -13,8 +13,8 @@ import {
  * CV02：seedQuotaPlans 在公司 fork 真机上的幂等验证。
  * quota_plan / quota_plan_revision 是 _system 控制面表；测试实例里用
  * SCHEMALESS 占位（真实字段约束由 shared/sql/system 迁移链保证，seed 只依赖
- * 记录读写）。两次执行后：v1 / v2 / v3 修订各一行、
- * quota_plan:max.active_revision 指向 max_v3，quota_plan:trial 仍指向 trial_v1。
+ * 记录读写）。两次执行后：v1 / v2 / v3 / v4 修订各一行、
+ * quota_plan:max.active_revision 指向 max_v4，quota_plan:trial 仍指向 trial_v1。
  */
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -31,8 +31,8 @@ const AUTH = {
   password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
 };
 
-describe("seedQuotaPlans — Max v2/v3 修订（公司 fork 真机）", () => {
-  localSurrealTest("两次 seed 幂等：max_v1/v2/v3 各一行、active_revision 指向 max_v3，trial 保留 v1/v2/v3", async () => {
+describe("seedQuotaPlans — Max v2/v3/v4 修订（公司 fork 真机）", () => {
+  localSurrealTest("两次 seed 幂等：max_v1/v2/v3/v4 各一行、active_revision 指向 max_v4，trial 保留 v1/v2/v3/v4", async () => {
     const database = `cv02_seed_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
     const db = new Surreal();
     opened.push(db);
@@ -59,14 +59,15 @@ describe("seedQuotaPlans — Max v2/v3 修订（公司 fork 真机）", () => {
 
     const revisions = jsonify(
       (await db.query<[unknown[]]>(
-        "SELECT id, revision FROM quota_plan_revision WHERE id IN [quota_plan_revision:max_v1, quota_plan_revision:max_v2, quota_plan_revision:max_v3];",
+        "SELECT id, revision FROM quota_plan_revision WHERE id IN [quota_plan_revision:max_v1, quota_plan_revision:max_v2, quota_plan_revision:max_v3, quota_plan_revision:max_v4];",
       ))[0],
     ) as Array<{ id: string; revision: number }>;
-    expect(revisions).toHaveLength(3);
+    expect(revisions).toHaveLength(4);
     expect(revisions.map((row) => row.id).sort()).toEqual([
       "quota_plan_revision:max_v1",
       "quota_plan_revision:max_v2",
       "quota_plan_revision:max_v3",
+      "quota_plan_revision:max_v4",
     ]);
 
     const entLimit = (rules: Array<{ resource: string; selector: { kind: string; value: string }; limit: { kind: string; value?: number } }>, resource: string) =>
@@ -96,7 +97,7 @@ describe("seedQuotaPlans — Max v2/v3 修订（公司 fork 真机）", () => {
         "SELECT active_revision FROM ONLY quota_plan:max;",
       ))[0],
     );
-    expect(plan?.active_revision).toBe("quota_plan_revision:max_v3");
+    expect(plan?.active_revision).toBe("quota_plan_revision:max_v4");
 
     // 其他套餐仍指向各自 v1，未受影响。
     for (const key of ["plus", "pro", "trial"] as const) {
@@ -112,13 +113,14 @@ describe("seedQuotaPlans — Max v2/v3 修订（公司 fork 真机）", () => {
     // 试用容量匹配：trial_v2（3/11/12）与 trial_v3（8/14/100）只新增不可变行，trial_v1 保留（1/3/2）。
     const trialRevisions = jsonify(
       (await db.query<[unknown[]]>(
-        "SELECT id, revision, template_kind FROM quota_plan_revision WHERE id IN [quota_plan_revision:trial_v1, quota_plan_revision:trial_v2, quota_plan_revision:trial_v3];",
+        "SELECT id, revision, template_kind FROM quota_plan_revision WHERE id IN [quota_plan_revision:trial_v1, quota_plan_revision:trial_v2, quota_plan_revision:trial_v3, quota_plan_revision:trial_v4];",
       ))[0],
     ) as Array<{ id: string; revision: number; template_kind: string }>;
     expect(trialRevisions.map((row) => row.id).sort()).toEqual([
       "quota_plan_revision:trial_v1",
       "quota_plan_revision:trial_v2",
       "quota_plan_revision:trial_v3",
+      "quota_plan_revision:trial_v4",
     ]);
     expect(trialRevisions.find((row) => row.id.endsWith("trial_v2"))).toMatchObject({ revision: 2, template_kind: "trial" });
     expect(trialRevisions.find((row) => row.id.endsWith("trial_v3"))).toMatchObject({ revision: 3, template_kind: "trial" });
@@ -135,5 +137,13 @@ describe("seedQuotaPlans — Max v2/v3 修订（公司 fork 真机）", () => {
     expect(entLimit(trialV3, "table")).toEqual({ kind: "finite", value: TRIAL_V3_LIMITS.tables });
     expect(entLimit(trialV3, "field")).toEqual({ kind: "finite", value: TRIAL_V3_LIMITS.fields });
     expect(entLimit(trialV3, "record")).toEqual({ kind: "finite", value: TRIAL_V3_LIMITS.records });
+    for (const revision of ["max_v4", "trial_v4"]) {
+      const [record] = await db.query<[{ revision: number; rules: unknown[] }]>(
+        "SELECT revision, rules FROM ONLY type::record('quota_plan_revision', $revision);", { revision },
+      );
+      expect(record.revision).toBe(4);
+      const rules = jsonify(record.rules) as Parameters<typeof entLimit>[0];
+      expect(["table", "field", "record"].map((resource) => entLimit(rules, resource)?.value)).toEqual([20, 24, 5000]);
+    }
   }, 30_000);
 });

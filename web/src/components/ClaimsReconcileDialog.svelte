@@ -7,8 +7,11 @@
   import {
     CLAIM_ATTACHMENT_LABELS,
     CLAIM_NATURE_LABELS,
+    CLAIM_OBJECTION_STATUS_LABELS,
     CLAIM_PROGRESS_LABELS,
+    claimIdentityHint,
     formatClaimPortalTime,
+    type ClaimItemDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { authFetch, OidcExpiredError } from "../lib/api";
   import { recalculateSubmission } from "../lib/claims-interest";
@@ -22,19 +25,27 @@
     FINDING_STATE_LABELS,
     RECON_CATEGORY_LABELS,
     advanceClaimProgress,
+    advanceClaimProgressBatch,
     buildClaimCorrespondenceCsv,
     buildReconciliationCsv,
+    buildUndisputedClaimsCsv,
+    canConfirmClaim,
     loadReconciliation,
     loadSupplementTemplates,
+    openClaimObjectionTargets,
     publishClaimDecision,
+    registerClaimsConfirmation,
+    reviewClaimObjection,
     saveFinding,
     saveSupplementTemplate,
     sendSupplementRequest,
     type ClaimFollowUpState,
+    type ClaimDecisionDraft,
     type ClaimSupplement,
     type ReconAttachment,
     type ReconCategory,
     type ReconFinding,
+    type ReconObjection,
     type ReconRow,
     type SupplementTemplate,
   } from "../lib/claims-reconcile";
@@ -51,6 +62,7 @@
   let rows = $state<ReconRow[]>([]);
   let findings = $state<ReconFinding[]>([]);
   let supplements = $state<ClaimSupplement[]>([]);
+  let objections = $state<ReconObjection[]>([]);
   let selected = $state<ReconRow | null>(null);
   let actorName = $state("管理人");
   let isAdmin = $state(false);
@@ -85,12 +97,37 @@
   let confirmedPenalty = $state<number | undefined>();
   let unconfirmedAmount = $state<number | undefined>();
   let decisionReason = $state("");
+  let temporaryVotingWeight = $state<number>();
+  let temporaryVotingNote = $state("");
+  const itemAmountFields = [
+    ["confirmed_principal", "确认本金"],
+    ["confirmed_interest", "确认利息"],
+    ["confirmed_penalty", "确认违约金"],
+    ["unconfirmed_amount", "不予确认金额"],
+  ] as const;
+  type ItemAmountField = typeof itemAmountFields[number][0];
+  type ItemDecisionForm = Omit<ClaimItemDecision, ItemAmountField> & Partial<Pick<ClaimItemDecision, ItemAmountField>>;
+  let useItemDecisions = $state(false);
+  let decisionsByItem = $state<ItemDecisionForm[]>([]);
+  let reviewId = $state("");
+  let reviewStatus = $state<"upheld" | "adjusted" | "litigation_pending" | "withdrawn">("upheld");
+  let managerReply = $state("");
+  let lawsuitCaseNo = $state("");
+  let checkedIds = $state<string[]>([]);
+  let rulingNumber = $state("");
+  let ruledAt = $state("");
+  let rulingSummary = $state("");
+  let actionNotice = $state("");
+  const openObjectionTargets = $derived(openClaimObjectionTargets(objections));
+  const disputed = $derived(objections.filter((row) => idStr(row.target_submission_id) === selected?.submission_id));
+  const checkedRows = $derived(rows.filter((row) => row.submission_id && checkedIds.includes(row.submission_id)));
+  const courtCandidates = $derived(rows.filter((row) => canConfirmClaim(row, openObjectionTargets)));
+  const checkedForCourt = $derived(checkedRows.length > 0 && checkedRows.every((row) => canConfirmClaim(row, openObjectionTargets)));
   const canPublish = $derived(isAdmin && selected?.portal_stage != null &&
-    ["under_review", "decision_published", "objected"].includes(selected.portal_stage));
+    ["under_review", "decision_published", "objected", "litigation_pending"].includes(selected.portal_stage));
   const nextStage = $derived(
     selected?.portal_stage === "submitted" ? "accepted"
-      : selected?.portal_stage === "accepted" || selected?.portal_stage === "needs_info" ? "under_review"
-      : selected?.portal_stage === "decision_published" ? "final" : null,
+      : selected?.portal_stage === "accepted" || selected?.portal_stage === "needs_info" ? "under_review" : null,
   );
   const canRequestSupplement = $derived(selected?.portal_stage != null &&
     ["submitted", "accepted", "needs_info", "under_review"].includes(selected.portal_stage));
@@ -256,18 +293,57 @@
     supplementBody = "";
     supplementDueAt = "";
     supplementTemplateKey = "";
-    resetDecision();
+    reviewId = "";
+    resetDecision(row);
     const finding = findingFor(row);
     findingState = (finding?.state as typeof findingState) ?? "open";
     findingNote = typeof finding?.manager_note === "string" ? finding.manager_note : "";
   }
 
-  function resetDecision() {
-    confirmedPrincipal = undefined;
-    confirmedInterest = undefined;
-    confirmedPenalty = undefined;
-    unconfirmedAmount = undefined;
-    decisionReason = "";
+  function resetDecision(row: ReconRow | null) {
+    const decision = row?.latest_decision;
+    confirmedPrincipal = decision?.confirmed_principal;
+    confirmedInterest = decision?.confirmed_interest;
+    confirmedPenalty = decision?.confirmed_penalty;
+    unconfirmedAmount = decision?.unconfirmed_amount;
+    decisionReason = decision?.reason ?? "";
+    temporaryVotingWeight = decision?.temporary_voting_weight;
+    temporaryVotingNote = decision?.temporary_voting_note ?? "";
+    useItemDecisions = Boolean(decision?.item_decisions?.length);
+    const previous = new Map(decision?.item_decisions?.map((item) => [item.item_index, item]));
+    decisionsByItem = (row?.claim_items ?? []).map((item, index) => {
+      const saved = previous.get(index);
+      return saved ? { ...saved }
+        : { item_index: index, title: item.title ?? `第 ${index + 1} 笔债权`, nature: item.nature ?? "other" };
+    });
+  }
+
+  function decisionDraft(): ClaimDecisionDraft {
+    let itemDecisions: ClaimItemDecision[] | undefined;
+    if (useItemDecisions) {
+      itemDecisions = decisionsByItem.map((item) => {
+        const { confirmed_principal, confirmed_interest, confirmed_penalty, unconfirmed_amount } = item;
+        if (confirmed_principal === undefined || confirmed_interest === undefined
+          || confirmed_penalty === undefined || unconfirmed_amount === undefined) {
+          throw new Error("请填写每笔债权的四项金额，无金额时填写 0");
+        }
+        return { ...item, confirmed_principal, confirmed_interest, confirmed_penalty, unconfirmed_amount };
+      });
+    }
+    return {
+      confirmedPrincipal, confirmedInterest, confirmedPenalty, unconfirmedAmount, reason: decisionReason,
+      itemDecisions, temporaryVotingWeight, temporaryVotingNote,
+    };
+  }
+
+  function actionError(cause: unknown, fallback: string): string {
+    if (!(cause instanceof Error)) return fallback;
+    if (cause.message.includes("unresolved objections")) return "选中申报中有待复核异议或未结诉讼，请刷新";
+    if (cause.message.includes("court ruling: only published")) return "有申报已推进到其他状态，请刷新后重新选择";
+    if (cause.message.includes("claim decision: version changed")) return "已有新的结论版本，请刷新后重试";
+    if (cause.message.includes("claim decision: item coverage mismatch")) return "申报明细已变更，请刷新后逐笔审定";
+    if (cause.message.includes("claim objection: invalid review")) return "当前申报进度与异议处理方式不匹配，请刷新";
+    return /^(请|异议已更新|审查结论已有|部分申报状态已变更|未能)/u.test(cause.message) ? cause.message : fallback;
   }
 
   async function publishDecision() {
@@ -275,13 +351,11 @@
     actionBusy = true;
     error = null;
     try {
-      await publishClaimDecision(getSurreal(), selected.submission_id, {
-        confirmedPrincipal, confirmedInterest, confirmedPenalty, unconfirmedAmount, reason: decisionReason,
-      });
-      resetDecision();
+      await publishClaimDecision(getSurreal(), selected.submission_id, decisionDraft());
       await reload();
+      resetDecision(selected);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = actionError(cause, "发布结论失败，请核对填写内容");
     } finally {
       actionBusy = false;
     }
@@ -296,6 +370,7 @@
       rows = data.rows;
       findings = data.findings;
       supplements = data.supplements;
+      objections = data.objections;
       followUp = data.followUp;
       if (selected) {
         selected = rows.find((r) => r.identity_code === selected!.identity_code) ?? null;
@@ -304,6 +379,74 @@
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
       busy = false;
+    }
+  }
+
+  function startReview(objection: ReconObjection) {
+    reviewId = idStr(objection.id);
+    reviewStatus = objection.status === "upheld" || objection.status === "adjusted" ? "litigation_pending" : "upheld";
+    managerReply = objection.manager_reply ?? "";
+    lawsuitCaseNo = objection.lawsuit_case_no ?? "";
+  }
+
+  async function reviewObjection(objection: ReconObjection) {
+    if (actionBusy || !isAdmin) return;
+    actionBusy = true;
+    error = null;
+    try {
+      await reviewClaimObjection(getSurreal(), objection, {
+        status: reviewStatus, reply: managerReply, lawsuitCaseNo,
+        decision: reviewStatus === "adjusted" ? decisionDraft() : undefined,
+      });
+      reviewId = "";
+      await reload();
+      resetDecision(selected);
+    } catch (cause) {
+      error = actionError(cause, "异议处理失败，请核对填写内容");
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  async function batchProgress(stage: "accepted" | "under_review") {
+    if (actionBusy || !isAdmin) return;
+    actionBusy = true;
+    error = null;
+    actionNotice = "";
+    try {
+      await advanceClaimProgressBatch(getSurreal(), { submissionIds: checkedIds, stage, actor: actorName });
+      actionNotice = `已将 ${checkedIds.length} 笔申报推进为「${CLAIM_PROGRESS_LABELS[stage]}」`;
+      await reload();
+    } catch (cause) {
+      error = actionError(cause, "未能批量推进状态，请刷新后重试");
+    } finally {
+      actionBusy = false;
+    }
+  }
+
+  function downloadUndisputedClaims() {
+    if (!checkedForCourt) return;
+    downloadCsvFile({ content: buildUndisputedClaimsCsv(checkedRows), fileName: "无异议债权表.csv" });
+  }
+
+  async function confirmCourtBatch(event: SubmitEvent) {
+    event.preventDefault();
+    if (!isAdmin || actionBusy || !checkedForCourt) return;
+    actionBusy = true;
+    error = null;
+    actionNotice = "";
+    try {
+      await registerClaimsConfirmation(getSurreal(), { ruling_number: rulingNumber, ruled_at: ruledAt, summary: rulingSummary }, checkedRows);
+      actionNotice = `已登记法院确认裁定并锁定 ${checkedRows.length} 笔债权`;
+      checkedIds = [];
+      rulingNumber = "";
+      ruledAt = "";
+      rulingSummary = "";
+      await reload();
+    } catch (cause) {
+      error = actionError(cause, "法院裁定未能登记，请核对裁定和所选申报");
+    } finally {
+      actionBusy = false;
     }
   }
 
@@ -427,7 +570,7 @@
     try {
       const me = await loadCurrentUser(getSurreal());
       if (me) {
-        actorName = me.displayName ?? me.email;
+        actorName = me.displayName && !me.displayName.includes("@") ? me.displayName : "管理人";
         isAdmin = me.isAdmin;
       }
     } catch {
@@ -525,6 +668,47 @@
     {#if syncNotice}
       <div class="status ok" role="status">{syncNotice}</div>
     {/if}
+    {#if actionNotice}<div class="status ok" role="status">{actionNotice}</div>{/if}
+
+    {#if isAdmin && rows.length}
+      <section class="batch" aria-label="批量推进状态">
+        <div class="form-row">
+          <strong>批量推进状态</strong>
+          <span>已选 {checkedRows.length} 笔</span>
+          <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length || checkedRows.some((row) => row.portal_stage !== "submitted")}
+            onclick={() => void batchProgress("accepted")}>批量受理</button>
+          <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length
+            || checkedRows.some((row) => row.portal_stage !== "accepted" && row.portal_stage !== "needs_info")}
+            onclick={() => void batchProgress("under_review")}>批量进入审查</button>
+          <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedRows.length}
+            onclick={() => { checkedIds = []; }}>清空选择</button>
+        </div>
+        <details>
+          <summary>《无异议债权表》与法院确认裁定</summary>
+          <div class="form-row">
+            <button type="button" class="secondary sm" disabled={busy || actionBusy || !courtCandidates.length}
+              onclick={() => { checkedIds = courtCandidates.flatMap((row) => row.submission_id ? [row.submission_id] : []); }}>
+              选中全部可确认申报（{courtCandidates.length}）
+            </button>
+            <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedForCourt} onclick={downloadUndisputedClaims}>
+              <Download size={13} />生成《无异议债权表》
+            </button>
+          </div>
+          {#if checkedRows.length && !checkedForCourt}
+            <p class="muted">请仅勾选已出结论且异议和诉讼均已处理的申报。</p>
+          {/if}
+          <form class="form-row" onsubmit={confirmCourtBatch}>
+            <label>确认裁定文号<input maxlength="256" required bind:value={rulingNumber} /></label>
+            <label>裁定日期<input type="date" required bind:value={ruledAt} /></label>
+            <label>裁定摘要（选填）<input maxlength="4000" bind:value={rulingSummary} /></label>
+            <button type="submit" class="primary sm" disabled={busy || actionBusy || !checkedForCourt}>
+              登记裁定并锁定所选债权
+            </button>
+          </form>
+          <p class="muted">收到法院确认裁定后登记文号与日期。保存后锁定所选申报及其已发布结论。</p>
+        </details>
+      </section>
+    {/if}
 
     <section class="panel">
       {#if busy && rows.length === 0}
@@ -535,6 +719,7 @@
         <table class="recon">
           <thead>
             <tr>
+              {#if isAdmin}<th scope="col">选择</th>{/if}
               <th>债权人</th>
               <th>催办状态</th>
               <th class="num">申报本金</th>
@@ -549,12 +734,21 @@
           <tbody>
             {#each filteredRows as row (row.identity_code)}
               {@const reminder = followUp.get(row.roster_id ?? "")}
-              <tr class:selected={selected?.identity_code === row.identity_code} onclick={() => selectRow(row)}>
+              <tr class:selected={selected?.identity_code === row.identity_code}>
+                {#if isAdmin}
+                  <td>
+                    {#if row.submission_id && row.portal_stage && row.portal_stage !== "final"}
+                      <input type="checkbox" value={row.submission_id} bind:group={checkedIds}
+                        aria-label={`选择${row.name ?? claimIdentityHint(row.identity_code) ?? "该债权"}`} disabled={actionBusy || busy} />
+                    {/if}
+                  </td>
+                {/if}
                 <td>
-                  <div class="creditor">
+                  <button type="button" class="creditor ghost sm" disabled={actionBusy} onclick={() => selectRow(row)}>
                     <span class="name">{row.name ?? "（无名册）"}</span>
-                    <span class="code">{row.identity_code}</span>
-                  </div>
+                    <span class="code">{claimIdentityHint(row.identity_code) ?? "—"}</span>
+                  </button>
+                  {#if row.is_late_supplement}<small>逾期补充申报</small>{/if}
                 </td>
                 <td>
                   {#each reminder?.states ?? [] as state (state)}
@@ -590,7 +784,7 @@
 
     {#if selected}
       <section class="panel detail">
-        <h3>明细 · {selected.name ?? selected.identity_code}</h3>
+        <h3>明细 · {selected.name ?? claimIdentityHint(selected.identity_code) ?? "债权人"}</h3>
         {#if isAdmin && selected.submission_id}
           <button type="button" class="ghost sm" disabled={actionBusy || busy} onclick={() => {
             if (selected?.submission_id) void exportCorrespondence(selected.submission_id);
@@ -743,26 +937,97 @@
                 {#if decision.reason}
                   <p class="muted">理由：{decision.reason}</p>
                 {/if}
+                {#if decision.temporary_voting_weight !== undefined}
+                  <p>法院临时表决权额 ¥{fmtAmount(decision.temporary_voting_weight)}{decision.temporary_voting_note ? ` · ${decision.temporary_voting_note}` : ""}</p>
+                {/if}
               </div>
             {/if}
             {#if nextStage && isAdmin}
               <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => void updateProgress()}>
-                {nextStage === "accepted" ? "受理申报" : nextStage === "under_review" ? "进入审查" : "确认结案"}
+                {nextStage === "accepted" ? "受理申报" : "进入审查"}
               </button>
             {/if}
 
             {#if canPublish}
               <h4>对外审查结论</h4>
-              <p class="muted">发布后债权人可见。已发布的版本不能修改。</p>
-              <label>确认本金 <input type="number" min="0" step="0.01" bind:value={confirmedPrincipal} /></label>
-              <label>确认利息 <input type="number" min="0" step="0.01" bind:value={confirmedInterest} /></label>
-              <label>确认违约金 <input type="number" min="0" step="0.01" bind:value={confirmedPenalty} /></label>
-              <label>未确认金额 <input type="number" min="0" step="0.01" bind:value={unconfirmedAmount} /></label>
+              {#if decisionsByItem.length}
+                <label class="choice"><input type="checkbox" bind:checked={useItemDecisions} />逐笔审定</label>
+              {/if}
+              {#if useItemDecisions}
+                {#each decisionsByItem as item (item.item_index)}
+                  <fieldset class="item-decision">
+                    <legend>{item.title}</legend>
+                    <div class="decision-fields">
+                      <label>审定性质<select bind:value={item.nature}>
+                        {#each Object.entries(CLAIM_NATURE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}
+                      </select></label>
+                      {#each itemAmountFields as [field, label] (field)}
+                        <label>{label}<input type="number" min="0" step="0.01" bind:value={item[field]} /></label>
+                      {/each}
+                      <label>担保物标签<input maxlength="256" bind:value={item.collateral_tag} /></label>
+                      <label>重整表决组<input maxlength="120" bind:value={item.voting_group} /></label>
+                    </div>
+                    {#if item.nature === "secured" || item.nature === "construction_priority"}
+                      <label class="choice"><input type="checkbox" bind:checked={item.waived_priority} />已放弃优先受偿权</label>
+                    {/if}
+                  </fieldset>
+                {/each}
+              {:else}
+                <div class="decision-fields">
+                  <label>确认本金 <input type="number" min="0" step="0.01" bind:value={confirmedPrincipal} /></label>
+                  <label>确认利息 <input type="number" min="0" step="0.01" bind:value={confirmedInterest} /></label>
+                  <label>确认违约金 <input type="number" min="0" step="0.01" bind:value={confirmedPenalty} /></label>
+                  <label>未确认金额 <input type="number" min="0" step="0.01" bind:value={unconfirmedAmount} /></label>
+                </div>
+              {/if}
+              <label>法院核定临时表决权额（第 59 条）<input type="number" min="0" step="0.01" bind:value={temporaryVotingWeight} /></label>
+              <label>临时表决权依据（选填）<input maxlength="4000" bind:value={temporaryVotingNote} /></label>
               <label>对外理由 <textarea rows="3" maxlength="4000" bind:value={decisionReason}></textarea></label>
-              <button type="button" class="primary sm" disabled={actionBusy || !decisionReason.trim()} onclick={() => void publishDecision()}>
+              <button type="button" class="primary sm" disabled={actionBusy || !decisionReason.trim() || (reviewId !== "" && reviewStatus === "adjusted")} onclick={() => void publishDecision()}>
                 发布新版本
               </button>
             {/if}
+
+            <h4>异议复核与确权诉讼（第 58 条）</h4>
+            {#each disputed as objection (idStr(objection.id))}
+              {@const canReview = objection.status === "pending" || objection.status === "litigation_pending"}
+              {@const canRegisterLawsuit = selected.latest_decision !== null && selected.portal_stage !== "final"
+                && objection.status !== "withdrawn"}
+              <article class="decision-box">
+                <strong>{objection.objector_name} · {objection.kind === "self" ? "本人异议" : "他户异议"} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
+                <p>{objection.grounds}</p>
+                {#if objection.requested_amount != null}<p>请求确认 ¥{fmtAmount(objection.requested_amount)}</p>{/if}
+                {#if objection.manager_reply}<p>对外答复 · {objection.manager_reply}</p>{/if}
+                {#if objection.lawsuit_case_no}<p>确权诉讼案号 · {objection.lawsuit_case_no}</p>{/if}
+                {#if isAdmin && selected.portal_stage !== "final" && (canReview || canRegisterLawsuit)}
+                  {#if reviewId === idStr(objection.id)}
+                    <label>处理方式<select bind:value={reviewStatus}>
+                      {#if canReview}
+                        <option value="upheld">维持原结论</option>
+                        {#if canPublish}<option value="adjusted">采纳并发布调整结论</option>{/if}
+                        <option value="withdrawn">登记异议撤回</option>
+                      {/if}
+                      {#if canRegisterLawsuit}
+                        <option value="litigation_pending">{objection.status === "litigation_pending" ? "更新确权诉讼案号" : "登记提起债权确认之诉"}</option>
+                      {/if}
+                    </select></label>
+                    <label>管理人对外答复<textarea rows="2" maxlength="4000" bind:value={managerReply} placeholder="请勿填写个人识别信息"></textarea></label>
+                    {#if reviewStatus === "litigation_pending" || lawsuitCaseNo}
+                      <label>确权诉讼案号<input maxlength="256" bind:value={lawsuitCaseNo} /></label>
+                    {/if}
+                    {#if reviewStatus === "adjusted"}<p class="muted">填写上方调整后结论，保存时一并发布。</p>{/if}
+                    <div class="form-row">
+                      <button type="button" class="primary sm" disabled={actionBusy} onclick={() => void reviewObjection(objection)}>保存异议处理</button>
+                      <button type="button" class="ghost sm" disabled={actionBusy} onclick={() => { reviewId = ""; }}>取消</button>
+                    </div>
+                  {:else}
+                    <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => startReview(objection)}>处理异议</button>
+                  {/if}
+                {/if}
+              </article>
+            {:else}
+              <p class="muted">暂无异议。</p>
+            {/each}
 
             <h4>补充往返</h4>
             {#if selected.submission_id}
@@ -1001,6 +1266,13 @@
 {/if}
 
 <style>
+  .batch { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-control); }
+  .batch summary { cursor: pointer; font-weight: 650; padding: 6px 0; }
+  .batch .form-row { flex-wrap: wrap; }
+  .decision-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr)); gap: 6px 12px; }
+  .item-decision { border: 1px solid var(--border); border-radius: var(--radius-control); padding: 8px; min-width: 0; }
+  .choice { display: flex; align-items: center; gap: 6px; }
+  input[type="checkbox"] { width: auto; }
   .dialog.page-layout {
     width: 100%;
     max-width: none;

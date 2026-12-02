@@ -3,9 +3,12 @@
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
+  import { claimIdentityHint, claimReceiptNo } from "@surreal-ck/shared/claims-portal";
+  import { loadBankruptcyCase } from "../lib/bankruptcy-case";
   import {
     listClaimSubmissions,
     listInterestCalculations,
+    capInterestEnd,
     recalculateSubmission,
     type ClaimSubmissionListItem,
     type InterestCalculationRow,
@@ -22,6 +25,14 @@
   let calculations = $state<InterestCalculationRow[]>([]);
   let lastResult = $state<RecalculateResult | null>(null);
   let recalcBusyId = $state<string | null>(null);
+  let acceptanceDate = $state<string | null>(null);
+  let interestStartOverride = $state("");
+  let interestEndOverride = $state("");
+  let annualRateOverride = $state<number>();
+
+  function submissionLabel(item: ClaimSubmissionListItem): string {
+    return [claimReceiptNo(item.id), claimIdentityHint(item.identity_code)].filter(Boolean).join(" · ");
+  }
 
   function fmtAmount(value: number | null | undefined): string {
     if (typeof value !== "number") return "—";
@@ -41,6 +52,9 @@
 
   async function selectSubmission(item: ClaimSubmissionListItem) {
     selected = item;
+    interestStartOverride = "";
+    interestEndOverride = "";
+    annualRateOverride = undefined;
     lastResult = null;
     error = null;
     calculations = [];
@@ -58,7 +72,9 @@
     lastResult = null;
     try {
       const db = getSurreal();
-      const res = await recalculateSubmission(db, item.id);
+      const res = await recalculateSubmission(db, item.id, {
+        interestStartOverride, interestEndOverride, annualRateOverride,
+      });
       lastResult = res;
       if (res.ok) await loadCalculations(item.id);
     } catch (cause) {
@@ -73,7 +89,9 @@
     error = null;
     try {
       const db = getSurreal();
-      submissions = await listClaimSubmissions(db);
+      const [records, caseRecord] = await Promise.all([listClaimSubmissions(db), loadBankruptcyCase(db)]);
+      submissions = records;
+      acceptanceDate = caseRecord?.acceptance_date ?? null;
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     } finally {
@@ -109,28 +127,18 @@
       {:else}
         <table class="submissions">
           <thead>
-            <tr><th>识别码</th><th>本金</th><th>状态</th><th></th></tr>
+            <tr><th>申报回执</th><th>本金</th><th>状态</th></tr>
           </thead>
           <tbody>
             {#each submissions as item}
               <tr class:selected={selected?.id === item.id}>
                 <td>
-                  <button type="button" class="link" onclick={() => void selectSubmission(item)}>
-                    {item.identity_code || item.id}
+                  <button type="button" class="link" disabled={recalcBusyId !== null} onclick={() => void selectSubmission(item)}>
+                    {submissionLabel(item)}
                   </button>
                 </td>
                 <td class="num">{fmtAmount(item.principal)}</td>
                 <td>{item.status}</td>
-                <td class="num">
-                  <button
-                    type="button"
-                    class="primary sm"
-                    disabled={busy || recalcBusyId !== null}
-                    onclick={() => void recalc(item)}
-                  >
-                    <RefreshCw size={13} />{recalcBusyId === item.id ? "重算中…" : "重算"}
-                  </button>
-                </td>
               </tr>
             {/each}
           </tbody>
@@ -140,7 +148,26 @@
 
     {#if selected}
       <section class="panel">
-        <h3>重算结果 · {selected.identity_code || selected.id}</h3>
+        <h3>利息重算 · {submissionLabel(selected)}</h3>
+        <div class="interest-fields">
+          <label>覆盖起息日<input type="date" bind:value={interestStartOverride} /></label>
+          <label>覆盖止息日<input type="date" bind:value={interestEndOverride} max={acceptanceDate ?? undefined} /></label>
+          <label>覆盖年利率（小数）<input type="number" min="0" step="any" bind:value={annualRateOverride} placeholder="0.05" /></label>
+        </div>
+        <p class="hint">
+          申报计息区间 {selected.interest_start ?? "未填"} 至 {selected.interest_end ?? "未填"}。
+          {#if acceptanceDate}裁定受理日 {acceptanceDate} 为止息上限。{:else}尚未登记裁定受理日。{/if}
+        </p>
+        <div class="interest-actions">
+          <button type="button" class="link" disabled={!acceptanceDate || recalcBusyId !== null}
+            onclick={() => { interestEndOverride = capInterestEnd(interestEndOverride || selected?.interest_end || null, acceptanceDate) ?? ""; }}>
+            采用裁定受理日封顶止息（第 46 条）
+          </button>
+          <button type="button" class="primary sm" disabled={busy || recalcBusyId !== null}
+            onclick={() => { if (selected) void recalc(selected); }}>
+            <RefreshCw size={13} />{recalcBusyId ? "重算中…" : "计算并保存快照"}
+          </button>
+        </div>
         {#if lastResult && !lastResult.ok}
           <div class="status error" role="alert">
             计算失败：{lastResult.error.code} · {lastResult.error.message}
@@ -212,6 +239,9 @@
 {/if}
 
 <style>
+  .interest-fields, .interest-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+  .interest-fields label { display: grid; gap: 4px; }
+  .interest-fields input { padding: 6px; min-width: 0; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface-2); color: inherit; }
   .dialog.page-layout {
     width: 100%;
     max-width: none;

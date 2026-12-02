@@ -6,6 +6,7 @@ import {
   allocateDecisionToItemsCents,
   buildDistributionClaimsFromReconRows,
   buildEvidenceNote,
+  buildCreditorVotingSummary,
   deriveReviewStatus,
   deterministicSyncRecordKey,
   mapClaimItemNature,
@@ -42,6 +43,29 @@ function baseRow(overrides: Partial<ReconRow> = {}): ReconRow {
 }
 
 describe("claims-multidim-sync 纯逻辑", () => {
+  test("逐笔审定按索引匹配，表决权仅计普通、已放弃优先受偿权和临时额", () => {
+    const natures = ["ordinary", "secured", "secured", "employee", "tax", "subordinated", "other"] as const;
+    const row = baseRow({
+      claim_items: natures.map((nature, index) => ({
+        nature, title: `明细 ${index}`, principal: 100, fixed_interest: null, penalty: null, priority_claim: null, note: null,
+      })),
+      latest_decision: {
+        version: 1, confirmed_principal: 280, confirmed_interest: 0, confirmed_penalty: 0,
+        unconfirmed_amount: 420, reason: "复核结果", published_at: null, temporary_voting_weight: 11.25,
+        item_decisions: natures.map((nature, index) => ({
+          item_index: index, title: `明细 ${index}`, nature, confirmed_principal: 10 * (index + 1),
+          confirmed_interest: 0, confirmed_penalty: 0, unconfirmed_amount: 100 - 10 * (index + 1),
+          ...(index === 2 && { waived_priority: true, voting_group: "普通组" }),
+          ...(index === 0 && { voting_group: "普通组" }),
+        })).reverse(),
+      },
+    });
+    expect(allocateDecisionToItemsCents(row)?.itemCents).toEqual([1000, 2000, 3000, 4000, 5000, 6000, 7000]);
+    expect(buildCreditorVotingSummary(row)).toMatchObject({ votingWeight: 51.25 });
+    expect(buildCreditorVotingSummary(row)?.reorgGroupSummary).toContain("普通组 40.00");
+    expect(buildDistributionClaimsFromReconRows([row]).map((claim) => claim.confirmedAmount)).toEqual([10, 20, 30, 40, 50, 60, 70]);
+  });
+
   test("deterministicSyncRecordKey 同一输入恒定且合法安全", () => {
     const k1 = deterministicSyncRecordKey("creditor::91320100MA01HC001X");
     const k2 = deterministicSyncRecordKey("creditor::91320100MA01HC001X");

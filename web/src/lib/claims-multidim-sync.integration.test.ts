@@ -17,7 +17,7 @@ import {
   syncClaimsToMultidimSheets,
   writeDistributionSheet,
 } from "./claims-multidim-sync";
-import { loadReconciliation } from "./claims-reconcile";
+import { loadReconciliation, publishClaimDecision } from "./claims-reconcile";
 import { runDashboardWidgetQuery } from "./dashboard-query";
 import { resolveReferences } from "./reference-cache";
 import { createBrowserConn, type SurrealConn } from "./surreal";
@@ -27,6 +27,10 @@ const opened: Surreal[] = [];
 let serverProc: ReturnType<typeof Bun.spawn> | null = null;
 let url = process.env.LOCAL_SURREAL_URL ?? "";
 const NS = "main";
+const auth = {
+  username: process.env.LOCAL_SURREAL_ROOT_USER ?? "fixture",
+  password: process.env.LOCAL_SURREAL_ROOT_PASS ?? crypto.randomUUID(),
+};
 
 async function allocatePort(): Promise<number> {
   return await new Promise((resolve, reject) => {
@@ -50,7 +54,7 @@ beforeAll(async () => {
   const port = await allocatePort();
   url = `ws://127.0.0.1:${port}/rpc`;
   serverProc = Bun.spawn(
-    [binary, "start", "--no-banner", "--log", "none", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "root", "--pass", "root", "memory"],
+    [binary, "start", "--no-banner", "--log", "none", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", auth.username, "--pass", auth.password, "memory"],
     { stdout: "ignore", stderr: "ignore" },
   );
   for (let i = 0; i < 50; i += 1) {
@@ -76,7 +80,7 @@ async function setupAdminWorkspace(): Promise<{ conn: SurrealConn; root: Surreal
   const database = `claims_sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
   const root = new Surreal();
   opened.push(root);
-  await root.connect(url, { authentication: { username: "root", password: "root" } });
+  await root.connect(url, { authentication: auth });
   await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${NS}; USE NS ${NS}; DEFINE DATABASE IF NOT EXISTS ${database};`).collect();
   await root.use({ namespace: NS, database });
 
@@ -100,7 +104,7 @@ async function setupAdminWorkspace(): Promise<{ conn: SurrealConn; root: Surreal
   const admin = new Surreal();
   opened.push(admin);
   await admin.connect(url, {
-    authentication: { username: "root", password: "root" },
+    authentication: auth,
     namespace: NS,
     database,
   });
@@ -225,13 +229,13 @@ describe("PR 2 · 债权多维表同步与破产财产分配测算（真实 Surr
     expect(typedClaims.every((r) => r.date_type === "datetime")).toBe(true);
     expect(typedClaims.every((r) => r.amount_type === "int" || r.amount_type === "float" || r.amount_type === "decimal")).toBe(true);
 
-    // 验证《债权人》voting_weight：hc=900000，li=150000，sub(劣后)=0
+    // 普通债权按旧结论比例回填。担保、职工与劣后债权的审定额不计入表决权。
     const creditors1 = await conn.query<{ creditor_name: string; voting_weight: number }>(
       `SELECT creditor_name, voting_weight FROM ${sync1.creditorsTableName};`,
     );
     const weightByName = Object.fromEntries(creditors1.map((c) => [c.creditor_name, Number(c.voting_weight)]));
-    expect(weightByName["华辰建设有限公司"]).toBe(900000);
-    expect(weightByName["李某"]).toBe(150000);
+    expect(weightByName["华辰建设有限公司"]).toBe(270000);
+    expect(weightByName["李某"]).toBe(0);
     expect(weightByName["盛达咨询"]).toBe(0);
 
     // 验证引用列可被 resolveReferences 解析，且仪表盘聚合查询可对同步后的《债权申报》正确求和与分组
@@ -289,7 +293,7 @@ describe("PR 2 · 债权多维表同步与破产财产分配测算（真实 Surr
       `SELECT creditor_name, voting_weight FROM ${sync1.creditorsTableName};`,
     );
     expect(creditors2).toHaveLength(3);
-    expect(Number(creditors2.find((c) => c.creditor_name === "华辰建设有限公司")?.voting_weight)).toBe(1000000);
+    expect(Number(creditors2.find((c) => c.creditor_name === "华辰建设有限公司")?.voting_weight)).toBe(300000);
 
     const claims2 = await conn.query<{ review_status: string; reviewed_amount: number }>(
       `SELECT review_status, reviewed_amount FROM ${sync1.claimsTableName};`,
@@ -371,3 +375,59 @@ describe("PR 2 · 债权多维表同步与破产财产分配测算（真实 Surr
     await expect(writeDistributionSheet(conn, distResult)).rejects.toThrow("记录数已达上限");
   }, 30_000);
 });
+
+localSurrealTest("逐笔审定同步真实金额和状态，为原有债权人表追加重整组摘要", async () => {
+  const { conn, root } = await setupAdminWorkspace();
+  const natures = ["ordinary", "secured", "secured", "employee", "tax", "subordinated"] as const;
+  const claimItems = natures.map((nature, index) => ({ title: `明细 ${index}`, nature, principal: 100 }));
+  await root.query(`
+    CREATE creditor_roster:itemized SET subject_type = "enterprise", name = "逐笔审定测试户", identity_code = "fixture-itemized";
+    CREATE claim_submission:itemized SET roster_id = creditor_roster:itemized, identity_code = "fixture-itemized",
+      principal = 600, status = "submitted", portal_stage = "under_review", claim_items = $claimItems;
+  `, { claimItems }).collect();
+  let key = 0;
+  const initial = await loadReconciliation(conn);
+  const sheets = await syncClaimsToMultidimSheets(conn, initial, { generateKey: () => `itemized_${++key}` });
+  await root.query(`
+    REMOVE FIELD reorg_group_summary ON TABLE ${sheets.creditorsTableName};
+    UPDATE ${sheets.creditorsSheetId} SET column_defs = array::filter(column_defs, |$col| $col.key != "reorg_group_summary");
+  `).collect();
+
+  const confirmed = [100, 65, 40, 0, 20, 0];
+  const draft = {
+    confirmedPrincipal: undefined, confirmedInterest: undefined, confirmedPenalty: undefined, unconfirmedAmount: undefined,
+    reason: "按凭证分笔审定", temporaryVotingWeight: 12.5, temporaryVotingNote: "法院临时核定",
+    itemDecisions: claimItems.map(({ title, nature }, index) => ({
+      item_index: index, title, nature, confirmed_principal: confirmed[index]!,
+      confirmed_interest: 0, confirmed_penalty: 0, unconfirmed_amount: 100 - confirmed[index]!,
+      ...(index === 2 && { waived_priority: true, voting_group: "普通组" }),
+      ...(index === 0 && { voting_group: "普通组" }),
+      ...(index === 1 && { collateral_tag: "担保财产" }),
+    })).reverse(),
+  };
+  await expect(publishClaimDecision(conn, "claim_submission:itemized", { ...draft, itemDecisions: draft.itemDecisions.slice(1) }))
+    .rejects.toThrow("item coverage mismatch");
+  await expect(publishClaimDecision(conn, "claim_submission:itemized", { ...draft, temporaryVotingWeight: -1 })).rejects.toThrow();
+  await publishClaimDecision(conn, "claim_submission:itemized", draft);
+  const after = await loadReconciliation(conn);
+  expect(after.rows[0]?.latest_decision).toMatchObject({
+    version: 1, confirmed_principal: 225, unconfirmed_amount: 375,
+    temporary_voting_weight: 12.5, temporary_voting_note: "法院临时核定", item_decisions: draft.itemDecisions,
+  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect((await syncClaimsToMultidimSheets(conn, after)).createdSheetsCount).toBe(0);
+  }
+  const [creditor] = await conn.query<{ voting_weight: number; reorg_group_summary: string }>(
+    `SELECT voting_weight, reorg_group_summary FROM ${sheets.creditorsTableName};`,
+  );
+  expect(creditor?.voting_weight).toBe(152.5);
+  expect(creditor?.reorg_group_summary).toContain("普通组 140.00");
+  const [sheet] = await conn.query<{ column_defs: Array<{ key: string }> }>(`SELECT column_defs FROM ${sheets.creditorsSheetId};`);
+  expect(sheet?.column_defs.filter((column) => column.key === "reorg_group_summary")).toHaveLength(1);
+  const claims = await conn.query<{ reviewed_amount: number; review_status: string }>(
+    `SELECT reviewed_amount, review_status FROM ${sheets.claimsTableName} ORDER BY reviewed_amount DESC;`,
+  );
+  expect(claims.map((claim) => [claim.reviewed_amount, claim.review_status])).toEqual([
+    [100, "已审定"], [65, "部分审定"], [40, "部分审定"], [20, "部分审定"], [0, "不予审定"], [0, "不予审定"],
+  ]);
+}, 30_000);

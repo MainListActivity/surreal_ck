@@ -142,6 +142,7 @@ describe("listClaimSubmissions", () => {
       status: "draft",
       principal: 100000,
       submitted_at: new DateTime("2024-06-01T00:00:00Z"),
+      interest_start: new DateTime("2024-05-01T00:00:00Z"),
     }];
     const { conn } = fakeConn({ submissions });
     const rows = await listClaimSubmissions(conn);
@@ -151,6 +152,8 @@ describe("listClaimSubmissions", () => {
       status: "draft",
       principal: 100000,
       submitted_at: "2024-06-01T00:00:00.000Z",
+      interest_start: "2024-05-01",
+      interest_end: null,
     }]);
   });
 });
@@ -196,5 +199,34 @@ describe("listInterestCalculations", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]!.rule_version).toBe("interest-rules/v1");
     expect(rows[0]!.segments[0]!.interest).toBe(2991.78);
+  });
+});
+
+test("管理人补录起息日和年利率，以受理日作为止息上限并记录覆盖依据", async () => {
+  const { conn, calls } = fakeConn({ submission: {
+    id: "claim_submission:s1", principal: 36500, acceptance_date: "2026-02-01",
+  } });
+  const result = await recalculateSubmission(conn, "claim_submission:s1", {
+    interestStartOverride: "2026-01-01", interestEndOverride: "2026-03-01", annualRateOverride: 0.05,
+  });
+  expect(result).toMatchObject({ ok: true, result: { interest_end: "2026-02-01", days_total: 31, total_interest: 155 } });
+  expect(calls.find((call) => call.kind === "create")).toMatchObject({
+    data: { inputs: { interest_start_override: "2026-01-01", interest_end_override: "2026-03-01",
+      annual_rate_override: 0.05, acceptance_date: "2026-02-01" } },
+  });
+});
+
+test("受理日裁切原计息分段，并保留早于受理日的手动止息日", async () => {
+  const { conn } = fakeConn({ submission: { ...manualSubmission, acceptance_date: "2024-08-01" } });
+  expect(await recalculateSubmission(conn, "claim_submission:s1")).toMatchObject({
+    ok: true, result: { interest_end: "2024-08-01", segments: [
+      { end: "2024-07-01", annual_rate: 0.06 }, { end: "2024-08-01", annual_rate: 0.08 },
+    ] },
+  });
+  expect(await recalculateSubmission(conn, "claim_submission:s1", { interestEndOverride: "2024-03-01" })).toMatchObject({
+    ok: true, result: { interest_end: "2024-03-01", segments: [{ end: "2024-03-01", annual_rate: 0.06 }] },
+  });
+  expect(await recalculateSubmission(conn, "claim_submission:s1", { interestEndOverride: "2024-02-30" })).toMatchObject({
+    ok: false, error: { code: "invalid-interest-end" },
   });
 });

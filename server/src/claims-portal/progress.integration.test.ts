@@ -128,7 +128,9 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
   const originalProof = await loadProof();
   await root.query(migration.sql).collect();
   expect(await loadProof()).toBe(originalProof);
-  await root.query(scripts.find(({ version }) => version === 77)!.sql).collect();
+  for (const script of scripts.filter(({ version }) => version > 76)) {
+    await root.query(script.sql).collect();
+  }
   expect(await service.getSubmission({ workspaceDb: database, rosterId: "creditor_roster:own" })).toMatchObject({
     submission: { status: "draft", principal: 100 },
   });
@@ -374,12 +376,18 @@ forkTest("075 增量升级保留历史申报、附件与名册，可更新旧版
       storage_key = "fixture/legacy.pdf", uploaded_at = time::now();
   `).collect();
   const input = { workspaceDb: database, rosterId: "creditor_roster:legacy" };
-  const before = await service.getSubmission(input);
   const migration = scripts.find(({ version }) => version === 75)!;
   expect(migration.name).toBe("075-claims-portal-multiclaim.surql");
   await root.query(migration.sql).collect();
   await root.query(migration.sql).collect();
-  expect(await service.getSubmission(input)).toEqual(before);
+  for (const script of scripts.filter(({ version }) => version > 75)) {
+    await root.query(script.sql).collect();
+  }
+  const before = await service.getSubmission(input);
+  expect(before).toMatchObject({
+    submission: { id: "claim_submission:legacy", status: "needs_info", principal: 100, penalty: 5, statement: "旧申报说明" },
+    attachments: [{ id: "claim_attachment:legacy", attachmentType: "judgment" }],
+  });
 
   const [legacy, individual] = await root.query<[string[], string[]]>(`
     SELECT VALUE subject_type FROM creditor_roster:legacy;
@@ -780,3 +788,216 @@ forkTest("发布结论追加版本与审计，门户只返回本人的公开字�
     .toEqual([{ version: 2, reason: "材料已核验" }, { version: 1, reason: "核对合同" }]);
   expect(JSON.stringify(result)).not.toMatch(/仅供内部查阅|内部管理人|其他债权人结论/);
 }, 30000);
+
+forkTest("079：门户互查白名单、双向异议、收款账户隔离与法院锁定在公司 fork 执行", async () => {
+  const { root, service, database, login, scripts } = await fixture(78);
+  const identities = ["1001", "1002", "1003", "1004"].map((tail) => "fixture-roster-" + tail);
+  await root.query(`
+    FOR $i IN 0..4 {
+      LET $roster = type::record("creditor_roster", "r" + <string>$i);
+      CREATE $roster SET name = "测试债权人 " + <string>$i, identity_code = $ids[$i], subject_type = "person",
+        contact_channel = "私有联系方式";
+      CREATE type::record("claim_submission", "s" + <string>$i) SET roster_id = $roster,
+        identity_code = $ids[$i], status = IF $i = 3 { "draft" } ELSE { "submitted" },
+        portal_stage = IF $i = 3 { NONE } ELSE { "under_review" },
+        principal = 150, fixed_interest = 12, penalty = 2, manager_note = "内部审查意见",
+        claim_items = [{ title: "合同", nature: "ordinary", principal: 150 }];
+    };
+    FOR $i IN 0..3 {
+      CREATE claim_decision SET submission_id = type::record("claim_submission", "s" + <string>$i),
+        version = 1, confirmed_principal = 100, confirmed_interest = 6, confirmed_penalty = 1,
+        unconfirmed_amount = 57, reason = "本人可见的私有结论";
+    };
+  `, { ids: identities }).collect();
+  const migration = scripts.at(-1)!;
+  expect(migration.version).toBe(79);
+  await root.query(migration.sql).collect();
+  await root.query(migration.sql).collect();
+  await root.query(`
+    UPDATE claim_submission:s0 SET is_late_supplement = true;
+    CREATE employee_claim:public SET employee_name = "职工甲", identity_code = $identity,
+      wage_amount = 200, compensation_amount = 50, total_amount = 250, publicity_status = "publicized", note = "职工私注";
+    CREATE employee_claim:draft SET employee_name = "未公示职工", total_amount = 300;
+  `, { identity: identities[2] }).collect();
+
+  const app = new Hono<AppBindings>().onError(handleError).route("/", createClaimsPortalRoutes({
+    service, protection: createPublicProtection({ enabled: false }),
+  }));
+  async function creditor(i: number) {
+    const rosterId = `creditor_roster:r${i}`;
+    const slug = "case-a";
+    const mint = await service.mintToken({ workspaceDb: database, slug, createdBy: "管理人", rosterId });
+    const opened = await service.openSession({
+      workspaceDb: database, slug, tokenPlaintext: mint.tokenPlaintext, name: `测试债权人 ${i}`, identityCode: identities[i]!,
+    });
+    const path = `/api/claims-portal/${slug}/${mint.tokenPlaintext}`;
+    const cookie = `${SESSION_COOKIE_NAME}=${opened.cookieValue}`;
+    const call = (endpoint: string, method = "GET", body?: unknown) => app.request(path + endpoint, {
+      method,
+      headers: { cookie, "content-type": "application/json" },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    });
+    return { path, cookie, call, tokenId: opened.tokenId };
+  }
+  const first = await creditor(0);
+  const second = await creditor(1);
+  const draft = await creditor(3);
+
+  expect((await app.request(first.path + "/claims-schedule")).status).toBe(401);
+  expect((await app.request(first.path + "/payout-account", { headers: { cookie: second.cookie } })).status).toBe(401);
+  const response = await first.call("/claims-schedule");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toBe("private, no-store");
+  const schedule = await response.json() as import("@surreal-ck/shared/claims-portal").PublicClaimsSchedule;
+  expect(schedule.entries).toHaveLength(3);
+  expect(schedule.entries[0]).toEqual({
+    submissionId: "claim_submission:s0", receiptNo: "CLM-s0", creditorName: "测试债权人 0",
+    identityHint: "尾号 1001", claimNatures: ["ordinary"], declaredTotal: 164, confirmedTotal: 107,
+    unconfirmedTotal: 57, stageLabel: "已出结论", isLateSupplement: true,
+  });
+  expect(schedule.employeeClaims).toEqual({
+    entries: [{
+      id: "employee_claim:public", employeeName: "职工甲", identityHint: "尾号 1003",
+      wageAmount: 200, compensationAmount: 50, totalAmount: 250, publicityStatus: "publicized",
+    }],
+    totalWage: 200, totalCompensation: 50, totalAmount: 250,
+  });
+  const scheduleText = JSON.stringify(schedule);
+  expect([...identities, "私有联系方式", "内部审查意见", "本人可见的私有结论", "职工私注"]
+    .some((value) => scheduleText.includes(value))).toBe(false);
+
+  const objection = { targetSubmissionId: "claim_submission:s0", kind: "self", grounds: "请复核本人金额", requestedAmount: 150 };
+  expect((await draft.call("/objections", "POST", { ...objection, kind: "cross_creditor" })).status).toBe(409);
+  expect((await first.call("/objections", "POST", { ...objection, requestedAmount: -1 })).status).toBe(400);
+  expect((await first.call("/objections", "POST", { ...objection, kind: "cross_creditor" })).status).toBe(409);
+  expect((await second.call("/objections", "POST", objection)).status).toBe(409);
+  const cross = { ...objection, targetSubmissionId: "claim_submission:s1", kind: "cross_creditor", grounds: "他户理由原文" };
+  const filed = await first.call("/objections", "POST", cross);
+  expect(filed.status).toBe(201);
+  const { objection: { id: crossId } } = await filed.json() as { objection: { id: string } };
+  expect((await first.call("/objections", "POST", cross)).status).toBe(409);
+  const self = await first.call("/objections", "POST", objection);
+  expect(self.status).toBe(201);
+  const { objection: { id: selfId } } = await self.json() as { objection: { id: string } };
+  const secondRecord = await second.call("/submission").then((res) => res.json());
+  expect(secondRecord).toMatchObject({
+    objections: [{ id: crossId, submittedByMe: false, grounds: null, status: "pending" }],
+    progress: { stage: "decision_published" },
+  });
+  expect(JSON.stringify(secondRecord).includes("他户理由原文")).toBe(false);
+  const firstRecord = await first.call("/submission").then((res) => res.json());
+  expect(firstRecord).toMatchObject({ progress: { stage: "objected" } });
+
+  const participant = await login("participant");
+  const admin = await login("admin");
+  const [participantRead, participantUpdate] = await participant.query<[unknown[], unknown[]]>(`
+    SELECT id FROM claim_objection;
+    UPDATE claim_objection SET manager_reply = "越权";
+  `).collect();
+  expect(participantRead).toHaveLength(2);
+  expect(participantUpdate).toHaveLength(0);
+  await expect(admin.query(`CREATE claim_objection SET target_submission_id = claim_submission:s2,
+    objector_roster_id = creditor_roster:r0, objector_name = "测试债权人", kind = "cross_creditor", grounds = "业务会话越权";
+  `).collect()).rejects.toThrow("portal required");
+
+  const confirm = (ids: string[]) => admin.query(`
+    CREATE court_ruling SET ruling_type = "claims_confirmation", ruling_number = "测试民事裁定",
+      ruled_at = "2025-04-09", submission_ids = $ids;
+  `, { ids }).collect();
+  // 第二条有待复核的他户异议，整批回滚（包括第一条和新增裁定）。
+  await expect(confirm(["claim_submission:s2", "claim_submission:s1"])).rejects.toThrow("unresolved objections");
+  const [stillOpen, noRuling] = await root.query<[string[], unknown[]]>(`
+    SELECT VALUE portal_stage FROM claim_submission:s2;
+    SELECT id FROM court_ruling;
+  `).collect();
+  expect(stillOpen).toEqual(["decision_published"]);
+  expect(noRuling).toHaveLength(0);
+
+  await admin.query(`
+    UPDATE $cross SET status = "upheld", manager_reply = "复核维持", replied_at = time::now();
+    UPDATE $self SET status = "litigation_pending", lawsuit_case_no = "测试确权案", replied_at = time::now();
+  `, { cross: new StringRecordId(crossId), self: new StringRecordId(selfId) }).collect();
+  expect(await first.call("/submission").then((res) => res.json())).toMatchObject({
+    progress: { stage: "litigation_pending" },
+    objections: expect.arrayContaining([expect.objectContaining({ id: crossId, managerReply: "复核维持" })]),
+  });
+  await admin.query(`
+    CREATE claim_decision SET submission_id = claim_submission:s0, version = 2, reason = "按生效裁判核定",
+      confirmed_principal = 150, confirmed_interest = 10, confirmed_penalty = 1, unconfirmed_amount = 3,
+      item_decisions = [{ item_index: 0, title: "合同", nature: "tax", voting_group: "税款组",
+        confirmed_principal: 150, confirmed_interest: 10, confirmed_penalty: 1, unconfirmed_amount: 3 }],
+      temporary_voting_weight = 30;
+    UPDATE $self SET status = "adjusted", manager_reply = "按生效裁判调整", replied_at = time::now();
+  `, { self: new StringRecordId(selfId) }).collect();
+  expect(await first.call("/claims-schedule").then((res) => res.json())).toMatchObject({
+    entries: expect.arrayContaining([expect.objectContaining({
+      submissionId: "claim_submission:s0", confirmedTotal: 161, claimNatures: ["tax"], unconfirmedTotal: 3,
+    })]),
+  });
+  await confirm(["claim_submission:s0", "claim_submission:s1", "claim_submission:s2"]);
+  expect(await first.call("/submission").then((res) => res.json())).toMatchObject({ progress: { stage: "final" } });
+  expect((await second.call("/objections", "POST", { ...objection, kind: "cross_creditor" })).status).toBe(409);
+
+  const accountNumber = "0".repeat(8) + "3456";
+  const payout = { accountName: "测试户名", bankName: "测试开户行", accountNumber, bankCode: "0".repeat(12) };
+  expect((await first.call("/payout-account", "PUT", { ...payout, accountNumber: "x" })).status).toBe(400);
+  expect((await first.call("/payout-account", "PUT", { ...payout, rosterId: "creditor_roster:r1" })).status).toBe(200);
+  expect(await second.call("/payout-account").then((res) => res.json())).toMatchObject({ payoutAccount: null });
+  const getOwn = await first.call("/payout-account").then((res) => res.json());
+  expect(getOwn).toMatchObject({
+    payoutAccount: { accountName: payout.accountName, bankName: payout.bankName, accountNumberHint: "尾号 3456", confirmedAt: expect.any(String) },
+  });
+  expect(JSON.stringify(getOwn).includes(accountNumber)).toBe(false);
+  expect((await first.call("/payout-account", "PUT", { ...payout, accountNumber: accountNumber + "0", bankCode: "" })).status).toBe(200);
+  expect(await first.call("/submission").then((res) => res.json())).toMatchObject({
+    payoutAccount: { accountNumberHint: "尾号 4560", bankCode: null },
+  });
+  const [accounts] = await root.query<[unknown[]]>("SELECT id FROM creditor_payout_account;").collect();
+  expect(accounts).toHaveLength(1);
+  await expect(admin.query('UPDATE creditor_payout_account SET bank_name = "业务会话越权";').collect())
+    .rejects.toThrow("portal required");
+
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "测试案件", filing_deadline = "2024-04-09";
+    CREATE claim_attachment:supplement SET submission_id = claim_submission:s3, attachment_type = "contract",
+      file_name = "迟延申报凭证.pdf", content_type = "application/pdf", byte_size = 10, storage_key = "fixture/late",
+      uploaded_at = time::now();
+  `).collect();
+  await service.submit({ workspaceDb: database, rosterId: "creditor_roster:r3", draft: { principal: 100 } });
+  expect(await draft.call("/claims-schedule").then((res) => res.json())).toMatchObject({
+    entries: expect.arrayContaining([expect.objectContaining({ submissionId: "claim_submission:s3", isLateSupplement: true })]),
+  });
+  await expect(confirm(["claim_submission:s0"])).rejects.toThrow("only published undisputed submissions");
+  await service.revokeToken({ workspaceDb: database, tokenId: first.tokenId, actor: "管理人" });
+  expect((await first.call("/claims-schedule")).status).toBe(401);
+}, 30_000);
+
+forkTest("079：业务成员可读，已停用成员和名册会议网关不能读取案件资料", async () => {
+  const { root, login, url, namespace, database } = await fixture();
+  const proof = crypto.randomUUID();
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "权限测试案件";
+    CREATE employee_claim SET employee_name = "测试职工";
+    CREATE court_ruling SET ruling_type = "acceptance", ruling_number = "权限测试裁定", ruled_at = "2026-01-01";
+    CREATE creditor_roster:permissions SET identity_code = "fixture-perm", name = "测试债权人", subject_type = "person";
+    CREATE creditor_payout_account SET roster_id = creditor_roster:permissions, account_name = "测试户名", bank_name = "测试银行", account_number = $account;
+    UPSERT roster_meeting_gateway:origin SET verifier = crypto::sha256($proof) RETURN NONE;
+  `, { proof, account: "0".repeat(8) + "1234" }).collect();
+  const tableReads = `
+    SELECT id FROM bankruptcy_case;
+    SELECT id FROM employee_claim;
+    SELECT id FROM court_ruling;
+    SELECT id FROM creditor_payout_account;
+    SELECT id FROM claim_objection;
+  `;
+  const member = await login("participant");
+  const visible = await member.query<unknown[][]>(tableReads).collect();
+  expect(visible.map((rows) => rows.length)).toEqual([1, 1, 1, 1, 0]);
+  const gateway = new Surreal();
+  openClients.push(gateway);
+  await gateway.connect(url, { namespace, database });
+  await gateway.signin({ namespace, database, access: "roster_meeting_gateway", variables: { proof } });
+  expect((await gateway.query<unknown[][]>(tableReads).collect()).flat()).toHaveLength(0);
+  await root.query('UPDATE user SET disabled_at = time::now() WHERE subject = "participant";').collect();
+  expect((await member.query<unknown[][]>(tableReads).collect()).flat()).toHaveLength(0);
+}, 30_000);

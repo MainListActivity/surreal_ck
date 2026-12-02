@@ -4,14 +4,22 @@
 //   "$HOME/.surrealdb/surreal" start --user root --pass root memory --bind 127.0.0.1:8000
 //   SURREAL_BINARY="$HOME/.surrealdb/surreal" RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/claims-reconcile.integration.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
-import { Surreal } from "surrealdb";
+import { StringRecordId, Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   buildClaimCorrespondenceCsv,
+  advanceClaimProgressBatch,
+  buildUndisputedClaimsCsv,
+  canConfirmClaim,
   loadReconciliation,
+  openClaimObjectionTargets,
+  publishClaimDecision,
+  registerClaimsConfirmation,
+  reviewClaimObjection,
   saveFinding,
   sendSupplementRequest,
 } from "./claims-reconcile";
+import { listCourtRulings, listEmployeeClaims, loadBankruptcyCase, saveBankruptcyCase, saveCourtRuling, saveEmployeeClaim } from "./bankruptcy-case";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -250,3 +258,100 @@ describe("债权对账 · 真实 fork 模板集成", () => {
     ).rejects.toThrow();
   });
 });
+
+localSurrealTest("业务直连保存主档、程序转换、职工公示与一般法院裁定", async () => {
+  const { conn } = await setupWorkspace();
+  const data = {
+    case_name: "测试主档", procedure_type: "pre_reorganization" as const, case_number: "测试破产案",
+    court_name: "测试法院", acceptance_date: "2026-02-01", filing_deadline: "2026-04-01",
+  };
+  await expect(saveBankruptcyCase(conn, { ...data, acceptance_date: "2026-02-30" })).rejects.toThrow("裁定受理日");
+  await saveBankruptcyCase(conn, data);
+  const initial = await loadBankruptcyCase(conn);
+  expect(initial).toMatchObject(data);
+  await saveBankruptcyCase(conn, { ...data, procedure_type: "reorganization", reorg_plan_deadline: "2026-07-01" }, {
+    expectedUpdatedAt: initial?.updated_at, convertedAt: "2026-04-15", conversionRulingNo: "程序转换裁定",
+  });
+  expect(await loadBankruptcyCase(conn)).toMatchObject({
+    procedure_type: "reorganization",
+    procedure_conversions: [{
+      from: "pre_reorganization", to: "reorganization", converted_at: "2026-04-15", ruling_number: "程序转换裁定",
+    }],
+  });
+  await expect(saveBankruptcyCase(conn, data, { expectedUpdatedAt: initial?.updated_at })).rejects.toThrow("主档已更新");
+  await expect(conn.query('CREATE bankruptcy_case:duplicate SET case_name = "重复主档";')).rejects.toThrow("use bankruptcy_case:current");
+  await saveEmployeeClaim(conn, { employee_name: "职工测试", wage_amount: 70.25, compensation_amount: 10, publicity_status: "draft" });
+  const [employee] = await listEmployeeClaims(conn);
+  expect(employee).toMatchObject({ total_amount: 80.25, publicity_status: "draft" });
+  await saveEmployeeClaim(conn, {
+    employee_name: "职工测试", wage_amount: 70.25, compensation_amount: 10, publicity_status: "publicized",
+  }, String(employee!.id));
+  expect(await listEmployeeClaims(conn)).toMatchObject([{ publicity_status: "publicized" }]);
+  await saveCourtRuling(conn, { ruling_type: "reorg_approval", ruling_number: "重整裁定", ruled_at: "2026-04-18" });
+  expect(await listCourtRulings(conn)).toMatchObject([{ ruling_type: "reorg_approval", ruled_at: "2026-04-18" }]);
+}, 30_000);
+
+localSurrealTest("对账批量受理、复核调增和确权批次均在真实事务中执行", async () => {
+  const { conn } = await setupWorkspace();
+  await conn.query(`
+    CREATE creditor_roster:first SET subject_type = "person", name = "测试债权人甲", identity_code = "fixture-batch-a";
+    CREATE creditor_roster:second SET subject_type = "person", name = "测试债权人乙", identity_code = "fixture-batch-b";
+    CREATE claim_submission:first SET roster_id = creditor_roster:first, identity_code = "fixture-batch-a", status = "submitted", principal = 110;
+    CREATE claim_submission:second SET roster_id = creditor_roster:second, identity_code = "fixture-batch-b", status = "submitted", principal = 660;
+  `);
+  const ids = ["claim_submission:first", "claim_submission:second"];
+  const stages = async () => (await conn.query<{ stage: string }>(
+    "SELECT id, portal_stage ?? status AS stage FROM claim_submission ORDER BY id;",
+  )).map(({ stage }) => stage);
+  await expect(advanceClaimProgressBatch(conn, { submissionIds: [ids[0]!, "claim_submission:missing"], stage: "accepted", actor: "管理人" }))
+    .rejects.toThrow("整批未推进");
+  expect(await stages()).toEqual(["submitted", "submitted"]);
+  await advanceClaimProgressBatch(conn, { submissionIds: ids, stage: "accepted", actor: "管理人" });
+  expect(await stages()).toEqual(["accepted", "accepted"]);
+  await advanceClaimProgressBatch(conn, { submissionIds: ids, stage: "under_review", actor: "管理人" });
+  await expect(conn.query('UPDATE claim_submission:second SET portal_stage = "litigation_pending", portal_stage_by = "管理人";'))
+    .rejects.toThrow("invalid portal stage transition");
+
+  const draft = {
+    confirmedPrincipal: 100, confirmedInterest: 0, confirmedPenalty: 0, unconfirmedAmount: 10, reason: "初审结论",
+  };
+  for (const id of ids) await publishClaimDecision(conn, id, draft);
+  const stale = (await loadReconciliation(conn)).rows;
+  await conn.query(`
+    CREATE claim_objection SET target_submission_id = claim_submission:first, objector_roster_id = creditor_roster:first,
+      objector_name = "测试债权人甲", kind = "self", grounds = "请复核";
+  `);
+  const open = await loadReconciliation(conn);
+  expect(openClaimObjectionTargets(open.objections)).toEqual(new Set([ids[0]]));
+  const objection = open.objections[0]!;
+  await reviewClaimObjection(conn, objection, { status: "upheld", reply: "复核维持原结论" });
+  const upheld = (await loadReconciliation(conn)).objections[0]!;
+  await reviewClaimObjection(conn, upheld, { status: "litigation_pending", reply: "", lawsuitCaseNo: "确权案件测试" });
+  const litigating = await loadReconciliation(conn);
+  expect(litigating.rows.map((row) => row.portal_stage)).toEqual(["litigation_pending", "decision_published"]);
+  expect(litigating.objections[0]).toMatchObject({ status: "litigation_pending", lawsuit_case_no: "确权案件测试" });
+  await expect(reviewClaimObjection(conn, objection, { status: "adjusted", reply: "已调整", decision: draft }))
+    .rejects.toThrow("异议已更新");
+  expect((await loadReconciliation(conn)).rows[0]?.latest_decision?.version).toBe(1);
+  await reviewClaimObjection(conn, litigating.objections[0]!, {
+    status: "adjusted", reply: "按法院生效裁判调增", decision: { ...draft, confirmedPrincipal: 110, unconfirmedAmount: 0 },
+  });
+  const current = await loadReconciliation(conn);
+  expect(current.rows[0]?.latest_decision).toMatchObject({ version: 2, confirmed_principal: 110 });
+  expect(current.objections[0]).toMatchObject({ status: "adjusted", manager_reply: "按法院生效裁判调增", lawsuit_case_no: "确权案件测试" });
+  const targets = openClaimObjectionTargets(current.objections);
+  expect(current.rows.every((row) => canConfirmClaim(row, targets))).toBe(true);
+  const ruling = { ruling_number: "无异议债权确认裁定测试", ruled_at: "2026-05-01" };
+  await expect(registerClaimsConfirmation(conn, ruling, stale)).rejects.toThrow("结论已有新版本");
+  const csv = buildUndisputedClaimsCsv(current.rows);
+  expect(csv.includes("fixture-batch-a")).toBe(false);
+  expect(csv).toContain("CLM-first");
+  expect(csv).toContain("110.00");
+  await registerClaimsConfirmation(conn, ruling, current.rows);
+  expect(await stages()).toEqual(["final", "final"]);
+  const [registered] = await listCourtRulings(conn);
+  expect(registered?.submission_ids).toEqual(ids);
+  await expect(conn.query('UPDATE $id SET submission_ids = [];', { id: new StringRecordId(String(registered?.id)) }))
+    .rejects.toThrow("confirmed batch is immutable");
+  await expect(publishClaimDecision(conn, ids[0]!, draft)).rejects.toThrow("not under review");
+}, 30_000);

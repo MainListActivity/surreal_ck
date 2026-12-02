@@ -10,7 +10,7 @@ import {
   type DistributionClaimInput,
   type DistributionClaimNature,
 } from "@surreal-ck/shared/claims-distribution";
-import { CLAIM_ATTACHMENT_LABELS } from "@surreal-ck/shared/claims-portal";
+import { CLAIM_ATTACHMENT_LABELS, type ClaimItemDecision } from "@surreal-ck/shared/claims-portal";
 import type { GridColumnDef } from "@surreal-ck/shared/dto";
 import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
 import { buildSurrealFieldSchema, gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
@@ -85,6 +85,10 @@ const CLAIM_REQUIRED_KEYS = [
 ] as const;
 const DISTRIBUTION_REQUIRED_KEYS = DISTRIBUTION_SHEET_COLUMNS.map((c) => c.key);
 
+const REORG_GROUP_SUMMARY_COLUMN: GridColumnDef = {
+  key: "reorg_group_summary", label: "重整表决组摘要", fieldType: "text",
+};
+
 const CREDITORS_SHEET_COLUMNS: GridColumnDef[] = [
   { key: "creditor_name", label: "债权人名称", fieldType: "text", required: true },
   { key: "identity_type", label: "证件类型", fieldType: "text", required: true },
@@ -93,6 +97,7 @@ const CREDITORS_SHEET_COLUMNS: GridColumnDef[] = [
   { key: "contact_phone", label: "联系方式", fieldType: "text" },
   { key: "address", label: "地址", fieldType: "text" },
   { key: "voting_weight", label: "表决权数额", fieldType: "decimal", constraints: { min: 0 } },
+  REORG_GROUP_SUMMARY_COLUMN,
 ];
 
 function buildClaimsSheetColumns(
@@ -205,20 +210,36 @@ export function deriveReviewStatus(row: ReconRow): ClaimsReviewStatus {
         + row.latest_decision.confirmed_penalty,
     );
     const unconfirmedCents = toCents(row.latest_decision.unconfirmed_amount);
-    if (confirmedCents === 0) return "不予审定";
-    if (unconfirmedCents > 0) return "部分审定";
-    return "已审定";
+    return decisionReviewStatus(confirmedCents, unconfirmedCents);
   }
   if (
     row.portal_stage === "under_review"
     || row.portal_stage === "needs_info"
     || row.portal_stage === "decision_published"
     || row.portal_stage === "objected"
+    || row.portal_stage === "litigation_pending"
     || row.portal_stage === "final"
   ) {
     return "审查中";
   }
   return "待审查";
+}
+
+function decisionReviewStatus(confirmedCents: number, unconfirmedCents: number): ClaimsReviewStatus {
+  if (confirmedCents === 0) return "不予审定";
+  return unconfirmedCents > 0 ? "部分审定" : "已审定";
+}
+
+function itemDecisionsByIndex(row: ReconRow): Map<number, ClaimItemDecision> {
+  return new Map(row.latest_decision?.item_decisions?.map((item) => [item.item_index, item]));
+}
+
+function confirmedItemCents(item: ClaimItemDecision): number {
+  return toCents(item.confirmed_principal + item.confirmed_interest + item.confirmed_penalty);
+}
+
+function adjudicatedNature(item: ReconRow["claim_items"][number], decision?: ClaimItemDecision): DistributionClaimNature {
+  return decision ? normalizeClaimNatureLabel(decision.nature) : mapClaimItemNature(item);
 }
 
 export function buildEvidenceNote(
@@ -264,6 +285,16 @@ export function allocateDecisionToItemsCents(
   if (row.claim_items.length === 0) {
     return { totalConfirmedCents, itemCents: [totalConfirmedCents] };
   }
+  if (row.latest_decision.item_decisions?.length) {
+    const byIndex = itemDecisionsByIndex(row);
+    return {
+      totalConfirmedCents,
+      itemCents: row.claim_items.map((_, index) => {
+        const item = byIndex.get(index);
+        return item ? confirmedItemCents(item) : 0;
+      }),
+    };
+  }
   const rawWeights = row.claim_items.map((item) =>
     toCents((item.principal ?? 0) + (item.fixed_interest ?? 0) + (item.penalty ?? 0)),
   );
@@ -285,6 +316,33 @@ export function allocateDecisionToItemsCents(
   };
 }
 
+export function buildCreditorVotingSummary(row: ReconRow): { votingWeight: number; reorgGroupSummary: string } | null {
+  const allocation = allocateDecisionToItemsCents(row);
+  if (!allocation) return null;
+  const decisions = itemDecisionsByIndex(row);
+  const groups = new Map<string, number>();
+  let votingCents = toCents(row.latest_decision?.temporary_voting_weight ?? 0);
+  if (!row.claim_items.length) {
+    votingCents += allocation.totalConfirmedCents;
+    if (allocation.totalConfirmedCents > 0) groups.set("普通债权", allocation.totalConfirmedCents);
+  }
+  for (const [index, item] of row.claim_items.entries()) {
+    const cents = allocation.itemCents[index] ?? 0;
+    if (!cents) continue;
+    const decision = decisions.get(index);
+    const nature = adjudicatedNature(item, decision);
+    const waivedSecured = decision?.waived_priority === true && nature === "有财产担保债权";
+    const ordinary = decision ? decision.nature === "ordinary" : nature === "普通债权" && item.nature !== "other";
+    if (ordinary || waivedSecured) votingCents += cents;
+    const group = decision?.voting_group || (waivedSecured ? "普通债权" : nature);
+    groups.set(group, (groups.get(group) ?? 0) + cents);
+  }
+  return {
+    votingWeight: centsToYuan(votingCents),
+    reorgGroupSummary: [...groups].map(([group, cents]) => `${group} ${centsToYuan(cents).toFixed(2)}`).join("；"),
+  };
+}
+
 /** 从对账行汇集《破产财产分配测算》的待测算债权条目。 */
 export function buildDistributionClaimsFromReconRows(
   rows: readonly ReconRow[],
@@ -297,13 +355,14 @@ export function buildDistributionClaimsFromReconRows(
       const allocation = allocateDecisionToItemsCents(row);
       if (!allocation || allocation.totalConfirmedCents <= 0) continue;
       if (row.claim_items.length > 0) {
+        const decisions = itemDecisionsByIndex(row);
         row.claim_items.forEach((item, index) => {
           const amount = centsToYuan(allocation.itemCents[index] ?? 0);
           if (amount <= 0) return;
           out.push({
             creditorName,
             identityCode: row.identity_code,
-            claimNature: mapClaimItemNature(item),
+            claimNature: adjudicatedNature(item, decisions.get(index)),
             confirmedAmount: amount,
           });
         });
@@ -630,6 +689,23 @@ export async function syncClaimsToMultidimSheets(
     }
   }
 
+  if (picked.creditorsSheet && !hasRequiredColumns(picked.creditorsSheet, [REORG_GROUP_SUMMARY_COLUMN.key])
+    && input.rows.some((row) => row.latest_decision)) {
+    const schema = buildSurrealFieldSchema(REORG_GROUP_SUMMARY_COLUMN);
+    if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/u.test(creditorsTableName)) throw new Error("债权人表名无效");
+    try {
+      await conn.query(
+        `BEGIN TRANSACTION;
+         DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${creditorsTableName} TYPE ${schema.type}${schema.assert};
+         UPDATE $sheet SET column_defs += [$column] WHERE $column.key NOTINSIDE column_defs.key;
+         COMMIT TRANSACTION;`,
+        { sheet: toRecordId(creditorsSheetId), column: gridColumnToStoredDef(REORG_GROUP_SUMMARY_COLUMN) },
+      );
+    } catch (err) {
+      throw new Error(formatMultidimError(err, "债权人表的重整表决组摘要"), { cause: err });
+    }
+  }
+
   // 读取既有债权人与申报行，用于按标准化 identity_number 查重匹配并保持幂等
   const existingCreditors = await conn.query<{
     id: unknown;
@@ -679,20 +755,7 @@ export async function syncClaimsToMultidimSheets(
           ? expectedIdType
           : existingIdType || expectedIdType;
 
-      // 计算表决权数额：若有最新已发布审查结论，按具备表决权的分项确认额求和（排除劣后债权）
-      let votingWeight: number | undefined;
-      const decisionAllocation = allocateDecisionToItemsCents(row);
-      if (decisionAllocation) {
-        if (row.claim_items.length > 0) {
-          const votingCents = row.claim_items.reduce((sum, item, idx) => {
-            if (mapClaimItemNature(item) === "劣后债权") return sum;
-            return sum + (decisionAllocation.itemCents[idx] ?? 0);
-          }, 0);
-          votingWeight = centsToYuan(votingCents);
-        } else {
-          votingWeight = centsToYuan(decisionAllocation.totalConfirmedCents);
-        }
-      }
+      const voting = buildCreditorVotingSummary(row);
 
       const creditorData = omitNullishSurrealFields({
         creditor_name: row.name ?? row.identity_code,
@@ -700,10 +763,10 @@ export async function syncClaimsToMultidimSheets(
         identity_number: row.identity_code.trim(),
         ...(row.contact_name ? { contact_name: row.contact_name } : {}),
         ...(row.contact_channel ? { contact_phone: row.contact_channel } : {}),
-        ...(votingWeight !== undefined ? { voting_weight: votingWeight } : {}),
+        ...(voting && { voting_weight: voting.votingWeight, reorg_group_summary: voting.reorgGroupSummary }),
       });
 
-      await conn.query("UPSERT $target MERGE $data;", {
+      await conn.query("UPSERT $target MERGE $data; /* redact */", {
         target: toRecordId(targetId),
         data: creditorData,
       });
@@ -730,6 +793,7 @@ export async function syncClaimsToMultidimSheets(
         : new DateTime(new Date());
 
       if (row.claim_items.length > 0) {
+        const decisions = itemDecisionsByIndex(row);
         // 若此前无分笔时曾写过 single 兜底行，顺带清理避免重复
         const fallbackId = `${claimsTableName}:${deterministicSyncRecordKey(`claim::${row.submission_id}::single`)}`;
         await conn.query("DELETE $target;", { target: toRecordId(fallbackId) });
@@ -741,24 +805,26 @@ export async function syncClaimsToMultidimSheets(
           const interestAmount = item.fixed_interest != null
             ? centsToYuan(toCents(item.fixed_interest))
             : undefined;
-          const reviewedAmount = decisionAllocation
-            ? centsToYuan(decisionAllocation.itemCents[idx] ?? 0)
-            : undefined;
+          const reviewedCents = decisionAllocation?.itemCents[idx];
+          const reviewedAmount = reviewedCents === undefined ? undefined : centsToYuan(reviewedCents);
+          const itemDecision = decisions.get(idx);
+          const itemStatus = itemDecision
+            ? decisionReviewStatus(reviewedCents ?? 0, toCents(itemDecision.unconfirmed_amount)) : reviewStatus;
           const evidenceNote = buildEvidenceNote(row, item);
 
           const claimData = omitNullishSurrealFields({
             creditor: toRecordId(creditorRecordId),
             declared_amount: declaredAmount,
             ...(interestAmount !== undefined ? { interest_amount: interestAmount } : {}),
-            claim_nature: mapClaimItemNature(item),
+            claim_nature: adjudicatedNature(item, itemDecision),
             declared_date: declaredDate,
             ...(evidenceNote ? { evidence_note: evidenceNote } : {}),
-            review_status: reviewStatus,
+            review_status: itemStatus,
             ...(reviewedAmount !== undefined ? { reviewed_amount: reviewedAmount } : {}),
             ...(reviewOpinion ? { review_opinion: reviewOpinion } : {}),
           });
 
-          await conn.query("UPSERT $target MERGE $data;", {
+          await conn.query("UPSERT $target MERGE $data; /* redact */", {
             target: toRecordId(itemRecordId),
             data: claimData,
           });
@@ -788,7 +854,7 @@ export async function syncClaimsToMultidimSheets(
           ...(reviewOpinion ? { review_opinion: reviewOpinion } : {}),
         });
 
-        await conn.query("UPSERT $target MERGE $data;", {
+        await conn.query("UPSERT $target MERGE $data; /* redact */", {
           target: toRecordId(singleId),
           data: claimData,
         });
