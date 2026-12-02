@@ -18,6 +18,7 @@ export const COURT_RULING_LABELS = {
   reorg_cramdown: "强制批准重整计划",
   reorg_to_liquidation: "终止重整并宣告破产",
   conciliation_approval: "认可和解协议",
+  conciliation_to_liquidation: "终止和解并宣告破产",
   distribution_approval: "认可分配方案",
   closure: "终结破产程序",
 } as const;
@@ -73,6 +74,11 @@ export type CourtRuling = CourtRulingInput & { id: unknown };
 
 const CASE_ID = "bankruptcy_case:current";
 
+export function liquidationConversionRuling(procedure: CaseProcedure): CourtRulingType | undefined {
+  if (procedure === "conciliation") return "conciliation_to_liquidation";
+  if (procedure === "reorganization" || procedure === "pre_reorganization") return "reorg_to_liquidation";
+}
+
 function dateField(value: string | undefined, label: string): string | undefined {
   if (!value) return undefined;
   const date = new Date(`${value}T00:00:00Z`);
@@ -83,7 +89,7 @@ function dateField(value: string | undefined, label: string): string | undefined
 }
 
 export async function loadBankruptcyCase(conn: Pick<SurrealConn, "query">): Promise<BankruptcyCase | null> {
-  const [entry] = await conn.query<BankruptcyCase>("SELECT * FROM bankruptcy_case:current;");
+  const [entry] = await conn.query<BankruptcyCase>("SELECT * FROM bankruptcy_case:current; /* redact */");
   return entry ?? null;
 }
 
@@ -113,6 +119,9 @@ export async function saveBankruptcyCase(
     }
     const conversions = current?.procedure_conversions ?? [];
     if (current && current.procedure_type !== input.procedure_type) {
+      if (input.procedure_type === "liquidation" && liquidationConversionRuling(current.procedure_type)) {
+        throw new Error("请通过宣告破产裁定办理转清算");
+      }
       const date = dateField(options.convertedAt, "程序转换日期");
       if (!date) throw new Error("改选程序时请填写转换日期");
       const rulingNo = options.conversionRulingNo?.trim();
@@ -122,15 +131,48 @@ export async function saveBankruptcyCase(
       });
     }
     const saved = await tx.query(
-      "UPSERT $id MERGE $data RETURN id;",
+      "UPSERT $id MERGE $data RETURN id; /* redact */",
       { id: new StringRecordId(CASE_ID), data: { ...data, procedure_conversions: conversions.length ? conversions : undefined } },
     );
     if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");
   });
 }
 
+export async function convertCaseToLiquidation(
+  conn: SurrealConn,
+  expected: BankruptcyCase,
+  ruling: Pick<CourtRulingInput, "ruling_number" | "ruled_at" | "summary">,
+): Promise<void> {
+  const rulingType = liquidationConversionRuling(expected.procedure_type);
+  if (!rulingType) throw new Error("请确认当前案件处于重整、预重整或和解程序");
+  const number = ruling.ruling_number.trim();
+  const date = dateField(ruling.ruled_at, "裁定日期");
+  if (!number || number.length > 256 || !date) throw new Error("请填写裁定文号和日期");
+
+  await conn.transaction(async (tx) => {
+    const current = await loadBankruptcyCase(tx);
+    if (current?.procedure_type === "liquidation" && current.procedure_conversions?.some((conversion) =>
+      conversion.from === expected.procedure_type && conversion.to === "liquidation"
+      && conversion.ruling_number === number && conversion.converted_at === date)) return;
+    if (!current || current.procedure_type !== expected.procedure_type
+      || current.updated_at.toISOString() !== expected.updated_at.toISOString()) {
+      throw new Error("案件主档已更新，请刷新后重新登记裁定");
+    }
+    if (current.acceptance_date && date < current.acceptance_date) throw new Error("裁定日期应在受理日或之后");
+
+    await saveCourtRuling(tx, { ...ruling, ruling_type: rulingType, ruling_number: number, ruled_at: date });
+    const conversions: ProcedureConversion[] = [...(current.procedure_conversions ?? []), {
+      from: current.procedure_type, to: "liquidation", converted_at: date, ruling_number: number,
+    }];
+    const saved = await tx.query(`UPDATE bankruptcy_case:current SET procedure_type = 'liquidation',
+      bankruptcy_declared_at = $date, procedure_conversions = $conversions
+      WHERE updated_at = $updated RETURN id; /* redact */`, { date, conversions, updated: expected.updated_at });
+    if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");
+  });
+}
+
 export function listEmployeeClaims(conn: Pick<SurrealConn, "query">): Promise<EmployeeClaim[]> {
-  return conn.query<EmployeeClaim>("SELECT * FROM employee_claim ORDER BY employee_name, id;");
+  return conn.query<EmployeeClaim>("SELECT * FROM employee_claim ORDER BY employee_name, id; /* redact */");
 }
 
 export async function saveEmployeeClaim(conn: SurrealConn, input: EmployeeClaimInput, id?: string): Promise<void> {
@@ -158,7 +200,7 @@ export async function saveEmployeeClaim(conn: SurrealConn, input: EmployeeClaimI
 }
 
 export function listCourtRulings(conn: Pick<SurrealConn, "query">): Promise<CourtRuling[]> {
-  return conn.query<CourtRuling>("SELECT * FROM court_ruling ORDER BY ruled_at DESC, id DESC;");
+  return conn.query<CourtRuling>("SELECT * FROM court_ruling ORDER BY ruled_at DESC, id DESC; /* redact */");
 }
 
 export async function saveCourtRuling(
@@ -177,7 +219,7 @@ export async function saveCourtRuling(
     ...(input.submission_ids && { submission_ids: input.submission_ids }),
   };
   const saved = await conn.query(
-    id ? "UPDATE $id MERGE $data RETURN id;" : "CREATE court_ruling CONTENT $data RETURN id;",
+    id ? "UPDATE $id MERGE $data RETURN id; /* redact */" : "CREATE court_ruling CONTENT $data RETURN id; /* redact */",
     { data, ...(id && { id: new StringRecordId(id) }) },
   );
   if (saved.length !== 1) throw new Error("未能保存法院裁定，请确认管理员权限");

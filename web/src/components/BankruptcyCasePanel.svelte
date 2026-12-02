@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import { claimIdentityHint, EMPLOYEE_CLAIM_PUBLICITY_LABELS } from "@surreal-ck/shared/claims-portal";
   import {
     CASE_PROCEDURE_LABELS,
     COURT_RULING_LABELS,
     listCourtRulings,
     listEmployeeClaims,
+    liquidationConversionRuling,
     loadBankruptcyCase,
     saveBankruptcyCase,
     saveCourtRuling,
@@ -13,12 +15,19 @@
     type BankruptcyCaseInput,
     type CourtRuling,
     type CourtRulingInput,
+    type CourtRulingType,
     type EmployeeClaim,
     type EmployeeClaimInput,
   } from "../lib/bankruptcy-case";
   import { getSurreal } from "../lib/surreal";
 
-  let { canEdit }: { canEdit: boolean } = $props();
+  let { canEdit, expanded = false, section = "all", defaultRuling = "acceptance", onupdated }: {
+    canEdit: boolean;
+    expanded?: boolean;
+    section?: "all" | "case" | "employees" | "rulings";
+    defaultRuling?: CourtRulingType;
+    onupdated?: () => void;
+  } = $props();
   let caseRecord = $state<BankruptcyCase | null>(null);
   let employees = $state<EmployeeClaim[]>([]);
   let rulings = $state<CourtRuling[]>([]);
@@ -50,6 +59,8 @@
     [caseRecord, employees, rulings] = await Promise.all([loadBankruptcyCase(conn), listEmployeeClaims(conn), listCourtRulings(conn)]);
     ready = true;
   }
+
+  onMount(() => { if (expanded) void run(load, "案件资料暂时无法读取"); });
 
   async function run(operation: () => Promise<void>, failure: string) {
     if (busy) return;
@@ -85,7 +96,7 @@
 
   function startRuling(row?: CourtRuling) {
     rulingDraft = row ? { id: String(row.id), data: { ...row, submission_ids: undefined } }
-      : { data: { ruling_type: "acceptance", ruling_number: "", ruled_at: "" } };
+      : { data: { ruling_type: defaultRuling, ruling_number: "", ruled_at: "" } };
   }
 
   function saveCase(event: SubmitEvent) {
@@ -96,6 +107,7 @@
       await saveBankruptcyCase(getSurreal(), draft, { expectedUpdatedAt: caseRecord?.updated_at, convertedAt, conversionRulingNo });
       caseDraft = null;
       await load();
+      onupdated?.();
     }, "案件主档保存失败，请刷新后重试");
   }
 
@@ -107,6 +119,7 @@
       await saveEmployeeClaim(getSurreal(), { ...draft.data, identity_code: draft.data.identity_code?.trim() || undefined }, draft.id);
       employeeDraft = null;
       await load();
+      onupdated?.();
     }, "职工债权保存失败，请核对填写内容");
   }
 
@@ -118,14 +131,16 @@
       await saveCourtRuling(getSurreal(), draft.data, draft.id);
       rulingDraft = null;
       await load();
+      onupdated?.();
     }, "法院裁定保存失败，请核对填写内容");
   }
 </script>
 
-<details class="case" ontoggle={(event) => {
+<details class="case" open={expanded} ontoggle={(event) => {
   if (event.currentTarget.open && !ready) void run(load, "案件资料暂时无法读取");
 }}>
-  <summary>案件主档、职工债权与法院裁定</summary>
+  <summary>{section === "case" ? "案件主档" : section === "employees" ? "职工债权公示"
+    : section === "rulings" ? "法院裁定" : "案件主档、职工债权与法院裁定"}</summary>
   <div class="content">
     <div class="toolbar">
       <button type="button" disabled={busy} onclick={() => void run(load, "案件资料暂时无法读取")}>刷新案件资料</button>
@@ -133,6 +148,7 @@
     </div>
     {#if error}<p role="alert" class="error">{error}</p>{/if}
     {#if ready}
+      {#if section === "case" || section === "all"}
       <section class="section">
         <div class="toolbar"><h3>案件主档</h3>{#if canEdit && !caseDraft}<button type="button" disabled={busy} onclick={startCase}>{caseRecord ? "编辑主档" : "建立主档"}</button>{/if}</div>
         {#if caseDraft}
@@ -141,7 +157,11 @@
               <label>{label}<input required={key === "case_name"} maxlength="256" bind:value={caseDraft[key]} /></label>
             {/each}
             <label>程序类型<select bind:value={caseDraft.procedure_type}>
-              {#each Object.entries(CASE_PROCEDURE_LABELS) as [key, label] (key)}<option value={key}>{label}</option>{/each}
+              {#each Object.entries(CASE_PROCEDURE_LABELS) as [key, label] (key)}
+                {#if key !== "liquidation" || !caseRecord || !liquidationConversionRuling(caseRecord.procedure_type)}
+                  <option value={key}>{label}</option>
+                {/if}
+              {/each}
             </select></label>
             {#each dateFields as [key, label] (key)}
               <label>{label}<input type="date" bind:value={caseDraft[key]} /></label>
@@ -169,7 +189,9 @@
           </ul>
         {/if}
       </section>
+      {/if}
 
+      {#if section === "employees" || section === "all"}
       <section class="section">
         <div class="toolbar"><h3>职工债权调查清单（第 48 条）</h3>{#if canEdit && !employeeDraft}<button type="button" disabled={busy} onclick={() => startEmployee()}>新增职工债权</button>{/if}</div>
         {#if employeeDraft}
@@ -205,14 +227,18 @@
           <p>尚无职工债权记录。</p>
         {/if}
       </section>
+      {/if}
 
+      {#if section === "rulings" || section === "all"}
       <section class="section">
         <div class="toolbar"><h3>法院裁定</h3>{#if canEdit && !rulingDraft}<button type="button" disabled={busy} onclick={() => startRuling()}>登记法院裁定</button>{/if}</div>
         {#if rulingDraft}
           <form class="form" onsubmit={saveRuling}>
             <label>裁定类型<select bind:value={rulingDraft.data.ruling_type} disabled={rulingDraft.data.ruling_type === "claims_confirmation"}>
               {#each Object.entries(COURT_RULING_LABELS) as [key, label] (key)}
-                {#if key !== "claims_confirmation" || rulingDraft.data.ruling_type === key}<option value={key}>{label}</option>{/if}
+                {#if !["claims_confirmation", "reorg_to_liquidation", "conciliation_to_liquidation"].includes(key) || rulingDraft.data.ruling_type === key}
+                  <option value={key}>{label}</option>
+                {/if}
               {/each}
             </select></label>
             <label>裁定文号<input required maxlength="256" bind:value={rulingDraft.data.ruling_number} /></label>
@@ -235,6 +261,7 @@
           <p>尚无法院裁定记录。</p>
         {/each}
       </section>
+      {/if}
     {/if}
   </div>
 </details>

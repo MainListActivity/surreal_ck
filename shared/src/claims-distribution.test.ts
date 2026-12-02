@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   allocateProRataCents,
+  calculateAdministratorRemuneration,
   calculateClaimsDistribution,
   DISTRIBUTION_SHEET_COLUMNS,
   maskIdentityHint,
@@ -26,7 +27,7 @@ describe("破产财产分配测算 · 辅助函数", () => {
   test("maskIdentityHint 仅暴露后 4 位尾号，绝不泄露完整证件号", () => {
     expect(maskIdentityHint("91320100MA01HC001X")).toBe("尾号 001X");
     expect(maskIdentityHint("320102198805120018")).toBe("尾号 0018");
-    expect(maskIdentityHint("  123 ")).toBe("尾号 123");
+    expect(maskIdentityHint("  123 ")).toBe("尾号 23");
     expect(maskIdentityHint("")).toBe("尾号 —");
   });
 
@@ -62,7 +63,7 @@ describe("calculateClaimsDistribution · 法定清偿顺位与分平衡", () => 
   test("完整法定顺位：担保优先（足额）-> 破产费用 -> 职工 -> 税款 -> 普通（按比例）-> 劣后（0）", () => {
     const result = calculateClaimsDistribution({
       availableEstate: 1_000_000,
-      bankruptcyCosts: 100_000, // 扣除后一般财产剩 900,000
+      bankruptcyCosts: 100_000, // 担保溢价回流，扣除费用后一般财产剩 1,000,000
       securedCollateralValue: 500_000,
       claims: [
         { creditorName: "银行A", identityCode: "91320100BANK0001", claimNature: "有财产担保债权", confirmedAmount: 400_000 },
@@ -79,21 +80,23 @@ describe("calculateClaimsDistribution · 法定清偿顺位与分平衡", () => 
       bankruptcyCosts: 100_000,
       paidBankruptcyCosts: 100_000,
       unpaidBankruptcyCosts: 0,
-      generalPoolForCreditors: 900_000,
+      generalPoolForCreditors: 1_000_000,
       securedCollateralValue: 500_000,
       securedPoolUsed: 400_000,
       securedCollateralSurplus: 100_000,
+      unmatchedSecuredCollateral: 0,
+      unconfirmed: 0,
       remainingGeneralEstate: 0,
       totalConfirmed: 1_850_000,
-      totalAllocated: 1_300_000, // 400k 担保 + 900k 一般财产
-      totalUnpaid: 550_000,
+      totalAllocated: 1_400_000, // 400k 担保 + 1,000k 一般财产
+      totalUnpaid: 450_000,
     });
 
     const byTier = Object.fromEntries(result.tierSummaries.map((s) => [s.priority_tier, s]));
     expect(byTier["担保优先"]).toMatchObject({ count: 1, confirmed_amount: 400_000, payout_rate_pct: 100, allocated_amount: 400_000, unpaid_amount: 0 });
     expect(byTier["第一顺位·职工"]).toMatchObject({ count: 1, confirmed_amount: 200_000, payout_rate_pct: 100, allocated_amount: 200_000, unpaid_amount: 0 });
     expect(byTier["第二顺位·税款"]).toMatchObject({ count: 1, confirmed_amount: 300_000, payout_rate_pct: 100, allocated_amount: 300_000, unpaid_amount: 0 });
-    expect(byTier["第三顺位·普通"]).toMatchObject({ count: 2, confirmed_amount: 800_000, payout_rate_pct: 50, allocated_amount: 400_000, unpaid_amount: 400_000 });
+    expect(byTier["第三顺位·普通"]).toMatchObject({ count: 2, confirmed_amount: 800_000, payout_rate_pct: 62.5, allocated_amount: 500_000, unpaid_amount: 300_000 });
     expect(byTier["劣后不予分配"]).toMatchObject({ count: 1, confirmed_amount: 150_000, payout_rate_pct: 0, allocated_amount: 0, unpaid_amount: 150_000 });
 
     // 脱敏校验：绝不出现完整证件号
@@ -125,6 +128,9 @@ describe("calculateClaimsDistribution · 法定清偿顺位与分平衡", () => 
       unpaid_amount: 0,
       payout_rate_pct: 100,
     });
+
+    expect(securedRow?.original_secured_payout_rate_pct).toBe(60);
+    expect(securedRow?.note).toContain("占原担保债权清偿率 60.00%");
 
     const hcOrdinary = result.rows.find((r) => r.priority_tier === "第三顺位·普通" && r.creditor_name === "华辰建设");
     expect(hcOrdinary).toMatchObject({
@@ -229,4 +235,83 @@ describe("calculateClaimsDistribution · 法定清偿顺位与分平衡", () => 
       }),
     ).toThrow("非负有限数字");
   });
+});
+
+
+test("管理人报酬在七档边界连续，担保报酬按第 2 条限额的十分之一另算", () => {
+  const boundaries = [
+    [0, 0], [1_000_000, 120_000], [5_000_000, 520_000], [10_000_000, 920_000],
+    [50_000_000, 3_320_000], [100_000_000, 4_820_000], [500_000_000, 8_820_000], [600_000_000, 9_320_000],
+  ] as const;
+  for (const [value, maximum] of boundaries) {
+    const result = calculateAdministratorRemuneration(value, { securedRealizationValue: value });
+    expect(result.maximum).toBe(maximum);
+    expect(result.securedMaximum).toBe(maximum / 10);
+  }
+  const scenario = calculateAdministratorRemuneration(600_000_000, {
+    rates: "scenario", securedRealizationValue: 600_000_000,
+  });
+  expect(scenario.bands.map(({ ratePct }) => ratePct)).toEqual([12, 10, 8, 6, 3, 2, 1]);
+  expect(scenario.maximum).toBe(13_820_000);
+  expect(scenario.securedMaximum).toBe(932_000);
+  expect(calculateAdministratorRemuneration(1_000_000.11).maximum).toBe(120_000.01);
+  expect(() => calculateAdministratorRemuneration(Infinity)).toThrow();
+});
+
+test("逐笔担保优先按标签，再按名册或申报识别信息匹配，溢价与不足分别处理", () => {
+  const result = calculateClaimsDistribution({
+    bankruptcyCosts: 10,
+    assets: [
+      { collateralTag: "房产甲", realizedNetValue: 130, status: "realized" },
+      { collateralTag: "设备乙", realizedNetValue: 60, status: "realized" },
+      { realizedNetValue: 80, status: "realized" },
+      { collateralTag: "待核对", realizedNetValue: 70, status: "realized" },
+      { collateralTag: "设备乙", realizedNetValue: 900, status: "auctioning" },
+    ],
+    securedPools: [{ identityCode: "FIXTURE THIRD", realizedNetValue: 40 }],
+    claims: [
+      { creditorName: "乙", identityCode: "fixture second", claimNature: "secured", collateralTag: "设备乙", confirmedAmount: 150 },
+      { creditorName: "甲", identityCode: "fixture first", claimNature: "secured", collateralTag: "房产甲", confirmedAmount: 100 },
+      { creditorName: "丙", identityCode: "fixture third", claimNature: "secured", confirmedAmount: 50 },
+      { creditorName: "职工", identityCode: "", claimNature: "employee", confirmedAmount: 20 },
+      { creditorName: "供应商", identityCode: "", claimNature: "ordinary", confirmedAmount: 40 },
+    ],
+  });
+  expect(result.totals).toMatchObject({
+    securedCollateralValue: 300,
+    securedPoolUsed: 200,
+    securedCollateralSurplus: 30,
+    unmatchedSecuredCollateral: 70,
+    generalPoolForCreditors: 100,
+    totalAllocated: 300,
+  });
+  expect(result.rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ creditor_name: "乙", priority_tier: "担保优先", original_secured_payout_rate_pct: 40, allocated_amount: 60 }),
+    expect.objectContaining({ creditor_name: "乙", priority_tier: "第三顺位·普通", confirmed_amount: 90, allocated_amount: 51.43 }),
+    expect.objectContaining({ creditor_name: "丙", priority_tier: "担保优先", original_secured_payout_rate_pct: 80, allocated_amount: 40 }),
+    expect.objectContaining({ creditor_name: "职工", priority_tier: "第一顺位·职工", allocated_amount: 20 }),
+  ]));
+});
+
+test("争议债权全额进入分母且分项提存，账户缺失与不予确认分别处理", () => {
+  const ordinary = { creditorName: "测试债权人", identityCode: "fixture party", claimNature: "ordinary", confirmedAmount: 100 };
+  const result = calculateClaimsDistribution({
+    availableEstate: 200, bankruptcyCosts: 0,
+    payoutRosterIds: new Set(["creditor_roster:payee"]),
+    claims: [
+      { ...ordinary, rosterId: "creditor_roster:payee", submissionId: "claim_submission:a", portalStage: "objected", unconfirmedAmount: 75 },
+      { ...ordinary, rosterId: "creditor_roster:payee", submissionId: "claim_submission:b", portalStage: "final" },
+      { ...ordinary, creditorName: "诉讼未决", identityCode: "fixture litigation", portalStage: "litigation_pending" },
+      { ...ordinary, creditorName: "无账户", identityCode: "fixture other" },
+      { ...ordinary, creditorName: "劣后", claimNature: "subordinated" },
+      { ...ordinary, creditorName: "不予确认", confirmedAmount: 0, unconfirmedAmount: 120 },
+    ],
+  });
+  expect(result.rows.map((row) => row.disposition).sort()).toEqual(
+    ["escrow_litigation", "escrow_litigation", "escrow_unclaimed", "payable", "subordinated_zero"],
+  );
+  expect(result.rows.filter((row) => row.allocated_amount === 50)).toHaveLength(4);
+  expect(result.rows.find((row) => row.disposition === "payable")?.submission_ids).toEqual(["claim_submission:b"]);
+  expect(result.rows.find((row) => row.disposition === "subordinated_zero")?.note).toContain("已确认劣后债权");
+  expect(result.totals).toMatchObject({ unconfirmed: 195, totalConfirmed: 500, totalAllocated: 200 });
 });

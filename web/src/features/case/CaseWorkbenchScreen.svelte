@@ -6,20 +6,22 @@
   import ClaimsInterestDialog from "../../components/ClaimsInterestDialog.svelte";
   import ClaimsReconcileDialog from "../../components/ClaimsReconcileDialog.svelte";
   import ClaimsTokenDialog from "../../components/ClaimsTokenDialog.svelte";
+  import DistributionExecutionPanel from "../../components/DistributionExecutionPanel.svelte";
+  import EstateAssetsPanel from "../../components/EstateAssetsPanel.svelte";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { createBrowserNavigate } from "../../lib/browser-navigate";
-  import { casePagePath, caseWorkflowSteps, parseCaseStep, type CaseStepKey } from "../../lib/case-workflow";
+  import { CASE_PROCEDURE_LABELS, convertCaseToLiquidation, liquidationConversionRuling } from "../../lib/bankruptcy-case";
+  import {
+    casePagePath, caseWorkflowSteps, loadCaseWorkflowDetails, parseCaseStep, resolveCaseStep,
+    type CaseStepKey, type CaseStepView, type CaseWorkflowDetails,
+  } from "../../lib/case-workflow";
   import { createCreditorAnnouncementsApi } from "../../lib/creditor-announcements-api";
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../lib/permissions.svelte";
   import { workspacePath } from "../../lib/route";
+  import { getSurreal } from "../../lib/surreal";
   import { getConnectionState, getCurrentWorkspace } from "../../lib/workspace-store.svelte";
   import CaseWorkflowSteps from "./CaseWorkflowSteps.svelte";
 
-  /**
-   * 案件工作台：左栏是按办案顺序排列的步骤，右栏直接展开当前步骤的工具。
-   * 当前步骤记在 URL（?step=&view=）上，刷新或分享链接都回到同一处。
-   * 各工具复用原有组件的页面形态，接口与业务规则不变。
-   */
   let { onopenworkbook }: { onopenworkbook?: (workbookId: string) => void } = $props();
 
   const navigate = createBrowserNavigate(window);
@@ -28,21 +30,45 @@
   const canWrite = $derived(canWriteSharedStructureFn());
   const isAdmin = $derived(workspace?.role === "admin");
 
-  let step = $state<CaseStepKey>("roster");
-  let view = $state<"reconcile" | "interest">("reconcile");
+  let requestedStep = $state<CaseStepKey | null>(null);
+  let view = $state<CaseStepView | null>(null);
   let progress = $state<{ slug: string; value: CreditorCaseProgress } | null>(null);
+  let details = $state<{ slug: string; value: CaseWorkflowDetails } | null>(null);
   let progressError = $state(false);
+  let detailsError = $state(false);
   let reloadTick = $state(0);
+  let rulingRevision = $state(0);
+  let convertAt = $state<"banner" | "outcome" | null>(null);
+  let conversionNumber = $state("");
+  let conversionDate = $state("");
+  let conversionSummary = $state("");
+  let conversionError = $state("");
+  let converting = $state(false);
 
+  const emptyProgress: CreditorCaseProgress = {
+    rosterSize: 0, publishedAnnouncements: 0, latestFilingDeadline: null,
+    externalSubmitted: 0, needsInfo: 0, pendingDecision: 0, publishedDecisions: 0,
+    rosterMeetingCount: 0, openRosterMeetingCount: 0, latestOpenMeeting: null,
+  };
   const currentProgress = $derived(progress && progress.slug === workspace?.slug ? progress.value : null);
-  const steps = $derived(currentProgress ? caseWorkflowSteps(currentProgress) : []);
+  const currentDetails = $derived(details && details.slug === workspace?.slug ? details.value : null);
+  const caseRecord = $derived(currentDetails?.caseRecord ?? null);
+  const steps = $derived(currentProgress || currentDetails
+    ? caseWorkflowSteps(currentProgress ?? emptyProgress, currentDetails ?? undefined) : []);
+  const step = $derived(resolveCaseStep(steps, requestedStep));
   const selected = $derived(steps.find(({ key }) => key === step));
+  const canEditCase = $derived(isAdmin && canWrite);
+  const conversionType = $derived(caseRecord ? liquidationConversionRuling(caseRecord.procedure_type) : undefined);
+  const conversionLabel = $derived(conversionType === "conciliation_to_liquidation"
+    ? "登记法院《终止和解并宣告破产裁定书》并转为破产清算"
+    : "登记法院《终止重整并宣告破产裁定书》并转为破产清算");
   const basePath = $derived(workspace?.slug ? workspacePath(workspace.slug, "case") : "");
 
   function readLocation() {
     const params = new URLSearchParams(window.location.search);
-    step = parseCaseStep(params.get("step"));
-    view = params.get("view") === "interest" ? "interest" : "reconcile";
+    requestedStep = params.has("step") ? parseCaseStep(params.get("step")) : null;
+    const requestedView = params.get("view");
+    view = requestedView === "interest" || requestedView === "tokens" ? requestedView : null;
   }
 
   onMount(() => {
@@ -59,10 +85,18 @@
 
   $effect(() => {
     const slug = workspace?.slug;
-    void step;
+    void requestedStep;
     void reloadTick;
     if (!slug || connectionState !== "open") return;
     const request = new AbortController();
+    void loadCaseWorkflowDetails(getSurreal()).then(
+      (value) => {
+        if (request.signal.aborted) return;
+        details = { slug, value };
+        detailsError = false;
+      },
+      () => { if (!request.signal.aborted) detailsError = true; },
+    );
     void createCreditorAnnouncementsApi(slug).progress(request.signal).then(
       (value) => {
         if (request.signal.aborted) return;
@@ -76,7 +110,7 @@
     return () => request.abort();
   });
 
-  function go(next: CaseStepKey, nextView?: "interest") {
+  function go(next: CaseStepKey, nextView?: CaseStepView) {
     if (!basePath) return;
     navigate(casePagePath(basePath, { step: next, view: nextView }));
   }
@@ -84,34 +118,89 @@
   function openRosterMeetings() {
     if (workspace?.slug) navigate(`${workspacePath(workspace.slug, "meeting")}?roster=1`);
   }
+
+  function openConversion(location: "banner" | "outcome") {
+    convertAt = location;
+    conversionNumber = "";
+    conversionDate = "";
+    conversionSummary = "";
+    conversionError = "";
+  }
+
+  async function convert(event: SubmitEvent) {
+    event.preventDefault();
+    const current = caseRecord;
+    const slug = workspace?.slug;
+    if (!current || !canEditCase || converting) return;
+    converting = true;
+    conversionError = "";
+    try {
+      const conn = getSurreal();
+      await convertCaseToLiquidation(conn, current, {
+        ruling_number: conversionNumber, ruled_at: conversionDate, summary: conversionSummary,
+      });
+      if (workspace?.slug !== slug) return;
+      convertAt = null;
+      reloadTick++;
+      go("assets");
+    } catch (cause) {
+      conversionError = cause instanceof Error && /^(请|案件主档|裁定日期)/u.test(cause.message)
+        ? cause.message : "转清算未完成，请刷新案件主档并核对法院裁定";
+    } finally {
+      converting = false;
+    }
+  }
 </script>
+
+{#snippet conversionForm()}
+  <form class="conversion-form" onsubmit={convert}>
+    <label>裁定文号<input required maxlength="256" bind:value={conversionNumber} /></label>
+    <label>裁定日期<input required type="date" min={caseRecord?.acceptance_date} bind:value={conversionDate} /></label>
+    <label>裁定摘要（选填）<input maxlength="4000" bind:value={conversionSummary} /></label>
+    <p>登记后按清算流程继续办理。债权、职工清单、财产台账与历史会议档案随案保留。</p>
+    {#if conversionError}<p class="head-note" role="alert">{conversionError}</p>{/if}
+    <div class="case-actions">
+      <button type="submit" class="primary-btn" disabled={converting}>登记裁定并转清算</button>
+      <button type="button" class="outline-btn" disabled={converting} onclick={() => { convertAt = null; }}>取消</button>
+    </div>
+  </form>
+{/snippet}
 
 <section class="case-workbench">
   <header class="page-head">
-    <div>
-      <span class="eyebrow">吉吉 · 案件办理</span>
-      <h1>{workspace?.name || workspace?.slug || "案件办理"}</h1>
-    </div>
-    {#if progressError}
-      <p class="head-note" role="status">案件进度暂时读取失败，步骤数字可能不是最新。</p>
+    <h1>{caseRecord?.case_name || workspace?.name || workspace?.slug || "案件办理"}</h1>
+    {#if progressError || detailsError}
+      <p class="head-note" role="status">部分案件进度读取失败。<button type="button" class="outline-btn" onclick={() => reloadTick++}>重试</button></p>
     {/if}
   </header>
+  {#if caseRecord}
+    <div class="case-banner">
+      <div class="case-actions">
+        <strong>{CASE_PROCEDURE_LABELS[caseRecord.procedure_type]}</strong>
+        <span>{caseRecord.case_number || "待登记案号"}</span>
+        {#if caseRecord.acceptance_date}<span>裁定受理 {caseRecord.acceptance_date}</span>{/if}
+        {#if caseRecord.reorg_plan_deadline && (caseRecord.procedure_type === "reorganization" || caseRecord.procedure_type === "pre_reorganization")}
+          <span>草案期限 {caseRecord.reorg_plan_deadline}</span>
+        {/if}
+        {#if caseRecord.bankruptcy_declared_at}<span>宣告破产 {caseRecord.bankruptcy_declared_at}</span>{/if}
+      </div>
+      {#if conversionType && canEditCase}
+        <button type="button" class="outline-btn" disabled={converting} onclick={() => openConversion("banner")}>{conversionLabel}</button>
+        {#if convertAt === "banner"}{@render conversionForm()}{/if}
+      {/if}
+    </div>
+  {/if}
 
   <div class="layout">
     <nav class="steps-col" aria-label="办案步骤">
       {#if steps.length}
-        <CaseWorkflowSteps {steps} variant="nav" selected={step} onselect={(key) => go(key)} />
-      {:else}
+        <CaseWorkflowSteps {steps} variant="nav" selected={step} onselect={(key) => { if (!converting) go(key); }} />
+      {:else if !progressError && !detailsError}
         <p class="muted">正在读取案件进度…</p>
       {/if}
     </nav>
 
     <div class="panel-col">
-      {#if workspace?.slug && connectionState === "open"}
-        {#key workspace.slug}
-          <BankruptcyCasePanel canEdit={isAdmin && canWrite} />
-        {/key}
-      {/if}
       {#if selected}
         <div class="step-intro">
           <h2>{selected.title}</h2>
@@ -119,49 +208,86 @@
         </div>
       {/if}
 
-      {#if step === "roster"}
-        {#if canWrite}
-          <ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} />
-        {:else}
-          <p class="locked" role="status">导入名册需要工作区管理员权限。</p>
-        {/if}
-      {:else if step === "announce" && workspace?.slug}
+      {#if workspace?.slug && connectionState === "open"}
         {#key workspace.slug}
-          <CreditorAnnouncementsDialog layout="page" slug={workspace.slug} onclose={() => go("announce")} />
-        {/key}
-      {:else if step === "collect"}
-        {#if canWrite}
-          <ClaimsTokenDialog layout="page" />
-        {:else}
-          <p class="locked" role="status">签发填报链接需要工作区管理员权限。</p>
-        {/if}
-      {:else if step === "review"}
-        {#if canWrite}
-          <div class="view-tabs" role="tablist" aria-label="审查对账视图">
-            <button type="button" role="tab" aria-selected={view === "reconcile"} onclick={() => go("review")}>并排对账</button>
-            <button type="button" role="tab" aria-selected={view === "interest"} onclick={() => go("review", "interest")}>利息重算</button>
-          </div>
-          {#if view === "interest"}
-            <ClaimsInterestDialog layout="page" />
-          {:else if workspace?.slug}
-            {#key workspace.slug}
-              <ClaimsReconcileDialog layout="page" slug={workspace.slug} />
+          {#if !caseRecord && step !== "roster"}
+            <BankruptcyCasePanel canEdit={canEditCase} onupdated={() => reloadTick++} />
+          {/if}
+          {#if step === "case"}
+            <BankruptcyCasePanel canEdit={canEditCase} expanded section="all" onupdated={() => reloadTick++} />
+          {:else if step === "roster"}
+            <BankruptcyCasePanel canEdit={canEditCase} expanded={Boolean(caseRecord)}
+              section={caseRecord && caseRecord.procedure_type !== "liquidation" ? "employees" : "all"} onupdated={() => reloadTick++} />
+            {#if canWrite}
+              <ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} />
+            {:else}
+              <p class="locked" role="status">导入名册需要工作区管理员权限。</p>
+            {/if}
+          {:else if step === "announce" || step === "collect"}
+            {@const showTokens = step === "collect" || requestedStep === "collect" || view === "tokens"}
+            {#if caseRecord}
+              <div class="view-tabs" role="tablist" aria-label="公告与申报视图">
+                <button type="button" role="tab" aria-selected={!showTokens} onclick={() => go("announce")}>受理公告</button>
+                <button type="button" role="tab" aria-selected={showTokens} onclick={() => go("announce", "tokens")}>填报链接</button>
+              </div>
+            {/if}
+            {#if showTokens}
+              {#if canWrite}
+                <ClaimsTokenDialog layout="page" />
+              {:else}
+                <p class="locked" role="status">签发填报链接需要工作区管理员权限。</p>
+              {/if}
+            {:else}
+              <CreditorAnnouncementsDialog layout="page" slug={workspace.slug} onclose={() => go("announce")} />
+            {/if}
+          {:else if step === "review" || step === "claim-table"}
+            {#if canWrite}
+              {#if step === "review"}
+                <div class="view-tabs" role="tablist" aria-label="审查对账视图">
+                  <button type="button" role="tab" aria-selected={view !== "interest"} onclick={() => go("review")}>并排对账</button>
+                  <button type="button" role="tab" aria-selected={view === "interest"} onclick={() => go("review", "interest")}>利息重算</button>
+                </div>
+              {/if}
+              {#if step === "review" && view === "interest"}
+                <ClaimsInterestDialog layout="page" />
+              {:else}
+                <ClaimsReconcileDialog layout="page" slug={workspace.slug} openCourtBatch={step === "claim-table"} onupdated={() => reloadTick++} />
+              {/if}
+            {:else}
+              <p class="locked" role="status">审查对账需要工作区管理员权限。</p>
+            {/if}
+          {:else if step === "meeting"}
+            <div class="meeting-panel">
+              {#if currentProgress?.latestOpenMeeting}
+                <p>开放中：<strong>{currentProgress.latestOpenMeeting.title}</strong></p>
+              {/if}
+              {#if isAdmin}
+                <button type="button" class="primary-btn" onclick={openRosterMeetings}>进入债权人会议管理</button>
+              {:else}
+                <p class="locked" role="status">安排和主持名册会议需要工作区管理员权限。</p>
+              {/if}
+            </div>
+          {:else if step === "assets"}
+            <EstateAssetsPanel canEdit={canEditCase} onupdated={() => reloadTick++} />
+          {:else if step === "distribution" || step === "payout"}
+            {#key step}
+              <BankruptcyCasePanel canEdit={canEditCase} expanded section="rulings"
+                defaultRuling={step === "distribution" ? "distribution_approval" : "closure"}
+                onupdated={() => { rulingRevision++; reloadTick++; }} />
+              <DistributionExecutionPanel canEdit={canEditCase} slug={workspace.slug}
+                mode={step === "distribution" ? "plan" : "execute"} {rulingRevision} onupdated={() => reloadTick++} />
             {/key}
+          {:else if step === "outcome"}
+            <BankruptcyCasePanel canEdit={canEditCase} expanded section="rulings"
+              defaultRuling={caseRecord?.procedure_type === "conciliation" ? "conciliation_approval" : "reorg_approval"} onupdated={() => reloadTick++} />
+            {#if conversionType && canEditCase}
+              <div class="case-banner">
+                <button type="button" class="outline-btn" disabled={converting} onclick={() => openConversion("outcome")}>{conversionLabel}</button>
+                {#if convertAt === "outcome"}{@render conversionForm()}{/if}
+              </div>
+            {/if}
           {/if}
-        {:else}
-          <p class="locked" role="status">审查对账需要工作区管理员权限。</p>
-        {/if}
-      {:else if step === "meeting"}
-        <div class="meeting-panel">
-          {#if currentProgress?.latestOpenMeeting}
-            <p>开放中：<strong>{currentProgress.latestOpenMeeting.title}</strong></p>
-          {/if}
-          {#if isAdmin}
-            <button type="button" class="primary-btn" onclick={openRosterMeetings}>进入债权人会议管理</button>
-          {:else}
-            <p class="locked" role="status">安排和主持名册会议需要工作区管理员权限。</p>
-          {/if}
-        </div>
+        {/key}
       {/if}
     </div>
   </div>
@@ -177,9 +303,16 @@
     padding: 28px clamp(16px, 3vw, 40px) 48px;
   }
   .page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 8px 16px; }
-  .eyebrow { color: var(--primary); font-size: var(--fs-xs); font-weight: 700; letter-spacing: 0.04em; }
   .page-head h1 { margin: 4px 0 0; color: var(--text-1); font-size: 26px; font-weight: 700; }
   .head-note { margin: 0; color: var(--warning); font-size: var(--fs-sm); }
+  .case-banner { display: grid; gap: 10px; justify-items: start; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  .case-actions { display: flex; gap: 8px 16px; flex-wrap: wrap; align-items: center; }
+  .case-actions span { color: var(--text-2); }
+  .conversion-form { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); width: 100%; }
+  .conversion-form label { display: grid; gap: 4px; }
+  .conversion-form p, .conversion-form .case-actions { grid-column: 1 / -1; margin: 0; }
+  .conversion-form input, .outline-btn { padding: 6px 9px; min-width: 0; font: inherit; color: inherit; border-radius: var(--radius-control); border: 1px solid var(--border-dark); background: var(--surface-2); }
+  .outline-btn { cursor: pointer; }
   .layout { display: grid; grid-template-columns: minmax(220px, 280px) minmax(0, 1fr); gap: 20px; align-items: start; }
   .steps-col {
     position: sticky;

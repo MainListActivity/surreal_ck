@@ -88,13 +88,14 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Test bankruptcy case lifecycle against the company fork
+      - name: Test bankruptcy lifecycle and distribution against the company fork
         env:
           RUN_LOCAL_SURREALDB_TESTS: "1"
           LOCAL_SURREAL_URL: ws://127.0.0.1:18000/rpc
           LOCAL_SURREAL_ROOT_USER: fixture
         run: |
           set -euo pipefail
+          "$SURREAL_BINARY" validate shared/sql/workspace-template/081-estate-assets-and-distribution.surql
           export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
           "$SURREAL_BINARY" start --no-banner --log none --allow-all --bind 127.0.0.1:18000 \
             --user "$LOCAL_SURREAL_ROOT_USER" --pass "$LOCAL_SURREAL_ROOT_PASS" memory >/dev/null 2>&1 &

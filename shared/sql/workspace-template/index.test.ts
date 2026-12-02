@@ -825,8 +825,7 @@ describe("workspace template scripts", () => {
   });
 
   test("080：会议计票设置、名册计票投影及归档字段按顺序追加", async () => {
-    const migration = (await loadTemplateScripts()).at(-1);
-    expect(WORKSPACE_TEMPLATE_VERSION).toBe(80);
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 80);
     expect(migration?.name).toBe("080-roster-meeting-voting-groups.surql");
     const sql = migration?.sql ?? "";
     expect(sql).toContain("DEFINE FIELD IF NOT EXISTS voting_settings ON TABLE roster_meeting");
@@ -835,4 +834,21 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/voting-basis'");
     expect(sql).toContain("legal_result: $row.legal_result");
   });
+  test("081：财产、费用与执行批次继承成员读权限、管理员写权限及网关隔离", async () => {
+    const migration = (await loadTemplateScripts()).at(-1);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBe(81);
+    expect(migration?.name).toBe("081-estate-assets-and-distribution.surql");
+    const sql = migration?.sql ?? "";
+    for (const table of ["estate_asset", "estate_expense", "distribution_batch_item"]) {
+      const permissions = sql.split(`DEFINE TABLE IF NOT EXISTS ${table} SCHEMAFULL PERMISSIONS`)[1]?.split(";")[0];
+      expect(permissions?.match(/IF session::ac\(\) = 'roster_meeting_gateway' \{ false \}/gu)).toHaveLength(2);
+      expect(permissions).toContain("fn::current_user() != NONE AND fn::current_user().disabled_at = NONE");
+      expect(permissions).toContain("fn::current_user().is_admin = true");
+    }
+    expect(sql).toContain("COLUMNS batch_name, line_no UNIQUE");
+    expect(sql).toContain("COLUMNS ruling_id, line_no UNIQUE");
+    expect(sql).toContain("distribution_batch_receipt");
+    expect(sql).toContain("'conciliation_to_liquidation'");
+  });
+
 });

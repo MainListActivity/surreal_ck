@@ -77,7 +77,9 @@ function normalizeClaimItems(input: unknown): ClaimItem[] | null {
     if (!item || typeof item !== "object" || Array.isArray(item)) draftError(`${label}的明细格式有误`);
     const fields = item as Record<string, unknown>;
     if (!isClaimNature(fields.nature)) draftError(`请选择${label}的债权性质`);
+    const collateralTag = optionalText(fields.collateral_tag, `${label}担保物标签`, 256)?.trim();
     return {
+      ...(collateralTag && { collateral_tag: collateralTag }),
       title: optionalText(fields.title, `${label}名称`, 512)?.trim() ?? "",
       nature: fields.nature,
       ...normalizeAmounts(fields, label),

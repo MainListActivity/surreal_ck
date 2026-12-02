@@ -92,13 +92,66 @@ describe("row-analysis agent 模板 instructions", () => {
     });
     await stream.text;
 
-    expect(queriedWorkbooks).toEqual(["workbook:inspection"]);
+    expect(queriedWorkbooks).toEqual(["workbook:inspection", "workbook:inspection"]);
     const prompt = JSON.stringify(modelCalls[0]?.prompt);
     expect(prompt).toContain("这是设备巡检台账");
     expect(prompt).toContain("last_checked_at：最近一次巡检日期");
     expect(prompt).toContain("摘要覆盖巡检日期、复核状态与引用依据");
     expect(prompt).toContain("超期未检与读数异常");
     expect(prompt).toContain("结论必须说明台账事实与模型建议的边界");
+  });
+
+  test("跨表查询注入当前工作簿所有表的工具定位信息与列定义", async () => {
+    const calls: ModelCall[] = [];
+    const model = await createPromptCapturingModel(calls);
+    const sheets = [
+      ["会议表决统计", "ent_poll_summary", "meeting_title", "会议名称", "text"],
+      ["会议逐票明细", "ent_ballots", "vote_weight", "票权金额", "decimal"],
+      ["债权申报", "ent_claim", "reviewed_amount", "审定金额", "decimal"],
+      ["《破产财产分配测算》", "ent_dist", "allocated_amount", "实发金额", "decimal"],
+    ] as const;
+    const session = {
+      async query(sql: string, params: { workbook: unknown }) {
+        expect(String(params.workbook)).toBe("workbook:inspection");
+        if (!sql.includes("FROM sheet")) return [[]];
+        expect(sql).toContain("FROM sheet WHERE workbook = $workbook");
+        expect(sql).toContain("key: $column.key, label: $column.label, field_type:");
+        return [sheets.map(([label, table_name, key, fieldLabel, field_type], index) => ({
+          id: `sheet:schema_${index}`, label, table_name,
+          column_defs: [{ key, label: fieldLabel, field_type, options: ["选项夹具甲"] }],
+          internal_row: "行数据夹具甲",
+        }))];
+      },
+    };
+    const agent = createRowAnalysisAgent(fakeSettings, { model });
+    const stream = await agent.stream("分别汇总四张表的款项", { requestContext: ctxWith(session, selectedRowContext) });
+    await stream.text;
+    const prompt = JSON.stringify(calls[0]?.prompt);
+    expect(prompt).toContain("当前工作簿全表 Schema");
+    for (const [label, tableName, key, fieldLabel, fieldType] of sheets) {
+      expect(prompt).toContain(label);
+      expect(prompt).toContain(tableName);
+      expect(prompt).toContain(key);
+      expect(prompt).toContain(fieldLabel);
+      expect(prompt).toContain(fieldType);
+    }
+    expect(prompt).toContain("sheet:schema_3");
+    expect(prompt).not.toContain("选项夹具甲");
+    expect(prompt).not.toContain("行数据夹具甲");
+  });
+
+  test("Schema 读取失败时仍保留当前工作簿模板提示", async () => {
+    const model = await createPromptCapturingModel([]);
+    const agent = createRowAnalysisAgent(fakeSettings, { model });
+    const session = {
+      async query(sql: string) {
+        if (sql.includes("FROM sheet")) throw new Error("元数据暂不可用");
+        return [[{ row_analysis: { background: "模板背景夹具" } }]];
+      },
+    };
+    const instructions = await agent.getInstructions({ requestContext: ctxWith(session, selectedRowContext) });
+    expect(instructions).toContain("模板背景夹具");
+    expect(instructions).not.toContain("当前工作簿全表 Schema");
   });
 
   test("无领域提示的工作簿继续使用通用行分析，instructions 不含模板内容", async () => {

@@ -351,34 +351,47 @@ export function buildDistributionClaimsFromReconRows(
 ): DistributionClaimInput[] {
   const out: DistributionClaimInput[] = [];
   for (const row of rows) {
-    const creditorName = row.name ?? row.identity_code;
+    const claim = {
+      creditorName: row.name ?? "未命名债权人",
+      identityCode: row.identity_code,
+      rosterId: row.roster_id ?? undefined,
+      submissionId: row.submission_id ?? undefined,
+      portalStage: row.portal_stage,
+    };
     if (row.latest_decision) {
       const allocation = allocateDecisionToItemsCents(row);
-      if (!allocation || allocation.totalConfirmedCents <= 0) continue;
-      if (row.claim_items.length > 0) {
+      if (!allocation) continue;
+      const unconfirmed = row.latest_decision.unconfirmed_amount;
+      if (row.claim_items.length > 0 && allocation.totalConfirmedCents > 0) {
         const decisions = itemDecisionsByIndex(row);
+        const firstConfirmedIndex = allocation.itemCents.findIndex((cents) => cents > 0);
         row.claim_items.forEach((item, index) => {
-          const amount = centsToYuan(allocation.itemCents[index] ?? 0);
-          if (amount <= 0) return;
+          const confirmedAmount = centsToYuan(allocation.itemCents[index] ?? 0);
+          if (confirmedAmount <= 0) return;
+          const decision = decisions.get(index);
+          const nature = adjudicatedNature(item, decision);
+          const waived = nature === "有财产担保债权" && decision?.waived_priority === true;
           out.push({
-            creditorName,
-            identityCode: row.identity_code,
-            claimNature: adjudicatedNature(item, decisions.get(index)),
-            confirmedAmount: amount,
+            ...claim,
+            claimNature: waived ? "普通债权" : nature,
+            collateralTag: decision?.collateral_tag || item.collateral_tag,
+            confirmedAmount,
+            unconfirmedAmount: index === firstConfirmedIndex ? unconfirmed : 0,
           });
         });
       } else {
         out.push({
-          creditorName,
-          identityCode: row.identity_code,
+          ...claim,
           claimNature: "普通债权",
           confirmedAmount: centsToYuan(allocation.totalConfirmedCents),
+          unconfirmedAmount: unconfirmed,
         });
       }
       continue;
     }
 
-    if (!options.includeUnpublished || !row.submission_id) continue;
+    const disputed = row.portal_stage === "objected" || row.portal_stage === "litigation_pending";
+    if ((!options.includeUnpublished && !disputed) || !row.submission_id || row.declared_status === "draft") continue;
     if (row.claim_items.length > 0) {
       for (const item of row.claim_items) {
         const amount = centsToYuan(
@@ -386,26 +399,17 @@ export function buildDistributionClaimsFromReconRows(
         );
         if (amount <= 0) continue;
         out.push({
-          creditorName,
-          identityCode: row.identity_code,
+          ...claim,
           claimNature: mapClaimItemNature(item),
+          collateralTag: item.collateral_tag,
           confirmedAmount: amount,
         });
       }
     } else {
       const fallbackInterest = row.declared_fixed_interest ?? row.calculation?.total_interest ?? 0;
       const fallbackPenalty = row.declared_penalty ?? row.calculation?.penalty_amount ?? 0;
-      const amount = centsToYuan(
-        toCents((row.declared_principal ?? 0) + fallbackInterest + fallbackPenalty),
-      );
-      if (amount > 0) {
-        out.push({
-          creditorName,
-          identityCode: row.identity_code,
-          claimNature: "普通债权",
-          confirmedAmount: amount,
-        });
-      }
+      const amount = centsToYuan(toCents((row.declared_principal ?? 0) + fallbackInterest + fallbackPenalty));
+      if (amount > 0) out.push({ ...claim, claimNature: "普通债权", confirmedAmount: amount });
     }
   }
   return out;
@@ -1017,7 +1021,7 @@ COMMIT TRANSACTION;`,
           identity_hint: row.identity_hint,
           priority_tier: row.priority_tier,
           confirmed_amount: row.confirmed_amount,
-          payout_rate_pct: row.payout_rate_pct,
+          payout_rate_pct: row.original_secured_payout_rate_pct ?? row.payout_rate_pct,
           allocated_amount: row.allocated_amount,
           unpaid_amount: row.unpaid_amount,
           note: row.note,

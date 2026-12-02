@@ -220,7 +220,7 @@ describe("claims-multidim-sync 纯逻辑", () => {
       identity_code: "PUB1",
       name: "已审定债权人",
       claim_items: [
-        { title: "抵押贷款", nature: "secured", principal: 300, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
+        { title: "抵押贷款", nature: "secured", collateral_tag: "抵押物甲", principal: 300, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
         { title: "货款", nature: "ordinary", principal: 100, fixed_interest: 0, penalty: 0, priority_claim: null, note: null },
       ],
       latest_decision: {
@@ -242,8 +242,8 @@ describe("claims-multidim-sync 纯逻辑", () => {
     });
 
     expect(buildDistributionClaimsFromReconRows([published, unpublished])).toEqual([
-      { creditorName: "已审定债权人", identityCode: "PUB1", claimNature: "有财产担保债权", confirmedAmount: 300 },
-      { creditorName: "已审定债权人", identityCode: "PUB1", claimNature: "普通债权", confirmedAmount: 100 },
+      expect.objectContaining({ creditorName: "已审定债权人", identityCode: "PUB1", claimNature: "有财产担保债权", collateralTag: "抵押物甲", confirmedAmount: 300 }),
+      expect.objectContaining({ creditorName: "已审定债权人", identityCode: "PUB1", claimNature: "普通债权", confirmedAmount: 100 }),
     ]);
 
     expect(buildDistributionClaimsFromReconRows([published, unpublished], { includeUnpublished: true })).toHaveLength(3);

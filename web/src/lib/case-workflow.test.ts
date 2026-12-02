@@ -1,6 +1,7 @@
+import { DateTime } from "surrealdb";
 import { expect, test } from "bun:test";
 import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
-import { caseActionTarget, casePagePath, caseWorkflowSteps, parseCaseStep } from "./case-workflow";
+import { caseActionTarget, casePagePath, caseWorkflowSteps, parseCaseStep, resolveCaseStep, type CaseWorkflowDetails } from "./case-workflow";
 
 const empty: CreditorCaseProgress = {
   publishedAnnouncements: 0,
@@ -53,4 +54,39 @@ test("工作台步骤参数与首页跳转目标", () => {
   expect(caseActionTarget("interest")).toEqual({ step: "review", view: "interest" });
   expect(caseActionTarget("tokens")).toEqual({ step: "collect" });
   expect(casePagePath("/w/a/case", { step: "review", view: "interest" })).toBe("/w/a/case?step=review&view=interest");
+});
+
+
+test("重整、预重整、和解与清算各有八步，转换后保留共同进度与旧链接", () => {
+  const progress = { ...empty, rosterSize: 3, publishedAnnouncements: 2, externalSubmitted: 2, publishedDecisions: 2 };
+  const details: CaseWorkflowDetails = {
+    caseRecord: {
+      case_name: "测试案件", case_number: "测试案号", acceptance_date: "2026-01-01",
+      reorg_plan_deadline: "2026-07-01", procedure_type: "reorganization",
+      updated_at: new DateTime("2026-01-01T00:00:00Z"),
+    },
+    employees: 2, publicized: 2, assets: 2, resolvedAssets: 1,
+    openObjections: 1, batchItems: 0, pendingPayouts: 0, rulings: [],
+  };
+  const initial = caseWorkflowSteps(progress, details);
+  expect(initial.map(({ key }) => key)).toEqual(["case", "roster", "announce", "review", "claim-table", "assets", "meeting", "outcome"]);
+  expect(initial[6]?.title).toContain("第82/84条");
+  expect(initial[4]).toMatchObject({ state: "current", metric: "1 笔异议或诉讼未决" });
+  const preReorg = caseWorkflowSteps(progress, { ...details, caseRecord: { ...details.caseRecord!, procedure_type: "pre_reorganization" } });
+  expect(preReorg).toEqual(initial);
+  const conciliation = caseWorkflowSteps(progress, { ...details, caseRecord: { ...details.caseRecord!, procedure_type: "conciliation" } });
+  expect(conciliation).toHaveLength(8);
+  expect(conciliation[6]?.title).toContain("第97条");
+  expect(conciliation.at(-1)?.title).toContain("转清算");
+  const liquidation = caseWorkflowSteps(progress, {
+    ...details,
+    caseRecord: { ...details.caseRecord!, procedure_type: "liquidation" },
+    rulings: ["reorg_to_liquidation"],
+  });
+  expect(liquidation.map(({ key }) => key)).toEqual(["roster", "announce", "review", "claim-table", "meeting", "assets", "distribution", "payout"]);
+  expect(liquidation[0]?.metric).toBe(initial[1]?.metric);
+  expect(liquidation[3]?.metric).toBe(initial[4]?.metric);
+  expect(resolveCaseStep(liquidation, "outcome")).toBe("roster");
+  expect(resolveCaseStep(initial, "collect")).toBe("announce");
+  expect(resolveCaseStep(initial, null)).toBe("case");
 });
