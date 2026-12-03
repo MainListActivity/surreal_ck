@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { untrack } from "svelte";
   import { calculateAdministratorRemuneration, calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
   import { loadBankruptcyCase } from "../lib/bankruptcy-case";
   import { buildDistributionClaimsFromReconRows } from "../lib/claims-multidim-sync";
@@ -12,7 +12,7 @@
   } from "../lib/estate-ledger";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
 
-  let { canEdit, onupdated }: { canEdit: boolean; onupdated?: () => void } = $props();
+  let { canEdit, revision = 0, onupdated }: { canEdit: boolean; revision?: number; onupdated?: () => void } = $props();
   let assets = $state<EstateAsset[]>([]);
   let expenses = $state<EstateExpense[]>([]);
   let creditors = $state<EstateCreditor[]>([]);
@@ -64,7 +64,12 @@
     }
   }
 
-  onMount(() => { void run(reload, "暂时无法读取财产与费用台账"); });
+  let loadedRevision: number | undefined;
+  $effect(() => {
+    if (busy || loadedRevision === revision) return;
+    loadedRevision = revision;
+    untrack(() => { void run(reload, "暂时无法读取财产与费用台账"); });
+  });
 
   function editAsset(row?: EstateAsset) {
     assetDraft = {

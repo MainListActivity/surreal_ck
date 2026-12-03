@@ -1,8 +1,16 @@
+<script module lang="ts">
+  import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { REORG_VOTING_GROUP_LABELS } from "@surreal-ck/shared/roster-polls";
+  import { CASE_PROCEDURE_LABELS, isReorgLiquidationConversion, type ProcedureConversion } from "../lib/bankruptcy-case";
+  import { REORG_DEPOSIT_DISPOSITIONS, REORG_INVESTOR_STATUSES } from "../lib/reorg-execution";
+
+  export { reorgConversionHistory };
+</script>
+
 <script lang="ts">
   import { onMount } from "svelte";
   import { claimIdentityHint, EMPLOYEE_CLAIM_PUBLICITY_LABELS } from "@surreal-ck/shared/claims-portal";
   import {
-    CASE_PROCEDURE_LABELS,
     COURT_RULING_LABELS,
     listCourtRulings,
     listEmployeeClaims,
@@ -83,7 +91,8 @@
   }
 
   function startCase() {
-    caseDraft = caseRecord ? { ...caseRecord } : { case_name: "", procedure_type: "liquidation", require_partner_approval: false };
+    caseDraft = caseRecord ? { ...caseRecord, supplement_fee_standard: caseRecord.supplement_fee_standard ?? "" }
+      : { case_name: "", procedure_type: "liquidation", require_partner_approval: false };
     convertedAt = "";
     conversionRulingNo = "";
   }
@@ -162,6 +171,76 @@
   }
 </script>
 
+{#snippet reorgConversionHistory(conversions: readonly ProcedureConversion[])}
+  {@const history = conversions.filter(isReorgLiquidationConversion)}
+  {#if history.length}
+    <section class="section snapshot" aria-label="重整程序历史表决与转换快照">
+      <h3>重整程序历史表决与转换快照</h3>
+      {#each history as conversion}
+        {@const snapshot = conversion.reorg_snapshot}
+        <details>
+          <summary>{conversion.converted_at} · {CASE_PROCEDURE_LABELS[conversion.from]}转清算{conversion.ruling_number ? ` · ${conversion.ruling_number}` : ""}</summary>
+          {#if snapshot}
+            <div class="snapshot-content">
+              <p>冻结时间 <time datetime={snapshot.captured_at}>{formatBeijingTime(snapshot.captured_at)}（北京时间）</time></p>
+              <div>
+                <h4>名册表决组与职工债权</h4>
+                <ul>
+                  {#each snapshot.group_summaries.groups as group (group.group)}
+                    <li>{REORG_VOTING_GROUP_LABELS[group.group]} · {group.creditor_count} 户 · ¥{group.total_amount.toFixed(4)}</li>
+                  {/each}
+                  <li>已公示职工债权 {snapshot.group_summaries.publicized_employee_claim_count} 笔 · ¥{snapshot.group_summaries.publicized_employee_claim_amount.toFixed(2)}</li>
+                </ul>
+              </div>
+              <div>
+                <h4>职代会决议</h4>
+                <ul>
+                  {#each snapshot.offline_employee_votes as vote}
+                    <li>{vote.meeting_title}{vote.poll_id ? ` · 议题 ${vote.poll_id}` : ""} · {vote.reference ?? "未登记文号"}
+                      · 同意 {vote.approveCount ?? "—"} 人 / ¥{vote.approveAmount?.toFixed(2) ?? "—"}
+                      · 非同意 {vote.nonApproveCount ?? "—"} 人 / ¥{vote.nonApproveAmount?.toFixed(2) ?? "—"}</li>
+                  {:else}<li>无已登记职工线下表决。</li>{/each}
+                </ul>
+              </div>
+              <div>
+                <h4>已开展或闭会的会议</h4>
+                <ul>
+                  {#each snapshot.meetings_summary as meeting}
+                    <li>{meeting.title} · 计划 {formatBeijingTime(meeting.scheduled_at)} · {meeting.status === "closed" ? "已闭会" : "未闭会"}
+                      {meeting.ended_at ? ` · 结束 ${formatBeijingTime(meeting.ended_at)}` : ""}</li>
+                  {:else}<li>无会议记录。</li>{/each}
+                </ul>
+              </div>
+              <div>
+                <h4>转换时的投资人保证金</h4>
+                <p>{snapshot.investor_deposits.count} 家 · 保证金 ¥{snapshot.investor_deposits.total_amount.toFixed(2)} · 已登记罚没 ¥{snapshot.investor_deposits.forfeited_amount.toFixed(2)}</p>
+                <p>{Object.entries(snapshot.investor_deposits.status_counts).map(([status, count]) =>
+                  `${REORG_INVESTOR_STATUSES[status as keyof typeof REORG_INVESTOR_STATUSES]} ${count} 家`).join(" · ")}</p>
+                {#if snapshot.investor_deposits.entries.length}
+                  <div class="table-scroll">
+                    <table aria-label="转换时的投资人保证金">
+                      <thead><tr><th>投资人</th><th>履约状态</th><th>保证金</th><th>处置方式</th><th>处置金额</th><th>关联破产财产</th><th>处置依据</th></tr></thead>
+                      <tbody>
+                        {#each snapshot.investor_deposits.entries as row}
+                          <tr><td>{row.investor_name}</td><td>{REORG_INVESTOR_STATUSES[row.status]}</td><td>¥{row.deposit_amount.toFixed(2)}</td>
+                            <td>{REORG_DEPOSIT_DISPOSITIONS[row.deposit_disposition]}</td><td>¥{row.deposit_disposition_amount.toFixed(2)}</td>
+                            <td>{row.linked_estate_asset_id ?? "—"}</td><td>{row.deposit_disposition_note ?? "—"}</td></tr>
+                        {/each}
+                      </tbody>
+                    </table>
+                  </div>
+                {/if}
+              </div>
+            </div>
+          {:else}
+            <p class="snapshot-content">此次转换未保存重整快照。</p>
+          {/if}
+        </details>
+      {/each}
+    </section>
+  {/if}
+{/snippet}
+
 <details class="case" open={expanded} ontoggle={(event) => {
   if (event.currentTarget.open && !ready) void run(load, "案件资料暂时无法读取");
 }}>
@@ -193,6 +272,7 @@
               <label>{label}<input type="date" bind:value={caseDraft[key]} /></label>
             {/each}
             <label>法院核定管理人报酬（元）<input type="number" min="0" step="0.01" bind:value={caseDraft.court_approved_remuneration} /></label>
+            <label class="wide">逾期补充申报审查费标准（第 56 条）<textarea rows="2" maxlength="500" bind:value={caseDraft.supplement_fee_standard}></textarea></label>
             <label class="choice"><input type="checkbox" bind:checked={caseDraft.require_partner_approval} />债权审查结论须经另一名管理人负责人复核签发</label>
             {#if caseRecord && caseRecord.procedure_type !== caseDraft.procedure_type}
               <label>程序转换日期<input type="date" required bind:value={convertedAt} /></label>
@@ -207,6 +287,7 @@
             <div><dt>债权结论复核签发</dt><dd>{caseRecord.require_partner_approval ? "已启用" : "未启用"}</dd></div>
             {#each dateFields as [key, label] (key)}<div><dt>{label}</dt><dd>{caseRecord[key] || "—"}</dd></div>{/each}
             <div><dt>法院核定管理人报酬</dt><dd>{caseRecord.court_approved_remuneration?.toFixed(2) ?? "待登记"}</dd></div>
+            <div class="wide"><dt>逾期补充申报审查费标准（第 56 条）</dt><dd>{caseRecord.supplement_fee_standard || "待登记"}</dd></div>
           </dl>
         {:else}
           <p>尚未建立案件主档。</p>
@@ -217,6 +298,7 @@
               <li>{conversion.converted_at} · {CASE_PROCEDURE_LABELS[conversion.from]} → {CASE_PROCEDURE_LABELS[conversion.to]}{conversion.ruling_number ? ` · ${conversion.ruling_number}` : ""}</li>
             {/each}
           </ul>
+          {@render reorgConversionHistory(caseRecord.procedure_conversions)}
         {/if}
       </section>
       {/if}
@@ -316,7 +398,7 @@
   .section, .ruling { padding-top: 10px; border-top: 1px solid var(--border); }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
   .facts, .form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 10px; }
-  .form .toolbar { grid-column: 1 / -1; }
+  .form .toolbar, .wide { grid-column: 1 / -1; }
   label { display: grid; gap: 4px; }
   .choice { display: flex; align-items: center; gap: 8px; }
   h3, dl, p { margin: 0; }
@@ -332,4 +414,8 @@
   th { position: sticky; top: 0; background: var(--surface-2); }
   .error { color: var(--danger); }
   .ruling p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .snapshot details { border: 1px solid var(--border); border-radius: var(--radius-control); }
+  .snapshot-content { display: grid; gap: 8px; padding: 0 12px 12px; overflow-wrap: anywhere; }
+  .snapshot-content h4 { margin: 0 0 4px; }
+  .snapshot-content ul { margin: 0; padding-left: 20px; }
 </style>
