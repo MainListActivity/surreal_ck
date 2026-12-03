@@ -27,6 +27,17 @@ export const DEVICE_ERROR_MESSAGES: Record<DeviceError, string> = {
   unknown: "无法打开设备",
 };
 
+/** 开启某个设备失败时给用户看的完整提示：没有设备、被占用和没给权限要分开说，否则用户会白查权限。 */
+export function deviceErrorText(error: unknown, device: string): string {
+  switch (classifyDeviceError(error)) {
+    case "denied": return `无法开启${device}：浏览器没有允许使用${device}，请在地址栏左侧的站点设置中允许后重试。`;
+    case "not-found": return `无法开启${device}：这台设备上没有检测到可用的${device}，请连接${device}或检查系统声音/设备设置后重试。`;
+    case "busy": return `无法开启${device}：${device}正被其他应用占用，请关闭占用它的应用后重试。`;
+    case "unsupported": return `无法开启${device}：当前浏览器不支持，请换用最新版 Chrome、Edge 或 Safari。`;
+    default: return `无法开启${device}，请检查设备连接、浏览器权限，以及主持人是否已允许你使用${device}。`;
+  }
+}
+
 export type LocalMediaListener = (source: MeetingSource, track: MediaStreamTrack | null) => void;
 
 export class LocalMedia {
