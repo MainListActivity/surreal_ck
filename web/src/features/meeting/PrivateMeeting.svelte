@@ -13,6 +13,7 @@
     type MeetingTranscriptLive, transcriptStreamUrl,
   } from "../../lib/meeting/sfu";
   import { MeetingTranscriber } from "../../lib/meeting/meeting-transcriber";
+  import { deviceErrorText } from "../../lib/meeting/local-media";
   import { TranscriptSocket } from "../../lib/meeting/transcript-socket";
   import { transcriptToText } from "../../lib/meeting/transcript-text";
   import { MeetingNoteRecorder } from "../../lib/meeting/meeting-note-recorder";
@@ -452,8 +453,8 @@
         if (kind === "mic") await local.setMicrophoneEnabled(!mic);
         if (kind === "camera") await local.setCameraEnabled(!camera);
         if (kind === "screen") await local.setScreenShareEnabled(!screen, role === "cohost" ? { audio: false } : undefined);
-      } catch {
-        throw new Error("无法启用设备，请检查浏览器权限及主持人授权");
+      } catch (failure) {
+        throw new Error(deviceErrorText(failure, kind === "mic" ? "麦克风" : kind === "camera" ? "摄像头" : "屏幕共享"));
       } finally {
         if (room === current) {
           syncDevices(current);

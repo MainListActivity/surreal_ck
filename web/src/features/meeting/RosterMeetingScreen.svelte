@@ -21,6 +21,7 @@
   import { connectRosterStream, rosterCookieOnStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
   import { watchMicLevel } from "../../lib/meeting/mic-level";
+  import { deviceErrorText } from "../../lib/meeting/local-media";
 
   let initialProps: ReturnType<typeof parseRosterInvitation> = $props();
   let turnstileToken = $state("");
@@ -259,8 +260,8 @@
         mic = current.localParticipant.isMicrophoneEnabled;
         if (mic) meterMicrophone(current);
       }
-    } catch {
-      if (room === current && canSpeak) error = "无法开启麦克风，请检查浏览器权限。";
+    } catch (failure) {
+      if (room === current && canSpeak) error = deviceErrorText(failure, "麦克风");
     } finally {
       micBusy = false;
     }
