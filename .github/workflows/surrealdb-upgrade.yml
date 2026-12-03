@@ -183,7 +183,7 @@ jobs:
           done
           curl --fail --silent --show-error http://127.0.0.1:18080/capabilities > surrealdb-target-capabilities.json
           jq -e --arg engine "$STORAGE_ENGINE" \
-            '(.fork.release | IN("4.0.1-native-quota.1", "4.0.1-native-quota.2")) and .manifest_revision == "native-quota-v2.0"
+            '(.fork.release | IN("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3")) and .manifest_revision == "native-quota-v2.0"
              and .storage.backend == $engine and .storage.ready == true and .storage.storage_version == 32772
              and .storage.marker.upstream_storage_major == 4 and .storage.marker.migration_state == "clean"' \
             surrealdb-target-capabilities.json >/dev/null
