@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { classifyDeviceError, LocalMedia, type MediaDevicesLike } from "./local-media";
+import { classifyDeviceError, deviceErrorText, LocalMedia, type MediaDevicesLike } from "./local-media";
 
 class FakeTrack extends EventTarget {
   readyState: "live" | "ended" = "live";
@@ -71,4 +71,13 @@ describe("本地设备生命周期", () => {
     expect(classifyDeviceError({ name: "NotReadableError" })).toBe("busy");
     expect(classifyDeviceError(new Error("x"))).toBe("unknown");
   });
+});
+
+test("开麦失败提示按原因区分：没有设备不再提示检查权限", () => {
+  const failure = (name: string) => Object.assign(new Error(name), { name });
+  expect(deviceErrorText(failure("NotFoundError"), "麦克风")).toContain("没有检测到可用的麦克风");
+  expect(deviceErrorText(failure("NotFoundError"), "麦克风")).not.toContain("权限");
+  expect(deviceErrorText(failure("NotAllowedError"), "麦克风")).toContain("浏览器没有允许使用麦克风");
+  expect(deviceErrorText(failure("NotReadableError"), "摄像头")).toContain("被其他应用占用");
+  expect(deviceErrorText(new Error("publish denied"), "屏幕共享")).toContain("主持人是否已允许");
 });
