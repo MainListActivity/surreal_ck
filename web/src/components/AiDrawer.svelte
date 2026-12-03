@@ -45,6 +45,11 @@
     summarizeCitationStates,
   } from "../lib/citation-status";
   import { buildReportMarkdown, downloadReportMarkdown } from "../lib/research-export";
+  import {
+    createProductFeedbackSender,
+    formatFeedbackReceiptReply,
+    isExplicitProductFeedback,
+  } from "../lib/product-feedback";
   import { citationStatusReasonLabel, type CitationStatusEntry } from "@surreal-ck/shared";
   import {
     aiAllowanceBucketKindLabels,
@@ -95,6 +100,12 @@
 
   let drawerState: AiDrawerState = $state(emptyState());
   let prompt: string = $state("");
+  let promptInput: HTMLTextAreaElement | undefined = $state();
+  let feedbackMode = $state(false);
+  let feedbackContact = $state("");
+  let feedbackSending = $state(false);
+  let feedbackError = $state<string | null>(null);
+  const productFeedbackSender = createProductFeedbackSender();
   let jijiSleeping = $state(false);
   let jijiCompleted = $state(false);
   let wasSending = false;
@@ -104,10 +115,10 @@
   let composerMode: "chat" | "resource-search" = $state("chat");
 
   const jijiState: JijiState = $derived.by(() => {
-    if (drawerState.sendError) return "error";
+    if (drawerState.sendError || feedbackError) return "error";
     if (drawerState.pendingIntents.some((item) => !item.dismissed) || drawerState.progressHint) return "analyzing";
     if (drawerState.sending && drawerState.activeRun) return "thinking";
-    if (drawerState.sending || prompt.trim()) return "listening";
+    if (drawerState.sending || feedbackSending || prompt.trim()) return "listening";
     if (jijiCompleted) return "done";
     if (jijiSleeping) return "sleeping";
     return "idle";
@@ -396,11 +407,33 @@
     presentAiQuickTasks(currentTemplate, currentTemplateSheetKey, getCurrentWorkspace()?.role),
   );
 
+  function openFeedback(): void {
+    feedbackMode = true;
+    composerMode = "chat";
+    promptInput?.focus();
+  }
+
   async function sendPrompt(): Promise<void> {
     const next = prompt;
-    const context = contextSnapshot();
-    if (!next.trim() || !session.canSendMessage()) return;
-    const sending = session.sendMessage(next, context, { composerMode });
+    if (!next.trim() || feedbackSending || drawerState.sending) return;
+    if (feedbackMode || (composerMode === "chat" && isExplicitProductFeedback(next))) {
+      feedbackSending = true;
+      feedbackError = null;
+      try {
+        const receipt = await productFeedbackSender.submit({ text: next, contact: feedbackContact });
+        session.appendLocalExchange(next, formatFeedbackReceiptReply(receipt.id));
+        prompt = "";
+        showJijiDone();
+      } catch (error) {
+        feedbackMode = true;
+        feedbackError = error instanceof Error ? error.message : "提交失败，请稍后重试。";
+      } finally {
+        feedbackSending = false;
+      }
+      return;
+    }
+    if (!session.canSendMessage()) return;
+    const sending = session.sendMessage(next, contextSnapshot(), { composerMode });
     prompt = "";
     await sending;
   }
@@ -506,7 +539,7 @@
         {#each templateQuickTasks as action (action.task.key)}
           <button
             type="button"
-            disabled={action.disabled}
+            disabled={action.disabled || feedbackSending}
             title={action.permissionMessage ?? action.task.label}
             onclick={() => void submitAiQuickTask(action, session, contextSnapshot)}
           >
@@ -515,18 +548,20 @@
             {#if action.permissionMessage}<small>{action.permissionMessage}</small>{/if}
           </button>
         {/each}
+        <button type="button" disabled={feedbackSending} onclick={openFeedback}><span>提意见</span></button>
       </div>
     {:else}
       <div class="quick-actions">
-        <button type="button" onclick={() => useExample("打开工作簿 X")}>
+        <button type="button" disabled={feedbackSending} onclick={() => useExample("打开工作簿 X")}>
           <Sheet size={14} />工作簿
         </button>
-        <button type="button" onclick={() => useExample("查找当前数据")}>
+        <button type="button" disabled={feedbackSending} onclick={() => useExample("查找当前数据")}>
           <Search size={14} />查找
         </button>
-        <button type="button" onclick={() => useExample("根据当前数据创建统计图表")}>
+        <button type="button" disabled={feedbackSending} onclick={() => useExample("根据当前数据创建统计图表")}>
           <Coins size={14} />图表
         </button>
+        <button type="button" disabled={feedbackSending} onclick={openFeedback}>提意见</button>
       </div>
     {/if}
 
@@ -692,6 +727,7 @@
         {#if allowance.expired > 0}· 已过期 {allowance.expired}{/if}
         {#if allowance.available < allowance.quote.amount}
           <span class="allowance-low">额度不足</span>
+          <button type="button" class="feedback-link" disabled={feedbackSending} onclick={openFeedback}>切到吉吉客服提意见</button>
         {/if}
         {#if allowance.notices[0]}
           <span class="allowance-notice">{allowance.notices[0].message}</span>
@@ -729,24 +765,50 @@
       </details>
     {/if}
     <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendPrompt(); }}>
+      {#if feedbackMode}
+        <div class="feedback-info">
+          <span>吉吉客服模式：直接发送产品建议或问题反馈，免 AI 额度直达研发团队</span>
+          <input bind:value={feedbackContact} maxlength="200" placeholder="联系方式（微信/手机/邮箱，可选）" aria-label="联系方式（可选）" disabled={feedbackSending} />
+        </div>
+      {/if}
+      {#if feedbackError}<p class="send-error" role="alert">{feedbackError}</p>{/if}
       <textarea
+        bind:this={promptInput}
         bind:value={prompt}
         rows="3"
-        placeholder={composerMode === "resource-search" ? "输入要在资源库检索的问题" : "输入消息"}
-        disabled={drawerState.sending && !!drawerState.activeRun}
+        placeholder={feedbackMode ? "输入产品建议、改进意见或问题反馈（回车发送，Shift+Enter 换行）" : composerMode === "resource-search" ? "输入要在资源库检索的问题" : "输入消息"}
+        disabled={feedbackSending || (drawerState.sending && !!drawerState.activeRun)}
+        onkeydown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            void sendPrompt();
+          }
+        }}
       ></textarea>
       <div class="composer-actions">
         <button
           type="button"
           class="mode-btn"
+          disabled={feedbackSending}
           class:active={composerMode === "resource-search"}
           aria-pressed={composerMode === "resource-search"}
-          onclick={() => { composerMode = composerMode === "resource-search" ? "chat" : "resource-search"; }}
+          onclick={() => {
+            composerMode = composerMode === "resource-search" ? "chat" : "resource-search";
+            if (composerMode === "resource-search") feedbackMode = false;
+          }}
         >
           搜索资源
         </button>
-        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending}>
-          <Send size={14} color="#fff" />{drawerState.sending ? "发送中" : "发送"}
+        <button
+          type="button"
+          class="mode-btn"
+          disabled={feedbackSending}
+          class:active={feedbackMode}
+          aria-pressed={feedbackMode}
+          onclick={() => { if (feedbackMode) feedbackMode = false; else openFeedback(); }}
+        >提意见</button>
+        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending}>
+          <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? "发送中" : feedbackMode ? "发送意见" : "发送"}
         </button>
       </div>
     </form>
@@ -805,7 +867,7 @@
 
   .quick-actions {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(70px, 1fr));
     gap: 8px;
     padding: 12px 18px;
     border-bottom: 1px solid var(--border);
@@ -1094,6 +1156,37 @@
     padding: 6px 18px 0;
     color: var(--text-3);
     font-size: 12px;
+  }
+
+  .feedback-info {
+    display: grid;
+    gap: 7px;
+    color: var(--text-2);
+    font-size: 12px;
+    line-height: 1.45;
+  }
+
+  .feedback-info input {
+    min-width: 0;
+    padding: 7px 9px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-1);
+    font: inherit;
+  }
+
+  .feedback-link {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--primary);
+    cursor: pointer;
+    font: inherit;
+  }
+
+  .allowance-line {
+    flex-wrap: wrap;
   }
 
   .allowance-line .allowance-low {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
@@ -634,6 +635,8 @@
   {#if error}<p role="alert">{error}</p>{/if}
   {#if syncError}<p role="alert">{syncError}</p>{/if}
 </main>
+
+<JijiSupportWidget />
 
 <style>
   /* 外部参会页：与债权申报门户同一视觉语言；原生控件外观来自 app.css 的 .ui-native。 */
