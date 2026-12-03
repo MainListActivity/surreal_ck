@@ -33,3 +33,8 @@ test("Markdown：核对清单紧跟概述，时间按北京时间；旧版纪要
   const legacy = meetingNoteMarkdown({ ...note, minutes: { ...note.minutes!, checks: undefined } }, []);
   expect(legacy).toContain("## 需人工核对\n\n- 录音中段有中断");
 });
+
+test("工作日期限在待办表里直接提示未扣节假日", () => {
+  expect(dueLabel({ due: "2026-12-14", dueSaid: "七个工作日内" })).toBe("2026年12月14日（按周一至周五推算、未扣节假日，原话「七个工作日内」）");
+  expect(dueLabel({ due: "2026-12-10", dueSaid: "会后七日内" })).toBe("2026年12月10日（推算，原话「会后七日内」）");
+});
