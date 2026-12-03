@@ -1,40 +1,96 @@
 ---
-import { TRIAL_PATH } from "@surreal-ck/shared/public-entry";
-import DocumentLayout from "../layouts/DocumentLayout.astro";
+/**
+ * 试用（中文）/ 早期体验（英文）申请表单。字段与服务端 trial-request 校验一致，
+ * 使用场景取自共享的 TRIAL_SCENES。
+ */
+import { TRIAL_PATH, TRIAL_SCENES } from "@surreal-ck/shared/public-entry";
+import type { Locale } from "../i18n/locales";
 
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
 const sitekey = import.meta.env.PUBLIC_TURNSTILE_SITEKEY?.trim();
 const endpoint = new URL(TRIAL_PATH, import.meta.env.PUBLIC_TRIAL_API_ORIGIN || "https://l.maplayer.top").href;
-const scenes = ["破产债权管理", "外部协作者门户", "保密日常协同", "债权人会议"];
+const scenes = TRIAL_SCENES[locale];
+
+const copy = {
+  zh: {
+    intro: "提交后由运营人员审核，通过后可开通七日 Pro 试用。请勿填写案件资料或当事人信息。",
+    organization: "机构名称",
+    name: "联系人",
+    contact: "联系方式（电话或邮箱）",
+    legend: "使用场景（至少选一项）",
+    privacy: "联系方式用于处理本次申请。",
+    privacyLink: { label: "查看隐私政策", href: "/zh/privacy/" },
+    submit: "提交申请",
+    unavailable: "在线申请暂不可用。已受邀的机构可联系邀请人开通试用。",
+    humanCheck: "请先完成人机验证。",
+    submitting: "正在提交申请…",
+    failed: "提交失败，请重新验证后再试。",
+    received: "已收到申请。回执号：{receipt}",
+    unknown: "暂时无法确认提交结果，请重新验证后重试。",
+  },
+  en: {
+    intro: "Tell us about your firm and what you'd like to use Jiji for. We review every request and will contact you about early access. Please don't include client or matter information.",
+    organization: "Organization",
+    name: "Contact person",
+    contact: "Email or phone",
+    legend: "What are you interested in? (choose at least one)",
+    privacy: "We use your contact details only to respond to this request.",
+    privacyLink: { label: "Privacy Policy", href: "/legal/privacy/" },
+    submit: "Request early access",
+    unavailable: "Online requests are temporarily unavailable. Please try again later.",
+    humanCheck: "Please complete the security check first.",
+    submitting: "Sending your request…",
+    failed: "We couldn't submit your request. Please complete the security check again and retry.",
+    received: "Request received. Reference: {receipt}",
+    unknown: "We couldn't confirm your submission. Please complete the security check again and retry.",
+  },
+}[locale];
 ---
-<DocumentLayout title="申请机构试用">
-  <p>提交后由运营人员审核，通过后可开通七日 Pro 试用。请勿填写案件资料或当事人信息。</p>
-  {sitekey ? (
-    <form id="trial-request" data-sitekey={sitekey} data-endpoint={endpoint}>
-      <label>机构名称 <input name="organization" required maxlength="100" autocomplete="organization" /></label>
-      <label>联系人 <input name="name" required maxlength="50" autocomplete="name" /></label>
-      <label>联系方式（电话或邮箱） <input name="contact" required minlength="3" maxlength="120" /></label>
-      <fieldset>
-        <legend>使用场景（至少选一项）</legend>
-        {scenes.map(scene => <label><input name="scenes" type="checkbox" value={scene} /> {scene}</label>)}
-      </fieldset>
-      <p>联系方式用于处理本次申请。<a href="/privacy/">查看隐私政策</a></p>
-      <div data-turnstile></div>
-      <button type="submit" disabled>提交申请</button>
-      <p role="status" aria-live="polite" data-result></p>
-    </form>
-  ) : <p>在线申请暂不可用。已受邀的机构可联系邀请人开通试用。</p>}
-</DocumentLayout>
+<p>{copy.intro}</p>
+{sitekey ? (
+  <form
+    id="trial-request"
+    data-sitekey={sitekey}
+    data-endpoint={endpoint}
+    data-locale={locale}
+    data-msg-human-check={copy.humanCheck}
+    data-msg-submitting={copy.submitting}
+    data-msg-failed={copy.failed}
+    data-msg-received={copy.received}
+    data-msg-unknown={copy.unknown}
+  >
+    <label>{copy.organization} <input name="organization" required maxlength="100" autocomplete="organization" /></label>
+    <label>{copy.name} <input name="name" required maxlength="50" autocomplete="name" /></label>
+    <label>{copy.contact} <input name="contact" required minlength="3" maxlength="120" /></label>
+    <fieldset>
+      <legend>{copy.legend}</legend>
+      {scenes.map(scene => <label><input name="scenes" type="checkbox" value={scene} /> {scene}</label>)}
+    </fieldset>
+    <p>{copy.privacy}<a href={copy.privacyLink.href}>{copy.privacyLink.label}</a></p>
+    <div data-turnstile></div>
+    <button type="submit" disabled>{copy.submit}</button>
+    <p role="status" aria-live="polite" data-result></p>
+  </form>
+) : <p>{copy.unavailable}</p>}
 
 <script>
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import { mountTurnstile } from "@surreal-ck/shared/turnstile-widget";
-  import { invalidTrialFields, summarizeTrialErrors, validateTrialDraft, type TrialField } from "../scripts/trial-validation";
+  import { TRIAL_MESSAGES, invalidTrialFields, summarizeTrialErrors, validateTrialDraft, type TrialField } from "../scripts/trial-validation";
 
   const form = document.querySelector<HTMLFormElement>("#trial-request");
   const widget = form?.querySelector<HTMLElement>("[data-turnstile]");
   const message = form?.querySelector<HTMLElement>("[data-result]");
   const button = form?.querySelector<HTMLButtonElement>("button");
   const { sitekey, endpoint } = form?.dataset ?? {};
+  // 文案随页面语言由组件通过 data-* 传入；英文页不直接显示服务端返回的中文错误信息。
+  const locale = form?.dataset.locale === "en" ? "en" : "zh";
+  const messages = TRIAL_MESSAGES[locale];
+  const text = (key: string): string => form?.dataset[key] ?? "";
   if (form && widget && message && button && sitekey && endpoint) {
     // 由脚本接管校验：浏览器原生必填提示是英文。脚本未加载时仍保留原生约束兜底。
     form.noValidate = true;
@@ -50,7 +106,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
       };
     };
     const applyErrors = (fields: readonly TrialField[]): TrialField[] => {
-      const errors = validateTrialDraft(readDraft());
+      const errors = validateTrialDraft(readDraft(), messages);
       for (const field of fields) {
         const control = fieldControl(field);
         const error = errors[field] ?? "";
@@ -58,7 +114,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
         if (field === "scenes") form.querySelector("fieldset")?.toggleAttribute("aria-invalid", Boolean(error));
         else control?.toggleAttribute("aria-invalid", Boolean(error));
       }
-      message.textContent = summarizeTrialErrors(errors);
+      message.textContent = summarizeTrialErrors(errors, messages);
       return invalidTrialFields(errors);
     };
     let validated = false;
@@ -86,7 +142,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
         return;
       }
       if (!token) {
-        message.textContent = "请先完成人机验证。";
+        message.textContent = text("msgHumanCheck");
         return;
       }
       const draft = readDraft();
@@ -103,7 +159,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
       }
       busy = true;
       button.disabled = true;
-      message.textContent = "正在提交申请…";
+      message.textContent = text("msgSubmitting");
       try {
         const response = await fetch(endpoint, {
           method: "POST", credentials: "omit",
@@ -113,15 +169,15 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
         });
         const body = await response.json().catch(() => null) as { receipt?: string; error?: { message?: string } } | null;
         if (response.status !== 202 || !body?.receipt) {
-          message.textContent = body?.error?.message ?? "提交失败，请重新验证后再试。";
+          message.textContent = (locale === "zh" ? body?.error?.message : undefined) ?? text("msgFailed");
           return;
         }
         accepted = true;
         form.reset();
         challenge.remove();
-        message.textContent = `已收到申请。回执号：${body.receipt}`;
+        message.textContent = text("msgReceived").replace("{receipt}", body.receipt);
       } catch {
-        message.textContent = "暂时无法确认提交结果，请重新验证后重试。";
+        message.textContent = text("msgUnknown");
       } finally {
         busy = false;
         if (!accepted) challenge.reset();

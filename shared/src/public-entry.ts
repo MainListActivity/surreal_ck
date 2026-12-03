@@ -7,6 +7,12 @@ export const PUBLIC_ACTION = {
 } as const;
 
 export const TRIAL_PATH = "/api/public/trial-request";
+/** 官网试用 / 早期体验申请可选的使用场景；前端表单与服务端校验共用。 */
+export const TRIAL_SCENES = {
+  zh: ["破产债权管理", "外部协作者门户", "保密日常协同", "债权人会议"],
+  en: ["Private Cloud deployment", "Shared data workspace", "Meetings & transcription", "AI research assistant"],
+} as const;
+export const TRIAL_SCENE_VALUES = [...TRIAL_SCENES.zh, ...TRIAL_SCENES.en] as const;
 export const ROSTER_VERIFY_PATH = "/api/meeting/roster/verify";
 export const ROSTER_VERIFY_MAX_BYTES = 8192;
 export const MEETING_GUEST_MAX_BYTES = 110_000;

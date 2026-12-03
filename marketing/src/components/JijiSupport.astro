@@ -1,25 +1,44 @@
 ---
 import JijiLogo from "./JijiLogo.astro";
+import { chromeCopy } from "../i18n/chrome";
+import type { Locale } from "../i18n/locales";
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const t = chromeCopy[locale].support;
 ---
 
-<div class="support" data-jiji-support>
-  <section class="dialog" role="dialog" aria-label="吉吉客服" hidden>
+<div
+  class="support"
+  data-jiji-support
+  data-msg-invalid={t.invalid}
+  data-msg-network={t.network}
+  data-msg-too-frequent={t.tooFrequent}
+  data-msg-failed={t.failed}
+  data-msg-receipt={t.receipt}
+  data-msg-send={t.send}
+  data-msg-sending={t.sending}
+>
+  <section class="dialog" role="dialog" aria-label={t.dialogLabel} hidden>
     <header>
       <JijiLogo variant="glyph" size={32} />
-      <strong>吉吉客服 · 意见反馈</strong>
-      <button class="close" type="button" aria-label="关闭吉吉客服">×</button>
+      <strong>{t.title}</strong>
+      <button class="close" type="button" aria-label={t.close}>×</button>
     </header>
     <div class="messages" aria-live="polite">
-      <p class="bubble assistant">你好！我是吉吉客服。使用中遇到任何不便或有改进建议，直接发消息给我即可，研发团队会定期查看整理。</p>
+      <p class="bubble assistant">{t.greeting}</p>
     </div>
     <form>
-      <input name="contact" aria-label="联系方式（可选）" maxlength="200" placeholder="联系方式（微信/手机/邮箱，可选）" />
-      <textarea name="text" aria-label="产品建议或问题反馈" maxlength="6000" placeholder="输入产品建议或问题反馈（回车发送，Shift+Enter 换行）" required></textarea>
+      <input name="contact" aria-label={t.contactLabel} maxlength="200" placeholder={t.contactPlaceholder} />
+      <textarea name="text" aria-label={t.textLabel} maxlength="6000" placeholder={t.textPlaceholder} required></textarea>
       <p class="error" role="status"></p>
-      <div class="form-footer"><small>仅提交你发送的消息与脱敏页面路径，不读取页面填报数据</small><button class="send" type="submit">发送意见</button></div>
+      <div class="form-footer"><small>{t.privacyNote}</small><button class="send" type="submit">{t.send}</button></div>
     </form>
   </section>
-  <button class="launcher" type="button" aria-expanded="false"><JijiLogo variant="glyph" size={32} /><span>吉吉客服</span></button>
+  <button class="launcher" type="button" aria-expanded="false"><JijiLogo variant="glyph" size={32} /><span>{t.launcher}</span></button>
 </div>
 
 <script>
@@ -27,7 +46,7 @@ import JijiLogo from "./JijiLogo.astro";
 </script>
 
 <style>
-  .support { position: fixed; right: 22px; bottom: 22px; z-index: 100; font-family: "Noto Sans SC", sans-serif; }
+  .support { position: fixed; right: 22px; bottom: 22px; z-index: 100; font-family: var(--font-sans); }
   .launcher { display: flex; height: 48px; align-items: center; gap: 7px; margin-left: auto; padding: 0 16px 0 8px; border: 1px solid #f5c54238; border-radius: 999px; background: #161513; color: #fff; box-shadow: 0 12px 28px #1615133d; cursor: pointer; font-size: 13px; font-weight: 650; }
   .launcher:hover { background: #302e29; }
   .dialog { display: flex; width: min(360px, calc(100vw - 32px)); height: min(500px, calc(100dvh - 100px)); flex-direction: column; margin-bottom: 12px; overflow: hidden; border: 1px solid #e5ded1; border-radius: 18px; background: #fffdf8; color: #161513; box-shadow: 0 12px 38px #16151338; }

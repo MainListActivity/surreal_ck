@@ -1,12 +1,16 @@
 ---
 import { Lock, X } from "@lucide/astro";
 import Brand from "./Brand.astro";
+import { chromeCopy } from "../i18n/chrome";
+import type { Locale } from "../i18n/locales";
 
 interface Props {
+  locale: Locale;
   appUrl: string;
 }
 
-const { appUrl } = Astro.props;
+const { locale, appUrl } = Astro.props;
+const t = chromeCopy[locale].login;
 ---
 
 <dialog
@@ -14,11 +18,12 @@ const { appUrl } = Astro.props;
   data-login-dialog
   data-app-url={appUrl}
   data-state="loading"
-  aria-label="登录吉吉"
+  data-frame-title={t.frameTitle}
+  aria-label={t.dialogLabel}
 >
   <div class="dlg-head">
-    <Brand />
-    <button type="button" class="dlg-close" data-dialog-close aria-label="关闭">
+    <Brand locale={locale} />
+    <button type="button" class="dlg-close" data-dialog-close aria-label={t.close}>
       <X size={18} />
     </button>
   </div>
@@ -30,10 +35,10 @@ const { appUrl } = Astro.props;
       <span class="sk sk-field"></span>
       <span class="sk sk-button"></span>
       <p class="dlg-slow" data-region="slow" hidden>
-        加载较慢？
-        <a href={appUrl}>在新页面登录</a>
-        或
-        <button type="button" data-action="retry">重试</button>
+        {t.slow}
+        <a href={appUrl}>{t.openInNewPage}</a>
+        {t.or}
+        <button type="button" data-action="retry">{t.retry}</button>
       </p>
     </div>
 
@@ -41,22 +46,22 @@ const { appUrl } = Astro.props;
 
     <div class="dlg-success" data-region="success">
       <span class="dlg-check" aria-hidden="true">✓</span>
-      <p class="dlg-success-title">登录成功</p>
-      <p class="dlg-success-sub">正在进入工作空间…</p>
+      <p class="dlg-success-title">{t.successTitle}</p>
+      <p class="dlg-success-sub">{t.successSub}</p>
     </div>
 
     <div class="dlg-error" data-region="error">
       <p class="dlg-error-msg" data-error-message></p>
       <div class="dlg-error-actions">
-        <button type="button" class="dlg-btn" data-action="retry">重试</button>
-        <a class="dlg-btn-secondary" href={appUrl}>在新页面登录</a>
+        <button type="button" class="dlg-btn" data-action="retry">{t.retry}</button>
+        <a class="dlg-btn-secondary" href={appUrl}>{t.openInNewPage}</a>
       </div>
     </div>
   </div>
 
   <div class="dlg-foot">
-    <span class="dlg-secure"><Lock size={12} /> 由 ma_hono 安全认证</span>
-    <a class="dlg-external" href={appUrl}>在新页面打开</a>
+    <span class="dlg-secure"><Lock size={12} /> {t.secure}</span>
+    <a class="dlg-external" href={appUrl}>{t.openExternal}</a>
   </div>
 </dialog>
 

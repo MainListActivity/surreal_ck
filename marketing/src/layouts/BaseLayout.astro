@@ -1,49 +1,62 @@
 ---
+// 字体全部自托管：不向 Google 传访客 IP（欧盟合规），中国大陆访问也稳定。
+// 中文字体按 unicode-range 分片，浏览器只下载页面实际用到的字形。
+import "@fontsource/spectral/500.css";
+import "@fontsource/spectral/600.css";
+import "@fontsource/spectral/500-italic.css";
+import "@fontsource-variable/plus-jakarta-sans";
+import "@fontsource-variable/noto-sans-sc";
+import "@fontsource-variable/noto-serif-sc";
 import "../styles/global.css";
 import JijiSupport from "../components/JijiSupport.astro";
+import { SITE_ORIGIN, htmlLang, hreflangLinks, ogLocale, type Alternates, type Locale } from "../i18n/locales";
 
 interface Props {
+  locale: Locale;
+  /** 本页在各语言下的路径；只列真实存在的版本。 */
+  alternates?: Alternates;
   title?: string;
   description?: string;
+  /** 错误页等不应被收录的页面：输出 noindex，不输出 canonical。 */
+  noindex?: boolean;
 }
 
 const {
+  locale,
+  alternates = {},
+  noindex = false,
   title = "吉吉｜AI 原生的数据工作空间",
   description = "从一张表开始，让数据、协作与 AI 在同一个工作空间里自然生长。",
 } = Astro.props;
 
-// 分享图必须是绝对 URL。营销站域名固定，直接写生产域名——曾计划用 worker 在
-// 响应时替换占位域名，但 Pages 部署只上传 dist/client，替换逻辑从未生效，
-// 线上 og:image 实际是无效的 site.invalid。
-const siteOrigin = "https://www.maplayer.top";
+// 分享图、canonical 和 hreflang 必须是绝对 URL，统一用生产域名。
+const siteOrigin = SITE_ORIGIN;
+const canonical = new URL(Astro.url.pathname, SITE_ORIGIN).href;
+const languageLinks = hreflangLinks(alternates);
 ---
 
 <!doctype html>
-<html lang="zh-CN">
+<html lang={htmlLang(locale)}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content={description} />
     <meta name="theme-color" content="#161513" />
     <meta property="og:type" content="website" />
-    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale" content={ogLocale(locale)} />
+    {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
+    {languageLinks.map((link) => <link rel="alternate" hreflang={link.hreflang} href={link.href} />)}
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:image" content={`${siteOrigin}/og.png`} />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:image" content={`${siteOrigin}/og.png`} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=Spectral:ital,wght@0,500;0,600;1,500&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Noto+Serif+SC:wght@500;600;700&family=Noto+Sans+SC:wght@400;500;600;700&display=swap"
-      rel="stylesheet"
-    />
     <title>{title}</title>
   </head>
   <body>
     <slot />
-    <JijiSupport />
+    <JijiSupport locale={locale} />
   </body>
 </html>
 

@@ -1,33 +1,37 @@
 ---
 import { ArrowUpRight, Download, Globe, MonitorDown } from "@lucide/astro";
-import { desktopNotes, desktopPlatforms, desktopRelease } from "../data/desktop";
+import { desktopRelease } from "../data/desktop";
+import { chromeCopy } from "../i18n/chrome";
+import type { Locale } from "../i18n/locales";
 
 interface Props {
+  locale: Locale;
   webUrl: string;
 }
 
-const { webUrl } = Astro.props;
+const { locale, webUrl } = Astro.props;
+const t = chromeCopy[locale].download;
 ---
 
 <section id="download" class="desktop-download" aria-labelledby="download-title">
   <div class="container download-inner">
     <div class="download-intro">
-      <p class="eyebrow">客户端下载</p>
-      <h2 id="download-title">桌面客户端 {desktopRelease.version} {desktopRelease.channel}</h2>
-      <p>安装包只在官方 GitHub Release 发布，请勿从其他渠道获取。无需安装也可以直接在浏览器中使用网页版。</p>
+      <p class="eyebrow">{t.eyebrow}</p>
+      <h2 id="download-title">{t.titlePrefix} {desktopRelease.version} {t.channel}</h2>
+      <p>{t.intro}</p>
       <div class="download-actions">
         <a class="button button-primary" href={desktopRelease.releaseUrl} target="_blank" rel="noopener noreferrer">
-          <Download size={15} /> 前往 GitHub Release 下载
+          <Download size={15} /> {t.downloadButton}
         </a>
-        <a class="button button-secondary" data-login-trigger href={webUrl}><Globe size={15} /> 使用网页版</a>
+        <a class="button button-secondary" data-login-trigger href={webUrl}><Globe size={15} /> {t.webButton}</a>
       </div>
       <a class="download-history" href={desktopRelease.releasesUrl} target="_blank" rel="noopener noreferrer">
-        查看全部历史版本 <ArrowUpRight size={13} />
+        {t.history} <ArrowUpRight size={13} />
       </a>
     </div>
     <div class="download-detail">
-      <ul class="platform-list" aria-label="支持平台">
-        {desktopPlatforms.map((platform) => (
+      <ul class="platform-list" aria-label={t.platformsLabel}>
+        {t.platforms.map((platform) => (
           <li class:list={[{ available: Boolean(platform.asset) }]}>
             <MonitorDown size={17} />
             <span><strong>{platform.name}</strong><small>{platform.detail}</small></span>
@@ -37,7 +41,7 @@ const { webUrl } = Astro.props;
         ))}
       </ul>
       <dl class="download-notes">
-        {desktopNotes.map((note) => (
+        {t.notes.map((note) => (
           <div><dt>{note.title}</dt><dd>{note.description}</dd></div>
         ))}
       </dl>

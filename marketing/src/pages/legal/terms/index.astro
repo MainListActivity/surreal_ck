@@ -1,0 +1,67 @@
+---
+import DocumentLayout from "../../../layouts/DocumentLayout.astro";
+import { filled, legalVersions, operator } from "../../../legal/operator";
+
+const v = legalVersions.terms;
+const email = filled(operator.email);
+---
+<DocumentLayout title="Terms of Service" locale="en" alternates={{ en: "/legal/terms/" }}>
+  <p><small>Version {v.version} · Effective {v.effective}</small></p>
+
+  <h2>1. Who we are</h2>
+  <p>Jiji Workspace (“Jiji”, “we”, “us”) is operated by {filled(operator.legalName)}, a sole proprietor based in {operator.location}, under the product name “{operator.tradeName}”. You can reach us at <a href={`mailto:${email}`}>{email}</a>.</p>
+  <p>These Terms govern your use of the Jiji website, the hosted Jiji service (“Hosted Service”), the Jiji software licensed for deployment in your own cloud account (“Private Cloud”), and related support and consulting (together, the “Services”). By creating an account, placing an order, or using the Services, you accept these Terms on behalf of the organization you represent (“Customer”, “you”). You confirm that you have authority to bind that organization.</p>
+
+  <h2>2. Business use only</h2>
+  <p>The Services are intended for law firms and other businesses, not for personal, family or household use. You must be at least 18 years old and use the Services for your organization's business purposes.</p>
+
+  <h2>3. Early access</h2>
+  <p>Some parts of the Services are offered as early access. The workspace interface is currently available in Chinese; the English interface and Private Cloud automated deployment are in development. Early-access features may change, may be less reliable than generally available features, and are described on our website with their current status. We will not charge you for a feature that is labeled as in development until it is available to you.</p>
+
+  <h2>4. Orders, payment and taxes</h2>
+  <p>Our online orders are processed by Paddle.com Market Limited and its affiliates (“Paddle”), which acts as the reseller and Merchant of Record for those orders. Paddle handles payment, invoicing, sales tax and VAT, and Paddle's buyer terms also apply to your purchase. We do not receive or store your full payment card details.</p>
+  <p>Prices are listed on our <a href="/pricing/">pricing page</a> and exclude applicable taxes unless stated otherwise. Subscriptions renew automatically at the end of each billing period until cancelled. Refunds follow our <a href="/legal/refunds/">Refund Policy</a>.</p>
+
+  <h2>5. Hosted Service</h2>
+  <p>For a Hosted Service subscription, we grant you a non-exclusive, non-transferable right to access and use the Hosted Service for your organization during the subscription term, for the number of seats you purchased. Usage allowances (such as AI credits and transcription hours) are those of your plan at the time of purchase; unused allowances do not roll over.</p>
+
+  <h2>6. Private Cloud license</h2>
+  <p>When you buy a Private Cloud license, we grant you a perpetual, non-exclusive, non-transferable license to install and use the Jiji software for your organization's internal business purposes, in one production deployment, with no limit on the number of users. The license covers the versions released up to the end of your updates period (“Updates Until” date). Using the software does not depend on an active support plan: if you do not renew support, the installed software keeps working and your data is not locked, but you will not receive newer versions.</p>
+  <p>The first 12 months of updates and support are included in the license fee. After that, updates and support are available through an optional annual Support plan. You may not resell, sublicense, or provide the software as a service to third parties, or remove license or proprietary notices.</p>
+
+  <h2>7. Private Cloud deployment authorization</h2>
+  <p>If you ask us to deploy the software into your cloud account, you authorize us to create and configure the resources shown in the deployment plan you approve, within the time window needed to complete delivery. You agree to grant only temporary, least-privilege access in the way our setup guide describes, and not to give us your cloud account's root or owner credentials. We use that access only to carry out the approved plan, then remove our network access and SSH keys and delete the credentials you provided. You should revoke the access you granted once we confirm delivery.</p>
+  <p>You are responsible for all fees charged by your cloud provider, for keeping your cloud account in good standing, and for any registrations your deployment needs under local law. In particular, if you deploy in mainland China and serve the workspace on a domain name, you are responsible for that domain's ICP filing.</p>
+
+  <h2>8. Your data</h2>
+  <p>You own the content and data you or your users put into the Services (“Customer Data”). You grant us the rights needed to host, process, transmit and display Customer Data only to provide and support the Services for you. We do not sell Customer Data and do not use it to train AI models. Our <a href="/legal/privacy/">Privacy Policy</a> explains how we handle personal information.</p>
+  <p>In a Private Cloud deployment, Customer Data stays in your cloud account. We do not access it, except where you give us temporary access for delivery or support and only to the extent needed for that task.</p>
+  <p>You are responsible for having the rights and consents required to put Customer Data into the Services, including information about your clients and other third parties.</p>
+
+  <h2>9. AI features and no legal advice</h2>
+  <p>The Services include AI features that generate text, analyses, views and suggestions. AI output can be incomplete or wrong. Jiji is a software tool, not a law firm, and does not provide legal advice. You are responsible for having qualified professionals review AI output before relying on it, and for your professional obligations, including client confidentiality and supervision.</p>
+
+  <h2>10. Acceptable use</h2>
+  <p>You will not, and will not allow others to: use the Services in violation of law or third-party rights; upload malware or attempt to breach security or access other customers' data; overload or disrupt the Services; reverse engineer the Services except where the law permits; or use the Services to build a competing product. We may suspend access that poses a security risk or violates this section, and will tell you why when we can.</p>
+
+  <h2>11. Confidentiality</h2>
+  <p>Each party will protect the other's non-public information received under these Terms with at least reasonable care, use it only to perform under these Terms, and disclose it only to people who need to know it and are bound by similar obligations, or as required by law.</p>
+
+  <h2>12. Disclaimers</h2>
+  <p>Except as expressly stated in these Terms, the Services are provided “as is” and “as available”. To the fullest extent permitted by law, we disclaim all implied warranties, including merchantability, fitness for a particular purpose and non-infringement. We do not warrant that the Services will be uninterrupted or error-free, or that AI output will be accurate.</p>
+
+  <h2>13. Limitation of liability</h2>
+  <p>To the fullest extent permitted by law: (a) neither party is liable for indirect, incidental, special, consequential or punitive damages, or for lost profits, revenue or data, even if advised of the possibility; and (b) each party's total liability arising out of or relating to these Terms is limited to the amounts you paid us for the Services in the 12 months before the event giving rise to the claim. These limits do not apply to your payment obligations, your breach of Section 10, or liability that cannot be limited by law.</p>
+
+  <h2>14. Indemnity</h2>
+  <p>You will defend and indemnify us against third-party claims arising from Customer Data, from your use of AI output, or from your breach of Section 10, and pay resulting damages and reasonable costs, provided we promptly notify you and let you control the defense.</p>
+
+  <h2>15. Term and termination</h2>
+  <p>Subscriptions run for the billing period you choose and renew until cancelled. You may cancel at any time; cancellation takes effect at the end of the current period. Either party may terminate for material breach not cured within 30 days of written notice. After a Hosted Service subscription ends, you can export your data for 30 days, after which we delete it from active systems; backups are deleted on their normal rotation. A Private Cloud license survives the end of any Support plan, but ends if you materially breach Section 6 and do not cure it.</p>
+
+  <h2>16. Governing law and disputes</h2>
+  <p>These Terms are governed by the laws of the State of Oregon, USA, without regard to conflict-of-law rules. The state and federal courts located in Multnomah County, Oregon, have exclusive jurisdiction, and each party consents to them. This does not limit any mandatory rights you have under the law of your country.</p>
+
+  <h2>17. Changes and notices</h2>
+  <p>We may update these Terms. For material changes we will give at least 30 days' notice by email or in the Services; changes apply from your next renewal or new order. Notices to us must be sent to <a href={`mailto:${email}`}>{email}</a>. These Terms, together with any order and the documents they reference, are the entire agreement between the parties on their subject matter. If a provision is unenforceable, the rest remains in effect. Neither party may assign these Terms without consent, except to a successor of its business.</p>
+</DocumentLayout>

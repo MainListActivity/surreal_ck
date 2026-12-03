@@ -198,6 +198,12 @@ test("试用申请仅在通过校验后转发，联系人放入联系字段", as
   expect(response.headers.get("access-control-allow-origin")).toBe(origin);
   expect(sent).toEqual([{
     requestKey: data.requestKey, text: "官网试用申请\n机构：测试机构\n场景：债权人会议",
-    page: "https://www.example/trial/", contact: "联系人：张三\n联系方式：contact@example.test",
+    page: "https://www.example/zh/trial/", contact: "联系人：张三\n联系方式：contact@example.test",
   }]);
+
+  // 英文早期体验表单的场景被接受，来源页面记为 /early-access/；白名单外的场景被拒绝。
+  const english = { ...data, scenes: ["Private Cloud deployment"], requestKey: crypto.randomUUID(), turnstileToken: "verified" };
+  expect((await submit(english)).status).toBe(202);
+  expect(sent.at(-1)?.page).toBe("https://www.example/early-access/");
+  expect((await submit({ ...english, scenes: ["Anything else"], requestKey: crypto.randomUUID() })).status).toBe(400);
 });

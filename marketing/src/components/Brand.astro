@@ -1,17 +1,21 @@
 ---
 import JijiLogo from "./JijiLogo.astro";
+import { chromeCopy } from "../i18n/chrome";
+import type { Locale } from "../i18n/locales";
 
 interface Props {
+  locale: Locale;
   inverted?: boolean;
 }
 
-const { inverted = false } = Astro.props;
+const { locale, inverted = false } = Astro.props;
+const { name } = chromeCopy[locale].brand;
 ---
 
-<span class:list={["brand", { inverted }]} aria-label="吉吉">
+<span class:list={["brand", { inverted }]} aria-label={name}>
   <span class="brand-mark" aria-hidden="true"><JijiLogo variant="wall" size={38} /></span>
   <span class="brand-words">
-    <strong>吉吉</strong>
+    <strong>{name}</strong>
     <small>Workspace</small>
   </span>
 </span>

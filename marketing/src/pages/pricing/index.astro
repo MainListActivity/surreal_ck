@@ -1,0 +1,90 @@
+---
+/**
+ * 英文价格页（定价 v2，见 .scratch/pricing/PRICING.md）。
+ * 币种与可售套餐按边缘写入的 <html data-site-region> 切换：默认（含爬虫）显示 USD；
+ * eu 显示 EUR 且只售私有云版（决策 D10）；cn 显示含税 CNY。
+ */
+import DocumentLayout from "../../layouts/DocumentLayout.astro";
+
+interface Price {
+  readonly usd: string;
+  readonly eur?: string;
+  readonly cny: string;
+}
+
+const privateCloud: ReadonlyArray<{ item: string; price: Price; note: string }> = [
+  { item: "Software license", price: { usd: "$6,900", eur: "€6,900", cny: "¥29,800" }, note: "One-time. Unlimited users, one production deployment, automated delivery into your cloud, first 12 months of updates and support included." },
+  { item: "Support & updates", price: { usd: "$1,380 / year", eur: "€1,380 / year", cny: "¥5,980 / year" }, note: "Optional, from year two. If you don't renew, your installed software keeps working." },
+  { item: "Onboarding package", price: { usd: "$1,500", eur: "€1,500", cny: "¥6,800" }, note: "Optional, one-time: data migration, template setup and two training sessions." },
+  { item: "Consulting", price: { usd: "$150 / hour", eur: "€150 / hour", cny: "¥800 / hour" }, note: "Prepaid in 10-hour packs." },
+];
+
+const hosted: ReadonlyArray<{ plan: string; annual: Price; monthly: string; minimum: string; features: string }> = [
+  { plan: "Team", annual: { usd: "$39", cny: "¥1,680 / seat / year" }, monthly: "$49", minimum: "3 seats", features: "Workspaces and linked tables, team meetings with live transcription (5 hours per seat per month, pooled), AI assistant (200 credits per seat per month, pooled), email support." },
+  { plan: "Business", annual: { usd: "$79", cny: "¥3,280 / seat / year" }, monthly: "$99", minimum: "3 seats", features: "Everything in Team, plus the external collaborator portal, roster-verified meetings and voting, meeting evidence records, 600 AI credits and 15 transcription hours per seat per month, and priority support." },
+];
+---
+<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/" }}>
+  <p>Two ways to run Jiji: in your own cloud account with a one-time license, or hosted by us with a per-seat subscription. Prices exclude sales tax and VAT, which our reseller Paddle calculates at checkout.</p>
+  <p class="status">Early access: the workspace interface is currently in Chinese, and Private Cloud automated delivery is in development. We will not charge for anything before it is available to you.</p>
+
+  <h2>Private Cloud — your own cloud account</h2>
+  <p class="badge">In development · <a href="/early-access/">join the early-access list</a></p>
+  <table>
+    <thead><tr><th scope="col">Item</th><th scope="col">Price</th><th scope="col">What it covers</th></tr></thead>
+    <tbody>
+      {privateCloud.map((row) => (
+        <tr>
+          <th scope="row">{row.item}</th>
+          <td><span class="usd">{row.price.usd}</span><span class="eur">{row.price.eur}</span><span class="cny">{row.price.cny}</span></td>
+          <td>{row.note}</td>
+        </tr>
+      ))}
+    </tbody>
+  </table>
+  <p>No per-seat fees. Your cloud provider bills you directly for the servers you choose; we show an estimate before anything is created.</p>
+
+  <section class="hosted">
+    <h2>Hosted — we run it for you</h2>
+    <p class="badge">Early access · Chinese interface · <a href="/early-access/">request access</a></p>
+    <table>
+      <thead><tr><th scope="col">Plan</th><th scope="col">Billed annually</th><th scope="col">Billed monthly</th><th scope="col">Minimum</th><th scope="col">Includes</th></tr></thead>
+      <tbody>
+        {hosted.map((row) => (
+          <tr>
+            <th scope="row">{row.plan}</th>
+            <td><span class="usd">{row.annual.usd} / seat / month</span><span class="cny">{row.annual.cny}</span></td>
+            <td><span class="usd">{row.monthly} / seat / month</span><span class="cny">—</span></td>
+            <td>{row.minimum}</td>
+            <td>{row.features}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+    <p>Extra AI credits: $20 per 1,000, valid for the current billing period. Team includes a 14-day free trial with no card required.</p>
+  </section>
+
+  <h2>Founding customers</h2>
+  <p>Our first 10 paying customers get 30% off the Private Cloud license, or 30% off the first year of a hosted plan with the price locked for two years.</p>
+
+  <p>See our <a href="/legal/terms/">Terms of Service</a> and <a href="/legal/refunds/">Refund Policy</a>, including a 14-day money-back guarantee after Private Cloud delivery.</p>
+</DocumentLayout>
+
+<style>
+  table { width: 100%; margin-block: 1rem; border-collapse: collapse; font-size: .95rem; }
+  th, td { padding: .6rem .5rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+  thead th { color: var(--text-2); font-weight: 600; }
+  tbody th { white-space: nowrap; }
+  td:nth-child(2) { white-space: nowrap; font-weight: 600; }
+  .status { padding: .75rem 1rem; border-radius: .5rem; background: var(--seed-soft); color: var(--seed-strong); }
+  .badge { color: var(--text-2); font-size: .9rem; }
+
+  /* 币种按区域切换；默认（无区域属性或 us / intl）显示 USD。 */
+  .eur, .cny { display: none; }
+  :global(html[data-site-region="eu"]) .usd { display: none; }
+  :global(html[data-site-region="eu"]) .eur { display: inline; }
+  :global(html[data-site-region="cn"]) .usd { display: none; }
+  :global(html[data-site-region="cn"]) .cny { display: inline; }
+  /* 欧盟在指定 GDPR 第 27 条代表之前不销售托管版。 */
+  :global(html[data-site-region="eu"]) .hosted { display: none; }
+</style>
