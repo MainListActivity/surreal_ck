@@ -22,17 +22,17 @@ export function collectPage(html) {
   };
 }
 
-/** @param {Map<string, {links: string[], ids: Set<string>}>} pages @param {Set<string>} assets */
-export function findBrokenLinks(pages, assets) {
+/** @param {Map<string, {links: string[], ids: Set<string>}>} pages @param {Set<string>} assets @param {boolean} [englishHomeReady] */
+export function findBrokenLinks(pages, assets, englishHomeReady = ENGLISH_HOME_READY) {
   const broken = [];
   for (const [route, page] of pages) {
     // 被边缘跳转走的页面不会对外提供（如英文首页上线前的 /），上线后再检查。
-    if (redirectFor(route, "", ENGLISH_HOME_READY)) continue;
+    if (redirectFor(route, "", englishHomeReady)) continue;
     for (const link of page.links) {
       if (!link || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test(link)) continue;
       const url = new URL(link, `https://site.invalid${route}`);
       // 边缘 Worker 会跳转的路径按跳转目标检查。
-      const redirect = redirectFor(url.pathname, "", ENGLISH_HOME_READY);
+      const redirect = redirectFor(url.pathname, "", englishHomeReady);
       const target = redirect ? redirect.location : url.pathname;
       const hash = decodeURIComponent(url.hash.slice(1));
       const targetPage = pages.get(target) ?? pages.get(target.endsWith("/") ? target : `${target}/`);

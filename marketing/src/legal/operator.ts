@@ -19,11 +19,11 @@ export interface Operator {
 }
 
 export const operator: Operator = {
-  legalName: null,
+  legalName: "Yuanxin Yang",
   tradeName: "Jiji Workspace",
   location: "Portland, Oregon, United States",
-  email: null,
-  hostingCountry: null,
+  email: "yyx1025988443@outlook.com",
+  hostingCountry: "the United States (Phoenix, Arizona)",
 };
 
 export function filled(value: string | null): string {

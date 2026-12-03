@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { redirectFor, requestRegion } from "../src/edge/routing";
+import { languageDecision, prefersChinese, redirectFor, requestRegion } from "../src/edge/routing";
 
 describe("边缘跳转", () => {
   test("旧中文路径永久跳转到 /zh/，保留查询串", () => {
@@ -31,5 +31,33 @@ describe("请求区域", () => {
     expect(requestRegion(request("DE"))).toBe("eu");
     expect(requestRegion(request("US", "mp_region=cn"))).toBe("cn");
     expect(requestRegion(request(undefined))).toBe("intl");
+  });
+});
+
+describe("首页语言跳转", () => {
+  test("识别首选中文", () => {
+    expect(prefersChinese("zh-CN,zh;q=0.9,en;q=0.8")).toBe(true);
+    expect(prefersChinese("zh-Hant-TW")).toBe(true);
+    expect(prefersChinese("en-US,en;q=0.9,zh-CN;q=0.8")).toBe(false);
+    expect(prefersChinese("en;q=0.5,zh;q=0.9")).toBe(true);
+    expect(prefersChinese("")).toBe(false);
+    expect(prefersChinese(null)).toBe(false);
+  });
+
+  test("首选中文的访客访问 / 跳到 /zh/，保留查询串", () => {
+    expect(languageDecision("/", "?utm=a", "zh-CN,zh;q=0.9", null, true)).toEqual({ redirect: { location: "/zh/?utm=a", status: 302 }, setCookie: null });
+  });
+
+  test("点 English 链接后不跳并记住选择；已记住英文的访客不跳", () => {
+    const chosen = languageDecision("/", "?lang=en", "zh-CN", null, true);
+    expect(chosen.redirect).toBeNull();
+    expect(chosen.setCookie).toStartWith("mp_lang=en; Path=/;");
+    expect(languageDecision("/", "", "zh-CN", "mp_region=us; mp_lang=en", true)).toEqual({ redirect: null, setCookie: null });
+  });
+
+  test("英文访客、其他路径、英文站未上线时都不处理", () => {
+    expect(languageDecision("/", "", "en-US", null, true)).toEqual({ redirect: null, setCookie: null });
+    expect(languageDecision("/pricing/", "", "zh-CN", null, true)).toEqual({ redirect: null, setCookie: null });
+    expect(languageDecision("/", "", "zh-CN", null, false)).toEqual({ redirect: null, setCookie: null });
   });
 });

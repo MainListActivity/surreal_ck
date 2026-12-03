@@ -27,7 +27,9 @@ describe("静态站点链接检查", () => {
       ["/", collectPage('<a href="#private-cloud">x</a>')],
       ["/zh/", collectPage("")],
     ]);
-    expect(findBrokenLinks(pages, new Set())).toEqual([]);
+    expect(findBrokenLinks(pages, new Set(), false)).toEqual([]);
+    // 英文站上线后 / 正常提供，其链接要检查。
+    expect(findBrokenLinks(pages, new Set(), true)).toEqual([{ route: "/", link: "#private-cloud", reason: "缺少锚点 #private-cloud" }]);
   });
 
   test("边缘会跳转的路径按跳转目标检查", () => {
@@ -36,7 +38,7 @@ describe("静态站点链接检查", () => {
       ["/zh/trial/", collectPage("")],
     ]);
     // / 与 /trial/ 跳到存在的页面；/terms/ 跳到的 /zh/terms/ 不存在。
-    expect(findBrokenLinks(pages, new Set())).toEqual([
+    expect(findBrokenLinks(pages, new Set(), false)).toEqual([
       { route: "/zh/", link: "/terms/", reason: "目标不存在" },
     ]);
   });

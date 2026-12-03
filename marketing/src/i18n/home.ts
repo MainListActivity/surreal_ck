@@ -293,7 +293,7 @@ const zh = {
     enter: "进入工作空间",
     copyright: "吉吉 Workspace",
     motto: "让数据自然生长",
-    languageLink: { label: "English", href: "/", lang: "en" },
+    languageLink: { label: "English", href: "/?lang=en", lang: "en" },
   },
 } as const satisfies HomeCopy;
 
