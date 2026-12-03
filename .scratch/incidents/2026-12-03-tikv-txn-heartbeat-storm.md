@@ -28,12 +28,19 @@
 
 - **每分钟 1,100 个新 LIVE 订阅的来源**。服务端代码不发 LIVE（只有浏览器 `web/src/lib/*` 直连订阅）；当前到 :8000 只有 9 条连接；Caddy 未开访问日志、SurrealDB INFO 级不记 RPC，07–10 点 journal 已被 4GB 上限轮转掉。怀疑是某个长时间打开、处于重连循环的浏览器页（SDK 重连时以原 id 重新注册 LIVE），但无证据。
 
+## 12-03 已完成的跟进
+
+- #410 已发布（cc3e678）：配额循环连续失败指数退避（间隔 × 2^(n−1)，封顶 15s，±25% 抖动）。发布后本机 40 次 /health 全 ok，quotaWorker 五环 0 错误，surrealdb 心跳错误 0。
+- Caddy `/rpc` 连接日志已上线：`/var/log/caddy/rpc-access.log`（caddy 用户可写，删除 Authorization/Cookie/Sec-WebSocket-Key 与 query token，不记响应头；50MiB × 10，30 天）。备份 `/etc/caddy/Caddyfile.bak-20261203`。注意：以 root 运行 `caddy validate` 会以 root 创建日志文件导致 reload 失败，需 chown caddy。
+- journald `SystemMaxUse=10G`、`SystemKeepFree=12G`（`/etc/systemd/journald.conf.d/50-sck-retention.conf`）。surrealdb 每行日志被 podman 与 conmon 各记一次（体积翻倍），修复需改 unit 并重启数据库，未做。
+- 首批连接日志观察：来自 `https://company.maplayer.top` 的一个浏览器每约 102s 断开重连（16 次，时长 101.4–103s），每次重连 SDK 会重新注册全部 LIVE；待查是哪一侧在 ~100s 断开（客户端心跳超时 / 服务端关闭不读的 socket）。
+
 ## 修复建议
 
 1. **fork（根因级）**：LIVE 注册不应走配额写入栅栏（与 KILL 同列为免栅栏）；TiKV 后端 `!qm` 栅栏改为不写热点键的方式（或加锁读而非 put_compare）；tikv-client 首次心跳应早于锁 TTL（或提高初始 TTL）。
 2. **可观测性**：Caddy 对 `/rpc` 开启只记连接（不记查询）的访问日志；journald 给 surrealdb 单独限流，避免 4GB 被一小时日志冲掉。
 3. **应用侧**：配额 worker 5 个环路错开 tick，减少 `_system` 写冲突；web 端 LIVE 失败时加退避，避免重连风暴。
 2. **TiKV 实际内存远超 memory-usage-limit**：anon 3.5GB vs 限制 1GB，OOM 由 `sst_import_misc` 触发。
-3. **虚拟员工会话抖动**（与风暴无关的既有问题）：ws_719b4fc1320c 的员工每 1–2 秒 registered → session disconnected → closed，全天约 1,000–2,500 次/小时。
+3. ~~虚拟员工会话抖动~~ → 已查明不是故障（12-03 14:05）：claims-risk 与 office 两个 60s 调度器每分钟对**全部** active 员工各做一次 `runtime.reconcile`，每次新建员工连接 SIGNIN、查完即关；日志里的 `session disconnected` 是我们主动关连接触发的。按员工计每分钟 2–10 次，全站每分钟约 40+ 次连接开关，成批出现在每分钟固定几秒。不注册 LIVE，与风暴无关。优化方向（低优先级）：对账前先用 root 查是否有 pending/过期 lease，没有就不开员工会话。
 4. **会议存证封存失败重试**（既有问题）：4 个任务每 30 秒失败重试，约 400–480 次/小时。
 5. 运维访问：本机 `~/.ssh/config` 中 129.146.179.37 条目绑的 `sck-deploy-ed25519` 无权限，可用的是 `id_servers_ed25519`（ubuntu）。
