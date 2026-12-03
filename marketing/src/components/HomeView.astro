@@ -35,6 +35,7 @@ import LoginDialog from "./LoginDialog.astro";
 import ProductStage from "./ProductStage.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { homeCopy } from "../i18n/home";
+import { ENGLISH_HOME_READY } from "../edge/routing";
 import type { Alternates, Locale } from "../i18n/locales";
 
 interface Props {
@@ -42,8 +43,12 @@ interface Props {
   alternates: Alternates;
 }
 
-const { locale, alternates } = Astro.props;
+const { locale, alternates: declared } = Astro.props;
 const t = homeCopy[locale];
+// 英文站上线前：不对外指向英文版（/ 仍跳回 /zh/），英文页不收录。
+const englishLive = ENGLISH_HOME_READY;
+const alternates = englishLive ? declared : { zh: declared.zh };
+const showLanguageLink = englishLive || locale === "en";
 
 // 静态营销站与应用不同源：登录类按钮必须落到应用域名，同域 /auth/login 会被
 // Pages fallback 吞成营销首页。可用 PUBLIC_APP_URL 覆盖（如预览环境）。
@@ -58,7 +63,7 @@ const loginNote = (name: string): string =>
 const year = new Date().getFullYear();
 ---
 
-<BaseLayout locale={locale} alternates={alternates} title={t.meta.title} description={t.meta.description}>
+<BaseLayout locale={locale} alternates={alternates} title={t.meta.title} description={t.meta.description} noindex={locale === "en" && !englishLive}>
   <div class="page-shell">
     <header class="site-header">
       <div class="container nav-inner">
@@ -370,7 +375,7 @@ const year = new Date().getFullYear();
           {t.navigation.map((item) => <a href={item.href}>{item.label}</a>)}
           <a href="#workflow">{t.footer.workflowLink}</a>
           {t.footer.legalLinks.map((link) => <a href={link.href}>{link.label}</a>)}
-          <a href={t.footer.languageLink.href} hreflang={t.footer.languageLink.lang} lang={t.footer.languageLink.lang}>{t.footer.languageLink.label}</a>
+          {showLanguageLink && <a href={t.footer.languageLink.href} hreflang={t.footer.languageLink.lang} lang={t.footer.languageLink.lang}>{t.footer.languageLink.label}</a>}
         </nav>
         <a class="footer-login" data-login-trigger href={appUrl}>{t.footer.enter} <ArrowRight size={14} /></a>
       </div>
