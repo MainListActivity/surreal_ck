@@ -3,16 +3,19 @@ import BaseLayout from "./BaseLayout.astro";
 import type { Alternates, Locale } from "../i18n/locales";
 interface Props { title: string; locale: Locale; alternates?: Alternates }
 const { title, locale, alternates } = Astro.props;
+const home = locale === "zh"
+  ? { label: "返回官网", href: "/zh/", brand: "吉吉 Workspace", separator: "｜" }
+  : { label: "Back to home", href: "/", brand: "Jiji Workspace", separator: " · " };
 ---
-<BaseLayout title={`${title}｜吉吉 Workspace`} locale={locale} alternates={alternates}>
+<BaseLayout title={`${title}${home.separator}${home.brand}`} locale={locale} alternates={alternates}>
   <main>
-    <nav aria-label="返回官网"><a href="/zh/">吉吉 Workspace</a></nav>
+    <nav aria-label={home.label}><a href={home.href}>{home.brand}</a></nav>
     <h1>{title}</h1>
     <slot />
   </main>
 </BaseLayout>
 <style>
-  main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem; line-height: 1.75; }
+  main { max-width: 46rem; margin: 0 auto; padding: 3rem 1.25rem; line-height: 1.75; font-family: var(--font-sans); color: var(--text-1); }
   nav a { text-decoration: underline; }
   h1 { margin: 2rem 0 1rem; }
   main :global(h2) { margin-block: 1.75rem .4rem; font-size: 1.2rem; }

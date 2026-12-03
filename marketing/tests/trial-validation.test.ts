@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { summarizeTrialErrors, validateTrialDraft } from "../src/scripts/trial-validation";
+import { TRIAL_MESSAGES, summarizeTrialErrors, validateTrialDraft } from "../src/scripts/trial-validation";
 
 const complete = { organization: "某律师事务所", name: "张三", contact: "zhang@example.com", scenes: ["破产债权管理"] };
 
@@ -31,5 +31,17 @@ describe("申请试用中文校验", () => {
     const errors = validateTrialDraft(complete);
     expect(errors).toEqual({});
     expect(summarizeTrialErrors(errors)).toBe("");
+  });
+});
+
+describe("早期体验英文校验", () => {
+  test("英文页面给出英文提示与汇总", () => {
+    const errors = validateTrialDraft({ organization: "", name: "Ann", contact: "ab", scenes: [] }, TRIAL_MESSAGES.en);
+    expect(errors).toEqual({
+      organization: "Please enter your organization's name.",
+      contact: "Contact details must be at least 3 characters.",
+      scenes: "Please choose at least one use case.",
+    });
+    expect(summarizeTrialErrors(errors, TRIAL_MESSAGES.en)).toBe("Please complete: Organization, Email or phone, Use cases.");
   });
 });

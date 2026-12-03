@@ -1,0 +1,72 @@
+---
+import DocumentLayout from "../../../layouts/DocumentLayout.astro";
+import { filled, legalVersions, operator } from "../../../legal/operator";
+
+const v = legalVersions.privacy;
+const email = filled(operator.email);
+---
+<DocumentLayout title="Privacy Policy" locale="en" alternates={{ en: "/legal/privacy/" }}>
+  <p><small>Version {v.version} · Effective {v.effective}</small></p>
+
+  <h2>1. Who is responsible</h2>
+  <p>Jiji Workspace is operated by {filled(operator.legalName)}, a sole proprietor based in {operator.location} (“we”, “us”). We are the controller of the personal information described in this policy, except where we process information on behalf of a customer organization, as explained in Section 4. Contact: <a href={`mailto:${email}`}>{email}</a>.</p>
+
+  <h2>2. What we collect</h2>
+  <ul>
+    <li><strong>Account information</strong>: name, email address and organization when you sign in or are invited to a workspace.</li>
+    <li><strong>Early-access and trial requests</strong>: organization name, contact person, contact details and the use cases you select.</li>
+    <li><strong>Support messages</strong>: what you send through the Jiji Support widget, optional contact details, and a redacted page path. We do not read what you typed into other parts of the page.</li>
+    <li><strong>Workspace content</strong>: records, files, meeting audio and transcripts, and other content that you or your organization put into the Hosted Service.</li>
+    <li><strong>Technical information</strong>: IP address, browser type, timestamps and request logs needed to operate, secure and debug the Services.</li>
+    <li><strong>Purchase information</strong>: Paddle processes payments as Merchant of Record and shares with us the order, billing country and contact details. We do not receive full card numbers.</li>
+  </ul>
+
+  <h2>3. How we use it</h2>
+  <ul>
+    <li>To provide, maintain and support the Services, including AI features you trigger.</li>
+    <li>To review and respond to early-access, trial and support requests.</li>
+    <li>To process orders, issue licenses and deliver Private Cloud deployments.</li>
+    <li>To keep the Services secure, prevent abuse (for example with Cloudflare Turnstile) and meet legal obligations.</li>
+  </ul>
+  <p>We do not sell personal information, do not share it for cross-context behavioral advertising, and do not use workspace content to train AI models.</p>
+
+  <h2>4. Workspace content and Private Cloud</h2>
+  <p>For the Hosted Service, we process workspace content on behalf of the customer organization that controls the workspace, under our Terms of Service and any data processing agreement with that organization. Requests about that content should go to your workspace administrator first.</p>
+  <p>For Private Cloud deployments, workspace content stays in the customer's own cloud account and we do not process it, except where the customer grants us temporary access for delivery or support. Sign-in for Private Cloud deployments uses our hosted identity service, so we process the names and email addresses of users who sign in.</p>
+
+  <h2>5. Who we share it with</h2>
+  <p>We use service providers that process personal information for us under contracts that limit their use of it:</p>
+  <ul>
+    <li><strong>Cloudflare</strong>: website delivery, edge security, Turnstile bot protection and backup storage.</li>
+    <li><strong>Cloud hosting</strong>: our production servers are located in {filled(operator.hostingCountry)}.</li>
+    <li><strong>Paddle</strong>: checkout, payment, invoicing and tax.</li>
+    <li><strong>AI and transcription providers</strong> (such as OpenAI and Google): to run AI features and meeting transcription that you trigger. They receive only the content needed for that request.</li>
+  </ul>
+  <p>We may also disclose information when required by law, to protect rights and safety, or as part of a transfer of the business, in which case this policy continues to apply.</p>
+
+  <h2>6. Cookies and tracking</h2>
+  <p>We use only strictly necessary cookies and similar storage: sign-in sessions, your language and region preference (the <code>mp_region</code> cookie), and Cloudflare Turnstile on forms. We do not use advertising or analytics cookies, and we do not track you across other websites. Because we do not engage in such tracking, we do not change our practices in response to browser “Do Not Track” signals; we do honor Global Privacy Control as an opt-out of any sale or sharing, which we do not do in any case.</p>
+
+  <h2>7. Retention</h2>
+  <p>We keep account information while your account is active. Early-access and trial requests are kept for up to 24 months. Workspace content is kept according to the customer's settings and our Terms of Service, and deleted after the export window when a subscription ends. Backups are encrypted and deleted on their regular rotation. We may keep information longer where the law requires.</p>
+
+  <h2>8. Security</h2>
+  <p>Each workspace is a separate database with permissions enforced by the database itself. Connections are encrypted in transit, backups are encrypted, and access to production systems is restricted. No system is perfectly secure; we will notify affected customers of a personal data breach as required by law.</p>
+
+  <h2>9. International transfers</h2>
+  <p>We operate from the United States, and our providers process information in several countries, including where our servers are located (see Section 5). When we transfer personal information from the European Economic Area, the United Kingdom or Switzerland, we rely on the European Commission's Standard Contractual Clauses or another lawful transfer mechanism. When personal information is provided from mainland China, we provide the notices and obtain the separate consent required for cross-border provision.</p>
+
+  <h2>10. Your rights</h2>
+  <p>Depending on where you live, you may have the right to access, correct, delete or obtain a copy of your personal information, to object to or restrict certain processing, and to withdraw consent. To make a request, email <a href={`mailto:${email}`}>{email}</a>. We will verify your identity and respond within the time the law requires (generally within 45 days for U.S. state laws and one month in the EEA/UK). For workspace content controlled by an organization, we will refer you to that organization or assist it in responding.</p>
+  <ul>
+    <li><strong>U.S. residents</strong> (including Oregon and California): you may also appeal a decision on your request by replying to our response with “Appeal”; if you are not satisfied with the appeal, you may contact your state Attorney General. We will not discriminate against you for exercising your rights.</li>
+    <li><strong>EEA, UK and Swiss residents</strong>: our legal bases are performance of a contract (providing the Services), legitimate interests (security, responding to requests, improving the Services), consent (where we ask for it) and legal obligations. You may lodge a complaint with your local data protection authority.</li>
+    <li><strong>Residents of mainland China</strong>: you have the rights provided by the Personal Information Protection Law, including the right to request an explanation of our processing rules.</li>
+  </ul>
+
+  <h2>11. Children</h2>
+  <p>The Services are for businesses and are not directed to children under 16. We do not knowingly collect their personal information.</p>
+
+  <h2>12. Changes</h2>
+  <p>We will post updates on this page with a new version date. For material changes we will notify customers by email or in the Services before they take effect.</p>
+</DocumentLayout>

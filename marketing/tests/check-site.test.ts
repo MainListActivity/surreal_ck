@@ -22,6 +22,14 @@ describe("静态站点链接检查", () => {
     ]);
   });
 
+  test("被边缘跳走的页面不检查其站内链接", () => {
+    const pages = new Map([
+      ["/", collectPage('<a href="#private-cloud">x</a>')],
+      ["/zh/", collectPage("")],
+    ]);
+    expect(findBrokenLinks(pages, new Set())).toEqual([]);
+  });
+
   test("边缘会跳转的路径按跳转目标检查", () => {
     const pages = new Map([
       ["/zh/", collectPage('<a href="/">首页</a><a href="/trial/">旧试用</a><a href="/terms/">旧协议</a>')],
@@ -50,6 +58,24 @@ describe("合规与多语言门禁", () => {
       "/zh/trial/ 的 lang 应为 zh-Hans，实际为 zh-CN",
       "/zh/trial/ 缺少 canonical",
       "缺少边缘文件 /_routes.json",
+    ]);
+  });
+});
+
+describe("上线前置条件", () => {
+  test("英文站上线后不允许待填写的法律信息", () => {
+    const html = new Map([["/legal/terms/", '<html lang="en"><link rel="canonical" href="https://www.maplayer.top/legal/terms/" />operated by ⟦TO BE FILLED⟧</html>']]);
+    const edge = new Set(["/_worker.js", "/_routes.json"]);
+    expect(findPolicyProblems(html, new Map(), edge, false)).toEqual([]);
+    expect(findPolicyProblems(html, new Map(), edge, true)).toEqual([
+      "/legal/terms/ 仍有待填写的法律信息（⟦TO BE FILLED⟧），英文站上线前必须补全",
+    ]);
+  });
+
+  test("拦截未加载的旧字体族名", () => {
+    const texts = new Map([["/_astro/a.css", '.x{font-family:"Noto Sans SC",sans-serif}'], ["/_astro/b.css", '.y{font-family:"Noto Sans SC Variable"}']]);
+    expect(findPolicyProblems(new Map(), texts, new Set(["/_worker.js", "/_routes.json"]), false)).toEqual([
+      '/_astro/a.css 使用了未加载的字体族名 ["\']Noto Sans SC["\']，应使用带 Variable 后缀的族名',
     ]);
   });
 });

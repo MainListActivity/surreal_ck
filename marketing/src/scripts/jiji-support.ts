@@ -10,6 +10,11 @@ const contact = root?.querySelector<HTMLInputElement>("input[name=contact]");
 const messages = root?.querySelector<HTMLElement>(".messages");
 const error = root?.querySelector<HTMLElement>(".error");
 const send = root?.querySelector<HTMLButtonElement>(".send");
+// 提示语随页面语言由组件通过 data-msg-* 传入。
+const message = (key: "invalid" | "network" | "tooFrequent" | "failed" | "receipt" | "send" | "sending"): string => {
+  const attribute = `msg${key.charAt(0).toUpperCase()}${key.slice(1)}`;
+  return root?.dataset[attribute] ?? "";
+};
 
 
 let previous: { draft: string; key: string } | undefined;
@@ -48,7 +53,7 @@ form?.addEventListener("submit", async (event) => {
   const text = input.value.trim();
   const contactValue = contact.value.trim();
   if (!text || text.length > 6000 || contactValue.length > 200) {
-    error.textContent = "请输入 1 至 6000 字的意见，联系方式请勿超过 200 字。";
+    error.textContent = message("invalid");
     return;
   }
   const page = safeFeedbackPage(window.location.origin, window.location.pathname);
@@ -59,7 +64,7 @@ form?.addEventListener("submit", async (event) => {
   send.disabled = true;
   input.disabled = true;
   contact.disabled = true;
-  send.textContent = "发送中";
+  send.textContent = message("sending");
   error.textContent = "";
   try {
     const response = await fetch("https://company.maplayer.top/api/feedback/surreal_ck", {
@@ -68,24 +73,24 @@ form?.addEventListener("submit", async (event) => {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ requestKey, text, page, version: "", contact: contactValue }),
       signal: AbortSignal.timeout(15000),
-    }).catch(() => { throw new Error("网络连接失败，请稍后重试"); });
+    }).catch(() => { throw new Error(message("network")); });
     const body: unknown = await response.json().catch(() => null);
     const result = body && typeof body === "object" ? body as { ok?: unknown; result?: { id?: unknown }; error?: { message?: unknown } } : null;
-    if (response.status === 429) throw new Error("提交太频繁了，请稍后再试");
+    if (response.status === 429) throw new Error(message("tooFrequent"));
     if (response.status !== 202 || result?.ok !== true || typeof result.result?.id !== "string" || !result.result.id) {
-      throw new Error(typeof result?.error?.message === "string" ? result.error.message : "提交失败，请稍后重试");
+      throw new Error(typeof result?.error?.message === "string" ? result.error.message : message("failed"));
     }
     appendMessage(text, "user");
-    appendMessage(`收到你的意见啦！我已转交产品研发团队定期整理，感谢你的反馈。回执短号：#${result.result.id.slice(0, 8)}`, "assistant");
+    appendMessage(message("receipt").replace("{id}", result.result.id.slice(0, 8)), "assistant");
     input.value = "";
     previous = undefined;
   } catch (cause) {
-    error.textContent = cause instanceof Error && cause.message ? cause.message : "提交失败，请稍后重试";
+    error.textContent = cause instanceof Error && cause.message ? cause.message : message("failed");
   } finally {
     sending = false;
     send.disabled = false;
     input.disabled = false;
     contact.disabled = false;
-    send.textContent = "发送意见";
+    send.textContent = message("send");
   }
 });

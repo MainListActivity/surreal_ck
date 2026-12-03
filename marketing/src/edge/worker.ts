@@ -3,7 +3,7 @@
  *
  * 职责只有两件：
  * 1. 旧中文路径永久跳转到 /zh/；英文首页上线前，/ 临时跳转到 /zh/。
- * 2. 按访客国家与手动选择判定区域，写入 <html data-region>，页面据此显示
+ * 2. 按访客国家与手动选择判定区域，写入 <html data-site-region>，页面据此显示
  *    对应区域的法律链接、币种和模块。
  *
  * 静态资源（/_astro/* 等）由 _routes.json 排除，不经过 Worker。
@@ -39,7 +39,7 @@ const worker = {
 
     const region = requestRegion(request);
     const transformed = new HTMLRewriter()
-      .on("html", { element(element) { element.setAttribute("data-region", region); } })
+      .on("html", { element(element) { element.setAttribute("data-site-region", region); } })
       .transform(response);
     // 同一 URL 按访客区域输出不同内容，浏览器缓存不能跨访客复用。
     const headers = new Headers(transformed.headers);

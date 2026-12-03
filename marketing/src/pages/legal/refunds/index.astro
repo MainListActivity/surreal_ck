@@ -1,0 +1,36 @@
+---
+import DocumentLayout from "../../../layouts/DocumentLayout.astro";
+import { filled, legalVersions, operator } from "../../../legal/operator";
+
+const v = legalVersions.refunds;
+const email = filled(operator.email);
+---
+<DocumentLayout title="Refund Policy" locale="en" alternates={{ en: "/legal/refunds/" }}>
+  <p><small>Version {v.version} · Effective {v.effective}</small></p>
+
+  <p>Online orders are processed by Paddle as Merchant of Record. Approved refunds are issued by Paddle to the original payment method. To request a refund, email <a href={`mailto:${email}`}>{email}</a> with your order number, or contact Paddle through the link in your receipt.</p>
+
+  <h2>Private Cloud license</h2>
+  <ul>
+    <li><strong>Delivery not completed</strong>: if we cannot complete the deployment into your cloud account and you choose not to retry, we refund the license fee in full.</li>
+    <li><strong>14-day guarantee</strong>: within 14 days after successful delivery, you may request a full refund for any reason. The license is then deactivated, and you agree to delete the deployment.</li>
+    <li>After 14 days, license fees are non-refundable.</li>
+  </ul>
+  <p>Cloud resource charges are billed by your cloud provider directly and are not refunded by us.</p>
+
+  <h2>Support plan and consulting</h2>
+  <ul>
+    <li>Annual Support plans can be refunded in full within 14 days after purchase or renewal if no upgrade or support request was delivered in that period.</li>
+    <li>Unused prepaid consulting hours can be refunded within 30 days after purchase. Hours already delivered are non-refundable.</li>
+  </ul>
+
+  <h2>Hosted Service</h2>
+  <ul>
+    <li><strong>Annual subscriptions</strong>: within 30 days after purchase or renewal, you may cancel and receive a refund for the unused full months.</li>
+    <li><strong>Monthly subscriptions</strong>: you can cancel at any time and keep access until the end of the paid month. Partial months are not refunded.</li>
+    <li>AI credit packs are non-refundable once any credits from the pack have been used.</li>
+  </ul>
+
+  <h2>Your statutory rights</h2>
+  <p>This policy does not limit any refund rights you have under the law of your country.</p>
+</DocumentLayout>

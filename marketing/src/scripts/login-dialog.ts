@@ -61,6 +61,8 @@ export function initLoginDialog(): void {
   dialog.dataset.initialized = "true";
 
   const appUrl = dialog.dataset.appUrl ?? "/";
+  // iframe 标题随页面语言由组件传入。
+  const frameTitle = dialog.dataset.frameTitle ?? dialog.getAttribute("aria-label") ?? "";
   const appOrigin = new URL(appUrl, window.location.href).origin;
 
   const frameWrap = dialog.querySelector<HTMLElement>("[data-region='frame']");
@@ -102,7 +104,7 @@ export function initLoginDialog(): void {
     removeIframe();
     const frame = document.createElement("iframe");
     frame.src = `${appOrigin}/auth/embed?returnTo=${encodeURIComponent("/")}`;
-    frame.title = "登录吉吉";
+    frame.title = frameTitle;
     frame.allow = "publickey-credentials-get *; publickey-credentials-create *";
     frame.className = "dlg-iframe";
     frameWrap?.appendChild(frame);

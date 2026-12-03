@@ -50,7 +50,7 @@ const iconByName = {
   <div class="page-shell">
     <header class="site-header">
       <div class="container nav-inner">
-        <a class="brand-link" href="/zh/" aria-label="吉吉首页"><Brand /></a>
+        <a class="brand-link" href="/zh/" aria-label="吉吉首页"><Brand locale="zh" /></a>
         <nav class="desktop-nav" aria-label="主导航">
           {bankruptcyNavigation.map((item) => <a href={item.href}>{item.label}</a>)}
         </nav>
@@ -194,7 +194,7 @@ const iconByName = {
         </div>
       </section>
 
-      <DesktopDownload webUrl={appUrl} />
+      <DesktopDownload locale="zh" webUrl={appUrl} />
 
       <section class="facts">
         <div class="container facts-grid">
@@ -219,7 +219,7 @@ const iconByName = {
 
     <footer>
       <div class="container footer-main">
-        <div><Brand inverted /><p>AI 原生的数据工作空间</p></div>
+        <div><Brand locale="zh" inverted /><p>AI 原生的数据工作空间</p></div>
         <nav aria-label="页脚导航">
           <a href="/zh/">产品首页</a>
           {bankruptcyNavigation.map((item) => <a href={item.href}>{item.label}</a>)}
@@ -234,7 +234,7 @@ const iconByName = {
       </div>
     </footer>
   </div>
-  <LoginDialog appUrl={appUrl} />
+  <LoginDialog locale="zh" appUrl={appUrl} />
 </BaseLayout>
 
 <style>

@@ -20,3 +20,13 @@ Status: ready-for-agent
 - [ ] 三套文本上线，页脚按区域链接正确。
 - [ ] us 隐私政策覆盖 CalOPPA 披露项（含 Do Not Track）；eu 隐私政策覆盖 GDPR 第 13 条全部项；cn 隐私政策覆盖 PIPL 告知项及跨境单独同意。
 - [ ] 门禁校验版本号与生效日期。
+
+## Comments
+
+### 2026-12-03 实现记录（Claude）
+
+- 按 D21 改为一套全球英文文本：`/legal/terms/`、`/legal/privacy/`、`/legal/refunds/`，版本与生效日期见 `src/legal/operator.ts` 的 `legalVersions`。
+- 隐私政策覆盖：CalOPPA 披露项（含 Do Not Track 说明）、OCPA 的权利与申诉流程、GDPR 第 13 条各项及法律依据、PIPL 权利与跨境单独同意、严格必要 cookie 清单。
+- 新增英文价格页 `/pricing/`（定价 v2）：按 `data-site-region` 切换币种，欧盟访客只看到私有云版。
+- 门禁：英文首页页脚必须链接隐私政策、服务条款、退款政策和价格页（Paddle 审核项）；`ENGLISH_HOME_READY` 为 true 时，任何页面含 `⟦TO BE FILLED⟧` 即构建失败。
+- 待办：填写经营者信息（老板提供）；欧盟 / 中国专属文本（D21 之后）；子处理者清单、可接受使用政策、DPA 的独立页面；律师审阅清单。

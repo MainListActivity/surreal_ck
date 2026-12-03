@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
+import { PENDING_MARKER } from "../src/legal/operator.ts";
 
 const ATTRIBUTE = /\s(?:href|src)="([^"]*)"/gu;
 const ID = /\sid="([^"]+)"/gu;
@@ -25,6 +26,8 @@ export function collectPage(html) {
 export function findBrokenLinks(pages, assets) {
   const broken = [];
   for (const [route, page] of pages) {
+    // 被边缘跳转走的页面不会对外提供（如英文首页上线前的 /），上线后再检查。
+    if (redirectFor(route, "", ENGLISH_HOME_READY)) continue;
     for (const link of page.links) {
       if (!link || /^(?:[a-z][a-z0-9+.-]*:|\/\/)/iu.test(link)) continue;
       const url = new URL(link, `https://site.invalid${route}`);
@@ -51,7 +54,15 @@ const REQUIRED = [
   { route: "/zh/", pattern: /id="download"(?:(?!<\/section>)[\s\S])*href="https:\/\/github\.com\/MainListActivity\/surreal_ck\/releases\/tag\/v[^"]+"/u, label: "首页 GitHub Release 下载链接" },
   { route: "/zh/bankruptcy/", pattern: /<nav class="desktop-nav"[^>]*>(?:(?!<\/nav>)[\s\S])*href="#download"/u, label: "破产专题主导航客户端下载入口" },
   { route: "/zh/bankruptcy/", pattern: /id="download"(?:(?!<\/section>)[\s\S])*SHA256SUMS\.txt/u, label: "破产专题下载区签名校验说明" },
+  // Paddle 域名审核要求网站可见价格、服务条款、隐私政策与退款政策。
+  { route: "/", pattern: /<footer[\s\S]*href="\/legal\/privacy\/"/u, label: "英文首页页脚隐私政策链接" },
+  { route: "/", pattern: /<footer[\s\S]*href="\/legal\/terms\/"/u, label: "英文首页页脚服务条款链接" },
+  { route: "/", pattern: /<footer[\s\S]*href="\/legal\/refunds\/"/u, label: "英文首页页脚退款政策链接" },
+  { route: "/", pattern: /<footer[\s\S]*href="\/pricing\/"/u, label: "英文首页页脚价格页链接" },
 ];
+
+/** 自托管字体的真实族名带 Variable 后缀；写旧族名会悄悄退回系统字体。 */
+export const LEGACY_FONT_NAMES = [/["']Noto Sans SC["']/u, /["']Noto Serif SC["']/u, /["']Plus Jakarta Sans["']/u];
 
 /** 未经同意不得加载的第三方域名：字体必须自托管，全站不放广告或分析追踪。 */
 export const FORBIDDEN_HOSTS = [
@@ -72,8 +83,19 @@ export const REQUIRED_EDGE_FILES = ["/_worker.js", "/_routes.json"];
  * @param {Map<string, string>} texts 资源路径 → 文本内容（HTML / CSS / JS）
  * @param {Set<string>} assets 全部产物路径
  */
-export function findPolicyProblems(html, texts, assets) {
+export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLISH_HOME_READY) {
   const problems = [];
+  if (englishHomeReady) {
+    for (const [route, content] of html) {
+      if (content.includes(PENDING_MARKER)) problems.push(`${route} 仍有待填写的法律信息（${PENDING_MARKER}），英文站上线前必须补全`);
+    }
+  }
+  for (const [file, content] of texts) {
+    if (!file.endsWith(".css") && !file.endsWith(".html")) continue;
+    for (const legacy of LEGACY_FONT_NAMES) {
+      if (legacy.test(content)) problems.push(`${file} 使用了未加载的字体族名 ${legacy.source}，应使用带 Variable 后缀的族名`);
+    }
+  }
   for (const [file, content] of texts) {
     for (const host of FORBIDDEN_HOSTS) {
       if (content.includes(host)) problems.push(`${file} 引用了未经同意的第三方域名 ${host}`);
