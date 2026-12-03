@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
 
@@ -865,14 +865,15 @@ describe("workspace template scripts", () => {
     expect(sql).toContain('ASSERT $value INSIDE ["none", "generating", "ready", "failed"]');
   });
 
-  test("按顺序注册 082 会议纪要、083 债权审查及 084 追加分配与重整执行迁移", async () => {
+  test("按顺序注册 082 至 085 的会议、债权审查、分配与重整迁移", async () => {
     const scripts = await loadTemplateScripts();
-    expect(scripts.filter(({ version }) => version >= 82 && version <= 84).map(({ version, name }) => ({ version, name }))).toEqual([
+    expect(scripts.filter(({ version }) => version >= 82 && version <= 85).map(({ version, name }) => ({ version, name }))).toEqual([
       { version: 82, name: "082-meeting-notes.surql" },
       { version: 83, name: "083-dispute-integrity-approval-and-transfer.surql" },
       { version: 84, name: "084-reorg-execution-and-supplemental-distribution.surql" },
+      { version: 85, name: "085-conversion-deposit-and-dossier-audit.surql" },
     ]);
-    expect(WORKSPACE_TEMPLATE_VERSION).toBeGreaterThanOrEqual(84);
+    expect(WORKSPACE_TEMPLATE_VERSION).toBeGreaterThanOrEqual(85);
     expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
@@ -943,4 +944,60 @@ describe("workspace template scripts", () => {
     expect(current).toBe(prior.replace('"amount-anomaly"]', '"amount-anomaly", "statutory-deadline"]'));
   });
 
+  test("085：第 56 条审查费、只追加的转换快照和保证金财产关联", async () => {
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 85);
+    expect(migration?.name).toBe("085-conversion-deposit-and-dossier-audit.surql");
+    const sql = migration?.sql ?? "";
+    expect(sql).toContain("supplement_fee_standard ON TABLE bankruptcy_case TYPE option<string>");
+    expect(sql).toContain("string::len(string::trim($value)) INSIDE 1..=500");
+    expect(sql).toContain("PERMISSIONS FOR select, create, update WHERE session::ac() NOTINSIDE ['creditor_portal', 'roster_meeting_gateway']");
+    expect(sql).toContain("ALTER FIELD procedure_conversions.* ON TABLE bankruptcy_case FLEXIBLE");
+    expect(sql).toContain("conversion history is append only");
+    expect(sql).toContain("deposit_disposition ON TABLE reorg_investor TYPE string DEFAULT 'held'");
+    expect(sql).toContain("['held', 'applied_to_investment', 'forfeited_to_estate', 'refunded']");
+    expect(sql).toContain("deposit_disposition_amount ON TABLE reorg_investor TYPE number DEFAULT 0 ASSERT $value >= 0");
+    expect(sql).toContain("MIGRATE EXISTING ROWS AS deposit_disposition_085 USING 'held'");
+    expect(sql).toContain("MIGRATE EXISTING ROWS AS deposit_disposition_amount_085 USING 0");
+    expect(sql).toContain("deposit_disposition_note ON TABLE reorg_investor TYPE option<string>");
+    expect(sql).toContain("string::len($value) <= 1000");
+    expect(sql).toContain("linked_estate_asset_id ON TABLE reorg_investor TYPE option<record<estate_asset>>");
+    expect(sql).not.toMatch(/(?:DEFINE|ALTER) TABLE reorg_investor/u);
+  });
+
+  test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1")("公司 fork：084 存量数据升级至 085 及重复回放", async () => {
+    const scripts = await loadTemplateScripts({ oidcJwksUrl: "https://issuer.example.test/jwks.json" });
+    const upgrade = scripts.find(({ version }) => version === 85)!;
+    const sql = [
+      ...scripts.filter(({ version }) => version < 85).map((script) => script.sql),
+      `CREATE bankruptcy_case:current SET case_name = '存量重整', procedure_type = 'reorganization',
+        procedure_conversions = [{ from: 'pre_reorganization', to: 'reorganization', converted_at: '2026-02-02' }];
+      CREATE reorg_investor:legacy SET investor_name = '存量投资人', deposit_amount = 20;`,
+      upgrade.sql,
+      `UPDATE bankruptcy_case:current SET supplement_fee_standard = '每件 2,000 元',
+        procedure_conversions = array::append(procedure_conversions, { from: 'reorganization', to: 'liquidation', converted_at: '2026-03-03',
+          reorg_snapshot: { captured_at: '2026-03-03T00:00:00.000Z', group_summaries: { groups: [{ group: 'ordinary', total_amount: 20 }] } } });
+      CREATE reorg_investor:handled SET investor_name = '已处置投资人', deposit_amount = 10,
+        deposit_disposition = 'refunded', deposit_disposition_amount = 10;`,
+      upgrade.sql,
+      `LET $case = SELECT * FROM ONLY bankruptcy_case:current;
+      LET $investor = SELECT * FROM ONLY reorg_investor:legacy;
+      IF $case.supplement_fee_standard != '每件 2,000 元' OR $case.procedure_conversions[0].converted_at != '2026-02-02'
+        OR $case.procedure_conversions[1].reorg_snapshot.group_summaries.groups[0].total_amount != 20
+        OR $investor.deposit_amount != 20 OR $investor.deposit_disposition != 'held' OR $investor.deposit_disposition_amount != 0
+        OR reorg_investor:handled.deposit_disposition != 'refunded' OR reorg_investor:handled.deposit_disposition_amount != 10 {
+        THROW '085 replay did not preserve the expected history and ledger';
+      };
+      RETURN '085 upgrade replay passed';`,
+    ];
+    const result = Bun.spawnSync([
+      process.env.SURREAL_BINARY ?? join(homedir(), ".surrealdb", "surreal"),
+      "sql", "--endpoint", "memory", "--allow-all", "--log", "none", "--json", "--hide-welcome",
+      "--namespace", "main", "--database", "workspace_template_085",
+    ], { stdin: Buffer.from(sql.map((part) => part.replace(/^\s*--.*$/gmu, "").replace(/[\r\n]+/gu, " ")).join("\n") + "\n") });
+    const output = result.stdout.toString();
+    expect(output.match(/^.*(?:Parse error|There was a problem|An error occurred|Cannot change field).*$/gmu) ?? []).toEqual([]);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(output).toContain("085 upgrade replay passed");
+  }, 30_000);
 });

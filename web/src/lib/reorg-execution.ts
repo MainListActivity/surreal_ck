@@ -8,6 +8,13 @@ export const REORG_INVESTOR_ROLES = { strategic: "战略投资人", financial: "
 export const REORG_INVESTOR_STATUSES = {
   intended: "意向", deposit_paid: "保证金已付", performing: "履约中", completed: "已完成", defaulted: "已违约",
 } as const;
+export const REORG_DEPOSIT_DISPOSITIONS = {
+  held: "暂存待处理",
+  applied_to_investment: "抵作重整投资款",
+  forfeited_to_estate: "违约罚没归入破产财产",
+  refunded: "依法退还",
+} as const;
+export type ReorgDepositDisposition = keyof typeof REORG_DEPOSIT_DISPOSITIONS;
 export const REORG_MILESTONE_GROUPS = ["担保组", "职工组", "税款组", "普通组", "共益与费用", "全部组别"] as const;
 export const REORG_MILESTONE_STATUSES = {
   pending: "待履行", partial: "部分履行", completed: "已完成", overdue: "已逾期", defaulted: "已违约",
@@ -21,6 +28,10 @@ export type ReorgInvestorInput = {
   paid_amount: number;
   status: keyof typeof REORG_INVESTOR_STATUSES;
   contact_note?: string;
+  deposit_disposition?: ReorgDepositDisposition;
+  deposit_disposition_amount?: number;
+  deposit_disposition_note?: string;
+  linked_estate_asset_id?: RecordId;
 };
 
 export type ReorgMilestoneInput = {
@@ -48,7 +59,9 @@ export function isReorgApproval(ruling: CourtRulingType): boolean {
 
 export async function loadReorgExecution(conn: QueryConn) {
   const [investors, milestones, [report]] = await Promise.all([
-    conn.query<ReorgInvestor>("SELECT * FROM reorg_investor ORDER BY investor_name, id; /* redact */"),
+    conn.query<ReorgInvestor & { deposit_asset_exists: boolean }>(`SELECT *,
+      linked_estate_asset_id.id != NONE AS deposit_asset_exists
+      FROM reorg_investor ORDER BY investor_name, id; /* redact */`),
     conn.query<ReorgMilestone>("SELECT * FROM reorg_plan_milestone ORDER BY due_date, id; /* redact */"),
     conn.query<{ reorg_supervision_report?: string; updated_at: DateTime }>(
       "SELECT reorg_supervision_report, updated_at FROM bankruptcy_case:current; /* redact */"),
@@ -73,15 +86,61 @@ async function saveLedger(
 }
 
 export function saveReorgInvestor(conn: QueryConn, input: ReorgInvestorInput, prior?: ReorgInvestor) {
+  const disposition = input.deposit_disposition ?? prior?.deposit_disposition ?? "held";
+  const deposit = toCents(input.deposit_amount, "保证金");
+  const amount = disposition === "held" ? 0 : toCents(input.deposit_disposition_amount ?? prior?.deposit_disposition_amount ?? 0, "保证金处置金额");
+  if (amount > deposit) throw new Error("请核对保证金处置金额，处置金额不得超过实付保证金");
+  const note = input.deposit_disposition_note?.trim();
   return saveLedger(conn, "reorg_investor", {
     investor_name: ledgerText(input.investor_name, 256, "投资人名称"),
     investor_role: input.investor_role,
     committed_amount: centsToYuan(toCents(input.committed_amount, "承诺金额")),
-    deposit_amount: centsToYuan(toCents(input.deposit_amount, "保证金")),
+    deposit_amount: centsToYuan(deposit),
     paid_amount: centsToYuan(toCents(input.paid_amount, "已到位金额")),
     status: input.status,
     contact_note: input.contact_note?.trim() ? ledgerText(input.contact_note, 2000, "联系备注") : undefined,
+    deposit_disposition: disposition,
+    deposit_disposition_amount: centsToYuan(amount),
+    ...("deposit_disposition_note" in input && {
+      deposit_disposition_note: note ? ledgerText(note, 1000, "保证金处置依据") : undefined,
+    }),
+    ...(input.linked_estate_asset_id && { linked_estate_asset_id: input.linked_estate_asset_id }),
   }, prior);
+}
+
+function forfeitedDepositCents(investor: ReorgInvestorInput): number {
+  const cents = toCents(investor.deposit_disposition_amount ?? 0, "保证金处置金额");
+  if (investor.deposit_disposition !== "forfeited_to_estate" || cents <= 0 || cents > toCents(investor.deposit_amount)) {
+    throw new Error("请先登记违约罚没，并核对大于零且不超过实付保证金的处置金额");
+  }
+  return cents;
+}
+
+export async function syncForfeitedDepositToEstateAsset(conn: Pick<SurrealConn, "transaction">, investor: ReorgInvestor): Promise<RecordId> {
+  forfeitedDepositCents(investor);
+  return conn.transaction(async (tx) => {
+    // 事务内重读当前关联。重复点击或提交结果未知时重试，始终沿用已提交的财产记录。
+    const [current] = await tx.query<ReorgInvestor>("SELECT * FROM $id; /* redact */", { id: investor.id });
+    if (!current) throw new Error("请刷新投资人台账，当前记录无法读取");
+    const amount = centsToYuan(forfeitedDepositCents(current));
+    const prefix = "重整投资人违约罚没保证金（";
+    const name = [...current.investor_name].slice(0, 255 - prefix.length).join("");
+    const data = {
+      asset_name: `${prefix}${name}）`, category: "cash", status: "realized",
+      appraisal_value: amount, realized_net_value: amount,
+      note: current.deposit_disposition_note?.trim() || "依重整投资协议及终止重整裁定罚没归入破产财产",
+    };
+    const [existing] = current.linked_estate_asset_id
+      ? await tx.query<RecordId>("UPDATE $id MERGE $data RETURN VALUE id; /* redact */", { id: current.linked_estate_asset_id, data })
+      : [];
+    const [assetId] = existing ? [existing]
+      : await tx.query<RecordId>("INSERT INTO estate_asset $data RETURN VALUE id; /* redact */", { data });
+    if (!assetId) throw new Error("请确认财产台账写入权限");
+    const [saved] = await tx.query(`UPDATE $id SET linked_estate_asset_id = $asset
+      WHERE updated_at = $updated RETURN id; /* redact */`, { id: current.id, asset: assetId, updated: current.updated_at });
+    if (!saved) throw new Error("台账记录已更新或无法保存，请刷新后重试");
+    return assetId;
+  });
 }
 
 export function saveReorgMilestone(conn: QueryConn, input: ReorgMilestoneInput, prior?: ReorgMilestone) {
