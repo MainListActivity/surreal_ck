@@ -1,4 +1,4 @@
-Status: needs-info
+Status: ready-for-agent
 
 # 04 · 定价页与 Paddle 结账入口
 
@@ -12,7 +12,8 @@ Status: needs-info
 2. Paddle Checkout 前端接入；结账前展示当前条款版本并要求勾选同意。
 3. 与一键交付 03 的 webhook 和订单对接。
 
-## 阻塞
+## 说明
 
-- 定价草案待老板审批（Claude 另出草案）。
-- Paddle 开户与域名审核。
+- 定价已定，见 [PRICING.md](../../pricing/PRICING.md)。
+- 先接 Paddle sandbox 开发；正式环境等 Paddle 域名审核通过（审核依赖 02、03 上线）。
+- 商品目录用脚本通过 Paddle API 同步（PRICING.md §4），不在控制台手工建。
