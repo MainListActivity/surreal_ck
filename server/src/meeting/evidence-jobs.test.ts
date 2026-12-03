@@ -101,3 +101,37 @@ test("封存失败时日志带上任务类型、工作区与错误摘要，任�
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("永久失败的任务记为放弃、不再重试；判定出错时继续重试", async () => {
+  const { EvidenceJobs } = await import("./evidence-jobs");
+  const { privateEvidenceDirectory } = await import("./evidence-filesystem");
+  const { deriveEvidenceWorkspaceKey, EvidenceVault } = await import("./evidence-vault");
+  const directory = await mkdtemp(join(tmpdir(), "会议封存放弃-"));
+  const original = { error: console.error, warn: console.warn };
+  console.error = () => undefined;
+  console.warn = () => undefined;
+  try {
+    const vault = new EvidenceVault(privateEvidenceDirectory(directory), deriveEvidenceWorkspaceKey(Buffer.alloc(32, 6)));
+    let attempts = 0;
+    let checkFails = true;
+    const jobs = new EvidenceJobs(
+      vault,
+      async () => { attempts += 1; throw new Error("gone"); },
+      async () => { if (checkFails) throw new Error("system db timeout"); return "workspace-deleted"; },
+    );
+    await jobs.enqueue({ kind: "roster", workspace: "ws_gone", meeting: "m", room: "r", actor: "a", at: "2026-11-26T08:00:00.000Z" });
+    await jobs.resume();
+    expect(attempts).toBe(1);
+    checkFails = false;
+    await jobs.resume();
+    expect(attempts).toBe(2);
+    await jobs.resume();
+    await jobs.resume();
+    expect(attempts).toBe(2);
+    expect(await vault.list({ workspace: "evidence-jobs", meeting: "finalization" }, "abandoned")).toHaveLength(1);
+  } finally {
+    console.error = original.error;
+    console.warn = original.warn;
+    await rm(directory, { recursive: true, force: true });
+  }
+});

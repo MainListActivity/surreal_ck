@@ -5,7 +5,7 @@ import { env } from "../env";
 import { HttpError } from "../http-error";
 import { signPayload, verifySignature } from "../secure-token";
 import { privateEvidenceDirectory } from "./evidence-filesystem";
-import { EvidenceJobs, type EvidenceJob } from "./evidence-jobs";
+import { EvidenceJobs, type EvidenceJob, type EvidenceJobAbandonCheck } from "./evidence-jobs";
 import { MeetingEvidenceLedger, type EvidenceArtifact, type EvidenceEvent } from "./evidence-ledger";
 import { deriveEvidenceWorkspaceKey, evidenceHash, evidenceJson, EvidenceVault, type EvidenceJson } from "./evidence-vault";
 import { getRosterMeetingSession, type RosterQuery } from "./roster-gateway";
@@ -40,8 +40,8 @@ export class MeetingEvidenceArchive {
     return this.ledger.events(scoped(workspace, meeting));
   }
 
-  finalization(finalize: (job: EvidenceJob) => Promise<void>) {
-    return new EvidenceJobs(this.vault, finalize);
+  finalization(finalize: (job: EvidenceJob) => Promise<void>, abandonReason?: EvidenceJobAbandonCheck) {
+    return new EvidenceJobs(this.vault, finalize, abandonReason);
   }
 
   async seal(workspace: string, meeting: string, at: string, metadata: EvidenceJson, artifacts: ReadonlyMap<string, EvidenceArtifact>) {

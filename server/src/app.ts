@@ -1,4 +1,6 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
+import { evidenceAbandonReason } from "./meeting/evidence-abandon";
+import { workspaceDatabaseExists } from "./workspaces/workspace-exists";
 import { TRIAL_PATH } from "@surreal-ck/shared/public-entry";
 import { publicProtection } from "./public-entry/protection";
 import { InternalAiStore } from "./internal-ai/store";
@@ -471,8 +473,10 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const meetingEvidence = configuredMeetingEvidence();
   const recording = configuredTrackRecording();
   let roster: RosterMeetingService;
-  const evidenceJobs = meetingEvidence && recording && meetingEvidence.finalization((job) =>
-    job.kind === "daily" ? finalizeDaily(meetingEvidence, recording, job) : roster.finalizeEvidence(job));
+  const evidenceJobs = meetingEvidence && recording && meetingEvidence.finalization(
+    (job) => job.kind === "daily" ? finalizeDaily(meetingEvidence, recording, job) : roster.finalizeEvidence(job),
+    evidenceAbandonReason(workspaceDatabaseExists),
+  );
   const meetingSfu = createPrivateMeetingSfu(env, recording?.start.bind(recording),
     meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined);
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
