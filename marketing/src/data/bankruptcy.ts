@@ -129,6 +129,6 @@ export const factPoints = [
 ] as const;
 
 export const legalLinks = [
-  { label: "隐私政策", href: "/privacy/" },
-  { label: "用户协议", href: "/terms/" },
+  { label: "隐私政策", href: "/zh/privacy/" },
+  { label: "用户协议", href: "/zh/terms/" },
 ] as const;

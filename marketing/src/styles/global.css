@@ -24,8 +24,8 @@
   --seed: #cc6b3a;
   --seed-strong: #b65b2e;
   --seed-soft: #f7e7da;
-  --font-serif: "Spectral", "Noto Serif SC", serif;
-  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-serif: "Spectral", "Noto Serif SC Variable", serif;
+  --font-sans: "Plus Jakarta Sans Variable", "Noto Sans SC Variable", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 *,

@@ -25,13 +25,13 @@ import {
   WandSparkles,
   X,
 } from "@lucide/astro";
-import Brand from "../components/Brand.astro";
-import DesktopDownload from "../components/DesktopDownload.astro";
-import LoginDialog from "../components/LoginDialog.astro";
-import ProductStage from "../components/ProductStage.astro";
-import BaseLayout from "../layouts/BaseLayout.astro";
-import { legalLinks } from "../data/bankruptcy";
-import { capabilityCards, featuredTemplate, navigation, templateCards, workflowSteps } from "../data/product";
+import Brand from "../../components/Brand.astro";
+import DesktopDownload from "../../components/DesktopDownload.astro";
+import LoginDialog from "../../components/LoginDialog.astro";
+import ProductStage from "../../components/ProductStage.astro";
+import BaseLayout from "../../layouts/BaseLayout.astro";
+import { legalLinks } from "../../data/bankruptcy";
+import { capabilityCards, featuredTemplate, navigation, templateCards, workflowSteps } from "../../data/product";
 
 // 静态营销站与应用不同源：登录类按钮必须落到应用域名，同域 /auth/login 会被
 // Pages fallback 吞成营销首页。可用 PUBLIC_APP_URL 覆盖（如预览环境）。
@@ -43,7 +43,7 @@ const iconByName = {
 } as const;
 ---
 
-<BaseLayout>
+<BaseLayout locale="zh" alternates={{ zh: "/zh/" }}>
   <div class="page-shell">
     <header class="site-header">
       <div class="container nav-inner">
@@ -315,7 +315,7 @@ const iconByName = {
           <div class="final-seed seed-b" aria-hidden="true"></div>
           <p>从一张熟悉的表格开始</p>
           <h2>让团队的数据，<br /><em>自己长出答案。</em></h2>
-          <a class="button final-button" href="/trial/">申请机构试用 <ArrowRight size={15} /></a>
+          <a class="button final-button" href="/zh/trial/">申请机构试用 <ArrowRight size={15} /></a>
         </div>
       </section>
     </main>

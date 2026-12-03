@@ -1,12 +1,12 @@
 ---
 import { TRIAL_PATH } from "@surreal-ck/shared/public-entry";
-import DocumentLayout from "../layouts/DocumentLayout.astro";
+import DocumentLayout from "../../layouts/DocumentLayout.astro";
 
 const sitekey = import.meta.env.PUBLIC_TURNSTILE_SITEKEY?.trim();
 const endpoint = new URL(TRIAL_PATH, import.meta.env.PUBLIC_TRIAL_API_ORIGIN || "https://l.maplayer.top").href;
 const scenes = ["破产债权管理", "外部协作者门户", "保密日常协同", "债权人会议"];
 ---
-<DocumentLayout title="申请机构试用">
+<DocumentLayout title="申请机构试用" locale="zh" alternates={{ zh: "/zh/trial/" }}>
   <p>提交后由运营人员审核，通过后可开通七日 Pro 试用。请勿填写案件资料或当事人信息。</p>
   {sitekey ? (
     <form id="trial-request" data-sitekey={sitekey} data-endpoint={endpoint}>
@@ -17,7 +17,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
         <legend>使用场景（至少选一项）</legend>
         {scenes.map(scene => <label><input name="scenes" type="checkbox" value={scene} /> {scene}</label>)}
       </fieldset>
-      <p>联系方式用于处理本次申请。<a href="/privacy/">查看隐私政策</a></p>
+      <p>联系方式用于处理本次申请。<a href="/zh/privacy/">查看隐私政策</a></p>
       <div data-turnstile></div>
       <button type="submit" disabled>提交申请</button>
       <p role="status" aria-live="polite" data-result></p>
@@ -28,7 +28,7 @@ const scenes = ["破产债权管理", "外部协作者门户", "保密日常协�
 <script>
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import { mountTurnstile } from "@surreal-ck/shared/turnstile-widget";
-  import { invalidTrialFields, summarizeTrialErrors, validateTrialDraft, type TrialField } from "../scripts/trial-validation";
+  import { invalidTrialFields, summarizeTrialErrors, validateTrialDraft, type TrialField } from "../../scripts/trial-validation";
 
   const form = document.querySelector<HTMLFormElement>("#trial-request");
   const widget = form?.querySelector<HTMLElement>("[data-turnstile]");

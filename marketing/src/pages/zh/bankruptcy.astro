@@ -14,10 +14,10 @@ import {
   Users,
   X,
 } from "@lucide/astro";
-import Brand from "../components/Brand.astro";
-import DesktopDownload from "../components/DesktopDownload.astro";
-import LoginDialog from "../components/LoginDialog.astro";
-import BaseLayout from "../layouts/BaseLayout.astro";
+import Brand from "../../components/Brand.astro";
+import DesktopDownload from "../../components/DesktopDownload.astro";
+import LoginDialog from "../../components/LoginDialog.astro";
+import BaseLayout from "../../layouts/BaseLayout.astro";
 import {
   bankruptcyNavigation,
   capabilityCards,
@@ -26,7 +26,7 @@ import {
   legalLinks,
   onboardingSteps,
   trialPoints,
-} from "../data/bankruptcy";
+} from "../../data/bankruptcy";
 
 // 静态营销站与应用不同源：登录类按钮必须落到应用域名，同域 /auth/login 会被
 // Pages fallback 吞成营销首页。可用 PUBLIC_APP_URL 覆盖（如预览环境）。
@@ -42,13 +42,15 @@ const iconByName = {
 ---
 
 <BaseLayout
+  locale="zh"
+  alternates={{ zh: "/zh/bankruptcy/" }}
   title="吉吉｜破产管理人与律所的债权对账与法律研究工作台"
   description="面向破产管理人与律所：破产债权表按模板结构化建簿，申报记录逐项核对，AI 法律研究与引用保存留在同一工作台。第一阶段邀请制免费试用。"
 >
   <div class="page-shell">
     <header class="site-header">
       <div class="container nav-inner">
-        <a class="brand-link" href="/" aria-label="吉吉首页"><Brand /></a>
+        <a class="brand-link" href="/zh/" aria-label="吉吉首页"><Brand /></a>
         <nav class="desktop-nav" aria-label="主导航">
           {bankruptcyNavigation.map((item) => <a href={item.href}>{item.label}</a>)}
         </nav>
@@ -77,7 +79,7 @@ const iconByName = {
             AI 法律研究的结论与引用留在同一处，随时回溯出处。
           </p>
           <div class="hero-actions">
-            <a class="button button-primary" href="/trial/">申请机构试用 <ArrowRight size={15} /></a>
+            <a class="button button-primary" href="/zh/trial/">申请机构试用 <ArrowRight size={15} /></a>
             <a class="button button-secondary" href="#capabilities">看看能做什么</a>
           </div>
           <div class="hero-notes" aria-label="产品特点">
@@ -210,7 +212,7 @@ const iconByName = {
         <div class="container final-inner">
           <p>第一阶段 · 邀请制免费试用</p>
           <h2>把债权核对，<br /><em>放回一条完整的工作路径上。</em></h2>
-          <a class="button final-button" href="/trial/">申请机构试用 <ArrowRight size={15} /></a>
+          <a class="button final-button" href="/zh/trial/">申请机构试用 <ArrowRight size={15} /></a>
         </div>
       </section>
     </main>
@@ -219,7 +221,7 @@ const iconByName = {
       <div class="container footer-main">
         <div><Brand inverted /><p>AI 原生的数据工作空间</p></div>
         <nav aria-label="页脚导航">
-          <a href="/">产品首页</a>
+          <a href="/zh/">产品首页</a>
           {bankruptcyNavigation.map((item) => <a href={item.href}>{item.label}</a>)}
         </nav>
         <a class="footer-login" data-login-trigger href={appUrl}>进入工作空间 <ArrowRight size={14} /></a>
