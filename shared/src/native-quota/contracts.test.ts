@@ -79,6 +79,14 @@ describe("native quota capability contract", () => {
     expect(result.ok).toBe(true);
   });
 
+  test("accepts the newest release in the compatible fork set", () => {
+    const capability = compatibleCapability();
+    capability.fork.release = "4.0.1-native-quota.3";
+    capability.cli.release = "4.0.1-native-quota.3";
+    capability.storage.marker.minimum_compatible_fork_release = "4.0.1-native-quota.2";
+    expect(validateNativeQuotaCapability(capability, { production: true }).ok).toBe(true);
+  });
+
   test("accepts every release in the compatible fork set", () => {
     const capability = compatibleCapability();
     capability.fork.release = "4.0.1-native-quota.2";
@@ -100,12 +108,12 @@ describe("native quota capability contract", () => {
 
   test("rejects fork releases outside the compatible set", () => {
     const capability = compatibleCapability();
-    capability.fork.release = "4.0.1-native-quota.3";
-    capability.cli.release = "4.0.1-native-quota.3";
+    capability.fork.release = "4.0.1-native-quota.4";
+    capability.cli.release = "4.0.1-native-quota.4";
     expect(validateNativeQuotaCapability(capability, { production: true })).toMatchObject({
       ok: false,
       code: "incompatible_fork",
-      issues: ["fork.release=4.0.1-native-quota.3", "cli.release=4.0.1-native-quota.3"],
+      issues: ["fork.release=4.0.1-native-quota.4", "cli.release=4.0.1-native-quota.4"],
     });
 
     const mismatched = compatibleCapability();
@@ -117,7 +125,7 @@ describe("native quota capability contract", () => {
     });
 
     const marker = compatibleCapability();
-    marker.storage.marker.minimum_compatible_fork_release = "4.0.1-native-quota.3";
+    marker.storage.marker.minimum_compatible_fork_release = "4.0.1-native-quota.4";
     expect(validateNativeQuotaCapability(marker, { production: true })).toMatchObject({
       ok: false,
       code: "storage_not_ready",
