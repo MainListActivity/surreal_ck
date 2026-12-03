@@ -4,6 +4,7 @@
   import CallbackRoute from "./routes/auth/callback.svelte";
   import AiDrawer from "./components/AiDrawer.svelte";
   import JijiAssistant from "./components/JijiAssistant.svelte";
+  import JijiSupportWidget from "./components/JijiSupportWidget.svelte";
   import { ClipboardList } from "@lucide/svelte";
   import EditorScreen from "./screens/EditorScreen.svelte";
   import WorkspaceScreen from "./screens/WorkspaceScreen.svelte";
@@ -326,6 +327,10 @@
   {/if}
 {:else}
   <main class="loading" aria-live="polite">正在检查登录状态。</main>
+{/if}
+
+{#if route.kind !== "callback" && route.kind !== "ops" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}
+  <JijiSupportWidget />
 {/if}
 
 <style>

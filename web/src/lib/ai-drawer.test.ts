@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AiChatMessage, AiContextSnapshot } from "@surreal-ck/shared";
 import type { ChatStreamEvent, ResumeDecision } from "@surreal-ck/shared";
-import { createAiDrawerSession, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
+import { createAiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
 
 function context(workspaceSlug = "acme"): AiContextSnapshot & { workspaceSlug: string } {
   return {
@@ -42,6 +42,7 @@ function deferred<T>() {
 }
 
 function harness(over: {
+  onChange?: (state: AiDrawerState) => void;
   startChat?: (input: {
     message: string;
     contextSnapshot?: AiContextSnapshot;
@@ -67,6 +68,7 @@ function harness(over: {
   const closeListeners: Array<(code: number) => void> = [];
 
   const session = createAiDrawerSession({
+    onChange: over.onChange,
     pendingStorage: over.pendingStorage,
     chatClient: {
       recoverChat: over.recoverChat,
@@ -126,6 +128,23 @@ function harness(over: {
 }
 
 describe("AI 抽屉会话", () => {
+  test("本地反馈对话直接追加消息并清除错误，不调用 AI", async () => {
+    const changes: AiDrawerState[] = [];
+    const h = harness({ onChange: (state) => changes.push(state), startChat: async () => { throw new Error("offline"); } });
+    await h.session.sendMessage("之前的提问", context());
+    expect(h.session.snapshot().sendError).not.toBeNull();
+    h.session.appendLocalExchange("产品建议", "已收到 #12345678");
+    const state = h.session.snapshot();
+    expect(state.messages.slice(-2)).toEqual([
+      expect.objectContaining({ id: "id-4", role: "user", content: "产品建议", createdAt: "2026-06-10T00:00:00.000Z", context: expect.any(Object) }),
+      expect.objectContaining({ id: "id-5", role: "assistant", content: "已收到 #12345678", createdAt: "2026-06-10T00:00:00.000Z", context: expect.any(Object) }),
+    ]);
+    expect(state.sendError).toBeNull();
+    expect(state.retryableMessageId).toBeNull();
+    expect(h.starts).toHaveLength(1);
+    expect(h.handles).toHaveLength(0);
+    expect(changes.at(-1)?.messages).toEqual(state.messages);
+  });
   test("模型服务未配置：隐藏 provider 细节、保留原请求并可从同一用户消息重试", async () => {
     let attempts = 0;
     const h = harness({

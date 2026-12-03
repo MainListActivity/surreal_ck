@@ -1,5 +1,6 @@
 ---
 import "../styles/global.css";
+import JijiSupport from "../components/JijiSupport.astro";
 
 interface Props {
   title?: string;
@@ -42,6 +43,7 @@ const siteOrigin = "https://www.maplayer.top";
   </head>
   <body>
     <slot />
+    <JijiSupport />
   </body>
 </html>
 

@@ -133,6 +133,7 @@ export type AiDrawerSessionOptions = {
 export type AiDrawerSession = {
   snapshot(): AiDrawerState;
   canSendMessage(): boolean;
+  appendLocalExchange(userContent: string, assistantContent: string): void;
   sendMessage(
     message: string,
     contextSnapshot: AiDrawerContextSnapshot,
@@ -858,6 +859,17 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   return {
     snapshot: cloneState,
     canSendMessage,
+    appendLocalExchange(userContent, assistantContent) {
+      const context = createDefaultAiContextSnapshot();
+      state.messages = [
+        ...state.messages,
+        { id: createId(), role: "user", content: userContent, createdAt: now(), context },
+        { id: createId(), role: "assistant", content: assistantContent, createdAt: now(), context },
+      ];
+      state.sendError = null;
+      state.retryableMessageId = null;
+      emitChange();
+    },
     sendMessage,
     chooseCandidate,
     dismissPendingIntent,

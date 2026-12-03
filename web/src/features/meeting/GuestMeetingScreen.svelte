@@ -1,4 +1,5 @@
 <script lang="ts">
+  import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
@@ -209,6 +210,8 @@
     {#if error}<Alert variant="destructive" role="alert"><CircleAlert />{error}</Alert>{/if}
   </main>
 </div>
+
+<JijiSupportWidget />
 
 <style>
   .meeting-page { min-height: 100vh; background: var(--bg); }
