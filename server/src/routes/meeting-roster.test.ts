@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { Hono } from "hono";
 import { RecordId } from "surrealdb";
@@ -51,6 +51,49 @@ test("名册聚合接口沿用工作区管理员及公开会话的鉴权", async
   const denied = await app.request(guest + "/session?include=polls");
   expect(denied.status).toBe(401);
   expect(await denied.json()).toEqual(await (await app.request(guest + "/session")).json());
+});
+
+test("闭会凭证可在核验前查询，免 Turnstile 且只消耗来源频率预算", async () => {
+  const now = Date.parse("2026-07-01T09:30:00Z");
+  const pass = "fixture." + "a".repeat(43);
+  const meeting = new RecordId("roster_meeting", "fixture");
+  const passRow = { meeting, status: "active", expires_at: new Date(now + 60_000) };
+  const meetingRow = { title: "测试债权人会议", status: "open", scheduled_at: new Date(now), ends_at: new Date(now + 60_000) };
+  const query = mock(async (sql: string, vars?: Record<string, unknown>) => {
+    if (sql.includes("WHERE pass_hash = $hash")) {
+      expect(vars).toEqual({ hash: hashToken(pass, pepper) });
+      return [[passRow]];
+    }
+    expect(sql).toBe("SELECT title, status, scheduled_at, ends_at FROM $meeting;");
+    return [[{ ...meetingRow, name: "敏感姓名", identity_code: "PRIVATE1234" }]];
+  });
+  const service = new RosterMeetingService({
+    getPepper: () => pepper, now: () => now,
+    resolveWorkspace: async () => ({ dbName: "ws_fixture" }), getSession: async () => ({ query }),
+  });
+  const verify = mock(async () => false);
+  const protection = createPublicProtection({ enabled: true, verify, source: () => "192.0.2.70" });
+  const app = new Hono().onError(handleError).use("*", protection.traffic).route("/", createMeetingRosterRoutes({
+    service, protection, sourceIp: () => "192.0.2.70", workspaceScope: { async hasCurrentAdminScope() { return false; } },
+  }));
+  const get = (token = pass) => app.request(`${guest}/pass-status?${new URLSearchParams({ pass: token })}`);
+  const open = await get();
+  expect(open.status).toBe(200);
+  expect(open.headers.get("Cache-Control")).toBe("no-store");
+  expect(open.headers.has("Set-Cookie")).toBe(false);
+  expect(await open.json()).toEqual({ status: "open", title: "测试债权人会议", scheduledAt: "2026-07-01T09:30:00.000Z" });
+  meetingRow.ends_at = new Date(now);
+  const closed = { status: "closed", title: "测试债权人会议", scheduledAt: "2026-07-01T09:30:00.000Z",
+    message: "本场债权人会议已结束，请使用最新场次参会链接" };
+  expect(await (await get()).json()).toEqual(closed);
+  meetingRow.status = "closed";
+  expect(await (await get()).json()).toEqual(closed);
+  passRow.status = "revoked";
+  expect(await (await get()).json()).toEqual({ status: "revoked", message: "该参会凭证已作废，请使用最新签发的参会凭证" });
+  for (let attempt = 0; attempt < 26; attempt++) expect(await (await get("malformed")).json()).toMatchObject({ status: "invalid" });
+  expect((await get()).status).toBe(429);
+  expect(query).toHaveBeenCalledTimes(7);
+  expect(verify).not.toHaveBeenCalled();
 });
 
 test("超过名册批签上限时返回中文 400", async () => {

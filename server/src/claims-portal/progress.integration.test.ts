@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
-import { formatClaimPortalTime, type ClaimPortalAttachment, type ClaimPortalSubmission, type ClaimPortalSupplement } from "@surreal-ck/shared/claims-portal";
+import { claimObjectionReceiptNo, formatClaimPortalTime, type ClaimPortalAttachment, type ClaimPortalSubmission, type ClaimPortalSupplement } from "@surreal-ck/shared/claims-portal";
 import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
 import { StringRecordId, Surreal } from "surrealdb";
 import { Hono } from "hono";
@@ -430,7 +430,10 @@ forkTest("075 增量升级保留历史申报、附件与名册，可更新旧版
 forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁定已终结申报", async () => {
   const { root, database, login, service, objects, sign, verify } = await fixture();
   const rosterId = "creditor_roster:own";
-  await root.query(`CREATE creditor_roster:own SET name = "测试债权人", identity_code = "OWN", subject_type = "enterprise";`).collect();
+  await root.query(`
+    CREATE bankruptcy_case:current SET case_name = "逐笔申报测试案", acceptance_date = "2025-04-01";
+    CREATE creditor_roster:own SET name = "测试债权人", identity_code = "OWN", subject_type = "enterprise";
+  `).collect();
   const mint = await service.mintToken({ workspaceDb: database, slug: "case-a", createdBy: "admin", rosterId });
   const app = createClaimsPortalRoutes({ service, requireUser: () => async (c, next) => {
     const token = c.req.header("authorization")?.slice("Bearer ".length);
@@ -456,14 +459,16 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
     return app.request(`${base}/attachments`, { method: "POST", headers: { cookie }, body: form });
   };
   const claimItems = [
-    { title: "设备货款", nature: "subordinated", principal: 100.05, fixed_interest: 10.25, penalty: 2.50 },
+    { title: "设备货款", nature: "subordinated", principal: 100.05, fixed_interest: 10.25, penalty: 2.50,
+      interest_start: "2025-01-01", interest_end: "2025-05-01", annual_rate: 0.04 },
     { title: "工程款", nature: "construction_priority", principal: 300.20, fixed_interest: 20, penalty: 5, priority_claim: "工程价款优先权", note: "截至受理日" },
   ];
+  const cappedItems = [{ ...claimItems[0], interest_end: "2025-04-01" }, claimItems[1]];
   const payload = { claim_items: claimItems, principal: 9, fixed_interest: 8, penalty: 7, statement: "共两笔债权" };
   const saved = await submit(payload, true);
   expect(saved.status).toBe(200);
   const draft = (await saved.json() as { submission: ClaimPortalSubmission }).submission;
-  expect(draft).toMatchObject({ status: "draft", principal: 400.25, fixedInterest: 30.25, penalty: 7.5, rateSegments: null, claimItems });
+  expect(draft).toMatchObject({ status: "draft", principal: 400.25, fixedInterest: 30.25, penalty: 7.5, rateSegments: null, claimItems: cappedItems });
   expect(draft.updatedAt).toBeTruthy();
   const missing = await submit(payload);
   expect(missing.status).toBe(400);
@@ -510,7 +515,7 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
   const first = await submit(payload);
   expect(first.status).toBe(200);
   const receipt = (await first.json() as { submission: ClaimPortalSubmission }).submission;
-  expect(receipt).toMatchObject({ id: draft.id, status: "submitted", portalStage: "submitted", claimItems });
+  expect(receipt).toMatchObject({ id: draft.id, status: "submitted", portalStage: "submitted", claimItems: cappedItems });
   const submission = new StringRecordId(receipt.id!);
   const admin = await login("admin");
   await admin.query(`CREATE claim_supplement SET submission_id = $submission, direction = "manager_request",
@@ -519,7 +524,7 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
   const penaltyOnly = { title: "违约金", nature: "ordinary", penalty: 5 };
   const amended = await submit({ claim_items: [...claimItems, interestOnly, penaltyOnly] });
   expect(amended.status).toBe(200);
-  const amendedItems = [...claimItems, { ...interestOnly, principal: 0 }, { ...penaltyOnly, principal: 0 }];
+  const amendedItems = [...cappedItems, { ...interestOnly, principal: 0 }, { ...penaltyOnly, principal: 0 }];
   expect(await amended.json()).toMatchObject({ submission: {
     id: receipt.id, status: "submitted", portalStage: "needs_info", submittedAt: receipt.submittedAt,
     principal: 400.25, fixedInterest: 42.75, penalty: 12.5, claimItems: amendedItems, rateSegments: null,
@@ -880,7 +885,8 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
   expect(schedule.entries[0]).toEqual({
     submissionId: "claim_submission:s0", receiptNo: "CLM-s0", creditorName: "测试债权人 0",
     identityHint: "尾号 1001", claimNatures: ["ordinary"], declaredTotal: 164, confirmedTotal: 107,
-    unconfirmedTotal: 57, stageLabel: "已出结论", isLateSupplement: true, isOwnSubmission: true, collateralSummary: null,
+    unconfirmedTotal: 57, stageLabel: "已出结论", isLateSupplement: true, supplementFeeStatus: "unpaid",
+    isOwnSubmission: true, collateralSummary: null,
   });
   expect(schedule.employeeClaims).toEqual({
     entries: [{
@@ -908,12 +914,14 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
   const { objection: { id: selfId } } = await self.json() as { objection: { id: string } };
   const secondRecord = await second.call("/submission").then((res) => res.json());
   expect(secondRecord).toMatchObject({
-    objections: [{ id: crossId, submittedByMe: false, grounds: null, status: "pending" }],
+    objections: [{ id: crossId, receiptNo: claimObjectionReceiptNo(crossId), submittedByMe: false, grounds: null, status: "pending" }],
     progress: { stage: "decision_published" },
   });
   expect(JSON.stringify(secondRecord).includes("他户理由原文")).toBe(false);
   const firstRecord = await first.call("/submission").then((res) => res.json());
-  expect(firstRecord).toMatchObject({ progress: { stage: "objected" } });
+  expect(firstRecord).toMatchObject({ progress: { stage: "objected" }, objections: expect.arrayContaining([
+    expect.objectContaining({ id: selfId, receiptNo: claimObjectionReceiptNo(selfId), submittedByMe: true, grounds: objection.grounds }),
+  ]) });
 
   const participant = await login("participant");
   const admin = await login("admin");
@@ -985,14 +993,20 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
     .rejects.toThrow("portal required");
 
   await root.query(`
-    CREATE bankruptcy_case:current SET case_name = "测试案件", filing_deadline = "2024-04-09";
+    CREATE bankruptcy_case:current SET case_name = "测试案件";
+    CREATE creditor_announcement:late SET title = "受理公告", category = "acceptance", case_name = "测试案件", debtor_name = "测试公司",
+      body_markdown = "请按期申报", status = "published", published_at = time::now(), filing_deadline = "2024-04-09";
     CREATE claim_attachment:supplement SET submission_id = claim_submission:s3, attachment_type = "contract",
       file_name = "迟延申报凭证.pdf", content_type = "application/pdf", byte_size = 10, storage_key = "fixture/late",
       uploaded_at = time::now();
   `).collect();
-  await service.submit({ workspaceDb: database, rosterId: "creditor_roster:r3", draft: { principal: 100 } });
+  const refusedLate = await draft.call("/submission/submit", "POST", { principal: 100 });
+  expect(refusedLate.status).toBe(400);
+  expect(await refusedLate.json()).toMatchObject({ error: { code: "claims-late-supplement-acknowledgment-required" } });
+  expect((await service.getSubmission({ workspaceDb: database, rosterId: "creditor_roster:r3" })).submission?.status).toBe("draft");
+  expect((await draft.call("/submission/submit", "POST", { principal: 100, lateSupplementAcknowledged: true })).status).toBe(200);
   expect(await draft.call("/claims-schedule").then((res) => res.json())).toMatchObject({
-    entries: expect.arrayContaining([expect.objectContaining({ submissionId: "claim_submission:s3", isLateSupplement: true })]),
+    entries: expect.arrayContaining([expect.objectContaining({ submissionId: "claim_submission:s3", isLateSupplement: true, supplementFeeStatus: "unpaid" })]),
   });
   await expect(confirm(["claim_submission:s0"])).rejects.toThrow("only published undisputed submissions");
   await service.revokeToken({ workspaceDb: database, tokenId: first.tokenId, actor: "管理人" });
@@ -1272,8 +1286,8 @@ forkTest("083：发布调整结论保留未决诉讼，结案后按剩余异议�
     stage = "decision_published";`).collect()).toEqual([["decision_published", "decision_published"]]);
 }, 30_000);
 
-forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整债权转让后的重新绑定", async () => {
-  const { root, login, service, database } = await fixture();
+forkTest("085 之前：链接事前状态、默认止息、逾期审查费及债权转让后的重新绑定", async () => {
+  const { root, login, service, database } = await fixture(84);
   const own = { workspaceDb: database, rosterId: "creditor_roster:transfer" };
   const slug = "case-a";
   await root.query(`
@@ -1289,6 +1303,19 @@ forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整�
       uploaded_at = time::now();
   `).collect();
   const old = await service.mintToken({ ...own, slug, createdBy: "管理员" });
+  const app = createClaimsPortalRoutes({ service }).onError(handleError);
+  const oldPath = `/api/claims-portal/${slug}/${old.tokenPlaintext}`;
+  const readStatus = async (path = oldPath) => {
+    const response = await app.request(`${path}/status`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("no-store");
+    const body = await response.json();
+    expect(JSON.stringify(body)).not.toMatch(/原债权人|受让人"|ORIGINAL1234|NEW5678|roster_id/u);
+    return body;
+  };
+  expect(await readStatus()).toEqual({ ok: true, tokenStatus: "active", caseName: "测试案件", acceptanceDate: "2025-04-01",
+    effectiveFilingDeadline: "2025-07-01", isPastFilingDeadline: true, supplementFeeStandard: null });
+  expect(await readStatus(`/api/claims-portal/${slug}/unknown`)).toMatchObject({ tokenStatus: "invalid" });
   const oldSession = { ...own, tokenId: old.tokenId };
   const draft = await service.saveDraft({ ...oldSession, draft: {
     principal: 100, interest_start: "2025-01-01", interest_end: "", interest_method: "simple",
@@ -1299,7 +1326,7 @@ forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整�
     rateSegments: [{ start: "2025-01-01", end: "2025-04-01", annual_rate: 0.04 }],
   });
   await root.query(`UPDATE claim_submission:transfer SET interest_end = NONE;`).collect();
-  const submitted = await service.submit(oldSession);
+  const submitted = await service.submit({ ...oldSession, lateSupplementAcknowledged: true });
   expect(submitted).toMatchObject({
     status: "submitted", interestEnd: "2025-04-01T00:00:00.000Z", isLateSupplement: true, supplementFeeStatus: "unpaid",
   });
@@ -1321,6 +1348,10 @@ forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整�
     transfer_amount = $amount, notice_date = "2026-08-01";`, { amount }).collect();
   await expect(transfer(99)).rejects.toThrow("full amount required");
   await transfer(100);
+  expect(await readStatus()).toMatchObject({ tokenStatus: "transferred" });
+  const transferred = await app.request(oldPath + "/session", { method: "POST", body: JSON.stringify({ name: "原债权人", identityCode: "ORIGINAL1234" }) });
+  expect(transferred.status).toBe(410);
+  expect(await transferred.json()).toMatchObject({ error: { code: "claims-token-transferred" } });
   await expect(service.assertTokenMatchesSession({ ...oldSession, tokenPlaintext: old.tokenPlaintext })).rejects.toMatchObject({ status: 401 });
   await expect(service.savePayoutAccount(oldSession, payout)).rejects.toMatchObject({ status: 401 });
   expect(await service.getPayoutAccount(own)).toBeNull();
@@ -1329,9 +1360,23 @@ forkTest("083：门户默认止息日、逾期审查费、担保摘要及完整�
     .toEqual([[{ original_identity_code: "ORIGINAL1234", transferee_name: "受让人" }]]);
   await admin.query(`UPDATE creditor_roster:transfer SET identity_code = "NEW5678", transfer_identity_pending = false;`).collect();
   const renewed = await service.mintToken({ ...own, slug, createdBy: "管理员" });
-  expect(await service.openSession({ ...own, slug, tokenPlaintext: renewed.tokenPlaintext, name: "受让人", identityCode: "NEW5678" }))
-    .toMatchObject({ rosterId: own.rosterId });
-  expect((await service.getSubmission(own)).submission).toMatchObject({ identityCode: "NEW5678", principal: 100 });
+  const open = await service.openSession({ ...own, slug, tokenPlaintext: renewed.tokenPlaintext, name: "受让人", identityCode: "NEW5678" });
+  expect(open).toMatchObject({ rosterId: own.rosterId });
+  const portal = await service.getSubmission(own);
+  expect(portal.submission).toMatchObject({ identityCode: "NEW5678", principal: 100 });
+  expect(portal.transfers).toEqual([{ originalCreditorName: "原债权人", transfereeName: "受让人", transferAmount: 100,
+    noticeDate: "2026-08-01", note: null }]);
+  const drawText = spyOn(PDFDocument.prototype, "text");
+  try {
+    const pdf = await app.request(`/api/claims-portal/${slug}/${renewed.tokenPlaintext}/submission.pdf`, {
+      headers: { cookie: `${SESSION_COOKIE_NAME}=${open.cookieValue}` },
+    });
+    expect(pdf.status).toBe(200);
+    expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
+      "工作区/案件名称：测试案件", "债权转让溯源记录", "逾期补充申报（第 56 条） · 审查费状态：已缴",
+    ]));
+    expect(drawText.mock.calls.map(([line]) => String(line)).join("\n")).not.toContain("ORIGINAL1234");
+  } finally { drawText.mockRestore(); }
 }, 30_000);
 
 forkTest("083：带连字符 UUID 用户使用 submitClaimDecisionDraft（逐笔审定）及跨合伙人复核签发", async () => {

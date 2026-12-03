@@ -36,6 +36,10 @@ export type ClaimItem = {
   priority_claim: string | null;
   collateral_tag?: string;
   note: string | null;
+  interest_start?: string | null;
+  interest_end?: string | null;
+  annual_rate?: number | null;
+  rate_segments?: Record<string, unknown>[] | null;
 };
 
 export function formatClaimPrioritySummary(item: { collateral_tag?: string | null; priority_claim?: string | null }): string {
@@ -77,6 +81,18 @@ export const CLAIM_PROGRESS_EVENT_LABELS = { ...CLAIM_PROGRESS_LABELS, creditor_
 
 export const SUPPLEMENT_FEE_STATUS_LABELS = { unpaid: "未缴", waived: "免收", paid: "已缴" } as const;
 export type SupplementFeeStatus = keyof typeof SUPPLEMENT_FEE_STATUS_LABELS;
+
+export type ClaimPortalTokenStatus =
+  | { ok: true; tokenStatus: "invalid" | "revoked" | "transferred"; message: string }
+  | {
+      ok: true;
+      tokenStatus: "active";
+      caseName: string | null;
+      acceptanceDate: string | null;
+      effectiveFilingDeadline: string | null;
+      isPastFilingDeadline: boolean;
+      supplementFeeStandard: string | null;
+    };
 
 export type ClaimPortalSubmission = {
   id: string | null;
@@ -164,6 +180,7 @@ export type PublicClaimsScheduleEntry = {
   unconfirmedTotal: number | null;
   stageLabel: string;
   isLateSupplement: boolean;
+  supplementFeeStatus?: SupplementFeeStatus | null;
   collateralSummary?: string | null;
   isOwnSubmission: boolean;
 };
@@ -207,8 +224,13 @@ export const OPEN_CLAIM_OBJECTION_STATUSES = ["pending", "litigation_pending"] a
 export type ClaimObjectionStatus = keyof typeof CLAIM_OBJECTION_STATUS_LABELS;
 export type ClaimObjectionKind = "self" | "cross_creditor";
 
+export function claimObjectionReceiptNo(id: string): string {
+  return `OBJ-${id.replace(/^claim_objection:/u, "").replace(/[⟨⟩]/gu, "")}`;
+}
+
 export type ClaimPortalObjection = {
   id: string;
+  receiptNo?: string;
   targetSubmissionId: string;
   kind: ClaimObjectionKind;
   submittedByMe: boolean;
@@ -219,6 +241,14 @@ export type ClaimPortalObjection = {
   lawsuitCaseNo: string | null;
   createdAt: string;
   repliedAt: string | null;
+};
+
+export type ClaimPortalTransferProvenance = {
+  originalCreditorName: string;
+  transfereeName: string;
+  transferAmount: number;
+  noticeDate: string;
+  note: string | null;
 };
 
 export type CreditorPayoutAccount = {

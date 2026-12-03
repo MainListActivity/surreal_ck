@@ -246,6 +246,12 @@ export function createMeetingRosterRoutes(options: Options) {
   };
 
   app.use(publicPath + "/*", headers);
+  const verifySource = (c: Context<AppBindings>) =>
+    options.sourceIp?.(c) ?? (protection.enabled ? publicClientIp(c) : clientIp(c, proxy));
+  // 由公开入口统一限流，inspectPassStatus 另外使用核验来源的 IP 预算。
+  app.get(publicPath + "/pass-status", async (c) =>
+    c.json(await service.inspectPassStatus(c.req.query("pass") ?? "", verifySource(c))));
+
   app.post(ROSTER_VERIFY_PATH, requireOrigin, async (c) => {
     const slot = rosterPassSlot(c.req.header("X-Roster-Pass-Slot"));
     const parsed = verifyBody.safeParse(await json(c, ROSTER_VERIFY_MAX_BYTES));
@@ -262,15 +268,15 @@ export function createMeetingRosterRoutes(options: Options) {
       warnRosterVerifyRejected("challenge_rate_limited");
       return blocked;
     }
-    const source = options.sourceIp?.(c) ?? (protection.enabled ? publicClientIp(c) : clientIp(c, proxy));
-    const result = await service.verify({ pass, code, check, slot }, source, c.req.header("user-agent")).catch((error: unknown) => {
+    const result = await service.verify({ pass, code, check, slot }, verifySource(c), c.req.header("user-agent")).catch((error: unknown) => {
       if (protection.enabled && error instanceof HttpError && error.status === 429) throw rosterDenied();
       throw error;
     });
-    const { cookie, maxAge, meetingId, state, title, name, identityHint, check_label, recording } = result;
+    const { cookie, maxAge, ...session } = result;
+    const { meetingId } = session;
     if (slot === undefined) setRosterCookie(c, cookieName, cookie, maxAge);
     setRosterCookie(c, scopedCookieName(meetingId, slot), cookie, maxAge);
-    return c.json({ meetingId, state, title, name, identityHint, check_label, recording });
+    return c.json(session);
   });
   app.get(publicPath + "/session", async (c) => {
     const cookie = rosterCookie(c);

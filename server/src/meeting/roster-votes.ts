@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { describeVoterStanding, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
-import { rosterRowsApi, type RosterQuery } from "./roster-gateway";
+import { callRosterGateway, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 
 const pollTable = "roster_meeting_poll";
 const headTable = "roster_meeting_ballot_head";
@@ -198,13 +199,29 @@ export async function castVote(db: RosterQuery, meeting: VotingMeeting, pass: Id
   return publicBallot(result);
 }
 
+export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting, subject: RecordId) {
+  const response = await callRosterGateway<RosterVotingSource & { procedureType?: unknown; votingSettings?: unknown }>(
+    db, "voting-basis", { meeting: meeting.id },
+  );
+  if (response?.status !== 200 || !Array.isArray(response.body?.rows)) return undefined;
+  const { rows, hasWeightField, procedureType, votingSettings } = response.body;
+  const subjectId = String(subject);
+  const row = rows.find(({ id }) => String(id) === subjectId);
+  if (!row) return undefined;
+  return describeVoterStanding({
+    procedureType, votingSettings, hasWeightField,
+    votingWeight: hasWeightField ? row.voting_weight : 1, groupSummary: row.reorg_group_summary,
+  });
+}
+
 export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: RecordId, id: string) {
   const poll = await requirePoll(db, meeting, id);
   const ballot = await latestBallot(db, poll.id, subject);
   const label = ballot && poll.options.find(({ key }) => key === ballot.choice)?.label;
   if (!ballot || !label) throw notFound();
+  const voterStanding = await readVoterStanding(db, meeting, subject);
   return { title: poll.title, version: poll.version, deadline: toIsoDateTimeString(poll.deadline), name: ballot.name,
-    ...publicBallot(ballot), label, revision: ballot.revision } as const;
+    ...publicBallot(ballot), label, revision: ballot.revision, voterStanding } as const;
 }
 
 export async function voteResults(db: RosterQuery, meeting: VotingMeeting) {

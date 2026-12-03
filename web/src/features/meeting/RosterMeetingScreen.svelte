@@ -15,7 +15,7 @@
   import {
     clearRosterInvitation, createPublicRosterApi, restoreRosterInvitation, rosterCheckLabel,
     rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
-    type parseRosterInvitation, type RosterSession, type RosterStatement, type RosterStatementKind,
+    type parseRosterInvitation, type RosterPassStatus, type RosterSession, type RosterStatement, type RosterStatementKind,
   } from "../../lib/meeting/roster";
   import { isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
   import { connectRosterStream, rosterCookieOnStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
@@ -41,6 +41,10 @@
   let session = $state<RosterSession>();
   const attendeeLabel = $derived([session?.name, session?.identityHint].filter(Boolean).join(" · "));
   let restoring = $state(!!initialMeetingId);
+  let checkingPass = $state(!!pass && !initialMeetingId);
+  let passStatus = $state<RosterPassStatus>();
+  const invalidPass = $derived(passStatus && passStatus.status !== "open" ? passStatus.message : undefined);
+  const title = $derived(session?.title ?? passStatus?.title ?? "名册会议");
   let polls = $state<RosterPoll[]>();
   let statements = $state<RosterStatement[]>([]);
   let statementKind = $state<RosterStatementKind>("question");
@@ -384,7 +388,8 @@
       onFallback: () => poller?.restart(),
       onDenied: sessionDenied,
       onSnapshot(frame) {
-        if (frame.session?.meetingId !== meetingId || !Array.isArray(frame.polls) || !applySession(frame.session)) return;
+        if (frame.session?.meetingId !== meetingId || !Array.isArray(frame.polls)) return;
+        if (!applySession({ voterStanding: session?.voterStanding, ...frame.session })) return;
         polls = frame.polls;
         syncError = "";
         if (!room) void syncMedia();
@@ -433,7 +438,7 @@
   async function verify(event: SubmitEvent) {
     event.preventDefault();
     const token = turnstileToken;
-    if (!pass || restoring || busy || session || stopped || (challengeRequired && !token)) return;
+    if (!pass || restoring || checkingPass || invalidPass || busy || session || stopped || (challengeRequired && !token)) return;
     busy = true;
     turnstileToken = "";
     error = "";
@@ -445,7 +450,10 @@
         startStream(next.meetingId);
       }
     } catch (cause) {
-      if (!stopped) error = rosterVerifyMessage(cause);
+      if (stopped) return;
+      const message = rosterVerifyMessage(cause);
+      if (cause instanceof RosterRequestError && cause.code === "meeting_closed") passStatus = { ...passStatus, status: "closed", message };
+      else error = message;
     } finally {
       if (!session && !stopped) resetTurnstile();
       busy = false;
@@ -453,11 +461,19 @@
   }
 
   onMount(() => {
-    if (browserBlocked) return;
-    poller = createAdaptivePoller({ refresh: poll, getIntervalMs: pollInterval });
-    if (!pass || initialMeetingId) poller.nudge();
+    const inspection = new AbortController();
+    if (!initialMeetingId && pass && !restoring) {
+      void api.passStatus(pass, inspection.signal).then((status) => {
+        if (!stopped) passStatus = status;
+      }).catch(() => undefined).finally(() => { if (!stopped) checkingPass = false; });
+    }
+    if (!browserBlocked) {
+      poller = createAdaptivePoller({ refresh: poll, getIntervalMs: pollInterval });
+      if (!pass || initialMeetingId) poller.nudge();
+    }
     return () => {
       stopped = true;
+      inspection.abort();
       stopLevel?.();
       stream?.stop();
       detach();
@@ -467,16 +483,20 @@
 </script>
 
 <svelte:head>
-  <title>{session?.title ?? "名册会议"}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
+  <title>{title}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
 </svelte:head>
 
 <main class="ui-native roster-page" class:narrow={!session && !!pass}>
   <header class="page-head">
     <span class="eyebrow">吉吉 · 名册会议</span>
-    <h1>{session?.title ?? "名册会议"}</h1>
+    <h1>{title}</h1>
     {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
   </header>
-  {#if support.kind === "in-app"}
+  {#if !session && invalidPass}
+    <p class="notice" role="alert">{invalidPass}</p>
+  {:else if checkingPass}
+    <p role="status">正在读取参会凭证状态…</p>
+  {:else if support.kind === "in-app"}
     <p role="alert">{IN_APP_LABELS[support.app]}内置浏览器不支持会议音视频。{OPEN_IN_SYSTEM_BROWSER}</p>
   {:else if browserBlocked && support.kind === "unsupported"}
     <p role="alert">{support.reason}。请使用最新版 Chrome、Edge 或 Safari。</p>
@@ -484,6 +504,7 @@
     <p role="alert">{exit}</p>
   {:else if session}
     {#if exit}<p role="status">{exit}</p>{/if}
+    {#if session.voterStanding}<p class="notice">{session.voterStanding.summaryText}</p>{/if}
     {#if session.recording && connected}
       <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>存证录制中</p>
     {/if}
@@ -561,7 +582,8 @@
   {/if}
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
     {#key session.meetingId}
-      <RosterMeetingPolls {api} {polls} attendeeName={session.name} ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
+      <RosterMeetingPolls {api} {polls} attendeeName={session.name} voterStanding={session.voterStanding}
+        ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
       {#if !session.ended || statements.length}
         <section class="statement-box" aria-label="书面发言与现场提问">
           <h2>书面发言 / 现场提问</h2>

@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
@@ -32,6 +32,9 @@ type Store = {
   submissions: Array<Record<string, unknown>>;
   attachments: Array<Record<string, unknown>>;
   supplements: Array<Record<string, unknown>>;
+  caseRow?: Record<string, unknown>;
+  announcement?: Record<string, unknown>;
+  transfers?: Array<Record<string, unknown>>;
   seq: number;
 };
 
@@ -70,6 +73,15 @@ function createMemoryDb(store: Store): ClaimsQueryable {
       if (sql.includes("FROM claim_access_token WHERE token_hash")) {
         const row = store.tokens.find((token) => token.token_hash === vars.tokenHash);
         return [[row].filter(Boolean)];
+      }
+      if (sql.includes("FROM ONLY bankruptcy_case:current")) {
+        if (sql !== "SELECT * FROM ONLY bankruptcy_case:current;") throw new Error("主档须兼容未应用 085 的案件");
+        return [store.caseRow];
+      }
+      if (sql.includes("FROM ONLY creditor_announcement")) return [store.announcement];
+      if (sql.includes("FROM claim_transfer_record WHERE roster_id")) {
+        const transfers = store.transfers?.filter((entry) => entry.roster_id === rosterStr) ?? [];
+        return [sql.includes("SELECT VALUE id") ? transfers.slice(0, 1).map(({ id }) => id) : transfers];
       }
       if (sql.startsWith("UPDATE $id SET") && sql.includes("failure_count")) {
         const token = store.tokens.find((row) => String(row.id) === idStr);
@@ -218,6 +230,8 @@ function makeApp(options?: {
   checkDiskSpace?: () => Promise<number>;
   putObjectError?: HttpError;
   user?: typeof testUser;
+  now?: () => number;
+  protection?: ReturnType<typeof createPublicProtection>;
 }) {
   const store: Store = {
     roster: { id: "creditor_roster:r1", name: "张三", identity_code: "ID-001" },
@@ -233,6 +247,7 @@ function makeApp(options?: {
     getSession: async () => db,
     resolveWorkspace: async (slug) => (slug === "case-a" ? { dbName: "ws_case_a" } : null),
     getPepper: () => (options && "pepper" in options ? options.pepper ?? null : PEPPER),
+    now: options?.now,
     getAttachmentConfig: () =>
       options?.attachmentConfigured
         ? {
@@ -248,10 +263,12 @@ function makeApp(options?: {
   });
   const app = new Hono<AppBindings>();
   app.onError(handleError);
+  if (options?.protection) app.use("*", options.protection.traffic);
   app.route(
     "/",
     createClaimsPortalRoutes({
       service,
+      protection: options?.protection,
       requireUser: () => useUser(options?.user ?? testUser),
     }),
   );
@@ -433,12 +450,13 @@ describe("claims-portal routes", () => {
     const wrongCredentials = await open(newUrl, "wrong");
     expect(wrongCredentials.status).toBe(401);
     const failure = await wrongCredentials.json();
-    for (const url of [oldUrl, "/api/claims-portal/case-a/unknown"]) {
-      const refused = await open(url);
-      expect(refused.status).toBe(401);
-      expect(await refused.json()).toEqual(failure);
-      expect(refused.headers.has("set-cookie")).toBe(false);
-    }
+    const revoked = await open(oldUrl);
+    expect(revoked.status).toBe(410);
+    expect(await revoked.json()).toMatchObject({ error: { code: "claims-token-revoked" } });
+    const refused = await open("/api/claims-portal/case-a/unknown");
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toEqual(failure);
+    for (const response of [revoked, refused]) expect(response.headers.has("set-cookie")).toBe(false);
     expect((await open(newUrl)).status).toBe(200);
   });
 
@@ -712,6 +730,49 @@ describe("claims-portal routes", () => {
     expect((await res.json()).error.code).toBe("attachment-storage-full");
     expect(store.attachments).toHaveLength(0);
   });
+});
+
+test("申报链接事前状态只返回公开信息，无需 Turnstile，使用北京时间并受公开入口限流", async () => {
+  let now = Date.parse("2026-06-01T15:59:59Z");
+  const verify = mock(async () => false);
+  const protection = createPublicProtection({ enabled: true, verify, source: () => "192.0.2.1" });
+  const { app, store, service } = makeApp({ now: () => now, protection });
+  const slug = "case-a";
+  const token = await service.mintToken({ workspaceDb: "ws_case_a", slug, rosterId: store.roster.id, createdBy: "管理员" });
+  const path = `${token.portalPath.replace("/claims/", "/api/claims-portal/")}/status`;
+  store.announcement = { case_name: "公开公告案名", filing_deadline: "2026-06-01" };
+  store.caseRow = { case_name: "案件全称", acceptance_date: "2026-05-01", hiddenfield: "内部数据" };
+  const get = async (route = path) => {
+    const res = await app.request(route);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(res.headers.get("Set-Cookie")).toBeNull();
+    const body = await res.json();
+    expect(JSON.stringify(body)).not.toMatch(/张三|ID-001|内部数据|roster|token_hash/u);
+    return body;
+  };
+  expect(await get()).toEqual({ ok: true, tokenStatus: "active", caseName: "案件全称", acceptanceDate: "2026-05-01",
+    effectiveFilingDeadline: "2026-06-01", isPastFilingDeadline: false, supplementFeeStandard: null });
+  now += 1000;
+  expect(await get()).toMatchObject({ isPastFilingDeadline: true });
+  store.caseRow.filing_deadline = "2026-06-02";
+  store.caseRow.supplement_fee_standard = "50 元每笔";
+  expect(await get()).toMatchObject({ effectiveFilingDeadline: "2026-06-02", isPastFilingDeadline: false, supplementFeeStandard: "50 元每笔" });
+
+  store.tokens[0]!.status = "revoked";
+  expect(await get()).toEqual({ ok: true, tokenStatus: "revoked", message: "该专属申报链接已作废或已被新链接替换，请使用最新签发的专属链接" });
+  store.transfers = [{ id: "claim_transfer_record:fixture", roster_id: store.roster.id, original_creditor_name: "张三", original_identity_code: "ID-001" }];
+  expect(await get()).toEqual({ ok: true, tokenStatus: "transferred", message: "该专属申报链接已因债权转让作废，请使用管理人向受让人签发的新专属链接办理" });
+  for (const slug of ["case-a", "unknown-case"]) {
+    expect(await get(`/api/claims-portal/${slug}/unknown/status`)).toEqual({
+      ok: true, tokenStatus: "invalid", message: "该专属申报链接无效，请核对管理人发送的完整链接",
+    });
+  }
+  for (let attempt = 0; attempt < 115; attempt++) expect((await app.request(path)).status).toBe(200);
+  expect((await app.request(path)).status).toBe(429);
+  expect(verify).not.toHaveBeenCalled();
+  expect(store.tokens[0]).toMatchObject({ opened_at: null, failure_count: 0 });
+  expect(store.submissions).toHaveLength(0);
 });
 
 

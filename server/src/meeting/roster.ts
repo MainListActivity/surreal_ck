@@ -21,7 +21,7 @@ import type { EvidenceJob, EvidenceJobs } from "./evidence-jobs";
 import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { RosterMeetingEvents } from "./roster-stream";
-import { castVote, participantPolls, publishPoll, receipt, recordDigest, voteAgendaSchema, voteResults } from "./roster-votes";
+import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults } from "./roster-votes";
 import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 const PASS_TABLE = "roster_meeting_pass";
@@ -34,6 +34,8 @@ const MAX_BUCKETS = 20_000;
 export const MAX_ROSTER_BATCH = 500;
 const slugPattern = /^[a-z0-9][a-z0-9-]{0,62}$/u;
 const passPattern = /^([a-z0-9][a-z0-9-]{0,62})\.[A-Za-z0-9_-]{43}$/u;
+const meetingClosedMessage = "本场债权人会议已结束，请使用最新场次参会链接";
+const passRevokedMessage = "该参会凭证已作废，请使用最新签发的参会凭证";
 const admissionSchema = z.enum(["direct", "waiting"]);
 const concurrencySchema = z.enum(["replace", "reject"]);
 const checkModeSchema = z.enum(["full", "suffix4"]);
@@ -93,6 +95,12 @@ type Pass = {
   id: RecordId; meeting: RecordId; roster_row: RecordId; status: "active" | "revoked"; code_hash: string;
   expires_at: unknown; opened_at?: unknown; failure_count: number; failure_window_at?: unknown; locked_until?: unknown;
   lease_generation: number; lease_session?: string; lease_expires_at?: unknown; lease_verified_at?: unknown; lease_state?: LeaseState;
+};
+type PassStatus = {
+  status: "open" | "closed" | "revoked" | "invalid";
+  title?: string;
+  scheduledAt?: string;
+  message?: string;
 };
 type SessionContext = {
   db: Query; database: string; meeting: Meeting; pass: Pass; state: LeaseState | "replaced" | "revoked"; name: string;
@@ -254,7 +262,7 @@ class VerifyLimits {
     return current;
   }
 
-  start(source: string, hash: string, now: number): void {
+  startSource(source: string, now: number): void {
     if (now >= this.nextCleanup) {
       this.nextCleanup = now + 60_000;
       for (const map of [this.sources, this.passes]) {
@@ -264,6 +272,10 @@ class VerifyLimits {
       }
     }
     if (++this.bucket(this.sources, source, now).count > 30) throw rateLimited("source_rate_limited");
+  }
+
+  start(source: string, hash: string, now: number): void {
+    this.startSource(source, now);
     this.check(hash, now);
   }
 
@@ -361,7 +373,7 @@ export class RosterMeetingService {
     return meeting;
   }
 
-  private open(meeting: Meeting, now = this.now()): boolean {
+  private open(meeting: Pick<Meeting, "status" | "ends_at">, now = this.now()): boolean {
     return meeting.status === "open" && (!meeting.ends_at || dateTimeTimestamp(meeting.ends_at) > now);
   }
 
@@ -612,6 +624,31 @@ export class RosterMeetingService {
     throw rosterDenied();
   }
 
+  async inspectPassStatus(plaintext: string, source: string): Promise<PassStatus> {
+    const pepper = this.assertEnabled();
+    this.limits.startSource(source, this.now());
+    const invalid: PassStatus = { status: "invalid", message: "该参会凭证无效或已过期，请核对主持人发送的完整链接" };
+    const slug = passPattern.exec(plaintext)?.[1];
+    const workspace = slug && await this.resolveWorkspace(slug);
+    if (!workspace) return invalid;
+    const db = await this.getSession(workspace.dbName);
+    const [pass] = statement<Pick<Pass, "meeting" | "status" | "lease_state" | "expires_at">>(await db.query(
+      "SELECT meeting, status, lease_state, expires_at FROM roster_meeting_pass WHERE pass_hash = $hash LIMIT 1; /* redact */",
+      { hash: hashToken(plaintext, pepper) },
+    ));
+    if (!pass) return invalid;
+    if (pass.status === "revoked" || pass.lease_state === "kicked") return { status: "revoked", message: passRevokedMessage };
+    const [meeting] = statement<Pick<Meeting, "title" | "status" | "scheduled_at" | "ends_at">>(await db.query(
+      "SELECT title, status, scheduled_at, ends_at FROM $meeting;", { meeting: pass.meeting },
+    ));
+    if (!meeting) return invalid;
+    const summary = { title: meeting.title, scheduledAt: toIsoDateTimeString(meeting.scheduled_at) ?? undefined };
+    const now = this.now();
+    if (!this.open(meeting, now)) return { status: "closed", ...summary, message: meetingClosedMessage };
+    if (dateTimeTimestamp(pass.expires_at) <= now) return invalid;
+    return { status: "open", ...summary };
+  }
+
   async verify(input: { pass: string; code: string; check?: string; slot?: string }, source: string, userAgent = "") {
     const pepper = this.assertEnabled();
     const hash = hashToken(input.pass, pepper);
@@ -635,7 +672,7 @@ export class RosterMeetingService {
       if (!pass) return this.failure(database, db, pass, hash, now, "pass_not_found");
       const meeting = await this.meeting(db, pass.meeting);
       if (meeting?.status === "closed" && correct && pass.status === "active" && pass.lease_state !== "kicked") {
-        throw new HttpError(410, "meeting_closed", "本场债权人会议已结束，请使用最新场次参会链接");
+        throw new HttpError(410, "meeting_closed", meetingClosedMessage);
       }
       if (pass.status !== "active" || pass.lease_state === "kicked" || dateTimeTimestamp(pass.expires_at) <= now) {
         return this.failure(database, db, pass, hash, now, "pass_inactive");
@@ -662,6 +699,7 @@ export class RosterMeetingService {
         await this.audit(db, "rejected_concurrent", pass.id, subject);
         throw new HttpError(409, "meeting-roster-concurrent", "此参会凭证已有活动会话");
       }
+      const voterStanding = await readVoterStanding(db, meeting, pass.roster_row);
       const exp = Math.min(now + SESSION_TTL, dateTimeTimestamp(pass.expires_at), dateTimeTimestamp(meeting.ends_at) || Infinity);
       const state = meeting.admission === "waiting" ? "waiting" : "admitted";
       const session = generateToken();
@@ -707,7 +745,7 @@ export class RosterMeetingService {
       } satisfies Cookie)).toString("base64url");
       return { cookie: `${payload}.${signPayload(payload, pepper)}`, maxAge: Math.floor((exp - now) / 1000), state, title: meeting.title, name,
         identityHint: formatIdentityHint(row?.check_value, String(pass.id)),
-        meetingId, check_label: meeting.check_label, recording: this.evidence ? true : undefined } as const;
+        meetingId, check_label: meeting.check_label, recording: this.evidence ? true : undefined, voterStanding } as const;
     });
   }
 
@@ -770,11 +808,14 @@ export class RosterMeetingService {
   }
 
   private async readSession({ db, database, state, meeting, pass, name, identityHint, canReadReceipt, expiresAt }: SessionContext, includePolls: boolean) {
+    const standingVisible = state === "waiting" || state === "admitted" || (meeting.status === "closed" && canReadReceipt);
+    const voterStanding = standingVisible ? await readVoterStanding(db, meeting, pass.roster_row) : undefined;
     return {
       state, meetingId: String(meeting.id), title: meeting.title, name, identityHint, check_label: meeting.check_label,
       ended: meeting.status === "closed" ? true : undefined,
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
       recording: this.evidence && this.open(meeting) ? true : undefined,
+      voterStanding,
       focus: state === "admitted" && meeting.room_id ? this.media?.rosterFocus(database, meeting.room_id) : undefined,
       transcribing: state === "admitted" && meeting.room_id && this.media?.isTranscribing?.(database, meeting.room_id) ? true : undefined,
       transcriptionPaused: state === "admitted" && meeting.room_id && this.media?.isTranscriptionPaused?.(database, meeting.room_id) ? true : undefined,

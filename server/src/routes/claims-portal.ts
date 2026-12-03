@@ -83,7 +83,7 @@ function readJsonBody(value: unknown): Record<string, unknown> {
     : {};
 }
 
-async function readSubmissionDraft(c: Context<AppBindings>): Promise<SubmissionDraftInput> {
+async function readSubmissionDraft(c: Context<AppBindings>): Promise<SubmissionDraftInput & { lateSupplementAcknowledged?: unknown }> {
   const value: unknown = await c.req.json().catch(() => null);
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new HttpError(400, "claims-draft-invalid", "申报内容格式有误，请重新填写后提交");
@@ -111,6 +111,12 @@ export function createClaimsPortalRoutes(
     c.header("Cache-Control", "private, no-store");
     c.header("Referrer-Policy", "no-referrer");
     await next();
+  });
+
+  // 公开入口的 traffic 中间件按 claims 限流，查询状态无需人机验证。
+  routes.get("/api/claims-portal/:slug/:token/status", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json(await service.getTokenBootstrapStatus({ slug: c.req.param("slug"), tokenPlaintext: c.req.param("token") }));
   });
 
   const denied = () => new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);
@@ -225,7 +231,7 @@ export function createClaimsPortalRoutes(
     }
     const receiptNo = claimReceiptNo(record.submission.id);
     const suffix = receiptNo ? `-${receiptNo}.pdf` : ".pdf";
-    const pdf = await renderClaimRecordPdf(record, record.submission, workspaceName);
+    const pdf = await renderClaimRecordPdf(record, record.submission, record.caseName || workspaceName);
     return c.body(new Uint8Array(pdf), 200, {
       "Cache-Control": "private, no-store",
       "Content-Type": "application/pdf",
@@ -273,11 +279,13 @@ export function createClaimsPortalRoutes(
       tokenId: session.tokenId,
       rosterId: session.rosterId,
     });
+    const draft = c.req.raw.body ? await readSubmissionDraft(c) : undefined;
     const submission = await service.submit({
       workspaceDb,
       rosterId: session.rosterId,
       tokenId: session.tokenId,
-      draft: c.req.raw.body ? await readSubmissionDraft(c) : undefined,
+      draft,
+      lateSupplementAcknowledged: draft?.lateSupplementAcknowledged === true,
     });
     return c.json({ ok: true, submission, ...await announcementContext(workspaceDb, slug) });
   });

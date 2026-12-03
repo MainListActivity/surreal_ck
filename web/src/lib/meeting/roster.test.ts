@@ -65,6 +65,20 @@ test("公开客户端同源使用 Cookie，不发送登录或数据库凭证", a
   }
 });
 
+test("参会凭证状态查询独立于已核验的会话作用域，且不发送 Cookie", async () => {
+  const requests: [string, RequestInit | undefined][] = [];
+  const api = createPublicRosterApi(Object.assign(async (url: unknown, init?: RequestInit) => {
+    requests.push([String(url), init]);
+    return Response.json({ status: "closed", message: "本场债权人会议已结束，请使用最新场次参会链接" });
+  }, { preconnect: () => {} }));
+  expect(await api.passStatus("fixture.pass/+")).toMatchObject({ status: "closed" });
+  const [url, init] = requests[0]!;
+  expect(url).toBe("/api/meeting/roster/pass-status?pass=fixture.pass%2F%2B");
+  expect(init).toMatchObject({ method: "GET", credentials: "omit", cache: "no-store" });
+  expect(new Headers(init?.headers).has("X-Roster-Meeting")).toBe(false);
+  await expect(api.polls()).rejects.toMatchObject({ status: 401 });
+});
+
 test("终止状态和核验错误文案不会暴露原因", async () => {
   expect(rosterExitMessage("waiting")).toBe("");
   expect(rosterExitMessage("admitted")).toBe("");

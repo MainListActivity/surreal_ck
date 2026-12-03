@@ -6,13 +6,18 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import {
   calculateInterest,
+  INTEREST_RULES_VERSION_V1,
+  roundCents,
+  type CalculatedInterestSegment,
   type ClaimsInterestErrorCode,
   type ClaimsInterestResult,
 } from "@surreal-ck/shared/claims-interest";
+import type { ClaimItem } from "@surreal-ck/shared/claims-portal";
 import type { SurrealConn } from "./surreal";
 
 export type ClaimSubmissionRow = {
   id: unknown;
+  claim_items?: ClaimItem[] | null;
   principal?: unknown;
   rate_segments?: unknown;
   interest_start?: unknown;
@@ -37,7 +42,7 @@ export type InterestCalculationRow = {
 
 export type RecalculateFailure = {
   ok: false;
-  error: { code: ClaimsInterestErrorCode | "submission-not-found"; message: string };
+  error: { code: ClaimsInterestErrorCode | "submission-not-found" | "no-positive-claim-items" | "amount-out-of-range"; message: string; item_index?: number; item_title?: string };
 };
 
 export type RecalculateResult =
@@ -66,19 +71,29 @@ export function capInterestEnd(end: string | null, acceptanceDate: string | null
   return acceptanceDate && (!end || end > acceptanceDate) ? acceptanceDate : end;
 }
 
-function adjustRateSegments(segments: unknown, start: string, end: string): unknown {
+function adjustRateSegments(segments: unknown, start: string, end: string, useSingleRate = true): unknown {
   if (!Array.isArray(segments)) return segments;
-  return segments.flatMap((value: unknown) => {
+  return segments.flatMap((value: unknown, index) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return [value];
     const segment = value as Record<string, unknown>;
-    if (segments.length === 1) return [{ ...segment, start, end }];
+    if (useSingleRate && segments.length === 1) return [{ ...segment, start, end }];
     const originalStart = toDayIso(segment.start);
-    const originalEnd = toDayIso(segment.end);
+    const openEnd = index === segments.length - 1 && (segment.end == null || segment.end === "");
+    const originalEnd = openEnd ? end : toDayIso(segment.end);
     if (!originalStart || !originalEnd || originalStart >= originalEnd) return [segment];
     const clippedStart = originalStart < start ? start : originalStart;
     const clippedEnd = originalEnd > end ? end : originalEnd;
     return clippedStart < clippedEnd ? [{ ...segment, start: clippedStart, end: clippedEnd }] : [];
   });
+}
+
+function readSubmissionForInterest(conn: SurrealConn, submission: StringRecordId) {
+  return conn.query<ClaimSubmissionRow>(
+    `SELECT id, claim_items, principal, rate_segments, interest_start, interest_end, interest_method, penalty,
+       bankruptcy_case:current.acceptance_date AS acceptance_date
+     FROM $submission;`,
+    { submission },
+  );
 }
 
 /**
@@ -90,13 +105,8 @@ export async function recalculateSubmission(
   submissionId: string,
   overrides: InterestOverrides = {},
 ): Promise<RecalculateResult> {
-  const rows = await conn.query<ClaimSubmissionRow>(
-    `SELECT id, principal, rate_segments, interest_start, interest_end, interest_method, penalty,
-       bankruptcy_case:current.acceptance_date AS acceptance_date
-     FROM $submission;`,
-    { submission: new StringRecordId(submissionId) },
-  );
-  const row = rows[0];
+  const submission = new StringRecordId(submissionId);
+  const [row] = await readSubmissionForInterest(conn, submission);
   if (!row) {
     return { ok: false, error: { code: "submission-not-found", message: `claim_submission ${submissionId} 不存在` } };
   }
@@ -126,7 +136,7 @@ export async function recalculateSubmission(
   if (!result.ok) return result;
 
   const created = await conn.createRecord<InterestCalculationRow>("interest_calculation", {
-    submission_id: new StringRecordId(submissionId),
+    submission_id: submission,
     rule_version: result.rule_version,
     inputs: {
       principal: result.principal,
@@ -149,6 +159,106 @@ export async function recalculateSubmission(
   });
 
   return { ok: true, calculation_id: String(created.id), result };
+}
+
+export type ItemInterestOverride = { start?: string; end?: string; annualRate?: number };
+type CalculatedClaimItem = Pick<ClaimItem, "title" | "nature"> & {
+  item_index: number; principal: number; start: string; end: string;
+  days_total: number; annual_rate: number | null; total_interest: number;
+};
+export type RecalculateItemsResult = RecalculateFailure | {
+  ok: true; calculation_id: string; items: CalculatedClaimItem[]; total_interest: number;
+};
+
+const itemInterestErrorLabels: Record<ClaimsInterestErrorCode, string> = {
+  "missing-interest-start": "请填写起息日",
+  "missing-interest-end": "请填写止息日或在案件主档登记受理日",
+  "invalid-interest-start": "起息日无效",
+  "invalid-interest-end": "止息日无效",
+  "interest-end-not-after-start": "止息日须晚于起息日",
+  "invalid-principal": "本金无效",
+  "empty-rate-segments": "请填写适用年利率",
+  "invalid-rate-segment": "分段利率或日期无效",
+  "rate-segments-not-contiguous": "计息分段须连续",
+  "rate-segments-window-mismatch": "计息分段须覆盖整个计息区间",
+  "unsupported-interest-method": "请选择单利计息",
+  "invalid-penalty": "违约金金额无效",
+};
+
+/** 按申报明细顺序重算，所有正本金分项成功后才追加快照。 */
+export async function recalculateSubmissionItems(
+  conn: SurrealConn,
+  submissionId: string,
+  itemOverrides: Readonly<Record<number, ItemInterestOverride>> = {},
+): Promise<RecalculateItemsResult> {
+  const submission = new StringRecordId(submissionId);
+  const [row] = await readSubmissionForInterest(conn, submission);
+  if (!row) return { ok: false, error: { code: "submission-not-found", message: "未找到申报记录" } };
+
+  const acceptanceDate = toDayIso(row.acceptance_date);
+  const items: CalculatedClaimItem[] = [];
+  const segments: (CalculatedInterestSegment & { item_index: number; item_title: string })[] = [];
+  const inputs: (CalculatedClaimItem & { overrides: ItemInterestOverride; penalty_amount: number })[] = [];
+  let itemPenalty = 0;
+  let hasItemPenalty = false;
+  for (const [index, item] of (row.claim_items ?? []).entries()) {
+    const override = itemOverrides[index] ?? {};
+    const { title, nature, principal } = item;
+    hasItemPenalty ||= item.penalty != null;
+    const failure = (code: RecalculateFailure["error"]["code"], message: string): RecalculateFailure => ({
+      ok: false, error: { code, message: `第 ${index + 1} 笔债权${title ? `「${title}」` : ""}：${message}`,
+        item_index: index, item_title: title },
+    });
+    if (principal == null || principal <= 0) {
+      itemPenalty += item.penalty ?? 0;
+      continue;
+    }
+    const start = override.start ?? item.interest_start ?? toDayIso(row.interest_start) ?? row.interest_start;
+    const requestedEnd = override.end ?? item.interest_end ?? toDayIso(row.interest_end) ?? row.interest_end;
+    const startDay = toDayIso(start);
+    const requestedEndDay = toDayIso(requestedEnd);
+    const end = requestedEnd && !requestedEndDay ? requestedEnd : capInterestEnd(requestedEndDay, acceptanceDate);
+    const endDay = toDayIso(end);
+    const singleRate = override.annualRate ?? (item.rate_segments == null ? item.annual_rate : undefined);
+    const sourceSegments = item.rate_segments ?? row.rate_segments;
+    const rateSegments = singleRate != null ? [{ start: startDay ?? start, end: endDay ?? end, annual_rate: singleRate }]
+      : startDay && endDay ? adjustRateSegments(sourceSegments, startDay, endDay, item.rate_segments == null) : sourceSegments;
+    const result = calculateInterest({
+      principal, rate_segments: rateSegments, interest_start: startDay ?? start, interest_end: endDay ?? end,
+      interest_method: row.interest_method, penalty: item.penalty,
+    });
+    if (!result.ok) return failure(result.error.code, itemInterestErrorLabels[result.error.code]);
+    if (!Number.isFinite(result.total_amount)) return failure("amount-out-of-range", "重算金额超出可处理范围");
+
+    const firstRate = result.segments[0].annual_rate;
+    const output = {
+      item_index: index, title, nature, principal, start: result.interest_start, end: result.interest_end,
+      days_total: result.days_total, annual_rate: result.segments.every((segment) => segment.annual_rate === firstRate) ? firstRate : null,
+      total_interest: result.total_interest,
+    };
+    items.push(output);
+    inputs.push({ ...output, overrides: override, penalty_amount: result.penalty_amount });
+    segments.push(...result.segments.map((segment) => ({ ...segment, item_index: index, item_title: title })));
+    itemPenalty += result.penalty_amount;
+  }
+  if (!items.length) return { ok: false, error: { code: "no-positive-claim-items", message: "申报中没有本金大于 0 的分项" } };
+
+  const totalInterest = roundCents(items.reduce((sum, item) => sum + item.total_interest, 0));
+  const penaltyAmount = roundCents(hasItemPenalty ? itemPenalty : typeof row.penalty === "number" ? row.penalty : 0);
+  const totalAmount = roundCents(totalInterest + penaltyAmount);
+  if (!Number.isFinite(totalAmount)) return { ok: false, error: { code: "amount-out-of-range", message: "重算金额合计超出可处理范围" } };
+  const created = await conn.createRecord<InterestCalculationRow>("interest_calculation", {
+    submission_id: submission,
+    rule_version: INTEREST_RULES_VERSION_V1,
+    inputs: { mode: "per_item", acceptance_date: acceptanceDate, items: inputs },
+    segments,
+    days_total: items.reduce((sum, item) => sum + item.days_total, 0),
+    total_interest: totalInterest,
+    penalty_amount: penaltyAmount,
+    total_amount: totalAmount,
+    calculated_at: new DateTime(new Date()),
+  });
+  return { ok: true, calculation_id: String(created.id), items, total_interest: totalInterest };
 }
 
 /** 对账视图读取某条申报的历次重算快照（新→旧），历史行保持写入时的规则版本与分段。 */
