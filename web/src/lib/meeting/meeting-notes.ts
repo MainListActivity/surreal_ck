@@ -184,7 +184,9 @@ export function dueLabel(item: { due: string | null; dueSaid?: string | null }):
   if (date && said && said !== item.due) {
     // 原话本身写明了同一个月日（如「12月15日前」）时不是推算，只附原话。
     const explicit = iso && new RegExp(`(^|\\D)${Number(iso[2])}\\s*月\\s*${Number(iso[3])}\\s*[日号]`, "u").test(said);
-    return `${date}（${explicit ? "" : "推算，"}原话「${said}」）`;
+    // 按工作日推算的期限没扣法定节假日和调休，执行的人看的是这张表，要在表里直接提示。
+    const workdays = !explicit && /工作日/u.test(said) ? "按周一至周五推算、未扣节假日，" : "";
+    return `${date}（${explicit ? "" : workdays || "推算，"}原话「${said}」）`;
   }
   return date || said || "未明确";
 }
