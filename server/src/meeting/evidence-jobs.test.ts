@@ -65,3 +65,39 @@ test("封存可信根写入后杀死进程，重启自动补写投影且不重�
     await rm(directory, { recursive: true, force: true });
   }
 }, 10_000);
+
+test("封存失败时日志带上任务类型、工作区与错误摘要，任务保留待重试", async () => {
+  const { EvidenceJobs } = await import("./evidence-jobs");
+  const { privateEvidenceDirectory } = await import("./evidence-filesystem");
+  const { deriveEvidenceWorkspaceKey, EvidenceVault } = await import("./evidence-vault");
+  const directory = await mkdtemp(join(tmpdir(), "会议封存失败-"));
+  try {
+    const vault = new EvidenceVault(privateEvidenceDirectory(directory), deriveEvidenceWorkspaceKey(Buffer.alloc(32, 5)));
+    let attempts = 0;
+    const jobs = new EvidenceJobs(vault, async () => {
+      attempts += 1;
+      throw Object.assign(new Error("workspace database ws_gone does not exist"), { code: "db-missing" });
+    });
+    await jobs.enqueue({ kind: "daily", workspace: "ws_gone", meeting: "daily:x", room: "r", actor: "a", at: "2026-11-26T08:00:00.000Z" });
+    const logged: unknown[][] = [];
+    const original = console.error;
+    console.error = (...args: unknown[]) => { logged.push(args); };
+    try {
+      await jobs.resume();
+      await jobs.resume();
+    } finally {
+      console.error = original;
+    }
+    expect(attempts).toBe(2);
+    expect(logged).toHaveLength(2);
+    expect(logged[0]?.[1]).toMatchObject({
+      kind: "daily",
+      workspace: "ws_gone",
+      errorName: "Error",
+      errorCode: "db-missing",
+      errorMessage: "workspace database ws_gone does not exist",
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

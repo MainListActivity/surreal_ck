@@ -45,16 +45,30 @@ export class EvidenceJobs {
     const complete = new Set(finished);
     for (const key of pending) {
       if (complete.has(key) || !/^[a-f0-9]{64}$/u.test(key)) continue;
+      let job: EvidenceJob | undefined;
       try {
         const bytes = await this.vault.read(scope, `pending/${key}`);
         if (!bytes) continue;
-        const job = JSON.parse(bytes.toString("utf8")) as EvidenceJob;
+        job = JSON.parse(bytes.toString("utf8")) as EvidenceJob;
         if (keyFor(job) !== key) throw new Error("会议封存任务标识无效");
         await this.finalize(job);
         await this.vault.create(scope, `finished/${key}`, Buffer.from("完成"));
-      } catch {
-        console.error("[meeting-evidence] 会议存证封存失败，将重试", { job: key });
+      } catch (error) {
+        // 记录失败原因以便排障；只带任务类型、工作区库名与错误摘要，不带会议内容。
+        console.error("[meeting-evidence] 会议存证封存失败，将重试", {
+          job: key,
+          kind: job?.kind,
+          workspace: job?.workspace,
+          ...describeError(error),
+        });
       }
     }
   }
+}
+
+function describeError(error: unknown): { errorName: string; errorCode?: string; errorMessage: string } {
+  const name = error instanceof Error ? error.name : typeof error;
+  const code = typeof (error as { code?: unknown } | null)?.code === "string" ? (error as { code: string }).code : undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  return { errorName: name, ...(code ? { errorCode: code } : {}), errorMessage: message.slice(0, 200) };
 }
