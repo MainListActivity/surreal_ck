@@ -3,15 +3,20 @@ import PDFDocument from "pdfkit";
 import {
   CLAIM_ATTACHMENT_LABELS,
   CLAIM_NATURE_LABELS,
+  CLAIM_OBJECTION_STATUS_LABELS,
   CLAIM_PROGRESS_EVENT_LABELS,
+  SUPPLEMENT_FEE_STATUS_LABELS,
+  claimObjectionReceiptNo,
   claimReceiptNo,
   formatClaimPortalTime,
   formatClaimPrioritySummary,
+  type ClaimItem,
   type ClaimPortalSubmission,
 } from "@surreal-ck/shared/claims-portal";
 import type { ClaimsPortalService } from "./service";
 
-type PortalRecord = Awaited<ReturnType<ClaimsPortalService["getSubmission"]>>;
+type PortalRecord = Pick<Awaited<ReturnType<ClaimsPortalService["getSubmission"]>>,
+  "attachments" | "supplements" | "progress" | "decisions" | "objections" | "transfers">;
 
 const fontPath = fileURLToPath(new URL(
   "../fonts/NotoSansHans-Regular.otf",
@@ -26,8 +31,10 @@ function time(input: string | null): string {
   return input ? `${formatClaimPortalTime(input)} (UTC+8)` : "—";
 }
 
+const percent = new Intl.NumberFormat("zh-CN", { style: "percent", maximumFractionDigits: 12 });
+
 function renderClaimItems(document: PDFKit.PDFDocument, submission: ClaimPortalSubmission): void {
-  const items = submission.claimItems?.length ? submission.claimItems : [{
+  const items: (Omit<ClaimItem, "nature"> & { nature: ClaimItem["nature"] | null })[] = submission.claimItems?.length ? submission.claimItems : [{
     title: "原申报",
     nature: null,
     principal: submission.principal,
@@ -51,6 +58,12 @@ function renderClaimItems(document: PDFKit.PDFDocument, submission: ClaimPortalS
     if (!titleFits) details.push(`${label}名称：${title}`);
     if (!priorityFits) details.push(`${label}担保/优先权主张：${priority}`);
     if (item.note) details.push(`${label}备注：${item.note}`);
+    const interest = [
+      item.interest_start && `起息日 ${item.interest_start}`,
+      item.interest_end && `止息日（不含）${item.interest_end}`,
+      item.annual_rate != null && `年利率 ${percent.format(item.annual_rate)}`,
+    ].filter(Boolean).join(" · ");
+    if (interest) details.push(`${label}计息：${interest}`);
     return [
       titleFits ? title : `${label}（见表后）`,
       item.nature ? CLAIM_NATURE_LABELS[item.nature] : "—",
@@ -96,11 +109,25 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
   document.text(`首次提交时间：${time(submission.submittedAt)}`);
   document.text(`最近更新时间：${time(submission.updatedAt)}`);
   document.text(`申报本金：${value(submission.principal)}　固定利息：${value(submission.fixedInterest)}　违约金/费用：${value(submission.penalty)}`);
+  if (submission.isLateSupplement) {
+    document.text(`逾期补充申报（第 56 条） · 审查费状态：${SUPPLEMENT_FEE_STATUS_LABELS[submission.supplementFeeStatus ?? "unpaid"]}`);
+    if (submission.supplementFeeNote) document.text(submission.supplementFeeNote);
+  }
   if (submission.interestStart || submission.interestEnd) {
     document.text(`计息区间：${value(submission.interestStart?.slice(0, 10) ?? null)} 至 ${value(submission.interestEnd?.slice(0, 10) ?? null)}`);
   }
   if (submission.statement) document.text(`申报说明：${submission.statement}`);
   renderClaimItems(document, submission);
+
+  if (record.transfers.length) {
+    document.moveDown().fontSize(14).text("债权转让溯源记录").fontSize(11);
+    for (const transfer of record.transfers) {
+      document.text(`受让自 ${transfer.originalCreditorName} · 受让人 ${transfer.transfereeName}`);
+      document.text(`通知日期 ${transfer.noticeDate} · 转让金额 ${value(transfer.transferAmount)} 元`);
+      if (transfer.note) document.text(`备注：${transfer.note}`);
+      document.moveDown(0.5);
+    }
+  }
 
   document.moveDown().fontSize(14).text("已上传附件").fontSize(11);
   if (!record.attachments.length) document.text("暂无附件");
@@ -136,6 +163,20 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
       document.text(`确认本金：${value(entry.confirmedPrincipal)}　确认利息：${value(entry.confirmedInterest)}`);
       document.text(`确认违约金：${value(entry.confirmedPenalty)}　未确认金额：${value(entry.unconfirmedAmount)}`);
       document.text(`理由：${entry.reason}`).moveDown(0.5);
+    }
+  }
+  if (record.objections.length) {
+    document.moveDown().fontSize(14).text("异议与管理人复核").fontSize(11);
+    for (const objection of record.objections) {
+      const receipt = objection.receiptNo ?? claimObjectionReceiptNo(objection.id);
+      const direction = objection.submittedByMe ? "本人提出" : "针对本户";
+      document.text(`${receipt} · ${direction} · ${CLAIM_OBJECTION_STATUS_LABELS[objection.status]}`);
+      document.text(`关联申报 ${claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== submission.id)} · ${time(objection.createdAt)}`);
+      if (objection.requestedAmount !== null) document.text(`争议请求金额：${value(objection.requestedAmount)} 元`);
+      if (objection.grounds) document.text(`异议书面理由：${objection.grounds}`);
+      if (objection.lawsuitCaseNo) document.text(`关联诉讼案号：${objection.lawsuitCaseNo}`);
+      if (objection.managerReply) document.text(`管理人回复：${objection.managerReply}`);
+      document.moveDown(0.5);
     }
   }
   document.end();

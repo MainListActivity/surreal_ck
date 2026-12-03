@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { DateTime } from "surrealdb";
+import { DateTime, Surreal } from "surrealdb";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   buildPortalInterestDraft,
   hasCompleteClaimRateSegment,
@@ -7,6 +8,7 @@ import {
   listInterestCalculations,
   parseRateSegmentsJson,
   recalculateSubmission,
+  recalculateSubmissionItems,
 } from "./claims-interest";
 
 test("仅本金或仅填写计息区间时不发送利率，忽略旧版空区间的默认分段", () => {
@@ -36,7 +38,7 @@ test("主动填写年利率与有效日期后才生成计息分段", () => {
     ok: true, fields: { interest_start: "2026-01-01T00:00:00.000Z", interest_end: null },
   });
 });
-import type { SurrealConn } from "./surreal";
+import { createBrowserConn, type SurrealConn } from "./surreal";
 
 type Call = { kind: "query"; sql: string } | { kind: "create"; table: string; data: Record<string, unknown> };
 
@@ -232,3 +234,109 @@ test("受理日裁切原计息分段，并保留早于受理日的手动止息�
     ok: false, error: { code: "invalid-interest-end" },
   });
 });
+
+test("逐笔重算按分项、覆写和申报费率分别计息，保存唯一一条带分项归属的快照", async () => {
+  const start = "2026-01-01";
+  const cutoff = "2026-03-01";
+  const { conn, calls } = fakeConn({ submission: {
+    id: "claim_submission:s1", acceptance_date: cutoff,
+    interest_start: new DateTime(`${start}T00:00:00Z`), interest_end: new DateTime("2026-04-01T00:00:00Z"),
+    rate_segments: [{ start, end: "2026-04-01", annual_rate: 0.05 }], penalty: 15,
+    claim_items: [
+      { title: "分段借款", nature: "secured", principal: 36500, penalty: 3, annual_rate: 0.99, rate_segments: [
+        { start, end: "2026-02-01", annual_rate: 0.04 }, { start: "2026-02-01", end: "2026-04-01", annual_rate: 0.08 },
+      ] },
+      { title: "律师覆盖", nature: "ordinary", principal: 36500, penalty: 5, interest_start: "2026-01-10", annual_rate: 0.01 },
+      { title: "沿用申报", nature: "ordinary", principal: 36500 },
+      { title: "分项年利率", nature: "ordinary", principal: 36500, interest_start: "2026-01-15", interest_end: "2026-01-20", annual_rate: 0.07 },
+      { title: "仅违约金", nature: "ordinary", principal: 0, penalty: 7 },
+    ],
+  } });
+  const override = { start: "2026-02-01", end: "2026-02-11", annualRate: 0 };
+  expect(await recalculateSubmissionItems(conn, "claim_submission:s1", { 1: override })).toMatchObject({
+    ok: true, calculation_id: "interest_calculation:t1", total_interest: 678,
+    items: [
+      { item_index: 0, title: "分段借款", nature: "secured", start, end: cutoff, days_total: 59, annual_rate: null, total_interest: 348 },
+      { item_index: 1, start: override.start, end: override.end, days_total: 10, annual_rate: 0, total_interest: 0 },
+      { item_index: 2, start, end: cutoff, days_total: 59, annual_rate: 0.05, total_interest: 295 },
+      { item_index: 3, days_total: 5, annual_rate: 0.07, total_interest: 35 },
+    ],
+  });
+  expect(calls.filter((call) => call.kind === "create")).toMatchObject([{
+    table: "interest_calculation", data: {
+      inputs: { mode: "per_item", acceptance_date: cutoff, items: [
+        { item_index: 0, penalty_amount: 3 }, { item_index: 1, overrides: override, penalty_amount: 5 },
+        { item_index: 2, penalty_amount: 0 }, { item_index: 3, penalty_amount: 0 },
+      ] },
+      days_total: 133, total_interest: 678, penalty_amount: 15, total_amount: 693,
+      segments: [
+        { item_index: 0, item_title: "分段借款", annual_rate: 0.04 }, { item_index: 0, item_title: "分段借款", end: cutoff, annual_rate: 0.08 },
+        { item_index: 1, annual_rate: 0 }, { item_index: 2, annual_rate: 0.05 }, { item_index: 3, annual_rate: 0.07 },
+      ],
+    },
+  }]);
+});
+
+test("逐笔重算遇到失败项时保留其序号及标题，之前成功的分项也不落库", async () => {
+  const row = { ...manualSubmission, claim_items: [
+    { title: "有效分项", nature: "ordinary", principal: 36500 },
+    { title: "期间有误的分项", nature: "ordinary", principal: 36500, interest_end: "2024-02-30" },
+  ] };
+  const { conn, calls } = fakeConn({ submission: row });
+  expect(await recalculateSubmissionItems(conn, "claim_submission:s1")).toEqual({ ok: false,
+    error: { code: "invalid-interest-end", message: "第 2 笔债权「期间有误的分项」：止息日无效", item_index: 1, item_title: "期间有误的分项" } });
+  expect(calls).toHaveLength(1);
+  for (const claim_items of [undefined, [], [{ title: "仅利息", principal: 0 }]]) {
+    const fixture = fakeConn({ submission: { ...row, claim_items } });
+    expect(await recalculateSubmissionItems(fixture.conn, "claim_submission:s1")).toMatchObject({ ok: false, error: { code: "no-positive-claim-items" } });
+    expect(fixture.calls).toHaveLength(1);
+  }
+});
+
+const binary = process.env.SURREAL_BINARY;
+test.skipIf(!binary)("公司 fork：逐笔重算快照兼容实际模板，失败后既无新快照也未改动申报", async () => {
+  const reserve = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const address = `127.0.0.1:${reserve.port}`;
+  reserve.stop(true);
+  const password = crypto.randomUUID();
+  const fork = Bun.spawn([binary!, "start", "--allow-all", "--bind", address, "--user", "fixture", "--pass", password, "memory"],
+    { stdout: "ignore", stderr: "ignore" });
+  const db = new Surreal();
+  try {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await fetch(`http://${address}/health`).then((res) => res.ok, () => false)) break;
+      if (fork.exitCode !== null || attempt === 99) throw new Error("公司 fork 未启动");
+      await Bun.sleep(50);
+    }
+    await db.connect(`ws://${address}/rpc`, { namespace: "main", database: "ws_claim_items",
+      authentication: { username: "fixture", password } });
+    for (const migration of await loadTemplateScripts({ oidcJwksUrl: "https://fixture.test/jwks" })) await db.query(migration.sql).collect();
+    const conn = createBrowserConn(db);
+    await conn.query(`
+      CREATE bankruptcy_case:current SET case_name = "逐笔计息", acceptance_date = "2026-02-01";
+      CREATE creditor_roster:item SET name = "逐笔测试债权人", identity_code = "FIXTURE-ITEM", subject_type = "enterprise";
+      CREATE claim_submission:item SET roster_id = creditor_roster:item, identity_code = "FIXTURE-ITEM", status = "submitted",
+        principal = 73000, penalty = 2, interest_start = d"2026-01-01T00:00:00Z",
+        rate_segments = [{ start: "2026-01-01", end: "2026-03-01", annual_rate: 0.05 }], claim_items = [
+          { title: "按合同利率", nature: "ordinary", principal: 36500, annual_rate: 0.04, penalty: 2 },
+          { title: "按申报利率", nature: "secured", principal: 36500, interest_start: "2026-01-22", interest_end: "2026-03-01" }
+        ];
+    `);
+    const id = "claim_submission:item";
+    const before = await conn.query("SELECT * FROM claim_submission:item;");
+    expect(await recalculateSubmissionItems(conn, id)).toMatchObject({ ok: true, total_interest: 174 });
+    expect(await recalculateSubmissionItems(conn, id, { 1: { start: "2026-02-01" } })).toMatchObject({
+      ok: false, error: { item_index: 1, item_title: "按申报利率" },
+    });
+    expect(await listInterestCalculations(conn, id)).toMatchObject([{
+      inputs: { mode: "per_item", acceptance_date: "2026-02-01", items: [{ title: "按合同利率" }, { title: "按申报利率" }] },
+      segments: [{ item_index: 0, item_title: "按合同利率" }, { item_index: 1, item_title: "按申报利率" }],
+      total_interest: 174, penalty_amount: 2, total_amount: 176,
+    }]);
+    expect(await conn.query("SELECT * FROM claim_submission:item;")).toEqual(before);
+  } finally {
+    await db.close();
+    fork.kill();
+    await fork.exited;
+  }
+}, 20_000);

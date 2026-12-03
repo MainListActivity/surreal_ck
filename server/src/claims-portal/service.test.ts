@@ -177,6 +177,8 @@ function createMemoryDb(store: Store): ClaimsQueryable {
 
       if (sql.includes("FROM claim_progress_event") || sql.includes("FROM claim_decision")) return [[]];
       if (sql.includes("FROM claim_objection") || sql.includes("FROM creditor_payout_account")) return [[]];
+      if (sql.includes("FROM ONLY bankruptcy_case:current") || sql.includes("FROM ONLY creditor_announcement")) return [undefined];
+      if (sql.includes("FROM claim_transfer_record")) return [[]];
       if (sql.includes("FROM claim_supplement WHERE submission_id")) {
         const rows = store.supplements
           .filter((item) => String(item.submission_id) === String(vars.submission))

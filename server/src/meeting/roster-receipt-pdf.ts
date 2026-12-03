@@ -23,6 +23,7 @@ export function renderVoteReceipt(record: Awaited<ReturnType<typeof receipt>>): 
     document.text(`提交时间（北京时间）：${formatBeijingTime(record.at)}`);
     document.text(`提交序号：${record.revision}`);
     document.text(`选择：${record.label}`);
+    document.text(`表决模式与本户表决权口径：${record.voterStanding?.summaryText ?? "暂未取得本户表决权口径"}`);
     if (record.note) document.text(`本人说明：${record.note}`);
     document.end();
   });

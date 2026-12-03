@@ -22,9 +22,9 @@ describe("外部债权人门户填报", () => {
     const source = compact(screen);
     expect(source).toContain('<fieldset class="claim-fields" disabled={formLocked}>');
     expect(source).toContain('disabled={formLocked} onclick={() => void saveDraft()}');
-    expect(source).toContain("const writeBlocked = $derived(challengeRequired && !writeToken);");
+    expect(source).toContain("const writeBlocked = $derived(sessionExpired || (challengeRequired && !writeToken));");
     expect(source).toContain("disabled={busy || supplementBusy || writeBlocked || attachmentsLocked || (reply && replyAttachments.length >= 20)}");
-    expect(source).toContain("disabled={formLocked || writeBlocked} onclick={() => void submitClaim()}");
+    expect(source).toContain("disabled={formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}");
     expect(source.match(/"x-turnstile-token": writeToken/g)).toHaveLength(3);
   });
 
@@ -64,11 +64,11 @@ describe("外部债权人门户填报", () => {
 
   test("open → form：会话成功后不再重置已卸载的 open widget，write widget 独立绑定 writeToken/resetWrite", () => {
     const source = compact(screen);
-    expect(source).toMatch(/if \(await loadSubmission\(\)\) \{ sessionExpiresAt = [^;]*; fillForm\(submission\); phase = "form"; \}/u);
+    expect(source).toContain('rechecking = false; phase = "form";');
     expect(source).toContain('finally { if (phase === "open") resetTurnstile(); busy = false; }');
     expect(source).toContain("bind:token={turnstileToken} bind:reset={resetTurnstile}");
     expect(source).toContain("bind:token={writeToken} bind:reset={resetWrite}");
-    expect(source).toMatch(/\{#if writeBlocked\} <p class="hint">请完成安全验证后提交申报、异议或收款账户。<\/p> \{:else\} <p class="ok">安全验证已通过/);
+    expect(source).toContain('请完成安全验证后提交申报、异议或收款账户。');
   });
 
   test("根据案名设置标题、标示会话有效期并展示劣后债权选项", () => {
@@ -112,9 +112,38 @@ describe("外部债权人门户填报", () => {
     expect(casePanel).toContain('title="请输入 5 至 32 位数字银行账号"');
     expect(casePanel).toContain("details:not([open]) > .content { display: none; }");
     expect(bankruptcyPanel).toContain(".case:not([open]) > .content { display: none; }");
-    expect(screen).toContain('placeholder="统一社会信用代码或身份证件号码"');
+    expect(screen).toContain('placeholder="请输入统一社会信用代码或身份证号码"');
     expect(importDialog).toContain("onupdated?.()");
     expect(workbench).toContain('<ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++}');
     expect(reconcileDialog).toContain("formatClaimPrioritySummary(item)");
+  });
+
+  test("未核验首屏先读取链接状态，失效链接隐藏登录表单，重新核验保留同户已录入内容", () => {
+    const source = compact(screen);
+    expect(source).toContain('fetch(portalUrl("/status")');
+    expect(source).toContain('activeStatus?.caseName || caseRecordName');
+    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if checkingStatus\}[^]*?\{:else\} <section class="card" aria-label="核验身份">/u);
+    expect(source).toContain('placeholder="请输入债权人全称或姓名"');
+    expect(source).toContain('setInterval(() => { now = Date.now(); }, 15_000)');
+    expect(source).toContain("当前核验会话已到期，请点击重新核验后再保存或提交");
+    expect(source).toContain("已录入的未提交草稿仍保留在当前页面");
+    expect(source).toContain('!rechecking || draftId !== submission?.id');
+  });
+
+  test("逐笔计息参与草稿与追加修改回显，第 56 条勾选后方可正式提交", () => {
+    const source = compact(screen);
+    expect(source).toContain("逐笔计息（选填）");
+    for (const field of ["interest_start", "interest_end", "annual_rate", "rate_segments"]) {
+      expect(source).toContain(`${field}: item?.${field}`);
+      expect(source).toContain(`${field}: item.${field}`);
+    }
+    expect(source).toContain("《企业破产法》第 56 条逾期补充申报事前告知");
+    expect(source).toContain('type="checkbox" required bind:checked={lateSupplementAcknowledged}');
+    expect(source).toContain('JSON.stringify({ ...payload, lateSupplementAcknowledged })');
+    expect(source).toContain('逾期补充申报（第 56 条） · 审查费状态：');
+    const panel = read("../components/ClaimsPortalCasePanel.svelte");
+    expect(panel).toContain("债权转让溯源记录");
+    expect(panel).toContain("逾期审查费状态");
+    expect(panel).toContain("objection.receiptNo ?? claimObjectionReceiptNo(objection.id)");
   });
 });

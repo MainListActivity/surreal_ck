@@ -23,6 +23,8 @@
     type ClaimPortalObjection,
     type ClaimPortalSubmission,
     type ClaimPortalSupplement,
+    type ClaimPortalTokenStatus,
+    type ClaimPortalTransferProvenance,
     type ClaimProgressEvent,
     type ClaimProgressStage,
     type CreditorPayoutAccount,
@@ -41,13 +43,25 @@
 
   let announcement = $state<CreditorAnnouncementSummary | null>(null);
   let workspaceName = $state("");
-  const caseName = $derived(announcement?.case_name || workspaceName);
+  let caseRecordName = $state<string | null>(null);
+  let status = $state<ClaimPortalTokenStatus>();
+  let checkingStatus = $state(true);
+  const activeStatus = $derived(status?.tokenStatus === "active" ? status : undefined);
+  const inactiveStatus = $derived(status && status.tokenStatus !== "active" ? status : undefined);
+  const caseName = $derived(activeStatus?.caseName || caseRecordName || announcement?.case_name || workspaceName);
   const initialAnnouncement = new AbortController();
   onMount(() => {
+    const statusRequest = new AbortController();
     void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
       if (!initialAnnouncement.signal.aborted) announcement = summary;
     }).catch(() => undefined);
-    return () => initialAnnouncement.abort();
+    void refreshStatus(statusRequest.signal).finally(() => { if (!statusRequest.signal.aborted) checkingStatus = false; });
+    const clock = setInterval(() => { now = Date.now(); }, 15_000);
+    return () => {
+      initialAnnouncement.abort();
+      statusRequest.abort();
+      clearInterval(clock);
+    };
   });
 
   function applyAnnouncementContext(body: { announcement?: CreditorAnnouncementSummary | null }) {
@@ -56,7 +70,7 @@
     announcement = body.announcement;
   }
 
-  type ClaimItemForm = Pick<ClaimItem, "title" | "nature"> & {
+  type ClaimItemForm = Pick<ClaimItem, "title" | "nature" | "rate_segments"> & {
     key: number;
     principal?: number;
     fixed_interest?: number;
@@ -64,6 +78,9 @@
     priority_claim: string;
     collateral_tag: string;
     note: string;
+    interest_start: string;
+    interest_end: string;
+    annual_rate?: number;
   };
 
   type AmendmentDraft = {
@@ -78,6 +95,13 @@
 
   let phase = $state<"open" | "form">("open");
   let sessionExpiresAt = $state("");
+  let now = $state(Date.now());
+  let rechecking = $state(false);
+  let lateSupplementAcknowledged = $state(false);
+  const sessionExpired = $derived(now >= Date.parse(sessionExpiresAt));
+  const effectiveFilingDeadline = $derived(activeStatus ? activeStatus.effectiveFilingDeadline : announcement?.filing_deadline ?? null);
+  const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
+    || formatClaimPortalTime(new Date(now).toISOString()).slice(0, 10) > effectiveFilingDeadline));
   let busy = $state(false);
   let error = $state<string | null>(null);
   let feedback = $state<string | null>(null);
@@ -102,18 +126,20 @@
   let progress = $state<{ stage: ClaimProgressStage | null; events: ClaimProgressEvent[] }>({ stage: null, events: [] });
   let decisions = $state<PublishedClaimDecision[]>([]);
   let objections = $state<ClaimPortalObjection[]>([]);
+  let transfers = $state<ClaimPortalTransferProvenance[]>([]);
   let payoutAccount = $state<CreditorPayoutAccount | null>(null);
   let requestId = $state("");
   let replyAttachments = $state<string[]>([]);
   let supplementReply = $state("");
   let supplementBusy = $state(false);
   let editing = $state(false);
-  const writeBlocked = $derived(challengeRequired && !writeToken);
+  const writeBlocked = $derived(sessionExpired || (challengeRequired && !writeToken));
   const submitted = $derived(submission?.status != null && submission.status !== "draft");
+  const lateNoticeRequired = $derived(!submitted && effectiveIsPastFilingDeadline);
   const receiptNo = $derived(claimReceiptNo(submission?.id));
   const attachmentsLocked = $derived(submission?.status === "closed" || (submission?.portalStage ?? progress.stage) === "final");
   const amendable = $derived(canAmendClaim(submission?.status, progress.stage) && !attachmentsLocked && !decisions[0]?.itemDecisions?.length);
-  const formLocked = $derived(busy || supplementBusy || (submitted && (!editing || !amendable)));
+  const formLocked = $derived(sessionExpired || busy || supplementBusy || (submitted && (!editing || !amendable)));
   const amendmentDraftKey = $derived(submission?.id ? `claims-portal:amendment-draft:v1:${JSON.stringify([slug, submission.id])}` : null);
   const managerRequests = $derived(supplements.filter((row) => row.direction === "manager_request" && row.id));
   const attachmentNames = $derived(new Map(attachments.map((row) => [row.id, row.fileName])));
@@ -126,6 +152,10 @@
     priority_claim: item.priority_claim.trim() || null,
     ...(item.collateral_tag.trim() && { collateral_tag: item.collateral_tag.trim() }),
     note: item.note.trim() || null,
+    ...(item.interest_start && { interest_start: item.interest_start }),
+    ...(item.interest_end && { interest_end: item.interest_end }),
+    ...(item.annual_rate !== undefined && { annual_rate: item.annual_rate }),
+    ...(item.rate_segments && { rate_segments: item.rate_segments }),
   })));
   const totals = $derived(summarizeClaimItems(claimItems));
 
@@ -140,6 +170,10 @@
       priority_claim: item?.priority_claim ?? "",
       collateral_tag: item?.collateral_tag ?? "",
       note: item?.note ?? "",
+      interest_start: item?.interest_start ?? "",
+      interest_end: item?.interest_end ?? "",
+      annual_rate: item?.annual_rate ?? undefined,
+      rate_segments: item?.rate_segments,
     };
   }
 
@@ -171,18 +205,57 @@
     return creditorApiUrl(`/api/claims-portal/${encodeURIComponent(slug)}/${encodeURIComponent(token)}${suffix}`);
   }
 
+  async function refreshStatus(signal?: AbortSignal) {
+    try {
+      const deadline = AbortSignal.timeout(8_000);
+      const response = await fetch(portalUrl("/status"), {
+        credentials: "omit", cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      });
+      if (!response.ok) return;
+      const next = await response.json() as ClaimPortalTokenStatus;
+      if (signal?.aborted || !next.ok) return;
+      if (next.tokenStatus === "active" && activeStatus?.effectiveFilingDeadline !== next.effectiveFilingDeadline) {
+        lateSupplementAcknowledged = false;
+      }
+      status = next;
+    } catch {
+      // 连接恢复后可继续用核验或提交接口取得最新结果。
+    }
+  }
+
   async function readError(res: Response): Promise<string> {
     try {
       const body = await res.json() as { error?: { message?: string; code?: string } };
       const message = body.error?.message;
+      const code = body.error?.code;
+      if (phase === "form" && code === "claims-session-invalid") {
+        now = Date.now();
+        sessionExpiresAt = new Date(now).toISOString();
+      }
+      if (code === "claims-late-supplement-acknowledgment-required") {
+        lateSupplementAcknowledged = false;
+        void refreshStatus();
+      }
+      if (message && (code === "claims-token-transferred" || code === "claims-token-revoked")) {
+        status = { ok: true, tokenStatus: code === "claims-token-transferred" ? "transferred" : "revoked", message };
+      }
       return message && /\p{Script=Han}/u.test(message) ? message : `请求失败（${res.status}），请稍后重试`;
     } catch {
       return `请求失败（${res.status}），请稍后重试`;
     }
   }
 
+  function recheckSession() {
+    if (busy || supplementBusy) return;
+    rechecking = true;
+    sessionExpiresAt = "";
+    error = null;
+    name = identityCode = "";
+    phase = "open";
+  }
+
   async function openSession() {
-    if (busy || (challengeRequired && !turnstileToken)) return;
+    if (busy || checkingStatus || inactiveStatus || (challengeRequired && !turnstileToken)) return;
     busy = true;
     error = null;
     try {
@@ -198,10 +271,17 @@
       }
       const body = await res.json() as { exp?: number; announcement?: CreditorAnnouncementSummary | null };
       applyAnnouncementContext(body);
+      const draftId = submission?.id;
       if (await loadSubmission()) {
+        now = Date.now();
         sessionExpiresAt = typeof body.exp === "number" && Number.isFinite(body.exp) ? new Date(body.exp).toISOString() : "";
-        fillForm(submission);
+        if (!rechecking || draftId !== submission?.id || (submitted && !amendable)) {
+          fillForm(submission);
+          editing = false;
+        }
+        rechecking = false;
         phase = "form";
+        void refreshStatus();
       }
     } catch {
       error = requestFailed;
@@ -224,18 +304,22 @@
       progress?: typeof progress;
       decisions?: PublishedClaimDecision[];
       objections?: ClaimPortalObjection[];
+      transfers?: ClaimPortalTransferProvenance[];
       payoutAccount?: CreditorPayoutAccount | null;
       announcement?: CreditorAnnouncementSummary | null;
       workspaceName?: string;
+      caseName?: string | null;
     };
     applyAnnouncementContext(body);
     workspaceName = body.workspaceName ?? "";
+    caseRecordName = body.caseName ?? null;
     submission = body.submission ?? null;
     attachments = body.attachments ?? [];
     supplements = body.supplements ?? [];
     progress = body.progress ?? { stage: null, events: [] };
     decisions = body.decisions ?? [];
     objections = body.objections ?? [];
+    transfers = body.transfers ?? [];
     payoutAccount = body.payoutAccount ?? null;
     if (!managerRequests.some((row) => row.id === requestId)) {
       requestId = managerRequests.at(-1)?.id ?? "";
@@ -258,6 +342,7 @@
   }
 
   async function saveDraft() {
+    now = Date.now();
     if (formLocked) return;
     error = null;
     feedback = null;
@@ -305,6 +390,7 @@
   }
 
   async function sendSupplementReply() {
+    now = Date.now();
     const text = supplementReply.trim();
     if (busy || supplementBusy || writeBlocked || !requestId || text.length === 0) return;
     supplementBusy = true;
@@ -332,6 +418,7 @@
   }
 
   async function uploadAttachment(file: File | undefined, type: ClaimAttachmentType, includeInReply = false) {
+    now = Date.now();
     if (!file || busy || supplementBusy || writeBlocked || attachmentsLocked) return;
     if (file.size > MAX_CLAIM_ATTACHMENT_BYTES) {
       error = "单个附件不得超过 20MB";
@@ -367,7 +454,8 @@
   }
 
   async function submitClaim() {
-    if (formLocked || writeBlocked) return;
+    now = Date.now();
+    if (formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)) return;
     const payload = draftPayload();
     if (!payload) return;
     busy = true;
@@ -378,7 +466,7 @@
         method: "POST",
         credentials: "include",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
-        body: JSON.stringify(payload),
+        body: JSON.stringify({ ...payload, lateSupplementAcknowledged }),
       });
       if (!res.ok) {
         error = await readError(res);
@@ -469,23 +557,29 @@
 
 <main class="portal" lang="zh-CN">
   <header class="hero">
-    <h1>债权申报</h1>
-    <p>申报债权、查看审查进度和核查全案《债权表》。</p>
+    <h1>{caseName || "债权申报"}</h1>
+    {#if caseName}<p>债权申报、审查进度与全案《债权表》</p>{/if}
   </header>
+
+  {#if phase === "form" && sessionExpired}
+    <section class="warning" role="alert">
+      <strong>当前核验会话已到期，请点击重新核验后再保存或提交</strong>
+      <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={recheckSession}>重新核验身份</button>
+    </section>
+  {/if}
 
   {#if announcement}
     <section class="case-banner" aria-label="案件公告">
       <div class="case-heading">
         <Megaphone size={18} aria-hidden="true" />
         <div>
-          <h2>{announcement.case_name}</h2>
-          <p>{announcement.title}</p>
+          <h2>{announcement.title}</h2>
         </div>
       </div>
       <dl class="case-details">
         <div><dt>债务人</dt><dd>{announcement.debtor_name}</dd></div>
-        {#if announcement.filing_deadline}
-          <div><dt>申报截止日期（北京时间）</dt><dd><time datetime={announcement.filing_deadline}>{announcement.filing_deadline}</time></dd></div>
+        {#if effectiveFilingDeadline}
+          <div><dt>申报截止日期（北京时间）</dt><dd><time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></dd></div>
         {/if}
         {#if announcement.contact_info}
           <div><dt>管理人联系方式</dt><dd>{announcement.contact_info}</dd></div>
@@ -495,27 +589,41 @@
         查看完整公告 <ExternalLink size={14} aria-hidden="true" />
       </a>
     </section>
+  {:else if effectiveFilingDeadline}
+    <p class="hint">申报截止日期（北京时间） <time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></p>
   {/if}
 
   {#if phase === "open"}
-    <section class="card" aria-label="打开会话">
+    {#if inactiveStatus}
+      <section class="warning" role="alert"><strong>{inactiveStatus.message}</strong></section>
+    {:else if checkingStatus}
+      <p role="status">正在读取申报链接状态…</p>
+    {:else}
+    <section class="card" aria-label="核验身份">
+      {#if rechecking && (!submitted || editing)}
+        <p class="hint">已录入的未提交草稿仍保留在当前页面，重新核验后可继续填写。</p>
+      {/if}
       <label>
         姓名 / 名称
-        <input bind:value={name} autocomplete="name" disabled={busy} />
+        <input bind:value={name} placeholder="请输入债权人全称或姓名" autocomplete="name" disabled={busy} />
       </label>
       <label>
         唯一识别码
-        <input bind:value={identityCode} placeholder="统一社会信用代码或身份证件号码" autocomplete="off" disabled={busy} />
+        <input bind:value={identityCode} placeholder="请输入统一社会信用代码或身份证号码" autocomplete="off" disabled={busy} />
       </label>
+      <p class="hint">请填齐债权人姓名或名称及识别码，然后点击「进入申报」。</p>
       <PublicTurnstile action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       <button type="button" class="primary" disabled={busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
         {busy ? "校验中…" : "进入申报"}
       </button>
     </section>
+    {/if}
   {:else}
-    <p class="ok" role="status">
-      身份已核验{#if sessionExpiresAt}，本次会话有效至 <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>（北京时间）{/if}。
-    </p>
+    {#if !sessionExpired}
+      <p class="ok" role="status">
+        身份已核验{#if sessionExpiresAt}，本次会话有效至 <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>（北京时间）{/if}。
+      </p>
+    {/if}
     {#if progress.stage || submitted || progress.events.length > 0}
       <section class="card" aria-label="申报进度">
         <h2>申报进度{progress.stage ? `：${CLAIM_PROGRESS_LABELS[progress.stage]}` : ""}</h2>
@@ -570,7 +678,7 @@
         {/each}
       </section>
     {/if}
-    {#if challengeRequired}
+    {#if challengeRequired && !sessionExpired}
       <section class="card" aria-label="提交前安全验证">
         {#if writeBlocked}
           <p class="hint">请完成安全验证后提交申报、异议或收款账户。</p>
@@ -581,13 +689,12 @@
       </section>
     {/if}
     <ClaimsPortalCasePanel apiBase={portalUrl("")} ownSubmissionId={submission?.id ?? null}
-      stage={progress.stage} {submitted} {objections} {payoutAccount} {writeBlocked} {writeToken} {readError}
+      stage={progress.stage} {submitted} {objections} {transfers} {payoutAccount} {writeBlocked} {writeToken} {readError}
       {resetWrite} onobjection={async () => { await loadSubmission(); }} onpayout={(account) => { payoutAccount = account; }} />
 
     <section class="card" aria-label="申报表单">
       {#if submission?.isLateSupplement}
-        <p>逾期补充申报审查费（第 56 条） · {submission.supplementFeeStatus
-          ? SUPPLEMENT_FEE_STATUS_LABELS[submission.supplementFeeStatus] : "待管理人登记"}</p>
+        <p>逾期补充申报（第 56 条） · 审查费状态：{SUPPLEMENT_FEE_STATUS_LABELS[submission.supplementFeeStatus ?? "unpaid"]}</p>
         {#if submission.supplementFeeNote}<p class="hint">{submission.supplementFeeNote}</p>{/if}
       {/if}
       {#if submitted}
@@ -597,7 +704,7 @@
         <div class="actions submission-actions">
           <a href={portalUrl("/submission.pdf")} rel="noreferrer">下载申报回执与往来记录（PDF）</a>
           {#if amendable && !editing}
-            <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={startEdit}>
+            <button type="button" class="secondary" disabled={sessionExpired || busy || supplementBusy} onclick={startEdit}>
               追加/修改申报明细
             </button>
           {/if}
@@ -636,6 +743,16 @@
                 <input type="number" min="0" step="0.01" bind:value={item.penalty} />
               </label>
             </div>
+            <details class="item-interest" open={!!(item.interest_start || item.interest_end || item.annual_rate !== undefined || item.rate_segments?.length)}>
+              <summary>逐笔计息（选填）</summary>
+              <p class="hint">留空时沿用申报表的计息设置。止息日以法院裁定受理日为上限。</p>
+              <div class="row amounts">
+                <label>起息日（选填）<input type="date" bind:value={item.interest_start} /></label>
+                <label>止息日（留空按受理日封顶）<input type="date" bind:value={item.interest_end} /></label>
+                <label>年利率（小数如 0.05，选填）<input type="number" min="0" step="any" bind:value={item.annual_rate} /></label>
+              </div>
+              {#if item.rate_segments?.length}<p class="hint">本笔已登记 {item.rate_segments.length} 段利率，按分段利率重算。</p>{/if}
+            </details>
             {#if item.nature === "secured" || item.nature === "construction_priority" || item.collateral_tag.trim()}
               <label>担保物标签（选填）<input maxlength="256" bind:value={item.collateral_tag} /></label>
             {/if}
@@ -718,13 +835,25 @@
       </div>
 
       {#if !submitted || (amendable && editing)}
+        {#if lateNoticeRequired}
+          <section class="warning" aria-labelledby="late-supplement-notice">
+            <h2 id="late-supplement-notice">《企业破产法》第 56 条逾期补充申报事前告知</h2>
+            <p>申报截止日（北京时间）为 <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>。</p>
+            <p>逾期债权可在破产财产最后一次分配前补充申报。已经完成的分配不会补发，补充申报债权的审查和确认费用由补充申报的债权人承担。</p>
+            {#if activeStatus?.supplementFeeStandard}<p>审查费标准：{activeStatus.supplementFeeStandard}</p>{/if}
+            <label class="reply-attachment">
+              <input type="checkbox" required bind:checked={lateSupplementAcknowledged} disabled={formLocked} />
+              我已知悉本次申报属第 56 条逾期补充申报及审查费用承担规则
+            </label>
+          </section>
+        {/if}
         <div class="actions">
           {#if editing}
             <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={cancelEdit}>取消修改</button>
           {/if}
           <button type="button" class="secondary" disabled={formLocked} onclick={() => void saveDraft()}>保存草稿</button>
-          <button type="button" class="primary" disabled={formLocked || writeBlocked} onclick={() => void submitClaim()}>
-            {editing ? "重新提交申报" : "提交申报"}
+          <button type="button" class="primary" disabled={formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}>
+            {editing ? "重新提交申报" : "正式提交申报"}
           </button>
         </div>
       {/if}
@@ -795,7 +924,7 @@
     </section>
   {/if}
 
-  {#if error}
+  {#if error && (phase !== "open" || error !== inactiveStatus?.message)}
     <div class="error" role="alert">{error}</div>
   {/if}
 </main>
@@ -844,7 +973,6 @@
   .case-heading { display: flex; align-items: flex-start; gap: 10px; }
   .case-heading :global(svg) { flex: none; margin-top: 3px; color: var(--info); }
   .case-heading h2 { margin: 0; font-size: var(--fs-lg); font-weight: 700; }
-  .case-heading p { margin: 2px 0 0; color: var(--text-2); font-size: var(--fs-sm); }
   .case-details {
     margin: 0;
     display: grid;
@@ -878,6 +1006,20 @@
     font-size: var(--fs-lg);
     font-weight: 650;
   }
+  .warning {
+    display: grid;
+    gap: 10px;
+    padding: 14px 18px;
+    border: 1px solid var(--warning);
+    border-left-width: 4px;
+    border-radius: var(--radius-control);
+    background: var(--surface);
+    overflow-wrap: anywhere;
+  }
+  .warning p, .warning h2 { margin: 0; }
+  .warning h2 { font-size: var(--fs-lg); }
+  .warning button { justify-self: start; }
+  .item-interest summary { cursor: pointer; font-weight: 600; }
   label {
     display: grid;
     grid-template-columns: minmax(0, 1fr);

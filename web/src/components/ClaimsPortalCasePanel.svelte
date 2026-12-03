@@ -5,10 +5,13 @@
     CLAIM_PROGRESS_LABELS,
     EMPLOYEE_CLAIM_PUBLICITY_LABELS,
     OPEN_CLAIM_OBJECTION_STATUSES,
+    SUPPLEMENT_FEE_STATUS_LABELS,
     claimCsvCell,
+    claimObjectionReceiptNo,
     claimReceiptNo,
     formatClaimPortalTime,
     type ClaimPortalObjection,
+    type ClaimPortalTransferProvenance,
     type ClaimProgressStage,
     type CreditorPayoutAccount,
     type PublicClaimsSchedule,
@@ -17,7 +20,7 @@
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
   let {
-    apiBase, ownSubmissionId, stage, submitted, objections, payoutAccount, writeBlocked, writeToken,
+    apiBase, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
     readError, resetWrite, onobjection, onpayout,
   }: {
     apiBase: string;
@@ -25,6 +28,7 @@
     stage: ClaimProgressStage | null;
     submitted: boolean;
     objections: ClaimPortalObjection[];
+    transfers: ClaimPortalTransferProvenance[];
     payoutAccount: CreditorPayoutAccount | null;
     writeBlocked: boolean;
     writeToken: string;
@@ -61,16 +65,19 @@
 
   const amount = (value: number | null) => value === null ? "—" : value.toFixed(2);
 
+  const supplementFee = (entry: PublicClaimsScheduleEntry) =>
+    entry.isLateSupplement ? SUPPLEMENT_FEE_STATUS_LABELS[entry.supplementFeeStatus ?? "unpaid"] : "—";
+
   function exportSchedule() {
     if (!schedule) return;
     const rows = schedule.entries.map((entry) => [
       entry.receiptNo, entry.creditorName, entry.identityHint,
       entry.claimNatures.map((nature) => CLAIM_NATURE_LABELS[nature]).join("、"), entry.collateralSummary,
       amount(entry.declaredTotal), amount(entry.confirmedTotal), amount(entry.unconfirmedTotal),
-      entry.stageLabel, entry.isLateSupplement ? "是" : "否",
+      entry.stageLabel, entry.isLateSupplement ? "是" : "否", supplementFee(entry),
     ]);
     const headings = ["申报回执", "债权人", "识别码尾号", "债权性质与顺位", "担保物摘要", "申报金额（元）",
-      "审定金额（元）", "不予确认（元）", "进度", "逾期补充申报"];
+      "审定金额（元）", "不予确认（元）", "进度", "逾期补充申报", "逾期审查费状态"];
     downloadCsvFile({
       fileName: "债权表.csv",
       content: "\uFEFF" + [headings, ...rows].map((row) => row.map(claimCsvCell).join(",")).join("\r\n"),
@@ -128,8 +135,9 @@
         objectionError = await readError(response);
         return;
       }
+      const { objection } = await response.json() as { objection: ClaimPortalObjection };
       objectionTarget = null;
-      objectionNote = "异议已提交，可在下方查看复核进度";
+      objectionNote = `异议已提交 · 回执编号 ${objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}`;
       await Promise.all([onobjection(), loadSchedule()]);
     } catch {
       objectionError = "提交异议失败，请刷新后核对记录";
@@ -176,6 +184,19 @@
   }
 </script>
 
+{#if transfers.length}
+  <section class="panel content" aria-labelledby="transfer-provenance-title">
+    <h2 id="transfer-provenance-title">债权转让溯源记录</h2>
+    {#each transfers as transfer}
+      <article class="reply">
+        <strong>{transfer.transfereeName}受让自{transfer.originalCreditorName}</strong>
+        <p>通知日期 {transfer.noticeDate} · 转让金额 {amount(transfer.transferAmount)} 元</p>
+        {#if transfer.note}<p>备注：{transfer.note}</p>{/if}
+      </article>
+    {/each}
+  </section>
+{/if}
+
 <details class="panel" ontoggle={(event) => {
   if (event.currentTarget.open && !schedule && !scheduleError) void loadSchedule();
 }}>
@@ -196,7 +217,7 @@
       <div class="table-scroll" role="region" aria-label="全案债权表" tabindex="0">
         <table aria-label="全案债权表">
           <thead>
-            <tr><th>债权人</th><th>债权性质与顺位</th><th>担保物摘要</th><th>申报金额</th><th>审定金额</th><th>不予确认</th><th>进度</th><th>异议</th></tr>
+            <tr><th>债权人</th><th>债权性质与顺位</th><th>担保物摘要</th><th>申报金额</th><th>审定金额</th><th>不予确认</th><th>进度</th><th>逾期审查费状态</th><th>异议</th></tr>
           </thead>
           <tbody>
             {#each filtered as entry (entry.submissionId)}
@@ -208,6 +229,7 @@
                 <td class="num">{amount(entry.confirmedTotal)}</td>
                 <td class="num">{amount(entry.unconfirmedTotal)}</td>
                 <td>{entry.stageLabel}{#if entry.isLateSupplement}<small>逾期补充申报</small>{/if}</td>
+                <td>{supplementFee(entry)}</td>
                 <td>
                   {#if canObject(entry)}
                     <button type="button" onclick={() => startObjection(entry)} disabled={writeBusy}>
@@ -218,7 +240,7 @@
                 </td>
               </tr>
             {:else}
-              <tr><td colspan="7">无匹配的债权记录。</td></tr>
+              <tr><td colspan="9">无匹配的债权记录。</td></tr>
             {/each}
           </tbody>
         </table>
@@ -266,12 +288,12 @@
     <h3>异议与管理人复核</h3>
     {#each objections as objection (objection.id)}
       <article class="reply">
-        <strong>{objection.submittedByMe ? "本人提出" : "其他债权人提出"} · {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
-        <small>{formatClaimPortalTime(objection.createdAt)}</small>
-        {#if objection.grounds}<p>{objection.grounds}</p>{/if}
-        {#if objection.requestedAmount !== null}<p>请求金额 {amount(objection.requestedAmount)} 元</p>{/if}
-        {#if objection.managerReply}<p>管理人答复 · {objection.managerReply}</p>{/if}
-        {#if objection.lawsuitCaseNo}<p>确权诉讼案号 · {objection.lawsuitCaseNo}</p>{/if}
+        <strong><code>{objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}</code> · {objection.submittedByMe ? "本人提出" : "针对本户"} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
+        <small>关联申报 {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {formatClaimPortalTime(objection.createdAt)}</small>
+        {#if objection.grounds}<p>异议书面理由 · {objection.grounds}</p>{/if}
+        {#if objection.requestedAmount !== null}<p>争议请求金额 {amount(objection.requestedAmount)} 元</p>{/if}
+        {#if objection.managerReply}<p>管理人回复 · {objection.managerReply}</p>{/if}
+        {#if objection.lawsuitCaseNo}<p>关联诉讼案号 · {objection.lawsuitCaseNo}</p>{/if}
       </article>
     {:else}
       <p class="muted">暂无与你有关的异议。</p>

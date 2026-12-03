@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canAmendClaim, claimCsvCell, claimReceiptNo, formatClaimPortalTime, formatClaimPrioritySummary } from "./claims-portal";
+import { canAmendClaim, claimCsvCell, claimObjectionReceiptNo, claimReceiptNo, formatClaimPortalTime, formatClaimPrioritySummary } from "./claims-portal";
 
 test("门户时间以北京时间显示，跨日与零点格式固定", () => {
   expect(formatClaimPortalTime("2026-11-30T08:33:13Z")).toBe("2026-11-30 16:33:13");
@@ -59,4 +59,10 @@ test("formatClaimPrioritySummary 合并展示担保物标签与优先权主张",
   expect(formatClaimPrioritySummary({ collateral_tag: " plant-3 ", priority_claim: "厂房抵押权" })).toBe("担保物：plant-3；厂房抵押权");
   expect(formatClaimPrioritySummary({ priority_claim: "建设工程价款优先权" })).toBe("建设工程价款优先权");
   expect(formatClaimPrioritySummary({ collateral_tag: "  ", priority_claim: " " })).toBe("—");
+});
+
+test("OBJ 回执号同时兼容原始标识和带表名与尖括号的 ID", () => {
+  expect(claimObjectionReceiptNo("claim_objection:⟨ob-001⟩")).toBe("OBJ-ob-001");
+  expect(claimObjectionReceiptNo("claim_objection:ob001")).toBe("OBJ-ob001");
+  expect(claimObjectionReceiptNo("ob-001")).toBe("OBJ-ob-001");
 });

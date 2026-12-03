@@ -68,7 +68,41 @@ function optionalText(value: unknown, label: string, maxLength: number): string 
   return value;
 }
 
-function normalizeClaimItems(input: unknown): ClaimItem[] | null {
+function calendarDay(value: unknown): string | null {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? value : null;
+}
+
+function optionalItemDate(value: unknown, label: string): string | null {
+  if (value == null || (typeof value === "string" && !value.trim())) return null;
+  return calendarDay(value) ?? draftError(`请填写有效的${label}（YYYY-MM-DD）`);
+}
+
+function normalizeRateSegments(input: unknown, label = ""): Record<string, unknown>[] | null {
+  if (input == null) return null;
+  if (!Array.isArray(input)) draftError(`请按列表填写${label}分段利率`);
+  return input.map((segment: unknown) => {
+    if (!segment || typeof segment !== "object" || Array.isArray(segment)) {
+      draftError(`请检查${label}每段利率的填写格式`);
+    }
+    return { ...(segment as Record<string, unknown>) };
+  });
+}
+
+function capRateSegments(segments: Record<string, unknown>[] | null, cutoff: string) {
+  const cutoffMs = Date.parse(cutoff);
+  return segments?.flatMap((segment, index) => {
+    if (typeof segment.start === "string" && Date.parse(segment.start) >= cutoffMs) return [];
+    if ((typeof segment.end === "string" && Date.parse(segment.end) > cutoffMs)
+      || (index === segments.length - 1 && (segment.end == null || segment.end === ""))) {
+      return [{ ...segment, end: cutoff }];
+    }
+    return [segment];
+  }) ?? null;
+}
+
+function normalizeClaimItems(input: unknown, cutoff: string | null, inheritedEnd: string | null): ClaimItem[] | null {
   if (input == null) return null;
   if (!Array.isArray(input)) draftError("请按列表填写债权明细");
   if (input.length === 0) return null;
@@ -78,6 +112,15 @@ function normalizeClaimItems(input: unknown): ClaimItem[] | null {
     const fields = item as Record<string, unknown>;
     if (!isClaimNature(fields.nature)) draftError(`请选择${label}的债权性质`);
     const collateralTag = optionalText(fields.collateral_tag, `${label}担保物标签`, 256)?.trim();
+    const start = optionalItemDate(fields.interest_start, `${label}计息起始日`);
+    const requestedEnd = optionalItemDate(fields.interest_end, `${label}计息终止日`);
+    const rate = optionalAmount(fields.annual_rate, `${label}年利率`);
+    let segments = normalizeRateSegments(fields.rate_segments, label);
+    let end = requestedEnd;
+    if (cutoff && (requestedEnd ? requestedEnd >= cutoff : !inheritedEnd && (start || rate !== null || segments?.length))) {
+      end = cutoff;
+    }
+    if (cutoff && (!end || end === cutoff)) segments = capRateSegments(segments, cutoff);
     return {
       ...(collateralTag && { collateral_tag: collateralTag }),
       title: optionalText(fields.title, `${label}名称`, 512)?.trim() ?? "",
@@ -85,12 +128,16 @@ function normalizeClaimItems(input: unknown): ClaimItem[] | null {
       ...normalizeAmounts(fields, label),
       priority_claim: optionalText(fields.priority_claim, `${label}担保或优先权说明`, 4096),
       note: optionalText(fields.note, `${label}备注`, 4096),
+      ...(start && { interest_start: start }),
+      ...(end && { interest_end: end }),
+      ...(rate !== null && { annual_rate: rate }),
+      ...(segments && { rate_segments: segments }),
     };
   });
 }
 
-export function normalizeSubmissionAmounts(input: SubmissionDraftInput): NormalizedSubmissionAmounts {
-  const claim_items = normalizeClaimItems(input.claim_items);
+function normalizeSubmissionAmounts(input: SubmissionDraftInput, cutoff: string | null, interestEnd: string | null): NormalizedSubmissionAmounts {
+  const claim_items = normalizeClaimItems(input.claim_items, cutoff, interestEnd);
   const amounts = claim_items ? summarizeClaimItems(claim_items) : normalizeAmounts(input);
   if (Object.values(amounts).some((amount) => amount !== null && !Number.isFinite(amount))) {
     draftError("债权金额合计超出可处理范围，请核对后重试");
@@ -114,25 +161,14 @@ export function assertSubmissionComplete(amounts: NormalizedSubmissionAmounts): 
   }
 }
 
-export function needsDefaultInterestEnd(input: SubmissionDraftInput): boolean {
+function needsDefaultInterestEnd(input: SubmissionDraftInput): boolean {
   return (input.interest_end == null || (typeof input.interest_end === "string" && !input.interest_end.trim()))
     && (Boolean(input.interest_start) || (Array.isArray(input.rate_segments) && input.rate_segments.length > 0));
 }
 
 export function normalizeDraft(input: SubmissionDraftInput, acceptanceDate?: unknown): NormalizedDraft {
-  const amounts = normalizeSubmissionAmounts(input);
-  let rate_segments: Array<Record<string, unknown>> | null = null;
-  if (input.rate_segments !== undefined && input.rate_segments !== null) {
-    if (!Array.isArray(input.rate_segments)) {
-      draftError("请按列表填写分段利率");
-    }
-    rate_segments = input.rate_segments.map((segment) => {
-      if (!segment || typeof segment !== "object" || Array.isArray(segment)) {
-        draftError("请检查每段利率的填写格式");
-      }
-      return { ...(segment as Record<string, unknown>) };
-    });
-  }
+  const cutoff = calendarDay(acceptanceDate);
+  let rate_segments = normalizeRateSegments(input.rate_segments);
 
   let interest_start: string | null = null;
   if (input.interest_start !== undefined && input.interest_start !== null) {
@@ -151,20 +187,10 @@ export function normalizeDraft(input: SubmissionDraftInput, acceptanceDate?: unk
       draftError("请填写有效的计息终止日");
     }
     interest_end = input.interest_end;
-  } else if (needsDefaultInterestEnd(input) && typeof acceptanceDate === "string"
-    && /^\d{4}-\d{2}-\d{2}$/u.test(acceptanceDate)) {
-    const date = new Date(`${acceptanceDate}T00:00:00Z`);
-    if (Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === acceptanceDate) {
-      interest_end = acceptanceDate;
-      rate_segments = rate_segments?.flatMap((segment, index, segments) => {
-        if (typeof segment.start === "string" && Date.parse(segment.start) >= date.getTime()) return [];
-        if ((typeof segment.end === "string" && Date.parse(segment.end) > date.getTime())
-          || (index === segments.length - 1 && (segment.end == null || segment.end === ""))) {
-          return [{ ...segment, end: acceptanceDate }];
-        }
-        return [segment];
-      }) ?? null;
-    }
+  }
+  if (cutoff && (interest_end ? Date.parse(interest_end) >= Date.parse(cutoff) : needsDefaultInterestEnd(input))) {
+    interest_end = cutoff;
+    rate_segments = capRateSegments(rate_segments, cutoff);
   }
 
   if (interest_end === null) {
@@ -185,7 +211,7 @@ export function normalizeDraft(input: SubmissionDraftInput, acceptanceDate?: unk
   }
 
   return {
-    ...amounts,
+    ...normalizeSubmissionAmounts(input, cutoff, interest_end),
     rate_segments,
     interest_start,
     interest_end,

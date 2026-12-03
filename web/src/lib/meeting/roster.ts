@@ -1,4 +1,5 @@
 import type { MeetingSfuCredentials, RosterMeetingFocus } from "@surreal-ck/shared";
+import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
 import type { RosterBallot, RosterPoll } from "./roster-polls";
 
 const publicBase = "/api/meeting/roster";
@@ -129,11 +130,19 @@ export type RosterSession = {
   ended?: boolean;
   canReadReceipt?: boolean;
   recording?: boolean;
+  voterStanding?: VoterStanding;
   /** 主持人开启了 AI 实时转写。 */
   transcribing?: boolean;
   /** 转写服务暂时中断（自动恢复后补转写最近约 60 秒）。 */
   transcriptionPaused?: boolean;
   polls?: RosterPoll[];
+};
+
+export type RosterPassStatus = {
+  status: "open" | "closed" | "revoked" | "invalid";
+  title?: string;
+  scheduledAt?: string;
+  message?: string;
 };
 
 export class RosterRequestError extends Error {
@@ -167,7 +176,7 @@ export function rosterErrorText(error: unknown, fallback: string): string {
 
 export async function rosterRequest(path: string, options: {
   method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; token?: string; fetcher?: typeof fetch;
-  credentials?: "same-origin" | "include"; streaming?: boolean; meetingId?: string; slot?: string; signal?: AbortSignal;
+  credentials?: RequestCredentials; streaming?: boolean; meetingId?: string; slot?: string; signal?: AbortSignal;
 } = {}): Promise<Response> {
   options.signal?.throwIfAborted();
   const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId, slot } = options;
@@ -218,6 +227,11 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
   }
   const pollPath = (poll: string) => `polls/${encodeURIComponent(poll)}`;
   return {
+    async passStatus(pass: string, signal?: AbortSignal): Promise<RosterPassStatus> {
+      const query = new URLSearchParams({ pass });
+      const response = await rosterRequest(`${publicBase}/pass-status?${query}`, { fetcher, credentials: "omit", signal });
+      return response.json() as Promise<RosterPassStatus>;
+    },
     async verify(pass: string, code: string, check?: string, turnstileToken?: string) {
       const requestSlot = rosterPassSlot(pass);
       const session = await request<RosterSession>("verify", {

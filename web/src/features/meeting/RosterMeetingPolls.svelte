@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { rosterErrorText, type createPublicRosterApi } from "../../lib/meeting/roster";
   import { canCastRosterBallot, downloadMeetingFile, isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
 
-  let { api, attendeeName, ended, polls: providedPolls, onrefresh, onvote }: {
-    api: ReturnType<typeof createPublicRosterApi>; attendeeName: string; ended: boolean; polls?: RosterPoll[];
+  let { api, attendeeName, ended, voterStanding, polls: providedPolls, onrefresh, onvote }: {
+    api: ReturnType<typeof createPublicRosterApi>; attendeeName: string; ended: boolean; polls?: RosterPoll[]; voterStanding?: VoterStanding;
     onrefresh?: () => void; onvote?: (id: string, ballot: RosterBallot) => void;
   } = $props();
   let localPolls = $state<RosterPoll[]>();
@@ -137,6 +138,7 @@
       {#if editable}
         {#if draft}
           <form onsubmit={(event) => void vote(event, poll)}>
+            <p class="standing">{voterStanding?.summaryText ?? "暂未取得本户表决权口径，请向会议管理人核对。"}</p>
             <label>选择选项
               <select required bind:value={draft.option} disabled={!!busy}>
                 <option value="" disabled>请选择</option>
@@ -167,6 +169,7 @@
   article > :global(button) { justify-self: start; }
   p { margin: 0; color: var(--text-1); font-size: var(--fs-md); }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem; color: var(--text-3); font-size: var(--fs-sm); }
+  .standing { padding: 0.6rem 0.75rem; border-left: 3px solid var(--info); background: var(--info-bg); }
   .tag { padding: 0.05rem 0.55rem; border-radius: var(--radius-pill); background: var(--soft); color: var(--text-2); font-size: var(--fs-xs); font-weight: 600; }
   .tag.open { background: var(--success-bg); color: var(--success); }
   .recorded { padding: 0.55rem 0.8rem; border-radius: var(--radius-control); background: var(--primary-light); color: var(--primary-hover); font-weight: 650; }

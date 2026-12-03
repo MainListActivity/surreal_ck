@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chown, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { Hono, type MiddlewareHandler } from "hono";
 import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError, WebhookEvent } from "livekit-server-sdk";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
 import { DateTime, RecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
+import PDFDocument from "pdfkit";
 import edge from "../../../cloudflare/edge-proxy";
 import { websocketProbe } from "../../test/websocket-probe";
 import { createCallerSession } from "../ai/caller-session";
@@ -947,9 +948,10 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       request(pub + "/verify", { body: { pass, code, check }, ip });
     async function verified(res: Response, state: string, name = "=示例") {
       expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({
+      expect(await res.json()).toMatchObject({
         state, title: "名册大会", name, identityHint: expect.stringMatching(/^尾号 [A-Z0-9]{4}$/u),
         meetingId: expect.stringMatching(/^roster_meeting:/u),
+        voterStanding: { modeLabel: expect.stringContaining("一般决议"), votingWeight: expect.any(Number), groupSummary: {} },
       });
       const header = res.headers.get("Set-Cookie")!;
       for (const flag of ["Secure", "HttpOnly", "SameSite=Strict"]) expect(header).toContain(flag);
@@ -983,6 +985,10 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     await zeroPasses();
     const initial = await invitation(await request(room + "/passes", { body: { row_ids: ["test_roster:first"] } }));
     expect(initial.name).toBe("'=示例");
+    const inspect = (pass: string) => request(`${pub}/pass-status?${new URLSearchParams({ pass })}`, { ip: "192.0.2.8" });
+    const initialStatus = await inspect(initial.pass);
+    expect(initialStatus.headers.get("Cache-Control")).toBe("no-store");
+    expect(await initialStatus.json()).toEqual({ status: "open", title: "名册大会", scheduledAt: expect.any(String) });
     const duplicate = await request(room + "/passes", { body: { row_ids: ["test_roster:second", "test_roster:first"] } });
     expect(duplicate.status).toBe(409);
     const passes = async (roomPath: string) => (await (await request(roomPath + "/passes")).json() as {
@@ -1193,6 +1199,8 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const verifyClosed = await verify(lastPass);
     expect(verifyClosed.status).toBe(410);
     expect(await verifyClosed.json()).toMatchObject({ error: { code: "meeting_closed" } });
+    expect(await (await inspect(lastPass.pass)).json()).toMatchObject({ status: "closed", message: "本场债权人会议已结束，请使用最新场次参会链接" });
+    expect(await (await inspect(initial.pass)).json()).toEqual({ status: "revoked", message: "该参会凭证已作废，请使用最新签发的参会凭证" });
     expect(rooms.size).toBe(0);
 
     const rateRoom = await create();
@@ -2013,6 +2021,10 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       body: JSON.stringify({ pass, code, check: "1234" }),
     });
     expect(verifyRes.status).toBe(200);
+    expect(await verifyRes.json()).toMatchObject({ voterStanding: {
+      modeLabel: expect.stringContaining("重整计划草案分组表决"),
+      groupSummary: { ordinary: 400_000, secured: 800_000, employee: 200 },
+    } });
     const cookieHeader = verifyRes.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ");
 
     const waitingRes = await app.request(room + "/waiting", { headers: authHeaders });
@@ -2111,6 +2123,10 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       { id: meetingId }).collect()).toEqual([[]]);
     expect(await gwSession.query("SELECT id FROM employee_claim; SELECT id FROM bankruptcy_case;")).toEqual([[], []]);
     expect(await (await app.request(room + "/archive-config", { headers: authHeaders })).json()).toMatchObject({ votingSettings });
+    const voterSession = await app.request(pub + "/session", { headers: { cookie: cookieHeader } });
+    const { voterStanding } = await voterSession.json() as { voterStanding: { summaryText: string } };
+    expect(voterStanding).toMatchObject({ votingWeight: 7.25, groupSummary: { ordinary: 400_000, secured: 800_000, employee: 200 } });
+    expect(voterStanding.summaryText).not.toContain("100,000");
     expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/vote`, {
       method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
       body: JSON.stringify({ option: "reject", requestId: crypto.randomUUID() }),
@@ -2119,6 +2135,15 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
       body: JSON.stringify({ option: "approve", requestId: crypto.randomUUID() }),
     })).status).toBe(200);
+    const drawText = spyOn(PDFDocument.prototype, "text");
+    try {
+      const pdf = await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf`, { headers: { cookie: cookieHeader } });
+      expect(pdf.status).toBe(200);
+      expect(new TextDecoder().decode((await pdf.bytes()).subarray(0, 5))).toBe("%PDF-");
+      expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
+        expect.stringMatching(/^回执编号：VOT-/u), `表决模式与本户表决权口径：${voterStanding.summaryText}`,
+      ]));
+    } finally { drawText.mockRestore(); }
     const hostVotes = await (await app.request(room + "/polls", { headers: authHeaders })).json();
     expect(hostVotes).toMatchObject({ polls: [{ ballots: [{ subject: "test_roster:first", option: "approve" }] }] });
 

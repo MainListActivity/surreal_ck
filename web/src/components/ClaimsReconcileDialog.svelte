@@ -3,6 +3,7 @@
   import { Calculator, Download, FileSpreadsheet, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
+  import { roundCents } from "@surreal-ck/shared/claims-interest";
   import {
     CLAIM_ATTACHMENT_LABELS,
     CLAIM_NATURE_LABELS,
@@ -16,7 +17,7 @@
     type ClaimItemDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { authFetch, OidcExpiredError } from "../lib/api";
-  import { recalculateSubmission } from "../lib/claims-interest";
+  import { recalculateSubmission, recalculateSubmissionItems, type ItemInterestOverride, type RecalculateItemsResult } from "../lib/claims-interest";
   import { syncClaimsToMultidimSheets } from "../lib/claims-multidim-sync";
   import DistributionExecutionPanel from "./DistributionExecutionPanel.svelte";
   import {
@@ -92,6 +93,8 @@
   let followUpFilter = $state<"all" | ClaimFollowUpState>("all");
   let followUp = $state<Awaited<ReturnType<typeof loadReconciliation>>["followUp"]>(new Map());
   let recalcBusy = $state(false);
+  let itemOverrides = $state<ItemInterestOverride[]>([]);
+  let itemRecalculation = $state<Extract<RecalculateItemsResult, { ok: true }> | null>(null);
   let actionBusy = $state(false);
   let syncBusy = $state(false);
   let syncNotice = $state<string | null>(null);
@@ -145,6 +148,9 @@
   const canDraft = $derived((requirePartnerApproval ? !!currentUserId : isAdmin) && selected?.portal_stage != null &&
     ["under_review", "decision_published", "objected", "litigation_pending"].includes(selected.portal_stage));
   const canPublish = $derived(canDraft && isAdmin && !requirePartnerApproval);
+  const canFillItemInterest = $derived(canDraft && !draftingLocked && itemRecalculation !== null
+    && idStr(selected?.calculation?.id) === itemRecalculation.calculation_id
+    && selected?.claim_items.length === decisionsByItem.length);
   const nextStage = $derived(
     selected?.portal_stage === "submitted" ? "accepted"
       : selected?.portal_stage === "accepted" || selected?.portal_stage === "needs_info" ? "under_review" : null,
@@ -259,6 +265,8 @@
 
   function selectRow(row: ReconRow) {
     selected = row;
+    itemOverrides = row.claim_items.map(() => ({}));
+    itemRecalculation = null;
     downloadError = "";
     supplementBody = "";
     supplementDueAt = "";
@@ -283,7 +291,7 @@
     confirmedInterest = decision?.confirmed_interest;
     confirmedPenalty = decision?.confirmed_penalty;
     unconfirmedAmount = decision?.unconfirmed_amount;
-    decisionReason = decision?.reason ?? "";
+    decisionReason = decision?.reason ?? "经管理人审查确认";
     temporaryVotingWeight = decision?.temporary_voting_weight;
     temporaryVotingNote = decision?.temporary_voting_note ?? "";
     useItemDecisions = Boolean(decision?.item_decisions?.length);
@@ -409,7 +417,7 @@
     }
   }
 
-  async function reload() {
+  async function reload(preserveDecision = false) {
     busy = true;
     error = null;
     try {
@@ -424,9 +432,14 @@
       transfers = data.transfers;
       requirePartnerApproval = data.requirePartnerApproval;
       if (selected) {
-        const { roster_id, identity_code } = selected;
+        const { roster_id, identity_code, claim_items } = selected;
         selected = rows.find((row) => roster_id ? row.roster_id === roster_id : row.identity_code === identity_code) ?? null;
-        if (requirePartnerApproval) resetDecision(selected);
+        const itemsChanged = JSON.stringify(selected?.claim_items) !== JSON.stringify(claim_items);
+        if (itemsChanged) {
+          itemOverrides = selected?.claim_items.map(() => ({})) ?? [];
+          itemRecalculation = null;
+        }
+        if (itemsChanged || (requirePartnerApproval && !preserveDecision)) resetDecision(selected);
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -515,6 +528,7 @@
       if (!res.ok) {
         error = `重算失败：${res.error.code} · ${res.error.message}`;
       } else {
+        itemRecalculation = null;
         await reload();
       }
     } catch (cause) {
@@ -522,6 +536,43 @@
     } finally {
       recalcBusy = false;
     }
+  }
+
+  async function recalcItemsSelected() {
+    const submissionId = selected?.submission_id;
+    if (!submissionId || recalcBusy || actionBusy || busy) return;
+    recalcBusy = true;
+    error = null;
+    itemRecalculation = null;
+    try {
+      const result = await recalculateSubmissionItems(getSurreal(), submissionId,
+        itemOverrides.map(({ start, end, annualRate }) => ({ start: start || undefined, end: end || undefined, annualRate })));
+      if (!result.ok) {
+        if (selected?.submission_id === submissionId) error = `分项重算失败：${result.error.message}`;
+        return;
+      }
+      await reload(true);
+      if (selected?.submission_id === submissionId && idStr(selected.calculation?.id) === result.calculation_id) {
+        itemRecalculation = result;
+      }
+    } catch (cause) {
+      if (selected?.submission_id === submissionId) error = actionError(cause, "未能保存分项重算快照，请重试");
+    } finally {
+      recalcBusy = false;
+    }
+  }
+
+  function fillItemInterest() {
+    if (!canFillItemInterest || !itemRecalculation || !selected || busy || actionBusy || recalcBusy) return;
+    const interestByIndex = new Map(itemRecalculation.items.map((item) => [item.item_index, item.total_interest]));
+    for (const item of decisionsByItem) {
+      item.confirmed_principal ??= selected.claim_items[item.item_index]?.principal ?? 0;
+      item.confirmed_interest = interestByIndex.get(item.item_index) ?? item.confirmed_interest;
+    }
+    useItemDecisions = true;
+    confirmedPrincipal = roundCents(decisionsByItem.reduce((sum, item) => sum + (item.confirmed_principal ?? 0), 0));
+    confirmedInterest = roundCents(decisionsByItem.reduce((sum, item) => sum + (item.confirmed_interest ?? 0), 0));
+    actionNotice = "已填入分项重算利息，请核对逐笔审定金额";
   }
 
   async function saveConclusion() {
@@ -919,11 +970,12 @@
             {#if selected.calculation?.segments?.length}
               <table class="segments">
                 <thead>
-                  <tr><th>起</th><th>止（不含）</th><th class="num">天数</th><th class="num">基数</th><th class="num">年利率</th><th class="num">利息</th></tr>
+                  <tr>{#if selected.calculation.inputs.mode === "per_item"}<th>分项</th>{/if}<th>起</th><th>止（不含）</th><th class="num">天数</th><th class="num">基数</th><th class="num">年利率</th><th class="num">利息</th></tr>
                 </thead>
                 <tbody>
                   {#each selected.calculation.segments as seg}
                     <tr>
+                      {#if typeof seg.item_index === "number"}<td>第 {seg.item_index + 1} 笔</td>{/if}
                       <td>{segText(seg, "start")}</td>
                       <td>{segText(seg, "end")}</td>
                       <td class="num">{segText(seg, "days")}</td>
@@ -940,6 +992,46 @@
               </p>
             {:else}
               <p class="muted">{selected.submission_id ? "尚无重算快照。" : "无申报，不可重算。"}</p>
+            {/if}
+            {#if selected.claim_items.length && selected.submission_id}
+              <section aria-labelledby="claim-item-interest-title">
+                <h4 id="claim-item-interest-title">逐笔分项止息重算</h4>
+                <p class="muted">留空沿用申报计息条件。每笔止息日均以法院裁定受理日为上限。</p>
+                <!-- svelte-ignore a11y_no_noninteractive_tabindex (键盘用户可横向滚动重算表) -->
+                <div class="claim-items" role="region" aria-labelledby="claim-item-interest-title" tabindex="0">
+                  <table>
+                    <thead><tr><th>名称</th><th>性质</th><th>本金（元）</th><th>起息日</th><th>止息日</th><th>年利率（小数）</th><th>重算结果</th></tr></thead>
+                    <tbody>
+                      {#each selected.claim_items as item, index}
+                        {@const override = itemOverrides[index]}
+                        {@const result = itemRecalculation?.items.find((entry) => entry.item_index === index)}
+                        {@const label = item.title || `第 ${index + 1} 笔债权`}
+                        <tr>
+                          <td>{label}</td><td>{item.nature ? CLAIM_NATURE_LABELS[item.nature] : "—"}</td><td class="num">{fmtAmount(item.principal)}</td>
+                          {#if override && (item.principal ?? 0) > 0}
+                            <td><input aria-label={`${label}起息日`} type="date" bind:value={override.start} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
+                            <td><input aria-label={`${label}止息日`} type="date" bind:value={override.end} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
+                            <td><input aria-label={`${label}年利率`} class="item-rate" type="number" min="0" step="any" bind:value={override.annualRate} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
+                            <td>{#if result}
+                              {result.days_total} 天 · {result.annual_rate === null ? "分段利率（见上表）" : segText(result, "annual_rate")} · {fmtAmount(result.total_interest)} 元
+                            {:else}—{/if}</td>
+                          {:else}
+                            <td colspan="4" class="muted">无正本金</td>
+                          {/if}
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                </div>
+                <div class="item-recalc-actions">
+                  <button type="button" class="secondary sm" disabled={recalcBusy || actionBusy || busy || !selected.claim_items.some((item) => (item.principal ?? 0) > 0)}
+                    onclick={() => void recalcItemsSelected()}>分项重算并保存快照</button>
+                  {#if itemRecalculation}
+                    <button type="button" class="primary sm" disabled={!canFillItemInterest || recalcBusy || actionBusy || busy}
+                      onclick={fillItemInterest}>将分项利息填入逐笔审定</button>
+                  {/if}
+                </div>
+              </section>
             {/if}
             {#if selected.roster_id}
             <div class="decision-box">
@@ -1108,7 +1200,7 @@
               <label>对外理由 <textarea rows="3" maxlength="4000" bind:value={decisionReason}></textarea></label>
               {#if !draftingLocked}
                 <button type="button" class="primary sm" disabled={!decisionReason.trim() || (canPublish && reviewId !== "" && reviewStatus === "adjusted")} onclick={() => void publishDecision()}>
-                  {requirePartnerApproval ? "提交拟稿复核" : "发布新版本"}
+                  {requirePartnerApproval ? "提交拟稿复核" : "发布审查确认结论"}
                 </button>
               {/if}
               </fieldset>
@@ -1228,10 +1320,10 @@
       </section>
     {/if}
     {#if distOpen}
-      <div class="overlay nested" role="presentation" onclick={() => { distOpen = false; }}>
+      <div class="overlay nested" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) distOpen = false; }}>
         <div class="dialog wide" role="dialog" aria-modal="true" tabindex="-1"
           use:modalDialog={{ onescape: () => { distOpen = false; } }}
-          aria-label="破产财产分配测算与执行" onclick={(event) => event.stopPropagation()}>
+          aria-label="破产财产分配测算与执行">
           <header class="header">
             <div class="title-wrap"><Calculator size={18} /><h2>分配测算与执行</h2></div>
             <button type="button" class="icon-btn" aria-label="关闭分配测算" onclick={() => { distOpen = false; }}><X size={16} /></button>
@@ -1247,7 +1339,7 @@
     {@render content()}
   </section>
 {:else}
-<div class="overlay" role="presentation" onclick={() => !busy && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget && !busy) onclose?.(); }}>
   <div
     class="dialog wide"
     role="dialog"
@@ -1255,7 +1347,6 @@
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
     aria-labelledby="claims-reconcile-title"
-    onclick={(event) => event.stopPropagation()}
   >
     {@render content()}
   </div>
@@ -1458,6 +1549,9 @@
     grid-template-columns: 1fr 1fr;
     gap: 16px;
   }
+  .detail-grid > div { min-width: 0; }
+  .item-rate { width: 6.5em; }
+  .item-recalc-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
 
   .form-row {
     display: flex;

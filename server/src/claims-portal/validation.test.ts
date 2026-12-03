@@ -155,3 +155,36 @@ test("留空的止息日以有效受理日规范化，显式终止日优先", ()
     rate_segments: [rate_segments[0], { ...rate_segments[1], end: "2025-03-01" }],
   });
 });
+
+test("逐笔计息保留明细覆盖，按受理日裁切并允许沿用主单条件", () => {
+  const claim = { title: "测试借款", nature: "secured", principal: 100 };
+  const item = { ...claim, interest_start: "2024-01-01", interest_end: "2024-08-01", annual_rate: 0,
+    rate_segments: [{ start: "2024-01-01", end: "2024-08-01", annual_rate: 0.05 }] };
+  const draft = normalizeDraft({ interest_start: "2024-01-01", interest_end: "2024-08-01T00:00:00Z",
+    claim_items: [item, { ...claim, interest_end: "", interest_start: "2024-02-01" }, claim] }, "2024-06-01");
+  expect(draft.interest_end).toBe("2024-06-01");
+  expect(draft.claim_items).toMatchObject([
+    { ...item, interest_end: "2024-06-01", rate_segments: [{ ...item.rate_segments[0], end: "2024-06-01" }] },
+    { title: claim.title, interest_start: "2024-02-01" }, { title: claim.title },
+  ]);
+  expect(draft.claim_items?.[1]).not.toHaveProperty("interest_end");
+  expect(draft.claim_items?.[2]).not.toHaveProperty("annual_rate");
+  expect(normalizeDraft({ claim_items: [{ ...claim, interest_start: "2024-02-01", interest_end: " " }] }, "2024-06-01")
+    .claim_items?.[0]?.interest_end).toBe("2024-06-01");
+  expect(item.rate_segments[0]?.end).toBe("2024-08-01");
+});
+
+test("不合法的逐笔计息输入可定位至具体明细", () => {
+  const claim = { title: "测试借款", nature: "ordinary", principal: 100 };
+  for (const [fields, label] of [
+    [{ interest_start: "2025-02-29" }, "计息起始日"],
+    [{ interest_end: "2024-03-01T00:00:00Z" }, "计息终止日"],
+    [{ annual_rate: -0.01 }, "年利率"],
+    [{ annual_rate: Number.POSITIVE_INFINITY }, "年利率"],
+    [{ rate_segments: "{}" }, "分段利率"],
+    [{ rate_segments: [[]] }, "每段利率"],
+  ] as const) {
+    expect(() => normalizeDraft({ claim_items: [claim, { ...claim, ...fields }] }))
+      .toThrow(new RegExp(`第 2 笔债权${label}`, "u"));
+  }
+});
