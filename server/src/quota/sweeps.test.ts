@@ -14,6 +14,7 @@ import {
   MaterializationWorker,
   NativeAuditSweep,
   ProviderReconciliation,
+  quotaLoopErrorBackoffMs,
   startQuotaLoop,
   type PersistentSweepStore,
   type SweepLease,
@@ -348,5 +349,69 @@ describe("MaterializationWorker and loop scheduling", () => {
     expect(runs).toBe(2);
     handle.stop();
     expect(cleared).toBeTrue();
+  });
+
+  test("error backoff doubles from the interval, caps at 15s and jitters ±25%", () => {
+    expect(quotaLoopErrorBackoffMs(250, 0, 0.5)).toBe(0);
+    expect(quotaLoopErrorBackoffMs(250, 1, 0.5)).toBe(250);
+    expect(quotaLoopErrorBackoffMs(250, 3, 0.5)).toBe(1_000);
+    expect(quotaLoopErrorBackoffMs(250, 30, 0.5)).toBe(15_000);
+    expect(quotaLoopErrorBackoffMs(250, 3, 0)).toBe(750);
+    expect(quotaLoopErrorBackoffMs(250, 3, 1)).toBe(1_250);
+    // 抖动不突破上限
+    expect(quotaLoopErrorBackoffMs(250, 30, 1)).toBe(15_000);
+    // 间隔本身超过上限的环路不额外拉长
+    expect(quotaLoopErrorBackoffMs(60_000, 5, 0.5)).toBe(60_000);
+  });
+
+  test("failing loop skips ticks during backoff and resets after a success", async () => {
+    let clock = 0;
+    let runs = 0;
+    let fail = true;
+    let tick: (() => void) | undefined;
+    const errors: unknown[] = [];
+    const handle = startQuotaLoop({
+      name: "unit-backoff",
+      async runOnce() {
+        runs += 1;
+        if (fail) throw new Error("conflict");
+      },
+      intervalMs: 250,
+      now: () => clock,
+      random: () => 0.5,
+      onError: (error) => errors.push(error),
+      setInterval(handler) {
+        tick = handler;
+        return "timer";
+      },
+      clearInterval() {},
+    });
+    const step = async (ms: number) => {
+      clock += ms;
+      tick?.();
+      await Bun.sleep(0);
+      await Bun.sleep(0);
+    };
+
+    await Bun.sleep(0);
+    await Bun.sleep(0);
+    expect(runs).toBe(1); // 第 1 次失败 → 退避 250ms
+    await step(100);
+    expect(runs).toBe(1);
+    await step(150);
+    expect(runs).toBe(2); // 第 2 次失败 → 退避 500ms
+    await step(250);
+    expect(runs).toBe(2);
+    await step(250);
+    expect(runs).toBe(3); // 第 3 次失败 → 退避 1000ms
+    fail = false;
+    await step(999);
+    expect(runs).toBe(3);
+    await step(1);
+    expect(runs).toBe(4); // 成功 → 复位
+    await step(250);
+    expect(runs).toBe(5);
+    expect(errors).toHaveLength(3);
+    handle.stop();
   });
 });

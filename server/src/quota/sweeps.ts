@@ -316,6 +316,26 @@ export class ProviderReconciliation {
 export type QuotaLoopHandle = Readonly<{ stop(): void }>;
 
 const DEFAULT_TICK_TIMEOUT_MS = 60_000;
+/** 连续失败退避上限：不超过 liveness 新鲜窗口的一半，避免退避本身把环路判死。 */
+const MAX_ERROR_BACKOFF_MS = 15_000;
+
+/**
+ * 连续失败后的下一次 tick 最早时间间隔：intervalMs × 2^(failures-1)，封顶
+ * MAX_ERROR_BACKOFF_MS，并乘 0.75–1.25 抖动让多个环路错开。
+ * 2026-12-03 事故：数据库事务冲突时 250ms 环路持续重试，放大了冲突。
+ */
+export function quotaLoopErrorBackoffMs(
+  intervalMs: number,
+  consecutiveFailures: number,
+  random: number,
+): number {
+  if (consecutiveFailures <= 0) return 0;
+  const cap = Math.max(intervalMs, MAX_ERROR_BACKOFF_MS);
+  const exponent = Math.min(consecutiveFailures - 1, 20);
+  const base = Math.min(cap, intervalMs * 2 ** exponent);
+  const jitter = 0.75 + Math.min(1, Math.max(0, random)) * 0.5;
+  return Math.round(Math.min(cap, base * jitter));
+}
 
 export function startQuotaLoop(input: Readonly<{
   /** 环路名：liveness 记账与 /health 暴露的稳定标识。 */
@@ -329,14 +349,36 @@ export function startQuotaLoop(input: Readonly<{
   onError?: (error: unknown) => void;
   /** runOnce 正常落地（含 idle）后回调：持久化成功心跳。 */
   onSuccess?: () => void;
+  /** 测试注入：时钟与随机源（错误退避用）。 */
+  now?: () => number;
+  random?: () => number;
 }>): QuotaLoopHandle {
   registerWorkerLoop(input.name, input.intervalMs);
   const tickTimeoutMs = input.tickTimeoutMs ?? DEFAULT_TICK_TIMEOUT_MS;
+  const now = input.now ?? Date.now;
+  const random = input.random ?? Math.random;
   let inflight = false;
+  let consecutiveFailures = 0;
+  let notBefore = 0;
+
+  const settle = (failed: boolean) => {
+    if (!failed) {
+      consecutiveFailures = 0;
+      notBefore = 0;
+      return;
+    }
+    consecutiveFailures += 1;
+    notBefore = now() + quotaLoopErrorBackoffMs(input.intervalMs, consecutiveFailures, random());
+  };
 
   const runTick = () => {
     // 防重入：上一 tick 未落地（含挂起查询）时不叠加新查询，避免请求堆积。
     if (inflight) {
+      skipWorkerLoopTick(input.name);
+      return;
+    }
+    // 连续失败退避期内不发新查询，避免在数据库争用时持续加压。
+    if (now() < notBefore) {
       skipWorkerLoopTick(input.name);
       return;
     }
@@ -362,7 +404,13 @@ export function startQuotaLoop(input: Readonly<{
         }
         throw error;
       })
-      .catch((error) => input.onError?.(error))
+      .then(
+        () => settle(false),
+        (error) => {
+          settle(true);
+          input.onError?.(error);
+        },
+      )
       .finally(() => {
         inflight = false;
         if (watchdogTimer) clearTimeout(watchdogTimer);

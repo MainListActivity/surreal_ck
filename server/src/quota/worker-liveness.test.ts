@@ -49,6 +49,7 @@ describe("quota worker loop liveness", () => {
     expect(snapshot.lastError).toBe("Error");
     expect(snapshot.ok).toBe(false); // 报过错且从未成功 → 失活可见
 
+    await Bun.sleep(20); // 等过首次失败的退避（10ms × ≤1.25）
     timer.fire(); // 第二次 tick：成功
     await Bun.sleep(5);
     snapshot = getWorkerLivenessSnapshot().loops[0];
