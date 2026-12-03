@@ -3,6 +3,11 @@ import type { EmployeeClaimPublicityStatus } from "@surreal-ck/shared/claims-por
 import { roundCents } from "@surreal-ck/shared/claims-interest";
 import { centsToYuan, toCents } from "@surreal-ck/shared/claims-distribution";
 import { isBankruptcyDate } from "@surreal-ck/shared/bankruptcy-deadlines";
+import {
+  fixed4ToNumber, parseReorgGroupSummary, REORG_VOTING_GROUP_KEYS, scaleFixed4,
+  type EmployeeOfflineBallot, type ReorgVotingGroupKey,
+} from "@surreal-ck/shared/roster-polls";
+import { isReorgProcedure, type ReorgDepositDisposition, type ReorgInvestorInput } from "./reorg-execution";
 import type { SurrealConn } from "./surreal";
 
 export const CASE_PROCEDURE_LABELS = {
@@ -43,6 +48,33 @@ export type BankruptcyCaseInput = {
   court_approved_remuneration?: number;
   bankruptcy_declared_at?: string;
   require_partner_approval?: boolean;
+  supplement_fee_standard?: string;
+};
+
+type SnapshotEmployeeVote = Partial<EmployeeOfflineBallot> & { meeting_title: string; poll_id?: string };
+
+type SnapshotInvestor = Pick<ReorgInvestorInput, "investor_name" | "status" | "deposit_amount" | "deposit_disposition_note"> & {
+  deposit_disposition: ReorgDepositDisposition;
+  deposit_disposition_amount: number;
+  linked_estate_asset_id?: string;
+};
+
+export type ReorgConversionSnapshot = {
+  captured_at: string;
+  group_summaries: {
+    groups: { group: ReorgVotingGroupKey; creditor_count: number; total_amount: number }[];
+    publicized_employee_claim_count: number;
+    publicized_employee_claim_amount: number;
+  };
+  offline_employee_votes: SnapshotEmployeeVote[];
+  meetings_summary: { title: string; scheduled_at: string; status: "open" | "closed"; ended_at?: string }[];
+  investor_deposits: {
+    count: number;
+    total_amount: number;
+    forfeited_amount: number;
+    status_counts: Partial<Record<ReorgInvestorInput["status"], number>>;
+    entries: SnapshotInvestor[];
+  };
 };
 
 export type ProcedureConversion = {
@@ -50,6 +82,7 @@ export type ProcedureConversion = {
   to: CaseProcedure;
   converted_at: string;
   ruling_number?: string;
+  reorg_snapshot?: ReorgConversionSnapshot;
 };
 
 export type BankruptcyCase = BankruptcyCaseInput & {
@@ -90,7 +123,11 @@ const CASE_ID = "bankruptcy_case:current";
 
 export function liquidationConversionRuling(procedure: CaseProcedure): CourtRulingType | undefined {
   if (procedure === "conciliation") return "conciliation_to_liquidation";
-  if (procedure === "reorganization" || procedure === "pre_reorganization") return "reorg_to_liquidation";
+  if (isReorgProcedure(procedure)) return "reorg_to_liquidation";
+}
+
+export function isReorgLiquidationConversion(conversion: ProcedureConversion): boolean {
+  return conversion.to === "liquidation" && isReorgProcedure(conversion.from);
 }
 
 function dateField(value: string | undefined, label: string): string | undefined {
@@ -104,6 +141,13 @@ export async function loadBankruptcyCase(conn: Pick<SurrealConn, "query">): Prom
   return entry ?? null;
 }
 
+export async function loadLatestPublishedFilingAnnouncement(conn: Pick<SurrealConn, "query">) {
+  const [entry] = await conn.query<{ filing_deadline?: string }>(`SELECT filing_deadline, published_at, id
+    FROM creditor_announcement WHERE status = 'published' AND category INSIDE ['acceptance', 'correction']
+    ORDER BY published_at DESC, id DESC LIMIT 1; /* redact */`);
+  return entry ?? null;
+}
+
 export async function saveBankruptcyCase(
   conn: SurrealConn,
   input: BankruptcyCaseInput,
@@ -111,6 +155,8 @@ export async function saveBankruptcyCase(
 ): Promise<void> {
   const name = input.case_name.trim();
   if (!name || name.length > 256) throw new Error("请填写 1 至 256 字的案件名称");
+  const supplementFee = input.supplement_fee_standard?.trim() || undefined;
+  if (supplementFee && supplementFee.length > 500) throw new Error("请填写 500 字以内的补充申报审查费标准");
   const data = {
     case_name: name,
     case_number: input.case_number?.trim() || undefined,
@@ -133,13 +179,14 @@ export async function saveBankruptcyCase(
     ...(input.require_partner_approval !== undefined && {
       require_partner_approval: input.require_partner_approval,
     }),
+    ...("supplement_fee_standard" in input && { supplement_fee_standard: supplementFee }),
   };
   await conn.transaction(async (tx) => {
     const current = await loadBankruptcyCase(tx);
     if (current?.updated_at.toISOString() !== options.expectedUpdatedAt?.toISOString()) {
       throw new Error("案件主档已更新，请刷新后重新编辑");
     }
-    const conversions = current?.procedure_conversions ?? [];
+    let conversion: ProcedureConversion | undefined;
     if (current && current.procedure_type !== input.procedure_type) {
       if (input.procedure_type === "liquidation" && liquidationConversionRuling(current.procedure_type)) {
         throw new Error("请通过宣告破产裁定办理转清算");
@@ -147,17 +194,99 @@ export async function saveBankruptcyCase(
       const date = dateField(options.convertedAt, "程序转换日期");
       if (!date) throw new Error("改选程序时请填写转换日期");
       const rulingNo = options.conversionRulingNo?.trim();
-      conversions.push({
+      conversion = {
         from: current.procedure_type, to: input.procedure_type, converted_at: date,
         ...(rulingNo && { ruling_number: rulingNo }),
-      });
+      };
     }
     const saved = await tx.query(
       "UPSERT $id MERGE $data RETURN id; /* redact */",
-      { id: new StringRecordId(CASE_ID), data: { ...data, procedure_conversions: conversions.length ? conversions : undefined } },
+      { id: new StringRecordId(CASE_ID), data: {
+        ...data, ...(conversion && { procedure_conversions: [...(current?.procedure_conversions ?? []), conversion] }),
+      } },
     );
     if (saved.length !== 1) throw new Error("未能保存案件主档，请确认管理员权限");
   });
+}
+
+type SnapshotMeeting = {
+  title: string;
+  scheduled_at: DateTime;
+  ended_at?: DateTime;
+  status: "open" | "closed";
+  voting_settings?: {
+    employeeOfflineBallots?: Record<string, EmployeeOfflineBallot>;
+    offline_employee_vote?: Partial<EmployeeOfflineBallot> & {
+      document_no?: string; approve_count?: number; approve_amount?: number;
+      non_approve_count?: number; non_approve_amount?: number;
+    };
+  };
+};
+
+async function captureReorgSnapshot(tx: Pick<SurrealConn, "query">): Promise<ReorgConversionSnapshot> {
+  const capturedAt = new Date().toISOString();
+  const [roster, employees, meetings, investors] = await Promise.all([
+    tx.query<{ reorg_group_summary: string }>(`SELECT reorg_group_summary FROM creditor_roster
+      WHERE reorg_group_summary != NONE; /* redact */`),
+    tx.query<{ total_amount: number }>("SELECT total_amount FROM employee_claim WHERE publicity_status != 'draft'; /* redact */"),
+    tx.query<SnapshotMeeting>(`SELECT title, scheduled_at, ended_at, status, voting_settings FROM roster_meeting
+      WHERE status = 'closed' OR scheduled_at <= $captured ORDER BY scheduled_at, id; /* redact */`, { captured: new DateTime(capturedAt) }),
+    tx.query<ReorgInvestorInput>(`SELECT investor_name, status, deposit_amount, deposit_disposition,
+      deposit_disposition_amount, deposit_disposition_note, linked_estate_asset_id FROM reorg_investor ORDER BY investor_name, id; /* redact */`),
+  ]);
+  const groupTotals = new Map<ReorgVotingGroupKey, { count: number; amount: bigint }>();
+  for (const row of roster) {
+    const shares = parseReorgGroupSummary(row.reorg_group_summary);
+    for (const group of REORG_VOTING_GROUP_KEYS) {
+      const share = shares[group];
+      if (share === undefined) continue;
+      const total = groupTotals.get(group) ?? { count: 0, amount: 0n };
+      groupTotals.set(group, { count: total.count + 1, amount: total.amount + scaleFixed4(share) });
+    }
+  }
+  const statusCounts: ReorgConversionSnapshot["investor_deposits"]["status_counts"] = {};
+  let deposits = 0;
+  let forfeited = 0;
+  const entries = investors.map((row): SnapshotInvestor => {
+    deposits += toCents(row.deposit_amount);
+    statusCounts[row.status] = (statusCounts[row.status] ?? 0) + 1;
+    const disposition = row.deposit_disposition ?? "held";
+    const amount = toCents(row.deposit_disposition_amount ?? 0);
+    if (disposition === "forfeited_to_estate") forfeited += amount;
+    return {
+      investor_name: row.investor_name, status: row.status, deposit_amount: row.deposit_amount,
+      deposit_disposition: disposition, deposit_disposition_amount: centsToYuan(amount),
+      deposit_disposition_note: row.deposit_disposition_note,
+      linked_estate_asset_id: row.linked_estate_asset_id?.toString(),
+    };
+  });
+  return {
+    captured_at: capturedAt,
+    group_summaries: {
+      groups: REORG_VOTING_GROUP_KEYS.flatMap((group) => {
+        const total = groupTotals.get(group);
+        return total ? [{ group, creditor_count: total.count, total_amount: fixed4ToNumber(total.amount) }] : [];
+      }),
+      publicized_employee_claim_count: employees.length,
+      publicized_employee_claim_amount: centsToYuan(employees.reduce((sum, row) => sum + toCents(row.total_amount), 0)),
+    },
+    offline_employee_votes: meetings.flatMap(({ title, voting_settings: settings }): SnapshotEmployeeVote[] => {
+      const ballots = Object.entries(settings?.employeeOfflineBallots ?? {}).map(([pollId, ballot]) => ({
+        ...ballot, meeting_title: title, poll_id: pollId,
+      }));
+      const offline = settings?.offline_employee_vote;
+      return offline ? [...ballots, {
+        meeting_title: title, reference: offline.reference ?? offline.document_no,
+        approveCount: offline.approveCount ?? offline.approve_count, approveAmount: offline.approveAmount ?? offline.approve_amount,
+        nonApproveCount: offline.nonApproveCount ?? offline.non_approve_count,
+        nonApproveAmount: offline.nonApproveAmount ?? offline.non_approve_amount,
+      }] : ballots;
+    }),
+    meetings_summary: meetings.map((row) => ({
+      title: row.title, status: row.status, scheduled_at: row.scheduled_at.toISOString(), ended_at: row.ended_at?.toISOString(),
+    })),
+    investor_deposits: { count: entries.length, total_amount: centsToYuan(deposits), forfeited_amount: centsToYuan(forfeited), status_counts: statusCounts, entries },
+  };
 }
 
 export async function convertCaseToLiquidation(
@@ -183,9 +312,11 @@ export async function convertCaseToLiquidation(
     }
     if (current.acceptance_date && date < current.acceptance_date) throw new Error("裁定日期应在受理日或之后");
 
+    const snapshot = rulingType === "reorg_to_liquidation" ? await captureReorgSnapshot(tx) : undefined;
     await saveCourtRuling(tx, { ...ruling, ruling_type: rulingType, ruling_number: number, ruled_at: date });
     const conversions: ProcedureConversion[] = [...(current.procedure_conversions ?? []), {
       from: current.procedure_type, to: "liquidation", converted_at: date, ruling_number: number,
+      ...(snapshot && { reorg_snapshot: snapshot }),
     }];
     const saved = await tx.query(`UPDATE bankruptcy_case:current SET procedure_type = 'liquidation',
       bankruptcy_declared_at = $date, procedure_conversions = $conversions, case_name = $name

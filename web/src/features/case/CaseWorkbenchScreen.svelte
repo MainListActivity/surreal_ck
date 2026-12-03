@@ -12,8 +12,10 @@
   import ReorgExecutionPanel from "../../components/ReorgExecutionPanel.svelte";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { createBrowserNavigate } from "../../lib/browser-navigate";
-  import { CASE_PROCEDURE_LABELS, convertCaseToLiquidation, liquidationConversionRuling } from "../../lib/bankruptcy-case";
-  import { buildCaseDossier, downloadCaseDossier } from "../../lib/case-dossier-export";
+  import {
+    CASE_PROCEDURE_LABELS, convertCaseToLiquidation, isReorgLiquidationConversion, liquidationConversionRuling, loadLatestPublishedFilingAnnouncement,
+  } from "../../lib/bankruptcy-case";
+  import { buildCaseDossier, downloadCaseDossier, type AuditItem } from "../../lib/case-dossier-export";
   import {
     casePagePath, caseWorkflowSteps, loadCaseWorkflowDetails, parseCaseStep, resolveCaseStep,
     type CaseStepKey, type CaseStepView, type CaseWorkflowDetails,
@@ -38,10 +40,14 @@
   let view = $state<CaseStepView | null>(null);
   let progress = $state<{ slug: string; value: CreditorCaseProgress } | null>(null);
   let details = $state<{ slug: string; value: CaseWorkflowDetails } | null>(null);
+  let filingAnnouncement = $state<{ slug: string; value: Awaited<ReturnType<typeof loadLatestPublishedFilingAnnouncement>> }>();
   let progressError = $state(false);
   let detailsError = $state(false);
+  let announcementError = $state(false);
+  let announcementRevision = $state(0);
   let reloadTick = $state(0);
   let rulingRevision = $state(0);
+  let estateRevision = $state(0);
   let convertAt = $state<"banner" | "outcome" | "reorg" | null>(null);
   let conversionNumber = $state("");
   let conversionDate = $state("");
@@ -51,6 +57,9 @@
   let converting = $state(false);
   let exporting = $state(false);
   let exportError = $state("");
+  let dossierAudit = $state<{ slug: string; items: AuditItem[] }>();
+  let auditing = $state(false);
+  let auditError = $state(false);
 
   const emptyProgress: CreditorCaseProgress = {
     rosterSize: 0, publishedAnnouncements: 0, latestFilingDeadline: null,
@@ -60,13 +69,21 @@
   const currentProgress = $derived(progress && progress.slug === workspace?.slug ? progress.value : null);
   const currentDetails = $derived(details && details.slug === workspace?.slug ? details.value : null);
   const caseRecord = $derived(currentDetails?.caseRecord ?? null);
+  const currentFilingAnnouncement = $derived(filingAnnouncement?.slug === workspace?.slug ? filingAnnouncement?.value : null);
+  const filingDeadlineMismatch = $derived(Boolean(caseRecord && currentFilingAnnouncement
+    && (caseRecord.filing_deadline ?? null) !== (currentFilingAnnouncement.filing_deadline ?? null)));
   const steps = $derived(currentProgress || currentDetails
     ? caseWorkflowSteps(currentProgress ?? emptyProgress, currentDetails ?? undefined) : []);
   const step = $derived(resolveCaseStep(steps, requestedStep));
   const selected = $derived(steps.find(({ key }) => key === step));
   const canEditCase = $derived(isAdmin && canWrite);
   const reorg = $derived(isReorgProcedure(caseRecord?.procedure_type));
+  const convertedFromReorg = $derived(caseRecord?.procedure_type === "liquidation"
+    && Boolean(caseRecord.procedure_conversions?.some(isReorgLiquidationConversion)));
   const hasReorgApproval = $derived(currentDetails?.rulings.some(isReorgApproval) ?? false);
+  const hasCaseRecord = $derived(caseRecord !== null);
+  const auditItems = $derived(dossierAudit?.slug === workspace?.slug ? dossierAudit?.items : undefined);
+  const auditHasWarnings = $derived(auditItems?.some((item) => item.status === "warn"));
   const deadlines = $derived.by(() => {
     const facts = currentDetails?.deadlineFacts;
     if (!facts) return [];
@@ -124,6 +141,67 @@
     return () => request.abort();
   });
 
+  $effect(() => {
+    if (!workspace?.slug || connectionState !== "open") return;
+    const request = new AbortController();
+    let unsubscribe: (() => void) | undefined;
+    void getSurreal().liveTable("creditor_announcement", ({ action, value }) => {
+      if (!request.signal.aborted && action !== "KILLED" && (value.category === "acceptance" || value.category === "correction")) {
+        announcementRevision++;
+      }
+    }).then((stop) => {
+      if (request.signal.aborted) stop();
+      else {
+        unsubscribe = stop;
+        announcementRevision++;
+      }
+    }, () => undefined);
+    return () => { request.abort(); unsubscribe?.(); };
+  });
+
+  $effect(() => {
+    const slug = workspace?.slug;
+    void reloadTick;
+    void requestedStep;
+    void announcementRevision;
+    if (!slug || connectionState !== "open") return;
+    const request = new AbortController();
+    void loadLatestPublishedFilingAnnouncement(getSurreal()).then((value) => {
+      if (request.signal.aborted) return;
+      filingAnnouncement = { slug, value };
+      announcementError = false;
+    }, () => {
+      if (!request.signal.aborted) announcementError = true;
+    });
+    return () => request.abort();
+  });
+
+  function readDossier() {
+    return getSurreal().transaction((tx) => buildCaseDossier(tx));
+  }
+
+  $effect(() => {
+    const slug = workspace?.slug;
+    void reloadTick;
+    if (!slug || connectionState !== "open" || step !== "outcome" || !isAdmin || !hasCaseRecord) return;
+    const request = new AbortController();
+    auditing = true;
+    auditError = false;
+    void readDossier().then(({ audit }) => {
+      if (!request.signal.aborted) dossierAudit = { slug, items: audit };
+    }, () => {
+      if (!request.signal.aborted) auditError = true;
+    }).finally(() => {
+      if (!request.signal.aborted) auditing = false;
+    });
+    return () => request.abort();
+  });
+
+  function refreshAfterReorgUpdate() {
+    estateRevision++;
+    reloadTick++;
+  }
+
   function go(next: CaseStepKey, nextView?: CaseStepView) {
     if (!basePath) return;
     navigate(casePagePath(basePath, { step: next, view: nextView }));
@@ -172,8 +250,12 @@
     exporting = true;
     exportError = "";
     try {
-      const file = await buildCaseDossier(getSurreal());
-      if (workspace?.slug === slug) downloadCaseDossier(file);
+      const file = await readDossier();
+      if (workspace?.slug === slug) {
+        dossierAudit = { slug, items: file.audit };
+        auditError = false;
+        downloadCaseDossier(file);
+      }
     } catch {
       if (workspace?.slug === slug) exportError = "全案电子卷宗生成失败，请刷新后重试。";
     } finally {
@@ -198,7 +280,8 @@
 {/snippet}
 
 {#snippet reorgExecution()}
-  <ReorgExecutionPanel canEdit={canEditCase && reorg} onupdated={() => reloadTick++}
+  <ReorgExecutionPanel canEdit={canEditCase && (reorg || convertedFromReorg)} closeout={convertedFromReorg}
+    conversions={caseRecord?.procedure_conversions} onupdated={refreshAfterReorgUpdate}
     onconvert={canEditCase && reorg ? () => openConversion("reorg") : undefined} />
   {#if convertAt === "reorg"}<div class="case-banner">{@render conversionForm()}</div>{/if}
 {/snippet}
@@ -206,7 +289,7 @@
 <section class="case-workbench">
   <header class="page-head">
     <h1>{caseRecord?.case_name || workspace?.name || workspace?.slug || "案件办理"}</h1>
-    {#if progressError || detailsError}
+    {#if progressError || detailsError || announcementError}
       <p class="head-note" role="status">部分案件进度读取失败。<button type="button" class="outline-btn" onclick={() => reloadTick++}>重试</button></p>
     {/if}
   </header>
@@ -226,6 +309,13 @@
         {#if convertAt === "banner"}{@render conversionForm()}{/if}
       {/if}
     </div>
+    {#if filingDeadlineMismatch}
+      <div class="case-banner notice">
+        <p role="status">案件主档申报截止日与最新已发布受理/更正公告不一致，外部债权人门户公告区可能仍显示旧日期，请前往发布更正公告</p>
+        <small>案件主档 {caseRecord.filing_deadline ?? "未登记"} · 最新公告 {currentFilingAnnouncement?.filing_deadline ?? "未登记"}</small>
+        <button type="button" class="outline-btn" onclick={() => go("announce")}>前往受理公告与申报</button>
+      </div>
+    {/if}
     <section class="deadline-bar" aria-label="破产法定时限风控">
       <h2>破产法定时限风控</h2>
       {#if deadlines.length}
@@ -321,7 +411,10 @@
               {/if}
             </div>
           {:else if step === "assets"}
-            <EstateAssetsPanel canEdit={canEditCase} onupdated={() => reloadTick++} />
+            <EstateAssetsPanel canEdit={canEditCase} revision={estateRevision} onupdated={() => reloadTick++} />
+            {#if convertedFromReorg}
+              <details class="closeout"><summary>重整历史与保证金处置</summary>{@render reorgExecution()}</details>
+            {/if}
           {:else if step === "distribution" || step === "payout"}
             {#key step}
               {#if reorg && hasReorgApproval}
@@ -331,27 +424,46 @@
                   defaultRuling={step === "distribution" ? "distribution_approval" : "closure"}
                   onupdated={() => { rulingRevision++; reloadTick++; }} />
                 <DistributionExecutionPanel canEdit={canEditCase} slug={workspace.slug}
-                  mode={step === "distribution" ? "plan" : "execute"} {rulingRevision} onupdated={() => reloadTick++} />
+                  mode={step === "distribution" ? "plan" : "execute"} rulingRevision={rulingRevision + estateRevision} onupdated={() => reloadTick++} />
               {/if}
             {/key}
           {:else if step === "outcome"}
             <BankruptcyCasePanel canEdit={canEditCase} expanded section="rulings"
               defaultRuling={caseRecord?.procedure_type === "liquidation" ? "closure"
                 : caseRecord?.procedure_type === "conciliation" ? "conciliation_approval" : "reorg_approval"} onupdated={() => reloadTick++} />
-            {#if reorg || hasReorgApproval}{@render reorgExecution()}{/if}
+            {#if reorg || hasReorgApproval || convertedFromReorg}{@render reorgExecution()}{/if}
             {#if conversionType && canEditCase}
               <div class="case-banner">
                 <button type="button" class="outline-btn" disabled={converting} onclick={() => openConversion("outcome")}>{conversionLabel}</button>
                 {#if convertAt === "outcome"}{@render conversionForm()}{/if}
               </div>
             {/if}
-            {#if canEditCase && caseRecord}
-              <div class="case-banner">
-                <button type="button" class="primary-btn" disabled={exporting} onclick={exportDossier}>
-                  {exporting ? "正在汇总全案卷宗…" : "导出《全案电子卷宗归档包》"}
-                </button>
-                {#if exportError}<p class="head-note" role="alert">{exportError}</p>{/if}
-              </div>
+            {#if isAdmin && caseRecord}
+              <section class="case-banner audit" aria-label="全案独立复核与平账校验清单">
+                <div class="case-actions">
+                  <h3>全案独立复核与平账校验清单</h3>
+                  <button type="button" class="outline-btn" disabled={auditing} onclick={() => reloadTick++}>刷新核验</button>
+                </div>
+                {#if auditing}<p role="status">正在核对卷宗与台账…</p>
+                {:else if auditError}<p class="head-note" role="alert">无法读取全案校验结果，请刷新核验。</p>
+                {:else if auditItems}
+                  <strong class:warn={auditHasWarnings} role="status">{auditHasWarnings ? "存在待处理警示项" : "全部通过"}</strong>
+                  <ul>
+                    {#each auditItems as item (item.key)}
+                      <li>
+                        <strong class:warn={item.status === "warn"}>{item.status === "pass" ? "通过" : "警示"} · {item.label}</strong>
+                        <p>{item.summary}</p>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+                {#if canEditCase}
+                  <button type="button" class="primary-btn" disabled={exporting || auditing} onclick={exportDossier}>
+                    {exporting ? "正在汇总全案卷宗…" : "导出《全案电子卷宗归档包》"}
+                  </button>
+                  {#if exportError}<p class="head-note" role="alert">{exportError}</p>{/if}
+                {/if}
+              </section>
             {/if}
           {/if}
         {/key}
@@ -373,6 +485,15 @@
   .page-head h1 { margin: 4px 0 0; color: var(--text-1); font-size: 26px; font-weight: 700; }
   .head-note { margin: 0; color: var(--warning); font-size: var(--fs-sm); }
   .case-banner { display: grid; gap: 10px; justify-items: start; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  .notice { border-inline-start: 4px solid var(--warning); }
+  .notice p, .notice small, .audit .warn { color: var(--warning); }
+  .notice p, .audit p, .audit h3 { margin: 0; }
+  .audit h3 { font-size: var(--fs-md); }
+  .audit ul { display: grid; gap: 8px; margin: 0; padding: 0; width: 100%; list-style: none; }
+  .audit li { padding: 8px 10px; background: var(--soft); border-radius: var(--radius-control); }
+  .audit li p { padding-top: 4px; color: var(--text-2); }
+  .closeout { border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
+  .closeout > summary { padding: 12px 16px; font-weight: 650; cursor: pointer; }
   .deadline-bar { display: grid; gap: 8px; padding: 12px 16px; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); }
   .deadline-bar h2 { margin: 0; font-size: var(--fs-md); }
   .deadline-bar ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
