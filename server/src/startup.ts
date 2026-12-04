@@ -17,6 +17,7 @@ import { migrateAllWorkspaces } from "./db/migration-runner";
 import { retryAtomicConflict } from "./db/atomic-conflict-retry";
 import { startReconcileLoop, type ReconcileLoopHandle } from "./db/reconciler";
 import { startNativeMeetingGc } from "./db/native-meeting-gc";
+import { startLegalRetention } from "./db/legal-retention";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
 import { createIdpAdminClientFromEnv, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
@@ -297,6 +298,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
 
+  const legalRetention = envName !== "test" && backgroundWorkers ? startLegalRetention() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
@@ -316,6 +318,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();
       testSubjectReaper?.stop();
+      legalRetention?.stop();
       await claimsRiskDispatcher?.stop();
       await officeReconciler?.stop();
       if (backgroundWorkers) {

@@ -99,6 +99,8 @@ describe("_system native quota control-plane schema", () => {
       52,
       // 053：记录 Paddle 通知与支付、订阅状态。
       53,
+      // 054–055：托管工作区留存及隐私请求登记。
+      54, 55,
     ]);
   });
 
