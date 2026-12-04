@@ -103,6 +103,8 @@ describe("_system native quota control-plane schema", () => {
       54, 55,
       // 056：Paddle 沙箱订阅认领和资源配额投影。
       56,
+      // 057：隐私请求、托管留存、Paddle 认领的运营授权与审计。
+      57,
     ]);
   });
 

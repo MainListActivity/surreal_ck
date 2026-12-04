@@ -25,7 +25,9 @@
 
 运营手工分配、企业合同和其他已分配的付款来源优先。合格 Paddle 订阅可转换同一计费账户下的本地试用，保留试用来源审计，取消后不重新启动试用。运营仍可用 `subscription_upsert` 覆盖 Paddle 分配；Webhook 只更新属于该 Paddle 订阅的项，保留运营对该项做的套餐修订。没有可用目录价格、席位、有效期或匹配计费账户时记录待核查。正式环境的通知继续入账。
 
-从仓库根目录，在已配置沙箱的服务端控制面运行认领。查询 `_system.billing_subscription.quota_state` 可跟进待认领、待核查与已有分配冲突。迁移前入账的订阅在收到更新的沙箱订阅通知后可认领。
+日常认领在运营控制台「留存与计费」完成。持 `billing.paddle.claim` 的真人运营人员选择沙箱待认领订阅、工作区与计费账户，核实对应关系后确认。若结果提示已有分配优先或需要复核，认领关系已登记，需按提示跟进资源授予。查询 `_system.billing_subscription.quota_state` 可核对各状态。迁移前入账的订阅在收到更新的沙箱订阅通知后可认领。
+
+需要手工认领时，从仓库根目录运行同一认领流程。
 
 ```sh
 pnpm --filter @surreal-ck/server exec bun run --env-file=../.env scripts/billing/claim-paddle-subscription.ts \
