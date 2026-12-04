@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { workspaceZh } from "../lib/i18n/workspace.zh";
+import { homeZh } from "../lib/i18n/home.zh";
+import { settingsZh } from "../lib/i18n/settings.zh";
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), "utf8");
@@ -25,13 +27,15 @@ describe("吉吉首页与个人设置账号操作", () => {
   });
 
   test("JJI-022 首页与侧栏共用显示名，个人设置的邮箱只读，保存会更新公共状态", () => {
-    expect(source("./HomeScreen.svelte")).toContain('currentUserDisplayName(currentUser, "你")');
+    expect(source("./HomeScreen.svelte")).toContain("currentUserDisplayName(currentUser, copy.you)");
+    expect(homeZh.you).toBe("你");
     expect(source("../components/SideNav.svelte")).toContain('currentUserDisplayName(user, "我")');
 
     const profile = source("./ProfileScreen.svelte");
     expect(profile).toContain("deriveDisplayName(");
     expect(profile).toContain("nameDraft = editableDisplayName(next.displayName)");
-    expect(profile).toMatch(/邮箱<\/span>\s*<div class="readonly-value">\{profile\.email\}<\/div>/);
+    expect(profile).toMatch(/\{copy\.email\}<\/span>\s*<div class="readonly-value">\{profile\.email\}<\/div>/);
+    expect(settingsZh.email).toBe("邮箱");
     expect(profile).toContain("setCurrentUserDisplayName(result.displayName)");
   });
 });

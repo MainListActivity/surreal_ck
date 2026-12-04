@@ -2,6 +2,8 @@ import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
 import type { SurrealConn } from "./surreal";
 import { filterWorkbooksByQuery, type WorkbookRow } from "./workbooks";
 import type { ConnectionState } from "./workspace-store";
+import { homeZh, type HomeMessages } from "./i18n/home.zh";
+import { localeTag, type Locale } from "./i18n/locale";
 
 export type PinnedWorkbooksStorage = {
   getItem(key: string): string | null;
@@ -14,7 +16,6 @@ export type WorkbookPreviewKind = "table" | "graph" | "blank";
 
 export type HomeWorkspaceMetric = {
   value: number;
-  label: "位成员";
 };
 
 export const WORKBOOK_VIEW_MODE_STORAGE_KEY = "surreal_ck.workbook_view_mode";
@@ -60,7 +61,7 @@ function previewKindForTemplate(template: WorkbookTemplate | undefined): Workboo
 }
 
 export type ConnectionDotPresentation = {
-  label: "已连接" | "已断开";
+  label: string;
   tone: "connected" | "disconnected";
 };
 
@@ -90,7 +91,7 @@ export async function loadHomeMemberMetric(
       "SELECT count() FROM user WHERE kind = 'human' AND disabled_at = NONE GROUP ALL",
     );
     const count = rows[0]?.count;
-    return typeof count === "number" && count > 0 ? { value: count, label: "位成员" } : null;
+    return typeof count === "number" && count > 0 ? { value: count } : null;
   } catch {
     return null;
   }
@@ -105,7 +106,12 @@ export function writeWorkbookViewMode(storage: WorkbookViewModeStorage | undefin
   storage?.setItem(WORKBOOK_VIEW_MODE_STORAGE_KEY, mode);
 }
 
-export function formatWorkbookUpdatedAt(value: string | undefined, now: Date = new Date()): string {
+export function formatWorkbookUpdatedAt(
+  value: string | undefined,
+  now: Date = new Date(),
+  messages: HomeMessages = homeZh,
+  language: Locale = "zh",
+): string {
   if (!value) return "—";
   const date = new Date(value);
   const time = date.getTime();
@@ -113,18 +119,18 @@ export function formatWorkbookUpdatedAt(value: string | undefined, now: Date = n
 
   const diffMs = Math.max(0, now.getTime() - time);
   const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return "刚刚";
-  if (diffMin < 60) return `${diffMin} 分钟前`;
+  if (diffMin < 1) return messages.justNow;
+  if (diffMin < 60) return messages.minutesAgo(diffMin);
 
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const dayDiff = Math.round((startToday - startDate) / 86400000);
-  if (dayDiff === 1) return "昨天";
+  if (dayDiff === 1) return messages.yesterday;
 
   const diffH = Math.floor(diffMin / 60);
-  if (diffH < 24) return `${diffH} 小时前`;
-  if (dayDiff > 1 && dayDiff < 7) return `${dayDiff} 天前`;
-  return date.toLocaleDateString("zh-CN");
+  if (diffH < 24) return messages.hoursAgo(diffH);
+  if (dayDiff > 1 && dayDiff < 7) return messages.daysAgo(dayDiff);
+  return date.toLocaleDateString(localeTag(language));
 }
 
 /**
@@ -132,11 +138,14 @@ export function formatWorkbookUpdatedAt(value: string | undefined, now: Date = n
  * 解析不到模板（templateRef 为空，或模板已被删）= 空白工作簿。
  * 不再用字符串硬猜，也不在这里造类型语义——类型只活在 workbook_template 数据里。
  */
-export function workbookCardPresentation(template: WorkbookTemplate | undefined): WorkbookCardPresentation {
+export function workbookCardPresentation(
+  template: WorkbookTemplate | undefined,
+  messages: HomeMessages = homeZh,
+): WorkbookCardPresentation {
   if (!template) {
     return {
       previewKind: "blank",
-      templateLabel: "空白工作簿",
+      templateLabel: messages.blank,
       accent: PREVIEW_TONE.blank.accent,
       soft: PREVIEW_TONE.blank.soft,
     };
@@ -144,23 +153,26 @@ export function workbookCardPresentation(template: WorkbookTemplate | undefined)
   const previewKind = previewKindForTemplate(template);
   return {
     previewKind,
-    templateLabel: template.label || "未命名类型",
+    templateLabel: template.label || messages.untitledType,
     icon: template.icon,
     accent: template.accent || PREVIEW_TONE[previewKind].accent,
     soft: softFor(previewKind),
   };
 }
 
-export function homeGreetingForDate(now: Date = new Date()): string {
+export function homeGreetingForDate(now: Date = new Date(), messages: HomeMessages = homeZh): string {
   const hour = now.getHours();
-  if (hour < 12) return "早上好";
-  if (hour < 18) return "下午好";
-  return "晚上好";
+  if (hour < 12) return messages.greetings.morning;
+  if (hour < 18) return messages.greetings.afternoon;
+  return messages.greetings.evening;
 }
 
-export function connectionDotPresentation(state: ConnectionState): ConnectionDotPresentation {
-  if (state === "open") return { label: "已连接", tone: "connected" };
-  return { label: "已断开", tone: "disconnected" };
+export function connectionDotPresentation(
+  state: ConnectionState,
+  messages: HomeMessages = homeZh,
+): ConnectionDotPresentation {
+  if (state === "open") return { label: messages.connected, tone: "connected" };
+  return { label: messages.disconnected, tone: "disconnected" };
 }
 
 const PINNED_WORKBOOKS_STORAGE_KEY_PREFIX = "surreal_ck.pinned_workbooks.";

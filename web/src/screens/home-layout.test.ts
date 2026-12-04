@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { homeZh } from "../lib/i18n/home.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -112,9 +113,10 @@ describe("HR-05 首页快捷操作与 AI 入口", () => {
     const workflow = readFileSync(new URL("../lib/case-workflow.ts", import.meta.url), "utf8");
 
     expect(home).toContain('class="quick-actions"');
-    expect(home).toContain("空白工作簿");
-    expect(home).toContain("从模板创建");
-    expect(home).toContain("导入文件");
+    expect(home).toContain("copy.blank");
+    expect(home).toContain("{copy.fromTemplate}");
+    expect(home).toContain("{copy.importFile}");
+    expect([homeZh.blank, homeZh.fromTemplate, homeZh.importFile]).toEqual(["空白工作簿", "从模板创建", "导入文件"]);
     expect(workflow).toContain("导入名册");
     expect(workflow).toContain("签发填报链接");
     expect(home).toContain("caseActionTarget(action)");
@@ -123,7 +125,8 @@ describe("HR-05 首页快捷操作与 AI 入口", () => {
     expect(workbench).toContain('<ClaimsImportDialog layout="page"');
     expect(workbench).toContain('<ClaimsTokenDialog layout="page" />');
     expect(home).not.toContain("导入文件功能尚未迁移");
-    expect(home).toContain('workbooksStore.createBlank("未命名工作簿")');
+    expect(home).toContain("workbooksStore.createBlank(copy.untitledWorkbook)");
+    expect(homeZh.untitledWorkbook).toBe("未命名工作簿");
     expect(home).toContain("onopen?.(wb.id)");
     expect(home).toContain("handleImportClick");
     expect(home).toContain('accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"');
@@ -138,23 +141,25 @@ describe("HR-05 首页快捷操作与 AI 入口", () => {
 
     expect(home).toMatch(/onopenaichat\?:\s*\(\)\s*=>\s*void/);
     expect(home).toContain('class="ai-banner"');
-    expect(home).toContain("问问吉吉");
-    expect(home).toContain("用自然语言查询数据、生成报表、自动整理数据台账");
-    expect(home).toContain("问问吉吉");
+    expect(home).toContain("{copy.askJiji}");
+    expect(home).toContain("{copy.jijiPrompt}");
+    expect(homeZh.askJiji).toBe("问问吉吉");
+    expect(homeZh.jijiPrompt).toContain("用自然语言查询数据、生成报表、自动整理数据台账");
     expect(home).toContain("onopenaichat?.()");
   });
 
   test("HomeScreen greeting 显示时段问候、可点击 workspace 名称和连接状态点", () => {
     const home = readScreen("HomeScreen.svelte");
 
-    expect(home).toContain("homeGreetingForDate()");
+    expect(home).toContain("homeGreetingForDate(new Date(), copy)");
     expect(home).toContain("getConnectionState()");
-    expect(home).toContain("connectionDotPresentation(connectionState)");
+    expect(home).toContain("connectionDotPresentation(connectionState, copy)");
     expect(home).toContain('class="workspace-title"');
     expect(home).toContain("onworkspaceclick?.()");
     expect(home).toContain('class={`conn-dot ${connectionDot.tone}`}');
-    expect(home).toContain("SurrealDB 连接状态");
-    expect(home).toContain("{connectionDot.label}");
+    expect(home).toContain("copy.connectionTitle(connectionDot.label)");
+    expect(home).toContain("{copy.database(connectionDot.label)}");
+    expect(homeZh.connectionTitle(homeZh.connected)).toBe("SurrealDB 连接状态：已连接");
   });
 
   test("WorkspaceScreen 和 App 把首页问问吉吉接到现有 AI drawer", () => {
@@ -176,7 +181,7 @@ describe("OIP-10 首页可信指标与真实筛选语义", () => {
     expect(home).toContain("const metricWorkspace = workspace?.dbName");
     expect(home).toContain('connectionState !== "open"');
     expect(home).toMatch(/\$effect\(\(\) => \{[\s\S]*memberMetric = null;[\s\S]*loadHomeMemberMetric\(getSurreal\(\)\)/);
-    expect(home).toMatch(/\{#if memberMetric\}[\s\S]*\{memberMetric\.value\}[\s\S]*\{memberMetric\.label\}/);
+    expect(home).toMatch(/\{#if memberMetric\}[\s\S]*\{memberMetric\.value\}[\s\S]*\{copy\.memberUnit\(memberMetric\.value\)\}/);
     expect(home).not.toContain("4</strong> 位协作者在线");
     expect(home).not.toContain("协作者在线");
     expect(home).not.toContain("collaboratorsFor");
@@ -187,7 +192,8 @@ describe("OIP-10 首页可信指标与真实筛选语义", () => {
     const home = readScreen("HomeScreen.svelte");
     const workspace = readScreen("WorkspaceScreen.svelte");
 
-    expect(home).toContain('{ id: "pinned", label: "已固定" }');
+    expect(home).toContain('{ id: "pinned", label: copy.tabs.pinned }');
+    expect(homeZh.tabs.pinned).toBe("已固定");
     expect(home).not.toContain("与我共享");
     expect(home).not.toContain('tab === "shared"');
     expect(home).toContain("pinnedIds?: string[]");

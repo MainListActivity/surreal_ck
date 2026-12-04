@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { settingsZh } from "../lib/i18n/settings.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -35,10 +36,11 @@ describe("WS-03 工作区基本信息区块", () => {
 
     expect(settings).toMatch(/import \{ renameWorkspace \} from "\.\.\/lib\/workspace-meta-data";/);
     expect(settings).toMatch(/setCurrentWorkspaceName/);
-    expect(settings).toContain('aria-label="基本信息"');
-    expect(settings).toContain("显示名称");
+    expect(settings).toContain("aria-label={copy.workspace.basics}");
+    expect(settings).toContain("{copy.displayName}");
     expect(settings).toContain("Slug");
-    expect(settings).toContain("当前角色");
+    expect(settings).toContain("{copy.workspace.currentRole}");
+    expect([settingsZh.workspace.basics, settingsZh.displayName, settingsZh.workspace.currentRole]).toEqual(["基本信息", "显示名称", "当前角色"]);
     expect(settings).toMatch(/const result = await renameWorkspace\(workspaceSlug, workspaceNameDraft\);/);
     expect(settings).toMatch(/syncedWorkspaceName = result\.name;/);
     expect(settings).toMatch(/setCurrentWorkspaceName\(result\.name\);/);
@@ -48,7 +50,7 @@ describe("WS-03 工作区基本信息区块", () => {
     const settings = readScreen("WorkspaceSettingsScreen.svelte");
 
     expect(settings).toMatch(/const canSaveWorkspaceName = \$derived\([\s\S]*trimmedWorkspaceName\.length > 0[\s\S]*workspaceNameDirty/);
-    expect(settings).toMatch(/\{#if canManage\}\s*<button[\s\S]*type="submit"[\s\S]*disabled=\{!canSaveWorkspaceName\}[\s\S]*保存[\s\S]*<\/button>\s*\{\/if\}/);
+    expect(settings).toMatch(/\{#if canManage\}\s*<button[\s\S]*type="submit"[\s\S]*disabled=\{!canSaveWorkspaceName\}[\s\S]*copy\.save[\s\S]*<\/button>\s*\{\/if\}/);
   });
 });
 
@@ -56,16 +58,20 @@ describe("运营摘要主动共享", () => {
   test("管理员先预览白名单字段，再明确共享或撤回", () => {
     const settings = readScreen("WorkspaceSettingsScreen.svelte");
 
-    expect(settings).toContain('aria-label="运营摘要共享"');
-    expect(settings).toContain("不会共享文件名、记录、正文、材料或成员邮箱");
-    expect(settings).toContain("确认共享");
-    expect(settings).toContain("撤回共享");
-    expect(settings).toContain("契约 v2");
-    expect(settings).toContain("未知（缺少可靠证据）");
-    expect(settings).toContain("固定运行问题解决率");
-    expect(settings).toContain("结果待核实");
-    expect(settings).toContain("逐指标口径与来源");
+    expect(settings).toContain("aria-label={copy.workspace.summaryTitle}");
+    for (const key of ["summaryHint", "share", "withdraw", "contract", "issueResolution", "imports", "definitions"]) {
+      expect(settings).toContain(`copy.workspace.${key}`);
+    }
+    expect(settings).toContain("labels.unknown");
+    const zh = settingsZh.workspace;
+    expect(zh.summaryTitle).toBe("运营摘要共享");
+    expect(zh.summaryHint).toContain("不会共享文件名、记录、正文、材料或成员邮箱");
+    expect([zh.share, zh.withdraw, zh.contract]).toEqual(["确认共享", "撤回共享", "契约 v2"]);
+    expect(zh.metric.unknown).toBe("未知（缺少可靠证据）");
+    expect(zh.issueResolution).toBe("固定运行问题解决率");
+    expect(zh.imports).toContain("结果待核实");
+    expect(zh.definitions).toBe("逐指标口径与来源");
     expect(settings).toContain("summaryPreview.progress.checks.definition");
-    expect(settings).toMatch(/\{#if canManage\}[\s\S]*aria-label="运营摘要共享"/);
+    expect(settings).toMatch(/\{#if canManage\}[\s\S]*aria-label=\{copy\.workspace\.summaryTitle\}/);
   });
 });
