@@ -1,3 +1,4 @@
+import { meetingZh, type MeetingMessages } from "./i18n/meeting.zh";
 import {
   addMember as addMemberDefault,
   loadMembers as loadMembersDefault,
@@ -50,7 +51,10 @@ export function initialInviteMemberState(): InviteMemberState {
   };
 }
 
-export function createInviteMemberController(deps: InviteMemberDeps = {}) {
+export function createInviteMemberController(
+  deps: InviteMemberDeps = {},
+  copy: () => { language: "zh" | "en"; messages: MeetingMessages } = () => ({ language: "zh", messages: meetingZh }),
+) {
   const addMember = deps.addMember ?? addMemberDefault;
   const loadMembers = deps.loadMembers ?? loadMembersDefault;
 
@@ -63,10 +67,13 @@ export function createInviteMemberController(deps: InviteMemberDeps = {}) {
       const members = await loadMembers(conn);
       return { ...loading, members, membersLoading: false };
     } catch (cause) {
+      const { language, messages } = copy();
       return {
         ...loading,
         membersLoading: false,
-        membersError: cause instanceof Error ? cause.message : String(cause),
+        membersError: language === "zh"
+          ? cause instanceof Error ? cause.message : String(cause)
+          : messages.feedback.member.loadFailed,
       };
     }
   }
@@ -97,8 +104,9 @@ export function createInviteMemberController(deps: InviteMemberDeps = {}) {
         isAdmin: state.role === "admin",
       });
 
+      const { language, messages } = copy();
       if (!result.ok) {
-        return { ...submitting, writing: false, error: result.message };
+        return { ...submitting, writing: false, error: language === "zh" ? result.message : messages.feedback.member.inviteFailed };
       }
 
       const invited: InviteMemberState = {
@@ -107,7 +115,7 @@ export function createInviteMemberController(deps: InviteMemberDeps = {}) {
         email: "",
         displayName: "",
         role: "participant",
-        notice: `已邀请 ${email}；对方首次登录后自动加入工作区。`,
+        notice: messages.feedback.member.invited(email),
       };
       return reloadMembers(invited, conn);
     },
