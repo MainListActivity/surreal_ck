@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { localeTag } from "../../../lib/i18n/locale";
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { AlertCircle } from "@lucide/svelte";
   import * as AlertDialog from "$lib/components/ui/alert-dialog/index.js";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
+
+  const copy = $derived($editorCatalog.messages);
 
   let confirming = $state(false);
 
@@ -41,28 +45,27 @@
 </script>
 
 <AlertDialog.Root bind:open onOpenChange={handleOpenChange}>
-  <AlertDialog.Content class="leave-draft">
+  <AlertDialog.Content lang={localeTag($editorCatalog.language)} class="leave-draft">
     <AlertDialog.Header>
       <AlertDialog.Title>
         <span class="title-row">
           <span class="warn">
             <AlertCircle size={16} />
           </span>
-          有未保存的草稿
+          {copy.unsavedDrafts}
         </span>
       </AlertDialog.Title>
     </AlertDialog.Header>
     <p class="body">
-      当前工作簿中还有 <strong>{editorUi.leaveConfirm.draftCount}</strong> 条尚未填写完整的草稿记录。
-      离开前会先保存已经填写完整的草稿，仍不完整的草稿将被丢弃。
+      {copy.incompleteDraftPrefix} <strong>{editorUi.leaveConfirm.draftCount}</strong> {copy.incompleteDraftSuffix}
     </p>
     {#if editorStore.saveError}
-      <p class="error">{editorStore.saveError}</p>
+      <p class="error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</p>
     {/if}
     <footer>
-      <button class="secondary-btn" onclick={cancel} disabled={confirming}>留在工作簿</button>
+      <button class="secondary-btn" onclick={cancel} disabled={confirming}>{copy.stayInWorkbook}</button>
       <button class="danger-btn" onclick={confirm} disabled={confirming}>
-        {confirming ? "处理中…" : "保存完整草稿并离开"}
+        {confirming ? copy.working : copy.saveAndLeave}
       </button>
     </footer>
   </AlertDialog.Content>

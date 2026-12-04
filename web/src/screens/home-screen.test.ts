@@ -1,10 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { homeZh } from "../lib/i18n/home.zh";
 
 test("案件办理按户展示已提交的债权申报，并按办案顺序渲染步骤", () => {
   const home = readFileSync(new URL("./HomeScreen.svelte", import.meta.url), "utf8");
   const card = readFileSync(new URL("../components/CreditorCaseProgressCard.svelte", import.meta.url), "utf8");
-  expect(home).toContain("已提交申报 {caseOverview.externalSubmitted} 户");
+  expect(home).toContain("copy.caseSummary(caseOverview.externalSubmitted, caseOverview.openRosterMeetingCount)");
+  expect(homeZh.caseSummary(3, 1)).toBe("已提交申报 3 户 · 开放中正式会议 1 场");
   expect(home).toContain("caseWorkflowSteps(caseOverview)");
   const steps = readFileSync(new URL("../features/case/CaseWorkflowSteps.svelte", import.meta.url), "utf8");
   expect(steps).toContain('aria-current={variant === "summary" && step.state === "current" ? "step" : undefined}');

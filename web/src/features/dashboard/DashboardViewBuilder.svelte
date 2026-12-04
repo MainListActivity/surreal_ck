@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dashboardCatalog, dashboardMetricLabel } from "../../lib/i18n/dashboard";
   import type { DashboardPreviewResponse, GridColumnDef } from "@surreal-ck/shared/dto";
   import EmptyState from "../../components/EmptyState.svelte";
   import { X, Plus, AlertCircle, Coins } from "@lucide/svelte";
@@ -17,6 +18,8 @@
   } from "./lib/dashboard-builder";
   import { getDashboardWidget } from "./registries/widgets";
 
+  const copy = $derived($dashboardCatalog.messages);
+
   type TableOption = { table: string; label: string; columns: GridColumnDef[] };
 
   type Props = {
@@ -33,26 +36,26 @@
 
   let { tables, existingWidgets, initialWidget, saving = false, onsubmit, oncancel }: Props = $props();
 
-  const CHART_TYPES: Array<[BuilderChartType, string]> = [
-    ["bar", "柱状图"],
-    ["line", "折线图"],
-    ["pie", "饼图"],
-    ["area", "面积图"],
-    ["kpi", "数字卡"],
-  ];
+  const chartTypes = $derived<Array<[BuilderChartType, string]>>([
+    ["bar", copy.bar],
+    ["line", copy.line],
+    ["pie", copy.pie],
+    ["area", copy.area],
+    ["kpi", copy.kpi],
+  ]);
 
-  const FILTER_OPS: Array<[BuilderFilterDraft["op"], string]> = [
-    ["eq", "等于"],
-    ["neq", "不等于"],
-    ["gt", "大于"],
-    ["gte", "大于等于"],
-    ["lt", "小于"],
-    ["lte", "小于等于"],
-    ["contains", "包含"],
-    ["in", "属于（逗号分隔）"],
-    ["is_null", "为空"],
-    ["is_not_null", "不为空"],
-  ];
+  const filterOps = $derived<Array<[BuilderFilterDraft["op"], string]>>([
+    ["eq", copy.equals],
+    ["neq", copy.notEquals],
+    ["gt", copy.greaterThan],
+    ["gte", copy.atLeast],
+    ["lt", copy.lessThan],
+    ["lte", copy.atMost],
+    ["contains", copy.contains],
+    ["in", copy.inList],
+    ["is_null", copy.isEmpty],
+    ["is_not_null", copy.isNotEmpty],
+  ]);
 
   // 刻意只取初值：modal 每次打开都重建本组件，表单生命周期内 props 不变。
   // svelte-ignore state_referenced_locally
@@ -66,7 +69,7 @@
     draft.metricOp === "count_distinct" ? fieldOptions.allFields : fieldOptions.numericFields,
   );
   const isTimeSeries = $derived(draft.chartType === "line" || draft.chartType === "area");
-  const validationError = $derived(validateBuilderDraft(draft));
+  const validationError = $derived(validateBuilderDraft(draft, copy));
 
   // 只读预览：直连执行 D3-02 编译的聚合查询，绝无写语句。
   let preview = $state<DashboardPreviewResponse | null>(null);
@@ -121,21 +124,21 @@
       widgets: existingWidgets,
       ...(initialWidget ? { existing: initialWidget } : {}),
       ...(currentTable ? { tableLabel: currentTable.label } : {}),
-    }));
+    }, $dashboardCatalog.language === "en" ? (op, field) => dashboardMetricLabel(op, field, copy) : undefined));
   }
 </script>
 
 <div class="builder-root">
   <aside class="builder-side">
     <div class="form-block">
-      <label for="builder-title">标题</label>
-      <input id="builder-title" bind:value={draft.title} placeholder="留空将自动生成标题" />
+      <label for="builder-title">{copy.title}</label>
+      <input id="builder-title" bind:value={draft.title} placeholder={copy.titlePlaceholder} />
     </div>
 
     <div class="form-block">
-      <span class="block-label">图表类型</span>
+      <span class="block-label">{copy.chartType}</span>
       <div class="type-grid">
-        {#each CHART_TYPES as [value, label] (value)}
+        {#each chartTypes as [value, label] (value)}
           <button
             type="button"
             class:active={draft.chartType === value}
@@ -151,34 +154,34 @@
     </div>
 
     <div class="form-block">
-      <label for="builder-table">数据表</label>
+      <label for="builder-table">{copy.dataTable}</label>
       <select id="builder-table" bind:value={draft.baseTable} onchange={handleTableChange}>
         {#each tables as option (option.table)}
           <option value={option.table}>{option.label}</option>
         {/each}
       </select>
       {#if tables.length === 0}
-        <small>工作簿暂无可用数据表</small>
+        <small>{copy.noDataTables}</small>
       {/if}
     </div>
 
     <div class="form-block">
-      <label for="builder-metric-op">统计方式</label>
+      <label for="builder-metric-op">{copy.aggregation}</label>
       <select id="builder-metric-op" bind:value={draft.metricOp} onchange={invalidatePreview}>
-        <option value="count">计数</option>
-        <option value="count_distinct">去重计数</option>
-        <option value="sum">求和</option>
-        <option value="avg">平均值</option>
-        <option value="min">最小值</option>
-        <option value="max">最大值</option>
+        <option value="count">{copy.count}</option>
+        <option value="count_distinct">{copy.countDistinct}</option>
+        <option value="sum">{copy.sum}</option>
+        <option value="avg">{copy.average}</option>
+        <option value="min">{copy.minimum}</option>
+        <option value="max">{copy.maximum}</option>
       </select>
     </div>
 
     {#if draft.metricOp !== "count"}
       <div class="form-block">
-        <label for="builder-metric-field">指标字段</label>
+        <label for="builder-metric-field">{copy.metricField}</label>
         <select id="builder-metric-field" bind:value={draft.metricField} onchange={invalidatePreview}>
-          <option value="">请选择</option>
+          <option value="">{copy.selectOption}</option>
           {#each metricFieldChoices as field (field.key)}
             <option value={field.key}>{field.label}</option>
           {/each}
@@ -188,9 +191,9 @@
 
     {#if draft.chartType !== "kpi"}
       <div class="form-block">
-        <label for="builder-dimension">{isTimeSeries ? "时间/类别字段" : "分组字段"}</label>
+        <label for="builder-dimension">{isTimeSeries ? copy.timeOrCategory : copy.groupField}</label>
         <select id="builder-dimension" bind:value={draft.dimensionField} onchange={invalidatePreview}>
-          <option value="">请选择</option>
+          <option value="">{copy.selectOption}</option>
           {#each fieldOptions.dimensionFields as field (field.key)}
             <option value={field.key}>{field.label}</option>
           {/each}
@@ -200,51 +203,51 @@
 
     {#if isTimeSeries}
       <div class="form-block">
-        <label for="builder-bucket">时间粒度</label>
+        <label for="builder-bucket">{copy.timeGranularity}</label>
         <select id="builder-bucket" bind:value={draft.timeBucket} onchange={invalidatePreview}>
-          <option value="">不分桶</option>
-          <option value="day">按天</option>
-          <option value="week">按周</option>
-          <option value="month">按月</option>
-          <option value="year">按年</option>
+          <option value="">{copy.noTimeBucket}</option>
+          <option value="day">{copy.daily}</option>
+          <option value="week">{copy.weekly}</option>
+          <option value="month">{copy.monthly}</option>
+          <option value="year">{copy.yearly}</option>
         </select>
         {#if draft.timeBucket && fieldOptions.dateFields.every((field) => field.key !== draft.dimensionField)}
-          <small>提示：时间分桶要求所选字段为日期类型</small>
+          <small>{copy.bucketHint}</small>
         {/if}
       </div>
     {/if}
 
     <div class="form-block">
-      <span class="block-label">筛选</span>
+      <span class="block-label">{copy.filters}</span>
       {#each draft.filters as filter, index (index)}
         <div class="filter-row">
           <select bind:value={filter.field} onchange={invalidatePreview}>
-            <option value="">字段</option>
+            <option value="">{copy.field}</option>
             {#each fieldOptions.allFields as field (field.key)}
               <option value={field.key}>{field.label}</option>
             {/each}
           </select>
           <select bind:value={filter.op} onchange={invalidatePreview}>
-            {#each FILTER_OPS as [value, label] (value)}
+            {#each filterOps as [value, label] (value)}
               <option {value}>{label}</option>
             {/each}
           </select>
           {#if filter.op !== "is_null" && filter.op !== "is_not_null"}
-            <input bind:value={filter.value} placeholder="值" oninput={invalidatePreview} />
+            <input bind:value={filter.value} placeholder={copy.value} oninput={invalidatePreview} />
           {/if}
-          <button type="button" class="icon-btn" title="移除筛选" onclick={() => removeFilter(index)}>
+          <button type="button" class="icon-btn" title={copy.removeFilter} aria-label={copy.removeFilter} onclick={() => removeFilter(index)}>
             <X size={14} />
           </button>
         </div>
       {/each}
       <button type="button" class="add-filter" onclick={addFilter}>
-        <Plus size={13} />添加筛选
+        <Plus size={13} />{copy.addFilter}
       </button>
     </div>
 
     {#if draft.chartType !== "kpi"}
       <div class="form-block">
-        <label for="builder-limit">限制条数</label>
+        <label for="builder-limit">{copy.rowLimit}</label>
         <input id="builder-limit" type="number" bind:value={draft.limit} min="1" max="200" onchange={invalidatePreview} />
       </div>
     {/if}
@@ -256,35 +259,35 @@
     {/if}
 
     <div class="builder-actions">
-      <button type="button" class="ghost" onclick={oncancel}>取消</button>
+      <button type="button" class="ghost" onclick={oncancel}>{copy.cancel}</button>
       <button type="button" class="secondary" onclick={handlePreview} disabled={!!validationError || previewing}>
-        {previewing ? "执行中…" : "预览"}
+        {previewing ? copy.running : copy.preview}
       </button>
       <button type="button" class="primary" onclick={handleSubmit} disabled={!!validationError || saving}>
-        {initialWidget ? "保存" : "添加"}
+        {initialWidget ? copy.save : copy.add}
       </button>
     </div>
   </aside>
 
   <div class="builder-preview">
     <div class="preview-head">
-      <strong>{draft.title.trim() || "预览"}</strong>
+      <strong>{draft.title.trim() || copy.preview}</strong>
       {#if preview}
-        <span class="preview-meta">{preview.rowsCount} 行 · {preview.durationMs}ms</span>
+        <span class="preview-meta">{preview.rowsCount} {copy.previewRowsSuffix} {preview.durationMs}ms</span>
       {/if}
     </div>
     {#if previewError}
       <div class="preview-empty">
-        <EmptyState icon={AlertCircle} title="预览失败" desc={previewError} />
+        <EmptyState icon={AlertCircle} title={copy.previewFailed} desc={$dashboardCatalog.language === "zh" ? previewError : copy.queryError} />
       </div>
     {:else if preview && previewRegistration}
       {@const WidgetComponent = previewRegistration.component}
       <div class="preview-card">
-        <WidgetComponent title={draft.title.trim() || "预览"} result={preview.result} />
+        <WidgetComponent title={draft.title.trim() || copy.preview} result={preview.result} displaySpec={$dashboardCatalog.language === "en" && draft.chartType === "kpi" ? { metricLabel: dashboardMetricLabel(draft.metricOp, draft.metricField || undefined, copy) } : undefined} />
       </div>
     {:else}
       <div class="preview-empty">
-        <EmptyState icon={Coins} title="点击预览" desc="左侧配置完成后，点击「预览」直连执行只读聚合。" />
+        <EmptyState icon={Coins} title={copy.openPreview} desc={copy.previewHint} />
       </div>
     {/if}
   </div>

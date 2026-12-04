@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { editorZh } from "../lib/i18n/editor.zh";
+  import { editorCatalog } from "../lib/i18n/editor";
   import { onMount, untrack } from "svelte";
   import EmptyState from "../components/EmptyState.svelte";
   import { Grid3x3 } from "@lucide/svelte";
@@ -20,6 +23,8 @@
   import { createEditorRouteController } from "../lib/editor-route-controller";
   import { editorPath, type Route } from "../lib/route";
   import { editorStore } from "../lib/editor-store.svelte";
+
+  const copy = $derived($editorCatalog.messages);
 
   type Props = {
     slug: string;
@@ -113,19 +118,19 @@
   });
 </script>
 
-<section class="editor">
+<section class="editor" lang={localeTag($editorCatalog.language)}>
   <EditorTopbar workbookName={editorStore.workbook?.name ?? workbookId} {onback} />
 
   <div class="body">
     <EditorWorkbookNav onswitchsheet={handleSwitchSheet} />
     <div class="main-view">
       {#if editorStore.loading}
-        <div class="body-state">加载工作簿数据…</div>
+        <div class="body-state">{copy.loadingWorkbook}</div>
       {:else if editorStore.error}
-        <div class="body-state error">{editorStore.error}</div>
+        <div class="body-state error">{$editorCatalog.language === "zh" ? editorStore.error : copy.loadFailed}</div>
       {:else if !editorStore.activeSheetId}
         <div class="body-state">
-          <EmptyState icon={Grid3x3} title="无数据" desc="工作簿不包含任何 Sheet" />
+          <EmptyState icon={Grid3x3} title={copy.noData} desc={copy.noSheets} />
         </div>
       {:else if editorUi.pageKind === "dashboard"}
         <WorkbookDashboardScreen />
@@ -150,7 +155,7 @@
           {@const ToolPanel = activeToolEntry.panel}
           <ToolPanel />
         {:else}
-          <span class="tool-overlay-text">{editorUi.clipboardStatus}</span>
+          <span class="tool-overlay-text">{editorUi.clipboardStatus === editorZh.clipboardHelp ? copy.clipboardHelp : editorUi.clipboardStatus}</span>
         {/if}
       </div>
     {/if}

@@ -137,7 +137,7 @@ describe("loadHomeMemberMetric — 首页真实成员指标", () => {
       },
     } as unknown as Pick<SurrealConn, "query">;
 
-    await expect(loadHomeMemberMetric(conn)).resolves.toEqual({ value: 3, label: "位成员" });
+    await expect(loadHomeMemberMetric(conn)).resolves.toEqual({ value: 3 });
     expect(capturedSql).toContain("FROM user");
     expect(capturedSql).toContain("kind = 'human'");
     expect(capturedSql).toContain("disabled_at = NONE");

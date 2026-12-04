@@ -1,10 +1,12 @@
 <script lang="ts">
+  import { editorCatalog } from "../../lib/i18n/editor";
   import { SearchCheck, Upload } from "@lucide/svelte";
   import { editorStore } from "../../lib/editor-store.svelte";
   import { editorUi } from "./lib/editor-ui.svelte";
   import { viewRegistry } from "./registries/views";
   import { toolRegistry, getTool } from "./registries/tools";
-  import { EXPORT_FORMAT_TEXT, IMPORT_FORMAT_TEXT } from "./lib/editor-help-text";
+
+  const copy = $derived($editorCatalog.messages);
 
   const selectedCount = $derived(editorUi.selectedRowId ? 1 : 0);
 
@@ -39,7 +41,7 @@
   <div class="view-tabs">
     {#each viewRegistry as item}
       <button class:active={editorUi.view === item.id} onclick={() => (editorUi.view = item.id)}>
-        <item.icon size={13} />{item.label}
+        <item.icon size={13} />{copy[item.labelKey]}
       </button>
     {/each}
   </div>
@@ -52,44 +54,50 @@
       class:applied={badge > 0}
       onclick={(event) => clickTool(action.id, event)}
     >
-      <action.icon size={13} />{action.label}
+      <action.icon size={13} />{copy[action.labelKey]}
       {#if badge > 0}<span class="badge">{badge}</span>{/if}
     </button>
   {/each}
   <div class="toolbar-fill"></div>
   <button
     class="tool-btn"
-    title={IMPORT_FORMAT_TEXT}
+    title={copy.importFormat}
     disabled={!editorStore.activeSheetId || editorStore.saving}
     onclick={() => (editorUi.showTemplateImport = true)}
   >
-    <Upload size={13} />导入文件
+    <Upload size={13} />{copy.importFile}
   </button>
-  <span class="format-hint" title={`${IMPORT_FORMAT_TEXT} ${EXPORT_FORMAT_TEXT}`}>
-    导入 CSV / Excel · 导出仅 CSV
+  <span class="format-hint" title={`${copy.importFormat} ${copy.exportFormat}`}>
+    {copy.importExportFormats}
   </span>
   <button
     class="tool-btn"
     disabled={!editorStore.workbook?.id || editorStore.saving}
     onclick={() => (editorUi.showDataCheck = true)}
   >
-    <SearchCheck size={13} />数据体检
+    <SearchCheck size={13} />{copy.dataCheck}
   </button>
   {#if selectedCount > 0}
-    <span class="selected-hint">已选 {selectedCount} 条</span>
+    <span class="selected-hint">{copy.selectedRows(selectedCount)}</span>
   {/if}
 </div>
 
 <style>
   .toolbar {
     display: flex;
-    height: 40px;
+    min-height: 40px;
     flex-shrink: 0;
+    flex-wrap: wrap;
     align-items: center;
     gap: 2px;
     padding: 0 12px;
     border-bottom: 1px solid var(--border);
     background: var(--surface);
+    white-space: nowrap;
+  }
+
+  .toolbar > :not(.toolbar-fill) {
+    flex-shrink: 0;
   }
 
   .divider {
@@ -101,6 +109,8 @@
   .view-tabs {
     display: flex;
     align-self: stretch;
+    flex-wrap: wrap;
+    max-width: 100%;
   }
 
   .view-tabs button,

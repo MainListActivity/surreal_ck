@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { mount, onDestroy, onMount, unmount } from "svelte";
   import type { ColumnRegular, RevoGridCustomEvent } from "@revolist/svelte-datagrid";
   import { RevoGrid } from "@revolist/svelte-datagrid";
@@ -15,6 +16,8 @@
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
   import { formatDateValue } from "@surreal-ck/shared/date-format";
   import { formatGridNumber } from "../lib/number-display";
+
+  const copy = $derived($editorCatalog.messages);
 
   // ── 范围裁定 ──────────────────────────────────────────────────
   //  - 引用单元格（07e）：ReferenceCell 徽章展示目标记录展示值 + RecordPicker 内联编辑器。
@@ -166,8 +169,8 @@
               {
                 class: { "grid-row-head__expand": true },
                 type: "button",
-                title: "展开详情",
-                "aria-label": "展开详情",
+                title: copy.expandDetails,
+                "aria-label": copy.expandDetails,
                 onClick: (event: MouseEvent) => {
                   event.preventDefault();
                   event.stopPropagation();
@@ -221,7 +224,7 @@
 
         let lastGroup: string | undefined;
         for (const row of sorted) {
-          const g = String(row[groupKey] ?? "未分组");
+          const g = String(row[groupKey] ?? copy.ungrouped);
           if (g !== lastGroup) {
             out.push({ _id: `__group:${g}`, _isGroup: true, _rowNumber: null, [groupKey]: `▸ ${g}` });
             lastGroup = g;
@@ -264,7 +267,7 @@
           },
           type: "button",
           // 加列是 DDL：普通成员禁用（引擎层本就会拒，按钮态只是提示）。
-          title: canWriteSharedStructure ? "添加一列" : "仅工作区管理员可添加字段",
+          title: canWriteSharedStructure ? copy.addColumn : copy.onlyAdminCanAddFields,
           disabled: !canWriteSharedStructure || editorStore.saving,
           onClick: (event: MouseEvent) => {
             event.preventDefault();
@@ -279,7 +282,7 @@
   const gridColumns = $derived<ColumnRegular[]>(
     [
       ...tableView.visibleColumns.map((col) => {
-        const meta = getFieldTypeMeta(col.fieldType);
+        const meta = getFieldTypeMeta(col.fieldType, copy);
         const iconPaths = getFieldTypeIconPaths(col.fieldType);
         const base: ColumnRegular = {
           prop: col.key,
@@ -316,7 +319,7 @@
           base.cellTemplate = (h, props: CellTemplateProp) => {
             const raw = props.model?.[col.key];
             if (isBlankFieldValue(raw)) {
-              return h("span", { class: { "grid-empty-cell": true }, title: "未填写" }, "—");
+              return h("span", { class: { "grid-empty-cell": true }, title: copy.unfilled }, "—");
             }
             if (col.fieldType === "single_select" && typeof raw === "string") {
               // 选项按定义顺序取一组固定色调，同一选项在各行颜色一致，便于扫读状态。
@@ -400,20 +403,20 @@
       const detail = (event as CustomEvent<{ parsed?: unknown[][] }>).detail;
       const parsed = detail?.parsed;
       if (parsed?.length) {
-        editorUi.clipboardStatus = `检测到粘贴：${parsed.length} 行 × ${parsed[0]?.length ?? 0} 列`;
+        editorUi.clipboardStatus = copy.pasteDetected(parsed.length, parsed[0]?.length ?? 0);
       }
     };
 
     const afterPaste = async () => {
       if (!canWriteEntityData) {
-        editorUi.clipboardStatus = "当前不可写，粘贴未保存";
+        editorUi.clipboardStatus = copy.pasteReadOnly;
         return;
       }
-      editorUi.clipboardStatus = "粘贴已应用,保存中…";
+      editorUi.clipboardStatus = copy.pasteSaving;
       const next = await grid.getSource?.();
       if (next?.length) {
         const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
-        editorUi.clipboardStatus = ok ? "已保存" : `保存失败: ${editorStore.saveError}`;
+        editorUi.clipboardStatus = ok ? copy.saved : copy.pasteSaveFailed(editorStore.saveError ?? copy.saveFailed);
       }
     };
 
@@ -515,7 +518,7 @@
     if (next?.length) {
       const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
       if (!ok && editorStore.saveError) {
-        editorUi.clipboardStatus = `保存失败: ${editorStore.saveError}`;
+        editorUi.clipboardStatus = copy.pasteSaveFailed(editorStore.saveError ?? copy.saveFailed);
       }
     }
   }
@@ -621,12 +624,12 @@
 </script>
 
 <div class="grid-wrap">
-  <section class="grid-shell" aria-label="表格视图">
+  <section class="grid-shell" aria-label={copy.gridView}>
     <div class="grid-table" style={tableStyle}>
       <div class="grid-card">
         {#if gridSource.length === 0}
           <p class="grid-empty" role="status">
-            这张数据表还没有记录。可点击上方「导入文件」导入已有数据，或在首页「从模板创建」中选择「包含样例数据」重新建簿。
+            {copy.gridEmptyHint}
           </p>
         {/if}
         <RevoGrid
@@ -656,13 +659,13 @@
       <button
         type="button"
         class="grid-footer"
-        aria-label="添加新记录"
-        title="添加新记录"
+        aria-label={copy.addNewRecord}
+        title={copy.addNewRecord}
         onclick={appendRowAtEnd}
         disabled={!canWriteEntityData || !editorStore.activeSheetId}
       >
         <span class="footer-add-icon">+</span>
-        <span class="footer-add-label">添加新记录</span>
+        <span class="footer-add-label">{copy.addNewRecord}</span>
       </button>
     </div>
   </section>
@@ -672,19 +675,19 @@
   <div
     class="row-menu"
     role="menu"
-    aria-label="行操作菜单"
+    aria-label={copy.recordActions}
     tabindex="-1"
     style={`left:${rowMenu.x}px; top:${rowMenu.y}px;`}
     onmousedown={(event) => event.stopPropagation()}
   >
     <button class="menu-item" role="menuitem" onclick={expandRecord}>
       <ExternalLink size={13} />
-      <span>展开记录</span>
+      <span>{copy.expandRecord}</span>
     </button>
     <div class="menu-sep"></div>
     <button class="menu-item" role="menuitem" onclick={duplicateRecord} disabled={!canWriteEntityData}>
       <Copy size={13} />
-      <span>创建副本</span>
+      <span>{copy.duplicateRecord}</span>
     </button>
     <button
       type="button"
@@ -694,7 +697,7 @@
       disabled={!canWriteEntityData}
     >
       <ArrowUp size={13} />
-      <span>在上方插入</span>
+      <span>{copy.insertAbove}</span>
       <input
         type="number"
         min="1"
@@ -705,7 +708,7 @@
         onmousedown={(e) => e.stopPropagation()}
         disabled={!canWriteEntityData}
       />
-      <span class="muted">行</span>
+      <span class="muted">{copy.rowSuffix}</span>
     </button>
     <button
       type="button"
@@ -715,7 +718,7 @@
       disabled={!canWriteEntityData}
     >
       <ArrowDown size={13} />
-      <span>在下方插入</span>
+      <span>{copy.insertBelow}</span>
       <input
         type="number"
         min="1"
@@ -726,17 +729,17 @@
         onmousedown={(e) => e.stopPropagation()}
         disabled={!canWriteEntityData}
       />
-      <span class="muted">行</span>
+      <span class="muted">{copy.rowSuffix}</span>
     </button>
     <div class="menu-sep"></div>
     <button class="menu-item" role="menuitem" disabled>
       <Link size={13} />
-      <span>获取分享链接</span>
+      <span>{copy.getShareLink}</span>
     </button>
     <div class="menu-sep"></div>
     <button class="menu-item danger" role="menuitem" onclick={deleteRecord} disabled={!canWriteEntityData}>
       <Trash2 size={13} />
-      <span>删除记录</span>
+      <span>{copy.deleteRecord}</span>
     </button>
   </div>
 {/if}
@@ -745,21 +748,21 @@
   <div
     class="field-menu"
     role="menu"
-    aria-label="字段菜单"
+    aria-label={copy.fieldMenu}
     tabindex="-1"
     style={`left:${editorUi.fieldMenu.x}px; top:${editorUi.fieldMenu.y}px;`}
     onmousedown={(event) => event.stopPropagation()}
   >
     <div class="field-menu-head">
-      <strong>{tableView.getColumn(editorUi.fieldMenu.fieldKey)?.label ?? "字段"}</strong>
+      <strong>{tableView.getColumn(editorUi.fieldMenu.fieldKey)?.label ?? copy.field}</strong>
       <span>{editorUi.fieldMenu.fieldKey}</span>
     </div>
     <button class="menu-item" role="menuitem" onclick={openFieldEditor}>
-      <span>字段设置</span>
+      <span>{copy.fieldSettings}</span>
       <Settings size={13} />
     </button>
     <button class="menu-item" role="menuitem" onclick={hideField}>
-      <span>隐藏字段</span>
+      <span>{copy.hideField}</span>
       <Eye size={13} />
     </button>
   </div>

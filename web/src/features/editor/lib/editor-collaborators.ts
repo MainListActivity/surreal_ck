@@ -1,3 +1,5 @@
+import { editorZh, type EditorMessages } from "../../../lib/i18n/editor.zh";
+
 /**
  * 工作簿顶栏协作成员展示模型（JJI-023）。
  *
@@ -29,7 +31,7 @@ export function collaboratorName(member: WorkspaceMemberLike): string {
   const display = member.displayName?.trim();
   if (display) return display;
   const email = member.email?.trim();
-  return email || "未命名成员";
+  return email || editorZh.unnamedMember;
 }
 
 /** 头像字母：取显示名首字符；没有可用字符时用「?」。 */
@@ -39,13 +41,15 @@ export function collaboratorInitial(name: string): string {
 
 /** 成员身份说明：写进 title 提示，让头像的含义可读。 */
 export function collaboratorRoleLabel(member: WorkspaceMemberLike): string {
-  if (member.pending) return "待首次登录";
-  return member.isAdmin ? "管理员" : "成员";
+  if (member.pending) return editorZh.invitationPending;
+  return member.isAdmin ? editorZh.admin : editorZh.member;
 }
 
 /** 顶栏头像的完整说明：姓名 · 角色 · 邮箱。 */
-export function collaboratorTooltip(member: EditorCollaborator): string {
-  return `${member.name} · ${member.role}${member.pending ? "（待首次登录）" : ""} · ${member.email}`;
+export function collaboratorTooltip(member: EditorCollaborator, copy: EditorMessages = editorZh): string {
+  const name = member.name === editorZh.unnamedMember && !member.email.trim() ? copy.unnamedMember : member.name;
+  const role = member.role === "管理员" ? copy.admin : copy.member;
+  return `${name} · ${role}${member.pending ? copy.invitationPendingSuffix : ""} · ${member.email}`;
 }
 
 /** 真实成员 → 顶栏展示模型；按显示名排序，保证顺序稳定。 */

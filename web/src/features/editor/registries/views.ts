@@ -1,3 +1,4 @@
+import type { EditorLabelKey } from "../../../lib/i18n/editor.zh";
 import type { Component } from "svelte";
 import type { ViewId } from "../lib/editor-ui";
 import GridView from "../views/GridView.svelte";
@@ -8,16 +9,16 @@ import { Grid3x3, List, Eye, Pencil } from "@lucide/svelte";
 
 export type ViewRegistration = {
   id: ViewId;
-  label: string;
+  labelKey: EditorLabelKey;
   icon: Component;
   component: Component;
 };
 
 export const viewRegistry: ViewRegistration[] = [
-  { id: "grid", label: "表格视图", icon: Grid3x3, component: GridView },
-  { id: "kanban", label: "看板视图", icon: List, component: KanbanView },
-  { id: "gallery", label: "画廊视图", icon: Eye, component: GalleryView },
-  { id: "form", label: "表单视图", icon: Pencil, component: FormView },
+  { id: "grid", labelKey: "gridView", icon: Grid3x3, component: GridView },
+  { id: "kanban", labelKey: "kanbanView", icon: List, component: KanbanView },
+  { id: "gallery", labelKey: "galleryView", icon: Eye, component: GalleryView },
+  { id: "form", labelKey: "formView", icon: Pencil, component: FormView },
 ];
 
 export function getView(id: ViewId): ViewRegistration | undefined {

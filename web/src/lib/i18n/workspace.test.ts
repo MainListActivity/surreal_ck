@@ -12,7 +12,11 @@ const migrated = [
   "components/AccountActions.svelte",
   "components/CreateWorkspaceDialog.svelte",
   "screens/NoWorkspaceScreen.svelte",
+  "screens/WorkspaceBillingScreen.svelte",
+  "screens/WorkspaceBillingDetails.svelte",
   "lib/switch-workspace-panel.ts",
+  "lib/workspace-billing.ts",
+  "lib/i18n/billing.ts",
   "lib/i18n/workspace.ts",
 ];
 
