@@ -26,6 +26,8 @@ import urllib.request
 
 SOURCE = "3.3.0-native-quota.1"
 TARGET = "4.0.1-native-quota.1"
+# 稳态（备份 / 迁移导出）接受的 fork 发布，须与 shared/src/native-quota/compatibility.ts 的 compatibleForkReleases 一致（测试会核对）
+COMPATIBLE_RELEASES = ("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4")
 CONFIRMATION = "UPGRADE 3.3 TO 4.0"
 SERVICE = "surrealdb.service"
 ORIGIN = "surreal-ck-hono.service"
@@ -310,10 +312,10 @@ def wait_health(endpoint, origin=False, container=None):
     raise RuntimeError("health check did not become ready")
 
 
-def validate_capability(capability, engine="rocksdb"):
+def validate_capability(capability, engine="rocksdb", releases=(TARGET,)):
     marker = capability.get("storage", {}).get("marker") or {}
     if (capability.get("manifest_revision") != "native-quota-v2.0"
-            or capability.get("fork", {}).get("release") != TARGET
+            or capability.get("fork", {}).get("release") not in releases
             or capability.get("fork", {}).get("id") != "mainlistactivity/surrealdb-native-quota"
             or capability.get("storage", {}).get("storage_version") != 32772
             or capability.get("storage", {}).get("ready") is not True
@@ -327,7 +329,7 @@ def validate_capability(capability, engine="rocksdb"):
             or capability.get("backend", {}).get("certification_revision") != "native-quota-contract-v1"
             or capability.get("quota", {}).get("contract_major") != 1
             or marker.get("upstream_storage_major") != 4
-            or marker.get("minimum_compatible_fork_release") != TARGET
+            or marker.get("minimum_compatible_fork_release") not in releases
             or marker.get("migration_state") != "clean"):
         raise RuntimeError("post-upgrade capability/storage identity mismatch")
 
