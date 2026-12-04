@@ -19,22 +19,6 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
-  deployer:
-    dependencies:
-      '@surreal-ck/shared':
-        specifier: workspace:*
-        version: link:../shared
-      age-encryption:
-        specifier: 0.3.1
-        version: 0.3.1
-      zod:
-        specifier: ^4.3.6
-        version: 4.3.6
-    devDependencies:
-      bun-types:
-        specifier: ^1.3.12
-        version: 1.3.13
-
   marketing:
     dependencies:
       '@fontsource-variable/noto-sans-sc':
@@ -127,6 +111,9 @@ importers:
 
   shared:
     dependencies:
+      age-encryption:
+        specifier: 0.3.1
+        version: 0.3.1
       dayjs:
         specifier: ^1.11.20
         version: 1.11.20

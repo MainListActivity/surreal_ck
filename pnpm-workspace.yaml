@@ -4,4 +4,3 @@ packages:
   - "shared"
   - "marketing"
   - "ops"
-  - "deployer"
