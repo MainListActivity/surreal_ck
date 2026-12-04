@@ -97,6 +97,8 @@ describe("_system native quota control-plane schema", () => {
       51,
       // 052：绑定产品指派幂等键与原订阅项。
       52,
+      // 053：记录 Paddle 通知与支付、订阅状态。
+      53,
     ]);
   });
 

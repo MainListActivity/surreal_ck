@@ -109,6 +109,7 @@ jobs:
       - name: Build release bundle and env additions
         env:
           ALL_SECRETS: ${{ toJSON(secrets) }}
+          PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
         run: |
           set -euo pipefail
           umask 077
@@ -120,6 +121,16 @@ jobs:
             echo "::error::ORIGIN_ENV_* secrets must be single-line values"
             exit 1
           fi
+          # 非密钥使用已配置的 GitHub variable，经同一增改件进入 server.env。
+          case "$PADDLE_ENVIRONMENT" in
+            sandbox|production|"")
+              printf 'PADDLE_ENVIRONMENT=%s\n' "${PADDLE_ENVIRONMENT:-UNSET}" >> env.additions
+              ;;
+            *)
+              echo "::error::PADDLE_ENVIRONMENT must be sandbox or production"
+              exit 1
+              ;;
+          esac
           echo "env keys: $(cut -d= -f1 env.additions | tr '\n' ' ')"
           # Non-secret, release-local metadata rolls back with the artifact, never server.env.
           mkdir -p runtime-metadata/server
