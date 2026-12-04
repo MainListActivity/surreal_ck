@@ -179,7 +179,7 @@ localTest("迁移把已入库、缺国家的付款通知排入回填队列", asy
       transaction_id: "txn_legacy", environment: "sandbox", status: "completed", occurred_at: d"2026-12-04T08:00:00Z",
     } RETURN NONE;
   `).collect();
-  const migration = await Bun.file(new URL("../../../shared/sql/system/056-paddle-billing-country.surql", import.meta.url)).text();
+  const migration = await Bun.file(new URL("../../../shared/sql/system/057-paddle-billing-country.surql", import.meta.url)).text();
   await db.query(migration).collect();
   expect((await task("evt_legacy_paid"))?.at).toBeInstanceOf(DateTime);
   const fetcher = mock(async () => addressResponse("ctm_legacy", "add_legacy", "CN", "2026-12-04T07:00:00Z"));

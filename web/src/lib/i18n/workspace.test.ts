@@ -1,0 +1,107 @@
+import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { parse } from "svelte/compiler";
+import ts from "typescript";
+import { issueText, trialExclusion, trialExpiryNotice, trialFormat, trialStartIssue } from "./workspace";
+import { workspaceEn } from "./workspace.en";
+import { workspaceZh } from "./workspace.zh";
+
+const migrated = [
+  "components/WorkspaceSwitcherPanel.svelte",
+  "components/WorkspaceLanguagePicker.svelte",
+  "components/AccountActions.svelte",
+  "components/CreateWorkspaceDialog.svelte",
+  "screens/NoWorkspaceScreen.svelte",
+  "lib/switch-workspace-panel.ts",
+  "lib/i18n/workspace.ts",
+];
+
+const han = /\p{Script=Han}/u;
+
+function hardcodedChinese(filename: string, content: string): string[] {
+  const violations: string[] = [];
+  function record(value: unknown, offset: number) {
+    if (typeof value === "string" && han.test(value)) {
+      violations.push(`${filename}:${content.slice(0, offset).split("\n").length}: ${value.trim()}`);
+    }
+  }
+
+  if (filename.endsWith(".svelte")) {
+    function visit(node: unknown): void {
+      if (Array.isArray(node)) {
+        node.forEach(visit);
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      const fields = node as Record<string, unknown>;
+      const offset = typeof fields.start === "number" ? fields.start : 0;
+      if (fields.type === "Text") record(fields.data, offset);
+      if (fields.type === "Literal") record(fields.value, offset);
+      if (fields.type === "TemplateElement" && fields.value && typeof fields.value === "object" && "cooked" in fields.value) {
+        record(fields.value.cooked, offset);
+      }
+      for (const [key, value] of Object.entries(fields)) {
+        if (key !== "metadata" && key !== "loc" && key !== "comments") visit(value);
+      }
+    }
+    const ast = parse(content, { modern: true });
+    visit(ast.fragment);
+    visit(ast.instance?.content);
+    visit(ast.module?.content);
+  } else {
+    const source = ts.createSourceFile(filename, content, ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node): void {
+      if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) record(node.text, node.getStart(source));
+      ts.forEachChild(node, visit);
+    }
+    visit(source);
+  }
+  return violations;
+}
+
+test("已迁移工作区入口不可硬编码中文", () => {
+  const violations = migrated.flatMap(file =>
+    hardcodedChinese(file, readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")),
+  );
+  expect(violations).toEqual([]);
+});
+
+test("门禁识别模板文本、属性、插值和脚本字符串，但允许中文注释", () => {
+  const svelte = [
+    '<script lang="ts">const title = "标题"; // 中文注释</script>',
+    '<!-- 中文注释 -->',
+    '<p aria-label="可访问标签">工作区{`角色：${title}`}</p>',
+  ].join("\n");
+  expect(hardcodedChinese("example.svelte", svelte)).toEqual([
+    "example.svelte:3: 可访问标签",
+    "example.svelte:3: 工作区",
+    "example.svelte:3: 角色：",
+    "example.svelte:1: 标题",
+  ]);
+  expect(hardcodedChinese("example.ts", '// 中文注释\nconst title = "标题";')).toEqual(["example.ts:2: 标题"]);
+});
+
+test("试用预览保持中文原时间、数值、标点和规则；英文格式化但不改动业务数据", () => {
+  const start = "2026-12-04T00:00:00Z";
+  const end = "2026-12-11T00:00:00Z";
+  const zh = trialFormat("zh");
+  const en = trialFormat("en");
+  expect(workspaceZh.trialWindow(zh.datetime(start), zh.datetime(end))).toBe(
+    "七个自然日（UTC），预计开始 2026-12-04T00:00:00Z，结束 2026-12-11T00:00:00Z。实际边界以服务端启动回执为准。",
+  );
+  expect(zh.list([zh.number(1000), zh.number(24)])).toBe("1000、24");
+  expect(en.datetime(start)).toContain("UTC");
+  expect(en.list([en.number(1000), en.number(24)])).toBe("1,000 and 24");
+  expect(trialExclusion("自动充值和自动转付费", workspaceEn)).toBe("Automatic top-ups and automatic conversion to a paid plan");
+  expect(trialExclusion("其他条款", workspaceEn)).toBe("其他条款");
+  expect(trialExpiryNotice(workspaceZh.expiryNotice, workspaceEn)).toBe(workspaceEn.expiryNotice);
+});
+
+test("英文展示错误码对应说明或通用提示，中文继续显示服务端原文和旧回退", () => {
+  const issue = trialStartIssue("trial-slug-conflict", "工作区标识已被占用");
+  expect(issueText(issue, "zh", workspaceZh)).toBe("工作区标识已被占用");
+  expect(issueText(issue, "en", workspaceEn)).toBe("That workspace slug is already in use. Choose a different slug.");
+  const unknown = trialStartIssue("unrecognized", "内部错误详情");
+  expect(issueText(unknown, "en", workspaceEn)).toBe("Trial setup did not finish. Retry with the same name and slug.");
+  expect(issueText(trialStartIssue("unrecognized"), "zh", workspaceZh)).toBe("试用交付未完成，请使用相同名称与标识重试");
+});
