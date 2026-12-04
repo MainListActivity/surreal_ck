@@ -233,6 +233,15 @@ export type ReconcileResult = {
   completed: number;
   waiting: number;
   failed: number;
+  deliveries?: EnqueueResult[];
+};
+
+export type EmployeeTarget = { database: string; employeeId: string };
+
+export type ReconcileOptions = {
+  trackDue?: boolean;
+  consumeChange?: boolean;
+  discover?: (session: TriggerSession) => Promise<TriggerDelivery[]>;
 };
 
 /**
@@ -311,7 +320,9 @@ export type EmployeeTriggerRuntime = {
    * 原子重新认领并恢复其 durable run（active→restart；失败→failed；
    * waiting 不动——显式 suspend 只走 resumeTrigger）。
    */
-  reconcile(input: { database: string; employeeId: string }): Promise<ReconcileResult>;
+  reconcile(input: EmployeeTarget, options?: ReconcileOptions): Promise<ReconcileResult>;
+  isReconcileDue(input: EmployeeTarget, at: Date, includeChanges?: boolean): boolean;
+  markReconcileDue(input: EmployeeTarget): void;
   /**
    * 恢复一个 waiting 触发：装载其 suspended run 并以 resumeData 走
    * Mastra resume 语义。非 waiting 触发或 snapshot 非 suspended 都拒绝。
@@ -470,6 +481,9 @@ type Lane = {
   windowStartedAt?: number;
   /** triggerId → 等待其终态的 enqueue 调用方。 */
   waiters: Map<string, LaneWaiter>;
+  nextReconcileAt?: number;
+  reconcileChanged?: boolean;
+  reconciling?: boolean;
 };
 
 export function createEmployeeTriggerRuntime(deps: {
@@ -883,14 +897,39 @@ export function createEmployeeTriggerRuntime(deps: {
   async function housekeeping(lane: Lane): Promise<void> {
     await inPersist(lane, async () => {
       if (!started) settleAllWaiters(lane, "failed", "employee-trigger-runtime-stopped");
+      if (lane.reconciling) return;
       const needFollowup = started && (hasUnsettledWaiters(lane) || lane.followupWanted);
       lane.followupWanted = false;
       if (needFollowup) {
         scheduleWindow(lane);
         return;
       }
-      if (!lane.windowPlanned) await closeLaneSession(lane, windowCloseBudget);
+      if (!lane.windowPlanned) {
+        if (started && lane.session && lane.nextReconcileAt !== undefined) {
+          await refreshReconcileDue(lane, lane.session);
+        }
+        await closeLaneSession(lane, windowCloseBudget);
+      }
     });
+  }
+
+  async function refreshReconcileDue(lane: Lane, session: TriggerSession): Promise<void> {
+    try {
+      const [ready, leased] = await session.query<[{ id: unknown }[], { lease_expires_at: unknown }[]]>(
+        `SELECT id FROM employee_trigger WHERE employee = $employee
+           AND (status = "pending" OR (status INSIDE ["leased", "running"] AND lease_expires_at = NONE))
+           LIMIT 1;
+         SELECT lease_expires_at FROM employee_trigger WHERE employee = $employee
+           AND status INSIDE ["leased", "running"] AND lease_expires_at != NONE
+           ORDER BY lease_expires_at ASC LIMIT 1;`,
+        { employee: new StringRecordId(lane.employeeId) },
+      );
+      const lease = leased?.[0];
+      const expiry = lease ? Date.parse(String(lease.lease_expires_at)) : Infinity;
+      lane.nextReconcileAt = ready?.length || Number.isNaN(expiry) ? now().getTime() : expiry;
+    } catch {
+      lane.nextReconcileAt = now().getTime();
+    }
   }
 
   // ── 触发持久化与窗口互斥 ────────────────────────────────────────────────
@@ -915,6 +954,38 @@ export function createEmployeeTriggerRuntime(deps: {
       { content },
     );
     return rows?.[0] ?? null;
+  }
+
+  async function persistDiscovered(
+    session: TriggerSession,
+    target: EmployeeTarget,
+    deliveries: TriggerDelivery[],
+  ): Promise<Map<string, EnqueueResult>> {
+    const outcomes = new Map<string, EnqueueResult>();
+    const unique = new Map(deliveries.map((delivery) => [delivery.idempotencyKey, delivery]));
+    for (const delivery of unique.values()) {
+      if (delivery.database !== target.database || delivery.employeeId !== target.employeeId) {
+        throw new Error("reconcile-delivery-target-mismatch");
+      }
+      const row = await persistTrigger(session, delivery).then((persisted) => {
+        metricsState.triggers.enqueued += 1;
+        return persisted;
+      }).catch(() => null);
+      const triggerId = row?.id == null ? undefined : String(row.id);
+      if (row && (row.status === "completed" || row.status === "waiting" || row.status === "failed")) {
+        metricsState.triggers.coalesced += 1;
+      } else if (row?.status === "pending" && !row.lease_expires_at && !row.attempts) {
+        metricsState.triggers.pendingApprox += 1;
+      }
+      if (!triggerId) {
+        outcomes.set(delivery.idempotencyKey, { outcome: "failed", error: "employee-trigger-persist-failed" });
+      } else if (row?.status === "failed") {
+        outcomes.set(triggerId, { outcome: "failed", triggerId, error: String(row.error_message ?? "trigger-failed") });
+      } else {
+        outcomes.set(triggerId, { outcome: row?.status === "waiting" ? "waiting" : "coalesced", triggerId });
+      }
+    }
+    return outcomes;
   }
 
   /**
@@ -1555,106 +1626,142 @@ export function createEmployeeTriggerRuntime(deps: {
       return promise;
     },
 
-    async reconcile({ database, employeeId }) {
+    isReconcileDue({ database, employeeId }, at, includeChanges = false) {
+      const lane = lanes.get(keyOf(database, employeeId));
+      return Boolean(includeChanges && lane?.reconcileChanged) ||
+        (lane?.nextReconcileAt ?? Infinity) <= at.getTime();
+    },
+
+    markReconcileDue({ database, employeeId }) {
+      const lane = laneOf(database, employeeId);
+      lane.nextReconcileAt ??= now().getTime();
+      lane.reconcileChanged = true;
+    },
+
+    async reconcile({ database, employeeId }, options) {
       const lane = laneOf(database, employeeId);
       return laneTask(lane, async (): Promise<ReconcileResult> => {
         const summary: ReconcileResult = { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0 };
         metricsState.reconcile.runs += 1;
         metricsState.reconcile.lastRunAt = now().toISOString();
         if (!started) return summary;
+        if (options?.trackDue) lane.nextReconcileAt = now().getTime();
+        lane.reconciling = true;
         let session: TriggerSession;
         try {
           session = await inPersist(lane, () => ensureLaneSession(lane));
         } catch {
+          lane.reconciling = false;
           return summary;
         }
-        const [rows] = await session.query<[TriggerRow[]]>(
-          `SELECT id, status, payload_ref, chain_depth, reason, idempotency_key, run_id
-           FROM employee_trigger
-           WHERE employee = $employee
-             AND (
-               status = "pending"
-               OR (status INSIDE ["leased", "running"]
-                   AND (lease_expires_at = NONE OR lease_expires_at <= $now))
-             );`,
-          { employee: new StringRecordId(employeeId), now: now() },
-        );
-        summary.scanned = rows?.length ?? 0;
-        metricsState.reconcile.scanned += summary.scanned;
-        if (!rows || rows.length === 0) {
-          await housekeeping(lane);
-          return summary;
-        }
-        const release = await acquireWindowSlot();
-        const abort = new AbortController();
-        lane.windowAbort = abort;
-        lane.windowAbortReason = undefined;
-        lane.windowStartedAt = now().getTime();
-        const disarmWatchdog = armWindowWatchdog(lane);
-        try {
-          // 活跃窗口期互斥：本进程串行 + employee_window 跨进程守门。
-          const holder = await acquireWindow(session, employeeId).catch(() => null);
-          if (!holder) {
-            await housekeeping(lane);
+        const changed = options?.consumeChange && lane.reconcileChanged;
+        if (changed) lane.reconcileChanged = false;
+        let outcomes: Map<string, EnqueueResult> | undefined;
+        const recover = async () => {
+          const [rows] = await session.query<[TriggerRow[]]>(
+            `SELECT id, status, payload_ref, chain_depth, reason, idempotency_key, run_id
+             FROM employee_trigger
+             WHERE employee = $employee
+               AND (
+                 status = "pending"
+                 OR (status INSIDE ["leased", "running"]
+                     AND (lease_expires_at = NONE OR lease_expires_at <= $now))
+               );`,
+            { employee: new StringRecordId(employeeId), now: now() },
+          );
+          summary.scanned = rows?.length ?? 0;
+          metricsState.reconcile.scanned += summary.scanned;
+          if (!rows || rows.length === 0) {
             return summary;
           }
+          const release = await acquireWindowSlot();
+          const abort = new AbortController();
+          lane.windowAbort = abort;
+          lane.windowAbortReason = undefined;
+          lane.windowStartedAt = now().getTime();
+          const disarmWatchdog = armWindowWatchdog(lane);
           try {
-            const steps = { count: 0 };
-            for (const row of rows) {
-              if (!started || abort.signal.aborted) break;
-              const triggerId = String(row.id);
-              const claimed = await claimLease(session, triggerId);
-              if (!claimed) continue;
-              summary.reclaimed += 1;
-              metricsState.reconcile.reclaimed += 1;
-              await markWindowTrigger(session, employeeId, holder, triggerId);
-              if (await exhaustAttempts(lane, session, claimed)) {
-                summary.failed += 1;
-                continue;
-              }
-              const reason = typeof claimed.reason === "string" ? claimed.reason : "";
-              const idempotencyKey =
-                typeof claimed.idempotency_key === "string" ? claimed.idempotency_key : triggerId;
-              const envelope = envelopeOf(claimed, { database, employeeId, reason, idempotencyKey });
-              try {
-                const driving = driveRun(session, claimed, envelope, lane, steps, abort.signal);
-                driving.catch(() => undefined);
-                const outcome = await Promise.race([driving, abortedOutcome(lane, abort.signal)]);
-                if (abort.signal.aborted) {
-                  const reason = lane.windowAbortReason ?? "window-aborted";
-                  metricsState.windows.aborted += 1;
+            // 活跃窗口期互斥：本进程串行 + employee_window 跨进程守门。
+            const holder = await acquireWindow(session, employeeId).catch(() => null);
+            if (!holder) {
+              return summary;
+            }
+            try {
+              const steps = { count: 0 };
+              for (const row of rows) {
+                if (!started || abort.signal.aborted) break;
+                const triggerId = String(row.id);
+                const claimed = await claimLease(session, triggerId);
+                if (!claimed) continue;
+                summary.reclaimed += 1;
+                metricsState.reconcile.reclaimed += 1;
+                await markWindowTrigger(session, employeeId, holder, triggerId);
+                if (await exhaustAttempts(lane, session, claimed)) {
                   summary.failed += 1;
-                  settleWaiter(lane, triggerId, { outcome: "failed", triggerId, error: reason });
-                  await clearTriggerLease(session, triggerId);
+                  if (outcomes?.has(triggerId)) outcomes.set(triggerId, { outcome: "failed", triggerId, error: "attempts-exhausted" });
+                  continue;
+                }
+                const reason = typeof claimed.reason === "string" ? claimed.reason : "";
+                const idempotencyKey =
+                  typeof claimed.idempotency_key === "string" ? claimed.idempotency_key : triggerId;
+                const envelope = envelopeOf(claimed, { database, employeeId, reason, idempotencyKey });
+                try {
+                  const driving = driveRun(session, claimed, envelope, lane, steps, abort.signal);
+                  driving.catch(() => undefined);
+                  const outcome = await Promise.race([driving, abortedOutcome(lane, abort.signal)]);
+                  if (abort.signal.aborted) {
+                    const reason = lane.windowAbortReason ?? "window-aborted";
+                    metricsState.windows.aborted += 1;
+                    summary.failed += 1;
+                    if (outcomes?.has(triggerId)) outcomes.set(triggerId, { outcome: "failed", triggerId, error: reason });
+                    settleWaiter(lane, triggerId, { outcome: "failed", triggerId, error: reason });
+                    await clearTriggerLease(session, triggerId);
+                    break;
+                  }
+                  if (outcome.outcome === "completed") summary.completed += 1;
+                  else if (outcome.outcome === "waiting") summary.waiting += 1;
+                  else summary.failed += 1;
+                  if (outcomes?.has(triggerId)) outcomes.set(triggerId, outcome);
+                  settleWaiter(lane, triggerId, outcome);
+                } catch (cause) {
+                  summary.failed += 1;
+                  const outcome = {
+                    outcome: "failed",
+                    triggerId,
+                    error: normalizeDeliveryError(errorMessage(cause)),
+                  } as const;
+                  if (outcomes?.has(triggerId)) outcomes.set(triggerId, outcome);
+                  settleWaiter(lane, triggerId, outcome);
                   break;
                 }
-                if (outcome.outcome === "completed") summary.completed += 1;
-                else if (outcome.outcome === "waiting") summary.waiting += 1;
-                else summary.failed += 1;
-                settleWaiter(lane, triggerId, outcome);
-              } catch (cause) {
-                summary.failed += 1;
-                settleWaiter(lane, triggerId, {
-                  outcome: "failed",
-                  triggerId,
-                  error: normalizeDeliveryError(errorMessage(cause)),
-                });
-                break;
               }
+              await sweepWaiters(lane, session);
+            } finally {
+              await releaseWindow(session, employeeId, holder).catch(() => undefined);
             }
-            await sweepWaiters(lane, session);
           } finally {
-            await releaseWindow(session, employeeId, holder).catch(() => undefined);
+            disarmWatchdog();
+            lane.windowAbort = undefined;
+            lane.windowAbortReason = undefined;
+            lane.windowStartedAt = undefined;
+            release();
           }
+          return summary;
+        };
+        try {
+          if (options?.discover) {
+            const deliveries = await options.discover(session);
+            outcomes = await inPersist(lane, () => persistDiscovered(session, lane, deliveries));
+          }
+          return await recover();
+        } catch (cause) {
+          if (changed) lane.reconcileChanged = true;
+          throw cause;
         } finally {
-          disarmWatchdog();
-          lane.windowAbort = undefined;
-          lane.windowAbortReason = undefined;
-          lane.windowStartedAt = undefined;
-          release();
+          if (outcomes) summary.deliveries = [...outcomes.values()];
+          lane.reconciling = false;
           await housekeeping(lane);
         }
-        return summary;
       });
     },
 

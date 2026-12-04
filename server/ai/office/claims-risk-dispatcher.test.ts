@@ -5,7 +5,7 @@ import {
   ensureClaimsRiskEmployee,
   listClaimsRiskEmployees,
   registerClaimsRiskHandler,
-  runClaimsRiskReminderDispatch,
+  createClaimsRiskReconcileTick,
   type ClaimsRiskTriggerQueue,
   type RootEmployeeProvisioningSession,
 } from "./claims-risk-dispatcher";
@@ -25,12 +25,13 @@ function fakeQueue(
   return {
     deliveries,
     queue: {
-      async enqueue(delivery: TriggerDelivery) {
-        deliveries.push(delivery);
-        return respond(delivery);
+      isReconcileDue() {
+        return false;
       },
-      async reconcile() {
-        return { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0 };
+      async reconcile(_target, options) {
+        const discovered = await options?.discover?.({ query: async () => { throw new Error("unexpected query"); } }) ?? [];
+        deliveries.push(...discovered);
+        return { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0, deliveries: await Promise.all(discovered.map(respond)) };
       },
     },
   };
@@ -139,14 +140,14 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
       outcome: "completed",
       triggerId: "employee_trigger:t1",
     }));
-    const result = await runClaimsRiskReminderDispatch({
+    const result = await createClaimsRiskReconcileTick({
       now: () => new Date("2026-09-30T01:00:00.000Z"),
       listEmployees: async () => [
         { database: "ws_alpha", employeeId: "user:claims_risk_reminder" },
         { database: "ws_beta", employeeId: "user:claims_risk_reminder" },
       ],
       triggerRuntime: queue,
-    });
+    })();
 
     expect(result).toEqual({ targets: 2, completed: 2, coalesced: 0, failed: 0 });
     expect(deliveries).toEqual([
@@ -174,11 +175,11 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
       outcome: "coalesced",
       triggerId: "employee_trigger:t1",
     }));
-    const result = await runClaimsRiskReminderDispatch({
+    const result = await createClaimsRiskReconcileTick({
       now: () => new Date("2026-09-30T01:00:00.000Z"),
       listEmployees: async () => [{ database: "ws_alpha", employeeId: "user:claims_risk_reminder" }],
       triggerRuntime: queue,
-    });
+    })();
     expect(result).toEqual({ targets: 1, completed: 0, coalesced: 1, failed: 0 });
   });
 
@@ -187,14 +188,14 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
       if (delivery.database === "ws_bad") throw new Error("employee-trigger-runtime-stopped");
       return { outcome: "failed", error: "no such employee" };
     });
-    const result = await runClaimsRiskReminderDispatch({
+    const result = await createClaimsRiskReconcileTick({
       now: () => new Date("2026-09-30T01:00:00.000Z"),
       listEmployees: async () => [
         { database: "ws_bad", employeeId: "user:claims_risk_reminder" },
         { database: "ws_ok", employeeId: "user:claims_risk_reminder" },
       ],
       triggerRuntime: queue,
-    });
+    })();
     expect(result).toEqual({ targets: 2, completed: 0, coalesced: 0, failed: 2 });
   });
 

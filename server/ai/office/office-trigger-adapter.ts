@@ -8,7 +8,7 @@ import {
   resolveWorkspaceBySlug,
 } from "./employee-service";
 import type { EmployeeLifecycle } from "./employee-lifecycle";
-import type { EmployeeTriggerRuntime } from "./employee-trigger-runtime";
+import type { EmployeeTriggerRuntime, TriggerDelivery, TriggerSession } from "./employee-trigger-runtime";
 import {
   OFFICE_BOOTSTRAP_REASON,
   OFFICE_REQUEST_REASON,
@@ -33,8 +33,7 @@ import { OFFICE_META_ID } from "./office-domain";
  *   补投缺失触发并回收孤儿执行窗口，关闭"事件在 LIVE/投递间隙丢失"的缝。
  *
  * 边界：本模块不做 SIGNIN、不建会话池、不管租约/重试/预算——全部交给
- * EmployeeTriggerRuntime；root 只用于控制面枚举（workspace 索引、任务扫描），
- * 业务写一律发生在员工自身会话里。
+ * EmployeeTriggerRuntime；root 只枚举 workspace 与在岗员工，领域补扫使用员工会话。
  */
 
 export type Queryable = {
@@ -62,7 +61,7 @@ export function officeManagerEmployeeId(database: string): string {
 
 export type OfficeBootstrapDeps = {
   lifecycle: EmployeeLifecycle;
-  triggerRuntime: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
+  triggerRuntime: OfficeDispatchRuntime;
   resolveWorkspace(slug: string): Promise<{ dbName: string } | null>;
   /** 调用者会话（读 office_meta 前置校验 + 置 active）；生产 = createCallerSession。 */
   callerSession(database: string, rawToken: string): Promise<ClosableQueryable>;
@@ -158,6 +157,7 @@ export async function bootstrapOffice(
 
     registerProjectManagerHandlers(deps.triggerRuntime);
     deps.triggerRuntime.start();
+    deps.triggerRuntime.markReconcileDue({ database, employeeId: provisioned.employee.id });
     const result = await deps.triggerRuntime.enqueue({
       database,
       employeeId: provisioned.employee.id,
@@ -205,13 +205,16 @@ export type OfficeTaskDispatch = {
   taskId: string;
 };
 
+type OfficeDispatchRuntime = Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler" | "markReconcileDue">;
+
 /** 把"任务落到某员工名下"翻译成通用触发；返回 runtime 的终态。 */
 export async function notifyOfficeTask(
-  runtime: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">,
+  runtime: OfficeDispatchRuntime,
   input: OfficeTaskDispatch,
 ) {
   registerProjectManagerHandlers(runtime);
   runtime.start();
+  runtime.markReconcileDue({ database: input.database, employeeId: input.assigneeId });
   return runtime.enqueue({
     database: input.database,
     employeeId: input.assigneeId,
@@ -229,11 +232,12 @@ export async function notifyOfficeTask(
  * 同一通知的重复唤醒（重复点击、重试、reconcile 补投）都收敛到同一触发。
  */
 export async function notifyOfficeRequestResolved(
-  runtime: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">,
+  runtime: OfficeDispatchRuntime,
   input: { database: string; notificationId: string; employeeId: string },
 ) {
   registerProjectManagerHandlers(runtime);
   runtime.start();
+  runtime.markReconcileDue(input);
   return runtime.enqueue({
     database: input.database,
     employeeId: input.employeeId,
@@ -245,7 +249,7 @@ export async function notifyOfficeRequestResolved(
 }
 
 export type OfficeRequestWakeDeps = {
-  triggerRuntime: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
+  triggerRuntime: OfficeDispatchRuntime;
   resolveWorkspace(slug: string): Promise<{ dbName: string } | null>;
   /** 调用者会话：读通知时被表权限天然限定为收件人/admin 可见。 */
   callerSession(database: string, rawToken: string): Promise<ClosableQueryable>;
@@ -323,7 +327,7 @@ export async function wakeResolvedOfficeRequest(
 // 幂等投递（office-task:<taskId> 键恒定），不产生业务写。
 
 export type OfficeTaskDispatchDeps = {
-  triggerRuntime: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
+  triggerRuntime: OfficeDispatchRuntime;
   resolveWorkspace(slug: string): Promise<{ dbName: string } | null>;
   /** 调用者会话：读任务行（admin scope 由路由层先行把关）。 */
   callerSession(database: string, rawToken: string): Promise<ClosableQueryable>;
@@ -435,113 +439,122 @@ export type OfficeReconcileResult = {
   failed: number;
 };
 
-/**
- * 单 workspace 的领域 reconciliation（root 只做控制面读）：
- * 1. office_meta 缺 goal/primary_contact → 该 workspace 尚未 onboarding，跳过；
- * 2. PM 记录存在且 active → 回收其孤儿触发 + 补投 bootstrap 触发（同幂等键，
- *    已完成即 coalesced）；
- * 3. 扫所有"分给 active 虚拟员工且未终态"的任务 → 按 office-task:<id> 幂等补投。
- */
 function isMissingOfficeMetaTable(cause: unknown): boolean {
   const message = cause instanceof Error ? cause.message : String(cause);
   return message.includes("'office_meta'") && message.includes("does not exist");
+}
+
+async function discoverOfficeDeliveries(
+  session: TriggerSession,
+  database: string,
+  employeeId: string,
+): Promise<TriggerDelivery[]> {
+  let metaRows: { goal?: unknown; primary_contact?: unknown }[] | undefined;
+  try {
+    [metaRows] = await session.query<[{ goal?: unknown; primary_contact?: unknown }[]]>(
+      `SELECT goal, primary_contact FROM ${OFFICE_META_ID};`,
+    );
+  } catch (cause) {
+    // schema 尚未迁移到办公室领域的 workspace 没有 office_meta 表：视为未开办，不算失败。
+    if (isMissingOfficeMetaTable(cause)) return [];
+    throw cause;
+  }
+  const meta = metaRows?.[0];
+  const ready =
+    typeof meta?.goal === "string" && meta.goal.trim() !== "" && meta.primary_contact != null;
+  if (!ready) return [];
+
+  const deliveries: TriggerDelivery[] = [];
+  if (employeeId === officeManagerEmployeeId(database)) {
+    deliveries.push({
+      database,
+      employeeId,
+      reason: OFFICE_BOOTSTRAP_REASON,
+      payloadRef: OFFICE_META_ID,
+      chainDepth: 0,
+      idempotencyKey: OFFICE_BOOTSTRAP_KEY,
+    });
+  }
+
+  const employee = new StringRecordId(employeeId);
+  const [tasks, resolved] = await session.query<[{ id?: unknown }[], { id?: unknown }[]]>(
+    `SELECT id FROM office_task
+      WHERE status INSIDE ["open", "in_progress", "blocked"]
+        AND assignee = $employee;
+     SELECT id FROM user_notification
+      WHERE purpose = "office-request" AND resolved_at != NONE
+        AND from_employee = $employee;`,
+    { employee },
+  );
+  for (const row of tasks ?? []) {
+    if (row.id == null) continue;
+    const taskId = String(row.id);
+    deliveries.push({
+      database,
+      employeeId,
+      reason: OFFICE_TASK_REASON,
+      payloadRef: taskId,
+      chainDepth: 0,
+      idempotencyKey: officeTaskTriggerKey(taskId),
+    });
+  }
+
+  for (const row of resolved ?? []) {
+    if (row.id == null) continue;
+    const notificationId = String(row.id);
+    deliveries.push({
+      database,
+      employeeId,
+      reason: OFFICE_REQUEST_REASON,
+      payloadRef: notificationId,
+      chainDepth: 0,
+      idempotencyKey: officeRequestTriggerKey(notificationId),
+    });
+  }
+  return deliveries;
 }
 
 export async function reconcileOfficeWorkspace(deps: {
   runtime: EmployeeTriggerRuntime;
   root: Queryable;
   database: string;
+  dueAt?: Date;
+  onError?: (cause: unknown) => void;
 }): Promise<OfficeReconcileResult> {
-  const { runtime, root, database } = deps;
-  const summary: OfficeReconcileResult = {
-    database,
-    employees: 0,
-    dispatched: 0,
-    coalesced: 0,
-    failed: 0,
-  };
-
-  let metaRows: { goal?: unknown; primary_contact?: unknown }[] | undefined;
-  try {
-    [metaRows] = await root.query<[{ goal?: unknown; primary_contact?: unknown }[]]>(
-      `SELECT goal, primary_contact FROM ${OFFICE_META_ID};`,
-    );
-  } catch (cause) {
-    // schema 尚未迁移到办公室领域的 workspace 没有 office_meta 表：视为未开办，不算失败。
-    if (isMissingOfficeMetaTable(cause)) return summary;
-    throw cause;
-  }
-  const meta = metaRows?.[0];
-  const ready =
-    typeof meta?.goal === "string" && meta.goal.trim() !== "" && meta.primary_contact != null;
-  if (!ready) return summary;
-
-  const [employees] = await root.query<[{ id?: unknown }[]]>(
+  const { runtime, root, database, dueAt, onError } = deps;
+  const [rows] = await root.query<[{ id?: unknown }[]]>(
     `SELECT id FROM user WHERE kind = "virtual" AND virtual_profile.status = "active";`,
   );
-  const activeEmployees = (employees ?? [])
-    .map((row) => (row.id == null ? "" : String(row.id)))
-    .filter(Boolean);
-  summary.employees = activeEmployees.length;
-
-  const managerId = officeManagerEmployeeId(database);
-  if (activeEmployees.includes(managerId)) {
-    await runtime.reconcile({ database, employeeId: managerId }).catch(() => undefined);
-    const boot = await runtime
-      .enqueue({
-        database,
-        employeeId: managerId,
-        reason: OFFICE_BOOTSTRAP_REASON,
-        payloadRef: OFFICE_META_ID,
-        chainDepth: 0,
-        idempotencyKey: OFFICE_BOOTSTRAP_KEY,
-      })
-      .catch(() => null);
-    if (boot?.outcome === "completed" || boot?.outcome === "waiting") summary.dispatched += 1;
-    else if (boot?.outcome === "coalesced") summary.coalesced += 1;
-    else summary.failed += 1;
-  }
-
-  const [tasks] = await root.query<[{ id?: unknown; assignee?: unknown }[]]>(
-    `SELECT id, assignee FROM office_task
-      WHERE status INSIDE ["open", "in_progress", "blocked"]
-        AND assignee.kind = "virtual"
-        AND assignee.virtual_profile.status = "active";`,
-  );
-  for (const row of tasks ?? []) {
-    const taskId = row.id == null ? "" : String(row.id);
-    const assignee = row.assignee == null ? "" : String(row.assignee);
-    if (!taskId || !assignee) continue;
-    // 同键已完成的投递返回 coalesced，不产生重复执行。
-    const result = await notifyOfficeTask(runtime, { database, assigneeId: assignee, taskId })
-      .catch(() => null);
-    if (!result) summary.failed += 1;
-    else if (result.outcome === "completed" || result.outcome === "waiting") summary.dispatched += 1;
-    else if (result.outcome === "coalesced") summary.coalesced += 1;
-    else summary.failed += 1;
-    await runtime.reconcile({ database, employeeId: assignee }).catch(() => undefined);
-  }
-
-  // VO03 补投缝：resolution 已落库但唤醒丢失（浏览器/服务在提交与投递间崩溃）
-  // 的 office-request——同幂等键再投，已完成即 coalesced，收件人不需要重新回答。
-  const [resolved] = await root.query<[{ id?: unknown; from_employee?: unknown }[]]>(
-    `SELECT id, from_employee FROM user_notification
-      WHERE purpose = "office-request" AND resolved_at != NONE
-        AND from_employee.kind = "virtual";`,
-  );
-  for (const row of resolved ?? []) {
-    const notificationId = row.id == null ? "" : String(row.id);
-    const employee = row.from_employee == null ? "" : String(row.from_employee);
-    if (!notificationId || !employee) continue;
-    const result = await notifyOfficeRequestResolved(runtime, {
-      database,
-      notificationId,
-      employeeId: employee,
-    }).catch(() => null);
-    if (!result) summary.failed += 1;
-    else if (result.outcome === "completed" || result.outcome === "waiting") summary.dispatched += 1;
-    else if (result.outcome === "coalesced") summary.coalesced += 1;
-    else summary.failed += 1;
+  const employees = new Set((rows ?? []).flatMap((row) => row.id == null ? [] : [String(row.id)]));
+  const summary = { database, employees: employees.size, dispatched: 0, coalesced: 0, failed: 0 };
+  registerProjectManagerHandlers(runtime);
+  runtime.start();
+  for (const employeeId of employees) {
+    const target = { database, employeeId };
+    if (dueAt && !runtime.isReconcileDue(target, dueAt, true)) continue;
+    const result = await runtime.reconcile(target, {
+      trackDue: true,
+      consumeChange: true,
+      discover: (session) => discoverOfficeDeliveries(session, database, employeeId),
+    }).catch((cause) => {
+      if (!onError) throw cause;
+      onError(cause);
+      runtime.markReconcileDue(target);
+      return null;
+    });
+    if (!result) {
+      summary.failed += 1;
+      continue;
+    }
+    if (!result.deliveries) summary.failed += 1;
+    for (const delivery of result.deliveries ?? []) {
+      if (delivery.outcome === "completed" || delivery.outcome === "waiting") summary.dispatched += 1;
+      else if (delivery.outcome === "coalesced") summary.coalesced += 1;
+      else {
+        summary.failed += 1;
+        if (!delivery.triggerId) runtime.markReconcileDue(target);
+      }
+    }
   }
   return summary;
 }
@@ -558,19 +571,20 @@ async function listActiveWorkspaceDatabases(): Promise<string[]> {
 
 export type OfficeReconcilerHandle = { stop(): Promise<void> };
 
+type OfficeReconcilerDeps = {
+  intervalMs?: number;
+  now?: () => Date;
+  triggerRuntime?: EmployeeTriggerRuntime;
+  listDatabases?: () => Promise<string[]>;
+  rootSession?: (database: string) => Promise<Queryable>;
+  onError?: (database: string, cause: unknown) => void;
+};
+
 /**
  * 生产周期 reconciliation：扫所有 active workspace 补投缺失触发、回收孤儿窗口。
  * 失败只记日志不抛出——下一轮 tick 继续收敛。
  */
-export function startOfficeReconciler(
-  deps: {
-    intervalMs?: number;
-    triggerRuntime?: EmployeeTriggerRuntime;
-    listDatabases?: () => Promise<string[]>;
-    rootSession?: (database: string) => Promise<Queryable>;
-    onError?: (database: string, cause: unknown) => void;
-  } = {},
-): OfficeReconcilerHandle {
+export function createOfficeReconcileTick(deps: OfficeReconcilerDeps = {}): () => Promise<void> {
   const runtime = deps.triggerRuntime ?? getEmployeeTriggerRuntime();
   registerProjectManagerHandlers(runtime);
   runtime.start();
@@ -584,19 +598,38 @@ export function startOfficeReconciler(
         message: cause instanceof Error ? cause.message : String(cause),
       }));
 
+  let nextFullAt = -Infinity;
+  return async () => {
+    const databases = new Set(await listDatabases());
+    const now = (deps.now ?? (() => new Date()))();
+    const full = now.getTime() >= nextFullAt;
+    if (full) nextFullAt = now.getTime() + 10 * 60_000;
+    for (const database of databases) {
+      try {
+        await reconcileOfficeWorkspace({
+          runtime, root: await rootSession(database), database, dueAt: full ? undefined : now,
+          onError: (cause) => onError(database, cause),
+        });
+      } catch (cause) {
+        onError(database, cause);
+      }
+    }
+  };
+}
+
+export function startOfficeReconciler(deps: OfficeReconcilerDeps = {}): OfficeReconcilerHandle {
+  const reconcile = createOfficeReconcileTick(deps);
   let running: Promise<unknown> | null = null;
   const tick = () => {
     if (running) return;
-    running = (async () => {
-      for (const database of await listDatabases()) {
-        await reconcileOfficeWorkspace({
-          runtime,
-          root: await rootSession(database),
-          database,
-        }).catch((cause) => onError(database, cause));
-      }
-    })()
-      .catch((cause) => onError("_system", cause))
+    running = reconcile()
+      .catch((cause) => {
+        if (deps.onError) deps.onError("_system", cause);
+        else console.warn("[office] reconcile failed", {
+          database: "_system",
+          message: cause instanceof Error ? cause.message : String(cause),
+        });
+      })
       .finally(() => {
         running = null;
       });
