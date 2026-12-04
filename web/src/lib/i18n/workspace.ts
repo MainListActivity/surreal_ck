@@ -1,0 +1,68 @@
+import { localeTag, messageScope, type Locale } from "./locale";
+import { workspaceZh, type WorkspaceMessages } from "./workspace.zh";
+
+export const workspaceCatalog = messageScope(
+  workspaceZh,
+  () => import("./workspace.en").then(({ workspaceEn }) => workspaceEn),
+);
+
+type WorkspaceErrorKey = keyof WorkspaceMessages["errors"];
+export type WorkspaceIssue = {
+  key: WorkspaceErrorKey;
+  detail?: string;
+  englishKey?: WorkspaceErrorKey;
+};
+
+export function workspaceError(key: WorkspaceErrorKey, error: unknown): WorkspaceIssue {
+  return { key, detail: error instanceof Error ? error.message : undefined };
+}
+
+const trialErrors = new Map<string, WorkspaceErrorKey>([
+  ["trial-forbidden", "trialForbidden"],
+  ["trial-expired", "trialExpired"],
+  ["trial-offer-changed", "trialOfferChanged"],
+  ["trial-request-conflict", "trialRequestConflict"],
+  ["trial-already-started", "trialAlreadyStarted"],
+  ["trial-slug-conflict", "trialSlugConflict"],
+  ["trial-input-invalid", "trialInputInvalid"],
+  ["trial-not-configured", "previewFailed"],
+  ["trial-configuration-invalid", "previewFailed"],
+  ["trial-capacity-invalid", "previewFailed"],
+]);
+
+export function trialStartIssue(code: string, detail?: string): WorkspaceIssue {
+  return { key: "startFailed", detail, englishKey: trialErrors.get(code) };
+}
+
+export function issueText({ key, detail, englishKey }: WorkspaceIssue, language: Locale, messages: WorkspaceMessages): string {
+  return language === "zh" ? detail ?? messages.errors[key] : messages.errors[englishKey ?? key];
+}
+
+export function trialFormat(language: Locale) {
+  const tag = localeTag(language);
+  const datetime = new Intl.DateTimeFormat(tag, {
+    year: "numeric", month: "short", day: "numeric",
+    hour: "numeric", minute: "2-digit", timeZone: "UTC", timeZoneName: "short",
+  });
+  const number = new Intl.NumberFormat(tag);
+  const list = new Intl.ListFormat(tag);
+  return {
+    datetime: (value: string) => {
+      const time = Date.parse(value);
+      return language === "zh" || !Number.isFinite(time) ? value : datetime.format(time);
+    },
+    number: (value: number) => language === "zh" ? String(value) : number.format(value),
+    list: (values: string[]) => language === "zh" ? values.join("、") : list.format(values),
+  };
+}
+
+export function trialExclusion(value: string, messages: WorkspaceMessages): string {
+  for (const key of ["speciality", "max", "autoBilling"] as const) {
+    if (workspaceZh.exclusions[key] === value) return messages.exclusions[key];
+  }
+  return value;
+}
+
+export function trialExpiryNotice(value: string, messages: WorkspaceMessages): string {
+  return value === workspaceZh.expiryNotice ? messages.expiryNotice : value;
+}

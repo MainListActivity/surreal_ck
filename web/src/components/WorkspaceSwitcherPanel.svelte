@@ -2,6 +2,9 @@
   import { onMount } from "svelte";
   import { AlertCircle, Check, LoaderCircle, Plus } from "@lucide/svelte";
   import CreateWorkspaceDialog from "./CreateWorkspaceDialog.svelte";
+  import WorkspaceLanguagePicker from "./WorkspaceLanguagePicker.svelte";
+  import { localeTag } from "../lib/i18n/locale";
+  import { issueText, workspaceCatalog, workspaceError } from "../lib/i18n/workspace";
   import { getConnectionState } from "../lib/workspace-store.svelte";
   import { loadWorkspaces, switchWorkspace } from "../lib/switch-workspace.svelte";
   import {
@@ -26,6 +29,9 @@
   let panel = $state(initialSwitchWorkspacePanelState());
 
   const connectionState = $derived(getConnectionState());
+  const copy = $derived($workspaceCatalog.messages);
+  const language = $derived($workspaceCatalog.language);
+  const errorText = $derived(panel.error ? issueText(panel.error, language, copy) : "");
   const current = $derived(
     panel.workspaces.find((ws) => ws.dbName === panel.currentDbName) ?? null,
   );
@@ -49,7 +55,7 @@
     } catch (error) {
       publish({
         ...panel,
-        error: error instanceof Error ? error.message : "工作区列表加载失败",
+        error: workspaceError("listFailed", error),
       });
     }
   }
@@ -63,7 +69,7 @@
       publish({
         ...panel,
         switching: null,
-        error: error instanceof Error ? error.message : "切换失败",
+        error: workspaceError("switchFailed", error),
       });
     }
   }
@@ -80,25 +86,23 @@
     publish(await controller.handleCreated(panel));
   }
 
-  function roleLabel(role: "admin" | "participant"): string {
-    return role === "admin" ? "管理员" : "成员";
-  }
 </script>
 
-<section class="workspace-switcher-panel" class:open={panel.open} aria-label="切换工作区">
+<section class="workspace-switcher-panel" class:open={panel.open} lang={localeTag(language)} aria-label={copy.switchWorkspace}>
   <div class="panel-inner">
     <div class="panel-status">
       <span
         class="conn"
         data-state={connectionState}
         title={connectionState}
-        aria-label={`连接状态：${connectionState}`}
+        aria-label={copy.connection(connectionState)}
       ></span>
-      <span>{current?.name ?? "选择工作区"}</span>
+      <span class="current-workspace">{current?.name ?? copy.chooseWorkspace}</span>
+      {#if panel.open}<WorkspaceLanguagePicker />{/if}
     </div>
 
-    {#if panel.error}
-      <p class="error" role="alert"><AlertCircle size={14} />{panel.error}</p>
+    {#if errorText}
+      <p class="error" role="alert"><AlertCircle size={14} />{errorText}</p>
     {/if}
 
     <div class="workspace-list">
@@ -117,7 +121,7 @@
           </span>
           <span class="workspace-meta">
             <strong>{ws.name}</strong>
-            <small>{roleLabel(ws.role)}</small>
+            <small>{ws.role === "admin" ? copy.admin : copy.member}</small>
           </span>
           {#if panel.switching === ws.slug}
             <span class="spin" aria-hidden="true"><LoaderCircle size={14} /></span>
@@ -126,14 +130,14 @@
       {/each}
 
       {#if panel.workspaces.length === 0}
-        <p class="empty">暂无可用工作区</p>
+        <p class="empty">{copy.noWorkspace}</p>
       {/if}
     </div>
 
     {#if panel.canCreate}
       <button type="button" class="create-row" onclick={startCreate}>
         <Plus size={14} />
-        <span>新建工作区</span>
+        <span>{copy.newWorkspace}</span>
       </button>
     {/if}
   </div>
@@ -177,6 +181,12 @@
     flex-shrink: 0;
     border-radius: 50%;
     background: #98a2b3;
+  }
+
+  .current-workspace {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .conn[data-state="open"] {

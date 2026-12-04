@@ -1,31 +1,34 @@
 <script lang="ts">
   import { ArrowLeftRight, LogOut } from "@lucide/svelte";
   import { logout, switchAccount } from "../lib/auth";
+  import { localeTag } from "../lib/i18n/locale";
+  import { workspaceCatalog } from "../lib/i18n/workspace";
 
   let pending = $state(false);
-  let error = $state("");
+  let error = $state(false);
+  const copy = $derived($workspaceCatalog.messages);
 
   async function run(action: () => Promise<void>) {
     if (pending) return;
     pending = true;
-    error = "";
+    error = false;
     try {
       await action();
     } catch {
       pending = false;
-      error = "无法更改登录状态，请重试。";
+      error = true;
     }
   }
 </script>
 
-<div class="account-actions">
+<div class="account-actions" lang={localeTag($workspaceCatalog.language)}>
   <button type="button" disabled={pending} onclick={() => void run(switchAccount)}>
-    <ArrowLeftRight size={15} />切换账号
+    <ArrowLeftRight size={15} />{copy.switchAccount}
   </button>
   <button type="button" disabled={pending} onclick={() => void run(logout)}>
-    <LogOut size={15} />退出登录
+    <LogOut size={15} />{copy.logout}
   </button>
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if error}<p role="alert">{copy.accountError}</p>{/if}
 </div>
 
 <style>
