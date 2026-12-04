@@ -124,7 +124,7 @@ export async function readBundle(planFile: string, releaseKeyFile: string, order
     rcloneConfig: await Bun.file(resolve(dirname(planFile), plan.backup.rcloneConfigFile)).text(),
     recipientPem: await Bun.file(resolve(dirname(planFile), plan.backup.recipientFile)).text(),
   };
-  if (!backup.rcloneConfig.trim() || backup.rcloneConfig.length > 32_768 || !/^-----BEGIN CERTIFICATE-----/u.test(backup.recipientPem.trim())) {
+  if (!backup.rcloneConfig.trim() || backup.rcloneConfig.length > 32_768 || !backup.recipientPem.trim().startsWith("-----BEGIN CERTIFICATE-----")) {
     throw new DeliveryError("备份 rclone 配置或接收方证书无效。");
   }
   return { plan, release, license, directory, backup };

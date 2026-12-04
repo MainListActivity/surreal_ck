@@ -485,7 +485,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   evidenceJobs?.start();
   if (env.DEPLOYMENT_MODE === "self-host") {
     for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
-      base.use(path, c => c.notFound());
+      base.use(path, async c => c.notFound());
     }
   }
   base.use("*", requestLogger);

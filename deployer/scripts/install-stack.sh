@@ -56,6 +56,9 @@ render_secret_files() {
   { cat "$state/turnserver.base.conf"; printf 'static-auth-secret=%s\n' "$(cat "$state/turn-secret")"; } > "$state/turnserver.conf"
   # 容器内非 root 进程只需读取各自配置；目录本身仍为 0700。
   chmod 0644 "$state/livekit.yaml" "$state/turnserver.conf" "$state/Caddyfile"
+  if [[ -f "$state/config/idp-ca.pem" ]]; then
+    cat /etc/ssl/certs/ca-certificates.crt "$state/config/idp-ca.pem" > "$state/config/surrealdb-trust.pem"
+  fi
   for key in sck-byoc-backup.service sck-byoc-backup.timer; do
     install -m 0644 "$state/$key" "/etc/systemd/system/$key"
   done
@@ -102,7 +105,7 @@ PY
   make_secret evidence-key
   render_bundle_files
   compose config --quiet
-  compose up -d --pull never --no-build >/dev/null 2>&1
+  compose up -d --pull never --no-build </dev/null >/dev/null 2>&1
 fi
 
 trust=()
@@ -123,7 +126,8 @@ compose_images_match
 https "https://$app_domain/" | cmp -s "$state/web/index.html" -
 
 if [[ ! -e "$state/installed" ]]; then
-  compose run --rm -T --no-deps server bun --no-env-file run src/self-host/bootstrap.ts >/dev/null 2>&1
+  # 脚本经 stdin 送达远端 bash：子命令不得读取 stdin，否则会吞掉脚本剩余部分。
+  compose run --rm -T --no-deps server bun --no-env-file run src/self-host/bootstrap.ts </dev/null >/dev/null 2>&1
   # header 经过 stdin，不进入 curl 参数、进程日志或报告。
   printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/hook-secret")" |
     https -K - -G --data-urlencode "subject=$admin_subject" "https://$app_domain/api/internal/idp/default-scope" |

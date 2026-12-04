@@ -150,6 +150,13 @@ log-file=stdout
 `;
 }
 
+// 引擎拒绝访问私有地址：经 hostAliases 指到内网的 IdP 须连同地址一起放行。
+function idpNetTargets(d: Deployment): string[] {
+  const issuer = new URL(d.release.oidc.issuer);
+  const alias = d.plan.hostAliases[issuer.hostname];
+  return alias ? [issuer.host, alias] : [issuer.host];
+}
+
 function compose(d: Deployment): string {
   const extraHosts = Object.entries(d.plan.hostAliases).map(([name, ip]) => `${name}:${ip}`);
   const image = (name: typeof imageNames[number]) => ({ image: localTag(name, d.release.images[name].configDigest), pull_policy: "never" });
@@ -160,10 +167,14 @@ function compose(d: Deployment): string {
     services: {
       surrealdb: {
         ...image("surrealdb"), ...common, logging,
-        command: ["start", "--no-banner", "rocksdb:/data"],
+        // JWT access 从 IdP 拉取 JWKS：引擎网络能力只放行 IdP 主机。
+        command: ["start", "--no-banner", `--allow-net=${idpNetTargets(d).join(",")}`, "rocksdb:/data"],
         user: "0:0",
         env_file: ["./surrealdb.env"],
-        volumes: ["./rocksdb:/data"],
+        // 引擎按 SSL_CERT_FILE 校验 JWKS 的 TLS：自签 IdP CA 并入系统根证书（宿主机合成）。
+        ...(d.release.oidc.caPem
+          ? { environment: { SSL_CERT_FILE: "/etc/sck/trust.pem" }, volumes: ["./rocksdb:/data", "./config/surrealdb-trust.pem:/etc/sck/trust.pem:ro"] }
+          : { volumes: ["./rocksdb:/data"] }),
         healthcheck: { test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"], interval: "3s", timeout: "3s", retries: 40, start_period: "5s" },
       },
       server: {

@@ -34,6 +34,8 @@ test("安装前缀按 manifest digest 拉取、按配置 digest 标记，归档�
   const compose = Buffer.from(/put_file 'compose\.json' '([^']+)'/u.exec(prelude)?.[1] ?? "", "base64").toString();
   expect(JSON.parse(compose).services.server.image).toBe(localTag("server", hex(5)));
   expect(compose).toContain("o.idp.example:203.0.113.9");
+  // 引擎拉 JWKS：IdP 主机与其内网别名地址一并放行，且以 = 连写，避免吞掉存储路径参数。
+  expect(JSON.parse(compose).services.surrealdb.command).toEqual(["start", "--no-banner", "--allow-net=o.idp.example,203.0.113.9", "rocksdb:/data"]);
   // 激活链接只交给运营方，不进入客户主机。
   expect(prelude).not.toContain("ACTIVATION");
 });
