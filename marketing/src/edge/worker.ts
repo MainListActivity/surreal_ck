@@ -10,7 +10,7 @@
  * 注意：Workers 运行时只接受处理函数作为入口模块的导出，本文件只能有默认导出；
  * 规则放在 ./routing.ts。
  */
-import { ENGLISH_HOME_READY, languageDecision, redirectFor, requestRegion, type CfRequest } from "./routing";
+import { ENGLISH_HOME_READY, languageDecision, redirectFor, regionDecision, type CfRequest } from "./routing";
 
 interface ElementLike {
   setAttribute(name: string, value: string): void;
@@ -45,7 +45,7 @@ const worker = {
     const response = await env.ASSETS.fetch(request);
     if (!(response.headers.get("content-type") ?? "").includes("text/html")) return response;
 
-    const region = requestRegion(request);
+    const { region, setCookie } = regionDecision(request, url.searchParams);
     const transformed = new HTMLRewriter()
       .on("html", { element(element) { element.setAttribute("data-site-region", region); } })
       .transform(response);
@@ -54,6 +54,7 @@ const worker = {
     headers.set("vary", "accept-language, cookie");
     headers.set("cache-control", "private, no-cache");
     if (language.setCookie) headers.append("set-cookie", language.setCookie);
+    if (setCookie) headers.append("set-cookie", setCookie);
     return new Response(transformed.body, { status: transformed.status, statusText: transformed.statusText, headers });
   },
 };
