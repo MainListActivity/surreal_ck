@@ -1,0 +1,90 @@
+import type { DeliveryCredentialVault } from "./delivery-credential-vault";
+import {
+  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, paddleTransactionId, uploadToken,
+  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryState,
+} from "./delivery-order";
+
+/** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
+export type DeliveryControlClient = {
+  claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
+  renew(orderId: string, leaseId: string): Promise<boolean>;
+  checkpoint(orderId: string, leaseId: string, result: CheckpointResult): Promise<DeliveryState | null>;
+  authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
+  acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
+  retainCredential(orderId: string, credentialId: string): Promise<boolean>;
+};
+
+export function createDeliveryControlClient(options: {
+  baseUrl: string;
+  token: string;
+  fetch?: typeof fetch;
+}): DeliveryControlClient {
+  const send = async <K extends keyof DeliveryControlResponses>(path: string, body: unknown): Promise<DeliveryControlResponses[K]> => {
+    const response = await (options.fetch ?? fetch)(new URL(path, options.baseUrl), {
+      method: "POST",
+      headers: { Authorization: `Bearer ${options.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
+    return response.json() as Promise<DeliveryControlResponses[K]>;
+  };
+  return {
+    claim: async (input = {}) => (await send<"claim">(deliveryControlPaths.claim, input)).lease,
+    renew: async (orderId, leaseId) => (await send<"renew">(deliveryControlPaths.renew(orderId), { leaseId })).renewed,
+    checkpoint: async (orderId, leaseId, result) =>
+      (await send<"checkpoint">(deliveryControlPaths.checkpoint(orderId), { leaseId, result })).state,
+    authorizeUpload: async (orderId, credentialId, token) =>
+      (await send<"authorizeUpload">(deliveryControlPaths.authorizeUpload(orderId), { credentialId, token })).deadline,
+    acceptUpload: async (orderId, credentialId, token) =>
+      (await send<"acceptUpload">(deliveryControlPaths.acceptUpload(orderId), { credentialId, token })).accepted,
+    retainCredential: async (orderId, credentialId) =>
+      (await send<"retainCredential">(deliveryControlPaths.retainCredential(orderId), { credentialId })).retain,
+  };
+}
+
+const ROUTE = /^\/credentials\/(txn_[a-z0-9]{26})\/([0-9a-f-]{36})(\/recipient)?$/u;
+
+/**
+ * 交付服务的凭证上传入口（标准 fetch handler，交付服务进程挂载）。浏览器先取收件人公钥，
+ * 本地用 age 加密后 PUT 密文；上传令牌由订单控制面核验，本服务不记录请求体。
+ */
+export function createDeliveryUploadHandler(options: {
+  vault: DeliveryCredentialVault;
+  control: Pick<DeliveryControlClient, "authorizeUpload" | "acceptUpload">;
+  allowedOrigin: string;
+}): (request: Request) => Promise<Response> {
+  const cors = {
+    "Access-Control-Allow-Origin": options.allowedOrigin,
+    "Access-Control-Allow-Methods": "POST, PUT",
+    "Access-Control-Allow-Headers": "Authorization, Content-Type",
+    "Access-Control-Max-Age": "600",
+    Vary: "Origin",
+    "Cache-Control": "no-store",
+  };
+  const reply = (status: number, body?: unknown) => body === undefined
+    ? new Response(null, { status, headers: cors })
+    : Response.json(body, { status, headers: cors });
+
+  return async (request) => {
+    const match = ROUTE.exec(new URL(request.url).pathname);
+    if (!match) return reply(404);
+    if (request.method === "OPTIONS") return reply(204);
+    const [, orderId, credentialId, recipientPath] = match;
+    const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
+    if (!paddleTransactionId.safeParse(orderId).success || !deliveryId.safeParse(credentialId).success
+      || !uploadToken.safeParse(token).success || !token) return reply(401);
+    const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
+    if (!deadline) return reply(401);
+
+    if (recipientPath && request.method === "POST") {
+      return reply(200, { recipient: await options.vault.recipient(orderId, credentialId, deadline) });
+    }
+    if (recipientPath || request.method !== "PUT") return reply(405);
+    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return reply(413);
+    const ciphertext = new Uint8Array(await request.arrayBuffer());
+    if (!await options.vault.store(orderId, credentialId, ciphertext)) return reply(400);
+    if (await options.control.acceptUpload(orderId, credentialId, token)) return reply(204);
+    await options.vault.erase(credentialId);
+    return reply(409);
+  };
+}
