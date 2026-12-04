@@ -1,3 +1,4 @@
+import { meetingZh } from "../i18n/meeting.zh";
 import { meetingErrorCode } from "./rpc";
 import { MEETING_V2_TIMEOUT_MS } from "./v2";
 
@@ -77,27 +78,21 @@ export async function loadMeetingAvailability(probes: MeetingAvailabilityProbes)
   return { daily, guest, sfu: sfu.state, roster: roster !== "checking" ? roster : sfu.state === "disabled" ? "disabled" : "unknown", maxSeats: sfu.maxSeats };
 }
 
-const HOW_TO_ENABLE = "请联系工作区管理员向平台运营申请开通会议能力后再试";
-
-export const MEETING_DISABLED_REASON = {
-  daily: `当前工作区尚未启用会议能力，暂不能发起会议。${HOW_TO_ENABLE}`,
-  guest: `当前工作区尚未启用访客会议，暂不能创建可邀请访客的会议。${HOW_TO_ENABLE}`,
-  roster: `当前工作区尚未启用名册会议（需开通 SFU 会议服务）。${HOW_TO_ENABLE}`,
-} as const;
+export const MEETING_DISABLED_REASON = meetingZh.feedback.disabled;
 
 export type MeetingAvailabilityNotice = { tone: "info" | "warning"; lines: string[] };
 
 /** 首屏能力提示；全部可用时返回 null。 */
-export function meetingAvailabilityNotice(value: MeetingAvailability, isAdmin: boolean): MeetingAvailabilityNotice | null {
+export function meetingAvailabilityNotice(value: MeetingAvailability, isAdmin: boolean, copy = meetingZh.feedback): MeetingAvailabilityNotice | null {
   const states = [value.daily, value.guest, ...(isAdmin ? [value.roster] : [])];
-  if (states.some((state) => state === "checking")) return { tone: "info", lines: ["正在检查当前工作区的会议能力…"] };
+  if (states.some((state) => state === "checking")) return { tone: "info", lines: [copy.checking] };
   const lines: string[] = [];
-  if (value.daily === "disabled") lines.push(MEETING_DISABLED_REASON.daily);
-  if (value.guest === "disabled") lines.push(MEETING_DISABLED_REASON.guest);
-  if (isAdmin && value.roster === "disabled") lines.push(MEETING_DISABLED_REASON.roster);
+  if (value.daily === "disabled") lines.push(copy.disabled.daily);
+  if (value.guest === "disabled") lines.push(copy.disabled.guest);
+  if (isAdmin && value.roster === "disabled") lines.push(copy.disabled.roster);
   if (lines.length) return { tone: "warning", lines };
   if (states.some((state) => state === "unknown")) {
-    return { tone: "info", lines: ["暂时无法确认会议能力是否已开通，入会失败时请稍后重试"] };
+    return { tone: "info", lines: [copy.unknownAvailability] };
   }
   return null;
 }

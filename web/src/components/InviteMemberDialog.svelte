@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { meetingCatalog } from "../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { ShieldCheck, UserPlus, X } from "@lucide/svelte";
   import { deriveDisplayName } from "../lib/display-name";
@@ -10,16 +11,24 @@
   import { getSurreal } from "../lib/surreal";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
+  const copy = $derived($meetingCatalog.messages.inviteMemberDialog);
+
   let { onclose }: { onclose?: () => void } = $props();
 
-  const controller = createInviteMemberController();
+  const controller = createInviteMemberController({}, () => $meetingCatalog);
   const workspace = $derived(getCurrentWorkspace());
   const workspaceSlug = $derived(workspace?.slug ?? "");
   const canInviteMembers = $derived(isWorkspaceAdmin());
 
   let form = $state(initialInviteMemberState());
 
-  onMount(() => void loadMembers());
+  let dialog: HTMLDivElement | undefined = $state();
+  onMount(() => {
+    const previous = document.activeElement;
+    dialog?.focus();
+    void loadMembers();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  });
 
   async function loadMembers() {
     form.membersLoading = true;
@@ -37,36 +46,38 @@
   }
 
   function roleLabel(isAdmin: boolean): string {
-    return isAdmin ? "管理员" : "成员";
+    return isAdmin ? copy.admin : copy.member;
   }
 </script>
 
-<div class="overlay" role="presentation" onclick={() => !form.writing && onclose?.()}>
+<div class="overlay" role="presentation" onclick={(event) => { if (event.target === event.currentTarget && !form.writing) onclose?.(); }}>
   <div
     class="dialog"
     role="dialog"
     aria-modal="true"
     aria-labelledby="invite-member-title"
-    onclick={(event) => event.stopPropagation()}
+    bind:this={dialog}
+    tabindex="-1"
+    onkeydown={(event) => { if (event.key === "Escape" && !form.writing) onclose?.(); }}
   >
     <header class="header">
       <div class="title-wrap">
         <UserPlus size={18} />
-        <h2 id="invite-member-title">{canInviteMembers ? "邀请协作者" : "工作区成员"}</h2>
+        <h2 id="invite-member-title">{canInviteMembers ? copy.inviteCollaborators : copy.workspaceMembers}</h2>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭" disabled={form.writing} onclick={() => onclose?.()}>
+      <button type="button" class="icon-btn" aria-label={copy.close} disabled={form.writing} onclick={() => onclose?.()}>
         <X size={16} />
       </button>
     </header>
 
     {#if canInviteMembers}
       <p class="hint">
-        输入对方邮箱将其加入「{workspace?.name ?? workspaceSlug}」。新成员首次登录后自动激活。
+        {copy.inviteInstructions(workspace?.name ?? workspaceSlug)}
       </p>
 
       <form class="invite-form" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
         <label>
-          <span>邮箱</span>
+          <span>{copy.email}</span>
           <input
             type="email"
             bind:value={form.email}
@@ -80,20 +91,20 @@
           />
         </label>
         <label>
-          <span>显示名称</span>
+          <span>{copy.displayName}</span>
           <input
             type="text"
             bind:value={form.displayName}
-            placeholder="可选"
+            placeholder={copy.optional}
             maxlength="120"
             disabled={form.writing}
           />
         </label>
         <label>
-          <span>角色</span>
+          <span>{copy.role}</span>
           <select bind:value={form.role} disabled={form.writing}>
-            <option value="participant">成员</option>
-            <option value="admin">管理员</option>
+            <option value="participant">{copy.member}</option>
+            <option value="admin">{copy.admin}</option>
           </select>
         </label>
         <button
@@ -101,7 +112,7 @@
           class="primary"
           disabled={form.writing || form.membersLoading || !form.email.trim() || !workspaceSlug}
         >
-          <UserPlus size={15} />{form.writing ? "处理中…" : "添加成员"}
+          <UserPlus size={15} />{form.writing ? copy.working : copy.addMember}
         </button>
       </form>
 
@@ -111,29 +122,29 @@
         <div class="status ok" role="status">{form.notice}</div>
       {/if}
     {:else}
-      <p class="hint">仅工作区管理员可邀请协作者。你可以查看当前成员。</p>
+      <p class="hint">{copy.adminOnly}</p>
     {/if}
 
-    <section class="members" aria-label="当前成员">
-      <h3>当前成员</h3>
+    <section class="members" aria-label={copy.currentMembers}>
+      <h3>{copy.currentMembers}</h3>
       {#if form.membersError}
         <p class="status error" role="alert">{form.membersError}</p>
       {:else if form.membersLoading}
-        <p class="empty">加载中…</p>
+        <p class="empty">{copy.loading}</p>
       {:else}
         <div class="list">
           {#each form.members as member (member.id)}
             <div class="row">
               <div>
-                <strong>{deriveDisplayName(member, "未命名成员")}</strong>
+                <strong>{deriveDisplayName(member, copy.unnamedMember)}</strong>
                 <small>{member.email}</small>
               </div>
               <span class="badge">
-                <ShieldCheck size={12} />{roleLabel(member.isAdmin)}{member.pending ? " · 待加入" : ""}
+                <ShieldCheck size={12} />{roleLabel(member.isAdmin)}{member.pending ? copy.pending : ""}
               </span>
             </div>
           {:else}
-            <p class="empty">暂无成员</p>
+            <p class="empty">{copy.noMembers}</p>
           {/each}
         </div>
       {/if}
