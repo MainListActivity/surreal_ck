@@ -22,6 +22,8 @@
   import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
   import type { AiDrawerContextSnapshot } from "./lib/ai-drawer";
   import { buildBrowserTitle } from "./lib/browser-title";
+  import { localeTag } from "./lib/i18n/locale";
+  import { shellCatalog } from "./lib/i18n/shell";
   import { getCurrentWorkspace } from "./lib/workspace-store.svelte";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
@@ -52,13 +54,19 @@
   // workspace 直连建立状态：进入任何业务路由前必须先 bootstrapWorkspace 把连接拉起来。
   // "empty" = 账号还没有任何 workspace（区别于真正的连接错误），由 NoWorkspaceScreen 接管。
   let wsState = $state<"idle" | "connecting" | "ready" | "error" | "empty">("idle");
-  let wsError = $state<string | null>(null);
+  let wsError = $state<{ key: "workspaceForbidden" | "sessionExpired" | "workspaceConnectionFailed"; detail?: string } | null>(null);
   // 空状态下是否允许创建（来自后端 listWorkspaces 的 canCreate）。
   let wsCanCreate = $state(false);
   // 上一次已 bootstrap 的 slug；slug 不变就不重复连库。
   let bootstrappedSlug = $state<string | null>(null);
   let aiDrawerOpen = $state(false);
   let aiContextOverride = $state<AiDrawerContextSnapshot | null>(null);
+  const shellCopy = $derived($shellCatalog.messages);
+  const shellLanguage = $derived($shellCatalog.language);
+  const shellLang = $derived(localeTag(shellLanguage));
+  const wsErrorText = $derived(wsError
+    ? (shellLanguage === "zh" ? wsError.detail : undefined) ?? shellCopy[wsError.key]
+    : null);
 
   const activeSheetName = $derived(
     editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId)?.label ?? null,
@@ -74,7 +82,7 @@
     dashboardWorkbookId: dashboardStore.workbookId,
     dashboardTitle: dashboardStore.activePage?.title,
     editorPageKind: editorUi.pageKind,
-  }));
+  }, shellCopy));
 
   function currentPath(): string {
     return `${window.location.pathname}${window.location.search}${window.location.hash}`;
@@ -136,7 +144,7 @@
       result = await bootstrapWorkspace(slug);
     } catch (error) {
       wsState = "error";
-      wsError = error instanceof Error ? error.message : "工作区连接失败。";
+      wsError = { key: "workspaceConnectionFailed", detail: error instanceof Error ? error.message : undefined };
       return;
     }
     if (!result.ok) {
@@ -149,10 +157,10 @@
       wsState = "error";
       wsError =
         result.reason === "forbidden"
-          ? "无权访问该工作区。"
+          ? { key: "workspaceForbidden" }
           : result.reason === "refresh-failed"
-            ? "会话已过期，请重新登录。"
-            : (result.message ?? "工作区连接失败。");
+            ? { key: "sessionExpired" }
+            : { key: "workspaceConnectionFailed", detail: result.message };
       return;
     }
 
@@ -243,7 +251,7 @@
       onopenworkspace={(slug) => navigateTo(workspacePath(slug, "admin"))}
     />
   {:else if wsState === "connecting" || wsState === "idle"}
-    <main class="loading" aria-live="polite">正在连接工作区…</main>
+    <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
   {:else if wsState === "empty"}
     <NoWorkspaceScreen
       canCreate={wsCanCreate}
@@ -254,9 +262,9 @@
       }}
     />
   {:else if wsState === "error"}
-    <main class="loading" aria-live="polite">
-      <p>{wsError}</p>
-      <button type="button" onclick={() => void logout()}>重新登录</button>
+    <main class="loading" lang={shellLang} aria-live="polite">
+      <p>{wsErrorText}</p>
+      <button type="button" onclick={() => void logout()}>{shellCopy.signInAgain}</button>
     </main>
   {:else if route.kind === "editor"}
     {@const r = route}
@@ -279,9 +287,9 @@
         onclose={() => (aiDrawerOpen = false)}
       />
       {#if !aiDrawerOpen}
-        <button type="button" class="ai-launcher" aria-label="问问吉吉" onclick={openAiDrawer}>
+        <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
           <JijiAssistant state="idle" size={34} />
-          <span>问问吉吉</span>
+          <span>{shellCopy.askJiji}</span>
         </button>
       {/if}
     </div>
@@ -316,17 +324,17 @@
         onclose={() => (aiDrawerOpen = false)}
       />
       {#if !aiDrawerOpen}
-        <button type="button" class="ai-launcher" aria-label="问问吉吉" onclick={openAiDrawer}>
+        <button type="button" class="ai-launcher" lang={shellLang} aria-label={shellCopy.askJiji} onclick={openAiDrawer}>
           <JijiAssistant state="idle" size={34} />
-          <span>问问吉吉</span>
+          <span>{shellCopy.askJiji}</span>
         </button>
       {/if}
     </div>
   {:else}
-    <main class="loading" aria-live="polite">正在进入工作区…</main>
+    <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.enteringWorkspace}</main>
   {/if}
 {:else}
-  <main class="loading" aria-live="polite">正在检查登录状态。</main>
+  <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.checkingSession}</main>
 {/if}
 
 {#if route.kind !== "callback" && route.kind !== "ops" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}

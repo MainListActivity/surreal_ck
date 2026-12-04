@@ -9,7 +9,7 @@ type ClaimResult = "claimed" | "blocked_by_assignment" | "review_required"
 async function loadRecordedAnnualPayment(
   db: Pick<SurrealSession, "query">, billing: RecordId, transactionId: string,
 ) {
-  // 057 以前完成的交易没有投影字段，复用已通过验签的入账事件恢复付款事实。
+  // 058 以前完成的交易没有投影字段，复用已通过验签的入账事件恢复付款事实。
   const [, events] = await db.query<[undefined, { occurred_at: DateTime }[]]>(`
     LET $projected = SELECT VALUE latest_event_id FROM ONLY $billing;
     SELECT event_id, event_type, notification_id, occurred_at, data FROM billing_event
