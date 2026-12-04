@@ -126,4 +126,56 @@ export type DeliveryOrderView = {
   canRecover: boolean;
 };
 
-export type DeliveryUploadTicket = { url: string; token: string };
+
+export type DeliveryUploadTicket = { url: string; orderId: string; credentialId: string; token: string };
+
+/** 交付授权条款。版本或正文变化时同步修改版本号，客户确认记录版本与正文哈希。 */
+export const DELIVERY_AUTHORIZATION_TERMS = {
+  version: "2026-12-04",
+  text: [
+    "客户授权我方在其云账户内，按本次确认的开通计划代为创建和配置资源，授权范围仅限计划所列资源和入站规则。",
+    "授权仅在本订单的交付窗口内有效。交付完成或订单结束后，我方撤回访问并擦除所提交的凭证，客户应同时撤销授权。",
+    "云资源费用由客户与云服务商直接结算。选择中国大陆地域时，客户负责应用域名的 ICP 备案。",
+  ].join("\n"),
+} as const;
+
+// 交付服务调用的 Bun 内部订单控制面。交付服务没有数据库账号，只持可吊销的交付应用凭证（Bearer）。
+export const deliveryControlPaths = {
+  claim: `${DELIVERY_CONTROL_PATH}/claim`,
+  renew: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/renew`,
+  checkpoint: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/checkpoint`,
+  authorizeUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/authorize`,
+  acceptUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/accept`,
+  retainCredential: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/credentials/retain`,
+} as const;
+
+export const deliveryClaimRequest = z.strictObject({
+  preflightOnly: z.boolean().default(false),
+  orderId: paddleTransactionId.optional(),
+});
+export const deliveryRenewRequest = z.strictObject({ leaseId: deliveryId });
+export const deliveryCheckpointRequest = z.strictObject({ leaseId: deliveryId, result: checkpointResult });
+export const deliveryUploadRequest = z.strictObject({ credentialId: deliveryId, token: uploadToken });
+export const deliveryRetainRequest = z.strictObject({ credentialId: deliveryId });
+
+export type DeliveryControlResponses = {
+  claim: { lease: DeliveryLease | null };
+  renew: { renewed: boolean };
+  checkpoint: { state: DeliveryState | null };
+  authorizeUpload: { deadline: string } | { deadline: null };
+  acceptUpload: { accepted: boolean };
+  retainCredential: { retain: boolean };
+};
+
+// Web 交付向导调用的客户接口（登录用户）。
+export const DELIVERY_ORDER_API = "/api/delivery/orders";
+export const deliveryBindRequest = z.strictObject({ country: z.string().regex(/^[A-Z]{2}$/u).optional() });
+export const deliveryConfigureRequest = z.strictObject({ cloud: deliveryCloud });
+export const deliveryRecoverRequest = z.strictObject({ mode: z.enum(["retry", "rollback"]) });
+
+/** 交付服务的凭证上传入口，浏览器直接提交 age 密文，主应用不经手。 */
+export const deliveryUploadPaths = {
+  recipient: (orderId: string, credentialId: string) => `/credentials/${orderId}/${credentialId}/recipient`,
+  ciphertext: (orderId: string, credentialId: string) => `/credentials/${orderId}/${credentialId}`,
+} as const;
+export const AGE_HEADER = "age-encryption.org/v1\n";

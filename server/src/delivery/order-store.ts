@@ -68,7 +68,7 @@ function hash(value: string): string {
 }
 
 function future(value: DateTime | undefined): boolean {
-  return Boolean(value && value.getTime() > Date.now());
+  return Boolean(value && value.toDate().getTime() > Date.now());
 }
 
 function storedConsent(order: Order): Consent | undefined {
@@ -138,7 +138,7 @@ export class DeliveryOrderStore {
     return rows[0];
   }
 
-  async readForAccount(id: string, account: string) {
+  async readForAccount(id: string, account: string): Promise<Order | undefined> {
     const order = await this.get(id);
     return order?.account === account ? order : undefined;
   }
@@ -173,7 +173,7 @@ export class DeliveryOrderStore {
     const order = await this.get(id);
     if (order?.state !== "credentials_pending" || order.payment_status !== "paid" || order.credential_id !== credentialId
       || order.upload_token_hash !== hash(token) || !future(order.upload_until) || !order.credentials_deadline) return;
-    return { order, deadline: order.credentials_deadline.getTime() };
+    return { order, deadline: order.credentials_deadline.toDate().getTime() };
   }
 
   async authorizeUpload(id: string, credentialId: string, token: string) {

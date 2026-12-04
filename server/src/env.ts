@@ -32,6 +32,10 @@ const EnvSchema = z.object({
   PADDLE_ENVIRONMENT: z.preprocess(emptyPaddleValue, z.enum(["sandbox", "production"]).optional()),
   PADDLE_API_KEY: z.preprocess(emptyPaddleValue, z.string().optional()),
   PADDLE_WEBHOOK_SECRET: z.preprocess(emptyPaddleValue, z.string().optional()),
+  // 交付服务调用内部订单控制面的 Bearer 令牌只以 SHA-256 摘要配置；吊销即更换摘要。
+  DELIVERY_CONTROL_TOKEN_SHA256: z.preprocess(emptyPaddleValue, z.string().regex(/^[a-f\d]{64}$/u).optional()),
+  // 交付服务凭证上传入口（浏览器直传 age 密文，主应用不经手）。
+  DELIVERY_UPLOAD_URL: z.preprocess(emptyPaddleValue, z.string().url().optional()),
 
   TURN_SHARED_SECRET: z.preprocess(
     (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
