@@ -66,6 +66,7 @@
   // 旧 database 的迟到事件从此被丢弃，新 workspace 建立全新订阅。
   $effect(() => {
     const targetSlug = slug;
+    const lifetime = new AbortController();
     let disposed = false;
     let local: OfficeDataRuntime | null = null;
     openError = null;
@@ -77,6 +78,7 @@
         const created = await openOfficeRuntime({
           conn: getSurreal(),
           slug: targetSlug,
+          signal: lifetime.signal,
           lifecycle: createOfficeLifecycleClient(),
           onChange: (next) => {
             if (!disposed) snap = next;
@@ -95,6 +97,7 @@
     })();
     return () => {
       disposed = true;
+      lifetime.abort();
       runtime = null;
       void local?.close();
     };

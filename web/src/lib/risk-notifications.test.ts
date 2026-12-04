@@ -1,18 +1,62 @@
 import { describe, expect, test } from "bun:test";
-import type { SurrealConn } from "./surreal";
+import type { LiveTableOptions, SurrealConn } from "./surreal";
 import { createApiClient } from "./api";
 import {
   buildRiskReminderAiContext,
+  countRiskNotifications,
   loadRiskNotifications,
   resolveOfficeRequest,
   resolveRiskNotificationTarget,
   loadClaimsReminderSettings,
   setClaimsReminderEnabled,
   wakeOfficeRequest,
+  watchNotificationInbox,
   type RiskNotification,
 } from "./risk-notifications";
 
 describe("OIP-18 风险提醒收件箱", () => {
+  test("首页角标只读计数，筛选与收件箱列表一致，无结果时返回零", async () => {
+    const queries: string[] = [];
+    const conn = {
+      async query(sql: string) {
+        queries.push(sql);
+        return /count\(\)/.test(sql) ? [{ count: 4 }] : [];
+      },
+    } as Pick<SurrealConn, "query">;
+    await loadRiskNotifications(conn);
+    expect(await countRiskNotifications(conn)).toBe(4);
+    const filter = 'FROM user_notification WHERE resolved_at = NONE OR purpose = "office-request"';
+    expect(queries[0]).toContain(filter);
+    expect(queries[1]).toBe(`SELECT count() ${filter} GROUP ALL`);
+    expect(await countRiskNotifications({ query: async () => [] })).toBe(0);
+  });
+
+  test("收件箱在 LIVE 恢复后仅补通知列表，卸载后忽略迟到回调", async () => {
+    const queries: string[] = [];
+    let options: LiveTableOptions | undefined;
+    const conn = {
+      async query(sql: string) { queries.push(sql); return []; },
+      async liveTable(_table, _onMessage, next) {
+        options = next;
+        return () => {};
+      },
+    } satisfies Pick<SurrealConn, "query" | "liveTable">;
+    const inbox = await Bun.file(new URL("../components/RiskNotificationInbox.svelte", import.meta.url)).text();
+    expect(inbox).toContain("async function load(includeSettings = false)");
+    expect(inbox).toContain("includeSettings ? loadClaimsReminderSettings(conn) : undefined");
+    expect(inbox).toContain("void load(true)");
+    expect(inbox).toContain("watchNotificationInbox(getSurreal(), () => void load())");
+    const stop = watchNotificationInbox(conn, () => void loadRiskNotifications(conn));
+    expect(queries).toEqual([]);
+    options?.onSubscribed?.(true);
+    expect(queries).toHaveLength(1);
+    expect(queries[0]).toContain("FROM user_notification");
+    expect(queries[0]).not.toContain("FROM workbook");
+    stop();
+    options?.onSubscribed?.(true);
+    expect(queries).toHaveLength(1);
+  });
+
   test("读取提醒时保留命中字段、规则、检查时间和记录跳转目标", async () => {
     const conn = {
       async query() {

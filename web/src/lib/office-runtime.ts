@@ -27,8 +27,7 @@ import {
  *   当成数据库真相（快照查询才是权威窗口，缓冲在快照后重放一次幂等合并）。
  * - RecordId 转换：内存与 UI 层只持有 `table:id` 字符串（规整见 office-data.ts），
  *   写入边界用 SDK 的 RecordId 包装（见 resolveNotification → updateRecord）。
- * - 重连：订阅 driver 的 connected / reconnecting / disconnected 事件；
- *   断线自动重连成功后全量重查一次，消除断口缺口；重查期间事件继续缓冲。
+ * - 恢复：所有 LIVE 重新注册完成后，重查有界快照一次；期间缓冲已恢复的推送。
  * - workspace 切换 / 卸载：close() 幂等，退订全部 LIVE 与状态监听；关闭后
  *   迟到的旧 database 事件被直接丢弃，无法污染新 workspace 的 runtime。
  * - 更新操作：通知解决走当前浏览器 SurrealDB 封装（updateRecord + RecordId）；
@@ -83,6 +82,7 @@ export type OpenOfficeRuntimeInput = {
   slug: string;
   lifecycle?: OfficeLifecycleClient;
   onChange?: (snapshot: OfficeSnapshot) => void;
+  signal?: AbortSignal;
   /** 快照分页上限；默认 200，测试可调小。 */
   limit?: number;
 };
@@ -289,10 +289,27 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
     return refreshPromise;
   }
 
+  const paused = new Set<string>();
+  let resumeRevision = 0;
+  async function refreshAfterResume() {
+    const revision = resumeRevision;
+    await refreshPromise;
+    if (revision === resumeRevision && paused.size === 0 && !closed) await refresh();
+  }
+
   // ── 订阅：先 LIVE 后快照，消除 load→subscribe 变更窗口 ────────────────────
   try {
     for (const table of LIVE_TABLES) {
-      const unsubscribe = await conn.liveTable(table, onLive);
+      const unsubscribe = await conn.liveTable(table, onLive, {
+        signal: input.signal,
+        onPaused() {
+          resumeRevision++;
+          paused.add(table);
+        },
+        onSubscribed(resumed) {
+          if (resumed && paused.delete(table) && paused.size === 0) void refreshAfterResume();
+        },
+      });
       unsubscribers.push(unsubscribe);
       if (closed) {
         // close 与 open 竞态（快速切换）：立即退订已建立的订阅。
@@ -305,11 +322,10 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
     throw cause;
   }
 
-  // 连接状态监听：断线重连后全量重查，消除断口缺口；重查期间事件缓冲。
   const unsubConnected = conn.subscribe("connected", () => {
     if (closed) return;
     connection = "connected";
-    void refresh();
+    emit();
   });
   const unsubReconnecting = conn.subscribe("reconnecting", () => {
     if (closed) return;
@@ -323,6 +339,7 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
   });
   unsubscribers.push(unsubConnected, unsubReconnecting, unsubDisconnected);
 
+  connection = conn.status;
   await refresh();
 
   async function lifecycleAction(
