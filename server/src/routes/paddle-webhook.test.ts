@@ -28,7 +28,7 @@ function request(payload: string, signature: string) {
 }
 
 test("验签使用原始 UTF-8 字节，原样接收通知 data", async () => {
-  const persist = mock(async () => {});
+  const persist = mock(async () => ({ billingCountryQueued: false }));
   const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
   const signature = sign(body);
   expect((await app.fetch(request(body, signature))).status).toBe(200);
@@ -43,7 +43,7 @@ test("验签使用原始 UTF-8 字节，原样接收通知 data", async () => {
 });
 
 test("签名错误、缺失或时间戳超窗均返回 401 且不写库", async () => {
-  const persist = mock(async () => {});
+  const persist = mock(async () => ({ billingCountryQueued: false }));
   const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
   const ts = Math.floor(Date.now() / 1000);
   for (const header of [
@@ -60,7 +60,7 @@ test("签名错误、缺失或时间戳超窗均返回 401 且不写库", async 
 });
 
 test("同时提供多个 h1 时接受任意匹配的签名", async () => {
-  const persist = mock(async () => {});
+  const persist = mock(async () => ({ billingCountryQueued: false }));
   const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
   const [timestamp, valid] = sign(body).split(";");
   const invalid = `h1=${"0".repeat(64)}`;
@@ -70,7 +70,7 @@ test("同时提供多个 h1 时接受任意匹配的签名", async () => {
 });
 
 test("验签成功但请求体格式无效时返回 400 且不写库", async () => {
-  const persist = mock(async () => {});
+  const persist = mock(async () => ({ billingCountryQueued: false }));
   const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
   for (const payload of ["invalid-json", JSON.stringify({ event_id: "evt_fixture" })]) {
     expect((await app.fetch(request(payload, sign(payload)))).status).toBe(400);
@@ -85,7 +85,10 @@ test("签名失败与处理 5xx 分钟计数独立，超过连续阈值才告警
   const alert = mock(() => {});
   const app = createPaddleWebhookRoutes({
     environment: "sandbox", secret,
-    persist: async () => { if (storeFails) throw new Error("fixture"); },
+    persist: async () => {
+      if (storeFails) throw new Error("fixture");
+      return { billingCountryQueued: false };
+    },
     recordOutcome: createPaddleWebhookMonitor(() => now, alert),
   });
   const badSignature = () => app.fetch(request(body, ""));
@@ -115,4 +118,16 @@ test("签名失败与处理 5xx 分钟计数独立，超过连续阈值才告警
   expect(alert).toHaveBeenLastCalledWith({
     kind: "signature", minute: "1970-01-01T00:04:00.000Z", count: 6, consecutive: 6,
   });
+});
+
+test("入库后只在排入账单国家回填时唤醒后台，且不等待回填", async () => {
+  let queued = true;
+  const persist = mock(async () => ({ billingCountryQueued: queued }));
+  const requestBillingCountry = mock(() => {});
+  const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist, requestBillingCountry });
+  expect((await app.fetch(request(body, sign(body)))).status).toBe(200);
+  expect(requestBillingCountry).toHaveBeenCalledTimes(1);
+  queued = false;
+  expect((await app.fetch(request(body, sign(body)))).status).toBe(200);
+  expect(requestBillingCountry).toHaveBeenCalledTimes(1);
 });

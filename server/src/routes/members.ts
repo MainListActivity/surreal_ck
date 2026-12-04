@@ -43,6 +43,14 @@ export function createMemberRoutes(
       isAdmin,
     });
 
+    if (result.kind === "seat-limit-reached") {
+      const message = result.seatLimit === 0
+        ? "工作区的付费席位已到期。现有成员可保留，续费后可添加成员。"
+        : `当前有 ${result.memberCount} 位成员，付费席位上限为 ${result.seatLimit}。现有成员可保留，请增加席位或移除成员后再邀请。`;
+      throw new HttpError(409, "member-seat-limit-reached", message, {
+        seatLimit: result.seatLimit, memberCount: result.memberCount,
+      });
+    }
     if (result.kind !== "added") {
       throw workspaceErrorToHttp(result.kind);
     }

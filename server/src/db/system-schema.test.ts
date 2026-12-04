@@ -98,8 +98,8 @@ describe("system schema seed", () => {
     expect(firstRun).toEqual({
       fromVersion: 3,
       toVersion: 60,
-      // 057–059 由 #427/#430/#431 依次占用，交付订单迁移顺延为 060。
-      appliedVersions: [...Array.from({ length: 53 }, (_, index) => index + 4), 60],
+      // 059 由 #431 占用，交付订单迁移顺延为 060。
+      appliedVersions: [...Array.from({ length: 55 }, (_, index) => index + 4), 60],
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();

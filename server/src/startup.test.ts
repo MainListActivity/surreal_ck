@@ -103,6 +103,10 @@ describe("server startup", () => {
         calls.push("paddle-reconciliation");
         return { stop: () => calls.push("paddle-stop") };
       },
+      startPaddleBillingCountry: () => {
+        calls.push("paddle-billing-country");
+        return { wake() {}, stop: () => calls.push("paddle-country-stop") };
+      },
       closeRootConnection: async () => {
         calls.push("close-root");
       },
@@ -120,6 +124,7 @@ describe("server startup", () => {
       "create-app",
       "listen",
       "paddle-reconciliation",
+      "paddle-billing-country",
       "reconcile-loop",
     ]);
 
@@ -136,10 +141,12 @@ describe("server startup", () => {
       "create-app",
       "listen",
       "paddle-reconciliation",
+      "paddle-billing-country",
       "reconcile-loop",
       "stop",
       "reconcile-stop",
       "paddle-stop",
+      "paddle-country-stop",
       "close-root",
     ]);
   });

@@ -32,6 +32,9 @@ class FakeDb {
     this.state.queries.push({ sql, params, database: this.database });
     const normalized = sql.trim().replace(/\s+/g, " ");
 
+    if (normalized.startsWith("BEGIN TRANSACTION") && normalized.includes("member_admission_revision")) {
+      return [{ kind: "added" }];
+    }
     // _system: resolve workspace by slug
     if (this.database === "_system" && normalized.includes("FROM workspace WHERE slug")) {
       const ws = this.state.workspaces.get(params?.slug as string);
@@ -123,7 +126,7 @@ describe("MemberManager.addMember", () => {
     expect(result).toEqual({ kind: "added" });
 
     const userInsert = state.queries.find(
-      (q) => q.database === "ws_acme" && q.sql.includes("INSERT INTO user") && q.params?.email === "newbie@example.test",
+      (q) => q.database === "_system" && q.sql.includes("INSERT INTO user {") && q.params?.email === "newbie@example.test",
     );
     expect(userInsert).toBeDefined();
     expect(userInsert?.params?.isAdmin).toBe(false);
@@ -132,6 +135,9 @@ describe("MemberManager.addMember", () => {
       (q) => q.database === "_system" && q.sql.includes("INSERT INTO user_workspace_index") && q.params?.email === "newbie@example.test",
     );
     expect(indexInsert).toBeDefined();
+    expect(indexInsert).toBe(userInsert);
+    expect(indexInsert?.sql).toContain("USE DB $dbName");
+    expect(indexInsert?.sql).toContain("COMMIT TRANSACTION");
     expect(indexInsert?.params?.role).toBe("participant");
     // workspace 字段是 record<workspace>，必须用 SurrealDB RecordId 值对象而非裸字符串。
     expect(indexInsert?.params?.workspace).toBeInstanceOf(StringRecordId);
