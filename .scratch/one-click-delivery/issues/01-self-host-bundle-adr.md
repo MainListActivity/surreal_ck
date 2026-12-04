@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # 01 · ADR：单租户自部署包形态
 
@@ -17,5 +17,5 @@ Status: ready-for-agent
 
 ## 验收标准
 
-- [ ] ADR 合入，CONTEXT.md 增加“自部署版”术语。
-- [ ] 列出与现有 SaaS 形态共享 / 分叉的配置项（对照 `.env.example`）。
+- [x] [ADR](../../../docs/adr/self-host-bundle.md) 与 [CONTEXT.md](../../../CONTEXT.md) 的「自部署版」术语纳入同一 PR。
+- [x] ADR 对照 `.env.example` 列出与现有 SaaS 形态共享 / 分叉的配置项。
