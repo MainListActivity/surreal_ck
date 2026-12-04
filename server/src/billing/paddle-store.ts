@@ -77,6 +77,7 @@ export function createPaddleEventStore(
       currency: data.currency_code ?? undefined,
       totals: data.details?.totals ?? undefined,
       plan_code: typeof planCode === "string" ? planCode : undefined,
+      ...(state?.kind === "transaction" ? { subscription_id: data.subscription_id ?? undefined } : {}),
       occurred_at: event.occurred_at,
       environment,
     };
@@ -87,14 +88,23 @@ export function createPaddleEventStore(
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
       IF $inserted != [] AND $stateId != NONE {
+        LET $inherited = IF $inheritsCountry {
+          (SELECT VALUE billing_country FROM billing_transaction
+            WHERE environment = $environment AND subscription_id = $snapshot.subscription_id AND billing_country != NONE
+            ORDER BY occurred_at LIMIT 1)[0]
+        };
         UPSERT $stateId CONTENT object::extend($snapshot, {
-          billing_country: $stateId.billing_country ?? $billingCountry
+          billing_country: $stateId.billing_country ?? $billingCountry ?? $inherited
         }) WHERE occurred_at < $event.occurred_at RETURN NONE;
       };
       COMMIT TRANSACTION; /* redact */
-    `, { event: { ...event, environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry })
+    `, {
+      event: { ...event, environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
+      environment, inheritsCountry: state?.kind === "subscription",
+    })
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();
+    return { billingCountryQueued: lookupAt !== undefined };
   };
 }

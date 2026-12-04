@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import type { PaddleEnvironment } from "../billing/paddle-api";
+import { requestPaddleBillingCountryBackfill } from "../billing/paddle-billing-country";
 import { createPaddleEventStore, parsePaddleEvent } from "../billing/paddle-store";
 import { createPaddleWebhookMonitor } from "../billing/paddle-webhook-monitor";
 import { env } from "../env";
@@ -34,11 +35,13 @@ export function createPaddleWebhookRoutes({
   secret = env.PADDLE_WEBHOOK_SECRET,
   persist = createPaddleEventStore(),
   recordOutcome = createPaddleWebhookMonitor(),
+  requestBillingCountry = requestPaddleBillingCountryBackfill,
 }: {
   environment?: PaddleEnvironment;
   secret?: string;
   persist?: ReturnType<typeof createPaddleEventStore>;
   recordOutcome?: ReturnType<typeof createPaddleWebhookMonitor>;
+  requestBillingCountry?: () => void;
 } = {}) {
   return new Hono<AppBindings>().post(PADDLE_WEBHOOK_PATH, async (c) => {
     if (!environment || !secret) {
@@ -76,8 +79,10 @@ export function createPaddleWebhookRoutes({
       const timeout = new Promise<never>((_, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
-      await Promise.race([persist(environment, event, signal), timeout]);
+      const { billingCountryQueued } = await Promise.race([persist(environment, event, signal), timeout]);
       recordOutcome("success");
+      // 账单国家在入库之后由后台查询，不占用 Paddle 的 5 秒响应窗口。
+      if (billingCountryQueued) requestBillingCountry();
       return c.body(null, 200);
     } catch {
       recordOutcome("processing");

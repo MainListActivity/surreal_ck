@@ -101,6 +101,8 @@ describe("_system native quota control-plane schema", () => {
       53,
       // 054–055：托管工作区留存及隐私请求登记。
       54, 55,
+      // 056：Paddle 账单国家回填队列。
+      56,
     ]);
   });
 
