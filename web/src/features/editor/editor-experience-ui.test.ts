@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
+import { editorZh } from "../../lib/i18n/editor.zh";
 
 const root = new URL("./", import.meta.url);
 const read = (path: string) => readFile(new URL(path, root), "utf8");
@@ -11,7 +12,8 @@ describe("JJI-009 工作表改名与结构变更并发不回退", () => {
     expect(nav).toContain("sheetDisplayLabel");
     expect(nav).toContain("sheetRenameError");
     expect(nav).toContain("renameError");
-    expect(nav).toContain("智能表改名未保存");
+    expect(nav).toContain("copy.renameTableFailed");
+    expect(editorZh.renameTableFailed).toBe("智能表改名未保存");
     // 名称来自登记表，旧快照不会把界面改回 Sheet 1。
     expect(nav).toContain("sheetDisplayLabel(sheet.id");
   });
@@ -44,7 +46,8 @@ describe("JJI-009 工作表改名与结构变更并发不回退", () => {
   test("顶栏在队列未清空时不报「已保存」", async () => {
     const topbar = await read("EditorTopbar.svelte");
     expect(topbar).toContain("editorStructure.busy");
-    expect(topbar).toContain("保存中…");
+    expect(topbar).toContain("copy.saving");
+    expect(editorZh.saving).toBe("保存中…");
     expect(topbar).toContain("titleError");
   });
 });
@@ -57,7 +60,8 @@ describe("JJI-023 顶栏不出现占位头像", () => {
     expect(topbar).not.toContain("quickMembers");
     expect(topbar).toContain("loadEditorCollaborators");
     expect(topbar).toContain("collaboratorTooltip");
-    expect(topbar).toContain("工作区成员");
+    expect(topbar).toContain("copy.workspaceMembers");
+    expect(editorZh.workspaceMembers(2)).toContain("工作区成员");
   });
 
   test("成员为空时不渲染头像容器", async () => {
@@ -87,7 +91,8 @@ describe("JJI-024 数字字段空值显示「—」", () => {
     const grid = await read("views/GridView.svelte");
     expect(grid).toContain("isBlankFieldValue");
     expect(grid).toContain("grid-empty-cell");
-    expect(grid).toContain("未填写");
+    expect(grid).toContain("copy.unfilled");
+    expect(editorZh.unfilled).toBe("未填写");
   });
 });
 
@@ -117,10 +122,13 @@ describe("JJI-017 数据体检中文状态与分表计数", () => {
   test("界面显示中文状态与各表扫描明细，规则版本移到诊断详情", async () => {
     const dialog = await read("modals/DataCheckDialog.svelte");
     expect(dialog).toContain("dataCheckStatusLabel");
-    expect(dialog).toContain("各表扫描明细");
+    expect(dialog).toContain("copy.tableScanDetails");
+    expect(editorZh.tableScanDetails).toBe("各表扫描明细");
     expect(dialog).toContain("sheetBreakdown");
-    expect(dialog).toContain("诊断详情");
-    expect(dialog).toContain("规则版本");
+    expect(dialog).toContain("copy.diagnostics");
+    expect(editorZh.diagnostics).toBe("诊断详情");
+    expect(dialog).toContain("copy.ruleVersion");
+    expect(editorZh.ruleVersion).toContain("规则版本");
     expect(dialog).not.toContain("{result.status}</strong>");
   });
 });
@@ -139,8 +147,8 @@ describe("JJI-018 专用债权导入的字段要求与列映射", () => {
 describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
   test("字段设置写明公式边界", async () => {
     const fields = await read("modals/FieldsModal.svelte");
-    expect(fields).toContain("FIELD_TYPE_FORMULA_NOTE");
-    expect(fields).toContain("FORMULA_SUPPORT_TEXT");
+    expect(fields).toContain("copy.formulaFieldNote");
+    expect(fields).toContain("copy.formulaSupport");
   });
 
   test("工具栏与导出菜单写明可用导出格式", async () => {
@@ -148,8 +156,10 @@ describe("JJI-019 / JJI-020 公式与导出格式提示", () => {
       read("EditorToolbar.svelte"),
       read("registries/menu.ts"),
     ]);
-    expect(toolbar).toContain("导出仅 CSV");
-    expect(toolbar).toContain("IMPORT_FORMAT_TEXT");
-    expect(menu).toContain("暂不支持 XLSX 导出");
+    expect(toolbar).toContain("copy.importExportFormats");
+    expect(editorZh.importExportFormats).toContain("导出仅 CSV");
+    expect(toolbar).toContain("copy.importFormat");
+    expect(menu).toContain("copy.exportCsvHint");
+    expect(editorZh.exportCsvHint).toContain("暂不支持 XLSX 导出");
   });
 });

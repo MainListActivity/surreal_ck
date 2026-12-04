@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorCatalog } from "../../lib/i18n/editor";
   import { X } from "@lucide/svelte";
   import { editorUi } from "./lib/editor-ui.svelte";
   import { panelRegistry, getPanel } from "./registries/panels";
@@ -16,10 +17,10 @@
           class:active={editorUi.panelTab === tab.id && !showReferencePanel}
           onclick={() => { editorUi.panelTab = tab.id; editorUi.closeReferencePanel(); }}
         >
-          {tab.label}
+          {$editorCatalog.messages[tab.labelKey]}
         </button>
       {/each}
-      <button class="close" onclick={() => (editorUi.panelOpen = false)}>
+      <button class="close" aria-label={$editorCatalog.messages.close} onclick={() => (editorUi.panelOpen = false)}>
         <X size={14} />
       </button>
     </div>

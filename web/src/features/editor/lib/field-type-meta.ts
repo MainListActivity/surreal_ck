@@ -1,3 +1,4 @@
+import { editorZh, type EditorMessages, type EditorLabelKey } from "../../../lib/i18n/editor.zh";
 import type { Component } from "svelte";
 import { Type, List, Hash, Coins, Calendar, SquareCheck, Link, FileText } from "@lucide/svelte";
 import { GRID_ICON_PATHS } from "../../../lib/grid-icon-paths";
@@ -8,21 +9,23 @@ type FieldTypeMeta = {
   label: string;
 };
 
-const FIELD_TYPE_META: Record<string, FieldTypeMeta> = {
-  text: { icon: Type, gridIconKey: "type", label: "文本" },
-  single_select: { icon: List, gridIconKey: "list", label: "单选" },
-  number: { icon: Hash, gridIconKey: "hash", label: "数字" },
-  decimal: { icon: Coins, gridIconKey: "coins", label: "金额/小数" },
-  date: { icon: Calendar, gridIconKey: "calendar", label: "日期" },
-  checkbox: { icon: SquareCheck, gridIconKey: "squareCheck", label: "勾选" },
-  reference: { icon: Link, gridIconKey: "link", label: "引用" },
+type FieldTypeRegistration = Omit<FieldTypeMeta, "label"> & { labelKey: EditorLabelKey };
+
+const FIELD_TYPE_META: Record<string, FieldTypeRegistration> = {
+  text: { icon: Type, gridIconKey: "type", labelKey: "text" },
+  single_select: { icon: List, gridIconKey: "list", labelKey: "singleSelect" },
+  number: { icon: Hash, gridIconKey: "hash", labelKey: "number" },
+  decimal: { icon: Coins, gridIconKey: "coins", labelKey: "currencyDecimal" },
+  date: { icon: Calendar, gridIconKey: "calendar", labelKey: "date" },
+  checkbox: { icon: SquareCheck, gridIconKey: "squareCheck", labelKey: "checkbox" },
+  reference: { icon: Link, gridIconKey: "link", labelKey: "reference" },
 };
 
-const FALLBACK_META: FieldTypeMeta = { icon: FileText, gridIconKey: "fileText", label: "字段" };
+const FALLBACK_META: FieldTypeRegistration = { icon: FileText, gridIconKey: "fileText", labelKey: "field" };
 
-export function getFieldTypeMeta(fieldType: string | undefined): FieldTypeMeta {
-  if (!fieldType) return FALLBACK_META;
-  return FIELD_TYPE_META[fieldType] ?? FALLBACK_META;
+export function getFieldTypeMeta(fieldType: string | undefined, copy: EditorMessages = editorZh): FieldTypeMeta {
+  const { labelKey, ...meta } = FIELD_TYPE_META[fieldType ?? ""] ?? FALLBACK_META;
+  return { ...meta, label: copy[labelKey] };
 }
 
 export function getFieldTypeIconPaths(fieldType: string | undefined): string[] {

@@ -1,5 +1,8 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { editorStore } from "../../../lib/editor-store.svelte";
+
+  const copy = $derived($editorCatalog.messages);
 
   let value = $state<string>(editorStore.viewParams.groupBy ?? "");
 
@@ -10,14 +13,14 @@
 </script>
 
 <div class="tool-panel">
-  <header><strong>分组</strong></header>
+  <header><strong>{copy.group}</strong></header>
 
-  <p class="hint">选择一个字段作为分组依据；视图组件会根据该字段渲染分组 header。</p>
+  <p class="hint">{copy.groupHint}</p>
 
   <div class="row">
     <label>
       <input type="radio" name="groupby" value="" checked={value === ""} onchange={() => apply("")} />
-      <span>不分组</span>
+      <span>{copy.noGrouping}</span>
     </label>
     {#each editorStore.columns as col}
       <label>

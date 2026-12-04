@@ -1,3 +1,5 @@
+import { editorZh, type EditorMessages } from "../../../lib/i18n/editor.zh";
+
 /**
  * 顶栏右侧菜单项注册表。
  *
@@ -19,17 +21,17 @@ export type MenuHandlers = {
 
 const noop = () => {};
 
-export function buildMenuRegistry(handlers: MenuHandlers): MenuItem[] {
+export function buildMenuRegistry(handlers: MenuHandlers, copy: EditorMessages = editorZh): MenuItem[] {
   return [
     {
       id: "export",
-      label: "导出为 CSV",
-      hint: "每张智能表导出一个 .csv 文件；暂不支持 XLSX 导出。",
+      label: copy.exportCsv,
+      hint: copy.exportCsvHint,
       action: handlers.exportCsv,
     },
-    { id: "print", label: "打印", action: noop },
-    { id: "copyLink", label: "复制链接", action: noop },
-    { id: "history", label: "版本历史", action: noop },
-    { id: "delete", label: "删除工作簿", danger: true, action: noop },
+    { id: "print", label: copy.print, action: noop },
+    { id: "copyLink", label: copy.copyLink, action: noop },
+    { id: "history", label: copy.versionHistory, action: noop },
+    { id: "delete", label: copy.deleteWorkbook, danger: true, action: noop },
   ];
 }

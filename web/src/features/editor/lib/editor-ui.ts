@@ -1,3 +1,4 @@
+import { editorZh } from "../../../lib/i18n/editor.zh";
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 
 export type ViewId = "grid" | "kanban" | "gallery" | "form";
@@ -64,7 +65,7 @@ export type EditorUiDeps = {
   /** 镜像进 runes，使组件响应式更新。纯逻辑层不依赖它。 */
   onChange?: (snapshot: EditorUiSnapshot) => void;
 };
-const DEFAULT_CLIPBOARD_STATUS = "支持从 Excel / WPS / Google Sheets 直接复制 TSV 粘贴";
+const DEFAULT_CLIPBOARD_STATUS = editorZh.clipboardHelp;
 
 /**
  * 编辑器纯 UI 状态（哪个视图/面板/工具打开、选中行、字段菜单、离开确认等）。

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { editorCatalog } from "../lib/i18n/editor";
   import { onDestroy } from "svelte";
   import { Calendar, ChevronLeft, ChevronRight, Clock, ChevronUp, ChevronDown } from "@lucide/svelte";
   import {
@@ -25,7 +27,7 @@
     minDate,
     maxDate,
     disabled = false,
-    placeholder = "选择日期",
+    placeholder,
     openOnMount = false,
     fullWidth = false,
     ariaLabel,
@@ -371,7 +373,7 @@
   function gotoPrevYearPage() { yearPageStart -= 12; }
   function gotoNextYearPage() { yearPageStart += 12; }
 
-  const monthNames = ["1 月", "2 月", "3 月", "4 月", "5 月", "6 月", "7 月", "8 月", "9 月", "10 月", "11 月", "12 月"];
+  const monthNames = $derived([$editorCatalog.messages.jan, $editorCatalog.messages.feb, $editorCatalog.messages.mar, $editorCatalog.messages.apr, $editorCatalog.messages.may, $editorCatalog.messages.jun, $editorCatalog.messages.jul, $editorCatalog.messages.aug, $editorCatalog.messages.sep, $editorCatalog.messages.oct, $editorCatalog.messages.nov, $editorCatalog.messages.dec]);
 
   /** 检查整月是否被边界完全禁用。 */
   function monthDisabled(year: number, month: number): boolean {
@@ -454,15 +456,15 @@
     closePopover();
   }
 
-  const monthLabel = $derived(`${viewYear} 年 ${String(viewMonth + 1).padStart(2, "0")} 月`);
-  const weekdayLabels = ["日", "一", "二", "三", "四", "五", "六"];
+  const monthLabel = $derived($editorCatalog.messages.calendarMonth(viewYear, String(viewMonth + 1).padStart(2, "0")));
+  const weekdayLabels = $derived([$editorCatalog.messages.sunday, $editorCatalog.messages.monday, $editorCatalog.messages.tuesday, $editorCatalog.messages.wednesday, $editorCatalog.messages.thursday, $editorCatalog.messages.friday, $editorCatalog.messages.saturday]);
   const timePreview = $derived(
     `${String(timeHour).padStart(2, "0")}:${String(timeMinute).padStart(2, "0")}:${String(timeSecond).padStart(2, "0")}`,
   );
 
   const headerLabel = $derived.by(() => {
     if (viewMode === "days") return monthLabel;
-    if (viewMode === "months") return `${viewYear} 年`;
+    if (viewMode === "months") return $editorCatalog.messages.calendarYear(viewYear);
     return `${yearPageStart} - ${yearPageStart + 11}`;
   });
 </script>
@@ -475,11 +477,11 @@
     class:has-value={!!displayText}
     bind:this={triggerEl}
     disabled={disabled}
-    aria-label={ariaLabel ?? placeholder}
+    aria-label={ariaLabel ?? placeholder ?? $editorCatalog.messages.pickDate}
     onclick={openPopover}
   >
     <Calendar size={14} />
-    <span class="dp-trigger-text">{displayText || placeholder}</span>
+    <span class="dp-trigger-text">{displayText || (placeholder ?? $editorCatalog.messages.pickDate)}</span>
   </button>
 {:else}
   <span class="dp-mount-anchor" bind:this={mountAnchorEl} aria-hidden="true"></span>
@@ -488,10 +490,11 @@
 {#if open}
   <div
     class="dp-popover"
+    lang={localeTag($editorCatalog.language)}
     bind:this={popoverEl}
     role="dialog"
     tabindex="-1"
-    aria-label="日期选择"
+    aria-label={$editorCatalog.messages.datePicker}
     style:left="{popoverPos.left}px"
     style:top="{popoverPos.top}px"
     style:width="{popoverPos.width}px"
@@ -501,16 +504,16 @@
       <div class="dp-cal">
         <div class="dp-head">
           {#if viewMode === "days"}
-            <button type="button" class="dp-nav" onclick={gotoPrevYear} aria-label="上一年">«</button>
-            <button type="button" class="dp-nav" onclick={gotoPrevMonth} aria-label="上个月">
+            <button type="button" class="dp-nav" onclick={gotoPrevYear} aria-label={$editorCatalog.messages.previousYear}>«</button>
+            <button type="button" class="dp-nav" onclick={gotoPrevMonth} aria-label={$editorCatalog.messages.previousMonth}>
               <ChevronLeft size={14} />
             </button>
           {:else if viewMode === "months"}
-            <button type="button" class="dp-nav" onclick={gotoPrevYear} aria-label="上一年">
+            <button type="button" class="dp-nav" onclick={gotoPrevYear} aria-label={$editorCatalog.messages.previousYear}>
               <ChevronLeft size={14} />
             </button>
           {:else}
-            <button type="button" class="dp-nav" onclick={gotoPrevYearPage} aria-label="上一组">
+            <button type="button" class="dp-nav" onclick={gotoPrevYearPage} aria-label={$editorCatalog.messages.previousYears}>
               <ChevronLeft size={14} />
             </button>
           {/if}
@@ -520,20 +523,20 @@
             class="dp-title"
             onclick={cycleViewMode}
             disabled={viewMode === "years"}
-            aria-label="切换视图"
+            aria-label={$editorCatalog.messages.switchCalendarView}
           >{headerLabel}</button>
 
           {#if viewMode === "days"}
-            <button type="button" class="dp-nav" onclick={gotoNextMonth} aria-label="下个月">
+            <button type="button" class="dp-nav" onclick={gotoNextMonth} aria-label={$editorCatalog.messages.nextMonth}>
               <ChevronRight size={14} />
             </button>
-            <button type="button" class="dp-nav" onclick={gotoNextYear} aria-label="下一年">»</button>
+            <button type="button" class="dp-nav" onclick={gotoNextYear} aria-label={$editorCatalog.messages.nextYear}>»</button>
           {:else if viewMode === "months"}
-            <button type="button" class="dp-nav" onclick={gotoNextYear} aria-label="下一年">
+            <button type="button" class="dp-nav" onclick={gotoNextYear} aria-label={$editorCatalog.messages.nextYear}>
               <ChevronRight size={14} />
             </button>
           {:else}
-            <button type="button" class="dp-nav" onclick={gotoNextYearPage} aria-label="下一组">
+            <button type="button" class="dp-nav" onclick={gotoNextYearPage} aria-label={$editorCatalog.messages.nextYears}>
               <ChevronRight size={14} />
             </button>
           {/if}
@@ -587,33 +590,33 @@
       </div>
 
       {#if hasTime && viewMode === "days"}
-        <div class="dp-time-panel" role="group" aria-label="时间选择">
+        <div class="dp-time-panel" role="group" aria-label={$editorCatalog.messages.timePicker}>
           <div class="dp-time-header">
             <div class="dp-time-heading">
               <span class="dp-time-heading-icon">
                 <Clock size={12} />
               </span>
               <div class="dp-time-heading-copy">
-                <span class="dp-time-heading-title">时间</span>
-                <span class="dp-time-heading-subtitle">滚轮、键盘或点击微调</span>
+                <span class="dp-time-heading-title">{$editorCatalog.messages.time}</span>
+                <span class="dp-time-heading-subtitle">{$editorCatalog.messages.timeAdjustHint}</span>
               </div>
             </div>
             <span class="dp-time-badge">{timePreview}</span>
           </div>
           <div class="dp-time-cols">
-            {@render timeColumn({ value: timeHour, max: 23, label: "时", onChange: (v) => setTimePart("h", v) })}
-            {@render timeColumn({ value: timeMinute, max: 59, label: "分", onChange: (v) => setTimePart("m", v) })}
-            {@render timeColumn({ value: timeSecond, max: 59, label: "秒", onChange: (v) => setTimePart("s", v) })}
+            {@render timeColumn({ value: timeHour, max: 23, label: $editorCatalog.messages.hour, onChange: (v) => setTimePart("h", v) })}
+            {@render timeColumn({ value: timeMinute, max: 59, label: $editorCatalog.messages.minute, onChange: (v) => setTimePart("m", v) })}
+            {@render timeColumn({ value: timeSecond, max: 59, label: $editorCatalog.messages.second, onChange: (v) => setTimePart("s", v) })}
           </div>
         </div>
       {/if}
     </div>
 
     <div class="dp-foot">
-      <button type="button" class="dp-link" onclick={setToday}>{hasTime ? "此刻" : "今天"}</button>
-      <button type="button" class="dp-link" onclick={clearValue}>清空</button>
+      <button type="button" class="dp-link" onclick={setToday}>{hasTime ? $editorCatalog.messages.now : $editorCatalog.messages.today}</button>
+      <button type="button" class="dp-link" onclick={clearValue}>{$editorCatalog.messages.clearDate}</button>
       <span class="dp-spacer"></span>
-      <button type="button" class="dp-confirm" onclick={confirmAndClose}>确定</button>
+      <button type="button" class="dp-confirm" onclick={confirmAndClose}>{$editorCatalog.messages.confirmDate}</button>
     </div>
   </div>
 {/if}
@@ -625,7 +628,7 @@
       <button
         type="button"
         class="dp-tc-step"
-        aria-label="增加{label}"
+        aria-label={$editorCatalog.messages.increaseTime(label)}
         onclick={() => onChange(value + 1)}
       >
         <ChevronUp size={12} />
@@ -656,7 +659,7 @@
       <button
         type="button"
         class="dp-tc-step"
-        aria-label="减少{label}"
+        aria-label={$editorCatalog.messages.decreaseTime(label)}
         onclick={() => onChange(value - 1)}
       >
         <ChevronDown size={12} />

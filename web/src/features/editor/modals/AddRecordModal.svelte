@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../../../lib/i18n/locale";
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
@@ -6,6 +8,8 @@
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import RecordForm from "../components/RecordForm.svelte";
   import { coerceGridFieldValue, validateGridFieldValue } from "@surreal-ck/shared/field-schema";
+
+  const copy = $derived($editorCatalog.messages);
 
   let draft = $state<Record<string, unknown>>({});
   let fieldErrors = $state<Record<string, string>>({});
@@ -51,19 +55,19 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content class="record">
+  <Dialog.Content lang={localeTag($editorCatalog.language)} class="record">
     <Dialog.Header>
-      <Dialog.Title>新增记录</Dialog.Title>
+      <Dialog.Title>{copy.addRecord}</Dialog.Title>
     </Dialog.Header>
     <div class="record-form">
       <RecordForm columns={editorStore.columns} values={draft} errors={fieldErrors} />
     </div>
     <footer>
       {#if editorStore.saveError}
-        <span class="modal-error">{editorStore.saveError}</span>
+        <span class="modal-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
       {/if}
-      <button class="secondary-btn" onclick={() => (editorUi.showAdd = false)}>取消</button>
-      <button class="primary-btn" onclick={submit} disabled={!canWriteEntityData}>确认新增</button>
+      <button class="secondary-btn" onclick={() => (editorUi.showAdd = false)}>{copy.cancel}</button>
+      <button class="primary-btn" onclick={submit} disabled={!canWriteEntityData}>{copy.confirmAdd}</button>
     </footer>
   </Dialog.Content>
 </Dialog.Root>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorCatalog } from "../../lib/i18n/editor";
   import { onMount, tick } from "svelte";
   import Avatar from "../../components/Avatar.svelte";
   import Logo from "../../components/Logo.svelte";
@@ -16,6 +17,8 @@
   import { editorStructure, renameWorkbookLabel } from "./lib/editor-structure.svelte";
   import { panelRegistry } from "./registries/panels";
   import { buildMenuRegistry } from "./registries/menu";
+
+  const copy = $derived($editorCatalog.messages);
 
   let { workbookName = "", onback }: { workbookName?: string; onback?: () => void } = $props();
 
@@ -43,7 +46,7 @@
   async function startRenameTitle(event?: MouseEvent) {
     event?.stopPropagation();
     if (!canWriteSharedStructure || editorStore.loading || Boolean(editorStore.error)) return;
-    titleDraft = titleValue || "未命名工作簿";
+    titleDraft = titleValue || copy.untitledWorkbook;
     titleError = null;
     editingTitle = true;
     await tick();
@@ -73,7 +76,7 @@
       return;
     }
     // 失败时保留待提交名称并明确报错，不静默丢弃用户输入（JJI-009）。
-    titleError = outcome.error ?? "工作簿改名未保存";
+    titleError = $editorCatalog.language === "zh" ? outcome.error ?? copy.renameWorkbookFailed : copy.renameWorkbookFailed;
   }
 
   function handleTitleKeydown(event: KeyboardEvent) {
@@ -107,11 +110,11 @@
         sheets: editorStore.sheets,
       });
     } catch (err) {
-      globalThis.alert(`导出失败，未生成文件：${String(err)}`);
+      globalThis.alert(copy.exportError(String(err)));
     }
   }
 
-  const menuItems = buildMenuRegistry({ exportCsv: exportWorkbook });
+  const menuItems = $derived(buildMenuRegistry({ exportCsv: exportWorkbook }, copy));
 
   async function runMenuItem(item: (typeof menuItems)[number]) {
     editorUi.showMenu = false;
@@ -120,10 +123,10 @@
 </script>
 
 <header class="doc-topbar">
-  <button class="icon-btn" onclick={() => onback?.()}>
+  <button class="icon-btn" aria-label={copy.back} onclick={() => onback?.()}>
     <ChevronLeft size={17} />
   </button>
-  <button class="logo-btn" onclick={() => onback?.()}>
+  <button class="logo-btn" aria-label={copy.back} onclick={() => onback?.()}>
     <Logo size="sm" />
   </button>
   <span class="divider"></span>
@@ -134,15 +137,15 @@
         class="title-input"
         bind:value={titleDraft}
         disabled={committingTitle}
-        aria-label="工作簿名"
+        aria-label={copy.workbookName}
         onblur={() => void commitRenameTitle()}
         onkeydown={handleTitleKeydown}
       />
       <button
         type="button"
         class="icon-btn title-action"
-        title="取消重命名"
-        aria-label="取消重命名"
+        title={copy.cancelRename}
+        aria-label={copy.cancelRename}
         disabled={committingTitle}
         onmousedown={(event) => event.preventDefault()}
         onclick={cancelRenameTitle}
@@ -156,18 +159,18 @@
       <button
         type="button"
         class="title-button"
-        title={canWriteSharedStructure ? "双击重命名工作簿" : (titleValue || "未命名工作簿")}
+        title={canWriteSharedStructure ? copy.doubleClickWorkbook : (titleValue || copy.untitledWorkbook)}
         disabled={!canWriteSharedStructure}
         ondblclick={(event) => void startRenameTitle(event)}
       >
-        <span class="title-text">{titleValue || "未命名工作簿"}</span>
+        <span class="title-text">{titleValue || copy.untitledWorkbook}</span>
       </button>
       {#if canWriteSharedStructure}
         <button
           type="button"
           class="icon-btn title-action"
-          title="重命名工作簿"
-          aria-label="重命名工作簿"
+          title={copy.renameWorkbook}
+          aria-label={copy.renameWorkbook}
           onclick={(event) => void startRenameTitle(event)}
         >
           <Pencil size={13} />
@@ -179,27 +182,27 @@
     class="sync"
     class:error={Boolean(editorStore.saveError)}
     class:warning={accessLevel === "readonly"}
-    title={saving ? "仍有操作在保存中，完成后才会显示「已保存」" : undefined}
+    title={saving ? copy.savePendingHint : undefined}
   >
     {#if saving}
-      <RefreshCw size={13} />保存中…
+      <RefreshCw size={13} />{copy.saving}
     {:else if editorStore.saveError}
-      <AlertCircle size={13} />保存失败
+      <AlertCircle size={13} />{copy.saveFailed}
     {:else if editorStore.error}
-      <AlertCircle size={13} />加载失败
+      <AlertCircle size={13} />{copy.loadFailed}
     {:else if accessLevel === "readonly"}
-      <WifiOff size={13} />只读
+      <WifiOff size={13} />{copy.readOnly}
     {:else}
-      <Check size={13} />已保存
+      <Check size={13} />{copy.saved}
     {/if}
   </span>
   {#if accessLevel === "structure-readonly"}
-    <span class="access-badge" title="可编辑数据行；表结构仅管理员可修改">结构只读</span>
+    <span class="access-badge" title={copy.structureReadOnlyHint}>{copy.structureReadOnly}</span>
   {/if}
   {#if editorStore.pendingDraftCount > 0}
-    <span class="draft-hint" title="这些草稿仅存在于内存中，待必填字段填齐后会自动保存">
+    <span class="draft-hint" title={copy.draftHint}>
       <AlertCircle size={12} />
-      {editorStore.pendingDraftCount} 条未保存草稿
+      {editorStore.pendingDraftCount} {copy.unsavedDraftSuffix}
     </span>
   {/if}
   <span class="divider"></span>
@@ -207,7 +210,8 @@
     <button
       class="icon-btn panel-toggle"
       class:active={editorUi.panelOpen && editorUi.panelTab === tab.id}
-      title={tab.label}
+      title={copy[tab.labelKey]}
+      aria-label={copy[tab.labelKey]}
       onclick={() => editorUi.togglePanel(tab.id)}
     >
       <tab.icon size={15} />
@@ -215,19 +219,19 @@
   {/each}
   <span class="divider"></span>
   <button class="share-btn" onclick={openShare}>
-    <Share size={13} color="#fff" />分享
+    <Share size={13} color="#fff" />{copy.share}
   </button>
   {#if collaborators.length}
-    <div class="member-stack" title={`工作区成员（共 ${collaborators.length} 人）`}>
+    <div class="member-stack" title={copy.workspaceMembers(collaborators.length)}>
       {#each collaborators as member (member.id)}
-        <span class="member-avatar" title={collaboratorTooltip(member)}>
+        <span class="member-avatar" title={collaboratorTooltip(member, copy)}>
           <Avatar name={collaboratorInitial(member.name)} size={28} />
         </span>
       {/each}
     </div>
   {/if}
   <div class="menu-wrap">
-    <button class="icon-btn" onclick={toggleMenu} title="更多操作">
+    <button class="icon-btn" onclick={toggleMenu} title={copy.moreActions} aria-label={copy.moreActions}>
       <Ellipsis size={16} />
     </button>
     {#if editorUi.showMenu}
