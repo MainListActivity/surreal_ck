@@ -1,7 +1,6 @@
 import { DateTime, type RecordId } from "surrealdb";
 import { env } from "../env";
 import { startQuotaLoop } from "../quota/sweeps";
-import { sweepTrialApplications } from "../public-entry/trial-store";
 import type { Queryable } from "../test-subjects/store";
 import { sweepHostedWorkspaces } from "../workspaces/hosted-retention";
 import { removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./root-connection";
@@ -49,10 +48,6 @@ export function startLegalRetention(): { stop(): void } {
   const workers = [
     start("legal-hosted-retention", HOUR_MS / 4, (systemDb, now) =>
       sweepHostedWorkspaces({ systemDb, dropDatabase: removeRootWorkspaceDatabase }, { now, dryRun, log })),
-    start("legal-trial-retention", HOUR_MS / 4, async (db, now) => {
-      const count = await sweepTrialApplications(db, now, dryRun);
-      log(dryRun ? "trial.dry-run" : "trial.expired", { count });
-    }),
     start("legal-privacy-reminders", HOUR_MS, async (db, now) => {
       for (const reminder of await listPrivacyReminders(db, now)) {
         console.warn("[legal-retention] privacy.deadline", reminder);

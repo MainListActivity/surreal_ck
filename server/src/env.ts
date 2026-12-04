@@ -26,7 +26,8 @@ const EnvSchema = z.object({
   TURNSTILE_SECRET: z.string().optional(),
   TURNSTILE_HOSTNAMES: z.string().optional(),
   TRIAL_REQUEST_ORIGIN: z.string().url().optional(),
-  LEGAL_RETENTION_MODE: z.enum(["dry-run", "enforce"]).default("enforce"),
+  TRIAL_FEEDBACK_URL: z.string().url().optional(),
+  LEGAL_RETENTION_MODE: z.enum(["dry-run", "enforce"]).default("dry-run"),
 
   PADDLE_ENVIRONMENT: z.preprocess(emptyPaddleValue, z.enum(["sandbox", "production"]).optional()),
   PADDLE_API_KEY: z.preprocess(emptyPaddleValue, z.string().optional()),

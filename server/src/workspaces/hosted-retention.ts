@@ -6,12 +6,13 @@ const EXPORT_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
 const ELIGIBLE = `hosted_subscription_ended_at != NONE AND hosted_subscription_ended_at <= $cutoff
   AND hosted_retention_hold != true AND test_expires_at = NONE AND test_origin = NONE
   AND status INSIDE ["active", "archived"]`;
+const NO_SUBSCRIPTION = `id NOT IN (SELECT VALUE workspace FROM quota_subscription_item WHERE status INSIDE ["active", "scheduled"])`;
 
 type WorkspaceRow = { id: StringRecordId; db_name: string };
 
-function rows(result: unknown): WorkspaceRow[] {
+function rows<T = WorkspaceRow>(result: unknown): T[] {
   if (!Array.isArray(result) || !Array.isArray(result[0])) throw new Error("invalid hosted retention result");
-  return result[0] as WorkspaceRow[];
+  return result[0] as T[];
 }
 
 export async function sweepHostedWorkspaces(
@@ -21,11 +22,19 @@ export async function sweepHostedWorkspaces(
   const cutoff = new DateTime(new Date(input.now.getTime() - EXPORT_WINDOW_MS));
   const candidates = rows(await deps.systemDb.query(
     `SELECT id, db_name, hosted_subscription_ended_at FROM workspace WHERE ${ELIGIBLE}
-      AND id NOT IN (SELECT VALUE workspace FROM quota_subscription_item WHERE status INSIDE ["active", "scheduled"])
+      AND hosted_export_handoff_ref != NONE AND ${NO_SUBSCRIPTION}
       ORDER BY hosted_subscription_ended_at LIMIT 25 TIMEOUT 15s;`,
     { cutoff },
   ));
-  input.log(input.dryRun ? "hosted.dry-run" : "hosted.candidates", { count: candidates.length });
+  const [missing] = rows<{ count: number }>(await deps.systemDb.query(
+    `SELECT count() AS count FROM workspace WHERE ${ELIGIBLE}
+      AND hosted_export_handoff_ref = NONE AND ${NO_SUBSCRIPTION} GROUP ALL TIMEOUT 15s;`,
+    { cutoff },
+  ));
+  input.log(input.dryRun ? "hosted.dry-run" : "hosted.candidates", {
+    count: candidates.length,
+    missingExportHandoff: missing?.count ?? 0,
+  });
   if (input.dryRun) return;
 
   let failures = 0;
@@ -34,7 +43,8 @@ export async function sweepHostedWorkspaces(
     try {
       const [claimed] = rows(await retryAtomicConflict(() => deps.systemDb.query(
         `UPDATE $wid SET hosted_purge_started_at = hosted_purge_started_at ?? time::now(), status = "archived"
-          WHERE ${ELIGIBLE} AND array::len((SELECT VALUE id FROM quota_subscription_item
+          WHERE ${ELIGIBLE} AND hosted_export_handoff_ref != NONE
+          AND array::len((SELECT VALUE id FROM quota_subscription_item
             WHERE workspace = $wid AND status INSIDE ["active", "scheduled"] LIMIT 1)) = 0
           RETURN id, db_name TIMEOUT 15s;`,
         { wid, cutoff },

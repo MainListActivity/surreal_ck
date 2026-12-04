@@ -9,7 +9,6 @@ import { runTestSubjectReaper } from "./reaper";
 import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { findTestSubject, isActiveTestSubject, isExpiredTestSubject } from "./store";
 import { listPrivacyReminders } from "../db/legal-retention";
-import { storeTrialApplication, sweepTrialApplications } from "../public-entry/trial-store";
 import { sweepHostedWorkspaces } from "../workspaces/hosted-retention";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
@@ -264,10 +263,11 @@ describe("test-subject reaper against real fork SurrealDB", () => {
   localTest("托管工作区只在完整导出窗口关闭后拆除，可演练并从失败恢复", async () => {
     await db!.query(`
       INSERT INTO workspace [
-        { id: workspace:ret_expired, slug: "ret-expired", name: "Expired", db_name: "ws_ret_expired", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z" },
-        { id: workspace:ret_live, slug: "ret-live", name: "Live", db_name: "ws_ret_live", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:01Z" },
-        { id: workspace:ret_hold, slug: "ret-hold", name: "Hold", db_name: "ws_ret_hold", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_retention_hold: true },
-        { id: workspace:ret_newsub, slug: "ret-newsub", name: "Renewed", db_name: "ws_ret_newsub", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z" }
+        { id: workspace:ret_expired, slug: "ret-expired", name: "Expired", db_name: "ws_ret_expired", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_export_handoff_ref: "handoff-1" },
+        { id: workspace:ret_live, slug: "ret-live", name: "Live", db_name: "ws_ret_live", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:01Z", hosted_export_handoff_ref: "handoff-2" },
+        { id: workspace:ret_hold, slug: "ret-hold", name: "Hold", db_name: "ws_ret_hold", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_export_handoff_ref: "handoff-3", hosted_retention_hold: true },
+        { id: workspace:ret_newsub, slug: "ret-newsub", name: "Renewed", db_name: "ws_ret_newsub", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_export_handoff_ref: "handoff-4" },
+        { id: workspace:ret_missing, slug: "ret-missing", name: "Missing", db_name: "ws_ret_missing", owner_subject: "owner", status: "active" }
       ];
       DEFINE DATABASE ws_ret_expired;
       DEFINE DATABASE ws_ret_live;
@@ -279,9 +279,22 @@ describe("test-subject reaper against real fork SurrealDB", () => {
         plan_revision: quota_plan_revision:trial_v2, effective_from: d"2025-01-01T00:00:00Z", revision: 1,
         status: "scheduled", correlation_id: "ret-renewal" };
     `);
+    await expect(db!.query(`UPDATE workspace:ret_missing SET hosted_subscription_ended_at = d"2025-01-01T00:00:00Z";`).collect())
+      .rejects.toThrow("hosted-workspace-export-handoff-required");
+    await expect(db!.query(`UPDATE workspace:ret_missing SET hosted_subscription_ended_at = d"2025-01-01T00:00:00Z", hosted_export_handoff_ref = "  ";`).collect())
+      .rejects.toThrow("hosted_export_handoff_ref");
+    await db!.query(`
+      UPDATE workspace:ret_missing SET hosted_subscription_ended_at = d"2025-01-01T00:00:00Z", hosted_export_handoff_ref = "handoff-5";
+      UPDATE workspace:ret_missing SET hosted_export_handoff_ref = NONE;
+    `);
     const clock = "2025-01-31T00:00:00Z";
-    const input = { now: new Date(clock), dryRun: true, log: () => undefined };
+    const logs: [string, Record<string, unknown>][] = [];
+    const input = {
+      now: new Date(clock), dryRun: true,
+      log: (event: string, fields: Record<string, unknown>) => { logs.push([event, fields]); },
+    };
     await sweepHostedWorkspaces(deps(clock), input);
+    expect(logs).toEqual([["hosted.dry-run", { count: 1, missingExportHandoff: 1 }]]);
     expect(rows(await db!.query("SELECT id FROM workspace:ret_expired WHERE hosted_purge_started_at = NONE;"))).toHaveLength(1);
     await expect(db!.query("DELETE quota_override_revision:ret_expired;").collect()).rejects.toThrow("immutable-control-plane-record:quota_override_revision");
     await expect(sweepHostedWorkspaces({
@@ -291,34 +304,13 @@ describe("test-subject reaper against real fork SurrealDB", () => {
     const apply = () => sweepHostedWorkspaces(deps(clock), { ...input, dryRun: false });
     await apply();
     await apply();
+    expect(rows(await db!.query("SELECT id FROM workspace:ret_missing WHERE hosted_purge_started_at = NONE;"))).toHaveLength(1);
     expect(rows(await db!.query(`SELECT id FROM [workspace:ret_live, workspace:ret_hold, workspace:ret_newsub, workspace:ret_expired];`))).toHaveLength(3);
     expect(rows(await db!.query("SELECT id FROM user_workspace_index WHERE workspace = workspace:ret_expired;"))).toHaveLength(0);
     expect(rows(await db!.query("SELECT id FROM quota_override_revision:ret_expired;"))).toHaveLength(0);
     const [catalog] = await db!.query<[{ databases: Record<string, unknown> }]>("INFO FOR NS;");
     expect(catalog.databases).not.toHaveProperty("ws_ret_expired");
     expect(catalog.databases).toHaveProperty("ws_ret_live");
-  });
-
-  localTest("官网试用回执幂等、到期自动删除且 dry-run 不写入", async () => {
-    const get = async () => queryClient();
-    const application = {
-      requestKey: crypto.randomUUID(), organization: "机构", name: "联系人", contact: "test@example.test",
-      scenes: ["债权人会议"], page: "https://example.test/zh/trial/",
-    };
-    const receipt = await storeTrialApplication(application, get, new Date("2024-02-29T12:00:00Z"));
-    expect(receipt).toMatch(/^[a-f0-9]{64}$/u);
-    const newer = new Date("2024-03-01T12:00:00Z");
-    expect(await storeTrialApplication(application, get, newer)).toBe(receipt);
-    expect(await storeTrialApplication({ ...application, name: "新联系人" }, get, newer)).toBeNull();
-    await storeTrialApplication({ ...application, requestKey: crypto.randomUUID() }, get, newer);
-    const cutoff = new Date("2026-02-28T12:00:00Z");
-    const sweep = (now: Date, dryRun: boolean) => sweepTrialApplications(queryClient(), now, dryRun);
-    expect(await sweep(new Date(cutoff.getTime() - 1), false)).toBe(0);
-    expect(await sweep(cutoff, true)).toBe(1);
-    expect(rows(await db!.query("SELECT id FROM marketing_trial_request;"))).toHaveLength(2);
-    expect(await sweep(cutoff, false)).toBe(1);
-    expect(await sweep(cutoff, false)).toBe(0);
-    expect(rows(await db!.query("SELECT id FROM marketing_trial_request;"))).toHaveLength(1);
   });
 
   localTest("隐私登记按接收时间设置到期日，提醒未答复请求以及关联的拒绝申诉", async () => {

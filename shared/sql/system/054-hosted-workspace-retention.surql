@@ -1,12 +1,22 @@
 DEFINE FIELD IF NOT EXISTS hosted_subscription_ended_at ON workspace TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS hosted_export_handoff_ref ON workspace TYPE option<string>
+  ASSERT $value = NONE OR (string::len(string::trim($value)) > 0 AND string::len($value) <= 160);
 DEFINE FIELD IF NOT EXISTS hosted_retention_hold ON workspace TYPE option<bool>;
 DEFINE FIELD IF NOT EXISTS hosted_purge_started_at ON workspace TYPE option<datetime>;
 DEFINE INDEX IF NOT EXISTS workspace_hosted_subscription_end ON workspace COLUMNS hosted_subscription_ended_at;
+
+DEFINE EVENT IF NOT EXISTS hosted_workspace_export_handoff_required ON workspace
+  WHEN $event INSIDE ["CREATE", "UPDATE"]
+    AND $after.hosted_subscription_ended_at != NONE
+    AND ($event = "CREATE" OR $after.hosted_subscription_ended_at != $before.hosted_subscription_ended_at)
+    AND $after.hosted_export_handoff_ref = NONE
+  THEN { THROW "hosted-workspace-export-handoff-required"; };
 
 DEFINE EVENT IF NOT EXISTS hosted_workspace_purge_fence ON workspace
   WHEN $event = "UPDATE" AND $before.hosted_purge_started_at != NONE
   AND ($after.hosted_purge_started_at != $before.hosted_purge_started_at
     OR $after.hosted_subscription_ended_at != $before.hosted_subscription_ended_at
+    OR $after.hosted_export_handoff_ref != $before.hosted_export_handoff_ref
     OR $after.hosted_retention_hold != $before.hosted_retention_hold
     OR $after.status != "archived"
     OR $after.db_name != $before.db_name)

@@ -213,16 +213,16 @@ test("公开公告全文与摘要共享源站限流预算", async () => {
   expect((await app.request("/api/public/announcements/case-b")).status).toBe(200);
 });
 
-test("试用申请仅在通过校验后入库，且不持久化验证令牌", async () => {
+test("试用申请仅在通过校验后转发，联系人放入联系字段", async () => {
   const origin = "https://www.example";
   const sent: Array<Record<string, unknown>> = [];
-  const save = async (application: object) => {
-    sent.push({ ...application });
-    return "a".repeat(64);
-  };
+  const request = Object.assign(async (_input: string | URL | Request, init?: RequestInit) => {
+    sent.push(JSON.parse(String(init?.body)));
+    return Response.json({ ok: true, result: { id: "a".repeat(64) } }, { status: 202 });
+  }, { preconnect: fetch.preconnect });
   const protection = createPublicProtection({ enabled: true, verify: async token => token === "verified" });
   const app = new Hono().onError(handleError).use(TRIAL_PATH, trialRequestCors(origin))
-    .route("/", createTrialRequestRoutes({ origin, save, protection }));
+    .route("/", createTrialRequestRoutes({ origin, feedbackUrl: "https://feedback.example/api/feedback/test", request, protection }));
   const data = { organization: "测试机构", name: "张三", contact: "contact@example.test",
     scenes: ["债权人会议"], requestKey: crypto.randomUUID() };
   const submit = (fields: object) => app.request(TRIAL_PATH, {
@@ -236,7 +236,8 @@ test("试用申请仅在通过校验后入库，且不持久化验证令牌", as
   expect(await response.json()).toEqual({ receipt: "a".repeat(64) });
   expect(response.headers.get("access-control-allow-origin")).toBe(origin);
   expect(sent).toEqual([{
-    ...data, page: "https://www.example/zh/trial/",
+    requestKey: data.requestKey, text: "官网试用申请\n机构：测试机构\n场景：债权人会议",
+    page: "https://www.example/zh/trial/", contact: "联系人：张三\n联系方式：contact@example.test",
   }]);
 
   // 英文早期体验表单的场景被接受，来源页面记为 /early-access/；白名单外的场景被拒绝。

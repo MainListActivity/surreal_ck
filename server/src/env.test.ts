@@ -11,6 +11,11 @@ const requiredEnv = {
   IDP_HOOK_SECRET: "test-hook-secret",
 };
 
+test("托管工作区清理默认演练，必须显式启用删除", () => {
+  expect(loadEnv(requiredEnv).LEGAL_RETENTION_MODE).toBe("dry-run");
+  expect(loadEnv({ ...requiredEnv, LEGAL_RETENTION_MODE: "enforce" }).LEGAL_RETENTION_MODE).toBe("enforce");
+});
+
 describe("loadEnv Paddle Billing", () => {
   const sandbox = {
     PADDLE_ENVIRONMENT: "sandbox",

@@ -2,12 +2,11 @@ import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { z } from "zod";
-import { PUBLIC_ACTION, TRIAL_PATH, TRIAL_SCENE_VALUES, TRIAL_SCENES } from "@surreal-ck/shared/public-entry";
+import { PUBLIC_ACTION, TRIAL_PATH, TRIAL_SCENE_VALUES, TRIAL_SCENES, publicRateLimited } from "@surreal-ck/shared/public-entry";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { publicProtection } from "../public-entry/protection";
-import { storeTrialApplication, type TrialApplication } from "../public-entry/trial-store";
 
 const form = z.strictObject({
   organization: z.string().trim().min(1).max(100),
@@ -37,34 +36,48 @@ export function trialRequestCors(origin = env.TRIAL_REQUEST_ORIGIN) {
 
 export function createTrialRequestRoutes(options: {
   origin?: string;
-  save?: (application: TrialApplication) => Promise<string | null>;
+  feedbackUrl?: string;
+  request?: typeof fetch;
   protection?: typeof publicProtection;
 } = {}) {
   const origin = options.origin ?? env.TRIAL_REQUEST_ORIGIN;
-  const save = options.save ?? storeTrialApplication;
+  const callback = options.feedbackUrl ?? env.TRIAL_FEEDBACK_URL;
+  const request = options.request ?? fetch;
   const protection = options.protection ?? publicProtection;
   return new Hono<AppBindings>().post(TRIAL_PATH, bodyLimit({ maxSize: 8192 }), async c => {
-    if (!origin) throw unavailable();
+    if (!origin || !callback) throw unavailable();
+    const endpoint = new URL(callback);
+    if (endpoint.protocol !== "https:" || endpoint.username || endpoint.password || endpoint.search || endpoint.hash ||
+      !/^\/api\/feedback\/[a-z][a-z0-9_-]{0,40}$/u.test(endpoint.pathname)) throw unavailable();
     if (c.req.header("origin") !== origin || !c.req.header("content-type")?.startsWith("application/json")) throw denied();
     const parsed = form.safeParse(await c.req.json().catch(() => null));
     if (!parsed.success) throw new HttpError(400, "trial-request-invalid", "请检查必填项和输入长度");
     const data = parsed.data;
     const blocked = await protection.challenge(c, PUBLIC_ACTION.trial, TRIAL_PATH, data.turnstileToken, denied);
     if (blocked) return blocked;
-    let receipt: string | null;
+    let reply: Response;
     try {
-      receipt = await save({
-        requestKey: data.requestKey,
-        organization: data.organization,
-        name: data.name,
-        contact: data.contact,
-        scenes: data.scenes,
-        page: new URL(trialPagePath(data.scenes), origin).href,
+      reply = await request(endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin },
+        body: JSON.stringify({
+          requestKey: data.requestKey,
+          text: `官网试用申请\n机构：${data.organization}\n场景：${[...new Set(data.scenes)].sort().join("、")}`,
+          page: new URL(trialPagePath(data.scenes), origin).href,
+          contact: `联系人：${data.name}\n联系方式：${data.contact}`,
+        }),
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
       });
     } catch {
       throw unavailable();
     }
-    if (receipt === null) throw new HttpError(409, "trial-request-conflict", "表单内容已变更，请刷新页面后重新提交");
-    return c.json({ receipt }, 202);
+    if (reply.status === 429) return publicRateLimited(3600);
+    if (reply.status === 409) throw new HttpError(409, "trial-request-conflict", "表单内容已变更，请刷新页面后重新提交");
+    if (reply.status !== 202) throw unavailable();
+    const receipt = z.object({ ok: z.literal(true), result: z.object({ id: z.string().regex(/^[a-f0-9]{64}$/u) }) })
+      .safeParse(await reply.json().catch(() => null));
+    if (!receipt.success) throw unavailable();
+    return c.json({ receipt: receipt.data.result.id }, 202);
   });
 }
