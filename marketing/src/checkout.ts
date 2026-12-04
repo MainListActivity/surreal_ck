@@ -1,0 +1,70 @@
+import { legalVersions } from "./legal/operator";
+import { regionProfiles, type RegionId } from "./regions/region";
+
+export function sandboxCheckoutToken(environment: string | undefined, token: string | undefined): string | undefined {
+  if (environment !== "sandbox" && environment !== "production") {
+    if (environment) throw new Error("PUBLIC_PADDLE_ENVIRONMENT 必须为 sandbox 或 production");
+    if (token) throw new Error("设置 PUBLIC_PADDLE_CLIENT_TOKEN 时必须设置 PUBLIC_PADDLE_ENVIRONMENT");
+    return undefined;
+  }
+  if (!token) return undefined;
+
+  const prefix = environment === "sandbox" ? "test_" : "live_";
+  if (!token.startsWith(prefix) || token.length === prefix.length) {
+    throw new Error(`PUBLIC_PADDLE_CLIENT_TOKEN 必须使用与 ${environment} 对应的 ${prefix} 前缀`);
+  }
+  return environment === "sandbox" ? token : undefined;
+}
+
+export function parsePriceMap(raw: string | undefined): ReadonlyMap<string, string> {
+  if (!raw) return new Map();
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("PUBLIC_PADDLE_PRICE_MAP 必须是合法的 JSON");
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("PUBLIC_PADDLE_PRICE_MAP 必须是 plan_code 到 Paddle price ID 的映射对象");
+  }
+  const prices = new Map<string, string>();
+  for (const [planCode, priceId] of Object.entries(parsed)) {
+    if (!/^[a-z0-9_]+$/u.test(planCode) || typeof priceId !== "string" || !/^pri_[a-z0-9]+$/u.test(priceId)) {
+      throw new Error("PUBLIC_PADDLE_PRICE_MAP 必须包含有效的 plan_code 和 pri_ 价格 ID");
+    }
+    prices.set(planCode, priceId);
+  }
+  return prices;
+}
+
+export function checkoutOffers(region: RegionId) {
+  const { currency, modules } = regionProfiles[region];
+  const currencyCode = currency === "CNY" ? "cny" : currency === "EUR" ? "eur" : "usd";
+  const privateCloud = modules.privateCloud ? [
+    { label: "Private Cloud software license", planCode: `pc_license_${currencyCode}`, quantity: 1 },
+    { label: region === "cn" ? "Support & updates (one year, one-time)" : "Support & updates (annual)",
+      planCode: region === "cn" ? "pc_support_cny_once" : `pc_support_${currencyCode}_annual`, quantity: 1 },
+    { label: "Onboarding package", planCode: `onboarding_${currencyCode}`, quantity: 1 },
+    { label: "Consulting (10-hour pack)", planCode: `consulting_10h_${currencyCode}`, quantity: 1 },
+  ] : [];
+  const hosted = modules.hosted ? (["team", "business"] as const).flatMap((plan) => {
+    const label = plan === "team" ? "Team" : "Business";
+    return region === "cn" ? [
+      { label: `${label} (one year, one-time)`, planCode: `${plan}_cny_annual_once`, quantity: 3 },
+    ] : [
+      { label: `${label} (annual)`, planCode: `${plan}_usd_annual`, quantity: 3 },
+      { label: `${label} (monthly)`, planCode: `${plan}_usd_monthly`, quantity: 3 },
+    ];
+  }) : [];
+  return [...privateCloud, ...hosted];
+}
+
+export function checkoutCustomData(region: RegionId, planCode: string) {
+  return {
+    terms_version: legalVersions.terms.version,
+    privacy_version: legalVersions.privacy.version,
+    refunds_version: legalVersions.refunds.version,
+    region,
+    plan_code: planCode,
+  };
+}

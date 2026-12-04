@@ -2,6 +2,9 @@
 
 interface ImportMetaEnv {
   readonly PUBLIC_APP_URL?: string;
+  readonly PUBLIC_PADDLE_CLIENT_TOKEN?: string;
+  readonly PUBLIC_PADDLE_ENVIRONMENT?: string;
+  readonly PUBLIC_PADDLE_PRICE_MAP?: string;
 }
 
 interface ImportMeta {

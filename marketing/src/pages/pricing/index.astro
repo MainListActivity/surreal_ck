@@ -5,6 +5,7 @@
  * eu 显示 EUR 且只售私有云版（决策 D10）；cn 显示含税 CNY。
  */
 import DocumentLayout from "../../layouts/DocumentLayout.astro";
+import PaddleCheckout from "../../components/PaddleCheckout.astro";
 
 interface Price {
   readonly usd: string;
@@ -14,7 +15,7 @@ interface Price {
 
 const privateCloud: ReadonlyArray<{ item: string; price: Price; note: string }> = [
   { item: "Software license", price: { usd: "$6,900", eur: "€6,900", cny: "¥29,800" }, note: "One-time. Unlimited users, one production deployment, automated delivery into your cloud, first 12 months of updates and support included." },
-  { item: "Support & updates", price: { usd: "$1,380 / year", eur: "€1,380 / year", cny: "¥5,980 / year" }, note: "Optional, from year two. If you don't renew, your installed software keeps working." },
+  { item: "Support & updates", price: { usd: "$1,380 / year", eur: "€1,380 / year", cny: "¥5,980 / year (one-time)" }, note: "Optional, from year two. If you don't renew, your installed software keeps working." },
   { item: "Onboarding package", price: { usd: "$1,500", eur: "€1,500", cny: "¥6,800" }, note: "Optional, one-time: data migration, template setup and two training sessions." },
   { item: "Consulting", price: { usd: "$150 / hour", eur: "€150 / hour", cny: "¥800 / hour" }, note: "Prepaid in 10-hour packs." },
 ];
@@ -25,8 +26,10 @@ const hosted: ReadonlyArray<{ plan: string; annual: Price; monthly: string; mini
 ];
 ---
 <DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/" }}>
-  <p>Two ways to run Jiji: in your own cloud account with a one-time license, or hosted by us with a per-seat subscription. Prices exclude sales tax and VAT, which our reseller Paddle calculates at checkout.</p>
+  <p>Run Jiji in your own cloud account with a one-time license.<span class="hosted"> Or let us host it for you with per-seat pricing.</span> <span class="excludes-tax">Prices exclude sales tax and VAT, which our reseller Paddle calculates at checkout.</span><span class="cny">Prices in CNY include tax.</span></p>
   <p class="status">Early access: the workspace interface is currently in Chinese, and Private Cloud automated delivery is in development. We will not charge for anything before it is available to you.</p>
+
+  <p><a class="button button-primary" href="/early-access/">Request early access</a></p>
 
   <h2>Private Cloud — your own cloud account</h2>
   <p class="badge">In development · <a href="/early-access/">join the early-access list</a></p>
@@ -65,7 +68,9 @@ const hosted: ReadonlyArray<{ plan: string; annual: Price; monthly: string; mini
   </section>
 
   <h2>Founding customers</h2>
-  <p>Our first 10 paying customers get 30% off the Private Cloud license, or 30% off the first year of a hosted plan with the price locked for two years.</p>
+  <p>Our first 10 paying customers get 30% off the Private Cloud license<span class="hosted">, or 30% off the first year of a hosted plan with the price locked for two years</span>.</p>
+
+  <PaddleCheckout />
 
   <p>See our <a href="/legal/terms/">Terms of Service</a> and <a href="/legal/refunds/">Refund Policy</a>, including a 14-day money-back guarantee after Private Cloud delivery.</p>
 </DocumentLayout>
@@ -83,7 +88,7 @@ const hosted: ReadonlyArray<{ plan: string; annual: Price; monthly: string; mini
   .eur, .cny { display: none; }
   :global(html[data-site-region="eu"]) .usd { display: none; }
   :global(html[data-site-region="eu"]) .eur { display: inline; }
-  :global(html[data-site-region="cn"]) .usd { display: none; }
+  :global(html[data-site-region="cn"]) :is(.usd, .excludes-tax) { display: none; }
   :global(html[data-site-region="cn"]) .cny { display: inline; }
   /* 欧盟在指定 GDPR 第 27 条代表之前不销售托管版。 */
   :global(html[data-site-region="eu"]) .hosted { display: none; }
