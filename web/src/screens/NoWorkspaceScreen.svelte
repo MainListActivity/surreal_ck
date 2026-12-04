@@ -2,6 +2,9 @@
   import AccountActions from "../components/AccountActions.svelte";
   import CreateWorkspaceDialog from "../components/CreateWorkspaceDialog.svelte";
   import EmptyState from "../components/EmptyState.svelte";
+  import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
+  import { localeTag } from "../lib/i18n/locale";
+  import { workspaceCatalog } from "../lib/i18n/workspace";
   import { Plus, Info } from "@lucide/svelte";
 
   // 账号当前没有任何可用 workspace 的空状态屏。
@@ -19,16 +22,16 @@
   } = $props();
 
   let dialogOpen = $state(false);
+  const copy = $derived($workspaceCatalog.messages);
 </script>
 
-<main class="no-workspace">
+<main class="no-workspace" lang={localeTag($workspaceCatalog.language)}>
+  <div class="language"><WorkspaceLanguagePicker /></div>
   <EmptyState
     icon={canCreate ? Plus : Info}
-    title={canCreate ? "还没有工作区" : "暂无可用工作区"}
-    desc={canCreate
-      ? "创建你的第一个工作区即可开始。试用创建面向具备显式资格的计费账户管理员开放；每个工作区是一个独立的数据库，成员与数据互不干扰。"
-      : "你的账号还没有被加入任何工作区。请联系工作区管理员邀请你加入。"}
-    action={canCreate ? "新建工作区" : ""}
+    title={canCreate ? copy.noWorkspaceYet : copy.noWorkspace}
+    desc={canCreate ? copy.createFirst : copy.askForInvite}
+    action={canCreate ? copy.newWorkspace : ""}
     onAction={() => (dialogOpen = true)}
   >
     <AccountActions />
@@ -51,5 +54,10 @@
     min-height: 100vh;
     background: var(--bg);
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  .language {
+    position: absolute;
+    inset: 16px 16px auto auto;
   }
 </style>

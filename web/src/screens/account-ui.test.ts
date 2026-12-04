@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { workspaceZh } from "../lib/i18n/workspace.zh";
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), "utf8");
@@ -12,8 +13,10 @@ describe("吉吉首页与个人设置账号操作", () => {
     }
 
     const actions = source("../components/AccountActions.svelte");
-    expect(actions).toMatch(/onclick=\{.*switchAccount.*\}[\s\S]*?切换账号/);
-    expect(actions).toMatch(/onclick=\{.*logout.*\}[\s\S]*?退出登录/);
+    expect(actions).toMatch(/onclick=\{.*switchAccount.*\}[\s\S]*?\{copy\.switchAccount\}/);
+    expect(workspaceZh.switchAccount).toBe("切换账号");
+    expect(actions).toMatch(/onclick=\{.*logout.*\}[\s\S]*?\{copy\.logout\}/);
+    expect(workspaceZh.logout).toBe("退出登录");
     const login = source("../routes/auth/login.svelte");
     expect(login).toContain("已退出登录");
     expect(login).toContain("createAccountSwitchUrl()");
