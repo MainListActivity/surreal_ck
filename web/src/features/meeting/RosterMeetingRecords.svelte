@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import {
@@ -6,8 +7,8 @@
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
   } from "@surreal-ck/shared/roster-meeting-voting";
   import {
-    buildResolutionAnnouncementDraft, formatVotingAmount, REORG_GROUP_RESULT_LABELS,
-    REORG_VOTING_GROUP_KEYS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_KINDS, RESOLUTION_THRESHOLD_LABELS,
+    buildResolutionAnnouncementDraft, formatVotingAmount,
+    REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
     type EmployeeOfflineBallot, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
@@ -25,6 +26,9 @@
     buildRosterBallotsCsv, downloadMeetingFile, isPollClosed, readRosterVotingSource, writeRosterVotingSettings,
     type RosterPollOption, type RosterPollResult,
   } from "../../lib/meeting/roster-polls";
+
+  const copy = $derived($meetingCatalog.messages.rosterMeetingRecords);
+  const votingCopy = $derived($meetingCatalog.messages.voting);
 
   let { api, slug, meeting, sheets, passes = [], polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
     api: ReturnType<typeof createRosterAdminApi>;
@@ -92,9 +96,9 @@
     votingSource ?? { rows: [], hasWeightField: !!rosterWeightField },
     passes, polls ?? [], defaultThreshold, votingSettings,
   ));
-  const groupedVerdicts: Record<ReorganizationGroupedEvaluation["status"], string> = {
-    all_passed: "各组通过", partial_failed: "部分组未通过", all_failed: "全部未通过", basis_insufficient: "待核定分组基准",
-  };
+  const groupedVerdicts: Record<ReorganizationGroupedEvaluation["status"], string> = $derived({
+    all_passed: copy.allGroupsPassed, partial_failed: copy.someGroupsFailed, all_failed: copy.allGroupsFailed, basis_insufficient: copy.groupBasisPending,
+  });
   const weightColumns = $derived(
     rosterSheet?.column_defs?.filter(({ field_type }) => field_type === "number" || field_type === "decimal") ?? [],
   );
@@ -142,7 +146,7 @@
     if (!form || offlineSaving || archiveBusy) return;
     const entry = employeeOfflineBallotSchema.safeParse(form.entries);
     if (!entry.success) {
-      offlineError = "请核对职工出席人数、金额和决议文号或说明";
+      offlineError = copy.offlineValidation;
       return;
     }
     offlineSaving = true;
@@ -157,7 +161,7 @@
         offlineForm = null;
       }
     } catch {
-      offlineError = "未能保存职代会备案，请刷新后重试";
+      offlineError = copy.offlineSaveFailed;
     } finally {
       offlineSaving = false;
     }
@@ -184,7 +188,7 @@
       const source = await readRosterVotingSource(getSurreal(), table, field, grouped);
       if (!disposed && requested === votingSourceRequest) votingSource = source;
     } catch {
-      if (!disposed && requested === votingSourceRequest) votingSourceError = "无法读取名册表决基数，请刷新重试。";
+      if (!disposed && requested === votingSourceRequest) votingSourceError = copy.votingBasisFailed;
     } finally {
       if (!disposed && requested === votingSourceRequest) votingSourceLoading = false;
     }
@@ -206,7 +210,7 @@
   }
 
   function errorText(cause: unknown, fallback: string) {
-    return cause instanceof Error ? cause.message : fallback;
+    return $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : fallback;
   }
 
   async function refreshPolls() {
@@ -217,7 +221,7 @@
       if (!disposed && requested === revision) { localPolls = next; localError = ""; }
     } catch (cause) {
       if (!disposed && requested === revision) {
-        localError = errorText(cause, "无法加载表决议题。");
+        localError = errorText(cause, copy.loadPollsFailed);
         if (isTerminalPollingError(cause)) localPolls = undefined;
       }
       throw cause;
@@ -242,11 +246,11 @@
     event.preventDefault();
     if (creating || meeting.status !== "open") return;
     const deadlineAt = `${deadline}+08:00`;
-    if (isPollClosed(deadlineAt, Date.now())) { createError = "截止时间必须晚于当前时间。"; return; }
+    if (isPollClosed(deadlineAt, Date.now())) { createError = copy.deadlineInvalid; return; }
     const trimmed = options.map(({ key, label }) => ({ key, label: label.trim() }));
     if (!title.trim() || trimmed.length < 2 || trimmed.some(({ label }) => !label)
         || new Set(trimmed.map(({ label }) => label)).size !== trimmed.length) {
-      createError = "请填写议题和至少两个不同的选项。";
+      createError = copy.pollInvalid;
       return;
     }
     creating = true;
@@ -258,7 +262,7 @@
       allowChange = false;
       options = [{ key: "option_1", label: "" }, { key: "option_2", label: "" }];
       nextOption = 3;
-    } catch (cause) { createError = errorText(cause, "无法发起表决。"); }
+    } catch (cause) { createError = errorText(cause, copy.createPollFailed); }
     finally {
       creating = false;
       if (!disposed) {
@@ -270,7 +274,7 @@
 
   function exportBallots(poll: RosterPollResult) {
     const csv = new Blob([buildRosterBallotsCsv(poll.ballots)], { type: "text/csv;charset=utf-8" });
-    downloadMeetingFile(csv, `${poll.title}-逐票明细.csv`);
+    downloadMeetingFile(csv, copy.ballotFilename(poll.title));
   }
 
   async function loadConfig() {
@@ -297,7 +301,7 @@
         restoredSettings = true;
       }
       archiveReady = true;
-    } catch (cause) { archiveError = errorText(cause, "无法加载归档配置。"); }
+    } catch (cause) { archiveError = errorText(cause, copy.archiveLoadFailed); }
     finally { archiveLoading = false; }
   }
 
@@ -307,7 +311,7 @@
     archiveError = archiveNotice = "";
     archiveCanRetry = false;
     try { await action(); }
-    catch (cause) { archiveError = errorText(cause, "无法完成归档操作。"); }
+    catch (cause) { archiveError = errorText(cause, copy.archiveActionFailed); }
     finally { archiveBusy = false; }
   }
 
@@ -332,7 +336,7 @@
       voteSheet,
       ballotSheet: ballotSheet || null,
       weightField: weightField || undefined,
-    }, "归档配置已保存。"));
+    }, copy.archiveSettingsSaved));
   }
 
   async function performArchiveWrite() {
@@ -350,8 +354,8 @@
       archiveNeedsBindPrompt = false;
       archiveCanRetry = false;
       archiveNotice = written.ballotSheet
-        ? "三表归档（签到、表决统计、逐票明细）已同步回写。"
-        : "归档已回写，可以导出。";
+        ? copy.allArchivesSaved
+        : copy.archiveSaved;
     }
   }
 
@@ -365,7 +369,7 @@
     const workbookId = recordIdString(rosterSheet?.workbook);
     const rosterSheetId = recordIdString(rosterSheet?.id);
     if (!workbookId || !rosterSheetId) {
-      archiveError = "无法识别当前名册所属工作簿，请刷新页面后重试。";
+      archiveError = copy.workbookUnknown;
       return;
     }
     void runArchive(async () => {
@@ -384,8 +388,8 @@
         weightField: weightField || defaultRosterWeightField(weightColumns, defaults?.weightField),
       };
       await persistArchiveConfig(input, created.createdCount > 0
-        ? `已创建 ${created.createdCount} 张并绑定三张归档多维表（《会议签到归档》《会议表决统计》《会议逐票明细》）。`
-        : "已复用工作簿内现有三张归档多维表并完成绑定。");
+        ? copy.archiveTablesCreated(created.createdCount)
+        : copy.archiveTablesReused);
     });
   }
 
@@ -409,7 +413,7 @@
     } catch (cause) {
       if (!disposed) {
         archiveCanRetry = true;
-        archiveError = `闭会已完成，但自动写入多维归档失败：${errorText(cause, "请点击「重试归档」完成同步。")}`;
+        archiveError = copy.autoArchiveFailed(errorText(cause, copy.retryArchiveHint));
       }
     } finally {
       archiveBusy = false;
@@ -425,10 +429,10 @@
         : saved.ballotSheet;
     if (!sheet) return;
     const printable = format === "pdf" ? window.open("", "_blank") : null;
-    if (format === "pdf" && !printable) { archiveError = "浏览器阻止了打印窗口，请允许弹出窗口后重试。"; return; }
+    if (format === "pdf" && !printable) { archiveError = copy.popupBlocked; return; }
     if (printable) {
       printable.opener = null;
-      printable.document.body.textContent = "正在读取归档数据…";
+      printable.document.body.textContent = copy.readingArchive;
     }
     void runArchive(async () => {
       try {
@@ -437,7 +441,7 @@
         if (printable) printRosterArchive(printable, meeting.title, table);
         else downloadMeetingFile(new Blob([buildRosterArchiveCsv(table)], { type: "text/csv;charset=utf-8" }),
           `${meeting.title}-${table.label}.csv`);
-        if (!table.rows.length) archiveNotice = "该数据表没有这场会议的归档记录。若尚未回写，请先生成会议归档。";
+        if (!table.rows.length) archiveNotice = copy.noArchiveRows;
       } catch (cause) { printable?.close(); throw cause; }
     });
   }
@@ -464,31 +468,31 @@
   });
 </script>
 
-<section class="ui-native records" aria-label="表决与会议归档">
-  <h3>会议表决</h3>
+<section class="ui-native records" aria-label={copy.votingAndArchive}>
+  <h3>{copy.voting}</h3>
   {#if meeting.status === "open"}
     <form onsubmit={createPoll}>
       {#if defaults?.agenda?.length}
-        <label>预置议程
+        <label>{copy.presetAgenda}
           <select bind:value={agendaIndex} onchange={(event) => applyAgenda(event.currentTarget.value)} disabled={creating}>
-            <option value="">自定义议题</option>
+            <option value="">{copy.customItem}</option>
             {#each defaults.agenda as item, index}<option value={String(index)}>{item.title}</option>{/each}
           </select>
         </label>
       {/if}
-      <label>议题 <input required bind:value={title} disabled={creating} /></label>
-      <label>截止时间（北京时间）<input type="datetime-local" required bind:value={deadline} disabled={creating} /></label>
+      <label>{copy.pollItem} <input required bind:value={title} disabled={creating} /></label>
+      <label>{copy.deadline}<input type="datetime-local" required bind:value={deadline} disabled={creating} /></label>
       {#each options as option, index (option.key)}
         <div class="actions">
-          <label>选项 {index + 1} <input required bind:value={option.label} disabled={creating} /></label>
+          <label>{copy.option} {index + 1} <input required bind:value={option.label} disabled={creating} /></label>
           <button type="button" disabled={creating || options.length <= 2}
-            onclick={() => { options = options.filter(({ key }) => key !== option.key); }}>移除选项 {index + 1}</button>
+            onclick={() => { options = options.filter(({ key }) => key !== option.key); }}>{copy.removeOption} {index + 1}</button>
         </div>
       {/each}
       <div class="actions">
-        <button type="button" disabled={creating} onclick={addOption}>添加选项</button>
-        <label><input type="checkbox" bind:checked={allowChange} disabled={creating} /> 允许截止前改票</label>
-        <button class="primary" disabled={creating}>发起表决</button>
+        <button type="button" disabled={creating} onclick={addOption}>{copy.addOption}</button>
+        <label><input type="checkbox" bind:checked={allowChange} disabled={creating} /> {copy.allowRevote}</label>
+        <button class="primary" disabled={creating}>{copy.startVoting}</button>
       </div>
     </form>
     {#if createError}<p role="alert">{createError}</p>{/if}
@@ -497,35 +501,35 @@
   <div class="voting-panel">
     <div class="actions">
       {#if threshold === "reorganization_grouped"}
-        <strong>破产重整计划分组表决实时计票台（《企业破产法》第 82、84 条）</strong>
+        <strong>{copy.reorganizationVoting}</strong>
       {:else}
-        <strong>法定表决实时计票</strong>
+        <strong>{copy.legalTally}</strong>
       {/if}
-      <label>表决门槛
+      <label>{copy.votingThreshold}
         <select value={threshold} onchange={(event) => { votingSettings.threshold = event.currentTarget.value as ResolutionThresholdKind; }}>
           {#each RESOLUTION_THRESHOLD_KINDS as kind (kind)}
-            <option value={kind}>{RESOLUTION_THRESHOLD_LABELS[kind]}</option>
+            <option value={kind}>{votingCopy.thresholds[kind]}</option>
           {/each}
         </select>
       </label>
     </div>
     {#if threshold === "reorganization_grouped"}
-      <p class="hint">同一参会人的最终选票按名册份额计入其所属各组。职工组取名册与非草稿职工债权台账两者中较高的合计额，可按核定结果调整。出资人组按出资额判定，人数仅供参考。</p>
+      <p class="hint">{copy.tallyExplanation}</p>
       <details>
-        <summary>调整各组出席人数和金额基数</summary>
+        <summary>{copy.adjustBasis}</summary>
         <div class="ballot-table">
-          <table aria-label="各组计票基数">
-            <thead><tr><th scope="col">表决组</th><th scope="col">出席人数</th><th scope="col">总金额</th></tr></thead>
+          <table aria-label={copy.groupBasis}>
+            <thead><tr><th scope="col">{copy.votingGroup}</th><th scope="col">{copy.attendance}</th><th scope="col">{copy.totalAmount}</th></tr></thead>
             <tbody>
               {#each REORG_VOTING_GROUP_KEYS as key (key)}
-                {@const label = REORG_VOTING_GROUP_LABELS[key]}
+                {@const label = votingCopy.groups[key]}
                 {@const basis = voting.defaultGroups[key]}
                 <tr>
                   <th scope="row">{label}</th>
-                  <td><input type="number" min="0" step="1" aria-label={`${label}出席人数`}
+                  <td><input type="number" min="0" step="1" aria-label={copy.groupAttendance(label)}
                     value={votingSettings.groups?.[key]?.totalAttendees} placeholder={String(basis?.totalAttendees ?? 0)}
                     oninput={(event) => setGroupBasis(key, "totalAttendees", event.currentTarget.valueAsNumber)} /></td>
-                  <td><input type="number" min="0" step="0.0001" aria-label={`${label}总金额`}
+                  <td><input type="number" min="0" step="0.0001" aria-label={copy.groupTotal(label)}
                     value={votingSettings.groups?.[key]?.totalAmount} placeholder={String(basis?.totalAmount ?? 0)}
                     oninput={(event) => setGroupBasis(key, "totalAmount", event.currentTarget.valueAsNumber)} /></td>
                 </tr>
@@ -536,12 +540,12 @@
       </details>
     {:else}
       <div class="actions">
-        <label>出席有表决权总人数
+        <label>{copy.attendanceWithRights}
           <input type="number" min="0" step="1" value={votingSettings.totalAttendees}
             placeholder={String(voting.defaultUnsecured.totalAttendees)}
             oninput={(event) => { votingSettings.totalAttendees = inputBasis(event.currentTarget.valueAsNumber, true); }} />
         </label>
-        <label>无财产担保债权总额
+        <label>{copy.unsecuredTotal}
           <input type="number" min="0" step="0.0001" value={votingSettings.totalUnsecuredWeight}
             placeholder={String(voting.defaultUnsecured.totalUnsecuredWeight)}
             oninput={(event) => { votingSettings.totalUnsecuredWeight = inputBasis(event.currentTarget.valueAsNumber); }} />
@@ -549,30 +553,30 @@
       </div>
       <p class="hint">
         {#if rosterWeightField}
-          默认以已核验且获准参会或已投票的名册主体统计出席人数。人数与债权总额均只计入「{rosterWeightField}」大于 0 的主体。
+          {copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}
         {:else}
-          名册未配置权重列，沿用每人一票或原选票权重。可手动核定债权总额。
+          {copy.unweightedAttendance}
         {/if}
       </p>
     {/if}
-    {#if votingSourceLoading}<p role="status">正在读取名册表决基数…</p>{/if}
+    {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
     <div class="actions">
       <button type="button" disabled={votingSourceLoading || !rosterSheet?.table_name}
         onclick={() => void refreshRosterBasis(rosterSheet?.table_name, rosterWeightField, threshold === "reorganization_grouped")}>
-        刷新名册基数
+        {copy.refreshBasis}
       </button>
       <button type="button" disabled={archiveBusy || JSON.stringify(votingSettings) === savedVotingSettings}
-        onclick={() => void runArchive(async () => { await persistVotingSettings(); archiveNotice = "计票设置已保存。"; })}>
-        保存计票设置
+        onclick={() => void runArchive(async () => { await persistVotingSettings(); archiveNotice = copy.settingsSaved; })}>
+        {copy.saveSettings}
       </button>
       <button type="button" disabled={polls === undefined || votingSourceLoading} onclick={openResolutionAnnouncement}>
-        一键生成会议决议公告
+        {copy.generateNotice}
       </button>
     </div>
   </div>
 
-  {#if !polls && !pollsError}<p role="status">正在加载表决结果…</p>{/if}
+  {#if !polls && !pollsError}<p role="status">{copy.loadingResults}</p>{/if}
   {#if pollsError}<p role="alert">{pollsError}</p>{/if}
   {#each polls ?? [] as poll (poll.id)}
     {@const assessment = voting.evaluations.get(poll.id)!}
@@ -590,23 +594,23 @@
           class:badge-pending={pending}
         >
           {#if votingSourceLoading}
-            正在计算
+            {copy.calculating}
           {:else if grouped}
             {groupedVerdicts[grouped.status]}
           {:else if pending}
-            待核定基准
+            {copy.basisPending}
           {:else if passed}
-            双过半通过
+            {copy.dualMajorityPassed}
           {:else}
-            未达双过半
+            {copy.dualMajorityFailed}
           {/if}
         </span>
       </div>
-      <p>{meeting.status === "closed" || isPollClosed(poll.deadline, now) ? "已截止" : "进行中"}
-        · {poll.allowChange ? "截止前可改票" : "提交后不可更改"}</p>
-      <p>截止时间（北京时间）<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      <p>{meeting.status === "closed" || isPollClosed(poll.deadline, now) ? copy.closed : copy.open}
+        · {poll.allowChange ? copy.canRevote : copy.cannotRevote}</p>
+      <p>{copy.deadline}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <div class="actions">
-        <label>赞成/通过选项
+        <label>{copy.yesOption}
           <select value={assessment.approveKey} onchange={(event) => {
             votingSettings.approveKeys = { ...votingSettings.approveKeys, [poll.id]: event.currentTarget.value };
           }}>
@@ -615,64 +619,63 @@
             {/each}
           </select>
         </label>
-        {#if !votingSourceLoading}<span class="hint">{grouped?.summaryText ?? evaluation?.summaryText}</span>{/if}
+        {#if !votingSourceLoading}<span class="hint">{tallyText(grouped, evaluation, $meetingCatalog.language, votingCopy)}</span>{/if}
       </div>
       {#if assessment.threshold === "reorganization_grouped"}
         {@const offline = assessment.employeeOfflineBallot}
-        <section class="offline-ballot" aria-label="线下职工代表大会表决备案">
-          <h5>职工债权组 · 线下职代会表决</h5>
+        <section class="offline-ballot" aria-label={copy.offlineRecord}>
+          <h5>{copy.offlineGroup}</h5>
           {#if offline}
-            <p>同意 {offline.approveCount} 人 · ¥{formatVotingAmount(offline.approveAmount)}，
-              反对或未同意 {offline.nonApproveCount} 人 · ¥{formatVotingAmount(offline.nonApproveAmount)}</p>
-            <p>决议文号或说明 · {offline.reference}</p>
+            <p>{copy.inFavor} {offline.approveCount} {copy.amountSeparator}{formatVotingAmount(offline.approveAmount)}{copy.notInFavorPrefix} {offline.nonApproveCount} {copy.amountSeparator}{formatVotingAmount(offline.nonApproveAmount)}</p>
+            <p>{copy.resolutionPrefix} {offline.reference}</p>
           {/if}
           {#if offlineForm?.pollId === poll.id}
-            <p class="hint">填写仅在线下出席的职工表决结果。债权额以全组核定总额为基数，赞成人数须过半，赞成债权额须达到三分之二。</p>
+            <p class="hint">{copy.offlineInstructions}</p>
             <form class="offline-ballot" onsubmit={saveEmployeeOfflineBallot}>
               <div class="actions">
-                <label>同意人数<input required type="number" min="0" step="1" bind:value={offlineForm.entries.approveCount} /></label>
-                <label>同意金额（元）<input required type="number" min="0" step="0.01" bind:value={offlineForm.entries.approveAmount} /></label>
-                <label>反对或未同意人数<input required type="number" min="0" step="1" bind:value={offlineForm.entries.nonApproveCount} /></label>
-                <label>反对或未同意金额（元）<input required type="number" min="0" step="0.01" bind:value={offlineForm.entries.nonApproveAmount} /></label>
+                <label>{copy.yesCount}<input required type="number" min="0" step="1" bind:value={offlineForm.entries.approveCount} /></label>
+                <label>{copy.yesAmount}<input required type="number" min="0" step="0.01" bind:value={offlineForm.entries.approveAmount} /></label>
+                <label>{copy.noCount}<input required type="number" min="0" step="1" bind:value={offlineForm.entries.nonApproveCount} /></label>
+                <label>{copy.noAmount}<input required type="number" min="0" step="0.01" bind:value={offlineForm.entries.nonApproveAmount} /></label>
               </div>
-              <label>职代会决议文号或说明<input required maxlength="1000" bind:value={offlineForm.entries.reference} /></label>
+              <label>{copy.resolutionNotes}<input required maxlength="1000" bind:value={offlineForm.entries.reference} /></label>
               {#if offlineError}<p class="error" role="alert">{offlineError}</p>{/if}
               <div class="actions">
-                <button type="submit" disabled={offlineSaving || archiveBusy}>保存职代会表决备案</button>
-                <button type="button" disabled={offlineSaving} onclick={() => { offlineForm = null; }}>取消</button>
+                <button type="submit" disabled={offlineSaving || archiveBusy}>{copy.saveOffline}</button>
+                <button type="button" disabled={offlineSaving} onclick={() => { offlineForm = null; }}>{copy.cancel}</button>
               </div>
             </form>
           {:else}
             <button type="button" disabled={offlineSaving || archiveBusy} onclick={() => editEmployeeOfflineBallot(poll.id)}>
-              {offline ? "编辑职代会备案" : "登记职代会表决"}
+              {offline ? copy.editOffline : copy.addOffline}
             </button>
           {/if}
         </section>
       {/if}
-      <details><summary>议题版本</summary><code>{poll.version}</code></details>
+      <details><summary>{copy.revision}</summary><code>{poll.version}</code></details>
       {#if grouped?.groups.length}
         <div class="ballot-table">
-          <table aria-label={`${poll.title}分组表决结果`}>
+          <table aria-label={copy.groupResults(poll.title)}>
             <thead><tr>
-              <th scope="col">表决组</th><th scope="col">出席 / 总人数</th><th scope="col">赞成人数（比例）</th>
-              <th scope="col">赞成金额 / 组总额（比例）</th><th scope="col">本组判定</th>
+              <th scope="col">{copy.votingGroup}</th><th scope="col">{copy.attendanceTotal}</th><th scope="col">{copy.yesRatio}</th>
+              <th scope="col">{copy.yesAmountRatio}</th><th scope="col">{copy.groupOutcome}</th>
             </tr></thead>
             <tbody>
               {#each grouped.groups as group (group.key)}
                 <tr>
-                  <th scope="row">{REORG_VOTING_GROUP_LABELS[group.key]}</th>
+                  <th scope="row">{votingCopy.groups[group.key]}</th>
                   <td>{group.totalAttendees} / {group.totalMembers ?? "—"}</td>
                   <td>{group.approveCount}（{group.countPercentText}）</td>
                   <td>{formatVotingAmount(group.approveAmount)} / {formatVotingAmount(group.totalAmount)}（{group.amountPercentText}）</td>
-                  <td>{REORG_GROUP_RESULT_LABELS[group.status]}</td>
+                  <td>{votingCopy.outcomes[group.status]}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
         </div>
       {:else if evaluation}
-        <table aria-label={`${poll.title}表决结果`}>
-          <thead><tr><th scope="col">选项</th><th scope="col">有效人数</th><th scope="col">权重合计</th></tr></thead>
+        <table aria-label={copy.pollResults(poll.title)}>
+          <thead><tr><th scope="col">{copy.option}</th><th scope="col">{copy.validVoters}</th><th scope="col">{copy.totalWeight}</th></tr></thead>
           <tbody>
             {#each assessment.results as result (result.key)}
               <tr><th scope="row">{result.label}</th><td>{result.count}</td><td>{formatVotingAmount(result.weight)}</td></tr>
@@ -681,15 +684,15 @@
         </table>
       {/if}
       <details ontoggle={(event) => { expandedBallots[poll.id] = event.currentTarget.open; }}>
-        <summary>逐票明细（{poll.ballots.length} 票）</summary>
+        <summary>{copy.ballotCount(poll.ballots.length)}</summary>
         {#if expandedBallots[poll.id]}
           {#if poll.ballots.length}
             <div class="ballot-table">
-              <table aria-label={`${poll.title}逐票明细`}>
+              <table aria-label={copy.ballotDetails(poll.title)}>
                 <thead>
                   <tr>
-                    <th scope="col">姓名</th><th scope="col">选项</th><th scope="col">权重</th><th scope="col">书面意见</th>
-                    <th scope="col">提交时间（北京时间）</th><th scope="col">议题版本</th><th scope="col">提交序号</th><th scope="col">回执编号</th>
+                    <th scope="col">{copy.name}</th><th scope="col">{copy.option}</th><th scope="col">{copy.weight}</th><th scope="col">{copy.writtenComment}</th>
+                    <th scope="col">{copy.submissionTime}</th><th scope="col">{copy.revision}</th><th scope="col">{copy.submissionSequence}</th><th scope="col">{copy.receiptNumber}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -705,108 +708,108 @@
               </table>
             </div>
           {:else}
-            <p>当前议题暂无选票。</p>
+            <p>{copy.noBallots}</p>
           {/if}
         {/if}
       </details>
-      <button disabled={!poll.ballots.length} onclick={() => exportBallots(poll)}>导出逐票明细 CSV</button>
+      <button disabled={!poll.ballots.length} onclick={() => exportBallots(poll)}>{copy.exportBallots}</button>
     </article>
   {:else}
-    {#if polls && !pollsError}<p>暂无表决议题。</p>{/if}
+    {#if polls && !pollsError}<p>{copy.noPolls}</p>{/if}
   {/each}
 
-  <h3>会议归档（三表 AI 多维归档）</h3>
-  <p>绑定《会议签到归档》《会议表决统计》《会议逐票明细》后，结束会议时自动同步写入当前工作簿；也可手动刷新归档。导出只包含当前会议的记录。</p>
+  <h3>{copy.archive}</h3>
+  <p>{copy.archiveIntro}</p>
   {#if archiveNeedsBindPrompt}
     <p role="alert">
-      会议已结束，但尚未完成归档表绑定或存在未保存的绑定更改。请点击下方「一键创建并绑定归档多维表」或手动绑定后生成归档。
+      {copy.archiveIncomplete}
     </p>
   {/if}
   {#if archiveLoading}
-    <p role="status">正在加载归档配置…</p>
+    <p role="status">{copy.loadingArchiveConfig}</p>
   {:else if !archiveReady}
-    <button onclick={() => void loadConfig()}>重新加载归档配置</button>
+    <button onclick={() => void loadConfig()}>{copy.reloadArchive}</button>
   {:else}
     <div class="actions">
       <button type="button" disabled={archiveBusy || !rosterSheet?.workbook} onclick={oneClickCreateAndBind}>
-        一键创建并绑定归档多维表
+        {copy.createArchiveTables}
       </button>
-      <span class="hint">将在当前工作簿中自动复用或新建《会议签到归档》《会议表决统计》《会议逐票明细》三张 AI 可聚合多维表。</span>
+      <span class="hint">{copy.createArchiveHint}</span>
     </div>
     <form onsubmit={saveConfig}>
-      <label>签到数据表（《会议签到归档》）
+      <label>{copy.attendanceTable}
         <select required bind:value={attendanceSheet} disabled={archiveBusy}>
-          <option value="" disabled>请选择</option>
+          <option value="" disabled>{copy.select}</option>
           {#if attendanceSheet && !attendanceSheets.some((entry) => String(entry.id) === attendanceSheet)}
-            <option value={attendanceSheet} disabled>原签到数据表不可用</option>
+            <option value={attendanceSheet} disabled>{copy.oldAttendanceUnavailable}</option>
           {/if}
           {#each attendanceSheets as entry (String(entry.id))}
             <option value={String(entry.id)}>{entry.workbook_name ? `${entry.workbook_name} / ` : ""}{entry.label}</option>
           {/each}
         </select>
       </label>
-      {#if !attendanceSheets.length}<p class="hint">没有匹配的签到表。所需字段：{Object.keys(archiveFields.attendance).join("、")}。</p>{/if}
-      <label>表决统计数据表（《会议表决统计》）
+      {#if !attendanceSheets.length}<p class="hint">{copy.attendanceMissing}{Object.keys(archiveFields.attendance).join("、")}。</p>{/if}
+      <label>{copy.voteTable}
         <select required bind:value={voteSheet} disabled={archiveBusy}>
-          <option value="" disabled>请选择</option>
+          <option value="" disabled>{copy.select}</option>
           {#if voteSheet && !voteSheets.some((entry) => String(entry.id) === voteSheet)}
-            <option value={voteSheet} disabled>原表决数据表不可用</option>
+            <option value={voteSheet} disabled>{copy.oldVoteUnavailable}</option>
           {/if}
           {#each voteSheets as entry (String(entry.id))}
             <option value={String(entry.id)}>{entry.workbook_name ? `${entry.workbook_name} / ` : ""}{entry.label}</option>
           {/each}
         </select>
       </label>
-      {#if !voteSheets.length}<p class="hint">没有匹配的表决统计表。所需字段：{Object.keys(archiveFields.vote).join("、")}。</p>{/if}
-      <label>逐票明细数据表（《会议逐票明细》，选填）
+      {#if !voteSheets.length}<p class="hint">{copy.voteMissing}{Object.keys(archiveFields.vote).join("、")}。</p>{/if}
+      <label>{copy.ballotTable}
         <select bind:value={ballotSheet} disabled={archiveBusy}>
-          <option value="">不绑定逐票明细表</option>
+          <option value="">{copy.noBallotTable}</option>
           {#if ballotSheet && !ballotSheets.some((entry) => String(entry.id) === ballotSheet)}
-            <option value={ballotSheet} disabled>原逐票明细表不可用</option>
+            <option value={ballotSheet} disabled>{copy.oldBallotUnavailable}</option>
           {/if}
           {#each ballotSheets as entry (String(entry.id))}
             <option value={String(entry.id)}>{entry.workbook_name ? `${entry.workbook_name} / ` : ""}{entry.label}</option>
           {/each}
         </select>
       </label>
-      {#if !ballotSheets.length}<p class="hint">没有匹配的逐票明细表，可点击上方「一键创建并绑定归档多维表」自动生成。</p>{/if}
-      <label>名册权重字段
+      {#if !ballotSheets.length}<p class="hint">{copy.ballotMissing}</p>{/if}
+      <label>{copy.weightField}
         <select bind:value={weightField} disabled={archiveBusy}>
-          <option value="">不指定权重字段</option>
+          <option value="">{copy.noWeightField}</option>
           {#if weightField && !weightColumns.some(({ key }) => key === weightField)}
-            <option value={weightField} disabled>{weightField}（原配置字段）</option>
+            <option value={weightField} disabled>{weightField}{copy.previousField}</option>
           {/if}
           {#each weightColumns as column (column.key)}<option value={column.key}>{column.label || column.key}</option>{/each}
         </select>
       </label>
       {#if attendanceSheet && (attendanceSheet === voteSheet || (ballotSheet && (ballotSheet === attendanceSheet || ballotSheet === voteSheet)))}
-        <p role="alert">请选择互不相同的归档数据表。</p>
+        <p role="alert">{copy.archiveTablesDistinct}</p>
       {/if}
-      <button class="primary" disabled={archiveBusy || !dirty || !targetsAvailable}>保存归档配置</button>
+      <button class="primary" disabled={archiveBusy || !dirty || !targetsAvailable}>{copy.saveArchive}</button>
     </form>
     {#if saved && !dirty}
       <div class="actions">
         <button disabled={archiveBusy || !targetsAvailable} onclick={generateArchive}>
-          {archiveCanRetry ? "重试归档" : "生成会议归档"}
+          {archiveCanRetry ? copy.retryArchive : copy.generateArchive}
         </button>
-        <button disabled={archiveBusy} onclick={() => exportArchive("attendance", "csv")}>签到 CSV</button>
-        <button disabled={archiveBusy} onclick={() => exportArchive("attendance", "pdf")}>签到打印 / PDF</button>
-        <button disabled={archiveBusy} onclick={() => exportArchive("vote", "csv")}>表决统计 CSV</button>
-        <button disabled={archiveBusy} onclick={() => exportArchive("vote", "pdf")}>表决统计打印 / PDF</button>
+        <button disabled={archiveBusy} onclick={() => exportArchive("attendance", "csv")}>{copy.attendanceCsv}</button>
+        <button disabled={archiveBusy} onclick={() => exportArchive("attendance", "pdf")}>{copy.attendancePdf}</button>
+        <button disabled={archiveBusy} onclick={() => exportArchive("vote", "csv")}>{copy.summaryCsv}</button>
+        <button disabled={archiveBusy} onclick={() => exportArchive("vote", "pdf")}>{copy.summaryPdf}</button>
         {#if saved.ballotSheet}
-          <button disabled={archiveBusy} onclick={() => exportArchive("ballot", "csv")}>逐票明细归档 CSV</button>
-          <button disabled={archiveBusy} onclick={() => exportArchive("ballot", "pdf")}>逐票明细归档 PDF</button>
+          <button disabled={archiveBusy} onclick={() => exportArchive("ballot", "csv")}>{copy.ballotsCsv}</button>
+          <button disabled={archiveBusy} onclick={() => exportArchive("ballot", "pdf")}>{copy.ballotsPdf}</button>
         {/if}
       </div>
-      <p class="hint">导出 PDF 时请在打印对话框选择「另存为 PDF」。</p>
+      <p class="hint">{copy.pdfHint}</p>
     {/if}
   {/if}
-  {#if archiveBusy}<p role="status">正在处理归档…</p>{/if}
+  {#if archiveBusy}<p role="status">{copy.archiving}</p>{/if}
   {#if archiveError}
     <div class="actions" role="alert">
       <span>{archiveError}</span>
       {#if archiveCanRetry && saved && !dirty}
-        <button type="button" disabled={archiveBusy || !targetsAvailable} onclick={generateArchive}>重试归档</button>
+        <button type="button" disabled={archiveBusy || !targetsAvailable} onclick={generateArchive}>{copy.retryArchive}</button>
       {/if}
     </div>
   {/if}

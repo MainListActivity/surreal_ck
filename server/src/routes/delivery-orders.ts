@@ -1,0 +1,132 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+import {
+  DELIVERY_AUTHORIZATION_TERMS, DELIVERY_CONTROL_PATH, DELIVERY_ORDER_API, deliveryBindRequest, deliveryCheckpointRequest,
+  deliveryClaimRequest, deliveryConfigureRequest, deliveryConsent, deliveryRecoverRequest, deliveryRenewRequest,
+  deliveryRetainRequest, deliveryUploadRequest, paddleTransactionId,
+  type DeliveryControlResponses, type DeliveryOrderView, type DeliveryUploadTicket,
+} from "@surreal-ck/shared/delivery-order";
+import { Hono, type Context, type MiddlewareHandler } from "hono";
+import type { z } from "zod";
+import { DeliveryOrderStore } from "../delivery/order-store";
+import { env } from "../env";
+import type { AppBindings } from "../hono-types";
+import { HttpError } from "../http-error";
+import { requireOidc } from "../middleware/oidc";
+
+const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
+
+export const deliveryTerms: DeliveryOrderView["terms"] = {
+  ...DELIVERY_AUTHORIZATION_TERMS, hash: sha256(DELIVERY_AUTHORIZATION_TERMS.text),
+};
+
+type Store = Pick<DeliveryOrderStore,
+  "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
+  | "claim" | "renew" | "checkpoint" | "authorizeUpload" | "acceptUpload" | "retainCredential">;
+
+export type DeliveryRouteOptions = {
+  store?: Store;
+  uploadUrl?: string;
+  controlTokenSha256?: string;
+  requireUser?: () => MiddlewareHandler<AppBindings>;
+};
+
+function orderId(c: Context<AppBindings>): string {
+  const { data } = paddleTransactionId.safeParse(c.req.param("id"));
+  if (!data) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
+  return data;
+}
+
+async function body<T extends z.ZodType>(c: Context<AppBindings>, schema: T): Promise<z.infer<T>> {
+  const { data } = schema.safeParse(await c.req.json().catch(() => undefined));
+  if (data === undefined) throw new HttpError(400, "delivery-invalid-request", "请求内容不符合交付订单契约");
+  return data;
+}
+
+function changed<T>(value: T | undefined): T {
+  if (!value) throw new HttpError(409, "delivery-order-conflict", "交付订单当前状态不允许此操作，请刷新后重试");
+  return value;
+}
+
+/** 客户交付向导接口与交付服务内部订单控制面。两者都只经此进程读写 _system.delivery_order。 */
+export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): Hono<AppBindings> {
+  const routes = new Hono<AppBindings>();
+  const environment = env.PADDLE_ENVIRONMENT;
+  const store = options.store ?? (environment && new DeliveryOrderStore(environment));
+  const uploadUrl = options.uploadUrl ?? env.DELIVERY_UPLOAD_URL;
+  const controlTokenSha256 = options.controlTokenSha256 ?? env.DELIVERY_CONTROL_TOKEN_SHA256;
+  const requireUser = options.requireUser ?? requireOidc;
+  if (!store || !uploadUrl || !controlTokenSha256) return routes;
+
+  const owned = async (c: Context<AppBindings>) => {
+    const order = await store.readForAccount(orderId(c), c.get("user").subject);
+    if (!order) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
+    return order;
+  };
+  const view = (order: NonNullable<Awaited<ReturnType<Store["get"]>>>) => store.view(order, deliveryTerms);
+
+  routes.get(`${DELIVERY_ORDER_API}/:id`, requireUser(), async (c) => c.json(view(await owned(c))));
+  routes.post(`${DELIVERY_ORDER_API}/:id/claim`, requireUser(), async (c) => {
+    const { country } = await body(c, deliveryBindRequest);
+    const order = await store.get(orderId(c));
+    if (!order) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
+    const billingCountry = order.billing_country ?? country;
+    if (!billingCountry) throw new HttpError(400, "delivery-country-required", "请选择账单国家或地区");
+    const bound = await store.bind(order, c.get("user").subject, billingCountry);
+    if (!bound) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
+    return c.json(view(bound));
+  });
+  routes.put(`${DELIVERY_ORDER_API}/:id/cloud`, requireUser(), async (c) => {
+    const { cloud } = await body(c, deliveryConfigureRequest);
+    return c.json(view(changed(await store.configure(await owned(c), cloud))));
+  });
+  routes.post(`${DELIVERY_ORDER_API}/:id/upload`, requireUser(), async (c) => {
+    const order = await owned(c);
+    const ticket = changed(await store.issueUpload(order));
+    return c.json({ url: uploadUrl, orderId: order.provider_order_id, ...ticket } satisfies DeliveryUploadTicket);
+  });
+  routes.post(`${DELIVERY_ORDER_API}/:id/consent`, requireUser(), async (c) => {
+    const consent = await body(c, deliveryConsent);
+    return c.json(view(changed(await store.confirm(await owned(c), consent, deliveryTerms))));
+  });
+  routes.post(`${DELIVERY_ORDER_API}/:id/recover`, requireUser(), async (c) => {
+    const { mode } = await body(c, deliveryRecoverRequest);
+    return c.json(view(changed(await store.recover(await owned(c), mode))));
+  });
+
+  const expected = Buffer.from(controlTokenSha256, "hex");
+  const control = new Hono<AppBindings>();
+  control.use("*", async (c, next) => {
+    const token = /^Bearer (\S{32,512})$/u.exec(c.req.header("Authorization") ?? "")?.[1];
+    if (!token || !timingSafeEqual(Buffer.from(sha256(token), "hex"), expected)) {
+      return c.json({ error: { code: "delivery-control-unauthorized", message: "交付应用凭证无效" } }, 401);
+    }
+    await next();
+  });
+  control.post("/claim", async (c) => {
+    const { preflightOnly, orderId: id } = await body(c, deliveryClaimRequest);
+    return c.json({ lease: await store.claim(preflightOnly, id) ?? null } satisfies DeliveryControlResponses["claim"]);
+  });
+  control.post("/orders/:id/renew", async (c) => {
+    const { leaseId } = await body(c, deliveryRenewRequest);
+    return c.json({ renewed: await store.renew(orderId(c), leaseId) } satisfies DeliveryControlResponses["renew"]);
+  });
+  control.post("/orders/:id/checkpoint", async (c) => {
+    const { leaseId, result } = await body(c, deliveryCheckpointRequest);
+    const state = await store.checkpoint(orderId(c), leaseId, result);
+    return c.json({ state: state ?? null } satisfies DeliveryControlResponses["checkpoint"]);
+  });
+  control.post("/orders/:id/uploads/authorize", async (c) => {
+    const { credentialId, token } = await body(c, deliveryUploadRequest);
+    const entry = await store.authorizeUpload(orderId(c), credentialId, token);
+    return c.json({ deadline: entry ? new Date(entry.deadline).toISOString() : null } satisfies DeliveryControlResponses["authorizeUpload"]);
+  });
+  control.post("/orders/:id/uploads/accept", async (c) => {
+    const { credentialId, token } = await body(c, deliveryUploadRequest);
+    return c.json({ accepted: await store.acceptUpload(orderId(c), credentialId, token) } satisfies DeliveryControlResponses["acceptUpload"]);
+  });
+  control.post("/orders/:id/credentials/retain", async (c) => {
+    const { credentialId } = await body(c, deliveryRetainRequest);
+    return c.json({ retain: await store.retainCredential(orderId(c), credentialId) } satisfies DeliveryControlResponses["retainCredential"]);
+  });
+  return routes.route(DELIVERY_CONTROL_PATH, control);
+}

@@ -56,6 +56,7 @@ export function buildBrowserTitle(input: BrowserTitleInput, copy: ShellMessages 
   if (route.kind === "billing-quota") {
     return title(copy.billingQuota, route.accountKey);
   }
+  if (route.kind === "delivery") return title("私有云交付", route.orderId);
 
   const workspaceMatchesRoute = input.workspaceSlug === undefined || input.workspaceSlug === route.slug;
   const workspaceName = (workspaceMatchesRoute ? clean(input.workspaceName) : null) ?? route.slug;

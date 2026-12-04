@@ -1,21 +1,22 @@
 <script lang="ts">
+  import { meetingCatalog, meetingFeedback, rosterFieldText, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+  import { meetingZh } from "../../lib/i18n/meeting.zh";
+  import { localeTag } from "../../lib/i18n/locale";
   import { onMount, untrack } from "svelte";
   import RosterMeetingPolls from "./RosterMeetingPolls.svelte";
   import { Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import {
     checkMeetingSupport,
-    IN_APP_LABELS,
-    OPEN_IN_SYSTEM_BROWSER,
     readMeetingSupportEnv,
   } from "../../lib/meeting/browser-support";
   import {
-    clearRosterInvitation, createPublicRosterApi, restoreRosterInvitation, rosterCheckLabel,
-    rosterErrorText, rosterExitMessage, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
+    clearRosterInvitation, createPublicRosterApi, restoreRosterInvitation,
+    rosterExitMessage, rosterVerifyMessage, RosterRequestError, saveRosterInvitation,
     type parseRosterInvitation, type RosterPassStatus, type RosterSession, type RosterStatement, type RosterStatementKind,
   } from "../../lib/meeting/roster";
   import { isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
@@ -23,6 +24,9 @@
   import { selectedMeetingSubscriptions } from "../../lib/meeting/sfu";
   import { watchMicLevel } from "../../lib/meeting/mic-level";
   import { deviceErrorText } from "../../lib/meeting/local-media";
+
+  const copy = $derived($meetingCatalog.messages.rosterMeetingScreen);
+  const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
   let initialProps: ReturnType<typeof parseRosterInvitation> = $props();
   let turnstileToken = $state("");
@@ -37,16 +41,18 @@
   const { pass, checkLabel, checkMode, meetingId: initialMeetingId, slot } = restoredInvitation;
   const api = createPublicRosterApi(undefined, initialMeetingId, initialMeetingId ? slot : undefined);
   const supportEnv = readMeetingSupportEnv();
-  const support = checkMeetingSupport(supportEnv);
-  const browserBlocked = support.kind === "in-app" || (!supportEnv.isSecureContext || !supportEnv.hasPeerConnection);
+  const support = $derived(checkMeetingSupport(supportEnv, feedbackCopy));
+  const browserBlocked = $derived(support.kind === "in-app" || !supportEnv.isSecureContext || !supportEnv.hasPeerConnection);
   const mobile = window.matchMedia("(pointer: coarse)").matches;
   let session = $state<RosterSession>();
   const attendeeLabel = $derived([session?.name, session?.identityHint].filter(Boolean).join(" · "));
   let restoring = $state(!!initialMeetingId);
   let checkingPass = $state(!!pass && !initialMeetingId);
   let passStatus = $state<RosterPassStatus>();
-  const invalidPass = $derived(passStatus && passStatus.status !== "open" ? passStatus.message : undefined);
-  const title = $derived(session?.title ?? passStatus?.title ?? "名册会议");
+  const invalidPass = $derived(passStatus && passStatus.status !== "open"
+    ? ($meetingCatalog.language === "zh" && passStatus.message) || feedbackCopy.roster[passStatus.status]
+    : undefined);
+  const title = $derived(session?.title ?? passStatus?.title ?? copy.rosterMeeting);
   let polls = $state<RosterPoll[]>();
   let statements = $state<RosterStatement[]>([]);
   let statementKind = $state<RosterStatementKind>("question");
@@ -162,7 +168,7 @@
     if (!session) saveRosterInvitation(safeSessionStorage(), restoredInvitation, next.meetingId);
     const focusChanged = session?.focus !== next.focus;
     session = next;
-    const message = next.ended ? "主持人已结束会议" : rosterExitMessage(next.state);
+    const message = next.ended ? copy.hostEnded : meetingFeedback(rosterExitMessage(next.state), meetingZh.feedback.roster, feedbackCopy.roster);
     if (message) {
       exit = message;
       error = "";
@@ -201,12 +207,12 @@
         statementContent = "";
         statementAttemptId = "";
         statementNotice = statement.kind === "question"
-          ? "已发出书面提问，主持人可实时查看。"
-          : "已提交书面发言，主持人可实时查看。";
+          ? copy.questionSubmitted
+          : copy.statementSubmitted;
       }
     } catch (cause) {
       if (!stopped) {
-        statementError = rosterErrorText(cause, "提交失败，请稍后重试。");
+        statementError = rosterIssueText(cause, copy.submitFailed, $meetingCatalog.language, feedbackCopy);
       }
     } finally {
       statementBusy = false;
@@ -262,7 +268,7 @@
         if (mic) meterMicrophone(current);
       }
     } catch (failure) {
-      if (room === current && canSpeak) error = deviceErrorText(failure, "麦克风");
+      if (room === current && canSpeak) error = deviceErrorText(failure, copy.microphone, feedbackCopy.deviceDetail);
     } finally {
       micBusy = false;
     }
@@ -276,7 +282,7 @@
     catch (cause) {
       if (room !== current) return;
       raised = false;
-      error = rosterErrorText(cause, "举手失败，请重试。");
+      error = rosterIssueText(cause, copy.raiseHandFailed, $meetingCatalog.language, feedbackCopy);
     }
   }
 
@@ -297,7 +303,7 @@
   async function join() {
     const grant = await mediaCredentials();
     if (stopped || exit || !allowJoin) return;
-    if (grant.role !== "listener") throw new Error("名册会议仅允许接收媒体");
+    if (grant.role !== "listener") throw new Error(copy.listenerOnly);
     const current = new Room({ adaptiveStream: true, dynacast: true, reconnectPolicy: { nextRetryDelayInMs: () => null } });
     room = current;
     for (const event of [RoomEvent.TrackPublished, RoomEvent.TrackUnpublished, RoomEvent.TrackMuted,
@@ -358,7 +364,7 @@
       } else if (allowJoin) {
         if (isTerminalPollingError(cause)) handleMediaDisconnect();
         else {
-          error = rosterErrorText(cause, "暂无法加入会议，正在等待媒体服务。");
+          error = rosterIssueText(cause, copy.waitingForMedia, $meetingCatalog.language, feedbackCopy);
           if (stream?.online && !(cause instanceof RosterRequestError && (cause.status === 409 || cause.status === 423))) {
             scheduleMedia(6_000);
           }
@@ -422,7 +428,7 @@
     } catch (cause) {
       if (stopped || signal.aborted || busy) return;
       if (isTerminalPollingError(cause)) sessionDenied();
-      else syncError = "暂时无法同步会议状态，请稍后重试。";
+      else syncError = copy.syncFailed;
       throw cause;
     } finally {
       if (!stopped && !signal.aborted) restoring = false;
@@ -453,7 +459,7 @@
       }
     } catch (cause) {
       if (stopped) return;
-      const message = rosterVerifyMessage(cause);
+      const message = meetingFeedback(rosterVerifyMessage(cause), meetingZh.feedback.roster, feedbackCopy.roster);
       if (cause instanceof RosterRequestError && cause.code === "meeting_closed") passStatus = { ...passStatus, status: "closed", message };
       else error = message;
     } finally {
@@ -488,47 +494,47 @@
   <title>{title}{attendeeLabel ? ` · ${attendeeLabel}` : ""}</title>
 </svelte:head>
 
-<main class="ui-native roster-page" class:narrow={!session && !!pass}>
+<main lang={localeTag($meetingCatalog.language)} class="ui-native roster-page" class:narrow={!session && !!pass}>
   <header class="page-head">
-    <span class="eyebrow">吉吉 · 名册会议</span>
+    <span class="eyebrow">{copy.pageTitle}</span>
     <h1>{title}</h1>
     {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
   </header>
   {#if !session && invalidPass}
     <p class="notice" role="alert">{invalidPass}</p>
   {:else if checkingPass}
-    <p role="status">正在读取参会凭证状态…</p>
+    <p role="status">{copy.checkingPass}</p>
   {:else if support.kind === "in-app"}
-    <p role="alert">{IN_APP_LABELS[support.app]}内置浏览器不支持会议音视频。{OPEN_IN_SYSTEM_BROWSER}</p>
+    <p role="alert">{feedbackCopy.browser[support.app]}{copy.embeddedBrowserNotice} {feedbackCopy.openSystemBrowser}</p>
   {:else if browserBlocked && support.kind === "unsupported"}
-    <p role="alert">{support.reason}。请使用最新版 Chrome、Edge 或 Safari。</p>
+    <p role="alert">{support.reason}{copy.supportedBrowsers}</p>
   {:else if exit && !(session?.ended && session?.canReadReceipt)}
     <p role="alert">{exit}</p>
   {:else if session}
     {#if exit}<p role="status">{exit}</p>{/if}
-    {#if session.voterStanding}<p class="notice">{session.voterStanding.summaryText}</p>{/if}
+    {#if session.voterStanding}<p class="notice">{voterStandingText(session.voterStanding, $meetingCatalog.language, $meetingCatalog.messages.voting)}</p>{/if}
     {#if session.recording && connected}
-      <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>存证录制中</p>
+      <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>{copy.recording}</p>
     {/if}
     {#if session.transcribing && connected}
-      <p class="transcribing" role="status">主持人已开启 AI 实时转写，发言将被转写为文字并保存为会议记录</p>
+      <p class="transcribing" role="status">{copy.transcribing}</p>
       {#if session.transcriptionPaused}
-        <p class="notice" role="alert">AI 转写暂时中断，正在自动恢复；中断期间最近约 1 分钟的发言会在恢复后补转写。如发言较长，可在恢复后简要复述要点。</p>
+        <p class="notice" role="alert">{copy.transcriptionInterrupted}</p>
       {/if}
     {/if}
     {#if needsConsent}
-      <p class="notice">本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
-      <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void syncMedia()} /> 我已知情并确认进入录制会议</label>
+      <p class="notice">{copy.recordingDisclosure}</p>
+      <label class="recording-consent"><input type="checkbox" bind:checked={consent} onchange={() => void syncMedia()} /> {copy.recordingConsent}</label>
     {/if}
     {#if session.state === "waiting"}
-      <p class="state waiting" role="status"><span class="pulse" aria-hidden="true"></span>您已通过身份核验。本场为「需主持人核准准入」模式，请保持此页面打开，等待主持人准入后即可参与表决与发言。</p>
+      <p class="state waiting" role="status"><span class="pulse" aria-hidden="true"></span>{copy.awaitingAdmission}</p>
     {:else if !session.ended}
       {#if connected}
-        <p class="state live" role="status">已连接 · {canSpeak ? "主持人已允许发言" : raised ? "已举手，等待主持人" : "只听"}</p>
+        <p class="state live" role="status">{copy.connectedPrefix} {canSpeak ? copy.canSpeak : raised ? copy.handRaised : copy.listenOnly}</p>
         <div class="media">
           {#each tracks as track (track)}
             {#if track.kind === Track.Kind.Video}
-              <video use:attach={track} autoplay playsinline aria-label="大会视频"></video>
+              <video use:attach={track} autoplay playsinline aria-label={copy.meetingVideo}></video>
             {:else}
               <audio use:attach={track} autoplay></audio>
             {/if}
@@ -536,69 +542,69 @@
         </div>
         <div class="controls">
           {#if canSpeak}
-            <button disabled={micBusy} aria-pressed={mic} onclick={() => void toggleMic()}>{mic ? "关闭麦克风" : "打开麦克风"}</button>
+            <button disabled={micBusy} aria-pressed={mic} onclick={() => void toggleMic()}>{mic ? copy.muteMic : copy.unmuteMic}</button>
             {#if mic}
-              <span class="mic-level" role="meter" aria-label="麦克风音量" aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(level * 100)}
-                title={level > 0.05 ? "正在收到你的声音" : "未检测到声音，请检查麦克风"}><span style:width={`${Math.round(level * 100)}%`}></span></span>
+              <span class="mic-level" role="meter" aria-label={copy.micLevel} aria-valuemin="0" aria-valuemax="100" aria-valuenow={Math.round(level * 100)}
+                title={level > 0.05 ? copy.micDetected : copy.micNotDetected}><span style:width={`${Math.round(level * 100)}%`}></span></span>
             {/if}
           {:else}
-            <button class="primary" disabled={raised} onclick={() => void raiseHand()}>举手申请发言</button>
+            <button class="primary" disabled={raised} onclick={() => void raiseHand()}>{copy.raiseHand}</button>
           {/if}
-          {#if needsAudio}<button onclick={() => void room?.startAudio().catch(() => undefined)}>开启声音</button>{/if}
+          {#if needsAudio}<button onclick={() => void room?.startAudio().catch(() => undefined)}>{copy.enableSound}</button>{/if}
           <button aria-pressed={audioOnly} onclick={() => { audioOnly = !audioOnly; if (room) reconcile(room); }}>
-            {audioOnly ? "恢复视频接收" : "纯音频省流模式"}
+            {audioOnly ? copy.resumeVideo : copy.audioOnly}
           </button>
-          <button class="danger leave" onclick={() => { allowJoin = false; detach(); }}>离开</button>
+          <button class="danger leave" onclick={() => { allowJoin = false; detach(); }}>{copy.leave}</button>
         </div>
       {:else if !needsConsent}
         {#if allowJoin}
-          <p role="status">已获准入，正在连接私有媒体…</p>
+          <p role="status">{copy.connectingMedia}</p>
         {:else}
           {#if mediaDisconnected}
-            <p role="alert">音视频已断开，表决与书面发言/提问通道仍可正常使用；如需举手发言请先点击重新连接</p>
+            <p role="alert">{copy.mediaDisconnected}</p>
           {/if}
-          <button class="primary" onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>重新连接</button>
+          <button class="primary" onclick={() => { error = ""; allowJoin = true; void syncMedia(); }}>{copy.reconnect}</button>
         {/if}
       {/if}
     {/if}
   {:else if restoring}
-    <p role="status">正在恢复参会会话…</p>
+    <p role="status">{copy.restoringSession}</p>
   {:else if pass}
     <form class="verify-card" onsubmit={verify}>
-      <label>访问码 <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
-      <label>{rosterCheckLabel(checkLabel, checkMode)} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
+      <label>{copy.accessCode} <input required inputmode="numeric" pattern={"[0-9]{6,32}"} autocomplete="off" bind:value={code} /></label>
+      <label>{rosterFieldText(checkLabel, checkMode, $meetingCatalog.language, feedbackCopy)} <input type="password" required={!!checkMode} maxlength="512" autocomplete="off" bind:value={check} /></label>
       <p class="hint">
         {#if checkMode === "suffix4"}
-          校对说明：请输入登记{checkLabel || "证件号码"}的后 4 位字符（不区分大小写）。
+          {copy.checkPrefix}{checkLabel || copy.documentNumber}{copy.suffix4Hint}
         {:else if checkMode === "full"}
-          校对说明：请输入登记{checkLabel || "校对信息"}的完整内容。
+          {copy.checkPrefix}{checkLabel || copy.verificationInfo}{copy.fullCheckHint}
         {:else}
-          校对说明：如主持人未要求额外校对，此项可留空，仅凭 6 位访问码即可核验。
+          {copy.optionalCheckHint}
         {/if}
       </p>
-      <PublicTurnstile action={PUBLIC_ACTION.roster} bind:token={turnstileToken} bind:reset={resetTurnstile} />
-      <button class="primary" disabled={busy || (challengeRequired && !turnstileToken)}>核验并参会</button>
+      <PublicTurnstile action={PUBLIC_ACTION.roster} copy={feedbackCopy.verification} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+      <button class="primary" disabled={busy || (challengeRequired && !turnstileToken)}>{copy.verifyAndJoin}</button>
     </form>
   {:else}
-    <p role="alert">当前地址缺少参会凭证，请重新打开主持人发送的专属参会链接。</p>
+    <p role="alert">{copy.missingPass}</p>
   {/if}
   {#if session && (session.ended ? session.canReadReceipt : session.state === "admitted" && !exit && !needsConsent)}
     {#key session.meetingId}
       <RosterMeetingPolls {api} {polls} attendeeName={session.name} voterStanding={session.voterStanding}
         ended={!!session.ended} onrefresh={requestRefresh} onvote={applyBallot} />
       {#if !session.ended || statements.length}
-        <section class="statement-box" aria-label="书面发言与现场提问">
-          <h2>书面发言 / 现场提问</h2>
+        <section class="statement-box" aria-label={copy.statementsAndQuestions}>
+          <h2>{copy.statementChannel}</h2>
           {#if !session.ended}
-            <p class="hint">音视频断开时也可提交书面发言或现场提问，主持人可实时查看。</p>
+            <p class="hint">{copy.statementChannelHint}</p>
             <form onsubmit={submitWrittenStatement}>
-              <label>提交类型
+              <label>{copy.submissionType}
                 <select bind:value={statementKind} disabled={statementBusy} onchange={() => { statementAttemptId = ""; }}>
-                  <option value="question">现场提问</option>
-                  <option value="statement">书面发言</option>
+                  <option value="question">{copy.question}</option>
+                  <option value="statement">{copy.statement}</option>
                 </select>
               </label>
-              <label>内容（最多 2000 字）
+              <label>{copy.contents}
                 <textarea
                   required
                   rows={3}
@@ -606,21 +612,21 @@
                   bind:value={statementContent}
                   disabled={statementBusy}
                   oninput={() => { statementAttemptId = ""; }}
-                  placeholder="请输入您的书面发言或提问内容…"
+                  placeholder={copy.contentPlaceholder}
                 ></textarea>
               </label>
-              <button class="primary" disabled={statementBusy || !statementContent.trim()}>提交发言 / 提问</button>
+              <button class="primary" disabled={statementBusy || !statementContent.trim()}>{copy.submitStatement}</button>
             </form>
             {#if statementError}<p role="alert">{statementError}</p>{/if}
             {#if statementNotice}<p role="status">{statementNotice}</p>{/if}
           {/if}
           {#if statements.length}
-            <h3>已提交记录</h3>
+            <h3>{copy.submissionHistory}</h3>
             <ul>
               {#each statements as item (item.id)}
                 <li>
                   <div class="statement-meta">
-                    <span class="kind-tag">{item.kind === "question" ? "现场提问" : "书面发言"}</span>
+                    <span class="kind-tag">{item.kind === "question" ? copy.question : copy.statement}</span>
                     <time datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
                   </div>
                   <p>{item.content}</p>

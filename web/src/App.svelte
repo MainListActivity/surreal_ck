@@ -15,6 +15,7 @@
   import ClaimsPortalScreen from "./screens/ClaimsPortalScreen.svelte";
   import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
   import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
+  import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
   import QuotaOperationsScreen from "./screens/QuotaOperationsScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
@@ -132,7 +133,7 @@
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
   async function ensureWorkspace(): Promise<void> {
     const r = route;
-    if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota") {
+    if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "delivery") {
       return;
     }
 
@@ -246,6 +247,10 @@
     <QuotaOperationsScreen
       onexit={() => navigateTo("/")}
     />
+  {:else if route.kind === "delivery"}
+    {#key route.orderId}
+      <DeliveryWizardScreen orderId={route.orderId} onback={() => navigateTo("/")} />
+    {/key}
   {:else if route.kind === "billing-quota"}
     <BillingQuotaScreen
       accountKey={route.accountKey}
