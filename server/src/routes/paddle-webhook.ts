@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
-import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "../billing/paddle-store";
+import type { PaddleEnvironment } from "../billing/paddle-api";
+import { createPaddleEventStore, parsePaddleEvent } from "../billing/paddle-store";
 import { createPaddleWebhookMonitor } from "../billing/paddle-webhook-monitor";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
