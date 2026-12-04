@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { homeZh } from "../lib/i18n/home.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -21,7 +22,8 @@ describe("首次价值04补缺 · 成员邀请产品路径", () => {
     expect(home).toContain('import InviteMemberDialog from "../components/InviteMemberDialog.svelte";');
     expect(home).toContain("const canInviteMembers = $derived(isWorkspaceAdmin())");
     expect(home).toMatch(/\{#if canInviteMembers\}\s*<button[^>]*class="invite-btn"/);
-    expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}[^>]*>[\s\S]*?邀请协作者[\s\S]*?\{:else\}\s*<[^>]*>仅工作区管理员可邀请协作者/);
+    expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}[^>]*>[\s\S]*?\{copy\.invite\}[\s\S]*?\{:else\}\s*<[^>]*>\{copy\.inviteAdminOnly\}/);
+    expect([homeZh.invite, homeZh.inviteAdminOnly]).toEqual(["邀请协作者", "仅工作区管理员可邀请协作者"]);
     expect(home).toMatch(/\{#if inviteOpen\}\s*<InviteMemberDialog onclose=\{\(\) => \(inviteOpen = false\)\} \/>\s*\{\/if\}/);
     // 邀请按钮不得再绑到工作区切换器
     const inviteBtn = home.match(/<button[^>]*class="invite-btn"[\s\S]*?<\/button>/)?.[0] ?? "";

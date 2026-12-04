@@ -27,6 +27,8 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 COPY --from=builder /deploy ./
+# 源码按仓库布局引用同级 shared/（tsconfig paths 与 SQL 迁移目录）：指向已部署的 workspace 包。
+RUN ln -s /app/node_modules/@surreal-ck/shared /shared && test -d /shared/sql/system && test -d /shared/src
 
 EXPOSE 8080
 CMD ["bun", "run", "src/index.ts"]

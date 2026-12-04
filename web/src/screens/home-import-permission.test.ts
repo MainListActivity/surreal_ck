@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { homeZh } from "../lib/i18n/home.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -24,7 +25,8 @@ describe("CK 第六轮 · 首页建表导入入口提前说明管理员要求", 
     const button = importButton(home);
 
     expect(button).toContain("disabled={!canWriteSharedStructure}");
-    expect(button).toContain('canWriteSharedStructure ? "Excel / CSV · 自动识别字段" : "需要管理员权限"');
+    expect(button).toContain("canWriteSharedStructure ? copy.importHint : copy.needsAdmin");
+    expect([homeZh.importHint, homeZh.needsAdmin]).toEqual(["Excel / CSV · 自动识别字段", "需要管理员权限"]);
     // 点击和文件变更都要提前拦住，不能落到向导里才报权限
     expect(home).toMatch(/function handleImportClick\(\) \{\s*if \(!canWriteSharedStructure\) return;/);
     expect(home).toMatch(/async function handleImportFile\(event: Event\): Promise<void> \{\s*if \(!canWriteSharedStructure\) return;/);

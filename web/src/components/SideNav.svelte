@@ -15,6 +15,8 @@
   } from "../lib/permissions.svelte";
   import type { WorkspacePage } from "../lib/route";
   import type { WorkbookRow } from "../lib/workbooks";
+  import { CreditCard } from "@lucide/svelte";
+  import { billingCatalog } from "../lib/i18n/billing";
 
   // HR-01/03 首页骨架侧栏：保留主导航 / 工具导航 / 新建文档入口，顶部搜索已接入；
   // workspace 切换从底部 inline panel 完成，避免再挂全局 dropdown。
@@ -192,6 +194,16 @@
       >
         <Hash size={16} />{copy.sqlConsole}
       </button>
+      {#if canOpenAdminConsole}
+        <button
+          type="button"
+          class:active={page === "billing"}
+          aria-current={page === "billing" ? "page" : undefined}
+          onclick={() => go("billing")}
+        >
+          <CreditCard size={16} />{$billingCatalog.messages.title}
+        </button>
+      {/if}
       <button class:active={page === "trash"} onclick={() => go("trash")}>
         <Trash2 size={16} />{copy.trash}
       </button>
