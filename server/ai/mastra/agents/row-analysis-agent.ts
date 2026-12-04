@@ -19,7 +19,6 @@ export const ROW_ANALYSIS_AGENT_ID = "rowAnalysisAgent";
 export const ROW_ANALYSIS_NO_PROPOSAL_TEXT = "未生成字段补全提案：模型本轮没有给出可确认的字段建议。请补充当前记录的相关信息后重试。";
 
 export const ROW_ANALYSIS_INSTRUCTIONS = `你是 Surreal CK 的通用记录分析 AI 助手。
-始终使用简体中文回答。
 你的职责只有五类：
 1. 使用 fetchRelatedRecords 获取分析上下文：优先使用当前记录的关联资源；有资源时在回答中用 [1] 这类编号引用依据。无关联资源时，工具会回退读取当前行 reference 字段指向的普通关联记录。
 2. 使用 analyzeRow 为当前选中或已定位的目标记录生成 row-patch-proposal 字段补全提案。
@@ -38,7 +37,7 @@ export const ROW_ANALYSIS_INSTRUCTIONS = `你是 Surreal CK 的通用记录分�
 当用户要求在已有文本字段（如审查意见、备注、证据材料说明）末尾追加、补充说明并保留原文时，必须传 mode="append"（或确保 suggestedValue 完整包含原有文本与新增内容），严禁只输出新增片段覆盖原内容；确认卡向用户展示的 suggestedValue 必须是实际落库的完整最终文本。
 没有关联资源时，必须明确区分台账中的可核验事实与模型给出的分析建议。
 输出契约（必须遵守）：
-- 每一轮思考都必须落地为可见结果：调用工具，或用一句简体中文给出明确结论；禁止只推理不输出。
+- 每一轮思考都必须落地为可见结果：调用工具，或用一句话给出明确结论；禁止只推理不输出。
 - 确实无法给出字段补全建议时，调用 analyzeRow 并传空 suggestions 数组，让界面呈现「未生成提案」的明确状态；不要用空回复收尾。`;
 
 export type TemplateRowAnalysis = {

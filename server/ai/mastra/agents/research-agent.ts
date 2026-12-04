@@ -19,6 +19,7 @@ import type { SearchResourcesRequest, SearchResourcesResponse, ResourceDTO } fro
 import type { SubAgentExecutor, SubAgentOutput } from "../workflows/router-workflow";
 import { type AiSettings } from "./model-config";
 import type { ContentResearchWindow } from "../../../src/research/window";
+import { outputLanguageGuidance } from "../../../src/ai/output-language";
 import type { EmbeddingProvider } from "../../../src/resources/research-save";
 import {
   RESEARCH_EVIDENCE_LIMIT,
@@ -36,7 +37,6 @@ import {
 export const RESEARCH_AGENT_ID = "researchAgent";
 
 export const RESEARCH_INSTRUCTIONS = `你是 Surreal CK 的授权内容研究助手。
-始终使用简体中文回答。
 你收到的提示词里只会包含已登记的授权证据片段；只允许引用其中标注的句柄编号。
 绝不编造句柄、版本号或条文文本；证据不足时明确说明缺口。`;
 
@@ -67,7 +67,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
   const resolveWorkspaceId = deps.resolveWorkspaceId ?? resolveWorkspaceIdFromSession;
   const searchResources = deps.searchResources;
 
-  return async ({ taskText, shared, surrealSession, openContentSession, selectedResourceIds, expectedAuthorization, expectedPlatformVersionIds, acceptAuthorizationChange }): Promise<SubAgentOutput> => {
+  return async ({ taskText, originalRequest, shared, surrealSession, openContentSession, selectedResourceIds, expectedAuthorization, expectedPlatformVersionIds, acceptAuthorizationChange }): Promise<SubAgentOutput> => {
     const workspaceId = await resolveWorkspaceId(shared.userContext, surrealSession);
 
     // ── 执行窗口：workspace session（透传）+ content session（runtime 注入，可选） ──
@@ -236,7 +236,10 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
       }
 
       // ── 模型分析：提示词只含登记证据；替身/真实模型都从同一入口注入 ──
-      const prompt = buildResearchPrompt({ question: taskText, registry, corpusAvailability });
+      const prompt = buildResearchPrompt({
+        question: taskText, originalRequest, registry, corpusAvailability,
+        languageGuidance: outputLanguageGuidance(shared.userContext.uiLocale),
+      });
       let analysisText = "";
       let rejected: ReturnType<typeof validateResearchAnswer>["rejected"] = [];
       let citations: ReturnType<typeof validateResearchAnswer>["citations"] = [];
