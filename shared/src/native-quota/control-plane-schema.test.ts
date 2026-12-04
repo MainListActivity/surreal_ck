@@ -103,6 +103,8 @@ describe("_system native quota control-plane schema", () => {
       54, 55,
       // 056：Paddle 沙箱订阅认领和资源配额投影。
       56,
+      // 057：工作区自助认领、一次性年付与成员席位。
+      57,
     ]);
   });
 
