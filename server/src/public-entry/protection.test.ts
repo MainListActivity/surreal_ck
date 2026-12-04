@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, mock, test } from "bun:test";
 import { Hono } from "hono";
 import { MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES, TRIAL_PATH } from "@surreal-ck/shared/public-entry";
 import edge from "../../../cloudflare/edge-proxy";
@@ -114,6 +114,45 @@ test("Worker 原样转发分片的会议请求字节，并拒绝超出各入口�
     const tooLarge = await send(guest, new Uint8Array(MEETING_GUEST_MAX_BYTES + 1));
     expect(tooLarge.status).toBe(403);
     expect(forwarded).toHaveLength(2);
+  } finally {
+    upstream.stop(true);
+  }
+});
+
+test("Worker 原样转发 Paddle-Signature 和分片的通知字节", async () => {
+  const path = "/api/billing/paddle/webhook";
+  const signature = `ts=1796328000;h1=${"a".repeat(64)};h1=${"b".repeat(64)}`;
+  const body = new TextEncoder().encode(' { "data": { "note": "退款" } }\n');
+  const forwarded: { path: string; signature: string | null; body: Uint8Array }[] = [];
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    forwarded.push({
+      path: new URL(request.url).pathname,
+      signature: request.headers.get("Paddle-Signature"),
+      body: await request.bytes(),
+    });
+    return new Response(null, { status: 200 });
+  } });
+  const limit = mock(async () => ({ success: false }));
+  try {
+    const response = await edge.fetch(new Request(`https://app.example${path}`, {
+      method: "POST",
+      headers: { "Paddle-Signature": signature, "Content-Type": "application/json" },
+      body: new ReadableStream({
+        start(controller) {
+          controller.enqueue(body.subarray(0, 25));
+          controller.enqueue(body.subarray(25));
+          controller.close();
+        },
+      }),
+    }), {
+      ORIGIN_BASE_URL: upstream.url.href,
+      EDGE_PROXY_SECRET: "fixture",
+      PUBLIC_ENTRY_LIMIT: { limit },
+      PUBLIC_MEETING_LIMIT: { limit },
+    });
+    expect(response.status).toBe(200);
+    expect(limit).not.toHaveBeenCalled();
+    expect(forwarded).toEqual([{ path: `/__surreal_ck_hono${path}`, signature, body }]);
   } finally {
     upstream.stop(true);
   }
