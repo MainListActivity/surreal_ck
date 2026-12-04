@@ -3,10 +3,12 @@
 
   let {
     action,
+    copy,
     token = $bindable(""),
     reset = $bindable<() => void>(() => {}),
   }: {
     action: string;
+    copy?: { error?: string; retry: string; unavailable: string };
     token?: string;
     reset?: () => void;
   } = $props();
@@ -30,11 +32,18 @@
 </script>
 
 <div bind:this={container}></div>
-{#if error}
-  <p role="alert">{error}</p>
-  <button type="button" class="secondary" onclick={() => handle?.retry()}>重试</button>
+{#if copy}
+  {#if error}
+    <p role="alert">{copy.error ?? error}</p>
+    <button type="button" class="secondary" onclick={() => handle?.retry()}>{copy.retry}</button>
+  {/if}
+{:else}
+  {#if error}
+    <p role="alert">{error}</p>
+    <button type="button" class="secondary" onclick={() => handle?.retry()}>重试</button>
+  {/if}
 {/if}
-{#if import.meta.env.PROD && !sitekey}<p role="alert">安全验证暂未配置。</p>{/if}
+{#if import.meta.env.PROD && !sitekey}<p role="alert">{copy?.unavailable ?? "安全验证暂未配置。"}</p>{/if}
 
 <style>
   [role="alert"] { margin: 0; color: var(--error); font-size: var(--fs-sm); }

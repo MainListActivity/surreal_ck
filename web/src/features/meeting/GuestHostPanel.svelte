@@ -1,8 +1,12 @@
 <script lang="ts">
+  import { meetingCatalog } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { createAdaptivePoller, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import { meetingV2Request } from "../../lib/meeting/v2";
-  import { meetingErrorCode, meetingErrorMessage } from "../../lib/meeting/rpc";
+  import { meetingErrorCode } from "../../lib/meeting/rpc";
+
+  const copy = $derived($meetingCatalog.messages.guestHostPanel);
+  const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
   let { room, join }: { room: string; join: string } = $props();
   type Status = { enabled: boolean; locked: boolean; expires: number | null; guests: { id: string; name: string; status: "waiting" | "admitted" }[] };
@@ -31,7 +35,7 @@
       if (!status.enabled) link = "";
     } catch (cause) {
       if (disposed || requested !== revision) return;
-      statusError = meetingErrorMessage(cause);
+      statusError = feedbackCopy.rpc[meetingErrorCode(cause)];
       throw cause;
     }
   }
@@ -55,7 +59,7 @@
       }
       poller?.nudge();
     } catch (cause) {
-      error = meetingErrorMessage(cause);
+      error = feedbackCopy.rpc[meetingErrorCode(cause)];
     } finally {
       busy = false;
     }
@@ -72,37 +76,37 @@
   });
 </script>
 
-<section class="ui-native guest-panel" aria-label="访客等候室">
-  <h3>外部访客与等候室</h3>
+<section class="ui-native guest-panel" aria-label={copy.waitingRoom}>
+  <h3>{copy.externalGuests}</h3>
   {#if status}
-    <p class="waiting" aria-live="polite">{status.guests.filter((guest) => guest.status === "waiting").length} 人正在等候</p>
-    <p class="muted">{status.enabled ? "允许访客申请入会" : "外部访客入口已关闭"}{status.locked ? " · 会议已锁定" : ""}</p>
-    <label>可选 6 位访问码 <input type="text" inputmode="numeric" maxlength="6" bind:value={code} /></label>
+    <p class="waiting" aria-live="polite">{status.guests.filter((guest) => guest.status === "waiting").length} {copy.waitingCountSuffix}</p>
+    <p class="muted">{status.enabled ? copy.allowRequests : copy.guestEntryClosed}{status.locked ? copy.lockedSuffix : ""}</p>
+    <label>{copy.optionalCode} <input type="text" inputmode="numeric" maxlength="6" bind:value={code} /></label>
     <button class="primary" disabled={busy || (!!code && !/^[0-9]{6}$/.test(code))} onclick={() => act("rotate")}>
-      {status.enabled ? "重置访客链接" : "允许外部访客并生成链接"}
+      {status.enabled ? copy.resetLink : copy.enableGuestLink}
     </button>
     {#if status.enabled}
-      <button disabled={busy} onclick={() => act("close")}>关闭访客入口</button>
-      {#if status.expires}<span> · {new Date(status.expires).toLocaleTimeString()} 到期</span>{/if}
+      <button disabled={busy} onclick={() => act("close")}>{copy.closeGuestEntry}</button>
+      {#if status.expires}<span> · {new Date(status.expires).toLocaleTimeString()} {copy.expires}</span>{/if}
     {/if}
-    <button disabled={busy} onclick={() => act(status?.locked ? "unlock" : "lock")}>{status.locked ? "解除锁定" : "锁定会议"}</button>
-    {#if link}<label>访客链接 <input readonly value={link} /></label><button onclick={() => navigator.clipboard.writeText(link)}>复制链接</button>{/if}
+    <button disabled={busy} onclick={() => act(status?.locked ? "unlock" : "lock")}>{status.locked ? copy.unlock : copy.lock}</button>
+    {#if link}<label>{copy.guestLink} <input readonly value={link} /></label><button onclick={() => navigator.clipboard.writeText(link)}>{copy.copyLink}</button>{/if}
     <ul>
       {#each status.guests as guest (guest.id)}
         <li>
           <span class="name">{guest.name}</span>
           {#if guest.status === "waiting"}
-            <button class="primary" disabled={busy || status.locked} onclick={() => act("admit", guest.id)}>放行</button>
-            <button disabled={busy} onclick={() => act("reject", guest.id)}>拒绝</button>
+            <button class="primary" disabled={busy || status.locked} onclick={() => act("admit", guest.id)}>{copy.admit}</button>
+            <button disabled={busy} onclick={() => act("reject", guest.id)}>{copy.reject}</button>
           {:else}
-            <button class="danger" disabled={busy} onclick={() => act("remove", guest.id)}>移出并禁止本次重入</button>
+            <button class="danger" disabled={busy} onclick={() => act("remove", guest.id)}>{copy.removeGuest}</button>
           {/if}
         </li>
       {/each}
     </ul>
   {/if}
   {#if error || statusError}<p role="alert">{error || statusError}</p>{/if}
-  {#if statusError}<button disabled={busy} onclick={() => poller?.nudge()}>刷新访客状态</button>{/if}
+  {#if statusError}<button disabled={busy} onclick={() => poller?.nudge()}>{copy.refreshGuestStatus}</button>{/if}
 </section>
 
 <style>
