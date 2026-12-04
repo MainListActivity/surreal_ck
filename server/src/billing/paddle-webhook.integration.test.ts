@@ -501,7 +501,9 @@ localTest("CNY 年付从签名的完成时间起授予 12 个月，同交易只�
   const transaction = annualPayment("txn_cny_paid", 5, token, "business_cny_annual_once");
   const paidAt = Date.now();
   const plannedEnd = new Date(paidAt);
+  const paidMonth = plannedEnd.getUTCMonth();
   plannedEnd.setUTCFullYear(plannedEnd.getUTCFullYear() + 1);
+  if (plannedEnd.getUTCMonth() !== paidMonth) plannedEnd.setUTCDate(0);
   const endsAt = new DateTime(plannedEnd.toISOString());
 
   // 已经收到时间更晚的交易更新，完成通知仍可开通；更新自身不能兑换凭证。
@@ -615,8 +617,13 @@ localTest("席位准入计算管理员与待加入成员，保护并发最后一
       const add = (email: string, app = appA) => app.request(`/api/workspaces/${key}/members`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email }),
       });
+      const workspaceCreatedAt = () => db.query<[DateTime]>(
+        "SELECT VALUE created_at FROM ONLY $workspace;", target,
+      ).collect();
+      const [createdAt] = await workspaceCreatedAt();
       const concurrent = await Promise.all([add("new-a@example.test"), add("new-b@example.test", appB)]);
       expect(concurrent.map((response) => response.status).sort()).toEqual([200, 409]);
+      expect((await workspaceCreatedAt())[0]).toEqual(createdAt);
       const refused = concurrent.find((response) => response.status === 409);
       expect(await refused?.json()).toMatchObject({
         error: { code: "member-seat-limit-reached", details: { seatLimit: 4, memberCount: 4 } },

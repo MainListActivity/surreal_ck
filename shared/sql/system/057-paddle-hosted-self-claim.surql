@@ -30,6 +30,8 @@ DEFINE FIELD IF NOT EXISTS provider_transaction_id ON TABLE quota_subscription T
 
 -- 新增成员与 Paddle 配额投影写同一 workspace 行，并发请求遇到冲突后重算准入。
 DEFINE FIELD IF NOT EXISTS member_admission_revision ON TABLE workspace TYPE option<int>;
+-- 成员写入会触碰工作区行，保留历史创建时间。
+DEFINE FIELD OVERWRITE created_at ON TABLE workspace TYPE datetime VALUE $before ?? time::now();
 
 DEFINE FUNCTION IF NOT EXISTS fn::workspace_paid_seat_limit($workspace: record<workspace>) -> option<int> {
   LET $now = time::now();
