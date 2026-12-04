@@ -471,6 +471,9 @@ export const PLATFORM_OPERATOR_CAPABILITIES = [
   // 测试物料自助：只允许经运营 MCP 开通/列出/清理自己开的测试账号（trial、≤30 天、邮箱受限），
   // 不能登记或删除他人主体。只经 PLATFORM_OPERATOR_TEST_AGENTS 授给 kind=agent 的主体。
   "test.provision",
+  "privacy.manage",
+  "retention.manage",
+  "billing.paddle.claim",
 ] as const;
 export type PlatformOperatorCapability =
   (typeof PLATFORM_OPERATOR_CAPABILITIES)[number];
