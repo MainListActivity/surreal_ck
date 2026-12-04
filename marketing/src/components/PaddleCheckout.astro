@@ -1,5 +1,5 @@
 ---
-import { checkoutOffers, parsePriceMap, sandboxCheckoutToken } from "../checkout";
+import { checkoutOffers, isHostedCheckoutOffer, parsePriceMap, sandboxCheckoutToken } from "../checkout";
 import { legalVersions } from "../legal/operator";
 import { regionIds } from "../regions/region";
 
@@ -14,6 +14,8 @@ const regions = regionIds.map((region) => ({
 }));
 const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => priceId));
 ---
+
+<p role="status" data-workspace-checkout-status hidden></p>
 
 {hasCheckout && (
   <section aria-labelledby="checkout-title" data-paddle-token={token}>
@@ -31,9 +33,12 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
                 and the <a href="/legal/refunds/">Refund Policy</a> ({legalVersions.refunds.version}).
               </span>
             </label>
+            <label data-workspace-quantity hidden>
+              Seats (3–100) <input type="number" min="3" max="100" step="1" value="3" />
+            </label>
             <ul class="checkout-offers">
               {offers.map(({ label, planCode, priceId }) => (
-                <li>
+                <li data-checkout-offer={planCode} data-hosted-offer={isHostedCheckoutOffer(planCode) ? "" : undefined}>
                   <span>{label}</span>
                   {priceId ? (
                     <button type="button" class="button button-secondary" aria-label={`Test checkout for ${label}`} data-plan-code={planCode} data-price-id={priceId} disabled>
@@ -77,5 +82,6 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
     padding-block: .5rem;
     border-bottom: 1px solid var(--border);
   }
+  .checkout-offers li[hidden] { display: none; }
   button:disabled { opacity: .55; cursor: not-allowed; }
 </style>
