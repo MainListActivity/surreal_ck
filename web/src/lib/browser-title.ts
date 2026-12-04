@@ -1,8 +1,9 @@
+import { billingZh } from "./i18n/billing.zh";
 import type { Route, WorkspacePage } from "./route";
 
 const BRAND = "吉吉";
 
-const WORKSPACE_PAGE_TITLES: Record<Exclude<WorkspacePage, "home">, string> = {
+const WORKSPACE_PAGE_TITLES: Record<Exclude<WorkspacePage, "home" | "billing">, string> = {
   docs: "我的文档",
   content: "内容库",
   templates: "模板库",
@@ -20,6 +21,7 @@ export type BrowserTitleInput = {
   route: Route;
   workspaceSlug?: string | null;
   workspaceName?: string | null;
+  billingPageTitle?: string;
   loadedWorkbookId?: string | null;
   workbookName?: string | null;
   activeSheetId?: string | null;
@@ -63,6 +65,7 @@ export function buildBrowserTitle(input: BrowserTitleInput): string {
 
   if (route.kind === "workspace") {
     if (route.page === "home") return title(workspaceName);
+    if (route.page === "billing") return title(input.billingPageTitle ?? billingZh.title, workspaceName);
     return title(WORKSPACE_PAGE_TITLES[route.page], workspaceName);
   }
   if (route.kind === "content-reader") return title("内容阅读", workspaceName);

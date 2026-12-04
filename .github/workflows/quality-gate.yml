@@ -114,6 +114,7 @@ jobs:
           curl -fsS http://127.0.0.1:18000/health >/dev/null
           pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts \
             ./src/db/meeting-notes.integration.test.ts ./src/billing/paddle-webhook.integration.test.ts \
+            ./src/billing/workspace-billing.integration.test.ts \
             --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
