@@ -49,8 +49,9 @@ describe("runRouterChat 端到端", () => {
     { uiLocale: "en" as const, hint: "English", text: "总结本页，用日语回答。" },
     { uiLocale: "zh" as const, hint: "Simplified Chinese", text: "Summarize this page in English." },
     { uiLocale: "en" as const, hint: "English", text: "总结本页。" },
-    { uiLocale: undefined, hint: undefined, text: "Summarize this page in Arabic." },
-  ])("把显式语言指令原文和可选的 UI 语言软提示传到模型：$text", async ({ uiLocale, hint, text }) => {
+    { uiLocale: undefined, hint: "Simplified Chinese", text: "Summarize this page in Arabic." },
+    { uiLocale: undefined, hint: "Simplified Chinese", text: "Summarize this page." },
+  ])("把原始请求和输出语言软偏好传到模型：$text", async ({ uiLocale, hint, text }) => {
     const captured: { system?: string; user?: string } = {};
     const agent = {
       async stream(messages: { content: string }[], options: { system: string }) {
@@ -71,11 +72,8 @@ describe("runRouterChat 端到端", () => {
     expect(captured.user).toContain(text);
     expect(captured.system).toContain("Follow any explicit output-language instruction");
     expect(captured.system).toContain("Keep quotations, citation titles, and identifiers in their original form.");
-    if (hint) {
-      expect(captured.system).toContain(`Only when the user has not specified an output language, consider ${hint} (the interface language) as a soft preference, not a requirement.`);
-    } else {
-      expect(captured.system).not.toContain("soft preference");
-    }
+    const source = uiLocale ? "the interface language" : "the default when no interface language is provided";
+    expect(captured.system).toContain(`Only when the user has not specified an output language, consider ${hint} (${source}) as a soft preference, not a requirement.`);
     expect(result.finalText).toBe("Result [1]");
   });
 
