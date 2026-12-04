@@ -3,6 +3,7 @@ import { z } from "zod";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import type { ServerEnv } from "../env";
+import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
 
 export type PaddleEnvironment = NonNullable<ServerEnv["PADDLE_ENVIRONMENT"]>;
 
@@ -56,7 +57,9 @@ export function createPaddleEventStore(
     const table = state?.kind === "transaction" ? "billing_transaction" : "billing_subscription";
     const data = state?.data;
     const stateId = data ? new RecordId(table, [environment, data.id]) : undefined;
-    const planCode = data?.custom_data?.plan_code;
+    const planCode = (state?.kind === "transaction" && parseDeliveryPurchase(event.data)?.plan)
+      || data?.custom_data?.plan_code;
+    const billingCountry = data?.billing_details?.address?.country_code ?? data?.address?.country_code;
     const snapshot = data && {
       [state?.kind === "transaction" ? "transaction_id" : "subscription_id"]: data.id,
       status: data.status,
@@ -64,7 +67,7 @@ export function createPaddleEventStore(
       currency: data.currency_code ?? undefined,
       totals: data.details?.totals ?? undefined,
       plan_code: typeof planCode === "string" ? planCode : undefined,
-      billing_country: data.billing_details?.address?.country_code ?? data.address?.country_code,
+      billing_country: billingCountry,
       occurred_at: event.occurred_at,
       environment,
     };
@@ -74,11 +77,35 @@ export function createPaddleEventStore(
     await db.query(`
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
-      IF $inserted != [] AND $stateId != NONE {
-        UPSERT $stateId CONTENT $snapshot WHERE occurred_at < $event.occurred_at RETURN NONE;
+      IF $inserted != [] {
+        IF $stateId != NONE {
+          UPSERT $stateId CONTENT $snapshot WHERE occurred_at < $event.occurred_at RETURN NONE;
+        };
+        IF $deliveryId != NONE {
+          LET $reversed = fn::delivery_payment_reversed($delivery.environment, $delivery.provider_order_id);
+          INSERT INTO delivery_order {
+            id: $deliveryId,
+            environment: $delivery.environment,
+            provider_order_id: $delivery.provider_order_id,
+            paddle_customer_id: $delivery.paddle_customer_id,
+            plan_code: $delivery.plan_code,
+            billing_country: $delivery.billing_country,
+            legal_set: $delivery.legal_set,
+            checkout_terms_version: $delivery.checkout_terms_version,
+            state: "paid",
+            payment_status: IF $reversed { "reversed" } ELSE { "paid" },
+            paid_at: $event.occurred_at
+          } ON DUPLICATE KEY UPDATE paid_at = paid_at RETURN NONE;
+        };
+        IF $reversedDeliveryId != NONE {
+          UPDATE $reversedDeliveryId SET payment_status = "reversed" RETURN NONE;
+        };
       };
       COMMIT TRANSACTION; /* redact */
-    `, { event: { ...event, environment }, stateId, snapshot })
+    `, {
+      event: { ...event, environment }, stateId, snapshot,
+      ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
+    })
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();

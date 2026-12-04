@@ -1,3 +1,5 @@
+import { isHostedRestrictedCountry } from "@surreal-ck/shared/billing-region";
+
 /**
  * 区域（法域）配置。语言走 URL 路径，区域在边缘按访客国家判定，决定适用哪套
  * 法律文本、币种和可展示的模块。边缘 Worker 与页面共用本模块，保证两边判定一致。
@@ -56,14 +58,6 @@ export const regionProfiles: Readonly<Record<RegionId, RegionProfile>> = {
   },
 };
 
-/** 欧盟 / 欧洲经济区成员国，加上规则近似的英国、瑞士，统一按 GDPR 级别处理。 */
-const EU_LIKE_COUNTRIES: ReadonlySet<string> = new Set([
-  "AT", "BE", "BG", "HR", "CY", "CZ", "DK", "EE", "FI", "FR", "DE", "GR", "HU", "IE",
-  "IT", "LV", "LT", "LU", "MT", "NL", "PL", "PT", "RO", "SK", "SI", "ES", "SE",
-  "IS", "LI", "NO",
-  "GB", "CH",
-]);
-
 /** 访客手动选择的区域保存在这个 cookie（严格必要的偏好，不用于追踪）。 */
 export const REGION_COOKIE = "mp_region";
 
@@ -75,7 +69,7 @@ export function regionForCountry(country: string | null | undefined): RegionId {
   const code = (country ?? "").trim().toUpperCase();
   if (code === "US") return "us";
   if (code === "CN") return "cn";
-  if (EU_LIKE_COUNTRIES.has(code)) return "eu";
+  if (isHostedRestrictedCountry(code)) return "eu";
   return "intl";
 }
 
