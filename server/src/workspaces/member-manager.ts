@@ -1,5 +1,7 @@
 import { RecordId, StringRecordId } from "surrealdb";
+import { z } from "zod";
 import { env } from "../env";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toStringRecordId } from "../db/surreal-values";
 
@@ -17,10 +19,13 @@ export type AddMemberInput = {
   isAdmin: boolean;
 };
 
-export type AddMemberResult =
-  | { kind: "added" }
-  | { kind: "forbidden" }
-  | { kind: "workspace-not-found" };
+const addMemberResult = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("added") }),
+  z.object({ kind: z.literal("forbidden") }),
+  z.object({ kind: z.literal("workspace-not-found") }),
+  z.object({ kind: z.literal("seat-limit-reached"), seatLimit: z.int(), memberCount: z.int() }),
+]);
+export type AddMemberResult = z.infer<typeof addMemberResult>;
 
 export type UpdateMemberRoleInput = {
   callerSubject: string;
@@ -126,60 +131,54 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
         return { kind: "forbidden" };
       }
 
-      const role = roleFor(input.isAdmin);
-
-      // 预创建的 human user 尚无 OIDC subject：subject 留 NONE，由首次登录
-      // (switch-workspace 按 email 绑定) 回填。email 带唯一索引，用 ON DUPLICATE KEY UPDATE 兜冲突。
-      await workspaceDb.query(
-        `INSERT INTO user {
-           email: $email,
-           display_name: $displayName,
-           kind: "human",
-           is_admin: $isAdmin
-         }
-         ON DUPLICATE KEY UPDATE
-           display_name = $displayName,
-           is_admin = $isAdmin,
-           disabled_at = NONE;`,
-        { email: input.email, displayName: input.displayName ?? input.email, isAdmin: input.isAdmin },
-      );
-
-      // 重新加入时复活旧索引行，保留已绑定的 subject，避免新建的 NONE 行
-      // 在 switch-workspace 回填 subject 时撞上 (subject, workspace) 唯一索引。
-      const existingResult = await systemDb.query(
-        "SELECT id, subject FROM user_workspace_index WHERE workspace = $workspace AND email = $email;",
-        { workspace: workspace.workspaceId, email: input.email },
-      );
-      const existingRows = Array.isArray(existingResult) && Array.isArray(existingResult[0])
-        ? existingResult[0] as Record<string, unknown>[]
-        : [];
-      const existing = existingRows.find((row) => typeof row.subject === "string") ?? existingRows[0];
-      const existingId = existing ? toStringRecordId(existing.id) : null;
-
-      if (existingId) {
-        // 历史版本可能留下多行；只让选中的一行处于 active 状态。
-        await systemDb.query(
-          "UPDATE user_workspace_index SET disabled_at = time::now() WHERE workspace = $workspace AND email = $email AND id != $membership AND disabled_at = NONE;",
-          { workspace: workspace.workspaceId, email: input.email, membership: existingId },
-        );
-        await systemDb.query(
-          "UPDATE $membership SET disabled_at = NONE, role = $role, db_name = $dbName;",
-          { membership: existingId, role, dbName: workspace.dbName },
-        );
-      } else {
-        await systemDb.query(
-          `INSERT INTO user_workspace_index {
-             subject: NONE,
-             email: $email,
-             workspace: $workspace,
-             db_name: $dbName,
-             role: $role
-           };`,
-          { email: input.email, workspace: workspace.workspaceId, dbName: workspace.dbName, role },
-        );
-      }
-
-      return { kind: "added" };
+      // USE 只改变本条 SQL 的作用域。计数、成员、索引与工作区写冲突在同一个事务内。
+      const response = await retryAtomicConflict(() => systemDb.query(`
+        BEGIN TRANSACTION;
+        LET $target = SELECT status, db_name FROM ONLY $workspace;
+        LET $active = $target.status = "active" AND $target.db_name = $dbName;
+        LET $seatLimit = fn::workspace_paid_seat_limit($workspace);
+        USE DB $dbName;
+        LET $admin = SELECT VALUE id FROM ONLY user
+          WHERE kind = "human" AND subject = $callerSubject AND is_admin = true AND disabled_at = NONE LIMIT 1;
+        LET $member = SELECT VALUE id FROM ONLY user
+          WHERE email = $email AND kind = "human" AND disabled_at = NONE LIMIT 1;
+        LET $memberCount = IF $active AND $admin != NONE AND $seatLimit != NONE AND $member = NONE {
+          (SELECT VALUE count() FROM user WHERE kind = "human" AND disabled_at = NONE GROUP ALL)[0] ?? 0
+        } ELSE { NONE };
+        LET $result = IF !$active { { kind: "workspace-not-found" } }
+          ELSE IF $admin = NONE { { kind: "forbidden" } }
+          ELSE IF $memberCount != NONE AND $memberCount >= $seatLimit { { kind: "seat-limit-reached", seatLimit: $seatLimit, memberCount: $memberCount } }
+          ELSE { { kind: "added" } };
+        IF $result.kind = "added" {
+          INSERT INTO user { email: $email, display_name: $displayName, kind: "human", is_admin: $isAdmin }
+            ON DUPLICATE KEY UPDATE display_name = $displayName, is_admin = $isAdmin, disabled_at = NONE RETURN NONE;
+        };
+        USE DB _system;
+        IF $result.kind = "added" {
+          UPDATE $workspace SET member_admission_revision = (member_admission_revision ?? 0) + 1 RETURN NONE;
+          -- 重新加入优先复活带 subject 的旧行，并停用历史重复占位行。
+          LET $rows = SELECT id, subject FROM user_workspace_index WHERE workspace = $workspace AND email = $email;
+          LET $membership = (array::find($rows, |$row| $row.subject != NONE) ?? $rows[0]).id;
+          IF $membership != NONE {
+            UPDATE user_workspace_index SET disabled_at = time::now()
+              WHERE workspace = $workspace AND email = $email AND id != $membership AND disabled_at = NONE RETURN NONE;
+            UPDATE $membership SET disabled_at = NONE, role = $role, db_name = $dbName RETURN NONE;
+          } ELSE {
+            INSERT INTO user_workspace_index { email: $email, workspace: $workspace, db_name: $dbName, role: $role } RETURN NONE;
+          };
+        };
+        RETURN $result;
+        COMMIT TRANSACTION; /* redact */
+      `, {
+        workspace: workspace.workspaceId,
+        dbName: workspace.dbName,
+        callerSubject: input.callerSubject,
+        email: input.email,
+        displayName: input.displayName ?? input.email,
+        isAdmin: input.isAdmin,
+        role: roleFor(input.isAdmin),
+      }), undefined, 5);
+      return addMemberResult.parse(Array.isArray(response) ? response.find((result) => result?.kind) : undefined);
     },
 
     async updateMemberRole(input) {

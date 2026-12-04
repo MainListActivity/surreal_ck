@@ -292,6 +292,9 @@ export class TestKitService {
     });
     if (result.kind === "workspace-not-found") throw new TestKitError("not_found", "workspace 不存在");
     if (result.kind === "forbidden") throw new TestKitError("forbidden", "workspace 所有者已不是管理员，无法代加成员");
+    if (result.kind === "seat-limit-reached") {
+      throw new TestKitError("member-seat-limit-reached", `当前有 ${result.memberCount} 位成员，付费席位上限为 ${result.seatLimit}。`);
+    }
     return { workspaceSlug, email, role: isAdmin ? "admin" : "participant", added: true, next: "被加入者首次登录后自动绑定" };
   }
 

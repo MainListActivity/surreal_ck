@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RecordId, Surreal } from "surrealdb";
+import { ensureSystemSchema } from "../db/system-schema";
 import { createMemberManager } from "./member-manager";
 import { createWorkspaceScopeModule } from "./workspace-scope";
 
@@ -62,20 +63,17 @@ beforeAll(async () => {
   await bootstrap.close();
 
   const system = await getDbSession("_system");
+  await ensureSystemSchema(system, { namespace: "main" });
   await system.query(`
-    DEFINE TABLE workspace SCHEMALESS;
-    DEFINE TABLE system_admin SCHEMALESS;
-    DEFINE INDEX workspace_slug_unique ON TABLE workspace FIELDS slug UNIQUE;
-    DEFINE TABLE user_workspace_index SCHEMALESS;
-    DEFINE INDEX user_workspace_subject_workspace_unique ON TABLE user_workspace_index FIELDS subject, workspace UNIQUE;
     CREATE workspace:abc CONTENT {
-      slug: "abc", db_name: "ws_abc", name: "ABC", status: "active",
-      desired_entitlement: "entitlement:one", applied_entitlement: "entitlement:one",
-      desired_quota_projection: "projection:one", applied_quota_projection: "projection:one",
+      slug: "abc", db_name: "ws_abc", name: "ABC", status: "active", owner_subject: "admin-sub",
+      desired_entitlement: resource_entitlement:one, applied_entitlement: resource_entitlement:one,
+      desired_quota_projection: quota_policy_projection:one, applied_quota_projection: quota_policy_projection:one,
       quota_migration_state: "native_verified"
     };
     CREATE workspace_quota_runtime:abc CONTENT {
-      workspace: workspace:abc, ledger_state: "ready", usage_trusted: true,
+      workspace: workspace:abc, sync_state: "in_sync", service_mode: "standard",
+      quota_compliance: "compliant", capacity_state: "normal", ledger_state: "ready", usage_trusted: true,
       last_native_audit_at: time::now()
     };
   `);
