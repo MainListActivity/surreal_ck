@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
   import { handleCallback } from "../../lib/auth";
+  import { localeTag } from "../../lib/i18n/locale";
+  import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
   import {
     isFramed,
     postAuthEmbedMessage,
@@ -11,6 +13,8 @@
   let error = $state<string | null>(null);
   let embeddedDone = $state(false);
   let started = false;
+  const copy = $derived($shellCatalog.messages);
+  const language = $derived($shellCatalog.language);
 
   function handledBySwitchAccountPage(): boolean {
     if (!("credentialless" in window) || !window.credentialless || !isFramed()) return false;
@@ -56,22 +60,22 @@
   });
 </script>
 
-<main class="auth-page" class:embedded={isFramed()}>
+<main class="auth-page" class:embedded={isFramed()} lang={localeTag(language)}>
   <section class="auth-panel" class:compact={isFramed()} aria-live="polite">
     {#if embeddedDone}
-      <div class="brand"><Logo /></div>
+      <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       <span class="check" aria-hidden="true">✓</span>
-      <h1>登录成功</h1>
-      <p class="message">正在进入工作空间…</p>
+      <h1>{copy.loginSucceeded}</h1>
+      <p class="message">{copy.callbackEntering}</p>
     {:else if error}
-      {#if !isFramed()}<div class="brand"><Logo /></div>{/if}
-      <h1>登录回调失败</h1>
-      <p class="message">{error}</p>
-      <a href="/auth/login">返回登录</a>
+      {#if !isFramed()}<div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>{/if}
+      <h1>{copy.callbackFailed}</h1>
+      <p class="message">{signInErrorText(error, language, copy)}</p>
+      <a href="/auth/login">{copy.backToLogin}</a>
     {:else}
-      <div class="brand"><Logo /></div>
+      <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       <span class="spinner" aria-hidden="true"></span>
-      <h1>正在进入工作空间…</h1>
+      <h1>{copy.callbackEntering}</h1>
     {/if}
   </section>
 </main>

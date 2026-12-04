@@ -10,7 +10,7 @@ export type LifecycleBoundaryQueryClient = Readonly<{
   ): Promise<T>;
 }>;
 
-function dueWorkspaceIds(result: unknown): StringRecordId[] {
+function dueWorkspaces(result: unknown): { workspace: StringRecordId; paddleEvent?: string }[] {
   const statements = Array.isArray(result) ? result : [];
   const rows = [...statements].reverse().find((statement) =>
     Array.isArray(statement)
@@ -22,16 +22,13 @@ function dueWorkspaceIds(result: unknown): StringRecordId[] {
     )
   );
   if (!Array.isArray(rows)) return [];
-  return rows
-    .map((row) => {
-      if (typeof row !== "object" || row === null || Array.isArray(row)) {
-        return undefined;
-      }
-      return toStringRecordId((row as Record<string, unknown>).id) ?? undefined;
-    })
-    .filter((workspace): workspace is StringRecordId =>
-      workspace !== undefined
-    );
+  return rows.flatMap((row: unknown) => {
+    if (typeof row !== "object" || row === null || !("id" in row)) return [];
+    const workspace = toStringRecordId(row.id);
+    if (!workspace) return [];
+    const paddleEvent = "paddle_quota_refresh_event" in row ? row.paddle_quota_refresh_event : undefined;
+    return [{ workspace, paddleEvent: typeof paddleEvent === "string" ? paddleEvent : undefined }];
+  });
 }
 
 function workspaceCursor(cursor: string | undefined): StringRecordId | undefined {
@@ -140,10 +137,12 @@ export class SurrealLifecycleBoundarySweepHandler
         LET $dueOverrideWorkspaces = SELECT VALUE workspace
           FROM workspace_quota_override
           WHERE active_revision IN $dueOverrideIds;
-        SELECT id
+        SELECT id, paddle_quota_refresh_event
           FROM workspace
           WHERE ($cursor = NONE OR id > $cursor)
             AND (
+              paddle_quota_refresh_event != NONE
+              OR
               (
                 id IN $dueItemWorkspaces
                 AND (
@@ -176,27 +175,32 @@ export class SurrealLifecycleBoundarySweepHandler
         limit: input.limit,
       },
     );
-    const workspaces = dueWorkspaceIds(result);
+    const workspaces = dueWorkspaces(result);
     let processed = 0;
     let failed = 0;
-    for (const workspace of workspaces) {
+    for (const { workspace, paddleEvent } of workspaces) {
       try {
         await this.refresher.refreshWorkspace({
           workspace,
           at: now,
-          operationKind: "source_expiry",
-          actorKind: "system",
-          correlationId:
+          operationKind: paddleEvent ? "provider_update" : "source_expiry",
+          actorKind: paddleEvent ? "provider" : "system",
+          correlationId: paddleEvent ??
             `quota-boundary:${input.fencingToken.toString()}:${workspace.toString()}`,
-          causationId:
+          causationId: paddleEvent ??
             `control-plane-sweep:${input.fencingToken.toString()}:${workspace.toString()}:${now.toString()}`,
         });
+        if (paddleEvent) {
+          // 较新的 Paddle 通知可能已在刷新期间提交，保留它的刷新标记。
+          await this.db.query(`UPDATE $workspace UNSET paddle_quota_refresh_event
+            WHERE paddle_quota_refresh_event = $paddleEvent RETURN NONE;`, { workspace, paddleEvent });
+        }
         processed += 1;
       } catch {
         failed += 1;
       }
     }
-    const last = workspaces.at(-1);
+    const last = workspaces.at(-1)?.workspace;
     return Object.freeze({
       nextCursor: last?.toString(),
       completed: workspaces.length < input.limit,

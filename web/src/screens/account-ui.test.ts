@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { workspaceZh } from "../lib/i18n/workspace.zh";
+import { shellZh } from "../lib/i18n/shell.zh";
 
 function source(path: string): string {
   return readFileSync(new URL(path, import.meta.url), "utf8");
@@ -12,18 +14,23 @@ describe("吉吉首页与个人设置账号操作", () => {
     }
 
     const actions = source("../components/AccountActions.svelte");
-    expect(actions).toMatch(/onclick=\{.*switchAccount.*\}[\s\S]*?切换账号/);
-    expect(actions).toMatch(/onclick=\{.*logout.*\}[\s\S]*?退出登录/);
+    expect(actions).toMatch(/onclick=\{.*switchAccount.*\}[\s\S]*?\{copy\.switchAccount\}/);
+    expect(workspaceZh.switchAccount).toBe("切换账号");
+    expect(actions).toMatch(/onclick=\{.*logout.*\}[\s\S]*?\{copy\.logout\}/);
+    expect(workspaceZh.logout).toBe("退出登录");
     const login = source("../routes/auth/login.svelte");
-    expect(login).toContain("已退出登录");
+    expect(login).toContain("{copy.signedOut}");
+    expect(shellZh.signedOut).toBe("已退出登录");
     expect(login).toContain("createAccountSwitchUrl()");
     expect(login).toContain('setAttribute("credentialless", "")');
-    expect(login).toContain("在新的无痕窗口打开此链接");
+    expect(login).toContain("{copy.privateWindowHint}");
+    expect(shellZh.privateWindowHint).toBe("在新的无痕窗口打开此链接，登录另一个账号。");
   });
 
   test("JJI-022 首页与侧栏共用显示名，个人设置的邮箱只读，保存会更新公共状态", () => {
     expect(source("./HomeScreen.svelte")).toContain('currentUserDisplayName(currentUser, "你")');
-    expect(source("../components/SideNav.svelte")).toContain('currentUserDisplayName(user, "我")');
+    expect(source("../components/SideNav.svelte")).toContain("currentUserDisplayName(user, copy.self)");
+    expect(shellZh.self).toBe("我");
 
     const profile = source("./ProfileScreen.svelte");
     expect(profile).toContain("deriveDisplayName(");
