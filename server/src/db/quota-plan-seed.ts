@@ -29,10 +29,11 @@ export type SeedQuotaPlansOptions = {
 };
 
 export type SeedQuotaPlansResult = {
-  planKeys: SeededPlanKey[];
+  planKeys: (SeededPlanKey | typeof SELF_HOSTED_PLAN_KEY)[];
 };
 
 const SYSTEM_DATABASE = "_system";
+export const SELF_HOSTED_PLAN_KEY = "self_host";
 
 const PLAN_SPECS: ReadonlyArray<{
   planKey: SeededPlanKey;
@@ -66,10 +67,12 @@ export async function seedQuotaPlans(
   const createdBySubject = options.createdBySubject ?? "system:seed";
   const systemDb = await getDbSession(SYSTEM_DATABASE, namespace);
 
-  for (const spec of PLAN_SPECS) {
-    const planId = `quota_plan:${spec.planKey}`;
-    const revisionId = `quota_plan_revision:${spec.planKey}_v1`;
-    const rules = commercialProductRules(SEEDED_PLAN_LIMITS[spec.planKey]);
+  const seedPlan = async (spec: {
+    planKey: string;
+    displayName: string;
+    visibility: "public" | "internal";
+    templateKind: "commercial" | "trial" | "retention";
+  }, rules: ReturnType<typeof commercialProductRules>) => {
 
     await systemDb.query(
       `
@@ -119,10 +122,17 @@ export async function seedQuotaPlans(
         rules,
         createdBySubject,
         correlationId: `seed-plan-${spec.planKey}-v1`,
-        planId,
-        revisionId,
       },
     );
+  };
+
+  if (env.DEPLOYMENT_MODE === "self-host") {
+    await seedPlan({ planKey: SELF_HOSTED_PLAN_KEY, displayName: "自部署版", visibility: "internal", templateKind: "commercial" },
+      commercialProductRules({ tables: "unlimited", fields: "unlimited", records: "unlimited" }));
+    return { planKeys: [SELF_HOSTED_PLAN_KEY] };
+  }
+  for (const spec of PLAN_SPECS) {
+    await seedPlan(spec, commercialProductRules(SEEDED_PLAN_LIMITS[spec.planKey]));
   }
 
   // 历史修订供既有订阅与审计引用。Max 默认供给指向最新修订，试用按产品配置显式引用修订。

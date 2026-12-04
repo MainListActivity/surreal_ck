@@ -5,7 +5,7 @@ import { addOrderKey, orderAgent } from "./agent";
 import { assertSshPath, DeliveryError } from "./ssh";
 import type { SshEndpoint, SshTarget } from "./ssh";
 
-type Order = Readonly<{
+export type Order = Readonly<{
   target: SshTarget;
   publicKey: string;
   publicKeyBlob: string;

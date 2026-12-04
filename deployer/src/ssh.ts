@@ -6,7 +6,7 @@ export type SshTarget = SshEndpoint & Readonly<{
   publicKeyPath: string;
 }>;
 
-type Step = "host-preflight" | "revoke-order-key";
+type Step = "host-preflight" | "revoke-order-key" | "prepare-host" | "prepare-hook" | "check-artifact" | "transfer-artifact" | "install-stack";
 type Result = "completed" | "timeout" | "ssh-failed" | "command-failed" | "invalid-output";
 
 export type SshAudit = Readonly<{
@@ -32,7 +32,11 @@ const transportError = {
   "invalid-output": "远端响应不符合交付协议。",
 } as const;
 
-export function sshArgs(target: SshTarget, publicKeyBlob?: string): string[] {
+export function quoteShell(value: string): string {
+  return `'${value.replaceAll("'", `'"'"'`)}'`;
+}
+
+export function sshArgs(target: SshTarget, publicKeyBlob?: string, remote?: readonly string[]): string[] {
   assertSshPath(target.knownHostsPath);
   assertSshPath(target.agentSocket);
   assertSshPath(target.publicKeyPath);
@@ -56,15 +60,15 @@ export function sshArgs(target: SshTarget, publicKeyBlob?: string): string[] {
     "-o", "ServerAliveCountMax=3",
     "-i", target.publicKeyPath,
     "-p", String(target.port), "-l", target.user, "--", target.host,
-    "bash", "-s", "--", ...(publicKeyBlob === undefined ? [] : [publicKeyBlob]),
+    ...(remote ? remote.map(quoteShell) : ["bash", "-s", "--", ...(publicKeyBlob === undefined ? [] : [publicKeyBlob])]),
   ];
 }
 
 type SshExecution = { result: Exclude<Result, "completed"> } | { result: "completed"; output: string };
 
-export async function executeSsh(args: string[], script: string, timeoutMs: number): Promise<SshExecution> {
+export async function executeSsh(args: string[], input: string | Bun.BunFile, timeoutMs: number): Promise<SshExecution> {
   const child = Bun.spawn(args, {
-    stdin: new TextEncoder().encode(script),
+    stdin: typeof input === "string" ? new TextEncoder().encode(input) : input,
     stdout: "pipe",
     stderr: "ignore",
   });
@@ -104,17 +108,19 @@ export async function executeSsh(args: string[], script: string, timeoutMs: numb
 export async function runSsh<T>(input: {
   target: SshTarget;
   step: Step;
-  script: string;
+  script: string | Bun.BunFile;
   publicKeyBlob?: string;
+  remote?: readonly string[];
+  timeoutMs?: number;
   parse(output: string): T | undefined;
   audit: SshAudit[];
 }, execute = executeSsh): Promise<T> {
-  const args = sshArgs(input.target, input.publicKeyBlob);
+  const args = sshArgs(input.target, input.publicKeyBlob, input.remote);
   // 预检可无副作用地重跑。吊销后可能已失去访问，断线时交由客户核对。
-  const attempts = input.step === "host-preflight" ? 3 : 1;
+  const attempts = input.step === "host-preflight" || input.step === "check-artifact" ? 3 : 1;
   for (let attempt = 1; ; attempt++) {
     const started = performance.now();
-    const execution = await execute(args, input.script, 25_000);
+    const execution = await execute(args, input.script, input.timeoutMs ?? 25_000);
     const parsed = execution.result === "completed" ? input.parse(execution.output) : undefined;
     const result = execution.result === "completed" && parsed === undefined ? "invalid-output" : execution.result;
     input.audit.push({ step: input.step, attempt, result, durationMs: Math.round(performance.now() - started) });
@@ -124,6 +130,6 @@ export async function runSsh<T>(input: {
       continue;
     }
     const message = result === "completed" ? transportError["invalid-output"] : transportError[result];
-    throw new DeliveryError(input.step === "revoke-order-key" ? `${message} 请通过客户自己的 SSH 通道核对公钥状态。` : message);
+    throw new DeliveryError(input.step === "revoke-order-key" ? `${message} 请通过客户自己的 SSH 通道核对公钥状态。` : `步骤 ${input.step}。${message}`);
   }
 }
