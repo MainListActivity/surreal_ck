@@ -110,8 +110,7 @@ export const paddleCatalog = [
     plan_code: "consulting_hours",
     name: "Jiji Workspace Consulting & Customization",
     description: consultingDescription,
-    // 同一工时包兼有咨询和软件定制，确认归类后再同步。
-    tax_category: null,
+    tax_category: "professional-services",
     prices: [
       // §2.1 的小时价乘以 §6 的 10 小时。
       price("consulting_10h_usd", "10 hours (USD)", { currency_code: "USD", amount: "150000" }, consultingDescription),

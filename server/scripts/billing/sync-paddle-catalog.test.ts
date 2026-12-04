@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { ok } from "node:assert/strict";
 import { syncPaddleCatalog } from "./sync-paddle-catalog";
 
 const sandboxEnv = { PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: "pdl_sdbx_apikey_mock" };
@@ -98,15 +99,23 @@ test("默认 dry-run，遍历两类实体的分页并报告计划与额外条目
 });
 
 test("apply 创建并映射商品和价格，第二次 apply 无写入", async () => {
-  const { products, prices, calls, reports, sync } = mockPaddle();
+  const { products, prices, calls, sync } = mockPaddle();
   const first = await sync(true);
 
-  expect(products).toHaveLength(6);
-  expect(prices).toHaveLength(16);
+  expect(products).toHaveLength(7);
+  expect(prices).toHaveLength(19);
   expect(first.pc_license!.product_id).toStartWith("pro_");
   expect(first.pc_license_usd).toEqual({ product_id: first.pc_license!.product_id, price_id: idFor("prices", 1) });
-  expect(first.consulting_10h_cny).toEqual({ product_id: null, price_id: null });
-  expect(reports.join("\n")).toContain("product consulting_hours pending");
+  const consulting = products.find((item) => item.custom_data?.plan_code === "consulting_hours");
+  ok(consulting, "应创建预付咨询与定制工时包");
+  expect(consulting.tax_category).toBe("professional-services");
+  expect(first.consulting_hours).toEqual({ product_id: consulting.id });
+  for (const code of ["consulting_10h_usd", "consulting_10h_eur", "consulting_10h_cny"]) {
+    const saved = prices.find((item) => item.custom_data?.plan_code === code);
+    ok(saved, `应创建价格 ${code}`);
+    expect(saved).toMatchObject({ product_id: consulting.id, quantity: { minimum: 1, maximum: 100 } });
+    expect(first[code]).toEqual({ product_id: consulting.id, price_id: saved.id });
+  }
   expect(prices.find((item) => item.custom_data?.plan_code === "team_usd_annual")).toMatchObject({
     unit_price: { amount: "46800", currency_code: "USD" },
     billing_cycle: { interval: "year", frequency: 1 },
