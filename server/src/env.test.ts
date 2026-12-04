@@ -11,6 +11,55 @@ const requiredEnv = {
   IDP_HOOK_SECRET: "test-hook-secret",
 };
 
+describe("loadEnv Paddle Billing", () => {
+  const sandbox = {
+    PADDLE_ENVIRONMENT: "sandbox",
+    PADDLE_API_KEY: "pdl_sdbx_apikey_fixture",
+    PADDLE_WEBHOOK_SECRET: "fixture-webhook-secret",
+  };
+
+  test("缺省和 compose 注入的空串都能启动", () => {
+    expect(loadEnv(requiredEnv).PADDLE_ENVIRONMENT).toBeUndefined();
+    const loaded = loadEnv({
+      ...requiredEnv,
+      PADDLE_ENVIRONMENT: "",
+      PADDLE_API_KEY: "",
+      PADDLE_WEBHOOK_SECRET: "",
+    });
+    expect(loaded.PADDLE_ENVIRONMENT).toBeUndefined();
+    expect(loaded.PADDLE_API_KEY).toBeUndefined();
+    expect(loaded.PADDLE_WEBHOOK_SECRET).toBeUndefined();
+  });
+
+  test("接受匹配的沙箱与正式环境凭据", () => {
+    expect(loadEnv({ ...requiredEnv, ...sandbox })).toMatchObject(sandbox);
+    expect(loadEnv({
+      ...requiredEnv,
+      ...sandbox,
+      PADDLE_ENVIRONMENT: "production",
+      PADDLE_API_KEY: "pdl_live_apikey_fixture",
+    }).PADDLE_ENVIRONMENT).toBe("production");
+  });
+
+  test("拒绝无效环境、环境与 API key 不一致及配置缺项", () => {
+    const exitCode = process.exitCode ?? 0;
+    try {
+      for (const invalid of [
+        { PADDLE_ENVIRONMENT: "live" },
+        { PADDLE_ENVIRONMENT: "production" },
+        { PADDLE_API_KEY: "pdl_live_apikey_fixture" },
+        { PADDLE_WEBHOOK_SECRET: "" },
+        { PADDLE_API_KEY: "" },
+        { PADDLE_ENVIRONMENT: "" },
+      ]) {
+        expect(() => loadEnv({ ...requiredEnv, ...sandbox, ...invalid })).toThrow();
+      }
+    } finally {
+      process.exitCode = exitCode;
+    }
+  });
+});
+
 describe("loadEnv meeting ICE", () => {
   test("启动不要求 TURN 配置，签发默认不超过十分钟", () => {
     const loaded = loadEnv({ ...requiredEnv, TURN_SHARED_SECRET: "" });

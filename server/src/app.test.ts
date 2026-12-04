@@ -26,6 +26,12 @@ describe("Hono app", () => {
     expect(typeof body.uptimeSec).toBe("number");
   });
 
+  test("未配置 Paddle 时 webhook 返回 503", async () => {
+    const response = await createApp().request("/api/billing/paddle/webhook", { method: "POST" });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "paddle-webhook-not-configured" } });
+  });
+
   test("/api/chat 已挂载：未注入 AI 服务时返回 501（而非 404 / 静默 500）", async () => {
     const app = createApp({
       requireUser: () => useTestUser,
