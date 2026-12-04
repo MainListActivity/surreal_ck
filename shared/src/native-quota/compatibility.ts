@@ -21,7 +21,7 @@ export const NATIVE_QUOTA_EXPECTED_CONTRACT = {
   quotaCatalogFormatRevision: 1,
   quotaUsageFormatRevision: 1,
   cliRelease: "4.0.1-native-quota.1",
-  compatibleForkReleases: ["4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3"],
+  compatibleForkReleases: ["4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4"],
   surrealDbJsVersion: "2.2.2",
   imageRepository: "ghcr.io/mainlistactivity/surrealdb-native-quota",
   backendCertificationRevision: "native-quota-contract-v1",
