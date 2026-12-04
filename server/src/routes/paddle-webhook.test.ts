@@ -1,6 +1,7 @@
 import { expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { createPaddleWebhookMonitor } from "../billing/paddle-webhook-monitor";
+import { createOpsAlerter } from "../ops-alert/ops-alert";
 import { createPaddleWebhookRoutes } from "./paddle-webhook";
 
 const path = "/api/billing/paddle/webhook";
@@ -130,4 +131,20 @@ test("入库后只在排入账单国家回填时唤醒后台，且不等待回�
   queued = false;
   expect((await app.fetch(request(body, sign(body)))).status).toBe(200);
   expect(requestBillingCountry).toHaveBeenCalledTimes(1);
+});
+
+test("连续失败告警外发失败时只记日志，webhook 响应不受影响", async () => {
+  const logError = mock(() => {});
+  const send = mock(async () => { throw new Error("webhook down"); });
+  const sendAlert = createOpsAlerter({ sender: { name: "fixture", send }, dedupeMs: 60_000, logError });
+  const app = createPaddleWebhookRoutes({
+    environment: "sandbox", secret,
+    recordOutcome: createPaddleWebhookMonitor(() => 0, (details) => void sendAlert({
+      key: `paddle-webhook:consecutive-failures:${details.kind}`, severity: "critical", title: "fixture", detail: details,
+    })),
+  });
+  for (let i = 0; i < 8; i++) expect((await app.fetch(request(body, ""))).status).toBe(401);
+  await Bun.sleep(0);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(logError).toHaveBeenCalledTimes(1);
 });

@@ -87,6 +87,14 @@ Variables（2026-10-19 只读核对，前端 12 项全部存在，核对方法�
 - **抑制口径**：`totalCount < 5` 或 `workspaceCount < 3` 时 `state="suppressed"`，计数字段为 null，不返回精确小样本；没有任何计数行时 `state="empty"`。两者与 `state="reported"` 可区分。
 - **覆盖口径**：响应 `coverage.state` 恒为 `"unknown"`、`complete=false`。空窗或聚合成功都不代表生产采集完整，不能据此推断漏斗覆盖无缺口。
 
+### 服务端环境变量：运营告警出口 `ORIGIN_ENV_OPS_ALERT_*`
+
+server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-alert/`）把运营告警外发到可插拔出口，当前实现通用 webhook。接入点：Paddle webhook 连续失败、Paddle 对账发现本地缺少事件。
+
+- **配置**：`ORIGIN_ENV_OPS_ALERT_WEBHOOK_URL`（http(s)）与可选 `ORIGIN_ENV_OPS_ALERT_WEBHOOK_SECRET`（≥16 字符）写入 `server.env`；空值或未配置时不外发，只保留现有日志。可选 `ORIGIN_ENV_OPS_ALERT_DEDUPE_MINUTES`（默认 30 分钟）为同一 key 的外发限流窗口。
+- **报文**：`POST` JSON `{ key, severity, title, detail, source, occurred_at }`；配置密钥时附 `X-Ops-Alert-Signature: t=<unix 秒>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`，接收端按原始请求体验签并校验时间戳。
+- **失败**：外发失败只记 `[ops-alert] 告警发送失败`（不含 URL），不影响业务请求与后台循环。主机侧备份失败通知见 [异地备份手册](surrealdb-offsite-backup.md#失败通知)。
+
 ## 手动重发
 
 可以从 Actions 手动运行 `Deploy production`（启用之后）。工作流仍会查询目标 commit 的 check runs；该 commit 没有成功的 `Quality gate` 时会拒绝发布。

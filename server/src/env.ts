@@ -10,7 +10,7 @@ function iceUrls(pattern: RegExp, message: string) {
     .pipe(z.array(z.string().regex(pattern, message)));
 }
 
-function emptyPaddleValue(value: unknown) {
+function emptyEnvValue(value: unknown) {
   return typeof value === "string" && value.trim() === "" ? undefined : value;
 }
 
@@ -32,9 +32,15 @@ const EnvSchema = z.object({
   TRIAL_FEEDBACK_URL: z.string().url().optional(),
   LEGAL_RETENTION_MODE: z.enum(["dry-run", "enforce"]).default("dry-run"),
 
-  PADDLE_ENVIRONMENT: z.preprocess(emptyPaddleValue, z.enum(["sandbox", "production"]).optional()),
-  PADDLE_API_KEY: z.preprocess(emptyPaddleValue, z.string().optional()),
-  PADDLE_WEBHOOK_SECRET: z.preprocess(emptyPaddleValue, z.string().optional()),
+  PADDLE_ENVIRONMENT: z.preprocess(emptyEnvValue, z.enum(["sandbox", "production"]).optional()),
+  PADDLE_API_KEY: z.preprocess(emptyEnvValue, z.string().optional()),
+  PADDLE_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().optional()),
+
+  // 运营告警出口：通用 webhook（POST JSON），可选 HMAC 签名密钥。空串等价未配置，未配置时只保留现有日志。
+  OPS_ALERT_WEBHOOK_URL: z.preprocess(emptyEnvValue, z.url({ protocol: /^https?$/u }).optional()),
+  OPS_ALERT_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().min(16).optional()),
+  /** 同一告警 key 的外发限流窗口（分钟）。 */
+  OPS_ALERT_DEDUPE_MINUTES: z.preprocess(emptyEnvValue, z.coerce.number().int().min(1).max(1440).default(30)),
 
   TURN_SHARED_SECRET: z.preprocess(
     (value) => typeof value === "string" && value.trim() === "" ? undefined : value,

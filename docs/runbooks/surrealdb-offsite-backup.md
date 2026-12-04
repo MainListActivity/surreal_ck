@@ -24,6 +24,33 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 
 新归档先用一级 gzip 压缩，再用 CMS AES-256-GCM 加密。恢复支持压缩归档及旧的未压缩归档，回执 SHA-256 仍校验密文对象。
 
+## 失败通知
+
+每日备份失败时，`OnFailure=` 触发 oneshot 模板单元 `sck-ops-alert@<失败单元>.service`，由 `sck-ops-alert` 读取 `/etc/surreal-ck/server.env` 的 `OPS_ALERT_WEBHOOK_URL`（可选 `OPS_ALERT_WEBHOOK_SECRET`），向与 server 相同的运营告警 webhook POST 一条 `critical` 告警（`source: surreal-ck-host`，签名格式同 server）。URL 未配置时 no-op；发送失败只写 journal，不影响备份单元。文件在 `scripts/deploy/ops-alert/`。
+
+在生产主机按下列步骤安装（以 root 执行，不改备份脚本与定时器）：
+
+```bash
+# 1. 确认定时器触发的服务名，下文以 surrealdb-offsite-backup.service 为准；不同则改 drop-in 目录名。
+systemctl show -p Unit surrealdb-offsite-backup.timer
+# 2. 安装脚本与单元。
+install -m 0755 -o root -g root scripts/deploy/ops-alert/sck-ops-alert.py /usr/local/sbin/sck-ops-alert
+install -m 0644 -o root -g root scripts/deploy/ops-alert/sck-ops-alert@.service /etc/systemd/system/
+install -d -m 0755 /etc/systemd/system/surrealdb-offsite-backup.service.d
+install -m 0644 -o root -g root scripts/deploy/ops-alert/surrealdb-offsite-backup.service.d/10-ops-alert.conf \
+  /etc/systemd/system/surrealdb-offsite-backup.service.d/
+systemctl daemon-reload
+# 3. 核对 drop-in 已生效（OnFailure= 应列出 sck-ops-alert@surrealdb-offsite-backup.service.service）。
+systemctl show -p OnFailure surrealdb-offsite-backup.service
+# 4. 演练告警链路：未配置 URL 时 journal 记「未配置 OPS_ALERT_WEBHOOK_URL，跳过」；配置后应收到一条告警。
+systemctl start sck-ops-alert@surrealdb-offsite-backup.service.service
+journalctl -u sck-ops-alert@surrealdb-offsite-backup.service.service -n 20
+```
+
+- URL 与密钥经 GitHub `production` Environment 的 `ORIGIN_ENV_OPS_ALERT_WEBHOOK_URL` / `ORIGIN_ENV_OPS_ALERT_WEBHOOK_SECRET` 随 origin 发布写入 `server.env`，主机脚本与 server 共用；不另存一份。
+- 其他主机定时任务要接同一出口时，复制该 drop-in 到对应 `<unit>.service.d/` 即可。
+- 更新脚本时重复第 2 步；卸载时删除 drop-in 与模板单元后 `systemctl daemon-reload`。
+
 ## 恢复与演练
 
 1. 启动同版且后端已认证的公司 fork，绑定独立主机的 loopback，使用空存储和 `--no-defaults`，以同名的临时 root 引导。归档使用逻辑 SurrealQL，可跨认证后端恢复。异机 RocksDB 演练使用 `--backend rocksdb`，`--git-sha` 填写恢复目标运行的 Git SHA。演练实例与生产连接、身份系统、后台任务和流量隔离。
