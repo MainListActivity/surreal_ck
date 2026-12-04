@@ -1,0 +1,250 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
+  import { cloudRegions, cloudSizes, isMainlandRegion, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
+  import {
+    createDeliveryClient, DeliveryApiError, DeliveryUploadError, estimateMonthlyUsd, failureLabels, providerGuides, stateLabels, submitCredential,
+    type Cloud, type Provider,
+  } from "../lib/delivery/wizard";
+
+  let { orderId, onback }: { orderId: string; onback?: () => void } = $props();
+
+  const client = createDeliveryClient();
+  const POLL_MS = 5_000;
+  const configurable = new Set(["paid", "credentials_pending", "preflight_failed", "plan_ready"]);
+
+  let view = $state<DeliveryOrderView | null>(null);
+  let needCountry = $state(false);
+  let country = $state("");
+  let error = $state("");
+  let busy = $state(false);
+  let editingCloud = $state(false);
+  let provider = $state<Provider>("aws");
+  let region = $state("us-east-1");
+  let size = $state<Cloud["size"]>("S");
+  let domain = $state("");
+  let icpFiled = $state(false);
+  let credential = $state<Record<string, string>>({});
+  let agreed = $state(false);
+
+  const mainland = $derived(isMainlandRegion(region));
+  const showCloudForm = $derived(Boolean(view && configurable.has(view.state) && !view.consent && (editingCloud || !view.cloud)));
+  const awaitingCredentials = $derived(Boolean(view?.state === "credentials_pending" && view.cloud && !view.preflightPending && !editingCloud));
+
+  function message(cause: unknown): string {
+    if (cause instanceof DeliveryApiError) return cause.message;
+    if (cause instanceof DeliveryUploadError) return "凭证上传失败，请重新提交";
+    return "交付订单请求失败，请稍后重试";
+  }
+
+  async function run(action: () => Promise<DeliveryOrderView | void>) {
+    busy = true;
+    error = "";
+    try {
+      const next = await action();
+      if (next) view = next;
+    } catch (cause) {
+      error = message(cause);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function load() {
+    try {
+      view = await client.load(orderId);
+    } catch (cause) {
+      if (!(cause instanceof DeliveryApiError) || cause.status !== 404) {
+        error = message(cause);
+        return;
+      }
+      try {
+        view = await client.claim(orderId);
+      } catch (claimError) {
+        if (claimError instanceof DeliveryApiError && claimError.code === "delivery-country-required") needCountry = true;
+        else error = message(claimError);
+      }
+    }
+  }
+
+  function selectProvider(next: Provider) {
+    provider = next;
+    region = cloudRegions[next][0].id;
+    credential = {};
+  }
+
+  function saveCloud() {
+    const cloud: Cloud = mainland
+      ? { provider, region, size, domain: domain.trim(), icpFiled: icpFiled ? true : undefined }
+      : { provider, region, size };
+    void run(async () => {
+      const next = await client.configure(orderId, cloud);
+      editingCloud = false;
+      return next;
+    });
+  }
+
+  function uploadCredential() {
+    void run(async () => {
+      const ticket = await client.issueUpload(orderId);
+      await submitCredential(ticket, $state.snapshot(credential));
+      credential = {};
+      return client.load(orderId);
+    });
+  }
+
+  onMount(() => {
+    void load();
+    const timer = window.setInterval(() => {
+      if (view && document.visibilityState === "visible" && !busy) void client.load(orderId).then((next) => { view = next; }, () => {});
+    }, POLL_MS);
+    return () => window.clearInterval(timer);
+  });
+</script>
+
+<div class="delivery-page">
+  <header class="topbar">
+    <button class="back" type="button" onclick={() => onback?.()}><ArrowLeft size={14} />返回</button>
+    <span class="brand"><CloudIcon size={15} />私有云一键交付</span>
+  </header>
+
+  <main class="content">
+    <section class="hero">
+      <h1>订单 {orderId}</h1>
+      {#if view}<p>{stateLabels[view.state]}{view.paymentStatus === "reversed" ? "（付款已撤销，交付已停止）" : ""}</p>{/if}
+    </section>
+
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+
+    {#if needCountry && !view}
+      <section class="card">
+        <h2>确认账单国家或地区</h2>
+        <label>两位国家代码<input bind:value={country} maxlength="2" placeholder="例如 US、DE、CN" /></label>
+        <button type="button" disabled={busy || !/^[A-Za-z]{2}$/u.test(country)}
+          onclick={() => run(() => client.claim(orderId, country.toUpperCase()))}>认领订单</button>
+      </section>
+    {/if}
+
+    {#if view && showCloudForm}
+      <section class="card">
+        <h2>选择云环境</h2>
+        <div class="choices">
+          {#each Object.entries(providerGuides) as [id, guide] (id)}
+            <button type="button" class:selected={provider === id} onclick={() => selectProvider(id as Provider)}>{guide.name}</button>
+          {/each}
+        </div>
+        <label>地域
+          <select bind:value={region}>
+            {#each cloudRegions[provider] as entry (entry.id)}<option value={entry.id}>{entry.label}（{entry.id}）</option>{/each}
+          </select>
+        </label>
+        <label>规格
+          <select bind:value={size}>
+            {#each Object.entries(cloudSizes) as [id, spec] (id)}
+              <option value={id}>{id} · {spec.vcpu} vCPU / {spec.ramGb} GB 内存 / {spec.diskGb} GB 磁盘</option>
+            {/each}
+          </select>
+        </label>
+        {#if mainland}
+          <label>应用域名<input bind:value={domain} placeholder="ck.example.cn" /></label>
+          <label class="check"><input type="checkbox" bind:checked={icpFiled} />该域名已完成 ICP 备案</label>
+        {/if}
+        <p class="hint">预估云费用：{estimateMonthlyUsd(size)}</p>
+        <button type="button" disabled={busy || (mainland && (!domain.trim() || !icpFiled))} onclick={saveCloud}>保存并继续</button>
+      </section>
+    {/if}
+
+    {#if view && awaitingCredentials && view.cloud}
+      {@const guide = providerGuides[view.cloud.provider]}
+      <section class="card">
+        <h2><KeyRound size={15} />授权 {guide.name} 账户</h2>
+        <ol>{#each guide.steps as step (step)}<li>{step}</li>{/each}</ol>
+        {#if view.credentialsExpired}<p class="error">上次提交的凭证已过期并被擦除，请重新提交。</p>{/if}
+        {#each guide.fields as field (field.key)}
+          <label>{field.label}
+            {#if field.multiline}
+              <textarea rows="6" autocomplete="off" spellcheck="false" bind:value={credential[field.key]}></textarea>
+            {:else}
+              <input type={field.secret ? "password" : "text"} autocomplete="off" spellcheck="false" bind:value={credential[field.key]} />
+            {/if}
+          </label>
+        {/each}
+        <p class="hint"><ShieldCheck size={13} />凭证在浏览器内用 age 加密后直接提交给交付服务；本站不接收明文。72 小时内未确认或订单结束即擦除。</p>
+        <div class="actions">
+          <button type="button" disabled={busy || guide.fields.some((field) => !credential[field.key]?.trim())} onclick={uploadCredential}>加密并提交</button>
+          <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>更换云环境</button>
+        </div>
+      </section>
+    {/if}
+
+    {#if view?.preflightPending}
+      <section class="card"><h2>正在预检</h2><p class="hint">交付服务正在只读核验权限、配额和地域，完成后此页自动更新。</p></section>
+    {/if}
+
+    {#if view?.state === "preflight_failed" && view.failure && !editingCloud}
+      <section class="card">
+        <h2>预检未通过</h2>
+        <p class="error">{failureLabels[view.failure]}</p>
+        <button type="button" disabled={busy} onclick={() => { editingCloud = true; }}>调整后重新提交</button>
+      </section>
+    {/if}
+
+    {#if view?.state === "plan_ready" && view.plan && view.planHash && !editingCloud}
+      {@const plan = view.plan}
+      {@const planHash = view.planHash}
+      <section class="card">
+        <h2>开通计划</h2>
+        <ul>{#each plan.resources as resource (resource.kind)}<li>{resource.kind} × {resource.quantity}</li>{/each}</ul>
+        {#if plan.inbound.length}
+          <p>入站规则：{plan.inbound.map((rule) => `${rule.protocol} ${rule.from}-${rule.to} ← ${rule.source}`).join("；")}</p>
+        {/if}
+        <p>预估月费：{(plan.monthlyCost.minorUnits / 100).toFixed(2)} {plan.monthlyCost.currency}</p>
+        <p class="hint">计划摘要 {planHash.slice(0, 12)}…</p>
+        <h3>授权条款（版本 {view.terms.version}）</h3>
+        <pre class="terms">{view.terms.text}</pre>
+        <label class="check"><input type="checkbox" bind:checked={agreed} />我已阅读并同意按上述计划代为开通</label>
+        <div class="actions">
+          <button type="button" disabled={busy || !agreed}
+            onclick={() => run(() => client.consent(orderId, { planHash, termsVersion: view!.terms.version, termsHash: view!.terms.hash }))}>确认开通</button>
+          <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>修改配置</button>
+        </div>
+      </section>
+    {/if}
+
+    {#if view?.state === "failed"}
+      <section class="card">
+        <h2>交付失败</h2>
+        {#if view.failure}<p class="error">{failureLabels[view.failure]}</p>{/if}
+        {#if view.canRecover}
+          <div class="actions">
+            <button type="button" disabled={busy} onclick={() => run(() => client.recover(orderId, "retry"))}>从检查点重试</button>
+            <button type="button" class="ghost" disabled={busy} onclick={() => run(() => client.recover(orderId, "rollback"))}>回滚已创建资源</button>
+          </div>
+        {/if}
+      </section>
+    {/if}
+  </main>
+</div>
+
+<style>
+  .delivery-page { min-height: 100vh; background: var(--bg); color: var(--text-1); }
+  .topbar { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-bottom: 1px solid var(--border); }
+  .back, button { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); color: var(--text-1); font-size: 13px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.selected { border-color: var(--primary); color: var(--primary); }
+  button.ghost { background: transparent; color: var(--text-2); }
+  .brand { display: flex; align-items: center; gap: 8px; color: var(--primary); font-size: 13px; }
+  .content { max-width: 720px; margin: 0 auto; padding: 28px 20px; display: grid; gap: 16px; }
+  .hero h1 { font-size: 20px; }
+  .hero p, .hint { margin-top: 6px; color: var(--text-2); font-size: 13px; display: flex; align-items: center; gap: 5px; }
+  .card { display: grid; gap: 12px; padding: 20px 22px; border: 1px solid var(--border); border-radius: 17px; background: var(--surface-2); }
+  .card h2 { display: flex; align-items: center; gap: 6px; font-size: 15px; }
+  .card h3 { font-size: 13px; }
+  label { display: grid; gap: 5px; font-size: 12px; color: var(--text-2); }
+  label.check { display: flex; align-items: center; gap: 6px; }
+  input, select, textarea { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text-1); font-size: 13px; }
+  .choices, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .terms { white-space: pre-wrap; font-size: 12px; color: var(--text-2); }
+  .error { color: var(--danger, #b42318); font-size: 13px; }
+  ol, ul { padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
+</style>

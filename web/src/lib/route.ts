@@ -44,6 +44,7 @@ export type Route =
   | { kind: "public-announcements"; slug: string }
   | { kind: "ops" }
   | { kind: "billing-quota"; accountKey: string }
+  | { kind: "delivery"; orderId: string }
   | { kind: "workspace"; slug: string; page: WorkspacePage }
   | { kind: "content-reader"; slug: string; publicId: string }
   | { kind: "editor"; slug: string; workbookId: string; sheetId: string | null };
@@ -88,6 +89,9 @@ export function parseRoute(pathname: string): Route {
   }
   if (segments[0] === "ops" && segments.length <= 2) {
     return { kind: "ops" };
+  }
+  if (segments[0] === "delivery" && segments.length === 2 && /^txn_[a-z0-9]{26}$/u.test(segments[1])) {
+    return { kind: "delivery", orderId: segments[1] };
   }
   if (
     segments[0] === "billing"

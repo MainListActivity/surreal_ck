@@ -28,7 +28,7 @@ export function parseDeliveryPurchase(raw: unknown) {
   return { id: data.id, customerId: data.customer_id, plan };
 }
 
-export function deliveryOrderRecord(environment: PaddleEnvironment, transactionId: string) {
+export function deliveryOrderRecord(environment: PaddleEnvironment, transactionId: string): RecordId {
   return new RecordId("delivery_order", [environment, transactionId]);
 }
 

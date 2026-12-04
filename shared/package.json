@@ -15,6 +15,7 @@
     "./platform-content-schema": "./sql/platform-content/index.ts",
     "./public-entry": "./src/public-entry.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
+    "./billing-region": "./src/billing-region.ts",
     "./*": "./src/*"
   },
   "dependencies": {

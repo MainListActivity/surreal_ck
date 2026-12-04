@@ -57,6 +57,7 @@ export function buildBrowserTitle(input: BrowserTitleInput): string {
   if (route.kind === "billing-quota") {
     return title("计费账户配额", route.accountKey);
   }
+  if (route.kind === "delivery") return title("私有云交付", route.orderId);
 
   const workspaceMatchesRoute = input.workspaceSlug === undefined || input.workspaceSlug === route.slug;
   const workspaceName = (workspaceMatchesRoute ? clean(input.workspaceName) : null) ?? route.slug;
