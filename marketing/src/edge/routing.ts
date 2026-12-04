@@ -2,7 +2,7 @@
  * 营销站边缘路由规则（纯函数）：被 _worker.js 入口、构建门禁和测试共用。
  * Workers 运行时要求入口模块只导出处理函数，所以规则单独放在这里。
  */
-import { regionOverrideFromCookie, resolveRegion, type RegionId } from "../regions/region";
+import { isRegionId, REGION_COOKIE, regionOverrideFromCookie, resolveRegion, type RegionId } from "../regions/region";
 
 export type CfRequest = Request & { readonly cf?: { readonly country?: string } };
 
@@ -33,6 +33,10 @@ export function redirectFor(pathname: string, search: string, englishHomeReady: 
 /** 访客在中文页点 “English” 后记住的语言选择（严格必要的偏好，不用于追踪）。 */
 export const LANGUAGE_COOKIE = "mp_lang";
 const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365;
+
+function preferenceCookie(name: string, value: string): string {
+  return `${name}=${value}; Path=/; Max-Age=${ONE_YEAR_SECONDS}; SameSite=Lax; Secure`;
+}
 
 export interface LanguageDecision {
   /** 需要跳转到中文首页时的目标。 */
@@ -81,13 +85,18 @@ export function languageDecision(
   if (trimmed !== "") return none;
   const params = new URLSearchParams(search);
   if (params.get("lang") === "en") {
-    return { redirect: null, setCookie: `${LANGUAGE_COOKIE}=en; Path=/; Max-Age=${ONE_YEAR_SECONDS}; SameSite=Lax; Secure` };
+    return { redirect: null, setCookie: preferenceCookie(LANGUAGE_COOKIE, "en") };
   }
   if (cookieValue(cookieHeader, LANGUAGE_COOKIE) === "en") return none;
   if (!prefersChinese(acceptLanguage)) return none;
   return { redirect: { location: `/zh/${search}`, status: 302 }, setCookie: null };
 }
 
-export function requestRegion(request: CfRequest): RegionId {
-  return resolveRegion(request.cf?.country, regionOverrideFromCookie(request.headers.get("cookie")));
+export function regionDecision(request: CfRequest, params: URLSearchParams): { region: RegionId; setCookie: string | null } {
+  const region = params.get("region");
+  if (isRegionId(region)) return { region, setCookie: preferenceCookie(REGION_COOKIE, region) };
+  return {
+    region: resolveRegion(request.cf?.country, regionOverrideFromCookie(request.headers.get("cookie"))),
+    setCookie: null,
+  };
 }

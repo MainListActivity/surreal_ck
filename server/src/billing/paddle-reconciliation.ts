@@ -2,21 +2,14 @@ import type { SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
-import type { PaddleEnvironment } from "./paddle-store";
+import { PADDLE_API_ORIGINS, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
 
 const RECONCILE_INTERVAL_MS = 6 * 60 * 60_000;
 const LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 const DELIVERY_GRACE_MS = 15 * 60_000;
-const API_ORIGINS = {
-  sandbox: "https://sandbox-api.paddle.com",
-  production: "https://api.paddle.com",
-} satisfies Record<PaddleEnvironment, string>;
-
-type PaddleConfig = { environment: PaddleEnvironment; apiKey: string };
-type Fetcher = (url: URL, init: RequestInit) => Promise<Response>;
 type MissingEvent = { event_id: string; notification_id: string };
 type ReconcileDeps = {
-  fetcher?: Fetcher;
+  fetcher?: PaddleFetcher;
   now?: () => number;
   loadRecorded?: typeof loadRecordedPaddleEventIds;
   onMissing?: (environment: PaddleEnvironment, event: MissingEvent) => void;
@@ -51,10 +44,10 @@ async function* paddlePages<T>(
   path: "/notification-settings" | "/notifications",
   filters: Record<string, string>,
   item: z.ZodType<T>,
-  fetcher: Fetcher,
+  fetcher: PaddleFetcher,
   signal: AbortSignal,
 ): AsyncGenerator<T[]> {
-  const url = new URL(path, API_ORIGINS[config.environment]);
+  const url = new URL(path, PADDLE_API_ORIGINS[config.environment]);
   url.search = new URLSearchParams({ ...filters, per_page: "200" }).toString();
   const cursors = new Set<string>();
   const schema = pagination.extend({ data: z.array(item) });

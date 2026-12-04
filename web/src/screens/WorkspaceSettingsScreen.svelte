@@ -4,6 +4,7 @@
   import type { ActivationSummaryV2 } from "@surreal-ck/shared";
   import EmptyState from "../components/EmptyState.svelte";
   import QuotaOverview from "../components/quota/QuotaOverview.svelte";
+  import { api } from "../lib/api";
   import {
     addMember,
     loadMembers,
@@ -56,6 +57,10 @@
   let summaryWriting = $state(false);
   let summaryMessage = $state<"shared" | "withdrawn" | null>(null);
   let summaryError = $state<SettingsIssue | null>(null);
+  let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null } | null>(null);
+  let checkoutPending = $state(false);
+  let checkoutError = $state("");
+  const seatLimit = $derived(hostedCheckout?.slug === workspaceSlug ? hostedCheckout.seatLimit : null);
 
   const workspaceOriginalName = $derived((workspace?.name ?? "").trim());
   const trimmedWorkspaceName = $derived(workspaceNameDraft.trim());
@@ -75,6 +80,7 @@
   $effect(() => {
     if (connectionState !== "open" || !workspaceSlug || loadedSlug === workspaceSlug) return;
     loadedSlug = workspaceSlug;
+    checkoutError = "";
     void refresh();
   });
 
@@ -90,6 +96,7 @@
   });
 
   async function refresh() {
+    if (canManage && workspaceSlug) void loadHostedCheckout(workspaceSlug);
     loading = true;
     loadError = null;
     try {
@@ -100,6 +107,40 @@
       loadError = { key: "membersLoad", detail: err instanceof Error ? err.message : String(err) };
     } finally {
       loading = false;
+    }
+  }
+
+  async function loadHostedCheckout(slug: string) {
+    try {
+      const response = await api.api.workspaces[":slug"].billing.checkout.$get({ param: { slug } });
+      if (!response.ok) return;
+      const status = await response.json();
+      if (slug === workspaceSlug) hostedCheckout = { slug, ...status };
+    } catch {
+      if (slug === workspaceSlug) hostedCheckout = null;
+    }
+  }
+
+  async function startHostedCheckout() {
+    const slug = workspaceSlug;
+    if (!canManage || !slug || checkoutPending) return;
+    checkoutPending = true;
+    checkoutError = "";
+    try {
+      const response = await api.api.workspaces[":slug"].billing.checkout.$post({ param: { slug } });
+      if (slug !== workspaceSlug) return;
+      if (response.ok) {
+        window.location.assign((await response.json()).checkoutUrl);
+        return;
+      }
+      const body: unknown = await response.json();
+      const error = body && typeof body === "object" && "error" in body ? body.error : null;
+      checkoutError = error && typeof error === "object" && "message" in error && typeof error.message === "string"
+        ? error.message : copy.workspace.checkoutUnavailable;
+    } catch {
+      if (slug === workspaceSlug) checkoutError = copy.workspace.checkoutUnavailable;
+    } finally {
+      checkoutPending = false;
     }
   }
 
@@ -292,6 +333,15 @@
     <QuotaOverview slug={workspaceSlug} />
   {/if}
 
+  {#if canManage && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
+    <div class="section-head">
+      <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
+        {checkoutPending ? copy.workspace.preparingCheckout : copy.workspace.upgradeToPaid}
+      </button>
+      {#if checkoutError}<p class="action-msg error" role="alert">{checkoutError}</p>{/if}
+    </div>
+  {/if}
+
   {#if canManage}
     <section class="settings-section" aria-label={copy.workspace.summaryTitle}>
       <div class="section-head">
@@ -352,7 +402,7 @@
     <div class="section-head">
       <div>
         <h2>{copy.workspace.members}</h2>
-        <p>{copy.workspace.memberCount(members.length)}</p>
+        <p>{copy.workspace.memberCount(members.length)}{seatLimit ? ` · ${copy.workspace.seatsPurchased(seatLimit)}` : ""}</p>
       </div>
       {#if !canManage}
         <span class="readonly-badge">{copy.workspace.readonly}</span>
@@ -360,6 +410,13 @@
     </div>
 
     {#if canManage}
+      {#if seatLimit === 0}
+        <p class="action-msg error" role="status">{copy.workspace.seatsExpired}</p>
+      {:else if seatLimit !== null && !loading && members.length >= seatLimit}
+        <p class="action-msg error" role="status">
+          {members.length > seatLimit ? copy.workspace.seatsExceeded : copy.workspace.seatsFull}{copy.workspace.seatsHintTail}
+        </p>
+      {/if}
       <form class="invite-form" onsubmit={(event) => { event.preventDefault(); void submitMember(); }}>
         <label>
           <span>{copy.email}</span>

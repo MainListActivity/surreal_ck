@@ -68,3 +68,22 @@ export function checkoutCustomData(region: RegionId, planCode: string) {
     plan_code: planCode,
   };
 }
+
+export function isHostedCheckoutOffer(planCode: string) {
+  return /^(team|business)_(usd_(annual|monthly)|cny_annual_once)$/u.test(planCode);
+}
+
+export function readWorkspaceCheckout(hash: string, now: number) {
+  const params = new URLSearchParams(hash.replace(/^#/u, ""));
+  const token = params.get("workspace_checkout");
+  if (token === null) return { kind: "public" } as const;
+
+  const customerId = params.get("customer_id");
+  const expiresAt = Date.parse(params.get("expires_at") ?? "");
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(token)
+    || !customerId || !/^ctm_[a-z0-9]{26}$/u.test(customerId)
+    || !Number.isFinite(expiresAt) || expiresAt <= now) {
+    return { kind: "invalid" } as const;
+  }
+  return { kind: "workspace", token, customerId, expiresAt } as const;
+}
