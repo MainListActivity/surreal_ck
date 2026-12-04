@@ -1,0 +1,81 @@
+---
+import { checkoutOffers, parsePriceMap, sandboxCheckoutToken } from "../checkout";
+import { legalVersions } from "../legal/operator";
+import { regionIds } from "../regions/region";
+
+const token = sandboxCheckoutToken(import.meta.env.PUBLIC_PADDLE_ENVIRONMENT, import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN);
+const prices = parsePriceMap(import.meta.env.PUBLIC_PADDLE_PRICE_MAP);
+const regions = regionIds.map((region) => ({
+  region,
+  offers: checkoutOffers(region).map((offer) => ({
+    ...offer,
+    priceId: token ? prices.get(offer.planCode) : undefined,
+  })),
+}));
+const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => priceId));
+---
+
+{hasCheckout && (
+  <section aria-labelledby="checkout-title" data-paddle-token={token}>
+    <h2 id="checkout-title">Try checkout</h2>
+    {regions.map(({ region, offers }) => (
+      <div class={`checkout-region checkout-${region}`}>
+        {offers.some(({ priceId }) => priceId) ? (
+          <div data-checkout-region={region}>
+            <p>Sandbox test environment — you will not be charged.</p>
+            <label class="consent">
+              <input type="checkbox" data-checkout-consent />
+              <span>
+                I agree to the <a href="/legal/terms/">Terms of Service</a> ({legalVersions.terms.version}),
+                the <a href="/legal/privacy/">Privacy Policy</a> ({legalVersions.privacy.version}),
+                and the <a href="/legal/refunds/">Refund Policy</a> ({legalVersions.refunds.version}).
+              </span>
+            </label>
+            <ul class="checkout-offers">
+              {offers.map(({ label, planCode, priceId }) => (
+                <li>
+                  <span>{label}</span>
+                  {priceId ? (
+                    <button type="button" class="button button-secondary" aria-label={`Test checkout for ${label}`} data-plan-code={planCode} data-price-id={priceId} disabled>
+                      Test checkout
+                    </button>
+                  ) : (
+                    <a href="/early-access/" aria-label={`Request early access for ${label}`}>Request early access</a>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <p role="status" data-checkout-status></p>
+          </div>
+        ) : <p>Checkout is not available for this region. <a href="/early-access/">Request early access</a>.</p>}
+      </div>
+    ))}
+  </section>
+)}
+
+<script>
+  import { wirePaddleCheckout } from "../scripts/paddle-checkout";
+
+  wirePaddleCheckout();
+</script>
+
+<style>
+  .checkout-region { display: none; }
+  :global(html:not([data-site-region])) .checkout-intl,
+  :global(html[data-site-region="intl"]) .checkout-intl,
+  :global(html[data-site-region="us"]) .checkout-us,
+  :global(html[data-site-region="eu"]) .checkout-eu,
+  :global(html[data-site-region="cn"]) .checkout-cn { display: block; }
+  .consent { display: flex; align-items: baseline; gap: .5rem; }
+  .checkout-offers { list-style: none; padding: 0; }
+  .checkout-offers li {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: .5rem;
+    padding-block: .5rem;
+    border-bottom: 1px solid var(--border);
+  }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+</style>
