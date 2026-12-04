@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { homeZh } from "../lib/i18n/home.zh";
+import { shellZh } from "../lib/i18n/shell.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -90,7 +91,8 @@ describe("HR-02 首页搜索状态提升", () => {
     const home = readScreen("HomeScreen.svelte");
 
     expect(sideNav).toMatch(/onsearchchange\?:\s*\(q:\s*string\)\s*=>\s*void/);
-    expect(sideNav).toContain('placeholder="搜索工作簿..."');
+    expect(sideNav).toContain("placeholder={copy.searchPlaceholder}");
+    expect(shellZh.searchPlaceholder).toBe("搜索工作簿...");
     expect(sideNav).toMatch(/oninput=\{handleSearchInput\}/);
     expect(sideNav).toMatch(/onsearchchange\?\.\(value\)/);
     expectDeclaration(cssRule(sideNav, ".sidebar-search"), "width", "100%");

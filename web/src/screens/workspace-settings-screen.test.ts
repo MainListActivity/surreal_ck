@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { settingsZh } from "../lib/i18n/settings.zh";
+import { shellZh } from "../lib/i18n/shell.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -25,8 +26,9 @@ describe("WS-01 工作区设置页接入", () => {
     const sideNav = readComponent("SideNav.svelte");
 
     expect(sideNav).toMatch(
-      /\{#if canOpenAdminConsole\}\s*<button[\s\S]*class:active=\{page === "admin"\}[\s\S]*工作区设置[\s\S]*<\/button>\s*\{\/if\}/,
+      /\{#if canOpenAdminConsole\}\s*<button[\s\S]*class:active=\{page === "admin"\}[\s\S]*\{copy\.workspaceSettings\}[\s\S]*<\/button>\s*\{\/if\}/,
     );
+    expect(shellZh.workspaceSettings).toBe("工作区设置");
   });
 });
 
