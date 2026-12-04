@@ -218,7 +218,7 @@ const compiledRule = `{
     async () => {
       const migrations = await readMigrations();
       expect(migrations).toHaveLength(56);
-      expect(await applyPendingMigrations(migrations)).toBe(56);
+      expect(await applyPendingMigrations(migrations)).toBe(57);
 
       expectSuccessful(await runSurrealCli(`
         CREATE platform_operator:probe CONTENT {
@@ -634,7 +634,7 @@ describe("_system platform_secret sealed store against local SurrealDB", () => {
   localSurrealTest(
     "rotation write persists secret row and flexible audit detail (prod 030 schema regression)",
     async () => {
-      expect(await applyPendingMigrations(await readMigrations())).toBe(56);
+      expect(await applyPendingMigrations(await readMigrations())).toBe(57);
       // PlatformSecretStore.put() 的写入形状：UPSERT 密文行 + CREATE 审计事件，
       // detail 为开放元数据对象（031 前 SCHEMAFULL 严格 object 会拒绝
       // detail.verifiedAgainst，导致生产 rotate 端点 500）。

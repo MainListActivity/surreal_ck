@@ -142,6 +142,18 @@ localTest("并发订阅事件保留最新快照，调整事件只保存原始 da
   expect(adjustments).toEqual([adjustment]);
 });
 
+localTest("后续没有地址的交易通知保留结账国家", async () => {
+  const transaction = { id: "txn_country_retained", status: "completed" };
+  expect((await deliver("evt_country_set", "transaction.completed", older, {
+    ...transaction, address: { country_code: "DE" },
+  })).status).toBe(200);
+  expect((await deliver("evt_country_updated", "transaction.updated", occurredAt, transaction)).status).toBe(200);
+  const [rows] = await db.query<[{ billing_country?: string; occurred_at: DateTime }[]]>(
+    'SELECT billing_country, occurred_at FROM billing_transaction WHERE transaction_id = "txn_country_retained";',
+  ).collect();
+  expect(rows).toEqual([{ billing_country: "DE", occurred_at: new DateTime(occurredAt) }]);
+});
+
 localTest("快照写入失败时回滚事件并返回 5xx，重试可重新入账", async () => {
   const transaction = { id: "txn_retry", status: "completed", custom_data: null, customer_id: null };
   const send = () => deliver("evt_retry", "transaction.completed", occurredAt, transaction);
