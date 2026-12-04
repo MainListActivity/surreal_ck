@@ -1,0 +1,66 @@
+import { describe, expect, test } from "bun:test";
+import { checkoutCustomData, checkoutOffers, parsePriceMap, sandboxCheckoutToken } from "../src/checkout";
+import { legalVersions } from "../src/legal/operator";
+
+describe("Paddle 构建配置", () => {
+  test("只启用 sandbox；未配置或合法生产配置不启用结账", () => {
+    expect(sandboxCheckoutToken("sandbox", "test_example")).toBe("test_example");
+    expect(sandboxCheckoutToken("production", "live_example")).toBeUndefined();
+    expect(sandboxCheckoutToken("sandbox", undefined)).toBeUndefined();
+    expect(sandboxCheckoutToken(undefined, undefined)).toBeUndefined();
+  });
+
+  test("环境缺失、非法或与客户端 token 不一致时拒绝构建", () => {
+    expect(() => sandboxCheckoutToken(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => sandboxCheckoutToken("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => sandboxCheckoutToken("sandbox", "live_example")).toThrow("test_");
+    expect(() => sandboxCheckoutToken("production", "test_example")).toThrow("live_");
+    expect(() => sandboxCheckoutToken("sandbox", "test_")).toThrow("test_");
+  });
+
+  test("解析部分价格映射；缺失套餐不对应任何购买价格", () => {
+    const prices = parsePriceMap('{"pc_license_cny":"pri_example"}');
+    expect(prices.get("pc_license_cny")).toBe("pri_example");
+    expect(prices.get("pc_license_eur")).toBeUndefined();
+    expect(prices.get("constructor")).toBeUndefined();
+    expect(parsePriceMap(undefined).size).toBe(0);
+  });
+
+  test("拒绝畸形 JSON、非对象和无效 price ID", () => {
+    for (const raw of ["{", "null", "[]", '{"team_usd_annual":1}', '{"team_usd_annual":"pro_example"}']) {
+      expect(() => parsePriceMap(raw)).toThrow("PUBLIC_PADDLE_PRICE_MAP");
+    }
+  });
+});
+
+describe("区域可售方案和结账元数据", () => {
+  const codes = (region: Parameters<typeof checkoutOffers>[0]) => checkoutOffers(region).map((offer) => offer.planCode);
+
+  test("欧盟只展示欧元私有云方案", () => {
+    expect(codes("eu")).toEqual(["pc_license_eur", "pc_support_eur_annual", "onboarding_eur", "consulting_10h_eur"]);
+  });
+
+  test("中国的支持服务和托管方案只提供年度一次性付款", () => {
+    expect(codes("cn")).toEqual([
+      "pc_license_cny", "pc_support_cny_once", "onboarding_cny", "consulting_10h_cny",
+      "team_cny_annual_once", "business_cny_annual_once",
+    ]);
+  });
+
+  test("美国和其他地区均提供美元方案；托管版从三席起购", () => {
+    expect(codes("intl")).toEqual(codes("us"));
+    expect(codes("us")).toContain("pc_support_usd_annual");
+    expect(checkoutOffers("us")).toContainEqual({ label: "Team (monthly)", planCode: "team_usd_monthly", quantity: 3 });
+    expect(checkoutOffers("us")).toContainEqual({ label: "Business (annual)", planCode: "business_usd_annual", quantity: 3 });
+  });
+
+  test("使用当前法律版本和 webhook 约定的字段名", () => {
+    expect(checkoutCustomData("cn", "pc_license_cny")).toEqual({
+      terms_version: legalVersions.terms.version,
+      privacy_version: legalVersions.privacy.version,
+      refunds_version: legalVersions.refunds.version,
+      region: "cn",
+      plan_code: "pc_license_cny",
+    });
+  });
+});
