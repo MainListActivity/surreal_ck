@@ -45,6 +45,38 @@ function makeMastra() {
 }
 
 describe("runRouterChat 端到端", () => {
+  test.each([
+    { uiLocale: "en" as const, hint: "English", text: "总结本页，用日语回答。" },
+    { uiLocale: "zh" as const, hint: "Simplified Chinese", text: "Summarize this page in English." },
+    { uiLocale: "en" as const, hint: "English", text: "总结本页。" },
+    { uiLocale: undefined, hint: "Simplified Chinese", text: "Summarize this page in Arabic." },
+    { uiLocale: undefined, hint: "Simplified Chinese", text: "Summarize this page." },
+  ])("把原始请求和输出语言软偏好传到模型：$text", async ({ uiLocale, hint, text }) => {
+    const captured: { system?: string; user?: string } = {};
+    const agent = {
+      async stream(messages: { content: string }[], options: { system: string }) {
+        captured.user = messages[0]?.content;
+        captured.system = options.system;
+        return { fullStream: (async function* () {})(), text: Promise.resolve("Result [1]") };
+      },
+    } as unknown as Agent;
+    const result = await runRouterChat({
+      mastra: makeMastra(),
+      text,
+      userContext: { ...ctx, uiLocale },
+      surrealSession: fakeSession,
+      executors: makeExecutors({ chitchat: makeAgentExecutor(agent) }),
+      llmCaller: async () => '[{"category":"chitchat","taskText":"Summarize page"}]',
+      streamId: "output-language",
+    });
+    expect(captured.user).toContain(text);
+    expect(captured.system).toContain("Follow any explicit output-language instruction");
+    expect(captured.system).toContain("Keep quotations, citation titles, and identifiers in their original form.");
+    const source = uiLocale ? "the interface language" : "the default when no interface language is provided";
+    expect(captured.system).toContain(`Only when the user has not specified an output language, consider ${hint} (${source}) as a soft preference, not a requirement.`);
+    expect(result.finalText).toBe("Result [1]");
+  });
+
   test("选中记录的摘要与关联资源 citation 到达最终用户消息", async () => {
     const mastra = makeMastra();
     const userContext: AiContextSnapshot = {

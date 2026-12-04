@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { dashboardCatalog, dashboardMetricLabel, dashboardTimestamp } from "../../lib/i18n/dashboard";
+  import { localeTag } from "../../lib/i18n/locale";
   import EmptyState from "../../components/EmptyState.svelte";
   import { Plus, Pencil, Trash2, RefreshCw, X, Coins } from "@lucide/svelte";
   import type { DashboardWidget } from "../../lib/dashboard-data";
@@ -8,6 +10,8 @@
   import DashboardWidgetFrame from "./DashboardWidgetFrame.svelte";
   import { dashboardStore } from "./lib/dashboard-store.svelte";
   import { getDashboardWidget } from "./registries/widgets";
+
+  const copy = $derived($dashboardCatalog.messages);
 
   type ModalState = { mode: "create" } | { mode: "edit"; widget: DashboardWidget };
 
@@ -33,10 +37,10 @@
   }
 
   async function createPage() {
-    const title = window.prompt("新仪表盘页的标题", `仪表盘 ${dashboardStore.pages.length + 1}`);
+    const title = window.prompt(copy.newPagePrompt, copy.defaultPageTitle(dashboardStore.pages.length + 1));
     if (title === null) return;
     actionError = null;
-    const result = await dashboardStore.createPage(title.trim() || "未命名仪表盘");
+    const result = await dashboardStore.createPage(title.trim() || copy.untitledDashboard);
     if (!result.ok) {
       actionError = result.message;
       return;
@@ -46,7 +50,7 @@
 
   async function renamePage() {
     if (!activePage) return;
-    const title = window.prompt("仪表盘页标题", activePage.title);
+    const title = window.prompt(copy.pageNamePrompt, activePage.title);
     if (title === null || !title.trim()) return;
     actionError = null;
     const result = await dashboardStore.renamePage(activePage.id, title.trim());
@@ -55,7 +59,7 @@
 
   async function deletePage() {
     if (!activePage) return;
-    if (!window.confirm(`删除仪表盘页「${activePage.title}」？该页全部图表将一并移除。`)) return;
+    if (!window.confirm(copy.confirmDeletePage(activePage.title))) return;
     actionError = null;
     const result = await dashboardStore.deletePage(activePage.id);
     if (!result.ok) {
@@ -66,7 +70,7 @@
   }
 
   async function removeWidget(widget: DashboardWidget) {
-    if (!window.confirm(`移除图表「${widget.title}」？`)) return;
+    if (!window.confirm(copy.confirmRemoveChart(widget.title))) return;
     actionError = null;
     const result = await dashboardStore.removeWidget(widget.id);
     if (!result.ok) actionError = result.message;
@@ -84,13 +88,13 @@
 
   function widgetSubtitle(widgetId: string): string {
     const data = dashboardStore.widgetData[widgetId];
-    if (!data || data.status === "loading") return "执行中…";
-    if (data.status === "error") return "查询失败";
-    return `更新于 ${new Date(data.updatedAt).toLocaleString("zh-CN")}`;
+    if (!data || data.status === "loading") return copy.running;
+    if (data.status === "error") return copy.queryFailed;
+    return copy.updatedAt(dashboardTimestamp(data.updatedAt, $dashboardCatalog.language));
   }
 </script>
 
-<section class="dashboard-page">
+<section class="dashboard-page" lang={localeTag($dashboardCatalog.language)}>
   <header class="dashboard-toolbar">
     <div class="page-switcher">
       {#each dashboardStore.pages as page (page.id)}
@@ -98,43 +102,43 @@
           {page.title}
         </button>
       {/each}
-      <button class="new-page" title="新建仪表盘页" onclick={() => void createPage()}>
-        <Plus size={13} />新建页
+      <button class="new-page" title={copy.createDashboardPage} onclick={() => void createPage()}>
+        <Plus size={13} />{copy.newPage}
       </button>
     </div>
     <div class="toolbar-actions">
       {#if activePage}
-        <button class="secondary-btn" title="重命名当前页" onclick={() => void renamePage()}>
-          <Pencil size={14} />改名
+        <button class="secondary-btn" title={copy.renamePage} onclick={() => void renamePage()}>
+          <Pencil size={14} />{copy.rename}
         </button>
-        <button class="secondary-btn" title="删除当前页" onclick={() => void deletePage()}>
-          <Trash2 size={14} />删除
+        <button class="secondary-btn" title={copy.deletePage} onclick={() => void deletePage()}>
+          <Trash2 size={14} />{copy.delete}
         </button>
       {/if}
       <button class="secondary-btn" onclick={() => void dashboardStore.refresh()} disabled={!activePage}>
-        <RefreshCw size={14} />刷新
+        <RefreshCw size={14} />{copy.refresh}
       </button>
       <button class="primary-btn" onclick={() => (modal = { mode: "create" })} disabled={!activePage}>
-        <Plus size={14} color="#fff" />添加图表
+        <Plus size={14} color="#fff" />{copy.addChart}
       </button>
     </div>
   </header>
 
   {#if actionError}
-    <div class="action-error">{actionError}</div>
+    <div class="action-error">{$dashboardCatalog.language === "zh" ? actionError : copy.actionError}</div>
   {/if}
 
   {#if dashboardStore.error}
-    <div class="state error">{dashboardStore.error}</div>
+    <div class="state error">{$dashboardCatalog.language === "zh" ? dashboardStore.error : copy.loadError}</div>
   {:else if dashboardStore.loading && !activePage}
-    <div class="state">加载仪表盘…</div>
+    <div class="state">{copy.loadingDashboard}</div>
   {:else if !activePage}
     <div class="state">
-      <EmptyState icon={Coins} title="暂无仪表盘" desc="点击「新建页」创建第一个仪表盘页。" />
+      <EmptyState icon={Coins} title={copy.noDashboards} desc={copy.newPageHint} />
     </div>
   {:else if activePage.widgets.length === 0}
     <div class="state">
-      <EmptyState icon={Coins} title="添加首个图表" desc="从智能表数据中创建汇总、趋势和占比图表。" />
+      <EmptyState icon={Coins} title={copy.firstChart} desc={copy.firstChartHint} />
     </div>
   {:else}
     <div class="widget-grid">
@@ -152,16 +156,18 @@
             onRemove={() => void removeWidget(widget)}
           >
             {#if data?.status === "error"}
-              <div class="widget-error">{data.message}</div>
+              <div class="widget-error">{$dashboardCatalog.language === "zh" ? data.message : copy.queryError}</div>
             {:else if registration}
               {@const WidgetComponent = registration.component}
               <WidgetComponent
                 title={widget.title}
                 result={data?.status === "ok" ? data.result : undefined}
-                displaySpec={widget.display}
+                displaySpec={$dashboardCatalog.language === "en" && widget.viewType === "kpi" && typeof widget.display?.metricLabel !== "string"
+                  ? { ...widget.display, metricLabel: dashboardMetricLabel(widget.spec.metric.op, widget.spec.metric.field, copy) }
+                  : widget.display}
               />
             {:else}
-              <div class="widget-error">未知图表类型：{widget.viewType}</div>
+              <div class="widget-error">{copy.unknownChartType}{widget.viewType}</div>
             {/if}
           </DashboardWidgetFrame>
         </div>
@@ -171,17 +177,18 @@
 
   {#if modal}
     <div class="builder-mask" role="presentation" onclick={() => (modal = null)}>
-      <section
+      <div
         class="builder-modal"
         role="dialog"
         aria-modal="true"
+        aria-labelledby="dashboard-builder-title"
         tabindex="-1"
         onclick={(event) => event.stopPropagation()}
         onkeydown={(event) => event.stopPropagation()}
       >
         <div class="modal-head">
-          <strong>{modal.mode === "edit" ? "编辑图表" : "添加图表"}</strong>
-          <button class="icon-btn" onclick={() => (modal = null)}>
+          <strong id="dashboard-builder-title">{modal.mode === "edit" ? copy.editChart : copy.addChart}</strong>
+          <button class="icon-btn" aria-label={copy.close} onclick={() => (modal = null)}>
             <X size={18} />
           </button>
         </div>
@@ -193,7 +200,7 @@
           onsubmit={handleSubmit}
           oncancel={() => (modal = null)}
         />
-      </section>
+      </div>
     </div>
   {/if}
 </section>
@@ -211,6 +218,7 @@
 
   .dashboard-toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
@@ -250,6 +258,7 @@
 
   .toolbar-actions {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
   }
 

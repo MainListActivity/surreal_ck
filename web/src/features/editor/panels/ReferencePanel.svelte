@@ -1,7 +1,10 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { ArrowLeft } from "@lucide/svelte";
   import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
+
+  const copy = $derived($editorCatalog.messages);
 
   const targetId = $derived(editorUi.referencePanel.targetId);
 
@@ -18,18 +21,18 @@
 
 <div class="ref-panel">
   <div class="bar">
-    <button class="back" type="button" onclick={back} aria-label="返回">
+    <button class="back" type="button" onclick={back} aria-label={copy.back}>
       <ArrowLeft size={14} />
-      <span>返回</span>
+      <span>{copy.back}</span>
     </button>
   </div>
 
   {#if !targetId}
-    <div class="empty">未选中引用</div>
+    <div class="empty">{copy.noReferenceSelected}</div>
   {:else if preview === undefined || preview === null}
-    <div class="empty">加载中…</div>
+    <div class="empty">{copy.loading}</div>
   {:else if preview.missing}
-    <div class="empty error">已删除的记录 · {preview.table}</div>
+    <div class="empty error">{copy.deletedRecord} {preview.table}</div>
   {:else}
     <header class="hero">
       <strong>{preview.primaryLabel}</strong>
@@ -37,7 +40,7 @@
         {#if preview.workbookName}
           {preview.workspaceName ?? ""} / {preview.workbookName} / {preview.sheetName}
         {:else if preview.table === "app_user"}
-          系统：用户
+          {copy.systemUser}
         {:else}
           {preview.table}
         {/if}
@@ -54,7 +57,7 @@
         {/each}
       </ul>
     {:else}
-      <div class="empty">无更多字段可展示</div>
+      <div class="empty">{copy.noMoreFields}</div>
     {/if}
   {/if}
 </div>

@@ -6,6 +6,7 @@
   状态机在 lib/research-panel.ts（纯逻辑，单测覆盖），组件只做渲染与事件转发。
 -->
 <script lang="ts">
+  import { aiCatalog } from "../lib/i18n/ai";
   import { onMount } from "svelte";
   import { Search } from "@lucide/svelte";
   import { createResearchPanelSession, type ResearchPanelState } from "../lib/research-panel";
@@ -16,6 +17,8 @@
     unlinkResourceFromRecord,
   } from "../lib/resource-record-associations";
   import { getSurreal } from "../lib/surreal";
+
+  const copy = $derived($aiCatalog.messages);
 
   type Props = {
     sessionId: string;
@@ -56,12 +59,12 @@
     void panel.loadAssociations();
   });
 
-  const PROGRESS_LABEL: Record<string, string> = {
-    validating: "校验草稿…",
-    embedding: "生成向量…",
-    persisting: "写入资源…",
-    "session-updated": "更新检索会话…",
-  };
+  const progressLabel: Record<string, string> = $derived({
+    validating: copy.validating,
+    embedding: copy.embedding,
+    persisting: copy.persisting,
+    "session-updated": copy.sessionUpdated,
+  });
 
   function addEvidence(): void {
     panel.addEvidence({ text: evidenceText, sourceUrl: evidenceUrl, sourceTitle: evidenceTitle });
@@ -81,17 +84,17 @@
   }
 </script>
 
-<section class="research-panel" aria-label="人工检索">
+<section class="research-panel" aria-label={copy.manualResearch}>
   <header>
     <Search size={14} />
     <div class="head-copy">
-      <strong>人工检索：{panelState.context.query}</strong>
-      <small>已保存 {panelState.savedResourceIds.length} 个资源</small>
+      <strong>{copy.manualResearchQuery(panelState.context.query)}</strong>
+      <small>{copy.savedResources(panelState.savedResourceIds.length)}</small>
     </div>
   </header>
 
   <div class="block">
-    <span class="block-title">证据篮（手动粘贴）</span>
+    <span class="block-title">{copy.basket}</span>
     {#if panelState.evidence.length}
       <ul class="evidence-list">
         {#each panelState.evidence as item (item.order)}
@@ -100,24 +103,24 @@
             {#if item.sourceTitle || item.sourceUrl}
               <small>{item.sourceTitle ?? ""} {item.sourceUrl ?? ""}</small>
             {/if}
-            <button type="button" class="link-btn" onclick={() => panel.removeEvidence(item.order)}>删除</button>
+            <button type="button" class="link-btn" onclick={() => panel.removeEvidence(item.order)}>{copy.remove}</button>
           </li>
         {/each}
       </ul>
     {/if}
-    <textarea rows="3" placeholder="把外部页面里的证据文本粘贴到这里" bind:value={evidenceText}></textarea>
+    <textarea rows="3" placeholder={copy.pasteEvidence} aria-label={copy.pasteEvidence} bind:value={evidenceText}></textarea>
     <div class="field-row">
-      <input type="url" placeholder="来源 URL（http/https，可选）" bind:value={evidenceUrl} />
-      <input type="text" placeholder="来源标题（可选）" bind:value={evidenceTitle} />
+      <input type="url" placeholder={copy.evidenceUrl} aria-label={copy.evidenceUrl} bind:value={evidenceUrl} />
+      <input type="text" placeholder={copy.evidenceTitle} aria-label={copy.evidenceTitle} bind:value={evidenceTitle} />
     </div>
     <button type="button" class="secondary-btn" disabled={!evidenceText.trim()} onclick={addEvidence}>
-      添加证据
+      {copy.addEvidence}
     </button>
   </div>
 
   {#if panelState.context.recordId}
     <div class="block">
-      <span class="block-title">当前记录的关联资源</span>
+      <span class="block-title">{copy.linkedRecordSources}</span>
       {#if panelState.relatedResources.length}
         <ul class="evidence-list">
           {#each panelState.relatedResources as resource (resource.linkId)}
@@ -129,79 +132,84 @@
               {/if}
               <p>{resource.summary}</p>
               <button type="button" class="link-btn" onclick={() => void panel.unlink(resource.linkId)}>
-                解除关联
+                {copy.unlink}
               </button>
             </li>
           {/each}
         </ul>
       {:else}
-        <small>当前记录尚无关联资源。</small>
+        <small>{copy.noLinked}</small>
       {/if}
     </div>
   {/if}
 
   <div class="block">
-    <span class="block-title">资源草稿</span>
+    <span class="block-title">{copy.linkedSources}</span>
     <div class="field-row">
       <select
+        aria-label={copy.resourceType}
         value={panelState.draft.resourceType}
         onchange={(event) => panel.updateDraft({ resourceType: (event.currentTarget as HTMLSelectElement).value })}
       >
-        <option value="generic_note">通用笔记</option>
-        <option value="web_article">网页文章</option>
+        <option value="generic_note">{copy.note}</option>
+        <option value="web_article">{copy.webArticle}</option>
       </select>
       <input
         type="text"
-        placeholder="标题"
+        placeholder={copy.resourceTitle}
+        aria-label={copy.resourceTitle}
         value={panelState.draft.title}
         oninput={(event) => panel.updateDraft({ title: (event.currentTarget as HTMLInputElement).value })}
       />
     </div>
     <textarea
       rows="3"
-      placeholder="结论 / 摘要"
+      placeholder={copy.abstract}
+      aria-label={copy.abstract}
       value={panelState.draft.summary}
       oninput={(event) => panel.updateDraft({ summary: (event.currentTarget as HTMLTextAreaElement).value })}
     ></textarea>
     <div class="field-row">
       <input
         type="url"
-        placeholder="资源来源 URL（web_article 必填）"
+        placeholder={copy.resourceUrl}
+        aria-label={copy.resourceUrl}
         value={panelState.draft.sourceUrl}
         oninput={(event) => panel.updateDraft({ sourceUrl: (event.currentTarget as HTMLInputElement).value })}
       />
       <input
         type="text"
-        placeholder="资源来源标题"
+        placeholder={copy.resourceSourceTitle}
+        aria-label={copy.resourceSourceTitle}
         value={panelState.draft.sourceTitle}
         oninput={(event) => panel.updateDraft({ sourceTitle: (event.currentTarget as HTMLInputElement).value })}
       />
     </div>
-    <input type="text" placeholder="标签（逗号分隔，可选）" bind:value={tagsText} onblur={syncTags} />
+    <input type="text" placeholder={copy.tags} aria-label={copy.tags} bind:value={tagsText} onblur={syncTags} />
   </div>
 
   {#if panelState.saveProgress !== "idle"}
-    <p class="progress" aria-live="polite">{PROGRESS_LABEL[panelState.saveProgress] ?? "保存中…"}</p>
+    <p class="progress" aria-live="polite">{progressLabel[panelState.saveProgress] ?? copy.saving}</p>
   {/if}
   {#if panelState.saveError}
-    <p class="error">保存失败（{panelState.saveError.message}）。草稿与证据已保留，可修改后再次保存。</p>
+    <p class="error" role="alert">{copy.researchSaveError(panelState.saveError.message)}</p>
   {/if}
   {#if panelState.finishError}
-    <p class="error">完成检索失败：{panelState.finishError}，可重试。</p>
+    <p class="error" role="alert">{copy.researchFinishError(panelState.finishError)}</p>
   {/if}
   {#if panelState.associationError}
-    <p class="error">关联操作失败：{panelState.associationError}</p>
+    <p class="error" role="alert">{copy.associationError(panelState.associationError)}</p>
   {/if}
   {#if panelState.finished}
-    <p class="progress">检索已完成，AI 正在基于已保存资源继续回答。</p>
+    <p class="progress">{copy.researchComplete}</p>
   {/if}
 
   <footer>
     <button type="button" class="secondary-btn" disabled={!panelState.canSave} onclick={() => void save()}>
-      {panelState.saveProgress === "idle" ? "保存资源" : "保存中…"}
+      {panelState.saveProgress === "idle" ? copy.saveResource : copy.saving}
     </button>
     <button type="button" class="primary-btn" disabled={!panelState.canFinish} onclick={() => void panel.finish()}>
-      完成检索
+      {copy.finishResearch}
     </button>
   </footer>
 </section>

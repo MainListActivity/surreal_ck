@@ -13,6 +13,7 @@ import { serializeContextForAi } from "@surreal-ck/shared";
 import { ROUTER_RUNTIME_KEY, type SharedConfirmed, type SubAgentExecutor, type SubAgentSuspendSignal } from "./router-workflow";
 import { setExecutionContext } from "../execution-context";
 import { callerRunDiagnostics } from "../../../src/ai/caller-session";
+import { outputLanguageGuidance } from "../../../src/ai/output-language";
 import { AiRunCancelledError, type RunOpHandle } from "../../../src/ai/run-diagnostics";
 import {
   buildSupplementPrompt,
@@ -119,7 +120,7 @@ type AgentRunOutcome = {
  * - 启用 ensureExplicitEditProposal 时，显式改字段的只读轮若无提案，同一次请求内补一次强制提案（FV06）
  */
 export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = {}): SubAgentExecutor {
-  return async ({ taskText, shared, surrealSession, onDelta, onToolCall, signal }) => {
+  return async ({ taskText, originalRequest, shared, surrealSession, onDelta, onToolCall, signal }) => {
     // JJI-012：会话锚点记忆——同一会话内延续上一轮已查实的记录。
     // 会话键按 database 隔离的调用者身份解析（fn::current_user），一次执行只查一次。
     // 只有行分析执行器需要锚点（锚点由行分析工具写入），其余执行器不为此多查一次库。
@@ -143,6 +144,11 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
 
     const prompt = [
       `子任务：${taskText}`,
+      ...(originalRequest && originalRequest !== taskText ? [
+        "",
+        "Original user request (use for context and output-language instructions; execute only the assigned subtask):",
+        originalRequest,
+      ] : []),
       "",
       "用户上下文快照：",
       JSON.stringify(serializeContextForAi(resolvedContext.context), null, 2),
@@ -182,6 +188,7 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       const stream = await agent.stream(
         [{ role: "user", content: run.prompt }],
         {
+          system: outputLanguageGuidance(shared.userContext.uiLocale),
           requestContext,
           abortSignal: signal,
           ...(internalScope() ? { modelSettings: { maxRetries: 0 } } : {}),

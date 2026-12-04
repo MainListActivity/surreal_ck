@@ -802,7 +802,7 @@ describe("候选卡收口与重新提问", () => {
 
   test("候选卡提供取消按钮，表单确认可发送后才清空草稿", async () => {
     const source = await Bun.file(new URL("../components/AiDrawer.svelte", import.meta.url)).text();
-    expect(source).toMatch(/pending.kind === "ambiguous-candidates" \|\| pending.kind === "resource-candidates"[\s\S]*?onclick=\{\(\) => session\.dismissPendingIntent\(pending\.messageId, pendingIntentKey\(pending\)\)\}[\s\S]*?取消并重新提问/);
+    expect(source).toMatch(/pending.kind === "ambiguous-candidates" \|\| pending.kind === "resource-candidates"[\s\S]*?onclick=\{\(\) => session\.dismissPendingIntent\(pending\.messageId, pendingIntentKey\(pending\)\)\}[\s\S]*?\{copy\.cancelQuestion\}/);
     expect(source).toMatch(/function sendPrompt\([\s\S]*?!session\.canSendMessage\(\)[\s\S]*?session\.sendMessage\(next,[\s\S]*?prompt = ""/);
   });
 });

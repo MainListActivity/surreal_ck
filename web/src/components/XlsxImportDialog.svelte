@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { editorCatalog } from "../lib/i18n/editor";
+  import { localeTag } from "../lib/i18n/locale";
   import { FileSpreadsheet, X } from "@lucide/svelte";
   import { untrack } from "svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
@@ -79,12 +81,12 @@
     existingTargetOrder: initialExistingTargets.map((target) => target.id),
     importNewWorkbook: async ({ workbookName, sheets, batch }) => {
       const imported = await workbooksStore.importXlsxWorkbook({ workbookName, sheets, batch });
-      if (!imported) throw new Error(workbooksStore.importError ?? "导入失败，请稍后重试");
+      if (!imported) throw new Error(workbooksStore.importError ?? $editorCatalog.messages.xlsxImportFailed);
       return { workbookId: imported.workbook.id, sheets: imported.sheets };
     },
     importExistingSheet: async ({ sheet, targetSheetId, batch }) => {
       const target = initialExistingTargets.find((candidate) => candidate.id === targetSheetId);
-      if (!target) throw new Error("目标数据表不存在");
+      if (!target) throw new Error($editorCatalog.messages.xlsxTargetMissing);
       return target.importSheet(sheet, batch, mappingsFor(sheet, targetSheetId));
     },
   });
@@ -107,6 +109,8 @@
     ? (mappingStates[activeSheet.name]?.mappings ?? [])
     : []);
   const finished = $derived(view.results.length > 0);
+  const english = $derived($editorCatalog.language === "en");
+  const copy = $derived($editorCatalog.messages);
 
   function selectAction(sheetName: string, value: string): void {
     let action: XlsxSheetAction;
@@ -140,7 +144,7 @@
     if (activeTarget) {
       const targetKey = activeMappings.find((mapping) => mapping.sourceIndex === sourceIndex)?.targetKey;
       const target = activeTarget.targets.find((candidate) => candidate.column.key === targetKey);
-      if (raw && target?.column.fieldType === "reference") return `${raw} → 导入时核验引用`;
+      if (raw && target?.column.fieldType === "reference") return $editorCatalog.messages.xlsxCheckReference(raw);
       const normalized = normalizeTemplateImportRows({
         rows: [row],
         rowNumbers: [2],
@@ -148,7 +152,7 @@
         targets: activeTarget.targets,
       });
       converted = targetKey ? normalized.records[0]?.values[targetKey] : undefined;
-      if (!normalized.records.length && raw) return `${raw} → 无法转换`;
+      if (!normalized.records.length && raw) return $editorCatalog.messages.xlsxCannotConvert(raw);
     } else {
       converted = convertCsvImportRows([row], sheet.fields).records[0]?.[sheet.fields[sourceIndex]?.key ?? ""];
     }
@@ -165,7 +169,7 @@
 
   async function confirm(): Promise<void> {
     if (newWorkbookAllowed && !workbookName.trim()) {
-      error = "请输入工作簿名称";
+      error = $editorCatalog.messages.xlsxWorkbookNameRequired;
       return;
     }
     error = null;
@@ -185,7 +189,7 @@
     try {
       undoPreview = await undoService.preview(view.batchId);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "撤销预检失败";
+      error = !english && cause instanceof Error ? cause.message : copy.xlsxUndoPreviewFailed;
     }
   }
 
@@ -197,14 +201,14 @@
       const result = await undoService.undo(view.batchId, undoPreview.token);
       if (result.status === "conflict" && result.conflict) {
         undoPreview = result.conflict;
-        error = "记录在确认前发生变化，已停止撤销，请重新预检";
+        error = $editorCatalog.messages.xlsxUndoConflict;
         return;
       }
       undoPreview = await undoService.preview(view.batchId);
       await controller.recover(view.batchId);
       view = controller.snapshot;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "撤销失败";
+      error = !english && cause instanceof Error ? cause.message : copy.xlsxUndoFailed;
     } finally {
       undoing = false;
     }
@@ -225,7 +229,7 @@
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${sheetName}-失败行.csv`;
+    anchor.download = $editorCatalog.messages.xlsxRejectedFileName(sheetName);
     anchor.click();
     URL.revokeObjectURL(url);
   }
@@ -237,52 +241,55 @@
 </script>
 
 <div class="overlay" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="xlsx-import-title">
+  <div class="dialog" role="dialog" lang={localeTag($editorCatalog.language)} aria-modal="true" aria-labelledby="xlsx-import-title">
     <header>
-      <div class="title"><FileSpreadsheet size={20} /><div><h2 id="xlsx-import-title">{finished ? "Excel 导入完成" : "导入 Excel"}</h2><p>{parsed.fileName}</p></div></div>
-      <button class="icon" type="button" aria-label="关闭导入向导" onclick={close}><X size={18} /></button>
+      <div class="title"><FileSpreadsheet size={20} /><div><h2 id="xlsx-import-title">{finished ? $editorCatalog.messages.xlsxImportComplete : $editorCatalog.messages.xlsxImport}</h2><p>{parsed.fileName}</p></div></div>
+      <button class="icon" type="button" aria-label={$editorCatalog.messages.xlsxCloseWizard} onclick={close}><X size={18} /></button>
     </header>
 
     {#if finished}
       <div class="body complete" aria-live="polite">
         {#if view.batchId}
           <div class="batch-state">
-            <span>导入批次 {view.batchId}</span>
-            <strong>{view.batchStatus === "outcome_unknown" ? "结果待核实" : view.batchStatus === "undone" ? "已撤销" : "结果已持久保存"}</strong>
-            <button class="secondary" type="button" onclick={() => void refreshBatch()}>刷新批次结果</button>
-            {#if view.batchStatus !== "undone"}<button class="secondary" type="button" onclick={() => void previewUndo()}>撤销预检</button>{/if}
+            <span>{$editorCatalog.messages.xlsxImportBatch} {view.batchId}</span>
+            <strong>{view.batchStatus === "outcome_unknown" ? $editorCatalog.messages.xlsxOutcomeUnknown : view.batchStatus === "undone" ? $editorCatalog.messages.xlsxUndone : $editorCatalog.messages.xlsxResultSaved}</strong>
+            <button class="secondary" type="button" onclick={() => void refreshBatch()}>{$editorCatalog.messages.xlsxRefreshBatch}</button>
+            {#if view.batchStatus !== "undone"}<button class="secondary" type="button" onclick={() => void previewUndo()}>{$editorCatalog.messages.xlsxPreviewUndo}</button>{/if}
           </div>
         {/if}
         {#if undoPreview}
           <section class="undo-preview">
-            <h3>撤销预检</h3>
+            <h3>{$editorCatalog.messages.xlsxPreviewUndo}</h3>
             {#if undoPreview.status === "ready"}
-              <p>将仅删除本批次新增的 {undoPreview.deletableCount} 条记录，不删除工作簿、数据表或字段。</p>
-              <button class="danger" type="button" disabled={undoing} onclick={() => void confirmUndo()}>{undoing ? "正在撤销…" : "确认撤销本批次"}</button>
+              <p>{$editorCatalog.messages.xlsxUndoPrefix} {undoPreview.deletableCount} {$editorCatalog.messages.xlsxUndoSuffix}</p>
+              <button class="danger" type="button" disabled={undoing} onclick={() => void confirmUndo()}>{undoing ? $editorCatalog.messages.xlsxUndoing : $editorCatalog.messages.xlsxConfirmUndo}</button>
             {:else if undoPreview.status === "already_undone"}
-              <p>该批次已撤销，重复操作不会再次删除记录。</p>
+              <p>{$editorCatalog.messages.xlsxAlreadyUndone}</p>
             {:else}
-              <p>当前无法整体撤销：</p>
-              <ul>{#each undoPreview.blockers as blocker}<li>{blocker.message}</li>{/each}</ul>
+              <p>{$editorCatalog.messages.xlsxUndoBlocked}</p>
+              <ul>{#each undoPreview.blockers as blocker}<li>{english ? copy.xlsxUndoBlockers[blocker.kind](blocker.targetRecordId) : blocker.message}</li>{/each}</ul>
             {/if}
           </section>
         {/if}
-        {#if view.batchError}<p class="error" role="alert">{view.batchError}</p>{/if}
+        {#if view.batchError}<p class="error" role="alert">{english ? copy.xlsxBatchRefreshFailed : view.batchError}</p>{/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
         <div class="summary">
-          <div><strong>{view.summary.importedCount}</strong><span>成功记录</span></div>
-          <div><strong>{view.summary.skippedCount}</strong><span>跳过记录</span></div>
-          <div><strong>{view.summary.successfulSheetCount}</strong><span>成功 Sheet</span></div>
+          <div><strong>{view.summary.importedCount}</strong><span>{$editorCatalog.messages.xlsxSuccessfulRecords}</span></div>
+          <div><strong>{view.summary.skippedCount}</strong><span>{$editorCatalog.messages.xlsxSkippedRecords}</span></div>
+          <div><strong>{view.summary.successfulSheetCount}</strong><span>{$editorCatalog.messages.xlsxSuccessfulSheets}</span></div>
         </div>
-        <section><h3>逐 Sheet 结果</h3><ul class="results">
+        <section><h3>{$editorCatalog.messages.xlsxResultsBySheet}</h3><ul class="results">
           {#each view.results as item}
             <li class:item-failed={item.status === "failed"}>
               <strong>{item.sheetName}</strong>
-              <span>{item.status === "success" ? `成功 ${item.importedCount}，跳过 ${item.skippedCount}` : item.error ?? "已忽略"}</span>
+              <span>{item.status === "success" ? copy.xlsxSheetResult(item.importedCount, item.skippedCount)
+                : !english ? item.error ?? copy.xlsxIgnored
+                : item.status === "outcome-unknown" ? copy.xlsxOutcomeUnknown
+                : item.status === "failed" ? copy.importFailed : copy.xlsxIgnored}</span>
               {#if item.rejected?.length}
-                <ul class="rejections">{#each item.rejected as rejected}<li>原文件第 {rejected.rowNumber} 行 · {rejected.field}：{rejected.reason}</li>{/each}</ul>
+                <ul class="rejections">{#each item.rejected as rejected}<li>{copy.xlsxSourceRowPrefix} {rejected.rowNumber} {copy.xlsxSourceRowSuffix} {rejected.field}{english ? `: ${copy.importFailed}` : `：${rejected.reason}`}</li>{/each}</ul>
                 {#if item.rejected.some((row) => row.sourceCells)}
-                  <button class="download" type="button" onclick={() => downloadRejected(item.sheetName)}>下载失败行</button>
+                  <button class="download" type="button" onclick={() => downloadRejected(item.sheetName)}>{$editorCatalog.messages.xlsxDownloadRejected}</button>
                 {/if}
               {/if}
             </li>
@@ -290,31 +297,31 @@
         </ul></section>
       </div>
       <footer>
-        <button class="secondary" type="button" onclick={close}>稍后查看</button>
+        <button class="secondary" type="button" onclick={close}>{$editorCatalog.messages.xlsxViewLater}</button>
         {#if view.firstImportedTargetId && onopenDataTable}
-          <button class="secondary" type="button" onclick={() => void onopenDataTable?.(view.firstImportedTargetId!)}>查看数据表</button>
+          <button class="secondary" type="button" onclick={() => void onopenDataTable?.(view.firstImportedTargetId!)}>{$editorCatalog.messages.xlsxViewTable}</button>
         {/if}
         {#if view.firstImportedTargetId && onopenDashboard}
-          <button class="primary" type="button" onclick={() => void onopenDashboard?.()}>查看仪表盘</button>
+          <button class="primary" type="button" onclick={() => void onopenDashboard?.()}>{$editorCatalog.messages.xlsxViewDashboard}</button>
         {/if}
-        {#if view.workbookId}<button class="primary" type="button" onclick={() => onopen?.(view.workbookId!)}>进入工作簿</button>{/if}
+        {#if view.workbookId}<button class="primary" type="button" onclick={() => onopen?.(view.workbookId!)}>{$editorCatalog.messages.xlsxOpenWorkbook}</button>{/if}
       </footer>
     {:else}
       <div class="body">
-        {#if newWorkbookAllowed}<label class="workbook-name"><span>新工作簿名称</span><input bind:value={workbookName} maxlength="80" /></label>{/if}
-        <section><h3>逐 Sheet 设置</h3><div class="sheet-list">
+        {#if newWorkbookAllowed}<label class="workbook-name"><span>{$editorCatalog.messages.xlsxNewWorkbookName}</span><input bind:value={workbookName} maxlength="80" /></label>{/if}
+        <section><h3>{$editorCatalog.messages.xlsxConfigureSheets}</h3><div class="sheet-list">
           {#each parsed.sheets as sheet}
             <div class:active={sheet.name === activeSheetName} class="sheet-row">
-              <button type="button" onclick={() => (activeSheetName = sheet.name)}><strong>{sheet.name}</strong><small>{sheet.fields.length} 个字段 · {sheet.rows.length} 条记录</small></button>
+              <button type="button" onclick={() => (activeSheetName = sheet.name)}><strong>{sheet.name}</strong><small>{sheet.fields.length} {$editorCatalog.messages.xlsxFieldSuffix} {sheet.rows.length} {$editorCatalog.messages.xlsxRecordSuffix}</small></button>
               <select
-                aria-label={`Sheet“${sheet.name}”的导入方式`}
+                aria-label={$editorCatalog.messages.xlsxSheetImportMode(sheet.name)}
                 value={actionValue(sheet.name)}
                 disabled={sheet.status !== "ready"}
                 onchange={(event) => selectAction(sheet.name, event.currentTarget.value)}
               >
-                <option value="ignore">忽略</option>
-                {#if newWorkbookAllowed}<option value="new-sheet">新建数据表</option>{/if}
-                {#each existingTargets as target}<option value={`map:${target.id}`}>映射：{target.label}</option>{/each}
+                <option value="ignore">{$editorCatalog.messages.xlsxIgnoreSheet}</option>
+                {#if newWorkbookAllowed}<option value="new-sheet">{$editorCatalog.messages.xlsxCreateTable}</option>{/if}
+                {#each existingTargets as target}<option value={`map:${target.id}`}>{$editorCatalog.messages.xlsxMappingPrefix}{target.label}</option>{/each}
               </select>
               {#if sheet.issue}<span class="issue">{sheet.issue}</span>{/if}
             </div>
@@ -322,22 +329,22 @@
         </div></section>
         {#if activeSheet}
           {#if activeTarget}
-            <section><h3>字段映射 · {activeTarget.label}</h3><div class="mapping-list">
+            <section><h3>{$editorCatalog.messages.xlsxFieldMapping} {activeTarget.label}</h3><div class="mapping-list">
               {#each activeMappings as mapping}
                 <label><span>{mapping.sourceLabel}</span><select value={mapping.targetKey ?? ""} onchange={(event) => setFieldMapping(mapping.sourceIndex, event.currentTarget.value || null)}>
-                  <option value="">忽略该列</option>
+                  <option value="">{$editorCatalog.messages.xlsxIgnoreColumn}</option>
                   {#each activeTarget.targets as target}<option value={target.column.key}>{target.column.label} · {target.column.fieldType}</option>{/each}
                 </select></label>
               {/each}
             </div></section>
           {/if}
-          <section><div class="section-head"><h3>数据预览 · {activeSheet.name}</h3><span>保留原始行号，前 {activeSheet.previewRows.length} 行</span></div>
-            {#if activeSheet.fields.length}<div class="table-wrap"><table><thead><tr><th>原始行号</th>{#each activeSheet.fields as field}<th>{field.label}<small>{field.fieldType}</small></th>{/each}</tr></thead><tbody>{#each activeSheet.previewRows as row, rowIndex}<tr><td>{rowIndex + 2}</td>{#each activeSheet.fields as field}<td>{previewCell(activeSheet, row, field.sourceIndex)}</td>{/each}</tr>{/each}</tbody></table></div>{/if}
+          <section><div class="section-head"><h3>{$editorCatalog.messages.xlsxDataPreview} {activeSheet.name}</h3><span>{$editorCatalog.messages.xlsxPreviewRowsPrefix} {activeSheet.previewRows.length} {$editorCatalog.messages.xlsxPreviewRowsSuffix}</span></div>
+            {#if activeSheet.fields.length}<div class="table-wrap"><table><thead><tr><th>{$editorCatalog.messages.xlsxSourceRowNumber}</th>{#each activeSheet.fields as field}<th>{field.label}<small>{field.fieldType}</small></th>{/each}</tr></thead><tbody>{#each activeSheet.previewRows as row, rowIndex}<tr><td>{rowIndex + 2}</td>{#each activeSheet.fields as field}<td>{previewCell(activeSheet, row, field.sourceIndex)}</td>{/each}</tr>{/each}</tbody></table></div>{/if}
           </section>
         {/if}
         {#if error}<p class="error" role="alert">{error}</p>{/if}
       </div>
-      <footer><button class="secondary" type="button" disabled={view.importing} onclick={close}>取消</button><button class="primary" type="button" disabled={view.importing} onclick={() => void confirm()}>{view.importing ? "正在导入…" : "确认导入"}</button></footer>
+      <footer><button class="secondary" type="button" disabled={view.importing} onclick={close}>{$editorCatalog.messages.xlsxCancel}</button><button class="primary" type="button" disabled={view.importing} onclick={() => void confirm()}>{view.importing ? $editorCatalog.messages.xlsxImporting : $editorCatalog.messages.xlsxConfirmImport}</button></footer>
     {/if}
   </div>
 </div>

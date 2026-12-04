@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Info } from "@lucide/svelte";
   import { editorStore, isDraftRowId } from "../../../lib/editor-store.svelte";
@@ -10,6 +11,8 @@
   import { formatColumnValue, preloadReferenceFields } from "../lib/field-display";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { coerceGridFieldValue, validateGridFieldValue } from "@surreal-ck/shared/field-schema";
+
+  const copy = $derived($editorCatalog.messages);
 
   const cols = $derived(deriveColumns(editorStore.columns));
   const selectedRow = $derived(
@@ -66,22 +69,22 @@
     </strong>
     {#if cols.status}
       <span class="pill" style={cardPillStyle(selectedRow.values[cols.status.key])}>
-        {String(selectedRow.values[cols.status.key] ?? "未分类")}
+        {String(selectedRow.values[cols.status.key] ?? copy.uncategorized)}
       </span>
     {/if}
   </div>
   <RecordForm columns={editorStore.columns} values={draft} errors={fieldErrors} dense={true} />
   <div class="panel-actions">
     {#if editorStore.saveError}
-      <span class="panel-error">{editorStore.saveError}</span>
+      <span class="panel-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
     {/if}
-    <button class="primary-btn" onclick={submit} disabled={editorStore.saving}>保存当前记录</button>
+    <button class="primary-btn" onclick={submit} disabled={editorStore.saving}>{copy.saveCurrentRecord}</button>
   </div>
 {:else}
   <EmptyState
     icon={Info}
-    title="未选择记录"
-    desc="在表格 / 看板 / 画廊视图中选中一行查看详情，或切换到「表单视图」新增记录"
+    title={copy.noRecordSelected}
+    desc={copy.selectRecordHint}
   />
 {/if}
 

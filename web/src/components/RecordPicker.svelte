@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { editorCatalog } from "../lib/i18n/editor";
   import { onDestroy, untrack } from "svelte";
   import { ChevronDown, Check } from "@lucide/svelte";
   import * as Popover from "$lib/components/ui/popover/index.js";
@@ -28,7 +30,7 @@
     onChange,
     onClose,
     disabled = false,
-    placeholder = "选择记录",
+    placeholder,
     openOnMount = false,
     fullWidth = false,
     ariaLabel,
@@ -138,7 +140,7 @@
       aria-label={ariaLabel}
     >
       {#if selected.length === 0}
-        <span class="placeholder">{placeholder}</span>
+        <span class="placeholder">{placeholder ?? $editorCatalog.messages.pickRecord}</span>
       {:else}
         <span class="badges">
           {#each selectedPreviews as item, idx (item.id)}
@@ -150,7 +152,7 @@
                   class="badge-x"
                   role="button"
                   tabindex="0"
-                  aria-label="移除"
+                  aria-label={$editorCatalog.messages.removeRecordSelection}
                   onclick={(e) => { e.stopPropagation(); removeOne(item.id); }}
                   onkeydown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
@@ -170,6 +172,7 @@
 
     <Popover.Content
       class="record-picker-popover"
+      lang={localeTag($editorCatalog.language)}
       align="start"
       sideOffset={4}
       onOpenAutoFocus={(e) => e.preventDefault()}
@@ -178,19 +181,19 @@
         <div class="search-row">
           <Command.Input
             bind:value={query}
-            placeholder="搜索…"
+            placeholder={$editorCatalog.messages.searchRecords}
             oninput={scheduleSearch}
           />
           {#if selected.length > 0}
-            <button class="clear-btn" type="button" onclick={clearAll}>清除</button>
+            <button class="clear-btn" type="button" onclick={clearAll}>{$editorCatalog.messages.clearRecordSelection}</button>
           {/if}
         </div>
 
         <Command.List class="candidates">
           {#if loading}
-            <div class="state">加载中…</div>
+            <div class="state">{$editorCatalog.messages.loadingRecords}</div>
           {:else}
-            <Command.Empty class="state">无匹配记录</Command.Empty>
+            <Command.Empty class="state">{$editorCatalog.messages.noMatchingRecords}</Command.Empty>
             {#each candidates as item (item.id)}
               {@const isSelected = selected.includes(item.id)}
               <Command.Item
@@ -216,8 +219,8 @@
 
       {#if multiple}
         <div class="footer">
-          <span class="muted">已选 {selected.length}</span>
-          <Popover.Close class="primary-btn">完成</Popover.Close>
+          <span class="muted">{$editorCatalog.messages.recordsSelectedPrefix} {selected.length}</span>
+          <Popover.Close class="primary-btn">{$editorCatalog.messages.doneSelectingRecords}</Popover.Close>
         </div>
       {/if}
     </Popover.Content>

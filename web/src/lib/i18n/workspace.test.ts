@@ -20,6 +20,16 @@ const migrated = [
   "lib/i18n/workspace.ts",
 ];
 
+const migratedAi = [
+  "components/AiDrawer.svelte",
+  "components/DashboardDraftCard.svelte",
+  "components/JijiAssistant.svelte",
+  "components/ResearchPanel.svelte",
+  "components/RowPatchCard.svelte",
+  "lib/i18n/ai.ts",
+  "lib/i18n/ai.en.ts",
+];
+
 const han = /\p{Script=Han}/u;
 
 function hardcodedChinese(filename: string, content: string): string[] {
@@ -65,6 +75,13 @@ function hardcodedChinese(filename: string, content: string): string[] {
 
 test("已迁移工作区入口不可硬编码中文", () => {
   const violations = migrated.flatMap(file =>
+    hardcodedChinese(file, readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")),
+  );
+  expect(violations).toEqual([]);
+});
+
+test("已迁移 AI 抽屉不可硬编码中文", () => {
+  const violations = migratedAi.flatMap(file =>
     hardcodedChinese(file, readFileSync(new URL(`../../${file}`, import.meta.url), "utf8")),
   );
   expect(violations).toEqual([]);

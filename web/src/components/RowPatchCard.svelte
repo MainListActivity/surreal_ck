@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { aiCatalog, aiRuntimeMessage } from "../lib/i18n/ai";
   /**
    * 行分析提案卡（AI-006）：渲染 RowPatchProposal 的逐字段建议，
    * 用户逐字段接受/忽略后确认写入或全部忽略。状态流转全部在
@@ -13,6 +14,8 @@
     type RowPatchWriteResult,
   } from "../lib/row-patch-card";
   import type { AiDrawerSession } from "../lib/ai-drawer";
+
+  const copy = $derived($aiCatalog.messages);
 
   type Props = {
     proposal: RowPatchProposal | RecordWriteProposal;
@@ -35,7 +38,7 @@
    */
   const fencedWrite = async (values: Record<string, unknown>): Promise<RowPatchWriteResult> => {
     if (!suspendKey) {
-      return { ok: false, message: "这次确认已缺少防重复校验信息，请重新发起 AI 分析后再确认。" };
+      return { ok: false, message: copy.missingFence };
     }
     return session.confirmProposalWrite({ messageId, suspendKey, values });
   };
@@ -61,17 +64,17 @@
   // 预期结果，按已处理终态呈现，而不是错误——否则用户会对一块永远成功的按钮反复重试。
   const stale = $derived(cardState.status === "stale");
 
-  const confidenceLabel: Record<string, string> = {
-    high: "高置信度",
-    medium: "中置信度",
-    low: "低置信度",
-  };
+  const confidenceLabel: Record<string, string> = $derived({
+    high: copy.highConfidence,
+    medium: copy.mediumConfidence,
+    low: copy.lowConfidence,
+  });
 </script>
 
-<div class="row-patch-card" aria-label="行分析提案">
+<div class="row-patch-card" aria-label={copy.rowProposal}>
   <header>
-    <strong>{isCreate ? "AI 新建建议" : "AI 修改建议"}</strong>
-    <small>{targetLabel?.trim() || (isCreate ? "当前数据表" : "目标记录")}</small>
+    <strong>{isCreate ? copy.createProposal : copy.updateProposal}</strong>
+    <small>{targetLabel?.trim() || (isCreate ? copy.currentTable : copy.targetRecord)}</small>
   </header>
 
   <ul class="proposal-list">
@@ -99,7 +102,7 @@
   </ul>
 
   {#if cardState.error}
-    <p class="write-error" class:stale-note={stale} role={stale ? "status" : "alert"}>{cardState.error}</p>
+    <p class="write-error" class:stale-note={stale} role={stale ? "status" : "alert"}>{aiRuntimeMessage(cardState.error, copy, copy.proposalFailed)}</p>
   {/if}
 
   {#if stale}
@@ -113,13 +116,13 @@
         onclick={() => void card.confirm()}
       >
         {cardState.status === "writing"
-          ? (cardState.writeCommitted ? "再次提交中…" : "写入中…")
+          ? (cardState.writeCommitted ? copy.resubmitting : copy.writing)
           : cardState.writeCommitted
-            ? "再次提交确认"
-            : `确认写入（${acceptedCount} 个字段）`}
+            ? copy.confirmAgain
+            : copy.confirmFields(acceptedCount)}
       </button>
       <button type="button" class="ghost-btn" disabled={busy || cardState.writeCommitted} onclick={() => void card.rejectAll()}>
-        全部忽略
+        {copy.allIgnored}
       </button>
     </footer>
   {/if}
