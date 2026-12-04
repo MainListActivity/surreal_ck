@@ -17,9 +17,11 @@
     "./public-entry": "./src/public-entry.ts",
     "./self-host-license": "./src/self-host-license.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
+    "./billing-region": "./src/billing-region.ts",
     "./*": "./src/*"
   },
   "dependencies": {
+    "age-encryption": "0.3.1",
     "dayjs": "^1.11.20",
     "surrealdb": "2.2.2",
     "zod": "^4.3.6"
