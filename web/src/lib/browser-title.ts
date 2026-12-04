@@ -1,3 +1,4 @@
+import { billingZh } from "./i18n/billing.zh";
 import { shellZh, type ShellMessages } from "./i18n/shell.zh";
 import type { Route, WorkspacePage } from "./route";
 
@@ -13,12 +14,13 @@ const WORKSPACE_PAGE_TITLE_KEYS = {
   "admin-console": "sqlConsole",
   settings: "profile",
   trash: "trash",
-} satisfies Record<Exclude<WorkspacePage, "home">, keyof ShellMessages>;
+} satisfies Record<Exclude<WorkspacePage, "home" | "billing">, keyof ShellMessages>;
 
 export type BrowserTitleInput = {
   route: Route;
   workspaceSlug?: string | null;
   workspaceName?: string | null;
+  billingPageTitle?: string;
   loadedWorkbookId?: string | null;
   workbookName?: string | null;
   activeSheetId?: string | null;
@@ -61,6 +63,7 @@ export function buildBrowserTitle(input: BrowserTitleInput, copy: ShellMessages 
 
   if (route.kind === "workspace") {
     if (route.page === "home") return title(workspaceName);
+    if (route.page === "billing") return title(input.billingPageTitle ?? billingZh.title, workspaceName);
     return title(copy[WORKSPACE_PAGE_TITLE_KEYS[route.page]], workspaceName);
   }
   if (route.kind === "content-reader") return title(copy.contentReader, workspaceName);
