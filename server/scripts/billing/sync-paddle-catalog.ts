@@ -4,7 +4,7 @@ import type { CatalogProduct } from "./paddle-catalog";
 
 const environments = {
   sandbox: { baseUrl: "https://sandbox-api.paddle.com", keyPrefix: "pdl_sdbx_apikey_" },
-  live: { baseUrl: "https://api.paddle.com", keyPrefix: "pdl_live_apikey_" },
+  production: { baseUrl: "https://api.paddle.com", keyPrefix: "pdl_live_apikey_" },
 } as const;
 
 const idPatterns = { products: /^pro_[a-z\d]{26}$/, prices: /^pri_[a-z\d]{26}$/ };
@@ -32,8 +32,8 @@ interface SyncOptions {
 
 function readConfig(env: NonNullable<SyncOptions["env"]>) {
   const environment = env.PADDLE_ENVIRONMENT ?? "sandbox";
-  if (environment !== "sandbox" && environment !== "live") {
-    throw new Error("PADDLE_ENVIRONMENT 仅接受 sandbox 或 live");
+  if (environment !== "sandbox" && environment !== "production") {
+    throw new Error("PADDLE_ENVIRONMENT 仅接受 sandbox 或 production");
   }
   const { baseUrl, keyPrefix } = environments[environment];
   const apiKey = env.PADDLE_API_KEY;
