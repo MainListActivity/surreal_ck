@@ -1,21 +1,24 @@
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
+import { paddleCatalog } from "../../scripts/billing/paddle-catalog";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import type { ServerEnv } from "../env";
 
 export type PaddleEnvironment = NonNullable<ServerEnv["PADDLE_ENVIRONMENT"]>;
 
 const object = z.record(z.string(), z.unknown());
+const paddleDateTime = z.iso.datetime({ offset: true }).transform((value) => {
+  // Paddle 的时间戳可能精确到微秒。保留秒以下精度，避免同一毫秒的事件被视为同时发生。
+  const seconds = Math.floor(Date.parse(value) / 1_000);
+  const fraction = value.match(/\.(\d{1,9})/u)?.[1] ?? "";
+  return new DateTime([seconds, Number(fraction.padEnd(9, "0"))]);
+});
 const eventSchema = z.object({
   event_id: z.string().min(1),
   event_type: z.string().min(1),
-  occurred_at: z.iso.datetime({ offset: true }).transform((value) => {
-    // Paddle 的时间戳可能精确到微秒。保留秒以下精度，避免同一毫秒的事件被视为同时发生。
-    const seconds = Math.floor(Date.parse(value) / 1_000);
-    const fraction = value.match(/\.(\d{1,9})/u)?.[1] ?? "";
-    return new DateTime([seconds, Number(fraction.padEnd(9, "0"))]);
-  }),
+  occurred_at: paddleDateTime,
   notification_id: z.string().min(1),
   data: object,
 });
@@ -33,6 +36,51 @@ const stateSchema = z.object({
     address: z.object({ country_code: countryCode }).nullish(),
   }).nullish().catch(undefined),
 });
+
+const hostedPrices = paddleCatalog
+  .filter((product) => product.plan_code === "team" || product.plan_code === "business")
+  .flatMap((product) => [...product.prices])
+  .filter((price) => price.unit_price.currency_code === "USD" && price.billing_cycle !== null);
+const subscriptionDetails = z.object({
+  items: z.array(z.unknown()).catch([]),
+  current_billing_period: z.object({ starts_at: paddleDateTime, ends_at: paddleDateTime }).nullish().catch(undefined),
+  scheduled_change: z.object({ action: z.enum(["pause", "cancel"]), effective_at: paddleDateTime }).nullish().catch(undefined),
+});
+const recurringItem = z.object({
+  quantity: z.unknown(),
+  recurring: z.literal(true),
+  price: z.object({
+    id: z.string().regex(/^pri_[a-z0-9]+$/u),
+    type: z.literal("standard"),
+    custom_data: z.object({ plan_code: z.string() }),
+    billing_cycle: z.object({ interval: z.string(), frequency: z.number() }),
+  }),
+});
+
+function hostedSubscriptionSnapshot(data: Record<string, unknown>, checkoutPlan: unknown) {
+  const details = subscriptionDetails.parse(data);
+  const matches = details.items.flatMap((value) => {
+    const { data: item } = recurringItem.safeParse(value);
+    if (!item) return [];
+    const catalogPrice = hostedPrices.find((price) => price.plan_code === item.price.custom_data.plan_code
+      && price.billing_cycle?.interval === item.price.billing_cycle.interval
+      && price.billing_cycle.frequency === item.price.billing_cycle.frequency);
+    return catalogPrice ? [{ item, catalogPrice }] : [];
+  });
+  const match = matches.length === 1 ? matches[0] : undefined;
+  const seatQuantity = match && z.int().min(match.catalogPrice.quantity.minimum)
+    .max(match.catalogPrice.quantity.maximum).safeParse(match.item.quantity).data;
+  const period = details.current_billing_period;
+  const validPeriod = period && period.starts_at.nanoseconds < period.ends_at.nanoseconds ? period : undefined;
+  return {
+    hosted_candidate: matches.length > 0 || hostedPrices.some((price) => price.plan_code === checkoutPlan),
+    hosted_price_code: match?.catalogPrice.plan_code,
+    seat_quantity: seatQuantity,
+    current_period_start: validPeriod?.starts_at,
+    current_period_end: validPeriod?.ends_at,
+    scheduled_end_at: details.scheduled_change?.effective_at,
+  };
+}
 
 type PaddleEvent = {
   event: z.infer<typeof eventSchema>;
@@ -57,6 +105,7 @@ export function createPaddleEventStore(
     const data = state?.data;
     const stateId = data ? new RecordId(table, [environment, data.id]) : undefined;
     const planCode = data?.custom_data?.plan_code;
+    const projectsQuota = environment === "sandbox" && state?.kind === "subscription";
     const snapshot = data && {
       [state?.kind === "transaction" ? "transaction_id" : "subscription_id"]: data.id,
       status: data.status,
@@ -67,6 +116,10 @@ export function createPaddleEventStore(
       billing_country: data.billing_details?.address?.country_code ?? data.address?.country_code,
       occurred_at: event.occurred_at,
       environment,
+      ...(projectsQuota ? {
+        ...hostedSubscriptionSnapshot(event.data, planCode),
+        latest_event_id: event.event_id,
+      } : {}),
     };
 
     const db = await getDb();
@@ -75,10 +128,23 @@ export function createPaddleEventStore(
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
       IF $inserted != [] AND $stateId != NONE {
-        UPSERT $stateId CONTENT $snapshot WHERE occurred_at < $event.occurred_at RETURN NONE;
+        IF $projectsQuota {
+          LET $claim = SELECT VALUE quota_claim FROM ONLY $stateId;
+          LET $advanced = (UPSERT $stateId CONTENT object::extend($snapshot, { quota_claim: $claim })
+            WHERE occurred_at < $event.occurred_at RETURN VALUE id);
+          IF $advanced != [] {
+            LET $quotaState = fn::project_paddle_sandbox_quota($stateId, $planRevision);
+            UPDATE $stateId SET quota_state = $quotaState RETURN NONE;
+          };
+        } ELSE {
+          UPSERT $stateId CONTENT $snapshot WHERE occurred_at < $event.occurred_at RETURN NONE;
+        };
       };
       COMMIT TRANSACTION; /* redact */
-    `, { event: { ...event, environment }, stateId, snapshot })
+    `, {
+      event: { ...event, environment }, stateId, snapshot, projectsQuota,
+      planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
+    })
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();

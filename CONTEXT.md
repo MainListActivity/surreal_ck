@@ -4,6 +4,10 @@
 
 ## Language
 
+**自部署版**:
+由客户在自有云或自备服务器上运行的 Surreal CK 单客户部署形态，业务数据归该部署管理，登录使用公司托管的独立 IdP 租户。一份永久软件许可可以覆盖该部署下的多个**工作区**，用户数不限。（定价中的「私有云版」指同一产品，参见 [自部署包 ADR](./docs/adr/self-host-bundle.md)。）
+_Avoid_: 私有云租户（当表达部署形态时）、工作区（当表达整套部署时）
+
 **工作区**:
 用户可感知的协作空间，也是工作簿、仪表盘和其他资源的归属边界。在底层架构上**直接对应一个独立的 SurrealDB database**（参见 [`docs/adr/workspace-as-database.md`](./docs/adr/workspace-as-database.md)）；跨工作区隔离由 db 边界天然保证。
 _Avoid_: 租户, Tenant（当表达用户空间时）
