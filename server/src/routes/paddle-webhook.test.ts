@@ -1,5 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { createHmac } from "node:crypto";
+import { createPaddleWebhookMonitor } from "../billing/paddle-webhook-monitor";
 import { createPaddleWebhookRoutes } from "./paddle-webhook";
 
 const path = "/api/billing/paddle/webhook";
@@ -75,4 +76,43 @@ test("验签成功但请求体格式无效时返回 400 且不写库", async () 
     expect((await app.fetch(request(payload, sign(payload)))).status).toBe(400);
   }
   expect(persist).not.toHaveBeenCalled();
+});
+
+test("签名失败与处理 5xx 分钟计数独立，超过连续阈值才告警，成功或空档后重新计数", async () => {
+  const minuteMs = 60_000;
+  let now = 0;
+  let storeFails = true;
+  const alert = mock(() => {});
+  const app = createPaddleWebhookRoutes({
+    environment: "sandbox", secret,
+    persist: async () => { if (storeFails) throw new Error("fixture"); },
+    recordOutcome: createPaddleWebhookMonitor(() => now, alert),
+  });
+  const badSignature = () => app.fetch(request(body, ""));
+  const signed = () => app.fetch(request(body, sign(body)));
+  for (let i = 0; i < 5; i++) {
+    expect((await badSignature()).status).toBe(401);
+    expect((await signed()).status).toBe(500);
+  }
+  expect(alert).not.toHaveBeenCalled();
+  now += minuteMs;
+  await badSignature();
+  await badSignature();
+  await signed();
+  expect(alert.mock.calls).toEqual([
+    [{ kind: "signature", minute: "1970-01-01T00:01:00.000Z", count: 1, consecutive: 6 }],
+    [{ kind: "processing", minute: "1970-01-01T00:01:00.000Z", count: 1, consecutive: 6 }],
+  ]);
+  expect((await app.fetch(request("invalid-json", sign("invalid-json")))).status).toBe(400);
+  storeFails = false;
+  expect((await signed()).status).toBe(200);
+  now += minuteMs;
+  for (let i = 0; i < 5; i++) await badSignature();
+  now += 2 * minuteMs;
+  for (let i = 0; i < 5; i++) await badSignature();
+  expect(alert).toHaveBeenCalledTimes(2);
+  await badSignature();
+  expect(alert).toHaveBeenLastCalledWith({
+    kind: "signature", minute: "1970-01-01T00:04:00.000Z", count: 6, consecutive: 6,
+  });
 });

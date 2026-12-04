@@ -1,0 +1,91 @@
+import { expect, mock, test } from "bun:test";
+import { reconcilePaddleNotifications, startPaddleReconciliationLoop } from "./paddle-reconciliation";
+
+const sandbox = { environment: "sandbox", apiKey: "fixture" } as const;
+const now = Date.parse("2026-12-04T09:00:00Z");
+const paddleId = (prefix: string, suffix: string) => `${prefix}_${suffix.padStart(26, "0")}`;
+const destination = paddleId("ntfset", "1");
+const otherDestination = paddleId("ntfset", "2");
+const target = {
+  id: destination,
+  type: "url",
+  active: true,
+  traffic_source: "platform",
+  destination: "https://fixture.example/api/billing/paddle/webhook",
+};
+
+function page(data: unknown[], next?: string) {
+  return Response.json({ data, meta: { pagination: { has_more: !!next, next } } });
+}
+
+function notice(event: string, notification: string, occurred_at = "2026-12-01T00:00:00Z", setting = destination) {
+  return {
+    id: paddleId("ntf", notification), notification_setting_id: setting,
+    payload: { event_id: paddleId("evt", event), occurred_at, data: { personal: "fixture" } },
+  };
+}
+
+test("只读分页获取本站通知，按 7 天窗口、环境及 event_id 对账，并给出重放 ID", async () => {
+  const missing = mock(() => {});
+  const loadRecorded = mock(async () => [paddleId("evt", "1")]);
+  const fetcher = mock(async (url: URL, init: RequestInit) => {
+    expect(url.origin).toBe("https://sandbox-api.paddle.com");
+    expect(init.method).toBe("GET");
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer fixture");
+    if (url.pathname === "/notification-settings") {
+      return page([target, { ...target, id: otherDestination, traffic_source: "simulation" }]);
+    }
+    expect(url.pathname).toBe("/notifications");
+    expect(url.searchParams.get("notification_setting_id")).toBe(destination);
+    expect(url.searchParams.get("from")).toBe("2026-11-27T09:00:00.000Z");
+    expect(url.searchParams.get("to")).toBe("2026-12-04T09:00:00.000Z");
+    if (url.searchParams.has("after")) {
+      expect(url.searchParams.get("after")).toBe("fixture-cursor");
+      return page([
+        notice("2", "3"), notice("3", "4", "2026-11-27T08:59:59Z"), notice("4", "5", "2026-12-04T08:59:00Z"),
+        notice("5", "6", undefined, otherDestination),
+      ]);
+    }
+    return page([notice("1", "1"), notice("2", "2")], "https://sandbox-api.paddle.com/notifications?after=fixture-cursor");
+  });
+
+  const signal = new AbortController().signal;
+  await reconcilePaddleNotifications(sandbox, signal, { fetcher, now: () => now, loadRecorded, onMissing: missing });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  expect(loadRecorded).toHaveBeenCalledTimes(1);
+  expect(loadRecorded).toHaveBeenCalledWith("sandbox", [paddleId("evt", "1"), paddleId("evt", "2")], signal);
+  expect(missing).toHaveBeenCalledTimes(1);
+  expect(missing).toHaveBeenCalledWith("sandbox", { event_id: paddleId("evt", "2"), notification_id: paddleId("ntf", "2") });
+});
+
+test("拒绝跨域分页及不明确的通知目标", async () => {
+  const config = { ...sandbox, environment: "production" } as const;
+  const signal = new AbortController().signal;
+  const fetcher = mock(async (url: URL) => {
+    expect(url.origin).toBe("https://api.paddle.com");
+    return page([target], "https://sandbox-api.paddle.com/notification-settings?after=fixture");
+  });
+  await expect(reconcilePaddleNotifications(config, signal, { fetcher })).rejects.toThrow("分页游标无效");
+  expect(fetcher).toHaveBeenCalledTimes(1);
+
+  const ambiguous = mock(async () => page([target, { ...target, id: otherDestination }]));
+  await expect(reconcilePaddleNotifications(config, signal, { fetcher: ambiguous })).rejects.toThrow("未能唯一识别");
+  expect(ambiguous).toHaveBeenCalledTimes(1);
+});
+
+test("未配置时不请求 Paddle；关停时取消在途请求且不产生告警", async () => {
+  const fetcher = mock((_url: URL, init: RequestInit) => new Promise<Response>((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+  }));
+  const onError = mock(() => {});
+  expect(startPaddleReconciliationLoop({}, { fetcher })).toBeUndefined();
+  expect(startPaddleReconciliationLoop(sandbox, { fetcher })).toBeUndefined();
+  expect(fetcher).not.toHaveBeenCalled();
+  const loop = startPaddleReconciliationLoop({ ...sandbox, webhookSecret: "fixture" }, { fetcher, onError });
+  expect(fetcher).toHaveBeenCalledTimes(1);
+  loop?.stop();
+  expect(fetcher.mock.calls[0]?.[1].signal?.aborted).toBe(true);
+  await Promise.resolve();
+  expect(onError).not.toHaveBeenCalled();
+});

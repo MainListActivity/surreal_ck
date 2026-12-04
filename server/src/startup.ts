@@ -1,5 +1,6 @@
 import { createApp } from "./app";
 import { env } from "./env";
+import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema } from "./db/system-schema";
@@ -88,6 +89,7 @@ export type StartServerDeps = {
   startReconcileLoop?: () => ReconcileLoopHandle;
   /** 漏斗埋点聚合心跳（任务 d70c3748）；test 环境默认不启动。 */
   startFunnelLoop?: () => FunnelLoopHandle;
+  startPaddleReconciliation?: () => ReturnType<typeof startPaddleReconciliationLoop>;
   startQuotaRuntime?: () => NativeQuotaRuntimeHandle;
   startClaimsRiskDispatcher?: () => ClaimsRiskDispatcherHandle;
   /** 办公室领域 reconciliation（VO02）；test 环境默认不启动。 */
@@ -160,6 +162,12 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const startReconcile = deps.startReconcileLoop ?? startReconcileLoop;
   const startFunnel = deps.startFunnelLoop
     ?? (envName === "test" ? () => ({ stop() {} }) : startFunnelLoop);
+  const startPaddleReconciliation = deps.startPaddleReconciliation ?? (() => envName === "test" ? undefined
+    : startPaddleReconciliationLoop({
+      environment: env.PADDLE_ENVIRONMENT,
+      apiKey: env.PADDLE_API_KEY,
+      webhookSecret: env.PADDLE_WEBHOOK_SECRET,
+    }));
   const startQuota = deps.startQuotaRuntime
     ?? (envName === "test"
       ? () => ({ stop() {} })
@@ -294,7 +302,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
   // 旧内容逐行比对同理：启动前只检查迁移标记，完整比对由正式进程监听后后台跑。
   const contentCopyAudit = backgroundWorkers ? runAfterListen("content-copy-audit", verifyContentCopy) : undefined;
-  const { reconcileLoop, funnelLoop, claimsRiskDispatcher, testSubjectReaper, officeReconciler } = handles;
+  const { reconcileLoop, funnelLoop, paddleReconciliation, claimsRiskDispatcher, testSubjectReaper, officeReconciler } = handles;
 
   return {
     server,
@@ -304,6 +312,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await drainServer(server, shutdownDrainMs);
       reconcileLoop?.stop();
       funnelLoop?.stop();
+      paddleReconciliation?.stop();
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();
       testSubjectReaper?.stop();
@@ -369,6 +378,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   }
 
   function startBackgroundWorkers(): BackgroundWorkerHandles {
+    const paddleReconciliation = startPaddleReconciliation();
     // 校对心跳不阻塞 boot：启动失败只告警，server 照常对外服务（下次重启再试）。
     let reconcileLoop: ReconcileLoopHandle | undefined;
     try {
@@ -420,13 +430,14 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     // active 员工的孤儿触发；失败不阻塞对外服务，进度经运维端点可观测。
     void startEmployeeSupervision();
 
-    return { reconcileLoop, funnelLoop, claimsRiskDispatcher, testSubjectReaper, officeReconciler };
+    return { reconcileLoop, funnelLoop, paddleReconciliation, claimsRiskDispatcher, testSubjectReaper, officeReconciler };
   }
 }
 
 type BackgroundWorkerHandles = {
   reconcileLoop?: ReconcileLoopHandle;
   funnelLoop?: FunnelLoopHandle;
+  paddleReconciliation?: ReturnType<typeof startPaddleReconciliationLoop>;
   claimsRiskDispatcher?: ClaimsRiskDispatcherHandle;
   testSubjectReaper?: { stop(): void };
   officeReconciler?: OfficeReconcilerHandle;

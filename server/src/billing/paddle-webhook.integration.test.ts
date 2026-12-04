@@ -4,6 +4,7 @@ import { DateTime, Surreal } from "surrealdb";
 import { ensureSystemSchema } from "../db/system-schema";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
 import { createPaddleEventStore } from "./paddle-store";
+import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
 const localTest = test.skipIf(!enabled);
@@ -144,4 +145,33 @@ localTest("快照写入失败时回滚事件并返回 5xx，重试可重新入�
     'SELECT VALUE status FROM billing_transaction WHERE transaction_id = "txn_retry";',
   ).collect();
   expect(transactions).toEqual(["completed"]);
+});
+
+localTest("创建和更新退款均按交易 ID 关联，对账只命中同环境已入库事件", async () => {
+  const transaction = { id: "txn_refunded", status: "completed", currency_code: "EUR" };
+  const refund = {
+    id: "adj_refund", action: "refund", transaction_id: transaction.id, status: "pending_approval",
+    items: [{ item_id: "txnit_refunded", type: "partial", amount: "300" }],
+  };
+  const approved = { ...refund, status: "approved" };
+  expect((await deliver("evt_refund_transaction", "transaction.completed", older, transaction)).status).toBe(200);
+  expect((await deliver("evt_refund_created", "adjustment.created", older, refund)).status).toBe(200);
+  expect((await deliver("evt_refund_updated", "adjustment.updated", occurredAt, approved)).status).toBe(200);
+  expect((await deliver("evt_refund_updated", "adjustment.updated", occurredAt, approved, "ntf_refund_replayed")).status).toBe(200);
+
+  const [adjustments, snapshots] = await db.query<[unknown[], unknown[]]>(`
+    SELECT event_type, notification_id, data, occurred_at FROM billing_event
+      WHERE data.transaction_id = $transactionId AND environment = $environment ORDER BY occurred_at;
+    SELECT status FROM billing_transaction WHERE transaction_id = $transactionId AND environment = $environment;
+  `, { transactionId: transaction.id, environment: "sandbox" }).collect();
+  expect(adjustments).toEqual([
+    { event_type: "adjustment.created", notification_id: "ntf_evt_refund_created", data: refund, occurred_at: new DateTime(older) },
+    { event_type: "adjustment.updated", notification_id: "ntf_evt_refund_updated", data: approved, occurred_at: new DateTime(occurredAt) },
+  ]);
+  expect(snapshots).toEqual([{ status: "completed" }]);
+
+  const ids = ["evt_refund_created", "evt_refund_updated", "evt_not_delivered"];
+  const signal = AbortSignal.timeout(4_000);
+  expect((await loadRecordedPaddleEventIds("sandbox", ids, signal, async () => db)).sort()).toEqual(ids.slice(0, 2));
+  expect(await loadRecordedPaddleEventIds("production", ids, signal, async () => db)).toEqual([]);
 });
