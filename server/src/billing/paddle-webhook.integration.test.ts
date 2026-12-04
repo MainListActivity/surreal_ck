@@ -1,8 +1,16 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { DateTime, Surreal } from "surrealdb";
+import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
+import { SurrealNativeQuotaClient } from "../db/native-quota/client";
+import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
+import { SurrealQuotaControlPlaneStore } from "../quota/control-plane-store";
+import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
+import { SurrealLifecycleBoundarySweepHandler } from "../quota/lifecycle-sweep";
+import { QuotaReconciler } from "../quota/reconciler";
+import { MaterializationWorker } from "../quota/sweeps";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
+import { claimPaddleSandboxSubscription } from "./paddle-claim";
 import { createPaddleEventStore } from "./paddle-store";
 import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
@@ -11,7 +19,14 @@ const localTest = test.skipIf(!enabled);
 const namespace = `paddle_billing_${crypto.randomUUID().replaceAll("-", "")}`;
 const db = new Surreal();
 const secret = "fixture-paddle-webhook";
-const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist: createPaddleEventStore(async () => db) });
+const persist = createPaddleEventStore(async () => db);
+const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
+const production = createPaddleWebhookRoutes({ environment: "production", secret, persist });
+const queryClient = {
+  async query<T = unknown>(sql: string, params?: Record<string, unknown>): Promise<T> {
+    return await db.query(sql, params).collect() as T;
+  },
+};
 
 beforeAll(async () => {
   if (!enabled) return;
@@ -24,6 +39,7 @@ beforeAll(async () => {
   await db.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
   await db.use({ namespace });
   await ensureSystemSchema(db, { namespace });
+  await seedQuotaPlans({ namespace, getDbSession: async () => queryClient });
 }, 30_000);
 
 afterAll(async () => {
@@ -38,13 +54,13 @@ afterAll(async () => {
 const occurredAt = "2026-12-03T00:00:00.000002Z";
 const older = "2026-12-03T00:00:00.000001Z";
 
-function deliver(eventId: string, type: string, occurred: string, data: Record<string, unknown>, notificationId = `ntf_${eventId}`) {
+function deliver(eventId: string, type: string, occurred: string, data: Record<string, unknown>, notificationId = `ntf_${eventId}`, target = app) {
   const body = JSON.stringify({
     event_id: eventId, event_type: type, occurred_at: occurred, notification_id: notificationId, data,
   });
   const ts = Math.floor(Date.now() / 1000);
   const digest = createHmac("sha256", secret).update(`${ts}:${body}`).digest("hex");
-  return app.request("/api/billing/paddle/webhook", {
+  return target.request("/api/billing/paddle/webhook", {
     method: "POST",
     headers: { "Paddle-Signature": `ts=${ts};h1=${digest}`, "Content-Type": "application/json" },
     body,
@@ -145,6 +161,184 @@ localTest("快照写入失败时回滚事件并返回 5xx，重试可重新入�
     'SELECT VALUE status FROM billing_transaction WHERE transaction_id = "txn_retry";',
   ).collect();
   expect(transactions).toEqual(["completed"]);
+});
+
+const day = 86_400_000;
+const periodStart = Date.now() - day;
+const periodEnd = periodStart + 30 * day;
+const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
+const hostedAt = (offset: number) => iso(periodStart + offset * 1_000);
+
+function hostedData(id: string, quantity: number, plan = "team_usd_monthly") {
+  return {
+    id, status: "active", customer_id: "ctm_hosted", currency_code: "USD",
+    custom_data: { plan_code: "team_usd_monthly", workspace_id: "workspace:elsewhere" },
+    current_billing_period: { starts_at: iso(periodStart), ends_at: iso(periodEnd) },
+    items: [{ quantity, recurring: true, price: {
+      id: "pri_hosted", type: "standard", custom_data: { plan_code: plan },
+      billing_cycle: { interval: "month", frequency: 1 },
+    } }],
+  };
+}
+
+async function claimTarget(key: string, assignment?: "trial" | "manual") {
+  const workspace = new StringRecordId(`workspace:${key}`);
+  const billingAccount = new StringRecordId(`billing_account:${key}`);
+  await db.query(`
+    CREATE $workspace CONTENT { db_name: $database, owner_subject: "subject:test", slug: $key, name: $key, status: "active" };
+    CREATE $billingAccount CONTENT { account_key: $key, name: $key, kind: "team", status: "active" };
+    IF $assignment != NONE {
+      LET $sub = CREATE ONLY quota_subscription CONTENT {
+        billing_account: $billingAccount, source: "manual", status: IF $assignment = "trial" { "trialing" } ELSE { "active" },
+        revision: 1, trial_start: IF $assignment = "trial" { $start } ELSE { NONE },
+        trial_end: IF $assignment = "trial" { $end } ELSE { NONE }, correlation_id: "fixture"
+      };
+      CREATE quota_subscription_item CONTENT { subscription: $sub.id, workspace: $workspace, status: "active",
+        plan_revision: IF $assignment = "trial" { quota_plan_revision:trial_v4 } ELSE { quota_plan_revision:pro_v1 },
+        revision: 1, effective_from: $start, correlation_id: "fixture" };
+    };
+  `, { workspace, billingAccount, database: `ws_${key}`, key, assignment,
+    start: new DateTime(iso(periodStart)), end: new DateTime(iso(periodEnd)) }).collect();
+  return { workspace, billingAccount, customerId: "ctm_hosted", actorSubject: "operator:fixture" };
+}
+
+async function sandboxSnapshot(id: string) {
+  const [snapshot] = await db.query<[{
+    status: string; quota_state?: string; seat_quantity?: number; hosted_price_code?: string; occurred_at: DateTime;
+  }]>("SELECT * FROM ONLY $id;", { id: new RecordId("billing_subscription", ["sandbox", id]) }).collect();
+  return snapshot;
+}
+
+async function quotaItems(workspace: StringRecordId) {
+  const [items] = await db.query<[{
+    id: RecordId; status: string; revision: number; plan_revision: RecordId; seat_quantity?: number;
+    converted_trial_source?: RecordId; ended_reason?: string; effective_until?: DateTime;
+  }[]]>("SELECT * FROM quota_subscription_item WHERE workspace = $workspace;", { workspace }).collect();
+  return items;
+}
+
+localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不回退原生配额", async () => {
+  const target = await claimTarget("paddle_team", "trial");
+  const elsewhere = await claimTarget("elsewhere");
+  await db.query("DEFINE DATABASE ws_paddle_team;").collect();
+  const initial = hostedData("sub_team", 3);
+  const claim = { ...target, subscriptionId: initial.id };
+  const sweep = new SurrealLifecycleBoundarySweepHandler(queryClient, new SurrealEntitlementRefreshService(queryClient));
+  const native = new SurrealNativeQuotaClient(queryClient);
+  const authority = new SurrealQuotaControlPlaneStore(queryClient);
+  const worker = new MaterializationWorker(authority, new QuotaReconciler(authority, native), "fixture-paddle");
+  const applyPolicy = async (records: number) => {
+    expect(await sweep.processPage({ limit: 10, fencingToken: 1 })).toMatchObject({ processed: 1, failed: 0 });
+    expect(await worker.runOnce()).toMatchObject({ kind: "processed", reconcile: { kind: "succeeded" } });
+    const rule = (await native.info("ws_paddle_team")).policy?.rules.find((entry) =>
+      entry.resource === "record" && entry.selector.kind === "regex" && entry.selector.pattern === "^ent_"
+    );
+    expect(rule?.limit).toEqual({ kind: "finite", value: records });
+  };
+
+  expect((await deliver("evt_team_create", "subscription.created", hostedAt(1), initial)).status).toBe(200);
+  expect(await sandboxSnapshot(initial.id)).toMatchObject({ quota_state: "pending_claim", seat_quantity: 3 });
+  expect(await quotaItems(elsewhere.workspace)).toEqual([]);
+  expect(await quotaItems(target.workspace)).toHaveLength(1);
+  expect(await claimPaddleSandboxSubscription(db, { ...claim, customerId: "ctm_wrong" })).toBe("customer_mismatch");
+  expect(await claimPaddleSandboxSubscription(db, claim)).toBe("claimed");
+  expect(await claimPaddleSandboxSubscription(db, claim)).toBe("claimed");
+  expect(await claimPaddleSandboxSubscription(db, { ...elsewhere, subscriptionId: initial.id })).toBe("already_bound");
+  const items = await quotaItems(target.workspace);
+  expect(items).toHaveLength(2);
+  expect(items.find((item) => item.status === "ended")?.ended_reason).toBe("paddle_trial_conversion");
+  const paid = items.find((item) => item.status === "active");
+  expect(paid).toMatchObject({ seat_quantity: 3, revision: 1 });
+  expect(paid?.plan_revision.toString()).toBe("quota_plan_revision:max_v4");
+  expect(paid?.converted_trial_source).toBeInstanceOf(RecordId);
+  await applyPolicy(5000);
+
+  const upgrade = hostedData(initial.id, 7, "business_usd_monthly");
+  const sendUpgrade = () => deliver("evt_team_seats", "subscription.updated", hostedAt(2), upgrade);
+  await db.query(`DEFINE EVENT paddle_fixture_item_failure ON TABLE quota_subscription_item
+    WHEN $after.seat_quantity = 7 THEN { THROW "fixture item write failure"; };`).collect();
+  try {
+    expect((await sendUpgrade()).status).toBe(500);
+    expect(await sandboxSnapshot(initial.id)).toMatchObject({ seat_quantity: 3, occurred_at: new DateTime(hostedAt(1)) });
+    const [events] = await db.query<[RecordId[]]>("SELECT VALUE id FROM billing_event WHERE event_id = 'evt_team_seats';").collect();
+    expect(events).toEqual([]);
+  } finally {
+    await db.query("REMOVE EVENT paddle_fixture_item_failure ON TABLE quota_subscription_item;").collect();
+  }
+  expect((await sendUpgrade()).status).toBe(200);
+  expect(await sandboxSnapshot(initial.id)).toMatchObject({ hosted_price_code: "business_usd_monthly", seat_quantity: 7 });
+  expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({
+    id: paid?.id, plan_revision: paid?.plan_revision, seat_quantity: 7, revision: 2,
+  });
+
+  const canceled = { ...upgrade, status: "canceled", items: [], current_billing_period: null };
+  expect((await deliver("evt_team_cancel", "subscription.canceled", hostedAt(4), canceled)).status).toBe(200);
+  expect((await deliver("evt_team_delayed", "subscription.updated", hostedAt(3), upgrade)).status).toBe(200);
+  expect((await deliver("evt_team_same_time", "subscription.updated", hostedAt(4), upgrade)).status).toBe(200);
+  expect((await deliver("evt_team_cancel", "subscription.updated", hostedAt(5), upgrade)).status).toBe(200);
+  expect(await sandboxSnapshot(initial.id)).toMatchObject({ status: "canceled", occurred_at: new DateTime(hostedAt(4)), quota_state: "claimed" });
+  const ended = await quotaItems(target.workspace);
+  expect(ended).toHaveLength(2);
+  expect(ended.every((item) => item.status === "ended")).toBe(true);
+  expect(ended.find((item) => item.ended_reason === "canceled")).toMatchObject({ id: paid?.id, seat_quantity: 7, revision: 3 });
+  await applyPolicy(0);
+}, 15_000);
+
+localTest("欠费保留原席位和首次宽限截止时间，退款仅入账，暂停后可恢复", async () => {
+  const target = await claimTarget("paddle_grace");
+  const active = hostedData("sub_grace", 3);
+  expect((await deliver("evt_grace_create", "subscription.created", hostedAt(10), active)).status).toBe(200);
+  expect(await claimPaddleSandboxSubscription(db, { ...target, subscriptionId: active.id })).toBe("claimed");
+  const overdue = { ...hostedData(active.id, 9), status: "past_due" };
+  expect((await deliver("evt_grace_first", "subscription.past_due", hostedAt(11), overdue)).status).toBe(200);
+  expect((await deliver("evt_grace_update", "subscription.updated", hostedAt(12), overdue)).status).toBe(200);
+  expect((await deliver("evt_grace_refund", "adjustment.updated", hostedAt(13), {
+    id: "adj_grace", subscription_id: active.id, status: "approved", action: "refund",
+  })).status).toBe(200);
+  const graceUntil = new DateTime(iso(periodStart + 11_000 + 3 * day));
+  expect(await quotaItems(target.workspace)).toMatchObject([{
+    status: "active", seat_quantity: 3, effective_until: graceUntil,
+  }]);
+  let sweepAt = DateTime.now();
+  const sweep = new SurrealLifecycleBoundarySweepHandler(
+    queryClient, new SurrealEntitlementRefreshService(queryClient), { now: () => sweepAt },
+  );
+  const serviceMode = async () => {
+    expect(await sweep.processPage({ limit: 10, fencingToken: 2 })).toMatchObject({ processed: 1, failed: 0 });
+    const [mode] = await db.query<[string]>("SELECT VALUE desired_entitlement.service_mode FROM ONLY $workspace;", target).collect();
+    return mode;
+  };
+  expect(await serviceMode()).toBe("grace");
+  sweepAt = graceUntil;
+  expect(await serviceMode()).toBe("retention");
+
+  const scheduledAt = iso(Date.now() + 60_000);
+  expect((await deliver("evt_grace_scheduled", "subscription.updated", hostedAt(14), {
+    ...active, scheduled_change: { action: "pause", effective_at: scheduledAt },
+  })).status).toBe(200);
+  expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active", effective_until: new DateTime(scheduledAt) }]);
+  expect((await deliver("evt_grace_paused", "subscription.paused", hostedAt(15), { ...active, status: "paused" })).status).toBe(200);
+  expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: "paused" }]);
+  expect((await deliver("evt_grace_resumed", "subscription.resumed", hostedAt(16), active)).status).toBe(200);
+  expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ seat_quantity: 3 });
+});
+
+localTest("手工分配优先，结账提示和正式环境不能提供沙箱资源权益", async () => {
+  const target = await claimTarget("paddle_manual", "manual");
+  const active = hostedData("sub_manual", 3);
+  const wrongPrice = { ...active, items: [{ ...active.items[0], recurring: false }] };
+  expect((await deliver("evt_untrusted_price", "subscription.created", hostedAt(20), wrongPrice)).status).toBe(200);
+  expect(await sandboxSnapshot(active.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect(await claimPaddleSandboxSubscription(db, { ...target, subscriptionId: active.id })).toBe("subscription_unavailable");
+  expect((await deliver("evt_production", "subscription.updated", hostedAt(21), active, "ntf_production", production)).status).toBe(200);
+  expect(await claimPaddleSandboxSubscription(db, { ...target, subscriptionId: active.id })).toBe("subscription_unavailable");
+  expect((await deliver("evt_manual_sandbox", "subscription.updated", hostedAt(22), active)).status).toBe(200);
+  expect(await claimPaddleSandboxSubscription(db, { ...target, subscriptionId: active.id })).toBe("blocked_by_assignment");
+  expect((await deliver("evt_manual_cancel", "subscription.canceled", hostedAt(23), { ...active, status: "canceled" })).status).toBe(200);
+  const items = await quotaItems(target.workspace);
+  expect(items).toHaveLength(1);
+  expect(items[0]).toMatchObject({ status: "active", revision: 1 });
+  expect(items[0]?.plan_revision.toString()).toBe("quota_plan_revision:pro_v1");
 });
 
 localTest("创建和更新退款均按交易 ID 关联，对账只命中同环境已入库事件", async () => {

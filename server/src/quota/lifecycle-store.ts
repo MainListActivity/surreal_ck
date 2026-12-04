@@ -1335,6 +1335,7 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
               workspace: $workspace,
               plan_revision: $planRevision,
               product_plan_revision: $productBinding,
+              seat_quantity: IF $mode = "plan_rollout" { $current.seat_quantity } ELSE { NONE },
               revision: IF $current = NONE { 1 } ELSE { $current.revision + 1 },
               status: "active",
               effective_from: $effectiveAt,
