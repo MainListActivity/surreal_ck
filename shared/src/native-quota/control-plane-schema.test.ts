@@ -105,8 +105,8 @@ describe("_system native quota control-plane schema", () => {
       56,
       // 057：Paddle 账单国家回填队列。
       57,
-      // 058：预留给托管订阅自助开通，须先于 059 合入。
-      ...(versions.includes(58) ? [58] : []),
+      // 058：工作区自助认领、一次性年付与成员席位。
+      58,
       // 059：隐私请求、托管留存、Paddle 认领的运营授权与审计。
       59,
     ]);

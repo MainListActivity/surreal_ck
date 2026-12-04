@@ -1,4 +1,5 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
+import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { evidenceAbandonReason } from "./meeting/evidence-abandon";
 import { workspaceDatabaseExists } from "./workspaces/workspace-exists";
@@ -492,6 +493,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   return base
     .route("/", healthRoutes)
     .route("/", createPaddleWebhookRoutes())
+    .route("/", createPaddleCheckoutRoutes(undefined, options.requireUser))
     .route("/", createTrialRequestRoutes())
     .route("/", createAuthRoutes(
       options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),

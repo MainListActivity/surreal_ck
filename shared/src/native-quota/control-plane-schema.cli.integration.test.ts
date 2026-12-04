@@ -221,8 +221,8 @@ const compiledRule = `{
     "041 放宽能力白名单到 funnel.read：历史项仍通过、未知能力仍拒绝、重复迁移安全",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(migrations.some(({ version }) => version === 58) ? 59 : 58);
-      expect(await applyPendingMigrations(migrations)).toBe(migrations.length);
+      expect(migrations).toHaveLength(59);
+      expect(await applyPendingMigrations(migrations)).toBe(59);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
         .toEqual([[59]]);
 
@@ -274,7 +274,7 @@ describe("_system native quota schema against local SurrealDB", () => {
     "upgrades existing data, enforces authority invariants, denies database users, and reruns safely",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(migrations.some(({ version }) => version === 58) ? 59 : 58);
+      expect(migrations).toHaveLength(59);
 
       // 001–003 历史夹具来自 3.x 创建的数据库。
       expectSuccessful(await runSurrealCli("ALTER DATABASE COMPATIBILITY 3;"));
@@ -640,8 +640,7 @@ describe("_system platform_secret sealed store against local SurrealDB", () => {
   localSurrealTest(
     "rotation write persists secret row and flexible audit detail (prod 030 schema regression)",
     async () => {
-      const migrations = await readMigrations();
-      expect(await applyPendingMigrations(migrations)).toBe(migrations.length);
+      expect(await applyPendingMigrations(await readMigrations())).toBe(59);
       // PlatformSecretStore.put() 的写入形状：UPSERT 密文行 + CREATE 审计事件，
       // detail 为开放元数据对象（031 前 SCHEMAFULL 严格 object 会拒绝
       // detail.verifiedAgainst，导致生产 rotate 端点 500）。

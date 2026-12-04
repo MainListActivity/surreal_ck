@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { DateTime, StringRecordId } from "surrealdb";
 import { z } from "zod";
-import { claimPaddleSandboxSubscription } from "../billing/paddle-claim";
+import { claimPaddleSandboxPurchase } from "../billing/paddle-claim";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
@@ -140,7 +140,7 @@ export function createOpsLegalBillingRoutes(options: {
     .post("/api/ops/paddle/claims", requireHuman("billing.paddle.claim"), async (c) => {
       requirePaddleSandbox();
       const input = parse(paddleClaim, await c.req.json().catch(() => null), "请核对订阅、客户、工作区和计费账户");
-      const result = await withDb((db) => claimPaddleSandboxSubscription(db, {
+      const result = await withDb((db) => claimPaddleSandboxPurchase(db, {
         subscriptionId: input.subscriptionId, customerId: input.customerId,
         workspace: input.workspaceId, billingAccount: input.billingAccountId, actorSubject: c.var.platformOperator.subject,
       }));
