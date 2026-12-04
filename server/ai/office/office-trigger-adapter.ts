@@ -580,6 +580,19 @@ type OfficeReconcilerDeps = {
   onError?: (database: string, cause: unknown) => void;
 };
 
+type OfficeWakeRow = { id: unknown; employee?: unknown; revision: unknown };
+
+async function readOfficeWakeMarkers(root: Queryable): Promise<OfficeWakeRow[] | null> {
+  try {
+    const [rows] = await root.query<[OfficeWakeRow[]]>("SELECT id, employee, revision FROM office_reconcile_wake;");
+    return rows ?? [];
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : String(cause);
+    if (message.includes("'office_reconcile_wake'") && message.includes("does not exist")) return null;
+    throw cause;
+  }
+}
+
 /**
  * 生产周期 reconciliation：扫所有 active workspace 补投缺失触发、回收孤儿窗口。
  * 失败只记日志不抛出——下一轮 tick 继续收敛。
@@ -599,17 +612,35 @@ export function createOfficeReconcileTick(deps: OfficeReconcilerDeps = {}): () =
       }));
 
   let nextFullAt = -Infinity;
+  const seenByDatabase = new Map<string, Map<string, string>>();
   return async () => {
     const databases = new Set(await listDatabases());
     const now = (deps.now ?? (() => new Date()))();
     const full = now.getTime() >= nextFullAt;
     if (full) nextFullAt = now.getTime() + 10 * 60_000;
+    for (const database of seenByDatabase.keys()) {
+      if (!databases.has(database)) seenByDatabase.delete(database);
+    }
     for (const database of databases) {
       try {
+        const root = await rootSession(database);
+        const markers = await readOfficeWakeMarkers(root);
+        const seen = seenByDatabase.get(database);
+        let workspaceDue = full || markers === null;
+        const revisions = new Map<string, string>();
+        for (const marker of markers ?? []) {
+          const id = String(marker.id);
+          const revision = String(marker.revision);
+          revisions.set(id, revision);
+          if (seen?.get(id) === revision) continue;
+          if (marker.employee == null) workspaceDue = true;
+          else runtime.markReconcileDue({ database, employeeId: String(marker.employee) });
+        }
         await reconcileOfficeWorkspace({
-          runtime, root: await rootSession(database), database, dueAt: full ? undefined : now,
+          runtime, root, database, dueAt: workspaceDue ? undefined : now,
           onError: (cause) => onError(database, cause),
         });
+        seenByDatabase.set(database, revisions);
       } catch (cause) {
         onError(database, cause);
       }

@@ -103,6 +103,7 @@ test("24 名员工/调度器：原空闲每分钟 96 次 SIGNIN，改后普通�
     listDatabases: async () => [...office.map(({ database }) => database), office[0]!.database],
     rootSession: async (database: string) => ({
       query: (async (sql) => {
+        if (sql === "SELECT id, employee, revision FROM office_reconcile_wake;") return [[]];
         expect(sql).toMatch(/^SELECT id FROM user WHERE kind = "virtual"/);
         const id = officeManagerEmployeeId(database);
         return [[{ id }, { id }]];
@@ -145,12 +146,15 @@ test("pending、未来 lease、首次开岗、跨上海日期及办公室变更�
   const newHire = { database: "ws_new", employeeId };
   const claims = [ready, leased];
   const office = { database: "ws_office", employeeId: "user:ve_office" };
+  const markers: unknown[] = [];
   pending.add(key(ready));
   leases.set(key(leased), new Date(time + 2 * minuteMs));
   const claimsTick = createClaimsRiskReconcileTick({ now, triggerRuntime: runtime, listEmployees: async () => claims });
   const officeTick = createOfficeReconcileTick({
     now, triggerRuntime: runtime, listDatabases: async () => [office.database],
-    rootSession: async () => ({ query: (async () => [[{ id: office.employeeId }]]) as TriggerSession["query"] }),
+    rootSession: async () => ({
+      query: (async (sql) => sql.includes("FROM office_reconcile_wake") ? [markers] : [[{ id: office.employeeId }]]) as TriggerSession["query"],
+    }),
     onError: (_database, cause) => { throw cause; },
   });
   await claimsTick();
@@ -184,6 +188,11 @@ test("pending、未来 lease、首次开岗、跨上海日期及办公室变更�
     "office-task:office_task:t1", "office-task:office_task:t2", "office-request:user_notification:n1",
   ]);
   time += minuteMs;
+  await officeTick();
+  expect(opened.splice(0)).toEqual([]);
+  markers.push({ id: "office_reconcile_wake:wake", employee: office.employeeId, revision: "new" });
+  await officeTick();
+  expect(opened.splice(0)).toEqual([key(office)]);
   await officeTick();
   expect(opened.splice(0)).toEqual([]);
   await claimsTick();
