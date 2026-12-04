@@ -1,7 +1,20 @@
 import { describe, expect, test } from "bun:test";
 import { buildBrowserTitle } from "./browser-title";
+import { shellEn } from "./i18n/shell.en";
 
 describe("buildBrowserTitle", () => {
+  test("英文标题本地化页面名称，不翻译工作区或工作簿名称", () => {
+    expect(buildBrowserTitle({ route: { kind: "login" } }, shellEn)).toBe("Sign in - Jiji");
+    expect(buildBrowserTitle({
+      route: { kind: "workspace", slug: "acme", page: "docs" },
+      workspaceName: "运营部",
+    }, shellEn)).toBe("My documents - 运营部 - Jiji");
+    expect(buildBrowserTitle({
+      route: { kind: "editor", slug: "acme", workbookId: "ledger", sheetId: null },
+      workbookName: "台账",
+    }, shellEn)).toBe("台账 - Jiji");
+  });
+
   test("为公开页面提供明确标题", () => {
     expect(buildBrowserTitle({ route: { kind: "home" } })).toBe("吉吉");
     expect(buildBrowserTitle({ route: { kind: "login" } })).toBe("登录 - 吉吉");
