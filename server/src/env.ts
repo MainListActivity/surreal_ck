@@ -10,6 +10,10 @@ function iceUrls(pattern: RegExp, message: string) {
     .pipe(z.array(z.string().regex(pattern, message)));
 }
 
+function emptyPaddleValue(value: unknown) {
+  return typeof value === "string" && value.trim() === "" ? undefined : value;
+}
+
 const EnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   HOST: z.string().min(1).default("0.0.0.0"),
@@ -23,6 +27,10 @@ const EnvSchema = z.object({
   TURNSTILE_HOSTNAMES: z.string().optional(),
   TRIAL_REQUEST_ORIGIN: z.string().url().optional(),
   TRIAL_FEEDBACK_URL: z.string().url().optional(),
+
+  PADDLE_ENVIRONMENT: z.preprocess(emptyPaddleValue, z.enum(["sandbox", "production"]).optional()),
+  PADDLE_API_KEY: z.preprocess(emptyPaddleValue, z.string().optional()),
+  PADDLE_WEBHOOK_SECRET: z.preprocess(emptyPaddleValue, z.string().optional()),
 
   TURN_SHARED_SECRET: z.preprocess(
     (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
@@ -210,6 +218,24 @@ const EnvSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().min(1).optional(),
   ),
+}).superRefine(({ PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET }, context) => {
+  if (!PADDLE_ENVIRONMENT && !PADDLE_API_KEY && !PADDLE_WEBHOOK_SECRET) return;
+  if (!PADDLE_ENVIRONMENT || !PADDLE_API_KEY || !PADDLE_WEBHOOK_SECRET) {
+    context.addIssue({
+      code: "custom",
+      path: ["PADDLE_ENVIRONMENT"],
+      message: "PADDLE_ENVIRONMENT、PADDLE_API_KEY 与 PADDLE_WEBHOOK_SECRET 必须一起配置",
+    });
+    return;
+  }
+  const prefix = PADDLE_ENVIRONMENT === "sandbox" ? "pdl_sdbx_apikey_" : "pdl_live_apikey_";
+  if (!PADDLE_API_KEY.startsWith(prefix) || PADDLE_API_KEY.length === prefix.length) {
+    context.addIssue({
+      code: "custom",
+      path: ["PADDLE_API_KEY"],
+      message: "Paddle API key 前缀与 PADDLE_ENVIRONMENT 不匹配",
+    });
+  }
 });
 
 export type ServerEnv = z.infer<typeof EnvSchema>;

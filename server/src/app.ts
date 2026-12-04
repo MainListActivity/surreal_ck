@@ -1,4 +1,5 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
+import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { evidenceAbandonReason } from "./meeting/evidence-abandon";
 import { workspaceDatabaseExists } from "./workspaces/workspace-exists";
 import { TRIAL_PATH } from "@surreal-ck/shared/public-entry";
@@ -489,6 +490,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
 
   return base
     .route("/", healthRoutes)
+    .route("/", createPaddleWebhookRoutes())
     .route("/", createTrialRequestRoutes())
     .route("/", createAuthRoutes(
       options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),
