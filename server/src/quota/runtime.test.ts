@@ -49,8 +49,8 @@ test("配额五环错峰启动，并按各自原有周期继续 tick", async () 
   try {
     await clock.advanceTo(249);
     expect([...ticks]).toEqual([
-      ["provider-events", [0]],
-      ["operator-intents", [50]],
+      ["provider-events", [50]],
+      ["operator-intents", [0]],
       ["materialization", [100]],
       ["lifecycle-boundaries", [150]],
       ["native-audit", [200]],
@@ -87,7 +87,7 @@ test("关闭配额 runtime 会取消待启动的 tick 和已注册的周期", as
   try {
     runtime.stop();
     await clock.advanceTo(60_250);
-    expect(ticks).toEqual(["provider-events"]);
+    expect(ticks).toEqual(["operator-intents"]);
   } finally {
     resetWorkerLiveness();
   }

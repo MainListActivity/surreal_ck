@@ -220,13 +220,13 @@ export function startNativeQuotaRuntime(
     // 报错可能意味着连接半开：节流探针兜底触发重连。
     probeRootConnectionAfterWorkerError();
   };
-  // 五环的周期都是 250ms 的倍数，首个 250ms 内等距分相。
+  // 运营意图优先启动；五环的周期都是 250ms 的倍数，首个 250ms 内等距分相。
   const loops: QuotaLoopHandle[] = [
     startLoop({
       name: "provider-events",
       runOnce: () => lifecycle.processNextProviderEvent(),
       intervalMs: EVENT_INTERVAL_MS,
-      startOffsetMs: 0,
+      startOffsetMs: 50,
       onError: loopError("provider-events"),
       onSuccess: () => heartbeat.write("provider-events", "success"),
     }),
@@ -234,7 +234,7 @@ export function startNativeQuotaRuntime(
       name: "operator-intents",
       runOnce: () => lifecycle.processNextOperatorIntent(),
       intervalMs: EVENT_INTERVAL_MS,
-      startOffsetMs: 50,
+      startOffsetMs: 0,
       onError: loopError("operator-intents"),
       onSuccess: () => heartbeat.write("operator-intents", "success"),
     }),
