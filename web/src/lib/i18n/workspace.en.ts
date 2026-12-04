@@ -1,8 +1,8 @@
-import type { WorkspaceMessages } from "./workspace.zh";
+import { workspaceZh, type WorkspaceMessages } from "./workspace.zh";
 
 export const workspaceEn = {
   picker: "Language",
-  chinese: "简体中文",
+  chinese: workspaceZh.chinese,
   english: "English",
   switchWorkspace: "Switch workspace",
   connection: (state) => `Connection status: ${state}`,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, parsePriceMap, sandboxCheckoutToken } from "../src/checkout";
+import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, parsePriceMap, readWorkspaceCheckout, sandboxCheckoutToken } from "../src/checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
@@ -31,6 +31,23 @@ describe("Paddle 构建配置", () => {
       expect(() => parsePriceMap(raw)).toThrow("PUBLIC_PADDLE_PRICE_MAP");
     }
   });
+});
+
+test("工作区片段过期或格式错误时拒绝结账，只向托管版方案传认领数据", () => {
+  const token = "a".repeat(43);
+  const customerId = "ctm_0123456789abcdefghijklmnop";
+  const now = Date.now();
+  const expiresAt = now + 60_000;
+  const fragment = "#" + new URLSearchParams({
+    workspace_checkout: token, customer_id: customerId, expires_at: new Date(expiresAt).toISOString(),
+  }).toString();
+  expect(readWorkspaceCheckout("#pricing", now)).toEqual({ kind: "public" });
+  expect(readWorkspaceCheckout(fragment, now)).toEqual({ kind: "workspace", token, customerId, expiresAt });
+  expect(readWorkspaceCheckout(fragment, expiresAt)).toEqual({ kind: "invalid" });
+  expect(readWorkspaceCheckout(fragment.replace(customerId, "ctm_invalid"), now)).toEqual({ kind: "invalid" });
+  expect(isHostedCheckoutOffer("business_cny_annual_once")).toBe(true);
+  expect(isHostedCheckoutOffer("team_usd_annual")).toBe(true);
+  expect(isHostedCheckoutOffer("pc_support_cny_once")).toBe(false);
 });
 
 describe("区域可售方案和结账元数据", () => {

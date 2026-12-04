@@ -105,6 +105,8 @@ describe("_system native quota control-plane schema", () => {
       56,
       // 057：Paddle 账单国家回填队列。
       57,
+      // 058：工作区自助认领、一次性年付与成员席位。
+      58,
     ]);
   });
 
