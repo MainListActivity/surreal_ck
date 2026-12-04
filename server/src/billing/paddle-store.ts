@@ -4,7 +4,6 @@ import { paddleCatalog } from "../../scripts/billing/paddle-catalog";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
-import type { ServerEnv } from "../env";
 import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
 import type { PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
