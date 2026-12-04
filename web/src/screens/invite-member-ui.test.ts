@@ -50,10 +50,10 @@ describe("首次价值04补缺 · 顶栏权限徽标", () => {
 
     expect(topbar).toContain("editorAccessLevel");
     // 「只读」只在真正无数据写权限（readonly）时出现
-    expect(topbar).toMatch(/accessLevel === "readonly"[\s\S]*?只读/);
+    expect(topbar).toMatch(/accessLevel === "readonly"[\s\S]*?copy\.readOnly/);
     // participant（structure-readonly）显示「结构只读」徽标而非「只读」
     expect(topbar).toContain('accessLevel === "structure-readonly"');
-    expect(topbar).toContain("结构只读");
+    expect(topbar).toContain("copy.structureReadOnly");
     // 保存态不再被结构权限劫持：「已保存」分支不再用 canWriteSharedStructure 门控
     expect(topbar).not.toMatch(/!canWriteSharedStructure\s*\}?\s*\n?\s*<WifiOff/);
   });
@@ -65,6 +65,6 @@ describe("首次价值04补缺 · ShareModal 不宣称可分享", () => {
 
     expect(modal).not.toContain("复制链接");
     expect(modal).not.toContain("surreal_ck://workbook");
-    expect(modal).toContain("链接分享暂未开放");
+    expect(modal).toContain("copy.shareDescription");
   });
 });

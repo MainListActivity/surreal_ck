@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { summarizeGridField } from "@surreal-ck/shared/field-schema";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import RecordPicker from "../../../components/RecordPicker.svelte";
   import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
+
+  const copy = $derived($editorCatalog.messages);
 
   // ── 字段输入支持（07e 起）──────────────────────────────────────
   // 文本/数字/勾选/单选/引用 输入均已接通（引用走 RecordPicker 直连）。
@@ -45,13 +48,13 @@
 
   function typeLabel(fieldType: string) {
     switch (fieldType) {
-      case "text": return "文本";
-      case "single_select": return "单选";
-      case "number": return "整数";
-      case "decimal": return "小数";
-      case "date": return "日期";
-      case "checkbox": return "勾选";
-      case "reference": return "引用";
+      case "text": return copy.text;
+      case "single_select": return copy.singleSelect;
+      case "number": return copy.integer;
+      case "decimal": return copy.decimal;
+      case "date": return copy.date;
+      case "checkbox": return copy.checkbox;
+      case "reference": return copy.reference;
       default: return fieldType;
     }
   }
@@ -87,7 +90,7 @@
           <SelectMenu
             value={String(values[col.key] ?? "")}
             disabled={disabled}
-            options={[{ value: "", label: "请选择" }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
+            options={[{ value: "", label: copy.selectOption }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
             ariaLabel={col.label}
             onChange={(next) => updateText(col.key, next)}
           />
@@ -100,12 +103,12 @@
             disabled={disabled}
             onchange={(event) => updateCheckbox(col.key, event.currentTarget.checked)}
           />
-          <i>{Boolean(values[col.key]) ? "是" : "否"}</i>
+          <i>{Boolean(values[col.key]) ? copy.yes : copy.no}</i>
         </span>
       {:else if col.fieldType === "date"}
         <!-- 日期选择器（DatePicker）随 07e 接入；此处只读展示当前值。 -->
-        <span class="stub-input" title="日期编辑器即将上线（07e）">
-          {values[col.key] == null || values[col.key] === "" ? "（日期选择即将上线）" : String(values[col.key])}
+        <span class="stub-input" title={copy.dateEditorHint}>
+          {values[col.key] == null || values[col.key] === "" ? copy.dateEditorUnavailable : String(values[col.key])}
         </span>
       {:else if col.fieldType === "reference"}
         {#if col.referenceTable}
@@ -120,7 +123,7 @@
             onChange={(next) => updateReference(col, next)}
           />
         {:else}
-          <span class="muted-hint">未配置目标表</span>
+          <span class="muted-hint">{copy.missingReferenceTable}</span>
         {/if}
       {:else if col.fieldType === "number" || col.fieldType === "decimal"}
         <input
@@ -138,7 +141,7 @@
           maxlength={col.constraints?.maxLength}
           disabled={disabled}
           rows="5"
-          placeholder="待填写人完成"
+          placeholder={copy.awaitingResponse}
           oninput={(event) => updateText(col.key, event.currentTarget.value)}
         ></textarea>
       {:else}
@@ -147,7 +150,7 @@
           value={values[col.key] == null ? "" : String(values[col.key])}
           maxlength={col.constraints?.maxLength}
           disabled={disabled}
-          placeholder="待填写人完成"
+          placeholder={copy.awaitingResponse}
           oninput={(event) => updateText(col.key, event.currentTarget.value)}
         />
       {/if}

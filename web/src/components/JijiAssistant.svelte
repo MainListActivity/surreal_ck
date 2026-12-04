@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { aiCatalog } from "../lib/i18n/ai";
+
+  const copy = $derived($aiCatalog.messages);
   export type JijiState = "idle" | "listening" | "thinking" | "analyzing" | "done" | "error" | "sleeping";
 
   let {
@@ -13,15 +16,15 @@
     oninteract?: () => void;
   } = $props();
 
-  const labels: Record<JijiState, string> = {
-    idle: "吉吉正在待机",
-    listening: "吉吉正在倾听",
-    thinking: "吉吉正在思考",
-    analyzing: "吉吉正在分析",
-    done: "吉吉完成了",
-    error: "吉吉遇到问题",
-    sleeping: "吉吉睡着了",
-  };
+  const labels: Record<JijiState, string> = $derived({
+    idle: copy.jijiIdle,
+    listening: copy.jijiListening,
+    thinking: copy.jijiThinking,
+    analyzing: copy.jijiAnalyzing,
+    done: copy.jijiDone,
+    error: copy.jijiError,
+    sleeping: copy.jijiSleeping,
+  });
 </script>
 
 <svelte:element
@@ -30,7 +33,7 @@
   class="jiji"
   class:interactive
   data-state={state}
-  aria-label={interactive ? `${labels[state]}，点一下摸摸它` : labels[state]}
+  aria-label={interactive ? copy.jijiPet(labels[state]) : labels[state]}
   role={interactive ? undefined : "img"}
   style={`--jiji-size:${size}px`}
   onclick={interactive ? oninteract : undefined}

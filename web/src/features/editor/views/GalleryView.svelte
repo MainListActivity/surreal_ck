@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import type { RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent, cardPillStyle } from "../lib/cell-style";
   import { formatAmountValue, formatColumnValue, formatFieldValue, preloadReferenceFields } from "../lib/field-display";
+
+  const copy = $derived($editorCatalog.messages);
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -34,7 +37,7 @@
       <div class="gallery-tags">
         {#if cols.status}
           <span class="pill" style={cardPillStyle(row.values[cols.status.key])}>
-            {String(row.values[cols.status.key] ?? "未分类")}
+            {String(row.values[cols.status.key] ?? copy.uncategorized)}
           </span>
         {/if}
         {#if cols.secondary}

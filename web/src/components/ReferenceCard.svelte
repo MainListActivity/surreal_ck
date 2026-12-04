@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { editorCatalog } from "../lib/i18n/editor";
   import { referenceCache } from "../lib/reference-cache.svelte";
   import type { RecordIdString } from "@surreal-ck/shared/dto";
 
@@ -20,11 +22,11 @@
   const preview = $derived(referenceCache.get(id));
 </script>
 
-<div class="ref-card" style={`left:${x}px; top:${y}px;`} role="tooltip">
+<div class="ref-card" lang={localeTag($editorCatalog.language)} style={`left:${x}px; top:${y}px;`} role="tooltip">
   {#if preview === undefined || preview === null}
-    <div class="loading">加载中…</div>
+    <div class="loading">{$editorCatalog.messages.loadingReference}</div>
   {:else if preview.missing}
-    <div class="missing">已删除的记录 · {preview.table}</div>
+    <div class="missing">{$editorCatalog.messages.deletedReference} {preview.table}</div>
   {:else}
     <div class="head">
       <strong>{preview.primaryLabel}</strong>
@@ -32,7 +34,7 @@
         {#if preview.workbookName}
           <span>{preview.workbookName} / {preview.sheetName}</span>
         {:else}
-          <span>系统：{preview.table === "app_user" ? "用户" : preview.table}</span>
+          <span>{$editorCatalog.language === "en" ? `${$editorCatalog.messages.referenceSystem} ` : $editorCatalog.messages.referenceSystem}{preview.table === "app_user" ? $editorCatalog.messages.referenceUser : preview.table}</span>
         {/if}
       </div>
     </div>
@@ -46,7 +48,7 @@
         {/each}
       </ul>
     {:else}
-      <div class="empty">无更多字段</div>
+      <div class="empty">{$editorCatalog.messages.noReferenceFields}</div>
     {/if}
   {/if}
 </div>

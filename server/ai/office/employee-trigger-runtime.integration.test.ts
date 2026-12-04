@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { Mastra } from "@mastra/core";
+import type { Agent } from "@mastra/core/agent";
+import { InMemoryStore } from "@mastra/core/storage";
+import { createDefaultAiContextSnapshot } from "@surreal-ck/shared";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { Surreal } from "surrealdb";
 import { homedir } from "node:os";
+import { createMastraRunner } from "../../src/ai/assemble-mastra";
+import { createRouterWorkflow, ROUTER_WORKFLOW_ID } from "../mastra/workflows/router-workflow";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeRuntime } from "./employee-runtime";
 import { createEmployeeTriggerRuntime } from "./employee-trigger-runtime";
@@ -174,5 +180,68 @@ describe("employee trigger runtime against real SurrealDB", () => {
       triggerRuntime.enqueue(delivery(dbA, "daily-claims-risk:user:claims_risk_reminder:2026-10-01")),
     ).rejects.toThrow("employee-trigger-runtime-stopped");
     await runtime.stop();
+  }, 60_000);
+
+  test("无 UI 语言的员工任务调用 Router 时使用简体中文软偏好", async () => {
+    const fixture = await setupFixture();
+    const sessions = createEmployeeRuntime({
+      surrealUrl: fixture.url,
+      namespace: fixture.namespace,
+      rootSession: async (database) => {
+        await fixture.root.use({ namespace: fixture.namespace, database });
+        return fixture.root;
+      },
+    });
+    const runtime = createEmployeeTriggerRuntime({ sessions, driver: createMastraEmployeeDriver });
+    const captured: { user?: string; system?: string; reply?: string } = {};
+    const agent = {
+      async stream(messages: { content: string }[], options: { system: string }) {
+        captured.user = messages[0]?.content;
+        captured.system = options.system;
+        return { fullStream: (async function* () {})(), text: Promise.resolve("风险检查已完成。") };
+      },
+    } as unknown as Agent;
+    const { runner } = createMastraRunner({
+      buildAgents: () => ({ chitchatAgent: agent, navigationAgent: agent, dashboardAgent: agent, rowAnalysisAgent: agent }),
+      buildMastra: () => new Mastra({
+        storage: new InMemoryStore(),
+        workflows: { [ROUTER_WORKFLOW_ID]: createRouterWorkflow() },
+      }),
+    });
+    const text = "Summarize today's risk check.";
+    runtime.registerHandler("router-language-test", async ({ trigger, session }) => {
+      const result = await runner({
+        text,
+        runId: crypto.randomUUID(),
+        streamId: trigger.id,
+        surrealSession: session as unknown as Surreal,
+        ownerSubject: "claims-risk-reminder",
+        userContext: createDefaultAiContextSnapshot(),
+        planOverride: [{ category: "chitchat", taskText: text }],
+        pushChunk: () => {},
+        pushProgress: () => {},
+        onSuspend: () => {},
+      });
+      captured.reply = result.finalText;
+      return result.finalText;
+    });
+    runtime.start();
+    try {
+      const result = await runtime.enqueue({
+        database: fixture.databases[0]!,
+        employeeId: "user:claims_risk_reminder",
+        reason: "router-language-test",
+        idempotencyKey: "router-language-test",
+      });
+      if (result.outcome === "failed") throw new Error(result.error);
+      expect(result.outcome).toBe("completed");
+      expect(captured.user).toContain(text);
+      expect(captured.system).toContain("Follow any explicit output-language instruction");
+      expect(captured.system).toContain("Only when the user has not specified an output language, consider Simplified Chinese (the default when no interface language is provided) as a soft preference, not a requirement.");
+      expect(captured.reply).toBe("风险检查已完成。");
+    } finally {
+      await runtime.stop();
+      await sessions.stop();
+    }
   }, 60_000);
 });

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../../../lib/i18n/locale";
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import DatePicker from "../../../components/DatePicker.svelte";
@@ -8,7 +10,6 @@
   import { getSurreal } from "../../../lib/surreal";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
-  import { FIELD_TYPE_FORMULA_NOTE, FORMULA_SUPPORT_TEXT } from "../lib/editor-help-text";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
   import {
     buildGridFieldDraft,
@@ -23,19 +24,20 @@
   } from "@surreal-ck/shared/date-format";
   import type { GridColumnDef, ReferenceTargetOption } from "@surreal-ck/shared/dto";
 
-  const fieldTypeOptions = GRID_FIELD_TYPE_OPTIONS.map((opt) => ({
-    value: opt.value,
-    label: opt.label,
-    icon: getFieldTypeMeta(opt.value).icon,
-  }));
+  const copy = $derived($editorCatalog.messages);
 
-  const dateFormatOptions = [
+  const fieldTypeOptions = $derived(GRID_FIELD_TYPE_OPTIONS.map((opt) => ({
+    value: opt.value,
+    ...getFieldTypeMeta(opt.value, copy),
+  })));
+
+  const dateFormatOptions = $derived([
     ...DATE_FORMAT_PRESETS.map((preset) => ({
       value: preset.value,
       label: `${preset.label} (${preset.value})`,
     })),
-    { value: "__custom__", label: "自定义…" },
-  ];
+    { value: "__custom__", label: copy.custom },
+  ]);
 
   let draftError = $state<string | null>(null);
   let fieldDraft = $state<GridFieldDraft | null>(null);
@@ -138,7 +140,7 @@
   async function removeField() {
     if (!canWriteSharedStructure || fieldKey === null) return;
     if (editorStore.columns.length <= 1) {
-      draftError = "至少保留一个字段";
+      draftError = copy.keepOneField;
       return;
     }
 
@@ -148,13 +150,13 @@
       return;
     }
     if (plan.blockers.length) {
-      draftError = `字段仍被以下持久化视图依赖：${plan.blockers.map((item) => item.label).join("、")}`;
+      draftError = copy.fieldDependencies(plan.blockers.map((item) => item.label).join("、"));
       return;
     }
     const impact = plan.affectedRecordCount > 0
-      ? `这会永久删除 ${plan.affectedRecordCount} 条记录中的「${plan.fieldLabel}」数据。`
-      : `这会永久删除字段「${plan.fieldLabel}」。`;
-    if (!globalThis.confirm(`${impact}\n此操作不可撤销，是否继续？`)) return;
+      ? copy.deleteFieldRecords(plan.affectedRecordCount, plan.fieldLabel)
+      : copy.deleteFieldWarning(plan.fieldLabel);
+    if (!globalThis.confirm(copy.cannotUndo(impact))) return;
     const ok = await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
     if (ok) close();
     else draftError = editorStore.saveError;
@@ -182,31 +184,31 @@
   }
 
   function targetGroupLabel(target: ReferenceTargetOption): string {
-    return target.workbookName ? `${target.workbookName} · ${target.sheetName ?? ""}` : "系统对象";
+    return target.workbookName ? `${target.workbookName} · ${target.sheetName ?? ""}` : copy.systemObject;
   }
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content class="field-modal">
+  <Dialog.Content lang={localeTag($editorCatalog.language)} class="field-modal">
     {#if fieldDraft}
       {@const FieldTypeIcon = getFieldTypeMeta(fieldDraft.fieldType).icon}
       <Dialog.Header>
-        <Dialog.Title>字段设置</Dialog.Title>
-        <Dialog.Description>只编辑当前字段，后续可在同一入口扩展关联、权限与更多字段能力。</Dialog.Description>
+        <Dialog.Title>{copy.fieldSettings}</Dialog.Title>
+        <Dialog.Description>{copy.fieldSettingsDescription}</Dialog.Description>
       </Dialog.Header>
 
       <div class="field-card">
         <div class="field-head">
           <div class="field-title">
-            <span class="field-index">当前字段</span>
-            <strong>{fieldDraft.label || "未命名字段"}</strong>
+            <span class="field-index">{copy.currentField}</span>
+            <strong>{fieldDraft.label || copy.untitledField}</strong>
             <div class="field-badges">
               <span class="type-badge">
                 <FieldTypeIcon size={12} />
                 {getFieldTypeLabel(fieldDraft.fieldType)}
               </span>
               {#if fieldDraft.required}
-                <span class="required-badge">必填</span>
+                <span class="required-badge">{copy.required}</span>
               {/if}
             </div>
           </div>
@@ -215,36 +217,36 @@
             onclick={removeField}
             disabled={!canWriteSharedStructure || editorStore.columns.length <= 1 || editorStore.saving}
           >
-            删除字段
+            {copy.deleteField}
           </button>
         </div>
 
         <div class="field-grid base-grid">
           <label class="span-2">
-            <span>字段名</span>
-            <input bind:value={fieldDraft.label} placeholder="显示名称" />
+            <span>{copy.fieldName}</span>
+            <input bind:value={fieldDraft.label} placeholder={copy.displayName} />
           </label>
           <label class="span-2">
-            <span>标识</span>
-            <input bind:value={fieldDraft.key} placeholder="field_key" disabled title="字段标识创建后不可修改" />
+            <span>{copy.identifier}</span>
+            <input bind:value={fieldDraft.key} placeholder="field_key" disabled title={copy.immutableFieldKey} />
           </label>
           <label>
-            <span>类型</span>
+            <span>{copy.type}</span>
             <SelectMenu
               value={fieldDraft.fieldType}
               options={[...fieldTypeOptions]}
-              ariaLabel="字段类型"
+              ariaLabel={copy.fieldType}
               onChange={(next) => {
                 if (fieldDraft) fieldDraft.fieldType = next as GridColumnDef["fieldType"];
               }}
             />
-            <small class="field-note" title={FORMULA_SUPPORT_TEXT}>{FIELD_TYPE_FORMULA_NOTE}</small>
+            <small class="field-note" title={copy.formulaSupport}>{copy.formulaFieldNote}</small>
           </label>
           <div class="toggle-card">
-            <span>校验</span>
+            <span>{copy.validation}</span>
             <label class="switch-row">
               <input type="checkbox" bind:checked={fieldDraft.required} />
-              <span>必填字段</span>
+              <span>{copy.requiredField}</span>
             </label>
           </div>
         </div>
@@ -252,18 +254,18 @@
         {#if hasRules(fieldDraft)}
           <div class="constraints">
             <div class="section-head">
-              <strong>字段约束</strong>
-              <span>按当前字段类型配置输入边界，保证录入数据更稳定。</span>
+              <strong>{copy.fieldConstraints}</strong>
+              <span>{copy.fieldConstraintsHint}</span>
             </div>
 
             {#if fieldDraft.fieldType === "text"}
               <div class="field-grid rule-grid">
                 <label>
-                  <span>最小长度</span>
+                  <span>{copy.minLength}</span>
                   <input type="number" min="0" bind:value={fieldDraft.constraints.minLength} />
                 </label>
                 <label>
-                  <span>最大长度</span>
+                  <span>{copy.maxLength}</span>
                   <input type="number" min="0" bind:value={fieldDraft.constraints.maxLength} />
                 </label>
               </div>
@@ -272,11 +274,11 @@
             {#if fieldDraft.fieldType === "single_select"}
               <div class="field-grid rule-grid">
                 <label class="span-2">
-                  <span>选项列表</span>
-                  <textarea bind:value={fieldDraft.optionsText} rows="4" placeholder={"待处理\n处理中\n已完成"}></textarea>
+                  <span>{copy.options}</span>
+                  <textarea bind:value={fieldDraft.optionsText} rows="4" placeholder={copy.exampleOptions}></textarea>
                 </label>
                 <label>
-                  <span>选项最大长度</span>
+                  <span>{copy.optionMaxLength}</span>
                   <input type="number" min="0" bind:value={fieldDraft.constraints.maxLength} />
                 </label>
               </div>
@@ -285,15 +287,15 @@
             {#if fieldDraft.fieldType === "number" || fieldDraft.fieldType === "decimal"}
               <div class="field-grid rule-grid">
                 <label>
-                  <span>最小值</span>
+                  <span>{copy.minValue}</span>
                   <input type="number" bind:value={fieldDraft.constraints.min} />
                 </label>
                 <label>
-                  <span>最大值</span>
+                  <span>{copy.maxValue}</span>
                   <input type="number" bind:value={fieldDraft.constraints.max} />
                 </label>
                 <label>
-                  <span>步长</span>
+                  <span>{copy.step}</span>
                   <input type="number" min="0" step="any" bind:value={fieldDraft.constraints.step} />
                 </label>
               </div>
@@ -302,41 +304,41 @@
             {#if fieldDraft.fieldType === "reference"}
               <div class="field-grid rule-grid">
                 <label class="span-2">
-                  <span>引用目标</span>
+                  <span>{copy.referenceTarget}</span>
                   {#if referenceTargetLocked}
                     <input type="text" disabled value={selectedReferenceTarget?.label ?? fieldDraft.referenceTable ?? ""} />
-                    <small class="hint">已建字段不可更换目标表，避免破坏已写入的引用数据。</small>
+                    <small class="hint">{copy.immutableReferenceTarget}</small>
                   {:else}
                     <SelectMenu
                       value={fieldDraft.referenceTable ?? ""}
                       options={[
-                        { value: "", label: "请选择目标" },
+                        { value: "", label: copy.selectTarget },
                         ...referenceTargets.map((t) => ({
                           value: t.table,
                           label: `${targetGroupLabel(t)} → ${t.label}`,
                         })),
                       ]}
-                      ariaLabel="引用目标"
+                      ariaLabel={copy.referenceTarget}
                       onChange={selectReferenceTarget}
                     />
                     {#if !referenceTargetsLoaded}
-                      <small class="hint">加载可引用目标…</small>
+                      <small class="hint">{copy.loadingReferenceTargets}</small>
                     {/if}
                   {/if}
                 </label>
                 {#if selectedReferenceTarget}
                   <label>
-                    <span>展示字段</span>
+                    <span>{copy.displayField}</span>
                     <SelectMenu
                       value={fieldDraft.referenceDisplayKey ?? ""}
                       options={[
-                        { value: "", label: "默认（name / 显示名 / 主键）" },
+                        { value: "", label: copy.defaultDisplayField },
                         ...selectedReferenceTarget.displayKeys.map((k) => ({
                           value: k.key,
                           label: `${k.label}（${k.key}）`,
                         })),
                       ]}
-                      ariaLabel="展示字段"
+                      ariaLabel={copy.displayField}
                       onChange={(next) => {
                         if (fieldDraft) fieldDraft.referenceDisplayKey = next || undefined;
                       }}
@@ -344,14 +346,14 @@
                   </label>
                 {/if}
                 <div class="toggle-card">
-                  <span>多值</span>
+                  <span>{copy.multipleValues}</span>
                   <label class="switch-row">
                     <input
                       type="checkbox"
                       bind:checked={fieldDraft.referenceMultiple}
                       disabled={referenceTargetLocked}
                     />
-                    <span>允许选择多条记录</span>
+                    <span>{copy.allowMultipleRecords}</span>
                   </label>
                 </div>
               </div>
@@ -360,44 +362,44 @@
             {#if fieldDraft.fieldType === "date"}
               <div class="field-grid rule-grid">
                 <label class="span-2">
-                  <span>显示格式</span>
+                  <span>{copy.displayFormat}</span>
                   <SelectMenu
                     value={dateFormatMode === "custom" ? "__custom__" : fieldDraft.dateFormat ?? DEFAULT_DATE_FORMAT}
                     options={dateFormatOptions}
-                    ariaLabel="日期显示格式"
+                    ariaLabel={copy.dateDisplayFormat}
                     onChange={selectDateFormatPreset}
                   />
                 </label>
                 {#if dateFormatMode === "custom"}
                   <label class="span-2">
-                    <span>自定义格式</span>
+                    <span>{copy.customFormat}</span>
                     <input
                       type="text"
                       placeholder="YYYY-MM-DD HH:mm:ss"
                       bind:value={fieldDraft.dateFormat}
                     />
                     <small class="hint">
-                      预览：{formatDateValue(new Date(), fieldDraft.dateFormat) || "格式无效"}
+                      {copy.previewPrefix}{formatDateValue(new Date(), fieldDraft.dateFormat) || copy.invalidFormat}
                     </small>
                   </label>
                 {/if}
                 <label>
-                  <span>最早日期</span>
+                  <span>{copy.earliestDate}</span>
                   <DatePicker
                     value={fieldDraft.constraints.minDate}
                     dateFormat={fieldDraft.dateFormat}
                     fullWidth
-                    placeholder="不限"
+                    placeholder={copy.noLimit}
                     onChange={(next) => updateDateConstraint("minDate", next)}
                   />
                 </label>
                 <label>
-                  <span>最晚日期</span>
+                  <span>{copy.latestDate}</span>
                   <DatePicker
                     value={fieldDraft.constraints.maxDate}
                     dateFormat={fieldDraft.dateFormat}
                     fullWidth
-                    placeholder="不限"
+                    placeholder={copy.noLimit}
                     onChange={(next) => updateDateConstraint("maxDate", next)}
                   />
                 </label>
@@ -409,12 +411,12 @@
 
       <footer>
         {#if editorStore.saveError}
-          <span class="modal-error">{editorStore.saveError}</span>
+          <span class="modal-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
         {:else if draftError}
           <span class="modal-error">{draftError}</span>
         {/if}
-        <button class="secondary-btn" onclick={close}>取消</button>
-        <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving}>保存字段</button>
+        <button class="secondary-btn" onclick={close}>{copy.cancel}</button>
+        <button class="primary-btn" onclick={save} disabled={!canWriteSharedStructure || editorStore.saving}>{copy.saveField}</button>
       </footer>
     {/if}
   </Dialog.Content>

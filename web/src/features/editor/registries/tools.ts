@@ -1,3 +1,4 @@
+import type { EditorLabelKey } from "../../../lib/i18n/editor.zh";
 import type { Component } from "svelte";
 import FieldManagerPanel from "../tool-panels/FieldManagerPanel.svelte";
 import FilterPanel from "../tool-panels/FilterPanel.svelte";
@@ -14,7 +15,7 @@ import { Filter, Users, ArrowDownUp, Sheet } from "@lucide/svelte";
  */
 export type ToolRegistration = {
   id: string;
-  label: string;
+  labelKey: EditorLabelKey;
   icon: Component;
   panelWidth?: number;
   panel?: Component;
@@ -22,10 +23,10 @@ export type ToolRegistration = {
 };
 
 export const toolRegistry: ToolRegistration[] = [
-  { id: "filter", label: "筛选", icon: Filter, panel: FilterPanel, panelWidth: 640 },
-  { id: "group", label: "分组", icon: Users, panel: GroupPanel, panelWidth: 420 },
-  { id: "sort", label: "排序", icon: ArrowDownUp, panel: SortPanel, panelWidth: 520 },
-  { id: "fields", label: "字段管理", icon: Sheet, panel: FieldManagerPanel, panelWidth: 360 },
+  { id: "filter", labelKey: "filter", icon: Filter, panel: FilterPanel, panelWidth: 640 },
+  { id: "group", labelKey: "group", icon: Users, panel: GroupPanel, panelWidth: 420 },
+  { id: "sort", labelKey: "sort", icon: ArrowDownUp, panel: SortPanel, panelWidth: 520 },
+  { id: "fields", labelKey: "fieldManager", icon: Sheet, panel: FieldManagerPanel, panelWidth: 360 },
 ];
 
 export function getTool(id: string): ToolRegistration | undefined {

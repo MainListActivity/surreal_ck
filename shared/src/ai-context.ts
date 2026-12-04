@@ -28,6 +28,7 @@ export type AiSelectedRowContext = {
 } | null;
 
 export type AiContextSnapshot = {
+  uiLocale?: "zh" | "en";
   route: AiRouteContext;
   workbook: AiWorkbookContext;
   sheet: AiSheetContext;
@@ -40,6 +41,7 @@ export type AiContextSnapshot = {
  * 共用同一份合同，避免「入口声称可选、引擎内部却硬性要求全字段」的两张皮。
  */
 export const AiContextSnapshotSchema = z.object({
+  uiLocale: z.enum(["zh", "en"]).optional(),
   route: z.object({
     screen: z.string(),
     dashboardPageId: z.string().optional(),
@@ -111,7 +113,7 @@ export function buildAiContextSnapshot(input: BuildAiContextSnapshotInput): AiCo
   };
 }
 
-export type AiContextForAi = Omit<AiContextSnapshot, "contextHint" | "workbook" | "sheet" | "selectedRow"> & {
+export type AiContextForAi = Omit<AiContextSnapshot, "uiLocale" | "contextHint" | "workbook" | "sheet" | "selectedRow"> & {
   workbook?: NonNullable<AiWorkbookContext>;
   sheet?: NonNullable<AiSheetContext>;
   selectedRow?: NonNullable<AiSelectedRowContext>;

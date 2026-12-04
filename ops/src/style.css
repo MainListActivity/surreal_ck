@@ -13,7 +13,7 @@ button, input { font: inherit; }
 button { cursor: pointer; }
 .shell { max-width: 1440px; margin: 0 auto; padding: 36px 40px 24px; }
 .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
-.section-tabs { display: flex; gap: 8px; margin: 0 0 18px; }
+.section-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 18px; }
 .section-tab { color: #66707c; background: transparent; border: 1px solid #dfe4ea; }
 .section-tab.active { color: #fff; background: #6550c5; border-color: #6550c5; }
 .eyebrow { margin: 0 0 8px; color: #6b55c8; font-size: 11px; letter-spacing: .13em; font-weight: 750; }
@@ -147,3 +147,27 @@ button.primary { padding: 11px 16px; }
 .invite-status-processing { color: #9a6a00; font-weight: 700; }
 .invite-status-failed { color: #b33b45; font-weight: 700; }
 #inv-use-trial, #inv-token-refresh { flex: none; white-space: nowrap; }
+.ops-legal-layout { display: grid; gap: 20px; }
+.ops-legal-panel { min-height: 0; min-width: 0; }
+.ops-legal-panel h3 { font-size: 16px; margin: 10px 0; overflow-wrap: anywhere; }
+.ops-legal-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+.ops-legal-panel fieldset { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.ops-legal-panel legend { padding: 0; margin-bottom: 10px; font-size: 14px; font-weight: 650; }
+.ops-legal-panel .ops-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; color: #4f5965; }
+.ops-check input { width: auto; margin: 2px 0 0; }
+.ops-target-search fieldset, .ops-hold-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.ops-target-search label, .ops-field { display: grid; gap: 5px; font-size: 13px; color: #4f5965; }
+.ops-target-search label { flex: 1 1 160px; }
+.ops-field { margin-top: 8px; }
+.ops-field select { width: 100%; font: inherit; border: 1px solid #d9dee5; border-radius: 10px; padding: 10px; background: #fff; }
+.ops-window { padding: 10px 12px; background: #f5f2ff; border-radius: 10px; font-size: 13px; }
+#hosted-hold, #hosted-clear, #paddle-selection { margin-top: 12px; }
+.ops-table-scroll { overflow-x: auto; margin-top: 8px; }
+.ops-legal-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.ops-legal-table th, .ops-legal-table td { padding: 9px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid #e7ebef; }
+.ops-legal-table th { color: #4f5965; background: #f7f8fa; white-space: nowrap; }
+.ops-legal-table td { overflow-wrap: anywhere; }
+.ops-legal-table code { font-size: 12px; }
+.ops-legal-table button { white-space: nowrap; }
+.ops-overdue { background: #fff0f0; }
+@media (max-width: 900px) { .ops-legal-split { grid-template-columns: 1fr; } }

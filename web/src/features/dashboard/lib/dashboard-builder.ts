@@ -6,6 +6,7 @@ import type {
 } from "@surreal-ck/shared/dto";
 import type { DashboardWidget } from "../../../lib/dashboard-data";
 import { metricLabel, validateDashboardWidgetSpec } from "../../../lib/dashboard-query";
+import { dashboardZh, type DashboardMessages } from "../../../lib/i18n/dashboard.zh";
 
 /** builder 支持的图表类型。table 契约只能由 raw SQL 产生（V1 排除项），故不在列。 */
 export type BuilderChartType = Exclude<DashboardViewType, "table">;
@@ -110,10 +111,14 @@ export function newWidgetId(): string {
 }
 
 /** 草稿落成与 `dashboard_page.widgets[]`（D3-01 DashboardWidget）同口径的 widget。 */
-export function widgetFromDraft(draft: BuilderDraft, ctx: WidgetFromDraftContext): DashboardWidget {
+export function widgetFromDraft(
+  draft: BuilderDraft,
+  ctx: WidgetFromDraftContext,
+  formatMetric = metricLabel,
+): DashboardWidget {
   return {
     id: ctx.existing?.id ?? newWidgetId(),
-    title: draft.title.trim() || autoTitle(draft, ctx.tableLabel),
+    title: draft.title.trim() || autoTitle(draft, ctx.tableLabel, formatMetric),
     viewType: draft.chartType,
     spec: specFromDraft(draft),
     grid: ctx.existing?.grid ?? nextGridPlacement(ctx.widgets.length, draft.chartType),
@@ -150,10 +155,10 @@ export function nextGridPlacement(index: number, chartType: DashboardViewType) {
   };
 }
 
-function autoTitle(draft: BuilderDraft, tableLabel?: string): string {
+function autoTitle(draft: BuilderDraft, tableLabel: string | undefined, formatMetric: typeof metricLabel): string {
   const pieces = [tableLabel ?? draft.baseTable];
   if (draft.chartType !== "kpi" && draft.dimensionField) pieces.push(draft.dimensionField);
-  pieces.push(metricLabel(draft.metricOp, draft.metricField || undefined));
+  pieces.push(formatMetric(draft.metricOp, draft.metricField || undefined));
   return pieces.join(" ");
 }
 
@@ -167,14 +172,14 @@ function filterValueToInput(value: unknown): string {
  * 校验草稿；非法时返回中文错误（builder 显示并禁止保存），合法返回 null。
  * 标识符安全等底线规则委托 D3-02 `validateDashboardWidgetSpec`，与执行路径同一份。
  */
-export function validateBuilderDraft(draft: BuilderDraft): string | null {
-  if (!draft.baseTable) return "请选择数据表";
-  if (draft.metricOp !== "count" && !draft.metricField) return "当前统计方式需要选择字段";
-  if (draft.chartType !== "kpi" && !draft.dimensionField) return "请选择分组字段";
+export function validateBuilderDraft(draft: BuilderDraft, copy: DashboardMessages = dashboardZh): string | null {
+  if (!draft.baseTable) return copy.chooseTable;
+  if (draft.metricOp !== "count" && !draft.metricField) return copy.chooseMetricField;
+  if (draft.chartType !== "kpi" && !draft.dimensionField) return copy.chooseGroupField;
   try {
     validateDashboardWidgetSpec(specFromDraft(draft));
   } catch (err) {
-    return err instanceof Error ? err.message : String(err);
+    return copy === dashboardZh ? (err instanceof Error ? err.message : String(err)) : copy.invalidChart;
   }
   return null;
 }
