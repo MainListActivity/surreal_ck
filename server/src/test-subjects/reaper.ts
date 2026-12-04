@@ -151,8 +151,23 @@ export async function purgeTestWorkspace(
     { wid },
   );
 
-  await deps.dropDatabase(workspace.db_name);
+  await teardownWorkspace(deps, wid, workspace.db_name);
 
+  log("workspace.purged", {
+    slug: workspace.slug,
+    db_name: workspace.db_name,
+    owner_subject: workspace.owner_subject,
+    origin: workspace.test_origin,
+  });
+  return "purged";
+}
+
+export async function teardownWorkspace(
+  deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase">,
+  wid: StringRecordId,
+  dbName: string,
+): Promise<void> {
+  await deps.dropDatabase(dbName);
   for (const [table, field] of WORKSPACE_REFERENCES) {
     if (table === "quota_lifecycle_intent") {
       await deleteIfTableExists(
@@ -166,17 +181,9 @@ export async function purgeTestWorkspace(
     await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $wid;`, { wid });
   }
   for (const [table, field] of DB_NAME_REFERENCES) {
-    await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $dbName;`, { dbName: workspace.db_name });
+    await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $dbName;`, { dbName });
   }
   await deps.systemDb.query(`DELETE workspace WHERE id = $wid;`, { wid });
-
-  log("workspace.purged", {
-    slug: workspace.slug,
-    db_name: workspace.db_name,
-    owner_subject: workspace.owner_subject,
-    origin: workspace.test_origin,
-  });
-  return "purged";
 }
 
 /** 删除一个测试主体：摘除 platform_operator/能力行与残留成员索引，最后删 test_subject 行。 */

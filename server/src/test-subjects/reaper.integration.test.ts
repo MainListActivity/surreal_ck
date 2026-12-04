@@ -8,6 +8,8 @@ import { DateTime, Surreal, jsonify } from "surrealdb";
 import { runTestSubjectReaper } from "./reaper";
 import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { findTestSubject, isActiveTestSubject, isExpiredTestSubject } from "./store";
+import { listPrivacyReminders } from "../db/legal-retention";
+import { sweepHostedWorkspaces } from "../workspaces/hosted-retention";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
@@ -256,5 +258,73 @@ describe("test-subject reaper against real fork SurrealDB", () => {
     expect(rows(await db!.query(`SELECT id FROM quota_subscription_item WHERE subscription = quota_subscription:expired;`))).toHaveLength(0);
     expect(rows(await db!.query(`SELECT id FROM billing_account WHERE account_key = "personal:sub_live";`))).toHaveLength(1);
     expect(rows(await db!.query(`SELECT id FROM quota_subscription WHERE billing_account = billing_account:live;`))).toHaveLength(1);
+  });
+
+  localTest("托管工作区只在完整导出窗口关闭后拆除，可演练并从失败恢复", async () => {
+    await db!.query(`
+      INSERT INTO workspace [
+        { id: workspace:ret_expired, slug: "ret-expired", name: "Expired", db_name: "ws_ret_expired", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_export_handoff_ref: "handoff-1" },
+        { id: workspace:ret_live, slug: "ret-live", name: "Live", db_name: "ws_ret_live", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:01Z", hosted_export_handoff_ref: "handoff-2" },
+        { id: workspace:ret_hold, slug: "ret-hold", name: "Hold", db_name: "ws_ret_hold", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_export_handoff_ref: "handoff-3", hosted_retention_hold: true },
+        { id: workspace:ret_newsub, slug: "ret-newsub", name: "Renewed", db_name: "ws_ret_newsub", owner_subject: "owner", status: "active", hosted_subscription_ended_at: d"2025-01-01T00:00:00Z", hosted_export_handoff_ref: "handoff-4" },
+        { id: workspace:ret_missing, slug: "ret-missing", name: "Missing", db_name: "ws_ret_missing", owner_subject: "owner", status: "active" }
+      ];
+      DEFINE DATABASE ws_ret_expired;
+      DEFINE DATABASE ws_ret_live;
+      INSERT INTO user_workspace_index { workspace: workspace:ret_expired, db_name: "ws_ret_expired", subject: "owner", role: "admin" };
+      CREATE quota_override_revision:ret_expired CONTENT { workspace: workspace:ret_expired, revision: 1, patches: [],
+        customer_reason: "test", operator_reason: "test", created_by_subject: "ops", authorized_capability: "quota.manage",
+        effective_at: d"2025-01-01T00:00:00Z", request_id: "ret-override", correlation_id: "ret-override" };
+      INSERT INTO quota_subscription_item { subscription: quota_subscription:live, workspace: workspace:ret_newsub,
+        plan_revision: quota_plan_revision:trial_v2, effective_from: d"2025-01-01T00:00:00Z", revision: 1,
+        status: "scheduled", correlation_id: "ret-renewal" };
+    `);
+    await expect(db!.query(`UPDATE workspace:ret_missing SET hosted_subscription_ended_at = d"2025-01-01T00:00:00Z";`).collect())
+      .rejects.toThrow("hosted-workspace-export-handoff-required");
+    await expect(db!.query(`UPDATE workspace:ret_missing SET hosted_subscription_ended_at = d"2025-01-01T00:00:00Z", hosted_export_handoff_ref = "  ";`).collect())
+      .rejects.toThrow("hosted_export_handoff_ref");
+    await db!.query(`
+      UPDATE workspace:ret_missing SET hosted_subscription_ended_at = d"2025-01-01T00:00:00Z", hosted_export_handoff_ref = "handoff-5";
+      UPDATE workspace:ret_missing SET hosted_export_handoff_ref = NONE;
+    `);
+    const clock = "2025-01-31T00:00:00Z";
+    const logs: [string, Record<string, unknown>][] = [];
+    const input = {
+      now: new Date(clock), dryRun: true,
+      log: (event: string, fields: Record<string, unknown>) => { logs.push([event, fields]); },
+    };
+    await sweepHostedWorkspaces(deps(clock), input);
+    expect(logs).toEqual([["hosted.dry-run", { count: 1, missingExportHandoff: 1 }]]);
+    expect(rows(await db!.query("SELECT id FROM workspace:ret_expired WHERE hosted_purge_started_at = NONE;"))).toHaveLength(1);
+    await expect(db!.query("DELETE quota_override_revision:ret_expired;").collect()).rejects.toThrow("immutable-control-plane-record:quota_override_revision");
+    await expect(sweepHostedWorkspaces({
+      ...deps(clock), dropDatabase: async () => { throw new Error("transient failure"); },
+    }, { ...input, dryRun: false })).rejects.toThrow("hosted-workspace-purge-failed");
+    expect(rows(await db!.query('SELECT id FROM workspace:ret_expired WHERE hosted_purge_started_at != NONE AND status = "archived";'))).toHaveLength(1);
+    const apply = () => sweepHostedWorkspaces(deps(clock), { ...input, dryRun: false });
+    await apply();
+    await apply();
+    expect(rows(await db!.query("SELECT id FROM workspace:ret_missing WHERE hosted_purge_started_at = NONE;"))).toHaveLength(1);
+    expect(rows(await db!.query(`SELECT id FROM [workspace:ret_live, workspace:ret_hold, workspace:ret_newsub, workspace:ret_expired];`))).toHaveLength(3);
+    expect(rows(await db!.query("SELECT id FROM user_workspace_index WHERE workspace = workspace:ret_expired;"))).toHaveLength(0);
+    expect(rows(await db!.query("SELECT id FROM quota_override_revision:ret_expired;"))).toHaveLength(0);
+    const [catalog] = await db!.query<[{ databases: Record<string, unknown> }]>("INFO FOR NS;");
+    expect(catalog.databases).not.toHaveProperty("ws_ret_expired");
+    expect(catalog.databases).toHaveProperty("ws_ret_live");
+  });
+
+  localTest("隐私登记按接收时间设置到期日，提醒未答复请求以及关联的拒绝申诉", async () => {
+    await db!.query(`
+      CREATE privacy_request:ret_denied SET kind = "access", jurisdiction = "oregon",
+        received_at = d"2025-01-01T00:00:00Z", responded_at = d"2025-01-02T00:00:00Z", decision = "denied";
+      CREATE privacy_request:ret_appeal SET kind = "appeal", jurisdiction = "oregon",
+        received_at = d"2025-01-03T00:00:00Z", original_request = privacy_request:ret_denied;
+      CREATE privacy_request:ret_eea SET kind = "export", jurisdiction = "eea-uk", received_at = d"2025-01-01T00:00:00Z";
+      CREATE privacy_request:ret_new SET kind = "correction", jurisdiction = "oregon", received_at = d"2025-02-10T00:00:00Z";
+    `);
+    expect(await listPrivacyReminders(queryClient(), new Date("2025-02-10T00:00:00Z"))).toEqual([
+      { id: "privacy_request:ret_eea", dueAt: "2025-01-29T00:00:00.000Z", overdue: true },
+      { id: "privacy_request:ret_appeal", dueAt: "2025-02-17T00:00:00.000Z", overdue: false },
+    ]);
   });
 });
