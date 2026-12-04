@@ -1,0 +1,149 @@
+import { expect, mock, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { createRawSnippet } from "svelte";
+import { compile } from "svelte/compiler";
+import { render } from "svelte/server";
+import { buildBrowserTitle } from "../lib/browser-title";
+import { billingEn } from "../lib/i18n/billing.en";
+import { billingZh } from "../lib/i18n/billing.zh";
+import { parseRoute, workspacePath } from "../lib/route";
+import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-billing";
+
+Bun.plugin({
+  name: "workspace-billing-component-test",
+  setup(build) {
+    build.onLoad({ filter: /\/WorkspaceBillingDetails\.svelte$/u }, ({ path }) => ({
+      contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
+      loader: "js",
+    }));
+  },
+});
+const { default: Details } = await import("./WorkspaceBillingDetails.svelte");
+
+const bound = {
+  kind: "ready",
+  billing: {
+    subscription: {
+      planCode: "business_usd_monthly", seats: 7, status: "active", scheduledCancellation: true,
+      currentPeriodStart: "2026-11-28T00:00:00.000Z",
+      currentPeriodEnd: "2026-12-28T00:00:00.000Z",
+      nextBilledAt: "2026-12-26T08:00:00.000Z",
+    },
+    transactions: [
+      { id: "txn_fixture", occurredAt: "2026-12-01T00:00:00.000Z", amountMinor: "1200",
+        taxMinor: "100", currency: "USD", status: "completed" },
+      { id: "txn_jpy", occurredAt: null, amountMinor: "999", taxMinor: "0", currency: "JPY", status: "past_due" },
+      { id: "txn_precise", occurredAt: null, amountMinor: "900719925474099399",
+        taxMinor: "-1", currency: "USD", status: "completed" },
+    ],
+  },
+} satisfies BillingState;
+
+test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币种的交易", () => {
+  const zh = render(Details, { props: { state: bound, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture" } }).body;
+  expect(zh).toContain("订阅与账单");
+  expect(zh).toContain("Business（月付）");
+  expect(zh).toContain("管理付款方式与发票");
+  expect(zh).toContain("已完成");
+
+  const en = render(Details, { props: {
+    state: bound, copy: billingEn, languageTag: "en-US", workspaceName: "Fixture", portalBusy: true,
+  } }).body;
+  expect(en).toContain('lang="en-US"');
+  expect(en).toContain("Business (monthly)");
+  expect(en).toContain("Scheduled cancellation");
+  expect(en).toContain(">Yes<");
+  expect(en).toContain('datetime="2026-12-26T08:00:00.000Z"');
+  expect(en).toContain("$12.00");
+  expect(en).toContain("$1.00");
+  expect(en).toContain("¥999");
+  expect(en).toContain("$9,007,199,254,740,993.99");
+  expect(en).toContain("-$0.01");
+  expect(en).toContain("Past due");
+  expect(en).toMatch(/<button[^>]+disabled[^>]*>\s*Opening Paddle/u);
+  expect(en).not.toContain("查看套餐并升级");
+});
+
+test("未绑定显示套餐说明、营销价格入口及认领插槽，受限时不渲染任何账单操作", () => {
+  const props = {
+    copy: billingEn, languageTag: "en-US", workspaceName: "Fixture",
+    claimEntry: createRawSnippet(() => ({ render: () => "<button>Claim fixture</button>" })),
+  };
+  const empty = render(Details, { props: { ...props, state: {
+    kind: "ready", billing: { subscription: null, transactions: [] },
+  } } }).body;
+  expect(empty).toContain("No paid subscription is linked");
+  expect(empty).toContain('href="https://www.maplayer.top/pricing/"');
+  expect(empty).toContain("Claim fixture");
+  expect(empty).not.toContain("Manage payment methods");
+  expect(empty).not.toContain("<table");
+
+  const forbidden = render(Details, { props: { ...props, state: { kind: "forbidden" } } }).body;
+  expect(forbidden).toContain("Only admins of this workspace");
+  expect(forbidden).not.toContain("Claim fixture");
+  expect(forbidden).not.toContain("View plans and upgrade");
+  expect(forbidden).not.toContain("Manage payment methods");
+});
+
+test("加载和门户失败提供双语提示，空交易不渲染空表格", () => {
+  const props = { copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture" };
+  const loading = render(Details, { props: { ...props, state: { kind: "loading" } } }).body;
+  expect(loading).toContain("正在加载账单");
+  const failure = render(Details, { props: { ...props, state: { kind: "error" } } }).body;
+  expect(failure).toContain('role="alert"');
+  expect(failure).toContain("重试");
+  const portalFailure = render(Details, { props: {
+    ...props, state: { kind: "ready", billing: { ...bound.billing, transactions: [] } }, portalIssue: "portalUnavailable",
+  } }).body;
+  expect(portalFailure).toContain("无法打开 Paddle 客户门户");
+  expect(portalFailure).toContain("暂无此订阅的交易");
+  expect(portalFailure).not.toContain("<table");
+});
+
+test("点击时同步打开窗口并切断 opener，每次使用新会话", async () => {
+  const popup = { opener: {}, location: { replace: mock() }, close: mock(), closed: false };
+  const open = mock(() => popup);
+  const signal = new AbortController().signal;
+  const start = mock(async (slug: string, requestSignal: AbortSignal) => {
+    expect(slug).toBe("acme");
+    expect(requestSignal).toBe(signal);
+    expect(open.mock.calls.length).toBeGreaterThan(0);
+    expect(popup.opener).toBeNull();
+    return { status: 200, url: `https://customer-portal.paddle.com/cpl_fixture?token=${open.mock.calls.length}` };
+  });
+  expect(await openWorkspaceBillingPortal("acme", signal, start, open)).toBeNull();
+  expect(await openWorkspaceBillingPortal("acme", signal, start, open)).toBeNull();
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(popup.location.replace.mock.calls).toEqual([
+    ["https://customer-portal.paddle.com/cpl_fixture?token=1"],
+    ["https://customer-portal.paddle.com/cpl_fixture?token=2"],
+  ]);
+  expect(popup.close).not.toHaveBeenCalled();
+});
+
+test("弹窗被拦截时不创建会话，失败或离开工作区时关闭空白窗口", async () => {
+  const popup = { opener: {}, location: { replace: mock() }, close: mock(), closed: false };
+  const controller = new AbortController();
+  const start = mock(async () => ({ status: 409 }));
+  expect(await openWorkspaceBillingPortal("acme", controller.signal, start, () => null)).toBe("popupBlocked");
+  expect(start).not.toHaveBeenCalled();
+  expect(await openWorkspaceBillingPortal("acme", controller.signal, start, () => popup)).toBe("portalUnavailable");
+  expect(await openWorkspaceBillingPortal("acme", controller.signal, async () => {
+    controller.abort();
+    return { status: 200, url: "https://customer-portal.paddle.com/cpl_fixture?token=fixture" };
+  }, () => popup)).toBeNull();
+  expect(popup.close).toHaveBeenCalledTimes(2);
+  expect(popup.location.replace).not.toHaveBeenCalled();
+});
+
+test("账单深链接及侧栏入口接入当前工作区管理员条件", () => {
+  const route = parseRoute(workspacePath("acme", "billing"));
+  expect(route).toEqual({ kind: "workspace", slug: "acme", page: "billing" });
+  expect(buildBrowserTitle({ route })).toContain("订阅与账单 - acme");
+  expect(buildBrowserTitle({ route, billingPageTitle: billingEn.title })).toContain("Subscription & billing - acme");
+  const sideNav = readFileSync(new URL("../components/SideNav.svelte", import.meta.url), "utf8");
+  expect(sideNav).toMatch(/\{#if canOpenAdminConsole\}\s*<button[^>]+class:active=\{page === "billing"\}[\s\S]*?\$billingCatalog\.messages\.title/u);
+  const shell = readFileSync(new URL("./WorkspaceScreen.svelte", import.meta.url), "utf8");
+  expect(shell).toContain('canOpenAdminConsole && currentWorkspace?.slug === slug');
+  expect(shell).toMatch(/\{:else if page === "billing"\}[\s\S]*?<WorkspaceBillingScreen[\s\S]*?canManage=\{canOpenBilling\}/u);
+});
