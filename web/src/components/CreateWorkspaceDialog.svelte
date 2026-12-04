@@ -4,6 +4,17 @@
   import { refresh } from "../lib/auth";
   import { onMount } from "svelte";
   import { switchWorkspace } from "../lib/switch-workspace.svelte";
+  import { localeTag } from "../lib/i18n/locale";
+  import {
+    issueText,
+    trialExclusion,
+    trialExpiryNotice,
+    trialFormat,
+    trialStartIssue,
+    workspaceCatalog,
+    workspaceError,
+    type WorkspaceIssue,
+  } from "../lib/i18n/workspace";
 
   /** 关闭对话框（取消或成功后）；由父组件控制可见性（父用 {#if} 挂载）。 */
   let { onclose, oncreated }: { onclose?: () => void; oncreated?: () => void } = $props();
@@ -13,6 +24,9 @@
   let preview = $state<{ revision: string; researchRate: number; startedAt: string; endsAt: string; allowance: number; collections: { key: string; label: string }[]; capacity: { label: string; limit: number }[]; reminderHours: number[]; excludes: string[]; expiry: string; fixture: boolean } | null>(null);
   let confirmed = $state(false);
   let loading = $state(true);
+  const copy = $derived($workspaceCatalog.messages);
+  const language = $derived($workspaceCatalog.language);
+  const format = $derived(trialFormat(language));
   // 保存原请求的公开字段，恢复时锁定名称/账户，避免同一幂等键改成另一请求。
   const savedRequest = (() => {
     try {
@@ -28,13 +42,19 @@
   onMount(() => { void loadAccounts(); });
   async function loadAccounts() {
     try {
-      if (!await refresh()) throw new Error("请先登录");
+      if (!await refresh()) {
+        error = { key: "signIn" };
+        return;
+      }
       const res = await api.api["pro-trial"].accounts.$get();
-      if (!res.ok) throw new Error("无法读取试用资格");
+      if (!res.ok) {
+        error = { key: "eligibilityFailed" };
+        return;
+      }
       accounts = await res.json();
       accountKey = savedRequest?.accountKey ?? accounts[0]?.key ?? "";
       if (accountKey) await loadPreview();
-    } catch (e) { error = e instanceof Error ? e.message : "试用暂不可用"; }
+    } catch (e) { error = workspaceError("trialUnavailable", e); }
     finally { loading = false; }
   }
   async function loadPreview() {
@@ -42,15 +62,19 @@
     preview = null; confirmed = false;
     try {
       const res = await api.api["pro-trial"].preview.$get({ query: { accountKey, key: requestKey } });
-      if (!res.ok) throw new Error("试用配置尚未获批或账户没有资格，请稍后重试或联系计费管理员");
+      if (!res.ok) {
+        error = { key: "previewFailed" };
+        return;
+      }
       const offered = await res.json();
       if (accountKey === requestedAccount) preview = offered;
-    } catch (e) { error = e instanceof Error ? e.message : "试用暂不可用"; }
+    } catch (e) { error = workspaceError("trialUnavailable", e); }
   }
   let name = $state(savedRequest?.name ?? "");
   let slug = $state(savedRequest?.slug ?? "");
   let submitting = $state(false);
-  let error = $state<string | null>(null);
+  let error = $state<WorkspaceIssue | null>(null);
+  const errorText = $derived(error ? issueText(error, language, copy) : "");
   /** 非空时表示 workspace 已建但 token scope 没切，展示「重试进入」按钮。 */
   let pendingEnter = $state<string | null>(null);
   let retrying = $state(false);
@@ -94,7 +118,10 @@
     pendingEnter = null;
     submitting = true;
     try {
-      if (!await refresh()) throw new Error("会话已过期，请重新登录");
+      if (!await refresh()) {
+        error = { key: "sessionExpired" };
+        return;
+      }
       const original = { name: name.trim(), slug, accountKey, key: requestKey };
       sessionStorage.setItem("pro-trial-pending-request", JSON.stringify(original));
       requestLocked = true;
@@ -111,11 +138,13 @@
         } else if (code === "trial-offer-changed") {
           await loadPreview();
         }
-        if (res.status === 400 || ("error" in body && typeof body.error === "object" && body.error && "code" in body.error && body.error.code === "trial-slug-conflict")) {
+        if (res.status === 400 || code === "trial-slug-conflict") {
           sessionStorage.removeItem("pro-trial-pending-request");
           requestLocked = false;
         }
-        throw new Error("error" in body && typeof body.error === "object" && body.error && "message" in body.error ? String(body.error.message) : "试用交付未完成，请使用相同名称与标识重试");
+        const detail = "error" in body && typeof body.error === "object" && body.error && "message" in body.error ? String(body.error.message) : undefined;
+        error = trialStartIssue(code, detail);
+        return;
       }
       const result = await res.json();
       pendingEnter = result.slug;
@@ -123,7 +152,7 @@
       sessionStorage.removeItem("pro-trial-pending-request");
       await retryEnter();
     } catch (e) {
-      error = e instanceof Error ? e.message : "试用交付未完成，请重试";
+      error = workspaceError("submissionFailed", e);
     } finally {
       submitting = false;
     }
@@ -138,9 +167,9 @@
         oncreated?.();
         onclose?.();
       } else if (result.reason === "refresh-failed") {
-        error = "会话已过期，请重新登录";
+        error = { key: "sessionExpired" };
       } else {
-        error = result.message ?? "进入失败，请重试";
+        error = { key: "enterFailed", detail: result.message };
       }
     } finally {
       retrying = false;
@@ -149,46 +178,46 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content class="create-workspace">
+  <Dialog.Content class="create-workspace" lang={localeTag(language)} closeLabel={copy.close}>
     <Dialog.Header>
-      <Dialog.Title>显式开始七日 Pro 试用</Dialog.Title>
+      <Dialog.Title>{copy.trialTitle}</Dialog.Title>
     </Dialog.Header>
 
     <form onsubmit={submit}>
-      {#if loading}<p>正在核对试用资格…</p>
-      {:else if accounts.length === 0}<p>仅有资格的计费账户管理员可以启动试用。请联系计费管理员或你的邀请人；普通创建不会启动倒计时。</p>
+      {#if loading}<p>{copy.checkingEligibility}</p>
+      {:else if accounts.length === 0}<p>{copy.notEligible}</p>
       {:else}
-        <label class="field"><span>计费账户</span><select bind:value={accountKey} onchange={() => void loadPreview()} disabled={submitting || requestLocked}>
+        <label class="field"><span>{copy.billingAccount}</span><select bind:value={accountKey} onchange={() => void loadPreview()} disabled={submitting || requestLocked}>
           {#each accounts as account}<option value={account.key}>{account.name}</option>{/each}
         </select></label>
       {/if}
-      {#if requestLocked}<p>正在恢复原启动请求；账户、名称与标识保持原值，重试不会重新计时。</p>{/if}
+      {#if requestLocked}<p>{copy.restoredRequest}</p>{/if}
       {#if preview}
-        <div aria-label="试用范围确认">
-          {#if preview.fixture}<p>内部验收配置，不代表正式商业承诺。</p>{/if}
-          <p>七个自然日（UTC），预计开始 {preview.startedAt}，结束 {preview.endsAt}。实际边界以服务端启动回执为准。</p>
-          <p>Pro 核心内容：{preview.collections.map(c => c.label).join("、")}</p>
-          <p>所有成员共享 {preview.allowance} AI 单位，每次研究最多预留 {preview.researchRate} 单位；打开正文和引用不扣 AI 额度。</p>
-          <p>容量：{preview.capacity.map(c => `${c.label} ${c.limit}`).join("、")}</p>
-          <p>不包含：{preview.excludes.join("、")}</p>
-          <p>{preview.expiry}无需信用卡，不自动转付费。可以按新商业来源转 Plus / Pro / Max。</p>
-          <p>到期前提醒：{preview.reminderHours.join("、")} 小时。语义检索销售范围需另行获批。</p>
-          <label><input type="checkbox" bind:checked={confirmed} disabled={submitting} />我确认范围并主动启动七日试用</label>
+        <div aria-label={copy.trialScope}>
+          {#if preview.fixture}<p>{copy.fixture}</p>{/if}
+          <p>{copy.trialWindow(format.datetime(preview.startedAt), format.datetime(preview.endsAt))}</p>
+          <p>{copy.trialCollections(format.list(preview.collections.map(c => c.label)))}</p>
+          <p>{copy.trialAllowance(format.number(preview.allowance), format.number(preview.researchRate))}</p>
+          <p>{copy.trialCapacity(format.list(preview.capacity.map(c => `${c.label} ${format.number(c.limit)}`)))}</p>
+          <p>{copy.trialExclusions(format.list(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
+          <p>{copy.trialExpiry(trialExpiryNotice(preview.expiry, copy))}</p>
+          <p>{copy.trialReminders(format.list(preview.reminderHours.map(format.number)))}</p>
+          <label><input type="checkbox" bind:checked={confirmed} disabled={submitting} />{copy.confirmScope}</label>
         </div>
       {/if}
       <label class="field">
-        <span>名称</span>
+        <span>{copy.name}</span>
         <input
           type="text"
           bind:value={name}
-          placeholder="例如：运营部"
+          placeholder={copy.nameExample}
           autocomplete="off"
           disabled={submitting || requestLocked}
         />
       </label>
 
       <label class="field">
-        <span>标识（slug）</span>
+        <span>{copy.slug}</span>
         <input
           type="text"
           value={slug}
@@ -200,24 +229,24 @@
           autocomplete="off"
           disabled={submitting || requestLocked}
         />
-        <small>1–40 位小写字母、数字或连字符；用于 URL，创建后不可改</small>
+        <small>{copy.slugHint}</small>
       </label>
 
-      {#if error}
-        <p class="error" role="alert">{error}</p>
+      {#if errorText}
+        <p class="error" role="alert">{errorText}</p>
       {/if}
 
       <div class="actions">
         {#if pendingEnter}
           <button type="button" class="retry" disabled={retrying} onclick={retryEnter}>
-            {retrying ? "进入中…" : "重试进入"}
+            {retrying ? copy.retryingEnter : copy.retryEnter}
           </button>
         {/if}
         <button type="button" class="cancel" disabled={submitting} onclick={() => onclose?.()}>
-          取消
+          {copy.cancel}
         </button>
         <button type="submit" class="confirm" disabled={!canSubmit}>
-          {submitting ? "交付试用中…" : "开始七日 Pro 试用"}
+          {submitting ? copy.starting : copy.start}
         </button>
       </div>
     </form>
