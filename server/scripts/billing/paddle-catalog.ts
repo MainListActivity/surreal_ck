@@ -85,7 +85,7 @@ export const paddleCatalog = [
     plan_code: "pc_support",
     name: "Jiji Workspace Private Cloud Support & Updates",
     description: supportDescription,
-    tax_category: "professional-services",
+    tax_category: "standard",
     prices: [
       price("pc_support_usd_annual", "Annual support (USD)", { currency_code: "USD", amount: "138000" },
         supportDescription, annually),
@@ -99,7 +99,7 @@ export const paddleCatalog = [
     plan_code: "onboarding",
     name: "Jiji Workspace Onboarding Package",
     description: onboardingDescription,
-    tax_category: "implementation-services",
+    tax_category: "standard",
     prices: [
       price("onboarding_usd", "Onboarding (USD)", { currency_code: "USD", amount: "150000" }, onboardingDescription),
       price("onboarding_eur", "Onboarding (EUR)", { currency_code: "EUR", amount: "150000" }, onboardingDescription),
@@ -110,7 +110,7 @@ export const paddleCatalog = [
     plan_code: "consulting_hours",
     name: "Jiji Workspace Consulting & Customization",
     description: consultingDescription,
-    tax_category: "professional-services",
+    tax_category: "standard",
     prices: [
       // §2.1 的小时价乘以 §6 的 10 小时。
       price("consulting_10h_usd", "10 hours (USD)", { currency_code: "USD", amount: "150000" }, consultingDescription),

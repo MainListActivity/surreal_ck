@@ -1,10 +1,10 @@
 # 同步 Paddle 商品目录
 
-目录定义在 `paddle-catalog.ts`，定价以 [PRICING.md](../../../.scratch/pricing/PRICING.md) §2、§3 和 §6 为准。先在 sandbox 预览并验证，再切换到 live。
+目录定义在 `paddle-catalog.ts`，定价以 [PRICING.md](../../../.scratch/pricing/PRICING.md) §2、§3 和 §6 为准。先在 sandbox 预览并验证，再切换到 production。
 
-预付咨询与定制工时包 `consulting_hours` 按专业服务申报，商品税类为 `professional-services`，USD、EUR 和 CNY 三个价格随商品同步。
+预付咨询与定制工时包 `consulting_hours`、年度支持 `pc_support` 和上线包 `onboarding` 应按专业服务申报（`professional-services` / `implementation-services`），但这两个税类需 Paddle 账户审批；获批前暂用 `standard`（决策 D25），获批后改回并重新同步。
 
-从仓库根目录运行。通过进程环境提供 `PADDLE_API_KEY`，配置 `PADDLE_ENVIRONMENT=sandbox` 或 `live`，默认 `sandbox`。密钥需要 `product.read` 和 `price.read` 权限，使用 `--apply` 时还需要 `product.write` 和 `price.write`。
+从仓库根目录运行。通过进程环境提供 `PADDLE_API_KEY`，配置 `PADDLE_ENVIRONMENT=sandbox` 或 `production`（与 server、营销站一致），默认 `sandbox`。密钥需要 `product.read` 和 `price.read` 权限，使用 `--apply` 时还需要 `product.write` 和 `price.write`。
 
 预览同步计划。
 
