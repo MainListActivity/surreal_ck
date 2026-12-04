@@ -1,9 +1,10 @@
+import type { PaddleClaimOutcome } from "@surreal-ck/shared/ops-legal-billing";
 import { RecordId, type DateTime, type StringRecordId, type SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { hostedAnnualSnapshot, parsePaddleEvent } from "./paddle-store";
 
-type ClaimResult = "claimed" | "blocked_by_assignment" | "review_required"
+type ClaimResult = PaddleClaimOutcome
   | "subscription_unavailable" | "transaction_unavailable" | "customer_mismatch" | "already_bound" | "target_unavailable";
 
 async function loadRecordedAnnualPayment(
@@ -65,6 +66,12 @@ export async function claimPaddleSandboxPurchase(db: Pick<SurrealSession, "query
       };
       LET $quotaState = fn::project_paddle_sandbox_quota($billing, $planRevision);
       UPDATE $billing SET quota_state = $quotaState RETURN NONE;
+      IF !$annual {
+        INSERT INTO ops_legal_billing_audit {
+          action: "paddle.claimed", target: $billing, actor_subject: $actorSubject,
+          workspace: $workspace, billing_account: $billingAccount, result: $quotaState
+        };
+      };
       $quotaState;
     };
     RETURN $result;

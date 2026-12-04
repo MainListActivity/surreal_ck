@@ -135,6 +135,7 @@ import { createOpsRunRoutes } from "./routes/ops-run";
 import { createOpsEmployeeRuntimeRoutes } from "./routes/ops-employee-runtime";
 import { createOpsPlatformOperatorsRoutes } from "./routes/ops-platform-operators";
 import { createOpsTestSubjectsRoutes } from "./routes/ops-test-subjects";
+import { createOpsLegalBillingRoutes } from "./routes/ops-legal-billing";
 import { createOpsEndpointProbeTemporaryGrantRoutes } from "./routes/ops-endpoint-probe-temporary-grant";
 import { createOpsSurrealHealthRoutes } from "./routes/ops-surreal-health";
 import type { SurrealHealthExercisePort } from "./ops/surreal-health-exercise";
@@ -597,6 +598,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createOpsRunRoutes({ service: opsRunService }))
     .route("/", createOpsPlatformOperatorsRoutes())
     .route("/", createOpsTestSubjectsRoutes({ workspaceCreator }))
+    .route("/", createOpsLegalBillingRoutes())
     .route("/", createOpsEndpointProbeTemporaryGrantRoutes())
     .route("/", createOpsEmployeeRuntimeRoutes({
       health: options.employeeRuntimeHealth,

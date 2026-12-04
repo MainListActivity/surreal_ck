@@ -88,7 +88,7 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Test bankruptcy lifecycle, distribution and Paddle Billing against the company fork
+      - name: Test bankruptcy lifecycle, distribution, Paddle Billing and legal operations against the company fork
         env:
           RUN_LOCAL_SURREALDB_TESTS: "1"
           LOCAL_SURREAL_URL: ws://127.0.0.1:18000/rpc
@@ -103,6 +103,7 @@ jobs:
           "$SURREAL_BINARY" validate shared/sql/system/056-paddle-hosted-workspace-quota.surql
           "$SURREAL_BINARY" validate shared/sql/system/057-paddle-billing-country.surql
           "$SURREAL_BINARY" validate shared/sql/system/058-paddle-hosted-self-claim.surql
+          "$SURREAL_BINARY" validate shared/sql/system/059-ops-legal-billing.surql
           "$SURREAL_BINARY" validate shared/sql/system/060-delivery-order.surql
           pnpm --filter @surreal-ck/shared exec bun test ./sql/workspace-template/index.test.ts
           export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
@@ -117,7 +118,7 @@ jobs:
           curl -fsS http://127.0.0.1:18000/health >/dev/null
           pnpm --filter @surreal-ck/server exec bun test ./src/db/quota-plan-seed.integration.test.ts \
             ./src/db/meeting-notes.integration.test.ts ./src/billing/paddle-webhook.integration.test.ts ./src/billing/paddle-billing-country.integration.test.ts \
-            ./src/billing/workspace-billing.integration.test.ts \
+            ./src/billing/workspace-billing.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts \
             --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \

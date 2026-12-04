@@ -169,24 +169,28 @@ function expectSuccessful(output: string): void {
   );
 }
 
-async function readMigrations(): Promise<string[]> {
+type SystemMigration = { version: number; sql: string };
+
+async function readMigrations(): Promise<SystemMigration[]> {
   const entries = (await readdir(migrationsDirectoryUrl))
     .filter((entry) => /^\d{3}-.+\.surql$/u.test(entry))
     .sort();
   return await Promise.all(
-    entries.map(async (entry) => await readFile(new URL(entry, migrationsDirectoryUrl), "utf8")),
+    entries.map(async (entry) => ({
+      version: Number(entry.slice(0, 3)),
+      sql: await readFile(new URL(entry, migrationsDirectoryUrl), "utf8"),
+    })),
   );
 }
 
-async function applyPendingMigrations(migrations: string[]): Promise<number> {
+async function applyPendingMigrations(migrations: SystemMigration[]): Promise<number> {
   expectSuccessful(await runSurrealCli("DEFINE TABLE IF NOT EXISTS _system_schema_version SCHEMALESS;"));
   const [versions] = JSON.parse(await runSurrealCli(
     "SELECT VALUE version FROM _system_schema_version:current;",
   )) as [number[]];
   const fromVersion = versions[0] ?? 0;
   let applied = 0;
-  for (const [index, sql] of migrations.entries()) {
-    const version = index + 1;
+  for (const { version, sql } of migrations) {
     if (version <= fromVersion) continue;
     expectSuccessful(await runSurrealCli(sql));
     expectSuccessful(await runSurrealCli(`
@@ -217,8 +221,10 @@ const compiledRule = `{
     "041 放宽能力白名单到 funnel.read：历史项仍通过、未知能力仍拒绝、重复迁移安全",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(59);
-      expect(await applyPendingMigrations(migrations)).toBe(59);
+      expect(migrations).toHaveLength(60);
+      expect(await applyPendingMigrations(migrations)).toBe(60);
+      expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
+        .toEqual([[60]]);
 
       expectSuccessful(await runSurrealCli(`
         CREATE platform_operator:probe CONTENT {
@@ -255,7 +261,7 @@ const compiledRule = `{
       expect(unknown).toMatch(/must conform to|Found 'funnel\.write'/u);
 
       // 重复执行 041 安全：不报错，既有行不被改写或删除。
-      expectSuccessful(await runSurrealCli(migrations[40]!));
+      expectSuccessful(await runSurrealCli(migrations[40]!.sql));
       const rows = await runSurrealCli(
         "SELECT count() AS total FROM platform_operator_capability GROUP ALL;",
       );
@@ -268,7 +274,7 @@ describe("_system native quota schema against local SurrealDB", () => {
     "upgrades existing data, enforces authority invariants, denies database users, and reruns safely",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(59);
+      expect(migrations).toHaveLength(60);
 
       // 001–003 历史夹具来自 3.x 创建的数据库。
       expectSuccessful(await runSurrealCli("ALTER DATABASE COMPATIBILITY 3;"));
@@ -634,7 +640,7 @@ describe("_system platform_secret sealed store against local SurrealDB", () => {
   localSurrealTest(
     "rotation write persists secret row and flexible audit detail (prod 030 schema regression)",
     async () => {
-      expect(await applyPendingMigrations(await readMigrations())).toBe(58);
+      expect(await applyPendingMigrations(await readMigrations())).toBe(59);
       // PlatformSecretStore.put() 的写入形状：UPSERT 密文行 + CREATE 审计事件，
       // detail 为开放元数据对象（031 前 SCHEMAFULL 严格 object 会拒绝
       // detail.verifiedAgainst，导致生产 rotate 端点 500）。

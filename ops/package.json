@@ -7,12 +7,16 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "bun test"
+    "test": "bun test",
+    "typecheck": "tsc -p tsconfig.json"
   },
   "dependencies": {
     "oidc-client-ts": "^3.5.0"
   },
   "devDependencies": {
+    "@surreal-ck/shared": "workspace:*",
+    "bun-types": "^1.3.13",
+    "happy-dom": "^21.0.4",
     "vite": "^8.0.9"
   }
 }
