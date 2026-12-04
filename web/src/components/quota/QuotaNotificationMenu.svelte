@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { AlertTriangle, Bell, Check, RefreshCw } from "@lucide/svelte";
   import type { QuotaInAppNotification } from "@surreal-ck/shared/native-quota";
+  import { shellCatalog } from "../../lib/i18n/shell";
   import {
     loadQuotaNotifications,
     markQuotaNotificationRead,
@@ -23,6 +24,7 @@
   let error = $state("");
   let notifications = $state<readonly QuotaInAppNotification[]>([]);
   const unread = $derived(notifications.filter((item) => item.read_at === null).length);
+  const copy = $derived($shellCatalog.messages);
 
   async function load() {
     if (loading) return;
@@ -64,8 +66,8 @@
     type="button"
     class="icon-btn notify-btn"
     class:active={open}
-    title="配额通知"
-    aria-label={`配额通知${unread > 0 ? `，${unread} 条未读` : ""}`}
+    title={copy.quotaNotifications}
+    aria-label={copy.quotaNotificationsLabel(unread)}
     aria-expanded={open}
     onclick={() => {
       open = !open;
@@ -77,23 +79,23 @@
   </button>
 
   {#if open}
-    <section class="popover" aria-label="配额通知列表">
+    <section class="popover" aria-label={copy.quotaNotificationList}>
       <header>
         <div>
-          <strong>资源通知</strong>
-          <span>{unread} 条未读</span>
+          <strong>{copy.resourceNotifications}</strong>
+          <span>{copy.unreadNotifications(unread)}</span>
         </div>
-        <button type="button" aria-label="刷新通知" onclick={() => void load()}>
+        <button type="button" aria-label={copy.refreshNotifications} onclick={() => void load()}>
           <span class:spinning={loading}><RefreshCw size={13} /></span>
         </button>
       </header>
 
       {#if error}
-        <div class="state error"><AlertTriangle size={15} />{error}</div>
+        <div class="state error"><AlertTriangle size={15} />{$shellCatalog.language === "zh" ? error : copy.quotaNotificationsFailed}</div>
       {:else if loading && notifications.length === 0}
-        <div class="state">正在读取通知…</div>
+        <div class="state">{copy.loadingNotifications}</div>
       {:else if notifications.length === 0}
-        <div class="state"><Check size={15} />暂无配额通知</div>
+        <div class="state"><Check size={15} />{copy.noQuotaNotifications}</div>
       {:else}
         <div class="list">
           {#each notifications as notification (notification.id)}
@@ -105,7 +107,7 @@
               <span class="dot"></span>
               <div>
                 <strong>
-                  {notification.kind === "over_limit" ? "资源已超额" : `用量达到 ${notification.threshold_percent}%`}
+                  {notification.kind === "over_limit" ? copy.overQuota : copy.quotaThreshold(notification.threshold_percent)}
                 </strong>
                 <p>{notification.workspace.name} · {notification.label}</p>
                 <small>
