@@ -6,12 +6,24 @@ check_file() {
 check_image() {
   [[ "$(docker image inspect "$1" --format '{{.Id}}/{{.Os}}/{{.Architecture}}' 2>/dev/null)" == "$2/linux/$architecture" ]]
 }
+archive_config() {
+  # docker save 归档内 manifest.json 必须恰好一个镜像且配置 blob 为预期 digest。
+  python3 - "$1" "$2" <<'PY'
+import json, sys, tarfile
+with tarfile.open(sys.argv[1]) as tar:
+    manifest = json.load(tar.extractfile('manifest.json'))
+    expected = 'blobs/sha256/' + sys.argv[2].removeprefix('sha256:')
+    if len(manifest) != 1 or manifest[0].get('Config') != expected or expected not in tar.getnames():
+        raise SystemExit(1)
+PY
+}
 stage_image() {
   local name="$1" ref="$2" id="$3" archive="$4" tag="sck-local/$1:${3#sha256:}"
   if [[ -n "$archive" ]]; then
-    # 传输哈希先验，加载后验证实现架构与配置 ID。
-    check_file "$state/artifacts/$name.tar" "$archive"
+    # 传输哈希先验，再核对归档绑定的配置 digest；加载后验证实际镜像 ID 与架构。
     if ! check_image "$id" "$id"; then
+      check_file "$state/artifacts/$name.tar" "$archive"
+      archive_config "$state/artifacts/$name.tar" "$id"
       docker image load --input "$state/artifacts/$name.tar" >/dev/null
     fi
   else
@@ -23,6 +35,30 @@ stage_image() {
   fi
   check_image "$id" "$id"
   docker tag "$id" "$tag"
+}
+
+render_secret_files() {
+  local key
+  printf 'SURREAL_USER=root\nSURREAL_PASS=%s\n' "$(cat "$state/db-password")" > "$state/surrealdb.env"
+  {
+    printf 'SURREAL_ROOT_PASS=%s\n' "$(cat "$state/db-password")"
+    printf 'CONTENT_PUBLISHER_SECRET=%s\n' "$(cat "$state/publisher-key")"
+    printf 'PLATFORM_SECRET_KEY=%s\n' "$(cat "$state/platform-key")"
+    printf 'AI_DELIVERY_KEY=%s\n' "$(cat "$state/delivery-key")"
+    printf 'MEETING_SFU_SECRET=%s\n' "$(cat "$state/sfu-secret")"
+    printf 'TURN_SHARED_SECRET=%s\n' "$(cat "$state/turn-secret")"
+    printf 'MEETING_ROSTER_PEPPER=%s\n' "$(cat "$state/roster-pepper")"
+    printf 'MEETING_EVIDENCE_MASTER_KEY=%s\n' "$(cat "$state/evidence-key")"
+    printf 'IDP_HOOK_SECRET=%s\n' "$(cat "$state/hook-secret")"
+    printf 'OIDC_CLIENT_SECRET=%s\n' "$(cat "$state/oidc-client-secret")"
+  } > "$state/server-secrets.env"
+  printf 'LIVEKIT_KEYS=sck-byoc-sfu: %s\n' "$(cat "$state/sfu-secret")" > "$state/livekit.env"
+  { cat "$state/turnserver.base.conf"; printf 'static-auth-secret=%s\n' "$(cat "$state/turn-secret")"; } > "$state/turnserver.conf"
+  # 容器内非 root 进程只需读取各自配置；目录本身仍为 0700。
+  chmod 0644 "$state/livekit.yaml" "$state/turnserver.conf" "$state/Caddyfile"
+  for key in sck-byoc-backup.service sck-byoc-backup.timer; do
+    install -m 0644 "$state/$key" "/etc/systemd/system/$key"
+  done
 }
 
 compose_images_match() {
@@ -60,7 +96,6 @@ PY
   make_secret publisher-key
   make_secret platform-key
   make_secret delivery-key
-  make_secret sfu-key
   make_secret sfu-secret
   make_secret turn-secret
   make_secret roster-pepper

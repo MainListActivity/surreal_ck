@@ -25,9 +25,13 @@ const planSchema = z.strictObject({
   tls: z.enum(["public", "internal"]).default("public"),
   archiveImages: z.array(z.enum(["server", "surrealdb", "caddy", "livekit", "turn"])).default([]),
   minimumFreeGiB: z.number().int().min(12).default(80),
+  // 客户私有 DNS 下的域名解析，写入各容器 /etc/hosts。
+  hostAliases: z.record(domain, z.string().refine(value => isIP(value) === 4)).default({}),
   backup: z.strictObject({
     destination: z.string().regex(/^[a-zA-Z0-9_-]+:[a-zA-Z0-9_/-]+$/u),
     hourUtc: z.number().int().min(0).max(23).default(3),
+    rcloneConfigFile: z.string().min(1),
+    recipientFile: z.string().min(1),
   }),
 });
 
@@ -51,8 +55,8 @@ const releaseSchema = z.strictObject({
   oidc: z.strictObject({
     issuer,
     audience: plainValue,
-    publicClientId: plainValue,
-    confidentialClientId: plainValue,
+    // Web 的授权码经 server /api/auth/token 以同一 confidential client 兑换。
+    clientId: plainValue,
     caPem: z.string().max(16_384).optional(),
   }),
   licensePublicKey: z.string().max(2048),
@@ -78,7 +82,7 @@ export function sha256(data: Uint8Array | string): string {
 export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
   try {
     const release = releaseSchema.parse(verifySelfHostedEnvelope(envelope, key));
-    if (release.appDomain === release.signalDomain || release.oidc.publicClientId === release.oidc.confidentialClientId) throw new Error();
+    if (release.appDomain === release.signalDomain) throw new Error();
     for (const image of Object.values(release.images)) {
       const manifest = Buffer.from(image.manifest, "base64url");
       const descriptor = z.object({ schemaVersion: z.literal(2), config: z.object({ digest }), layers: z.array(z.object({ digest })) });
@@ -116,5 +120,12 @@ export async function readBundle(planFile: string, releaseKeyFile: string, order
   } catch {
     throw new DeliveryError("许可证签名或 license_id 与本单不匹配。");
   }
-  return { plan, release, license, directory };
+  const backup = {
+    rcloneConfig: await Bun.file(resolve(dirname(planFile), plan.backup.rcloneConfigFile)).text(),
+    recipientPem: await Bun.file(resolve(dirname(planFile), plan.backup.recipientFile)).text(),
+  };
+  if (!backup.rcloneConfig.trim() || backup.rcloneConfig.length > 32_768 || !/^-----BEGIN CERTIFICATE-----/u.test(backup.recipientPem.trim())) {
+    throw new DeliveryError("备份 rclone 配置或接收方证书无效。");
+  }
+  return { plan, release, license, directory, backup };
 }

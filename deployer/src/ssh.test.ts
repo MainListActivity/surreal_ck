@@ -55,7 +55,7 @@ test("上一跳输出的任意内容不会出现在审计或异常里", async ()
   expect(execution).toEqual({ result: "command-failed" });
   await expect(runSsh({ target, step: "host-preflight", script: "", parse: parsePreflight, audit }, async () => (
     { result: "completed", output: `SCK_PREFLIGHT_V1 reject ${sensitive}\n` }
-  ))).rejects.toThrow(/^远端响应不符合交付协议。$/u);
+  ))).rejects.toThrow(/^步骤 host-preflight。远端响应不符合交付协议。$/u);
   expect(JSON.stringify(audit)).not.toContain(sensitive);
   expect(audit).toHaveLength(1);
   expect(audit[0]?.result).toBe("invalid-output");

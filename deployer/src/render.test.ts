@@ -1,0 +1,50 @@
+import { expect, test } from "bun:test";
+import { imageNames } from "./bundle";
+import { deploymentBinding, hostPrelude, installPrelude, localTag, type Deployment } from "./render";
+
+const hex = (n: number) => `sha256:${String(n).repeat(64).slice(0, 64)}`;
+const images = Object.fromEntries(imageNames.map((name, i) => [name, {
+  repository: `ghcr.io/example/${name}`, manifest: "", manifestDigest: hex(i + 1), configDigest: hex(i + 5),
+  ...(name === "server" ? { archiveDigest: hex(9) } : {}),
+}]));
+const deployment = {
+  orderId: "order-1",
+  plan: {
+    licenseId: "lic-1", publicIPv4: "203.0.113.7", region: "global", tls: "internal", archiveImages: ["server"],
+    hostAliases: { "o.idp.example": "203.0.113.9" }, backup: { destination: "remote:sck", hourUtc: 4 },
+  },
+  release: {
+    architecture: "amd64", appDomain: "app.example", signalDomain: "signal.example", webDigest: hex(8),
+    licensePublicKey: "PUBLIC", images,
+    oidc: { issuer: "https://o.idp.example/t/acme", audience: "sck", clientId: "client-1" },
+  },
+  license: "{}",
+  backup: { rcloneConfig: "[remote]\ntype = local\n", recipientPem: "-----BEGIN CERTIFICATE-----" },
+  identity: {
+    administrator: { subject: "user-1", email: "a@example.com", name: "Admin", slug: "acme" },
+    clientSecret: "CLIENT-SECRET-VALUE", activationUrl: "https://o.idp.example/activate-account?token=ACTIVATION", hookSecret: "H".repeat(40),
+  },
+} as unknown as Deployment;
+
+test("安装前缀按 manifest digest 拉取、按配置 digest 标记，归档镜像绑定归档哈希", () => {
+  const prelude = installPrelude(deployment);
+  expect(prelude).toContain(`stage_image server 'ghcr.io/example/server@${hex(1)}' ${hex(5)} '${hex(9)}'`);
+  expect(prelude).toContain(`stage_image surrealdb 'ghcr.io/example/surrealdb@${hex(2)}' ${hex(6)} ''`);
+  expect(prelude).toContain(`binding='${deploymentBinding(deployment)}'`);
+  const compose = Buffer.from(/put_file 'compose\.json' '([^']+)'/u.exec(prelude)?.[1] ?? "", "base64").toString();
+  expect(JSON.parse(compose).services.server.image).toBe(localTag("server", hex(5)));
+  expect(compose).toContain("o.idp.example:203.0.113.9");
+  // 激活链接只交给运营方，不进入客户主机。
+  expect(prelude).not.toContain("ACTIVATION");
+});
+
+test("主机准备前缀与审计面不含任何凭证", () => {
+  const prelude = hostPrelude(deployment);
+  expect(deploymentBinding(deployment)).toMatch(/^[a-f0-9]{64}$/u);
+  for (const secret of ["CLIENT-SECRET-VALUE", "ACTIVATION", "H".repeat(40)]) expect(prelude).not.toContain(secret);
+});
+
+test("缺少归档 digest 的归档镜像拒绝渲染", () => {
+  const broken = { ...deployment, plan: { ...deployment.plan, archiveImages: ["caddy"] } } as unknown as Deployment;
+  expect(() => installPrelude(broken)).toThrow();
+});

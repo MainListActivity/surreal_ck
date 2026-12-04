@@ -31,6 +31,9 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
   install -m 0644 "$state/docker.asc" /etc/apt/keyrings/sck-docker.asc
   printf 'deb [arch=%s signed-by=/etc/apt/keyrings/sck-docker.asc] %s/linux/%s %s stable\n' \
     "$(dpkg --print-architecture)" "$mirror" "$ID" "$VERSION_CODENAME" > /etc/apt/sources.list.d/sck-docker.list
+  # 经典镜像存储下 image ID 等于配置 digest，装载核验依赖这一点。
+  install -d -m 0755 /etc/docker
+  [[ -e /etc/docker/daemon.json ]] || printf '{"features":{"containerd-snapshotter":false}}\n' > /etc/docker/daemon.json
   apt update
   apt install -y --no-install-recommends docker-ce docker-ce-cli containerd.io docker-compose-plugin
 fi
@@ -40,6 +43,8 @@ if ! command -v rclone >/dev/null || ! command -v jq >/dev/null || ! command -v 
 fi
 systemctl enable --now docker >/dev/null 2>&1
 docker info --format '{{.ServerVersion}}' >/dev/null
+# 既有 Docker 使用 containerd 镜像存储时 image ID 不是配置 digest，拒绝而不改动客户现有引擎。
+[[ "$(docker info --format '{{json .DriverStatus}}')" != *io.containerd.snapshotter* ]] || { printf 'SCK_HOST_V1 reject containerd-store\n'; exit 0; }
 install -d -m 0700 "$state/artifacts"
 make_secret hook-secret
 printf 'SCK_HOST_V1 prepared\n'

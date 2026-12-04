@@ -1,6 +1,8 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { preProvisionedIdentity } from "./identity";
+import { deliver } from "./install";
 import { finishRevocation, isRevoked, loadOrder, parseEndpoint, prepareOrder } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
 import { DeliveryError, runSsh } from "./ssh";
@@ -12,6 +14,7 @@ const help = `自部署版 SSH 交付准备
 
 pnpm --filter deployer deliver --order ID --host HOST --user USER --known-hosts PATH [--port 22] --prepare-key
 pnpm --filter deployer deliver --order ID --host HOST --preflight
+pnpm --filter deployer deliver --order ID --host HOST --install --plan PLAN --release-key PEM --identity HANDOFF
 pnpm --filter deployer deliver --order ID --host HOST --revoke-key
 
 通用选项为 --state-dir PATH 和 --format human|json。
@@ -33,6 +36,10 @@ try {
       "prepare-key": { type: "boolean" },
       preflight: { type: "boolean" },
       "revoke-key": { type: "boolean" },
+      install: { type: "boolean" },
+      plan: { type: "string" },
+      "release-key": { type: "string" },
+      identity: { type: "string" },
       help: { type: "boolean" },
     },
   });
@@ -46,7 +53,7 @@ try {
   const id = values.order;
   const host = values.host;
   const base = values["state-dir"] ?? join(homedir(), ".local", "state", "surreal-ck", "deployer");
-  const operations = [values["prepare-key"], values.preflight, values["revoke-key"]].filter(Boolean);
+  const operations = [values["prepare-key"], values.preflight, values.install, values["revoke-key"]].filter(Boolean);
   if (!id || !host || operations.length !== 1) {
     throw new DeliveryError("请指定 --order、--host 和恰好一个操作。使用 --help 查看用法。");
   }
@@ -72,6 +79,14 @@ try {
         ? `订单 ${id} 主机预检通过（${result.os} ${result.version} · ${result.arch}）。`
         : `订单 ${id} 主机未通过预检。${result.reason}`);
       if (result.status === "rejected") process.exitCode = 1;
+    } else if (values.install) {
+      if (revoked) throw new DeliveryError("该订单公钥已吊销。");
+      if (!values.plan || !values["release-key"] || !values.identity) throw new DeliveryError("安装需要 --plan、--release-key 和 --identity。");
+      const report = await deliver({
+        order, orderId: id, planFile: values.plan, releaseKeyFile: values["release-key"],
+        identity: preProvisionedIdentity(values.identity), audit,
+      });
+      console.log(json ? JSON.stringify({ ...report, audit }) : `订单 ${id} 安装完成：${report.appUrl}\n首个管理员激活链接已写入 ${report.handoff.reference}，请经受控渠道交接。\n备份目标 ${report.backup.destination}，每日 ${report.backup.scheduleUtc} UTC。`);
     } else {
       if (!revoked) {
         await runSsh({
