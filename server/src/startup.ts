@@ -19,6 +19,7 @@ import { retryAtomicConflict } from "./db/atomic-conflict-retry";
 import { startReconcileLoop, type ReconcileLoopHandle } from "./db/reconciler";
 import { startNativeMeetingGc } from "./db/native-meeting-gc";
 import { startLegalRetention } from "./db/legal-retention";
+import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
 import { createIdpAdminClientFromEnv, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
@@ -113,6 +114,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const host = deps.host ?? env.HOST;
   const port = deps.port ?? env.PORT;
   const envName = deps.envName ?? env.NODE_ENV;
+  const selfHosted = env.DEPLOYMENT_MODE === "self-host";
+  if (selfHosted) await assertSelfHostedLicense();
   const backgroundWorkers = deps.backgroundWorkers ?? env.SERVER_BACKGROUND_WORKERS === "on";
   const shutdownDrainMs = deps.shutdownDrainMs ?? env.SERVER_SHUTDOWN_DRAIN_MS;
   const probeNativeQuota = deps.probeNativeQuotaHttp
@@ -164,8 +167,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       Bun.serve(options as Parameters<typeof Bun.serve>[0]));
   const startReconcile = deps.startReconcileLoop ?? startReconcileLoop;
   const startFunnel = deps.startFunnelLoop
-    ?? (envName === "test" ? () => ({ stop() {} }) : startFunnelLoop);
-  const startPaddleReconciliation = deps.startPaddleReconciliation ?? (() => envName === "test" ? undefined
+    ?? (envName === "test" || selfHosted ? () => ({ stop() {} }) : startFunnelLoop);
+  const startPaddleReconciliation = deps.startPaddleReconciliation ?? (() => envName === "test" || selfHosted ? undefined
     : startPaddleReconciliationLoop({
       environment: env.PADDLE_ENVIRONMENT,
       apiKey: env.PADDLE_API_KEY,
@@ -182,7 +185,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const startOffice = deps.startOfficeReconciler
     ?? (envName === "test" ? () => ({ async stop() {} }) : startOfficeReconciler);
   const startReaper = deps.startTestSubjectReaper
-    ?? (envName === "test" ? () => ({ stop() {} }) : () => {
+    ?? (envName === "test" || selfHosted ? () => ({ stop() {} }) : () => {
         // 测试主体清理心跳：每轮扫到期 workspace/test_subject，失败只告警。
         const intervalMs = env.TEST_SUBJECT_REAPER_INTERVAL_SEC * 1000;
         let stopped = false;
@@ -302,7 +305,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
 
-  const legalRetention = envName !== "test" && backgroundWorkers ? startLegalRetention() : undefined;
+  const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;

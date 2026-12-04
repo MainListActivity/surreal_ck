@@ -6,10 +6,13 @@ import type { ProductQuotaRule } from "./control-plane";
  * the policy compiler.
  */
 export function commercialProductRules(limits: {
-  tables: number;
-  fields: number;
-  records: number;
+  tables: number | "unlimited";
+  fields: number | "unlimited";
+  records: number | "unlimited";
 }): ProductQuotaRule[] {
+  const limit = (value: number | "unlimited"): ProductQuotaRule["limit"] => value === "unlimited"
+    ? { kind: "unlimited" }
+    : { kind: "finite", value };
   return [
     {
       rule_key: "fallback-table",
@@ -22,7 +25,7 @@ export function commercialProductRules(limits: {
       rule_key: "entity-tables",
       resource: "table",
       selector: { kind: "regex", value: "^ent_" },
-      limit: { kind: "finite", value: limits.tables },
+      limit: limit(limits.tables),
       customer_label: "实体数据表数",
     },
     {
@@ -36,7 +39,7 @@ export function commercialProductRules(limits: {
       rule_key: "entity-fields",
       resource: "field",
       selector: { kind: "regex", value: "^ent_" },
-      limit: { kind: "finite", value: limits.fields },
+      limit: limit(limits.fields),
       customer_label: "每张实体表字段数",
     },
     {
@@ -57,7 +60,7 @@ export function commercialProductRules(limits: {
       rule_key: "entity-records",
       resource: "record",
       selector: { kind: "regex", value: "^ent_" },
-      limit: { kind: "finite", value: limits.records },
+      limit: limit(limits.records),
       customer_label: "每张实体表记录数",
     },
     {
