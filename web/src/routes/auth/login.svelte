@@ -1,7 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import Logo from "../../components/Logo.svelte";
+  import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
   import { createAccountSwitchUrl, handleCallback, login } from "../../lib/auth";
+  import { localeTag } from "../../lib/i18n/locale";
+  import { shellCatalog, signInErrorText } from "../../lib/i18n/shell";
 
   const query = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
   const signedOut = query.get("signedOut") === "1";
@@ -13,6 +16,8 @@
   let error = $state<string | null>(null);
   let slow = $state(false);
   let switchUrl = $state<string | null>(null);
+  const copy = $derived($shellCatalog.messages);
+  const language = $derived($shellCatalog.language);
 
   function callbackErrorMessage(value: unknown): string {
     return value instanceof Error ? value.message : String(value);
@@ -79,42 +84,43 @@
 
 {#snippet privateWindowLogin()}
   <label class="private-login">
-    在新的无痕窗口打开此链接，登录另一个账号。
+    {copy.privateWindowHint}
     <input type="url" value={privateLoginUrl} readonly onclick={(event) => event.currentTarget.select()} />
   </label>
 {/snippet}
 
-<main class="auth-page">
+<main class="auth-page" lang={localeTag(language)}>
+  <div class="language"><WorkspaceLanguagePicker /></div>
   {#if switchUrl}
     <section class="switch-panel">
-      <h1>切换账号</h1>
-      <iframe title="登录另一个吉吉账号" use:mountIsolatedLogin={switchUrl} onload={finishAccountSwitch}></iframe>
+      <h1>{copy.accountSwitch}</h1>
+      <iframe title={copy.accountSwitchFrame} use:mountIsolatedLogin={switchUrl} onload={finishAccountSwitch}></iframe>
       <details>
-        <summary>使用无痕窗口登录</summary>
+        <summary>{copy.privateWindow}</summary>
         {@render privateWindowLogin()}
       </details>
     </section>
   {:else}
     <section class="auth-panel" aria-live="polite">
-      <div class="brand"><Logo /></div>
+      <div class="brand"><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></div>
       {#if error}
-        <h1>登录失败</h1>
-        <p class="message">{error}</p>
-        <button type="button" onclick={startLogin}>重试</button>
+        <h1>{copy.loginFailed}</h1>
+        <p class="message">{signInErrorText(error, language, copy)}</p>
+        <button type="button" onclick={startLogin}>{copy.retry}</button>
         {#if switchingAccount}{@render privateWindowLogin()}{/if}
       {:else if signedOut}
-        <h1>已退出登录</h1>
-        <button type="button" onclick={startLogin}>重新登录</button>
-        <p class="message"><a href="/auth/login?switchAccount=1">使用其他账号</a></p>
+        <h1>{copy.signedOut}</h1>
+        <button type="button" onclick={startLogin}>{copy.signInAgain}</button>
+        <p class="message"><a href="/auth/login?switchAccount=1">{copy.otherAccount}</a></p>
       {:else if switchingAccount && !supportsIsolatedLogin}
-        <h1>切换账号</h1>
+        <h1>{copy.accountSwitch}</h1>
         {@render privateWindowLogin()}
       {:else}
         <span class="spinner" aria-hidden="true"></span>
-        <h1>正在前往安全登录…</h1>
+        <h1>{copy.redirecting}</h1>
         {#if slow}
-          <p class="message">跳转时间比预期更长。若页面一直停在这里，请重试。</p>
-          <button type="button" onclick={startLogin}>重试</button>
+          <p class="message">{copy.redirectSlow}</p>
+          <button type="button" onclick={startLogin}>{copy.retry}</button>
         {/if}
       {/if}
     </section>
@@ -122,6 +128,11 @@
 </main>
 
 <style>
+  .language {
+    position: absolute;
+    inset: 16px 16px auto auto;
+  }
+
   .auth-page {
     min-height: 100vh;
     display: grid;

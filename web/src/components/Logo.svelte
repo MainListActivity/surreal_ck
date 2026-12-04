@@ -1,6 +1,12 @@
 <script lang="ts">
   // 吉吉品牌标识：背影猫面对数据墙 +「吉吉 / WORKSPACE」字标。
-  let { size = "md" }: { size?: "sm" | "md" } = $props();
+  import { shellZh } from "../lib/i18n/shell.zh";
+
+  let {
+    size = "md",
+    brand = shellZh.brand,
+    descriptor = shellZh.brandDescriptor,
+  }: { size?: "sm" | "md"; brand?: string; descriptor?: string } = $props();
 
   const mark = $derived(size === "sm" ? 30 : 38);
   const title = $derived(size === "sm" ? 18 : 22);
@@ -15,7 +21,7 @@
   });
 </script>
 
-<span class="lockup" aria-label="吉吉">
+<span class="lockup" aria-label={brand}>
   <svg class="mark" width={mark} height={mark} viewBox="0 0 64 64" aria-hidden="true">
     <rect width="64" height="64" rx="15" fill="#161513" />
     {#each cells as cell}
@@ -27,8 +33,8 @@
     <path class="tail" d="M41 56.6C48 57.6 52 55 52.5 50.5C52.8 48 51.6 46.4 50 46" />
   </svg>
   <span class="words">
-    <span class="name" style={`font-size:${title}px`}>吉吉</span>
-    <span class="sub">Workspace</span>
+    <span class="name" style={`font-size:${title}px`}>{brand}</span>
+    <span class="sub">{descriptor}</span>
   </span>
 </span>
 

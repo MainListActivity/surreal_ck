@@ -1,0 +1,16 @@
+import { expect, test } from "bun:test";
+import { signInErrorText } from "./shell";
+import { shellEn } from "./shell.en";
+import { shellZh } from "./shell.zh";
+
+test("登录壳保留中文错误原文；英文只显示通用的重试提示", () => {
+  expect(signInErrorText("授权已过期", "zh", shellZh)).toBe("授权已过期");
+  expect(signInErrorText("授权已过期", "en", shellEn)).toBe("Could not sign in. Please try again.");
+});
+
+test("侧栏通知保留中文标点和数量，英文随未读数更新", () => {
+  expect(shellZh.quotaNotificationsLabel(0)).toBe("配额通知");
+  expect(shellZh.quotaNotificationsLabel(2)).toBe("配额通知，2 条未读");
+  expect(shellZh.unreadNotifications(0)).toBe("0 条未读");
+  expect(shellEn.quotaNotificationsLabel(2)).toBe("Quota notifications, 2 unread");
+});
