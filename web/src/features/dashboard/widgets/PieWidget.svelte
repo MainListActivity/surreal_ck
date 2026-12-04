@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { dashboardCatalog } from "../../../lib/i18n/dashboard";
   import { PieChart } from "layerchart";
   import type { DashboardNormalizedResult } from "@surreal-ck/shared/dto";
   import { CHART_PALETTE, toPieChartModel } from "./model";
 
   let { result }: { title: string; result?: DashboardNormalizedResult; displaySpec?: Record<string, unknown> } = $props();
 
-  const model = $derived(toPieChartModel(result));
+  const model = $derived(toPieChartModel(result, $dashboardCatalog.messages.noData));
   const palette = CHART_PALETTE;
 </script>
 
@@ -27,7 +28,7 @@
         height={220}
       />
     </div>
-    <ul class="legend" aria-label="饼图占比">
+    <ul class="legend" aria-label={$dashboardCatalog.messages.pieChartBreakdown}>
       {#each model.rows as row}
         <li>
           <span>{row.label}</span>

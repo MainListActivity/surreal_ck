@@ -92,6 +92,8 @@ export function createEvidenceRegistry(limit: number): ResearchEvidenceRegistry 
 
 export type ResearchPromptInput = {
   question: string;
+  originalRequest?: string;
+  languageGuidance?: string;
   registry: ResearchEvidenceRegistry;
   corpusAvailability: CorpusAvailability;
 };
@@ -126,8 +128,12 @@ export function buildResearchPrompt(input: ResearchPromptInput): string {
     ...(priv.length === 0 ? ["（无）"] : priv.map((entry) => `[${entry.handle}] ${entry.title}：${entry.quote}`)),
     "",
     `【问题】${input.question}`,
+    ...(input.originalRequest && input.originalRequest !== input.question
+      ? ["Original user request (context and output-language instructions only):", input.originalRequest]
+      : []),
     "",
-    "请用简体中文回答：先给结论，再逐点说明依据（每点标注句柄编号），最后列出证据缺口。回答中引用只允许出现已列出的句柄编号。",
+    "先给结论，再逐点说明依据（每点标注句柄编号），最后列出证据缺口。回答中引用只允许出现已列出的句柄编号。",
+    ...(input.languageGuidance ? [input.languageGuidance] : []),
   ];
   return lines.join("\n");
 }

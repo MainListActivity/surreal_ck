@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { homeZh } from "../lib/i18n/home.zh";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -21,7 +22,8 @@ describe("首次价值04补缺 · 成员邀请产品路径", () => {
     expect(home).toContain('import InviteMemberDialog from "../components/InviteMemberDialog.svelte";');
     expect(home).toContain("const canInviteMembers = $derived(isWorkspaceAdmin())");
     expect(home).toMatch(/\{#if canInviteMembers\}\s*<button[^>]*class="invite-btn"/);
-    expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}[^>]*>[\s\S]*?邀请协作者[\s\S]*?\{:else\}\s*<[^>]*>仅工作区管理员可邀请协作者/);
+    expect(home).toMatch(/class="invite-btn"[^>]*onclick=\{\(\) => \(inviteOpen = true\)\}[^>]*>[\s\S]*?\{copy\.invite\}[\s\S]*?\{:else\}\s*<[^>]*>\{copy\.inviteAdminOnly\}/);
+    expect([homeZh.invite, homeZh.inviteAdminOnly]).toEqual(["邀请协作者", "仅工作区管理员可邀请协作者"]);
     expect(home).toMatch(/\{#if inviteOpen\}\s*<InviteMemberDialog onclose=\{\(\) => \(inviteOpen = false\)\} \/>\s*\{\/if\}/);
     // 邀请按钮不得再绑到工作区切换器
     const inviteBtn = home.match(/<button[^>]*class="invite-btn"[\s\S]*?<\/button>/)?.[0] ?? "";
@@ -48,10 +50,10 @@ describe("首次价值04补缺 · 顶栏权限徽标", () => {
 
     expect(topbar).toContain("editorAccessLevel");
     // 「只读」只在真正无数据写权限（readonly）时出现
-    expect(topbar).toMatch(/accessLevel === "readonly"[\s\S]*?只读/);
+    expect(topbar).toMatch(/accessLevel === "readonly"[\s\S]*?copy\.readOnly/);
     // participant（structure-readonly）显示「结构只读」徽标而非「只读」
     expect(topbar).toContain('accessLevel === "structure-readonly"');
-    expect(topbar).toContain("结构只读");
+    expect(topbar).toContain("copy.structureReadOnly");
     // 保存态不再被结构权限劫持：「已保存」分支不再用 canWriteSharedStructure 门控
     expect(topbar).not.toMatch(/!canWriteSharedStructure\s*\}?\s*\n?\s*<WifiOff/);
   });
@@ -63,6 +65,6 @@ describe("首次价值04补缺 · ShareModal 不宣称可分享", () => {
 
     expect(modal).not.toContain("复制链接");
     expect(modal).not.toContain("surreal_ck://workbook");
-    expect(modal).toContain("链接分享暂未开放");
+    expect(modal).toContain("copy.shareDescription");
   });
 });

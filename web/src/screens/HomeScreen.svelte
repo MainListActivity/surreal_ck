@@ -54,6 +54,8 @@
   import { caseActionTarget, casePagePath, caseWorkflowSteps, type CaseStepAction } from "../lib/case-workflow";
   import CaseWorkflowSteps from "../features/case/CaseWorkflowSteps.svelte";
   import { createBrowserNavigate } from "../lib/browser-navigate";
+  import { localeTag } from "../lib/i18n/locale";
+  import { homeCatalog, homeIssueText, type HomeIssue } from "../lib/i18n/home";
 
   const navigateInApp = createBrowserNavigate(window);
 
@@ -78,11 +80,13 @@
     pinnedIds?: string[];
   } = $props();
 
-  const tabs: Array<{ id: WorkbookHomeTab; label: string }> = [
-    { id: "all", label: "全部" },
-    { id: "mine", label: "我创建的" },
-    { id: "pinned", label: "已固定" },
-  ];
+  const language = $derived($homeCatalog.language);
+  const copy = $derived($homeCatalog.messages);
+  const tabs = $derived<Array<{ id: WorkbookHomeTab; label: string }>>([
+    { id: "all", label: copy.tabs.all },
+    { id: "mine", label: copy.tabs.mine },
+    { id: "pinned", label: copy.tabs.pinned },
+  ]);
 
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   const canInviteMembers = $derived(isWorkspaceAdmin());
@@ -93,7 +97,7 @@
   let view = $state<WorkbookViewMode>("grid");
   let sort = $state<"recent" | "name">("recent");
   let creating = $state(false);
-  let importStatus = $state("");
+  let importStatus = $state<HomeIssue | null>(null);
   let fileInput = $state<HTMLInputElement>();
   let csvImport = $state<ParsedCsvImport | null>(null);
   let xlsxImport = $state<ParsedXlsxImport | null>(null);
@@ -102,10 +106,10 @@
   let memberMetric = $state<HomeWorkspaceMetric | null>(null);
   let caseProgress = $state<{ slug: string; progress: CreditorCaseProgress } | null>(null);
 
-  const greeting = $derived(homeGreetingForDate());
-  const connectionDot = $derived(connectionDotPresentation(connectionState));
-  const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || "当前工作区");
-  const userName = $derived(currentUserDisplayName(currentUser, "你"));
+  const greeting = $derived(homeGreetingForDate(new Date(), copy));
+  const connectionDot = $derived(connectionDotPresentation(connectionState, copy));
+  const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || copy.currentWorkspace);
+  const userName = $derived(currentUserDisplayName(currentUser, copy.you));
   // 没有设置称呼时只显示问候语，不把邮箱前缀当名字。
   const hasChosenName = $derived(!!(editableDisplayName(currentUser?.displayName)
     || editableDisplayName(currentUser?.oidcDisplayName) || editableDisplayName(currentUser?.name)));
@@ -115,7 +119,7 @@
   );
   const visibleWorkbooks = $derived(
     sort === "name"
-      ? [...filteredWorkbooks].sort((a, b) => a.name.localeCompare(b.name, "zh"))
+      ? [...filteredWorkbooks].sort((a, b) => a.name.localeCompare(b.name, localeTag(language)))
       : filteredWorkbooks,
   );
   const totalCount = $derived(workbooksStore.workbooks.length);
@@ -153,7 +157,7 @@
 
   function presentationFor(wb: WorkbookRow) {
     const template = wb.templateRef ? templateById.get(wb.templateRef) : undefined;
-    return workbookCardPresentation(template);
+    return workbookCardPresentation(template, copy);
   }
 
   onMount(() => {
@@ -196,7 +200,7 @@
     if (creating || !canWriteSharedStructure) return;
     creating = true;
     try {
-      const wb = await workbooksStore.createBlank("未命名工作簿");
+      const wb = await workbooksStore.createBlank(copy.untitledWorkbook);
       if (wb) onopen?.(wb.id);
     } finally {
       creating = false;
@@ -209,7 +213,7 @@
   function handleImportClick() {
     if (!canWriteSharedStructure) return;
     workbooksStore.clearImportError();
-    importStatus = "";
+    importStatus = null;
     fileInput?.click();
   }
 
@@ -220,27 +224,27 @@
     input.value = "";
     if (!file) return;
     if (!/\.(?:csv|xls|xlsx)$/iu.test(file.name)) {
-      importStatus = "请选择 .csv、.xls 或 .xlsx 文件";
+      importStatus = { key: "chooseFile" };
       return;
     }
     try {
       if (/\.(?:xlsx|xls)$/iu.test(file.name)) {
-        importStatus = "正在解析 Excel 文件…";
+        importStatus = { key: "parsingExcel" };
         xlsxParseTask = createXlsxParseTask(file);
         xlsxImport = await xlsxParseTask.promise;
-        importStatus = "";
+        importStatus = null;
         return;
       }
       const source = new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
       csvImport = parseCsvImport(source, file.name);
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") {
-        importStatus = "";
+        importStatus = null;
         return;
       }
       importStatus = error instanceof TypeError
-        ? "文件不是有效的 UTF-8 CSV，请转换编码后重试"
-        : (error instanceof Error ? error.message : "文件解析失败");
+        ? { key: "invalidUtf8" }
+        : { key: "parseFailed", detail: error instanceof Error ? error.message : undefined };
     } finally {
       xlsxParseTask = null;
     }
@@ -265,18 +269,18 @@
   }
 
   function emptyMessage(): string {
-    if (query) return `没有匹配「${query}」的工作簿`;
-    if (tab === "pinned") return "还没有已固定的工作簿";
-    if (tab === "mine") return "还没有你创建的工作簿";
-    return "还没有工作簿，点击上方「空白工作簿」创建第一个";
+    if (query) return copy.noMatch(query);
+    if (tab === "pinned") return copy.noPinned;
+    if (tab === "mine") return copy.noMine;
+    return copy.noWorkbooks;
   }
 </script>
 
-<section class="home">
+<section class="home" lang={localeTag(language)}>
   <div class="content">
     <header class="page-head">
       <div class="head-text">
-        <p class="hello">{hasChosenName ? `${greeting}，${userName}` : greeting} 👋</p>
+        <p class="hello">{hasChosenName ? copy.greetingWithName(greeting, userName) : greeting} 👋</p>
         <h1>
           <button type="button" class="workspace-title" onclick={() => onworkspaceclick?.()}>
             {workspaceName}
@@ -286,16 +290,16 @@
           <span class="stat">
             <span
               class={`conn-dot ${connectionDot.tone}`}
-              title={`SurrealDB 连接状态：${connectionDot.label}`}
-              aria-label={`SurrealDB 连接状态：${connectionDot.label}`}
+              title={copy.connectionTitle(connectionDot.label)}
+              aria-label={copy.connectionTitle(connectionDot.label)}
             ></span>
-            数据库{connectionDot.label}
+            {copy.database(connectionDot.label)}
           </span>
           <span class="divider"></span>
-          <span class="stat"><strong>{totalCount}</strong> 个工作簿</span>
+          <span class="stat"><strong>{totalCount}</strong> {copy.workbookUnit(totalCount)}</span>
           {#if memberMetric}
             <span class="divider"></span>
-            <span class="stat"><strong>{memberMetric.value}</strong> {memberMetric.label}</span>
+            <span class="stat"><strong>{memberMetric.value}</strong> {copy.memberUnit(memberMetric.value)}</span>
           {/if}
         </div>
       </div>
@@ -303,10 +307,10 @@
         {#if canInviteMembers}
           <button type="button" class="invite-btn" onclick={() => (inviteOpen = true)}>
             <UserPlus size={16} />
-            邀请协作者
+            {copy.invite}
           </button>
         {:else}
-          <span class="invite-hint">仅工作区管理员可邀请协作者</span>
+          <span class="invite-hint">{copy.inviteAdminOnly}</span>
         {/if}
         <AccountActions />
       </div>
@@ -316,15 +320,15 @@
       {#if showCaseWorkflow}
         <section class="case-flow" aria-labelledby="case-flow-title">
           <header class="case-flow-header">
-            <h2 id="case-flow-title">案件办理</h2>
+            <h2 id="case-flow-title">{copy.caseTitle}</h2>
             {#if workspace?.slug}
               <a class="case-open" href={workspacePath(workspace.slug, "case")}
-                onclick={(event) => { event.preventDefault(); if (workspace?.slug) navigateInApp(workspacePath(workspace.slug, "case")); }}>打开案件工作台 →</a>
+                onclick={(event) => { event.preventDefault(); if (workspace?.slug) navigateInApp(workspacePath(workspace.slug, "case")); }}>{copy.openCase}</a>
             {/if}
             {#if caseOverview}
-              <p>已提交申报 {caseOverview.externalSubmitted} 户 · 开放中正式会议 {caseOverview.openRosterMeetingCount} 场</p>
+              <p>{copy.caseSummary(caseOverview.externalSubmitted, caseOverview.openRosterMeetingCount)}</p>
             {:else}
-              <p>正在读取案件进度…</p>
+              <p>{copy.caseLoading}</p>
             {/if}
           </header>
           {#if caseSteps.length}
@@ -341,15 +345,15 @@
         >
           <span class="qa-icon"><Plus size={21} /></span>
           <span class="qa-text">
-            <strong>{creating ? "创建中…" : "空白工作簿"}</strong>
-            <small>{canWriteSharedStructure ? "从零开始搭建数据表" : "需要管理员权限"}</small>
+            <strong>{creating ? copy.creating : copy.blank}</strong>
+            <small>{canWriteSharedStructure ? copy.blankHint : copy.needsAdmin}</small>
           </span>
         </button>
         <button type="button" class="qa qa-seed" onclick={() => ontemplates?.()} disabled={!canWriteSharedStructure}>
           <span class="qa-icon"><LayoutTemplate size={21} /></span>
           <span class="qa-text">
-            <strong>从模板创建</strong>
-            <small>台账管理 · 实体追踪</small>
+            <strong>{copy.fromTemplate}</strong>
+            <small>{copy.templateHint}</small>
           </span>
         </button>
         <input
@@ -367,39 +371,39 @@
         >
           <span class="qa-icon"><Upload size={21} /></span>
           <span class="qa-text">
-            <strong>导入文件</strong>
-            <small>{canWriteSharedStructure ? "Excel / CSV · 自动识别字段" : "需要管理员权限"}</small>
+            <strong>{copy.importFile}</strong>
+            <small>{canWriteSharedStructure ? copy.importHint : copy.needsAdmin}</small>
           </span>
         </button>
       </div>
       {#if importStatus}
-        <div class="inline-note">{importStatus}{#if xlsxParseTask}<button type="button" onclick={cancelImportParsing}>取消解析</button>{/if}</div>
+        <div class="inline-note">{homeIssueText(importStatus, language, copy)}{#if xlsxParseTask}<button type="button" onclick={cancelImportParsing}>{copy.cancelParsing}</button>{/if}</div>
       {/if}
     {/if}
 
-    <section class="ai-banner" aria-label="问问吉吉">
+    <section class="ai-banner" aria-label={copy.askJiji}>
       <span class="ai-orb"><JijiAssistant state="idle" size={64} /></span>
       <div class="ai-copy">
         <div class="ai-title">
-          <strong>问问吉吉</strong>
+          <strong>{copy.askJiji}</strong>
           <span class="ai-beta">BETA</span>
         </div>
-        <p>用自然语言查询数据、生成报表、自动整理数据台账——试试「列出本月即将到期的任务」。</p>
+        <p>{copy.jijiPrompt}</p>
       </div>
       <button type="button" class="ai-action" onclick={() => onopenaichat?.()}>
-        问问吉吉
+        {copy.askJiji}
         <ArrowRight size={16} />
       </button>
     </section>
 
-    <section class="workbook-section" aria-label="工作簿">
+    <section class="workbook-section" aria-label={copy.workbooks}>
       <div class="toolbar">
         <div class="section-title">
-          <h2>工作簿</h2>
-          <span class="count">{visibleWorkbooks.length} 个</span>
+          <h2>{copy.workbooks}</h2>
+          <span class="count">{copy.visibleCount(visibleWorkbooks.length)}</span>
         </div>
         <div class="controls">
-          <div class="segment" role="tablist" aria-label="工作簿筛选">
+          <div class="segment" role="tablist" aria-label={copy.filter}>
             {#each tabs as item}
               <button
                 type="button"
@@ -414,17 +418,17 @@
           </div>
           <label class="sort">
             <ListFilter size={14} color="var(--text-3)" />
-            <select bind:value={sort} aria-label="排序方式">
-              <option value="recent">最近更新</option>
-              <option value="name">按名称</option>
+            <select bind:value={sort} aria-label={copy.sort}>
+              <option value="recent">{copy.recent}</option>
+              <option value="name">{copy.byName}</option>
             </select>
           </label>
-          <div class="segment view-toggle" aria-label="视图切换">
+          <div class="segment view-toggle" aria-label={copy.viewToggle}>
             <button
               type="button"
               class:active={view === "grid"}
-              aria-label="网格视图"
-              title="网格视图"
+              aria-label={copy.gridView}
+              title={copy.gridView}
               onclick={() => setView("grid")}
             >
               <Grid3x3 size={16} />
@@ -432,8 +436,8 @@
             <button
               type="button"
               class:active={view === "list"}
-              aria-label="列表视图"
-              title="列表视图"
+              aria-label={copy.listView}
+              title={copy.listView}
               onclick={() => setView("list")}
             >
               <List size={16} />
@@ -443,11 +447,11 @@
       </div>
 
       {#if workbooksStore.loading}
-        <div class="state-msg">加载中…</div>
+        <div class="state-msg">{copy.loading}</div>
       {:else if workbooksStore.error}
         <div class="state-msg error" role="alert">
-          {workbooksStore.error}
-          <button type="button" class="retry-btn" onclick={() => void workbooksStore.load()}>重试</button>
+          {homeIssueText({ key: "loadFailed", detail: workbooksStore.error ?? undefined }, language, copy)}
+          <button type="button" class="retry-btn" onclick={() => void workbooksStore.load()}>{copy.retry}</button>
         </div>
       {:else if visibleWorkbooks.length === 0}
         <div class="empty">
@@ -480,7 +484,7 @@
                 </span>
                 <small>{presentation.templateLabel}</small>
               </span>
-              <span class="list-updated">{formatWorkbookUpdatedAt(wb.updatedAt)}</span>
+              <span class="list-updated">{formatWorkbookUpdatedAt(wb.updatedAt, new Date(), copy, language)}</span>
             </button>
           {/each}
         </div>
@@ -507,23 +511,23 @@
                   <h3 title={wb.name}>{wb.name}</h3>
                   <p class="card-sub">{presentation.templateLabel}</p>
                   <div class="card-footer">
-                    <span class="updated"><Clock size={12} />{formatWorkbookUpdatedAt(wb.updatedAt)}</span>
+                    <span class="updated"><Clock size={12} />{formatWorkbookUpdatedAt(wb.updatedAt, new Date(), copy, language)}</span>
                   </div>
                 </div>
               </button>
 
               <div class="more-menu">
-                <button type="button" class="more-trigger" aria-label="更多操作" title="更多操作">
+                <button type="button" class="more-trigger" aria-label={copy.moreActions} title={copy.moreActions}>
                   <MoreHorizontal size={16} />
                 </button>
                 <div class="menu-popover" role="menu">
                   <button type="button" role="menuitem" onclick={(event) => pinWorkbook(event, wb)}>
                     <Pin size={14} />
-                    <span>固定到侧栏</span>
+                    <span>{copy.pin}</span>
                   </button>
                   <button type="button" role="menuitem" disabled>
                     <Trash2 size={14} />
-                    <span>删除</span>
+                    <span>{copy.delete}</span>
                   </button>
                 </div>
               </div>

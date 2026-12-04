@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { dashboardCatalog } from "../../../lib/i18n/dashboard";
   import { BarChart } from "layerchart";
   import type { DashboardNormalizedResult } from "@surreal-ck/shared/dto";
   import { CHART_PALETTE, toCategoryChartModel } from "./model";
 
   let { result }: { title: string; result?: DashboardNormalizedResult; displaySpec?: Record<string, unknown> } = $props();
 
-  const model = $derived(toCategoryChartModel(result));
+  const model = $derived(toCategoryChartModel(result, $dashboardCatalog.messages.noData));
   const palette = CHART_PALETTE;
 </script>
 

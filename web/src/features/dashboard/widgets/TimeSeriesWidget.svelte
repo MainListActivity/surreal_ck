@@ -1,11 +1,12 @@
 <script lang="ts">
+  import { dashboardCatalog } from "../../../lib/i18n/dashboard";
   import { LineChart } from "layerchart";
   import type { DashboardNormalizedResult } from "@surreal-ck/shared/dto";
   import { toTimeSeriesChartModel } from "./model";
 
   let { result }: { title: string; result?: DashboardNormalizedResult; displaySpec?: Record<string, unknown> } = $props();
 
-  const model = $derived(toTimeSeriesChartModel(result));
+  const model = $derived(toTimeSeriesChartModel(result, $dashboardCatalog.messages.noData));
 </script>
 
 {#if model.rows.length > 0}

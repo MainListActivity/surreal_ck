@@ -486,6 +486,11 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
     requireEvidence: env.NODE_ENV === "production" });
   evidenceJobs?.start();
+  if (env.DEPLOYMENT_MODE === "self-host") {
+    for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
+      base.use(path, async c => c.notFound());
+    }
+  }
   base.use("*", requestLogger);
   base.use(TRIAL_PATH, trialRequestCors());
   base.use("*", publicProtection.traffic);

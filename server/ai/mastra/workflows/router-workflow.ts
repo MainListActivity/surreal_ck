@@ -99,6 +99,7 @@ export type SubAgentSuspendSignal =
   | AwaitWriteConfirmSuspend;
 
 export type SubAgentInput = {
+  originalRequest?: string;
   selectedResourceIds?: string[];
   expectedAuthorization?: ResearchAuthorization;
   expectedPlatformVersionIds?: string[];
@@ -303,6 +304,7 @@ const SharedConfirmedSchema = z.object({
 });
 
 const RouterStateSchema = z.object({
+  originalRequest: z.string().optional(),
   plan: z.array(RouterPlanItemSchema).default([]),
   cursor: z.number().int().nonnegative().default(0),
   confirmed: SharedConfirmedSchema.default({}),
@@ -321,6 +323,7 @@ const RouterStateSchema = z.object({
 });
 /** 运行时已被 schema default 兜底的状态形状（去除可选）。 */
 type RouterState = {
+  originalRequest?: string;
   plan: { category: RouterCategory; taskText: string }[];
   cursor: number;
   confirmed: SharedConfirmed;
@@ -516,6 +519,7 @@ export function createRouterWorkflow() {
       }));
       throwIfAborted(abortSignal);
       await setState({
+        originalRequest: inputData.text,
         plan,
         cursor: 0,
         confirmed: {},
@@ -617,6 +621,7 @@ export function createRouterWorkflow() {
           }
           const out = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME["resource-retrieval"], () =>
             runtime.executors["resource-retrieval"]!({ taskText: item.taskText,
+              originalRequest: state.originalRequest,
               shared: { userContext: state.userContext ?? runtime.userContext, confirmed: state.confirmed },
               surrealSession: runtime.surrealSession, openContentSession: runtime.openContentSession, runId: runtime.runId,
               selectedResourceIds: selected, expectedAuthorization: sus.kind === "manual-research" ? undefined : sus.authorization,
@@ -739,6 +744,7 @@ export function createRouterWorkflow() {
       const result = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME[planItem.category] ?? planItem.category, () =>
         executor({
           taskText: planItem.taskText,
+          originalRequest: state.originalRequest,
           shared: {
             userContext,
             confirmed: state.confirmed,
@@ -861,6 +867,7 @@ export function createRouterWorkflow() {
         if (!out || (out.researchAuthorization?.leaseEndSeconds ?? Infinity) <= Date.now() / 1000) {
           out = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME["resource-retrieval"], () =>
             runtime.executors["resource-retrieval"]!({ taskText: step.taskText,
+              originalRequest: state.originalRequest,
               shared: { userContext, confirmed: state.confirmed }, surrealSession: runtime.surrealSession,
               openContentSession: runtime.openContentSession, selectedResourceIds: step.selectedResourceIds,
               expectedAuthorization: step.researchAuthorization,
