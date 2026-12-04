@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import EmptyState from "../../../components/EmptyState.svelte";
   import { Plus, Link, Globe, Info } from "@lucide/svelte";
   import { canWriteEntityData as canWriteEntityDataFn } from "../../../lib/permissions.svelte";
@@ -8,11 +9,13 @@
   import RecordForm from "../components/RecordForm.svelte";
   import type { GridColumnDef } from "@surreal-ck/shared/dto";
 
+  const copy = $derived($editorCatalog.messages);
+
   type FormMode = "edit" | "fill";
 
   let draft = $state<Record<string, unknown>>({});
   let fieldErrors = $state<Record<string, string>>({});
-  let lastSavedAt = $state<string | null>(null);
+  let lastSavedAt = $state<Date | null>(null);
   let mode = $state<FormMode>("edit");
 
   // 表单封面 / 详细说明（草稿态，待持久化到 form_definition.cover_url / description）
@@ -152,28 +155,28 @@
     const ok = await runEditorMutation(() => tableView.actions.saveRows([{ values }]));
     if (ok) {
       reset();
-      lastSavedAt = new Date().toLocaleTimeString();
+      lastSavedAt = new Date();
     }
   }
 
   function copyAppLink() {
     const link = `surrealck://forms/${editorStore.activeSheetId ?? ""}`;
     void navigator.clipboard?.writeText(link);
-    editorUi.clipboardStatus = `已复制 App 链接：${link}`;
+    editorUi.clipboardStatus = copy.appLinkCopied(link);
   }
 
   function copyWebLink() {
     const link = `${location.origin}/forms/${editorStore.activeSheetId ?? ""}`;
     void navigator.clipboard?.writeText(link);
-    editorUi.clipboardStatus = `已复制浏览器链接：${link}`;
+    editorUi.clipboardStatus = copy.browserLinkCopied(link);
   }
 </script>
 
 <div class="form-view">
   <aside class="form-fields">
     <div class="panel-head">
-      <strong>可添加字段</strong>
-      <span class="panel-hint">必填字段已强制纳入</span>
+      <strong>{copy.availableFields}</strong>
+      <span class="panel-hint">{copy.requiredFieldsAlreadyAdded}</span>
     </div>
 
     {#if availableColumns.length}
@@ -187,26 +190,26 @@
         {/each}
       </div>
     {:else if tableView.visibleColumns.length}
-      <div class="all-added">所有非必填字段都已添加至表单</div>
+      <div class="all-added">{copy.optionalFieldsAlreadyAdded}</div>
     {:else}
-      <div class="all-added">暂无可用字段</div>
+      <div class="all-added">{copy.noAvailableFields}</div>
     {/if}
   </aside>
 
   <main class="form-canvas">
     <div class="form-tabs">
-      <button class:active={mode === "edit"} onclick={() => (mode = "edit")}>编辑表单</button>
-      <button class:active={mode === "fill"} onclick={() => (mode = "fill")}>填写表单</button>
+      <button class:active={mode === "edit"} onclick={() => (mode = "edit")}>{copy.editForm}</button>
+      <button class:active={mode === "fill"} onclick={() => (mode = "fill")}>{copy.fillForm}</button>
     </div>
 
     <div class="form-paper">
       {#if mode === "edit"}
         <section class="cover-edit">
           <label class="cover-label">
-            <span>表单封面图 URL</span>
+            <span>{copy.formCoverUrl}</span>
             <input
               type="text"
-              placeholder="https://… 留空则不展示封面"
+              placeholder={copy.formCoverPlaceholder}
               value={cover}
               oninput={(e) => (cover = e.currentTarget.value)}
             />
@@ -218,11 +221,11 @@
 
       <header class="form-header">
         <div class="form-title-block">
-          <strong>{mode === "edit" ? "表单设计" : "填写表单"}</strong>
+          <strong>{mode === "edit" ? copy.formDesign : copy.fillForm}</strong>
           {#if mode === "edit"}
             <textarea
               class="desc-input"
-              placeholder="表单详细说明（向填写人说明用途、注意事项等）"
+              placeholder={copy.formDescriptionPlaceholder}
               value={description}
               oninput={(e) => (description = e.currentTarget.value)}
               rows="3"
@@ -230,11 +233,13 @@
           {:else if description}
             <p class="desc-show">{description}</p>
           {:else}
-            <span class="desc-empty">提交后会在原表格新增一条记录</span>
+            <span class="desc-empty">{copy.formSubmitHint}</span>
           {/if}
         </div>
         {#if lastSavedAt}
-          <span class="saved-tip">已保存 · {lastSavedAt}</span>
+          <span class="saved-tip">{copy.savedWithDate} {$editorCatalog.language === "zh"
+            ? lastSavedAt.toLocaleTimeString()
+            : lastSavedAt.toLocaleTimeString("en-US", { timeZone: "UTC", timeZoneName: "short" })}</span>
         {/if}
       </header>
 
@@ -260,14 +265,14 @@
                     <em>{col.fieldType}</em>
                   </span>
                   <span class="reorder-actions">
-                    <button type="button" disabled={i === 0} onclick={() => moveField(col.key, -1)} title="上移">↑</button>
-                    <button type="button" disabled={i === includedColumns.length - 1} onclick={() => moveField(col.key, 1)} title="下移">↓</button>
+                    <button type="button" disabled={i === 0} onclick={() => moveField(col.key, -1)} title={copy.moveUp}>↑</button>
+                    <button type="button" disabled={i === includedColumns.length - 1} onclick={() => moveField(col.key, 1)} title={copy.moveDown}>↓</button>
                     <button
                       type="button"
                       class="remove"
                       disabled={col.required}
                       onclick={() => removeField(col.key)}
-                      title={col.required ? "必填字段无法移除" : "从表单移除"}
+                      title={col.required ? copy.requiredFieldCannotRemove : copy.removeFromForm}
                     >×</button>
                   </span>
                 </li>
@@ -283,24 +288,24 @@
             />
           {/if}
         {:else}
-          <EmptyState icon={Info} title="暂无字段" desc="请先在表格字段中定义当前 Sheet 的字段或将必填字段添加到表单" />
+          <EmptyState icon={Info} title={copy.noFields} desc={copy.noFieldsHint} />
         {/if}
       </div>
 
       <footer class="form-footer">
         {#if editorStore.saveError}
-          <span class="form-error">{editorStore.saveError}</span>
+          <span class="form-error">{$editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed}</span>
         {:else if mode === "edit"}
-          <span class="form-meta">必填字段已自动纳入；可拖动 ⋮⋮ 调整顺序，切换到"填写表单"可提交数据。</span>
+          <span class="form-meta">{copy.formDesignHint}</span>
         {/if}
         {#if mode === "fill"}
-          <button class="secondary-btn" onclick={reset} disabled={editorStore.saving}>清空</button>
+          <button class="secondary-btn" onclick={reset} disabled={editorStore.saving}>{copy.clear}</button>
           <button
             class="primary-btn"
             onclick={submit}
             disabled={!canWriteEntityData || editorStore.saving || !includedColumns.length}
           >
-            提交记录
+            {copy.submitRecord}
           </button>
         {/if}
       </footer>
@@ -315,17 +320,17 @@
         <span></span>
       </label>
     </div>
-    <p>开启后，其他人可通过下方链接填写当前表单，无需访问工作簿。</p>
+    <p>{copy.formInviteHint}</p>
     <div class="divider"></div>
-    <span class="scope-title">邀请填写</span>
+    <span class="scope-title">{copy.inviteRespondents}</span>
     <div class="share-grid">
       <button type="button" onclick={copyAppLink}>
         <Link size={22} />
-        App 链接
+        {copy.appLink}
       </button>
       <button type="button" onclick={copyWebLink}>
         <Globe size={22} />
-        浏览器链接
+        {copy.browserLink}
       </button>
     </div>
   </aside>

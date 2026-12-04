@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { referenceCache } from "../../../lib/reference-cache.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import type { GridRow, RecordIdString } from "@surreal-ck/shared/dto";
   import { cardAccent } from "../lib/cell-style";
   import { formatAmountValue, formatColumnValue, formatFieldValue, preloadReferenceFields } from "../lib/field-display";
+
+  const copy = $derived($editorCatalog.messages);
 
   const tableView = $derived(editorStore.tableViewAdapter);
   const cols = $derived(tableView.renderers);
@@ -18,7 +21,7 @@
     const rowsByStatus = new Map<string, GridRow[]>();
     const statusColumn = cols.status;
     for (const row of tableView.visibleRows) {
-      const status = String(statusColumn ? row.values[statusColumn.key] ?? "未分类" : "全部");
+      const status = String(statusColumn ? row.values[statusColumn.key] ?? copy.uncategorized : copy.all);
       const rows = rowsByStatus.get(status);
       if (rows) rows.push(row);
       else rowsByStatus.set(status, [row]);

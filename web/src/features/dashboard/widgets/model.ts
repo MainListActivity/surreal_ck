@@ -1,6 +1,6 @@
 import type { DashboardNormalizedResult } from "@surreal-ck/shared/dto";
+import { dashboardZh } from "../../../lib/i18n/dashboard.zh";
 
-const DASHBOARD_EMPTY_TEXT = "暂无数据";
 const DASHBOARD_PLACEHOLDER = "—";
 
 /**
@@ -82,47 +82,51 @@ export function toKpiWidgetModel(
 
 export function toCategoryChartModel(
   result: DashboardNormalizedResult | undefined,
+  emptyText: string = dashboardZh.noData,
 ): CategoryChartModel {
-  if (!isCategoryBreakdownResult(result)) return { rows: [], emptyText: DASHBOARD_EMPTY_TEXT };
+  if (!isCategoryBreakdownResult(result)) return { rows: [], emptyText };
   return {
     rows: result.rows.map((row) => ({
       key: row.key,
       label: row.label,
       value: toFiniteNumber(row.value),
     })),
-    emptyText: DASHBOARD_EMPTY_TEXT,
+    emptyText,
   };
 }
 
 export function toTableWidgetModel(
   result: DashboardNormalizedResult | undefined,
+  emptyText: string = dashboardZh.noData,
 ): TableWidgetModel {
-  if (!isTableRowsResult(result)) return { columns: [], rows: [], emptyText: DASHBOARD_EMPTY_TEXT };
+  if (!isTableRowsResult(result)) return { columns: [], rows: [], emptyText };
   return {
     columns: result.columns,
     rows: result.rows.map((row) => ({
       cells: result.columns.map((column) => formatCellValue(row[column.key])),
     })),
-    emptyText: DASHBOARD_EMPTY_TEXT,
+    emptyText,
   };
 }
 
 export function toTimeSeriesChartModel(
   result: DashboardNormalizedResult | undefined,
+  emptyText: string = dashboardZh.noData,
 ): TimeSeriesChartModel {
-  if (!isTimeSeriesResult(result)) return { rows: [], emptyText: DASHBOARD_EMPTY_TEXT };
+  if (!isTimeSeriesResult(result)) return { rows: [], emptyText };
   return {
     rows: result.rows.map((row) => ({
       x: row.x,
       y: toFiniteNumber(row.y),
       ...(row.series ? { series: row.series } : {}),
     })),
-    emptyText: DASHBOARD_EMPTY_TEXT,
+    emptyText,
   };
 }
 
 export function toPieChartModel(
   result: DashboardNormalizedResult | undefined,
+  emptyText: string = dashboardZh.noData,
 ): PieChartModel {
   const rows = toCategoryChartModel(result).rows;
   const total = rows.reduce((sum, row) => sum + row.value, 0);
@@ -135,7 +139,7 @@ export function toPieChartModel(
         shareLabel: formatPercent(share),
       };
     }),
-    emptyText: DASHBOARD_EMPTY_TEXT,
+    emptyText,
   };
 }
 
