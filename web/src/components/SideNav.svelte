@@ -6,6 +6,8 @@
   import { Plus, House, Coins, Folder, Tag, Settings, Hash, Trash2, Search, BookOpen, Pin, Building2, Video, Scale } from "@lucide/svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { currentUserDisplayName } from "../lib/display-name";
+  import { localeTag } from "../lib/i18n/locale";
+  import { shellCatalog } from "../lib/i18n/shell";
   import { getCurrentUser, getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import {
     canWriteSharedStructure as canWriteSharedStructureFn,
@@ -59,8 +61,9 @@
   });
   const user = $derived(getCurrentUser());
   const workspace = $derived(getCurrentWorkspace());
-  const userName = $derived(currentUserDisplayName(user, "我"));
-  const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || "当前工作区");
+  const copy = $derived($shellCatalog.messages);
+  const userName = $derived(currentUserDisplayName(user, copy.self));
+  const workspaceName = $derived(workspace?.name || workspace?.slug || workspace?.dbName || copy.currentWorkspace);
 
   let pickerOpen = $state(false);
 
@@ -86,12 +89,12 @@
   }
 </script>
 
-<aside class="side-nav">
+<aside class="side-nav" lang={localeTag($shellCatalog.language)}>
   <div class="sidebar-top">
-    <button class="brand" onclick={() => go("home")}><Logo /></button>
-    <label class="sidebar-search" aria-label="搜索工作簿">
+    <button class="brand" onclick={() => go("home")}><Logo brand={copy.brand} descriptor={copy.brandDescriptor} /></button>
+    <label class="sidebar-search" aria-label={copy.searchWorkbooks}>
       <Search size={14} color="var(--text-3)" />
-      <input type="search" value={query} oninput={handleSearchInput} placeholder="搜索工作簿..." />
+      <input type="search" value={query} oninput={handleSearchInput} placeholder={copy.searchPlaceholder} />
     </label>
   </div>
 
@@ -99,49 +102,49 @@
     <button
       class="new-doc primary-btn"
       disabled={!canWriteSharedStructure}
-      title={canWriteSharedStructure ? "新建文档" : "需要管理员权限"}
+      title={canWriteSharedStructure ? copy.newDocument : copy.adminRequired}
       onclick={() => onnewdoc?.()}
     >
-      <Plus size={15} color="#fff" />新建文档
+      <Plus size={15} color="#fff" />{copy.newDocument}
     </button>
 
-    <span class="nav-label">导航</span>
+    <span class="nav-label">{copy.navigation}</span>
     <nav class="main-nav">
       <button class:active={page === "home"} onclick={() => go("home")}>
-        <House size={16} />首页
+        <House size={16} />{copy.home}
       </button>
       {#if hasCaseTemplate}
         <button class:active={page === "case"} onclick={() => go("case")}>
-          <Scale size={16} />案件办理
+          <Scale size={16} />{copy.cases}
         </button>
       {/if}
       <button class:active={page === "dashboard"} onclick={() => go("dashboard")}>
-        <Coins size={16} />仪表盘
+        <Coins size={16} />{copy.dashboard}
       </button>
       <button class:active={page === "office"} onclick={() => go("office")}>
-        <Building2 size={16} />办公室
+        <Building2 size={16} />{copy.office}
       </button>
       <button class:active={page === "meeting"} onclick={() => go("meeting")}>
-        <Video size={16} />会议
+        <Video size={16} />{copy.meetings}
       </button>
       <button class:active={page === "docs"} onclick={() => go("docs")}>
-        <Folder size={16} />我的文档
+        <Folder size={16} />{copy.documents}
       </button>
       <button class:active={page === "content"} onclick={() => go("content")}>
-        <BookOpen size={16} />内容库
+        <BookOpen size={16} />{copy.content}
       </button>
       <button class:active={page === "templates"} onclick={() => go("templates")}>
-        <Tag size={16} />模板库
+        <Tag size={16} />{copy.templates}
       </button>
     </nav>
 
     <div class="pinned-section">
       <div class="pinned-header">
-        <span class="pinned-title">已固定</span>
+        <span class="pinned-title">{copy.pinned}</span>
         <button
           class="pin-add-btn"
-          title="固定工作簿"
-          aria-label="固定工作簿"
+          title={copy.pinWorkbook}
+          aria-label={copy.pinWorkbook}
           onclick={() => (pickerOpen = !pickerOpen)}
         >
           <Plus size={13} />
@@ -149,7 +152,7 @@
       </div>
 
       {#if pickerOpen && unpinnedWorkbooks.length > 0}
-        <div class="pin-picker" role="listbox" aria-label="选择要固定的工作簿">
+        <div class="pin-picker" role="listbox" aria-label={copy.chooseWorkbookToPin}>
           {#each unpinnedWorkbooks as wb (wb.id)}
             <button
               class="pin-picker-item"
@@ -163,7 +166,7 @@
           {/each}
         </div>
       {:else if pickerOpen}
-        <div class="pin-picker-empty">全部已固定</div>
+        <div class="pin-picker-empty">{copy.allPinned}</div>
       {/if}
 
       {#each pinnedWorkbooks as wb (wb.id)}
@@ -174,23 +177,23 @@
       {/each}
     </div>
 
-    <span class="nav-label tool-label">工具</span>
+    <span class="nav-label tool-label">{copy.tools}</span>
     <div class="tool-nav">
       {#if canOpenAdminConsole}
         <button class:active={page === "admin"} onclick={() => go("admin")}>
-          <Settings size={16} />工作区设置
+          <Settings size={16} />{copy.workspaceSettings}
         </button>
       {/if}
       <button
         class:active={page === "admin-console"}
         disabled={!canOpenAdminConsole}
-        title={canOpenAdminConsole ? "SQL 控制台" : "需要管理员权限"}
+        title={canOpenAdminConsole ? copy.sqlConsole : copy.adminRequired}
         onclick={() => go("admin-console")}
       >
-        <Hash size={16} />SQL 控制台
+        <Hash size={16} />{copy.sqlConsole}
       </button>
       <button class:active={page === "trash"} onclick={() => go("trash")}>
-        <Trash2 size={16} />回收站
+        <Trash2 size={16} />{copy.trash}
       </button>
     </div>
   </div>
@@ -211,7 +214,7 @@
         >
           {workspaceName}
         </button>
-        <button type="button" class="user-name" title="打开个人设置" onclick={() => go("settings")}>
+        <button type="button" class="user-name" title={copy.openProfile} onclick={() => go("settings")}>
           {userName}
         </button>
       </div>

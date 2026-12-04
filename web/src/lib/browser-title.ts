@@ -1,20 +1,19 @@
+import { shellZh, type ShellMessages } from "./i18n/shell.zh";
 import type { Route, WorkspacePage } from "./route";
 
-const BRAND = "吉吉";
-
-const WORKSPACE_PAGE_TITLES: Record<Exclude<WorkspacePage, "home">, string> = {
-  docs: "我的文档",
-  content: "内容库",
-  templates: "模板库",
-  dashboard: "仪表盘",
-  office: "办公室",
-  meeting: "会议",
-  case: "案件办理",
-  admin: "工作区设置",
-  "admin-console": "SQL 控制台",
-  settings: "个人设置",
-  trash: "回收站",
-};
+const WORKSPACE_PAGE_TITLE_KEYS = {
+  docs: "documents",
+  content: "content",
+  templates: "templates",
+  dashboard: "dashboard",
+  office: "office",
+  meeting: "meetings",
+  case: "cases",
+  admin: "workspaceSettings",
+  "admin-console": "sqlConsole",
+  settings: "profile",
+  trash: "trash",
+} satisfies Record<Exclude<WorkspacePage, "home">, keyof ShellMessages>;
 
 export type BrowserTitleInput = {
   route: Route;
@@ -34,28 +33,26 @@ function clean(value: string | null | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
-function title(...parts: Array<string | null | undefined>): string {
-  return [...parts.map(clean).filter((part): part is string => part !== null), BRAND].join(" - ");
-}
-
 /**
  * 统一生成浏览器标签页标题。路由负责页面语义，store 中已经加载的展示名负责补充上下文；
  * 永不把 SurrealDB record id 当作面向用户的标题兜底。
  */
-export function buildBrowserTitle(input: BrowserTitleInput): string {
+export function buildBrowserTitle(input: BrowserTitleInput, copy: ShellMessages = shellZh): string {
   const { route } = input;
+  const title = (...parts: Array<string | null | undefined>): string =>
+    [...parts.map(clean).filter((part): part is string => part !== null), copy.brand].join(" - ");
 
-  if (route.kind === "home") return BRAND;
-  if (route.kind === "login") return title("登录");
-  if (route.kind === "callback") return title("正在登录");
-  if (route.kind === "form") return title("公开表单");
-  if (route.kind === "form-success") return title("提交成功");
-  if (route.kind === "ops") return title("配额运营台");
-  if (route.kind === "discover") return title("覆盖预览");
-  if (route.kind === "claims-portal") return title("债权申报");
-  if (route.kind === "public-announcements") return title("债权人公告");
+  if (route.kind === "home") return copy.brand;
+  if (route.kind === "login") return title(copy.login);
+  if (route.kind === "callback") return title(copy.signingIn);
+  if (route.kind === "form") return title(copy.publicForm);
+  if (route.kind === "form-success") return title(copy.formSubmitted);
+  if (route.kind === "ops") return title(copy.quotaOps);
+  if (route.kind === "discover") return title(copy.coverage);
+  if (route.kind === "claims-portal") return title(copy.claimsPortal);
+  if (route.kind === "public-announcements") return title(copy.creditorAnnouncements);
   if (route.kind === "billing-quota") {
-    return title("计费账户配额", route.accountKey);
+    return title(copy.billingQuota, route.accountKey);
   }
   if (route.kind === "delivery") return title("私有云交付", route.orderId);
 
@@ -64,9 +61,9 @@ export function buildBrowserTitle(input: BrowserTitleInput): string {
 
   if (route.kind === "workspace") {
     if (route.page === "home") return title(workspaceName);
-    return title(WORKSPACE_PAGE_TITLES[route.page], workspaceName);
+    return title(copy[WORKSPACE_PAGE_TITLE_KEYS[route.page]], workspaceName);
   }
-  if (route.kind === "content-reader") return title("内容阅读", workspaceName);
+  if (route.kind === "content-reader") return title(copy.contentReader, workspaceName);
 
   const workbookMatchesRoute = input.loadedWorkbookId === undefined
     || input.loadedWorkbookId === route.workbookId;
@@ -75,13 +72,13 @@ export function buildBrowserTitle(input: BrowserTitleInput): string {
     const dashboardMatchesWorkbook = input.dashboardWorkbookId === undefined
       || input.dashboardWorkbookId === route.workbookId;
     return workbookName && dashboardMatchesWorkbook
-      ? title(clean(input.dashboardTitle) ?? "仪表盘", workbookName)
-      : title("工作簿", workspaceName);
+      ? title(clean(input.dashboardTitle) ?? copy.dashboard, workbookName)
+      : title(copy.workbook, workspaceName);
   }
 
   const sheetMatchesRoute = route.sheetId === null
     || input.activeSheetId === undefined
     || input.activeSheetId === route.sheetId;
   if (workbookName) return title(sheetMatchesRoute ? clean(input.sheetName) : null, workbookName);
-  return title("工作簿", workspaceName);
+  return title(copy.workbook, workspaceName);
 }
