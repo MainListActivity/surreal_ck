@@ -3,7 +3,7 @@ import { ok } from "node:assert/strict";
 import { syncPaddleCatalog } from "./sync-paddle-catalog";
 
 const sandboxEnv = { PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: "pdl_sdbx_apikey_mock" };
-const liveEnv = { PADDLE_ENVIRONMENT: "live", PADDLE_API_KEY: "pdl_live_apikey_mock" };
+const liveEnv = { PADDLE_ENVIRONMENT: "production", PADDLE_API_KEY: "pdl_live_apikey_mock" };
 type Collection = "products" | "prices";
 
 interface Entity extends Record<string, unknown> {
@@ -108,7 +108,7 @@ test("apply 创建并映射商品和价格，第二次 apply 无写入", async (
   expect(first.pc_license_usd).toEqual({ product_id: first.pc_license!.product_id, price_id: idFor("prices", 1) });
   const consulting = products.find((item) => item.custom_data?.plan_code === "consulting_hours");
   ok(consulting, "应创建预付咨询与定制工时包");
-  expect(consulting.tax_category).toBe("professional-services");
+  expect(consulting.tax_category).toBe("standard");
   expect(first.consulting_hours).toEqual({ product_id: consulting.id });
   for (const code of ["consulting_10h_usd", "consulting_10h_eur", "consulting_10h_cny"]) {
     const saved = prices.find((item) => item.custom_data?.plan_code === code);
@@ -179,7 +179,7 @@ test.each([
   expect(requests).toBe(0);
 });
 
-test("live 模式使用 live API，默认仍为只读", async () => {
+test("production 模式使用正式 API，默认仍为只读", async () => {
   const requests: string[] = [];
   await syncPaddleCatalog({
     env: liveEnv,
