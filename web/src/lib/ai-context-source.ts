@@ -9,6 +9,7 @@ import {
 } from "../features/editor/lib/field-display";
 import type { AiDrawerContextSnapshot } from "./ai-drawer";
 import type { EditorSnapshot, SheetMeta, WorkbookMeta } from "./editor-store";
+import { aiZh, type AiMessages } from "./i18n/ai.zh";
 
 /** 构建抽屉快照所需的编辑器选择态切片（editorStore + editorUi 的当前值）。 */
 export type DrawerEditorState = {
@@ -101,29 +102,34 @@ export function buildDrawerHeaderContextHint(
   snapshot: AiDrawerContextSnapshot,
   editor: DrawerLabelEditorState,
   cache: Pick<ReferenceDisplayCache, "get">,
+  copy: AiMessages = aiZh,
 ): string {
   const workbookName = readableLabel(snapshot.workbook?.name);
   if (snapshot.route.screen !== "editor" || !snapshot.sheet) {
-    return readableLabel(snapshot.contextHint) ?? workbookName ?? "当前页面";
+    const hint = readableLabel(snapshot.contextHint);
+    const standardHint = (Object.keys(aiZh.routeHint) as (keyof AiMessages["routeHint"])[])
+      .find((key) => aiZh.routeHint[key] === hint);
+    return standardHint ? copy.routeHint[standardHint] : hint ?? workbookName ?? copy.currentPage;
   }
 
-  const sheetLabel = readableLabel(snapshot.sheet.label) ?? "当前数据表";
+  const sheetLabel = readableLabel(snapshot.sheet.label) ?? copy.currentTable;
   if (!snapshot.selectedRow) return workbookName ? `${workbookName} / ${sheetLabel}` : sheetLabel;
 
   const title = buildLoadedRowTitle(editor, { sheetId: snapshot.sheet.id, recordId: snapshot.selectedRow.id }, cache);
-  return `${sheetLabel} / ${title ?? "当前选中记录"}`;
+  return `${sheetLabel} / ${title ?? copy.selectedRecord}`;
 }
 
 export function buildProposalTargetLabel(
   proposal: RowPatchProposal | RecordWriteProposal,
   editor: DrawerLabelEditorState,
   cache: Pick<ReferenceDisplayCache, "get">,
+  copy: AiMessages = aiZh,
 ): string {
   const sheetLabel = readableLabel(editor.sheets.find((sheet) => sheet.id === proposal.sheetId)?.label);
   if (proposal.type === "record-write-proposal" && proposal.operation === "create") {
-    return sheetLabel ?? "当前数据表";
+    return sheetLabel ?? copy.currentTable;
   }
 
-  const title = buildLoadedRowTitle(editor, proposal, cache) ?? "目标记录";
+  const title = buildLoadedRowTitle(editor, proposal, cache) ?? copy.targetRecord;
   return sheetLabel ? `${sheetLabel} · ${title}` : title;
 }

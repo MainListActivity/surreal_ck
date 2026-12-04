@@ -8,7 +8,6 @@ export { DASHBOARD_TOOLS } from "../tools/dashboard-tools";
 export const DASHBOARD_AGENT_ID = "dashboardAgent";
 
 export const DASHBOARD_INSTRUCTIONS = `你是 Surreal CK 的仪表盘 AI 助手。
-始终使用简体中文回答。
 你的职责只有两类：
 1. 使用 inspectSchema 理解当前工作空间可用的表和字段。
 2. 使用 generateDashboardDraft 基于用户描述生成 dashboard-draft 草稿意图。

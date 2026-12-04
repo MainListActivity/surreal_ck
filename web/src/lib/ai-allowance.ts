@@ -8,6 +8,8 @@ import {
 } from "@surreal-ck/shared";
 import type { SurrealConn } from "./surreal";
 import { recordValueToString } from "./record-id";
+import { localeTag, type Locale } from "./i18n/locale";
+import { aiZh, type AiMessages } from "./i18n/ai.zh";
 
 /** 账本条目对客户可读的类别名。 */
 export const aiAllowanceLedgerKindLabels: Record<AiAllowanceLedgerView["kind"], string> = {
@@ -32,10 +34,10 @@ export const aiAllowanceBucketKindLabels: Record<AiAllowanceBucketView["kind"], 
 };
 
 /** 账本/桶时间统一短格式（本地时区 MM-DD HH:mm）。 */
-export function formatAllowanceTime(iso: string): string {
+export function formatAllowanceTime(iso: string, language: Locale = "zh"): string {
   const time = new Date(iso).getTime();
   if (!Number.isFinite(time)) return "";
-  return new Intl.DateTimeFormat("zh-CN", {
+  return new Intl.DateTimeFormat(localeTag(language), {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -46,14 +48,15 @@ export function formatAllowanceTime(iso: string): string {
 /** 桶当前状态的可读标签：已过期 > 已终止 > 已暂停 > 生效中。 */
 export function aiAllowanceBucketStatusLabel(
   bucket: Pick<AiAllowanceBucketView, "expired" | "status" | "terminated" | "consumptionReason">,
+  copy: AiMessages = aiZh,
 ): string {
-  if (bucket.consumptionReason === "source_mismatch") return "来源已失效，不可消费";
-  if (bucket.consumptionReason === "pending") return "尚未生效";
-  if (bucket.consumptionReason === "invalid") return "额度状态无法核验，不可消费";
-  if (bucket.expired) return "已过期";
-  if (bucket.terminated) return "已终止";
-  if (bucket.status === "suspended") return "已暂停";
-  return "生效中";
+  if (bucket.consumptionReason === "source_mismatch") return copy.bucketStatus.sourceMismatch;
+  if (bucket.consumptionReason === "pending") return copy.bucketStatus.pending;
+  if (bucket.consumptionReason === "invalid") return copy.bucketStatus.invalid;
+  if (bucket.expired) return copy.bucketStatus.expired;
+  if (bucket.terminated) return copy.bucketStatus.terminated;
+  if (bucket.status === "suspended") return copy.bucketStatus.suspended;
+  return copy.bucketStatus.active;
 }
 
 /**

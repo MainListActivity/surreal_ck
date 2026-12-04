@@ -6,7 +6,6 @@ import { type AiSettings } from "./model-config";
 const NAVIGATION_AGENT_ID = "navigationAgent";
 
 const NAVIGATION_AGENT_INSTRUCTIONS = `你是 Surreal CK 的导航 AI 助手。
-始终使用简体中文回答。
 你会收到当前路由、工作簿、数据表和选中记录上下文。只基于用户提供的上下文和可用工具作答。
 当前阶段不能直接修改数据；涉及导航、仪表盘创建或记录更新时，先说明建议和需要用户确认的下一步。
 

@@ -1,6 +1,8 @@
 <svelte:options runes={true} />
 
 <script lang="ts">
+  import { aiCatalog, aiProgressMessage, aiRuntimeMessage } from "../lib/i18n/ai";
+  import { locale, localeTag } from "../lib/i18n/locale";
   import { onDestroy } from "svelte";
   import { marked } from "marked";
   import { X, Sheet, Search, Coins, Sparkles, Send } from "@lucide/svelte";
@@ -47,14 +49,11 @@
   import { buildReportMarkdown, downloadReportMarkdown } from "../lib/research-export";
   import {
     createProductFeedbackSender,
-    formatFeedbackReceiptReply,
     isExplicitProductFeedback,
   } from "../lib/product-feedback";
-  import { citationStatusReasonLabel, type CitationStatusEntry } from "@surreal-ck/shared";
+  import type { CitationStatusEntry } from "@surreal-ck/shared";
   import {
-    aiAllowanceBucketKindLabels,
     aiAllowanceBucketStatusLabel,
-    aiAllowanceLedgerKindLabels,
     aiAllowanceLedgerSign,
     formatAllowanceTime,
     loadAiAllowanceSnapshot,
@@ -67,6 +66,8 @@
     ResumeDecision,
     RowPatchProposal,
   } from "@surreal-ck/shared";
+
+  const copy = $derived($aiCatalog.messages);
 
   type Props = {
     open?: boolean;
@@ -208,7 +209,7 @@
       capturedAt: message.createdAt,
       exportedAt: new Date().toISOString(),
     });
-    downloadReportMarkdown(`研究报告导出-${new Date().toISOString().slice(0, 10)}.md`, markdown);
+    downloadReportMarkdown(`${copy.reportFilename}-${new Date().toISOString().slice(0, 10)}.md`, markdown);
   }
 
   async function rerunResearch(message: AiChatMessage): Promise<void> {
@@ -250,18 +251,18 @@
             idempotencyKey: input.idempotencyKey,
           },
         });
-        return expectJson<ChatRunStart>(res, "AI 消息发送失败。");
+        return expectJson<ChatRunStart>(res, copy.chatFailed);
       },
       async recoverChat(runId: string) {
         const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } });
-        return expectJson<ChatRunStart>(res, "研究结果恢复失败。");
+        return expectJson<ChatRunStart>(res, copy.recoverFailed);
       },
       async resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string) {
         const res = await api.api.chat.runs[":runId"].resume.$post({
           param: { runId },
           json: { runId, decision, ...(suspendKey ? { suspendKey } : {}) },
         });
-        return expectJson<ChatRunStart>(res, "AI 会话续跑失败。");
+        return expectJson<ChatRunStart>(res, copy.resumeFailed);
       },
       /**
        * PG-1 受栅栏确认写：写与「消费该 suspend」在服务端同一事务内完成。
@@ -278,7 +279,7 @@
           param: { runId: input.runId },
           json: { suspendKey: input.suspendKey, intent: input.intent, values: input.values },
         });
-        return expectJson<{ written: Record<string, unknown>; created: boolean }>(res, "AI 提案写入失败。");
+        return expectJson<{ written: Record<string, unknown>; created: boolean }>(res, copy.proposalFailed);
       },
     },
     connectStream(input) {
@@ -319,9 +320,9 @@
     const conn = getSurreal();
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } });
-      if (!response.ok) throw new Error("无法核验当前额度来源");
+      if (!response.ok) throw new Error(copy.quotaSourceFailed);
       const product = await response.json() as ProductEntitlementView;
-      if (product.workspaceSlug !== slug) throw new Error("额度来源工作区不匹配");
+      if (product.workspaceSlug !== slug) throw new Error(copy.quotaWorkspaceMismatch);
       const next = await loadAiAllowanceSnapshot(conn, { ...product.baseSource,
         effectiveFrom: product.effectiveFrom, effectiveUntil: product.effectiveUntil });
       if (generation === allowanceGeneration && open && workspaceSlug === slug && conn === getSurreal()) allowance = next;
@@ -363,8 +364,7 @@
    * 选择变化后发送的永远是当下状态，不会带陈旧快照。
    */
   function contextSnapshot(): AiDrawerContextSnapshot {
-    if (contextOverride) return { ...contextOverride, workspaceSlug: workspaceSlug ?? undefined };
-    return buildDrawerContextSnapshot({
+    const snapshot = contextOverride ?? buildDrawerContextSnapshot({
       workspaceSlug,
       routeScreen,
       editor: {
@@ -376,10 +376,11 @@
         selectedRowId: editorUi.selectedRowId,
       },
     });
+    return { ...snapshot, workspaceSlug: workspaceSlug ?? undefined, uiLocale: $locale };
   }
 
   const currentContext = $derived(contextSnapshot());
-  const headerContextHint = $derived(buildDrawerHeaderContextHint(currentContext, editorStore, referenceCache));
+  const headerContextHint = $derived(buildDrawerHeaderContextHint(currentContext, editorStore, referenceCache, copy));
 
   $effect(() => {
     if (!open) return;
@@ -421,12 +422,12 @@
       feedbackError = null;
       try {
         const receipt = await productFeedbackSender.submit({ text: next, contact: feedbackContact });
-        session.appendLocalExchange(next, formatFeedbackReceiptReply(receipt.id));
+        session.appendLocalExchange(next, copy.feedbackReceipt(receipt.id.slice(0, 8)));
         prompt = "";
         showJijiDone();
       } catch (error) {
         feedbackMode = true;
-        feedbackError = error instanceof Error ? error.message : "提交失败，请稍后重试。";
+        feedbackError = $aiCatalog.language === "zh" && error instanceof Error ? error.message : copy.feedbackError;
       } finally {
         feedbackSending = false;
       }
@@ -457,7 +458,7 @@
       try {
         conn = getSurreal();
       } catch {
-        return { ok: false, message: "尚未连接数据库，请刷新页面后重试。" };
+        return { ok: false, message: copy.noDatabase };
       }
       return persistDashboardDraft(conn, intent);
     };
@@ -522,14 +523,14 @@
 </script>
 
 {#if open}
-  <aside class="ai-drawer" aria-label="问问吉吉">
+  <aside class="ai-drawer" lang={localeTag($aiCatalog.language)} aria-label={copy.title}>
     <header>
       <JijiAssistant state={jijiState} size={46} interactive oninteract={interactWithJiji} />
       <div class="header-copy">
-        <strong>问问吉吉</strong>
+        <strong>{copy.title}</strong>
         <span title={headerContextHint}>{headerContextHint}</span>
       </div>
-      <button type="button" class="icon-btn" aria-label="关闭问问吉吉" onclick={() => onclose?.()}>
+      <button type="button" class="icon-btn" aria-label={copy.close} onclick={() => onclose?.()}>
         <X size={16} />
       </button>
     </header>
@@ -540,54 +541,54 @@
           <button
             type="button"
             disabled={action.disabled || feedbackSending}
-            title={action.permissionMessage ?? action.task.label}
+            title={action.disabled ? copy.adminRequired : action.task.label}
             onclick={() => void submitAiQuickTask(action, session, contextSnapshot)}
           >
             <Sparkles size={14} />
             <span>{action.task.label}</span>
-            {#if action.permissionMessage}<small>{action.permissionMessage}</small>{/if}
+            {#if action.disabled}<small>{copy.adminRequired}</small>{/if}
           </button>
         {/each}
-        <button type="button" disabled={feedbackSending} onclick={openFeedback}><span>提意见</span></button>
+        <button type="button" disabled={feedbackSending} onclick={openFeedback}><span>{copy.feedback}</span></button>
       </div>
     {:else}
       <div class="quick-actions">
-        <button type="button" disabled={feedbackSending} onclick={() => useExample("打开工作簿 X")}>
-          <Sheet size={14} />工作簿
+        <button type="button" disabled={feedbackSending} onclick={() => useExample(copy.workbookExample)}>
+          <Sheet size={14} />{copy.workbook}
         </button>
-        <button type="button" disabled={feedbackSending} onclick={() => useExample("查找当前数据")}>
-          <Search size={14} />查找
+        <button type="button" disabled={feedbackSending} onclick={() => useExample(copy.findExample)}>
+          <Search size={14} />{copy.find}
         </button>
-        <button type="button" disabled={feedbackSending} onclick={() => useExample("根据当前数据创建统计图表")}>
-          <Coins size={14} />图表
+        <button type="button" disabled={feedbackSending} onclick={() => useExample(copy.chartExample)}>
+          <Coins size={14} />{copy.chart}
         </button>
-        <button type="button" disabled={feedbackSending} onclick={openFeedback}>提意见</button>
+        <button type="button" disabled={feedbackSending} onclick={openFeedback}>{copy.feedback}</button>
       </div>
     {/if}
 
     {#if drawerState.sendError}
       <div class="send-error-row">
-        <p class="send-error header-error" role="alert">{drawerState.sendError}</p>
+        <p class="send-error header-error" role="alert">{aiRuntimeMessage(drawerState.sendError, copy, copy.sendProblem)}</p>
         {#if drawerState.retryableMessageId}
           <button
             type="button"
             class="retry-message"
             disabled={drawerState.sending}
             onclick={() => void session.retryMessage(drawerState.retryableMessageId!)}
-          >恢复 / 重试</button>
+          >{copy.recover}</button>
         {/if}
       </div>
     {/if}
 
     {#if drawerState.progressHint}
-      <div class="progress-hint" aria-live="polite">{drawerState.progressHint}</div>
+      <div class="progress-hint" aria-live="polite">{aiProgressMessage(drawerState.progressHint, copy)}</div>
     {/if}
 
     <div class="conversation">
       {#if drawerState.messages.length === 0}
         <div class="empty">
           <JijiAssistant state={jijiState} size={148} interactive oninteract={interactWithJiji} />
-          <strong>有事就问问吉吉</strong>
+          <strong>{copy.empty}</strong>
           <small>{headerContextHint}</small>
         </div>
       {:else}
@@ -601,31 +602,31 @@
                 {#if message.citations?.length}
                   {@const summary = summarizeCitationStates(message.citations, citationStatuses)}
                   <p class="citation-states" role="status">
-                    报告可见{summary.verifiable > 0 ? ` · ${summary.verifiable} 条引用可核验` : ""}
-                    {summary.locked > 0 ? ` · ${summary.locked} 条全文锁定` : ""}
-                    {summary.tombstoned > 0 ? ` · ${summary.tombstoned} 条已撤回/删除` : ""}
-                    {summary.unavailable > 0 ? ` · ${summary.unavailable} 条暂不可核验` : ""}
-                    {summary.workspace > 0 ? ` · ${summary.workspace} 条工作区资料按原权限可见` : ""}
-                    {summary.incompletePointer > 0 ? ` · ${summary.incompletePointer} 条指针不完整需重新研究` : ""}
+                    {copy.reportVisible}{summary.verifiable > 0 ? copy.verifiableCitations(summary.verifiable) : ""}
+                    {summary.locked > 0 ? copy.lockedCitations(summary.locked) : ""}
+                    {summary.tombstoned > 0 ? copy.removedCitations(summary.tombstoned) : ""}
+                    {summary.unavailable > 0 ? copy.unavailableCitations(summary.unavailable) : ""}
+                    {summary.workspace > 0 ? copy.workspaceCitations(summary.workspace) : ""}
+                    {summary.incompletePointer > 0 ? copy.incompleteCitations(summary.incompletePointer) : ""}
                   </p>
-                  <ol class="citations" aria-label="引用">
+                  <ol class="citations" aria-label={copy.citations}>
                     {#each message.citations as citation (citation.index)}
                       <li value={citation.index}>
                         {#if citation.platformContent}
                           {@const href = researchCitationHref(workspaceSlug, citation)}
                           {@const status = citationStatusFor(citation)}
                           {#if status?.state === "verifiable" && href}
-                            <a {href} target="_blank" rel="noreferrer">{citation.title} · 可核验 · 精确版本与位置</a>
+                            <a {href} target="_blank" rel="noreferrer">{citation.title} · {copy.authorized}</a>
                           {:else if status?.state === "locked"}
-                            <span>{citation.title} · 全文已锁定（{citationStatusReasonLabel(status.reason)}），摘录保留</span>
+                            <span>{citation.title} · {copy.citationLocked(copy.citationReason[status.reason ?? "unknown"])}</span>
                           {:else if status?.state === "tombstoned"}
-                            <span>{citation.title} · 已撤回或删除（{citationStatusReasonLabel(status.reason)}），摘录不再展示</span>
+                            <span>{citation.title} · {copy.citationRemoved(copy.citationReason[status.reason ?? "unknown"])}</span>
                           {:else if status?.state === "unavailable"}
-                            <span>{citation.title} · 暂不可核验（{citationStatusReasonLabel(status.reason)}）</span>
+                            <span>{citation.title} · {copy.citationUnavailable(copy.citationReason[status.reason ?? "unknown"])}</span>
                           {:else if href}
-                            <a {href} target="_blank" rel="noreferrer">{citation.title} · 精确版本与位置</a>
+                            <a {href} target="_blank" rel="noreferrer">{citation.title} · {copy.exactCitation}</a>
                           {:else}
-                            <span>{citation.title} · 历史引用指针不完整，需重新研究</span>
+                            <span>{citation.title} · {copy.incompleteCitation}</span>
                           {/if}
                         {:else if citation.sourceUrl}
                           <a href={citation.sourceUrl} target="_blank" rel="noreferrer">{citation.title}</a>
@@ -636,16 +637,16 @@
                     {/each}
                   </ol>
                   <div class="report-actions">
-                    <button type="button" class="report-action" onclick={() => void exportReport(message)}>导出报告</button>
+                    <button type="button" class="report-action" onclick={() => void exportReport(message)}>{copy.exportReport}</button>
                     <button type="button" class="report-action" disabled={drawerState.sending} onclick={() => void rerunResearch(message)}>
-                      按当前语料重跑
+                      {copy.rerun}
                     </button>
                   </div>
                 {/if}
                 {@const toolCalls = drawerState.toolCallsByMessageId[message.id] ?? []}
                 {#if toolCalls.length}
                   <details class="tool-trace">
-                    <summary>Tool calls</summary>
+                    <summary>{copy.toolCalls}</summary>
                     {#each toolCalls as toolCall, index (`${toolCall.toolName}-${index}`)}
                       <code>{toolCall.toolName}</code>
                     {/each}
@@ -659,7 +660,7 @@
             {#each visiblePendingFor(message.id) as pending (pendingIntentKey(pending))}
               <div class="intent-card">
                 {#if pending.kind === "ambiguous-candidates" || pending.kind === "resource-candidates"}
-                  <span>{pending.kind === "ambiguous-candidates" ? "选择一个结果" : "选择资料"}</span>
+                  <span>{pending.kind === "ambiguous-candidates" ? copy.chooseResult : copy.chooseSource}</span>
                   <div class="candidate-list">
                     {#each pending.candidates ?? [] as candidate (candidate.id)}
                       <button type="button" disabled={drawerState.sending} onclick={() => void session.chooseCandidate(pending.messageId, candidate.id, pendingIntentKey(pending))}>
@@ -668,13 +669,13 @@
                       </button>
                     {/each}
                     <button type="button" disabled={drawerState.sending} onclick={() => session.dismissPendingIntent(pending.messageId, pendingIntentKey(pending))}>
-                      取消并重新提问
+                      {copy.cancelQuestion}
                     </button>
                   </div>
                 {:else if pending.kind === "authorization_changed"}
-                  <span>{pending.authorizationChange?.message}</span>
-                  <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-retry", pending.suspendKey)}>重新检索</button>
-                  <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-continue-current", pending.suspendKey)}>继续当前合法材料</button>
+                  <span>{$aiCatalog.language === "zh" ? pending.authorizationChange?.message : copy.authorizationChange}</span>
+                  <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-retry", pending.suspendKey)}>{copy.searchAgain}</button>
+                  <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-continue-current", pending.suspendKey)}>{copy.continueResearch}</button>
                 {:else if pending.kind === "manual-research" && pending.research}
                   <ResearchPanel
                     sessionId={pending.research.sessionId}
@@ -687,7 +688,7 @@
                 {:else if pending.proposal}
                   <RowPatchCard
                     proposal={pending.proposal}
-                    targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache)}
+                    targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
                     session={session}
                     messageId={pending.messageId}
                     suspendKey={pending.suspendKey}
@@ -702,10 +703,10 @@
                   />
                 {:else}
                   <!-- 防御性兜底：suspend 白名单外的未知 intent 正常不可达。若出现，给出明确文案与确认/拒绝入口，避免无按钮死卡。 -->
-                  <span>收到了一项暂不支持在此确认的请求，已暂停等待你的决定。</span>
+                  <span>{copy.unsupportedIntent}</span>
                   <div class="candidate-list">
-                    <button type="button" onclick={() => void session.resumeWrite(pending.messageId, "write-confirmed", pending.suspendKey)}>继续</button>
-                    <button type="button" onclick={() => void session.resumeWrite(pending.messageId, "write-rejected", pending.suspendKey)}>取消</button>
+                    <button type="button" onclick={() => void session.resumeWrite(pending.messageId, "write-confirmed", pending.suspendKey)}>{copy.continue}</button>
+                    <button type="button" onclick={() => void session.resumeWrite(pending.messageId, "write-rejected", pending.suspendKey)}>{copy.cancel}</button>
                   </div>
                 {/if}
               </div>
@@ -718,33 +719,35 @@
     {#if allowance?.quote}
       <div class="allowance-line" role="status">
         <Coins size={12} />
-        本次预计消耗 {allowance.quote.amount} AI 额度 · 可用 {allowance.available}
-        {#if allowance.reserved > 0}· 预留中 {allowance.reserved}{/if}
-        {#if allowance.suspended > 0}· 暂停 {allowance.suspended}{/if}
-        {#if allowance.terminated > 0}· 来源失效或已终止 {allowance.terminated}{/if}
-        {#if allowance.pending > 0}· 尚未生效 {allowance.pending}{/if}
-        {#if allowance.unavailable > 0}· 无法核验 {allowance.unavailable}{/if}
-        {#if allowance.expired > 0}· 已过期 {allowance.expired}{/if}
+        {copy.estimatedAllowance(allowance.quote.amount, allowance.available)}
+        {#if allowance.reserved > 0}{copy.reserved(allowance.reserved)}{/if}
+        {#if allowance.suspended > 0}{copy.suspended(allowance.suspended)}{/if}
+        {#if allowance.terminated > 0}{copy.terminated(allowance.terminated)}{/if}
+        {#if allowance.pending > 0}{copy.pending(allowance.pending)}{/if}
+        {#if allowance.unavailable > 0}{copy.unavailable(allowance.unavailable)}{/if}
+        {#if allowance.expired > 0}{copy.expired(allowance.expired)}{/if}
         {#if allowance.available < allowance.quote.amount}
-          <span class="allowance-low">额度不足</span>
-          <button type="button" class="feedback-link" disabled={feedbackSending} onclick={openFeedback}>切到吉吉客服提意见</button>
+          <span class="allowance-low">{copy.lowAllowance}</span>
+          <button type="button" class="feedback-link" disabled={feedbackSending} onclick={openFeedback}>{copy.allowanceFeedback}</button>
         {/if}
         {#if allowance.notices[0]}
-          <span class="allowance-notice">{allowance.notices[0].message}</span>
+          {@const notice = allowance.notices[0]}
+          <span class="allowance-notice">{$aiCatalog.language === "zh" ? notice.message : copy.creditNotice(notice.period_key, notice.threshold)}</span>
         {/if}
       </div>
     {/if}
     {#if allowance && (allowance.buckets.length > 0 || allowance.entries.length > 0)}
       <details class="allowance-ledger">
-        <summary>额度明细与消费记录</summary>
+        <summary>{copy.allowanceLedger}</summary>
         {#if allowance.buckets.length > 0}
           <ul class="allowance-buckets">
             {#each allowance.buckets as bucket (bucket.id)}
+              {@const expiration = formatAllowanceTime(bucket.expires_at, $aiCatalog.language)}
               <li>
-                <span class="bucket-label">{bucket.label || aiAllowanceBucketKindLabels[bucket.kind]}</span>
+                <span class="bucket-label">{bucket.label || copy.bucketKind[bucket.kind]}</span>
                 <span class="bucket-amount">{bucket.available + bucket.reserved}/{bucket.total}</span>
                 <span class="bucket-meta">
-                  {aiAllowanceBucketStatusLabel(bucket)}{#if formatAllowanceTime(bucket.expires_at)} · {formatAllowanceTime(bucket.expires_at)} 到期{/if}
+                  {aiAllowanceBucketStatusLabel(bucket, copy)}{#if expiration}{copy.expiresAt(expiration)}{/if}
                 </span>
               </li>
             {/each}
@@ -754,10 +757,10 @@
           <ul class="allowance-entries">
             {#each allowance.entries as entry (entry.id)}
               <li>
-                <span class="entry-kind">{aiAllowanceLedgerKindLabels[entry.kind]}</span>
+                <span class="entry-kind">{copy.ledgerKind[entry.kind]}</span>
                 <span class="entry-amount">{aiAllowanceLedgerSign(entry.kind)}{entry.amount}</span>
                 {#if entry.note}<span class="entry-note">{entry.note}</span>{/if}
-                <span class="entry-time">{formatAllowanceTime(entry.created_at)}</span>
+                <span class="entry-time">{formatAllowanceTime(entry.created_at, $aiCatalog.language)}</span>
               </li>
             {/each}
           </ul>
@@ -767,8 +770,8 @@
     <form class="composer" onsubmit={(event) => { event.preventDefault(); void sendPrompt(); }}>
       {#if feedbackMode}
         <div class="feedback-info">
-          <span>吉吉客服模式：直接发送产品建议或问题反馈，免 AI 额度直达研发团队</span>
-          <input bind:value={feedbackContact} maxlength="200" placeholder="联系方式（微信/手机/邮箱，可选）" aria-label="联系方式（可选）" disabled={feedbackSending} />
+          <span>{copy.feedbackMode}</span>
+          <input bind:value={feedbackContact} maxlength="200" placeholder={copy.contactPlaceholder} aria-label={copy.contactLabel} disabled={feedbackSending} />
         </div>
       {/if}
       {#if feedbackError}<p class="send-error" role="alert">{feedbackError}</p>{/if}
@@ -776,7 +779,8 @@
         bind:this={promptInput}
         bind:value={prompt}
         rows="3"
-        placeholder={feedbackMode ? "输入产品建议、改进意见或问题反馈（回车发送，Shift+Enter 换行）" : composerMode === "resource-search" ? "输入要在资源库检索的问题" : "输入消息"}
+        placeholder={feedbackMode ? copy.feedbackPlaceholder : composerMode === "resource-search" ? copy.searchPlaceholder : copy.messagePlaceholder}
+        aria-label={feedbackMode ? copy.feedback : composerMode === "resource-search" ? copy.searchResources : copy.messagePlaceholder}
         disabled={feedbackSending || (drawerState.sending && !!drawerState.activeRun)}
         onkeydown={(event) => {
           if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -797,7 +801,7 @@
             if (composerMode === "resource-search") feedbackMode = false;
           }}
         >
-          搜索资源
+          {copy.searchResources}
         </button>
         <button
           type="button"
@@ -806,9 +810,9 @@
           class:active={feedbackMode}
           aria-pressed={feedbackMode}
           onclick={() => { if (feedbackMode) feedbackMode = false; else openFeedback(); }}
-        >提意见</button>
+        >{copy.feedback}</button>
         <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending}>
-          <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? "发送中" : feedbackMode ? "发送意见" : "发送"}
+          <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? copy.sending : feedbackMode ? copy.sendFeedback : copy.send}
         </button>
       </div>
     </form>
