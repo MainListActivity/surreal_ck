@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { languageDecision, prefersChinese, redirectFor, requestRegion } from "../src/edge/routing";
+import { languageDecision, prefersChinese, redirectFor, regionDecision } from "../src/edge/routing";
+import worker from "../src/edge/worker";
 
 describe("边缘跳转", () => {
   test("旧中文路径永久跳转到 /zh/，保留查询串", () => {
@@ -25,12 +26,61 @@ describe("边缘跳转", () => {
 describe("请求区域", () => {
   const request = (country: string | undefined, cookie?: string) =>
     Object.assign(new Request("https://www.maplayer.top/zh/", { headers: cookie ? { cookie } : {} }), { cf: { country } });
+  const assets = {
+    fetch: async () => new Response("<html><body>Fixture</body></html>", {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    }),
+  };
 
   test("按 cf.country 判定，Cookie 覆盖", () => {
-    expect(requestRegion(request("US"))).toBe("us");
-    expect(requestRegion(request("DE"))).toBe("eu");
-    expect(requestRegion(request("US", "mp_region=cn"))).toBe("cn");
-    expect(requestRegion(request(undefined))).toBe("intl");
+    const params = new URLSearchParams();
+    expect(regionDecision(request("US"), params).region).toBe("us");
+    expect(regionDecision(request("DE"), params).region).toBe("eu");
+    expect(regionDecision(request("US", "mp_region=cn"), params).region).toBe("cn");
+    expect(regionDecision(request(undefined), params).region).toBe("intl");
+  });
+
+  test.each(["us", "eu", "cn", "intl"])("?region=%s 覆盖地理与 Cookie，并写入同一偏好 Cookie", async (region) => {
+    const override = Object.assign(new Request(`https://www.maplayer.top/pricing/?region=${region}`, {
+      headers: { cookie: `mp_region=${region === "eu" ? "cn" : "eu"}` },
+    }), { cf: { country: region === "us" ? "DE" : "US" } });
+    const response = await worker.fetch(override, { ASSETS: assets });
+    expect(await response.text()).toContain(`<html data-site-region="${region}">`);
+    expect(response.headers.getSetCookie()).toEqual([
+      `mp_region=${region}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`,
+    ]);
+  });
+
+  test("非法参数保留原 Cookie 或地理判定，不发出 Set-Cookie", async () => {
+    const url = "https://www.maplayer.top/pricing/?region=EU";
+    const override = Object.assign(new Request(url, { headers: { cookie: "mp_region=cn" } }), { cf: { country: "DE" } });
+    const cookieResponse = await worker.fetch(override, { ASSETS: assets });
+    expect(await cookieResponse.text()).toContain('<html data-site-region="cn">');
+    expect(cookieResponse.headers.getSetCookie()).toEqual([]);
+
+    const geoResponse = await worker.fetch(Object.assign(new Request(url), { cf: { country: "DE" } }), { ASSETS: assets });
+    expect(await geoResponse.text()).toContain('<html data-site-region="eu">');
+    expect(geoResponse.headers.getSetCookie()).toEqual([]);
+  });
+
+  test("同一个页面可以同时记住语言和区域", async () => {
+    const override = new Request("https://www.maplayer.top/?lang=en&region=eu", { headers: { "accept-language": "zh-CN" } });
+    const response = await worker.fetch(override, { ASSETS: assets });
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie().map((cookie) => cookie.split(";")[0])).toEqual(["mp_lang=en", "mp_region=eu"]);
+  });
+
+  test("首页语言跳转保留区域参数，落地页应用并记住该区域", async () => {
+    const initial = new Request("https://www.maplayer.top/?region=eu&utm_source=test", {
+      headers: { "accept-language": "zh-CN" },
+    });
+    const redirect = await worker.fetch(initial, { ASSETS: assets });
+    expect(redirect.status).toBe(302);
+    expect(redirect.headers.get("location")).toBe("https://www.maplayer.top/zh/?region=eu&utm_source=test");
+
+    const landing = await worker.fetch(new Request(redirect.headers.get("location")!), { ASSETS: assets });
+    expect(await landing.text()).toContain('<html data-site-region="eu">');
+    expect(landing.headers.getSetCookie()[0]).toStartWith("mp_region=eu;");
   });
 });
 
