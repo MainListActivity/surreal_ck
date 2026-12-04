@@ -1,11 +1,13 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Hono } from "hono";
 import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "../billing/paddle-store";
+import { createPaddleWebhookMonitor } from "../billing/paddle-webhook-monitor";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 
 const SIGNATURE_TOLERANCE_MS = 5 * 60_000;
 const STORE_TIMEOUT_MS = 4_000;
+export const PADDLE_WEBHOOK_PATH = "/api/billing/paddle/webhook";
 
 function parseSignature(header: string, now: number) {
   let timestamp: string | undefined;
@@ -30,17 +32,21 @@ export function createPaddleWebhookRoutes({
   environment = env.PADDLE_ENVIRONMENT,
   secret = env.PADDLE_WEBHOOK_SECRET,
   persist = createPaddleEventStore(),
+  recordOutcome = createPaddleWebhookMonitor(),
 }: {
   environment?: PaddleEnvironment;
   secret?: string;
   persist?: ReturnType<typeof createPaddleEventStore>;
+  recordOutcome?: ReturnType<typeof createPaddleWebhookMonitor>;
 } = {}) {
-  return new Hono<AppBindings>().post("/api/billing/paddle/webhook", async (c) => {
+  return new Hono<AppBindings>().post(PADDLE_WEBHOOK_PATH, async (c) => {
     if (!environment || !secret) {
       return c.json({ error: { code: "paddle-webhook-not-configured", message: "Paddle webhook 尚未配置" } }, 503);
     }
-    const unauthorized = () =>
-      c.json({ error: { code: "invalid-paddle-signature", message: "Paddle 签名校验失败" } }, 401);
+    const unauthorized = () => {
+      recordOutcome("signature");
+      return c.json({ error: { code: "invalid-paddle-signature", message: "Paddle 签名校验失败" } }, 401);
+    };
     const signature = parseSignature(c.req.header("Paddle-Signature") ?? "", Date.now());
     if (!signature) return unauthorized();
 
@@ -70,8 +76,10 @@ export function createPaddleWebhookRoutes({
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       });
       await Promise.race([persist(environment, event, signal), timeout]);
+      recordOutcome("success");
       return c.body(null, 200);
     } catch {
+      recordOutcome("processing");
       // 数据库错误文本可能包含通知中的个人信息。
       console.error("[paddle-webhook] 处理失败");
       return c.json({ error: { code: "paddle-webhook-failed", message: "Paddle 通知处理失败" } }, 500);

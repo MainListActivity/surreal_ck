@@ -99,6 +99,10 @@ describe("server startup", () => {
         calls.push("reconcile-loop");
         return { stop: () => calls.push("reconcile-stop") };
       },
+      startPaddleReconciliation: () => {
+        calls.push("paddle-reconciliation");
+        return { stop: () => calls.push("paddle-stop") };
+      },
       closeRootConnection: async () => {
         calls.push("close-root");
       },
@@ -115,6 +119,7 @@ describe("server startup", () => {
       "migrate-workspaces",
       "create-app",
       "listen",
+      "paddle-reconciliation",
       "reconcile-loop",
     ]);
 
@@ -130,9 +135,11 @@ describe("server startup", () => {
       "migrate-workspaces",
       "create-app",
       "listen",
+      "paddle-reconciliation",
       "reconcile-loop",
       "stop",
       "reconcile-stop",
+      "paddle-stop",
       "close-root",
     ]);
   });
