@@ -1,4 +1,5 @@
 import { createCreateEntryController } from "./create-entry";
+import type { WorkspaceIssue } from "./i18n/workspace";
 import type {
   LoadWorkspacesResult,
   SwitchResult,
@@ -12,7 +13,7 @@ export type SwitchWorkspacePanelState = {
   currentDbName: string | null;
   canCreate: boolean;
   switching: string | null;
-  error: string | null;
+  error: WorkspaceIssue | null;
 };
 
 export type SwitchWorkspacePanelDeps = {
@@ -45,10 +46,10 @@ function applyLoaded(
   };
 }
 
-function errorMessage(result: Extract<SwitchResult, { ok: false }>): string {
-  if (result.reason === "forbidden") return "无权访问该工作区";
-  if (result.reason === "refresh-failed") return "会话已过期，请重新登录";
-  return result.message ?? "切换失败";
+function switchIssue(result: Extract<SwitchResult, { ok: false }>): WorkspaceIssue {
+  if (result.reason === "forbidden") return { key: "forbidden" };
+  if (result.reason === "refresh-failed") return { key: "sessionExpired" };
+  return { key: "switchFailed", detail: result.message };
 }
 
 function currentWorkspace(state: SwitchWorkspacePanelState): WorkspaceListItem | null {
@@ -125,7 +126,7 @@ export function createSwitchWorkspacePanelController(deps: SwitchWorkspacePanelD
         return {
           ...switchingState,
           switching: null,
-          error: errorMessage(result),
+          error: switchIssue(result),
         };
       }
 
