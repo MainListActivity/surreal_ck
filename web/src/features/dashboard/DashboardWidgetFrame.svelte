@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dashboardCatalog } from "../../lib/i18n/dashboard";
   import type { Snippet } from "svelte";
   import { Pencil, Trash2 } from "@lucide/svelte";
 
@@ -27,12 +28,12 @@
     </div>
     <div class="actions">
       {#if onEdit}
-        <button class="ghost" title="编辑视图" onclick={onEdit}>
+        <button class="ghost" title={$dashboardCatalog.messages.editView} aria-label={$dashboardCatalog.messages.editView} onclick={onEdit}>
           <Pencil size={14} />
         </button>
       {/if}
       {#if onRemove}
-        <button class="ghost" title="移除组件" onclick={onRemove}>
+        <button class="ghost" title={$dashboardCatalog.messages.removeWidget} aria-label={$dashboardCatalog.messages.removeWidget} onclick={onRemove}>
           <Trash2 size={14} />
         </button>
       {/if}

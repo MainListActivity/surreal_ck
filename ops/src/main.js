@@ -3,11 +3,12 @@ import { authConfig as config, createOpsUserManager, signOutOps } from "./auth.j
 import { setupTestAccounts, testAccountsMarkup } from "./test-accounts.js";
 import { invitationsMarkup, setupInvitations } from "./invitations.js";
 import { capacityLabel, planLabel, timelineDetail, timelineTime, usageNumbers, workspaceRecordId } from "./quota-view.js";
+import { escapeHtml } from "./html.ts";
+import { legalBillingMarkup, setupLegalBilling } from "./legal-billing.ts";
 
 const app = document.querySelector("#app");
 let userManager;
 let user = null;
-let selectedWorkspace = null;
 let activeView = "quota";
 const contentState = {
   sources: [],
@@ -24,15 +25,7 @@ const autonomyState = { policies: [], history: [] };
 const agentRunState = { items: [] };
 let testAccounts = { loadList: async () => undefined, useSubject: () => undefined };
 let invitations = { loadTokenStatus: async () => undefined, stopPolling: () => undefined };
-
-function escapeHtml(value) {
-  return String(value ?? "")
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
+let legalBilling;
 
 function setupUserManager() {
   return createOpsUserManager();
@@ -58,6 +51,7 @@ function renderShell() {
         <button class="section-tab" data-view="content">内容维护</button>
         <button class="section-tab" data-view="testaccounts">测试账号</button>
         <button class="section-tab" data-view="invitations">邀请开通</button>
+        <button class="section-tab" data-view="legalbilling">留存与计费</button>
       </nav>
       <main id="quota-view" class="layout">
         <section class="panel search-panel">
@@ -131,6 +125,7 @@ function renderShell() {
       </main>
 ${testAccountsMarkup()}
 ${invitationsMarkup()}
+${legalBillingMarkup()}
       <main id="content-view" class="content-layout" hidden>
         <section class="panel content-panel">
           <div class="panel-heading"><h2>来源登记与许可</h2><button id="content-refresh" class="ghost">刷新</button></div>
@@ -177,7 +172,7 @@ ${invitationsMarkup()}
   document.querySelector("#refresh").addEventListener("click", () => void search(document.querySelector("#search-input").value));
   document.querySelectorAll(".section-tab").forEach((button) => {
     button.addEventListener("click", () => {
-      activeView = ["content", "activation", "followup", "proposal", "autonomy", "testaccounts", "invitations"].includes(button.dataset.view) ? button.dataset.view : "quota";
+      activeView = ["content", "activation", "followup", "proposal", "autonomy", "legalbilling", "testaccounts", "invitations"].includes(button.dataset.view) ? button.dataset.view : "quota";
       document.querySelectorAll(".section-tab").forEach((tab) => tab.classList.toggle("active", tab === button));
       document.querySelector("#quota-view").hidden = activeView !== "quota";
       document.querySelector("#content-view").hidden = activeView !== "content";
@@ -187,6 +182,7 @@ ${invitationsMarkup()}
       document.querySelector("#autonomy-view").hidden = activeView !== "autonomy";
       document.querySelector("#testaccounts-view").hidden = activeView !== "testaccounts";
       document.querySelector("#invitations-view").hidden = activeView !== "invitations";
+      document.querySelector("#legalbilling-view").hidden = activeView !== "legalbilling";
       if (activeView === "content" && user) void loadContent();
       if (activeView === "activation" && user) void loadActivationSummaries();
       if (activeView === "followup" && user) void loadFollowUps();
@@ -194,9 +190,11 @@ ${invitationsMarkup()}
       if (activeView === "autonomy" && user) { void loadAutonomy(); void loadAgentRuns(); }
       if (activeView === "testaccounts" && user) void testAccounts.loadList();
       if (activeView === "invitations" && user) void invitations.loadTokenStatus();
+      if (activeView === "legalbilling" && user) void legalBilling.load();
     });
   });
   testAccounts = setupTestAccounts({ fetchRaw: apiRaw, escapeHtml, isSignedIn: () => Boolean(user) });
+  legalBilling = setupLegalBilling({ root: document.querySelector("#legalbilling-view"), api, isSignedIn: () => Boolean(user) });
   invitations = setupInvitations({
     fetchRaw: apiRaw,
     escapeHtml,
@@ -880,7 +878,6 @@ async function loadExceptions() {
 }
 
 function renderDetail(view, timeline, product) {
-  selectedWorkspace = view;
   document.querySelector("#detail-badge").textContent = view.workspace.slug;
   const resources = (view.resources || []).map((resource) => {
     // usage.used/usage.limit 才是真实字段；unlimited 只报 used，used=null 表示账本不可信。
@@ -1148,6 +1145,7 @@ async function init() {
   if (user) {
     await search();
     if (activeView === "content") await loadContent();
+    if (activeView === "legalbilling") await legalBilling.load();
   }
 }
 

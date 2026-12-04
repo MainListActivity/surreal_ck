@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { Eye, Ellipsis, Plus } from "@lucide/svelte";
   import { canWriteSharedStructure as canWriteSharedStructureFn } from "../../../lib/permissions.svelte";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { editorUi } from "../lib/editor-ui.svelte";
   import { runEditorMutation } from "../lib/editor-structure.svelte";
   import { getFieldTypeMeta } from "../lib/field-type-meta";
+
+  const copy = $derived($editorCatalog.messages);
 
   const hidden = $derived(new Set(editorStore.viewParams.hiddenFields ?? []));
 
@@ -40,9 +43,9 @@
     const plan = await editorStore.planFieldRemoval(key);
     if (!plan || plan.blockers.length) return;
     const impact = plan.affectedRecordCount > 0
-      ? `这会永久删除 ${plan.affectedRecordCount} 条记录中的「${plan.fieldLabel}」数据。`
-      : `这会永久删除字段「${plan.fieldLabel}」。`;
-    if (!globalThis.confirm(`${impact}\n此操作不可撤销，是否继续？`)) return;
+      ? copy.deleteFieldRecords(plan.affectedRecordCount, plan.fieldLabel)
+      : copy.deleteFieldWarning(plan.fieldLabel);
+    if (!globalThis.confirm(copy.cannotUndo(impact))) return;
     await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
   }
 
@@ -94,12 +97,12 @@
 
 <div class="field-manager" role="presentation" onmousedown={closeMenu}>
   <header>
-    <strong>字段管理</strong>
+    <strong>{copy.fieldManager}</strong>
   </header>
 
   <div class="list" role="list">
     {#each editorStore.columns as col (col.key)}
-      {@const meta = getFieldTypeMeta(col.fieldType)}
+      {@const meta = getFieldTypeMeta(col.fieldType, copy)}
       <div
         class="row"
         role="listitem"
@@ -125,7 +128,7 @@
           class="icon-btn visibility"
           class:hidden={hidden.has(col.key)}
           onclick={(event) => { event.stopPropagation(); toggleVisibility(col.key); }}
-          aria-label={hidden.has(col.key) ? "显示字段" : "隐藏字段"}
+          aria-label={hidden.has(col.key) ? copy.showField : copy.hideField}
         >
           <Eye size={14} />
         </button>
@@ -134,7 +137,7 @@
           class="icon-btn more"
           class:active={menuKey === col.key}
           onclick={(event) => openMenu(col.key, event)}
-          aria-label="字段更多操作"
+          aria-label={copy.fieldActions}
         >
           <Ellipsis size={14} />
         </button>
@@ -142,7 +145,7 @@
         {#if menuKey === col.key}
           <div class="row-menu" role="menu" tabindex="-1" onmousedown={(event) => event.stopPropagation()}>
             <button class="row-menu-item" role="menuitem" onclick={() => editField(col.key)}>
-              编辑
+              {copy.edit}
             </button>
             <button
               class="row-menu-item danger"
@@ -150,7 +153,7 @@
               onclick={() => deleteField(col.key)}
               disabled={!canWriteSharedStructure || editorStore.columns.length <= 1}
             >
-              删除
+              {copy.delete}
             </button>
           </div>
         {/if}
@@ -165,7 +168,7 @@
     disabled={!canWriteSharedStructure || !editorStore.activeSheetId || editorStore.saving}
   >
     <Plus size={14} />
-    <span>添加字段</span>
+    <span>{copy.addField}</span>
   </button>
 </div>
 

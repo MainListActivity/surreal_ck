@@ -1,8 +1,11 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { X, Plus } from "@lucide/svelte";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import { cleanSortDrafts, type SortDraft } from "./tool-drafts";
+
+  const copy = $derived($editorCatalog.messages);
 
   let nextId = 0;
   let drafts = $state<SortDraft[]>(
@@ -10,10 +13,10 @@
   );
 
   const fieldOptions = $derived(editorStore.columns.map((col) => ({ value: col.key, label: col.label })));
-  const directionOptions = [
-    { value: "asc", label: "升序" },
-    { value: "desc", label: "降序" },
-  ];
+  const directionOptions = $derived([
+    { value: "asc", label: copy.ascending },
+    { value: "desc", label: copy.descending },
+  ]);
 
   function defaultKey(): string {
     return editorStore.columns[0]?.key ?? "";
@@ -56,10 +59,10 @@
 </script>
 
 <div class="tool-panel">
-  <header><strong>排序</strong></header>
+  <header><strong>{copy.sort}</strong></header>
 
   {#if drafts.length === 0}
-    <p class="hint">未添加排序，结果按数据库默认顺序返回</p>
+    <p class="hint">{copy.noSort}</p>
   {/if}
 
   {#each drafts as draft, index (draft.id)}
@@ -69,19 +72,19 @@
         compact
         value={draft.key}
         options={fieldOptions}
-        ariaLabel="排序字段"
+        ariaLabel={copy.sortField}
         onChange={(next) => (draft.key = next)}
       />
       <SelectMenu
         compact
         value={draft.direction}
         options={directionOptions}
-        ariaLabel="排序方向"
+        ariaLabel={copy.sortDirection}
         onChange={(next) => (draft.direction = next as "asc" | "desc")}
       />
-      <button class="icon-btn" onclick={() => moveUp(index)} disabled={index === 0} title="上移">↑</button>
-      <button class="icon-btn" onclick={() => moveDown(index)} disabled={index === drafts.length - 1} title="下移">↓</button>
-      <button class="icon-btn" onclick={() => removeClause(draft.id)} title="删除">
+      <button class="icon-btn" onclick={() => moveUp(index)} disabled={index === 0} title={copy.moveUp}>↑</button>
+      <button class="icon-btn" onclick={() => moveDown(index)} disabled={index === drafts.length - 1} title={copy.moveDown}>↓</button>
+      <button class="icon-btn" onclick={() => removeClause(draft.id)} title={copy.delete}>
         <X size={12} />
       </button>
     </div>
@@ -89,13 +92,13 @@
 
   <footer>
     <button class="ghost-btn" onclick={addClause}>
-      <Plus size={12} />添加排序
+      <Plus size={12} />{copy.addSort}
     </button>
     <div class="spacer"></div>
     {#if drafts.length > 0}
-      <button class="ghost-btn" onclick={clearAll}>清空</button>
+      <button class="ghost-btn" onclick={clearAll}>{copy.clear}</button>
     {/if}
-    <button class="primary-btn" onclick={apply} disabled={editorStore.loading}>应用</button>
+    <button class="primary-btn" onclick={apply} disabled={editorStore.loading}>{copy.apply}</button>
   </footer>
 </div>
 

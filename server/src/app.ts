@@ -47,6 +47,7 @@ import { RosterMeetingService } from "./meeting/roster";
 import { createMeetingV2Routes } from "./routes/meeting-v2";
 import { createMeetingNotesRoutes } from "./routes/meeting-notes";
 import { createWorkspaceRoutes } from "./routes/workspaces";
+import { createWorkspaceBillingRoutes } from "./routes/workspace-billing";
 import {
   createAuthRoutes,
   createOidcOpsBrowserProxyFromEnv,
@@ -133,6 +134,7 @@ import { createOpsRunRoutes } from "./routes/ops-run";
 import { createOpsEmployeeRuntimeRoutes } from "./routes/ops-employee-runtime";
 import { createOpsPlatformOperatorsRoutes } from "./routes/ops-platform-operators";
 import { createOpsTestSubjectsRoutes } from "./routes/ops-test-subjects";
+import { createOpsLegalBillingRoutes } from "./routes/ops-legal-billing";
 import { createOpsEndpointProbeTemporaryGrantRoutes } from "./routes/ops-endpoint-probe-temporary-grant";
 import { createOpsSurrealHealthRoutes } from "./routes/ops-surreal-health";
 import type { SurrealHealthExercisePort } from "./ops/surreal-health-exercise";
@@ -484,6 +486,11 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
     requireEvidence: env.NODE_ENV === "production" });
   evidenceJobs?.start();
+  if (env.DEPLOYMENT_MODE === "self-host") {
+    for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
+      base.use(path, async c => c.notFound());
+    }
+  }
   base.use("*", requestLogger);
   base.use(TRIAL_PATH, trialRequestCors());
   base.use("*", publicProtection.traffic);
@@ -516,6 +523,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     }))
     .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator), options.requireUser))
     .route("/", createWorkspaceRoutes(workspaceCreator, workspaceScope, options.requireUser, workspaceSettingsManager))
+    .route("/", createWorkspaceBillingRoutes({ requireUser: options.requireUser }))
     .route("/", createMemberRoutes(memberManager, options.requireUser))
     .route("/", createCreditorAnnouncementRoutes({
       workspaceScope,
@@ -588,6 +596,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createOpsRunRoutes({ service: opsRunService }))
     .route("/", createOpsPlatformOperatorsRoutes())
     .route("/", createOpsTestSubjectsRoutes({ workspaceCreator }))
+    .route("/", createOpsLegalBillingRoutes())
     .route("/", createOpsEndpointProbeTemporaryGrantRoutes())
     .route("/", createOpsEmployeeRuntimeRoutes({
       health: options.employeeRuntimeHealth,

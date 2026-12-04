@@ -1,6 +1,10 @@
 <script lang="ts">
+  import { localeTag } from "../../../lib/i18n/locale";
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { editorUi } from "../lib/editor-ui.svelte";
+
+  const copy = $derived($editorCatalog.messages);
 
   // 分享后端 endpoint 已废弃（CLAUDE.md：不新增后端分享代理）。
   // 链接分享能力不存在，这里只如实说明并提供可用的协作路径（邀请成员入工作区），
@@ -17,18 +21,17 @@
 </script>
 
 <Dialog.Root bind:open onOpenChange={handleOpenChange}>
-  <Dialog.Content class="share">
+  <Dialog.Content lang={localeTag($editorCatalog.language)} class="share">
     <Dialog.Header>
-      <Dialog.Title>分享工作簿</Dialog.Title>
+      <Dialog.Title>{copy.shareWorkbook}</Dialog.Title>
     </Dialog.Header>
     <div class="share-body">
       <p class="share-note">
-        链接分享暂未开放。若要让同事协作此工作簿，请让工作区管理员通过首页「邀请协作者」
-        或「工作区设置 › 成员管理」将其加入当前工作区；加入后即可访问工作区内的工作簿。
+        {copy.shareDescription}
       </p>
     </div>
     <footer>
-      <button class="secondary-btn" onclick={() => (editorUi.showShare = false)}>关闭</button>
+      <button class="secondary-btn" onclick={() => (editorUi.showShare = false)}>{copy.close}</button>
     </footer>
   </Dialog.Content>
 </Dialog.Root>

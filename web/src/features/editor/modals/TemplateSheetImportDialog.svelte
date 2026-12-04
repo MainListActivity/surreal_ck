@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../../../lib/i18n/locale";
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { FileUp, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import type { ParsedCsvImport } from "../../../lib/csv-import";
@@ -22,6 +24,8 @@
   import { createImportBatchService, importFingerprint, type ImportBatchSnapshot, type ImportBatchStatus } from "../../../lib/import-batch";
   import { createImportBatchUndoService, type ImportUndoPreview } from "../../../lib/import-batch-undo";
   import { getSurreal } from "../../../lib/surreal";
+
+  const copy = $derived($editorCatalog.messages);
 
   type Controller = ReturnType<typeof createTemplateSheetImportController>;
 
@@ -132,7 +136,7 @@
     if (!file) return;
     fileError = null;
     try {
-      if (!/\.(?:csv|xls|xlsx)$/i.test(file.name)) throw new Error("请选择 CSV 或 Excel 文件");
+      if (!/\.(?:csv|xls|xlsx)$/i.test(file.name)) throw new Error(copy.chooseImportFile);
       if (editorStore.workbook?.templateRef && workbookTemplatesStore.templates.length === 0) {
         await workbookTemplatesStore.load();
       }
@@ -147,7 +151,7 @@
         targets: activeTargets(),
         importRows: async (importInput) => {
           const activeSheet = editorStore.sheets.find((sheet) => sheet.id === editorStore.activeSheetId);
-          if (!activeSheet) throw new Error("当前数据表不可用");
+          if (!activeSheet) throw new Error(copy.tableUnavailable);
           if (!csvBatchId) {
             const started = await batchService.start({
               fileName: parsed!.fileName,
@@ -214,7 +218,7 @@
     try {
       undoPreview = await undoService.preview(batchId);
     } catch (cause) {
-      fileError = cause instanceof Error ? cause.message : "撤销预检失败";
+      fileError = $editorCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.undoPreviewFailed;
     }
   }
 
@@ -225,14 +229,14 @@
       const result = await undoService.undo(batchId, undoPreview.token);
       if (result.status === "conflict" && result.conflict) {
         undoPreview = result.conflict;
-        fileError = "记录在确认前发生变化，已停止撤销，请重新预检";
+        fileError = copy.undoConflict;
         return;
       }
       csvBatchStatus = csvBatchId === batchId ? "undone" : csvBatchStatus;
       undoPreview = await undoService.preview(batchId);
       await loadRecentBatches();
     } catch (cause) {
-      fileError = cause instanceof Error ? cause.message : "撤销失败";
+      fileError = $editorCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.undoFailed;
     } finally {
       undoing = false;
     }
@@ -251,57 +255,56 @@
     />
   {:else}
   <div class="overlay" role="presentation">
-    <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="template-import-title">
+    <div class="dialog" lang={localeTag($editorCatalog.language)} role="dialog" aria-modal="true" aria-labelledby="template-import-title">
       <header>
-        <div><h2 id="template-import-title">导入文件到当前数据表</h2><p>不会创建工作簿、数据表或字段</p></div>
-        <button class="icon" type="button" aria-label="关闭导入" onclick={close}><X size={18} /></button>
+        <div><h2 id="template-import-title">{copy.importIntoCurrentTable}</h2><p>{copy.importNoNewStructure}</p></div>
+        <button class="icon" type="button" aria-label={copy.closeImport} onclick={close}><X size={18} /></button>
       </header>
 
       <div class="body">
         {#if !parsed || !controller || !view}
           <label class="file-picker">
             <FileUp size={28} />
-            <strong>选择 CSV / Excel 文件</strong>
-            <span>支持 .csv、.xls、.xlsx，使用模板数据表字段，支持中文表头与多 Sheet</span>
+            <strong>{copy.selectImportFile}</strong>
+            <span>{copy.acceptedImportFiles}</span>
             <input type="file" accept=".csv,.xls,.xlsx,text/csv,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" onchange={(event) => void chooseFile(event)} />
           </label>
           {#if recentBatches.length > 0}
             <section class="recent-batches">
-              <div class="section-title"><h3>最近导入批次</h3><button type="button" onclick={() => void loadRecentBatches()}>刷新</button></div>
+              <div class="section-title"><h3>{copy.recentImportBatches}</h3><button type="button" onclick={() => void loadRecentBatches()}>{copy.refresh}</button></div>
               {#each recentBatches as batch}
                 <button class="batch-row" type="button" onclick={() => void inspectBatch(batch.id)}>
                   <strong>{batch.fileName}</strong>
-                  <span>{batch.status === "outcome_unknown" ? "结果待核实" : batch.status === "undone" ? "已撤销" : batch.status} · {batch.updatedAt}</span>
+                  <span>{batch.status === "outcome_unknown" ? copy.outcomeUnknown : batch.status === "undone" ? copy.undone : batch.status} · {batch.updatedAt}</span>
                 </button>
               {/each}
               {#if selectedBatch}
                 <p class="batch-detail">
-                  成功 {selectedBatch.sheets.reduce((sum, sheet) => sum + sheet.importedCount, 0)} 条，
-                  拒绝 {selectedBatch.sheets.reduce((sum, sheet) => sum + sheet.rejectedCount, 0)} 条。
-                  {selectedBatch.status === "outcome_unknown" ? "请先核实回执，不要盲目重试。" : "结果已从数据库恢复。"}
+                  {copy.successfulPrefix} {selectedBatch.sheets.reduce((sum, sheet) => sum + sheet.importedCount, 0)} {copy.rejectedPrefix} {selectedBatch.sheets.reduce((sum, sheet) => sum + sheet.rejectedCount, 0)} {copy.batchSummarySuffix}
+                  {selectedBatch.status === "outcome_unknown" ? copy.verifyReceipt : copy.recoveredResult}
                 </p>
-                {#if selectedBatch.status !== "undone"}<button type="button" onclick={() => void previewBatchUndo(selectedBatch!.id)}>撤销预检</button>{/if}
+                {#if selectedBatch.status !== "undone"}<button type="button" onclick={() => void previewBatchUndo(selectedBatch!.id)}>{copy.previewUndo}</button>{/if}
               {/if}
             </section>
           {/if}
-          {#if undoPreview}<section class="undo-preview"><h3>撤销预检</h3>{#if undoPreview.status === "ready"}<p>将删除本批次新增的 {undoPreview.deletableCount} 条记录，不删除结构。</p><button class="danger" type="button" disabled={undoing} onclick={() => void confirmBatchUndo()}>{undoing ? "正在撤销…" : "确认撤销本批次"}</button>{:else if undoPreview.status === "already_undone"}<p>该批次已撤销。</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{blocker.message}</li>{/each}</ul>{/if}</section>{/if}
+          {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoing} onclick={() => void confirmBatchUndo()}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
         {:else if view.importedCount > 0 || view.rejected.length > 0}
-          {#if csvBatchId}<p class="batch-result">批次 {csvBatchId} · {csvBatchStatus === "partial_failure" ? "部分失败，可修正后重试" : csvBatchStatus === "undone" ? "已撤销" : "结果已持久保存"} {#if csvBatchStatus !== "undone"}<button type="button" onclick={() => void previewBatchUndo(csvBatchId)}>撤销预检</button>{/if}</p>{/if}
-          {#if undoPreview}<section class="undo-preview"><h3>撤销预检</h3>{#if undoPreview.status === "ready"}<p>将删除本批次新增的 {undoPreview.deletableCount} 条记录，不删除结构。</p><button class="danger" type="button" disabled={undoing} onclick={() => void confirmBatchUndo(csvBatchId)}>{undoing ? "正在撤销…" : "确认撤销本批次"}</button>{:else if undoPreview.status === "already_undone"}<p>该批次已撤销。</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{blocker.message}</li>{/each}</ul>{/if}</section>{/if}
+          {#if csvBatchId}<p class="batch-result">{copy.batch} {csvBatchId} · {csvBatchStatus === "partial_failure" ? copy.partialFailure : csvBatchStatus === "undone" ? copy.undone : copy.resultSaved} {#if csvBatchStatus !== "undone"}<button type="button" onclick={() => void previewBatchUndo(csvBatchId)}>{copy.previewUndo}</button>{/if}</p>{/if}
+          {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoing} onclick={() => void confirmBatchUndo(csvBatchId)}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
           <div class="summary" aria-live="polite">
-            <div><strong>{view.importedCount}</strong><span>成功记录</span></div>
-            <div><strong>{view.rejected.length}</strong><span>失败记录</span></div>
+            <div><strong>{view.importedCount}</strong><span>{copy.successfulRecords}</span></div>
+            <div><strong>{view.rejected.length}</strong><span>{copy.failedRecords}</span></div>
           </div>
           {#if view.rejected.length > 0}
             <section class="rejections">
-              <h3>拒绝报告</h3>
+              <h3>{copy.rejectionReport}</h3>
               {#each view.rejected as rejected}
                 <article>
                   <div class="reject-head">
-                    <strong>原文件第 {rejected.rowNumber} 行 · {rejected.field}</strong>
-                    <span>{rejected.reason}</span>
+                    <strong>{copy.sourceRowPrefix} {rejected.rowNumber} {copy.sourceRowSuffix} {rejected.field}</strong>
+                    <span>{$editorCatalog.language === "zh" ? rejected.reason : copy.importFailed}</span>
                   </div>
                   <div class="retry-fields">
                     {#each parsed.fields as field}
@@ -322,12 +325,12 @@
               {/each}
             </section>
           {:else}
-            <p class="done">全部记录已成功导入。</p>
+            <p class="done">{copy.allImported}</p>
           {/if}
-          {#if view.error}<p class="error" role="alert">{view.error}</p>{/if}
+          {#if view.error}<p class="error" role="alert">{$editorCatalog.language === "zh" ? view.error : copy.importFailed}</p>{/if}
         {:else}
           <section class="mapping">
-            <div class="section-title"><h3>字段映射</h3><span>{parsed.rows.length} 条记录</span></div>
+            <div class="section-title"><h3>{copy.fieldMapping}</h3><span>{parsed.rows.length} {copy.recordSuffix}</span></div>
             {#each view.mappings as mapping}
               <label class="mapping-row">
                 <span>{mapping.sourceLabel}</span>
@@ -335,7 +338,7 @@
                   value={mapping.targetKey ?? ""}
                   onchange={(event) => setMapping(mapping.sourceIndex, event.currentTarget.value || null)}
                 >
-                  <option value="">忽略该列</option>
+                  <option value="">{copy.ignoreColumn}</option>
                   {#each editorStore.columns as column}
                     <option value={column.key}>{column.label}</option>
                   {/each}
@@ -344,7 +347,7 @@
             {/each}
           </section>
           <section class="preview">
-            <div class="section-title"><h3>数据预览</h3><span>前 {parsed.previewRows.length} 行</span></div>
+            <div class="section-title"><h3>{copy.dataPreview}</h3><span>{copy.firstRowsPrefix} {parsed.previewRows.length} {copy.rowSuffix}</span></div>
             <div class="table-wrap"><table>
               <thead><tr>{#each parsed.fields as field}<th>{field.label}</th>{/each}</tr></thead>
               <tbody>{#each parsed.previewRows as row}<tr>{#each row as cell}<td>{cell}</td>{/each}</tr>{/each}</tbody>
@@ -354,11 +357,11 @@
       </div>
 
       <footer>
-        <button class="secondary" type="button" onclick={close}>关闭</button>
+        <button class="secondary" type="button" onclick={close}>{copy.close}</button>
         {#if parsed && controller && view}
           {#if view.rejected.length > 0}
             <button class="primary" type="button" disabled={view.importing} onclick={() => void retryRejected()}>
-              {view.importing ? "正在重试…" : "仅重试失败记录"}
+              {view.importing ? copy.retrying : copy.retryFailedRecords}
             </button>
           {:else if view.importedCount === 0}
             <button
@@ -366,7 +369,7 @@
               type="button"
               disabled={view.importing || view.mappings.every((mapping) => !mapping.targetKey)}
               onclick={() => void importAll()}
-            >{view.importing ? "正在导入…" : "确认导入"}</button>
+            >{view.importing ? copy.importing : copy.confirmImport}</button>
           {/if}
         {/if}
       </footer>

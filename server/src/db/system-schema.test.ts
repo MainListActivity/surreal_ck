@@ -97,8 +97,8 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 58,
-      appliedVersions: Array.from({ length: 55 }, (_, index) => index + 4),
+      toVersion: 59,
+      appliedVersions: Array.from({ length: 56 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -142,13 +142,14 @@ describe("system schema seed", () => {
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE FIELD IF NOT EXISTS assignment_item "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS billing_event "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE FUNCTION IF NOT EXISTS fn::project_paddle_sandbox_quota"))).toBeTrue();
+    expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS ops_legal_billing_audit"))).toBeTrue();
 
     const callsAfterFirstRun = db.queryCalls.length;
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 58,
-      toVersion: 58,
+      fromVersion: 59,
+      toVersion: 59,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([

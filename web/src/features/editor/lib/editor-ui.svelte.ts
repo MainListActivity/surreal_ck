@@ -1,3 +1,4 @@
+import { editorZh } from "../../../lib/i18n/editor.zh";
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 import {
   createEditorUi,
@@ -33,7 +34,7 @@ const reactive = $state<EditorUiSnapshot>({
   showDataCheck: false,
   showMenu: false,
   selectedRowId: null,
-  clipboardStatus: "支持从 Excel / WPS / Google Sheets 直接复制 TSV 粘贴",
+  clipboardStatus: editorZh.clipboardHelp,
   referencePanel: { open: false, targetId: null },
   leaveConfirm: { open: false, draftCount: 0, confirm: null },
 });

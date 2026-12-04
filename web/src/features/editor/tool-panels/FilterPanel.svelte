@@ -1,9 +1,12 @@
 <script lang="ts">
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { X, Plus } from "@lucide/svelte";
   import { SelectMenu } from "$lib/components/ui/select/index.js";
   import { editorStore } from "../../../lib/editor-store.svelte";
   import type { FilterOp, GridColumnDef } from "@surreal-ck/shared/dto";
   import { cleanFilterDrafts, filterValueKind, type FilterDraft } from "./tool-drafts";
+
+  const copy = $derived($editorCatalog.messages);
 
   let nextId = 0;
   let drafts = $state<FilterDraft[]>(
@@ -11,22 +14,22 @@
   );
   let mode = $state<"and" | "or">(editorStore.viewParams.filterMode ?? "and");
 
-  const opOptions: Array<{ op: FilterOp; label: string }> = [
-    { op: "eq", label: "等于" },
-    { op: "neq", label: "不等于" },
-    { op: "gt", label: "大于" },
-    { op: "gte", label: "大于等于" },
-    { op: "lt", label: "小于" },
-    { op: "lte", label: "小于等于" },
-    { op: "contains", label: "包含" },
-    { op: "not_contains", label: "不包含" },
-    { op: "in", label: "在 (多值)" },
-    { op: "is_null", label: "为空" },
-    { op: "is_not_null", label: "不为空" },
-  ];
+  const opOptions = $derived<Array<{ op: FilterOp; label: string }>>([
+    { op: "eq", label: copy.equals },
+    { op: "neq", label: copy.notEquals },
+    { op: "gt", label: copy.greaterThan },
+    { op: "gte", label: copy.atLeast },
+    { op: "lt", label: copy.lessThan },
+    { op: "lte", label: copy.atMost },
+    { op: "contains", label: copy.contains },
+    { op: "not_contains", label: copy.notContains },
+    { op: "in", label: copy.inList },
+    { op: "is_null", label: copy.isEmpty },
+    { op: "is_not_null", label: copy.isNotEmpty },
+  ]);
 
   const fieldOptions = $derived(editorStore.columns.map((col) => ({ value: col.key, label: col.label })));
-  const filterOpOptions = opOptions.map((opt) => ({ value: opt.op, label: opt.label }));
+  const filterOpOptions = $derived(opOptions.map((opt) => ({ value: opt.op, label: opt.label })));
 
   function defaultKey(): string {
     return editorStore.columns[0]?.key ?? "";
@@ -63,15 +66,15 @@
 
 <div class="tool-panel">
   <header>
-    <strong>筛选</strong>
+    <strong>{copy.filter}</strong>
     <div class="mode">
-      <label><input type="radio" bind:group={mode} value="and" />并且</label>
-      <label><input type="radio" bind:group={mode} value="or" />或者</label>
+      <label><input type="radio" bind:group={mode} value="and" />{copy.and}</label>
+      <label><input type="radio" bind:group={mode} value="or" />{copy.or}</label>
     </div>
   </header>
 
   {#if drafts.length === 0}
-    <p class="hint">未添加筛选条件，所有记录都会显示</p>
+    <p class="hint">{copy.noFilters}</p>
   {/if}
 
   {#each drafts as draft (draft.id)}
@@ -82,14 +85,14 @@
         compact
         value={draft.key}
         options={fieldOptions}
-        ariaLabel="筛选字段"
+        ariaLabel={copy.filterField}
         onChange={(next) => (draft.key = next)}
       />
       <SelectMenu
         compact
         value={draft.op}
         options={filterOpOptions}
-        ariaLabel="筛选条件"
+        ariaLabel={copy.filterCondition}
         onChange={(next) => (draft.op = next as FilterOp)}
       />
       {#if valueKind === "scalar"}
@@ -98,26 +101,26 @@
             compact
             value={String(draft.value ?? "")}
             options={[{ value: "", label: "—" }, ...(col.options ?? []).map((opt) => ({ value: opt, label: opt }))]}
-            ariaLabel="筛选值"
+            ariaLabel={copy.filterValue}
             onChange={(next) => (draft.value = next)}
           />
         {:else if col?.fieldType === "checkbox"}
           <SelectMenu
             compact
             value={String(draft.value ?? "true")}
-            options={[{ value: "true", label: "是" }, { value: "false", label: "否" }]}
-            ariaLabel="勾选值"
+            options={[{ value: "true", label: copy.yes }, { value: "false", label: copy.no }]}
+            ariaLabel={copy.checkboxValue}
             onChange={(next) => (draft.value = next)}
           />
         {:else}
-          <input type={inputTypeFor(col)} bind:value={draft.value} placeholder="值" />
+          <input type={inputTypeFor(col)} bind:value={draft.value} placeholder={copy.value} />
         {/if}
       {:else if valueKind === "array"}
-        <input type="text" bind:value={draft.value} placeholder="多个值，逗号或换行分隔" />
+        <input type="text" bind:value={draft.value} placeholder={copy.multiValueHint} />
       {:else}
         <span class="placeholder">—</span>
       {/if}
-      <button class="icon-btn" onclick={() => removeClause(draft.id)} title="删除">
+      <button class="icon-btn" onclick={() => removeClause(draft.id)} title={copy.delete}>
         <X size={12} />
       </button>
     </div>
@@ -125,13 +128,13 @@
 
   <footer>
     <button class="ghost-btn" onclick={addClause}>
-      <Plus size={12} />添加条件
+      <Plus size={12} />{copy.addCondition}
     </button>
     <div class="spacer"></div>
     {#if drafts.length > 0}
-      <button class="ghost-btn" onclick={clearAll}>清空</button>
+      <button class="ghost-btn" onclick={clearAll}>{copy.clear}</button>
     {/if}
-    <button class="primary-btn" onclick={apply} disabled={editorStore.loading}>应用</button>
+    <button class="primary-btn" onclick={apply} disabled={editorStore.loading}>{copy.apply}</button>
   </footer>
 </div>
 

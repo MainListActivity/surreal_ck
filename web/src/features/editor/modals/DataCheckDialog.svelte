@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../../../lib/i18n/locale";
+  import { editorCatalog } from "../../../lib/i18n/editor";
   import { onDestroy, onMount } from "svelte";
   import { X } from "@lucide/svelte";
   import { createDataCheckService, dataCheckStatusLabel, type DataCheckRunSnapshot } from "../../../lib/data-check-runtime";
@@ -15,6 +17,8 @@
     submitFindingAssignment,
     type FindingAssignment,
   } from "../../../lib/finding-assignment";
+
+  const copy = $derived($editorCatalog.messages);
 
   const service = createDataCheckService(getSurreal());
   let result = $state<DataCheckRunSnapshot | null>(null);
@@ -209,65 +213,65 @@
   }
 
   const categoryLabel = (category: DataCheckRunSnapshot["findings"][number]["category"]): string => ({
-    required: "必填",
-    format: "格式",
-    duplicate_candidate: "重复候选",
-    reference_missing: "引用缺失",
-    reference_unverifiable: "引用无法核验",
-    consistency: "字段一致性",
+    required: copy.required,
+    format: copy.format,
+    duplicate_candidate: copy.possibleDuplicate,
+    reference_missing: copy.missingReference,
+    reference_unverifiable: copy.unverifiedReference,
+    consistency: copy.fieldConsistency,
   })[category];
-  const statusLabel = (status: DataCheckFinding["status"]): string => ({ pending: "待处理", processing: "处理中", pending_review: "待复核", closed: "已关闭", not_applicable: "不适用" })[status];
+  const statusLabel = (status: DataCheckFinding["status"]): string => ({ pending: copy.pending, processing: copy.inProgress, pending_review: copy.awaitingReview, closed: copy.closed, not_applicable: copy.notApplicable })[status];
 </script>
 
 {#if editorUi.showDataCheck}
-  <div class="overlay" role="presentation"><div class="dialog" role="dialog" aria-modal="true" aria-labelledby="data-check-title">
-    <header><div><h2 id="data-check-title">全范围数据体检</h2><p>检查字段约束及模板跨记录规则，不受当前 500 条视图窗口限制</p></div><button class="icon" aria-label="关闭" onclick={() => (editorUi.showDataCheck = false)}><X size={18} /></button></header>
+  <div class="overlay" role="presentation"><div class="dialog" lang={localeTag($editorCatalog.language)} role="dialog" aria-modal="true" aria-labelledby="data-check-title">
+    <header><div><h2 id="data-check-title">{copy.fullDataCheck}</h2><p>{copy.fullDataCheckHint}</p></div><button class="icon" aria-label={copy.close} onclick={() => (editorUi.showDataCheck = false)}><X size={18} /></button></header>
     <div class="body">
       {#if result}
-        <div class="summary"><strong>{result.scannedCount}</strong><span>已扫描记录</span><strong>{result.findingCount}</strong><span>发现问题</span><strong>{dataCheckStatusLabel(result.status)}</strong><span>运行状态</span></div>
-        {#if result.stale}<p class="warning">扫描期间数据发生变化，结果待重检，不代表一致性快照。</p>{/if}
-        {#if result.error}<p class="error">{result.error}</p>{/if}
-        {#if result.status === "completed" && !result.stale && result.findingCount === 0}<p class="clean">完整扫描范围内未发现问题。</p>{/if}
+        <div class="summary"><strong>{result.scannedCount}</strong><span>{copy.recordsScanned}</span><strong>{result.findingCount}</strong><span>{copy.issuesFound}</span><strong>{$editorCatalog.language === "zh" ? dataCheckStatusLabel(result.status) : ({ processing: copy.inProgress, completed: copy.completed, partial: copy.partial, failed: copy.failed, cancelled: copy.cancelled })[result.status]}</strong><span>{copy.runStatus}</span></div>
+        {#if result.stale}<p class="warning">{copy.scanStale}</p>{/if}
+        {#if result.error}<p class="error">{$editorCatalog.language === "zh" ? result.error : copy.checkFailed}</p>{/if}
+        {#if result.status === "completed" && !result.stale && result.findingCount === 0}<p class="clean">{copy.noIssues}</p>{/if}
         <section class="breakdown">
-          <div class="section-head"><strong>各表扫描明细</strong><span>体检覆盖工作簿下每张智能表，逐表给出扫描条数与问题数。</span></div>
+          <div class="section-head"><strong>{copy.tableScanDetails}</strong><span>{copy.tableScanHint}</span></div>
           {#if result.sheetBreakdown.length}
             <table class="breakdown-table">
-              <thead><tr><th>智能表</th><th>已扫描</th><th>发现问题</th><th>结果</th></tr></thead>
+              <thead><tr><th>{copy.smartTable}</th><th>{copy.scanned}</th><th>{copy.issuesFound}</th><th>{copy.result}</th></tr></thead>
               <tbody>
                 {#each result.sheetBreakdown as item (item.sheetId)}
                   <tr>
                     <td>{item.sheetLabel}</td>
                     <td>{item.scannedCount}</td>
                     <td>{item.findingCount}</td>
-                    <td>{item.status === "completed" ? "已完成" : `未完成：${item.error ?? "读取失败"}`}</td>
+                    <td>{item.status === "completed" ? copy.completed : copy.incomplete($editorCatalog.language === "zh" ? item.error ?? copy.readFailed : copy.readFailed)}</td>
                   </tr>
                 {/each}
               </tbody>
             </table>
           {:else}
-            <p class="breakdown-empty">本次打开的是历史运行记录，只保留汇总口径；重新检查后这里会逐表列出扫描条数。</p>
+            <p class="breakdown-empty">{copy.historicalRun}</p>
           {/if}
         </section>
-        <details class="version"><summary>诊断详情</summary><p>规则版本：{result.rulesVersion}</p><p>运行标识：{result.id}</p></details>
-        {#if result.findings.length}<ul class="findings">{#each result.findings as finding}<li><div><strong>{categoryLabel(finding.category)} · {finding.field}</strong><span>{finding.explanation} · 规则 {finding.ruleKey}@{finding.ruleVersion}</span><small>{statusLabel(finding.status)} · {finding.sheetId} / {finding.recordId}</small></div><div class="finding-actions"><button onclick={() => void locate(finding.sheetId, finding.recordId)}>定位记录</button><button disabled={finding.status === "closed" || finding.status === "not_applicable"} onclick={() => void chooseFinding(finding)}>处理</button></div></li>{/each}</ul>{/if}
-        {#if activeFinding}<section class="repair"><h3>处理问题</h3><p>{activeFinding.recordId} · {activeFinding.field}</p><small>确认时会重新核对原值；若他人已修改，本次操作不会覆盖。</small>
+        <details class="version"><summary>{copy.diagnostics}</summary><p>{copy.ruleVersion}{result.rulesVersion}</p><p>{copy.runId}{result.id}</p></details>
+        {#if result.findings.length}<ul class="findings">{#each result.findings as finding}<li><div><strong>{categoryLabel(finding.category)} · {finding.field}</strong><span>{finding.explanation} {copy.ruleSuffix} {finding.ruleKey}@{finding.ruleVersion}</span><small>{statusLabel(finding.status)} · {finding.sheetId} / {finding.recordId}</small></div><div class="finding-actions"><button onclick={() => void locate(finding.sheetId, finding.recordId)}>{copy.locateRecord}</button><button disabled={finding.status === "closed" || finding.status === "not_applicable"} onclick={() => void chooseFinding(finding)}>{copy.resolve}</button></div></li>{/each}</ul>{/if}
+        {#if activeFinding}<section class="repair"><h3>{copy.resolveIssue}</h3><p>{activeFinding.recordId} · {activeFinding.field}</p><small>{copy.resolveHint}</small>
           {#if !activeFinding.field.includes(",") && activeFinding.category !== "duplicate_candidate"}
-            <label>修正值<input bind:value={repairValue} disabled={!!repairPlan || actionBusy} /></label>
-            {#if repairPlan}<div class="diff"><span>修正前：{String(repairPlan.before ?? "（空）")}</span><strong>→</strong><span>修正后：{String(repairPlan.after ?? "（空）")}</span></div><button class="primary" disabled={actionBusy} onclick={() => void confirmRepair()}>确认修正并提交复核</button>{:else}<button disabled={actionBusy} onclick={() => void previewRepair()}>预览字段差异</button>{/if}
+            <label>{copy.correctedValue}<input bind:value={repairValue} disabled={!!repairPlan || actionBusy} /></label>
+            {#if repairPlan}<div class="diff"><span>{copy.beforeCorrection}{String(repairPlan.before ?? copy.emptyValue)}</span><strong>→</strong><span>{copy.afterCorrection}{String(repairPlan.after ?? copy.emptyValue)}</span></div><button class="primary" disabled={actionBusy} onclick={() => void confirmRepair()}>{copy.confirmCorrection}</button>{:else}<button disabled={actionBusy} onclick={() => void previewRepair()}>{copy.previewFieldDiff}</button>{/if}
           {/if}
-          <label>不适用理由<textarea bind:value={dispositionReason} maxlength="500"></textarea></label><button disabled={actionBusy} onclick={() => void markNotApplicable()}>标记不适用</button>
-          <div class="assignment"><h4>真人派单</h4>{#if assignment}
-            <p>{assignment.status} · 负责人 {assignment.assigneeId} · 复核人 {assignment.reviewerId} · 截止 {assignment.dueAt}</p>
-            {#if assignment.status === "active" || assignment.status === "returned"}<label>处理说明<textarea bind:value={assignmentNote}></textarea></label><label>材料资源 RecordId（逗号分隔）<input bind:value={assignmentResources} placeholder="resource:..." /></label><button disabled={actionBusy} onclick={() => void submitAssignment()}>提交待复核</button>{/if}
-            {#if assignment.status === "submitted"}<label>复核意见或例外理由<textarea bind:value={assignmentReason}></textarea></label><div><button disabled={actionBusy} onclick={() => void reviewAssignment("return")}>退回处理</button><button class="primary" disabled={actionBusy} onclick={() => void reviewAssignment("approve")}>复核通过</button></div>{/if}
+          <label>{copy.notApplicableReason}<textarea bind:value={dispositionReason} maxlength="500"></textarea></label><button disabled={actionBusy} onclick={() => void markNotApplicable()}>{copy.markNotApplicable}</button>
+          <div class="assignment"><h4>{copy.humanAssignment}</h4>{#if assignment}
+            <p>{assignment.status} {copy.assigneeSuffix} {assignment.assigneeId} {copy.reviewerSuffix} {assignment.reviewerId} {copy.deadlineSuffix} {assignment.dueAt}</p>
+            {#if assignment.status === "active" || assignment.status === "returned"}<label>{copy.resolutionNotes}<textarea bind:value={assignmentNote}></textarea></label><label>{copy.evidenceRecords}<input bind:value={assignmentResources} placeholder="resource:..." /></label><button disabled={actionBusy} onclick={() => void submitAssignment()}>{copy.submitForReview}</button>{/if}
+            {#if assignment.status === "submitted"}<label>{copy.reviewNotes}<textarea bind:value={assignmentReason}></textarea></label><div><button disabled={actionBusy} onclick={() => void reviewAssignment("return")}>{copy.sendBack}</button><button class="primary" disabled={actionBusy} onclick={() => void reviewAssignment("approve")}>{copy.approveReview}</button></div>{/if}
           {:else}
-            <label>负责人 RecordId<input bind:value={assigneeId} placeholder="user:..." /></label><label>复核人 RecordId<input bind:value={reviewerId} placeholder="user:..." /></label><label>截止时间<input type="datetime-local" bind:value={dueAt} /></label><label>完成条件<textarea bind:value={completionCondition}></textarea></label><button disabled={actionBusy} onclick={() => void createAssignment()}>创建真人派单</button>
+            <label>{copy.assigneeId}<input bind:value={assigneeId} placeholder="user:..." /></label><label>{copy.reviewerId}<input bind:value={reviewerId} placeholder="user:..." /></label><label>{copy.deadline}<input type="datetime-local" bind:value={dueAt} /></label><label>{copy.completionCriteria}<textarea bind:value={completionCondition}></textarea></label><button disabled={actionBusy} onclick={() => void createAssignment()}>{copy.createAssignment}</button>
           {/if}</div>
-          {#if actionError}<p class="error">{actionError}</p>{/if}<button onclick={() => (activeFinding = null)}>取消处理</button>
+          {#if actionError}<p class="error">{$editorCatalog.language === "zh" ? actionError : copy.resolutionFailed}</p>{/if}<button onclick={() => (activeFinding = null)}>{copy.cancelResolution}</button>
         </section>{/if}
-      {:else}<p class="empty">尚未运行数据体检。</p>{/if}
+      {:else}<p class="empty">{copy.noCheckRun}</p>{/if}
     </div>
-    <footer><button class="secondary" onclick={() => (editorUi.showDataCheck = false)}>关闭</button>{#if running}<button class="danger" onclick={() => abortController?.abort()}>取消检查</button>{:else}<button class="primary" onclick={() => void startCheck()}>{result ? "重新检查" : "开始检查"}</button>{/if}</footer>
+    <footer><button class="secondary" onclick={() => (editorUi.showDataCheck = false)}>{copy.close}</button>{#if running}<button class="danger" onclick={() => abortController?.abort()}>{copy.cancelCheck}</button>{:else}<button class="primary" onclick={() => void startCheck()}>{result ? copy.rerunCheck : copy.startCheck}</button>{/if}</footer>
   </div></div>
 {/if}
 

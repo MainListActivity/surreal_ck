@@ -107,6 +107,8 @@ describe("_system native quota control-plane schema", () => {
       57,
       // 058：工作区自助认领、一次性年付与成员席位。
       58,
+      // 059：隐私请求、托管留存、Paddle 认领的运营授权与审计。
+      59,
     ]);
   });
 

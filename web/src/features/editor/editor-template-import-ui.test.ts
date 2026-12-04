@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { editorZh } from "../../lib/i18n/editor.zh";
 
 const root = import.meta.dir;
 const read = (path: string) => Bun.file(`${root}/${path}`).text();
@@ -11,13 +12,16 @@ describe("OIP-12 编辑器模板数据表 CSV 导入", () => {
       read("modals/TemplateSheetImportDialog.svelte"),
     ]);
 
-    expect(toolbar).toContain("导入文件");
+    expect(toolbar).toContain("copy.importFile");
+    expect(editorZh.importFile).toBe("导入文件");
     expect(toolbar).toContain("editorUi.showTemplateImport = true");
     expect(screen).toContain("<TemplateSheetImportDialog />");
     expect(dialog).toContain("createTemplateSheetImportController");
     expect(dialog).toContain("editorStore.importCsvRows");
-    expect(dialog).toContain("忽略该列");
-    expect(dialog).toContain("仅重试失败记录");
+    expect(dialog).toContain("copy.ignoreColumn");
+    expect(editorZh.ignoreColumn).toBe("忽略该列");
+    expect(dialog).toContain("copy.retryFailedRecords");
+    expect(editorZh.retryFailedRecords).toBe("仅重试失败记录");
     expect(dialog).toContain('accept=".csv,.xls,.xlsx');
     expect(dialog).toContain("/\\.(?:csv|xls|xlsx)$/i");
     expect(dialog).toContain("/\\.(?:xlsx|xls)$/i");

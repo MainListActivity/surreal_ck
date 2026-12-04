@@ -15,6 +15,8 @@
   import { isWorkspaceAdmin as isWorkspaceAdminFn } from "../lib/permissions.svelte";
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
+  import { localeTag } from "../lib/i18n/locale";
+  import { settingsCatalog, settingsIssueText, settingsRoleLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -27,6 +29,8 @@
     setCurrentWorkspaceName,
   } from "../lib/workspace-store.svelte";
 
+  const language = $derived($settingsCatalog.language);
+  const copy = $derived($settingsCatalog.messages);
   const connectionState = $derived(getConnectionState());
   const workspace = $derived(getCurrentWorkspace());
   const currentUser = $derived(getCurrentUser());
@@ -35,24 +39,24 @@
 
   let members = $state<WorkspaceMember[]>([]);
   let loading = $state(true);
-  let loadError = $state("");
+  let loadError = $state<SettingsIssue | null>(null);
   let workspaceNameDraft = $state("");
   let syncedWorkspaceSlug = $state("");
   let syncedWorkspaceName = $state("");
   let renameWriting = $state(false);
-  let renameError = $state("");
-  let renameOk = $state("");
+  let renameError = $state<SettingsIssue | null>(null);
+  let renameOk = $state(false);
   let emailDraft = $state("");
   let displayNameDraft = $state("");
   let roleDraft = $state<"participant" | "admin">("participant");
   let writing = $state(false);
-  let actionError = $state("");
-  let actionOk = $state("");
+  let actionError = $state<SettingsIssue | null>(null);
+  let actionOk = $state<"added" | "updated" | "removed" | null>(null);
   let loadedSlug = $state("");
   let summaryPreview = $state<ActivationSummaryV2 | null>(null);
   let summaryWriting = $state(false);
-  let summaryMessage = $state("");
-  let summaryError = $state("");
+  let summaryMessage = $state<"shared" | "withdrawn" | null>(null);
+  let summaryError = $state<SettingsIssue | null>(null);
   let hostedCheckout = $state<{ slug: string; available: boolean; seatLimit: number | null } | null>(null);
   let checkoutPending = $state(false);
   let checkoutError = $state("");
@@ -87,20 +91,20 @@
     syncedWorkspaceSlug = nextSlug;
     syncedWorkspaceName = nextName;
     workspaceNameDraft = nextName;
-    renameError = "";
-    renameOk = "";
+    renameError = null;
+    renameOk = false;
   });
 
   async function refresh() {
     if (canManage && workspaceSlug) void loadHostedCheckout(workspaceSlug);
     loading = true;
-    loadError = "";
+    loadError = null;
     try {
       members = await loadMembers(getSurreal());
       if (canManage) summaryPreview = await buildActivationSummaryV2(getSurreal());
     } catch (err) {
       members = [];
-      loadError = err instanceof Error ? err.message : String(err);
+      loadError = { key: "membersLoad", detail: err instanceof Error ? err.message : String(err) };
     } finally {
       loading = false;
     }
@@ -132,9 +136,9 @@
       const body: unknown = await response.json();
       const error = body && typeof body === "object" && "error" in body ? body.error : null;
       checkoutError = error && typeof error === "object" && "message" in error && typeof error.message === "string"
-        ? error.message : "暂时无法发起结账，请稍后重试。";
+        ? error.message : copy.workspace.checkoutUnavailable;
     } catch {
-      if (slug === workspaceSlug) checkoutError = "暂时无法发起结账，请稍后重试。";
+      if (slug === workspaceSlug) checkoutError = copy.workspace.checkoutUnavailable;
     } finally {
       checkoutPending = false;
     }
@@ -143,59 +147,66 @@
   async function shareSummary() {
     if (!summaryPreview || !workspaceSlug) return;
     summaryWriting = true;
-    summaryError = "";
-    summaryMessage = "";
+    summaryError = null;
+    summaryMessage = null;
     const result = await shareActivationSummary(workspaceSlug, summaryPreview);
     summaryWriting = false;
-    if (!result.ok) summaryError = result.message;
-    else summaryMessage = "已共享给平台运营；该摘要标记为团队提供，不用于收费或权限判断。";
+    if (!result.ok) summaryError = { key: "summary", detail: result.message };
+    else summaryMessage = "shared";
   }
 
   async function withdrawSummary() {
-    if (!workspaceSlug || !globalThis.confirm("撤回后运营端将立即停止展示摘要内容，确认撤回？")) return;
+    if (!workspaceSlug || !globalThis.confirm(copy.workspace.withdrawConfirm)) return;
     summaryWriting = true;
-    summaryError = "";
-    summaryMessage = "";
+    summaryError = null;
+    summaryMessage = null;
     const result = await withdrawActivationSummary(workspaceSlug);
     summaryWriting = false;
-    if (!result.ok) summaryError = result.message;
-    else summaryMessage = "共享已撤回，摘要内容已清除。";
+    if (!result.ok) summaryError = { key: "summary", detail: result.message };
+    else summaryMessage = "withdrawn";
   }
 
   function metricText(metric: { state: string; count?: number | null }): string {
-    if (metric.state === "unknown") return "未知（缺少可靠证据）";
-    if (metric.state === "not_applicable") return "不适用";
-    if (metric.state === "failed") return "采集失败";
-    const count = metric.count == null ? "" : `${metric.count} · `;
-    return `${count}${metric.state === "completed" ? "已完成" : "未完成"}`;
+    const labels = copy.workspace.metric;
+    if (metric.state === "unknown") return labels.unknown;
+    if (metric.state === "not_applicable") return labels.not_applicable;
+    if (metric.state === "failed") return labels.failed;
+    const count = metric.count == null ? "" : `${number(metric.count)} · `;
+    return `${count}${metric.state === "completed" ? labels.completed : labels.incomplete}`;
   }
 
   function percent(value: number | null): string {
-    return value === null ? "—" : `${(value * 100).toFixed(1)}%`;
+    return value === null
+      ? "—"
+      : new Intl.NumberFormat(localeTag(language), { style: "percent", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(value);
+  }
+
+  function number(value: number | null | undefined): string {
+    return value == null ? "—" : new Intl.NumberFormat(localeTag(language)).format(value);
   }
 
   async function submitWorkspaceName() {
     if (!canSaveWorkspaceName) return;
     renameWriting = true;
-    renameError = "";
-    renameOk = "";
+    renameError = null;
+    renameOk = false;
     const result = await renameWorkspace(workspaceSlug, workspaceNameDraft);
     renameWriting = false;
     if (!result.ok) {
-      renameError = result.message;
+      renameError = { key: "rename", detail: result.message };
       return;
     }
     workspaceNameDraft = result.name;
     syncedWorkspaceName = result.name;
     setCurrentWorkspaceName(result.name);
-    renameOk = "已保存";
+    renameOk = true;
   }
 
   async function submitMember() {
     if (!canAdd) return;
     writing = true;
-    actionError = "";
-    actionOk = "";
+    actionError = null;
+    actionOk = null;
     const result = await addMember(workspaceSlug, {
       email: emailDraft,
       displayName: displayNameDraft,
@@ -203,13 +214,13 @@
     });
     writing = false;
     if (!result.ok) {
-      actionError = result.message;
+      actionError = { key: "memberWrite", detail: result.message };
       return;
     }
     emailDraft = "";
     displayNameDraft = "";
     roleDraft = "participant";
-    actionOk = "已添加";
+    actionOk = "added";
     await refresh();
   }
 
@@ -219,74 +230,71 @@
 
   async function changeRole(member: WorkspaceMember, isAdmin: boolean) {
     if (writing || member.isAdmin === isAdmin) return;
-    if (isSelf(member) && !globalThis.confirm("确认修改你自己的管理员权限？")) return;
+    if (isSelf(member) && !globalThis.confirm(copy.workspace.confirmSelfRole)) return;
     writing = true;
-    actionError = "";
-    actionOk = "";
+    actionError = null;
+    actionOk = null;
     const result = await updateMemberRole(workspaceSlug, member.id, isAdmin);
     writing = false;
     if (!result.ok) {
-      actionError = result.message;
+      actionError = { key: "memberWrite", detail: result.message };
       return;
     }
-    actionOk = "已更新";
+    actionOk = "updated";
     await refresh();
   }
 
   async function remove(member: WorkspaceMember) {
     if (writing) return;
-    const message = isSelf(member) ? "确认移除你自己？" : `确认移除 ${member.email}？`;
+    const message = isSelf(member) ? copy.workspace.confirmRemoveSelf : copy.workspace.confirmRemove(member.email);
     if (!globalThis.confirm(message)) return;
     writing = true;
-    actionError = "";
-    actionOk = "";
+    actionError = null;
+    actionOk = null;
     const result = await removeMember(workspaceSlug, member.id);
     writing = false;
     if (!result.ok) {
-      actionError = result.message;
+      actionError = { key: "memberWrite", detail: result.message };
       return;
     }
-    actionOk = "已移除";
+    actionOk = "removed";
     await refresh();
   }
 
   function roleLabel(isAdmin: boolean): string {
-    return isAdmin ? "管理员" : "成员";
+    return settingsRoleLabel(isAdmin ? "admin" : "participant", copy);
   }
 
   function workspaceRoleLabel(role: string | undefined): string {
-    if (role === "admin") return "管理员";
-    if (role === "participant") return "成员";
-    if (role === "employee") return "虚拟员工";
-    return role || "未知";
+    return settingsRoleLabel(role, copy);
   }
 </script>
 
-<section class="workspace-settings">
+<section class="workspace-settings" lang={localeTag(language)}>
   <header class="page-head">
     <div>
-      <h1>工作区设置</h1>
-      <p>{workspace?.name ?? workspace?.slug ?? "当前工作区"}</p>
+      <h1>{copy.workspace.title}</h1>
+      <p>{workspace?.name ?? workspace?.slug ?? copy.workspace.currentWorkspace}</p>
     </div>
     <button type="button" class="ghost-btn" disabled={loading} onclick={() => void refresh()}>
-      <RefreshCw size={15} />刷新
+      <RefreshCw size={15} />{copy.workspace.refresh}
     </button>
   </header>
 
-  <section class="settings-section" aria-label="基本信息">
+  <section class="settings-section" aria-label={copy.workspace.basics}>
     <div class="section-head">
       <div>
-        <h2>基本信息</h2>
-        <p>工作区名称会同步到侧栏和页面标题。</p>
+        <h2>{copy.workspace.basics}</h2>
+        <p>{copy.workspace.basicsHint}</p>
       </div>
       {#if !canManage}
-        <span class="readonly-badge">只读</span>
+        <span class="readonly-badge">{copy.workspace.readonly}</span>
       {/if}
     </div>
 
     <form class="basic-form" onsubmit={(event) => { event.preventDefault(); void submitWorkspaceName(); }}>
       <label>
-        <span>显示名称</span>
+        <span>{copy.displayName}</span>
         <input
           type="text"
           bind:value={workspaceNameDraft}
@@ -294,8 +302,8 @@
           readonly={!canManage}
           disabled={renameWriting}
           oninput={() => {
-            renameError = "";
-            renameOk = "";
+            renameError = null;
+            renameOk = false;
           }}
         />
       </label>
@@ -304,20 +312,20 @@
         <input type="text" value={workspaceSlug || "—"} readonly />
       </label>
       <label>
-        <span>当前角色</span>
+        <span>{copy.workspace.currentRole}</span>
         <input type="text" value={workspaceRoleLabel(workspace?.role)} readonly />
       </label>
       {#if canManage}
         <button type="submit" class="primary-btn" disabled={!canSaveWorkspaceName}>
-          <Save size={15} />{renameWriting ? "保存中…" : "保存"}
+          <Save size={15} />{renameWriting ? copy.saving : copy.save}
         </button>
       {/if}
     </form>
 
     {#if renameError}
-      <p class="action-msg error">{renameError}</p>
+      <p class="action-msg error">{settingsIssueText(renameError, language, copy)}</p>
     {:else if renameOk}
-      <p class="action-msg ok">{renameOk}</p>
+      <p class="action-msg ok">{copy.saved}</p>
     {/if}
   </section>
 
@@ -328,40 +336,40 @@
   {#if canManage && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
     <div class="section-head">
       <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
-        {checkoutPending ? "准备结账…" : "升级到付费"}
+        {checkoutPending ? copy.workspace.preparingCheckout : copy.workspace.upgradeToPaid}
       </button>
       {#if checkoutError}<p class="action-msg error" role="alert">{checkoutError}</p>{/if}
     </div>
   {/if}
 
   {#if canManage}
-    <section class="settings-section" aria-label="运营摘要共享">
+    <section class="settings-section" aria-label={copy.workspace.summaryTitle}>
       <div class="section-head">
         <div>
-          <h2>运营摘要共享</h2>
-          <p>预览并主动共享最小启用信息；不会共享文件名、记录、正文、材料或成员邮箱。</p>
+          <h2>{copy.workspace.summaryTitle}</h2>
+          <p>{copy.workspace.summaryHint}</p>
         </div>
-        <span class="readonly-badge">契约 v2</span>
+        <span class="readonly-badge">{copy.workspace.contract}</span>
       </div>
       {#if summaryPreview}
         <div class="summary-preview">
-          <div><span>阶段</span><strong>{summaryPreview.stage}</strong></div>
-          <div><span>成员首次登录</span><strong>{summaryPreview.progress.members.firstLoginCompleted ?? "—"} / {summaryPreview.progress.members.total ?? "—"}</strong></div>
-          <div><span>工作簿</span><strong>{metricText({ ...summaryPreview.progress.workbooks, count: summaryPreview.progress.workbooks.count })}</strong></div>
-          <div><span>导入完成 / 结果待核实</span><strong>{summaryPreview.progress.imports.completed ?? "—"} / {summaryPreview.progress.imports.outcomeUnknown ?? "—"}</strong></div>
-          <div><span>体检完成 / 失败</span><strong>{summaryPreview.progress.checks.completed ?? "—"} / {summaryPreview.progress.checks.failed ?? "—"}</strong></div>
-          <div><span>复核完成 / 待审</span><strong>{summaryPreview.progress.reviews.completed ?? "—"} / {summaryPreview.progress.reviews.pending ?? "—"}</strong></div>
-          <div><span>首次复核耗时</span><strong>{metricText(summaryPreview.outcomes.firstReview)} · {summaryPreview.outcomes.firstReview.durationMinutes ?? "—"} 分钟</strong></div>
-          <div><span>批次失败率 / 拒绝行比例</span><strong>{percent(summaryPreview.outcomes.importQuality.failureRate)} / {percent(summaryPreview.outcomes.importQuality.rejectionRate)}</strong></div>
-          <div><span>固定运行问题解决率</span><strong>{metricText(summaryPreview.outcomes.issueResolution)} · {percent(summaryPreview.outcomes.issueResolution.rate)}</strong></div>
-          <div><span>多人协作</span><strong>{metricText(summaryPreview.outcomes.collaboration)} · {summaryPreview.outcomes.collaboration.humanActors ?? "—"} 位真人</strong></div>
-          <div><span>次周更新</span><strong>{metricText(summaryPreview.outcomes.nextWeekUpdate)}</strong></div>
-          <div><span>证据覆盖期</span><strong>{summaryPreview.period.startedAt.slice(0, 10)} — {summaryPreview.period.endedAt.slice(0, 10)}</strong></div>
-          <div><span>来源</span><strong>当前工作区直接查询</strong></div>
+          <div><span>{copy.workspace.stage}</span><strong>{summaryPreview.stage}</strong></div>
+          <div><span>{copy.workspace.firstLogin}</span><strong>{number(summaryPreview.progress.members.firstLoginCompleted)} / {number(summaryPreview.progress.members.total)}</strong></div>
+          <div><span>{copy.workspace.workbooks}</span><strong>{metricText({ ...summaryPreview.progress.workbooks, count: summaryPreview.progress.workbooks.count })}</strong></div>
+          <div><span>{copy.workspace.imports}</span><strong>{number(summaryPreview.progress.imports.completed)} / {number(summaryPreview.progress.imports.outcomeUnknown)}</strong></div>
+          <div><span>{copy.workspace.checks}</span><strong>{number(summaryPreview.progress.checks.completed)} / {number(summaryPreview.progress.checks.failed)}</strong></div>
+          <div><span>{copy.workspace.reviews}</span><strong>{number(summaryPreview.progress.reviews.completed)} / {number(summaryPreview.progress.reviews.pending)}</strong></div>
+          <div><span>{copy.workspace.firstReview}</span><strong>{metricText(summaryPreview.outcomes.firstReview)} · {copy.workspace.minutes(number(summaryPreview.outcomes.firstReview.durationMinutes))}</strong></div>
+          <div><span>{copy.workspace.importQuality}</span><strong>{percent(summaryPreview.outcomes.importQuality.failureRate)} / {percent(summaryPreview.outcomes.importQuality.rejectionRate)}</strong></div>
+          <div><span>{copy.workspace.issueResolution}</span><strong>{metricText(summaryPreview.outcomes.issueResolution)} · {percent(summaryPreview.outcomes.issueResolution.rate)}</strong></div>
+          <div><span>{copy.workspace.collaboration}</span><strong>{metricText(summaryPreview.outcomes.collaboration)} · {copy.workspace.humanActors(number(summaryPreview.outcomes.collaboration.humanActors))}</strong></div>
+          <div><span>{copy.workspace.nextWeek}</span><strong>{metricText(summaryPreview.outcomes.nextWeekUpdate)}</strong></div>
+          <div><span>{copy.workspace.period}</span><strong>{summaryPreview.period.startedAt.slice(0, 10)} — {summaryPreview.period.endedAt.slice(0, 10)}</strong></div>
+          <div><span>{copy.workspace.source}</span><strong>{copy.workspace.sourceValue}</strong></div>
         </div>
         <details class="summary-definitions">
-          <summary>逐指标口径与来源</summary>
-          <ul>
+          <summary>{copy.workspace.definitions}</summary>
+          <ul lang="zh-CN">
             <li>{summaryPreview.progress.members.definition} · {summaryPreview.progress.members.source}</li>
             <li>{summaryPreview.progress.workbooks.definition} · {summaryPreview.progress.workbooks.source}</li>
             <li>{summaryPreview.progress.imports.definition} · {summaryPreview.progress.imports.source}</li>
@@ -376,42 +384,42 @@
         </details>
         <div class="summary-actions">
           <button type="button" class="primary-btn" disabled={summaryWriting} onclick={() => void shareSummary()}>
-            <Share2 size={15} />{summaryWriting ? "处理中…" : "确认共享"}
+            <Share2 size={15} />{summaryWriting ? copy.processing : copy.workspace.share}
           </button>
           <button type="button" class="danger-text-btn" disabled={summaryWriting} onclick={() => void withdrawSummary()}>
-            撤回共享
+            {copy.workspace.withdraw}
           </button>
         </div>
       {:else}
-        <p class="action-msg error">摘要预览暂不可用，请刷新后重试。</p>
+        <p class="action-msg error">{copy.workspace.previewUnavailable}</p>
       {/if}
-      {#if summaryError}<p class="action-msg error">{summaryError}</p>{/if}
-      {#if summaryMessage}<p class="action-msg ok">{summaryMessage}</p>{/if}
+      {#if summaryError}<p class="action-msg error">{settingsIssueText(summaryError, language, copy)}</p>{/if}
+      {#if summaryMessage}<p class="action-msg ok">{copy.workspace[summaryMessage]}</p>{/if}
     </section>
   {/if}
 
-  <section class="settings-section" aria-label="成员管理">
+  <section class="settings-section" aria-label={copy.workspace.members}>
     <div class="section-head">
       <div>
-        <h2>成员管理</h2>
-        <p>{members.length} 位成员{seatLimit ? ` · 已购买 ${seatLimit} 个席位` : ""}</p>
+        <h2>{copy.workspace.members}</h2>
+        <p>{copy.workspace.memberCount(members.length)}{seatLimit ? ` · ${copy.workspace.seatsPurchased(seatLimit)}` : ""}</p>
       </div>
       {#if !canManage}
-        <span class="readonly-badge">只读</span>
+        <span class="readonly-badge">{copy.workspace.readonly}</span>
       {/if}
     </div>
 
     {#if canManage}
       {#if seatLimit === 0}
-        <p class="action-msg error" role="status">付费席位已到期。现有成员可保留，续费后可添加成员。</p>
+        <p class="action-msg error" role="status">{copy.workspace.seatsExpired}</p>
       {:else if seatLimit !== null && !loading && members.length >= seatLimit}
         <p class="action-msg error" role="status">
-          {members.length > seatLimit ? "成员人数已超过付费席位。" : "付费席位已用满。"}现有成员可保留，请增加席位或移除成员后再邀请。
+          {members.length > seatLimit ? copy.workspace.seatsExceeded : copy.workspace.seatsFull}{copy.workspace.seatsHintTail}
         </p>
       {/if}
       <form class="invite-form" onsubmit={(event) => { event.preventDefault(); void submitMember(); }}>
         <label>
-          <span>邮箱</span>
+          <span>{copy.email}</span>
           <input
             type="email"
             bind:value={emailDraft}
@@ -419,61 +427,61 @@
             autocomplete="off"
             disabled={writing}
             oninput={() => {
-              actionError = "";
-              actionOk = "";
+              actionError = null;
+              actionOk = null;
             }}
           />
         </label>
         <label>
-          <span>显示名称</span>
+          <span>{copy.displayName}</span>
           <input
             type="text"
             bind:value={displayNameDraft}
-            placeholder="可选"
+            placeholder={copy.workspace.optional}
             maxlength="120"
             disabled={writing}
             oninput={() => {
-              actionError = "";
-              actionOk = "";
+              actionError = null;
+              actionOk = null;
             }}
           />
         </label>
         <label>
-          <span>角色</span>
+          <span>{copy.role}</span>
           <select bind:value={roleDraft} disabled={writing}>
-            <option value="participant">成员</option>
-            <option value="admin">管理员</option>
+            <option value="participant">{copy.roles.participant}</option>
+            <option value="admin">{copy.roles.admin}</option>
           </select>
         </label>
         <button type="submit" class="primary-btn" disabled={!canAdd}>
-          <UserPlus size={15} />{writing ? "处理中…" : "添加成员"}
+          <UserPlus size={15} />{writing ? copy.processing : copy.workspace.addMember}
         </button>
       </form>
     {/if}
 
     {#if actionError}
-      <p class="action-msg error">{actionError}</p>
+      <p class="action-msg error">{settingsIssueText(actionError, language, copy)}</p>
     {:else if actionOk}
-      <p class="action-msg ok">{actionOk}</p>
+      <p class="action-msg ok">{copy.workspace[actionOk]}</p>
     {/if}
 
     {#if loadError}
       <EmptyState
         icon={AlertCircle}
-        title="成员加载失败"
-        desc={loadError}
-        action="重试"
+        title={copy.workspace.loadMembersFailed}
+        desc={settingsIssueText(loadError, language, copy)}
+        action={copy.retry}
         onAction={() => void refresh()}
       />
     {:else if loading}
-      <div class="loading">加载中…</div>
+      <div class="loading">{copy.loading}</div>
     {:else}
       <div class="member-list">
         <div class="list-head" aria-hidden="true">
-          <span>成员</span>
-          <span>角色</span>
-          <span>状态</span>
-          <span>操作</span>
+          <span>{copy.workspace.member}</span>
+          <span>{copy.role}</span>
+          <span>{copy.workspace.status}</span>
+          <span>{copy.workspace.actions}</span>
         </div>
         {#each members as member (member.id)}
           <div class="member-row">
@@ -487,20 +495,20 @@
             <div class="role-cell">
               {#if canManage}
                 <select
-                  aria-label={`${member.email} 角色`}
+                  aria-label={copy.workspace.roleOf(member.email)}
                   value={member.isAdmin ? "admin" : "participant"}
                   disabled={writing}
                   onchange={(event) => void changeRole(member, (event.currentTarget as HTMLSelectElement).value === "admin")}
                 >
-                  <option value="participant">成员</option>
-                  <option value="admin">管理员</option>
+                  <option value="participant">{copy.roles.participant}</option>
+                  <option value="admin">{copy.roles.admin}</option>
                 </select>
               {:else}
                 <span class="role-pill"><ShieldCheck size={13} />{roleLabel(member.isAdmin)}</span>
               {/if}
             </div>
             <div class="status-cell">
-              <span class:pending={member.pending}>{member.pending ? "待加入" : "已激活"}</span>
+              <span class:pending={member.pending}>{member.pending ? copy.workspace.pending : copy.workspace.active}</span>
             </div>
             <div class="actions-cell">
               {#if canManage}
@@ -508,8 +516,8 @@
                   type="button"
                   class="danger-btn"
                   disabled={writing}
-                  title="移除成员"
-                  aria-label={`移除 ${member.email}`}
+                  title={copy.workspace.removeMember}
+                  aria-label={copy.workspace.removeNamed(member.email)}
                   onclick={() => void remove(member)}
                 >
                   <Trash2 size={15} />
@@ -521,7 +529,7 @@
           </div>
         {/each}
         {#if members.length === 0}
-          <div class="empty-row">暂无成员</div>
+          <div class="empty-row">{copy.workspace.noMembers}</div>
         {/if}
       </div>
     {/if}

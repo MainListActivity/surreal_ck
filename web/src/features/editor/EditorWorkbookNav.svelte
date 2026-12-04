@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { editorCatalog } from "../../lib/i18n/editor";
   import { tick } from "svelte";
   import { ChevronRight, ChevronLeft, Grid3x3, Coins, Pencil, Check, X } from "@lucide/svelte";
   import { dashboardStore } from "../dashboard/lib/dashboard-store.svelte";
@@ -7,6 +8,8 @@
   import { editorUi } from "./lib/editor-ui.svelte";
   import { renameSheetLabel, sheetDisplayLabel, sheetRenameError } from "./lib/editor-structure.svelte";
   import type { SheetMeta } from "../../lib/editor-store.svelte";
+
+  const copy = $derived($editorCatalog.messages);
 
   let { onswitchsheet }: { onswitchsheet?: (sheetId: string) => void } = $props();
 
@@ -75,7 +78,7 @@
       return;
     }
     // 失败时保留待提交名称并明确报错，不静默丢弃（JJI-009）。
-    renameError = outcome.error ?? "智能表改名未保存";
+    renameError = outcome.error ?? copy.renameTableFailed;
   }
 
   function handleRenameKeydown(event: KeyboardEvent) {
@@ -98,32 +101,32 @@
     <button
       type="button"
       class="collapsed-trigger"
-      title="点击展开侧栏"
-      aria-label="展开侧栏"
+      title={copy.expandSidebarHint}
+      aria-label={copy.expandSidebar}
       onclick={toggleCollapsed}
     >
       <ChevronRight size={16} />
-      <span class="collapsed-hint">展开</span>
+      <span class="collapsed-hint">{copy.expand}</span>
     </button>
   {:else}
     <div class="nav-header">
-      <span class="nav-header-title">侧栏</span>
-      <button class="icon-btn collapse-btn-inline" title="收起侧栏" onclick={toggleCollapsed}>
+      <span class="nav-header-title">{copy.sidebar}</span>
+      <button class="icon-btn collapse-btn-inline" title={copy.collapseSidebar} onclick={toggleCollapsed}>
         <ChevronLeft size={14} />
       </button>
     </div>
 
     <div class="section">
       <div class="section-head">
-        <span>智能表</span>
+        <span>{copy.smartTable}</span>
       </div>
 
       <div class="item-list">
         {#if editorStore.sheets.length === 0}
-          <div class="empty-hint">暂无智能表</div>
+          <div class="empty-hint">{copy.noTables}</div>
         {/if}
         {#each editorStore.sheets as sheet, index (sheet.id)}
-          {@const label = sheetDisplayLabel(sheet.id, sheet.label || `智能表${index + 1}`)}
+          {@const label = sheetDisplayLabel(sheet.id, sheet.label || copy.fallbackTableName(index + 1))}
           {@const renameFailure = sheetRenameError(sheet.id)}
           {#if renamingSheetId === sheet.id}
             <div
@@ -135,15 +138,15 @@
                 bind:this={renameInputEl}
                 bind:value={renameDraft}
                 disabled={committingRename}
-                aria-label="智能表名称"
+                aria-label={copy.tableName}
                 onblur={() => void commitRenameSheet()}
                 onkeydown={handleRenameKeydown}
               />
               <button
                 type="button"
                 class="item-icon"
-                title="保存名称"
-                aria-label="保存名称"
+                title={copy.saveName}
+                aria-label={copy.saveName}
                 disabled={committingRename}
                 onmousedown={(event) => event.preventDefault()}
                 onclick={() => void commitRenameSheet()}
@@ -153,8 +156,8 @@
               <button
                 type="button"
                 class="item-icon"
-                title="取消重命名"
-                aria-label="取消重命名"
+                title={copy.cancelRename}
+                aria-label={copy.cancelRename}
                 disabled={committingRename}
                 onmousedown={(event) => event.preventDefault()}
                 onclick={cancelRenameSheet}
@@ -163,7 +166,7 @@
               </button>
             </div>
             {#if renameError}
-              <p class="rename-error" role="alert">{renameError}</p>
+              <p class="rename-error" role="alert">{$editorCatalog.language === "zh" ? renameError : copy.renameTableFailed}</p>
             {/if}
           {:else}
             <div
@@ -179,19 +182,19 @@
                   void openSheet(sheet.id);
                 }
               }}
-              title={canWriteSharedStructure ? `${label}（双击重命名）` : label}
+              title={canWriteSharedStructure ? copy.doubleClickTable(label) : label}
             >
               <Grid3x3 size={15} />
               <span>{label}</span>
               {#if renameFailure}
-                <span class="rename-badge" title={renameFailure} aria-label={renameFailure}>!</span>
+                <span class="rename-badge" title={$editorCatalog.language === "zh" ? renameFailure : copy.renameTableFailed} aria-label={renameFailure}>!</span>
               {/if}
               {#if canWriteSharedStructure}
                 <button
                   type="button"
                   class="item-icon rename-trigger"
-                  title="重命名智能表"
-                  aria-label="重命名智能表"
+                  title={copy.renameTable}
+                  aria-label={copy.renameTable}
                   onmousedown={(event) => event.preventDefault()}
                   onclick={(event) => void startRenameSheet(event, sheet, label)}
                 >
@@ -206,10 +209,10 @@
 
     <div class="section">
       <div class="section-head">
-        <span>仪表盘</span>
+        <span>{copy.dashboard}</span>
         <button
           class="icon-btn"
-          title="打开仪表盘"
+          title={copy.openDashboard}
           onclick={() => {
             editorUi.pageKind = "dashboard";
             editorUi.dashboardPageId = dashboardStore.activePageId;
@@ -221,7 +224,7 @@
 
       <div class="item-list">
         {#if dashboardStore.pages.length === 0}
-          <div class="empty-hint">暂无仪表盘</div>
+          <div class="empty-hint">{copy.noDashboards}</div>
         {/if}
         {#each dashboardStore.pages as page (page.id)}
           <div
