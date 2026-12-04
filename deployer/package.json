@@ -1,0 +1,13 @@
+{
+  "name": "deployer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deliver": "bun --no-env-file run src/cli.ts",
+    "test": "bun --no-env-file test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "bun-types": "^1.3.12"
+  }
+}
