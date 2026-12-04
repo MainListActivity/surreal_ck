@@ -66,3 +66,9 @@ python3 scripts/deploy/surrealdb-offsite-backup.py restore \
 2026-11-27 UTC 使用 `4.0.1-native-quota.1`（`eab8473e4d4e9f0bfecde6013862ff18a7a676a9`）运行两套临时 RocksDB，经 loopback S3 兼容存储完成上传回读和下载恢复。核对了两个命名空间中四个合成库的记录与唯一索引，密文中未出现样本标记，演练目录已清理。
 
 归档 `surrealdb-20261127T082946337568Z.cms` 的 SHA-256 为 `81c62542902037c326c599441ea9f97a77cccdf1cc33a954bc283ac264615f29`。脚本备份耗时 0.66 秒，恢复耗时 0.43 秒。
+
+## 12-04：fork 升级后备份静默失败
+
+- 11-30 起生产升到 `4.0.1-native-quota.2`/`.3` 后，备份前的实例核验仍要求 `fork.release` 等于升级脚本的 `TARGET`（`.1`），每日 19:45 的备份连续 5 天失败（最后成功 11-29 19:47）。systemd 只记 `status=1`，Python 报错未进 journal。
+- 修复：备份 / 迁移导出的稳态核验接受 `COMPATIBLE_RELEASES`（与 `shared/src/native-quota/compatibility.ts` 一致，测试核对），升级流程仍严格要求 `TARGET`。
+- **每次新增兼容 fork 发布**（例如 `.5`），除 `compatibility.ts` 与两个 workflow 的 `IN(...)` 外，还要同步 `scripts/deploy/surrealdb-upgrade.py` 的 `COMPATIBLE_RELEASES`，并把新脚本装到主机 `/opt/surreal-ck-backup/`。
