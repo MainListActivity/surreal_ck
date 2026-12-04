@@ -28,6 +28,7 @@
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
+  import { billingCatalog } from "./lib/i18n/billing";
 
   const REFRESH_INTERVAL_MS = 60_000;
 
@@ -82,6 +83,7 @@
     dashboardWorkbookId: dashboardStore.workbookId,
     dashboardTitle: dashboardStore.activePage?.title,
     editorPageKind: editorUi.pageKind,
+    billingPageTitle: $billingCatalog.messages.title,
   }, shellCopy));
 
   function currentPath(): string {

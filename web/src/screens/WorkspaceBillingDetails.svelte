@@ -1,0 +1,257 @@
+<script lang="ts">
+  import type { Snippet } from "svelte";
+  import type { BillingMessages } from "../lib/i18n/billing.zh";
+  import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
+
+  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, onretry, onportal }: {
+    workspaceName: string;
+    copy: BillingMessages;
+    languageTag: string;
+    state: BillingState;
+    claimEntry?: Snippet;
+    portalBusy?: boolean;
+    portalIssue?: BillingPortalIssue | null;
+    onretry?: () => void;
+    onportal?: () => void;
+  } = $props();
+
+  const date = $derived(new Intl.DateTimeFormat(languageTag, { dateStyle: "medium", timeZone: "UTC" }));
+  const dateTime = $derived(new Intl.DateTimeFormat(languageTag, {
+    year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit",
+    timeZone: "UTC", timeZoneName: "short",
+  }));
+  const number = $derived(new Intl.NumberFormat(languageTag));
+
+  function label(choices: Record<string, string>, value: string | null) {
+    return value && Object.hasOwn(choices, value) ? choices[value] : copy.unknown;
+  }
+
+  function money(value: string | null, currency: string | null) {
+    if (!value || !/^-?\d+$/u.test(value) || !currency || !/^[A-Z]{3}$/u.test(currency)) return copy.unavailable;
+    const format = new Intl.NumberFormat(languageTag, { style: "currency", currency });
+    const digits = format.resolvedOptions().maximumFractionDigits ?? 0;
+    const minor = BigInt(value);
+    if (!digits) return format.format(minor);
+    // 用整数拆分金额，保留每一位最小货币单位和小于一元时的负号。
+    const scale = 10n ** BigInt(digits);
+    const whole = minor / scale;
+    const fraction = (minor < 0n ? -minor : minor) % scale;
+    const localizedFraction = new Intl.NumberFormat(languageTag, {
+      useGrouping: false, minimumIntegerDigits: digits,
+    }).format(fraction);
+    return format.formatToParts(whole === 0n && minor < 0n ? -0 : whole)
+      .map((part) => part.type === "fraction" ? localizedFraction : part.value)
+      .join("");
+  }
+</script>
+
+<section class="billing-screen" lang={languageTag} aria-label={copy.title}>
+  <div class="billing-layout">
+    <header class="page-head">
+      <h1>{copy.title}</h1>
+      <p>{workspaceName}</p>
+    </header>
+
+    {#if state.kind === "forbidden"}
+      <p class="card message" role="status">{copy.forbidden}</p>
+    {:else if state.kind === "loading"}
+      <p class="card message" role="status">{copy.loading}</p>
+    {:else if state.kind === "error"}
+      <div class="card error-card">
+        <p role="alert">{copy.loadFailed}</p>
+        <button class="secondary-btn" type="button" onclick={onretry}>{copy.retry}</button>
+      </div>
+    {:else if state.kind === "ready"}
+      {@const { subscription, transactions } = state.billing}
+      {#if subscription}
+        <section class="card" aria-label={copy.subscription}>
+          <div class="card-heading">
+            <h2>{copy.subscription}</h2>
+            <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
+              {portalBusy ? copy.openingPortal : copy.managePayment}
+              <span class="sr-only"> ({copy.opensInNewWindow})</span>
+            </button>
+          </div>
+          {#if portalIssue}<p class="portal-error" role="alert">{copy[portalIssue]}</p>{/if}
+          <dl class="summary">
+            <div><dt>{copy.plan}</dt><dd>{label(copy.plans, subscription.planCode)}</dd></div>
+            <div><dt>{copy.seats}</dt><dd>{subscription.seats === null ? copy.unavailable : number.format(subscription.seats)}</dd></div>
+            <div>
+              <dt>{copy.status}</dt>
+              <dd><span class="status" class:active={subscription.status === "active"}>
+                {label(copy.subscriptionStatuses, subscription.status)}
+              </span></dd>
+            </div>
+            <div>
+              <dt>{copy.billingPeriod}</dt>
+              <dd>
+                {#if subscription.currentPeriodStart && subscription.currentPeriodEnd}
+                  <time datetime={subscription.currentPeriodStart}>{date.format(new Date(subscription.currentPeriodStart))}</time>
+                  –
+                  <time datetime={subscription.currentPeriodEnd}>{date.format(new Date(subscription.currentPeriodEnd))}</time>
+                {:else}
+                  {copy.unavailable}
+                {/if}
+              </dd>
+            </div>
+            <div>
+              <dt>{copy.nextCharge}</dt>
+              <dd>
+                {#if subscription.nextBilledAt}
+                  <time datetime={subscription.nextBilledAt}>{dateTime.format(new Date(subscription.nextBilledAt))}</time>
+                {:else}
+                  {copy.unavailable}
+                {/if}
+              </dd>
+            </div>
+            <div>
+              <dt>{copy.scheduledCancellation}</dt>
+              <dd>{subscription.scheduledCancellation === null ? copy.unavailable : subscription.scheduledCancellation ? copy.yes : copy.no}</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="card" aria-label={copy.transactions}>
+          <div class="card-heading"><h2>{copy.transactions}</h2></div>
+          {#if transactions.length === 0}
+            <p class="transactions-empty">{copy.noTransactions}</p>
+          {:else}
+            <div class="table-scroll">
+              <table aria-label={copy.transactions}>
+                <thead><tr>
+                  <th scope="col">{copy.updatedAt}</th>
+                  <th scope="col" class="numeric">{copy.amount}</th>
+                  <th scope="col">{copy.currency}</th>
+                  <th scope="col" class="numeric">{copy.tax}</th>
+                  <th scope="col">{copy.status}</th>
+                </tr></thead>
+                <tbody>
+                  {#each transactions as transaction (transaction.id)}
+                    <tr>
+                      <td>
+                        {#if transaction.occurredAt}
+                          <time datetime={transaction.occurredAt}>{dateTime.format(new Date(transaction.occurredAt))}</time>
+                        {:else}
+                          {copy.unavailable}
+                        {/if}
+                      </td>
+                      <td class="numeric">{money(transaction.amountMinor, transaction.currency)}</td>
+                      <td>{transaction.currency ?? copy.unavailable}</td>
+                      <td class="numeric">{money(transaction.taxMinor, transaction.currency)}</td>
+                      <td>{label(copy.transactionStatuses, transaction.status)}</td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
+            </div>
+          {/if}
+        </section>
+      {:else}
+        <section class="card unbound">
+          <h2>{copy.unbound}</h2>
+          <p>{copy.planDescription}</p>
+          <div class="actions">
+            <a class="primary-btn" href="https://www.maplayer.top/pricing/" target="_blank" rel="noopener noreferrer">
+              {copy.upgrade}<span class="sr-only"> ({copy.opensInNewWindow})</span>
+            </a>
+            {@render claimEntry?.()}
+          </div>
+        </section>
+      {/if}
+    {/if}
+  </div>
+</section>
+
+<style>
+  .billing-screen {
+    height: 100%;
+    overflow: auto;
+    background: var(--bg);
+    color: var(--text-1);
+  }
+
+  .billing-layout {
+    display: grid;
+    gap: 22px;
+    max-width: 1096px;
+    margin: 0 auto;
+    padding: 36px clamp(16px, 4vw, 48px);
+  }
+
+  h1, h2, p, dl, dd { margin: 0; }
+  h1 { font-size: clamp(24px, 3vw, 30px); font-weight: 700; }
+  h2 { font-size: 17px; font-weight: 650; }
+  p { color: var(--text-2); line-height: 1.55; }
+  .page-head p { margin-top: 4px; overflow-wrap: anywhere; }
+
+  .card {
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface-2);
+  }
+
+  .card-heading, .error-card {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 18px 22px;
+  }
+
+  .summary {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+    gap: 20px 24px;
+    padding: 20px 22px;
+    border-top: 1px solid var(--border);
+  }
+
+  dt {
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  dd { margin-top: 5px; font-weight: 600; }
+
+  .status {
+    display: inline-block;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--soft);
+    color: var(--text-2);
+    font-size: 13px;
+  }
+
+  .status.active { background: var(--success-bg); color: var(--success); }
+
+  .card-heading button {
+    max-width: 100%;
+    padding-block: 6px;
+    line-height: 1.35;
+    white-space: normal;
+  }
+
+  .table-scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; text-align: left; font-size: 14px; }
+
+  th, td {
+    padding: 11px 16px;
+    border-top: 1px solid var(--border);
+    white-space: nowrap;
+  }
+
+  th:first-child, td:first-child { padding-left: 22px; }
+  th:last-child, td:last-child { padding-right: 22px; }
+  th { background: var(--surface); color: var(--text-2); font-weight: 600; }
+  .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+
+  .message, .transactions-empty, .unbound { padding: 20px 22px; }
+  .transactions-empty { border-top: 1px solid var(--border); }
+  .portal-error { padding: 0 22px 16px; color: var(--error); }
+  .unbound p { margin-top: 6px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 16px; }
+  .actions a { text-decoration: none; }
+</style>

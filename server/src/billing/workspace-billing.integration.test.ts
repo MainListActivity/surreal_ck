@@ -1,0 +1,242 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { Hono } from "hono";
+import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
+import { ensureSystemSchema } from "../db/system-schema";
+import type { AppBindings } from "../hono-types";
+import { handleError } from "../middleware/error";
+import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
+import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
+
+const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
+const localTest = enabled ? test : test.skip;
+const root = new Surreal();
+const namespace = `workspace_billing_${randomUUID().replaceAll("-", "")}`;
+const sessions = new Map<string, SurrealSession>();
+const periodStart = "2026-11-28T00:00:00Z";
+const periodEnd = "2026-12-28T00:00:00Z";
+const latest = "2026-12-01T00:00:00.000002Z";
+const customerId = `ctm_${"a".repeat(26)}`;
+const subscriptionId = `sub_${"a".repeat(26)}`;
+const apiKey = "fixture";
+const upstreamCalls: { url: URL; init: RequestInit }[] = [];
+let upstreamFailure = false;
+
+async function getDb(database: string): Promise<SurrealSession> {
+  const existing = sessions.get(database);
+  if (existing) return existing;
+  const session = await root.forkSession();
+  await session.use({ namespace, database });
+  sessions.set(database, session);
+  return session;
+}
+
+const routes = createWorkspaceBillingRoutes({
+  getDb,
+  config: { PADDLE_ENVIRONMENT: "sandbox", PADDLE_API_KEY: apiKey },
+  requireUser: () => async (c, next) => {
+    const subject = c.req.header("X-Fixture-Subject") ?? "owner";
+    // 模拟所有人都持有尚未更新的 admin token。权限应以数据库中的当前角色为准。
+    c.set("user", { subject, raw: { sub: subject, db: "ws_paid", ac: "admin", RL: ["Owner"] }, rawToken: "fixture" });
+    await next();
+  },
+  fetcher: async (url, init) => {
+    upstreamCalls.push({ url, init });
+    if (upstreamFailure) return new Response("fixture upstream error", { status: 403 });
+    return Response.json({
+      data: {
+        customer_id: customerId,
+        urls: { general: { overview: `https://sandbox-customer-portal.paddle.com/cpl_fixture?token=fixture-${upstreamCalls.length}` } },
+      },
+    }, { status: 201 });
+  },
+});
+const app = new Hono<AppBindings>().onError(handleError).route("/", routes);
+const store = createPaddleEventStore(() => getDb("_system"));
+const request = (slug: string, subject: string, portal = false) =>
+  app.request(`/api/workspaces/${slug}/billing${portal ? "/portal-session" : ""}`, {
+    method: portal ? "POST" : "GET",
+    headers: { "X-Fixture-Subject": subject },
+  });
+
+async function addWorkspace(slug: string) {
+  const system = await getDb("_system");
+  const workspace = new RecordId("workspace", slug);
+  const database = `ws_${slug}`;
+  await system.insert(new Table("workspace"), {
+    id: workspace, db_name: database, owner_subject: "owner", slug, name: slug, status: "active",
+  });
+  const target = await getDb(database);
+  const subjects = [
+    { subject: "owner", role: "admin", admin: true },
+    { subject: "admin", role: "admin", admin: true },
+    { subject: "member", role: "participant", admin: false },
+    { subject: "demoted", role: "admin", admin: false },
+    { subject: "disabled", role: "admin", admin: true, disabled: DateTime.now() },
+    { subject: "stale_index", role: "admin", admin: true, indexDisabled: DateTime.now() },
+  ] as const;
+  await system.insert(new Table("user_workspace_index"), subjects.map(({ subject, role, ...member }) => ({
+    workspace, db_name: database, subject, role,
+    disabled_at: "indexDisabled" in member ? member.indexDisabled : undefined,
+  })));
+  await target.insert(new Table("user"), subjects.map(({ subject, admin, ...member }) => ({
+    subject, kind: "human", is_admin: admin,
+    disabled_at: "disabled" in member ? member.disabled : undefined,
+  })));
+  return workspace;
+}
+
+async function deliver(
+  eventId: string, type: string, data: Record<string, unknown>,
+  occurredAt = latest, environment: PaddleEnvironment = "sandbox",
+) {
+  const event = parsePaddleEvent({
+    event_id: eventId, event_type: type, occurred_at: occurredAt, notification_id: `ntf_${eventId}`, data,
+  });
+  if (!event) throw new Error("Invalid test fixture");
+  await store(environment, event);
+}
+
+const subscription = {
+  id: subscriptionId, status: "active", customer_id: customerId,
+  current_billing_period: { starts_at: periodStart, ends_at: periodEnd },
+  next_billed_at: "2026-12-26T08:00:00Z",
+  scheduled_change: { action: "cancel", effective_at: periodEnd },
+  custom_data: { plan_code: "untrusted_checkout_label" },
+  items: [{
+    quantity: 7, recurring: true, price: {
+      id: "pri_fixture", type: "standard", custom_data: { plan_code: "business_usd_monthly" },
+      billing_cycle: { interval: "month", frequency: 1 },
+    },
+  }],
+};
+
+async function bindSubscription(id: string, workspace: RecordId, environment: PaddleEnvironment = "sandbox") {
+  const system = await getDb("_system");
+  const billingAccount = new RecordId("billing_account", workspace.id);
+  await system.update(new RecordId("billing_subscription", [environment, id])).merge({
+    quota_claim: {
+      workspace, billing_account: billingAccount, customer_id: customerId,
+      claimed_by_subject: "operator", claimed_at: DateTime.now(),
+    },
+  });
+}
+
+function transaction(id: string, sub: string | null = subscriptionId, grandTotalTax?: string) {
+  return {
+    id, status: "completed", customer_id: customerId, subscription_id: sub, currency_code: "USD",
+    details: { totals: { grand_total: "2000", grand_total_tax: grandTotalTax, total: "2500", tax: "200", earnings: "fixture" } },
+  };
+}
+
+beforeAll(async () => {
+  if (!enabled) return;
+  await root.connect(process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc", {
+    authentication: {
+      username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
+      password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
+    },
+  });
+  await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
+  await root.use({ namespace });
+  await ensureSystemSchema(root, { namespace });
+  const paid = await addWorkspace("paid");
+  const empty = await addWorkspace("empty");
+  await deliver("evt_workspace_billing_sub", "subscription.updated", subscription);
+  await bindSubscription(subscriptionId, paid);
+  await deliver("evt_workspace_billing_tx", "transaction.completed", transaction("txn_paid", subscriptionId, "170"), "2026-12-02T12:00:00Z");
+  await deliver("evt_workspace_billing_tx_older", "transaction.paid", transaction("txn_older", null), periodStart);
+  await deliver("evt_workspace_billing_tx_completed", "transaction.completed", transaction("txn_older"), "2026-11-29T12:00:00Z");
+  await deliver("evt_workspace_billing_live", "subscription.updated", subscription, latest, "production");
+  await bindSubscription(subscriptionId, empty, "production");
+  await deliver("evt_workspace_billing_live_tx", "transaction.completed", transaction("txn_live"), latest, "production");
+  await deliver("evt_workspace_billing_old_sub", "subscription.updated", {
+    ...subscription, id: "sub_same_workspace_canceled", status: "canceled",
+  }, "2026-12-03T00:00:00Z");
+  await bindSubscription("sub_same_workspace_canceled", paid);
+}, 30_000);
+
+afterAll(async () => {
+  if (!enabled) return;
+  try {
+    if (root.isConnected) await root.query(`REMOVE NAMESPACE IF EXISTS ${namespace};`).collect();
+  } finally {
+    await root.close();
+  }
+});
+
+localTest("只允许仍在任的目标工作区管理员访问两个接口", async () => {
+  for (const subject of ["member", "demoted", "disabled", "stale_index", "outsider"]) {
+    for (const portal of [false, true]) {
+      const response = await request("paid", subject, portal);
+      expect(response.status).toBe(403);
+      expect(response.headers.get("cache-control")).toContain("no-store");
+    }
+  }
+  expect(upstreamCalls).toHaveLength(0);
+  expect((await request("unknown", "owner")).status).toBe(403);
+  const withOidc = new Hono<AppBindings>().onError(handleError).route("/", createWorkspaceBillingRoutes({ getDb }));
+  expect((await withOidc.request("/api/workspaces/paid/billing")).status).toBe(401);
+});
+
+localTest("返回当前绑定、账期和实际下次扣费，仅包含当前环境与订阅的最新交易", async () => {
+  const response = await request("paid", "admin");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("cache-control")).toContain("no-store");
+  expect(await response.json()).toEqual({
+    subscription: {
+      planCode: "business_usd_monthly", seats: 7, status: "active", scheduledCancellation: true,
+      currentPeriodStart: "2026-11-28T00:00:00.000Z", currentPeriodEnd: "2026-12-28T00:00:00.000Z",
+      nextBilledAt: "2026-12-26T08:00:00.000Z",
+    },
+    transactions: [
+      { id: "txn_paid", amountMinor: "2000", taxMinor: "170", currency: "USD", status: "completed",
+        occurredAt: "2026-12-02T12:00:00.000Z" },
+      { id: "txn_older", amountMinor: "2000", taxMinor: "200", currency: "USD", status: "completed",
+        occurredAt: "2026-11-29T12:00:00.000Z" },
+    ],
+  });
+  expect(await (await request("empty", "owner")).json()).toEqual({ subscription: null, transactions: [] });
+  expect((await request("empty", "owner", true)).status).toBe(409);
+});
+
+localTest("每次点击都按已绑定客户创建全新的门户会话，且不泄露 Paddle 错误内容", async () => {
+  const first = await request("paid", "owner", true);
+  const second = await request("paid", "admin", true);
+  expect(first.status).toBe(200);
+  expect(first.headers.get("cache-control")).toBe("private, no-store");
+  expect(second.status).toBe(200);
+  expect(await first.json()).not.toEqual(await second.json());
+  expect(upstreamCalls).toHaveLength(2);
+  for (const { url, init } of upstreamCalls) {
+    expect(url.href).toBe(`https://sandbox-api.paddle.com/customers/${customerId}/portal-sessions`);
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("authorization")).toBe(`Bearer ${apiKey}`);
+  }
+  upstreamFailure = true;
+  try {
+    const failure = await request("paid", "admin", true);
+    expect(failure.status).toBe(502);
+    expect(await failure.text()).not.toContain("fixture upstream error");
+  } finally {
+    upstreamFailure = false;
+  }
+});
+
+localTest("同一客户的其他订阅付款及同时间冲突不得出现在交易列表，门户拒绝跨归属", async () => {
+  const another = await addWorkspace("another");
+  await deliver("evt_workspace_billing_conflict_a", "transaction.completed", transaction("txn_conflict"));
+  await deliver("evt_workspace_billing_conflict_b", "transaction.completed", transaction("txn_conflict", "sub_other_workspace"));
+  await deliver("evt_workspace_billing_other", "transaction.completed", transaction("txn_other", "sub_other_workspace"));
+  const callCount = upstreamCalls.length;
+  expect((await request("paid", "admin", true)).status).toBe(409);
+  await deliver("evt_workspace_billing_other_sub", "subscription.updated", {
+    ...subscription, id: "sub_other_workspace",
+  });
+  await bindSubscription("sub_other_workspace", another);
+  const response = await request("paid", "owner");
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ transactions: [{ id: "txn_paid" }, { id: "txn_older" }] });
+  expect((await request("paid", "admin", true)).status).toBe(409);
+  expect(upstreamCalls).toHaveLength(callCount);
+});

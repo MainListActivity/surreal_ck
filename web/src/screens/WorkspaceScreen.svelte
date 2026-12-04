@@ -13,6 +13,7 @@
   import PlaceholderScreen from "./PlaceholderScreen.svelte";
   import ProfileScreen from "./ProfileScreen.svelte";
   import WorkspaceSettingsScreen from "./WorkspaceSettingsScreen.svelte";
+  import WorkspaceBillingScreen from "./WorkspaceBillingScreen.svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
   import {
     canWriteSharedStructure as canWriteSharedStructureFn,
@@ -56,6 +57,7 @@
   let wsPanelOpen = $state(false);
 
   const currentWorkspace = $derived(getCurrentWorkspace());
+  const canOpenBilling = $derived(canOpenAdminConsole && currentWorkspace?.slug === slug);
   const dbName = $derived(currentWorkspace?.dbName ?? "");
 
   let pinnedIds = $state<string[]>([]);
@@ -163,6 +165,14 @@
           onaction={goHome}
         />
       {/if}
+    {:else if page === "billing"}
+      {#key `${slug}:${canOpenBilling}`}
+        <WorkspaceBillingScreen
+          {slug}
+          workspaceName={currentWorkspace?.slug === slug ? currentWorkspace.name ?? slug : slug}
+          canManage={canOpenBilling}
+        />
+      {/key}
     {:else if page === "settings"}
       <ProfileScreen />
     {:else if page === "trash"}
