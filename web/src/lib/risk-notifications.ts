@@ -1,3 +1,4 @@
+import { officeRiskType, type OfficeRiskType } from "./office-data";
 import type { AiContextSnapshot, RecordIdString } from "@surreal-ck/shared";
 import type { SurrealConn } from "./surreal";
 import { recordValueToString, toRecordId } from "./record-id";
@@ -12,7 +13,7 @@ export type RiskNotification = {
   workbookId: string;
   workbookName: string;
   recordId: string;
-  riskType: "missing-material" | "due-within-seven-days" | "amount-anomaly" | "statutory-deadline" | null;
+  riskType: OfficeRiskType | null;
   title: string;
   body: string;
   severity: "info" | "warning" | "urgent";
@@ -60,10 +61,10 @@ function normalizeNotification(row: Record<string, unknown>): RiskNotification {
   return {
     id: stringRecord(row.id),
     workbookId: stringRecord(row.workbook),
-    workbookName: typeof row.workbook_name === "string" ? row.workbook_name : "未命名工作簿",
+    workbookName: typeof row.workbook_name === "string" ? row.workbook_name : "",
     recordId: stringRecord(row.related_record),
-    riskType: (row.risk_type as RiskNotification["riskType"]) ?? null,
-    title: typeof row.title === "string" ? row.title : "风险提醒",
+    riskType: officeRiskType(row.risk_type),
+    title: typeof row.title === "string" ? row.title : "",
     body: typeof row.body === "string" ? row.body : "",
     severity: row.severity as RiskNotification["severity"],
     matchedFields: typeof row.matched_fields === "object" && row.matched_fields !== null

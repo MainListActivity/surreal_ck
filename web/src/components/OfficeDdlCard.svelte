@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { officeCatalog, officeError, officeGeneratedText } from "../lib/i18n/office";
   import { getSurreal } from "../lib/surreal";
   import { isWorkspaceAdmin } from "../lib/permissions.svelte";
   import { readOfficeDdl, decideOfficeDdl, reconcileOfficeDdl, type OfficeDdlIntent } from "../lib/office-ddl";
@@ -10,11 +11,6 @@
   let busy = $state(false);
   let generation = 0;
   const admin = $derived(isWorkspaceAdmin());
-  const labels: Record<OfficeDdlIntent["status"], string> = {
-    requested: "待管理员确认", approved: "已确认，待执行", executing: "执行中，等待持久结果",
-    succeeded: "执行成功", rejected: "已拒绝", failed: "执行失败",
-    ambiguous: "结果待核对", reconciled: "已核对，旧执行已封闭",
-  };
   // 每个请求绑定打开时的连接；卸载/换 workspace 后迟到结果不更新新界面。
   $effect(() => {
     const target = id;
@@ -30,7 +26,7 @@
         const next = await readOfficeDdl(conn, target);
         if (!disposed) intent = next;
       } catch (cause) {
-        if (!disposed) error = cause instanceof Error ? cause.message : String(cause);
+        if (!disposed) error = officeError($officeCatalog.language, copy.ddlLoadFailed, cause);
       }
     };
     const lifetime = new AbortController();
@@ -40,7 +36,7 @@
     }).then((unsubscribe) => {
       if (disposed) unsubscribe(); else stop = unsubscribe;
     }).catch((cause: unknown) => {
-      if (!disposed) error = cause instanceof Error ? cause.message : String(cause);
+      if (!disposed) error = officeError($officeCatalog.language, copy.ddlLoadFailed, cause);
     });
     void refresh();
     return () => { disposed = true; lifetime.abort(); stop?.(); };
@@ -48,7 +44,7 @@
 
   async function act(action: "approve" | "reject" | "reconcile") {
     if (!intent || busy) return;
-    if (action === "approve" && !window.confirm("确认按显示的结构变更执行？不会覆盖已有定义。")) return;
+    if (action === "approve" && !window.confirm(copy.confirmDdl)) return;
     busy = true;
     error = null;
     const target = id;
@@ -62,28 +58,30 @@
       intent = next;
       if (DDL_TERMINAL.has(next.status)) await onresolved?.();
     } catch (cause) {
-      if (started === generation) error = cause instanceof Error ? cause.message : String(cause);
+      if (started === generation) error = officeError($officeCatalog.language, copy.ddlActionFailed, cause);
     } finally { if (started === generation) busy = false; }
   }
+
+  const copy = $derived($officeCatalog.messages);
 </script>
 
-<section aria-label="结构变更审批">
+<section aria-label={copy.ddlApproval}>
   {#if intent}
-    <strong>{labels[intent.status]}</strong>
-    <p>理由：{intent.rationale}</p>
-    <p>预期影响：{intent.impact}</p>
-    <pre aria-label="实际结构变更">{intent.sql}</pre>
-    {#if intent.result}<p>持久结果：{String(intent.result.message ?? intent.result.outcome ?? "")}</p>{/if}
+    <strong>{copy.ddlStatus[intent.status]}</strong>
+    <p>{copy.ddlReason(officeGeneratedText(id, intent.rationale, copy))}</p>
+    <p>{copy.ddlImpact(officeGeneratedText(id, intent.impact, copy))}</p>
+    <pre aria-label={copy.actualDdl}>{intent.sql}</pre>
+    {#if intent.result}<p>{copy.ddlResult($officeCatalog.language === "zh" ? String(intent.result.message ?? intent.result.outcome ?? "") : copy.ddlStatus[intent.status])}</p>{/if}
     {#if admin && (intent.status === "requested" || intent.status === "approved")}
-      <button disabled={busy} onclick={() => void act("approve")}>确认并执行</button>
-      <button disabled={busy} onclick={() => void act("reject")}>拒绝变更</button>
+      <button disabled={busy} onclick={() => void act("approve")}>{copy.approveDdl}</button>
+      <button disabled={busy} onclick={() => void act("reject")}>{copy.rejectDdl}</button>
     {:else if admin && (intent.status === "executing" || intent.status === "ambiguous")}
-      <p>刷新不会重复执行。可核对事务结果并封闭未完成的执行；仍需变更时请分析师提出新请求。</p>
-      <button disabled={busy} onclick={() => void act("reconcile")}>核对持久结果</button>
+      <p>{copy.reconcileHint}</p>
+      <button disabled={busy} onclick={() => void act("reconcile")}>{copy.reconcileDdl}</button>
     {:else if !admin}
-      <p>仅当前工作区管理员可以确认或执行。</p>
+      <p>{copy.ddlAdminOnly}</p>
     {/if}
-  {:else if !error}<p>正在读取结构变更…</p>{/if}
+  {:else if !error}<p>{copy.loadingDdl}</p>{/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </section>
 
