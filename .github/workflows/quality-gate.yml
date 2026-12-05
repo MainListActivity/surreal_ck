@@ -105,7 +105,7 @@ jobs:
           "$SURREAL_BINARY" validate shared/sql/system/058-paddle-hosted-self-claim.surql
           "$SURREAL_BINARY" validate shared/sql/system/059-ops-legal-billing.surql
           "$SURREAL_BINARY" validate shared/sql/system/060-delivery-order.surql
-          "$SURREAL_BINARY" validate shared/sql/system/061-paddle-live-auto-provision.surql
+          "$SURREAL_BINARY" validate shared/sql/system/062-paddle-live-auto-provision.surql
           pnpm --filter @surreal-ck/shared exec bun test ./sql/workspace-template/index.test.ts
           export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
           "$SURREAL_BINARY" start --no-banner --log none --allow-all --bind 127.0.0.1:18000 \
