@@ -142,6 +142,7 @@ export function resolveEntitlement(facts: ResolveFacts): EntitlementDraft {
   const features = (linked?.features ?? [])
     .map((feature) => ({ ...feature }))
     .sort((left, right) => left.key.localeCompare(right.key));
+  // 旧快照的摘要参与 digest；保留原值以免展示变更触发快照重算。
   const summary = collections.length === 0
     ? "无有效内容授权"
     : `${linked?.planName ?? "产品套餐"} · ${collections.map((item) => item.label).join("、")} · 授权投影待交付`;
@@ -172,15 +173,11 @@ function resourceStatus(resource: ResourceFact): ProductEntitlementView["resourc
   return "unknown";
 }
 
-const RESOURCE_LABEL = { applied: "已生效", pending: "同步中", unknown: "尚未应用" } as const;
-
 export function toView(workspaceSlug: string, revision: number, draft: EntitlementDraft, resource: ResourceFact): ProductEntitlementView {
-  const status = resourceStatus(resource);
   const hasContent = draft.collections.length > 0;
   return {
     workspaceSlug,
     revision,
-    summary: draft.summary,
     resolverVersion: draft.resolverVersion,
     effectiveFrom: draft.effectiveFrom,
     effectiveUntil: draft.effectiveUntil,
@@ -193,7 +190,6 @@ export function toView(workspaceSlug: string, revision: number, draft: Entitleme
     },
     content: {
       projectionStatus: hasContent ? "pending_delivery" : "none",
-      projectionLabel: hasContent ? "待交付" : "无有效内容授权",
       consumesAiAllowance: false,
       collections: draft.collections,
       actions: draft.actions,
@@ -205,7 +201,6 @@ export function toView(workspaceSlug: string, revision: number, draft: Entitleme
       actions: draft.aiActions,
       consumableAllowance: null,
       ledger: "unavailable",
-      ledgerLabel: "尚无可用 AI 额度账本",
     },
     features: draft.features,
     resource: {
@@ -214,8 +209,7 @@ export function toView(workspaceSlug: string, revision: number, draft: Entitleme
       appliedRevision: resource.appliedRevision,
       desiredPlanKey: resource.desiredPlanKey,
       syncState: resource.syncState,
-      status,
-      statusLabel: RESOURCE_LABEL[status],
+      status: resourceStatus(resource),
     },
   };
 }

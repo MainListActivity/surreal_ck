@@ -210,12 +210,17 @@ describe("product entitlement", () => {
       workspaceSlug: "team", billingAccountKey: "acct-a", productPlanRevisionId: published.productPlanRevisionId,
       reason: "为夹具工作区开通", idempotencyKey: "assign-team-0001",
     });
-    expect(assigned.content.projectionLabel).toBe("待交付");
+    expect(assigned.content.projectionStatus).toBe("pending_delivery");
     expect(assigned.content.consumesAiAllowance).toBe(false);
-    expect(assigned.content.collections.map((item) => item.key)).toEqual(["fixture_core"]);
+    expect(assigned.content.collections).toEqual([{ key: "fixture_core", label: "夹具核心" }]);
+    expect(assigned.baseSource.planName).toBe("夹具律师 Plus");
     expect(assigned.ai.consumableAllowance).toBeNull();
     expect(assigned.ai.ledger).toBe("unavailable");
-    expect(assigned.resource).toMatchObject({ appliedPlanKey: "plus", appliedPlanName: "Plus 资源", status: "applied", statusLabel: "已生效" });
+    expect(assigned.resource).toMatchObject({ appliedPlanKey: "plus", appliedPlanName: "Plus 资源", status: "applied" });
+    expect(assigned).not.toHaveProperty("summary");
+    expect(assigned.content).not.toHaveProperty("projectionLabel");
+    expect(assigned.resource).not.toHaveProperty("statusLabel");
+    expect(assigned.ai).not.toHaveProperty("ledgerLabel");
     expect(JSON.stringify(assigned)).not.toContain("lawyer_plus");
 
     const repeated = await service.assign(operator, {
@@ -223,6 +228,7 @@ describe("product entitlement", () => {
       reason: "为夹具工作区开通", idempotencyKey: "assign-team-0001",
     });
     expect(repeated.revision).toBe(assigned.revision);
+    expect(repeated).toEqual(assigned);
     expect(store.snapshots).toHaveLength(1);
 
     await service.publishRevision(operator, publishBody(2, "fixture_expanded", "夹具扩展"));
@@ -316,7 +322,7 @@ describe("product entitlement", () => {
     workspace(store);
     const service = new ProductEntitlementService(store, () => new Date("2026-09-24T00:00:00.000Z"));
     const untouched = await service.getForCustomer("lawyer", "team");
-    expect(untouched.summary).toBe("无有效内容授权");
+    expect(untouched.content.projectionStatus).toBe("none");
     expect(untouched.content.collections).toEqual([]);
     expect(untouched.resource.appliedPlanName).toBe("Plus 资源");
     await expect(service.getForCustomer("stranger", "team")).rejects.toMatchObject({ code: "not_found" });
@@ -358,13 +364,12 @@ describe("product entitlement", () => {
 
     store.items.set("workspace:team", { ...store.items.get("workspace:team")!, effectiveUntil: "2026-09-02T00:00:00.000Z" });
     const read = await service.getForCustomer("lawyer", "team");
-    expect(read.summary).toBe("无有效内容授权");
-    expect(read.content.projectionLabel).toBe("无有效内容授权");
+    expect(read.content.projectionStatus).toBe("none");
     expect(read.baseSource.kind).toBe("none");
     expect(read.revision).toBeGreaterThan(expanded.revision);
     expect(store.snapshots[0]?.collections.map((item) => item.key)).toEqual(["fixture_core"]);
     const expired = await service.assign(operator, { ...assignment(published.productPlanRevisionId), idempotencyKey: "assign-expired-01" });
-    expect(expired.summary).toBe("无有效内容授权");
+    expect(expired.content.projectionStatus).toBe("none");
     expect(expired.content.collections).toEqual([]);
     expect(expired.baseSource.kind).toBe("none");
     expect(store.snapshots[0]?.collections.map((item) => item.key)).toEqual(["fixture_core"]);
@@ -414,7 +419,7 @@ describe("product entitlement", () => {
     expect(store.snapshots).toHaveLength(0);
     fail = false;
     const recovered = await service.assign(operator, assignment(revisionId));
-    expect(recovered.content.projectionLabel).toBe("待交付");
+    expect(recovered.content.projectionStatus).toBe("pending_delivery");
     expect(recovered.features).toEqual([{ key: "audit_export", enabled: true, limit: null }]);
     expect(store.items.get("workspace:team")?.productPlanRevisionId).toBe(revisionId);
     expect(store.snapshots).toHaveLength(1);
@@ -468,17 +473,17 @@ describe("product entitlement", () => {
     };
     const hidden = await service.grant(operator, upcoming);
     expect(hidden.content.collections.map((item) => item.key)).toEqual(["fixture_core"]);
-    expect(hidden.content.projectionLabel).toBe("待交付");
+    expect(hidden.content.projectionStatus).toBe("pending_delivery");
     now = new Date("2026-10-15T00:00:00.000Z");
     const started = await service.getForCustomer("lawyer", "team");
     expect(started.content.collections.map((item) => item.key)).toEqual(["fixture_core", "fixture_later"]);
-    expect(started.content.projectionLabel).toBe("待交付");
+    expect(started.content.projectionStatus).toBe("pending_delivery");
     expect(started.revision).toBeGreaterThan(hidden.revision);
     expect(store.snapshots.find((item) => item.revision === hidden.revision)?.collections.map((item) => item.key)).toEqual(["fixture_core"]);
     store.grantRows[0]!.effectiveUntil = "2026-10-02T00:00:00.000Z";
     const ended = await service.getForCustomer("lawyer", "team");
     expect(ended.content.collections.map((item) => item.key)).toEqual(["fixture_core"]);
-    expect(ended.content.projectionLabel).toBe("待交付");
+    expect(ended.content.projectionStatus).toBe("pending_delivery");
     expect(ended.ai.consumableAllowance).toBeNull();
     expect(store.snapshots.find((item) => item.revision === started.revision)?.collections.map((item) => item.key)).toEqual(["fixture_core", "fixture_later"]);
   });
@@ -624,7 +629,7 @@ describe("product entitlement", () => {
     };
     await expect(service.assign(operator, assignment(revisionId))).rejects.toThrow("bind down");
     const read = await service.getForCustomer("lawyer", "team");
-    expect(read.summary).toBe("无有效内容授权");
+    expect(read.content.projectionStatus).toBe("none");
     expect(read.baseSource.planKey).toBeNull();
     expect(read.revision).toBe(0);
     expect(store.snapshots[0]!.revision).toBeGreaterThan(read.revision);
@@ -651,7 +656,7 @@ describe("product entitlement", () => {
     await service.assign(operator, { ...assignment(newerId), idempotencyKey: "assign-team-0002", reason: "升级夹具版本" });
     store.items.set("workspace:team", { ...store.items.get("workspace:team")!, effectiveUntil: "2026-09-02T00:00:00.000Z" });
     const read = await service.getForCustomer("lawyer", "team");
-    expect(read.summary).toBe("无有效内容授权");
+    expect(read.content.projectionStatus).toBe("none");
     expect(read.baseSource.planKey).toBeNull();
     expect(store.items.get("workspace:team")?.productPlanRevisionId).toBe(newerId);
     await service.assign(operator, assignment(olderId));

@@ -44,6 +44,17 @@ describe("quota UI presentation", () => {
       projection: "No active content entitlement",
       resourceStatus: "Not applied",
     });
+    expect(productEntitlementPresentation({
+      ...product,
+      content: { projectionStatus: "pending_delivery", collections: [{ key: "fixture", label: "授权投影待交付" }] },
+      ai: { ledger: "ok" },
+      resource: { status: "pending", syncState: "applying" },
+    }, "en")).toEqual({
+      summary: "Pro 试用 · 授权投影待交付 · Content projection pending delivery",
+      projection: "Pending delivery",
+      aiLedger: "AI credit ledger available",
+      resourceStatus: "Syncing · Applying",
+    });
   });
 
   test("quota status, dates and counts follow the selected language", () => {

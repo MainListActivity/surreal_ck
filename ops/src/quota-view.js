@@ -27,6 +27,22 @@ export function capacityLabel(capacity) {
   return CAPACITY_LABELS[capacity] ?? "未知";
 }
 
+const PRODUCT_RESOURCE_STATUS = Object.freeze({ applied: "已生效", pending: "同步中", unknown: "尚未应用" });
+
+export function productEntitlementLabels(product) {
+  const pending = product.content?.projectionStatus === "pending_delivery";
+  const projection = pending ? "待交付" : "无有效内容授权";
+  return {
+    summary: pending ? [
+      product.baseSource?.planName ?? "产品套餐",
+      (product.content?.collections ?? []).map(({ label }) => label).join("、"),
+      "授权投影待交付",
+    ].join(" · ") : projection,
+    projection,
+    resourceStatus: PRODUCT_RESOURCE_STATUS[product.resource?.status] ?? PRODUCT_RESOURCE_STATUS.unknown,
+  };
+}
+
 /**
  * 从 usage 对象取 used/limit。unlimited 只有 used（limit 为 null，展示“不限”）；
  * used 为 null 表示账本不可信/未观测，调用方按“—”展示，不猜 0。

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import {
   capacityLabel,
   planLabel,
+  productEntitlementLabels,
   timelineDetail,
   timelineTime,
   usageNumbers,
@@ -79,5 +80,20 @@ describe("ops 配额工作区详情面板字段路径", () => {
     expect(source).toContain('id="product-assign"');
     expect(source).toContain("/ops/product-entitlements/grants");
     expect(source).toContain("/delivery-preview");
+  });
+
+  test("按权益状态码显示详情和交付预览，保留业务名称", () => {
+    expect(productEntitlementLabels({
+      baseSource: { planName: "Pro 试用" },
+      content: { projectionStatus: "pending_delivery", collections: [{ key: "fixture", label: "开放合成集" }] },
+      resource: { status: "applied" },
+    })).toEqual({
+      summary: "Pro 试用 · 开放合成集 · 授权投影待交付",
+      projection: "待交付",
+      resourceStatus: "已生效",
+    });
+    expect(productEntitlementLabels({ content: { projectionStatus: "none" }, resource: { status: "unknown" } }))
+      .toEqual({ summary: "无有效内容授权", projection: "无有效内容授权", resourceStatus: "尚未应用" });
+    expect(source).toContain("productEntitlementLabels(preview.target)");
   });
 });
