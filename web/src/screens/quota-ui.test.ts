@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { quotaZh } from "../lib/i18n/quota.zh";
 
 function source(relative: string): string {
   return readFileSync(
@@ -20,9 +21,12 @@ describe("SCK-NQ-08 quota UI wiring", () => {
     expect(quota).toContain('view?.view === "workspace_admin"');
     expect(quota).toContain('view?.view === "operator"');
     expect(quota).toContain('view?.view === "participant"');
-    expect(quota).toContain("未知值不会显示为 0");
+    expect(quota).toContain("copy.unknownHint");
+    expect(quotaZh.unknownHint).toContain("未知值不会显示为 0");
     expect(quota).toContain("pendingChange");
     expect(quota).toContain("matched_tables");
+    expect(quota).toContain('open={detailed.resources.length <= 12}');
+    expect(quota).toContain("summarizeQuotaMatches(resource.selector.matched_tables)");
   });
 
   test("operations console is independent and gates actions by capabilities", () => {
@@ -51,8 +55,10 @@ describe("SCK-NQ-08 quota UI wiring", () => {
 
   test("SCK-LCA-08 customer confirmation surface shows entitlement effective window", () => {
     const quota = source("../components/quota/QuotaOverview.svelte");
-    expect(quota).toContain("生效 {product.effectiveFrom.slice(0, 10)}");
-    expect(quota).toContain("到期 {product.effectiveUntil.slice(0, 10)}");
+    expect(quota).toContain("copy.from(product.effectiveFrom.slice(0, 10))");
+    expect(quota).toContain("copy.until(product.effectiveUntil.slice(0, 10))");
+    expect(quotaZh.from("2026-12-05")).toBe("生效 2026-12-05");
+    expect(quotaZh.until("2026-12-05")).toBe("到期 2026-12-05");
     expect(quota).toContain("pendingChange");
   });
 });

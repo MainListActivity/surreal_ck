@@ -15,6 +15,8 @@
     QuotaApiOperatorView,
     QuotaApiWorkspaceView,
   } from "@surreal-ck/shared/native-quota";
+  import { locale } from "../../lib/i18n/locale";
+  import { quotaMessages } from "../../lib/i18n/quota";
   import { api } from "../../lib/api";
   import type { ProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
@@ -22,9 +24,12 @@
     formatQuotaCount,
     formatQuotaDate,
     quotaApiErrorMessage,
+    quotaResourceLabel,
     statusCards,
+    summarizeQuotaMatches,
   } from "../../lib/quota/presentation";
 
+  const copy = $derived(quotaMessages[$locale]);
   const POLL_INTERVAL_MS = 60_000;
 
   let { slug }: { slug: string } = $props();
@@ -43,7 +48,7 @@
       const response = await api.api.workspaces[":slug"]["pro-trial"].$get({ param: { slug } });
       if (!response.ok) throw new Error("无法核对试用状态");
       trial = await response.json(); trialError = "";
-    } catch { trial = null; trialError = "试用状态暂不可确认，请刷新；未知不代表可用。"; }
+    } catch { trial = null; trialError = copy.trialError; }
   }
 
   const detailed = $derived<
@@ -53,7 +58,7 @@
       ? view
       : null,
   );
-  const cards = $derived(detailed ? statusCards(detailed.statuses) : []);
+  const cards = $derived(detailed ? statusCards(detailed.statuses, $locale) : []);
   const pendingChange = $derived(
     detailed?.desired
       && detailed.applied
@@ -76,7 +81,7 @@
       await loadTrial();
       loadedSlug = slug;
     } catch (cause) {
-      error = quotaApiErrorMessage(cause);
+      error = quotaApiErrorMessage(cause, $locale);
     } finally {
       loading = false;
       refreshing = false;
@@ -95,7 +100,7 @@
       if (!response.ok) throw new Error("无法读取内容权益");
       product = await response.json() as ProductEntitlementView;
     } catch (cause) {
-      productError = cause instanceof Error ? cause.message : "无法读取内容权益";
+      productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
     }
   }
 
@@ -123,24 +128,24 @@
   });
 </script>
 
-<section class="quota-section" aria-label="资源配额">
+<section class="quota-section" aria-label={copy.aria}>
   {#if trial}
-    <aside aria-label="共享 Pro 试用状态" class="notice">
+    <aside aria-label={copy.trialAria} class="notice">
       <div>
-        <strong>{trial.state === "active" ? "共享 Pro 试用" : trial.state === "converted" ? "已转付费来源" : trial.state === "ended" ? "试用已到期" : "试用交付中"}</strong>
-        {#if trial.fixture}<span>内部验收配置，不代表正式商业承诺</span>{/if}
-        <span>七日试用以服务端时钟为准，截止 {trial.endsAt}（UTC）；剩余 {Math.ceil(trial.remainingSeconds / 3600)} 小时；全体成员共享可用 AI 额度 {trial.allowance}，容量有限</span>
-        <span>试用内容：{trial.collections.map(c => c.label).join("、")}。不含专业模块、Max 机器通道和批量复制。</span>
-        {#if trial.reminder}<span role="status">试用即将结束，无需绑卡，不会自动扣款；可由计费管理员选择 Plus / Pro / Max。</span>{/if}
+        <strong>{trial.state === "active" ? copy.trialActive : trial.state === "converted" ? copy.trialConverted : trial.state === "ended" ? copy.trialEnded : copy.trialProvisioning}</strong>
+        {#if trial.fixture}<span>{copy.trialFixture}</span>{/if}
+        <span>{copy.trialTime(trial.endsAt, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), $locale), formatQuotaCount(trial.allowance, $locale))}</span>
+        <span>{copy.trialContent(trial.collections.map(c => c.label).join(copy.listSeparator))}</span>
+        {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}
         <span>{trial.retention}</span>
       </div>
     </aside>
   {:else if trialError}<p role="status">{trialError}</p>{/if}
   <header class="quota-head">
     <div>
-      <span class="eyebrow"><Gauge size={13} />资源配额</span>
-      <h2>套餐与用量</h2>
-      <p>限额由数据库直接执行，这里展示当前套餐与用量。</p>
+      <span class="eyebrow"><Gauge size={13} />{copy.aria}</span>
+      <h2>{copy.heading}</h2>
+      <p>{copy.intro}</p>
     </div>
     <button
       type="button"
@@ -149,17 +154,17 @@
       onclick={() => void load(true)}
     >
       <span class:spinning={refreshing}><RefreshCw size={14} /></span>
-      {refreshing ? "读取 INFO…" : "刷新用量"}
+      {refreshing ? copy.refreshing : copy.refresh}
     </button>
   </header>
 
   {#if error}
     <div class="notice error" role="alert">
       <AlertTriangle size={17} />
-      <div><strong>配额摘要加载失败</strong><span>{error}</span></div>
+      <div><strong>{copy.loadError}</strong><span>{error}</span></div>
     </div>
   {:else if loading}
-    <div class="loading-grid" aria-label="正在加载配额">
+    <div class="loading-grid" aria-label={copy.loading}>
       {#each [1, 2, 3, 4] as item (item)}
         <span></span>
       {/each}
@@ -168,26 +173,26 @@
     <div class="participant-card">
       <ShieldAlert size={22} />
       <div>
-        <strong>配额详情由工作区管理员管理</strong>
-        <p>普通成员不会看到套餐、全表记录数或其它数据表名称。操作因容量被拒时，你的草稿会保留，请减少当前操作或联系管理员。</p>
+        <strong>{copy.participant}</strong>
+        <p>{copy.participantHint}</p>
       </div>
     </div>
   {:else if view?.view === "billing_admin"}
     <div class="billing-summary">
       <div>
-        <span>当前计划</span>
-        <strong>{view.plan_name ?? "尚未分配"}</strong>
-        <small>{view.subscription_status ?? "状态未知"}</small>
+        <span>{copy.plan}</span>
+        <strong>{view.plan_name ?? copy.unassigned}</strong>
+        <small>{view.subscription_status ?? copy.unknownStatus}</small>
       </div>
       <div>
-        <span>聚合利用率</span>
-        <strong>{view.utilization.highest_percent === null ? "暂不可确认" : `${view.utilization.highest_percent}%`}</strong>
-        <small>不展示物理表名和逐表用量</small>
+        <span>{copy.utilization}</span>
+        <strong>{view.utilization.highest_percent === null ? copy.unknownCount : `${view.utilization.highest_percent}%`}</strong>
+        <small>{copy.aggregationHint}</small>
       </div>
       {#if view.utilization.stale || !view.utilization.usage_trusted}
         <div class="notice warning">
           <Clock3 size={16} />
-          <span>聚合用量陈旧或不可信，不能将未知视作 0。</span>
+          <span>{copy.aggregationWarning}</span>
         </div>
       {/if}
     </div>
@@ -196,12 +201,12 @@
       <article class="plan-card current">
         <div class="plan-icon"><Database size={19} /></div>
         <div>
-          <span>当前已应用</span>
-          <h3>{detailed.applied?.plan_name ?? "尚未应用计划"}</h3>
+          <span>{copy.applied}</span>
+          <h3>{detailed.applied?.plan_name ?? copy.noPlan}</h3>
           {#if detailed.applied}
-            <p>套餐版本 {detailed.applied.plan_revision}</p>
+            <p>{copy.revision(formatQuotaCount(detailed.applied.plan_revision, $locale))}</p>
           {:else}
-            <p>套餐正在开通，稍后刷新查看</p>
+            <p>{copy.provisioning}</p>
           {/if}
         </div>
         {#if detailed.applied}
@@ -213,9 +218,9 @@
         <span class="plan-arrow"><ArrowRight size={18} /></span>
         <article class="plan-card pending">
           <div>
-            <span>待应用变更</span>
+            <span>{copy.pending}</span>
             <h3>{pendingChange.plan_name}</h3>
-            <p>计划于 {formatQuotaDate(pendingChange.effective_at)} 生效</p>
+            <p>{copy.effective(formatQuotaDate(pendingChange.effective_at, $locale))}</p>
           </div>
           <Clock3 size={17} />
         </article>
@@ -228,7 +233,7 @@
         href={`/billing/${encodeURIComponent(detailed.billing_account.account_key)}/quota`}
       >
         <span>
-          付款账户：<strong>{detailed.billing_account.name}</strong>
+          {copy.billingAccount}<strong>{detailed.billing_account.name}</strong>
           · {detailed.billing_account.subscription.status}
         </span>
         <ArrowRight size={14} />
@@ -239,8 +244,8 @@
       <div class="notice warning" role="status">
         <AlertTriangle size={17} />
         <div>
-          <strong>{detailed.stale ? "用量观测已陈旧" : "账本用量暂不可信"}</strong>
-          <span>未知值不会显示为 0，也不会用于乐观允许写入。</span>
+          <strong>{detailed.stale ? copy.stale : copy.untrusted}</strong>
+          <span>{copy.unknownHint}</span>
         </div>
       </div>
     {/if}
@@ -257,97 +262,103 @@
 
     <div class="usage-head">
       <div>
-        <h3>资源用量</h3>
+        <h3>{copy.usage}</h3>
         <p>
-          用量读取于 {formatQuotaDate(detailed.observed_at)}
-          {#if detailed.cache_age_ms !== null} · 缓存 {Math.round(detailed.cache_age_ms / 1000)} 秒{/if}
+          {copy.observed(formatQuotaDate(detailed.observed_at, $locale))}
+          {#if detailed.cache_age_ms !== null} · {copy.cache(Math.round(detailed.cache_age_ms / 1000))}{/if}
         </p>
       </div>
       <span class:trusted={detailed.usage_trusted}>
-        {detailed.usage_trusted ? "账本可信" : "账本未知"}
+        {detailed.usage_trusted ? copy.trusted : copy.unknownLedger}
       </span>
     </div>
 
-    <div class="resource-list">
-      {#each detailed.resources as resource (resource.key)}
-        <article class="resource-card">
-          <div class="resource-title">
-            <div>
-              <span class="resource-kind">{resource.resource}</span>
-              <strong>{resource.label}</strong>
-              <p>{resource.description ?? resource.selector.description}</p>
+    <details class="resource-details" open={detailed.resources.length <= 12}>
+      <summary>{copy.details(formatQuotaCount(detailed.resources.length, $locale))}</summary>
+      <div class="resource-list">
+        {#each detailed.resources as resource (resource.key)}
+          <article class="resource-card">
+            <div class="resource-title">
+              <div>
+                <span class="resource-kind">{resource.resource}</span>
+                <strong>{quotaResourceLabel(resource, $locale)}</strong>
+                <p>{resource.description ?? (resource.selector.kind === "exact" && resource.selector.table
+                  ? copy.selectorExact(resource.selector.table)
+                  : resource.selector.description === quotaMessages.zh.selectorRegex ? copy.selectorRegex : resource.selector.description)}</p>
+              </div>
+              <div class="resource-count">
+                <strong>{formatQuotaCount(resource.usage.used, $locale)}</strong>
+                <span>
+                  / {resource.usage.kind === "unlimited" ? copy.unlimited : formatQuotaCount(resource.usage.limit, $locale)}
+                </span>
+              </div>
             </div>
-            <div class="resource-count">
-              <strong>{formatQuotaCount(resource.usage.used)}</strong>
+            <div
+              class="meter"
+              class:unknown={resource.usage.utilization_percent === null}
+              class:over={resource.usage.over_limit}
+            >
+              <span style={`width: ${utilizationWidth(resource.usage.utilization_percent)}%`}></span>
+            </div>
+            <div class="resource-meta">
               <span>
-                / {resource.usage.kind === "unlimited" ? "不限" : formatQuotaCount(resource.usage.limit)}
+                {#if resource.usage.kind === "finite"}
+                  {copy.remaining(formatQuotaCount(resource.usage.remaining, $locale))}
+                {:else}
+                  {copy.noLimit}
+                {/if}
               </span>
+              {#if resource.selector.kind === "regex" && resource.selector.pattern}
+                <code>{resource.selector.pattern}</code>
+                {#if resource.selector.matched_tables?.length}
+                  {@const matches = summarizeQuotaMatches(resource.selector.matched_tables)}
+                  <span class="matched-tables">{copy.matched(matches.names.join(copy.listSeparator))}{#if matches.more > 0} · {copy.more(formatQuotaCount(matches.more, $locale))}{/if}</span>
+                {/if}
+              {:else if resource.selector.kind === "exact" && resource.selector.table}
+                <code>{resource.selector.table}</code>
+              {/if}
             </div>
-          </div>
-          <div
-            class="meter"
-            class:unknown={resource.usage.utilization_percent === null}
-            class:over={resource.usage.over_limit}
-          >
-            <span style={`width: ${utilizationWidth(resource.usage.utilization_percent)}%`}></span>
-          </div>
-          <div class="resource-meta">
-            <span>
-              {#if resource.usage.kind === "finite"}
-                剩余 {formatQuotaCount(resource.usage.remaining)}
-              {:else}
-                无固定上限
-              {/if}
-            </span>
-            {#if resource.selector.kind === "regex" && resource.selector.pattern}
-              <code>{resource.selector.pattern}</code>
-              {#if resource.selector.matched_tables?.length}
-                <span>命中 {resource.selector.matched_tables.join("、")}</span>
-              {/if}
-            {:else if resource.selector.kind === "exact" && resource.selector.table}
-              <code>{resource.selector.table}</code>
-            {/if}
-          </div>
-        </article>
-      {:else}
-        <div class="empty-usage">当前套餐还没有可展示的限额规则。</div>
-      {/each}
-    </div>
+          </article>
+        {:else}
+          <div class="empty-usage">{copy.empty}</div>
+        {/each}
+      </div>
+    </details>
   {/if}
 
   <div class="product-entitlement">
     <div class="usage-head">
       <div>
-        <h3>内容权益</h3>
-        <p>浏览、检索和打开全文不消耗 AI 额度。资源容量仍以已应用配额为准。</p>
+        <h3>{copy.content}</h3>
+        <p>{copy.contentHint}</p>
       </div>
     </div>
     {#if productError}
       <div class="notice error" role="alert"><AlertTriangle size={17} /><span>{productError}</span></div>
     {:else if !product}
-      <p class="product-waiting">正在读取内容权益…</p>
+      <p class="product-waiting">{copy.readingContent}</p>
     {:else}
       <div class="product-grid">
         <article>
-          <span>内容范围</span>
+          <span>{copy.contentScope}</span>
           <strong>{product.summary}</strong>
           <p>
-            {product.content.projectionLabel}{#if product.effectiveFrom} · 生效 {product.effectiveFrom.slice(0, 10)}{/if}{#if product.effectiveUntil} · 到期 {product.effectiveUntil.slice(0, 10)}{/if}
+            {product.content.projectionLabel}{#if product.effectiveFrom} · {copy.from(product.effectiveFrom.slice(0, 10))}{/if}{#if product.effectiveUntil} · {copy.until(product.effectiveUntil.slice(0, 10))}{/if}
           </p>
         </article>
         <article>
-          <span>来源</span>
-          <strong>{product.content.sources.map((source) => source.label).join("、") || "无有效来源"}</strong>
-          <p>{product.baseSource.planName ?? "未绑定产品套餐"}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
+          <span>{copy.source}</span>
+          <strong>{product.content.sources.map((source) => source.label).join(copy.listSeparator) || copy.noSource}</strong>
+          <p>{product.baseSource.planName ?? copy.noProduct}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
         </article>
         <article>
-          <span>AI 额度</span>
-          <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? `可用 ${product.ai.consumableAllowance}` : product.ai.ledgerLabel}</strong>
-          <p>{product.ai.actions.join("、") || "当前版本没有 AI 动作"}{typeof product.ai.settled === "number" ? ` · 已结算 ${product.ai.settled}` : ""}</p>
+          <span>{copy.aiCredits}</span>
+          <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : product.ai.ledgerLabel}</strong>
+          <p>{product.ai.actions.join(copy.listSeparator) || copy.noActions}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
         </article>
         <article>
-          <span>资源容量</span>
-          <strong>{product.resource.appliedPlanName ?? "尚未应用"}</strong>
+          <span>{copy.resourceCapacity}</span>
+          <strong>{product.resource.appliedPlanName ?? copy.notApplied}</strong>
           <p>{product.resource.statusLabel}{product.resource.syncState ? ` · ${product.resource.syncState}` : ""}</p>
         </article>
       </div>
@@ -356,6 +367,9 @@
 </section>
 
 <style>
+  .resource-details > summary { cursor: pointer; margin-bottom: 12px; }
+  .matched-tables { overflow-wrap: anywhere; }
+
   .quota-section {
     flex-shrink: 0;
     border: 1px solid var(--border);

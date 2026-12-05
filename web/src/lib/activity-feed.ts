@@ -1,13 +1,15 @@
 import type { SurrealConn } from "./surreal";
 import { recordValueToString } from "./record-id";
 import { formatRelativeTime } from "./activity-panel";
+import { activityEn } from "./i18n/activity.en";
+import { currentLocale } from "./i18n/locale";
 
 /**
  * 首页「动态」读取层（纯逻辑；runes 镜像在 activity-feed.svelte.ts）。
  *
  * 写入完全由 SurrealDB 引擎层 DEFINE EVENT 负责（010 静态表 event + 建表事务里的
  * record_activity event），前端只读：初次 SELECT + LIVE 订阅增量。本文件负责
- * 行 → 中文文案的映射、actor 显示名解析、以及「同人短时窗口同表的 record.write
+ * 行 → 动作文案的映射、actor 显示名解析、以及「同人短时窗口同表的 record.write
  * 聚合成『添加了 N 条记录』」的渲染层聚合，避免逐行刷屏。
  */
 
@@ -28,7 +30,7 @@ export type ActivityFeedItem = {
   /** actor 的 user record id（string 形态）；用于解析显示名 / 头像。 */
   actorId?: string;
   verb: string;
-  /** 已拼好的中文动作描述，如「新建了工作簿「巡检台账」」「添加了 12 条记录」。 */
+  /** 本地化动作描述，如「新建了工作簿「巡检台账」」「添加了 12 条记录」。 */
   action: string;
   timestamp: Date;
   /** 该条聚合自多少个原始事件（record.write 聚合用；>1 时文案显示数量）。 */
@@ -77,12 +79,15 @@ const VERB_TEMPLATES: Record<string, { withName: string; bare: string }> = {
   "resource.save": { withName: "保存了资源「{name}」", bare: "保存了一份资源" },
 };
 
-/** 把一条聚合后的动态拼成中文动作文案。 */
-export function describeActivity(verb: string, targetName: string | undefined, count: number): string {
-  const tmpl = VERB_TEMPLATES[verb];
+/** 把一条聚合后的动态拼成本地化动作文案。 */
+export function describeActivity(verb: string, targetName: string | undefined, count: number, language = currentLocale.current): string {
+  if (language === "en") return Object.hasOwn(activityEn, verb)
+    ? activityEn[verb]?.(targetName, count) ?? "Performed an action"
+    : "Performed an action";
+  const tmpl = Object.hasOwn(VERB_TEMPLATES, verb) ? VERB_TEMPLATES[verb] : undefined;
   if (!tmpl) return "进行了一次操作";
   const base = targetName ? tmpl.withName : tmpl.bare;
-  return base.replace("{name}", targetName ?? "").replace("{n}", String(count));
+  return base.replace(/\{(name|n)\}/g, (_, token) => token === "name" ? targetName ?? "" : String(count));
 }
 
 /** 聚合窗口：同 actor + 同表 + record.write/delete 在此窗口内合并成一条。 */
@@ -96,7 +101,7 @@ function tableOf(target: string | undefined): string {
 }
 
 /** 聚合过程的工作项：比 ActivityFeedItem 多带分组比较用的中间字段，输出前剥掉。 */
-type WorkingItem = ActivityFeedItem & { targetName?: string; targetTable: string };
+type WorkingItem = Omit<ActivityFeedItem, "action"> & { targetName?: string; targetTable: string };
 
 /**
  * 把按时间倒序的原始行聚合成可渲染列表：
@@ -120,7 +125,6 @@ export function aggregateActivity(rows: ActivityEventRow[]): ActivityFeedItem[] 
       Math.abs(prev.timestamp.getTime() - ts.getTime()) < RECORD_AGGREGATION_WINDOW_MS
     ) {
       prev.count += 1;
-      prev.action = describeActivity(prev.verb, prev.targetName, prev.count);
       // 用最早（即更旧）的时间戳作为这组的代表，相对时间更稳定。
       if (ts.getTime() < prev.timestamp.getTime()) prev.timestamp = ts;
       continue;
@@ -129,14 +133,18 @@ export function aggregateActivity(rows: ActivityEventRow[]): ActivityFeedItem[] 
       id: row.id,
       actorId: row.actor,
       verb: row.verb,
-      action: describeActivity(row.verb, row.target_name, 1),
       timestamp: ts,
       count: 1,
       targetName: row.target_name,
       targetTable: table,
     });
   }
-  return working.map(({ targetName: _n, targetTable: _t, ...item }) => item);
+  return working.map(({ targetName, targetTable: _t, ...item }) => ({
+    ...item,
+    get action() {
+      return describeActivity(item.verb, targetName, item.count);
+    },
+  }));
 }
 
 /** 拼一条动态的相对时间（复用 activity-panel 的格式化）。 */
