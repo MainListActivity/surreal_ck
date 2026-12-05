@@ -3,7 +3,7 @@
   import Avatar from "./Avatar.svelte";
   import RiskNotificationInbox from "./RiskNotificationInbox.svelte";
   import {
-    loadRiskNotifications,
+    countRiskNotifications,
     watchNotificationInbox,
     type RiskNotification,
   } from "$lib/risk-notifications";
@@ -56,7 +56,7 @@
 
   async function refreshNotificationCount() {
     try {
-      notificationCount = (await loadRiskNotifications(getSurreal())).length;
+      notificationCount = await countRiskNotifications(getSurreal());
     } catch {
       notificationCount = 0;
     }

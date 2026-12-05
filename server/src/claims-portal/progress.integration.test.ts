@@ -668,16 +668,34 @@ forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、�
   expect((await service.getSubmission(input)).supplements).toHaveLength(2);
 }, 30000);
 
-forkTest("留存 PDF 只允许本人用仍有效的令牌会话下载", async () => {
-  const { root, database, service } = await fixture();
+forkTest("留存 PDF 只含会话本人提出的异议，令牌作废后拒绝下载", async () => {
+  const { root, database, service, login } = await fixture();
   await root.query(`
     CREATE creditor_roster:own SET name = "张三", identity_code = "OWN", subject_type = "enterprise";
     CREATE creditor_roster:other SET name = "李四", identity_code = "OTHER", subject_type = "enterprise";
     CREATE claim_submission:own SET roster_id = creditor_roster:own, identity_code = "OWN",
-      status = "submitted", principal = 100, statement = "本人申报材料", manager_note = "内部笔记";
+      status = "submitted", portal_stage = "under_review", principal = 100,
+      statement = "本人申报材料", manager_note = "内部笔记";
     CREATE claim_submission:other SET roster_id = creditor_roster:other, identity_code = "OTHER",
-      status = "submitted", statement = "他人申报材料";
+      status = "submitted", portal_stage = "under_review", statement = "他人申报材料";
+    CREATE claim_decision SET submission_id = claim_submission:own, version = 1, reason = "首次公开理由",
+      confirmed_principal = 80, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 20;
+    CREATE claim_decision SET submission_id = claim_submission:own, version = 2, reason = "修订公开理由",
+      confirmed_principal = 100, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 0;
+    CREATE claim_decision SET submission_id = claim_submission:other, version = 1, reason = "他人审查理由",
+      confirmed_principal = 50, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 0;
+    CREATE claim_objection:own_self SET target_submission_id = claim_submission:own, objector_roster_id = creditor_roster:own,
+      objector_name = "张三", kind = "self", grounds = "本人申报金额有异议", created_at = d"2026-12-01T03:00:00Z";
+    CREATE claim_objection:own_cross SET target_submission_id = claim_submission:other, objector_roster_id = creditor_roster:own,
+      objector_name = "张三", kind = "cross_creditor", grounds = "本人对他户申报有异议", created_at = d"2026-12-01T02:00:00Z";
+    CREATE claim_objection:incoming SET target_submission_id = claim_submission:own, objector_roster_id = creditor_roster:other,
+      objector_name = "李四", kind = "cross_creditor", grounds = "他人针对本人申报的理由";
+    CREATE claim_objection:other_self SET target_submission_id = claim_submission:other, objector_roster_id = creditor_roster:other,
+      objector_name = "李四", kind = "self", grounds = "他人针对自己申报的理由";
   `).collect();
+  const admin = await login("admin");
+  await admin.query(`UPDATE claim_objection:own_cross SET status = "litigation_pending",
+    lawsuit_case_no = "测试确权案号", manager_reply = "已转确权诉讼", replied_at = d"2026-12-02T02:00:00Z";`).collect();
   const mint = (rosterId: string) => service.mintToken({ workspaceDb: database, slug: "case-a", createdBy: "admin", rosterId });
   const own = await mint("creditor_roster:own");
   const other = await mint("creditor_roster:other");
@@ -689,14 +707,32 @@ forkTest("留存 PDF 只允许本人用仍有效的令牌会话下载", async ()
   const request = { headers: { Cookie: `${SESSION_COOKIE_NAME}=${opened.cookieValue}` } };
   expect((await app.request(path(own.tokenPlaintext))).status).toBe(401);
   expect((await app.request(path(other.tokenPlaintext), request)).status).toBe(401);
-  const pdf = await app.request(path(own.tokenPlaintext), request);
-  expect(pdf.status).toBe(200);
-  expect(pdf.headers.get("content-type")).toBe("application/pdf");
-  expect(pdf.headers.get("content-disposition")).toBe(
-    `attachment; filename="claim-receipt-CLM-own.pdf"; filename*=UTF-8''${encodeURIComponent("申报回执-CLM-own.pdf")}`,
-  );
-  expect(pdf.headers.get("cache-control")).toContain("no-store");
-  expect(new TextDecoder().decode((await pdf.bytes()).subarray(0, 5))).toBe("%PDF-");
+  const drawText = spyOn(PDFDocument.prototype, "text");
+  try {
+    const pdf = await app.request(path(own.tokenPlaintext), request);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get("content-type")).toBe("application/pdf");
+    expect(pdf.headers.get("content-disposition")).toBe(
+      `attachment; filename="claim-receipt-CLM-own.pdf"; filename*=UTF-8''${encodeURIComponent("申报回执-CLM-own.pdf")}`,
+    );
+    expect(pdf.headers.get("cache-control")).toContain("no-store");
+    expect(new TextDecoder().decode((await pdf.bytes()).subarray(0, 5))).toBe("%PDF-");
+    const lines = drawText.mock.calls.map(([line]) => String(line));
+    expect(lines.filter((line) => line.startsWith("OBJ-"))).toEqual([
+      "OBJ-own_cross · 本人提出 · 确权诉讼中",
+      "OBJ-own_self · 本人提出 · 待复核",
+    ]);
+    expect(lines.filter((line) => /^第 \d+ 版/u.test(line)).map((line) => line.split(" · ")[0])).toEqual(["第 2 版", "第 1 版"]);
+    expect(lines).toEqual(expect.arrayContaining([
+      "申报说明：本人申报材料", "理由：首次公开理由", "理由：修订公开理由",
+      "关联申报 CLM-****ther · 2026-12-01 10:00:00 (UTC+8)",
+      "异议书面理由：本人对他户申报有异议", "异议书面理由：本人申报金额有异议",
+      "关联诉讼案号：测试确权案号", "管理人回复：已转确权诉讼", "复核时间：2026-12-02 10:00:00 (UTC+8)",
+    ]));
+    expect(lines.join("\n")).not.toMatch(/他人申报材料|他人审查理由|他人针对|内部笔记|CLM-other/u);
+  } finally {
+    drawText.mockRestore();
+  }
   await service.revokeToken({ workspaceDb: database, tokenId: own.tokenId, actor: "admin" });
   expect((await app.request(path(own.tokenPlaintext), request)).status).toBe(401);
 }, 30000);

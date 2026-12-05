@@ -10,7 +10,7 @@ function iceUrls(pattern: RegExp, message: string) {
     .pipe(z.array(z.string().regex(pattern, message)));
 }
 
-function emptyPaddleValue(value: unknown) {
+function emptyEnvValue(value: unknown) {
   return typeof value === "string" && value.trim() === "" ? undefined : value;
 }
 
@@ -32,13 +32,25 @@ const EnvSchema = z.object({
   TRIAL_FEEDBACK_URL: z.string().url().optional(),
   LEGAL_RETENTION_MODE: z.enum(["dry-run", "enforce"]).default("dry-run"),
 
-  PADDLE_ENVIRONMENT: z.preprocess(emptyPaddleValue, z.enum(["sandbox", "production"]).optional()),
-  PADDLE_API_KEY: z.preprocess(emptyPaddleValue, z.string().optional()),
-  PADDLE_WEBHOOK_SECRET: z.preprocess(emptyPaddleValue, z.string().optional()),
+  PADDLE_ENVIRONMENT: z.preprocess(emptyEnvValue, z.enum(["sandbox", "production"]).optional()),
+  PADDLE_API_KEY: z.preprocess(emptyEnvValue, z.string().optional()),
+  PADDLE_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().optional()),
   // 交付服务调用内部订单控制面的 Bearer 令牌只以 SHA-256 摘要配置；吊销即更换摘要。
-  DELIVERY_CONTROL_TOKEN_SHA256: z.preprocess(emptyPaddleValue, z.string().regex(/^[a-f\d]{64}$/u).optional()),
+  DELIVERY_CONTROL_TOKEN_SHA256: z.preprocess(emptyEnvValue, z.string().regex(/^[a-f\d]{64}$/u).optional()),
   // 交付服务凭证上传入口（浏览器直传 age 密文，主应用不经手）。
-  DELIVERY_UPLOAD_URL: z.preprocess(emptyPaddleValue, z.string().url().optional()),
+  DELIVERY_UPLOAD_URL: z.preprocess(emptyEnvValue, z.string().url().optional()),
+
+  // 运营告警默认出口：公司系统（company/main 的 ops_alert）。URL 与写入密钥须一起配置；空串等价未配置，未配置时只保留现有日志。
+  OPS_ALERT_COMPANY_URL: z.preprocess(emptyEnvValue, z.url({ protocol: /^https?$/u }).optional()),
+  OPS_ALERT_COMPANY_NS: z.preprocess(emptyEnvValue, z.string().regex(/^\w+$/u).default("company")),
+  OPS_ALERT_COMPANY_DB: z.preprocess(emptyEnvValue, z.string().regex(/^\w+$/u).default("main")),
+  OPS_ALERT_COMPANY_ACCESS: z.preprocess(emptyEnvValue, z.string().regex(/^\w+$/u).default("ops_alert_writer")),
+  OPS_ALERT_COMPANY_KEY: z.preprocess(emptyEnvValue, z.string().min(16).optional()),
+  // 可选第二出口：通用 webhook（POST JSON），可选 HMAC 签名密钥。
+  OPS_ALERT_WEBHOOK_URL: z.preprocess(emptyEnvValue, z.url({ protocol: /^https?$/u }).optional()),
+  OPS_ALERT_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().min(16).optional()),
+  /** 同一告警 key 的外发限流窗口（分钟）。 */
+  OPS_ALERT_DEDUPE_MINUTES: z.preprocess(emptyEnvValue, z.coerce.number().int().min(1).max(1440).default(30)),
 
   TURN_SHARED_SECRET: z.preprocess(
     (value) => typeof value === "string" && value.trim() === "" ? undefined : value,
@@ -226,7 +238,14 @@ const EnvSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().min(1).optional(),
   ),
-}).superRefine(({ PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET }, context) => {
+}).superRefine(({ PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, OPS_ALERT_COMPANY_URL, OPS_ALERT_COMPANY_KEY }, context) => {
+  if (Boolean(OPS_ALERT_COMPANY_URL) !== Boolean(OPS_ALERT_COMPANY_KEY)) {
+    context.addIssue({
+      code: "custom",
+      path: ["OPS_ALERT_COMPANY_URL"],
+      message: "OPS_ALERT_COMPANY_URL 与 OPS_ALERT_COMPANY_KEY 必须一起配置",
+    });
+  }
   if (!PADDLE_ENVIRONMENT && !PADDLE_API_KEY && !PADDLE_WEBHOOK_SECRET) return;
   if (!PADDLE_ENVIRONMENT || !PADDLE_API_KEY || !PADDLE_WEBHOOK_SECRET) {
     context.addIssue({
