@@ -4,7 +4,7 @@
 
 ## 首批云交付
 
-`pnpm --filter deployer cloud-worker` 启动独立交付进程。它在本机监听凭证上传，通过 `/internal/delivery` 领取和续领订单租约。浏览器从订单向导取得公开授权材料，向交付进程直传 age 密文。预检生成绑定规格、镜像、地域、入站规则和模块摘要的计划，控制面收到客户同意后才发放开通租约。`--once` 只处理一个租约，`--preflight-only` 只领取预检。
+`pnpm --filter deployer cloud-worker` 启动独立交付进程。它在本机监听凭证上传，通过 `/internal/delivery` 领取和续领订单租约。浏览器从订单向导取得公开授权材料，向交付进程直传 age 密文。预检生成绑定规格、镜像、地域、入站规则和模块摘要的计划，控制面收到客户同意后才发放开通租约。`--once` 只处理一个租约，`--preflight-only` 只领取预检。主机安装见[交付服务手册](../docs/runbooks/self-host-delivery-service.md)。
 
 服务使用独立操作系统用户、私有目录和专用 `ssh-agent`。运行服务需要 Bun、OpenSSH 和 OpenTofu。启用 AWS 需要 AWS CLI v2，启用 GCP 需要带公司 ADC 的 gcloud CLI，启用阿里云需要 ossutil v2。Azure 直接使用 Entra ID 和 ARM API。
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | `DELIVERY_STATE_DIR` | 交付服务专用绝对路径，目录权限 0700。每单 OpenTofu state 和 plan 使用各自密钥加密，凭证和 SSH 数据密钥按单存放。 |
 | `DELIVERY_CONTROL_URL`、`DELIVERY_CONTROL_TOKEN` | 公司 Bun 控制面地址与服务令牌。Bun 配置令牌的 SHA-256 摘要。 |
-| `DELIVERY_ALLOWED_ORIGIN`、`DELIVERY_UPLOAD_PORT` | 向导页面的 HTTPS origin 与本机凭证接收端口，默认 8788。通过 HTTPS 反代公开凭证接收路径。 |
+| `DELIVERY_UPLOAD_PORT` | 本机凭证接收端口，默认 8788。通过 HTTPS 反代公开凭证接收路径，CORS 仅允许 `https://l.maplayer.top`。 |
 | `DELIVERY_SSH_CIDR` | 生产固定出口 IPv4 的 `/32`。云模块生成一条临时 TCP 22 规则。 |
 | `DELIVERY_CLOUD_AUTHORIZATION` | 与公司 Bun 相同的公开 JSON 配置，按云启用。AWS 的模板地址应指向本版本的 [CloudFormation 模板](authorization/aws-cloudformation.json)。 |
 | 公司云身份 | AWS 使用配置对应的 IAM role 会话。GCP ADC 使用获准模拟客户服务账号的公司身份。Azure 的 `DELIVERY_AZURE_CLIENT_SECRET` 和阿里云的公司 RAM 访问材料由交付进程私下装配。 |
