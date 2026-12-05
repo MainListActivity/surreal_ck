@@ -75,9 +75,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     const { country } = await body(c, deliveryBindRequest);
     const order = await store.get(orderId(c));
     if (!order) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
-    const billingCountry = order.billing_country ?? country;
+    const claimable = changed(order.payment_status === "paid" ? order : undefined);
+    const billingCountry = claimable.billing_country ?? country;
     if (!billingCountry) throw new HttpError(400, "delivery-country-required", "请选择账单国家或地区");
-    const bound = await store.bind(order, c.get("user").subject, billingCountry);
+    const bound = await store.bind(claimable, c.get("user").subject, billingCountry);
     if (!bound) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
     return c.json(view(bound));
   });
