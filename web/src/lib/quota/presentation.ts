@@ -11,6 +11,8 @@ import type {
   QuotaServiceMode,
   QuotaSyncState,
 } from "@surreal-ck/shared/native-quota";
+import { currentLocale, localeTag } from "../i18n/locale";
+import { quotaMessages } from "../i18n/quota";
 import { QuotaApiError } from "./client";
 
 export type QuotaTone =
@@ -156,123 +158,82 @@ export function overrideRuleOptions(
 
 export function capacityPresentation(
   value: QuotaCapacityState,
+  language = currentLocale.current,
 ): QuotaStatusPresentation {
-  const values: Record<QuotaCapacityState, QuotaStatusPresentation> = {
-    normal: {
-      label: "容量正常",
-      description: "所有已知资源均低于 80%。",
-      tone: "positive",
-    },
-    warning: {
-      label: "接近上限",
-      description: "至少一项资源已达到 80%。",
-      tone: "warning",
-    },
-    critical: {
-      label: "容量紧张",
-      description: "至少一项资源已达到 90%。",
-      tone: "critical",
-    },
-    at_limit: {
-      label: "已用满",
-      description: "已到上限但尚未超额，不能继续增加。",
-      tone: "critical",
-    },
-    over_limit: {
-      label: "已超额",
-      description: "允许删除或减少用量，禁止继续恶化。",
-      tone: "critical",
-    },
-    unknown: {
-      label: "容量未知",
-      description: "当前用量暂不可确认，不能将未知视为 0。",
-      tone: "unknown",
-    },
+  const tones: Record<QuotaCapacityState, QuotaTone> = {
+    normal: "positive",
+    warning: "warning",
+    critical: "critical",
+    at_limit: "critical",
+    over_limit: "critical",
+    unknown: "unknown",
   };
-  return values[value];
+  return { ...quotaMessages[language].capacity[value], tone: tones[value] };
 }
 
 export function syncPresentation(
   value: QuotaSyncState,
+  language = currentLocale.current,
 ): QuotaStatusPresentation {
-  const values: Record<QuotaSyncState, QuotaStatusPresentation> = {
-    pending: {
-      label: "待应用",
-      description: "套餐变更已提交，正在等待数据库确认。",
-      tone: "warning",
-    },
-    applying: {
-      label: "应用中",
-      description: "正在把新的套餐限额应用到数据库。",
-      tone: "warning",
-    },
-    in_sync: {
-      label: "已同步",
-      description: "套餐限额已在数据库生效。",
-      tone: "positive",
-    },
-    error: {
-      label: "同步失败",
-      description: "最近一次应用限额失败，当前仍按原限额执行。",
-      tone: "critical",
-    },
-    external_drift: {
-      label: "检测到漂移",
-      description: "数据库中的限额与套餐记录不一致，平台运营会处理。",
-      tone: "critical",
-    },
-    paused: {
-      label: "自动调和已暂停",
-      description: "自动同步已暂停，现有限额继续生效。",
-      tone: "warning",
-    },
+  const tones: Record<QuotaSyncState, QuotaTone> = {
+    pending: "warning",
+    applying: "warning",
+    in_sync: "positive",
+    error: "critical",
+    external_drift: "critical",
+    paused: "warning",
   };
-  return values[value];
+  return { ...quotaMessages[language].sync[value], tone: tones[value] };
 }
 
 function compliancePresentation(
   value: QuotaCompliance,
+  language = currentLocale.current,
 ): QuotaStatusPresentation {
-  return value === "compliant"
-    ? { label: "合规", description: "当前用量未超过有效上限。", tone: "positive" }
-    : value === "over_limit"
-      ? { label: "超额", description: "当前用量超过有效上限。", tone: "critical" }
-      : { label: "未知", description: "账本尚未提供可信结论。", tone: "unknown" };
+  const tones: Record<QuotaCompliance, QuotaTone> = {
+    compliant: "positive",
+    over_limit: "critical",
+    unknown: "unknown",
+  };
+  return { ...quotaMessages[language].compliance[value], tone: tones[value] };
 }
 
 function serviceModePresentation(
   value: QuotaServiceMode,
+  language = currentLocale.current,
 ): QuotaStatusPresentation {
-  return value === "standard"
-    ? { label: "标准服务", description: "按当前套餐正常提供服务。", tone: "positive" }
-    : value === "grace"
-      ? { label: "宽限期", description: "付款异常宽限中，请联系计费管理员。", tone: "warning" }
-      : { label: "保留模式", description: "只保留最低恢复能力，不会自动删数。", tone: "critical" };
+  const tones: Record<QuotaServiceMode, QuotaTone> = {
+    standard: "positive",
+    grace: "warning",
+    retention: "critical",
+  };
+  return { ...quotaMessages[language].service[value], tone: tones[value] };
 }
 
-export function statusCards(statuses: QuotaApiStatuses) {
+export function statusCards(statuses: QuotaApiStatuses, language = currentLocale.current) {
+  const copy = quotaMessages[language];
   return [
-    { key: "capacity", title: "容量", ...capacityPresentation(statuses.capacity) },
-    { key: "compliance", title: "合规", ...compliancePresentation(statuses.compliance) },
-    { key: "sync", title: "策略同步", ...syncPresentation(statuses.sync) },
-    { key: "service", title: "服务模式", ...serviceModePresentation(statuses.service_mode) },
+    { key: "capacity", title: copy.capacityTitle, ...capacityPresentation(statuses.capacity, language) },
+    { key: "compliance", title: copy.complianceTitle, ...compliancePresentation(statuses.compliance, language) },
+    { key: "sync", title: copy.syncTitle, ...syncPresentation(statuses.sync, language) },
+    { key: "service", title: copy.serviceTitle, ...serviceModePresentation(statuses.service_mode, language) },
   ] as const;
 }
 
-export function formatQuotaCount(value: QuotaApiCount | null): string {
-  if (value === null) return "暂不可确认";
+export function formatQuotaCount(value: QuotaApiCount | null, language = currentLocale.current): string {
+  if (value === null) return quotaMessages[language].unknownCount;
   const number = typeof value === "string" ? Number(value) : value;
   if (Number.isSafeInteger(number)) {
-    return new Intl.NumberFormat("zh-CN").format(number);
+    return new Intl.NumberFormat(localeTag(language)).format(number);
   }
   return String(value);
 }
 
-export function formatQuotaDate(value: string | null): string {
-  if (!value) return "尚未观测";
+export function formatQuotaDate(value: string | null, language = currentLocale.current): string {
+  if (!value) return quotaMessages[language].unobserved;
   const date = new Date(value);
-  if (Number.isNaN(date.valueOf())) return "时间未知";
-  return new Intl.DateTimeFormat("zh-CN", {
+  if (Number.isNaN(date.valueOf())) return quotaMessages[language].invalidDate;
+  return new Intl.DateTimeFormat(localeTag(language), {
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -281,17 +242,35 @@ export function formatQuotaDate(value: string | null): string {
   }).format(date);
 }
 
-export function quotaApiErrorMessage(error: unknown): string {
+export function quotaApiErrorMessage(error: unknown, language = currentLocale.current): string {
+  const copy = quotaMessages[language];
   if (!(error instanceof QuotaApiError)) {
-    return error instanceof Error ? error.message : String(error);
+    return language === "en" ? copy.genericError : error instanceof Error ? error.message : String(error);
   }
-  if (error.status === 429) return "刷新过于频繁，请等待 10 秒后重试。";
-  if (error.status === 404) return "对象不存在，或当前身份没有对应能力。";
-  if (error.status === 403) return "当前运营能力不足。";
+  if (error.status === 429) return copy.rateLimit;
+  if (error.status === 404) return copy.notFound;
+  if (error.status === 403) return copy.forbidden;
   if (error.code.includes("preflight")) {
-    return "预检失败：目标、计划或运营能力已变化，请重新加载。";
+    return copy.preflight;
   }
-  return error.message || "配额控制面请求失败。";
+  return (language === "zh" && error.message) || copy.genericError;
+}
+
+export function quotaResourceLabel(resource: Pick<QuotaApiResource, "label" | "key">, language = currentLocale.current): string {
+  if (language === "zh") return resource.label;
+  const [key, ...suffix] = resource.key.split(":");
+  const labels: Readonly<Partial<Record<string, string>>> = quotaMessages.zh.resourceLabels;
+  if (!Object.hasOwn(labels, key)) return resource.label;
+  const table = suffix.length ? ` · ${suffix.join(":")}` : "";
+  if (resource.label !== labels[key] + table) return resource.label;
+  const english: Readonly<Partial<Record<string, string>>> = quotaMessages.en.resourceLabels;
+  return english[key] + table;
+}
+
+export function summarizeQuotaMatches(tables: readonly string[]): { names: string[]; more: number } {
+  const uniqueTables = new Set(tables);
+  const names = [...uniqueTables].slice(0, 3);
+  return { names, more: uniqueTables.size - names.length };
 }
 
 export function isIntentTerminal(

@@ -2,6 +2,7 @@ import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcem
 import { loadBankruptcyDeadlineFacts, type BankruptcyDeadlineFacts } from "@surreal-ck/shared/bankruptcy-deadlines";
 import { loadBankruptcyCase, type BankruptcyCase, type CourtRulingType } from "./bankruptcy-case";
 import { isReorgApproval, isReorgProcedure } from "./reorg-execution";
+import { caseWorkflowZh, type CaseWorkflowMessages } from "./i18n/case-workflow.zh";
 import type { SurrealConn } from "./surreal";
 
 export const CASE_STEP_KEYS = [
@@ -28,54 +29,52 @@ export type CaseStep = {
 
 type StepDraft = Omit<CaseStep, "state"> & { done: boolean };
 
-function legacySteps(progress: CreditorCaseProgress): StepDraft[] {
+function legacySteps(progress: CreditorCaseProgress, copy: CaseWorkflowMessages): StepDraft[] {
   return [
     {
       key: "roster",
-      title: "导入债权人名册",
-      metric: progress.rosterSize > 0 ? `${progress.rosterSize} 位债权人` : "尚未导入",
+      title: copy.roster.title,
+      metric: progress.rosterSize > 0 ? copy.rosterCount(progress.rosterSize) : copy.rosterEmpty,
       done: progress.rosterSize > 0,
-      primary: { action: "import", label: progress.rosterSize > 0 ? "补充导入" : "导入名册" },
-      hint: "先导入名册和企业账面：填报链接按名册中的已知债权人签发，审查时将申报与账面核对。",
+      primary: { action: "import", label: progress.rosterSize > 0 ? copy.importMore : copy.importRoster },
+      hint: copy.roster.hint,
     },
     {
       key: "announce",
-      title: "发布受理公告",
+      title: copy.announce.title,
       metric: progress.publishedAnnouncements > 0
-        ? `${progress.publishedAnnouncements} 份 · 截止 ${progress.latestFilingDeadline ?? "待定"}`
-        : "尚未发布",
+        ? copy.announced(progress.publishedAnnouncements, progress.latestFilingDeadline)
+        : copy.announceEmpty,
       done: progress.publishedAnnouncements > 0,
-      primary: { action: "announcements", label: progress.publishedAnnouncements > 0 ? "管理公告" : "起草公告" },
-      hint: "发布受理及债权申报公告，写明申报期限与第一次债权人会议的时间、地点，债权人可免登录查看。",
+      primary: { action: "announcements", label: progress.publishedAnnouncements > 0 ? copy.manageAnnouncements : copy.draftAnnouncement },
+      hint: copy.announce.hint,
     },
     {
       key: "collect",
-      title: "签发链接 · 收集申报",
-      metric: progress.needsInfo > 0
-        ? `已提交 ${progress.externalSubmitted} 户 · 待补正 ${progress.needsInfo} 笔`
-        : `已提交 ${progress.externalSubmitted} 户`,
+      title: copy.collect.title,
+      metric: copy.submitted(progress.externalSubmitted, progress.needsInfo),
       done: progress.externalSubmitted > 0 && progress.needsInfo === 0,
-      primary: { action: "tokens", label: "签发填报链接" },
-      hint: "为名册债权人签发专属填报链接，按截止日期催办未提交的债权人。",
+      primary: { action: "tokens", label: copy.issueLinks },
+      hint: copy.collect.hint,
     },
     {
       key: "review",
-      title: "审查对账",
-      metric: `待审查 ${progress.pendingDecision} 笔 · 已公布 ${progress.publishedDecisions} 笔`,
+      title: copy.review.title,
+      metric: copy.reviewCounts(progress.pendingDecision, progress.publishedDecisions),
       done: progress.publishedDecisions > 0 && progress.pendingDecision === 0,
-      primary: { action: "reconcile", label: "打开对账" },
-      secondary: { action: "interest", label: "利息重算" },
-      hint: "并排比对申报、账面与重算结果，给出审查结论并发起补正。",
+      primary: { action: "reconcile", label: copy.openReconcile },
+      secondary: { action: "interest", label: copy.recalculate },
+      hint: copy.review.hint,
     },
     {
       key: "meeting",
-      title: "债权人会议",
+      title: copy.meeting.title,
       metric: progress.openRosterMeetingCount > 0
-        ? `${progress.openRosterMeetingCount} 场开放中`
-        : progress.rosterMeetingCount > 0 ? `已开 ${progress.rosterMeetingCount} 场` : "尚未安排",
+        ? copy.openMeetings(progress.openRosterMeetingCount)
+        : progress.rosterMeetingCount > 0 ? copy.heldMeetings(progress.rosterMeetingCount) : copy.meetingEmpty,
       done: progress.rosterMeetingCount > 0 && progress.openRosterMeetingCount === 0,
-      primary: { action: "meeting", label: progress.rosterMeetingCount > 0 ? "管理会议" : "安排会议" },
-      hint: "按名册签发参会凭证，现场准入、表决并归档会议记录。",
+      primary: { action: "meeting", label: progress.rosterMeetingCount > 0 ? copy.manageMeetings : copy.scheduleMeeting },
+      hint: copy.meeting.hint,
     },
   ];
 }
@@ -254,8 +253,8 @@ function procedureSteps(progress: CreditorCaseProgress, details: CaseWorkflowDet
   ];
 }
 
-export function caseWorkflowSteps(progress: CreditorCaseProgress, details?: CaseWorkflowDetails): CaseStep[] {
-  const legacy = legacySteps(progress);
+export function caseWorkflowSteps(progress: CreditorCaseProgress, details?: CaseWorkflowDetails, copy = caseWorkflowZh): CaseStep[] {
+  const legacy = legacySteps(progress, copy);
   const drafts = details ? procedureSteps(progress, details, legacy) : legacy;
   const currentIndex = drafts.findIndex((step) => !step.done);
   return drafts.map(({ done, ...step }, index) => ({

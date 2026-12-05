@@ -1,8 +1,11 @@
 <script lang="ts">
   import JijiAssistant, { type JijiState } from "./JijiAssistant.svelte";
-  import { createProductFeedbackSender, formatFeedbackReceiptReply } from "../lib/product-feedback";
+  import { createProductFeedbackSender } from "../lib/product-feedback";
+
+  import { shellCatalog } from "../lib/i18n/shell";
 
   type Message = { id: string; role: "user" | "assistant"; text: string };
+  const copy = $derived($shellCatalog.messages.support);
   const sender = createProductFeedbackSender();
   let open = $state(false);
   let text = $state("");
@@ -10,7 +13,7 @@
   let sending = $state(false);
   let error = $state<string | null>(null);
   let widgetJijiState = $state<JijiState>("idle");
-  let messages = $state<Message[]>([{ id: "welcome", role: "assistant", text: "你好！我是吉吉客服。使用中遇到任何不便或有改进建议，直接发消息给我即可，研发团队会定期查看整理。" }]);
+  let messages = $state<Message[]>([]);
 
   async function send(): Promise<void> {
     if (sending) return;
@@ -22,11 +25,11 @@
       const receipt = await sender.submit({ text: content, contact });
       messages = [...messages,
         { id: crypto.randomUUID(), role: "user", text: content },
-        { id: crypto.randomUUID(), role: "assistant", text: formatFeedbackReceiptReply(receipt.id) }];
+        { id: crypto.randomUUID(), role: "assistant", text: receipt.id }];
       text = "";
       widgetJijiState = "done";
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "发送失败，请稍后重试";
+      error = cause instanceof Error ? cause.message : copy.error;
       widgetJijiState = "error";
     } finally {
       sending = false;
@@ -42,30 +45,31 @@
 </script>
 
 {#if open}
-  <div class="support-dialog" role="dialog" aria-label="吉吉客服" tabindex="-1">
+  <div class="support-dialog" role="dialog" aria-label={copy.name} tabindex="-1">
     <header>
       <JijiAssistant state={widgetJijiState} size={36} />
-      <strong>吉吉客服 · 意见反馈</strong>
-      <button type="button" class="close" aria-label="关闭吉吉客服" onclick={() => (open = false)}>×</button>
+      <strong>{copy.title}</strong>
+      <button type="button" class="close" aria-label={copy.close} onclick={() => (open = false)}>×</button>
     </header>
     <div class="messages" aria-live="polite">
+      <p>{copy.welcome}</p>
       {#each messages as message (message.id)}
-        <p class:user={message.role === "user"}>{message.text}</p>
+        <p class:user={message.role === "user"}>{message.role === "assistant" ? copy.receipt(message.text) : message.text}</p>
       {/each}
     </div>
     <form onsubmit={(event) => { event.preventDefault(); void send(); }}>
-      <input aria-label="联系方式（可选）" bind:value={contact} disabled={sending} maxlength="200" placeholder="联系方式（微信/手机/邮箱，可选）" />
-      <textarea aria-label="产品意见或问题反馈" bind:value={text} disabled={sending} maxlength="6000" placeholder="输入产品建议或问题反馈" onkeydown={handleKeydown}></textarea>
-      {#if error}<p class="error" role="alert">{error}</p>{/if}
+      <input aria-label={copy.contact} bind:value={contact} disabled={sending} maxlength="200" placeholder={copy.contactPlaceholder} />
+      <textarea aria-label={copy.feedback} bind:value={text} disabled={sending} maxlength="6000" placeholder={copy.feedbackPlaceholder} onkeydown={handleKeydown}></textarea>
+      {#if error}<p class="error" role="alert">{$shellCatalog.language === "en" ? copy.error : error}</p>{/if}
       <div class="footer">
-        <small>仅提交你发送的消息与脱敏页面路径，不读取页面填报数据</small>
-        <button type="submit" disabled={sending}>{sending ? "发送中" : "发送"}</button>
+        <small>{copy.privacy}</small>
+        <button type="submit" disabled={sending}>{sending ? copy.sending : copy.send}</button>
       </div>
     </form>
   </div>
 {:else}
   <button type="button" class="launcher" onclick={() => (open = true)}>
-    <JijiAssistant state={widgetJijiState} size={32} /><span>吉吉客服</span>
+    <JijiAssistant state={widgetJijiState} size={32} /><span>{copy.name}</span>
   </button>
 {/if}
 
