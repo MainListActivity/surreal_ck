@@ -2,9 +2,10 @@ import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { join } from "node:path";
 import { verifySelfHostedLicense } from "@surreal-ck/shared/self-host-license";
 import { orderPublicKey } from "../src/agent";
+import { atomicFile } from "../src/atomic-file";
 import { imageNames, sha256 } from "../src/bundle";
 import { output } from "../src/cloud/fixtures";
-import { atomicFile, privateDirectory } from "../src/cloud/local";
+import { privateDirectory } from "../src/cloud/local";
 import type { executeSsh } from "../src/ssh";
 
 const issuer = "https://idp.example.test/t/dry-run";
