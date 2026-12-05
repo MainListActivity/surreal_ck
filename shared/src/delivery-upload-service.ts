@@ -1,7 +1,9 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
 import {
-  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse, paddleTransactionId, uploadToken,
-  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment, type DeliveryState,
+  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
+  deliveryLicenseRenewalResponse, paddleTransactionId, uploadToken,
+  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment,
+  type DeliveryLicenseRenewal, type DeliveryLicenseRenewalRef, type DeliveryState,
 } from "./delivery-order";
 
 /** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
@@ -9,7 +11,9 @@ export type DeliveryControlClient = {
   claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
   renew(orderId: string, leaseId: string): Promise<boolean>;
   checkpoint(orderId: string, leaseId: string, result: CheckpointResult): Promise<DeliveryState | null>;
-  licensePayment(orderId: string): Promise<DeliveryLicensePayment | null>;
+  licensePayment(orderId: string, renewal?: DeliveryLicenseRenewalRef): Promise<DeliveryLicensePayment | null>;
+  claimLicenseRenewal(): Promise<DeliveryLicenseRenewal | null>;
+  finishLicenseRenewal(renewal: DeliveryLicenseRenewalRef, signed: boolean): Promise<boolean>;
   authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
   acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
   retainCredential(orderId: string, credentialId: string): Promise<boolean>;
@@ -36,9 +40,14 @@ export function createDeliveryControlClient(options: {
     renew: async (orderId, leaseId) => (await send<"renew">(deliveryControlPaths.renew(orderId), { leaseId })).renewed,
     checkpoint: async (orderId, leaseId, result) =>
       (await send<"checkpoint">(deliveryControlPaths.checkpoint(orderId), { leaseId, result })).state,
-    licensePayment: async (orderId) => deliveryLicensePaymentResponse.parse(
-      await send<"licensePayment">(deliveryControlPaths.licensePayment(paddleTransactionId.parse(orderId)), {}),
+    licensePayment: async (orderId, renewal) => deliveryLicensePaymentResponse.parse(
+      await send<"licensePayment">(deliveryControlPaths.licensePayment(paddleTransactionId.parse(orderId)), { renewal }),
     ).payment,
+    claimLicenseRenewal: async () => deliveryLicenseRenewalResponse.parse(
+      await send<"claimLicenseRenewal">(deliveryControlPaths.claimLicenseRenewal, {}),
+    ).renewal,
+    finishLicenseRenewal: async (renewal, signed) =>
+      (await send<"finishLicenseRenewal">(deliveryControlPaths.finishLicenseRenewal, { ...renewal, signed })).finished,
     authorizeUpload: async (orderId, credentialId, token) =>
       (await send<"authorizeUpload">(deliveryControlPaths.authorizeUpload(orderId), { credentialId, token })).deadline,
     acceptUpload: async (orderId, credentialId, token) =>

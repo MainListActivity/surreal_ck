@@ -3,7 +3,7 @@ import { constants, type Stats } from "node:fs";
 import { link, lstat, mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
-import { paddleTransactionId, type DeliveryLicensePayment } from "@surreal-ck/shared/delivery-order";
+import { deliveryLicenseId, paddleTransactionId, type DeliveryLicensePayment } from "@surreal-ck/shared/delivery-order";
 import { createDeliveryControlClient, type DeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
 import { selfHostedLicense, type SelfHostedEnvelope } from "@surreal-ck/shared/self-host-license";
 import { DeliveryError } from "./ssh";
@@ -17,10 +17,28 @@ function privateMode(info: Stats, mode: number): boolean {
   return info.uid === process.getuid?.() && (info.mode & 0o7777) === mode;
 }
 
-async function assertPrivateDirectory(path: string): Promise<void> {
-  const info = await lstat(path).catch(() => undefined);
+function assertPrivateDirectoryInfo(info: Stats | undefined): void {
   if (!info?.isDirectory() || !privateMode(info, 0o700)) {
     throw new DeliveryError("许可证签发目录须存在、由交付服务用户持有且权限为 0700。");
+  }
+}
+
+async function assertPrivateDirectory(path: string): Promise<void> {
+  assertPrivateDirectoryInfo(await lstat(path).catch(() => undefined));
+}
+
+function assertPrivateLicenseFile(info: Stats | undefined): void {
+  if (!info?.isFile() || !privateMode(info, 0o600)) {
+    throw new DeliveryError("订单许可证文件须由交付服务用户持有且权限为 0600。");
+  }
+}
+
+async function statIfPresent(path: string): Promise<Stats | undefined> {
+  try {
+    return await lstat(path);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
   }
 }
 
@@ -149,12 +167,56 @@ export class LicenseIssuer {
     const newest = await latestLicenseDate(directory);
     if (!newest) throw new DeliveryError("找不到已签发的许可证文件。");
     const licenseFile = join(directory, `${newest}.json`);
-    const info = await lstat(licenseFile).catch(() => undefined);
-    if (!info?.isFile() || !privateMode(info, 0o600)) {
-      throw new DeliveryError("订单许可证文件须由交付服务用户持有且权限为 0600。");
-    }
+    assertPrivateLicenseFile(await statIfPresent(licenseFile));
     return { licenseId, updatesUntil: newest, licenseFile };
   }
+}
+
+/** 签发后回执丢失时，已原子发布的同一版本仍可确认入账。 */
+async function publishedRenewal(stateDir: string, licenseId: string, updatesUntil: string): Promise<boolean> {
+  const state = resolve(stateDir);
+  const licenses = join(state, "licenses");
+  const directory = join(licenses, deliveryLicenseId.parse(licenseId));
+  for (const path of [state, licenses, directory]) {
+    const info = await statIfPresent(path);
+    if (!info) return false;
+    assertPrivateDirectoryInfo(info);
+  }
+  const info = await statIfPresent(join(directory, `${dateSchema.parse(updatesUntil)}.json`));
+  if (!info) return false;
+  assertPrivateLicenseFile(info);
+  return true;
+}
+
+export function createLicenseRenewalWorker(
+  stateDir: string, control: Pick<DeliveryControlClient, "claimLicenseRenewal" | "licensePayment" | "finishLicenseRenewal">,
+) {
+  return async () => {
+    const job = await control.claimLicenseRenewal();
+    if (!job) return;
+    const { orderId, licenseId, ...renewal } = job;
+    let refused = false;
+    if (!await publishedRenewal(stateDir, licenseId, renewal.updatesUntil)) {
+      const issuer = new LicenseIssuer(stateDir, {
+        async licensePayment(id) {
+          const paid = await control.licensePayment(id, renewal);
+          refused = !paid;
+          return paid;
+        },
+      });
+      try {
+        const issued = await issuer.renew(orderId, renewal.updatesUntil);
+        if (issued.licenseId !== licenseId || issued.updatesUntil !== renewal.updatesUntil) {
+          throw new DeliveryError("续费签发结果与已核验的续费版本不一致。");
+        }
+      } catch (error) {
+        if (!refused) throw error;
+      }
+    }
+    if (!await control.finishLicenseRenewal(renewal, !refused)) {
+      throw new DeliveryError("交付控制面未确认许可证续费结果。");
+    }
+  };
 }
 
 export function configuredLicenseIssuer(stateDir: string): LicenseIssuer {

@@ -97,9 +97,9 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 60,
-      // 交付订单迁移为 060，在 059（运营授权审计）之后。
-      appliedVersions: [...Array.from({ length: 56 }, (_, index) => index + 4), 60],
+      toVersion: 61,
+      // 许可证续费需先应用 060 的交付订单迁移。
+      appliedVersions: [...Array.from({ length: 56 }, (_, index) => index + 4), 60, 61],
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -149,8 +149,8 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 60,
-      toVersion: 60,
+      fromVersion: 61,
+      toVersion: 61,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([
