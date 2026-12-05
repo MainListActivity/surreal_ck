@@ -3,6 +3,8 @@ import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
+import { helpPaths } from "../src/i18n/help.ts";
+import { SITE_ORIGIN } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
 
 const ATTRIBUTE = /\s(?:href|src)="([^"]*)"/gu;
@@ -49,6 +51,8 @@ export function findBrokenLinks(pages, assets, englishHomeReady = ENGLISH_HOME_R
 const REQUIRED = [
   { route: "/zh/", pattern: /<nav class="desktop-nav"[^>]*>(?:(?!<\/nav>)[\s\S])*href="\/zh\/bankruptcy\/"/u, label: "首页主导航破产专题入口" },
   { route: "/zh/", pattern: /<nav class="desktop-nav"[^>]*>(?:(?!<\/nav>)[\s\S])*href="#download"/u, label: "首页主导航客户端下载入口" },
+  { route: "/zh/", pattern: /<nav class="desktop-nav"[^>]*>(?:(?!<\/nav>)[\s\S])*href="\/zh\/help\/"/u, label: "中文首页主导航帮助中心入口" },
+  { route: "/", pattern: /<nav class="desktop-nav"[^>]*>(?:(?!<\/nav>)[\s\S])*href="\/help\/"/u, label: "英文首页主导航帮助中心入口" },
   { route: "/zh/", pattern: /id="templates"(?:(?!<\/section>)[\s\S])*href="\/zh\/bankruptcy\/"/u, label: "行业模板区破产专题入口" },
   { route: "/zh/", pattern: /id="templates"(?:(?!<\/section>)[\s\S])*登录后使用/u, label: "模板登录后使用标示" },
   { route: "/zh/", pattern: /id="download"(?:(?!<\/section>)[\s\S])*href="https:\/\/github\.com\/MainListActivity\/surreal_ck\/releases\/tag\/v[^"]+"/u, label: "首页 GitHub Release 下载链接" },
@@ -157,7 +161,7 @@ export async function checkSite(root) {
     const route = pageRoute(file);
     const asset = `/${file.split(path.sep).join("/")}`;
     assets.add(asset);
-    if (!/\.(?:html|css|js)$/u.test(file)) continue;
+    if (!/\.(?:html|css|js|xml)$/u.test(file)) continue;
     const content = await readFile(path.join(root, file), "utf8");
     texts.set(asset, content);
     if (!file.endsWith(".html")) continue;
@@ -168,6 +172,11 @@ export async function checkSite(root) {
   problems.push(...findPolicyProblems(html, texts, assets));
   for (const rule of REQUIRED) {
     if (!rule.pattern.test(html.get(rule.route) ?? "")) problems.push(`${rule.route} 缺少${rule.label}`);
+  }
+  const sitemap = texts.get("/sitemap.xml") ?? "";
+  for (const route of ENGLISH_HOME_READY ? Object.values(helpPaths) : [helpPaths.zh]) {
+    const location = new URL(route, SITE_ORIGIN).href;
+    if (!sitemap.includes(`<loc>${location}</loc>`)) problems.push(`/sitemap.xml 缺少${route}`);
   }
   return { pages: pages.size, problems };
 }

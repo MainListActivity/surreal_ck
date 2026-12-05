@@ -1,0 +1,293 @@
+import type { Locale } from "./locales";
+
+type Localized = Readonly<Record<Locale, string>>;
+
+interface HelpArticle {
+  readonly title: Localized;
+  readonly body: Localized;
+}
+
+interface HelpTopic {
+  readonly id: string;
+  readonly title: Localized;
+  readonly articles: readonly HelpArticle[];
+  readonly links?: readonly { label: Localized; href: string | Localized }[];
+}
+
+export const helpPaths = { en: "/help/", zh: "/zh/help/" } as const satisfies Localized;
+export const helpTitle = { en: "Help Center", zh: "帮助中心" } as const satisfies Localized;
+export const helpUi = {
+  en: {
+    description: "How to set up a Jiji workspace, import and export records, work with external collaborators, and manage your service.",
+    intro: "Find the steps for your workspace. Available actions depend on your role and the features enabled for your organization.",
+    openWorkspace: "Sign in to Jiji",
+    otherLanguage: "简体中文",
+    contents: "On this page",
+    faq: "Frequently asked questions",
+  },
+  zh: {
+    description: "了解如何设置吉吉工作区、导入导出记录、与外部协作者配合以及管理服务。",
+    intro: "在这里查找工作区的操作步骤。可用操作取决于你的角色，以及机构已启用的功能。",
+    openWorkspace: "登录吉吉",
+    otherLanguage: "English",
+    contents: "本页目录",
+    faq: "常见问题",
+  },
+} as const satisfies Readonly<Record<Locale, Record<string, string>>>;
+
+// 两种文案共用路径和章节锚点。每节的依据供维护者复核，能力范围见 PR #450。
+export const helpTopics: readonly HelpTopic[] = [
+  {
+    // 试点手册 docs/runbooks/pilot-production-acceptance.md、.scratch/workspace-settings/issues/01-settings-screen-and-members.md、web/src/lib/create-entry.ts。
+    id: "getting-started",
+    title: { en: "Getting started", zh: "入门" },
+    articles: [
+      {
+        title: { en: "Set up your account and sign in", zh: "开通账号并登录" },
+        body: {
+          en: "If your firm is new to Jiji, request early access and wait for our team to review it. If you’ve been invited, follow the account setup instructions you received and sign in to Jiji with the email address your workspace administrator added.",
+          zh: "如果律所首次使用吉吉，请先提交机构试用申请，等待人工审核。如果已获邀请，请按收到的指引开通账号，并用工作区管理员登记的邮箱登录吉吉。",
+        },
+      },
+      {
+        title: { en: "Choose or create a workspace", zh: "选择或新建工作区" },
+        body: {
+          en: "Use the workspace switcher to enter an existing workspace. If you see “New workspace,” select it, fill in the name and identifier for the URL, and create the workspace.",
+          zh: "从工作区切换器进入已有工作区。如果看到「新建工作区」，点击后填写名称及用于网址的标识，再创建工作区。",
+        },
+      },
+      {
+        title: { en: "Invite your team", zh: "邀请团队成员" },
+        body: {
+          en: "An administrator can use “Invite collaborators” on the workspace home page or go to “Workspace settings” → “Members.” Add your colleague’s email and choose a role. Ask them to sign in with that email and select the workspace.",
+          zh: "管理员可在工作区首页点「邀请协作者」，或进入「工作区设置」→「成员管理」，填写同事的邮箱并选择角色。请同事用该邮箱登录并选择工作区。",
+        },
+      },
+    ],
+    links: [{ label: { en: "Request early access", zh: "申请机构试用" }, href: { en: "/early-access/", zh: "/zh/trial/" } }],
+  },
+  {
+    // .scratch/claims-vertical/issues/04-excel-import.md、.scratch/lawyer-team-data-operations/issues/01-import-batch-recovery.md、web/src/lib/workbook-csv-export.test.ts。
+    id: "workbooks",
+    title: { en: "Workbooks, imports, and exports", zh: "工作簿与导入导出" },
+    articles: [
+      {
+        title: { en: "Create or open a workbook", zh: "新建或打开工作簿" },
+        body: {
+          en: "Open an existing workbook from the workspace home page. Administrators can also start with “Blank workbook” or “Create from template” and choose an available template.",
+          zh: "从工作区首页打开已有工作簿。管理员也可点击「空白工作簿」，或点击「从模板创建」并选用当前可用的模板。",
+        },
+      },
+      {
+        title: { en: "Import CSV or Excel", zh: "导入 CSV 或 Excel" },
+        body: {
+          en: "Use “Import file” on the home page to start a new workbook, or in the editor to add records to an existing table. Choose a CSV, .xls, or .xlsx file and review the sheets, field mapping, and data types before confirming. Imports append records to existing tables. If rows are rejected, use the reported row numbers and reasons to fix and retry those rows.",
+          zh: "在首页点「导入文件」可创建新工作簿，在编辑器点「导入文件」可向已有数据表添加记录。选择 CSV、.xls 或 .xlsx 文件，确认前核对工作表、字段映射和数据类型。导入会向已有数据表追加记录。若有拒绝行，可按报告中的行号和原因修正后单独重导。",
+        },
+      },
+      {
+        title: { en: "Download a workbook as CSV", zh: "将工作簿导出为 CSV" },
+        body: {
+          en: "In the workbook editor, open the menu on the right of the toolbar and choose “Export CSV.” You’ll get one CSV file per table you can read. Excel can open these files.",
+          zh: "在工作簿编辑器中，打开顶栏右侧菜单，选择「导出为 CSV」。每张你可读取的数据表会生成一个 CSV 文件，可用 Excel 打开。",
+        },
+      },
+    ],
+  },
+  {
+    // web/src/features/case/CaseWorkbenchScreen.svelte、ClaimsTokenDialog.svelte 与 ClaimsReconcileDialog.svelte，.scratch/external-collaborator-portal/issues/04–07。
+    id: "collaborator-portal",
+    title: { en: "External collaborator portal", zh: "外部协作者门户" },
+    articles: [
+      {
+        title: { en: "Issue links from the creditor roster", zh: "按债权人名册签发链接" },
+        body: {
+          en: "As a workspace administrator, open “Case handling” and import the creditor roster. In “Submission links” (填报链接), choose the recipients and issue links. Save the batch CSV when it downloads, then send each creditor their own link privately.",
+          zh: "使用工作区管理员账号进入「案件办理」，先导入债权人名册。再到「填报链接」选中债权人并签发。批量签发后保存本次下载的 CSV，私下把专属链接逐一发给本人。",
+        },
+      },
+      {
+        title: { en: "Manage access and follow up", zh: "管理链接和跟进申报" },
+        body: {
+          en: "Creditors verify their roster details from their link and can submit claims and attachments without a workspace account. Revoke or reissue a link if needed. The old link and its session lose access. Use the follow-up view (门户催办) to find outstanding submissions, request additional material, and review replies.",
+          zh: "债权人从专属链接核验名册信息后，可提交申报和附件，无需工作区账号。需要时可作废或换发，旧链接及其会话将失效。在「门户催办」筛查待提交或待补正的申报，发出补正要求并查看回复。",
+        },
+      },
+      {
+        title: { en: "Publish a decision and download correspondence", zh: "发布审查结论并导出往来" },
+        body: {
+          en: "Review the submission and supporting material, then publish the reviewed decision from the case review page. Creditors see published versions. Internal notes stay in the case workspace. Use “Export this creditor’s correspondence” (导出此人往来) or “Export all case correspondence” (导出全案往来) for CSV copies.",
+          zh: "审核申报和材料后，在审查对账页面发布审查结论。债权人可查看已发布版本，内部笔记保留在案件工作区。需要留档时，可用「导出此人往来」或「导出全案往来」下载 CSV。",
+        },
+      },
+    ],
+  },
+  {
+    // docs/pilot/meeting-host-guide.md、docs/runbooks/meeting-pilot-web-verification.md、web/src/lib/i18n/meeting.zh.ts 与 meeting.en.ts。
+    id: "meetings",
+    title: { en: "Meetings and roster verification", zh: "会议与名册核验" },
+    articles: [
+      {
+        title: { en: "Start a team or guest meeting", zh: "发起团队或访客会议" },
+        body: {
+          en: "Open “Meetings” in the web app and choose “Start team meeting” to meet with workspace members. For outside guests, choose “Create a meeting with guest access.” Enable guest access in the meeting, send the guest link, and admit guests from the waiting room. Cloud audio and video recording is off by default for routine meetings.",
+          zh: "在网页版打开「会议」，点「发起团队会议」与工作区成员开会。如需邀请外部访客，选择「创建可邀请访客的会议」，在会中开启访客入口，发送访客链接，再从等候室放行。日常会议默认关闭云端音视频录制。",
+        },
+      },
+      {
+        title: { en: "Set up a roster-verified meeting", zh: "设置名册核验会议" },
+        body: {
+          en: "If roster meetings are enabled, an administrator can open “Manage creditors’ meetings” under “Meetings,” select the roster for the case, and choose how to admit attendees. Issue individual invitations and send each attendee their link and access code privately.",
+          zh: "工作区启用名册会议后，管理员可在「会议」打开「管理债权人会议」，选择本案名册并设定准入方式。签发个人参会凭证后，私下向每位参会人发送各自的链接和访问码。",
+        },
+      },
+      {
+        title: { en: "Verify attendees and manage the floor", zh: "核验参会人并管理发言" },
+        body: {
+          en: "Attendees open their links in a browser, enter the access code and requested roster details, and acknowledge the recording notice before entry. If you use a waiting room, admit attendees individually. Use the raised-hand queue to grant speaking access or revoke an invitation when needed.",
+          zh: "参会人用浏览器打开自己的链接，输入访问码和要求校对的名册信息，入场前确认录制告知。如设有等候室，请逐位准入。主持人可通过举手队列授权发言，也可按需吊销参会凭证。",
+        },
+      },
+    ],
+  },
+  {
+    // .scratch/operating-iteration-plan/issues/17-claims-ai-review-tasks.md、server/ai/mastra/workflows/router-workflow-suspend.test.ts、legal 服务条款第 9 节。
+    id: "ai-assistant",
+    title: { en: "AI assistant and proposals", zh: "AI 助手与提案" },
+    articles: [
+      {
+        title: { en: "Ask about your workspace data", zh: "基于工作区资料提问" },
+        body: {
+          en: "Open Jiji from the workspace and specify the workbook, table, or record you want to review. Ask it to summarize the data you can access or draft a suggested change. Review the sources and check the answer before relying on it.",
+          zh: "从工作区打开吉吉，明确要核对的工作簿、数据表或记录。可请它汇总你有权访问的数据，或起草修改建议。使用回答前，请核对依据和内容。",
+        },
+      },
+      {
+        title: { en: "Confirm a proposal before it writes data", zh: "提案经人工确认才写入" },
+        body: {
+          en: "When Jiji proposes a record change, check the target record, the fields, and the suggested values in the confirmation card. Confirm only the changes you intend to apply, or dismiss the proposal. Your firm remains responsible for reviewing amounts, deadlines, and legal conclusions.",
+          zh: "吉吉提出记录变更时，请在确认卡核对目标记录、字段和建议值。只确认你愿意采纳的变更，也可放弃提案。金额、期限和法律结论由律所负责复核。",
+        },
+      },
+    ],
+  },
+  {
+    // web/src/screens/WorkspaceBillingDetails.svelte、docs/adr/paddle-hosted-workspace-quota.md、docs/resource-quotas.md、legal 退款政策。
+    id: "hosted-billing",
+    title: { en: "Hosted billing and subscriptions", zh: "托管版账单与订阅" },
+    articles: [
+      {
+        title: { en: "Review your subscription", zh: "查看订阅" },
+        body: {
+          en: "A workspace administrator can use “Subscription & billing” to review a linked subscription’s plan, seats, current billing period, scheduled cancellation, and recent transactions. For subscription changes or cancellation, contact your billing contact if the option you need is unavailable.",
+          zh: "工作区管理员可在「订阅与账单」查看已绑定订阅的套餐、席位、当前账期、计划取消状态与最近交易。需要变更或取消订阅但找不到相应入口时，请联系付款方。",
+        },
+      },
+      {
+        title: { en: "Open the Paddle customer portal", zh: "打开 Paddle 客户门户" },
+        body: {
+          en: "If “Manage payment methods and invoices” is available in the billing page, select it to open the Paddle customer portal in a new window. Use it to manage payment methods and view invoices. If the option is unavailable, ask your billing contact.",
+          zh: "如果账单页提供「管理付款方式与发票」，点击后可在新窗口打开 Paddle 客户门户，管理付款方式和查看发票。入口不可用时，请联系付款方。",
+        },
+      },
+      {
+        title: { en: "Check seats and quotas", zh: "查看席位与配额" },
+        body: {
+          en: "Where paid seats apply, active human members and pending members count toward the seat limit. Open “Workspace settings” to check resource limits and usage for tables, fields, and records. When a resource reaches its applicable limit, further growth in that resource is blocked.",
+          zh: "适用付费席位的工作区中，未停用的真人成员计入席位，包含待加入成员。打开「工作区设置」，可核对表、字段和记录的资源上限与用量。达到某项资源上限后，该项资源的进一步增长会受到限制。",
+        },
+      },
+    ],
+    links: [{ label: { en: "Refund policy and how to request a refund", zh: "退款政策及申请方式" }, href: "/legal/refunds/" }],
+  },
+  {
+    // legal 服务条款第 6–7 节、docs/adr/self-host-bundle.md、deployer/README.md、docs/runbooks/self-host-idp-provisioning.md。
+    id: "private-cloud",
+    title: { en: "Private Cloud", zh: "私有云版" },
+    articles: [
+      {
+        title: { en: "One-time license and first-year support", zh: "一次性许可与首年升级" },
+        body: {
+          en: "The one-time license covers one production deployment for your organization, with no per-seat license fee. The first 12 months of updates and support are included. Renew support for newer releases after that period. Your installed version can continue to be used under the license terms.",
+          zh: "一次性许可适用于机构内部的一套生产部署，许可不按席位收费，包含首 12 个月升级与支持。此后可续订支持以获得新版，已安装的版本可按许可条款继续使用。",
+        },
+      },
+      {
+        title: { en: "Prepare your own server", zh: "自带服务器的准备事项" },
+        body: {
+          en: "For an assisted installation, confirm the host with the delivery team. Prepare a clean Ubuntu 24.04 server you control, a domain you can manage in DNS, and the first administrator’s email. Arrange temporary SSH access for the agreed installation window. Confirm backup responsibilities and, if needed, model service configuration with the team.",
+          zh: "采用协助安装时，请先与交付团队确认主机。准备由你方控制的全新 Ubuntu 24.04 服务器、可管理 DNS 的域名和首位管理员邮箱，并约定安装窗口内的临时 SSH 访问。另与交付团队确认备份分工，以及按需使用的模型服务配置。",
+        },
+      },
+      {
+        title: { en: "Prepare for a one-click deployment review", zh: "一键交付评估的准备事项" },
+        body: {
+          en: "Ask the delivery team to confirm the deployment option and region for your organization. Have your own cloud account, intended region, domain, and administrator email ready. Review the proposed resources and provider charges before approving a plan. For an agreed deployment, grant only the minimum temporary access specified in the plan and revoke it after handoff.",
+          zh: "先请交付团队确认机构适用的交付方案和地区。准备自有云账号、拟部署地域、域名及管理员邮箱，核对计划中的资源和云厂商费用后再批准方案。已约定交付且确需授权时，按方案授予最小范围的临时权限，并在交接后撤销。",
+        },
+      },
+    ],
+    links: [{ label: { en: "License and deployment terms", zh: "许可与部署条款" }, href: "/legal/terms/" }],
+  },
+  {
+    // web/src/features/editor/registries/menu.ts、docs/runbooks/legal-data-retention.md、legal 服务条款第 15 节与隐私政策第 7 节。
+    id: "export-and-leave",
+    title: { en: "Exporting your data and leaving", zh: "数据导出与离开" },
+    articles: [
+      {
+        title: { en: "Save the data your firm needs", zh: "保存律所需要的数据" },
+        body: {
+          en: "Before leaving, open each workbook and use “Export CSV” from the editor menu. Check the downloaded tables and ask your workspace administrator for help with records you’re authorized to retain but cannot export yourself.",
+          zh: "离开服务前，请打开所需工作簿，在编辑器菜单中点「导出为 CSV」，并核对下载的数据表。如需留存有权保留但无法自行导出的记录，请联系工作区管理员。",
+        },
+      },
+      {
+        title: { en: "Check when the export window ends", zh: "核对导出窗口与保留期限" },
+        body: {
+          en: "The Terms of Service provide a 30-day export window after a Hosted Service subscription ends. The end date determines the window. After the window, active copies are handled under the Terms, and backups follow their normal rotation. The Privacy Policy explains retention required by law.",
+          zh: "根据服务条款，托管版订阅实际结束后有 30 天导出窗口，按服务结束日期起算。窗口结束后按条款处理在线副本，备份按正常轮转周期清理。依法需保留的情形见隐私政策。",
+        },
+      },
+    ],
+    links: [
+      { label: { en: "Workbook export instructions", zh: "工作簿导出步骤" }, href: "#workbooks" },
+      { label: { en: "Terms of Service", zh: "服务条款" }, href: "/legal/terms/" },
+      { label: { en: "Privacy Policy", zh: "隐私政策" }, href: "/legal/privacy/" },
+    ],
+  },
+];
+
+export const helpFaq: readonly HelpArticle[] = [
+  {
+    // web/src/lib/i18n/workspace.zh.ts 与 server/src/workspaces/workspace-scope.test.ts。
+    title: { en: "Why is my workspace missing after I sign in?", zh: "登录后找不到工作区怎么办？" },
+    body: {
+      en: "Check the email address you used to sign in. Ask the workspace administrator to verify that this address was added to the correct workspace.",
+      zh: "先检查登录邮箱，再请工作区管理员核对该邮箱是否已添加至正确的工作区。",
+    },
+  },
+  {
+    // docs/adr/workspace-as-database.md、server/src/db/entity-member-permissions.integration.test.ts。
+    title: { en: "How do I keep different matters visible to different teams?", zh: "如何让不同团队只看到各自案件？" },
+    body: {
+      en: "Use separate workspaces and invite only the members who need each matter. Members can see all rows in their workspace’s default shared business tables. Changing a table view’s filter does not change access.",
+      zh: "按案件拆分工作区，并只邀请需要接触该案件的成员。同一工作区中，成员可查看默认共享业务表的全部行，筛选视图不会改变访问权限。",
+    },
+  },
+  {
+    // docs/adr/creditor-token-submit.md、docs/pilot/external-participant-guide.md。
+    title: { en: "Does a creditor need a workspace account?", zh: "债权人需要工作区账号吗？" },
+    body: {
+      en: "A creditor can submit a claim or attend a roster-verified meeting in a browser using the personal link for that action, without a workspace account.",
+      zh: "债权人可在浏览器打开对应的专属链接申报或参加名册核验会议，无需工作区账号。",
+    },
+  },
+  {
+    // web/src/screens/WorkspaceBillingDetails.svelte、web/src/lib/i18n/billing.zh.ts。
+    title: { en: "What if the Paddle portal doesn’t open?", zh: "Paddle 客户门户打不开怎么办？" },
+    body: {
+      en: "If your browser blocked the new window, allow pop-ups for the workspace and try again. If the billing page says the portal is unavailable, contact the person responsible for payment.",
+      zh: "如果浏览器拦截了新窗口，请允许该工作区打开弹窗后重试。如果账单页提示门户不可用，请联系机构付款负责人。",
+    },
+  },
+];
