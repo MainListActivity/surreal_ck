@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from "node:crypto";
+import { createPublicKey, generateKeyPairSync, type KeyObject } from "node:crypto";
 import { lstat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { isAbsolute } from "node:path";
@@ -30,9 +30,15 @@ export async function orderAgent(): Promise<string> {
   return path;
 }
 
-export async function addOrderKey(socket: string, orderId: string): Promise<string> {
-  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
-  const { x } = publicKey.export({ format: "jwk" });
+export function orderPublicKey(privateKey: KeyObject, orderId: string): string {
+  const { x } = createPublicKey(privateKey).export({ format: "jwk" });
+  if (!x || privateKey.asymmetricKeyType !== "ed25519") throw new DeliveryError("订单 Ed25519 密钥格式无效。");
+  const blob = Buffer.concat([sshString("ssh-ed25519"), sshString(Buffer.from(x, "base64url"))]);
+  return `ssh-ed25519 ${blob.toString("base64")} maplayer-order:${orderId}`;
+}
+
+export async function addOrderKey(socket: string, orderId: string, privateKey = generateKeyPairSync("ed25519").privateKey): Promise<string> {
+  const { x } = createPublicKey(privateKey).export({ format: "jwk" });
   const { d } = privateKey.export({ format: "jwk" });
   if (!x || !d) throw new DeliveryError("无法生成 Ed25519 订单密钥。");
 

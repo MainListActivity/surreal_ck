@@ -1,10 +1,12 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { paddleTransactionId } from "@surreal-ck/shared/delivery-order";
 import { createDeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
 import { paidDeliveryAuthorization } from "./delivery-authorization";
 import { preProvisionedIdentity, type IdentityProvisioningAdapter } from "./identity";
 import { deliver } from "./install";
+import { configuredLicenseIssuer, generateLicenseKey } from "./license";
 import { httpsOrigin, maHonoIdentityMetadata, maHonoIdentityProvisioning, readOrderAdministrator } from "./ma-hono-identity";
 import { finishRevocation, isRevoked, loadOrder, parseEndpoint, prepareOrder } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
@@ -14,8 +16,10 @@ import type { SshAudit } from "./ssh";
 
 const revokeScript = Bun.file(new URL("../scripts/revoke-order-key.sh", import.meta.url));
 
-const help = `自部署版 SSH 交付准备
+const help = `自部署版许可证签发与 SSH 交付
 
+pnpm --silent --filter deployer deliver --generate-license-key
+pnpm --silent --filter deployer deliver --order ID --issue-license
 pnpm --filter deployer deliver --order ID --host HOST --user USER --known-hosts PATH [--port 22] --prepare-key
 pnpm --filter deployer deliver --order ID --host HOST --preflight
 pnpm --filter deployer deliver --order ID --identity-metadata --app-domain DOMAIN
@@ -51,7 +55,7 @@ function orderControlOrigin(value: string): string {
 const audit: SshAudit[] = [];
 let json = false;
 
-try {
+async function main() {
   const { values } = parseArgs({
     options: {
       order: { type: "string" },
@@ -61,6 +65,8 @@ try {
       "known-hosts": { type: "string" },
       "state-dir": { type: "string" },
       format: { type: "string", default: "human" },
+      "generate-license-key": { type: "boolean" },
+      "issue-license": { type: "boolean" },
       "prepare-key": { type: "boolean" },
       preflight: { type: "boolean" },
       "revoke-key": { type: "boolean" },
@@ -77,7 +83,7 @@ try {
   });
   if (values.help) {
     console.log(help);
-    process.exit(0);
+    return;
   }
   json = values.format === "json";
   if (!json && values.format !== "human") throw new DeliveryError("--format 须为 human 或 json。");
@@ -86,12 +92,25 @@ try {
   const host = values.host;
   const base = values["state-dir"] ?? join(homedir(), ".local", "state", "surreal-ck", "deployer");
   const operations = [
+    values["generate-license-key"], values["issue-license"],
     values["prepare-key"], values.preflight, values.install, values["revoke-key"],
     values["identity-metadata"], values["idp-disable-dry-run"],
-  ].filter(Boolean);
-  if (!id || operations.length !== 1) {
-    throw new DeliveryError("请指定 --order 和恰好一个操作。使用 --help 查看用法。");
+  ];
+  if (operations.filter(Boolean).length !== 1) throw new DeliveryError("请指定恰好一个操作。使用 --help 查看用法。");
+  if (values["generate-license-key"]) {
+    const publicKey = await generateLicenseKey(base);
+    console.log(json ? JSON.stringify({ publicKey }) : publicKey.trimEnd());
+    return;
   }
+  if (values["issue-license"]) {
+    if (!id) throw new DeliveryError("许可证签发需要 --order。");
+    const issued = await configuredLicenseIssuer(base).issue(id);
+    console.log(json
+      ? JSON.stringify({ status: "license-issued", ...issued })
+      : `许可证 ${issued.licenseId} 的升级截止日为 ${issued.updatesUntil}，文件已保存到 ${issued.licenseFile}。`);
+    return;
+  }
+  if (!id) throw new DeliveryError("请指定 --order。");
 
   if (values["identity-metadata"]) {
     if (!values["app-domain"]) throw new DeliveryError("生成签名清单所需的公开 IdP 参数时须指定 --app-domain。");
@@ -159,7 +178,10 @@ try {
         });
       }
       const report = await deliver({
-        order, orderId: id, planFile: values.plan, releaseKeyFile: values["release-key"], identity, audit,
+        order, orderId: id, planFile: values.plan, releaseKeyFile: values["release-key"],
+        identity,
+        licenseIssuer: paddleTransactionId.safeParse(id).success ? configuredLicenseIssuer(base) : undefined,
+        audit,
       });
       console.log(json ? JSON.stringify({ ...report, audit }) : `订单 ${id} 安装完成：${report.appUrl}\n首个管理员激活链接已写入 ${report.handoff.reference}，请经受控渠道交接。\n备份目标 ${report.backup.destination}，每日 ${report.backup.scheduleUtc} UTC。`);
     } else {
@@ -174,6 +196,10 @@ try {
       console.log(json ? JSON.stringify({ orderId: id, status: "key-revoked", audit }) : `订单 ${id} 的 SSH 公钥已吊销。`);
     }
   }
+}
+
+try {
+  await main();
 } catch (error) {
   // 禁止把 SSH 输出、环境和异常对象带入日志。
   const message = error instanceof DeliveryError ? error.message : "交付操作失败。请核对参数、订单文件和本机 OpenSSH 工具。";

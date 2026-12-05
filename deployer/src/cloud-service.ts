@@ -1,0 +1,143 @@
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import { cloudAuthorizationConfig, type CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
+import { DELIVERY_MAX_CIPHERTEXT_BYTES } from "@surreal-ck/shared/delivery-order";
+import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
+import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
+import { orderAgent } from "./agent";
+import { aliyunAdapter } from "./cloud/aliyun";
+import { awsAdapter } from "./cloud/aws";
+import { azureAdapter } from "./cloud/azure";
+import { gcpAdapter } from "./cloud/gcp";
+import { sshCloudHost } from "./cloud/host";
+import { cloudIdentity } from "./cloud/identity";
+import { audited, baseEnv, createCloudIO, type CloudIO } from "./cloud/io";
+import { privateDirectory } from "./cloud/local";
+import { openTofu } from "./cloud/tofu";
+import { apiFailure, type CloudAdapters } from "./cloud/types";
+import { cloudWorker } from "./cloud/worker";
+import { LicenseIssuer } from "./license";
+import { runDeliveryLoop, uploadRateLimit } from "./resident";
+
+function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
+  const env = process.env;
+  const select = (keys: string[]) => Object.fromEntries(keys.flatMap(key => {
+    const value = env[key];
+    return value ? [[key, value]] : [];
+  }));
+  return {
+    aws: publicConfig.aws ? awsAdapter(io, select([
+      "AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+    ]), publicConfig.aws.principal) : undefined,
+    gcp: publicConfig.gcp ? gcpAdapter(io, signal => audited(io, "gcp:company-credentials", async () => {
+      const result = await io.command({
+        argv: ["gcloud", "auth", "application-default", "print-access-token", "--quiet"],
+        env: { ...baseEnv(), ...select(["GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG"]) }, signal,
+      });
+      if (result.code !== 0 || !result.stdout.trim()) apiFailure();
+      return result.stdout.trim();
+    })) : undefined,
+    azure: publicConfig.azure && env.DELIVERY_AZURE_CLIENT_SECRET
+      ? azureAdapter(io, { clientId: publicConfig.azure, credential: env.DELIVERY_AZURE_CLIENT_SECRET }) : undefined,
+    aliyun: publicConfig.aliyun && env.ALIBABA_CLOUD_ACCESS_KEY_ID && env.ALIBABA_CLOUD_ACCESS_KEY_SECRET
+      ? aliyunAdapter(io, {
+        AccessKeyId: env.ALIBABA_CLOUD_ACCESS_KEY_ID,
+        AccessKeySecret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
+        SecurityToken: env.ALIBABA_CLOUD_SECURITY_TOKEN,
+      }, publicConfig.aliyun) : undefined,
+  };
+}
+
+async function main() {
+  process.umask(0o077);
+  const { values } = parseArgs({ options: { once: { type: "boolean" }, "preflight-only": { type: "boolean" } } });
+  const config = z.object({
+    DELIVERY_STATE_DIR: z.string().startsWith("/"),
+    DELIVERY_CONTROL_URL: z.url().refine(value => {
+      const url = new URL(value);
+      return !url.username && !url.password && (url.protocol === "https:"
+        || (url.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)));
+    }),
+    DELIVERY_CONTROL_TOKEN: z.string().regex(/^\S{32,512}$/u),
+    DELIVERY_SSH_CIDR: z.cidrv4().refine(value => value.endsWith("/32")),
+    DELIVERY_CLOUD_AUTHORIZATION: z.string(),
+    DELIVERY_UPLOAD_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
+  }).parse(process.env);
+  const authorization = cloudAuthorizationConfig.parse(JSON.parse(config.DELIVERY_CLOUD_AUTHORIZATION));
+  if (!values["preflight-only"]) await orderAgent();
+  const stateDir = await privateDirectory(resolve(config.DELIVERY_STATE_DIR));
+  const vault = new DeliveryCredentialVault(join(stateDir, "credentials"));
+  const control = createDeliveryControlClient({
+    baseUrl: config.DELIVERY_CONTROL_URL, token: config.DELIVERY_CONTROL_TOKEN,
+    fetch: (input, init) => fetch(input, { ...init, redirect: "error", signal: AbortSignal.timeout(8_000) }),
+  });
+  const io = createCloudIO(event => console.log(JSON.stringify(event)));
+  const identity = await cloudIdentity(stateDir, {
+    DEPLOYER_MA_HONO_ORIGIN: process.env.DEPLOYER_MA_HONO_ORIGIN,
+    DEPLOYER_MA_HONO_TOKEN_FILE: process.env.DEPLOYER_MA_HONO_TOKEN_FILE,
+  });
+  const run = cloudWorker({
+    stateDir, vault, control, authorization, productionCidr: config.DELIVERY_SSH_CIDR,
+    adapters: adapters(authorization, io), provisioner: openTofu(io),
+    host: sshCloudHost(join(stateDir, "inputs"), new LicenseIssuer(stateDir, control), identity),
+  });
+  const claim = { preflightOnly: values["preflight-only"] };
+  if (values.once) {
+    await run(claim);
+    await vault.sweep(control);
+    return;
+  }
+  const draining = new AbortController();
+  const abortStage = new AbortController();
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const shutdown = () => {
+    if (draining.signal.aborted) return;
+    draining.abort();
+    deadline = setTimeout(() => abortStage.abort(), 20_000);
+  };
+  const allowedOrigin = "https://l.maplayer.top";
+  const upload = createDeliveryUploadHandler({ vault, control, allowedOrigin, allowRequest: uploadRateLimit() });
+  const unavailable = (request: Request) => new Response(null, {
+    status: 503,
+    headers: {
+      "Cache-Control": "no-store", Vary: "Origin",
+      ...(request.headers.get("Origin") === allowedOrigin ? { "Access-Control-Allow-Origin": allowedOrigin } : {}),
+    },
+  });
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: config.DELIVERY_UPLOAD_PORT,
+    maxRequestBodySize: DELIVERY_MAX_CIPHERTEXT_BYTES, idleTimeout: 10,
+    fetch: request => {
+      if (draining.signal.aborted) return unavailable(request);
+      if (request.method === "GET" && new URL(request.url).pathname === "/health") {
+        return new Response("ok\n", { headers: { "Cache-Control": "no-store" } });
+      }
+      return upload(request).catch(() => unavailable(request));
+    },
+    error: () => new Response(null, { status: 503 }),
+  });
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+  try {
+    await runDeliveryLoop({
+      runStage: signal => run(claim, signal), sweep: signal => vault.sweep(control, signal),
+      stop: draining.signal, abortStage: abortStage.signal,
+      onStageError: () => console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。"),
+      onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),
+    });
+  } finally {
+    clearTimeout(deadline);
+    await server.stop(false);
+    process.off("SIGTERM", shutdown);
+    process.off("SIGINT", shutdown);
+  }
+}
+
+try {
+  await main();
+} catch {
+  console.error("交付进程启动或执行失败，请核对私有目录、可用云工具和控制面配置。");
+  process.exitCode = 1;
+}

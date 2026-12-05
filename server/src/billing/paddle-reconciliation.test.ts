@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { createOpsAlerter } from "../ops-alert/ops-alert";
 import { reconcilePaddleNotifications, startPaddleReconciliationLoop } from "./paddle-reconciliation";
 
 const sandbox = { environment: "sandbox", apiKey: "fixture" } as const;
@@ -88,4 +89,49 @@ test("未配置时不请求 Paddle；关停时取消在途请求且不产生告�
   expect(fetcher.mock.calls[0]?.[1].signal?.aborted).toBe(true);
   await Promise.resolve();
   expect(onError).not.toHaveBeenCalled();
+});
+
+test("对账发现缺失时按环境汇总发出一条告警；告警外发失败不影响对账循环", async () => {
+  const fetcher = mock(async (url: URL) => url.pathname === "/notification-settings"
+    ? page([target])
+    : page([notice("1", "1"), notice("2", "2"), notice("3", "3")]));
+  const loadRecorded = mock(async () => [paddleId("evt", "1")]);
+  const onMissing = mock(() => {});
+  const onError = mock(() => {});
+  const logError = mock(() => {});
+  const send = mock(async () => { throw new Error("webhook down"); });
+  const alert = mock(createOpsAlerter({ senders: [{ name: "fixture", send }], dedupeMs: 60_000, logError }));
+  const loop = startPaddleReconciliationLoop(
+    { ...sandbox, webhookSecret: "fixture" },
+    { fetcher, now: () => now, loadRecorded, onMissing, onError, alert },
+  );
+  for (let i = 0; i < 10 && logError.mock.calls.length === 0; i++) await Bun.sleep(1);
+  loop?.stop();
+  expect(onMissing).toHaveBeenCalledTimes(2);
+  expect(onError).not.toHaveBeenCalled();
+  expect(alert).toHaveBeenCalledTimes(1);
+  expect(alert).toHaveBeenCalledWith({
+    key: "paddle-reconciliation:missing-events:sandbox",
+    severity: "critical",
+    title: "Paddle 对账发现本地缺少事件",
+    detail: {
+      environment: "sandbox",
+      count: 2,
+      event_ids: [paddleId("evt", "2"), paddleId("evt", "3")],
+      notification_ids: [paddleId("ntf", "2"), paddleId("ntf", "3")],
+    },
+  });
+  expect(logError).toHaveBeenCalledWith("[ops-alert] 告警发送失败", {
+    key: "paddle-reconciliation:missing-events:sandbox", sender: "fixture", reason: "webhook down",
+  });
+});
+
+test("对账无缺失时不告警", async () => {
+  const fetcher = mock(async (url: URL) => url.pathname === "/notification-settings" ? page([target]) : page([notice("1", "1")]));
+  const alert = mock(async () => {});
+  const missing = await reconcilePaddleNotifications(sandbox, new AbortController().signal, {
+    fetcher, now: () => now, loadRecorded: async () => [paddleId("evt", "1")], alert,
+  });
+  expect(missing).toEqual([]);
+  expect(alert).not.toHaveBeenCalled();
 });

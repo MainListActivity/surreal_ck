@@ -51,6 +51,7 @@
   import type { ParsedXlsxImport } from "../lib/xlsx-import";
   import { createXlsxParseTask } from "../lib/xlsx-parse-task";
   import { workspacePath } from "../lib/route";
+  import { caseWorkflowCatalog } from "../lib/i18n/case-workflow";
   import { caseActionTarget, casePagePath, caseWorkflowSteps, type CaseStepAction } from "../lib/case-workflow";
   import CaseWorkflowSteps from "../features/case/CaseWorkflowSteps.svelte";
   import { createBrowserNavigate } from "../lib/browser-navigate";
@@ -132,7 +133,7 @@
     return hasCaseData || hasBankruptcyTemplate ? progress : null;
   });
   const showCaseWorkflow = $derived(!!workspace?.slug && (!!caseOverview || hasBankruptcyTemplate));
-  const caseSteps = $derived(caseOverview ? caseWorkflowSteps(caseOverview) : []);
+  const caseSteps = $derived(caseOverview ? caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages) : []);
   const isAdmin = $derived(workspace?.role === "admin");
 
   function caseActionDisabled(action: CaseStepAction): boolean {

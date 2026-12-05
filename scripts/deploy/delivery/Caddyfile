@@ -1,0 +1,14 @@
+delivery-upload.maplayer.top {
+	log_skip
+
+	handle /credentials/* {
+		reverse_proxy 127.0.0.1:8788 {
+			header_up X-Delivery-Client-IP {remote_host}
+			header_up -Cookie
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

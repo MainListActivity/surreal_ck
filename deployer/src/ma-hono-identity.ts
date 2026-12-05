@@ -93,6 +93,7 @@ type IdentityOptions = {
     authorize: (input: IdentityProvisioningInput) => Promise<boolean>;
   };
   fetcher?: Fetch;
+  signal?: AbortSignal;
 };
 
 export function maHonoIdentityProvisioning(options: IdentityOptions):
@@ -101,13 +102,14 @@ export function maHonoIdentityProvisioning(options: IdentityOptions):
   if (!/^[A-Za-z0-9_-]{32,512}$/u.test(options.adminToken)) throw new DeliveryError("ma_hono 管理凭据格式无效。");
 
   async function request(step: Step, path: string, body?: object): Promise<Response> {
+    const timeout = AbortSignal.timeout(10_000);
     try {
       return await (options.fetcher ?? fetch)(new URL(`/admin/self-host-deliveries/${path}`, origin), {
         method: step === "读取租户" ? "GET" : "PUT",
         headers: { authorization: `Bearer ${options.adminToken}`, "content-type": "application/json" },
         ...(body ? { body: JSON.stringify(body) } : {}),
         redirect: "error",
-        signal: AbortSignal.timeout(10_000),
+        signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
       });
     } catch {
       throw new DeliveryError(`ma_hono ${step}失败，请重试。`);

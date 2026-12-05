@@ -10,8 +10,8 @@
 | --- | --- |
 | `DEPLOYER_MA_HONO_ORIGIN` | ma_hono OIDC 与管理 API 的 HTTPS origin。生产使用 `https://o.maplayer.top`，测试使用隔离的 IdP。 |
 | `DEPLOYER_MA_HONO_TOKEN_FILE` | 可独立撤销的 ma_hono service-principal bearer 文件。自动开通仅需 `delivery.identity.provision`。单独运行停用预览可使用仅有 `delivery.identity.read` 的凭据。 |
-| `DEPLOYER_DELIVERY_CONTROL_ORIGIN` | 公司侧订单控制面地址。同机可使用 `http://127.0.0.1:8080`，跨主机使用受信 HTTPS origin。 |
-| `DEPLOYER_DELIVERY_CONTROL_TOKEN_FILE` | 现有订单控制面 bearer 文件，供交付服务领取和续约。 |
+| `DEPLOYER_DELIVERY_CONTROL_ORIGIN` | 仅 SSH 交付 CLI 使用的订单控制面地址。同机可使用 `http://127.0.0.1:8080`，跨主机使用受信 HTTPS origin。 |
+| `DEPLOYER_DELIVERY_CONTROL_TOKEN_FILE` | 仅 SSH 交付 CLI 使用的订单控制面 bearer 文件，用于领取和续约。 |
 
 ma_hono 的交付权限限于 `/admin/self-host-deliveries/:slug` 的查验和三项开通操作，可处理专用 `byoc-` 命名空间中由该接口创建的租户。无需授予通用的 `tenant.write`、`client.write`、`user.write`、签名密钥轮换或停用权限。由获授权的人类管理员按 ma_hono 的 service principal 流程签发、保管及撤销凭据。生产凭据纳入正式启用流程，自动开通不读写 GitHub Environment。 [ma_hono 权限与 API](https://github.com/MainListActivity/ma_hono/blob/main/docs/admin-service-principals.md#自部署订单身份开通)
 
@@ -31,7 +31,9 @@ ma_hono 的交付权限限于 `/admin/self-host-deliveries/:slug` 的查验和�
    {"orderId":"<订单号>","administrator":{"email":"admin@example.com","name":"客户管理员","slug":"example-office"}}
    ```
 
-3. 按部署器说明准备 SSH 授权，在同一个 `--state-dir` 中安装。
+3. 对于[常驻交付服务](self-host-delivery-service.md)，将此文件放在状态目录的 `inputs/<订单号>/administrator.json`。服务在部署阶段验证签名发布清单和主机预检后自动开通 IdP，并用当前订单租约在每次写入前复核付款和退款状态。未配置 `DEPLOYER_MA_HONO_TOKEN_FILE` 时，该目录继续使用既有的 `identity.json`。
+
+   使用 SSH 交付 CLI 时，按部署器说明准备 SSH 授权，在同一个 `--state-dir` 中安装。
 
    ```bash
    pnpm --filter deployer deliver --order <订单号> --host app.example.com \

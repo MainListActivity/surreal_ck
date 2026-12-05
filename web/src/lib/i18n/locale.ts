@@ -1,4 +1,4 @@
-import { derived, writable, type Readable } from "svelte/store";
+import { derived, fromStore, writable, type Readable } from "svelte/store";
 
 export type Locale = "zh" | "en";
 
@@ -30,6 +30,13 @@ function initialLocale(): Locale {
 
 const preference = writable<Locale>(initialLocale());
 export const locale: Readable<Locale> = { subscribe: preference.subscribe };
+export const currentLocale = fromStore(locale);
+
+locale.subscribe((language) => {
+  if (typeof document !== "undefined") {
+    document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  }
+});
 
 export function selectLocale(language: Locale): void {
   try {

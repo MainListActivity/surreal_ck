@@ -1,8 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { chmod, lstat, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cloudIdentity, type CloudIdentity } from "./cloud/identity";
 import { paidDeliveryAuthorization } from "./delivery-authorization";
 import { maHonoIdentityMetadata, maHonoIdentityProvisioning } from "./ma-hono-identity";
 
@@ -85,11 +86,57 @@ async function fixture() {
     stateDir, adminOrigin, adminToken, provisioning: { administrator, authorize }, fetcher,
   });
   return {
-    adapter, stateDir, adminToken, calls, requests, creates, failures,
+    adapter, stateDir, adminToken, calls, requests, creates, failures, fetcher,
     disable: () => { tenant = "disabled"; },
     file: join(stateDir, orderId, "ma-hono-identity.json"),
   };
 }
+
+const cloudLease = {
+  orderId, stage: "deploying",
+  cloud: { provider: "aws", domain: appDomain, region: "us-east-1", size: "S" },
+  consent: { planHash: "a".repeat(64), at: "2026-12-05T00:00:00Z", termsVersion: "fixture", termsHash: "b".repeat(64) },
+} satisfies Parameters<CloudIdentity>[1]["lease"];
+
+test("常驻安装自动开通 IdP，使用当前部署租约逐步授权", async () => {
+  const f = await fixture();
+  const tokenPath = join(f.stateDir, "admin.token");
+  await writeFile(tokenPath, f.adminToken + "\n", { mode: 0o600 });
+  await writeFile(join(f.stateDir, "administrator.json"), JSON.stringify({ orderId, administrator }), { mode: 0o600 });
+  const identity = await cloudIdentity(f.stateDir, {
+    DEPLOYER_MA_HONO_ORIGIN: adminOrigin, DEPLOYER_MA_HONO_TOKEN_FILE: tokenPath,
+  }, f.fetcher);
+  let renewals = 0;
+  let allowed = true;
+  const adapter = identity(f.stateDir, {
+    lease: cloudLease, renewLease: async () => { renewals++; return allowed; }, signal: new AbortController().signal,
+  });
+  const handoff = await adapter.resolve(input);
+  expect(handoff.administrator).toEqual({ ...administrator, subject: `${metadata.tenantSlug}-admin` });
+  expect(f.calls).toEqual(["tenant", "client", "administrator", "status"]);
+  expect(renewals).toBe(4);
+
+  allowed = false;
+  await expect(adapter.resolve(input)).rejects.toThrow("订单无有效的已付款交付租约");
+  expect(f.calls).toEqual(["tenant", "client", "administrator", "status"]);
+});
+
+test("没有配置 ma_hono 管理凭据时常驻安装仍读取原受限交接文件", async () => {
+  const f = await fixture();
+  const handoff = {
+    administrator: { ...administrator, subject: "legacy-admin" },
+    clientSecret: randomBytes(32).toString("base64url"),
+    hookSecret: randomBytes(32).toString("base64url"),
+    activationUrl: `${adminOrigin}/activate-account?token=${randomBytes(32).toString("hex")}`,
+  };
+  await writeFile(join(f.stateDir, "identity.json"), JSON.stringify({ orderId, issuer: metadata.issuer, handoff }), { mode: 0o600 });
+  const identity = await cloudIdentity(f.stateDir, { DEPLOYER_MA_HONO_ORIGIN: adminOrigin }, f.fetcher);
+  const adapter = identity(f.stateDir, {
+    lease: cloudLease, renewLease: async () => { throw new Error("受限交接文件不额外续约"); }, signal: new AbortController().signal,
+  });
+  expect(await adapter.resolve(input)).toEqual(handoff);
+  expect(f.calls).toEqual([]);
+});
 
 test("使用订单派生公开参数，重跑只查状态，不重复创建或改写密钥", async () => {
   const f = await fixture();

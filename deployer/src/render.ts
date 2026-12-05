@@ -1,11 +1,11 @@
 import type { SelfHostPlan, SelfHostRelease } from "./bundle";
 import { imageNames, sha256 } from "./bundle";
 import type { IdentityHandoff } from "./identity";
+import { mediaPorts } from "./media-ports";
 import { quoteShell } from "./ssh";
 
 export const stateDir = "/var/lib/surreal-ck-byoc";
 const sfuKeyName = "sck-byoc-sfu";
-const mediaPorts = { sfuTcp: 7881, sfuUdpStart: 50000, sfuUdpEnd: 50100, turn: 3478, relayStart: 49160, relayEnd: 49260 };
 
 export type Deployment = Readonly<{
   orderId: string;
