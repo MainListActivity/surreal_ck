@@ -25,7 +25,8 @@ def check_server(endpoint, backend, git_sha):
     if not url or int(url[1]) > 65535:
         raise RuntimeError("必须提供显式端口的 127.0.0.1 HTTP 地址")
     capability = upgrade.request(endpoint + "/capabilities")
-    upgrade.validate_capability(capability, backend)
+    # 稳态实例可能已升到兼容列表内的后续发布；升级流程本身仍按 TARGET 严格核对
+    upgrade.validate_capability(capability, backend, upgrade.COMPATIBLE_RELEASES)
     if capability.get("build", {}).get("git_sha") != git_sha:
         raise RuntimeError("运行实例与核准的 Git SHA 不符")
 

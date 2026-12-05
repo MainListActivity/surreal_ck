@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { meetingCatalog, meetingFeedback, transcriptFeedback } from "../../lib/i18n/meeting";
   import { onDestroy, onMount } from "svelte";
   import {
     DisconnectReason, Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication,
@@ -13,6 +14,8 @@
     type MeetingTranscriptLive, transcriptStreamUrl,
   } from "../../lib/meeting/sfu";
   import { MeetingTranscriber } from "../../lib/meeting/meeting-transcriber";
+  import { meetingZh } from "../../lib/i18n/meeting.zh";
+  import { localeTag } from "../../lib/i18n/locale";
   import { deviceErrorText } from "../../lib/meeting/local-media";
   import { TranscriptSocket } from "../../lib/meeting/transcript-socket";
   import { transcriptToText } from "../../lib/meeting/transcript-text";
@@ -20,6 +23,9 @@
   import {
     defaultNoteTitle, openMeetingNote, requestMinutes, saveUtterances, updateMeetingNote, MEETING_TIME_ZONE, type MeetingNoteParticipant,
   } from "../../lib/meeting/meeting-notes";
+
+  const copy = $derived($meetingCatalog.messages.privateMeeting);
+  const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
   let { initialRoom, initialSeats, maxSeats, onback, rosterManaged = false, meetingTitle = "" }: {
     initialRoom: string; initialSeats: number; maxSeats: number; onback: () => void; rosterManaged?: boolean;
@@ -121,7 +127,7 @@
       if (track) sources.push({ speaker: person.identity, track });
     }
     void transcriber.sync(sources).catch(() => {
-      transcriptError = "浏览器无法采集会议音频，实时转写已暂停。";
+      transcriptError = copy.captureFailed;
     });
   }
 
@@ -186,7 +192,7 @@
     if (!current || !roomId) return;
     await current.flush();
     await updateMeetingNote(getSurreal(), roomId, { title: noteTitle.trim() || defaultNoteTitle(rosterManaged ? "roster" : "private", new Date()), context: noteContext })
-      .then(() => { noteStatus = ""; }, () => { noteStatus = "会议名称或背景未能保存，请稍后再改一次。"; });
+      .then(() => { noteStatus = ""; }, () => { noteStatus = copy.saveDetailsFailed; });
   }
 
   /** 停止转写或结束会议：取回最后的定稿、写完记录并请求生成纪要。 */
@@ -200,8 +206,8 @@
     const last = await meetingSfuApi.transcript(id, transcriptSeq).catch(() => undefined);
     if (last) current.add(last.segments);
     const result = await current.finish();
-    if (result === "requested") feedback = "会议纪要正在生成，稍后可在「会议记录」中查看。";
-    else if (result === "failed") error = "部分文字记录未能保存或纪要请求失败，可稍后在「会议记录」中重新生成。";
+    if (result === "requested") feedback = copy.minutesRequested;
+    else if (result === "failed") error = copy.minutesRequestFailed;
   }
 
   function startTranscriber(current: Room, id: string) {
@@ -213,7 +219,7 @@
       url: transcriptStreamUrl,
       speakers: () => transcriber?.speakers() ?? [],
       onerror: (message) => { if (room === current) transcriptError = message; },
-      onrecover: () => { if (room === current && transcriptError.startsWith("实时转写服务暂不可用")) transcriptError = ""; },
+      onrecover: () => { if (room === current && transcriptError.startsWith(meetingZh.feedback.transcript.unavailable)) transcriptError = ""; },
       fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
     transcriptSocket = socket;
@@ -245,7 +251,7 @@
     const blob = new Blob([transcriptToText(segments)], { type: "text/plain;charset=utf-8" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `会议转写-${new Date().toISOString().slice(0, 10)}.txt`;
+    link.download = copy.transcriptFilename(new Date().toISOString().slice(0, 10));
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 0);
   }
@@ -272,7 +278,7 @@
     } catch (cause) {
       if (current !== room) return;
       if ((cause instanceof SfuRequestError && (cause.status === 401 || cause.status === 403)) || Date.now() >= leaseUntil) {
-        error = "会议已结束、会话已失效或你已被移出";
+        error = copy.sessionUnavailable;
         disconnect();
       }
     } finally {
@@ -324,18 +330,18 @@
         disconnect();
         if (reason === DisconnectReason.ROOM_DELETED || reason === DisconnectReason.PARTICIPANT_REMOVED
           || reason === DisconnectReason.DUPLICATE_IDENTITY) {
-          error = "会议已结束、你已被移出，或已在另一设备入会。";
+          error = copy.sessionDisconnected;
           return;
         }
         if (retry) {
-          error = "连接已断开。若会议仍开放，可重新加入。";
+          error = copy.connectionLost;
           return;
         }
         status = "reconnecting";
         void enter(id, ++attempt, true).catch((cause: unknown) => {
           if (!destroyed) {
             disconnect();
-            error = cause instanceof SfuRequestError ? cause.message : "连接已断开。若会议仍开放，可重新加入。";
+            error = $meetingCatalog.language === "zh" && cause instanceof SfuRequestError ? cause.message : copy.connectionLost;
           }
         });
       });
@@ -348,7 +354,7 @@
       });
     } catch {
       if (room === current) disconnect();
-      throw new Error("无法连接公司私有媒体服务，请检查网络后重试");
+      throw new Error(copy.mediaConnectionFailed);
     }
     if (room !== current) return;
     status = "connected";
@@ -425,7 +431,7 @@
     feedback = "";
     busy = true;
     try { await action(); } catch (cause) {
-      if (!destroyed) error = cause instanceof Error ? cause.message : "私有会议操作失败";
+      if (!destroyed) error = cause instanceof Error && ($meetingCatalog.language === "zh" || !(cause instanceof SfuRequestError)) ? cause.message : copy.actionFailed;
     } finally { busy = false; }
   }
 
@@ -454,7 +460,7 @@
         if (kind === "camera") await local.setCameraEnabled(!camera);
         if (kind === "screen") await local.setScreenShareEnabled(!screen, role === "cohost" ? { audio: false } : undefined);
       } catch (failure) {
-        throw new Error(deviceErrorText(failure, kind === "mic" ? "麦克风" : kind === "camera" ? "摄像头" : "屏幕共享"));
+        throw new Error(deviceErrorText(failure, kind === "mic" ? copy.microphone : kind === "camera" ? copy.camera : copy.screenSharing, feedbackCopy.deviceDetail));
       } finally {
         if (room === current) {
           syncDevices(current);
@@ -482,7 +488,7 @@
     const url = new URL(location.href);
     url.searchParams.set("sfu", roomId);
     await navigator.clipboard.writeText(url.toString());
-    feedback = "参会链接已复制，请仅分享给已获邀请的成员";
+    feedback = copy.linkCopied;
   }
 </script>
 
@@ -490,47 +496,47 @@
 
 <div class="ui-native private-meeting" data-testid="private-meeting">
   <header>
-    <h2>{rosterManaged ? "名册会议主持席" : "私有大会"}</h2>
-    <button onclick={() => { disconnect(); onback(); }}>{rosterManaged ? "关闭主持席" : "返回团队内部会议"}</button>
+    <h2>{rosterManaged ? copy.hostConsole : copy.privateMeeting}</h2>
+    <button onclick={() => { disconnect(); onback(); }}>{rosterManaged ? copy.closeHostConsole : copy.backToTeamMeeting}</button>
   </header>
   {#if status === "idle"}
     {#if consentRequired && consentRoom !== roomId}
-      <p>本会议将录制音视频，并保留身份核验、入场、发言和表决记录，用于会议存证。</p>
+      <p>{copy.recordingDisclosure}</p>
       <label><input type="checkbox" onchange={(event) => {
         if (event.currentTarget.checked) {
           consentRoom = roomId;
           void run(() => enter(roomId));
         }
-      }} /> 我已知情并确认进入录制会议</label>
+      }} /> {copy.recordingConsent}</label>
     {:else}
     {#if rosterManaged}
-      <button class="primary" disabled={busy} onclick={() => void run(() => enter(initialRoom))}>连接主持席</button>
+      <button class="primary" disabled={busy} onclick={() => void run(() => enter(initialRoom))}>{copy.connectHost}</button>
     {:else}
-    <p>媒体由公司私有节点转发，仅获邀请的工作区成员可进入。默认关闭录制。</p>
+    <p>{copy.privateMediaIntro}</p>
     {#if maxSeats > 0}
       <form onsubmit={(event) => { event.preventDefault(); void run(async () => {
         const created = await meetingSfuApi.create(seats);
         inputId = created.id;
         await enter(created.id);
       }); }}>
-        <label>预计参会人数 <input type="number" min="1" max={maxSeats} required bind:value={seats} /></label>
-        <button class="primary" disabled={busy}>创建私有大会</button>
+        <label>{copy.expectedParticipants} <input type="number" min="1" max={maxSeats} required bind:value={seats} /></label>
+        <button class="primary" disabled={busy}>{copy.createPrivateMeeting}</button>
       </form>
     {/if}
     <form onsubmit={(event) => { event.preventDefault(); void run(() => enter(inputId.trim())); }}>
-      <label>大会编号 <input required bind:value={inputId} autocomplete="off" /></label>
-      <button class="primary" disabled={busy}>加入大会</button>
+      <label>{copy.meetingId} <input required bind:value={inputId} autocomplete="off" /></label>
+      <button class="primary" disabled={busy}>{copy.joinPrivateMeeting}</button>
     </form>
     {/if}
     {/if}
   {:else}
-    {#if recording}<p class="recording" role="status">● 存证录制中</p>{/if}
-    {#if transcribing}<p class="transcribing" role="status">AI 实时转写中 · 发言会被转写为文字并保存为会议记录</p>{/if}
-    <p aria-live="polite">{status === "reconnecting" ? "网络变化，正在自动重连…" : "已连接 · 私有媒体"}{role === "listener" ? " · 只听" : role === "cohost" ? " · 协办人（仅可共享屏幕）" : ""}</p>
+    {#if recording}<p class="recording" role="status">{copy.recording}</p>{/if}
+    {#if transcribing}<p class="transcribing" role="status">{copy.transcribing}</p>{/if}
+    <p aria-live="polite">{status === "reconnecting" ? copy.reconnecting : copy.connected}{role === "listener" ? copy.listenOnlySuffix : role === "cohost" ? copy.cohostSuffix : ""}</p>
     <div class="media">
       {#each tracks as track (track)}
         {#if track.kind === Track.Kind.Video}
-          <video use:attach={track} autoplay playsinline aria-label="大会视频"></video>
+          <video use:attach={track} autoplay playsinline aria-label={copy.meetingVideo}></video>
         {:else}
           <audio use:attach={track} autoplay></audio>
         {/if}
@@ -540,65 +546,65 @@
       {#if role === "host" && !consentRequired}
         {#if recording}
           <button disabled={busy} onclick={() => {
-            if (window.confirm("停止后将封存本场录制，且不可再次开启。确定停止录制？")) void run(() => changeRecording(false));
-          }}>停止录制</button>
+            if (window.confirm(copy.confirmStopRecording)) void run(() => changeRecording(false));
+          }}>{copy.stopRecording}</button>
         {:else if recordingStopped}
-          <span>本场录制已停止，不可再次开启</span>
+          <span>{copy.recordingStopped}</span>
         {:else if !rosterManaged}
           <button disabled={busy} onclick={() => {
-            if (window.confirm("启用后将录制当前及后续音视频，直至手动停止或会议结束。确认启用录制？")) {
+            if (window.confirm(copy.confirmStartRecording)) {
               void run(() => changeRecording(true));
             }
-          }}>开始录制</button>
+          }}>{copy.startRecording}</button>
         {/if}
       {/if}
       {#if role === "host" && transcriptionAvailable}
         {#if transcribing}
-          <button aria-pressed="true" disabled={busy} onclick={() => void run(() => changeTranscription(false))}>停止实时转写</button>
+          <button aria-pressed="true" disabled={busy} onclick={() => void run(() => changeTranscription(false))}>{copy.stopTranscription}</button>
         {:else}
           <button disabled={busy} onclick={() => {
-            if (window.confirm("开启后，参会人的发言会实时发送至 AI 模型转写为文字，所有参会人都会看到提示。转写文字会保存到本工作区的「会议记录」，会后自动生成 AI 会议纪要；音频不保存。确认开启？")) {
+            if (window.confirm(copy.confirmStartTranscription)) {
               void run(() => changeTranscription(true));
             }
-          }}>开启实时转写</button>
+          }}>{copy.startTranscription}</button>
         {/if}
       {/if}
       {#if needsAudio}
-        <button onclick={() => void run(() => room?.startAudio() ?? Promise.resolve())}>开启声音</button>
+        <button onclick={() => void run(() => room?.startAudio() ?? Promise.resolve())}>{copy.enableSound}</button>
       {/if}
-      <button aria-pressed={audioOnly} onclick={() => void run(toggleAudio)}>{audioOnly ? "恢复视频接收" : "纯音频省流模式"}</button>
+      <button aria-pressed={audioOnly} onclick={() => void run(toggleAudio)}>{audioOnly ? copy.resumeVideo : copy.audioOnly}</button>
       {#if canSpeak}
-        <button disabled={busy} onclick={() => device("mic")}>{mic ? "关闭麦克风" : "开启麦克风"}</button>
-        <button disabled={busy || audioOnly} onclick={() => device("camera")}>{camera ? "关闭摄像头" : "开启摄像头"}</button>
+        <button disabled={busy} onclick={() => device("mic")}>{mic ? copy.muteMic : copy.unmuteMic}</button>
+        <button disabled={busy || audioOnly} onclick={() => device("camera")}>{camera ? copy.turnCameraOff : copy.turnCameraOn}</button>
       {/if}
       {#if role !== "listener" && typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function"}
-        <button disabled={busy || audioOnly} onclick={() => device("screen")}>{screen ? "停止共享" : "共享屏幕"}</button>
+        <button disabled={busy || audioOnly} onclick={() => device("screen")}>{screen ? copy.stopSharing : copy.shareScreen}</button>
       {/if}
-      <button class="danger" onclick={disconnect}>离开</button>
+      <button class="danger" onclick={disconnect}>{copy.leave}</button>
       {#if role === "host" && !rosterManaged}
         <button disabled={busy} onclick={() => void run(async () => {
           await finishNote(roomId);
           await meetingSfuApi.end(roomId);
           disconnect();
-        })}>结束大会</button>
+        })}>{copy.endMeeting}</button>
       {/if}
     </div>
     {#if transcribing || segments.length}
       <section class="transcript" aria-labelledby="transcript-title">
         <header>
-          <h3 id="transcript-title">实时转写</h3>
-          <span class="hint">AI 生成，仅供参考</span>
-          {#if segments.length}<button type="button" onclick={downloadTranscript}>下载文字记录</button>{/if}
+          <h3 id="transcript-title">{copy.liveTranscript}</h3>
+          <span class="hint">{copy.aiDisclaimer}</span>
+          {#if segments.length}<button type="button" onclick={downloadTranscript}>{copy.downloadTranscript}</button>{/if}
         </header>
-        {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError}</p>{/if}
-        {#if noteStatus && role === "host"}<p class="transcript-error" role="alert">{noteStatus}</p>{/if}
+        {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError === copy.captureFailed ? transcriptError : transcriptFeedback(transcriptError, feedbackCopy)}</p>{/if}
+        {#if noteStatus && role === "host"}<p class="transcript-error" role="alert">{meetingFeedback(noteStatus, meetingZh.feedback.transcript, feedbackCopy.transcript)}</p>{/if}
         {#if noting && role === "host"}
           <details class="note-meta">
-            <summary>文字记录会保存到「会议记录」，结束后自动生成 AI 纪要 · 补充会议名称与背景</summary>
-            <label>会议名称 <input maxlength="200" bind:value={noteTitle} onchange={() => void saveNoteMeta()} /></label>
-            <label>背景与议程
+            <summary>{copy.transcriptMetadata}</summary>
+            <label>{copy.meetingName} <input maxlength="200" bind:value={noteTitle} onchange={() => void saveNoteMeta()} /></label>
+            <label>{copy.context}
               <textarea rows="3" maxlength="4000" bind:value={noteContext} onchange={() => void saveNoteMeta()}
-                placeholder="例如：讨论债权审查进度与第二次债权人会议准备；可写下会上会提到的人名、公司名和专有名词，帮助 AI 准确理解。"></textarea>
+                placeholder={copy.contextExample}></textarea>
             </label>
           </details>
         {/if}
@@ -606,52 +612,52 @@
           <ol bind:this={transcriptList} aria-live="polite">
             {#each segments as segment (segment.seq)}
               <li>
-                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString("zh-CN", { hour12: false, timeZone: MEETING_TIME_ZONE })}</time></div>
+                <div class="meta"><strong>{segment.speaker}</strong><time datetime={new Date(segment.at).toISOString()}>{new Date(segment.at).toLocaleTimeString(localeTag($meetingCatalog.language), { hour12: false, timeZone: MEETING_TIME_ZONE })}</time></div>
                 <p>{segment.text}</p>
               </li>
             {/each}
             {#each liveLines as line (line.speaker + line.at)}
               <li class="live" aria-live="off">
-                <div class="meta"><strong>{line.speaker}</strong><span>正在说…</span></div>
+                <div class="meta"><strong>{line.speaker}</strong><span>{copy.speaking}</span></div>
                 <p>{line.text}</p>
               </li>
             {/each}
           </ol>
         {:else}
-          <p class="empty">等待发言… 有人说话时文字会实时出现。</p>
+          <p class="empty">{copy.waitingForSpeech}</p>
         {/if}
       </section>
     {/if}
     {#if role === "host" && rosterManaged}
       <form onsubmit={(event) => { event.preventDefault(); void run(async () => {
         await meetingSfuApi.invite(roomId, inviteSubject, "cohost");
-        feedback = "已授权协办人共享屏幕";
+        feedback = copy.cohostGranted;
       }); }}>
-        <label>协办人 <select required bind:value={inviteSubject}>
-          <option value="">选择工作区成员</option>
+        <label>{copy.cohost} <select required bind:value={inviteSubject}>
+          <option value="">{copy.chooseWorkspaceMember}</option>
           {#each contacts as contact (contact.subject)}
             <option value={contact.subject}>{contact.display_name || contact.email}</option>
           {/each}
         </select></label>
-        <button disabled={busy}>指定协办人（仅共享屏幕）</button>
-        <button type="button" onclick={() => void run(copyInvite)}>复制协办入场链接</button>
-        <span>大会编号：{roomId}</span>
+        <button disabled={busy}>{copy.assignCohost}</button>
+        <button type="button" onclick={() => void run(copyInvite)}>{copy.copyCohostLink}</button>
+        <span>{copy.meetingIdPrefix}{roomId}</span>
       </form>
     {:else if role === "host"}
       <form onsubmit={(event) => { event.preventDefault(); void run(async () => {
         await meetingSfuApi.invite(roomId, inviteSubject, inviteRole);
         await refreshAttendees();
       }); }}>
-        <label>成员 <select required bind:value={inviteSubject}>
-          <option value="">选择工作区成员</option>
+        <label>{copy.member} <select required bind:value={inviteSubject}>
+          <option value="">{copy.chooseWorkspaceMember}</option>
           {#each contacts as contact (contact.subject)}
             <option value={contact.subject}>{contact.display_name || contact.email}</option>
           {/each}
         </select></label>
-        <label>权限 <select bind:value={inviteRole}><option value="listener">只听</option><option value="speaker">发言</option></select></label>
-        <button disabled={busy}>添加邀请</button>
-        <button type="button" onclick={() => void run(copyInvite)}>复制参会链接</button>
-        <span>大会编号：{roomId}</span>
+        <label>{copy.permissions} <select bind:value={inviteRole}><option value="listener">{copy.listenOnly}</option><option value="speaker">{copy.speak}</option></select></label>
+        <button disabled={busy}>{copy.addInvite}</button>
+        <button type="button" onclick={() => void run(copyInvite)}>{copy.copyMeetingLink}</button>
+        <span>{copy.meetingIdPrefix}{roomId}</span>
       </form>
       <ul>
         {#each attendees.filter((person) => person.role !== "host") as person (person.id)}
@@ -659,16 +665,16 @@
             {contacts.find((contact) => contact.subject === person.memberSubject)?.display_name
               || contacts.find((contact) => contact.subject === person.memberSubject)?.email
               || person.name}
-            · {person.revoked ? "已移出" : person.role === "speaker" ? "发言" : "只听"}
+            · {person.revoked ? copy.removed : person.role === "speaker" ? copy.speak : copy.listenOnly}
             {#if !person.revoked}
               {#if person.role === "speaker"}
                 <button disabled={busy} onclick={() => void run(async () => {
                   await meetingSfuApi.stopPublishing(roomId, person.id); await refreshAttendees();
-                })}>停止其发布</button>
+                })}>{copy.stopPublishing}</button>
               {/if}
               <button disabled={busy} onclick={() => void run(async () => {
                 await meetingSfuApi.kick(roomId, person.id); await refreshAttendees();
-              })}>移出并禁重入</button>
+              })}>{copy.removeAndBlock}</button>
             {/if}
           </li>
         {/each}
@@ -678,7 +684,7 @@
   {#if error}
     <p role="alert">{error}</p>
     {#if !rosterManaged && status === "idle"}
-      <p>可返回团队内部会议，邀请成员入会后继续文字合议。</p>
+      <p>{copy.continueInTeamMeeting}</p>
     {/if}
   {/if}
   {#if feedback}<p role="status">{feedback}</p>{/if}

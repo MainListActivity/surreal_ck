@@ -269,7 +269,7 @@ jobs:
             --arg backend "$BACKEND" \
             '.build.git_sha == $sha
              and .fork.id == "mainlistactivity/surrealdb-native-quota"
-             and (.fork.release | IN("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3"))
+             and (.fork.release | IN("4.0.1-native-quota.1", "4.0.1-native-quota.2", "4.0.1-native-quota.3", "4.0.1-native-quota.4"))
              and .quota.name == "native-quota-v1"
              and .storage.backend == $backend
              and .storage.ready == true

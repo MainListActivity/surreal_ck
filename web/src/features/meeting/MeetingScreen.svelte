@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
+  import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
   import {
     Copy,
@@ -25,8 +27,6 @@
   import { loadMembers, type WorkspaceMember } from "../../lib/members-data";
   import {
     checkMeetingSupport,
-    IN_APP_LABELS,
-    OPEN_IN_SYSTEM_BROWSER,
     readMeetingSupportEnv,
   } from "../../lib/meeting/browser-support";
   import { MeetingController, type MeetingPhase, type MeetingView } from "../../lib/meeting/controller";
@@ -34,13 +34,12 @@
   import { fetchMeetingIce } from "../../lib/meeting/ice";
   import {
     createLevelMeter,
-    DEVICE_ERROR_MESSAGES,
     LocalMedia,
     type DeviceError,
   } from "../../lib/meeting/local-media";
   import {
     createMeetingRpc,
-    meetingErrorMessage,
+    meetingErrorCode,
     randomMeetingId,
     type MeetingInvitation,
   } from "../../lib/meeting/rpc";
@@ -51,17 +50,19 @@
     CHECKING_AVAILABILITY,
     loadMeetingAvailability,
     meetingAvailabilityNotice,
-    MEETING_DISABLED_REASON,
     type MeetingAvailability,
   } from "../../lib/meeting/availability";
   import { createRosterAdminApi } from "../../lib/meeting/roster-admin";
+
+  const copy = $derived($meetingCatalog.messages.meetingScreen);
+  const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
   // M-05 浏览器会议：工作区内部成员免安装入会，与原生 App 共用 V1 网状房间。
   // 设备默认关闭，只在用户点击后申请权限；任何终态都立即 stop 全部本地轨道。
   type Stage = "lobby" | "prejoin" | "room" | "finished";
   type Pending = { kind: "create"; external?: boolean } | { kind: "join"; code: string };
 
-  const support = checkMeetingSupport(readMeetingSupportEnv());
+  const support = $derived(checkMeetingSupport(readMeetingSupportEnv(), feedbackCopy));
   const v1Connection = createMeetingV1Connection(getCurrentWorkspace()?.dbName ?? "", getSurreal());
   const rpc = createMeetingRpc(v1Connection);
   const media = new LocalMedia(
@@ -96,7 +97,7 @@
   let rosterOpen = $state(false);
   let availability = $state<MeetingAvailability>(CHECKING_AVAILABILITY);
   const dailyCreateDisabled = $derived(availability.daily === "disabled");
-  const availabilityNotice = $derived(meetingAvailabilityNotice(availability, workspace?.role === "admin"));
+  const availabilityNotice = $derived(meetingAvailabilityNotice(availability, workspace?.role === "admin", feedbackCopy));
   let rosterHostRoom = $state("");
   let rosterHostTitle = $state("");
 
@@ -118,9 +119,9 @@
   const chatPeers = $derived(peers.filter((p) => p.chat).length);
 
   function nameOf(member: string | null | undefined): string {
-    if (!member) return "成员";
-    if (member.startsWith("guest:")) return "访客";
-    if (member.startsWith("member:")) return "工作区成员";
+    if (!member) return copy.member;
+    if (member.startsWith("guest:")) return copy.guest;
+    if (member.startsWith("member:")) return copy.workspaceMember;
     return memberNames.get(member) ?? member.replace(/^user:/, "");
   }
 
@@ -155,7 +156,7 @@
       if (rosterRoom) rosterHostRoom = rosterRoom;
       else sfuOpen = true;
     } catch {
-      lobbyError = "无法加载私有会议，请刷新后重试";
+      lobbyError = copy.privateLoadFailed;
     }
   }
 
@@ -172,7 +173,7 @@
 
   function openRoster(): void {
     if (availability.roster === "disabled") {
-      lobbyError = MEETING_DISABLED_REASON.roster;
+      lobbyError = feedbackCopy.disabled.roster;
       return;
     }
     rosterOpen = true;
@@ -250,12 +251,12 @@
     if (next.kind === "create") {
       const gate = next.external ? availability.guest : availability.daily;
       if (gate === "disabled") {
-        lobbyError = next.external ? MEETING_DISABLED_REASON.guest : MEETING_DISABLED_REASON.daily;
+        lobbyError = next.external ? feedbackCopy.disabled.guest : feedbackCopy.disabled.daily;
         return;
       }
     }
     if (next.kind === "join" && !/^[A-Za-z0-9]{4,64}$/.test(next.code.trim()) && !isV2MeetingCode(next.code.trim().toUpperCase())) {
-      lobbyError = "请输入有效的会议号";
+      lobbyError = copy.invalidCode;
       return;
     }
     pending = next;
@@ -293,7 +294,7 @@
       else await next.join(pending.code.trim().toUpperCase());
       stage = "room";
     } catch (error) {
-      lobbyError = meetingErrorMessage(error);
+      lobbyError = feedbackCopy.rpc[meetingErrorCode(error)];
       unsubscribe?.();
       unsubscribe = null;
       controller = null;
@@ -310,7 +311,7 @@
   }
 
   async function endMeeting(): Promise<void> {
-    if (!confirm("确定结束会议？所有参会者都会被移出。")) return;
+    if (!confirm(copy.confirmEnd)) return;
     await controller?.end();
   }
 
@@ -331,7 +332,7 @@
     const text = chatText.trim();
     if (!text || !controller) return;
     if (new TextEncoder().encode(text).length > MAX_CHAT_BYTES) {
-      chatNotice = "消息过长";
+      chatNotice = copy.messageTooLong;
       return;
     }
     const delivered = controller.sendChat(text);
@@ -340,7 +341,7 @@
       peers.length === 0
         ? null
         : delivered < peers.length
-          ? "部分参会者（原生客户端或未连通）暂时收不到会中文字消息"
+          ? copy.chatDeliveryNotice
           : null;
   }
 
@@ -348,11 +349,11 @@
     if (!controller || inviteSelection.length === 0) return;
     try {
       const invited = await controller.invite(inviteSelection.map(memberKey));
-      inviteNotice = `已邀请 ${invited.length} 人`;
+      inviteNotice = copy.invitedCount(invited.length);
       inviteSelection = [];
       showInvite = false;
     } catch (error) {
-      inviteNotice = meetingErrorMessage(error);
+      inviteNotice = feedbackCopy.rpc[meetingErrorCode(error)];
     }
   }
 
@@ -368,33 +369,33 @@
     }
   }
 
-  const STATUS_LABELS = {
-    waiting: "等待连接",
-    connecting: "连接中",
-    direct: "直连",
-    relay: "中继",
-    failed: "连接失败，重试中",
-  } as const;
+  const STATUS_LABELS = $derived({
+    waiting: copy.waiting,
+    connecting: copy.connecting,
+    direct: copy.direct,
+    relay: copy.relay,
+    failed: copy.reconnecting,
+  });
 
-  const FINISHED_MESSAGES: Partial<Record<MeetingPhase, string>> = {
-    ended: "会议已结束",
-    left: "你已离开会议",
-    removed: "你已不在会议中（会议失效或被移出）",
-    failed: "入会失败",
-  };
+  const FINISHED_MESSAGES: Partial<Record<MeetingPhase, string>> = $derived({
+    ended: copy.ended,
+    left: copy.left,
+    removed: copy.removed,
+    failed: copy.joinFailed,
+  });
 </script>
 
 <section class="meeting" data-testid="meeting-screen">
   {#if support.kind === "in-app"}
     <div class="notice-card" data-testid="meeting-in-app">
-      <h2>请在系统浏览器中打开会议</h2>
-      <p>{IN_APP_LABELS[support.app]}内置浏览器无法使用摄像头、麦克风和屏幕共享。</p>
-      <p class="strong">{OPEN_IN_SYSTEM_BROWSER}</p>
+      <h2>{copy.openSystemBrowser}</h2>
+      <p>{feedbackCopy.browser[support.app]}{copy.embeddedBrowserNotice}</p>
+      <p class="strong">{feedbackCopy.openSystemBrowser}</p>
     </div>
   {:else if support.kind === "unsupported"}
     <div class="notice-card" data-testid="meeting-unsupported">
-      <h2>当前浏览器无法参加会议</h2>
-      <p>{support.reason}。请使用最新版 Chrome、Edge 或 Safari。</p>
+      <h2>{copy.unsupportedBrowser}</h2>
+      <p>{support.reason}{copy.supportedBrowsers}</p>
     </div>
   {:else if sfuOpen && PrivateMeeting}
     <PrivateMeeting initialRoom={sfuInitialRoom} initialSeats={LEGACY_MEETING_MESH_LIMIT} maxSeats={sfuMaxSeats} onback={returnToTeamMeeting} />
@@ -413,7 +414,7 @@
     {/key}
   {:else if stage === "lobby"}
     <header class="head">
-      <h1>会议</h1>
+      <h1>{copy.meetings}</h1>
     </header>
     {#if availabilityNotice}
       <div class={`availability ${availabilityNotice.tone}`} data-testid="meeting-availability"
@@ -424,47 +425,47 @@
     {#if workspace?.role === "admin" && workspace.slug}
       <section class="card creditor-meeting" aria-labelledby="creditor-meeting-title">
         <div>
-          <h2 id="creditor-meeting-title">债权人会议</h2>
-          <p>正式会议：按债权人名册签发参会凭证，现场准入、表决并归档会议记录。与下方团队内部会议分开管理。</p>
+          <h2 id="creditor-meeting-title">{copy.creditorMeeting}</h2>
+          <p>{copy.creditorMeetingDescription}</p>
         </div>
         <button class="primary" data-testid="meeting-roster-admin" disabled={availability.roster === "disabled"}
-          title={availability.roster === "disabled" ? MEETING_DISABLED_REASON.roster : undefined}
-          onclick={openRoster}>管理债权人会议</button>
+          title={availability.roster === "disabled" ? feedbackCopy.disabled.roster : undefined}
+          onclick={openRoster}>{copy.manageCreditorMeetings}</button>
       </section>
     {/if}
     <div class="lobby">
       <div class="card">
-        <h2>团队内部会议</h2>
-        <p>支持邀请工作区成员。关闭摄像头和麦克风也能入会进行文字合议，每场最多 {LEGACY_MEETING_MESH_LIMIT} 人。</p>
+        <h2>{copy.internalMeeting}</h2>
+        <p>{copy.internalMeetingIntro} {LEGACY_MEETING_MESH_LIMIT} {copy.internalMeetingLimitSuffix}</p>
         <button class="primary" data-testid="meeting-create" disabled={dailyCreateDisabled}
-          title={dailyCreateDisabled ? MEETING_DISABLED_REASON.daily : undefined} onclick={() => openPrejoin({ kind: "create" })}>
-          <Video size={16} />发起团队会议
+          title={dailyCreateDisabled ? feedbackCopy.disabled.daily : undefined} onclick={() => openPrejoin({ kind: "create" })}>
+          <Video size={16} />{copy.startTeamMeeting}
         </button>
         <button data-testid="meeting-create-guest" disabled={availability.guest === "disabled"}
-          title={availability.guest === "disabled" ? MEETING_DISABLED_REASON.guest : undefined}
-          onclick={() => openPrejoin({ kind: "create", external: true })}>创建可邀请访客的会议</button>
+          title={availability.guest === "disabled" ? feedbackCopy.disabled.guest : undefined}
+          onclick={() => openPrejoin({ kind: "create", external: true })}>{copy.createGuestMeeting}</button>
       </div>
       <form class="card" onsubmit={(e) => { e.preventDefault(); openPrejoin({ kind: "join", code: joinCode }); }}>
-        <h2>加入会议</h2>
+        <h2>{copy.joinMeeting}</h2>
         <input
           data-testid="meeting-code-input"
-          placeholder="输入会议号"
+          placeholder={copy.meetingCodePlaceholder}
           autocomplete="off"
           autocapitalize="characters"
           bind:value={joinCode}
         />
-        <button class="primary" type="submit" data-testid="meeting-join"><LogIn size={16} />加入</button>
+        <button class="primary" type="submit" data-testid="meeting-join"><LogIn size={16} />{copy.join}</button>
       </form>
       <div class="card">
-        <h2>进行中的会议</h2>
+        <h2>{copy.activeMeetings}</h2>
         {#if invitations.length === 0}
-          <p class="muted">暂无邀请你的进行中会议</p>
+          <p class="muted">{copy.noActiveInvites}</p>
         {:else}
           <ul class="invites">
             {#each invitations as invitation (invitation.room)}
               <li>
-                <span>{nameOf(invitation.host)} 的会议 · {invitation.code}</span>
-                <button onclick={() => openPrejoin({ kind: "join", code: invitation.code })}>加入</button>
+                <span>{nameOf(invitation.host)} {copy.hostMeetingSuffix} {invitation.code}</span>
+                <button onclick={() => openPrejoin({ kind: "join", code: invitation.code })}>{copy.join}</button>
               </li>
             {/each}
           </ul>
@@ -472,45 +473,45 @@
       </div>
     </div>
     <details class="card private-entry">
-      <summary>私有大会（实验 / 私有媒体节点）</summary>
+      <summary>{copy.privateMeetingSummary}</summary>
       {#if availability.sfu === "checking"}
-        <p role="status">正在检查私有媒体节点…</p>
+        <p role="status">{copy.checkingMedia}</p>
       {:else if availability.sfu !== "enabled"}
-        <p>私有媒体节点暂不可用，请先使用团队内部会议进行文字合议。</p>
+        <p>{copy.mediaUnavailable}</p>
       {/if}
       {#if availability.sfu === "enabled"}
-        <button onclick={() => void openPrivateMeeting()}>创建或加入私有大会</button>
+        <button onclick={() => void openPrivateMeeting()}>{copy.openPrivateMeeting}</button>
       {/if}
     </details>
     <MeetingNotes />
     {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
   {:else if stage === "prejoin"}
     <header class="head">
-      <h1>{pending?.kind === "create" ? "发起会议" : `加入会议 ${pending?.kind === "join" ? pending.code.toUpperCase() : ""}`}</h1>
-      <p>摄像头和麦克风默认关闭。可直接入会使用文字聊天，或按需开启设备。</p>
+      <h1>{pending?.kind === "create" ? copy.startMeeting : copy.joinByCode(pending?.kind === "join" ? pending.code.toUpperCase() : "")}</h1>
+      <p>{copy.deviceIntro}</p>
     </header>
     <div class="prejoin">
       <div class="preview">
         {#if local.camera}
-          <MediaTrackView track={local.camera} kind="video" mirror label="摄像头预览" />
+          <MediaTrackView track={local.camera} kind="video" mirror label={copy.cameraPreview} />
         {:else}
-          <div class="placeholder"><VideoOff size={32} /><span>摄像头未开启</span></div>
+          <div class="placeholder"><VideoOff size={32} /><span>{copy.cameraInactive}</span></div>
         {/if}
       </div>
       <div class="device-panel">
         <button class:on={!!local.microphone} data-testid="prejoin-mic" onclick={() => toggle("microphone")}>
-          {#if local.microphone}<Mic size={16} />关闭麦克风{:else}<MicOff size={16} />开启麦克风{/if}
+          {#if local.microphone}<Mic size={16} />{copy.muteMic}{:else}<MicOff size={16} />{copy.unmuteMic}{/if}
         </button>
-        <div class="meter" aria-label="麦克风音量"><span style={`width:${Math.round(level * 100)}%`}></span></div>
-        {#if deviceErrors.microphone}<p class="warn">麦克风：{DEVICE_ERROR_MESSAGES[deviceErrors.microphone]}，可仅收听入会</p>{/if}
+        <div class="meter" aria-label={copy.micLevel}><span style={`width:${Math.round(level * 100)}%`}></span></div>
+        {#if deviceErrors.microphone}<p class="warn">{copy.micPrefix}{feedbackCopy.device[deviceErrors.microphone]}{copy.listenOnlySuffix}</p>{/if}
         <button class:on={!!local.camera} data-testid="prejoin-camera" onclick={() => toggle("camera")}>
-          {#if local.camera}<Video size={16} />关闭摄像头{:else}<VideoOff size={16} />开启摄像头{/if}
+          {#if local.camera}<Video size={16} />{copy.turnCameraOff}{:else}<VideoOff size={16} />{copy.turnCameraOn}{/if}
         </button>
-        {#if deviceErrors.camera}<p class="warn">摄像头：{DEVICE_ERROR_MESSAGES[deviceErrors.camera]}，将以纯音频入会</p>{/if}
+        {#if deviceErrors.camera}<p class="warn">{copy.cameraPrefix}{feedbackCopy.device[deviceErrors.camera]}{copy.audioOnlySuffix}</p>{/if}
         <div class="actions">
-          <button onclick={cancelPrejoin}>返回</button>
+          <button onclick={cancelPrejoin}>{copy.back}</button>
           <button class="primary" data-testid="prejoin-enter" disabled={busy} onclick={enter}>
-            {busy ? "正在入会…" : "入会"}
+            {busy ? copy.joining : copy.enter}
           </button>
         </div>
         {#if lobbyError}<p class="error" role="alert">{lobbyError}</p>{/if}
@@ -519,27 +520,27 @@
   {:else if stage === "room" && view}
     <div class="room" data-testid="meeting-room">
       <div class="room-bar">
-        <span class="code" data-testid="meeting-code">会议号 {view.room?.code}</span>
-        <button class="icon" onclick={copyCode} aria-label="复制会议号"><Copy size={14} />{copied ? "已复制" : "复制"}</button>
-        <span class="count"><Users size={14} />{peers.length + 1} 人</span>
-        {#if view.overflow > 0}<span class="warn">另有 {view.overflow} 人超出网状会议上限</span>{/if}
-        {#if view.error}<span class="error">{view.error}</span>{/if}
+        <span class="code" data-testid="meeting-code">{copy.meetingCode} {view.room?.code}</span>
+        <button class="icon" onclick={copyCode} aria-label={copy.copyMeetingCode}><Copy size={14} />{copied ? copy.copied : copy.copyCode}</button>
+        <span class="count"><Users size={14} />{peers.length + 1} {copy.participantSuffix}</span>
+        {#if view.overflow > 0}<span class="warn">{copy.overflowPrefix} {view.overflow} {copy.overflowSuffix}</span>{/if}
+        {#if view.error}<span class="error">{meetingFeedback(view.error, meetingZh.feedback.rpc, feedbackCopy.rpc)}</span>{/if}
       </div>
       <div class="stage-grid" class:solo={peers.length === 0}>
         <div class="tile self">
           {#if local.screen}
-            <MediaTrackView track={local.screen} kind="video" label="我的共享" />
+            <MediaTrackView track={local.screen} kind="video" label={copy.myShare} />
           {:else if local.camera}
-            <MediaTrackView track={local.camera} kind="video" mirror label="我的画面" />
+            <MediaTrackView track={local.camera} kind="video" mirror label={copy.myVideo} />
           {:else}
-            <div class="placeholder"><span>{nameOf(view.localMember)}（我）</span></div>
+            <div class="placeholder"><span>{nameOf(view.localMember)}{copy.selfSuffix}</span></div>
           {/if}
-          <span class="tag">我{view.isHost ? " · 主持人" : ""}{local.microphone ? "" : " · 静音"}</span>
+          <span class="tag">{copy.you}{view.isHost ? copy.hostSuffix : ""}{local.microphone ? "" : copy.mutedSuffix}</span>
         </div>
         {#each peers as peer (peer.joinId)}
           <div class="tile" data-testid="meeting-peer" data-status={peer.status}>
             {#if peer.tracks.screen}
-              <MediaTrackView track={peer.tracks.screen} kind="video" label={`${nameOf(peer.member)} 的共享`} />
+              <MediaTrackView track={peer.tracks.screen} kind="video" label={copy.peerShare(nameOf(peer.member))} />
             {:else if peer.tracks.camera}
               <MediaTrackView track={peer.tracks.camera} kind="video" label={nameOf(peer.member)} />
             {:else}
@@ -549,30 +550,30 @@
               <div class="pip"><MediaTrackView track={peer.tracks.camera} kind="video" label={nameOf(peer.member)} /></div>
             {/if}
             {#if peer.tracks.microphone}
-              <MediaTrackView track={peer.tracks.microphone} kind="audio" label={`${nameOf(peer.member)} 的声音`} />
+              <MediaTrackView track={peer.tracks.microphone} kind="audio" label={copy.peerAudio(nameOf(peer.member))} />
             {/if}
-            <span class="tag">{nameOf(peer.member)}{view.room?.host === peer.member ? " · 主持人" : ""} · {STATUS_LABELS[peer.status]}</span>
+            <span class="tag">{nameOf(peer.member)}{view.room?.host === peer.member ? copy.hostSuffix : ""} · {STATUS_LABELS[peer.status]}</span>
           </div>
         {/each}
       </div>
       <aside class="side">
-        <h3>成员</h3>
+        <h3>{copy.member}</h3>
         <ul class="members" data-testid="meeting-members">
-          <li>{nameOf(view.localMember)}（我）</li>
+          <li>{nameOf(view.localMember)}{copy.selfSuffix}</li>
           {#each peers as peer (peer.joinId)}
             <li>{nameOf(peer.member)} <small>{STATUS_LABELS[peer.status]}</small></li>
           {/each}
         </ul>
         {#if view.isHost}
-          <button onclick={toggleInvite}><UserPlus size={14} />邀请成员</button>
+          <button onclick={toggleInvite}><UserPlus size={14} />{copy.inviteMembers}</button>
           {#if showInvite}
             <div class="invite-box">
               {#each inviteCandidates as member (member.id)}
                 <label><input type="checkbox" value={member.id} bind:group={inviteSelection} />{member.displayName || member.email}</label>
               {:else}
-                <p class="muted">没有可邀请的成员</p>
+                <p class="muted">{copy.noMembersToInvite}</p>
               {/each}
-              <button class="primary" disabled={inviteSelection.length === 0} onclick={sendInvites}>发送邀请</button>
+              <button class="primary" disabled={inviteSelection.length === 0} onclick={sendInvites}>{copy.sendInvites}</button>
             </div>
           {/if}
           {#if inviteNotice}<p class="muted">{inviteNotice}</p>{/if}
@@ -580,48 +581,48 @@
             <GuestHostPanel room={view.room.id} join={view.localJoin} />
           {/if}
         {/if}
-        <h3>聊天</h3>
+        <h3>{copy.chat}</h3>
         <ol class="chat" data-testid="meeting-chat">
           {#each view.chat as entry (entry.id)}
-            <li class:self={entry.self}><b>{entry.self ? "我" : nameOf(entry.member)}</b>{entry.text}</li>
+            <li class:self={entry.self}><b>{entry.self ? copy.you : nameOf(entry.member)}</b>{entry.text}</li>
           {/each}
         </ol>
         <form class="chat-form" onsubmit={sendChat}>
-          <input data-testid="meeting-chat-input" placeholder={chatPeers > 0 ? "发送消息" : "等待可聊天的参会者"} bind:value={chatText} />
-          <button type="submit" aria-label="发送"><Send size={14} /></button>
+          <input data-testid="meeting-chat-input" placeholder={chatPeers > 0 ? copy.sendMessage : copy.waitingForChat} bind:value={chatText} />
+          <button type="submit" aria-label={copy.send}><Send size={14} /></button>
         </form>
         {#if chatNotice}<p class="muted">{chatNotice}</p>{/if}
       </aside>
       <div class="controls">
-        <button class:on={!!local.microphone} data-testid="room-mic" onclick={() => toggle("microphone")} aria-label="麦克风">
-          {#if local.microphone}<Mic size={18} />{:else}<MicOff size={18} />{/if}<span>麦克风</span>
+        <button class:on={!!local.microphone} data-testid="room-mic" onclick={() => toggle("microphone")} aria-label={copy.microphone}>
+          {#if local.microphone}<Mic size={18} />{:else}<MicOff size={18} />{/if}<span>{copy.microphone}</span>
         </button>
-        <button class:on={!!local.camera} data-testid="room-camera" onclick={() => toggle("camera")} aria-label="摄像头">
-          {#if local.camera}<Video size={18} />{:else}<VideoOff size={18} />{/if}<span>摄像头</span>
+        <button class:on={!!local.camera} data-testid="room-camera" onclick={() => toggle("camera")} aria-label={copy.camera}>
+          {#if local.camera}<Video size={18} />{:else}<VideoOff size={18} />{/if}<span>{copy.camera}</span>
         </button>
         {#if support.canShareScreen}
-          <button class:on={!!local.screen} data-testid="room-screen" onclick={() => toggle("screen")} aria-label="共享屏幕">
-            {#if local.screen}<MonitorX size={18} />{:else}<MonitorUp size={18} />{/if}<span>{local.screen ? "停止共享" : "共享屏幕"}</span>
+          <button class:on={!!local.screen} data-testid="room-screen" onclick={() => toggle("screen")} aria-label={copy.shareScreen}>
+            {#if local.screen}<MonitorX size={18} />{:else}<MonitorUp size={18} />{/if}<span>{local.screen ? copy.stopSharing : copy.shareScreen}</span>
           </button>
         {/if}
-        <button class="danger" data-testid="room-leave" onclick={leave}><PhoneOff size={18} /><span>离开</span></button>
+        <button class="danger" data-testid="room-leave" onclick={leave}><PhoneOff size={18} /><span>{copy.leave}</span></button>
         {#if view.isHost}
-          <button class="danger solid" data-testid="room-end" onclick={endMeeting}><span>结束会议</span></button>
+          <button class="danger solid" data-testid="room-end" onclick={endMeeting}><span>{copy.endMeeting}</span></button>
         {/if}
       </div>
       {#if deviceErrors.camera || deviceErrors.microphone || deviceErrors.screen}
         <p class="warn device-warn">
           {#each Object.entries(deviceErrors) as [source, error] (source)}
-            {#if error}<span>{source === "microphone" ? "麦克风" : source === "camera" ? "摄像头" : "屏幕共享"}：{DEVICE_ERROR_MESSAGES[error]}</span>{/if}
+            {#if error}<span>{source === "microphone" ? copy.microphone : source === "camera" ? copy.camera : copy.screenSharing}：{feedbackCopy.device[error]}</span>{/if}
           {/each}
         </p>
       {/if}
     </div>
   {:else if stage === "finished"}
     <div class="notice-card" data-testid="meeting-finished">
-      <h2>{FINISHED_MESSAGES[finishedPhase ?? "left"] ?? "会议已结束"}</h2>
-      <p>摄像头、麦克风和屏幕共享均已释放。</p>
-      <button class="primary" onclick={backToLobby}>返回会议首页</button>
+      <h2>{FINISHED_MESSAGES[finishedPhase ?? "left"] ?? copy.ended}</h2>
+      <p>{copy.releasedDevices}</p>
+      <button class="primary" onclick={backToLobby}>{copy.backToMeetings}</button>
     </div>
   {/if}
 </section>

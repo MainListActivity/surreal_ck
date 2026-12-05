@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../../lib/i18n/locale";
+  import { meetingCatalog } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import { Button } from "$lib/components/ui/button/index.js";
@@ -14,14 +16,17 @@
   const challengeRequired = import.meta.env.PROD || !!import.meta.env.VITE_TURNSTILE_SITEKEY;
   import { onMount, untrack } from "svelte";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
-  import { checkMeetingSupport, OPEN_IN_SYSTEM_BROWSER, readMeetingSupportEnv } from "../../lib/meeting/browser-support";
+  import { checkMeetingSupport, readMeetingSupportEnv } from "../../lib/meeting/browser-support";
   import { MeetingController, type MeetingView } from "../../lib/meeting/controller";
   import { BrowserMeetingEdge } from "../../lib/meeting/edge";
-  import { DEVICE_ERROR_MESSAGES, LocalMedia } from "../../lib/meeting/local-media";
+  import { LocalMedia } from "../../lib/meeting/local-media";
   import { meetingErrorCode, randomMeetingId } from "../../lib/meeting/rpc";
   import type { MeetingSource } from "../../lib/meeting/sdp";
   import { connectGuest, createMeetingV2Rpc, fetchGuestIce, meetingV2Request } from "../../lib/meeting/v2";
   import MediaTrackView from "./MediaTrackView.svelte";
+
+  const copy = $derived($meetingCatalog.messages.guestMeetingScreen);
+  const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
   let { token }: { token: string } = $props();
   const support = checkMeetingSupport(readMeetingSupportEnv());
@@ -52,7 +57,7 @@
         media.stop(source);
         return;
       }
-      error = issue ? DEVICE_ERROR_MESSAGES[issue] : "";
+      error = issue ? feedbackCopy.device[issue] : "";
     }
   }
 
@@ -69,7 +74,7 @@
       stage = "waiting";
       poller?.nudge();
     } catch (cause) {
-      error = meetingErrorCode(cause) === "rate_limited" ? "尝试过于频繁，请稍后再试" : "访客链接或访问码无效";
+      error = meetingErrorCode(cause) === "rate_limited" ? copy.tooManyAttempts : copy.invalidAccess;
     } finally {
       resetTurnstile();
       busy = false;
@@ -143,51 +148,51 @@
   });
 </script>
 
-<svelte:head><title>访客会议</title><meta name="referrer" content="no-referrer" /></svelte:head>
+<svelte:head><title>{copy.guestMeeting}</title><meta name="referrer" content="no-referrer" /></svelte:head>
 
 <div class="meeting-page">
-  <main class="meeting-shell" class:narrow={stage === "form" || stage === "waiting" || stage === "finished"}>
+  <main lang={localeTag($meetingCatalog.language)} class="meeting-shell" class:narrow={stage === "form" || stage === "waiting" || stage === "finished"}>
     <header class="meeting-head">
-      <span class="eyebrow">吉吉 · 访客入会</span>
-      <h1>访客会议</h1>
+      <span class="eyebrow">{copy.pageTitle}</span>
+      <h1>{copy.guestMeeting}</h1>
     </header>
     {#if support.kind !== "supported"}
-      <Alert variant="warning" role="alert"><CircleAlert />{OPEN_IN_SYSTEM_BROWSER}</Alert>
+      <Alert variant="warning" role="alert"><CircleAlert />{feedbackCopy.openSystemBrowser}</Alert>
     {:else if stage === "form"}
       <Card.Root>
         <form onsubmit={submit}>
-          <PublicTurnstile action={PUBLIC_ACTION.guest} bind:token={turnstileToken} bind:reset={resetTurnstile} />
-          <Label>展示名称 <Input class="h-10" bind:value={name} maxlength={80} required /></Label>
-          <Label>访问码（如主持人已设置） <Input class="h-10" bind:value={code} inputmode="numeric" maxlength={6} type="password" /></Label>
+          <PublicTurnstile action={PUBLIC_ACTION.guest} copy={feedbackCopy.verification} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+          <Label>{copy.displayName} <Input class="h-10" bind:value={name} maxlength={80} required /></Label>
+          <Label>{copy.accessCode} <Input class="h-10" bind:value={code} inputmode="numeric" maxlength={6} type="password" /></Label>
           <div class="device-check">
-            <p role="status">{devices === undefined ? "正在检测麦克风和摄像头…"
-              : devices === null ? "无法检测设备，仍可关闭设备参会"
-              : `麦克风：${devices.some((device) => device.kind === "audioinput") ? "已检测" : "未检测到"} · 摄像头：${devices.some((device) => device.kind === "videoinput") ? "已检测" : "未检测到"}`}</p>
+            <p role="status">{devices === undefined ? copy.detectingDevices
+              : devices === null ? copy.deviceDetectionFailed
+              : copy.deviceStatus(devices.some((device) => device.kind === "audioinput") ? copy.deviceDetected : copy.deviceNotDetected, devices.some((device) => device.kind === "videoinput") ? copy.deviceDetected : copy.deviceNotDetected)}</p>
             <div class="actions">
-              <Button variant="outline" onclick={() => toggle("microphone")}>{#if local.microphone}<MicOff />{:else}<Mic />{/if}{local.microphone ? "停止麦克风测试" : "测试麦克风"}</Button>
-              <Button variant="outline" onclick={() => toggle("camera")}>{#if local.camera}<CameraOff />{:else}<Camera />{/if}{local.camera ? "停止摄像头测试" : "测试摄像头"}</Button>
+              <Button variant="outline" onclick={() => toggle("microphone")}>{#if local.microphone}<MicOff />{:else}<Mic />{/if}{local.microphone ? copy.stopMicTest : copy.testMic}</Button>
+              <Button variant="outline" onclick={() => toggle("camera")}>{#if local.camera}<CameraOff />{:else}<Camera />{/if}{local.camera ? copy.stopCameraTest : copy.testCamera}</Button>
             </div>
             {#if local.camera}<div class="preview"><MediaTrackView track={local.camera} kind="video" mirror /></div>{/if}
           </div>
-          <Button size="lg" class="h-10 w-full" disabled={busy || (challengeRequired && !turnstileToken) || devices === undefined} type="submit">进入等候室</Button>
+          <Button size="lg" class="h-10 w-full" disabled={busy || (challengeRequired && !turnstileToken) || devices === undefined} type="submit">{copy.enterWaitingRoom}</Button>
         </form>
       </Card.Root>
     {:else if stage === "waiting"}
-      <Card.Root><p class="state waiting" role="status"><span class="pulse" aria-hidden="true"></span>正在等候主持人放行。放行前不会接收会议内容。</p></Card.Root>
+      <Card.Root><p class="state waiting" role="status"><span class="pulse" aria-hidden="true"></span>{copy.waitingForHost}</p></Card.Root>
     {:else if stage === "finished"}
-      <Card.Root><p class="state" role="status">访客会话已结束。如需加入，请联系会议主持人。</p></Card.Root>
+      <Card.Root><p class="state" role="status">{copy.sessionEnded}</p></Card.Root>
     {:else}
-      <p class="state live" role="status">已加入会议</p>
+      <p class="state live" role="status">{copy.joined}</p>
       <div class="actions toolbar">
-        <Button size="lg" variant={local.microphone ? "default" : "outline"} onclick={() => toggle("microphone")}>{#if local.microphone}<Mic />{:else}<MicOff />{/if}{local.microphone ? "关闭麦克风" : "开启麦克风"}</Button>
-        <Button size="lg" variant={local.camera ? "default" : "outline"} onclick={() => toggle("camera")}>{#if local.camera}<Camera />{:else}<CameraOff />{/if}{local.camera ? "关闭摄像头" : "开启摄像头"}</Button>
-        {#if support.canShareScreen}<Button size="lg" variant={local.screen ? "default" : "outline"} onclick={() => toggle("screen")}><MonitorUp />{local.screen ? "停止共享" : "共享屏幕"}</Button>{/if}
-        <Button size="lg" variant="destructive" class="leave" onclick={() => grant?.leave()}><LogOut />离开会议</Button>
+        <Button size="lg" variant={local.microphone ? "default" : "outline"} onclick={() => toggle("microphone")}>{#if local.microphone}<Mic />{:else}<MicOff />{/if}{local.microphone ? copy.muteMic : copy.unmuteMic}</Button>
+        <Button size="lg" variant={local.camera ? "default" : "outline"} onclick={() => toggle("camera")}>{#if local.camera}<Camera />{:else}<CameraOff />{/if}{local.camera ? copy.turnCameraOff : copy.turnCameraOn}</Button>
+        {#if support.canShareScreen}<Button size="lg" variant={local.screen ? "default" : "outline"} onclick={() => toggle("screen")}><MonitorUp />{local.screen ? copy.stopSharing : copy.shareScreen}</Button>{/if}
+        <Button size="lg" variant="destructive" class="leave" onclick={() => grant?.leave()}><LogOut />{copy.leaveMeeting}</Button>
       </div>
       <div class="stage">
-        {#if local.camera}<div class="tile self"><MediaTrackView track={local.camera} kind="video" mirror /><span>我</span></div>{/if}
+        {#if local.camera}<div class="tile self"><MediaTrackView track={local.camera} kind="video" mirror /><span>{copy.you}</span></div>{/if}
         {#each view?.peers ?? [] as peer (peer.joinId)}
-          <section class="tile" aria-label="远端参会者">
+          <section class="tile" aria-label={copy.remoteParticipant}>
             {#if peer.tracks.camera}<MediaTrackView track={peer.tracks.camera} kind="video" />{/if}
             {#if peer.tracks.screen}<MediaTrackView track={peer.tracks.screen} kind="video" />{/if}
             {#if peer.tracks.microphone}<MediaTrackView track={peer.tracks.microphone} kind="audio" />{/if}
@@ -197,14 +202,14 @@
       {#if view?.peers.some((peer) => peer.chat)}
         <Card.Root class="chat">
           <div class="messages">
-            {#each view?.chat ?? [] as message (message.id)}<p class:self={message.self}><strong>{message.self ? "我" : "参会者"}</strong>{message.text}</p>{/each}
+            {#each view?.chat ?? [] as message (message.id)}<p class:self={message.self}><strong>{message.self ? copy.you : copy.participant}</strong>{message.text}</p>{/each}
           </div>
           <form class="composer" onsubmit={(event) => { event.preventDefault(); if (grant?.sendChat(chat)) chat = ""; }}>
-            <Label class="flex-1">会中消息 <Input bind:value={chat} maxlength={512} /></Label><Button type="submit" class="self-end"><Send />发送</Button>
+            <Label class="flex-1">{copy.meetingMessages} <Input bind:value={chat} maxlength={512} /></Label><Button type="submit" class="self-end"><Send />{copy.send}</Button>
           </form>
         </Card.Root>
       {:else}
-        {#each view?.chat ?? [] as message (message.id)}<p>{message.self ? "我" : "参会者"}：{message.text}</p>{/each}
+        {#each view?.chat ?? [] as message (message.id)}<p>{message.self ? copy.you : copy.participant}：{message.text}</p>{/each}
       {/if}
     {/if}
     {#if error}<Alert variant="destructive" role="alert"><CircleAlert />{error}</Alert>{/if}

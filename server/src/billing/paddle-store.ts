@@ -4,6 +4,7 @@ import { paddleCatalog } from "../../scripts/billing/paddle-catalog";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
+import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
 import type { PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
 
@@ -179,7 +180,8 @@ export function createPaddleEventStore(
     const billingCountry = payment && embeddedBillingCountry(payment);
     const lookupAt = payment && ((payment.customer_id && payment.address_id) || (billingCountry && payment.subscription_id))
       ? new DateTime() : undefined;
-    const planCode = data?.custom_data?.plan_code;
+    const planCode = (state?.kind === "transaction" && parseDeliveryPurchase(event.data)?.plan)
+      || data?.custom_data?.plan_code;
     const projectsSubscription = environment === "sandbox" && state?.kind === "subscription";
     const annual = environment === "sandbox" ? hostedAnnualSnapshot(paddleEvent) : undefined;
     const tokenId = paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
@@ -204,36 +206,57 @@ export function createPaddleEventStore(
     await db.query(`
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
-      IF $inserted != [] AND $stateId != NONE {
-        LET $inherited = IF $inheritsCountry {
-          (SELECT VALUE billing_country FROM billing_transaction
-            WHERE environment = $environment AND subscription_id = $snapshot.subscription_id AND billing_country != NONE
-            ORDER BY occurred_at LIMIT 1)[0]
-        };
-        LET $billing = { billing_country: $stateId.billing_country ?? $billingCountry ?? $inherited };
-        IF $projectsSubscription {
-          LET $claim = SELECT VALUE quota_claim FROM ONLY $stateId;
-          LET $advanced = (UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), { quota_claim: $claim })
-            WHERE occurred_at < $event.occurred_at RETURN VALUE id);
-          IF $advanced != [] {
-            IF $claim = NONE { fn::redeem_paddle_checkout_claim($stateId, $tokenId); };
-            LET $quotaState = fn::project_paddle_sandbox_quota($stateId, $planRevision);
-            UPDATE $stateId SET quota_state = $quotaState RETURN NONE;
+      IF $inserted != [] {
+        IF $stateId != NONE {
+          LET $inherited = IF $inheritsCountry {
+            (SELECT VALUE billing_country FROM billing_transaction
+              WHERE environment = $environment AND subscription_id = $snapshot.subscription_id AND billing_country != NONE
+              ORDER BY occurred_at LIMIT 1)[0]
           };
-        } ELSE IF $transaction {
-          UPSERT $stateId MERGE object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
-          IF $annual != NONE AND (SELECT VALUE latest_event_id FROM ONLY $stateId) = NONE {
-            IF $annual.seat_quantity != NONE AND $annual.hosted_customer_id != NONE {
-              UPDATE $stateId MERGE $annual RETURN NONE;
-              fn::redeem_paddle_checkout_claim($stateId, $tokenId);
+          LET $billing = { billing_country: $stateId.billing_country ?? $billingCountry ?? $inherited };
+          IF $projectsSubscription {
+            LET $claim = SELECT VALUE quota_claim FROM ONLY $stateId;
+            LET $advanced = (UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), { quota_claim: $claim })
+              WHERE occurred_at < $event.occurred_at RETURN VALUE id);
+            IF $advanced != [] {
+              IF $claim = NONE { fn::redeem_paddle_checkout_claim($stateId, $tokenId); };
               LET $quotaState = fn::project_paddle_sandbox_quota($stateId, $planRevision);
               UPDATE $stateId SET quota_state = $quotaState RETURN NONE;
-            } ELSE {
-              UPDATE $stateId SET hosted_candidate = true, quota_state = "pending_claim" RETURN NONE;
             };
+          } ELSE IF $transaction {
+            UPSERT $stateId MERGE object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
+            IF $annual != NONE AND (SELECT VALUE latest_event_id FROM ONLY $stateId) = NONE {
+              IF $annual.seat_quantity != NONE AND $annual.hosted_customer_id != NONE {
+                UPDATE $stateId MERGE $annual RETURN NONE;
+                fn::redeem_paddle_checkout_claim($stateId, $tokenId);
+                LET $quotaState = fn::project_paddle_sandbox_quota($stateId, $planRevision);
+                UPDATE $stateId SET quota_state = $quotaState RETURN NONE;
+              } ELSE {
+                UPDATE $stateId SET hosted_candidate = true, quota_state = "pending_claim" RETURN NONE;
+              };
+            };
+          } ELSE {
+            UPSERT $stateId CONTENT object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
           };
-        } ELSE {
-          UPSERT $stateId CONTENT object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
+        };
+        IF $deliveryId != NONE {
+          LET $reversed = fn::delivery_payment_reversed($delivery.environment, $delivery.provider_order_id);
+          INSERT INTO delivery_order {
+            id: $deliveryId,
+            environment: $delivery.environment,
+            provider_order_id: $delivery.provider_order_id,
+            paddle_customer_id: $delivery.paddle_customer_id,
+            plan_code: $delivery.plan_code,
+            billing_country: $delivery.billing_country,
+            legal_set: $delivery.legal_set,
+            checkout_terms_version: $delivery.checkout_terms_version,
+            state: "paid",
+            payment_status: IF $reversed { "reversed" } ELSE { "paid" },
+            paid_at: $event.occurred_at
+          } ON DUPLICATE KEY UPDATE paid_at = paid_at RETURN NONE;
+        };
+        IF $reversedDeliveryId != NONE {
+          UPDATE $reversedDeliveryId SET payment_status = "reversed" RETURN NONE;
         };
       };
       COMMIT TRANSACTION; /* redact */
@@ -242,6 +265,7 @@ export function createPaddleEventStore(
       environment, inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
+      ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
     })
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })

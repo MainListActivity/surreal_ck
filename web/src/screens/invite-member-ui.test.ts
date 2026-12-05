@@ -35,7 +35,7 @@ describe("首次价值04补缺 · 成员邀请产品路径", () => {
 
     expect(dialog).toContain('from "../lib/invite-member"');
     expect(dialog).toContain("const canInviteMembers = $derived(isWorkspaceAdmin())");
-    expect(dialog).toMatch(/\{#if canInviteMembers\}[\s\S]*?<form[\s\S]*?添加成员[\s\S]*?<\/form>[\s\S]*?\{:else\}\s*<[^>]*>仅工作区管理员可邀请协作者/);
+    expect(dialog).toMatch(/\{#if canInviteMembers\}[\s\S]*?<form[\s\S]*?copy\.addMember[\s\S]*?<\/form>[\s\S]*?\{:else\}\s*<[^>]*>\{copy\.adminOnly\}/);
     expect(dialog).toMatch(/\{\/if\}\s*<section class="members"/);
     // 403 等后端拒绝以 role=alert 展示
     expect(dialog).toMatch(/form\.error[\s\S]*?role="alert"/);
