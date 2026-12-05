@@ -9,9 +9,10 @@ import {
 } from "@surreal-ck/shared/delivery-order";
 import type { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
 import type { DeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
+import { atomicFile } from "../atomic-file";
 import type { CloudHost } from "./host";
 import { ApiError, json } from "./io";
-import { atomicFile, CloudOrderFiles, readPrivate } from "./local";
+import { CloudOrderFiles, readPrivate } from "./local";
 import { approvedInfrastructure, instanceType, outputSchema, planFor } from "./plan";
 import { apiFailure, CloudError, type CloudAdapters, type CloudResource, type CloudSession } from "./types";
 import type { CloudProvisioner } from "./tofu";

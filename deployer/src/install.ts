@@ -1,4 +1,5 @@
 import { dirname, join, resolve } from "node:path";
+import { atomicFile } from "./atomic-file";
 import { readBundle, type CloudBundleBinding } from "./bundle";
 import type { IdentityProvisioningAdapter } from "./identity";
 import type { LicenseIssuer } from "./license";
@@ -48,11 +49,12 @@ export async function deliver(input: {
   const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
 
   const orderDir = dirname(order.revokedPath);
-  const progressFile = Bun.file(join(orderDir, "progress.json"));
+  const progressPath = join(orderDir, "progress.json");
+  const progressFile = Bun.file(progressPath);
   const progress: Progress = await progressFile.exists() ? await progressFile.json() as Progress : { steps: {} };
   const checkpoint = async (step: string) => {
     progress.steps[step] = new Date().toISOString();
-    await Bun.write(join(orderDir, "progress.json"), JSON.stringify(progress));
+    await atomicFile(progressPath, JSON.stringify(progress));
   };
 
   const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit, signal });
