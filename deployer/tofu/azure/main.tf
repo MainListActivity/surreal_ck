@@ -132,11 +132,11 @@ resource "azapi_resource" "nic" {
 }
 
 resource "azapi_resource" "server" {
-  type      = "Microsoft.Compute/virtualMachines@2024-07-01"
-  name      = var.config.name
-  parent_id = local.group_id
-  location  = var.config.region
-  tags      = local.tags
+  type                 = "Microsoft.Compute/virtualMachines@2024-07-01"
+  name                 = var.config.name
+  parent_id            = local.group_id
+  location             = var.config.region
+  tags                 = local.tags
   ignore_null_property = true
   body = {
     zones = var.config.zone == "regional" ? null : [var.config.zone]
