@@ -9,9 +9,10 @@ import {
 } from "@surreal-ck/shared/delivery-order";
 import type { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
 import type { DeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
+import { atomicFile } from "../atomic-file";
 import type { CloudHost } from "./host";
 import { ApiError, json } from "./io";
-import { atomicFile, CloudOrderFiles, readPrivate } from "./local";
+import { CloudOrderFiles, readPrivate } from "./local";
 import { approvedInfrastructure, instanceType, outputSchema, planFor } from "./plan";
 import { apiFailure, CloudError, type CloudAdapters, type CloudResource, type CloudSession } from "./types";
 import type { CloudProvisioner } from "./tofu";
@@ -143,10 +144,11 @@ async function perform(options: Options, lease: DeliveryLease, signal: AbortSign
   const digest = await options.provisioner.digest(lease.cloud.provider);
   approvedInfrastructure(lease.cloud, plan, digest, options.productionCidr);
   if (lease.stage === "provisioning") {
+    if (provisioned) return { kind: "advance", resources: provisioned.output.resource_ids };
     const { publicKey } = await files.sshKey();
     const output = await options.provisioner.apply({
       order: files, cloud: lease.cloud, plan, publicKey, account: session, signal,
-      discovered: await session.inventory(provisioned?.output.resource_ids ?? []),
+      discovered: await session.inventory([]),
     });
     await atomicFile(receiptPath, JSON.stringify({ planHash, output }));
     return { kind: "advance", resources: output.resource_ids };
@@ -169,12 +171,13 @@ async function perform(options: Options, lease: DeliveryLease, signal: AbortSign
 }
 
 export function cloudWorker(options: Options) {
-  return async (claim?: Parameters<Options["control"]["claim"]>[0]): Promise<boolean> => {
+  return async (claim?: Parameters<Options["control"]["claim"]>[0], shutdown?: AbortSignal): Promise<boolean> => {
+    shutdown?.throwIfAborted();
     const next = await options.control.claim(claim);
     if (!next) return false;
     const lease = json(deliveryLease, next);
     const abort = new AbortController();
-    const { signal } = abort;
+    const signal = shutdown ? AbortSignal.any([abort.signal, shutdown]) : abort.signal;
     let renewing: Promise<void> | undefined;
     const renew = () => renewing ??= options.control.renew(lease.orderId, lease.leaseId)
       .then(ok => { if (!ok) abort.abort(); }, () => abort.abort())

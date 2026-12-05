@@ -5,8 +5,9 @@ import { z } from "zod";
 import { cloudOrderNames } from "@surreal-ck/shared/delivery-cloud-authorization";
 import { ORDER_TAG } from "@surreal-ck/shared/delivery-cloud-policy";
 import type { DeliveryPlan } from "@surreal-ck/shared/delivery-order";
+import { atomicFile } from "../atomic-file";
 import { audited, baseEnv, json, type CloudIO } from "./io";
-import { CloudOrderFiles, atomicFile, privateDirectory } from "./local";
+import { CloudOrderFiles, privateDirectory } from "./local";
 import { outputSchema } from "./plan";
 import { apiFailure, type Cloud, type CloudSession, type InventoryItem } from "./types";
 
