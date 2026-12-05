@@ -2,21 +2,22 @@ import type { PaddleClaimOutcome } from "@surreal-ck/shared/ops-legal-billing";
 import { RecordId, type DateTime, type StringRecordId, type SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
+import type { PaddleEnvironment } from "./paddle-api";
 import { hostedAnnualSnapshot, parsePaddleEvent } from "./paddle-store";
 
 type ClaimResult = PaddleClaimOutcome
   | "subscription_unavailable" | "transaction_unavailable" | "customer_mismatch" | "already_bound" | "target_unavailable";
 
 async function loadRecordedAnnualPayment(
-  db: Pick<SurrealSession, "query">, billing: RecordId, transactionId: string,
+  db: Pick<SurrealSession, "query">, environment: PaddleEnvironment, billing: RecordId, transactionId: string,
 ) {
   // 058 以前完成的交易没有投影字段，复用已通过验签的入账事件恢复付款事实。
   const [, events] = await db.query<[undefined, { occurred_at: DateTime }[]]>(`
     LET $projected = SELECT VALUE latest_event_id FROM ONLY $billing;
     SELECT event_id, event_type, notification_id, occurred_at, data FROM billing_event
-      WHERE $projected = NONE AND environment = "sandbox" AND event_type = "transaction.completed"
+      WHERE $projected = NONE AND environment = $environment AND event_type = "transaction.completed"
         AND data.id = $transactionId ORDER BY occurred_at ASC; /* redact */
-  `, { billing, transactionId }).collect();
+  `, { billing, transactionId, environment }).collect();
   for (const recorded of events) {
     const event = parsePaddleEvent({ ...recorded, occurred_at: recorded.occurred_at.toString() });
     const annual = event ? hostedAnnualSnapshot(event) : undefined;
@@ -25,16 +26,16 @@ async function loadRecordedAnnualPayment(
   return undefined;
 }
 
-export async function claimPaddleSandboxPurchase(db: Pick<SurrealSession, "query">, input: {
+export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, environment: PaddleEnvironment, input: {
   customerId: string;
   workspace: StringRecordId;
   billingAccount: StringRecordId;
   actorSubject: string;
 } & ({ subscriptionId: string; transactionId?: never } | { transactionId: string; subscriptionId?: never })): Promise<ClaimResult> {
   const billing = input.transactionId
-    ? new RecordId("billing_transaction", ["sandbox", input.transactionId])
-    : new RecordId("billing_subscription", ["sandbox", input.subscriptionId]);
-  const recordedAnnual = input.transactionId ? await loadRecordedAnnualPayment(db, billing, input.transactionId) : undefined;
+    ? new RecordId("billing_transaction", [environment, input.transactionId])
+    : new RecordId("billing_subscription", [environment, input.subscriptionId]);
+  const recordedAnnual = input.transactionId ? await loadRecordedAnnualPayment(db, environment, billing, input.transactionId) : undefined;
   const results = await db.query<(ClaimResult | undefined)[]>(`
     BEGIN TRANSACTION;
     LET $before = SELECT * FROM ONLY $billing;
@@ -64,7 +65,7 @@ export async function claimPaddleSandboxPurchase(db: Pick<SurrealSession, "query
         workspace: $workspace, billing_account: $billingAccount, customer_id: $customerId,
         claimed_by_subject: $actorSubject, claimed_at: time::now()
       };
-      LET $quotaState = fn::project_paddle_sandbox_quota($billing, $planRevision);
+      LET $quotaState = fn::project_paddle_quota($billing, $planRevision, false);
       UPDATE $billing SET quota_state = $quotaState RETURN NONE;
       IF !$annual {
         INSERT INTO ops_legal_billing_audit {

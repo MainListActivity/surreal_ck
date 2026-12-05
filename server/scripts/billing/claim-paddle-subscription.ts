@@ -1,9 +1,9 @@
 import { parseArgs } from "node:util";
 import { StringRecordId } from "surrealdb";
 import { z } from "zod";
-import { claimPaddleSandboxPurchase } from "../../src/billing/paddle-claim";
+import { paddleHostedEnvironment } from "../../src/billing/paddle-api";
+import { claimPaddlePurchase } from "../../src/billing/paddle-claim";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection } from "../../src/db/root-connection";
-import { env } from "../../src/env";
 
 const targetSchema = z.object({
   customer: z.string().regex(/^ctm_[a-z0-9]+$/u),
@@ -28,16 +28,17 @@ try {
     },
   });
   const { data } = inputSchema.safeParse(values);
+  const environment = paddleHostedEnvironment();
   if (!data) {
     console.error("请提供 --subscription 或 --transaction，以及 --customer、--workspace、--billing-account 与 --actor");
     process.exitCode = 1;
-  } else if (env.PADDLE_ENVIRONMENT !== "sandbox") {
-    console.error("认领命令需要 Paddle 沙箱环境");
+  } else if (!environment) {
+    console.error("认领命令需要 Paddle 沙箱或已启用自动开通路径的正式环境");
     process.exitCode = 1;
   } else {
     await initRootConnection();
     const db = await getRootDatabaseSession("_system");
-    const result = await claimPaddleSandboxPurchase(db, {
+    const result = await claimPaddlePurchase(db, environment, {
       ...(data.subscription !== undefined ? { subscriptionId: data.subscription } : { transactionId: data.transaction }),
       customerId: data.customer,
       workspace: new StringRecordId(data.workspace),

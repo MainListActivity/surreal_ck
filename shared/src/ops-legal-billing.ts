@@ -48,7 +48,10 @@ export type PendingPaddleSubscription = {
   planCode: string | null;
   seatQuantity: number | null;
   status: string;
-  quotaState: "pending_claim";
+  quotaState: "pending_claim" | "review_required";
+  reviewReason?: PaddleLiveReviewReason;
 };
+
+export type PaddleLiveReviewReason = "plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit";
 
 export type PaddleClaimOutcome = "claimed" | "blocked_by_assignment" | "review_required";

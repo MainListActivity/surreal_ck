@@ -12,11 +12,13 @@ import { QuotaReconciler } from "../quota/reconciler";
 import { MaterializationWorker } from "../quota/sweeps";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
+import type { OpsAlert } from "../ops-alert/ops-alert";
 import { createMemberRoutes } from "../routes/members";
 import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
 import { createMemberManager } from "../workspaces/member-manager";
-import { claimPaddleSandboxPurchase } from "./paddle-claim";
+import { claimPaddlePurchase } from "./paddle-claim";
+import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
 import { createPaddleEventStore } from "./paddle-store";
 import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
@@ -28,7 +30,11 @@ const db = new Surreal();
 const secret = "fixture-paddle-webhook";
 const persist = createPaddleEventStore(async () => db);
 const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
-const production = createPaddleWebhookRoutes({ environment: "production", secret, persist });
+const production = createPaddleWebhookRoutes({ environment: "production", secret, persist: createPaddleEventStore(async () => db, { liveAutoProvision: "off" }) });
+const liveAlerts: OpsAlert[] = [];
+const liveProduction = createPaddleWebhookRoutes({ environment: "production", secret, persist: createPaddleEventStore(async () => db, {
+  liveAutoProvision: "on", alert: async (alert) => { liveAlerts.push(alert); },
+}) });
 const queryClient = {
   async query<T = unknown>(sql: string, params?: Record<string, unknown>): Promise<T> {
     return await db.query(sql, params).collect() as T;
@@ -221,11 +227,11 @@ async function claimTarget(key: string, assignment?: "trial" | "manual") {
   return { workspace, billingAccount, customerId: "ctm_hosted", actorSubject: "operator:fixture" };
 }
 
-async function sandboxSnapshot(id: string) {
+async function subscriptionSnapshot(id: string, environment = "sandbox") {
   const [snapshot] = await db.query<[{
     status: string; quota_state?: string; seat_quantity?: number; hosted_price_code?: string; occurred_at: DateTime;
     quota_claim?: { workspace: RecordId; billing_account: RecordId; claimed_by_subject: string; customer_id: string };
-  }]>("SELECT * FROM ONLY $id;", { id: new RecordId("billing_subscription", ["sandbox", id]) }).collect();
+  }]>("SELECT * FROM ONLY $id;", { id: new RecordId("billing_subscription", [environment, id]) }).collect();
   return snapshot;
 }
 
@@ -257,13 +263,13 @@ localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不
   };
 
   expect((await deliver("evt_team_create", "subscription.created", hostedAt(1), initial)).status).toBe(200);
-  expect(await sandboxSnapshot(initial.id)).toMatchObject({ quota_state: "pending_claim", seat_quantity: 3 });
+  expect(await subscriptionSnapshot(initial.id)).toMatchObject({ quota_state: "pending_claim", seat_quantity: 3 });
   expect(await quotaItems(elsewhere.workspace)).toEqual([]);
   expect(await quotaItems(target.workspace)).toHaveLength(1);
-  expect(await claimPaddleSandboxPurchase(db, { ...claim, customerId: "ctm_wrong" })).toBe("customer_mismatch");
-  expect(await claimPaddleSandboxPurchase(db, claim)).toBe("claimed");
-  expect(await claimPaddleSandboxPurchase(db, claim)).toBe("claimed");
-  expect(await claimPaddleSandboxPurchase(db, { ...elsewhere, subscriptionId: initial.id })).toBe("already_bound");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...claim, customerId: "ctm_wrong" })).toBe("customer_mismatch");
+  expect(await claimPaddlePurchase(db, "sandbox", claim)).toBe("claimed");
+  expect(await claimPaddlePurchase(db, "sandbox", claim)).toBe("claimed");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...elsewhere, subscriptionId: initial.id })).toBe("already_bound");
   const items = await quotaItems(target.workspace);
   expect(items).toHaveLength(2);
   expect(items.find((item) => item.status === "ended")?.ended_reason).toBe("paddle_trial_conversion");
@@ -279,14 +285,14 @@ localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不
     WHEN $after.seat_quantity = 7 THEN { THROW "fixture item write failure"; };`).collect();
   try {
     expect((await sendUpgrade()).status).toBe(500);
-    expect(await sandboxSnapshot(initial.id)).toMatchObject({ seat_quantity: 3, occurred_at: new DateTime(hostedAt(1)) });
+    expect(await subscriptionSnapshot(initial.id)).toMatchObject({ seat_quantity: 3, occurred_at: new DateTime(hostedAt(1)) });
     const [events] = await db.query<[RecordId[]]>("SELECT VALUE id FROM billing_event WHERE event_id = 'evt_team_seats';").collect();
     expect(events).toEqual([]);
   } finally {
     await db.query("REMOVE EVENT paddle_fixture_item_failure ON TABLE quota_subscription_item;").collect();
   }
   expect((await sendUpgrade()).status).toBe(200);
-  expect(await sandboxSnapshot(initial.id)).toMatchObject({ hosted_price_code: "business_usd_monthly", seat_quantity: 7 });
+  expect(await subscriptionSnapshot(initial.id)).toMatchObject({ hosted_price_code: "business_usd_monthly", seat_quantity: 7 });
   expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({
     id: paid?.id, plan_revision: paid?.plan_revision, seat_quantity: 7, revision: 2,
   });
@@ -296,7 +302,7 @@ localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不
   expect((await deliver("evt_team_delayed", "subscription.updated", hostedAt(3), upgrade)).status).toBe(200);
   expect((await deliver("evt_team_same_time", "subscription.updated", hostedAt(4), upgrade)).status).toBe(200);
   expect((await deliver("evt_team_cancel", "subscription.updated", hostedAt(5), upgrade)).status).toBe(200);
-  expect(await sandboxSnapshot(initial.id)).toMatchObject({ status: "canceled", occurred_at: new DateTime(hostedAt(4)), quota_state: "claimed" });
+  expect(await subscriptionSnapshot(initial.id)).toMatchObject({ status: "canceled", occurred_at: new DateTime(hostedAt(4)), quota_state: "claimed" });
   const ended = await quotaItems(target.workspace);
   expect(ended).toHaveLength(2);
   expect(ended.every((item) => item.status === "ended")).toBe(true);
@@ -309,12 +315,12 @@ localTest("手工分配优先，结账提示和正式环境不能提供沙箱资
   const active = hostedData("sub_manual", 3);
   const wrongPrice = { ...active, items: [{ ...active.items[0], recurring: false }] };
   expect((await deliver("evt_untrusted_price", "subscription.created", hostedAt(20), wrongPrice)).status).toBe(200);
-  expect(await sandboxSnapshot(active.id)).toMatchObject({ quota_state: "pending_claim" });
-  expect(await claimPaddleSandboxPurchase(db, { ...target, subscriptionId: active.id })).toBe("subscription_unavailable");
+  expect(await subscriptionSnapshot(active.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("subscription_unavailable");
   expect((await deliver("evt_production", "subscription.updated", hostedAt(21), active, "ntf_production", production)).status).toBe(200);
-  expect(await claimPaddleSandboxPurchase(db, { ...target, subscriptionId: active.id })).toBe("subscription_unavailable");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("subscription_unavailable");
   expect((await deliver("evt_manual_sandbox", "subscription.updated", hostedAt(22), active)).status).toBe(200);
-  expect(await claimPaddleSandboxPurchase(db, { ...target, subscriptionId: active.id })).toBe("blocked_by_assignment");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("blocked_by_assignment");
   expect((await deliver("evt_manual_cancel", "subscription.canceled", hostedAt(23), { ...active, status: "canceled" })).status).toBe(200);
   const items = await quotaItems(target.workspace);
   expect(items).toHaveLength(1);
@@ -363,14 +369,19 @@ const requireCheckoutUser = (): MiddlewareHandler<AppBindings> => async (c, next
   });
   await next();
 };
-const checkoutApi = createPaddleCheckoutRoutes(createPaddleCheckoutService({
-  enabled: true,
-  getDb: async () => db,
-  resolveCustomer: async (email) => {
-    expect(email).toBe(checkoutEmail);
-    return checkoutCustomer;
-  },
-}), requireCheckoutUser).onError(handleError);
+function checkoutRoutes(environment: PaddleEnvironment | undefined) {
+  return createPaddleCheckoutRoutes(createPaddleCheckoutService({
+    environment,
+    enabled: environment !== undefined,
+    getDb: async () => db,
+    resolveCustomer: async (email) => {
+      expect(email).toBe(checkoutEmail);
+      return checkoutCustomer;
+    },
+  }), requireCheckoutUser).onError(handleError);
+}
+const checkoutApi = checkoutRoutes(paddleHostedEnvironment("sandbox", "off"));
+const liveCheckoutApi = checkoutRoutes(paddleHostedEnvironment("production", "on"));
 
 async function checkoutTarget(key: string, trial = false) {
   const target = await claimTarget(key, trial ? "trial" : undefined);
@@ -383,11 +394,11 @@ async function checkoutTarget(key: string, trial = false) {
   return { ...target, customerId: checkoutCustomer };
 }
 
-const issueCheckout = (slug: string, headers?: Record<string, string>) =>
-  checkoutApi.request(`/api/workspaces/${slug}/billing/checkout`, { method: "POST", headers });
+const issueCheckout = (slug: string, headers?: Record<string, string>, api = checkoutApi) =>
+  api.request(`/api/workspaces/${slug}/billing/checkout`, { method: "POST", headers });
 
-async function checkoutToken(slug: string) {
-  const response = await issueCheckout(slug);
+async function checkoutToken(slug: string, api = checkoutApi) {
+  const response = await issueCheckout(slug, undefined, api);
   expect(response.status).toBe(201);
   expect(response.headers.get("cache-control")).toBe("no-store");
   const { checkoutUrl } = await response.json() as { checkoutUrl: string };
@@ -395,6 +406,7 @@ async function checkoutToken(slug: string) {
   expect(url.origin + url.pathname + url.search).toBe("https://www.maplayer.top/pricing/");
   const params = new URLSearchParams(url.hash.slice(1));
   expect(params.get("customer_id")).toBe(checkoutCustomer);
+  expect(params.get("paddle_environment")).toBe(api === liveCheckoutApi ? "production" : null);
   expect(Date.parse(params.get("expires_at") ?? "") - Date.now()).toBeGreaterThan(29 * 60_000);
   await Bun.sleep(3);
   return params.get("workspace_checkout")!;
@@ -429,7 +441,7 @@ localTest("自助签发校验工作区与计费权限，签名通知只绑定签
   expect((await deliver("evt_self_wrong_customer", "subscription.created", signedAt, {
     ...data, id: "sub_wrong_customer", customer_id: "ctm_another",
   })).status).toBe(200);
-  expect(await sandboxSnapshot("sub_wrong_customer")).toMatchObject({ quota_state: "pending_claim" });
+  expect(await subscriptionSnapshot("sub_wrong_customer")).toMatchObject({ quota_state: "pending_claim" });
 
   await db.query(`DEFINE EVENT paddle_self_claim_failure ON TABLE quota_subscription_item
     WHEN $after.workspace = workspace:self_claim AND $after.seat_quantity = 4
@@ -446,7 +458,7 @@ localTest("自助签发校验工作区与计费权限，签名通知只绑定签
   expect((await deliver("evt_self_claim", "subscription.created", signedAt, {
     ...data, custom_data: { ...data.custom_data, workspace_id: String(elsewhere.workspace) },
   })).status).toBe(200);
-  const bound = await sandboxSnapshot(data.id);
+  const bound = await subscriptionSnapshot(data.id);
   expect(bound).toMatchObject({ quota_state: "claimed", quota_claim: {
     claimed_by_subject: checkoutSubject, customer_id: checkoutCustomer,
   } });
@@ -457,7 +469,7 @@ localTest("自助签发校验工作区与计费权限，签名通知只绑定签
 
   expect((await deliver("evt_self_claim", "subscription.created", signedAt, data)).status).toBe(200);
   expect((await deliver("evt_self_replay", "subscription.created", iso(Date.now()), { ...data, id: "sub_replay" })).status).toBe(200);
-  expect(await sandboxSnapshot("sub_replay")).toMatchObject({ quota_state: "pending_claim" });
+  expect(await subscriptionSnapshot("sub_replay")).toMatchObject({ quota_state: "pending_claim" });
   const [stored] = await db.query<[Record<string, unknown>[]]>(
     'SELECT VALUE data.custom_data FROM billing_event WHERE event_id IN ["evt_self_claim", "evt_self_replay"];',
   ).collect();
@@ -472,13 +484,13 @@ localTest("过期与撤权的凭证转待认领，并发兑换同一凭证只允
   await db.query("UPDATE $id SET expires_at = time::now() - 1s;", { id: paddleCheckoutClaimId(expired) }).collect();
   const stale = hostedCheckoutData("sub_expired_claim", 3, expired);
   expect((await deliver("evt_expired_claim", "subscription.created", iso(Date.now()), stale)).status).toBe(200);
-  expect(await sandboxSnapshot(stale.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect(await subscriptionSnapshot(stale.id)).toMatchObject({ quota_state: "pending_claim" });
 
   const revoked = await checkoutToken("self_lifecycle");
   await db.query('UPDATE user_workspace_index SET role = "participant" WHERE workspace = $workspace;', target).collect();
   const abandoned = hostedCheckoutData("sub_revoked_claim", 3, revoked);
   expect((await deliver("evt_revoked_claim", "subscription.created", iso(Date.now()), abandoned)).status).toBe(200);
-  expect(await sandboxSnapshot(abandoned.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect(await subscriptionSnapshot(abandoned.id)).toMatchObject({ quota_state: "pending_claim" });
   expect(await quotaItems(target.workspace)).toEqual([]);
   await db.query('UPDATE user_workspace_index SET role = "admin" WHERE workspace = $workspace;', target).collect();
 
@@ -489,7 +501,7 @@ localTest("过期与撤权的凭证转待认领，并发兑换同一凭证只允
   )));
   expect(responses.map((response) => response.status)).toEqual([200, 200]);
   const statuses = await Promise.all(["a", "b"].map(async (suffix) =>
-    (await sandboxSnapshot(`sub_self_concurrent_${suffix}`)).quota_state));
+    (await subscriptionSnapshot(`sub_self_concurrent_${suffix}`)).quota_state));
   expect(statuses.sort()).toEqual(["claimed", "pending_claim"]);
   expect(await quotaItems(target.workspace)).toHaveLength(1);
 });
@@ -571,9 +583,9 @@ localTest("无凭证的 CNY 年付保留运营认领，目录价格、数量与�
 
   const data = annualPayment("txn_cny_ops", 3);
   expect((await deliver("evt_cny_ops", "transaction.completed", now, data)).status).toBe(200);
-  expect(await claimPaddleSandboxPurchase(db, { ...target, transactionId: data.id, customerId: "ctm_wrong" })).toBe("customer_mismatch");
-  expect(await claimPaddleSandboxPurchase(db, { ...target, transactionId: data.id })).toBe("claimed");
-  expect(await claimPaddleSandboxPurchase(db, { ...target, transactionId: data.id })).toBe("claimed");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, transactionId: data.id, customerId: "ctm_wrong" })).toBe("customer_mismatch");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, transactionId: data.id })).toBe("claimed");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, transactionId: data.id })).toBe("claimed");
   expect(await quotaItems(target.workspace)).toMatchObject([{ seat_quantity: 3, revision: 1 }]);
 });
 
@@ -589,7 +601,7 @@ localTest("运营认领 058 前的 CNY 通知沿用原付款日期，闰日年�
       environment: "sandbox", occurred_at: $at, data: $data
     };
   `, { billing, data: transaction, at: new DateTime("2024-02-29T13:00:00.000123Z") }).collect();
-  expect(await claimPaddleSandboxPurchase(db, { ...target, transactionId: transaction.id })).toBe("claimed");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, transactionId: transaction.id })).toBe("claimed");
   expect(await quotaItems(target.workspace)).toEqual([]);
   const [snapshot] = await db.query<[unknown]>("SELECT * FROM ONLY $billing;", { billing }).collect();
   expect(snapshot).toMatchObject({
@@ -672,7 +684,7 @@ localTest("欠费保留原席位和首次宽限截止时间，退款仅入账，
   const target = await claimTarget("paddle_grace");
   const active = hostedData("sub_grace", 3);
   expect((await deliver("evt_grace_create", "subscription.created", hostedAt(10), active)).status).toBe(200);
-  expect(await claimPaddleSandboxPurchase(db, { ...target, subscriptionId: active.id })).toBe("claimed");
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
   const overdue = { ...hostedData(active.id, 9), status: "past_due" };
   expect((await deliver("evt_grace_first", "subscription.past_due", hostedAt(11), overdue)).status).toBe(200);
   expect((await deliver("evt_grace_update", "subscription.updated", hostedAt(12), overdue)).status).toBe(200);
@@ -705,4 +717,183 @@ localTest("欠费保留原席位和首次宽限截止时间，退款仅入账，
   expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: "paused" }]);
   expect((await deliver("evt_grace_resumed", "subscription.resumed", hostedAt(16), active)).status).toBe(200);
   expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ seat_quantity: 3 });
+});
+
+const capturedTotals = (currency: "CNY" | "USD", subtotal: number, tax: number) => ({
+  currency_code: currency, subtotal: String(subtotal), tax: String(tax),
+  total: String(subtotal + tax), grand_total: String(subtotal + tax), discount: "0", credit: "0", balance: "0",
+});
+
+function liveAnnualPayment(id: string, token: string) {
+  const data = annualPayment(id, 3, token);
+  const price = data.items[0]!.price;
+  return {
+    ...data, items: [{ quantity: 3, price: { ...price, unit_price: { ...price.unit_price, amount: "168000" }, tax_mode: "internal" } }],
+    details: { totals: capturedTotals("CNY", 490_000, 14_000) },
+  };
+}
+
+function sendLiveAnnual(data: ReturnType<typeof liveAnnualPayment>, suffix = "", target = liveProduction) {
+  const eventId = `evt_${data.id}${suffix}`;
+  return deliver(eventId, "transaction.completed", iso(Date.now()), data, `ntf_${eventId}`, target);
+}
+
+async function liveTransactionSnapshot(transactionId: string) {
+  const [snapshot] = await db.query<[{ status: string; quota_state?: string; auto_review_reason?: string; latest_event_id?: string }]>(
+    "SELECT * FROM ONLY $id;", { id: new RecordId("billing_transaction", ["production", transactionId]) },
+  ).collect();
+  return snapshot;
+}
+
+async function consumedClaim(token: string) {
+  const [consumed] = await db.query<[RecordId | undefined]>(
+    "SELECT VALUE consumed_by FROM ONLY $id;", { id: paddleCheckoutClaimId(token) },
+  ).collect();
+  return consumed;
+}
+
+localTest("正式开关关闭只入账，开启后年付可认领，重放和重复完成通知只授予一次", async () => {
+  const key = "live_annual";
+  const target = await checkoutTarget(key, true);
+  const disabledCheckout = checkoutRoutes(paddleHostedEnvironment("production", "off"));
+  expect((await issueCheckout(key, undefined, disabledCheckout)).status).toBe(503);
+  const token = await checkoutToken(key, liveCheckoutApi);
+  const off = liveAnnualPayment("txn_live_disabled", token);
+  expect((await sendLiveAnnual(off, "", production)).status).toBe(200);
+  expect(await liveTransactionSnapshot(off.id)).toMatchObject({ status: "completed" });
+  expect((await liveTransactionSnapshot(off.id)).quota_state).toBeUndefined();
+  expect(await consumedClaim(token)).toBeUndefined();
+  expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active", plan_revision: new RecordId("quota_plan_revision", "trial_v4") }]);
+
+  const paid = liveAnnualPayment("txn_live_annual", token);
+  expect((await sendLiveAnnual(paid)).status).toBe(200);
+  const items = await quotaItems(target.workspace);
+  expect(items.find((item) => item.status === "active")).toMatchObject({ seat_quantity: 3, revision: 1 });
+  expect(String(await consumedClaim(token))).toBe(String(new RecordId("billing_transaction", ["production", paid.id])));
+  expect((await sendLiveAnnual(paid)).status).toBe(200);
+  expect((await sendLiveAnnual(paid, "_repeat")).status).toBe(200);
+  expect(await liveTransactionSnapshot(paid.id)).toMatchObject({ quota_state: "claimed", latest_event_id: `evt_${paid.id}` });
+  expect(await quotaItems(target.workspace)).toEqual(items);
+  expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === paid.id)).toEqual([]);
+});
+
+localTest("开启正式托管开通后，私有云 CNY 续费仍进入原订单的签发队列", async () => {
+  const orderId = `txn_${"a".repeat(26)}`;
+  const renewalId = `txn_${"b".repeat(26)}`;
+  const customerId = `ctm_${"c".repeat(26)}`;
+  const sendPayment = (id: string, plan: string, date: string, binding: Record<string, string> = {}) => deliver(
+    `evt_${id}`, "transaction.completed", date, {
+      id, status: "completed", customer_id: customerId, currency_code: "CNY", subscription_id: null, origin: "api",
+      items: [{ quantity: 1, price: {
+        type: "standard", unit_price: { currency_code: "CNY" }, billing_cycle: null, custom_data: { plan_code: plan },
+      } }],
+      custom_data: { plan_code: plan, ...binding },
+    }, undefined, liveProduction,
+  );
+  expect((await sendPayment(orderId, "pc_license_cny", "2025-12-30T00:00:00Z")).status).toBe(200);
+  expect((await sendPayment(renewalId, "pc_support_cny_once", "2026-12-24T00:00:00Z", {
+    delivery_order_id: orderId,
+  })).status).toBe(200);
+
+  const [renewal] = await db.query<[{ status: string; order: RecordId } | undefined]>(
+    "SELECT status, order FROM ONLY $id;", { id: new RecordId("delivery_license_renewal", ["production", renewalId]) },
+  ).collect();
+  expect(renewal).toEqual({ status: "pending", order: new RecordId("delivery_order", ["production", orderId]) });
+  expect((await liveTransactionSnapshot(renewalId)).quota_state).toBeUndefined();
+  expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === renewalId)).toEqual([]);
+});
+
+localTest("金额、币种或套餐不一致进入人工复核，后到通知和重放不消费凭证或重复告警", async () => {
+  const key = "live_mismatch";
+  const target = await checkoutTarget(key, true);
+  const token = await checkoutToken(key, liveCheckoutApi);
+  const invalid = [
+    (payment: ReturnType<typeof liveAnnualPayment>) => ({ ...payment, details: { totals: capturedTotals("CNY", 400, 100) } }),
+    (payment: ReturnType<typeof liveAnnualPayment>) => ({ ...payment, currency_code: "USD" }),
+    (payment: ReturnType<typeof liveAnnualPayment>) => ({ ...payment, custom_data: { ...payment.custom_data, plan_code: "business_cny_annual_once" } }),
+  ];
+  for (const [index, reason] of ["amount_mismatch", "currency_mismatch", "plan_mismatch"].entries()) {
+    const paid = liveAnnualPayment(`txn_live_invalid${index}`, token);
+    const bad = invalid[index]!(paid);
+    expect((await sendLiveAnnual(bad)).status).toBe(200);
+    expect((await sendLiveAnnual(bad)).status).toBe(200);
+    expect((await sendLiveAnnual(paid, "_later")).status).toBe(200);
+    expect(await liveTransactionSnapshot(paid.id)).toMatchObject({ quota_state: "review_required", auto_review_reason: reason });
+    expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === paid.id)).toEqual([{
+      key: `paddle-live-review:${paid.id}`,
+      severity: "warning", title: "Paddle 正式环境自动开通需要人工复核",
+      detail: { purchaseId: paid.id, eventId: `evt_${paid.id}`, reason },
+    }]);
+  }
+  expect(await consumedClaim(token)).toBeUndefined();
+  expect(await quotaItems(target.workspace)).toHaveLength(1);
+});
+
+localTest("正式循环订阅以首笔完成付款开通，支持两种到达顺序和并发通知", async () => {
+  for (const order of ["subscription_first", "payment_first", "concurrent"]) {
+    const target = await checkoutTarget(`live_${order}`, true);
+    const token = await checkoutToken(`live_${order}`, liveCheckoutApi);
+    const subscription = hostedCheckoutData(`sub_live_${order}`, 4, token);
+    const transactionId = `txn_live${order.replaceAll("_", "")}`;
+    const price = {
+      ...subscription.items[0]!.price, unit_price: { currency_code: "USD", amount: "4900" }, tax_mode: "external",
+    };
+    const items = [{ price, quantity: 4, recurring: true }];
+    const created = { ...subscription, items, transaction_id: transactionId };
+    const completed = {
+      ...subscription, items, id: transactionId, subscription_id: subscription.id, status: "completed",
+      details: { totals: capturedTotals("USD", 19_600, 800) },
+    };
+    const occurred = Date.now();
+    const sendSubscription = () => deliver(`evt_${subscription.id}`, "subscription.created", iso(occurred), created, undefined, liveProduction);
+    const sendPayment = () => deliver(`evt_${transactionId}`, "transaction.completed", iso(occurred + 1), completed, undefined, liveProduction);
+    if (order === "concurrent") {
+      expect((await Promise.all([sendSubscription(), sendPayment()])).map((response) => response.status)).toEqual([200, 200]);
+    } else {
+      const [first, second] = order === "payment_first" ? [sendPayment, sendSubscription] : [sendSubscription, sendPayment];
+      expect((await first()).status).toBe(200);
+      expect(await consumedClaim(token)).toBeUndefined();
+      expect((await second()).status).toBe(200);
+    }
+    expect(await subscriptionSnapshot(subscription.id, "production")).toMatchObject({ quota_state: "claimed", seat_quantity: 4 });
+    const itemsAfter = await quotaItems(target.workspace);
+    expect(itemsAfter).toHaveLength(2);
+    expect(itemsAfter.find((item) => item.status === "active")).toMatchObject({ seat_quantity: 4, revision: 1 });
+    const [source] = await db.query<[{ provider: string }]>("SELECT * FROM ONLY $id;", {
+      id: new RecordId("quota_subscription", ["paddle", "production", subscription.id]),
+    }).collect();
+    expect(source.provider).toBe("paddle:production");
+    expect((await sendSubscription()).status).toBe(200);
+    expect((await sendPayment()).status).toBe(200);
+    expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ revision: 1 });
+  }
+});
+
+localTest("同一计费账户跨工作区并发首开只成功一单，24 小时后可开通新订单", async () => {
+  const first = await checkoutTarget("live_limit_a", true);
+  const second = await checkoutTarget("live_limit_b", true);
+  const third = await checkoutTarget("live_limit_c", true);
+  for (const target of [second, third]) {
+    await db.query(`
+      LET $trial = SELECT VALUE subscription FROM ONLY quota_subscription_item WHERE active_workspace = $workspace LIMIT 1;
+      UPDATE $trial SET billing_account = $account;
+    `, { workspace: target.workspace, account: first.billingAccount }).collect();
+  }
+  const [tokenA, tokenB, tokenC] = await Promise.all(["a", "b", "c"].map((suffix) => checkoutToken(`live_limit_${suffix}`, liveCheckoutApi)));
+  const paidA = liveAnnualPayment("txn_livelimita", tokenA!);
+  const paidB = liveAnnualPayment("txn_livelimitb", tokenB!);
+  expect((await Promise.all([sendLiveAnnual(paidA), sendLiveAnnual(paidB)])).map((response) => response.status)).toEqual([200, 200]);
+  const states = await Promise.all([paidA, paidB].map((paid) => liveTransactionSnapshot(paid.id)));
+  expect(states.map((state) => state.quota_state).sort()).toEqual(["claimed", "review_required"]);
+  const blocked = states[0]?.quota_state === "review_required" ? paidA : paidB;
+  expect(await liveTransactionSnapshot(blocked.id)).toMatchObject({ auto_review_reason: "account_limit" });
+  expect(await consumedClaim(blocked.custom_data.workspace_claim_token!)).toBeUndefined();
+  expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === blocked.id)).toHaveLength(1);
+
+  await db.query("UPDATE $account SET paddle_live_granted_at = time::now() - 24h;", { account: first.billingAccount }).collect();
+  expect((await sendLiveAnnual(blocked, "_repeat")).status).toBe(200);
+  expect((await liveTransactionSnapshot(blocked.id)).quota_state).toBe("review_required");
+  const next = liveAnnualPayment("txn_livelimitc", tokenC!);
+  expect((await sendLiveAnnual(next)).status).toBe(200);
+  expect(await liveTransactionSnapshot(next.id)).toMatchObject({ quota_state: "claimed" });
 });

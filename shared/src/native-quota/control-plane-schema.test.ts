@@ -113,6 +113,8 @@ describe("_system native quota control-plane schema", () => {
       60,
       // 061：私有云许可证续费绑定、签发和 CNY 提醒。
       61,
+      // 062：正式 Paddle 首次开通校验和自动授予记录。
+      62,
     ]);
   });
 

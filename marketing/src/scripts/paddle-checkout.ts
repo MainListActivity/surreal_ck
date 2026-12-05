@@ -108,8 +108,8 @@ export function wirePaddleCheckout() {
   const claim = readWorkspaceCheckout(window.location.hash, Date.now());
   const paymentLink = readPaddlePaymentLink(window.location.search);
   if (paymentLink && claim.kind === "public") {
-    const sandbox = document.querySelector<HTMLElement>("[data-paddle-token]");
-    if (sandbox) sandbox.hidden = true;
+    const catalog = document.querySelector<HTMLElement>("[data-paddle-token]");
+    if (catalog) catalog.hidden = true;
     wirePaymentLink(paymentLink);
     return;
   }
@@ -126,16 +126,18 @@ export function wirePaddleCheckout() {
 
   const root = document.querySelector<HTMLElement>("[data-paddle-token]");
   const token = root?.dataset.paddleToken;
+  const environment = root?.dataset.paddleEnvironment;
   if (claim.kind === "invalid") {
     if (root) root.hidden = true;
     showWorkspaceStatus("This workspace checkout link has expired or is invalid. Start again from workspace settings.");
     return;
   }
-  if (claim.kind === "workspace" && (!root || !token)) {
+  if (claim.kind === "workspace" && (!root || !token || claim.environment !== environment)) {
     showWorkspaceStatus("Workspace checkout is unavailable. Return to workspace settings to try again later.");
     return;
   }
   if (!root || !token) return;
+  if (environment === "production" && claim.kind === "public") return;
 
   const siteRegion = document.documentElement.dataset.siteRegion;
   const region = isRegionId(siteRegion) ? siteRegion : "intl";
@@ -155,6 +157,7 @@ export function wirePaddleCheckout() {
       return;
     }
     seatControl.hidden = false;
+    root.hidden = false;
     showWorkspaceStatus("This checkout links the purchase to the workspace you selected. Complete payment within 30 minutes of starting the upgrade.");
   }
   if (!panel || !consent || !status) return;

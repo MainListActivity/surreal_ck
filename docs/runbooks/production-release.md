@@ -89,11 +89,21 @@ Variables（2026-10-19 只读核对，前端 12 项全部存在，核对方法�
 
 ### 服务端环境变量：运营告警出口 `ORIGIN_ENV_OPS_ALERT_*`
 
-server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-alert/`）按 key 限流（`ORIGIN_ENV_OPS_ALERT_DEDUPE_MINUTES`，默认 30 分钟），出口前统一脱敏（敏感字段名的值替换）与限长（key/title ≤200 字符、detail ≤4KB），再发往全部已配置出口。接入点：Paddle webhook 连续失败、Paddle 对账发现本地缺少事件。
+server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-alert/`）按 key 限流（`ORIGIN_ENV_OPS_ALERT_DEDUPE_MINUTES`，默认 30 分钟），出口前统一脱敏（敏感字段名的值替换）与限长（key/title ≤200 字符、detail ≤4KB），再发往全部已配置出口。Paddle webhook 连续失败、对账发现本地缺少事件及正式自动开通转复核时使用此出口。
 
 - **默认出口：公司系统**。`ORIGIN_ENV_OPS_ALERT_COMPANY_URL`（公司库 http(s) 地址，调用 `/rpc`）与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY`（`ops_alert_writer` 写入密钥，≥16 字符）须一起配置；可选 `ORIGIN_ENV_OPS_ALERT_COMPANY_NS` / `_DB` / `_ACCESS`（默认 `company` / `main` / `ops_alert_writer`）。server 以该 RECORD access 登录 company/main，只调用 `fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)`；去重、计数与转 incident 任务由公司系统（surreal-ck-operations）负责。写入身份与密钥由老板在公司库开通。
 - **可选第二出口：webhook**。`ORIGIN_ENV_OPS_ALERT_WEBHOOK_URL`（http(s)）与可选 `ORIGIN_ENV_OPS_ALERT_WEBHOOK_SECRET`（≥16 字符）；报文 `POST` JSON `{ key, severity, title, detail, source, occurred_at }`，配置密钥时附 `X-Ops-Alert-Signature: t=<unix 秒>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`。
 - **未配置 / 失败**：全部未配置（含空值）时不外发，只保留现有日志。出口之间互不影响；失败只记 `[ops-alert] 告警发送失败`（含出口名与原因，不含 URL、密钥、令牌），不影响业务请求与后台循环。凭证只进 `server.env`，不进日志与前端。主机侧备份失败通知见 [异地备份手册](surrealdb-offsite-backup.md#失败通知)。
+
+### Paddle 托管工作区正式开通
+
+1. 核对正式目录、营销站价格映射、`subscription.created` 和 `transaction.completed` 的通知目标，以及 API key 的 `customer.read`、`customer.write` 权限。确认 `ORIGIN_ENV_OPS_ALERT_COMPANY_URL` 与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY` 已配置，值班流程可收到 `route:incident` 任务。按[正式收款切换清单](../../.scratch/pricing/PADDLE-LIVE-CUTOVER.md)取得上线批准。
+2. 在 GitHub `production` Environment 设 variable `ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION=on`。同一次发布把开关写入 origin 的 `server.env`，并开放营销站从工作区发起的正式托管结账。变量接受 `on` 或 `off`，缺省为 `off`。`PADDLE_ENVIRONMENT=production` 时生效。验收时从工作区发起结账，核对付款事件、`quota_state=claimed`、目标工作区席位与配额刷新。
+3. `paddle-live-review:<订阅或交易 ID>` 告警为 `warning`。用告警中的订单 ID 和事件 ID 对照 Paddle 后台与 `_system.billing_event`，确认实收金额和币种、目录与席位、折扣或抵扣、付款方、工作区管理员和计费账户。USD 循环订阅还需核对订阅创建事件指向的首笔完成交易。`account_limit` 表示该账户在过去 24 小时已有一次成功的首次自动授予。核对同账户的两笔付款和对应工作区后再批准。
+4. 核对通过后，持 `billing.paddle.claim` 的真人运营人员在「留存与计费」处理 `review_required` 订阅。CNY 一次性交易由获批运营按 [Paddle ADR 的认领命令](../adr/paddle-hosted-workspace-quota.md#运营认领)以 `--transaction` 处理。已完成付款快照缺少可认领的目录事实时，先记录复核结论，再通过常规 `subscription_upsert` 审计流程处理确认有效的付款。运营认领后核对席位及配额结果，记录处理回执并关闭 incident。
+5. 公司告警出口失败时，可按当前环境在订阅队列及 `_system.billing_transaction` 中检查 `quota_state=review_required` 和 `auto_review_reason`。Paddle 重放同一 `event_id` 保持幂等。待复核订单在 24 小时窗口过去后继续由运营核定。
+
+需要暂停正式自动开通时，将变量设为 `off` 并走常规发布。正式通知恢复只入账，已有认领记录与本地权益截止时间继续保留。停用期间由运营根据已入账通知处理续费、取消和新付款的分配。
 
 ## 手动重发
 

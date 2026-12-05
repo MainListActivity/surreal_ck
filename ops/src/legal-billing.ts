@@ -1,6 +1,6 @@
 import type {
   HostedRetentionPreview, HostedRetentionWorkspace, OpsPage, OpsTarget,
-  PaddleClaimOutcome, PendingPaddleSubscription, PrivacyRequestView,
+  PaddleClaimOutcome, PaddleLiveReviewReason, PendingPaddleSubscription, PrivacyRequestView,
 } from "@surreal-ck/shared/ops-legal-billing";
 import { escapeHtml } from "./html";
 
@@ -20,6 +20,13 @@ const claimOutcomes: Record<PaddleClaimOutcome, string> = {
   claimed: "认领已登记。配额状态请在工作区详情查看。",
   blocked_by_assignment: "已绑定，现有分配优先。请核对工作区当前订阅。",
   review_required: "已绑定，需核对 Paddle 订阅状态与计费期。",
+};
+const paddleReviewReasons: Record<PaddleLiveReviewReason, string> = {
+  plan_mismatch: "套餐与目录不符",
+  currency_mismatch: "币种与目录不符",
+  amount_mismatch: "金额与目录不符",
+  payment_mismatch: "首笔付款与订阅不一致",
+  account_limit: "计费账户已达到 24 小时自动开通上限",
 };
 
 function options(labels: Record<string, string>): string {
@@ -111,8 +118,8 @@ export function legalBillingMarkup(): string {
     </section>
 
     <section class="panel ops-legal-panel" aria-labelledby="paddle-title">
-      <div class="panel-heading"><h2 id="paddle-title">Paddle 待认领订阅</h2><button id="paddle-refresh" type="button" class="ghost">刷新</button></div>
-      <p class="status muted" id="paddle-status" role="status">登录后加载沙箱待认领订阅。</p>
+      <div class="panel-heading"><h2 id="paddle-title">Paddle 待认领与复核订阅</h2><button id="paddle-refresh" type="button" class="ghost">刷新</button></div>
+      <p class="status muted" id="paddle-status" role="status">登录后加载待认领与复核订阅。</p>
       <div id="paddle-content" hidden>
         <div class="ops-table-scroll" id="paddle-queue"></div>
         <button id="paddle-more" type="button" class="ghost more-button" hidden>加载更多订阅</button>
@@ -416,10 +423,13 @@ function setupPaddle(root: HTMLElement, api: OpsApi) {
   const workspace = targetPicker(root, "paddle-workspace", (query) => findTarget("workspace", query), resetConfirmation);
   const account = targetPicker(root, "paddle-account", (query) => findTarget("billing_account", query), resetConfirmation);
   const load = pagedQueue(root, "paddle", (offset) => api<OpsPage<PendingPaddleSubscription>>(`/ops/paddle/pending-claims?offset=${offset}`), (items) => {
-    queue.innerHTML = items.length ? table(["订阅 ID", "客户 ID", "套餐", "席位", "状态", "操作"], items.map((item, index) =>
-      `<tr><td><code>${escapeHtml(item.subscriptionId)}</code></td><td><code>${escapeHtml(item.customerId ?? "—")}</code></td>
+    queue.innerHTML = items.length ? table(["订阅 ID", "客户 ID", "套餐", "席位", "状态", "操作"], items.map((item, index) => {
+      const state = item.quotaState === "review_required"
+        ? `待复核${item.reviewReason ? `（${paddleReviewReasons[item.reviewReason]}）` : ""}` : "待认领";
+      return `<tr><td><code>${escapeHtml(item.subscriptionId)}</code></td><td><code>${escapeHtml(item.customerId ?? "—")}</code></td>
       <td>${escapeHtml(item.planCode ?? "待核对")}</td><td>${escapeHtml(item.seatQuantity ?? "—")}</td>
-      <td>${escapeHtml(item.status)} · 待认领</td><td>${item.customerId && item.planCode ? `<button type="button" class="ghost" data-claim="${index}">认领</button>` : "资料待核对"}</td></tr>`).join("")) : "";
+      <td>${escapeHtml(item.status)} · ${escapeHtml(state)}</td><td>${item.customerId && item.planCode ? `<button type="button" class="ghost" data-claim="${index}">认领</button>` : "资料待核对"}</td></tr>`;
+    }).join("")) : "";
     if (subscription && !items.some((item) => item.subscriptionId === subscription?.subscriptionId)) {
       subscription = undefined;
       selection.hidden = true;

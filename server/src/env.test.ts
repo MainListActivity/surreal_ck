@@ -46,6 +46,27 @@ describe("loadEnv Paddle Billing", () => {
     }).PADDLE_ENVIRONMENT).toBe("production");
   });
 
+  test("正式自动开通默认关闭，显式开启时需要公司告警出口", () => {
+    const live = { ...requiredEnv, ...sandbox, PADDLE_ENVIRONMENT: "production", PADDLE_API_KEY: "pdl_live_apikey_fixture" };
+    expect(loadEnv(live).PADDLE_LIVE_AUTO_PROVISION).toBe("off");
+    expect(loadEnv({ ...live, PADDLE_LIVE_AUTO_PROVISION: "off" }).PADDLE_LIVE_AUTO_PROVISION).toBe("off");
+    expect(loadEnv({ ...live, PADDLE_LIVE_AUTO_PROVISION: "" }).PADDLE_LIVE_AUTO_PROVISION).toBe("off");
+    expect(loadEnv({
+      ...live, PADDLE_LIVE_AUTO_PROVISION: "on",
+      OPS_ALERT_COMPANY_URL: "https://company.example.test", OPS_ALERT_COMPANY_KEY: "fixture-writer-key",
+    }).PADDLE_LIVE_AUTO_PROVISION).toBe("on");
+    expect(loadEnv({ ...requiredEnv, ...sandbox, PADDLE_LIVE_AUTO_PROVISION: "on" }).PADDLE_LIVE_AUTO_PROVISION).toBe("on");
+    const exitCode = process.exitCode ?? 0;
+    try {
+      expect(() => loadEnv({ ...live, PADDLE_LIVE_AUTO_PROVISION: "on" })).toThrow();
+      for (const value of ["yes", "true", "1", " on", "UNSET"]) {
+        expect(() => loadEnv({ ...live, PADDLE_LIVE_AUTO_PROVISION: value })).toThrow();
+      }
+    } finally {
+      process.exitCode = exitCode;
+    }
+  });
+
   test("拒绝无效环境、环境与 API key 不一致及配置缺项", () => {
     const exitCode = process.exitCode ?? 0;
     try {
