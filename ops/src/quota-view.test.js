@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { entitlementCopy } from "./entitlement-copy.js";
 import {
   capacityLabel,
   planLabel,
@@ -76,7 +77,7 @@ describe("ops 配额工作区详情面板字段路径", () => {
   });
 
   test("详情面板仍然渲染内容权益与操作表单（无回归）", () => {
-    expect(source).toContain("renderProductEntitlement(product)");
+    expect(source).toContain("renderProductEntitlement(product, copy)");
     expect(source).toContain('id="product-assign"');
     expect(source).toContain("/ops/product-entitlements/grants");
     expect(source).toContain("/delivery-preview");
@@ -94,6 +95,43 @@ describe("ops 配额工作区详情面板字段路径", () => {
     });
     expect(productEntitlementLabels({ content: { projectionStatus: "none" }, resource: { status: "unknown" } }))
       .toEqual({ summary: "无有效内容授权", projection: "无有效内容授权", resourceStatus: "尚未应用" });
-    expect(source).toContain("productEntitlementLabels(preview.target)");
+    expect(source).toContain("productEntitlementLabels(preview.target, copy)");
+  });
+
+  test("权益块按 Web 语言 Cookie 选择文案，默认中文，保留套餐和数据集名", () => {
+    expect(source).toContain("const copy = entitlementCopy(document.cookie)");
+    const en = entitlementCopy("session=example; mp_lang=en");
+    expect(en).toMatchObject({
+      lang: "en",
+      title: "Content entitlements",
+      scope: "Content access",
+      capacity: "Resource capacity",
+      noAiLedger: "No AI credit ledger available",
+      projectionState: { active: "Active" },
+      blockedReason: { read_denied: "License does not allow reading (catalog only)" },
+    });
+    for (const cookie of ["", "mp_lang=zh", "mp_lang=fr", "other_mp_lang=en"]) {
+      expect(entitlementCopy(cookie).title).toBe("内容权益");
+    }
+    const product = {
+      baseSource: { planName: "Pro 试用" },
+      content: { projectionStatus: "pending_delivery", collections: [{ label: "开放合成集" }, { label: "Dataset 2" }] },
+      resource: { status: "pending" },
+    };
+    expect(productEntitlementLabels(product, en)).toEqual({
+      summary: "Pro 试用 · 开放合成集, Dataset 2 · Content projection pending delivery",
+      projection: "Pending delivery",
+      resourceStatus: "Syncing",
+    });
+    expect(productEntitlementLabels(product, entitlementCopy("mp_lang=zh"))).toEqual({
+      summary: "Pro 试用 · 开放合成集、Dataset 2 · 授权投影待交付",
+      projection: "待交付",
+      resourceStatus: "同步中",
+    });
+    expect(productEntitlementLabels({}, en)).toEqual({
+      summary: "No active content entitlement",
+      projection: "No active content entitlement",
+      resourceStatus: "Not applied",
+    });
   });
 });

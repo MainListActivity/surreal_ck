@@ -2,6 +2,7 @@ import "./style.css";
 import { authConfig as config, createOpsUserManager, signOutOps } from "./auth.js";
 import { setupTestAccounts, testAccountsMarkup } from "./test-accounts.js";
 import { invitationsMarkup, setupInvitations } from "./invitations.js";
+import { entitlementCopy } from "./entitlement-copy.js";
 import { capacityLabel, planLabel, productEntitlementLabels, timelineDetail, timelineTime, usageNumbers, workspaceRecordId } from "./quota-view.js";
 import { escapeHtml } from "./html.ts";
 import { legalBillingMarkup, setupLegalBilling } from "./legal-billing.ts";
@@ -663,104 +664,86 @@ function valueOrDash(value) {
   return value === null || value === undefined || value === "" ? "—" : escapeHtml(value);
 }
 
-function sourceLine(source) {
-  const window = `${(source.effectiveFrom || "").slice(0, 10)} → ${source.effectiveUntil ? source.effectiveUntil.slice(0, 10) : "长期"}`;
+function sourceLine(source, copy) {
+  const window = `${(source.effectiveFrom || "").slice(0, 10)} → ${source.effectiveUntil ? source.effectiveUntil.slice(0, 10) : copy.noExpiry}`;
   const extra = [];
-  if (source.reason) extra.push(`理由：${source.reason}`);
-  if (source.operatorSubject) extra.push(`操作者：${source.operatorSubject.slice(0, 16)}…`);
-  const revokedTag = source.revoked ? ` · <em class="status-error">已撤销</em>` : "";
+  if (source.reason) extra.push(`${copy.reason}${source.reason}`);
+  if (source.operatorSubject) extra.push(`${copy.operator}${source.operatorSubject.slice(0, 16)}…`);
+  const revokedTag = source.revoked ? ` · <em class="status-error">${copy.revoked}</em>` : "";
   const revokeButton = source.kind === "grant" && !source.revoked
-    ? ` <button class="ghost gift-revoke" data-grant-id="${escapeHtml(source.sourceId)}">撤销赠送</button>`
+    ? ` <button class="ghost gift-revoke" data-grant-id="${escapeHtml(source.sourceId)}">${copy.revoke}</button>`
     : "";
-  return `<li><strong>${escapeHtml(source.label)}</strong> <span class="muted">[${escapeHtml(source.kind)}]</span>${revokedTag}<span class="muted"> · ${escapeHtml(window)}</span>${extra.length ? `<div class="muted">${escapeHtml(extra.join(" · "))}</div>` : ""}${revokeButton}</li>`;
+  return `<li><strong>${escapeHtml(source.label)}</strong> <span class="muted">[${escapeHtml(copy.sourceKind[source.kind] || source.kind)}]</span>${revokedTag}<span class="muted"> · ${escapeHtml(window)}</span>${extra.length ? `<div class="muted">${escapeHtml(extra.join(" · "))}</div>` : ""}${revokeButton}</li>`;
 }
 
-function renderProjectionVerification(projection) {
-  if (!projection) return `<div class="muted">投影核验未启用。</div>`;
-  const verdictLabel = {
-    ok: "核验通过",
-    empty_collection: "集合无已发布条目",
-    license_blocked: "许可收紧/失效",
-    projection_stale: "投影与当前权益不一致",
-    projection_error: "投影事实异常",
-    unavailable: "核验暂不可用",
-  };
-  const reasonLabel = {
-    version_missing: "缺当前版本",
-    source_inactive: "来源停用",
-    license_missing: "无许可",
-    license_not_started: "许可未生效",
-    license_expired: "许可已过期",
-    action_denied: "许可不含授权动作",
-    read_denied: "许可未含 read（仅目录可见）",
-  };
+function renderProjectionVerification(projection, copy) {
+  if (!projection) return `<div class="muted">${copy.noVerification}</div>`;
   const ws = projection.workspace;
-  const stateLabel = { absent: "尚无投影行（首次换票创建）", active: "active", closed: "已关闭", expired: "已过期" };
-  const wsLine = ws ? `<div class="muted">工作区授权投影：${escapeHtml(stateLabel[ws.state] || ws.state)}${ws.revisionNumber !== null ? ` · 修订 v${escapeHtml(String(ws.revisionNumber))}` : ""}${ws.matchesExpected === false ? " · 与当前快照不一致" : ""}${ws.confirmedUntil ? ` · 有效至 ${escapeHtml(ws.confirmedUntil.slice(0, 19))}` : ""}</div>` : "";
+  const wsLine = ws ? `<div class="muted">${copy.workspaceProjection}${escapeHtml(copy.projectionState[ws.state] || ws.state)}${ws.revisionNumber !== null ? ` · ${copy.projectionRevision} v${escapeHtml(String(ws.revisionNumber))}` : ""}${ws.matchesExpected === false ? ` · ${copy.snapshotMismatch}` : ""}${ws.confirmedUntil ? ` · ${copy.confirmedUntil} ${escapeHtml(ws.confirmedUntil.slice(0, 19))}` : ""}</div>` : "";
   const rows = (projection.collections || []).map((item) => {
     // "可读"只由 read 双侧成立决定（与 reader gate 同口径）；browse/search 交集
     // 如实展示为"仅目录可见"，绝不冒充可读。
-    const parts = [`已发布 ${valueOrDash(item.publishedItems)}`, `可读 ${valueOrDash(item.readableItems)}`];
-    if (item.metadataItems) parts.push(`仅目录可见 ${escapeHtml(String(item.metadataItems))}`);
-    if (item.blockedItems) parts.push(`阻断 ${escapeHtml(String(item.blockedItems))}`);
+    const parts = [`${copy.published} ${valueOrDash(item.publishedItems)}`, `${copy.readable} ${valueOrDash(item.readableItems)}`];
+    if (item.metadataItems) parts.push(`${copy.metadataOnly} ${escapeHtml(String(item.metadataItems))}`);
+    if (item.blockedItems) parts.push(`${copy.blocked} ${escapeHtml(String(item.blockedItems))}`);
     const sources = (item.sources || []).map((s) => {
       if (s.valid) return `${escapeHtml(s.sourceId)} ✓`;
-      if (s.reason === "read_denied") return `${escapeHtml(s.sourceId)} ⚠ ${escapeHtml(reasonLabel[s.reason] || s.reason || "")}`;
-      return `${escapeHtml(s.sourceId)} ✗ ${escapeHtml(reasonLabel[s.reason] || s.reason || "")}`;
-    }).join("、");
+      if (s.reason === "read_denied") return `${escapeHtml(s.sourceId)} ⚠ ${escapeHtml(copy.blockedReason[s.reason] || s.reason || "")}`;
+      return `${escapeHtml(s.sourceId)} ✗ ${escapeHtml(copy.blockedReason[s.reason] || s.reason || "")}`;
+    }).join(copy.separator);
     return `<li><span>${escapeHtml(item.label || item.key)}</span><span class="muted">${parts.map((part) => escapeHtml(part)).join(" · ")}${sources ? ` · ${sources}` : ""}</span></li>`;
   }).join("");
-  return `<div><span class="badge ${projection.verdict === "ok" ? "success" : "muted-badge"}">${escapeHtml(verdictLabel[projection.verdict] || projection.verdict)}</span> <span class="muted">${escapeHtml(projection.checkedAt || "")}</span></div>${wsLine}<ul class="timeline">${rows || `<li class="muted">无集合核验数据。</li>`}</ul>`;
+  return `<div><span class="badge ${projection.verdict === "ok" ? "success" : "muted-badge"}">${escapeHtml(copy.verdict[projection.verdict] || projection.verdict)}</span> <span class="muted">${escapeHtml(projection.checkedAt || "")}</span></div>${wsLine}<ul class="timeline">${rows || `<li class="muted">${copy.noVerificationData}</li>`}</ul>`;
 }
 
-function renderAiStatus(ai) {
-  if (!ai || ai.ledger !== "ok") return `<div class="muted">尚无可用 AI 额度账本</div>`;
-  const stuck = typeof ai.stuckReservations === "number" && ai.stuckReservations > 0 ? `<div class="status error">结算异常：${escapeHtml(String(ai.stuckReservations))} 条预留未收敛</div>` : "";
+function renderAiStatus(ai, copy) {
+  if (!ai || ai.ledger !== "ok") return `<div class="muted">${copy.noAiLedger}</div>`;
+  const stuck = typeof ai.stuckReservations === "number" && ai.stuckReservations > 0 ? `<div class="status error">${escapeHtml(copy.stuck(ai.stuckReservations))}</div>` : "";
   return `<div class="metric-grid">
-      <div><span class="muted">可用 / 已预留 / 已结算</span><strong>${valueOrDash(ai.consumableAllowance)} / ${valueOrDash(ai.reserved)} / ${valueOrDash(ai.settled)}</strong></div>
-      <div><span class="muted">暂停 / 已终止 / 已过期</span><strong>${valueOrDash(ai.suspended)} / ${valueOrDash(ai.terminated)} / ${valueOrDash(ai.expired)}</strong></div>
+      <div><span class="muted">${copy.aiBalances}</span><strong>${valueOrDash(ai.consumableAllowance)} / ${valueOrDash(ai.reserved)} / ${valueOrDash(ai.settled)}</strong></div>
+      <div><span class="muted">${copy.aiOtherBalances}</span><strong>${valueOrDash(ai.suspended)} / ${valueOrDash(ai.terminated)} / ${valueOrDash(ai.expired)}</strong></div>
     </div>${stuck}`;
 }
 
-function renderProductEntitlement(product) {
-  if (!product) return `<div class="empty-state compact">内容权益尚未读取。</div>`;
-  const labels = productEntitlementLabels(product);
-  const sources = (product.content?.sources || []).map(sourceLine).join("");
+function renderProductEntitlement(product, copy) {
+  if (!product) return `<div class="empty-state compact">${copy.notLoaded}</div>`;
+  const labels = productEntitlementLabels(product, copy);
+  const sources = (product.content?.sources || []).map((source) => sourceLine(source, copy)).join("");
   return `<div class="metric-grid">
-      <div><span class="muted">内容范围</span><strong>${escapeHtml(labels.summary)}</strong></div>
-      <div><span class="muted">授权投影</span><strong>${escapeHtml(labels.projection)}</strong></div>
-      <div><span class="muted">当前修订</span><strong>v${escapeHtml(String(product.revision ?? "—"))} · 解析器 ${escapeHtml(product.resolverVersion || "—")}</strong></div>
-      <div><span class="muted">资源 applied</span><strong>${escapeHtml(product.resource?.appliedPlanName || "尚未应用")} · ${escapeHtml(labels.resourceStatus)}</strong></div>
+      <div><span class="muted">${copy.scope}</span><strong>${escapeHtml(labels.summary)}</strong></div>
+      <div><span class="muted">${copy.projection}</span><strong>${escapeHtml(labels.projection)}</strong></div>
+      <div><span class="muted">${copy.revision}</span><strong>v${escapeHtml(String(product.revision ?? "—"))} · ${copy.resolver} ${escapeHtml(product.resolverVersion || "—")}</strong></div>
+      <div><span class="muted">${copy.capacity}</span><strong>${escapeHtml(product.resource?.appliedPlanName || copy.resourceStatus.unknown)} · ${escapeHtml(labels.resourceStatus)}</strong></div>
     </div>
-    <h4>权益来源（基础/赠送）</h4>
-    <ul class="timeline">${sources || `<li class="muted">无有效来源</li>`}</ul>
-    <h4>内容投影核验</h4>
-    ${renderProjectionVerification(product.content?.projection)}
-    <h4>AI 预留 / 结算</h4>
-    ${renderAiStatus(product.ai)}
+    <h4>${copy.sources}</h4>
+    <ul class="timeline">${sources || `<li class="muted">${copy.noSource}</li>`}</ul>
+    <h4>${copy.verification}</h4>
+    ${renderProjectionVerification(product.content?.projection, copy)}
+    <h4>${copy.aiSettlement}</h4>
+    ${renderAiStatus(product.ai, copy)}
     <form id="product-assign" class="search-form">
-      <input name="billingAccountKey" placeholder="计费账户" required />
+      <input name="billingAccountKey" placeholder="${copy.billingAccount}" required />
       <input name="productPlanRevisionId" placeholder="product_plan_revision:…" required />
-      <input name="reason" placeholder="分配原因" required />
-      <button type="submit">绑定产品版本</button>
+      <input name="reason" placeholder="${copy.assignReason}" required />
+      <button type="submit">${copy.assign}</button>
     </form>
     <p id="product-assign-status" class="status muted"></p>
-    <h4>临时内容赠送</h4>
+    <h4>${copy.gift}</h4>
     <form id="product-gift" class="search-form">
-      <input name="label" placeholder="赠送名称" required maxlength="80" />
-      <input name="collections" placeholder="集合 key（逗号分隔）" required />
-      <input name="actions" placeholder="动作（browse,search,read,cite,export）" required />
-      <label>开始<input name="effectiveFrom" type="datetime-local" required /></label>
-      <label>结束<input name="effectiveUntil" type="datetime-local" /></label>
-      <input name="reason" placeholder="赠送理由" required maxlength="500" />
-      <button type="submit">发放赠送</button>
+      <input name="label" placeholder="${copy.giftName}" required maxlength="80" />
+      <input name="collections" placeholder="${copy.collections}" required />
+      <input name="actions" placeholder="${copy.actions} (browse,search,read,cite,export)" required />
+      <label>${copy.start}<input name="effectiveFrom" type="datetime-local" required /></label>
+      <label>${copy.end}<input name="effectiveUntil" type="datetime-local" /></label>
+      <input name="reason" placeholder="${copy.giftReason}" required maxlength="500" />
+      <button type="submit">${copy.grant}</button>
     </form>
     <p id="product-gift-status" class="status muted"></p>
-    <h4>交付修复</h4>
-    <div id="repair-preview" class="muted">加载预览后显示当前与目标影响。</div>
+    <h4>${copy.repair}</h4>
+    <div id="repair-preview" class="muted">${copy.repairHint}</div>
     <form id="product-repair" class="search-form">
-      <input name="reason" placeholder="修复原因" required maxlength="500" />
-      <button type="submit">重试交付（限定修订）</button>
+      <input name="reason" placeholder="${copy.repairReason}" required maxlength="500" />
+      <button type="submit">${copy.retry}</button>
     </form>
     <p id="product-repair-status" class="status muted"></p>`;
 }
@@ -769,7 +752,11 @@ let giftGrantAttempt = null;
 let repairAttempt = null;
 let repairPreviewState = null;
 
-async function grantGift(slug, fields) {
+function entitlementError(error, copy, fallback) {
+  return copy.lang === "zh-CN" && error instanceof Error ? error.message : fallback;
+}
+
+async function grantGift(slug, fields, copy) {
   const status = document.querySelector("#product-gift-status");
   const body = {
     workspaceSlug: slug,
@@ -784,60 +771,61 @@ async function grantGift(slug, fields) {
   if (!giftGrantAttempt || giftGrantAttempt.fingerprint !== fingerprint) {
     giftGrantAttempt = { fingerprint, idempotencyKey: `gift-${slug}-${Date.now()}` };
   }
-  status.textContent = "正在发放赠送……";
+  status.textContent = copy.granting;
   try {
     await api("/ops/product-entitlements/grants", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...body, idempotencyKey: giftGrantAttempt.idempotencyKey }),
     });
-    status.textContent = "已发放，正在刷新权益。";
+    status.textContent = copy.granted;
     giftGrantAttempt = null;
     await loadWorkspace(slug);
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : "赠送发放失败";
+    status.textContent = entitlementError(error, copy, copy.grantError);
     status.className = "status error";
   }
 }
 
-async function revokeGift(slug, grantId) {
+async function revokeGift(slug, grantId, copy) {
   const status = document.querySelector("#product-gift-status");
-  const reason = window.prompt("撤销理由（写入审计）");
+  const reason = window.prompt(copy.revokeReason);
   if (!reason) return;
-  status.textContent = "正在撤销……";
+  status.textContent = copy.revoking;
   try {
     await api("/ops/product-entitlements/grants/revoke", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ workspaceSlug: slug, grantId, reason, idempotencyKey: `gift-revoke-${grantId}-${Date.now()}` }),
     });
-    status.textContent = "已撤销，正在刷新权益。";
+    status.textContent = copy.revokedRefresh;
     await loadWorkspace(slug);
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : "撤销失败";
+    status.textContent = entitlementError(error, copy, copy.revokeError);
     status.className = "status error";
   }
 }
 
-async function loadRepairPreview(slug) {
+async function loadRepairPreview(slug, copy) {
   const container = document.querySelector("#repair-preview");
+  if (!container) return;
   try {
     const preview = await api(`/ops/product-entitlements/workspaces/${encodeURIComponent(slug)}/delivery-preview`);
     repairPreviewState = preview;
     container.innerHTML = `<div class="metric-grid">
-      <div><span class="muted">当前快照修订</span><strong>v${escapeHtml(String(preview.current?.revision ?? "—"))}</strong></div>
-      <div><span class="muted">目标绑定修订</span><strong class="mono">${escapeHtml(preview.boundRevisionId || "无绑定产品")}</strong></div>
-      <div><span class="muted">目标内容范围</span><strong>${escapeHtml(preview.target ? productEntitlementLabels(preview.target).summary : "—")}</strong></div>
+      <div><span class="muted">${copy.currentSnapshot}</span><strong>v${escapeHtml(String(preview.current?.revision ?? "—"))}</strong></div>
+      <div><span class="muted">${copy.targetRevision}</span><strong class="mono">${escapeHtml(preview.boundRevisionId || copy.noBoundProduct)}</strong></div>
+      <div><span class="muted">${copy.targetScope}</span><strong>${escapeHtml(preview.target ? productEntitlementLabels(preview.target, copy).summary : "—")}</strong></div>
     </div>`;
   } catch (error) {
     repairPreviewState = null;
-    container.textContent = error instanceof Error ? error.message : "预览加载失败";
+    container.textContent = entitlementError(error, copy, copy.previewError);
   }
 }
 
-async function repairDelivery(slug) {
+async function repairDelivery(slug, copy) {
   const status = document.querySelector("#product-repair-status");
-  if (!repairPreviewState) await loadRepairPreview(slug);
+  if (!repairPreviewState) await loadRepairPreview(slug, copy);
   const reason = String(new FormData(document.querySelector("#product-repair")).get("reason") || "");
   const body = {
     workspaceSlug: slug,
@@ -848,17 +836,17 @@ async function repairDelivery(slug) {
     expectedCurrentRevision: repairPreviewState?.current?.revision ?? null,
   };
   repairAttempt = { fingerprint: `${slug}:${body.expectedCurrentRevision}`, idempotencyKey: body.idempotencyKey };
-  status.textContent = "正在重试交付……";
+  status.textContent = copy.retrying;
   try {
     const result = await api(`/ops/product-entitlements/workspaces/${encodeURIComponent(slug)}/delivery-repair`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
     });
-    status.textContent = result.note || "修复完成。";
+    status.textContent = result.changed ? copy.repaired : copy.repairUnchanged;
     await loadWorkspace(slug);
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : "修复失败";
+    status.textContent = entitlementError(error, copy, copy.repairError);
     status.className = "status error";
   }
 }
@@ -879,6 +867,7 @@ async function loadExceptions() {
 }
 
 function renderDetail(view, timeline, product) {
+  const copy = entitlementCopy(document.cookie);
   document.querySelector("#detail-badge").textContent = view.workspace.slug;
   const resources = (view.resources || []).map((resource) => {
     // usage.used/usage.limit 才是真实字段；unlimited 只报 used，used=null 表示账本不可信。
@@ -891,32 +880,32 @@ function renderDetail(view, timeline, product) {
     <div class="detail-head"><div><p class="eyebrow">${escapeHtml(view.workspace.slug)}</p><h3>${escapeHtml(view.workspace.name)}</h3></div><span class="badge">${escapeHtml(view.view)}</span></div>
     <div class="metric-grid"><div><span class="muted">当前计划</span><strong>${valueOrDash(planLabel(view.applied))}</strong></div><div><span class="muted">配额状态</span><strong>${escapeHtml(capacityLabel(view.statuses?.capacity))}</strong></div><div><span class="muted">工作区 ID</span><strong class="mono">${valueOrDash(workspaceRecordId(view))}</strong></div></div>
     <h4>资源使用</h4><div class="resource-list">${resources || `<div class="empty-state">暂无资源观测。</div>`}</div>
-    <h4>内容权益</h4>${renderProductEntitlement(product)}
+    <div lang="${copy.lang}"><h4>${copy.title}</h4>${renderProductEntitlement(product, copy)}</div>
     <h4>最近操作</h4><ul class="timeline">${events || `<li class="muted">暂无时间线。</li>`}</ul>`;
   document.querySelector("#product-assign")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    void assignProduct(view.workspace.slug, fields);
+    void assignProduct(view.workspace.slug, fields, copy);
   });
   document.querySelector("#product-gift")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    void grantGift(view.workspace.slug, fields);
+    void grantGift(view.workspace.slug, fields, copy);
   });
   document.querySelector("#product-repair")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    void repairDelivery(view.workspace.slug);
+    void repairDelivery(view.workspace.slug, copy);
   });
   document.querySelectorAll("#detail .gift-revoke").forEach((button) => {
-    button.addEventListener("click", () => void revokeGift(view.workspace.slug, button.dataset.grantId));
+    button.addEventListener("click", () => void revokeGift(view.workspace.slug, button.dataset.grantId, copy));
   });
-  void loadRepairPreview(view.workspace.slug);
+  void loadRepairPreview(view.workspace.slug, copy);
   void loadExceptions();
 }
 
 let productAssignAttempt = null;
 
-async function assignProduct(slug, fields) {
+async function assignProduct(slug, fields, copy) {
   const status = document.querySelector("#product-assign-status");
   const body = {
     workspaceSlug: slug,
@@ -928,18 +917,18 @@ async function assignProduct(slug, fields) {
   if (!productAssignAttempt || productAssignAttempt.fingerprint !== fingerprint) {
     productAssignAttempt = { fingerprint, idempotencyKey: `assign-${slug}-${Date.now()}` };
   }
-  status.textContent = "正在绑定产品版本……";
+  status.textContent = copy.assigning;
   try {
     await api("/ops/product-entitlements/assignments", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...body, idempotencyKey: productAssignAttempt.idempotencyKey }),
     });
-    status.textContent = "已绑定，正在刷新权益。";
+    status.textContent = copy.assigned;
     await loadWorkspace(slug);
     productAssignAttempt = null;
   } catch (error) {
-    status.textContent = error instanceof Error ? error.message : "绑定失败";
+    status.textContent = entitlementError(error, copy, copy.assignError);
     status.className = "status error";
   }
 }

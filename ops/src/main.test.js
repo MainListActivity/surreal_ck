@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { entitlementCopy } from "./entitlement-copy.js";
 
 const source = readFileSync(new URL("./main.js", import.meta.url), "utf8");
 const authSource = readFileSync(new URL("./auth.js", import.meta.url), "utf8");
 const callbackSource = readFileSync(new URL("./callback.js", import.meta.url), "utf8");
+const zhEntitlement = entitlementCopy("mp_lang=zh");
 
 describe("运营启用摘要页面", () => {
   test("复用授权摘要 API，支持详情、分页与明确数据来源", () => {
@@ -25,8 +27,11 @@ describe("运营启用摘要页面", () => {
     expect(source).toContain("/ops/product-entitlements/workspaces/");
     expect(source).toContain("/ops/product-entitlements/assignments");
     expect(source).toContain("productAssignAttempt");
-    expect(source).toContain("尚无可用 AI 额度账本");
-    expect(source).toContain("资源 applied");
+    expect(source).toContain("${copy.noAiLedger}");
+    expect(zhEntitlement.noAiLedger).toBe("尚无可用 AI 额度账本");
+    expect(source).toContain("${copy.capacity}");
+    expect(source).not.toContain("资源 applied");
+    expect(zhEntitlement.capacity).toBe("资源容量");
   });
 });
 
@@ -35,19 +40,26 @@ describe("LCA13 运营解释与交付修复界面", () => {
     expect(source).toContain("/ops/product-entitlements/grants");
     expect(source).toContain("/ops/product-entitlements/grants/revoke");
     expect(source).toContain("giftGrantAttempt");
-    expect(source).toContain("撤销理由（写入审计）");
-    expect(source).toContain("理由：");
-    expect(source).toContain("操作者：");
-    expect(source).toContain("已撤销");
+    expect(source).toContain("window.prompt(copy.revokeReason)");
+    expect(zhEntitlement.revokeReason).toBe("撤销理由（写入审计）");
+    expect(source).toContain("${copy.reason}");
+    expect(zhEntitlement.reason).toBe("理由：");
+    expect(source).toContain("${copy.operator}");
+    expect(zhEntitlement.operator).toBe("操作者：");
+    expect(source).toContain("${copy.revoked}");
+    expect(zhEntitlement.revoked).toBe("已撤销");
   });
 
   test("交付修复先展示当前与目标影响，限定修订重试且幂等", () => {
     expect(source).toContain("/delivery-preview");
     expect(source).toContain("/delivery-repair");
     expect(source).toContain("expectedCurrentRevision");
-    expect(source).toContain("当前快照修订");
-    expect(source).toContain("目标绑定修订");
-    expect(source).toContain("重试交付（限定修订）");
+    expect(source).toContain("${copy.currentSnapshot}");
+    expect(zhEntitlement.currentSnapshot).toBe("当前快照修订");
+    expect(source).toContain("${copy.targetRevision}");
+    expect(zhEntitlement.targetRevision).toBe("目标绑定修订");
+    expect(source).toContain("${copy.retry}");
+    expect(zhEntitlement.retry).toBe("重试交付（限定修订）");
   });
 
   test("异常队列区分三类系统失败并排除正常到期", () => {
@@ -59,19 +71,25 @@ describe("LCA13 运营解释与交付修复界面", () => {
   });
 
   test("AI 预留/结算状态展示卡死预留异常", () => {
-    expect(source).toContain("可用 / 已预留 / 已结算");
-    expect(source).toContain("暂停 / 已终止 / 已过期");
-    expect(source).toContain("结算异常：");
-    expect(source).toContain("内容投影核验");
+    expect(source).toContain("${copy.aiBalances}");
+    expect(zhEntitlement.aiBalances).toBe("可用 / 已预留 / 已结算");
+    expect(source).toContain("${copy.aiOtherBalances}");
+    expect(zhEntitlement.aiOtherBalances).toBe("暂停 / 已终止 / 已过期");
+    expect(source).toContain("copy.stuck(ai.stuckReservations)");
+    expect(zhEntitlement.stuck(3)).toBe("结算异常：3 条预留未收敛");
+    expect(source).toContain("${copy.verification}");
+    expect(zhEntitlement.verification).toBe("内容投影核验");
   });
 
   test("可读只由 read 成立：metadata 交集展示为仅目录可见而非可读", () => {
     // 口径与 fn::content_reader_action 一致：read 双侧才计"可读"；
     // browse/search 交集单独计数并如实标注"仅目录可见"，不冒充可读。
-    expect(source).toContain("`可读 ${valueOrDash(item.readableItems)}`");
-    expect(source).toContain('"仅目录可见"');
+    expect(source).toContain("`${copy.readable} ${valueOrDash(item.readableItems)}`");
+    expect(zhEntitlement.readable).toBe("可读");
+    expect(source).toContain("${copy.metadataOnly}");
+    expect(zhEntitlement.metadataOnly).toBe("仅目录可见");
     expect(source).toContain("item.metadataItems");
-    expect(source).toContain('read_denied: "许可未含 read（仅目录可见）"');
+    expect(zhEntitlement.blockedReason.read_denied).toBe("许可未含 read（仅目录可见）");
     // read_denied 是许可事实（⚠ 中性标注），不得渲染成系统故障（✗）。
     expect(source).toContain('s.reason === "read_denied"');
   });
