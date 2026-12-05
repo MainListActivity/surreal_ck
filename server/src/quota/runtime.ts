@@ -150,7 +150,9 @@ class WorkerHeartbeatWriter {
  * query through a stable reference: after a disconnect + reconnect the very
  * next tick goes to the new connection instead of a closed stale instance.
  */
-export function startNativeQuotaRuntime(): NativeQuotaRuntimeHandle {
+export function startNativeQuotaRuntime(
+  startLoop = startQuotaLoop,
+): NativeQuotaRuntimeHandle {
   const db = getStableRootConnection();
   const workerId = `quota:${process.pid}:${crypto.randomUUID()}`;
   const controlStore = new SurrealQuotaControlPlaneStore(db);
@@ -218,29 +220,33 @@ export function startNativeQuotaRuntime(): NativeQuotaRuntimeHandle {
     // 报错可能意味着连接半开：节流探针兜底触发重连。
     probeRootConnectionAfterWorkerError();
   };
+  // 运营意图优先启动；五环的周期都是 250ms 的倍数，首个 250ms 内等距分相。
   const loops: QuotaLoopHandle[] = [
-    startQuotaLoop({
+    startLoop({
       name: "provider-events",
       runOnce: () => lifecycle.processNextProviderEvent(),
       intervalMs: EVENT_INTERVAL_MS,
+      startOffsetMs: 50,
       onError: loopError("provider-events"),
       onSuccess: () => heartbeat.write("provider-events", "success"),
     }),
-    startQuotaLoop({
+    startLoop({
       name: "operator-intents",
       runOnce: () => lifecycle.processNextOperatorIntent(),
       intervalMs: EVENT_INTERVAL_MS,
+      startOffsetMs: 0,
       onError: loopError("operator-intents"),
       onSuccess: () => heartbeat.write("operator-intents", "success"),
     }),
-    startQuotaLoop({
+    startLoop({
       name: "materialization",
       runOnce: () => materializationWorker.runOnce(),
       intervalMs: MATERIALIZATION_INTERVAL_MS,
+      startOffsetMs: 100,
       onError: loopError("materialization"),
       onSuccess: () => heartbeat.write("materialization", "success"),
     }),
-    startQuotaLoop({
+    startLoop({
       name: "lifecycle-boundaries",
       async runOnce() {
         const result = await boundarySweep.runOnce();
@@ -253,27 +259,19 @@ export function startNativeQuotaRuntime(): NativeQuotaRuntimeHandle {
         return result;
       },
       intervalMs: BOUNDARY_INTERVAL_MS,
+      startOffsetMs: 150,
       onError: loopError("lifecycle-boundaries"),
       onSuccess: () => heartbeat.write("lifecycle-boundaries", "success"),
     }),
-    startQuotaLoop({
+    startLoop({
       name: "native-audit",
       runOnce: () => nativeAudit.runOnce(),
       intervalMs: NATIVE_AUDIT_INTERVAL_MS,
+      startOffsetMs: 200,
       onError: loopError("native-audit"),
       onSuccess: () => heartbeat.write("native-audit", "success"),
     }),
   ];
-  for (const loop of [
-    "provider-events",
-    "operator-intents",
-    "materialization",
-    "lifecycle-boundaries",
-    "native-audit",
-  ]) {
-    // 首个 tick 之后落一次基线心跳（成功或失败由 liveness 记账决定）。
-    heartbeat.write(loop, "success");
-  }
   return Object.freeze({
     stop() {
       for (const loop of loops) loop.stop();

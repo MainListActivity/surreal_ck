@@ -53,3 +53,12 @@
 - 修复：surreal-ck-operations #2328 → v0.13.92（`pongTimeout` 60s），15:12 发布，线上 bundle 已确认 `pongTimeout=60000`；已打开的老板端页面需刷新才生效（15:25 仍在旧循环）。
 - 发布 0.13.92 时公司库迁移（重放 schema，重建 4 个 OVERWRITE 索引）首次 14 分钟后连接关闭失败、重跑 11 分钟成功；0.13.91 同一步骤只用 43 秒，是数据库 DDL / 索引构建变慢的又一个信号。
 - 根治方案：`2026-12-03-fork-fix-plan.md`。
+
+## 22:30 追记：SurrealDB 容器内存上限过低
+
+- 18:11:41 SurrealDB 被 memcg OOM 杀掉（限额 2560m，failcnt 5,877,805，即长期贴着上限回收内存），systemd 5s 后拉起。
+- 18:00–18:56 节点注册更新多次超时 60s，随后 "this node's heartbeat has lapsed"，服务端主动断开 RPC 连接。
+- 同期公司控制台（v0.13.92，pongTimeout 60s）仍每约 131s 断线一次：不是网络慢，是数据库在内存压力下 60s 内回不了 ping。
+- 22:28 SurrealDB 内存 2.26GB / 2.5GB（84%）。处置：在线把容器 cgroup `container/memory.max` 调到 6GiB（不重启），并把 `/etc/systemd/system/surrealdb.service.d/99-sck-tikv-251.conf` 的 `--memory/--memory-swap` 改为 6144m 持久化（备份 `/root/99-sck-tikv-251.conf.bak-20261203`），daemon-reload。
+- 主机 24GB：TiKV store 6G + SurrealDB 6G + 其余，空闲约 16GB。
+- 跟进：该 drop-in 不在仓库里，下次 fork 升级切换（surrealdb-upgrade 工作流）要确认沿用 6144m；SurrealDB 内存为何涨到 2.5GB（LIVE 订阅数、缓存）待查。
