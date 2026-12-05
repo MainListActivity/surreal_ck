@@ -16,8 +16,6 @@
     "./ops-legal-billing": "./src/ops-legal-billing.ts",
     "./public-entry": "./src/public-entry.ts",
     "./billing-date": "./src/billing-date.ts",
-    "./delivery-order": "./src/delivery-order.ts",
-    "./delivery-upload-service": "./src/delivery-upload-service.ts",
     "./self-host-license": "./src/self-host-license.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
     "./billing-region": "./src/billing-region.ts",

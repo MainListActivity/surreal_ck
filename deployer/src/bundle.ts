@@ -109,8 +109,12 @@ export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
 
 export type CloudBundleBinding = { publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string };
 
-export async function readBundle(planFile: string, releaseKeyFile: string, orderId: string,
-  issuer?: Pick<LicenseIssuer, "issue">, binding?: CloudBundleBinding) {
+export async function readBundle(
+  planFile: string,
+  releaseKeyFile: string,
+  orderId: string,
+  { cloud: binding, licenseIssuer }: { cloud?: CloudBundleBinding; licenseIssuer?: Pick<LicenseIssuer, "issue"> } = {},
+) {
   let plan: PlanFile;
   try {
     const raw: unknown = await Bun.file(planFile).json();
@@ -128,8 +132,8 @@ export async function readBundle(planFile: string, releaseKeyFile: string, order
     throw new DeliveryError("发布包的备份目标、域名或 CPU 架构与云开通计划不一致。");
   }
   if (paddleTransactionId.safeParse(orderId).success) {
-    if (!issuer) throw new DeliveryError("Paddle 订单须通过交付服务核验付款并读取本单签发的许可证。");
-    const issued = await issuer.issue(orderId);
+    if (!licenseIssuer) throw new DeliveryError("Paddle 订单须通过交付服务核验付款并读取本单签发的许可证。");
+    const issued = await licenseIssuer.issue(orderId);
     if ((plan.licenseId && plan.licenseId !== issued.licenseId)
       || (plan.licenseFile && resolve(planDirectory, plan.licenseFile) !== issued.licenseFile)) {
       throw new DeliveryError("部署计划中的许可证引用与订单签发记录不一致。");

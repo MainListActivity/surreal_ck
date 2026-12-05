@@ -42,7 +42,9 @@ export async function deliver(input: {
   cloud?: CloudBundleBinding;
 }): Promise<DeliveryReport> {
   const { order, orderId, audit, signal } = input;
-  const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, input.licenseIssuer, input.cloud);
+  const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, {
+    cloud: input.cloud, licenseIssuer: input.licenseIssuer,
+  });
   const { plan, release } = bundle;
   const identity = await input.identity.resolve({ orderId, issuer: release.oidc.issuer });
   if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");

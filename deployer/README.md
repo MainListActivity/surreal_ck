@@ -10,7 +10,7 @@
 
 | 配置 | 用途 |
 | --- | --- |
-| `DELIVERY_STATE_DIR` | 交付服务专用绝对路径，目录权限 0700。每单 OpenTofu state 和 plan 使用各自密钥加密，凭证和 SSH 数据密钥按单存放。 |
+| `DELIVERY_STATE_DIR` | 交付服务专用绝对路径，目录权限 0700。每单 OpenTofu state 和 plan 使用各自密钥加密，凭证和 SSH 数据密钥按单存放。许可证签发私钥亦保存在此服务目录。 |
 | `DELIVERY_CONTROL_URL`、`DELIVERY_CONTROL_TOKEN` | 公司 Bun 控制面地址与服务令牌。Bun 配置令牌的 SHA-256 摘要。 |
 | `DELIVERY_UPLOAD_PORT` | 本机凭证接收端口，默认 8788。通过 HTTPS 反代公开凭证接收路径，CORS 仅允许 `https://l.maplayer.top`。 |
 | `DELIVERY_SSH_CIDR` | 生产固定出口 IPv4 的 `/32`。云模块生成一条临时 TCP 22 规则。 |
