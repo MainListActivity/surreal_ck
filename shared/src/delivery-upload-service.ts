@@ -1,7 +1,7 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
 import {
-  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, paddleTransactionId, uploadToken,
-  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryState,
+  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse, paddleTransactionId, uploadToken,
+  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment, type DeliveryState,
 } from "./delivery-order";
 
 /** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
@@ -9,6 +9,7 @@ export type DeliveryControlClient = {
   claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
   renew(orderId: string, leaseId: string): Promise<boolean>;
   checkpoint(orderId: string, leaseId: string, result: CheckpointResult): Promise<DeliveryState | null>;
+  licensePayment(orderId: string): Promise<DeliveryLicensePayment | null>;
   authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
   acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
   retainCredential(orderId: string, credentialId: string): Promise<boolean>;
@@ -22,6 +23,7 @@ export function createDeliveryControlClient(options: {
   const send = async <K extends keyof DeliveryControlResponses>(path: string, body: unknown): Promise<DeliveryControlResponses[K]> => {
     const response = await (options.fetch ?? fetch)(new URL(path, options.baseUrl), {
       method: "POST",
+      redirect: "error",
       headers: { Authorization: `Bearer ${options.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -33,6 +35,9 @@ export function createDeliveryControlClient(options: {
     renew: async (orderId, leaseId) => (await send<"renew">(deliveryControlPaths.renew(orderId), { leaseId })).renewed,
     checkpoint: async (orderId, leaseId, result) =>
       (await send<"checkpoint">(deliveryControlPaths.checkpoint(orderId), { leaseId, result })).state,
+    licensePayment: async (orderId) => deliveryLicensePaymentResponse.parse(
+      await send<"licensePayment">(deliveryControlPaths.licensePayment(paddleTransactionId.parse(orderId)), {}),
+    ).payment,
     authorizeUpload: async (orderId, credentialId, token) =>
       (await send<"authorizeUpload">(deliveryControlPaths.authorizeUpload(orderId), { credentialId, token })).deadline,
     acceptUpload: async (orderId, credentialId, token) =>
@@ -71,8 +76,8 @@ export function createDeliveryUploadHandler(options: {
     if (request.method === "OPTIONS") return reply(204);
     const [, orderId, credentialId, recipientPath] = match;
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
-    if (!paddleTransactionId.safeParse(orderId).success || !deliveryId.safeParse(credentialId).success
-      || !uploadToken.safeParse(token).success || !token) return reply(401);
+    if (!orderId || !credentialId || !token || !paddleTransactionId.safeParse(orderId).success
+      || !deliveryId.safeParse(credentialId).success || !uploadToken.safeParse(token).success) return reply(401);
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
     if (!deadline) return reply(401);
 
