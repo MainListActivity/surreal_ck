@@ -23,7 +23,7 @@ export type ClaimsRiskEmployeeTarget = {
   employeeId: string;
 };
 
-export type ClaimsRiskTriggerQueue = Pick<EmployeeTriggerRuntime, "enqueue" | "reconcile">;
+export type ClaimsRiskTriggerQueue = Pick<EmployeeTriggerRuntime, "isReconcileDue" | "reconcile">;
 
 export type ClaimsRiskDispatchDeps = {
   now?: () => Date;
@@ -175,45 +175,53 @@ export function registerClaimsRiskHandler(
   );
 }
 
-export async function runClaimsRiskReminderDispatch(
+export function createClaimsRiskReconcileTick(
   deps: ClaimsRiskDispatchDeps = {},
-): Promise<ClaimsRiskDispatchResult> {
-  const now = (deps.now ?? (() => new Date()))();
-  const checkDate = shanghaiDateKey(now);
-  const targets = await (deps.listEmployees ?? listClaimsRiskEmployees)();
+): () => Promise<ClaimsRiskDispatchResult> {
   const runtime = deps.triggerRuntime ?? getEmployeeTriggerRuntime();
-  let completed = 0;
-  let coalesced = 0;
-  let failed = 0;
-  for (const target of targets) {
-    try {
-      // 先回收上次进程留下的孤儿窗口（pending / 过期 lease），再投递当日触发。
-      await runtime.reconcile(target).catch((cause) => {
-        console.warn("[claims-risk] reconcile skipped", {
+  const dispatchedDates = new Map<string, string>();
+  let nextFullAt = -Infinity;
+  return async () => {
+    const now = (deps.now ?? (() => new Date()))();
+    const checkDate = shanghaiDateKey(now);
+    const targets = new Map((await (deps.listEmployees ?? listClaimsRiskEmployees)())
+      .map((target) => [JSON.stringify([target.database, target.employeeId]), target]));
+    const full = now.getTime() >= nextFullAt;
+    if (full) nextFullAt = now.getTime() + 10 * 60_000;
+    for (const key of dispatchedDates.keys()) {
+      if (!targets.has(key)) dispatchedDates.delete(key);
+    }
+    const summary = { targets: targets.size, completed: 0, coalesced: 0, failed: 0 };
+    for (const [key, target] of targets) {
+      const dispatchDue = dispatchedDates.get(key) !== checkDate;
+      if (!full && !dispatchDue && !runtime.isReconcileDue(target, now)) continue;
+      try {
+        const result = await runtime.reconcile(target, {
+          trackDue: true,
+          discover: dispatchDue ? async () => [{
+            ...target,
+            reason: CLAIMS_RISK_REASON,
+            payloadRef: checkDate,
+            chainDepth: 0,
+            idempotencyKey: `${CLAIMS_RISK_REASON}:${target.employeeId}:${checkDate}`,
+          }] : undefined,
+        });
+        if (!dispatchDue) continue;
+        const delivery = result.deliveries?.[0];
+        if (delivery?.triggerId) dispatchedDates.set(key, checkDate);
+        if (delivery?.outcome === "completed") summary.completed += 1;
+        else if (delivery?.outcome === "coalesced") summary.coalesced += 1;
+        else summary.failed += 1;
+      } catch (cause) {
+        summary.failed += 1;
+        console.error("[claims-risk] trigger delivery failed", {
           database: target.database,
           message: cause instanceof Error ? cause.message : String(cause),
         });
-      });
-      const result = await runtime.enqueue({
-        database: target.database,
-        employeeId: target.employeeId,
-        reason: CLAIMS_RISK_REASON,
-        payloadRef: checkDate,
-        chainDepth: 0,
-        idempotencyKey: `${CLAIMS_RISK_REASON}:${target.employeeId}:${checkDate}`,
-      });
-      if (result.outcome === "completed") completed += 1;
-      else if (result.outcome === "coalesced") coalesced += 1;
-      else failed += 1;
-    } catch (cause) {
-      failed += 1;
-      console.error("[claims-risk] trigger delivery failed", {
-        database: target.database,
-        message: cause instanceof Error ? cause.message : String(cause),
-      });
+      }
     }
-  }
-  return { targets: targets.length, completed, coalesced, failed };
+    return summary;
+  };
 }
 
 export type ClaimsRiskDispatcherHandle = { stop(): Promise<void> };
@@ -228,10 +236,11 @@ export function startClaimsRiskReminderDispatcher(
   const runtime = deps.triggerRuntime ?? getEmployeeTriggerRuntime();
   registerClaimsRiskHandler(runtime, { now: deps.now, storeFor: deps.storeFor });
   runtime.start();
+  const dispatch = createClaimsRiskReconcileTick({ ...deps, triggerRuntime: runtime });
   let running: Promise<unknown> | null = null;
   const tick = () => {
     if (running) return;
-    running = runClaimsRiskReminderDispatch({ ...deps, triggerRuntime: runtime })
+    running = dispatch()
       .catch((cause) => console.error("[claims-risk] dispatch failed", {
         message: cause instanceof Error ? cause.message : String(cause),
       }))
