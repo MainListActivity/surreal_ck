@@ -1,14 +1,17 @@
 import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
+import type { PaddleLiveReviewReason } from "@surreal-ck/shared/ops-legal-billing";
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
-import { paddleCatalog } from "../../scripts/billing/paddle-catalog";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
+import { env, type ServerEnv } from "../env";
+import { sendOpsAlert } from "../ops-alert/ops-alert";
 import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
-import { paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
+import { paddleHostedEnvironment, paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
 import { parseDeliveryLicenseRenewal } from "./paddle-license-renewal";
+import { annualHostedPrices, checkPaddleLivePrice, recurringHostedPrices } from "./paddle-live-payment";
 
 export type { PaddleEnvironment } from "./paddle-api";
 
@@ -45,11 +48,6 @@ const stateSchema = paddleBillingData.extend({
   details: z.object({ totals: object.nullish() }).nullish(),
 });
 
-const hostedPrices = paddleCatalog
-  .filter((product) => product.plan_code === "team" || product.plan_code === "business")
-  .flatMap((product) => [...product.prices]);
-const recurringPrices = hostedPrices.filter((price) => price.unit_price.currency_code === "USD" && price.billing_cycle !== null);
-const annualPrices = hostedPrices.filter((price) => price.unit_price.currency_code === "CNY" && price.billing_cycle === null);
 const subscriptionDetails = z.object({
   items: z.array(z.unknown()).catch([]),
   current_billing_period: z.object({ starts_at: paddleDateTime, ends_at: paddleDateTime }).nullish().catch(undefined),
@@ -71,7 +69,7 @@ function hostedSubscriptionSnapshot(data: Record<string, unknown>, checkoutPlan:
   const matches = details.items.flatMap((value) => {
     const { data: item } = recurringItem.safeParse(value);
     if (!item) return [];
-    const catalogPrice = recurringPrices.find((price) => price.plan_code === item.price.custom_data.plan_code
+    const catalogPrice = recurringHostedPrices.find((price) => price.plan_code === item.price.custom_data.plan_code
       && price.billing_cycle?.interval === item.price.billing_cycle.interval
       && price.billing_cycle.frequency === item.price.billing_cycle.frequency);
     return catalogPrice ? [{ item, catalogPrice }] : [];
@@ -82,7 +80,7 @@ function hostedSubscriptionSnapshot(data: Record<string, unknown>, checkoutPlan:
   const period = details.current_billing_period;
   const validPeriod = period && period.starts_at.nanoseconds < period.ends_at.nanoseconds ? period : undefined;
   return {
-    hosted_candidate: matches.length > 0 || recurringPrices.some((price) => price.plan_code === checkoutPlan),
+    hosted_candidate: matches.length > 0 || recurringHostedPrices.some((price) => price.plan_code === checkoutPlan),
     hosted_price_code: match?.catalogPrice.plan_code,
     seat_quantity: seatQuantity,
     current_period_start: validPeriod?.starts_at,
@@ -111,7 +109,7 @@ function calendarYearAfter(start: DateTime): DateTime {
   ]);
 }
 
-export function hostedAnnualSnapshot({ event, state }: PaddleEvent) {
+export function hostedAnnualSnapshot({ event, state }: PaddleEvent, liveCandidate = false) {
   if (state?.kind !== "transaction") return;
   const { data } = state;
   if (event.event_type !== "transaction.completed" || data.status !== "completed" || event.data.subscription_id !== null) return;
@@ -119,10 +117,10 @@ export function hostedAnnualSnapshot({ event, state }: PaddleEvent) {
   const matches = items.flatMap((value) => {
     const { data: item } = oneTimePriceItem.safeParse(value);
     if (!item) return [];
-    const catalogPrice = annualPrices.find((price) => price.plan_code === item.price.custom_data.plan_code);
+    const catalogPrice = annualHostedPrices.find((price) => price.plan_code === item.price.custom_data.plan_code);
     return catalogPrice ? [{ item, catalogPrice }] : [];
   });
-  if (!matches.length && !annualPrices.some((price) => price.plan_code === data.custom_data?.plan_code)) return;
+  if (!liveCandidate && !matches.length && !annualHostedPrices.some((price) => price.plan_code === data.custom_data?.plan_code)) return;
 
   const match = items.length === 1 && data.currency_code === "CNY" ? matches[0] : undefined;
   const seatQuantity = match && z.int().min(match.catalogPrice.quantity.minimum)
@@ -160,8 +158,13 @@ export function parsePaddleEvent(input: unknown): PaddleEvent | null {
   return data ? { event, state: { kind, data } } : null;
 }
 
+type LiveReview = { purchaseId: string; reason: PaddleLiveReviewReason; eventId: string };
+const initialTransactionId = z.string().regex(/^txn_[a-z0-9]+$/u);
+
 export function createPaddleEventStore(
   getDb: () => Promise<Pick<SurrealSession, "query">> = () => getRootDatabaseSession("_system"),
+  { liveAutoProvision = env.PADDLE_LIVE_AUTO_PROVISION, alert = sendOpsAlert }:
+  { liveAutoProvision?: ServerEnv["PADDLE_LIVE_AUTO_PROVISION"]; alert?: typeof sendOpsAlert } = {},
 ) {
   return async (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => {
     const { event, state } = paddleEvent;
@@ -178,9 +181,32 @@ export function createPaddleEventStore(
       ? new DateTime() : undefined;
     const planCode = (state?.kind === "transaction" && parseDeliveryPurchase(event.data)?.plan)
       || data?.custom_data?.plan_code;
-    const projectsSubscription = environment === "sandbox" && state?.kind === "subscription";
-    const annual = environment === "sandbox" ? hostedAnnualSnapshot(paddleEvent) : undefined;
+    const hostedEnvironment = paddleHostedEnvironment(environment, liveAutoProvision);
+    const live = hostedEnvironment === "production";
+    const projectsSubscription = hostedEnvironment !== undefined && state?.kind === "subscription";
     const tokenId = paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
+    const liveSubscription = live && projectsSubscription ? checkPaddleLivePrice(event.data, "subscription", tokenId !== undefined) : undefined;
+    const initialId = live && event.event_type === "subscription.created" ? initialTransactionId.safeParse(event.data.transaction_id).data : undefined;
+    const liveCheckout = initialId ? new RecordId("paddle_live_subscription_payment", initialId) : undefined;
+    const liveCompleted = live && event.event_type === "transaction.completed" && data?.status === "completed";
+    const oneTime = event.data.subscription_id === null;
+    const livePayment = liveCompleted ? checkPaddleLivePrice(event.data, oneTime ? "annual_payment" : "recurring_payment", tokenId !== undefined) : undefined;
+    const annual = hostedEnvironment ? hostedAnnualSnapshot(paddleEvent, livePayment?.candidate) : undefined;
+    const liveProof = livePayment && {
+      event_id: event.event_id,
+      occurred_at: event.occurred_at,
+      customer_id: data?.customer_id ?? undefined,
+      subscription: data?.subscription_id ? new RecordId("billing_subscription", [environment, data.subscription_id]) : undefined,
+      claim_id: tokenId,
+      price_id: livePayment.price?.priceId,
+      plan_code: livePayment.price?.planCode,
+      seat_quantity: livePayment.price?.quantity,
+      currency: livePayment.price?.currency,
+      issue: livePayment.issue,
+    };
+    const livePaymentId = liveProof && data && !oneTime && (livePayment?.candidate || data.subscription_id)
+      ? new RecordId("paddle_live_subscription_payment", data.id) : undefined;
+    const subscription = projectsSubscription ? hostedSubscriptionSnapshot(event.data, planCode) : undefined;
     const snapshot = data && {
       [state?.kind === "transaction" ? "transaction_id" : "subscription_id"]: data.id,
       status: data.status,
@@ -191,19 +217,24 @@ export function createPaddleEventStore(
       ...(state?.kind === "transaction" ? { subscription_id: data.subscription_id ?? undefined } : {}),
       occurred_at: event.occurred_at,
       environment,
-      ...(projectsSubscription ? {
-        ...hostedSubscriptionSnapshot(event.data, planCode),
+      ...(subscription ? {
+        ...subscription,
         latest_event_id: event.event_id,
+        ...(liveSubscription?.candidate ? {
+          hosted_candidate: true,
+          live_catalog_issue: liveSubscription.issue,
+          live_price_id: liveSubscription.price?.priceId,
+        } : {}),
       } : {}),
     };
 
     const db = await getDb();
     // 唯一键冲突时 INSERT IGNORE 返回空数组。事件与快照在同一事务中提交。
-    await db.query(`
+    const results = await db.query<(LiveReview | undefined)[]>(`
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
-      IF $inserted != [] {
-        IF $stateId != NONE {
+      LET $review = IF $inserted != [] {
+        LET $review = IF $stateId != NONE {
           LET $inherited = IF $inheritsCountry {
             (SELECT VALUE billing_country FROM billing_transaction
               WHERE environment = $environment AND subscription_id = $snapshot.subscription_id AND billing_country != NONE
@@ -211,28 +242,41 @@ export function createPaddleEventStore(
           };
           LET $billing = { billing_country: $stateId.billing_country ?? $billingCountry ?? $inherited };
           IF $projectsSubscription {
-            LET $claim = SELECT VALUE quota_claim FROM ONLY $stateId;
-            LET $advanced = (UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), { quota_claim: $claim })
+            LET $previous = SELECT quota_claim, quota_state, auto_review_reason, live_initial_payment FROM ONLY $stateId;
+            LET $advanced = (UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), $previous ?? {})
               WHERE occurred_at < $event.occurred_at RETURN VALUE id);
-            IF $advanced != [] {
-              IF $claim = NONE { fn::redeem_paddle_checkout_claim($stateId, $tokenId); };
-              LET $quotaState = fn::project_paddle_sandbox_quota($stateId, $planRevision);
-              UPDATE $stateId SET quota_state = $quotaState RETURN NONE;
+            LET $linked = $liveCheckout != NONE AND $previous.live_initial_payment = NONE;
+            IF $linked {
+              UPSERT $liveCheckout SET subscription = subscription ?? $stateId RETURN NONE;
+              UPDATE $stateId SET live_initial_payment = $liveCheckout RETURN NONE;
+            };
+            IF $advanced != [] OR $linked {
+              fn::project_paddle_webhook_quota($stateId, $planRevision, $tokenId, NONE);
             };
           } ELSE IF $transaction {
             UPSERT $stateId MERGE object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
             IF $annual != NONE AND (SELECT VALUE latest_event_id FROM ONLY $stateId) = NONE {
-              IF $annual.seat_quantity != NONE AND $annual.hosted_customer_id != NONE {
+              IF $live OR ($annual.seat_quantity != NONE AND $annual.hosted_customer_id != NONE) {
                 UPDATE $stateId MERGE $annual RETURN NONE;
-                fn::redeem_paddle_checkout_claim($stateId, $tokenId);
-                LET $quotaState = fn::project_paddle_sandbox_quota($stateId, $planRevision);
-                UPDATE $stateId SET quota_state = $quotaState RETURN NONE;
+                fn::project_paddle_webhook_quota($stateId, $planRevision, $tokenId, $liveProof);
               } ELSE {
                 UPDATE $stateId SET hosted_candidate = true, quota_state = "pending_claim" RETURN NONE;
+                NONE;
+              };
+            } ELSE IF $livePaymentId != NONE AND $livePaymentId.evidence = NONE {
+              LET $linked = (UPSERT ONLY $livePaymentId SET evidence = $liveProof RETURN VALUE subscription);
+              IF $linked != NONE AND $linked.live_initial_payment = $livePaymentId AND $linked.quota_claim = NONE {
+                fn::project_paddle_webhook_quota($linked, $planRevision, NONE, NONE);
               };
             };
           } ELSE {
-            UPSERT $stateId CONTENT object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
+            -- 停用时只更新通用账单列，保留已经写入的认领及复核记录。
+            LET $projection = SELECT latest_event_id, hosted_candidate, hosted_price_code, seat_quantity,
+              current_period_start, current_period_end, scheduled_end_at, quota_claim, quota_state,
+              auto_review_reason, live_initial_payment, live_catalog_issue, live_price_id FROM ONLY $stateId;
+            UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), $projection ?? {})
+              WHERE occurred_at < $event.occurred_at RETURN NONE;
+            NONE;
           };
         };
         IF $deliveryId != NONE {
@@ -260,18 +304,30 @@ export function createPaddleEventStore(
         IF $licenseRenewal != NONE {
           fn::queue_delivery_license_renewal($environment, $event.event_id, $licenseRenewal);
         };
+        $review;
       };
+      RETURN $review;
       COMMIT TRANSACTION; /* redact */
     `, {
       event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
       environment, inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
+      live, liveCheckout, liveProof, livePaymentId,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
       ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
     })
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();
+    const review = results.find((result) => result?.reason);
+    if (review) {
+      void alert({
+        key: `paddle-live-review:${review.purchaseId}`,
+        severity: "warning",
+        title: "Paddle 正式环境自动开通需要人工复核",
+        detail: review,
+      });
+    }
     return { billingCountryQueued: lookupAt !== undefined };
   };
 }

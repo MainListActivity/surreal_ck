@@ -241,7 +241,7 @@ describe("deploy-production.yml（自动发布编排）", () => {
     expect(doc.jobs.precheck).toBeDefined();
   });
 
-  describe("私有云许可结账的交付配置", () => {
+  describe("Paddle 结账发布配置", () => {
     const precheck = doc.jobs.precheck;
     const run = String((precheck.steps as Step[]).find((step) => step.name === "Validate required configuration")?.run);
     const checkout = {
@@ -259,6 +259,7 @@ describe("deploy-production.yml（自动发布编排）", () => {
           PATH: process.env.PATH,
           ...Object.fromEntries(Object.keys(precheck.env).map((name) => [name, "configured"])),
           PADDLE_ENVIRONMENT: "sandbox",
+          ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "",
           PUBLIC_PADDLE_CLIENT_TOKEN: "",
           PUBLIC_PADDLE_PRICE_MAP: "",
           ORIGIN_ENV_DELIVERY_UPLOAD_URL: "",
@@ -303,6 +304,32 @@ describe("deploy-production.yml（自动发布编排）", () => {
       expect(validate({ ...checkout, PUBLIC_PADDLE_CLIENT_TOKEN: "" }).code).toBe(0);
       expect(validate({ ...checkout, PUBLIC_PADDLE_PRICE_MAP: '{"team_usd_annual":"pri_team"}' }).code).toBe(0);
       expect(validate({ ...checkout, PADDLE_ENVIRONMENT: "production", PUBLIC_PADDLE_CLIENT_TOKEN: "live_token" }).code).toBe(0);
+    });
+
+    test("正式开通读取与 origin 和营销站一致的开关", () => {
+      const expression = "${{ vars.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION }}";
+      const origin = (load("deploy-origin.yml").jobs.origin.steps as Step[]).find((step) => step.env?.ALL_SECRETS);
+      expect(precheck.env.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION).toBe(expression);
+      expect(origin?.env.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION).toBe(expression);
+      for (const workflow of [doc, load("release-frontend-recovery.yml")]) {
+        const marketing = (workflow.jobs.deploy.steps as Step[]).find((step) => step.env?.PUBLIC_PADDLE_PRICE_MAP);
+        expect(marketing?.env.PUBLIC_PADDLE_LIVE_AUTO_PROVISION).toBe(expression);
+      }
+    });
+
+    test("正式开通拒绝非法值，开启时预检公司告警配置", () => {
+      const live = { PADDLE_ENVIRONMENT: "production" };
+      const noAlerts = { ORIGIN_ENV_OPS_ALERT_COMPANY_URL: "", ORIGIN_ENV_OPS_ALERT_COMPANY_KEY: "" };
+      expect(validate({ ...live, ...noAlerts }).code).toBe(0);
+      expect(validate({ ...live, ...noAlerts, ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "off" }).code).toBe(0);
+      expect(validate({ ...live, ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "on" }).code).toBe(0);
+      const invalid = validate({ ...live, ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "true" });
+      expect(invalid.code).toBe(1);
+      expect(invalid.stdout).toContain("ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION must be on or off");
+      const missingAlerts = validate({ ...live, ...noAlerts, ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "on" });
+      expect(missingAlerts.code).toBe(1);
+      expect(missingAlerts.stdout).toContain("requires the company ops alert destination");
+      expect(validate({ ...noAlerts, ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "on" }).code).toBe(0);
     });
   });
 

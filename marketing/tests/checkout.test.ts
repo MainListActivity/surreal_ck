@@ -1,16 +1,18 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutTokens, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
+import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
-  test("生产 token 只用于 Paddle 已有交易的付款链接", () => {
-    expect(paddleCheckoutTokens("sandbox", "test_example")).toEqual({
-      sandboxToken: "test_example", paymentLinkToken: "test_example",
-    });
-    expect(paddleCheckoutTokens("production", "live_example").sandboxToken).toBeUndefined();
-    expect(paddleCheckoutTokens("production", "live_example").paymentLinkToken).toBe("live_example");
-    expect(paddleCheckoutTokens("sandbox", undefined)).toEqual({});
-    expect(paddleCheckoutTokens(undefined, undefined)).toEqual({});
+  test("正式环境的开关控制工作区结账，既有交易付款链接仍可使用", () => {
+    const sandbox = { environment: "sandbox", token: "test_example", canStartCheckout: true };
+    const live = { environment: "production", token: "live_example", canStartCheckout: false };
+    expect(paddleCheckoutConfig("sandbox", "test_example")).toEqual(sandbox);
+    expect(paddleCheckoutConfig("sandbox", "test_example", "off")).toEqual(sandbox);
+    expect(paddleCheckoutConfig("production", "live_example")).toEqual(live);
+    expect(paddleCheckoutConfig("production", "live_example", "off")).toEqual(live);
+    expect(paddleCheckoutConfig("production", "live_example", "on")).toEqual({ ...live, canStartCheckout: true });
+    expect(paddleCheckoutConfig("sandbox", undefined)).toBeUndefined();
+    expect(paddleCheckoutConfig(undefined, undefined)).toBeUndefined();
   });
 
   test("付款链接只接受单一且有效的 Paddle 交易 ID", () => {
@@ -22,11 +24,12 @@ describe("Paddle 构建配置", () => {
   });
 
   test("环境缺失、非法或与客户端 token 不一致时拒绝构建", () => {
-    expect(() => paddleCheckoutTokens(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
-    expect(() => paddleCheckoutTokens("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
-    expect(() => paddleCheckoutTokens("sandbox", "live_example")).toThrow("test_");
-    expect(() => paddleCheckoutTokens("production", "test_example")).toThrow("live_");
-    expect(() => paddleCheckoutTokens("sandbox", "test_")).toThrow("test_");
+    expect(() => paddleCheckoutConfig(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => paddleCheckoutConfig("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => paddleCheckoutConfig("sandbox", "live_example")).toThrow("test_");
+    expect(() => paddleCheckoutConfig("production", "test_example")).toThrow("live_");
+    expect(() => paddleCheckoutConfig("sandbox", "test_")).toThrow("test_");
+    expect(() => paddleCheckoutConfig("production", "live_example", "true")).toThrow("PUBLIC_PADDLE_LIVE_AUTO_PROVISION");
   });
 
   test("解析部分价格映射；缺失套餐不对应任何购买价格", () => {
@@ -53,7 +56,9 @@ test("工作区片段过期或格式错误时拒绝结账，只向托管版方�
     workspace_checkout: token, customer_id: customerId, expires_at: new Date(expiresAt).toISOString(),
   }).toString();
   expect(readWorkspaceCheckout("#pricing", now)).toEqual({ kind: "public" });
-  expect(readWorkspaceCheckout(fragment, now)).toEqual({ kind: "workspace", token, customerId, expiresAt });
+  expect(readWorkspaceCheckout(fragment, now)).toEqual({ kind: "workspace", token, customerId, expiresAt, environment: "sandbox" });
+  expect(readWorkspaceCheckout(fragment + "&paddle_environment=production", now)).toMatchObject({ kind: "workspace", environment: "production" });
+  expect(readWorkspaceCheckout(fragment + "&paddle_environment=unknown", now)).toEqual({ kind: "invalid" });
   expect(readWorkspaceCheckout(fragment, expiresAt)).toEqual({ kind: "invalid" });
   expect(readWorkspaceCheckout(fragment.replace(customerId, "ctm_invalid"), now)).toEqual({ kind: "invalid" });
   expect(isHostedCheckoutOffer("business_cny_annual_once")).toBe(true);

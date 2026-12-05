@@ -1,17 +1,22 @@
 ---
-import { checkoutOffers, isHostedCheckoutOffer, paddleCheckoutTokens, parsePriceMap } from "../checkout";
+import { checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap } from "../checkout";
 import { legalVersions } from "../legal/operator";
 import { regionIds } from "../regions/region";
 
-const { sandboxToken: token, paymentLinkToken } = paddleCheckoutTokens(
-  import.meta.env.PUBLIC_PADDLE_ENVIRONMENT, import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN,
+const checkout = paddleCheckoutConfig(
+  import.meta.env.PUBLIC_PADDLE_ENVIRONMENT,
+  import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN,
+  import.meta.env.PUBLIC_PADDLE_LIVE_AUTO_PROVISION,
 );
+const live = checkout?.environment === "production";
+const checkoutLabel = live ? "Checkout" : "Test checkout";
+const paymentLinkToken = checkout?.token;
 const prices = parsePriceMap(import.meta.env.PUBLIC_PADDLE_PRICE_MAP);
 const regions = regionIds.map((region) => ({
   region,
-  offers: checkoutOffers(region).map((offer) => ({
+  offers: checkoutOffers(region).filter((offer) => !live || isHostedCheckoutOffer(offer.planCode)).map((offer) => ({
     ...offer,
-    priceId: token ? prices.get(offer.planCode) : undefined,
+    priceId: checkout?.canStartCheckout ? prices.get(offer.planCode) : undefined,
   })),
 }));
 const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => priceId));
@@ -21,7 +26,7 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
 
 <section data-paddle-payment-link={paymentLinkToken ?? ""} aria-labelledby="payment-link-title" hidden>
   <h2 id="payment-link-title">Paddle 付款</h2>
-  {paymentLinkToken?.startsWith("test_") && <p>沙箱测试环境，付款不会扣款。</p>}
+  {checkout?.environment === "sandbox" && <p>沙箱测试环境，付款不会扣款。</p>}
   {paymentLinkToken && (
     <>
       <label class="consent">
@@ -38,14 +43,14 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
   <p role="status" data-payment-link-status></p>
 </section>
 
-{hasCheckout && (
-  <section aria-labelledby="checkout-title" data-paddle-token={token}>
-    <h2 id="checkout-title">Try checkout</h2>
+{checkout && hasCheckout && (
+  <section aria-labelledby="checkout-title" data-paddle-token={checkout.token} data-paddle-environment={checkout.environment} hidden={live}>
+    <h2 id="checkout-title">{live ? "Workspace checkout" : "Try checkout"}</h2>
     {regions.map(({ region, offers }) => (
       <div class={`checkout-region checkout-${region}`}>
         {offers.some(({ priceId }) => priceId) ? (
           <div data-checkout-region={region}>
-            <p>Sandbox test environment — you will not be charged.</p>
+            {!live && <p>Sandbox test environment — you will not be charged.</p>}
             <label class="consent">
               <input type="checkbox" data-checkout-consent />
               <span>
@@ -62,8 +67,8 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
                 <li data-checkout-offer={planCode} data-hosted-offer={isHostedCheckoutOffer(planCode) ? "" : undefined}>
                   <span>{label}</span>
                   {priceId ? (
-                    <button type="button" class="button button-secondary" aria-label={`Test checkout for ${label}`} data-plan-code={planCode} data-price-id={priceId} disabled>
-                      Test checkout
+                    <button type="button" class="button button-secondary" aria-label={`${checkoutLabel} for ${label}`} data-plan-code={planCode} data-price-id={priceId} disabled>
+                      {checkoutLabel}
                     </button>
                   ) : (
                     <a href="/early-access/" aria-label={`Request early access for ${label}`}>Request early access</a>

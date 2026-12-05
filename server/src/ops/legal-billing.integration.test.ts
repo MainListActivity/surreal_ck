@@ -226,7 +226,7 @@ localTest("待认领只展示沙箱账单事实，认领原子写入分配与操
   }
 
   const pending = "/paddle/pending-claims";
-  overrideEnv({ PADDLE_ENVIRONMENT: "production" });
+  overrideEnv({ PADDLE_ENVIRONMENT: "production", PADDLE_LIVE_AUTO_PROVISION: "off" });
   expect((await request(pending)).status).toBe(409);
   overrideEnv({ PADDLE_ENVIRONMENT: "sandbox" });
   expect((await request(pending, undefined, "other")).status).toBe(403);
@@ -265,4 +265,59 @@ localTest("待认领只展示沙箱账单事实，认领原子写入分配与操
   `, { workspace }).collect();
   expect(items).toEqual([{ status: "active", seat_quantity: 7, plan_revision: new RecordId("quota_plan_revision", "max_v4") }]);
   expect(audits).toEqual([{ actor_subject: "operator", workspace, billing_account: billingAccount, result: "claimed" }]);
+});
+
+localTest("正式订阅首笔金额不符在运营队列复核，真人确认后沿用认领和审计", async () => {
+  const workspace = await createWorkspace("live_review");
+  const billingAccount = new RecordId("billing_account", "live_review");
+  await db.query(`CREATE $billingAccount SET account_key = "live-review", name = "正式复核账户",
+    kind = "team", status = "active";`, { billingAccount }).collect();
+  const persist = createPaddleEventStore(async () => db, { liveAutoProvision: "on", alert: async () => {} });
+  const subscriptionId = "sub_reviewfixture";
+  const customerId = "ctm_reviewfixture";
+  const transactionId = "txn_reviewfixture";
+  const offer = {
+    customer_id: customerId, currency_code: "USD", custom_data: { plan_code: "team_usd_monthly" },
+    items: [{ quantity: 3, recurring: true, price: {
+      id: "pri_reviewfixture", type: "standard", custom_data: { plan_code: "team_usd_monthly" },
+      billing_cycle: { interval: "month", frequency: 1 }, unit_price: { amount: "4900", currency_code: "USD" }, tax_mode: "external",
+    } }],
+  };
+  const subscription = parsePaddleEvent({
+    event_id: "evt_reviewsub", notification_id: "ntf_reviewsub", event_type: "subscription.created", occurred_at: daysAgo(1),
+    data: {
+      ...offer, id: subscriptionId, transaction_id: transactionId, status: "active",
+      current_billing_period: { starts_at: daysAgo(2), ends_at: daysAgo(-28) },
+    },
+  });
+  const payment = parsePaddleEvent({
+    event_id: "evt_reviewtxn", notification_id: "ntf_reviewtxn", event_type: "transaction.completed", occurred_at: daysAgo(1),
+    data: {
+      ...offer, id: transactionId, subscription_id: subscriptionId, status: "completed",
+      details: { totals: { currency_code: "USD", subtotal: "14700", tax: "0", total: "14600", grand_total: "14600", discount: "100", credit: "0", balance: "0" } },
+    },
+  });
+  if (!subscription || !payment) throw new Error("invalid fixture payment");
+  await persist("production", subscription);
+  await persist("production", payment);
+
+  overrideEnv({ PADDLE_ENVIRONMENT: "production", PADDLE_LIVE_AUTO_PROVISION: "on" });
+  const pending = "/paddle/pending-claims";
+  expect(await (await request(pending)).json()).toEqual({ items: [{
+    subscriptionId, customerId, planCode: "team_usd_monthly", seatQuantity: 3, status: "active",
+    quotaState: "review_required", reviewReason: "amount_mismatch",
+  }], nextOffset: null });
+  const input = { subscriptionId, customerId, workspaceId: String(workspace), billingAccountId: String(billingAccount), confirmed: true };
+  expect((await request("/paddle/claims", input, "agent")).status).toBe(403);
+  expect(await (await request("/paddle/claims", input)).json()).toEqual({ result: "claimed" });
+  expect(await (await request("/paddle/claims", input)).json()).toEqual({ result: "claimed" });
+  expect((await (await request(pending)).json()).items).toEqual([]);
+  const [items, actors, grantedAt] = await db.query<[unknown[], string[], DateTime | undefined]>(`
+    SELECT seat_quantity, status FROM quota_subscription_item WHERE workspace = $workspace;
+    SELECT VALUE actor_subject FROM ops_legal_billing_audit WHERE target = $subscription;
+    SELECT VALUE paddle_live_granted_at FROM ONLY $billingAccount;
+  `, { workspace, subscription: new RecordId("billing_subscription", ["production", subscriptionId]), billingAccount }).collect();
+  expect(items).toEqual([{ seat_quantity: 3, status: "active" }]);
+  expect(actors).toEqual(["operator"]);
+  expect(grantedAt).toBeUndefined();
 });
