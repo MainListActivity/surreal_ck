@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { TRIAL_V4_REVISION_KEY } from "@surreal-ck/shared/native-quota";
+import { cloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
 import { DEFAULT_OIDC_UPSTREAM_TIMEOUT_MS } from "./oidc/upstream-fetch";
 
 export const DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION = `quota_plan_revision:${TRIAL_V4_REVISION_KEY}`;
@@ -39,6 +40,11 @@ const EnvSchema = z.object({
   DELIVERY_CONTROL_TOKEN_SHA256: z.preprocess(emptyPaddleValue, z.string().regex(/^[a-f\d]{64}$/u).optional()),
   // 交付服务凭证上传入口（浏览器直传 age 密文，主应用不经手）。
   DELIVERY_UPLOAD_URL: z.preprocess(emptyPaddleValue, z.string().url().optional()),
+  // 只允许公开的云身份标识与 CloudFormation 模板地址。
+  DELIVERY_CLOUD_AUTHORIZATION: z.preprocess((value) => {
+    if (typeof value !== "string" || !value.trim()) return undefined;
+    try { return JSON.parse(value) as unknown; } catch { return null; }
+  }, cloudAuthorizationConfig.optional()),
 
   TURN_SHARED_SECRET: z.preprocess(
     (value) => typeof value === "string" && value.trim() === "" ? undefined : value,

@@ -17,7 +17,7 @@ export type DeliveryControlClient = {
 export function createDeliveryControlClient(options: {
   baseUrl: string;
   token: string;
-  fetch?: typeof fetch;
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>;
 }): DeliveryControlClient {
   const send = async <K extends keyof DeliveryControlResponses>(path: string, body: unknown): Promise<DeliveryControlResponses[K]> => {
     const response = await (options.fetch ?? fetch)(new URL(path, options.baseUrl), {
@@ -71,7 +71,7 @@ export function createDeliveryUploadHandler(options: {
     if (request.method === "OPTIONS") return reply(204);
     const [, orderId, credentialId, recipientPath] = match;
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
-    if (!paddleTransactionId.safeParse(orderId).success || !deliveryId.safeParse(credentialId).success
+    if (!orderId || !credentialId || !paddleTransactionId.safeParse(orderId).success || !deliveryId.safeParse(credentialId).success
       || !uploadToken.safeParse(token).success || !token) return reply(401);
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
     if (!deadline) return reply(401);

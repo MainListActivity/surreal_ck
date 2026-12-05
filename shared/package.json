@@ -18,6 +18,12 @@
     "./self-host-license": "./src/self-host-license.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
     "./billing-region": "./src/billing-region.ts",
+    "./delivery-order": "./src/delivery-order.ts",
+    "./delivery-credential-upload": "./src/delivery-credential-upload.ts",
+    "./delivery-credential-vault": "./src/delivery-credential-vault.ts",
+    "./delivery-upload-service": "./src/delivery-upload-service.ts",
+    "./delivery-cloud-authorization": "./src/delivery-cloud-authorization.ts",
+    "./delivery-cloud-policy": "./src/delivery-cloud-policy.ts",
     "./*": "./src/*"
   },
   "dependencies": {

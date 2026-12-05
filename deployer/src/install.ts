@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from "node:path";
-import { readBundle } from "./bundle";
+import { readBundle, type CloudBundleBinding } from "./bundle";
 import type { IdentityProvisioningAdapter } from "./identity";
 import type { Order } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
@@ -35,9 +35,11 @@ export async function deliver(input: {
   releaseKeyFile: string;
   identity: IdentityProvisioningAdapter;
   audit: SshAudit[];
+  signal?: AbortSignal;
+  cloud?: CloudBundleBinding;
 }): Promise<DeliveryReport> {
-  const { order, orderId, audit } = input;
-  const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId);
+  const { order, orderId, audit, signal } = input;
+  const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, input.cloud);
   const { plan, release } = bundle;
   const identity = await input.identity.resolve({ orderId, issuer: release.oidc.issuer });
   if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
@@ -51,14 +53,14 @@ export async function deliver(input: {
     await Bun.write(join(orderDir, "progress.json"), JSON.stringify(progress));
   };
 
-  const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit });
+  const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit, signal });
   if (preflight.status !== "ready") throw new DeliveryError(`主机未通过预检。${preflight.reason}`);
   if (preflight.arch !== release.architecture) throw new DeliveryError("主机 CPU 架构与发布包不一致。");
   await checkpoint("preflight");
 
   const common = await script("host-common.sh");
   const host = await runSsh({
-    target: order.target, step: "prepare-host", remote: rootShell(order), timeoutMs: 20 * 60_000, audit,
+    target: order.target, step: "prepare-host", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
     script: `${hostPrelude(d)}\n${common}\n${await script("prepare-host.sh")}`,
     parse: output => /^SCK_HOST_V1 (prepared|installed|reject containerd-store)\n$/u.exec(output)?.[1],
   });
@@ -67,7 +69,7 @@ export async function deliver(input: {
 
   if (!identity.hookSecret && input.identity.bindHook) {
     const secret = await runSsh({
-      target: order.target, step: "prepare-hook", remote: rootShell(order), audit,
+      target: order.target, step: "prepare-hook", remote: rootShell(order), audit, signal,
       script: `${hostPrelude(d)}\n${common}\ncheck_binding "$binding"\nprintf 'SCK_HOOK_V1 %s\\n' "$(cat "$state/hook-secret")"\n`,
       parse: output => /^SCK_HOOK_V1 ([a-f0-9]{64})\n$/u.exec(output)?.[1],
     });
@@ -87,12 +89,12 @@ export async function deliver(input: {
       if (await sha256File(path) !== file.digest) throw new DeliveryError(`本地发布包文件 ${file.name} 与签名清单不一致。`);
       const remote = (operation: string) => rootShell(order, ["-c", `${common}\n${artifact}`, "sck-artifact", operation, deploymentBinding(d), file.name, file.digest]);
       const present = await runSsh({
-        target: order.target, step: "check-artifact", remote: remote("check"), script: "", audit,
+        target: order.target, step: "check-artifact", remote: remote("check"), script: "", audit, signal,
         parse: output => ({ "SCK_ARTIFACT_V1 present\n": true, "SCK_ARTIFACT_V1 missing\n": false })[output],
       });
       if (!present) {
         await runSsh({
-          target: order.target, step: "transfer-artifact", remote: remote("receive"), script: Bun.file(path), timeoutMs: 60 * 60_000, audit,
+          target: order.target, step: "transfer-artifact", remote: remote("receive"), script: Bun.file(path), timeoutMs: 60 * 60_000, audit, signal,
           parse: output => output === "SCK_ARTIFACT_V1 present\n" ? true : undefined,
         });
       }
@@ -101,7 +103,7 @@ export async function deliver(input: {
   }
 
   await runSsh({
-    target: order.target, step: "install-stack", remote: rootShell(order), timeoutMs: 20 * 60_000, audit,
+    target: order.target, step: "install-stack", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
     script: `${common}\n${installPrelude(d)}\n${await script("install-stack.sh")}`,
     parse: output => output === "SCK_INSTALL_V1 healthy\n" ? true : undefined,
   });

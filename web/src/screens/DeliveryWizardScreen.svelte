@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
+  import { cloudAuthorization, cloudGrantSchemas } from "@surreal-ck/shared/delivery-cloud-authorization";
   import { cloudRegions, cloudSizes, isMainlandRegion, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
   import {
     createDeliveryClient, DeliveryApiError, DeliveryUploadError, estimateMonthlyUsd, failureLabels, providerGuides, stateLabels, submitCredential,
@@ -30,6 +31,20 @@
   const mainland = $derived(isMainlandRegion(region));
   const showCloudForm = $derived(Boolean(view && configurable.has(view.state) && !view.consent && (editingCloud || !view.cloud)));
   const awaitingCredentials = $derived(Boolean(view?.state === "credentials_pending" && view.cloud && !view.preflightPending && !editingCloud));
+
+  const authorization = $derived.by(() => {
+    if (!view?.cloud || !view.authorization) return;
+    const cloud = view.cloud;
+    if (cloud.provider === "gcp") {
+      const grant = cloudGrantSchemas.gcp.safeParse(credential).data;
+      return cloudAuthorization(view.authorization, orderId, cloud, grant && { provider: "gcp", ...grant });
+    }
+    if (cloud.provider === "azure") {
+      const grant = cloudGrantSchemas.azure.safeParse(credential).data;
+      return cloudAuthorization(view.authorization, orderId, cloud, grant && { provider: "azure", ...grant });
+    }
+    return cloudAuthorization(view.authorization, orderId, cloud);
+  });
 
   function message(cause: unknown): string {
     if (cause instanceof DeliveryApiError) return cause.message;
@@ -86,8 +101,14 @@
 
   function uploadCredential() {
     void run(async () => {
+      if (!view?.cloud) return;
+      const grant = cloudGrantSchemas[view.cloud.provider].safeParse($state.snapshot(credential));
+      if (!grant.success) {
+        error = "请核对本单授权标识的格式。";
+        return;
+      }
       const ticket = await client.issueUpload(orderId);
-      await submitCredential(ticket, $state.snapshot(credential));
+      await submitCredential(ticket, grant.data);
       credential = {};
       return client.load(orderId);
     });
@@ -158,20 +179,22 @@
       {@const guide = providerGuides[view.cloud.provider]}
       <section class="card">
         <h2><KeyRound size={15} />授权 {guide.name} 账户</h2>
-        <ol>{#each guide.steps as step (step)}<li>{step}</li>{/each}</ol>
+        {#if authorization}
+          <ol>{#each authorization.steps as step (step)}<li>{step}</li>{/each}</ol>
+          {#if authorization.url}<a href={authorization.url} target="_blank" rel="noopener noreferrer">打开 CloudFormation</a>{/if}
+        {:else}
+          <p class="hint">该云尚未开放自动开通，请选择其他云环境。</p>
+        {/if}
         {#if view.credentialsExpired}<p class="error">上次提交的凭证已过期并被擦除，请重新提交。</p>{/if}
         {#each guide.fields as field (field.key)}
           <label>{field.label}
-            {#if field.multiline}
-              <textarea rows="6" autocomplete="off" spellcheck="false" bind:value={credential[field.key]}></textarea>
-            {:else}
-              <input type={field.secret ? "password" : "text"} autocomplete="off" spellcheck="false" bind:value={credential[field.key]} />
-            {/if}
+            <input autocomplete="off" spellcheck="false" bind:value={credential[field.key]} />
           </label>
         {/each}
+        {#if authorization?.script}<pre class="command">{authorization.script}</pre>{/if}
         <p class="hint"><ShieldCheck size={13} />凭证在浏览器内用 age 加密后直接提交给交付服务；本站不接收明文。72 小时内未确认或订单结束即擦除。</p>
         <div class="actions">
-          <button type="button" disabled={busy || guide.fields.some((field) => !credential[field.key]?.trim())} onclick={uploadCredential}>加密并提交</button>
+          <button type="button" disabled={busy || !authorization || guide.fields.some((field) => !credential[field.key]?.trim())} onclick={uploadCredential}>加密并提交</button>
           <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>更换云环境</button>
         </div>
       </section>
@@ -185,6 +208,8 @@
       <section class="card">
         <h2>预检未通过</h2>
         <p class="error">{failureLabels[view.failure]}</p>
+        {#if view.permissions?.missing.length}<p>请补齐以下权限：{view.permissions.missing.join("、")}</p>{/if}
+        {#if view.permissions?.excess}<p>检测到超出本单范围的授权，请按指引收窄后重试。</p>{/if}
         <button type="button" disabled={busy} onclick={() => { editingCloud = true; }}>调整后重新提交</button>
       </section>
     {/if}
@@ -194,11 +219,14 @@
       {@const planHash = view.planHash}
       <section class="card">
         <h2>开通计划</h2>
+        {#if plan.provisioning}
+          <p>{plan.provisioning.zone} · {plan.provisioning.instanceType} · {plan.provisioning.diskGb} GiB SSD</p>
+        {/if}
         <ul>{#each plan.resources as resource (resource.kind)}<li>{resource.kind} × {resource.quantity}</li>{/each}</ul>
         {#if plan.inbound.length}
           <p>入站规则：{plan.inbound.map((rule) => `${rule.protocol} ${rule.from}-${rule.to} ← ${rule.source}`).join("；")}</p>
         {/if}
-        <p>预估月费：{(plan.monthlyCost.minorUnits / 100).toFixed(2)} {plan.monthlyCost.currency}</p>
+        <p>预估月费：{(plan.monthlyCost.minorUnits / 100).toFixed(2)} {plan.monthlyCost.currency}（含 100 GiB 备份存储，流量及税费按云账单结算）</p>
         <p class="hint">计划摘要 {planHash.slice(0, 12)}…</p>
         <h3>授权条款（版本 {view.terms.version}）</h3>
         <pre class="terms">{view.terms.text}</pre>
@@ -208,6 +236,14 @@
             onclick={() => run(() => client.consent(orderId, { planHash, termsVersion: view!.terms.version, termsHash: view!.terms.hash }))}>确认开通</button>
           <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>修改配置</button>
         </div>
+      </section>
+    {/if}
+
+    {#if (view?.state === "completed" || view?.state === "rolled_back") && view.plan?.provisioning}
+      <section class="card">
+        <h2>撤销本单云授权</h2>
+        <p>请在目标云账户执行以下命令，并核对交付身份已失去本单访问权限。</p>
+        <pre class="command">{view.plan.provisioning.revokeCommand}</pre>
       </section>
     {/if}
 
@@ -242,9 +278,10 @@
   .card h3 { font-size: 13px; }
   label { display: grid; gap: 5px; font-size: 12px; color: var(--text-2); }
   label.check { display: flex; align-items: center; gap: 6px; }
-  input, select, textarea { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text-1); font-size: 13px; }
+  input, select { padding: 7px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text-1); font-size: 13px; }
   .choices, .actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .terms { white-space: pre-wrap; font-size: 12px; color: var(--text-2); }
+  .command { overflow-x: auto; font-size: 12px; color: var(--text-2); }
   .error { color: var(--danger, #b42318); font-size: 13px; }
   ol, ul { padding-left: 18px; font-size: 13px; display: grid; gap: 4px; }
 </style>

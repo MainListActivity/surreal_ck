@@ -103,16 +103,24 @@ export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
   }
 }
 
-export async function readBundle(planFile: string, releaseKeyFile: string, orderId: string) {
+export type CloudBundleBinding = { publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string };
+
+export async function readBundle(planFile: string, releaseKeyFile: string, orderId: string, binding?: CloudBundleBinding) {
   let plan: SelfHostPlan;
   try {
-    plan = planSchema.parse(await Bun.file(planFile).json());
+    const raw: unknown = await Bun.file(planFile).json();
+    plan = planSchema.parse(binding && raw && typeof raw === "object"
+      ? { ...raw, publicIPv4: binding.publicIPv4, region: binding.region } : raw);
   } catch {
     throw new DeliveryError("部署计划格式无效。");
   }
   if (plan.orderId !== orderId) throw new DeliveryError("部署计划与订单 ID 不匹配。");
   const directory = resolve(dirname(planFile), plan.bundleDirectory);
   const release = verifyRelease(await Bun.file(join(directory, "release.json")).json(), await Bun.file(releaseKeyFile).text());
+  if (binding && (plan.backup.destination.split(":")[1]?.split("/")[0] !== binding.bucket
+    || (binding.domain && release.appDomain !== binding.domain) || release.architecture !== "amd64")) {
+    throw new DeliveryError("发布包的备份目标、域名或 CPU 架构与云开通计划不一致。");
+  }
   const licenseFile = Bun.file(resolve(dirname(planFile), plan.licenseFile));
   const license = await licenseFile.text();
   try {

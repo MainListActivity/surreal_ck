@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
 import {
   DELIVERY_AUTHORIZATION_TERMS, DELIVERY_CONTROL_PATH, DELIVERY_ORDER_API, deliveryBindRequest, deliveryCheckpointRequest,
   deliveryClaimRequest, deliveryConfigureRequest, deliveryConsent, deliveryRecoverRequest, deliveryRenewRequest,
@@ -27,6 +28,7 @@ export type DeliveryRouteOptions = {
   store?: Store;
   uploadUrl?: string;
   controlTokenSha256?: string;
+  authorization?: CloudAuthorizationConfig;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 };
 
@@ -62,7 +64,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     if (!order) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
     return order;
   };
-  const view = (order: NonNullable<Awaited<ReturnType<Store["get"]>>>) => store.view(order, deliveryTerms);
+  const authorization = options.authorization ?? env.DELIVERY_CLOUD_AUTHORIZATION;
+  const view = (order: NonNullable<Awaited<ReturnType<Store["get"]>>>) => ({
+    ...store.view(order, deliveryTerms), authorization,
+  } satisfies DeliveryOrderView);
 
   routes.get(`${DELIVERY_ORDER_API}/:id`, requireUser(), async (c) => c.json(view(await owned(c))));
   routes.post(`${DELIVERY_ORDER_API}/:id/claim`, requireUser(), async (c) => {

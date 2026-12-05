@@ -1,0 +1,104 @@
+// 交付所需操作。授权材料与交付进程从同一份清单生成。
+export const ORDER_TAG = "maplayer-order";
+
+const awsRead = [
+  "DescribeAvailabilityZones", "DescribeImages", "DescribeInstanceTypeOfferings", "DescribeInstanceTypes",
+  "DescribeInstances", "DescribeInstanceAttribute", "DescribeInstanceCreditSpecifications",
+  "DescribeVolumes", "DescribeAddresses", "DescribeVpcs", "DescribeVpcAttribute", "DescribeSubnets",
+  "DescribeSecurityGroups", "DescribeSecurityGroupRules", "DescribeRouteTables", "DescribeInternetGateways",
+  "DescribeNetworkInterfaces", "DescribeTags", "DescribeCapacityReservations",
+].map(action => `ec2:${action}`);
+
+const awsCreate = [
+  "CreateVpc", "ModifyVpcAttribute", "CreateSubnet", "CreateSecurityGroup", "CreateInternetGateway",
+  "AttachInternetGateway", "CreateRoute", "ReplaceRoute", "CreateNetworkInterface", "RunInstances", "AllocateAddress", "AssociateAddress",
+  "AuthorizeSecurityGroupIngress", "AuthorizeSecurityGroupEgress", "RevokeSecurityGroupEgress", "CreateTags",
+].map(action => `ec2:${action}`);
+
+const awsRemove = [
+  "TerminateInstances", "DeleteVolume", "ReleaseAddress", "DisassociateAddress",
+  "RevokeSecurityGroupIngress", "DeleteSecurityGroup", "DeleteSubnet",
+  "DeleteRoute", "DeleteRouteTable", "DeleteNetworkInterface", "DetachInternetGateway", "DeleteInternetGateway", "DeleteVpc",
+].map(action => `ec2:${action}`);
+
+const awsBucket = [
+  "CreateBucket", "DeleteBucket", "GetBucketLocation", "ListBucket", "GetBucketTagging", "PutBucketTagging",
+  "GetBucketPublicAccessBlock", "PutBucketPublicAccessBlock", "GetBucketAcl",
+  "GetBucketOwnershipControls", "GetBucketPolicy", "GetBucketVersioning", "GetBucketCORS",
+  "GetLifecycleConfiguration", "GetReplicationConfiguration", "GetEncryptionConfiguration",
+  "GetBucketLogging", "GetBucketRequestPayment", "GetBucketWebsite", "GetBucketObjectLockConfiguration",
+].map(action => `s3:${action}`);
+
+const awsIdentity = ["iam:SimulatePrincipalPolicy", "iam:ListRolePolicies", "iam:ListAttachedRolePolicies"] as const;
+
+export const awsPolicyActions = {
+  regional: [...awsRead, ...awsCreate, ...awsRemove, "ec2:GetConsoleOutput", "servicequotas:GetServiceQuota"],
+  bucket: awsBucket, role: awsIdentity,
+} as const;
+
+export const gcpPolicyActions = [
+  "resourcemanager.projects.get", "compute.projects.get", "compute.regions.get", "compute.zones.get",
+  "compute.machineTypes.get", "compute.globalOperations.get", "compute.regionOperations.get", "compute.zoneOperations.get",
+  "compute.networks.create", "compute.networks.get", "compute.networks.list", "compute.networks.delete",
+  "compute.subnetworks.create", "compute.subnetworks.get", "compute.subnetworks.list",
+  "compute.subnetworks.use", "compute.subnetworks.useExternalIp", "compute.subnetworks.delete",
+  "compute.firewalls.create", "compute.firewalls.get", "compute.firewalls.list", "compute.firewalls.delete",
+  "compute.addresses.create", "compute.addresses.get", "compute.addresses.list", "compute.addresses.use",
+  "compute.addresses.delete", "compute.disks.create", "compute.disks.get", "compute.disks.list",
+  "compute.disks.use", "compute.disks.delete", "compute.disks.setLabels",
+  "compute.instances.create", "compute.instances.get", "compute.instances.list", "compute.instances.delete",
+  "compute.instances.setLabels", "compute.instances.setMetadata", "compute.instances.setTags",
+  "compute.instances.getSerialPortOutput", "storage.buckets.create", "storage.buckets.get", "storage.buckets.list",
+  "storage.buckets.update", "storage.buckets.delete",
+] as const;
+
+const azResources = [
+  "Microsoft.Network/virtualNetworks", "Microsoft.Network/networkSecurityGroups",
+  "Microsoft.Network/networkSecurityGroups/securityRules", "Microsoft.Network/networkInterfaces",
+  "Microsoft.Network/publicIPAddresses", "Microsoft.Compute/virtualMachines", "Microsoft.Compute/disks",
+  "Microsoft.Storage/storageAccounts", "Microsoft.Storage/storageAccounts/blobServices/containers",
+];
+
+export const azurePolicyActions = {
+  group: [
+    ...azResources.flatMap(resource => ["read", "write", "delete"].map(action => `${resource}/${action}`)),
+    "Microsoft.Network/networkSecurityGroups/join/action", "Microsoft.Network/networkInterfaces/join/action",
+    "Microsoft.Network/publicIPAddresses/join/action", "Microsoft.Network/virtualNetworks/subnets/join/action",
+    "Microsoft.Network/virtualNetworks/subnets/read", "Microsoft.Compute/virtualMachines/retrieveBootDiagnosticsData/action",
+    "Microsoft.Resources/subscriptions/resourceGroups/read", "Microsoft.Resources/subscriptions/resourceGroups/resources/read",
+    "Microsoft.Authorization/permissions/read",
+  ],
+  subscription: [
+    "Microsoft.Authorization/permissions/read", "Microsoft.Compute/locations/usages/read",
+    "Microsoft.Compute/locations/operations/read", "Microsoft.Compute/skus/read",
+    "Microsoft.Compute/locations/publishers/artifacttypes/offers/skus/versions/read",
+    "Microsoft.Network/locations/usages/read", "Microsoft.Network/locations/operations/read",
+    "Microsoft.Storage/locations/asyncoperations/read",
+  ],
+} as const;
+
+export const aliyunPolicyActions = {
+  regional: [
+    ...[
+      "DescribeRegions", "DescribeZones", "DescribeAvailableResource", "DescribeImages", "DescribeInstanceTypes",
+      "DescribeAccountAttributes", "DescribeInstances", "DescribeInstanceAttribute", "DescribeInstanceStatus",
+      "DescribeDisks", "DescribeSecurityGroups", "DescribeSecurityGroupAttribute", "DescribeNetworkInterfaces",
+      "RunInstances", "StartInstance", "DeleteInstance", "DeleteDisk", "CreateSecurityGroup",
+      "AuthorizeSecurityGroup", "RevokeSecurityGroup", "DeleteSecurityGroup", "TagResources", "ListTagResources",
+      "GetInstanceConsoleOutput",
+    ].map(action => `ecs:${action}`),
+    ...[
+      "CreateVpc", "DescribeVpcs", "DeleteVpc", "CreateVSwitch", "DescribeVSwitches", "DeleteVSwitch",
+      "DescribeRouteTableList", "AllocateEipAddress", "DescribeEipAddresses", "AssociateEipAddress",
+      "UnassociateEipAddress", "ReleaseEipAddress", "TagResources", "ListTagResources",
+    ].map(action => `vpc:${action}`),
+    "quotas:GetProductQuota", "sts:GetCallerIdentity",
+  ],
+  bucket: [
+    "PutBucket", "DeleteBucket", "GetBucketAcl", "GetBucketInfo", "GetBucketTagging", "PutBucketTagging",
+    "GetBucketEncryption", "PutBucketEncryption", "GetBucketPublicAccessBlock", "PutBucketPublicAccessBlock",
+    "GetBucketVersioning", "GetBucketLogging", "GetBucketLifecycle", "GetBucketWebsite", "GetBucketCors",
+    "GetBucketReferer", "GetBucketPolicy", "GetBucketReplication", "GetBucketTransferAcceleration",
+  ].map(action => `oss:${action}`),
+  role: ["ram:ListPoliciesForRole", "ram:GetPolicy", "ram:GetPolicyVersion"],
+} as const;
