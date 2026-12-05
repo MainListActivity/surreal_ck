@@ -10,8 +10,47 @@ function runtimeFiles(directory: URL, prefix: string): string[] {
   });
 }
 
-test("所有 i18n 运行时代码（中文词典除外）不可硬编码中文", () => {
-  const files = runtimeFiles(new URL("./", import.meta.url), "lib/i18n/");
+test("国际化区域的运行时代码不可硬编码中文", () => {
+  const src = new URL("../../", import.meta.url);
+  const directories = ["lib/i18n", "features/editor", "features/dashboard", "features/meeting"];
+  const files = [
+    ...directories.flatMap(directory => runtimeFiles(new URL(`${directory}/`, src), `${directory}/`)),
+    "screens/EditorScreen.svelte",
+    "screens/OfficeScreen.svelte",
+    "components/ActivityPanel.svelte",
+    "components/AiDrawer.svelte",
+    "components/CreditorAnnouncementArticle.svelte",
+    "components/CreditorAnnouncementsDialog.svelte",
+    "components/CreditorCaseProgressCard.svelte",
+    "components/CsvImportDialog.svelte",
+    "components/DashboardDraftCard.svelte",
+    "components/DatePicker.svelte",
+    "components/InviteMemberDialog.svelte",
+    "components/JijiAssistant.svelte",
+    "components/JijiSupportWidget.svelte",
+    "components/OfficeDdlCard.svelte",
+    "components/OfficeOnboardingPanel.svelte",
+    "components/RecordPicker.svelte",
+    "components/ReferenceCard.svelte",
+    "components/ResearchPanel.svelte",
+    "components/RiskNotificationInbox.svelte",
+    "components/RowPatchCard.svelte",
+    "components/XlsxImportDialog.svelte",
+    "lib/activity-panel.ts",
+    "lib/ai-drawer.ts",
+    "lib/dashboard-data.ts",
+    "lib/dashboard-query.ts",
+    "lib/invite-member.ts",
+    "lib/meeting/meeting-note-recorder.ts",
+    "lib/meeting/meeting-notes.ts",
+    "lib/meeting/roster-polls.ts",
+    "lib/meeting/transcript-socket.ts",
+    "lib/meeting/transcript-text.ts",
+    "lib/office-data.ts",
+  ];
+  expect(files).toContain("features/editor/lib/editor-ui.svelte.ts");
+  expect(files).toContain("features/dashboard/widgets/KpiWidget.svelte");
+  expect(files).toContain("features/meeting/MeetingNotes.svelte");
   expect(files).toContain("lib/i18n/errors.en.ts");
   expect(files).not.toContain("lib/i18n/errors.zh.ts");
   expect(files).not.toContain("lib/i18n/errors.test.ts");

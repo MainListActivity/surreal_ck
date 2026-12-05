@@ -1,3 +1,4 @@
+import { activityRelativeZh } from "./i18n/activity.zh";
 import type { SurrealConn } from "./surreal";
 import { currentLocale, localeTag } from "./i18n/locale";
 
@@ -14,18 +15,18 @@ export function formatRelativeTime(ts: Date, now: Date = new Date(), language = 
   const diffMs = Math.max(0, now.getTime() - ts.getTime());
   const diffMin = Math.floor(diffMs / 60000);
 
-  if (diffMin < 1) return language === "en" ? "Just now" : "刚刚";
-  if (diffMin < 60) return language === "en" ? relativeTimeEn.format(-diffMin, "minute") : `${diffMin}分钟前`;
+  if (diffMin < 1) return language === "en" ? "Just now" : activityRelativeZh.now;
+  if (diffMin < 60) return language === "en" ? relativeTimeEn.format(-diffMin, "minute") : activityRelativeZh.minutes(diffMin);
 
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startDate = new Date(ts.getFullYear(), ts.getMonth(), ts.getDate()).getTime();
   const dayDiff = Math.round((startToday - startDate) / 86400000);
 
-  if (dayDiff === 1) return language === "en" ? "Yesterday" : "昨天";
+  if (dayDiff === 1) return language === "en" ? "Yesterday" : activityRelativeZh.yesterday;
 
   const diffH = Math.floor(diffMin / 60);
-  if (diffH < 24) return language === "en" ? relativeTimeEn.format(-diffH, "hour") : `${diffH}小时前`;
-  if (dayDiff < 7) return language === "en" ? relativeTimeEn.format(-dayDiff, "day") : `${dayDiff}天前`;
+  if (diffH < 24) return language === "en" ? relativeTimeEn.format(-diffH, "hour") : activityRelativeZh.hours(diffH);
+  if (dayDiff < 7) return language === "en" ? relativeTimeEn.format(-dayDiff, "day") : activityRelativeZh.days(dayDiff);
 
   return ts.toLocaleDateString(localeTag(language));
 }

@@ -41,8 +41,9 @@ test("票据换地址、声明槽位、二进制帧带槽位号，服务端错�
   expect([...(sockets[0]!.sent[2] as Uint8Array)]).toEqual([2, 1, 0, 255, 255]);
   expect(JSON.parse(sockets[0]!.sent[3] as string)).toEqual({ t: "end", i: 2 });
   sockets[0]!.onmessage?.({ data: JSON.stringify({ t: "error", i: 2, m: "实时转写服务暂不可用" }) });
+  sockets[0]!.onmessage?.({ data: JSON.stringify({ t: "error", i: 2, code: "speakerMissing" }) });
   sockets[0]!.onmessage?.({ data: JSON.stringify({ t: "provider", i: 2, p: "google" }) });
-  expect(errors).toEqual(["实时转写服务暂不可用", "recovered"]);
+  expect(errors).toEqual(["unavailable", "speakerMissing", "recovered"]);
   socket.close();
   expect(sockets[0]!.readyState).toBe(3);
 });
@@ -60,7 +61,7 @@ test("票据被拒且属于不可重试原因时停止并提示", async () => {
   await tick();
   await tick();
   expect(calls).toBe(1);
-  expect(errors).toEqual(["实时转写未开启"]);
+  expect(errors).toEqual(["inactive"]);
 });
 
 test("转写音频流地址跟随 API 基址并换成 ws 协议", () => {

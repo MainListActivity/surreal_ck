@@ -1,3 +1,4 @@
+import type { AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 import { describe, expect, test } from "bun:test";
 import { Agent } from "@mastra/core/agent";
 import { createTool } from "@mastra/core/tools";
@@ -13,7 +14,7 @@ import {
   REASON_VALUE_UNCLEAR,
   ROW_PROPOSAL_TOOL,
 } from "./row-proposal-supplement";
-import { ROW_ANALYSIS_NO_PROPOSAL_TEXT } from "../agents/row-analysis-agent";
+const NO_PROPOSAL = { code: "noProposal" } as const;
 import { analyzeRowTool } from "../tools/row-analysis-tools";
 
 const EXPLICIT_TASK = "把冷却泵 7 号的复核状态填为「待复核」";
@@ -245,17 +246,17 @@ describe("planExplicitEditProposal：判定是否补一次提案调用", () => {
   test("未命中 → blocked 并给出未找到原因", () => {
     const plan = planExplicitEditProposal(EXPLICIT_TASK, [locateCall([])]);
     expect(plan).toMatchObject({ kind: "blocked" });
-    expect(plan.kind === "blocked" && plan.reason).toContain("没有找到与目标行匹配的记录");
+    expect(plan.kind === "blocked" && plan.reason).toEqual({ code: "rowNotFound" });
   });
 
   test("多条命中 → blocked 并给出不唯一原因", () => {
     const plan = planExplicitEditProposal(EXPLICIT_TASK, [locateCall([UNIQUE_MATCH, SECOND_MATCH])]);
-    expect(plan.kind === "blocked" && plan.reason).toContain("命中 2 条");
+    expect(plan.kind === "blocked" && plan.reason).toEqual({ code: "rowAmbiguous", count: 2 });
   });
 
   test("limit=1 时唯一命中也无法证明唯一 → blocked", () => {
     const plan = planExplicitEditProposal(EXPLICIT_TASK, [locateCall([UNIQUE_MATCH], { limit: 1 })]);
-    expect(plan.kind === "blocked" && plan.reason).toContain("无法确认目标行唯一");
+    expect(plan.kind === "blocked" && plan.reason).toEqual({ code: "rowUniquenessUnknown" });
   });
 
   test("目标值无法完整界定 → blocked 并说明须把目标值放进「」里，不补调用", () => {
@@ -369,11 +370,11 @@ describe("keepValueMatchedProposals / explainSupplementMiss / buildSupplementPro
   });
 
   test("未挂起原因：无提案 / 字段被丢弃 / 建议值不一致 三类区分", () => {
-    expect(explainSupplementMiss([], "待复核")).toContain("没有为目标记录生成字段建议");
+    expect(explainSupplementMiss([], "待复核")).toEqual({ code: "fieldMissing" });
     expect(explainSupplementMiss([intentCall([], [{ field: "ghost", reason: "unknown-field" }])], "待复核"))
-      .toContain("建议的字段未通过校验");
+      .toEqual({ code: "fieldRejected" });
     expect(explainSupplementMiss([intentCall([{ field: "check_status", currentValue: "已复核", suggestedValue: "已复核" }])], "待复核"))
-      .toContain("与您指定的「待复核」不一致");
+      .toEqual({ code: "valueMismatch", value: "待复核" });
   });
 
   test("补充提示词携带目标记录、目标值与唯一工具约束", () => {
@@ -495,7 +496,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     ]);
     const records: AiToolCallRecord[] = [];
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT, onToolCall: (r) => records.push(r) },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL, onToolCall: (r) => records.push(r) },
       rowAgent("fv06-positive", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );
@@ -505,7 +506,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     expect(toolNames(calls[2])).toEqual([ROW_PROPOSAL_TOOL]);
     expect(JSON.stringify(calls[2]?.prompt)).toContain("recordId=ent_devices:pump-7");
     expect(records.map((r) => r.toolName)).toEqual(["findRecords", "analyzeRow"]);
-    expect(out.text).not.toContain(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(out.replyParts ?? []).not.toContainEqual(NO_PROPOSAL);
     expect(out.suspend).toEqual({
       kind: "await-write-confirm",
       intent: {
@@ -533,7 +534,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c5", "analyzeRow", analyzeInput([{ field: "复核状态", suggestedValue: "待复核" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-exhausted", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );
@@ -541,7 +542,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     expect(calls).toHaveLength(5);
     expect(calls[4]?.toolChoice).toEqual({ type: "tool", toolName: ROW_PROPOSAL_TOOL });
     expect(out.suspend?.kind).toBe("await-write-confirm");
-    expect(out.text).not.toContain(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(out.replyParts ?? []).not.toContainEqual(NO_PROPOSAL);
   });
 
   test("引号内含逗号的完整目标值：提案卡建议值逐字等于用户原话", async () => {
@@ -552,7 +553,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c2", "analyzeRow", analyzeInput([{ field: "复核状态", suggestedValue: "待复核，已确认" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-full-value", model, [UNIQUE_MATCH]),
       taskText,
     );
@@ -575,7 +576,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c2", "analyzeRow", analyzeInput([{ field: "复核状态", suggestedValue: "待复核" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-mark-as", model, [UNIQUE_MATCH]),
       "把冷却泵 7 号的复核状态标记为「待复核」",
     );
@@ -595,7 +596,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c2", "analyzeRow", analyzeInput([{ field: "复核状态", suggestedValue: "待复核" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-question-in-row-name", model, [UNIQUE_MATCH]),
       "把「事项」为「如何部署上线」的这一行的「状态」字段填为「待复核」，只改这一行。",
     );
@@ -615,7 +616,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c2", "analyzeRow", analyzeInput([{ field: "复核状态", suggestedValue: "待复核" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-unquoted-row-name", model, [UNIQUE_MATCH]),
       "把「事项」为 如何部署上线 的这一行的「状态」字段填为「待复核」，只改这一行。",
     );
@@ -636,7 +637,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     ]);
     const records: AiToolCallRecord[] = [];
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT, onToolCall: (r) => records.push(r) },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL, onToolCall: (r) => records.push(r) },
       rowAgent("fv06-row-ending-na-yi-hang", model, [UNIQUE_MATCH]),
       "把「事项」为 如何部署上线 的那一行的「状态」字段填为「待复核」，只改这一行。",
     );
@@ -644,7 +645,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     expect(calls).toHaveLength(3);
     expect(toolNames(calls[2])).toEqual([ROW_PROPOSAL_TOOL]);
     expect(records.map((r) => r.toolName)).toEqual(["findRecords", "analyzeRow"]);
-    expect(out.text).not.toContain(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(out.replyParts ?? []).not.toContainEqual(NO_PROPOSAL);
     expect(out.suspend?.kind).toBe("await-write-confirm");
     expect(out.suspend).toMatchObject({
       intent: { type: "row-patch-proposal", proposals: [{ field: "check_status", suggestedValue: "待复核" }] },
@@ -658,7 +659,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c2", "analyzeRow", analyzeInput([{ field: "复核状态", suggestedValue: "已改为待复核" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-verb-in-value", model, [UNIQUE_MATCH]),
       "把冷却泵 7 号的复核状态改为「已改为待复核」。",
     );
@@ -675,17 +676,17 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     name: string;
     matches: LocateMatch[];
     locate: Record<string, unknown>;
-    reason: string;
+    reason: AiReplyNotice;
     task?: string;
   }> = [
-    { name: "未找到", matches: [], locate: LOCATE_INPUT, reason: "没有找到与目标行匹配的记录" },
-    { name: "多条命中", matches: [UNIQUE_MATCH, SECOND_MATCH], locate: LOCATE_INPUT, reason: "命中 2 条" },
-    { name: "limit=1 不能证明唯一", matches: [UNIQUE_MATCH], locate: { ...LOCATE_INPUT, limit: 1 }, reason: "无法确认目标行唯一" },
+    { name: "未找到", matches: [], locate: LOCATE_INPUT, reason: { code: "rowNotFound" } },
+    { name: "多条命中", matches: [UNIQUE_MATCH, SECOND_MATCH], locate: LOCATE_INPUT, reason: { code: "rowAmbiguous", count: 2 } },
+    { name: "limit=1 不能证明唯一", matches: [UNIQUE_MATCH], locate: { ...LOCATE_INPUT, limit: 1 }, reason: { code: "rowUniquenessUnknown" } },
     {
       name: "目标值无法界定",
       matches: [UNIQUE_MATCH],
       locate: LOCATE_INPUT,
-      reason: "请把目标值放进「」里",
+      reason: { code: "valueUnclear" },
       task: "把冷却泵 7 号的复核状态填为待复核，只改这一行。",
     },
   ];
@@ -696,16 +697,14 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
         textTurn(""),
       ]);
       const out = await run(
-        { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+        { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
         rowAgent(`fv06-blocked-${item.name}`, model, item.matches),
         item.task ?? EXPLICIT_TASK,
       );
 
       expect(calls).toHaveLength(2);
       expect(out.suspend).toBeUndefined();
-      expect(out.text.startsWith("未生成字段补全提案：")).toBe(true);
-      expect(out.text).toContain(item.reason);
-      expect(out.text).not.toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+      expect(out.replyParts).toEqual([item.reason]);
     });
   }
 
@@ -716,15 +715,15 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       toolTurn("c2", "analyzeRow", analyzeInput([{ field: "创建时间", suggestedValue: "待复核" }])),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-non-editable", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );
 
     expect(calls).toHaveLength(3);
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain("建议的字段未通过校验");
-    expect(out.text).toContain("创建时间（不可编辑）");
+    expect(out.replyParts).toContainEqual({ code: "fieldRejected" });
+    expect(out.replyParts).toContainEqual({ code: "droppedProposals", fields: [{ field: "创建时间", reason: "non-editable" }] });
   });
 
   test("补调用建议值与用户指定值不一致：不挂起，原始记录仍保留模型输出", async () => {
@@ -735,14 +734,14 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
     ]);
     const records: AiToolCallRecord[] = [];
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT, onToolCall: (r) => records.push(r) },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL, onToolCall: (r) => records.push(r) },
       rowAgent("fv06-value-mismatch", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );
 
     expect(calls).toHaveLength(3);
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain("与您指定的「待复核」不一致");
+    expect(out.replyParts).toContainEqual({ code: "valueMismatch", value: "待复核" });
     const raw = records.find((r) => r.toolName === "analyzeRow");
     expect(proposalsOf(raw!)[0]).toMatchObject({ suggestedValue: "已复核" });
   });
@@ -754,14 +753,14 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       textTurn("好的"),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-no-call", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );
 
     expect(calls).toHaveLength(3);
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain("没有为目标记录生成字段建议");
+    expect(out.replyParts).toContainEqual({ code: "fieldMissing" });
   });
 
   test("非显式改字段的普通提问：不补调用，文本原样返回", async () => {
@@ -770,7 +769,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       textTurn("当前记录状态正常，无需修改。"),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-plain", model, [UNIQUE_MATCH]),
       "分析当前记录的巡检状态",
     );
@@ -786,13 +785,13 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       textTurn(""),
     ]);
     const out = await run(
-      { noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-disabled", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );
 
     expect(calls).toHaveLength(2);
-    expect(out.text).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(out.replyParts).toEqual([NO_PROPOSAL]);
     expect(out.noOutput).toBe("empty");
   });
 
@@ -802,7 +801,7 @@ describe("row-analysis 显式改字段的补充提案（FV06）", () => {
       textTurn("已生成提案"),
     ]);
     const out = await run(
-      { ensureExplicitEditProposal: true, noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { ensureExplicitEditProposal: true, noOutputNotice: NO_PROPOSAL },
       rowAgent("fv06-main-proposal", model, [UNIQUE_MATCH]),
       EXPLICIT_TASK,
     );

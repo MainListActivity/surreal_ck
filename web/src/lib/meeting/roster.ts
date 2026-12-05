@@ -119,6 +119,11 @@ export function rosterCheckLabel(label: string, mode?: CheckMode): string {
   return field.endsWith(hint) || field.endsWith(`（${hint}）`) ? field : `${field}（${hint}）`;
 }
 
+export type MeetingVoterStanding = VoterStanding | (Pick<VoterStanding, "votingWeight" | "groupSummary"> & {
+  modeLabel: string;
+  summaryText: string;
+});
+
 export type RosterSession = {
   readonly meetingId: string;
   state: "waiting" | "admitted" | "replaced" | "kicked" | "revoked" | "rejected";
@@ -130,7 +135,7 @@ export type RosterSession = {
   ended?: boolean;
   canReadReceipt?: boolean;
   recording?: boolean;
-  voterStanding?: VoterStanding;
+  voterStanding?: MeetingVoterStanding;
   /** 主持人开启了 AI 实时转写。 */
   transcribing?: boolean;
   /** 转写服务暂时中断（自动恢复后补转写最近约 60 秒）。 */

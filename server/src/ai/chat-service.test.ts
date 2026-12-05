@@ -378,7 +378,7 @@ describe("AiChatService.startChat", () => {
 
     const err = events.find((e) => e.kind === "error");
     expect(err).toMatchObject({ kind: "error", runId: "run-1", code: "chat-failed" });
-    expect((err as { message: string }).message).toBe("LLM provider 500");
+    expect(err).not.toHaveProperty("message");
     expect(closed).toEqual(["closed"]);
   });
 
@@ -447,7 +447,6 @@ describe("生成挂起 / deadline 中断契约", () => {
         expect(closed).toEqual(["closed"]);
         expect(events.filter((e) => e.kind === "error")).toEqual([{
           kind: "error", runId: "deadline-run", code: "ai-stream-interrupted",
-          message: "AI 生成中断：本次未产出完整结果，请重试。",
         }]);
         expect(events.some((e) => e.kind === "done")).toBe(false);
         lateChunk?.();

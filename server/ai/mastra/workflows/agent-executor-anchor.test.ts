@@ -135,7 +135,7 @@ describe("会话锚点续用（JJI-012）", () => {
     expect(proposals[0]?.suggestedValue).toBe("360000");
     expect(proposals[0]?.currentValue).toBe(360000);
     // 文本里不再否认锚点，而是说明已生成待确认的写回提案。
-    expect(out.text).toContain("写回提案");
+    expect(out.replyParts).toContainEqual({ code: "anchorProposal", field: "申报金额" });
     // 提示词里带上了锚点，模型才可能续上「上一轮那一条」。
     expect(captured[0]).toContain("ent_claims:c08");
   });
@@ -162,7 +162,7 @@ describe("会话锚点续用（JJI-012）", () => {
     });
 
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain("无法唯一定位");
+    expect(out.replyParts).toContainEqual({ code: "anchorAmbiguous" });
     expect(out.text).not.toContain("7,481,000");
   });
 
@@ -180,8 +180,7 @@ describe("会话锚点续用（JJI-012）", () => {
     });
 
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain("未指明要修改的字段");
-    expect(out.text).toContain("申报金额");
+    expect(out.replyParts).toContainEqual({ code: "chooseField", fields: expect.arrayContaining(["申报金额"]) });
   });
 
   test("AI 上下文里的债权人引用显示为名称而不是裸记录 id（JJI-010）", async () => {
@@ -210,7 +209,7 @@ describe("检索列表里的追问定位", () => {
     rememberAnswer(sessionKey, `${lastAnswer}${"甲".repeat(1500)}不应进入提示词`);
 
     const taskText = "为刚才指出的第一条缺失审定金额的记录生成写入备注的提案，拟写入内容为：待核实合同与签收单后审定";
-    expect(planAnchorEditProposal(taskText, { anchor: first })).toMatchObject({ kind: "blocked", reason: expect.stringContaining("未指明要修改的字段") });
+    expect(planAnchorEditProposal(taskText, { anchor: first })).toMatchObject({ kind: "blocked", reason: { code: "chooseField", fields: [] } });
     const intent = {
       type: "row-patch-proposal", sheetId: first.sheetId, recordId: first.recordId,
       proposals: [{ field: "review_opinion", currentValue: null, suggestedValue: "待核实合同与签收单后审定", basis: "备注对应审查意见", confidence: "high" }],
@@ -311,8 +310,8 @@ describe("聚合覆盖度披露（JJI-011）", () => {
       surrealSession: makeSession({ scanLimit: 5 }) as unknown as Surreal,
     });
 
-    expect(out.text).toContain("部分结果（仅覆盖 5/12 条）");
-    expect(out.text).toContain("不能作为全表总计");
+    expect(out.replyParts).toContainEqual({ code: "partialCoverage", scanned: 5, total: 12 });
+    expect(out.text).toBe("共 5 条，合计 3,541,000 元。");
   });
 });
 
@@ -372,7 +371,6 @@ describe("行检索撞到返回上限（JJI-011）", () => {
       surrealSession: makeSession() as unknown as Surreal,
     });
 
-    expect(out.text).toContain("aggregateRecords");
-    expect(out.text).toContain("可能不完整");
+    expect(out.replyParts).toContainEqual({ code: "locateLimited", count: 10 });
   });
 });

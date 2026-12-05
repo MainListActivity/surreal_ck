@@ -67,8 +67,7 @@ function suspendedEventFromPayload(runId: string, payload: unknown, suspendKey: 
         workspaceId: String(p.workspaceId ?? ""), query: String(p.query ?? ""), resourceType: String(p.resourceType ?? "") };
     case "authorization_changed":
       // authorization/resourceIds 留在 snapshot 里供 resume 消费；事件只需呈现与继续入口。
-      return { kind: "authorization_changed", runId, suspendKey, query: String(p.query ?? ""),
-        message: "授权已变化。请重新检索，或继续使用当前合法材料。" };
+      return { kind: "authorization_changed", runId, suspendKey, query: String(p.query ?? "") };
     default:
       return undefined;
   }

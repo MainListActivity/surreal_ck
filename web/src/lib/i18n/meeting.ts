@@ -1,6 +1,6 @@
-import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
+import { formatVoterStandingZh } from "@surreal-ck/shared/roster-meeting-voting";
 import type { Article64Evaluation, ReorganizationGroupedEvaluation, ResolutionThresholdKind } from "@surreal-ck/shared/roster-polls";
-import { RosterRequestError, rosterCheckLabel, rosterErrorText } from "../meeting/roster";
+import { RosterRequestError, rosterCheckLabel, rosterErrorText, type MeetingVoterStanding } from "../meeting/roster";
 import { messageScope, type Locale } from "./locale";
 import { meetingZh, type MeetingMessages } from "./meeting.zh";
 
@@ -21,18 +21,16 @@ export function meetingFeedback<Key extends string>(
   return key === undefined ? fallback : messages[key];
 }
 
-export function transcriptFeedback(message: string, feedback: Feedback): string {
-  if (feedback === meetingZh.feedback) return message;
-  if (message.startsWith(meetingZh.feedback.transcript.unavailable)) return feedback.transcript.unavailable;
-  return meetingFeedback(message, meetingZh.feedback.transcript, feedback.transcript, feedback.transcript.unavailable);
+// Earlier notes stored their structured status labels in Chinese. Only these enum fields use a legacy lookup.
+export function minutesFieldCode<Key extends string>(value: string, labels: Record<Key, string>): Key | undefined {
+  return (Object.keys(labels) as Key[]).find(key => key === value || labels[key] === value);
 }
 
-export function minutesDecisionPending(status: string): boolean {
-  return status === meetingZh.feedback.minutesDecision.pending;
-}
-
-export function minutesResponseAnswered(status: string): boolean {
-  return status === meetingZh.feedback.minutesResponse.answered;
+export function minutesErrorText(value: string | undefined, language: Locale, copy: MeetingMessages): string {
+  const codes = copy.feedback.minutesFailure;
+  const code = value && Object.hasOwn(codes, value) ? value as keyof typeof codes : undefined;
+  if (code) return codes[code];
+  return (language === "zh" ? value : undefined) || copy.meetingNotes.unknownCause;
 }
 
 export function rosterIssueText(error: unknown, fallback: string, language: Locale, feedback: Feedback): string {
@@ -49,19 +47,21 @@ export function rosterFieldText(label: string, mode: "suffix4" | "full" | undefi
   return mode ? feedback.rosterCheck[mode](label || feedback.rosterCheck.field) : label || feedback.rosterCheck.optional;
 }
 
-export function voterStandingText(standing: VoterStanding, language: Locale, copy: MeetingMessages["voting"]): string {
-  if (language === "zh") return standing.summaryText;
-  const source = meetingZh.voting.thresholds;
-  const threshold = (Object.keys(source) as ResolutionThresholdKind[]).find(key => source[key] === standing.modeLabel);
-  const mode = threshold ? copy.thresholds[threshold] : standing.modeLabel;
+export function voterStandingText(standing: MeetingVoterStanding, language: Locale, copy: MeetingMessages["voting"]): string {
+  const historical = "modeLabel" in standing;
+  if (language === "zh") return historical ? standing.summaryText : formatVoterStandingZh(standing);
+  const threshold = historical
+    ? minutesFieldCode<ResolutionThresholdKind>(standing.modeLabel, meetingZh.voting.thresholds)
+    : standing.threshold;
   const groups = (Object.keys(copy.groups) as (keyof typeof copy.groups)[]).flatMap(key => {
     const share = standing.groupSummary[key];
     return share === undefined ? [] : [copy.share(copy.groups[key], share)];
   });
   const weight = threshold === "reorganization_grouped"
     ? groups.length ? copy.shares(groups.join("; ")) : copy.noShares
-    : copy.weight(standing.votingWeight);
-  return `${mode}. ${weight}`;
+    : standing.votingWeight === 0 ? copy.noWeight
+      : historical || standing.basis === "headcount" ? copy.weight(standing.votingWeight) : copy.weightAmount(standing.votingWeight);
+  return threshold ? `${copy.thresholds[threshold]}. ${weight}` : weight;
 }
 
 export function tallyText(

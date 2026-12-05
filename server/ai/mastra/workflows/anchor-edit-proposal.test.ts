@@ -94,15 +94,13 @@ describe("planAnchorEditProposal — 锚点续用判定（JJI-012）", () => {
     const plan = planAnchorEditProposal("把上一轮指出的那一条的金额改为 360000", { anchor: ANCHOR });
     expect(plan.kind).toBe("blocked");
     const reason = plan.kind === "blocked" ? plan.reason : "";
-    expect(reason).toContain("申报金额");
-    expect(reason).toContain("审定金额");
+    expect(reason).toEqual({ code: "fieldAmbiguous", fields: ["申报金额", "审定金额"] });
   });
 
   test("完全没指字段 → blocked 并列出可选字段", () => {
     const plan = planAnchorEditProposal("把上一轮指出的那一条改为 360000", { anchor: ANCHOR });
     expect(plan.kind).toBe("blocked");
     const reason = plan.kind === "blocked" ? plan.reason : "";
-    expect(reason).toContain("未指明要修改的字段");
-    expect(reason).toContain("债权性质");
+    expect(reason).toEqual({ code: "chooseField", fields: expect.arrayContaining(["债权性质"]) });
   });
 });

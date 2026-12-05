@@ -2,10 +2,11 @@ import { describe, expect, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import type { Surreal } from "surrealdb";
+import { AI_CHAT_ACTION_KEY, createDefaultAiContextSnapshot } from "@surreal-ck/shared";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
-import { createAiChatRoutes, type AiChatService, type CallerSessionFactory } from "./ai-chat";
-import { ChatDeliveryStore } from "../ai/delivery-store";
+import { createAiChatRoutes, type AiAllowanceGate, type AiChatService, type CallerSessionFactory } from "./ai-chat";
+import { ChatDeliveryStore, requestDigest, type DeliveryRow } from "../ai/delivery-store";
 import { createRunRegistry } from "../ai/run-registry";
 import { attachRunDiagnostics } from "../ai/caller-session";
 import { createRunDiagnostics } from "../ai/run-diagnostics";
@@ -161,6 +162,87 @@ function makeApp(opts: {
 }
 
 describe("POST /api/chat", () => {
+  test("中英文使用相同的权限和额度参数，切换语言后重试复用原结果", async () => {
+    const parameters = [];
+    for (const uiLocale of ["zh", "en"] as const) {
+      const defaultContext = createDefaultAiContextSnapshot();
+      let row: DeliveryRow | undefined;
+      const reserveCalls: Parameters<AiAllowanceGate["reserve"]>[0][] = [];
+      const finishCalls: Parameters<AiAllowanceGate["finishByRun"]>[0][] = [];
+      const permissions: [string, string][] = [];
+      const callerTokens: string[] = [];
+      const starts: string[] = [];
+      const session = {
+        async query(sql: string, params?: Record<string, unknown>) {
+          if (sql.includes("INSERT INTO chat_delivery")) {
+            row ??= params?.content as DeliveryRow;
+            return [[row]];
+          }
+          if (sql.includes("SET status = \"complete\"") && row) {
+            row = { ...row, status: "complete", envelope: String(params?.envelope) };
+            return [[row]];
+          }
+          if (sql.includes("SELECT * FROM chat_delivery")) return [[row]];
+          if (sql.includes("RETURN fn::current_user() !=")) return [true];
+          if (sql.includes("RETURN fn::current_user()")) return ["user:quota-fixture"];
+          return [[]];
+        },
+      } as unknown as Surreal;
+      const app = makeApp({
+        deliveries: new ChatDeliveryStore("a".repeat(64)),
+        sessionFactory: async token => { callerTokens.push(token); return session; },
+        rolloutGates: async (database, feature) => { permissions.push([database, feature]); return "enabled"; },
+        allowance: {
+          async reserve(input) { reserveCalls.push(input); return { metered: true }; },
+          async finishByRun(input) { finishCalls.push(input); },
+        },
+        service: stubService({
+          async startChat(input) {
+            expect(input.surrealSession).toBe(session);
+            expect(input.ownerSubject).toBe(testUser.subject);
+            starts.push(input.userContext?.uiLocale ?? "");
+            const message = {
+              id: "recorded-reply", role: "assistant" as const, content: "已保存的原文 [1]",
+              createdAt: "2026-12-05T00:00:00Z", context: input.userContext ?? defaultContext,
+              citations: [{ index: 1, resourceId: "resource_item:test", title: "引文", evidence: [{ order: 0, text: "原文" }] }],
+            };
+            await input.onResult?.({ kind: "done", runId: input.runId, message, toolCalls: [] }, []);
+            await input.onTerminal?.("success");
+          },
+        }),
+      });
+      const message = "What is the answer?";
+      const post = (contextLocale: "zh" | "en", question = message) => app.request("/api/chat", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: question, contextSnapshot: { ...defaultContext, uiLocale: contextLocale }, idempotencyKey: "same-request" }),
+      });
+      const response = await post(uiLocale);
+      expect(response.status).toBe(200);
+      const { runId } = await response.json() as { runId: string };
+      // 在中文例覆盖已有快照的旧摘要格式，英文例覆盖新格式。
+      if (row && uiLocale === "zh") row.request_hash = requestDigest(JSON.stringify([
+        message, { uiLocale, ...defaultContext }, null,
+      ]));
+      const retry = await post(uiLocale === "zh" ? "en" : "zh");
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toMatchObject({
+        runId,
+        result: { message: { content: "已保存的原文 [1]", citations: [{ title: "引文", evidence: [{ text: "原文" }] }] } },
+      });
+      expect((await post(uiLocale, "A different request")).status).toBe(409);
+      expect(starts).toEqual([uiLocale]);
+      expect(reserveCalls).toEqual([{
+        db: "ws_demo", actor: reserveCalls[0]?.actor, channel: "interactive", actionKey: AI_CHAT_ACTION_KEY,
+        idempotencyKey: `chat:${requestDigest(JSON.stringify([testUser.subject, "same-request"]))}`, runId,
+      }]);
+      expect(finishCalls).toEqual(Array.from({ length: 2 }, () => ({ db: "ws_demo", runId, outcome: "success" })));
+      expect(String(reserveCalls[0]?.actor)).toBe("user:quota-fixture");
+      const [{ runId: _runId, ...reserve }] = reserveCalls as [typeof reserveCalls[number]];
+      parameters.push({ reserve, permissions, callerTokens });
+    }
+    expect(parameters[0]).toEqual(parameters[1]);
+  });
+
   test("composerMode=resource-search 透传给 service；非法值被丢弃", async () => {
     const service = stubService();
     const app = makeApp({ service });

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { EditorRenameOutcome } from "./lib/editor-structure.svelte";
   import { editorCatalog } from "../../lib/i18n/editor";
   import { tick } from "svelte";
   import { ChevronRight, ChevronLeft, Grid3x3, Coins, Pencil, Check, X } from "@lucide/svelte";
@@ -19,7 +20,7 @@
   let renamingSheetId = $state<string | null>(null);
   let renameDraft = $state("");
   let committingRename = $state(false);
-  let renameError = $state<string | null>(null);
+  let renameError = $state<Extract<EditorRenameOutcome, { ok: false }> | null>(null);
   let renameInputEl = $state<HTMLInputElement | null>(null);
 
   async function openSheet(sheetId: string) {
@@ -78,7 +79,7 @@
       return;
     }
     // 失败时保留待提交名称并明确报错，不静默丢弃（JJI-009）。
-    renameError = outcome.error ?? copy.renameTableFailed;
+    renameError = outcome;
   }
 
   function handleRenameKeydown(event: KeyboardEvent) {
@@ -166,7 +167,7 @@
               </button>
             </div>
             {#if renameError}
-              <p class="rename-error" role="alert">{$editorCatalog.language === "zh" ? renameError : copy.renameTableFailed}</p>
+              <p class="rename-error" role="alert">{$editorCatalog.language === "zh" ? renameError.error : copy[renameError.code]}</p>
             {/if}
           {:else}
             <div

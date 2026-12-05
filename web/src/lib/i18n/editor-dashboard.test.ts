@@ -1,53 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
-import { parse } from "svelte/compiler";
 import { selectLocale, type Locale } from "./locale";
-import { editorCatalog } from "./editor";
+import { clipboardStatusText, editorCatalog } from "./editor";
+import { editorZh } from "./editor.zh";
 import { editorEn } from "./editor.en";
-import { dashboardCatalog, dashboardMetricLabel, dashboardTimestamp } from "./dashboard";
+import { dashboardCatalog, dashboardDraftCopy, dashboardMetricDisplay, dashboardMetricLabel, dashboardTimestamp } from "./dashboard";
 import { dashboardEn } from "./dashboard.en";
 import { blankBuilderDraft, validateBuilderDraft, widgetFromDraft } from "../../features/dashboard/lib/dashboard-builder";
 import { toPieChartModel } from "../../features/dashboard/widgets/model";
 
-const src = new URL("../../", import.meta.url);
-const components = [
-  "screens/EditorScreen.svelte",
-  "components/DatePicker.svelte",
-  "components/RecordPicker.svelte",
-  "components/ReferenceCard.svelte",
-  "components/XlsxImportDialog.svelte",
-  ...["features/editor", "features/dashboard"].flatMap((dir) =>
-    readdirSync(new URL(dir, src), { recursive: true, encoding: "utf8" })
-      .filter((file) => file.endsWith(".svelte"))
-      .map((file) => `${dir}/${file}`),
-  ),
-];
-
-function chineseLiterals(node: unknown): string[] {
-  if (Array.isArray(node)) return node.flatMap(chineseLiterals);
-  if (!node || typeof node !== "object") return [];
-  const fields = node as Record<string, unknown>;
-  const han = /\p{Script=Han}/u;
-  const value = fields.type === "Text" ? fields.data
-    : fields.type === "Literal" ? fields.value
-    : fields.type === "TemplateElement" ? (fields.value as { cooked?: string }).cooked
-    : null;
-  if (typeof value === "string" && han.test(value)) return [value.trim()];
-  return Object.entries(fields)
-    .filter(([key]) => key !== "loc" && key !== "metadata" && key !== "comments")
-    .flatMap(([, child]) => chineseLiterals(child));
-}
-
 describe("editor and dashboard localization", () => {
-  test("migrated components keep user-facing copy in their catalogs", () => {
-    const violations = components.flatMap((file) => {
-      const ast = parse(readFileSync(new URL(file, src), "utf8"), { modern: true });
-      return chineseLiterals([ast.instance?.content, ast.module?.content, ast.fragment])
-        .map((value) => `${file}: ${value}`);
-    });
-    expect(violations).toEqual([]);
-  });
-
   test("both mounted scopes switch to English and back to the original Chinese copy", async () => {
     const editor: Array<[Locale, string]> = [];
     const dashboard: Array<[Locale, string]> = [];
@@ -85,4 +46,27 @@ describe("editor and dashboard localization", () => {
     expect(editorEn.xlsxUndoBlockers.external_reference("ent_ledger:债权"))
       .toBe("Another record references ent_ledger:债权.");
   });
+
+  test("AI 图表使用生成的指标说明，旧草稿和自定义标签按原值读取", () => {
+    const widgetSpec = { baseTable: "claims", sourceTables: ["claims"], metric: { op: "sum" as const, field: "amount" } };
+    const legacy = {
+      type: "dashboard-draft" as const, title: "运营概况", description: "原始描述", explanation: "历史说明",
+      widgetSpec, draft: { title: "运营概况", workspaceId: "fixture", queryMode: "builder" as const,
+        viewType: "kpi" as const, resultContract: "single_value" as const },
+    };
+    expect(dashboardDraftCopy(legacy, dashboardEn)).toEqual({ title: "运营概况", explanation: "历史说明" });
+    const generated = dashboardDraftCopy({
+      ...legacy, presentation: { tableLabel: "债权台账", metricFieldLabel: "申报金额", trend: false },
+    }, dashboardEn);
+    expect(generated.title).toBe("债权台账 · Sum: 申报金额");
+    expect(dashboardMetricDisplay({ metricLabel: "原指标" }, "kpi", widgetSpec.metric, {
+      language: "en", messages: dashboardEn,
+    })).toEqual({ metricLabel: "原指标" });
+  });
+});
+
+test("表格粘贴的同一状态可在切换语言后重新渲染，英文不回显数据库诊断", () => {
+  const state = { code: "pasteSaveFailed", detail: "记录未通过字段校验" } as const;
+  expect(clipboardStatusText(state, { language: "en", messages: editorEn })).toBe(editorEn.pasteSaveFailed(editorEn.saveFailed));
+  expect(clipboardStatusText(state, { language: "zh", messages: editorZh })).toContain(state.detail);
 });

@@ -96,7 +96,7 @@
           <span class="arrow">→</span>
           <strong>{formatRowPatchValue(field.suggestedValue)}</strong>
         </p>
-        <p class="basis">{field.basis}</p>
+        <p class="basis">{Object.hasOwn(copy.proposalBasis, field.basis) ? copy.proposalBasis[field.basis as keyof typeof copy.proposalBasis] : field.basis}</p>
       </li>
     {/each}
   </ul>

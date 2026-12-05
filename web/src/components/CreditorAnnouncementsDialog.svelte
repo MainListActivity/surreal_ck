@@ -1,12 +1,12 @@
 <script lang="ts">
+  import { meetingCatalog } from "../lib/i18n/meeting";
+  import { localeTag } from "../lib/i18n/locale";
   import { onMount } from "svelte";
   import { Copy, ExternalLink, Megaphone, Pin, Plus, RefreshCw, X } from "@lucide/svelte";
   import {
     ANNOUNCEMENT_CATEGORIES,
-    ANNOUNCEMENT_CATEGORY_LABELS,
     creditorAnnouncementsPath,
     defaultAnnouncementRevisionCategory,
-    type AnnouncementStatus,
     type CreditorAnnouncementChange,
     type CreditorAnnouncementInput,
     type CreditorCaseProgress,
@@ -26,7 +26,8 @@
   } = $props();
   const api = $derived(createCreditorAnnouncementsApi(slug));
   const publicPath = $derived(creditorAnnouncementsPath(slug));
-  const statuses: Record<AnnouncementStatus, string> = { draft: "草稿", published: "已发布", archived: "已归档" };
+  const copy = $derived($meetingCatalog.messages.announcements);
+  const language = $derived($meetingCatalog.language);
 
   function formValues(row?: Partial<CreditorAnnouncementInput> | null) {
     return {
@@ -53,7 +54,10 @@
   let listError = $state("");
   let progressError = $state("");
   let error = $state("");
-  let notice = $state("");
+  let notice = $state<keyof typeof feedback | "">("");
+  const feedback = $derived({ preFilled: copy.preFilled, saved: copy.saved, revised: copy.revised, copied: copy.copied,
+    published: copy.published, draftArchived: copy.draftArchived, unpinned: copy.unpinned, pinDone: copy.pinDone,
+    unpublished: copy.unpublished, archived: copy.archived });
 
   const busy = $derived(loading || saving);
   const editing = $derived(selected === null || selected.status === "draft" || revising);
@@ -107,19 +111,19 @@
           ...initialDraft,
         });
         savedForm = JSON.stringify(formValues());
-        notice = "已预填会议决议公告草稿，请核对案名与债务人信息后保存并发布。";
+        notice = "preFilled";
       } else if (selectSaved) {
         select(rows.find((row) => row.id === selected?.id) ?? rows[0] ?? null);
       }
     } else {
-      listError = list.reason instanceof Error ? list.reason.message : "公告列表加载失败";
+      listError = language === "zh" && list.reason instanceof Error ? list.reason.message : copy.listError;
     }
     if (latest.status === "fulfilled") progress = latest.value;
-    else progressError = latest.reason instanceof Error ? latest.reason.message : "案件进度加载失败";
+    else progressError = language === "zh" && latest.reason instanceof Error ? latest.reason.message : copy.progressError;
     loading = false;
   }
 
-  async function mutate(run: () => Promise<ManagedCreditorAnnouncement>, message: string) {
+  async function mutate(run: () => Promise<ManagedCreditorAnnouncement>, message: keyof typeof feedback) {
     if (busy) return;
     saving = true;
     error = "";
@@ -134,36 +138,36 @@
       select(row);
       notice = message;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "操作未完成，请稍后重试";
+      error = language === "zh" && cause instanceof Error ? cause.message : copy.actionError;
     } finally {
       saving = false;
     }
   }
 
-  function change(row: ManagedCreditorAnnouncement, action: CreditorAnnouncementChange, message: string) {
+  function change(row: ManagedCreditorAnnouncement, action: CreditorAnnouncementChange, message: keyof typeof feedback) {
     return mutate(() => api.change(row, action), message);
   }
 
   function save(event: SubmitEvent) {
     event.preventDefault();
     if (busy || !editing || !valid) return;
-    if (!selected) return mutate(() => api.create(content), "草稿已保存");
-    return revising ? change(selected, { action: "revise", content }, "更正版已发布，原公告已归档")
-      : change(selected, { action: "edit", content }, "草稿已保存");
+    if (!selected) return mutate(() => api.create(content), "saved");
+    return revising ? change(selected, { action: "revise", content }, "revised")
+      : change(selected, { action: "edit", content }, "saved");
   }
 
   async function copyLink() {
     error = "";
     try {
       await navigator.clipboard.writeText(new URL(publicPath, location.origin).href);
-      notice = "已复制公开链接";
+      notice = "copied";
     } catch {
-      error = "复制失败，请打开公开页并复制地址栏链接";
+      error = copy.copyFailed;
     }
   }
 
   function refresh() {
-    if (!dirty || window.confirm("刷新会放弃未保存的修改。继续刷新吗？")) void load(true);
+    if (!dirty || window.confirm(copy.confirmRefresh)) void load(true);
   }
 
   onMount(() => void load(true));
@@ -171,9 +175,9 @@
 
 {#snippet announcementsBody()}
     <div class="toolbar">
-      <Button href={publicPath} variant="outline" target="_blank" rel="noopener noreferrer"><ExternalLink /> 打开公开页</Button>
-      <Button variant="outline" onclick={() => void copyLink()}><Copy /> 复制公开链接</Button>
-      <Button variant="ghost" disabled={busy} onclick={refresh}><RefreshCw /> 刷新</Button>
+      <Button href={publicPath} variant="outline" target="_blank" rel="noopener noreferrer"><ExternalLink />{copy.openPublic}</Button>
+      <Button variant="outline" onclick={() => void copyLink()}><Copy />{copy.copyLink}</Button>
+      <Button variant="ghost" disabled={busy} onclick={refresh}><RefreshCw />{copy.refresh}</Button>
     </div>
 
     {#if layout !== "page"}
@@ -181,10 +185,10 @@
     {/if}
 
     <div class="editor">
-      <section class="catalog" aria-label="公告列表">
-        <Button disabled={busy} onclick={() => select(null)}><Plus /> 起草公告</Button>
+      <section class="catalog" aria-label={copy.list}>
+        <Button disabled={busy} onclick={() => select(null)}><Plus />{copy.newDraft}</Button>
         {#if listError}<p role="alert" class="error">{listError}</p>{/if}
-        {#if !loading && !listError && rows.length === 0}<p class="muted">暂无公告。</p>{/if}
+        {#if !loading && !listError && rows.length === 0}<p class="muted">{copy.empty}</p>{/if}
         <ul>
           {#each rows as row (row.id)}
             <li>
@@ -192,8 +196,8 @@
                 disabled={busy} onclick={() => select(row)}>
                 <strong>{row.title}</strong>
                 <span>
-                  {statuses[row.status]} · 第 {row.version} 版
-                  {#if row.pinned}<Pin size={12} aria-label="已置顶" />{/if}
+                  {copy.statuses[row.status]} · {copy.version(row.version)}
+                  {#if row.pinned}<Pin size={12} aria-label={copy.pinned} />{/if}
                 </span>
               </button>
             </li>
@@ -204,30 +208,30 @@
       <form class="workspace" aria-busy={saving} onsubmit={save}>
         {#if editing && !previewing}
           <fieldset disabled={busy}>
-            <h3>{revising ? "起草更正公告" : selected ? "编辑草稿" : "起草公告"}</h3>
-            <label>公告标题 <input required maxlength={200} bind:value={form.title} /></label>
+            <h3>{revising ? copy.newCorrection : selected ? copy.editDraft : copy.newDraft}</h3>
+            <label>{copy.title} <input required maxlength={200} bind:value={form.title} /></label>
             <div class="fields">
-              <label>公告类别
+              <label>{copy.category}
                 <select bind:value={form.category} disabled={revising}>
                   {#each ANNOUNCEMENT_CATEGORIES as category}
-                    <option value={category}>{ANNOUNCEMENT_CATEGORY_LABELS[category]}</option>
+                    <option value={category}>{copy.categories[category]}</option>
                   {/each}
                 </select>
               </label>
-              <label>申报截止日期（北京时间） <input type="date" bind:value={form.filing_deadline} /></label>
-              <label>案件名称 <input required maxlength={200} bind:value={form.case_name} /></label>
-              <label>债务人 <input required maxlength={200} bind:value={form.debtor_name} /></label>
+              <label>{copy.deadline} <input type="date" bind:value={form.filing_deadline} /></label>
+              <label>{copy.caseName} <input required maxlength={200} bind:value={form.case_name} /></label>
+              <label>{copy.debtor} <input required maxlength={200} bind:value={form.debtor_name} /></label>
             </div>
-            <label>公告正文（Markdown） <textarea required rows={7} maxlength={24000} bind:value={form.body_markdown}></textarea></label>
-            <label>会议预告（选填）
-              <textarea rows={3} maxlength={2000} bind:value={form.meeting_preview} placeholder="第一次、第二次、第三次债权人会议的安排"></textarea>
+            <label>{copy.body} <textarea required rows={7} maxlength={24000} bind:value={form.body_markdown}></textarea></label>
+            <label>{copy.meetingOptional}
+              <textarea rows={3} maxlength={2000} bind:value={form.meeting_preview} placeholder={copy.meetingPlaceholder}></textarea>
             </label>
-            <label>管理人联系方式（选填） <textarea rows={2} maxlength={1000} bind:value={form.contact_info}></textarea></label>
-            <p class="muted">请勿填写债权人名册、账面数据或专属申报链接。</p>
+            <label>{copy.contactOptional} <textarea rows={2} maxlength={1000} bind:value={form.contact_info}></textarea></label>
+            <p class="muted">{copy.privacy}</p>
           </fieldset>
         {:else}
-          {#if previewing}<h3>公告预览</h3>{/if}
-          <CreditorAnnouncementArticle announcement={{
+          {#if previewing}<h3>{copy.previewTitle}</h3>{/if}
+          <CreditorAnnouncementArticle {copy} announcement={{
             ...content,
             published_at: revising ? null : selected?.published_at ?? null,
             pinned: selected?.pinned ?? false,
@@ -236,36 +240,36 @@
         {/if}
 
         {#if error}<p role="alert" class="error">{error}</p>{/if}
-        {#if notice}<p role="status" class="notice">{notice}</p>{/if}
+        {#if notice}<p role="status" class="notice">{feedback[notice]}</p>{/if}
         <div class="toolbar">
           {#if editing}
             <Button variant="outline" disabled={busy} onclick={() => (previewing = !previewing)}>
-              {previewing ? "返回编辑" : "预览"}
+              {previewing ? copy.backToEdit : copy.preview}
             </Button>
             <Button type="submit" class="min-w-24" disabled={busy || !valid}>
-              {saving ? (revising ? "发布中…" : "处理中…") : (revising ? "发布更正版" : "保存草稿")}
+              {saving ? (revising ? copy.publishing : copy.working) : (revising ? copy.publishCorrection : copy.saveDraft)}
             </Button>
             {#if revising && selected}
               {@const original = selected}
-              <Button variant="ghost" disabled={busy} onclick={() => select(original)}>取消更正</Button>
+              <Button variant="ghost" disabled={busy} onclick={() => select(original)}>{copy.cancelCorrection}</Button>
             {:else if selected?.status === "draft"}
               {@const draft = selected}
               <Button variant="outline" disabled={busy || dirty}
-                onclick={() => void change(draft, { action: "publish" }, "公告已发布")}>发布公告</Button>
+                onclick={() => void change(draft, { action: "publish" }, "published")}>{copy.publish}</Button>
               <Button variant="ghost" disabled={busy || dirty}
-                onclick={() => void change(draft, { action: "archive" }, "草稿已归档")}>归档</Button>
-              {#if dirty}<span class="muted">保存草稿后即可发布</span>{/if}
+                onclick={() => void change(draft, { action: "archive" }, "draftArchived")}>{copy.archive}</Button>
+              {#if dirty}<span class="muted">{copy.saveBeforePublish}</span>{/if}
             {/if}
           {:else if selected?.status === "published"}
             {@const published = selected}
-            <Button disabled={busy} onclick={() => startRevision(published)}>起草更正版</Button>
+            <Button disabled={busy} onclick={() => startRevision(published)}>{copy.draftCorrection}</Button>
             <Button variant="outline" disabled={busy} onclick={() => void change(
-              published, { action: "pin", pinned: !published.pinned }, published.pinned ? "已取消置顶" : "公告已置顶",
-            )}>{published.pinned ? "取消置顶" : "置顶"}</Button>
+              published, { action: "pin", pinned: !published.pinned }, published.pinned ? "unpinned" : "pinDone",
+            )}>{published.pinned ? copy.unpin : copy.pin}</Button>
             <Button variant="outline" disabled={busy}
-              onclick={() => void change(published, { action: "unpublish" }, "已撤下公告并转为草稿")}>取消发布</Button>
+              onclick={() => void change(published, { action: "unpublish" }, "unpublished")}>{copy.unpublish}</Button>
             <Button variant="ghost" disabled={busy}
-              onclick={() => void change(published, { action: "archive" }, "公告已归档")}>归档</Button>
+              onclick={() => void change(published, { action: "archive" }, "archived")}>{copy.archive}</Button>
           {/if}
         </div>
       </form>
@@ -273,29 +277,29 @@
 {/snippet}
 
 {#if layout === "page"}
-  <section class="announcements-page" aria-labelledby="creditor-announcements-page-title">
+  <section class="announcements-page" lang={localeTag(language)} aria-labelledby="creditor-announcements-page-title">
     <header class="header">
       <div class="heading">
         <Megaphone size={22} aria-hidden="true" />
-        <h2 id="creditor-announcements-page-title">债权人公告</h2>
+        <h2 id="creditor-announcements-page-title">{copy.heading}</h2>
       </div>
     </header>
-    <p class="page-description">发布后的公告可通过公开链接免登录查看。</p>
+    <p class="page-description">{copy.publicDescription}</p>
     {@render announcementsBody()}
   </section>
 {:else}
 <Dialog.Root open={true} onOpenChange={(open) => { if (!open && !saving) onclose(); }}>
-  <Dialog.Content class="creditor-announcements-dialog" showCloseButton={false}
+  <Dialog.Content class="creditor-announcements-dialog" lang={localeTag(language)} showCloseButton={false}
     escapeKeydownBehavior={saving ? "ignore" : "close"}
     interactOutsideBehavior={saving ? "ignore" : "close"}>
     <header class="header">
       <div class="heading">
         <Megaphone size={22} aria-hidden="true" />
-        <Dialog.Title>债权人公告</Dialog.Title>
+        <Dialog.Title>{copy.heading}</Dialog.Title>
       </div>
-      <Button variant="ghost" size="icon-sm" aria-label="关闭债权人公告" disabled={saving} onclick={onclose}><X /></Button>
+      <Button variant="ghost" size="icon-sm" aria-label={copy.close} disabled={saving} onclick={onclose}><X /></Button>
     </header>
-    <Dialog.Description>发布后的公告可通过公开链接免登录查看。</Dialog.Description>
+    <Dialog.Description>{copy.publicDescription}</Dialog.Description>
 
     {@render announcementsBody()}
   </Dialog.Content>

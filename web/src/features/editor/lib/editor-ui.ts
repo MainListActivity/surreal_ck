@@ -1,4 +1,3 @@
-import { editorZh } from "../../../lib/i18n/editor.zh";
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 
 export type ViewId = "grid" | "kanban" | "gallery" | "form";
@@ -30,6 +29,12 @@ export type LeaveConfirmState = {
   confirm: (() => void | Promise<void>) | null;
 };
 
+export type ClipboardStatus =
+  | { code: "clipboardHelp" | "pasteReadOnly" | "pasteSaving" | "saved" }
+  | { code: "pasteDetected"; rows: number; columns: number }
+  | { code: "pasteSaveFailed"; detail: string | null }
+  | { code: "appLinkCopied" | "browserLinkCopied"; link: string };
+
 export type EditorUiState = {
   pageKind: EditorPageKind;
   dashboardPageId: RecordIdString | null;
@@ -46,7 +51,7 @@ export type EditorUiState = {
   showDataCheck: boolean;
   showMenu: boolean;
   selectedRowId: RecordIdString | null;
-  clipboardStatus: string;
+  clipboardStatus: ClipboardStatus;
   /**
    * 引用记录详情侧栏。点击单元格内的引用徽章 / 详情面板里 reference 字段值时打开。
    * 与本工作簿当前选中行无关；展示的是被引用记录的只读快照。
@@ -65,7 +70,7 @@ export type EditorUiDeps = {
   /** 镜像进 runes，使组件响应式更新。纯逻辑层不依赖它。 */
   onChange?: (snapshot: EditorUiSnapshot) => void;
 };
-const DEFAULT_CLIPBOARD_STATUS = editorZh.clipboardHelp;
+
 
 /**
  * 编辑器纯 UI 状态（哪个视图/面板/工具打开、选中行、字段菜单、离开确认等）。
@@ -90,7 +95,7 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     showDataCheck: false,
     showMenu: false,
     selectedRowId: null,
-    clipboardStatus: DEFAULT_CLIPBOARD_STATUS,
+    clipboardStatus: { code: "clipboardHelp" },
     referencePanel: { open: false, targetId: null },
     leaveConfirm: { open: false, draftCount: 0, confirm: null },
   };
@@ -134,8 +139,8 @@ export function createEditorUi(deps: EditorUiDeps = {}) {
     set showMenu(v: boolean) { state.showMenu = v; emit(); },
     get selectedRowId(): RecordIdString | null { return state.selectedRowId; },
     set selectedRowId(v: RecordIdString | null) { state.selectedRowId = v; emit(); },
-    get clipboardStatus(): string { return state.clipboardStatus; },
-    set clipboardStatus(v: string) { state.clipboardStatus = v; emit(); },
+    get clipboardStatus(): ClipboardStatus { return state.clipboardStatus; },
+    set clipboardStatus(v: ClipboardStatus) { state.clipboardStatus = v; emit(); },
     get referencePanel(): ReferencePanelState { return state.referencePanel; },
     get leaveConfirm(): LeaveConfirmState { return state.leaveConfirm; },
 

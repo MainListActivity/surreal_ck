@@ -1,3 +1,4 @@
+import type { AiReplyPart, AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 /**
  * LCA06 可核验回答的纯逻辑：证据登记、提示词构建与后处理校验。
  *
@@ -113,7 +114,7 @@ export function buildResearchPrompt(input: ResearchPromptInput): string {
   const lines: string[] = [
     "你是授权内容研究助手。回答必须满足：",
     "1. 只使用下方【平台授权语料】与【工作区私有材料】中列出的片段，引用时只写对应句柄编号，如 [1]、[2]。",
-    "2. 禁止编造句柄编号、版本号或任何未列出的条文文本；没有证据支撑的结论必须明确写“证据不足”。",
+    "2. 禁止编造句柄编号、版本号或任何未列出的条文文本；没有证据支撑的结论必须以回答语言明确说明证据不足。",
     "3. 标注“仅参考、不可引用”的片段只能用于理解背景，禁止在回答中引用。",
     "4. 不要输出平台全文、令牌、密钥或授权状态细节。",
     `5. 当前平台语料状态：${corpusLine}${priv.length === 0 ? "工作区无相关私有材料。" : ""}`,
@@ -245,69 +246,40 @@ export function citationDTO(registry: ResearchEvidenceRegistry, handle: number, 
 // ─── 回答文本组装：页面区分来源事实 / 用户材料 / 模型分析 / 覆盖说明 ────────────
 
 export type ResearchAnswerAssemblyInput = {
-  question: string;
   registry: ResearchEvidenceRegistry;
   corpusAvailability: CorpusAvailability;
-  /** 平台不可用/为空时的稳定原因码（不泄漏原始错误链）。 */
-  corpusNotice?: string;
-  /** 因授权不足被拒的平台候选数（授权外候选不进入模型上下文，只记数量）。 */
+  corpusExpired?: boolean;
   candidateRejections?: number;
-  /** 模型分析文本（已校验）。 */
   analysisText: string;
+  analysisUnavailable?: boolean;
   rejected: readonly RejectedCitation[];
-  citedHandles: readonly number[];
 };
 
-export function assembleResearchAnswerText(input: ResearchAnswerAssemblyInput): string {
+export function assembleResearchAnswer(input: ResearchAnswerAssemblyInput): { text: string; replyParts: AiReplyPart[] } {
   const entries = input.registry.entries;
-  const quotablePlatform = entries.filter((entry) => entry.sourceType === "platform" && entry.quoteAllowed);
-  const referenceOnly = entries.filter((entry) => entry.sourceType === "platform" && !entry.quoteAllowed);
-  const priv = entries.filter((entry) => entry.sourceType === "private");
+  const platform = entries.filter(entry => entry.sourceType === "platform" && entry.quoteAllowed);
+  const referenceOnly = entries.filter(entry => entry.sourceType === "platform" && !entry.quoteAllowed);
+  const privateEntries = entries.filter(entry => entry.sourceType === "private");
+  const evidenceLines = (items: readonly RegisteredEvidence[]) =>
+    items.map(entry => `[${entry.handle}] ${entry.title}${entry.platform?.versionLabel ? ` (${entry.platform.versionLabel})` : ""}: ${entry.quote}`).join("\n");
+  const analysis = input.rejected.length > 0 ? { code: "analysisRejected" } as const
+    : input.analysisUnavailable ? { code: "analysisUnavailable" } as const
+    : input.analysisText.trim() ? input.analysisText : { code: "insufficientEvidence" } as const;
 
-  const sections: string[] = [];
-  sections.push("【来源事实】（平台授权语料，精确版本）");
-  sections.push(...(quotablePlatform.length === 0
-    ? ["（无）"]
-    : quotablePlatform.map((entry) => `[${entry.handle}] ${entry.title}${entry.platform?.versionLabel ? `（版本 ${entry.platform.versionLabel}）` : ""}：${entry.quote}`)));
-
-  sections.push("");
-  sections.push("【用户材料】（工作区私有资料）");
-  sections.push(...(priv.length === 0 ? ["（无）"] : priv.map((entry) => `[${entry.handle}] ${entry.title}：${entry.quote}`)));
-
-  sections.push("");
-  sections.push("【模型分析】");
-  // 不仅剔除引用 DTO：含不合法引用的整段模型分析也不进入消息/流/快照。
-  sections.push(input.rejected.length > 0
-    ? "模型引用未通过核验，已舍弃该分析；请依据上方证据或补充材料。"
-    : input.analysisText.trim() || "证据不足，无法给出有依据的分析。");
-
-  const gaps: string[] = [];
+  const replyParts: AiReplyPart[] = [
+    { code: "sourceFacts" }, platform.length ? evidenceLines(platform) : { code: "noSources" },
+    { code: "workspaceMaterials" }, privateEntries.length ? evidenceLines(privateEntries) : { code: "noSources" },
+    { code: "modelAnalysis" }, analysis,
+  ];
+  const gaps: AiReplyNotice[] = [];
   if (input.corpusAvailability !== "ready") {
-    gaps.push(input.corpusNotice
-      ?? (input.corpusAvailability === "empty"
-        ? "平台语料当前没有可授权集合，本回答仅基于工作区私有资料（partial）。"
-        : "平台语料暂不可用，本回答仅基于工作区私有资料（partial）。"));
+    gaps.push({ code: input.corpusExpired ? "corpusExpired" : input.corpusAvailability === "empty" ? "corpusEmpty" : "corpusUnavailable" });
   }
-  if (entries.length === 0) {
-    gaps.push("未登记到任何可用证据；本回答不构成有来源的结论，请补充材料或稍后重试。");
-  }
-  if (referenceOnly.length > 0) {
-    gaps.push(`有 ${referenceOnly.length} 条平台片段仅可参考、缺少引用许可，未作为来源事实列出。`);
-  }
-  if ((input.candidateRejections ?? 0) > 0) {
-    gaps.push(`有 ${input.candidateRejections} 条平台候选因授权不足未纳入（未进入模型上下文）。`);
-  }
-  for (const item of input.rejected) {
-    gaps.push(item.reason === "forged"
-      ? `引用 [${item.handle}] 未通过核验（句柄未登记），已从引用中移除。`
-      : item.reason === "cite_not_allowed"
-        ? `引用 [${item.handle}] 缺少引用许可，已从引用中移除。`
-        : `引用 [${item.handle}] 的直接引文不受证据支持，已舍弃该分析。`);
-  }
-  if (gaps.length > 0) {
-    sections.push("");
-    sections.push("【覆盖说明】");
-    sections.push(...gaps.map((gap) => `- ${gap}`));
-  }
-  return sections.join("\n");
+  if (!entries.length) gaps.push({ code: "noEvidence" });
+  if (referenceOnly.length) gaps.push({ code: "referenceOnly", count: referenceOnly.length });
+  if (input.candidateRejections) gaps.push({ code: "candidateRejected", count: input.candidateRejections });
+  gaps.push(...input.rejected.map(({ reason, handle }) => ({ code: reason, handle })));
+  if (gaps.length) replyParts.push({ code: "coverageDetails" }, ...gaps);
+
+  return { text: replyParts.filter(part => typeof part === "string").join("\n\n"), replyParts };
 }

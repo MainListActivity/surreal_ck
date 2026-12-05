@@ -1,3 +1,4 @@
+import type { AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { buildAgentModel } from "../../../src/internal-ai/model";
 import { Agent } from "@mastra/core/agent";
 import type { Surreal } from "surrealdb";
@@ -24,7 +25,6 @@ export { RESOURCE_TOOLS } from "../tools/resource-tools";
 export const RESOURCE_AGENT_ID = "resourceAgent";
 
 export const RESOURCE_INSTRUCTIONS = `你是 Surreal CK 的资源检索 AI 助手。
-始终使用简体中文回答。
 你的职责只有三类：
 1. 使用 searchResources 检索 workspace 共享资源库，区分 hit、candidates、miss 和索引不可用状态。
 2. 使用 getResourceDetail 读取资源主数据和证据，并在回答中使用 [1] 这类文本引用。
@@ -43,6 +43,7 @@ export function createResourceAgent(settings: AiSettings): Agent {
 
 export type ResourceCitationAnswer = {
   text: string;
+  replyParts: AiReplyPart[];
   citations: ResourceCitationDTO[];
 };
 
@@ -84,20 +85,12 @@ export function createResourceCitationAnswer(input: {
     })),
   }));
 
-  const lines = input.resources.map((resource, index) => {
-    const citationIndex = index + 1;
-    const evidenceText = resource.evidence[0]?.text;
-    const basis = evidenceText ? `证据摘录：${evidenceText}` : resource.summary;
-    return `[${citationIndex}] ${resource.title}：${resource.summary} ${basis}`;
-  });
-
-  return {
-    text: [
-      `基于资源库中与“${input.question}”相关的资料：`,
-      ...lines,
-    ].join("\n"),
-    citations,
-  };
+  const text = input.resources.map((resource, index) => [
+    `[${index + 1}] ${resource.title}`,
+    resource.summary,
+    resource.evidence[0]?.text,
+  ].filter(Boolean).join("\n")).join("\n\n");
+  return { text, replyParts: [{ code: "selectedResourceCount", count: citations.length }, text], citations };
 }
 
 export function makeResourceRetrievalExecutor(
@@ -107,7 +100,7 @@ export function makeResourceRetrievalExecutor(
   const searchResources = deps.searchResources;
   const searchPlatformContent = deps.searchPlatformContent;
   const createResearchSession = deps.createResearchSession;
-  const coverageNotice = searchPlatformContent ? "" : "平台已发布内容库授权检索暂不可用，本次仅检查了工作区资源。";
+
 
   return async ({ taskText, shared, runId, surrealSession }): Promise<SubAgentOutput> => {
     const workspaceId = await resolveWorkspaceId(shared.userContext, surrealSession);
@@ -123,12 +116,12 @@ export function makeResourceRetrievalExecutor(
         question: taskText,
         resources: response.results.map((item) => item.resource),
       });
-      return { text: answer.text, citations: answer.citations, confirmed: {} };
+      return { ...answer, confirmed: {} };
     }
 
     if (response.status === "candidates" && response.results.length > 0) {
       return {
-        text: "找到了可能相关的资源，请选择要用于回答的资料。",
+        text: "",
         confirmed: {},
         suspend: {
           kind: "resource-candidates",
@@ -165,8 +158,7 @@ export function makeResourceRetrievalExecutor(
           };
         });
         return {
-          text: `已从平台已发布内容库检索到结果。\n${answer.text}`,
-          citations: answer.citations,
+          ...answer,
           confirmed: {},
         };
       }
@@ -182,7 +174,7 @@ export function makeResourceRetrievalExecutor(
         originatingRunId: runId,
       }, surrealSession);
       return {
-        text: `资源库没有找到足够相关的资料，已准备人工检索会话。${coverageNotice}`,
+        text: "",
         confirmed: {},
         suspend: {
           kind: "manual-research",
@@ -195,7 +187,11 @@ export function makeResourceRetrievalExecutor(
     }
 
     return {
-      text: `${describeResourceSearchMiss(response.indexStatus)}${coverageNotice}`,
+      text: "",
+      replyParts: [
+        { code: describeResourceSearchMiss(response.indexStatus) },
+        ...(!searchPlatformContent ? [{ code: "corpusUnavailable" } as const] : []),
+      ],
       confirmed: {},
     };
   };
@@ -205,9 +201,8 @@ function platformContentToResource(item: SearchContentItem): CitableResource {
   const citations = orderCitationsForEvidence(item.judgment?.citations ?? []);
   const citationEvidence = citations.slice(0, 3).map((citation, order) => {
     const reference = [citation.rawLawName, citation.rawArticleLabel].filter(Boolean).join(" ");
-    const resolution = describeCitationResolution(citation.resolution);
     return {
-      text: [reference, citation.quotedText, resolution].filter(Boolean).join("；"),
+      text: [reference, citation.quotedText].filter(Boolean).join("；"),
       sourceUrl: item.version.sourceUrl,
       sourceTitle: item.title,
       capturedAt: item.version.updatedAt ?? item.version.publishedAt ?? new Date(0).toISOString(),
@@ -238,7 +233,7 @@ function platformContentToResource(item: SearchContentItem): CitableResource {
     // 不在此发明另一套资源类型标签。
     resourceType: item.kind,
     title: item.title,
-    summary: summaryParts.join(" · ") || bodyExcerpt || "平台已发布内容",
+    summary: summaryParts.join(" · ") || bodyExcerpt || "",
     sourceUrl: item.version.sourceUrl,
     sourceTitle: item.version.sourceKey,
     evidence,
@@ -267,19 +262,6 @@ export function orderCitationsForEvidence<
       - CITATION_RESOLUTION_PRIORITY[right.citation.resolution]
       || left.index - right.index)
     .map(({ citation }) => citation);
-}
-
-function describeCitationResolution(resolution: "unresolved" | "ambiguous" | "proposed" | "verified"): string {
-  switch (resolution) {
-    case "verified":
-      return "所引版本已核验";
-    case "proposed":
-      return "已匹配候选引用，待核验";
-    case "ambiguous":
-      return "匹配到多个内容版本，待确认";
-    case "unresolved":
-      return "所引版本尚未绑定";
-  }
 }
 
 export async function answerSelectedResourceIds(
@@ -340,17 +322,14 @@ function buildResourceSearchContext(context: AiContextSnapshot): SearchResources
   };
 }
 
-function describeResourceSearchMiss(indexStatus: SearchResourcesResponse["indexStatus"]): string {
-  if (indexStatus === "index-disabled") {
-    return "资源库没有找到足够相关的资料；当前语义索引未配置，只使用了关键词检索。";
+function describeResourceSearchMiss(indexStatus: SearchResourcesResponse["indexStatus"]):
+  "indexDisabled" | "indexPending" | "indexError" | "noResources" {
+  switch (indexStatus) {
+    case "index-disabled": return "indexDisabled";
+    case "index-pending": return "indexPending";
+    case "index-error": return "indexError";
+    default: return "noResources";
   }
-  if (indexStatus === "index-pending") {
-    return "资源库没有找到足够相关的资料；部分资源语义索引仍在处理中，当前结果可能不完整。";
-  }
-  if (indexStatus === "index-error") {
-    return "资源库没有找到足够相关的资料；语义索引存在失败状态，需要重试索引或改用人工检索。";
-  }
-  return "资源库没有找到足够相关的资料。";
 }
 
 /** workspace-as-database：调用者 session 已绑定 workspace db，db 名即 workspace 标识。 */

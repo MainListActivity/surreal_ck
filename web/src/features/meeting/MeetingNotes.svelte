@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meetingCatalog, meetingFeedback, minutesDecisionPending, minutesResponseAnswered } from "../../lib/i18n/meeting";
+  import { meetingCatalog, minutesErrorText, minutesFieldCode } from "../../lib/i18n/meeting";
   import { localeTag } from "../../lib/i18n/locale";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
@@ -8,7 +8,7 @@
   import {
     listMeetingNotes, loadMeetingNote, meetingNoteMarkdown, requestMinutes, updateMeetingNote,
     type MeetingNoteDetail, type MeetingNoteSummary, type MeetingUtterance, type MinutesStatus,
-    dueLabel, MEETING_TIME_ZONE,
+    dueLabel, MEETING_TIME_ZONE, MinutesRequestError,
   } from "../../lib/meeting/meeting-notes";
 
   const copy = $derived($meetingCatalog.messages.meetingNotes);
@@ -73,10 +73,13 @@
     busy = true;
     error = "";
     try {
-      await requestMinutes(detail.room);
+      await requestMinutes(detail.room, $meetingCatalog.language);
       await open(detail.room);
     } catch (cause) {
-      error = $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.generateFailed;
+      const status = cause instanceof MinutesRequestError ? cause.code : undefined;
+      const failures = feedbackCopy.minutesRequest;
+      error = status && Object.hasOwn(failures, status) ? failures[status as keyof typeof failures]
+        : $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.generateFailed;
     } finally {
       busy = false;
     }
@@ -99,7 +102,7 @@
   function download() {
     if (!detail) return;
     const date = detail.startedAt.toLocaleDateString("sv-SE", { timeZone: MEETING_TIME_ZONE });
-    downloadFile(new Blob([meetingNoteMarkdown(detail, utterances)], { type: "text/markdown;charset=utf-8" }), `${detail.title}-${date}.md`);
+    downloadFile(new Blob([meetingNoteMarkdown(detail, utterances, $meetingCatalog.language, $meetingCatalog.messages)], { type: "text/markdown;charset=utf-8" }), `${detail.title}-${date}.md`);
   }
 
   function jump(ref: number) {
@@ -119,7 +122,7 @@
   {/each}
 {/snippet}
 
-<section class="card meeting-notes" aria-labelledby="meeting-notes-title" data-testid="meeting-notes">
+<section class="card meeting-notes" lang={localeTag($meetingCatalog.language)} aria-labelledby="meeting-notes-title" data-testid="meeting-notes">
   <header>
     <h2 id="meeting-notes-title">{copy.meetingRecords}</h2>
     <p>{copy.recordsIntro}</p>
@@ -180,7 +183,7 @@
       {#if detail.minutesStatus === "generating"}
         <p class="muted" role="status">{copy.generatingPrefix} {utterances.length} {copy.generatingSuffix}</p>
       {:else if detail.minutesStatus === "failed"}
-        <p class="error" role="alert">{copy.failurePrefix}{($meetingCatalog.language === "zh" ? detail.minutesError : null) ?? copy.unknownCause}{detail.mine ? copy.retrySuffix : ""}</p>
+        <p class="error" role="alert">{copy.failurePrefix}{minutesErrorText(detail.minutesError, $meetingCatalog.language, $meetingCatalog.messages)}{detail.mine ? copy.retrySuffix : ""}</p>
       {/if}
 
       {#if detail.minutes}
@@ -194,7 +197,7 @@
               <h4>{copy.manualCheckCount(minutes.checks.length)}</h4>
               <ul>
                 {#each minutes.checks as item, index (index)}
-                  <li><span class="badge">{item.kind}</span>{item.content} {@render refLinks(item.refs)}</li>
+                  <li><span class="badge">{feedbackCopy.minutesChecks[minutesFieldCode(item.kind, meetingZh.feedback.minutesChecks) ?? "other"]}</span>{item.content} {@render refLinks(item.refs)}</li>
                 {/each}
               </ul>
             </div>
@@ -210,7 +213,8 @@
             <h4>{copy.decisions}</h4>
             <ul>
               {#each minutes.decisions as item, index (index)}
-                <li><span class="badge" class:pending={minutesDecisionPending(item.status)}>{meetingFeedback(item.status, meetingZh.feedback.minutesDecision, feedbackCopy.minutesDecision)}</span>{item.content}{item.decidedBy ? `（${item.decidedBy}）` : ""} {@render refLinks(item.refs)}</li>
+                {@const status = minutesFieldCode(item.status, meetingZh.feedback.minutesDecision) ?? "pending"}
+                <li><span class="badge" class:pending={status === "pending"}>{feedbackCopy.minutesDecision[status]}</span>{item.content}{item.decidedBy ? `（${item.decidedBy}）` : ""} {@render refLinks(item.refs)}</li>
               {/each}
             </ul>
           {/if}
@@ -220,7 +224,7 @@
               {#each minutes.requests as item, index (index)}
                 <li>
                   <strong>{item.party}</strong>：{item.content} {@render refLinks(item.refs)}
-                  <div class="response"><span class="badge" class:pending={!minutesResponseAnswered(item.status)}>{meetingFeedback(item.status, meetingZh.feedback.minutesResponse, feedbackCopy.minutesResponse)}</span>{item.response ?? copy.noResponse}</div>
+                  <div class="response"><span class="badge" class:pending={minutesFieldCode(item.status, meetingZh.feedback.minutesResponse) !== "answered"}>{feedbackCopy.minutesResponse[minutesFieldCode(item.status, meetingZh.feedback.minutesResponse) ?? "unanswered"]}</span>{item.response ?? copy.noResponse}</div>
                 </li>
               {/each}
             </ul>
@@ -231,7 +235,7 @@
               <thead><tr><th>{copy.task}</th><th>{copy.owner}</th><th>{copy.due}</th><th>{copy.source}</th></tr></thead>
               <tbody>
                 {#each minutes.actionItems as item, index (index)}
-                  <tr><td>{item.task}</td><td>{item.owner ?? copy.unspecified}</td><td>{dueLabel(item)}</td><td>{@render refLinks(item.refs)}</td></tr>
+                  <tr><td>{item.task}</td><td>{item.owner ?? copy.unspecified}</td><td>{dueLabel(item, $meetingCatalog.language, $meetingCatalog.messages)}</td><td>{@render refLinks(item.refs)}</td></tr>
                 {/each}
               </tbody>
             </table>

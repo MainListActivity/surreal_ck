@@ -4,7 +4,8 @@ import type {
 } from "@surreal-ck/shared/dto";
 import { recordValueToString, toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
-import { describeWriteError, type SaveResult } from "./workbook-data";
+import { dashboardZh } from "./i18n/dashboard.zh";
+import { describeWriteError } from "./workbook-data";
 
 /**
  * 内嵌进 `dashboard_page.widgets[]` 的单个 widget。`spec` / `viewType` 复用 shared
@@ -72,9 +73,13 @@ export async function loadDashboardPage(
   return record ? toPage(record) : null;
 }
 
+export type DashboardWriteErrorCode = "titleConflict" | "writeForbidden" | "noActivePage" | "targetPageMissing";
+export type DashboardWriteFailure = { ok: false; code?: DashboardWriteErrorCode; message: string };
+export type DashboardSaveResult = { ok: true } | DashboardWriteFailure;
+
 export type DashboardPageResult =
   | { ok: true; page: DashboardPage }
-  | { ok: false; message: string };
+  | DashboardWriteFailure;
 
 export type CreateDashboardPageInput = {
   title: string;
@@ -102,7 +107,7 @@ export async function createDashboardPage(
     const record = await conn.createRecord("dashboard_page", data);
     return { ok: true, page: toPage(record) };
   } catch (err) {
-    return { ok: false, message: describeDashboardWriteError(err) };
+    return dashboardWriteFailure(err);
   }
 }
 
@@ -134,12 +139,12 @@ export function saveDashboardPageWidgets(
 export async function deleteDashboardPage(
   conn: SurrealConn,
   pageId: string,
-): Promise<SaveResult> {
+): Promise<DashboardSaveResult> {
   try {
     await conn.deleteRecord(pageId);
     return { ok: true };
   } catch (err) {
-    return { ok: false, message: describeDashboardWriteError(err) };
+    return dashboardWriteFailure(err);
   }
 }
 
@@ -153,7 +158,7 @@ async function mergePage(
     const record = await conn.updateRecord(pageId, patch);
     return { ok: true, page: toPage(record) };
   } catch (err) {
-    return { ok: false, message: describeDashboardWriteError(err) };
+    return dashboardWriteFailure(err);
   }
 }
 
@@ -166,15 +171,15 @@ function deriveSlug(title: string): string {
   return kebab || `page-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function describeDashboardWriteError(err: unknown): string {
+function dashboardWriteFailure(err: unknown): DashboardWriteFailure {
   const message = err instanceof Error ? err.message : String(err);
   if (/dashboard_page_slug_unique/.test(message)) {
-    return "同名仪表盘页已存在，请换一个标题";
+    return { ok: false, code: "titleConflict", message: dashboardZh.failures.titleConflict };
   }
   if (/permission|not allowed|IAM/i.test(message)) {
-    return "没有权限执行该操作（仅工作区管理员可管理仪表盘页）";
+    return { ok: false, code: "writeForbidden", message: dashboardZh.failures.writeForbidden };
   }
-  return describeWriteError(err);
+  return { ok: false, message: describeWriteError(err) };
 }
 
 function toPage(record: Record<string, unknown>): DashboardPage {

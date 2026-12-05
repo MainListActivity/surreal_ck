@@ -39,6 +39,13 @@ export type ToolNavigationIntent =
     sourceUrl?: string;
   }[] };
 
+export const DashboardDraftPresentationSchema = z.object({
+  tableLabel: z.string(),
+  metricFieldLabel: z.string().optional(),
+  dimensionLabel: z.string().optional(),
+  trend: z.boolean(),
+});
+
 export type DashboardDraftIntent = {
   type: "dashboard-draft";
   title: string;
@@ -46,6 +53,7 @@ export type DashboardDraftIntent = {
   widgetSpec: DashboardBuilderSpec;
   draft: DashboardViewDraftDTO;
   explanation: string;
+  presentation?: z.infer<typeof DashboardDraftPresentationSchema>;
   preview?: DashboardPreviewResponse;
 };
 
@@ -223,6 +231,7 @@ const DashboardDraftIntentSchema = z.object({
   widgetSpec: DashboardBuilderSpecSchema,
   draft: DashboardViewDraftSchema,
   explanation: z.string(),
+  presentation: DashboardDraftPresentationSchema.optional(),
   preview: z.custom<DashboardPreviewResponse>().optional(),
 });
 
@@ -459,7 +468,7 @@ const AuthorizationChangedEventSchema = z.object({
   runId: z.string(),
   suspendKey: SuspendKeySchema.optional(),
   query: z.string(),
-  message: z.string(),
+  message: z.string().optional(), // Legacy stream payloads.
   restart: z.boolean().optional(),
 });
 
@@ -510,7 +519,7 @@ export type ChatStreamEvent =
   | { kind: "chunk"; runId: string; text: string }
   | { kind: "suspend"; runId: string; payload: WorkflowSuspendedEvent }
   | { kind: "done"; runId: string; message: AiChatMessage; toolCalls: AiToolCallRecord[] }
-  | { kind: "error"; runId: string; code: string; message: string }
+  | { kind: "error"; runId: string; code: string; message?: string }
   | { kind: "ping"; runId: string };
 
 /** done / error 之后 RunBus 仍保留事件供迟到订阅重放的窗口。 */
