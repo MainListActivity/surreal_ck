@@ -23,9 +23,10 @@ export function createDeliveryControlClient(options: {
   const send = async <K extends keyof DeliveryControlResponses>(path: string, body: unknown): Promise<DeliveryControlResponses[K]> => {
     const response = await (options.fetch ?? fetch)(new URL(path, options.baseUrl), {
       method: "POST",
-      redirect: "error",
       headers: { Authorization: `Bearer ${options.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
     return response.json() as Promise<DeliveryControlResponses[K]>;
@@ -103,12 +104,13 @@ export function createDeliveryUploadHandler(options: {
     if (!match) return reply(404);
     if (options.allowRequest && !options.allowRequest(request)) return reply(429);
     if (request.method === "OPTIONS") return reply(204);
-    const [, orderId, credentialId, recipientPath] = match;
+    const [, order, credential, recipientPath] = match;
     if (request.method !== (recipientPath ? "POST" : "PUT")) return reply(405);
     if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return tooLarge();
+    const orderId = paddleTransactionId.safeParse(order).data;
+    const credentialId = deliveryId.safeParse(credential).data;
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
-    if (!orderId || !credentialId || !token || !paddleTransactionId.safeParse(orderId).success
-      || !deliveryId.safeParse(credentialId).success || !uploadToken.safeParse(token).success) return reply(401);
+    if (!orderId || !credentialId || !token || !uploadToken.safeParse(token).success) return reply(401);
     const ciphertext = await readCiphertext(request);
     if (!ciphertext) return tooLarge();
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);

@@ -498,13 +498,13 @@
 
   .employee-main strong {
     font-size: 12.5px;
+    overflow-wrap: anywhere;
   }
 
   .role {
-    overflow: hidden;
+    flex-shrink: 0;
     color: var(--text-3);
     font-size: 11px;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 

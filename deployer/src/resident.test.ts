@@ -168,7 +168,7 @@ test("常驻入口不把明文或 Bearer 写入响应和进程日志", async () 
     expect(recipient.status).toBe(200);
     const recipientBody = await recipient.text();
     const put = (body: BodyInit, requestOrigin = origin) => fetch(ciphertextUrl, {
-      method: "PUT", headers: { ...headers, Origin: requestOrigin }, body,
+      method: "PUT", headers: { ...headers, Origin: requestOrigin }, body, keepalive: false,
     });
     const plaintext = await put(sentinel);
     expect(plaintext.status).toBe(400);
