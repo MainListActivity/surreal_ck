@@ -83,7 +83,7 @@ export const aliyunPolicyActions = {
       "DescribeRegions", "DescribeZones", "DescribeAvailableResource", "DescribeImages", "DescribeInstanceTypes",
       "DescribeAccountAttributes", "DescribeInstances", "DescribeInstanceAttribute", "DescribeInstanceStatus",
       "DescribeDisks", "DescribeSecurityGroups", "DescribeSecurityGroupAttribute", "DescribeNetworkInterfaces",
-      "RunInstances", "StartInstance", "DeleteInstance", "DeleteDisk", "CreateSecurityGroup",
+      "RunInstances", "StartInstance", "DeleteInstance", "DeleteDisk", "CreateSecurityGroup", "ModifySecurityGroupPolicy",
       "AuthorizeSecurityGroup", "RevokeSecurityGroup", "DeleteSecurityGroup", "TagResources", "ListTagResources",
       "GetInstanceConsoleOutput",
     ].map(action => `ecs:${action}`),
@@ -95,7 +95,7 @@ export const aliyunPolicyActions = {
     "quotas:GetProductQuota", "sts:GetCallerIdentity",
   ],
   bucket: [
-    "PutBucket", "DeleteBucket", "GetBucketAcl", "GetBucketInfo", "GetBucketTagging", "PutBucketTagging",
+    "PutBucket", "DeleteBucket", "GetBucketAcl", "PutBucketAcl", "GetBucketInfo", "GetBucketTagging", "PutBucketTagging",
     "GetBucketEncryption", "PutBucketEncryption", "GetBucketPublicAccessBlock", "PutBucketPublicAccessBlock",
     "GetBucketVersioning", "GetBucketLogging", "GetBucketLifecycle", "GetBucketWebsite", "GetBucketCors",
     "GetBucketReferer", "GetBucketPolicy", "GetBucketReplication", "GetBucketTransferAcceleration",

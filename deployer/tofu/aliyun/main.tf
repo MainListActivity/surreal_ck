@@ -36,6 +36,7 @@ resource "alicloud_security_group" "order" {
   security_group_name = var.config.name
   vpc_id              = alicloud_vpc.order.id
   tags                = local.tags
+  inner_access_policy = "Drop"
 }
 
 resource "alicloud_security_group_rule" "app" {

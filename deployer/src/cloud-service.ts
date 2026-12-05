@@ -4,6 +4,7 @@ import { z } from "zod";
 import { cloudAuthorizationConfig, type CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
 import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
+import { orderAgent } from "./agent";
 import { aliyunAdapter } from "./cloud/aliyun";
 import { awsAdapter } from "./cloud/aws";
 import { azureAdapter } from "./cloud/azure";
@@ -58,6 +59,7 @@ async function main() {
     DELIVERY_UPLOAD_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
   }).parse(process.env);
   const authorization = cloudAuthorizationConfig.parse(JSON.parse(config.DELIVERY_CLOUD_AUTHORIZATION));
+  if (!values["preflight-only"]) await orderAgent();
   const stateDir = await privateDirectory(resolve(config.DELIVERY_STATE_DIR));
   const vault = new DeliveryCredentialVault(join(stateDir, "credentials"));
   const control = createDeliveryControlClient({

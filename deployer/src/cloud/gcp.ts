@@ -52,6 +52,10 @@ export function gcpAdapter(io: CloudIO, companyToken: (signal: AbortSignal) => P
       }
 
       async function location(type: string) {
+        // 自定义规格沿用 E2 的区域能力和配额。探测对应 CPU 档位的预定义机器类型。
+        const cores = /^e2-custom-(4|8|16)-(?:8192|16384|32768)$/u.exec(type)?.[1];
+        if (!cores) return;
+        const probe = "e2-standard-" + cores;
         const regionInfo = await notFound(readRegion());
         if (regionInfo?.status !== "UP") return;
         const zones = regionInfo.zones.map(zone => zone.split("/").at(-1)).filter(zone => zone?.startsWith(region + "-")).sort();
@@ -64,7 +68,7 @@ export function gcpAdapter(io: CloudIO, companyToken: (signal: AbortSignal) => P
           const zonePath = compute + project + "zones/" + zone;
           const details = await notFound(call("zones.get", zonePath));
           if (!details || json(z.object({ status: id }), details).status !== "UP") continue;
-          if (await notFound(call("machineTypes.get", zonePath + "/machineTypes/" + type))) {
+          if (await notFound(call("machineTypes.get", zonePath + "/machineTypes/" + probe))) {
             return { zone: zone ?? apiFailure(), image: "projects/ubuntu-os-cloud/global/images/" + name };
           }
         }

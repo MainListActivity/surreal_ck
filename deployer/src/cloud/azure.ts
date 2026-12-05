@@ -152,6 +152,25 @@ export function azureAdapter(io: CloudIO, app: { clientId: string; credential: s
           { type: "Microsoft.Storage/storageAccounts", version: storageVersion, kind: "bucket", rank: 50 },
         ] as const;
         const rows = await list("resources.list", group + "/resources", "2021-04-01", z.object({ id, tags, type: id, name: id }));
+        const orderVm = resource("Microsoft.Compute/virtualMachines");
+        const orderDisk = resource("Microsoft.Compute/disks");
+        const owned = new Set(rows.filter(row => row.tags?.[ORDER_TAG] === order.orderId).map(row => row.id.toLowerCase()));
+        const disk = z.object({ managedDisk: z.object({ id }).optional(), deleteOption: z.string().optional() });
+        const computeDetails = z.object({ tags, properties: z.object({ storageProfile: z.object({
+          osDisk: disk.extend({ createOption: id }),
+          dataDisks: z.array(disk).default([]),
+        }) }) });
+        let bootDiskPendingTag = false;
+        if (owned.has(orderVm.toLowerCase())) {
+          const actual = await notFound(call("virtualMachines.get", orderVm, computeVersion));
+          if (actual) {
+            const vm = json(computeDetails, actual);
+            const boot = vm.properties.storageProfile.osDisk;
+            // VM 写入成功、磁盘标签尚未写入时，只有已核对的订单 VM 自建系统盘可继承标签。
+            bootDiskPendingTag = vm.tags?.[ORDER_TAG] === order.orderId && boot.createOption === "FromImage"
+              && boot.managedDisk?.id.toLowerCase() === orderDisk.toLowerCase() && boot.deleteOption === "Delete";
+          }
+        }
         const storageId = resource("Microsoft.Storage/storageAccounts", names.azureStorage);
         const containerId = storageId + "/blobServices/default/containers/backup";
         const sshId = resource("Microsoft.Network/networkSecurityGroups") + "/securityRules/delivery-ssh";
@@ -163,12 +182,25 @@ export function azureAdapter(io: CloudIO, app: { clientId: string; credential: s
             continue;
           }
           if (row.id.toLowerCase() !== resource(shape.type, row.name).toLowerCase()) apiFailure();
-          const orderTag = row.tags?.[ORDER_TAG];
+          const orderTag = row.tags?.[ORDER_TAG]
+            ?? (bootDiskPendingTag && row.id.toLowerCase() === orderDisk.toLowerCase() ? order.orderId : undefined);
           if (orderTag !== order.orderId && !keep.has(row.id.toLowerCase())
             && row.name !== names.resource && row.name !== names.azureStorage) continue;
           items.push({
             id: row.id, kind: shape.kind, rank: shape.rank, orderTag, implicit: "implicit" in shape,
-            remove: async () => { await notFound(call(shape.kind + ".delete", row.id, shape.version, "DELETE")); },
+            remove: async () => {
+              if (shape.kind === "server") {
+                const actual = await notFound(call("virtualMachines.get", row.id, computeVersion));
+                if (!actual) return;
+                const vm = json(computeDetails, actual);
+                if (vm.tags?.[ORDER_TAG] !== order.orderId) apiFailure();
+                const { osDisk, dataDisks } = vm.properties.storageProfile;
+                if ([osDisk, ...dataDisks].some(entry => entry.deleteOption === "Delete"
+                  && !owned.has(entry.managedDisk?.id.toLowerCase() ?? "")
+                  && !(bootDiskPendingTag && entry === osDisk && entry.managedDisk?.id.toLowerCase() === orderDisk.toLowerCase()))) apiFailure();
+              }
+              await notFound(call(shape.kind + ".delete", row.id, shape.version, "DELETE"));
+            },
           });
         }
 

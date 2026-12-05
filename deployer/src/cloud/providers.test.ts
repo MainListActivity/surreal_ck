@@ -109,7 +109,10 @@ test("GCP 使用短期服务账号模拟并核对上限最紧的 CPU/IP 配额",
           { metric: "IN_USE_ADDRESSES", limit: 1, usage: 0 }],
       });
       if (path.endsWith("/zones/" + zone)) return Response.json({ status: "UP" });
-      if (path.includes("/machineTypes/")) return Response.json({ name: "e2-highcpu-4" });
+      if (path.includes("/machineTypes/")) {
+        expect(path).toEndWith("/machineTypes/e2-standard-4");
+        return Response.json({ name: "e2-standard-4" });
+      }
       if (path.includes("/global/images/family/")) return Response.json({ name: "ubuntu-2404-noble-amd64-vfixture", status: "READY" });
       if (path.endsWith("/projects/" + grants.gcp.projectId)) return Response.json({ quotas: [{ metric: "CPUS_ALL_REGIONS", limit: 10, usage: 4 }] });
       throw new Error("unexpected path");
@@ -117,8 +120,8 @@ test("GCP 使用短期服务账号模拟并核对上限最紧的 CPU/IP 配额",
   };
   const session = await gcpAdapter(io, async () => "fixture-company-token").open({ orderId, cloud: clouds.gcp }, grants.gcp, signal);
   expect(await session.permissions()).toEqual({ missing: [], excess: false });
-  expect(await session.location("e2-highcpu-4")).toEqual({ zone, image: "projects/ubuntu-os-cloud/global/images/ubuntu-2404-noble-amd64-vfixture" });
-  expect(await session.quota("e2-highcpu-4")).toEqual({ vcpu: 6, ipv4: 1 });
+  expect(await session.location("e2-custom-4-8192")).toEqual({ zone, image: "projects/ubuntu-os-cloud/global/images/ubuntu-2404-noble-amd64-vfixture" });
+  expect(await session.quota("e2-custom-4-8192")).toEqual({ vcpu: 6, ipv4: 1 });
 });
 
 test("Azure 验证多租户应用主体、资源组标签和两个权限作用域", async () => {

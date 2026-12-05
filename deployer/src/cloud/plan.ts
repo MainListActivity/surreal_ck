@@ -7,7 +7,7 @@ import { CloudError } from "./types";
 
 const instances = {
   aws: { S: "c6i.xlarge", M: "c6i.2xlarge", L: "c6i.4xlarge" },
-  gcp: { S: "e2-highcpu-4", M: "e2-highcpu-8", L: "e2-highcpu-16" },
+  gcp: { S: "e2-custom-4-8192", M: "e2-custom-8-16384", L: "e2-custom-16-32768" },
   azure: { S: "Standard_F4s_v2", M: "Standard_F8s_v2", L: "Standard_F16s_v2" },
   aliyun: { S: "ecs.c7.xlarge", M: "ecs.c7.2xlarge", L: "ecs.c7.4xlarge" },
 } satisfies Record<Cloud["provider"], Record<Cloud["size"], string>>;
@@ -23,9 +23,9 @@ const rates: Record<string, readonly [number, number, number, number]> = {
   "us-east-1": [0.17, 0.08, 3.65, 0.023],
   "eu-central-1": [0.21, 0.10, 3.65, 0.025],
   "ap-east-1": [0.24, 0.11, 3.65, 0.029],
-  "us-central1": [0.10, 0.17, 3.65, 0.020],
-  "europe-west3": [0.13, 0.20, 3.65, 0.023],
-  "asia-east2": [0.14, 0.22, 3.65, 0.025],
+  "us-central1": [0.12, 0.17, 3.65, 0.020],
+  "europe-west3": [0.15, 0.20, 3.65, 0.023],
+  "asia-east2": [0.16, 0.22, 3.65, 0.025],
   eastus: [0.17, 0.08, 3.65, 0.019],
   germanywestcentral: [0.21, 0.10, 3.65, 0.024],
   eastasia: [0.23, 0.11, 3.65, 0.027],
