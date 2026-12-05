@@ -66,3 +66,5 @@
 2. 早期体验 / 试用申请最多保留 24 个月。
 3. 隐私请求（访问、更正、删除、导出）在 45 天内响应，并提供申诉流程（OCPA）。
 4. 发生个人数据泄露时按法律要求通知受影响客户。
+
+| D25 | Paddle 目录税类：私有云许可 `standard`，托管版与 AI 额度 `saas`；年度支持、咨询工时包应为 `professional-services`、上线包应为 `implementation-services`，但 12-04 sandbox 返回 product_tax_category_not_approved，**获批前暂用 `standard`**；CNY 价格含税（`tax_mode=internal`），USD/EUR 不含税；数量上限沿用 Paddle 默认 1–100 | 咨询工时是预付专业服务；非 standard 税类需 Paddle 账户启用，sandbox 同步失败时再申请 | 正式环境若某税类未获批，改用 `standard` 并记录 |

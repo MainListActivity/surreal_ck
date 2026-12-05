@@ -1,7 +1,7 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
 import {
-  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, paddleTransactionId, uploadToken,
-  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryState,
+  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse, paddleTransactionId, uploadToken,
+  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment, type DeliveryState,
 } from "./delivery-order";
 
 /** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
@@ -9,6 +9,7 @@ export type DeliveryControlClient = {
   claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
   renew(orderId: string, leaseId: string): Promise<boolean>;
   checkpoint(orderId: string, leaseId: string, result: CheckpointResult): Promise<DeliveryState | null>;
+  licensePayment(orderId: string): Promise<DeliveryLicensePayment | null>;
   authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
   acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
   retainCredential(orderId: string, credentialId: string): Promise<boolean>;
@@ -17,11 +18,12 @@ export type DeliveryControlClient = {
 export function createDeliveryControlClient(options: {
   baseUrl: string;
   token: string;
-  fetch?: typeof fetch;
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>;
 }): DeliveryControlClient {
   const send = async <K extends keyof DeliveryControlResponses>(path: string, body: unknown): Promise<DeliveryControlResponses[K]> => {
     const response = await (options.fetch ?? fetch)(new URL(path, options.baseUrl), {
       method: "POST",
+      redirect: "error",
       headers: { Authorization: `Bearer ${options.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
@@ -33,6 +35,9 @@ export function createDeliveryControlClient(options: {
     renew: async (orderId, leaseId) => (await send<"renew">(deliveryControlPaths.renew(orderId), { leaseId })).renewed,
     checkpoint: async (orderId, leaseId, result) =>
       (await send<"checkpoint">(deliveryControlPaths.checkpoint(orderId), { leaseId, result })).state,
+    licensePayment: async (orderId) => deliveryLicensePaymentResponse.parse(
+      await send<"licensePayment">(deliveryControlPaths.licensePayment(paddleTransactionId.parse(orderId)), {}),
+    ).payment,
     authorizeUpload: async (orderId, credentialId, token) =>
       (await send<"authorizeUpload">(deliveryControlPaths.authorizeUpload(orderId), { credentialId, token })).deadline,
     acceptUpload: async (orderId, credentialId, token) =>
@@ -44,6 +49,27 @@ export function createDeliveryControlClient(options: {
 
 const ROUTE = /^\/credentials\/(txn_[a-z0-9]{26})\/([0-9a-f-]{36})(\/recipient)?$/u;
 
+async function readCiphertext(request: Request): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  const ciphertext = new Uint8Array(DELIVERY_MAX_CIPHERTEXT_BYTES);
+  const reader = request.body?.getReader();
+  if (!reader) return ciphertext.subarray(0, 0);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return ciphertext.subarray(0, offset);
+      if (value.byteLength > ciphertext.length - offset) {
+        void reader.cancel().catch(() => undefined);
+        return;
+      }
+      ciphertext.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 /**
  * 交付服务的凭证上传入口（标准 fetch handler，交付服务进程挂载）。浏览器先取收件人公钥，
  * 本地用 age 加密后 PUT 密文；上传令牌由订单控制面核验，本服务不记录请求体。
@@ -52,6 +78,7 @@ export function createDeliveryUploadHandler(options: {
   vault: DeliveryCredentialVault;
   control: Pick<DeliveryControlClient, "authorizeUpload" | "acceptUpload">;
   allowedOrigin: string;
+  allowRequest?: (request: Request) => boolean;
 }): (request: Request) => Promise<Response> {
   const cors = {
     "Access-Control-Allow-Origin": options.allowedOrigin,
@@ -66,25 +93,30 @@ export function createDeliveryUploadHandler(options: {
     : Response.json(body, { status, headers: cors });
 
   return async (request) => {
+    const origin = request.headers.get("Origin");
+    if (origin !== null && origin !== options.allowedOrigin) {
+      return new Response(null, { status: 403, headers: { Vary: "Origin", "Cache-Control": "no-store" } });
+    }
     const match = ROUTE.exec(new URL(request.url).pathname);
     if (!match) return reply(404);
+    if (options.allowRequest && !options.allowRequest(request)) return reply(429);
     if (request.method === "OPTIONS") return reply(204);
     const [, orderId, credentialId, recipientPath] = match;
+    if (request.method !== (recipientPath ? "POST" : "PUT")) return reply(405);
+    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return reply(413);
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
-    if (!paddleTransactionId.safeParse(orderId).success || !deliveryId.safeParse(credentialId).success
-      || !uploadToken.safeParse(token).success || !token) return reply(401);
+    if (!orderId || !credentialId || !token || !paddleTransactionId.safeParse(orderId).success
+      || !deliveryId.safeParse(credentialId).success || !uploadToken.safeParse(token).success) return reply(401);
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
-    if (!deadline) return reply(401);
+    if (!deadline || !(Date.parse(deadline) > Date.now())) return reply(401);
 
-    if (recipientPath && request.method === "POST") {
+    if (recipientPath) {
       return reply(200, { recipient: await options.vault.recipient(orderId, credentialId, deadline) });
     }
-    if (recipientPath || request.method !== "PUT") return reply(405);
-    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return reply(413);
-    const ciphertext = new Uint8Array(await request.arrayBuffer());
+    const ciphertext = await readCiphertext(request);
+    if (!ciphertext) return reply(413);
     if (!await options.vault.store(orderId, credentialId, ciphertext)) return reply(400);
     if (await options.control.acceptUpload(orderId, credentialId, token)) return reply(204);
-    await options.vault.erase(credentialId);
     return reply(409);
   };
 }

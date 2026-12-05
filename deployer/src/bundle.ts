@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { isIP } from "node:net";
 import { z } from "zod";
+import { paddleTransactionId } from "@surreal-ck/shared/delivery-order";
 import { verifySelfHostedEnvelope, verifySelfHostedLicense } from "@surreal-ck/shared/self-host-license";
+import type { LicenseIssuer } from "./license";
 import { DeliveryError } from "./ssh";
 
 const digest = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
@@ -18,8 +20,8 @@ const issuer = z.url().refine(value => {
 const planSchema = z.strictObject({
   orderId: z.string().min(1),
   bundleDirectory: z.string().min(1),
-  licenseId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u),
-  licenseFile: z.string().min(1),
+  licenseId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/u).optional(),
+  licenseFile: z.string().min(1).optional(),
   publicIPv4: z.string().refine(value => isIP(value) === 4),
   region: z.enum(["global", "cn"]).default("global"),
   tls: z.enum(["public", "internal"]).default("public"),
@@ -59,7 +61,8 @@ const releaseSchema = z.strictObject({
     clientId: plainValue,
     caPem: z.string().max(16_384).optional(),
   }),
-  licensePublicKey: z.string().max(2048),
+  // 单把 SPKI PEM，或轮换时拼接的多把 PEM。随发布清单一起验签。
+  licensePublicKey: z.string().min(1).max(2048),
   webDigest: digest,
   images: z.strictObject({ server: imageSchema, surrealdb: imageSchema, caddy: imageSchema, livekit: imageSchema, turn: imageSchema }),
   surrealdb: z.strictObject({
@@ -72,7 +75,8 @@ const releaseSchema = z.strictObject({
   }),
 });
 
-export type SelfHostPlan = z.infer<typeof planSchema>;
+type PlanFile = z.infer<typeof planSchema>;
+export type SelfHostPlan = PlanFile & { licenseId: string; licenseFile: string };
 export type SelfHostRelease = z.infer<typeof releaseSchema>;
 
 export function sha256(data: Uint8Array | string): string {
@@ -103,20 +107,44 @@ export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
   }
 }
 
-export async function readBundle(planFile: string, releaseKeyFile: string, orderId: string) {
-  let plan: SelfHostPlan;
+export type CloudBundleBinding = { publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string };
+
+export async function readBundle(
+  planFile: string,
+  releaseKeyFile: string,
+  orderId: string,
+  { cloud: binding, licenseIssuer }: { cloud?: CloudBundleBinding; licenseIssuer?: Pick<LicenseIssuer, "issue"> } = {},
+) {
+  let plan: PlanFile;
   try {
-    plan = planSchema.parse(await Bun.file(planFile).json());
+    const raw: unknown = await Bun.file(planFile).json();
+    plan = planSchema.parse(binding && raw && typeof raw === "object"
+      ? { ...raw, publicIPv4: binding.publicIPv4, region: binding.region } : raw);
   } catch {
     throw new DeliveryError("部署计划格式无效。");
   }
   if (plan.orderId !== orderId) throw new DeliveryError("部署计划与订单 ID 不匹配。");
-  const directory = resolve(dirname(planFile), plan.bundleDirectory);
+  const planDirectory = dirname(planFile);
+  const directory = resolve(planDirectory, plan.bundleDirectory);
   const release = verifyRelease(await Bun.file(join(directory, "release.json")).json(), await Bun.file(releaseKeyFile).text());
-  const licenseFile = Bun.file(resolve(dirname(planFile), plan.licenseFile));
-  const license = await licenseFile.text();
+  if (binding && (plan.backup.destination.split(":")[1]?.split("/")[0] !== binding.bucket
+    || (binding.domain && release.appDomain !== binding.domain) || release.architecture !== "amd64")) {
+    throw new DeliveryError("发布包的备份目标、域名或 CPU 架构与云开通计划不一致。");
+  }
+  if (paddleTransactionId.safeParse(orderId).success) {
+    if (!licenseIssuer) throw new DeliveryError("Paddle 订单须通过交付服务核验付款并读取本单签发的许可证。");
+    const issued = await licenseIssuer.issue(orderId);
+    if ((plan.licenseId && plan.licenseId !== issued.licenseId)
+      || (plan.licenseFile && resolve(planDirectory, plan.licenseFile) !== issued.licenseFile)) {
+      throw new DeliveryError("部署计划中的许可证引用与订单签发记录不一致。");
+    }
+    plan = { ...plan, licenseId: issued.licenseId, licenseFile: issued.licenseFile };
+  }
+  const { licenseFile, licenseId } = plan;
+  if (!licenseId || !licenseFile) throw new DeliveryError("部署计划缺少许可证 ID 或文件。");
+  const license = await Bun.file(resolve(planDirectory, licenseFile)).text();
   try {
-    verifySelfHostedLicense(JSON.parse(license), release.licensePublicKey, plan.licenseId);
+    verifySelfHostedLicense(JSON.parse(license), release.licensePublicKey, licenseId);
   } catch {
     throw new DeliveryError("许可证签名或 license_id 与本单不匹配。");
   }
@@ -127,5 +155,5 @@ export async function readBundle(planFile: string, releaseKeyFile: string, order
   if (!backup.rcloneConfig.trim() || backup.rcloneConfig.length > 32_768 || !backup.recipientPem.trim().startsWith("-----BEGIN CERTIFICATE-----")) {
     throw new DeliveryError("备份 rclone 配置或接收方证书无效。");
   }
-  return { plan, release, license, directory, backup };
+  return { plan: { ...plan, licenseId, licenseFile } satisfies SelfHostPlan, release, license, directory, backup };
 }

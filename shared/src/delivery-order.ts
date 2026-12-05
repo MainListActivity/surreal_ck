@@ -3,6 +3,7 @@ import { z } from "zod";
 export const PRIVATE_CLOUD_PLANS = ["pc_license_usd", "pc_license_eur", "pc_license_cny"] as const;
 export const privateCloudPlan = z.enum(PRIVATE_CLOUD_PLANS);
 export const paddleTransactionId = z.string().regex(/^txn_[a-z0-9]{26}$/u);
+export const paddleCustomerId = z.string().regex(/^ctm_[a-z0-9]{26}$/u);
 export const deliveryStates = [
   "paid", "credentials_pending", "preflight_failed", "plan_ready", "consent_given",
   "provisioning", "deploying", "handover", "completed", "failed", "rolling_back", "rolled_back",
@@ -69,21 +70,34 @@ export const deliveryPlan = z.strictObject({
     currency: z.enum(["USD", "CNY", "EUR"]),
     minorUnits: z.number().int().min(0).max(100_000_000),
   }),
+  // 老订单的计划可以缺少此字段。云开通只执行带有完整模块输入的计划。
+  provisioning: z.strictObject({
+    zone: z.string().regex(/^[a-z\d-]{1,40}$/u),
+    image: z.string().regex(/^[a-zA-Z\d][a-zA-Z\d./:_-]{0,255}$/u),
+    instanceType: z.string().regex(/^[a-zA-Z\d_.-]{1,64}$/u),
+    diskGb: z.number().int().min(100).max(500),
+    moduleDigest: z.string().regex(/^[a-f\d]{64}$/u),
+    revokeCommand: z.string().min(1).max(4096),
+  }).optional(),
 });
 export type DeliveryPlan = z.infer<typeof deliveryPlan>;
 
 export const deliveryResource = z.strictObject({
   kind: resourceKind,
-  id: z.string().regex(/^[a-zA-Z\d][a-zA-Z\d_./:-]{0,511}$/u),
+  id: z.string().regex(/^\/?[a-zA-Z\d][a-zA-Z\d_./:-]{0,510}$/u),
 });
 
 export const deliveryFailureCode = z.enum([
   "adapter_unavailable", "adapter_failed", "credentials_unavailable", "credentials_invalid",
   "root_credential", "permission_mismatch", "quota_insufficient", "region_unavailable",
 ]);
+export const deliveryPermissionDetails = z.strictObject({
+  missing: z.array(z.string().regex(/^[a-zA-Z\d*.:_/-]{1,160}$/u)).max(128),
+  excess: z.boolean(),
+});
 export const checkpointResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("plan"), plan: deliveryPlan }),
-  z.strictObject({ kind: z.literal("failed"), code: deliveryFailureCode }),
+  z.strictObject({ kind: z.literal("failed"), code: deliveryFailureCode, permissions: deliveryPermissionDetails.optional() }),
   z.strictObject({ kind: z.enum(["progress", "advance"]), resources: z.array(deliveryResource).max(100).optional() }),
 ]);
 export type CheckpointResult = z.infer<typeof checkpointResult>;
@@ -123,6 +137,8 @@ export type DeliveryOrderView = {
   consent?: z.infer<typeof deliveryConsent> & { at: string };
   terms: { version: string; hash: string; text: string };
   failure?: z.infer<typeof deliveryFailureCode>;
+  permissions?: z.infer<typeof deliveryPermissionDetails>;
+  authorization?: import("./delivery-cloud-authorization").CloudAuthorizationConfig;
   canRecover: boolean;
 };
 
@@ -144,6 +160,7 @@ export const deliveryControlPaths = {
   claim: `${DELIVERY_CONTROL_PATH}/claim`,
   renew: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/renew`,
   checkpoint: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/checkpoint`,
+  licensePayment: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/license-payment`,
   authorizeUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/authorize`,
   acceptUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/accept`,
   retainCredential: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/credentials/retain`,
@@ -158,10 +175,21 @@ export const deliveryCheckpointRequest = z.strictObject({ leaseId: deliveryId, r
 export const deliveryUploadRequest = z.strictObject({ credentialId: deliveryId, token: uploadToken });
 export const deliveryRetainRequest = z.strictObject({ credentialId: deliveryId });
 
+/** 仅在许可订单的付款仍有效时返回签发所需事实。 */
+export const deliveryLicensePayment = z.strictObject({
+  orderId: paddleTransactionId,
+  environment: z.enum(["sandbox", "production"]),
+  licensee: paddleCustomerId,
+  paidAt: z.iso.datetime({ offset: true }),
+});
+export type DeliveryLicensePayment = z.infer<typeof deliveryLicensePayment>;
+export const deliveryLicensePaymentResponse = z.strictObject({ payment: deliveryLicensePayment.nullable() });
+
 export type DeliveryControlResponses = {
   claim: { lease: DeliveryLease | null };
   renew: { renewed: boolean };
   checkpoint: { state: DeliveryState | null };
+  licensePayment: z.infer<typeof deliveryLicensePaymentResponse>;
   authorizeUpload: { deadline: string } | { deadline: null };
   acceptUpload: { accepted: boolean };
   retainCredential: { retain: boolean };

@@ -66,7 +66,8 @@ export function sshArgs(target: SshTarget, publicKeyBlob?: string, remote?: read
 
 type SshExecution = { result: Exclude<Result, "completed"> } | { result: "completed"; output: string };
 
-export async function executeSsh(args: string[], input: string | Bun.BunFile, timeoutMs: number): Promise<SshExecution> {
+export async function executeSsh(args: string[], input: string | Bun.BunFile, timeoutMs: number, signal?: AbortSignal): Promise<SshExecution> {
+  signal?.throwIfAborted();
   const child = Bun.spawn(args, {
     stdin: typeof input === "string" ? new TextEncoder().encode(input) : input,
     stdout: "pipe",
@@ -77,6 +78,8 @@ export async function executeSsh(args: string[], input: string | Bun.BunFile, ti
     timedOut = true;
     child.kill("SIGKILL");
   }, timeoutMs);
+  const stop = () => child.kill("SIGKILL");
+  signal?.addEventListener("abort", stop, { once: true });
 
   const maxBytes = 4096;
   const output = Buffer.alloc(maxBytes);
@@ -95,12 +98,14 @@ export async function executeSsh(args: string[], input: string | Bun.BunFile, ti
       size += value.length;
     }
     const status = await child.exited;
+    signal?.throwIfAborted();
     if (timedOut) return { result: "timeout" };
     if (status === 255) return { result: "ssh-failed" };
     if (status !== 0) return { result: "command-failed" };
     return { result: "completed", output: output.toString("utf8", 0, size) };
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", stop);
     await reader.cancel();
   }
 }
@@ -112,6 +117,7 @@ export async function runSsh<T>(input: {
   publicKeyBlob?: string;
   remote?: readonly string[];
   timeoutMs?: number;
+  signal?: AbortSignal;
   parse(output: string): T | undefined;
   audit: SshAudit[];
 }, execute = executeSsh): Promise<T> {
@@ -120,7 +126,7 @@ export async function runSsh<T>(input: {
   const attempts = input.step === "host-preflight" || input.step === "check-artifact" ? 3 : 1;
   for (let attempt = 1; ; attempt++) {
     const started = performance.now();
-    const execution = await execute(args, input.script, input.timeoutMs ?? 25_000);
+    const execution = await execute(args, input.script, input.timeoutMs ?? 25_000, input.signal);
     const parsed = execution.result === "completed" ? input.parse(execution.output) : undefined;
     const result = execution.result === "completed" && parsed === undefined ? "invalid-output" : execution.result;
     input.audit.push({ step: input.step, attempt, result, durationMs: Math.round(performance.now() - started) });

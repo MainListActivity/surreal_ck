@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { LiveMessage, SurrealConn } from "./surreal";
+import type { LiveMessage, LiveTableOptions, SurrealConn } from "./surreal";
 import { openOfficeRuntime, type OfficeLifecycleClient } from "./office-runtime";
 
 /**
@@ -95,7 +95,7 @@ function emptyTables(): HarnessTables {
 function officeHarness(tables: HarnessTables) {
   // handler 在退订后仍保留（记录 active 标记）：关闭后注入的"迟到事件"模拟
   // 已在 driver 队列里、退订竞态窗口内到达的推送，runtime 必须自行丢弃。
-  const liveHandlers = new Map<string, { handler: (message: LiveMessage) => void; active: boolean }>();
+  const liveHandlers = new Map<string, { handler: (message: LiveMessage) => void; active: boolean; options?: LiveTableOptions }>();
   const liveUnsubscribed: string[] = [];
   const statusListeners = new Map<string, Array<() => void>>();
   const queries: string[] = [];
@@ -125,8 +125,8 @@ function officeHarness(tables: HarnessTables) {
       if (/FROM user_notification/i.test(sql)) return [...tables.user_notification];
       return [];
     }) as SurrealConn["query"],
-    liveTable: (async (table: string, handler: (message: LiveMessage) => void) => {
-      liveHandlers.set(table, { handler, active: true });
+    liveTable: (async (table: string, handler: (message: LiveMessage) => void, options?: LiveTableOptions) => {
+      liveHandlers.set(table, { handler, active: true, options });
       return () => {
         liveUnsubscribed.push(table);
         const entry = liveHandlers.get(table);
@@ -163,6 +163,15 @@ function officeHarness(tables: HarnessTables) {
     /** 触发 driver 连接状态事件。 */
     emitStatus(event: "connected" | "reconnecting" | "disconnected") {
       for (const listener of statusListeners.get(event) ?? []) listener();
+    },
+    pauseLives() {
+      for (const entry of liveHandlers.values()) entry.options?.onPaused?.();
+    },
+    resumeLive(table: string) {
+      liveHandlers.get(table)?.options?.onSubscribed?.(true);
+    },
+    resumeLives() {
+      for (const table of liveHandlers.keys()) this.resumeLive(table);
     },
     set connStatus(next: SurrealConn["status"]) {
       (conn as { status: SurrealConn["status"] }).status = next;
@@ -308,6 +317,7 @@ describe("OfficeDataRuntime 断线重连", () => {
 
     // 断线期间数据库新增了报告（浏览器收不到 LIVE）。
     h.emitStatus("disconnected");
+    h.pauseLives();
     expect(runtime.snapshot.connection).toBe("disconnected");
 
     // 恢复：重连成功触发自动重查，把断口期间的记录带回来。
@@ -326,6 +336,10 @@ describe("OfficeDataRuntime 断线重连", () => {
       return [];
     }) as SurrealConn["query"];
     h.emitStatus("connected");
+    const beforeLive = runtime.snapshot.reports.map((report) => report.id);
+    h.resumeLive("office_report");
+    expect(runtime.snapshot.reports.map((report) => report.id)).toEqual(beforeLive);
+    h.resumeLives();
     await runtime.refresh();
 
     const snap = runtime.snapshot;
@@ -340,6 +354,7 @@ describe("OfficeDataRuntime 断线重连", () => {
     const runtime = await openOfficeRuntime({ conn: h.conn, slug: "acme" });
 
     h.emitStatus("reconnecting");
+    h.pauseLives();
     expect(runtime.snapshot.connection).toBe("reconnecting");
 
     // 重连后重查失败：error 可见，LIVE 事件继续缓冲。
@@ -347,6 +362,7 @@ describe("OfficeDataRuntime 断线重连", () => {
       throw new Error("socket closed");
     }) as SurrealConn["query"];
     h.emitStatus("connected");
+    h.resumeLives();
     await runtime.refresh();
     expect(runtime.snapshot.status).toBe("error");
     expect(runtime.snapshot.error?.code).toBe("unavailable");

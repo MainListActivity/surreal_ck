@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { submitCredential } from "@surreal-ck/shared/delivery-credential-upload";
 import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
-import type { DeliveryOrderView, DeliveryUploadTicket } from "@surreal-ck/shared/delivery-order";
+import { deliveryControlPaths, type DeliveryOrderView, type DeliveryUploadTicket } from "@surreal-ck/shared/delivery-order";
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { Hono, type MiddlewareHandler } from "hono";
 import { Surreal } from "surrealdb";
@@ -85,15 +85,18 @@ afterAll(async () => {
 const txnId = () => `txn_${randomBytes(13).toString("hex")}`;
 
 function deliver(eventId: string, transactionId: string, occurredAt = "2026-12-03T00:00:00Z") {
+  return deliverEvent(eventId, "transaction.completed", occurredAt, {
+    id: transactionId, status: "completed", customer_id: `ctm_${"a".repeat(26)}`, currency_code: "USD",
+    items: [{ quantity: 1, price: { billing_cycle: null, custom_data: { plan_code: "pc_license_usd" } } }],
+    custom_data: { plan_code: "pc_license_usd", terms_version: "2026-12-01" },
+    details: { totals: { total: "990000", tax: "0", fee: null } },
+    address: { country_code: "US" },
+  });
+}
+
+function deliverEvent(eventId: string, eventType: string, occurredAt: string, data: Record<string, unknown>) {
   const body = JSON.stringify({
-    event_id: eventId, event_type: "transaction.completed", occurred_at: occurredAt, notification_id: `ntf_${eventId}`,
-    data: {
-      id: transactionId, status: "completed", customer_id: `ctm_${"a".repeat(26)}`, currency_code: "USD",
-      items: [{ quantity: 1, price: { billing_cycle: null, custom_data: { plan_code: "pc_license_usd" } } }],
-      custom_data: { plan_code: "pc_license_usd", terms_version: "2026-12-01" },
-      details: { totals: { total: "990000", tax: "0", fee: null } },
-      address: { country_code: "US" },
-    },
+    event_id: eventId, event_type: eventType, occurred_at: occurredAt, notification_id: `ntf_${eventId}`, data,
   });
   const ts = Math.floor(Date.now() / 1000);
   const digest = createHmac("sha256", secret).update(`${ts}:${body}`).digest("hex");
@@ -123,6 +126,8 @@ async function paidWithCredentials(id: string): Promise<string> {
   await customer<DeliveryOrderView>(`${id}/cloud`, "PUT", { cloud: { provider: "aws", region: "us-east-1", size: "S" } });
   const ticket = await customer<DeliveryUploadTicket>(`${id}/upload`, "POST");
   await submitCredential(ticket, { access_key_id: "AKIAFIXTURE", secret_access_key: SENTINEL }, browserFetch);
+  expect(await control.authorizeUpload(id, ticket.credentialId, ticket.token)).toBeNull();
+  expect(await control.acceptUpload(id, ticket.credentialId, ticket.token)).toBe(false);
   expect((await customer<DeliveryOrderView>(id)).preflightPending).toBe(true);
   return ticket.credentialId;
 }
@@ -168,6 +173,33 @@ localTest("重放同一 webhook 与同一交易的后续通知都只产生一张
   expect(orders).toEqual([{ state: "paid", payment_status: "paid" }]);
   expect(await customer<DeliveryOrderView>(`${id}/claim`, "POST", {})).toMatchObject({ state: "paid", billingCountry: "US" });
   await expect(customer(id, "GET", undefined, "user-b")).rejects.toThrow("404");
+});
+
+localTest("交付控制面仅向已认证的交付服务提供最小签发付款事实", async () => {
+  const id = txnId();
+  expect(await control.licensePayment(id)).toBeNull();
+  expect((await deliver(`evt_first_${id}`, id)).status).toBe(200);
+  expect((await deliver(`evt_replayed_${id}`, id, "2026-12-04T01:02:03Z")).status).toBe(200);
+  const path = deliveryControlPaths.licensePayment(id);
+  expect((await app.request(path, { method: "POST", headers: { "X-Test-User": "user-a" } })).status).toBe(401);
+  expect(await control.licensePayment(id)).toEqual({
+    orderId: id, environment: "sandbox", licensee: `ctm_${"a".repeat(26)}`, paidAt: "2026-12-03T00:00:00.000Z",
+  });
+});
+
+localTest("退款、拒付和提前收到的冲正均阻止签发，重放付款不会放行", async () => {
+  for (const action of ["refund", "chargeback", "chargeback_warning"] as const) {
+    const id = txnId();
+    if (action !== "chargeback_warning") {
+      expect((await deliver(`evt_paid_${id}`, id)).status).toBe(200);
+      expect(await control.licensePayment(id)).not.toBeNull();
+    }
+    expect((await deliverEvent(`evt_reversed_${id}`, "adjustment.updated", "2026-12-04T00:00:00Z", {
+      id: `adj_${id}`, transaction_id: id, action, status: "approved",
+    })).status).toBe(200);
+    expect((await deliver(`evt_completed_${id}`, id)).status).toBe(200);
+    expect(await control.licensePayment(id)).toBeNull();
+  }
 });
 
 localTest("凭证明文与可解密材料不进入主应用、数据库与日志；订单结束即擦除", async () => {
