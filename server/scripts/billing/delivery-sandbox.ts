@@ -65,7 +65,7 @@ async function serveSandbox() {
       controlTokenSha256: createHash("sha256").update(token).digest("hex"),
       requireUser: () => requireUser,
     }));
-    app.onError((error, c) => error instanceof HttpError ? c.body(null, error.status) : c.body(null, 500));
+    app.onError(error => new Response(null, { status: error instanceof HttpError ? error.status : 500 }));
     app.post("/fixtures/pay/:id", requireUser, async (c) => {
       const id = paddleTransactionId.safeParse(c.req.param("id")).data;
       if (!id) return c.body(null, 400);

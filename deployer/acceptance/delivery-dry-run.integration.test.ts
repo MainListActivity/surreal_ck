@@ -35,19 +35,27 @@ test.skipIf(process.env.RUN_DELIVERY_DRY_RUN !== "1")(
     ]);
     expect(events).toContainEqual(expect.objectContaining({
       scenario: "success", event: "ssh", stage: "deploying",
+      licenseInstalled: true,
       checkpoints: ["preflight", "prepare-host", "artifacts", "install", "handoff"],
       steps: expect.arrayContaining([{ step: "transfer-artifact", result: "completed" }]),
     }));
     expect(events).toContainEqual(expect.objectContaining({
       scenario: "rollback", event: "ssh", stage: "deploying",
+      licenseInstalled: false,
       checkpoints: ["preflight", "prepare-host", "artifacts"],
       steps: expect.arrayContaining([{ step: "install-stack", result: "command-failed" }]),
     }));
     expect(events).toContainEqual(expect.objectContaining({
+      scenario: "success", event: "ssh", stage: "handover",
+      steps: [{ step: "revoke-order-key", result: "completed" }],
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
       scenario: "success", event: "result", state: "completed", sshOpen: false, orderKeyPresent: false, credentialErased: true,
+      agentKeyErased: true, localSshKeyErased: true, licenseInstalled: true,
     }));
     expect(events).toContainEqual(expect.objectContaining({
       scenario: "rollback", event: "result", state: "rolled_back", resources: 0, otherOrderIntact: true, credentialErased: true,
+      agentKeyErased: true, localSshKeyErased: true, licenseInstalled: false, sshOpen: false,
     }));
     expect(stdout).not.toMatch(/activate-account|AGE-SECRET-KEY|Bearer |BEGIN PRIVATE KEY/u);
   },
