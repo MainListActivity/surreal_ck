@@ -21,7 +21,7 @@ export const deliveryTerms: DeliveryOrderView["terms"] = {
 
 type Store = Pick<DeliveryOrderStore,
   "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
-  | "claim" | "renew" | "checkpoint" | "authorizeUpload" | "acceptUpload" | "retainCredential">;
+  | "claim" | "renew" | "checkpoint" | "licensePayment" | "authorizeUpload" | "acceptUpload" | "retainCredential">;
 
 export type DeliveryRouteOptions = {
   store?: Store;
@@ -114,6 +114,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     const { leaseId, result } = await body(c, deliveryCheckpointRequest);
     const state = await store.checkpoint(orderId(c), leaseId, result);
     return c.json({ state: state ?? null } satisfies DeliveryControlResponses["checkpoint"]);
+  });
+  control.post("/orders/:id/license-payment", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ payment: await store.licensePayment(orderId(c)) ?? null } satisfies DeliveryControlResponses["licensePayment"]);
   });
   control.post("/orders/:id/uploads/authorize", async (c) => {
     const { credentialId, token } = await body(c, deliveryUploadRequest);

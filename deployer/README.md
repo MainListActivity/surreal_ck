@@ -2,6 +2,8 @@
 
 本包提供自带服务器通道的订单密钥、主机预检和授权清理。SSH 只连接订单登记的地址和主机公钥，只使用订单对应的 Ed25519 身份。私钥由独立 OpenSSH agent 在内存中保管一小时，订单目录只保存 SSH 端点、主机公钥、公钥和吊销状态。[OpenSSH 客户端手册](https://man.openbsd.org/ssh_config) · [SSH Agent 协议](https://www.rfc-editor.org/rfc/rfc9987.html)
 
+Paddle 私有云订单安装时通过交付控制面核验付款，并从交付服务的私有目录装入签发的许可证。密钥准备、单独签发和轮换见[私有云许可证签发手册](../docs/runbooks/self-host-license-issuance.md)。
+
 ## 运营操作
 
 1. 从客户取得主机地址、SSH 用户、端口和经独立渠道核验的主机公钥，写入 `known_hosts`。非 22 端口用 `[主机]:端口` 格式。

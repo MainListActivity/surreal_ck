@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { billingLegalSet } from "@surreal-ck/shared/billing-region";
 import {
-  DELIVERY_CREDENTIAL_TTL_MS, DELIVERY_LEASE_MS, executionStage, terminalDeliveryState,
-  type CheckpointResult, type DeliveryLease, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
+  DELIVERY_CREDENTIAL_TTL_MS, DELIVERY_LEASE_MS, deliveryLicensePayment, executionStage, terminalDeliveryState,
+  type CheckpointResult, type DeliveryLease, type DeliveryLicensePayment, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
 } from "@surreal-ck/shared/delivery-order";
 import { DateTime, type RecordId, type SurrealSession } from "surrealdb";
 import { deliveryOrderRecord } from "../billing/paddle-delivery-payment";
@@ -49,6 +49,7 @@ type Order = {
   updated_at: DateTime;
   completed_at?: DateTime;
 };
+type LicensePaymentRow = Pick<Order, "provider_order_id" | "paddle_customer_id"> & { paid_at: DateTime };
 
 const nextStage: Record<ExecutionStage, DeliveryState> = {
   provisioning: "deploying",
@@ -93,6 +94,21 @@ export class DeliveryOrderStore {
       "SELECT * FROM ONLY $id; /* redact */", { id: deliveryOrderRecord(this.environment, id) },
     ).collect();
     return order;
+  }
+
+  async licensePayment(id: string): Promise<DeliveryLicensePayment | undefined> {
+    const db = await this.getDb();
+    const [order] = await db.query<[LicensePaymentRow | undefined]>(`
+      SELECT provider_order_id, paddle_customer_id, paid_at FROM ONLY $id
+        WHERE payment_status = "paid" AND !fn::delivery_payment_reversed(environment, provider_order_id); /* redact */
+    `, { id: deliveryOrderRecord(this.environment, id) }).collect();
+    if (!order) return;
+    return deliveryLicensePayment.safeParse({
+      orderId: order.provider_order_id,
+      environment: this.environment,
+      licensee: order.paddle_customer_id,
+      paidAt: order.paid_at.toISOString(),
+    }).data;
   }
 
   view(order: Order, terms: Terms): DeliveryOrderView {

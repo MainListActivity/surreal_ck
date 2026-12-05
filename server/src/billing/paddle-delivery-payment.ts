@@ -1,5 +1,5 @@
 import { billingLegalSet } from "@surreal-ck/shared/billing-region";
-import { paddleTransactionId, privateCloudPlan } from "@surreal-ck/shared/delivery-order";
+import { paddleCustomerId, paddleTransactionId, privateCloudPlan } from "@surreal-ck/shared/delivery-order";
 import { RecordId } from "surrealdb";
 import { z } from "zod";
 import type { PaddleEnvironment } from "./paddle-store";
@@ -9,7 +9,7 @@ const checkoutTermsVersion = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
 const purchaseSchema = z.object({
   id: paddleTransactionId,
   status: z.literal("completed"),
-  customer_id: z.string().regex(/^ctm_[a-z0-9]{26}$/u),
+  customer_id: paddleCustomerId,
   currency_code: z.enum(["USD", "EUR", "CNY"]),
   items: z.tuple([z.object({
     quantity: z.literal(1),
