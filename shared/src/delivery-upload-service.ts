@@ -18,7 +18,7 @@ export type DeliveryControlClient = {
 export function createDeliveryControlClient(options: {
   baseUrl: string;
   token: string;
-  fetch?: typeof fetch;
+  fetch?: (input: URL, init: RequestInit) => Promise<Response>;
 }): DeliveryControlClient {
   const send = async <K extends keyof DeliveryControlResponses>(path: string, body: unknown): Promise<DeliveryControlResponses[K]> => {
     const response = await (options.fetch ?? fetch)(new URL(path, options.baseUrl), {
