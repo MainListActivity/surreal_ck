@@ -39,14 +39,17 @@
   let busy = $state<Record<string, boolean>>({});
   let wakeErrors = $state<Record<string, string>>({});
 
-  async function load() {
+  async function load(includeSettings = false) {
     loading = true;
     error = null;
     try {
-      [notifications, settings] = await Promise.all([
-        loadRiskNotifications(getSurreal()),
-        loadClaimsReminderSettings(getSurreal()),
+      const conn = getSurreal();
+      const [rows, reminderSettings] = await Promise.all([
+        loadRiskNotifications(conn),
+        includeSettings ? loadClaimsReminderSettings(conn) : undefined,
       ]);
+      notifications = rows;
+      if (reminderSettings) settings = reminderSettings;
     } catch (cause) {
       error = cause instanceof Error ? cause.message : "提醒加载失败";
     } finally {
@@ -55,8 +58,7 @@
   }
 
   onMount(() => {
-    void load();
-    // LIVE 推送 + connected 重连后补快照：断线窗口的变更不会重推。
+    void load(true);
     unsubscribe = watchNotificationInbox(getSurreal(), () => void load());
   });
 

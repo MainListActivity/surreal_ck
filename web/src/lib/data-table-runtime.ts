@@ -193,6 +193,7 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   let bufferingLive = true;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
   let refreshPromise: Promise<void> | null = null;
+  let liveRevision = 0;
   let closePromise: Promise<void> | null = null;
   let schemaTail: Promise<unknown> = Promise.resolve();
   const recordTails = new Map<string, Promise<unknown>>();
@@ -892,7 +893,20 @@ export async function openDataTableRuntime(input: OpenDataTableRuntimeInput) {
   }
 
   // 先建立 LIVE 并缓冲，再查询快照，消除 load→subscribe 变更窗口。
-  unsubscribeLive = await conn.liveTable(meta.tableName, onLive);
+  unsubscribeLive = await conn.liveTable(meta.tableName, onLive, {
+    onPaused() {
+      liveRevision++;
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = null;
+    },
+    onSubscribed(resumed) {
+      if (!resumed) return;
+      const revision = liveRevision;
+      void Promise.resolve(refreshPromise).then(() => {
+        if (revision === liveRevision) scheduleRefresh();
+      });
+    },
+  });
   await refresh();
   const openedSnapshot = snapshot();
   if (openedSnapshot.status === "error") {

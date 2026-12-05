@@ -89,14 +89,15 @@ describe("SurrealDB 浏览器直连客户端", () => {
     expect(fake.connectCalls).toHaveLength(1);
     expect(fake.connectCalls[0].url).toBe("ws://localhost:8000/rpc");
     expect(fake.connectCalls[0].opts).toMatchObject({
-      reconnect: { attempts: 5, retryDelayMax: 60_000 },
-      namespace: "main",
-      database: "ws_a1b2c3d4e5f6",
+      reconnect: false,
+      pingInterval: 30_000,
+      pongTimeout: 30_000,
     });
+    expect(fake.useCalls).toEqual([{ namespace: "main", database: "ws_a1b2c3d4e5f6" }]);
     expect(fake.connectCalls[0].opts).not.toHaveProperty("authentication");
     expect(fake.authenticateCalls).toEqual(["raw.jwt.token"]);
-    expect(connected).toBe(fake.conn);
-    expect(client.getSurreal()).toBe(fake.conn);
+    expect(connected.status).toBe("connected");
+    expect(client.getSurreal()).toBe(connected);
   });
 
   test("authenticate 失败时关闭新连接且不暴露为当前连接", async () => {
@@ -134,9 +135,9 @@ describe("SurrealDB 浏览器直连客户端", () => {
     const next = await client.connectSurreal({ ...input, dbName: "ws_999" });
 
     expect(order).toEqual(["close-old", "connect-new"]);
-    expect(next).toBe(second.conn);
-    expect(client.getSurreal()).toBe(second.conn);
-    expect(second.connectCalls[0].opts).toMatchObject({ database: "ws_999" });
+    expect(next.status).toBe("connected");
+    expect(client.getSurreal()).toBe(next);
+    expect(second.useCalls).toEqual([{ namespace: "main", database: "ws_999" }]);
   });
 
   test("url 为空（VITE_SURREAL_URL 缺失）时抛可诊断错误且不调 factory", async () => {
@@ -164,8 +165,8 @@ describe("SurrealDB 浏览器直连客户端", () => {
 
     expect(() => client.getSurreal()).toThrow("Surreal not connected");
 
-    await client.connectSurreal(input);
-    expect(client.getSurreal()).toBe(fake.conn);
+    const connected = await client.connectSurreal(input);
+    expect(client.getSurreal()).toBe(connected);
 
     await client.closeSurreal();
     expect(fake.closed).toBe(true);

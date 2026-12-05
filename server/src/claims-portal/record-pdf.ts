@@ -165,17 +165,19 @@ export function renderClaimRecordPdf(record: PortalRecord, submission: ClaimPort
       document.text(`理由：${entry.reason}`).moveDown(0.5);
     }
   }
-  if (record.objections.length) {
+  // 门户按创建时间和记录 ID 倒序读取，留存记录沿用补正往来的正序。
+  const objections = record.objections.filter((objection) => objection.submittedByMe).reverse();
+  if (objections.length) {
     document.moveDown().fontSize(14).text("异议与管理人复核").fontSize(11);
-    for (const objection of record.objections) {
+    for (const objection of objections) {
       const receipt = objection.receiptNo ?? claimObjectionReceiptNo(objection.id);
-      const direction = objection.submittedByMe ? "本人提出" : "针对本户";
-      document.text(`${receipt} · ${direction} · ${CLAIM_OBJECTION_STATUS_LABELS[objection.status]}`);
+      document.text(`${receipt} · 本人提出 · ${CLAIM_OBJECTION_STATUS_LABELS[objection.status]}`);
       document.text(`关联申报 ${claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== submission.id)} · ${time(objection.createdAt)}`);
       if (objection.requestedAmount !== null) document.text(`争议请求金额：${value(objection.requestedAmount)} 元`);
       if (objection.grounds) document.text(`异议书面理由：${objection.grounds}`);
       if (objection.lawsuitCaseNo) document.text(`关联诉讼案号：${objection.lawsuitCaseNo}`);
       if (objection.managerReply) document.text(`管理人回复：${objection.managerReply}`);
+      if (objection.repliedAt) document.text(`复核时间：${time(objection.repliedAt)}`);
       document.moveDown(0.5);
     }
   }

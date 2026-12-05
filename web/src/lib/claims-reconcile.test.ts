@@ -337,14 +337,16 @@ describe("buildReconciliationCsv", () => {
 });
 
 test("往来 CSV 转义补正正文和审查理由", async () => {
-  const { conn } = fakeConn((sql) => sql.includes("FROM claim_supplement")
-    ? [{ identity_code: "C01", name: "测试债权人", body: "\t＝1" }]
-    : [{ identity_code: "C01", name: "测试债权人", reason: "\n审查说明", confirmed_principal: -12.5 }]);
+  const { conn } = fakeConn((sql) => {
+    if (sql.includes("FROM claim_supplement")) return [{ identity_code: "C01", name: "测试债权人", body: "\t＝1" }];
+    if (sql.includes("FROM claim_decision")) return [{ identity_code: "C01", name: "测试债权人", reason: "\n审查说明", confirmed_principal: -12.5 }];
+    return [];
+  });
 
   const csv = await buildClaimCorrespondenceCsv(conn);
   const [, supplement, decision] = csv.split("\r\n");
-  expect(supplement).toBe("C01,测试债权人,,补正回复,,,,,,,,,,'\t＝1");
-  expect(decision).toBe("C01,测试债权人,,审查结论,,,,,,-12.5,,,,\"'\n审查说明\"");
+  expect(supplement).toBe("C01,测试债权人,,补正回复,,,,,,,,,,'\t＝1" + ",".repeat(8));
+  expect(decision).toBe("C01,测试债权人,,审查结论,,,,,,-12.5,,,,\"'\n审查说明\"" + ",".repeat(8));
 });
 
 // ── 直连读写（fakeConn）────────────────────────────────────────────────────
