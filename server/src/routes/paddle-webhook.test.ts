@@ -136,7 +136,7 @@ test("入库后只在排入账单国家回填时唤醒后台，且不等待回�
 test("连续失败告警外发失败时只记日志，webhook 响应不受影响", async () => {
   const logError = mock(() => {});
   const send = mock(async () => { throw new Error("webhook down"); });
-  const sendAlert = createOpsAlerter({ sender: { name: "fixture", send }, dedupeMs: 60_000, logError });
+  const sendAlert = createOpsAlerter({ senders: [{ name: "fixture", send }], dedupeMs: 60_000, logError });
   const app = createPaddleWebhookRoutes({
     environment: "sandbox", secret,
     recordOutcome: createPaddleWebhookMonitor(() => 0, (details) => void sendAlert({

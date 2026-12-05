@@ -11,15 +11,49 @@ export type OpsAlert = Readonly<{
   detail?: Readonly<Record<string, unknown>>;
 }>;
 
-/** 可插拔的告警出口；渠道确定后新增实现即可，send 失败应抛错，由调用方统一记日志。 */
 export type OpsAlertSender = Readonly<{
   name: string;
   send: (alert: OpsAlert, occurredAt: Date) => Promise<void>;
 }>;
 
 export const OPS_ALERT_SIGNATURE_HEADER = "X-Ops-Alert-Signature";
-const WEBHOOK_TIMEOUT_MS = 5_000;
+export const OPS_ALERT_SOURCE = "surreal-ck-server";
+const SEND_TIMEOUT_MS = 5_000;
 const MAX_TRACKED_KEYS = 1_000;
+const MAX_TEXT_LENGTH = 200;
+const MAX_DETAIL_BYTES = 4_096;
+const MAX_DETAIL_STRING = 500;
+const SENSITIVE_FIELD = /secret|token|password|passwd|authorization|cookie|api[-_]?key|signature|credential/iu;
+
+type Fetcher = (input: URL, init: RequestInit) => Promise<Response>;
+
+function truncate(text: string, max: number) {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function redact(value: unknown, depth: number): unknown {
+  if (typeof value === "string") return truncate(value, MAX_DETAIL_STRING);
+  if (value === null || typeof value !== "object") return value;
+  if (depth >= 4) return "[省略]";
+  if (Array.isArray(value)) return value.slice(0, 50).map((item) => redact(item, depth + 1));
+  return Object.fromEntries(Object.entries(value).map(([name, item]) =>
+    [name, SENSITIVE_FIELD.test(name) ? "[已脱敏]" : redact(item, depth + 1)]));
+}
+
+/** 出口前统一脱敏限长：敏感字段名的值替换，key/title ≤200 字符，detail JSON ≤4KB。 */
+export function sanitizeOpsAlert(alert: OpsAlert): Required<OpsAlert> {
+  let detail = redact(alert.detail ?? {}, 0) as Record<string, unknown>;
+  const json = JSON.stringify(detail);
+  if (new TextEncoder().encode(json).length > MAX_DETAIL_BYTES) {
+    detail = { truncated: true, preview: truncate(json, MAX_DETAIL_BYTES / 4) };
+  }
+  return {
+    key: truncate(alert.key, MAX_TEXT_LENGTH),
+    severity: alert.severity,
+    title: truncate(alert.title, MAX_TEXT_LENGTH),
+    detail,
+  };
+}
 
 /** 签名头格式 `t=<unix 秒>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`，主机脚本使用同一格式。 */
 export function signOpsAlertBody(secret: string, timestamp: number, body: string) {
@@ -34,7 +68,7 @@ export function createWebhookOpsAlertSender({
 }: {
   url: string;
   secret?: string;
-  fetcher?: (input: URL, init: RequestInit) => Promise<Response>;
+  fetcher?: Fetcher;
 }): OpsAlertSender {
   const target = new URL(url);
   return {
@@ -45,7 +79,7 @@ export function createWebhookOpsAlertSender({
         severity: alert.severity,
         title: alert.title,
         detail: alert.detail ?? {},
-        source: "surreal-ck-server",
+        source: OPS_ALERT_SOURCE,
         occurred_at: occurredAt.toISOString(),
       });
       const headers = new Headers({ "Content-Type": "application/json" });
@@ -57,31 +91,106 @@ export function createWebhookOpsAlertSender({
         headers,
         body,
         redirect: "error",
-        signal: AbortSignal.timeout(WEBHOOK_TIMEOUT_MS),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
     },
   };
 }
 
+export const OPS_ALERT_REPORT_QUERY =
+  "fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)";
+
+async function rpc(
+  fetcher: Fetcher,
+  endpoint: URL,
+  headers: Record<string, string>,
+  method: string,
+  params: unknown[],
+): Promise<unknown> {
+  const response = await fetcher(new URL(endpoint), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", ...headers },
+    body: JSON.stringify({ id: 1, method, params }),
+    redirect: "error",
+    signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+  });
+  if (!response.ok) throw new Error(`${method} HTTP ${response.status}`);
+  const payload = await response.json() as { result?: unknown; error?: { message?: unknown } };
+  if (payload.error) throw new Error(`${method} 被拒绝`);
+  return payload.result;
+}
+
+function signinToken(result: unknown) {
+  if (typeof result === "string" && result) return result;
+  if (result && typeof result === "object") {
+    const { access, token } = result as { access?: unknown; token?: unknown };
+    if (typeof access === "string" && access) return access;
+    if (typeof token === "string" && token) return token;
+  }
+  throw new Error("signin 未返回令牌");
+}
+
 /**
- * 统一告警入口：按 key 限流，外发失败只记日志，返回的 Promise 永不 reject。
+ * 公司系统出口：以最小权限 RECORD access 登录公司库（company/main），调用 fn::ops_alert_report 写 ops_alert；
+ * 去重与转 incident 任务由公司库与执行端负责。每次发送单独登录，凭证与令牌不写日志。
+ */
+export function createCompanyOpsAlertSender({
+  url,
+  namespace,
+  database,
+  access,
+  key,
+  fetcher = fetch,
+}: {
+  url: string;
+  namespace: string;
+  database: string;
+  access: string;
+  key: string;
+  fetcher?: Fetcher;
+}): OpsAlertSender {
+  const endpoint = new URL("rpc", url.endsWith("/") ? url : `${url}/`);
+  return {
+    name: "company",
+    async send(alert, occurredAt) {
+      const token = signinToken(await rpc(fetcher, endpoint, {}, "signin", [{ NS: namespace, DB: database, AC: access, key }]));
+      const results = await rpc(fetcher, endpoint, {
+        Authorization: `Bearer ${token}`,
+        "surreal-ns": namespace,
+        "surreal-db": database,
+      }, "query", [OPS_ALERT_REPORT_QUERY, {
+        source: OPS_ALERT_SOURCE,
+        key: alert.key,
+        severity: alert.severity,
+        title: alert.title,
+        detail: alert.detail ?? {},
+        occurred_at: occurredAt.toISOString(),
+      }]);
+      const failed = Array.isArray(results) && results.some((item) => (item as { status?: unknown })?.status === "ERR");
+      if (!Array.isArray(results) || failed) throw new Error("ops_alert 写入失败");
+    },
+  };
+}
+
+/**
+ * 统一告警入口：按 key 限流，脱敏限长后发往全部已配置出口；各出口互不影响，失败只记日志，返回的 Promise 永不 reject。
  * 未配置出口时不做任何事：调用方原有的日志即现状。
  */
 export function createOpsAlerter({
-  sender,
+  senders,
   dedupeMs,
   now = Date.now,
   logError = console.error,
 }: {
-  sender?: OpsAlertSender;
+  senders: readonly OpsAlertSender[];
   dedupeMs: number;
   now?: () => number;
   logError?: (message: string, details: Record<string, unknown>) => void;
 }) {
   const lastSent = new Map<string, number>();
   return async (alert: OpsAlert): Promise<void> => {
-    if (!sender) return;
+    if (senders.length === 0) return;
     const current = now();
     const previous = lastSent.get(alert.key);
     if (previous !== undefined && current - previous < dedupeMs) return;
@@ -89,31 +198,51 @@ export function createOpsAlerter({
       for (const [key, sentAt] of lastSent) if (current - sentAt >= dedupeMs) lastSent.delete(key);
     }
     lastSent.set(alert.key, current);
-    try {
-      await sender.send(alert, new Date(current));
-    } catch (error) {
-      logError("[ops-alert] 告警发送失败", {
-        key: alert.key,
-        sender: sender.name,
-        reason: error instanceof Error ? error.message : String(error),
-      });
-    }
+    const sanitized = sanitizeOpsAlert(alert);
+    await Promise.all(senders.map(async (sender) => {
+      try {
+        await sender.send(sanitized, new Date(current));
+      } catch (error) {
+        logError("[ops-alert] 告警发送失败", {
+          key: sanitized.key,
+          sender: sender.name,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }));
   };
 }
 
-export function createOpsAlertSenderFromEnv(config: {
+export function createOpsAlertSendersFromEnv(config: {
+  OPS_ALERT_COMPANY_URL?: string;
+  OPS_ALERT_COMPANY_NS?: string;
+  OPS_ALERT_COMPANY_DB?: string;
+  OPS_ALERT_COMPANY_ACCESS?: string;
+  OPS_ALERT_COMPANY_KEY?: string;
   OPS_ALERT_WEBHOOK_URL?: string;
   OPS_ALERT_WEBHOOK_SECRET?: string;
-}): OpsAlertSender | undefined {
-  if (!config.OPS_ALERT_WEBHOOK_URL) return undefined;
-  return createWebhookOpsAlertSender({ url: config.OPS_ALERT_WEBHOOK_URL, secret: config.OPS_ALERT_WEBHOOK_SECRET });
+}): OpsAlertSender[] {
+  const senders: OpsAlertSender[] = [];
+  if (config.OPS_ALERT_COMPANY_URL && config.OPS_ALERT_COMPANY_KEY) {
+    senders.push(createCompanyOpsAlertSender({
+      url: config.OPS_ALERT_COMPANY_URL,
+      namespace: config.OPS_ALERT_COMPANY_NS ?? "company",
+      database: config.OPS_ALERT_COMPANY_DB ?? "main",
+      access: config.OPS_ALERT_COMPANY_ACCESS ?? "ops_alert_writer",
+      key: config.OPS_ALERT_COMPANY_KEY,
+    }));
+  }
+  if (config.OPS_ALERT_WEBHOOK_URL) {
+    senders.push(createWebhookOpsAlertSender({ url: config.OPS_ALERT_WEBHOOK_URL, secret: config.OPS_ALERT_WEBHOOK_SECRET }));
+  }
+  return senders;
 }
 
 let defaultAlerter: ReturnType<typeof createOpsAlerter> | undefined;
 
 export function sendOpsAlert(alert: OpsAlert): Promise<void> {
   defaultAlerter ??= createOpsAlerter({
-    sender: createOpsAlertSenderFromEnv(env),
+    senders: createOpsAlertSendersFromEnv(env),
     dedupeMs: env.OPS_ALERT_DEDUPE_MINUTES * 60_000,
   });
   return defaultAlerter(alert);

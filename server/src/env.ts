@@ -40,7 +40,13 @@ const EnvSchema = z.object({
   // 交付服务凭证上传入口（浏览器直传 age 密文，主应用不经手）。
   DELIVERY_UPLOAD_URL: z.preprocess(emptyEnvValue, z.string().url().optional()),
 
-  // 运营告警出口：通用 webhook（POST JSON），可选 HMAC 签名密钥。空串等价未配置，未配置时只保留现有日志。
+  // 运营告警默认出口：公司系统（company/main 的 ops_alert）。URL 与写入密钥须一起配置；空串等价未配置，未配置时只保留现有日志。
+  OPS_ALERT_COMPANY_URL: z.preprocess(emptyEnvValue, z.url({ protocol: /^https?$/u }).optional()),
+  OPS_ALERT_COMPANY_NS: z.preprocess(emptyEnvValue, z.string().regex(/^\w+$/u).default("company")),
+  OPS_ALERT_COMPANY_DB: z.preprocess(emptyEnvValue, z.string().regex(/^\w+$/u).default("main")),
+  OPS_ALERT_COMPANY_ACCESS: z.preprocess(emptyEnvValue, z.string().regex(/^\w+$/u).default("ops_alert_writer")),
+  OPS_ALERT_COMPANY_KEY: z.preprocess(emptyEnvValue, z.string().min(16).optional()),
+  // 可选第二出口：通用 webhook（POST JSON），可选 HMAC 签名密钥。
   OPS_ALERT_WEBHOOK_URL: z.preprocess(emptyEnvValue, z.url({ protocol: /^https?$/u }).optional()),
   OPS_ALERT_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().min(16).optional()),
   /** 同一告警 key 的外发限流窗口（分钟）。 */
@@ -232,7 +238,14 @@ const EnvSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().min(1).optional(),
   ),
-}).superRefine(({ PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET }, context) => {
+}).superRefine(({ PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, OPS_ALERT_COMPANY_URL, OPS_ALERT_COMPANY_KEY }, context) => {
+  if (Boolean(OPS_ALERT_COMPANY_URL) !== Boolean(OPS_ALERT_COMPANY_KEY)) {
+    context.addIssue({
+      code: "custom",
+      path: ["OPS_ALERT_COMPANY_URL"],
+      message: "OPS_ALERT_COMPANY_URL 与 OPS_ALERT_COMPANY_KEY 必须一起配置",
+    });
+  }
   if (!PADDLE_ENVIRONMENT && !PADDLE_API_KEY && !PADDLE_WEBHOOK_SECRET) return;
   if (!PADDLE_ENVIRONMENT || !PADDLE_API_KEY || !PADDLE_WEBHOOK_SECRET) {
     context.addIssue({

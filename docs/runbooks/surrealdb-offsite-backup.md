@@ -26,7 +26,12 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 
 ## 失败通知
 
-每日备份失败时，`OnFailure=` 触发 oneshot 模板单元 `sck-ops-alert@<失败单元>.service`，由 `sck-ops-alert` 读取 `/etc/surreal-ck/server.env` 的 `OPS_ALERT_WEBHOOK_URL`（可选 `OPS_ALERT_WEBHOOK_SECRET`），向与 server 相同的运营告警 webhook POST 一条 `critical` 告警（`source: surreal-ck-host`，签名格式同 server）。URL 未配置时 no-op；发送失败只写 journal，不影响备份单元。文件在 `scripts/deploy/ops-alert/`。
+每日备份失败时，`OnFailure=` 触发 oneshot 模板单元 `sck-ops-alert@<失败单元>.service`，由 `sck-ops-alert` 读取 `/etc/surreal-ck/server.env` 中与 server 相同的出口配置，发一条 `critical` 告警（`source: surreal-ck-host`）：
+
+- **默认出口：公司系统**。`OPS_ALERT_COMPANY_URL` + `OPS_ALERT_COMPANY_KEY`（可选 `OPS_ALERT_COMPANY_NS/DB/ACCESS`，默认 `company` / `main` / `ops_alert_writer`），经 `/rpc` 以最小权限 RECORD access 登录后调用 `fn::ops_alert_report` 写 `ops_alert`，由公司系统的 `route:incident` 转成 incident 任务。
+- **可选第二出口：webhook**。`OPS_ALERT_WEBHOOK_URL`（可选 `OPS_ALERT_WEBHOOK_SECRET`，签名格式同 server）。
+
+全部未配置时 no-op；任一出口失败只写 journal（不含 URL 与凭证），不影响备份单元。文件在 `scripts/deploy/ops-alert/`。
 
 在生产主机按下列步骤安装（以 root 执行，不改备份脚本与定时器）：
 
@@ -42,12 +47,12 @@ install -m 0644 -o root -g root scripts/deploy/ops-alert/surrealdb-offsite-backu
 systemctl daemon-reload
 # 3. 核对 drop-in 已生效（OnFailure= 应列出 sck-ops-alert@surrealdb-offsite-backup.service.service）。
 systemctl show -p OnFailure surrealdb-offsite-backup.service
-# 4. 演练告警链路：未配置 URL 时 journal 记「未配置 OPS_ALERT_WEBHOOK_URL，跳过」；配置后应收到一条告警。
+# 4. 演练告警链路：未配置出口时 journal 记「未配置运营告警出口…跳过」；配置后公司系统应出现一条 ops_alert / incident 任务。
 systemctl start sck-ops-alert@surrealdb-offsite-backup.service.service
 journalctl -u sck-ops-alert@surrealdb-offsite-backup.service.service -n 20
 ```
 
-- URL 与密钥经 GitHub `production` Environment 的 `ORIGIN_ENV_OPS_ALERT_WEBHOOK_URL` / `ORIGIN_ENV_OPS_ALERT_WEBHOOK_SECRET` 随 origin 发布写入 `server.env`，主机脚本与 server 共用；不另存一份。
+- 出口配置经 GitHub `production` Environment 的 `ORIGIN_ENV_OPS_ALERT_*` 随 origin 发布写入 `server.env`，主机脚本与 server 共用，不另存一份。`server.env` 须保持仅 root/服务用户可读。
 - 其他主机定时任务要接同一出口时，复制该 drop-in 到对应 `<unit>.service.d/` 即可。
 - 更新脚本时重复第 2 步；卸载时删除 drop-in 与模板单元后 `systemctl daemon-reload`。
 

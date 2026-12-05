@@ -100,7 +100,7 @@ test("对账发现缺失时按环境汇总发出一条告警；告警外发失�
   const onError = mock(() => {});
   const logError = mock(() => {});
   const send = mock(async () => { throw new Error("webhook down"); });
-  const alert = mock(createOpsAlerter({ sender: { name: "fixture", send }, dedupeMs: 60_000, logError }));
+  const alert = mock(createOpsAlerter({ senders: [{ name: "fixture", send }], dedupeMs: 60_000, logError }));
   const loop = startPaddleReconciliationLoop(
     { ...sandbox, webhookSecret: "fixture" },
     { fetcher, now: () => now, loadRecorded, onMissing, onError, alert },

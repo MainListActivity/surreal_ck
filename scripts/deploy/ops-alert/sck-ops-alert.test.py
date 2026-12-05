@@ -18,8 +18,11 @@ UNIT = "surrealdb-offsite-backup.service"
 
 
 class Response:
-    def __init__(self, status):
-        self.status = status
+    def __init__(self, status, payload=None):
+        self.status, self.payload = status, payload
+
+    def read(self):
+        return json.dumps(self.payload).encode()
 
     def __enter__(self):
         return self
@@ -37,6 +40,23 @@ class Opener:
         if self.error:
             raise self.error
         return Response(self.status)
+
+
+class RpcOpener:
+    def __init__(self, *replies):
+        self.requests, self.replies = [], list(replies)
+
+    def open(self, request, timeout):
+        self.requests.append((request, timeout))
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        if isinstance(reply, Response):
+            return reply
+        return Response(200, reply)
+
+
+COMPANY_ENV = "OPS_ALERT_COMPANY_URL=https://company.example/\nOPS_ALERT_COMPANY_KEY=fixture-company-writer-key\n"
 
 
 class OpsAlertTests(unittest.TestCase):
@@ -118,6 +138,56 @@ class OpsAlertTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 /usr/local/sbin/sck-ops-alert --env-file /etc/surreal-ck/server.env --unit %i", template)
         drop_in = (HERE / "surrealdb-offsite-backup.service.d" / "10-ops-alert.conf").read_text()
         self.assertIn("[Unit]\nOnFailure=sck-ops-alert@%n.service", drop_in)
+
+    def test_company_exit_signs_in_then_reports_without_leaking_key(self):
+        opener = RpcOpener({"id": 1, "result": "fixture-token"}, {"id": 1, "result": [{"status": "OK", "result": None}]})
+        code, stderr = self.run_main(COMPANY_ENV + "OPS_ALERT_COMPANY_NS=\n", opener)
+        self.assertEqual(code, 0)
+        self.assertIn("已发送（company）", stderr)
+        [(signin, timeout), (query, _)] = opener.requests
+        self.assertEqual((signin.full_url, timeout), ("https://company.example/rpc", 10))
+        self.assertEqual(json.loads(signin.data), {"id": 1, "method": "signin", "params": [
+            {"NS": "company", "DB": "main", "AC": "ops_alert_writer", "key": "fixture-company-writer-key"}]})
+        self.assertIsNone(signin.get_header("Authorization"))
+        self.assertEqual(query.get_header("Authorization"), "Bearer fixture-token")
+        self.assertEqual((query.get_header("Surreal-ns"), query.get_header("Surreal-db")), ("company", "main"))
+        self.assertNotIn(b"fixture-company-writer-key", query.data)
+        method, params = json.loads(query.data)["method"], json.loads(query.data)["params"]
+        self.assertEqual((method, params[0]), ("query", alert.REPORT_QUERY))
+        self.assertEqual(params[1]["source"], "surreal-ck-host")
+        self.assertEqual(params[1]["key"], f"host:fixture-host:systemd-failure:{UNIT}")
+        self.assertEqual(params[1]["occurred_at"], "2026-12-05T00:00:00Z")
+
+    def test_company_and_webhook_exits_are_independent(self):
+        opener = RpcOpener({"id": 1, "result": {"access": "fixture-access"}},
+                           {"id": 1, "result": [{"status": "ERR", "result": "denied"}]}, Response(204))
+        code, stderr = self.run_main(COMPANY_ENV + "OPS_ALERT_WEBHOOK_URL=https://alerts.example/hook\n", opener)
+        self.assertEqual(code, 1)
+        self.assertIn("告警发送失败（company）：ops_alert 写入失败", stderr)
+        self.assertIn("已发送（webhook）", stderr)
+        self.assertEqual(opener.requests[1][0].get_header("Authorization"), "Bearer fixture-access")
+        self.assertEqual(opener.requests[2][0].full_url, "https://alerts.example/hook")
+
+    def test_company_failures_exit_nonzero_without_secrets(self):
+        for reply, reason in (
+            ({"id": 1, "error": {"message": "bad key fixture-company-writer-key"}}, "signin 被拒绝"),
+            ({"id": 1, "result": None}, "signin 未返回令牌"),
+            (urllib.error.URLError("refused"), "URLError"),
+        ):
+            code, stderr = self.run_main(COMPANY_ENV, RpcOpener(reply))
+            self.assertEqual(code, 1)
+            self.assertIn(reason, stderr)
+            self.assertNotIn("fixture-company-writer-key", stderr)
+            self.assertNotIn("company.example", stderr)
+
+    def test_company_partial_or_invalid_config_fails(self):
+        for env_text in ("OPS_ALERT_COMPANY_URL=https://company.example\n",
+                         "OPS_ALERT_COMPANY_KEY=fixture-company-writer-key\n",
+                         COMPANY_ENV + "OPS_ALERT_COMPANY_DB=main;DROP\n",
+                         "OPS_ALERT_COMPANY_URL=file:///x\nOPS_ALERT_COMPANY_KEY=fixture-company-writer-key\n"):
+            opener = RpcOpener()
+            self.assertEqual(self.run_main(env_text, opener)[0], 1)
+            self.assertEqual(opener.requests, [])
 
 
 if __name__ == "__main__":
