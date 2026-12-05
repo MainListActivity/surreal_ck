@@ -59,6 +59,8 @@ export async function writeHostInputs(root: string, orderId: string, licenseKey:
 
 export function fakeSshHost(input: {
   orderId: string; orderDir: string; agentSocket: string; failInstall: boolean; sshOpen: () => boolean;
+  pinWithoutConsole?: boolean;
+  loseRevokeResponse?: boolean;
 }) {
   const key = orderPublicKey(generateKeyPairSync("ed25519").privateKey, input.orderId).split(" ").slice(0, 2).join(" ");
   let authorizedKey: string | undefined;
@@ -66,14 +68,15 @@ export function fakeSshHost(input: {
   let licenseInstalled = false;
   const execute: typeof executeSsh = async (args, stdin, _timeout, signal) => {
     signal?.throwIfAborted();
-    if (!input.sshOpen() || !authorizedKey
+    if (!input.sshOpen()
       || !args.includes('IdentityAgent="' + input.agentSocket + '"')
       || !args.includes("StrictHostKeyChecking=yes")
       || args[args.indexOf("--") + 1] !== output.public_ip
-      || await Bun.file(join(input.orderDir, "known_hosts")).text() !== output.public_ip + " " + key + "\n"
-      || (await Bun.file(join(input.orderDir, "id_ed25519.pub")).text()).trim() !== authorizedKey) {
+      || await Bun.file(join(input.orderDir, "known_hosts")).text() !== output.public_ip + " " + key + "\n") {
       return { result: "ssh-failed" };
     }
+    if (!authorizedKey) return { result: "auth-rejected" };
+    if ((await Bun.file(join(input.orderDir, "id_ed25519.pub")).text()).trim() !== authorizedKey) return { result: "ssh-failed" };
     if (args.at(-4) === "'check'" || args.at(-4) === "'receive'") {
       if (args.at(-2) !== "'web.tar.gz'" || args.at(-1) !== "'" + webDigest + "'") return { result: "invalid-output" };
       if (args.at(-4) === "'receive'") {
@@ -83,13 +86,15 @@ export function fakeSshHost(input: {
       return { result: "completed", output: "SCK_ARTIFACT_V1 " + (artifactReceived ? "present" : "missing") + "\n" };
     }
     if (typeof stdin !== "string") return { result: "invalid-output" };
+    if (stdin.includes("SCK_CLOUD_INIT_READY_V1")) return { result: "completed", output: "SCK_CLOUD_INIT_READY_V1\n" };
     if (stdin.includes("SCK_PREFLIGHT_V1")) return { result: "completed", output: "SCK_PREFLIGHT_V1 ubuntu 24.04 amd64\n" };
     if (stdin.includes("SCK_HOST_V1")) return { result: "completed", output: "SCK_HOST_V1 prepared\n" };
     if (stdin.includes("SCK_ORDER_KEY_REVOKED_V1")) {
       const blob = authorizedKey.split(" ")[1];
-      if (!stdin.startsWith("set -- '" + blob + "' '" + input.orderId + "'\n") || !licenseInstalled) return { result: "command-failed" };
+      const receipt = input.pinWithoutConsole ? "" : " '" + input.orderId + "'";
+      if (!stdin.startsWith("set -- '" + blob + "'" + receipt + "\n") || !licenseInstalled) return { result: "command-failed" };
       authorizedKey = undefined;
-      return { result: "completed", output: "SCK_ORDER_KEY_REVOKED_V1\n" };
+      return input.loseRevokeResponse ? { result: "ssh-failed" } : { result: "completed", output: "SCK_ORDER_KEY_REVOKED_V1\n" };
     }
     if (stdin.includes("SCK_INSTALL_V1")) {
       if (input.failInstall || !artifactReceived) return { result: "command-failed" };
@@ -114,6 +119,7 @@ export function fakeSshHost(input: {
   };
   return {
     execute,
+    hostKey: key,
     console: async (instance: string) => instance === output.instance_id ? "MAPLAYER_HOST_KEY " + input.orderId + " " + key + "\n" : "",
     authorize: (publicKey: string) => { authorizedKey = publicKey; },
     get keyPresent() { return authorizedKey !== undefined && input.sshOpen(); },

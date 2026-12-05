@@ -27,10 +27,10 @@ export type CloudSession = {
   identity: "root" | "temporary";
   permissions: () => Promise<Permissions>;
   location: (type: string) => Promise<InstanceLocation | undefined>;
-  quota: (type: string) => Promise<Quota>;
+  quota: (type: string, location: InstanceLocation) => Promise<Quota | undefined>;
   // 返回本单标签匹配的资源，以及仍存在但标签已改变的已知资源。
   inventory: (known?: readonly CloudResource[]) => Promise<InventoryItem[]>;
-  console: (instanceId: string) => Promise<string>;
+  console?: (instanceId: string) => Promise<string>;
 };
 
 export type CloudAdapter<P extends CloudProvider> = {

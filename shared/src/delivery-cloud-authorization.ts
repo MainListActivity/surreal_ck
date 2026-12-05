@@ -1,9 +1,10 @@
 import { z } from "zod";
-import { aliyunPolicyActions, awsPolicyActions, azurePolicyActions, gcpPolicyActions, ORDER_TAG } from "./delivery-cloud-policy";
+import { aliyunPolicyActions, awsPolicyActions, azurePolicyActions, gcpPolicyActions, ORDER_TAG, tencentPolicyActions } from "./delivery-cloud-policy";
 import { deliveryCloud, paddleTransactionId } from "./delivery-order";
 
 const awsRoleArn = z.string().regex(/^arn:aws:iam::\d{12}:role\/[a-zA-Z\d+=,.@_/-]{1,256}$/u);
 const aliyunRoleArn = z.string().regex(/^acs:ram::\d{16}:role\/[a-z0-9-]{1,64}$/u);
+const tencentRoleArn = z.string().regex(/^qcs::cam::uin\/\d{5,20}:roleName\/ml-[a-z0-9]{26}$/u);
 const projectId = z.string().regex(/^[a-z][a-z\d-]{4,28}[a-z\d]$/u);
 
 export const cloudGrantSchemas = {
@@ -11,6 +12,12 @@ export const cloudGrantSchemas = {
   gcp: z.strictObject({ projectId }),
   azure: z.strictObject({ tenantId: z.uuid(), subscriptionId: z.uuid() }),
   aliyun: z.strictObject({ roleArn: aliyunRoleArn }),
+  tencent: z.strictObject({ roleArn: tencentRoleArn, appId: z.string().regex(/^\d{5,16}$/u) }),
+  hetzner: z.strictObject({
+    apiToken: z.string().regex(/^[A-Za-z0-9]{64}$/u),
+    s3AccessKey: z.string().regex(/^[A-Za-z0-9]{16,128}$/u),
+    s3SecretKey: z.string().regex(/^[A-Za-z0-9/+_=-]{24,128}$/u),
+  }),
 } as const;
 
 export const cloudAuthorizationConfig = z.strictObject({
@@ -24,6 +31,8 @@ export const cloudAuthorizationConfig = z.strictObject({
   gcp: z.email().regex(/^[a-z\d-]+@[a-z\d-]+\.iam\.gserviceaccount\.com$/u).optional(),
   azure: z.uuid().optional(),
   aliyun: z.string().regex(/^acs:ram::\d{16}:(role|user)\/[a-z\d-]{1,64}$/u).optional(),
+  tencent: z.string().regex(/^qcs::cam::uin\/\d{5,20}:uin\/\d{5,20}$/u).optional(),
+  hetzner: z.literal(true).optional(),
 });
 
 export type CloudAuthorizationConfig = z.infer<typeof cloudAuthorizationConfig>;
@@ -44,14 +53,21 @@ export function cloudOrderNames(orderId: string) {
   };
 }
 
-export const providerGuides = {
+type ProviderGuide = { name: string; comingSoon?: boolean; fields: { key: string; label: string; sensitive?: boolean }[] };
+export const providerGuides: Record<CloudProvider, ProviderGuide> = {
   aws: { name: "AWS", fields: [{ key: "roleArn", label: "交付角色 ARN" }] },
   gcp: { name: "Google Cloud", fields: [{ key: "projectId", label: "交付专用项目 ID" }] },
   azure: {
     name: "Azure", fields: [{ key: "tenantId", label: "租户 ID" }, { key: "subscriptionId", label: "订阅 ID" }],
   },
   aliyun: { name: "阿里云", fields: [{ key: "roleArn", label: "交付 RAM 角色 ARN" }] },
-} satisfies Record<CloudProvider, { name: string; fields: { key: string; label: string }[] }>;
+  tencent: { name: "腾讯云", comingSoon: true, fields: [{ key: "roleArn", label: "交付 CAM 角色 ARN" }, { key: "appId", label: "腾讯云 APPID" }] },
+  hetzner: { name: "Hetzner", comingSoon: true, fields: [
+    { key: "apiToken", label: "项目 API token", sensitive: true },
+    { key: "s3AccessKey", label: "Object Storage Access Key", sensitive: true },
+    { key: "s3SecretKey", label: "Object Storage Secret Key", sensitive: true },
+  ] },
+};
 
 export type CloudAuthorization = { steps: string[]; url?: string; script?: string };
 const shell = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
@@ -67,6 +83,17 @@ export function aliyunRolePolicy(orderId: string) {
       { Effect: "Allow", Action: aliyunPolicyActions.role, Resource: [
         "acs:ram::*:role/" + resource, "acs:ram::*:policy/" + resource,
       ] },
+    ],
+  };
+}
+
+export function tencentRolePolicy(orderId: string, region: string, appId: string) {
+  return {
+    version: "2.0",
+    statement: [
+      { effect: "allow", action: tencentPolicyActions.infrastructure, resource: ["*"] },
+      { effect: "allow", action: tencentPolicyActions.bucket,
+        resource: [`qcs::cos:${region}:uid/${appId}:${cloudOrderNames(orderId).resource}/*`] },
     ],
   };
 }
@@ -201,6 +228,23 @@ export function cloudAuthorization(config: CloudAuthorizationConfig, orderId: st
         ),
       };
     }
+    case "tencent": {
+      if (!config.tencent) return;
+      return {
+        steps: [
+          `在 CAM 创建名为 ${name.resource} 的订单角色，将信任范围设为子用户 ${config.tencent}，并启用外部 ID ${name.externalId}。`,
+          `填写 qcs::cam::uin/<主账号 UIN>:roleName/${name.resource} 和账号 APPID，将下方策略保存为同名自定义策略并绑定到角色。`,
+          "若首次使用云盘加密，请在目标地域先启用云硬盘访问 KMS 的服务角色。只提交角色 ARN 和 APPID。",
+        ],
+        script: grant?.provider === "tencent" ? JSON.stringify(tencentRolePolicy(orderId, cloud.region, grant.appId), null, 2) : undefined,
+      };
+    }
+    case "hetzner":
+      if (!config.hetzner) return;
+      return { steps: [
+        `创建一个名为 ${name.resource} 的空项目，在 Security → API Tokens 生成只用于本单的 Read & Write token。Hetzner 的 token 权限覆盖整个项目，无法限制到单个资源或操作。`,
+        "在同一项目的 Object Storage → S3 credentials 创建本单专用 S3 凭证。交付收尾或回滚完成后，在控制台撤销两种凭证。",
+      ] };
   }
 }
 
@@ -243,5 +287,9 @@ export function cloudRevocationCommand(config: CloudAuthorizationConfig, orderId
         "aliyun ram DeleteRole --RoleName " + name.resource,
         "aliyun ram DeletePolicy --PolicyName " + name.resource,
       );
+    case "tencent":
+      return `在 CAM 解除角色 ${name.resource} 的策略绑定并删除该角色与同名交付策略。核对 AssumeRole 不再成功，已签发的临时会话最多保留一小时。`;
+    case "hetzner":
+      return `在 ${name.resource} 对应的订单专用项目中，从 Security → API Tokens 删除交付 token，再从 Object Storage → S3 credentials 删除交付用的 S3 凭证。`;
   }
 }

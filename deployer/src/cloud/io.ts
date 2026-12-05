@@ -103,6 +103,14 @@ export function json<T extends z.ZodType>(schema: T, value: unknown): z.infer<T>
   return parsed.data;
 }
 
+export function decodeJson(value: string): unknown {
+  try {
+    return JSON.parse(value) as unknown;
+  } catch {
+    return apiFailure();
+  }
+}
+
 export async function notFound<T>(read: Promise<T>): Promise<T | undefined> {
   return read.catch((error: unknown) => {
     if (error instanceof ApiError && error.status === 404) return undefined;

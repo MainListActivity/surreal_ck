@@ -453,7 +453,7 @@ const en = {
       { title: "Automated deployment", description: "Grant temporary, least-privilege access. We provision the servers, deploy over SSH, then remove our access when delivery is done." },
       { title: "AI inside your account", description: "Use the model services in your own cloud, so prompts and documents don't leave it." },
     ],
-    clouds: "Planned first: AWS, Google Cloud, Microsoft Azure, Alibaba Cloud — plus any Linux server you can reach over SSH.",
+    clouds: "Planned first: AWS, Google Cloud, Microsoft Azure, Alibaba Cloud, and Linux servers reachable over SSH. Tencent Cloud and Hetzner are coming soon.",
     cta: { label: "Join the Private Cloud early-access list", href: "/early-access/" },
   },
   final: {

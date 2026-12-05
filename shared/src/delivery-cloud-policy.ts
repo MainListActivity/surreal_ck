@@ -102,3 +102,28 @@ export const aliyunPolicyActions = {
   ].map(action => `oss:${action}`),
   role: ["ram:ListPoliciesForRole", "ram:GetPolicy", "ram:GetPolicyVersion"],
 } as const;
+
+export const tencentPolicyActions = {
+  infrastructure: [
+    ...[
+      "DescribeAccountQuota", "DescribeImages", "DescribeZoneInstanceConfigInfos", "DescribeInstances",
+      "DescribeInstancesAttributes", "RunInstances", "TerminateInstances",
+    ].map(action => "cvm:" + action),
+    ...[
+      "DescribeVpcs", "CreateVpc", "DeleteVpc", "DescribeSubnets", "CreateSubnet", "DeleteSubnet",
+      "DescribeSecurityGroups", "CreateSecurityGroup", "DeleteSecurityGroup", "DescribeSecurityGroupPolicies",
+      "ModifySecurityGroupPolicies", "DescribeSecurityGroupAssociationStatistics", "DescribeRouteTables",
+      "DescribeAddresses", "DescribeAddressQuota",
+      "AllocateAddresses", "AssociateAddress", "DisassociateAddress", "ReleaseAddresses", "DescribeTaskResult",
+    ].map(action => "vpc:" + action),
+    "cbs:DescribeDisks", "tag:GetResources", "tag:DescribeResourceTagsByResourceIds", "tag:ModifyResourceTags",
+    "cam:ListAttachedRolePolicies", "cam:GetPolicy",
+  ],
+  bucket: [
+    "HeadBucket", "PutBucket", "DeleteBucket", "GetBucketACL", "PutBucketACL",
+    "GetBucketTagging", "PutBucketTagging", "GetBucketEncryption", "PutBucketEncryption",
+    "GetBucketCORS", "GetBucketLifecycle", "GetBucketVersioning", "GetBucketWebsite", "GetBucketPolicy",
+    "GetBucketReplication", "GetBucketLogging", "GetBucketOrigin", "GetBucketDomain", "GetBucketAccelerate",
+    "GetBucketIntelligentTiering",
+  ].map(action => "cos:" + action),
+} as const;
