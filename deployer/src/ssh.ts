@@ -6,8 +6,8 @@ export type SshTarget = SshEndpoint & Readonly<{
   publicKeyPath: string;
 }>;
 
-type Step = "host-preflight" | "revoke-order-key" | "prepare-host" | "prepare-hook" | "check-artifact" | "transfer-artifact" | "install-stack";
-type Result = "completed" | "timeout" | "ssh-failed" | "command-failed" | "invalid-output";
+type Step = "cloud-init" | "host-preflight" | "revoke-order-key" | "prepare-host" | "prepare-hook" | "check-artifact" | "transfer-artifact" | "install-stack";
+type Result = "completed" | "timeout" | "ssh-failed" | "auth-rejected" | "command-failed" | "invalid-output";
 
 export type SshAudit = Readonly<{
   step: Step;
@@ -28,6 +28,7 @@ export function assertSshPath(path: string): void {
 const transportError = {
   timeout: "SSH 操作超时。",
   "ssh-failed": "SSH 会话失败。请核对主机公钥、网络、用户名和订单密钥的 agent 状态。",
+  "auth-rejected": "主机拒绝了订单 SSH 公钥。",
   "command-failed": "远端命令执行失败。",
   "invalid-output": "远端响应不符合交付协议。",
 } as const;
@@ -71,7 +72,8 @@ export async function executeSsh(args: string[], input: string | Bun.BunFile, ti
   const child = Bun.spawn(args, {
     stdin: typeof input === "string" ? new TextEncoder().encode(input) : input,
     stdout: "pipe",
-    stderr: "ignore",
+    stderr: "pipe",
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LC_ALL: "C" },
   });
   let timedOut = false;
   const timer = setTimeout(() => {
@@ -85,6 +87,16 @@ export async function executeSsh(args: string[], input: string | Bun.BunFile, ti
   const output = Buffer.alloc(maxBytes);
   let size = 0;
   const reader = child.stdout.getReader();
+  const authRejection = (async () => {
+    const buffer = Buffer.alloc(1024);
+    let length = 0;
+    for await (const chunk of child.stderr) {
+      if (length + chunk.length <= buffer.length) buffer.set(chunk, length);
+      length += chunk.length;
+    }
+    return length <= buffer.length && /^[^\s]+: Permission denied \(publickey(?:,[a-z-]+)*\)\.\r?\n$/u
+      .test(buffer.toString("utf8", 0, length));
+  })().catch(() => false);
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -100,7 +112,7 @@ export async function executeSsh(args: string[], input: string | Bun.BunFile, ti
     const status = await child.exited;
     signal?.throwIfAborted();
     if (timedOut) return { result: "timeout" };
-    if (status === 255) return { result: "ssh-failed" };
+    if (status === 255) return { result: await authRejection ? "auth-rejected" : "ssh-failed" };
     if (status !== 0) return { result: "command-failed" };
     return { result: "completed", output: output.toString("utf8", 0, size) };
   } finally {
@@ -118,6 +130,7 @@ export async function runSsh<T>(input: {
   remote?: readonly string[];
   timeoutMs?: number;
   signal?: AbortSignal;
+  acceptAuthRejected?: T;
   parse(output: string): T | undefined;
   audit: SshAudit[];
 }, execute = executeSsh): Promise<T> {
@@ -131,7 +144,8 @@ export async function runSsh<T>(input: {
     const result = execution.result === "completed" && parsed === undefined ? "invalid-output" : execution.result;
     input.audit.push({ step: input.step, attempt, result, durationMs: Math.round(performance.now() - started) });
     if (result === "completed" && parsed !== undefined) return parsed;
-    if ((result === "ssh-failed" || result === "timeout") && attempt < attempts) {
+    if (result === "auth-rejected" && input.acceptAuthRejected !== undefined) return input.acceptAuthRejected;
+    if ((result === "ssh-failed" || result === "auth-rejected" || result === "timeout") && attempt < attempts) {
       await Bun.sleep(250 * attempt);
       continue;
     }

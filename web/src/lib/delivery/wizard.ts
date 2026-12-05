@@ -1,5 +1,5 @@
 import {
-  cloudSizes, DELIVERY_ORDER_API, type DeliveryOrderView, type DeliveryUploadTicket,
+  cloudSizes, DELIVERY_ORDER_API, type DeliveryOrderView, type DeliveryPlan, type DeliveryUploadTicket,
 } from "@surreal-ck/shared/delivery-order";
 export { DeliveryUploadError, encryptCredential, submitCredential } from "@surreal-ck/shared/delivery-credential-upload";
 import { authFetch as defaultAuthFetch } from "../api";
@@ -10,8 +10,13 @@ export { providerGuides } from "@surreal-ck/shared/delivery-cloud-authorization"
 
 export function estimateMonthlyUsd(size: Cloud["size"]): string {
   const [low, high] = cloudSizes[size].budgetUsd;
-  return `约 $${low}–$${high} / 月（云费用由您与云服务商直接结算，以预检计划为准）`;
+  return `约 $${low}–$${high} / 月（以云账单为准）`;
 }
+
+export const preflightWarningLabels: Record<NonNullable<DeliveryPlan["warnings"]>[number], string> = {
+  hetzner_project_token: "Hetzner 的读写 token 覆盖整个项目，无法按资源或操作收窄。请确认这是本单专用项目，并在交付后撤销 token 和 S3 凭证。",
+  hetzner_quota_manual: "请在 Hetzner 控制台核对服务器、固定 IPv4 和对象存储配额，并确认 token 具有 Read & Write 权限。预检已核验读取权限和规格可用性。",
+};
 
 export class DeliveryApiError extends Error {
   constructor(readonly status: number, readonly code: string, message: string) {

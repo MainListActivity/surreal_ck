@@ -18,12 +18,17 @@ export const authorization: CloudAuthorizationConfig = {
   gcp: "fixture@maplayer-fixture.iam.gserviceaccount.com",
   azure: "00000000-0000-4000-8000-000000000005",
   aliyun: "acs:ram::1111111111111111:user/fixture",
+  tencent: "qcs::cam::uin/111111111111:uin/111111111112",
+  hetzner: true,
 };
 export const grants = {
   aws: { provider: "aws", roleArn: "arn:aws:iam::" + customerAccount + ":role/" + orderNames.awsRole },
   gcp: { provider: "gcp", projectId: "customer-fixture" },
   azure: { provider: "azure", tenantId: tenant, subscriptionId: subscription },
   aliyun: { provider: "aliyun", roleArn: "acs:ram::" + aliAccount + ":role/" + orderNames.resource },
+  tencent: { provider: "tencent", roleArn: "qcs::cam::uin/" + customerAccount + ":roleName/" + orderNames.resource, appId: "1234567890" },
+  hetzner: { provider: "hetzner", apiToken: "FakeHetznerToken".repeat(4), s3AccessKey: "FakeS3AccessKeyOnly",
+    s3SecretKey: "FakeS3SecretOnlyForOfflineTests" },
 } satisfies { [P in CloudGrant["provider"]]: Extract<CloudGrant, { provider: P }> };
 
 export const clouds = {
@@ -31,6 +36,8 @@ export const clouds = {
   gcp: { provider: "gcp", region: "us-central1", size: "S" },
   azure: { provider: "azure", region: "eastus", size: "S" },
   aliyun: { provider: "aliyun", region: "cn-hongkong", size: "S" },
+  tencent: { provider: "tencent", region: "ap-hongkong", size: "S" },
+  hetzner: { provider: "hetzner", region: "fsn1", size: "S" },
 } satisfies Record<CloudGrant["provider"], DeliveryLease["cloud"]>;
 
 export const output: ProvisionedCloud = {
@@ -60,7 +67,7 @@ export function fakeCloud(cloud: DeliveryLease["cloud"], id: string, options: {
     accountId: "fixture", environment: {}, identity: "temporary",
     permissions: async () => { events.push("permissions"); return { missing: [], excess: false }; },
     location: async () => { events.push("location"); return { zone: cloud.region + "-a", image: "image-fixture" }; },
-    quota: async () => { events.push("quota"); return { vcpu: 32, ipv4: 1 }; },
+    quota: async () => { events.push("quota"); return cloud.provider === "hetzner" ? undefined : { vcpu: 32, ipv4: 1 }; },
     inventory: async known => {
       events.push("inventory");
       return [...inventory.values()].filter(item => options.includeForeignInventory || item.orderTag === id
@@ -72,7 +79,7 @@ export function fakeCloud(cloud: DeliveryLease["cloud"], id: string, options: {
   return {
     events, inventory, insert, session,
     get sshOpen() { return sshOpen; },
-    adapters: { aws: adapter, gcp: adapter, azure: adapter, aliyun: adapter },
+    adapters: { aws: adapter, gcp: adapter, azure: adapter, aliyun: adapter, tencent: adapter, hetzner: adapter },
     provisioner: {
       digest: async () => "a".repeat(64),
       apply: async (input: ApplyInput) => {

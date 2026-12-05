@@ -60,14 +60,33 @@ async function hostOrder(input: HostInput, publicKey: string, agentSocket?: stri
 
 async function pinHost(input: HostInput, order: Order) {
   if (await readPrivate(order.target.knownHostsPath)) return;
+  const readConsole = input.readConsole ?? apiFailure();
   for (let attempt = 0; attempt < 60; attempt++) {
     input.signal.throwIfAborted();
-    const key = consoleHostKey(await input.readConsole(input.output.instance_id), input.files.orderId);
+    const key = consoleHostKey(await readConsole(input.output.instance_id), input.files.orderId);
     if (key) {
       await atomicFile(order.target.knownHostsPath, order.target.host + " " + key + "\n");
       return;
     }
     await Bun.sleep(5_000);
+  }
+  apiFailure();
+}
+
+async function waitForCloudInit(input: HostInput, order: Order, audit: SshAudit[], execute?: typeof executeSsh) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    input.signal.throwIfAborted();
+    try {
+      await runSsh({
+        target: order.target, step: "cloud-init", audit, signal: input.signal,
+        script: "cloud-init status --wait >/dev/null && printf 'SCK_CLOUD_INIT_READY_V1\\n'\n",
+        parse: output => output === "SCK_CLOUD_INIT_READY_V1\n" ? true : undefined,
+      }, execute);
+      return;
+    } catch {
+      input.signal.throwIfAborted();
+      await Bun.sleep(5_000);
+    }
   }
   apiFailure();
 }
@@ -92,14 +111,17 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
       await atomicFile(order.target.publicKeyPath, key.publicKey + "\n");
       await addOrderKey(order.target.agentSocket, input.files.orderId, key.privateKey);
       const source = join(inputRoot, input.files.orderId);
-      const report = await withAudit(input.files, "install", audit => deliver({
-        order, orderId: input.files.orderId, planFile: join(source, "plan.json"), releaseKeyFile: join(source, "release-key.pem"),
-        identity: identity(source, input), licenseIssuer, audit, signal: input.signal,
-        cloud: {
-          publicIPv4: input.output.public_ip, region: isMainlandRegion(input.lease.cloud.region) ? "cn" : "global",
-          domain: input.lease.cloud.domain, bucket: input.output.bucket.name,
-        },
-      }, options.execute));
+      const report = await withAudit(input.files, "install", async audit => {
+        if (!input.readConsole) await waitForCloudInit(input, order, audit, options.execute);
+        return deliver({
+          order, orderId: input.files.orderId, planFile: join(source, "plan.json"), releaseKeyFile: join(source, "release-key.pem"),
+          identity: identity(source, input), licenseIssuer, audit, signal: input.signal,
+          cloud: {
+            publicIPv4: input.output.public_ip, region: isMainlandRegion(input.lease.cloud.region) ? "cn" : "global",
+            domain: input.lease.cloud.domain, bucket: input.output.bucket.name,
+          },
+        }, options.execute);
+      });
       await atomicFile(join(await input.files.directory(), "delivery-report.json"), JSON.stringify({ ...report, cloud: input.output }));
     },
     revoke: async (input) => {
@@ -108,15 +130,20 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
       if (!await isRevoked(order)) {
         const receipt = "MAPLAYER_KEY_REVOKED " + input.files.orderId + " " + order.publicKeyBlob;
         const script = Bun.file(new URL("../../scripts/revoke-order-key.sh", import.meta.url));
-        const readReceipt = async () => (await input.readConsole(input.output.instance_id)).split(/\r?\n/u)
-          .some(line => line.trim() === receipt);
+        const readReceipt = async () => (await input.readConsole?.(input.output.instance_id))?.split(/\r?\n/u)
+          .some(line => line.trim() === receipt) ?? false;
         if (!await readReceipt()) {
           const key = await input.files.sshKey();
           await addOrderKey(order.target.agentSocket, input.files.orderId, key.privateKey);
+          const attempted = join(await input.files.directory(), "revoke-attempted");
+          const retrying = !input.readConsole && Boolean(await readPrivate(attempted));
+          if (!input.readConsole && !retrying) await atomicFile(attempted, "1\n");
+          const args = [order.publicKeyBlob, ...(input.readConsole ? [input.files.orderId] : [])];
           try {
             await withAudit(input.files, "revoke", async audit => runSsh({
               target: order.target, step: "revoke-order-key", audit, signal: input.signal,
-                script: "set -- " + quoteShell(order.publicKeyBlob) + " " + quoteShell(input.files.orderId) + "\n" + await script.text(),
+              script: "set -- " + args.map(quoteShell).join(" ") + "\n" + await script.text(),
+              acceptAuthRejected: retrying ? true : undefined,
               parse: output => output === "SCK_ORDER_KEY_REVOKED_V1\n" ? true : undefined,
             }, options.execute));
           } catch (error) {
