@@ -21,7 +21,7 @@
    }
    ```
 
-   `publishedAt` 为目标版本的 UTC 发布日期，许可证的截止日包含当日。迁移分类针对 `from` 指定的源镜像组合，从较旧版本跳过任何 schema 或数据格式变化时也须标记迁移。将首次包含 `062-delivery-upgrade.surql` 的版本应用到缺少该迁移的安装时，填写 `schema`。无迁移填 `none`。存储格式迁移填 `data-format`，发布手册须说明该构建如何完成迁移与恢复。带迁移的路径必须给出对应恢复手册链接。目标的 Web 与 Server 均须包含管理员登录验收功能。
+   `publishedAt` 为目标版本的 UTC 发布日期，许可证的截止日包含当日。迁移分类针对 `from` 指定的源镜像组合，从较旧版本跳过任何 schema 或数据格式变化时也须标记迁移。将首次包含 `063-delivery-upgrade.surql` 的版本应用到缺少该迁移的安装时，填写 `schema`。无迁移填 `none`。存储格式迁移填 `data-format`，发布手册须说明该构建如何完成迁移与恢复。带迁移的路径必须给出对应恢复手册链接。目标的 Web 与 Server 均须包含管理员登录验收功能。
 
 2. 核对可信发布公钥，准备升级计划。 `bundleDirectory` 相对于计划文件。 `backupDestination` 沿用已安装的 02 定时备份目标。 `tls` 沿用已部署的 Caddy 模式。已签名且校验过的镜像归档写入 `archiveImages`，其他镜像按签名清单的仓库或镜像站和 digest 拉取。
 

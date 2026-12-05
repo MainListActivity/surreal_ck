@@ -32,11 +32,12 @@ Status: 草稿（2026-12-04）。沙箱阶段完成后逐项打勾；任何一�
 
 ## 阶段 3：正式环境配置（Claude 负责，老板批准后执行）
 
-- [ ] 在正式后台创建 API key（最小权限：products/prices 读写、transactions/subscriptions/customers/adjustments 读）与客户端 token（`live_` 前缀）
+- [ ] 在正式后台创建 API key（最小权限：products/prices/customers 读写、transactions/subscriptions/adjustments 读）与客户端 token（`live_` 前缀）
 - [ ] 正式通知目标同一地址，同样 21 个事件；新 secret
 - [ ] 同一次发布内替换三个值并把 `PADDLE_ENVIRONMENT` 改为 `production`（启动检查保证不会混用沙箱 key 与正式环境）
 - [ ] 正式目录 dry-run → `--apply`，核对价格与 PRICING.md 逐项一致（含税口径：美国 / 欧盟不含税、中国含税）
 - [ ] 营销站结账入口切正式 token；结账前展示条款版本并勾选同意
+- [ ] 核对公司系统 `ops_alert` 出口、正式目录及 `subscription.created` / `transaction.completed` 投递后，经老板批准把 `ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION` 设为 `on`。纳入正式结账验收，并按[运营手册](../../docs/runbooks/production-release.md#paddle-托管工作区正式开通)抽查 24 小时上限和复核队列。
 - [ ] 第一笔正式交易：老板本人用真卡购买最低价商品并全额退款，确认 webhook、退款事件与对账
 
 ## 阶段 4：上线后
@@ -51,4 +52,4 @@ Status: 草稿（2026-12-04）。沙箱阶段完成后逐项打勾；任何一�
 ## 不在本次范围
 
 - 私有云许可证签发与交付订单（一键交付 issue 01/03）
-- 托管版席位与容量随订阅自动变更（需另立工单：订阅状态 → workspace 配额套餐）
+- Business 专属能力、AI 与转写用量池、退款和拒付对配额的自动联动

@@ -36,6 +36,7 @@ const EnvSchema = z.object({
   PADDLE_ENVIRONMENT: z.preprocess(emptyEnvValue, z.enum(["sandbox", "production"]).optional()),
   PADDLE_API_KEY: z.preprocess(emptyEnvValue, z.string().optional()),
   PADDLE_WEBHOOK_SECRET: z.preprocess(emptyEnvValue, z.string().optional()),
+  PADDLE_LIVE_AUTO_PROVISION: z.preprocess((value) => value === "" ? undefined : value, z.enum(["on", "off"]).default("off")),
   // 交付服务调用内部订单控制面的 Bearer 令牌只以 SHA-256 摘要配置；吊销即更换摘要。
   DELIVERY_CONTROL_TOKEN_SHA256: z.preprocess(emptyEnvValue, z.string().regex(/^[a-f\d]{64}$/u).optional()),
   // 交付服务凭证上传入口（浏览器直传 age 密文，主应用不经手）。
@@ -244,7 +245,10 @@ const EnvSchema = z.object({
     (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
     z.string().min(1).optional(),
   ),
-}).superRefine(({ PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, OPS_ALERT_COMPANY_URL, OPS_ALERT_COMPANY_KEY }, context) => {
+}).superRefine(({
+  PADDLE_ENVIRONMENT, PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET, PADDLE_LIVE_AUTO_PROVISION,
+  OPS_ALERT_COMPANY_URL, OPS_ALERT_COMPANY_KEY,
+}, context) => {
   if (Boolean(OPS_ALERT_COMPANY_URL) !== Boolean(OPS_ALERT_COMPANY_KEY)) {
     context.addIssue({
       code: "custom",
@@ -260,6 +264,14 @@ const EnvSchema = z.object({
       message: "PADDLE_ENVIRONMENT、PADDLE_API_KEY 与 PADDLE_WEBHOOK_SECRET 必须一起配置",
     });
     return;
+  }
+  if (PADDLE_ENVIRONMENT === "production" && PADDLE_LIVE_AUTO_PROVISION === "on"
+    && (!OPS_ALERT_COMPANY_URL || !OPS_ALERT_COMPANY_KEY)) {
+    context.addIssue({
+      code: "custom",
+      path: ["PADDLE_LIVE_AUTO_PROVISION"],
+      message: "Paddle 正式环境自动开通需要配置公司系统运营告警出口",
+    });
   }
   const prefix = PADDLE_ENVIRONMENT === "sandbox" ? "pdl_sdbx_apikey_" : "pdl_live_apikey_";
   if (!PADDLE_API_KEY.startsWith(prefix) || PADDLE_API_KEY.length === prefix.length) {

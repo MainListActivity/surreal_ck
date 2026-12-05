@@ -2,6 +2,7 @@ import type {
   HostedRetentionPreview, HostedRetentionWorkspace, OpsPage, OpsTarget, PendingPaddleSubscription, PrivacyRequestView,
 } from "@surreal-ck/shared/ops-legal-billing";
 import { DateTime, RecordId, type StringRecordId, type SurrealSession } from "surrealdb";
+import type { PaddleEnvironment } from "../billing/paddle-api";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { hostedRetentionWindow, listHostedRetentionCandidates } from "../workspaces/hosted-retention";
 
@@ -229,17 +230,21 @@ type PendingPaddleRow = {
   hosted_price_code?: string;
   seat_quantity?: number;
   status: string;
+  quota_state: PendingPaddleSubscription["quotaState"];
+  auto_review_reason?: PendingPaddleSubscription["reviewReason"];
 };
 
-export async function listPendingPaddleClaims(db: OpsControlDb, offset: number): Promise<OpsPage<PendingPaddleSubscription>> {
+export async function listPendingPaddleClaims(db: OpsControlDb, environment: PaddleEnvironment, offset: number): Promise<OpsPage<PendingPaddleSubscription>> {
   const [rows] = await db.query<[PendingPaddleRow[]]>(`
-    SELECT subscription_id, customer_id, hosted_price_code, seat_quantity, status FROM billing_subscription
-    WHERE environment = "sandbox" AND quota_state = "pending_claim"
+    SELECT subscription_id, customer_id, hosted_price_code, seat_quantity, status, quota_state, auto_review_reason FROM billing_subscription
+    WHERE environment = $environment AND (quota_state = "pending_claim"
+      OR ($environment = "production" AND quota_state = "review_required" AND quota_claim = NONE AND auto_review_reason != NONE))
     ORDER BY subscription_id LIMIT $limit START AT $offset TIMEOUT 15s;
-  `, { limit: pageSize + 1, offset }).collect();
+  `, { environment, limit: pageSize + 1, offset }).collect();
   return page(rows, offset, (row) => ({
     subscriptionId: row.subscription_id, customerId: row.customer_id ?? null, planCode: row.hosted_price_code ?? null,
-    seatQuantity: row.seat_quantity ?? null, status: row.status, quotaState: "pending_claim",
+    seatQuantity: row.seat_quantity ?? null, status: row.status, quotaState: row.quota_state,
+    ...(row.auto_review_reason ? { reviewReason: row.auto_review_reason } : {}),
   }));
 }
 

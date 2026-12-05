@@ -1,12 +1,12 @@
 # ADR · Paddle 托管订阅与工作区资源配额
 
-本 ADR 适用于沙箱阶段，正式销售规则待确认。依据[定价 §3、§6](../../.scratch/pricing/PRICING.md)与[工作区数据库边界](./workspace-as-database.md)。
+本 ADR 适用于 Paddle 沙箱及正式环境的托管订阅与配额。依据[定价 §3、§6](../../.scratch/pricing/PRICING.md)与[工作区数据库边界](./workspace-as-database.md)。
 
 ## 结账与认领
 
 工作区管理员从设置页点击「升级到付费」。Bun 后端按 OIDC subject 查询目标工作区的有效管理员身份。工作区已有可转换试用或过往的 Paddle 付款来源时，发起人还需是该计费账户的有效 owner 或 admin。没有既有付款主体的工作区使用发起人的个人计费账户。已有生效或排期商业分配时，升级交由计费管理员处理。
 
-后端用 IdP 签发的已验证邮箱查询或创建沙箱 Paddle customer，先固定 customer ID，再签发有效期 30 分钟的一次性随机凭证。系统库只保存摘要和工作区、OIDC subject、计费账户、customer ID、有效期。部署需核对 IdP 的 `email_verified` claim 和 Paddle 沙箱 API key 的 `customer.read`、`customer.write` 权限。[Paddle 客户 API](https://developer.paddle.com/build/customers/create-update-customers/)
+后端用 IdP 签发的已验证邮箱在当前 Paddle 环境查询或创建 customer，先固定 customer ID，再签发有效期 30 分钟的一次性随机凭证。系统库保存凭证摘要、Paddle 环境、工作区、OIDC subject、计费账户、customer ID 和有效期。部署需核对 IdP 的 `email_verified` claim 和当前 Paddle API key 的 `customer.read`、`customer.write` 权限。[Paddle 客户 API](https://developer.paddle.com/build/customers/create-update-customers/)
 
 Web 应用通过 URL 片段跳到现有营销站价格页。这个入口复用原先的区域可售策略、价格配置、条款确认和已核准的结账域名。营销站读取后立即清除片段，仅向托管版 Paddle.js 结账传入预绑定的 customer ID、`workspace_claim_token`、`plan_code`、`region` 和条款、隐私、退款版本。浏览器可写的工作区、价格和区域提示用于对账，资源权益依据签名通知和系统库凭证决定。[Paddle Checkout](https://developer.paddle.com/paddle-js/methods/paddle-checkout-open/) · [Paddle 自定义数据](https://developer.paddle.com/build/transactions/custom-data/)
 
@@ -14,9 +14,9 @@ Webhook 在同一事务复核工作区及计费账户权限、通知的 customer
 
 ## 席位与有效期
 
-沙箱接受 USD 年付、月付的 Team 和 Business 循环价格。CNY 的 `team_cny_annual_once` 和 `business_cny_annual_once` 采用一次性付款，需要无订阅关联的 `transaction.completed`。系统以签名通知中 `items[].price.custom_data.plan_code` 识别目录价格，以对应价格项的整数 `quantity` 记录 3 至 100 个席位。CNY 一次性交易限一个合格目录价格项，交易币种与价格币种均须为 CNY。两档资源容量使用 `max_v4`，包含 20 表、每表 24 物理字段、5,000 条记录。[Paddle 订阅载荷](https://developer.paddle.com/webhooks/subscriptions/subscription-updated/) · [Paddle 完成交易载荷](https://developer.paddle.com/webhooks/transactions/transaction-completed/)
+托管目录包含 USD 年付、月付的 Team 和 Business 循环价格。CNY 的 `team_cny_annual_once` 和 `business_cny_annual_once` 采用一次性付款，需要无订阅关联的 `transaction.completed`。系统以签名通知中 `items[].price.custom_data.plan_code` 识别目录价格，以对应价格项的整数 `quantity` 记录 3 至 100 个席位。CNY 一次性交易限一个合格目录价格项，交易币种与价格币种均须为 CNY。两档资源容量使用 `max_v4`，包含 20 表、每表 24 物理字段、5,000 条记录。[Paddle 订阅载荷](https://developer.paddle.com/webhooks/subscriptions/subscription-updated/) · [Paddle 完成交易载荷](https://developer.paddle.com/webhooks/transactions/transaction-completed/)
 
-| 付款或订阅状态 | 沙箱资源权益 |
+| 付款或订阅状态 | 已认领付款的资源权益 |
 | --- | --- |
 | `active` | 合格且已认领时授予 `max_v4`，有效至当前计费期结束或已排定的暂停、取消中较早者。续费以更新的计费期延续。 |
 | `past_due` | 已授予的席位和资源容量保留至首次接受的 `past_due` 事件发生后 72 小时，已排定的更早暂停或取消优先。重复欠费事件沿用同一截止时间，欠费期间停止新开通和升席。 |
@@ -32,11 +32,21 @@ Webhook 在同一事务复核工作区及计费账户权限、通知的 customer
 
 同一事务登记 `billing_event`、更新账单快照、兑换凭证与投影配额。重复通知按 `event_id` 去重，最新账单状态的 `occurred_at` 严格前进。CNY 一次性有效期由该交易的首个合格完成通知固定，较晚的交易状态、迟到通知或相同交易 ID 的重复完成通知均保留原期限。认领、席位、配额订阅项和待刷新标记一起提交，现有配额生命周期 worker 重算并物化原生策略。
 
-运营手工分配、企业合同和其他已分配的付款来源优先。合格 Paddle 付款可转换同一计费账户下的本地试用，保留试用来源审计，取消后停止该来源。运营仍可用 `subscription_upsert` 覆盖 Paddle 分配。Webhook 更新属于该 Paddle 付款来源的项，保留运营对该项做的套餐修订。正式环境的通知继续入账，自动开通仅在沙箱开放。
+运营手工分配、企业合同和其他已分配的付款来源优先。合格 Paddle 付款可转换同一计费账户下的本地试用，保留试用来源审计，取消后停止该来源。运营仍可用 `subscription_upsert` 覆盖 Paddle 分配。Webhook 更新属于该 Paddle 付款来源的项，保留运营对该项做的套餐修订。
 
-日常订阅认领在运营控制台「留存与计费」完成。持 `billing.paddle.claim` 的真人运营人员选择沙箱待认领订阅、工作区与计费账户，核实对应关系后确认。若结果提示已有分配优先或需要复核，认领关系已登记，需按提示跟进资源授予。
+## 正式环境开关与首笔保护
 
-运营从配置为沙箱的服务端控制面运行认领，查询 `_system.billing_subscription.quota_state` 或 `_system.billing_transaction.quota_state` 跟进处理进度。重复认领同一付款、客户和工作区可安全重跑，改绑需单独核查。迁移前入账的订阅在收到更新的沙箱订阅通知后可认领，历史一次性交易从已入账的沙箱完成通知恢复原付款日期和席位。
+`PADDLE_LIVE_AUTO_PROVISION` 默认 `off`。正式环境关闭时，通知入账，运营按原流程手工分配。设为 `on` 后，工作区自助结账、凭证兑换、运营认领和配额生命周期使用与沙箱相同的路径。凭证、账单与配额来源按 Paddle 环境隔离。正式环境开启时需配置公司系统告警出口。[正式发布与复核手册](../runbooks/production-release.md#paddle-托管工作区正式开通)
+
+正式订阅首次自动开通以 `subscription.created.transaction_id` 关联对应的 `transaction.completed`，两条通知可按任意顺序到达。一次性年付直接核对完成交易。服务端核对签名通知中的目录价格项、套餐编码、席位、币种、单价及结清金额。USD 按目录金额加税，CNY 按目录含税金额。折扣、抵扣及任何不一致转人工复核。[Paddle 订阅创建事件](https://developer.paddle.com/webhooks/subscriptions/subscription-created/) · [Paddle 交易完成事件](https://developer.paddle.com/webhooks/transactions/transaction-completed/)
+
+同一计费账户在滚动 24 小时内最多成功自动授予一笔新付款。计数、凭证消费与配额项同事务提交。续费、已有付款来源恢复和运营手工认领沿用既有规则。目录或付款核对失败以及超限的订单标记 `review_required`，保留复核原因，并在提交后向公司系统 `ops_alert` 发送 `warning`。同一订单后续通知沿用待复核状态，交由运营核定。相同 `event_id` 的重放不会重复告警或授予。
+
+## 运营认领
+
+持 `billing.paddle.claim` 的真人运营人员在「留存与计费」选择当前 Paddle 环境的待认领或待复核订阅，核实付款方、工作区与计费账户后确认。若结果提示已有分配优先或需要复核，认领关系已登记，需按提示跟进资源授予。
+
+运营从已开放认领的服务端控制面运行认领，查询 `_system.billing_subscription.quota_state` 或 `_system.billing_transaction.quota_state` 跟进处理进度。重复认领同一付款、客户和工作区可安全重跑，改绑需单独核查。迁移前入账的订阅在收到新的订阅通知后可认领，历史一次性交易从当前环境已入账的完成通知恢复原付款日期和席位。
 
 ```sh
 pnpm --filter @surreal-ck/server exec bun run --env-file=../.env scripts/billing/claim-paddle-subscription.ts \
@@ -48,6 +58,6 @@ CNY 一次性付款用 `--transaction txn_example` 选择交易。
 
 ## 待确认
 
-- 正式收款切换与真实沙箱结账验收，核对 IdP 邮箱验证 claim 和 Paddle 客户 API 权限。
+- 正式收款切换与首单验收，核对 IdP 邮箱验证 claim 和 Paddle 客户 API 权限。
 - 团队代付与计费账户委派，CNY 提前续期、增减席和席位到期策略。
 - Business 专属能力、AI 与转写用量池、正式账期、退款和拒付联动、宽限期及客户提醒。

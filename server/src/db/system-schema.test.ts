@@ -97,9 +97,8 @@ describe("system schema seed", () => {
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 62,
-      // 依次应用交付订单、许可证续费和维护升级迁移。
-      appliedVersions: [...Array.from({ length: 56 }, (_, index) => index + 4), 60, 61, 62],
+      toVersion: 63,
+      appliedVersions: Array.from({ length: 60 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -149,8 +148,8 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 62,
-      toVersion: 62,
+      fromVersion: 63,
+      toVersion: 63,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([

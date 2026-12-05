@@ -6,6 +6,7 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { env } from "../env";
 import { HttpError } from "../http-error";
+import { PADDLE_API_ORIGINS, paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 
 const tokenPattern = /^[A-Za-z0-9_-]{43}$/u;
 const customerId = z.string().regex(/^ctm_[a-z0-9]{26}$/u);
@@ -17,8 +18,8 @@ export function paddleCheckoutClaimId(token: unknown): RecordId<"paddle_checkout
   return new RecordId("paddle_checkout_claim", createHash("sha256").update(token).digest("hex"));
 }
 
-export async function resolvePaddleSandboxCustomer(email: string, apiKey: string, request: typeof fetch = fetch) {
-  const endpoint = new URL("https://sandbox-api.paddle.com/customers");
+export async function resolvePaddleCustomer(environment: PaddleEnvironment, email: string, apiKey: string, request: typeof fetch = fetch) {
+  const endpoint = new URL("/customers", PADDLE_API_ORIGINS[environment]);
   const signal = AbortSignal.timeout(8_000);
   const headers = { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" };
 
@@ -53,7 +54,7 @@ type CheckoutTarget = {
 const targetQuery = `
   LET $workspace = SELECT VALUE id FROM ONLY workspace WHERE slug = $slug LIMIT 1;
   LET $target = IF $workspace = NONE { { kind: "workspace-not-found" } }
-    ELSE { fn::paddle_checkout_target($workspace, $subject) };
+    ELSE { fn::paddle_checkout_target($workspace, $subject, $environment) };
 `;
 
 function requireEligible(target: CheckoutTarget | undefined) {
@@ -72,13 +73,15 @@ function requireEligible(target: CheckoutTarget | undefined) {
 }
 
 export function createPaddleCheckoutService({
-  enabled = env.PADDLE_ENVIRONMENT === "sandbox" && Boolean(env.PADDLE_API_KEY && env.PADDLE_WEBHOOK_SECRET),
+  environment = paddleHostedEnvironment(),
+  enabled = Boolean(environment && env.PADDLE_API_KEY && env.PADDLE_WEBHOOK_SECRET),
   resolveCustomer = (email: string) => {
-    if (!env.PADDLE_API_KEY) throw new Error("Paddle API unavailable");
-    return resolvePaddleSandboxCustomer(email, env.PADDLE_API_KEY);
+    if (!environment || !env.PADDLE_API_KEY) throw new Error("Paddle API unavailable");
+    return resolvePaddleCustomer(environment, email, env.PADDLE_API_KEY);
   },
   getDb = () => getRootDatabaseSession("_system"),
 }: {
+  environment?: PaddleEnvironment;
   enabled?: boolean;
   resolveCustomer?: (email: string) => Promise<string>;
   getDb?: () => Promise<Pick<SurrealSession, "query">>;
@@ -89,7 +92,7 @@ export function createPaddleCheckoutService({
       const results = await db.query<[undefined, undefined, (CheckoutTarget & { seatLimit?: number })?]>(`
         ${targetQuery}
         RETURN object::extend($target, { seatLimit: IF $workspace != NONE { fn::workspace_paid_seat_limit($workspace) } ELSE { NONE } });
-      `, { slug, subject }).collect();
+      `, { slug, subject, environment }).collect();
       const target = results[2];
       if (!target || target.kind === "forbidden" || target.kind === "workspace-not-found") requireEligible(target);
       return { available: enabled && target?.kind !== "assignment-conflict", seatLimit: target?.seatLimit ?? null };
@@ -98,7 +101,7 @@ export function createPaddleCheckoutService({
     async issue(slug: string, user: SessionUser) {
       if (!enabled) throw new HttpError(503, "paddle-checkout-unavailable", "当前环境尚未开放结账。");
       const db = await getDb();
-      const params = { slug, subject: user.subject };
+      const params = { slug, subject: user.subject, environment };
       const results = await db.query<[undefined, undefined, CheckoutTarget?]>(
         `${targetQuery} RETURN $target;`, params,
       ).collect();
@@ -130,7 +133,7 @@ export function createPaddleCheckoutService({
           DELETE paddle_checkout_claim WHERE workspace = $workspace AND expires_at <= $now RETURN NONE;
           LET $claim = CREATE ONLY $tokenId CONTENT {
             workspace: $workspace, billing_account: $account, subject: $subject, customer_id: $customer,
-            issued_at: $now, expires_at: $now + 30m,
+            issued_at: $now, expires_at: $now + 30m, environment: $environment,
           };
           { kind: "eligible", expires_at: $claim.expires_at };
         };
@@ -148,6 +151,7 @@ export function createPaddleCheckoutService({
         workspace_checkout: token,
         customer_id: customer,
         expires_at: result.expires_at.toDate().toISOString(),
+        ...(environment === "production" ? { paddle_environment: environment } : {}),
       }).toString();
       return { checkoutUrl: url.toString() };
     },
