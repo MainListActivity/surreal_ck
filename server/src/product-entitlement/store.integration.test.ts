@@ -178,7 +178,7 @@ describe("product entitlement surreal store", () => {
     const service = new ProductEntitlementService(store, () => new Date("2026-09-24T00:00:00.000Z"));
     const operator = { subject: "ops", capabilities: ["subscription.manage", "quota.read"] };
     const before = await service.getForCustomer("lawyer", "team");
-    expect(before.summary).toBe("无有效内容授权");
+    expect(before.content.projectionStatus).toBe("none");
     expect(before.resource.status).toBe("unknown");
     const published = await service.publishRevision(operator, {
       planKey: "fixture_plus", displayName: "夹具律师 Plus", revision: 1, resourceTemplateId: "quota_plan_revision:fixture",
@@ -194,7 +194,7 @@ describe("product entitlement surreal store", () => {
       reason: "为夹具工作区开通", idempotencyKey: "assign-fixture-001",
     });
     expect(assigned.content.collections.map((item) => item.key)).toEqual(["fixture_core"]);
-    expect(assigned.content.projectionLabel).toBe("待交付");
+    expect(assigned.content.projectionStatus).toBe("pending_delivery");
     expect(assigned.ai.consumableAllowance).toBeNull();
     expect(assigned.baseSource.planKey).toBe("fixture_plus");
     expect(assigned.features).toEqual([{ key: "audit_export", enabled: true, limit: null }]);
@@ -216,8 +216,7 @@ describe("product entitlement surreal store", () => {
     const db = await session();
     await db.query(`UPDATE quota_subscription_item:team SET effective_until = <datetime>"2026-09-02T00:00:00.000Z";`).collect();
     const expired = await service.getForCustomer("lawyer", "team");
-    expect(expired.summary).toBe("无有效内容授权");
-    expect(expired.content.projectionLabel).toBe("无有效内容授权");
+    expect(expired.content.projectionStatus).toBe("none");
     expect(expired.baseSource.kind).toBe("none");
     expect(expired.baseSource.planKey).toBeNull();
     expect(expired.content.collections).toEqual([]);

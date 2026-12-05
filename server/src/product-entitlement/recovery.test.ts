@@ -310,7 +310,7 @@ describe("LCA13 运营解释、临时授权与交付修复", () => {
     const customerView = await service.getForCustomer("lawyer", "team");
     expect(customerView.content.projection).toBeNull();
     expect(customerView.ai.ledger).toBe("ok");
-    expect(customerView.ai.ledgerLabel).toBe("账本可用");
+    expect(customerView.ai).not.toHaveProperty("ledgerLabel");
     expect(customerView.ai.consumableAllowance).toBe(7);
     expect(customerView.ai.settled).toBe(2);
     expect(customerView.ai.reserved).toBeUndefined();
@@ -346,7 +346,7 @@ describe("LCA13 运营解释、临时授权与交付修复", () => {
     const bare = new ProductEntitlementService(store, () => now);
     const bareView = await bare.getForCustomer("lawyer", "team");
     expect(bareView.ai.ledger).toBe("unavailable");
-    expect(bareView.ai.ledgerLabel).toBe("尚无可用 AI 额度账本");
+    expect(bareView.ai).not.toHaveProperty("ledgerLabel");
     expect(bareView.ai.consumableAllowance).toBeNull();
 
     // 账本读不到（aiStatus 回 null 字段）：同样如实回落，不伪造可用额度。
