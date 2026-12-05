@@ -1,3 +1,4 @@
+import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { paddleCatalog } from "../../scripts/billing/paddle-catalog";
@@ -107,11 +108,8 @@ const oneTimePriceItem = z.object({
 });
 
 function calendarYearAfter(start: DateTime): DateTime {
-  const next = start.toDate();
-  const month = next.getUTCMonth();
-  next.setUTCFullYear(next.getUTCFullYear() + 1);
-  // 2 月 29 日在平年回落到 2 月的最后一天，保留通知的亚毫秒精度。
-  if (next.getUTCMonth() !== month) next.setUTCDate(0);
+  const next = utcCalendarYearAfter(start.toDate());
+  // 保留通知的亚毫秒精度。
   return new DateTime([
     Math.floor(next.getTime() / 1_000),
     Number(start.nanoseconds % 1_000_000_000n),
