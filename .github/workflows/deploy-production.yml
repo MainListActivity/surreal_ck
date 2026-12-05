@@ -53,6 +53,10 @@ jobs:
       PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
       ORIGIN_ENV_PADDLE_API_KEY: ${{ secrets.ORIGIN_ENV_PADDLE_API_KEY }}
       ORIGIN_ENV_PADDLE_WEBHOOK_SECRET: ${{ secrets.ORIGIN_ENV_PADDLE_WEBHOOK_SECRET }}
+      PUBLIC_PADDLE_CLIENT_TOKEN: ${{ vars.PUBLIC_PADDLE_CLIENT_TOKEN }}
+      PUBLIC_PADDLE_PRICE_MAP: ${{ vars.PUBLIC_PADDLE_PRICE_MAP }}
+      ORIGIN_ENV_DELIVERY_UPLOAD_URL: ${{ secrets.ORIGIN_ENV_DELIVERY_UPLOAD_URL }}
+      ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256: ${{ secrets.ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256 }}
       ORIGIN_ENV_OPS_ALERT_COMPANY_URL: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_URL }}
       ORIGIN_ENV_OPS_ALERT_COMPANY_KEY: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_KEY }}
     steps:
@@ -97,6 +101,23 @@ jobs:
           done
           if (( paddle_configured != 0 && paddle_configured != 3 )); then
             echo "::error::PADDLE_ENVIRONMENT, ORIGIN_ENV_PADDLE_API_KEY and ORIGIN_ENV_PADDLE_WEBHOOK_SECRET must be configured together"
+            exit 1
+          fi
+          delivery_configured=0
+          for name in ORIGIN_ENV_DELIVERY_UPLOAD_URL ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256; do
+            if [[ -n "${!name}" && "${!name}" != UNSET ]]; then
+              delivery_configured=$((delivery_configured + 1))
+            fi
+          done
+          if (( delivery_configured == 1 )); then
+            echo "::error::ORIGIN_ENV_DELIVERY_UPLOAD_URL and ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256 must be configured together"
+            exit 1
+          fi
+          if (( delivery_configured == 0 )) &&
+            [[ "$PADDLE_ENVIRONMENT" == sandbox && "$PUBLIC_PADDLE_CLIENT_TOKEN" =~ ^test_.+ ]] &&
+            jq -e 'objects | any(.pc_license_usd, .pc_license_eur, .pc_license_cny; strings | test("^pri_[a-z0-9]+$"))' \
+              <<< "$PUBLIC_PADDLE_PRICE_MAP" >/dev/null 2>&1; then
+            echo "::error::Private-cloud checkout requires ORIGIN_ENV_DELIVERY_UPLOAD_URL and ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256"
             exit 1
           fi
           alert_configured=0
