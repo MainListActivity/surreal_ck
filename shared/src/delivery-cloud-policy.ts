@@ -127,3 +127,39 @@ export const tencentPolicyActions = {
     "GetBucketIntelligentTiering",
   ].map(action => "cos:" + action),
 } as const;
+
+export const huaweiPolicyActions = {
+  regional: [
+    "ecs:cloudServerFlavors:get", "ecs:cloudServerQuotas:get", "ecs:cloudServerJobs:get",
+    "ecs:cloudServers:showServer", "ecs:cloudServers:listServersDetails", "ecs:cloudServers:listServersByTag",
+    "ecs:cloudServers:showServerTags", "ecs:cloudServers:showServerBlockDevice", "ecs:cloudServers:createServers",
+    "ecs:cloudServers:deleteServers", "ecs:cloudServers:batchCreateServerTags",
+    "ims:images:list", "evs:volumes:get",
+    "vpc:vpcs:create", "vpc:vpcs:get", "vpc:vpcs:list", "vpc:vpcs:delete",
+    "vpc:subnets:create", "vpc:subnets:get", "vpc:subnets:list", "vpc:subnets:delete",
+    "vpc:ports:list", "vpc:ports:get",
+    "vpc:securityGroups:create", "vpc:securityGroups:get", "vpc:securityGroups:list", "vpc:securityGroups:delete",
+    "vpc:securityGroupRules:create", "vpc:securityGroupRules:get", "vpc:securityGroupRules:list", "vpc:securityGroupRules:delete",
+    "vpc:vpcs:listTags", "vpc:vpcs:createTags", "vpc:subnets:listTags", "vpc:subnets:createTags",
+    "vpc:securityGroups:listTags", "vpc:securityGroups:createTags", "vpc:quotas:list",
+    "eip:publicIps:get", "eip:publicIps:list", "eip:publicIps:create", "eip:publicIps:delete",
+    "eip:publicIps:update", "eip:publicIps:associateInstance", "eip:publicIps:listTags",
+    "eip:publicIps:createTags", "eip:bandwidths:get",
+  ],
+  global: ["iam:projects:listProjects"],
+  bucket: [
+    "createBucket", "deleteBucket", "headBucket", "getBucketPolicy", "getBucketTagging", "putBucketTagging",
+    "getEncryptionConfiguration", "getBucketVersioning", "getBucketCORS", "getLifecycleConfiguration", "getBucketLogging",
+    "getBucketWebsite", "getBucketStoragePolicy", "getBucketQuota", "getBucketStorage", "getBucketCustomDomainConfiguration",
+  ].map(action => "obs:bucket:" + action),
+} as const;
+
+export const digitalOceanScopes = [
+  "account:read", "sizes:read", "regions:read", "image:read", "spaces_key:read",
+  "droplet:create", "droplet:read", "droplet:delete",
+  "vpc:create", "vpc:read", "vpc:delete",
+  "firewall:create", "firewall:read", "firewall:update", "firewall:delete",
+  "tag:create", "tag:read", "tag:delete",
+  "reserved_ip:create", "reserved_ip:read", "reserved_ip:delete",
+  "block_storage:create", "block_storage:read", "block_storage:delete",
+] as const;

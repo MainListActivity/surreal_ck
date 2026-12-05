@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { aliyunRolePolicy, awsAuthorizationTemplate, cloudAuthorization, cloudRevocationCommand, tencentRolePolicy } from "@surreal-ck/shared/delivery-cloud-authorization";
-import { awsPolicyActions, azurePolicyActions, gcpPolicyActions, ORDER_TAG } from "@surreal-ck/shared/delivery-cloud-policy";
+import { aliyunRolePolicy, awsAuthorizationTemplate, cloudAuthorization, cloudRevocationCommand, huaweiAgencyPolicy, tencentRolePolicy } from "@surreal-ck/shared/delivery-cloud-authorization";
+import { awsPolicyActions, azurePolicyActions, digitalOceanScopes, gcpPolicyActions, ORDER_TAG } from "@surreal-ck/shared/delivery-cloud-policy";
 import { aliyunAdapter } from "./aliyun";
 import { awsAdapter } from "./aws";
 import { azureAdapter } from "./azure";
@@ -28,6 +28,19 @@ test("授权和撤销材料从同一份最小策略生成，可被 Bash 解析",
       expect(guide?.url).toContain("#/stacks/create/review?");
     }
     const revoke = cloudRevocationCommand(authorization, orderId, cloud, grant);
+    if (grant.provider === "huawei" || grant.provider === "digitalocean") {
+      expect(revoke).toContain(orderNames.resource);
+      if (grant.provider === "huawei") {
+        const [trust, policy] = guide?.script?.split("\n\n") ?? [];
+        expect(JSON.parse(trust ?? "")).toMatchObject({ Statement: [{ Principal: { IAM: [authorization.huawei] },
+          Condition: { StringEquals: { "sts:ExternalId": orderNames.externalId } } }] });
+        expect(JSON.parse(policy ?? "")).toEqual(huaweiAgencyPolicy(orderId, cloud.region));
+      } else {
+        expect(guide?.script).toBe(digitalOceanScopes.join("\n"));
+        expect(revoke).not.toContain(grant.apiToken);
+      }
+      continue;
+    }
     if (grant.provider === "tencent" || grant.provider === "hetzner") {
       expect(revoke).toContain(orderNames.resource);
       if (grant.provider === "tencent") {

@@ -1,10 +1,14 @@
 import { z } from "zod";
-import { aliyunPolicyActions, awsPolicyActions, azurePolicyActions, gcpPolicyActions, ORDER_TAG, tencentPolicyActions } from "./delivery-cloud-policy";
+import {
+  aliyunPolicyActions, awsPolicyActions, azurePolicyActions, digitalOceanScopes, gcpPolicyActions,
+  huaweiPolicyActions, ORDER_TAG, tencentPolicyActions,
+} from "./delivery-cloud-policy";
 import { deliveryCloud, paddleTransactionId } from "./delivery-order";
 
 const awsRoleArn = z.string().regex(/^arn:aws:iam::\d{12}:role\/[a-zA-Z\d+=,.@_/-]{1,256}$/u);
 const aliyunRoleArn = z.string().regex(/^acs:ram::\d{16}:role\/[a-z0-9-]{1,64}$/u);
 const tencentRoleArn = z.string().regex(/^qcs::cam::uin\/\d{5,20}:roleName\/ml-[a-z0-9]{26}$/u);
+const huaweiAgencyUrn = z.string().regex(/^iam::[a-f0-9]{32}:agency:ml-[a-z0-9]{26}$/u);
 const projectId = z.string().regex(/^[a-z][a-z\d-]{4,28}[a-z\d]$/u);
 
 export const cloudGrantSchemas = {
@@ -17,6 +21,13 @@ export const cloudGrantSchemas = {
     apiToken: z.string().regex(/^[A-Za-z0-9]{64}$/u),
     s3AccessKey: z.string().regex(/^[A-Za-z0-9]{16,128}$/u),
     s3SecretKey: z.string().regex(/^[A-Za-z0-9/+_=-]{24,128}$/u),
+  }),
+  huawei: z.strictObject({ agencyUrn: huaweiAgencyUrn, projectId: z.string().regex(/^[a-f0-9]{32}$/u) }),
+  digitalocean: z.strictObject({
+    apiToken: z.string().regex(/^dop_v1_[a-f0-9]{64}$/u),
+    tokenScopes: z.string().trim().min(1).max(4096).regex(/^[a-zA-Z\d:_* ,\r\n\t-]+$/u),
+    spacesAccessKey: z.string().regex(/^[A-Za-z\d]{12,128}$/u),
+    spacesSecretKey: z.string().regex(/^[A-Za-z\d/+_=-]{20,128}$/u),
   }),
 } as const;
 
@@ -33,6 +44,8 @@ export const cloudAuthorizationConfig = z.strictObject({
   aliyun: z.string().regex(/^acs:ram::\d{16}:(role|user)\/[a-z\d-]{1,64}$/u).optional(),
   tencent: z.string().regex(/^qcs::cam::uin\/\d{5,20}:uin\/\d{5,20}$/u).optional(),
   hetzner: z.literal(true).optional(),
+  huawei: z.string().regex(/^iam::[a-f0-9]{32}:user:[a-zA-Z\d_.@-]{1,64}$/u).optional(),
+  digitalocean: z.literal(true).optional(),
 });
 
 export type CloudAuthorizationConfig = z.infer<typeof cloudAuthorizationConfig>;
@@ -67,6 +80,14 @@ export const providerGuides: Record<CloudProvider, ProviderGuide> = {
     { key: "s3AccessKey", label: "Object Storage Access Key", sensitive: true },
     { key: "s3SecretKey", label: "Object Storage Secret Key", sensitive: true },
   ] },
+  huawei: { name: "华为云", comingSoon: true, fields: [{ key: "agencyUrn", label: "IAM 信任委托 URN" },
+    { key: "projectId", label: "所选地域的项目 ID" }] },
+  digitalocean: { name: "DigitalOcean", comingSoon: true, fields: [
+    { key: "apiToken", label: "自定义作用域 API token", sensitive: true },
+    { key: "tokenScopes", label: "控制台中显示的 token 作用域（逗号或空格分隔）" },
+    { key: "spacesAccessKey", label: "Spaces Access Key", sensitive: true },
+    { key: "spacesSecretKey", label: "Spaces Secret Key", sensitive: true },
+  ] },
 };
 
 export type CloudAuthorization = { steps: string[]; url?: string; script?: string };
@@ -94,6 +115,18 @@ export function tencentRolePolicy(orderId: string, region: string, appId: string
       { effect: "allow", action: tencentPolicyActions.infrastructure, resource: ["*"] },
       { effect: "allow", action: tencentPolicyActions.bucket,
         resource: [`qcs::cos:${region}:uid/${appId}:${cloudOrderNames(orderId).resource}/*`] },
+    ],
+  };
+}
+
+export function huaweiAgencyPolicy(orderId: string, region: string) {
+  return {
+    Version: "5.0",
+    Statement: [
+      { Effect: "Allow", Action: huaweiPolicyActions.regional, Resource: ["*"],
+        Condition: { StringEquals: { "g:RequestedRegion": region } } },
+      { Effect: "Allow", Action: huaweiPolicyActions.global, Resource: ["*"] },
+      { Effect: "Allow", Action: huaweiPolicyActions.bucket, Resource: ["obs:*:*:bucket:" + cloudOrderNames(orderId).resource] },
     ],
   };
 }
@@ -245,6 +278,33 @@ export function cloudAuthorization(config: CloudAuthorizationConfig, orderId: st
         `创建一个名为 ${name.resource} 的空项目，在 Security → API Tokens 生成只用于本单的 Read & Write token。Hetzner 的 token 权限覆盖整个项目，无法限制到单个资源或操作。`,
         "在同一项目的 Object Storage → S3 credentials 创建本单专用 S3 凭证。交付收尾或回滚完成后，在控制台撤销两种凭证。",
       ] };
+    case "huawei": {
+      if (!config.huawei) return;
+      const trust = {
+        Version: "5.0",
+        Statement: [{
+          Effect: "Allow", Action: ["sts:agencies:assume"], Principal: { IAM: [config.huawei] },
+          Condition: { StringEquals: { "sts:ExternalId": name.externalId } },
+        }],
+      };
+      return {
+        steps: [
+          `在新版 IAM 创建名为 ${name.resource} 的订单信任委托，按下方信任策略授权。`,
+          "将下方身份策略单独保存并绑定到本单委托，填写委托 URN 和目标地域的项目 ID。",
+        ],
+        script: [JSON.stringify(trust, null, 2), JSON.stringify(huaweiAgencyPolicy(orderId, cloud.region), null, 2)].join("\n\n"),
+      };
+    }
+    case "digitalocean":
+      if (!config.digitalocean) return;
+      return {
+        steps: [
+          `在交付专用团队创建名为 ${name.resource} 的短期 Personal Access Token，仅勾选下列 Custom Scopes，再从控制台复制实际作用域。`,
+          `在同一团队创建同名的独立 Spaces Full Access 密钥。新建桶需要团队级权限，请使用没有其他 Space 的交付专用团队。`,
+          "确认所选地域已有默认 VPC。新建订单网络需要保留该默认 VPC，才能在回滚时删除本单网络。",
+        ],
+        script: digitalOceanScopes.join("\n"),
+      };
   }
 }
 
@@ -291,5 +351,9 @@ export function cloudRevocationCommand(config: CloudAuthorizationConfig, orderId
       return `在 CAM 解除角色 ${name.resource} 的策略绑定并删除该角色与同名交付策略。核对 AssumeRole 不再成功，已签发的临时会话最多保留一小时。`;
     case "hetzner":
       return `在 ${name.resource} 对应的订单专用项目中，从 Security → API Tokens 删除交付 token，再从 Object Storage → S3 credentials 删除交付用的 S3 凭证。`;
+    case "huawei":
+      return `在华为云 IAM 解绑并删除信任委托 ${name.resource} 与本单自定义身份策略，核对 AssumeAgency 已失效。已签发的会话最长一小时到期。`;
+    case "digitalocean":
+      return `在交付团队的 API → Tokens 删除 ${name.resource} 的 Personal Access Token，再到 Spaces → Access Keys 删除本单的同名交付密钥。`;
   }
 }

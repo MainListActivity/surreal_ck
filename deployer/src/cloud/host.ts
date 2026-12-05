@@ -1,10 +1,12 @@
 import { join } from "node:path";
+import { cloudOrderNames } from "@surreal-ck/shared/delivery-cloud-authorization";
 import { isMainlandRegion, type DeliveryLease } from "@surreal-ck/shared/delivery-order";
 import { addOrderKey, orderAgent } from "../agent";
 import { atomicFile } from "../atomic-file";
 import { deliver } from "../install";
 import type { LicenseIssuer } from "../license";
 import { finishRevocation, isRevoked, orderKeyRevocationScript, parseEndpoint, type Order } from "../order";
+import { stateDir } from "../render";
 import { quoteShell, runSsh, type executeSsh, type SshAudit } from "../ssh";
 import type { CloudIdentity } from "./identity";
 import { CloudOrderFiles, readPrivate } from "./local";
@@ -74,12 +76,17 @@ async function pinHost(input: HostInput, order: Order) {
 }
 
 async function waitForCloudInit(input: HostInput, order: Order, audit: SshAudit[], execute?: typeof executeSsh) {
+  const mount = input.lease.cloud.provider === "digitalocean"
+    ? " && [ \"$(findmnt -n -o SOURCE --mountpoint " + quoteShell(stateDir) + ")\" = \"$(readlink -e "
+      + quoteShell("/dev/disk/by-id/scsi-0DO_Volume_" + cloudOrderNames(input.lease.orderId).resource) + ")\" ]"
+      + " && mountpoint -q " + quoteShell(stateDir)
+    : "";
   for (let attempt = 0; attempt < 30; attempt++) {
     input.signal.throwIfAborted();
     try {
       await runSsh({
         target: order.target, step: "cloud-init", audit, signal: input.signal,
-        script: "cloud-init status --wait >/dev/null && printf 'SCK_CLOUD_INIT_READY_V1\\n'\n",
+        script: "cloud-init status --wait >/dev/null" + mount + " && printf 'SCK_CLOUD_INIT_READY_V1\\n'\n",
         parse: output => output === "SCK_CLOUD_INIT_READY_V1\n" ? true : undefined,
       }, execute);
       return;
