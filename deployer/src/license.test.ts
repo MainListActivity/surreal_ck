@@ -157,11 +157,31 @@ test("Paddle 安装计划装入本单许可证，手工引用不能绕过订单�
   ]);
   let paid: DeliveryLicensePayment | null = payment;
   const issuer = new LicenseIssuer(stateDir, { licensePayment: async () => paid });
-  const bundle = await readBundle(planFile, releaseKeyFile, payment.orderId, issuer);
+  const bundle = await readBundle(planFile, releaseKeyFile, payment.orderId, { licenseIssuer: issuer });
   expect(bundle.plan.licenseId).toBe((await issuer.issue(payment.orderId)).licenseId);
+
+  const { publicIPv4: _fixtureIP, ...cloudPlan } = plan;
+  await writeFile(planFile, JSON.stringify(cloudPlan));
+  const cloud = { publicIPv4: "203.0.113.12", region: "cn", bucket: "sck", domain: "app.example" } as const;
+  const cloudBundle = await readBundle(planFile, releaseKeyFile, payment.orderId, { cloud, licenseIssuer: issuer });
+  expect(cloudBundle.plan).toMatchObject({
+    publicIPv4: cloud.publicIPv4,
+    region: cloud.region,
+    licenseId: bundle.plan.licenseId,
+    licenseFile: bundle.plan.licenseFile,
+  });
+  expect(cloudBundle.license).toBe(bundle.license);
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, {
+    cloud: { ...cloud, bucket: "another-order" }, licenseIssuer: issuer,
+  })).rejects.toThrow("备份目标、域名或 CPU 架构与云开通计划不一致");
+  paid = null;
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, { cloud, licenseIssuer: issuer }))
+    .rejects.toThrow("没有有效的许可付款");
+  paid = payment;
+
   await writeFile(planFile, JSON.stringify({ ...plan, licenseFile: bundle.plan.licenseFile, licenseId: "another_order" }));
-  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, issuer)).rejects.toThrow("签发记录不一致");
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, { licenseIssuer: issuer })).rejects.toThrow("签发记录不一致");
   await expect(readBundle(planFile, releaseKeyFile, payment.orderId)).rejects.toThrow("须通过交付服务核验付款");
   paid = null;
-  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, issuer)).rejects.toThrow("没有有效的许可付款");
+  await expect(readBundle(planFile, releaseKeyFile, payment.orderId, { licenseIssuer: issuer })).rejects.toThrow("没有有效的许可付款");
 });

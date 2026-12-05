@@ -70,21 +70,34 @@ export const deliveryPlan = z.strictObject({
     currency: z.enum(["USD", "CNY", "EUR"]),
     minorUnits: z.number().int().min(0).max(100_000_000),
   }),
+  // 老订单的计划可以缺少此字段。云开通只执行带有完整模块输入的计划。
+  provisioning: z.strictObject({
+    zone: z.string().regex(/^[a-z\d-]{1,40}$/u),
+    image: z.string().regex(/^[a-zA-Z\d][a-zA-Z\d./:_-]{0,255}$/u),
+    instanceType: z.string().regex(/^[a-zA-Z\d_.-]{1,64}$/u),
+    diskGb: z.number().int().min(100).max(500),
+    moduleDigest: z.string().regex(/^[a-f\d]{64}$/u),
+    revokeCommand: z.string().min(1).max(4096),
+  }).optional(),
 });
 export type DeliveryPlan = z.infer<typeof deliveryPlan>;
 
 export const deliveryResource = z.strictObject({
   kind: resourceKind,
-  id: z.string().regex(/^[a-zA-Z\d][a-zA-Z\d_./:-]{0,511}$/u),
+  id: z.string().regex(/^\/?[a-zA-Z\d][a-zA-Z\d_./:-]{0,510}$/u),
 });
 
 export const deliveryFailureCode = z.enum([
   "adapter_unavailable", "adapter_failed", "credentials_unavailable", "credentials_invalid",
   "root_credential", "permission_mismatch", "quota_insufficient", "region_unavailable",
 ]);
+export const deliveryPermissionDetails = z.strictObject({
+  missing: z.array(z.string().regex(/^[a-zA-Z\d*.:_/-]{1,160}$/u)).max(128),
+  excess: z.boolean(),
+});
 export const checkpointResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("plan"), plan: deliveryPlan }),
-  z.strictObject({ kind: z.literal("failed"), code: deliveryFailureCode }),
+  z.strictObject({ kind: z.literal("failed"), code: deliveryFailureCode, permissions: deliveryPermissionDetails.optional() }),
   z.strictObject({ kind: z.enum(["progress", "advance"]), resources: z.array(deliveryResource).max(100).optional() }),
 ]);
 export type CheckpointResult = z.infer<typeof checkpointResult>;
@@ -124,6 +137,8 @@ export type DeliveryOrderView = {
   consent?: z.infer<typeof deliveryConsent> & { at: string };
   terms: { version: string; hash: string; text: string };
   failure?: z.infer<typeof deliveryFailureCode>;
+  permissions?: z.infer<typeof deliveryPermissionDetails>;
+  authorization?: import("./delivery-cloud-authorization").CloudAuthorizationConfig;
   canRecover: boolean;
 };
 

@@ -16,7 +16,10 @@ type Consent = NonNullable<DeliveryOrderView["consent"]>;
 type Failure = NonNullable<DeliveryOrderView["failure"]>;
 type AuditAction = "claimed" | "configured" | "credentials_received" | "leased" | "plan" | "consent"
   | "progress" | "advance" | "failed" | "retry" | "rollback";
-type Audit = { at: DateTime; action: AuditAction; state: DeliveryState; checkpoint: number; code?: Failure };
+type Audit = {
+  at: DateTime; action: AuditAction; state: DeliveryState; checkpoint: number; code?: Failure;
+  permissions?: DeliveryOrderView["permissions"];
+};
 type Order = {
   id: RecordId;
   provider_order_id: string;
@@ -122,17 +125,22 @@ export class DeliveryOrderStore {
       credentialsDeadline: order.credentials_deadline?.toISOString(),
       plan: order.plan, planHash: order.plan_hash, consent: storedConsent(order),
       terms, failure: order.failure,
+      permissions: order.state === "preflight_failed"
+        ? order.audit.slice().reverse().find(entry => entry.state === "preflight_failed" && entry.action === "failed")?.permissions
+        : undefined,
       canRecover: order.payment_status === "paid" && order.state === "failed",
     };
   }
 
   private async change(order: Order, patch: Partial<Order>, action?: AuditAction, guard?:
-    "unleased" | "active-lease" | "active-ticket" | "unexpired" | "preflight-lease"
+    "unleased" | "active-lease" | "active-ticket" | "unexpired" | "preflight-lease",
+    permissions?: DeliveryOrderView["permissions"],
   ): Promise<Order | undefined> {
     const now = new DateTime(new Date());
     const audit = action ? [...order.audit, {
       at: now, action, state: patch.state ?? order.state, checkpoint: patch.checkpoint ?? order.checkpoint,
       ...(patch.failure ? { code: patch.failure } : {}),
+      ...(permissions ? { permissions } : {}),
     }] : order.audit;
     const conditions = {
       unleased: "(lease_until = NONE OR lease_until <= time::now())",
@@ -290,7 +298,7 @@ export class DeliveryOrderStore {
         if (result.kind === "failed") {
           return (await this.change(order, {
             ...finishedLease, state: "preflight_failed", failure: result.code,
-          }, "failed", "preflight-lease"))?.state;
+          }, "failed", "preflight-lease", result.permissions))?.state;
         }
         return;
       }
