@@ -9,7 +9,7 @@ export function rootShell(order: Order, extra: readonly string[] = ["-s"]): stri
   return [...(order.target.user === "root" ? [] : ["sudo", "-n"]), "bash", ...extra];
 }
 
-async function sha256File(path: string): Promise<string> {
+export async function sha256File(path: string): Promise<string> {
   const hasher = new Bun.CryptoHasher("sha256");
   for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
   return `sha256:${hasher.digest("hex")}`;

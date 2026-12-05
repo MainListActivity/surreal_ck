@@ -6,6 +6,7 @@
     "deliver": "bun --no-env-file run src/cli.ts",
     "delivery:dry-run": "bun --no-env-file run acceptance/delivery-dry-run.ts",
     "upgrade": "bun --no-env-file run src/upgrade-cli.ts",
+    "pull-agent": "bun --no-env-file run src/pull-agent-cli.ts",
     "cloud-worker": "bun --no-env-file run src/cloud-service.ts",
     "test": "bun --no-env-file test",
     "typecheck": "tsc --noEmit"

@@ -3,20 +3,21 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { DELIVERY_LEASE_MS } from "@surreal-ck/shared/delivery-order";
 import {
-  inMaintenanceWindow, upgradeId, upgradeOffer, upgradeOutcome, upgradeRelease, upgradeReport,
-  type DeliveryUpgrade, type UpgradeLease, type UpgradeOutcome, type UpgradeReport,
+  deliveryPullUpgrade, deliverySshUpgrade, inMaintenanceWindow, pullUpgradeOffer, upgradeId, upgradeOffer, upgradeOutcome, upgradeReport,
+  type UpgradeLease, type UpgradeOutcome, type UpgradeReport,
 } from "@surreal-ck/shared/delivery-upgrade";
 import type { DeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
 import { verifySelfHostedLicense } from "@surreal-ck/shared/self-host-license";
 import { z } from "zod";
 import { addOrderKey, orderAgent } from "./agent";
 import { atomicFile } from "./atomic-file";
-import { imageNames, readUpgradeRelease, sha256, upgradePlan } from "./bundle";
+import { readUpgradeRelease, upgradePlan } from "./bundle";
 import { CloudOrderFiles, privateDirectory, readPrivate } from "./cloud/local";
 import { hostScript, rootShell, stageArtifacts } from "./host-ssh";
 import type { LicenseIssuer } from "./license";
 import { finishRevocation, parseEndpoint, removeOrderIdentity, type Order } from "./order";
-import { deploymentBinding, shellVars, stageBundleImages, stateDir as hostState } from "./render";
+import { deploymentBinding, shellVars, stateDir as hostState } from "./render";
+import { parseUpgradeOutcome, publicUpgradeRelease, unixSeconds, upgradeProgram, upgradeWindowPrelude } from "./upgrade-program";
 import { DeliveryError, runSsh, type executeSsh, type SshAudit } from "./ssh";
 
 const upgradeInput = z.strictObject({
@@ -35,7 +36,7 @@ export async function prepareUpgrade(input: {
   id?: string; orderId: string; stateDir: string; planFile: string; releaseKeyFile: string;
   host: string; user: string; knownHostsFile: string; source: string;
   control: Pick<DeliveryControlClient, "offerUpgrade">;
-}): Promise<DeliveryUpgrade> {
+}): Promise<z.infer<typeof deliverySshUpgrade>> {
   const id = input.id ?? randomUUID();
   const plan = upgradePlan.parse(await Bun.file(input.planFile).json());
   if (input.orderId !== plan.orderId) throw new DeliveryError("升级计划与原交付订单不匹配。");
@@ -64,38 +65,32 @@ export async function prepareUpgrade(input: {
   const key = originalOffer?.access.key ?? (await files.sshKey()).publicKey.split(" ")[1];
   const offer = upgradeOffer.parse({
     id, manifest: target.manifest, appDomain: target.release.appDomain,
-    release: publicRelease(target.metadata), access: { source: input.source, user: endpoint.user, key },
+    release: publicUpgradeRelease(target.metadata), access: { source: input.source, user: endpoint.user, key },
   });
   if (originalOffer && JSON.stringify(offer) !== JSON.stringify(originalOffer)) throw new DeliveryError("预约已经绑定其他发布清单或 SSH 授权。");
   if (!originalOffer) await atomicFile(join(dir, "offer.json"), JSON.stringify(offer));
-  return input.control.offerUpgrade(plan.orderId, offer);
+  return deliverySshUpgrade.parse(await input.control.offerUpgrade(plan.orderId, offer));
 }
 
-function publicRelease(metadata: Awaited<ReturnType<typeof readUpgradeRelease>>["metadata"]) {
-  const { name, publishedAt, migration, recoveryGuide } = metadata;
-  return upgradeRelease.parse({ name, publishedAt, migration, ...(recoveryGuide && { recoveryGuide }) });
-}
-
-function windowPrelude(lease: UpgradeLease): string {
-  const { offer, window } = lease;
-  return shellVars({
-    upgrade_id: offer.id, window_start: unixSeconds(window.startsAt), window_end: unixSeconds(window.endsAt),
-    ssh_source: offer.access.source, ssh_user: offer.access.user, key_blob: offer.access.key,
-  });
-}
-
-function unixSeconds(value: string): string {
-  return String(Date.parse(value) / 1000);
-}
-
-function parseOutcome(output: string): UpgradeOutcome | undefined {
-  const json = /^SCK_UPGRADE_V1 (.+)\n$/u.exec(output)?.[1];
-  if (!json) return;
-  try {
-    return upgradeOutcome.safeParse(JSON.parse(json)).data;
-  } catch {
-    return;
+export async function preparePullUpgrade(input: {
+  id?: string; orderId: string; planFile: string; releaseKeyFile: string;
+  control: Pick<DeliveryControlClient, "offerUpgrade">;
+}): Promise<z.infer<typeof deliveryPullUpgrade>> {
+  const plan = upgradePlan.parse(await Bun.file(input.planFile).json());
+  if (input.orderId !== plan.orderId) throw new DeliveryError("升级计划与原交付订单不匹配。");
+  const directory = resolve(dirname(input.planFile), plan.bundleDirectory);
+  const target = await readUpgradeRelease(directory, await readFile(input.releaseKeyFile, "utf8"));
+  if (!target.release.pull || Date.parse(target.release.pull.expiresAt) <= Date.now()) {
+    throw new DeliveryError("拉取预约需要签名清单中的发布序号和有效期。");
   }
+  if (plan.archiveImages.some(name => !target.release.images[name].archiveDigest)) {
+    throw new DeliveryError("归档镜像缺少签名摘要。");
+  }
+  const offer = pullUpgradeOffer.parse({
+    transport: "pull", id: input.id ?? randomUUID(), manifest: target.manifest, appDomain: target.release.appDomain,
+    release: publicUpgradeRelease(target.metadata), archives: plan.archiveImages,
+  });
+  return deliveryPullUpgrade.parse(await input.control.offerUpgrade(plan.orderId, offer));
 }
 
 function refused(reason: Reason): UpgradeOutcome {
@@ -120,7 +115,7 @@ async function applyUpgrade(options: Options, lease: UpgradeLease, order: Order,
   const invalid = (reason: Reason) => previouslyStarted ? interrupted : refused(reason);
   const target = await readUpgradeRelease(config.plan.bundleDirectory, config.publicKey).catch(() => undefined);
   if (!target || target.manifest !== lease.offer.manifest || target.release.appDomain !== lease.offer.appDomain
-    || JSON.stringify(publicRelease(target.metadata)) !== JSON.stringify(lease.offer.release)) return invalid("release_invalid");
+    || JSON.stringify(publicUpgradeRelease(target.metadata)) !== JSON.stringify(lease.offer.release)) return invalid("release_invalid");
 
   const license = await (async () => {
     const issued = await options.licenseIssuer.issue(lease.orderId);
@@ -130,14 +125,14 @@ async function applyUpgrade(options: Options, lease: UpgradeLease, order: Order,
   })().catch(() => undefined);
   if (!license || license.payload.updates_until < target.metadata.publishedAt) return invalid("license_ineligible");
 
-  const { release, metadata } = target;
+  const { release } = target;
   const binding = deploymentBinding({ orderId: lease.orderId, plan: { licenseId: license.payload.license_id }, release });
-  const prelude = `${windowPrelude(lease)}\n${await hostScript("upgrade-window.sh")}`;
+  const prelude = await upgradeWindowPrelude(lease);
   const [hostCommon, statusScript] = await Promise.all([hostScript("host-common.sh"), hostScript("upgrade-status.sh")]);
   const readStatus = () => runSsh({
     target: order.target, step: "upgrade-status", remote: rootShell(order), timeoutMs: 50_000, audit,
     script: `${shellVars({ binding })}\n${hostCommon}\n${prelude}\n${statusScript}`,
-    parse: parseOutcome,
+    parse: parseUpgradeOutcome,
   }, options.execute);
   if (previouslyStarted) return readStatus().catch(() => interrupted);
   try {
@@ -150,28 +145,15 @@ async function applyUpgrade(options: Options, lease: UpgradeLease, order: Order,
 
   signal.throwIfAborted();
   if (!inMaintenanceWindow(lease.window, Date.now())) return refused("window_closed");
-  const imageIds = Object.fromEntries(imageNames.map(name => [name, release.images[name].configDigest]));
-  const variables = shellVars({
-    binding, order_id: lease.orderId, license_id: license.payload.license_id, architecture: release.architecture,
-    app_domain: release.appDomain, signal_domain: release.signalDomain, oidc_issuer: release.oidc.issuer,
-    oidc_client: release.oidc.clientId, oidc_audience: release.oidc.audience,
-    oidc_ca_digest: release.oidc.caPem ? sha256(release.oidc.caPem) : "", backup_destination: config.plan.backupDestination,
-    tls_mode: config.plan.tls, web_digest: release.webDigest, migration: metadata.migration,
-    source_server: metadata.from.server, source_surrealdb: metadata.from.surrealdb, target_images: JSON.stringify(imageIds),
+  const script = await upgradeProgram({
+    lease, target, plan: config.plan, license: { id: license.payload.license_id, text: license.text },
   });
-  const writeTarget = `write_target_release() {\n  ${Object.entries({
-    "image-ids.json": JSON.stringify(imageIds),
-    "config/license.json": license.text,
-    "config/license-key.pem": release.licensePublicKey,
-  }).map(([name, content]) => `put_file '${name}' '${Buffer.from(content).toString("base64")}'`).join("\n  ")}\n}`;
-  const script = [hostCommon, variables, prelude, stageBundleImages(release, config.plan.archiveImages), writeTarget,
-    await hostScript("stack-common.sh"), await hostScript("upgrade-stack.sh")].join("\n");
   await atomicFile(started, "");
 
   try {
     return await runSsh({
       target: order.target, step: "upgrade-stack", remote: rootShell(order), timeoutMs: Math.max(1_000, Date.parse(lease.window.endsAt) - Date.now()),
-      script, parse: parseOutcome, audit, signal,
+      script, parse: parseUpgradeOutcome, audit, signal,
     }, options.execute);
   } catch {
     if (!inMaintenanceWindow(lease.window, Date.now())) return interrupted;

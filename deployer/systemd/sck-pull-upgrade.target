@@ -1,0 +1,7 @@
+[Unit]
+Description=Surreal CK pull upgrade agent
+Requires=sck-pull-upgrade.service sck-pull-upgrade-apply.socket
+After=sck-pull-upgrade.service sck-pull-upgrade-apply.socket
+
+[Install]
+WantedBy=multi-user.target

@@ -117,6 +117,8 @@ describe("_system native quota control-plane schema", () => {
       62,
       // 063：客户确认的维护窗口与升级租约。
       63,
+
+      64,
     ]);
   });
 

@@ -1,42 +1,62 @@
 import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { pullUpgradeInputs } from "../acceptance/pull-upgrade-inputs";
 import { imageNames, sha256 } from "./bundle";
 import { hostScript } from "./host-ssh";
-import { shellVars } from "./render";
-import { upgradeOutcome } from "@surreal-ck/shared/delivery-upgrade";
+import { applyPulledUpgrade } from "./pull-upgrade";
+import { deploymentBinding, shellVars } from "./render";
+import { upgradeOutcome, type UpgradeOutcome } from "@surreal-ck/shared/delivery-upgrade";
 
 const id = "00000000-0000-4000-8000-000000000001";
 const oldImages = Object.fromEntries(imageNames.map(name => [name, sha256(name)]));
 const newServer = sha256("new server image");
 const targetImages = { ...oldImages, server: newServer };
 
-async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest") {
+async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest", pull = false) {
   const root = await mkdtemp("/tmp/sck-upgrade-stack-");
-  const state = join(root, "state");
-  const upgradeDir = join(state, "upgrades", id);
-  const artifacts = join(upgradeDir, "artifacts");
   const bin = join(root, "bin");
   const log = join(root, "fixture-actions");
   try {
-    await Promise.all([bin, artifacts, ...["rocksdb", "config", "evidence", "web"].map(name => join(state, name))].map(path => mkdir(path, { recursive: true })));
+    await mkdir(join(root, "web-new"));
+    await writeFile(join(root, "web-new", "index.html"), "upgraded website");
+    const tarPath = join(root, "web.tar.gz");
+    expect(Bun.spawnSync(["tar", "-C", join(root, "web-new"), "-czf", tarPath, "index.html"]).success).toBeTrue();
+    const web = new Uint8Array(await Bun.file(tarPath).arrayBuffer());
+    const agent = pull ? await pullUpgradeInputs(root, { migration, web }) : undefined;
+    const state = agent?.stateDir ?? join(root, "state");
+    const upgradeId = agent?.lease.offer.id ?? id;
+    const upgradeDir = join(state, "upgrades", upgradeId);
+    const artifacts = join(upgradeDir, "artifacts");
+    const sourceImages = agent ? Object.fromEntries(imageNames.map(name => [name, agent.target.metadata.from.server])) : oldImages;
+    const targets = agent ? Object.fromEntries(imageNames.map(name => [name, agent.target.release.images[name].configDigest])) : targetImages;
+    const registryImages = agent ? Object.fromEntries(imageNames.map(name => {
+      const { mirror, repository, manifestDigest, configDigest } = agent.target.release.images[name];
+      return [`${mirror ?? repository}@${manifestDigest}`, configDigest];
+    })) : { "registry.example/server@digest": newServer };
+    const releaseOrder = agent?.lease.orderId ?? "fixture";
+    await Promise.all([bin, artifacts, ...["rocksdb", "config", "evidence", "web"].map(name => join(state, name))]
+      .map(path => mkdir(path, { recursive: true, mode: 0o700 })));
     const files = {
-      "order": "fixture", "Caddyfile": "fixture caddy config", "livekit.yaml": "fixture livekit config", "turnserver.conf": "fixture turn config",
-      "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: oldImages[name], volumes: [] }])) }),
-      "image-ids.json": JSON.stringify(oldImages), "web/index.html": "existing website",
-      "config/license.json": "old public license", "config/license-key.pem": "verification key",
+      "order": releaseOrder, "Caddyfile": "fixture caddy config", "livekit.yaml": "fixture livekit config", "turnserver.conf": "fixture turn config",
+      "compose.json": JSON.stringify({ services: Object.fromEntries(imageNames.map(name => [name, { image: sourceImages[name], volumes: [] }])) }),
+      "image-ids.json": JSON.stringify(sourceImages), "web/index.html": "existing website",
+      ...(agent ? {
+        "installed": "", "release-sequence": "2\n",
+        "binding": deploymentBinding({ orderId: releaseOrder, release: agent.target.release, plan: agent.license }),
+      } : { "config/license.json": "old public license", "config/license-key.pem": "verification key" }),
       "rocksdb/CURRENT": "MANIFEST-000001\n", "rocksdb/MANIFEST-000001": "fixture database data",
       "backup-rclone.conf": "", "backup.sh": "copyto file 'customer:backups'\"/sck-$stamp.tar.cms\"",
       "server.env": [
-        "SELF_HOST_LICENSE_ID=license", "OIDC_ISSUER=https://idp.example.test/t/customer", "OIDC_CLIENT_ID=client",
-        "OIDC_AUDIENCE=audience", "MEETING_SFU_APP_ORIGIN=https://app.example.test", "MEETING_SFU_SIGNAL_URL=https://signal.example.test",
+        "SELF_HOST_LICENSE_ID=" + (agent?.license.licenseId ?? "license"),
+        "OIDC_ISSUER=" + (agent?.target.release.oidc.issuer ?? "https://idp.example.test/t/customer"),
+        "OIDC_CLIENT_ID=" + (agent?.target.release.oidc.clientId ?? "client"),
+        "OIDC_AUDIENCE=" + (agent?.target.release.oidc.audience ?? "audience"),
+        "MEETING_SFU_APP_ORIGIN=https://app.example.test", "MEETING_SFU_SIGNAL_URL=https://signal.example.test",
       ].join("\n"),
     };
     await Promise.all(Object.entries(files).map(([name, text]) => writeFile(join(state, name), text)));
-    await mkdir(join(root, "target"));
-    await writeFile(join(root, "target", "index.html"), "upgraded website");
-    const tarPath = join(artifacts, "web.tar.gz");
-    expect(Bun.spawnSync(["tar", "-C", join(root, "target"), "-czf", tarPath, "index.html"]).success).toBeTrue();
+    if (!agent) await writeFile(join(artifacts, "web.tar.gz"), web);
     expect(Bun.spawnSync(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-keyout", join(root, "fixture-key"), "-out", join(state, "backup-recipient.pem"), "-subj", "/CN=fixture", "-days", "1"],
     { stderr: "ignore" }).success).toBeTrue();
@@ -51,7 +71,7 @@ case "$1/$2" in
     elif [[ "$ref" == sha256:* ]]; then
       digest="$ref"
     else
-      digest="$FIXTURE_NEW_SERVER"
+      digest=$(jq -er --arg key "$ref" '.[$key]' <<< "$FIXTURE_REGISTRY_IMAGES")
       if [[ "$FIXTURE_FAULT" == digest ]]; then digest="sha256:invalid"; fi
     fi
     printf '%s/linux/amd64\\n' "$digest"
@@ -91,34 +111,52 @@ else
   cat "$FIXTURE_STATE/web/index.html"
 fi
 `, { mode: 0o700 });
+    await writeFile(join(bin, "dpkg"), "#!/usr/bin/env sh\nprintf 'amd64\\n'\n", { mode: 0o700 });
 
-    const script = ["set -euo pipefail", shellVars({
+    const stack = await hostScript("upgrade-stack.sh");
+    // 保留真实探测，在故障夹具中用单次探测替代计时重试。
+    const fastProbe = 'wait_healthy() { healthy && compose_images_match && https "https://$app_domain/" | cmp -s "$state/web/index.html" -; }';
+    const run = async (script: string) => {
+      const child = Bun.spawn(["bash", "--noprofile", "--norc", "-s"], {
+        env: {
+          PATH: bin + ":" + process.env.PATH, FIXTURE_STATE: state, FIXTURE_LOG: log, FIXTURE_BUCKET: join(root, "object.cms"),
+          FIXTURE_FAULT: fault, FIXTURE_NEW_SERVER: targets.server, FIXTURE_REGISTRY_IMAGES: JSON.stringify(registryImages),
+        },
+        stdin: new TextEncoder().encode(script), stdout: "pipe", stderr: "pipe",
+      });
+      const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+      if (code !== 0 || !stdout.startsWith("SCK_UPGRADE_V1 ")) throw new Error(`升级脚本返回 ${code}\n${stderr}`);
+      return upgradeOutcome.parse(JSON.parse(stdout.trim().slice("SCK_UPGRADE_V1 ".length)));
+    };
+    let outcome: UpgradeOutcome | undefined;
+    if (agent) {
+      let shellError: unknown;
+      outcome = await applyPulledUpgrade({ ...agent, baselineSequence: 1, backupDestination: "customer:backups", tls: "public",
+        control: { claim: async () => agent.lease, renew: async () => true, finish: async () => true },
+        runStack: script => run(script
+          .replace("state=/var/lib/surreal-ck-byoc", shellVars({ state }))
+          .replace('$EUID" == 0 && ', '$EUID" -ge 0 && ')
+          .replace(stack, fastProbe + "\n" + stack))
+          .catch((error: unknown) => { shellError = error; throw error; }),
+      });
+      if (shellError) throw shellError;
+    } else outcome = await run(["set -euo pipefail", shellVars({
       state, upgrade_dir: upgradeDir, artifact_dir: artifacts, upgrade_id: id, tls_mode: "public", architecture: "amd64",
       binding: "fixture", order_id: "fixture", license_id: "license", app_domain: "app.example.test", signal_domain: "signal.example.test",
       oidc_issuer: "https://idp.example.test/t/customer", oidc_client: "client", oidc_audience: "audience", oidc_ca_digest: "",
       backup_destination: "customer:backups", migration, target_images: JSON.stringify(targetImages),
-      source_server: oldImages.server!, source_surrealdb: oldImages.surrealdb!, web_digest: sha256(new Uint8Array(await Bun.file(tarPath).arrayBuffer())),
+      source_server: oldImages.server!, source_surrealdb: oldImages.surrealdb!, web_digest: sha256(web),
       window_end: String(Math.floor(Date.now() / 1000) + 1_200),
     }), `check_binding() { [[ "$1" == fixture ]]; }
 within_window() { (( $(date +%s) < window_end )); }
-dpkg() { printf 'amd64\\n'; }
 stage_bundle_images() { stage_image server registry.example/server@digest "$FIXTURE_NEW_SERVER" ""; }
 write_target_release() { printf '%s' "$target_images" > "$state/image-ids.json"; printf 'upgraded public license' > "$state/config/license.json"; }
 `, await hostScript("stack-common.sh"),
-    // 探测真实健康判断和实际镜像/静态资源核对，用一次探测替代计时重试。
-    'wait_healthy() { healthy && compose_images_match && https "https://$app_domain/" | cmp -s "$state/web/index.html" -; }',
-    await hostScript("upgrade-stack.sh")].join("\n");
-    const child = Bun.spawn(["bash", "--noprofile", "--norc", "-s"], {
-      env: {
-        PATH: bin + ":" + process.env.PATH, FIXTURE_STATE: state, FIXTURE_LOG: log, FIXTURE_BUCKET: join(root, "object.cms"),
-        FIXTURE_FAULT: fault, FIXTURE_NEW_SERVER: newServer,
-      },
-      stdin: new TextEncoder().encode(script), stdout: "pipe", stderr: "pipe",
-    });
-    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    if (code !== 0 || !stdout.startsWith("SCK_UPGRADE_V1 ")) throw new Error(`升级脚本返回 ${code}\n${stderr}`);
+    fastProbe, stack].join("\n"));
+    if (!outcome) throw new Error("缺少升级回执");
     return {
-      outcome: upgradeOutcome.parse(JSON.parse(stdout.trim().slice("SCK_UPGRADE_V1 ".length))),
+      outcome, upgradeId, sourceImages, targets,
+      installedSequence: await readFile(join(state, "release-sequence"), "utf8").catch(() => undefined),
       events: (await readFile(log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
       web: await readFile(join(state, "web", "index.html"), "utf8"),
       license: await readFile(join(state, "config", "license.json"), "utf8"),
@@ -162,4 +200,16 @@ linuxTest.each(["schema", "data-format"] as const)("迁移 %s 健康检查失败
   expect(result.outcome.backup?.object).toBe(`sck-upgrade-${id}.tar.cms`);
   expect(result.events).toEqual(["stop", "upload", "readback", "up " + newServer]);
   expect(result.migrationPending).toBeTrue();
+});
+
+linuxTest.each(["none", "schema"] as const)("拉取式代理用共享主机脚本执行 %s 版本的备份回读及故障恢复", async migration => {
+  const result = await hostScenario(migration, "health", true);
+  const automatic = migration === "none";
+  expect(result.outcome).toMatchObject({ status: automatic ? "rolled_back" : "manual_confirmation",
+    reason: "health_failed", previousImages: result.sourceImages });
+  expect(result.outcome?.backup?.object).toBe(`sck-upgrade-${result.upgradeId}.tar.cms`);
+  expect(result.events).toEqual(["stop", "upload", "readback", "up " + result.targets.server,
+    ...(automatic ? ["stop", "up " + result.sourceImages.server] : [])]);
+  expect(result.installedSequence).toBe("2\n");
+  expect(result.migrationPending).toBe(!automatic);
 });
