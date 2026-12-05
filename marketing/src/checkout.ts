@@ -1,7 +1,10 @@
 import { legalVersions } from "./legal/operator";
 import { regionProfiles, type RegionId } from "./regions/region";
 
-export function sandboxCheckoutToken(environment: string | undefined, token: string | undefined): string | undefined {
+export function paddleCheckoutConfig(environment: string | undefined, token: string | undefined, liveAutoProvision?: string) {
+  if (liveAutoProvision && liveAutoProvision !== "on" && liveAutoProvision !== "off") {
+    throw new Error("PUBLIC_PADDLE_LIVE_AUTO_PROVISION 必须为 on 或 off");
+  }
   if (environment !== "sandbox" && environment !== "production") {
     if (environment) throw new Error("PUBLIC_PADDLE_ENVIRONMENT 必须为 sandbox 或 production");
     if (token) throw new Error("设置 PUBLIC_PADDLE_CLIENT_TOKEN 时必须设置 PUBLIC_PADDLE_ENVIRONMENT");
@@ -13,7 +16,7 @@ export function sandboxCheckoutToken(environment: string | undefined, token: str
   if (!token.startsWith(prefix) || token.length === prefix.length) {
     throw new Error(`PUBLIC_PADDLE_CLIENT_TOKEN 必须使用与 ${environment} 对应的 ${prefix} 前缀`);
   }
-  return environment === "sandbox" ? token : undefined;
+  return environment === "sandbox" || liveAutoProvision === "on" ? { environment, token } : undefined;
 }
 
 export function parsePriceMap(raw: string | undefined): ReadonlyMap<string, string> {
@@ -79,11 +82,13 @@ export function readWorkspaceCheckout(hash: string, now: number) {
   if (token === null) return { kind: "public" } as const;
 
   const customerId = params.get("customer_id");
+  const environment = params.get("paddle_environment") ?? "sandbox";
   const expiresAt = Date.parse(params.get("expires_at") ?? "");
   if (!/^[A-Za-z0-9_-]{43}$/u.test(token)
     || !customerId || !/^ctm_[a-z0-9]{26}$/u.test(customerId)
+    || (environment !== "sandbox" && environment !== "production")
     || !Number.isFinite(expiresAt) || expiresAt <= now) {
     return { kind: "invalid" } as const;
   }
-  return { kind: "workspace", token, customerId, expiresAt } as const;
+  return { kind: "workspace", token, customerId, expiresAt, environment } as const;
 }

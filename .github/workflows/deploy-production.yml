@@ -51,6 +51,7 @@ jobs:
       ORIGIN_ENV_TRIAL_REQUEST_ORIGIN: ${{ secrets.ORIGIN_ENV_TRIAL_REQUEST_ORIGIN }}
       ORIGIN_ENV_TRIAL_FEEDBACK_URL: ${{ secrets.ORIGIN_ENV_TRIAL_FEEDBACK_URL }}
       PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
+      ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: ${{ vars.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION }}
       ORIGIN_ENV_PADDLE_API_KEY: ${{ secrets.ORIGIN_ENV_PADDLE_API_KEY }}
       ORIGIN_ENV_PADDLE_WEBHOOK_SECRET: ${{ secrets.ORIGIN_ENV_PADDLE_WEBHOOK_SECRET }}
       PUBLIC_PADDLE_CLIENT_TOKEN: ${{ vars.PUBLIC_PADDLE_CLIENT_TOKEN }}
@@ -120,6 +121,13 @@ jobs:
             echo "::error::Private-cloud checkout requires ORIGIN_ENV_DELIVERY_UPLOAD_URL and ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256"
             exit 1
           fi
+          case "$ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION" in
+            on|off|"") ;;
+            *)
+              echo "::error::ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION must be on or off"
+              exit 1
+              ;;
+          esac
           alert_configured=0
           for name in ORIGIN_ENV_OPS_ALERT_COMPANY_URL ORIGIN_ENV_OPS_ALERT_COMPANY_KEY; do
             if [[ -n "${!name}" && "${!name}" != UNSET ]]; then
@@ -128,6 +136,10 @@ jobs:
           done
           if (( alert_configured == 1 )); then
             echo "::error::ORIGIN_ENV_OPS_ALERT_COMPANY_URL and ORIGIN_ENV_OPS_ALERT_COMPANY_KEY must be configured together"
+            exit 1
+          fi
+          if [[ "$PADDLE_ENVIRONMENT" == production && "$ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION" == on ]] && (( alert_configured != 2 )); then
+            echo "::error::Paddle live auto-provision requires the company ops alert destination"
             exit 1
           fi
 
@@ -252,6 +264,7 @@ jobs:
           PUBLIC_TURNSTILE_SITEKEY: ${{ vars.VITE_TURNSTILE_SITEKEY }}
           # Paddle 结账：环境与 server 共用 PADDLE_ENVIRONMENT；价格映射由 Sync Paddle catalog 输出后写入 variable。
           PUBLIC_PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
+          PUBLIC_PADDLE_LIVE_AUTO_PROVISION: ${{ vars.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION }}
           PUBLIC_PADDLE_CLIENT_TOKEN: ${{ vars.PUBLIC_PADDLE_CLIENT_TOKEN }}
           PUBLIC_PADDLE_PRICE_MAP: ${{ vars.PUBLIC_PADDLE_PRICE_MAP }}
         run: |

@@ -22,7 +22,7 @@ declare global {
 
 const checkoutError = "Checkout could not be opened. Please try again or request early access.";
 
-function loadPaddle(token: string, onEvent: (name: string) => void): Promise<PaddleV2> {
+function loadPaddle(token: string, sandbox: boolean, onEvent: (name: string) => void): Promise<PaddleV2> {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
@@ -39,7 +39,7 @@ function loadPaddle(token: string, onEvent: (name: string) => void): Promise<Pad
         return;
       }
       try {
-        paddle.Environment.set("sandbox");
+        if (sandbox) paddle.Environment.set("sandbox");
         paddle.Initialize({ token, eventCallback: (event) => onEvent(event.name) });
         resolve(paddle);
       } catch {
@@ -65,16 +65,18 @@ export function wirePaddleCheckout() {
 
   const root = document.querySelector<HTMLElement>("[data-paddle-token]");
   const token = root?.dataset.paddleToken;
+  const environment = root?.dataset.paddleEnvironment;
   if (claim.kind === "invalid") {
     if (root) root.hidden = true;
     showWorkspaceStatus("This workspace checkout link has expired or is invalid. Start again from workspace settings.");
     return;
   }
-  if (claim.kind === "workspace" && (!root || !token)) {
+  if (claim.kind === "workspace" && (!root || !token || claim.environment !== environment)) {
     showWorkspaceStatus("Workspace checkout is unavailable. Return to workspace settings to try again later.");
     return;
   }
   if (!root || !token) return;
+  if (environment === "production" && claim.kind === "public") return;
 
   const siteRegion = document.documentElement.dataset.siteRegion;
   const region = isRegionId(siteRegion) ? siteRegion : "intl";
@@ -94,6 +96,7 @@ export function wirePaddleCheckout() {
       return;
     }
     seatControl.hidden = false;
+    root.hidden = false;
     showWorkspaceStatus("This checkout links the purchase to the workspace you selected. Complete payment within 30 minutes of starting the upgrade.");
   }
   if (!panel || !consent || !status) return;
@@ -134,7 +137,7 @@ export function wirePaddleCheckout() {
       updateButtons();
       status.textContent = "";
       try {
-        paddlePromise ??= loadPaddle(token, onEvent).catch((error: unknown) => {
+        paddlePromise ??= loadPaddle(token, environment === "sandbox", onEvent).catch((error: unknown) => {
           paddlePromise = undefined;
           throw error;
         });

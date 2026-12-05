@@ -1,21 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, parsePriceMap, readWorkspaceCheckout, sandboxCheckoutToken } from "../src/checkout";
+import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readWorkspaceCheckout } from "../src/checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
-  test("只启用 sandbox；未配置或合法生产配置不启用结账", () => {
-    expect(sandboxCheckoutToken("sandbox", "test_example")).toBe("test_example");
-    expect(sandboxCheckoutToken("production", "live_example")).toBeUndefined();
-    expect(sandboxCheckoutToken("sandbox", undefined)).toBeUndefined();
-    expect(sandboxCheckoutToken(undefined, undefined)).toBeUndefined();
+  test("沙箱沿用现有结账，正式环境须显式开放工作区结账", () => {
+    const sandbox = { environment: "sandbox", token: "test_example" };
+    expect(paddleCheckoutConfig("sandbox", "test_example")).toEqual(sandbox);
+    expect(paddleCheckoutConfig("sandbox", "test_example", "off")).toEqual(sandbox);
+    expect(paddleCheckoutConfig("production", "live_example")).toBeUndefined();
+    expect(paddleCheckoutConfig("production", "live_example", "off")).toBeUndefined();
+    expect(paddleCheckoutConfig("production", "live_example", "on")).toEqual({ environment: "production", token: "live_example" });
+    expect(paddleCheckoutConfig("sandbox", undefined)).toBeUndefined();
+    expect(paddleCheckoutConfig(undefined, undefined)).toBeUndefined();
   });
 
   test("环境缺失、非法或与客户端 token 不一致时拒绝构建", () => {
-    expect(() => sandboxCheckoutToken(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
-    expect(() => sandboxCheckoutToken("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
-    expect(() => sandboxCheckoutToken("sandbox", "live_example")).toThrow("test_");
-    expect(() => sandboxCheckoutToken("production", "test_example")).toThrow("live_");
-    expect(() => sandboxCheckoutToken("sandbox", "test_")).toThrow("test_");
+    expect(() => paddleCheckoutConfig(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => paddleCheckoutConfig("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => paddleCheckoutConfig("sandbox", "live_example")).toThrow("test_");
+    expect(() => paddleCheckoutConfig("production", "test_example")).toThrow("live_");
+    expect(() => paddleCheckoutConfig("sandbox", "test_")).toThrow("test_");
+    expect(() => paddleCheckoutConfig("production", "live_example", "true")).toThrow("PUBLIC_PADDLE_LIVE_AUTO_PROVISION");
   });
 
   test("解析部分价格映射；缺失套餐不对应任何购买价格", () => {
@@ -42,7 +47,9 @@ test("工作区片段过期或格式错误时拒绝结账，只向托管版方�
     workspace_checkout: token, customer_id: customerId, expires_at: new Date(expiresAt).toISOString(),
   }).toString();
   expect(readWorkspaceCheckout("#pricing", now)).toEqual({ kind: "public" });
-  expect(readWorkspaceCheckout(fragment, now)).toEqual({ kind: "workspace", token, customerId, expiresAt });
+  expect(readWorkspaceCheckout(fragment, now)).toEqual({ kind: "workspace", token, customerId, expiresAt, environment: "sandbox" });
+  expect(readWorkspaceCheckout(fragment + "&paddle_environment=production", now)).toMatchObject({ kind: "workspace", environment: "production" });
+  expect(readWorkspaceCheckout(fragment + "&paddle_environment=unknown", now)).toEqual({ kind: "invalid" });
   expect(readWorkspaceCheckout(fragment, expiresAt)).toEqual({ kind: "invalid" });
   expect(readWorkspaceCheckout(fragment.replace(customerId, "ctm_invalid"), now)).toEqual({ kind: "invalid" });
   expect(isHostedCheckoutOffer("business_cny_annual_once")).toBe(true);

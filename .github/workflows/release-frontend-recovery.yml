@@ -232,6 +232,7 @@ jobs:
           PUBLIC_TURNSTILE_SITEKEY: ${{ vars.VITE_TURNSTILE_SITEKEY }}
           # Paddle 结账：环境与 server 共用 PADDLE_ENVIRONMENT；价格映射由 Sync Paddle catalog 输出后写入 variable。
           PUBLIC_PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
+          PUBLIC_PADDLE_LIVE_AUTO_PROVISION: ${{ vars.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION }}
           PUBLIC_PADDLE_CLIENT_TOKEN: ${{ vars.PUBLIC_PADDLE_CLIENT_TOKEN }}
           PUBLIC_PADDLE_PRICE_MAP: ${{ vars.PUBLIC_PADDLE_PRICE_MAP }}
           SCK_RELEASE_SHA: ${{ env.RELEASE_SHA }}

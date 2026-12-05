@@ -4,9 +4,9 @@ import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
 import { DateTime, StringRecordId } from "surrealdb";
 import { z } from "zod";
-import { claimPaddleSandboxPurchase } from "../billing/paddle-claim";
+import { paddleHostedEnvironment, type PaddleEnvironment } from "../billing/paddle-api";
+import { claimPaddlePurchase } from "../billing/paddle-claim";
 import { getRootDatabaseSession } from "../db/root-connection";
-import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import {
@@ -54,10 +54,12 @@ function parse<S extends z.ZodType>(schema: S, input: unknown, message: string):
   return validated.data;
 }
 
-function requirePaddleSandbox(): void {
-  if (env.PADDLE_ENVIRONMENT !== "sandbox") {
+function requirePaddleHostedEnvironment(): PaddleEnvironment {
+  const environment = paddleHostedEnvironment();
+  if (!environment) {
     throw new HttpError(409, "paddle-sandbox-required", "订阅认领仅在 Paddle 沙箱配置下可用");
   }
+  return environment;
 }
 
 export function createOpsLegalBillingRoutes(options: {
@@ -127,24 +129,25 @@ export function createOpsLegalBillingRoutes(options: {
       return c.json({ item: result });
     })
     .get("/api/ops/paddle/pending-claims", requireHuman("billing.paddle.claim"), async (c) => {
-      requirePaddleSandbox();
+      const environment = requirePaddleHostedEnvironment();
       const offset = parse(offsetParam, c.req.query("offset"), "分页位置无效");
-      return c.json(await withDb((db) => listPendingPaddleClaims(db, offset)));
+      return c.json(await withDb((db) => listPendingPaddleClaims(db, environment, offset)));
     })
     .get("/api/ops/paddle/claim-targets", requireHuman("billing.paddle.claim"), async (c) => {
-      requirePaddleSandbox();
+      requirePaddleHostedEnvironment();
       const kind = parse(z.enum(["workspace", "billing_account"]), c.req.query("kind"), "请选择工作区或计费账户");
       const query = (c.req.query("q") ?? "").trim().slice(0, 256);
       return c.json({ items: await withDb((db) => findPaddleClaimTargets(db, kind, query)) });
     })
     .post("/api/ops/paddle/claims", requireHuman("billing.paddle.claim"), async (c) => {
-      requirePaddleSandbox();
+      const environment = requirePaddleHostedEnvironment();
       const input = parse(paddleClaim, await c.req.json().catch(() => null), "请核对订阅、客户、工作区和计费账户");
-      const result = await withDb((db) => claimPaddleSandboxPurchase(db, {
+      const result = await withDb((db) => claimPaddlePurchase(db, environment, {
         subscriptionId: input.subscriptionId, customerId: input.customerId,
         workspace: input.workspaceId, billingAccount: input.billingAccountId, actorSubject: c.var.platformOperator.subject,
       }));
-      if (result === "subscription_unavailable") throw new HttpError(409, "paddle-subscription-unavailable", "订阅尚无可认领的沙箱账单快照");
+      if (result === "subscription_unavailable") throw new HttpError(409, "paddle-subscription-unavailable",
+        environment === "sandbox" ? "订阅尚无可认领的沙箱账单快照" : "订阅尚无可认领的正式账单快照");
       if (result === "customer_mismatch") throw new HttpError(409, "paddle-customer-mismatch", "客户 ID 与 Paddle 最新账单快照不符");
       if (result === "already_bound") throw new HttpError(409, "paddle-already-bound", "订阅已绑定其他目标");
       if (result === "target_unavailable") throw new HttpError(409, "paddle-target-unavailable", "工作区或计费账户当前不可用");
