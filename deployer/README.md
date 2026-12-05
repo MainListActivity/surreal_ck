@@ -25,6 +25,8 @@ AWS 与阿里云使用按订单命名的角色和 External ID。GCP 使用本单
 
 Paddle 私有云订单安装时通过交付控制面核验付款，并从交付服务的私有目录装入签发的许可证。密钥准备、单独签发和轮换见[私有云许可证签发手册](../docs/runbooks/self-host-license-issuance.md)。
 
+不接入真实云账户也可以演练付款至交接与失败回滚，见[一键交付沙箱干跑](../docs/runbooks/delivery-dry-run.md)。
+
 ## 运营操作
 
 1. 从客户取得主机地址、SSH 用户、端口和经独立渠道核验的主机公钥，写入 `known_hosts`。非 22 端口用 `[主机]:端口` 格式。

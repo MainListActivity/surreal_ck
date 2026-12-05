@@ -86,6 +86,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: Test
+        env:
+          RUN_DELIVERY_DRY_RUN: "1"
         run: pnpm test
 
       - name: Test bankruptcy lifecycle, distribution, Paddle Billing and legal operations against the company fork
