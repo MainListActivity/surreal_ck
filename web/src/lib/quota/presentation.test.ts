@@ -6,6 +6,7 @@ import {
   formatQuotaCount,
   formatQuotaDate,
   isIntentTerminal,
+  productEntitlementPresentation,
   quotaApiErrorMessage,
   quotaExceededMessage,
   quotaResourceLabel,
@@ -15,6 +16,36 @@ import {
 import { QuotaApiError } from "./client";
 
 describe("quota UI presentation", () => {
+  test("translates entitlement status without changing configured plan and collection names", () => {
+    const product = {
+      baseSource: { planName: "Pro 试用" },
+      content: { projectionStatus: "pending_delivery", collections: [{ key: "fixture", label: "开放合成集" }] },
+      ai: { ledger: "unavailable" },
+      resource: { status: "applied", syncState: "in_sync" },
+    } satisfies Parameters<typeof productEntitlementPresentation>[0];
+    expect(productEntitlementPresentation(product, "en")).toEqual({
+      summary: "Pro 试用 · 开放合成集 · Content projection pending delivery",
+      projection: "Pending delivery",
+      aiLedger: "No AI credit ledger available",
+      resourceStatus: "Applied · In sync",
+    });
+    expect(productEntitlementPresentation(product, "zh")).toEqual({
+      summary: "Pro 试用 · 开放合成集 · 授权投影待交付",
+      projection: "待交付",
+      aiLedger: "尚无可用 AI 额度账本",
+      resourceStatus: "已生效 · 已同步",
+    });
+    expect(productEntitlementPresentation({
+      ...product,
+      content: { projectionStatus: "none", collections: [] },
+      resource: { status: "unknown", syncState: null },
+    }, "en")).toMatchObject({
+      summary: "No active content entitlement",
+      projection: "No active content entitlement",
+      resourceStatus: "Not applied",
+    });
+  });
+
   test("quota status, dates and counts follow the selected language", () => {
     expect(statusCards({ capacity: "normal", compliance: "compliant", sync: "in_sync", service_mode: "standard", ledger: "ready" }, "en")
       .map(({ label }) => label)).toEqual(["Capacity normal", "Compliant", "In sync", "Standard service"]);
