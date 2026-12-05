@@ -5,6 +5,11 @@ import { addOrderKey, orderAgent } from "./agent";
 import { assertSshPath, DeliveryError } from "./ssh";
 import type { SshEndpoint, SshTarget } from "./ssh";
 
+export async function orderKeyRevocationScript(): Promise<string> {
+  return await Bun.file(new URL(import.meta.resolve("@surreal-ck/shared/delivery-ssh-key.sh"))).text()
+    + '\nrevoke_order_key "$@"\n';
+}
+
 export type Order = Readonly<{
   target: SshTarget;
   publicKey: string;
@@ -148,6 +153,13 @@ export async function finishRevocation(order: Order): Promise<void> {
   } catch (error) {
     if (!(await isRevoked(order))) throw error;
   }
+  await removeOrderIdentity(order);
+}
+
+export async function removeOrderIdentity(order: {
+  target: Pick<SshTarget, "agentSocket" | "publicKeyPath">;
+  publicKeyBlob: string;
+}): Promise<void> {
   const env = { ...process.env, SSH_AUTH_SOCK: order.target.agentSocket };
   const remove = Bun.spawnSync(["ssh-add", "-d", order.target.publicKeyPath], { env, stdout: "ignore", stderr: "ignore" });
   if (remove.success) return;
@@ -159,5 +171,5 @@ export async function finishRevocation(order: Order): Promise<void> {
     if (fileMissing(error)) return;
     throw error;
   }
-  throw new DeliveryError("远端公钥已吊销。请重试从原 ssh-agent 移除订单身份，或结束该 agent。");
+  throw new DeliveryError("请重试从原 ssh-agent 移除订单身份，或结束该 agent。");
 }

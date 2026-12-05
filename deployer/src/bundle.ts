@@ -3,6 +3,7 @@ import { dirname, join, resolve } from "node:path";
 import { isIP } from "node:net";
 import { z } from "zod";
 import { paddleTransactionId } from "@surreal-ck/shared/delivery-order";
+import { upgradeRelease } from "@surreal-ck/shared/delivery-upgrade";
 import { verifySelfHostedEnvelope, verifySelfHostedLicense } from "@surreal-ck/shared/self-host-license";
 import type { LicenseIssuer } from "./license";
 import { DeliveryError } from "./ssh";
@@ -48,6 +49,9 @@ const imageSchema = z.strictObject({
 
 export const imageNames = ["server", "surrealdb", "caddy", "livekit", "turn"] as const;
 export type ImageName = typeof imageNames[number];
+const upgradeMetadata = upgradeRelease.extend({
+  from: z.strictObject({ server: digest, surrealdb: digest }),
+}).refine(release => release.migration === "none" || !!release.recoveryGuide);
 
 const releaseSchema = z.strictObject({
   version: z.literal(1),
@@ -64,6 +68,7 @@ const releaseSchema = z.strictObject({
   // 单把 SPKI PEM，或轮换时拼接的多把 PEM。随发布清单一起验签。
   licensePublicKey: z.string().min(1).max(2048),
   webDigest: digest,
+  upgrade: upgradeMetadata.optional(),
   images: z.strictObject({ server: imageSchema, surrealdb: imageSchema, caddy: imageSchema, livekit: imageSchema, turn: imageSchema }),
   surrealdb: z.strictObject({
     index: z.base64url(),
@@ -78,6 +83,14 @@ const releaseSchema = z.strictObject({
 type PlanFile = z.infer<typeof planSchema>;
 export type SelfHostPlan = PlanFile & { licenseId: string; licenseFile: string };
 export type SelfHostRelease = z.infer<typeof releaseSchema>;
+export const upgradePlan = z.strictObject({
+  orderId: paddleTransactionId,
+  bundleDirectory: z.string().min(1),
+  archiveImages: z.array(z.enum(imageNames)).default([]),
+  backupDestination: planSchema.shape.backup.shape.destination,
+  tls: planSchema.shape.tls,
+});
+export type UpgradePlan = z.infer<typeof upgradePlan>;
 
 export function sha256(data: Uint8Array | string): string {
   return `sha256:${createHash("sha256").update(data).digest("hex")}`;
@@ -105,6 +118,15 @@ export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
   } catch {
     throw new DeliveryError("发布签名、镜像 manifest 或 SurrealDB fork 回执校验失败。");
   }
+}
+
+export async function readUpgradeRelease(directory: string, publicKey: string) {
+  const raw = await Bun.file(join(directory, "release.json")).text();
+  const release = verifyRelease(JSON.parse(raw), publicKey);
+  if (!release.upgrade || release.upgrade.publishedAt > new Date().toISOString().slice(0, 10)) {
+    throw new DeliveryError("发布清单缺少有效的升级版本、发布日期或迁移信息。");
+  }
+  return { release, metadata: release.upgrade, manifest: sha256(raw) };
 }
 
 export type CloudBundleBinding = { publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string };

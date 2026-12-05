@@ -176,7 +176,6 @@ export type DeliveryRepairResult = {
 export type ProductEntitlementView = {
   workspaceSlug: string;
   revision: number;
-  summary: string;
   resolverVersion: string;
   effectiveFrom: string | null;
   effectiveUntil: string | null;
@@ -189,7 +188,6 @@ export type ProductEntitlementView = {
   };
   content: {
     projectionStatus: "pending_delivery" | "none";
-    projectionLabel: string;
     consumesAiAllowance: false;
     collections: { key: string; label: string }[];
     actions: string[];
@@ -212,7 +210,6 @@ export type ProductEntitlementView = {
     /** 可消费 AI 额度（真实账本事实；账本读不到或未接线时为 null）。 */
     consumableAllowance: number | null;
     ledger: "unavailable" | "ok";
-    ledgerLabel: string;
     /** 已结算 AI 额度（真实账本事实，客户与运营读面一致；读不到时为 null）。 */
     settled?: number | null;
     /** LCA13：预留/暂停/终止/过期明细仅运营视图注入；客户视图为 null。 */
@@ -231,6 +228,5 @@ export type ProductEntitlementView = {
     desiredPlanKey: string | null;
     syncState: string | null;
     status: "applied" | "pending" | "unknown";
-    statusLabel: string;
   };
 };

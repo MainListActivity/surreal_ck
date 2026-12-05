@@ -2,6 +2,7 @@ import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-reque
 import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
+import { createUpgradeProbeRoutes } from "./self-host/upgrade-probe";
 import { evidenceAbandonReason } from "./meeting/evidence-abandon";
 import { workspaceDatabaseExists } from "./workspaces/workspace-exists";
 import { TRIAL_PATH } from "@surreal-ck/shared/public-entry";
@@ -502,6 +503,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createPaddleWebhookRoutes())
     .route("/", createPaddleCheckoutRoutes(undefined, options.requireUser))
     .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
+    .route("/", createUpgradeProbeRoutes(workspaceScope))
     .route("/", createTrialRequestRoutes())
     .route("/", createAuthRoutes(
       options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),

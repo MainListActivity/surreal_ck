@@ -1,5 +1,5 @@
 import type { SelfHostPlan, SelfHostRelease } from "./bundle";
-import { imageNames, sha256 } from "./bundle";
+import { imageNames, sha256, type ImageName } from "./bundle";
 import type { IdentityHandoff } from "./identity";
 import { mediaPorts } from "./media-ports";
 import { quoteShell } from "./ssh";
@@ -16,7 +16,7 @@ export type Deployment = Readonly<{
   identity: IdentityHandoff;
 }>;
 
-export function deploymentBinding(d: Pick<Deployment, "orderId" | "plan" | "release">): string {
+export function deploymentBinding(d: Omit<Pick<Deployment, "orderId" | "plan" | "release">, "plan"> & { plan: Pick<SelfHostPlan, "licenseId"> }): string {
   return sha256(JSON.stringify([d.orderId, d.plan.licenseId, d.release.appDomain, d.release.oidc.issuer])).slice(7);
 }
 
@@ -24,12 +24,12 @@ export function localTag(name: string, configDigest: string): string {
   return `sck-local/${name}:${configDigest.slice(7)}`;
 }
 
-function vars(values: Record<string, string>): string {
+export function shellVars(values: Record<string, string>): string {
   return Object.entries(values).map(([key, value]) => `${key}=${quoteShell(value)}`).join("\n");
 }
 
 export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release" | "identity">): string {
-  return vars({
+  return shellVars({
     order_id: d.orderId,
     binding: deploymentBinding(d),
     region: d.plan.region,
@@ -260,15 +260,19 @@ WantedBy=timers.target
 
 const b64 = (value: string) => Buffer.from(value).toString("base64");
 
+export function stageBundleImages(release: SelfHostRelease, archives: readonly ImageName[]): string {
+  const staging = imageNames.map(name => {
+    const image = release.images[name];
+    const archive = archives.includes(name) ? image.archiveDigest ?? "" : "";
+    if (archives.includes(name) && !archive) throw new Error(`missing archive digest for ${name}`);
+    return `  stage_image ${name} ${quoteShell(`${image.mirror ?? image.repository}@${image.manifestDigest}`)} ${image.configDigest} ${quoteShell(archive)} || return 1`;
+  });
+  return `stage_bundle_images() {\n${staging.join("\n")}\n}`;
+}
+
 /** 安装脚本前缀：变量、镜像装载清单和配置文件渲染。密钥只经 SSH stdin 传入。 */
 export function installPrelude(d: Deployment): string {
   const { release } = d;
-  const staging = imageNames.map(name => {
-    const image = release.images[name];
-    const archive = d.plan.archiveImages.includes(name) ? image.archiveDigest ?? "" : "";
-    if (d.plan.archiveImages.includes(name) && !archive) throw new Error(`missing archive digest for ${name}`);
-    return `stage_image ${name} ${quoteShell(`${image.mirror ?? image.repository}@${image.manifestDigest}`)} ${image.configDigest} ${quoteShell(archive)}`;
-  });
   const ids = Object.fromEntries(imageNames.map(name => [name, release.images[name].configDigest]));
   const files: Record<string, string> = {
     "compose.json": compose(d),
@@ -288,7 +292,7 @@ export function installPrelude(d: Deployment): string {
     ...backupUnits(d),
   };
   const puts = Object.entries(files).map(([name, contents]) => `  put_file ${quoteShell(name)} ${quoteShell(b64(contents))}`);
-  return `${vars({
+  return `${shellVars({
     order_id: d.orderId,
     binding: deploymentBinding(d),
     region: d.plan.region,
@@ -298,9 +302,7 @@ export function installPrelude(d: Deployment): string {
     app_domain: release.appDomain,
     admin_subject: d.identity.administrator.subject,
   })}
-stage_bundle_images() {
-${staging.map(line => `  ${line}`).join("\n")}
-}
+${stageBundleImages(release, d.plan.archiveImages)}
 render_bundle_files() {
 ${puts.join("\n")}
   render_secret_files

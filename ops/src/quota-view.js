@@ -13,6 +13,8 @@
  * 本模块只做读取与展示口径：不新增、不修改任何 API 契约，也不改变调用方式。
  */
 
+import { entitlementCopy } from "./entitlement-copy.js";
+
 /** 容量状态文案：覆盖 QuotaCapacityState 全部六态；缺失或未知如实显示，绝不默认成 normal。 */
 const CAPACITY_LABELS = Object.freeze({
   normal: "正常",
@@ -25,6 +27,20 @@ const CAPACITY_LABELS = Object.freeze({
 
 export function capacityLabel(capacity) {
   return CAPACITY_LABELS[capacity] ?? "未知";
+}
+
+export function productEntitlementLabels(product, copy = entitlementCopy("")) {
+  const pending = product.content?.projectionStatus === "pending_delivery";
+  const projection = pending ? copy.pending : copy.noEntitlement;
+  return {
+    summary: pending ? [
+      product.baseSource?.planName ?? copy.plan,
+      (product.content?.collections ?? []).map(({ label }) => label).join(copy.separator),
+      copy.deliveryPending,
+    ].join(" · ") : projection,
+    projection,
+    resourceStatus: copy.resourceStatus[product.resource?.status] ?? copy.resourceStatus.unknown,
+  };
 }
 
 /**

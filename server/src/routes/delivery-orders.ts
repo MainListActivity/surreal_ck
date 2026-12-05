@@ -6,6 +6,7 @@ import {
   deliveryRetainRequest, deliveryUploadRequest, deliveryFinishLicenseRenewal, deliveryLicenseRenewalRef, paddleTransactionId,
   type DeliveryControlResponses, type DeliveryOrderView, type DeliveryUploadTicket,
 } from "@surreal-ck/shared/delivery-order";
+import { upgradeBooking, upgradeCheckpoint, upgradeConfirmation, upgradeOffer, upgradeRecoveryConfirmation } from "@surreal-ck/shared/delivery-upgrade";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { DeliveryOrderStore } from "../delivery/order-store";
@@ -24,7 +25,8 @@ export const deliveryTerms: DeliveryOrderView["terms"] = {
 type Store = Pick<DeliveryOrderStore,
   "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
   | "claim" | "renew" | "checkpoint" | "licensePayment" | "claimLicenseRenewal" | "finishLicenseRenewal"
-  | "authorizeUpload" | "acceptUpload" | "retainCredential">;
+  | "authorizeUpload" | "acceptUpload" | "retainCredential"
+  | "offerUpgrade" | "bookUpgrade" | "confirmUpgrade" | "claimUpgrade" | "renewUpgrade" | "finishUpgrade" | "confirmUpgradeRecovery">;
 const licensePaymentRequest = z.strictObject({ renewal: deliveryLicenseRenewalRef.optional() });
 
 export type DeliveryRouteOptions = {
@@ -105,6 +107,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     const { mode } = await body(c, deliveryRecoverRequest);
     return c.json(view(changed(await store.recover(await owned(c), mode))));
   });
+  routes.post(`${DELIVERY_ORDER_API}/:id/upgrade/book`, requireUser(), async (c) =>
+    c.json(view(changed(await store.bookUpgrade(await owned(c), await body(c, upgradeBooking))))));
+  routes.post(`${DELIVERY_ORDER_API}/:id/upgrade/confirm`, requireUser(), async (c) =>
+    c.json(view(changed(await store.confirmUpgrade(await owned(c), await body(c, upgradeConfirmation))))));
 
   const expected = Buffer.from(controlTokenSha256, "hex");
   const control = new Hono<AppBindings>();
@@ -122,6 +128,25 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     if (lease === null) markEmptyDeliveryClaim(c.req.raw);
     return response;
   });
+  control.post("/upgrade/claim", async (c) => {
+    const { orderId: id } = await body(c, deliveryClaimRequest);
+    const lease = await store.claimUpgrade(id) ?? null;
+    const response = c.json({ lease });
+    if (lease === null) markEmptyDeliveryClaim(c.req.raw);
+    return response;
+  });
+  control.post("/orders/:id/upgrade/offer", async (c) =>
+    c.json({ upgrade: changed(await store.offerUpgrade(orderId(c), await body(c, upgradeOffer))) }));
+  control.post("/orders/:id/upgrade/renew", async (c) => {
+    const { leaseId, execute } = await body(c, deliveryRenewRequest.extend({ execute: z.boolean() }));
+    return c.json({ renewed: await store.renewUpgrade(orderId(c), leaseId, execute) });
+  });
+  control.post("/orders/:id/upgrade/checkpoint", async (c) => {
+    const { leaseId, id, report } = await body(c, upgradeCheckpoint);
+    return c.json({ saved: await store.finishUpgrade(orderId(c), leaseId, id, report) });
+  });
+  control.post("/orders/:id/upgrade/confirm-recovery", async (c) =>
+    c.json({ upgrade: changed(await store.confirmUpgradeRecovery(orderId(c), await body(c, upgradeRecoveryConfirmation))) }));
   control.post("/orders/:id/renew", async (c) => {
     const { leaseId } = await body(c, deliveryRenewRequest);
     return c.json({ renewed: await store.renew(orderId(c), leaseId) } satisfies DeliveryControlResponses["renew"]);

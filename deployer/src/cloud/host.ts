@@ -4,7 +4,7 @@ import { addOrderKey, orderAgent } from "../agent";
 import { atomicFile } from "../atomic-file";
 import { deliver } from "../install";
 import type { LicenseIssuer } from "../license";
-import { finishRevocation, isRevoked, parseEndpoint, type Order } from "../order";
+import { finishRevocation, isRevoked, orderKeyRevocationScript, parseEndpoint, type Order } from "../order";
 import { quoteShell, runSsh, type executeSsh, type SshAudit } from "../ssh";
 import type { CloudIdentity } from "./identity";
 import { CloudOrderFiles, readPrivate } from "./local";
@@ -101,7 +101,8 @@ async function withAudit<T>(files: CloudOrderFiles, stage: "install" | "revoke",
 }
 
 export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssuer, "issue">, identity: CloudIdentity,
-  options: { execute?: typeof executeSsh; agentSocket?: string } = {}): CloudHost {
+  options: { execute?: typeof executeSsh; agentSocket?: string } = {},
+): CloudHost {
   return {
     install: async (input) => {
       const key = await input.files.sshKey();
@@ -129,7 +130,6 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
       const order = await hostOrder(input, publicKey, options.agentSocket);
       if (!await isRevoked(order)) {
         const receipt = "MAPLAYER_KEY_REVOKED " + input.files.orderId + " " + order.publicKeyBlob;
-        const script = Bun.file(new URL("../../scripts/revoke-order-key.sh", import.meta.url));
         const readReceipt = async () => (await input.readConsole?.(input.output.instance_id))?.split(/\r?\n/u)
           .some(line => line.trim() === receipt) ?? false;
         if (!await readReceipt()) {
@@ -142,7 +142,7 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
           try {
             await withAudit(input.files, "revoke", async audit => runSsh({
               target: order.target, step: "revoke-order-key", audit, signal: input.signal,
-              script: "set -- " + args.map(quoteShell).join(" ") + "\n" + await script.text(),
+              script: "set -- " + args.map(quoteShell).join(" ") + "\n" + await orderKeyRevocationScript(),
               acceptAuthRejected: retrying ? true : undefined,
               parse: output => output === "SCK_ORDER_KEY_REVOKED_V1\n" ? true : undefined,
             }, options.execute));

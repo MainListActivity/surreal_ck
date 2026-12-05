@@ -67,3 +67,17 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 ## 自部署安装与身份交付
 
 订单已付款并确认计划后，`--install --administrator-file` 自动开通该订单在 ma_hono 的租户、客户端和首个管理员。公开 OIDC 配置可在签名发布清单之前用 `--identity-metadata` 生成。已预建的订单用 `--identity` 读取原交接文件。安装成功后通过报告中的私有文件引用交接管理员激活链接。[自部署客户 IdP 开通与交付](../docs/runbooks/self-host-idp-provisioning.md)
+
+## 客户维护窗口升级
+
+交付服务给已完成的付费订单提供一份签名目标版本。客户在原交付向导点「预约升级」，确认维护窗口，安装本次专用的 SSH 公钥和 TCP 22 临时入站规则，再确认授予访问。旧交付密钥不可复用。
+
+```sh
+pnpm --filter deployer upgrade --order "$order_id" --prepare --plan "$upgrade_plan" \
+  --release-key "$release_public_key" --host "$customer_host" --user "$ssh_user" --known-hosts "$verified_hosts"
+pnpm --filter deployer upgrade --order "$order_id"
+```
+
+第一条命令在交付服务状态目录登记版本与 SSH 主机公钥。第二条只领取指定订单的一次升级租约，供人工执行。常驻交付服务会自动领取，两个入口共享订单状态和同一窗口门禁。两者均使用现有 `DELIVERY_STATE_DIR`、`DELIVERY_CONTROL_URL`、`DELIVERY_CONTROL_TOKEN` 和 `DELIVERY_SSH_CIDR`。
+
+升级前核验付款、Ed25519 许可证和目标发布日期，按原有镜像装载流程核验发布清单、镜像及静态包，生成停写快照并从客户桶回读验证。升级结果以实际容器镜像、应用健康和客户管理员重新登录为准。无迁移版本支持镜像回滚。迁移版本进入人工恢复，按签名发布清单指定的手册处理。结果和撤权回执可在原交付向导查看。 [维护窗口升级与恢复手册](../docs/runbooks/self-host-maintenance-upgrade.md)

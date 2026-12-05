@@ -115,6 +115,8 @@ describe("_system native quota control-plane schema", () => {
       61,
       // 062：正式 Paddle 首次开通校验和自动授予记录。
       62,
+      // 063：客户确认的维护窗口与升级租约。
+      63,
     ]);
   });
 

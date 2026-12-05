@@ -1,6 +1,7 @@
 import {
   cloudSizes, DELIVERY_ORDER_API, type DeliveryOrderView, type DeliveryPlan, type DeliveryUploadTicket,
 } from "@surreal-ck/shared/delivery-order";
+import type { MaintenanceWindow } from "@surreal-ck/shared/delivery-upgrade";
 export { DeliveryUploadError, encryptCredential, submitCredential } from "@surreal-ck/shared/delivery-credential-upload";
 import { authFetch as defaultAuthFetch } from "../api";
 
@@ -47,6 +48,10 @@ export function createDeliveryClient(authFetch: AuthFetch = defaultAuthFetch) {
     consent: (id: string, input: { planHash: string; termsVersion: string; termsHash: string }) =>
       call<DeliveryOrderView>(authFetch, `${base(id)}/consent`, "POST", input),
     recover: (id: string, mode: "retry" | "rollback") => call<DeliveryOrderView>(authFetch, `${base(id)}/recover`, "POST", { mode }),
+    bookUpgrade: (id: string, input: { id: string; manifest: string; window: MaintenanceWindow }) =>
+      call<DeliveryOrderView>(authFetch, `${base(id)}/upgrade/book`, "POST", input),
+    confirmUpgrade: (id: string, input: { id: string; window: MaintenanceWindow }) =>
+      call<DeliveryOrderView>(authFetch, `${base(id)}/upgrade/confirm`, "POST", input),
   };
 }
 
