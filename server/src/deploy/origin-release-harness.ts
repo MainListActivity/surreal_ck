@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, type Stats, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { HEALTH_CLOCK_STUB, type TrialCompat, writeTrialTree } from "./origin-release-fixtures";
+import { HEALTH_CLOCK_STUB, type TrialCompat, workerExited, writeTrialTree } from "./origin-release-fixtures";
 
 /**
  * origin-release.sh 脚本级测试的共享夹具（真实脚本、真实 --launch / --status / --recover 与分离工作进程）。
@@ -330,8 +330,8 @@ export async function waitUntil<T>(probe: () => T | null | undefined | false, la
 export async function waitTerminal(h: Harness, id: string): Promise<Record<string, string>> {
   return waitUntil(() => {
     const s = status(h, id);
-    return TERMINAL.includes(s.state ?? "") ? s : null;
-  }, `terminal state of ${id}`);
+    return TERMINAL.includes(s.state ?? "") && workerExited(s.worker_pid) ? s : null;
+  }, `terminal state and worker exit of ${id}`);
 }
 
 export function gateCalls(h: Harness): string[] {
