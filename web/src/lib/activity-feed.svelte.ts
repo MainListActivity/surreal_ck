@@ -1,4 +1,4 @@
-import { getSurreal } from "./surreal";
+import { getSurreal, type LiveMessage, type SurrealConn } from "./surreal";
 import {
   aggregateActivity,
   loadActivityRows,
@@ -26,13 +26,13 @@ type FeedState = {
 function createActivityFeed() {
   const state = $state<FeedState>({ loading: false, rows: [], users: {} });
   let unsub: (() => void) | null = null;
-  let started = false;
+  let lifetime: AbortController | undefined;
 
   const items = $derived(aggregateActivity(state.rows));
 
-  async function loadUsers(): Promise<void> {
+  async function loadUsers(conn: SurrealConn, signal: AbortSignal): Promise<void> {
     try {
-      const rows = await getSurreal().query<Record<string, unknown>>(
+      const rows = await conn.query<Record<string, unknown>>(
         "SELECT id, display_name, email, kind FROM user",
       );
       const map: Record<string, string> = {};
@@ -44,41 +44,69 @@ function createActivityFeed() {
           (r.kind === "virtual" ? "吉吉" : "未知用户");
         map[id] = name;
       }
-      state.users = map;
+      if (!signal.aborted) state.users = map;
     } catch {
       // 显示名解析失败不阻断动态：actorName 回退到 actorId。
     }
   }
 
-  async function load(): Promise<void> {
-    state.loading = true;
-    try {
-      await loadUsers();
-      state.rows = await loadActivityRows(getSurreal(), 50);
-    } catch {
-      state.rows = [];
-    } finally {
-      state.loading = false;
+  function applyMessage(rows: ActivityEventRow[], msg: LiveMessage): ActivityEventRow[] {
+    if (msg.action === "CREATE") {
+      const row = normalizeRow(msg.value);
+      return [row, ...rows.filter((item) => item.id !== row.id)].slice(0, 50);
     }
+    if (msg.action === "DELETE") {
+      const id = String(msg.value?.id ?? "");
+      return rows.filter((item) => item.id !== id);
+    }
+    return rows;
   }
 
   /** 初次进入「动态」tab 时调用：load 一次 + 起 LIVE 订阅（幂等，重复调用只起一次）。 */
   async function start(): Promise<void> {
-    if (started) return;
-    started = true;
-    await load();
-    try {
-      unsub = await getSurreal().liveTable<Record<string, unknown>>("activity_event", (msg) => {
-        if (msg.action === "CREATE") {
-          const row = normalizeRow(msg.value);
-          state.rows = [row, ...state.rows].slice(0, 50);
-          // 新 actor 没在映射里就补一次（如新成员产生的动态）。
-          if (row.actor && state.users[row.actor] === undefined) void loadUsers();
-        } else if (msg.action === "DELETE") {
-          const id = String(msg.value?.id ?? "");
-          state.rows = state.rows.filter((r) => r.id !== id);
+    if (lifetime) return;
+    const conn = getSurreal();
+    const controller = new AbortController();
+    lifetime = controller;
+    const { signal } = controller;
+    let pending: LiveMessage[] | undefined;
+    state.rows = [];
+    state.users = {};
+
+    async function loadRows() {
+      const buffer: LiveMessage[] = [];
+      pending = buffer;
+      state.loading = true;
+      try {
+        const rows = await loadActivityRows(conn, 50);
+        if (!signal.aborted && pending === buffer) state.rows = buffer.reduce(applyMessage, rows);
+      } catch {
+        // 保留最后一次成功读取的动态。
+      } finally {
+        if (!signal.aborted && pending === buffer) {
+          pending = undefined;
+          state.loading = false;
         }
+      }
+    }
+
+    void loadUsers(conn, signal);
+    void loadRows();
+    try {
+      const stop = await conn.liveTable("activity_event", (msg) => {
+        if (signal.aborted) return;
+        pending?.push(msg);
+        state.rows = applyMessage(state.rows, msg);
+        if (msg.action === "CREATE") {
+          const { actor } = normalizeRow(msg.value);
+          if (actor && state.users[actor] === undefined) void loadUsers(conn, signal);
+        }
+      }, {
+        signal,
+        onPaused: () => { pending = undefined; state.loading = false; },
+        onSubscribed: () => void loadRows(),
       });
+      if (signal.aborted) stop(); else unsub = stop;
     } catch {
       // LIVE 起不来不致命：load 已经有初始数据，只是不实时。
     }
@@ -86,9 +114,10 @@ function createActivityFeed() {
 
   /** 组件卸载时调用，退订 LIVE。 */
   function stop(): void {
+    lifetime?.abort();
+    lifetime = undefined;
     unsub?.();
     unsub = null;
-    started = false;
   }
 
   function actorName(item: ActivityFeedItem): string {

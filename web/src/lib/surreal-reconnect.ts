@@ -1,0 +1,325 @@
+import { AuthenticationError, NotAllowedError } from "surrealdb";
+import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
+
+const MAX_DELAY = 60_000;
+const LIVE_SPACING = 100;
+
+export function reconnectDelay(attempt: number, random: () => number): number {
+  const base = Math.min(MAX_DELAY, 1_000 * 2 ** attempt);
+  return Math.min(MAX_DELAY, Math.round(base * (0.8 + 0.4 * random())));
+}
+
+export type ReconnectEnvironment = {
+  page?: Pick<Document, "visibilityState" | "addEventListener" | "removeEventListener">;
+  now: () => number;
+  random: () => number;
+  schedule: (callback: () => void, delay: number) => () => void;
+};
+
+function browserEnvironment(): ReconnectEnvironment {
+  return {
+    page: typeof document === "undefined" ? undefined : document,
+    now: Date.now,
+    random: Math.random,
+    schedule(callback, delay) {
+      const timer = setTimeout(callback, delay);
+      return () => clearTimeout(timer);
+    },
+  };
+}
+
+type Transport = {
+  conn: SurrealConn;
+  off: () => void;
+  closing?: Promise<true>;
+};
+
+type LiveEntry = {
+  table: string;
+  receive: (message: LiveMessage) => void;
+  options: LiveTableOptions;
+  attempts: number;
+  due: number;
+  active?: AbortController;
+  stop?: () => void;
+  established: boolean;
+  resolve: (stop: () => void) => void;
+  reject: (error: unknown) => void;
+  remove: () => void;
+};
+
+function rejectedCredentials(error: unknown): boolean {
+  if (error instanceof AuthenticationError || error instanceof NotAllowedError) return true;
+  return error instanceof Error &&
+    /(?:invalid|expired|rejected).{0,24}(?:authenticat|credentials|token|jwt)|(?:authenticat|token|jwt).{0,24}(?:invalid|expired|rejected)|problem with authentication|not authenticated/i.test(error.message);
+}
+
+export function createWorkspaceConnection(
+  input: SurrealConnectInput,
+  factory: () => SurrealConn,
+  env = browserEnvironment(),
+) {
+  const scope = { namespace: input.namespace, database: input.dbName };
+  const listeners = new Map<string, Set<(...payload: unknown[]) => void>>();
+  const entries = new Set<LiveEntry>();
+  let status: ConnectionStatus = "connecting";
+  let current: Transport | undefined;
+  let dialing: Transport | undefined;
+  let closed = false;
+  let terminal = false;
+  let started = false;
+  let reconnectAttempts = 0;
+  let reconnectDue = 0;
+  let cancelReconnect: (() => void) | undefined;
+  let cancelLive: (() => void) | undefined;
+  let registering: AbortController | undefined;
+  let nextLive = 0;
+  let closing: Promise<true> | undefined;
+  const unavailable = () => new Error("SurrealDB connection is not available");
+  const cancelled = () => new DOMException("SurrealDB connection closed", "AbortError");
+  const visible = () => env.page?.visibilityState !== "hidden";
+  const transport = () => {
+    if (!current) throw unavailable();
+    return current.conn;
+  };
+  let resolveReady!: () => void;
+  let rejectReady!: (error: unknown) => void;
+  const ready = new Promise<void>((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+
+  function publish(event: string, ...payload: unknown[]) {
+    for (const listener of listeners.get(event) ?? []) listener(...payload);
+  }
+
+  function changeStatus(next: ConnectionStatus) {
+    if (status === next) return;
+    status = next;
+    publish(next);
+  }
+
+  function retire(attempt: Transport): Promise<true> {
+    attempt.off();
+    attempt.closing ??= attempt.conn.close().catch(() => true);
+    return attempt.closing;
+  }
+
+  function scheduleReconnect() {
+    if (closed || terminal || current || dialing || cancelReconnect || !visible()) return;
+    cancelReconnect = env.schedule(() => {
+      cancelReconnect = undefined;
+      if (!closed && !terminal && visible() && !current && !dialing) void dial();
+    }, Math.max(0, reconnectDue - env.now()));
+  }
+
+  function loseConnection(attempt: Transport) {
+    if (current !== attempt) return;
+    current = undefined;
+    void retire(attempt);
+    pauseLives();
+    reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
+    changeStatus("reconnecting");
+    scheduleReconnect();
+  }
+
+  async function dial() {
+    const conn = factory();
+    const attempt: Transport = { conn, off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
+    dialing = attempt;
+    let authenticating = false;
+    const stillDialing = () => dialing === attempt && !closed && visible();
+    try {
+      await conn.connect(input.url, { reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+      if (!stillDialing()) return;
+      await conn.use(scope);
+      if (!stillDialing()) return;
+      authenticating = true;
+      await conn.authenticate(input.rawToken);
+      if (!stillDialing()) return;
+      if (conn.status !== "connected") throw unavailable();
+    } catch (error) {
+      if (!stillDialing()) return;
+      dialing = undefined;
+      if (!started || (authenticating && rejectedCredentials(error))) {
+        terminal = true;
+        for (const entry of entries) entry.remove();
+        rejectReady(error);
+        changeStatus("disconnected");
+      } else {
+        reconnectDue = env.now() + reconnectDelay(reconnectAttempts++, env.random);
+        scheduleReconnect();
+      }
+      return;
+    } finally {
+      if (!stillDialing()) {
+        if (attempt.closing) void attempt.closing.then(() => attempt.conn.close()).catch(() => undefined);
+        else void retire(attempt);
+      }
+    }
+    dialing = undefined;
+    current = attempt;
+    reconnectAttempts = 0;
+    started = true;
+    resolveReady();
+    changeStatus("connected");
+    scheduleLives();
+  }
+
+  function stopLive(entry: LiveEntry) {
+    const active = entry.active;
+    entry.active = undefined;
+    active?.abort();
+    entry.stop?.();
+    entry.stop = undefined;
+  }
+
+  function pauseLives(notify = true) {
+    cancelLive?.();
+    cancelLive = undefined;
+    for (const entry of entries) {
+      const wasActive = !!entry.stop;
+      stopLive(entry);
+      if (notify && wasActive) entry.options.onPaused?.();
+    }
+    registering = undefined;
+  }
+
+  function scheduleLives() {
+    cancelLive?.();
+    cancelLive = undefined;
+    if (!current || registering || !visible()) return;
+    let next: LiveEntry | undefined;
+    for (const entry of entries) {
+      if (!entry.active && (!next || entry.due < next.due)) next = entry;
+    }
+    if (!next) return;
+    const entry = next;
+    cancelLive = env.schedule(() => {
+      cancelLive = undefined;
+      if (current && visible() && entries.has(entry)) void register(entry, current);
+    }, Math.max(0, Math.max(entry.due, nextLive) - env.now()));
+  }
+
+  async function register(entry: LiveEntry, attempt: Transport) {
+    const active = new AbortController();
+    const isCurrent = () => current === attempt && entry.active === active && !active.signal.aborted && visible();
+    entry.active = registering = active;
+    try {
+      let stop: () => void;
+      try {
+        stop = await attempt.conn.liveTable(entry.table, (message) => {
+          if (!isCurrent()) return;
+          entry.receive(message);
+          if (message.action === "KILLED") {
+            stopLive(entry);
+            entry.options.onPaused?.();
+            entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
+            scheduleLives();
+          }
+        }, { signal: active.signal });
+      } catch {
+        if (isCurrent()) {
+          entry.active = undefined;
+          active.abort();
+          entry.due = env.now() + reconnectDelay(entry.attempts++, env.random);
+        }
+        return;
+      }
+      if (!isCurrent()) {
+        stop();
+        return;
+      }
+      entry.stop = stop;
+      entry.attempts = 0;
+      entry.due = 0;
+      const resumed = entry.established;
+      entry.established = true;
+      entry.resolve(entry.remove);
+      entry.options.onSubscribed?.(resumed);
+    } finally {
+      if (registering === active) {
+        registering = undefined;
+        nextLive = env.now() + LIVE_SPACING * (1 + env.random());
+        scheduleLives();
+      }
+    }
+  }
+
+  function visibilityChanged() {
+    if (visible()) {
+      scheduleReconnect();
+      scheduleLives();
+    } else {
+      cancelReconnect?.();
+      cancelReconnect = undefined;
+      if (dialing) {
+        const attempt = dialing;
+        dialing = undefined;
+        void retire(attempt);
+      }
+      pauseLives();
+    }
+  }
+
+  const conn: SurrealConn = {
+    get status() { return status; },
+    async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
+    async use(what) { return transport().use(what); },
+    async authenticate(token) { return transport().authenticate(token); },
+    close() {
+      if (closing) return closing;
+      closed = true;
+      env.page?.removeEventListener("visibilitychange", visibilityChanged);
+      cancelReconnect?.();
+      const attempts = [current, dialing];
+      current = dialing = undefined;
+      pauseLives(false);
+      for (const entry of entries) entry.remove();
+      rejectReady(cancelled());
+      changeStatus("disconnected");
+      listeners.clear();
+      closing = Promise.all(attempts.map((attempt) => attempt && retire(attempt))).then(() => true as const);
+      return closing;
+    },
+    subscribe(event, listener) {
+      const group = listeners.get(event) ?? new Set();
+      listeners.set(event, group);
+      group.add(listener);
+      return () => { group.delete(listener); };
+    },
+    query: async (sql, bindings) => transport().query(sql, bindings),
+    queryRaw: async (sql) => transport().queryRaw(sql),
+    transaction: async (run) => transport().transaction(run),
+    updateRecord: async (id, patch) => transport().updateRecord(id, patch),
+    createRecord: async (table, data) => transport().createRecord(table, data),
+    deleteRecord: async (id) => transport().deleteRecord(id),
+    liveTable(table, receive, options = {}) {
+      if (closed || terminal || options.signal?.aborted) return Promise.reject(cancelled());
+      return new Promise((resolve, reject) => {
+        const entry: LiveEntry = {
+          table, receive: receive as LiveEntry["receive"], options, resolve, reject,
+          attempts: 0, due: 0, established: false,
+          remove() {
+            if (!entries.delete(entry)) return;
+            options.signal?.removeEventListener("abort", entry.remove);
+            stopLive(entry);
+            entry.reject(cancelled());
+            scheduleLives();
+          },
+        };
+        entries.add(entry);
+        options.signal?.addEventListener("abort", entry.remove, { once: true });
+        scheduleLives();
+      });
+    },
+  };
+  return {
+    conn,
+    async open() {
+      env.page?.addEventListener("visibilitychange", visibilityChanged);
+      if (visible()) void dial();
+      await ready;
+    },
+  };
+}

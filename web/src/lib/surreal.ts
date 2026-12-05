@@ -5,6 +5,7 @@ import {
   type SurrealQueryLogScope,
 } from "@surreal-ck/shared/surreal-query-log";
 import { StringRecordId, Surreal, Table } from "surrealdb";
+import { createWorkspaceConnection, type ReconnectEnvironment } from "./surreal-reconnect";
 
 export type ConnectionStatus =
   | "disconnected"
@@ -25,6 +26,12 @@ export type LiveAction = "CREATE" | "UPDATE" | "DELETE" | "KILLED";
 export type LiveMessage = {
   action: LiveAction;
   value: Record<string, unknown>;
+};
+
+export type LiveTableOptions = {
+  signal?: AbortSignal;
+  onSubscribed?: (resumed: boolean) => void;
+  onPaused?: () => void;
 };
 
 export type SurrealWriter = {
@@ -68,6 +75,7 @@ export type SurrealConn = SurrealWriter & {
   liveTable<T extends Record<string, unknown> = Record<string, unknown>>(
     table: string,
     onMessage: (message: LiveMessage & { value: T }) => void,
+    options?: LiveTableOptions,
   ): Promise<() => void>;
   /** 在 SurrealDB 事务内执行一批写入；失败时 cancel，成功时 commit。 */
   transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T>;
@@ -89,15 +97,19 @@ type RawTransaction = RawWriter & {
   cancel(): Promise<void>;
 };
 
-type RawDriver = {
-  query(sql: string, bindings?: Record<string, unknown>): {
-    collect(): Promise<unknown[]>;
-    responses?(): Promise<Array<{ success: true; result: unknown } | { success: false; error: Error }>>;
-  };
+type RawLive = {
   live(what: Table): PromiseLike<{
     subscribe(handler: (message: LiveMessage) => void): () => void;
     kill?(): Promise<unknown>;
   }>;
+};
+
+type RawDriver = RawLive & {
+  query(sql: string, bindings?: Record<string, unknown>): {
+    collect(): Promise<unknown[]>;
+    responses?(): Promise<Array<{ success: true; result: unknown } | { success: false; error: Error }>>;
+  };
+  withSignal?(signal: AbortSignal): RawLive;
   beginTransaction(): Promise<RawTransaction>;
 } & RawWriter;
 
@@ -203,9 +215,12 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
     async liveTable<T extends Record<string, unknown> = Record<string, unknown>>(
       table: string,
       onMessage: (message: LiveMessage & { value: T }) => void,
+      options?: LiveTableOptions,
     ): Promise<() => void> {
       return await queryLogger("LIVE SELECT * FROM type::table($table)", { table }, async () => {
-        const subscription = await rawLive.call(raw, new Table(table));
+        const scoped = options?.signal && raw.withSignal?.(options.signal);
+        const target = new Table(table);
+        const subscription = await (scoped ? scoped.live(target) : rawLive.call(raw, target));
         const unsubscribe = subscription.subscribe(onMessage as (message: LiveMessage) => void);
         return () => {
           unsubscribe();
@@ -253,6 +268,7 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
 
 export type SurrealClientOptions = {
   factory?: () => SurrealConn;
+  environment?: ReconnectEnvironment;
 };
 
 export type SurrealClient = {
@@ -268,6 +284,16 @@ function browserFactory(): SurrealConn {
 export function createSurrealClient(options: SurrealClientOptions = {}): SurrealClient {
   const factory = options.factory ?? browserFactory;
   let db: SurrealConn | null = null;
+  let opening: SurrealConn | null = null;
+  let generation = 0;
+  let closing = Promise.resolve();
+
+  function retire(): Promise<void> {
+    const previous = opening ?? db;
+    opening = db = null;
+    if (previous) closing = previous.close().then(() => undefined);
+    return closing;
+  }
 
   return {
     async connectSurreal(input) {
@@ -280,40 +306,38 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
         );
       }
 
-      // Close the previous connection first so two connections never hold
-      // overlapping LIVE subscriptions during a workspace switch.
-      if (db) await db.close();
-      db = null;
-
-      const next = factory();
-      try {
-        // 先选定 ns/db，再显式 authenticate。生产浏览器中把外部 JWT 作为
-        // connect authentication provider 会在初始连接阶段被 SDK 拒绝；
-        // 显式 authenticate 与后端 caller-session 的已验证路径保持一致。
-        await next.connect(input.url, {
-          reconnect: { attempts: 5, retryDelayMax: 60_000 },
+      const revision = ++generation;
+      await retire();
+      const superseded = () => new DOMException("Workspace connection superseded", "AbortError");
+      if (revision !== generation) throw superseded();
+      const workspace = createWorkspaceConnection(input, () => {
+        const next = factory();
+        (next as SurrealConn & Partial<BrowserQueryLogController>).setQueryLogScope?.({
           namespace: input.namespace,
           database: input.dbName,
         });
-        await next.authenticate(input.rawToken);
+        return next;
+      }, options.environment);
+      opening = workspace.conn;
+      try {
+        await workspace.open();
+        if (revision !== generation) throw superseded();
       } catch (error) {
-        await next.close().catch(() => true);
+        await workspace.conn.close();
+        if (opening === workspace.conn) opening = null;
         throw error;
       }
-      (next as SurrealConn & Partial<BrowserQueryLogController>).setQueryLogScope?.({
-        namespace: input.namespace,
-        database: input.dbName,
-      });
-      db = next;
-      return next;
+      opening = null;
+      db = workspace.conn;
+      return db;
     },
     getSurreal() {
       if (!db) throw new Error("Surreal not connected");
       return db;
     },
     async closeSurreal() {
-      await db?.close();
-      db = null;
+      generation++;
+      await retire();
     },
   };
 }
