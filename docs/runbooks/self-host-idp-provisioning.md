@@ -46,7 +46,9 @@
 
 ## 3. 每单 GitHub Environment 清单
 
-建议按 [#423 的交付约定](https://github.com/MainListActivity/surreal_ck/pull/423) 在仓库 **Settings → Environments** 创建 `self-host-<订单号>`。按下表区分 **Environment variables** 和 **Environment secrets**，按单存放，不用仓库级配置代替；secret 不得放入前端 `VITE_*`。逐单 Environment 的运营启用及 workflow 直接注入仍待确认；目前仓库没有读取这些字段的自部署 workflow，部署器也不会从 GitHub 读取 secret。
+在仓库 **Settings → Environments** 为每个订单创建 `self-host-<订单号>`，作为本单 IdP 配置和管理员交付资料的存放位置。按下表区分 **Environment variables** 和 **Environment secrets**，不用仓库级配置代替；secret 不得放入前端 `VITE_*`。
+
+现阶段部署器在运营机上运行，继续读取本地受限交接文件，不从 GitHub 读取 secret，也不通过 workflow 注入。等 issue 04 云模块需要在 CI 中执行部署时，再接入 workflow 注入。
 
 | 类型 | 名称 | 内容 |
 | --- | --- | --- |

@@ -342,10 +342,14 @@ export function startQuotaLoop(input: Readonly<{
   name: string;
   runOnce(): Promise<unknown>;
   intervalMs: number;
+  /** 首个 tick 的相位偏移；之后仍按 intervalMs 调度。 */
+  startOffsetMs?: number;
   /** 单次 runOnce 看门狗超时；挂起的查询按错误记账，环路继续心跳。 */
   tickTimeoutMs?: number;
   setInterval?: (handler: () => void, ms: number) => unknown;
   clearInterval?: (handle: unknown) => void;
+  setTimeout?: (handler: () => void, ms: number) => unknown;
+  clearTimeout?: (handle: unknown) => void;
   onError?: (error: unknown) => void;
   /** runOnce 正常落地（含 idle）后回调：持久化成功心跳。 */
   onSuccess?: () => void;
@@ -422,12 +426,27 @@ export function startQuotaLoop(input: Readonly<{
       })
       .catch((error) => endWorkerLoopTick(input.name, error, seq));
   };
-  runTick();
   const setIntervalFn =
     input.setInterval ?? ((handler, milliseconds) => setInterval(handler, milliseconds));
   const clearIntervalFn =
     input.clearInterval
     ?? ((handle) => clearInterval(handle as Parameters<typeof clearInterval>[0]));
-  const timer = setIntervalFn(runTick, input.intervalMs);
-  return Object.freeze({ stop: () => clearIntervalFn(timer) });
+  let cancelScheduledTick: () => void;
+  const start = () => {
+    const timer = setIntervalFn(runTick, input.intervalMs);
+    cancelScheduledTick = () => clearIntervalFn(timer);
+    runTick();
+  };
+  const startOffsetMs = input.startOffsetMs ?? 0;
+  if (startOffsetMs > 0) {
+    const setTimeoutFn = input.setTimeout ?? setTimeout;
+    const clearTimeoutFn =
+      input.clearTimeout
+      ?? ((handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]));
+    const timer = setTimeoutFn(start, startOffsetMs);
+    cancelScheduledTick = () => clearTimeoutFn(timer);
+  } else {
+    start();
+  }
+  return Object.freeze({ stop: () => cancelScheduledTick() });
 }
