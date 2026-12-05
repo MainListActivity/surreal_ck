@@ -81,3 +81,14 @@ pnpm --filter deployer upgrade --order "$order_id"
 第一条命令在交付服务状态目录登记版本与 SSH 主机公钥。第二条只领取指定订单的一次升级租约，供人工执行。常驻交付服务会自动领取，两个入口共享订单状态和同一窗口门禁。两者均使用现有 `DELIVERY_STATE_DIR`、`DELIVERY_CONTROL_URL`、`DELIVERY_CONTROL_TOKEN` 和 `DELIVERY_SSH_CIDR`。
 
 升级前核验付款、Ed25519 许可证和目标发布日期，按原有镜像装载流程核验发布清单、镜像及静态包，生成停写快照并从客户桶回读验证。升级结果以实际容器镜像、应用健康和客户管理员重新登录为准。无迁移版本支持镜像回滚。迁移版本进入人工恢复，按签名发布清单指定的手册处理。结果和撤权回执可在原交付向导查看。 [维护窗口升级与恢复手册](../docs/runbooks/self-host-maintenance-upgrade.md)
+
+## 拉取式升级代理
+
+客户可在已接管的 Linux 主机上启用代理。代理仅主动发起 HTTPS 连接，按订单拉取已签名的目标版本。选择拉取通道的维护窗口沿用上面的备份、验收和恢复流程。原交付向导显示代理心跳、最近拉取结果和升级回执，并提供「停用代理」按钮。
+
+```sh
+pnpm --filter deployer upgrade --order "$order_id" --prepare --pull \
+  --plan "$upgrade_plan" --release-key "$release_public_key"
+```
+
+交付端用该命令发布拉取式预约。主机安装、发布清单和停用命令见手册。 [拉取式升级代理手册](../docs/runbooks/self-host-pull-upgrade-agent.md)

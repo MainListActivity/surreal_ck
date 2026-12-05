@@ -68,6 +68,10 @@ const releaseSchema = z.strictObject({
   // 单把 SPKI PEM，或轮换时拼接的多把 PEM。随发布清单一起验签。
   licensePublicKey: z.string().min(1).max(2048),
   webDigest: digest,
+  pull: z.strictObject({
+    sequence: z.number().int().positive(),
+    expiresAt: z.iso.datetime({ precision: 0 }),
+  }).optional(),
   upgrade: upgradeMetadata.optional(),
   images: z.strictObject({ server: imageSchema, surrealdb: imageSchema, caddy: imageSchema, livekit: imageSchema, turn: imageSchema }),
   surrealdb: z.strictObject({
@@ -120,13 +124,16 @@ export function verifyRelease(envelope: unknown, key: string): SelfHostRelease {
   }
 }
 
-export async function readUpgradeRelease(directory: string, publicKey: string) {
-  const raw = await Bun.file(join(directory, "release.json")).text();
+export function verifyUpgradeRelease(raw: string, publicKey: string) {
   const release = verifyRelease(JSON.parse(raw), publicKey);
   if (!release.upgrade || release.upgrade.publishedAt > new Date().toISOString().slice(0, 10)) {
     throw new DeliveryError("发布清单缺少有效的升级版本、发布日期或迁移信息。");
   }
   return { release, metadata: release.upgrade, manifest: sha256(raw) };
+}
+
+export async function readUpgradeRelease(directory: string, publicKey: string) {
+  return verifyUpgradeRelease(await Bun.file(join(directory, "release.json")).text(), publicKey);
 }
 
 export type CloudBundleBinding = { publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string };

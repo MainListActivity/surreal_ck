@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import DeliveryPullAgentCard from "./DeliveryPullAgentCard.svelte";
   import DeliveryUpgradeCard from "./DeliveryUpgradeCard.svelte";
   import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
   import { cloudAuthorization, cloudGrantSchemas } from "@surreal-ck/shared/delivery-cloud-authorization";
@@ -270,8 +271,10 @@
     {/if}
 
     {#if view?.state === "completed"}
+      <DeliveryPullAgentCard agent={view.pullAgent} {busy} paid={view.paymentStatus === "paid"}
+        onconfigure={(fingerprint) => run(() => client.configurePullAgent(orderId, fingerprint))} />
       {#key view.upgrade?.id}
-        <DeliveryUpgradeCard upgrade={view.upgrade} {busy} paid={view.paymentStatus === "paid"}
+        <DeliveryUpgradeCard upgrade={view.upgrade} {busy} paid={view.paymentStatus === "paid"} pullEnabled={view.pullAgent?.enabled ?? false}
           onbook={(upgrade, window) => { void run(() => client.bookUpgrade(orderId, { id: upgrade.id, manifest: upgrade.manifest, window })); }}
           onconfirm={(upgrade, window) => { void run(() => client.confirmUpgrade(orderId, { id: upgrade.id, window })); }} />
       {/key}

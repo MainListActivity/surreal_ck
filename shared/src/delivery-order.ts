@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { DeliveryUpgrade, UpgradeLease } from "./delivery-upgrade";
+import type { PullAgentStatus } from "./delivery-pull-agent";
 
 export const PRIVATE_CLOUD_PLANS = ["pc_license_usd", "pc_license_eur", "pc_license_cny"] as const;
 export const privateCloudPlan = z.enum(PRIVATE_CLOUD_PLANS);
@@ -146,6 +147,7 @@ export type DeliveryOrderView = {
   authorization?: import("./delivery-cloud-authorization").CloudAuthorizationConfig;
   canRecover: boolean;
   upgrade?: DeliveryUpgrade;
+  pullAgent?: PullAgentStatus;
 };
 
 

@@ -14,6 +14,7 @@ import { cloudWorker } from "../src/cloud/worker";
 import { generateLicenseKey, LicenseIssuer } from "../src/license";
 import type { SshAudit } from "../src/ssh";
 import { fakeSshHost, writeHostInputs } from "./delivery-dry-run-host";
+import { runPullDryRun } from "./delivery-pull-upgrade-fixture";
 
 class DryRunError extends Error {}
 
@@ -140,6 +141,7 @@ async function runScenario(options: {
     : state === "rolled_back" && !host.licenseInstalled && resources === 0, "终态、许可证或云资源不符合预期");
   log("result", { state, licenseInstalled: host.licenseInstalled, sshOpen: infra.sshOpen, orderKeyPresent: host.keyPresent,
     resources, otherOrderIntact, credentialErased, agentKeyErased, localSshKeyErased });
+  if (scenario === "success") await runPullDryRun({ root, orderId: id, url, control, request, issuer, licenseKey, sshOpen: () => infra.sshOpen });
 }
 
 async function main() {

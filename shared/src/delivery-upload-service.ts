@@ -1,5 +1,5 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
-import { deliveryUpgrade, upgradeLease, type DeliveryUpgrade, type UpgradeLease, type UpgradeOffer, type UpgradeReport } from "./delivery-upgrade";
+import { deliveryUpgrade, upgradeLease, type DeliveryUpgrade, type PullUpgradeOffer, type UpgradeLease, type UpgradeOffer, type UpgradeReport } from "./delivery-upgrade";
 import {
   DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
   deliveryLicenseRenewalResponse, paddleTransactionId, uploadToken,
@@ -18,7 +18,7 @@ export type DeliveryControlClient = {
   authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
   acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
   retainCredential(orderId: string, credentialId: string): Promise<boolean>;
-  offerUpgrade(orderId: string, offer: UpgradeOffer): Promise<DeliveryUpgrade>;
+  offerUpgrade(orderId: string, offer: UpgradeOffer | PullUpgradeOffer): Promise<DeliveryUpgrade>;
   claimUpgrade(orderId?: string): Promise<UpgradeLease | null>;
   renewUpgrade(orderId: string, leaseId: string, execute: boolean): Promise<boolean>;
   finishUpgrade(orderId: string, leaseId: string, id: string, report: UpgradeReport): Promise<boolean>;

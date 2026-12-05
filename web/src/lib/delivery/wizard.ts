@@ -2,6 +2,7 @@ import {
   cloudSizes, DELIVERY_ORDER_API, type DeliveryOrderView, type DeliveryPlan, type DeliveryUploadTicket,
 } from "@surreal-ck/shared/delivery-order";
 import type { MaintenanceWindow } from "@surreal-ck/shared/delivery-upgrade";
+import type { PullAgentRegistration } from "@surreal-ck/shared/delivery-pull-agent";
 export { DeliveryUploadError, encryptCredential, submitCredential } from "@surreal-ck/shared/delivery-credential-upload";
 import { authFetch as defaultAuthFetch } from "../api";
 
@@ -52,6 +53,8 @@ export function createDeliveryClient(authFetch: AuthFetch = defaultAuthFetch) {
       call<DeliveryOrderView>(authFetch, `${base(id)}/upgrade/book`, "POST", input),
     confirmUpgrade: (id: string, input: { id: string; window: MaintenanceWindow }) =>
       call<DeliveryOrderView>(authFetch, `${base(id)}/upgrade/confirm`, "POST", input),
+    configurePullAgent: (id: string, registration?: PullAgentRegistration) =>
+      call<DeliveryOrderView>(authFetch, `${base(id)}/upgrade/agent`, registration ? "PUT" : "DELETE", registration),
   };
 }
 

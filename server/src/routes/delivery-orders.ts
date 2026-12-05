@@ -6,7 +6,8 @@ import {
   deliveryRetainRequest, deliveryUploadRequest, deliveryFinishLicenseRenewal, deliveryLicenseRenewalRef, paddleTransactionId,
   type DeliveryControlResponses, type DeliveryOrderView, type DeliveryUploadTicket,
 } from "@surreal-ck/shared/delivery-order";
-import { upgradeBooking, upgradeCheckpoint, upgradeConfirmation, upgradeOffer, upgradeRecoveryConfirmation } from "@surreal-ck/shared/delivery-upgrade";
+import { maintenanceOffer, pullUpgradeCheckpoint, upgradeBooking, upgradeCheckpoint, upgradeConfirmation, upgradeRecoveryConfirmation } from "@surreal-ck/shared/delivery-upgrade";
+import { DELIVERY_PULL_AGENT_API, pullAgentCheck, pullAgentRegistration, pullAgentToken } from "@surreal-ck/shared/delivery-pull-agent";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { DeliveryOrderStore } from "../delivery/order-store";
@@ -26,7 +27,8 @@ type Store = Pick<DeliveryOrderStore,
   "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
   | "claim" | "renew" | "checkpoint" | "licensePayment" | "claimLicenseRenewal" | "finishLicenseRenewal"
   | "authorizeUpload" | "acceptUpload" | "retainCredential"
-  | "offerUpgrade" | "bookUpgrade" | "confirmUpgrade" | "claimUpgrade" | "renewUpgrade" | "finishUpgrade" | "confirmUpgradeRecovery">;
+  | "offerUpgrade" | "bookUpgrade" | "confirmUpgrade" | "claimUpgrade" | "renewUpgrade" | "finishUpgrade" | "confirmUpgradeRecovery"
+  | "configurePullAgent" | "pulsePullAgent" | "claimPullUpgrade">;
 const licensePaymentRequest = z.strictObject({ renewal: deliveryLicenseRenewalRef.optional() });
 
 export type DeliveryRouteOptions = {
@@ -53,6 +55,16 @@ function changed<T>(value: T | undefined): T {
   if (!value) throw new HttpError(409, "delivery-order-conflict", "交付订单当前状态不允许此操作，请刷新后重试");
   return value;
 }
+
+function pullAgentFingerprint(c: Context<AppBindings>): string {
+  const token = /^Bearer ([a-f0-9]{64})$/u.exec(c.req.header("Authorization") ?? "")?.[1];
+  if (!pullAgentToken.safeParse(token).success || !token) throw new HttpError(401, "delivery-agent-unauthorized", "拉取代理凭证无效");
+  c.header("Cache-Control", "no-store");
+  return `sha256:${sha256(token)}`;
+}
+
+const upgradeRenew = deliveryRenewRequest.extend({ execute: z.boolean() });
+const pullPulse = z.strictObject({ check: pullAgentCheck.optional() });
 
 /** 客户交付向导接口与交付服务内部订单控制面。两者都只经此进程读写 _system.delivery_order。 */
 export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): Hono<AppBindings> {
@@ -111,6 +123,36 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     c.json(view(changed(await store.bookUpgrade(await owned(c), await body(c, upgradeBooking))))));
   routes.post(`${DELIVERY_ORDER_API}/:id/upgrade/confirm`, requireUser(), async (c) =>
     c.json(view(changed(await store.confirmUpgrade(await owned(c), await body(c, upgradeConfirmation))))));
+  routes.put(`${DELIVERY_ORDER_API}/:id/upgrade/agent`, requireUser(), async (c) => {
+    const order = await owned(c);
+    const registration = await body(c, pullAgentRegistration);
+    return c.json(view(changed(await store.configurePullAgent(order, registration))));
+  });
+  routes.delete(`${DELIVERY_ORDER_API}/:id/upgrade/agent`, requireUser(), async (c) =>
+    c.json(view(changed(await store.configurePullAgent(await owned(c), undefined)))));
+
+  const agentPath = `${DELIVERY_PULL_AGENT_API}/:id`;
+  routes.post(`${agentPath}/pulse`, async (c) => {
+    const fingerprint = pullAgentFingerprint(c);
+    const { check } = await body(c, pullPulse);
+    const status = await store.pulsePullAgent(orderId(c), fingerprint, check);
+    if (!status) throw new HttpError(401, "delivery-agent-unauthorized", "拉取代理凭证无效或已撤销");
+    return c.json(status);
+  });
+  routes.post(`${agentPath}/claim`, async (c) => {
+    const fingerprint = pullAgentFingerprint(c);
+    return c.json({ lease: await store.claimPullUpgrade(orderId(c), fingerprint) ?? null });
+  });
+  routes.post(`${agentPath}/renew`, async (c) => {
+    const fingerprint = pullAgentFingerprint(c);
+    const { leaseId, execute } = await body(c, upgradeRenew);
+    return c.json({ renewed: await store.renewUpgrade(orderId(c), leaseId, execute, fingerprint) });
+  });
+  routes.post(`${agentPath}/checkpoint`, async (c) => {
+    const fingerprint = pullAgentFingerprint(c);
+    const { leaseId, id, report } = await body(c, pullUpgradeCheckpoint);
+    return c.json({ saved: await store.finishUpgrade(orderId(c), leaseId, id, report, fingerprint) });
+  });
 
   const expected = Buffer.from(controlTokenSha256, "hex");
   const control = new Hono<AppBindings>();
@@ -136,9 +178,9 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     return response;
   });
   control.post("/orders/:id/upgrade/offer", async (c) =>
-    c.json({ upgrade: changed(await store.offerUpgrade(orderId(c), await body(c, upgradeOffer))) }));
+    c.json({ upgrade: changed(await store.offerUpgrade(orderId(c), await body(c, maintenanceOffer))) }));
   control.post("/orders/:id/upgrade/renew", async (c) => {
-    const { leaseId, execute } = await body(c, deliveryRenewRequest.extend({ execute: z.boolean() }));
+    const { leaseId, execute } = await body(c, upgradeRenew);
     return c.json({ renewed: await store.renewUpgrade(orderId(c), leaseId, execute) });
   });
   control.post("/orders/:id/upgrade/checkpoint", async (c) => {

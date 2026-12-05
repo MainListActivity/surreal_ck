@@ -1,0 +1,22 @@
+[Unit]
+Description=Surreal CK local upgrade execution
+After=network-online.target docker.service
+Requisite=docker.service
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/surreal-ck-pull-upgrade/current
+ExecStart=/usr/local/bin/bun --no-env-file run deployer/src/pull-agent-cli.ts apply
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+LoadCredential=agent-token:/etc/surreal-ck-pull-upgrade/agent-token
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/surreal-ck-byoc
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

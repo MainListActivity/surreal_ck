@@ -281,6 +281,7 @@ export function installPrelude(d: Deployment): string {
     "livekit.yaml": livekitYaml(d),
     "turnserver.base.conf": turnConfig(d),
     "image-ids.json": JSON.stringify(ids),
+    ...(release.pull ? { "release-sequence": String(release.pull.sequence) + "\n" } : {}),
     "config/license.json": d.license,
     "config/license-key.pem": release.licensePublicKey,
     "config/admin.json": JSON.stringify(d.identity.administrator),

@@ -1,0 +1,120 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { join } from "node:path";
+import type { PullAgentCheck } from "@surreal-ck/shared/delivery-pull-agent";
+import { pullUpgradeInputs, utcSecond } from "../acceptance/pull-upgrade-inputs";
+import { applyPulledUpgrade, fetchPullUpgrade, pollPullAgent, type PullUpgradeClient } from "./pull-upgrade";
+
+async function fixture<T>(run: (root: string) => Promise<T>) {
+  const root = await mkdtemp("/tmp/sck-pull-fixture-");
+  try { return await run(root); }
+  finally { await rm(root, { recursive: true, force: true }); }
+}
+
+test("仅从配置的 HTTPS 路径拉取签名清单，拒绝失效签名、过期版本和跳转", () => fixture(async root => {
+  const valid = await pullUpgradeInputs(root);
+  const request: typeof valid.fetch = async (url, init) => {
+    expect(url.href).toBe(valid.source + valid.target.manifest.slice(7) + "/release.json");
+    expect(init.redirect).toBe("error");
+    expect(new Headers(init.headers).has("Authorization")).toBeFalse();
+    return valid.fetch(url, init);
+  };
+  const inputs = { ...valid, manifest: valid.target.manifest, fetch: request };
+  expect((await fetchPullUpgrade(inputs)).tracking.sequence).toBe(3);
+  await expect(fetchPullUpgrade({ ...inputs, publicKey: "invalid key" })).rejects.toMatchObject({ reason: "release_invalid" });
+  await expect(fetchPullUpgrade({ ...inputs, source: inputs.source.replace("https:", "http:") })).rejects.toThrow();
+  await expect(fetchPullUpgrade({ ...inputs, fetch: async () => Response.redirect("https://other.example.test/") })).rejects.toThrow();
+}));
+
+test("签名有效的过期清单也拒绝执行", () => fixture(async root => {
+  const input = await pullUpgradeInputs(root, { expiresAt: utcSecond(Date.now() - 60_000) });
+  await expect(fetchPullUpgrade({ ...input, manifest: input.target.manifest })).rejects.toMatchObject({ reason: "release_expired" });
+}));
+
+test.each([
+  { name: "许可更新期已过", reason: "license_ineligible", paidAt: "2020-01-01T00:00:00.000Z", baselineSequence: 2 },
+  { name: "重放了低于本机的发布序号", reason: "downgrade", installed: "4", baselineSequence: 2 },
+  { name: "重放安装基线的发布序号", reason: "downgrade", baselineSequence: 3 },
+  { name: "发布验签失败", reason: "release_invalid", badKey: true, baselineSequence: 2 },
+  { name: "静态包摘要不符", reason: "image_mismatch", badArtifact: true, baselineSequence: 2 },
+])("$name 时在本机升级步骤前拒绝", scenario => fixture(async root => {
+  const input = await pullUpgradeInputs(root, { paidAt: scenario.paidAt });
+  if (scenario.installed) await Bun.write(join(input.stateDir, "release-sequence"), scenario.installed + "\n");
+  const control: Omit<PullUpgradeClient, "pulse"> = {
+    claim: async () => input.lease, renew: async () => { throw new Error("不应授权执行"); },
+    finish: async () => true,
+  };
+  const report = await applyPulledUpgrade({ ...input, baselineSequence: scenario.baselineSequence, control,
+    publicKey: scenario.badKey ? "invalid key" : input.publicKey,
+    fetch: (url, init) => scenario.badArtifact && url.pathname.endsWith("/web.tar.gz")
+      ? Promise.resolve(new Response("different asset")) : input.fetch(url, init),
+    backupDestination: "fixture:backup", tls: "internal",
+    runStack: async () => { throw new Error("不应调用本机升级流程"); },
+  });
+  expect(report).toMatchObject({ status: "refused", reason: scenario.reason });
+}));
+
+test("控制面意外返回提前生效的租约时，主机仍拒绝在窗口外执行", () => fixture(async root => {
+  const input = await pullUpgradeInputs(root);
+  const lease = { ...input.lease, window: { ...input.lease.window, startsAt: utcSecond(Date.now() + 60_000) } };
+  const control: Omit<PullUpgradeClient, "pulse"> = {
+    claim: async () => lease, renew: async () => { throw new Error("不应授权执行"); },
+    finish: async () => true,
+  };
+  const result = await applyPulledUpgrade({ ...input, baselineSequence: 2, control, backupDestination: "fixture:backup", tls: "internal",
+    fetch: async () => { throw new Error("窗口外不应下载"); },
+    runStack: async () => { throw new Error("窗口外不应执行"); },
+  });
+  expect(result).toMatchObject({ status: "expired", reason: "window_closed" });
+}));
+
+test("发布源断开时上报不可用，恢复后继续拉取清单", () => fixture(async root => {
+  const input = await pullUpgradeInputs(root);
+  const checks: PullAgentCheck[] = [];
+  let wakes = 0;
+  const poll = (request: typeof input.fetch) => pollPullAgent({ ...input, fetch: request,
+    control: { pulse: async check => {
+      if (check) checks.push(check);
+      return { offer: input.lease.offer, ready: !check };
+    } },
+    trigger: async () => { wakes++; },
+  });
+  await poll(async () => { throw new TypeError("fixture network offline"); });
+  await poll(input.fetch);
+  expect(checks.map(check => check.result)).toEqual(["unavailable", "verified"]);
+  expect(wakes).toBe(2);
+}));
+
+test("下载断网后重领租约，回执遇到断网时复用已落盘回执", () => fixture(async root => {
+  const input = await pullUpgradeInputs(root);
+  let runs = 0;
+  let finishes = 0;
+  const control: Omit<PullUpgradeClient, "pulse"> = {
+    claim: async () => ({ ...input.lease, leaseId: crypto.randomUUID() }),
+    renew: async () => true,
+    finish: async () => {
+      if (++finishes === 1) throw new TypeError("receipt network offline");
+      return true;
+    },
+  };
+  const execute = (fetch: typeof input.fetch) => applyPulledUpgrade({ ...input, fetch, baselineSequence: 2,
+    control, backupDestination: "fixture:backup", tls: "internal",
+    runStack: async script => {
+      expect(script).toContain("transport='pull'");
+      runs++;
+      return { status: "rolled_back", reason: "health_failed" };
+    },
+  });
+  await expect(execute(async (url, init) => {
+    if (url.pathname.endsWith("/web.tar.gz")) throw new TypeError("artifact network offline");
+    return input.fetch(url, init);
+  })).rejects.toThrow("artifact network offline");
+  expect(runs).toBe(0);
+  await expect(execute(input.fetch)).rejects.toThrow("receipt network offline");
+  const saved = await Bun.file(join(input.stateDir, "upgrades", input.lease.offer.id, "pull-report.json")).json();
+  const report = await execute(async () => { throw new Error("补报回执无需再次拉取"); });
+  expect(report).toEqual(saved);
+  expect(report).toMatchObject({ status: "rolled_back", reason: "health_failed" });
+  expect(runs).toBe(1);
+  expect(finishes).toBe(2);
+}));

@@ -7,6 +7,9 @@ fi
 
 # 给旧版本恢复和安全收尾留出时间。宿主机也按绝对 UTC 时间限制前向操作。
 operation_end=$((window_end - 420))
+if [[ -n "${release_expires:-}" ]] && (( release_expires < operation_end )); then
+  operation_end="$release_expires"
+fi
 bounded() {
   local left
   left=$((operation_end - $(date +%s)))
@@ -80,6 +83,24 @@ if [[ -e "$active" ]]; then
 fi
 trap finish_upgrade EXIT
 
+if [[ -n "${target_sequence:-}" ]]; then
+  reason=downgrade
+  current_sequence=${baseline_sequence:-0}
+  if [[ -f "$state/release-sequence" ]]; then
+    recorded_sequence=$(cat "$state/release-sequence")
+    [[ "$recorded_sequence" =~ ^[1-9][0-9]{0,15}$ ]]
+    if (( recorded_sequence > current_sequence )); then current_sequence="$recorded_sequence"; fi
+  fi
+  (( target_sequence > current_sequence ))
+elif [[ -f "$state/release-sequence" ]]; then
+  reason=release_invalid
+  exit 1
+fi
+if [[ -n "${release_expires:-}" ]]; then
+  reason=release_expired
+  (( $(date +%s) < release_expires ))
+fi
+reason=source_mismatch
 [[ "$(dpkg --print-architecture)" == "$architecture" ]]
 [[ "$(cat "$state/order")" == "$order_id" ]]
 grep -Fxq "SELF_HOST_LICENSE_ID=$license_id" "$state/server.env"
@@ -131,7 +152,9 @@ compose stop server surrealdb </dev/null >/dev/null 2>&1
 # RocksDB 的 CURRENT 须指向快照中的 manifest。停服窗口贯穿快照和切换。
 rocks_manifest=$(cat "$state/rocksdb/CURRENT")
 [[ "$rocks_manifest" =~ ^MANIFEST-[0-9]+$ && -s "$state/rocksdb/$rocks_manifest" ]]
-bounded tar -C "$state" -cf "$work/snapshot.tar" rocksdb config Caddyfile compose.json server.env livekit.yaml turnserver.conf image-ids.json evidence web
+snapshot=(rocksdb config Caddyfile compose.json server.env livekit.yaml turnserver.conf image-ids.json evidence web)
+if [[ -f "$state/release-sequence" ]]; then snapshot+=(release-sequence); fi
+bounded tar -C "$state" -cf "$work/snapshot.tar" "${snapshot[@]}"
 bounded tar -C "$state" -df "$work/snapshot.tar" >/dev/null
 bounded openssl cms -encrypt -binary -aes256 -in "$work/snapshot.tar" -out "$work/snapshot.tar.cms" -outform DER "$state/backup-recipient.pem"
 bounded openssl cms -cmsout -inform DER -in "$work/snapshot.tar.cms" -noout >/dev/null
@@ -172,5 +195,9 @@ until [[ -f "$probe/verified" && "$(cat "$probe/verified")" == "$upgrade_id" ]];
   (( $(date +%s) < operation_end )) || exit 1
   sleep 2
 done
+if [[ -n "${target_sequence:-}" ]]; then
+  printf '%s\n' "$target_sequence" > "$state/release-sequence.tmp"
+  mv -T "$state/release-sequence.tmp" "$state/release-sequence"
+fi
 status=upgraded reason=""
 rm -f -- "$artifact_dir/"{web.tar.gz,server.tar,surrealdb.tar,caddy.tar,livekit.tar,turn.tar}
