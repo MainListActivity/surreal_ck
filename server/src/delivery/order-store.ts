@@ -168,10 +168,13 @@ export class DeliveryOrderStore {
   }
 
   async bind(order: Order, account: string, country: string) {
+    if (order.payment_status !== "paid") return;
     if (order.account === account) return order;
-    if (order.account || order.state !== "paid" || order.payment_status !== "paid") return;
+    if (order.account || order.state !== "paid") return;
     const updated = await this.change(order, { account, billing_country: country, legal_set: billingLegalSet(country) }, "claimed");
-    return updated ?? await this.readForAccount(order.provider_order_id, account);
+    if (updated) return updated;
+    const current = await this.readForAccount(order.provider_order_id, account);
+    return current?.payment_status === "paid" ? current : undefined;
   }
 
   async configure(order: Order, cloud: Cloud) {
