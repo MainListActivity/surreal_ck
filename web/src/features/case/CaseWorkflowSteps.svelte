@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { caseWorkflowCatalog } from "../../lib/i18n/case-workflow";
   import type { CaseStep, CaseStepAction, CaseStepKey } from "../../lib/case-workflow";
 
   /**
@@ -34,7 +35,7 @@
             <strong>{step.title}</strong>
             <span class="step-metric">{step.metric}</span>
           </span>
-          {#if step.state === "current"}<span class="current-tag">进行中</span>{/if}
+          {#if step.state === "current"}<span class="current-tag">{$caseWorkflowCatalog.messages.current}</span>{/if}
         </button>
       {:else}
         <span class="step-index" aria-hidden="true">{step.state === "done" ? "✓" : index + 1}</span>
@@ -46,7 +47,7 @@
         <div class="step-actions">
           <button type="button" class={step.state === "current" ? "step-btn primary" : "step-btn"}
             disabled={disabled(step.primary.action)}
-            title={disabled(step.primary.action) ? "需要管理员权限" : undefined}
+            title={disabled(step.primary.action) ? $caseWorkflowCatalog.messages.adminRequired : undefined}
             onclick={() => onaction?.(step.primary.action)}>{step.primary.label}</button>
           {#if step.secondary}
             {@const secondary = step.secondary}
