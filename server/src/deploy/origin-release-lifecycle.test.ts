@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { HEALTH_CLOCK_STUB, type TrialCompat, writeTrialTree } from "./origin-release-fixtures";
+import { HEALTH_CLOCK_STUB, type TrialCompat, workerExited, writeTrialTree } from "./origin-release-fixtures";
 
 /**
  * origin-release.sh 脚本级生命周期测试（真实 --launch / --status / --log / --recover
@@ -248,8 +248,8 @@ async function waitUntil<T>(probe: () => T | null | undefined | false, label: st
 async function waitTerminal(h: Harness, id: string): Promise<Record<string, string>> {
   return waitUntil(() => {
     const s = status(h, id);
-    return TERMINAL.includes(s.state ?? "") ? s : null;
-  }, `terminal state of ${id}`);
+    return TERMINAL.includes(s.state ?? "") && workerExited(s.worker_pid) ? s : null;
+  }, `terminal state and worker exit of ${id}`);
 }
 
 function gateCalls(h: Harness): string[] {

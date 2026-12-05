@@ -28,8 +28,13 @@ function vars(values: Record<string, string>): string {
   return Object.entries(values).map(([key, value]) => `${key}=${quoteShell(value)}`).join("\n");
 }
 
-export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release">): string {
-  return vars({ order_id: d.orderId, binding: deploymentBinding(d), region: d.plan.region });
+export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release" | "identity">): string {
+  return vars({
+    order_id: d.orderId,
+    binding: deploymentBinding(d),
+    region: d.plan.region,
+    generate_hook_secret: d.identity.hookSecret ? "0" : "1",
+  });
 }
 
 function serverEnv(d: Deployment): string {

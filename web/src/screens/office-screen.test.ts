@@ -61,6 +61,15 @@ test("办公室已加载的分支不含硬编码中文；活动标题翻译状�
   }, officeEn)).toBe("Task — In progress: 整理债权");
 });
 
+test("花名册姓名可以换行，角色徽标不收缩也不截断", () => {
+  const source = readFileSync(new URL("./OfficeScreen.svelte", import.meta.url), "utf8");
+  const role = source.match(/\.role\s*\{([^}]+)\}/u)?.[1] ?? "";
+  expect(role).toContain("flex-shrink: 0;");
+  expect(role).toContain("white-space: nowrap;");
+  expect(role).not.toContain("ellipsis");
+  expect(source).toMatch(/\.employee-main strong\s*\{[^}]*overflow-wrap: anywhere;/u);
+});
+
 test("持久化的办公室进度及风险标题和导入默认名称跟随英文", () => {
   expect(officeGeneratedText("office_message:pm_accept_fixture", "已承接任务「整理债权」，完成条件：交付结果报告。", officeEn))
     .toBe("Accepted task “整理债权”.");

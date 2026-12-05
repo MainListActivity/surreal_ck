@@ -46,10 +46,6 @@ export async function deliver(input: {
     cloud: input.cloud, licenseIssuer: input.licenseIssuer,
   });
   const { plan, release } = bundle;
-  const identity = await input.identity.resolve({ orderId, issuer: release.oidc.issuer });
-  if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
-  const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
-
   const orderDir = dirname(order.revokedPath);
   const progressPath = join(orderDir, "progress.json");
   const progressFile = Bun.file(progressPath);
@@ -63,6 +59,10 @@ export async function deliver(input: {
   if (preflight.status !== "ready") throw new DeliveryError(`主机未通过预检。${preflight.reason}`);
   if (preflight.arch !== release.architecture) throw new DeliveryError("主机 CPU 架构与发布包不一致。");
   await checkpoint("preflight");
+
+  const identity = await input.identity.resolve({ orderId, appDomain: release.appDomain, ...release.oidc });
+  if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
+  const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
 
   const common = await script("host-common.sh");
   const host = await runSsh({
