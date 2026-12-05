@@ -1,4 +1,5 @@
 import type { GridFieldType } from "@surreal-ck/shared/field-schema";
+import { officeZh, type OfficeMessages } from "./i18n/office.zh";
 
 export type CsvImportFieldType = Extract<GridFieldType, "text" | "number" | "decimal" | "date">;
 
@@ -31,7 +32,11 @@ const MONEY_HEADER = /(金额|价款|价格|费用|余额|收入|支出|成本|�
 const CURRENCY_MARK = /[￥¥$€£]/;
 const NUMBER_LITERAL = /^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/;
 
-export function parseCsvImport(source: string, fileName: string): ParsedCsvImport {
+export function parseCsvImport(
+  source: string,
+  fileName: string,
+  naming: OfficeMessages["importNaming"] = officeZh.importNaming,
+): ParsedCsvImport {
   const rows = parseCsvRows(source.charCodeAt(0) === 0xfeff ? source.slice(1) : source);
   if (rows.length === 0 || rows[0]!.every((cell) => cell.trim() === "")) {
     throw new Error("CSV 缺少表头");
@@ -40,7 +45,7 @@ export function parseCsvImport(source: string, fileName: string): ParsedCsvImpor
   const header = rows[0]!;
   const dataRows = rows.slice(1).map((row) => normalizeRowWidth(row, header.length));
   const fields = header.map((label, sourceIndex): CsvImportField => {
-    const finalLabel = label.trim() || `字段 ${sourceIndex + 1}`;
+    const finalLabel = label.trim() || naming.field(sourceIndex + 1);
     const values = dataRows.map((row) => row[sourceIndex] ?? "");
     return {
       key: `field_${sourceIndex + 1}`,
@@ -50,7 +55,7 @@ export function parseCsvImport(source: string, fileName: string): ParsedCsvImpor
     };
   });
 
-  const workbookName = fileName.replace(/\.csv$/i, "").trim() || "导入的工作簿";
+  const workbookName = fileName.replace(/\.csv$/i, "").trim() || naming.workbook;
   return {
     fileName,
     workbookName,

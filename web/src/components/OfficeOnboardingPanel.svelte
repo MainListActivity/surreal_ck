@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { officeCatalog, officeError } from "../lib/i18n/office";
   import { onDestroy } from "svelte";
   import { CircleAlert, FileSpreadsheet, Rocket, SkipForward, UserPlus } from "@lucide/svelte";
   import CsvImportDialog from "./CsvImportDialog.svelte";
@@ -20,7 +21,6 @@
     resolveImport,
     saveOnboardingGoal,
     submitBootstrap,
-    STALL_CAUSE_LABELS,
     type ApiLike,
     type OnboardingState,
     type StallDiagnosis,
@@ -69,7 +69,7 @@
       onboard = await loadOnboardingState(conn);
       if (onboard.meta?.goal && !goalDraft) goalDraft = onboard.meta.goal;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = officeError($officeCatalog.language, copy.setupLoadFailed, cause);
     }
   }
 
@@ -112,7 +112,7 @@
         elapsedMs: Date.now() - since,
       });
     } catch {
-      stall = { cause: "database", detail: "无法读取运行时状态（连接异常）" };
+      stall = { cause: "database", detail: copy.statusUnavailable };
     }
   }
 
@@ -122,7 +122,7 @@
     try {
       await action();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = officeError($officeCatalog.language, copy.setupSaveFailed, cause);
     } finally {
       busy = false;
       await refresh();
@@ -132,7 +132,7 @@
   const saveGoal = () =>
     run(async () => {
       if (!goalDraft.trim()) {
-        error = "请先填写办公室目标";
+        error = copy.goalRequired;
         return;
       }
       await saveOnboardingGoal(conn, goalDraft);
@@ -146,19 +146,21 @@
     input.value = "";
     if (!file) return;
     if (!/\.(?:csv|xls|xlsx)$/iu.test(file.name)) {
-      importNotice = "请选择 .csv、.xls 或 .xlsx 文件";
+      importNotice = copy.fileType;
       return;
     }
     importNotice = null;
     try {
       if (/\.(?:xlsx|xls)$/iu.test(file.name)) {
-        xlsxImport = await createXlsxParseTask(file).promise;
+        xlsxImport = await createXlsxParseTask(file, undefined, $officeCatalog.language).promise;
         return;
       }
-      csvImport = parseCsvImport(new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()), file.name);
+      csvImport = parseCsvImport(
+        new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer()), file.name, copy.importNaming,
+      );
     } catch (cause) {
       if (cause instanceof Error && cause.name === "AbortError") return;
-      importNotice = `解析失败：${cause instanceof Error ? cause.message : String(cause)}`;
+      importNotice = officeError($officeCatalog.language, copy.parseFailed, cause);
       await resolveImport(conn, "failed");
       await refresh();
     }
@@ -176,10 +178,10 @@
     const status = rows[0]?.status;
     if (status === "completed" || status === "partial_failure") {
       await resolveImport(conn, "imported");
-      importNotice = status === "partial_failure" ? "导入部分成功，失败行可稍后重导" : "导入完成";
+      importNotice = status === "partial_failure" ? copy.partialImport : copy.importComplete;
     } else if (status === "failed" || status === "outcome_unknown") {
       await resolveImport(conn, "failed");
-      importNotice = "导入未完成，可重新选择文件或直接跳过";
+      importNotice = copy.importIncomplete;
     }
     await refresh();
   }
@@ -189,8 +191,8 @@
       const outcome = await submitBootstrap(officeApi, slug);
       if (!outcome.ok) {
         error = outcome.missing?.length
-          ? `${outcome.message}（回到上一步补齐后再试）`
-          : outcome.message;
+          ? copy.withHint(officeError($officeCatalog.language, copy.launchFailed, outcome.message), copy.prerequisitesMissing)
+          : officeError($officeCatalog.language, copy.launchFailed, outcome.message);
         return;
       }
       bootstrappedAt = Date.now();
@@ -199,14 +201,14 @@
 
   const hireAnalyst = () =>
     run(async () => {
-      const outcome = await provisionOfficeEmployee(officeApi, slug, "data-analyst", "数据分析师");
-      if (!outcome.ok) error = outcome.message;
+      const outcome = await provisionOfficeEmployee(officeApi, slug, "data-analyst", copy.analyst);
+      if (!outcome.ok) error = officeError($officeCatalog.language, copy.hireFailed, outcome.message);
     });
 
   const assignAnalysis = () =>
     run(async () => {
       if (!analystId || !analysisGoal.trim() || !analysisTable.trim()) {
-        error = "需要分析目标与数据表名";
+        error = copy.analysisRequired;
         return;
       }
       const taskId = await createAssignedTask(conn, {
@@ -215,44 +217,46 @@
         brief: { analysis: { table: analysisTable.trim() } },
       });
       const dispatched = await dispatchTask(officeApi, slug, taskId);
-      if (!dispatched.ok) error = dispatched.message ?? "派发失败";
+      if (!dispatched.ok) error = officeError($officeCatalog.language, copy.dispatchFailed, dispatched.message);
       analysisGoal = "";
       analysisTable = "";
     });
 
   onDestroy(() => undefined);
+
+  const copy = $derived($officeCatalog.messages);
 </script>
 
 {#if showOnboarding}
   <section class="onboarding" data-testid="office-onboarding">
     <header>
       <Rocket size={16} />
-      <strong>办公室引导</strong>
+      <strong>{copy.setup}</strong>
       <span class="step">
-        {#if phase === "meta"}1/3 目标{:else if phase === "import"}2/3 数据导入{:else}3/3 启动{/if}
+        {#if phase === "meta"}{copy.setupGoal}{:else if phase === "import"}{copy.setupImport}{:else}{copy.setupLaunch}{/if}
       </span>
     </header>
 
     {#if phase === "meta"}
       <label class="field">
-        <span>办公室目标（保存后登记你为第一位联系人）</span>
-        <input bind:value={goalDraft} placeholder="例如：按月梳理债权风险清单" disabled={busy} />
+        <span>{copy.goalLabel}</span>
+        <input bind:value={goalDraft} placeholder={copy.goalPlaceholder} disabled={busy} />
       </label>
       <button type="button" class="primary" disabled={busy || !goalDraft.trim()} onclick={() => void saveGoal()}>
-        保存目标
+        {copy.saveGoal}
       </button>
     {:else if phase === "import"}
-      <p class="hint">可先导入现有 Excel/CSV 数据，也可以直接跳过。</p>
+      <p class="hint">{copy.importHint}</p>
       {#if onboard?.meta?.importState === "failed"}
-        <p class="warn"><CircleAlert size={14} /> 上次导入失败，可重试或跳过。</p>
+        <p class="warn"><CircleAlert size={14} /> {copy.previousImportFailed}</p>
       {/if}
       {#if importNotice}<p class="hint">{importNotice}</p>{/if}
       <div class="actions">
         <button type="button" disabled={busy} onclick={() => fileInput?.click()}>
-          <FileSpreadsheet size={14} /> 选择文件导入
+          <FileSpreadsheet size={14} /> {copy.chooseFile}
         </button>
         <button type="button" disabled={busy} onclick={() => void skipImport()}>
-          <SkipForward size={14} /> 跳过导入
+          <SkipForward size={14} /> {copy.skipImport}
         </button>
       </div>
       <input
@@ -263,9 +267,9 @@
         onchange={(event) => void pickImportFile(event)}
       />
     {:else}
-      <p class="hint">目标与导入决议已就绪。启动后项目经理会承接初始任务并产出首份报告。</p>
+      <p class="hint">{copy.launchHint}</p>
       <button type="button" class="primary" disabled={busy} onclick={() => void submitOffice()}>
-        <Rocket size={14} /> 启动办公室
+        <Rocket size={14} /> {copy.launch}
       </button>
     {/if}
 
@@ -275,27 +279,29 @@
 
 {#if isAdmin && phase === "active" && !hasReport && stall}
   <p class="error stall" data-testid="onboarding-stall">
-    等待超时——疑似{STALL_CAUSE_LABELS[stall.cause]}问题：{stall.detail}
+    {$officeCatalog.language === "zh"
+      ? copy.withDetail(copy.stallHint(copy.stallCause[stall.cause]), stall.detail)
+      : copy.stallHint(copy.stallCause[stall.cause])}
   </p>
 {/if}
 
 {#if isAdmin && phase === "active" && hasReport}
   <section class="onboarding analyst" data-testid="analyst-continuation">
-    <header><UserPlus size={16} /><strong>继续建设</strong></header>
+    <header><UserPlus size={16} /><strong>{copy.expandOffice}</strong></header>
     {#if !analystId}
       <button type="button" disabled={busy} onclick={() => void hireAnalyst()}>
-        <UserPlus size={14} /> 开岗数据分析师
+        <UserPlus size={14} /> {copy.hireAnalyst}
       </button>
     {:else}
       <div class="fields">
-        <input bind:value={analysisGoal} placeholder="分析任务目标" disabled={busy} />
-        <input bind:value={analysisTable} placeholder="数据表名（如 ent_债权清单）" disabled={busy} />
+        <input bind:value={analysisGoal} placeholder={copy.analysisGoal} disabled={busy} />
+        <input bind:value={analysisTable} placeholder={copy.analysisTable} disabled={busy} />
         <button
           type="button"
           class="primary"
           disabled={busy || !analysisGoal.trim() || !analysisTable.trim()}
           onclick={() => void assignAnalysis()}
-        >派发分析任务</button>
+        >{copy.dispatchAnalysis}</button>
       </div>
     {/if}
     {#if error}<p class="error">{error}</p>{/if}

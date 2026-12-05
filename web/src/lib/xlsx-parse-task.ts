@@ -1,4 +1,5 @@
 import type { ParsedXlsxImport } from "./xlsx-import";
+import type { Locale } from "./i18n/locale";
 
 export type XlsxParserWorker = {
   onmessage: ((event: MessageEvent) => void) | null;
@@ -15,6 +16,7 @@ export type XlsxFileLike = {
 export function createXlsxParseTask(
   file: XlsxFileLike,
   createWorker: () => XlsxParserWorker = defaultWorker,
+  language?: Locale,
 ): { promise: Promise<ParsedXlsxImport>; cancel: () => void } {
   const worker = createWorker();
   let settled = false;
@@ -40,7 +42,7 @@ export function createXlsxParseTask(
     };
     void file.arrayBuffer().then((data) => {
       if (settled) return;
-      worker.postMessage({ data, fileName: file.name }, [data]);
+      worker.postMessage({ data, fileName: file.name, ...(language ? { language } : {}) }, [data]);
     }, (cause) => {
       if (settled) return;
       settled = true;
