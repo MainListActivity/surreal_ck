@@ -203,6 +203,10 @@ async function runUpgrade(options: Options, lease: UpgradeLease, signal: AbortSi
   const previous = await readPrivate(reportPath);
   if (previous) return upgradeReport.parse(JSON.parse(previous.toString()));
   const resultPath = join(dir, "outcome.json");
+  const socketPath = join(dir, "agent-socket");
+  const publicKeyPath = join(dir, "id_ed25519.pub");
+  const publicKeyBlob = lease.offer.access.key;
+  const removeIdentity = (agentSocket: string) => removeOrderIdentity({ target: { agentSocket, publicKeyPath }, publicKeyBlob });
   const audit: SshAudit[] = [];
   let order: Order | undefined;
   let outcome: UpgradeOutcome = { status: "expired", reason: "window_closed" };
@@ -213,12 +217,15 @@ async function runUpgrade(options: Options, lease: UpgradeLease, signal: AbortSi
     if (config.plan.orderId !== lease.orderId) throw new DeliveryError("升级输入不属于本单。");
     if (inMaintenanceWindow(lease.window, Date.now()) && await readPrivate(join(dir, "ssh-key.enc"))) {
       const key = await files.sshKey();
-      if (key.publicKey.split(" ")[1] !== lease.offer.access.key) throw new DeliveryError("升级公钥与客户确认记录不一致。");
+      if (key.publicKey.split(" ")[1] !== publicKeyBlob) throw new DeliveryError("升级公钥与客户确认记录不一致。");
       const agentSocket = await orderAgent(options.agentSocket);
-      const publicKeyPath = join(dir, "id_ed25519.pub");
+      const priorSocket = (await readPrivate(socketPath))?.toString();
+      if (priorSocket && priorSocket !== agentSocket) await removeIdentity(priorSocket);
+      // 先记住 agent，进程异常退出且窗口到期后仍可按公钥清除本地身份。
+      await atomicFile(socketPath, agentSocket);
       order = { target: { ...parseEndpoint(config.host, lease.offer.access.user, 22), agentSocket,
         publicKeyPath, knownHostsPath: join(dir, "known_hosts") },
-        publicKey: key.publicKey, publicKeyBlob: lease.offer.access.key, revokedPath: join(dir, "revoked") };
+        publicKey: key.publicKey, publicKeyBlob, revokedPath: join(dir, "revoked") };
       await addOrderKey(agentSocket, lease.orderId, key.privateKey);
     }
     if (recovered) outcome = upgradeOutcome.parse(JSON.parse(recovered.toString()));
@@ -237,10 +244,9 @@ async function runUpgrade(options: Options, lease: UpgradeLease, signal: AbortSi
         if (access) cleanup = { ...cleanup, ...access };
       }
       try {
-        if (order) {
-          if (cleanup.publicKeyRemoved) await finishRevocation(order);
-          else await removeOrderIdentity(order);
-        }
+        const agentSocket = (await readPrivate(socketPath))?.toString();
+        if (order && cleanup.publicKeyRemoved) await finishRevocation(order);
+        else if (agentSocket) await removeIdentity(agentSocket);
         await files.eraseSsh();
         cleanup.localKeyErased = true;
       } catch {

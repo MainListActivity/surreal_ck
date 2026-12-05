@@ -156,7 +156,10 @@ export async function finishRevocation(order: Order): Promise<void> {
   await removeOrderIdentity(order);
 }
 
-export async function removeOrderIdentity(order: Order): Promise<void> {
+export async function removeOrderIdentity(order: {
+  target: Pick<SshTarget, "agentSocket" | "publicKeyPath">;
+  publicKeyBlob: string;
+}): Promise<void> {
   const env = { ...process.env, SSH_AUTH_SOCK: order.target.agentSocket };
   const remove = Bun.spawnSync(["ssh-add", "-d", order.target.publicKeyPath], { env, stdout: "ignore", stderr: "ignore" });
   if (remove.success) return;

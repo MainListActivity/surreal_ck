@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type UpgradeLease, type UpgradeReport } from "@surreal-ck/shared/delivery-upgrade";
 import { writeHostInputs } from "../acceptance/delivery-dry-run-host";
 import { writeUpgradeInputs } from "../acceptance/delivery-upgrade-fixture";
-import { orderPublicKey } from "./agent";
+import { addOrderKey, orderPublicKey } from "./agent";
 import { orderId, output } from "./cloud/fixtures";
 import { CloudOrderFiles } from "./cloud/local";
 import { generateLicenseKey, LicenseIssuer } from "./license";
@@ -14,7 +14,7 @@ import { prepareUpgrade, upgradeWorker } from "./upgrade";
 
 const isoSecond = (at: number) => new Date(Math.floor(at / 1_000) * 1_000).toISOString().replace(".000Z", "Z");
 
-async function scenario(fault: "license" | "signature" | "digest" | "archive" | "cleanup") {
+async function scenario(fault: "license" | "signature" | "digest" | "archive" | "cleanup" | "expired") {
   const root = await mkdtemp("/tmp/sck-upgrade-test-");
   const socket = join(root, "agent");
   const agent = Bun.spawn(["ssh-agent", "-D", "-a", socket], { stdout: "ignore", stderr: "ignore" });
@@ -47,10 +47,17 @@ async function scenario(fault: "license" | "signature" | "digest" | "archive" | 
     }
     if (fault === "archive") await writeFile(join(dir, "web.tar.gz"), "incorrect web bytes");
     const now = Date.now();
+    const files = new CloudOrderFiles(join(root, "upgrades", id), orderId);
+    const keyDir = await files.directory();
+    const expired = fault === "expired";
+    if (expired) {
+      await writeFile(join(keyDir, "agent-socket"), socket, { mode: 0o600 });
+      await addOrderKey(socket, orderId, (await files.sshKey()).privateKey);
+    }
     const lease: UpgradeLease = {
       orderId, leaseId: crypto.randomUUID(), offer: { id, release, manifest, appDomain, access },
-      window: { startsAt: isoSecond(now - 60_000), endsAt: isoSecond(now + 1_200_000) },
-      execute: true, confirmed: true,
+      window: { startsAt: isoSecond(now - 60_000), endsAt: isoSecond(expired ? now - 1_000 : now + 1_200_000) },
+      execute: !expired, confirmed: true,
     };
     const events: string[] = [];
     const execute: typeof executeSsh = async args => {
@@ -77,8 +84,6 @@ async function scenario(fault: "license" | "signature" | "digest" | "archive" | 
       },
     });
     expect(await run(orderId)).toBeTrue();
-    const files = new CloudOrderFiles(join(root, "upgrades", id), orderId);
-    const keyDir = await files.directory();
     expect(await Bun.file(join(keyDir, "ssh.key")).exists()).toBeFalse();
     expect(await Bun.file(join(keyDir, "ssh-key.enc")).exists()).toBeFalse();
     expect(Bun.spawnSync(["ssh-add", "-l"], { env: { PATH: process.env.PATH, SSH_AUTH_SOCK: socket }, stderr: "ignore" }).exitCode).toBe(1);
@@ -121,5 +126,12 @@ test("公钥回读失败仍记录端口关闭并销毁本地身份", async () =>
   expect(await scenario("cleanup")).toMatchObject({
     report: { status: "refused", cleanup: { publicKeyRemoved: false, port22Closed: true, localKeyErased: true } },
     events: ["stage-images", "remove-key", "close-22"],
+  });
+});
+
+test("窗口到期后回收上次运行遗留的 agent 身份，跳过 SSH", async () => {
+  expect(await scenario("expired")).toMatchObject({
+    report: { status: "expired", reason: "window_closed", cleanup: { localKeyErased: true } },
+    events: [],
   });
 });

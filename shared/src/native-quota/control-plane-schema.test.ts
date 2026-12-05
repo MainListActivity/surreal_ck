@@ -113,6 +113,8 @@ describe("_system native quota control-plane schema", () => {
       60,
       // 061：私有云许可证续费绑定、签发和 CNY 提醒。
       61,
+      // 062：客户确认的维护窗口与升级租约。
+      62,
     ]);
   });
 
