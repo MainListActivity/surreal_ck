@@ -171,11 +171,14 @@ async function perform(options: Options, lease: DeliveryLease, signal: AbortSign
 }
 
 export function cloudWorker(options: Options) {
-  return async (claim?: Parameters<Options["control"]["claim"]>[0], shutdown?: AbortSignal): Promise<boolean> => {
+  return async (
+    claim?: Parameters<Options["control"]["claim"]>[0], shutdown?: AbortSignal, onClaimed?: () => void,
+  ): Promise<boolean> => {
     shutdown?.throwIfAborted();
     const next = await options.control.claim(claim);
     if (!next) return false;
     const lease = json(deliveryLease, next);
+    onClaimed?.();
     const abort = new AbortController();
     const signal = shutdown ? AbortSignal.any([abort.signal, shutdown]) : abort.signal;
     let renewing: Promise<void> | undefined;

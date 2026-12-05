@@ -117,7 +117,7 @@ async function main() {
   process.on("SIGINT", shutdown);
   try {
     await runDeliveryLoop({
-      runStage: signal => run(claim, signal), sweep: signal => vault.sweep(control, signal),
+      runStage: (signal, onClaimed) => run(claim, signal, onClaimed), sweep: signal => vault.sweep(control, signal),
       stop: draining.signal, abortStage: abortStage.signal,
       onStageError: () => console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。"),
       onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),
