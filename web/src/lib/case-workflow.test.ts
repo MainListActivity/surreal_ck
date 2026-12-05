@@ -2,6 +2,7 @@ import { DateTime } from "surrealdb";
 import { expect, test } from "bun:test";
 import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
 import { caseActionTarget, casePagePath, caseWorkflowSteps, parseCaseStep, resolveCaseStep, type CaseWorkflowDetails } from "./case-workflow";
+import { caseWorkflowEn } from "./i18n/case-workflow.en";
 
 const empty: CreditorCaseProgress = {
   publishedAnnouncements: 0,
@@ -15,6 +16,18 @@ const empty: CreditorCaseProgress = {
   openRosterMeetingCount: 0,
   latestOpenMeeting: null,
 };
+
+test("英文首页案件步骤翻译标题、计数、操作和提示，不改变步骤状态", () => {
+  const progress = { ...empty, rosterSize: 1, externalSubmitted: 2, needsInfo: 1 };
+  const steps = caseWorkflowSteps(progress, undefined, caseWorkflowEn);
+  expect(steps.map(({ key, state }) => [key, state])).toEqual(
+    caseWorkflowSteps(progress).map(({ key, state }) => [key, state]),
+  );
+  expect(steps[0]).toMatchObject({ title: "Import creditor roster", metric: "1 creditor", primary: { label: "Import more" } });
+  expect(steps[1]?.hint).toContain("Publish the case and filing notice");
+  expect(steps[2]?.metric).toBe("2 submitted · 1 need more information");
+  expect(steps[3]?.secondary?.label).toBe("Recalculate interest");
+});
 
 test("空案件只把第一步标为当前，其余待办", () => {
   const steps = caseWorkflowSteps(empty);

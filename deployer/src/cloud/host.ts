@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { isMainlandRegion, type DeliveryLease } from "@surreal-ck/shared/delivery-order";
 import { addOrderKey, orderAgent } from "../agent";
+import { atomicFile } from "../atomic-file";
 import { preProvisionedIdentity } from "../identity";
 import { deliver } from "../install";
 import type { LicenseIssuer } from "../license";
 import { finishRevocation, isRevoked, parseEndpoint, type Order } from "../order";
 import { quoteShell, runSsh, type executeSsh, type SshAudit } from "../ssh";
-import { atomicFile, CloudOrderFiles, readPrivate } from "./local";
+import { CloudOrderFiles, readPrivate } from "./local";
 import { apiFailure, type CloudSession } from "./types";
 import type { ProvisionedCloud } from "./tofu";
 
@@ -115,7 +116,7 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
           try {
             await withAudit(input.files, "revoke", async audit => runSsh({
               target: order.target, step: "revoke-order-key", audit, signal: input.signal,
-              script: "set -- " + quoteShell(order.publicKeyBlob) + " " + quoteShell(input.files.orderId) + "\n" + await script.text(),
+                script: "set -- " + quoteShell(order.publicKeyBlob) + " " + quoteShell(input.files.orderId) + "\n" + await script.text(),
               parse: output => output === "SCK_ORDER_KEY_REVOKED_V1\n" ? true : undefined,
             }, options.execute));
           } catch (error) {

@@ -1,8 +1,9 @@
-import { createCipheriv, createDecipheriv, generateKeyPairSync, createPrivateKey, randomBytes, randomUUID, type KeyObject } from "node:crypto";
-import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { createCipheriv, createDecipheriv, generateKeyPairSync, createPrivateKey, randomBytes, type KeyObject } from "node:crypto";
+import { lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { paddleTransactionId } from "@surreal-ck/shared/delivery-order";
 import { orderPublicKey } from "../agent";
+import { atomicFile } from "../atomic-file";
 import { apiFailure } from "./types";
 
 function missing(error: unknown): boolean {
@@ -14,16 +15,6 @@ export async function privateDirectory(path: string) {
   const stat = await lstat(path);
   if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0) apiFailure();
   return path;
-}
-
-export async function atomicFile(path: string, data: string | Uint8Array) {
-  const temporary = path + "." + randomUUID();
-  try {
-    await writeFile(temporary, data, { mode: 0o600, flag: "wx", flush: true });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
 }
 
 export async function readPrivate(path: string) {

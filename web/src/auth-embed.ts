@@ -1,5 +1,4 @@
 import { isAuthenticated, login } from "./lib/auth";
-import { localeTag } from "./lib/i18n/locale";
 import { shellCatalog } from "./lib/i18n/shell";
 import {
   isFramed,
@@ -12,8 +11,7 @@ const returnTo = sanitizeReturnTo(
 );
 
 const status = document.querySelector('[role="status"]');
-shellCatalog.subscribe(({ language, messages }) => {
-  document.documentElement.lang = localeTag(language);
+shellCatalog.subscribe(({ messages }) => {
   document.title = messages.embedTitle;
   status?.setAttribute("aria-label", messages.embedRedirect);
 });

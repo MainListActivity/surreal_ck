@@ -2,11 +2,9 @@
 
 本包提供自带服务器通道的订单密钥、主机预检和授权清理。SSH 只连接订单登记的地址和主机公钥，只使用订单对应的 Ed25519 身份。私钥由独立 OpenSSH agent 在内存中保管一小时，订单目录只保存 SSH 端点、主机公钥、公钥和吊销状态。[OpenSSH 客户端手册](https://man.openbsd.org/ssh_config) · [SSH Agent 协议](https://www.rfc-editor.org/rfc/rfc9987.html)
 
-Paddle 私有云订单安装时通过交付控制面核验付款，并从交付服务的私有目录装入签发的许可证。密钥准备、单独签发和轮换见[私有云许可证签发手册](../docs/runbooks/self-host-license-issuance.md)。
-
 ## 首批云交付
 
-`pnpm --filter deployer cloud-worker` 启动独立交付进程。它在本机监听凭证上传，通过 `/internal/delivery` 领取和续领订单租约。浏览器从订单向导取得公开授权材料，向交付进程直传 age 密文。预检生成绑定规格、镜像、地域、入站规则和模块摘要的计划，控制面收到客户同意后才发放开通租约。`--once` 只处理一个租约，`--preflight-only` 只领取预检。
+`pnpm --filter deployer cloud-worker` 启动独立交付进程。它在本机监听凭证上传，通过 `/internal/delivery` 领取和续领订单租约。浏览器从订单向导取得公开授权材料，向交付进程直传 age 密文。预检生成绑定规格、镜像、地域、入站规则和模块摘要的计划，控制面收到客户同意后才发放开通租约。`--once` 只处理一个租约，`--preflight-only` 只领取预检。主机安装见[交付服务手册](../docs/runbooks/self-host-delivery-service.md)。
 
 服务使用独立操作系统用户、私有目录和专用 `ssh-agent`。运行服务需要 Bun、OpenSSH 和 OpenTofu。启用 AWS 需要 AWS CLI v2，启用 GCP 需要带公司 ADC 的 gcloud CLI，启用阿里云需要 ossutil v2。Azure 直接使用 Entra ID 和 ARM API。
 
@@ -14,16 +12,18 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 | --- | --- |
 | `DELIVERY_STATE_DIR` | 交付服务专用绝对路径，目录权限 0700。每单 OpenTofu state 和 plan 使用各自密钥加密，凭证和 SSH 数据密钥按单存放。许可证签发私钥亦保存在此服务目录。 |
 | `DELIVERY_CONTROL_URL`、`DELIVERY_CONTROL_TOKEN` | 公司 Bun 控制面地址与服务令牌。Bun 配置令牌的 SHA-256 摘要。 |
-| `DELIVERY_ALLOWED_ORIGIN`、`DELIVERY_UPLOAD_PORT` | 向导页面的 HTTPS origin 与本机凭证接收端口，默认 8788。通过 HTTPS 反代公开凭证接收路径。 |
+| `DELIVERY_UPLOAD_PORT` | 本机凭证接收端口，默认 8788。通过 HTTPS 反代公开凭证接收路径，CORS 仅允许 `https://l.maplayer.top`。 |
 | `DELIVERY_SSH_CIDR` | 生产固定出口 IPv4 的 `/32`。云模块生成一条临时 TCP 22 规则。 |
 | `DELIVERY_CLOUD_AUTHORIZATION` | 与公司 Bun 相同的公开 JSON 配置，按云启用。AWS 的模板地址应指向本版本的 [CloudFormation 模板](authorization/aws-cloudformation.json)。 |
 | 公司云身份 | AWS 使用配置对应的 IAM role 会话。GCP ADC 使用获准模拟客户服务账号的公司身份。Azure 的 `DELIVERY_AZURE_CLIENT_SECRET` 和阿里云的公司 RAM 访问材料由交付进程私下装配。 |
 
 AWS 与阿里云使用按订单命名的角色和 External ID。GCP 使用本单专用且已启用结算的项目。Azure 由客户预先注册 `Microsoft.Compute`、`Microsoft.Network`、`Microsoft.Storage`，授权脚本创建本单专用资源组及作用域受限的两个自定义角色。预检分别使用 AWS IAM 模拟、GCP `testIamPermissions`、Azure 有效 RBAC 权限和阿里云 RAM 策略逐项核对。配额和可用区探测使用只读接口。运行时容量变化和组织策略由云平台在开通时校验。
 
-开通输出包括固定 IP、SSH 用户、实例 ID、资源 ID 清单和备份桶的 endpoint、名称及访问方式。交付进程用云串口得到首次启动的主机公钥，再按 02 的发布包契约从 `inputs/<订单>/` 读取 `plan.json`、`release-key.pem` 和 `identity.json`。SSH 安装核验 Paddle 付款并装入本单签发的许可证。该计划的备份目标需绑定本单桶，使用客户授权的独立备份身份。应用及信令 DNS、已预建的 IdP 租户和签名发布包按 02 的流程准备。报价按 730 小时与 100 GiB 备份存储估算，云账单另计流量和税费。
+开通输出包括固定 IP、SSH 用户、实例 ID、资源 ID 清单和备份桶的 endpoint、名称及访问方式。交付进程用云串口得到首次启动的主机公钥，再按 02 的发布包契约从 `inputs/<订单>/` 读取 `plan.json`、`release-key.pem` 和 `identity.json`。该计划的备份目标需绑定本单桶，使用客户授权的独立备份身份。应用及信令 DNS、已预建的 IdP 租户和签名发布包按 02 的流程准备。报价按 730 小时与 100 GiB 备份存储估算，云账单另计流量和税费。
 
 交接先移除我方公钥并清除 agent 身份，再移除 TCP 22 临时规则，确认后擦除交付凭证。向导在完成或回滚后提供客户撤权命令。回滚只处理本单标签匹配资源，云平台缺少标签能力的子资源按等值描述或父资源归属核对。AWS 主路由表随 VPC 删除，Azure 授权阶段创建的资源组由客户保管。回滚至少两次读回空清单，依赖冲突可重试；存储保护、欠缺标签或云侧权限错误会保留在失败态。AWS、GCP 和阿里云的对象桶需要为空才能删除，Azure 本单存储容器的删除会清理其中的数据。
+
+Paddle 私有云订单安装时通过交付控制面核验付款，并从交付服务的私有目录装入签发的许可证。密钥准备、单独签发和轮换见[私有云许可证签发手册](../docs/runbooks/self-host-license-issuance.md)。
 
 不接入真实云账户也可以演练付款至交接与失败回滚，见[一键交付沙箱干跑](../docs/runbooks/delivery-dry-run.md)。
 

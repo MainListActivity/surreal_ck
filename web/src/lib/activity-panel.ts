@@ -1,4 +1,5 @@
 import type { SurrealConn } from "./surreal";
+import { currentLocale, localeTag } from "./i18n/locale";
 
 export type ActivityTab = "activity" | "overview" | "notifications";
 
@@ -7,24 +8,26 @@ export type ChartBar = {
   value: number;
 };
 
-export function formatRelativeTime(ts: Date, now: Date = new Date()): string {
+const relativeTimeEn = new Intl.RelativeTimeFormat("en-US");
+
+export function formatRelativeTime(ts: Date, now: Date = new Date(), language = currentLocale.current): string {
   const diffMs = Math.max(0, now.getTime() - ts.getTime());
   const diffMin = Math.floor(diffMs / 60000);
 
-  if (diffMin < 1) return "刚刚";
-  if (diffMin < 60) return `${diffMin}分钟前`;
+  if (diffMin < 1) return language === "en" ? "Just now" : "刚刚";
+  if (diffMin < 60) return language === "en" ? relativeTimeEn.format(-diffMin, "minute") : `${diffMin}分钟前`;
 
   const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const startDate = new Date(ts.getFullYear(), ts.getMonth(), ts.getDate()).getTime();
   const dayDiff = Math.round((startToday - startDate) / 86400000);
 
-  if (dayDiff === 1) return "昨天";
+  if (dayDiff === 1) return language === "en" ? "Yesterday" : "昨天";
 
   const diffH = Math.floor(diffMin / 60);
-  if (diffH < 24) return `${diffH}小时前`;
-  if (dayDiff < 7) return `${dayDiff}天前`;
+  if (diffH < 24) return language === "en" ? relativeTimeEn.format(-diffH, "hour") : `${diffH}小时前`;
+  if (dayDiff < 7) return language === "en" ? relativeTimeEn.format(-dayDiff, "day") : `${dayDiff}天前`;
 
-  return ts.toLocaleDateString("zh-CN");
+  return ts.toLocaleDateString(localeTag(language));
 }
 
 export async function countWorkbooks(conn: Pick<SurrealConn, "query">): Promise<number> {

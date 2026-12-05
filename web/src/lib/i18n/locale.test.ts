@@ -1,6 +1,22 @@
 import { expect, test } from "bun:test";
 import { writable } from "svelte/store";
-import { localeCookie, localeFromCookie, messageScope, type Locale } from "./locale";
+import { localeCookie, localeFromCookie, messageScope, selectLocale, type Locale } from "./locale";
+
+test("切换语言时同步根文档语言", () => {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const document = { cookie: "", location: { protocol: "https:" }, documentElement: { lang: "" } };
+  Object.defineProperty(globalThis, "document", { value: document, configurable: true });
+  try {
+    selectLocale("en");
+    expect(document.documentElement.lang).toBe("en");
+    selectLocale("zh");
+    expect(document.documentElement.lang).toBe("zh-CN");
+  } finally {
+    selectLocale("zh");
+    if (saved) Object.defineProperty(globalThis, "document", saved);
+    else Reflect.deleteProperty(globalThis, "document");
+  }
+});
 
 test("mp_lang 缺失或无效时保留中文，偏好 Cookie 与营销站同名同期限", () => {
   expect(localeFromCookie("mp_region=us; other_lang=en")).toBe("zh");

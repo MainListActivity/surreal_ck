@@ -1,4 +1,5 @@
-import { mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { link, mkdir, open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { Decrypter, generateX25519Identity, identityToRecipient } from "age-encryption";
 import { AGE_HEADER, DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryId, paddleTransactionId } from "./delivery-order";
@@ -11,18 +12,23 @@ const CIPHERTEXT = "credential.age";
 const META = "meta.json";
 
 async function writeExclusive(path: string, data: string | Uint8Array): Promise<boolean> {
-  const handle = await open(path, "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EEXIST") return undefined;
-    throw error;
-  });
-  if (!handle) return false;
+  const temporary = path + "." + randomUUID();
+  const handle = await open(temporary, "wx", 0o600);
   try {
-    await handle.writeFile(data);
-    await handle.sync();
+    try {
+      await handle.writeFile(data);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await link(temporary, path);
+    return true;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "EEXIST") return false;
+    throw error;
   } finally {
-    await handle.close();
+    await rm(temporary, { force: true });
   }
-  return true;
 }
 
 async function shred(path: string): Promise<void> {
@@ -67,7 +73,15 @@ export class DeliveryCredentialVault {
     if (ciphertext.byteLength > DELIVERY_MAX_CIPHERTEXT_BYTES
       || new TextDecoder().decode(ciphertext.subarray(0, AGE_HEADER.length)) !== AGE_HEADER) return false;
     const meta = await this.meta(credentialId);
-    if (meta?.orderId !== orderId) return false;
+    if (meta?.orderId !== orderId || !(Date.parse(meta.deadline) > this.now())) return false;
+    try {
+      const decrypter = new Decrypter();
+      decrypter.addIdentity(await readFile(join(this.dir(credentialId), IDENTITY), "utf8"));
+      const plaintext = await decrypter.decrypt(ciphertext);
+      plaintext.fill(0);
+    } catch {
+      return false;
+    }
     return writeExclusive(join(this.dir(credentialId), CIPHERTEXT), ciphertext);
   }
 
@@ -81,7 +95,8 @@ export class DeliveryCredentialVault {
 
   async erase(credentialId: string): Promise<void> {
     const dir = this.dir(credentialId);
-    await Promise.all([IDENTITY, CIPHERTEXT, META].map((file) => shred(join(dir, file))));
+    const entries = await readdir(dir).catch(() => []);
+    for (const file of entries.filter(name => name.startsWith(IDENTITY))) await shred(join(dir, file));
     await rm(dir, { recursive: true, force: true });
   }
 
@@ -94,10 +109,15 @@ export class DeliveryCredentialVault {
    * 向订单控制面确认每份凭证是否仍需保留，不需要的立即擦除。控制面不可达时，
    * 只要已过 72 小时期限就按未确认处理并擦除，宁可让客户重新提交也不长期保留。
    */
-  async sweep(control: VaultControl): Promise<string[]> {
+  async sweep(control: VaultControl, stop?: AbortSignal): Promise<string[]> {
     const erased: string[] = [];
     for (const credentialId of await this.list()) {
+      if (stop?.aborted) break;
       const meta = await this.meta(credentialId);
+      if (!meta) {
+        const age = await stat(this.dir(credentialId)).then(info => this.now() - info.mtimeMs, () => 0);
+        if (age < 60_000) continue;
+      }
       const expired = !meta || Date.parse(meta.deadline) <= this.now();
       const retain = meta ? await control.retainCredential(meta.orderId, credentialId).catch(() => !expired) : false;
       if (retain) continue;

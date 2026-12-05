@@ -4,13 +4,39 @@ import {
   capacityPresentation,
   overrideRuleOptions,
   formatQuotaCount,
+  formatQuotaDate,
   isIntentTerminal,
   quotaApiErrorMessage,
   quotaExceededMessage,
+  quotaResourceLabel,
+  statusCards,
+  summarizeQuotaMatches,
 } from "./presentation";
 import { QuotaApiError } from "./client";
 
 describe("quota UI presentation", () => {
+  test("quota status, dates and counts follow the selected language", () => {
+    expect(statusCards({ capacity: "normal", compliance: "compliant", sync: "in_sync", service_mode: "standard", ledger: "ready" }, "en")
+      .map(({ label }) => label)).toEqual(["Capacity normal", "Compliant", "In sync", "Standard service"]);
+    const date = new Date(2026, 11, 5, 12, 30);
+    expect(formatQuotaDate(date.toISOString(), "en"))
+      .toBe(new Intl.DateTimeFormat("en-US", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(date));
+    expect(formatQuotaCount(null, "en")).toBe("Not yet verified");
+    expect(formatQuotaCount(1234, "en")).toBe("1,234");
+  });
+
+  test("wide regex matches are deduplicated and bounded to three visible names", () => {
+    const names = Array.from({ length: 100 }, (_, i) => `table_${i}`);
+    expect(summarizeQuotaMatches([...names, names[0]])).toEqual({ names: names.slice(0, 3), more: 97 });
+    expect(summarizeQuotaMatches([])).toEqual({ names: [], more: 0 });
+  });
+
+  test("describes built-in resource rules in English without translating custom labels or table names", () => {
+    const rule = { key: "fallback-field:activity_event", label: "其他表字段 · activity_event" };
+    expect(quotaResourceLabel(rule, "en")).toBe("Fields in other tables · activity_event");
+    expect(quotaResourceLabel(rule, "zh")).toBe(rule.label);
+    expect(quotaResourceLabel({ ...rule, label: "Custom fields" }, "en")).toBe("Custom fields");
+  });
   test("at_limit and over_limit stay distinct", () => {
     expect(capacityPresentation("at_limit").label).toBe("已用满");
     expect(capacityPresentation("over_limit").label).toBe("已超额");
