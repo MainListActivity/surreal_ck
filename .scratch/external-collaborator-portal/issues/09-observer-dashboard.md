@@ -1,4 +1,4 @@
-Status: needs-info
+Status: ready-for-agent
 
 # P2 · 只读链接与聚合看板（C1–C5）
 

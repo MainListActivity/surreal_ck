@@ -22,7 +22,7 @@ export const DELIVERY_CREDENTIAL_TTL_MS = 72 * 60 * 60_000;
 export const DELIVERY_MAX_CIPHERTEXT_BYTES = 16 * 1024;
 export const DELIVERY_LEASE_MS = 30_000;
 
-export const cloudProvider = z.enum(["aws", "gcp", "azure", "aliyun", "tencent", "hetzner"]);
+export const cloudProvider = z.enum(["aws", "gcp", "azure", "aliyun", "tencent", "hetzner", "huawei", "digitalocean"]);
 export const cloudRegions = {
   aws: [{ id: "us-east-1", label: "美国东部" }, { id: "eu-central-1", label: "法兰克福" }, { id: "ap-east-1", label: "香港" }],
   gcp: [{ id: "us-central1", label: "美国中部" }, { id: "europe-west3", label: "法兰克福" }, { id: "asia-east2", label: "香港" }],
@@ -30,6 +30,8 @@ export const cloudRegions = {
   aliyun: [{ id: "cn-hangzhou", label: "杭州" }, { id: "cn-hongkong", label: "香港" }],
   tencent: [{ id: "ap-guangzhou", label: "广州" }, { id: "ap-hongkong", label: "香港" }],
   hetzner: [{ id: "fsn1", label: "法尔肯施泰因" }, { id: "nbg1", label: "纽伦堡" }],
+  huawei: [{ id: "cn-north-4", label: "北京四" }, { id: "ap-southeast-1", label: "香港" }],
+  digitalocean: [{ id: "nyc3", label: "纽约" }, { id: "fra1", label: "法兰克福" }],
 } satisfies Record<z.infer<typeof cloudProvider>, readonly { id: string; label: string }[]>;
 
 export const cloudSizes = {
@@ -56,7 +58,7 @@ export const deliveryCloud = z.strictObject({
     && (isMainlandRegion(region) ? Boolean(domain && icpFiled) : icpFiled === undefined),
 );
 
-export const resourceKind = z.enum(["network", "firewall", "ssh_key", "server", "public_ip", "disk", "bucket"]);
+export const resourceKind = z.enum(["network", "firewall", "ssh_key", "server", "public_ip", "disk", "bucket", "tag"]);
 const cidr = z.union([z.cidrv4(), z.cidrv6()]);
 const portRange = z.strictObject({
   protocol: z.enum(["tcp", "udp"]),
@@ -75,7 +77,9 @@ export const deliveryPlan = z.strictObject({
     currency: z.enum(["USD", "CNY", "EUR"]),
     minorUnits: z.number().int().min(0).max(100_000_000),
   }),
-  warnings: z.array(z.enum(["hetzner_project_token", "hetzner_quota_manual"])).max(2).optional(),
+  warnings: z.array(z.enum([
+    "hetzner_project_token", "hetzner_quota_manual", "digitalocean_scope_manual", "digitalocean_spaces_team",
+  ])).max(2).optional(),
   // 老订单的计划可以缺少此字段。云开通只执行带有完整模块输入的计划。
   provisioning: z.strictObject({
     zone: z.string().regex(/^[a-z\d-]{1,40}$/u),

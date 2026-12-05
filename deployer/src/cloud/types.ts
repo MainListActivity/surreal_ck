@@ -30,6 +30,7 @@ export type CloudSession = {
   quota: (type: string, location: InstanceLocation) => Promise<Quota | undefined>;
   // 返回本单标签匹配的资源，以及仍存在但标签已改变的已知资源。
   inventory: (known?: readonly CloudResource[]) => Promise<InventoryItem[]>;
+  confirmSshClosed?: (firewallId: string) => Promise<void>;
   console?: (instanceId: string) => Promise<string>;
 };
 

@@ -162,6 +162,13 @@ describe("订单控制面和云模块边界", () => {
     expect(tencent.events).toEqual([]);
     expect(JSON.stringify(tencent.results)).not.toContain("FAKE-ROOT");
 
+    const huawei = await harness(clouds.huawei);
+    huawei.replaceCredential({ accessKey: "FAKE-ROOT-HW-AK", secretKey: "FAKE-ROOT-HW-SK" });
+    await huawei.run();
+    expect(huawei.results).toEqual([{ kind: "failed", code: "root_credential" }]);
+    expect(huawei.events).toEqual([]);
+    expect(JSON.stringify(huawei.results)).not.toContain("FAKE-ROOT-HW");
+
     const rights = await harness();
     rights.session.permissions = async () => ({ missing: ["ec2:TerminateInstances"], excess: true });
     await rights.run();

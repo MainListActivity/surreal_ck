@@ -68,3 +68,4 @@
 4. 发生个人数据泄露时按法律要求通知受影响客户。
 
 | D25 | Paddle 目录税类：私有云许可 `standard`，托管版与 AI 额度 `saas`；年度支持、咨询工时包应为 `professional-services`、上线包应为 `implementation-services`，但 12-04 sandbox 返回 product_tax_category_not_approved，**获批前暂用 `standard`**；CNY 价格含税（`tax_mode=internal`），USD/EUR 不含税；数量上限沿用 Paddle 默认 1–100 | 咨询工时是预付专业服务；非 standard 税类需 Paddle 账户启用，sandbox 同步失败时再申请 | 正式环境若某税类未获批，改用 `standard` 并记录 |
+| D26 | 批准 ADR `observer-aggregate-portal`（债委会/法院只读聚合入口，Hono 第二个窄例外）。依据：只发固定口径的预生成快照、无明细/名称/单笔金额、少于 3 人分组合并或隐藏并做跨快照差分防推断、逐人签发可过期作废、访问码+限速+审计。先实现 09（C1–C5），异议字段在 06 截止规则经律师确认前保持空值（不渲染为零） | 2026-12-05 Claude（产品负责人授权） |

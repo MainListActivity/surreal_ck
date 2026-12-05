@@ -18,10 +18,11 @@ import type { CloudSession } from "./types";
 const source = "203.0.113.8/32";
 const marker = "maplayer-order=" + orderId;
 const location = { zone: "fsn1", image: "99" };
-const env = { HCLOUD_TOKEN: grants.hetzner.apiToken, MINIO_USER: grants.hetzner.s3AccessKey, MINIO_PASSWORD: grants.hetzner.s3SecretKey };
-const session: CloudSession = {
-  accountId: "project", environment: env, identity: "temporary", permissions: async () => ({ excess: false, missing: [] }),
-  quota: async () => undefined, inventory: async () => [], location: async () => location,
+const providerEnvs = {
+  hetzner: { HCLOUD_TOKEN: grants.hetzner.apiToken, MINIO_USER: grants.hetzner.s3AccessKey, MINIO_PASSWORD: grants.hetzner.s3SecretKey },
+  huawei: { HW_ACCESS_KEY: "FakeHuaweiHostAK", HW_SECRET_KEY: "FakeHuaweiHostSK", HW_SECURITY_TOKEN: "FakeHuaweiHostSession" },
+  digitalocean: { DIGITALOCEAN_TOKEN: grants.digitalocean.apiToken, TF_VAR_digitalocean_token: grants.digitalocean.apiToken,
+    SPACES_ACCESS_KEY_ID: grants.digitalocean.spacesAccessKey, SPACES_SECRET_ACCESS_KEY: grants.digitalocean.spacesSecretKey },
 };
 
 function update(address: string, before: unknown, after: unknown) {
@@ -56,7 +57,7 @@ test("两个云的交接计划仅移除已确认 CIDR 的临时 SSH 规则", asy
   expect(() => verifyPlan(update(address, tencent, { ...tencentClosed, security_group_id: "sg-foreign" }), input, false)).toThrow();
 });
 
-test("无云串口时固定主机公钥，重启后确认撤销，交付报告和审计不含凭证", async () => {
+test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥、恢复撤销，交付报告和审计不含凭证", async (provider) => {
   const state = await mkdtemp(join(tmpdir(), "dc2-"));
   const agentSocket = join(state, "agent");
   const agent = Bun.spawn(["ssh-agent", "-D", "-a", agentSocket], { stdout: "ignore", stderr: "ignore" });
@@ -69,6 +70,22 @@ test("无云串口时固定主机公钥，重启后确认撤销，交付报告�
     const files = new CloudOrderFiles(state, orderId);
     const directory = await files.directory();
     const { publicKey } = await files.sshKey();
+    const env = providerEnvs[provider];
+    const secrets = Object.values(env);
+    let confirmedFirewall = false;
+    const session: CloudSession = {
+      accountId: "project", environment: env, identity: "temporary", permissions: async () => ({ excess: false, missing: [] }),
+      quota: async () => undefined, inventory: async () => [], location: async () => location,
+      confirmSshClosed: provider === "digitalocean" ? async key => {
+        expect(key).toBe(firewall.id);
+        expect(closureReadbacks).toBe(1);
+        confirmedFirewall = true;
+      } : undefined,
+    };
+    const redact = (content: string) => { for (const secret of secrets) {
+      expect(content).not.toContain(secret.slice(0, 12));
+      expect(content).not.toContain(secret.slice(-12));
+    } };
     let sshClosed = false;
     const remote = fakeSshHost({ orderId, orderDir: directory, agentSocket, failInstall: false,
       sshOpen: () => !sshClosed, pinWithoutConsole: true, loseRevokeResponse: true });
@@ -79,6 +96,21 @@ test("无云串口时固定主机公钥，重启后确认撤销，交付报告�
     const appRule = { direction: "in", protocol: "tcp", port: "80", source_ips: ["0.0.0.0/0"], description: marker };
     const sshRule = { ...appRule, port: "22", source_ips: [source] };
     const firewall = { id: "42", labels: { "maplayer-order": orderId }, rule: [appRule] };
+    const doRule = { protocol: "tcp", port_range: "80", source_addresses: ["0.0.0.0/0"] };
+    const doClosed = { id: firewall.id, inbound_rule: [doRule], tags: ["maplayer-order-ml-" + orderId.slice(4)] };
+    const closePlan = {
+      hetzner: update("hcloud_firewall.order", { ...firewall, rule: [appRule, sshRule] }, firewall),
+      digitalocean: update("digitalocean_firewall.order", {
+        ...doClosed, inbound_rule: [doRule, { ...doRule, port_range: "22", source_addresses: [source] }],
+      }, doClosed),
+      huawei: { resource_changes: [
+        { address: "huaweicloud_networking_secgroup.order", mode: "managed", change: { actions: ["no-op"], before: { id: firewall.id } } },
+        { address: "huaweicloud_networking_secgroup_rule.ssh[0]", mode: "managed", change: {
+          actions: ["delete"], before: { id: "ssh-fixture", security_group_id: firewall.id, description: marker,
+            direction: "ingress", ethertype: "IPv4", protocol: "tcp", port_range_min: 22, port_range_max: 22, remote_ip_prefix: source },
+        } },
+      ] },
+    };
     const io: CloudIO = {
       fetch: async () => { throw new Error("测试仅使用假命令"); },
       audit: event => audit.push(event),
@@ -86,14 +118,14 @@ test("无云串口时固定主机公钥，重启后确认撤销，交付报告�
         const config = JSON.parse(commandEnv.TF_VAR_config ?? "") as Record<string, unknown>;
         expect(config).toMatchObject({ instance_size: "S", admin_cidrs: [source], ssh_public_key: publicKey });
         expect(config.cloud_init).not.toContain("MAPLAYER_HOST_KEY");
-        expect(argv.join(" ")).not.toMatch(/FakeHetzner|FakeS3/u);
-        expect(commandEnv.HCLOUD_TOKEN).toBe(env.HCLOUD_TOKEN);
-        const leaked = Object.values(env).join("\n");
+        redact(argv.join(" "));
+        expect(commandEnv).toMatchObject(env);
+        const leaked = secrets.join("\n");
         const result = (value: unknown) => ({ code: 0, stdout: JSON.stringify(value), stderr: leaked });
         if (argv[1] === "show") {
           if (fail) return { code: 0, stdout: leaked, stderr: leaked };
           if (config.ssh_open === false && !sshClosed) {
-            return result(update("hcloud_firewall.order", { ...firewall, rule: [appRule, sshRule] }, firewall));
+            return result(closePlan[provider]);
           }
           if (sshClosed) closureReadbacks++;
           return result({});
@@ -107,12 +139,12 @@ test("无云串口时固定主机公钥，重启后确认撤销，交付报告�
       },
     };
     const tofu = openTofu(io);
-    const cloud = clouds.hetzner;
+    const cloud = clouds[provider];
     const plan = planFor(cloud, location, await tofu.digest(cloud.provider), source, "fixture");
     const input = { order: files, cloud, plan, account: session, publicKey, discovered: [], signal };
     const failure: unknown = await tofu.apply(input).catch((error: unknown) => error);
     expect(String(failure)).toEndWith("adapter_failed");
-    expect(String(failure)).not.toMatch(/FakeHetzner|FakeS3/u);
+    redact(String(failure));
     fail = false;
     const provisioned = await tofu.apply(input);
     expect(provisioned).toEqual(output);
@@ -124,7 +156,13 @@ test("无云串口时固定主机公钥，重启后确认撤销，交付报告�
       orderId, environment: "sandbox", paidAt: "2026-12-05T00:00:00Z", licensee: "ctm_" + "a".repeat(26),
     }) });
     const identity = await cloudIdentity(state, {});
-    const host = () => sshCloudHost(inputRoot, issuer, identity, { execute: remote.execute, agentSocket });
+    const host = () => sshCloudHost(inputRoot, issuer, identity, { agentSocket, execute: (args, stdin, timeout, signal) => {
+      if (provider === "digitalocean" && typeof stdin === "string" && stdin.includes("SCK_CLOUD_INIT_READY_V1")) {
+        expect(stdin).toContain("findmnt -n -o SOURCE --mountpoint '/var/lib/surreal-ck-byoc'");
+        expect(stdin).toContain("/dev/disk/by-id/scsi-0DO_Volume_");
+      }
+      return remote.execute(args, stdin, timeout, signal);
+    } });
     const lease: DeliveryLease = { stage: "deploying", orderId, leaseId: leaseToken, credentialId: orderToken, checkpoint: 0, cloud, resources: [] };
     const target = { lease, output: provisioned, files, readConsole: undefined, signal };
     await host().install({ ...target, renewLease: async () => true });
@@ -137,11 +175,14 @@ test("无云串口时固定主机公钥，重启后确认撤销，交付报告�
     }] });
     expect(sshClosed).toBeTrue();
     expect(closureReadbacks).toBe(1);
+    expect(confirmedFirewall).toBe(provider === "digitalocean");
     await host().revoke(target);
     for (const file of ["delivery-report.json", "install-ssh-audit.json", "revoke-ssh-audit.json"]) {
-      expect(await Bun.file(join(directory, file)).text()).not.toMatch(/FakeHetzner|FakeS3|dry-run-client|PRIVATE KEY/u);
+      const report = await Bun.file(join(directory, file)).text();
+      redact(report);
+      expect(report).not.toMatch(/dry-run-client|PRIVATE KEY/u);
     }
-    expect(JSON.stringify(audit)).not.toMatch(/FakeHetzner|FakeS3/u);
+    redact(JSON.stringify(audit));
   } finally {
     agent.kill();
     await agent.exited;

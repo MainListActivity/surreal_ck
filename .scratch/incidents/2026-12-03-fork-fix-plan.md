@@ -77,3 +77,12 @@
 - 25 分钟对比（22:10–22:35 vs 22:42–23:07）：DB 心跳 / lock not found / ERROR 均 0/0；origin `!qm` 冲突 16 → 8（开关未开，仍是旧栅栏路径）；DB 内存 502MB → 404MB；NRestarts 0。
 - **开关计划**：`.4` 先浸泡约 20 小时，12-05 19:45 UTC 每日备份成功后立即按 fork `doc/NATIVE_QUOTA_4_0_UPGRADE.md`「single-node」流程开启：确认无其他写节点（`podman ps -a` 只有 surrealdb 在跑；staging/probe 容器均已退出）→ drop-in 加 `--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=true` → 重启 → 核进程环境、测试库 create/delete、测试库 `REBUILD QUOTA ON DATABASE` 后用量=物理行数 → 25 分钟对比。
 - **关闭代价**：不能只改变量重启（delta 不计入，用量偏低）；须先停全部业务写、对每个有配额策略的库（约 72 个）执行 `REBUILD QUOTA ON DATABASE <db>`（非 IF NEEDED），再关开关重启。回滚到 `.1`–`.3` 同样要求。
+
+## 写栅栏排空开关开启（12-05 19:52 UTC）
+
+- 前置：12-05 19:45 每日异地备份成功（19:47:17，`surrealdb-20261205T194505842973Z.cms`）；`podman ps -a` 仅 `surrealdb` 在跑（staging/probe 已退出），单写节点。
+- 手写 drop-in `99-sck-tikv-251.conf` 加 `--env=SURREAL_QUOTA_WRITE_FENCE_DRAIN=true`（备份 `/root/99-sck-tikv-251.conf.bak-pre-drain-20261205T195203Z`），19:52:03 重启，19:52:06 DB 健康，origin 19:52:05 重启后 /health 200。容器 env 已确认。
+- 测试库 `main/zz_fence_probe`（已删除）：开关前 `DEFINE QUOTA ... RULE cap FOR RECORD MATCH REGEX /probe.*/ LIMIT UNLIMITED` 后 used=4=物理行数；开关后增删再查 used=6=物理行数；`REBUILD QUOTA ON DATABASE` 后 epoch 1→2，used=6。
+- 基线（19:19–19:44，避开 19:45 备份）：origin `!qm` 冲突 10、DB 心跳/lock not found/ERROR 均 0、内存 535MB。备份期间（19:46）出现 13 次 TxnNotFound 心跳错误（双份日志 26 行），与开关无关。
+- **注意**：#465 的 drop-in 模板化迁移时，模板必须带上该开关；关闭开关或回滚到 `.1`–`.3` 前须停业务写并对每个有配额策略的库 `REBUILD QUOTA ON DATABASE`（非 IF NEEDED）。
+- 25 分钟对比（19:19–19:44 vs 19:53–20:18）：origin `!qm` 冲突 10 → 0；DB 心跳 / lock not found / ERROR / conflict 均 0/0；origin 配额错误 0；DB 内存 535MB → 382MB；NRestarts 0。开关生效，C 项（`!qm` 热点）在生产上消除。

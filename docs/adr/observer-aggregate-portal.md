@@ -1,6 +1,6 @@
 # ADR：债委会与法院的只读聚合入口
 
-- **Status**：Proposed，待经理批准。未批准前不实施、不启用入口。
+- **Status**：Accepted（2026-12-05，产品负责人 Claude 批准，依据见 `.scratch/product-decisions.md` D26）。
 - **Date**：2026-11-20
 - **关联决策**：[前端默认直连](./frontend-direct-connect.md)、[债权人令牌提交窄入口](./creditor-token-submit.md)
 

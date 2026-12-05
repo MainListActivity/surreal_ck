@@ -8,9 +8,11 @@ import { orderAgent } from "./agent";
 import { aliyunAdapter } from "./cloud/aliyun";
 import { awsAdapter } from "./cloud/aws";
 import { azureAdapter } from "./cloud/azure";
+import { digitalOceanAdapter } from "./cloud/digitalocean";
 import { gcpAdapter } from "./cloud/gcp";
 import { hetznerAdapter } from "./cloud/hetzner";
 import { sshCloudHost } from "./cloud/host";
+import { huaweiAdapter } from "./cloud/huawei";
 import { cloudIdentity } from "./cloud/identity";
 import { audited, baseEnv, createCloudIO, type CloudIO } from "./cloud/io";
 import { privateDirectory } from "./cloud/local";
@@ -54,6 +56,10 @@ function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAda
         secretId: env.TENCENTCLOUD_SECRET_ID, secretKey: env.TENCENTCLOUD_SECRET_KEY, token: env.TENCENTCLOUD_SECURITY_TOKEN,
       }, publicConfig.tencent) : undefined,
     hetzner: publicConfig.hetzner ? hetznerAdapter(io) : undefined,
+    huawei: publicConfig.huawei && env.HW_ACCESS_KEY && env.HW_SECRET_KEY ? huaweiAdapter(io, {
+      accessKey: env.HW_ACCESS_KEY, secretKey: env.HW_SECRET_KEY, token: env.HW_SECURITY_TOKEN,
+    }, publicConfig.huawei) : undefined,
+    digitalocean: publicConfig.digitalocean ? digitalOceanAdapter(io) : undefined,
   };
 }
 
