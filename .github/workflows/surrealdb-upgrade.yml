@@ -226,9 +226,12 @@ jobs:
           set -euo pipefail
           stage="sck-surrealdb-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           ssh origin "umask 077; mkdir '/var/tmp/$stage'"
-          scp scripts/deploy/surrealdb-upgrade.py origin:"/var/tmp/$stage/upgrade.py"
-          ssh origin "sudo -n install -d -m 700 '/var/lib/surreal-ck/db-upgrades/$stage'; \
-            sudo -n install -m 700 '/var/tmp/$stage/upgrade.py' '/var/lib/surreal-ck/db-upgrades/$stage/upgrade.py'"
+          scp scripts/deploy/surrealdb-upgrade.py scripts/deploy/render-surrealdb-dropin.py \
+            scripts/deploy/surrealdb.service.conf.in origin:"/var/tmp/$stage/"
+          ssh origin "sudo -n install -d -m 700 '/var/lib/surreal-ck/db-upgrades/$stage' && \
+            sudo -n install -m 700 '/var/tmp/$stage/surrealdb-upgrade.py' '/var/lib/surreal-ck/db-upgrades/$stage/upgrade.py' && \
+            sudo -n install -m 600 '/var/tmp/$stage/render-surrealdb-dropin.py' '/var/tmp/$stage/surrealdb.service.conf.in' \
+              '/var/lib/surreal-ck/db-upgrades/$stage/'"
           if [ -n "$TARGET_IMAGE" ]; then
             scp "$RUNNER_TEMP/promotion-production.json" origin:"/var/tmp/$stage/receipt.json"
             ssh origin "sudo -n install -m 600 '/var/tmp/$stage/receipt.json' '/var/lib/surreal-ck/db-upgrades/$stage/receipt.json'"

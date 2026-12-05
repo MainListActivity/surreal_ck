@@ -20,8 +20,7 @@ function sshString(value: Uint8Array | string): Buffer {
   return Buffer.concat([uint32(bytes.length), bytes]);
 }
 
-export async function orderAgent(): Promise<string> {
-  const path = process.env.SSH_AUTH_SOCK;
+export async function orderAgent(path = process.env.SSH_AUTH_SOCK): Promise<string> {
   const stat = path && isAbsolute(path) ? await lstat(path).catch(() => undefined) : undefined;
   if (!path || !stat?.isSocket() || stat.uid !== process.getuid?.()) {
     throw new DeliveryError("请在当前用户的独立 OpenSSH agent 中准备订单密钥（ssh-agent bash）。");

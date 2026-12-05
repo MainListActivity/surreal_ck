@@ -23,6 +23,7 @@
   import {
     formatQuotaCount,
     formatQuotaDate,
+    productEntitlementPresentation,
     quotaApiErrorMessage,
     quotaResourceLabel,
     statusCards,
@@ -40,6 +41,7 @@
   let error = $state("");
   let loadedSlug = $state("");
   let product = $state<ProductEntitlementView | null>(null);
+  const productCopy = $derived(product ? productEntitlementPresentation(product, $locale) : null);
   let productError = $state("");
   let trial = $state<{ state: string; remainingSeconds: number; endsAt: string; allowance: number; collections: { key: string; label: string }[]; reminder: boolean; retention: string; fixture: boolean } | null>(null);
   let trialError = $state("");
@@ -335,15 +337,15 @@
     </div>
     {#if productError}
       <div class="notice error" role="alert"><AlertTriangle size={17} /><span>{productError}</span></div>
-    {:else if !product}
+    {:else if !product || !productCopy}
       <p class="product-waiting">{copy.readingContent}</p>
     {:else}
       <div class="product-grid">
         <article>
           <span>{copy.contentScope}</span>
-          <strong>{product.summary}</strong>
+          <strong>{productCopy.summary}</strong>
           <p>
-            {product.content.projectionLabel}{#if product.effectiveFrom} · {copy.from(product.effectiveFrom.slice(0, 10))}{/if}{#if product.effectiveUntil} · {copy.until(product.effectiveUntil.slice(0, 10))}{/if}
+            {productCopy.projection}{#if product.effectiveFrom} · {copy.from(product.effectiveFrom.slice(0, 10))}{/if}{#if product.effectiveUntil} · {copy.until(product.effectiveUntil.slice(0, 10))}{/if}
           </p>
         </article>
         <article>
@@ -353,13 +355,13 @@
         </article>
         <article>
           <span>{copy.aiCredits}</span>
-          <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : product.ai.ledgerLabel}</strong>
+          <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : productCopy.aiLedger}</strong>
           <p>{product.ai.actions.join(copy.listSeparator) || copy.noActions}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
         </article>
         <article>
           <span>{copy.resourceCapacity}</span>
           <strong>{product.resource.appliedPlanName ?? copy.notApplied}</strong>
-          <p>{product.resource.statusLabel}{product.resource.syncState ? ` · ${product.resource.syncState}` : ""}</p>
+          <p>{productCopy.resourceStatus}</p>
         </article>
       </div>
     {/if}

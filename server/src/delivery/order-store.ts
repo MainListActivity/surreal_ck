@@ -2,10 +2,12 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { billingLegalSet } from "@surreal-ck/shared/billing-region";
 import {
   DELIVERY_CREDENTIAL_TTL_MS, DELIVERY_LEASE_MS, deliveryLicensePayment, executionStage, terminalDeliveryState,
-  type CheckpointResult, type DeliveryLease, type DeliveryLicensePayment, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
+  type CheckpointResult, type DeliveryLease, type DeliveryLicensePayment, type DeliveryLicenseRenewal,
+  type DeliveryLicenseRenewalRef, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
 } from "@surreal-ck/shared/delivery-order";
 import { DateTime, type RecordId, type SurrealSession } from "surrealdb";
 import { deliveryOrderRecord } from "../billing/paddle-delivery-payment";
+import { deliveryLicenseRenewalRecord } from "../billing/paddle-license-renewal";
 import type { PaddleEnvironment } from "../billing/paddle-store";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
@@ -99,12 +101,21 @@ export class DeliveryOrderStore {
     return order;
   }
 
-  async licensePayment(id: string): Promise<DeliveryLicensePayment | undefined> {
+  async licensePayment(id: string, renewal?: DeliveryLicenseRenewalRef): Promise<DeliveryLicensePayment | undefined> {
     const db = await this.getDb();
     const [order] = await db.query<[LicensePaymentRow | undefined]>(`
       SELECT provider_order_id, paddle_customer_id, paid_at FROM ONLY $id
-        WHERE payment_status = "paid" AND !fn::delivery_payment_reversed(environment, provider_order_id); /* redact */
-    `, { id: deliveryOrderRecord(this.environment, id) }).collect();
+        WHERE payment_status = "paid" AND !fn::delivery_payment_reversed(environment, provider_order_id)
+        AND ($renewal = NONE OR (
+          active_license_renewal = $renewal AND $renewal.order = id AND $renewal.status = "pending"
+          AND $renewal.updates_until = $updatesUntil AND $renewal.reversed_at = NONE
+          AND !fn::delivery_payment_reversed(environment, $renewal.transaction_id)
+        )); /* redact */
+    `, {
+      id: deliveryOrderRecord(this.environment, id),
+      renewal: renewal && deliveryLicenseRenewalRecord(this.environment, renewal.transactionId),
+      updatesUntil: renewal?.updatesUntil,
+    }).collect();
     if (!order) return;
     return deliveryLicensePayment.safeParse({
       orderId: order.provider_order_id,
@@ -112,6 +123,24 @@ export class DeliveryOrderStore {
       licensee: order.paddle_customer_id,
       paidAt: order.paid_at.toISOString(),
     }).data;
+  }
+
+  async claimLicenseRenewal(): Promise<DeliveryLicenseRenewal | undefined> {
+    const db = await this.getDb();
+    const [renewal] = await db.query<[DeliveryLicenseRenewal | undefined]>(
+      "RETURN fn::claim_delivery_license_renewal($environment); /* redact */",
+      { environment: this.environment },
+    ).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
+    return renewal;
+  }
+
+  async finishLicenseRenewal({ transactionId, updatesUntil, signed }: DeliveryLicenseRenewalRef & { signed: boolean }) {
+    const db = await this.getDb();
+    const [finished] = await db.query<[boolean]>(
+      "RETURN fn::finish_delivery_license_renewal($id, $updatesUntil, $signed); /* redact */",
+      { id: deliveryLicenseRenewalRecord(this.environment, transactionId), updatesUntil, signed },
+    ).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
+    return finished;
   }
 
   view(order: Order, terms: Terms): DeliveryOrderView {
@@ -168,10 +197,13 @@ export class DeliveryOrderStore {
   }
 
   async bind(order: Order, account: string, country: string) {
+    if (order.payment_status !== "paid") return;
     if (order.account === account) return order;
-    if (order.account || order.state !== "paid" || order.payment_status !== "paid") return;
+    if (order.account || order.state !== "paid") return;
     const updated = await this.change(order, { account, billing_country: country, legal_set: billingLegalSet(country) }, "claimed");
-    return updated ?? await this.readForAccount(order.provider_order_id, account);
+    if (updated) return updated;
+    const current = await this.readForAccount(order.provider_order_id, account);
+    return current?.payment_status === "paid" ? current : undefined;
   }
 
   async configure(order: Order, cloud: Cloud) {

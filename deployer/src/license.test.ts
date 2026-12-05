@@ -3,10 +3,10 @@ import { createPublicKey, generateKeyPairSync, sign } from "node:crypto";
 import { chmod, lstat, mkdtemp, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import type { DeliveryLicensePayment } from "@surreal-ck/shared/delivery-order";
+import type { DeliveryLicensePayment, DeliveryLicenseRenewalRef } from "@surreal-ck/shared/delivery-order";
 import { verifySelfHostedLicense, type SelfHostedEnvelope } from "@surreal-ck/shared/self-host-license";
 import { imageNames, readBundle, sha256 } from "./bundle";
-import { generateLicenseKey, LicenseIssuer } from "./license";
+import { createLicenseRenewalWorker, generateLicenseKey, LicenseIssuer } from "./license";
 
 const payment = {
   orderId: `txn_${"a".repeat(26)}`,
@@ -106,6 +106,56 @@ test("续费用同一许可证 ID 延长日期，轮换后的公钥文件可验�
   expect(verifySelfHostedLicense(previous, keys, first.licenseId).updates_until).toBe("2025-02-28");
   expect(verifySelfHostedLicense(current, keys, first.licenseId).updates_until).toBe("2026-02-28");
   expect(() => verifySelfHostedLicense(current, oldKey, first.licenseId)).toThrow("signature invalid");
+});
+
+test("续费进程通过付款回查签发，回执中断后复用同一已签发文件", async () => {
+  const publicKey = await generateLicenseKey(stateDir);
+  const issuer = new LicenseIssuer(stateDir, { licensePayment: async () => payment });
+  const first = await issuer.issue(payment.orderId);
+  const ref = { transactionId: `txn_${"c".repeat(26)}`, updatesUntil: "2026-02-28" };
+  const job = { orderId: payment.orderId, licenseId: first.licenseId, ...ref };
+  const checked: Array<DeliveryLicenseRenewalRef | undefined> = [];
+  let finished = 0;
+  const run = createLicenseRenewalWorker(stateDir, {
+    claimLicenseRenewal: async () => job,
+    async licensePayment(orderId, renewal) {
+      expect(orderId).toBe(payment.orderId);
+      checked.push(renewal);
+      return payment;
+    },
+    async finishLicenseRenewal(renewal, signed) {
+      expect({ renewal, signed }).toEqual({ renewal: ref, signed: true });
+      if (finished++ === 0) throw new Error("fixture: 回执中断");
+      return true;
+    },
+  });
+  await expect(run()).rejects.toThrow("回执中断");
+  await run();
+  expect(checked).toEqual([ref, ref]);
+  const latest = await issuer.issue(payment.orderId);
+  expect(latest).toMatchObject({ licenseId: first.licenseId, updatesUntil: ref.updatesUntil });
+  expect(await readdir(dirname(latest.licenseFile))).toEqual(["2025-02-28.json", "2026-02-28.json"]);
+  const signed: unknown = await Bun.file(latest.licenseFile).json();
+  expect(verifySelfHostedLicense(signed, publicKey, first.licenseId).updates_until).toBe(ref.updatesUntil);
+});
+
+test("续费签发前的二次核验发现冲正时保留原许可证", async () => {
+  await generateLicenseKey(stateDir);
+  const issuer = new LicenseIssuer(stateDir, { licensePayment: async () => payment });
+  const first = await issuer.issue(payment.orderId);
+  const ref = { transactionId: `txn_${"d".repeat(26)}`, updatesUntil: "2026-02-28" };
+  let checks = 0;
+  const run = createLicenseRenewalWorker(stateDir, {
+    claimLicenseRenewal: async () => ({ orderId: payment.orderId, licenseId: first.licenseId, ...ref }),
+    licensePayment: async () => checks++ === 0 ? payment : null,
+    async finishLicenseRenewal(renewal, signed) {
+      expect({ renewal, signed }).toEqual({ renewal: ref, signed: false });
+      return true;
+    },
+  });
+  await run();
+  expect(checks).toBe(2);
+  expect(await issuer.issue(payment.orderId)).toEqual(first);
 });
 
 test("修改许可证载荷或签名后验签失败", async () => {

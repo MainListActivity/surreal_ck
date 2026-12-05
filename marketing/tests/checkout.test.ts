@@ -1,17 +1,26 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readWorkspaceCheckout } from "../src/checkout";
+import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
-  test("沙箱沿用现有结账，正式环境须显式开放工作区结账", () => {
-    const sandbox = { environment: "sandbox", token: "test_example" };
+  test("正式环境的开关控制工作区结账，既有交易付款链接仍可使用", () => {
+    const sandbox = { environment: "sandbox", token: "test_example", canStartCheckout: true };
+    const live = { environment: "production", token: "live_example", canStartCheckout: false };
     expect(paddleCheckoutConfig("sandbox", "test_example")).toEqual(sandbox);
     expect(paddleCheckoutConfig("sandbox", "test_example", "off")).toEqual(sandbox);
-    expect(paddleCheckoutConfig("production", "live_example")).toBeUndefined();
-    expect(paddleCheckoutConfig("production", "live_example", "off")).toBeUndefined();
-    expect(paddleCheckoutConfig("production", "live_example", "on")).toEqual({ environment: "production", token: "live_example" });
+    expect(paddleCheckoutConfig("production", "live_example")).toEqual(live);
+    expect(paddleCheckoutConfig("production", "live_example", "off")).toEqual(live);
+    expect(paddleCheckoutConfig("production", "live_example", "on")).toEqual({ ...live, canStartCheckout: true });
     expect(paddleCheckoutConfig("sandbox", undefined)).toBeUndefined();
     expect(paddleCheckoutConfig(undefined, undefined)).toBeUndefined();
+  });
+
+  test("付款链接只接受单一且有效的 Paddle 交易 ID", () => {
+    const id = `txn_${"a".repeat(26)}`;
+    expect(readPaddlePaymentLink(`?_ptxn=${id}`)).toBe(id);
+    expect(readPaddlePaymentLink(`?_ptxn=${id}&_ptxn=${id}`)).toBeUndefined();
+    expect(readPaddlePaymentLink("?_ptxn=javascript:bad")).toBeUndefined();
+    expect(readPaddlePaymentLink("?other=txn")).toBeUndefined();
   });
 
   test("环境缺失、非法或与客户端 token 不一致时拒绝构建", () => {

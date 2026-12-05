@@ -16,7 +16,12 @@ export function paddleCheckoutConfig(environment: string | undefined, token: str
   if (!token.startsWith(prefix) || token.length === prefix.length) {
     throw new Error(`PUBLIC_PADDLE_CLIENT_TOKEN 必须使用与 ${environment} 对应的 ${prefix} 前缀`);
   }
-  return environment === "sandbox" || liveAutoProvision === "on" ? { environment, token } : undefined;
+  return { environment, token, canStartCheckout: environment === "sandbox" || liveAutoProvision === "on" };
+}
+
+export function readPaddlePaymentLink(search: string): string | undefined {
+  const [transaction, ...extra] = new URLSearchParams(search).getAll("_ptxn");
+  return !extra.length && transaction && /^txn_[a-z0-9]{26}$/u.test(transaction) ? transaction : undefined;
 }
 
 export function parsePriceMap(raw: string | undefined): ReadonlyMap<string, string> {

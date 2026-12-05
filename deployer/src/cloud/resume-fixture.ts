@@ -36,7 +36,7 @@ const worker = cloudWorker({
 const stop = new AbortController();
 process.on("SIGTERM", () => stop.abort());
 await runDeliveryLoop({
-  runStage: signal => worker(undefined, signal), sweep: async () => {}, stop: stop.signal,
+  runStage: (signal, onClaimed) => worker(undefined, signal, onClaimed), sweep: async () => {}, stop: stop.signal,
   abortStage: new AbortController().signal,
   onStageError: () => console.error("worker error"), onSweepError: () => console.error("sweep error"), pollMs: 20,
 });

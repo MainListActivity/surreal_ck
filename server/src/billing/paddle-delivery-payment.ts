@@ -3,6 +3,7 @@ import { paddleCustomerId, paddleTransactionId, privateCloudPlan } from "@surrea
 import { RecordId } from "surrealdb";
 import { z } from "zod";
 import type { PaddleEnvironment } from "./paddle-store";
+import { deliveryLicenseRenewalRecord } from "./paddle-license-renewal";
 
 export const paddleCountry = z.string().regex(/^[A-Z]{2}$/u);
 const checkoutTermsVersion = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u);
@@ -62,5 +63,6 @@ export function deliveryPaymentFacts(input: {
       checkout_terms_version: checkoutTermsVersion.safeParse(input.customData?.terms_version).data,
     },
     reversedDeliveryId: reversal && deliveryOrderRecord(environment, reversal.transaction_id),
+    reversedLicenseRenewalId: reversal && deliveryLicenseRenewalRecord(environment, reversal.transaction_id),
   };
 }

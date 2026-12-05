@@ -50,6 +50,77 @@ keyless 签名，SurrealDB promotion workflow 仍会验证候选、镜像和 acc
 任何一次重跑出现不同 digest、SHA、release、manifest revision 或 CLI archive，
 都视为新的候选，之前的验收与 receipt 不可复用。
 
+## 已使用 TiKV 的主机纳管与镜像切换
+
+[`surrealdb.service.conf.in`](../../scripts/deploy/surrealdb.service.conf.in) 由
+[`render-surrealdb-dropin.py`](../../scripts/deploy/render-surrealdb-dropin.py) 渲染。
+前台 Podman 使用 `--log-driver=passthrough`，将容器的标准输出和标准错误交给 systemd 的
+journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u surrealdb` 查看日志。
+`ExecStartPre` 用 `podman rm -f --ignore surrealdb` 清理残留同名容器，容器不存在时继续启动，
+清理失败则停止本次启动。 [Podman 日志驱动](https://docs.podman.io/en/stable/markdown/podman-run.1.html#log-driver-driver)
+
+### 首次替换手写 drop-in
+
+1. 在批准的维护窗内，核对 `systemctl cat surrealdb.service` 显示的主单元和所有 drop-in。
+   保持现行 digest、`tikv://` PD 地址、监听地址、内存与排空开关状态。用当前配置填写
+   下面的变量。`memory` 使用 `6144m` 或更高的现行值，两个内存上限以同一值渲染。
+   凭证继续由主机的 `/etc/surrealdb/surrealdb.env` 提供。若现行配置使用其他 env-file 路径或数据
+   挂载，对应传入 `--env-file` 或 `--data-dir`，参数只传路径。
+
+   ```bash
+   dropin=/etc/systemd/system/surrealdb.service.d/99-sck-tikv-251.conf
+   candidate="$(mktemp)"
+   python3 -B scripts/deploy/render-surrealdb-dropin.py \
+     --digest "$current_digest" --storage "$current_storage" --bind "$current_bind" \
+     --memory "$memory" --write-fence-drain "$current_drain" > "$candidate" &&
+   sudo diff -u -- "$dropin" "$candidate"
+   ```
+
+   `current_digest` 含 `sha256:` 前缀，`current_storage` 为完整 `tikv://<PD 地址>:<端口>`，
+   `current_bind` 为当前 bind 地址和端口，`current_drain` 为 `true` 或 `false`。渲染须先成功，
+   `diff` 退出 1 表示有差异。人工确认镜像、PD、端口、挂载、权限和有效启动参数符合当前配置，
+   且此次变更仅包含预期差异。发现模板缺少现行启动参数时，先补齐模板再重新渲染和复核。
+   如已开启排空，第一次纳管也要显式传 `true`。
+2. 人工复核通过后，在同一目录保留 `.bak`，原子替换手写文件并重启数据库。使用当前生效的
+   文件名，避免另加 drop-in 造成启动配置互相覆盖。保留备份路径供回退使用。
+
+   ```bash
+   backup="$dropin.$(date -u +%Y%m%dT%H%M%SZ).bak"
+   changed_at="$(date -Is)"
+   sudo cp -a -- "$dropin" "$backup" &&
+   sudo install -o root -g root -m 0600 -- "$candidate" "$dropin.pending" &&
+   sudo mv -T -- "$dropin.pending" "$dropin" &&
+   sudo systemctl daemon-reload &&
+   sudo systemctl restart surrealdb.service
+   ```
+
+3. 检查服务状态、运行镜像、loopback `/health`、`/capabilities` 的 `storage.backend=tikv` 和
+   backend 认证，确认 origin 健康。用 `sudo journalctl -u surrealdb.service --since "$changed_at"`
+   查看本次启动日志，核对数据库日志只有一份，并检查有无容器名冲突或退出码 125。
+
+后续 TiKV 镜像切换沿用相同的渲染、diff、备份和替换步骤。`--digest` 改为新 receipt 的 digest，
+先核对 receipt 的 `capability.storage_backend=tikv` 及目标构建的后端能力，再保留其余已复核参数。
+若需要回退且目标镜像与当前存储和排空状态兼容，用下列命令恢复本次 `.bak`，重启后重复第 3 步核验。
+
+```bash
+sudo cp -a -- "$backup" "$dropin.pending" &&
+sudo mv -T -- "$dropin.pending" "$dropin" &&
+sudo systemctl daemon-reload &&
+sudo systemctl restart surrealdb.service
+```
+
+### 写栅栏排空开关
+
+`--write-fence-drain` 默认 `false`，渲染为容器环境变量 `SURREAL_QUOTA_WRITE_FENCE_DRAIN=false`。
+需要开启时传 `--write-fence-drain true`，按相同的 diff 和备份步骤重启。先确认运行镜像支持该模式
+（从 `4.0.1-native-quota.4` 开始），且没有其他进程连接同一存储写入。若有其他写入节点非正常停止，
+按 fork 的单节点流程等待其心跳超过排除窗口。重启后核对容器中的这一变量，在测试库验证创建、删除
+以及重建配额后的用量与物理记录数一致。
+
+关闭开关、恢复关闭状态的 `.bak`，或回退到不支持排空的镜像前，先停止所有业务写入。保持排空模式运行，
+对每个配置了配额策略的数据库执行完整的配额重建，确保记录数已合入基础计数器，再切换并重启。
+[fork 的开启与回退步骤](https://github.com/MainListActivity/surrealdb/blob/da48181eaad4/doc/NATIVE_QUOTA_4_0_UPGRADE.md#enabling-the-write-drain-on-a-single-node-production-server)
+
 ## 三阶段切换
 
 ### 3.3 → 4.0 存储升级（独立维护窗）
@@ -113,6 +184,7 @@ marker 32772 本身不绑定某个引擎；`storage.backend` 与 backend certifi
    SURREAL_UPGRADE_FENCE=/usr/local/sbin/sck-surrealdb-fence
    SURREAL_UPGRADE_UNFENCE=/usr/local/sbin/sck-surrealdb-unfence
    SURREAL_UPGRADE_MEMORY_MAX_MIB=6144
+   SURREAL_UPGRADE_SERVICE_MEMORY=6144m
    ```
 
    fence 停 origin 与 `sck-company-mcp`，备份 root 0600 Caddyfile，将数据库的
@@ -152,7 +224,7 @@ marker 32772 本身不绑定某个引擎；`storage.backend` 与 backend certifi
    workflow 的 preflight 在独立 GitHub runner（不是生产主机）运行，使用相同内存算法；
    上限可用同名 repository/environment variable 配置，退出/OOM 检查必须先于 SSH。
    备份目录为 `/home/ubuntu/surreal_ck/backups/surrealdb-<UTC>`，权限 0700；另保存原
-   `surrealdb.service` 与已有 drop-in。每库导出及 `<namespace>--<database>.surql.stderr.log`
+   `surrealdb.service` 与已有 drop-in（`90-sck-upgrade.conf.bak`）。每库导出及 `<namespace>--<database>.surql.stderr.log`
    均为 root-owned 0600；导入日志为 `<namespace>--<database>.import.surql.import.stderr.log`。
    HTTP 非 200、空/非 dump 导出、非空导入响应体及可检测的传输截断均拒绝继续；
    导入前仍设置 compatibility 3，导入后须比对基础表计数。
@@ -173,7 +245,9 @@ marker 32772 本身不绑定某个引擎；`storage.backend` 与 backend certifi
 5. 在全新的 `/home/ubuntu/surreal_ck/data-native-4.0-<UTC>` 路径创建所选引擎。
    目标先只绑定 loopback 隔离端口，核验 capability，再逐 namespace/database 导入
    变换后的 SQL export 并核对全部表行数，用 INFO 确认每个源 RECORD access 定义
-   存在且仍为 RECORD。只在导入和验证成功后写入独立 systemd drop-in，
+   存在且仍为 RECORD。脚本在停写前用同一模板校验并渲染 `90-sck-upgrade.conf`，
+   `SURREAL_UPGRADE_SERVICE_MEMORY` 设置正式容器的两个内存上限，默认和最低均为 `6144m`。
+   只在导入和验证成功后写入该 drop-in，
    保留 `surrealdb.service`、Podman 名称、host network、root 与 env-file 约定，
    不覆盖旧 unit 或原 `/home/ubuntu/surreal_ck/data-native`。
    binary fallback 存在版本化 `/opt/surrealdb/releases/<release>/surreal`，只读挂载

@@ -11,11 +11,48 @@ import {
 import { createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { authorization, clouds, grants, leaseToken, orderId, orderToken, output } from "./cloud/fixtures";
 import { planFor } from "./cloud/plan";
-import { uploadRateLimit } from "./resident";
+import { runDeliveryLoop, uploadRateLimit } from "./resident";
 
 const origin = "https://l.maplayer.top";
 const token = "f".repeat(64);
 const sentinel = "fixture-plaintext-never-echoed";
+
+test("空领取指数退避并限制抖动，领取到订单即重置，推进成功后立即继续", async () => {
+  const stop = new AbortController();
+  const delays: number[] = [];
+  const stages = [
+    "empty", "empty", "empty", "empty", "empty", "empty", "claimed-error", "empty", "empty", "advanced", "empty",
+  ];
+  let errors = 0;
+  await runDeliveryLoop({
+    runStage: async (_signal, onClaimed) => {
+      const stage = stages.shift();
+      if (stage === "empty") return false;
+      onClaimed();
+      if (stage === "claimed-error") throw new Error("fixture checkpoint failure");
+      return true;
+    },
+    sweep: async () => {},
+    stop: stop.signal,
+    abortStage: stop.signal,
+    onStageError: () => { errors++; },
+    onSweepError: () => {},
+    wait: async ms => {
+      delays.push(ms);
+      if (!stages.length || delays.length > 10) stop.abort();
+    },
+  });
+  const bounds = [
+    [2_000, 2_400], [3_200, 4_800], [6_400, 9_600], [12_800, 19_200], [24_000, 30_000],
+    [24_000, 30_000], [2_000, 2_400], [2_000, 2_400], [3_200, 4_800], [2_000, 2_400],
+  ] as const;
+  expect(delays).toHaveLength(bounds.length);
+  expect(errors).toBe(1);
+  delays.forEach((ms, i) => {
+    expect(ms).toBeGreaterThanOrEqual(bounds[i]![0]);
+    expect(ms).toBeLessThanOrEqual(bounds[i]![1]);
+  });
+});
 
 test("上传校验来源、过期及一次性票据，拒绝超长流和明文", async () => {
   const root = await mkdtemp(join(tmpdir(), "delivery-upload-"));
@@ -109,19 +146,52 @@ test("常驻入口不把明文或 Bearer 写入响应和进程日志", async () 
       await Bun.sleep(20);
     }
     const headers = { Origin: origin, Authorization: `Bearer ${token}` };
-    const recipient = await fetch(new URL(deliveryUploadPaths.recipient(orderId, orderToken), base), { method: "POST", headers });
+    const recipientUrl = new URL(deliveryUploadPaths.recipient(orderId, orderToken), base);
+    const ciphertextUrl = new URL(deliveryUploadPaths.ciphertext(orderId, orderToken), base);
+    const expectCors = (response: Response) => {
+      expect(response.headers.get("Access-Control-Allow-Origin")).toBe(origin);
+      expect(response.headers.get("Vary")).toBe("Origin");
+    };
+    const missing = await fetch(new URL("/credentials/missing", base), { method: "POST", headers });
+    expect(missing.status).toBe(404);
+    expectCors(missing);
+    const unauthorized = await fetch(recipientUrl, { method: "POST", headers: { Origin: origin } });
+    expect(unauthorized.status).toBe(401);
+    expectCors(unauthorized);
+    const wrongMethod = await fetch(recipientUrl, { headers });
+    expect(wrongMethod.status).toBe(405);
+    expectCors(wrongMethod);
+    const noOrigin = await fetch(recipientUrl, { method: "POST" });
+    expect(noOrigin.status).toBe(401);
+    expect(noOrigin.headers.has("Access-Control-Allow-Origin")).toBe(false);
+    const recipient = await fetch(recipientUrl, { method: "POST", headers });
     expect(recipient.status).toBe(200);
     const recipientBody = await recipient.text();
-    const put = (body: BodyInit) => fetch(new URL(deliveryUploadPaths.ciphertext(orderId, orderToken), base), {
-      method: "PUT", headers, body,
+    const put = (body: BodyInit, requestOrigin = origin) => fetch(ciphertextUrl, {
+      method: "PUT", headers: { ...headers, Origin: requestOrigin }, body, keepalive: false,
     });
     const plaintext = await put(sentinel);
     expect(plaintext.status).toBe(400);
+    expectCors(plaintext);
     const sizeRejected = await put(new Uint8Array(DELIVERY_MAX_CIPHERTEXT_BYTES + 1));
     expect(sizeRejected.status).toBe(413);
+    expectCors(sizeRejected);
+    const streamRejected = await put(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(DELIVERY_MAX_CIPHERTEXT_BYTES));
+        controller.enqueue(new Uint8Array(1));
+        controller.close();
+      },
+    }));
+    expect(streamRejected.status).toBe(413);
+    expectCors(streamRejected);
+    const foreign = await put(new Uint8Array(DELIVERY_MAX_CIPHERTEXT_BYTES + 1), "https://other.test");
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.has("Access-Control-Allow-Origin")).toBe(false);
     const ciphertext = await encryptCredential((JSON.parse(recipientBody) as { recipient: string }).recipient, { secret: sentinel });
     const unavailable = await put(new Uint8Array(ciphertext));
     expect(unavailable.status).toBe(503);
+    expectCors(unavailable);
     const responses = recipientBody + await plaintext.text() + await sizeRejected.text() + await unavailable.text();
     service.kill("SIGTERM");
     expect(await service.exited).toBe(0);

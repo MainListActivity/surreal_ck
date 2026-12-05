@@ -1,3 +1,4 @@
+import type { ProductEntitlementView } from "@surreal-ck/shared";
 import type {
   PlatformOperatorCapability,
   QuotaApiCount,
@@ -184,6 +185,32 @@ export function syncPresentation(
     paused: "warning",
   };
   return { ...quotaMessages[language].sync[value], tone: tones[value] };
+}
+
+type ProductEntitlementStatus = {
+  baseSource: Pick<ProductEntitlementView["baseSource"], "planName">;
+  content: Pick<ProductEntitlementView["content"], "projectionStatus" | "collections">;
+  ai: Pick<ProductEntitlementView["ai"], "ledger">;
+  resource: Pick<ProductEntitlementView["resource"], "status" | "syncState">;
+};
+
+export function productEntitlementPresentation(product: ProductEntitlementStatus, language = currentLocale.current) {
+  const copy = quotaMessages[language];
+  const projection = copy.contentProjection[product.content.projectionStatus];
+  const syncState = product.resource.syncState;
+  const sync = syncState && Object.hasOwn(copy.sync, syncState)
+    ? syncPresentation(syncState as QuotaSyncState, language).label
+    : syncState;
+  return {
+    summary: product.content.projectionStatus === "none" ? projection : [
+      product.baseSource.planName ?? copy.contentPlan,
+      product.content.collections.map(({ label }) => label).join(copy.listSeparator),
+      copy.contentDeliveryPending,
+    ].join(" · "),
+    projection,
+    aiLedger: copy.contentAiLedger[product.ai.ledger],
+    resourceStatus: [copy.contentResourceStatus[product.resource.status], sync].filter(Boolean).join(" · "),
+  };
 }
 
 function compliancePresentation(

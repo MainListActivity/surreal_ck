@@ -276,6 +276,14 @@ export const officeZh = {
     overview: "数据概览",
     notifications: "提醒",
   },
+  activityPanel: {
+    label: "工作区动态",
+    loading: "加载中…",
+    empty: "暂无动态",
+    workbookCount: "工作簿总数",
+    recentActivity: "近 7 天动态",
+    trend: "近 7 天动态趋势图",
+  },
 };
 
 export type OfficeMessages = typeof officeZh;

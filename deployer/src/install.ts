@@ -6,7 +6,7 @@ import type { LicenseIssuer } from "./license";
 import type { Order } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
 import { deploymentBinding, hostPrelude, installPrelude, type Deployment } from "./render";
-import { DeliveryError, runSsh, type SshAudit } from "./ssh";
+import { DeliveryError, runSsh, type executeSsh, type SshAudit } from "./ssh";
 
 const script = (name: string) => Bun.file(new URL(`../scripts/${name}`, import.meta.url)).text();
 
@@ -40,16 +40,12 @@ export async function deliver(input: {
   audit: SshAudit[];
   signal?: AbortSignal;
   cloud?: CloudBundleBinding;
-}): Promise<DeliveryReport> {
+}, execute?: typeof executeSsh): Promise<DeliveryReport> {
   const { order, orderId, audit, signal } = input;
   const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, {
     cloud: input.cloud, licenseIssuer: input.licenseIssuer,
   });
   const { plan, release } = bundle;
-  const identity = await input.identity.resolve({ orderId, issuer: release.oidc.issuer });
-  if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
-  const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
-
   const orderDir = dirname(order.revokedPath);
   const progressPath = join(orderDir, "progress.json");
   const progressFile = Bun.file(progressPath);
@@ -59,17 +55,21 @@ export async function deliver(input: {
     await atomicFile(progressPath, JSON.stringify(progress));
   };
 
-  const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit, signal });
+  const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit, signal }, execute);
   if (preflight.status !== "ready") throw new DeliveryError(`主机未通过预检。${preflight.reason}`);
   if (preflight.arch !== release.architecture) throw new DeliveryError("主机 CPU 架构与发布包不一致。");
   await checkpoint("preflight");
+
+  const identity = await input.identity.resolve({ orderId, appDomain: release.appDomain, ...release.oidc });
+  if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
+  const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
 
   const common = await script("host-common.sh");
   const host = await runSsh({
     target: order.target, step: "prepare-host", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
     script: `${hostPrelude(d)}\n${common}\n${await script("prepare-host.sh")}`,
     parse: output => /^SCK_HOST_V1 (prepared|installed|reject containerd-store)\n$/u.exec(output)?.[1],
-  });
+  }, execute);
   if (host === "reject containerd-store") throw new DeliveryError("主机现有 Docker 使用 containerd 镜像存储，无法按配置 digest 核验镜像。请客户确认后改用经典存储。");
   await checkpoint("prepare-host");
 
@@ -78,7 +78,7 @@ export async function deliver(input: {
       target: order.target, step: "prepare-hook", remote: rootShell(order), audit, signal,
       script: `${hostPrelude(d)}\n${common}\ncheck_binding "$binding"\nprintf 'SCK_HOOK_V1 %s\\n' "$(cat "$state/hook-secret")"\n`,
       parse: output => /^SCK_HOOK_V1 ([a-f0-9]{64})\n$/u.exec(output)?.[1],
-    });
+    }, execute);
     await input.identity.bindHook({ orderId, issuer: release.oidc.issuer, clientId: release.oidc.clientId,
       hookUrl: `https://${release.appDomain}/api/internal/idp/default-scope`, secret });
     await checkpoint("bind-hook");
@@ -97,12 +97,12 @@ export async function deliver(input: {
       const present = await runSsh({
         target: order.target, step: "check-artifact", remote: remote("check"), script: "", audit, signal,
         parse: output => ({ "SCK_ARTIFACT_V1 present\n": true, "SCK_ARTIFACT_V1 missing\n": false })[output],
-      });
+      }, execute);
       if (!present) {
         await runSsh({
           target: order.target, step: "transfer-artifact", remote: remote("receive"), script: Bun.file(path), timeoutMs: 60 * 60_000, audit, signal,
           parse: output => output === "SCK_ARTIFACT_V1 present\n" ? true : undefined,
-        });
+        }, execute);
       }
     }
     await checkpoint("artifacts");
@@ -112,7 +112,7 @@ export async function deliver(input: {
     target: order.target, step: "install-stack", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
     script: `${common}\n${installPrelude(d)}\n${await script("install-stack.sh")}`,
     parse: output => output === "SCK_INSTALL_V1 healthy\n" ? true : undefined,
-  });
+  }, execute);
   await checkpoint("install");
 
   // 激活链接属于凭证：只写入订单私有目录，经受控渠道交接；报告仅给出引用。

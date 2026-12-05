@@ -777,6 +777,32 @@ localTest("正式开关关闭只入账，开启后年付可认领，重放和重
   expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === paid.id)).toEqual([]);
 });
 
+localTest("开启正式托管开通后，私有云 CNY 续费仍进入原订单的签发队列", async () => {
+  const orderId = `txn_${"a".repeat(26)}`;
+  const renewalId = `txn_${"b".repeat(26)}`;
+  const customerId = `ctm_${"c".repeat(26)}`;
+  const sendPayment = (id: string, plan: string, date: string, binding: Record<string, string> = {}) => deliver(
+    `evt_${id}`, "transaction.completed", date, {
+      id, status: "completed", customer_id: customerId, currency_code: "CNY", subscription_id: null, origin: "api",
+      items: [{ quantity: 1, price: {
+        type: "standard", unit_price: { currency_code: "CNY" }, billing_cycle: null, custom_data: { plan_code: plan },
+      } }],
+      custom_data: { plan_code: plan, ...binding },
+    }, undefined, liveProduction,
+  );
+  expect((await sendPayment(orderId, "pc_license_cny", "2025-12-30T00:00:00Z")).status).toBe(200);
+  expect((await sendPayment(renewalId, "pc_support_cny_once", "2026-12-24T00:00:00Z", {
+    delivery_order_id: orderId,
+  })).status).toBe(200);
+
+  const [renewal] = await db.query<[{ status: string; order: RecordId } | undefined]>(
+    "SELECT status, order FROM ONLY $id;", { id: new RecordId("delivery_license_renewal", ["production", renewalId]) },
+  ).collect();
+  expect(renewal).toEqual({ status: "pending", order: new RecordId("delivery_order", ["production", orderId]) });
+  expect((await liveTransactionSnapshot(renewalId)).quota_state).toBeUndefined();
+  expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === renewalId)).toEqual([]);
+});
+
 localTest("金额、币种或套餐不一致进入人工复核，后到通知和重放不消费凭证或重复告警", async () => {
   const key = "live_mismatch";
   const target = await checkoutTarget(key, true);

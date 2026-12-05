@@ -1,16 +1,20 @@
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, readWorkspaceCheckout } from "../checkout";
+import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, readPaddlePaymentLink, readWorkspaceCheckout } from "../checkout";
 import { isRegionId } from "../regions/region";
+
+type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean };
 
 interface PaddleV2 {
   Environment: { set(environment: "sandbox"): void };
-  Initialize(options: { token: string; eventCallback: (event: { name: string }) => void }): void;
+  Initialize(options: {
+    token: string; eventCallback: (event: { name: string }) => void; checkout?: { settings: OverlaySettings };
+  }): void;
   Checkout: {
     open(options: {
-      settings: { displayMode: "overlay"; allowLogout?: boolean };
+      settings: OverlaySettings;
       items: { priceId: string; quantity: number }[];
       customData: ReturnType<typeof checkoutCustomData> & { workspace_claim_token?: string };
       customer?: { id: string };
-    }): void;
+    } | { settings: OverlaySettings; transactionId: string }): void;
   };
 }
 
@@ -22,7 +26,7 @@ declare global {
 
 const checkoutError = "Checkout could not be opened. Please try again or request early access.";
 
-function loadPaddle(token: string, sandbox: boolean, onEvent: (name: string) => void): Promise<PaddleV2> {
+function loadPaddle(token: string, onEvent: (name: string) => void, settings?: OverlaySettings): Promise<PaddleV2> {
   return new Promise((resolve, reject) => {
     const script = document.createElement("script");
     script.src = "https://cdn.paddle.com/paddle/v2/paddle.js";
@@ -39,8 +43,8 @@ function loadPaddle(token: string, sandbox: boolean, onEvent: (name: string) => 
         return;
       }
       try {
-        if (sandbox) paddle.Environment.set("sandbox");
-        paddle.Initialize({ token, eventCallback: (event) => onEvent(event.name) });
+        if (token.startsWith("test_")) paddle.Environment.set("sandbox");
+        paddle.Initialize({ token, eventCallback: (event) => onEvent(event.name), checkout: settings && { settings } });
         resolve(paddle);
       } catch {
         fail();
@@ -50,8 +54,65 @@ function loadPaddle(token: string, sandbox: boolean, onEvent: (name: string) => 
   });
 }
 
+function wirePaymentLink(transactionId: string) {
+  const panel = document.querySelector<HTMLElement>("[data-paddle-payment-link]");
+  if (!panel) return;
+  panel.hidden = false;
+  const token = panel.dataset.paddlePaymentLink;
+  const consent = panel.querySelector<HTMLInputElement>("input");
+  const open = panel.querySelector<HTMLButtonElement>("button");
+  const status = panel.querySelector<HTMLElement>("[data-payment-link-status]");
+  if (!status) return;
+  if (!token || !consent || !open) {
+    status.textContent = "暂时无法打开付款页面，请联系运营获取帮助。";
+    return;
+  }
+
+  const settings = { displayMode: "overlay", allowLogout: false } as const;
+  let paddle: PaddleV2 | undefined;
+  let loading = false;
+  let paid = false;
+  const update = () => { open.disabled = !consent.checked || loading || paid; };
+  const showError = () => { status.textContent = "无法打开付款页面，请稍后重试。"; };
+  consent.addEventListener("change", update);
+  open.addEventListener("click", async () => {
+    if (open.disabled) return;
+    loading = true;
+    update();
+    status.textContent = "";
+    try {
+      if (paddle) {
+        paddle.Checkout.open({ settings, transactionId });
+      } else {
+        // 首次初始化时 Paddle.js 自动打开 URL 中的 _ptxn。
+        paddle = await loadPaddle(token, (name) => {
+          if (name === "checkout.error") showError();
+          if (name === "checkout.completed") {
+            paid = true;
+            status.textContent = "付款完成。";
+            update();
+          }
+        }, settings);
+      }
+    } catch {
+      showError();
+    } finally {
+      loading = false;
+      update();
+    }
+  });
+  update();
+}
+
 export function wirePaddleCheckout() {
   const claim = readWorkspaceCheckout(window.location.hash, Date.now());
+  const paymentLink = readPaddlePaymentLink(window.location.search);
+  if (paymentLink && claim.kind === "public") {
+    const catalog = document.querySelector<HTMLElement>("[data-paddle-token]");
+    if (catalog) catalog.hidden = true;
+    wirePaymentLink(paymentLink);
+    return;
+  }
   const workspaceStatus = document.querySelector<HTMLElement>("[data-workspace-checkout-status]");
   const showWorkspaceStatus = (message: string) => {
     if (!workspaceStatus) return;
@@ -137,7 +198,7 @@ export function wirePaddleCheckout() {
       updateButtons();
       status.textContent = "";
       try {
-        paddlePromise ??= loadPaddle(token, environment === "sandbox", onEvent).catch((error: unknown) => {
+        paddlePromise ??= loadPaddle(token, onEvent).catch((error: unknown) => {
           paddlePromise = undefined;
           throw error;
         });

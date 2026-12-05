@@ -3,10 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CheckpointResult, DeliveryLease, DeliveryState } from "@surreal-ck/shared/delivery-order";
-import { authorization, clouds, grants, leaseToken, orderId, orderToken, otherOrder, output } from "./fixtures";
+import { authorization, clouds, fakeCloud, grants, leaseToken, orderId, orderToken, otherOrder, output } from "./fixtures";
 import { ApiError } from "./io";
 import { CloudOrderFiles } from "./local";
-import { type CloudSession, type InventoryItem } from "./types";
 import { cloudWorker, rollbackCloud } from "./worker";
 import { verifyPlan } from "./tofu";
 import { consoleHostKey } from "./host";
@@ -36,27 +35,24 @@ async function harness(cloud = clouds.aws as DeliveryLease["cloud"]) {
   const { provider: _provider, ...grant } = grants[cloud.provider];
   let plaintext = JSON.stringify(grant);
   const results: CheckpointResult[] = [];
-  const events: string[] = [];
-  const inventory = new Map<string, InventoryItem>();
-  const insert = (id: string, kind: InventoryItem["kind"], rank: number, tag = orderId) => inventory.set(id, {
-    id, kind, rank, orderTag: tag, remove: async () => { events.push("remove:" + id); inventory.delete(id); },
+  const { events, inventory, insert, session, adapters, provisioner } = fakeCloud(cloud, orderId, {
+    includeForeignInventory: true,
+    onApply: ({ plan, publicKey }) => {
+      expect(plan.inbound.filter(rule => rule.from === 22)).toEqual([{ from: 22, to: 22, protocol: "tcp", source: "203.0.113.8/32" }]);
+      expect(publicKey).toEndWith("maplayer-order:" + orderId);
+      if (stopAfterCreate) throw new Error("fixture secret-like output must not cross the checkpoint");
+    },
+    onCloseSsh: () => { expect(revoked).toBeTrue(); },
   });
-  const session: CloudSession = {
-    accountId: "fixture", environment: {}, identity: "temporary",
-    permissions: async () => { events.push("permissions"); return { missing: [], excess: false }; },
-    location: async () => { events.push("location"); return { zone: cloud.region + "-a", image: "image-fixture" }; },
-    quota: async () => { events.push("quota"); return { vcpu: 32, ipv4: 1 }; },
-    inventory: async () => { events.push("inventory"); return [...inventory.values()]; },
-    console: async () => "",
-  };
-
-  const fakeAdapter = { open: async () => session };
   const run = cloudWorker({
     authorization, stateDir, productionCidr: "203.0.113.8/32", wait: async () => {},
-    adapters: { aws: fakeAdapter, gcp: fakeAdapter, azure: fakeAdapter, aliyun: fakeAdapter },
+    adapters,
     control: {
       claim: async () => claimable ? lease : null,
-      renew: async () => renews,
+      renew: async (id, token) => {
+        expect([id, token]).toEqual([orderId, leaseToken]);
+        return renews;
+      },
       checkpoint: async (id, token, result) => {
         expect([id, token]).toEqual([orderId, leaseToken]);
         results.push(result);
@@ -79,22 +75,11 @@ async function harness(cloud = clouds.aws as DeliveryLease["cloud"]) {
       decrypt: async (id) => { expect(id).toBe(orderToken); return Buffer.from(plaintext); },
       erase: async (id) => { expect(id).toBe(orderToken); erased = true; },
     },
-    provisioner: {
-      digest: async () => "a".repeat(64),
-      apply: async ({ plan, publicKey }) => {
-        events.push("apply");
-        expect(plan.inbound.filter(rule => rule.from === 22)).toEqual([{ from: 22, to: 22, protocol: "tcp", source: "203.0.113.8/32" }]);
-        expect(publicKey).toEndWith("maplayer-order:" + orderId);
-        insert("server-fixture", "server", 10);
-        insert("disk-fixture", "disk", 20);
-        if (stopAfterCreate) throw new Error("fixture secret-like output must not cross the checkpoint");
-        return output;
-      },
-      closeSsh: async () => { expect(revoked).toBeTrue(); events.push("close-22"); },
-    },
+    provisioner,
     host: {
-      install: async ({ output: infrastructure }) => {
+      install: async ({ output: infrastructure, renewLease }) => {
         expect(infrastructure).toEqual(output);
+        expect(await renewLease()).toBeTrue();
         events.push("ssh-install");
       },
       revoke: async () => { events.push("ssh-revoke"); revoked = true; },

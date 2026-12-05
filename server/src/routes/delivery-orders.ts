@@ -3,15 +3,16 @@ import type { CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud
 import {
   DELIVERY_AUTHORIZATION_TERMS, DELIVERY_CONTROL_PATH, DELIVERY_ORDER_API, deliveryBindRequest, deliveryCheckpointRequest,
   deliveryClaimRequest, deliveryConfigureRequest, deliveryConsent, deliveryRecoverRequest, deliveryRenewRequest,
-  deliveryRetainRequest, deliveryUploadRequest, paddleTransactionId,
+  deliveryRetainRequest, deliveryUploadRequest, deliveryFinishLicenseRenewal, deliveryLicenseRenewalRef, paddleTransactionId,
   type DeliveryControlResponses, type DeliveryOrderView, type DeliveryUploadTicket,
 } from "@surreal-ck/shared/delivery-order";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import type { z } from "zod";
+import { z } from "zod";
 import { DeliveryOrderStore } from "../delivery/order-store";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
+import { markEmptyDeliveryClaim } from "../middleware/logger";
 import { requireOidc } from "../middleware/oidc";
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -22,7 +23,9 @@ export const deliveryTerms: DeliveryOrderView["terms"] = {
 
 type Store = Pick<DeliveryOrderStore,
   "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
-  | "claim" | "renew" | "checkpoint" | "licensePayment" | "authorizeUpload" | "acceptUpload" | "retainCredential">;
+  | "claim" | "renew" | "checkpoint" | "licensePayment" | "claimLicenseRenewal" | "finishLicenseRenewal"
+  | "authorizeUpload" | "acceptUpload" | "retainCredential">;
+const licensePaymentRequest = z.strictObject({ renewal: deliveryLicenseRenewalRef.optional() });
 
 export type DeliveryRouteOptions = {
   store?: Store;
@@ -74,9 +77,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     const { country } = await body(c, deliveryBindRequest);
     const order = await store.get(orderId(c));
     if (!order) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
-    const billingCountry = order.billing_country ?? country;
+    const claimable = changed(order.payment_status === "paid" ? order : undefined);
+    const billingCountry = claimable.billing_country ?? country;
     if (!billingCountry) throw new HttpError(400, "delivery-country-required", "请选择账单国家或地区");
-    const bound = await store.bind(order, c.get("user").subject, billingCountry);
+    const bound = await store.bind(claimable, c.get("user").subject, billingCountry);
     if (!bound) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
     return c.json(view(bound));
   });
@@ -109,7 +113,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
   });
   control.post("/claim", async (c) => {
     const { preflightOnly, orderId: id } = await body(c, deliveryClaimRequest);
-    return c.json({ lease: await store.claim(preflightOnly, id) ?? null } satisfies DeliveryControlResponses["claim"]);
+    const lease = await store.claim(preflightOnly, id) ?? null;
+    const response = c.json({ lease } satisfies DeliveryControlResponses["claim"]);
+    if (lease === null) markEmptyDeliveryClaim(c.req.raw);
+    return response;
   });
   control.post("/orders/:id/renew", async (c) => {
     const { leaseId } = await body(c, deliveryRenewRequest);
@@ -122,7 +129,16 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
   });
   control.post("/orders/:id/license-payment", async (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json({ payment: await store.licensePayment(orderId(c)) ?? null } satisfies DeliveryControlResponses["licensePayment"]);
+    const renewal = c.req.raw.body === null ? undefined : (await body(c, licensePaymentRequest)).renewal;
+    return c.json({ payment: await store.licensePayment(orderId(c), renewal) ?? null } satisfies DeliveryControlResponses["licensePayment"]);
+  });
+  control.post("/license-renewals/claim", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ renewal: await store.claimLicenseRenewal() ?? null } satisfies DeliveryControlResponses["claimLicenseRenewal"]);
+  });
+  control.post("/license-renewals/finish", async (c) => {
+    const result = await body(c, deliveryFinishLicenseRenewal);
+    return c.json({ finished: await store.finishLicenseRenewal(result) } satisfies DeliveryControlResponses["finishLicenseRenewal"]);
   });
   control.post("/orders/:id/uploads/authorize", async (c) => {
     const { credentialId, token } = await body(c, deliveryUploadRequest);

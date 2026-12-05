@@ -1,6 +1,7 @@
 import { cloudOrderNames, type CloudAuthorizationConfig, type CloudGrant } from "@surreal-ck/shared/delivery-cloud-authorization";
 import type { DeliveryLease } from "@surreal-ck/shared/delivery-order";
-import type { ProvisionedCloud } from "./tofu";
+import type { CloudProvisioner, ProvisionedCloud } from "./tofu";
+import type { CloudSession, InventoryItem } from "./types";
 
 export const orderId = "txn_000000000000000000000000ab";
 export const otherOrder = "txn_000000000000000000000000ac";
@@ -37,3 +38,55 @@ export const output: ProvisionedCloud = {
   resource_ids: [{ kind: "server", id: "server-fixture" }, { kind: "disk", id: "disk-fixture" }],
   bucket: { endpoint: "https://backup.example.test", name: "bucket-fixture", access: "s3" },
 };
+
+type ApplyInput = Parameters<CloudProvisioner["apply"]>[0];
+
+export function fakeCloud(cloud: DeliveryLease["cloud"], id: string, options: {
+  includeForeignInventory?: boolean;
+  onApply?: (input: ApplyInput) => void;
+  onCloseSsh?: () => void;
+} = {}) {
+  const events: string[] = [];
+  const inventory = new Map<string, InventoryItem>();
+  let sshOpen = false;
+  const insert = (resource: string, kind: InventoryItem["kind"], rank: number, tag = id) => inventory.set(resource, {
+    id: resource, kind, rank, orderTag: tag, remove: async () => {
+      events.push("remove:" + resource);
+      inventory.delete(resource);
+      if (resource === output.instance_id) sshOpen = false;
+    },
+  });
+  const session: CloudSession = {
+    accountId: "fixture", environment: {}, identity: "temporary",
+    permissions: async () => { events.push("permissions"); return { missing: [], excess: false }; },
+    location: async () => { events.push("location"); return { zone: cloud.region + "-a", image: "image-fixture" }; },
+    quota: async () => { events.push("quota"); return { vcpu: 32, ipv4: 1 }; },
+    inventory: async known => {
+      events.push("inventory");
+      return [...inventory.values()].filter(item => options.includeForeignInventory || item.orderTag === id
+        || known?.some(resource => resource.id === item.id));
+    },
+    console: async () => "",
+  };
+  const adapter = { open: async () => session };
+  return {
+    events, inventory, insert, session,
+    get sshOpen() { return sshOpen; },
+    adapters: { aws: adapter, gcp: adapter, azure: adapter, aliyun: adapter },
+    provisioner: {
+      digest: async () => "a".repeat(64),
+      apply: async (input: ApplyInput) => {
+        events.push("apply");
+        for (const [index, item] of output.resource_ids.entries()) insert(item.id, item.kind, (index + 1) * 10);
+        sshOpen = true;
+        options.onApply?.(input);
+        return output;
+      },
+      closeSsh: async () => {
+        options.onCloseSsh?.();
+        events.push("close-22");
+        sshOpen = false;
+      },
+    },
+  };
+}
