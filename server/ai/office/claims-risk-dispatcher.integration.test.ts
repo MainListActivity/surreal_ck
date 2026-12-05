@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { Surreal } from "surrealdb";
-import { listClaimsRiskEmployees } from "./claims-risk-dispatcher";
+import { createClaimsRiskReconcileTick, listClaimsRiskEmployees } from "./claims-risk-dispatcher";
 import type { getRootDatabaseSession } from "../../src/db/root-connection";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
@@ -124,5 +124,28 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
     ).collect();
     expect(userCount[0]?.count).toBe(1);
     expect(credCount[0]?.count).toBe(1);
+
+    let at = Date.parse("2026-09-30T01:00:00Z");
+    const reconciled: string[] = [];
+    const tick = createClaimsRiskReconcileTick({
+      now: () => new Date(at),
+      listEmployees: () => listClaimsRiskEmployees(connect as unknown as typeof getRootDatabaseSession),
+      triggerRuntime: {
+        isReconcileDue: () => false,
+        async reconcile(target) {
+          reconciled.push(target.database);
+          return {
+            scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0,
+            deliveries: [{ outcome: "coalesced", triggerId: "employee_trigger:test" }],
+          };
+        },
+      },
+    });
+    await tick();
+    expect(reconciled.splice(0)).toEqual([databases.enabled]);
+    await disabled.query("UPDATE workbook:w1 SET risk_reminders_enabled = true;").collect();
+    at += 60_000;
+    await tick();
+    expect(reconciled).toEqual([databases.disabled]);
   });
 });

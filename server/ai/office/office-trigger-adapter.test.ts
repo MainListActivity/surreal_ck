@@ -4,7 +4,7 @@ import type {
   EmployeeLifecycle,
   EmployeeLifecycleResult,
 } from "./employee-lifecycle";
-import type { EmployeeTriggerRuntime, EnqueueResult } from "./employee-trigger-runtime";
+import type { EmployeeTarget, EmployeeTriggerRuntime, EnqueueResult, ReconcileOptions, TriggerSession } from "./employee-trigger-runtime";
 import {
   bootstrapOffice,
   dispatchOfficeTask,
@@ -41,7 +41,7 @@ function fakeLifecycle(result: EmployeeLifecycleResult = {
 
 type EnqueueCall = { employeeId: string; reason: string; payloadRef?: string; idempotencyKey: string };
 
-function fakeRuntime(outcome: EnqueueResult["outcome"] = "completed") {
+function fakeRuntime(outcome: EnqueueResult["outcome"] = "completed", session?: TriggerSession) {
   const enqueued: EnqueueCall[] = [];
   const reconciled: string[] = [];
   const handlers = new Set<string>();
@@ -53,9 +53,11 @@ function fakeRuntime(outcome: EnqueueResult["outcome"] = "completed") {
       enqueued.push(d);
       return { outcome, triggerId: "employee_trigger:t1" } as EnqueueResult;
     },
-    async reconcile(input: { database: string; employeeId: string }) {
+    markReconcileDue() {},
+    async reconcile(input: EmployeeTarget, options?: ReconcileOptions) {
       reconciled.push(input.employeeId);
-      return { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0 };
+      const discovered = session ? await options?.discover?.(session) ?? [] : [];
+      return { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0, deliveries: await Promise.all(discovered.map((delivery) => this.enqueue(delivery))) };
     },
     async stop() {},
   } as unknown as EmployeeTriggerRuntime;
@@ -234,13 +236,18 @@ describe("office task dispatch + reconcile", () => {
 
   test("reconcile：meta 未就绪跳过；就绪则回收窗口 + 补投 bootstrap + 派发未完成任务", async () => {
     // meta 未就绪：零投递。
-    const cold = fakeRuntime();
+    const cold = fakeRuntime("completed", {
+      query: (async (sql: string) => {
+        if (sql.includes("FROM office_meta:office")) return [[{ goal: "", primary_contact: null }]];
+        throw new Error("unexpected employee query");
+      }) as TriggerSession["query"],
+    });
     await reconcileOfficeWorkspace({
       runtime: cold.runtime,
       root: {
         async query(sql: string) {
-          if (sql.includes("FROM office_meta:office")) return [[{ goal: "", primary_contact: null }]];
-          return [[]];
+          if (sql.includes("FROM user WHERE kind")) return [[{ id: "user:ve_pm" }]];
+          throw new Error("unexpected root query");
         },
       },
       database: "ws_cold",
@@ -250,22 +257,25 @@ describe("office task dispatch + reconcile", () => {
     // 就绪 + PM active + 一条开放任务 → bootstrap 补投 + office-task 派发。
     const db = "ws_recon";
     const pmId = officeManagerEmployeeId(db);
-    const { runtime, enqueued, reconciled } = fakeRuntime("coalesced");
+    const { runtime, enqueued, reconciled } = fakeRuntime("coalesced", {
+      query: (async (sql: string) => {
+        if (sql.includes("FROM office_meta:office")) {
+          return [[{ goal: "g", primary_contact: "user:owner" }]];
+        }
+        if (sql.includes("FROM office_task")) {
+          return [[{ id: new StringRecordId("office_task:t1") }], []];
+        }
+        throw new Error("unexpected employee query");
+      }) as TriggerSession["query"],
+    });
     const summary = await reconcileOfficeWorkspace({
       runtime,
       root: {
-        async query(sql: string, params?: Record<string, unknown>) {
-          if (sql.includes("FROM office_meta:office")) {
-            return [[{ goal: "g", primary_contact: "user:owner" }]];
-          }
+        async query(sql: string) {
           if (sql.includes("FROM user WHERE kind")) {
             return [[{ id: new StringRecordId(pmId) }]];
           }
-          if (sql.includes("FROM office_task")) {
-            return [[{ id: new StringRecordId("office_task:t1"), assignee: new StringRecordId(pmId) }]];
-          }
-          void params;
-          return [[]];
+          throw new Error("unexpected root query");
         },
       },
       database: db,
@@ -279,30 +289,36 @@ describe("office task dispatch + reconcile", () => {
   });
 
   test("reconcile：workspace 尚无 office_meta 表时跳过且不报错，其他错误照常抛出", async () => {
-    const { runtime, enqueued } = fakeRuntime();
     const queries: string[] = [];
+    const { runtime, enqueued } = fakeRuntime("completed", {
+      async query(sql) {
+        queries.push(sql);
+        throw new Error("The table 'office_meta' does not exist");
+      },
+    });
+    const root = {
+      async query(sql: string) {
+        if (sql.includes("FROM user WHERE kind")) return [[{ id: "user:ve_pm" }]];
+        throw new Error("unexpected root query");
+      },
+    };
     const summary = await reconcileOfficeWorkspace({
       runtime,
-      root: {
-        async query(sql: string) {
-          queries.push(sql);
-          throw new Error("The table 'office_meta' does not exist");
-        },
-      },
+      root,
       database: "ws_legacy",
     });
-    expect(summary).toEqual({ database: "ws_legacy", employees: 0, dispatched: 0, coalesced: 0, failed: 0 });
+    expect(summary).toEqual({ database: "ws_legacy", employees: 1, dispatched: 0, coalesced: 0, failed: 0 });
     expect(queries).toHaveLength(1);
     expect(enqueued).toHaveLength(0);
 
     await expect(
       reconcileOfficeWorkspace({
-        runtime,
-        root: {
+        runtime: fakeRuntime("completed", {
           async query() {
             throw new Error("The table 'office_task' does not exist");
           },
-        },
+        }).runtime,
+        root,
         database: "ws_broken",
       }),
     ).rejects.toThrow("office_task");
@@ -314,10 +330,7 @@ describe("office task dispatch + reconcile", () => {
     const summary = await reconcileOfficeWorkspace({
       runtime,
       root: {
-        async query(sql: string) {
-          if (sql.includes("FROM office_meta:office")) {
-            return [[{ goal: "g", primary_contact: "user:owner" }]];
-          }
+        async query() {
           return [[]];
         },
       },

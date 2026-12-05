@@ -9,6 +9,7 @@ import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeTriggerRuntime, type EmployeeTriggerRuntime } from "./employee-trigger-runtime";
 import {
   bootstrapOffice,
+  createOfficeReconcileTick,
   notifyOfficeTask,
   officeManagerEmployeeId,
   reconcileOfficeWorkspace,
@@ -488,6 +489,15 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
       return t?.status === "done" ? t : null;
     });
 
+    let at = Date.now();
+    const tick = createOfficeReconcileTick({
+      now: () => new Date(at), listDatabases: async () => [fixture.database],
+      rootSession: async () => fixture.root,
+      triggerRuntime: stack.triggerRuntime,
+      onError: (_database, cause) => { throw cause; },
+    });
+    await tick();
+
     // 模拟一次"浏览器写入但事件丢失"：admin 直接建任务，不走任何投递。
     await admin.query(
       `CREATE office_task:manual_lost CONTENT {
@@ -495,6 +505,11 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
         completion: "交付补投报告"
       };`,
     ).collect();
+
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:manual_lost"')).toHaveLength(0);
+    at += 60_000;
+    await tick();
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:manual_lost"')).toHaveLength(1);
 
     const summary = await reconcileOfficeWorkspace({
       runtime: stack.triggerRuntime,
@@ -528,6 +543,52 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
     expect(again.failed).toBe(0);
     expect(await rows(fixture, "SELECT id FROM office_report")).toHaveLength(2);
 
+    await stack.triggerRuntime.stop();
+    await stack.employeeRuntime.stop();
+  }, 120_000);
+
+  test("直写补全 office_meta、恢复暂停员工后，普通 60s tick 即补投任务", async () => {
+    const fixture = await setupFixture("ws_vo02_wake");
+    const stack = buildStack(fixture);
+    const admin = await jwtSession(fixture, { sub: "owner-sub", ac: "admin" });
+    await admin.query(`CREATE office_meta:office CONTENT {
+      goal: "ready", primary_contact: user:member, import_state: "skipped"
+    };`).collect();
+    expect((await stack.bootstrap({ slug: "acme", callerToken: "owner-sub" })).kind).toBe("ok");
+    const employee = officeManagerEmployeeId(fixture.database);
+    await admin.query(`UPDATE office_meta:office SET goal = "";`).collect();
+    let at = Date.now();
+    const tick = createOfficeReconcileTick({
+      now: () => new Date(at), listDatabases: async () => [fixture.database],
+      rootSession: async () => fixture.root,
+      triggerRuntime: stack.triggerRuntime,
+      onError: (_database, cause) => { throw cause; },
+    });
+    await tick();
+    await admin.query(`CREATE office_task:wait_meta CONTENT { goal: "wait for meta", assignee: ${employee} };`).collect();
+    at += 60_000;
+    await tick();
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_meta"')).toHaveLength(0);
+    await admin.query(`UPDATE office_meta:office SET goal = "restored";`).collect();
+    at += 60_000;
+    await tick();
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_meta"')).toHaveLength(1);
+
+    await admin.query(`
+      UPDATE office_meta:office SET goal = "";
+      CREATE office_task:wait_resume CONTENT { goal: "wait for resume", assignee: ${employee} };
+    `).collect();
+    at += 60_000;
+    await tick();
+    await fixture.root.query(`UPDATE ${employee} SET virtual_profile.status = "paused";`).collect();
+    await admin.query(`UPDATE office_meta:office SET goal = "restored";`).collect();
+    at += 60_000;
+    await tick();
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_resume"')).toHaveLength(0);
+    await fixture.root.query(`UPDATE ${employee} SET virtual_profile.status = "active";`).collect();
+    at += 60_000;
+    await tick();
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_resume"')).toHaveLength(1);
     await stack.triggerRuntime.stop();
     await stack.employeeRuntime.stop();
   }, 120_000);
