@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import runpy
 import shlex
 import shutil
 import socket
@@ -275,19 +276,16 @@ def inventory(endpoint, auth):
     return result
 
 
-def unit(argv):
-    if any("\n" in arg or "\r" in arg or "\0" in arg for arg in argv):
-        raise RuntimeError("invalid service argument")
-    quoted = ['"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$") + '"' for arg in argv]
-    return "[Service]\nExecStart=\nExecStart=" + " ".join(quoted) + "\n"
-
-
-def switch(argv):
+def switch(contents):
     DROPIN.parent.mkdir(parents=True, exist_ok=True)
-    temporary = DROPIN.with_suffix(".pending")
-    temporary.write_text(unit(argv))
-    temporary.chmod(0o600)
-    temporary.replace(DROPIN)
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=DROPIN.parent, delete=False) as temporary:
+        path = Path(temporary.name)
+        try:
+            temporary.write(contents)
+            temporary.close()
+            path.replace(DROPIN)
+        finally:
+            path.unlink(missing_ok=True)
     run("systemctl", "daemon-reload")
 
 
@@ -467,12 +465,11 @@ def run_target_cli(image, name, arguments, binary=None, data=None, maximum_mib=6
             raise MaintenanceSafetyError(f"temporary container {name}: OOMKilled")
 
 
-def service_command(image, data, binary=None, engine="rocksdb"):
-    command = [PODMAN, "run", "--rm", "--replace", "--user", "0", "--name", CONTAINER,
-               "--network", "host", "--env-file", str(ENV_FILE), "-v", f"{data}:/data"]
-    if binary is not None:
-        command += ["-v", f"{binary}:/surreal-upgrade:ro", "--entrypoint", "/surreal-upgrade"]
-    return [*command, image, "start", "--bind", "0.0.0.0:8000", "--allow-all", f"{engine}:/data"]
+def render_service_dropin(image, data, binary, engine, memory):
+    # check 通过 stdin 单文件执行，异地备份也只加载检查和传输逻辑。
+    render = runpy.run_path(str(Path(__file__).with_name("render-surrealdb-dropin.py")))["render"]
+    return render(image.split("@", 1)[1], f"{engine}:/data", memory=memory, env_file=str(ENV_FILE),
+                  data_dir=str(data), binary=str(binary) if binary is not None else None)
 
 
 TRANSFER_CHUNK = 1024 * 1024
@@ -747,7 +744,7 @@ def import_database(endpoint, auth, namespace, database, source):
 
 
 def restore_unit(backup):
-    previous = backup / "surrealdb.dropin.original"
+    previous = backup / f"{DROPIN.name}.bak"
     if previous.exists():
         shutil.copy2(previous, DROPIN)
     elif DROPIN.exists():
@@ -802,13 +799,17 @@ def upgrade_locked(args, candidate):
     if report["free_bytes"] < report["data_bytes"] * 4 + 1024 ** 3:
         raise RuntimeError("insufficient disk for exports, snapshot and recovery copy")
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    target_data = DATA.parent / ("data-native-4.0-" + stamp)
+    target_binary = RELEASES / TARGET / "surreal"
+    image = args.image or report["container_image"]
+    mounted_binary = None if args.image else target_binary
+    service_dropin = render_service_dropin(image, target_data, mounted_binary, args.storage_engine,
+                                          config.get("SURREAL_UPGRADE_SERVICE_MEMORY", "6144m"))
     if not BACKUPS.is_dir():
         raise RuntimeError("expected existing host backups directory")
     backup = BACKUPS / ("surrealdb-" + stamp)
     backup.mkdir(mode=0o700)
     snapshot = backup / "snapshot"
-    target_binary = RELEASES / TARGET / "surreal"
-    image = args.image or report["container_image"]
     if args.image:
         run(PODMAN, "pull", args.image)
     else:
@@ -821,17 +822,15 @@ def upgrade_locked(args, candidate):
         if not target_binary.exists():
             shutil.copy2(candidate, target_binary)
             target_binary.chmod(0o755)
-    mounted_binary = None if args.image else target_binary
     shutil.copy2(UNIT, backup / "surrealdb.service.original")
     if DROPIN.exists():
-        shutil.copy2(DROPIN, backup / "surrealdb.dropin.original")
+        shutil.copy2(DROPIN, backup / f"{DROPIN.name}.bak")
     (backup / "inspection.json").write_text(json.dumps(report, indent=2))
     fenced = False
     stopped = False
     database_stopped = False
     trial_started = False
     released = False
-    target_data = DATA.parent / ("data-native-4.0-" + stamp)
     trial = "surrealdb-upgrade-check-" + str(os.getpid())
     try:
         fenced = True
@@ -901,7 +900,7 @@ def upgrade_locked(args, candidate):
             raise MaintenanceSafetyError(f"temporary container {trial}: OOMKilled")
         trial_started = False
         assert_database_idle()
-        switch(service_command(image, target_data, mounted_binary, args.storage_engine))
+        switch(service_dropin)
         run("systemctl", "start", SERVICE)
         wait_health(endpoint)
         observed, _, _, _ = inspect()

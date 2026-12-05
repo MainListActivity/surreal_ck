@@ -370,14 +370,9 @@ class SafetyTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 upgrade.validate_capability(value)
 
-    def test_no_credentials_in_report_or_unit_expansion(self):
+    def test_no_credentials_in_report(self):
         self.assertEqual(upgrade.redact(["surreal", "--pass", "fixture-secret", "--user=fixture"]),
                          ["surreal", "--pass", "[REDACTED]", "--user=[REDACTED]"])
-        rendered = upgrade.unit(["/opt/bin/surreal", "$DOLLAR", "100%", 'a"b'])
-        self.assertIn('"$$DOLLAR"', rendered)
-        self.assertIn('"100%%"', rendered)
-        with self.assertRaises(RuntimeError):
-            upgrade.unit(["surreal\nstart"])
 
     def test_dispatch_without_confirmation_never_inspects_host(self):
         with patch.object(upgrade, "inspect") as inspect:
@@ -574,9 +569,9 @@ class SandboxTests(unittest.TestCase):
             ({**self.report, "version": upgrade.TARGET, "binary_sha256": self.args.sha256}, self.argv, self.data, "http://local")]))
         stack.enter_context(patch.object(upgrade, "credentials", return_value=("fixture", "fixture-password")))
         stack.enter_context(patch.object(upgrade, "trusted_file"))
-        stack.enter_context(patch.object(upgrade, "host_env", return_value={"SURREAL_UPGRADE_FENCE": str(self.fence),
-                                                                          "SURREAL_UPGRADE_UNFENCE": str(self.unfence),
-                                                                          "SURREAL_UPGRADE_MEMORY_MAX_MIB": "4096"}))
+        self.config = {"SURREAL_UPGRADE_FENCE": str(self.fence), "SURREAL_UPGRADE_UNFENCE": str(self.unfence),
+                       "SURREAL_UPGRADE_MEMORY_MAX_MIB": "4096", "SURREAL_UPGRADE_SERVICE_MEMORY": "8192m"}
+        stack.enter_context(patch.object(upgrade, "host_env", return_value=self.config))
         self.inventory = stack.enter_context(patch.object(upgrade, "inventory", return_value=self.counts))
         self.real_restore_drill = upgrade.restore_drill
         self.restore_drill = stack.enter_context(patch.object(upgrade, "restore_drill"))
@@ -643,12 +638,39 @@ class SandboxTests(unittest.TestCase):
         imports = [i for i, args in enumerate(self.calls) if args[0] == "import_database"]
         self.assertEqual(len(imports), 3)
         self.assertLess(self.calls.index(("systemctl", "stop", upgrade.SERVICE)), imports[0])
-        self.assertIn("data-native-4.0-", upgrade.DROPIN.read_text())
-        self.assertNotIn(f"{self.data}:/data", upgrade.DROPIN.read_text())
+        dropin = upgrade.DROPIN.read_text()
+        self.assertIn("# 由 render-surrealdb-dropin.py 生成。", dropin)
+        self.assertIn("ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb", dropin)
+        self.assertIn("--log-driver=passthrough --memory 8192m --memory-swap 8192m", dropin)
+        self.assertIn(upgrade.SOURCE_IMAGE, dropin)
+        self.assertIn("data-native-4.0-", dropin)
+        self.assertNotIn(f"{self.data}:/data", dropin)
+        self.assertIn(f"-v {upgrade.RELEASES / upgrade.TARGET / 'surreal'}:/surreal-upgrade:ro", dropin)
+        self.assertTrue(dropin.endswith("--allow-all rocksdb:/data\n"))
+        self.assertEqual(stat.S_IMODE(upgrade.DROPIN.stat().st_mode), 0o600)
+        self.assertLess(self.calls.index(("systemctl", "daemon-reload")),
+                        self.calls.index(("systemctl", "start", upgrade.SERVICE)))
         self.assertEqual((Path(result["backup"]) / "surrealdb.service.original").read_text(), self.unit.read_text())
         self.assertEqual(self.calls[-1], (str(self.unfence),))
         self.assertEqual((self.data / "old-records").read_text(), "unchanged")
         self.assertEqual(self.restore_drill.call_args.args[:2], (upgrade.SOURCE_IMAGE, self.report["binary"]))
+
+    def test_promoted_image_renders_digest_without_binary_mount(self):
+        image = "ghcr.io/mainlistactivity/surrealdb-native-quota@sha256:" + "a" * 64
+        receipt = self.root / "receipt.json"
+        receipt.write_text(json.dumps({"stage": "production", "candidate": {"reference": image, "release": upgrade.TARGET}}))
+        self.args.image = image
+        self.args.receipt = str(receipt)
+        del self.config["SURREAL_UPGRADE_SERVICE_MEMORY"]
+        self.inspect.side_effect = [
+            (self.report, self.argv, self.data, "http://local"),
+            ({**self.report, "version": upgrade.TARGET, "container_image": image}, self.argv, self.data, "http://local"),
+        ]
+        self.assertEqual(upgrade.upgrade(self.args)["state"], "healthy")
+        dropin = upgrade.DROPIN.read_text()
+        self.assertIn(image, dropin)
+        self.assertIn("--memory 6144m --memory-swap 6144m", dropin)
+        self.assertNotIn("--entrypoint", dropin)
 
     def test_real_restore_drill_and_all_preflights_are_serial_and_limited(self):
         self.restore_drill.side_effect = self.real_restore_drill
@@ -782,13 +804,25 @@ class SandboxTests(unittest.TestCase):
     def test_deferred_mode_count_mismatch_still_restores_old_database(self):
         self.args.defer_origin_start = True
         self.contract.unlink()
+        upgrade.DROPIN.parent.mkdir()
+        original_dropin = b"[Service]\n# Original override\n"
+        upgrade.DROPIN.write_bytes(original_dropin)
         self.inventory.side_effect = [self.counts, self.counts, self.counts, {}]
         with self.assertRaisesRegex(RuntimeError, "maintenance fence retained=True"):
             upgrade.upgrade(self.args)
-        self.assertFalse(upgrade.DROPIN.exists())
+        self.assertEqual(upgrade.DROPIN.read_bytes(), original_dropin)
+        self.assertEqual(next(self.backups.glob(f"*/{upgrade.DROPIN.name}.bak")).read_bytes(), original_dropin)
+        self.assertEqual(self.calls.count(("systemctl", "daemon-reload")), 2)
         self.assertNotIn(("systemctl", "start", upgrade.ORIGIN), self.calls)
         self.assertNotIn((str(self.unfence),), self.calls)
         self.assertEqual((self.data / "old-records").read_text(), "unchanged")
+
+    def test_invalid_final_service_memory_refuses_before_fencing(self):
+        self.config["SURREAL_UPGRADE_SERVICE_MEMORY"] = "6143m"
+        with self.assertRaisesRegex(ValueError, "6144m"):
+            upgrade.upgrade(self.args)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(upgrade.DROPIN.exists())
 
     def test_uncertified_surrealkv_never_imports_or_switches(self):
         self.args.storage_engine = "surrealkv"
