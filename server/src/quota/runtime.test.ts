@@ -33,15 +33,29 @@ function manualClock() {
   };
 }
 
-test("配额五环错峰启动，并按各自原有周期继续 tick", async () => {
+test.each([
+  {
+    randomValues: [0, 0, 0, 0, 0],
+    firstTicks: [50, 0, 100, 150, 200],
+  },
+  {
+    randomValues: [0, 0.999, 0.999, 0, 0.999],
+    firstTicks: [50, 19, 119, 150, 219],
+  },
+])("配额五环错峰启动，并按各自原有周期继续 tick（$firstTicks）", async ({
+  randomValues,
+  firstTicks,
+}) => {
   const clock = manualClock();
   const ticks = new Map<string, number[]>();
+  const jitterSample = randomValues.values();
   const runtime = startNativeQuotaRuntime((input) => {
     const times: number[] = [];
     ticks.set(input.name, times);
     return startQuotaLoop({
       ...input,
       ...clock,
+      random: () => jitterSample.next().value ?? Number.NaN,
       async runOnce() { times.push(clock.now()); },
       onSuccess: undefined,
     });
@@ -49,14 +63,19 @@ test("配额五环错峰启动，并按各自原有周期继续 tick", async () 
   try {
     await clock.advanceTo(249);
     expect([...ticks]).toEqual([
-      ["provider-events", [50]],
-      ["operator-intents", [0]],
-      ["materialization", [100]],
-      ["lifecycle-boundaries", [150]],
-      ["native-audit", [200]],
+      ["provider-events", [firstTicks[0]]],
+      ["operator-intents", [firstTicks[1]]],
+      ["materialization", [firstTicks[2]]],
+      ["lifecycle-boundaries", [firstTicks[3]]],
+      ["native-audit", [firstTicks[4]]],
     ]);
+    const phases = [...ticks.values()].map(([at]) => at).sort((a, b) => a - b);
+    for (let i = 0; i < phases.length; i++) {
+      const nextPhase = phases[i + 1] ?? phases[0] + 250;
+      expect(nextPhase - phases[i]).toBeGreaterThanOrEqual(31);
+    }
 
-    await clock.advanceTo(120_200);
+    await clock.advanceTo(120_249);
     const periods: Record<string, number> = {
       "provider-events": 250,
       "operator-intents": 250,
@@ -81,6 +100,7 @@ test("关闭配额 runtime 会取消待启动的 tick 和已注册的周期", as
   const runtime = startNativeQuotaRuntime((input) => startQuotaLoop({
     ...input,
     ...clock,
+    random: () => 0,
     async runOnce() { ticks.push(input.name); },
     onSuccess: undefined,
   }));
