@@ -1,4 +1,4 @@
-type RunStage = (signal: AbortSignal) => Promise<boolean>;
+type RunStage = (signal: AbortSignal, onClaimed: () => void) => Promise<boolean>;
 
 export function uploadRateLimit(now: () => number = Date.now) {
   let window = 0;
@@ -28,10 +28,14 @@ export async function runDeliveryLoop(options: {
   onStageError: () => void;
   onSweepError: () => void;
   pollMs?: number;
+  wait?: (ms: number) => Promise<void>;
 }) {
+  const pollMs = options.pollMs ?? 2_000;
+  const maxPollMs = 30_000;
+  let idleMs = pollMs;
   let nextSweep = 0;
   let sweep: Promise<unknown> | undefined;
-  const wait = (ms: number) => new Promise<void>(resolve => {
+  const wait = options.wait ?? ((ms: number) => new Promise<void>(resolve => {
     if (options.stop.aborted) return resolve();
     const done = () => {
       clearTimeout(timer);
@@ -40,18 +44,33 @@ export async function runDeliveryLoop(options: {
     };
     const timer = setTimeout(done, ms);
     options.stop.addEventListener("abort", done, { once: true });
-  });
+  }));
   while (!options.stop.aborted) {
     if (!sweep && Date.now() >= nextSweep) {
       nextSweep = Date.now() + 60_000;
       sweep = options.sweep(options.stop).catch(options.onSweepError).finally(() => { sweep = undefined; });
     }
+    let claimed = false;
+    let delayMs = pollMs;
     try {
-      if (await options.runStage(options.abortStage)) continue;
+      const advanced = await options.runStage(options.abortStage, () => {
+        claimed = true;
+        idleMs = pollMs;
+      });
+      if (advanced) {
+        idleMs = pollMs;
+        continue;
+      }
+      if (!claimed) {
+        delayMs = idleMs;
+        idleMs = Math.min(maxPollMs, idleMs * 2);
+      }
     } catch {
       if (!options.abortStage.aborted) options.onStageError();
     }
-    await wait(options.pollMs ?? 2_000);
+    const min = Math.max(pollMs, delayMs * 0.8);
+    const max = Math.min(maxPollMs, delayMs * 1.2);
+    await wait(min + Math.random() * (max - min));
   }
   await sweep;
 }

@@ -12,6 +12,7 @@ import { DeliveryOrderStore } from "../delivery/order-store";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
+import { markEmptyDeliveryClaim } from "../middleware/logger";
 import { requireOidc } from "../middleware/oidc";
 
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -110,7 +111,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
   });
   control.post("/claim", async (c) => {
     const { preflightOnly, orderId: id } = await body(c, deliveryClaimRequest);
-    return c.json({ lease: await store.claim(preflightOnly, id) ?? null } satisfies DeliveryControlResponses["claim"]);
+    const lease = await store.claim(preflightOnly, id) ?? null;
+    const response = c.json({ lease } satisfies DeliveryControlResponses["claim"]);
+    if (lease === null) markEmptyDeliveryClaim(c.req.raw);
+    return response;
   });
   control.post("/orders/:id/renew", async (c) => {
     const { leaseId } = await body(c, deliveryRenewRequest);
