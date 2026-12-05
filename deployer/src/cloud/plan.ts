@@ -12,6 +12,8 @@ const instances = {
   aliyun: { S: "ecs.c7.xlarge", M: "ecs.c7.2xlarge", L: "ecs.c7.4xlarge" },
   tencent: { S: "S5.LARGE8", M: "S5.2XLARGE16", L: "S5.4XLARGE32" },
   hetzner: { S: "cpx32", M: "cpx42", L: "cpx62" },
+  huawei: { S: "c7.xlarge.2", M: "c7.2xlarge.2", L: "c7.4xlarge.2" },
+  digitalocean: { S: "s-4vcpu-8gb", M: "s-8vcpu-16gb", L: "c-16" },
 } satisfies Record<Cloud["provider"], Record<Cloud["size"], string>>;
 
 export function instanceType(cloud: Cloud): string {
@@ -35,15 +37,23 @@ const rates: Record<string, readonly [number, number, number, number]> = {
   "cn-hongkong": [0.23, 0.14, 5.0, 0.023],
   "ap-guangzhou": [0.85, 0.80, 25, 0.12],
   "ap-hongkong": [0.13, 0.14, 5.0, 0.023],
+  "cn-north-4": [0.92, 0.80, 14.60, 0.12],
+  "ap-southeast-1": [0.18, 0.14, 5.0, 0.025],
 };
 
 // 德国月费上限，不含增值税。NVMe 根盘随规格计费，另计固定 IPv4 和对象存储月基础费。
 // https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/
 const hetznerMonthly = { S: 35.49, M: 69.49, L: 129.99 } as const;
+// 基础型和 CPU 优化型 Droplet 的月费预算，另计块存储与 Spaces 月基础费。
+// https://www.digitalocean.com/pricing/droplets
+const digitalOceanMonthly = { S: 48, M: 96, L: 336 } as const;
 
 export function estimateMonthly(cloud: Cloud): DeliveryPlan["monthlyCost"] {
   if (cloud.provider === "hetzner") {
     return { currency: "EUR", minorUnits: Math.round((hetznerMonthly[cloud.size] + 0.50 + 7.99) * 100) };
+  }
+  if (cloud.provider === "digitalocean") {
+    return { currency: "USD", minorUnits: Math.round((digitalOceanMonthly[cloud.size] + cloudSizes[cloud.size].diskGb * 0.10 + 5) * 100) };
   }
   const rate = rates[cloud.region];
   if (!rate) throw new CloudError("region_unavailable");
@@ -61,6 +71,8 @@ const quantities = {
   aliyun: { network: 2, firewall: 10, bucket: 1, sshKey: 1 },
   tencent: { network: 2, firewall: 11, bucket: 1, sshKey: 0 },
   hetzner: { network: 2, firewall: 1, bucket: 1, sshKey: 0 },
+  huawei: { network: 2, firewall: 11, bucket: 1, sshKey: 0 },
+  digitalocean: { network: 1, firewall: 1, bucket: 1, sshKey: 0 },
 } as const;
 
 function inbound(port22: string): DeliveryPlan["inbound"] {
@@ -82,9 +94,11 @@ export function planFor(cloud: Cloud, location: InstanceLocation, moduleDigest: 
       { kind: "network", quantity: qty.network }, { kind: "firewall", quantity: qty.firewall },
       ...(qty.sshKey ? [{ kind: "ssh_key", quantity: qty.sshKey }] : []), { kind: "server", quantity: 1 },
       { kind: "public_ip", quantity: 1 }, { kind: "disk", quantity: 1 }, { kind: "bucket", quantity: qty.bucket },
+      ...(cloud.provider === "digitalocean" ? [{ kind: "tag", quantity: 1 }] : []),
     ],
     inbound: inbound(cidr), monthlyCost: estimateMonthly(cloud),
     ...(cloud.provider === "hetzner" ? { warnings: ["hetzner_project_token", "hetzner_quota_manual"] } : {}),
+    ...(cloud.provider === "digitalocean" ? { warnings: ["digitalocean_scope_manual", "digitalocean_spaces_team"] } : {}),
     provisioning: { ...location, moduleDigest, revokeCommand, instanceType: instanceType(cloud), diskGb: cloudSizes[cloud.size].diskGb },
   });
 }
@@ -109,6 +123,6 @@ export const outputSchema = z.strictObject({
   bucket: z.strictObject({
     endpoint: z.url().refine(endpoint => endpoint.startsWith("https://")),
     name: z.string().regex(/^[a-z\d][a-z\d-]{0,62}$/u),
-    access: z.enum(["s3", "gcs", "azureblob", "oss", "cos"]),
+    access: z.enum(["s3", "gcs", "azureblob", "oss", "cos", "obs"]),
   }),
 });
