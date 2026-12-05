@@ -89,6 +89,8 @@ function normalizeNotification(row: Record<string, unknown>): RiskNotification {
   };
 }
 
+const VISIBLE_INBOX = 'FROM user_notification WHERE resolved_at = NONE OR purpose = "office-request"';
+
 export async function loadRiskNotifications(conn: Pick<SurrealConn, "query">): Promise<RiskNotification[]> {
   // 收件箱仍是单一 user_notification 视图：未终态的全部列出（债权提醒语义不变）；
   // 人类请求额外带上已终态行——答复/拒绝/取消的落库结果要在收件箱里可检查。
@@ -96,36 +98,34 @@ export async function loadRiskNotifications(conn: Pick<SurrealConn, "query">): P
     `SELECT id, workbook, workbook.name AS workbook_name, related_record,
       risk_type, title, body, severity, matched_fields, rule, checked_at, created_at,
       purpose, task, from_employee, payload, answer, resolution, resolved_at
-     FROM user_notification
-     WHERE resolved_at = NONE OR purpose = "office-request"
+     ${VISIBLE_INBOX}
      ORDER BY created_at DESC`,
   );
   return rows.map(normalizeNotification);
 }
 
-/**
- * 收件箱数据通道：LIVE 推送刷新 + 断线重连后补一次快照。
- *
- * SDK 的 managed live 订阅在 connected 时会自动重注册 LIVE，但服务器不重放
- * 断开窗口内的变更——只在 connected（此时会话已恢复）再读一次快照才能让
- * 收件箱收敛到数据库真相。`refresh` 由调用方提供（重新加载并渲染快照）；
- * 返回的清理函数摘除 LIVE 订阅与 connected 监听。
- */
+export async function countRiskNotifications(conn: Pick<SurrealConn, "query">): Promise<number> {
+  const [row] = await conn.query<{ count: number }>(`SELECT count() ${VISIBLE_INBOX} GROUP ALL`);
+  return row?.count ?? 0;
+}
+
 export function watchNotificationInbox(
-  conn: Pick<SurrealConn, "liveTable" | "subscribe">,
+  conn: Pick<SurrealConn, "liveTable">,
   refresh: () => void,
 ): () => void {
-  let disposed = false;
+  const lifetime = new AbortController();
+  const refreshWhileMounted = () => { if (!lifetime.signal.aborted) refresh(); };
   let stopLive: (() => void) | undefined;
-  void conn.liveTable("user_notification", () => refresh()).then((stop) => {
-    if (disposed) stop();
+  void conn.liveTable("user_notification", refreshWhileMounted, {
+    signal: lifetime.signal,
+    onSubscribed: refreshWhileMounted,
+  }).then((stop) => {
+    if (lifetime.signal.aborted) stop();
     else stopLive = stop;
   }).catch(() => undefined);
-  const offConnected = conn.subscribe("connected", () => refresh());
   return () => {
-    disposed = true;
+    lifetime.abort();
     stopLive?.();
-    offConnected();
   };
 }
 
