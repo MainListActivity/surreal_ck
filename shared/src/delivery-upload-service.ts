@@ -1,4 +1,5 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
+import { deliveryUpgrade, upgradeLease, type DeliveryUpgrade, type UpgradeLease, type UpgradeOffer, type UpgradeReport } from "./delivery-upgrade";
 import {
   DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
   deliveryLicenseRenewalResponse, paddleTransactionId, uploadToken,
@@ -17,6 +18,11 @@ export type DeliveryControlClient = {
   authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
   acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
   retainCredential(orderId: string, credentialId: string): Promise<boolean>;
+  offerUpgrade(orderId: string, offer: UpgradeOffer): Promise<DeliveryUpgrade>;
+  claimUpgrade(orderId?: string): Promise<UpgradeLease | null>;
+  renewUpgrade(orderId: string, leaseId: string, execute: boolean): Promise<boolean>;
+  finishUpgrade(orderId: string, leaseId: string, id: string, report: UpgradeReport): Promise<boolean>;
+  confirmUpgradeRecovery(orderId: string, id: string, backupDigest?: string): Promise<DeliveryUpgrade>;
 };
 
 export function createDeliveryControlClient(options: {
@@ -54,6 +60,16 @@ export function createDeliveryControlClient(options: {
       (await send<"acceptUpload">(deliveryControlPaths.acceptUpload(orderId), { credentialId, token })).accepted,
     retainCredential: async (orderId, credentialId) =>
       (await send<"retainCredential">(deliveryControlPaths.retainCredential(orderId), { credentialId })).retain,
+    offerUpgrade: async (orderId, offer) => deliveryUpgrade.parse(
+      (await send<"offerUpgrade">(deliveryControlPaths.upgrade(orderId, "offer"), offer)).upgrade),
+    claimUpgrade: async orderId => upgradeLease.nullable().parse(
+      (await send<"claimUpgrade">(deliveryControlPaths.upgradeClaim, { orderId })).lease),
+    renewUpgrade: async (orderId, leaseId, execute) =>
+      (await send<"renewUpgrade">(deliveryControlPaths.upgrade(orderId, "renew"), { leaseId, execute })).renewed,
+    finishUpgrade: async (orderId, leaseId, id, report) =>
+      (await send<"finishUpgrade">(deliveryControlPaths.upgrade(orderId, "checkpoint"), { leaseId, id, report })).saved,
+    confirmUpgradeRecovery: async (orderId, id, backupDigest) => deliveryUpgrade.parse(
+      (await send<"confirmUpgradeRecovery">(deliveryControlPaths.upgrade(orderId, "confirm-recovery"), { id, backupDigest })).upgrade),
   };
 }
 

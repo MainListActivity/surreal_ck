@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { DeliveryUpgrade, UpgradeLease } from "./delivery-upgrade";
 
 export const PRIVATE_CLOUD_PLANS = ["pc_license_usd", "pc_license_eur", "pc_license_cny"] as const;
 export const privateCloudPlan = z.enum(PRIVATE_CLOUD_PLANS);
@@ -141,6 +142,7 @@ export type DeliveryOrderView = {
   permissions?: z.infer<typeof deliveryPermissionDetails>;
   authorization?: import("./delivery-cloud-authorization").CloudAuthorizationConfig;
   canRecover: boolean;
+  upgrade?: DeliveryUpgrade;
 };
 
 
@@ -164,6 +166,9 @@ export const deliveryControlPaths = {
   licensePayment: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/license-payment`,
   claimLicenseRenewal: `${DELIVERY_CONTROL_PATH}/license-renewals/claim`,
   finishLicenseRenewal: `${DELIVERY_CONTROL_PATH}/license-renewals/finish`,
+  upgradeClaim: `${DELIVERY_CONTROL_PATH}/upgrade/claim`,
+  upgrade: (orderId: string, action: "offer" | "renew" | "checkpoint" | "confirm-recovery") =>
+    `${DELIVERY_CONTROL_PATH}/orders/${orderId}/upgrade/${action}`,
   authorizeUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/authorize`,
   acceptUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/accept`,
   retainCredential: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/credentials/retain`,
@@ -210,6 +215,11 @@ export type DeliveryControlResponses = {
   authorizeUpload: { deadline: string } | { deadline: null };
   acceptUpload: { accepted: boolean };
   retainCredential: { retain: boolean };
+  offerUpgrade: { upgrade: DeliveryUpgrade };
+  claimUpgrade: { lease: UpgradeLease | null };
+  renewUpgrade: { renewed: boolean };
+  finishUpgrade: { saved: boolean };
+  confirmUpgradeRecovery: { upgrade: DeliveryUpgrade };
 };
 
 // Web 交付向导调用的客户接口（登录用户）。
