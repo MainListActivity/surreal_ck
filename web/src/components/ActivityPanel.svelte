@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { officeCatalog } from "$lib/i18n/office";
   import Avatar from "./Avatar.svelte";
   import RiskNotificationInbox from "./RiskNotificationInbox.svelte";
   import {
@@ -10,6 +11,7 @@
   import {
     type ActivityTab,
     type ChartBar,
+    activityWeekdayLabel,
     countWorkbooks,
     loadDailyActivityTrend,
   } from "$lib/activity-panel";
@@ -29,11 +31,8 @@
 
   let activeTab = $state<ActivityTab>("activity");
 
-  const tabs: { id: ActivityTab; label: string }[] = [
-    { id: "activity", label: "动态" },
-    { id: "overview", label: "数据概览" },
-    { id: "notifications", label: "提醒" },
-  ];
+  const tabs: ActivityTab[] = ["activity", "overview", "notifications"];
+  const copy = $derived($officeCatalog.messages);
 
   let workbookCount = $state<number | null>(null);
   let trendBars = $state<ChartBar[]>([]);
@@ -83,19 +82,19 @@
   }
 </script>
 
-<aside class="activity-panel" aria-label="工作区动态">
+<aside class="activity-panel" aria-label={copy.activityPanel.label}>
   <div class="panel-tabs" role="tablist">
     {#each tabs as tab}
       <button
         role="tab"
-        aria-selected={activeTab === tab.id}
+        aria-selected={activeTab === tab}
         class="panel-tab"
-        class:active={activeTab === tab.id}
-        onclick={() => handleTabClick(tab.id)}
+        class:active={activeTab === tab}
+        onclick={() => handleTabClick(tab)}
       >
-        {tab.label}
-        {#if tab.id === "notifications" && notificationCount > 0}
-          <span class="notification-dot" aria-label={`${notificationCount} 条未处理提醒`}></span>
+        {copy.activityTabs[tab]}
+        {#if tab === "notifications" && notificationCount > 0}
+          <span class="notification-dot" aria-label={copy.notificationCount(notificationCount)}></span>
         {/if}
       </button>
     {/each}
@@ -104,9 +103,9 @@
   <div class="panel-body" role="tabpanel">
     {#if activeTab === "activity"}
       {#if activityFeed.loading && activityFeed.items.length === 0}
-        <div class="feed-state">加载中…</div>
+        <div class="feed-state">{copy.activityPanel.loading}</div>
       {:else if activityFeed.items.length === 0}
-        <div class="feed-state">暂无动态</div>
+        <div class="feed-state">{copy.activityPanel.empty}</div>
       {:else}
         {#each activityFeed.items as item (item.id)}
           {@const actor = activityFeed.actorName(item)}
@@ -124,9 +123,9 @@
     {:else if activeTab === "overview"}
       <div class="insight-card">
         <div class="insight-card-header">
-          <span class="insight-card-title">工作簿总数</span>
+          <span class="insight-card-title">{copy.activityPanel.workbookCount}</span>
         </div>
-        <div class="insight-stat" aria-label="工作簿总数">
+        <div class="insight-stat" aria-label={copy.activityPanel.workbookCount}>
           {#if workbookCount === null}
             <span class="loading">…</span>
           {:else}
@@ -134,20 +133,20 @@
           {/if}
         </div>
         <div class="insight-card-header" style="margin-top: 16px;">
-          <span class="insight-card-title">近 7 天动态</span>
+          <span class="insight-card-title">{copy.activityPanel.recentActivity}</span>
         </div>
-        <div class="insight-mini-chart" aria-label="近 7 天动态趋势图" aria-hidden="true">
+        <div class="insight-mini-chart" aria-label={copy.activityPanel.trend} aria-hidden="true">
           {#each trendBars as bar}
             <div
               class="mini-bar"
               style={`height:${Math.round((bar.value / maxBarValue) * 100)}%`}
-              title={`${bar.label}: ${bar.value}`}
+              title={`${activityWeekdayLabel(bar.date, $officeCatalog.language, "tooltip")}: ${bar.value}`}
             ></div>
           {/each}
         </div>
         <div class="chart-labels" aria-hidden="true">
           {#each trendBars as bar}
-            <span>{bar.label.slice(1)}</span>
+            <span>{activityWeekdayLabel(bar.date, $officeCatalog.language, "axis")}</span>
           {/each}
         </div>
       </div>
@@ -179,8 +178,12 @@
   }
 
   .panel-tab {
-    flex: 1;
-    padding: 5px 6px;
+    flex: 1 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 5px 4px;
     font-size: 12px;
     font-weight: 500;
     color: var(--text-3);
@@ -190,14 +193,9 @@
     border-radius: 6px;
     transition: background 0.12s, color 0.12s;
     white-space: nowrap;
-    text-align: center;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    position: relative;
   }
 
-  .notification-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 999px; background: var(--error); }
+  .notification-dot { flex: 0 0 6px; height: 6px; border-radius: 999px; background: var(--error); }
 
   .panel-tab:hover:not(.active) {
     background: var(--soft);

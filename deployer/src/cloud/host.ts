@@ -2,11 +2,11 @@ import { join } from "node:path";
 import { isMainlandRegion, type DeliveryLease } from "@surreal-ck/shared/delivery-order";
 import { addOrderKey, orderAgent } from "../agent";
 import { atomicFile } from "../atomic-file";
-import { preProvisionedIdentity } from "../identity";
 import { deliver } from "../install";
 import type { LicenseIssuer } from "../license";
 import { finishRevocation, isRevoked, parseEndpoint, type Order } from "../order";
 import { quoteShell, runSsh, type executeSsh, type SshAudit } from "../ssh";
+import type { CloudIdentity } from "./identity";
 import { CloudOrderFiles, readPrivate } from "./local";
 import { apiFailure, type CloudSession } from "./types";
 import type { ProvisionedCloud } from "./tofu";
@@ -19,7 +19,7 @@ type HostInput = {
   signal: AbortSignal;
 };
 export type CloudHost = {
-  install(input: HostInput): Promise<void>;
+  install(input: HostInput & { renewLease: () => Promise<boolean> }): Promise<void>;
   revoke(input: HostInput): Promise<void>;
   abandon(files: CloudOrderFiles): Promise<void>;
 };
@@ -81,7 +81,7 @@ async function withAudit<T>(files: CloudOrderFiles, stage: "install" | "revoke",
   }
 }
 
-export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssuer, "issue">,
+export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssuer, "issue">, identity: CloudIdentity,
   options: { execute?: typeof executeSsh; agentSocket?: string } = {}): CloudHost {
   return {
     install: async (input) => {
@@ -94,7 +94,7 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
       const source = join(inputRoot, input.files.orderId);
       const report = await withAudit(input.files, "install", audit => deliver({
         order, orderId: input.files.orderId, planFile: join(source, "plan.json"), releaseKeyFile: join(source, "release-key.pem"),
-        identity: preProvisionedIdentity(join(source, "identity.json")), licenseIssuer, audit, signal: input.signal,
+        identity: identity(source, input), licenseIssuer, audit, signal: input.signal,
         cloud: {
           publicIPv4: input.output.public_ip, region: isMainlandRegion(input.lease.cloud.region) ? "cn" : "global",
           domain: input.lease.cloud.domain, bucket: input.output.bucket.name,

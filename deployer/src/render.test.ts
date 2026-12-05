@@ -42,6 +42,9 @@ test("安装前缀按 manifest digest 拉取、按配置 digest 标记，归档�
 
 test("主机准备前缀与审计面不含任何凭证", () => {
   const prelude = hostPrelude(deployment);
+  expect(prelude).toContain("generate_hook_secret='0'");
+  expect(hostPrelude({ ...deployment, identity: { ...deployment.identity, hookSecret: undefined } }))
+    .toContain("generate_hook_secret='1'");
   expect(deploymentBinding(deployment)).toMatch(/^[a-f0-9]{64}$/u);
   for (const secret of ["CLIENT-SECRET-VALUE", "ACTIVATION", "H".repeat(40)]) expect(prelude).not.toContain(secret);
 });

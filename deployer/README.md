@@ -19,7 +19,7 @@
 
 AWS 与阿里云使用按订单命名的角色和 External ID。GCP 使用本单专用且已启用结算的项目。Azure 由客户预先注册 `Microsoft.Compute`、`Microsoft.Network`、`Microsoft.Storage`，授权脚本创建本单专用资源组及作用域受限的两个自定义角色。预检分别使用 AWS IAM 模拟、GCP `testIamPermissions`、Azure 有效 RBAC 权限和阿里云 RAM 策略逐项核对。配额和可用区探测使用只读接口。运行时容量变化和组织策略由云平台在开通时校验。
 
-开通输出包括固定 IP、SSH 用户、实例 ID、资源 ID 清单和备份桶的 endpoint、名称及访问方式。交付进程用云串口得到首次启动的主机公钥，再按 02 的发布包契约从 `inputs/<订单>/` 读取 `plan.json`、`release-key.pem` 和 `identity.json`。该计划的备份目标需绑定本单桶，使用客户授权的独立备份身份。应用及信令 DNS、已预建的 IdP 租户和签名发布包按 02 的流程准备。报价按 730 小时与 100 GiB 备份存储估算，云账单另计流量和税费。
+开通输出包括固定 IP、SSH 用户、实例 ID、资源 ID 清单和备份桶的 endpoint、名称及访问方式。交付进程用云串口得到首次启动的主机公钥，再按 02 的发布包契约从 `inputs/<订单>/` 读取 `plan.json`、`release-key.pem`，并按 [IdP 开通手册](../docs/runbooks/self-host-idp-provisioning.md)从同目录读取 `administrator.json` 自动开通；没有配置管理凭据时仍读取预建 IdP 的 `identity.json`。该计划的备份目标需绑定本单桶，使用客户授权的独立备份身份。应用及信令 DNS 和签名发布包按 02 的流程准备。报价按 730 小时与 100 GiB 备份存储估算，云账单另计流量和税费。
 
 交接先移除我方公钥并清除 agent 身份，再移除 TCP 22 临时规则，确认后擦除交付凭证。向导在完成或回滚后提供客户撤权命令。回滚只处理本单标签匹配资源，云平台缺少标签能力的子资源按等值描述或父资源归属核对。AWS 主路由表随 VPC 删除，Azure 授权阶段创建的资源组由客户保管。回滚至少两次读回空清单，依赖冲突可重试；存储保护、欠缺标签或云侧权限错误会保留在失败态。AWS、GCP 和阿里云的对象桶需要为空才能删除，Azure 本单存储容器的删除会清理其中的数据。
 
@@ -55,6 +55,6 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 
 `--state-dir` 可覆盖默认的 `~/.local/state/surreal-ck/deployer`，同一单使用同一个目录。订单 ID 使用字母、数字、下划线或连字符，从字母或数字开头，最多 64 字符。
 
-## Issue 02 后续接线
+## 自部署安装与身份交付
 
-安装阶段需要接入签名发布包、Docker 与镜像装载、Compose/Caddy、客户主机密钥、备份和健康检查，以及预建 ma_hono 租户的首个管理员交接。全新 Ubuntu 24.04 安装与登录验收在这些阶段接通后进行。
+订单已付款并确认计划后，`--install --administrator-file` 自动开通该订单在 ma_hono 的租户、客户端和首个管理员。公开 OIDC 配置可在签名发布清单之前用 `--identity-metadata` 生成。已预建的订单用 `--identity` 读取原交接文件。安装成功后通过报告中的私有文件引用交接管理员激活链接。[自部署客户 IdP 开通与交付](../docs/runbooks/self-host-idp-provisioning.md)

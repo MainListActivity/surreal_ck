@@ -9,6 +9,7 @@ import { DELIVERY_ORDER_API, type DeliveryOrderView, type DeliveryState, type De
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { authorization, clouds, fakeCloud, grants, orderId, otherOrder } from "../src/cloud/fixtures";
 import { sshCloudHost } from "../src/cloud/host";
+import { cloudIdentity } from "../src/cloud/identity";
 import { cloudWorker } from "../src/cloud/worker";
 import { generateLicenseKey, LicenseIssuer } from "../src/license";
 import type { SshAudit } from "../src/ssh";
@@ -75,7 +76,7 @@ async function runScenario(options: {
   const run = cloudWorker({
     authorization, stateDir: root, productionCidr: "203.0.113.8/32",
     vault, adapters: infra.adapters, provisioner: infra.provisioner, wait: async () => {},
-    host: sshCloudHost(inputRoot, issuer, { execute: host.execute, agentSocket }),
+    host: sshCloudHost(inputRoot, issuer, await cloudIdentity(root, {}), { execute: host.execute, agentSocket }),
     control: {
       ...control,
       claim: async input => {

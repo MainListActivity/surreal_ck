@@ -1,13 +1,15 @@
 <script lang="ts">
+  import {
+    officeActivityTitle, officeCatalog, officeError, officeGeneratedText, officeMemberName,
+    officeNotificationBody, officeNotificationTitle, officeResolution, officeTime,
+  } from "../lib/i18n/office";
+  import { localeTag } from "../lib/i18n/locale";
   import { onDestroy } from "svelte";
   import {
     Activity,
-    Briefcase,
     CircleAlert,
     Check,
-    FileText,
     Inbox,
-    MessageSquare,
     Pause,
     Play,
     RefreshCw,
@@ -25,12 +27,7 @@
   } from "../lib/office-runtime";
   import { createOfficeLifecycleClient } from "../lib/office-lifecycle";
   import { isWorkspaceAdmin } from "../lib/permissions.svelte";
-  import {
-    notificationPurposeLabel,
-    taskStatusLabel,
-    type OfficeActivityItem,
-    type OfficeEmployee,
-  } from "../lib/office-data";
+  import type { OfficeEmployee } from "../lib/office-data";
 
   // 办公室页面（VO04）：花名册 + 活动流 + 任务/报告钻取 + 现有通知收件箱。
   // 数据全部来自 OfficeDataRuntime（深模块）；本组件只消费 snapshot 与动作入口，
@@ -39,7 +36,7 @@
 
   let snap = $state<OfficeSnapshot | null>(null);
   let openError = $state<string | null>(null);
-  let actionError = $state<string | null>(null);
+  let actionError = $state<{ key: "lifecycleFailed" | "resolveFailed"; detail: string } | null>(null);
   let selectedId = $state<string | null>(null);
   let busyKey = $state<string | null>(null);
   let runtime: OfficeDataRuntime | null = null;
@@ -54,13 +51,6 @@
   const analystId = $derived(
     virtualEmployees.find((member) => member.roleKey === "data-analyst")?.id ?? null,
   );
-
-  const CONNECTION_LABELS: Record<OfficeSnapshot["connection"], string> = {
-    connected: "实时",
-    connecting: "连接中",
-    reconnecting: "重连中",
-    disconnected: "已断开",
-  };
 
   // slug 变化（workspace 切换）或组件卸载时，cleanup 幂等关闭旧 runtime：
   // 旧 database 的迟到事件从此被丢弃，新 workspace 建立全新订阅。
@@ -110,22 +100,14 @@
   });
 
   function nameOf(id: string | null): string {
-    if (!id) return "未知";
-    return snap?.employees.find((member) => member.id === id)?.displayName ?? id;
+    if (!id) return copy.unknown;
+    const member = snap?.employees.find((candidate) => candidate.id === id);
+    return member ? officeMemberName(member, copy) : id;
   }
 
   function formatTime(value: string | null): string {
-    if (!value) return "—";
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN");
+    return officeTime(value, $officeCatalog.language);
   }
-
-  const EMPLOYEE_STATUS_LABELS: Record<OfficeEmployee["status"], string> = {
-    provisioning: "开岗中",
-    active: "在岗",
-    paused: "已暂停",
-    retired: "已退休",
-  };
 
   /** 能力提示：只有管理员看到动作按钮；规则由后端生命周期权威执行。 */
   function availableActions(employee: OfficeEmployee): OfficeLifecycleAction[] {
@@ -145,44 +127,39 @@
   async function runLifecycle(employee: OfficeEmployee, action: OfficeLifecycleAction) {
     if (!runtime) return;
     if (action === "retire"
-      && !window.confirm(`确认退休员工「${employee.displayName}」？退休后不可恢复，历史记录保留。`)) {
+      && !window.confirm(copy.retireConfirm(officeMemberName(employee, copy)))) {
       return;
     }
     busyKey = `${employee.id}:${action}`;
     actionError = null;
     const outcome = await runtime.lifecycleAction(employee.id, action);
     busyKey = null;
-    if (!outcome.ok) actionError = outcome.message;
+    if (!outcome.ok) actionError = { key: "lifecycleFailed", detail: outcome.message };
   }
 
   async function resolveSelectedNotification(id: string) {
     if (!runtime) return;
-    const resolution = window.prompt("填写处理结果（提交后不可修改）");
+    const resolution = window.prompt(copy.resolutionPrompt);
     if (!resolution?.trim()) return;
     busyKey = `notify:${id}`;
     actionError = null;
     const outcome = await runtime.resolveNotification(id, resolution);
     busyKey = null;
-    if (!outcome.ok) actionError = outcome.message;
+    if (!outcome.ok) actionError = { key: "resolveFailed", detail: outcome.message };
   }
 
   function retry() {
     void runtime?.refresh();
   }
 
-  const KIND_META = {
-    task: { label: "任务", icon: Briefcase },
-    message: { label: "消息", icon: MessageSquare },
-    report: { label: "报告", icon: FileText },
-    notification: { label: "通知", icon: Inbox },
-  } as const;
+  const copy = $derived($officeCatalog.messages);
 </script>
 
-<div class="office-screen">
+<div class="office-screen" lang={localeTag($officeCatalog.language)}>
   <header class="office-header">
     <div class="office-title">
       <Users size={18} />
-      <h2>办公室</h2>
+      <h2>{copy.title}</h2>
       {#if snap?.meta?.goal}
         <span class="office-goal" title={snap.meta.goal}>{snap.meta.goal}</span>
       {/if}
@@ -192,10 +169,10 @@
         <span
           class="connection-badge"
           class:degraded={snap.connection !== "connected"}
-          title="数据库连接状态"
-        >{CONNECTION_LABELS[snap.connection]}</span>
+          title={copy.connectionStatus}
+        >{copy.connection[snap.connection]}</span>
         <button type="button" class="ghost-btn" onclick={retry} disabled={snap.refreshing}>
-          <RefreshCw size={13} />{snap.refreshing ? "刷新中…" : "刷新"}
+          <RefreshCw size={13} />{snap.refreshing ? copy.refreshing : copy.refresh}
         </button>
       {/if}
     </div>
@@ -204,18 +181,18 @@
   {#if openError}
     <div class="state error">
       <CircleAlert size={20} />
-      <span>办公室数据加载失败：{openError}</span>
+      <span>{$officeCatalog.language === "zh" ? copy.withDetail(copy.loadFailed, openError) : copy.loadFailed}</span>
     </div>
   {:else if !snap}
-    <div class="state"><Activity size={20} /><span>正在连接办公室…</span></div>
+    <div class="state"><Activity size={20} /><span>{copy.connectingOffice}</span></div>
   {:else if snap.status === "error"}
     <div class="state error">
       <CircleAlert size={20} />
-      <span>{snap.error?.message ?? "办公室数据加载失败"}</span>
-      <button type="button" class="secondary-btn" onclick={retry}>重试</button>
+      <span>{officeError($officeCatalog.language, copy.loadFailed, snap.error?.message)}</span>
+      <button type="button" class="secondary-btn" onclick={retry}>{copy.retry}</button>
     </div>
   {:else if snap.status === "closed"}
-    <div class="state"><span>办公室已关闭。</span></div>
+    <div class="state"><span>{copy.closed}</span></div>
   {:else}
     <!-- VO06 onboarding：目标 → 导入/skip → 幂等 bootstrap → 分析师续建，
          状态全从 db 推导，刷新/重连回到同一进度。 -->
@@ -228,18 +205,18 @@
     />
     <div class="office-grid">
       <!-- 左：花名册 -->
-      <section class="panel" aria-label="员工花名册">
-        <h3><Users size={14} />花名册</h3>
+      <section class="panel" aria-label={copy.rosterLabel}>
+        <h3><Users size={14} />{copy.roster}</h3>
         {#if virtualEmployees.length === 0}
-          <div class="empty">还没有虚拟员工。保存办公室目标并完成引导后，项目经理会自动开岗。</div>
+          <div class="empty">{copy.noEmployees}</div>
         {:else}
           {#each virtualEmployees as employee (employee.id)}
             <article class="employee">
               <div class="employee-main">
-                <strong>{employee.displayName}</strong>
-                <span class="role">{employee.roleKey ?? "未设岗位"}</span>
+                <strong>{officeMemberName(employee, copy)}</strong>
+                <span class="role">{employee.roleKey ?? copy.noRole}</span>
               </div>
-              <span class="status status-{employee.status}">{EMPLOYEE_STATUS_LABELS[employee.status]}</span>
+              <span class="status status-{employee.status}">{copy.employeeStatus[employee.status]}</span>
               {#if availableActions(employee).length > 0}
                 <div class="employee-actions">
                   {#each availableActions(employee) as action (action)}
@@ -249,9 +226,9 @@
                       disabled={busyKey !== null}
                       onclick={() => void runLifecycle(employee, action)}
                     >
-                      {#if action === "pause"}<Pause size={11} />暂停
-                      {:else if action === "resume"}<Play size={11} />恢复
-                      {:else}<UserMinus size={11} />退休{/if}
+                      {#if action === "pause"}<Pause size={11} />{copy.pause}
+                      {:else if action === "resume"}<Play size={11} />{copy.resume}
+                      {:else}<UserMinus size={11} />{copy.retire}{/if}
                     </button>
                   {/each}
                 </div>
@@ -260,33 +237,33 @@
           {/each}
         {/if}
         {#if humanMembers.length > 0}
-          <h4>真人成员</h4>
+          <h4>{copy.humanMembers}</h4>
           {#each humanMembers as member (member.id)}
             <article class="employee human">
               <div class="employee-main">
-                <strong>{member.displayName}</strong>
-                {#if member.isAdmin}<span class="role">管理员</span>{/if}
+                <strong>{officeMemberName(member, copy)}</strong>
+                {#if member.isAdmin}<span class="role">{copy.admin}</span>{/if}
               </div>
             </article>
           {/each}
         {/if}
         {#if actionError}
-          <div class="action-error">{actionError}</div>
+          <div class="action-error">{officeError($officeCatalog.language, copy[actionError.key], actionError.detail)}</div>
         {/if}
       </section>
 
       <!-- 中：活动流 + 钻取 -->
-      <section class="panel" aria-label="活动流">
-        <h3><Activity size={14} />活动流</h3>
+      <section class="panel" aria-label={copy.activity}>
+        <h3><Activity size={14} />{copy.activity}</h3>
         {#if snap.activity.length === 0}
-          <div class="empty">办公室还没有活动。</div>
+          <div class="empty">{copy.noActivity}</div>
         {:else}
           <div class="activity-list">
             {#each snap.activity as item (item.id)}
               <article class="activity-card" class:selected={item.id === selectedId}>
                 <button type="button" class="activity-summary" onclick={() => (selectedId = selectedId === item.id ? null : item.id)}>
-                  <span class="kind kind-{item.kind}"><span aria-hidden="true">{KIND_META[item.kind].label}</span></span>
-                  <span class="activity-title">{item.title}</span>
+                  <span class="kind kind-{item.kind}"><span aria-hidden="true">{copy.activityKind[item.kind]}</span></span>
+                  <span class="activity-title">{officeActivityTitle(item, copy)}</span>
                   <time>{formatTime(item.at)}</time>
                 </button>
 
@@ -296,57 +273,57 @@
                       {@const task = snap.tasks.find((candidate) => candidate.id === selected.taskId)}
                       {#if task}
                         <dl>
-                          <div><dt>状态</dt><dd>{taskStatusLabel(task.status)}</dd></div>
-                          <div><dt>目标</dt><dd>{task.goal}</dd></div>
-                          <div><dt>委派</dt><dd>{nameOf(task.assignerId)} → {nameOf(task.assigneeId)}</dd></div>
-                          <div><dt>层级</dt><dd>深度 {task.depth}{task.parentId ? `（父任务 ${task.parentId}）` : ""}</dd></div>
-                          <div><dt>截止</dt><dd>{formatTime(task.dueAt)}</dd></div>
-                          {#if task.resultSummary}<div><dt>结果</dt><dd>{task.resultSummary}</dd></div>{/if}
+                          <div><dt>{copy.status}</dt><dd>{copy.taskStatus[task.status]}</dd></div>
+                          <div><dt>{copy.goal}</dt><dd>{officeGeneratedText(task.id, task.goal, copy)}</dd></div>
+                          <div><dt>{copy.delegation}</dt><dd>{nameOf(task.assignerId)} → {nameOf(task.assigneeId)}</dd></div>
+                          <div><dt>{copy.hierarchy}</dt><dd>{copy.taskDepth(task.depth, task.parentId)}</dd></div>
+                          <div><dt>{copy.due}</dt><dd>{formatTime(task.dueAt)}</dd></div>
+                          {#if task.resultSummary}<div><dt>{copy.result}</dt><dd>{task.resultSummary}</dd></div>{/if}
                         </dl>
                         {#if snap.messages.some((message) => message.taskId === task.id)}
-                          <h5>相关消息</h5>
+                          <h5>{copy.relatedMessages}</h5>
                           {#each snap.messages.filter((message) => message.taskId === task.id) as message (message.id)}
-                            <p class="thread"><strong>{nameOf(message.authorId)}</strong>{message.body}</p>
+                            <p class="thread"><strong>{nameOf(message.authorId)}</strong>{officeGeneratedText(message.id, message.body, copy)}</p>
                           {/each}
                         {/if}
                         {#if snap.reports.some((report) => report.taskId === task.id)}
-                          <h5>相关报告</h5>
+                          <h5>{copy.relatedReports}</h5>
                           {#each snap.reports.filter((report) => report.taskId === task.id) as report (report.id)}
                             <button type="button" class="thread-link" onclick={() => (selectedId = report.id)}>
-                              {report.summary}（{formatTime(report.createdAt)}）
+                              {copy.reportWithDate(officeGeneratedText(report.id, report.summary, copy), formatTime(report.createdAt))}
                             </button>
                           {/each}
                         {/if}
                       {:else}
-                        <p class="thread">任务详情暂不可用。</p>
+                        <p class="thread">{copy.noTaskDetails}</p>
                       {/if}
                     {:else if selected.kind === "report"}
                       {@const report = snap.reports.find((candidate) => candidate.id === selected.id)}
                       {#if report}
                         <dl>
-                          <div><dt>摘要</dt><dd>{report.summary}</dd></div>
-                          {#if report.nextSteps.length}<div><dt>下一步</dt><dd>{report.nextSteps.join("；")}</dd></div>{/if}
-                          {#if report.blockedBy}<div><dt>受阻原因</dt><dd>{report.blockedBy}</dd></div>{/if}
-                          <div><dt>作者</dt><dd>{nameOf(report.authorId)}</dd></div>
-                          <div><dt>收件人</dt><dd>{nameOf(report.toId)}</dd></div>
+                          <div><dt>{copy.summary}</dt><dd>{officeGeneratedText(report.id, report.summary, copy)}</dd></div>
+                          {#if report.nextSteps.length}<div><dt>{copy.nextSteps}</dt><dd>{report.nextSteps.map((step) => officeGeneratedText(report.id, step, copy)).join(copy.stepSeparator)}</dd></div>{/if}
+                          {#if report.blockedBy}<div><dt>{copy.blockedBy}</dt><dd>{$officeCatalog.language === "en" && report.id.startsWith("office_report:pm_report_") ? copy.reportBlockedReason : report.blockedBy}</dd></div>{/if}
+                          <div><dt>{copy.author}</dt><dd>{nameOf(report.authorId)}</dd></div>
+                          <div><dt>{copy.recipient}</dt><dd>{nameOf(report.toId)}</dd></div>
                         </dl>
                         {#if report.taskId}
                           <button type="button" class="thread-link" onclick={() => (selectedId = report.taskId)}>
-                            查看关联任务 {report.taskId}
+                            {copy.viewRelatedTask(report.taskId)}
                           </button>
                         {/if}
                       {/if}
                     {:else if selected.kind === "message"}
                       {@const message = snap.messages.find((candidate) => candidate.id === selected.id)}
                       {#if message}
-                        <p class="thread">{message.body}</p>
+                        <p class="thread">{officeGeneratedText(message.id, message.body, copy)}</p>
                         <dl>
-                          <div><dt>作者</dt><dd>{nameOf(message.authorId)}</dd></div>
-                          {#if message.toId}<div><dt>收件人</dt><dd>{nameOf(message.toId)}</dd></div>{/if}
+                          <div><dt>{copy.author}</dt><dd>{nameOf(message.authorId)}</dd></div>
+                          {#if message.toId}<div><dt>{copy.recipient}</dt><dd>{nameOf(message.toId)}</dd></div>{/if}
                         </dl>
                         {#if message.taskId}
                           <button type="button" class="thread-link" onclick={() => (selectedId = message.taskId)}>
-                            查看关联任务 {message.taskId}
+                            {copy.viewRelatedTask(message.taskId)}
                           </button>
                         {/if}
                       {/if}
@@ -354,11 +331,11 @@
                       {@const notification = snap.notifications.find((candidate) => candidate.id === selected.id)}
                       {#if notification}
                         <dl>
-                          <div><dt>类型</dt><dd>{notificationPurposeLabel(notification.purpose)}</dd></div>
-                          <div><dt>内容</dt><dd>{notification.body || notification.title}</dd></div>
-                          {#if notification.fromEmployeeId}<div><dt>请求者</dt><dd>{nameOf(notification.fromEmployeeId)}</dd></div>{/if}
+                          <div><dt>{copy.type}</dt><dd>{copy.notificationPurpose[notification.purpose]}</dd></div>
+                          <div><dt>{copy.content}</dt><dd>{officeNotificationBody(notification, copy) || officeNotificationTitle(notification, copy) || copy.officeNotification}</dd></div>
+                          {#if notification.fromEmployeeId}<div><dt>{copy.requester}</dt><dd>{nameOf(notification.fromEmployeeId)}</dd></div>{/if}
                           {#if notification.resolvedAt}
-                            <div><dt>已解决</dt><dd>{formatTime(notification.resolvedAt)}：{notification.resolution}</dd></div>
+                            <div><dt>{copy.resolved}</dt><dd>{copy.withDetail(formatTime(notification.resolvedAt), officeResolution(notification.resolution ?? "", copy))}</dd></div>
                           {/if}
                           {#each Object.entries(notification.payload) as [key, value]}
                             <div><dt>{key}</dt><dd>{String(value)}</dd></div>
@@ -370,11 +347,11 @@
                             class="secondary-btn"
                             disabled={busyKey !== null}
                             onclick={() => void resolveSelectedNotification(notification.id)}
-                          ><Check size={12} />标记已处理</button>
+                          ><Check size={12} />{copy.markResolved}</button>
                         {/if}
                         {#if notification.taskId}
                           <button type="button" class="thread-link" onclick={() => (selectedId = notification.taskId)}>
-                            查看关联任务 {notification.taskId}
+                            {copy.viewRelatedTask(notification.taskId)}
                           </button>
                         {/if}
                       {/if}
@@ -388,10 +365,10 @@
       </section>
 
       <!-- 右：现有通知收件箱 -->
-      <section class="panel" aria-label="通知收件箱">
-        <h3><Inbox size={14} />通知收件箱</h3>
+      <section class="panel" aria-label={copy.inbox}>
+        <h3><Inbox size={14} />{copy.inbox}</h3>
         {#if pendingNotifications.length > 0}
-          <p class="inbox-hint">{pendingNotifications.length} 条待处理：员工请求会在这里等待回答，处理结果会唤醒请求者。</p>
+          <p class="inbox-hint">{copy.pendingNotifications(pendingNotifications.length)}</p>
         {/if}
         <RiskNotificationInbox {slug} />
       </section>
@@ -521,13 +498,13 @@
 
   .employee-main strong {
     font-size: 12.5px;
+    overflow-wrap: anywhere;
   }
 
   .role {
-    overflow: hidden;
+    flex-shrink: 0;
     color: var(--text-3);
     font-size: 11px;
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 

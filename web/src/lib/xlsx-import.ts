@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import { parseCsvImport, type CsvImportField } from "./csv-import";
+import { officeZh, type OfficeMessages } from "./i18n/office.zh";
 
 export type XlsxSheetStatus = "ready" | "empty" | "invalid";
 
@@ -18,24 +19,28 @@ export type ParsedXlsxImport = {
   sheets: ParsedXlsxSheet[];
 };
 
-export function parseXlsxImport(data: ArrayBuffer | Uint8Array, fileName: string): ParsedXlsxImport {
+export function parseXlsxImport(
+  data: ArrayBuffer | Uint8Array,
+  fileName: string,
+  naming: OfficeMessages["importNaming"] = officeZh.importNaming,
+): ParsedXlsxImport {
   const workbook = XLSX.read(data, { type: "array", cellDates: true });
   const visibility = new Map(
     (workbook.Workbook?.Sheets ?? []).map((sheet) => [sheet.name, sheet.Hidden ?? 0]),
   );
   const sheets = workbook.SheetNames
     .filter((name) => visibility.get(name) !== 1 && visibility.get(name) !== 2)
-    .map((name) => parseSheet(name, workbook.Sheets[name]!));
+    .map((name) => parseSheet(name, workbook.Sheets[name]!, naming));
 
   return {
     fileName,
-    workbookName: fileName.replace(/\.(?:xlsx|xls)$/iu, "").trim() || "导入的工作簿",
+    workbookName: fileName.replace(/\.(?:xlsx|xls)$/iu, "").trim() || naming.workbook,
     sheets,
   };
 }
 
-function parseSheet(name: string, worksheet: XLSX.WorkSheet): ParsedXlsxSheet {
-  if (!worksheet["!ref"]) return emptySheet(name);
+function parseSheet(name: string, worksheet: XLSX.WorkSheet, naming: OfficeMessages["importNaming"]): ParsedXlsxSheet {
+  if (!worksheet["!ref"]) return emptySheet(name, naming.emptySheet);
   const rawRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, {
     header: 1,
     raw: true,
@@ -43,7 +48,7 @@ function parseSheet(name: string, worksheet: XLSX.WorkSheet): ParsedXlsxSheet {
     blankrows: true,
   });
   const rows = rawRows.map((row) => row.map(formatCell));
-  if (!rows.length || rows[0]!.every((cell) => !cell.trim())) return emptySheet(name);
+  if (!rows.length || rows[0]!.every((cell) => !cell.trim())) return emptySheet(name, naming.emptySheet);
 
   const headers = rows[0]!.map((header) => header.trim());
   const duplicates = [...new Set(headers.filter((header, index) =>
@@ -52,14 +57,14 @@ function parseSheet(name: string, worksheet: XLSX.WorkSheet): ParsedXlsxSheet {
     return {
       name,
       status: "invalid",
-      issue: `存在重复表头：${duplicates.join("、")}`,
+      issue: naming.duplicateHeaders(duplicates),
       fields: [],
       rows: rows.slice(1),
       previewRows: rows.slice(1, 21),
     };
   }
 
-  const parsed = parseCsvImport(toCsv(rows), `${name}.csv`);
+  const parsed = parseCsvImport(toCsv(rows), `${name}.csv`, naming);
   return {
     name,
     status: "ready",
@@ -70,11 +75,11 @@ function parseSheet(name: string, worksheet: XLSX.WorkSheet): ParsedXlsxSheet {
   };
 }
 
-function emptySheet(name: string): ParsedXlsxSheet {
+function emptySheet(name: string, issue: string): ParsedXlsxSheet {
   return {
     name,
     status: "empty",
-    issue: "Sheet 为空",
+    issue,
     fields: [],
     rows: [],
     previewRows: [],

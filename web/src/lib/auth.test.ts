@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { OidcClient } from "oidc-client-ts";
 import { createAuthClient, createOidcUserManagerSettings, parseUserFromToken } from "./auth";
+import { selectLocale } from "./i18n/locale";
 
 function memoryStorage(seed: Record<string, string> = {}): Storage {
   const values = new Map(Object.entries(seed));
@@ -261,7 +262,8 @@ describe("OIDC SPA auth client", () => {
       storage,
       now: () => new Date("2026-05-28T00:00:00Z"),
       userManager: {
-        async signinSilent() {
+        async signinSilent(args) {
+          expect(args?.ui_locales).toBe("zh-CN");
           silentCalled = true;
           return {
             access_token: "refreshed-access-token",
@@ -426,6 +428,7 @@ describe("OIDC SPA auth client", () => {
     expect(authorize.origin + authorize.pathname).toBe("https://o.example.test/t/ck/authorize");
     expect(authorize.searchParams.get("code_challenge_method")).toBe("S256");
     expect(authorize.searchParams.get("prompt")).toBe("login");
+    expect(authorize.searchParams.get("ui_locales")).toBe("zh-CN");
     const callback = new URL("https://app.example.test/auth/callback");
     callback.searchParams.set("state", authorize.searchParams.get("state") ?? "");
     const { state } = await oidcClient.readSigninResponseState(callback.href);
@@ -481,9 +484,14 @@ describe("OIDC SPA auth client", () => {
       },
     });
 
-    await auth.login();
+    selectLocale("en");
+    try {
+      await auth.login();
 
-    expect(redirectArgs).toEqual({ state: { returnTo: "/workbooks/alpha" } });
+      expect(redirectArgs).toEqual({ state: { returnTo: "/workbooks/alpha" }, ui_locales: "en-US" });
+    } finally {
+      selectLocale("zh");
+    }
   });
 
   test("已登录访问 login 时不再发起 OIDC redirect，直接回 returnTo", async () => {
@@ -524,7 +532,7 @@ describe("OIDC SPA auth client", () => {
 
     await auth.login("/auth/login?returnTo=%2F");
 
-    expect(redirectArgs).toEqual([{ state: { returnTo: "/" } }]);
+    expect(redirectArgs).toEqual([{ state: { returnTo: "/" }, ui_locales: "zh-CN" }]);
   });
 });
 

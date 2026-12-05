@@ -24,7 +24,9 @@
 
 3. 服务会在首次收到每张有效上传票据的 `POST /credentials/<order>/<credential>/recipient` 时**自动生成该票据独有的 age X25519 身份**，把私钥写入 `credentials/<credential>/identity.age-key`（`0600`），仅返回对应的 `age1…` 公钥。无需预置或导入长期 age 私钥；不要用同一身份加密多个订单。验证时检查文件权限或使用 `age-keygen -y <身份文件>` 仅导出公钥，不读取、复制、备份或打印私钥。控制面判定无需保留时擦除对应私钥和密文；未确认订单最多保留 72 小时，后台每分钟检查一次。应保持凭证目录不进入系统快照或备份；文件覆盖不能保证在快照、复制或写时复制文件系统上抹除已有副本。
 
-4. 按[私有云许可证签发手册](self-host-license-issuance.md)生成 Ed25519 签发密钥（与 age 身份不同），以服务用户运行密钥生成命令，使用 `/var/lib/surreal-ck-delivery` 为 `--state-dir`。客户签名发布清单须包含对应签发公钥。如果订单要进入实际开通和安装，运营需提前在 `inputs/<订单号>/` 准备已核验的 02 发布包、`plan.json`、`release-key.pem`、预建 IdP 的 `identity.json` 和绑定本单桶的备份输入；状态目录及各授权文件由服务用户独占。Paddle 订单的部署计划不要预填许可证引用，安装器通过受 Bearer 保护的付款接口签发，并核对签名及订单绑定。
+4. 按[私有云许可证签发手册](self-host-license-issuance.md)生成 Ed25519 签发密钥（与 age 身份不同），以服务用户运行密钥生成命令，使用 `/var/lib/surreal-ck-delivery` 为 `--state-dir`。客户签名发布清单须包含对应签发公钥。如果订单要进入实际开通和安装，运营需提前在 `inputs/<订单号>/` 准备已核验的 02 发布包、`plan.json`、`release-key.pem` 和绑定本单桶的备份输入；状态目录及各授权文件由服务用户独占。Paddle 订单的部署计划不要预填许可证引用，安装器通过受 Bearer 保护的付款接口签发，并核对签名及订单绑定。
+
+   如需在部署阶段自动开通 IdP，按 [IdP 开通手册](self-host-idp-provisioning.md)设置 `DEPLOYER_MA_HONO_ORIGIN` 和 `DEPLOYER_MA_HONO_TOKEN_FILE`，并在本单输入目录准备 `administrator.json`。服务复用当前部署租约，无需另配 CLI 的订单控制面凭据。未设置管理凭据文件时，仍在本单输入目录提供预建 IdP 的 `identity.json`；已配置管理凭据但开通失败时不回退。
 
 ## 代理和配置发布
 
@@ -41,7 +43,7 @@
      gh secret set ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256 --repo MainListActivity/surreal_ck --env production
    ```
 
-   同一次 origin 发布会将两项写成 `DELIVERY_UPLOAD_URL` 和 `DELIVERY_CONTROL_TOKEN_SHA256`。不要配置 `ORIGIN_ENV_DELIVERY_CONTROL_TOKEN`，也不要把 hash 当 Bearer 使用。待服务可用且两项 secret 已就绪，再由负责人合入 #445 发布门禁。轮换时先暂停领取、排空当前工作，在主机更新 token、在 GitHub 更新摘要，再发布 origin 并恢复服务。
+   同一次 origin 发布会将两项写成 `DELIVERY_UPLOAD_URL` 和 `DELIVERY_CONTROL_TOKEN_SHA256`。不要配置 `ORIGIN_ENV_DELIVERY_CONTROL_TOKEN`，也不要把 hash 当 Bearer 使用。发布预检拒绝只配置其中一项；Paddle 沙箱私有云结账已启用时，必须配置两项方可发布。此门禁不检查 ma_hono 管理凭据，凭据仅在交付主机上按需配置。轮换时先暂停领取、排空当前工作，在主机更新 token、在 GitHub 更新摘要，再发布 origin 并恢复服务。
 
 3. 运行 `systemctl daemon-reload`、`systemctl enable --now surreal-ck-delivery`。用 `curl -fsS http://127.0.0.1:8788/health` 检查进程监听（应返回 `ok`，不代表订单控制面或云可用）；公网 `/health` 和 `/internal/delivery/claim` 均应返回 404。查看 `journalctl -u surreal-ck-delivery` 是否反复报控制面失败。订单验收用批准的沙箱流程，交付完成及云侧撤权前不要退款。
 

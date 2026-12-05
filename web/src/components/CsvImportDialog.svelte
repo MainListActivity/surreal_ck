@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { officeCatalog, officeError } from "../lib/i18n/office";
   import { FileSpreadsheet, X } from "@lucide/svelte";
   import { untrack } from "svelte";
   import type { CsvWorkbookImportResult } from "../lib/workbooks";
@@ -15,12 +16,13 @@
     onopen?: (workbookId: string) => void;
   } = $props();
 
-  const typeOptions: Array<{ value: CsvImportFieldType; label: string }> = [
-    { value: "text", label: "文本" },
-    { value: "number", label: "数字" },
-    { value: "decimal", label: "金额/小数" },
-    { value: "date", label: "日期" },
-  ];
+  const copy = $derived($officeCatalog.messages);
+  const typeOptions = $derived<Array<{ value: CsvImportFieldType; label: string }>>([
+    { value: "text", label: copy.fieldText },
+    { value: "number", label: copy.fieldNumber },
+    { value: "decimal", label: copy.fieldDecimal },
+    { value: "date", label: copy.fieldDate },
+  ]);
 
   let workbookName = $state(untrack(() => parsed.workbookName));
   let fields = $state<CsvImportField[]>(untrack(() => parsed.fields.map((field) => ({ ...field }))));
@@ -36,11 +38,11 @@
     if (importing) return;
     error = null;
     if (!workbookName.trim()) {
-      error = "请输入工作簿名称";
+      error = copy.workbookNameRequired;
       return;
     }
     if (fields.some((field) => !field.label.trim())) {
-      error = "字段名称不能为空";
+      error = copy.fieldNameRequired;
       return;
     }
     importing = true;
@@ -51,7 +53,7 @@
         fields,
         rows: parsed.rows,
       });
-      if (!result) error = workbooksStore.importError ?? "导入失败，请稍后重试";
+      if (!result) error = officeError($officeCatalog.language, copy.importFailed, workbooksStore.importError);
     } finally {
       importing = false;
     }
@@ -68,11 +70,11 @@
       <div class="title-row">
         <span class="file-icon"><FileSpreadsheet size={20} /></span>
         <div>
-          <h2 id="csv-import-title">{result ? "CSV 导入完成" : "导入 CSV"}</h2>
+          <h2 id="csv-import-title">{result ? copy.csvImported : copy.csvImport}</h2>
           <p>{parsed.fileName}</p>
         </div>
       </div>
-      <button class="icon-button" type="button" aria-label="关闭导入向导" onclick={() => onclose?.()}>
+      <button class="icon-button" type="button" aria-label={copy.closeImport} onclick={() => onclose?.()}>
         <X size={18} />
       </button>
     </header>
@@ -80,12 +82,12 @@
     {#if result}
       <div class="complete" aria-live="polite">
         <div class="result-counts">
-          <div><strong>{result.importedCount}</strong><span>成功记录</span></div>
-          <div><strong>{result.skippedCount}</strong><span>跳过记录</span></div>
-          <div><strong>{result.fields.length}</strong><span>识别字段</span></div>
+          <div><strong>{result.importedCount}</strong><span>{copy.importedRows}</span></div>
+          <div><strong>{result.skippedCount}</strong><span>{copy.skippedRows}</span></div>
+          <div><strong>{result.fields.length}</strong><span>{copy.detectedFields}</span></div>
         </div>
         <div class="recognized-fields">
-          <h3>字段识别结果</h3>
+          <h3>{copy.fieldResults}</h3>
           <ul>
             {#each result.fields as field}
               <li>
@@ -97,32 +99,32 @@
         </div>
       </div>
       <footer>
-        <button class="secondary" type="button" onclick={() => onclose?.()}>稍后查看</button>
-        <button class="primary" type="button" onclick={openImportedWorkbook}>进入数据表</button>
+        <button class="secondary" type="button" onclick={() => onclose?.()}>{copy.viewLater}</button>
+        <button class="primary" type="button" onclick={openImportedWorkbook}>{copy.openDataTable}</button>
       </footer>
     {:else}
       <div class="body">
         <label class="workbook-name">
-          <span>新工作簿名称</span>
+          <span>{copy.newWorkbookName}</span>
           <input bind:value={workbookName} maxlength="80" />
         </label>
 
         <section class="mapping" aria-labelledby="field-mapping-title">
           <div class="section-head">
-            <h3 id="field-mapping-title">确认字段</h3>
-            <span>{fields.length} 个字段 · {parsed.rows.length} 条记录</span>
+            <h3 id="field-mapping-title">{copy.confirmFields}</h3>
+            <span>{copy.fieldCounts(fields.length, parsed.rows.length)}</span>
           </div>
           <div class="field-list">
             {#each fields as field, index}
               <div class="field-row">
                 <input
-                  aria-label={`第 ${index + 1} 个字段名称`}
+                  aria-label={copy.fieldName(index + 1)}
                   value={field.label}
                   maxlength="80"
                   oninput={(event) => updateField(index, { label: event.currentTarget.value })}
                 />
                 <select
-                  aria-label={`字段“${field.label}”的类型`}
+                  aria-label={copy.fieldTypeLabel(field.label)}
                   value={field.fieldType}
                   onchange={(event) => updateField(index, { fieldType: event.currentTarget.value as CsvImportFieldType })}
                 >
@@ -135,8 +137,8 @@
 
         <section class="preview" aria-labelledby="csv-preview-title">
           <div class="section-head">
-            <h3 id="csv-preview-title">数据预览</h3>
-            <span>前 {parsed.previewRows.length} 行</span>
+            <h3 id="csv-preview-title">{copy.preview}</h3>
+            <span>{copy.previewRows(parsed.previewRows.length)}</span>
           </div>
           <div class="table-wrap">
             <table>
@@ -152,9 +154,9 @@
         {#if error}<p class="error" role="alert">{error}</p>{/if}
       </div>
       <footer>
-        <button class="secondary" type="button" disabled={importing} onclick={() => onclose?.()}>取消</button>
+        <button class="secondary" type="button" disabled={importing} onclick={() => onclose?.()}>{copy.cancel}</button>
         <button class="primary" type="button" disabled={importing} onclick={() => void confirmImport()}>
-          {importing ? "正在导入…" : "确认导入"}
+          {importing ? copy.importing : copy.confirmImport}
         </button>
       </footer>
     {/if}

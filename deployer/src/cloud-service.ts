@@ -11,6 +11,7 @@ import { awsAdapter } from "./cloud/aws";
 import { azureAdapter } from "./cloud/azure";
 import { gcpAdapter } from "./cloud/gcp";
 import { sshCloudHost } from "./cloud/host";
+import { cloudIdentity } from "./cloud/identity";
 import { audited, baseEnv, createCloudIO, type CloudIO } from "./cloud/io";
 import { privateDirectory } from "./cloud/local";
 import { openTofu } from "./cloud/tofu";
@@ -73,10 +74,14 @@ async function main() {
     fetch: (input, init) => fetch(input, { ...init, redirect: "error", signal: AbortSignal.timeout(8_000) }),
   });
   const io = createCloudIO(event => console.log(JSON.stringify(event)));
+  const identity = await cloudIdentity(stateDir, {
+    DEPLOYER_MA_HONO_ORIGIN: process.env.DEPLOYER_MA_HONO_ORIGIN,
+    DEPLOYER_MA_HONO_TOKEN_FILE: process.env.DEPLOYER_MA_HONO_TOKEN_FILE,
+  });
   const run = cloudWorker({
     stateDir, vault, control, authorization, productionCidr: config.DELIVERY_SSH_CIDR,
     adapters: adapters(authorization, io), provisioner: openTofu(io),
-    host: sshCloudHost(join(stateDir, "inputs"), new LicenseIssuer(stateDir, control)),
+    host: sshCloudHost(join(stateDir, "inputs"), new LicenseIssuer(stateDir, control), identity),
   });
   const claim = { preflightOnly: values["preflight-only"] };
   if (values.once) {
@@ -117,7 +122,7 @@ async function main() {
   process.on("SIGINT", shutdown);
   try {
     await runDeliveryLoop({
-      runStage: signal => run(claim, signal), sweep: signal => vault.sweep(control, signal),
+      runStage: (signal, onClaimed) => run(claim, signal, onClaimed), sweep: signal => vault.sweep(control, signal),
       stop: draining.signal, abortStage: abortStage.signal,
       onStageError: () => console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。"),
       onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),
