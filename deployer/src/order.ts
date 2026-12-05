@@ -12,11 +12,11 @@ export type Order = Readonly<{
   revokedPath: string;
 }>;
 
-function fileMissing(error: unknown): boolean {
+export function fileMissing(error: unknown): boolean {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-async function privatePath(path: string, kind: "file" | "directory") {
+export async function privatePath(path: string, kind: "file" | "directory") {
   const info = await lstat(path);
   const typeCorrect = kind === "directory" ? info.isDirectory() : info.isFile();
   if (!typeCorrect || info.uid !== process.getuid?.() || (info.mode & 0o077) !== 0) {
@@ -39,7 +39,7 @@ export function parseEndpoint(host: unknown, user: unknown, port: unknown): SshE
   return { host: host.toLowerCase(), user, port };
 }
 
-function orderDirectory(base: string, orderId: string): string {
+export function orderDirectory(base: string, orderId: string): string {
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/iu.test(orderId)) throw new DeliveryError("订单 ID 格式无效。");
   const directory = resolve(base, orderId);
   assertSshPath(directory);

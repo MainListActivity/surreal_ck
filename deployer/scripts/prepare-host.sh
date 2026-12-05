@@ -46,5 +46,5 @@ docker info --format '{{.ServerVersion}}' >/dev/null
 # 既有 Docker 使用 containerd 镜像存储时 image ID 不是配置 digest，拒绝而不改动客户现有引擎。
 [[ "$(docker info --format '{{json .DriverStatus}}')" != *io.containerd.snapshotter* ]] || { printf 'SCK_HOST_V1 reject containerd-store\n'; exit 0; }
 install -d -m 0700 "$state/artifacts"
-make_secret hook-secret
+if [[ "$generate_hook_secret" == 1 ]]; then make_secret hook-secret; fi
 printf 'SCK_HOST_V1 prepared\n'

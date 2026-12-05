@@ -18,12 +18,12 @@
 
 | 操作 | 开通接口与检查点 |
 | --- | --- |
-| 建租户 | 公司侧开通适配以 `order_id` 为幂等键，按订单预留 slug。调用 ma_hono 管理接口 `POST /admin/tenants`，保存 tenant ID、slug 和 issuer，后续写入前按 ID 回读并核对归属。已付款或已人工确认的订单才可进入开通。 |
-| 注册 OIDC 客户端 | `POST /admin/tenants/:tenantId/clients` 注册 Web public client（Authorization Code + PKCE）和 server confidential client。回调精确绑定 `https://<客户应用域名>/auth/callback`。配置部署专用 audience、JWKS、token、introspection、scope endpoint 和 Web claim hook，沿用 `db` / `ac` 与 `RL=["Owner"]` 契约。只把该租户 public client ID 写入 Web，confidential client secret 通过受保护通道注入客户 server。hook secret 由客户主机生成，受保护地配置到 IdP 客户端。 |
-| 初始化管理员 | 使用 `POST /admin/tenants/:tenantId/users` 开通首个账号，持久化返回的 subject。客户主机先通过现有 workspace 生命周期初始化 `_system`、首个工作区和管理员索引，随后探测 HTTPS、数据库、原生配额和该 subject 的 default-scope，成功才经受控渠道交接 IdP 一次性激活链接。链接属于凭证，报告只记录交接状态或引用。 |
-| 失败恢复 | 先按订单检查点回读再重试。只有归属已核实且尚未交接的本单资源可以补偿。撤销未激活账号的开通（有撤销凭证时用 `/users/cancel-provision`），再按 `DELETE /admin/tenants/:tenantId/clients/:clientId` 撤销本单客户端，最后按 `DELETE /admin/tenants/:tenantId` 清理本单新建的空租户。归属不明、存在已激活账号或已交接时停在人工处理态，保留已提交的业务数据。未激活账号在链接遗失或到期时可显式重签发。 |
+| 建租户 | 交付服务通过已付款且客户已确认的执行租约，按 `order_id` 派生 slug，在 ma_hono 的订单专用管理 API 中幂等创建租户。 |
+| 注册 OIDC 客户端 | 每单使用一个 confidential client。回调精确匹配 `https://<客户应用域名>/auth/callback`，audience 为客户应用 origin，hook 指向同源 default-scope。Web 使用公开的 client ID，以 Authorization Code + PKCE 登录，由客户应用服务端兑换授权码。交付服务预先生成客户端和 hook 密钥，保存在订单私有交接文件，按需注入 IdP 和客户应用。 |
+| 初始化管理员 | 交付服务用同单专用管理 API 开通首个账号并保存其 subject 和一次性激活链接。客户主机用该 subject 初始化首个工作区，完成健康检查后才通过受控渠道交接激活链接。 |
+| 失败恢复 | 重跑同一订单复用三项开通检查点及原凭据。退款或放弃交付可预览本单租户停用，执行前由运营确认。待激活用户的链接遗失或过期时可由人类管理员补发。 |
 
-现有 SaaS `IDP_PROVISION_TOKEN` 的 service principal 只具备租户读取和用户开通权限。自动建租户、客户端管理和回滚需要 ma_hono 提供独立、按订单约束、可吊销的机器权限，属于跨仓契约。首版人工交付可由授权运营人员在 IdP 管理端预建测试租户、客户端和未激活账号，部署器消费订单绑定的结果。人类管理员凭证留在 IdP 管理端。
+交付服务使用仅有 `delivery.identity.provision` 的独立机器凭据。存量预建流程继续消费原交接文件。[自部署客户 IdP 开通与交付](../runbooks/self-host-idp-provisioning.md)
 
 ## 3. 模型、转写和原生配额
 
@@ -39,7 +39,7 @@
 
 ## 5. 安装、镜像、备份和接管
 
-- 首装按 `order_id` 持久化检查点，重跑回读现有镜像、配置、卷和首个管理员，避免重置凭证或覆盖业务数据。数据库 root 密码、内容 publisher/平台密封密钥、AI 交付加密密钥、会议存证及媒体密钥由主机生成并持久保存。IdP 签发的 client secret 和客户提供的组件凭据按各自协议装配，只进入需要它们的进程。健康检查需验证 `/health`、数据库就绪、fork 能力契约和 RocksDB 认证，再交接。收尾撤销我方公钥、移除 22 端口的交付来源规则并销毁临时凭证，保留客户自有运维通道。
+- 首装按 `order_id` 持久化检查点，重跑回读现有镜像、配置、卷和首个管理员，避免重置凭证或覆盖业务数据。数据库 root 密码、内容 publisher/平台密封密钥、AI 交付加密密钥、会议存证及媒体密钥由主机生成并持久保存。OIDC client secret 和客户提供的组件凭据按各自协议装配，只进入需要它们的进程。健康检查需验证 `/health`、数据库就绪、fork 能力契约和 RocksDB 认证，再交接。收尾撤销我方公钥、移除 22 端口的交付来源规则并销毁临时凭证，保留客户自有运维通道。
 - 所有运行镜像按发布清单里的不可变 digest 固定，SurrealDB fork 必须可追溯到通过验收的发布 receipt。中国地域优先同步到客户所在云镜像仓库（如 ACR），核对目标架构的 OCI manifest digest 与源 receipt 一致。备选通过 SSH 传输镜像包，装载前验证可信发布清单中绑定的源 manifest、目标架构、归档 SHA-256 和预期镜像配置 digest，装载后再核对实际镜像 ID。`docker load` 不保证保留 registry digest，不能用 tag 或 tar 哈希单独代替 manifest 校验。任一校验失败均不启动。[原生配额发布手册](../runbooks/native-quota-release-cutover.md)
 - 默认定时备份到客户存储桶。覆盖可恢复的数据库快照、持久配置、许可证和启用的附件/存证。密钥由客户单独保管，恢复时校验数据与密钥匹配。交付报告记录备份目标、最近成功时间和恢复入口。
 - 升级按 D16 在客户确认的维护窗口执行。客户每次重新授予临时 SSH 权限，部署器先检查升级资格和可恢复备份，再切换目标镜像并验收。无迁移的回滚可切回旧镜像，涉及数据格式或 schema 迁移时按发布手册恢复匹配的快照和版本。后续再评估客户主机上的拉取式升级代理。
@@ -60,7 +60,7 @@
 | 数据库和内容（共享）<br>`SURREALDB_NATIVE_QUOTA_IMAGE`、`SURREAL_URL`、`SURREAL_NS`、`SURREAL_ROOT_USER`、`SURREAL_ROOT_PASS`、`SURREAL_LOG_QUERIES`、`CONTENT_DATABASE`、`CONTENT_PUBLISHER_SECRET` | 公司 receipt、私网连接和凭证，生产关闭查询日志 | 同一 fork/receipt 门禁，客户私网、实例独立凭证与本地内容库，关闭查询日志。首版仅使用本地内容库 |
 | OIDC（共享协议，分叉租户）<br>`OIDC_ISSUER`、`OIDC_JWKS_URL`、`OIDC_AUDIENCE`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`、`OIDC_TOKEN_ENDPOINT`、`OIDC_INTROSPECTION_ENDPOINT`、`OIDC_TOKEN_AUTH_METHOD`、`OIDC_UPSTREAM_TIMEOUT_MS`、`IDP_SCOPE_API_URL`、`IDP_HOOK_SECRET` | 公司 `ck` 租户与公司域名回调/hook | 独立租户、部署专用 audience、confidential client 与客户域名 hook，沿用超时和鉴权语义 |
 | 初始化与运营（分叉）<br>`SYSTEM_ADMIN_SUBJECTS`、`PLATFORM_SECRET_KEY`、`IDP_ADMIN_BASE_URL`、`IDP_ADMIN_TENANT`、`IDP_PROVISION_TOKEN`、`OIDC_OPS_AUDIENCE`、`OIDC_OPS_CLIENT_ID`、`OIDC_REMOTE_CLIENT_ID`、`PLATFORM_OPERATOR_SUBJECTS`、`PLATFORM_OPERATOR_CAPABILITIES`、`PLATFORM_OPERATOR_DISPLAY_NAME`、`PLATFORM_OPERATOR_GRANTOR_SUBJECT`、`PLATFORM_OPERATOR_TEST_MANAGERS`、`PLATFORM_OPERATOR_TEST_AGENTS`、`TEST_KIT_EMAIL_PATTERN`、`TEST_KIT_MAX_ACTIVE`、`TEST_SUBJECT_REAPER_INTERVAL_SEC`、`TEST_SUBJECT_QUOTA_PLAN_REVISION` | 公司运营、代办、测试物料和创建开关按需配置 | 本地生成 `PLATFORM_SECRET_KEY`，在本地初始化首个管理员。`SYSTEM_ADMIN_SUBJECTS` 默认留空（表非空会向全部已登录真人开启创建权限）。公司运营/IdP 管理凭证及测试入口不下发 |
-| Web（共享构建接口，分叉端点）<br>`VITE_API_BASE_URL`、`VITE_SURREAL_URL`、`VITE_SURREAL_LOG_QUERIES`、`VITE_OIDC_ISSUER`、`VITE_OIDC_AUDIENCE`、`VITE_OIDC_CLIENT_ID`、`VITE_OIDC_REDIRECT_URI`、`VITE_MEETING_STREAM_ORIGIN` | Pages、公司 API/数据库端点和 public client | Caddy 同源 `/api`、客户域名 WSS `/rpc` 和回调，独立租户 public client，关闭查询日志。会议状态流复用应用同源 |
+| Web（共享构建接口，分叉端点）<br>`VITE_API_BASE_URL`、`VITE_SURREAL_URL`、`VITE_SURREAL_LOG_QUERIES`、`VITE_OIDC_ISSUER`、`VITE_OIDC_AUDIENCE`、`VITE_OIDC_CLIENT_ID`、`VITE_OIDC_REDIRECT_URI`、`VITE_MEETING_STREAM_ORIGIN` | Pages、公司 API/数据库端点和 public client | Caddy 同源 `/api`、客户域名 WSS `/rpc` 和回调，独立租户客户端的公开 ID，关闭查询日志。会议状态流复用应用同源 |
 | 媒体（共享接口，分叉基础设施）<br>`TURN_SHARED_SECRET`、`TURN_URLS`、`STUN_URLS`、`TURN_CREDENTIAL_TTL_SECONDS`、`MEETING_GUEST_ORIGIN`、`MEETING_GUEST_TRUST_PROXY`、`MEETING_SFU_PRIVATE_URL`、`MEETING_SFU_SIGNAL_URL`、`MEETING_SFU_APP_ORIGIN`、`MEETING_SFU_KEY`、`MEETING_SFU_SECRET`、`MEETING_SFU_MAX_SEATS` | 公司托管媒体地址、密钥和站点信任设置 | 客户域名、独立信令 origin、私网 SFU 和主机生成的密钥。`MEETING_GUEST_TRUST_PROXY=0` |
 | 名册与证据（共享接口，分叉存储）<br>`MEETING_ROSTER_ORIGIN`、`MEETING_ROSTER_PEPPER`、`MEETING_EVIDENCE_DIR`、`MEETING_EVIDENCE_MASTER_KEY`、`MEETING_EVIDENCE_RETENTION_DAYS`、`MEETING_EGRESS_SPOOL` | 公司存证域和保留策略 | 客户入口、独立加密卷、本地密钥与客户保留策略 |
 | AI 与转写（共享接口，分叉凭证）<br>`AI_PROVIDER`、`AI_MODEL`、`AI_API_KEY`、`AI_BASE_URL`、`AI_DELIVERY_KEY`、`EMBEDDING_API_KEY`、`MASTRA_OBSERVABILITY_RETENTION_DAYS`、`MASTRA_TELEMETRY_DISABLED`、`MEETING_TRANSCRIBE_PROVIDERS`、`MEETING_TRANSCRIBE_LANGUAGE`、`MEETING_OPENAI_API_KEY`、`MEETING_OPENAI_TRANSCRIBE_MODEL`、`MEETING_GOOGLE_SA_JSON`、`MEETING_GOOGLE_LOCATION`、`MEETING_GOOGLE_TRANSCRIBE_MODEL`、`MEETING_MINUTES_MODEL` | 公司配置模型、转写和预算 | 客户选择 provider、提供凭证。本地生成 `AI_DELIVERY_KEY`，`MASTRA_TELEMETRY_DISABLED=1` |
@@ -72,5 +72,5 @@
 
 ## 8. 待确认
 
-- ma_hono 确认自动建租户和客户端所需的机器权限、订单约束与补偿接口。此前用人工创建的独立租户验收 SSH 通道。
+- 确认自动开通的管理凭据签发与轮换责任、退款后停用的审批人，以及超时激活邀请的补发流程。
 - 首批客户实测确认 S 档容量、媒体端口、备份调度和恢复目标。客户确认模型出站范围、备份桶访问权限以及退款后的身份清理范围。

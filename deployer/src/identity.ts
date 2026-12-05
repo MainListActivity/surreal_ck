@@ -5,18 +5,32 @@ import { DeliveryError } from "./ssh";
 
 const secretValue = z.string().min(1).max(4096).regex(/^[^\r\n]+$/u).refine(value => !value.includes("\0"));
 
-const handoff = z.strictObject({
+export const identityHandoff = z.strictObject({
   administrator: selfHostedAdmin,
   clientSecret: secretValue,
   activationUrl: z.url(),
-  // 人工预建时由运营在 IdP 客户端配置并随交接给出；自动适配可改为主机生成后 bindHook。
   hookSecret: z.string().regex(/^[A-Za-z0-9_-]{32,256}$/u).optional(),
 });
 
-export type IdentityHandoff = z.infer<typeof handoff>;
+export type IdentityHandoff = z.infer<typeof identityHandoff>;
+export type IdentityProvisioningInput = {
+  orderId: string;
+  appDomain: string;
+  issuer: string;
+  clientId: string;
+  audience: string;
+};
+
+export type IdentityDeactivationPlan = {
+  tenantSlug: string;
+  tenantId?: string;
+  issuer: string;
+  status: "not-found" | "already-disabled" | "would-disable";
+};
 
 export interface IdentityProvisioningAdapter {
-  resolve(input: { orderId: string; issuer: string }): Promise<IdentityHandoff>;
+  resolve(input: IdentityProvisioningInput): Promise<IdentityHandoff>;
+  planDeactivation?(input: { orderId: string }): Promise<IdentityDeactivationPlan>;
   /** 把客户主机生成的 hook secret 配置到本单 IdP 客户端，须幂等。 */
   bindHook?(input: { orderId: string; issuer: string; clientId: string; hookUrl: string; secret: string }): Promise<void>;
 }
@@ -33,7 +47,9 @@ export function preProvisionedIdentity(path: string): IdentityProvisioningAdapte
       try {
         const file = await lstat(path);
         if (!file.isFile() || file.uid !== process.getuid?.() || (file.mode & 0o077) !== 0 || file.size > 65_536) throw new Error();
-        const record = z.strictObject({ orderId: z.literal(orderId), issuer: z.literal(issuer), handoff }).parse(await Bun.file(path).json());
+        const record = z.strictObject({
+          orderId: z.literal(orderId), issuer: z.literal(issuer), handoff: identityHandoff,
+        }).parse(await Bun.file(path).json());
         checkActivationUrl(record.handoff.activationUrl, issuer);
         if (!record.handoff.hookSecret) throw new Error();
         return record.handoff;

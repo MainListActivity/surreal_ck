@@ -15,6 +15,13 @@ sleep() {
 }
 `;
 
+// 终态先于工作进程清理写入；已退出但未回收的僵尸进程也不会再清理。
+export function workerExited(pid: string | undefined): boolean {
+  if (!pid || !/^[1-9]\d*$/.test(pid)) return false;
+  const { exitCode, stdout, stderr } = Bun.spawnSync(["ps", "-o", "stat=", "-p", pid]);
+  return (exitCode === 1 && stderr.length === 0) || (exitCode === 0 && stdout.toString().trimStart().startsWith("Z"));
+}
+
 export type TrialCompat =
   | "explicit"
   | "implicit"

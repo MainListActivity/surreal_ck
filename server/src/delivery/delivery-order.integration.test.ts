@@ -187,6 +187,30 @@ localTest("交付控制面仅向已认证的交付服务提供最小签发付款
   });
 });
 
+localTest("退款后拒绝首次及原账号重复认领，已认领账号仍可查看订单", async () => {
+  for (const claimed of [false, true]) {
+    const id = txnId();
+    const claim = () => customer<DeliveryOrderView>(`${id}/claim`, "POST", {});
+    expect((await deliver(`evt_paid_${id}`, id)).status).toBe(200);
+    if (claimed) {
+      const paid = await claim();
+      expect(paid.paymentStatus).toBe("paid");
+      expect(await claim()).toEqual(paid);
+    }
+
+    expect((await deliverEvent(`evt_refund_${id}`, "adjustment.updated", "2026-12-04T00:00:00Z", {
+      id: `adj_${id}`, transaction_id: id, action: "refund", status: "approved",
+    })).status).toBe(200);
+    await expect(claim()).rejects.toThrow(/^409 .*"code":"delivery-order-conflict"/u);
+    const order = await store.get(id);
+    if (!order) throw new Error("测试订单不存在");
+    expect(order.payment_status).toBe("reversed");
+    expect(order.account).toBe(claimed ? "user-a" : undefined);
+    expect(await store.bind(order, "user-a", "US")).toBeUndefined();
+    if (claimed) expect((await customer<DeliveryOrderView>(id)).paymentStatus).toBe("reversed");
+  }
+});
+
 localTest("退款、拒付和提前收到的冲正均阻止签发，重放付款不会放行", async () => {
   for (const action of ["refund", "chargeback", "chargeback_warning"] as const) {
     const id = txnId();

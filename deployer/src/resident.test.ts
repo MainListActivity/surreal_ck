@@ -11,11 +11,48 @@ import {
 import { createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { authorization, clouds, grants, leaseToken, orderId, orderToken, output } from "./cloud/fixtures";
 import { planFor } from "./cloud/plan";
-import { uploadRateLimit } from "./resident";
+import { runDeliveryLoop, uploadRateLimit } from "./resident";
 
 const origin = "https://l.maplayer.top";
 const token = "f".repeat(64);
 const sentinel = "fixture-plaintext-never-echoed";
+
+test("空领取指数退避并限制抖动，领取到订单即重置，推进成功后立即继续", async () => {
+  const stop = new AbortController();
+  const delays: number[] = [];
+  const stages = [
+    "empty", "empty", "empty", "empty", "empty", "empty", "claimed-error", "empty", "empty", "advanced", "empty",
+  ];
+  let errors = 0;
+  await runDeliveryLoop({
+    runStage: async (_signal, onClaimed) => {
+      const stage = stages.shift();
+      if (stage === "empty") return false;
+      onClaimed();
+      if (stage === "claimed-error") throw new Error("fixture checkpoint failure");
+      return true;
+    },
+    sweep: async () => {},
+    stop: stop.signal,
+    abortStage: stop.signal,
+    onStageError: () => { errors++; },
+    onSweepError: () => {},
+    wait: async ms => {
+      delays.push(ms);
+      if (!stages.length || delays.length > 10) stop.abort();
+    },
+  });
+  const bounds = [
+    [2_000, 2_400], [3_200, 4_800], [6_400, 9_600], [12_800, 19_200], [24_000, 30_000],
+    [24_000, 30_000], [2_000, 2_400], [2_000, 2_400], [3_200, 4_800], [2_000, 2_400],
+  ] as const;
+  expect(delays).toHaveLength(bounds.length);
+  expect(errors).toBe(1);
+  delays.forEach((ms, i) => {
+    expect(ms).toBeGreaterThanOrEqual(bounds[i]![0]);
+    expect(ms).toBeLessThanOrEqual(bounds[i]![1]);
+  });
+});
 
 test("上传校验来源、过期及一次性票据，拒绝超长流和明文", async () => {
   const root = await mkdtemp(join(tmpdir(), "delivery-upload-"));
