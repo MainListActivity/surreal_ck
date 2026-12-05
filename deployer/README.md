@@ -30,6 +30,6 @@
 
 `--state-dir` 可覆盖默认的 `~/.local/state/surreal-ck/deployer`，同一单使用同一个目录。订单 ID 使用字母、数字、下划线或连字符，从字母或数字开头，最多 64 字符。
 
-## Issue 02 后续接线
+## 自部署安装与身份交付
 
-安装阶段需要接入签名发布包、Docker 与镜像装载、Compose/Caddy、客户主机密钥、备份和健康检查，以及预建 ma_hono 租户的首个管理员交接。全新 Ubuntu 24.04 安装与登录验收在这些阶段接通后进行。
+订单已付款并确认计划后，`--install --administrator-file` 自动开通该订单在 ma_hono 的租户、客户端和首个管理员。公开 OIDC 配置可在签名发布清单之前用 `--identity-metadata` 生成。已预建的订单用 `--identity` 读取原交接文件。安装成功后通过报告中的私有文件引用交接管理员激活链接。[自部署客户 IdP 开通与交付](../docs/runbooks/self-host-idp-provisioning.md)

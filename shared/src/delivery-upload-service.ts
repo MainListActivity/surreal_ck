@@ -24,6 +24,8 @@ export function createDeliveryControlClient(options: {
       method: "POST",
       headers: { Authorization: `Bearer ${options.token}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      redirect: "error",
+      signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error(`订单控制面返回 ${response.status}`);
     return response.json() as Promise<DeliveryControlResponses[K]>;
@@ -69,10 +71,11 @@ export function createDeliveryUploadHandler(options: {
     const match = ROUTE.exec(new URL(request.url).pathname);
     if (!match) return reply(404);
     if (request.method === "OPTIONS") return reply(204);
-    const [, orderId, credentialId, recipientPath] = match;
+    const [, order, credential, recipientPath] = match;
+    const orderId = paddleTransactionId.safeParse(order).data;
+    const credentialId = deliveryId.safeParse(credential).data;
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
-    if (!paddleTransactionId.safeParse(orderId).success || !deliveryId.safeParse(credentialId).success
-      || !uploadToken.safeParse(token).success || !token) return reply(401);
+    if (!orderId || !credentialId || !uploadToken.safeParse(token).success || !token) return reply(401);
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
     if (!deadline) return reply(401);
 
