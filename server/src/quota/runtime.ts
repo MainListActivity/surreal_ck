@@ -35,6 +35,7 @@ const EVENT_INTERVAL_MS = 250;
 const MATERIALIZATION_INTERVAL_MS = 250;
 const BOUNDARY_INTERVAL_MS = 60_000;
 const NATIVE_AUDIT_INTERVAL_MS = 10_000;
+const START_JITTER_MS = 20;
 /** 心跳落库节流：正常每环 ≥5s 一次，报错立即（≥1s 节流）。 */
 const HEARTBEAT_THROTTLE_MS = 5_000;
 const HEARTBEAT_ERROR_THROTTLE_MS = 1_000;
@@ -220,13 +221,14 @@ export function startNativeQuotaRuntime(
     // 报错可能意味着连接半开：节流探针兜底触发重连。
     probeRootConnectionAfterWorkerError();
   };
-  // 运营意图优先启动；五环的周期都是 250ms 的倍数，首个 250ms 内等距分相。
+  // 五环周期都是 250ms 的倍数；每个 50ms 相位窗口只在启动时抖动一次。
   const loops: QuotaLoopHandle[] = [
     startLoop({
       name: "provider-events",
       runOnce: () => lifecycle.processNextProviderEvent(),
       intervalMs: EVENT_INTERVAL_MS,
       startOffsetMs: 50,
+      startJitterMs: START_JITTER_MS,
       onError: loopError("provider-events"),
       onSuccess: () => heartbeat.write("provider-events", "success"),
     }),
@@ -235,6 +237,7 @@ export function startNativeQuotaRuntime(
       runOnce: () => lifecycle.processNextOperatorIntent(),
       intervalMs: EVENT_INTERVAL_MS,
       startOffsetMs: 0,
+      startJitterMs: START_JITTER_MS,
       onError: loopError("operator-intents"),
       onSuccess: () => heartbeat.write("operator-intents", "success"),
     }),
@@ -243,6 +246,7 @@ export function startNativeQuotaRuntime(
       runOnce: () => materializationWorker.runOnce(),
       intervalMs: MATERIALIZATION_INTERVAL_MS,
       startOffsetMs: 100,
+      startJitterMs: START_JITTER_MS,
       onError: loopError("materialization"),
       onSuccess: () => heartbeat.write("materialization", "success"),
     }),
@@ -260,6 +264,7 @@ export function startNativeQuotaRuntime(
       },
       intervalMs: BOUNDARY_INTERVAL_MS,
       startOffsetMs: 150,
+      startJitterMs: START_JITTER_MS,
       onError: loopError("lifecycle-boundaries"),
       onSuccess: () => heartbeat.write("lifecycle-boundaries", "success"),
     }),
@@ -268,6 +273,7 @@ export function startNativeQuotaRuntime(
       runOnce: () => nativeAudit.runOnce(),
       intervalMs: NATIVE_AUDIT_INTERVAL_MS,
       startOffsetMs: 200,
+      startJitterMs: START_JITTER_MS,
       onError: loopError("native-audit"),
       onSuccess: () => heartbeat.write("native-audit", "success"),
     }),
