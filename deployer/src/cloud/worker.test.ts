@@ -56,7 +56,10 @@ async function harness(cloud = clouds.aws as DeliveryLease["cloud"]) {
     adapters: { aws: fakeAdapter, gcp: fakeAdapter, azure: fakeAdapter, aliyun: fakeAdapter },
     control: {
       claim: async () => claimable ? lease : null,
-      renew: async () => renews,
+      renew: async (id, token) => {
+        expect([id, token]).toEqual([orderId, leaseToken]);
+        return renews;
+      },
       checkpoint: async (id, token, result) => {
         expect([id, token]).toEqual([orderId, leaseToken]);
         results.push(result);
@@ -93,8 +96,9 @@ async function harness(cloud = clouds.aws as DeliveryLease["cloud"]) {
       closeSsh: async () => { expect(revoked).toBeTrue(); events.push("close-22"); },
     },
     host: {
-      install: async ({ output: infrastructure }) => {
+      install: async ({ output: infrastructure, renewLease }) => {
         expect(infrastructure).toEqual(output);
+        expect(await renewLease()).toBeTrue();
         events.push("ssh-install");
       },
       revoke: async () => { events.push("ssh-revoke"); revoked = true; },

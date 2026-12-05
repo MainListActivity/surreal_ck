@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  activityWeekdayLabel,
   formatRelativeTime,
   countWorkbooks,
   buildTrendBuckets,
@@ -95,18 +96,21 @@ describe("buildTrendBuckets — 7 天补零趋势", () => {
     const bars = buildTrendBuckets(rows, 7, now);
     expect(bars).toHaveLength(7);
     // 末桶是今天
-    expect(bars[6]).toEqual({ label: "周五", value: 5 });
+    expect(bars[6]).toEqual({ date: new Date(2026, 5, 26), value: 5 });
     // 06-24 是周三
-    expect(bars[4]).toEqual({ label: "周三", value: 2 });
+    expect(bars[4]).toEqual({ date: new Date(2026, 5, 24), value: 2 });
     // 其余补 0
-    expect(bars[5]).toEqual({ label: "周四", value: 0 });
+    expect(bars[5]).toEqual({ date: new Date(2026, 5, 25), value: 0 });
     expect(bars[0].value).toBe(0);
   });
 
-  test("无数据全 0，label 仍是连续星期", () => {
+  test("无数据全 0，坐标轴和提示仍按当前语言显示连续星期", () => {
     const bars = buildTrendBuckets([], 7, now);
     expect(bars.map((b) => b.value)).toEqual([0, 0, 0, 0, 0, 0, 0]);
-    expect(bars.map((b) => b.label)).toEqual(["周六", "周日", "周一", "周二", "周三", "周四", "周五"]);
+    expect(bars.map((b) => activityWeekdayLabel(b.date, "zh", "tooltip"))).toEqual(["周六", "周日", "周一", "周二", "周三", "周四", "周五"]);
+    expect(bars.map((b) => activityWeekdayLabel(b.date, "zh", "axis"))).toEqual(["六", "日", "一", "二", "三", "四", "五"]);
+    expect(bars.map((b) => activityWeekdayLabel(b.date, "en", "axis"))).toEqual(["Sat", "Sun", "Mon", "Tue", "Wed", "Thu", "Fri"]);
+    expect(activityWeekdayLabel(bars[6].date, "en", "tooltip")).toBe("Fri");
   });
 
   test("窗口外的日期不计入", () => {
@@ -139,6 +143,6 @@ describe("loadDailyActivityTrend — 真实趋势查询", () => {
     // since 绑定为 7 天窗口起点（含今天共 7 天 → 6 天前 0 点）
     expect((bindings?.since as Date).getTime()).toBe(new Date(2026, 5, 20).getTime());
     expect(bars).toHaveLength(7);
-    expect(bars[6]).toEqual({ label: "周五", value: 3 });
+    expect(bars[6]).toEqual({ date: new Date(2026, 5, 26), value: 3 });
   });
 });

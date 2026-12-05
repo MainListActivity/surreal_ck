@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { homeZh } from "../lib/i18n/home.zh";
 import { shellZh } from "../lib/i18n/shell.zh";
+import { hardcodedChineseInWebFiles } from "../../test-utils/hardcoded-chinese";
 
 function readScreen(name: string): string {
   return readFileSync(fileURLToPath(new URL(`./${name}`, import.meta.url)), "utf8");
@@ -27,6 +28,13 @@ function expectDeclaration(rule: string, property: string, value: string): void 
 }
 
 describe("HR-01 workspace 首页布局骨架", () => {
+  test("动态面板使用本地化文案，标签宽度随文字分配", () => {
+    expect(hardcodedChineseInWebFiles(["components/ActivityPanel.svelte"])).toEqual([]);
+    const tab = cssRule(readComponent("ActivityPanel.svelte"), ".panel-tab");
+    expectDeclaration(tab, "flex", "1 0 auto");
+    expect(tab).not.toContain("ellipsis");
+  });
+
   test("WorkspaceScreen 提供 100vh 三栏 shell，且 ActivityPanel 只在 home 页挂载", () => {
     const workspace = readScreen("WorkspaceScreen.svelte");
     const activity = readComponent("ActivityPanel.svelte");

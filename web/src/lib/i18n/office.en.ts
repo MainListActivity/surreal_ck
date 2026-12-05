@@ -249,6 +249,14 @@ export const officeEn: OfficeMessages = {
     overview: "Data overview",
     notifications: "Notifications",
   },
+  activityPanel: {
+    label: "Workspace activity",
+    loading: "Loading…",
+    empty: "No activity yet",
+    workbookCount: "Total workbooks",
+    recentActivity: "Activity in the last 7 days",
+    trend: "Activity trend over the last 7 days",
+  },
   generated: {
     acceptMessage: ([goal]: string[]) => `Accepted task “${goal}”.`,
     askMessage: ([goal, recipient, id, question]: string[]) => `Requested input from ${recipient} for task “${goal}” (${id}): ${question}`,

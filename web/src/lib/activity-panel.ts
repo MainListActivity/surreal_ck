@@ -4,7 +4,7 @@ import { currentLocale, localeTag } from "./i18n/locale";
 export type ActivityTab = "activity" | "overview" | "notifications";
 
 export type ChartBar = {
-  label: string;
+  date: Date;
   value: number;
 };
 
@@ -45,9 +45,13 @@ function localDayKey(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
-const WEEKDAY_LABELS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-function weekdayLabel(date: Date): string {
-  return WEEKDAY_LABELS[date.getDay()];
+const weekdayFormats = {
+  zh: { axis: new Intl.DateTimeFormat("zh-CN", { weekday: "narrow" }), tooltip: new Intl.DateTimeFormat("zh-CN", { weekday: "short" }) },
+  en: { axis: new Intl.DateTimeFormat("en-US", { weekday: "short" }), tooltip: new Intl.DateTimeFormat("en-US", { weekday: "short" }) },
+};
+
+export function activityWeekdayLabel(date: Date, language: keyof typeof weekdayFormats, kind: "axis" | "tooltip"): string {
+  return weekdayFormats[language][kind].format(date);
 }
 
 /** SurrealDB 按天聚合返回的一行。 */
@@ -55,7 +59,7 @@ export type DailyCountRow = { day: string; value: number };
 
 /**
  * 纯逻辑：把按天聚合结果补成连续 `days` 天的桶（最旧→最新，含今天），缺失日期补 0，
- * label 用中文星期。`day` 为 YYYY-MM-DD（按本地时区比对，与 localDayKey 一致）。
+ * `day` 为 YYYY-MM-DD（按本地时区比对，与 localDayKey 一致）。
  */
 export function buildTrendBuckets(rows: DailyCountRow[], days: number, now: Date = new Date()): ChartBar[] {
   const counts = new Map<string, number>();
@@ -65,7 +69,7 @@ export function buildTrendBuckets(rows: DailyCountRow[], days: number, now: Date
   for (let i = days - 1; i >= 0; i--) {
     const date = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
     const key = localDayKey(date);
-    bars.push({ label: weekdayLabel(date), value: counts.get(key) ?? 0 });
+    bars.push({ date, value: counts.get(key) ?? 0 });
   }
   return bars;
 }

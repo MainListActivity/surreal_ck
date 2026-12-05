@@ -121,7 +121,7 @@ export async function rollbackCloud(session: CloudSession, order: string, resour
 
 const receipt = z.strictObject({ planHash: z.string(), output: outputSchema });
 
-async function perform(options: Options, lease: DeliveryLease, signal: AbortSignal): Promise<CheckpointResult> {
+async function perform(options: Options, lease: DeliveryLease, signal: AbortSignal, renewLease: () => Promise<boolean>): Promise<CheckpointResult> {
   const grant = await grantFor(lease, options.vault);
   const session = await openSession(options, lease, grant, signal);
   if (lease.stage === "preflight") return preflight(options, lease, grant, session);
@@ -157,7 +157,7 @@ async function perform(options: Options, lease: DeliveryLease, signal: AbortSign
   const output = provisioned?.output ?? apiFailure();
   const target = { files, lease, output, readConsole: session.console, signal };
   if (lease.stage === "deploying") {
-    await options.host.install(target);
+    await options.host.install({ ...target, renewLease });
     return { kind: "advance" };
   }
 
@@ -171,22 +171,26 @@ async function perform(options: Options, lease: DeliveryLease, signal: AbortSign
 }
 
 export function cloudWorker(options: Options) {
-  return async (claim?: Parameters<Options["control"]["claim"]>[0], shutdown?: AbortSignal): Promise<boolean> => {
+  return async (
+    claim?: Parameters<Options["control"]["claim"]>[0], shutdown?: AbortSignal, onClaimed?: () => void,
+  ): Promise<boolean> => {
     shutdown?.throwIfAborted();
     const next = await options.control.claim(claim);
     if (!next) return false;
     const lease = json(deliveryLease, next);
+    onClaimed?.();
     const abort = new AbortController();
     const signal = shutdown ? AbortSignal.any([abort.signal, shutdown]) : abort.signal;
-    let renewing: Promise<void> | undefined;
+    let renewing: Promise<boolean> | undefined;
     const renew = () => renewing ??= options.control.renew(lease.orderId, lease.leaseId)
-      .then(ok => { if (!ok) abort.abort(); }, () => abort.abort())
+      .catch(() => false)
+      .then(ok => { if (!ok) abort.abort(); return ok; })
       .finally(() => { renewing = undefined; });
     const interval = setInterval(() => { void renew(); }, Math.floor(DELIVERY_LEASE_MS / 4));
     try {
       await renew();
       signal.throwIfAborted();
-      const result = await perform(options, lease, signal).catch((error: unknown) => {
+      const result = await perform(options, lease, signal, renew).catch((error: unknown) => {
         signal.throwIfAborted();
         if (error instanceof CloudError) return {
           kind: "failed", code: error.code, ...(error.permissions ? { permissions: error.permissions } : {}),
