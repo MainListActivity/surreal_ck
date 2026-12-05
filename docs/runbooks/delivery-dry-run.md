@@ -14,6 +14,7 @@ pnpm --filter deployer delivery:dry-run
 | 场景 | 预期 |
 | --- | --- |
 | `success` | 签名沙箱付款 → `paid` → 选 AWS、加密上传夹具授权 → `preflight` / `plan_ready` → 确认计划 → `provisioning` → `deploying` → `handover` → `completed`。真实签发器凭订单付款签发许可证，进程内假主机验证安装脚本带入本单许可证；交接先撤销订单 SSH 公钥，再关闭临时端口 22，擦除 agent 身份和交付凭证。 |
+| `rhel` | 同一套订单阶段在 Rocky Linux 9 假主机完成。核对 EL9 预检结果、Podman 和 firewalld 准备、SELinux 卷配置、许可证与交接回执。 |
 | `rollback` | 同样走到 `deploying`，假主机在安装步骤注入错误，触发 `failed` → 请求 `rolling_back` → `rolled_back`；本单资源为零，旁路资源仍在，凭证和本地 SSH 身份已移除。 |
 
 `lease` 和 `checkpoint` 分别展示控制面租约及其结果；`ssh` 展示部署检查点、命令结果及许可证验签结果，不输出密钥、凭证或激活链接。云资源与远端主机均为夹具，不能替代真实云开通、宿主机脚本或备份恢复验收。

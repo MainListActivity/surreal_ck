@@ -36,7 +36,7 @@ async function ready<T>(child: { exitCode: number | null }, read: () => Promise<
 }
 
 async function runScenario(options: {
-  scenario: "success" | "rollback"; id: string; root: string; url: string; token: string; agentSocket: string;
+  scenario: "success" | "rollback" | "rhel"; id: string; root: string; url: string; token: string; agentSocket: string;
   issuer: LicenseIssuer; licenseKey: string;
 }) {
   const { scenario, id, root, url, token, agentSocket, issuer, licenseKey } = options;
@@ -64,7 +64,8 @@ async function runScenario(options: {
     return view;
   };
 
-  const host = fakeSshHost({ orderId: id, orderDir, agentSocket, failInstall: scenario === "rollback", sshOpen: () => infra.sshOpen });
+  const host = fakeSshHost({ orderId: id, orderDir, agentSocket, failInstall: scenario === "rollback",
+    rhel: scenario === "rhel", sshOpen: () => infra.sshOpen });
   const infra = fakeCloud(cloud, id, {
     onApply: ({ publicKey }) => host.authorize(publicKey),
     onCloseSsh: () => requireCheck(!host.keyPresent, "必须先撤销主机上的订单公钥"),
@@ -124,7 +125,7 @@ async function runScenario(options: {
   await sshTrace("deploying");
   if (scenario === "rollback") await order("rolling_back", "request-rollback", "/recover", "POST", { mode: "rollback" });
   await work();
-  if (scenario === "success") await sshTrace("handover");
+  if (scenario !== "rollback") await sshTrace("handover");
 
   const state = (await (await request(orderPath, "GET")).json() as DeliveryOrderView).state;
   const resources = [...infra.inventory.values()].filter(item => item.orderTag === id).length;
@@ -137,10 +138,11 @@ async function runScenario(options: {
     && !await Bun.file(join(orderDir, "ssh-key.enc")).exists();
   requireCheck(!infra.sshOpen && !host.keyPresent && credentialErased && otherOrderIntact && agentKeyErased && localSshKeyErased,
     "交付或回滚未清理访问权限，或影响其他订单");
-  requireCheck(scenario === "success" ? state === "completed" && host.licenseInstalled && resources > 0
+  requireCheck(scenario !== "rollback" ? state === "completed" && host.licenseInstalled && resources > 0
     : state === "rolled_back" && !host.licenseInstalled && resources === 0, "终态、许可证或云资源不符合预期");
   log("result", { state, licenseInstalled: host.licenseInstalled, sshOpen: infra.sshOpen, orderKeyPresent: host.keyPresent,
-    resources, otherOrderIntact, credentialErased, agentKeyErased, localSshKeyErased });
+    resources, otherOrderIntact, credentialErased, agentKeyErased, localSshKeyErased,
+    ...(scenario === "rhel" ? { distributor: "rocky", runtime: "podman" } : {}) });
   if (scenario === "success") await runPullDryRun({ root, orderId: id, url, control, request, issuer, licenseKey, sshOpen: () => infra.sshOpen });
 }
 
@@ -173,6 +175,7 @@ async function main() {
         const issuer = new LicenseIssuer(root, createDeliveryControlClient({ baseUrl: url, token }));
         await runScenario({ scenario: "success", id: orderId, root, url, token, agentSocket, issuer, licenseKey });
         await runScenario({ scenario: "rollback", id: otherOrder, root, url, token, agentSocket, issuer, licenseKey });
+        await runScenario({ scenario: "rhel", id: "txn_000000000000000000000000ad", root, url, token, agentSocket, issuer, licenseKey });
       } finally {
         agent.kill();
         await agent.exited;

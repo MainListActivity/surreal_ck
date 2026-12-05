@@ -1,7 +1,6 @@
 [Unit]
 Description=Surreal CK local upgrade execution
-After=network-online.target docker.service
-Requisite=docker.service
+After=network-online.target docker.service podman.socket
 
 [Service]
 Type=exec
