@@ -9,6 +9,13 @@ import {
 import type { SurrealConn } from "./surreal";
 
 describe("formatRelativeTime — 相对时间格式化", () => {
+  test("英文用本地化相对时间和绝对日期", () => {
+    const now = new Date(2026, 5, 15, 12);
+    expect(formatRelativeTime(now, now, "en")).toBe("Just now");
+    expect(formatRelativeTime(new Date(2026, 5, 15, 11, 37), now, "en")).toBe("23 minutes ago");
+    expect(formatRelativeTime(new Date(2026, 5, 14, 12), now, "en")).toBe("Yesterday");
+    expect(formatRelativeTime(new Date(2026, 5, 1, 12), now, "en")).toBe("6/1/2026");
+  });
   const now = new Date("2026-06-13T12:00:00");
 
   test("1分钟内显示 '刚刚'", () => {

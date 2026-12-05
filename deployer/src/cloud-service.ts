@@ -1,0 +1,108 @@
+import { join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+import { z } from "zod";
+import { cloudAuthorizationConfig, type CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
+import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
+import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
+import { orderAgent } from "./agent";
+import { aliyunAdapter } from "./cloud/aliyun";
+import { awsAdapter } from "./cloud/aws";
+import { azureAdapter } from "./cloud/azure";
+import { gcpAdapter } from "./cloud/gcp";
+import { sshCloudHost } from "./cloud/host";
+import { audited, baseEnv, createCloudIO, type CloudIO } from "./cloud/io";
+import { privateDirectory } from "./cloud/local";
+import { openTofu } from "./cloud/tofu";
+import { apiFailure, type CloudAdapters } from "./cloud/types";
+import { cloudWorker } from "./cloud/worker";
+import { configuredLicenseIssuer } from "./license";
+
+function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
+  const env = process.env;
+  const select = (keys: string[]) => Object.fromEntries(keys.flatMap(key => {
+    const value = env[key];
+    return value ? [[key, value]] : [];
+  }));
+  return {
+    aws: publicConfig.aws ? awsAdapter(io, select([
+      "AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_ACCESS_KEY_ID",
+      "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN",
+    ]), publicConfig.aws.principal) : undefined,
+    gcp: publicConfig.gcp ? gcpAdapter(io, signal => audited(io, "gcp:company-credentials", async () => {
+      const result = await io.command({
+        argv: ["gcloud", "auth", "application-default", "print-access-token", "--quiet"],
+        env: { ...baseEnv(), ...select(["GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG"]) }, signal,
+      });
+      if (result.code !== 0 || !result.stdout.trim()) apiFailure();
+      return result.stdout.trim();
+    })) : undefined,
+    azure: publicConfig.azure && env.DELIVERY_AZURE_CLIENT_SECRET
+      ? azureAdapter(io, { clientId: publicConfig.azure, credential: env.DELIVERY_AZURE_CLIENT_SECRET }) : undefined,
+    aliyun: publicConfig.aliyun && env.ALIBABA_CLOUD_ACCESS_KEY_ID && env.ALIBABA_CLOUD_ACCESS_KEY_SECRET
+      ? aliyunAdapter(io, {
+        AccessKeyId: env.ALIBABA_CLOUD_ACCESS_KEY_ID,
+        AccessKeySecret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
+        SecurityToken: env.ALIBABA_CLOUD_SECURITY_TOKEN,
+      }, publicConfig.aliyun) : undefined,
+  };
+}
+
+async function main() {
+  process.umask(0o077);
+  const { values } = parseArgs({ options: { once: { type: "boolean" }, "preflight-only": { type: "boolean" } } });
+  const config = z.object({
+    DELIVERY_STATE_DIR: z.string().startsWith("/"),
+    DELIVERY_CONTROL_URL: z.url(),
+    DELIVERY_CONTROL_TOKEN: z.string().min(32).max(512),
+    DELIVERY_ALLOWED_ORIGIN: z.url(),
+    DELIVERY_SSH_CIDR: z.cidrv4().refine(value => value.endsWith("/32")),
+    DELIVERY_CLOUD_AUTHORIZATION: z.string(),
+    DELIVERY_UPLOAD_PORT: z.coerce.number().int().min(1).max(65535).default(8788),
+  }).parse(process.env);
+  const authorization = cloudAuthorizationConfig.parse(JSON.parse(config.DELIVERY_CLOUD_AUTHORIZATION));
+  if (!values["preflight-only"]) await orderAgent();
+  const stateDir = await privateDirectory(resolve(config.DELIVERY_STATE_DIR));
+  const vault = new DeliveryCredentialVault(join(stateDir, "credentials"));
+  const control = createDeliveryControlClient({
+    baseUrl: config.DELIVERY_CONTROL_URL, token: config.DELIVERY_CONTROL_TOKEN,
+    fetch: (input, init) => fetch(input, { ...init, redirect: "error", signal: AbortSignal.timeout(8_000) }),
+  });
+  const io = createCloudIO(event => console.log(JSON.stringify(event)));
+  const run = cloudWorker({
+    stateDir, vault, control, authorization, productionCidr: config.DELIVERY_SSH_CIDR,
+    adapters: adapters(authorization, io), provisioner: openTofu(io),
+    host: sshCloudHost(join(stateDir, "inputs"), configuredLicenseIssuer(stateDir)),
+  });
+  const claim = { preflightOnly: values["preflight-only"] };
+  if (values.once) {
+    await run(claim);
+    await vault.sweep(control);
+    return;
+  }
+  const upload = createDeliveryUploadHandler({ vault, control, allowedOrigin: config.DELIVERY_ALLOWED_ORIGIN });
+  Bun.serve({
+    hostname: "127.0.0.1", port: config.DELIVERY_UPLOAD_PORT, maxRequestBodySize: 32 * 1024,
+    fetch: request => upload(request).catch(() => new Response(null, { status: 503 })),
+  });
+  let lastSweep = 0;
+  for (;;) {
+    try {
+      const worked = await run(claim);
+      if (Date.now() - lastSweep > 60_000) {
+        await vault.sweep(control);
+        lastSweep = Date.now();
+      }
+      if (worked) continue;
+    } catch {
+      console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。");
+    }
+    await Bun.sleep(2_000);
+  }
+}
+
+try {
+  await main();
+} catch {
+  console.error("交付进程启动或执行失败，请核对私有目录、可用云工具和控制面配置。");
+  process.exitCode = 1;
+}
