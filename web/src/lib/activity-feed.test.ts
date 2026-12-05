@@ -7,6 +7,7 @@ import {
   type ActivityEventRow,
 } from "./activity-feed";
 import type { SurrealConn } from "./surreal";
+import { selectLocale } from "./i18n/locale";
 import { RecordId } from "surrealdb";
 
 describe("loadActivityRows — 读最近动态", () => {
@@ -84,6 +85,26 @@ describe("describeActivity — verb → 中文文案", () => {
   test("未知 verb 有兜底文案", () => {
     expect(describeActivity("nope", undefined, 1)).toBe("进行了一次操作");
   });
+});
+
+test("聚合动态在语言切换后更新现有条目的动作文案", () => {
+  const [item] = aggregateActivity([{
+    id: "activity_event:fixture",
+    created_at: "2026-06-26T10:00:00.000Z",
+    verb: "sheet.create",
+    target_name: "Fixture",
+  }]);
+  try {
+    selectLocale("en");
+    expect(item.action).toBe("Created table “Fixture”");
+    expect(describeActivity("record.write", undefined, 1)).toBe("Added 1 record");
+    expect(describeActivity("record.write", undefined, 1234)).toBe("Added 1,234 records");
+    expect(describeActivity("constructor", undefined, 1)).toBe("Performed an action");
+    selectLocale("zh");
+    expect(item.action).toBe("新建了数据表「Fixture」");
+  } finally {
+    selectLocale("zh");
+  }
 });
 
 describe("aggregateActivity — 窗口聚合", () => {

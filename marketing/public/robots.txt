@@ -1,0 +1,2 @@
+User-agent: *
+Sitemap: https://www.maplayer.top/sitemap.xml

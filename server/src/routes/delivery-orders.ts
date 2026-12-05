@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
+import type { CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
 import {
   DELIVERY_AUTHORIZATION_TERMS, DELIVERY_CONTROL_PATH, DELIVERY_ORDER_API, deliveryBindRequest, deliveryCheckpointRequest,
   deliveryClaimRequest, deliveryConfigureRequest, deliveryConsent, deliveryRecoverRequest, deliveryRenewRequest,
@@ -21,12 +22,13 @@ export const deliveryTerms: DeliveryOrderView["terms"] = {
 
 type Store = Pick<DeliveryOrderStore,
   "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
-  | "claim" | "renew" | "checkpoint" | "authorizeUpload" | "acceptUpload" | "retainCredential">;
+  | "claim" | "renew" | "checkpoint" | "licensePayment" | "authorizeUpload" | "acceptUpload" | "retainCredential">;
 
 export type DeliveryRouteOptions = {
   store?: Store;
   uploadUrl?: string;
   controlTokenSha256?: string;
+  authorization?: CloudAuthorizationConfig;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 };
 
@@ -62,7 +64,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     if (!order) throw new HttpError(404, "delivery-order-not-found", "交付订单不存在");
     return order;
   };
-  const view = (order: NonNullable<Awaited<ReturnType<Store["get"]>>>) => store.view(order, deliveryTerms);
+  const authorization = options.authorization ?? env.DELIVERY_CLOUD_AUTHORIZATION;
+  const view = (order: NonNullable<Awaited<ReturnType<Store["get"]>>>) => ({
+    ...store.view(order, deliveryTerms), authorization,
+  } satisfies DeliveryOrderView);
 
   routes.get(`${DELIVERY_ORDER_API}/:id`, requireUser(), async (c) => c.json(view(await owned(c))));
   routes.post(`${DELIVERY_ORDER_API}/:id/claim`, requireUser(), async (c) => {
@@ -114,6 +119,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
     const { leaseId, result } = await body(c, deliveryCheckpointRequest);
     const state = await store.checkpoint(orderId(c), leaseId, result);
     return c.json({ state: state ?? null } satisfies DeliveryControlResponses["checkpoint"]);
+  });
+  control.post("/orders/:id/license-payment", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ payment: await store.licensePayment(orderId(c)) ?? null } satisfies DeliveryControlResponses["licensePayment"]);
   });
   control.post("/orders/:id/uploads/authorize", async (c) => {
     const { credentialId, token } = await body(c, deliveryUploadRequest);

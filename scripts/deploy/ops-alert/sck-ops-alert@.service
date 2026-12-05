@@ -1,0 +1,14 @@
+# 安装到 /etc/systemd/system/；由其他单元的 OnFailure=sck-ops-alert@%n.service 触发，%i 为失败单元名。
+[Unit]
+Description=Ops alert for failed unit %i
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-ops-alert --env-file /etc/surreal-ck/server.env --unit %i
+TimeoutStartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

@@ -1,0 +1,41 @@
+name: Cloud delivery modules
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - 'deployer/**'
+      - 'shared/src/delivery-*.ts'
+      - '.github/workflows/delivery-cloud.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tofu:
+    name: OpenTofu fmt and validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1
+        with:
+          tofu_version: 1.13.11
+          tofu_wrapper: false
+      - name: Validate AWS, GCP, Azure and Alibaba Cloud modules without cloud credentials
+        run: |
+          set -euo pipefail
+          tofu fmt -check -diff -recursive deployer/tofu
+          export TF_VAR_state_passphrase="$(openssl rand -hex 32)"
+          for provider in aws gcp azure aliyun; do
+            tofu -chdir="deployer/tofu/$provider" init -input=false -backend=false -no-color
+            tofu -chdir="deployer/tofu/$provider" validate -no-color
+          done

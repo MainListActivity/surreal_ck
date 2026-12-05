@@ -1,8 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { billingLegalSet } from "@surreal-ck/shared/billing-region";
 import {
-  DELIVERY_CREDENTIAL_TTL_MS, DELIVERY_LEASE_MS, executionStage, terminalDeliveryState,
-  type CheckpointResult, type DeliveryLease, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
+  DELIVERY_CREDENTIAL_TTL_MS, DELIVERY_LEASE_MS, deliveryLicensePayment, executionStage, terminalDeliveryState,
+  type CheckpointResult, type DeliveryLease, type DeliveryLicensePayment, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
 } from "@surreal-ck/shared/delivery-order";
 import { DateTime, type RecordId, type SurrealSession } from "surrealdb";
 import { deliveryOrderRecord } from "../billing/paddle-delivery-payment";
@@ -16,7 +16,10 @@ type Consent = NonNullable<DeliveryOrderView["consent"]>;
 type Failure = NonNullable<DeliveryOrderView["failure"]>;
 type AuditAction = "claimed" | "configured" | "credentials_received" | "leased" | "plan" | "consent"
   | "progress" | "advance" | "failed" | "retry" | "rollback";
-type Audit = { at: DateTime; action: AuditAction; state: DeliveryState; checkpoint: number; code?: Failure };
+type Audit = {
+  at: DateTime; action: AuditAction; state: DeliveryState; checkpoint: number; code?: Failure;
+  permissions?: DeliveryOrderView["permissions"];
+};
 type Order = {
   id: RecordId;
   provider_order_id: string;
@@ -49,6 +52,7 @@ type Order = {
   updated_at: DateTime;
   completed_at?: DateTime;
 };
+type LicensePaymentRow = Pick<Order, "provider_order_id" | "paddle_customer_id"> & { paid_at: DateTime };
 
 const nextStage: Record<ExecutionStage, DeliveryState> = {
   provisioning: "deploying",
@@ -95,6 +99,21 @@ export class DeliveryOrderStore {
     return order;
   }
 
+  async licensePayment(id: string): Promise<DeliveryLicensePayment | undefined> {
+    const db = await this.getDb();
+    const [order] = await db.query<[LicensePaymentRow | undefined]>(`
+      SELECT provider_order_id, paddle_customer_id, paid_at FROM ONLY $id
+        WHERE payment_status = "paid" AND !fn::delivery_payment_reversed(environment, provider_order_id); /* redact */
+    `, { id: deliveryOrderRecord(this.environment, id) }).collect();
+    if (!order) return;
+    return deliveryLicensePayment.safeParse({
+      orderId: order.provider_order_id,
+      environment: this.environment,
+      licensee: order.paddle_customer_id,
+      paidAt: order.paid_at.toISOString(),
+    }).data;
+  }
+
   view(order: Order, terms: Terms): DeliveryOrderView {
     if (!order.billing_country || !order.legal_set) throw new Error("交付订单缺少已核验账单地域");
     const expired = Boolean(order.credentials_deadline && !order.consent_at && !future(order.credentials_deadline));
@@ -106,17 +125,22 @@ export class DeliveryOrderStore {
       credentialsDeadline: order.credentials_deadline?.toISOString(),
       plan: order.plan, planHash: order.plan_hash, consent: storedConsent(order),
       terms, failure: order.failure,
+      permissions: order.state === "preflight_failed"
+        ? order.audit.slice().reverse().find(entry => entry.state === "preflight_failed" && entry.action === "failed")?.permissions
+        : undefined,
       canRecover: order.payment_status === "paid" && order.state === "failed",
     };
   }
 
   private async change(order: Order, patch: Partial<Order>, action?: AuditAction, guard?:
-    "unleased" | "active-lease" | "active-ticket" | "unexpired" | "preflight-lease"
+    "unleased" | "active-lease" | "active-ticket" | "unexpired" | "preflight-lease",
+    permissions?: DeliveryOrderView["permissions"],
   ): Promise<Order | undefined> {
     const now = new DateTime(new Date());
     const audit = action ? [...order.audit, {
       at: now, action, state: patch.state ?? order.state, checkpoint: patch.checkpoint ?? order.checkpoint,
       ...(patch.failure ? { code: patch.failure } : {}),
+      ...(permissions ? { permissions } : {}),
     }] : order.audit;
     const conditions = {
       unleased: "(lease_until = NONE OR lease_until <= time::now())",
@@ -274,7 +298,7 @@ export class DeliveryOrderStore {
         if (result.kind === "failed") {
           return (await this.change(order, {
             ...finishedLease, state: "preflight_failed", failure: result.code,
-          }, "failed", "preflight-lease"))?.state;
+          }, "failed", "preflight-lease", result.permissions))?.state;
         }
         return;
       }
