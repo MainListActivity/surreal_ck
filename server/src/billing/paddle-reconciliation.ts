@@ -1,12 +1,14 @@
 import type { SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { sendOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import { PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { PADDLE_API_ORIGINS, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
 
 const RECONCILE_INTERVAL_MS = 6 * 60 * 60_000;
 const LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 const DELIVERY_GRACE_MS = 15 * 60_000;
+const ALERT_SAMPLE_SIZE = 20;
 type MissingEvent = { event_id: string; notification_id: string };
 type ReconcileDeps = {
   fetcher?: PaddleFetcher;
@@ -14,6 +16,7 @@ type ReconcileDeps = {
   loadRecorded?: typeof loadRecordedPaddleEventIds;
   onMissing?: (environment: PaddleEnvironment, event: MissingEvent) => void;
   onError?: (reason: string) => void;
+  alert?: (alert: OpsAlert) => Promise<void>;
 };
 
 const id = (prefix: string) => z.string().regex(new RegExp(`^${prefix}_[a-z0-9]{26}$`, "u"));
@@ -116,6 +119,7 @@ export async function reconcilePaddleNotifications(
   }
 
   const seen = new Set<string>();
+  const missing: MissingEvent[] = [];
   const filters = {
     notification_setting_id: destination,
     from: new Date(start).toISOString(),
@@ -134,9 +138,27 @@ export async function reconcilePaddleNotifications(
     const recorded = new Set(await loadRecorded(config.environment, [...candidates.keys()], signal));
     signal.throwIfAborted();
     for (const [event_id, notification_id] of candidates) {
-      if (!recorded.has(event_id)) onMissing(config.environment, { event_id, notification_id });
+      if (recorded.has(event_id)) continue;
+      missing.push({ event_id, notification_id });
+      onMissing(config.environment, { event_id, notification_id });
     }
   }
+  return missing;
+}
+
+function missingEventsAlert(environment: PaddleEnvironment, missing: readonly MissingEvent[]): OpsAlert {
+  const sample = missing.slice(0, ALERT_SAMPLE_SIZE);
+  return {
+    key: `paddle-reconciliation:missing-events:${environment}`,
+    severity: "critical",
+    title: "Paddle 对账发现本地缺少事件",
+    detail: {
+      environment,
+      count: missing.length,
+      event_ids: sample.map((event) => event.event_id),
+      notification_ids: sample.map((event) => event.notification_id),
+    },
+  };
 }
 
 export function startPaddleReconciliationLoop(
@@ -149,11 +171,12 @@ export function startPaddleReconciliationLoop(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const run = async () => {
     try {
-      await reconcilePaddleNotifications(
+      const missing = await reconcilePaddleNotifications(
         { environment, apiKey },
         AbortSignal.any([controller.signal, AbortSignal.timeout(120_000)]),
         deps,
       );
+      if (missing.length > 0) void (deps.alert ?? sendOpsAlert)(missingEventsAlert(environment, missing));
     } catch (error) {
       if (!controller.signal.aborted) {
         const reason = error instanceof PaddleReconcileError ? error.message : "请求失败、超时或数据库不可用";

@@ -9,6 +9,7 @@ import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeTriggerRuntime, type EmployeeTriggerRuntime } from "./employee-trigger-runtime";
 import {
   bootstrapOffice,
+  createOfficeReconcileTick,
   notifyOfficeTask,
   officeManagerEmployeeId,
   reconcileOfficeWorkspace,
@@ -509,17 +510,30 @@ describe("VO03 人类请求一次性解决闭环（真实 SurrealDB）", () => {
     expect(foreignWake.kind).toBe("not-found");
     await other.close();
 
+    let at = Date.now();
+    const tick = createOfficeReconcileTick({
+      now: () => new Date(at), listDatabases: async () => [fixture.database],
+      rootSession: async () => fixture.root,
+      triggerRuntime: stack.triggerRuntime,
+      onError: (_database, cause) => { throw cause; },
+    });
+    await tick();
+
     // 收件人拒绝 ask_pick——终态落库但**不**调用 wake（模拟浏览器在两者之间崩溃）。
     const member = await jwtSession(fixture, { sub: "member-sub", ac: "participant" });
     expect(await memberResolve(member, pickId, { action: "rejected", text: "不选，重新盘点" })).toBe(1);
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE reason = "office-request-resolved"')).toHaveLength(0);
 
     // reconcile 补投丢失的唤醒：同幂等键投递，收件人不需要重新回答。
+    at += 60_000;
+    await tick();
+    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE reason = "office-request-resolved"')).toHaveLength(1);
     const summary = await reconcileOfficeWorkspace({
       runtime: stack.triggerRuntime,
       root: { query: (sql, params) => fixture.root.query(sql, params) },
       database: fixture.database,
     });
-    expect(summary.dispatched).toBeGreaterThanOrEqual(1);
+    expect(summary.dispatched + summary.coalesced).toBeGreaterThanOrEqual(1);
     await waitFor(async () => {
       const [t] = await rows<{ status?: unknown }>(fixture,
         "SELECT status FROM office_task:ask_pick");

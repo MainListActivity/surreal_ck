@@ -8,18 +8,18 @@ import {
   resolveRiskNotification,
   watchNotificationInbox,
 } from "./risk-notifications";
-import { createBrowserConn, type SurrealConn } from "./surreal";
+import { createBrowserConn, createSurrealClient, type SurrealConn } from "./surreal";
 
 /**
  * VO03/AC8 收件箱断线重连（真实 SurrealDB fork + 真实 WebSocket 中断）：
  * 员工请求经同一 user_notification 收件箱到达 participant 会话；连接被强制
- * 切断后 SDK 自动重连并恢复会话。观测点：
+ * 切断后 Web 调度器重连并恢复会话。观测点：
  * - managed live 订阅在重连后自动重注册——重连后的新变更仍然推送；
  * - 但断开窗口内的变更不会补推——必须由 connected 后补快照收敛；
  * - 重连后 participant 身份恢复：请求终态 CAS 与债权提醒老路径都可用。
  */
 
-const opened: Surreal[] = [];
+const opened: Pick<SurrealConn, "close">[] = [];
 const fixtureCleanup: Array<() => void> = [];
 
 afterEach(async () => {
@@ -27,7 +27,7 @@ afterEach(async () => {
   for (const cleanup of fixtureCleanup.splice(0)) cleanup();
 });
 
-/** 断线原语：真实关闭底层 WebSocket（服务端仍在运行），SDK 走断线→自动重连路径。 */
+/** 断线原语：真实关闭底层 WebSocket（服务端仍在运行）。 */
 class CuttableSocket extends WebSocket {
   static #open = new Set<CuttableSocket>();
 
@@ -41,17 +41,6 @@ class CuttableSocket extends WebSocket {
     for (const socket of [...CuttableSocket.#open]) socket.close();
   }
 }
-
-const FAST_RECONNECT = {
-  reconnect: {
-    enabled: true,
-    attempts: -1,
-    retryDelay: 40,
-    retryDelayMax: 300,
-    retryDelayMultiplier: 1,
-    retryDelayJitter: 0,
-  },
-};
 
 type Fixture = {
   url: string;
@@ -158,11 +147,16 @@ async function setupFixture(database: string): Promise<Fixture> {
 
 /** 经可断开的真实 WebSocket 建立的 participant 浏览器连接。 */
 async function memberConn(fixture: Fixture): Promise<SurrealConn> {
-  const raw = new Surreal({ websocketImpl: CuttableSocket });
-  opened.push(raw);
-  const conn = createBrowserConn(raw as never);
-  await conn.connect(fixture.url, FAST_RECONNECT);
-  await conn.authenticate(await jwt(fixture, "member-sub", "participant"));
+  const client = createSurrealClient({
+    factory: () => createBrowserConn(new Surreal({ websocketImpl: CuttableSocket }) as never),
+  });
+  const conn = await client.connectSurreal({
+    url: fixture.url,
+    namespace: fixture.namespace,
+    dbName: fixture.database,
+    rawToken: await jwt(fixture, "member-sub", "participant"),
+  });
+  opened.push(conn);
   return conn;
 }
 
@@ -242,8 +236,11 @@ describe("VO03 收件箱断线重连（真实 fork + 真实 WS 中断）", () =>
     });
     // 独立观测原始 LIVE 流：区分"断线窗口是否被重放"与"重连后是否恢复"。
     const liveIds: string[] = [];
+    const liveResumed = Promise.withResolvers<void>();
     await member.liveTable("user_notification", (msg) => {
       liveIds.push(`${msg.action}:${String(msg.value?.id ?? "")}`);
+    }, {
+      onSubscribed(resumed) { if (resumed) liveResumed.resolve(); },
     });
 
     // 基线：断线前的变更经 LIVE 推送并触发刷新。
@@ -278,6 +275,7 @@ describe("VO03 收件箱断线重连（真实 fork + 真实 WS 中断）", () =>
     const refreshesAfterReconnect = refreshCount;
 
     // 观测 3：重连后 LIVE 已重注册——新变更照常推送。
+    await liveResumed.promise;
     await fixture.root.query(`CREATE user_notification:req_after CONTENT {
       dedupe_key: "web-req-after", to_user: user:member, from_employee: user:ve_pm,
       purpose: "office-request", title: "重连后请求", body: "重连后创建",

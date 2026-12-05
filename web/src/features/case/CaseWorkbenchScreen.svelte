@@ -142,19 +142,19 @@
   });
 
   $effect(() => {
-    if (!workspace?.slug || connectionState !== "open") return;
+    if (!workspace?.slug) return;
     const request = new AbortController();
     let unsubscribe: (() => void) | undefined;
     void getSurreal().liveTable("creditor_announcement", ({ action, value }) => {
       if (!request.signal.aborted && action !== "KILLED" && (value.category === "acceptance" || value.category === "correction")) {
         announcementRevision++;
       }
+    }, {
+      signal: request.signal,
+      onSubscribed: () => { announcementRevision++; },
     }).then((stop) => {
       if (request.signal.aborted) stop();
-      else {
-        unsubscribe = stop;
-        announcementRevision++;
-      }
+      else unsubscribe = stop;
     }, () => undefined);
     return () => { request.abort(); unsubscribe?.(); };
   });

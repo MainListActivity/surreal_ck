@@ -137,6 +137,7 @@ jobs:
           python3 scripts/deploy/surrealdb-upgrade.test.py
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
+          python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
 
       - name: Build web application
         run: pnpm --filter @surreal-ck/web build
