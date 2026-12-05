@@ -4,6 +4,7 @@
  */
 import type { Locale } from "./locales";
 import type { ProductIcon, ProductTone } from "../data/product";
+import { helpPaths, helpTitle } from "./help";
 
 export interface HomeCopy {
   readonly meta: { readonly title: string; readonly description: string };
@@ -154,6 +155,7 @@ const zh = {
     { label: "破产债权管理", href: "/zh/bankruptcy/", featured: true },
     { label: "安全与权限", href: "#security" },
     { label: "客户端下载", href: "#download" },
+    { label: helpTitle.zh, href: helpPaths.zh },
   ],
   hero: {
     badge: "AI 原生的数据工作空间",
@@ -317,6 +319,7 @@ const en = {
     { label: "Security", href: "#security" },
     { label: "Pricing", href: "/pricing/" },
     { label: "Download", href: "#download" },
+    { label: helpTitle.en, href: helpPaths.en },
   ],
   hero: {
     badge: "AI-native data workspace",
