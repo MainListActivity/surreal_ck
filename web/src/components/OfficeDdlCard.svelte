@@ -33,14 +33,17 @@
         if (!disposed) error = cause instanceof Error ? cause.message : String(cause);
       }
     };
-    const connected = conn.subscribe("connected", () => void refresh());
-    void conn.liveTable("office_ddl_intent", () => void refresh()).then((unsubscribe) => {
+    const lifetime = new AbortController();
+    void conn.liveTable("office_ddl_intent", () => void refresh(), {
+      signal: lifetime.signal,
+      onSubscribed: () => void refresh(),
+    }).then((unsubscribe) => {
       if (disposed) unsubscribe(); else stop = unsubscribe;
     }).catch((cause: unknown) => {
       if (!disposed) error = cause instanceof Error ? cause.message : String(cause);
     });
     void refresh();
-    return () => { disposed = true; stop?.(); connected(); };
+    return () => { disposed = true; lifetime.abort(); stop?.(); };
   });
 
   async function act(action: "approve" | "reject" | "reconcile") {

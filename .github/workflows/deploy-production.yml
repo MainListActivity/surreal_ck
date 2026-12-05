@@ -53,6 +53,8 @@ jobs:
       PADDLE_ENVIRONMENT: ${{ vars.PADDLE_ENVIRONMENT }}
       ORIGIN_ENV_PADDLE_API_KEY: ${{ secrets.ORIGIN_ENV_PADDLE_API_KEY }}
       ORIGIN_ENV_PADDLE_WEBHOOK_SECRET: ${{ secrets.ORIGIN_ENV_PADDLE_WEBHOOK_SECRET }}
+      ORIGIN_ENV_OPS_ALERT_COMPANY_URL: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_URL }}
+      ORIGIN_ENV_OPS_ALERT_COMPANY_KEY: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_KEY }}
     steps:
       - name: Validate required configuration
         run: |
@@ -95,6 +97,16 @@ jobs:
           done
           if (( paddle_configured != 0 && paddle_configured != 3 )); then
             echo "::error::PADDLE_ENVIRONMENT, ORIGIN_ENV_PADDLE_API_KEY and ORIGIN_ENV_PADDLE_WEBHOOK_SECRET must be configured together"
+            exit 1
+          fi
+          alert_configured=0
+          for name in ORIGIN_ENV_OPS_ALERT_COMPANY_URL ORIGIN_ENV_OPS_ALERT_COMPANY_KEY; do
+            if [[ -n "${!name}" && "${!name}" != UNSET ]]; then
+              alert_configured=$((alert_configured + 1))
+            fi
+          done
+          if (( alert_configured == 1 )); then
+            echo "::error::ORIGIN_ENV_OPS_ALERT_COMPANY_URL and ORIGIN_ENV_OPS_ALERT_COMPANY_KEY must be configured together"
             exit 1
           fi
 
