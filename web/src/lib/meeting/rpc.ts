@@ -1,3 +1,4 @@
+import { meetingZh } from "../i18n/meeting.zh";
 import type { SurrealConn } from "../surreal";
 
 /**
@@ -109,16 +110,7 @@ export type MeetingErrorCode =
   | "unavailable"
   | "unknown";
 
-const ERROR_MESSAGES: Record<MeetingErrorCode, string> = {
-  not_found: "会议不存在，或你没有被邀请加入",
-  expired: "会议已结束或已过期",
-  denied: "会议请求被拒绝",
-  conflict: "会议协商冲突，正在重试",
-  full: "会议人数已满（当前网状会议最多 4 人）",
-  rate_limited: "操作太频繁，请稍后再试",
-  unavailable: "当前工作区尚未启用会议能力",
-  unknown: "会议服务异常",
-};
+const ERROR_MESSAGES: Record<MeetingErrorCode, string> = meetingZh.feedback.rpc;
 
 export class MeetingRpcError extends Error {
   constructor(readonly code: MeetingErrorCode, readonly status?: number) {

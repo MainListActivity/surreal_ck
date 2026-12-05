@@ -3,6 +3,7 @@ from copy import deepcopy
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 import tempfile
 from threading import Event
@@ -238,6 +239,51 @@ class TransferTests(unittest.TestCase):
                 with self.subTest(section=section), patch.dict(target_info, {section: {}}):
                     with self.assertRaisesRegex(RuntimeError, "目录定义.*校验失败"):
                         transfer.verify_bundle(endpoint, auth, self.bundle)
+
+    def capability(self, release, backend="tikv", minimum="4.0.1-native-quota.1"):
+        return {
+            "manifest_revision": "native-quota-v2.0",
+            "fork": {"id": "mainlistactivity/surrealdb-native-quota", "release": release},
+            "build": {"git_sha": "a" * 40},
+            "storage": {"storage_version": 32772, "ready": True, "state": "ready", "migration_required": False,
+                        "backend": backend,
+                        "marker": {"upstream_storage_major": 4, "minimum_compatible_fork_release": minimum,
+                                   "migration_state": "clean"}},
+            "backend": {"name": backend, "hard_quota_certified": True, "production": True,
+                        "persistent_restart_certified": True, "certification_revision": "native-quota-contract-v1"},
+            "quota": {"contract_major": 1},
+        }
+
+    def test_check_server_accepts_every_compatible_release(self):
+        # 12-04 事故：生产升到 .2/.3 后，备份仍要求 release == 升级目标 .1，每日异地备份连续 5 天失败
+        for release in transfer.upgrade.COMPATIBLE_RELEASES:
+            with self.subTest(release=release), \
+                    patch.object(transfer.upgrade, "request", return_value=self.capability(release)):
+                transfer.check_server("http://127.0.0.1:8000", "tikv", "a" * 40)
+
+    def test_check_server_rejects_unknown_release_backend_and_sha(self):
+        cases = [
+            (self.capability("4.0.1-native-quota.99"), "a" * 40, "identity mismatch"),
+            (self.capability("4.0.1-native-quota.3", minimum="4.0.1-native-quota.99"), "a" * 40, "identity mismatch"),
+            (self.capability("4.0.1-native-quota.3", backend="rocksdb"), "a" * 40, "identity mismatch"),
+            (self.capability("4.0.1-native-quota.3"), "b" * 40, "Git SHA"),
+        ]
+        for capability, sha, message in cases:
+            with self.subTest(message=message, capability=capability["fork"]["release"]), \
+                    patch.object(transfer.upgrade, "request", return_value=capability):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    transfer.check_server("http://127.0.0.1:8000", "tikv", sha)
+
+    def test_upgrade_still_requires_exact_target(self):
+        with self.assertRaisesRegex(RuntimeError, "identity mismatch"):
+            transfer.upgrade.validate_capability(self.capability("4.0.1-native-quota.3"), "tikv")
+        transfer.upgrade.validate_capability(self.capability(transfer.upgrade.TARGET), "tikv")
+
+    def test_compatible_releases_match_shared_contract(self):
+        source = (Path(__file__).resolve().parents[2] / "shared/src/native-quota/compatibility.ts").read_text()
+        listed = re.search(r"compatibleForkReleases:\s*\[([^\]]*)\]", source)
+        self.assertIsNotNone(listed)
+        self.assertEqual(tuple(re.findall(r'"([^"]+)"', listed.group(1))), transfer.upgrade.COMPATIBLE_RELEASES)
 
     def test_non_loopback_endpoint_never_contacts_server(self):
         with patch.object(transfer.upgrade, "request") as request:

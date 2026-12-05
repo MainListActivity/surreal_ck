@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { meetingCatalog } from "../../lib/i18n/meeting";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { onMount } from "svelte";
@@ -10,6 +11,8 @@
   import { buildRosterStatementsCsv, downloadMeetingFile, type RosterPollResult } from "../../lib/meeting/roster-polls";
   import { connectRosterStream, rosterStreamUrl, type RosterStream } from "../../lib/meeting/roster-stream";
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
+
+  const copy = $derived($meetingCatalog.messages.rosterMeetingAdmin);
 
   let { slug, onhost, onend, onback }: {
     slug: string; onhost: (room: string, title: string) => void; onend: (room: string | undefined) => void; onback: () => void;
@@ -58,10 +61,10 @@
   let disposed = false;
 
   function passStatus(pass: RosterPass) {
-    if (pass.status === "revoked") return "已吊销";
-    if (pass.lease_state === "kicked") return "已移出";
-    if (pass.expires_at && Date.parse(pass.expires_at) <= Date.now()) return "已过期";
-    return "有效";
+    if (pass.status === "revoked") return copy.revoked;
+    if (pass.lease_state === "kicked") return copy.removed;
+    if (pass.expires_at && Date.parse(pass.expires_at) <= Date.now()) return copy.expired;
+    return copy.valid;
   }
 
   function rowIdentityHint(item: Record<string, unknown>, checkKey?: string): string | undefined {
@@ -70,16 +73,16 @@
     const text = typeof raw === "string" || typeof raw === "number" || typeof raw === "bigint"
       ? String(raw).trim().replace(/\s+/gu, "")
       : "";
-    return text.length >= 4 ? `尾号 ${text.slice(-4).toUpperCase()}` : undefined;
+    return text.length >= 4 ? copy.identitySuffix(text.slice(-4).toUpperCase()) : undefined;
   }
 
   function checkModeSummary(target: RosterMeeting): string {
-    if (!target.check_field) return "仅访问码验证（无需证件校对）";
-    return target.check_mode === "suffix4" ? "校对后四位" : "校对完整内容";
+    if (!target.check_field) return copy.codeOnly;
+    return target.check_mode === "suffix4" ? copy.checkSuffix : copy.checkFull;
   }
 
   function admissionSummary(target: RosterMeeting): string {
-    return target.admission === "direct" ? "免审直接入场" : "需主持人核准准入（等候室）";
+    return target.admission === "direct" ? copy.directAdmission : copy.hostApproval;
   }
 
   async function loadSheets() {
@@ -94,7 +97,7 @@
     notice = "";
     busy = true;
     try { await action(); }
-    catch (cause) { error = cause instanceof Error ? cause.message : "无法完成名册会议操作"; }
+    catch (cause) { error = $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.actionFailed; }
     finally { busy = false; }
   }
 
@@ -153,7 +156,7 @@
   }
 
   function liveFailure(cause: unknown) {
-    liveError = cause instanceof RosterRequestError && cause.status < 500 ? cause.message : "无法加载会议实时状态。";
+    liveError = $meetingCatalog.language === "zh" && cause instanceof RosterRequestError && cause.status < 500 ? cause.message : copy.liveFailed;
     if (isTerminalPollingError(cause)) {
       stopLiveSync();
       onend(meeting?.room_id);
@@ -274,13 +277,13 @@
 
   function download(data: Blob) {
     downloadMeetingFile(data, "roster-meeting-invitations.csv");
-    notice = "已下载含身份尾号的邀请 CSV。访问码仅在此文件中，请妥善保管。";
+    notice = copy.invitesDownloaded;
   }
 
   function exportStatementsCsv() {
     if (!meeting || !statements.length) return;
     const csv = new Blob([buildRosterStatementsCsv(statements)], { type: "text/csv;charset=utf-8" });
-    downloadMeetingFile(csv, `${meeting.title}-书面发言与现场提问纪要.csv`);
+    downloadMeetingFile(csv, copy.statementsFilename(meeting.title));
   }
 
   async function decide(target: RosterMeeting, item: RosterWaiting | RosterPass, action: "admit" | "reject" | "kick") {
@@ -304,100 +307,100 @@
 <section class="ui-native roster-admin">
   <header>
     <div class="head-text">
-      <h2>债权人会议管理</h2>
-      <p class="hint">按名册签发参会凭证，主持准入、表决与归档。</p>
+      <h2>{copy.manageCreditorMeetings}</h2>
+      <p class="hint">{copy.intro}</p>
     </div>
     <div class="actions">
       {#if meetings.length}
-        <button class="primary" aria-expanded={creating} onclick={() => (creating = !creating)}>{creating ? "收起新建" : "新建会议"}</button>
+        <button class="primary" aria-expanded={creating} onclick={() => (creating = !creating)}>{creating ? copy.collapseCreate : copy.newMeeting}</button>
       {/if}
-      <button onclick={onback}>返回会议</button>
+      <button onclick={onback}>{copy.back}</button>
     </div>
   </header>
   {#if creating || meetings.length === 0}
   <form class="create-form" onsubmit={create}>
-    <h3>创建名册会议</h3>
-    <label>会议标题 <input required maxlength="200" bind:value={title} /></label>
-    <label>计划时间（北京时间）<input required type="datetime-local" bind:value={scheduled} /></label>
-    <label>名册表
+    <h3>{copy.createRosterMeeting}</h3>
+    <label>{copy.meetingTitle} <input required maxlength="200" bind:value={title} /></label>
+    <label>{copy.scheduledTime}<input required type="datetime-local" bind:value={scheduled} /></label>
+    <label>{copy.rosterTable}
       <select required bind:value={sheetId} onchange={() => { presetKey = ""; displayField = ""; checkField = ""; }}>
-        <option value="">选择名册表</option>
+        <option value="">{copy.selectRoster}</option>
         {#each sheets as item (String(item.id))}
           <option value={String(item.id)}>{item.workbook_name ? item.workbook_name + " / " : ""}{item.label}</option>
         {/each}
       </select>
     </label>
     {#if presets.length}
-      <label>模板预设
+      <label>{copy.preset}
         <select bind:value={presetKey}>
-          <option value="">手动配置</option>
+          <option value="">{copy.manual}</option>
           {#each presets as preset (preset.key)}<option value={preset.key}>{preset.label}</option>{/each}
         </select>
       </label>
       {#if selectedPreset}
         <p class="hint">
-          预设规则：{selectedPreset.admission === "direct" ? "免审直接入场" : "需主持人核准准入（等候室）"} ·
-          {selectedPreset.check_mode === "suffix4" ? "校对指定字段后四位" : selectedPreset.check_mode === "full" ? "校对指定字段完整内容" : "按模板默认校对方式"}。
+          {copy.presetRules}{selectedPreset.admission === "direct" ? copy.directAdmission : copy.hostApproval} ·
+          {selectedPreset.check_mode === "suffix4" ? copy.presetSuffix : selectedPreset.check_mode === "full" ? copy.presetFull : copy.presetDefault}。
         </p>
       {/if}
     {/if}
     {#if sheet && !presetKey}
-      <label>显示名字段 <select required bind:value={displayField}>
-        <option value="">选择字段</option>
+      <label>{copy.displayNameField} <select required bind:value={displayField}>
+        <option value="">{copy.selectField}</option>
         {#each sheet.column_defs ?? [] as column (column.key)}<option value={column.key}>{column.label || column.key}</option>{/each}
       </select></label>
-      <label>校对字段 <select bind:value={checkField}>
-        <option value="">无需校对（仅凭访问码）</option>
+      <label>{copy.checkField} <select bind:value={checkField}>
+        <option value="">{copy.noCheck}</option>
         {#each sheet.column_defs ?? [] as column (column.key)}<option value={column.key}>{column.label || column.key}</option>{/each}
       </select></label>
       {#if checkField}
-        <label>校对方式 <select bind:value={checkMode}><option value="full">完整匹配</option><option value="suffix4">后四位</option></select></label>
-        <p class="hint">{checkMode === "suffix4" ? "参会人仅需输入证件号/识别码后 4 位（字母不区分大小写）。" : "参会人须输入所选字段的完整内容。"}</p>
+        <label>{copy.checkMode} <select bind:value={checkMode}><option value="full">{copy.fullMatch}</option><option value="suffix4">{copy.lastFour}</option></select></label>
+        <p class="hint">{checkMode === "suffix4" ? copy.lastFourHint : copy.fullMatchHint}</p>
       {:else}
-        <p class="hint">仅凭 6 位访问码验证，无需参会人额外输入证件信息。</p>
+        <p class="hint">{copy.noCheckHint}</p>
       {/if}
-      <label>准入方式 <select bind:value={admission}><option value="waiting">等候主持人核准（人工准入）</option><option value="direct">免审直接入场</option></select></label>
-      <p class="hint">{admission === "direct" ? "核验通过后立即直接进入会场并可接收表决。" : "核验通过后先进入等候室，需由主持人点击「准入」后方可入场表决。"}</p>
-      <label>并发策略 <select bind:value={concurrency}><option value="replace">替换旧会话</option><option value="reject">拒绝新会话</option></select></label>
+      <label>{copy.admissionMethod} <select bind:value={admission}><option value="waiting">{copy.manualAdmission}</option><option value="direct">{copy.directAdmission}</option></select></label>
+      <p class="hint">{admission === "direct" ? copy.automaticAdmissionHint : copy.manualAdmissionHint}</p>
+      <label>{copy.sessionPolicy} <select bind:value={concurrency}><option value="replace">{copy.replaceSession}</option><option value="reject">{copy.rejectSession}</option></select></label>
     {/if}
     <div class="actions">
-      <button class="primary" disabled={busy || !sheetId}>创建会议</button>
-      {#if meetings.length}<button type="button" disabled={busy} onclick={() => (creating = false)}>取消</button>{/if}
+      <button class="primary" disabled={busy || !sheetId}>{copy.createMeeting}</button>
+      {#if meetings.length}<button type="button" disabled={busy} onclick={() => (creating = false)}>{copy.cancel}</button>{/if}
     </div>
   </form>
   {/if}
 
   {#if meetings.length}
-    <nav class="meeting-list" aria-label="已创建的会议">
+    <nav class="meeting-list" aria-label={copy.createdMeetings}>
       {#each meetings as item (item.id)}
         <button type="button" class="meeting-item" aria-current={item.id === meetingId ? "true" : undefined}
           disabled={busy} onclick={() => { if (item.id !== meetingId) void run(() => select(item)); }}>
           <span class="meeting-title">{item.title}</span>
           <span class="meeting-meta">
-            <span class="status-chip" class:open={item.status === "open"}>{item.status === "open" ? "开放中" : "已结束"}</span>
-            <span>计划时间（北京时间）<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
+            <span class="status-chip" class:open={item.status === "open"}>{item.status === "open" ? copy.open : copy.ended}</span>
+            <span>{copy.scheduledTime}<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
           </span>
         </button>
       {/each}
     </nav>
-    {#if !meeting}<p class="hint">选择一场会议查看签发、准入与表决。</p>{/if}
+    {#if !meeting}<p class="hint">{copy.pickMeeting}</p>{/if}
   {/if}
   {#if meeting}
     {@const current = meeting}
     <p class="hint">
-      本场模式：<span class="hint-badge">{admissionSummary(current)}</span> · <span class="hint-badge">{checkModeSummary(current)}</span>
+      {copy.mode}<span class="hint-badge">{admissionSummary(current)}</span> · <span class="hint-badge">{checkModeSummary(current)}</span>
     </p>
     {#if current.status === "open"}
       <div class="actions">
         {#if moderation}
-          <button class="primary" disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>进入主持席</button>
+          <button class="primary" disabled={busy} onclick={() => void run(() => enterHostRoom(current))}>{copy.joinHost}</button>
         {:else if !current.room_id || moderation === null}
           <button disabled={busy} onclick={() => void run(() => enterHostRoom(current, true))}>
-            {current.room_id ? "重新开启媒体房间" : "启动媒体房间"}
+            {current.room_id ? copy.restartMedia : copy.startMedia}
           </button>
         {/if}
         <button disabled={busy} onclick={() => void run(async () => {
-          if (!window.confirm("确定结束此名册会议？")) return;
+          if (!window.confirm(copy.confirmEnd)) return;
           try { await recordsRef?.persistVotingSettings(); }
           catch { /* 闭会后由归档流程重试计票设置写入。 */ }
           await api.end(current.id);
@@ -406,32 +409,32 @@
           onend(current.room_id);
           nudgeLiveState();
           await recordsRef?.syncArchiveAfterClose();
-        })}>结束全体会议</button>
+        })}>{copy.endForEveryone}</button>
       </div>
       {#if current.room_id && moderation === null}
-        <p role="status">媒体房间已不可用，可以重新开启或直接结束大会。</p>
+        <p role="status">{copy.mediaUnavailable}</p>
       {/if}
       {#if moderation}
         {@const controls = moderation}
-        <h3>主持秩序控制</h3>
+        <h3>{copy.hostControls}</h3>
         <div class="actions">
           <button disabled={busy} aria-pressed={controls.locked}
             onclick={() => void moderate(current, { action: "lock", locked: !controls.locked })}>
-            {controls.locked ? "解锁会议" : "锁定会议"}
+            {controls.locked ? copy.unlock : copy.lock}
           </button>
-          <button disabled={busy} onclick={() => void moderate(current, { action: "mute-all" })}>全员静音</button>
-          <label>画面聚焦
+          <button disabled={busy} onclick={() => void moderate(current, { action: "mute-all" })}>{copy.muteAll}</button>
+          <label>{copy.spotlight}
             <select disabled={busy} value={controls.focus} onchange={(event) => {
               const focus = event.currentTarget.value;
               if (focus === "auto" || focus === "speaker" || focus === "screen") void moderate(current, { action: "focus", focus });
             }}>
-              <option value="auto">自动聚焦主持人共享</option>
-              <option value="speaker">锁定主讲画面</option>
-              <option value="screen">锁定共享画面</option>
+              <option value="auto">{copy.autoSpotlight}</option>
+              <option value="speaker">{copy.speakerSpotlight}</option>
+              <option value="screen">{copy.shareSpotlight}</option>
             </select>
           </label>
         </div>
-        <h4>举手队列与参会人</h4>
+        <h4>{copy.handsAndParticipants}</h4>
         <ul>
           {#each controls.participants as participant (participant.id)}
             {@const hint = passHintsById.get(participant.pass)}
@@ -439,24 +442,24 @@
               <span>{participant.name}
                 {#if hint}<span class="identity-badge">{hint}</span>{/if}
                 · {participant.raisedAt !== undefined
-                ? `举手 ${new Date(participant.raisedAt).toLocaleTimeString()}` : participant.speaking ? "可发言" : "只听"}</span>
+                ? copy.raisedAt(new Date(participant.raisedAt).toLocaleTimeString()) : participant.speaking ? copy.canSpeak : copy.listenOnly}</span>
               <button disabled={busy} onclick={() => void moderate(current, {
                 action: participant.speaking ? "withdraw" : "allow", identity: participant.id,
-              })}>{participant.speaking ? "收回发言权" : "允许发言"}</button>
+              })}>{participant.speaking ? copy.revokeSpeaking : copy.allowSpeaking}</button>
               <button disabled={busy} onclick={() => void run(async () => {
-                if (!window.confirm(`移出并吊销 ${participant.name} 的本场资格？`)) return;
+                if (!window.confirm(copy.confirmRemove(participant.name))) return;
                 await api.revoke(current.id, participant.pass);
                 nudgeLiveState();
-              })}>移出并吊销本场资格</button>
+              })}>{copy.removeAndRevoke}</button>
             </li>
           {:else}
-            <li>暂无参会人。</li>
+            <li>{copy.noParticipants}</li>
           {/each}
         </ul>
       {/if}
-      <h3>批量签发</h3>
-      {#if activePasses.size}<p>已有凭证的人员请在下方「参会凭证」中选择「重签」覆盖。</p>{/if}
-      {#if rows.length === 0}<p>当前页面没有可选名册行。</p>{/if}
+      <h3>{copy.bulkIssue}</h3>
+      {#if activePasses.size}<p>{copy.reissueHint}</p>{/if}
+      {#if rows.length === 0}<p>{copy.noRosterRows}</p>{/if}
       <ul>
         {#each rows as row (row.id)}
           {@const issued = activePasses.get(row.id)}
@@ -466,49 +469,49 @@
             {#if row.identityHint}<span class="identity-badge">{row.identityHint}</span>{/if}</label>
             {#if issued}
               {@const status = passStatus(issued)}
-              <span>{status === "有效" ? "已发有效证" : `已发凭证（${status}）`}</span>
+              <span>{status === copy.valid ? copy.validPassIssued : copy.passIssued(status)}</span>
             {/if}
           </li>
         {/each}
       </ul>
       <div class="actions">
-        <button disabled={busy || page === 0} onclick={() => void run(() => readRows(current, page - 1))}>上一页</button>
-        <span>第 {page + 1} 页</span>
-        <button disabled={busy || !more} onclick={() => void run(() => readRows(current, page + 1))}>下一页</button>
+        <button disabled={busy || page === 0} onclick={() => void run(() => readRows(current, page - 1))}>{copy.previous}</button>
+        <span>{copy.pageNumber(page + 1)}</span>
+        <button disabled={busy || !more} onclick={() => void run(() => readRows(current, page + 1))}>{copy.next}</button>
         <button disabled={busy || !rowIds.length} onclick={() => void run(async () => {
           download(await api.issue(current.id, rowIds)); rowIds = []; nudgeLiveState();
-        })}>签发并下载 CSV（{rowIds.length}/500）</button>
+        })}>{copy.issueAndDownload(rowIds.length)}</button>
       </div>
     {/if}
 
     {#if current.admission === "waiting" && current.status === "open"}
-      <h3>等候室</h3>
-      {#if !waiting.length}<p>暂无等候者。</p>{/if}
+      <h3>{copy.waitingRoom}</h3>
+      {#if !waiting.length}<p>{copy.noWaiting}</p>{/if}
       <ul>
         {#each waiting as item (item.id)}
           <li>
             <span>{item.name}</span>
             {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
-            <button class="primary" disabled={busy || moderation?.locked} onclick={() => void run(() => decide(current, item, "admit"))}>准入</button>
-            <button disabled={busy} onclick={() => void run(() => decide(current, item, "reject"))}>拒绝</button>
+            <button class="primary" disabled={busy || moderation?.locked} onclick={() => void run(() => decide(current, item, "admit"))}>{copy.admit}</button>
+            <button disabled={busy} onclick={() => void run(() => decide(current, item, "reject"))}>{copy.reject}</button>
           </li>
         {/each}
       </ul>
     {/if}
 
-    <section class="statements-panel" aria-label="书面发言与现场提问">
+    <section class="statements-panel" aria-label={copy.statementsAndQuestions}>
       <div class="actions">
-        <h3>书面发言与现场提问（实时图文通道）</h3>
-        <button type="button" disabled={!statements.length} onclick={exportStatementsCsv}>导出问答纪要 CSV</button>
+        <h3>{copy.liveStatementsAndQuestions}</h3>
+        <button type="button" disabled={!statements.length} onclick={exportStatementsCsv}>{copy.exportQuestions}</button>
       </div>
       {#if !statements.length}
-        <p class="hint">暂无参会人书面发言或提问。</p>
+        <p class="hint">{copy.noStatements}</p>
       {:else}
         <ul>
           {#each statements as item (item.id)}
             <li class="statement-item">
               <div class="actions">
-                <span class="hint-badge">{item.kind === "question" ? "现场提问" : "书面发言"}</span>
+                <span class="hint-badge">{item.kind === "question" ? copy.question : copy.statement}</span>
                 <strong>{item.attendee_name}</strong>
                 {#if item.identity_hint}<span class="identity-badge">{item.identity_hint}</span>{/if}
                 <time class="hint" datetime={item.created_at}>{formatBeijingTime(item.created_at)}</time>
@@ -534,23 +537,23 @@
         onSheetsCreated={loadSheets}
       />
       {#if current.status === "closed" && current.room_id}
-        <h3>会议存证</h3>
+        <h3>{copy.evidence}</h3>
         <button disabled={busy} onclick={() => void runEvidence(async () => {
           evidenceStatus = undefined;
           evidenceStatus = { meeting: current.id, status: await api.evidenceStatus(current.id) };
-        })}>检查可信根与备份期限</button>
+        })}>{copy.checkEvidence}</button>
         <button disabled={busy} onclick={() => void runEvidence(async () => {
           await api.finalizeEvidence(current.id);
-          notice = "已请求封存，请稍后点击「检查可信根与备份期限」。";
-        })}>请求重新封存</button>
+          notice = copy.resealRequested;
+        })}>{copy.requestReseal}</button>
         {#if evidenceConflict}
-          <p role="alert">会议存证尚未封存或可信根不一致。若仍在封存，请稍后重新检查。若尚未开始封存，请点击「请求重新封存」。若持续提示不一致，请联系运维核对可信根与工作区记录，确认一致后再下载。</p>
+          <p role="alert">{copy.evidenceUnverified}</p>
         {/if}
         {#if evidenceStatus?.meeting === current.id}
-          <p>可信根 SHA-256：<code>{evidenceStatus.status.root}</code></p>
-          <p>保留期限：{evidenceStatus.status.retainUntil}</p>
+          <p>{copy.trustRoot}<code>{evidenceStatus.status.root}</code></p>
+          <p>{copy.retention}{evidenceStatus.status.retainUntil}</p>
           {#if evidenceStatus.status.backupReminder}
-            <p role="alert">请立即下载并离线备份存证包；未归档证据不会自动删除。</p>
+            <p role="alert">{copy.backupHint}</p>
           {/if}
           <button disabled={busy} onclick={() => void runEvidence(async () => {
             const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) =>
@@ -562,7 +565,7 @@
               });
               if (!file) return;
               const stream = (await api.downloadEvidence(current.id)).body;
-              if (!stream) throw new Error("会议存证下载响应为空");
+              if (!stream) throw new Error(copy.emptyEvidenceResponse);
               await stream.pipeTo(await file.createWritable());
               return;
             }
@@ -573,12 +576,12 @@
             link.download = "meeting-evidence.tar";
             link.click();
             setTimeout(() => URL.revokeObjectURL(url), 1000);
-          })}>下载存证包</button>
+          })}>{copy.downloadEvidence}</button>
         {/if}
       {/if}
     {/key}
-    <h3>参会凭证</h3>
-    {#if !passes.length}<p>尚未签发凭证。</p>{/if}
+    <h3>{copy.meetingPasses}</h3>
+    {#if !passes.length}<p>{copy.noPasses}</p>{/if}
     <ul>
       {#each passes as item (item.id)}
         {@const lockedUntil = item.locked_until}
@@ -586,20 +589,20 @@
           <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id}
             {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
             · {passStatus(item)}
-            · {item.opened_at ? `已核验 ${new Date(item.opened_at).toLocaleString()}` : "未核验"}</span>
-          {#if item.failure_count > 0}<span>核验失败 {item.failure_count} 次</span>{/if}
+            · {item.opened_at ? copy.verifiedAt(new Date(item.opened_at).toLocaleString()) : copy.notVerified}</span>
+          {#if item.failure_count > 0}<span>{copy.failedVerification(item.failure_count)}</span>{/if}
           {#if lockedUntil && Date.parse(lockedUntil) > Date.now()}
-            <span>核验已锁定至 <time datetime={lockedUntil}>{new Date(lockedUntil).toLocaleString()}</time></span>
+            <span>{copy.verificationLockedUntil} <time datetime={lockedUntil}>{new Date(lockedUntil).toLocaleString()}</time></span>
           {/if}
           {#if item.status === "active" && current.status === "open"}
             <button disabled={busy} onclick={() => void run(async () => {
               download(await api.reissue(current.id, item.row_id)); nudgeLiveState();
-            })}>重签</button>
+            })}>{copy.reissue}</button>
             <button disabled={busy} onclick={() => void run(async () => {
               await api.revoke(current.id, item.id); nudgeLiveState();
-            })}>吊销</button>
+            })}>{copy.revoke}</button>
             {#if item.lease_state === "admitted"}
-              <button class="danger" disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>踢出</button>
+              <button class="danger" disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>{copy.kick}</button>
             {/if}
           {/if}
         </li>

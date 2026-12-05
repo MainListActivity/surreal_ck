@@ -1,3 +1,4 @@
+import { meetingZh } from "../i18n/meeting.zh";
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createRosterAdminApi } from "./roster-admin";
@@ -87,8 +88,10 @@ test("主持端识别媒体房间丢失，保留其他会控错误", async () =>
   await expect(api.moderation("roster_meeting:a")).rejects.toMatchObject({ code, status: 409 });
 
   const screen = readFileSync(new URL("../../features/meeting/RosterMeetingAdmin.svelte", import.meta.url), "utf8");
-  expect(screen).toContain("媒体房间已不可用，可以重新开启或直接结束大会。");
-  expect(screen).toContain("重新开启媒体房间");
+  expect(screen).toContain("copy.mediaUnavailable");
+  expect(screen).toContain("copy.restartMedia");
+  expect(meetingZh.rosterMeetingAdmin.mediaUnavailable).toBe("媒体房间已不可用，可以重新开启或直接结束大会。");
+  expect(meetingZh.rosterMeetingAdmin.restartMedia).toBe("重新开启媒体房间");
   expect(screen).toContain("item.failure_count > 0");
   expect(screen).toContain("Date.parse(lockedUntil) > Date.now()");
 });

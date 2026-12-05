@@ -109,6 +109,8 @@ describe("_system native quota control-plane schema", () => {
       58,
       // 059：隐私请求、托管留存、Paddle 认领的运营授权与审计。
       59,
+      // 060：交付订单，须在 059 之后合入。
+      60,
     ]);
   });
 

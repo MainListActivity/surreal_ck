@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { meetingCatalog, meetingFeedback, minutesDecisionPending, minutesResponseAnswered } from "../../lib/i18n/meeting";
+  import { localeTag } from "../../lib/i18n/locale";
+  import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
   import { getSurreal } from "../../lib/surreal";
   import { downloadFile } from "../../lib/download-file";
@@ -8,7 +11,10 @@
     dueLabel, MEETING_TIME_ZONE,
   } from "../../lib/meeting/meeting-notes";
 
-  const STATUS: Record<MinutesStatus, string> = { none: "未生成纪要", generating: "纪要生成中", ready: "已有纪要", failed: "纪要生成失败" };
+  const copy = $derived($meetingCatalog.messages.meetingNotes);
+  const feedbackCopy = $derived($meetingCatalog.messages.feedback);
+
+  const STATUS: Record<MinutesStatus, string> = $derived({ none: copy.noMinutes, generating: copy.generating, ready: copy.ready, failed: copy.failed });
 
   let notes = $state<MeetingNoteSummary[]>([]);
   let loading = $state(true);
@@ -24,14 +30,14 @@
   let disposed = false;
 
   function when(date: Date): string {
-    return date.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: MEETING_TIME_ZONE });
+    return date.toLocaleString(localeTag($meetingCatalog.language), { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZone: MEETING_TIME_ZONE });
   }
   function clock(date: Date): string {
-    return date.toLocaleTimeString("zh-CN", { hour12: false, timeZone: MEETING_TIME_ZONE });
+    return date.toLocaleTimeString(localeTag($meetingCatalog.language), { hour12: false, timeZone: MEETING_TIME_ZONE });
   }
   function duration(note: MeetingNoteSummary): string {
-    if (!note.endedAt) return "未结束";
-    return `${Math.max(1, Math.round((note.endedAt.getTime() - note.startedAt.getTime()) / 60_000))} 分钟`;
+    if (!note.endedAt) return copy.inProgress;
+    return copy.durationMinutes(Math.max(1, Math.round((note.endedAt.getTime() - note.startedAt.getTime()) / 60_000)));
   }
 
   async function refreshList() {
@@ -39,7 +45,7 @@
       notes = await listMeetingNotes(getSurreal());
       error = "";
     } catch {
-      error = "无法读取会议记录，请稍后重试。";
+      error = copy.loadFailed;
     } finally {
       loading = false;
     }
@@ -52,7 +58,7 @@
     const result = await loadMeetingNote(getSurreal(), room).catch(() => null);
     if (disposed || selected !== room) return;
     if (!result) {
-      error = "无法读取这场会议的记录。";
+      error = copy.detailFailed;
       return;
     }
     detail = result.note;
@@ -70,7 +76,7 @@
       await requestMinutes(detail.room);
       await open(detail.room);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "会议纪要生成失败";
+      error = $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.generateFailed;
     } finally {
       busy = false;
     }
@@ -84,7 +90,7 @@
       editing = false;
       await open(detail.room);
     } catch {
-      error = "会议名称或背景保存失败，只有本场主持人可以修改。";
+      error = copy.saveFailed;
     } finally {
       busy = false;
     }
@@ -109,21 +115,21 @@
 
 {#snippet refLinks(refs: number[])}
   {#each refs as ref (ref)}
-    <button type="button" class="ref" title="查看第 {ref} 条发言" onclick={() => jump(ref)}>#{ref}</button>
+    <button type="button" class="ref" title={copy.viewUtterance(ref)} onclick={() => jump(ref)}>#{ref}</button>
   {/each}
 {/snippet}
 
 <section class="card meeting-notes" aria-labelledby="meeting-notes-title" data-testid="meeting-notes">
   <header>
-    <h2 id="meeting-notes-title">会议记录</h2>
-    <p>开启 AI 实时转写的会议会在这里保存逐条发言，会后自动生成纪要。AI 生成内容仅供参考，请人工核对。</p>
-    <button type="button" onclick={() => void refreshList()}>刷新</button>
+    <h2 id="meeting-notes-title">{copy.meetingRecords}</h2>
+    <p>{copy.recordsIntro}</p>
+    <button type="button" onclick={() => void refreshList()}>{copy.refresh}</button>
   </header>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if loading}
-    <p class="muted" role="status">正在读取会议记录…</p>
+    <p class="muted" role="status">{copy.loading}</p>
   {:else if !notes.length}
-    <p class="muted">还没有会议记录。在私有大会或债权人会议中由主持人开启实时转写即可开始记录。</p>
+    <p class="muted">{copy.empty}</p>
   {:else}
     <ul class="note-list">
       {#each notes as note (note.room)}
@@ -139,20 +145,20 @@
   {/if}
 
   {#if detail && selected === detail.room}
-    <article class="note-detail" aria-label="会议纪要与文字记录">
+    <article class="note-detail" aria-label={copy.minutesAndTranscript}>
       <header>
         <div>
           <h3>{detail.title}</h3>
-          <p>{when(detail.startedAt)}（北京时间） · {duration(detail)}{detail.participants.length ? ` · 参会：${detail.participants.map((person) => person.name).join("、")}` : ""}</p>
+          <p>{when(detail.startedAt)}{copy.beijingTimeSuffix} {duration(detail)}{detail.participants.length ? copy.participants(detail.participants.map((person) => person.name).join($meetingCatalog.language === "zh" ? "、" : ", ")) : ""}</p>
         </div>
         <div class="actions">
-          <button type="button" onclick={download} disabled={!utterances.length}>下载纪要与记录</button>
+          <button type="button" onclick={download} disabled={!utterances.length}>{copy.download}</button>
           {#if detail.mine}
             <button type="button" onclick={() => { editing = !editing; draftTitle = detail?.title ?? ""; draftContext = detail?.context ?? ""; }}>
-              {editing ? "取消编辑" : "编辑名称与背景"}
+              {editing ? copy.cancelEditing : copy.editDetails}
             </button>
             <button type="button" class="primary" disabled={busy || detail.minutesStatus === "generating" || !utterances.length} onclick={() => void generate()}>
-              {detail.minutes ? "重新生成纪要" : "生成纪要"}
+              {detail.minutes ? copy.regenerate : copy.generate}
             </button>
           {/if}
         </div>
@@ -160,32 +166,32 @@
 
       {#if editing}
         <form class="meta" onsubmit={(event) => { event.preventDefault(); void saveMeta(); }}>
-          <label>会议名称 <input maxlength="200" required bind:value={draftTitle} /></label>
-          <label>背景与议程（帮助 AI 理解语境，修改后可重新生成纪要）
+          <label>{copy.meetingName} <input maxlength="200" required bind:value={draftTitle} /></label>
+          <label>{copy.contextLabel}
             <textarea rows="4" maxlength="4000" bind:value={draftContext}
-              placeholder="例如：会议目的、议程，会上会提到的人名、公司名、专有名词"></textarea>
+              placeholder={copy.contextPlaceholder}></textarea>
           </label>
-          <button class="primary" disabled={busy}>保存</button>
+          <button class="primary" disabled={busy}>{copy.save}</button>
         </form>
       {:else if detail.context}
-        <p class="context"><strong>背景与议程：</strong>{detail.context}</p>
+        <p class="context"><strong>{copy.contextPrefix}</strong>{detail.context}</p>
       {/if}
 
       {#if detail.minutesStatus === "generating"}
-        <p class="muted" role="status">AI 正在根据 {utterances.length} 条发言生成纪要，通常需要半分钟到两分钟…</p>
+        <p class="muted" role="status">{copy.generatingPrefix} {utterances.length} {copy.generatingSuffix}</p>
       {:else if detail.minutesStatus === "failed"}
-        <p class="error" role="alert">纪要生成失败：{detail.minutesError ?? "未知原因"}{detail.mine ? "。可点击「生成纪要」重试。" : ""}</p>
+        <p class="error" role="alert">{copy.failurePrefix}{($meetingCatalog.language === "zh" ? detail.minutesError : null) ?? copy.unknownCause}{detail.mine ? copy.retrySuffix : ""}</p>
       {/if}
 
       {#if detail.minutes}
         {@const minutes = detail.minutes}
         <div class="minutes">
-          <p class="disclaimer">AI 根据语音转写生成，仅供参考；#数字为所依据的发言编号，点击可定位核对。</p>
-          <h4>会议概述</h4>
+          <p class="disclaimer">{copy.referenceDisclaimer}</p>
+          <h4>{copy.overview}</h4>
           <p>{minutes.summary}</p>
           {#if minutes.checks?.length}
             <div class="checks" data-testid="minutes-checks">
-              <h4>需人工核对（{minutes.checks.length}）</h4>
+              <h4>{copy.manualCheckCount(minutes.checks.length)}</h4>
               <ul>
                 {#each minutes.checks as item, index (index)}
                   <li><span class="badge">{item.kind}</span>{item.content} {@render refLinks(item.refs)}</li>
@@ -194,56 +200,56 @@
             </div>
           {/if}
           {#if minutes.topics.length}
-            <h4>议题与讨论</h4>
+            <h4>{copy.topics}</h4>
             {#each minutes.topics as topic, index (index)}
               <h5>{topic.title} {@render refLinks(topic.refs)}</h5>
               <ul>{#each topic.points as point, pointIndex (pointIndex)}<li>{point}</li>{/each}</ul>
             {/each}
           {/if}
           {#if minutes.decisions.length}
-            <h4>决定事项</h4>
+            <h4>{copy.decisions}</h4>
             <ul>
               {#each minutes.decisions as item, index (index)}
-                <li><span class="badge" class:pending={item.status === "待确认"}>{item.status}</span>{item.content}{item.decidedBy ? `（${item.decidedBy}）` : ""} {@render refLinks(item.refs)}</li>
+                <li><span class="badge" class:pending={minutesDecisionPending(item.status)}>{meetingFeedback(item.status, meetingZh.feedback.minutesDecision, feedbackCopy.minutesDecision)}</span>{item.content}{item.decidedBy ? `（${item.decidedBy}）` : ""} {@render refLinks(item.refs)}</li>
               {/each}
             </ul>
           {/if}
           {#if minutes.requests?.length}
-            <h4>各方诉求与主张</h4>
+            <h4>{copy.requests}</h4>
             <ul class="requests">
               {#each minutes.requests as item, index (index)}
                 <li>
                   <strong>{item.party}</strong>：{item.content} {@render refLinks(item.refs)}
-                  <div class="response"><span class="badge" class:pending={item.status !== "已回应"}>{item.status}</span>{item.response ?? "会上未作回应"}</div>
+                  <div class="response"><span class="badge" class:pending={!minutesResponseAnswered(item.status)}>{meetingFeedback(item.status, meetingZh.feedback.minutesResponse, feedbackCopy.minutesResponse)}</span>{item.response ?? copy.noResponse}</div>
                 </li>
               {/each}
             </ul>
           {/if}
           {#if minutes.actionItems.length}
-            <h4>待办事项</h4>
+            <h4>{copy.actionItems}</h4>
             <table>
-              <thead><tr><th>事项</th><th>负责人</th><th>期限</th><th>依据</th></tr></thead>
+              <thead><tr><th>{copy.task}</th><th>{copy.owner}</th><th>{copy.due}</th><th>{copy.source}</th></tr></thead>
               <tbody>
                 {#each minutes.actionItems as item, index (index)}
-                  <tr><td>{item.task}</td><td>{item.owner ?? "未明确"}</td><td>{dueLabel(item)}</td><td>{@render refLinks(item.refs)}</td></tr>
+                  <tr><td>{item.task}</td><td>{item.owner ?? copy.unspecified}</td><td>{dueLabel(item)}</td><td>{@render refLinks(item.refs)}</td></tr>
                 {/each}
               </tbody>
             </table>
           {/if}
           {#if minutes.openQuestions.length}
-            <h4>待议问题</h4>
+            <h4>{copy.openQuestions}</h4>
             <ul>{#each minutes.openQuestions as item, index (index)}<li>{item.content} {@render refLinks(item.refs)}</li>{/each}</ul>
           {/if}
           {#if minutes.caveats.length}
-            <h4>{minutes.checks?.length ? "其他提示" : "需人工核对"}</h4>
+            <h4>{minutes.checks?.length ? copy.otherNotes : copy.manualChecks}</h4>
             <ul class="caveats">{#each minutes.caveats as item, index (index)}<li>{item}</li>{/each}</ul>
           {/if}
-          {#if detail.minutesAt}<p class="muted">生成于 {when(detail.minutesAt)}{detail.minutesModel ? ` · ${detail.minutesModel}` : ""}</p>{/if}
+          {#if detail.minutesAt}<p class="muted">{copy.generatedAt} {when(detail.minutesAt)}{detail.minutesModel ? ` · ${detail.minutesModel}` : ""}</p>{/if}
         </div>
       {/if}
 
       <details class="transcript" open={!detail.minutes}>
-        <summary>发言记录（{utterances.length} 条）</summary>
+        <summary>{copy.statementCount(utterances.length)}</summary>
         {#if utterances.length}
           <ol>
             {#each utterances as item, index (`${item.at.getTime()}-${item.seq}`)}
@@ -256,7 +262,7 @@
             {/each}
           </ol>
         {:else}
-          <p class="muted">这场会议还没有保存的发言。</p>
+          <p class="muted">{copy.noStatements}</p>
         {/if}
       </details>
     </article>
