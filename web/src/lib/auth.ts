@@ -1,5 +1,7 @@
 import { OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
-import type { SigninRedirectArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
+import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
+import { get } from "svelte/store";
+import { locale, localeTag } from "./i18n/locale";
 
 export type AuthSession = {
   accessToken: string;
@@ -46,9 +48,9 @@ type AuthUser = {
 type AuthUserManager = {
   getUser?(): Promise<AuthUser | null>;
   removeUser?(): Promise<void>;
-  signinRedirect?(args?: Pick<SigninRedirectArgs, "state">): Promise<void>;
+  signinRedirect?(args?: Pick<SigninRedirectArgs, "state" | "ui_locales">): Promise<void>;
   signinRedirectCallback?(url?: string): Promise<AuthUser>;
-  signinSilent?(): Promise<AuthUser | null>;
+  signinSilent?(args?: Pick<SigninSilentArgs, "ui_locales">): Promise<AuthUser | null>;
   signoutRedirect?(args?: Pick<SignoutRedirectArgs, "id_token_hint">): Promise<void>;
 };
 
@@ -389,7 +391,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
 
       try {
-        const user = await userManager.signinSilent();
+        const user = await userManager.signinSilent({ ui_locales: localeTag(get(locale)) });
         if (sessionEnding) {
           // SDK 可能在刷新完成时再次保存旧用户。
           await removeOidcUser();
@@ -440,6 +442,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       const request = await oidcClient.createSigninRequest({
         request_type: "si:r",
         prompt: "login",
+        ui_locales: localeTag(get(locale)),
         state: { returnTo: "/" },
       });
       return request.url;
@@ -456,7 +459,7 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return;
       }
       if (!userManager?.signinRedirect) throw new Error("OIDC client is not configured");
-      await userManager.signinRedirect({ state: { returnTo: dest } });
+      await userManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)) });
     },
   };
 }
