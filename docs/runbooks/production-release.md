@@ -87,6 +87,14 @@ Variables（2026-10-19 只读核对，前端 12 项全部存在，核对方法�
 - **抑制口径**：`totalCount < 5` 或 `workspaceCount < 3` 时 `state="suppressed"`，计数字段为 null，不返回精确小样本；没有任何计数行时 `state="empty"`。两者与 `state="reported"` 可区分。
 - **覆盖口径**：响应 `coverage.state` 恒为 `"unknown"`、`complete=false`。空窗或聚合成功都不代表生产采集完整，不能据此推断漏斗覆盖无缺口。
 
+### 服务端环境变量：运营告警出口 `ORIGIN_ENV_OPS_ALERT_*`
+
+server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-alert/`）按 key 限流（`ORIGIN_ENV_OPS_ALERT_DEDUPE_MINUTES`，默认 30 分钟），出口前统一脱敏（敏感字段名的值替换）与限长（key/title ≤200 字符、detail ≤4KB），再发往全部已配置出口。接入点：Paddle webhook 连续失败、Paddle 对账发现本地缺少事件。
+
+- **默认出口：公司系统**。`ORIGIN_ENV_OPS_ALERT_COMPANY_URL`（公司库 http(s) 地址，调用 `/rpc`）与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY`（`ops_alert_writer` 写入密钥，≥16 字符）须一起配置；可选 `ORIGIN_ENV_OPS_ALERT_COMPANY_NS` / `_DB` / `_ACCESS`（默认 `company` / `main` / `ops_alert_writer`）。server 以该 RECORD access 登录 company/main，只调用 `fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)`；去重、计数与转 incident 任务由公司系统（surreal-ck-operations）负责。写入身份与密钥由老板在公司库开通。
+- **可选第二出口：webhook**。`ORIGIN_ENV_OPS_ALERT_WEBHOOK_URL`（http(s)）与可选 `ORIGIN_ENV_OPS_ALERT_WEBHOOK_SECRET`（≥16 字符）；报文 `POST` JSON `{ key, severity, title, detail, source, occurred_at }`，配置密钥时附 `X-Ops-Alert-Signature: t=<unix 秒>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`。
+- **未配置 / 失败**：全部未配置（含空值）时不外发，只保留现有日志。出口之间互不影响；失败只记 `[ops-alert] 告警发送失败`（含出口名与原因，不含 URL、密钥、令牌），不影响业务请求与后台循环。凭证只进 `server.env`，不进日志与前端。主机侧备份失败通知见 [异地备份手册](surrealdb-offsite-backup.md#失败通知)。
+
 ## 手动重发
 
 可以从 Actions 手动运行 `Deploy production`（启用之后）。工作流仍会查询目标 commit 的 check runs；该 commit 没有成功的 `Quality gate` 时会拒绝发布。

@@ -1,0 +1,279 @@
+import { expect, mock, test } from "bun:test";
+import { createSurrealClient, type LiveMessage, type LiveTableOptions, type SurrealConn, type SurrealTransactionWriter } from "./surreal";
+import { reconnectDelay, type ReconnectEnvironment } from "./surreal-reconnect";
+
+class FakeDocument extends EventTarget {
+  visibilityState: DocumentVisibilityState = "visible";
+
+  setVisibility(state: DocumentVisibilityState) {
+    this.visibilityState = state;
+    this.dispatchEvent(new Event("visibilitychange"));
+  }
+}
+
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+class FakeClock {
+  now = 0;
+  private timers = new Set<{ at: number; callback: () => void }>();
+
+  schedule: ReconnectEnvironment["schedule"] = (callback, delay) => {
+    const timer = { at: this.now + delay, callback };
+    this.timers.add(timer);
+    return () => { this.timers.delete(timer); };
+  };
+
+  async advance(delay: number) {
+    const end = this.now + delay;
+    await settle();
+    for (;;) {
+      const timer = [...this.timers].sort((a, b) => a.at - b.at)[0];
+      if (!timer || timer.at > end) break;
+      this.timers.delete(timer);
+      this.now = timer.at;
+      timer.callback();
+      await settle();
+    }
+    this.now = end;
+  }
+}
+
+const config = { url: "ws://test/rpc", namespace: "main", dbName: "workspace", rawToken: "test" };
+const networkFailure = new Error("Socket suddenly closed");
+
+function fixture() {
+  const clock = new FakeClock();
+  const page = new FakeDocument();
+  const sockets: FakeSocket[] = [];
+  const dials: number[] = [];
+  const registrations: Array<{ table: string; at: number }> = [];
+  const handshake: string[] = [];
+  const kills: string[] = [];
+  let connect = async () => {};
+  let use = async () => {};
+  let authenticate = async () => {};
+  let register = async (_table: string, _signal?: AbortSignal) => {};
+
+  class FakeSocket extends EventTarget {
+    status: SurrealConn["status"] = "disconnected";
+    readonly handlers = new Map<string, (message: LiveMessage) => void>();
+    readonly conn = this.createConn(this);
+
+    private createConn(socket: FakeSocket): SurrealConn {
+      return {
+        get status() { return socket.status; },
+        async connect(_url, options) {
+          dials.push(clock.now);
+          handshake.push("connect");
+          expect(options).toEqual({ reconnect: false, pingInterval: 30_000, pongTimeout: 30_000 });
+          await connect();
+          socket.status = "connected";
+          return true;
+        },
+        async use(scope) {
+          handshake.push("use");
+          expect(scope?.namespace).toBe("main");
+          await use();
+        },
+        async authenticate() {
+          handshake.push("auth");
+          await authenticate();
+        },
+        close: async () => { this.cut(); return true; },
+        subscribe: (event, listener) => {
+          const callback = () => listener();
+          this.addEventListener(event, callback);
+          return () => this.removeEventListener(event, callback);
+        },
+        liveTable: (async (table: string, listener: (message: LiveMessage) => void, options?: LiveTableOptions) => {
+          registrations.push({ table, at: clock.now });
+          this.handlers.set(table, listener);
+          await register(table, options?.signal);
+          return () => { kills.push(table); };
+        }) as SurrealConn["liveTable"],
+        async query<T>() { return [] as T[]; },
+        async queryRaw() { return []; },
+        async updateRecord<T>() { return {} as T; },
+        async createRecord<T>() { return {} as T; },
+        async deleteRecord() {},
+        transaction: async <T>(run: (tx: SurrealTransactionWriter) => Promise<T>) => run(socket.conn),
+      };
+    }
+
+    cut() {
+      this.status = "disconnected";
+      this.dispatchEvent(new Event("disconnected"));
+    }
+  }
+
+  const client = createSurrealClient({
+    factory: () => {
+      const next = new FakeSocket();
+      sockets.push(next);
+      return next.conn;
+    },
+    environment: { page, now: () => clock.now, random: () => 0.5, schedule: clock.schedule },
+  });
+
+  return {
+    client, clock, page, sockets, dials, handshake, registrations, kills,
+    setConnect(fn: typeof connect) { connect = fn; },
+    setUse(fn: typeof use) { use = fn; },
+    setAuthenticate(fn: typeof authenticate) { authenticate = fn; },
+    setRegister(fn: typeof register) { register = fn; },
+  };
+}
+
+test("指数退避带有有界抖动，超过 60 秒时截断", () => {
+  expect([0, 1, 2, 3, 4, 5, 6, 7].map((n) => reconnectDelay(n, () => 0.5)))
+    .toEqual([1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);
+  expect(reconnectDelay(2, () => 0)).toBe(3_200);
+  expect(reconnectDelay(2, () => 1)).toBe(4_800);
+  expect(reconnectDelay(30, () => 0)).toBe(48_000);
+  expect(reconnectDelay(30, () => 1)).toBe(60_000);
+});
+
+test("重新拨号持续退避；仅选库和认证全部成功才重置计数", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const connected = mock(() => {});
+  conn.subscribe("connected", connected);
+  f.sockets[0].cut();
+  f.setUse(async () => { throw networkFailure; });
+  await f.clock.advance(1_000);
+  expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "use"]);
+  f.setUse(async () => {});
+  f.setAuthenticate(async () => { throw networkFailure; });
+  await f.clock.advance(182_000);
+  expect(f.dials).toEqual([0, 1_000, 3_000, 7_000, 15_000, 31_000, 63_000, 123_000, 183_000]);
+  expect(connected).not.toHaveBeenCalled();
+  expect(conn.status).toBe("reconnecting");
+
+  f.setAuthenticate(async () => {});
+  await f.clock.advance(60_000);
+  expect(connected).toHaveBeenCalledTimes(1);
+  expect(f.client.getSurreal()).toBe(conn);
+  f.sockets.at(-1)!.cut();
+  await f.clock.advance(1_000);
+  expect(f.dials.at(-1)).toBe(244_000);
+  expect(connected).toHaveBeenCalledTimes(2);
+  await f.client.closeSurreal();
+});
+
+test.each(["JWT expired", "There was a problem with authentication"])("显式鉴权拒绝结束重试：%s", async (message) => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  f.setAuthenticate(async () => { throw new Error(message); });
+  f.sockets[0].cut();
+  await f.clock.advance(1_000);
+  expect(conn.status).toBe("disconnected");
+  f.page.setVisibility("hidden");
+  f.page.setVisibility("visible");
+  await f.clock.advance(600_000);
+  expect(f.dials).toEqual([0, 1_000]);
+  await conn.close();
+});
+
+test("LIVE 恢复失败独立退避至 60 秒，成功注册前不补读", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const subscribed = mock((_resumed: boolean) => {});
+  const live = conn.liveTable("task", () => {}, { onSubscribed: subscribed });
+  await f.clock.advance(0);
+  await live;
+  f.page.setVisibility("hidden");
+  f.setRegister(async () => { throw networkFailure; });
+  f.page.setVisibility("visible");
+  await f.clock.advance(123_150);
+  expect(f.registrations.map(({ at }) => at))
+    .toEqual([0, 150, 1_150, 3_150, 7_150, 15_150, 31_150, 63_150, 123_150]);
+  expect(subscribed.mock.calls).toEqual([[false]]);
+  f.setRegister(async () => {});
+  await f.clock.advance(60_000);
+  expect(f.registrations.at(-1)?.at).toBe(183_150);
+  expect(subscribed.mock.calls).toEqual([[false], [true]]);
+  expect(f.dials).toEqual([0]);
+  await conn.close();
+});
+
+test("隐藏取消两类等待；健康连接保持，前台只拨一次并错开 LIVE", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const resumed = mock((_resumed: boolean) => {});
+  const one = conn.liveTable("one", () => {}, { onSubscribed: resumed });
+  const two = conn.liveTable("two", () => {}, { onSubscribed: resumed });
+  await f.clock.advance(150);
+  await Promise.all([one, two]);
+  f.page.setVisibility("hidden");
+  expect(f.kills).toEqual(["one", "two"]);
+  expect(conn.status).toBe("connected");
+  f.page.setVisibility("visible");
+  f.setRegister(async () => { throw networkFailure; });
+  await f.clock.advance(300);
+  expect(f.registrations).toHaveLength(4);
+  f.page.setVisibility("hidden");
+  await f.clock.advance(90_000);
+  expect(f.registrations).toHaveLength(4);
+  expect(f.dials).toEqual([0]);
+  f.page.setVisibility("visible");
+  f.sockets[0].cut();
+  f.page.setVisibility("hidden");
+  await f.clock.advance(90_000);
+  expect(f.dials).toEqual([0]);
+  expect(f.registrations).toHaveLength(4);
+
+  f.setRegister(async () => {});
+  f.page.setVisibility("visible");
+  f.page.setVisibility("visible");
+  await f.clock.advance(0);
+  expect(f.dials).toHaveLength(2);
+  expect(f.registrations).toHaveLength(5);
+  await f.clock.advance(150);
+  expect(f.registrations).toHaveLength(6);
+  expect(resumed.mock.calls).toEqual([[false], [false], [true], [true]]);
+  await conn.close();
+});
+
+test("隐藏或切库时在途 LIVE 的迟到结果和事件不会触发补读", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const subscribed = mock((_resumed: boolean) => {});
+  const receive = mock(() => {});
+  const pending = Promise.withResolvers<void>();
+  f.setRegister(async () => { await pending.promise; });
+  const live = conn.liveTable("old", receive, { onSubscribed: subscribed }).catch((error: unknown) => error);
+  await f.clock.advance(0);
+  f.page.setVisibility("hidden");
+  f.sockets[0].handlers.get("old")?.({ action: "CREATE", value: {} });
+  f.page.setVisibility("visible");
+  const next = await f.client.connectSurreal({ ...config, dbName: "other" });
+  expect(await live).toBeInstanceOf(DOMException);
+  pending.resolve();
+  await f.clock.advance(1_000);
+  expect(f.kills).toContain("old");
+  expect(subscribed).not.toHaveBeenCalled();
+  expect(receive).not.toHaveBeenCalled();
+  expect(f.client.getSurreal()).toBe(next);
+  await next.close();
+});
+
+test("隐藏和关闭能取消在途建连，迟到的 socket 不会选库或认证", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const pending = Promise.withResolvers<void>();
+  f.setConnect(async () => { await pending.promise; });
+  f.sockets[0].cut();
+  await f.clock.advance(1_000);
+  f.page.setVisibility("hidden");
+  f.page.setVisibility("visible");
+  f.setConnect(async () => {});
+  await f.clock.advance(0);
+  expect(conn.status).toBe("connected");
+  await conn.close();
+  pending.resolve();
+  await f.clock.advance(90_000);
+  expect(f.sockets[1].status).toBe("disconnected");
+  expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "connect", "use", "auth"]);
+});
