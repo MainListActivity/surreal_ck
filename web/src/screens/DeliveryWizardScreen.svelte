@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import DeliveryUpgradeCard from "./DeliveryUpgradeCard.svelte";
   import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
   import { cloudAuthorization, cloudGrantSchemas } from "@surreal-ck/shared/delivery-cloud-authorization";
   import { cloudRegions, cloudSizes, isMainlandRegion, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
@@ -245,6 +246,14 @@
         <p>请在目标云账户执行以下命令，并核对交付身份已失去本单访问权限。</p>
         <pre class="command">{view.plan.provisioning.revokeCommand}</pre>
       </section>
+    {/if}
+
+    {#if view?.state === "completed"}
+      {#key view.upgrade?.id}
+        <DeliveryUpgradeCard upgrade={view.upgrade} {busy} paid={view.paymentStatus === "paid"}
+          onbook={(upgrade, window) => { void run(() => client.bookUpgrade(orderId, { id: upgrade.id, manifest: upgrade.manifest, window })); }}
+          onconfirm={(upgrade, window) => { void run(() => client.confirmUpgrade(orderId, { id: upgrade.id, window })); }} />
+      {/key}
     {/if}
 
     {#if view?.state === "failed"}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { finishRevocation, isRevoked, loadOrder, parseEndpoint, prepareOrder } from "./order";
+import { finishRevocation, isRevoked, loadOrder, orderKeyRevocationScript, parseEndpoint, prepareOrder } from "./order";
 
 test("SSH 目标只接受确定的地址、用户名与端口", () => {
   expect(parseEndpoint("2001:db8::1", "ubuntu", 22).host).toBe("2001:db8::1");
@@ -64,7 +64,7 @@ test.skipIf(process.platform !== "linux")("按公钥字段移除本单身份，�
     const keep = `# 注释 ssh-ed25519 ${orderKey}\nrestrict ssh-ed25519 ${ownKey} customer\n`;
     const keyFile = join(dir, "authorized_keys");
     await writeFile(keyFile, `${keep}from="192.0.2.4",command="echo hello" ssh-ed25519 ${orderKey} delivery\n`, { mode: 0o600 });
-    const script = Bun.file(new URL("../scripts/revoke-order-key.sh", import.meta.url));
+    const script = new TextEncoder().encode(await orderKeyRevocationScript());
     const child = Bun.spawn(["bash", "-s", "--", orderKey], { env: { ...process.env, HOME: fixtureHome }, stdin: script, stderr: "ignore", stdout: "pipe" });
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stdout).text()).toBe("SCK_ORDER_KEY_REVOKED_V1\n");

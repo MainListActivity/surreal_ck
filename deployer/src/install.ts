@@ -1,14 +1,13 @@
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { atomicFile } from "./atomic-file";
 import { readBundle, type CloudBundleBinding } from "./bundle";
+import { hostScript as script, rootShell, stageArtifacts } from "./host-ssh";
 import type { IdentityProvisioningAdapter } from "./identity";
 import type { LicenseIssuer } from "./license";
 import type { Order } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
 import { deploymentBinding, hostPrelude, installPrelude, type Deployment } from "./render";
 import { DeliveryError, runSsh, type executeSsh, type SshAudit } from "./ssh";
-
-const script = (name: string) => Bun.file(new URL(`../scripts/${name}`, import.meta.url)).text();
 
 export type DeliveryReport = Readonly<{
   orderId: string;
@@ -19,16 +18,6 @@ export type DeliveryReport = Readonly<{
 }>;
 
 type Progress = { steps: Record<string, string> };
-
-async function sha256File(path: string): Promise<string> {
-  const hasher = new Bun.CryptoHasher("sha256");
-  for await (const chunk of Bun.file(path).stream()) hasher.update(chunk);
-  return `sha256:${hasher.digest("hex")}`;
-}
-
-function rootShell(order: Order, extra: readonly string[] = ["-s"]): string[] {
-  return [...(order.target.user === "root" ? [] : ["sudo", "-n"]), "bash", ...extra];
-}
 
 export async function deliver(input: {
   order: Order;
@@ -85,32 +74,14 @@ export async function deliver(input: {
   }
 
   if (host !== "installed") {
-    const artifact = await script("artifact.sh");
-    const files = [
-      { name: "web.tar.gz", digest: release.webDigest },
-      ...plan.archiveImages.map(name => ({ name: `${name}.tar`, digest: release.images[name].archiveDigest ?? "" })),
-    ];
-    for (const file of files) {
-      const path = resolve(bundle.directory, file.name);
-      if (await sha256File(path) !== file.digest) throw new DeliveryError(`本地发布包文件 ${file.name} 与签名清单不一致。`);
-      const remote = (operation: string) => rootShell(order, ["-c", `${common}\n${artifact}`, "sck-artifact", operation, deploymentBinding(d), file.name, file.digest]);
-      const present = await runSsh({
-        target: order.target, step: "check-artifact", remote: remote("check"), script: "", audit, signal,
-        parse: output => ({ "SCK_ARTIFACT_V1 present\n": true, "SCK_ARTIFACT_V1 missing\n": false })[output],
-      }, execute);
-      if (!present) {
-        await runSsh({
-          target: order.target, step: "transfer-artifact", remote: remote("receive"), script: Bun.file(path), timeoutMs: 60 * 60_000, audit, signal,
-          parse: output => output === "SCK_ARTIFACT_V1 present\n" ? true : undefined,
-        }, execute);
-      }
-    }
+    await stageArtifacts({ order, binding: deploymentBinding(d), release, directory: bundle.directory,
+      archives: plan.archiveImages, audit, signal, execute });
     await checkpoint("artifacts");
   }
 
   await runSsh({
     target: order.target, step: "install-stack", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
-    script: `${common}\n${installPrelude(d)}\n${await script("install-stack.sh")}`,
+    script: `${common}\n${installPrelude(d)}\n${await script("stack-common.sh")}\n${await script("install-stack.sh")}`,
     parse: output => output === "SCK_INSTALL_V1 healthy\n" ? true : undefined,
   }, execute);
   await checkpoint("install");
