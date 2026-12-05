@@ -2,7 +2,6 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { cloudAuthorizationConfig, type CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
-import { DELIVERY_MAX_CIPHERTEXT_BYTES } from "@surreal-ck/shared/delivery-order";
 import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { orderAgent } from "./agent";
@@ -103,13 +102,18 @@ async function main() {
   });
   const server = Bun.serve({
     hostname: "127.0.0.1", port: config.DELIVERY_UPLOAD_PORT,
-    maxRequestBodySize: DELIVERY_MAX_CIPHERTEXT_BYTES, idleTimeout: 10,
-    fetch: request => {
-      if (draining.signal.aborted) return unavailable(request);
-      if (request.method === "GET" && new URL(request.url).pathname === "/health") {
-        return new Response("ok\n", { headers: { "Cache-Control": "no-store" } });
+    // 由上传处理器限制请求体大小，否则 Bun 会在执行 CORS 检查前返回 413。
+    maxRequestBodySize: Infinity, idleTimeout: 10,
+    async fetch(request) {
+      try {
+        if (draining.signal.aborted) return unavailable(request);
+        if (request.method === "GET" && new URL(request.url).pathname === "/health") {
+          return new Response("ok\n", { headers: { "Cache-Control": "no-store" } });
+        }
+        return await upload(request);
+      } catch {
+        return unavailable(request);
       }
-      return upload(request).catch(() => unavailable(request));
     },
     error: () => new Response(null, { status: 503 }),
   });

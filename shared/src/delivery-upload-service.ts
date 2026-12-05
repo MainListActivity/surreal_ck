@@ -80,41 +80,43 @@ export function createDeliveryUploadHandler(options: {
   allowedOrigin: string;
   allowRequest?: (request: Request) => boolean;
 }): (request: Request) => Promise<Response> {
+  const responseHeaders = { Vary: "Origin", "Cache-Control": "no-store" };
   const cors = {
+    ...responseHeaders,
     "Access-Control-Allow-Origin": options.allowedOrigin,
     "Access-Control-Allow-Methods": "POST, PUT",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
     "Access-Control-Max-Age": "600",
-    Vary: "Origin",
-    "Cache-Control": "no-store",
   };
-  const reply = (status: number, body?: unknown) => body === undefined
-    ? new Response(null, { status, headers: cors })
-    : Response.json(body, { status, headers: cors });
 
   return async (request) => {
     const origin = request.headers.get("Origin");
     if (origin !== null && origin !== options.allowedOrigin) {
-      return new Response(null, { status: 403, headers: { Vary: "Origin", "Cache-Control": "no-store" } });
+      return new Response(null, { status: 403, headers: responseHeaders });
     }
+    const headers = origin === options.allowedOrigin ? cors : responseHeaders;
+    const reply = (status: number, body?: unknown) => body === undefined
+      ? new Response(null, { status, headers })
+      : Response.json(body, { status, headers });
+    const tooLarge = () => new Response(null, { status: 413, headers: { ...headers, Connection: "close" } });
     const match = ROUTE.exec(new URL(request.url).pathname);
     if (!match) return reply(404);
     if (options.allowRequest && !options.allowRequest(request)) return reply(429);
     if (request.method === "OPTIONS") return reply(204);
     const [, orderId, credentialId, recipientPath] = match;
     if (request.method !== (recipientPath ? "POST" : "PUT")) return reply(405);
-    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return reply(413);
+    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return tooLarge();
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
     if (!orderId || !credentialId || !token || !paddleTransactionId.safeParse(orderId).success
       || !deliveryId.safeParse(credentialId).success || !uploadToken.safeParse(token).success) return reply(401);
+    const ciphertext = await readCiphertext(request);
+    if (!ciphertext) return tooLarge();
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
     if (!deadline || !(Date.parse(deadline) > Date.now())) return reply(401);
 
     if (recipientPath) {
       return reply(200, { recipient: await options.vault.recipient(orderId, credentialId, deadline) });
     }
-    const ciphertext = await readCiphertext(request);
-    if (!ciphertext) return reply(413);
     if (!await options.vault.store(orderId, credentialId, ciphertext)) return reply(400);
     if (await options.control.acceptUpload(orderId, credentialId, token)) return reply(204);
     return reply(409);
