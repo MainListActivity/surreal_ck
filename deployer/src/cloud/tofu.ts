@@ -60,7 +60,7 @@ function cloudInit(orderId: string, publicKey: string, consoleKey: boolean): str
 
 const resourceState = z.looseObject({
   id: z.string(),
-  tags: z.record(z.string(), z.string()).nullish(),
+  tags: z.union([z.record(z.string(), z.string()), z.array(z.string())]).nullish(),
   labels: z.record(z.string(), z.string()).nullish(),
   description: z.string().nullish(),
   body: z.object({ properties: z.object({ description: z.string() }).optional() }).nullish(),
@@ -84,11 +84,37 @@ const sshAddresses: Partial<Record<Cloud["provider"], string>> = {
 
 type PlanCheck = Pick<Input, "cloud" | "order" | "discovered"> & { plan?: DeliveryPlan };
 
+function ownsFirewall(input: PlanCheck, id: string) {
+  return input.discovered.some(item => item.kind === "firewall" && item.id === id && item.orderTag === input.order.orderId);
+}
+
+function removesHuaweiSshRule(before: z.infer<typeof resourceState> | null, input: PlanCheck, marker: string) {
+  const rule = resourceState.extend({
+    security_group_id: z.string(), direction: z.literal("ingress"), ethertype: z.literal("IPv4"), protocol: z.literal("tcp"),
+    port_range_min: z.literal(22), port_range_max: z.literal(22), remote_ip_prefix: z.string(),
+  }).safeParse(before).data;
+  return Boolean(rule && rule.description === marker && ownsFirewall(input, rule.security_group_id)
+    && rule.remote_ip_prefix === input.plan?.inbound.find(row => row.from === 22)?.source);
+}
+
 function removesSshRule(row: z.infer<typeof changeSchema>, input: PlanCheck, marker: string) {
   const { before, after: rawAfter } = row.change;
   const after = resourceState.safeParse(rawAfter).data;
   const source = input.plan?.inbound.find(rule => rule.from === 22)?.source;
   if (!before || !after || !source) return false;
+  if (input.cloud.provider === "digitalocean" && row.address === "digitalocean_firewall.order" && ownsFirewall(input, before.id)) {
+    const inbound = z.looseObject({ protocol: z.string(), port_range: z.string(), source_addresses: z.array(z.string()) });
+    const empty = z.array(z.unknown()).max(0).nullish();
+    const sshOnly = inbound.extend({ source_droplet_ids: empty, source_load_balancer_uids: empty,
+      source_kubernetes_ids: empty, source_tags: empty });
+    const state = resourceState.extend({ inbound_rule: z.array(inbound) });
+    const { inbound_rule: previous, status: _status, pending_changes: _pending, ...remaining } = json(state, before);
+    const { inbound_rule: next, status: _nextStatus, pending_changes: _nextPending, ...nextRemaining } = json(state, after);
+    const keep = previous.filter(rule => !(rule.port_range === "22" && rule.protocol === "tcp"
+      && isDeepStrictEqual(rule.source_addresses, [source]) && sshOnly.safeParse(rule).success));
+    return previous.length - keep.length === 1 && keep.length === next.length && isDeepStrictEqual(remaining, nextRemaining)
+      && keep.every(rule => next.some(entry => isDeepStrictEqual(entry, rule)));
+  }
   if (input.cloud.provider === "tencent" && row.address === "tencentcloud_security_group_rule_set.order") {
     const ingressRule = z.looseObject({ port: z.string(), protocol: z.string(), cidr_block: z.string().nullish(),
       description: z.string().nullish(), action: z.string() });
@@ -127,8 +153,14 @@ export function verifyPlan(raw: unknown, input: PlanCheck, sshOpen: boolean): bo
     server: "hcloud_server.order", public_ip: "hcloud_primary_ip.order", firewall: "hcloud_firewall.order",
     network: "hcloud_network.order", bucket: "minio_s3_bucket.backup",
   } as Partial<Record<InventoryItem["kind"], string>>;
+  const digitalOceanAddresses = {
+    server: "digitalocean_droplet.order", public_ip: "restapi_object.reserved_ip",
+    firewall: "digitalocean_firewall.order", network: "digitalocean_vpc.order", disk: "digitalocean_volume.order",
+    bucket: "digitalocean_spaces_bucket.backup", tag: "digitalocean_tag.order",
+  } as Partial<Record<InventoryItem["kind"], string>>;
   const matchesState = (item: InventoryItem) => managed.some(row => row.change.before?.id.toLowerCase() === item.id.toLowerCase()
-    && (input.cloud.provider !== "hetzner" || row.address === hetznerAddresses[item.kind]));
+    && (input.cloud.provider !== "hetzner" || row.address === hetznerAddresses[item.kind])
+    && (input.cloud.provider !== "digitalocean" || row.address === digitalOceanAddresses[item.kind]));
   const marker = ORDER_TAG + "=" + input.order.orderId;
   // 资源创建完成但尚未来得及写状态时，拦住再次创建，允许从标签清单回滚。
   if (input.discovered.some(row => row.orderTag !== input.order.orderId
@@ -142,8 +174,13 @@ export function verifyPlan(raw: unknown, input: PlanCheck, sshOpen: boolean): bo
       continue;
     }
     if (!sshOpen && actions.length === 1 && actions[0] === "delete" && row.address === sshAddresses[input.cloud.provider]
-      && (before?.tags?.[ORDER_TAG] === input.order.orderId || before?.description === marker
+      && ((!Array.isArray(before?.tags) && before?.tags?.[ORDER_TAG] === input.order.orderId) || before?.description === marker
         || before?.body?.properties?.description === marker)) {
+      changed = true;
+      continue;
+    }
+    if (!sshOpen && actions.length === 1 && actions[0] === "delete" && input.cloud.provider === "huawei"
+      && row.address === "huaweicloud_networking_secgroup_rule.ssh[0]" && removesHuaweiSshRule(before, input, marker)) {
       changed = true;
       continue;
     }
@@ -167,7 +204,8 @@ export function openTofu(io: CloudIO): CloudProvisioner {
     await Promise.all(moduleFiles.map((name, i) => atomicFile(join(cwd, name), files[i] ?? apiFailure())));
     const cache = await privateDirectory(join(order.root, "provider-cache"));
     const names = cloudOrderNames(order.orderId);
-    const pinsHostKey = cloud.provider === "tencent" || cloud.provider === "hetzner";
+    const pinsHostKey = cloud.provider === "tencent" || cloud.provider === "hetzner"
+      || cloud.provider === "huawei" || cloud.provider === "digitalocean";
     const environment = {
       ...baseEnv(), ...account.environment, TF_INPUT: "0", TF_IN_AUTOMATION: "1", TF_CLI_CONFIG_FILE: "/dev/null",
       TF_PLUGIN_CACHE_DIR: cache, TF_VAR_state_passphrase: await order.tofuKey(),
@@ -211,6 +249,12 @@ export function openTofu(io: CloudIO): CloudProvisioner {
       await call("plan", planArgs, 5 * 60_000);
       const readback = decodeJson(await call("show", ["-json", savedPlan]));
       if (verifyPlan(readback, { ...input, discovered: [] }, false)) apiFailure();
+      if (account.confirmSshClosed) {
+        const firewalls = input.discovered.filter(item => item.kind === "firewall");
+        const [firewall] = firewalls;
+        if (firewalls.length !== 1 || !firewall) apiFailure();
+        await account.confirmSshClosed(firewall.id);
+      }
     } finally {
       await rm(join(cwd, savedPlan), { force: true });
     }

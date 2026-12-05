@@ -36,6 +36,13 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 - 两家均在加密的 OpenTofu 订单状态中生成主机 SSH 密钥，通过 cloud-init 安装，并固定主机公钥后才连接。交接移除本单登录公钥和 TCP 22 临时规则后擦除交付凭证。客户随后在各自的控制台撤销 CAM 角色，或删除项目 API token 与交付用 S3 凭证。
 - 回滚保留非空备份桶，并在遇到缺失或变更的归属标记时保留失败状态。腾讯云以订单标签核对 COS 桶，系统盘随实例删除。Hetzner 的 S3 API 缺少桶标签，回滚仅处理本单专用项目中名称与订单标识完全匹配的桶。 [Hetzner S3 API 支持列表](https://docs.hetzner.com/storage/object-storage/supported-actions/)
 
+### 华为云与 DigitalOcean（即将推出）
+
+- 华为云支持北京四与香港，使用 C7 的 4/8、8/16、16/32 规格和 GPSSD 系统盘。北京四需填写客户已备案的域名，也可改选香港。客户提供 IAM 信任委托 URN 和目标地域的项目 ID。公开配置 `huawei` 指向获准代入委托的公司 IAM 子用户。交付器为每个阶段申请一小时的 STS 临时凭证，核对受托身份、项目、可用区、镜像及 ECS 和 EIP 剩余配额。 [华为云 IAM 信任委托](https://support.huaweicloud.com/intl/en-us/bestpractice-iam5/iam_01_1270.html) · [STS 临时凭证](https://support.huaweicloud.com/intl/en-us/api-iam5/AssumeAgency.html)
+- DigitalOcean 支持纽约和法兰克福，采用 Basic S/M 和 CPU-Optimized L，单独挂载 100/200/500 GiB 块存储。交付进程使用 OpenTofu 1.11 或更新版本和 AWS CLI v2。客户在专用团队创建 Custom Scopes token 和独立的 Spaces Full Access 密钥，团队可沿用已有的地域默认 VPC。预检比对控制台清单、探测读取权限和常见的超范围访问，并核对默认 VPC、同团队的 Spaces 密钥及 Droplet 和 Reserved IP 余量。公开 API 无法枚举当前 PAT 的全部作用域，写入权限仍以客户控制台为准。 [DigitalOcean API 作用域](https://docs.digitalocean.com/reference/api/scopes/) · [VPC API](https://docs.digitalocean.com/products/networking/vpc/reference/api/vpcs/) · [Spaces 访问管理](https://docs.digitalocean.com/products/spaces/how-to/manage-access/)
+- 两家共用订单输出和 SSH 交接流程。DigitalOcean 会等防火墙报告 TCP 22 规则已移除且没有待生效的变更。回滚时以订单标签或等值描述识别归属，DigitalOcean 的 Reserved IP 还需核对绑定的本单 Droplet，Spaces 桶需通过本单团队、地域和精确名称核验。归属不明的地址、非空备份桶或归属被更改的资源会使回滚保留失败状态。交接完成后在相应控制台撤销华为云信任委托，或撤销 DigitalOcean token 和 Spaces 密钥。 [DigitalOcean 防火墙 API](https://docs.digitalocean.com/reference/api/reference/firewalls/) · [Reserved IPs API](https://docs.digitalocean.com/reference/api/reference/reserved-ips/) · [Spaces 限制](https://docs.digitalocean.com/products/spaces/details/limits/)
+- 报价采用内置价目，**以云账单为准**。当前验证覆盖假云接口、订单状态机、SSH 交接和 OpenTofu 格式及配置校验。真实账号的授权行为、开通和回滚需另行验收。
+
 ## 运营操作
 
 1. 从客户取得主机地址、SSH 用户、端口和经独立渠道核验的主机公钥，写入 `known_hosts`。非 22 端口用 `[主机]:端口` 格式。

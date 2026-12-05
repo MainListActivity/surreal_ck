@@ -1,4 +1,5 @@
 import { cloudOrderNames, type CloudAuthorizationConfig, type CloudGrant } from "@surreal-ck/shared/delivery-cloud-authorization";
+import { digitalOceanScopes } from "@surreal-ck/shared/delivery-cloud-policy";
 import type { DeliveryLease } from "@surreal-ck/shared/delivery-order";
 import type { CloudProvisioner, ProvisionedCloud } from "./tofu";
 import type { CloudSession, InventoryItem } from "./types";
@@ -8,6 +9,9 @@ export const otherOrder = "txn_000000000000000000000000ac";
 export const orderNames = cloudOrderNames(orderId);
 export const customerAccount = "111122223333";
 export const aliAccount = "1111222233334444";
+export const huaweiCompany = "1".repeat(32);
+export const huaweiAccount = "2".repeat(32);
+export const huaweiProject = "3".repeat(32);
 export const orderToken = "00000000-0000-4000-8000-000000000001";
 export const leaseToken = "00000000-0000-4000-8000-000000000002";
 export const tenant = "00000000-0000-4000-8000-000000000003";
@@ -20,6 +24,8 @@ export const authorization: CloudAuthorizationConfig = {
   aliyun: "acs:ram::1111111111111111:user/fixture",
   tencent: "qcs::cam::uin/111111111111:uin/111111111112",
   hetzner: true,
+  huawei: "iam::" + huaweiCompany + ":user:fixture",
+  digitalocean: true,
 };
 export const grants = {
   aws: { provider: "aws", roleArn: "arn:aws:iam::" + customerAccount + ":role/" + orderNames.awsRole },
@@ -29,6 +35,9 @@ export const grants = {
   tencent: { provider: "tencent", roleArn: "qcs::cam::uin/" + customerAccount + ":roleName/" + orderNames.resource, appId: "1234567890" },
   hetzner: { provider: "hetzner", apiToken: "FakeHetznerToken".repeat(4), s3AccessKey: "FakeS3AccessKeyOnly",
     s3SecretKey: "FakeS3SecretOnlyForOfflineTests" },
+  huawei: { provider: "huawei", agencyUrn: "iam::" + huaweiAccount + ":agency:" + orderNames.resource, projectId: huaweiProject },
+  digitalocean: { provider: "digitalocean", apiToken: "dop_v1_" + "1a".repeat(32), tokenScopes: digitalOceanScopes.join(", "),
+    spacesAccessKey: "FAKEDIGITALOCEANSPACEKEY", spacesSecretKey: "FakeDigitalOceanSpacesSecret" },
 } satisfies { [P in CloudGrant["provider"]]: Extract<CloudGrant, { provider: P }> };
 
 export const clouds = {
@@ -38,6 +47,8 @@ export const clouds = {
   aliyun: { provider: "aliyun", region: "cn-hongkong", size: "S" },
   tencent: { provider: "tencent", region: "ap-hongkong", size: "S" },
   hetzner: { provider: "hetzner", region: "fsn1", size: "S" },
+  huawei: { provider: "huawei", region: "ap-southeast-1", size: "S" },
+  digitalocean: { provider: "digitalocean", region: "nyc3", size: "S" },
 } satisfies Record<CloudGrant["provider"], DeliveryLease["cloud"]>;
 
 export const output: ProvisionedCloud = {
@@ -79,7 +90,8 @@ export function fakeCloud(cloud: DeliveryLease["cloud"], id: string, options: {
   return {
     events, inventory, insert, session,
     get sshOpen() { return sshOpen; },
-    adapters: { aws: adapter, gcp: adapter, azure: adapter, aliyun: adapter, tencent: adapter, hetzner: adapter },
+    adapters: { aws: adapter, gcp: adapter, azure: adapter, aliyun: adapter, tencent: adapter, hetzner: adapter,
+      huawei: adapter, digitalocean: adapter },
     provisioner: {
       digest: async () => "a".repeat(64),
       apply: async (input: ApplyInput) => {

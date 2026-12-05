@@ -45,7 +45,15 @@ async function grantFor(lease: DeliveryLease, vault: Options["vault"]): Promise<
   const tencentKeyPair = lease.cloud.provider === "tencent" && z.object({
     secretId: z.string(), secretKey: z.string(),
   }).safeParse(raw).success;
-  if (rootArn || tencentKeyPair) {
+  const huaweiRoot = lease.cloud.provider === "huawei" && (
+    /^iam::[a-f0-9]{32}:root$/u.test(z.object({ agencyUrn: z.string() }).safeParse(raw).data?.agencyUrn ?? "")
+    || z.union([
+      z.object({ accessKey: z.string(), secretKey: z.string() }),
+      z.object({ ak: z.string(), sk: z.string() }),
+      z.object({ accessKeyId: z.string(), secretAccessKey: z.string() }),
+    ]).safeParse(raw).success
+  );
+  if (rootArn || tencentKeyPair || huaweiRoot) {
     throw new CloudError("root_credential");
   }
   const parse = <T extends z.ZodType>(schema: T) => {
@@ -61,6 +69,8 @@ async function grantFor(lease: DeliveryLease, vault: Options["vault"]): Promise<
     case "aliyun": return { provider, ...parse(cloudGrantSchemas.aliyun) };
     case "tencent": return { provider, ...parse(cloudGrantSchemas.tencent) };
     case "hetzner": return { provider, ...parse(cloudGrantSchemas.hetzner) };
+    case "huawei": return { provider, ...parse(cloudGrantSchemas.huawei) };
+    case "digitalocean": return { provider, ...parse(cloudGrantSchemas.digitalocean) };
   }
 }
 
@@ -75,6 +85,8 @@ async function openSession(options: Options, lease: DeliveryLease, grant: CloudG
     case "aliyun": session = await api.aliyun?.open(lease, grant, signal); break;
     case "tencent": session = await api.tencent?.open(lease, grant, signal); break;
     case "hetzner": session = await api.hetzner?.open(lease, grant, signal); break;
+    case "huawei": session = await api.huawei?.open(lease, grant, signal); break;
+    case "digitalocean": session = await api.digitalocean?.open(lease, grant, signal); break;
   }
   if (!session) throw new CloudError("adapter_unavailable");
   if (session.identity === "root") throw new CloudError("root_credential");

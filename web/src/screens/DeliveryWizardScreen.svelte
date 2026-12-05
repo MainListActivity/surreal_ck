@@ -183,7 +183,7 @@
           <label class="check"><input type="checkbox" bind:checked={icpFiled} />该域名已完成 ICP 备案</label>
           <p class="hint">请使用您已备案的域名，或将地域改为香港。</p>
         {/if}
-        {#if provider === "tencent" || provider === "hetzner"}
+        {#if providerGuides[provider].comingSoon}
           <p class="hint">预检后按所选地域及规格显示月费预估，以云账单为准。</p>
         {:else}
           <p class="hint">预估云费用：{estimateMonthlyUsd(size)}</p>
@@ -265,7 +265,7 @@
     {#if (view?.state === "completed" || view?.state === "rolled_back") && view.plan?.provisioning}
       <section class="card">
         <h2>撤销本单云授权</h2>
-        {#if view.cloud?.provider === "tencent" || view.cloud?.provider === "hetzner"}
+        {#if view.cloud && providerGuides[view.cloud.provider].comingSoon}
           <p>{view.plan.provisioning.revokeCommand}</p>
         {:else}
           <p>请在目标云账户执行以下命令，并核对交付身份已失去本单访问权限。</p>
