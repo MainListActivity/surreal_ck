@@ -2,7 +2,6 @@ import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { cloudAuthorizationConfig, type CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
-import { DELIVERY_MAX_CIPHERTEXT_BYTES } from "@surreal-ck/shared/delivery-order";
 import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { orderAgent } from "./agent";
@@ -17,7 +16,7 @@ import { privateDirectory } from "./cloud/local";
 import { openTofu } from "./cloud/tofu";
 import { apiFailure, type CloudAdapters } from "./cloud/types";
 import { cloudWorker } from "./cloud/worker";
-import { LicenseIssuer } from "./license";
+import { createLicenseRenewalWorker, LicenseIssuer } from "./license";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
 
 function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
@@ -84,9 +83,11 @@ async function main() {
     host: sshCloudHost(join(stateDir, "inputs"), new LicenseIssuer(stateDir, control), identity),
   });
   const claim = { preflightOnly: values["preflight-only"] };
+  const renewLicense = createLicenseRenewalWorker(stateDir, control);
   if (values.once) {
     await run(claim);
     await vault.sweep(control);
+    if (!claim.preflightOnly) await renewLicense();
     return;
   }
   const draining = new AbortController();
@@ -108,13 +109,18 @@ async function main() {
   });
   const server = Bun.serve({
     hostname: "127.0.0.1", port: config.DELIVERY_UPLOAD_PORT,
-    maxRequestBodySize: DELIVERY_MAX_CIPHERTEXT_BYTES, idleTimeout: 10,
-    fetch: request => {
-      if (draining.signal.aborted) return unavailable(request);
-      if (request.method === "GET" && new URL(request.url).pathname === "/health") {
-        return new Response("ok\n", { headers: { "Cache-Control": "no-store" } });
+    // 由上传处理器限制请求体大小，否则 Bun 会在执行 CORS 检查前返回 413。
+    maxRequestBodySize: Infinity, idleTimeout: 10,
+    async fetch(request) {
+      try {
+        if (draining.signal.aborted) return unavailable(request);
+        if (request.method === "GET" && new URL(request.url).pathname === "/health") {
+          return new Response("ok\n", { headers: { "Cache-Control": "no-store" } });
+        }
+        return await upload(request);
+      } catch {
+        return unavailable(request);
       }
-      return upload(request).catch(() => unavailable(request));
     },
     error: () => new Response(null, { status: 503 }),
   });
@@ -122,7 +128,15 @@ async function main() {
   process.on("SIGINT", shutdown);
   try {
     await runDeliveryLoop({
-      runStage: (signal, onClaimed) => run(claim, signal, onClaimed), sweep: signal => vault.sweep(control, signal),
+      runStage: (signal, onClaimed) => run(claim, signal, onClaimed),
+      sweep: async signal => {
+        await Promise.all([
+          vault.sweep(control, signal),
+          claim.preflightOnly ? undefined : renewLicense().catch(() => {
+            console.error("许可证续费处理失败，下轮将重试，请核对订单控制面与签发目录。");
+          }),
+        ]);
+      },
       stop: draining.signal, abortStage: abortStage.signal,
       onStageError: () => console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。"),
       onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),

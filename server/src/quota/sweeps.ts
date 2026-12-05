@@ -344,6 +344,8 @@ export function startQuotaLoop(input: Readonly<{
   intervalMs: number;
   /** 首个 tick 的相位偏移；之后仍按 intervalMs 调度。 */
   startOffsetMs?: number;
+  /** 首个 tick 额外延迟的随机上界（不含），只取样一次。 */
+  startJitterMs?: number;
   /** 单次 runOnce 看门狗超时；挂起的查询按错误记账，环路继续心跳。 */
   tickTimeoutMs?: number;
   setInterval?: (handler: () => void, ms: number) => unknown;
@@ -353,7 +355,7 @@ export function startQuotaLoop(input: Readonly<{
   onError?: (error: unknown) => void;
   /** runOnce 正常落地（含 idle）后回调：持久化成功心跳。 */
   onSuccess?: () => void;
-  /** 测试注入：时钟与随机源（错误退避用）。 */
+  /** 测试注入：时钟与随机源（启动抖动及错误退避用）。 */
   now?: () => number;
   random?: () => number;
 }>): QuotaLoopHandle {
@@ -437,13 +439,15 @@ export function startQuotaLoop(input: Readonly<{
     cancelScheduledTick = () => clearIntervalFn(timer);
     runTick();
   };
-  const startOffsetMs = input.startOffsetMs ?? 0;
-  if (startOffsetMs > 0) {
+  const startJitterMs = input.startJitterMs ?? 0;
+  const startDelayMs = (input.startOffsetMs ?? 0)
+    + (startJitterMs > 0 ? Math.floor(random() * startJitterMs) : 0);
+  if (startDelayMs > 0) {
     const setTimeoutFn = input.setTimeout ?? setTimeout;
     const clearTimeoutFn =
       input.clearTimeout
       ?? ((handle) => clearTimeout(handle as Parameters<typeof clearTimeout>[0]));
-    const timer = setTimeoutFn(start, startOffsetMs);
+    const timer = setTimeoutFn(start, startDelayMs);
     cancelScheduledTick = () => clearTimeoutFn(timer);
   } else {
     start();

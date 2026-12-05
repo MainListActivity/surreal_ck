@@ -1,0 +1,52 @@
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+
+
+HERE = Path(__file__).resolve().parent
+DIGEST = "sha256:" + "a" * 64
+
+
+class RenderTests(unittest.TestCase):
+    def render(self, **overrides):
+        options = {"digest": DIGEST, "storage": "tikv://127.0.0.1:2379", **overrides}
+        args = [f"--{name.replace('_', '-')}={value}" for name, value in options.items()]
+        return subprocess.run(
+            [sys.executable, "-B", str(HERE / "render-surrealdb-dropin.py"), *args],
+            capture_output=True, text=True, check=False,
+        )
+
+    def test_tikv_defaults_match_snapshot(self):
+        result = self.render()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, (HERE / "fixtures" / "surrealdb-tikv.conf").read_text())
+
+    def test_renders_explicit_host_settings(self):
+        result = self.render(memory="8192m", bind="127.0.0.1:18000", storage="tikv://pd.test:2379",
+                             env_file="/etc/surrealdb/fixture.env", write_fence_drain="true")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--memory 8192m --memory-swap 8192m", result.stdout)
+        self.assertIn("--env-file /etc/surrealdb/fixture.env", result.stdout)
+        self.assertIn("--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=true", result.stdout)
+        self.assertIn("--bind 127.0.0.1:18000 --allow-all tikv://pd.test:2379", result.stdout)
+
+    def test_rejects_invalid_inputs_before_emitting_a_unit(self):
+        for name, value in (
+            ("digest", "latest"), ("digest", "sha512:" + "a" * 64),
+            ("digest", DIGEST[:-1]), ("digest", DIGEST[:-1] + "g"),
+            ("memory", "6143m"), ("memory", "6144"), ("memory", "6144m --privileged"),
+            ("storage", "tikv://pd.test:65536"), ("storage", "tikv://user:fake@pd.test:2379"),
+            ("storage", "rocksdb:/data"), ("storage", "memory"),
+            ("bind", "127.0.0.1:8000\nExecStart=/bin/true"),
+            ("env_file", "/etc/surrealdb/%n.env"), ("data_dir", "../data"),
+            ("binary", "/opt/surreal --privileged"), ("write_fence_drain", "yes"),
+        ):
+            with self.subTest(name=name, value=value):
+                result = self.render(**{name: value})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+
+if __name__ == "__main__":
+    unittest.main()

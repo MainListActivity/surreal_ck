@@ -1,21 +1,32 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, parsePriceMap, readWorkspaceCheckout, sandboxCheckoutToken } from "../src/checkout";
+import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutTokens, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
-  test("只启用 sandbox；未配置或合法生产配置不启用结账", () => {
-    expect(sandboxCheckoutToken("sandbox", "test_example")).toBe("test_example");
-    expect(sandboxCheckoutToken("production", "live_example")).toBeUndefined();
-    expect(sandboxCheckoutToken("sandbox", undefined)).toBeUndefined();
-    expect(sandboxCheckoutToken(undefined, undefined)).toBeUndefined();
+  test("生产 token 只用于 Paddle 已有交易的付款链接", () => {
+    expect(paddleCheckoutTokens("sandbox", "test_example")).toEqual({
+      sandboxToken: "test_example", paymentLinkToken: "test_example",
+    });
+    expect(paddleCheckoutTokens("production", "live_example").sandboxToken).toBeUndefined();
+    expect(paddleCheckoutTokens("production", "live_example").paymentLinkToken).toBe("live_example");
+    expect(paddleCheckoutTokens("sandbox", undefined)).toEqual({});
+    expect(paddleCheckoutTokens(undefined, undefined)).toEqual({});
+  });
+
+  test("付款链接只接受单一且有效的 Paddle 交易 ID", () => {
+    const id = `txn_${"a".repeat(26)}`;
+    expect(readPaddlePaymentLink(`?_ptxn=${id}`)).toBe(id);
+    expect(readPaddlePaymentLink(`?_ptxn=${id}&_ptxn=${id}`)).toBeUndefined();
+    expect(readPaddlePaymentLink("?_ptxn=javascript:bad")).toBeUndefined();
+    expect(readPaddlePaymentLink("?other=txn")).toBeUndefined();
   });
 
   test("环境缺失、非法或与客户端 token 不一致时拒绝构建", () => {
-    expect(() => sandboxCheckoutToken(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
-    expect(() => sandboxCheckoutToken("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
-    expect(() => sandboxCheckoutToken("sandbox", "live_example")).toThrow("test_");
-    expect(() => sandboxCheckoutToken("production", "test_example")).toThrow("live_");
-    expect(() => sandboxCheckoutToken("sandbox", "test_")).toThrow("test_");
+    expect(() => paddleCheckoutTokens(undefined, "test_example")).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => paddleCheckoutTokens("staging", undefined)).toThrow("PUBLIC_PADDLE_ENVIRONMENT");
+    expect(() => paddleCheckoutTokens("sandbox", "live_example")).toThrow("test_");
+    expect(() => paddleCheckoutTokens("production", "test_example")).toThrow("live_");
+    expect(() => paddleCheckoutTokens("sandbox", "test_")).toThrow("test_");
   });
 
   test("解析部分价格映射；缺失套餐不对应任何购买价格", () => {

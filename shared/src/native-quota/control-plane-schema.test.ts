@@ -111,6 +111,8 @@ describe("_system native quota control-plane schema", () => {
       59,
       // 060：交付订单，须在 059 之后合入。
       60,
+      // 061：私有云许可证续费绑定、签发和 CNY 提醒。
+      61,
     ]);
   });
 

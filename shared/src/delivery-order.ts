@@ -4,6 +4,7 @@ export const PRIVATE_CLOUD_PLANS = ["pc_license_usd", "pc_license_eur", "pc_lice
 export const privateCloudPlan = z.enum(PRIVATE_CLOUD_PLANS);
 export const paddleTransactionId = z.string().regex(/^txn_[a-z0-9]{26}$/u);
 export const paddleCustomerId = z.string().regex(/^ctm_[a-z0-9]{26}$/u);
+export const deliveryLicenseId = z.string().regex(/^lic_[a-f0-9]{64}$/u);
 export const deliveryStates = [
   "paid", "credentials_pending", "preflight_failed", "plan_ready", "consent_given",
   "provisioning", "deploying", "handover", "completed", "failed", "rolling_back", "rolled_back",
@@ -161,6 +162,8 @@ export const deliveryControlPaths = {
   renew: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/renew`,
   checkpoint: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/checkpoint`,
   licensePayment: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/license-payment`,
+  claimLicenseRenewal: `${DELIVERY_CONTROL_PATH}/license-renewals/claim`,
+  finishLicenseRenewal: `${DELIVERY_CONTROL_PATH}/license-renewals/finish`,
   authorizeUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/authorize`,
   acceptUpload: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/uploads/accept`,
   retainCredential: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/credentials/retain`,
@@ -184,12 +187,26 @@ export const deliveryLicensePayment = z.strictObject({
 });
 export type DeliveryLicensePayment = z.infer<typeof deliveryLicensePayment>;
 export const deliveryLicensePaymentResponse = z.strictObject({ payment: deliveryLicensePayment.nullable() });
+export const deliveryLicenseRenewalRef = z.strictObject({
+  transactionId: paddleTransactionId,
+  updatesUntil: z.iso.date(),
+});
+export const deliveryLicenseRenewal = deliveryLicenseRenewalRef.extend({
+  orderId: paddleTransactionId,
+  licenseId: deliveryLicenseId,
+});
+export type DeliveryLicenseRenewalRef = z.infer<typeof deliveryLicenseRenewalRef>;
+export type DeliveryLicenseRenewal = z.infer<typeof deliveryLicenseRenewal>;
+export const deliveryLicenseRenewalResponse = z.strictObject({ renewal: deliveryLicenseRenewal.nullable() });
+export const deliveryFinishLicenseRenewal = deliveryLicenseRenewalRef.extend({ signed: z.boolean() });
 
 export type DeliveryControlResponses = {
   claim: { lease: DeliveryLease | null };
   renew: { renewed: boolean };
   checkpoint: { state: DeliveryState | null };
   licensePayment: z.infer<typeof deliveryLicensePaymentResponse>;
+  claimLicenseRenewal: z.infer<typeof deliveryLicenseRenewalResponse>;
+  finishLicenseRenewal: { finished: boolean };
   authorizeUpload: { deadline: string } | { deadline: null };
   acceptUpload: { accepted: boolean };
   retainCredential: { retain: boolean };

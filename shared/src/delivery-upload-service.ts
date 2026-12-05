@@ -1,7 +1,9 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
 import {
-  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse, paddleTransactionId, uploadToken,
-  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment, type DeliveryState,
+  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
+  deliveryLicenseRenewalResponse, paddleTransactionId, uploadToken,
+  type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment,
+  type DeliveryLicenseRenewal, type DeliveryLicenseRenewalRef, type DeliveryState,
 } from "./delivery-order";
 
 /** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
@@ -9,7 +11,9 @@ export type DeliveryControlClient = {
   claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
   renew(orderId: string, leaseId: string): Promise<boolean>;
   checkpoint(orderId: string, leaseId: string, result: CheckpointResult): Promise<DeliveryState | null>;
-  licensePayment(orderId: string): Promise<DeliveryLicensePayment | null>;
+  licensePayment(orderId: string, renewal?: DeliveryLicenseRenewalRef): Promise<DeliveryLicensePayment | null>;
+  claimLicenseRenewal(): Promise<DeliveryLicenseRenewal | null>;
+  finishLicenseRenewal(renewal: DeliveryLicenseRenewalRef, signed: boolean): Promise<boolean>;
   authorizeUpload(orderId: string, credentialId: string, token: string): Promise<string | null>;
   acceptUpload(orderId: string, credentialId: string, token: string): Promise<boolean>;
   retainCredential(orderId: string, credentialId: string): Promise<boolean>;
@@ -36,9 +40,14 @@ export function createDeliveryControlClient(options: {
     renew: async (orderId, leaseId) => (await send<"renew">(deliveryControlPaths.renew(orderId), { leaseId })).renewed,
     checkpoint: async (orderId, leaseId, result) =>
       (await send<"checkpoint">(deliveryControlPaths.checkpoint(orderId), { leaseId, result })).state,
-    licensePayment: async (orderId) => deliveryLicensePaymentResponse.parse(
-      await send<"licensePayment">(deliveryControlPaths.licensePayment(paddleTransactionId.parse(orderId)), {}),
+    licensePayment: async (orderId, renewal) => deliveryLicensePaymentResponse.parse(
+      await send<"licensePayment">(deliveryControlPaths.licensePayment(paddleTransactionId.parse(orderId)), { renewal }),
     ).payment,
+    claimLicenseRenewal: async () => deliveryLicenseRenewalResponse.parse(
+      await send<"claimLicenseRenewal">(deliveryControlPaths.claimLicenseRenewal, {}),
+    ).renewal,
+    finishLicenseRenewal: async (renewal, signed) =>
+      (await send<"finishLicenseRenewal">(deliveryControlPaths.finishLicenseRenewal, { ...renewal, signed })).finished,
     authorizeUpload: async (orderId, credentialId, token) =>
       (await send<"authorizeUpload">(deliveryControlPaths.authorizeUpload(orderId), { credentialId, token })).deadline,
     acceptUpload: async (orderId, credentialId, token) =>
@@ -81,42 +90,44 @@ export function createDeliveryUploadHandler(options: {
   allowedOrigin: string;
   allowRequest?: (request: Request) => boolean;
 }): (request: Request) => Promise<Response> {
+  const responseHeaders = { Vary: "Origin", "Cache-Control": "no-store" };
   const cors = {
+    ...responseHeaders,
     "Access-Control-Allow-Origin": options.allowedOrigin,
     "Access-Control-Allow-Methods": "POST, PUT",
     "Access-Control-Allow-Headers": "Authorization, Content-Type",
     "Access-Control-Max-Age": "600",
-    Vary: "Origin",
-    "Cache-Control": "no-store",
   };
-  const reply = (status: number, body?: unknown) => body === undefined
-    ? new Response(null, { status, headers: cors })
-    : Response.json(body, { status, headers: cors });
 
   return async (request) => {
     const origin = request.headers.get("Origin");
     if (origin !== null && origin !== options.allowedOrigin) {
-      return new Response(null, { status: 403, headers: { Vary: "Origin", "Cache-Control": "no-store" } });
+      return new Response(null, { status: 403, headers: responseHeaders });
     }
+    const headers = origin === options.allowedOrigin ? cors : responseHeaders;
+    const reply = (status: number, body?: unknown) => body === undefined
+      ? new Response(null, { status, headers })
+      : Response.json(body, { status, headers });
+    const tooLarge = () => new Response(null, { status: 413, headers: { ...headers, Connection: "close" } });
     const match = ROUTE.exec(new URL(request.url).pathname);
     if (!match) return reply(404);
     if (options.allowRequest && !options.allowRequest(request)) return reply(429);
     if (request.method === "OPTIONS") return reply(204);
     const [, order, credential, recipientPath] = match;
     if (request.method !== (recipientPath ? "POST" : "PUT")) return reply(405);
-    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return reply(413);
+    if (Number(request.headers.get("Content-Length") ?? 0) > DELIVERY_MAX_CIPHERTEXT_BYTES) return tooLarge();
     const orderId = paddleTransactionId.safeParse(order).data;
     const credentialId = deliveryId.safeParse(credential).data;
     const token = /^Bearer (\S+)$/u.exec(request.headers.get("Authorization") ?? "")?.[1];
     if (!orderId || !credentialId || !token || !uploadToken.safeParse(token).success) return reply(401);
+    const ciphertext = await readCiphertext(request);
+    if (!ciphertext) return tooLarge();
     const deadline = await options.control.authorizeUpload(orderId, credentialId, token);
     if (!deadline || !(Date.parse(deadline) > Date.now())) return reply(401);
 
     if (recipientPath) {
       return reply(200, { recipient: await options.vault.recipient(orderId, credentialId, deadline) });
     }
-    const ciphertext = await readCiphertext(request);
-    if (!ciphertext) return reply(413);
     if (!await options.vault.store(orderId, credentialId, ciphertext)) return reply(400);
     if (await options.control.acceptUpload(orderId, credentialId, token)) return reply(204);
     return reply(409);
