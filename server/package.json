@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "bun run --idleTimeout=5 --env-file=../.env --watch src/index.ts",
     "start": "bun run --env-file=../.env src/index.ts",
+    "delivery:sandbox": "bun run --no-env-file --preload ./test/setup-env.ts ./scripts/billing/delivery-sandbox.ts",
     "quota:migration": "bun run --env-file=../.env src/quota-migration/cli.ts",
     "content:migrate": "bun run --env-file=../.env src/content/migrate-legacy-cli.ts",
     "build:types": "tsc -p tsconfig.build.json",
