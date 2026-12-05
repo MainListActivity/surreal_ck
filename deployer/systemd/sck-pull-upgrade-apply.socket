@@ -1,0 +1,12 @@
+[Unit]
+Description=Local Surreal CK upgrade activation socket
+PartOf=sck-pull-upgrade.target
+
+[Socket]
+ListenStream=/run/sck-pull-upgrade-apply.sock
+SocketMode=0660
+SocketUser=root
+SocketGroup=sck-pull-upgrade
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes

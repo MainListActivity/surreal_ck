@@ -2,6 +2,7 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { lstat, mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { DELIVERY_ORDER_API, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
+import { upgradeReport } from "@surreal-ck/shared/delivery-upgrade";
 import type { UpgradeReport } from "@surreal-ck/shared/delivery-upgrade";
 import { createDeliveryControlClient } from "@surreal-ck/shared/delivery-upload-service";
 import { atomicFile } from "../src/atomic-file";
@@ -15,7 +16,10 @@ import type { executeSsh } from "../src/ssh";
 import { prepareUpgrade, upgradeWorker } from "../src/upgrade";
 import { fakeSshHost, writeHostInputs } from "./delivery-dry-run-host";
 
-export async function writeUpgradeInputs(root: string, orderId: string, initial: string, corruptDigest = false) {
+export async function writeUpgradeInputs(root: string, orderId: string, initial: string, corruptDigest = false,
+  pull?: { sequence: number; expiresAt: string },
+  migration: "none" | "schema" | "data-format" = "none",
+) {
   const dir = await privateDirectory(join(root, "target"));
   const keyFile = join(dir, "release-key.pem");
   const planFile = join(dir, "plan.json");
@@ -25,7 +29,9 @@ export async function writeUpgradeInputs(root: string, orderId: string, initial:
   const configDigest = sha256("upgraded server");
   const manifest = Buffer.from(JSON.stringify({ schemaVersion: 2, config: { digest: configDigest }, layers: [] }));
   const target = {
-    ...release, upgrade: { name: "dry-run-next", publishedAt: new Date().toISOString().slice(0, 10), migration: "none", from },
+    ...release, ...(pull ? { pull } : {}),
+    upgrade: { name: "dry-run-next", publishedAt: new Date().toISOString().slice(0, 10), migration, from,
+      ...(migration === "none" ? {} : { recoveryGuide: "https://release.example.test/recovery" }) },
     images: { ...release.images, server: {
       ...release.images.server, manifest: manifest.toString("base64url"), configDigest,
       manifestDigest: corruptDigest ? sha256("invalid") : sha256(manifest),
@@ -38,7 +44,7 @@ export async function writeUpgradeInputs(root: string, orderId: string, initial:
     atomicFile(join(dir, "release.json"), JSON.stringify({
       payload: payload.toString("base64url"), signature: sign(null, payload, privateKey).toString("base64url"),
     })),
-    atomicFile(join(dir, "web.tar.gz"), await Bun.file(join(initial, "bundle", "web.tar.gz")).text()),
+    atomicFile(join(dir, "web.tar.gz"), new Uint8Array(await Bun.file(join(initial, "bundle", "web.tar.gz")).arrayBuffer())),
   ]);
   return { dir, keyFile, planFile, from, configDigest };
 }
@@ -131,9 +137,10 @@ async function dryRun(root: string, agentSocket: string, url: string, token: str
   expectFixture(await run(orderId), "升级阶段没有提交结果");
   expectFixture(!await run(orderId) && !keyPresent && !portOpen, "终态不得重复领取，且必须关闭访问");
   const actual = (await customer()).upgrade;
-  expectFixture(actual?.state === "upgraded" && actual.report?.cleanup.localKeyErased, "订单未持久化升级及撤权结果");
+  const report = upgradeReport.safeParse(actual?.report).data;
+  expectFixture(actual?.state === "upgraded" && report?.cleanup.localKeyErased, "订单未持久化升级及撤权结果");
   expectFixture(!await Bun.file(join(upgradedOrderDir, "ssh.key")).exists(), "升级密钥未销毁");
-  return { report: actual.report, events } satisfies { report: UpgradeReport; events: string[] };
+  return { report, events } satisfies { report: UpgradeReport; events: string[] };
 }
 
 if (import.meta.main) {

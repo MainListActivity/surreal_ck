@@ -13,7 +13,7 @@ const repository = "ghcr.io/mainlistactivity/surrealdb-native-quota";
 const artifact = "dry-run web artifact";
 const webDigest = sha256(artifact);
 
-export async function writeHostInputs(root: string, orderId: string, licenseKey: string) {
+export async function writeHostInputs(root: string, orderId: string, licenseKey: string, web: string | Uint8Array = artifact) {
   const dir = await privateDirectory(join(root, orderId));
   const bundle = await privateDirectory(join(dir, "bundle"));
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -26,7 +26,7 @@ export async function writeHostInputs(root: string, orderId: string, licenseKey:
   const indexDigest = sha256(index);
   const payload = Buffer.from(JSON.stringify({
     version: 1, architecture: "amd64", appDomain: "app.example.test", signalDomain: "signal.example.test",
-    oidc: { issuer, audience: "dry-run", clientId: "dry-run" }, licensePublicKey: licenseKey, webDigest,
+    oidc: { issuer, audience: "dry-run", clientId: "dry-run" }, licensePublicKey: licenseKey, webDigest: sha256(web),
     images: Object.fromEntries(imageNames.map(name => [name, {
       repository: name === "surrealdb" ? repository : "example.test/" + name,
       manifest: manifest.toString("base64url"), manifestDigest, configDigest,
@@ -41,7 +41,7 @@ export async function writeHostInputs(root: string, orderId: string, licenseKey:
     atomicFile(join(bundle, "release.json"), JSON.stringify({
       payload: payload.toString("base64url"), signature: sign(null, payload, privateKey).toString("base64url"),
     })),
-    atomicFile(join(bundle, "web.tar.gz"), artifact),
+    atomicFile(join(bundle, "web.tar.gz"), web),
     atomicFile(join(dir, "plan.json"), JSON.stringify({
       orderId, bundleDirectory: "bundle", tls: "internal",
       backup: { destination: "fixture:" + output.bucket.name, rcloneConfigFile: "rclone.conf", recipientFile: "recipient.pem" },

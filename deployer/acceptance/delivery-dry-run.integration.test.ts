@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 test.skipIf(process.env.RUN_DELIVERY_DRY_RUN !== "1")(
-  "沙箱干跑 CLI 用真实订单检查点完成交付和故障回滚",
+  "沙箱干跑 CLI 用真实订单检查点完成交付、故障回滚和拉取式升级",
   async () => {
     const child = Bun.spawn([process.execPath, "--no-env-file", "run", "acceptance/delivery-dry-run.ts"], {
       cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe",
@@ -56,6 +56,10 @@ test.skipIf(process.env.RUN_DELIVERY_DRY_RUN !== "1")(
     expect(events).toContainEqual(expect.objectContaining({
       scenario: "rollback", event: "result", state: "rolled_back", resources: 0, otherOrderIntact: true, credentialErased: true,
       agentKeyErased: true, localSshKeyErased: true, licenseInstalled: false, sshOpen: false,
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      scenario: "pull", event: "result", state: "upgraded", heartbeat: true, lastPull: "verified",
+      receipt: "upgraded", disabled: true, sshOpen: false,
     }));
     expect(stdout).not.toMatch(/activate-account|AGE-SECRET-KEY|Bearer |BEGIN PRIVATE KEY/u);
   },

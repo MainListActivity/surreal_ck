@@ -1,0 +1,25 @@
+[Unit]
+Description=Surreal CK release polling
+Wants=network-online.target
+After=network-online.target sck-pull-upgrade-apply.socket
+PartOf=sck-pull-upgrade.target
+
+[Service]
+Type=exec
+User=sck-pull-upgrade
+Group=sck-pull-upgrade
+WorkingDirectory=/opt/surreal-ck-pull-upgrade/current
+ExecStart=/usr/local/bin/bun --no-env-file run deployer/src/pull-agent-cli.ts poll
+LoadCredential=poll-token:/etc/surreal-ck-pull-upgrade/poll-token
+Restart=on-failure
+RestartSec=10s
+TimeoutStopSec=20s
+UMask=0077
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitCORE=0

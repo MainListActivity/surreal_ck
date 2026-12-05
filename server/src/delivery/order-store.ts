@@ -5,9 +5,10 @@ import {
   type CheckpointResult, type DeliveryLease, type DeliveryLicensePayment, type DeliveryLicenseRenewal,
   type DeliveryLicenseRenewalRef, type DeliveryOrderView, type DeliveryState, type ExecutionStage,
 } from "@surreal-ck/shared/delivery-order";
-import { type DeliveryUpgrade, type UpgradeLease, type UpgradeOffer, type UpgradeReport,
+import { pullUpgradeLease, upgradeLease, type DeliveryUpgrade, type PullUpgradeOffer, type PullUpgradeReport, type UpgradeLease, type UpgradeOffer, type UpgradeReport,
   type upgradeBooking, type upgradeConfirmation, type upgradeRecoveryConfirmation,
 } from "@surreal-ck/shared/delivery-upgrade";
+import type { PullAgentCheck, PullAgentRegistration, PullAgentStatus, pullAgentPulse } from "@surreal-ck/shared/delivery-pull-agent";
 import { DateTime, type RecordId, type SurrealSession } from "surrealdb";
 import type { z } from "zod";
 import { deliveryOrderRecord } from "../billing/paddle-delivery-payment";
@@ -22,7 +23,7 @@ type Consent = NonNullable<DeliveryOrderView["consent"]>;
 type Failure = NonNullable<DeliveryOrderView["failure"]>;
 type AuditAction = "claimed" | "configured" | "credentials_received" | "leased" | "plan" | "consent"
   | "progress" | "advance" | "failed" | "retry" | "rollback"
-  | "upgrade_offered" | "upgrade_booked" | "upgrade_confirmed" | "upgrade_recovery_confirmed";
+  | "upgrade_offered" | "upgrade_booked" | "upgrade_confirmed" | "upgrade_recovery_confirmed" | "pull_agent_enabled" | "pull_agent_disabled";
 type Audit = {
   at: DateTime; action: AuditAction; state: DeliveryState; checkpoint: number; code?: Failure;
   permissions?: DeliveryOrderView["permissions"];
@@ -63,6 +64,11 @@ type Order = {
   upgrade_ends_at?: DateTime;
   upgrade_lease_id?: string;
   upgrade_lease_until?: DateTime;
+  pull_agent_token_hash?: string;
+  pull_agent_poll_token_hash?: string;
+  pull_agent_heartbeat_at?: DateTime;
+  pull_agent_last_pull?: PullAgentStatus["lastPull"];
+  pull_agent_last_receipt?: PullAgentStatus["lastReceipt"];
 };
 type LicensePaymentRow = Pick<Order, "provider_order_id" | "paddle_customer_id"> & { paid_at: DateTime };
 
@@ -84,6 +90,8 @@ const upgradeInWindow = "upgrade_starts_at <= time::now() AND upgrade_ends_at > 
 const upgradeExpired = "upgrade_ends_at <= time::now()";
 const upgradeCanRun = `(${paid} AND ${upgradeInWindow} AND upgrade.state IN ["scheduled", "upgrading"])`;
 const upgradeCanClose = `((${upgradeExpired} OR !(${paid})) AND upgrade.state IN ["awaiting_access", "scheduled", "upgrading"])`;
+const upgradeTransport = `(($agent = NONE AND upgrade.transport = NONE)
+  OR ($agent != NONE AND upgrade.transport = "pull" AND pull_agent_token_hash = $agent))`;
 
 function hash(value: string): string {
   return createHash("sha256").update(value).digest("hex");
@@ -175,11 +183,17 @@ export class DeliveryOrderStore {
         : undefined,
       canRecover: order.payment_status === "paid" && order.state === "failed",
       upgrade: order.upgrade,
+      pullAgent: order.state === "completed" ? {
+        enabled: Boolean(order.pull_agent_token_hash),
+        heartbeatAt: order.pull_agent_heartbeat_at?.toISOString(),
+        lastPull: order.pull_agent_last_pull,
+        lastReceipt: order.pull_agent_last_receipt,
+      } : undefined,
     };
   }
 
   private async change(order: Order, patch: Partial<Order>, action?: AuditAction, guard?:
-    "unleased" | "active-lease" | "active-ticket" | "unexpired" | "preflight-lease" | "upgrade-window-open",
+    "unleased" | "active-lease" | "active-ticket" | "unexpired" | "preflight-lease" | "upgrade-window-open" | "revoke-pull-agent",
     permissions?: DeliveryOrderView["permissions"],
   ): Promise<Order | undefined> {
     const now = new DateTime(new Date());
@@ -195,14 +209,15 @@ export class DeliveryOrderStore {
       unexpired: "credentials_deadline > time::now()",
       "preflight-lease": "lease_until > time::now() AND credentials_deadline > time::now()",
       "upgrade-window-open": "upgrade_ends_at > time::now()",
+      "revoke-pull-agent": "state = \"completed\" AND account = $account",
     };
     const db = await this.getDb();
     const [rows] = await db.query<[Order[]]>(`
-      UPDATE $id MERGE $patch WHERE revision = $revision AND payment_status = "paid"
-        AND !fn::delivery_payment_reversed(environment, provider_order_id)
+      UPDATE $id MERGE $patch WHERE revision = $revision ${guard === "revoke-pull-agent" ? "" : `AND ${paid}`}
         ${guard ? `AND ${conditions[guard]}` : ""} RETURN AFTER; /* redact */
     `, {
       id: order.id,
+      account: order.account,
       revision: order.revision,
       patch: { ...patch, revision: order.revision + 1, audit, updated_at: now },
     }).retry({ attempts: 4, retryDelay: 20, retryable: isAtomicConflict }).collect();
@@ -289,12 +304,47 @@ export class DeliveryOrderStore {
     }, "rollback", "unleased");
   }
 
-  async offerUpgrade(id: string, offer: UpgradeOffer) {
+  async configurePullAgent(order: Order, registration: PullAgentRegistration | undefined) {
+    if (order.state !== "completed") return;
+    if (order.pull_agent_token_hash === registration?.fingerprint && order.pull_agent_poll_token_hash === registration?.pollFingerprint) return order;
+    return this.change(order, {
+      pull_agent_token_hash: registration?.fingerprint,
+      pull_agent_poll_token_hash: registration?.pollFingerprint,
+      pull_agent_heartbeat_at: undefined,
+    }, registration ? "pull_agent_enabled" : "pull_agent_disabled", registration ? undefined : "revoke-pull-agent");
+  }
+
+  async pulsePullAgent(id: string, agent: string, check?: PullAgentCheck): Promise<z.infer<typeof pullAgentPulse> | undefined> {
+    const db = await this.getDb();
+    const [rows] = await db.query<[Order[]]>(`
+      UPDATE $id SET pull_agent_heartbeat_at = time::now(),
+        pull_agent_last_pull = (IF $check != NONE AND upgrade.transport = "pull"
+          AND upgrade.id = $check.id AND upgrade.manifest = $check.manifest { $check } ELSE { pull_agent_last_pull })
+      WHERE state = "completed" AND ${paid} AND pull_agent_poll_token_hash = $agent RETURN AFTER; /* redact */
+    `, { id: deliveryOrderRecord(this.environment, id), agent, check: check && { ...check, at: new Date().toISOString() } })
+      .retry({ attempts: 4, retryDelay: 20, retryable: isAtomicConflict }).collect();
+    const order = rows[0];
+    if (!order) return;
+    const upgrade = order.upgrade;
+    if (!upgrade || !("transport" in upgrade) || !["offered", "scheduled", "upgrading"].includes(upgrade.state)) return { ready: false };
+    const ready = upgrade.state !== "offered" && !future(order.upgrade_lease_until)
+      && !!upgrade.window && Date.parse(upgrade.window.startsAt) <= Date.now();
+    const { id: upgradeId, release, manifest, appDomain, transport, archives } = upgrade;
+    return { offer: { id: upgradeId, release, manifest, appDomain, transport, archives }, ready };
+  }
+
+  async offerUpgrade(id: string, offer: UpgradeOffer | PullUpgradeOffer) {
     const order = await this.get(id);
     if (!order || order.state !== "completed" || !order.account || order.payment_status !== "paid") return;
     const current = order.upgrade;
     if (current?.id === offer.id) return current;
-    if (current && !["upgraded", "rolled_back", "refused", "expired", "recovery_confirmed"].includes(current.state)) return;
+    if (current) {
+      const expiredPull = "transport" in current && current.state === "scheduled" && current.window
+        && Date.parse(current.window.endsAt) <= Date.now() && !future(order.upgrade_lease_until);
+      if (!expiredPull && !["upgraded", "rolled_back", "refused", "expired", "recovery_confirmed"].includes(current.state)) return;
+      if (current.window && Date.parse(current.window.endsAt) > Date.now()
+        && ("transport" in current) !== ("transport" in offer)) return;
+    }
     if (current?.state === "upgraded" && current.manifest === offer.manifest) return;
     return (await this.change(order, {
       upgrade: { ...offer, state: "offered" }, upgrade_starts_at: undefined, upgrade_ends_at: undefined,
@@ -305,15 +355,18 @@ export class DeliveryOrderStore {
     const upgrade = order.upgrade;
     if (order.state !== "completed" || upgrade?.state !== "offered" || upgrade.id !== input.id
       || upgrade.manifest !== input.manifest || Date.parse(input.window.startsAt) <= Date.now()) return;
+    const pull = "transport" in upgrade;
+    if (pull && !order.pull_agent_token_hash) return;
     return this.change(order, {
-      upgrade: { ...upgrade, state: "awaiting_access", window: input.window },
+      upgrade: { ...upgrade, state: pull ? "scheduled" : "awaiting_access", window: input.window,
+        ...(pull ? { accessConfirmedAt: new Date().toISOString() } : {}) },
       upgrade_starts_at: new DateTime(new Date(input.window.startsAt)), upgrade_ends_at: new DateTime(new Date(input.window.endsAt)),
     }, "upgrade_booked");
   }
 
   async confirmUpgrade(order: Order, input: z.infer<typeof upgradeConfirmation>) {
     const upgrade = order.upgrade;
-    if (order.state !== "completed" || upgrade?.id !== input.id || upgrade.window?.startsAt !== input.window.startsAt
+    if (order.state !== "completed" || upgrade?.id !== input.id || "transport" in upgrade || upgrade.window?.startsAt !== input.window.startsAt
       || upgrade.window.endsAt !== input.window.endsAt) return;
     if (upgrade.state === "scheduled" && order.payment_status === "paid") return order;
     if (upgrade.state !== "awaiting_access") return;
@@ -322,51 +375,68 @@ export class DeliveryOrderStore {
     }, "upgrade_confirmed", "upgrade-window-open");
   }
 
-  async claimUpgrade(orderId?: string): Promise<UpgradeLease | undefined> {
+  async claimUpgrade(orderId?: string) {
+    const lease = await this.claimMaintenance(orderId);
+    return lease && upgradeLease.parse(lease);
+  }
+
+  async claimPullUpgrade(id: string, agent: string) {
+    const lease = await this.claimMaintenance(id, agent);
+    return lease && pullUpgradeLease.parse(lease);
+  }
+
+  private async claimMaintenance(orderId: string | undefined, agent?: string): Promise<
+    (Omit<UpgradeLease, "offer"> & { offer: UpgradeOffer | PullUpgradeOffer }) | undefined
+  > {
     const db = await this.getDb();
     const [orders] = await db.query<[(Order & { execute: boolean })[]]>(`
       SELECT *, (${upgradeCanRun}) AS execute FROM delivery_order WHERE environment = $environment AND ($id = NONE OR id = $id)
-        AND state = "completed" AND ${upgradeUnleased} AND (${upgradeCanRun} OR ${upgradeCanClose})
+        AND state = "completed" AND ${upgradeTransport} AND ${upgradeUnleased} AND (${upgradeCanRun} OR ${upgradeCanClose})
       ORDER BY upgrade_ends_at LIMIT 1; /* redact */
-    `, { environment: this.environment, id: orderId && deliveryOrderRecord(this.environment, orderId) }).collect();
+    `, { environment: this.environment, id: orderId && deliveryOrderRecord(this.environment, orderId), agent }).collect();
     const order = orders[0];
     const upgrade = order?.upgrade;
     if (!order || !upgrade?.window) return;
     const leaseId = randomUUID();
-    const { id, release, manifest, appDomain, access, window } = upgrade;
+    const { id, release, manifest, appDomain, window } = upgrade;
+    const details = { id, release, manifest, appDomain };
+    const offer = "transport" in upgrade
+      ? { ...details, transport: upgrade.transport, archives: upgrade.archives }
+      : { ...details, access: upgrade.access };
     const [rows] = await db.query<[unknown[]]>(`
       UPDATE $id SET upgrade_lease_id = $lease, upgrade_lease_until = $until, revision += 1,
         upgrade.state = $state
-      WHERE revision = $revision AND ${upgradeUnleased} AND (${order.execute ? upgradeCanRun : upgradeCanClose})
+      WHERE revision = $revision AND ${upgradeTransport} AND ${upgradeUnleased} AND (${order.execute ? upgradeCanRun : upgradeCanClose})
       RETURN VALUE id; /* redact */
-    `, { id: order.id, revision: order.revision, lease: leaseId, until: new DateTime(new Date(Date.now() + this.leaseMs)),
+    `, { id: order.id, revision: order.revision, lease: leaseId, agent, until: new DateTime(new Date(Date.now() + this.leaseMs)),
       state: order.execute ? "upgrading" : upgrade.state })
       .retry({ attempts: 4, retryDelay: 20, retryable: isAtomicConflict }).collect();
     if (!rows.length) return;
-    return { orderId: order.provider_order_id, leaseId, offer: { id, release, manifest, appDomain, access },
+    return { orderId: order.provider_order_id, leaseId, offer,
       window, execute: order.execute, confirmed: Boolean(upgrade.accessConfirmedAt) };
   }
 
-  async renewUpgrade(id: string, leaseId: string, execute: boolean): Promise<boolean> {
+  async renewUpgrade(id: string, leaseId: string, execute: boolean, agent?: string): Promise<boolean> {
     const db = await this.getDb();
     const [rows] = await db.query<[unknown[]]>(`
       UPDATE $id SET upgrade_lease_until = $until
-      WHERE upgrade_lease_id = $leaseId AND upgrade_lease_until > time::now() AND
+      WHERE upgrade_lease_id = $leaseId AND upgrade_lease_until > time::now() AND ${upgradeTransport} AND
         (!$execute OR ${upgradeCanRun})
       RETURN VALUE id; /* redact */
-    `, { id: deliveryOrderRecord(this.environment, id), leaseId, execute, until: new DateTime(new Date(Date.now() + this.leaseMs)) })
+    `, { id: deliveryOrderRecord(this.environment, id), leaseId, execute, agent, until: new DateTime(new Date(Date.now() + this.leaseMs)) })
       .retry({ attempts: 4, retryDelay: 20, retryable: isAtomicConflict }).collect();
     return rows.length > 0;
   }
 
-  async finishUpgrade(id: string, leaseId: string, upgradeId: string, report: UpgradeReport): Promise<boolean> {
+  async finishUpgrade(id: string, leaseId: string, upgradeId: string, report: UpgradeReport | PullUpgradeReport, agent?: string): Promise<boolean> {
     const db = await this.getDb();
     const [rows] = await db.query<[unknown[]]>(`
       UPDATE $id SET upgrade.state = $report.status, upgrade.report = $report,
+        pull_agent_last_receipt = (IF $agent != NONE { { id: $upgradeId, manifest: upgrade.manifest, report: $report } } ELSE { pull_agent_last_receipt }),
         upgrade_lease_id = NONE, upgrade_lease_until = NONE, revision += 1, updated_at = time::now()
-      WHERE upgrade.id = $upgradeId AND upgrade_lease_id = $leaseId AND upgrade_lease_until > time::now()
+      WHERE upgrade.id = $upgradeId AND upgrade_lease_id = $leaseId AND upgrade_lease_until > time::now() AND ${upgradeTransport}
       RETURN VALUE id; /* redact */
-    `, { id: deliveryOrderRecord(this.environment, id), leaseId, upgradeId, report })
+    `, { id: deliveryOrderRecord(this.environment, id), leaseId, upgradeId, report, agent })
       .retry({ attempts: 4, retryDelay: 20, retryable: isAtomicConflict }).collect();
     return rows.length > 0;
   }
