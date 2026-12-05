@@ -4,7 +4,7 @@ import { addOrderKey, orderAgent } from "../agent";
 import { preProvisionedIdentity } from "../identity";
 import { deliver } from "../install";
 import { finishRevocation, isRevoked, parseEndpoint, type Order } from "../order";
-import { quoteShell, runSsh, type SshAudit } from "../ssh";
+import { quoteShell, runSsh, type executeSsh, type SshAudit } from "../ssh";
 import { atomicFile, CloudOrderFiles, readPrivate } from "./local";
 import { apiFailure, type CloudSession } from "./types";
 import type { ProvisionedCloud } from "./tofu";
@@ -42,13 +42,13 @@ function keyBlob(publicKey: string, orderId: string) {
   return blob;
 }
 
-async function hostOrder(input: HostInput, publicKey: string): Promise<Order> {
+async function hostOrder(input: HostInput, publicKey: string, agentSocket?: string): Promise<Order> {
   const { files, output } = input;
   const dir = await files.directory();
   return {
     target: {
       ...parseEndpoint(output.public_ip, output.ssh_user, 22),
-      agentSocket: await orderAgent(), publicKeyPath: await keyFile(files), knownHostsPath: join(dir, "known_hosts"),
+      agentSocket: await orderAgent(agentSocket), publicKeyPath: await keyFile(files), knownHostsPath: join(dir, "known_hosts"),
     },
     publicKey,
     publicKeyBlob: keyBlob(publicKey, files.orderId),
@@ -79,11 +79,11 @@ async function withAudit<T>(files: CloudOrderFiles, stage: "install" | "revoke",
   }
 }
 
-export function sshCloudHost(inputRoot: string): CloudHost {
+export function sshCloudHost(inputRoot: string, options: { execute?: typeof executeSsh; agentSocket?: string } = {}): CloudHost {
   return {
     install: async (input) => {
       const key = await input.files.sshKey();
-      const order = await hostOrder(input, key.publicKey);
+      const order = await hostOrder(input, key.publicKey, options.agentSocket);
       if (await isRevoked(order)) apiFailure();
       await pinHost(input, order);
       await atomicFile(order.target.publicKeyPath, key.publicKey + "\n");
@@ -96,12 +96,12 @@ export function sshCloudHost(inputRoot: string): CloudHost {
           publicIPv4: input.output.public_ip, region: isMainlandRegion(input.lease.cloud.region) ? "cn" : "global",
           domain: input.lease.cloud.domain, bucket: input.output.bucket.name,
         },
-      }));
+      }, options.execute));
       await atomicFile(join(await input.files.directory(), "delivery-report.json"), JSON.stringify({ ...report, cloud: input.output }));
     },
     revoke: async (input) => {
       const publicKey = (await readPrivate(await keyFile(input.files)))?.toString("utf8").trimEnd() ?? apiFailure();
-      const order = await hostOrder(input, publicKey);
+      const order = await hostOrder(input, publicKey, options.agentSocket);
       if (!await isRevoked(order)) {
         const receipt = "MAPLAYER_KEY_REVOKED " + input.files.orderId + " " + order.publicKeyBlob;
         const script = Bun.file(new URL("../../scripts/revoke-order-key.sh", import.meta.url));
@@ -113,9 +113,9 @@ export function sshCloudHost(inputRoot: string): CloudHost {
           try {
             await withAudit(input.files, "revoke", async audit => runSsh({
               target: order.target, step: "revoke-order-key", audit, signal: input.signal,
-                script: "set -- " + quoteShell(order.publicKeyBlob) + " " + quoteShell(input.files.orderId) + "\n" + await script.text(),
+              script: "set -- " + quoteShell(order.publicKeyBlob) + " " + quoteShell(input.files.orderId) + "\n" + await script.text(),
               parse: output => output === "SCK_ORDER_KEY_REVOKED_V1\n" ? true : undefined,
-            }));
+            }, options.execute));
           } catch (error) {
             if (input.signal.aborted || !await readReceipt()) throw error;
           }
@@ -130,7 +130,7 @@ export function sshCloudHost(inputRoot: string): CloudHost {
       // 回滚已回读云主机不存在，直接销毁 agent 中的本地订单身份。
       await finishRevocation({
         target: { host: "localhost", user: "ubuntu", port: 22,
-          agentSocket: await orderAgent(), publicKeyPath: path, knownHostsPath: path },
+          agentSocket: await orderAgent(options.agentSocket), publicKeyPath: path, knownHostsPath: path },
         publicKey, publicKeyBlob: keyBlob(publicKey, files.orderId), revokedPath: join(await files.directory(), "revoked"),
       });
     },
