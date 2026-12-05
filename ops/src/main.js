@@ -2,7 +2,7 @@ import "./style.css";
 import { authConfig as config, createOpsUserManager, signOutOps } from "./auth.js";
 import { setupTestAccounts, testAccountsMarkup } from "./test-accounts.js";
 import { invitationsMarkup, setupInvitations } from "./invitations.js";
-import { capacityLabel, planLabel, timelineDetail, timelineTime, usageNumbers, workspaceRecordId } from "./quota-view.js";
+import { capacityLabel, planLabel, productEntitlementLabels, timelineDetail, timelineTime, usageNumbers, workspaceRecordId } from "./quota-view.js";
 import { escapeHtml } from "./html.ts";
 import { legalBillingMarkup, setupLegalBilling } from "./legal-billing.ts";
 
@@ -714,7 +714,7 @@ function renderProjectionVerification(projection) {
 }
 
 function renderAiStatus(ai) {
-  if (!ai || ai.ledger !== "ok") return `<div class="muted">${escapeHtml(ai?.ledgerLabel || "尚无可用 AI 额度账本")}</div>`;
+  if (!ai || ai.ledger !== "ok") return `<div class="muted">尚无可用 AI 额度账本</div>`;
   const stuck = typeof ai.stuckReservations === "number" && ai.stuckReservations > 0 ? `<div class="status error">结算异常：${escapeHtml(String(ai.stuckReservations))} 条预留未收敛</div>` : "";
   return `<div class="metric-grid">
       <div><span class="muted">可用 / 已预留 / 已结算</span><strong>${valueOrDash(ai.consumableAllowance)} / ${valueOrDash(ai.reserved)} / ${valueOrDash(ai.settled)}</strong></div>
@@ -724,12 +724,13 @@ function renderAiStatus(ai) {
 
 function renderProductEntitlement(product) {
   if (!product) return `<div class="empty-state compact">内容权益尚未读取。</div>`;
+  const labels = productEntitlementLabels(product);
   const sources = (product.content?.sources || []).map(sourceLine).join("");
   return `<div class="metric-grid">
-      <div><span class="muted">内容范围</span><strong>${escapeHtml(product.summary)}</strong></div>
-      <div><span class="muted">授权投影</span><strong>${escapeHtml(product.content?.projectionLabel || "无有效内容授权")}</strong></div>
+      <div><span class="muted">内容范围</span><strong>${escapeHtml(labels.summary)}</strong></div>
+      <div><span class="muted">授权投影</span><strong>${escapeHtml(labels.projection)}</strong></div>
       <div><span class="muted">当前修订</span><strong>v${escapeHtml(String(product.revision ?? "—"))} · 解析器 ${escapeHtml(product.resolverVersion || "—")}</strong></div>
-      <div><span class="muted">资源 applied</span><strong>${escapeHtml(product.resource?.appliedPlanName || "尚未应用")} · ${escapeHtml(product.resource?.statusLabel || "")}</strong></div>
+      <div><span class="muted">资源 applied</span><strong>${escapeHtml(product.resource?.appliedPlanName || "尚未应用")} · ${escapeHtml(labels.resourceStatus)}</strong></div>
     </div>
     <h4>权益来源（基础/赠送）</h4>
     <ul class="timeline">${sources || `<li class="muted">无有效来源</li>`}</ul>
@@ -826,7 +827,7 @@ async function loadRepairPreview(slug) {
     container.innerHTML = `<div class="metric-grid">
       <div><span class="muted">当前快照修订</span><strong>v${escapeHtml(String(preview.current?.revision ?? "—"))}</strong></div>
       <div><span class="muted">目标绑定修订</span><strong class="mono">${escapeHtml(preview.boundRevisionId || "无绑定产品")}</strong></div>
-      <div><span class="muted">目标内容范围</span><strong>${escapeHtml(preview.target?.summary || "—")}</strong></div>
+      <div><span class="muted">目标内容范围</span><strong>${escapeHtml(preview.target ? productEntitlementLabels(preview.target).summary : "—")}</strong></div>
     </div>`;
   } catch (error) {
     repairPreviewState = null;
