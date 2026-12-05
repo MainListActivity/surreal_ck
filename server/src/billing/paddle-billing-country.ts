@@ -2,7 +2,8 @@ import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import { z } from "zod";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { PADDLE_API_ORIGINS, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
-import { paddleCountryCode, paddleTimestamp } from "./paddle-store";
+import { paddleTimestamp } from "./paddle-api";
+import { paddleCountryCode } from "./paddle-store";
 
 const POLL_INTERVAL_MS = 60_000;
 const BATCH_SIZE = 20;

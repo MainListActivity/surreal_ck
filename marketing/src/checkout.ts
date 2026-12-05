@@ -1,19 +1,27 @@
 import { legalVersions } from "./legal/operator";
 import { regionProfiles, type RegionId } from "./regions/region";
 
-export function sandboxCheckoutToken(environment: string | undefined, token: string | undefined): string | undefined {
+export function paddleCheckoutTokens(environment: string | undefined, token: string | undefined): {
+  sandboxToken?: string;
+  paymentLinkToken?: string;
+} {
   if (environment !== "sandbox" && environment !== "production") {
     if (environment) throw new Error("PUBLIC_PADDLE_ENVIRONMENT 必须为 sandbox 或 production");
     if (token) throw new Error("设置 PUBLIC_PADDLE_CLIENT_TOKEN 时必须设置 PUBLIC_PADDLE_ENVIRONMENT");
-    return undefined;
+    return {};
   }
-  if (!token) return undefined;
+  if (!token) return {};
 
   const prefix = environment === "sandbox" ? "test_" : "live_";
   if (!token.startsWith(prefix) || token.length === prefix.length) {
     throw new Error(`PUBLIC_PADDLE_CLIENT_TOKEN 必须使用与 ${environment} 对应的 ${prefix} 前缀`);
   }
-  return environment === "sandbox" ? token : undefined;
+  return { sandboxToken: environment === "sandbox" ? token : undefined, paymentLinkToken: token };
+}
+
+export function readPaddlePaymentLink(search: string): string | undefined {
+  const [transaction, ...extra] = new URLSearchParams(search).getAll("_ptxn");
+  return !extra.length && transaction && /^txn_[a-z0-9]{26}$/u.test(transaction) ? transaction : undefined;
 }
 
 export function parsePriceMap(raw: string | undefined): ReadonlyMap<string, string> {

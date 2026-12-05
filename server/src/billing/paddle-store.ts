@@ -6,18 +6,13 @@ import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
-import type { PaddleEnvironment } from "./paddle-api";
+import { paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
+import { parseDeliveryLicenseRenewal } from "./paddle-license-renewal";
 
 export type { PaddleEnvironment } from "./paddle-api";
 
 const object = z.record(z.string(), z.unknown());
-export const paddleTimestamp = z.iso.datetime({ offset: true }).transform((value) => {
-  // Paddle 的时间戳可能精确到微秒。保留秒以下精度，避免同一毫秒的事件被视为同时发生。
-  const seconds = Math.floor(Date.parse(value) / 1_000);
-  const fraction = value.match(/\.(\d{1,9})/u)?.[1] ?? "";
-  return new DateTime([seconds, Number(fraction.padEnd(9, "0"))]);
-});
 const paddleDateTime = paddleTimestamp;
 const eventSchema = z.object({
   event_id: z.string().min(1),
@@ -176,6 +171,9 @@ export function createPaddleEventStore(
     const payment = (event.event_type === "transaction.paid" && data?.status === "paid") ||
       (event.event_type === "transaction.completed" && data?.status === "completed") ? data : undefined;
     const billingCountry = payment && embeddedBillingCountry(payment);
+    const licenseRenewal = event.event_type === "transaction.completed"
+      ? parseDeliveryLicenseRenewal(event.data, event.occurred_at, data?.custom_data)
+      : undefined;
     const lookupAt = payment && ((payment.customer_id && payment.address_id) || (billingCountry && payment.subscription_id))
       ? new DateTime() : undefined;
     const planCode = (state?.kind === "transaction" && parseDeliveryPurchase(event.data)?.plan)
@@ -255,13 +253,19 @@ export function createPaddleEventStore(
         };
         IF $reversedDeliveryId != NONE {
           UPDATE $reversedDeliveryId SET payment_status = "reversed" RETURN NONE;
+          UPDATE $reversedLicenseRenewalId SET reversed_at = reversed_at ?? $event.occurred_at,
+            status = IF status = "pending" AND updates_until = NONE { "reversed" } ELSE { status }
+          RETURN NONE;
+        };
+        IF $licenseRenewal != NONE {
+          fn::queue_delivery_license_renewal($environment, $event.event_id, $licenseRenewal);
         };
       };
       COMMIT TRANSACTION; /* redact */
     `, {
       event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
       environment, inheritsCountry: state?.kind === "subscription", projectsSubscription,
-      transaction: state?.kind === "transaction", annual, tokenId,
+      transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
       ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
     })

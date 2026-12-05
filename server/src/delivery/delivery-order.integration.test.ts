@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { submitCredential } from "@surreal-ck/shared/delivery-credential-upload";
@@ -8,12 +8,15 @@ import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-
 import { deliveryControlPaths, type DeliveryOrderView, type DeliveryUploadTicket } from "@surreal-ck/shared/delivery-order";
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { Hono, type MiddlewareHandler } from "hono";
-import { Surreal } from "surrealdb";
+import { DateTime, RecordId, Surreal } from "surrealdb";
+import type { PaddleFetcher } from "../billing/paddle-api";
 import { createPaddleEventStore } from "../billing/paddle-store";
 import { ensureSystemSchema } from "../db/system-schema";
 import type { AppBindings } from "../hono-types";
+import type { OpsAlert } from "../ops-alert/ops-alert";
 import { createDeliveryOrderRoutes } from "../routes/delivery-orders";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
+import { sendDueLicenseReminders } from "./license-reminders";
 import { DeliveryOrderStore } from "./order-store";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
@@ -83,14 +86,33 @@ afterAll(async () => {
 });
 
 const txnId = () => `txn_${randomBytes(13).toString("hex")}`;
+const paddleCustomer = `ctm_${"a".repeat(26)}`;
 
-function deliver(eventId: string, transactionId: string, occurredAt = "2026-12-03T00:00:00Z") {
+function deliver(eventId: string, transactionId: string, occurredAt = "2026-12-03T00:00:00Z", currency = "USD") {
+  const plan = `pc_license_${currency.toLowerCase()}`;
   return deliverEvent(eventId, "transaction.completed", occurredAt, {
-    id: transactionId, status: "completed", customer_id: `ctm_${"a".repeat(26)}`, currency_code: "USD",
-    items: [{ quantity: 1, price: { billing_cycle: null, custom_data: { plan_code: "pc_license_usd" } } }],
-    custom_data: { plan_code: "pc_license_usd", terms_version: "2026-12-01" },
+    id: transactionId, status: "completed", customer_id: paddleCustomer, currency_code: currency,
+    items: [{ quantity: 1, price: { billing_cycle: null, custom_data: { plan_code: plan } } }],
+    custom_data: { plan_code: plan, terms_version: "2026-12-01" },
     details: { totals: { total: "990000", tax: "0", fee: null } },
     address: { country_code: "US" },
+  });
+}
+
+function renewal(transactionId: string, eventId: string, {
+  customData, paidAt, occurredAt = paidAt, currency = "USD", customerId = paddleCustomer,
+}: { customData: Record<string, unknown> | null; paidAt: string; occurredAt?: string; currency?: "USD" | "CNY"; customerId?: string }) {
+  const cny = currency === "CNY";
+  return deliverEvent(eventId, "transaction.completed", occurredAt, {
+    id: transactionId, status: "completed", customer_id: customerId, currency_code: currency,
+    origin: cny ? "api" : "subscription_recurring", subscription_id: cny ? null : `sub_${"b".repeat(26)}`,
+    items: [{ quantity: 1, price: {
+      type: "standard", unit_price: { currency_code: currency },
+      billing_cycle: cny ? null : { interval: "year", frequency: 1 },
+      custom_data: { plan_code: cny ? "pc_support_cny_once" : "pc_support_usd_annual" },
+    } }],
+    custom_data: customData,
+    payments: [{ status: "error", captured_at: null }, { status: "captured", captured_at: paidAt }],
   });
 }
 
@@ -199,6 +221,243 @@ localTest("退款、拒付和提前收到的冲正均阻止签发，重放付款
     })).status).toBe(200);
     expect((await deliver(`evt_completed_${id}`, id)).status).toBe(200);
     expect(await control.licensePayment(id)).toBeNull();
+  }
+});
+
+type LicenseProjection = { license_id: string; license_updates_until: string; payment_status: string };
+
+async function licenseProjection(orderId: string) {
+  const [license] = await db.query<[LicenseProjection]>(
+    "SELECT license_id, license_updates_until, payment_status FROM ONLY $id;",
+    { id: new RecordId("delivery_order", ["sandbox", orderId]) },
+  ).collect();
+  return license;
+}
+
+localTest("订阅按实际扣款的 UTC 日期续费；重复通知、重复领取与回执只延长一次", async () => {
+  const orderId = txnId();
+  const transactionId = txnId();
+  const licenseId = `lic_${createHash("sha256").update(JSON.stringify(["sandbox", orderId])).digest("hex")}`;
+  expect((await deliver(`evt_original_${orderId}`, orderId, "2024-02-29T22:00:00Z")).status).toBe(200);
+  expect(await licenseProjection(orderId)).toEqual({
+    license_id: licenseId, license_updates_until: "2025-02-28", payment_status: "paid",
+  });
+  const input = {
+    customData: { delivery_order_id: orderId, license_id: licenseId },
+    paidAt: "2025-03-01T00:30:00+01:00", occurredAt: "2025-03-01T00:00:01Z",
+  };
+  const eventId = `evt_paid_${transactionId}`;
+  for (const event of [eventId, eventId, `evt_replayed_${transactionId}`]) {
+    expect((await renewal(transactionId, event, input)).status).toBe(200);
+  }
+  const [events] = await db.query<[string[]]>(
+    "SELECT VALUE event_id FROM billing_event WHERE event_id = $eventId;", { eventId },
+  ).collect();
+  expect(events).toEqual([eventId]);
+  expect((await app.request(deliveryControlPaths.claimLicenseRenewal, { method: "POST" })).status).toBe(401);
+
+  const jobs = await Promise.all([control.claimLicenseRenewal(), control.claimLicenseRenewal()]);
+  const job = { orderId, licenseId, transactionId, updatesUntil: "2026-02-28" };
+  expect(jobs.filter((row) => row !== null)).toEqual([job]);
+  expect((await licenseProjection(orderId)).license_updates_until).toBe("2025-02-28");
+  const ref = { transactionId, updatesUntil: job.updatesUntil };
+  expect(await control.licensePayment(orderId, ref)).toMatchObject({ orderId, licensee: paddleCustomer });
+  expect(await control.licensePayment(orderId, { ...ref, updatesUntil: "2027-02-28" })).toBeNull();
+  await db.query("UPDATE $id SET retry_at = time::now() - 1s;", {
+    id: new RecordId("delivery_license_renewal", ["sandbox", transactionId]),
+  }).collect();
+  expect(await control.claimLicenseRenewal()).toEqual(job);
+  expect(await control.finishLicenseRenewal(ref, true)).toBe(true);
+  expect(await control.finishLicenseRenewal(ref, true)).toBe(true);
+  expect(await control.claimLicenseRenewal()).toBeNull();
+  expect(await licenseProjection(orderId)).toEqual({
+    license_id: licenseId, license_updates_until: "2026-02-28", payment_status: "paid",
+  });
+});
+
+localTest("CNY 可单独用许可证 ID 绑定，补缴按付款日顺延一年", async () => {
+  const orderId = txnId();
+  const transactionId = txnId();
+  expect((await deliver(`evt_original_${orderId}`, orderId, "2024-01-15T00:00:00Z", "CNY")).status).toBe(200);
+  const { license_id: licenseId } = await licenseProjection(orderId);
+  expect((await renewal(transactionId, `evt_paid_${transactionId}`, {
+    customData: { license_id: licenseId }, paidAt: "2028-02-29T14:00:00Z", currency: "CNY",
+  })).status).toBe(200);
+  expect(await control.claimLicenseRenewal()).toEqual({ orderId, licenseId, transactionId, updatesUntil: "2029-02-28" });
+  expect(await control.finishLicenseRenewal({ transactionId, updatesUntil: "2029-02-28" }, true)).toBe(true);
+  expect((await licenseProjection(orderId)).license_updates_until).toBe("2029-02-28");
+});
+
+localTest("缺失绑定、交付订单与许可证不匹配或 Paddle 客户不匹配时登记待人工复核", async () => {
+  const orderId = txnId();
+  expect((await deliver(`evt_original_${orderId}`, orderId)).status).toBe(200);
+  for (const [data, customerId, reason] of [
+    [null, paddleCustomer, "missing_binding"],
+    [{ delivery_order_id: orderId, license_id: `lic_${"0".repeat(64)}` }, paddleCustomer, "binding_mismatch"],
+    [{ delivery_order_id: orderId }, `ctm_${"b".repeat(26)}`, "binding_mismatch"],
+  ] as const) {
+    const transactionId = txnId();
+    expect((await renewal(transactionId, `evt_paid_${transactionId}`, {
+      customData: data, paidAt: "2027-11-28T14:00:00Z", customerId,
+    })).status).toBe(200);
+    const [row] = await db.query<[{ status: string; review_reason: string; order?: RecordId }]>(
+      "SELECT status, review_reason, order FROM ONLY $id;",
+      { id: new RecordId("delivery_license_renewal", ["sandbox", transactionId]) },
+    ).collect();
+    expect(row.status).toBe("review");
+    expect(row.review_reason).toBe(reason);
+    expect(row.order).toBeUndefined();
+  }
+  expect(await control.claimLicenseRenewal()).toBeNull();
+  expect((await licenseProjection(orderId)).license_updates_until).toBe("2027-12-03");
+});
+
+localTest("续费退款和拒付登记后保留已签发日期；签发前冲正停止本次续费", async () => {
+  const orderId = txnId();
+  expect((await deliver(`evt_original_${orderId}`, orderId)).status).toBe(200);
+  const paid = (transactionId: string) => renewal(transactionId, `evt_paid_${transactionId}`, {
+    customData: { delivery_order_id: orderId }, paidAt: "2027-12-01T12:00:00Z",
+  });
+  const adjust = (transactionId: string, action: "refund" | "chargeback") =>
+    deliverEvent(`evt_adjusted_${transactionId}`, "adjustment.updated", "2027-12-07T00:00:00Z", {
+      id: `adj_${transactionId}`, transaction_id: transactionId, action, status: "approved",
+    });
+  const signed = txnId();
+  expect((await paid(signed)).status).toBe(200);
+  expect(await control.claimLicenseRenewal()).toMatchObject({ transactionId: signed, updatesUntil: "2028-12-03" });
+  expect(await control.finishLicenseRenewal({ transactionId: signed, updatesUntil: "2028-12-03" }, true)).toBe(true);
+  expect((await adjust(signed, "refund")).status).toBe(200);
+  const [row] = await db.query<[{ status: string; reversed_at: DateTime }]>(
+    "SELECT status, reversed_at FROM ONLY $id;", { id: new RecordId("delivery_license_renewal", ["sandbox", signed]) },
+  ).collect();
+  expect(row.status).toBe("signed");
+  expect(row.reversed_at.toISOString()).toBe("2027-12-07T00:00:00.000Z");
+
+  const reserved = txnId();
+  expect((await paid(reserved)).status).toBe(200);
+  const ref = { transactionId: reserved, updatesUntil: "2029-12-03" };
+  expect(await control.claimLicenseRenewal()).toMatchObject(ref);
+  expect((await adjust(reserved, "chargeback")).status).toBe(200);
+  expect(await control.licensePayment(orderId, ref)).toBeNull();
+  expect(await control.finishLicenseRenewal(ref, false)).toBe(true);
+
+  const early = txnId();
+  expect((await adjust(early, "refund")).status).toBe(200);
+  expect((await paid(early)).status).toBe(200);
+  expect(await control.claimLicenseRenewal()).toBeNull();
+  expect(await licenseProjection(orderId)).toMatchObject({ license_updates_until: "2028-12-03", payment_status: "paid" });
+  expect(await control.licensePayment(orderId)).not.toBeNull();
+});
+
+localTest("CNY 到期前 30 天和 7 天记录 info 告警，重跑复用同一付款链接", async () => {
+  const orderId = txnId();
+  const transactionId = txnId();
+  const priceId = `pri_${"a".repeat(26)}`;
+  const checkoutUrl = `https://payments.example.test/pricing/?_ptxn=${transactionId}`;
+  expect((await deliver(`evt_original_${orderId}`, orderId, "2025-12-30T00:00:00Z", "CNY")).status).toBe(200);
+  const { license_id: licenseId } = await licenseProjection(orderId);
+  let transactions = 0;
+  const fetcher: PaddleFetcher = async (url, init) => {
+    expect(url.origin).toBe("https://sandbox-api.paddle.com");
+    if (url.pathname === "/prices") {
+      expect(url.searchParams.get("recurring")).toBe("false");
+      return Response.json({
+        data: [{
+          id: priceId, status: "active", type: "standard", billing_cycle: null,
+          unit_price: { currency_code: "CNY" }, custom_data: { plan_code: "pc_support_cny_once" },
+        }],
+        meta: { pagination: { has_more: false } },
+      });
+    }
+    expect(url.pathname).toBe("/transactions");
+    expect(JSON.parse(String(init.body))).toEqual({
+      collection_mode: "automatic", currency_code: "CNY", customer_id: paddleCustomer,
+      items: [{ price_id: priceId, quantity: 1 }],
+      custom_data: {
+        plan_code: "pc_support_cny_once", delivery_order_id: orderId, license_id: licenseId,
+        renewal_for_updates_until: "2026-12-30",
+      },
+    });
+    transactions++;
+    return Response.json({
+      data: { id: transactionId, status: "draft", customer_id: paddleCustomer, checkout: { url: checkoutUrl } },
+    }, { status: 201 });
+  };
+  const alerts: OpsAlert[] = [];
+  const errors: string[] = [];
+  const sweep = (date: string) => sendDueLicenseReminders(
+    { environment: "sandbox", apiKey: "fixture" }, new AbortController().signal, {
+      fetcher, getDb: async () => db, now: () => Date.parse(date),
+      sender: { name: "company", async send(alert) { alerts.push(alert); } },
+      onError: (reason) => errors.push(reason),
+    },
+  );
+  await sweep("2026-11-29T23:59:59Z");
+  expect(alerts).toHaveLength(0);
+  await Promise.all([sweep("2026-11-30T00:00:00Z"), sweep("2026-11-30T00:00:00Z")]);
+  await sweep("2026-12-22T23:59:59Z");
+  expect(alerts).toHaveLength(1);
+  await sweep("2026-12-23T00:00:00Z");
+  await sweep("2026-12-23T00:01:00Z");
+  expect(errors).toEqual([]);
+  expect(transactions).toBe(1);
+  expect(alerts.map((alert) => [alert.severity, alert.detail?.days_before, alert.detail?.checkout_url]))
+    .toEqual([["info", 30, checkoutUrl], ["info", 7, checkoutUrl]]);
+  const [row] = await db.query<[{ checkout_url: string; notified_30_at?: DateTime; notified_7_at?: DateTime }]>(
+    "SELECT checkout_url, notified_30_at, notified_7_at FROM ONLY $id;",
+    { id: new RecordId("delivery_license_reminder", ["sandbox", orderId, "2026-12-30"]) },
+  ).collect();
+  expect(row.checkout_url).toBe(checkoutUrl);
+  expect(row.notified_30_at).toBeDefined();
+  expect(row.notified_7_at).toBeDefined();
+
+  const otherTransaction = txnId();
+  expect((await renewal(otherTransaction, `evt_paid_${otherTransaction}`, {
+    customData: { delivery_order_id: orderId }, paidAt: "2026-12-26T08:00:00Z", currency: "CNY",
+  })).status).toBe(200);
+  expect((await renewal(transactionId, `evt_paid_${transactionId}`, {
+    customData: { delivery_order_id: orderId, license_id: licenseId, renewal_for_updates_until: "2026-12-30" },
+    paidAt: "2026-12-27T08:00:00Z", currency: "CNY",
+  })).status).toBe(200);
+  const ref = { transactionId: otherTransaction, updatesUntil: "2027-12-30" };
+  expect(await control.claimLicenseRenewal()).toMatchObject(ref);
+  expect(await control.claimLicenseRenewal()).toBeNull();
+  expect(await control.finishLicenseRenewal(ref, true)).toBe(true);
+  expect(await control.claimLicenseRenewal()).toBeNull();
+  const [stale] = await db.query<[{ status: string; review_reason: string }]>(
+    "SELECT status, review_reason FROM ONLY $id;",
+    { id: new RecordId("delivery_license_renewal", ["sandbox", transactionId]) },
+  ).collect();
+  expect(stale).toEqual({ status: "review", review_reason: "checkout_term_changed" });
+  expect((await licenseProjection(orderId)).license_updates_until).toBe("2027-12-30");
+});
+
+localTest("061 迁移为旧交付订单回填首签 ID 和升级截止日，重复执行保留已续日期", async () => {
+  const readMigration = (name: string) => readFile(new URL(`../../../shared/sql/system/${name}`, import.meta.url), "utf8");
+  const migrations = await Promise.all([
+    readMigration("053-paddle-billing-webhook.surql"), readMigration("060-delivery-order.surql"),
+    readMigration("061-delivery-license-renewal.surql"),
+  ]);
+  const [billingSql, orderSql, renewalSql] = migrations;
+  await db.query("DEFINE DATABASE legacy_delivery;").collect();
+  await db.use({ database: "legacy_delivery" });
+  try {
+    await db.query(billingSql + orderSql).collect();
+    const orderId = txnId();
+    const legacyOrders = [orderId, txnId()].map((id) => ({
+      id: new RecordId("delivery_order", ["sandbox", id]),
+      provider_order_id: id, environment: "sandbox", paddle_customer_id: paddleCustomer,
+      plan_code: "pc_license_usd", payment_status: "paid", state: "paid", paid_at: new DateTime("2024-02-29T23:59:59Z"),
+    }));
+    await db.query("INSERT INTO delivery_order $orders;", { orders: legacyOrders }).collect();
+    await db.query(renewalSql).collect();
+    const licenseId = `lic_${createHash("sha256").update(JSON.stringify(["sandbox", orderId])).digest("hex")}`;
+    expect(await licenseProjection(orderId)).toMatchObject({ license_id: licenseId, license_updates_until: "2025-02-28" });
+    await db.query('UPDATE delivery_order SET license_updates_until = "2026-02-28";').collect();
+    await db.query(renewalSql).collect();
+    expect((await licenseProjection(orderId)).license_updates_until).toBe("2026-02-28");
+  } finally {
+    await db.use({ database: "_system" });
   }
 });
 

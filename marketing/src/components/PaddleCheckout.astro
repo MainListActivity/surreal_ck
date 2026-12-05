@@ -1,9 +1,11 @@
 ---
-import { checkoutOffers, isHostedCheckoutOffer, parsePriceMap, sandboxCheckoutToken } from "../checkout";
+import { checkoutOffers, isHostedCheckoutOffer, paddleCheckoutTokens, parsePriceMap } from "../checkout";
 import { legalVersions } from "../legal/operator";
 import { regionIds } from "../regions/region";
 
-const token = sandboxCheckoutToken(import.meta.env.PUBLIC_PADDLE_ENVIRONMENT, import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN);
+const { sandboxToken: token, paymentLinkToken } = paddleCheckoutTokens(
+  import.meta.env.PUBLIC_PADDLE_ENVIRONMENT, import.meta.env.PUBLIC_PADDLE_CLIENT_TOKEN,
+);
 const prices = parsePriceMap(import.meta.env.PUBLIC_PADDLE_PRICE_MAP);
 const regions = regionIds.map((region) => ({
   region,
@@ -16,6 +18,25 @@ const hasCheckout = regions.some(({ offers }) => offers.some(({ priceId }) => pr
 ---
 
 <p role="status" data-workspace-checkout-status hidden></p>
+
+<section data-paddle-payment-link={paymentLinkToken ?? ""} aria-labelledby="payment-link-title" hidden>
+  <h2 id="payment-link-title">Paddle 付款</h2>
+  {paymentLinkToken?.startsWith("test_") && <p>沙箱测试环境，付款不会扣款。</p>}
+  {paymentLinkToken && (
+    <>
+      <label class="consent">
+        <input type="checkbox" />
+        <span>
+          我同意<a href="/legal/terms/">服务条款</a>（{legalVersions.terms.version}）、
+          <a href="/legal/privacy/">隐私政策</a>（{legalVersions.privacy.version}）和
+          <a href="/legal/refunds/">退款政策</a>（{legalVersions.refunds.version}）。
+        </span>
+      </label>
+      <button type="button" class="button button-secondary" disabled>打开付款页面</button>
+    </>
+  )}
+  <p role="status" data-payment-link-status></p>
+</section>
 
 {hasCheckout && (
   <section aria-labelledby="checkout-title" data-paddle-token={token}>

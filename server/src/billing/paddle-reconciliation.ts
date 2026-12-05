@@ -3,7 +3,7 @@ import { z } from "zod";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { sendOpsAlert, type OpsAlert } from "../ops-alert/ops-alert";
 import { PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
-import { PADDLE_API_ORIGINS, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
+import { PaddleApiError, paddlePages, type PaddleConfig, type PaddleEnvironment, type PaddleFetcher } from "./paddle-api";
 
 const RECONCILE_INTERVAL_MS = 6 * 60 * 60_000;
 const LOOKBACK_MS = 7 * 24 * 60 * 60_000;
@@ -36,47 +36,6 @@ const notification = z.object({
     occurred_at: z.iso.datetime({ offset: true }),
   }),
 });
-const pagination = z.object({
-  meta: z.object({ pagination: z.object({ has_more: z.boolean(), next: z.string().nullish() }) }),
-});
-
-class PaddleReconcileError extends Error {}
-
-async function* paddlePages<T>(
-  config: PaddleConfig,
-  path: "/notification-settings" | "/notifications",
-  filters: Record<string, string>,
-  item: z.ZodType<T>,
-  fetcher: PaddleFetcher,
-  signal: AbortSignal,
-): AsyncGenerator<T[]> {
-  const url = new URL(path, PADDLE_API_ORIGINS[config.environment]);
-  url.search = new URLSearchParams({ ...filters, per_page: "200" }).toString();
-  const cursors = new Set<string>();
-  const schema = pagination.extend({ data: z.array(item) });
-  for (;;) {
-    const response = await fetcher(new URL(url), {
-      method: "GET",
-      headers: { Authorization: `Bearer ${config.apiKey}`, "Paddle-Version": "1", "Skip-Count": "true" },
-      redirect: "error",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
-    });
-    if (!response.ok) throw new PaddleReconcileError(`${path} HTTP ${response.status}`);
-    const page = schema.safeParse(await response.json());
-    if (!page.success) throw new PaddleReconcileError(`${path} 响应格式无效`);
-    yield page.data.data;
-
-    const { has_more, next } = page.data.meta.pagination;
-    if (!has_more) return;
-    const nextUrl = next ? URL.parse(next, url.href) : null;
-    const cursor = nextUrl?.searchParams.get("after");
-    if (!nextUrl || nextUrl.origin !== url.origin || nextUrl.pathname !== path || !cursor || cursors.has(cursor)) {
-      throw new PaddleReconcileError(`${path} 分页游标无效`);
-    }
-    cursors.add(cursor);
-    url.searchParams.set("after", cursor);
-  }
-}
 
 export async function loadRecordedPaddleEventIds(
   environment: PaddleEnvironment,
@@ -115,7 +74,7 @@ export async function reconcilePaddleNotifications(
   }
   const [destination] = destinations;
   if (!destination || destinations.size !== 1) {
-    throw new PaddleReconcileError("未能唯一识别启用的 Paddle webhook 通知目标");
+    throw new PaddleApiError("未能唯一识别启用的 Paddle webhook 通知目标");
   }
 
   const seen = new Set<string>();
@@ -179,7 +138,7 @@ export function startPaddleReconciliationLoop(
       if (missing.length > 0) void (deps.alert ?? sendOpsAlert)(missingEventsAlert(environment, missing));
     } catch (error) {
       if (!controller.signal.aborted) {
-        const reason = error instanceof PaddleReconcileError ? error.message : "请求失败、超时或数据库不可用";
+        const reason = error instanceof PaddleApiError ? error.message : "请求失败、超时或数据库不可用";
         if (deps.onError) deps.onError(reason);
         else console.error("[paddle-reconciliation] 对账失败", { environment, reason });
       }

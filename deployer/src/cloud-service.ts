@@ -16,7 +16,7 @@ import { privateDirectory } from "./cloud/local";
 import { openTofu } from "./cloud/tofu";
 import { apiFailure, type CloudAdapters } from "./cloud/types";
 import { cloudWorker } from "./cloud/worker";
-import { LicenseIssuer } from "./license";
+import { createLicenseRenewalWorker, LicenseIssuer } from "./license";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
 
 function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
@@ -79,9 +79,11 @@ async function main() {
     host: sshCloudHost(join(stateDir, "inputs"), new LicenseIssuer(stateDir, control)),
   });
   const claim = { preflightOnly: values["preflight-only"] };
+  const renewLicense = createLicenseRenewalWorker(stateDir, control);
   if (values.once) {
     await run(claim);
     await vault.sweep(control);
+    if (!claim.preflightOnly) await renewLicense();
     return;
   }
   const draining = new AbortController();
@@ -117,7 +119,15 @@ async function main() {
   process.on("SIGINT", shutdown);
   try {
     await runDeliveryLoop({
-      runStage: signal => run(claim, signal), sweep: signal => vault.sweep(control, signal),
+      runStage: signal => run(claim, signal),
+      sweep: async signal => {
+        await Promise.all([
+          vault.sweep(control, signal),
+          claim.preflightOnly ? undefined : renewLicense().catch(() => {
+            console.error("许可证续费处理失败，下轮将重试，请核对订单控制面与签发目录。");
+          }),
+        ]);
+      },
       stop: draining.signal, abortStage: abortStage.signal,
       onStageError: () => console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。"),
       onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),
