@@ -1,0 +1,35 @@
+[Unit]
+Description=Surreal CK self-host delivery service
+After=network-online.target surreal-ck-hono.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=surreal-ck-delivery
+Group=surreal-ck-delivery
+WorkingDirectory=/opt/surreal-ck-delivery/current
+StateDirectory=surreal-ck-delivery
+StateDirectoryMode=0700
+Environment=DELIVERY_STATE_DIR=/var/lib/surreal-ck-delivery
+Environment=HOME=/var/lib/surreal-ck-delivery
+Environment=TMPDIR=/var/lib/surreal-ck-delivery/tmp
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/surreal-ck-delivery/service.env
+ExecStartPre=/usr/bin/install -d -m 0700 /var/lib/surreal-ck-delivery/tmp
+ExecStart=/usr/bin/ssh-agent /usr/local/bin/bun --no-env-file run deployer/src/cloud-service.ts
+Restart=on-failure
+RestartSec=3s
+KillMode=mixed
+TimeoutStopSec=40s
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/surreal-ck-delivery
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

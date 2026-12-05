@@ -1,0 +1,76 @@
+---
+import DocumentLayout from "../layouts/DocumentLayout.astro";
+import { helpFaq, helpPaths, helpTitle, helpTopics, helpUi } from "../i18n/help";
+import { htmlLang, type Locale } from "../i18n/locales";
+
+interface Props { locale: Locale }
+
+const { locale } = Astro.props;
+const t = helpUi[locale];
+const otherLocale: Locale = locale === "zh" ? "en" : "zh";
+const otherLang = htmlLang(otherLocale);
+const appUrl = import.meta.env.PUBLIC_APP_URL || "https://l.maplayer.top/auth/login";
+---
+
+<DocumentLayout title={helpTitle[locale]} {locale} alternates={helpPaths} description={t.description}>
+  <p class="intro">{t.intro}</p>
+  <div class="actions">
+    <a class="button button-primary" href={appUrl}>{t.openWorkspace}</a>
+    <a href={helpPaths[otherLocale]} lang={otherLang} hreflang={otherLang}>{t.otherLanguage}</a>
+  </div>
+
+  <nav class="contents" aria-labelledby="help-contents">
+    <h2 id="help-contents">{t.contents}</h2>
+    <ul>
+      {helpTopics.map((topic) => <li><a href={`#${topic.id}`}>{topic.title[locale]}</a></li>)}
+      <li><a href="#faq">{t.faq}</a></li>
+    </ul>
+  </nav>
+
+  {helpTopics.map((topic) => (
+    <section class="topic" id={topic.id} aria-labelledby={`${topic.id}-title`}>
+      <h2 id={`${topic.id}-title`}>{topic.title[locale]}</h2>
+      {topic.articles.map((article) => (
+        <div class="article">
+          <h3>{article.title[locale]}</h3>
+          <p>{article.body[locale]}</p>
+        </div>
+      ))}
+      {topic.links && (
+        <ul class="topic-links">
+          {topic.links.map(({ href, label }) => (
+            <li><a href={typeof href === "string" ? href : href[locale]}>{label[locale]}</a></li>
+          ))}
+        </ul>
+      )}
+    </section>
+  ))}
+
+  <section class="topic" id="faq" aria-labelledby="faq-title">
+    <h2 id="faq-title">{t.faq}</h2>
+    {helpFaq.map(({ title, body }) => (
+      <details>
+        <summary>{title[locale]}</summary>
+        <p>{body[locale]}</p>
+      </details>
+    ))}
+  </section>
+</DocumentLayout>
+
+<style>
+  .intro { color: var(--text-2); }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .9rem; margin-block: 1.25rem; }
+  .actions .button { text-decoration: none; }
+  .contents { padding: 1rem 1.2rem; border: 1px solid var(--border-dark); border-radius: .75rem; background: var(--surface); }
+  .contents h2, .topic h2 { margin: 0; font-size: 1.3rem; }
+  .contents ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .25rem 1rem; }
+  .contents ul, .topic-links { margin: .65rem 0 0; padding: 0; list-style: none; }
+  .contents a, .topic-links a { color: var(--brand-strong); text-underline-offset: .18em; }
+  .contents a { display: inline-block; padding-block: .2rem; }
+  .topic { margin-block: 1.75rem; padding-top: 1.5rem; border-top: 1px solid var(--border-dark); scroll-margin-top: 1.25rem; }
+  .article { margin-top: 1rem; }
+  h3, summary { margin: 0; font-size: 1rem; font-weight: 700; }
+  .topic-links { display: flex; flex-wrap: wrap; gap: .35rem 1.25rem; }
+  details { margin-top: .75rem; padding: .6rem .9rem; border: 1px solid var(--border-dark); border-radius: .5rem; background: var(--surface); }
+  summary { cursor: pointer; }
+</style>
