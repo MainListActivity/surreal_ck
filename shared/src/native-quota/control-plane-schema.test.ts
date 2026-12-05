@@ -111,6 +111,8 @@ describe("_system native quota control-plane schema", () => {
       59,
       // 060：交付订单，须在 059 之后合入。
       60,
+      // 061：正式 Paddle 首次开通校验和自动授予记录。
+      61,
     ]);
   });
 
