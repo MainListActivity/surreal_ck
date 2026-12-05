@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { officeCatalog, officeError, officeNotificationTitle, officeRiskValue, officeTime } from "../lib/i18n/office";
   import { onDestroy, onMount } from "svelte";
   import { Bell, Check, ExternalLink, MessageCircleQuestion, Sparkles, X } from "@lucide/svelte";
   import { getSurreal } from "$lib/surreal";
@@ -51,7 +52,7 @@
       notifications = rows;
       if (reminderSettings) settings = reminderSettings;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : "提醒加载失败";
+      error = officeError($officeCatalog.language, copy.inboxLoadFailed, cause);
     } finally {
       loading = false;
     }
@@ -80,17 +81,21 @@
   }
 
   async function markResolved(notification: RiskNotification) {
-    const resolution = window.prompt("填写处理结果");
+    const resolution = window.prompt(copy.enterResolution);
     if (!resolution?.trim()) return;
     await resolveRiskNotification(getSurreal(), notification.id, resolution);
     notifications = notifications.filter((item) => item.id !== notification.id);
   }
 
-  function requestLabel(action: OfficeRequestAction | null, resolution: string): string {
-    if (action === "answered") return resolution ? `已答复：${resolution}` : "已答复";
-    if (action === "rejected") return resolution ? `已拒绝：${resolution}` : "已拒绝";
-    if (action === "cancelled") return "已取消";
-    return resolution || "已处理";
+  function requestLabel(action: OfficeRequestAction | null): string {
+    return action ? copy[action] : copy.handled;
+  }
+
+  function requestResolution(action: OfficeRequestAction | null, resolution: string): string {
+    if (!resolution) return requestLabel(action);
+    return action === "answered" || action === "rejected"
+      ? copy.withDetail(requestLabel(action), resolution)
+      : action === "cancelled" ? copy.cancelled : resolution;
   }
 
   /** 唤醒投递：失败如实抛出，调用方决定是否呈现重试入口。 */
@@ -100,7 +105,7 @@
       wakeErrors = { ...wakeErrors, [notification.id]: "" };
     } catch (cause) {
       // 终态已落库，仅唤醒未送达——reconcile 会补投；同时保留人工重试入口。
-      wakeErrors = { ...wakeErrors, [notification.id]: cause instanceof Error ? cause.message : "唤醒失败，可重试" };
+      wakeErrors = { ...wakeErrors, [notification.id]: officeError($officeCatalog.language, copy.wakeFailed, cause) };
     }
   }
 
@@ -112,7 +117,7 @@
     if (busy[notification.id]) return;
     const text = (drafts[notification.id] ?? "").trim();
     if (action === "answered" && !text) {
-      wakeErrors = { ...wakeErrors, [notification.id]: "答复内容不能为空" };
+      wakeErrors = { ...wakeErrors, [notification.id]: copy.answerRequired };
       return;
     }
     busy = { ...busy, [notification.id]: true };
@@ -120,28 +125,29 @@
     try {
       const outcome = await resolveOfficeRequest(getSurreal(), notification.id, { action, text });
       if (outcome.status === "not-visible") {
-        wakeErrors = { ...wakeErrors, [notification.id]: "通知不存在或不在你的收件箱" };
+        wakeErrors = { ...wakeErrors, [notification.id]: copy.notificationNotVisible };
         return;
       }
       await retryWake(notification);
       await load();
     } catch (cause) {
-      wakeErrors = { ...wakeErrors, [notification.id]: cause instanceof Error ? cause.message : "提交失败" };
+      wakeErrors = { ...wakeErrors, [notification.id]: officeError($officeCatalog.language, copy.submitFailed, cause) };
     } finally {
       busy = { ...busy, [notification.id]: false };
     }
   }
 
   function formatTime(value: string): string {
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toLocaleString("zh-CN");
+    return officeTime(value, $officeCatalog.language);
   }
+
+  const copy = $derived($officeCatalog.messages);
 </script>
 
 <div class="inbox">
   {#if settings.length > 0}
-    <section class="settings" aria-label="每日提醒设置">
-      <strong>每日检查</strong>
+    <section class="settings" aria-label={copy.reminderSettings}>
+      <strong>{copy.dailyCheck}</strong>
       {#each settings as setting (setting.workbookId)}
         <label>
           <span title={setting.workbookName}>{setting.workbookName}</span>
@@ -156,11 +162,11 @@
   {/if}
 
   {#if loading && notifications.length === 0}
-    <div class="state">加载提醒…</div>
+    <div class="state">{copy.loadingNotifications}</div>
   {:else if error}
     <div class="state error">{error}</div>
   {:else if notifications.length === 0}
-    <div class="state"><Bell size={20} /><span>暂无待处理风险提醒</span></div>
+    <div class="state"><Bell size={20} /><span>{copy.noRiskNotifications}</span></div>
   {:else}
     {#each notifications as notification (notification.id)}
       {#if notification.purpose === "office-request"}
@@ -168,29 +174,29 @@
           <button class="summary" onclick={() => (expanded = expanded === notification.id ? null : notification.id)}>
             <span class="severity request-icon" aria-hidden="true"><MessageCircleQuestion size={12} /></span>
             <span>
-              <strong>{notification.title}</strong>
-              <small>{notification.fromEmployee ? `来自 ${notification.fromEmployee}` : "来自虚拟员工"}</small>
+              <strong>{officeNotificationTitle(notification, copy) || copy.riskNotification}</strong>
+              <small>{notification.fromEmployee ? copy.fromEmployee(notification.fromEmployee) : copy.fromVirtualEmployee}</small>
             </span>
             {#if notification.resolvedAt}
-              <span class="badge">{requestLabel(notification.answerAction, notification.resolution).split("：")[0]}</span>
+              <span class="badge">{requestLabel(notification.answerAction)}</span>
             {:else}
-              <span class="badge pending">待处理</span>
+              <span class="badge pending">{copy.pending}</span>
             {/if}
           </button>
           {#if expanded === notification.id}
             <div class="detail">
-              <p>{notification.body}</p>
+              {#if notification.questionType !== "ddl" || !notification.ddlIntent}<p>{notification.body}</p>{/if}
               {#if notification.questionType === "ddl" && notification.ddlIntent}
                 <OfficeDdlCard id={notification.ddlIntent} onresolved={async () => { await retryWake(notification); await load(); }} />
                 {#if wakeErrors[notification.id]}
                   <p class="request-error" role="alert">{wakeErrors[notification.id]}</p>
-                  <button onclick={() => void retryWake(notification)}>重试唤醒员工</button>
+                  <button onclick={() => void retryWake(notification)}>{copy.retryWake}</button>
                 {/if}
               {:else if notification.resolvedAt}
                 <dl>
-                  <div><dt>处理结果</dt><dd>{requestLabel(notification.answerAction, notification.resolution)}</dd></div>
-                  <div><dt>处理时间</dt><dd>{formatTime(notification.resolvedAt)}</dd></div>
-                  {#if notification.taskId}<div><dt>关联任务</dt><dd>{notification.taskId}</dd></div>{/if}
+                  <div><dt>{copy.resolution}</dt><dd>{requestResolution(notification.answerAction, notification.answerAction ? notification.answerText : notification.resolution)}</dd></div>
+                  <div><dt>{copy.resolvedAt}</dt><dd>{formatTime(notification.resolvedAt)}</dd></div>
+                  {#if notification.taskId}<div><dt>{copy.relatedTask}</dt><dd>{notification.taskId}</dd></div>{/if}
                 </dl>
                 {#if wakeErrors[notification.id]}
                   <p class="request-error" role="alert">{wakeErrors[notification.id]}</p>
@@ -198,12 +204,12 @@
                     <button
                       disabled={!!busy[notification.id]}
                       onclick={() => void retryWake(notification)}
-                    >重试唤醒员工</button>
+                    >{copy.retryWake}</button>
                   </div>
                 {/if}
               {:else}
                 {#if notification.questionType === "choice" && notification.options.length > 0}
-                  <div class="options" role="group" aria-label="可选项">
+                  <div class="options" role="group" aria-label={copy.choices}>
                     {#each notification.options as option (option)}
                       <button
                         class="option"
@@ -215,7 +221,7 @@
                 {/if}
                 <textarea
                   rows="2"
-                  placeholder={notification.questionType === "choice" ? "选择上方选项，或补充说明" : "填写答复"}
+                  placeholder={notification.questionType === "choice" ? copy.chooseOrExplain : copy.enterAnswer}
                   value={drafts[notification.id] ?? ""}
                   oninput={(e) => (drafts = { ...drafts, [notification.id]: e.currentTarget.value })}
                 ></textarea>
@@ -226,15 +232,15 @@
                   <button
                     disabled={!!busy[notification.id]}
                     onclick={() => void submitRequestResolution(notification, "answered")}
-                  ><Check size={12} />提交答复</button>
+                  ><Check size={12} />{copy.submitAnswer}</button>
                   <button
                     disabled={!!busy[notification.id]}
                     onclick={() => void submitRequestResolution(notification, "rejected")}
-                  ><X size={12} />拒绝</button>
+                  ><X size={12} />{copy.reject}</button>
                   <button
                     disabled={!!busy[notification.id]}
                     onclick={() => void submitRequestResolution(notification, "cancelled")}
-                  >取消请求</button>
+                  >{copy.cancelRequest}</button>
                 </div>
               {/if}
             </div>
@@ -244,26 +250,26 @@
         <article class:urgent={notification.severity === "urgent"}>
           <button class="summary" onclick={() => (expanded = expanded === notification.id ? null : notification.id)}>
             <span class="severity" aria-hidden="true"></span>
-            <span><strong>{notification.title}</strong><small>{notification.workbookName}</small></span>
+            <span><strong>{officeNotificationTitle(notification, copy) || copy.riskNotification}</strong><small>{notification.workbookName || copy.unnamedWorkbook}</small></span>
           </button>
           {#if expanded === notification.id}
             <div class="detail">
-              <p>{notification.body}</p>
+              {#if $officeCatalog.language === "zh" || !notification.riskType}<p>{notification.body}</p>{/if}
               <dl>
                 {#each Object.entries(notification.matchedFields) as [key, value]}
-                  <div><dt>{key}</dt><dd>{String(value)}</dd></div>
+                  <div><dt>{key}</dt><dd>{officeRiskValue(key, value, copy, $officeCatalog.language)}</dd></div>
                 {/each}
-                <div><dt>命中规则</dt><dd>{notification.rule}</dd></div>
-                <div><dt>检查时间</dt><dd>{formatTime(notification.checkedAt)}</dd></div>
+                <div><dt>{copy.matchedRule}</dt><dd>{$officeCatalog.language === "en" && notification.riskType ? copy.riskRules[notification.riskType] : notification.rule}</dd></div>
+                <div><dt>{copy.checkedAt}</dt><dd>{formatTime(notification.checkedAt)}</dd></div>
               </dl>
               <div class="actions">
                 {#if notification.riskType === "statutory-deadline" && slug}
-                  <a href={workspacePath(slug, "case")}><ExternalLink size={12} />查看案件时限</a>
+                  <a href={workspacePath(slug, "case")}><ExternalLink size={12} />{copy.viewDeadlines}</a>
                 {:else}
-                  <button onclick={() => void openRecord(notification)}><ExternalLink size={12} />打开记录</button>
+                  <button onclick={() => void openRecord(notification)}><ExternalLink size={12} />{copy.openRecord}</button>
                 {/if}
-                <button onclick={() => onaskai?.(notification)}><Sparkles size={12} />问问吉吉</button>
-                <button onclick={() => void markResolved(notification)}><Check size={12} />已处理</button>
+                <button onclick={() => onaskai?.(notification)}><Sparkles size={12} />{copy.askJiji}</button>
+                <button onclick={() => void markResolved(notification)}><Check size={12} />{copy.handled}</button>
               </div>
             </div>
           {/if}

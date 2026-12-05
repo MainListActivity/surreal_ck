@@ -43,7 +43,7 @@
      gh secret set ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256 --repo MainListActivity/surreal_ck --env production
    ```
 
-   同一次 origin 发布会将两项写成 `DELIVERY_UPLOAD_URL` 和 `DELIVERY_CONTROL_TOKEN_SHA256`。不要配置 `ORIGIN_ENV_DELIVERY_CONTROL_TOKEN`，也不要把 hash 当 Bearer 使用。待服务可用且两项 secret 已就绪，再由负责人合入 #445 发布门禁。轮换时先暂停领取、排空当前工作，在主机更新 token、在 GitHub 更新摘要，再发布 origin 并恢复服务。
+   同一次 origin 发布会将两项写成 `DELIVERY_UPLOAD_URL` 和 `DELIVERY_CONTROL_TOKEN_SHA256`。不要配置 `ORIGIN_ENV_DELIVERY_CONTROL_TOKEN`，也不要把 hash 当 Bearer 使用。发布预检拒绝只配置其中一项；Paddle 沙箱私有云结账已启用时，必须配置两项方可发布。此门禁不检查 ma_hono 管理凭据，凭据仅在交付主机上按需配置。轮换时先暂停领取、排空当前工作，在主机更新 token、在 GitHub 更新摘要，再发布 origin 并恢复服务。
 
 3. 运行 `systemctl daemon-reload`、`systemctl enable --now surreal-ck-delivery`。用 `curl -fsS http://127.0.0.1:8788/health` 检查进程监听（应返回 `ok`，不代表订单控制面或云可用）；公网 `/health` 和 `/internal/delivery/claim` 均应返回 404。查看 `journalctl -u surreal-ck-delivery` 是否反复报控制面失败。订单验收用批准的沙箱流程，交付完成及云侧撤权前不要退款。
 

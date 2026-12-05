@@ -64,10 +64,22 @@ export type OfficeReport = {
 };
 
 export type OfficeNotificationPurpose = "claims-risk" | "office-request" | "info";
+export type OfficeRiskType = "missing-material" | "due-within-seven-days" | "amount-anomaly" | "statutory-deadline";
+
+export function officeRiskType(value: unknown): OfficeRiskType | null {
+  switch (value) {
+    case "missing-material":
+    case "due-within-seven-days":
+    case "amount-anomaly":
+    case "statutory-deadline": return value;
+    default: return null;
+  }
+}
 
 export type OfficeNotification = {
   id: string;
   purpose: OfficeNotificationPurpose;
+  riskType: OfficeRiskType | null;
   title: string;
   body: string;
   fromEmployeeId: string | null;
@@ -86,19 +98,20 @@ export type OfficeMeta = {
   updatedAt: string | null;
 };
 
-export type OfficeActivityKind = "task" | "message" | "report" | "notification";
-
 /** 活动流统一卡片：由四张持久表投影而成，`id` 即原记录 id，天然去重键。 */
 export type OfficeActivityItem = {
   id: string;
-  kind: OfficeActivityKind;
   at: string;
   /** 同一时刻的次序补充键，保证排序全序稳定。 */
   sortKey: string;
   title: string;
   detail: string;
   taskId: string | null;
-};
+} & (
+  | { kind: "task"; status: OfficeTaskStatus }
+  | { kind: "message" | "report" }
+  | { kind: "notification"; purpose: OfficeNotificationPurpose; riskType: OfficeRiskType | null }
+);
 
 export type OfficeRow = Record<string, unknown>;
 
@@ -148,7 +161,7 @@ export function normalizeEmployee(row: OfficeRow): OfficeEmployee {
   return {
     id: idString(row.id) ?? "",
     email: text(row.email),
-    displayName: text(row.display_name) || text(row.email) || "未命名成员",
+    displayName: text(row.display_name) || text(row.email),
     roleKey: text(profile.role_key) || null,
     isVirtual: row.kind === "virtual",
     isAdmin: row.is_admin === true,
@@ -222,7 +235,8 @@ export function normalizeNotification(row: OfficeRow): OfficeNotification {
     purpose: (PURPOSES as readonly string[]).includes(rawPurpose)
       ? (rawPurpose as OfficeNotificationPurpose)
       : "info",
-    title: text(row.title) || "办公室通知",
+    riskType: officeRiskType(row.risk_type),
+    title: text(row.title),
     body: text(row.body),
     fromEmployeeId: idString(row.from_employee),
     toUserId: idString(row.to_user),
@@ -245,28 +259,6 @@ export function normalizeOfficeMeta(row: OfficeRow): OfficeMeta {
   };
 }
 
-const TASK_STATUS_LABELS: Record<OfficeTaskStatus, string> = {
-  open: "待开始",
-  in_progress: "进行中",
-  blocked: "受阻",
-  done: "已完成",
-  cancelled: "已取消",
-};
-
-const NOTIFICATION_PURPOSE_LABELS: Record<OfficeNotificationPurpose, string> = {
-  "claims-risk": "债权风险提醒",
-  "office-request": "员工请求",
-  info: "通知",
-};
-
-export function taskStatusLabel(status: OfficeTaskStatus): string {
-  return TASK_STATUS_LABELS[status];
-}
-
-export function notificationPurposeLabel(purpose: OfficeNotificationPurpose): string {
-  return NOTIFICATION_PURPOSE_LABELS[purpose];
-}
-
 /**
  * 活动时间线投影：四类持久记录按发生时间倒序合并，同一时刻用记录 id 决胜，
  * 输出全序稳定；重复 LIVE / 重连重查只是按 id 覆盖，不产生重复卡片。
@@ -285,7 +277,8 @@ export function projectActivity(input: {
       kind: "task",
       at: task.updatedAt || task.createdAt,
       sortKey: task.id,
-      title: `任务${taskStatusLabel(task.status)}：${truncate(task.goal, 60)}`,
+      status: task.status,
+      title: truncate(task.goal, 60),
       detail: task.goal,
       taskId: task.id,
     });
@@ -297,7 +290,7 @@ export function projectActivity(input: {
       kind: "message",
       at: message.createdAt,
       sortKey: message.id,
-      title: `消息：${truncate(message.body, 60)}`,
+      title: truncate(message.body, 60),
       detail: message.body,
       taskId: message.taskId,
     });
@@ -309,7 +302,7 @@ export function projectActivity(input: {
       kind: "report",
       at: report.createdAt,
       sortKey: report.id,
-      title: `报告：${truncate(report.summary, 60)}`,
+      title: truncate(report.summary, 60),
       detail: report.summary,
       taskId: report.taskId,
     });
@@ -321,7 +314,9 @@ export function projectActivity(input: {
       kind: "notification",
       at: notification.createdAt,
       sortKey: notification.id,
-      title: `${notificationPurposeLabel(notification.purpose)}：${truncate(notification.title, 60)}`,
+      purpose: notification.purpose,
+      riskType: notification.riskType,
+      title: truncate(notification.title, 60),
       detail: notification.body,
       taskId: notification.taskId,
     });

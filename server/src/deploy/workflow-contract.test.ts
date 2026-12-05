@@ -241,6 +241,71 @@ describe("deploy-production.yml（自动发布编排）", () => {
     expect(doc.jobs.precheck).toBeDefined();
   });
 
+  describe("私有云许可结账的交付配置", () => {
+    const precheck = doc.jobs.precheck;
+    const run = String((precheck.steps as Step[]).find((step) => step.name === "Validate required configuration")?.run);
+    const checkout = {
+      PUBLIC_PADDLE_CLIENT_TOKEN: "test_token",
+      PUBLIC_PADDLE_PRICE_MAP: '{"pc_license_usd":"pri_usd"}',
+    };
+    const delivery = {
+      ORIGIN_ENV_DELIVERY_UPLOAD_URL: "https://delivery.example.test/upload",
+      ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256: "a".repeat(64),
+    };
+
+    function validate(overrides: Record<string, string>) {
+      const proc = Bun.spawnSync(["bash", "-c", run], {
+        env: {
+          PATH: process.env.PATH,
+          ...Object.fromEntries(Object.keys(precheck.env).map((name) => [name, "configured"])),
+          PADDLE_ENVIRONMENT: "sandbox",
+          PUBLIC_PADDLE_CLIENT_TOKEN: "",
+          PUBLIC_PADDLE_PRICE_MAP: "",
+          ORIGIN_ENV_DELIVERY_UPLOAD_URL: "",
+          ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256: "",
+          ...overrides,
+        },
+        stdout: "pipe",
+      });
+      return { code: proc.exitCode, stdout: proc.stdout.toString() };
+    }
+
+    test("预检读取与营销站一致的结账变量，并读取两项交付 secret", () => {
+      const marketing = (doc.jobs.deploy.steps as Step[]).find((step) => step.env?.PUBLIC_PADDLE_PRICE_MAP);
+      expect(precheck.env.PUBLIC_PADDLE_CLIENT_TOKEN).toBe(marketing?.env.PUBLIC_PADDLE_CLIENT_TOKEN);
+      expect(precheck.env.PUBLIC_PADDLE_PRICE_MAP).toBe(marketing?.env.PUBLIC_PADDLE_PRICE_MAP);
+      for (const name of Object.keys(delivery)) {
+        expect(precheck.env[name]).toBe("${{ secrets." + name + " }}");
+      }
+    });
+
+    test.each(["usd", "eur", "cny"])("%s 私有云许可可结账时，两项都空也拒绝发布", (currency) => {
+      const result = validate({ ...checkout, PUBLIC_PADDLE_PRICE_MAP: JSON.stringify({ [`pc_license_${currency}`]: "pri_license" }) });
+      expect(result.code).toBe(1);
+      expect(result.stdout).toContain("Private-cloud checkout requires ORIGIN_ENV_DELIVERY_UPLOAD_URL and ORIGIN_ENV_DELIVERY_CONTROL_TOKEN_SHA256");
+    });
+
+    test("缺少任一交付配置或设为 UNSET 时拒绝发布", () => {
+      for (const result of [
+        validate({ ...checkout, ORIGIN_ENV_DELIVERY_UPLOAD_URL: delivery.ORIGIN_ENV_DELIVERY_UPLOAD_URL }),
+        validate({ ...checkout, ...delivery, ORIGIN_ENV_DELIVERY_UPLOAD_URL: "UNSET" }),
+      ]) {
+        expect(result.code).toBe(1);
+        expect(result.stdout).toContain("must be configured together");
+      }
+    });
+
+    test("私有云许可可结账且两项交付配置齐全时放行", () => {
+      expect(validate({ ...checkout, ...delivery }).code).toBe(0);
+    });
+
+    test("私有云许可不可结账时允许两项都空", () => {
+      expect(validate({ ...checkout, PUBLIC_PADDLE_CLIENT_TOKEN: "" }).code).toBe(0);
+      expect(validate({ ...checkout, PUBLIC_PADDLE_PRICE_MAP: '{"team_usd_annual":"pri_team"}' }).code).toBe(0);
+      expect(validate({ ...checkout, PADDLE_ENVIRONMENT: "production", PUBLIC_PADDLE_CLIENT_TOKEN: "live_token" }).code).toBe(0);
+    });
+  });
+
   test("所有非本地 uses 均为 owner/repo@<40 位小写 hex>", () => {
     for (const use of usesOf(doc)) {
       if (use.startsWith("./")) continue;

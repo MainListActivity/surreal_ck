@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
+  import { officeCatalog } from "$lib/i18n/office";
   import Avatar from "./Avatar.svelte";
   import RiskNotificationInbox from "./RiskNotificationInbox.svelte";
   import {
@@ -29,11 +30,8 @@
 
   let activeTab = $state<ActivityTab>("activity");
 
-  const tabs: { id: ActivityTab; label: string }[] = [
-    { id: "activity", label: "动态" },
-    { id: "overview", label: "数据概览" },
-    { id: "notifications", label: "提醒" },
-  ];
+  const tabs: ActivityTab[] = ["activity", "overview", "notifications"];
+  const copy = $derived($officeCatalog.messages);
 
   let workbookCount = $state<number | null>(null);
   let trendBars = $state<ChartBar[]>([]);
@@ -88,14 +86,14 @@
     {#each tabs as tab}
       <button
         role="tab"
-        aria-selected={activeTab === tab.id}
+        aria-selected={activeTab === tab}
         class="panel-tab"
-        class:active={activeTab === tab.id}
-        onclick={() => handleTabClick(tab.id)}
+        class:active={activeTab === tab}
+        onclick={() => handleTabClick(tab)}
       >
-        {tab.label}
-        {#if tab.id === "notifications" && notificationCount > 0}
-          <span class="notification-dot" aria-label={`${notificationCount} 条未处理提醒`}></span>
+        {copy.activityTabs[tab]}
+        {#if tab === "notifications" && notificationCount > 0}
+          <span class="notification-dot" aria-label={copy.notificationCount(notificationCount)}></span>
         {/if}
       </button>
     {/each}

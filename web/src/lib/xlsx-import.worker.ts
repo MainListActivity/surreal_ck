@@ -1,10 +1,12 @@
 /// <reference lib="webworker" />
 
 import { parseXlsxImport } from "./xlsx-import";
+import type { Locale } from "./i18n/locale";
 
-self.onmessage = (event: MessageEvent<{ data: ArrayBuffer; fileName: string }>) => {
+self.onmessage = async (event: MessageEvent<{ data: ArrayBuffer; fileName: string; language?: Locale }>) => {
   try {
-    const parsed = parseXlsxImport(event.data.data, event.data.fileName);
+    const naming = event.data.language === "en" ? (await import("./i18n/office.en")).officeEn.importNaming : undefined;
+    const parsed = parseXlsxImport(event.data.data, event.data.fileName, naming);
     self.postMessage({ ok: true, parsed });
   } catch (cause) {
     const error = cause instanceof Error ? cause.message : String(cause);
