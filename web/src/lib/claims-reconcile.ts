@@ -9,6 +9,7 @@ import {
   claimIdentityHint,
   claimReceiptNo,
   CLAIM_NATURE_LABELS,
+  CLAIM_OBJECTION_STATUS_LABELS,
   isClaimAttachmentType,
   isClaimNature,
   OPEN_CLAIM_OBJECTION_STATUSES,
@@ -1016,9 +1017,10 @@ function money(value: number | null): string {
 
 export async function buildClaimCorrespondenceCsv(conn: SurrealConn, submissionId?: string): Promise<string> {
   const scope = submissionId ? " WHERE submission_id = $submission" : "";
+  const objectionScope = submissionId ? " WHERE target_submission_id = $submission" : "";
   const params = submissionId ? { submission: new StringRecordId(submissionId) } : undefined;
   const creditorFields = "submission_id.identity_code AS identity_code, submission_id.roster_id.name AS name";
-  const [supplements, decisions] = await Promise.all([
+  const [supplements, decisions, objections] = await Promise.all([
     conn.query<ClaimSupplement & { identity_code: string; name: string; attachment_names?: string[] }>(
       `SELECT ${creditorFields}, id, direction, body, created_at, due_at, request_id,
         attachment_ids.file_name AS attachment_names FROM claim_supplement${scope}
@@ -1029,17 +1031,30 @@ export async function buildClaimCorrespondenceCsv(conn: SurrealConn, submissionI
       confirmed_principal: number; confirmed_interest: number; confirmed_penalty: number; unconfirmed_amount: number;
     }>(`SELECT ${creditorFields}, id, published_at, version, reason, confirmed_principal, confirmed_interest,
         confirmed_penalty, unconfirmed_amount FROM claim_decision${scope} ORDER BY published_at ASC, id ASC;`, params),
+    conn.query<ReconObjection & { identity_code?: string; name?: string }>(
+      `SELECT target_submission_id.identity_code AS identity_code, target_submission_id.roster_id.name AS name,
+        id, target_submission_id, objector_name, kind, grounds, requested_amount, status,
+        manager_reply, lawsuit_case_no, created_at, replied_at FROM claim_objection${objectionScope}
+        ORDER BY created_at ASC, id ASC; /* redact */`, params,
+    ),
   ]);
+  const objectionHeaders = ["关联申报", "异议类型", "异议提出人", "异议状态", "争议请求金额",
+    "管理人回复", "复核时间（UTC）", "关联诉讼案号"];
+  const emptyObjectionCells = objectionHeaders.map(() => null);
   const lines = [
     ["识别码", "债权人名称", "时间（UTC）", "类型", "记录", "关联补正请求", "截止时间（UTC）", "关联附件",
-      "结论版本", "确认本金", "确认利息", "确认违约金", "未确认金额", "正文或理由"],
+      "结论版本", "确认本金", "确认利息", "确认违约金", "未确认金额", "正文或理由", ...objectionHeaders],
     ...supplements.map((row) => [row.identity_code, row.name, idStr(row.created_at),
       row.direction === "manager_request" ? "补正要求" : "补正回复",
       idStr(row.id), idStr(row.request_id), idStr(row.due_at), row.attachment_names?.join("；"),
-      null, null, null, null, null, row.body]),
+      null, null, null, null, null, row.body, ...emptyObjectionCells]),
     ...decisions.map((row) => [row.identity_code, row.name, idStr(row.published_at), "审查结论",
       idStr(row.id), null, null, null, row.version, row.confirmed_principal, row.confirmed_interest,
-      row.confirmed_penalty, row.unconfirmed_amount, row.reason]),
+      row.confirmed_penalty, row.unconfirmed_amount, row.reason, ...emptyObjectionCells]),
+    ...objections.map((row) => [row.identity_code, row.name, idStr(row.created_at), "异议",
+      idStr(row.id), null, null, null, null, null, null, null, null, row.grounds,
+      idStr(row.target_submission_id), row.kind === "self" ? "本人异议" : "他户异议", row.objector_name,
+      CLAIM_OBJECTION_STATUS_LABELS[row.status], row.requested_amount, row.manager_reply, idStr(row.replied_at), row.lawsuit_case_no]),
   ];
   return "\uFEFF" + lines.map((row) => row.map(claimCsvCell).join(",")).join("\r\n") + "\r\n";
 }

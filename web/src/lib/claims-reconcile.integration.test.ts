@@ -107,7 +107,7 @@ describe("债权对账 · 真实 fork 模板集成", () => {
     expect(JSON.stringify(multi?.attachments)).not.toContain("storage_key");
   });
 
-  localSurrealTest("往来 CSV 可按本人或全案导出补正、回复及结论版本，并保护公式单元格", async () => {
+  localSurrealTest("往来 CSV 按申报或全案导出补正、回复、结论版本及异议，并保护公式单元格", async () => {
     const { conn } = await setupWorkspace();
     await conn.query(`
       CREATE creditor_roster:own SET subject_type = "enterprise", name = "甲公司", identity_code = "OWN";
@@ -126,25 +126,44 @@ describe("债权对账 · 真实 fork 模板集成", () => {
       CREATE claim_supplement:other SET submission_id = claim_submission:other, direction = "manager_request",
         actor = "管理人", body = "乙公司专用", created_at = time::now();
       UPDATE claim_submission:own SET portal_stage = "under_review", portal_stage_by = "管理人";
-      CREATE claim_decision SET submission_id = claim_submission:own, version = 1, reason = "材料已确认",
+      CREATE claim_decision:own_v1 SET submission_id = claim_submission:own, version = 1, reason = "材料已确认",
         confirmed_principal = 100, confirmed_interest = 0, confirmed_penalty = 0, unconfirmed_amount = 20;
+      CREATE claim_decision:own_v2 SET submission_id = claim_submission:own, version = 2, reason = "复核调整确认",
+        confirmed_principal = 120, confirmed_interest = 10, confirmed_penalty = 0, unconfirmed_amount = 0;
+      CREATE claim_objection:b_own SET target_submission_id = claim_submission:own, objector_roster_id = creditor_roster:own,
+        objector_name = "甲公司", kind = "self", grounds = "=请复核金额", requested_amount = 0, created_at = d"2026-12-01T02:00:00Z";
+      CREATE claim_objection:a_incoming SET target_submission_id = claim_submission:own, objector_roster_id = creditor_roster:other,
+        objector_name = "乙公司", kind = "cross_creditor", grounds = "他户对甲申报的理由", created_at = d"2026-12-01T02:00:00Z";
+      CREATE claim_objection:c_outgoing SET target_submission_id = claim_submission:other, objector_roster_id = creditor_roster:own,
+        objector_name = "甲公司", kind = "cross_creditor", grounds = "甲对他户申报的理由", created_at = d"2026-12-01T01:00:00Z";
+      UPDATE claim_objection:b_own SET status = "litigation_pending", manager_reply = "@已转确权诉讼",
+        lawsuit_case_no = "-测试案号", replied_at = d"2026-12-02T02:00:00Z";
     `);
     const single = await buildClaimCorrespondenceCsv(conn, "claim_submission:own");
-    expect(single).toContain("甲公司");
-    expect(single).toContain("'=请补充合同");
-    expect(single).toContain("已回复");
-    expect(single).toContain("回复.pdf");
-    expect(single).toContain("审查结论");
-    expect(single).toContain("材料已确认");
-    expect(single).not.toContain("不要导出内部笔记");
-    expect(single).not.toContain("乙公司");
-    expect(await buildClaimCorrespondenceCsv(conn)).toContain("乙公司专用");
+    const whole = await buildClaimCorrespondenceCsv(conn);
+    const rows = (csv: string) => csv.trim().split("\r\n").slice(1).map((line) => line.split(","));
+    const singleRows = rows(single);
+    expect(singleRows.map((row) => row[0])).toEqual(Array<string>(6).fill("OWN"));
+    expect(singleRows.map((row) => [row[3], row[8], row[13]])).toEqual([
+      ["补正要求", "", "'=请补充合同"], ["补正回复", "", "已回复"],
+      ["审查结论", "1", "材料已确认"], ["审查结论", "2", "复核调整确认"],
+      ["异议", "", "他户对甲申报的理由"], ["异议", "", "'=请复核金额"],
+    ]);
+    expect(singleRows[1]?.[7]).toBe("回复.pdf");
+    expect(singleRows.filter((row) => row[3] === "异议")).toEqual([
+      ["OWN", "甲公司", "2026-12-01T02:00:00.000Z", "异议", "claim_objection:a_incoming", "", "", "", "", "", "", "", "",
+        "他户对甲申报的理由", "claim_submission:own", "他户异议", "乙公司", "待复核", "", "", "", ""],
+      ["OWN", "甲公司", "2026-12-01T02:00:00.000Z", "异议", "claim_objection:b_own", "", "", "", "", "", "", "", "",
+        "'=请复核金额", "claim_submission:own", "本人异议", "甲公司", "确权诉讼中", "0", "'@已转确权诉讼",
+        "2026-12-02T02:00:00.000Z", "'-测试案号"],
+    ]);
+    expect(whole).toContain("乙公司专用");
+    expect(rows(whole).filter((row) => row[3] === "异议").map((row) => [row[0], row[4]])).toEqual([
+      ["OTHER", "claim_objection:c_outgoing"], ["OWN", "claim_objection:a_incoming"], ["OWN", "claim_objection:b_own"],
+    ]);
+    expect(single + whole).not.toContain("不要导出内部笔记");
 
     // 验证 loadReconciliation 能拉取最高 version 的最新 claim_decision
-    await conn.query(`
-      CREATE claim_decision SET submission_id = claim_submission:own, version = 2, reason = "复核调整确认",
-        confirmed_principal = 120, confirmed_interest = 10, confirmed_penalty = 0, unconfirmed_amount = 0;
-    `);
     const recon = await loadReconciliation(conn);
     const ownRow = recon.rows.find((row) => row.identity_code === "OWN");
     expect(ownRow?.latest_decision).toMatchObject({
