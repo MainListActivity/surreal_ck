@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { isMainlandRegion, type DeliveryLease } from "@surreal-ck/shared/delivery-order";
 import { addOrderKey, orderAgent } from "../agent";
+import { atomicFile } from "../atomic-file";
 import { preProvisionedIdentity } from "../identity";
 import { deliver } from "../install";
 import type { LicenseIssuer } from "../license";
 import { finishRevocation, isRevoked, parseEndpoint, type Order } from "../order";
 import { quoteShell, runSsh, type SshAudit } from "../ssh";
-import { atomicFile, CloudOrderFiles, readPrivate } from "./local";
+import { CloudOrderFiles, readPrivate } from "./local";
 import { apiFailure, type CloudSession } from "./types";
 import type { ProvisionedCloud } from "./tofu";
 

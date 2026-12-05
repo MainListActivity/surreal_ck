@@ -196,7 +196,8 @@ export class DeliveryOrderStore {
   private async authorizedUpload(id: string, credentialId: string, token: string) {
     const order = await this.get(id);
     if (order?.state !== "credentials_pending" || order.payment_status !== "paid" || order.credential_id !== credentialId
-      || order.upload_token_hash !== hash(token) || !future(order.upload_until) || !order.credentials_deadline) return;
+      || order.credentials_received_at || order.upload_token_hash !== hash(token)
+      || !future(order.upload_until) || !future(order.credentials_deadline) || !order.credentials_deadline) return;
     return { order, deadline: order.credentials_deadline.toDate().getTime() };
   }
 
@@ -208,9 +209,7 @@ export class DeliveryOrderStore {
   async acceptUpload(id: string, credentialId: string, token: string): Promise<boolean> {
     const entry = await this.authorizedUpload(id, credentialId, token);
     if (!entry) return false;
-    if (entry.order.credentials_received_at) return true;
-    const updated = await this.change(entry.order, { credentials_received_at: new DateTime(new Date()) }, "credentials_received", "active-ticket");
-    return Boolean(updated || (await this.authorizedUpload(id, credentialId, token))?.order.credentials_received_at);
+    return Boolean(await this.change(entry.order, { credentials_received_at: new DateTime(new Date()) }, "credentials_received", "active-ticket"));
   }
 
   async retainCredential(id: string, credentialId: string): Promise<boolean> {

@@ -126,6 +126,8 @@ async function paidWithCredentials(id: string): Promise<string> {
   await customer<DeliveryOrderView>(`${id}/cloud`, "PUT", { cloud: { provider: "aws", region: "us-east-1", size: "S" } });
   const ticket = await customer<DeliveryUploadTicket>(`${id}/upload`, "POST");
   await submitCredential(ticket, { access_key_id: "AKIAFIXTURE", secret_access_key: SENTINEL }, browserFetch);
+  expect(await control.authorizeUpload(id, ticket.credentialId, ticket.token)).toBeNull();
+  expect(await control.acceptUpload(id, ticket.credentialId, ticket.token)).toBe(false);
   expect((await customer<DeliveryOrderView>(id)).preflightPending).toBe(true);
   return ticket.credentialId;
 }
