@@ -41,7 +41,7 @@ test("回执将长申报编号作为一行绘制，并紧接下一项信息", as
   }
 });
 
-test("回执绘制担保标签、逐笔计息、第 56 条审查费、转让溯源和两类异议回执", async () => {
+test("回执绘制担保标签、逐笔计息、第 56 条审查费、转让溯源及本人异议", async () => {
   const submission: ClaimPortalSubmission = {
     id: "claim_submission:collateral",
     rosterId: null,
@@ -86,7 +86,7 @@ test("回执绘制担保标签、逐笔计息、第 56 条审查费、转让溯�
       objections: [
         { id: "claim_objection:⟨own-1⟩", targetSubmissionId: submission.id!, kind: "self", submittedByMe: true,
           grounds: "合同金额有误", requestedAmount: 600, status: "litigation_pending", managerReply: "已书面复核",
-          lawsuitCaseNo: "（2025）确权 1 号", createdAt: "2025-03-05T02:00:00Z", repliedAt: null },
+          lawsuitCaseNo: "（2025）确权 1 号", createdAt: "2025-03-05T02:00:00Z", repliedAt: "2025-03-06T02:00:00Z" },
         { id: "claim_objection:incoming", receiptNo: "OBJ-incoming", targetSubmissionId: submission.id!, kind: "cross_creditor",
           submittedByMe: false, grounds: null, requestedAmount: 450, status: "upheld", managerReply: "维持原结论",
           lawsuitCaseNo: null, createdAt: "2025-03-01T02:00:00Z", repliedAt: null },
@@ -95,14 +95,16 @@ test("回执绘制担保标签、逐笔计息、第 56 条审查费、转让溯�
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
     const firstTable = drawTable.mock.calls[0]?.[0] as { data?: unknown[][] } | undefined;
     expect(firstTable?.data?.[1]?.[5]).toBe("担保物：plant-3");
-    expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
+    const lines = drawText.mock.calls.map(([line]) => line);
+    expect(lines).toEqual(expect.arrayContaining([
       "第 1 笔计息：起息日 2025-01-01 · 止息日（不含）2025-02-01 · 年利率 5%",
       "逾期补充申报（第 56 条） · 审查费状态：免收", "经核对免收",
       "债权转让溯源记录", "受让自 原债权人甲 · 受让人 受让人乙", "通知日期 2025-03-01 · 转让金额 500.00 元", "备注：全部债权转让",
-      "OBJ-own-1 · 本人提出 · 确权诉讼中", "OBJ-incoming · 针对本户 · 维持原结论",
+      "OBJ-own-1 · 本人提出 · 确权诉讼中",
       "争议请求金额：600.00 元", "异议书面理由：合同金额有误", "关联诉讼案号：（2025）确权 1 号", "管理人回复：已书面复核",
-      "争议请求金额：450.00 元", "管理人回复：维持原结论",
+      "复核时间：2025-03-06 10:00:00 (UTC+8)",
     ]));
+    expect(lines.some((line) => String(line).includes("OBJ-incoming"))).toBe(false);
   } finally {
     drawText.mockRestore();
     drawTable.mockRestore();
