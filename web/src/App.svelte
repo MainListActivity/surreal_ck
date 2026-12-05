@@ -16,6 +16,7 @@
   import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
   import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
   import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
+  import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
   import QuotaOperationsScreen from "./screens/QuotaOperationsScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
@@ -47,6 +48,7 @@
       || value.kind === "discover"
       || value.kind === "claims-portal"
       || value.kind === "public-announcements"
+      || value.kind === "upgrade-probe"
     );
   }
 
@@ -241,6 +243,10 @@
 {:else if route.kind === "public-announcements"}
   {#key route.slug}
     <PublicAnnouncementsScreen slug={route.slug} />
+  {/key}
+{:else if route.kind === "upgrade-probe"}
+  {#key route.upgradeId}
+    <UpgradeProbeScreen id={route.upgradeId} />
   {/key}
 {:else if ready && isAuthenticated()}
   {#if route.kind === "ops"}

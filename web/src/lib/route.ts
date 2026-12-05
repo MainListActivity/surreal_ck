@@ -1,3 +1,5 @@
+import { upgradeId } from "@surreal-ck/shared/delivery-upgrade";
+
 /**
  * 极简前端路由解析（纯函数，单测覆盖）。
  *
@@ -46,6 +48,7 @@ export type Route =
   | { kind: "ops" }
   | { kind: "billing-quota"; accountKey: string }
   | { kind: "delivery"; orderId: string }
+  | { kind: "upgrade-probe"; upgradeId: string }
   | { kind: "workspace"; slug: string; page: WorkspacePage }
   | { kind: "content-reader"; slug: string; publicId: string }
   | { kind: "editor"; slug: string; workbookId: string; sheetId: string | null };
@@ -94,6 +97,10 @@ export function parseRoute(pathname: string): Route {
   }
   if (segments[0] === "delivery" && segments.length === 2 && /^txn_[a-z0-9]{26}$/u.test(segments[1])) {
     return { kind: "delivery", orderId: segments[1] };
+  }
+  if (segments.length === 3 && segments[0] === "maintenance" && segments[1] === "verify") {
+    const id = upgradeId.safeParse(segments[2]).data;
+    if (id) return { kind: "upgrade-probe", upgradeId: id };
   }
   if (
     segments[0] === "billing"

@@ -20,6 +20,7 @@
     "./turnstile-widget": "./src/turnstile-widget.ts",
     "./billing-region": "./src/billing-region.ts",
     "./delivery-order": "./src/delivery-order.ts",
+    "./delivery-upgrade": "./src/delivery-upgrade.ts",
     "./delivery-credential-upload": "./src/delivery-credential-upload.ts",
     "./delivery-credential-vault": "./src/delivery-credential-vault.ts",
     "./delivery-upload-service": "./src/delivery-upload-service.ts",

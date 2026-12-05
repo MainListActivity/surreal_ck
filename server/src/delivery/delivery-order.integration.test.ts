@@ -3,9 +3,11 @@ import { createHash, createHmac, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { submitCredential } from "@surreal-ck/shared/delivery-credential-upload";
 import { DeliveryCredentialVault } from "@surreal-ck/shared/delivery-credential-vault";
 import { deliveryControlPaths, type DeliveryOrderView, type DeliveryUploadTicket } from "@surreal-ck/shared/delivery-order";
+import { upgradeReport } from "@surreal-ck/shared/delivery-upgrade";
 import { createDeliveryControlClient, createDeliveryUploadHandler } from "@surreal-ck/shared/delivery-upload-service";
 import { Hono, type MiddlewareHandler } from "hono";
 import { DateTime, RecordId, Surreal } from "surrealdb";
@@ -183,6 +185,41 @@ async function dumpSystemDatabase(): Promise<string> {
   }
   return JSON.stringify({ info, rows });
 }
+
+localTest("交付向导与 worker 通过 #453 假主机完成重新授权、维护窗口升级和验收收尾", async () => {
+  const id = txnId();
+  await consented(id);
+  for (const [stage, state] of [["provisioning", "deploying"], ["deploying", "handover"], ["handover", "completed"]] as const) {
+    const lease = await control.claim({ orderId: id });
+    expect(lease?.stage).toBe(stage);
+    expect(await control.checkpoint(id, lease!.leaseId, { kind: "advance" })).toBe(state);
+  }
+  const http = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: createDeliveryOrderRoutes({
+      store: new DeliveryOrderStore("sandbox", async () => db),
+      uploadUrl: "https://deliver.test", requireUser: asUser,
+      controlTokenSha256: createHash("sha256").update(controlToken).digest("hex"),
+    }).fetch,
+  });
+  try {
+    const fixture = fileURLToPath(new URL("../../../deployer/acceptance/delivery-upgrade-fixture.ts", import.meta.url));
+    const child = Bun.spawn([process.execPath, "--no-env-file", "run", fixture, http.url.origin, id], {
+      env: { PATH: process.env.PATH, DELIVERY_FIXTURE_TOKEN: controlToken }, stdout: "pipe", stderr: "pipe",
+    });
+    const [code, output, errors] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    if (code !== 0) throw new Error(`升级干跑失败（${code}）\n${errors}`);
+    const { report, events } = JSON.parse(output) as { report: unknown; events: string[] };
+    expect(upgradeReport.parse(report)).toMatchObject({
+      status: "upgraded", cleanup: { publicKeyRemoved: true, port22Closed: true, localKeyErased: true },
+    });
+    expect(events).toEqual(["artifact", "verified-backup", "switch-images", "health", "administrator", "revoke-key", "close-22"]);
+    await expect(customer(`${id}/upgrade/book`, "POST", {}, "user-b")).rejects.toThrow("404");
+    expect((await customer<DeliveryOrderView>(id)).upgrade?.state).toBe("upgraded");
+  } finally {
+    await http.stop(true);
+  }
+}, 30_000);
 
 localTest("重放同一 webhook 与同一交易的后续通知都只产生一张交付订单", async () => {
   const id = txnId();

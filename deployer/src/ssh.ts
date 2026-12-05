@@ -6,7 +6,8 @@ export type SshTarget = SshEndpoint & Readonly<{
   publicKeyPath: string;
 }>;
 
-type Step = "host-preflight" | "revoke-order-key" | "prepare-host" | "prepare-hook" | "check-artifact" | "transfer-artifact" | "install-stack";
+type Step = "host-preflight" | "revoke-order-key" | "prepare-host" | "prepare-hook" | "check-artifact" | "transfer-artifact" | "install-stack"
+  | "upgrade-stack" | "upgrade-status" | "close-upgrade-ssh";
 type Result = "completed" | "timeout" | "ssh-failed" | "command-failed" | "invalid-output";
 
 export type SshAudit = Readonly<{

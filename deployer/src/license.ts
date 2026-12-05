@@ -219,7 +219,7 @@ export function createLicenseRenewalWorker(
   };
 }
 
-export function configuredLicenseIssuer(stateDir: string): LicenseIssuer {
+export function configuredDeliveryControl(): DeliveryControlClient {
   const { DELIVERY_CONTROL_URL: baseUrl, DELIVERY_CONTROL_TOKEN: token } = process.env;
   if (!baseUrl || !token || !URL.canParse(baseUrl)) {
     throw new DeliveryError("请配置交付服务的 DELIVERY_CONTROL_URL 和 DELIVERY_CONTROL_TOKEN。");
@@ -229,5 +229,9 @@ export function configuredLicenseIssuer(stateDir: string): LicenseIssuer {
   if (url.username || url.password || (url.protocol !== "https:" && !loopback)) {
     throw new DeliveryError("订单控制面须使用 HTTPS 或本机回环地址。");
   }
-  return new LicenseIssuer(stateDir, createDeliveryControlClient({ baseUrl, token }));
+  return createDeliveryControlClient({ baseUrl, token });
+}
+
+export function configuredLicenseIssuer(stateDir: string): LicenseIssuer {
+  return new LicenseIssuer(stateDir, configuredDeliveryControl());
 }

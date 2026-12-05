@@ -29,7 +29,7 @@ export type AuthClient = {
   switchAccount(): Promise<void>;
   createAccountSwitchUrl(): Promise<string>;
   requireAuthenticatedRoute(path?: string): boolean;
-  login(returnTo?: string): Promise<void>;
+  login(returnTo?: string, options?: { force?: boolean }): Promise<void>;
 };
 
 export type AuthCallbackResult =
@@ -452,14 +452,14 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath()) {
+    async login(returnTo = currentPath(), { force } = {}) {
       const dest = returnTo.startsWith("/") && !isAuthRoute(returnTo) ? returnTo : "/";
-      if (isCurrentAuthenticated()) {
+      if (!force && isCurrentAuthenticated()) {
         navigate(dest);
         return;
       }
       if (!userManager?.signinRedirect) throw new Error("OIDC client is not configured");
-      await userManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)) });
+      await userManager.signinRedirect({ state: { returnTo: dest }, ui_locales: localeTag(get(locale)), ...(force && { prompt: "login" }) });
     },
   };
 }
@@ -506,8 +506,8 @@ export function requireAuthenticatedRoute(path?: string): boolean {
   return defaultAuth.requireAuthenticatedRoute(path);
 }
 
-export function login(returnTo?: string): Promise<void> {
-  return defaultAuth.login(returnTo);
+export function login(returnTo?: string, options?: { force?: boolean }): Promise<void> {
+  return defaultAuth.login(returnTo, options);
 }
 
 /** OIDC token 里的身份 claim。 */

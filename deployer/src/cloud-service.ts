@@ -18,6 +18,7 @@ import { apiFailure, type CloudAdapters } from "./cloud/types";
 import { cloudWorker } from "./cloud/worker";
 import { createLicenseRenewalWorker, LicenseIssuer } from "./license";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
+import { upgradeWorker } from "./upgrade";
 
 function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
   const env = process.env;
@@ -77,15 +78,18 @@ async function main() {
     DEPLOYER_MA_HONO_ORIGIN: process.env.DEPLOYER_MA_HONO_ORIGIN,
     DEPLOYER_MA_HONO_TOKEN_FILE: process.env.DEPLOYER_MA_HONO_TOKEN_FILE,
   });
+  const licenseIssuer = new LicenseIssuer(stateDir, control);
   const run = cloudWorker({
     stateDir, vault, control, authorization, productionCidr: config.DELIVERY_SSH_CIDR,
     adapters: adapters(authorization, io), provisioner: openTofu(io),
-    host: sshCloudHost(join(stateDir, "inputs"), new LicenseIssuer(stateDir, control), identity),
+    host: sshCloudHost(join(stateDir, "inputs"), licenseIssuer, identity),
   });
+  const upgrade = upgradeWorker({ stateDir, control, licenseIssuer });
   const claim = { preflightOnly: values["preflight-only"] };
   const renewLicense = createLicenseRenewalWorker(stateDir, control);
   if (values.once) {
-    await run(claim);
+    const upgraded = !values["preflight-only"] && await upgrade();
+    if (!upgraded) await run(claim);
     await vault.sweep(control);
     if (!claim.preflightOnly) await renewLicense();
     return;
@@ -127,7 +131,7 @@ async function main() {
   process.on("SIGTERM", shutdown);
   process.on("SIGINT", shutdown);
   try {
-    await runDeliveryLoop({
+    const installLoop = runDeliveryLoop({
       runStage: (signal, onClaimed) => run(claim, signal, onClaimed),
       sweep: async signal => {
         await Promise.all([
@@ -141,6 +145,14 @@ async function main() {
       onStageError: () => console.error("交付租约或订单操作失败，请核对控制面连接和交付审核记录。"),
       onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),
     });
+    const upgradeLoop = values["preflight-only"] ? undefined : runDeliveryLoop({
+      runStage: (signal, onClaimed) => upgrade(undefined, signal, onClaimed),
+      sweep: async () => {},
+      stop: draining.signal, abortStage: abortStage.signal,
+      onStageError: () => console.error("升级租约或订单操作失败，请核对控制面连接和私有升级报告。"),
+      onSweepError: () => {},
+    });
+    await Promise.all([installLoop, upgradeLoop]);
   } finally {
     clearTimeout(deadline);
     await server.stop(false);

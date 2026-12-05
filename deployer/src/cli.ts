@@ -8,13 +8,11 @@ import { preProvisionedIdentity, type IdentityProvisioningAdapter } from "./iden
 import { deliver } from "./install";
 import { configuredLicenseIssuer, generateLicenseKey } from "./license";
 import { httpsOrigin, maHonoIdentityMetadata, maHonoIdentityProvisioning, readOrderAdministrator } from "./ma-hono-identity";
-import { finishRevocation, isRevoked, loadOrder, parseEndpoint, prepareOrder } from "./order";
+import { finishRevocation, isRevoked, loadOrder, orderKeyRevocationScript, parseEndpoint, prepareOrder } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
 import { readPrivateFile } from "./private-state";
 import { DeliveryError, runSsh } from "./ssh";
 import type { SshAudit } from "./ssh";
-
-const revokeScript = Bun.file(new URL("../scripts/revoke-order-key.sh", import.meta.url));
 
 const help = `自部署版许可证签发与 SSH 交付
 
@@ -187,7 +185,7 @@ async function main() {
     } else {
       if (!revoked) {
         await runSsh({
-          target: order.target, step: "revoke-order-key", script: await revokeScript.text(), audit,
+          target: order.target, step: "revoke-order-key", script: await orderKeyRevocationScript(), audit,
           publicKeyBlob: order.publicKeyBlob,
           parse: (output) => output === "SCK_ORDER_KEY_REVOKED_V1\n" ? true : undefined,
         });
