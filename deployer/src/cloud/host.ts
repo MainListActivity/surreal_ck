@@ -3,6 +3,7 @@ import { isMainlandRegion, type DeliveryLease } from "@surreal-ck/shared/deliver
 import { addOrderKey, orderAgent } from "../agent";
 import { preProvisionedIdentity } from "../identity";
 import { deliver } from "../install";
+import type { LicenseIssuer } from "../license";
 import { finishRevocation, isRevoked, parseEndpoint, type Order } from "../order";
 import { quoteShell, runSsh, type SshAudit } from "../ssh";
 import { atomicFile, CloudOrderFiles, readPrivate } from "./local";
@@ -79,7 +80,7 @@ async function withAudit<T>(files: CloudOrderFiles, stage: "install" | "revoke",
   }
 }
 
-export function sshCloudHost(inputRoot: string): CloudHost {
+export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssuer, "issue">): CloudHost {
   return {
     install: async (input) => {
       const key = await input.files.sshKey();
@@ -91,7 +92,7 @@ export function sshCloudHost(inputRoot: string): CloudHost {
       const source = join(inputRoot, input.files.orderId);
       const report = await withAudit(input.files, "install", audit => deliver({
         order, orderId: input.files.orderId, planFile: join(source, "plan.json"), releaseKeyFile: join(source, "release-key.pem"),
-        identity: preProvisionedIdentity(join(source, "identity.json")), audit, signal: input.signal,
+        identity: preProvisionedIdentity(join(source, "identity.json")), licenseIssuer, audit, signal: input.signal,
         cloud: {
           publicIPv4: input.output.public_ip, region: isMainlandRegion(input.lease.cloud.region) ? "cn" : "global",
           domain: input.lease.cloud.domain, bucket: input.output.bucket.name,

@@ -1,6 +1,7 @@
 import { dirname, join, resolve } from "node:path";
 import { readBundle, type CloudBundleBinding } from "./bundle";
 import type { IdentityProvisioningAdapter } from "./identity";
+import type { LicenseIssuer } from "./license";
 import type { Order } from "./order";
 import { parsePreflight, preflightScript } from "./preflight";
 import { deploymentBinding, hostPrelude, installPrelude, type Deployment } from "./render";
@@ -34,12 +35,15 @@ export async function deliver(input: {
   planFile: string;
   releaseKeyFile: string;
   identity: IdentityProvisioningAdapter;
+  licenseIssuer?: Pick<LicenseIssuer, "issue">;
   audit: SshAudit[];
   signal?: AbortSignal;
   cloud?: CloudBundleBinding;
 }): Promise<DeliveryReport> {
   const { order, orderId, audit, signal } = input;
-  const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, input.cloud);
+  const bundle = await readBundle(input.planFile, input.releaseKeyFile, orderId, {
+    cloud: input.cloud, licenseIssuer: input.licenseIssuer,
+  });
   const { plan, release } = bundle;
   const identity = await input.identity.resolve({ orderId, issuer: release.oidc.issuer });
   if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");

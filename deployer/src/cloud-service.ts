@@ -15,6 +15,7 @@ import { privateDirectory } from "./cloud/local";
 import { openTofu } from "./cloud/tofu";
 import { apiFailure, type CloudAdapters } from "./cloud/types";
 import { cloudWorker } from "./cloud/worker";
+import { configuredLicenseIssuer } from "./license";
 
 function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
   const env = process.env;
@@ -69,7 +70,8 @@ async function main() {
   const io = createCloudIO(event => console.log(JSON.stringify(event)));
   const run = cloudWorker({
     stateDir, vault, control, authorization, productionCidr: config.DELIVERY_SSH_CIDR,
-    adapters: adapters(authorization, io), provisioner: openTofu(io), host: sshCloudHost(join(stateDir, "inputs")),
+    adapters: adapters(authorization, io), provisioner: openTofu(io),
+    host: sshCloudHost(join(stateDir, "inputs"), configuredLicenseIssuer(stateDir)),
   });
   const claim = { preflightOnly: values["preflight-only"] };
   if (values.once) {
