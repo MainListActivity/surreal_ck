@@ -30,12 +30,12 @@ jobs:
         with:
           tofu_version: 1.13.11
           tofu_wrapper: false
-      - name: Validate AWS, GCP, Azure and Alibaba Cloud modules without cloud credentials
+      - name: Validate cloud delivery modules without cloud credentials
         run: |
           set -euo pipefail
           tofu fmt -check -diff -recursive deployer/tofu
           export TF_VAR_state_passphrase="$(openssl rand -hex 32)"
-          for provider in aws gcp azure aliyun; do
+          for provider in aws gcp azure aliyun tencent hetzner; do
             tofu -chdir="deployer/tofu/$provider" init -input=false -backend=false -no-color
             tofu -chdir="deployer/tofu/$provider" validate -no-color
           done

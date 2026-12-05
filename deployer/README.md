@@ -2,7 +2,7 @@
 
 本包提供自带服务器通道的订单密钥、主机预检和授权清理。SSH 只连接订单登记的地址和主机公钥，只使用订单对应的 Ed25519 身份。私钥由独立 OpenSSH agent 在内存中保管一小时，订单目录只保存 SSH 端点、主机公钥、公钥和吊销状态。[OpenSSH 客户端手册](https://man.openbsd.org/ssh_config) · [SSH Agent 协议](https://www.rfc-editor.org/rfc/rfc9987.html)
 
-## 首批云交付
+## 云交付
 
 `pnpm --filter deployer cloud-worker` 启动独立交付进程。它在本机监听凭证上传，通过 `/internal/delivery` 领取和续领订单租约。浏览器从订单向导取得公开授权材料，向交付进程直传 age 密文。预检生成绑定规格、镜像、地域、入站规则和模块摘要的计划，控制面收到客户同意后才发放开通租约。`--once` 只处理一个租约，`--preflight-only` 只领取预检。主机安装见[交付服务手册](../docs/runbooks/self-host-delivery-service.md)。
 
@@ -26,6 +26,15 @@ AWS 与阿里云使用按订单命名的角色和 External ID。GCP 使用本单
 Paddle 私有云订单安装时通过交付控制面核验付款，并从交付服务的私有目录装入签发的许可证。密钥准备、单独签发和轮换见[私有云许可证签发手册](../docs/runbooks/self-host-license-issuance.md)。
 
 不接入真实云账户也可以演练付款至交接与失败回滚，见[一键交付沙箱干跑](../docs/runbooks/delivery-dry-run.md)。
+
+### 腾讯云与 Hetzner（即将推出）
+
+两个模块沿用统一开通输出。当前验证覆盖假云接口、订单状态机、SSH 交接和 `tofu validate`。真实云账号验收完成后再开放。
+
+- 腾讯云支持广州和香港，使用 S5 的 4/8、8/16、16/32 规格与 SSD 云硬盘。广州必须填写已备案的域名，或改选香港。预检核对 CAM 自定义策略、镜像和可用区、按量实例及 EIP 余量。角色按订单命名，使用 External ID 和 STS `AssumeRole`，会话最多一小时。公开配置 `tencent` 填写受信任 CAM 子用户的 ARN，交付进程从独立环境读取该身份的访问材料。客户需在目标地域启用云硬盘访问 KMS 的服务角色。 [腾讯云 CAM 角色](https://cloud.tencent.com/document/product/598/19381) · [云硬盘加密](https://cloud.tencent.com/document/product/362/38946)
+- Hetzner 支持 Falkenstein 和 Nuremberg，采用 CPX32、CPX42、CPX62 随规格提供的 NVMe 根盘，至少满足对应档位的磁盘要求。客户为本单创建空项目，提交该项目的读写 API token 与单独的 Object Storage S3 凭证。预检通过 AWS CLI v2 读取项目桶，并核对常用云资源清单、规格和镜像。项目 token 无法按资源或操作收窄，客户需在控制台核对剩余配额和写权限。沙箱环境可以用公开配置 `"hetzner": true` 打开授权表单。 [Hetzner Cloud API](https://docs.hetzner.cloud/reference/cloud) · [Object Storage S3 凭证](https://docs.hetzner.com/storage/object-storage/faq/s3-credentials/)
+- 两家均在加密的 OpenTofu 订单状态中生成主机 SSH 密钥，通过 cloud-init 安装，并固定主机公钥后才连接。交接移除本单登录公钥和 TCP 22 临时规则后擦除交付凭证。客户随后在各自的控制台撤销 CAM 角色，或删除项目 API token 与交付用 S3 凭证。
+- 回滚保留非空备份桶，并在遇到缺失或变更的归属标记时保留失败状态。腾讯云以订单标签核对 COS 桶，系统盘随实例删除。Hetzner 的 S3 API 缺少桶标签，回滚仅处理本单专用项目中名称与订单标识完全匹配的桶。 [Hetzner S3 API 支持列表](https://docs.hetzner.com/storage/object-storage/supported-actions/)
 
 ## 运营操作
 

@@ -21,12 +21,14 @@ export const DELIVERY_CREDENTIAL_TTL_MS = 72 * 60 * 60_000;
 export const DELIVERY_MAX_CIPHERTEXT_BYTES = 16 * 1024;
 export const DELIVERY_LEASE_MS = 30_000;
 
-export const cloudProvider = z.enum(["aws", "gcp", "azure", "aliyun"]);
+export const cloudProvider = z.enum(["aws", "gcp", "azure", "aliyun", "tencent", "hetzner"]);
 export const cloudRegions = {
   aws: [{ id: "us-east-1", label: "美国东部" }, { id: "eu-central-1", label: "法兰克福" }, { id: "ap-east-1", label: "香港" }],
   gcp: [{ id: "us-central1", label: "美国中部" }, { id: "europe-west3", label: "法兰克福" }, { id: "asia-east2", label: "香港" }],
   azure: [{ id: "eastus", label: "美国东部" }, { id: "germanywestcentral", label: "法兰克福" }, { id: "eastasia", label: "香港" }],
   aliyun: [{ id: "cn-hangzhou", label: "杭州" }, { id: "cn-hongkong", label: "香港" }],
+  tencent: [{ id: "ap-guangzhou", label: "广州" }, { id: "ap-hongkong", label: "香港" }],
+  hetzner: [{ id: "fsn1", label: "法尔肯施泰因" }, { id: "nbg1", label: "纽伦堡" }],
 } satisfies Record<z.infer<typeof cloudProvider>, readonly { id: string; label: string }[]>;
 
 export const cloudSizes = {
@@ -36,7 +38,7 @@ export const cloudSizes = {
 } as const;
 
 export function isMainlandRegion(region: string): boolean {
-  return region.startsWith("cn-") && region !== "cn-hongkong";
+  return region === "ap-guangzhou" || (region.startsWith("cn-") && region !== "cn-hongkong");
 }
 
 const domainName = z.string().max(253).toLowerCase()
@@ -72,6 +74,7 @@ export const deliveryPlan = z.strictObject({
     currency: z.enum(["USD", "CNY", "EUR"]),
     minorUnits: z.number().int().min(0).max(100_000_000),
   }),
+  warnings: z.array(z.enum(["hetzner_project_token", "hetzner_quota_manual"])).max(2).optional(),
   // 老订单的计划可以缺少此字段。云开通只执行带有完整模块输入的计划。
   provisioning: z.strictObject({
     zone: z.string().regex(/^[a-z\d-]{1,40}$/u),

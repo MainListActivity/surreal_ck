@@ -40,7 +40,12 @@ async function grantFor(lease: DeliveryLease, vault: Options["vault"]): Promise<
     bytes.fill(0);
   }
   const role = z.object({ roleArn: z.string() }).safeParse(raw).data?.roleArn;
-  if (role && (/^arn:aws[^:]*:iam::\d+:root$/u.test(role) || /^acs:ram::\d+:(?:root)?$/u.test(role))) {
+  const rootArn = role && (/^arn:aws[^:]*:iam::\d+:root$/u.test(role) || /^acs:ram::\d+:(?:root)?$/u.test(role)
+    || /^qcs::cam::uin\/\d+:root$/u.test(role));
+  const tencentKeyPair = lease.cloud.provider === "tencent" && z.object({
+    secretId: z.string(), secretKey: z.string(),
+  }).safeParse(raw).success;
+  if (rootArn || tencentKeyPair) {
     throw new CloudError("root_credential");
   }
   const parse = <T extends z.ZodType>(schema: T) => {
@@ -54,6 +59,8 @@ async function grantFor(lease: DeliveryLease, vault: Options["vault"]): Promise<
     case "gcp": return { provider, ...parse(cloudGrantSchemas.gcp) };
     case "azure": return { provider, ...parse(cloudGrantSchemas.azure) };
     case "aliyun": return { provider, ...parse(cloudGrantSchemas.aliyun) };
+    case "tencent": return { provider, ...parse(cloudGrantSchemas.tencent) };
+    case "hetzner": return { provider, ...parse(cloudGrantSchemas.hetzner) };
   }
 }
 
@@ -66,6 +73,8 @@ async function openSession(options: Options, lease: DeliveryLease, grant: CloudG
     case "gcp": session = await api.gcp?.open(lease, grant, signal); break;
     case "azure": session = await api.azure?.open(lease, grant, signal); break;
     case "aliyun": session = await api.aliyun?.open(lease, grant, signal); break;
+    case "tencent": session = await api.tencent?.open(lease, grant, signal); break;
+    case "hetzner": session = await api.hetzner?.open(lease, grant, signal); break;
   }
   if (!session) throw new CloudError("adapter_unavailable");
   if (session.identity === "root") throw new CloudError("root_credential");
@@ -81,9 +90,11 @@ async function preflight(options: Options, lease: DeliveryLease, grant: CloudGra
   const type = instanceType(lease.cloud);
   const location = await session.location(type);
   if (!location) throw new CloudError("region_unavailable");
-  const quota = await session.quota(type);
-  if (!Number.isFinite(quota.ipv4) || !Number.isFinite(quota.vcpu)
-    || quota.vcpu < cloudSizes[lease.cloud.size].vcpu || quota.ipv4 < 1) throw new CloudError("quota_insufficient");
+  const quota = await session.quota(type, location);
+  if ((!quota && lease.cloud.provider !== "hetzner") || (quota && (
+    !Number.isFinite(quota.ipv4) || !Number.isFinite(quota.vcpu)
+    || quota.vcpu < cloudSizes[lease.cloud.size].vcpu || quota.ipv4 < 1
+  ))) throw new CloudError("quota_insufficient");
   const digest = await options.provisioner.digest(lease.cloud.provider);
   return {
     kind: "plan",
@@ -94,7 +105,8 @@ async function preflight(options: Options, lease: DeliveryLease, grant: CloudGra
 
 export async function rollbackCloud(session: CloudSession, order: string, resources: readonly CloudResource[], signal: AbortSignal,
   wait: (ms: number) => Promise<unknown> = Bun.sleep) {
-  const known = new Map(resources.map(item => [item.id, item]));
+  const key = (item: CloudResource) => item.kind + ":" + item.id;
+  const known = new Map(resources.map(item => [key(item), item]));
   let emptyReads = 0;
   for (let attempt = 0; attempt < 32; attempt++) {
     signal.throwIfAborted();
@@ -106,7 +118,7 @@ export async function rollbackCloud(session: CloudSession, order: string, resour
       emptyReads = 0;
       for (const item of current.sort((a, b) => a.rank - b.rank)) {
         signal.throwIfAborted();
-        known.set(item.id, { id: item.id, kind: item.kind });
+        known.set(key(item), { id: item.id, kind: item.kind });
         try {
           await item.remove();
         } catch (error) {

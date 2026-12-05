@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { CheckpointResult, DeliveryLease, DeliveryState } from "@surreal-ck/shared/delivery-order";
+import { deliveryCloud, type CheckpointResult, type DeliveryLease, type DeliveryState } from "@surreal-ck/shared/delivery-order";
 import { authorization, clouds, fakeCloud, grants, leaseToken, orderId, orderToken, otherOrder, output } from "./fixtures";
 import { ApiError } from "./io";
 import { CloudOrderFiles } from "./local";
@@ -155,6 +155,13 @@ describe("订单控制面和云模块边界", () => {
     expect(root.results).toEqual([{ kind: "failed", code: "root_credential" }]);
     expect(root.events).toEqual([]);
 
+    const tencent = await harness(clouds.tencent);
+    tencent.replaceCredential({ secretId: "FAKE-ROOT-TENCENT-ID", secretKey: "FAKE-ROOT-TENCENT-KEY" });
+    await tencent.run();
+    expect(tencent.results).toEqual([{ kind: "failed", code: "root_credential" }]);
+    expect(tencent.events).toEqual([]);
+    expect(JSON.stringify(tencent.results)).not.toContain("FAKE-ROOT");
+
     const rights = await harness();
     rights.session.permissions = async () => ({ missing: ["ec2:TerminateInstances"], excess: true });
     await rights.run();
@@ -251,4 +258,20 @@ test("仅从正确订单标记固定主机公钥，价目按地域和档位计�
   expect(consoleHostKey("boot\nMAPLAYER_HOST_KEY " + orderId + " " + key + "\r\n", orderId)).toBe(key);
   expect(estimateMonthly({ ...clouds.aws, size: "M" }).minorUnits).toBeGreaterThan(estimateMonthly(clouds.aws).minorUnits);
   expect(estimateMonthly({ ...clouds.aliyun, region: "cn-hangzhou" }).currency).toBe("CNY");
+});
+
+test("腾讯云广州强制已备案域名，香港可直接开通，Hetzner 预检披露项目权限与配额限制", async () => {
+  const mainland = { ...clouds.tencent, region: "ap-guangzhou" };
+  expect(deliveryCloud.safeParse(mainland).success).toBeFalse();
+  expect(deliveryCloud.safeParse({ ...mainland, domain: "app.example.test", icpFiled: false }).success).toBeFalse();
+  const filed = deliveryCloud.parse({ ...mainland, domain: "app.example.test", icpFiled: true });
+  expect(estimateMonthly(filed).currency).toBe("CNY");
+  expect(estimateMonthly(deliveryCloud.parse(clouds.tencent)).currency).toBe("USD");
+
+  const hetzner = await harness(clouds.hetzner);
+  await hetzner.run();
+  expect(hetzner.results.at(-1)).toMatchObject({ kind: "plan", plan: {
+    warnings: ["hetzner_project_token", "hetzner_quota_manual"],
+    monthlyCost: { currency: "EUR" },
+  } });
 });

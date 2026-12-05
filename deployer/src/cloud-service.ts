@@ -9,10 +9,12 @@ import { aliyunAdapter } from "./cloud/aliyun";
 import { awsAdapter } from "./cloud/aws";
 import { azureAdapter } from "./cloud/azure";
 import { gcpAdapter } from "./cloud/gcp";
+import { hetznerAdapter } from "./cloud/hetzner";
 import { sshCloudHost } from "./cloud/host";
 import { cloudIdentity } from "./cloud/identity";
 import { audited, baseEnv, createCloudIO, type CloudIO } from "./cloud/io";
 import { privateDirectory } from "./cloud/local";
+import { tencentAdapter } from "./cloud/tencent";
 import { openTofu } from "./cloud/tofu";
 import { apiFailure, type CloudAdapters } from "./cloud/types";
 import { cloudWorker } from "./cloud/worker";
@@ -47,6 +49,11 @@ function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAda
         AccessKeySecret: env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
         SecurityToken: env.ALIBABA_CLOUD_SECURITY_TOKEN,
       }, publicConfig.aliyun) : undefined,
+    tencent: publicConfig.tencent && env.TENCENTCLOUD_SECRET_ID && env.TENCENTCLOUD_SECRET_KEY
+      ? tencentAdapter(io, {
+        secretId: env.TENCENTCLOUD_SECRET_ID, secretKey: env.TENCENTCLOUD_SECRET_KEY, token: env.TENCENTCLOUD_SECURITY_TOKEN,
+      }, publicConfig.tencent) : undefined,
+    hetzner: publicConfig.hetzner ? hetznerAdapter(io) : undefined,
   };
 }
 

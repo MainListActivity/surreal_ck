@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
+import { providerGuides, type CloudAuthorizationConfig } from "@surreal-ck/shared/delivery-cloud-authorization";
 import {
   DELIVERY_AUTHORIZATION_TERMS, DELIVERY_CONTROL_PATH, DELIVERY_ORDER_API, deliveryBindRequest, deliveryCheckpointRequest,
   deliveryClaimRequest, deliveryConfigureRequest, deliveryConsent, deliveryRecoverRequest, deliveryRenewRequest,
@@ -88,7 +88,11 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
   });
   routes.put(`${DELIVERY_ORDER_API}/:id/cloud`, requireUser(), async (c) => {
     const { cloud } = await body(c, deliveryConfigureRequest);
-    return c.json(view(changed(await store.configure(await owned(c), cloud))));
+    const order = await owned(c);
+    if (providerGuides[cloud.provider].comingSoon && !authorization?.[cloud.provider]) {
+      throw new HttpError(400, "delivery-cloud-unavailable", "该云即将推出，暂未开放自动开通");
+    }
+    return c.json(view(changed(await store.configure(order, cloud))));
   });
   routes.post(`${DELIVERY_ORDER_API}/:id/upload`, requireUser(), async (c) => {
     const order = await owned(c);
