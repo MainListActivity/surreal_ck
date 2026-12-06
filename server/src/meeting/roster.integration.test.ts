@@ -1202,6 +1202,12 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     expect(await verifyClosed.json()).toMatchObject({ error: { code: "meeting_closed" } });
     expect(await (await inspect(lastPass.pass)).json()).toMatchObject({ status: "closed", message: "本场债权人会议已结束，请使用最新场次参会链接" });
     expect(await (await inspect(initial.pass)).json()).toEqual({ status: "revoked", message: "该参会凭证已作废，请使用最新签发的参会凭证" });
+    const closedPass = (await passes(room)).find((item) => item.status === "active" && item.row_id === "test_roster:first")!;
+    expect((await request(room + "/passes/" + encodeURIComponent(closedPass.id), { method: "DELETE" })).status).toBe(204);
+    expect((await (await request(pub + "/session", { cookie: lastSession })).json() as { canReadReceipt?: boolean })
+      .canReadReceipt).toBeUndefined();
+    expect((await receipt(lastSession, poll)).status).toBe(401);
+    expect(await (await inspect(lastPass.pass)).json()).toEqual({ status: "revoked", message: "该参会凭证已作废，请使用最新签发的参会凭证" });
     expect(rooms.size).toBe(0);
 
     const rateRoom = await create();

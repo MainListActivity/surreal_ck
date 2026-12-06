@@ -60,9 +60,10 @@
   let recordsRef = $state<{ persistVotingSettings: () => Promise<void>; syncArchiveAfterClose: () => Promise<void> }>();
   let disposed = false;
 
-  function passStatus(pass: RosterPass) {
+  function passStatus(pass: RosterPass, target: RosterMeeting) {
     if (pass.status === "revoked") return copy.revoked;
     if (pass.lease_state === "kicked") return copy.removed;
+    if (target.status === "closed") return pass.lease_state === "admitted" ? copy.closedReceiptOnly : copy.closedNoEntry;
     if (pass.expires_at && Date.parse(pass.expires_at) <= Date.now()) return copy.expired;
     return copy.valid;
   }
@@ -468,7 +469,7 @@
             disabled={!!issued || busy || (rowIds.length >= 500 && !rowIds.includes(row.id))} /> {row.name || row.id}
             {#if row.identityHint}<span class="identity-badge">{row.identityHint}</span>{/if}</label>
             {#if issued}
-              {@const status = passStatus(issued)}
+              {@const status = passStatus(issued, current)}
               <span>{status === copy.valid ? copy.validPassIssued : copy.passIssued(status)}</span>
             {/if}
           </li>
@@ -582,13 +583,14 @@
     {/key}
     <h3>{copy.meetingPasses}</h3>
     {#if !passes.length}<p>{copy.noPasses}</p>{/if}
+    {#if current.status === "closed" && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}
     <ul>
       {#each passes as item (item.id)}
         {@const lockedUntil = item.locked_until}
         <li>
           <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id}
             {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
-            · {passStatus(item)}
+            · {passStatus(item, current)}
             · {item.opened_at ? copy.verifiedAt(new Date(item.opened_at).toLocaleString()) : copy.notVerified}</span>
           {#if item.failure_count > 0}<span>{copy.failedVerification(item.failure_count)}</span>{/if}
           {#if lockedUntil && Date.parse(lockedUntil) > Date.now()}
@@ -604,6 +606,10 @@
             {#if item.lease_state === "admitted"}
               <button class="danger" disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>{copy.kick}</button>
             {/if}
+          {:else if item.status === "active" && item.lease_state !== "kicked"}
+            <button disabled={busy} onclick={() => void run(async () => {
+              await api.revoke(current.id, item.id); nudgeLiveState();
+            })}>{copy.revoke}</button>
           {/if}
         </li>
       {/each}
