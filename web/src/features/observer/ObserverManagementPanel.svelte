@@ -226,8 +226,7 @@
   {/if}
 
   {#if auditFor}
-    {@const visitor = rows.find(({ token_id }) => token_id === auditFor)?.label}
-    <div class="section-header"><h3>{copy.audit}{visitor ? ` · ${visitor}` : ""}</h3></div>
+    <div class="section-header"><h3>{copy.audit}</h3></div>
     {#if auditLoading}
       <p role="status">{copy.loading}</p>
     {:else if auditError}
@@ -235,12 +234,15 @@
     {:else if audit.length}
       <div class="table-wrap">
         <table aria-label={copy.audit}>
-          <thead><tr><th>{copy.auditTime}</th><th>{copy.auditAction}</th><th>{copy.auditActor}</th></tr></thead>
+          <thead><tr><th>{copy.auditTime}</th><th>{copy.auditAction}</th><th>{copy.auditTokenId}</th><th>{copy.role}</th><th>{copy.auditActor}</th></tr></thead>
           <tbody>
             {#each audit as event}
               <tr>
                 <td><time datetime={event.occurred_at}>{format.datetime(event.occurred_at, OBSERVER_TIME_ZONE)}</time></td>
-                <td>{copy.auditActions[event.action]}</td><td>{event.role ? copy.roles[event.role] : event.actor ?? "—"}</td>
+                <td>{copy.auditActions[event.action]}</td>
+                <td><code>{event.token_id}</code></td>
+                <td>{event.role ? copy.roles[event.role] : "—"}</td>
+                <td>{event.actor ?? "—"}</td>
               </tr>
             {/each}
           </tbody>

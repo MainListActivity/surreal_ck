@@ -24,6 +24,7 @@ import { volcengineAdapter } from "./cloud/volcengine";
 import { cloudWorker } from "./cloud/worker";
 import { createLicenseRenewalWorker, LicenseIssuer } from "./license";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
+import { createDeliveryUpdateGate } from "./update-gate";
 import { upgradeWorker } from "./upgrade";
 
 function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAdapters {
@@ -92,6 +93,7 @@ async function main() {
     baseUrl: config.DELIVERY_CONTROL_URL, token: config.DELIVERY_CONTROL_TOKEN,
     fetch: (input, init) => fetch(input, { ...init, redirect: "error", signal: AbortSignal.timeout(8_000) }),
   });
+  const updateGate = createDeliveryUpdateGate("/opt/surreal-ck-delivery/.update-fence", control.hasActiveLease);
   const io = createCloudIO(event => console.log(JSON.stringify(event)));
   const identity = await cloudIdentity(stateDir, {
     DEPLOYER_MA_HONO_ORIGIN: process.env.DEPLOYER_MA_HONO_ORIGIN,
@@ -107,10 +109,12 @@ async function main() {
   const claim = { preflightOnly: values["preflight-only"] };
   const renewLicense = createLicenseRenewalWorker(stateDir, control);
   if (values.once) {
-    const upgraded = !values["preflight-only"] && await upgrade();
-    if (!upgraded) await run(claim);
-    await vault.sweep(control);
-    if (!claim.preflightOnly) await renewLicense();
+    await updateGate.run(async () => {
+      const upgraded = !values["preflight-only"] && await upgrade();
+      if (!upgraded) await run(claim);
+      await vault.sweep(control);
+      if (!claim.preflightOnly) await renewLicense();
+    }, undefined);
     return;
   }
   const draining = new AbortController();
@@ -137,10 +141,15 @@ async function main() {
     async fetch(request) {
       try {
         if (draining.signal.aborted) return unavailable(request);
-        if (request.method === "GET" && new URL(request.url).pathname === "/health") {
-          return new Response("ok\n", { headers: { "Cache-Control": "no-store" } });
+        if (request.method === "GET") {
+          const path = new URL(request.url).pathname;
+          const headers = { "Cache-Control": "no-store" };
+          if (path === "/health") return new Response("ok\n", { headers });
+          if (path === "/maintenance-ready") {
+            return await updateGate.ready() ? new Response("ready\n", { headers }) : unavailable(request);
+          }
         }
-        return await upload(request);
+        return await updateGate.run(() => upload(request), unavailable(request));
       } catch {
         return unavailable(request);
       }
@@ -151,11 +160,11 @@ async function main() {
   process.on("SIGINT", shutdown);
   try {
     const installLoop = runDeliveryLoop({
-      runStage: (signal, onClaimed) => run(claim, signal, onClaimed),
+      runStage: (signal, onClaimed) => updateGate.run(() => run(claim, signal, onClaimed), false),
       sweep: async signal => {
         await Promise.all([
-          vault.sweep(control, signal),
-          claim.preflightOnly ? undefined : renewLicense().catch(() => {
+          updateGate.run(() => vault.sweep(control, signal), undefined),
+          claim.preflightOnly ? undefined : updateGate.run(renewLicense, undefined).catch(() => {
             console.error("许可证续费处理失败，下轮将重试，请核对订单控制面与签发目录。");
           }),
         ]);
@@ -165,7 +174,7 @@ async function main() {
       onSweepError: () => console.error("交付凭证清理失败，请检查私有目录。"),
     });
     const upgradeLoop = values["preflight-only"] ? undefined : runDeliveryLoop({
-      runStage: (signal, onClaimed) => upgrade(undefined, signal, onClaimed),
+      runStage: (signal, onClaimed) => updateGate.run(() => upgrade(undefined, signal, onClaimed), false),
       sweep: async () => {},
       stop: draining.signal, abortStage: abortStage.signal,
       onStageError: () => console.error("升级租约或订单操作失败，请核对控制面连接和私有升级报告。"),

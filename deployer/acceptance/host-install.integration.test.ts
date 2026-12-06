@@ -60,6 +60,7 @@ test.skipIf(process.env.RUN_DELIVERY_HOST_INSTALL !== "1")("同一套签名发�
     const bin = join(root, "bin");
     const units = join(root, "units");
     const trace = join(root, "trace");
+    const packageLog = join(root, "packages.log");
     await Promise.all([state, bin, units].map(path => mkdir(path, { mode: 0o700 })));
     await writeFile(join(root, "index.html"), "<h1>isolated delivery</h1>\n");
     const webPath = join(root, "web.tar.gz");
@@ -96,27 +97,53 @@ test.skipIf(process.env.RUN_DELIVERY_HOST_INSTALL !== "1")("同一套签名发�
       docker: engine, podman: engine, "docker-compose": engine,
       systemctl: "#!/bin/bash\nprintf 'systemd %s\\n' \"$*\" >> \"$fixture_trace\"\n",
       "firewall-cmd": "#!/bin/bash\ncase \"$*\" in --state) printf 'running\\n';; --get-default-zone) printf 'public\\n';; *--query-port=*) exit 1;; *) printf 'firewalld %s\\n' \"$*\" >> \"$fixture_trace\";; esac\n",
-      curl: "#!/bin/bash\ncase \"$*\" in *--resolve*default-scope*) cat >/dev/null; printf '{\"ac\":\"admin\",\"db\":\"ws_fixture\",\"can_create_workspace\":false}';; *--resolve*/health) printf '{\"status\":\"ok\",\"surrealdb\":\"up\"}';; *--resolve*) cat \"$fixture_state/web/index.html\";; *) exec /usr/bin/curl \"$@\";; esac\n",
+      // 生产脚本会隐藏软件源输出。隔离环境保留真实 DNF 调用的诊断并限制等待。
+      dnf: String.raw`#!/bin/bash
+printf '\n== dnf %s ==\n' "$*" >> "$fixture_package_log"
+result=0
+/usr/bin/timeout --foreground --kill-after=5s 120s /usr/bin/dnf --setopt=timeout=15 --setopt=retries=2 "$@" >> "$fixture_package_log" 2>&1 || result=$?
+printf 'dnf exit=%s\n' "$result" >> "$fixture_package_log"
+exit "$result"
+`,
+      curl: String.raw`#!/bin/bash
+case "$*" in
+  *--resolve*default-scope*) cat >/dev/null; printf '{"ac":"admin","db":"ws_fixture","can_create_workspace":false}' ;;
+  *--resolve*/health) printf '{"status":"ok","surrealdb":"up"}' ;;
+  *--resolve*) cat "$fixture_state/web/index.html" ;;
+  *)
+    printf '\n== 下载公开安装依赖 ==\n' >> "$fixture_package_log"
+    result=0
+    /usr/bin/timeout --foreground --kill-after=5s 60s /usr/bin/curl --connect-timeout 15 --max-time 40 "$@" 2>> "$fixture_package_log" || result=$?
+    printf 'curl exit=%s\n' "$result" >> "$fixture_package_log"
+    exit "$result"
+    ;;
+esac
+`,
     };
     await Promise.all(Object.entries(fakeCommands).map(([name, contents]) => writeFile(join(bin, name), contents, { mode: 0o700 })));
     const environment = {
       PATH: bin + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin", fixture_trace: trace, fixture_state: state,
       fixture_arch: preflight.arch, fixture_image: bundle.release.images.server.configDigest, fixture_pulled: join(root, "pulled"),
+      fixture_package_log: packageLog,
     };
     const base = host!.replace("state=/var/lib/surreal-ck-byoc", shellVars({ state }));
-    const run = async (program: string) => {
-      const child = Bun.spawn(["bash", "--noprofile", "--norc", "-s"], {
+    const run = async (stage: string, budget: string, program: string) => {
+      const child = Bun.spawn(["timeout", "--kill-after=5s", budget, "bash", "--noprofile", "--norc", "-s"], {
         stdin: Buffer.from(program), env: environment, stdout: "pipe", stderr: "pipe",
       });
       const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-      if (code !== 0) throw new Error("主机脚本失败 " + code + " " + stderr.slice(-1500));
+      const rejected = /^SCK_HOST_V1 reject [a-z-]+\n$/u.exec(stdout)?.[0];
+      if (code !== 0 || rejected) {
+        const packages = await readFile(packageLog, "utf8").catch(() => "");
+        throw new Error(`${stage} 失败（退出码 ${code}）\n${rejected ?? ""}${stderr.slice(-1500)}\n${packages.slice(-3000)}`);
+      }
       return stdout;
     };
-    const prepareHost = () => run([hostPrelude(deployment, runtime), base, platform, prepare].join("\n"));
-    const installHost = () => run([base, platform, installPrelude(deployment, runtime, containerRuntime!),
+    const prepareHost = (budget: string) => run("准备主机", budget, [hostPrelude(deployment, runtime), base, platform, prepare].join("\n"));
+    const installHost = () => run("安装与验收", "45s", [base, platform, installPrelude(deployment, runtime, containerRuntime!),
       containerRuntime!.replace("/usr/libexec/docker/cli-plugins/docker-compose", join(bin, "docker-compose")),
       common, install!.replace("/etc/systemd/system/", units + "/")].join("\n"));
-    expect(await prepareHost()).toBe("SCK_HOST_V1 prepared\n");
+    expect(await prepareHost("390s")).toBe("SCK_HOST_V1 prepared\n");
     await Bun.write(join(state, "artifacts", "web.tar.gz"), Bun.file(webPath));
     expect(await installHost()).toBe("SCK_INSTALL_V1 healthy\n");
     const receipt = await readFile(trace, "utf8");
@@ -139,13 +166,13 @@ test.skipIf(process.env.RUN_DELIVERY_HOST_INSTALL !== "1")("同一套签名发�
         ...["sck-pull-upgrade-apply.socket", "sck-pull-upgrade-apply@.service", "sck-pull-upgrade.service", "sck-pull-upgrade.target"]
           .map(name => join(import.meta.dir, "..", "systemd", name))], { stderr: "pipe" });
       expect(verifier.exitCode, verifier.stderr.toString()).toBe(0);
-      expect(Bun.spawnSync(["rpm", "-q", "podman", "firewalld", "age", "rclone", "container-selinux"]).success).toBeTrue();
+      expect(Bun.spawnSync(["rpm", "-q", "podman", "firewalld", "age", "rclone", "container-selinux", "diffutils"]).success).toBeTrue();
     }
     const files = (await readdir(state)).filter(name => /^(compose\.json|db-password|hook-secret|platform-key|server-secrets\.env|installed)$/u.test(name));
     const checksum = async () => Promise.all(files.map(async name => sha256(await readFile(join(state, name)))));
     const installed = await checksum();
     expect(files).toHaveLength(6);
-    expect(await prepareHost()).toBe("SCK_HOST_V1 installed\n");
+    expect(await prepareHost("15s")).toBe("SCK_HOST_V1 installed\n");
     expect(await installHost()).toBe("SCK_INSTALL_V1 healthy\n");
     expect(await checksum()).toEqual(installed);
     expect(await readFile(trace, "utf8")).toBe(receipt);
