@@ -47,7 +47,7 @@ import {
   OPEN_FAILURE_MESSAGE,
   SESSION_TTL_MS,
 } from "./constants";
-import { decodeSessionCookie, encodeSessionCookie, generateToken, hashToken } from "./crypto";
+import { decodePortalSession, encodePortalSession, generateToken, hashToken } from "./crypto";
 import {
   buildClaimsAttachmentKey,
   createAttachmentStorage,
@@ -625,7 +625,7 @@ export class ClaimsPortalService {
     tokenPlaintext: string;
     name: string;
     identityCode: string;
-  }): Promise<{ cookieValue: string; rosterId: string; tokenId: string; exp: number }> {
+  }): Promise<{ sessionToken: string; rosterId: string; tokenId: string; exp: number }> {
     const pepper = requirePepper(this.getPepper);
     const now = this.now();
     const db = await this.getSession(input.workspaceDb);
@@ -718,14 +718,14 @@ export class ClaimsPortalService {
     }
 
     const exp = now + SESSION_TTL_MS;
-    const cookieValue = encodeSessionCookie({
+    const sessionToken = encodePortalSession({
       slug: input.slug,
       tokenId,
       rosterId,
       exp,
       pepper,
     });
-    return { cookieValue, rosterId, tokenId, exp };
+    return { sessionToken, rosterId, tokenId, exp };
   }
 
   /** 供限速单测直接推进失败计数。 */
@@ -776,17 +776,16 @@ export class ClaimsPortalService {
   }
 
   verifyPortalSession(input: {
-    cookieRaw: string | undefined;
+    sessionToken: string | undefined;
     slug: string;
-    tokenPlaintext: string;
-  }): { tokenId: string; rosterId: string } {
+  }): { tokenId: string; rosterId: string; exp: number } {
     const pepper = requirePepper(this.getPepper);
-    const session = input.cookieRaw ? decodeSessionCookie(input.cookieRaw, pepper) : null;
+    const session = input.sessionToken ? decodePortalSession(input.sessionToken, pepper) : null;
     if (!session || session.exp <= this.now() || session.slug !== input.slug) {
       throw invalidPortalSession();
     }
-    // cookie 存 tokenId；与 URL token 的一致性在 assertTokenMatchesSession 中校验。
-    return { tokenId: session.tokenId, rosterId: session.rosterId };
+    // 会话里的 tokenId 与 URL 令牌在 assertTokenMatchesSession 中核对。
+    return { tokenId: session.tokenId, rosterId: session.rosterId, exp: session.exp };
   }
 
   async assertTokenMatchesSession(input: {

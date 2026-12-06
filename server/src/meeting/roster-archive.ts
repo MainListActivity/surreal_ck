@@ -201,17 +201,40 @@ export async function archiveMeeting(
       rosterVotingSettingsSchema.safeParse(response.body.votingSettings).data,
     );
   }
-  const votes = pollResults.flatMap((poll) => poll.results.map((result) => ({
-    id: new RecordId(targets.vote.table_name, "meeting_" + recordDigest(meetingId, poll.id, result.key)),
-    values: { poll_id: poll.id, title: poll.title, version: poll.version,
-      option: result.key, label: result.label, count: result.count, weight: result.weight,
-      legal_result: voting?.evaluations.get(poll.id)?.approveKey === result.key
-        ? JSON.stringify(voting.evaluations.get(poll.id)) : undefined,
-      ballots: JSON.stringify([...(ballotsByPoll.get(poll.id) ?? [])].flatMap(([subject, revisions]) =>
-        revisions.at(-1)?.choice === result.key ? [{
-          subject, revisions: revisions.map(exportBallot), reorgGroups: voting?.groupsBySubject.get(subject),
-        }] : [])) },
-  })));
+  const votes = pollResults.flatMap((poll) => {
+    const evaluatedPoll = voting?.evaluations.get(poll.id);
+    const ballotAnnotations = evaluatedPoll && evaluatedPoll.threshold !== "reorganization_grouped"
+      ? evaluatedPoll.ballotAnnotations
+      : undefined;
+    return poll.results.map((result) => {
+      const evaluatedOption = evaluatedPoll?.results.find(({ key }) => key === result.key);
+      return {
+        id: new RecordId(targets.vote.table_name, "meeting_" + recordDigest(meetingId, poll.id, result.key)),
+        values: {
+          poll_id: poll.id,
+          title: poll.title,
+          version: poll.version,
+          option: result.key,
+          label: result.label,
+          count: evaluatedOption?.count ?? result.count,
+          weight: evaluatedOption?.weight ?? result.weight,
+          legal_result: evaluatedPoll?.approveKey === result.key
+            ? JSON.stringify(evaluatedPoll)
+            : undefined,
+          ballots: JSON.stringify([...(ballotsByPoll.get(poll.id) ?? [])].flatMap(([subject, revisions]) => {
+            if (revisions.at(-1)?.choice !== result.key) return [];
+            const annotation = ballotAnnotations?.[subject];
+            return [{
+              subject,
+              revisions: revisions.map(exportBallot),
+              reorgGroups: voting?.groupsBySubject.get(subject),
+              ...(annotation ? { votingStatus: annotation } : {}),
+            }];
+          })),
+        },
+      };
+    });
+  });
 
   let ballotEntries: Array<{ id: RecordId; values: Record<string, unknown> }> = [];
   if (targets.ballot) {
@@ -225,20 +248,29 @@ export async function archiveMeeting(
     const pollById = new Map(pollResults.map((poll) => [poll.id, poll]));
     const ballotTable = targets.ballot.table_name;
     ballotEntries = ballots.map((ballot) => {
-      const poll = pollById.get(String(ballot.poll));
+      const pollId = String(ballot.poll);
+      const poll = pollById.get(pollId);
       const subjectKey = String(ballot.subject);
       const passId = passBySubject.get(subjectKey) ?? "";
-      const optionLabel = poll?.results.find(({ key }) => key === ballot.choice)?.label ?? ballot.choice;
+      const rawOptionLabel = poll?.results.find(({ key }) => key === ballot.choice)?.label ?? ballot.choice;
+      const evaluatedPoll = voting?.evaluations.get(pollId);
+      const annotation = evaluatedPoll && evaluatedPoll.threshold !== "reorganization_grouped"
+        ? evaluatedPoll.ballotAnnotations?.[subjectKey]
+        : undefined;
+      const optionLabel = annotation?.ineligibleReason
+        ? `${rawOptionLabel}（${annotation.ineligibleReason}）`
+        : rawOptionLabel;
+      const weight = annotation ? annotation.effectiveWeight : Number(jsonify(ballot.weight));
       return {
         id: new RecordId(ballotTable, "meeting_" + recordDigest(meetingId, String(ballot.id))),
         values: {
           meeting_id: meetingId,
-          poll_id: String(ballot.poll),
+          poll_id: pollId,
           poll_title: poll?.title ?? "",
           attendee_name: ballot.name,
           identity_hint: formatIdentityHint(checkValuesBySubject?.get(subjectKey), passId),
           option_label: optionLabel,
-          weight: Number(jsonify(ballot.weight)),
+          weight,
           voted_at: ballot.at,
           is_final: headIds.has(String(ballot.id)),
         },

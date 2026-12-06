@@ -1,6 +1,7 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import { stableSha256 } from "../quota/canonical";
 import type { EntitlementDraft } from "../product-entitlement/resolve";
+import { hostedMonthlyWindow, isHostedProductPlan } from "../product-entitlement/hosted-cycle";
 import { isRetryableTxnError, type Queryable } from "./service";
 
 /**
@@ -70,6 +71,7 @@ export type PlanCycleDirective = Readonly<{
   eventKey: string;
   eventEffectiveAt: string;
   label: string;
+  hostedMonthly?: boolean;
   trialConversion?: Readonly<{ sourceId: string; at: string; eventKey: string }>;
 }>;
 
@@ -85,12 +87,13 @@ export type PlanCycleSyncOutcome = Readonly<{
 type DraftFacts = Pick<
   EntitlementDraft,
   "baseSourceKind" | "baseSourceId" | "effectiveFrom" | "effectiveUntil" | "productPlanName" | "features"
->;
+> & Partial<Pick<EntitlementDraft, "productPlanKey">>;
 
 /** 订阅级付费周期身份（来自 SubscriptionFact，见 store.activeItem）。 */
 export type CycleIdentity = Readonly<{
   cycleFrom: string | null;
   cycleUntil: string | null;
+  seatQuantity?: number;
 }>;
 
 /** 已确认商业事件身份（当前订阅项）：事件键 + 折算生效时间。 */
@@ -112,28 +115,42 @@ export function planCycleDirective(
   draft: DraftFacts,
   cycle: CycleIdentity | null,
   event: CycleEventIdentity | null,
+  now = new Date(),
 ): PlanCycleDirective | null {
   if (!workspaceDb) return null;
   if (draft.baseSourceKind === "none") return null;
   if (!draft.baseSourceId) return null;
   if (!event || !event.key || !event.effectiveAt) return null;
-  const periodFrom = cycle?.cycleFrom ?? draft.effectiveFrom;
-  const periodUntil = cycle?.cycleUntil ?? draft.effectiveUntil;
+  let periodFrom = cycle?.cycleFrom ?? draft.effectiveFrom;
+  let periodUntil = cycle?.cycleUntil ?? draft.effectiveUntil;
   if (!periodFrom || !periodUntil) return null;
   const feature = draft.features.find((item) => item.key === AI_CYCLE_ALLOWANCE_FEATURE_KEY);
   if (!feature || !feature.enabled || feature.limit === null || feature.limit <= 0) return null;
+  let allowance = feature.limit;
+  const hostedMonthly = isHostedProductPlan(draft.productPlanKey);
+  if (hostedMonthly) {
+    const seats = cycle?.seatQuantity;
+    if (!seats || !Number.isSafeInteger(seats) || seats < 1) return null;
+    const window = hostedMonthlyWindow(periodFrom, periodUntil, now);
+    if (!window) return null;
+    periodFrom = window.from;
+    periodUntil = window.until;
+    allowance *= seats;
+    if (!Number.isSafeInteger(allowance)) return null;
+  }
   return Object.freeze({
     workspaceDb,
     usable: true,
     baseSourceKind: draft.baseSourceKind,
     baseSourceId: draft.baseSourceId,
     periodKey: `${draft.baseSourceKind}:${draft.baseSourceId}:${periodFrom}`,
-    cycleAllowance: feature.limit,
+    cycleAllowance: allowance,
     expiresAt: periodUntil,
     periodStart: periodFrom,
     eventKey: event.key,
     eventEffectiveAt: event.effectiveAt,
     label: `${draft.productPlanName ?? "套餐"}周期 AI 额度`,
+    ...(hostedMonthly ? { hostedMonthly } : {}),
     trialConversion: draft.baseSourceKind === "subscription" ? event.trialConversion : undefined,
   });
 }

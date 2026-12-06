@@ -5,7 +5,7 @@ import type { AppBindings } from "../hono-types";
 import { createPublicProtection } from "../public-entry/protection";
 import { handleError } from "../middleware/error";
 import { ClaimsPortalService, type ClaimsQueryable } from "../claims-portal/service";
-import { MAX_ATTACHMENT_BYTES, SESSION_COOKIE_NAME } from "../claims-portal/constants";
+import { MAX_ATTACHMENT_BYTES } from "../claims-portal/constants";
 import { HttpError } from "../http-error";
 import { createClaimsPortalRoutes } from "./claims-portal";
 import { hashToken } from "../claims-portal/crypto";
@@ -275,6 +275,14 @@ function makeApp(options?: {
   return { app, store, service, memoryStorage };
 }
 
+async function portalAuthorization(response: Response): Promise<string> {
+  expect(response.status).toBe(200);
+  expect(response.headers.get("set-cookie")).toBeNull();
+  const { sessionToken } = await response.json() as { sessionToken: string };
+  expect(sessionToken).toBeTruthy();
+  return `Bearer ${sessionToken}`;
+}
+
 async function openAttachmentUpload(app: Hono<AppBindings>) {
   const mint = await app.request("/api/workspaces/case-a/claims-portal/tokens", {
     method: "POST",
@@ -289,8 +297,8 @@ async function openAttachmentUpload(app: Hono<AppBindings>) {
     body: JSON.stringify({ name: "张三", identityCode: "ID-001" }),
   });
   expect(open.status).toBe(200);
-  const cookie = open.headers.get("set-cookie")!.split(";")[0]!;
-  return { path: `/api/claims-portal/case-a/${tokenPlaintext}/attachments`, cookie };
+  const authorization = await portalAuthorization(open);
+  return { path: `/api/claims-portal/case-a/${tokenPlaintext}/attachments`, authorization };
 }
 
 function jsonAttachment(bytes: Uint8Array): string {
@@ -359,8 +367,7 @@ describe("claims-portal routes", () => {
       },
     );
     expect(open.status).toBe(200);
-    const cookie = open.headers.get("set-cookie") ?? "";
-    expect(cookie).toContain(SESSION_COOKIE_NAME);
+    const authorization = await portalAuthorization(open);
 
     const upload = await app.request(
       `/api/claims-portal/case-a/${minted.tokenPlaintext}/attachments`,
@@ -368,7 +375,7 @@ describe("claims-portal routes", () => {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie: cookie.split(";")[0]!,
+          authorization,
         },
         body: JSON.stringify({
           attachmentType: "contract",
@@ -382,8 +389,9 @@ describe("claims-portal routes", () => {
     expect((await upload.json()).error.code).toBe("attachment-storage-not-configured");
   });
 
-  test("管理人 list tokens 不含明文；公开 open 成功后可读草稿", async () => {
-    const { app, store } = makeApp();
+  test("管理人列表不含链接明文；Bearer 可恢复原会话且到期即拒绝", async () => {
+    let now = Date.parse("2026-12-05T00:00:00Z");
+    const { app, store } = makeApp({ now: () => now });
     const mint = await app.request("/api/workspaces/case-a/claims-portal/tokens", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -406,18 +414,21 @@ describe("claims-portal routes", () => {
         body: JSON.stringify({ name: "张三", identityCode: "ID-001" }),
       },
     );
-    const cookie = (open.headers.get("set-cookie") ?? "").split(";")[0]!;
-
-    const get = await app.request(
-      `/api/claims-portal/case-a/${minted.tokenPlaintext}/submission`,
-      { headers: { cookie } },
-    );
+    const { exp, sessionToken } = await open.clone().json() as { exp: number; sessionToken: string };
+    const authorization = await portalAuthorization(open);
+    const path = `/api/claims-portal/case-a/${minted.tokenPlaintext}/submission`;
+    expect((await app.request(path, { headers: { cookie: `claims_portal_sess=${sessionToken}` } })).status).toBe(401);
+    now = exp - 1;
+    const get = await app.request(path, { headers: { authorization } });
     expect(get.status).toBe(200);
-    const body = await get.json();
-    expect(body.submission.status).toBe("draft");
+    expect(await get.json()).toMatchObject({ exp, submission: { status: "draft" } });
+    now = exp;
+    const expired = await app.request(path, { headers: { authorization } });
+    expect(expired.status).toBe(401);
+    expect(await expired.json()).toMatchObject({ error: { code: "claims-session-invalid" } });
   });
 
-  test("换发后旧 cookie 下一次请求失败，无法靠打开接口区分作废或不存在的令牌", async () => {
+  test("换发后旧会话下一次请求失败，无法靠打开接口区分作废或不存在的令牌", async () => {
     const { app } = makeApp();
     const mint = async () => {
       const response = await app.request("/api/workspaces/case-a/claims-portal/tokens", {
@@ -438,8 +449,8 @@ describe("claims-portal routes", () => {
     const oldUrl = await mint();
     const opened = await open(oldUrl);
     expect(opened.status).toBe(200);
-    const cookie = opened.headers.get("set-cookie")!.split(";")[0]!;
-    const read = () => app.request(`${oldUrl}/submission`, { headers: { cookie } });
+    const authorization = await portalAuthorization(opened);
+    const read = () => app.request(`${oldUrl}/submission`, { headers: { authorization } });
     expect((await read()).status).toBe(200);
 
     const newUrl = await mint();
@@ -477,7 +488,7 @@ describe("claims-portal routes", () => {
         body: JSON.stringify({ name: "张三", identityCode: "ID-001" }),
       },
     );
-    const cookie = (open.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const authorization = await portalAuthorization(open);
     store.submissions[0]!.manager_note = "内部：勿回发给债权人";
     store.supplements.push({
       id: "claim_supplement:mgr1",
@@ -492,7 +503,7 @@ describe("claims-portal routes", () => {
       `/api/claims-portal/case-a/${minted.tokenPlaintext}/submission/supplement`,
       {
         method: "POST",
-        headers: { "content-type": "application/json", cookie },
+        headers: { "content-type": "application/json", authorization },
         body: JSON.stringify({ body: "流水已补传附件" }),
       },
     );
@@ -504,7 +515,7 @@ describe("claims-portal routes", () => {
 
     const get = await app.request(
       `/api/claims-portal/case-a/${minted.tokenPlaintext}/submission`,
-      { headers: { cookie } },
+      { headers: { authorization } },
     );
     const body = await get.json();
     expect(body.supplements).toHaveLength(2);
@@ -568,7 +579,7 @@ describe("claims-portal routes", () => {
         body: JSON.stringify({ name: "张三", identityCode: "ID-001" }),
       },
     );
-    const cookie = (open.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const authorization = await portalAuthorization(open);
     const fileName = "采购合同.pdf";
     const pdfBytes = new TextEncoder().encode("%PDF-1.4 mock");
     const upload = await app.request(
@@ -577,7 +588,7 @@ describe("claims-portal routes", () => {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          cookie,
+          authorization,
         },
         body: JSON.stringify({
           attachmentType: "contract",
@@ -600,7 +611,7 @@ describe("claims-portal routes", () => {
     submission.manager_note = "只供管理人留存的笔记";
     const listed = await app.request(
       `/api/claims-portal/case-a/${minted.tokenPlaintext}/submission`,
-      { headers: { cookie } },
+      { headers: { authorization } },
     );
     expect(listed.status).toBe(200);
     const listedBody = await listed.json();
@@ -622,7 +633,7 @@ describe("claims-portal routes", () => {
 
   test.each(["multipart", "base64"] as const)("%s 文件 20 MiB 可上传，超出一个字节返回 413", async (format) => {
     const { app, store, memoryStorage } = makeApp({ attachmentConfigured: true });
-    const { path, cookie } = await openAttachmentUpload(app);
+    const { path, authorization } = await openAttachmentUpload(app);
     let declaredBytes = 0;
     const server = Bun.serve({
       port: 0,
@@ -635,7 +646,7 @@ describe("claims-portal routes", () => {
     try {
       for (const size of [MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_BYTES + 1]) {
         const bytes = new Uint8Array(size);
-        const headers = new Headers({ cookie });
+        const headers = new Headers({ authorization });
         let body: FormData | string;
         if (format === "multipart") {
           const form = new FormData();
@@ -669,10 +680,10 @@ describe("claims-portal routes", () => {
       attachmentConfigured: true,
       checkDiskSpace: async () => { probes++; return 0; },
     });
-    const { path, cookie } = await openAttachmentUpload(app);
+    const { path, authorization } = await openAttachmentUpload(app);
     const res = await app.request(path, {
       method: "POST",
-      headers: { cookie, "content-type": "application/json", "content-length": String(2 * MAX_ATTACHMENT_BYTES) },
+      headers: { authorization, "content-type": "application/json", "content-length": String(2 * MAX_ATTACHMENT_BYTES) },
       body: "invalid json",
     });
     expect(res.status).toBe(413);
@@ -688,10 +699,10 @@ describe("claims-portal routes", () => {
       attachmentConfigured: true,
       checkDiskSpace: async () => ++probes === failingProbe ? 0 : Number.MAX_SAFE_INTEGER,
     });
-    const { path, cookie } = await openAttachmentUpload(app);
+    const { path, authorization } = await openAttachmentUpload(app);
     const res = await app.request(path, {
       method: "POST",
-      headers: { cookie, "content-type": "application/json" },
+      headers: { authorization, "content-type": "application/json" },
       body: jsonAttachment(new Uint8Array(16)),
     });
     expect(res.status).toBe(507);
@@ -706,8 +717,8 @@ describe("claims-portal routes", () => {
       attachmentConfigured: true,
       checkDiskSpace: async () => { throw new Error("mock-private-probe-details"); },
     });
-    const { path, cookie } = await openAttachmentUpload(app);
-    const res = await app.request(path, { method: "POST", headers: { cookie }, body: "invalid json" });
+    const { path, authorization } = await openAttachmentUpload(app);
+    const res = await app.request(path, { method: "POST", headers: { authorization }, body: "invalid json" });
     expect(res.status).toBe(503);
     const body = await res.json();
     expect(body.error.code).toBe("upload-storage-check-failed");
@@ -720,10 +731,10 @@ describe("claims-portal routes", () => {
       attachmentConfigured: true,
       putObjectError: new HttpError(507, "attachment-storage-full", "附件存储空间不足，请稍后重试"),
     });
-    const { path, cookie } = await openAttachmentUpload(app);
+    const { path, authorization } = await openAttachmentUpload(app);
     const res = await app.request(path, {
       method: "POST",
-      headers: { cookie, "content-type": "application/json" },
+      headers: { authorization, "content-type": "application/json" },
       body: jsonAttachment(new Uint8Array(16)),
     });
     expect(res.status).toBe(507);

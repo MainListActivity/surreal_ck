@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { CLAIM_NATURE_LABELS, CLAIM_PROGRESS_EVENT_LABELS, isClaimNature } from "@surreal-ck/shared/claims-portal";
 import { compile } from "svelte/compiler";
+import { claimsPortalCaseZh } from "../lib/i18n/claims-portal-case.zh";
+import { claimsPortalZh } from "../lib/i18n/claims-portal.zh";
 
 const read = (path: string) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
 const screen = read("./ClaimsPortalScreen.svelte");
@@ -11,9 +13,10 @@ const compact = (source: string) => source.replace(/\s+/g, " ");
 
 describe("外部债权人门户填报", () => {
   test("明细字段、汇总、草稿反馈和追加申报入口齐全", () => {
-    for (const text of ["+ 添加一笔债权", "债权性质", "总申报本金", "固定利息合计", "担保或优先权主张", "追加/修改申报明细", "重新提交申报", "草稿已保存 ·"]) {
-      expect(screen).toContain(text);
+    for (const key of ["addItem", "claimNature", "totalPrincipal", "totalFixedInterest", "priorityClaim", "amend", "resubmit"]) {
+      expect(screen).toContain(`portalCopy.${key}`);
     }
+    expect(claimsPortalZh.draftSaved).toBe("草稿已保存 · ");
     expect(screen).toContain('let rateAnnual = $state<number>();');
     expect(screen).toContain('canAmendClaim(submission?.status, progress.stage)');
   });
@@ -29,60 +32,64 @@ describe("外部债权人门户填报", () => {
   });
 
   test("纯利息或违约金明细可留空本金，日期格式用实例说明", () => {
-    expect(screen).toContain("纯利息或违约金项可填 0 或留空");
+    expect(screen).toContain("portalCopy.principalLabel(money.unit)");
+    expect(claimsPortalZh.principalLabel("元")).toContain("纯利息或违约金项可填 0 或留空");
     expect(screen).toMatch(/bind:value=\{item\.principal\}\s*\/>/);
     expect(screen).not.toContain("YYYY-MM-DD");
   });
 
   test("提交成功后展示与 PDF 相同的申报回执编号", () => {
     expect(screen).toContain("claimReceiptNo(submission?.id)");
-    expect(screen).toContain("申报回执编号 <code>{receiptNo}</code>");
+    expect(screen).toContain("{portalCopy.receiptNumber} <code>{receiptNo}</code>");
+    expect(screen).toContain('fetchPortal("/submission.pdf"');
     expect(screen).not.toContain("claim-record.pdf");
   });
 
   test("提交和追加编辑共用保存草稿入口，进度展示首次提交与最近更新时间", () => {
     const source = compact(screen);
-    expect(source).toMatch(/<button [^>]*onclick=\{cancelEdit\}>取消修改<\/button> \{\/if\} <button [^>]*onclick=\{\(\) => void saveDraft\(\)\}>保存草稿<\/button>/);
-    expect(source).toContain("草稿已保存到当前标签页");
-    const progress = source.match(/aria-label="申报进度".*?<\/section>/)?.[0];
-    expect(progress).toContain('首次提交时间</dt><dd><time datetime={submission.submittedAt}');
-    expect(progress).toContain('最近更新时间</dt><dd><time datetime={submission.updatedAt}');
-    expect(progress).toContain('{CLAIM_PROGRESS_EVENT_LABELS[event.stage]} · {event.actor} · <time datetime={event.createdAt}>');
+    expect(source).toContain('onclick={cancelEdit}>{portalCopy.cancelAmend}</button>');
+    expect(source).toContain('onclick={() => void saveDraft()}>{portalCopy.saveDraft}</button>');
+    expect(claimsPortalZh.savedInTab).toContain("草稿已保存到当前标签页");
+    const progress = source.match(/aria-label="\{portalCopy\.progress\}".*?<\/section>/)?.[0];
+    expect(progress).toContain('{portalCopy.firstSubmitted}</dt><dd><time datetime={submission.submittedAt}');
+    expect(progress).toContain('{portalCopy.lastUpdated}</dt><dd><time datetime={submission.updatedAt}');
+    expect(progress).toContain('{labels.event[event.stage]} · {labels.roles[claimProgressActorKey(event.actor)]} · <time datetime={event.createdAt}>');
     expect(CLAIM_PROGRESS_EVENT_LABELS.creditor_reply).toBe("补正回复");
   });
 
   test("申报附件与补正附件使用相同的格式和中文分类", () => {
     expect(screen).toContain(".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv,.txt,text/plain");
-    expect(screen).toContain("单文件最大 20MB");
+    expect(claimsPortalZh.attachmentFormats).toContain("单文件最大 20MB");
     expect(screen).toContain("accept={attachmentAccept}");
     expect(screen).toContain("{@render attachmentPicker(attachmentType)}");
     expect(screen).toContain("{@render attachmentPicker(replyAttachmentType, true)}");
-    expect(screen).toContain("选中文件后自动上传");
-    expect(screen).toContain('CLAIM_ATTACHMENT_LABELS[item.attachmentType ?? "other"]');
+    expect(screen).toContain("portalCopy.uploadHint");
+    expect(screen).toContain('labels.attachment[item.attachmentType ?? "other"]');
     expect(screen).toContain('form.set("attachmentType", type)');
   });
 
   test("open → form：会话成功后不再重置已卸载的 open widget，write widget 独立绑定 writeToken/resetWrite", () => {
     const source = compact(screen);
-    expect(source).toContain('rechecking = false; phase = "form";');
-    expect(source).toContain('finally { if (phase === "open") resetTurnstile(); busy = false; }');
+    expect(source).toContain('rechecking = false; sessionRejected = false; phase = "form";');
+    expect(source).toContain('if (phase === "open" && !sessionToken) resetTurnstile();');
     expect(source).toContain("bind:token={turnstileToken} bind:reset={resetTurnstile}");
     expect(source).toContain("bind:token={writeToken} bind:reset={resetWrite}");
-    expect(source).toContain('请完成安全验证后提交申报、异议或收款账户。');
+    expect(source).toContain("{portalCopy.securityHint}");
   });
 
   test("根据案名设置标题、标示会话有效期并展示劣后债权选项", () => {
     expect(screen).toContain("announcement?.case_name || workspaceName");
-    expect(screen).toContain("债权申报 - 吉吉</title>");
-    expect(screen).toContain("本次会话有效至");
-    expect(screen).toContain("Object.entries(CLAIM_NATURE_LABELS)");
+    expect(screen).toContain("{portalCopy.documentTitle}</title>");
+    expect(screen).toContain("{portalCopy.validUntil}");
+    expect(screen).toContain("Object.entries(labels.nature)");
     expect(CLAIM_NATURE_LABELS.subordinated).toBe("劣后债权");
     expect(isClaimNature("subordinated")).toBe(true);
   });
 
   test("PublicTurnstile 失败时展示中文错误与重试按钮，卸载时清空 token 与 reset", () => {
     const source = compact(turnstile);
-    expect(source).toContain('{#if error} <p role="alert">{error}</p> <button type="button" class="secondary" onclick={() => handle?.retry()}>重试</button>');
+    expect(source).toContain('<p role="alert">{copy.error ?? error}</p> <button type="button" class="secondary" onclick={() => handle?.retry()}>{copy.retry}</button>');
+    expect(claimsPortalZh.turnstileRetry).toBe("重试");
     expect(source).toContain('widget.remove(); if (handle === widget) handle = undefined; reset = () => {}; token = "";');
   });
 
@@ -108,11 +115,11 @@ describe("外部债权人门户填报", () => {
       expect(compiled.js.code).not.toContain("[0-9]12");
     }
 
-    expect(casePanel).toContain("未登记收款账户的，后续分配款将依法提存");
-    expect(casePanel).toContain('title="请输入 5 至 32 位数字银行账号"');
+    expect(claimsPortalCaseZh.unregisteredPayout).toContain("未登记收款账户的，后续分配款将依法提存");
+    expect(casePanel).toContain('title="{portalCaseCopy.accountHint}"');
     expect(casePanel).toContain("details:not([open]) > .content { display: none; }");
     expect(bankruptcyPanel).toContain(".case:not([open]) > .content { display: none; }");
-    expect(screen).toContain('placeholder="请输入统一社会信用代码或身份证号码"');
+    expect(screen).toContain('placeholder="{portalCopy.identityPlaceholder}"');
     expect(importDialog).toContain("onupdated?.()");
     expect(workbench).toContain('<ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++}');
     expect(reconcileDialog).toContain("formatClaimPrioritySummary(item)");
@@ -122,28 +129,28 @@ describe("外部债权人门户填报", () => {
     const source = compact(screen);
     expect(source).toContain('fetch(portalUrl("/status")');
     expect(source).toContain('activeStatus?.caseName || caseRecordName');
-    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if checkingStatus\}[^]*?\{:else\} <section class="card" aria-label="核验身份">/u);
-    expect(source).toContain('placeholder="请输入债权人全称或姓名"');
+    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if checkingStatus \|\| \(sessionToken && busy\)\}[^]*?\{:else if restoreFailed\}[^]*?\{:else\} <section class="card" aria-label="\{portalCopy\.verify\}">/u);
+    expect(source).toContain('placeholder="{portalCopy.namePlaceholder}"');
     expect(source).toContain('setInterval(() => { now = Date.now(); }, 15_000)');
-    expect(source).toContain("当前核验会话已到期，请点击重新核验后再保存或提交");
-    expect(source).toContain("已录入的未提交草稿仍保留在当前页面");
+    expect(source).toContain("{portalCopy.sessionReverify}");
+    expect(source).toContain("{portalCopy.preservedDraft}");
     expect(source).toContain('!rechecking || draftId !== submission?.id');
   });
 
   test("逐笔计息参与草稿与追加修改回显，第 56 条勾选后方可正式提交", () => {
     const source = compact(screen);
-    expect(source).toContain("逐笔计息（选填）");
+    expect(source).toContain("{portalCopy.itemInterestOptions}");
     for (const field of ["interest_start", "interest_end", "annual_rate", "rate_segments"]) {
       expect(source).toContain(`${field}: item?.${field}`);
       expect(source).toContain(`${field}: item.${field}`);
     }
-    expect(source).toContain("《企业破产法》第 56 条逾期补充申报事前告知");
+    expect(source).toContain("{portalCopy.lateNotice}");
     expect(source).toContain('type="checkbox" required bind:checked={lateSupplementAcknowledged}');
     expect(source).toContain('JSON.stringify({ ...payload, lateSupplementAcknowledged })');
-    expect(source).toContain('逾期补充申报（第 56 条） · 审查费状态：');
+    expect(source).toContain("{portalCopy.lateFeeStatus}");
     const panel = read("../components/ClaimsPortalCasePanel.svelte");
-    expect(panel).toContain("债权转让溯源记录");
-    expect(panel).toContain("逾期审查费状态");
+    expect(panel).toContain("{portalCaseCopy.transferTrail}");
+    expect(panel).toContain("{portalCaseCopy.lateFee}");
     expect(panel).toContain("objection.receiptNo ?? claimObjectionReceiptNo(objection.id)");
   });
 });

@@ -1,17 +1,24 @@
+import { ballotChoiceText, rosterIdentityHintText } from "../i18n/meeting";
 import { meetingZh } from "../i18n/meeting.zh";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import {
-  MAX_VOTING_ROSTER, ROSTER_REORG_SUMMARY_FIELD, rosterVotingSettingsSchema,
-  type CaseClaimDecisionInput, type CaseClaimItemInput, type RosterCaseClaimRecord,
+  assembleCaseClaims, MAX_VOTING_ROSTER, ROSTER_REORG_SUMMARY_FIELD, rosterVotingSettingsSchema,
+  type CaseClaimDecisionRow, type CaseClaimSubmissionRow, type RosterCaseClaimRecord,
   type RosterVotingRow, type RosterVotingSettings, type RosterVotingSource,
 } from "@surreal-ck/shared/roster-meeting-voting";
+import type { BallotVotingAnnotation, PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { toRecordId } from "../record-id";
 import type { SurrealConn } from "../surreal";
 import type { RosterStatement } from "./roster";
 
 export type RosterPollOption = { key: string; label: string };
-export type RosterPollAgenda = { title: string; options: RosterPollOption[]; allowChange: boolean };
+export type RosterPollAgenda = {
+  title: string;
+  options: RosterPollOption[];
+  allowChange: boolean;
+  matterType?: PollMatterType;
+};
 export type RosterPollInput = RosterPollAgenda & { deadline: string };
 export type RosterBallot = { option: string; note?: string; at: string; readonly receiptNo: string };
 export type RosterBallotDetail = RosterBallot & {
@@ -23,44 +30,18 @@ export type RosterPollResult = RosterPollInput & {
   ballots: RosterBallotDetail[];
 };
 
-type CaseSubmissionRow = {
-  id: unknown;
-  roster_id?: unknown;
-  identity_code?: unknown;
-  claim_items?: readonly CaseClaimItemInput[] | null;
-};
-
-type CaseDecisionRow = CaseClaimDecisionInput & {
-  submission_id: unknown;
-  version?: number | null;
-};
-
 async function readCaseClaims(conn: Pick<SurrealConn, "query">): Promise<RosterCaseClaimRecord[]> {
   try {
     const [submissions, decisions] = await Promise.all([
-      conn.query<CaseSubmissionRow>(
+      conn.query<CaseClaimSubmissionRow>(
         "SELECT id, roster_id, identity_code, claim_items FROM claim_submission WHERE status != 'draft'; /* redact */",
       ),
-      conn.query<CaseDecisionRow>(
+      conn.query<CaseClaimDecisionRow>(
         `SELECT submission_id, version, confirmed_principal, confirmed_interest, confirmed_penalty,
           unconfirmed_amount, temporary_voting_weight, item_decisions FROM claim_decision; /* redact */`,
       ),
     ]);
-    if (!submissions.length) return [];
-    const latestBySubmission = new Map<string, CaseDecisionRow>();
-    for (const decision of decisions) {
-      const key = String(decision.submission_id);
-      const current = latestBySubmission.get(key);
-      if (!current || (decision.version ?? 0) >= (current.version ?? 0)) {
-        latestBySubmission.set(key, decision);
-      }
-    }
-    return submissions.map((submission) => ({
-      roster_id: submission.roster_id,
-      identity_code: submission.identity_code,
-      claim_items: submission.claim_items,
-      decision: latestBySubmission.get(String(submission.id)) ?? null,
-    }));
+    return assembleCaseClaims(submissions, decisions);
   } catch {
     // 非破产案件工作区或无债权表权限时回落为空，由名册列或法定待核定口径处理。
     return [];
@@ -73,10 +54,12 @@ export async function readRosterVotingSource(
   weightField: string | undefined,
   grouped: boolean,
   checkField?: string,
+  displayField?: string,
 ): Promise<RosterVotingSource> {
   const [rows, [employeeTotalAmount], caseClaims] = await Promise.all([
     conn.query<RosterVotingRow>(`
-      SELECT id, IF $weight != NONE { $this[$weight] } AS voting_weight,
+      SELECT id, IF $displayField != NONE { $this[$displayField] } AS name,
+        IF $weight != NONE { $this[$weight] } AS voting_weight,
         IF $grouped { $this[$summary] } AS reorg_group_summary,
         ($table = "creditor_roster" AND employee_claim_id != NONE) AS employee_only,
         identity_code, identity_number,
@@ -84,7 +67,7 @@ export async function readRosterVotingSource(
       FROM type::table($table) ORDER BY id LIMIT $limit;
     `, {
       table, weight: weightField, grouped, summary: ROSTER_REORG_SUMMARY_FIELD,
-      checkField: checkField || undefined, limit: MAX_VOTING_ROSTER + 1,
+      checkField: checkField || undefined, displayField: displayField || undefined, limit: MAX_VOTING_ROSTER + 1,
     }),
     grouped
       ? conn.query("SELECT VALUE math::sum(total_amount) FROM employee_claim WHERE publicity_status != 'draft' GROUP ALL;")
@@ -110,10 +93,17 @@ export async function writeRosterVotingSettings(
   if (!saved) throw new Error(meetingZh.rosterMeetingRecords.votingSaveFailed);
 }
 
-export function buildRosterBallotsCsv(ballots: readonly RosterBallotDetail[], copy = meetingZh.rosterExports): string {
+export function buildRosterBallotsCsv(
+  ballots: readonly RosterBallotDetail[],
+  copy = meetingZh.rosterExports,
+  ballotAnnotations?: Readonly<Record<string, BallotVotingAnnotation>>,
+): string {
   const lines = [copy.ballotsHeader];
   for (const ballot of ballots) {
-    lines.push([ballot.name, ballot.label, ballot.weight, ballot.note, formatBeijingTime(ballot.at),
+    const annotation = ballotAnnotations?.[ballot.subject];
+    const label = ballotChoiceText(ballot.label, annotation?.ineligibleReason, copy);
+    const weight = annotation ? String(annotation.effectiveWeight) : ballot.weight;
+    lines.push([ballot.name, label, weight, ballot.note, formatBeijingTime(ballot.at),
       ballot.version, ballot.revision, ballot.receiptNo].map(claimCsvCell).join(","));
   }
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
@@ -135,7 +125,7 @@ export function buildRosterStatementsCsv(statements: readonly RosterStatement[],
     lines.push([
       kindLabel,
       item.attendee_name,
-      item.identity_hint,
+      item.identity_hint && rosterIdentityHintText(item.identity_hint, copy),
       item.content,
       formatBeijingTime(item.created_at),
     ].map(claimCsvCell).join(","));

@@ -23,10 +23,10 @@
   const labels = $derived(claimLabels[language]);
 
   let {
-    apiBase, currencyCode, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
+    fetchPortal, currencyCode, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
     readError, resetWrite, onobjection, onpayout,
   }: {
-    apiBase: string;
+    fetchPortal: (suffix: string, init?: RequestInit) => Promise<Response>;
     currencyCode?: string;
     ownSubmissionId: string | null;
     stage: ClaimProgressStage | null;
@@ -36,7 +36,7 @@
     payoutAccount: CreditorPayoutAccount | null;
     writeBlocked: boolean;
     writeToken: string;
-    readError: (response: Response) => Promise<ClaimsPortalHttpError>;
+    readError: (response: Response) => Promise<ClaimsPortalHttpError | null>;
     resetWrite: () => void;
     onobjection: () => Promise<void>;
     onpayout: (account: CreditorPayoutAccount) => void;
@@ -99,7 +99,7 @@
     scheduleBusy = true;
     scheduleError = null;
     try {
-      const response = await fetch(apiBase + "/claims-schedule", { credentials: "include", cache: "no-store" });
+      const response = await fetchPortal("/claims-schedule");
       if (!response.ok) {
         scheduleError = await readError(response);
         return;
@@ -131,8 +131,8 @@
     writeBusy = true;
     objectionError = null;
     try {
-      const response = await fetch(apiBase + "/objections", {
-        method: "POST", credentials: "include",
+      const response = await fetchPortal("/objections", {
+        method: "POST",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
         body: JSON.stringify({
           targetSubmissionId: objectionTarget.submissionId,
@@ -172,8 +172,8 @@
     writeBusy = true;
     payoutError = null;
     try {
-      const response = await fetch(apiBase + "/payout-account", {
-        method: "PUT", credentials: "include",
+      const response = await fetchPortal("/payout-account", {
+        method: "PUT",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
         body: JSON.stringify({ accountName, bankName, accountNumber, bankCode }),
       });

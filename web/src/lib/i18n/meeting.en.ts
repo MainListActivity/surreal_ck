@@ -1,6 +1,96 @@
+import { formatVotingAmount } from "@surreal-ck/shared/roster-polls";
+import { groupedTallyText } from "./meeting-tally";
 import type { MeetingMessages } from "./meeting.zh";
 
+const attendanceStatus = { attended: "Attended", absent: "Absent" };
+const matterTypes = { other: "Other", conciliation_agreement: "Conciliation agreement", distribution_plan: "Bankruptcy estate distribution plan" };
+const conditionStatus = (met: boolean) => met ? "Met" : "Not met";
+const people = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
+const creditors = (count: number) => `${count} ${count === 1 ? "creditor" : "creditors"}`;
+const amountText = (amount: number) => `CNY ${formatVotingAmount(amount)}`;
+
 export const meetingEn: MeetingMessages = {
+  votingBasisList: {
+    describe: (matterType) => ({
+      headcountBasisText: matterType === "other"
+        ? "Headcount basis: attendees eligible to vote on this matter, including unsecured creditors and creditors holding only secured claims who have not waived priority (Art. 59(3))."
+        : `Headcount basis: unsecured creditors who attended and are eligible to vote on this ${matterType === "conciliation_agreement" ? "conciliation agreement" : "bankruptcy estate distribution plan"}. Creditors holding only secured claims who have not waived priority are excluded under Art. 59(3).`,
+      amountBasisText: "Claim amount basis: total verified unsecured claims, including ordinary claims and the portion of secured claims for which priority was waived. Secured amounts with unwaived priority are excluded.",
+    }),
+    attendanceSummary: (eligible, attended, securedOnly, absent) =>
+      ` (${eligible} eligible; ${attended} attended${securedOnly > 0 ? `, including ${securedOnly} secured-only ${securedOnly === 1 ? "creditor" : "creditors"}` : ""}; ${absent} absent)`,
+    headcount: (count) => `Headcount basis roster (${count})`,
+    amount: (count) => `Unsecured claim amount basis roster (${count})`,
+    labelSeparator: ": ",
+    member: ({ name, attended, securedOnly, unsecuredAmount }) =>
+      `${name} (${attended ? attendanceStatus.attended : attendanceStatus.absent}${securedOnly ? ", secured claims only" : ""}, CNY ${formatVotingAmount(unsecuredAmount)} counted)`,
+    memberSeparator: "; ",
+  },
+  votingDetails: {
+    matterType: ({ matterType, matterTypeIsLegacyDefault }) =>
+      matterTypes[matterType] + (matterTypeIsLegacyDefault ? " (legacy default)" : ""),
+    countCondition: ({ totalAttendees, approveCount, countPercentText, countPassed }) => totalAttendees > 0
+      ? `Headcount condition: ${approveCount}/${totalAttendees} (${countPercentText}; statutory requirement: > 50%) — ${conditionStatus(countPassed)}`
+      : "Headcount condition: no eligible voters attended; verification pending",
+    weightCondition: ({ totalUnsecuredWeight, approveWeight, weightPercentText, requiredWeightLabel, weightPassed }) =>
+      totalUnsecuredWeight > 0
+        ? `Claim amount condition: ${amountText(approveWeight)} / ${amountText(totalUnsecuredWeight)} (${weightPercentText}; statutory requirement: ${requiredWeightLabel}) — ${conditionStatus(weightPassed)}`
+        : "Claim amount condition: total unsecured claims amount to zero; verification pending",
+    weightBases: {
+      case_approved: "Case-approved unsecured claim amounts",
+      case_approved_with_temporary: "Case-approved unsecured claim amounts, including court-set temporary amounts (Art. 59(2))",
+      roster_column: "Unsecured claim amount field in the roster",
+      manual_override: "Basis manually verified by the administrator",
+      unapproved_statutory: "No verified claim amount. Under Article 59(2), an undetermined claim carries no voting rights unless the court sets a temporary amount.",
+    },
+  },
+  resolutionNotice: {
+    title: (meeting) => `${meeting} — Meeting Resolution Notice`,
+    attendanceHeading: "1. Meeting and statutory attendance",
+    resultsHeading: "2. Voting results and statutory findings",
+    meetingName: "Meeting name",
+    scheduled: "Meeting time (Beijing time)",
+    dateSeparator: " to ",
+    labelSeparator: ": ",
+    eligible: "Creditors eligible to vote (roster total)",
+    attended: "Eligible creditors who attended",
+    absent: "Eligible creditors who were absent",
+    absentUnknown: "Verification pending (roster total unavailable)",
+    people,
+    amount: amountText,
+    attendanceAmount: (amount, absent) => ` (representing ${amountText(amount)} in unsecured claims${absent ? ", included in the total unsecured claim denominator" : ""})`,
+    totalAmount: "Total unsecured claims (total voting weight)",
+    excluded: "Exclusions from the unsecured voting basis",
+    securedOnly: (count) => `${creditors(count)} holding only secured claims who have not waived priority. Their claims are excluded from the unsecured amount basis. Under Article 59(3), they count toward headcount on other matters, but not on conciliation agreements or bankruptcy estate distribution plans.`,
+    unapproved: (count) => `${creditors(count)} with unverified claims and no court-set temporary amount`,
+    listSeparator: "; ",
+    amountBasisSummary: "Claim amount basis",
+    amountBasisResult: "Claim amount basis",
+    absentRuleTitle: "Absence and abstention rules",
+    get absentRule() { return meetingEn.rosterMeetingRecords.absentAbstainRule; },
+    noResults: "No formal voting items were recorded for this meeting.",
+    item: (index, title) => `Item ${index}: ${title}`,
+    standard: "Applicable standard",
+    get thresholds() { return meetingEn.voting.thresholds; },
+    approvalOption: "Option counted as approval",
+    quote: (label) => `“${label}”`,
+    conclusion: "Voting conclusion",
+    groupedVerdict: (grouped) => grouped ? groupedTallyText(grouped, meetingEn.voting) : meetingEn.voting.groupedBasis,
+    get groupLabels() { return meetingEn.voting.groups; },
+    get groupResults() { return meetingEn.voting.outcomes; },
+    groupHeaders: "| Voting group | Attended / Absent / Total | In favor (%) | Claim amount in favor / Total (%) | Group result |",
+    withPercent: (text, percent) => `${text} (${percent})`,
+    equityRule: "Capital contributors approve if those in favor represent at least two-thirds of the verified capital. Headcounts are for reference only.",
+    verdict: ({ basisInsufficient, passed }) => basisInsufficient ? "Voting basis pending verification"
+      : passed ? "Passed (both statutory thresholds met)" : "Not passed (one or both statutory thresholds not met)",
+    matterType: "Resolution matter type",
+    abstained: (count, amount) => `${people(count)} abstained (representing ${amountText(amount)} in unsecured claims)`,
+    unvoted: (count, amount) => `${people(count)} attended but did not vote (representing ${amountText(amount)} in unsecured claims)`,
+    abstainSummary: "Abstentions and votes not cast",
+    abstainNote: " (included in both denominators, but not counted as approvals)",
+    resultHeaders: "| Voting option | Headcount | Unsecured claim amount represented (CNY) |",
+    closing: "This notice is hereby issued.",
+  },
   voting: {
     thresholds: {
       ordinary: "Bankruptcy liquidation / ordinary resolution (headcount > 50% and unsecured claim value ≥ 50%, Art. 64)",
@@ -25,7 +115,8 @@ export const meetingEn: MeetingMessages = {
     weight: (weight) => `Your voting weight: ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
     shares: (shares) => `Your eligible voting shares: ${shares}`,
     noWeight: "You have no voting weight for this resolution.",
-    unapprovedWeight: "Unsecured claim amount is not yet verified (under Art. 59(2), undetermined claims without a court-set temporary amount cannot exercise voting rights).",
+    securedOnlyWeight: "You hold secured claims only. You cannot vote on conciliation agreements or bankruptcy estate distribution plans (Art. 59(3)). On other matters, you count toward the headcount but not the unsecured claim amount.",
+    unapprovedWeight: "Your unsecured claim amount has not been verified. Under Article 59(2), you cannot vote on an undetermined claim unless the court sets a temporary amount.",
     weightAmount: (weight) => `Your eligible unsecured claim amount: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
     noShares: "You do not have registered voting shares for any group.",
     share: (group, value) => `${group}: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(value)}`,
@@ -100,6 +191,7 @@ export const meetingEn: MeetingMessages = {
       rejected: "The server rejected the transcription audio stream. Reconnecting…",
       stopped: "Live transcription has stopped",
       inactive: "Live transcription is off",
+      quotaExceeded: "This workspace has used its monthly transcription allowance.",
       saving: "The transcript has not been saved yet. Retrying; keep this page open.",
     },
     minutesDecision: { decided: "Decided", pending: "Pending confirmation" },
@@ -644,6 +736,11 @@ export const meetingEn: MeetingMessages = {
     noPolls: "No voting items yet.",
   },
   rosterExports: {
+    archiveTitles: { attendance: "Attendance", vote: "Voting summary", ballot: "Archived ballot details" },
+    identitySuffix: "Ending in ",
+    securedOnlyIneligible: "No voting rights (Art. 59(3)); not counted",
+    annotatedChoice: (choice, reason) => `${choice} (${reason})`,
+    archiveAttendance: attendanceStatus,
     ballotsHeader: "Name,Selection,Weight,Written comment,Submitted (Beijing time),Agenda version,Submission number,Receipt number",
     statementsHeader: "Type,Name,ID suffix,Text,Submitted (Beijing time)",
     question: "Question",
@@ -681,6 +778,13 @@ export const meetingEn: MeetingMessages = {
     presetAgenda: "Preset agenda",
     customItem: "Custom item",
     pollItem: "Voting item",
+    matterType: "Resolution matter type",
+    matterTypeLabel: "Matter type: ",
+    matterTypeOptions: {
+      other: "Other (default: secured-only creditors count in headcount, excluded from unsecured amount)",
+      conciliation_agreement: "Conciliation agreement (Art. 59(3): secured-only creditors have no voting rights)",
+      distribution_plan: "Bankruptcy estate distribution plan (Art. 59(3): secured-only creditors have no voting rights)",
+    },
     deadline: "Deadline (Beijing time)",
     option: "Option",
     removeOption: "Remove option",

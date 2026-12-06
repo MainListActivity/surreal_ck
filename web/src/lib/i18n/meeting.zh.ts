@@ -1,7 +1,10 @@
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
-import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS } from "@surreal-ck/shared/roster-polls";
+import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, resolutionNoticeZh, votingBasisListZh, votingDetailsZh } from "@surreal-ck/shared/roster-polls";
 
 export const meetingZh = {
+  votingBasisList: votingBasisListZh,
+  votingDetails: votingDetailsZh,
+  resolutionNotice: resolutionNoticeZh,
   voting: {
     thresholds: RESOLUTION_THRESHOLD_LABELS,
     groups: REORG_VOTING_GROUP_LABELS,
@@ -15,6 +18,7 @@ export const meetingZh = {
     weight: (weight: number) => `本户表决权重：${weight}`,
     shares: (shares: string) => `本户有效表决权份额：${shares}`,
     noWeight: "当前无表决权权重",
+    securedOnlyWeight: "仅有财产担保债权，部分事项无表决权",
     unapprovedWeight: "未核定无财产担保债权额（按破产法第 59 条第 2 款待核定）",
     weightAmount: (weight: number) => `本户无财产担保债权表决权金额 ${weight} 元`,
     noShares: "本户未登记有效分组表决权份额",
@@ -90,6 +94,7 @@ export const meetingZh = {
       rejected: "转写音频流被服务端拒绝，正在重连",
       stopped: "实时转写已停止",
       inactive: "实时转写未开启",
+      quotaExceeded: "本工作区本月的转写额度已用完。",
       saving: "文字记录暂未保存，正在重试；请勿关闭页面。",
     },
     minutesDecision: { decided: "已决定", pending: "待确认" },
@@ -635,6 +640,11 @@ export const meetingZh = {
     noPolls: "暂无表决议题。",
   },
   rosterExports: {
+    archiveTitles: { attendance: "会议签到", vote: "表决统计", ballot: "逐票明细" },
+    identitySuffix: "尾号 ",
+    securedOnlyIneligible: SECURED_ONLY_INELIGIBLE_REASON,
+    annotatedChoice: (choice: string, reason: string) => `${choice}（${reason}）`,
+    archiveAttendance: { attended: "出席", absent: "缺席" },
     ballotsHeader: "姓名,选项,权重,书面意见,提交时间（北京时间）,议题版本,提交序号,回执编号",
     statementsHeader: "类型,姓名,身份尾号,内容,提交时间（北京时间）",
     question: "现场提问",
@@ -672,6 +682,13 @@ export const meetingZh = {
     presetAgenda: "预置议程",
     customItem: "自定义议题",
     pollItem: "议题",
+    matterType: "表决事项类型",
+    matterTypeLabel: "事项类型：",
+    matterTypeOptions: {
+      other: "其他（默认：未放弃优先权的有财产担保债权人计入人数、不计入无担保金额）",
+      conciliation_agreement: "和解协议（第 59 条第 3 款：未放弃优先权的有财产担保债权人不享有表决权）",
+      distribution_plan: "破产财产分配方案（第 59 条第 3 款：未放弃优先权的有财产担保债权人不享有表决权）",
+    },
     deadline: "截止时间（北京时间）",
     option: "选项",
     removeOption: "移除选项",

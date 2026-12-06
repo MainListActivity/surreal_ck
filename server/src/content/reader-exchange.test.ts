@@ -67,7 +67,8 @@ describe("content reader exchange plan", () => {
     const batchDb = { async query(_sql: string, vars?: Record<string, unknown>) {
       batchQueries++;
       const authorized = vars?.collections as string[];
-      return [undefined, undefined, catalog.filter(row => row.collections.some(key => authorized.includes(key)))];
+      return [undefined, { published_collections: authorized,
+        targets: catalog.filter(row => row.collections.some(key => authorized.includes(key))) }];
     } };
     const plan = (publicId: string, target: ContentReaderTarget | null) => planContentReaderExchange({
       ...base, entitlement: { ...entitlement, contentActions: ["browse", "search", "read", "cite"], aiActions: ["research"] },
@@ -75,7 +76,7 @@ describe("content reader exchange plan", () => {
     });
     const old = [];
     for (const row of catalog) old.push(plan(row.public_id, await fetchContentReaderTarget(oldDb, row.public_id)));
-    const targets = await fetchContentReaderCatalogTargets(batchDb, entitlement.collections);
+    const { targets } = await fetchContentReaderCatalogTargets(batchDb, entitlement.collections);
     const batched = targets.map(({ publicId, target }) => plan(publicId, target));
     const searchPlans = (results: typeof old) => results.flatMap(result =>
       result.ok && result.plan.write.gateActions.includes("search") ? [result.plan] : []);

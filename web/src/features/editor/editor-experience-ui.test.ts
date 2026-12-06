@@ -136,11 +136,11 @@ describe("JJI-017 数据体检中文状态与分表计数", () => {
 describe("JJI-018 专用债权导入的字段要求与列映射", () => {
   test("导入前给出官方字段要求，并支持人工确认列映射", async () => {
     const dialog = await read("../../components/ClaimsImportDialog.svelte");
-    expect(dialog).toContain("官方字段要求");
+    expect(dialog).toContain("{importCopy.requiredFields}");
     expect(dialog).toContain("describeClaimsFieldSpec");
-    expect(dialog).toContain("列映射确认");
-    expect(dialog).toContain("确认映射并导入");
-    expect(dialog).toContain("同义表头");
+    expect(dialog).toContain("{importCopy.confirmMapping}");
+    expect(dialog).toContain("{importCopy.confirmImport}");
+    expect(dialog).toContain("{importCopy.headerHint}");
   });
 });
 

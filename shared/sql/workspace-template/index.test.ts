@@ -170,6 +170,15 @@ describe("workspace template scripts", () => {
     expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
+  test("案件显示元数据迁移紧接会议表决事项类型和计票基数", async () => {
+    const scripts = await loadTemplateScripts();
+    expect(scripts.slice(89, 92).map(({ name }) => name)).toEqual([
+      "090-roster-meeting-poll-matter-type.surql",
+      "091-roster-meeting-voting-basis-case-claims.surql",
+      "092-casework-display-metadata.surql",
+    ]);
+  });
+
   test("通用 workspace schema 不包含垂直模板数据播种", async () => {
     const scripts = await loadTemplateScripts();
 
@@ -833,6 +842,16 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("fn::current_user().is_admin = true");
     expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/voting-basis'");
     expect(sql).toContain("legal_result: $row.legal_result");
+  });
+
+  test("091：会议计票基数网关返回名称、身份键及案件债权核定记录", async () => {
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 91);
+    expect(migration?.name).toBe("091-roster-meeting-voting-basis-case-claims.surql");
+    const sql = migration?.sql ?? "";
+    expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/voting-basis'");
+    expect(sql).toContain("$this[$meeting.display_field] AS name");
+    expect(sql).toContain("claimSubmissions:");
+    expect(sql).toContain("claimDecisions:");
   });
   test("081：财产、费用与执行批次继承成员读权限、管理员写权限及网关隔离", async () => {
     const migration = (await loadTemplateScripts()).find((script) => script.version === 81);

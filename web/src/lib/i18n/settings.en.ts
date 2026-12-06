@@ -66,6 +66,8 @@ export const settingsEn = {
     upgradeToPaid: "Upgrade to paid",
     preparingCheckout: "Preparing checkout…",
     checkoutUnavailable: "Checkout is unavailable right now. Please try again later.",
+    checkoutEmailUnverified: "Verify your sign-in email before starting checkout.",
+    checkoutEmailClaimMissing: "Your sign-in token is missing the email verification claim. Contact support.",
     seatsExpired: "Paid seats have expired. Existing members are kept; renew to add members.",
     seatsExceeded: "Member count exceeds paid seats.",
     seatsFull: "All paid seats are in use.",
