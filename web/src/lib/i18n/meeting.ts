@@ -59,8 +59,9 @@ export function voterStandingText(standing: MeetingVoterStanding, language: Loca
   });
   const weight = threshold === "reorganization_grouped"
     ? groups.length ? copy.shares(groups.join("; ")) : copy.noShares
-    : standing.votingWeight === 0 ? copy.noWeight
-      : historical || standing.basis === "headcount" ? copy.weight(standing.votingWeight) : copy.weightAmount(standing.votingWeight);
+    : !historical && standing.basis === "unapproved" ? copy.unapprovedWeight
+      : standing.votingWeight === 0 ? copy.noWeight
+        : historical || standing.basis === "headcount" ? copy.weight(standing.votingWeight) : copy.weightAmount(standing.votingWeight);
   return threshold ? `${copy.thresholds[threshold]}. ${weight}` : weight;
 }
 

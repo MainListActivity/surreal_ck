@@ -538,6 +538,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser,
     }))
     .route("/", createClaimsPortalRoutes({
+      workspaceScope,
       service: options.claimsPortalService ?? new ClaimsPortalService({
         resolveWorkspace: resolvePortalWorkspace,
       }),

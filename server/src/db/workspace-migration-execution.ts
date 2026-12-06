@@ -20,6 +20,7 @@ export type WorkspaceMigrationExecutionClient = {
 const RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION = 29;
 const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
+const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
 const rosterGatewayTables = new Set([
   "roster_meeting_gateway", "roster_meeting", "roster_meeting_pass", "roster_meeting_audit", "roster_meeting_event",
   "roster_meeting_poll", "roster_meeting_ballot", "roster_meeting_ballot_head", "roster_meeting_statement",
@@ -33,16 +34,22 @@ const tableCatalog = z.tuple([z.object({ tables: z.array(z.object({
 })) })]);
 const gatewayGuard = "IF session::ac() = 'roster_meeting_gateway' { false } ELSE";
 
-async function restrictRosterGateway(db: WorkspaceMigrationExecutionClient, sql: string): Promise<string> {
+async function restrictGateway(
+  db: WorkspaceMigrationExecutionClient,
+  sql: string,
+  excluded: Set<string>,
+  guard: string,
+): Promise<string> {
   const [{ tables }] = tableCatalog.parse(await db.query("INFO FOR DB STRUCTURE;"));
   const alters = tables.flatMap(({ name, permissions }) => {
     // STRUCTURE 返回数据库已解析并序列化的权限表达式，保留自定义表上其他身份的规则。
-    if (rosterGatewayTables.has(name) || dml.every((action) => permissions[action] === false)) return [];
+    if (excluded.has(name) || dml.every((action) => permissions[action] === false)) return [];
     const clauses = dml.map((action) => {
       const existing = permissions[action];
       if (existing === false) return `FOR ${action} NONE`;
-      const predicate = typeof existing === "string" && existing.startsWith(`(${gatewayGuard} `)
-        ? existing : `${gatewayGuard} { ${existing} }`;
+      const normalized = typeof existing === "string" ? existing.replace(/^\((IF session::ac\(\).*)\)$/u, "$1") : existing;
+      const predicate = typeof normalized === "string" && normalized.startsWith(`${guard} `)
+        ? normalized : `${guard} { ${normalized} }`;
       return `FOR ${action} WHERE ${predicate}`;
     });
     return `ALTER TABLE ${escapeIdent(name)} PERMISSIONS ${clauses.join(" ")};`;
@@ -50,8 +57,6 @@ async function restrictRosterGateway(db: WorkspaceMigrationExecutionClient, sql:
   return `BEGIN TRANSACTION;
 ${alters.join("\n")}
 ${sql}
-INSERT INTO roster_meeting_gateway { id: roster_meeting_gateway:origin }
-  ON DUPLICATE KEY UPDATE verifier = verifier RETURN NONE;
 COMMIT TRANSACTION;`;
 }
 
@@ -95,7 +100,13 @@ export async function materializeWorkspaceMigrationSql(
   db: WorkspaceMigrationExecutionClient,
   script: WorkspaceTemplateScript,
 ): Promise<string> {
-  if (script.version === ROSTER_MEETING_GATEWAY_MIGRATION_VERSION) return restrictRosterGateway(db, script.sql);
+  if (script.version === ROSTER_MEETING_GATEWAY_MIGRATION_VERSION) {
+    return restrictGateway(db, `${script.sql}\nINSERT INTO roster_meeting_gateway { id: roster_meeting_gateway:origin }
+  ON DUPLICATE KEY UPDATE verifier = verifier RETURN NONE;`, rosterGatewayTables, gatewayGuard);
+  }
+  if (script.version === SYSTEM_WORKBOOK_MIGRATION_VERSION) {
+    return restrictGateway(db, script.sql, new Set(["sheet", "workbook"]), "IF session::ac() = 'system_workbook' { false } ELSE");
+  }
   if (
     script.version !== LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION
     && script.version !== LEGACY_QUOTA_GUARD_RESIDUAL_MIGRATION_VERSION

@@ -201,7 +201,7 @@ describe("模板创建：真实管理员事务与成员边界", () => {
 
   test("第二张表元数据冲突时回滚整个事务，包括已经定义的实体表", async () => {
     const { root, conn, template } = await setup();
-    await root.query("CREATE sheet:3333333333333333 CONTENT { workbook: workbook:reserved, label: '预占', table_name: 'reserved', column_defs: [] }").collect();
+    await root.query("CREATE sheet:3333333333333333 CONTENT { workbook: workbook:reserved, label: '预占', table_name: 'ent_reserved', column_defs: [] }").collect();
     const before = await snapshot(root);
     const ids = ["1111111111111111", "2222222222222222", "3333333333333333"];
     const store = createWorkbooksStore({ getConn: () => conn, generateKey: () => ids.shift()! });

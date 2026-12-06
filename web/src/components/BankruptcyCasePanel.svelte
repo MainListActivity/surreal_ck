@@ -30,6 +30,7 @@
   } from "../lib/bankruptcy-case";
   import { getSurreal } from "../lib/surreal";
   import { ensureClaimsWorkbook } from "../lib/claims-excel-import";
+  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
 
   let { canEdit, expanded = false, section = "all", defaultRuling = "acceptance", onupdated }: {
     canEdit: boolean;
@@ -145,11 +146,13 @@
 
   function syncEmployees() {
     if (!canEdit) return;
+    const slug = getCurrentWorkspace()?.slug;
+    if (!slug) return;
     syncNotice = "";
     void run(async () => {
       const conn = getSurreal();
       if (employees.some((row) => row.publicity_status === "publicized" || row.publicity_status === "confirmed")) {
-        await ensureClaimsWorkbook(conn);
+        await ensureClaimsWorkbook(slug);
       }
       const count = await syncEmployeeClaimsToRoster(conn);
       syncNotice = `已同步 ${count} 笔职工债权至《债权人名册》`;

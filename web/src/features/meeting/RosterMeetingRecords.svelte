@@ -2,6 +2,7 @@
   import { meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { isEntityWorkbookTable } from "@surreal-ck/shared/workbook-system-specs";
   import {
     buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema,
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
@@ -12,13 +13,11 @@
     type EmployeeOfflineBallot, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
-  import { loadWorkspaceQuota } from "../../lib/quota/client";
-  import { recordIdString } from "../../lib/record-id";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting, RosterPass } from "../../lib/meeting/roster-admin";
   import {
-    archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField, isRosterArchiveSheet,
+    archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet,
     printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
@@ -102,9 +101,14 @@
   const weightColumns = $derived(
     rosterSheet?.column_defs?.filter(({ field_type }) => field_type === "number" || field_type === "decimal") ?? [],
   );
-  const attendanceSheets = $derived(sheets.filter((entry) => isRosterArchiveSheet(entry, "attendance")));
-  const voteSheets = $derived(sheets.filter((entry) => isRosterArchiveSheet(entry, "vote")));
-  const ballotSheets = $derived(sheets.filter((entry) => isRosterArchiveSheet(entry, "ballot")));
+  const attendanceSheets = $derived(archiveChoices("attendance", saved?.attendanceSheet));
+  const voteSheets = $derived(archiveChoices("vote", saved?.voteSheet));
+  const ballotSheets = $derived(archiveChoices("ballot", saved?.ballotSheet));
+
+  function archiveChoices(kind: ArchiveKind, current?: string | null) {
+    return sheets.filter((entry) =>
+      (String(entry.id) === current || isEntityWorkbookTable(entry.table_name)) && isRosterArchiveSheet(entry, kind));
+  }
   const targetsAvailable = $derived(
     attendanceSheets.some((entry) => String(entry.id) === attendanceSheet)
     && voteSheets.some((entry) => String(entry.id) === voteSheet)
@@ -173,6 +177,13 @@
       scheduledAt: meeting.scheduled_at,
       totalAttendees: voting.totalAttendees,
       totalUnsecuredWeight: voting.totalUnsecuredWeight,
+      eligibleTotalCount: voting.eligibleTotalCount,
+      absentCount: voting.absentEligibleCount,
+      attendedUnsecuredWeight: voting.attendedUnsecuredWeight,
+      absentUnsecuredWeight: voting.absentUnsecuredWeight,
+      securedOnlyCount: voting.securedOnlyCount,
+      unapprovedCount: voting.unapprovedCount,
+      weightBasis: voting.weightBasis,
       polls: [...voting.evaluations.values()],
     });
     resolutionDialogOpen = true;
@@ -185,7 +196,7 @@
     votingSourceLoading = !!table;
     if (!table) return;
     try {
-      const source = await readRosterVotingSource(getSurreal(), table, field, grouped);
+      const source = await readRosterVotingSource(getSurreal(), table, field, grouped, meeting.check_field);
       if (!disposed && requested === votingSourceRequest) votingSource = source;
     } catch {
       if (!disposed && requested === votingSourceRequest) votingSourceError = copy.votingBasisFailed;
@@ -366,30 +377,24 @@
 
   function oneClickCreateAndBind() {
     if (archiveBusy) return;
-    const workbookId = recordIdString(rosterSheet?.workbook);
-    const rosterSheetId = recordIdString(rosterSheet?.id);
-    if (!workbookId || !rosterSheetId) {
+    if (!rosterSheet?.workbook || !rosterSheet?.id) {
       archiveError = copy.workbookUnknown;
       return;
     }
     void runArchive(async () => {
-      const created = await createMissingArchiveSheets(
-        getSurreal(),
-        workbookId,
-        sheets,
-        rosterSheetId,
-        { getWorkspaceQuotaView: () => loadWorkspaceQuota(slug).catch(() => null) },
-      );
+      const created = await api.provisionArchive(meeting.id, weightField || defaultRosterWeightField(weightColumns, defaults?.weightField));
       await onSheetsCreated?.();
-      const input: RosterArchiveSheets & { weightField?: string } = {
-        attendanceSheet: String(created.attendanceSheet),
-        voteSheet: String(created.voteSheet),
-        ballotSheet: String(created.ballotSheet),
-        weightField: weightField || defaultRosterWeightField(weightColumns, defaults?.weightField),
-      };
-      await persistArchiveConfig(input, created.createdCount > 0
+      if (disposed) return;
+      attendanceSheet = created.attendanceSheet ?? "";
+      voteSheet = created.voteSheet ?? "";
+      ballotSheet = created.ballotSheet ?? "";
+      saved = attendanceSheet && voteSheet ? { attendanceSheet, voteSheet, ballotSheet: ballotSheet || null } : undefined;
+      savedWeightField = created.weightField ?? "";
+      weightField = savedWeightField;
+      archiveNeedsBindPrompt = false;
+      archiveNotice = created.createdCount > 0
         ? copy.archiveTablesCreated(created.createdCount)
-        : copy.archiveTablesReused);
+        : copy.archiveTablesReused;
     });
   }
 
@@ -552,12 +557,14 @@
         </label>
       </div>
       <p class="hint">
-        {#if rosterWeightField}
-          {copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}
-        {:else}
-          {copy.unweightedAttendance}
+        <strong>{copy.weightBasisLabel}</strong>{voting.weightBasisLabel}
+        {#if voting.weightBasis === "roster_column" && rosterWeightField}
+          （{copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}）
+        {:else if voting.weightBasis === "unapproved_statutory"}
+          —— {copy.unweightedAttendance}
         {/if}
       </p>
+      <p class="hint">{copy.absentAbstainRule}</p>
     {/if}
     {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
@@ -621,6 +628,23 @@
         </label>
         {#if !votingSourceLoading}<span class="hint">{tallyText(grouped, evaluation, $meetingCatalog.language, votingCopy)}</span>{/if}
       </div>
+      {#if !votingSourceLoading && evaluation}
+        <div class="hint">
+          <p>{evaluation.countConditionText}</p>
+          <p>{evaluation.weightConditionText}</p>
+          {#if evaluation.abstainCount > 0 || evaluation.unvotedAttendeeCount > 0}
+            <p>
+              {#if evaluation.abstainCount > 0}
+                {copy.abstainSummary(evaluation.abstainCount, formatVotingAmount(evaluation.abstainWeight))}
+              {/if}
+              {#if evaluation.abstainCount > 0 && evaluation.unvotedAttendeeCount > 0}；{/if}
+              {#if evaluation.unvotedAttendeeCount > 0}
+                {copy.unvotedSummary(evaluation.unvotedAttendeeCount, formatVotingAmount(evaluation.unvotedAttendeeWeight))}
+              {/if}
+            </p>
+          {/if}
+        </div>
+      {/if}
       {#if assessment.threshold === "reorganization_grouped"}
         {@const offline = assessment.employeeOfflineBallot}
         <section class="offline-ballot" aria-label={copy.offlineRecord}>

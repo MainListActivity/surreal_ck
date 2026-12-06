@@ -1,5 +1,6 @@
 import { DateTime, isRetryableConflict, jsonify, RecordId } from "surrealdb";
 import { z } from "zod";
+import type { ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { extractNativeQuotaError, type NativeQuotaInfo } from "@surreal-ck/shared/native-quota";
 import {
   buildRosterMeetingVoting, defaultResolutionThreshold, MAX_VOTING_ROSTER, rosterVotingSettingsSchema,
@@ -28,7 +29,7 @@ const ballotFields = {
   option_label: "text", weight: "decimal", voted_at: "date", is_final: "checkbox",
 };
 
-const safeEntTable = /^ent_[a-z0-9_]{1,59}$/u;
+const safeArchiveTable = /^(ent_[a-z0-9_]{1,59}|mtg_arch_[a-z0-9_]{1,54})$/u;
 
 export type ArchiveSheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown };
 export type ExpectedSubject = { subject: string; name: string };
@@ -65,6 +66,12 @@ function matchesFieldType(actual: string | undefined, key: string, expected: str
   return actual === expected;
 }
 
+export function matchesArchiveSheet(sheet: ArchiveSheet, kind: ArchiveKind): boolean {
+  const required = { attendance: attendanceFields, vote: voteFields, ballot: ballotFields }[kind];
+  const fields = columns(sheet);
+  return Object.entries(required).every(([key, type]) => matchesFieldType(fields.get(key), key, type));
+}
+
 export function verifyArchiveSheets(
   roster: ArchiveSheet,
   attendance: ArchiveSheet,
@@ -74,16 +81,11 @@ export function verifyArchiveSheets(
 ) {
   const targets = ballot ? [attendance, vote, ballot] : [attendance, vote];
   if (new Set([roster.table_name, ...targets.map((sheet) => sheet.table_name)]).size !== targets.length + 1
-    || targets.some((sheet) => String(sheet.workbook) !== String(roster.workbook) || !safeEntTable.test(sheet.table_name))
+    || targets.some((sheet) => String(sheet.workbook) !== String(roster.workbook) || !safeArchiveTable.test(sheet.table_name))
     || (weightField && !["number", "decimal"].includes(columns(roster).get(weightField) ?? ""))) throw configError();
-  const pairs: readonly [ArchiveSheet, Record<string, string>][] = ballot
-    ? [[attendance, attendanceFields], [vote, voteFields], [ballot, ballotFields]]
-    : [[attendance, attendanceFields], [vote, voteFields]];
-  for (const [target, required] of pairs) {
-    const fields = columns(target);
-    if (Object.entries(required).some(([key, fieldType]) => !matchesFieldType(fields.get(key), key, fieldType))) {
-      throw configError();
-    }
+  if (!matchesArchiveSheet(attendance, "attendance") || !matchesArchiveSheet(vote, "vote")
+    || (ballot && !matchesArchiveSheet(ballot, "ballot"))) {
+    throw configError();
   }
 }
 

@@ -5,8 +5,9 @@
  * 部分成功：合法行写入，非法行不写入。
  */
 import * as XLSX from "xlsx";
-import type { GridColumnDef, RecordIdString } from "@surreal-ck/shared/dto";
-import { gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
+import type { RecordIdString } from "@surreal-ck/shared/dto";
+import { LEDGER_COLUMN_DEFS, ROSTER_COLUMN_DEFS } from "@surreal-ck/shared/workbook-system-specs";
+import { authFetch } from "./api";
 import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { parseCsvRows } from "./csv-import";
 import type { SurrealConn } from "./surreal";
@@ -140,21 +141,7 @@ export type ClaimsImportWriteResult = {
   ledgerSheetId: RecordIdString | null;
 };
 
-export const ROSTER_COLUMN_DEFS: GridColumnDef[] = [
-  { key: "subject_type", label: "主体类型", fieldType: "single_select", required: true, options: ["enterprise", "person", "individual"] },
-  { key: "name", label: "名称", fieldType: "text", required: true },
-  { key: "identity_code", label: "唯一识别码", fieldType: "text", required: true },
-  { key: "contact_name", label: "对接联系人", fieldType: "text", required: false },
-  { key: "contact_channel", label: "联系方式", fieldType: "text", required: false },
-];
-
-export const LEDGER_COLUMN_DEFS: GridColumnDef[] = [
-  { key: "identity_code", label: "唯一识别码", fieldType: "text", required: true },
-  { key: "principal", label: "本金", fieldType: "decimal", required: true, constraints: { min: 0 } },
-  { key: "book_interest", label: "账面利息", fieldType: "decimal", required: true, constraints: { min: 0 } },
-  { key: "contract_ref", label: "合同引用", fieldType: "text", required: false },
-  { key: "note", label: "备注", fieldType: "text", required: false },
-];
+export { LEDGER_COLUMN_DEFS, ROSTER_COLUMN_DEFS };
 
 function cellText(value: unknown): string {
   if (value == null) return "";
@@ -588,102 +575,19 @@ export function parseLedgerWorkbook(data: ArrayBuffer | Uint8Array): string[][] 
   return sheetRows(data, "账面");
 }
 
-function randomKey(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 export type ClaimsWorkbookRefs = {
   workbookId: RecordIdString;
   rosterSheetId: RecordIdString;
   ledgerSheetId: RecordIdString;
 };
 
-/**
- * 确保「债权对账」工作簿存在，且两张 sheet.table_name 分别指向 SCHEMAFULL 表。
- * 不 DEFINE SCHEMALESS 实体表（表已由 050 迁移创建）。
- */
-export async function ensureClaimsWorkbook(
-  conn: SurrealConn,
-  generateKey: () => string = randomKey,
-): Promise<ClaimsWorkbookRefs> {
-  const existingSheets = await conn.query<{
-    id: unknown;
-    workbook: unknown;
-    table_name: string;
-  }>(
-    `SELECT id, workbook, table_name FROM sheet WHERE table_name INSIDE [$roster, $ledger]`,
-    { roster: CREDITOR_ROSTER_TABLE, ledger: ENTERPRISE_LEDGER_TABLE },
-  );
-
-  const rosterSheet = existingSheets.find((row) => row.table_name === CREDITOR_ROSTER_TABLE);
-  const ledgerSheet = existingSheets.find((row) => row.table_name === ENTERPRISE_LEDGER_TABLE);
-
-  if (rosterSheet && ledgerSheet) {
-    const workbookId = String(rosterSheet.workbook);
-    return {
-      workbookId: workbookId as RecordIdString,
-      rosterSheetId: String(rosterSheet.id) as RecordIdString,
-      ledgerSheetId: String(ledgerSheet.id) as RecordIdString,
-    };
+export async function ensureClaimsWorkbook(slug: string): Promise<ClaimsWorkbookRefs> {
+  const response = await authFetch(`/api/workspaces/${encodeURIComponent(slug)}/claims-portal/workbook`, { method: "POST" });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
+    throw new Error(body?.error?.message ?? "无法绑定债权对账工作簿，请稍后重试");
   }
-
-  const wbKey = generateKey();
-  const workbookId = `workbook:${wbKey}` as RecordIdString;
-  const rosterSheetId = (rosterSheet
-    ? String(rosterSheet.id)
-    : `sheet:${generateKey()}`) as RecordIdString;
-  const ledgerSheetId = (ledgerSheet
-    ? String(ledgerSheet.id)
-    : `sheet:${generateKey()}`) as RecordIdString;
-
-  const existingWorkbookId = rosterSheet
-    ? String(rosterSheet.workbook)
-    : ledgerSheet
-      ? String(ledgerSheet.workbook)
-      : null;
-
-  // workbook / sheet id 来自受控 hex key，与 workbooks.ts 建簿同口径直接写入标识符。
-  const wb = existingWorkbookId ?? workbookId;
-  const statements: string[] = [];
-  const bindings: Record<string, unknown> = {};
-
-  if (!existingWorkbookId) {
-    statements.push(
-      `CREATE ${workbookId} CONTENT { name: $claimsWorkbookName, last_opened_sheet: ${rosterSheetId} };`,
-    );
-    bindings.claimsWorkbookName = CLAIMS_WORKBOOK_NAME;
-  }
-  if (!rosterSheet) {
-    statements.push(
-      `CREATE ${rosterSheetId} CONTENT { workbook: ${wb}, label: $rosterLabel, table_name: $rosterTable, column_defs: $rosterColumns };`,
-    );
-    bindings.rosterLabel = ROSTER_SHEET_LABEL;
-    bindings.rosterTable = CREDITOR_ROSTER_TABLE;
-    bindings.rosterColumns = ROSTER_COLUMN_DEFS.map(gridColumnToStoredDef);
-  }
-  if (!ledgerSheet) {
-    statements.push(
-      `CREATE ${ledgerSheetId} CONTENT { workbook: ${wb}, label: $ledgerLabel, table_name: $ledgerTable, column_defs: $ledgerColumns };`,
-    );
-    bindings.ledgerLabel = LEDGER_SHEET_LABEL;
-    bindings.ledgerTable = ENTERPRISE_LEDGER_TABLE;
-    bindings.ledgerColumns = LEDGER_COLUMN_DEFS.map(gridColumnToStoredDef);
-  }
-
-  if (statements.length) {
-    await conn.query(
-      `BEGIN TRANSACTION;\n${statements.join("\n")}\nCOMMIT TRANSACTION;`,
-      bindings,
-    );
-  }
-
-  return {
-    workbookId: (existingWorkbookId ?? workbookId) as RecordIdString,
-    rosterSheetId,
-    ledgerSheetId,
-  };
+  return response.json() as Promise<ClaimsWorkbookRefs>;
 }
 
 async function loadExistingIdentityCodes(conn: SurrealConn): Promise<Set<string>> {
@@ -697,7 +601,7 @@ async function loadExistingIdentityCodes(conn: SurrealConn): Promise<Set<string>
 export async function importCreditorRoster(
   conn: SurrealConn,
   data: ArrayBuffer | Uint8Array,
-  options: { generateKey?: () => string; mapping?: ClaimsFieldMapping } = {},
+  options: { ensureWorkbook: () => Promise<ClaimsWorkbookRefs>; mapping?: ClaimsFieldMapping },
 ): Promise<ClaimsImportWriteResult> {
   const rows = parseRosterWorkbook(data);
   const existing = await loadExistingIdentityCodes(conn);
@@ -716,7 +620,7 @@ export async function importCreditorRoster(
     );
   }
 
-  const refs = await ensureClaimsWorkbook(conn, options.generateKey);
+  const refs = await options.ensureWorkbook();
   return {
     importedCount: validated.accepted.length,
     rejected: validated.rejected,
@@ -729,7 +633,7 @@ export async function importCreditorRoster(
 export async function importEnterpriseLedger(
   conn: SurrealConn,
   data: ArrayBuffer | Uint8Array,
-  options: { generateKey?: () => string; mapping?: ClaimsFieldMapping } = {},
+  options: { ensureWorkbook: () => Promise<ClaimsWorkbookRefs>; mapping?: ClaimsFieldMapping },
 ): Promise<ClaimsImportWriteResult> {
   const rows = parseLedgerWorkbook(data);
   const rosterCodes = await loadExistingIdentityCodes(conn);
@@ -748,7 +652,7 @@ export async function importEnterpriseLedger(
     );
   }
 
-  const refs = await ensureClaimsWorkbook(conn, options.generateKey);
+  const refs = await options.ensureWorkbook();
   return {
     importedCount: validated.accepted.length,
     rejected: validated.rejected,
