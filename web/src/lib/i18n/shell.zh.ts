@@ -77,6 +77,7 @@ export const shellZh = {
   coverage: "覆盖预览",
   claimsPortal: "债权申报",
   creditorAnnouncements: "债权人公告",
+  observerDashboard: "案件聚合看板",
   billingQuota: "计费账户配额",
   askJiji: "问问吉吉",
   quotaNotifications: "配额通知",

@@ -76,6 +76,8 @@ MVP endpoint：
 
 这些 endpoint 不是业务数据代理。工作簿、数据表、办公室消息、派单、汇报、通知等业务读写仍然由浏览器直连 SurrealDB，PERMISSIONS 兜底。
 
+Hono 的两项外部协作例外均限定在单个案件。第一项是[债权人令牌申报](./creditor-token-submit.md)。第二项是[债委会与法院预发布聚合快照](./observer-aggregate-portal.md)，经 D26 批准。
+
 ### 3. IdP Token Scope Adapter
 
 IdP 的 Interface 收窄为两件事：

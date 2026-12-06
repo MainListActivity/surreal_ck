@@ -18,6 +18,13 @@ test("所有 i18n 运行时代码（中文词典除外）不可硬编码中文",
   expect(hardcodedChineseInWebFiles(files)).toEqual([]);
 });
 
+test("外部聚合看板及管理界面使用中英文词典", () => {
+  const files = runtimeFiles(new URL("../../features/observer/", import.meta.url), "features/observer/");
+  expect(files).toContain("features/observer/ObserverDashboardScreen.svelte");
+  expect(files).toContain("features/observer/ObserverManagementPanel.svelte");
+  expect(hardcodedChineseInWebFiles(files)).toEqual([]);
+});
+
 test("共享门禁识别运行时代码和 Svelte 模板字符串，不检查注释", () => {
   expect(hardcodedChinese("copy.en.ts", '// 中文注释\nexport const title = `中文标题`;')).toEqual([
     "copy.en.ts:2: 中文标题",

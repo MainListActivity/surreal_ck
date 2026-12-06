@@ -4,7 +4,8 @@
 - **Date**: 2026-10-03
 - **Scope**: `server/` 新增一组公开 Hono 路由；`web/` 债权人提交页（无 workspace 登录）；案件 workspace 内申报与附件元数据表。不影响管理人直连路径。
 - **Companions**:
-  - [`frontend-direct-connect.md`](./frontend-direct-connect.md)（本 ADR 是对其「后端不做业务 CRUD 代理」原则的**唯一、窄例外**）
+  - [`frontend-direct-connect.md`](./frontend-direct-connect.md)（本 ADR 是其中第一项外部协作窄例外）
+  - [`observer-aggregate-portal.md`](./observer-aggregate-portal.md)（D26 批准的第二项窄例外，债委会与法院使用独立凭证读取案件聚合快照）
   - [`workspace-as-database.md`](./workspace-as-database.md)（一案一库不变）
   - [`../claims-reconciliation/data-model.md`](../claims-reconciliation/data-model.md)
   - [`../claims-reconciliation/excel-templates.md`](../claims-reconciliation/excel-templates.md)

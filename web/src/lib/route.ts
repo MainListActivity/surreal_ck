@@ -19,6 +19,7 @@ import { upgradeId } from "@surreal-ck/shared/delivery-upgrade";
  * - `/discover`                                    → 公开发现预览（访客可用）
  * - `/claims/:slug/:token`                         → 债权人令牌填报入口（公开）
  * - `/announcements/:slug`                         → 债权人公告（公开）
+ * - `/observer/:slug#token`                        → 聚合看板（凭证只在 URL fragment）
  * - 其余                                            → home
  */
 export type WorkspacePage =
@@ -45,6 +46,7 @@ export type Route =
   | { kind: "discover" }
   | { kind: "claims-portal"; slug: string; token: string }
   | { kind: "public-announcements"; slug: string }
+  | { kind: "observer-portal"; slug: string }
   | { kind: "ops" }
   | { kind: "billing-quota"; accountKey: string }
   | { kind: "delivery"; orderId: string }
@@ -78,6 +80,13 @@ export function parseRoute(pathname: string): Route {
   if (pathname === "/discover") return { kind: "discover" };
 
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0] === "observer" && segments[1] && segments.length === 2) {
+    try {
+      return { kind: "observer-portal", slug: decodeURIComponent(segments[1]) };
+    } catch {
+      return { kind: "observer-portal", slug: segments[1] };
+    }
+  }
   if (segments[0] === "announcements" && segments[1] && segments.length === 2) {
     try {
       return { kind: "public-announcements", slug: decodeURIComponent(segments[1]) };

@@ -10,7 +10,7 @@ export const CASE_STEP_KEYS = [
 ] as const;
 
 export type CaseStepKey = (typeof CASE_STEP_KEYS)[number];
-export type CaseStepView = "interest" | "tokens";
+export type CaseStepView = "interest" | "tokens" | "observers";
 export type CaseStepAction = "import" | "announcements" | "tokens" | "reconcile" | "interest" | "meeting"
   | "case" | "claim-table" | "assets" | "distribution" | "payout" | "outcome";
 export type CaseStepState = "done" | "current" | "todo";
