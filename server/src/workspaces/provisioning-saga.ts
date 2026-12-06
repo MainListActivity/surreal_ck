@@ -5,6 +5,7 @@ import {
 } from "@surreal-ck/shared/native-quota";
 import type { WorkspaceQuotaMigrationState } from "@surreal-ck/shared/workspace-migration-manifest";
 import { DateTime, StringRecordId } from "surrealdb";
+import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
 import type { NativeQuotaClient } from "../db/native-quota/client";
 import {
   canonicalNativePolicyDigest,
@@ -124,7 +125,7 @@ export type ProvisioningControlPlane = {
     ledgerState: string;
     usageTrusted: boolean;
   }): Promise<void>;
-  createPhysicalDatabase(dbName: string): Promise<
+  createPhysicalDatabase(dbName: string, resumed: boolean): Promise<
     | { kind: "created" }
     | { kind: "db-name-conflict" }
   >;
@@ -147,6 +148,7 @@ export type ProvisioningSagaResult =
   | {
       kind: "ready_for_template";
       workspace: ProvisioningWorkspaceRecord;
+      resumed: boolean;
       entitlementId: StringRecordId;
       projectionId: StringRecordId;
       correlationId: string;
@@ -376,17 +378,12 @@ export async function runProvisioningQuotaSaga(
       error: null,
     });
 
-    const physical = await controlPlane.createPhysicalDatabase(workspace.dbName);
-    if (physical.kind === "db-name-conflict") {
-      if (reserved.resumed) {
-        // A recoverable reservation owns this database name; continue from the
-        // persisted stage instead of treating its own database as a collision.
-      } else {
+    const physical = await controlPlane.createPhysicalDatabase(workspace.dbName, reserved.resumed);
+    if (physical.kind === "db-name-conflict" && !reserved.resumed) {
       // Free the reserved slug/db_name so the outer allocator can retry with a
       // new physical name without permanent slug capture.
-        await controlPlane.releaseReservation?.(workspace).catch(() => undefined);
-        return { kind: "db-name-conflict" };
-      }
+      await controlPlane.releaseReservation?.(workspace).catch(() => undefined);
+      return { kind: "db-name-conflict" };
     }
 
     // INFO-first makes a resumed operation idempotent and refuses to overwrite
@@ -465,6 +462,7 @@ export async function runProvisioningQuotaSaga(
 
     return {
       kind: "ready_for_template",
+      resumed: reserved.resumed,
       workspace: {
         ...workspace,
         stage: "policy_applied",
@@ -480,12 +478,14 @@ export async function runProvisioningQuotaSaga(
       correlationId,
     };
   } catch (cause) {
+    if (cause instanceof AtomicConflictTimeout) throw cause;
     const message = cause instanceof Error ? cause.message : String(cause);
+    const code = isAtomicConflict(cause) ? "workspace-provisioning-conflict" : "workspace-provisioning-failed";
     await controlPlane.markStage({
       workspaceId: workspace.id,
       stage: workspace.stage ?? "reserved",
       status: "provisioning_error",
-      errorCode: "workspace-provisioning-failed",
+      errorCode: code,
       error: message,
     }).catch(() => undefined);
 
@@ -499,7 +499,7 @@ export async function runProvisioningQuotaSaga(
 
     return {
       kind: "provisioning_error",
-      code: "workspace-provisioning-failed",
+      code,
       message,
       workspaceId: workspace.id.toString(),
       dbName: workspace.dbName,

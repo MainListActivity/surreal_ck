@@ -1,5 +1,6 @@
 import { StringRecordId } from "surrealdb";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { HttpError } from "../http-error";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
@@ -131,23 +132,23 @@ export class SurrealTrialStore implements TrialStore {
     if (offer.revision !== input.offerRevision) throw new HttpError(409, "trial-offer-changed", "试用配置已变更，请重新核对范围");
     const claimKey = stableSha256(JSON.stringify([input.accountKey, input.key]));
     const lease = crypto.randomUUID();
-    for (let attempt = 0; ; attempt++) {
-      try {
-        const result = await db.query(CLAIM_TRIAL_SQL, { ...input, accountKey: input.accountKey, requestKey: input.key, claimKey, offerId: new StringRecordId(offer.revision), offer, lease });
-        // SDK transactions omit COMMIT results; find the explicit RETURN object.
-        const resultRow = (Array.isArray(result) ? result : []).find(v => v && typeof v === "object" && "claim" in v) as { error?: string; claim: Row; acquired: boolean } | undefined;
-        if (!resultRow) throw new Error("trial claim returned no result");
-        if (resultRow.error) throw new HttpError(resultRow.error === "trial-forbidden" ? 403 : 409, resultRow.error, "试用资格或请求状态不允许此操作");
-        return { claim: parseClaim(resultRow.claim), lease: resultRow.acquired ? lease : null };
-      } catch (error) {
-        if (error instanceof HttpError) throw error;
-        const message = String(error);
-        if (isRetryableTxnError(error) && attempt < 3) continue;
-        for (const code of ["trial-forbidden", "trial-expired", "trial-already-started", "trial-request-conflict"]) {
-          if (message.includes(code)) throw new HttpError(code === "trial-forbidden" ? 403 : 409, code, "试用资格或请求状态不允许此操作");
-        }
-        throw error;
+    try {
+      const result = await retryAtomicConflict(
+        () => db.query(CLAIM_TRIAL_SQL, { subject: input.subject, accountKey: input.accountKey, name: input.name, slug: input.slug, requestKey: input.key, claimKey, offerId: new StringRecordId(offer.revision), offer, lease }),
+        isRetryableTxnError, 4, 8_000,
+      );
+      // SDK transactions omit COMMIT results; find the explicit RETURN object.
+      const resultRow = (Array.isArray(result) ? result : []).find(v => v && typeof v === "object" && "claim" in v) as { error?: string; claim: Row; acquired: boolean } | undefined;
+      if (!resultRow) throw new Error("trial claim returned no result");
+      if (resultRow.error) throw new HttpError(resultRow.error === "trial-forbidden" ? 403 : 409, resultRow.error, "试用资格或请求状态不允许此操作");
+      return { claim: parseClaim(resultRow.claim), lease: resultRow.acquired ? lease : null };
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      const message = String(error);
+      for (const code of ["trial-forbidden", "trial-expired", "trial-already-started", "trial-request-conflict"]) {
+        if (message.includes(code)) throw new HttpError(code === "trial-forbidden" ? 403 : 409, code, "试用资格或请求状态不允许此操作");
       }
+      throw error;
     }
   }
 
@@ -174,7 +175,7 @@ export class SurrealTrialStore implements TrialStore {
 
   async finish(claim: TrialClaim, lease: string, success: boolean) {
     const db = await this.getDb();
-    await db.query(`UPDATE $claim SET state = $state, lease = NONE, lease_until = NONE
-      WHERE lease = $lease;`, { claim: new StringRecordId(claim.id), lease, state: success ? "active" : "provisioning" });
+    await retryAtomicConflict(() => db.query(`UPDATE $claim SET state = $state, lease = NONE, lease_until = NONE
+      WHERE lease = $lease;`, { claim: new StringRecordId(claim.id), lease, state: success ? "active" : "provisioning" }), undefined, 4, 8_000);
   }
 }

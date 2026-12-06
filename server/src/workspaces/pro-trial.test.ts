@@ -4,6 +4,7 @@ import { ProTrialService, type TrialClaim, type TrialStore } from "./pro-trial";
 import type { CreateWorkspaceInput, CreateWorkspaceResult } from "./create-workspace";
 import { createProTrialRoutes } from "../routes/pro-trial";
 import { HttpError } from "../http-error";
+import { handleError } from "../middleware/error";
 import type { AppBindings } from "../hono-types";
 
 const claim: TrialClaim = { id: "pro_trial_claim:test", accountId: "billing_account:test", subject: "owner", slug: "synthetic", name: "Synthetic",
@@ -46,6 +47,44 @@ describe("explicit Pro trial service", () => {
     const h = harness({ kind: "slug-conflict" }, { claim, lease: null });
     await expect(h.service.start(input)).rejects.toMatchObject({ status: 409 });
     expect(h.calls).toHaveLength(0);
+  });
+  test("slow delivery responds pending without releasing its lease or starting it twice", async () => {
+    const deliver = Promise.withResolvers<CreateWorkspaceResult>();
+    const finished = Promise.withResolvers<void>();
+    let state: TrialClaim["state"] = "provisioning";
+    let leaseHeld = false;
+    let runs = 0;
+    const store: TrialStore = {
+      accounts: async () => [], offer: async () => claim.offer, status: async () => null,
+      claim: async () => {
+        if (leaseHeld || state === "active") return { claim: { ...claim, state }, lease: null };
+        leaseHeld = true;
+        return { claim, lease: "lease" };
+      },
+      finish: async (_claim, _lease, ok) => {
+        if (ok) state = "active";
+        leaseHeld = false;
+        finished.resolve();
+      },
+    };
+    const service = new ProTrialService(store, { createWorkspace: async () => { runs++; return deliver.promise; } }, undefined, 5);
+    const app = new Hono<AppBindings>().onError(handleError);
+    app.route("/", createProTrialRoutes(service, () => async (c, next) => {
+      c.set("user", { subject: "owner", rawToken: "local-fixture", raw: {} });
+      await next();
+    }));
+    const response = await app.request("/api/pro-trial/start", { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ accountKey: input.accountKey, name: input.name, slug: input.slug, key: input.key, offerRevision: input.offerRevision }),
+    });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "trial-provisioning" } });
+    expect(leaseHeld).toBe(true);
+    await expect(service.start(input)).rejects.toMatchObject({ status: 409, code: "trial-provisioning" });
+    expect(runs).toBe(1);
+    deliver.resolve({ kind: "created", slug: claim.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+    await finished.promise;
+    await expect(service.start(input)).resolves.toMatchObject({ state: "active", endsAt: claim.endsAt });
+    expect(runs).toBe(1);
   });
   test("HTTP rejects injected security/plan/time authority", async () => {
     const h = harness({ kind: "scope-update-failed", slug: claim.slug, dbName: "ws_test" });

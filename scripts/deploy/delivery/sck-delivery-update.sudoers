@@ -1,0 +1,3 @@
+# sudo 1.9.9 用 glob 匹配参数文本，* 也能匹配空格和额外参数。
+# 助手检查只传入一个位置参数，且整个参数符合 release 名格式。
+ubuntu ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/sck-delivery-update [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-ci[0-9]*
