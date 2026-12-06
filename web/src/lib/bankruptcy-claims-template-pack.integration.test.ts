@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { Surreal } from "surrealdb";
+import {
+  allowBankruptcyClaimsFixtureSize,
+  installBankruptcyClaimsTemplate,
+} from "./bankruptcy-claims-template-pack.fixture";
 import { listDashboardPages, loadDashboardPage } from "./dashboard-data";
 import { runDashboardWidgetQuery } from "./dashboard-query";
 import { createEditorStore } from "./editor-store";
@@ -76,15 +79,8 @@ async function setupDatabase(): Promise<SurrealConn> {
     import.meta.url,
   )).text();
   await bootstrap.query(quotaMigration).collect();
-  await bootstrap.query(`
-    UPDATE resource_quota_plan:plus SET
-      max_sheets = 10,
-      max_fields_per_sheet = 40,
-      max_records_per_sheet = 10000;
-  `).collect();
-
-  const [pack] = await loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims"] });
-  await bootstrap.query(pack!.sql).collect();
+  await allowBankruptcyClaimsFixtureSize(bootstrap);
+  await installBankruptcyClaimsTemplate(bootstrap);
 
   const browser = new Surreal();
   opened.push(browser);

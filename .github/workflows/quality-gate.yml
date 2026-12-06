@@ -82,6 +82,21 @@ jobs:
           # 执行债权台账检索和追问的真实数据库回归。
           echo "RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1" >> "$GITHUB_ENV"
 
+      - name: 债权整链离线回归（CLAIMSE2E）
+        id: claimse2e
+        run: |
+          env -i PATH="$PATH" HOME="$HOME" SURREAL_BINARY="$SURREAL_BINARY" \
+            RUN_LOCAL_SURREALDB_CLAIMS_CHAIN_TESTS=1 CLAIMSE2E_RESULT="$RUNNER_TEMP/CLAIMSE2E.json" \
+            pnpm --filter @surreal-ck/web exec bun --no-env-file test ./src/lib/claims-chain-offline.integration.test.ts
+
+      - name: 归档债权整链离线回归结果
+        if: ${{ !cancelled() && (steps.claimse2e.outcome == 'success' || steps.claimse2e.outcome == 'failure') }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: CLAIMSE2E
+          path: ${{ runner.temp }}/CLAIMSE2E.json
+          if-no-files-found: error
+
       - name: 安装存证回归使用的 FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 

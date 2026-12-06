@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { StringRecordId, Surreal } from "surrealdb";
 import { createImportBatchService } from "./import-batch";
 import { createImportBatchUndoService } from "./import-batch-undo";
-import { openDataTableRuntime } from "./data-table-runtime";
+import { openImportBatchFixtureTable } from "./import-batch.fixture";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 import type { TemplateImportMapping } from "./template-sheet-import";
 
@@ -72,7 +72,7 @@ describe("导入批次真实 SurrealDB 契约", () => {
         PERMISSIONS
           FOR select, create, update WHERE $auth != NONE,
           FOR delete WHERE $auth.is_admin = true;
-      DEFINE FIELD claim ON ent_note TYPE record<ent_items>;
+      DEFINE FIELD item ON ent_note TYPE record<ent_items>;
       CREATE workbook:w SET name = "测试台账";
       CREATE sheet:s SET workbook = workbook:w, label = "事项", table_name = "ent_items", column_defs = [
         { key: "name", label: "名称", field_type: "text", required: true },
@@ -109,12 +109,7 @@ describe("导入批次真实 SurrealDB 契约", () => {
         mappings: [{ sourceIndex: 0, sourceLabel: "名称", targetKey: "name", matchedBy: "field-name" }],
       }],
     });
-    const runtime = await openDataTableRuntime({
-      conn,
-      workbookId: "workbook:w",
-      dataTableId: "sheet:s",
-      query: { filters: [], filterMode: "and", sorts: [], hiddenFields: [], groupBy: null },
-    });
+    const runtime = await openImportBatchFixtureTable(conn, "workbook:w", "sheet:s");
     const mappings: TemplateImportMapping[] = [
       { sourceIndex: 0, sourceLabel: "名称", targetKey: "name", matchedBy: "field-name" },
       { sourceIndex: 1, sourceLabel: "金额", targetKey: "amount", matchedBy: "field-name" },
@@ -168,12 +163,7 @@ describe("导入批次真实 SurrealDB 契约", () => {
       mode: "existing_tables",
       sheets: [{ sheetName: "事项", targetSheetId: "sheet:s", mappings }],
     });
-    const externalRuntime = await openDataTableRuntime({
-      conn,
-      workbookId: "workbook:w",
-      dataTableId: "sheet:s",
-      query: { filters: [], filterMode: "and", sorts: [], hiddenFields: [], groupBy: null },
-    });
+    const externalRuntime = await openImportBatchFixtureTable(conn, "workbook:w", "sheet:s");
     await externalRuntime.importCsvRows({ ...input, rows: [["乙", "200"]], rowNumbers: [9], batch: { id: externalBatch.id, sheetName: "事项" } });
     await batchService.finish(externalBatch.id, "completed");
     const externalTarget = (await batchService.load(externalBatch.id))!.rows[0]!.targetRecordId!;
@@ -189,12 +179,7 @@ describe("导入批次真实 SurrealDB 契约", () => {
       mode: "existing_tables",
       sheets: [{ sheetName: "事项", targetSheetId: "sheet:s", mappings }],
     });
-    const cleanRuntime = await openDataTableRuntime({
-      conn,
-      workbookId: "workbook:w",
-      dataTableId: "sheet:s",
-      query: { filters: [], filterMode: "and", sorts: [], hiddenFields: [], groupBy: null },
-    });
+    const cleanRuntime = await openImportBatchFixtureTable(conn, "workbook:w", "sheet:s");
     await cleanRuntime.importCsvRows({ ...input, rows: [["丙", "300"]], rowNumbers: [10], batch: { id: cleanBatch.id, sheetName: "事项" } });
     await batchService.finish(cleanBatch.id, "completed");
     const cleanPreview = await undoService.preview(cleanBatch.id);
