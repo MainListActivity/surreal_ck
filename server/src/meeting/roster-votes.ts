@@ -5,7 +5,7 @@ import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roste
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
-import { toIsoDateTimeString } from "../db/surreal-values";
+import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 
@@ -41,6 +41,8 @@ export type Ballot = {
   at: DateTime; weight: unknown; revision: number;
 };
 type VotingMeeting = { id: RecordId; vote_weight_key?: string };
+type AttendanceMeeting = VotingMeeting & { ends_at?: unknown; ended_at?: unknown };
+type JoinedEvent = { subject: RecordId; at: DateTime };
 type Identity = { id: RecordId; roster_row: RecordId; lease_generation: number };
 
 export function rows<T>(result: unknown): T[] {
@@ -262,5 +264,28 @@ export async function voteResults(db: RosterQuery, meeting: VotingMeeting) {
       label: poll.options.find(({ key }) => key === ballot.choice)?.label ?? ballot.choice,
       revision: ballot.revision, version: poll.version,
     })),
+  }));
+}
+
+export function rosterJoinedSubjects(events: readonly JoinedEvent[], cutoff: number): string[] {
+  return [...new Set(events.flatMap(({ subject, at }) => {
+    const timestamp = dateTimeTimestamp(at);
+    return timestamp && timestamp < cutoff ? [String(subject)] : [];
+  }))];
+}
+
+export async function voteResultsWithAttendance(
+  db: RosterQuery, meeting: AttendanceMeeting, cutoff: number, joinedEvents?: readonly JoinedEvent[],
+) {
+  const results = await voteResults(db, meeting);
+  if (!results.length) return [];
+  const joined = joinedEvents ?? rows<JoinedEvent>(await db.query(
+    'SELECT subject, at FROM roster_meeting_event WHERE meeting = $meeting AND kind = "joined" AND at <= $cutoff;',
+    { meeting: meeting.id, cutoff: new DateTime(new Date(cutoff)) },
+  ));
+  const meetingEnd = Math.min(dateTimeTimestamp(meeting.ended_at) || Infinity, dateTimeTimestamp(meeting.ends_at) || Infinity);
+  return results.map((poll) => ({
+    ...poll,
+    joinedSubjects: rosterJoinedSubjects(joined, Math.min(Date.parse(poll.deadline ?? ""), meetingEnd)),
   }));
 }

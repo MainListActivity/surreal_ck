@@ -1085,12 +1085,20 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       expect(await response.json()).toEqual(error);
     }
     expect(await passes(room)).toEqual([expect.objectContaining({ failure_count: 2, locked_until: null })]);
+    await root.query(`
+      UPDATE test_roster:third SET weight = 2dec;
+      CREATE test_roster:fourth SET name = "到场未投", check = "A1122", weight = 5dec;
+    `).collect();
     const start = await request(room + "/start", { method: "POST" });
     expect(start.status).toBe(201);
     expect(await start.json()).toMatchObject({ seats: 3 });
     const old = await verified(await verify(initial), "admitted");
     const otherPass = await invitation(await request(room + "/passes", { body: { row_ids: ["test_roster:second"] } }));
     const other = await verified(await verify(otherPass, "5678"), "admitted", "示例二");
+    const passOnly = await invitation(await request(room + "/passes", { body: { row_ids: ["test_roster:third"] } }));
+    await verified(await verify(passOnly, "9101"), "admitted", "示例三");
+    const joinedOnly = await invitation(await request(room + "/passes", { body: { row_ids: ["test_roster:fourth"] } }));
+    await verified(await verify(joinedOnly, "1122"), "admitted", "到场未投");
     const binding = { attendanceSheet: "sheet:attendance", voteSheet: "sheet:votes", weightField: "weight" };
     expect((await request(room + "/archive-config", { method: "PUT", body: binding })).status).toBe(200);
     const options = [{ key: "yes", label: "同意" }, { key: "no", label: "不同意" }];
@@ -1119,6 +1127,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     expect(receiptNo).not.toBe(priorVote.receiptNo);
     const hostResults = await (await request(room + "/polls")).json();
     expect(hostResults).toMatchObject({ polls: [{
+      joinedSubjects: [],
       results: [{ key: "yes", count: 2, weight: 18.75 }, { key: "no", count: 0, weight: 0 }],
       ballots: expect.arrayContaining([
         expect.objectContaining({ name: "=示例", label: "同意", weight: "7.25", note: "更正票", revision: 2, receiptNo,
@@ -1224,6 +1233,13 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       await recordMediaEvent!({ ...presence, kind: "left", at: at + 50, connection, key: `left:${segment}` });
     }
     await recordMediaEvent!({ ...presence, kind: "raised", at: now - 25, key: "raised:1" });
+    const joinedPassId = (await passes(room)).find(({ row_id }) => row_id === "test_roster:fourth")!.id;
+    await recordMediaEvent!({ ...presence, pass: joinedPassId, kind: "joined", at: now - 1, connection: "fourth", key: "join:fourth" });
+    const byPoll = await (await request(room + "/polls")).json();
+    expect(byPoll).toMatchObject({ polls: [
+      { id: decodeURIComponent(poll), joinedSubjects: expect.arrayContaining(["test_roster:first", "test_roster:fourth"]) },
+      { id: decodeURIComponent(lockedPoll), joinedSubjects: [] },
+    ] });
     await root.query(`DEFINE QUOTA OVERWRITE ON DATABASE ${database} EXPECT GENERATION 3
       RULE writeback_cap FOR RECORD MATCH EXACT ent_test_votes LIMIT 3;`).collect();
     const beforeArchive = transactions;
@@ -1241,10 +1257,12 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     const [attendance, summary] = await root.query<[Array<{ subject_id: string; segments: string }>, unknown[]]>(
       "SELECT * FROM ent_test_attendance ORDER BY subject_id; SELECT * FROM ent_test_votes;",
     ).collect();
-    expect(attendance).toHaveLength(3);
+    expect(attendance).toHaveLength(4);
     expect(attendance).toEqual(expect.arrayContaining([
       expect.objectContaining({ subject_id: "test_roster:first", attended: true, duration_ms: 150, name: "=示例" }),
+      expect.objectContaining({ subject_id: "test_roster:second", attended: true, duration_ms: 0, name: "示例二" }),
       expect.objectContaining({ subject_id: "test_roster:third", attended: false, duration_ms: 0, name: "示例三" }),
+      expect.objectContaining({ subject_id: "test_roster:fourth", attended: true, name: "到场未投" }),
     ]));
     expect(JSON.parse(attendance[0]!.segments)).toHaveLength(3);
     const [timeline] = await root.query<[string[]]>(
@@ -1254,6 +1272,17 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
     expect(mediaKinds.filter(({ kind }) => kind === "joined")).toHaveLength(3);
     expect(mediaKinds.filter(({ kind }) => kind === "raised")).toHaveLength(1);
     expect(summary).toHaveLength(4);
+    const legalResults = (summary as { poll_id: string; legal_result?: string }[])
+      .filter(({ legal_result }) => legal_result !== undefined)
+      .map(({ poll_id, legal_result }) => ({ poll_id, ...JSON.parse(legal_result!) }));
+    expect(legalResults).toEqual(expect.arrayContaining([
+      expect.objectContaining({ poll_id: decodeURIComponent(poll), evaluation: expect.objectContaining({
+        totalAttendees: 3, unvotedAttendeeCount: 1, absentCount: 1,
+      }) }),
+      expect.objectContaining({ poll_id: decodeURIComponent(lockedPoll), evaluation: expect.objectContaining({
+        totalAttendees: 1, unvotedAttendeeCount: 0, absentCount: 3,
+      }) }),
+    ]));
     expect(JSON.stringify(summary)).toMatch(/本人书面异议/);
     await expect(root.query("UPDATE roster_meeting_event SET actor = 'changed';").collect()).rejects.toThrow("readonly");
     await expect(root.query("DELETE roster_meeting_event;").collect()).rejects.toThrow("append only");
