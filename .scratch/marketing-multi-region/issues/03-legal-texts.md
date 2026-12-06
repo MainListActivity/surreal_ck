@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: needs-info
 
 # 03 · 三套法律文本与版本管理
 
@@ -30,3 +30,9 @@ Status: ready-for-agent
 - 新增英文价格页 `/pricing/`（定价 v2）：按 `data-site-region` 切换币种，欧盟访客只看到私有云版。
 - 门禁：英文首页页脚必须链接隐私政策、服务条款、退款政策和价格页（Paddle 审核项）；`ENGLISH_HOME_READY` 为 true 时，任何页面含 `⟦TO BE FILLED⟧` 即构建失败。
 - 待办：填写经营者信息（老板提供）；欧盟 / 中国专属文本（D21 之后）；子处理者清单、可接受使用政策、DPA 的独立页面；律师审阅清单。
+
+### 主干核对
+
+- #409 已交付全球英文条款、隐私和退款三页，`marketing/src/legal/operator.ts` 已填 D24 的经营者信息，并登记版本及生效日。#417 落地相关留存流程。D21 已批准使用一套全球英文文本，地区独立文本按该决策的后续安排处理。
+- 待老板与律师确认 `marketing/src/pages/zh/{terms,privacy}.astro` 的跨境提供方、争议解决及个人信息告知定稿，以及 DPA、子处理者清单、可接受使用政策等哪些文件需要独立发布。律师确认责任限制、免责、赔偿和争议解决条款，并由负责人在公司私有工作台留存审阅结论。
+- 可独立补的技术缺口在 `marketing/src/legal/operator.ts` 和 `marketing/scripts/check-site.mjs`。为现有英文法律版本记录正文哈希，并在构建时校验版本、生效日及正文摘要。交付授权已有独立的 `terms_hash`，见 `server/src/delivery/order-store.ts`。
