@@ -28,10 +28,14 @@ async function responseFor(page: Page, method: string, path: string, action: () 
   return response;
 }
 
-async function fillIdentity(page: Page, portal: Portal) {
-  await page.getByLabel("姓名 / 名称").fill(portal.name);
-  await page.getByLabel("唯一识别码").fill(portal.identityCode);
-  await expect(page.getByRole("button", { name: "进入申报" })).toBeDisabled();
+function openButton(page: Page, locale: "zh" | "en") {
+  return page.getByRole("button", { name: locale === "zh" ? "进入申报" : "Open filing", exact: true });
+}
+
+async function fillIdentity(page: Page, portal: Portal, locale: "zh" | "en" = "zh") {
+  await page.getByLabel(locale === "zh" ? "姓名 / 名称" : "Name / organization").fill(portal.name);
+  await page.getByLabel(locale === "zh" ? "唯一识别码" : "Unique ID").fill(portal.identityCode);
+  await expect(openButton(page, locale)).toBeDisabled();
   await verifyTurnstile(page, PUBLIC_ACTION.claims);
 }
 
@@ -143,8 +147,8 @@ for (const [locale, message, lang] of [
     expect(limited.status()).toBe(429);
     expect(await limited.json()).toMatchObject({ error: { code: "public-rate-limited" } });
     await page.goto(portal.portalPath);
-    await fillIdentity(page, portal);
-    const response = await responseFor(page, "POST", `${portal.apiPath}/session`, () => page.getByRole("button", { name: "进入申报" }).click());
+    await fillIdentity(page, portal, locale);
+    const response = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, locale).click());
     expect(response.status()).toBe(429);
     expect(Number(await response.headerValue("retry-after"))).toBeGreaterThan(0);
     const alert = page.getByRole("alert").filter({ hasText: message });
@@ -168,6 +172,62 @@ test("旧会话达到有效期后拒绝读写，浏览器引导重新核验", as
   await expect(page.getByRole("button", { name: "重新核验身份" })).toBeVisible();
   await expect(page.getByLabel("债权名称（合同或事由）")).toBeDisabled();
   expect(await records(page)).toEqual(before);
+});
+
+test.describe("英文债权人门户", () => {
+  test.use({ locale: "en-GB" });
+
+  test("按浏览器与 URL 选语言，切换保留会话与草稿，英文提交和补正可用", async ({ page, portal }) => {
+    await page.goto(portal.portalPath);
+    await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+    await fillIdentity(page, portal, "en");
+    const session = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "en").click());
+    expect(session.status()).toBe(200);
+    await expect(page.getByText("Identity verified", { exact: false })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Claim form" })).toBeVisible();
+    await expect(page.getByText(/Claims schedule review and objections/u)).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Confirm payout bank account" })).toBeVisible();
+
+    await page.getByLabel("Claim name (contract or basis)").fill("Invoice #EN-001");
+    await page.getByLabel(/^Principal \(CNY/u).fill("202.50");
+    await page.getByLabel("Language", { exact: true }).selectOption("zh");
+    await expect(page.getByLabel("债权名称（合同或事由）")).toHaveValue("Invoice #EN-001");
+    await expect(page).toHaveURL(/[?&]lang=zh$/u);
+    await page.getByLabel("语言", { exact: true }).selectOption("en");
+    await expect(page.getByLabel("Claim name (contract or basis)")).toHaveValue("Invoice #EN-001");
+    await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
+    await expect(page).toHaveURL(/[?&]lang=en$/u);
+
+    const draft = await responseFor(page, "PUT", `${portal.apiPath}/submission`, () =>
+      page.getByRole("button", { name: "Save draft" }).click());
+    expect(draft.status()).toBe(200);
+    await expect(page.getByText(/Draft saved/u)).toBeVisible();
+    await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+    const attachment = await responseFor(page, "POST", `${portal.apiPath}/attachments`, () =>
+      page.getByLabel(/^Choose and upload attachment/u).setInputFiles({
+        name: "english-fixture.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\ninvoice,202.50\n"),
+      }));
+    expect(attachment.status()).toBe(200);
+    await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+    const submitted = await responseFor(page, "POST", `${portal.apiPath}/submission/submit`, () =>
+      page.getByRole("button", { name: "Submit claim", exact: true }).click());
+    expect(submitted.status()).toBe(200);
+    await expect(page.getByText("Filing receipt number", { exact: false })).toBeVisible();
+    expect(await records(page)).toMatchObject({ submissions: [{ status: "submitted", principal: 202.5 }] });
+
+    await expect(await page.request.post(`${fixturePath}/supplement`)).toBeOK();
+    await page.reload();
+    await fillIdentity(page, portal, "en");
+    const reopened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "en").click());
+    expect(reopened.status()).toBe(200);
+    await expect(page.getByText("请补充对账说明", { exact: true })).toBeVisible();
+    await page.getByLabel("Reply to supplement request").fill("Please see the attached invoice.");
+    await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+    const reply = await responseFor(page, "POST", `${portal.apiPath}/submission/supplement`, () =>
+      page.getByRole("button", { name: "Send reply", exact: true }).click());
+    expect(reply.status()).toBe(200);
+    await expect(page.getByText("Please see the attached invoice.", { exact: true })).toBeVisible();
+  });
 });
 
 for (const status of ["exhausted", "revoked"] as const) {

@@ -55,6 +55,10 @@ export interface ProductEntitlementStore {
   workspaceBySlug(slug: string): Promise<WorkspaceRef | null>;
   workspaceById(id: string): Promise<WorkspaceRuntimeRef | null>;
   membership(subject: string, workspaceId: string): Promise<"admin" | "participant" | null>;
+  displayNames?(planKey: string | null, collectionKeys: string[]): Promise<{
+    planNameEn?: string;
+    collectionNamesEn: ReadonlyMap<string, string>;
+  }>;
   activeItem(workspaceId: string): Promise<SubscriptionFact | null>;
   bindProductRevision(itemId: string, productPlanRevisionId: string): Promise<boolean>;
   productRevision(id: string): Promise<ProductRevisionBody | null>;
@@ -621,17 +625,28 @@ export class ProductEntitlementService {
    * aiStatus 未接线或账本读不到时如实回落 unavailable，不把未知当零。
    */
   private async enrichCustomerView(workspace: WorkspaceRef, view: ProductEntitlementView): Promise<ProductEntitlementView> {
-    const runtime = await this.store.workspaceById(workspace.id);
+    const [runtime, displayNames] = await Promise.all([
+      this.store.workspaceById(workspace.id),
+      this.store.displayNames?.(view.baseSource.planKey, view.content.collections.map(({ key }) => key)),
+    ]);
     const ai = runtime && this.ops?.aiStatus ? await this.ops.aiStatus(runtime.dbName) : null;
-    if (!ai) return view;
+    const planNameEn = displayNames?.planNameEn;
     return {
       ...view,
-      ai: {
+      baseSource: planNameEn ? { ...view.baseSource, planNameEn } : view.baseSource,
+      content: displayNames ? {
+        ...view.content,
+        collections: view.content.collections.map((collection) => {
+          const labelEn = displayNames.collectionNamesEn.get(collection.key);
+          return labelEn ? { ...collection, labelEn } : collection;
+        }),
+      } : view.content,
+      ai: ai ? {
         ...view.ai,
         consumableAllowance: ai.consumableAllowance,
         settled: ai.settled,
         ledger: ai.consumableAllowance === null ? view.ai.ledger : "ok",
-      },
+      } : view.ai,
     };
   }
 

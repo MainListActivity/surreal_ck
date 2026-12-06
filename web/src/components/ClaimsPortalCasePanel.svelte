@@ -1,11 +1,10 @@
 <script lang="ts">
+  import { caseMoney } from "../lib/i18n/case-money";
+  import { claimLabels, publicScheduleStage } from "../lib/i18n/claim-labels";
+  import { claimsPortalErrorText, type ClaimsPortalHttpError } from "../lib/i18n/claims-portal-errors";
+  import { claimsPortalCaseCatalog } from "../lib/i18n/claims-portal-case";
   import {
-    CLAIM_NATURE_LABELS,
-    CLAIM_OBJECTION_STATUS_LABELS,
-    CLAIM_PROGRESS_LABELS,
-    EMPLOYEE_CLAIM_PUBLICITY_LABELS,
     OPEN_CLAIM_OBJECTION_STATUSES,
-    SUPPLEMENT_FEE_STATUS_LABELS,
     claimCsvCell,
     claimObjectionReceiptNo,
     claimReceiptNo,
@@ -19,11 +18,16 @@
   } from "@surreal-ck/shared/claims-portal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
+  const portalCaseCopy = $derived($claimsPortalCaseCatalog.messages);
+  const language = $derived($claimsPortalCaseCatalog.language);
+  const labels = $derived(claimLabels[language]);
+
   let {
-    apiBase, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
+    apiBase, currencyCode, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
     readError, resetWrite, onobjection, onpayout,
   }: {
     apiBase: string;
+    currencyCode?: string;
     ownSubmissionId: string | null;
     stage: ClaimProgressStage | null;
     submitted: boolean;
@@ -32,28 +36,34 @@
     payoutAccount: CreditorPayoutAccount | null;
     writeBlocked: boolean;
     writeToken: string;
-    readError: (response: Response) => Promise<string>;
+    readError: (response: Response) => Promise<ClaimsPortalHttpError>;
     resetWrite: () => void;
     onobjection: () => Promise<void>;
     onpayout: (account: CreditorPayoutAccount) => void;
   } = $props();
+  const money = $derived(caseMoney(language, currencyCode));
+
+  type CaseIssue = ClaimsPortalHttpError | "scheduleFailed" | "objectionFailed" | "payoutFailed";
+  function errorText(error: CaseIssue): string {
+    return typeof error === "string" ? portalCaseCopy[error] : claimsPortalErrorText(language, error);
+  }
 
   let schedule = $state<PublicClaimsSchedule | null>(null);
   let scheduleBusy = $state(false);
-  let scheduleError = $state("");
+  let scheduleError = $state<CaseIssue | null>(null);
   let filter = $state("");
   let objectionTarget = $state<PublicClaimsScheduleEntry | null>(null);
   let grounds = $state("");
   let requestedAmount = $state<number>();
   let objectionNote = $state("");
-  let objectionError = $state("");
+  let objectionError = $state<CaseIssue | null>(null);
 
   let editPayout = $state(false);
   let accountName = $state("");
   let bankName = $state("");
   let accountNumber = $state("");
   let bankCode = $state("");
-  let payoutError = $state("");
+  let payoutError = $state<CaseIssue | null>(null);
   let writeBusy = $state(false);
   const outstanding = $derived(new Set(objections.filter((entry) => entry.submittedByMe
     && OPEN_CLAIM_OBJECTION_STATUSES.some((status) => status === entry.status)).map((entry) => entry.targetSubmissionId)));
@@ -66,20 +76,20 @@
   const amount = (value: number | null) => value === null ? "—" : value.toFixed(2);
 
   const supplementFee = (entry: PublicClaimsScheduleEntry) =>
-    entry.isLateSupplement ? SUPPLEMENT_FEE_STATUS_LABELS[entry.supplementFeeStatus ?? "unpaid"] : "—";
+    entry.isLateSupplement ? labels.fee[entry.supplementFeeStatus ?? "unpaid"] : "—";
 
   function exportSchedule() {
     if (!schedule) return;
     const rows = schedule.entries.map((entry) => [
       entry.receiptNo, entry.creditorName, entry.identityHint,
-      entry.claimNatures.map((nature) => CLAIM_NATURE_LABELS[nature]).join("、"), entry.collateralSummary,
+      entry.claimNatures.map((nature) => labels.nature[nature]).join(language === "zh" ? "、" : ", "), entry.collateralSummary,
       amount(entry.declaredTotal), amount(entry.confirmedTotal), amount(entry.unconfirmedTotal),
-      entry.stageLabel, entry.isLateSupplement ? "是" : "否", supplementFee(entry),
+      labels.progress[publicScheduleStage(entry)], entry.isLateSupplement ? portalCaseCopy.yes : portalCaseCopy.no, supplementFee(entry),
     ]);
-    const headings = ["申报回执", "债权人", "识别码尾号", "债权性质与顺位", "担保物摘要", "申报金额（元）",
-      "审定金额（元）", "不予确认（元）", "进度", "逾期补充申报", "逾期审查费状态"];
+    const headings = [portalCaseCopy.receipt, portalCaseCopy.creditor, portalCaseCopy.identitySuffix, portalCaseCopy.natureAndPriority, portalCaseCopy.collateralSummary, money.label(portalCaseCopy.declaredAmount),
+      money.label(portalCaseCopy.confirmedAmount), money.label(portalCaseCopy.rejectedAmount), portalCaseCopy.progress, portalCaseCopy.lateFiling, portalCaseCopy.lateFee];
     downloadCsvFile({
-      fileName: "债权表.csv",
+      fileName: portalCaseCopy.scheduleFilename,
       content: "\uFEFF" + [headings, ...rows].map((row) => row.map(claimCsvCell).join(",")).join("\r\n"),
     });
   }
@@ -87,7 +97,7 @@
   async function loadSchedule() {
     if (scheduleBusy) return;
     scheduleBusy = true;
-    scheduleError = "";
+    scheduleError = null;
     try {
       const response = await fetch(apiBase + "/claims-schedule", { credentials: "include", cache: "no-store" });
       if (!response.ok) {
@@ -96,7 +106,7 @@
       }
       schedule = await response.json() as PublicClaimsSchedule;
     } catch {
-      scheduleError = "未能读取债权表，请重试";
+      scheduleError = "scheduleFailed";
     } finally {
       scheduleBusy = false;
     }
@@ -104,14 +114,14 @@
 
   function canObject(entry: PublicClaimsScheduleEntry): boolean {
     return submitted && !outstanding.has(entry.submissionId) && (entry.submissionId === ownSubmissionId
-      ? stage === "decision_published" : entry.stageLabel !== CLAIM_PROGRESS_LABELS.final);
+      ? stage === "decision_published" : publicScheduleStage(entry) !== "final");
   }
 
   function startObjection(entry: PublicClaimsScheduleEntry) {
     objectionTarget = entry;
     grounds = "";
     requestedAmount = undefined;
-    objectionError = "";
+    objectionError = null;
     objectionNote = "";
   }
 
@@ -119,7 +129,7 @@
     event.preventDefault();
     if (!objectionTarget || writeBusy || writeBlocked || !canObject(objectionTarget)) return;
     writeBusy = true;
-    objectionError = "";
+    objectionError = null;
     try {
       const response = await fetch(apiBase + "/objections", {
         method: "POST", credentials: "include",
@@ -137,10 +147,10 @@
       }
       const { objection } = await response.json() as { objection: ClaimPortalObjection };
       objectionTarget = null;
-      objectionNote = `异议已提交 · 回执编号 ${objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}`;
+      objectionNote = `${portalCaseCopy.objectionSubmitted}${objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}`;
       await Promise.all([onobjection(), loadSchedule()]);
     } catch {
-      objectionError = "提交异议失败，请刷新后核对记录";
+      objectionError = "objectionFailed";
     } finally {
       resetWrite();
       writeBusy = false;
@@ -152,7 +162,7 @@
     bankName = payoutAccount?.bankName ?? "";
     bankCode = payoutAccount?.bankCode ?? "";
     accountNumber = "";
-    payoutError = "";
+    payoutError = null;
     editPayout = true;
   }
 
@@ -160,7 +170,7 @@
     event.preventDefault();
     if (writeBusy || writeBlocked) return;
     writeBusy = true;
-    payoutError = "";
+    payoutError = null;
     try {
       const response = await fetch(apiBase + "/payout-account", {
         method: "PUT", credentials: "include",
@@ -176,7 +186,7 @@
       editPayout = false;
       onpayout(result.payoutAccount);
     } catch {
-      payoutError = "收款账户未能保存，请重试";
+      payoutError = "payoutFailed";
     } finally {
       resetWrite();
       writeBusy = false;
@@ -186,12 +196,12 @@
 
 {#if transfers.length}
   <section class="panel content" aria-labelledby="transfer-provenance-title">
-    <h2 id="transfer-provenance-title">债权转让溯源记录</h2>
+    <h2 id="transfer-provenance-title">{portalCaseCopy.transferTrail}</h2>
     {#each transfers as transfer}
       <article class="reply">
-        <strong>{transfer.transfereeName}受让自{transfer.originalCreditorName}</strong>
-        <p>通知日期 {transfer.noticeDate} · 转让金额 {amount(transfer.transferAmount)} 元</p>
-        {#if transfer.note}<p>备注：{transfer.note}</p>{/if}
+        <strong>{transfer.transfereeName}{portalCaseCopy.transferredFrom}{transfer.originalCreditorName}</strong>
+        <p>{portalCaseCopy.noticeDate} {transfer.noticeDate} {portalCaseCopy.transferAmount} {money.format(transfer.transferAmount)}</p>
+        {#if transfer.note}<p>{portalCaseCopy.note}{transfer.note}</p>{/if}
       </article>
     {/each}
   </section>
@@ -200,135 +210,135 @@
 <details class="panel" ontoggle={(event) => {
   if (event.currentTarget.open && !schedule && !scheduleError) void loadSchedule();
 }}>
-  <summary>全案《债权表》核查与异议（破产法第 58 条）</summary>
+  <summary>{portalCaseCopy.scheduleAndObjections}</summary>
   <div class="content">
     {#if scheduleError}
-      <p class="error" role="alert">{scheduleError}</p>
+      <p class="error" role="alert">{errorText(scheduleError)}</p>
     {/if}
-    {#if scheduleBusy}<p role="status">正在读取债权表…</p>{/if}
+    {#if scheduleBusy}<p role="status">{portalCaseCopy.loading}</p>{/if}
     {#if schedule}
       <div class="toolbar">
-        <label>查找债权人<input type="search" bind:value={filter} placeholder="名称、回执或识别码尾号" /></label>
-        <button type="button" disabled={scheduleBusy} onclick={() => void loadSchedule()}>刷新债权表</button>
-        <button type="button" disabled={scheduleBusy || !schedule.entries.length} onclick={exportSchedule}>导出《债权表》CSV</button>
+        <label>{portalCaseCopy.search}<input type="search" bind:value={filter} placeholder="{portalCaseCopy.searchPlaceholder}" /></label>
+        <button type="button" disabled={scheduleBusy} onclick={() => void loadSchedule()}>{portalCaseCopy.refresh}</button>
+        <button type="button" disabled={scheduleBusy || !schedule.entries.length} onclick={exportSchedule}>{portalCaseCopy.export}</button>
       </div>
-      {#if !submitted}<p class="muted">提交本人的申报后可对债权表提出异议。</p>{/if}
+      {#if !submitted}<p class="muted">{portalCaseCopy.objectionEligibility}</p>{/if}
       <!-- svelte-ignore a11y_no_noninteractive_tabindex (键盘用户可滚动债权表) -->
-      <div class="table-scroll" role="region" aria-label="全案债权表" tabindex="0">
-        <table aria-label="全案债权表">
+      <div class="table-scroll" role="region" aria-label="{portalCaseCopy.schedule}" tabindex="0">
+        <table aria-label="{portalCaseCopy.schedule}">
           <thead>
-            <tr><th>债权人</th><th>债权性质与顺位</th><th>担保物摘要</th><th>申报金额</th><th>审定金额</th><th>不予确认</th><th>进度</th><th>逾期审查费状态</th><th>异议</th></tr>
+            <tr><th>{portalCaseCopy.creditor}</th><th>{portalCaseCopy.natureAndPriority}</th><th>{portalCaseCopy.collateralSummary}</th><th>{portalCaseCopy.declaredAmount}</th><th>{portalCaseCopy.confirmedAmount}</th><th>{portalCaseCopy.rejectedAmount}</th><th>{portalCaseCopy.progress}</th><th>{portalCaseCopy.lateFee}</th><th>{portalCaseCopy.objection}</th></tr>
           </thead>
           <tbody>
             {#each filtered as entry (entry.submissionId)}
               <tr>
                 <td>{entry.creditorName}<small>{entry.receiptNo}{entry.identityHint ? ` · ${entry.identityHint}` : ""}</small></td>
-                <td>{entry.claimNatures.map((nature) => CLAIM_NATURE_LABELS[nature]).join("、")}</td>
+                <td>{entry.claimNatures.map((nature) => labels.nature[nature]).join(language === "zh" ? "、" : ", ")}</td>
                 <td>{entry.collateralSummary ?? "—"}</td>
-                <td class="num">{amount(entry.declaredTotal)}</td>
-                <td class="num">{amount(entry.confirmedTotal)}</td>
-                <td class="num">{amount(entry.unconfirmedTotal)}</td>
-                <td>{entry.stageLabel}{#if entry.isLateSupplement}<small>逾期补充申报</small>{/if}</td>
+                <td class="num">{money.format(entry.declaredTotal)}</td>
+                <td class="num">{money.format(entry.confirmedTotal)}</td>
+                <td class="num">{money.format(entry.unconfirmedTotal)}</td>
+                <td>{labels.progress[publicScheduleStage(entry)]}{#if entry.isLateSupplement}<small>{portalCaseCopy.lateFiling}</small>{/if}</td>
                 <td>{supplementFee(entry)}</td>
                 <td>
                   {#if canObject(entry)}
                     <button type="button" onclick={() => startObjection(entry)} disabled={writeBusy}>
-                      {entry.submissionId === ownSubmissionId ? "提出复核异议" : "对他户提异议"}
+                      {entry.submissionId === ownSubmissionId ? portalCaseCopy.objectOwn : portalCaseCopy.objectOther}
                     </button>
-                  {:else if outstanding.has(entry.submissionId)}待处理
+                  {:else if outstanding.has(entry.submissionId)}{portalCaseCopy.pending}
                   {:else}—{/if}
                 </td>
               </tr>
             {:else}
-              <tr><td colspan="9">无匹配的债权记录。</td></tr>
+              <tr><td colspan="9">{portalCaseCopy.noMatches}</td></tr>
             {/each}
           </tbody>
         </table>
       </div>
       {#if objectionTarget}
         <form class="form" onsubmit={sendObjection}>
-          <h3>{objectionTarget.submissionId === ownSubmissionId ? "本人复核异议" : "他户债权异议"} · {objectionTarget.creditorName}</h3>
-          <label>书面理由<textarea rows="4" minlength="1" maxlength="4000" required bind:value={grounds}></textarea></label>
-          <label>请求确认金额（选填）<input type="number" min="0" step="0.01" bind:value={requestedAmount} /></label>
+          <h3>{objectionTarget.submissionId === ownSubmissionId ? portalCaseCopy.ownObjection : portalCaseCopy.otherObjection} · {objectionTarget.creditorName}</h3>
+          <label>{portalCaseCopy.grounds}<textarea rows="4" minlength="1" maxlength="4000" required bind:value={grounds}></textarea></label>
+          <label>{money.label(portalCaseCopy.requestedAmount)}<input type="number" min="0" step="0.01" bind:value={requestedAmount} /></label>
           <div class="toolbar">
-            <button type="submit" class="primary" disabled={writeBlocked || writeBusy || !grounds.trim()}>提交异议</button>
-            <button type="button" disabled={writeBusy} onclick={() => { objectionTarget = null; objectionError = ""; }}>取消</button>
+            <button type="submit" class="primary" disabled={writeBlocked || writeBusy || !grounds.trim()}>{portalCaseCopy.submitObjection}</button>
+            <button type="button" disabled={writeBusy} onclick={() => { objectionTarget = null; objectionError = null; }}>{portalCaseCopy.cancel}</button>
           </div>
-          {#if writeBlocked}<small>请先完成安全验证。</small>{/if}
+          {#if writeBlocked}<small>{portalCaseCopy.verifyFirst}</small>{/if}
         </form>
       {/if}
-      {#if objectionError}<p class="error" role="alert">{objectionError}</p>{/if}
+      {#if objectionError}<p class="error" role="alert">{errorText(objectionError)}</p>{/if}
       {#if objectionNote}<p role="status">{objectionNote}</p>{/if}
 
-      <h3>已公示的职工债权调查清单（破产法第 48 条）</h3>
+      <h3>{portalCaseCopy.employeeClaimsArticle}</h3>
       {#if schedule.employeeClaims.entries.length}
-        <p>工资 {amount(schedule.employeeClaims.totalWage)} 元 · 补偿 {amount(schedule.employeeClaims.totalCompensation)} 元 · 合计 {amount(schedule.employeeClaims.totalAmount)} 元</p>
+        <p>{portalCaseCopy.wages} {money.format(schedule.employeeClaims.totalWage)} · {portalCaseCopy.compensation} {money.format(schedule.employeeClaims.totalCompensation)} · {portalCaseCopy.total} {money.format(schedule.employeeClaims.totalAmount)}</p>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (键盘用户可滚动职工债权清单) -->
-        <div class="table-scroll" role="region" aria-label="职工债权调查清单" tabindex="0">
-          <table aria-label="职工债权调查清单">
-            <thead><tr><th>职工</th><th>工资</th><th>补偿</th><th>合计</th><th>公示状态</th></tr></thead>
+        <div class="table-scroll" role="region" aria-label="{portalCaseCopy.employeeClaims}" tabindex="0">
+          <table aria-label="{portalCaseCopy.employeeClaims}">
+            <thead><tr><th>{portalCaseCopy.employee}</th><th>{portalCaseCopy.wages}</th><th>{portalCaseCopy.compensation}</th><th>{portalCaseCopy.total}</th><th>{portalCaseCopy.publicity}</th></tr></thead>
             <tbody>
               {#each schedule.employeeClaims.entries as entry (entry.id)}
                 <tr>
                   <td>{entry.employeeName}{#if entry.identityHint}<small>{entry.identityHint}</small>{/if}</td>
-                  <td class="num">{amount(entry.wageAmount)}</td><td class="num">{amount(entry.compensationAmount)}</td>
-                  <td class="num">{amount(entry.totalAmount)}</td><td>{EMPLOYEE_CLAIM_PUBLICITY_LABELS[entry.publicityStatus]}</td>
+                  <td class="num">{money.format(entry.wageAmount)}</td><td class="num">{money.format(entry.compensationAmount)}</td>
+                  <td class="num">{money.format(entry.totalAmount)}</td><td>{labels.employee[entry.publicityStatus]}</td>
                 </tr>
               {/each}
             </tbody>
           </table>
         </div>
       {:else}
-        <p class="muted">暂无已公示职工债权。</p>
+        <p class="muted">{portalCaseCopy.emptyEmployees}</p>
       {/if}
     {:else if !scheduleBusy}
-      <button type="button" onclick={() => void loadSchedule()}>读取债权表</button>
+      <button type="button" onclick={() => void loadSchedule()}>{portalCaseCopy.loadSchedule}</button>
     {/if}
 
-    <h3>异议与管理人复核</h3>
+    <h3>{portalCaseCopy.objectionsAndReview}</h3>
     {#each objections as objection (objection.id)}
       <article class="reply">
-        <strong><code>{objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}</code> · {objection.submittedByMe ? "本人提出" : "针对本户"} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
-        <small>关联申报 {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {formatClaimPortalTime(objection.createdAt)}</small>
-        {#if objection.grounds}<p>异议书面理由 · {objection.grounds}</p>{/if}
-        {#if objection.requestedAmount !== null}<p>争议请求金额 {amount(objection.requestedAmount)} 元</p>{/if}
-        {#if objection.managerReply}<p>管理人回复 · {objection.managerReply}</p>{/if}
-        {#if objection.lawsuitCaseNo}<p>关联诉讼案号 · {objection.lawsuitCaseNo}</p>{/if}
+        <strong><code>{objection.receiptNo ?? claimObjectionReceiptNo(objection.id)}</code> · {objection.submittedByMe ? portalCaseCopy.submittedByMe : portalCaseCopy.againstMine} · {labels.objection[objection.status]}</strong>
+        <small>{portalCaseCopy.relatedFiling} {claimReceiptNo(objection.targetSubmissionId, objection.targetSubmissionId !== ownSubmissionId)} · {formatClaimPortalTime(objection.createdAt)}</small>
+        {#if objection.grounds}<p>{portalCaseCopy.writtenGrounds} {objection.grounds}</p>{/if}
+        {#if objection.requestedAmount !== null}<p>{portalCaseCopy.disputedAmount} {money.format(objection.requestedAmount)}</p>{/if}
+        {#if objection.managerReply}<p>{portalCaseCopy.administratorReply} {objection.managerReply}</p>{/if}
+        {#if objection.lawsuitCaseNo}<p>{portalCaseCopy.relatedLawsuit} {objection.lawsuitCaseNo}</p>{/if}
       </article>
     {:else}
-      <p class="muted">暂无与你有关的异议。</p>
+      <p class="muted">{portalCaseCopy.emptyObjections}</p>
     {/each}
   </div>
 </details>
 
 <section class="panel content" aria-labelledby="payout-account-title">
-  <h2 id="payout-account-title">收款银行账户确认</h2>
+  <h2 id="payout-account-title">{portalCaseCopy.payoutAccount}</h2>
   {#if payoutAccount}
     <dl class="payout">
-      <div><dt>户名</dt><dd>{payoutAccount.accountName}</dd></div>
-      <div><dt>开户行</dt><dd>{payoutAccount.bankName}</dd></div>
-      <div><dt>银行账号</dt><dd>{payoutAccount.accountNumberHint}</dd></div>
-      {#if payoutAccount.bankCode}<div><dt>联行号</dt><dd>{payoutAccount.bankCode}</dd></div>{/if}
-      <div><dt>确认时间（北京时间）</dt><dd>{formatClaimPortalTime(payoutAccount.confirmedAt)}</dd></div>
+      <div><dt>{portalCaseCopy.accountHolder}</dt><dd>{payoutAccount.accountName}</dd></div>
+      <div><dt>{portalCaseCopy.bank}</dt><dd>{payoutAccount.bankName}</dd></div>
+      <div><dt>{portalCaseCopy.accountNumber}</dt><dd>{payoutAccount.accountNumberHint}</dd></div>
+      {#if payoutAccount.bankCode}<div><dt>{portalCaseCopy.bankCode}</dt><dd>{payoutAccount.bankCode}</dd></div>{/if}
+      <div><dt>{portalCaseCopy.confirmedAt}</dt><dd>{formatClaimPortalTime(payoutAccount.confirmedAt)}</dd></div>
     </dl>
   {/if}
   {#if editPayout}
     <form class="form" onsubmit={savePayout}>
-      <label>户名<input required maxlength="256" bind:value={accountName} /></label>
-      <label>开户行（含支行）<input required maxlength="256" bind:value={bankName} /></label>
-      <label>银行账号<input required inputmode="numeric" autocomplete="off" maxlength="48" title="请输入 5 至 32 位数字银行账号" bind:value={accountNumber} /></label>
-      <label>联行号（选填）<input inputmode="numeric" pattern={"[0-9]{12}"} maxlength="12" placeholder="12位数字联行号（选填）" title="请填写 12 位数字支付系统行号（联行号），或留空" bind:value={bankCode} /></label>
+      <label>{portalCaseCopy.accountHolder}<input required maxlength="256" bind:value={accountName} /></label>
+      <label>{portalCaseCopy.branch}<input required maxlength="256" bind:value={bankName} /></label>
+      <label>{portalCaseCopy.accountNumber}<input required inputmode="numeric" autocomplete="off" maxlength="48" title="{portalCaseCopy.accountHint}" bind:value={accountNumber} /></label>
+      <label>{portalCaseCopy.optionalBankCode}<input inputmode="numeric" pattern={"[0-9]{12}"} maxlength="12" placeholder="{portalCaseCopy.bankCodePlaceholder}" title="{portalCaseCopy.bankCodeHint}" bind:value={bankCode} /></label>
       <div class="toolbar">
-        <button type="submit" class="primary" disabled={writeBlocked || writeBusy}>确认收款账户</button>
-        <button type="button" disabled={writeBusy} onclick={() => { editPayout = false; accountNumber = ""; }}>取消</button>
+        <button type="submit" class="primary" disabled={writeBlocked || writeBusy}>{portalCaseCopy.confirmPayout}</button>
+        <button type="button" disabled={writeBusy} onclick={() => { editPayout = false; accountNumber = ""; }}>{portalCaseCopy.cancel}</button>
       </div>
-      {#if writeBlocked}<small>请先完成安全验证。</small>{/if}
-      {#if payoutError}<p class="error" role="alert">{payoutError}</p>{/if}
+      {#if writeBlocked}<small>{portalCaseCopy.verifyFirst}</small>{/if}
+      {#if payoutError}<p class="error" role="alert">{errorText(payoutError)}</p>{/if}
     </form>
   {:else}
-    <button type="button" onclick={startPayoutEdit}>{payoutAccount ? "更新收款账户" : "登记收款账户"}</button>
+    <button type="button" onclick={startPayoutEdit}>{payoutAccount ? portalCaseCopy.editPayout : portalCaseCopy.registerPayout}</button>
   {/if}
-  <p class="muted">未登记收款账户的，后续分配款将依法提存。</p>
+  <p class="muted">{portalCaseCopy.unregisteredPayout}</p>
 </section>
 
 <style>

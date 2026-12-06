@@ -1,7 +1,12 @@
 <script lang="ts">
+  import { templateCheckRulesCatalog } from "../lib/i18n/template-check-rules";
+  import { displayNameFor, localeTag } from "../lib/i18n/locale";
   import { X } from "@lucide/svelte";
   import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
+
+  const ruleCopy = $derived($templateCheckRulesCatalog.messages);
+  const language = $derived($templateCheckRulesCatalog.language);
 
   let { template, onclose }: { template: WorkbookTemplate; onclose: () => void } = $props();
   let source = $state(JSON.stringify(template.checkRules ?? { version: "v1", rules: [] }, null, 2));
@@ -16,7 +21,8 @@
       await workbookTemplatesStore.saveCheckRules(template.id, JSON.parse(source));
       onclose();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "en" ? (cause instanceof SyntaxError ? ruleCopy.invalidJson : ruleCopy.saveFailed)
+        : cause instanceof Error ? cause.message : String(cause);
     } finally {
       saving = false;
     }
@@ -24,23 +30,23 @@
 </script>
 
 <div class="overlay" role="presentation">
-  <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="template-rules-title">
+  <section class="dialog" role="dialog" aria-modal="true" aria-labelledby="template-rules-title" lang={localeTag(language)}>
     <header>
-      <div><h2 id="template-rules-title">{template.label} · 数据检查规则</h2><p>每次修改版本号；旧运行与旧问题会继续保留。</p></div>
-      <button class="icon" aria-label="关闭" onclick={onclose}><X size={18} /></button>
+      <div><h2 id="template-rules-title">{displayNameFor(language, template.label, template.labelEn)} {ruleCopy.title}</h2><p>{ruleCopy.versionHint}</p></div>
+      <button class="icon" aria-label="{ruleCopy.close}" onclick={onclose}><X size={18} /></button>
     </header>
     <div class="body">
-      <div class="rule-types" aria-label="支持的规则类型">
-        <article><strong>重复候选</strong><span>duplicate · 指定 1–8 个字段和 2–100 的候选组阈值，不自动合并或删除。</span></article>
-        <article><strong>引用存在性</strong><span>reference_exists · 目标表不可读时标记“无法核验”，不会误报缺失。</span></article>
-        <article><strong>字段一致性</strong><span>consistency · 比较同一记录的两个模板字段。</span></article>
+      <div class="rule-types" aria-label="{ruleCopy.types}">
+        <article><strong>{ruleCopy.duplicate}</strong><span>{ruleCopy.duplicateHint}</span></article>
+        <article><strong>{ruleCopy.reference}</strong><span>{ruleCopy.referenceHint}</span></article>
+        <article><strong>{ruleCopy.consistency}</strong><span>{ruleCopy.consistencyHint}</span></article>
       </div>
-      <label for="template-rules-json">规则声明（JSON）</label>
+      <label for="template-rules-json">{ruleCopy.json}</label>
       <textarea id="template-rules-json" bind:value={source} spellcheck="false"></textarea>
-      <p class="hint">只接受上列三种结构化类型；数据表、字段、阈值与说明均须来自当前模板声明，不执行脚本或查询。</p>
+      <p class="hint">{ruleCopy.rulesHint}</p>
       {#if error}<p class="error" role="alert">{error}</p>{/if}
     </div>
-    <footer><button onclick={onclose}>取消</button><button class="primary" disabled={saving} onclick={() => void save()}>{saving ? "保存中…" : "保存规则"}</button></footer>
+    <footer><button onclick={onclose}>{ruleCopy.cancel}</button><button class="primary" disabled={saving} onclick={() => void save()}>{saving ? ruleCopy.saving : ruleCopy.save}</button></footer>
   </section>
 </div>
 

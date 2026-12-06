@@ -201,7 +201,7 @@
     if (creating || !canWriteSharedStructure) return;
     creating = true;
     try {
-      const wb = await workbooksStore.createBlank(copy.untitledWorkbook);
+      const wb = await workbooksStore.createBlank(copy.untitledWorkbook, copy.blankNameColumn);
       if (wb) onopen?.(wb.id);
     } finally {
       creating = false;

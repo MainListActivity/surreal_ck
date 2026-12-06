@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { claimsImportCatalog } from "../lib/i18n/claims-import";
   import { modalDialog } from "../lib/modal-dialog";
   import { Download, FileSpreadsheet, Upload, X } from "@lucide/svelte";
   import {
@@ -22,6 +24,9 @@
   import { listLedgerSheets, readSheetAsCsv, type LedgerSheetOption } from "../lib/claims-sheet-source";
   import { onMount } from "svelte";
   import { workbooksStore } from "../lib/workbooks.svelte";
+
+  const importCopy = $derived($claimsImportCatalog.messages);
+  const language = $derived($claimsImportCatalog.language);
 
   let {
     workspaceSlug,
@@ -69,11 +74,20 @@
         ledgerSheets = sheets;
         sourceSheetId = sheets.find((sheet) => /债权人/u.test(sheet.label))?.id ?? sheets[0]?.id ?? "";
       })
-      .catch((cause: unknown) => console.warn("读取台账表列表失败", cause));
+      .catch((cause: unknown) => console.warn(importCopy.listFailed, cause));
   });
 
-  const rosterFields = Object.entries(ROSTER_FIELD_SPEC.labels);
-  const ledgerFields = Object.entries(LEDGER_FIELD_SPEC.labels);
+  function fieldLabel(key: string) {
+    return importCopy.fieldLabels[key] ?? key;
+  }
+
+  function fieldRequirements(spec: typeof ROSTER_FIELD_SPEC) {
+    if (language === "zh") return describeClaimsFieldSpec(spec);
+    return Object.keys(spec.labels).map((field) => fieldLabel(field) + (spec.required.includes(field) ? importCopy.fieldRequired : "")).join(" / ");
+  }
+
+  const rosterFields = $derived(Object.keys(ROSTER_FIELD_SPEC.labels).map((key) => [key, fieldLabel(key)] as const));
+  const ledgerFields = $derived(Object.keys(LEDGER_FIELD_SPEC.labels).map((key) => [key, fieldLabel(key)] as const));
   const pendingFields = $derived(
     pending?.kind === "ledger" ? ledgerFields : rosterFields,
   );
@@ -98,28 +112,32 @@
     if (!sheet || busy) return;
     busy = true;
     try {
-      await prepareSource("roster", `台账「${sheet.workbookName ? `${sheet.workbookName} / ` : ""}${sheet.label}」`, async () => {
+      const title = [sheet.workbookName, sheet.label].filter(Boolean).join(" / ");
+      await prepareSource("roster", importCopy.sheetTitle(title), async () => {
         const { data, rowCount } = await readSheetAsCsv(getSurreal(), sheet);
-        if (rowCount === 0) throw new Error(`「${sheet.label}」还没有数据行。`);
-        return data;
-      });
+        return rowCount ? data : null;
+      }, sheet.label);
     } finally {
       busy = false;
     }
   }
 
-  async function prepareSource(kind: ImportKind, fileName: string, load: () => Promise<ArrayBuffer>) {
+  async function prepareSource(kind: ImportKind, fileName: string, load: () => Promise<ArrayBuffer | null>, sheetLabel?: string) {
     error = null;
     lastResult = null;
     mappingError = null;
     pending = null;
     try {
       const data = await load();
+      if (data === null) {
+        error = importCopy.emptySheet(sheetLabel ?? fileName);
+        return;
+      }
       const headers = kind === "roster"
         ? parseRosterWorkbook(data)[0] ?? []
         : parseLedgerWorkbook(data)[0] ?? [];
       if (!headers.length || headers.every((cell) => !cell.trim())) {
-        error = "文件里没有读到表头行；请确认第一行是字段名，且使用了下方列出的官方字段或常见同义表头。";
+        error = importCopy.noHeaders;
         return;
       }
       const detection = detectClaimsFieldMapping(
@@ -132,7 +150,7 @@
       });
       pending = { kind, fileName, data, headers, detection, choice };
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : importCopy.readFailed;
     }
   }
 
@@ -142,14 +160,14 @@
     for (const [index, field] of Object.entries(item.choice)) {
       if (!field) continue;
       if (columns[field] !== undefined) {
-        mappingError = `官方字段「${pendingSpec.labels[field] ?? field}」被映射了两次，请改选其中一列。`;
+        mappingError = `${importCopy.fieldPrefix}${fieldLabel(field)}${importCopy.duplicateMapping}`;
         return null;
       }
       columns[field] = Number(index);
     }
     const missing = pendingSpec.required.filter((field) => columns[field] === undefined);
     if (missing.length) {
-      mappingError = `还缺少必填字段：${missing.map((field) => `「${pendingSpec.labels[field] ?? field}」`).join("、")}`;
+      mappingError = `${importCopy.missingFields}${missing.map((field) => `「${fieldLabel(field)}」`).join("、")}`;
       return null;
     }
     mappingError = null;
@@ -176,7 +194,7 @@
       await workbooksStore.load();
       onupdated?.();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : importCopy.writeFailed;
     } finally {
       busy = false;
     }
@@ -202,35 +220,35 @@
     <header class="header">
       <div class="title-wrap">
         <FileSpreadsheet size={18} />
-        <h2 id="claims-import-title">名册与账面导入</h2>
+        <h2 id="claims-import-title">{importCopy.title}</h2>
       </div>
       {#if layout !== "page"}
-        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+        <button type="button" class="icon-btn" aria-label="{importCopy.close}" disabled={busy} onclick={() => onclose?.()}>
           <X size={16} />
         </button>
       {/if}
     </header>
 
     <p class="hint">
-      支持 XLSX 和 UTF-8 CSV。请先导入债权人名册，再导入企业账面。名册中的企业债权人须填写对接联系人，识别码须唯一，账面识别码须已在名册。错误提示会标出行号（表头为第 1 行）。
+      {importCopy.help}
     </p>
 
     <section class="panel">
-      <h3>官方字段要求</h3>
+      <h3>{importCopy.requiredFields}</h3>
       <ul class="requirements">
-        <li><strong>债权人名册</strong>：{describeClaimsFieldSpec(ROSTER_FIELD_SPEC)}</li>
-        <li><strong>企业账面</strong>：{describeClaimsFieldSpec(LEDGER_FIELD_SPEC)}</li>
+        <li><strong>{importCopy.roster}</strong>：{fieldRequirements(ROSTER_FIELD_SPEC)}</li>
+        <li><strong>{importCopy.ledger}</strong>：{fieldRequirements(LEDGER_FIELD_SPEC)}</li>
       </ul>
       <p class="requirements-note">
-        可使用官方字段名或常见同义表头，例如「类型」「债权人名称」「识别码」。选择文件后请确认列映射，多余列可忽略。
+        {importCopy.headerHint}
       </p>
     </section>
 
     <section class="panel">
-      <h3>债权人名册</h3>
+      <h3>{importCopy.roster}</h3>
       <div class="actions">
         <a class="secondary" href={ROSTER_TEMPLATE_PATH} download="creditor-roster.xlsx">
-          <Download size={14} />下载名册模板
+          <Download size={14} />{importCopy.downloadRoster}
         </a>
         <input
           class="file-input"
@@ -241,12 +259,12 @@
           onchange={handleRosterChange}
         />
         <button type="button" class="primary" disabled={busy} onclick={() => rosterInput?.click()}>
-          <Upload size={14} />{busy && lastKind === "roster" ? "导入中…" : "导入名册"}
+          <Upload size={14} />{busy && lastKind === "roster" ? importCopy.importing : importCopy.importRoster}
         </button>
       </div>
       {#if ledgerSheets.length}
         <div class="sheet-source">
-          <label for="claims-roster-sheet">或从工作区台账表带入</label>
+          <label for="claims-roster-sheet">{importCopy.fromWorkspaceTable}</label>
           <div class="actions">
             <select id="claims-roster-sheet" bind:value={sourceSheetId} disabled={busy}>
               {#each ledgerSheets as sheet (sheet.id)}
@@ -254,19 +272,19 @@
               {/each}
             </select>
             <button type="button" class="secondary-btn" disabled={busy || !sourceSheetId} onclick={() => void prepareFromSheet()}>
-              <FileSpreadsheet size={14} />从台账表带入
+              <FileSpreadsheet size={14} />{importCopy.importFromTable}
             </button>
           </div>
-          <p class="requirements-note">读取所选表的数据后，同样需要确认列映射并逐行校验，不会修改台账本身。</p>
+          <p class="requirements-note">{importCopy.tableHint}</p>
         </div>
       {/if}
     </section>
 
     <section class="panel">
-      <h3>企业账面</h3>
+      <h3>{importCopy.ledger}</h3>
       <div class="actions">
         <a class="secondary" href={LEDGER_TEMPLATE_PATH} download="enterprise-ledger.xlsx">
-          <Download size={14} />下载账面模板
+          <Download size={14} />{importCopy.downloadLedger}
         </a>
         <input
           class="file-input"
@@ -277,25 +295,25 @@
           onchange={handleLedgerChange}
         />
         <button type="button" class="primary" disabled={busy} onclick={() => ledgerInput?.click()}>
-          <Upload size={14} />{busy && lastKind === "ledger" ? "导入中…" : "导入账面"}
+          <Upload size={14} />{busy && lastKind === "ledger" ? importCopy.importing : importCopy.importLedger}
         </button>
       </div>
     </section>
 
     {#if pending}
       <section class="panel mapping">
-        <h3>列映射确认 · {pending.kind === "roster" ? "债权人名册" : "企业账面"}</h3>
+        <h3>{importCopy.confirmMapping} {pending.kind === "roster" ? importCopy.roster : importCopy.ledger}</h3>
         <p class="requirements-note">
-          来源：{pending.fileName}。请确认每个来源列对应的官方字段；不需要的列选「忽略此列」。
-          {pending.detection.exact ? "当前表头与官方字段完全一致。" : "当前表头与官方字段不完全一致，请核对下表。"}
+          {importCopy.source}{pending.fileName}{importCopy.mappingHint}
+          {pending.detection.exact ? importCopy.matched : importCopy.unmatched}
         </p>
         <table class="mapping-table">
-          <thead><tr><th>来源列</th><th>映射到官方字段</th></tr></thead>
+          <thead><tr><th>{importCopy.sourceColumn}</th><th>{importCopy.officialField}</th></tr></thead>
           <tbody>
             {#each Object.entries(pending.choice) as [index, field] (index)}
               <tr>
                 <td>
-                  第 {Number(index) + 1} 列
+                  {importCopy.ordinal} {Number(index) + 1} {importCopy.column}
                   {#if pending.headers[Number(index)]}
                     <em class="source-header">「{pending.headers[Number(index)]}」</em>
                   {/if}
@@ -308,7 +326,7 @@
                       if (pending) pending.choice[Number(index)] = next || null;
                     }}
                   >
-                    <option value="">忽略此列</option>
+                    <option value="">{importCopy.ignoreColumn}</option>
                     {#each pendingFields as [key, label] (key)}
                       <option value={key}>{label}</option>
                     {/each}
@@ -319,19 +337,19 @@
           </tbody>
         </table>
         {#if pending.detection.unmapped.length}
-          <p class="requirements-note">未识别的列：{pending.detection.unmapped.map((item) => `第 ${item.index + 1} 列「${item.header}」`).join("、")}</p>
+          <p class="requirements-note">{importCopy.unrecognizedColumns}{pending.detection.unmapped.map((item) => `${importCopy.ordinal}${item.index + 1}${importCopy.columnQuote}${item.header}」`).join("、")}</p>
         {/if}
         {#if inferSubjectType}
-          <p class="requirements-note">当前未映射「主体类型」，导入时会根据识别码和名称推断。符合企业统一社会信用代码格式或名称含企业特征的行归为企业，其余归为个人。</p>
+          <p class="requirements-note">{importCopy.typeHint}</p>
         {/if}
         {#if mappingError}
           <p class="status error" role="alert">{mappingError}</p>
         {/if}
         <div class="actions">
           <button type="button" class="primary" disabled={busy} onclick={() => void confirmImport()}>
-            确认映射并导入
+            {importCopy.confirmImport}
           </button>
-          <button type="button" class="secondary-btn" disabled={busy} onclick={cancelPending}>取消</button>
+          <button type="button" class="secondary-btn" disabled={busy} onclick={cancelPending}>{importCopy.cancel}</button>
         </div>
       </section>
     {/if}
@@ -342,15 +360,15 @@
 
     {#if lastResult}
       <div class="status" class:partial={lastResult.rejected.length > 0}>
-        {formatClaimsImportSummary(lastResult)}
+        {language === "zh" ? formatClaimsImportSummary(lastResult) : importCopy.importSummary(lastResult.importedCount, lastResult.rejected.length)}
       </div>
       {#if lastResult.rejected.length}
         <ul class="rejects">
           {#each lastResult.rejected.slice(0, 20) as row}
-            <li>第 {row.rowNumber} 行 · {row.field} · {row.reason}</li>
+            <li>{importCopy.ordinal} {row.rowNumber} {importCopy.row} {fieldLabel(row.field)} · {language === "zh" ? row.reason : importCopy.rejectedRow}</li>
           {/each}
           {#if lastResult.rejected.length > 20}
-            <li>…共 {lastResult.rejected.length} 处拒绝</li>
+            <li>{importCopy.morePrefix} {lastResult.rejected.length} {importCopy.rejections}</li>
           {/if}
         </ul>
       {/if}
@@ -364,14 +382,14 @@
             onclose?.();
           }}
         >
-          在现有表格中打开「债权对账」
+          {importCopy.openReconcile}
         </button>
       {/if}
     {/if}
 {/snippet}
 
 {#if layout === "page"}
-  <section class="dialog page-layout" aria-labelledby="claims-import-title">
+  <section class="dialog page-layout" aria-labelledby="claims-import-title" lang={localeTag(language)}>
     {@render content()}
   </section>
 {:else}
@@ -382,7 +400,7 @@
     aria-modal="true"
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-import-title"
+    aria-labelledby="claims-import-title" lang={localeTag(language)}
     onclick={(event) => event.stopPropagation()}
   >
     {@render content()}

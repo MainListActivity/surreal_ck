@@ -12,13 +12,21 @@ function runtimeFiles(directory: URL, prefix: string): string[] {
 
 test("国际化区域的运行时代码不可硬编码中文", () => {
   const src = new URL("../../", import.meta.url);
-  const directories = ["lib/i18n", "features/editor", "features/dashboard", "features/meeting"];
+  const directories = ["lib/i18n", "features/editor", "features/dashboard", "features/meeting", "features/case"];
   const files = [
     ...directories.flatMap(directory => runtimeFiles(new URL(`${directory}/`, src), `${directory}/`)),
     "screens/EditorScreen.svelte",
+    "screens/ClaimsPortalScreen.svelte",
     "screens/OfficeScreen.svelte",
+    "screens/TemplatesScreen.svelte",
     "components/ActivityPanel.svelte",
     "components/AiDrawer.svelte",
+    "components/BankruptcyCasePanel.svelte",
+    "components/ClaimsImportDialog.svelte",
+    "components/ClaimsInterestDialog.svelte",
+    "components/ClaimsPortalCasePanel.svelte",
+    "components/ClaimsReconcileDialog.svelte",
+    "components/ClaimsTokenDialog.svelte",
     "components/CreditorAnnouncementArticle.svelte",
     "components/CreditorAnnouncementsDialog.svelte",
     "components/CreditorCaseProgressCard.svelte",
@@ -30,14 +38,19 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
     "components/JijiSupportWidget.svelte",
     "components/OfficeDdlCard.svelte",
     "components/OfficeOnboardingPanel.svelte",
+    "components/PublicTurnstile.svelte",
     "components/RecordPicker.svelte",
     "components/ReferenceCard.svelte",
     "components/ResearchPanel.svelte",
     "components/RiskNotificationInbox.svelte",
     "components/RowPatchCard.svelte",
+    "components/TemplateCheckRulesDialog.svelte",
+    "components/WorkspaceLanguagePicker.svelte",
     "components/XlsxImportDialog.svelte",
+    "components/quota/QuotaOverview.svelte",
     "lib/activity-panel.ts",
     "lib/ai-drawer.ts",
+    "lib/case-workflow.ts",
     "lib/dashboard-data.ts",
     "lib/dashboard-query.ts",
     "lib/invite-member.ts",
@@ -47,10 +60,13 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
     "lib/meeting/transcript-socket.ts",
     "lib/meeting/transcript-text.ts",
     "lib/office-data.ts",
+    "lib/quota/presentation.ts",
+    "lib/workbooks.ts",
   ];
   expect(files).toContain("features/editor/lib/editor-ui.svelte.ts");
   expect(files).toContain("features/dashboard/widgets/KpiWidget.svelte");
   expect(files).toContain("features/meeting/MeetingNotes.svelte");
+  expect(files).toContain("features/case/CaseWorkbenchScreen.svelte");
   expect(files).toContain("lib/i18n/errors.en.ts");
   expect(files).not.toContain("lib/i18n/errors.zh.ts");
   expect(files).not.toContain("lib/i18n/errors.test.ts");
@@ -73,4 +89,7 @@ test("共享门禁识别运行时代码和 Svelte 模板字符串，不检查注
     "Screen.svelte:1: 标题",
   ]);
   expect(hardcodedChinese("empty.ts", "// 中文注释")).toEqual([]);
+  expect(hardcodedChinese("Screen.svelte", '<style>.hero::before{content:"门户"}</style>')).toEqual([
+    'Screen.svelte:1: "门户"',
+  ]);
 });
