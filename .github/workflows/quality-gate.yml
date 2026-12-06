@@ -160,7 +160,8 @@ jobs:
             --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
-            ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts
+            ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
+            ./src/features/observer/observer-api.integration.test.ts
 
       - name: Install Python 3.10 for production maintenance tests
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -180,6 +181,9 @@ jobs:
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer
+
+      - name: Test delivery service update helper
+        run: python3 -B scripts/deploy/delivery/sck-delivery-update.test.py
 
       - name: Build web application
         run: pnpm --filter @surreal-ck/web build

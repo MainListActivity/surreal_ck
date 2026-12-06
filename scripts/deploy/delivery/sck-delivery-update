@@ -1,0 +1,289 @@
+#!/usr/bin/python3 -I
+from contextlib import contextmanager
+from fcntl import LOCK_EX, LOCK_NB, flock
+from http.client import HTTPConnection, HTTPException
+import os
+from pathlib import Path
+from pwd import getpwnam
+import re
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import sleep, time
+
+
+ORIGIN = Path("/home/ubuntu/surreal_ck")
+ORIGIN_USER = "ubuntu"
+DELIVERY = Path("/opt/surreal-ck-delivery")
+CREDENTIALS = Path("/var/lib/surreal-ck-delivery/credentials")
+UNIT = "surreal-ck-delivery.service"
+RELEASE_NAME = re.compile(r"[0-9a-f]{7}-ci[0-9]+")
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
+def systemctl(*args, timeout=5):
+    return subprocess.run(
+        ["/usr/bin/systemctl", *args, UNIT], check=False, timeout=timeout,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={"PATH": "/usr/bin:/usr/sbin", "LC_ALL": "C"},
+    )
+
+
+def unit_installed():
+    result = systemctl("show", "--property=LoadState", "--value")
+    state = result.stdout.strip()
+    if state == b"not-found":
+        return False
+    if result.returncode or state != b"loaded":
+        raise ValueError("unit unavailable")
+    return True
+
+
+def probe(path, body, timeout):
+    connection = HTTPConnection("127.0.0.1", 8788, timeout=timeout)
+    try:
+        connection.request("GET", path)
+        with connection.getresponse() as response:
+            return response.status == 200 and response.read(len(body) + 1) == body
+    except (OSError, HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
+def ready():
+    return probe("/maintenance-ready", b"ready\n", timeout=10)
+
+
+def restart_healthy():
+    try:
+        restarted = systemctl("restart", timeout=55).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        restarted = False
+    if not restarted:
+        return False
+    for _ in range(8):
+        if probe("/health", b"ok\n", timeout=2):
+            return True
+        sleep(1)
+    return False
+
+
+def checked_dir(path, *, managed=False):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or path.resolve(strict=True) != path:
+        raise ValueError("noncanonical directory")
+    if managed and (info.st_uid != os.geteuid() or info.st_mode & 0o022):
+        raise ValueError("untrusted delivery directory")
+    return info
+
+
+def current_source(origin, source):
+    checked_dir(source)
+    target = Path(os.readlink(origin / "current"))
+    if (origin / target) != source:
+        raise ValueError("release is not origin current")
+
+
+@contextmanager
+def opened_dir(path):
+    # 用目录描述符固定每一层，避免发布用户用并发重命名把 root 引到源目录之外。
+    fd = os.open("/", DIRECTORY)
+    try:
+        for part in path.parts[1:]:
+            next_fd = os.open(part, DIRECTORY, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def copy_tree(source_fd, destination, owner, links):
+    with os.scandir(source_fd) as entries:
+        for entry in entries:
+            info = entry.stat(follow_symlinks=False)
+            if info.st_uid != owner.st_uid or info.st_dev != owner.st_dev:
+                raise ValueError("foreign release entry")
+            target = destination / entry.name
+            if stat.S_ISLNK(info.st_mode):
+                target.symlink_to(os.readlink(entry.name, dir_fd=source_fd))
+                links.append(target)
+                continue
+            is_dir = stat.S_ISDIR(info.st_mode)
+            if not is_dir and not stat.S_ISREG(info.st_mode):
+                raise ValueError("special release entry")
+            flags = DIRECTORY if is_dir else os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+            fd = os.open(entry.name, flags, dir_fd=source_fd)
+            try:
+                after = os.fstat(fd)
+                if (after.st_dev, after.st_ino, after.st_uid, after.st_mode) != (
+                    info.st_dev, info.st_ino, info.st_uid, info.st_mode
+                ):
+                    raise ValueError("release entry changed while copying")
+                if is_dir:
+                    target.mkdir(mode=0o700)
+                    copy_tree(fd, target, owner, links)
+                    target.chmod(0o755)
+                else:
+                    with open(fd, "rb", closefd=False) as incoming, target.open("xb") as outgoing:
+                        shutil.copyfileobj(incoming, outgoing)
+                    target.chmod(info.st_mode & 0o755)
+            finally:
+                os.close(fd)
+
+
+def stage_release(source, stage):
+    links = []
+    with opened_dir(source) as source_fd:
+        info = os.fstat(source_fd)
+        if info.st_uid != origin_uid():
+            raise ValueError("unexpected origin release owner")
+        copy_tree(source_fd, stage, info, links)
+    # pnpm 和仓库可以有相对链接。复制时从不跟随链接，完整树就位后再检查链路边界。
+    for link in links:
+        if Path(os.readlink(link)).is_absolute() or not link.resolve().is_relative_to(stage):
+            raise ValueError("release link escapes staging")
+    if not (stage / "deployer/src/update-gate.ts").is_file():
+        raise ValueError("release predates maintenance handshake")
+    stage.chmod(0o755)
+    return info
+
+
+def origin_uid():
+    return getpwnam(ORIGIN_USER).pw_uid
+
+
+def read_current(delivery):
+    target = delivery / Path(os.readlink(delivery / "current"))
+    if target.parent != delivery / "releases" or not RELEASE_NAME.fullmatch(target.name):
+        raise ValueError("missing safe rollback release")
+    checked_dir(target, managed=True)
+    return target
+
+
+def switch_link(delivery, name, target):
+    with TemporaryDirectory(prefix=".link-", dir=delivery) as temporary:
+        link = Path(temporary) / name
+        link.symlink_to(target.relative_to(delivery))
+        os.replace(link, delivery / name)
+
+
+def credentials_busy(path):
+    try:
+        next(path.iterdir())
+        return True
+    except (FileNotFoundError, StopIteration):
+        return False
+
+
+@contextmanager
+def maintenance_fence(delivery):
+    marker = delivery / ".update-fence"
+    # 有界的两次 restart、探活和控制面查询都在租期内。异常退出遗留的栅栏会到期。
+    with TemporaryDirectory(prefix=".fence-", dir=delivery) as temporary:
+        staged = Path(temporary) / marker.name
+        staged.write_text(str(int((time() + 300) * 1000)) + "\n", encoding="ascii")
+        staged.chmod(0o644)
+        os.replace(staged, marker)
+        try:
+            yield
+        finally:
+            marker.unlink()
+
+
+def activate(delivery, previous, destination, stage):
+    saved = stage.with_name("replaced")
+    try:
+        checked_dir(destination, managed=True)
+    except FileNotFoundError:
+        pass
+    else:
+        os.rename(destination, saved)
+    try:
+        os.rename(stage, destination)
+    except Exception:
+        if saved.exists():
+            os.rename(saved, destination)
+        raise
+    try:
+        switch_link(delivery, "current", destination)
+        if not restart_healthy():
+            raise ValueError("release health failed")
+        switch_link(delivery, "previous", previous)
+    except Exception:
+        switch_link(delivery, "current", previous)
+        restored = restart_healthy()
+        os.rename(destination, stage)
+        if saved.exists():
+            os.rename(saved, destination)
+        return "rolled-back" if restored else "rollback-unhealthy"
+    for entry in destination.parent.iterdir():
+        if entry not in (previous, destination) and RELEASE_NAME.fullmatch(entry.name):
+            info = entry.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022:
+                shutil.rmtree(entry)
+    return "updated"
+
+
+def update(origin, delivery, credentials, release_name):
+    if not unit_installed():
+        return "unit-not-installed"
+    releases = delivery / "releases"
+    checked_dir(delivery, managed=True)
+    checked_dir(releases, managed=True)
+    source = origin / "releases" / release_name
+    destination = releases / release_name
+    with (delivery / ".update-lock").open("a") as lock:
+        try:
+            flock(lock, LOCK_EX | LOCK_NB)
+        except BlockingIOError:
+            return "deferred"
+        current_source(origin, source)
+        previous = read_current(delivery)
+        if previous == destination:
+            return "already-current" if probe("/health", b"ok\n", timeout=2) else "update-failed"
+        with TemporaryDirectory(prefix=".tmp-", dir=releases) as temporary:
+            stage = Path(temporary) / "release"
+            copied = None
+            for attempt in range(3):
+                if not credentials_busy(credentials):
+                    if copied is None:
+                        stage.mkdir(mode=0o700)
+                        copied = stage_release(source, stage)
+                    with maintenance_fence(delivery):
+                        if ready() and not credentials_busy(credentials):
+                            current_source(origin, source)
+                            if not os.path.samestat(copied, source.lstat()):
+                                raise ValueError("origin release replaced while staging")
+                            return activate(delivery, previous, destination, stage)
+                if attempt < 2:
+                    sleep(5)
+    return "deferred"
+
+
+def main(args):
+    if len(args) != 1 or not RELEASE_NAME.fullmatch(args[0]):
+        print("invalid-release")
+        return 2
+    release_name = args[0]
+    try:
+        outcome = update(ORIGIN, DELIVERY, CREDENTIALS, release_name)
+    except Exception:
+        outcome = "update-failed"
+    print(f"{release_name} {outcome}")
+    return int(outcome in {"update-failed", "rollback-unhealthy", "rolled-back"})
+
+
+def interrupted(_signum, _frame):
+    raise RuntimeError("delivery update interrupted")
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    for notification in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(notification, interrupted)
+    sys.exit(main(sys.argv[1:]))

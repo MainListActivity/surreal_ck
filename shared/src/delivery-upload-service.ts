@@ -1,7 +1,7 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
 import { deliveryUpgrade, upgradeLease, type DeliveryUpgrade, type PullUpgradeOffer, type UpgradeLease, type UpgradeOffer, type UpgradeReport } from "./delivery-upgrade";
 import {
-  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
+  DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryActivityResponse, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
   deliveryLicenseRenewalResponse, paddleTransactionId, uploadToken,
   type CheckpointResult, type DeliveryControlResponses, type DeliveryLease, type DeliveryLicensePayment,
   type DeliveryLicenseRenewal, type DeliveryLicenseRenewalRef, type DeliveryState,
@@ -9,6 +9,7 @@ import {
 
 /** 交付服务调用的订单控制面客户端；交付服务只持 Bearer 交付应用凭证，没有数据库账号。 */
 export type DeliveryControlClient = {
+  hasActiveLease(): Promise<boolean>;
   claim(input?: { preflightOnly?: boolean; orderId?: string }): Promise<DeliveryLease | null>;
   renew(orderId: string, leaseId: string): Promise<boolean>;
   checkpoint(orderId: string, leaseId: string, result: CheckpointResult): Promise<DeliveryState | null>;
@@ -42,6 +43,9 @@ export function createDeliveryControlClient(options: {
     return response.json() as Promise<DeliveryControlResponses[K]>;
   };
   return {
+    hasActiveLease: async () => deliveryActivityResponse.parse(
+      await send<"activity">(deliveryControlPaths.activity, {}),
+    ).active,
     claim: async (input = {}) => (await send<"claim">(deliveryControlPaths.claim, input)).lease,
     renew: async (orderId, leaseId) => (await send<"renew">(deliveryControlPaths.renew(orderId), { leaseId })).renewed,
     checkpoint: async (orderId, leaseId, result) =>
