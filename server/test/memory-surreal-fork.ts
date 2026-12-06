@@ -1,0 +1,51 @@
+import { readdir, readFile } from "node:fs/promises";
+import { Surreal } from "surrealdb";
+
+/** 只用于本轮测试独占的 fork。每个夹具持有自己的进程和连接。 */
+export function startMemorySurrealFork(binary: string, { allowAll = false } = {}) {
+  const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const address = `127.0.0.1:${reservation.port}`;
+  reservation.stop(true);
+  const password = crypto.randomUUID();
+  const url = `ws://${address}/rpc`;
+  const clients: Surreal[] = [];
+  const fork = Bun.spawn([
+    binary, "start", "--no-banner", "--log", "none",
+    ...(allowAll ? ["--allow-all"] : []),
+    "--bind", address, "--user", "fixture", "--pass", password, "memory",
+  ], { stdout: "ignore", stderr: "ignore" });
+
+  return {
+    url,
+    async ready() {
+      const signal = AbortSignal.timeout(3_000);
+      while (!signal.aborted && fork.exitCode === null && !fork.signalCode) {
+        const response = await fetch(`http://${address}/health`, { signal }).catch(() => undefined);
+        if (response?.ok) return;
+        await Bun.sleep(25);
+      }
+      throw new Error("测试用 SurrealDB fork 未能就绪");
+    },
+    async connect(scope: { namespace: string; database: string }) {
+      const db = new Surreal();
+      clients.push(db);
+      await db.connect(url, { authentication: { username: "fixture", password }, reconnect: false });
+      await db.use(scope);
+      return db;
+    },
+    async close() {
+      // SDK close 会等待 WebSocket 断开。即使建库查询仍在途，也先结束自有子进程。
+      if (fork.exitCode === null && !fork.signalCode) fork.kill("SIGKILL");
+      await fork.exited;
+      await Promise.allSettled(clients.splice(0).map(client => client.close()));
+    },
+  };
+}
+
+/** 新建夹具只需按顺序执行 schema，一次 RPC 即可保留迁移依赖。 */
+export async function applySystemFixtureSchema(db: Surreal) {
+  const directory = new URL("../../shared/sql/system/", import.meta.url);
+  const names = (await readdir(directory)).filter(name => /^\d{3}-.+\.surql$/u.test(name)).sort();
+  const scripts = await Promise.all(names.map(name => readFile(new URL(name, directory), "utf8")));
+  await db.query(scripts.join("\n\n")).collect();
+}

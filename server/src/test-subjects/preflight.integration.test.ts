@@ -2,12 +2,9 @@
 // 经 SDK 参数传入时，store / 预检 / 路由的 `subject = $subject` 仍精确命中字符串字段，
 // 且预检与 PUT 的确认/拒绝门真实生效。
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createServer } from "node:net";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DateTime, Surreal, jsonify } from "surrealdb";
+import { DateTime, jsonify, type Surreal } from "surrealdb";
 
+import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "./preflight";
 import { findTestSubject, isActiveTestSubject } from "./store";
@@ -23,9 +20,7 @@ const OTHER = "0c9b8a7f-6e5d-4c3b-9a21-f0e9d8c7b6a5";
 const OPERATOR = "9e8d7c6b-5a49-4382-a716-1f2e3d4c5b6a";
 const UPPER = "7D1E2F3A-4B5C-4D6E-8F70-A1B2C3D4E5F6";
 
-let endpoint = "";
-let workingDirectory = "";
-let server: ReturnType<typeof Bun.spawn> | undefined;
+let fork: ReturnType<typeof startMemorySurrealFork> | undefined;
 let db: Surreal | undefined;
 
 function rows(result: unknown): Record<string, unknown>[] {
@@ -37,31 +32,6 @@ function rows(result: unknown): Record<string, unknown>[] {
 function queryClient() {
   if (!db) throw new Error("integration database not initialized");
   return { query: async (sql: string, params?: Record<string, unknown>) => await db!.query(sql, params) };
-}
-
-async function allocatePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const listener = createServer();
-    listener.once("error", reject);
-    listener.listen(0, "127.0.0.1", () => {
-      const address = listener.address();
-      if (!address || typeof address === "string") {
-        listener.close();
-        reject(new Error("failed to allocate port"));
-        return;
-      }
-      listener.close((error) => (error ? reject(error) : resolve(address.port)));
-    });
-  });
-}
-
-async function waitUntilReady(): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const probe = Bun.spawn([surrealBinary, "is-ready", "--endpoint", endpoint], { stdout: "ignore", stderr: "ignore" });
-    if ((await probe.exited) === 0) return;
-    await Bun.sleep(100);
-  }
-  throw new Error("local SurrealDB did not become ready");
 }
 
 function app() {
@@ -91,22 +61,10 @@ const inTenDays = () => new Date(Date.now() + 10 * 24 * 3600_000).toISOString();
 describe("test-subject preflight & routes with UUID subjects on real fork SurrealDB", () => {
   beforeAll(async () => {
     if (!RUN_INTEGRATION) return;
-    workingDirectory = await mkdtemp(join(tmpdir(), "surreal-ck-test-subject-uuid-"));
-    const port = await allocatePort();
-    endpoint = `ws://127.0.0.1:${port}`;
-    server = Bun.spawn(
-      [surrealBinary, "start", "--no-banner", "--log", "none", "--bind", `127.0.0.1:${port}`,
-        "--user", "root", "--pass", "root", `rocksdb:${join(workingDirectory, "data")}`],
-      { cwd: workingDirectory, stdout: "ignore", stderr: "ignore" },
-    );
-    await waitUntilReady();
-    db = new Surreal();
-    await db.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" } });
-    await db.use({ namespace: "main", database: "_system" });
-    const migrationsUrl = new URL("../../../shared/sql/system/", import.meta.url);
-    for (const migration of (await readdir(migrationsUrl)).filter((e) => /^\d{3}-.+\.surql$/u.test(e)).sort()) {
-      await db.query(await readFile(new URL(migration, migrationsUrl), "utf8"));
-    }
+    fork = startMemorySurrealFork(surrealBinary);
+    await fork.ready();
+    db = await fork.connect({ namespace: "main", database: "_system" });
+    await applySystemFixtureSchema(db);
     // 字符串字段里存 UUID 形 subject：全部用 SurrealQL 字符串字面量写入，避免夹具本身被强转。
     await db.query(`
       INSERT INTO workspace [
@@ -121,14 +79,13 @@ describe("test-subject preflight & routes with UUID subjects on real fork Surrea
       ];
       INSERT INTO platform_operator { subject: "${OPERATOR}", display_name: "op", status: "active", kind: "human" };
       INSERT INTO test_subject { subject: "${UPPER}", email: NONE, expires_at: <datetime>$live, origin: "upper" };
+      DEFINE DATABASE ws_member_solo;
+      DEFINE DATABASE ws_team_shared;
     `, { live: new DateTime(new Date(Date.now() + 5 * 24 * 3600_000)) });
-    for (const name of ["ws_member_solo", "ws_team_shared"]) await db.query(`DEFINE DATABASE ${name};`);
   });
 
   afterAll(async () => {
-    try { await db?.close(); } catch { /* noop */ }
-    server?.kill();
-    if (workingDirectory) await rm(workingDirectory, { recursive: true, force: true });
+    await fork?.close();
   });
 
   localTest("store 按 UUID subject（含大写）精确命中字符串字段", async () => {
