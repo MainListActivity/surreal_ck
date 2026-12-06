@@ -25,7 +25,7 @@ export const deliveryTerms: DeliveryOrderView["terms"] = {
 
 type Store = Pick<DeliveryOrderStore,
   "get" | "view" | "readForAccount" | "bind" | "configure" | "issueUpload" | "confirm" | "recover"
-  | "claim" | "renew" | "checkpoint" | "licensePayment" | "claimLicenseRenewal" | "finishLicenseRenewal"
+  | "hasActiveLease" | "claim" | "renew" | "checkpoint" | "licensePayment" | "claimLicenseRenewal" | "finishLicenseRenewal"
   | "authorizeUpload" | "acceptUpload" | "retainCredential"
   | "offerUpgrade" | "bookUpgrade" | "confirmUpgrade" | "claimUpgrade" | "renewUpgrade" | "finishUpgrade" | "confirmUpgradeRecovery"
   | "configurePullAgent" | "pulsePullAgent" | "claimPullUpgrade">;
@@ -162,6 +162,10 @@ export function createDeliveryOrderRoutes(options: DeliveryRouteOptions = {}): H
       return c.json({ error: { code: "delivery-control-unauthorized", message: "交付应用凭证无效" } }, 401);
     }
     await next();
+  });
+  control.post("/activity", async (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ active: await store.hasActiveLease() } satisfies DeliveryControlResponses["activity"]);
   });
   control.post("/claim", async (c) => {
     const { preflightOnly, orderId: id } = await body(c, deliveryClaimRequest);

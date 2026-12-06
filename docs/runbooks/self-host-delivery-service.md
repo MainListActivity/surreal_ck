@@ -4,7 +4,7 @@
 
 ## 主机用户、程序和密钥
 
-1. 使用与发版一致的 Bun、OpenSSH 客户端和 OpenTofu；按启用的厂商安装 AWS CLI v2、gcloud 或 ossutil v2。将本次经过 CI 的仓库版本与通过 `pnpm install --frozen-lockfile` 安装的 workspace 依赖放在管理员拥有、服务用户只读的 `/opt/surreal-ck-delivery/current`，Bun 放在 `/usr/local/bin/bun`。不要从应用的 `current` symlink 启动交付进程。
+1. 使用与发版一致的 Bun、OpenSSH 客户端和 OpenTofu；按启用的厂商安装 AWS CLI v2、gcloud 或 ossutil v2。将通过 CI 的仓库版本与已安装的 workspace 生产依赖放入 `/opt/surreal-ck-delivery/releases/<短 SHA>-ci<运行号>`，由 root 拥有并去掉组和其他用户的写权限。让 `/opt/surreal-ck-delivery/current` 指向该目录，Bun 放在 `/usr/local/bin/bun`。交付进程从自己的 `current` 启动。
 
 2. 首次安装创建独立无登录用户。以下用 root shell 执行，关闭 shell tracing，不要重复覆盖已有 secret 文件。
 
@@ -52,6 +52,32 @@
 按[交付状态备份手册](self-host-delivery-backup.md)安装独立定时器并验收首份可回读密文。该备份包含许可证签发状态与订单检查点，按文件白名单排除客户云凭证。
 
 服务收到 SIGTERM 后拒绝新上传、不再发起新领取；当前阶段最多再运行 20 秒，其间继续续约并尝试提交检查点，然后取消工作，systemd 在 40 秒时强制结束残留进程。监听/连接和每单回执不依赖进程内存。骤停后保留状态目录并正常重启；控制面在旧租约过期后从上次检查点领取，用持久化开通回执跳过已完成的操作。若云资源已创建、但供应商工具还未持久化状态，部署器按现有云模块策略停止而不创建重复资源；运维应核对订单标签和私有审计，按向导执行受限回滚，不能手工删状态后重开。
+
+### 首次启用随 origin 更新
+
+1. 确认交付 unit 使用本机 `127.0.0.1:8788` 和上述目录结构，`current` 指向有效回退版本。第一次启用需要 origin 和正在运行的交付服务都包含维护探针。已安装的旧版由运维在获批窗口内按原人工流程切换一次，先暂停新交付和升级预约，等当前订单和凭证处理完毕，再复制经过验证的 release、切换链接、重启并检查 `/health`。自动助手遇到尚未支持握手的进程会推迟。
+2. 在主机的 root shell 中，用 `sudo --version` 核对版本。规则以 Ubuntu 22.04 自带的 sudo 1.9.9 为兼容基线，使用 glob 匹配 origin 发布用户 `ubuntu` 的命令参数。glob 中的 `*` 也能匹配空格和额外参数。助手在访问任何目录或服务前，严格校验只传入一个 `<7 位小写十六进制 SHA>-ci<纯数字运行号>` 参数。从已审阅的仓库副本安装下列文件。[sudo 1.9.9 手册](https://github.com/sudo-project/sudo/blob/SUDO_1_9_9/docs/sudoers.mdoc.in)
+
+   ```sh
+   install -d -o root -g root -m 0755 /opt/surreal-ck-delivery /opt/surreal-ck-delivery/releases
+   install -o root -g root -m 0755 scripts/deploy/delivery/sck-delivery-update /usr/local/sbin/sck-delivery-update
+   visudo -cf scripts/deploy/delivery/sck-delivery-update.sudoers
+   install -o root -g root -m 0440 scripts/deploy/delivery/sck-delivery-update.sudoers /etc/sudoers.d/sck-delivery-update
+   visudo -c
+   ```
+
+   用 `sudo -l -U ubuntu` 核对有效授权，确认助手条目显示 `(root)`、`NOPASSWD`、`NOSETENV` 和上述 glob，且没有覆盖该助手的更宽规则。用 `sudo -l -U ubuntu -- /usr/local/sbin/sck-delivery-update a1b2c3d-ci123456789` 验证合法示例的授权匹配。列表查询只检查规则和参数，无需实际运行更新。
+
+3. 下一次批准的 origin 发布验证成功后，检查 CI 日志中的 `delivery update <release> <结果>`。更新助手从 origin 的 `current` 所指 release 复制到交付目录，用临时目录落盘、原子切换符号链接，再重启 unit 并核对 `/health`。配置继续由 systemd 从原 `/etc/surreal-ck-delivery/service.env` 读取。
+
+凭证目录非空时等待重试。目录为空后，助手短时暂停交付进程接收新工作，并通过本机 `/maintenance-ready` 确认在途操作已排空、控制面没有未过期的交付或升级租约。三次尝试仍不满足条件时，CI 报 `deferred`，origin 发布照常成功。控制面不可用时同样推迟。等订单结束后，在获批条件下由发布用户重试当前 origin release，参数传该次日志中的完整 release 名。
+
+```sh
+release_id='a1b2c3d-ci123456789'  # 替换为已验证且仍为 current 的 origin release 名
+sudo -n -- /usr/local/sbin/sck-delivery-update "$release_id"
+```
+
+更新成功后保留 `current` 和 `previous` 所指的两个 release，清理更旧的同格式 release。新版本重启或探活失败时恢复此前的 `current` 并再次重启。遇到 `rollback-unhealthy` 应人工核对交付服务状态。若在切换期间主机断电或助手被强制终止，先核对两个链接和本机健康状态，再决定是否手动切回。助手和 unit 由运维单独安装更新。
 
 ## 客户维护升级
 

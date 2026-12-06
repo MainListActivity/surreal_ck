@@ -166,6 +166,9 @@ jobs:
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer
 
+      - name: Test delivery service update helper
+        run: python3 -B scripts/deploy/delivery/sck-delivery-update.test.py
+
       - name: Build web application
         run: pnpm --filter @surreal-ck/web build
 
