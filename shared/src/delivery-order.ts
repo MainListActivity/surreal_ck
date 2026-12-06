@@ -22,7 +22,7 @@ export const DELIVERY_CREDENTIAL_TTL_MS = 72 * 60 * 60_000;
 export const DELIVERY_MAX_CIPHERTEXT_BYTES = 16 * 1024;
 export const DELIVERY_LEASE_MS = 30_000;
 
-export const cloudProvider = z.enum(["aws", "gcp", "azure", "aliyun", "tencent", "hetzner", "huawei", "digitalocean"]);
+export const cloudProvider = z.enum(["aws", "gcp", "azure", "aliyun", "tencent", "hetzner", "huawei", "digitalocean", "oci", "volcengine"]);
 export const cloudRegions = {
   aws: [{ id: "us-east-1", label: "美国东部" }, { id: "eu-central-1", label: "法兰克福" }, { id: "ap-east-1", label: "香港" }],
   gcp: [{ id: "us-central1", label: "美国中部" }, { id: "europe-west3", label: "法兰克福" }, { id: "asia-east2", label: "香港" }],
@@ -32,6 +32,8 @@ export const cloudRegions = {
   hetzner: [{ id: "fsn1", label: "法尔肯施泰因" }, { id: "nbg1", label: "纽伦堡" }],
   huawei: [{ id: "cn-north-4", label: "北京四" }, { id: "ap-southeast-1", label: "香港" }],
   digitalocean: [{ id: "nyc3", label: "纽约" }, { id: "fra1", label: "法兰克福" }],
+  oci: [{ id: "us-ashburn-1", label: "阿什本" }, { id: "eu-frankfurt-1", label: "法兰克福" }, { id: "ap-singapore-1", label: "新加坡" }],
+  volcengine: [{ id: "cn-beijing", label: "北京" }, { id: "cn-hongkong", label: "香港" }],
 } satisfies Record<z.infer<typeof cloudProvider>, readonly { id: string; label: string }[]>;
 
 export const cloudSizes = {
@@ -51,10 +53,12 @@ export const deliveryCloud = z.strictObject({
   provider: cloudProvider,
   region: z.string(),
   size: z.enum(["S", "M", "L"]),
+  architecture: z.enum(["amd64", "arm64"]).optional(),
   domain: domainName.optional(),
   icpFiled: z.literal(true).optional(),
-}).refine(({ provider, region, domain, icpFiled }) =>
+}).refine(({ provider, region, architecture, domain, icpFiled }) =>
   cloudRegions[provider].some((entry) => entry.id === region)
+    && (provider === "oci" || architecture === undefined)
     && (isMainlandRegion(region) ? Boolean(domain && icpFiled) : icpFiled === undefined),
 );
 
@@ -82,10 +86,11 @@ export const deliveryPlan = z.strictObject({
   ])).max(2).optional(),
   // 老订单的计划可以缺少此字段。云开通只执行带有完整模块输入的计划。
   provisioning: z.strictObject({
-    zone: z.string().regex(/^[a-z\d-]{1,40}$/u),
+    zone: z.string().regex(/^(?:[a-z\d-]{1,40}|[A-Za-z\d-]{1,40}:[A-Z\d-]{1,39})$/u),
     image: z.string().regex(/^[a-zA-Z\d][a-zA-Z\d./:_-]{0,255}$/u),
     instanceType: z.string().regex(/^[a-zA-Z\d_.-]{1,64}$/u),
     diskGb: z.number().int().min(100).max(500),
+    architecture: z.enum(["amd64", "arm64"]).optional(),
     moduleDigest: z.string().regex(/^[a-f\d]{64}$/u),
     revokeCommand: z.string().min(1).max(4096),
   }).optional(),

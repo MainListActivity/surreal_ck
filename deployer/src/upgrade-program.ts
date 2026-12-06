@@ -67,6 +67,7 @@ export async function upgradeProgram(input: {
   const writes = Object.entries(files).map(([name, content]) => `  put_file '${name}' '${Buffer.from(content).toString("base64")}'`);
   return [
     await hostScript("host-common.sh"), variables, await upgradeWindowPrelude(lease),
+    await hostScript("platform.sh"), await hostScript("container-runtime.sh"),
     stageBundleImages(release, plan.archiveImages), `write_target_release() {\n${writes.join("\n")}\n}`,
     await hostScript("stack-common.sh"), await hostScript("upgrade-stack.sh"),
   ].join("\n");

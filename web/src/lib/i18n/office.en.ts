@@ -27,6 +27,12 @@ export const officeEn: OfficeMessages = {
   hierarchy: "Hierarchy",
   due: "Due",
   result: "Result",
+  taskResult: {
+    waiting: "Waiting for a response",
+    rejected: "The task is blocked. See the related report.",
+    reported: "Report delivered",
+    inspected: (count) => `Checked ${new Intl.NumberFormat("en-US").format(count)} visible records`,
+  },
   relatedMessages: "Related messages",
   relatedReports: "Related reports",
   noTaskDetails: "Task details are currently unavailable.",

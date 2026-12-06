@@ -240,7 +240,7 @@ describe("createPage / renamePage / deletePage — page 生命周期直连", () 
 
     expect(result).toEqual({
       ok: false,
-      message: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
+      code: "writeForbidden",      message: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
     });
     expect(store.state.pages).toEqual([]);
     expect(store.state.saving).toBe(false);
@@ -368,7 +368,7 @@ describe("upsertWidget / removeWidget — 保存 = 覆盖 dashboard_page.widgets
 
     expect(result).toEqual({
       ok: false,
-      message: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
+      code: "writeForbidden",      message: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
     });
     expect(store.state.activePage?.widgets).toEqual([kpiWidget]);
   });

@@ -156,8 +156,8 @@ describe("resource retrieval executor", () => {
       runId: "run-1",
     });
 
-    expect(out.text).toContain("语义索引存在失败状态");
-    expect(out.text).toContain("平台已发布内容库授权检索暂不可用");
+    expect(out.replyParts).toContainEqual({ code: "indexError" });
+    expect(out.replyParts).toContainEqual({ code: "corpusUnavailable" });
     expect(out.suspend).toBeUndefined();
   });
 
@@ -212,7 +212,7 @@ describe("resource retrieval executor", () => {
     });
   });
 
-  test("workspace miss 后检索平台已发布内容库，并用面向用户的中文说明未绑定引用版本", async () => {
+  test("workspace miss 后检索平台已发布内容库，并保留引用正文", async () => {
     let researchCreated = false;
     const executor = makeResourceRetrievalExecutor({
       resolveWorkspaceId: async () => "workspace:demo",
@@ -272,9 +272,9 @@ describe("resource retrieval executor", () => {
 
     expect(researchCreated).toBe(false);
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain("平台已发布内容库");
+    expect(out.replyParts).toContainEqual({ code: "selectedResourceCount", count: 1 });
     expect(out.citations?.[0]?.sourceUrl).toContain("court.gov.cn");
-    expect(out.citations?.[0]?.evidence[0]?.text).toContain("所引版本尚未绑定");
+    expect(out.citations?.[0]?.evidence[0]?.text).not.toContain("所引版本尚未绑定");
     expect(out.citations?.[0]?.evidence[0]?.text).not.toContain("unresolved");
     expect(out.citations?.[0]?.platformContent).toEqual({
       itemId: "content_item:case-269",

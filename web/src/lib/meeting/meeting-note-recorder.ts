@@ -18,7 +18,7 @@ export type RecorderOptions = {
   title: string;
   store: RecorderStore;
   /** 保存状态提示；空串表示恢复正常。 */
-  onstatus: (message: string) => void;
+  onstatus: (code: "" | "saving") => void;
   now?: () => Date;
 };
 
@@ -114,7 +114,7 @@ export class MeetingNoteRecorder {
       this.failed = false;
     } catch {
       this.failed = true;
-      this.options.onstatus("文字记录暂未保存，正在重试；请勿关闭页面。");
+      this.options.onstatus("saving");
     }
   }
 

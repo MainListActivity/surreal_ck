@@ -36,6 +36,8 @@ import { createInternalIdpRoutes } from "./routes/internal-idp";
 import { createMemberRoutes } from "./routes/members";
 import { createClaimsPortalRoutes } from "./routes/claims-portal";
 import { ClaimsPortalService } from "./claims-portal/service";
+import { ObserverAccess } from "./observer-portal/access";
+import { createObserverPortalRoutes } from "./routes/observer-portal";
 import { createCreditorAnnouncementRoutes } from "./routes/creditor-announcements";
 import { createPublicAnnouncementReader } from "./creditor-announcements/public-reader";
 import { createSessionRoutes } from "./routes/session";
@@ -540,6 +542,11 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
         resolveWorkspace: resolvePortalWorkspace,
       }),
       getAnnouncementSummary: publicAnnouncements.summary,
+      requireUser: options.requireUser,
+    }))
+    .route("/", createObserverPortalRoutes({
+      access: new ObserverAccess({ resolveWorkspace: resolvePortalWorkspace }),
+      workspaceScope,
       requireUser: options.requireUser,
     }))
     .route("/", createEmployeeRoutes({

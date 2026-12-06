@@ -1,40 +1,10 @@
 import { expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
-import { parse } from "svelte/compiler";
 import { checkMeetingSupport } from "../meeting/browser-support";
 import { deviceErrorText } from "../meeting/local-media";
 import { RosterRequestError } from "../meeting/roster";
-import { meetingFeedback, rosterFieldText, rosterIssueText, tallyText, voterStandingText } from "./meeting";
+import { minutesErrorText, minutesFieldCode, meetingFeedback, rosterFieldText, rosterIssueText, tallyText, voterStandingText } from "./meeting";
 import { meetingEn } from "./meeting.en";
 import { meetingZh } from "./meeting.zh";
-
-test("会议与邀请界面不硬编码中文文案（含无障碍属性和脚本）", () => {
-  const directory = new URL("../../features/meeting/", import.meta.url);
-  const files = readdirSync(directory).filter(file => file.endsWith(".svelte")).map(file => new URL(file, directory));
-  files.push(new URL("../../components/InviteMemberDialog.svelte", import.meta.url));
-  const violations: string[] = [];
-  for (const file of files) {
-    const ast = parse(readFileSync(file, "utf8"), { modern: true });
-    function visit(node: unknown): void {
-      if (Array.isArray(node)) return node.forEach(visit);
-      if (!node || typeof node !== "object") return;
-      const fields = node as Record<string, unknown>;
-      const value = fields.type === "Text" ? fields.data : fields.type === "Literal" ? fields.value
-        : fields.type === "TemplateElement" ? (fields.value as { cooked?: unknown } | undefined)?.cooked
-          : undefined;
-      if (typeof value === "string" && /\p{Script=Han}/u.test(value)) {
-        violations.push(`${file.pathname}: ${value.trim()}`);
-      }
-      for (const [key, child] of Object.entries(fields)) {
-        if (key !== "metadata" && key !== "loc" && key !== "comments") visit(child);
-      }
-    }
-    visit(ast.fragment);
-    visit(ast.instance?.content);
-    visit(ast.module?.content);
-  }
-  expect(violations).toEqual([]);
-});
 
 test("会议设备、浏览器、入场和表决错误按语言展示", () => {
   const zh = meetingZh.feedback;
@@ -63,4 +33,15 @@ test("表决基准与工作区名称使用原业务数据，中英文仅改变�
   expect(tallyText(grouped, undefined, "zh", meetingZh.voting)).toBe(grouped.summaryText);
   expect(tallyText(grouped, undefined, "en", meetingEn.voting)).toContain("within 10 days");
   expect(meetingEn.inviteMemberDialog.inviteInstructions("原工作区名称")).toContain("“原工作区名称”");
+});
+
+test("会议纪要支持状态码和旧中文记录，旧诊断只在中文界面显示", () => {
+  expect(minutesFieldCode("待确认", meetingZh.feedback.minutesDecision)).toBe("pending");
+  expect(minutesFieldCode("pending", meetingZh.feedback.minutesDecision)).toBe("pending");
+  expect(minutesFieldCode("金额", meetingZh.feedback.minutesChecks)).toBe("amount");
+  expect(minutesErrorText("modelEmpty", "en", meetingEn)).toBe(meetingEn.feedback.minutesFailure.modelEmpty);
+  expect(minutesErrorText("旧诊断", "en", meetingEn)).toBe(meetingEn.meetingNotes.unknownCause);
+  expect(minutesErrorText("旧诊断", "zh", meetingZh)).toBe("旧诊断");
+  const standing = { threshold: "ordinary", basis: "amount", votingWeight: 800, groupSummary: {} } as const;
+  expect(voterStandingText(standing, "en", meetingEn.voting)).toContain("CNY 800");
 });

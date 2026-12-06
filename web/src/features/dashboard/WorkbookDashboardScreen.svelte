@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { dashboardCatalog, dashboardMetricLabel, dashboardTimestamp } from "../../lib/i18n/dashboard";
+  import { dashboardCatalog, dashboardMetricDisplay, dashboardTimestamp } from "../../lib/i18n/dashboard";
   import { localeTag } from "../../lib/i18n/locale";
   import EmptyState from "../../components/EmptyState.svelte";
   import { Plus, Pencil, Trash2, RefreshCw, X, Coins } from "@lucide/svelte";
-  import type { DashboardWidget } from "../../lib/dashboard-data";
+  import type { DashboardWidget, DashboardWriteFailure } from "../../lib/dashboard-data";
   import { editorStore } from "../../lib/editor-store.svelte";
   import { editorUi } from "../editor/lib/editor-ui.svelte";
   import DashboardViewBuilder from "./DashboardViewBuilder.svelte";
@@ -17,7 +17,7 @@
 
   let modal = $state<ModalState | null>(null);
   /** 页/widget 写操作（PERMISSIONS 拒绝等）的最近一次错误，中文展示。 */
-  let actionError = $state<string | null>(null);
+  let actionError = $state<DashboardWriteFailure | null>(null);
 
   const tables = $derived(
     editorStore.sheets.map((sheet) => ({
@@ -42,7 +42,7 @@
     actionError = null;
     const result = await dashboardStore.createPage(title.trim() || copy.untitledDashboard);
     if (!result.ok) {
-      actionError = result.message;
+      actionError = result;
       return;
     }
     editorUi.dashboardPageId = dashboardStore.activePageId;
@@ -54,7 +54,7 @@
     if (title === null || !title.trim()) return;
     actionError = null;
     const result = await dashboardStore.renamePage(activePage.id, title.trim());
-    if (!result.ok) actionError = result.message;
+    if (!result.ok) actionError = result;
   }
 
   async function deletePage() {
@@ -63,7 +63,7 @@
     actionError = null;
     const result = await dashboardStore.deletePage(activePage.id);
     if (!result.ok) {
-      actionError = result.message;
+      actionError = result;
       return;
     }
     editorUi.dashboardPageId = dashboardStore.activePageId;
@@ -73,14 +73,14 @@
     if (!window.confirm(copy.confirmRemoveChart(widget.title))) return;
     actionError = null;
     const result = await dashboardStore.removeWidget(widget.id);
-    if (!result.ok) actionError = result.message;
+    if (!result.ok) actionError = result;
   }
 
   async function handleSubmit(widget: DashboardWidget) {
     actionError = null;
     const result = await dashboardStore.upsertWidget(widget);
     if (!result.ok) {
-      actionError = result.message;
+      actionError = result;
       return;
     }
     modal = null;
@@ -125,7 +125,9 @@
   </header>
 
   {#if actionError}
-    <div class="action-error">{$dashboardCatalog.language === "zh" ? actionError : copy.actionError}</div>
+    <div class="action-error" role="alert">
+      {actionError.code ? copy.failures[actionError.code] : $dashboardCatalog.language === "zh" ? actionError.message : copy.actionError}
+    </div>
   {/if}
 
   {#if dashboardStore.error}
@@ -162,9 +164,7 @@
               <WidgetComponent
                 title={widget.title}
                 result={data?.status === "ok" ? data.result : undefined}
-                displaySpec={$dashboardCatalog.language === "en" && widget.viewType === "kpi" && typeof widget.display?.metricLabel !== "string"
-                  ? { ...widget.display, metricLabel: dashboardMetricLabel(widget.spec.metric.op, widget.spec.metric.field, copy) }
-                  : widget.display}
+                displaySpec={dashboardMetricDisplay(widget.display, widget.viewType, widget.spec.metric, $dashboardCatalog)}
               />
             {:else}
               <div class="widget-error">{copy.unknownChartType}{widget.viewType}</div>

@@ -5,8 +5,11 @@ import {
   loadDashboardPage,
   saveDashboardPageWidgets,
   type DashboardWidget,
+  type DashboardWriteFailure,
+  type DashboardWriteErrorCode,
 } from "../../../lib/dashboard-data";
 import { runDashboardWidgetQuery } from "../../../lib/dashboard-query";
+import { dashboardZh } from "../../../lib/i18n/dashboard.zh";
 import type { SurrealConn } from "../../../lib/surreal";
 import { newWidgetId, nextGridPlacement } from "./dashboard-builder";
 
@@ -50,7 +53,7 @@ export function previewDashboardDraft(
 
 export type PersistDashboardDraftResult =
   | { ok: true; pageId: string; pageTitle: string; widgetId: string; createdPage: boolean }
-  | { ok: false; message: string };
+  | DashboardWriteFailure;
 
 /**
  * 确认保存：以当前会话直连写 `dashboard_page`。作用域（草稿携带的 workbook，
@@ -88,7 +91,7 @@ export async function persistDashboardDraft(
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }
-  if (!page) return { ok: false, message: "目标仪表盘页不存在或不可见，请刷新后重试。" };
+  if (!page) return { ok: false, code: "targetPageMissing", message: dashboardZh.failures.targetPageMissing };
   return appendWidget(conn, page.id, page.title, page.widgets, intent, false);
 }
 
@@ -111,6 +114,7 @@ export type DashboardDraftCardState = {
   preview: DashboardPreviewResponse | null;
   saved: { pageId: string; pageTitle: string; createdPage: boolean } | null;
   error: string | null;
+  writeErrorCode?: DashboardWriteErrorCode;
 };
 
 export type DashboardDraftCardDeps = {
@@ -180,6 +184,7 @@ export function createDashboardDraftCard(deps: DashboardDraftCardDeps) {
     if (state.status !== "ready" && state.status !== "error") return;
     state.status = "saving";
     state.error = null;
+    state.writeErrorCode = undefined;
     emitChange();
 
     if (state.saved) {
@@ -191,6 +196,7 @@ export function createDashboardDraftCard(deps: DashboardDraftCardDeps) {
     if (!result.ok) {
       state.status = "error";
       state.error = result.message;
+      state.writeErrorCode = result.code;
       emitChange();
       return;
     }
@@ -206,6 +212,7 @@ export function createDashboardDraftCard(deps: DashboardDraftCardDeps) {
     ) return;
     state.status = "rejecting";
     state.error = null;
+    state.writeErrorCode = undefined;
     emitChange();
 
     await resumeTo({ kind: "write-rejected" }, "rejected");

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { creditorAnnouncementsPath } from "@surreal-ck/shared/creditor-announcements";
+import { observerPortalPath } from "@surreal-ck/shared/observer-portal";
 import { creditorApiUrl } from "./creditor-announcements-api";
 import {
   billingQuotaPath,
@@ -33,6 +34,13 @@ describe("parseRoute", () => {
     const path = "/api/public/announcements/case-a";
     expect(creditorApiUrl(path, "/api")).toBe(path);
     expect(creditorApiUrl(path, "https://app.example.test/")).toBe(`https://app.example.test${path}`);
+  });
+
+  test("聚合看板路由与债权申报隔离，查看令牌仅在 fragment", () => {
+    const url = new URL(observerPortalPath("case a", "fixture-token"), "https://app.example.test");
+    expect(parseRoute(url.pathname)).toEqual({ kind: "observer-portal", slug: "case a" });
+    expect(url.hash).toBe("#fixture-token");
+    expect(parseRoute("/observer/case-a/fixture-token")).toEqual({ kind: "home" });
   });
 
   test("独立配额运营与计费账户路由不依赖 workspace slug", () => {

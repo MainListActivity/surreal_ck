@@ -26,6 +26,8 @@
   import { workspacePath } from "../../lib/route";
   import { getSurreal } from "../../lib/surreal";
   import { getConnectionState, getCurrentWorkspace } from "../../lib/workspace-store.svelte";
+  import { observerCatalog } from "../../lib/i18n/observer";
+  import ObserverManagementPanel from "../observer/ObserverManagementPanel.svelte";
   import CaseWorkflowSteps from "./CaseWorkflowSteps.svelte";
 
   let { onopenworkbook }: { onopenworkbook?: (workbookId: string) => void } = $props();
@@ -99,7 +101,7 @@
     const params = new URLSearchParams(window.location.search);
     requestedStep = params.has("step") ? parseCaseStep(params.get("step")) : null;
     const requestedView = params.get("view");
-    view = requestedView === "interest" || requestedView === "tokens" ? requestedView : null;
+    view = requestedView === "interest" || requestedView === "tokens" || requestedView === "observers" ? requestedView : null;
   }
 
   onMount(() => {
@@ -367,14 +369,20 @@
               <p class="locked" role="status">导入名册需要工作区管理员权限。</p>
             {/if}
           {:else if step === "announce" || step === "collect"}
-            {@const showTokens = step === "collect" || requestedStep === "collect" || view === "tokens"}
+            {@const showObservers = view === "observers" && isAdmin && canWrite && !!caseRecord}
+            {@const showTokens = !showObservers && (step === "collect" || requestedStep === "collect" || view === "tokens")}
             {#if caseRecord}
               <div class="view-tabs" role="tablist" aria-label="公告与申报视图">
-                <button type="button" role="tab" aria-selected={!showTokens} onclick={() => go("announce")}>受理公告</button>
+                <button type="button" role="tab" aria-selected={!showTokens && !showObservers} onclick={() => go("announce")}>受理公告</button>
                 <button type="button" role="tab" aria-selected={showTokens} onclick={() => go("announce", "tokens")}>填报链接</button>
+                {#if isAdmin && canWrite}
+                  <button type="button" role="tab" aria-selected={showObservers} onclick={() => go("announce", "observers")}>{$observerCatalog.messages.management}</button>
+                {/if}
               </div>
             {/if}
-            {#if showTokens}
+            {#if showObservers}
+              <ObserverManagementPanel slug={workspace.slug} />
+            {:else if showTokens}
               {#if canWrite}
                 <ClaimsTokenDialog layout="page" />
               {:else}

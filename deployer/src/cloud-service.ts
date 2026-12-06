@@ -16,9 +16,11 @@ import { huaweiAdapter } from "./cloud/huawei";
 import { cloudIdentity } from "./cloud/identity";
 import { audited, baseEnv, createCloudIO, type CloudIO } from "./cloud/io";
 import { privateDirectory } from "./cloud/local";
+import { ociAdapter } from "./cloud/oci";
 import { tencentAdapter } from "./cloud/tencent";
 import { openTofu } from "./cloud/tofu";
 import { apiFailure, type CloudAdapters } from "./cloud/types";
+import { volcengineAdapter } from "./cloud/volcengine";
 import { cloudWorker } from "./cloud/worker";
 import { createLicenseRenewalWorker, LicenseIssuer } from "./license";
 import { runDeliveryLoop, uploadRateLimit } from "./resident";
@@ -61,6 +63,10 @@ function adapters(publicConfig: CloudAuthorizationConfig, io: CloudIO): CloudAda
       accessKey: env.HW_ACCESS_KEY, secretKey: env.HW_SECRET_KEY, token: env.HW_SECURITY_TOKEN,
     }, publicConfig.huawei) : undefined,
     digitalocean: publicConfig.digitalocean ? digitalOceanAdapter(io) : undefined,
+    oci: publicConfig.oci ? ociAdapter(io) : undefined,
+    volcengine: publicConfig.volcengine && env.VOLCENGINE_ACCESS_KEY && env.VOLCENGINE_SECRET_KEY ? volcengineAdapter(io, {
+      accessKey: env.VOLCENGINE_ACCESS_KEY, secretKey: env.VOLCENGINE_SECRET_KEY, token: env.VOLCENGINE_SESSION_TOKEN,
+    }, publicConfig.volcengine) : undefined,
   };
 }
 

@@ -1,7 +1,8 @@
 <svelte:options runes={true} />
 
 <script lang="ts">
-  import { aiCatalog, aiProgressMessage, aiRuntimeMessage } from "../lib/i18n/ai";
+  import { dashboardCatalog, dashboardDraftCopy } from "../lib/i18n/dashboard";
+  import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage } from "../lib/i18n/ai";
   import { locale, localeTag } from "../lib/i18n/locale";
   import { onDestroy } from "svelte";
   import { marked } from "marked";
@@ -203,7 +204,7 @@
     const markdown = buildReportMarkdown({
       workspaceSlug,
       question: rerunQuestionFor(drawerState.messages, message.id) ?? "",
-      answerText: message.content,
+      answerText: aiReplyText(message, copy),
       citations: message.citations,
       statuses: statuses ?? citationStatuses,
       capturedAt: message.createdAt,
@@ -595,10 +596,18 @@
         <div class="message-list">
           {#each drawerState.messages as message (message.id)}
             <article class="message" class:user-message={message.role === "user"} class:assistant-message={message.role === "assistant"}>
-              {#if message.role === "assistant" && !message.content && drawerState.sending}
+              {#if message.role === "assistant" && !message.content && !message.replyParts?.length && drawerState.sending}
                 <p class="typing"><span></span><span></span><span></span></p>
               {:else if message.role === "assistant"}
-                <div class="md-content">{@html renderMarkdown(message.content)}</div>
+                {#each message.replyParts ?? [message.content] as part}
+                  {#if typeof part === "string"}
+                    <div class="md-content" dir="auto">{@html renderMarkdown(part)}</div>
+                  {:else if part.code === "sourceFacts" || part.code === "workspaceMaterials" || part.code === "modelAnalysis" || part.code === "coverageDetails"}
+                    <h3>{aiNoticeText(part, copy)}</h3>
+                  {:else}
+                    <p dir="auto">{aiNoticeText(part, copy)}</p>
+                  {/if}
+                {/each}
                 {#if message.citations?.length}
                   {@const summary = summarizeCitationStates(message.citations, citationStatuses)}
                   <p class="citation-states" role="status">
@@ -653,7 +662,7 @@
                   </details>
                 {/if}
               {:else}
-                <p class="user-text">{message.content}</p>
+                <p class="user-text" dir="auto">{message.content}</p>
               {/if}
             </article>
 
@@ -673,7 +682,7 @@
                     </button>
                   </div>
                 {:else if pending.kind === "authorization_changed"}
-                  <span>{$aiCatalog.language === "zh" ? pending.authorizationChange?.message : copy.authorizationChange}</span>
+                  <span>{pending.authorizationChange?.restart ? copy.reply.researchEnded : copy.reply.authorizationChanged}</span>
                   <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-retry", pending.suspendKey)}>{copy.searchAgain}</button>
                   <button type="button" onclick={() => void session.continueResearch(pending.messageId, "research-continue-current", pending.suspendKey)}>{copy.continueResearch}</button>
                 {:else if pending.kind === "manual-research" && pending.research}
@@ -698,7 +707,7 @@
                   <DashboardDraftCard
                     intent={pending.dashboardDraft}
                     preview={previewDashboardDraftFor(pending.dashboardDraft)}
-                    save={saveDashboardDraftFor(pending.dashboardDraft)}
+                    save={saveDashboardDraftFor({ ...pending.dashboardDraft, title: dashboardDraftCopy(pending.dashboardDraft, $dashboardCatalog.messages).title })}
                     resume={(decision) => session.resumeWrite(pending.messageId, decision.kind, pending.suspendKey)}
                   />
                 {:else}

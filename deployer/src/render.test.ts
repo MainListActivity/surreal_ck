@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { imageNames } from "./bundle";
+import { hostScript } from "./host-ssh";
 import { deploymentBinding, hostPrelude, installPrelude, localTag, type Deployment } from "./render";
 
 const hex = (n: number) => `sha256:${String(n).repeat(64).slice(0, 64)}`;
@@ -26,8 +27,8 @@ const deployment = {
   },
 } as unknown as Deployment;
 
-test("安装前缀按 manifest digest 拉取、按配置 digest 标记，归档镜像绑定归档哈希", () => {
-  const prelude = installPrelude(deployment);
+test("安装前缀按 manifest digest 拉取、按配置 digest 标记，归档镜像绑定归档哈希", async () => {
+  const prelude = installPrelude(deployment, "docker", await hostScript("container-runtime.sh"));
   expect(prelude).toContain(`stage_image server 'ghcr.io/example/server@${hex(1)}' ${hex(5)} '${hex(9)}'`);
   expect(prelude).toContain(`stage_image surrealdb 'ghcr.io/example/surrealdb@${hex(2)}' ${hex(6)} ''`);
   expect(prelude).toContain(`binding='${deploymentBinding(deployment)}'`);
@@ -41,15 +42,16 @@ test("安装前缀按 manifest digest 拉取、按配置 digest 标记，归档�
 });
 
 test("主机准备前缀与审计面不含任何凭证", () => {
-  const prelude = hostPrelude(deployment);
+  const prelude = hostPrelude(deployment, "docker");
   expect(prelude).toContain("generate_hook_secret='0'");
-  expect(hostPrelude({ ...deployment, identity: { ...deployment.identity, hookSecret: undefined } }))
+  expect(hostPrelude({ ...deployment, identity: { ...deployment.identity, hookSecret: undefined } }, "docker"))
     .toContain("generate_hook_secret='1'");
   expect(deploymentBinding(deployment)).toMatch(/^[a-f0-9]{64}$/u);
   for (const secret of ["CLIENT-SECRET-VALUE", "ACTIVATION", "H".repeat(40)]) expect(prelude).not.toContain(secret);
 });
 
-test("缺少归档 digest 的归档镜像拒绝渲染", () => {
+test("缺少归档 digest 的归档镜像拒绝渲染", async () => {
   const broken = { ...deployment, plan: { ...deployment.plan, archiveImages: ["caddy"] } } as unknown as Deployment;
-  expect(() => installPrelude(broken)).toThrow();
+  const runtime = await hostScript("container-runtime.sh");
+  expect(() => installPrelude(broken, "docker", runtime)).toThrow();
 });

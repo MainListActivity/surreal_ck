@@ -14,10 +14,23 @@ const instances = {
   hetzner: { S: "cpx32", M: "cpx42", L: "cpx62" },
   huawei: { S: "c7.xlarge.2", M: "c7.2xlarge.2", L: "c7.4xlarge.2" },
   digitalocean: { S: "s-4vcpu-8gb", M: "s-8vcpu-16gb", L: "c-16" },
-} satisfies Record<Cloud["provider"], Record<Cloud["size"], string>>;
+  volcengine: { S: "ecs.c3i.xlarge", M: "ecs.c3i.2xlarge", L: "ecs.c3i.4xlarge" },
+} satisfies Record<Exclude<Cloud["provider"], "oci">, Record<Cloud["size"], string>>;
+
+export function ociShape(cloud: Cloud) {
+  const arm = cloud.architecture === "arm64";
+  const vcpusPerOcpu = arm ? 1 : 2;
+  return {
+    type: arm ? "VM.Standard.A1.Flex" : "VM.Standard.E4.Flex",
+    limitPrefix: arm ? "standard-a1" : "standard-e4",
+    ocpus: cloudSizes[cloud.size].vcpu / vcpusPerOcpu,
+    memory: cloudSizes[cloud.size].ramGb,
+    vcpusPerOcpu,
+  };
+}
 
 export function instanceType(cloud: Cloud): string {
-  return instances[cloud.provider][cloud.size];
+  return cloud.provider === "oci" ? ociShape(cloud).type : instances[cloud.provider][cloud.size];
 }
 
 const sizes = { S: 1, M: 2, L: 4 } as const;
@@ -41,6 +54,12 @@ const rates: Record<string, readonly [number, number, number, number]> = {
   "ap-southeast-1": [0.18, 0.14, 5.0, 0.025],
 };
 
+// 火山引擎 C3i、ESSD PL0 和标准 TOS 的按量预算。公网 IP 按流量计费。
+const volcengineRates: Record<string, (typeof rates)[string]> = {
+  "cn-beijing": [0.86, 0.80, 0, 0.12],
+  "cn-hongkong": [0.21, 0.14, 0, 0.023],
+};
+
 // 德国月费上限，不含增值税。NVMe 根盘随规格计费，另计固定 IPv4 和对象存储月基础费。
 // https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/
 const hetznerMonthly = { S: 35.49, M: 69.49, L: 129.99 } as const;
@@ -55,7 +74,14 @@ export function estimateMonthly(cloud: Cloud): DeliveryPlan["monthlyCost"] {
   if (cloud.provider === "digitalocean") {
     return { currency: "USD", minorUnits: Math.round((digitalOceanMonthly[cloud.size] + cloudSizes[cloud.size].diskGb * 0.10 + 5) * 100) };
   }
-  const rate = rates[cloud.region];
+  if (cloud.provider === "oci") {
+    // AMD E4 每 OCPU 小时 $0.025，Ampere A1 $0.01。根盘按 Balanced 档预算。
+    // https://www.oracle.com/cloud/price-list/
+    const { ocpus, memory } = ociShape(cloud);
+    const hourly = ocpus * (cloud.architecture === "arm64" ? 0.010 : 0.025) + memory * 0.0015;
+    return { currency: "USD", minorUnits: Math.round((hourly * 730 + cloudSizes[cloud.size].diskGb * 0.0425 + 100 * 0.0255) * 100) };
+  }
+  const rate = (cloud.provider === "volcengine" ? volcengineRates : rates)[cloud.region];
   if (!rate) throw new CloudError("region_unavailable");
   const [hourly, disk, ip, bucket] = rate;
   return {
@@ -73,6 +99,8 @@ const quantities = {
   hetzner: { network: 2, firewall: 1, bucket: 1, sshKey: 0 },
   huawei: { network: 2, firewall: 11, bucket: 1, sshKey: 0 },
   digitalocean: { network: 1, firewall: 1, bucket: 1, sshKey: 0 },
+  oci: { network: 4, firewall: 1, bucket: 1, sshKey: 0 },
+  volcengine: { network: 2, firewall: 11, bucket: 1, sshKey: 0 },
 } as const;
 
 function inbound(port22: string): DeliveryPlan["inbound"] {
@@ -99,14 +127,16 @@ export function planFor(cloud: Cloud, location: InstanceLocation, moduleDigest: 
     inbound: inbound(cidr), monthlyCost: estimateMonthly(cloud),
     ...(cloud.provider === "hetzner" ? { warnings: ["hetzner_project_token", "hetzner_quota_manual"] } : {}),
     ...(cloud.provider === "digitalocean" ? { warnings: ["digitalocean_scope_manual", "digitalocean_spaces_team"] } : {}),
-    provisioning: { ...location, moduleDigest, revokeCommand, instanceType: instanceType(cloud), diskGb: cloudSizes[cloud.size].diskGb },
+    provisioning: { ...location, moduleDigest, revokeCommand, instanceType: instanceType(cloud), diskGb: cloudSizes[cloud.size].diskGb,
+      ...(cloud.provider === "oci" ? { architecture: cloud.architecture ?? "amd64" } : {}) },
   });
 }
 
 export function approvedInfrastructure(cloud: Cloud, plan: DeliveryPlan, moduleDigest: string, cidr: string) {
   const infra = plan.provisioning;
   if (!infra || infra.moduleDigest !== moduleDigest || infra.instanceType !== instanceType(cloud)
-    || infra.diskGb !== cloudSizes[cloud.size].diskGb) throw new CloudError("adapter_failed");
+    || infra.diskGb !== cloudSizes[cloud.size].diskGb
+    || infra.architecture !== (cloud.provider === "oci" ? cloud.architecture ?? "amd64" : undefined)) throw new CloudError("adapter_failed");
   const expected = inbound(cidr);
   if (plan.inbound.length !== expected.length || expected.some((rule, i) => {
     const actual = plan.inbound[i];

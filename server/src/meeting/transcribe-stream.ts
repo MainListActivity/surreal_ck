@@ -55,7 +55,7 @@ export type SpeakerSink = {
   partial(text: string): void;
   final(text: string): void;
   /** 当前所有提供方都不可用；同一状态只报一次。 */
-  unavailable(reason: string): void;
+  unavailable(code: "unavailable"): void;
   provider?(name: string): void;
 };
 
@@ -156,7 +156,7 @@ export class SpeakerStream {
     if (!provider) {
       if (!this.reportedUnavailable) {
         this.reportedUnavailable = true;
-        this.sink.unavailable("实时转写服务暂不可用，稍后会自动重试");
+        this.sink.unavailable("unavailable");
       }
       this.scheduleRetry();
       return;

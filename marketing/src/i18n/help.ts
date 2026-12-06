@@ -215,8 +215,8 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Prepare your own server", zh: "自带服务器的准备事项" },
         body: {
-          en: "For an assisted installation, confirm the host with the delivery team. Prepare a clean Ubuntu 24.04 server you control, a domain you can manage in DNS, and the first administrator’s email. Arrange temporary SSH access for the agreed installation window. Confirm backup responsibilities and, if needed, model service configuration with the team.",
-          zh: "采用协助安装时，请先与交付团队确认主机。准备由你方控制的全新 Ubuntu 24.04 服务器、可管理 DNS 的域名和首位管理员邮箱，并约定安装窗口内的临时 SSH 访问。另与交付团队确认备份分工，以及按需使用的模型服务配置。",
+          en: "For an assisted installation, prepare a server you control, a DNS domain, and the first administrator’s email. Supported systems on x86_64 and aarch64 are Ubuntu 22.04/24.04, Debian 12, RHEL 9, Rocky Linux 9 and AlmaLinux 9. EL9 has been validated in containers. Agree on host acceptance, temporary SSH access, backup responsibilities and any model service configuration with the delivery team.",
+          zh: "采用协助安装时，请准备由你方控制的服务器、可管理 DNS 的域名和首位管理员邮箱。x86_64 和 aarch64 均支持 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 和 AlmaLinux 9。EL9 已完成容器验证。请与交付团队约定真实主机验收、临时 SSH 访问、备份分工及按需使用的模型服务配置。",
         },
       },
       {

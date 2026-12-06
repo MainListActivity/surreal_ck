@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 
 test.skipIf(process.env.RUN_DELIVERY_DRY_RUN !== "1")(
-  "沙箱干跑 CLI 用真实订单检查点完成交付、故障回滚和拉取式升级",
+  "沙箱干跑 CLI 用真实订单检查点完成 Ubuntu 和 Rocky 交付、故障回滚及拉取式升级",
   async () => {
     const child = Bun.spawn([process.execPath, "--no-env-file", "run", "acceptance/delivery-dry-run.ts"], {
       cwd: join(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe",
@@ -30,6 +30,7 @@ test.skipIf(process.env.RUN_DELIVERY_DRY_RUN !== "1")(
     expect(trace("success")).toEqual([
       ...beforeDeploy, "advance:handover", "handover@0", "advance:completed",
     ]);
+    expect(trace("rhel")).toEqual(trace("success"));
     expect(trace("rollback")).toEqual([
       ...beforeDeploy, "failed:failed", "rolling_back", "rolling_back@0", "advance:rolled_back",
     ]);
@@ -60,6 +61,10 @@ test.skipIf(process.env.RUN_DELIVERY_DRY_RUN !== "1")(
     expect(events).toContainEqual(expect.objectContaining({
       scenario: "pull", event: "result", state: "upgraded", heartbeat: true, lastPull: "verified",
       receipt: "upgraded", disabled: true, sshOpen: false,
+    }));
+    expect(events).toContainEqual(expect.objectContaining({
+      scenario: "rhel", event: "result", state: "completed", distributor: "rocky", runtime: "podman",
+      licenseInstalled: true, orderKeyPresent: false, sshOpen: false, credentialErased: true,
     }));
     expect(stdout).not.toMatch(/activate-account|AGE-SECRET-KEY|Bearer |BEGIN PRIVATE KEY/u);
   },

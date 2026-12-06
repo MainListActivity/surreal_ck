@@ -9,6 +9,7 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   const status = isHttpError ? err.status : 500;
   const code = isHttpError ? err.code : "internal";
   const entry = publicEntry(c.req.path);
+  const observer = entry?.area === "observer" || /^\/api\/workspaces\/[^/]+\/observer-portal\//u.test(c.req.path);
   const message = isHttpError ? err.message : entry?.area === "roster" ? "名册会议服务暂不可用，请稍后重试"
     : entry?.area === "claims" ? "操作暂未完成，请稍后重试" : "Internal server error";
 
@@ -20,7 +21,7 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
       status,
       code,
       // 数据库或上游错误的文本可能包含核验请求涉及的数据。
-      stack: !rosterVerify && entry?.area !== "claims" && err instanceof Error ? err.stack : undefined,
+      stack: !observer && !rosterVerify && entry?.area !== "claims" && err instanceof Error ? err.stack : undefined,
     });
   }
 

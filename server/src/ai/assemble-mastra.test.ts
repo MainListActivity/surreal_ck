@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { Agent } from "@mastra/core/agent";
 import { createDefaultAiContextSnapshot } from "@surreal-ck/shared";
 import { buildExecutors, buildRouterLlmCaller } from "./assemble-mastra";
-import { ROW_ANALYSIS_NO_PROPOSAL_TEXT } from "../../ai/mastra/agents/row-analysis-agent";
+const NO_PROPOSAL = { code: "noProposal" } as const;
 
 describe("buildRouterLlmCaller", () => {
   test("把 agent.generate(prompt) 的 text 作为 llmCaller 返回值", async () => {
@@ -87,8 +87,7 @@ describe("buildExecutors", () => {
       shared: { userContext: createDefaultAiContextSnapshot(), confirmed: {} },
     });
 
-    expect(out.text).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
-    expect(out.text).not.toBe("");
+    expect(out.replyParts).toEqual([NO_PROPOSAL]);
     expect(out.suspend).toBeUndefined();
   });
 });

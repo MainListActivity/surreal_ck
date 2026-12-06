@@ -3,6 +3,7 @@
   import DeliveryPullAgentCard from "./DeliveryPullAgentCard.svelte";
   import DeliveryUpgradeCard from "./DeliveryUpgradeCard.svelte";
   import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
+  import { locale } from "../lib/i18n/locale";
   import { cloudAuthorization, cloudGrantSchemas } from "@surreal-ck/shared/delivery-cloud-authorization";
   import { cloudRegions, cloudSizes, isMainlandRegion, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
   import {
@@ -26,6 +27,7 @@
   let provider = $state<Provider>("aws");
   let region = $state("us-east-1");
   let size = $state<Cloud["size"]>("S");
+  let architecture = $state<NonNullable<Cloud["architecture"]>>("amd64");
   let domain = $state("");
   let icpFiled = $state(false);
   let credential = $state<Record<string, string>>({});
@@ -49,6 +51,12 @@
     if (cloud.provider === "tencent") {
       const grant = cloudGrantSchemas.tencent.safeParse(credential).data;
       return cloudAuthorization(view.authorization, orderId, cloud, grant && { provider: "tencent", ...grant });
+    }
+    if (cloud.provider === "oci") {
+      const scope = cloudGrantSchemas.oci.pick({ groupId: true, compartmentId: true }).safeParse({
+        groupId: credential.groupId, compartmentId: credential.compartmentId,
+      }).data;
+      return cloudAuthorization(view.authorization, orderId, cloud, scope && { provider: "oci", ...scope });
     }
     return cloudAuthorization(view.authorization, orderId, cloud);
   });
@@ -96,9 +104,10 @@
   }
 
   function saveCloud() {
-    const cloud: Cloud = mainland
-      ? { provider, region, size, domain: domain.trim(), icpFiled: icpFiled ? true : undefined }
-      : { provider, region, size };
+    const cloud: Cloud = { provider, region, size,
+      ...(provider === "oci" ? { architecture } : {}),
+      ...(mainland ? { domain: domain.trim(), icpFiled: icpFiled ? true : undefined } : {}),
+    };
     void run(async () => {
       const next = await client.configure(orderId, cloud);
       editingCloud = false;
@@ -156,6 +165,9 @@
     {#if view && showCloudForm}
       <section class="card">
         <h2>选择云环境</h2>
+        <p class="hint">{$locale === "en"
+          ? "Bring your own server with Ubuntu 22.04/24.04, Debian 12, RHEL 9, Rocky Linux 9 or AlmaLinux 9 on x86_64 or aarch64. EL9 support has been validated in containers. Coordinate host acceptance with the delivery team."
+          : "自带服务器可用 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 或 AlmaLinux 9，支持 x86_64 和 aarch64。EL9 已完成容器验证，真实主机须由交付团队验收。"}</p>
         <div class="choices">
           {#each Object.entries(providerGuides) as [id, guide] (id)}
             <button type="button" class:selected={provider === id} disabled={guide.comingSoon && !view.authorization?.[id as Provider]}
@@ -174,6 +186,14 @@
             {/each}
           </select>
         </label>
+        {#if provider === "oci"}
+          <label>处理器架构
+            <select bind:value={architecture}>
+              <option value="amd64">AMD E4（amd64）</option>
+              <option value="arm64">Ampere A1（arm64）</option>
+            </select>
+          </label>
+        {/if}
         {#if mainland}
           <label>应用域名<input bind:value={domain} placeholder="ck.example.cn" /></label>
           <label class="check"><input type="checkbox" bind:checked={icpFiled} />该域名已完成 ICP 备案</label>
@@ -237,6 +257,7 @@
         <h2>开通计划</h2>
         {#if plan.provisioning}
           <p>{plan.provisioning.zone} · {plan.provisioning.instanceType} · {view.cloud?.provider === "hetzner" ? "至少 " : ""}{plan.provisioning.diskGb} GiB SSD</p>
+          {#if plan.provisioning.architecture}<p>发布包架构 {plan.provisioning.architecture}</p>{/if}
         {/if}
         <ul>{#each plan.resources as resource (resource.kind)}<li>{resource.kind} × {resource.quantity}</li>{/each}</ul>
         {#if plan.inbound.length}

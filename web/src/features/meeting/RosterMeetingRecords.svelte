@@ -273,7 +273,7 @@
   }
 
   function exportBallots(poll: RosterPollResult) {
-    const csv = new Blob([buildRosterBallotsCsv(poll.ballots)], { type: "text/csv;charset=utf-8" });
+    const csv = new Blob([buildRosterBallotsCsv(poll.ballots, $meetingCatalog.messages.rosterExports)], { type: "text/csv;charset=utf-8" });
     downloadMeetingFile(csv, copy.ballotFilename(poll.title));
   }
 

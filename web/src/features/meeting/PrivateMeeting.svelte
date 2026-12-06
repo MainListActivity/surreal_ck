@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meetingCatalog, meetingFeedback, transcriptFeedback } from "../../lib/i18n/meeting";
+  import { meetingCatalog } from "../../lib/i18n/meeting";
   import { onDestroy, onMount } from "svelte";
   import {
     DisconnectReason, Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication,
@@ -14,10 +14,9 @@
     type MeetingTranscriptLive, transcriptStreamUrl,
   } from "../../lib/meeting/sfu";
   import { MeetingTranscriber } from "../../lib/meeting/meeting-transcriber";
-  import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { localeTag } from "../../lib/i18n/locale";
   import { deviceErrorText } from "../../lib/meeting/local-media";
-  import { TranscriptSocket } from "../../lib/meeting/transcript-socket";
+  import { TranscriptSocket, type TranscriptIssue } from "../../lib/meeting/transcript-socket";
   import { transcriptToText } from "../../lib/meeting/transcript-text";
   import { MeetingNoteRecorder } from "../../lib/meeting/meeting-note-recorder";
   import {
@@ -61,7 +60,7 @@
   let transcribing = $state(false);
   let segments = $state<MeetingTranscriptSegment[]>([]);
   let liveLines = $state<MeetingTranscriptLive[]>([]);
-  let transcriptError = $state("");
+  let transcriptError = $state<TranscriptIssue | "captureFailed" | "">("");
   let transcriptList = $state<HTMLOListElement>();
   let transcriber: MeetingTranscriber | undefined;
   let transcriptSocket: TranscriptSocket | undefined;
@@ -70,7 +69,7 @@
   // 会议记录：主持人端把定稿发言写入工作区数据库，结束时请求生成 AI 纪要。
   let recorder: MeetingNoteRecorder | undefined;
   let noting = $state(false);
-  let noteStatus = $state("");
+  let noteStatus = $state<"" | "saving" | "saveDetailsFailed">("");
   let noteTitle = $state("");
   let noteContext = $state("");
 
@@ -127,7 +126,7 @@
       if (track) sources.push({ speaker: person.identity, track });
     }
     void transcriber.sync(sources).catch(() => {
-      transcriptError = copy.captureFailed;
+      transcriptError = "captureFailed";
     });
   }
 
@@ -171,7 +170,7 @@
     if (role !== "host" || recorder) return;
     const conn = getSurreal();
     const kind = rosterManaged ? "roster" : "private";
-    noteTitle ||= meetingTitle.trim() || defaultNoteTitle(kind, new Date());
+    noteTitle ||= meetingTitle.trim() || defaultNoteTitle(kind, new Date(), $meetingCatalog.messages.notesExport, $meetingCatalog.language);
     recorder = new MeetingNoteRecorder({
       room: id, kind, title: noteTitle,
       onstatus: (message) => { noteStatus = message; },
@@ -179,7 +178,7 @@
         open: (input) => openMeetingNote(conn, input),
         save: (room, list) => saveUtterances(conn, room, list),
         update: (room, patch) => updateMeetingNote(conn, room, patch),
-        minutes: requestMinutes,
+        minutes: (room) => requestMinutes(room, $meetingCatalog.language),
       },
     });
     recorder.participants(noteParticipants());
@@ -191,8 +190,8 @@
     const current = recorder;
     if (!current || !roomId) return;
     await current.flush();
-    await updateMeetingNote(getSurreal(), roomId, { title: noteTitle.trim() || defaultNoteTitle(rosterManaged ? "roster" : "private", new Date()), context: noteContext })
-      .then(() => { noteStatus = ""; }, () => { noteStatus = copy.saveDetailsFailed; });
+    await updateMeetingNote(getSurreal(), roomId, { title: noteTitle.trim() || defaultNoteTitle(rosterManaged ? "roster" : "private", new Date(), $meetingCatalog.messages.notesExport, $meetingCatalog.language), context: noteContext })
+      .then(() => { noteStatus = ""; }, () => { noteStatus = "saveDetailsFailed"; });
   }
 
   /** 停止转写或结束会议：取回最后的定稿、写完记录并请求生成纪要。 */
@@ -219,7 +218,7 @@
       url: transcriptStreamUrl,
       speakers: () => transcriber?.speakers() ?? [],
       onerror: (message) => { if (room === current) transcriptError = message; },
-      onrecover: () => { if (room === current && transcriptError.startsWith(meetingZh.feedback.transcript.unavailable)) transcriptError = ""; },
+      onrecover: () => { if (room === current && transcriptError === "unavailable") transcriptError = ""; },
       fatal: (cause) => cause instanceof SfuRequestError && [401, 403, 409, 503].includes(cause.status),
     });
     transcriptSocket = socket;
@@ -248,7 +247,7 @@
   }
 
   function downloadTranscript() {
-    const blob = new Blob([transcriptToText(segments)], { type: "text/plain;charset=utf-8" });
+    const blob = new Blob([transcriptToText(segments, $meetingCatalog.language, $meetingCatalog.messages.notesExport)], { type: "text/plain;charset=utf-8" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
     link.download = copy.transcriptFilename(new Date().toISOString().slice(0, 10));
@@ -596,8 +595,8 @@
           <span class="hint">{copy.aiDisclaimer}</span>
           {#if segments.length}<button type="button" onclick={downloadTranscript}>{copy.downloadTranscript}</button>{/if}
         </header>
-        {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError === copy.captureFailed ? transcriptError : transcriptFeedback(transcriptError, feedbackCopy)}</p>{/if}
-        {#if noteStatus && role === "host"}<p class="transcript-error" role="alert">{meetingFeedback(noteStatus, meetingZh.feedback.transcript, feedbackCopy.transcript)}</p>{/if}
+        {#if transcriptError && role === "host"}<p class="transcript-error" role="alert">{transcriptError === "captureFailed" ? copy.captureFailed : feedbackCopy.transcript[transcriptError]}</p>{/if}
+        {#if noteStatus && role === "host"}<p class="transcript-error" role="alert">{noteStatus === "saveDetailsFailed" ? copy.saveDetailsFailed : feedbackCopy.transcript[noteStatus]}</p>{/if}
         {#if noting && role === "host"}
           <details class="note-meta">
             <summary>{copy.transcriptMetadata}</summary>

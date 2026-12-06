@@ -76,6 +76,7 @@ export const shellEn = {
   quotaOps: "Quota operations",
   coverage: "Coverage preview",
   claimsPortal: "Submit a claim",
+  observerDashboard: "Case dashboard",
   creditorAnnouncements: "Creditor announcements",
   billingQuota: "Billing account quotas",
   askJiji: "Ask Jiji",

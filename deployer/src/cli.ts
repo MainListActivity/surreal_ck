@@ -144,7 +144,7 @@ async function main() {
     const revoked = await isRevoked(order);
     if (values.preflight) {
       if (revoked) throw new DeliveryError("该订单公钥已吊销。");
-      const result = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit });
+      const result = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript(), parse: parsePreflight, audit });
       console.log(json ? JSON.stringify({ orderId: id, ...result, audit }) : result.status === "ready"
         ? `订单 ${id} 主机预检通过（${result.os} ${result.version} · ${result.arch}）。`
         : `订单 ${id} 主机未通过预检。${result.reason}`);

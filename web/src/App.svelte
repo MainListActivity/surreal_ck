@@ -13,6 +13,7 @@
   import PlaceholderScreen from "./screens/PlaceholderScreen.svelte";
   import DiscoverScreen from "./screens/DiscoverScreen.svelte";
   import ClaimsPortalScreen from "./screens/ClaimsPortalScreen.svelte";
+  import ObserverDashboardScreen from "./features/observer/ObserverDashboardScreen.svelte";
   import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
   import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
   import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
@@ -48,6 +49,7 @@
       || value.kind === "discover"
       || value.kind === "claims-portal"
       || value.kind === "public-announcements"
+      || value.kind === "observer-portal"
       || value.kind === "upgrade-probe"
     );
   }
@@ -244,6 +246,10 @@
   {#key route.slug}
     <PublicAnnouncementsScreen slug={route.slug} />
   {/key}
+{:else if route.kind === "observer-portal"}
+  {#key route.slug}
+    <ObserverDashboardScreen slug={route.slug} />
+  {/key}
 {:else if route.kind === "upgrade-probe"}
   {#key route.upgradeId}
     <UpgradeProbeScreen id={route.upgradeId} />
@@ -350,7 +356,7 @@
   <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.checkingSession}</main>
 {/if}
 
-{#if route.kind !== "callback" && route.kind !== "ops" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}
+{#if route.kind !== "callback" && route.kind !== "ops" && route.kind !== "observer-portal" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}
   <JijiSupportWidget />
 {/if}
 

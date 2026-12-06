@@ -26,6 +26,8 @@ export const authorization: CloudAuthorizationConfig = {
   hetzner: true,
   huawei: "iam::" + huaweiCompany + ":user:fixture",
   digitalocean: true,
+  oci: true,
+  volcengine: "trn:iam::1111111111:user/fixture",
 };
 export const grants = {
   aws: { provider: "aws", roleArn: "arn:aws:iam::" + customerAccount + ":role/" + orderNames.awsRole },
@@ -38,6 +40,10 @@ export const grants = {
   huawei: { provider: "huawei", agencyUrn: "iam::" + huaweiAccount + ":agency:" + orderNames.resource, projectId: huaweiProject },
   digitalocean: { provider: "digitalocean", apiToken: "dop_v1_" + "1a".repeat(32), tokenScopes: digitalOceanScopes.join(", "),
     spacesAccessKey: "FAKEDIGITALOCEANSPACEKEY", spacesSecretKey: "FakeDigitalOceanSpacesSecret" },
+  oci: { provider: "oci", tenancyId: "ocid1.tenancy.oc1..fixture", userId: "ocid1.user.oc1..fixture",
+    compartmentId: "ocid1.compartment.oc1..fixture", groupId: "ocid1.group.oc1..fixture", homeRegion: "us-ashburn-1",
+    privateKey: "FakeOciCredential".repeat(40) },
+  volcengine: { provider: "volcengine", roleTrn: "trn:iam::" + customerAccount + ":role/" + orderNames.resource },
 } satisfies { [P in CloudGrant["provider"]]: Extract<CloudGrant, { provider: P }> };
 
 export const clouds = {
@@ -49,6 +55,8 @@ export const clouds = {
   hetzner: { provider: "hetzner", region: "fsn1", size: "S" },
   huawei: { provider: "huawei", region: "ap-southeast-1", size: "S" },
   digitalocean: { provider: "digitalocean", region: "nyc3", size: "S" },
+  oci: { provider: "oci", region: "us-ashburn-1", size: "S", architecture: "arm64" },
+  volcengine: { provider: "volcengine", region: "cn-hongkong", size: "S" },
 } satisfies Record<CloudGrant["provider"], DeliveryLease["cloud"]>;
 
 export const output: ProvisionedCloud = {
@@ -91,7 +99,7 @@ export function fakeCloud(cloud: DeliveryLease["cloud"], id: string, options: {
     events, inventory, insert, session,
     get sshOpen() { return sshOpen; },
     adapters: { aws: adapter, gcp: adapter, azure: adapter, aliyun: adapter, tencent: adapter, hetzner: adapter,
-      huawei: adapter, digitalocean: adapter },
+      huawei: adapter, digitalocean: adapter, oci: adapter, volcengine: adapter },
     provisioner: {
       digest: async () => "a".repeat(64),
       apply: async (input: ApplyInput) => {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
   import { meetingCatalog } from "../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { ShieldCheck, UserPlus, X } from "@lucide/svelte";
@@ -54,6 +55,7 @@
   <div
     class="dialog"
     role="dialog"
+    lang={localeTag($meetingCatalog.language)}
     aria-modal="true"
     aria-labelledby="invite-member-title"
     bind:this={dialog}
