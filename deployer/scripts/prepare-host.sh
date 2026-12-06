@@ -70,7 +70,8 @@ install_compose_provider() {
 }
 
 prepare_podman() {
-  local packages=(podman firewalld container-selinux age rclone jq openssl python3 tar util-linux ca-certificates gnupg2)
+  # 撤销临时 SSH 公钥前要用 cmp 核对 authorized_keys。
+  local packages=(podman firewalld container-selinux age rclone jq openssl python3 tar util-linux ca-certificates gnupg2 diffutils)
   if ! command -v curl >/dev/null; then packages+=(curl); fi
   if ! rpm -q "${packages[@]}" >/dev/null 2>&1; then
     if [[ "$host_os" != rhel ]] && ! rpm -q epel-release >/dev/null 2>&1; then
