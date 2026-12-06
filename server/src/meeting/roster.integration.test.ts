@@ -1936,8 +1936,8 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     CREATE employee_claim:draft SET employee_name = "合成草稿", total_amount = 5000;
     UPDATE test_roster:first SET reorg_group_summary = "有财产担保债权 800000；普通债权 400000；劳动债权 200";
     UPDATE test_roster:second SET reorg_group_summary = { ordinary: 100000 };
-    DEFINE TABLE ent_test_ballots SCHEMALESS;
-    CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "ent_test_ballots",
+    DEFINE TABLE mtg_arch_test_ballots SCHEMALESS;
+    CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "mtg_arch_test_ballots",
       column_defs = [
         { key: "meeting_id", field_type: "text" },
         { key: "poll_id", field_type: "text" },
@@ -2125,6 +2125,8 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     await root.query(votingMigration.sql).collect();
     const integrity = (await loadTemplateScripts()).find(({ version }) => version === 83)!;
     await root.query(integrity.sql).collect();
+    const archiveNames = (await loadTemplateScripts()).find(({ version }) => version === 88)!;
+    await root.query(archiveNames.sql).collect();
     await gwSession.query("UPDATE type::record($id) SET voting_settings = { threshold: 'special' };", { id: meetingId });
     expect(await member.query("UPDATE type::record($id) SET voting_settings = { threshold: 'ordinary' } RETURN VALUE id;",
       { id: meetingId }).collect()).toEqual([[]]);
@@ -2156,7 +2158,7 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
 
     // 闭会时若归档命中配额上限，不阻塞结束会议（返回 204）；提升配额后重试归档写入三表
     await root.query(`DEFINE QUOTA ON DATABASE ${database}
-      RULE ballot_cap FOR RECORD MATCH EXACT ent_test_ballots LIMIT 1;`).collect();
+      RULE ballot_cap FOR RECORD MATCH EXACT mtg_arch_test_ballots LIMIT 1;`).collect();
     expect((await app.request(room + "/end", { method: "POST", headers: authHeaders })).status).toBe(204);
     const closedLive = await (await app.request(room + "/live-state", { headers: authHeaders })).json();
     expect(closedLive.status).toBe("closed");
@@ -2173,7 +2175,7 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     expect(retryQuotaFail.status).toBe(409);
 
     await root.query(`DEFINE QUOTA OVERWRITE ON DATABASE ${database} EXPECT GENERATION 1
-      RULE ballot_cap FOR RECORD MATCH EXACT ent_test_ballots LIMIT 20;`).collect();
+      RULE ballot_cap FOR RECORD MATCH EXACT mtg_arch_test_ballots LIMIT 20;`).collect();
     const archiveOk = await app.request(room + "/archive", { method: "POST", headers: authHeaders });
     expect(archiveOk.status).toBe(200);
     expect(await archiveOk.json()).toEqual({
@@ -2212,7 +2214,7 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       meeting_id: string; poll_id: string; poll_title: string; attendee_name: string;
       identity_hint: string; option_label: string; weight: number; voted_at: unknown; is_final: boolean;
     }>]>(
-      "SELECT * FROM ent_test_ballots WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY is_final;",
+      "SELECT * FROM mtg_arch_test_ballots WHERE meeting_id IN [$meeting, $bareMeeting] ORDER BY is_final;",
       { meeting: meetingId, bareMeeting: bareMeetingId },
     ).collect();
     expect(ballotRows).toHaveLength(2);

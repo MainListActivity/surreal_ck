@@ -1,12 +1,8 @@
 import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
 import { buildSurrealFieldSchema, gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
 import {
-  computeEntityCapacityNeed,
-  describeCapacityGaps,
-  evaluateEntityCapacity,
   extractNativeQuotaError,
   mapQuotaFailure,
-  type QuotaApiWorkspaceView,
 } from "@surreal-ck/shared/native-quota";
 import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
 import { ROSTER_VOTING_WEIGHT_FIELD, type RosterVotingSettings } from "@surreal-ck/shared/roster-meeting-voting";
@@ -144,7 +140,7 @@ export function buildCreateArchiveSheetsTransaction(
   const created = specs.map((spec, index) => {
     const sheetKey = generateKey();
     const sheetId = `sheet:arch_${sheetKey}`;
-    const tableName = `ent_arch_${sheetKey}`;
+    const tableName = `mtg_arch_${sheetKey}`;
     return { ...spec, index, sheetId, tableName };
   });
 
@@ -191,7 +187,7 @@ function formatArchiveQuotaError(err: unknown): string {
   if (extractNativeQuotaError(err)) {
     const failure = mapQuotaFailure(err, { kind: "workspace_admin" });
     if (failure.kind === "exceeded") {
-      return `${quotaExceededMessage(failure.violations)} 如需创建 3 张会议归档表，请升级套餐或释放/删除闲置数据表后重试。`;
+      return quotaExceededMessage(failure.violations);
     }
   }
   const message = describeWriteError(err);
@@ -210,7 +206,6 @@ export async function createMissingArchiveSheets(
   existingSheets: readonly RosterWorkbookSheet[],
   rosterSheetId: string,
   options: {
-    getWorkspaceQuotaView?: () => Promise<QuotaApiWorkspaceView | null>;
     generateKey?: () => string;
   } = {},
 ): Promise<{
@@ -244,30 +239,6 @@ export async function createMissingArchiveSheets(
       label: ARCHIVE_SHEET_SPECS[kind].label,
       columns: ARCHIVE_SHEET_SPECS[kind].columns,
     }));
-
-    if (options.getWorkspaceQuotaView) {
-      try {
-        const view = await options.getWorkspaceQuotaView();
-        if (view && "resources" in view) {
-          const verdict = evaluateEntityCapacity(
-            computeEntityCapacityNeed(
-              missingSpecs.map((spec) => ({
-                label: spec.label,
-                businessFields: spec.columns.length,
-                initialRecords: 0,
-              })),
-            ),
-            view.resources,
-            "ent_probe",
-          );
-          if (verdict.kind === "insufficient") {
-            throw new Error(describeCapacityGaps(verdict.gaps));
-          }
-        }
-      } catch (cause) {
-        if (cause instanceof Error && cause.message.startsWith("当前套餐容量不足")) throw cause;
-      }
-    }
 
     let legacyRecordQuota = true;
     try {

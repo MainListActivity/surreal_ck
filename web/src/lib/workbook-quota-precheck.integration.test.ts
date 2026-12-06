@@ -5,6 +5,7 @@ import { commercialProductRules, TRIAL_V2_LIMITS } from "@surreal-ck/shared/nati
 import type { ProductQuotaRule } from "@surreal-ck/shared/native-quota";
 import type { QuotaApiResource, QuotaApiWorkspaceView } from "@surreal-ck/shared/native-quota";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
+import { createMissingArchiveSheets } from "./meeting/roster-archive";
 import { createBrowserConn, type SurrealConn } from "./surreal";
 import {
   createWorkbookTemplatesStore,
@@ -275,6 +276,26 @@ describe("CV02 — 原生配额下破产债权包创建（公司 fork 真机）"
     // entity-tables 桶（^ent_ 规则）无新增表：拒绝整体回滚，实体表零残留。
     const entBucket = info.usage?.table_buckets?.find((bucket) => bucket.rule_id === "entity-tables");
     expect(entBucket?.used ?? 0).toBe(0);
+  }, 30_000);
+
+  localSurrealTest("实体表和字段配额为零时，一键仍可创建三张归档表且不消耗实体表桶", async () => {
+    const { root, conn, database } = await setupDatabase();
+    await root.query("CREATE workbook:archive SET name = '会议归档';").collect();
+    await root.query(quotaPolicySurql(database, { tables: 0, fields: 0, records: 0 })).collect();
+    const entityBucket = async () => (await quotaInfo(root, database)).usage?.table_buckets?.find(
+      ({ rule_id }) => rule_id === "entity-tables",
+    );
+    const before = await entityBucket();
+    expect(before).toMatchObject({ used: 0, limit: { kind: "finite", value: 0 } });
+
+    const result = await createMissingArchiveSheets(conn, "workbook:archive", [], "sheet:roster");
+    expect(result).toMatchObject({ createdCount: 3, reusedCount: 0 });
+    const tables = await conn.query<string>("SELECT VALUE table_name FROM sheet WHERE workbook = workbook:archive;");
+    expect(tables).toHaveLength(3);
+    expect(tables.every((table) => /^mtg_arch_[a-f0-9]{16}$/u.test(table))).toBe(true);
+    expect(await entityBucket()).toEqual(before);
+    await expect(conn.query("DEFINE TABLE ent_quota_probe SCHEMALESS;")).rejects.toThrow(/quota/iu);
+    expect(await entityBucket()).toEqual(before);
   }, 30_000);
 
   localSurrealTest("入口预检在 v1 Max 下给出准确缺口且零写入", async () => {
