@@ -62,15 +62,17 @@
         <button class="secondary-btn" type="button" onclick={onretry}>{copy.retry}</button>
       </div>
     {:else if state.kind === "ready"}
-      {@const { subscription, transactions } = state.billing}
+      {@const { subscription, transactions, canManageSubscription } = state.billing}
       {#if subscription}
         <section class="card" aria-label={copy.subscription}>
           <div class="card-heading">
             <h2>{copy.subscription}</h2>
-            <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
-              {portalBusy ? copy.openingPortal : copy.managePayment}
-              <span class="sr-only"> ({copy.opensInNewWindow})</span>
-            </button>
+            {#if canManageSubscription}
+              <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
+                {portalBusy ? copy.openingPortal : copy.manageSubscription}
+                <span class="sr-only"> ({copy.opensInNewWindow})</span>
+              </button>
+            {/if}
           </div>
           {#if portalIssue}<p class="portal-error" role="alert">{copy[portalIssue]}</p>{/if}
           <dl class="summary">
