@@ -1,0 +1,186 @@
+import { expect, test as base, type Page, type Response } from "@playwright/test";
+import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
+import { installTurnstileFixture, verifyTurnstile } from "./turnstile-fixture";
+
+type Portal = { portalPath: string; apiPath: string; name: string; identityCode: string };
+type Records = {
+  submissions: Array<{ id: string; status: string; principal?: number; submitted_at?: string; updated_at: string; statement?: string }>;
+  progress: Array<{ id: string; stage: string }>;
+  supplements: Array<{ id: string; direction: string; body: string; request_id?: string }>;
+  attachments: Array<{ id: string; file_name: string }>;
+};
+const fixturePath = "/__claims_fixture";
+
+const test = base.extend<{ portal: Portal }>({
+  portal: async ({ request, context, baseURL }, use) => {
+    const reset = await request.post(`${fixturePath}/reset`);
+    await expect(reset).toBeOK();
+    await installTurnstileFixture(context, new URL(baseURL!).origin);
+    await use(await reset.json() as Portal);
+  },
+});
+
+async function responseFor(page: Page, method: string, path: string, action: () => Promise<unknown>): Promise<Response> {
+  const [response] = await Promise.all([
+    page.waitForResponse((candidate) => candidate.request().method() === method && new URL(candidate.url()).pathname === path, { timeout: 10_000 }),
+    action(),
+  ]);
+  return response;
+}
+
+async function fillIdentity(page: Page, portal: Portal) {
+  await page.getByLabel("姓名 / 名称").fill(portal.name);
+  await page.getByLabel("唯一识别码").fill(portal.identityCode);
+  await expect(page.getByRole("button", { name: "进入申报" })).toBeDisabled();
+  await verifyTurnstile(page, PUBLIC_ACTION.claims);
+}
+
+async function openPortal(page: Page, portal: Portal) {
+  await page.goto(portal.portalPath);
+  await fillIdentity(page, portal);
+  const opened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => page.getByRole("button", { name: "进入申报" }).click());
+  expect(opened.status()).toBe(200);
+  await expect(page.getByRole("status").filter({ hasText: "身份已核验" })).toBeVisible();
+}
+
+async function replay(page: Page, original: Response) {
+  const sent = original.request();
+  const body = sent.postDataBuffer();
+  const token = await sent.headerValue("x-turnstile-token");
+  expect(body).not.toBeNull();
+  expect(token).toBeTruthy();
+  const response = await page.request.post(original.url(), {
+    data: body!, headers: { "content-type": "application/json", "x-turnstile-token": token! },
+  });
+  expect(response.status()).toBe(401);
+  expect(await response.json()).toMatchObject({ error: { code: "claims-open-failed" } });
+}
+
+async function records(page: Page): Promise<Records> {
+  const response = await page.request.get(`${fixturePath}/records`);
+  await expect(response).toBeOK();
+  return response.json();
+}
+
+test("专属链接核验、草稿、提交、补正和再次提交在真实 fork 落库，重放不追加写入", async ({ page, portal }) => {
+  await openPortal(page, portal);
+  const sessionCookie = (await page.context().cookies()).find(({ name }) => name === "claims_portal_sess");
+  expect(sessionCookie).toMatchObject({ httpOnly: true, secure: true });
+
+  await page.getByLabel("债权名称（合同或事由）").fill("浏览器回归应收款");
+  await page.getByLabel(/本金（元，纯利息/u).fill("1250.50");
+  await page.getByLabel("申报说明（选填）").fill("已整理对账凭证。");
+  const saved = await responseFor(page, "PUT", `${portal.apiPath}/submission`, () => page.getByRole("button", { name: "保存草稿" }).click());
+  expect(saved.status()).toBe(200);
+  await expect(page.getByText(/草稿已保存/u)).toBeVisible();
+  expect(await records(page)).toMatchObject({ submissions: [{ status: "draft", principal: 1250.5 }] });
+
+  const submit = page.getByRole("button", { name: "正式提交申报" });
+  await expect(submit).toBeDisabled();
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const attached = await responseFor(page, "POST", `${portal.apiPath}/attachments`, () =>
+    page.getByLabel(/^选择并上传附件/u).setInputFiles({
+      name: "browser-fixture.csv", mimeType: "text/csv", buffer: Buffer.from("item,amount\nfixture,1250.50\n"),
+    }));
+  expect(attached.status()).toBe(200);
+  await expect(page.getByText(/browser-fixture\.csv/u)).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const submitted = await responseFor(page, "POST", `${portal.apiPath}/submission/submit`, () => submit.click());
+  expect(submitted.status()).toBe(200);
+  await expect(page.getByText(/申报回执编号/u)).toBeVisible();
+  const first = await records(page);
+  expect(first).toMatchObject({ submissions: [{ status: "submitted", principal: 1250.5 }],
+    progress: [{ stage: "submitted" }], attachments: [{ file_name: "browser-fixture.csv" }], supplements: [] });
+  await replay(page, submitted);
+  expect(await records(page)).toEqual(first);
+
+  await expect(await page.request.post(`${fixturePath}/supplement`)).toBeOK();
+  await openPortal(page, portal);
+  await expect(page.getByText("请补充对账说明", { exact: true })).toBeVisible();
+  await page.getByLabel("回复补充要求").fill("已核对凭证并补充说明。");
+  const reply = page.getByRole("button", { name: "发送回复" });
+  await expect(reply).toBeDisabled();
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const replied = await responseFor(page, "POST", `${portal.apiPath}/submission/supplement`, () => reply.click());
+  expect(replied.status()).toBe(200);
+  await expect(page.getByText("已核对凭证并补充说明。", { exact: true })).toBeVisible();
+  const corrected = await records(page);
+  expect(corrected.supplements).toHaveLength(2);
+  expect(corrected.supplements).toContainEqual(expect.objectContaining({ direction: "creditor_reply", body: "已核对凭证并补充说明。",
+    request_id: expect.stringMatching(/^claim_supplement:/u) }));
+  await replay(page, replied);
+  expect(await records(page)).toEqual(corrected);
+
+  await page.getByRole("button", { name: "追加/修改申报明细" }).click();
+  await page.getByLabel("申报说明（选填）").fill("补正后确认本金不变。");
+  await verifyTurnstile(page, PUBLIC_ACTION.claimsWrite);
+  const resubmitted = await responseFor(page, "POST", `${portal.apiPath}/submission/submit`, () =>
+    page.getByRole("button", { name: "重新提交申报" }).click());
+  expect(resubmitted.status()).toBe(200);
+  await expect(page.getByText(/申报明细已更新/u)).toBeVisible();
+  const final = await records(page);
+  expect(final.submissions).toEqual([expect.objectContaining({ id: first.submissions[0].id,
+    submitted_at: first.submissions[0].submitted_at, statement: "补正后确认本金不变。" })]);
+  expect(final.progress).toEqual(corrected.progress);
+  expect(final.supplements).toEqual(corrected.supplements);
+  await replay(page, resubmitted);
+  expect(await records(page)).toEqual(final);
+});
+
+for (const [locale, message, lang] of [
+  ["zh", "请求过于频繁，请稍后再试。", "zh-CN"],
+  ["en", "Too many requests. Please try again later.", "en-US"],
+] as const) {
+  test(`${locale} 源站限流返回 429、Retry-After 和对应语言提示`, async ({ page, context, baseURL, portal }) => {
+    await context.addCookies([{ name: "mp_lang", value: locale, url: baseURL! }]);
+    // 缺少测试回执的请求只消耗同一来源的核验预算，不能创建申报记录。
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const response = await page.request.post(`${portal.apiPath}/session`, { data: { name: portal.name, identityCode: portal.identityCode } });
+      expect(response.status()).toBe(401);
+    }
+    const limited = await page.request.post(`${portal.apiPath}/session`, { data: { name: portal.name, identityCode: portal.identityCode } });
+    expect(limited.status()).toBe(429);
+    expect(await limited.json()).toMatchObject({ error: { code: "public-rate-limited" } });
+    await page.goto(portal.portalPath);
+    await fillIdentity(page, portal);
+    const response = await responseFor(page, "POST", `${portal.apiPath}/session`, () => page.getByRole("button", { name: "进入申报" }).click());
+    expect(response.status()).toBe(429);
+    expect(Number(await response.headerValue("retry-after"))).toBeGreaterThan(0);
+    const alert = page.getByRole("alert").filter({ hasText: message });
+    await expect(alert).toBeVisible();
+    await expect(alert).toHaveAttribute("lang", lang);
+    expect(await records(page)).toEqual({ submissions: [], progress: [], supplements: [], attachments: [] });
+  });
+}
+
+test("旧会话达到有效期后拒绝读写，浏览器引导重新核验", async ({ page, portal }) => {
+  await openPortal(page, portal);
+  const before = await records(page);
+  await expect(await page.request.post(`${fixturePath}/expire-session`)).toBeOK();
+  const read = await page.request.get(`${portal.apiPath}/submission`);
+  expect(read.status()).toBe(401);
+  expect(await read.json()).toMatchObject({ error: { code: "claims-session-invalid" } });
+  await page.getByLabel("债权名称（合同或事由）").fill("不应保存的草稿");
+  await page.getByLabel(/本金（元，纯利息/u).fill("100");
+  const rejected = await responseFor(page, "PUT", `${portal.apiPath}/submission`, () => page.getByRole("button", { name: "保存草稿" }).click());
+  expect(rejected.status()).toBe(401);
+  await expect(page.getByRole("button", { name: "重新核验身份" })).toBeVisible();
+  await expect(page.getByLabel("债权名称（合同或事由）")).toBeDisabled();
+  expect(await records(page)).toEqual(before);
+});
+
+for (const status of ["exhausted", "revoked"] as const) {
+  test(`${status} 链接拒绝已有会话及重新打开`, async ({ page, portal }) => {
+    await openPortal(page, portal);
+    const before = await records(page);
+    await expect(await page.request.post(`${fixturePath}/link/${status}`)).toBeOK();
+    const read = await page.request.get(`${portal.apiPath}/submission`);
+    expect(read.status()).toBe(401);
+    expect(await read.json()).toMatchObject({ error: { code: "claims-session-invalid" } });
+    await page.reload();
+    await expect(page.getByRole("alert").filter({ hasText: "该专属申报链接已作废或已被新链接替换" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "进入申报" })).toHaveCount(0);
+    expect(await records(page)).toEqual(before);
+  });
+}

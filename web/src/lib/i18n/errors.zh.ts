@@ -9,6 +9,7 @@ export const errorsZh = {
     "oidc-token-exchange-not-configured": "登录暂不可用，请稍后重试。",
     "oidc-token-code-required": "登录请求不完整，请重新登录。",
     "oidc-token-exchange-failed": "无法完成登录，请重新登录。",
+    "public-rate-limited": "请求过于频繁，请稍后再试。",
     "switch-workspace-target-required": "请选择要打开的工作区。",
     "workspace-forbidden": "无权访问该工作区。",
     "workspace-user-drift": "无法确认工作区成员身份，请联系工作区管理员。",

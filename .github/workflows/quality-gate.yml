@@ -90,6 +90,21 @@ jobs:
           RUN_DELIVERY_DRY_RUN: "1"
         run: pnpm test
 
+      - name: Install Chromium for claims portal regression
+        run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+
+      - name: Test claims portal in Chromium
+        id: claims-browser
+        run: pnpm --filter @surreal-ck/web test:claims-portal-browser
+
+      - name: Upload claims portal screenshots and traces
+        if: ${{ !cancelled() && (steps.claims-browser.outcome == 'success' || steps.claims-browser.outcome == 'failure') }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: claims-portal-browser
+          path: web/test-results/claims-portal/
+          retention-days: 14
+
       - name: Test bankruptcy lifecycle, distribution, Paddle Billing and legal operations against the company fork
         env:
           RUN_LOCAL_SURREALDB_TESTS: "1"
