@@ -139,6 +139,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
         trialConversion = { sourceId: derivedSourceId, at: derivedAt, eventKey: derivedEvent };
       }
     }
+    const hostedChangeAt = when(item.paddle_entitlement_changed_at);
     return {
       itemId,
       status: item.status as SubscriptionFact["status"],
@@ -148,6 +149,9 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
       subscriptionId,
       billingAccountKey: account.account_key,
       subscriptionStatus: subscription.status as SubscriptionFact["subscriptionStatus"],
+      seatQuantity: typeof item.seat_quantity === "number" ? item.seat_quantity : undefined,
+      hostedChange: hostedChangeAt && typeof item.paddle_entitlement_change_event === "string"
+        ? { key: item.paddle_entitlement_change_event, effectiveAt: hostedChangeAt } : undefined,
       trialConversion,
       // 周期身份取订阅自身的付费窗口，缺省回退 paid_through / item 窗口：
       // 周期内升级（换 item）不改变周期身份，续期（推进订阅周期）才换。

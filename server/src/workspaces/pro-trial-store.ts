@@ -161,15 +161,19 @@ export class SurrealTrialStore implements TrialStore {
     if (!claim) return null;
     const parsed = parseClaim(claim);
     const store = new SurrealProductEntitlementStore(async () => db);
-    const snapshot = await store.currentSnapshot(String(workspace.id));
-    const remainingSeconds = Math.max(0, Math.floor((Date.parse(parsed.endsAt) - Date.now()) / 1000));
-    const converted = snapshot?.baseSourceKind === "subscription";
-    const state = converted ? "converted" : remainingSeconds === 0 ? "ended" : parsed.state;
+    const item = await store.activeItem(String(workspace.id));
+    const now = Date.now();
+    const inWindow = item?.status === "active" && Date.parse(item.effectiveFrom) <= now
+      && (item.effectiveUntil === null || Date.parse(item.effectiveUntil) > now);
+    const converted = inWindow && item.subscriptionStatus === "active";
+    const trialing = inWindow && item.subscriptionStatus === "trialing" && parsed.state === "active";
+    const remainingSeconds = trialing ? Math.max(0, Math.ceil((Date.parse(parsed.endsAt) - now) / 1000)) : 0;
+    const state = converted ? "converted" : parsed.state === "provisioning" ? parsed.state : remainingSeconds === 0 ? "ended" : parsed.state;
     const allowances = new AiAllowanceService({ workspaceSession: async database => getRootDatabaseSession(database), systemSession: async () => db });
     const balance = await allowances.balance(String(workspace.db_name));
     return { state, remainingSeconds, startedAt: parsed.startedAt, endsAt: parsed.endsAt, allowance: balance.available,
       collections: parsed.offer.collections, fixture: parsed.offer.fixture,
-      reminder: !converted && remainingSeconds > 0 && parsed.offer.reminderHours.some(h => remainingSeconds <= h * 3600),
+      reminder: remainingSeconds > 0 && parsed.offer.reminderHours.some(h => remainingSeconds <= h * 3600),
       retention: "到期直接进入保留模式，自己的成果保留；全文和追问使用当前权限。新付费来源不继承旧试用余额。" };
   }
 

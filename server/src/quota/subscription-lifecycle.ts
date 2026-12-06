@@ -122,6 +122,7 @@ export type OperatorMutationResult = Readonly<{
 }>;
 
 export type EntitlementRefreshResult = Readonly<{
+  hostedAiCycleUntil?: string;
   entitlementOperation?: StringRecordId;
   materializationOperation?: StringRecordId;
 }>;

@@ -124,6 +124,21 @@ describe("planCycleDirective（LCA08 周期身份与事件身份）", () => {
   const cycle = { cycleFrom: "2026-09-01T00:00:00.000Z", cycleUntil: "2026-10-01T00:00:00.000Z" };
   const event = { key: "quota_subscription_item:team_item", effectiveAt: "2026-09-01T00:00:00.000Z" };
 
+  test("商用年付按 UTC 月周年发放席位池，月底夹取且不跨月结转", () => {
+    const annual = {
+      cycleFrom: "2026-01-31T14:00:00.000Z", cycleUntil: "2027-01-31T14:00:00.000Z", seatQuantity: 3,
+    };
+    const hosted = { ...base, productPlanKey: "hosted_team" };
+    const grantAt = (at: string) => planCycleDirective("ws_team", hosted, annual, event, new Date(at));
+    const first = grantAt("2026-02-28T13:59:59.999Z");
+    const second = grantAt("2026-02-28T14:00:00Z");
+    expect(first).toMatchObject({ cycleAllowance: 600, expiresAt: "2026-02-28T14:00:00.000Z" });
+    expect(second).toMatchObject({ cycleAllowance: 600, periodStart: first?.expiresAt, expiresAt: "2026-03-31T14:00:00.000Z" });
+    expect(second?.periodKey).not.toBe(first?.periodKey);
+    expect(grantAt("2027-01-31T14:00:00Z")).toBeNull();
+    expect(planCycleDirective("ws_team", hosted, { ...annual, seatQuantity: 0 }, event, new Date("2026-02-01"))).toBeNull();
+  });
+
   test("无来源、无窗口、未配额度或缺事件身份时返回 null", () => {
     expect(planCycleDirective("ws_team", base, cycle, event)?.cycleAllowance).toBe(200);
     expect(planCycleDirective("ws_team", { ...base, baseSourceKind: "none" }, cycle, event)).toBeNull();

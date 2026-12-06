@@ -44,6 +44,7 @@ export type HostedRetentionWorkspace = OpsTarget & {
 
 export type PendingPaddleSubscription = {
   subscriptionId: string;
+  purchaseKind?: "annual_transaction";
   customerId: string | null;
   planCode: string | null;
   seatQuantity: number | null;
@@ -52,6 +53,6 @@ export type PendingPaddleSubscription = {
   reviewReason?: PaddleLiveReviewReason;
 };
 
-export type PaddleLiveReviewReason = "plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit";
+export type PaddleLiveReviewReason = "plan_mismatch" | "currency_mismatch" | "amount_mismatch" | "payment_mismatch" | "account_limit" | "product_mapping_missing";
 
 export type PaddleClaimOutcome = "claimed" | "blocked_by_assignment" | "review_required";

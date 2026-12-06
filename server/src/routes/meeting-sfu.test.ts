@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { createHash, randomBytes } from "node:crypto";
 import { ParticipantInfo, Room, SignalRequest, SignalResponse, TrackSource, TrackType } from "@livekit/protocol";
 import type { MeetingSfuCredentials, MeetingSfuParticipant, MeetingSfuRoom } from "@surreal-ck/shared";
@@ -7,6 +7,7 @@ import { websocketProbe } from "../../test/websocket-probe";
 import { websocket } from "../websocket";
 import { decodeJwt, SignJWT } from "jose";
 import { handleError } from "../middleware/error";
+import { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { PrivateMeetingSfu, type RosterSfuEvent } from "../meeting/sfu";
 import { createMeetingSfuRoutes } from "./meeting-sfu";
 import { ProviderHealth } from "../meeting/transcribe-stream";
@@ -32,9 +33,11 @@ const configBody = [
   "  use_external_ip: false", "  node_ip: 127.0.0.1", "  stun_servers: [127.0.0.1:3478]",
   "room:", "  auto_create: false", "logging:", "  level: error",
 ].join("\n");
-const topologyFixture = (service?: PrivateMeetingSfu, routeConfig = config) => createMeetingSfuRoutes({
+const topologyFixture = (service?: PrivateMeetingSfu, routeConfig = config,
+  transcriptionQuota?: Parameters<typeof createMeetingSfuRoutes>[0]["transcriptionQuota"]) => createMeetingSfuRoutes({
   config: routeConfig,
   service,
+  transcriptionQuota,
   workspaceScope: {
     async hasCurrentAdminScope({ subject }) {
       return subject === "roster-host" || subject === "roster-admin2";
@@ -257,6 +260,47 @@ test("转写音频流：票据一次性，WebSocket 按槽位把 PCM 送进提�
     const reuse = websocketProbe(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
     expect(await reuse.closed()).not.toBe(1000);
   } finally {
+    server.stop(true);
+    service.close();
+  }
+});
+
+test("转录额度查询失败时继续传送音频，同一工作区只记录一次警告", async () => {
+  const { service, host } = rosterTelemetryFixture();
+  const app = topologyFixture(service, config, (workspace) => new HostedTranscriptionQuota(workspace, async () => {
+    throw new TypeError("额度数据库暂不可用");
+  })).onError(handleError);
+  const heard: number[] = [];
+  const audioReceived = Promise.withResolvers<void>();
+  service.setTranscribeRouter({
+    health: new ProviderHealth(),
+    providers: [{ name: "fake", open() {
+      return { append(pcm) {
+        heard.push(pcm.length);
+        if (heard.length === 2) audioReceived.resolve();
+      }, end() {}, close() {} };
+    } }],
+  });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const actor = { ...host, subject: "host", workspaceAdmin: false };
+    const room = await service.create(actor, 2);
+    service.setTranscribing(actor, room.id, true);
+    const { ticket } = service.issueTranscriptTicket(actor, room.id);
+    const speaker = service.participants(actor, room.id).find((person) => person.role === "host")!;
+    const client = websocketProbe(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
+    await new Promise((resolve) => client.socket.addEventListener("open", resolve, { once: true }));
+    client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
+    client.socket.send(new Uint8Array([3, 1, 0]));
+    client.socket.send(new Uint8Array([3, 2, 0]));
+    await audioReceived.promise;
+    expect(heard).toEqual([1, 1]);
+    expect(client.socket.readyState).toBe(WebSocket.OPEN);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.any(String), { workspace: actor.workspace, errorName: "TypeError" });
+  } finally {
+    warn.mockRestore();
     server.stop(true);
     service.close();
   }
