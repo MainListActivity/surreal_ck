@@ -64,6 +64,8 @@ export const settingsZh = {
     upgradeToPaid: "升级到付费",
     preparingCheckout: "准备结账…",
     checkoutUnavailable: "暂时无法发起结账，请稍后重试。",
+    checkoutEmailUnverified: "请先验证登录邮箱，再发起结账。",
+    checkoutEmailClaimMissing: "登录令牌缺少邮箱验证声明，请联系支持。",
     seatsExpired: "付费席位已到期。现有成员可保留，续费后可添加成员。",
     seatsExceeded: "成员人数已超过付费席位。",
     seatsFull: "付费席位已用满。",
