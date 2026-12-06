@@ -104,7 +104,8 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
   const version = Bun.spawnSync([binary, "version"], { env: sandboxEnv });
   expect(version.exitCode).toBe(0);
   const forkVersion = version.stdout.toString().trim();
-  expect(forkVersion).toMatch(/native-quota[.\w-]*\+sha\.[a-f0-9]{40}/u);
+  // Linux 发布包显示短提交号，macOS 发布包也可显示完整提交号。
+  expect(forkVersion).toMatch(/native-quota[.\w-]*\+sha\.[a-f0-9]{12,40}(?=\s|$)/u);
   report.versions.surrealdb = forkVersion;
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const key = { ...await exportJWK(publicKey), kid: "claims-chain-fixture", alg: "RS256", use: "sig" };
