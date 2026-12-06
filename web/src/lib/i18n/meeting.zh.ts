@@ -15,6 +15,7 @@ export const meetingZh = {
     weight: (weight: number) => `本户表决权重：${weight}`,
     shares: (shares: string) => `本户有效表决权份额：${shares}`,
     noWeight: "当前无表决权权重",
+    securedOnlyWeight: "仅有财产担保债权，部分事项无表决权",
     unapprovedWeight: "未核定无财产担保债权额（按破产法第 59 条第 2 款待核定）",
     weightAmount: (weight: number) => `本户无财产担保债权表决权金额 ${weight} 元`,
     noShares: "本户未登记有效分组表决权份额",
@@ -674,6 +675,8 @@ export const meetingZh = {
     pollItem: "议题",
     matterType: "表决事项类型",
     matterTypeLabel: "事项类型：",
+    headcountBasisMembersLabel: (count: number) => `人数基数明细（${count} 人）：`,
+    amountBasisMembersLabel: (count: number) => `金额基数明细（${count} 人）：`,
     matterTypeOptions: {
       other: "其他（默认：未放弃优先权的有财产担保债权人计入人数、不计入无担保金额）",
       conciliation_agreement: "和解协议（第 59 条第 3 款：未放弃优先权的有财产担保债权人不享有表决权）",

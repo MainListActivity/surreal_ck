@@ -834,6 +834,16 @@ describe("workspace template scripts", () => {
     expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/voting-basis'");
     expect(sql).toContain("legal_result: $row.legal_result");
   });
+
+  test("091：会议计票基数网关返回名称、身份键及案件债权核定记录", async () => {
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 91);
+    expect(migration?.name).toBe("091-roster-meeting-voting-basis-case-claims.surql");
+    const sql = migration?.sql ?? "";
+    expect(sql).toContain("DEFINE API OVERWRITE '/internal/roster-meeting/voting-basis'");
+    expect(sql).toContain("$this[$meeting.display_field] AS name");
+    expect(sql).toContain("claimSubmissions:");
+    expect(sql).toContain("claimDecisions:");
+  });
   test("081：财产、费用与执行批次继承成员读权限、管理员写权限及网关隔离", async () => {
     const migration = (await loadTemplateScripts()).find((script) => script.version === 81);
     expect(migration?.name).toBe("081-estate-assets-and-distribution.surql");

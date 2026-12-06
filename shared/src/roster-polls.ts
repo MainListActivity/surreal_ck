@@ -26,6 +26,22 @@ export const POLL_MATTER_TYPE_LABELS: Record<PollMatterType, string> = {
 };
 
 /** 依《企业破产法》第 59 条第 3 款：未放弃优先受偿权的仅有财产担保债权人仅对和解协议、破产财产分配方案不享有表决权。 */
+export const SECURED_ONLY_INELIGIBLE_REASON = "无表决权（第 59 条第 3 款），不计入";
+
+export type VotingBasisMember = {
+  subject: string;
+  name: string;
+  attended: boolean;
+  unsecuredAmount: number;
+  securedOnly: boolean;
+};
+
+export type BallotVotingAnnotation = {
+  counted: boolean;
+  effectiveWeight: number;
+  ineligibleReason?: string;
+};
+
 export function securedOnlyHasVotingRights(matterType: PollMatterType): boolean {
   return matterType === "other";
 }
@@ -101,6 +117,8 @@ export type Article64EvaluationInput = {
   unvotedAttendeeWeight?: number;
   securedOnlyCount?: number;
   unapprovedCount?: number;
+  headcountBasisMembers?: readonly VotingBasisMember[];
+  amountBasisMembers?: readonly VotingBasisMember[];
 };
 
 export type Article64Evaluation = {
@@ -125,6 +143,8 @@ export type Article64Evaluation = {
   matterTypeLabel: string;
   headcountBasisText: string;
   amountBasisText: string;
+  headcountBasisMembers: VotingBasisMember[];
+  amountBasisMembers: VotingBasisMember[];
   eligibleTotalCount?: number;
   absentCount?: number;
   securedOnlyInHeadcountCount: number;
@@ -421,6 +441,8 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
     matterTypeLabel,
     headcountBasisText,
     amountBasisText,
+    headcountBasisMembers: input.headcountBasisMembers ? [...input.headcountBasisMembers] : [],
+    amountBasisMembers: input.amountBasisMembers ? [...input.amountBasisMembers] : [],
     ...(eligibleTotalCount !== undefined ? { eligibleTotalCount } : {}),
     ...(absentCount !== undefined ? { absentCount } : {}),
     securedOnlyInHeadcountCount,
@@ -510,7 +532,11 @@ export type ResolutionAnnouncementPollSummary = {
   matterTypeIsLegacyDefault?: boolean;
   results: readonly { key: string; label: string; count: number; weight: number }[];
 } & (
-  | { threshold: UnsecuredResolutionThreshold; evaluation: Article64Evaluation }
+  | {
+    threshold: UnsecuredResolutionThreshold;
+    evaluation: Article64Evaluation;
+    ballotAnnotations?: Record<string, BallotVotingAnnotation>;
+  }
   | { threshold: "reorganization_grouped"; reorganizationGroups?: ReorganizationGroupedEvaluation;
       employeeOfflineBallot?: EmployeeOfflineBallot }
 );
@@ -534,6 +560,12 @@ export type ResolutionAnnouncementDraftInput = {
 const amountFormatter = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 4 });
 export function formatVotingAmount(value: number): string {
   return amountFormatter.format(value);
+}
+
+export function formatVotingBasisMemberText(member: VotingBasisMember): string {
+  const attendance = member.attended ? "出席" : "缺席";
+  const securedTag = member.securedOnly ? "，仅有财产担保" : "";
+  return `${member.name}（${attendance}${securedTag}，计入金额 ${formatVotingAmount(member.unsecuredAmount)} 元）`;
 }
 
 /**
@@ -663,7 +695,17 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
             + `，缺席 ${poll.evaluation.absentCount ?? 0} 人）`
           : ""),
       );
+      if (poll.evaluation.headcountBasisMembers.length > 0) {
+        lines.push(
+          `- **人数基数明细（${poll.evaluation.headcountBasisMembers.length} 人）**：${poll.evaluation.headcountBasisMembers.map(formatVotingBasisMemberText).join("；")}`,
+        );
+      }
       lines.push(`- **${poll.evaluation.amountBasisText}**`);
+      if (poll.evaluation.amountBasisMembers.length > 0) {
+        lines.push(
+          `- **金额基数明细（${poll.evaluation.amountBasisMembers.length} 人）**：${poll.evaluation.amountBasisMembers.map(formatVotingBasisMemberText).join("；")}`,
+        );
+      }
       lines.push(`- **${poll.evaluation.countConditionText}**`);
       lines.push(`- **${poll.evaluation.weightConditionText}**`);
       lines.push(`- **债权额口径**：${poll.evaluation.weightBasisLabel}`);
