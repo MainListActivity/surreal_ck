@@ -51,6 +51,8 @@ updated_at=""
 state=""
 note=""
 phase=init
+timed_phase=""
+phase_started_sec=0
 settled=0
 svc_touched=0
 env_dirty=0
@@ -400,9 +402,18 @@ write_state() {
   mv -f "$tmp" "$state_file"
 }
 
+finish_phase_timing() {
+  [ -n "$timed_phase" ] || return 0
+  printf 'timing: phase=%s elapsed_sec=%s\n' "$timed_phase" "$((SECONDS - phase_started_sec))" >&2
+  timed_phase=""
+}
+
 # 进入新阶段：标记先落盘，再执行可能中断的动作。
 set_phase() {
+  finish_phase_timing
   phase=$1
+  timed_phase=$phase
+  phase_started_sec=$SECONDS
   write_state running "${2:-}"
 }
 
@@ -727,6 +738,7 @@ cleanup_old_releases() {
 # settle <terminal-state> <message>：记录终态、释放锁、删除暂存的归档与 env 文件（含密钥）。
 # 终态之后不再有主机状态变更。
 settle() {
+  finish_phase_timing
   settled=1
   stop_bridge
   echo "$2" >&2
@@ -817,6 +829,7 @@ refuse_with_env_restore() {
 # abort_forward <reason>：转发路径失败。服务被停或已切换则回滚到登记的 previous；
 # 否则只恢复已写入的 env，并以 failed 结束（主机未改动服务）。
 abort_forward() {
+  finish_phase_timing
   if [ "$svc_touched" = 1 ] || [ "$switched" = 1 ]; then
     rollback "$1"
   fi
@@ -851,6 +864,7 @@ rollback_refuse() {
 # 门禁先于任何状态变更执行：试用与分配来源门禁拒绝时 env/current/服务均未被触碰；
 # 撤销门禁拒绝时门禁已自行拉回服务。
 rollback() {
+  finish_phase_timing
   phase=rollback
   stop_bridge
   write_state running "rolling back to ${previous:-none}: $1"
@@ -904,6 +918,7 @@ rollback() {
 
 # abort_unsettled <why>：工作进程在终态前异常结束（未预期失败或信号）。
 abort_unsettled() {
+  finish_phase_timing
   case "$phase" in
     env-restore)
       # 前向路径（门禁拒绝或中止后的 env 恢复）：恢复未完成则服务保持停止，以 failed 结束要求人工核查。
@@ -1032,6 +1047,99 @@ rollback_revocation_precheck() {
   fi
 }
 
+# 只输出 pnpm NDJSON 中可诊断的白名单字段。URL 仅取主机名和标准包名，
+# 原始日志、异常正文及 registry 路径参数不进入 --log 或 CI。
+report_dependency_install() {
+  if ! command bun --no-env-file -e '
+import { createInterface } from "node:readline";
+
+const packageName = "(?:@[a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+";
+const packageId = new RegExp("^(" + packageName + "@[0-9][a-zA-Z0-9.+_-]*)(?:\\(|$)", "u");
+const tarballPath = new RegExp("^/(" + packageName + ")/-/[a-zA-Z0-9._-]+\\.tgz$", "u");
+const packagePath = new RegExp("^/(" + packageName + ")$", "u");
+const safeCode = /^(?:ERR_PNPM_[A-Z0-9_]{1,60}|E[A-Z0-9_]{1,24})$/u;
+const stages = new Set(["resolution_started", "resolution_done", "importing_started", "importing_done"]);
+const pending = new Set();
+const startedAt = performance.now();
+const elapsedMs = () => Math.round(performance.now() - startedAt);
+let stage = "starting-pnpm";
+let lastPackage = "-";
+let lastRetry = "-";
+let sawPnpm = false;
+
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  let event;
+  try { event = JSON.parse(line); } catch { continue; }
+  if (typeof event?.name !== "string" || !/^pnpm(?::|$)/u.test(event.name)) continue;
+  sawPnpm = true;
+  if (event.name === "pnpm:stage" && stages.has(event.stage)) {
+    stage = event.stage;
+    console.log("origin install: stage=" + stage + " elapsed_ms=" + elapsedMs());
+  }
+  const id = typeof event.packageId === "string" ? packageId.exec(event.packageId)?.[1] : undefined;
+  if (id && event.name === "pnpm:fetching-progress") {
+    pending.add(id);
+    lastPackage = id;
+  }
+  if (id && event.name === "pnpm:progress") {
+    if (event.status === "fetched" || event.status === "imported" || event.status === "found_in_store") pending.delete(id);
+    lastPackage = id;
+  }
+  if (event.name === "pnpm:request-retry" && typeof event.url === "string") {
+    try {
+      const url = new URL(event.url);
+      if (url.protocol !== "https:" && url.protocol !== "http:") continue;
+      const name = tarballPath.exec(url.pathname)?.[1] ?? packagePath.exec(decodeURIComponent(url.pathname))?.[1] ?? "-";
+      const attempt = Number.isSafeInteger(event.attempt) && event.attempt >= 1 ? event.attempt : "-";
+      const code = typeof event.error?.code === "string" && safeCode.test(event.error.code) ? event.error.code : "-";
+      lastRetry = "host=" + url.hostname + " package=" + name + " attempt=" + attempt + " code=" + code;
+      console.log("origin install: retry " + lastRetry);
+    } catch { /* 无法解析的 URL 不输出。 */ }
+  }
+  if (event.name === "pnpm" && event.level === "error" && typeof event.code === "string" && safeCode.test(event.code)) {
+    console.log("origin install: error code=" + event.code);
+  }
+}
+
+if (sawPnpm && stage === "starting-pnpm") stage = "pnpm-started";
+if (stage === "importing_done") pending.clear();
+console.log("origin install: summary stage=" + stage + " elapsed_ms=" + elapsedMs() + " last_package=" + lastPackage
+  + " pending=" + ([...pending].slice(0, 8).join(",") || "-") + " pending_count=" + pending.size
+  + " last_retry=" + lastRetry);
+' 2>/dev/null; then
+    # 诊断进程不可用时仍继续排空管道，让安装退出码决定发布结果。
+    echo "origin install: diagnostics unavailable" >&2
+    cat >/dev/null
+  fi
+}
+
+install_origin_dependencies() {
+  local install_timeout=${ORIGIN_INSTALL_TIMEOUT_SEC:-600}
+  local -a install_status=(0 0)
+  local -a pnpm_args=(
+    pnpm@10.32.1 install --filter=@surreal-ck/server... --fail-if-no-match
+    --frozen-lockfile --prod --ignore-scripts --prefer-offline --config.confirmModulesPurge=false
+    --reporter=ndjson
+  )
+  local store=${ORIGIN_PNPM_STORE_DIR:-}
+  if [ -n "$store" ]; then
+    [[ "$store" = /* ]] || store="$root/$store"
+    pnpm_args+=("--store-dir=$store")
+  fi
+
+  echo "origin install: stage=starting-pnpm tool=pnpm@10.32.1 scope=@surreal-ck/server... cache=prefer-offline timeout_sec=$install_timeout"
+  # 默认沿用发布用户的持久 pnpm store。整个安装（含 bunx 启动）共用一个截止时间。
+  # timeout 不加 --foreground，信号覆盖 pnpm 与 bun 的整个进程组。
+  (cd "$release" && timeout --kill-after=30 "$install_timeout" \
+    bunx "${pnpm_args[@]}") 2>&1 | report_dependency_install || install_status=("${PIPESTATUS[@]}")
+  local install_rc=${install_status[0]}
+  if [ "$install_rc" -eq 124 ] || [ "$install_rc" -eq 137 ]; then
+    abort_forward "dependency install timed out after ${install_timeout}s"
+  elif [ "$install_rc" -ne 0 ]; then
+    abort_forward "dependency install failed (exit $install_rc)"
+  fi
+}
+
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，
 # 上传校验、解包、依赖安装与静态门禁已全部完成；每个可能中断的动作前标记已先落盘。
 run_release() {
@@ -1048,16 +1156,7 @@ run_release() {
   rollback_preflight
 
   set_phase install "installing production dependencies"
-  local install_rc=0 install_timeout=${ORIGIN_INSTALL_TIMEOUT_SEC:-600}
-  # 无超时上限时卡死的安装会永久占住部署锁（真实事故：worker pid 633794，phase=install）。
-  # timeout 不加 --foreground：向整个进程组发信号，pnpm/bun 的后代一并被杀。
-  (cd "$release" && timeout --kill-after=30 "$install_timeout" \
-    bunx pnpm@10.32.1 install --frozen-lockfile --prod --config.confirmModulesPurge=false) || install_rc=$?
-  if [ "$install_rc" -eq 124 ] || [ "$install_rc" -eq 137 ]; then
-    abort_forward "dependency install timed out after ${install_timeout}s"
-  elif [ "$install_rc" -ne 0 ]; then
-    abort_forward "dependency install failed"
-  fi
+  install_origin_dependencies
 
   # 撤销预检：安装之后、任何 env 写入与停服之前执行（检查器需要新发布的依赖）。
   set_phase preflight "revocation precheck for previous ${previous:-none}"

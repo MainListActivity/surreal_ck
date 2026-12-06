@@ -808,15 +808,53 @@ describe("卡死激活自愈回收（stuck worker watchdog）", () => {
     const id = "rel-ci-timeout";
     stageRelease(h, id);
     // 本机无 GNU timeout：替身透传 + T_TIMEOUT_RC 注入超时退出码，验证脚本对 124 的分支处理。
-    expect(launch(h, id, { extraEnv: { ORIGIN_INSTALL_TIMEOUT_SEC: "2", T_TIMEOUT_RC: "124" } }).exitCode).toBe(0);
+    const installOutput = [
+      { name: "pnpm:stage", stage: "importing_started" },
+      { name: "pnpm:fetching-progress", packageId: "@scope/stalled@1.2.3", attempt: 1, status: "started" },
+      {
+        name: "pnpm:request-retry", attempt: 1, method: "GET",
+        url: "https://fixture-user:fixture-password@registry.example.test/@scope/stalled/-/stalled-1.2.3.tgz?auth=fixture-query",
+        error: { code: "ETIMEDOUT", message: "fixture-private-message" },
+      },
+    ].map((event) => JSON.stringify(event)).join("\n") + "\nfixture-private-stderr";
+    expect(launch(h, id, { extraEnv: {
+      ORIGIN_INSTALL_TIMEOUT_SEC: "2", T_TIMEOUT_RC: "124", T_INSTALL_OUTPUT: installOutput,
+    } }).exitCode).toBe(0);
     const s = await waitTerminal(h, id);
     expect(s.state).toBe("failed");
     expect(s.note).toContain("timed out");
     // 脚本确实把 install 包进 timeout 并透传了超时秒数。
-    expect(gateCalls(h).some((c) => c === "timeout:--kill-after=30 2 bunx pnpm@10.32.1 install --frozen-lockfile --prod --config.confirmModulesPurge=false")).toBe(true);
+    const command = gateCalls(h).find((call) => call.startsWith("timeout:--kill-after=30 2 bunx pnpm@10.32.1 install"));
+    for (const flag of [
+      "--filter=@surreal-ck/server...", "--fail-if-no-match", "--frozen-lockfile", "--prod", "--ignore-scripts",
+      "--prefer-offline", "--reporter=ndjson",
+    ]) expect(command).toContain(flag);
+    const log = run(h, ["--log", id]).stdout;
+    expect(log).toMatch(/timing: phase=install elapsed_sec=\d+/u);
+    expect(log).toMatch(/origin install: stage=importing_started elapsed_ms=\d+/u);
+    expect(log).toContain("retry host=registry.example.test package=@scope/stalled attempt=1 code=ETIMEDOUT");
+    expect(log).toContain("pending=@scope/stalled@1.2.3");
+    expect(log).not.toMatch(/fixture-(user|password|query|private)/u);
     expect(readText(h.envFile)).toBe(BEFORE);
     expect(currentBasename(h)).toBe("rel-old");
     expect(serviceState(h)).toBe("active");
     expect(existsSync(h.lockDir)).toBe(false);
+  });
+
+  t("两次新发布安装使用同一个指定 store，成功路径记录阶段耗时", async () => {
+    const h = makeHarness();
+    const store = join(h.root, "cache", "pnpm-store");
+    for (const id of ["dep-install-first", "dep-install-second"]) {
+      stageRelease(h, id);
+      expect(launch(h, id, { extraEnv: { ORIGIN_PNPM_STORE_DIR: store } }).exitCode).toBe(0);
+      expect((await waitTerminal(h, id)).state).toBe("healthy");
+      const log = run(h, ["--log", id]).stdout;
+      for (const phase of ["unpack", "install", "health"]) {
+        expect(log).toMatch(new RegExp("timing: phase=" + phase + " elapsed_sec=\\d+", "u"));
+      }
+    }
+    const installs = gateCalls(h).filter((call) => call.startsWith("bunx:pnpm@10.32.1 install"));
+    expect(installs).toHaveLength(2);
+    expect(installs.every((call) => call.includes("--store-dir=" + store))).toBe(true);
   });
 });
