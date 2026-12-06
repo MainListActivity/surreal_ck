@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { aliyunRolePolicy, awsAuthorizationTemplate, cloudAuthorization, cloudRevocationCommand, huaweiAgencyPolicy, tencentRolePolicy } from "@surreal-ck/shared/delivery-cloud-authorization";
+import {
+  aliyunRolePolicy, awsAuthorizationTemplate, cloudAuthorization, cloudRevocationCommand, huaweiAgencyPolicy, ociOrderPolicy,
+  tencentRolePolicy, volcengineRolePolicy,
+} from "@surreal-ck/shared/delivery-cloud-authorization";
 import { awsPolicyActions, azurePolicyActions, digitalOceanScopes, gcpPolicyActions, ORDER_TAG } from "@surreal-ck/shared/delivery-cloud-policy";
 import { aliyunAdapter } from "./aliyun";
 import { awsAdapter } from "./aws";
@@ -28,6 +31,19 @@ test("授权和撤销材料从同一份最小策略生成，可被 Bash 解析",
       expect(guide?.url).toContain("#/stacks/create/review?");
     }
     const revoke = cloudRevocationCommand(authorization, orderId, cloud, grant);
+    if (grant.provider === "oci") {
+      expect(guide?.script).toBe(ociOrderPolicy(grant.groupId, grant.compartmentId).join("\n"));
+      expect(revoke).toContain(orderNames.resource);
+      expect(JSON.stringify({ guide, revoke })).not.toContain(grant.privateKey.slice(0, 24));
+      continue;
+    }
+    if (grant.provider === "volcengine") {
+      const [trust, policy] = guide?.script?.split("\n\n") ?? [];
+      expect(JSON.parse(trust ?? "")).toEqual({ Statement: [{ Effect: "Allow", Action: ["sts:AssumeRole"], Principal: { IAM: [authorization.volcengine] } }] });
+      expect(JSON.parse(policy ?? "")).toEqual(volcengineRolePolicy(orderId, cloud.region));
+      expect(revoke).toContain(orderNames.resource);
+      continue;
+    }
     if (grant.provider === "huawei" || grant.provider === "digitalocean") {
       expect(revoke).toContain(orderNames.resource);
       if (grant.provider === "huawei") {

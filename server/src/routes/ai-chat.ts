@@ -558,9 +558,13 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       if (deps.deliveries) {
         if (!workspaceDb(user)) { await closeCallerSessionQuietly(session); throw new HttpError(403, "chat-workspace-required", "研究必须绑定当前工作区"); }
         try {
+          // UI locale affects new model prose only. Old rows may include it in their request hash.
+          const hash = (context: AiContextSnapshot | undefined) => requestDigest(JSON.stringify([message, context ?? null, composerMode ?? null]));
           const claim = await deps.deliveries.claim(session, {
             runId, requestKey: idempotencyKey,
-            requestHash: requestDigest(JSON.stringify([message, userContext ?? null, composerMode ?? null])),
+            requestHash: hash(userContext && { ...userContext, uiLocale: undefined }),
+            legacyRequestHashes: userContext && (["zh", "en"] as const).map(uiLocale =>
+              hash(AiContextSnapshotSchema.parse({ ...userContext, uiLocale }))),
           });
           runId = claim.row.run_id;
           if (!claim.fresh) {

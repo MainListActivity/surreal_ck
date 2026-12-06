@@ -642,6 +642,7 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("# 由 render-surrealdb-dropin.py 生成。", dropin)
         self.assertIn("ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb", dropin)
         self.assertIn("--log-driver=passthrough --memory 8192m --memory-swap 8192m", dropin)
+        self.assertIn("--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=false", dropin)
         self.assertIn(upgrade.SOURCE_IMAGE, dropin)
         self.assertIn("data-native-4.0-", dropin)
         self.assertNotIn(f"{self.data}:/data", dropin)

@@ -154,6 +154,40 @@ export const huaweiPolicyActions = {
   ].map(action => "obs:bucket:" + action),
 } as const;
 
+export const ociPolicyAccess = {
+  tenancy: [
+    "inspect users", "inspect groups", "inspect compartments", "inspect tenancies", "read policies",
+    "inspect resource-availability", "manage compute-capacity-reports",
+  ],
+  compartment: [
+    "manage instances", "read instance-images", "read app-catalog-listing", "read volume-family", "read resource-availability",
+    "manage vcns", "manage subnets", "manage internet-gateways", "manage route-tables", "manage security-lists", "manage dhcp-options",
+    "inspect vnic-attachments", "use vnics", "use private-ips", "manage public-ips", "manage buckets",
+  ],
+} as const;
+
+export const volcenginePolicyActions = {
+  regional: [
+    "ecs:DescribeAvailableResource", "ecs:DescribeImages", "ecs:DescribeInstanceTypes", "ecs:DescribeInstances",
+    "ecs:RunInstances", "ecs:StopInstance", "ecs:DeleteInstance",
+    "storage_ebs:DescribeVolumes",
+    "vpc:DescribeVpcs", "vpc:CreateVpc", "vpc:DeleteVpc",
+    "vpc:DescribeSubnets", "vpc:CreateSubnet", "vpc:DeleteSubnet",
+    "vpc:DescribeSecurityGroups", "vpc:DescribeSecurityGroupAttributes",
+    "vpc:CreateSecurityGroup", "vpc:DeleteSecurityGroup",
+    "vpc:AuthorizeSecurityGroupIngress", "vpc:AuthorizeSecurityGroupEgress",
+    "vpc:RevokeSecurityGroupIngress", "vpc:RevokeSecurityGroupEgress",
+    "vpc:DescribeNetworkInterfaces", "vpc:DescribeEipAddresses", "vpc:AllocateEipAddress", "vpc:ReleaseEipAddress",
+    "vpc:AssociateEipAddress", "vpc:DisassociateEipAddress", "vpc:ListTagsForResources",
+  ],
+  global: ["quota:ListProductQuotas"],
+  bucket: [
+    "tos:CreateBucket", "tos:DeleteBucket", "tos:HeadBucket",
+    "tos:GetBucketACL", "tos:GetBucketVersioning", "tos:PutBucketVersioning",
+    "tos:GetBucketTagging", "tos:PutBucketTagging",
+  ],
+} as const;
+
 export const digitalOceanScopes = [
   "account:read", "sizes:read", "regions:read", "image:read", "spaces_key:read",
   "droplet:create", "droplet:read", "droplet:delete",

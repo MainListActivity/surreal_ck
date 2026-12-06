@@ -53,7 +53,7 @@ describe("row-analysis agent", () => {
     expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("findRecords");
     // JJI-011：全表统计必须走聚合工具，禁止用 findRecords 逐行累加
     expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("aggregateRecords");
-    expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("部分结果（仅覆盖 N/M 条）");
+    expect(ROW_ANALYSIS_INSTRUCTIONS).toContain("结果仅覆盖 scannedRows/totalRows 条");
   });
 });
 

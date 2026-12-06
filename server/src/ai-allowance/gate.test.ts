@@ -178,7 +178,6 @@ describe("/api/chat AI 额度门禁", () => {
     bus.subscribe(body.runId, (event) => events.push(event));
     expect(events).toEqual([{
       kind: "error", runId: body.runId, code: "ai-stream-interrupted",
-      message: "AI 生成中断：本次未产出完整结果，请重试。",
     }]);
   });
 

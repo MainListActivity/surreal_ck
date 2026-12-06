@@ -128,7 +128,7 @@
       updatedField = commitGridFieldDraft(fieldDraft, true);
       draftError = null;
     } catch (err) {
-      draftError = err instanceof Error ? err.message : String(err);
+      draftError = $editorCatalog.language === "zh" ? (err instanceof Error ? err.message : String(err)) : copy.fieldValidationFailed;
       return;
     }
 
@@ -146,11 +146,11 @@
 
     const plan = await editorStore.planFieldRemoval(fieldKey);
     if (!plan) {
-      draftError = editorStore.saveError;
+      draftError = $editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed;
       return;
     }
     if (plan.blockers.length) {
-      draftError = copy.fieldDependencies(plan.blockers.map((item) => item.label).join("、"));
+      draftError = copy.fieldDependencies(plan.blockers.map((item) => item.label).join($editorCatalog.language === "zh" ? "、" : ", "));
       return;
     }
     const impact = plan.affectedRecordCount > 0
@@ -159,7 +159,7 @@
     if (!globalThis.confirm(copy.cannotUndo(impact))) return;
     const ok = await runEditorMutation(() => editorStore.confirmFieldRemoval(plan.token));
     if (ok) close();
-    else draftError = editorStore.saveError;
+    else draftError = $editorCatalog.language === "zh" ? editorStore.saveError : copy.saveFailed;
   }
 
   function selectReferenceTarget(table: string) {

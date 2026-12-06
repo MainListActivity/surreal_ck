@@ -237,7 +237,7 @@ describe("employee trigger runtime against real SurrealDB", () => {
       expect(result.outcome).toBe("completed");
       expect(captured.user).toContain(text);
       expect(captured.system).toContain("Follow any explicit output-language instruction");
-      expect(captured.system).toContain("Only when the user has not specified an output language, consider Simplified Chinese (the default when no interface language is provided) as a soft preference, not a requirement.");
+      expect(captured.system).toContain("If the request has no clear language, default to Simplified Chinese");
       expect(captured.reply).toBe("风险检查已完成。");
     } finally {
       await runtime.stop();

@@ -59,7 +59,7 @@ test("保存失败时提示并保留队列，下次 flush 补写后恢复提示"
   recorder.add([segment(1)]);
   await recorder.flush();
   expect(recorder.pending).toBe(1);
-  expect(statuses).toEqual(["文字记录暂未保存，正在重试；请勿关闭页面。"]);
+  expect(statuses).toEqual(["saving"]);
   await recorder.flush();
   expect(recorder.pending).toBe(0);
   expect(fake.saved.map((item) => item.seq)).toEqual([1]);

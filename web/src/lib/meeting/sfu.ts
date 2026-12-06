@@ -59,7 +59,7 @@ export function selectedMeetingSubscriptions(
 }
 
 export class SfuRequestError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly code?: string) {
     super(message);
   }
 }
@@ -78,8 +78,8 @@ async function request<T>(path: string, method: "GET" | "POST" | "DELETE" = "GET
     signal: AbortSignal.timeout(10_000),
   });
   if (!response.ok) {
-    const data = await response.json().catch(() => null) as { error?: { message?: string } } | null;
-    throw new SfuRequestError(response.status, data?.error?.message ?? "私有会议服务暂不可用");
+    const data = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
+    throw new SfuRequestError(response.status, data?.error?.message ?? "私有会议服务暂不可用", data?.error?.code);
   }
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;

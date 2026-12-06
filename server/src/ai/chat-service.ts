@@ -110,7 +110,7 @@ function bridgeToBus(bus: RunBus, runId: string) {
         proofs = e.deliveryProof ?? [];
         emit({ kind: "done", runId, message: e.message, toolCalls: e.toolCalls });
       } else if (e.type === "error") {
-        emit({ kind: "error", runId, code: "chat-error", message: e.message });
+        emit({ kind: "error", runId, code: "chat-error" });
       }
     },
     pushProgress(e: AiProgressEvent) {
@@ -126,10 +126,7 @@ function bridgeToBus(bus: RunBus, runId: string) {
         && typeof (cause as { code?: unknown }).code === "string"
           ? (cause as { code: string }).code
           : undefined;
-      emit({ kind: "error", runId, code: interrupted ? "ai-stream-interrupted" : (namedCode ?? "chat-failed"),
-        message: interrupted
-          ? "AI 生成中断：本次未产出完整结果，请重试。"
-          : (cause instanceof Error ? cause.message : String(cause)) });
+      emit({ kind: "error", runId, code: interrupted ? "ai-stream-interrupted" : (namedCode ?? "chat-failed") });
     },
     /**
      * 终态兜底：runner/resumer resolve 出终态却没有投递任何 done/error 时补发。
@@ -142,13 +139,14 @@ function bridgeToBus(bus: RunBus, runId: string) {
         const message: AiChatMessage = {
           id: crypto.randomUUID(),
           role: "assistant",
-          content: result.finalText || "我没有生成有效回复。",
+          content: result.finalText,
+          ...(result.finalText ? {} : { replyParts: [{ code: "noReply" }] }),
           createdAt: new Date().toISOString(),
           context: userContext,
         };
         emit({ kind: "done", runId, message, toolCalls: [] });
       } else if (result.status === "cancelled") {
-        emit({ kind: "error", runId, code: "chat-run-ended", message: "该运行已结束或不存在，请重新发起对话" });
+        emit({ kind: "error", runId, code: "chat-run-ended" });
       }
       // suspended 且未发 suspend 事件时没有可伪造的 payload，不补发。
     },

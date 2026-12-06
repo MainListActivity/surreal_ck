@@ -1,7 +1,7 @@
 <script lang="ts">
   import {
     officeActivityTitle, officeCatalog, officeError, officeGeneratedText, officeMemberName,
-    officeNotificationBody, officeNotificationTitle, officeResolution, officeTime,
+    officeNotificationBody, officeNotificationTitle, officeResolution, officeTaskResult, officeTime,
   } from "../lib/i18n/office";
   import { localeTag } from "../lib/i18n/locale";
   import { onDestroy } from "svelte";
@@ -214,7 +214,7 @@
             <article class="employee">
               <div class="employee-main">
                 <strong>{officeMemberName(employee, copy)}</strong>
-                <span class="role">{employee.roleKey ?? copy.noRole}</span>
+                <span class="role">{employee.roleKey === "project-manager" ? copy.projectManager : employee.roleKey === "data-analyst" ? copy.analyst : employee.roleKey ?? copy.noRole}</span>
               </div>
               <span class="status status-{employee.status}">{copy.employeeStatus[employee.status]}</span>
               {#if availableActions(employee).length > 0}
@@ -278,7 +278,7 @@
                           <div><dt>{copy.delegation}</dt><dd>{nameOf(task.assignerId)} → {nameOf(task.assigneeId)}</dd></div>
                           <div><dt>{copy.hierarchy}</dt><dd>{copy.taskDepth(task.depth, task.parentId)}</dd></div>
                           <div><dt>{copy.due}</dt><dd>{formatTime(task.dueAt)}</dd></div>
-                          {#if task.resultSummary}<div><dt>{copy.result}</dt><dd>{task.resultSummary}</dd></div>{/if}
+                          {#if task.resultSummary}<div><dt>{copy.result}</dt><dd>{officeTaskResult(task, copy)}</dd></div>{/if}
                         </dl>
                         {#if snap.messages.some((message) => message.taskId === task.id)}
                           <h5>{copy.relatedMessages}</h5>

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { localeTag } from "../lib/i18n/locale";
-  import { editorZh } from "../lib/i18n/editor.zh";
-  import { editorCatalog } from "../lib/i18n/editor";
+  import { clipboardStatusText, editorCatalog } from "../lib/i18n/editor";
   import { onMount, untrack } from "svelte";
   import EmptyState from "../components/EmptyState.svelte";
   import { Grid3x3 } from "@lucide/svelte";
@@ -155,7 +154,7 @@
           {@const ToolPanel = activeToolEntry.panel}
           <ToolPanel />
         {:else}
-          <span class="tool-overlay-text">{editorUi.clipboardStatus === editorZh.clipboardHelp ? copy.clipboardHelp : editorUi.clipboardStatus}</span>
+          <span class="tool-overlay-text" role="status">{clipboardStatusText(editorUi.clipboardStatus, $editorCatalog)}</span>
         {/if}
       </div>
     {/if}

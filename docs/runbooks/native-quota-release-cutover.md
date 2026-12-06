@@ -56,37 +56,43 @@ keyless 签名，SurrealDB promotion workflow 仍会验证候选、镜像和 acc
 [`render-surrealdb-dropin.py`](../../scripts/deploy/render-surrealdb-dropin.py) 渲染。
 前台 Podman 使用 `--log-driver=passthrough`，将容器的标准输出和标准错误交给 systemd 的
 journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u surrealdb` 查看日志。
-`ExecStartPre` 用 `podman rm -f --ignore surrealdb` 清理残留同名容器，容器不存在时继续启动，
-清理失败则停止本次启动。 [Podman 日志驱动](https://docs.podman.io/en/stable/markdown/podman-run.1.html#log-driver-driver)
+`ExecStartPre` 先确认指定 digest 的镜像已存在，再用 `podman rm -f --ignore surrealdb`
+清理残留同名容器。任一步失败都会停止本次启动。 [Podman 日志驱动](https://docs.podman.io/en/stable/markdown/podman-run.1.html#log-driver-driver)
 
-### 首次替换手写 drop-in
+### 从手写 drop-in 切到模板
 
-1. 在批准的维护窗内，核对 `systemctl cat surrealdb.service` 显示的主单元和所有 drop-in。
-   保持现行 digest、`tikv://` PD 地址、监听地址、内存与排空开关状态。用当前配置填写
-   下面的变量。`memory` 使用 `6144m` 或更高的现行值，两个内存上限以同一值渲染。
-   凭证继续由主机的 `/etc/surrealdb/surrealdb.env` 提供。若现行配置使用其他 env-file 路径或数据
-   挂载，对应传入 `--env-file` 或 `--data-dir`，参数只传路径。
+1. 在批准的维护窗口内，通过 `systemctl show -p FragmentPath -p DropInPaths surrealdb.service`
+   核对主单元和实际生效的 drop-in 文件。将 `current_digest` 设为从现行配置核对过的
+   `sha256:…` 镜像摘要。以下示例按当前 TiKV 主机的路径、监听地址、PD 和内存渲染。
+   `dropin` 使用实际生效的文件名。`--env-file`、`--tls-dir` 和 `--log-dir` 只传路径。
+   核对 `65532:65532` 对 TLS 文件的读取权限和对日志目录的写入权限。TLS 目录只读绑定。
 
    ```bash
    dropin=/etc/systemd/system/surrealdb.service.d/99-sck-tikv-251.conf
    candidate="$(mktemp)"
    python3 -B scripts/deploy/render-surrealdb-dropin.py \
-     --digest "$current_digest" --storage "$current_storage" --bind "$current_bind" \
-     --memory "$memory" --write-fence-drain "$current_drain" > "$candidate" &&
+     --digest "$current_digest" --storage tikv://127.0.0.1:32379 \
+     --bind 127.0.0.1:8000 --memory 6144m \
+     --env-file /etc/surrealdb/surrealdb.env \
+     --tls-dir /opt/sck-tikv-251-retry2/surreal \
+     --log-dir /opt/sck-tikv-251-retry2/logs \
+     --write-fence-drain true > "$candidate" &&
    sudo diff -u -- "$dropin" "$candidate"
    ```
 
-   `current_digest` 含 `sha256:` 前缀，`current_storage` 为完整 `tikv://<PD 地址>:<端口>`，
-   `current_bind` 为当前 bind 地址和端口，`current_drain` 为 `true` 或 `false`。渲染须先成功，
-   `diff` 退出 1 表示有差异。人工确认镜像、PD、端口、挂载、权限和有效启动参数符合当前配置，
-   且此次变更仅包含预期差异。发现模板缺少现行启动参数时，先补齐模板再重新渲染和复核。
-   如已开启排空，第一次纳管也要显式传 `true`。
+   渲染成功后，`diff` 退出 1 表示存在差异。逐项核对 TiKV 依赖、镜像摘要、监听和 PD、
+   容器 UID/GID 与权限、内存与 swap 上限、TLS 和日志挂载、七个非敏感环境变量、
+   停止命令及超时。预期差异包括模板注释、排版、残留容器清理和单路 journal 日志配置。
+   核对其他 drop-in 对启动、停止和日志的覆盖。发现参数缺失、覆盖冲突或任何未解释的差异时，
+   修正模板或渲染参数后重新核对。
 2. 人工复核通过后，在同一目录保留 `.bak`，原子替换手写文件并重启数据库。使用当前生效的
    文件名，避免另加 drop-in 造成启动配置互相覆盖。保留备份路径供回退使用。
 
    ```bash
    backup="$dropin.$(date -u +%Y%m%dT%H%M%SZ).bak"
    changed_at="$(date -Is)"
+   test -s "$candidate" &&
+   sudo /usr/bin/podman image exists "ghcr.io/mainlistactivity/surrealdb-native-quota@$current_digest" &&
    sudo cp -a -- "$dropin" "$backup" &&
    sudo install -o root -g root -m 0600 -- "$candidate" "$dropin.pending" &&
    sudo mv -T -- "$dropin.pending" "$dropin" &&
@@ -94,31 +100,53 @@ journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u sur
    sudo systemctl restart surrealdb.service
    ```
 
-3. 检查服务状态、运行镜像、loopback `/health`、`/capabilities` 的 `storage.backend=tikv` 和
-   backend 认证，确认 origin 健康。用 `sudo journalctl -u surrealdb.service --since "$changed_at"`
-   查看本次启动日志，核对数据库日志只有一份，并检查有无容器名冲突或退出码 125。
+3. 检查依赖与数据库服务、运行镜像、loopback `/health`、`/capabilities` 的
+   `storage.backend=tikv` 和后端认证，确认 origin 健康。只筛选示例中的七个非敏感环境变量，
+   逐项与候选文件核对，确认运行容器的 `SURREAL_QUOTA_WRITE_FENCE_DRAIN=true`。
+
+   ```bash
+   sudo systemctl is-active sck-tikv-pd.service sck-tikv-store.service surrealdb.service
+   sudo /usr/bin/podman inspect --format '{{.ImageName}}' surrealdb
+   curl -fsS http://127.0.0.1:8000/health
+   curl -fsS http://127.0.0.1:8000/capabilities | jq -e '.storage.backend == "tikv"'
+   sudo /usr/bin/podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' surrealdb |
+     grep -E '^SURREAL_(TIKV_TLS_(CA|CERT|KEY)_PATH|VM_QUANTUM|EXPORT_BATCH_SIZE|TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE|QUOTA_WRITE_FENCE_DRAIN)='
+   sudo journalctl -u surrealdb.service --since "$changed_at"
+   ```
+
+   核对数据库日志只有一份，检查是否出现容器名冲突或退出码 125。健康或运行参数核对失败时，
+   使用下面的回退步骤恢复手写文件。
 
 后续 TiKV 镜像切换沿用相同的渲染、diff、备份和替换步骤。`--digest` 改为新 receipt 的 digest，
-先核对 receipt 的 `capability.storage_backend=tikv` 及目标构建的后端能力，再保留其余已复核参数。
-若需要回退且目标镜像与当前存储和排空状态兼容，用下列命令恢复本次 `.bak`，重启后重复第 3 步核验。
+先核对 receipt 的 `capability.storage_backend=tikv` 及目标构建的后端能力，再用已复核的主机参数渲染。
+
+### 回退到手写 drop-in
+
+先确认 `.bak` 的镜像和排空开关与当前存储兼容。若回退会关闭排空或恢复到不支持排空的镜像，
+必须先完成下节的全库配额重建。恢复本次备份，重启后重复第 3 步核验。
 
 ```bash
 sudo cp -a -- "$backup" "$dropin.pending" &&
 sudo mv -T -- "$dropin.pending" "$dropin" &&
+changed_at="$(date -Is)" &&
 sudo systemctl daemon-reload &&
 sudo systemctl restart surrealdb.service
 ```
 
 ### 写栅栏排空开关
 
-`--write-fence-drain` 默认 `false`，渲染为容器环境变量 `SURREAL_QUOTA_WRITE_FENCE_DRAIN=false`。
-需要开启时传 `--write-fence-drain true`，按相同的 diff 和备份步骤重启。先确认运行镜像支持该模式
-（从 `4.0.1-native-quota.4` 开始），且没有其他进程连接同一存储写入。若有其他写入节点非正常停止，
-按 fork 的单节点流程等待其心跳超过排除窗口。重启后核对容器中的这一变量，在测试库验证创建、删除
-以及重建配额后的用量与物理记录数一致。
+生产当前使用 `SURREAL_QUOTA_WRITE_FENCE_DRAIN=true`。渲染器默认 `true`，参数
+`--write-fence-drain true` 也可显式指定。启用需要支持该模式的镜像（从
+`4.0.1-native-quota.4` 开始）及单个 SurrealDB 写入进程。若其他写入节点非正常停止，
+按 fork 的单节点流程等待其心跳超过排除窗口。重启后核对容器变量，并在测试库核对新增、删除和
+配额重建后的计数与物理记录数一致。旧版 3.3 到 4.0.1-native-quota.1 的新目录导入工具
+显式使用该版本原有的 `false`，只处理旧版来源。
 
-关闭开关、恢复关闭状态的 `.bak`，或回退到不支持排空的镜像前，先停止所有业务写入。保持排空模式运行，
-对每个配置了配额策略的数据库执行完整的配额重建，确保记录数已合入基础计数器，再切换并重启。
+关闭须显式传 `--write-fence-drain false`。关闭、恢复关闭状态的 `.bak` 或回退到不支持排空的镜像前，
+须停止全存储的业务写入，保持排空模式运行并完成全库 `REBUILD QUOTA`。清点所有命名空间中的
+配额数据库，以正确的命名空间会话逐库单独执行 `REBUILD QUOTA ON DATABASE <数据库名>;`，
+核对每库执行成功及记录数已合入基础计数器。使用完整重建，避免 `IF NEEDED` 跳过重建。
+完成后才切换配置或兼容镜像、重启、复核，并恢复业务写入。
 [fork 的开启与回退步骤](https://github.com/MainListActivity/surrealdb/blob/da48181eaad4/doc/NATIVE_QUOTA_4_0_UPGRADE.md#enabling-the-write-drain-on-a-single-node-production-server)
 
 ## 三阶段切换

@@ -1,3 +1,4 @@
+import { aiZh } from "./i18n/ai.zh";
 import { createDefaultAiContextSnapshot, chatWriteFenceMessage } from "@surreal-ck/shared";
 import type {
   AiChatMessage,
@@ -85,7 +86,7 @@ export type PendingAiIntent = {
    */
   suspendKey?: string;
   kind: "authorization_changed" | "ambiguous-candidates" | "resource-candidates" | "await-write-confirm" | "manual-research";
-  authorizationChange?: { query: string; message: string; restart?: boolean };
+  authorizationChange?: { query: string; restart?: boolean };
   candidates?: Array<{
     id: string;
     label: string;
@@ -113,7 +114,7 @@ export type AiDrawerState = {
   toolCallsByMessageId: Record<string, AiToolCallRecord[]>;
   sending: boolean;
   sendError: string | null;
-  progressHint: string | null;
+  progressHint: AiProgressEvent | { kind: "routing" } | null;
   activeRun: ActiveAiRun | null;
   workspaceSlug: string | null;
   /** 最近一次可安全重发的读取请求所对应的用户消息。 */
@@ -156,17 +157,9 @@ export type AiDrawerSession = {
   dispose(): void;
 };
 
-const ROUTING_HINT = "路由中…";
-const STREAM_TIMEOUT_MESSAGE = "AI 连接等待超时，任务状态尚未确认。请恢复原结果。";
-const AI_USER_MESSAGES = new Set([
-  "当前环境未配置 AI 服务",
-  STREAM_TIMEOUT_MESSAGE,
-  "AI 连接已中断，任务可能仍在运行。检查网络后恢复原结果。",
-  "没有权限执行此操作，请联系工作区管理员。",
-  "请求内容未通过校验，请检查后重试。",
-  "网络连接异常，请检查网络后重试。",
-  "AI 服务暂时不可用，请稍后重试。",
-]);
+const ROUTING_HINT = { kind: "routing" } as const;
+const STREAM_TIMEOUT_MESSAGE = aiZh.runtimeMessage.timeout;
+const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
 
 type RetryableRequest = {
   message: string;
@@ -204,46 +197,35 @@ function aiErrorMessage(error: unknown): string {
     code === "ai-not-configured"
     || /missing[\s_-]*(?:ai[\s_-]*settings|[a-z_]*api[\s_-]*key)|ai service[^\n]*not configured|resumer not configured/u.test(searchable)
   ) {
-    return "当前环境未配置 AI 服务";
+    return aiZh.runtimeMessage.notConfigured;
   }
-  if (code === "ai-allowance-insufficient") return "本工作区 AI 额度不足，请联系管理员充值或等待周期刷新。";
+  if (code === "ai-allowance-insufficient") return aiZh.runtimeMessage.insufficient;
   if (code === "ai-action-unmetered" || code === "ai-action-not-entitled") {
-    return "当前套餐未开通该 AI 能力，请联系工作区管理员。";
+    return aiZh.runtimeMessage.notEntitled;
   }
-  if (code === "ai-allowance-unavailable") return "AI 额度账本暂不可用，请稍后重试。";
-  if (code === "authorization_changed") return "当前材料或授权已变化，不能恢复旧答案。请重新研究。";
+  if (code === "ai-allowance-unavailable") return aiZh.runtimeMessage.ledgerUnavailable;
+  if (code === "authorization_changed") return aiZh.runtimeMessage.authorizationChanged;
   // PG-1 写栅栏：已消费 / run 已终态。服务端具名拒绝，前端给固定文案，绝不静默成功。
   const fenceMessage = chatWriteFenceMessage(code);
   if (fenceMessage) return fenceMessage;
-  if (code === "chat-run-interrupted") return "该研究已中断且没有可恢复结果。请发起新研究。";
-  if (code === "chat-run-not-running") return "该研究已暂停或中断。请回到原操作卡继续，或发起新研究。";
-  if (code === "chat-run-ended") return "该研究已结束且没有可恢复结果。请发起新研究。";
+  if (code === "chat-run-interrupted") return aiZh.runtimeMessage.runInterrupted;
+  if (code === "chat-run-not-running") return aiZh.runtimeMessage.runNotRunning;
+  if (code === "chat-run-ended") return aiZh.runtimeMessage.runEnded;
   if (code === "stream-timeout") return STREAM_TIMEOUT_MESSAGE;
   if (/forbidden|unauthori[sz]ed|permission|signin-failed|access denied/u.test(searchable)) {
-    return "没有权限执行此操作，请联系工作区管理员。";
+    return aiZh.runtimeMessage.forbidden;
   }
   if (/validation|invalid|bad-request|zoderror|unprocessable/u.test(searchable)) {
-    return "请求内容未通过校验，请检查后重试。";
+    return aiZh.runtimeMessage.invalid;
   }
   // 生成中断契约优先于网络关键词；兼容旧服务端的 deadline / abort 消息。
   if (/生成流中断|ai-stream-interrupted|chat-run-deadline|aborterror|operation (?:was|is) aborted/u.test(searchable)) {
-    return "AI 生成中断：本次未产出完整结果，请重试。";
+    return aiZh.runtimeMessage.generationInterrupted;
   }
   if (/network|fetch failed|connection|stream-interrupted/u.test(searchable)) {
-    return "网络连接异常，请检查网络后重试。";
+    return aiZh.runtimeMessage.network;
   }
-  return "AI 服务暂时不可用，请稍后重试。";
-}
-
-function progressEventToHint(event: AiProgressEvent): string {
-  switch (event.kind) {
-    case "routing":
-      return ROUTING_HINT;
-    case "agent-step":
-      return `${event.agentName}：${event.taskText}`;
-    case "tool-call":
-      return `正在调用 ${event.toolId}…`;
-  }
+  return aiZh.sendProblem;
 }
 
 export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawerSession {
@@ -390,7 +372,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         if (activeStream && state.activeRun?.runId === run.runId) {
           state.sending = false;
           state.progressHint = null;
-          state.sendError = "AI 连接已中断，任务可能仍在运行。检查网络后恢复原结果。";
+          state.sendError = aiZh.runtimeMessage.interrupted;
           state.retryableMessageId = allowRequestRetry ? userMessageIdForAssistant(messageId) : null;
           settleRunCompletion(run.runId, new Error(state.sendError));
           clearRun(run.runId);
@@ -415,14 +397,14 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     if (!state.activeRun || event.runId !== state.activeRun.runId) return;
 
     if (event.kind === "progress") {
-      state.progressHint = progressEventToHint(event.progress);
+      state.progressHint = event.progress;
       emitChange();
       return;
     }
 
     if (event.kind === "chunk") {
       const message = state.messages.find((item) => item.id === messageId);
-      patchMessage(messageId, { content: `${message?.content ?? ""}${event.text}` });
+      patchMessage(messageId, { content: `${message?.content ?? ""}${event.text}`, replyParts: undefined });
       emitChange();
       return;
     }
@@ -448,9 +430,8 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         && (!Array.isArray(payload.candidates) || payload.candidates.length === 0)) {
         abandonRun(event.runId);
         patchMessage(messageId, {
-          content: payload.kind === "resource-candidates"
-            ? "没有找到相关资料。请换一个关键词或补充检索条件。"
-            : "没有找到匹配结果。请检查名称或换一个关键词。",
+          content: "",
+          replyParts: [{ code: payload.kind === "resource-candidates" ? "noResources" : "noMatch" }],
         });
         state.sending = false;
         state.progressHint = null;
@@ -467,10 +448,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         && (suspendKey ? intent.suspendKey === suspendKey : intent.suspendKey === undefined && intent.kind === event.payload.kind));
       if (alreadyShown) return;
       const key = suspendKey ? { suspendKey } : {};
-      if (event.payload.kind === "authorization_changed") {
+      if (payload.kind === "authorization_changed") {
         state.pendingIntents = [...state.pendingIntents, { messageId, runId: event.runId, ...key, kind: "authorization_changed",
-          authorizationChange: { query: event.payload.query, message: event.payload.message, restart: event.payload.restart }, dismissed: false }];
-        patchMessage(messageId, { content: event.payload.message });
+          authorizationChange: { query: payload.query, restart: payload.restart }, dismissed: false }];
+        patchMessage(messageId, { content: "", replyParts: [{ code: payload.restart ? "researchEnded" : "authorizationChanged" }] });
       } else if (event.payload.kind === "ambiguous-candidates" || event.payload.kind === "resource-candidates") {
         state.pendingIntents = [
           ...state.pendingIntents,
@@ -486,9 +467,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         const message = state.messages.find((item) => item.id === messageId);
         if (message && !message.content.trim()) {
           patchMessage(messageId, {
-            content: event.payload.kind === "resource-candidates"
-              ? "找到可能相关的资源，请选择要用于回答的资料。"
-              : "找到多个候选，请先选择一个结果。",
+            replyParts: [{ code: payload.kind === "resource-candidates" ? "chooseResource" : "chooseCandidate" }],
           });
         }
       } else if (event.payload.kind === "manual-research") {
@@ -510,7 +489,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         const message = state.messages.find((item) => item.id === messageId);
         if (message && !message.content.trim()) {
           patchMessage(messageId, {
-            content: "资源库没有找到足够相关的资料，已开启人工检索；保存资源并完成检索后我会继续回答。",
+            replyParts: [{ code: "manualResearchNeeded" }],
           });
         }
       } else if (event.payload.kind === "await-write-confirm") {
@@ -556,7 +535,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     const query = state.messages.slice(0, index).reverse().find(m => m.role === "user")?.content ?? "";
     markPendingDismissed(messageId);
     state.pendingIntents.push({ messageId, runId: state.activeRun?.runId ?? "", kind: "authorization_changed", dismissed: false,
-      authorizationChange: { query, restart: true, message: "当前授权或运行状态已变化，请重新检索当前合法材料。" } });
+      authorizationChange: { query, restart: true } });
   }
 
   async function continueResearch(messageId: string, action: "research-retry" | "research-continue-current", suspendKey?: string): Promise<void> {
@@ -684,9 +663,9 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     const pending = findIntent(input.messageId, input.suspendKey, "await-write-confirm");
     const writeProposal = options.chatClient.writeProposal;
     if (!pending?.proposal || !writeProposal) {
-      return { ok: false, message: "这张提案卡已失效，请重新发起 AI 分析。" };
+      return { ok: false, message: aiZh.runtimeMessage.proposalExpired };
     }
-    if (!canSendMessage()) return { ok: false, message: "当前 AI 操作正在处理，请稍后重试。" };
+    if (!canSendMessage()) return { ok: false, message: aiZh.runtimeMessage.busy };
     const proposal = pending.proposal;
     state.sending = true;
     emitChange();
@@ -851,7 +830,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       const contextSnapshot = { ...createDefaultAiContextSnapshot(), workspaceSlug: nextSlug ?? undefined };
       retryableRequests.set(id, { runId, message: "", contextSnapshot, assistantMessageId: createId(), idempotencyKey: createId() });
       state.retryableMessageId = id;
-      state.sendError = "发现上次研究的运行记录，可恢复结果或查看当前状态。";
+      state.sendError = aiZh.runtimeMessage.previousRun;
     }
     emitChange();
   }
