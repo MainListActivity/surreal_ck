@@ -71,35 +71,50 @@ function decodeContentReaderTarget(row: Row | null | undefined): ContentReaderTa
 
 const MAX_CATALOG_TARGETS = 5000;
 
+export type ContentReaderCatalog = {
+  publishedCollectionKeys: readonly string[];
+  targets: Array<{ publicId: string; target: ContentReaderTarget }>;
+};
+
 export async function fetchContentReaderCatalogTargets(
   db: ProjectionQueryClient,
   collections: readonly string[],
-): Promise<Array<{ publicId: string; target: ContentReaderTarget }>> {
-  if (collections.length === 0) return [];
+): Promise<ContentReaderCatalog> {
+  if (collections.length === 0) return { publishedCollectionKeys: [], targets: [] };
   const result = await db.query(`
-    LET $bound_items = SELECT VALUE item FROM content_collection_binding
-      WHERE array::len(array::intersect(collections, $collections)) > 0;
+    LET $published_bindings = SELECT item, collections FROM content_collection_binding
+      WHERE array::len(array::intersect(collections, $collections)) > 0 AND item.publication_status = "published";
+    LET $bound_items = $published_bindings.item;
     LET $candidates = SELECT id, version FROM content_publication_projection
       WHERE item IN $bound_items AND item.publication_status = "published" AND item.current_version = version
       ORDER BY id LIMIT ${MAX_CATALOG_TARGETS + 1};
-    RETURN SELECT id, version.public_id AS public_id, version, version.item AS item,
+    LET $targets = SELECT id, version.public_id AS public_id, version, version.item AS item,
       version.item.publication_status AS publication_status, version.source.status AS source_status,
       (SELECT id, allowed_actions, effective_from, effective_until, \`revision\`
         FROM source_license_revision WHERE source = $parent.version.source
         ORDER BY \`revision\` DESC LIMIT 1)[0] AS latest_license,
       (SELECT VALUE collections FROM content_collection_binding WHERE item = $parent.version.item LIMIT 1)[0] AS collections
       FROM $candidates ORDER BY id;
+    RETURN {
+      published_collections: array::intersect(array::flatten($published_bindings.collections), $collections),
+      targets: $targets
+    };
   `, { collections: [...collections] });
-  const candidates = Array.isArray(result) ? result.at(-1) : undefined;
-  if (!Array.isArray(candidates)) throw new Error("content catalog targets unavailable");
+  const catalog = (Array.isArray(result) ? result.at(-1) : undefined) as Row | undefined;
+  const candidates = catalog?.targets;
+  const published = catalog?.published_collections;
+  if (!Array.isArray(candidates) || !Array.isArray(published) || published.some(key => typeof key !== "string")) {
+    throw new Error("content catalog targets unavailable");
+  }
   if (candidates.length > MAX_CATALOG_TARGETS) throw new Error("content catalog exceeds safe target bound");
-  return candidates.flatMap((row: Row) => {
+  const targets = candidates.flatMap((row: Row) => {
     if (typeof row.public_id !== "string") throw new Error("content catalog has no public pointer");
     const license = row.latest_license as Row | undefined;
     const target = decodeContentReaderTarget({ ...row, license: license?.id, license_actions: license?.allowed_actions,
       license_from: license?.effective_from, license_until: license?.effective_until });
     return target ? [{ publicId: row.public_id, target }] : [];
   });
+  return { publishedCollectionKeys: published, targets };
 }
 
 export type ContentReaderFacts = ContentReaderTarget & { publicId: string | null; bodySha256: string | null };

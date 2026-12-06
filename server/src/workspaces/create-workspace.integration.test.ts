@@ -328,11 +328,12 @@ describe("workspace provisioning against local SurrealDB", () => {
     const requestedCollections = ["lca06_open", "lca06_readonly"];
     const rootTargets = await fetchContentReaderCatalogTargets(content, requestedCollections);
     const restrictedTargets = await fetchContentReaderCatalogTargets(projection, requestedCollections);
-    expect(rootTargets).toHaveLength(9);
+    expect(rootTargets.targets).toHaveLength(9);
     expect(restrictedTargets).toEqual(rootTargets);
-    expect(restrictedTargets.find(row => row.publicId === "synthetic_0")?.target)
+    expect(restrictedTargets.publishedCollectionKeys).toEqual(["lca06_open"]);
+    expect(restrictedTargets.targets.find(row => row.publicId === "synthetic_0")?.target)
       .toEqual(await fetchContentReaderTarget(projection, "synthetic_0"));
-    expect([...new Set(restrictedTargets.flatMap(row => row.target.collectionKeys))]).toEqual(["lca06_open"]);
+    expect([...new Set(restrictedTargets.targets.flatMap(row => row.target.collectionKeys))]).toEqual(["lca06_open"]);
     let unavailable = true;
     const deliver = createProTrialDelivery({ session: getDbSession,
       content: async () => { if (unavailable) throw new Error("controlled content outage"); return projection; },
@@ -351,17 +352,22 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(before[0]?.[0]).toMatchObject({ total: 10, available: 10 }); expect(before[1]).toHaveLength(1);
     unavailable = false;
     const timing = spyOn(console, "info");
+    await content.query(`UPDATE content_collection_binding SET collections += "lca06_readonly" WHERE item = content_item:synthetic_9;`);
+    let active: Awaited<ReturnType<typeof service.start>>;
     try {
       await expect(service.start(input)).rejects.toMatchObject({ status: 503, code: "trial-delivery-content-catalog-targets-failed" });
       expect(timing).toHaveBeenCalledWith("[pro-trial] delivery stage ended", expect.objectContaining({
         stage: "content-catalog-targets", outcome: "failed",
         cause: { name: "Error", message: "trial-content-license-not-ready" },
       }));
+      await content.query(`UPDATE content_item:synthetic_9 SET publication_status = "unpublished";`);
+      active = await service.start(input);
+      expect(timing).toHaveBeenCalledWith("[pro-trial] empty content collections", expect.objectContaining({
+        collectionKeys: ["lca06_readonly"],
+      }));
     } finally {
       timing.mockRestore();
     }
-    await content.query(`UPDATE content_collection_binding SET collections += "lca06_readonly" WHERE item = content_item:synthetic_0;`);
-    const active = await service.start(input);
     expect(active.state).toBe("active");
     expect(await service.start(input)).toEqual(active);
     const after = await workspaceDb.query<unknown[][]>("SELECT total, available FROM ai_allowance_bucket; SELECT id FROM ai_ledger_entry WHERE kind = 'grant';");

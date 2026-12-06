@@ -6,7 +6,7 @@
 
 `shared/sql/system/026-explicit-pro-trial.surql` 仅新增控制面表、字段、唯一索引和不可变事件，无存量数据改写、无默认商业配置/资格/额度。无新增环境变量或主机准备；沿用现有 system migration 发布入口和自有 native quota fork。
 
-上线前审批 Pro 核心 product revision：仅 search/read/cite、research 与共享 `ai_cycle_allowance`，不含 export/专业模块/Max 通道；引用 trial 类型且 `^ent_` table/field/record 有限容量的不可变资源模板。每个 collection 必须有至少一条许可有效、发布状态有效且支持研究的内容，供应才可激活。容量、额度、研究费率、提醒时点由审批版本给出，本文不提供商业数值。
+上线前审批 Pro 核心 product revision：仅 search/read/cite、research 与共享 `ai_cycle_allowance`，不含 export/专业模块/Max 通道；引用 trial 类型且 `^ent_` table/field/record 有限容量的不可变资源模板。没有已发布绑定条目的合集仅记录合集键，不阻塞激活；有已发布绑定条目的合集必须至少有一条内容通过许可与研究门禁，否则交付失败。容量、额度、研究费率、提醒时点由审批版本给出，本文不提供商业数值。
 
 容量模板的审批对象是 `quota_plan_revision:trial_v2`（3 表 / 每张 11 物理字段 / 每张 12 记录，与 `max_v2` 同口径，能装下 `bankruptcy-claims` 模板含样例）。它由 seed 新增，`trial_v1`（1/3/2）保持不可变，`quota_plan:trial.active_revision` 不变。审批新的试用产品修订时应引用 `trial_v2`；既有产品修订不改。这只是模板容量，不代表试用已开放：是否启用和价格仍由老板决定。
 
