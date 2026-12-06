@@ -6,12 +6,18 @@ import {
   type CaseClaimDecisionInput, type CaseClaimItemInput, type RosterCaseClaimRecord,
   type RosterVotingRow, type RosterVotingSettings, type RosterVotingSource,
 } from "@surreal-ck/shared/roster-meeting-voting";
+import type { PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { toRecordId } from "../record-id";
 import type { SurrealConn } from "../surreal";
 import type { RosterStatement } from "./roster";
 
 export type RosterPollOption = { key: string; label: string };
-export type RosterPollAgenda = { title: string; options: RosterPollOption[]; allowChange: boolean };
+export type RosterPollAgenda = {
+  title: string;
+  options: RosterPollOption[];
+  allowChange: boolean;
+  matterType?: PollMatterType;
+};
 export type RosterPollInput = RosterPollAgenda & { deadline: string };
 export type RosterBallot = { option: string; note?: string; at: string; readonly receiptNo: string };
 export type RosterBallotDetail = RosterBallot & {

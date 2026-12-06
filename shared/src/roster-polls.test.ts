@@ -221,7 +221,8 @@ describe("破产法第 64 条双过半判定", () => {
     expect(draft.body_markdown).toContain("**有效出席有表决权债权人人数**：3 人（代表无财产担保债权额 600,000 元）");
     expect(draft.body_markdown).toContain("**缺席有表决权债权人人数**：2 人（代表无财产担保债权额 400,000 元，计入无财产担保债权总额分母）");
     expect(draft.body_markdown).toContain("**无财产担保债权总额（表决权总额）**：1,000,000 元");
-    expect(draft.body_markdown).toContain("仅持有财产担保债权（未放弃优先受偿权）1 人；债权尚未核定且未经法院临时确定债权额 2 人");
+    expect(draft.body_markdown).toContain("仅持有财产担保债权（未放弃优先受偿权）1 人");
+    expect(draft.body_markdown).toContain("债权尚未核定且未经法院临时确定债权额 2 人");
   });
 });
 

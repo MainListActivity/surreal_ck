@@ -681,6 +681,13 @@ export const meetingEn: MeetingMessages = {
     presetAgenda: "Preset agenda",
     customItem: "Custom item",
     pollItem: "Voting item",
+    matterType: "Resolution matter type",
+    matterTypeLabel: "Matter type: ",
+    matterTypeOptions: {
+      other: "Other (default: secured-only creditors count in headcount, excluded from unsecured amount)",
+      conciliation_agreement: "Conciliation agreement (Art. 59(3): secured-only creditors have no voting rights)",
+      distribution_plan: "Bankruptcy estate distribution plan (Art. 59(3): secured-only creditors have no voting rights)",
+    },
     deadline: "Deadline (Beijing time)",
     option: "Option",
     removeOption: "Remove option",

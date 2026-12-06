@@ -672,6 +672,13 @@ export const meetingZh = {
     presetAgenda: "预置议程",
     customItem: "自定义议题",
     pollItem: "议题",
+    matterType: "表决事项类型",
+    matterTypeLabel: "事项类型：",
+    matterTypeOptions: {
+      other: "其他（默认：未放弃优先权的有财产担保债权人计入人数、不计入无担保金额）",
+      conciliation_agreement: "和解协议（第 59 条第 3 款：未放弃优先权的有财产担保债权人不享有表决权）",
+      distribution_plan: "破产财产分配方案（第 59 条第 3 款：未放弃优先权的有财产担保债权人不享有表决权）",
+    },
     deadline: "截止时间（北京时间）",
     option: "选项",
     removeOption: "移除选项",
