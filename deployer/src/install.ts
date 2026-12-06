@@ -5,7 +5,7 @@ import { hostScript as script, rootShell, stageArtifacts } from "./host-ssh";
 import type { IdentityProvisioningAdapter } from "./identity";
 import type { LicenseIssuer } from "./license";
 import type { Order } from "./order";
-import { parsePreflight, preflightScript } from "./preflight";
+import { parsePreflight, preflightScript, runtimeFor } from "./preflight";
 import { deploymentBinding, hostPrelude, installPrelude, type Deployment } from "./render";
 import { DeliveryError, runSsh, type executeSsh, type SshAudit } from "./ssh";
 
@@ -18,6 +18,14 @@ export type DeliveryReport = Readonly<{
 }>;
 
 type Progress = { steps: Record<string, string> };
+const preparationErrors: Record<string, string> = {
+  os: "主机发行版或版本不在支持范围内。",
+  platform: "主机架构或容器运行时与预检、现有安装不一致。",
+  "rpm-repositories": "无法安装 EL9 依赖，请核对系统软件源与 EPEL 9。",
+  "podman-services": "无法启动或连接本机 Podman 和 firewalld 服务。",
+  "compose-provider": "无法安装或运行已签名的 Compose RPM。",
+  "containerd-store": "主机现有 Docker 使用 containerd 镜像存储，无法按配置 digest 核验镜像。请客户确认后改用经典存储。",
+};
 
 export async function deliver(input: {
   order: Order;
@@ -44,28 +52,31 @@ export async function deliver(input: {
     await atomicFile(progressPath, JSON.stringify(progress));
   };
 
-  const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript.text(), parse: parsePreflight, audit, signal }, execute);
+  const preflight = await runSsh({ target: order.target, step: "host-preflight", script: await preflightScript(), parse: parsePreflight, audit, signal }, execute);
   if (preflight.status !== "ready") throw new DeliveryError(`主机未通过预检。${preflight.reason}`);
   if (preflight.arch !== release.architecture) throw new DeliveryError("主机 CPU 架构与发布包不一致。");
+  const runtime = runtimeFor(preflight.os);
   await checkpoint("preflight");
 
   const identity = await input.identity.resolve({ orderId, appDomain: release.appDomain, ...release.oidc });
   if (!identity.hookSecret && !input.identity.bindHook) throw new DeliveryError("IdP 适配器既未提供 hook secret，也不支持绑定主机生成的 hook secret。");
   const d: Deployment = { orderId, plan, release, license: bundle.license, backup: bundle.backup, identity };
 
-  const common = await script("host-common.sh");
+  const [common, platform, containerRuntime] = await Promise.all([
+    script("host-common.sh"), script("platform.sh"), script("container-runtime.sh"),
+  ]);
   const host = await runSsh({
     target: order.target, step: "prepare-host", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
-    script: `${hostPrelude(d)}\n${common}\n${await script("prepare-host.sh")}`,
-    parse: output => /^SCK_HOST_V1 (prepared|installed|reject containerd-store)\n$/u.exec(output)?.[1],
+    script: `${hostPrelude(d, runtime)}\n${common}\n${platform}\n${await script("prepare-host.sh")}`,
+    parse: output => /^SCK_HOST_V1 (prepared|installed|reject [a-z-]+)\n$/u.exec(output)?.[1],
   }, execute);
-  if (host === "reject containerd-store") throw new DeliveryError("主机现有 Docker 使用 containerd 镜像存储，无法按配置 digest 核验镜像。请客户确认后改用经典存储。");
+  if (host.startsWith("reject ")) throw new DeliveryError(preparationErrors[host.slice(7)] ?? "主机准备未通过。");
   await checkpoint("prepare-host");
 
   if (!identity.hookSecret && input.identity.bindHook) {
     const secret = await runSsh({
       target: order.target, step: "prepare-hook", remote: rootShell(order), audit, signal,
-      script: `${hostPrelude(d)}\n${common}\ncheck_binding "$binding"\nprintf 'SCK_HOOK_V1 %s\\n' "$(cat "$state/hook-secret")"\n`,
+      script: `${hostPrelude(d, runtime)}\n${common}\ncheck_binding "$binding"\nprintf 'SCK_HOOK_V1 %s\\n' "$(cat "$state/hook-secret")"\n`,
       parse: output => /^SCK_HOOK_V1 ([a-f0-9]{64})\n$/u.exec(output)?.[1],
     }, execute);
     await input.identity.bindHook({ orderId, issuer: release.oidc.issuer, clientId: release.oidc.clientId,
@@ -81,7 +92,7 @@ export async function deliver(input: {
 
   await runSsh({
     target: order.target, step: "install-stack", remote: rootShell(order), timeoutMs: 20 * 60_000, audit, signal,
-    script: `${common}\n${installPrelude(d)}\n${await script("stack-common.sh")}\n${await script("install-stack.sh")}`,
+    script: `${common}\n${platform}\n${installPrelude(d, runtime, containerRuntime)}\n${containerRuntime}\n${await script("stack-common.sh")}\n${await script("install-stack.sh")}`,
     parse: output => output === "SCK_INSTALL_V1 healthy\n" ? true : undefined,
   }, execute);
   await checkpoint("install");

@@ -8,22 +8,15 @@ reject() {
   exit 0
 }
 
-[[ -r /etc/os-release ]] || reject os
-source /etc/os-release
-case "${ID:-}:${VERSION_ID:-}" in
-  ubuntu:22.04|ubuntu:24.04|debian:12) ;;
-  *) reject os ;;
-esac
-
-case "$(uname -m)" in
-  x86_64) arch=amd64 ;;
-  aarch64) arch=arm64 ;;
-  *) reject arch ;;
-esac
+detect_host_platform || reject os
+arch=$(host_architecture) || reject arch
 
 kernel="$(uname -r)"
 [[ "$kernel" =~ ^([0-9]+)\.([0-9]+)\. ]] || reject kernel
-(( 10#${BASH_REMATCH[1]} > 5 || (10#${BASH_REMATCH[1]} == 5 && 10#${BASH_REMATCH[2]} >= 15) )) || reject kernel
+minimum_minor=15
+# EL9 使用含发行版回移补丁的 5.14 内核。
+if [[ "$host_runtime" == podman ]]; then minimum_minor=14; fi
+(( 10#${BASH_REMATCH[1]} > 5 || (10#${BASH_REMATCH[1]} == 5 && 10#${BASH_REMATCH[2]} >= minimum_minor) )) || reject kernel
 
 (( $(nproc) >= 4 )) || reject cpu
 memory_kib=$(awk '/^MemTotal:/ { print $2; exit }' /proc/meminfo)
@@ -35,4 +28,4 @@ if (( EUID != 0 )); then
   sudo -n true >/dev/null 2>&1 || reject sudo
 fi
 
-printf 'SCK_PREFLIGHT_V1 %s %s %s\n' "$ID" "$VERSION_ID" "$arch"
+printf 'SCK_PREFLIGHT_V1 %s %s %s\n' "$host_os" "$host_version" "$arch"

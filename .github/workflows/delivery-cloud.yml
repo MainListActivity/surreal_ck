@@ -39,3 +39,48 @@ jobs:
             tofu -chdir="deployer/tofu/$provider" init -input=false -backend=false -no-color
             tofu -chdir="deployer/tofu/$provider" validate -no-color
           done
+
+  host-install:
+    name: 自带服务器 ${{ matrix.host }} (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 16
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [ubuntu, rocky, alma]
+        arch: [amd64, arm64]
+        exclude:
+          - host: ubuntu
+            arch: arm64
+        include:
+          - host: ubuntu
+            image: docker.io/ubuntu:24.04
+          - host: rocky
+            image: docker.io/rockylinux/rockylinux:9
+          - host: alma
+            image: docker.io/almalinux:9
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install workspace dependencies
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          pnpm install --frozen-lockfile
+      - name: Run isolated host installation and firewall tests
+        env:
+          HOST_IMAGE: ${{ matrix.image }}
+        run: |
+          docker build --build-arg HOST_IMAGE="$HOST_IMAGE" --tag sck-host-fixture \
+            -f deployer/acceptance/host-install.Dockerfile .
+          docker run --rm --volume "$PWD:/repo:ro" sck-host-fixture

@@ -13,7 +13,7 @@ const oldImages = Object.fromEntries(imageNames.map(name => [name, sha256(name)]
 const newServer = sha256("new server image");
 const targetImages = { ...oldImages, server: newServer };
 
-async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest", pull = false) {
+async function hostScenario(migration: "none" | "schema" | "data-format", fault: "health" | "backup" | "digest", pull = false, podman = false) {
   const root = await mkdtemp("/tmp/sck-upgrade-stack-");
   const bin = join(root, "bin");
   const log = join(root, "fixture-actions");
@@ -45,6 +45,7 @@ async function hostScenario(migration: "none" | "schema" | "data-format", fault:
         "installed": "", "release-sequence": "2\n",
         "binding": deploymentBinding({ orderId: releaseOrder, release: agent.target.release, plan: agent.license }),
       } : { "config/license.json": "old public license", "config/license-key.pem": "verification key" }),
+      ...(podman ? { "container-runtime": "podman\n" } : {}),
       "rocksdb/CURRENT": "MANIFEST-000001\n", "rocksdb/MANIFEST-000001": "fixture database data",
       "backup-rclone.conf": "", "backup.sh": "copyto file 'customer:backups'\"/sck-$stamp.tar.cms\"",
       "server.env": [
@@ -66,9 +67,11 @@ set -euo pipefail
 case "$1/$2" in
   image/inspect)
     ref="$3"
-    if [[ "$ref" == sck-local/* ]]; then
+    if [[ "$ref" == sck-local/* || "$ref" == localhost/sck-local/* ]]; then
       digest=sha256:${"$"}{ref##*:}
     elif [[ "$ref" == sha256:* ]]; then
+      digest="$ref"
+    elif [[ "$ref" =~ ^[a-f0-9]{64}$ ]]; then
       digest="$ref"
     else
       digest=$(jq -er --arg key "$ref" '.[$key]' <<< "$FIXTURE_REGISTRY_IMAGES")
@@ -91,6 +94,10 @@ case "$1/$2" in
   *) exit 3;;
 esac
 `, { mode: 0o700 });
+    if (podman) {
+      await writeFile(join(bin, "podman"), '#!/bin/bash\n[[ "$1/$2" == "--url/unix:///run/podman/podman.sock" ]] || exit 33\nshift 2\nexec docker "$@"\n', { mode: 0o700 });
+      await writeFile(join(bin, "docker-compose"), '#!/bin/bash\n[[ "$DOCKER_HOST" == "unix:///run/podman/podman.sock" ]] || exit 33\nexec docker compose "$@"\n', { mode: 0o700 });
+    }
     await writeFile(join(bin, "rclone"), `#!/usr/bin/env bash
 set -euo pipefail
 case "$3" in
@@ -111,7 +118,7 @@ else
   cat "$FIXTURE_STATE/web/index.html"
 fi
 `, { mode: 0o700 });
-    await writeFile(join(bin, "dpkg"), "#!/usr/bin/env sh\nprintf 'amd64\\n'\n", { mode: 0o700 });
+    await writeFile(join(bin, "uname"), "#!/usr/bin/env sh\nprintf 'x86_64\\n'\n", { mode: 0o700 });
 
     const stack = await hostScript("upgrade-stack.sh");
     // 保留真实探测，在故障夹具中用单次探测替代计时重试。
@@ -136,6 +143,7 @@ fi
         runStack: script => run(script
           .replace("state=/var/lib/surreal-ck-byoc", shellVars({ state }))
           .replace('$EUID" == 0 && ', '$EUID" -ge 0 && ')
+          .replace("/usr/libexec/docker/cli-plugins/docker-compose", join(bin, "docker-compose"))
           .replace(stack, fastProbe + "\n" + stack))
           .catch((error: unknown) => { shellError = error; throw error; }),
       });
@@ -151,11 +159,12 @@ fi
 within_window() { (( $(date +%s) < window_end )); }
 stage_bundle_images() { stage_image server registry.example/server@digest "$FIXTURE_NEW_SERVER" ""; }
 write_target_release() { printf '%s' "$target_images" > "$state/image-ids.json"; printf 'upgraded public license' > "$state/config/license.json"; }
-`, await hostScript("stack-common.sh"),
+`, await hostScript("platform.sh"), await hostScript("container-runtime.sh"), await hostScript("stack-common.sh"),
     fastProbe, stack].join("\n"));
     if (!outcome) throw new Error("缺少升级回执");
     return {
       outcome, upgradeId, sourceImages, targets,
+      composition: await readFile(join(state, "compose.json"), "utf8"),
       installedSequence: await readFile(join(state, "release-sequence"), "utf8").catch(() => undefined),
       events: (await readFile(log, "utf8").catch(() => "")).trim().split("\n").filter(Boolean),
       web: await readFile(join(state, "web", "index.html"), "utf8"),
@@ -212,4 +221,12 @@ linuxTest.each(["none", "schema"] as const)("拉取式代理用共享主机脚�
     ...(automatic ? ["stop", "up " + result.sourceImages.server] : [])]);
   expect(result.installedSequence).toBe("2\n");
   expect(result.migrationPending).toBe(!automatic);
+});
+
+linuxTest("Podman 主机的拉取升级保留 SELinux 验收探针标签和镜像前缀，迁移失败后等待恢复", async () => {
+  const result = await hostScenario("schema", "health", true, true);
+  expect(result.outcome).toMatchObject({ status: "manual_confirmation", reason: "health_failed" });
+  expect(result.outcome.backup?.object).toBe(`sck-upgrade-${result.upgradeId}.tar.cms`);
+  expect(result.composition).toContain("./upgrade-probe:/upgrade-probe:Z");
+  expect(result.composition).toContain("localhost/sck-local/server:");
 });

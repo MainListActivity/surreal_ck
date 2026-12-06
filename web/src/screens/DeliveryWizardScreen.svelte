@@ -3,6 +3,7 @@
   import DeliveryPullAgentCard from "./DeliveryPullAgentCard.svelte";
   import DeliveryUpgradeCard from "./DeliveryUpgradeCard.svelte";
   import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
+  import { locale } from "../lib/i18n/locale";
   import { cloudAuthorization, cloudGrantSchemas } from "@surreal-ck/shared/delivery-cloud-authorization";
   import { cloudRegions, cloudSizes, isMainlandRegion, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
   import {
@@ -164,6 +165,9 @@
     {#if view && showCloudForm}
       <section class="card">
         <h2>选择云环境</h2>
+        <p class="hint">{$locale === "en"
+          ? "Bring your own server with Ubuntu 22.04/24.04, Debian 12, RHEL 9, Rocky Linux 9 or AlmaLinux 9 on x86_64 or aarch64. EL9 support has been validated in containers. Coordinate host acceptance with the delivery team."
+          : "自带服务器可用 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 或 AlmaLinux 9，支持 x86_64 和 aarch64。EL9 已完成容器验证，真实主机须由交付团队验收。"}</p>
         <div class="choices">
           {#each Object.entries(providerGuides) as [id, guide] (id)}
             <button type="button" class:selected={provider === id} disabled={guide.comingSoon && !view.authorization?.[id as Provider]}
