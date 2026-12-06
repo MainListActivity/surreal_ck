@@ -43,7 +43,7 @@ async function readCaseClaims(conn: Pick<SurrealConn, "query">): Promise<RosterC
       ),
       conn.query<CaseDecisionRow>(
         `SELECT submission_id, version, confirmed_principal, confirmed_interest, confirmed_penalty,
-          temporary_voting_weight, item_decisions FROM claim_decision; /* redact */`,
+          unconfirmed_amount, temporary_voting_weight, item_decisions FROM claim_decision; /* redact */`,
       ),
     ]);
     if (!submissions.length) return [];

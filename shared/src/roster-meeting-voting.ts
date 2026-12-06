@@ -67,6 +67,7 @@ export function canonicalRosterWeightField(columns: unknown): string | undefined
 export type CaseClaimItemInput = {
   nature?: string | null;
   principal?: number | null;
+  fixed_interest?: number | null;
   interest?: number | null;
   penalty?: number | null;
   other_amount?: number | null;
@@ -85,6 +86,8 @@ export type CaseClaimDecisionInput = {
   confirmed_principal?: number | null;
   confirmed_interest?: number | null;
   confirmed_penalty?: number | null;
+  confirmed_other?: number | null;
+  unconfirmed_amount?: number | null;
   temporary_voting_weight?: number | null;
   item_decisions?: readonly CaseItemDecisionInput[] | null;
 };
@@ -143,12 +146,37 @@ function normalizeIdentityKey(value: unknown): string {
   return typeof value === "string" ? value.trim().toUpperCase() : "";
 }
 
+function allocateProRataScaled(total: bigint, weights: readonly bigint[]): bigint[] {
+  if (total <= 0n || !weights.length) return weights.map(() => 0n);
+  const weightSum = weights.reduce((sum, weight) => sum + (weight > 0n ? weight : 0n), 0n);
+  if (weightSum <= 0n) return weights.map(() => 0n);
+  const shares = weights.map((weight, index) => {
+    const positive = weight > 0n ? weight : 0n;
+    const numerator = total * positive;
+    return { index, base: numerator / weightSum, remainder: numerator % weightSum };
+  });
+  let leftover = total - shares.reduce((sum, entry) => sum + entry.base, 0n);
+  if (leftover > 0n) {
+    const byRemainder = [...shares].sort((a, b) =>
+      a.remainder === b.remainder ? a.index - b.index : b.remainder > a.remainder ? 1 : -1,
+    );
+    for (let i = 0; i < byRemainder.length && leftover > 0n; i++) {
+      byRemainder[i]!.base += 1n;
+      leftover -= 1n;
+    }
+  }
+  const out = Array.from<bigint>({ length: weights.length }).fill(0n);
+  for (const entry of shares) out[entry.index] = entry.base;
+  return out;
+}
+
 /**
  * 按案件已发布审定结论计算单笔申报的无财产担保债权表决权额（放大 10^4 的整数）。
  * - 法院临时确定表决权额（《企业破产法》第 59 条第 2 款）优先作为无财产担保表决权额。
- * - 有分项审定结论（item_decisions）时：计入普通债权及已放弃优先受偿权的有财产担保债权；
+ * - 有分项审定结论（item_decisions）时：计入普通债权及已放弃优先受偿权的有财产担保债权（含核定本金、利息、违约金及其他确认项）；
  *   未放弃优先受偿权的有财产担保债权、职工债权、税款债权、劣后债权均不计入无财产担保债权表决权额。
- * - 无分项审定结论但有申报分项（claim_items）时：按优先扣除劣后债权的规则分摊确认总额并汇总普通债权。
+ * - 无分项审定结论但有申报分项（claim_items）时：与 claims-multidim-sync 保持一致，先从劣后项扣减不予确认金额，
+ *   再按剩余申报权重全额分摊总确认额（含确认本金 + 确认利息 + 确认违约金/其他确认项），不因申报利息字段缺失或低于确认额而截断。
  * - 无审定结论时返回 approved: false, unsecuredWeight: 0n（不得行使表决权）。
  */
 export function computeCaseUnsecuredVotingWeight(record: RosterCaseClaimRecord): CaseUnsecuredVotingWeight {
@@ -195,7 +223,8 @@ export function computeCaseUnsecuredVotingWeight(record: RosterCaseClaimRecord):
 
   const confirmedTotal = scaledVotingAmount(decision.confirmed_principal)
     + scaledVotingAmount(decision.confirmed_interest)
-    + scaledVotingAmount(decision.confirmed_penalty);
+    + scaledVotingAmount(decision.confirmed_penalty)
+    + scaledVotingAmount(decision.confirmed_other);
   const items = Array.isArray(record.claim_items) ? record.claim_items : [];
   if (!items.length) {
     return {
@@ -207,22 +236,37 @@ export function computeCaseUnsecuredVotingWeight(record: RosterCaseClaimRecord):
     };
   }
   const hasSecuredClaim = items.some((item) => item.nature === "secured");
-  const declared = items.map((item) => ({
-    nature: item.nature ?? "ordinary",
-    amount: scaledVotingAmount(item.principal)
-      + scaledVotingAmount(item.interest)
+  const rawWeights = items.map((item) =>
+    scaledVotingAmount(item.principal)
+      + scaledVotingAmount(item.fixed_interest ?? item.interest)
       + scaledVotingAmount(item.penalty)
       + scaledVotingAmount(item.other_amount),
-  }));
-  let remaining = confirmedTotal;
-  // 与 claims-multidim-sync 保持一致：部分审定时优先满足非劣后债权，再分配给劣后债权。
-  const nonSubordinated = declared.filter((item) => item.nature !== "subordinated");
+  );
+  const weightSum = rawWeights.reduce((sum, weight) => sum + weight, 0n);
+  const gap = weightSum > confirmedTotal ? weightSum - confirmedTotal : 0n;
+  const unconfirmed = scaledVotingAmount(decision.unconfirmed_amount);
+  const deduction = gap > 0n
+    ? (unconfirmed > 0n && unconfirmed < gap ? unconfirmed : gap)
+    : 0n;
+  let allocationWeights = weightSum > 0n ? rawWeights : items.map(() => 1n);
+  if (deduction > 0n) {
+    const subordinated = items.map((item) => item.nature === "subordinated");
+    if (subordinated.some(Boolean) && subordinated.some((isSubordinated) => !isSubordinated)) {
+      const subWeights = rawWeights.map((weight, index) => subordinated[index] ? weight : 0n);
+      const subSum = subWeights.reduce((sum, weight) => sum + weight, 0n);
+      const actualDeduction = deduction <= subSum ? deduction : subSum;
+      const deductions = allocateProRataScaled(actualDeduction, subWeights);
+      const remainingWeights = rawWeights.map((weight, index) => weight - deductions[index]!);
+      if (remainingWeights.some((weight) => weight > 0n)) {
+        allocationWeights = remainingWeights;
+      }
+    }
+  }
+  const allocated = allocateProRataScaled(confirmedTotal, allocationWeights);
   let unsecuredWeight = 0n;
-  for (const item of nonSubordinated) {
-    if (remaining <= 0n) break;
-    const allocated = item.amount <= remaining ? item.amount : remaining;
-    remaining -= allocated;
-    if (item.nature === "ordinary") unsecuredWeight += allocated;
+  for (let i = 0; i < items.length; i++) {
+    const nature = items[i]!.nature ?? "ordinary";
+    if (nature === "ordinary") unsecuredWeight += allocated[i]!;
   }
   return {
     approved: true,
