@@ -10,7 +10,6 @@ const DELIVERY_TIMEOUTS = {
   "allowance-sync": 30_000,
   "current-snapshot": 20_000,
   "content-session": 12_000,
-  "content-catalog-scan": 20_000,
   "content-catalog-targets": 60_000,
   "content-projection": 60_000,
   "system-session": 12_000,

@@ -4,9 +4,8 @@ import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { AiAllowancePlanCycleSynchronizer } from "../ai-allowance/plan-cycle";
 import { getContentProjectionSession } from "../content/reader-session";
-import { fetchContentReaderTarget, writeContentReaderProjection } from "../content/reader-projection";
+import { fetchContentReaderCatalogTargets, writeContentReaderProjection } from "../content/reader-projection";
 import { planContentReaderExchange } from "../content/reader-exchange";
-import { CONTENT_CATALOG_SCAN_QUERY } from "../content/search-exchange";
 import { env } from "../env";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import type { ContentProjectionClient } from "../content/reader-session";
@@ -73,31 +72,25 @@ export function createProTrialDelivery(deps: {
       return result;
     });
     const content = await stage("content-session", getContent);
-    const catalog = await stage("content-catalog-scan", async signal => {
-      const listing = rows(await trialStageQuery(content, signal).query(CONTENT_CATALOG_SCAN_QUERY));
-      if (listing.length > 5000) throw new Error("trial-content-catalog-too-large");
-      return listing;
-    });
     const plans = await stage("content-catalog-targets", async signal => {
-      const projection = trialStageQuery(content, signal);
       const nowSeconds = Math.floor(Date.now() / 1000);
+      const collections = snapshot.collections.map(c => c.key);
+      const targets = await fetchContentReaderCatalogTargets(trialStageQuery(content, signal), collections);
       const matched = new Set<string>();
       const plannedWrites = [];
-      for (const row of catalog) {
-        if (typeof row.public_id !== "string") throw new Error("trial-content-pointer-missing");
-        const target = await fetchContentReaderTarget(projection, row.public_id);
-        const planned = planContentReaderExchange({ body: { contentPublicId: row.public_id }, subject: input.subject,
+      for (const { publicId, target } of targets) {
+        const planned = planContentReaderExchange({ body: { contentPublicId: publicId }, subject: input.subject,
           workspaceDb: input.dbName, workspaceActive: true, membership: "active", activeSubjects: [input.subject],
           nowSeconds, subjectExpiresAtSeconds: nowSeconds + 900, subjectIsContentReader: false,
           database: env.CONTENT_DATABASE, namespace: env.SURREAL_NS,
           entitlement: { revision: snapshot.revision, digest: snapshot.digest, resolverVersion: snapshot.resolverVersion,
-            effectiveUntilSeconds: Math.floor(Date.parse(trial.endsAt) / 1000), collections: snapshot.collections.map(c => c.key),
+            effectiveUntilSeconds: Math.floor(Date.parse(trial.endsAt) / 1000), collections,
             contentActions: snapshot.actions, aiActions: snapshot.aiActions }, content: target,
         });
         if (planned.ok && ["search", "read", "cite"].every(a => planned.plan.write.gateActions.includes(a))
           && planned.plan.write.gateAiActions.includes("research")) {
           plannedWrites.push(planned.plan);
-          for (const key of target?.collectionKeys ?? []) matched.add(key);
+          for (const key of target.collectionKeys) matched.add(key);
         }
       }
       if (!snapshot.collections.every(c => matched.has(c.key))) throw new Error("trial-content-license-not-ready");

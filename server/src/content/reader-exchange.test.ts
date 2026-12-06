@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { exchangeContentReader, planContentReaderExchange, type ContentReaderEntitlement, type ContentReaderTarget } from "./reader-exchange";
+import { fetchContentReaderCatalogTargets, fetchContentReaderTarget } from "./reader-projection";
 
 const NOW = 1_780_000_000;
 
@@ -41,6 +42,55 @@ const base = {
 };
 
 describe("content reader exchange plan", () => {
+  test("batching a sparse catalog preserves ordered search and trial plans with one target query", async () => {
+    const collections = new Map([
+      [2, ["core", "premium"]], [4, ["premium"]], [6, ["core"]], [7, ["core"]], [1799, ["core"]],
+    ]);
+    const catalog = Array.from({ length: 1828 }, (_, index) => {
+      const actions = index === 6 ? ["browse", "search"] : ["browse", "search", "read", "cite", "research"];
+      const license = { id: "source_license_revision:l", allowed_actions: actions,
+        effective_from: new Date(1000 * (NOW - 100)).toISOString(),
+        effective_until: new Date(1000 * (NOW + (index === 7 ? -1 : 600))).toISOString() };
+      return { public_id: `law-${index}`, version: `content_version:v${index}`, item: `content_item:i${index}`,
+        publication_status: "published", source_status: "active", collections: collections.get(index) ?? [],
+        latest_license: license };
+    });
+    const targetsById = new Map(catalog.map(row => [row.public_id, row]));
+    let oldQueries = 0;
+    const oldDb = { async query(_sql: string, vars?: Record<string, unknown>) {
+      oldQueries++;
+      const row = targetsById.get(String(vars?.pid))!;
+      return [undefined, { ...row, license: row.latest_license.id, license_actions: row.latest_license.allowed_actions,
+        license_from: row.latest_license.effective_from, license_until: row.latest_license.effective_until }];
+    } };
+    let batchQueries = 0;
+    const batchDb = { async query(_sql: string, vars?: Record<string, unknown>) {
+      batchQueries++;
+      const authorized = vars?.collections as string[];
+      return [undefined, undefined, catalog.filter(row => row.collections.some(key => authorized.includes(key)))];
+    } };
+    const plan = (publicId: string, target: ContentReaderTarget | null) => planContentReaderExchange({
+      ...base, entitlement: { ...entitlement, contentActions: ["browse", "search", "read", "cite"], aiActions: ["research"] },
+      body: { contentPublicId: publicId }, content: target,
+    });
+    const old = [];
+    for (const row of catalog) old.push(plan(row.public_id, await fetchContentReaderTarget(oldDb, row.public_id)));
+    const targets = await fetchContentReaderCatalogTargets(batchDb, entitlement.collections);
+    const batched = targets.map(({ publicId, target }) => plan(publicId, target));
+    const searchPlans = (results: typeof old) => results.flatMap(result =>
+      result.ok && result.plan.write.gateActions.includes("search") ? [result.plan] : []);
+    const trialPlans = (results: typeof old) => searchPlans(results).filter(({ write }) =>
+      ["read", "cite"].every(action => write.gateActions.includes(action)) && write.gateAiActions.includes("research"));
+
+    expect(old[0]).toEqual({ ok: false, error: "collection_denied" });
+    expect(searchPlans(batched)).toEqual(searchPlans(old));
+    expect(trialPlans(batched)).toEqual(trialPlans(old));
+    expect(searchPlans(batched).map(({ write }) => write.versionId)).toEqual(["content_version:v2", "content_version:v6", "content_version:v1799"]);
+    expect(trialPlans(batched).map(({ write }) => write.versionId)).toEqual(["content_version:v2", "content_version:v1799"]);
+    expect(oldQueries).toBe(1828);
+    expect(batchQueries).toBe(1);
+  });
+
   test("caps the lease at 900 seconds and keeps every active subject", () => {
     const planned = planContentReaderExchange({ ...base, body: { contentPublicId: "law-1" } });
     expect(planned.ok).toBe(true);
