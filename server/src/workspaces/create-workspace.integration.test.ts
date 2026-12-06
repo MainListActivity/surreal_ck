@@ -3,7 +3,7 @@ import { SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
 import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -14,6 +14,8 @@ import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import { env, overrideEnv } from "../env";
+import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
+import { fetchContentReaderCatalogTargets, fetchContentReaderTarget } from "../content/reader-projection";
 import {
   createWorkspaceCreator,
   type CreateWorkspaceSessionFactory,
@@ -278,7 +280,8 @@ describe("workspace provisioning against local SurrealDB", () => {
     const resource = await systemDb.query("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
     const published = await products.publishRevision({ subject: "test-operator", capabilities: ["subscription.manage"] }, {
       planKey: "trial_fixture", displayName: "合成 Pro 试用，不可售", revision: 1, resourceTemplateId: String((resource as unknown[][])[0]![0]),
-      collections: [{ key: "trial_synthetic", label: "不可售合成资料" }], actions: ["browse", "search", "read", "cite"], aiActions: ["research"],
+      collections: [{ key: "lca06_open", label: "开放合成集" }, { key: "lca06_readonly", label: "无内容合成集" }],
+      actions: ["browse", "search", "read", "cite"], aiActions: ["research"],
       features: [{ key: "ai_cycle_allowance", enabled: true, limit: 10 }], reason: "local fixture only", idempotencyKey: "local-trial-product-1",
     });
     await systemDb.query(`CREATE billing_account:positive CONTENT { account_key: "positive", name: "Synthetic positive", kind: "personal", status: "active" };
@@ -290,19 +293,50 @@ describe("workspace provisioning against local SurrealDB", () => {
     const store = new SurrealTrialStore(async () => systemDb);
     const preview = await store.offer("trial-owner", "positive");
     expect(preview.allowance).toBe(10);
-    // Content-side local surrogate: metadata/gate writes only, not a production RECORD-identity proof.
     await systemDb.query("DEFINE DATABASE IF NOT EXISTS trial_content_fixture;");
     await getDbSession("trial_content_fixture");
     const content = sessions.get("trial_content_fixture")!;
-    await content.query(`CREATE content_source:synthetic CONTENT { status: "active" };
-      CREATE content_item:synthetic CONTENT { publication_status: "published", current_version: content_version:synthetic };
-      CREATE content_version:synthetic CONTENT { item: content_item:synthetic, source: content_source:synthetic, public_id: "local-synthetic-v1" };
-      CREATE source_license_revision:synthetic CONTENT { source: content_source:synthetic, revision: 1, allowed_actions: ["browse", "search", "read", "cite", "research"], effective_from: $from, effective_until: $until };
-      CREATE content_collection_binding:synthetic CONTENT { item: content_item:synthetic, collections: ["trial_synthetic"] };
-      CREATE content_publication_projection:synthetic CONTENT { item: content_item:synthetic, version: content_version:synthetic };`, { from: new DateTime(new Date(Date.now() - 60000)), until: new DateTime(new Date(Date.now() + 10 * 86400000)) });
+    for (const script of await loadPlatformContentScripts()) await content.query(script.sql);
+    const pass = crypto.randomUUID();
+    await content.query(`CREATE content_source:synthetic SET status="active", source_key="synthetic", label="fixture", jurisdiction="CN",
+        base_url="https://example.invalid", allowed_actions=["publish"];
+      CREATE content_projection_identity:server SET active = true;
+      CREATE content_projection_credential:server SET secret_hash = crypto::argon2::generate($pass);
+      CREATE source_license_revision:synthetic SET source=content_source:synthetic, revision=1, license_kind="fixture",
+        allowed_actions=["browse", "search", "read", "cite", "research"],
+        effective_from=$from, effective_until=$until, created_by_subject="fixture";
+      FOR $row IN $items {
+        LET $item = type::record("content_item", $row.key);
+        LET $version = type::record("content_version", $row.key);
+        CREATE $item SET public_id=$row.key, kind="legislation", publication_status="published", current_version=$version;
+        CREATE $version SET public_id=$row.key, item=$item, revision=1,
+          source=content_source:synthetic, source_url="https://example.invalid", fetched_at=time::now(),
+          published_on="2026-01-01", title="合成资料", body_text="合成正文", body_sha256=$row.key,
+          source_form="full_text", evidence=[], field_issues=[], processing={}, content_kind_payload={}, created_by_subject="fixture";
+        CREATE content_collection_binding SET item=$item, collections=$row.collections;
+        IF $row.projected {
+          CREATE content_publication_projection SET item=$item, version=$version,
+            searchable_text="合成资料", indexed_at=time::now(), publication_revision=1;
+        };
+      };`, { pass, from: new DateTime(new Date(Date.now() - 60000)), until: new DateTime(new Date(Date.now() + 10 * 86400000)),
+      items: Array.from({ length: 18 }, (_, i) => ({ key: `synthetic_${i}`, projected: i < 9,
+        collections: i < 9 ? ["lca06_open"] : [["qa_lca11_gap", "qa_denied_coll", "qa_lca04_fixture", "lca03_acceptance"][(i - 9) % 4]!] })) });
+    const projection = new Surreal();
+    sessions.set("trial_content_projection_fixture", projection);
+    await projection.connect(`${endpoint}/rpc`, { namespace, database: "trial_content_fixture" });
+    await projection.signin({ namespace, database: "trial_content_fixture", access: "content_projection_sync", variables: { pass } });
+    const requestedCollections = ["lca06_open", "lca06_readonly"];
+    const rootTargets = await fetchContentReaderCatalogTargets(content, requestedCollections);
+    const restrictedTargets = await fetchContentReaderCatalogTargets(projection, requestedCollections);
+    expect(rootTargets.targets).toHaveLength(9);
+    expect(restrictedTargets).toEqual(rootTargets);
+    expect(restrictedTargets.publishedCollectionKeys).toEqual(["lca06_open"]);
+    expect(restrictedTargets.targets.find(row => row.publicId === "synthetic_0")?.target)
+      .toEqual(await fetchContentReaderTarget(projection, "synthetic_0"));
+    expect([...new Set(restrictedTargets.targets.flatMap(row => row.target.collectionKeys))]).toEqual(["lca06_open"]);
     let unavailable = true;
     const deliver = createProTrialDelivery({ session: getDbSession,
-      content: async () => { if (unavailable) throw new Error("controlled content outage"); return content; },
+      content: async () => { if (unavailable) throw new Error("controlled content outage"); return projection; },
     });
     const creator = createWorkspaceCreator({ getDbSession, namespace, generateId: () => "positive001",
       nativeQuotaClient: new SurrealNativeQuotaClient(systemDb), loadTemplatePackScripts: async () => [],
@@ -317,7 +351,23 @@ describe("workspace provisioning against local SurrealDB", () => {
     const before = await workspaceDb.query<unknown[][]>("SELECT total, available FROM ai_allowance_bucket; SELECT id FROM ai_ledger_entry WHERE kind = 'grant';");
     expect(before[0]?.[0]).toMatchObject({ total: 10, available: 10 }); expect(before[1]).toHaveLength(1);
     unavailable = false;
-    const active = await service.start(input);
+    const timing = spyOn(console, "info");
+    await content.query(`UPDATE content_collection_binding SET collections += "lca06_readonly" WHERE item = content_item:synthetic_9;`);
+    let active: Awaited<ReturnType<typeof service.start>>;
+    try {
+      await expect(service.start(input)).rejects.toMatchObject({ status: 503, code: "trial-delivery-content-catalog-targets-failed" });
+      expect(timing).toHaveBeenCalledWith("[pro-trial] delivery stage ended", expect.objectContaining({
+        stage: "content-catalog-targets", outcome: "failed",
+        cause: { name: "Error", message: "trial-content-license-not-ready" },
+      }));
+      await content.query(`UPDATE content_item:synthetic_9 SET publication_status = "unpublished";`);
+      active = await service.start(input);
+      expect(timing).toHaveBeenCalledWith("[pro-trial] empty content collections", expect.objectContaining({
+        collectionKeys: ["lca06_readonly"],
+      }));
+    } finally {
+      timing.mockRestore();
+    }
     expect(active.state).toBe("active");
     expect(await service.start(input)).toEqual(active);
     const after = await workspaceDb.query<unknown[][]>("SELECT total, available FROM ai_allowance_bucket; SELECT id FROM ai_ledger_entry WHERE kind = 'grant';");
