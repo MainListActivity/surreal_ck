@@ -23,6 +23,8 @@ export const PUBLIC_LIMIT_SECONDS = 60;
 export function publicEntry(path: string) {
   const claims = /^\/api\/claims-portal\/([^/]+)\/([^/]+)\//u.exec(path);
   if (claims) return { area: "claims", target: claims[2] ?? "" } as const;
+  const observer = /^\/api\/observer-portal\/([^/]+)\/(session|snapshot)$/u.exec(path);
+  if (observer) return { area: "observer", target: observer[1] ?? "" } as const;
   const announcements = /^\/api\/public\/announcements\/([^/]+)$/u.exec(path);
   if (announcements) return { area: "announcements", target: announcements[1] ?? "" } as const;
   if (path.startsWith("/api/meeting/roster/")) return { area: "roster", target: path } as const;
