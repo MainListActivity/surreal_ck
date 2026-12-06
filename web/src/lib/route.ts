@@ -11,6 +11,7 @@ import { upgradeId } from "@surreal-ck/shared/delivery-upgrade";
  * - `/auth/callback`                               → callback
  * - `/ops`                                         → 平台配额运营台
  * - `/billing/:accountKey/quota`                   → 计费账户配额
+ * - `/billing/claim`                               → 托管版直购认领指引
  * - `/w/:slug`                                     → workspace（首页 shell）
  * - `/w/:slug/{docs|templates|dashboard|office|meeting|case|admin|admin-console|billing|settings|trash}` → workspace 子页面
  * - `/w/:slug/wb/:workbookId`                      → editor（默认 sheet）
@@ -49,6 +50,7 @@ export type Route =
   | { kind: "observer-portal"; slug: string }
   | { kind: "ops" }
   | { kind: "billing-quota"; accountKey: string }
+  | { kind: "billing-claim" }
   | { kind: "delivery"; orderId: string }
   | { kind: "upgrade-probe"; upgradeId: string }
   | { kind: "workspace"; slug: string; page: WorkspacePage }
@@ -80,6 +82,9 @@ export function parseRoute(pathname: string): Route {
   if (pathname === "/discover") return { kind: "discover" };
 
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0] === "billing" && segments[1] === "claim" && segments.length === 2) {
+    return { kind: "billing-claim" };
+  }
   if (segments[0] === "observer" && segments[1] && segments.length === 2) {
     try {
       return { kind: "observer-portal", slug: decodeURIComponent(segments[1]) };

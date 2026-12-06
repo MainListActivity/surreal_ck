@@ -6,7 +6,7 @@ import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { env, type ServerEnv } from "../env";
-import { sendOpsAlert } from "../ops-alert/ops-alert";
+import { sendCompanyOpsAlert, sendOpsAlert } from "../ops-alert/ops-alert";
 import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
 import { paddleHostedEnvironment, paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
@@ -159,12 +159,66 @@ export function parsePaddleEvent(input: unknown): PaddleEvent | null {
 }
 
 type LiveReview = { purchaseId: string; reason: PaddleLiveReviewReason; eventId: string };
+type PendingClaimPayment = {
+  environment: PaddleEnvironment;
+  subscriptionId?: string;
+  transactionId: string;
+  customerId: string;
+  currency: string;
+  amountMinor: string;
+};
 const initialTransactionId = z.string().regex(/^txn_[a-z0-9]+$/u);
+
+async function markPendingClaimAlert(
+  db: Pick<SurrealSession, "query">,
+  billing: RecordId,
+  environment: PaddleEnvironment,
+  signal?: AbortSignal,
+): Promise<PendingClaimPayment | undefined> {
+  // 两条并发 webhook 各自提交后才读两份证据，避免在入账快照中互相看不到。
+  const results = await db.query<(PendingClaimPayment | undefined)[]>(`
+    BEGIN TRANSACTION;
+    LET $pending = SELECT subscription_id, customer_id FROM ONLY $billing
+      WHERE quota_state = "pending_claim" AND quota_claim = NONE AND pending_claim_alerted_at = NONE
+      AND status IN ["active", "completed"];
+    LET $payment = IF $pending != NONE AND $pending.customer_id != NONE {
+      IF $pending.subscription_id != NONE {
+        SELECT transaction_id, currency, totals, occurred_at FROM ONLY billing_transaction
+          WHERE environment = $environment AND subscription_id = $pending.subscription_id
+            AND customer_id = $pending.customer_id AND status = "completed"
+          ORDER BY occurred_at, transaction_id LIMIT 1;
+      } ELSE {
+        SELECT transaction_id, currency, totals FROM ONLY $billing WHERE status = "completed";
+      };
+    };
+    LET $amount = $payment.totals.grand_total ?? $payment.totals.total;
+    LET $detail = IF $payment != NONE AND type::is_string($amount) AND string::matches($amount, '^[0-9]+$')
+      AND $payment.currency != NONE {
+      UPDATE $billing SET pending_claim_alerted_at = time::now() RETURN NONE;
+      {
+        environment: $environment, subscriptionId: $pending.subscription_id,
+        transactionId: $payment.transaction_id, customerId: $pending.customer_id,
+        currency: $payment.currency, amountMinor: $amount
+      };
+    };
+    RETURN $detail;
+    COMMIT TRANSACTION; /* redact */
+  `, { billing, environment })
+    .signal(signal)
+    .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
+    .collect();
+  return results.find(detail => detail?.transactionId);
+}
 
 export function createPaddleEventStore(
   getDb: () => Promise<Pick<SurrealSession, "query">> = () => getRootDatabaseSession("_system"),
-  { liveAutoProvision = env.PADDLE_LIVE_AUTO_PROVISION, alert = sendOpsAlert }:
-  { liveAutoProvision?: ServerEnv["PADDLE_LIVE_AUTO_PROVISION"]; alert?: typeof sendOpsAlert } = {},
+  {
+    liveAutoProvision = env.PADDLE_LIVE_AUTO_PROVISION, alert = sendOpsAlert, alertPendingClaim = sendCompanyOpsAlert,
+  }: {
+    liveAutoProvision?: ServerEnv["PADDLE_LIVE_AUTO_PROVISION"];
+    alert?: typeof sendOpsAlert;
+    alertPendingClaim?: typeof sendCompanyOpsAlert;
+  } = {},
 ) {
   return async (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => {
     const { event, state } = paddleEvent;
@@ -188,10 +242,15 @@ export function createPaddleEventStore(
     const liveSubscription = live && projectsSubscription ? checkPaddleLivePrice(event.data, "subscription", tokenId !== undefined) : undefined;
     const initialId = live && event.event_type === "subscription.created" ? initialTransactionId.safeParse(event.data.transaction_id).data : undefined;
     const liveCheckout = initialId ? new RecordId("paddle_live_subscription_payment", initialId) : undefined;
-    const liveCompleted = live && event.event_type === "transaction.completed" && data?.status === "completed";
+    const completed = event.event_type === "transaction.completed" && data?.status === "completed";
+    const liveCompleted = live && completed;
     const oneTime = event.data.subscription_id === null;
     const livePayment = liveCompleted ? checkPaddleLivePrice(event.data, oneTime ? "annual_payment" : "recurring_payment", tokenId !== undefined) : undefined;
     const annual = hostedEnvironment ? hostedAnnualSnapshot(paddleEvent, livePayment?.candidate) : undefined;
+    const paidSubscriptionId = hostedEnvironment && completed ? data?.subscription_id : undefined;
+    const pendingClaimBilling = paidSubscriptionId
+      ? new RecordId("billing_subscription", [environment, paidSubscriptionId])
+      : projectsSubscription || annual ? stateId : undefined;
     const liveProof = livePayment && {
       event_id: event.event_id,
       occurred_at: event.occurred_at,
@@ -242,7 +301,8 @@ export function createPaddleEventStore(
           };
           LET $billing = { billing_country: $stateId.billing_country ?? $billingCountry ?? $inherited };
           IF $projectsSubscription {
-            LET $previous = SELECT quota_claim, quota_state, auto_review_reason, live_initial_payment FROM ONLY $stateId;
+            LET $previous = SELECT quota_claim, quota_state, auto_review_reason, live_initial_payment,
+              pending_claim_alerted_at FROM ONLY $stateId;
             LET $advanced = (UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), $previous ?? {})
               WHERE occurred_at < $event.occurred_at RETURN VALUE id);
             LET $linked = $liveCheckout != NONE AND $previous.live_initial_payment = NONE;
@@ -273,7 +333,8 @@ export function createPaddleEventStore(
             -- 停用时只更新通用账单列，保留已经写入的认领及复核记录。
             LET $projection = SELECT latest_event_id, hosted_candidate, hosted_price_code, seat_quantity,
               current_period_start, current_period_end, scheduled_end_at, quota_claim, quota_state,
-              auto_review_reason, live_initial_payment, live_catalog_issue, live_price_id FROM ONLY $stateId;
+              auto_review_reason, live_initial_payment, live_catalog_issue, live_price_id,
+              pending_claim_alerted_at FROM ONLY $stateId;
             UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), $projection ?? {})
               WHERE occurred_at < $event.occurred_at RETURN NONE;
             NONE;
@@ -326,6 +387,15 @@ export function createPaddleEventStore(
         severity: "warning",
         title: "Paddle 正式环境自动开通需要人工复核",
         detail: review,
+      });
+    }
+    const pendingClaim = pendingClaimBilling && await markPendingClaimAlert(db, pendingClaimBilling, environment, signal);
+    if (pendingClaim) {
+      void alertPendingClaim({
+        key: `paddle-pending-claim:${environment}:${pendingClaim.subscriptionId ?? pendingClaim.transactionId}`,
+        severity: "info",
+        title: "Paddle 付款待认领",
+        detail: pendingClaim,
       });
     }
     return { billingCountryQueued: lookupAt !== undefined };

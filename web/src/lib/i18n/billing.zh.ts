@@ -30,6 +30,15 @@ export const billingZh = {
   currency: "币种",
   tax: "税额",
   updatedAt: "更新时间",
+  claim: {
+    title: "认领托管版付款",
+    home: "进入工作区",
+    instructions: "请打开右下角的「吉吉客服」，发送以下信息，申请将已完成的付款绑定到你的工作区。",
+    receipt: "Paddle 收据上的交易编号。",
+    email: "用于付款和登录的邮箱。",
+    workspace: "你担任管理员的目标工作区名称或链接。如果还没有工作区，请在消息中说明。",
+    eta: "资料齐全后，预计 1 个工作日内回复。运营核实付款和工作区权限后会完成认领。",
+  },
   plans: {
     team_usd_monthly: "Team（月付）",
     team_usd_annual: "Team（年付）",

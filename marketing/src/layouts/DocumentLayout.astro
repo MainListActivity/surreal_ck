@@ -2,13 +2,13 @@
 import BaseLayout from "./BaseLayout.astro";
 import type { Alternates, Locale } from "../i18n/locales";
 import { ENGLISH_HOME_READY } from "../edge/routing";
-interface Props { title: string; locale: Locale; alternates?: Alternates; description?: string }
-const { title, locale, alternates, description } = Astro.props;
+interface Props { title: string; locale: Locale; alternates?: Alternates; description?: string; noindex?: boolean }
+const { title, locale, alternates, description, noindex = false } = Astro.props;
 const home = locale === "zh"
   ? { label: "返回官网", href: "/zh/", brand: "吉吉 Workspace", separator: "｜" }
   : { label: "Back to home", href: "/", brand: "Jiji Workspace", separator: " · " };
 ---
-<BaseLayout title={`${title}${home.separator}${home.brand}`} locale={locale} alternates={alternates} description={description} noindex={locale === "en" && !ENGLISH_HOME_READY}>
+<BaseLayout title={`${title}${home.separator}${home.brand}`} locale={locale} alternates={alternates} description={description} noindex={noindex || (locale === "en" && !ENGLISH_HOME_READY)}>
   <main>
     <nav aria-label={home.label}><a href={home.href}>{home.brand}</a></nav>
     <h1>{title}</h1>
