@@ -1,31 +1,76 @@
+import { withDeadline } from "./operation-deadline";
+
 export type RootDatabaseSession = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
   closeSession(): Promise<unknown>;
 };
 
 export type RootSessionSource<TSession extends RootDatabaseSession = RootDatabaseSession> = {
-  newSession(): Promise<TSession>;
+  newSession(signal?: AbortSignal): Promise<TSession>;
 };
 
 type RootSessionGetter<TSession> = (database: string, namespace: string) => Promise<TSession>;
 
+const DEFAULT_OPEN_TIMEOUT_MS = 10_000;
+const DEFAULT_CLOSE_TIMEOUT_MS = 1_000;
+type SessionTimeouts = { openTimeoutMs?: number; closeTimeoutMs?: number };
+
+export class RootSessionOpenTimeout extends Error {
+  constructor() {
+    super("root database session opening timed out");
+  }
+}
+
+function closeSession(session: RootDatabaseSession, options: SessionTimeouts) {
+  return withDeadline(options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
+    new Error("root database session closing timed out"), () => session.closeSession()).catch(() => undefined);
+}
+
+function openSession<TSession extends RootDatabaseSession>(
+  source: RootSessionSource<TSession>, database: string, namespace: string, options: SessionTimeouts,
+) {
+  return withDeadline(options.openTimeoutMs ?? DEFAULT_OPEN_TIMEOUT_MS, new RootSessionOpenTimeout(), async signal => {
+    const session = await source.newSession(signal);
+    let closedOnAbort = false;
+    const close = () => {
+      closedOnAbort = true;
+      void closeSession(session, options);
+    };
+    signal.addEventListener("abort", close, { once: true });
+    try {
+      signal.throwIfAborted();
+      await session.use({ namespace, database });
+      signal.throwIfAborted();
+      return session;
+    } catch (error) {
+      if (signal.aborted) {
+        if (!closedOnAbort) close();
+      } else {
+        await closeSession(session, options);
+      }
+      throw error;
+    } finally {
+      signal.removeEventListener("abort", close);
+    }
+  });
+}
+
 export async function withScopedRootSessions<TSession extends RootDatabaseSession, TResult>(
   source: RootSessionSource<TSession>,
   run: (get: RootSessionGetter<TSession>) => Promise<TResult>,
+  options: SessionTimeouts = {},
 ): Promise<TResult> {
   const sessions: Promise<TSession>[] = [];
   try {
     return await run(async (database, namespace) => {
-      const opening = source.newSession();
+      const opening = openSession(source, database, namespace, options);
       sessions.push(opening);
-      const session = await opening;
-      await session.use({ namespace, database });
-      return session;
+      return opening;
     });
   } finally {
     await Promise.allSettled(sessions.map(async (opening) => {
       const session = await opening;
-      await session.closeSession();
+      await closeSession(session, options);
     }));
   }
 }
@@ -36,7 +81,7 @@ export type RootSessionPool<TSession extends RootDatabaseSession = RootDatabaseS
   size(): number;
 };
 
-export type RootSessionPoolOptions = {
+export type RootSessionPoolOptions = SessionTimeouts & {
   maxSessions?: number;
 };
 
@@ -53,19 +98,14 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
   const maxSessions = options.maxSessions ?? DEFAULT_MAX_SESSIONS;
   const sessions = new Map<string, Promise<TSession>>();
 
-  async function evictIfNeeded(): Promise<void> {
+  function evictIfNeeded(): void {
     while (sessions.size > maxSessions) {
       const oldest = sessions.entries().next().value;
       if (!oldest) return;
 
       const [key, sessionPromise] = oldest;
       sessions.delete(key);
-      try {
-        const session = await sessionPromise;
-        await session.closeSession();
-      } catch {
-        // Eviction must not fail the request that made room in the pool.
-      }
+      void sessionPromise.then(session => closeSession(session, options), () => undefined);
     }
   }
 
@@ -79,21 +119,12 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
         return existing;
       }
 
-      const creating = (async () => {
-        const session = await source.newSession();
-        try {
-          await session.use({ namespace, database });
-          return session;
-        } catch (error) {
-          await session.closeSession().catch(() => undefined);
-          throw error;
-        }
-      })();
+      const creating = openSession(source, database, namespace, options);
 
       sessions.set(key, creating);
       try {
         const session = await creating;
-        await evictIfNeeded();
+        evictIfNeeded();
         return session;
       } catch (error) {
         if (sessions.get(key) === creating) {
@@ -110,7 +141,7 @@ export function createRootSessionPool<TSession extends RootDatabaseSession>(
         pending.map(async (sessionPromise) => {
           try {
             const session = await sessionPromise;
-            await session.closeSession();
+            await closeSession(session, options);
           } catch {
             // Closing is best-effort during shutdown.
           }
