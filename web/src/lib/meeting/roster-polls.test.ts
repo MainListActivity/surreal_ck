@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold } from "@surreal-ck/shared/roster-meeting-voting";
+import { SECURED_ONLY_INELIGIBLE_REASON } from "@surreal-ck/shared/roster-polls";
+import { meetingEn } from "../i18n/meeting.en";
 import type { SurrealConn } from "../surreal";
 import {
   buildRosterBallotsCsv, buildRosterStatementsCsv, canCastRosterBallot, readRosterVotingSource, writeRosterVotingSettings,
@@ -196,4 +198,15 @@ test("逐票明细 CSV 在和解/分配方案中为无表决权有担保债权�
   );
   expect(csv).toContain("企业甲,赞成,102500,");
   expect(csv).toContain("担保银行,赞成（无表决权（第 59 条第 3 款），不计入）,0,");
+});
+
+test("英文逐票明细只翻译无表决权标注，保留原选项及有效权重", () => {
+  const csv = buildRosterBallotsCsv([{
+    subject: "bank", name: "担保银行", option: "approve", label: "赞成", weight: "1000",
+    at: "2026-12-06T02:00:00Z", version: "v1", revision: 1, receiptNo: "R-1",
+  }], meetingEn.rosterExports, {
+    bank: { counted: false, effectiveWeight: 0, ineligibleReason: SECURED_ONLY_INELIGIBLE_REASON },
+  });
+  expect(csv).toContain("担保银行,赞成 (No voting rights (Art. 59(3)); not counted),0,");
+  expect(csv).not.toContain(SECURED_ONLY_INELIGIBLE_REASON);
 });
