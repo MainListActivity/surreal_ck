@@ -119,6 +119,8 @@ describe("_system native quota control-plane schema", () => {
       63,
 
       64,
+      // 065：方案和内容集合的可选英文显示名。
+      65,
     ]);
   });
 
