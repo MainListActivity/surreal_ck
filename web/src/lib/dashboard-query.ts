@@ -1,3 +1,4 @@
+import { dashboardQueryZh } from "./i18n/dashboard.zh";
 import type {
   DashboardBuilderSpec,
   DashboardNormalizedResult,
@@ -26,29 +27,29 @@ const SAFE_IDENTIFIER = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 
 export function validateDashboardWidgetSpec(spec: DashboardBuilderSpec): void {
   if (!Array.isArray(spec.sourceTables) || spec.sourceTables.length === 0) {
-    throw new Error("至少选择一个数据表");
+    throw new Error(dashboardQueryZh.selectTable);
   }
   for (const table of spec.sourceTables) {
-    assertSafeIdentifier(table, "非法的数据表名");
+    assertSafeIdentifier(table, dashboardQueryZh.invalidTable);
   }
-  assertSafeIdentifier(spec.baseTable, "非法的数据表名");
+  assertSafeIdentifier(spec.baseTable, dashboardQueryZh.invalidTable);
   if (!spec.metric?.op) {
-    throw new Error("缺少统计指标");
+    throw new Error(dashboardQueryZh.metricMissing);
   }
   if (spec.metric.field) {
-    assertSafeIdentifier(spec.metric.field, "非法的指标字段");
+    assertSafeIdentifier(spec.metric.field, dashboardQueryZh.invalidMetricField);
   }
   if (spec.metric.op !== "count" && !spec.metric.field) {
-    throw new Error("当前统计方式需要选择字段");
+    throw new Error(dashboardQueryZh.metricNeedsField);
   }
   for (const dimension of spec.dimensions ?? []) {
-    assertSafeIdentifier(dimension.field, "非法的分组字段");
+    assertSafeIdentifier(dimension.field, dashboardQueryZh.invalidDimension);
   }
   for (const filter of spec.filters ?? []) {
-    assertSafeIdentifier(filter.field, "非法的筛选字段");
+    assertSafeIdentifier(filter.field, dashboardQueryZh.invalidFilter);
   }
   if (spec.sort) {
-    assertSafeIdentifier(spec.sort.field, "非法的排序字段");
+    assertSafeIdentifier(spec.sort.field, dashboardQueryZh.invalidSort);
   }
 }
 
@@ -125,7 +126,7 @@ export function compileDashboardWidgetQuery(
 
   if (spec.metric.op === "count_distinct") {
     const field = spec.metric.field;
-    if (!field) throw new Error("去重计数需要字段");
+    if (!field) throw new Error(dashboardQueryZh.distinctNeedsField);
     return {
       sql: `SELECT count() AS value FROM (SELECT ${field} FROM type::table($tb)${where} GROUP BY ${field}) GROUP ALL LIMIT 1`,
       bindings,
@@ -246,15 +247,15 @@ function countRows(
 
 /** 指标的中文标签；编译器 displaySpec 与 builder 自动标题共用同一份词汇。 */
 export function metricLabel(op: DashboardBuilderSpec["metric"]["op"], field?: string): string {
-  if (op === "count") return "记录数";
-  if (op === "count_distinct") return field ? `${field} 去重数` : "去重数";
-  if (op === "sum") return field ? `${field} 总和` : "总和";
+  if (op === "count") return dashboardQueryZh.records;
+  if (op === "count_distinct") return field ? `${field} ${dashboardQueryZh.distinct}` : dashboardQueryZh.distinct;
+  if (op === "sum") return field ? `${field} ${dashboardQueryZh.sum}` : dashboardQueryZh.sum;
   return field ? `${field} ${op}` : op;
 }
 
 function compileMetricExpr(metric: DashboardBuilderSpec["metric"]): string {
   if (metric.op === "count") return "count()";
-  if (!metric.field) throw new Error("当前统计方式需要选择字段");
+  if (!metric.field) throw new Error(dashboardQueryZh.metricNeedsField);
   return compileAggregate(metric.op, metric.field);
 }
 
@@ -271,7 +272,7 @@ function compileAggregate(op: DashboardBuilderSpec["metric"]["op"], field: strin
     case "count_distinct":
       return `count(array::distinct(array::group(${field})))`;
     default:
-      throw new Error(`暂不支持的指标类型: ${op}`);
+      throw new Error(dashboardQueryZh.unsupportedMetric(op));
   }
 }
 
@@ -362,8 +363,8 @@ function normalizeTableColumns(
   const columns = Array.isArray(display?.columns)
     ? display.columns.filter(isTableColumn)
     : [];
-  if (columns.length === 0) throw new Error("列表组件至少需要一个展示字段");
-  for (const column of columns) assertSafeIdentifier(column.key, "非法的列表字段");
+  if (columns.length === 0) throw new Error(dashboardQueryZh.chooseColumn);
+  for (const column of columns) assertSafeIdentifier(column.key, dashboardQueryZh.invalidColumn);
   return columns;
 }
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dashboardCatalog, dashboardDraftCopy, dashboardMetricDisplay } from "../lib/i18n/dashboard";
   import { aiCatalog, aiRuntimeMessage } from "../lib/i18n/ai";
   /**
    * AI 仪表盘草稿卡（D3-05）：渲染 dashboard-draft 暂停事件的图表草稿——
@@ -42,6 +43,7 @@
 
   void card.loadPreview();
 
+  const presentation = $derived(dashboardDraftCopy(intent, $dashboardCatalog.messages));
   const registration = $derived(getDashboardWidget(intent.draft.viewType));
   const busy = $derived(cardState.status === "saving" || cardState.status === "rejecting");
   const canSave = $derived(cardState.status === "ready" || cardState.status === "error" || busy);
@@ -49,20 +51,20 @@
 
 <div class="dashboard-draft-card" aria-label={copy.chartDraft}>
   <header>
-    <strong>{intent.title}</strong>
+    <strong>{presentation.title}</strong>
     <small>{copy.chartDraftShort}</small>
   </header>
 
-  <p class="explanation">{intent.explanation}</p>
+  <p class="explanation">{presentation.explanation}</p>
 
   {#if cardState.status === "previewing"}
     <p class="preview-loading">{copy.chartLoading}</p>
   {:else if cardState.preview && registration}
     <div class="preview">
       <registration.component
-        title={intent.title}
+        title={presentation.title}
         result={cardState.preview.result}
-        displaySpec={intent.draft.displaySpec}
+        displaySpec={dashboardMetricDisplay(intent.draft.displaySpec, intent.draft.viewType, intent.widgetSpec.metric, $dashboardCatalog)}
       />
     </div>
   {/if}
@@ -71,7 +73,7 @@
     <p class="card-error" role="alert">
       {cardState.status === "preview-error"
         ? ($aiCatalog.language === "zh" ? copy.previewError(cardState.error) : copy.previewFailed)
-        : aiRuntimeMessage(cardState.error, copy, copy.chartSaveFailed)}
+        : cardState.writeErrorCode ? $dashboardCatalog.messages.failures[cardState.writeErrorCode] : aiRuntimeMessage(cardState.error, copy, copy.chartSaveFailed)}
     </p>
   {/if}
 

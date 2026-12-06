@@ -44,7 +44,7 @@ export function createDashboardDraftIntent(input: CreateDashboardDraftInput): Da
     limit: viewType === "line" ? 24 : 12,
   };
 
-  const title = buildTitle(description, schema, metric, dimension, bucket);
+  const title = description;
   const draft: DashboardViewDraftDTO = {
     workspaceId: input.workspaceId,
     workbookId: input.workbookId,
@@ -63,7 +63,13 @@ export function createDashboardDraftIntent(input: CreateDashboardDraftInput): Da
     description,
     widgetSpec,
     draft,
-    explanation: buildExplanation(schema, metric, dimension, bucket),
+    explanation: "",
+    presentation: {
+      tableLabel: schema.label ?? schema.table,
+      metricFieldLabel: schema.fields.find(field => field.key === metric.field)?.label ?? metric.field,
+      dimensionLabel: dimension?.label,
+      trend: viewType === "line" || /趋势/.test(description),
+    },
   };
 }
 
@@ -139,49 +145,4 @@ function scoreText(haystack: string, needle: string | undefined): number {
     if (h.includes(char)) score += 1;
   }
   return score;
-}
-
-function buildTitle(
-  description: string,
-  schema: DashboardDraftSchema,
-  metric: DashboardBuilderSpec["metric"],
-  dimension: TableSchemaField | null,
-  bucket?: "day" | "week" | "month" | "year",
-): string {
-  const metricLabel = metric.field
-    ? schema.fields.find((field) => field.key === metric.field)?.label ?? metric.field
-    : "记录数";
-  if (dimension?.fieldType === "date" || bucket) {
-    return `${metricLabel}${bucketLabel(bucket)}趋势`;
-  }
-  if (/趋势/.test(description)) return `${metricLabel}趋势`;
-  const tableLabel = schema.label ?? schema.table;
-  return `${tableLabel}${metricLabel}统计`;
-}
-
-function buildExplanation(
-  schema: DashboardDraftSchema,
-  metric: DashboardBuilderSpec["metric"],
-  dimension: TableSchemaField | null,
-  bucket?: "day" | "week" | "month" | "year",
-): string {
-  const tableLabel = schema.label ?? schema.table;
-  const metricField = metric.field
-    ? schema.fields.find((field) => field.key === metric.field)?.label ?? metric.field
-    : "记录数";
-  const opLabel = metric.op === "sum" ? "求和" : metric.op === "avg" ? "求平均" : "计数";
-  if (dimension) {
-    return `基于 ${tableLabel}，按${bucketLabel(bucket) || dimension.label}对${metricField}${opLabel}。`;
-  }
-  return `基于 ${tableLabel}，对${metricField}${opLabel}。`;
-}
-
-function bucketLabel(bucket?: "day" | "week" | "month" | "year"): string {
-  switch (bucket) {
-    case "day": return "日";
-    case "week": return "周";
-    case "month": return "月";
-    case "year": return "年";
-    default: return "";
-  }
 }

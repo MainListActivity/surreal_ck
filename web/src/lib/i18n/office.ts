@@ -1,6 +1,6 @@
 import { localeTag, messageScope, type Locale } from "./locale";
 import { officeRecordPatterns, officeZh, type OfficeMessages } from "./office.zh";
-import type { OfficeActivityItem, OfficeEmployee, OfficeNotification, OfficeRiskType } from "../office-data";
+import type { OfficeActivityItem, OfficeEmployee, OfficeNotification, OfficeRiskType, OfficeTask } from "../office-data";
 
 export const officeCatalog = messageScope(
   officeZh,
@@ -88,6 +88,17 @@ export function officeNotificationBody(item: OfficeNotification, copy: OfficeMes
 export function officeResolution(text: string, copy: OfficeMessages): string {
   const action = (["answered", "rejected", "cancelled"] as const).find((key) => officeZh[key] === text);
   return action ? copy[action] : text;
+}
+
+export function officeTaskResult(task: OfficeTask, copy: OfficeMessages): string | null {
+  const status = task.resultStatus;
+  if (!status) return task.resultSummary;
+  switch (status.code) {
+    case "structure": return copy.ddlResult(copy.ddlStatus[status.status]);
+    case "request": return copy[status.action];
+    case "inspected": return copy.taskResult.inspected(status.count);
+    default: return copy.taskResult[status.code];
+  }
 }
 
 export function officeRiskValue(field: string, value: unknown, copy: OfficeMessages, language: Locale): string {

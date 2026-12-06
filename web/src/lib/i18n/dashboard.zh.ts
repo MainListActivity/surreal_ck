@@ -84,6 +84,17 @@ export const dashboardZh = {
   chooseGroupField: "请选择分组字段",
   invalidChart: "图表配置无效",
   loadError: "无法加载仪表盘",
+  draftBuckets: { day: "日", week: "周", month: "月", year: "年" },
+  draftTrend: (metric: string, bucket?: string) => `${metric}${bucket ?? ""}趋势`,
+  draftTitle: (table: string, metric: string) => `${table} · ${metric}`,
+  draftExplanation: (table: string, metric: string, group?: string) => group ? `基于 ${table}，按 ${group} 统计${metric}。` : `基于 ${table} 统计${metric}。`,
+  failures: {
+    titleConflict: "同名仪表盘页已存在，请换一个标题",
+    writeForbidden: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
+    noActivePage: "尚未选择仪表盘页",
+    pageMissing: "仪表盘页不存在或不可见",
+    targetPageMissing: "目标仪表盘页不存在或不可见，请刷新后重试。",
+  },
   actionError: "无法保存仪表盘更改",
   queryError: "无法执行查询",
   close: "关闭",
@@ -91,3 +102,21 @@ export const dashboardZh = {
 };
 
 export type DashboardMessages = typeof dashboardZh;
+
+export const dashboardQueryZh = {
+  selectTable: "至少选择一个数据表",
+  invalidTable: "非法的数据表名",
+  metricMissing: "缺少统计指标",
+  invalidMetricField: "非法的指标字段",
+  metricNeedsField: "当前统计方式需要选择字段",
+  invalidDimension: "非法的分组字段",
+  invalidFilter: "非法的筛选字段",
+  invalidSort: "非法的排序字段",
+  distinctNeedsField: "去重计数需要字段",
+  records: "记录数",
+  distinct: "去重数",
+  sum: "总和",
+  chooseColumn: "列表组件至少需要一个展示字段",
+  invalidColumn: "非法的列表字段",
+  unsupportedMetric: (op: string) => `暂不支持的指标类型: ${op}`,
+};

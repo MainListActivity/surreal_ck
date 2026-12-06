@@ -29,9 +29,9 @@ describe("顶栏协作成员（JJI-023）", () => {
     ]);
 
     expect(collaborators.map((item) => item.name)).toEqual(["李四", "王五", "张三"]);
-    expect(collaborators.find((item) => item.id === "user:1")?.role).toBe("管理员");
-    expect(collaborators.find((item) => item.id === "user:2")?.role).toBe("成员");
-    expect(collaborators.find((item) => item.id === "user:3")?.role).toBe("成员");
+    expect(collaborators.find((item) => item.id === "user:1")?.role).toBe("admin");
+    expect(collaborators.find((item) => item.id === "user:2")?.role).toBe("member");
+    expect(collaborators.find((item) => item.id === "user:3")?.role).toBe("member");
     expect(collaborators.find((item) => item.id === "user:3")?.pending).toBe(true);
     const pendingMember = collaborators.find((item) => item.id === "user:3")!;
     const adminMember = collaborators.find((item) => item.id === "user:1")!;

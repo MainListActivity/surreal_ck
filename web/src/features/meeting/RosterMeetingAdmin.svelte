@@ -282,7 +282,7 @@
 
   function exportStatementsCsv() {
     if (!meeting || !statements.length) return;
-    const csv = new Blob([buildRosterStatementsCsv(statements)], { type: "text/csv;charset=utf-8" });
+    const csv = new Blob([buildRosterStatementsCsv(statements, $meetingCatalog.messages.rosterExports)], { type: "text/csv;charset=utf-8" });
     downloadMeetingFile(csv, copy.statementsFilename(meeting.title));
   }
 

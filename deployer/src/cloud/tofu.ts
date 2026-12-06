@@ -97,11 +97,36 @@ function removesHuaweiSshRule(before: z.infer<typeof resourceState> | null, inpu
     && rule.remote_ip_prefix === input.plan?.inbound.find(row => row.from === 22)?.source);
 }
 
+function removesVolcengineSshRule(before: z.infer<typeof resourceState> | null, input: PlanCheck, marker: string) {
+  const rule = resourceState.extend({
+    security_group_id: z.string(), direction: z.literal("ingress"), protocol: z.literal("tcp"), policy: z.literal("accept"),
+    port_start: z.literal(22), port_end: z.literal(22), cidr_ip: z.string(), source_group_id: z.literal("").nullish(),
+  }).safeParse(before).data;
+  return Boolean(rule && rule.description === marker && ownsFirewall(input, rule.security_group_id)
+    && rule.cidr_ip === input.plan?.inbound.find(row => row.from === 22)?.source);
+}
+
 function removesSshRule(row: z.infer<typeof changeSchema>, input: PlanCheck, marker: string) {
   const { before, after: rawAfter } = row.change;
   const after = resourceState.safeParse(rawAfter).data;
   const source = input.plan?.inbound.find(rule => rule.from === 22)?.source;
   if (!before || !after || !source) return false;
+  if (input.cloud.provider === "oci" && row.address === "oci_core_security_list.order" && ownsFirewall(input, before.id)) {
+    const ingress = z.looseObject({ protocol: z.string(), source: z.string(), source_type: z.string(),
+      description: z.string().nullish(), tcp_options: z.array(z.looseObject({ min: z.number(), max: z.number(),
+        source_port_range: z.array(z.unknown()).nullish() })).nullish() });
+    const state = resourceState.extend({ freeform_tags: z.record(z.string(), z.string()), ingress_security_rules: z.array(ingress) });
+    const { ingress_security_rules: previous, ...remaining } = json(state, before);
+    const { ingress_security_rules: next, ...nextRemaining } = json(state, after);
+    const keep = previous.filter(rule => {
+      const [tcp] = rule.tcp_options ?? [];
+      return !(rule.protocol === "6" && rule.source === source && rule.source_type === "CIDR_BLOCK" && rule.description === marker
+        && rule.tcp_options?.length === 1 && tcp?.min === 22 && tcp.max === 22 && !tcp.source_port_range?.length);
+    });
+    return remaining.freeform_tags[ORDER_TAG] === input.order.orderId && previous.length - keep.length === 1
+      && keep.length === next.length && isDeepStrictEqual(remaining, nextRemaining)
+      && keep.every(rule => next.some(entry => isDeepStrictEqual(entry, rule)));
+  }
   if (input.cloud.provider === "digitalocean" && row.address === "digitalocean_firewall.order" && ownsFirewall(input, before.id)) {
     const inbound = z.looseObject({ protocol: z.string(), port_range: z.string(), source_addresses: z.array(z.string()) });
     const empty = z.array(z.unknown()).max(0).nullish();
@@ -158,9 +183,15 @@ export function verifyPlan(raw: unknown, input: PlanCheck, sshOpen: boolean): bo
     firewall: "digitalocean_firewall.order", network: "digitalocean_vpc.order", disk: "digitalocean_volume.order",
     bucket: "digitalocean_spaces_bucket.backup", tag: "digitalocean_tag.order",
   } as Partial<Record<InventoryItem["kind"], string>>;
-  const matchesState = (item: InventoryItem) => managed.some(row => row.change.before?.id.toLowerCase() === item.id.toLowerCase()
-    && (input.cloud.provider !== "hetzner" || row.address === hetznerAddresses[item.kind])
-    && (input.cloud.provider !== "digitalocean" || row.address === digitalOceanAddresses[item.kind]));
+  const matchesState = (item: InventoryItem) => managed.some(row => {
+    const { before } = row.change;
+    if (input.cloud.provider === "oci" && item.kind === "bucket") {
+      return row.address === "oci_objectstorage_bucket.backup" && before?.name === item.id;
+    }
+    return before?.id.toLowerCase() === item.id.toLowerCase()
+      && (input.cloud.provider !== "hetzner" || row.address === hetznerAddresses[item.kind])
+      && (input.cloud.provider !== "digitalocean" || row.address === digitalOceanAddresses[item.kind]);
+  });
   const marker = ORDER_TAG + "=" + input.order.orderId;
   // 资源创建完成但尚未来得及写状态时，拦住再次创建，允许从标签清单回滚。
   if (input.discovered.some(row => row.orderTag !== input.order.orderId
@@ -181,6 +212,11 @@ export function verifyPlan(raw: unknown, input: PlanCheck, sshOpen: boolean): bo
     }
     if (!sshOpen && actions.length === 1 && actions[0] === "delete" && input.cloud.provider === "huawei"
       && row.address === "huaweicloud_networking_secgroup_rule.ssh[0]" && removesHuaweiSshRule(before, input, marker)) {
+      changed = true;
+      continue;
+    }
+    if (!sshOpen && actions.length === 1 && actions[0] === "delete" && input.cloud.provider === "volcengine"
+      && row.address === "volcengine_security_group_rule.ssh[0]" && removesVolcengineSshRule(before, input, marker)) {
       changed = true;
       continue;
     }
@@ -205,7 +241,7 @@ export function openTofu(io: CloudIO): CloudProvisioner {
     const cache = await privateDirectory(join(order.root, "provider-cache"));
     const names = cloudOrderNames(order.orderId);
     const pinsHostKey = cloud.provider === "tencent" || cloud.provider === "hetzner"
-      || cloud.provider === "huawei" || cloud.provider === "digitalocean";
+      || cloud.provider === "huawei" || cloud.provider === "digitalocean" || cloud.provider === "oci" || cloud.provider === "volcengine";
     const environment = {
       ...baseEnv(), ...account.environment, TF_INPUT: "0", TF_IN_AUTOMATION: "1", TF_CLI_CONFIG_FILE: "/dev/null",
       TF_PLUGIN_CACHE_DIR: cache, TF_VAR_state_passphrase: await order.tofuKey(),
@@ -213,6 +249,7 @@ export function openTofu(io: CloudIO): CloudProvisioner {
         order_id: order.orderId, name: names.resource, storage_name: names.azureStorage,
         account_id: account.accountId, region: cloud.region, zone: infra.zone, image: infra.image,
         instance_type: infra.instanceType, instance_size: cloud.size, disk_gb: infra.diskGb, ssh_public_key: publicKey,
+        ...(infra.architecture ? { architecture: infra.architecture } : {}),
         cloud_init: cloudInit(order.orderId, publicKey, !pinsHostKey), ssh_open: sshOpen, inbound: plan.inbound,
         admin_cidrs: plan.inbound.filter(rule => rule.from === 22).map(rule => rule.source),
       }),

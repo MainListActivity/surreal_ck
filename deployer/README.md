@@ -41,6 +41,12 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 - 华为云支持北京四与香港，使用 C7 的 4/8、8/16、16/32 规格和 GPSSD 系统盘。北京四需填写客户已备案的域名，也可改选香港。客户提供 IAM 信任委托 URN 和目标地域的项目 ID。公开配置 `huawei` 指向获准代入委托的公司 IAM 子用户。交付器为每个阶段申请一小时的 STS 临时凭证，核对受托身份、项目、可用区、镜像及 ECS 和 EIP 剩余配额。 [华为云 IAM 信任委托](https://support.huaweicloud.com/intl/en-us/bestpractice-iam5/iam_01_1270.html) · [STS 临时凭证](https://support.huaweicloud.com/intl/en-us/api-iam5/AssumeAgency.html)
 - DigitalOcean 支持纽约和法兰克福，采用 Basic S/M 和 CPU-Optimized L，单独挂载 100/200/500 GiB 块存储。交付进程使用 OpenTofu 1.11 或更新版本和 AWS CLI v2。客户在专用团队创建 Custom Scopes token 和独立的 Spaces Full Access 密钥，团队可沿用已有的地域默认 VPC。预检比对控制台清单、探测读取权限和常见的超范围访问，并核对默认 VPC、同团队的 Spaces 密钥及 Droplet 和 Reserved IP 余量。公开 API 无法枚举当前 PAT 的全部作用域，写入权限仍以客户控制台为准。 [DigitalOcean API 作用域](https://docs.digitalocean.com/reference/api/scopes/) · [VPC API](https://docs.digitalocean.com/products/networking/vpc/reference/api/vpcs/) · [Spaces 访问管理](https://docs.digitalocean.com/products/spaces/how-to/manage-access/)
 - 两家共用订单输出和 SSH 交接流程。DigitalOcean 会等防火墙报告 TCP 22 规则已移除且没有待生效的变更。回滚时以订单标签或等值描述识别归属，DigitalOcean 的 Reserved IP 还需核对绑定的本单 Droplet，Spaces 桶需通过本单团队、地域和精确名称核验。归属不明的地址、非空备份桶或归属被更改的资源会使回滚保留失败状态。交接完成后在相应控制台撤销华为云信任委托，或撤销 DigitalOcean token 和 Spaces 密钥。 [DigitalOcean 防火墙 API](https://docs.digitalocean.com/reference/api/reference/firewalls/) · [Reserved IPs API](https://docs.digitalocean.com/reference/api/reference/reserved-ips/) · [Spaces 限制](https://docs.digitalocean.com/products/spaces/details/limits/)
+
+### Oracle Cloud 与火山引擎（即将推出）
+
+- Oracle Cloud 支持阿什本、法兰克福和新加坡。S/M/L 分别为 4/8/16 vCPU 和 8/16/32 GiB 内存。AMD E4 Flex 对应 2/4/8 OCPU，Ampere A1 Flex 对应 4/8/16 OCPU 并绑定 arm64 发布包。客户在租户根目录下为本单创建带订单标签的专用 compartment，在默认身份域创建专用 IAM 用户、组与受限策略。向导用加密表单接收该用户的 RSA API 签名密钥。预检核对组成员与策略、compartment、可用域、Ubuntu 24.04 镜像、shape 库存及 OCPU、内存和固定公网 IPv4 余量。开放沙箱表单可使用公开配置 `"oci": true`。 [OCI 密钥签名](https://docs.oracle.com/en-us/iaas/Content/API/Concepts/signingrequests.htm) · [容量报告](https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/launchinginstance.htm) · [服务配额](https://docs.oracle.com/en-us/iaas/Content/General/service-limits/overview.htm)
+- 火山引擎支持北京和香港，使用 C3i 和 ESSD PL0。北京需填写客户已备案的域名，也可改选香港。公开配置 `volcengine` 指向公司 IAM 子用户的 TRN。客户仅提交订单角色 TRN，交付器用地域和操作白名单申请一小时的 STS 会话。预检核对会话身份、可用区库存、公共 Ubuntu 镜像、ECS 与 EIP 配额。对象存储使用目标地域的专用私有 TOS 桶。 [角色扮演](https://docs.volcengine.com/docs/iam/assume-role?lang=zh) · [配额](https://docs.volcengine.com/docs/ecs/ecs-resource-quota-management?lang=zh) · [TOS 接入地址](https://docs.volcengine.com/docs/torch-object-storage/regions-and-endpoints?lang=en)
+- 两家交接先从主机移除本单公钥，再关闭交付出口的 TCP 22 并读回防火墙配置。回滚按订单标签定位并逐个读回资源，完成前连续两次确认清单为空。回滚会保留归属已改变的资源和非空备份桶。客户按交接提示撤销 OCI API 签名密钥或火山引擎 IAM 角色。现阶段验证覆盖假云 API、假 SSH 和十家模块的 OpenTofu 格式及静态检查。
 - 报价采用内置价目，**以云账单为准**。当前验证覆盖假云接口、订单状态机、SSH 交接和 OpenTofu 格式及配置校验。真实账号的授权行为、开通和回滚需另行验收。
 
 ## 运营操作
@@ -61,7 +67,7 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
    pnpm --silent --filter deployer deliver --order ORD-001 --host app.example.com --preflight --format json
    ```
 
-   预检检查 Ubuntu 22.04 / 24.04 或 Debian 12、amd64 / arm64、Linux ≥ 5.15、至少 4 vCPU、7 GiB 可见内存、根分区 80 GiB 可用空间、时间同步及非交互 sudo。SSH 超时或断开可自动重连，命令审计仅记录步骤、尝试次数、结果和耗时。默认输出中文，也可用 `--format json` 获取机器可读报告和审计。
+   预检支持 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 和 AlmaLinux 9，架构为 x86_64 或 aarch64。Ubuntu / Debian 须使用 Linux 5.15 或更新内核，EL9 支持发行版 5.14 内核。至少须有 4 vCPU、7 GiB 可见内存、根分区 80 GiB 可用空间、时间同步及非交互 sudo。SSH 预检超时或断开可自动重连。命令审计记录步骤、尝试次数、结果和耗时。默认输出中文，`--format json` 提供机器可读报告和审计。
 
 4. 交接结束后吊销本单授权，再退出 agent shell。此操作只从目标用户的默认 `authorized_keys` 删除本单公钥，随后移除本地 agent 身份。客户侧仍需删除交付出口的 22 端口白名单。吊销时如果 SSH 断开且未收到确认，由客户用自己的通道核对该公钥状态。一小时内重跑可沿用同一订单身份，agent 退出或超时后由客户移除旧公钥，再建立新的交付会话。
 
@@ -74,6 +80,12 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 ## 自部署安装与身份交付
 
 订单已付款并确认计划后，`--install --administrator-file` 自动开通该订单在 ma_hono 的租户、客户端和首个管理员。公开 OIDC 配置可在签名发布清单之前用 `--identity-metadata` 生成。已预建的订单用 `--identity` 读取原交接文件。安装成功后通过报告中的私有文件引用交接管理员激活链接。[自部署客户 IdP 开通与交付](../docs/runbooks/self-host-idp-provisioning.md)
+
+### RHEL 9、Rocky Linux 9 与 AlmaLinux 9
+
+自带服务器使用同一份按架构签名的发布包、安装阶段和回执。EL9 安装通过 `dnf` 准备 Podman、firewalld、age 和备份工具，Compose 通过本机 rootful Podman Unix socket 工作。Rocky 和 Alma 可从发行版软件源安装 `epel-release`。RHEL 主机须先由客户启用有效的系统软件源、CodeReady Builder 和 EPEL 9。Compose 提供程序使用经指纹和 RPM 签名验证的 Docker Compose 2.40.3，Podman 负责运行容器。 [Fedora EPEL 启用说明](https://docs.fedoraproject.org/en-US/epel/getting-started/) [Docker RPM 签名说明](https://docs.docker.com/engine/install/rhel/) [Podman systemd 服务](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html)
+
+保留 SELinux enforcing。Compose 为各客户数据和配置目录使用私有 `:Z` 绑定标签。Podman socket 仅在本机供特权执行器使用。EL9 的公开应用端口登记在 firewalld 默认 zone，客户仍须核对管理网卡、云防火墙和实际服务连通性。真实主机上的 SELinux 策略、firewalld 流量、systemd 开机恢复及管理员登录须在交付时验收。 [Podman 卷标签](https://docs.podman.io/en/latest/markdown/podman-run.1.html) [离线验证范围](../docs/runbooks/delivery-dry-run.md)
 
 ## 客户维护窗口升级
 

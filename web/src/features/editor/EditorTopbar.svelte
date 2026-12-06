@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { EditorRenameOutcome } from "./lib/editor-structure.svelte";
   import { editorCatalog } from "../../lib/i18n/editor";
   import { onMount, tick } from "svelte";
   import Avatar from "../../components/Avatar.svelte";
@@ -35,7 +36,7 @@
   let editingTitle = $state(false);
   let titleDraft = $state("");
   let committingTitle = $state(false);
-  let titleError = $state<string | null>(null);
+  let titleError = $state<Extract<EditorRenameOutcome, { ok: false }> | null>(null);
   let titleInputEl = $state<HTMLInputElement | null>(null);
 
   // 只在挂载时读一次成员：写状态放在 effect 里容易造成自触发更新。
@@ -76,7 +77,7 @@
       return;
     }
     // 失败时保留待提交名称并明确报错，不静默丢弃用户输入（JJI-009）。
-    titleError = $editorCatalog.language === "zh" ? outcome.error ?? copy.renameWorkbookFailed : copy.renameWorkbookFailed;
+    titleError = outcome;
   }
 
   function handleTitleKeydown(event: KeyboardEvent) {
@@ -110,7 +111,7 @@
         sheets: editorStore.sheets,
       });
     } catch (err) {
-      globalThis.alert(copy.exportError(String(err)));
+      globalThis.alert($editorCatalog.language === "zh" ? copy.exportError(String(err)) : copy.exportFailed);
     }
   }
 
@@ -153,7 +154,7 @@
         <X size={13} />
       </button>
       {#if titleError}
-        <span class="title-error" role="alert">{titleError}</span>
+        <span class="title-error" role="alert">{$editorCatalog.language === "zh" ? titleError.error : copy[titleError.code]}</span>
       {/if}
     {:else}
       <button
@@ -224,7 +225,7 @@
   {#if collaborators.length}
     <div class="member-stack" title={copy.workspaceMembers(collaborators.length)}>
       {#each collaborators as member (member.id)}
-        <span class="member-avatar" title={collaboratorTooltip(member, copy)}>
+        <span class="member-avatar" role="img" aria-label={collaboratorTooltip(member, copy)} title={collaboratorTooltip(member, copy)}>
           <Avatar name={collaboratorInitial(member.name)} size={28} />
         </span>
       {/each}

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { meetingCatalog } from "../lib/i18n/meeting";
+  import { localeTag } from "../lib/i18n/locale";
   import { ClipboardList, Gavel, Megaphone, Users } from "@lucide/svelte";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
   import { formatClaimPortalTime } from "@surreal-ck/shared/claims-portal";
@@ -8,53 +10,54 @@
     loading: boolean;
     error: string;
   } = $props();
+  const copy = $derived($meetingCatalog.messages.creditorProgress);
 </script>
 
-<section class="overview" aria-label="案件阶段进度概览" aria-busy={loading}>
-  <h3>案件阶段进度概览</h3>
+<section class="overview" lang={localeTag($meetingCatalog.language)} aria-label={copy.title} aria-busy={loading}>
+  <h3>{copy.title}</h3>
   {#if error}<p class="message" role="alert">{error}</p>{/if}
   {#if progress}
     <div class="stages">
       <section class="stage">
-        <h4><Megaphone size={16} aria-hidden="true" /> 公告发布</h4>
+        <h4><Megaphone size={16} aria-hidden="true" /> {copy.announcements}</h4>
         <dl>
-          <div><dt>已发布公告</dt><dd>{progress.publishedAnnouncements} 份</dd></div>
-          <div><dt>最近申报截止日期</dt><dd>{progress.latestFilingDeadline ?? "待公布"}</dd></div>
+          <div><dt>{copy.published}</dt><dd>{copy.count(progress.publishedAnnouncements, "documents")}</dd></div>
+          <div><dt>{copy.deadline}</dt><dd>{progress.latestFilingDeadline ?? copy.toBeAnnounced}</dd></div>
         </dl>
       </section>
       <section class="stage">
-        <h4><ClipboardList size={16} aria-hidden="true" /> 申报收集</h4>
+        <h4><ClipboardList size={16} aria-hidden="true" /> {copy.filing}</h4>
         <dl>
-          <div><dt>名册债权人</dt><dd>{progress.rosterSize} 位</dd></div>
-          <div><dt>外部已提交</dt><dd>{progress.externalSubmitted} 户</dd></div>
-          <div><dt>待补正</dt><dd>{progress.needsInfo} 笔</dd></div>
+          <div><dt>{copy.roster}</dt><dd>{copy.count(progress.rosterSize, "people")}</dd></div>
+          <div><dt>{copy.external}</dt><dd>{copy.count(progress.externalSubmitted, "filings")}</dd></div>
+          <div><dt>{copy.needInfo}</dt><dd>{copy.count(progress.needsInfo, "entries")}</dd></div>
         </dl>
       </section>
       <section class="stage">
-        <h4><Gavel size={16} aria-hidden="true" /> 审查发布</h4>
+        <h4><Gavel size={16} aria-hidden="true" /> {copy.review}</h4>
         <dl>
-          <div><dt>结论待定</dt><dd>{progress.pendingDecision} 笔</dd></div>
-          <div><dt>已公布结论</dt><dd>{progress.publishedDecisions} 笔</dd></div>
+          <div><dt>{copy.pending}</dt><dd>{copy.count(progress.pendingDecision, "entries")}</dd></div>
+          <div><dt>{copy.decisions}</dt><dd>{copy.count(progress.publishedDecisions, "entries")}</dd></div>
         </dl>
       </section>
       <section class="stage">
-        <h4><Users size={16} aria-hidden="true" /> 正式会议</h4>
+        <h4><Users size={16} aria-hidden="true" /> {copy.meetings}</h4>
         <dl>
-          <div><dt>名册会议</dt><dd>{progress.rosterMeetingCount} 场</dd></div>
+          <div><dt>{copy.rosterMeetings}</dt><dd>{copy.count(progress.rosterMeetingCount, "meetings")}</dd></div>
         </dl>
         {#if progress.latestOpenMeeting}
           <div class="meeting">
-            <p class="message">最近开放会议</p>
+            <p class="message">{copy.latestMeeting}</p>
             <strong>{progress.latestOpenMeeting.title}</strong>
-            <time datetime={progress.latestOpenMeeting.scheduledAt}>{formatClaimPortalTime(progress.latestOpenMeeting.scheduledAt)}（北京时间）</time>
+            <time datetime={progress.latestOpenMeeting.scheduledAt}>{formatClaimPortalTime(progress.latestOpenMeeting.scheduledAt)} · {$meetingCatalog.messages.announcements.beijingTime}</time>
           </div>
         {:else}
-          <p class="message">暂无开放会议</p>
+          <p class="message">{copy.noOpenMeeting}</p>
         {/if}
       </section>
     </div>
   {:else if loading}
-    <p class="message" role="status">正在加载案件进度…</p>
+    <p class="message" role="status">{copy.loading}</p>
   {/if}
 </section>
 

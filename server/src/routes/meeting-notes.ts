@@ -124,6 +124,7 @@ export function createMeetingNotesRoutes(options: Options) {
       ).collect();
       if (!utterances.length) throw new HttpError(409, "meeting-note-empty", "本场会议还没有转写文字，无法生成纪要");
       input = {
+        uiLocale: c.req.header("accept-language") === "en" ? "en" : "zh",
         title: row.title, kind: row.kind, context: row.context, startedAt: toDate(row.started_at),
         endedAt: row.ended_at ? toDate(row.ended_at) : undefined, participants: row.participants ?? [],
         utterances: utterances.map((item) => ({ speakerId: item.speaker_id, speakerName: item.speaker_name, text: item.text, at: toDate(item.at) })),
@@ -145,9 +146,9 @@ export function createMeetingNotesRoutes(options: Options) {
           { note, minutes, model: generator.model },
         ).collect();
       } catch (error) {
-        const message = error instanceof MinutesError ? error.message : "会议纪要生成失败，请稍后重试";
+        const message = error instanceof MinutesError ? error.code : "failed";
         if (!(error instanceof MinutesError)) console.error("[meeting-minutes] generate failed", error instanceof Error ? error.message : error);
-        await session.query("UPDATE $note SET minutes_status = 'failed', minutes_error = $message", { note, message: message.slice(0, 500) })
+        await session.query("UPDATE $note SET minutes_status = 'failed', minutes_error = $message", { note, message })
           .collect().catch(() => undefined);
       } finally {
         running.delete(key);

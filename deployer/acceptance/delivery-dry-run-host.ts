@@ -13,7 +13,9 @@ const repository = "ghcr.io/mainlistactivity/surrealdb-native-quota";
 const artifact = "dry-run web artifact";
 const webDigest = sha256(artifact);
 
-export async function writeHostInputs(root: string, orderId: string, licenseKey: string, web: string | Uint8Array = artifact) {
+export async function writeHostInputs(root: string, orderId: string, licenseKey: string, web: string | Uint8Array = artifact,
+  architecture: "amd64" | "arm64" = "amd64",
+) {
   const dir = await privateDirectory(join(root, orderId));
   const bundle = await privateDirectory(join(dir, "bundle"));
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -21,11 +23,11 @@ export async function writeHostInputs(root: string, orderId: string, licenseKey:
   const manifest = Buffer.from(JSON.stringify({ schemaVersion: 2, config: { digest: configDigest }, layers: [] }));
   const manifestDigest = sha256(manifest);
   const index = Buffer.from(JSON.stringify({
-    manifests: [{ digest: manifestDigest, platform: { os: "linux", architecture: "amd64" } }],
+    manifests: [{ digest: manifestDigest, platform: { os: "linux", architecture } }],
   }));
   const indexDigest = sha256(index);
   const payload = Buffer.from(JSON.stringify({
-    version: 1, architecture: "amd64", appDomain: "app.example.test", signalDomain: "signal.example.test",
+    version: 1, architecture, appDomain: "app.example.test", signalDomain: "signal.example.test",
     oidc: { issuer, audience: "dry-run", clientId: "dry-run" }, licensePublicKey: licenseKey, webDigest: sha256(web),
     images: Object.fromEntries(imageNames.map(name => [name, {
       repository: name === "surrealdb" ? repository : "example.test/" + name,
@@ -61,6 +63,8 @@ export function fakeSshHost(input: {
   orderId: string; orderDir: string; agentSocket: string; failInstall: boolean; sshOpen: () => boolean;
   pinWithoutConsole?: boolean;
   loseRevokeResponse?: boolean;
+  architecture?: "amd64" | "arm64";
+  rhel?: boolean;
 }) {
   const key = orderPublicKey(generateKeyPairSync("ed25519").privateKey, input.orderId).split(" ").slice(0, 2).join(" ");
   let authorizedKey: string | undefined;
@@ -87,8 +91,15 @@ export function fakeSshHost(input: {
     }
     if (typeof stdin !== "string") return { result: "invalid-output" };
     if (stdin.includes("SCK_CLOUD_INIT_READY_V1")) return { result: "completed", output: "SCK_CLOUD_INIT_READY_V1\n" };
-    if (stdin.includes("SCK_PREFLIGHT_V1")) return { result: "completed", output: "SCK_PREFLIGHT_V1 ubuntu 24.04 amd64\n" };
-    if (stdin.includes("SCK_HOST_V1")) return { result: "completed", output: "SCK_HOST_V1 prepared\n" };
+    if (stdin.includes("SCK_PREFLIGHT_V1")) return { result: "completed",
+      output: input.rhel ? "SCK_PREFLIGHT_V1 rocky 9.9 " + (input.architecture ?? "amd64") + "\n"
+        : "SCK_PREFLIGHT_V1 ubuntu 24.04 " + (input.architecture ?? "amd64") + "\n" };
+    if (stdin.includes("SCK_HOST_V1")) {
+      if (input.rhel && (!stdin.includes("expected_runtime='podman'") || !stdin.includes("dnf -y install") || !stdin.includes("firewalld.service podman.socket"))) {
+        return { result: "command-failed" };
+      }
+      return { result: "completed", output: "SCK_HOST_V1 prepared\n" };
+    }
     if (stdin.includes("SCK_ORDER_KEY_REVOKED_V1")) {
       const blob = authorizedKey.split(" ")[1];
       const receipt = input.pinWithoutConsole ? "" : " '" + input.orderId + "'";
@@ -110,6 +121,12 @@ export function fakeSshHost(input: {
           renderedFile("config/license-key.pem"), expectedId);
         licenseInstalled = license.licensee === "ctm_" + "a".repeat(26)
           && renderedFile("server.env").split("\n").includes("SELF_HOST_LICENSE_ID=" + expectedId);
+        if (input.rhel) {
+          const compose = renderedFile("compose.json");
+          if (!compose.includes("localhost/sck-local/server:")) return { result: "command-failed" };
+          if (!compose.includes("./rocksdb:/data:Z") || !compose.includes("./config:/config:ro,Z")
+            || !renderedFile("sck-byoc-backup.service").includes("Requires=podman.socket")) return { result: "command-failed" };
+        }
       } catch {
         return { result: "command-failed" };
       }

@@ -1,3 +1,4 @@
+import type { AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { inInternalStage, internalScope } from "../internal-ai/context";
 /**
  * 生产 Mastra 装配：把 5 agents、llmCaller、SubAgentExecutors、per-run Mastra
@@ -12,7 +13,7 @@ import { inInternalStage, internalScope } from "../internal-ai/context";
 import type { Mastra } from "@mastra/core";
 import type { Agent } from "@mastra/core/agent";
 import { createChitchatAgent } from "../../ai/mastra/agents/chitchat-agent";
-import { createRowAnalysisAgent, ROW_ANALYSIS_NO_PROPOSAL_TEXT } from "../../ai/mastra/agents/row-analysis-agent";
+import { createRowAnalysisAgent } from "../../ai/mastra/agents/row-analysis-agent";
 import { createDashboardAgent } from "../../ai/mastra/agents/dashboard-agent";
 import {
   answerSelectedResourceIds,
@@ -132,7 +133,7 @@ export function buildExecutors(agents: AssembleAgents, deps: AssembleExecutorDep
     // 无可见产出时必须给出契约化的显式 no-proposal 态，不得退化成空回复。
     // FV06：显式改字段的只读轮无提案时，同一次请求内补一次强制提案（生成可确认的提案卡）。
     "row-analysis": makeAgentExecutor(agents.rowAnalysisAgent, {
-      noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT,
+      noOutputNotice: { code: "noProposal" },
       ensureExplicitEditProposal: true,
     }),
     chitchat: makeAgentExecutor(agents.chitchatAgent),
@@ -230,7 +231,7 @@ const defaultResumeWorkflow: NonNullable<CreateMastraRunnerOptions["resumeWorkfl
     ? JSON.parse(stored.snapshot)
     : stored.snapshot) as {
     status?: string;
-    result?: { finalText?: string; steps?: Array<{ citations?: ResourceCitationDTO[] }> };
+    result?: { finalText?: string; replyParts?: AiReplyPart[]; steps?: Array<{ citations?: ResourceCitationDTO[] }> };
   };
   // 同一决定可能因 HTTP/WS 断线被再次提交。已成功的持久化 run 是幂等权威：
   // 不再调用 resume，避免重新执行已经完成的步骤。但 RunBus 的终态缓存只保留
@@ -240,8 +241,7 @@ const defaultResumeWorkflow: NonNullable<CreateMastraRunnerOptions["resumeWorkfl
     // 研究结果快照只允许元数据；旧版本快照也不重放平台证据。
     if ((snapshot.result?.steps ?? []).some(s => (s as { category?: string }).category === "resource-retrieval")) {
       const query = (snapshot.result?.steps ?? []).map(s => (s as { taskText?: string }).taskText ?? "").join("\n");
-      input.onSuspend({ kind: "authorization_changed", runId: input.runId, query, restart: true,
-        message: "该研究已结束。继续研究需开启新的授权窗口，重新读取当前合法证据。" });
+      input.onSuspend({ kind: "authorization_changed", runId: input.runId, query, restart: true });
       return { runId: input.runId, finalText: "", status: "suspended" };
     }
     const finalText = snapshot.result?.finalText ?? "";
@@ -252,7 +252,8 @@ const defaultResumeWorkflow: NonNullable<CreateMastraRunnerOptions["resumeWorkfl
       message: {
         id: crypto.randomUUID(),
         role: "assistant",
-        content: finalText || "我没有生成有效回复。",
+        content: finalText,
+        replyParts: snapshot.result?.replyParts ?? (finalText ? undefined : [{ code: "noReply" }]),
         createdAt: new Date().toISOString(),
         context: input.userContext,
         citations: citations.length ? citations : undefined,

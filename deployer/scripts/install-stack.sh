@@ -1,4 +1,22 @@
 check_binding "$binding"
+[[ "$container_runtime" == "$expected_runtime" && "$(host_architecture)" == "$architecture" ]]
+
+configure_app_firewall() {
+  [[ "$container_runtime" == podman ]] || return 0
+  local zone port scope
+  zone=$(firewall-cmd --get-default-zone)
+  local ports
+  read -ra ports <<< "$firewall_ports"
+  for port in "${ports[@]}"; do
+    for scope in permanent runtime; do
+      local args=(--zone="$zone")
+      if [[ "$scope" == permanent ]]; then args+=(--permanent); fi
+      firewall-cmd "${args[@]}" --query-port="$port" >/dev/null ||
+        firewall-cmd "${args[@]}" --add-port="$port" >/dev/null
+    done
+  done
+}
+
 render_secret_files() {
   local key
   printf 'SURREAL_USER=root\nSURREAL_PASS=%s\n' "$(cat "$state/db-password")" > "$state/surrealdb.env"
@@ -19,7 +37,11 @@ render_secret_files() {
   # 容器内非 root 进程只需读取各自配置；目录本身仍为 0700。
   chmod 0644 "$state/livekit.yaml" "$state/turnserver.conf" "$state/Caddyfile"
   if [[ -f "$state/config/idp-ca.pem" ]]; then
-    cat /etc/ssl/certs/ca-certificates.crt "$state/config/idp-ca.pem" > "$state/config/surrealdb-trust.pem"
+    if [[ "$container_runtime" == podman ]]; then
+      cat /etc/pki/tls/certs/ca-bundle.crt "$state/config/idp-ca.pem" > "$state/surrealdb-trust.pem"
+    else
+      cat /etc/ssl/certs/ca-certificates.crt "$state/config/idp-ca.pem" > "$state/config/surrealdb-trust.pem"
+    fi
   fi
   for key in sck-byoc-backup.service sck-byoc-backup.timer; do
     install -m 0644 "$state/$key" "/etc/systemd/system/$key"
@@ -47,14 +69,20 @@ if [[ ! -e "$state/installed" ]]; then
   make_secret evidence-key
   render_bundle_files
   compose config --quiet
-  compose up -d --pull never --no-build </dev/null >/dev/null 2>&1
+  configure_app_firewall
+  compose_up </dev/null >/dev/null 2>&1
 fi
 
 wait_healthy
 
 if [[ ! -e "$state/installed" ]]; then
   # 脚本经 stdin 送达远端 bash：子命令不得读取 stdin，否则会吞掉脚本剩余部分。
-  compose run --rm -T --no-deps server bun --no-env-file run src/self-host/bootstrap.ts </dev/null >/dev/null 2>&1
+  if [[ "$container_runtime" == podman ]]; then
+    # 在已通过健康检查的容器内初始化，保持 :Z 私有卷的标签。
+    engine exec "$(compose ps -q server)" bun --no-env-file run src/self-host/bootstrap.ts </dev/null >/dev/null 2>&1
+  else
+    compose run --rm -T --no-deps server bun --no-env-file run src/self-host/bootstrap.ts </dev/null >/dev/null 2>&1
+  fi
   # header 经过 stdin，不进入 curl 参数、进程日志或报告。
   printf 'header = "Authorization: Bearer %s"\n' "$(cat "$state/hook-secret")" |
     https -K - -G --data-urlencode "subject=$admin_subject" "https://$app_domain/api/internal/idp/default-scope" |

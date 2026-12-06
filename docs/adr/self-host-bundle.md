@@ -10,7 +10,7 @@
 - 同一台 Linux 主机运行 Caddy、Bun server、Web 静态资源、SurrealDB fork（认证的 RocksDB 后端）、LiveKit SFU 和 coturn。Caddy 自动签发和续期 TLS，承载 Web、`/api/*`（含 IdP default-scope hook）、应用 WebSocket、`/health` 和数据库的 `wss://<客户应用域名>/rpc`。保留 SPA 路由回退，数据库反代仅开放 `/rpc` 的 WebSocket。交付包的范围到客户应用为止，edge Worker、营销站、ops 控制台、交付服务均在公司侧。
 - 浏览器通过 TLS 反代直连 fork，工作区仍按 database 隔离。工作簿和表的 CRUD、LIVE、DDL 走现有数据库 access 和 PERMISSIONS。Bun 在私网连数据库，按现有用途区分调用者、虚拟员工、publisher 与 root 维护会话。数据库和 Bun 的容器端口留在私网。[前端直连 ADR](frontend-direct-connect.md) · [工作区 database ADR](workspace-as-database.md)
 - SFU 与 TURN 使用客户 DNS 和公网地址。独立 HTTPS 信令域名仅开放 `GET /api/meeting/sfu/signal/rtc` 和 `GET /api/meeting/sfu/signal/rtc/validate`，经 Bun 验证会话后转发。LiveKit 管理 API 与 webhook 留在私网。防火墙按部署计划开放 80/443、经核对的 SFU 与 TURN 监听及中继端口段（含 UDP），SSH 访问仅对交付出口 IP 临时开放。启用录制和存证时使用独立 Egress 暂存与加密存证卷。[会议架构与存证 ADR](meeting-architecture-and-evidence.md)
-- 自带服务器（SSH）首日可用，默认 Ubuntu 24.04，兼容 Ubuntu 22.04 和 Debian 12。后续 OpenTofu 负责 AWS、Google Cloud、Azure、阿里云的前置资源，输出仍交给同一 SSH 部署器。规格档为 S（4 vCPU / 8 GB / 100 GB）、M（8 / 16 / 200）、L（16 / 32 / 500），默认推荐 S（D13、D14）。欧盟账单国家在指定欧盟代表前只提供自部署版（D10）。中国客户优先客户自有阿里云，境内主机使用客户已备案域名，否则选香港（D11）。
+- 自带服务器（SSH）默认 Ubuntu 24.04，兼容 Ubuntu 22.04、Debian 12、RHEL 9、Rocky Linux 9 和 AlmaLinux 9，支持 x86_64 与 aarch64。EL9 使用 Podman、firewalld 和 SELinux 私有卷标签，沿用同一套交付阶段及回执。OpenTofu 负责 AWS、Google Cloud、Azure、阿里云的前置资源，输出交给同一 SSH 部署器。规格档为 S（4 vCPU / 8 GB / 100 GB）、M（8 / 16 / 200）、L（16 / 32 / 500），默认推荐 S（D13、D14）。欧盟账单国家在指定欧盟代表前只提供自部署版（D10）。中国客户优先客户自有阿里云，境内主机使用客户已备案域名，否则选香港（D11）。
 
 ## 2. 托管身份与首个管理员
 

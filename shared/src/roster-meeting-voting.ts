@@ -88,10 +88,10 @@ function scaledVotingAmount(value: unknown): bigint {
 }
 
 export type VoterStanding = {
-  modeLabel: string;
+  threshold: ResolutionThresholdKind;
+  basis: "headcount" | "amount";
   votingWeight: number;
   groupSummary: ReorgVotingShares;
-  summaryText: string;
 };
 
 export function describeVoterStanding(input: {
@@ -103,20 +103,25 @@ export function describeVoterStanding(input: {
 }): VoterStanding {
   const settings = rosterVotingSettingsSchema.safeParse(input.votingSettings).data;
   const threshold = settings?.threshold ?? defaultResolutionThreshold(input.procedureType);
-  const modeLabel = RESOLUTION_THRESHOLD_LABELS[threshold];
   const votingWeight = fixed4ToNumber(scaledVotingAmount(input.votingWeight));
   const groupSummary = threshold === "reorganization_grouped" ? parseReorgGroupSummary(input.groupSummary) : {};
+  return { threshold, basis: input.hasWeightField === false ? "headcount" : "amount", votingWeight, groupSummary };
+}
+
+/** 原始法律回执的中文口径。 */
+export function formatVoterStandingZh({ threshold, basis, votingWeight, groupSummary }: VoterStanding): string {
+  const modeLabel = RESOLUTION_THRESHOLD_LABELS[threshold];
   const groupedShares = REORG_VOTING_GROUP_KEYS.flatMap((key) => {
     const share = groupSummary[key];
     return share === undefined ? [] : [`${REORG_VOTING_GROUP_LABELS[key]} ${formatVotingAmount(share)} 元`];
   });
   const weightText = votingWeight === 0 ? "当前无表决权权重（如纯有财产担保或未计入普通表决权）"
-    : input.hasWeightField === false ? `本户按人数计权（权重 ${formatVotingAmount(votingWeight)}）`
+    : basis === "headcount" ? `本户按人数计权（权重 ${formatVotingAmount(votingWeight)}）`
     : `本户无财产担保债权表决权金额 ${formatVotingAmount(votingWeight)} 元`;
   const shareText = threshold === "reorganization_grouped"
     ? groupedShares.length ? `本户有效表决权份额：${groupedShares.join("；")}` : "本户未登记有效分组表决权份额"
     : weightText;
-  return { modeLabel, votingWeight, groupSummary, summaryText: `${modeLabel}。${shareText}。` };
+  return `${modeLabel}。${shareText}。`;
 }
 
 export function buildRosterMeetingVoting(

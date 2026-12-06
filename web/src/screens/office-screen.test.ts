@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { get } from "svelte/store";
 import { compile } from "svelte/compiler";
 import { render } from "svelte/server";
-import { officeActivityTitle, officeCatalog, officeGeneratedText, officeNotificationBody, officeNotificationTitle } from "../lib/i18n/office";
+import { officeActivityTitle, officeCatalog, officeGeneratedText, officeNotificationBody, officeNotificationTitle, officeTaskResult } from "../lib/i18n/office";
 import { officeEn } from "../lib/i18n/office.en";
 import { selectLocale } from "../lib/i18n/locale";
 import { parseCsvImport } from "../lib/csv-import";
-import { normalizeNotification } from "../lib/office-data";
+import { normalizeNotification, normalizeTask } from "../lib/office-data";
 import { hardcodedChineseInWebFiles } from "../../test-utils/hardcoded-chinese";
 
 Bun.plugin({
@@ -68,6 +68,13 @@ test("花名册姓名可以换行，角色徽标不收缩也不截断", () => {
   expect(role).toContain("white-space: nowrap;");
   expect(role).not.toContain("ellipsis");
   expect(source).toMatch(/\.employee-main strong\s*\{[^}]*overflow-wrap: anywhere;/u);
+});
+
+test("办公室任务用结构化结果展示状态，用户写的摘要仍按原文显示", () => {
+  const blocked = normalizeTask({ status: "done", result: { rejected: ["delegation:内部诊断"] } });
+  expect(officeTaskResult(blocked, officeEn)).toBe(officeEn.taskResult.rejected);
+  const authored = normalizeTask({ status: "done", result: { summary: "用户报告原文", count: 42 } });
+  expect(officeTaskResult(authored, officeEn)).toBe("用户报告原文");
 });
 
 test("持久化的办公室进度及风险标题和导入默认名称跟随英文", () => {

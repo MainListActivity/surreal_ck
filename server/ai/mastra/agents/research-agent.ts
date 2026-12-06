@@ -26,7 +26,7 @@ import {
   retrieveAuthorizedCorpus,
 } from "../../../src/research/corpus-retrieval";
 import {
-  assembleResearchAnswerText,
+  assembleResearchAnswer,
   buildResearchPrompt,
   createEvidenceRegistry,
   citationDTO,
@@ -93,7 +93,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           digest: corpusWindow.digest, leaseEndSeconds: corpusWindow.leaseEndSeconds } : {}),
       };
       if (corpusWindow.kind === "unavailable" && ["not_member", "member_removed", "workspace_inactive"].includes(corpusWindow.reason)) {
-        return { text: "当前成员关系或工作区已失效。", confirmed: {}, researchAuthorization: authorization,
+        return { text: "", confirmed: {}, researchAuthorization: authorization,
           suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: [] } };
       }
       if (expectedAuthorization && !acceptAuthorizationChange && (
@@ -101,7 +101,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
         || expectedAuthorization.revision !== authorization.revision || expectedAuthorization.digest !== authorization.digest
         || (expectedAuthorization.leaseEndSeconds !== undefined && expectedAuthorization.leaseEndSeconds <= Date.now() / 1000)
       )) {
-        return { text: "授权已变化，请重新检索或使用当前合法材料。", confirmed: {}, researchAuthorization: authorization,
+        return { text: "", confirmed: {}, researchAuthorization: authorization,
           suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [] } };
       }
       const privateSearch = privateOutcome.value;
@@ -112,7 +112,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           privateSearch.results = resources.map(resource => ({ resource, score: 1, vectorScore: 0, keywordScore: 0, qualityScore: 0, recencyScore: 0 }));
           privateSearch.status = "hit";
         } catch {
-          return { text: "所选材料当前不可访问，请重新检索。", confirmed: {}, researchAuthorization: authorization,
+          return { text: "", confirmed: {}, researchAuthorization: authorization,
             suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: [] } };
         }
       }
@@ -121,11 +121,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
         : corpusWindow.kind === "empty"
           ? "empty"
           : "unavailable";
-      let corpusNotice = corpusWindow.kind === "unavailable"
-        ? "平台语料暂不可用（unavailable），本回答仅基于工作区私有资料（partial）。"
-        : corpusWindow.kind === "empty"
-          ? "平台语料当前没有可授权集合，本回答仅基于工作区私有资料（partial）。"
-          : undefined;
+      let corpusExpired = false;
 
       // ── 平台语料召回 + 证据登记（库层授权 + 本地校验双层） ──
       let platformEvidence: Awaited<ReturnType<typeof retrieveAuthorizedCorpus>> = {
@@ -135,7 +131,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
       };
       if (corpusWindow.kind === "ready" && corpusWindow.leaseEndSeconds <= Date.now() / 1000) {
         corpusAvailability = "unavailable";
-        corpusNotice = "平台授权窗口已到期，请重新开始研究；本回答仅基于工作区私有资料（partial）。";
+        corpusExpired = true;
       } else if (corpusWindow.kind === "ready") {
         try {
           platformEvidence = await retrieveAuthorizedCorpus({
@@ -145,13 +141,12 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
           // 检索失败按平台不可用处理：不把原始错误带进模型上下文或日志。
           platformEvidence = { evidence: [], rejected: [], candidatesSeen: 0 };
           corpusAvailability = "unavailable";
-          corpusNotice = "平台语料暂不可用（unavailable），本回答仅基于工作区私有资料（partial）。";
         }
       }
 
       if (expectedPlatformVersionIds && !acceptAuthorizationChange
         && expectedPlatformVersionIds.some(id => !platformEvidence.evidence.some(e => e.versionPublicId === id && e.quoteAllowed))) {
-        return { text: "之前引用的平台材料已失效。", confirmed: {}, researchAuthorization: authorization,
+        return { text: "", confirmed: {}, researchAuthorization: authorization,
           suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [] } };
       }
       const registry = createEvidenceRegistry(RESEARCH_EVIDENCE_LIMIT);
@@ -203,7 +198,7 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
       if (!hasPlatformEvidence && privateSearch.status === "candidates" && privateSearch.results.length > 0) {
         return {
           researchAuthorization: authorization,
-          text: "找到了可能相关的资源，请选择要用于回答的资料。",
+          text: "",
           confirmed: {},
           suspend: {
             kind: "resource-candidates",
@@ -222,17 +217,15 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
 
       // ── 无任何证据：说明缺口，不调用模型生成假装有来源的结论 ──
       if (!hasAnyEvidence) {
-        const gapText = assembleResearchAnswerText({
-          question: taskText,
+        const answer = assembleResearchAnswer({
           registry,
           corpusAvailability,
-          corpusNotice,
+          corpusExpired,
           candidateRejections: platformEvidence.rejected.length,
           analysisText: "",
           rejected: [],
-          citedHandles: [],
         });
-        return { text: gapText, confirmed: {}, researchAuthorization: authorization, deliveryProof: { authorization, platform: [], private: [] } };
+        return { ...answer, confirmed: {}, researchAuthorization: authorization, deliveryProof: { authorization, platform: [], private: [] } };
       }
 
       // ── 模型分析：提示词只含登记证据；替身/真实模型都从同一入口注入 ──
@@ -241,40 +234,38 @@ export function makeResearchExecutor(deps: ResearchExecutorDeps): SubAgentExecut
         languageGuidance: outputLanguageGuidance(shared.userContext.uiLocale),
       });
       let analysisText = "";
+      let analysisUnavailable = false;
       let rejected: ReturnType<typeof validateResearchAnswer>["rejected"] = [];
-      let citations: ReturnType<typeof validateResearchAnswer>["citations"] = [];
       try {
         const modelText = await deps.answerModel(prompt);
         const validated = validateResearchAnswer({ modelText, registry });
         analysisText = modelText;
         rejected = validated.rejected;
-        citations = validated.citations;
       } catch {
-        analysisText = "模型分析暂不可用；以上证据仅作登记，不构成结论。";
+        analysisUnavailable = true;
       }
       if (platformEvidence.evidence.length > 0 && corpusWindow.kind === "ready"
         && corpusWindow.leaseEndSeconds <= Date.now() / 1000) {
-        return { text: "平台授权窗口已到期，未保存或输出平台证据。请重新开始授权研究（unavailable）。", confirmed: {}, researchAuthorization: authorization,
+        return { text: "", confirmed: {}, researchAuthorization: authorization,
           suspend: { kind: "authorization_changed", query: taskText, authorization, resourceIds: selectedResourceIds ?? [] } };
       }
 
       // 来源事实/用户材料也展示了登记句柄，每个展示的句柄都必须有同号引用。
-      citations = registry.entries.filter((entry) => entry.quoteAllowed)
+      const citations = registry.entries.filter((entry) => entry.quoteAllowed)
         .map((entry) => citationDTO(registry, entry.handle, entry.handle));
 
-      const text = assembleResearchAnswerText({
-        question: taskText,
+      const answer = assembleResearchAnswer({
         registry,
         corpusAvailability,
-        corpusNotice,
+        corpusExpired,
         candidateRejections: platformEvidence.rejected.length,
         analysisText,
         rejected,
-        citedHandles: citations.map((c) => c.index),
+        analysisUnavailable,
       });
 
       return {
-        text,
+        ...answer,
         researchAuthorization: authorization,
         deliveryProof: {
           authorization,

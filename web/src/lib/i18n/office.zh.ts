@@ -54,6 +54,12 @@ export const officeZh = {
   hierarchy: "层级",
   due: "截止",
   result: "结果",
+  taskResult: {
+    waiting: "等待处理请求",
+    rejected: "执行受阻，详见关联报告",
+    reported: "已交付报告",
+    inspected: (count: number) => `已检查 ${count} 条可见记录`,
+  },
   relatedMessages: "相关消息",
   relatedReports: "相关报告",
   noTaskDetails: "任务详情暂不可用。",

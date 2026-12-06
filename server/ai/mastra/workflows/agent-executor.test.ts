@@ -10,7 +10,7 @@ import {
   deriveSuspendSignalFromToolCalls,
   makeAgentExecutor,
 } from "./agent-executor";
-import { ROW_ANALYSIS_NO_PROPOSAL_TEXT } from "../agents/row-analysis-agent";
+const NO_PROPOSAL = { code: "noProposal" } as const;
 import { analyzeRowTool } from "../tools/row-analysis-tools";
 import type { AiContextSnapshot, AiToolCallRecord } from "@surreal-ck/shared";
 
@@ -320,9 +320,9 @@ const reasoningOnlyChunks = [
 ];
 
 describe("agent executor — reasoning 模型无可见产出走契约化显式态", () => {
-  test("reasoning-only 输出（fv02-2 形态）→ noOutputText 显式收尾，不退化成空回复", async () => {
+  test("reasoning-only 输出（fv02-2 形态）→ noOutputNotice 显式收尾，不退化成空回复", async () => {
     const executor = makeAgentExecutor(fakeStreamAgent(reasoningOnlyChunks), {
-      noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT,
+      noOutputNotice: NO_PROPOSAL,
     });
 
     const out = await executor({
@@ -331,8 +331,7 @@ describe("agent executor — reasoning 模型无可见产出走契约化显式�
     });
 
     expect(out.noOutput).toBe("reasoning-only");
-    expect(out.text).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
-    expect(out.text).not.toBe("");
+    expect(out.replyParts).toEqual([NO_PROPOSAL]);
     expect(out.deltas).toEqual([]);
     expect(out.suspend).toBeUndefined();
   });
@@ -344,13 +343,14 @@ describe("agent executor — reasoning 模型无可见产出走契约化显式�
           ...(reasoning ? reasoningOnlyChunks : []),
           { type: "text-delta", payload: { text: whitespace } },
         ];
-        for (const noOutputText of [undefined, ROW_ANALYSIS_NO_PROPOSAL_TEXT]) {
-          const out = await makeAgentExecutor(fakeStreamAgent(chunks), { noOutputText })({
+        for (const noOutputNotice of [undefined, NO_PROPOSAL]) {
+          const out = await makeAgentExecutor(fakeStreamAgent(chunks), { noOutputNotice })({
             taskText: "分析当前记录",
             shared: { userContext: regressionContext, confirmed: {} },
           });
           expect(out.noOutput).toBe(reasoning ? "reasoning-only" : "empty");
-          expect(out.text).toBe(noOutputText ?? "");
+          expect(out.text).toBe("");
+          expect(out.replyParts).toEqual(noOutputNotice ? [noOutputNotice] : undefined);
           expect(out.suspend).toBeUndefined();
         }
       });
@@ -359,13 +359,13 @@ describe("agent executor — reasoning 模型无可见产出走契约化显式�
 
   test("stream.text 兜底中的纯空白也归类无产出", async () => {
     const out = await makeAgentExecutor(fakeStreamAgent([], { text: " \n" }), {
-      noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT,
+      noOutputNotice: NO_PROPOSAL,
     })({ taskText: "分析当前记录", shared: { userContext: regressionContext, confirmed: {} } });
     expect(out.noOutput).toBe("empty");
-    expect(out.text).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(out.replyParts).toEqual([NO_PROPOSAL]);
   });
 
-  test("未配 noOutputText 时保持空串并上报归类（上游兜底责任不下沉）", async () => {
+  test("未配 noOutputNotice 时保持空串并上报归类（上游兜底责任不下沉）", async () => {
     const executor = makeAgentExecutor(fakeStreamAgent(reasoningOnlyChunks));
 
     const out = await executor({
@@ -386,7 +386,7 @@ describe("agent executor — reasoning 模型无可见产出走契约化显式�
         { type: "text-delta", payload: { id: "t1", text: "暂时无法生成补全建议。" } },
         { type: "text-end", payload: { id: "t1" } },
       ], { text: "当前记录缺少巡检日期，暂时无法生成补全建议。" }),
-      { noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT },
+      { noOutputNotice: NO_PROPOSAL },
     );
 
     const out = await executor({
@@ -468,7 +468,7 @@ describe("agent executor — reasoning 模型无可见产出走契约化显式�
       model,
       tools: { analyzeRow: analyzeRowTool },
     });
-    const executor = makeAgentExecutor(agent, { noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT });
+    const executor = makeAgentExecutor(agent, { noOutputNotice: NO_PROPOSAL });
 
     const out = await executor({
       taskText: "分析当前记录",
@@ -478,7 +478,7 @@ describe("agent executor — reasoning 模型无可见产出走契约化显式�
     // 空提案不出卡片（不伪造提案），但收尾必须是显式 no-proposal 态而不是空回复。
     expect(out.suspend).toBeUndefined();
     expect(out.noOutput).toBe("empty");
-    expect(out.text).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(out.replyParts).toEqual([NO_PROPOSAL]);
   });
 });
 
@@ -576,10 +576,11 @@ describe("agent executor — PG-1 诊断可观测性缺口（suspend 白名单 /
         ] } },
     }];
     const note = deriveDroppedProposalNote(full);
-    expect(note).toContain("3 条字段建议均无法对应到数据表字段，已忽略");
-    expect(note).toContain("ghost（未知字段）");
-    expect(note).toContain("金额（名称歧义）");
-    expect(note).toContain("created_at（不可编辑）");
+    expect(note).toEqual({ code: "droppedProposals", fields: [
+      { field: "ghost", reason: "unknown-field" },
+      { field: "金额", reason: "ambiguous-label" },
+      { field: "created_at", reason: "non-editable" },
+    ] });
 
     // 有存活提案：不打扰用户。
     expect(deriveDroppedProposalNote([{
@@ -653,7 +654,7 @@ describe("agent executor — PG-1 诊断可观测性缺口（suspend 白名单 /
     expect(viaInput[0]?.toolName).toBe("analyzeRow");
   });
 
-  test("全丢弃 + 无可见文本：dropped 说明拼接到 noOutputText 之后", async () => {
+  test("全丢弃 + 无可见文本：dropped 说明拼接到 noOutputNotice 之后", async () => {
     const { analyzeRowTool } = await import("../tools/row-analysis-tools");
     // @ts-expect-error @mastra/core 1.36.0 test-utils/llm-mock 缺少声明文件
     const { MastraLanguageModelV2Mock } = await import("@mastra/core/test-utils/llm-mock");
@@ -703,14 +704,14 @@ describe("agent executor — PG-1 诊断可观测性缺口（suspend 白名单 /
       model,
       tools: { analyzeRow: analyzeRowTool },
     });
-    const executor = makeAgentExecutor(agent, { noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT });
+    const executor = makeAgentExecutor(agent, { noOutputNotice: NO_PROPOSAL });
     const out = await executor({
       taskText: "分析当前记录",
       shared: { userContext, confirmed: {} },
     });
     expect(out.suspend).toBeUndefined();
-    expect(out.text).toContain(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
-    expect(out.text).toContain("不存在的字段（未知字段）");
+    expect(out.replyParts).toContainEqual(NO_PROPOSAL);
+    expect(out.replyParts).toContainEqual({ code: "droppedProposals", fields: [{ field: "不存在的字段", reason: "unknown-field" }] });
     expect(out.text).not.toContain("等待确认");
   });
 
@@ -768,7 +769,7 @@ describe("agent executor — PG-1 诊断可观测性缺口（suspend 白名单 /
       model,
       tools: { analyzeRow: analyzeRowTool },
     });
-    const executor = makeAgentExecutor(agent, { noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT });
+    const executor = makeAgentExecutor(agent, { noOutputNotice: NO_PROPOSAL });
     const out = await executor({
       taskText: "分析当前记录",
       shared: { userContext, confirmed: {} },
@@ -777,8 +778,7 @@ describe("agent executor — PG-1 诊断可观测性缺口（suspend 白名单 /
     expect(out.noOutput).toBeUndefined();
     // 模型原文保留 + 丢弃说明确定性出现（数量 + 字段名 + 原因）。
     expect(out.text).toContain("已检查该记录。");
-    expect(out.text).toContain("1 条字段建议均无法对应到数据表字段，已忽略");
-    expect(out.text).toContain("不存在的字段（未知字段）");
+    expect(out.replyParts).toContainEqual({ code: "droppedProposals", fields: [{ field: "不存在的字段", reason: "unknown-field" }] });
   });
 });
 

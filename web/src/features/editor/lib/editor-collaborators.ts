@@ -22,7 +22,7 @@ export type EditorCollaborator = {
   /** 顶栏显示名：优先显示名，缺省用邮箱。 */
   name: string;
   email: string;
-  role: "管理员" | "成员";
+  role: "admin" | "member";
   pending: boolean;
 };
 
@@ -48,7 +48,7 @@ export function collaboratorRoleLabel(member: WorkspaceMemberLike): string {
 /** 顶栏头像的完整说明：姓名 · 角色 · 邮箱。 */
 export function collaboratorTooltip(member: EditorCollaborator, copy: EditorMessages = editorZh): string {
   const name = member.name === editorZh.unnamedMember && !member.email.trim() ? copy.unnamedMember : member.name;
-  const role = member.role === "管理员" ? copy.admin : copy.member;
+  const role = copy[member.role];
   return `${name} · ${role}${member.pending ? copy.invitationPendingSuffix : ""} · ${member.email}`;
 }
 
@@ -59,7 +59,7 @@ export function toEditorCollaborators(members: WorkspaceMemberLike[]): EditorCol
       id: member.id,
       name: collaboratorName(member),
       email: member.email,
-      role: member.isAdmin ? ("管理员" as const) : ("成员" as const),
+      role: member.isAdmin ? ("admin" as const) : ("member" as const),
       pending: member.pending === true,
     }))
     .sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));

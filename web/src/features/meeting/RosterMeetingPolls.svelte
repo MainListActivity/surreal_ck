@@ -2,7 +2,7 @@
   import { meetingCatalog, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
-  import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
+  import type { MeetingVoterStanding } from "../../lib/meeting/roster";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createPublicRosterApi } from "../../lib/meeting/roster";
   import { canCastRosterBallot, downloadMeetingFile, isPollClosed, type RosterBallot, type RosterPoll } from "../../lib/meeting/roster-polls";
@@ -11,7 +11,7 @@
   const feedbackCopy = $derived($meetingCatalog.messages.feedback);
 
   let { api, attendeeName, ended, voterStanding, polls: providedPolls, onrefresh, onvote }: {
-    api: ReturnType<typeof createPublicRosterApi>; attendeeName: string; ended: boolean; polls?: RosterPoll[]; voterStanding?: VoterStanding;
+    api: ReturnType<typeof createPublicRosterApi>; attendeeName: string; ended: boolean; polls?: RosterPoll[]; voterStanding?: MeetingVoterStanding;
     onrefresh?: () => void; onvote?: (id: string, ballot: RosterBallot) => void;
   } = $props();
   let localPolls = $state<RosterPoll[]>();
