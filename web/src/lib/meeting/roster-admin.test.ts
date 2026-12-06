@@ -96,13 +96,15 @@ test("主持端识别媒体房间丢失，保留其他会控错误", async () =>
   expect(screen).toContain("Date.parse(lockedUntil) > Date.now()");
 });
 
-test("结会后参会凭证列表保留吊销入口并明示不能再入会", () => {
+test("结会后参会凭证列表保留吊销入口并明示不能再入会，吊销后即时更新该行状态", () => {
   const screen = readFileSync(new URL("../../features/meeting/RosterMeetingAdmin.svelte", import.meta.url), "utf8");
   const passList = screen.slice(screen.indexOf("{copy.meetingPasses}"));
   expect(passList).toContain('{#if current.status === "closed" && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}');
   const closedBranch = passList.slice(passList.indexOf('{:else if item.status === "active" && item.lease_state !== "kicked"}'));
-  expect(closedBranch.indexOf("api.revoke(current.id, item.id)")).toBeGreaterThan(0);
+  expect(closedBranch.indexOf("revokePass(current, item.id)")).toBeGreaterThan(0);
   expect(closedBranch.slice(0, closedBranch.indexOf("{/if}"))).not.toContain("api.reissue");
+  expect(screen).toContain('passes = passes.map((entry) => entry.id === passId ? { ...entry, status: "revoked" } : entry);');
+  expect(screen).toContain('if (target.status === "open") nudgeLiveState();\n    else await refreshLiveState().catch(() => undefined);');
   expect(screen).toContain('if (target.status === "closed") return pass.lease_state === "admitted" ? copy.closedReceiptOnly : copy.closedNoEntry;');
   expect(meetingZh.rosterMeetingAdmin.closedNoEntry).toBe("会议已结束，不能再入会");
   expect(meetingZh.rosterMeetingAdmin.closedPassesHint).toContain("吊销");

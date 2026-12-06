@@ -206,6 +206,14 @@
     livePoller?.nudge();
   }
 
+  async function revokePass(target: RosterMeeting, passId: string) {
+    await api.revoke(target.id, passId);
+    if (disposed || meetingId !== target.id) return;
+    passes = passes.map((entry) => entry.id === passId ? { ...entry, status: "revoked" } : entry);
+    if (target.status === "open") nudgeLiveState();
+    else await refreshLiveState().catch(() => undefined);
+  }
+
   async function enterHostRoom(target: RosterMeeting, startIfUnavailable = false) {
     const active = await api.moderation(target.id);
     if (disposed || meetingId !== target.id) return;
@@ -600,16 +608,12 @@
             <button disabled={busy} onclick={() => void run(async () => {
               download(await api.reissue(current.id, item.row_id)); nudgeLiveState();
             })}>{copy.reissue}</button>
-            <button disabled={busy} onclick={() => void run(async () => {
-              await api.revoke(current.id, item.id); nudgeLiveState();
-            })}>{copy.revoke}</button>
+            <button disabled={busy} onclick={() => void run(() => revokePass(current, item.id))}>{copy.revoke}</button>
             {#if item.lease_state === "admitted"}
               <button class="danger" disabled={busy} onclick={() => void run(() => decide(current, item, "kick"))}>{copy.kick}</button>
             {/if}
           {:else if item.status === "active" && item.lease_state !== "kicked"}
-            <button disabled={busy} onclick={() => void run(async () => {
-              await api.revoke(current.id, item.id); nudgeLiveState();
-            })}>{copy.revoke}</button>
+            <button disabled={busy} onclick={() => void run(() => revokePass(current, item.id))}>{copy.revoke}</button>
           {/if}
         </li>
       {/each}
