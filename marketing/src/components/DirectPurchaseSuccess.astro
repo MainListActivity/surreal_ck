@@ -1,0 +1,38 @@
+---
+import { directPurchaseClaimLoginUrl, directPurchaseSuccessPaths } from "../checkout";
+import type { Locale } from "../i18n/locales";
+import DocumentLayout from "../layouts/DocumentLayout.astro";
+
+interface Props { locale: Locale }
+const { locale } = Astro.props;
+const login = directPurchaseClaimLoginUrl(import.meta.env.PUBLIC_APP_URL || "https://l.maplayer.top/auth/login");
+const otherLocale = locale === "zh" ? "en" : "zh";
+const copy = {
+  zh: {
+    title: "已收到付款",
+    next: "请使用付款邮箱登录或注册吉吉 Workspace，然后发起认领，将这笔付款绑定到你管理的工作区。",
+    eta: "资料齐全后，预计 1 个工作日内回复。运营完成核对后会为工作区开通套餐。",
+    claim: "登录后认领",
+    help: "有疑问或无法登录？",
+    support: "联系吉吉客服",
+    otherLanguage: "English",
+  },
+  en: {
+    title: "Payment received",
+    next: "Sign in or create a Jiji Workspace account with the email you used at checkout. Then request to link your purchase to a workspace you administer.",
+    eta: "Expect a reply within one business day once we have your details. Our team will verify the purchase and activate the plan for your workspace.",
+    claim: "Sign in to claim",
+    help: "Have a question or trouble signing in?",
+    support: "Contact Jiji Support",
+    otherLanguage: "Simplified Chinese",
+  },
+}[locale];
+---
+
+<DocumentLayout title={copy.title} locale={locale} alternates={directPurchaseSuccessPaths} noindex>
+  <p>{copy.next}</p>
+  <p>{copy.eta}</p>
+  <p><a class="button button-primary" href={login}>{copy.claim}</a></p>
+  <p>{copy.help} <button type="button" class="button button-secondary" data-open-jiji-support>{copy.support}</button></p>
+  <p><a href={directPurchaseSuccessPaths[otherLocale]} hreflang={otherLocale}>{copy.otherLanguage}</a></p>
+</DocumentLayout>
