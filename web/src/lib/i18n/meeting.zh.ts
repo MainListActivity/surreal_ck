@@ -1,7 +1,8 @@
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
-import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS } from "@surreal-ck/shared/roster-polls";
+import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, votingBasisListZh } from "@surreal-ck/shared/roster-polls";
 
 export const meetingZh = {
+  votingBasisList: votingBasisListZh,
   voting: {
     thresholds: RESOLUTION_THRESHOLD_LABELS,
     groups: REORG_VOTING_GROUP_LABELS,
@@ -637,6 +638,9 @@ export const meetingZh = {
     noPolls: "暂无表决议题。",
   },
   rosterExports: {
+    securedOnlyIneligible: SECURED_ONLY_INELIGIBLE_REASON,
+    annotatedChoice: (choice: string, reason: string) => `${choice}（${reason}）`,
+    archiveAttendance: { attended: "出席", absent: "缺席" },
     ballotsHeader: "姓名,选项,权重,书面意见,提交时间（北京时间）,议题版本,提交序号,回执编号",
     statementsHeader: "类型,姓名,身份尾号,内容,提交时间（北京时间）",
     question: "现场提问",
@@ -676,8 +680,6 @@ export const meetingZh = {
     pollItem: "议题",
     matterType: "表决事项类型",
     matterTypeLabel: "事项类型：",
-    headcountBasisMembersLabel: (count: number) => `人数基数明细（${count} 人）：`,
-    amountBasisMembersLabel: (count: number) => `金额基数明细（${count} 人）：`,
     matterTypeOptions: {
       other: "其他（默认：未放弃优先权的有财产担保债权人计入人数、不计入无担保金额）",
       conciliation_agreement: "和解协议（第 59 条第 3 款：未放弃优先权的有财产担保债权人不享有表决权）",

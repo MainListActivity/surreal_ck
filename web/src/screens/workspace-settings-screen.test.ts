@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { settingsCheckoutError } from "../lib/i18n/settings";
+import { settingsEn } from "../lib/i18n/settings.en";
 import { settingsZh } from "../lib/i18n/settings.zh";
 import { shellZh } from "../lib/i18n/shell.zh";
 
@@ -11,6 +13,19 @@ function readScreen(name: string): string {
 function readComponent(name: string): string {
   return readFileSync(fileURLToPath(new URL(`../components/${name}`, import.meta.url)), "utf8");
 }
+
+test("结账 403 区分邮箱未验证与令牌缺少声明，并使用当前语言", () => {
+  const unverified = { error: { code: "paddle-checkout-email-unverified" } };
+  const missing = { error: { ...unverified.error, details: { reason: "email_verified_claim_missing" } } };
+
+  expect(settingsCheckoutError(403, unverified, settingsZh)).toBe("请先验证登录邮箱，再发起结账。");
+  expect(settingsCheckoutError(403, missing, settingsZh)).toBe("登录令牌缺少邮箱验证声明，请联系支持。");
+  expect(settingsCheckoutError(403, unverified, settingsEn)).toBe("Verify your sign-in email before starting checkout.");
+  expect(settingsCheckoutError(403, missing, settingsEn)).toBe("Your sign-in token is missing the email verification claim. Contact support.");
+  expect(settingsCheckoutError(409, { error: { message: "assignment conflict" } }, settingsZh)).toBe("assignment conflict");
+  expect(settingsCheckoutError(500, null, settingsZh)).toBe("暂时无法发起结账，请稍后重试。");
+  expect(readScreen("WorkspaceSettingsScreen.svelte")).toContain("checkoutError = settingsCheckoutError(response.status, body, copy)");
+});
 
 describe("WS-01 工作区设置页接入", () => {
   test("admin page 渲染工作区设置页，settings page 仍保留个人设置", () => {

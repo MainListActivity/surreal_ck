@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
 import { ensureSystemSchema } from "../db/system-schema";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
+import { createPaddleWebhookRoutes, PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
 import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
 
@@ -188,12 +189,13 @@ localTest("返回当前绑定、账期和实际下次扣费，仅包含当前环
       planCode: "business_usd_monthly", seats: 7, status: "active", scheduledCancellation: true,
       currentPeriodStart: "2026-11-28T00:00:00.000Z", currentPeriodEnd: "2026-12-28T00:00:00.000Z",
       nextBilledAt: "2026-12-26T08:00:00.000Z",
+      cancellationAt: "2026-12-28T00:00:00.000Z",
     },
     transactions: [
       { id: "txn_paid", amountMinor: "2000", taxMinor: "170", currency: "USD", status: "completed",
-        occurredAt: "2026-12-02T12:00:00.000Z" },
+        occurredAt: "2026-12-02T12:00:00.000Z", refunds: [] },
       { id: "txn_older", amountMinor: "2000", taxMinor: "200", currency: "USD", status: "completed",
-        occurredAt: "2026-11-29T12:00:00.000Z" },
+        occurredAt: "2026-11-29T12:00:00.000Z", refunds: [] },
     ],
   });
   expect(await (await request("empty", "owner")).json()).toEqual({ subscription: null, transactions: [] });
@@ -239,4 +241,82 @@ localTest("同一客户的其他订阅付款及同时间冲突不得出现在交
   expect(await response.json()).toMatchObject({ transactions: [{ id: "txn_paid" }, { id: "txn_older" }] });
   expect((await request("paid", "admin", true)).status).toBe(409);
   expect(upstreamCalls).toHaveLength(callCount);
+});
+
+localTest("验签退款只展示最新的已批准调整，订阅状态由 Paddle 取消事件同步", async () => {
+  const secret = "fixture-workspace-billing";
+  const webhook = (environment: PaddleEnvironment) => createPaddleWebhookRoutes({ environment, secret, persist: store });
+  const sandbox = webhook("sandbox");
+  const production = webhook("production");
+  async function notify(id: string, type: string, occurred_at: string, data: Record<string, unknown>, target = sandbox, signed = true) {
+    const body = JSON.stringify({ event_id: id, event_type: type, occurred_at, notification_id: `ntf_${id}`, data });
+    const ts = Math.floor(Date.now() / 1000);
+    const digest = createHmac("sha256", signed ? secret : "invalid").update(`${ts}:${body}`).digest("hex");
+    const response = await target.request(PADDLE_WEBHOOK_PATH, {
+      method: "POST", headers: { "Paddle-Signature": `ts=${ts};h1=${digest}` }, body,
+    });
+    expect(response.status).toBe(signed ? 200 : 401);
+  }
+
+  const approvedAt = "2026-12-04T12:00:00Z";
+  const pendingAt = "2026-12-04T11:00:00Z";
+  const fullAt = "2026-12-04T13:00:00Z";
+  const partial = {
+    id: "adj_partial", action: "refund", status: "approved", type: "partial",
+    transaction_id: "txn_paid", subscription_id: subscriptionId, customer_id: customerId, currency_code: "USD",
+    totals: { total: "600" },
+  };
+  await notify("evt_refund_invalid", "adjustment.created", fullAt, { ...partial, type: "full" }, sandbox, false);
+  await notify("evt_refund_pending", "adjustment.created", pendingAt, { ...partial, status: "pending_approval" });
+  await notify("evt_refund_rejected", "adjustment.updated", fullAt, { ...partial, id: "adj_rejected", status: "rejected" });
+  await notify("evt_refund_credit", "adjustment.created", fullAt, { ...partial, id: "adj_credit", action: "credit" });
+  await notify("evt_refund_other_customer", "adjustment.created", fullAt, { ...partial, id: "adj_other_customer", customer_id: "ctm_other" });
+  await notify("evt_refund_other_txn", "adjustment.created", fullAt, { ...partial, id: "adj_other_txn", transaction_id: "txn_other" });
+  await notify("evt_refund_production", "adjustment.created", fullAt, { ...partial, id: "adj_live", type: "full" }, production);
+  expect(await (await request("paid", "admin")).json()).toMatchObject({
+    subscription: { status: "active" },
+    transactions: [{ id: "txn_paid", status: "completed", refunds: [] }, { id: "txn_older", status: "completed", refunds: [] }],
+  });
+
+  await notify("evt_refund_approved", "adjustment.updated", approvedAt, partial);
+  await notify("evt_refund_approved", "adjustment.updated", approvedAt, partial);
+  await notify("evt_refund_late_pending", "adjustment.created", pendingAt, { ...partial, status: "pending_approval" });
+  await notify("evt_refund_full", "adjustment.created", fullAt, {
+    ...partial, id: "adj_full", transaction_id: "txn_older", type: "full", totals: { total: "2000" },
+  });
+  expect(await (await request("paid", "admin")).json()).toMatchObject({
+    subscription: { status: "active", cancellationAt: "2026-12-28T00:00:00.000Z" },
+    transactions: [
+      { id: "txn_paid", status: "partially_refunded", amountMinor: "2000", refunds: [
+        { id: "adj_partial", amountMinor: "600", currency: "USD", occurredAt: "2026-12-04T12:00:00.000Z" },
+      ] },
+      { id: "txn_older", status: "refunded", refunds: [
+        { id: "adj_full", amountMinor: "2000", currency: "USD", occurredAt: "2026-12-04T13:00:00.000Z" },
+      ] },
+    ],
+  });
+
+  await notify("evt_refund_remaining", "adjustment.created", fullAt, {
+    ...partial, id: "adj_remaining", totals: { total: "1400" },
+  });
+  await notify("evt_cancel_removed", "subscription.updated", fullAt, {
+    ...subscription, scheduled_change: { action: "pause", effective_at: periodEnd },
+  });
+  expect(await (await request("paid", "admin")).json()).toMatchObject({
+    subscription: { status: "active", scheduledCancellation: false, cancellationAt: null },
+    transactions: [
+      { id: "txn_paid", status: "refunded", refunds: [{ id: "adj_remaining" }, { id: "adj_partial" }] },
+      { id: "txn_older", status: "refunded" },
+    ],
+  });
+
+  await notify("evt_refund_canceled", "subscription.canceled", "2026-12-04T14:00:00Z", {
+    ...subscription, status: "canceled", canceled_at: "2026-12-04T13:59:00Z",
+    scheduled_change: null, current_billing_period: null, next_billed_at: null,
+  });
+  await notify("evt_cancel_late_active", "subscription.updated", approvedAt, subscription);
+  expect(await (await request("paid", "admin")).json()).toMatchObject({
+    subscription: { status: "canceled", scheduledCancellation: false, cancellationAt: "2026-12-04T13:59:00.000Z" },
+    transactions: [{ id: "txn_paid", status: "refunded" }, { id: "txn_older", status: "refunded" }],
+  });
 });

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import type { MiddlewareHandler } from "hono";
 import { DateTime, RecordId, StringRecordId, Surreal } from "surrealdb";
@@ -382,7 +382,9 @@ const requireCheckoutUser = (): MiddlewareHandler<AppBindings> => async (c, next
     subject: c.req.header("fixture-subject") ?? checkoutSubject,
     email: checkoutEmail,
     rawToken: "fixture",
-    raw: { email_verified: c.req.header("fixture-unverified") !== "1" },
+    raw: c.req.header("fixture-missing-claim") === "1" ? {} : {
+      email_verified: c.req.header("fixture-unverified") !== "1",
+    },
   });
   await next();
 };
@@ -437,6 +439,32 @@ function hostedCheckoutData(id: string, quantity: number, token?: string) {
     custom_data: { ...data.custom_data, workspace_claim_token: token },
   };
 }
+
+localTest("IdP 未下发邮箱验证声明时记录告警并区分结账 403", async () => {
+  await checkoutTarget("self_claim_email_contract", true);
+  const log = spyOn(console, "error").mockImplementation(() => undefined);
+  const alert = "[paddle-checkout] IdP 未下发 email_verified claim";
+  try {
+    const unverified = await issueCheckout("self_claim_email_contract", { "fixture-unverified": "1" });
+    expect(unverified.status).toBe(403);
+    expect(await unverified.json()).toEqual({ error: {
+      code: "paddle-checkout-email-unverified",
+      message: "请先验证登录邮箱，再发起结账。",
+    } });
+    expect(log).not.toHaveBeenCalledWith(alert);
+
+    const missing = await issueCheckout("self_claim_email_contract", { "fixture-missing-claim": "1" });
+    expect(missing.status).toBe(403);
+    expect(await missing.json()).toEqual({ error: {
+      code: "paddle-checkout-email-unverified",
+      message: "登录令牌缺少邮箱验证声明，请联系支持。",
+      details: { reason: "email_verified_claim_missing" },
+    } });
+    expect(log.mock.calls.filter(([message]) => message === alert)).toEqual([[alert]]);
+  } finally {
+    log.mockRestore();
+  }
+});
 
 localTest("自助签发校验工作区与计费权限，签名通知只绑定签发时选中的工作区", async () => {
   const target = await checkoutTarget("self_claim", true);
