@@ -146,6 +146,11 @@ jobs:
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
 
+      - name: Test delivery service update helper
+        run: |
+          visudo -cf scripts/deploy/delivery/sck-delivery-update.sudoers
+          python3 -B scripts/deploy/delivery/sck-delivery-update.test.py
+
       - name: Build web application
         run: pnpm --filter @surreal-ck/web build
 

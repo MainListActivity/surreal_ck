@@ -1,0 +1,1 @@
+ubuntu ALL=(root) NOPASSWD: NOSETENV: /usr/local/sbin/sck-delivery-update ^[0-9a-f]{7}-ci[0-9]+$

@@ -234,6 +234,29 @@ localTest("重放同一 webhook 与同一交易的后续通知都只产生一张
   await expect(customer(id, "GET", undefined, "user-b")).rejects.toThrow("404");
 });
 
+localTest("更新探针只向交付服务报告当前环境中未过期的交付或升级租约", async () => {
+  const response = await app.request(deliveryControlPaths.activity, { method: "POST" });
+  expect(response.status).toBe(401);
+  const transaction = txnId();
+  expect((await deliver(`evt_${transaction}`, transaction)).status).toBe(200);
+  const id = new RecordId("delivery_order", ["sandbox", transaction]);
+  const past = new DateTime(new Date(Date.now() - 60_000));
+  const future = new DateTime(new Date(Date.now() + 60_000));
+  const otherEnvironment = new DeliveryOrderStore("production", async () => db);
+  for (const [delivery, upgrade, active] of [
+    [past, past, false],
+    [future, past, true],
+    [past, future, true],
+    [past, past, false],
+  ] as const) {
+    await db.query("UPDATE $id SET lease_until = $delivery, upgrade_lease_until = $upgrade;", {
+      id, delivery, upgrade,
+    }).collect();
+    expect(await control.hasActiveLease()).toBe(active);
+    expect(await otherEnvironment.hasActiveLease()).toBe(false);
+  }
+});
+
 localTest("交付控制面仅向已认证的交付服务提供最小签发付款事实", async () => {
   const id = txnId();
   expect(await control.licensePayment(id)).toBeNull();

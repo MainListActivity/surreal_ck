@@ -169,6 +169,7 @@ export const DELIVERY_AUTHORIZATION_TERMS = {
 
 // 交付服务调用的 Bun 内部订单控制面。交付服务没有数据库账号，只持可吊销的交付应用凭证（Bearer）。
 export const deliveryControlPaths = {
+  activity: `${DELIVERY_CONTROL_PATH}/activity`,
   claim: `${DELIVERY_CONTROL_PATH}/claim`,
   renew: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/renew`,
   checkpoint: (orderId: string) => `${DELIVERY_CONTROL_PATH}/orders/${orderId}/checkpoint`,
@@ -191,6 +192,7 @@ export const deliveryRenewRequest = z.strictObject({ leaseId: deliveryId });
 export const deliveryCheckpointRequest = z.strictObject({ leaseId: deliveryId, result: checkpointResult });
 export const deliveryUploadRequest = z.strictObject({ credentialId: deliveryId, token: uploadToken });
 export const deliveryRetainRequest = z.strictObject({ credentialId: deliveryId });
+export const deliveryActivityResponse = z.strictObject({ active: z.boolean() });
 
 /** 仅在许可订单的付款仍有效时返回签发所需事实。 */
 export const deliveryLicensePayment = z.strictObject({
@@ -215,6 +217,7 @@ export const deliveryLicenseRenewalResponse = z.strictObject({ renewal: delivery
 export const deliveryFinishLicenseRenewal = deliveryLicenseRenewalRef.extend({ signed: z.boolean() });
 
 export type DeliveryControlResponses = {
+  activity: z.infer<typeof deliveryActivityResponse>;
   claim: { lease: DeliveryLease | null };
   renew: { renewed: boolean };
   checkpoint: { state: DeliveryState | null };
