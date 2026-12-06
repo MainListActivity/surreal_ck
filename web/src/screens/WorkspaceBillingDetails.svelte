@@ -1,9 +1,12 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
+  import { quotaMessages } from "../lib/i18n/quota";
+  import type { TranscriptionUsage as Usage } from "../lib/transcription-usage";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, onretry, onportal }: {
+  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, onretry, onportal }: {
     workspaceName: string;
     copy: BillingMessages;
     languageTag: string;
@@ -11,6 +14,8 @@
     claimEntry?: Snippet;
     portalBusy?: boolean;
     portalIssue?: BillingPortalIssue | null;
+    transcription?: Usage | null;
+    aiCredits?: number | null;
     onretry?: () => void;
     onportal?: () => void;
   } = $props();
@@ -21,6 +26,7 @@
     timeZone: "UTC", timeZoneName: "short",
   }));
   const number = $derived(new Intl.NumberFormat(languageTag));
+  const quotaCopy = $derived(quotaMessages[languageTag.startsWith("zh") ? "zh" : "en"]);
 
   function label(choices: Record<string, string>, value: string | null) {
     return value && Object.hasOwn(choices, value) ? choices[value] : copy.unknown;
@@ -51,6 +57,16 @@
       <h1>{copy.title}</h1>
       <p>{workspaceName}</p>
     </header>
+
+    {#if transcription}
+      <section class="card summary" aria-label={quotaCopy.transcriptionQuota}>
+        <div>
+          <span>{quotaCopy.aiCredits}</span>
+          <strong>{aiCredits === null ? copy.unavailable : quotaCopy.available(number.format(aiCredits))}</strong>
+        </div>
+        <TranscriptionUsage usage={transcription} {languageTag} />
+      </section>
+    {/if}
 
     {#if state.kind === "forbidden"}
       <p class="card message" role="status">{copy.forbidden}</p>

@@ -12,7 +12,7 @@ import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-
 Bun.plugin({
   name: "workspace-billing-component-test",
   setup(build) {
-    build.onLoad({ filter: /\/WorkspaceBillingDetails\.svelte$/u }, ({ path }) => ({
+    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage)\.svelte$/u }, ({ path }) => ({
       contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
       loader: "js",
     }));
@@ -40,6 +40,23 @@ const bound = {
     ],
   },
 } satisfies BillingState;
+
+test("转录额度独立于账单权限显示，非托管隐藏，用尽时提供双语提示", () => {
+  const html = (copy: typeof billingZh, languageTag: string, usedHours: number | null) =>
+    render(Details, { props: {
+      state: { kind: "forbidden" }, copy, languageTag, workspaceName: "Fixture", aiCredits: 1200,
+      transcription: usedHours === null ? null : { usedHours, totalHours: 45, exhausted: usedHours >= 45 },
+    } }).body.replaceAll(/<!--.*?-->/gu, "");
+  const zh = html(billingZh, "zh-CN", 1.25);
+  expect(zh).toContain("AI 额度");
+  expect(zh).toContain("已用 1.25 小时 / 共 45 小时");
+  expect(zh).not.toContain("转录额度已用完");
+  const en = html(billingEn, "en-US", 45);
+  expect(en).toContain("45 hours used / 45 hours total");
+  expect(en).toContain("You've used all your transcription hours for this billing month.");
+  expect(html(billingZh, "zh-CN", 45)).toContain("本计费月的转录额度已用完");
+  expect(html(billingEn, "en-US", null)).not.toContain("Transcription quota");
+});
 
 test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币种的交易", () => {
   const zh = render(Details, { props: { state: bound, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture" } }).body;

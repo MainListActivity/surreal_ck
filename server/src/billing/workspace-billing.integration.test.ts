@@ -6,6 +6,8 @@ import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
+import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
+import { createHostedTranscriptionUsageRoutes } from "../routes/hosted-transcription-usage";
 import { createPaddleWebhookRoutes, PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
 import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
@@ -176,6 +178,56 @@ afterAll(async () => {
     if (root.isConnected) await root.query(`REMOVE NAMESPACE IF EXISTS ${namespace};`).collect();
   } finally {
     await root.close();
+  }
+});
+
+localTest("转录用量只向有效成员返回当前月池化额度，不改写账本", async () => {
+  const system = await getDb("_system");
+  const workspace = await addWorkspace("transcription");
+  const account = new RecordId("billing_account", "transcription");
+  const source = new RecordId("quota_subscription", "transcription");
+  const start = new DateTime("2026-01-31T00:00:00Z");
+  const end = new DateTime("2027-01-31T00:00:00Z");
+  const samplesPerHour = 3600 * STREAM_SAMPLE_RATE;
+  const current = new RecordId("hosted_transcription_usage", ["ws_transcription", String(source), "2026-02-28T00:00:00.000Z"]);
+  const previous = new RecordId("hosted_transcription_usage", ["ws_transcription", String(source), "2026-01-31T00:00:00.000Z"]);
+  await system.insert(new Table("billing_account"), {
+    id: account, account_key: "transcription", name: "Transcription", kind: "team", status: "active",
+  });
+  await system.insert(new Table("quota_subscription"), {
+    id: source, billing_account: account, source: "provider", status: "active", revision: 1,
+    current_period_start: start, current_period_end: end, correlation_id: "fixture",
+  });
+  await system.insert(new Table("quota_subscription_item"), {
+    subscription: source, workspace, active_workspace: workspace, status: "active", revision: 1,
+    effective_from: start, effective_until: end, seat_quantity: 3, correlation_id: "fixture",
+    plan_revision: new RecordId("quota_plan_revision", "max_v4"),
+    product_plan_revision: new RecordId("product_plan_revision", "hosted_business_v1"),
+  });
+  await system.insert(new Table("hosted_transcription_usage"), { id: previous, samples: 45 * samplesPerHour });
+
+  const usageApp = new Hono<AppBindings>().onError(handleError).route("/", createHostedTranscriptionUsageRoutes({
+    getDb, now: () => new Date("2026-03-01T00:00:00Z"),
+    requireUser: () => async (c, next) => {
+      c.set("user", { subject: c.req.header("X-Fixture-Subject") ?? "member", raw: {}, rawToken: "fixture" });
+      await next();
+    },
+  }));
+  const read = (slug = "transcription", subject = "member") => usageApp.request(
+    `/api/workspaces/${slug}/transcription-usage`, { headers: { "X-Fixture-Subject": subject } },
+  );
+
+  const zero = await read();
+  expect(zero.status).toBe(200);
+  expect(zero.headers.get("cache-control")).toContain("no-store");
+  expect(await zero.json()).toEqual({ usage: { usedHours: 0, totalHours: 45, exhausted: false } });
+  const [newRow] = await system.query("SELECT * FROM ONLY $id;", { id: current }).collect();
+  expect(newRow).toBeUndefined();
+  await system.insert(new Table("hosted_transcription_usage"), { id: current, samples: 45 * samplesPerHour });
+  expect(await (await read()).json()).toEqual({ usage: { usedHours: 45, totalHours: 45, exhausted: true } });
+  expect(await (await read("empty")).json()).toEqual({ usage: null });
+  for (const subject of ["disabled", "stale_index", "outsider"]) {
+    expect((await read("transcription", subject)).status).toBe(404);
   }
 });
 
