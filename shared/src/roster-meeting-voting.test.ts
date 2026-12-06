@@ -99,6 +99,7 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
     const poll: RosterVotingPoll = {
       id: "poll:1",
       title: "表决破产财产分配方案",
+      joinedSubjects: ["ent_roster:a", "ent_roster:b", "ent_roster:c", "ent_roster:s"],
       matterType: "distribution_plan",
       results: [
         { key: "approve", label: "赞成", count: 2, weight: 2 },
@@ -115,12 +116,6 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
 
     const voting = buildRosterMeetingVoting(
       { rows, hasWeightField: false, caseClaims },
-      [
-        { row_id: "ent_roster:a", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:b", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:c", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:s", status: "active", opened_at: openedAt },
-      ],
       [poll],
       "ordinary",
     );
@@ -164,13 +159,10 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
         ],
         hasWeightField: false,
       },
-      [
-        { row_id: "ent_roster:a", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:b", status: "active", opened_at: openedAt },
-      ],
       [{
         id: "poll:1",
         title: "审议报告",
+        joinedSubjects: ["ent_roster:a", "ent_roster:b"],
         results: [{ key: "approve", label: "赞成", count: 1, weight: 1 }, { key: "reject", label: "反对", count: 1, weight: 1 }],
         ballots: [
           { subject: "ent_roster:a", option: "approve", name: "甲", weight: "1" },
@@ -214,13 +206,10 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
           },
         ],
       },
-      [
-        { row_id: "ent_roster:a", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:b", status: "active", opened_at: openedAt },
-      ],
       [{
         id: "poll:interest",
         title: "审议财产管理方案",
+        joinedSubjects: ["ent_roster:a", "ent_roster:b"],
         results: [
           { key: "approve", label: "同意", count: 1, weight: 1 },
           { key: "reject", label: "反对", count: 1, weight: 1 },
@@ -298,14 +287,10 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
           },
         ],
       },
-      [
-        { row_id: "ent_roster:a", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:b", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:secured", status: "active", opened_at: openedAt },
-      ],
       [{
         id: "poll:legacy-other",
         title: "通过管理人财产管理方案",
+        joinedSubjects: ["ent_roster:a", "ent_roster:b", "ent_roster:secured"],
         // 存量表决无 matterType，按「其他」解释并标注
         results: [
           { key: "approve", label: "同意", count: 2, weight: 2 },
@@ -417,15 +402,9 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
         ],
       },
       [
-        { row_id: "ent_roster:a", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:m", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:b", status: "active", opened_at: openedAt },
-        { row_id: "ent_roster:s", status: "active", opened_at: openedAt },
-      ],
-      [
-        { id: "poll:other", title: "审议债务人财产管理方案", matterType: "other", results: baseResults, ballots },
-        { id: "poll:conciliation", title: "表决和解协议草案", matterType: "conciliation_agreement", results: baseResults, ballots },
-        { id: "poll:distribution", title: "表决破产财产分配方案", matterType: "distribution_plan", results: baseResults, ballots },
+        { id: "poll:other", title: "审议债务人财产管理方案", matterType: "other", results: baseResults, ballots, joinedSubjects: [] },
+        { id: "poll:conciliation", title: "表决和解协议草案", matterType: "conciliation_agreement", results: baseResults, ballots, joinedSubjects: [] },
+        { id: "poll:distribution", title: "表决破产财产分配方案", matterType: "distribution_plan", results: baseResults, ballots, joinedSubjects: [] },
       ],
       "ordinary",
     );
@@ -520,10 +499,10 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
           { identity_code: "S1", decision: { item_decisions: [{ nature: "secured", confirmed_principal: 500_000, waived_priority: false }] } },
         ],
       },
-      [{ row_id: "ent_roster:s1", status: "active", opened_at: openedAt }],
       [{
         id: "poll:1",
         title: "一般决议",
+        joinedSubjects: ["ent_roster:s1"],
         results: [{ key: "approve", label: "赞成", count: 1, weight: 1 }],
         ballots: [{ subject: "ent_roster:s1", option: "approve", name: "担保人", weight: "1" }],
       }],
@@ -573,15 +552,12 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
         { submission_id: "claim_submission:s", version: 1, confirmed_principal: 500_000 },
       ],
     };
-    const passes = [
-      { row_id: "ent_roster:a", status: "active" as const, opened_at: openedAt },
-      // 企业乙缺席
-      { row_id: "ent_roster:b", status: "active" as const, opened_at: null },
-      { row_id: "ent_roster:s", status: "active" as const, opened_at: openedAt },
-    ];
+    // 企业乙缺席
+    const joinedSubjects = ["ent_roster:a", "ent_roster:s"];
     const polls: RosterVotingPoll[] = [
       {
         id: "poll:other",
+        joinedSubjects,
         title: "管理人报酬方案",
         matterType: "other",
         results: [
@@ -595,6 +571,7 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
       },
       {
         id: "poll:dist",
+        joinedSubjects,
         title: "破产财产分配方案",
         matterType: "distribution_plan",
         results: [
@@ -608,6 +585,7 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
       },
       {
         id: "poll:conc",
+        joinedSubjects,
         title: "和解协议草案",
         matterType: "conciliation_agreement",
         results: [
@@ -621,7 +599,7 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
       },
     ];
 
-    const voting = buildRosterMeetingVoting(source, passes, polls, "ordinary");
+    const voting = buildRosterMeetingVoting(source, polls, "ordinary");
 
     const otherEval = voting.evaluations.get("poll:other");
     expect(otherEval?.threshold).toBe("ordinary");
