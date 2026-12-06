@@ -16,7 +16,7 @@
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
-  import { settingsCatalog, settingsIssueText, settingsRoleLabel, type SettingsIssue } from "../lib/i18n/settings";
+  import { settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -134,9 +134,7 @@
         return;
       }
       const body: unknown = await response.json();
-      const error = body && typeof body === "object" && "error" in body ? body.error : null;
-      checkoutError = error && typeof error === "object" && "message" in error && typeof error.message === "string"
-        ? error.message : copy.workspace.checkoutUnavailable;
+      checkoutError = settingsCheckoutError(response.status, body, copy);
     } catch {
       if (slug === workspaceSlug) checkoutError = copy.workspace.checkoutUnavailable;
     } finally {
