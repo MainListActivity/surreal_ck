@@ -2,6 +2,18 @@ import { describe, expect, test } from "bun:test";
 // @ts-expect-error 构建脚本是无类型声明的 ESM
 import { collectPage, findBrokenLinks, findPolicyProblems, pageRoute, workerExportNames } from "../scripts/check-site.mjs";
 
+const SITE = "https://www.maplayer.top";
+const edgeFiles = new Set(["/_worker.js", "/_routes.json"]);
+
+function page(route: string, lang: string, alternates: Record<string, string>, body = ""): string {
+  const links = Object.entries(alternates).map(([locale, target]) => {
+    const url = new URL(target, SITE);
+    return '<link href="' + url.href + '" hreflang="' + locale + '" rel="alternate">';
+  });
+  return '<html lang="' + lang + '"><head><link rel="canonical" href="' + SITE + route + '">'
+    + links.join("") + '</head><body>' + body + '</body></html>';
+}
+
 describe("静态站点链接检查", () => {
   test("目录格式页面映射为带尾斜杠路由", () => {
     expect(pageRoute("index.html")).toBe("/");
@@ -45,7 +57,7 @@ describe("静态站点链接检查", () => {
 });
 
 describe("合规与多语言门禁", () => {
-  const goodZh = '<html lang="zh-Hans"><head><link rel="canonical" href="https://www.maplayer.top/zh/" /></head></html>';
+  const goodZh = page("/zh/", "zh-Hans", { "zh-Hans": "/zh/" });
   const edge = new Set(["/_worker.js", "/_routes.json"]);
 
   test("合规页面通过", () => {
@@ -59,14 +71,111 @@ describe("合规与多语言门禁", () => {
       "/_astro/a.css 引用了未经同意的第三方域名 fonts.googleapis.com",
       "/zh/trial/ 的 lang 应为 zh-Hans，实际为 zh-CN",
       "/zh/trial/ 缺少 canonical",
+      "/zh/trial/ 的 hreflang=zh-Hans 应指向 https://www.maplayer.top/zh/trial/",
       "缺少边缘文件 /_routes.json",
+    ]);
+  });
+});
+
+describe("hreflang", () => {
+  const en = "/help/";
+  const zh = "/zh/help/";
+  const links = { en, "zh-Hans": zh, "x-default": en };
+
+  test("接受双方互指、自引用，且默认入口是英文页", () => {
+    const pages = new Map([[en, page(en, "en", links)], [zh, page(zh, "zh-Hans", links)]]);
+    expect(findPolicyProblems(pages, new Map(), edgeFiles, true)).toEqual([]);
+  });
+
+  test("同时漏标两端也会失败", () => {
+    const pages = new Map([
+      [en, page(en, "en", { en, "x-default": en })],
+      [zh, page(zh, "zh-Hans", { "zh-Hans": zh })],
+    ]);
+    expect(findPolicyProblems(pages, new Map(), edgeFiles, true)).toEqual([
+      "/help/ 的 hreflang=zh-Hans 应指向 https://www.maplayer.top/zh/help/",
+      "/zh/help/ 的 hreflang=en 应指向 https://www.maplayer.top/help/",
+      "/zh/help/ 的 hreflang=x-default 应指向 https://www.maplayer.top/help/",
+    ]);
+  });
+
+  test("拒绝重复声明、指向其他页面与错误的 x-default", () => {
+    const bad = page(en, "en", { ...links, "zh-Hans": "/zh/", "x-default": zh })
+      .replace("</head>", '<link href="https://www.maplayer.top/help/" hreflang="en" rel="alternate"></head>');
+    const pages = new Map([[en, bad], [zh, page(zh, "zh-Hans", links)]]);
+    expect(findPolicyProblems(pages, new Map(), edgeFiles, true)).toEqual([
+      "/help/ 重复声明 hreflang=en",
+      "/help/ 的 hreflang=zh-Hans 应指向 https://www.maplayer.top/zh/help/",
+      "/help/ 的 hreflang=x-default 应指向 https://www.maplayer.top/help/",
+    ]);
+  });
+
+  test("不同 slug 的翻译页同样需要反向链接，拒绝外链", () => {
+    const alternate = "/zh/another/";
+    const pages = new Map([
+      [en, page(en, "en", { ...links, "zh-Hans": alternate })],
+      [alternate, page(alternate, "zh-Hans", { "zh-Hans": alternate, en: "https://example.com/help/", "x-default": "https://example.com/help/" })],
+    ]);
+    expect(findPolicyProblems(pages, new Map(), edgeFiles, true)).toEqual([
+      "/help/ 的 hreflang=zh-Hans 缺少 /zh/another/ 的反向链接",
+      "/zh/another/ 的 hreflang=en 未指向对应语言的站内页面：https://example.com/help/",
+    ]);
+  });
+
+  test("仅有中文版的页面只引用自身，预览首页跳转不要求英文替代链接", () => {
+    const pages = new Map([
+      ["/", page("/", "en", {})],
+      ["/zh/", page("/zh/", "zh-Hans", { "zh-Hans": "/zh/" })],
+    ]);
+    expect(findPolicyProblems(pages, new Map(), edgeFiles, false)).toEqual([]);
+  });
+});
+
+describe("英文页面可见中文", () => {
+  const earlyAccess = "/early-access/";
+  const check = (route: string, body: string) => findPolicyProblems(
+    new Map([[route, page(route, "en", { en: route, "x-default": route }, body)]]),
+    new Map(),
+    edgeFiles,
+    true,
+  );
+
+  test("扫描文本和可见字段，包括 HTML 实体和初始隐藏的交互文案", () => {
+    expect(check(earlyAccess, '<p lang="zh-Hans">&#21517;&#31216;</p><input placeholder="公司名称" data-msg-failed="发送失败"><dialog><button type="button">关闭</button></dialog>'))
+      .toEqual([
+        "/early-access/ 的英文页面含中文文案：名称",
+        "/early-access/ 的英文页面含中文文案：公司名称",
+        "/early-access/ 的英文页面含中文文案：发送失败",
+        "/early-access/ 的英文页面含中文文案：关闭",
+      ]);
+  });
+
+  test("忽略脚本、样式、注释、模板、品牌与切换器，拒绝超出白名单的文字", () => {
+    const body = '<!--中文--><script>const text = "测试";</script><style>.a::before{content:"标题"}</style>'
+      + '<template><p>占位</p></template><svg aria-label="吉吉"></svg><a lang="zh-Hans" href="/zh/help/">简体中文</a>';
+    expect(check(earlyAccess, body)).toEqual([]);
+    expect(check(earlyAccess, body + '<p>吉吉客服</p><a lang="zh-Hans" href="/zh/">简体中文菜单</a>')).toEqual([
+      "/early-access/ 的英文页面含中文文案：吉吉客服",
+      "/early-access/ 的英文页面含中文文案：简体中文菜单",
+    ]);
+  });
+
+  test("中文付款入口和帮助页旧版菜单名只在各自路由豁免", () => {
+    expect(check("/help/", '<p>Open “Submission links” (填报链接).</p>')).toEqual([]);
+    expect(check("/pricing/", '<section data-paddle-payment-link><h2>Paddle 付款</h2><p>（2026-12-03）和<a>退款政策</a>。</p></section>')).toEqual([]);
+    expect(check(earlyAccess, '<section data-paddle-payment-link><h2>Paddle 付款</h2></section>')).toEqual([
+      "/early-access/ 的英文页面含中文文案：Paddle 付款",
+    ]);
+    expect(check("/pricing/", '<section data-paddle-payment-link><h2>新付款功能</h2></section>')).toEqual([
+      "/pricing/ 的英文页面含中文文案：新付款功能",
     ]);
   });
 });
 
 describe("上线前置条件", () => {
   test("英文站上线后不允许待填写的法律信息", () => {
-    const html = new Map([["/legal/terms/", '<html lang="en"><link rel="canonical" href="https://www.maplayer.top/legal/terms/" />operated by ⟦TO BE FILLED⟧</html>']]);
+    const route = "/legal/terms/";
+    const html = new Map([[route, page(route, "en", { en: route, "x-default": route }, "operated by ⟦TO BE FILLED⟧")]]);
     const edge = new Set(["/_worker.js", "/_routes.json"]);
     expect(findPolicyProblems(html, new Map(), edge, false)).toEqual([]);
     expect(findPolicyProblems(html, new Map(), edge, true)).toEqual([

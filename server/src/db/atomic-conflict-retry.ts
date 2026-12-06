@@ -1,6 +1,12 @@
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { isRetryableConflict, QueryError } from "surrealdb";
 
+export class AtomicConflictTimeout extends Error {
+  constructor() {
+    super("atomic database operation exceeded its retry deadline");
+  }
+}
+
 export function isAtomicConflict(error: unknown): boolean {
   const quota = extractNativeQuotaError(error);
   if (quota) return quota.code === "quota_conflict" && quota.retryable;
@@ -19,13 +25,29 @@ export async function retryAtomicConflict<T>(
   run: () => Promise<T>,
   wasNotExecuted?: (error: unknown) => boolean,
   maxAttempts = 24,
+  timeoutMs?: number,
 ): Promise<T> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await run();
-    } catch (error) {
-      if (attempt >= maxAttempts || (!isAtomicConflict(error) && !wasNotExecuted?.(error))) throw error;
-      await Bun.sleep(Math.min(500, 10 * 2 ** (attempt - 1)) * (0.5 + Math.random()));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let timeout: AtomicConflictTimeout | undefined;
+  const deadline = timeoutMs === undefined ? undefined : new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timeout = new AtomicConflictTimeout();
+      reject(timeout);
+    }, timeoutMs);
+  });
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      if (timeout) throw timeout;
+      try {
+        const operation = run();
+        return await (deadline ? Promise.race([operation, deadline]) : operation);
+      } catch (error) {
+        if (timeout || attempt >= maxAttempts || (!isAtomicConflict(error) && !wasNotExecuted?.(error))) throw error;
+        const wait = Bun.sleep(Math.min(500, 10 * 2 ** (attempt - 1)) * (0.5 + Math.random()));
+        await (deadline ? Promise.race([wait, deadline]) : wait);
+      }
     }
+  } finally {
+    clearTimeout(timer);
   }
 }

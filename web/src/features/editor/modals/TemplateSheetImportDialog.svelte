@@ -172,14 +172,7 @@
             ...importInput,
             batch: { id: csvBatchId, sheetName: activeSheet.label },
           });
-          await batchService.finishSheet(csvBatchId, activeSheet.label, {
-            status: "completed",
-            importedCount: result.importedCount,
-            rejectedCount: result.rejected.length,
-            targetSheetId: activeSheet.id,
-          });
-          csvBatchStatus = result.rejected.length ? "partial_failure" : "completed";
-          await batchService.finish(csvBatchId, csvBatchStatus);
+          csvBatchStatus = await batchService.finishCsvAttempt(csvBatchId, activeSheet.label, activeSheet.id, result);
           return result;
         },
       });

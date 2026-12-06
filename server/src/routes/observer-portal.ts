@@ -7,7 +7,7 @@ import { createCallerSession } from "../ai/caller-session";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
-import { ObserverAccess, observerDenied } from "../observer-portal/access";
+import { ObserverAccess, ObserverLockoutError, observerDenied } from "../observer-portal/access";
 import { publishObserverSnapshot } from "../observer-portal/publication";
 import { publicClientIp } from "../public-entry/protection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
@@ -49,6 +49,12 @@ export function createObserverPortalRoutes(options: {
     try {
       return c.json(await run());
     } catch (error) {
+      if (error instanceof ObserverLockoutError) {
+        c.header("Retry-After", String(error.retryAfterSeconds));
+        return c.json({ error: {
+          code: error.code, message: error.message, details: { retryAfterSeconds: error.retryAfterSeconds },
+        } }, 429);
+      }
       if (error instanceof HttpError && error.code === "observer-access-denied") return denied(c);
       throw error;
     }

@@ -1,6 +1,6 @@
 import { DateTime } from "surrealdb";
 import { mapNullsToSurrealNone } from "@surreal-ck/shared/surreal-values";
-import type { TemplateImportMapping, TemplateImportRejectedRow } from "./template-sheet-import";
+import type { TemplateImportExecutionResult, TemplateImportMapping, TemplateImportRejectedRow } from "./template-sheet-import";
 import { recordValueToString, toRecordId } from "./record-id";
 import type { SurrealConn } from "./surreal";
 
@@ -183,6 +183,29 @@ export function createImportBatchService(conn: SurrealConn) {
     });
   }
 
+  async function finishCsvAttempt(
+    batchId: string,
+    sheetName: string,
+    targetSheetId: string,
+    result: TemplateImportExecutionResult,
+  ): Promise<"completed" | "partial_failure"> {
+    // 重导只提交失败行。已成功行仍计入同一工作表的批次回执。
+    const [successes] = await conn.query<{ count: number }>(
+      `SELECT count() AS count FROM import_batch_row
+        WHERE batch = $batch AND sheet_name = $sheetName AND status = "success" GROUP ALL`,
+      { batch: toRecordId(batchId), sheetName },
+    );
+    await finishSheet(batchId, sheetName, {
+      status: "completed",
+      importedCount: successes?.count ?? 0,
+      rejectedCount: result.rejected.length,
+      targetSheetId,
+    });
+    const status = result.rejected.length ? "partial_failure" : "completed";
+    await finish(batchId, status);
+    return status;
+  }
+
   async function load(batchId: string): Promise<ImportBatchSnapshot | null> {
     const [batches, sheets, rows] = await Promise.all([
       conn.query<StoredBatch>("SELECT * FROM import_batch WHERE id = $batch LIMIT 1", {
@@ -242,7 +265,7 @@ export function createImportBatchService(conn: SurrealConn) {
     return loaded.filter((batch): batch is ImportBatchSnapshot => batch !== null);
   }
 
-  return { start, finishSheet, finish, load, listRecent };
+  return { start, finishSheet, finish, finishCsvAttempt, load, listRecent };
 }
 
 export function rejectedRowsToCsv(headers: string[], rows: TemplateImportRejectedRow[]): string {

@@ -55,7 +55,7 @@ export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" |
     .post("/api/pro-trial/start", requireUser(), async c => {
       const parsed = startSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new HttpError(400, "trial-input-invalid", "试用请求无效，时长与商品版本由服务端配置决定");
-      return c.json(await service.start({ ...parsed.data, subject: c.var.user.subject, subjectToken: c.var.user.rawToken, email: c.var.user.email ?? "" }));
+      return c.json(await service.start({ ...parsed.data, subject: c.var.user.subject, email: c.var.user.email ?? "" }));
     })
     .post("/api/ops/pro-trial/configuration", requirePlatformOperator("subscription.manage"), async c => {
       const parsed = configSchema.safeParse(await c.req.json().catch(() => null));

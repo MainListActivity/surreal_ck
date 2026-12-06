@@ -2,9 +2,10 @@
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { parse } from "parse5";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
 import { helpPaths } from "../src/i18n/help.ts";
-import { SITE_ORIGIN } from "../src/i18n/locales.ts";
+import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
 
 const ATTRIBUTE = /\s(?:href|src)="([^"]*)"/gu;
@@ -81,6 +82,117 @@ export const FORBIDDEN_HOSTS = [
 /** Pages 高级模式必需的边缘文件。 */
 export const REQUIRED_EDGE_FILES = ["/_worker.js", "/_routes.json"];
 
+const ENGLISH = htmlLang("en");
+const CHINESE = htmlLang("zh");
+const HAN = /\p{Script=Han}/u;
+const NON_RENDERED = new Set(["script", "style", "template"]);
+const USER_FACING_ATTRIBUTES = new Set(["alt", "aria-label", "placeholder", "title", "data-frame-title"]);
+const LANGUAGE_LINK_LABELS = new Set(["中文", "简体中文", "中文首页"]);
+const NOT_FOUND_COPY = new Set([
+  "页面不存在或已被移动。链接可能已过期，可以从下面的入口继续。",
+  "Open workspace · 进入工作空间",
+]);
+// /pricing/ 同时承载中国客户的独立付款链接。逐句保留现有文案。
+const PAYMENT_LINK_COPY = new Set([
+  "Paddle 付款",
+  "沙箱测试环境，付款不会扣款。",
+  "我同意",
+  "服务条款",
+  "隐私政策",
+  "退款政策",
+  "打开付款页面",
+]);
+
+function attribute(element, name) {
+  return element?.attrs?.find((item) => item.name === name)?.value;
+}
+
+function readPage(content) {
+  const document = parse(content, { scriptingEnabled: false });
+  const root = document.childNodes.find((node) => node.nodeName === "html");
+  const head = root.childNodes.find((node) => node.nodeName === "head");
+  const body = root.childNodes.find((node) => node.nodeName === "body");
+  const links = head.childNodes.filter((node) => node.nodeName === "link");
+  return {
+    lang: attribute(root, "lang"),
+    title: head.childNodes.find((node) => node.nodeName === "title"),
+    body,
+    noindex: head.childNodes.some((node) => node.nodeName === "meta" && attribute(node, "name") === "robots"
+      && attribute(node, "content")?.split(/[,\s]+/u).includes("noindex")),
+    canonical: attribute(links.find((link) => attribute(link, "rel") === "canonical"), "href"),
+    alternates: links.filter((link) => attribute(link, "rel")?.toLowerCase().split(/\s+/u).includes("alternate")
+      && attribute(link, "hreflang") !== undefined),
+  };
+}
+
+function findHreflangProblems(pages, englishHomeReady) {
+  const problems = [];
+  const published = new Map();
+  for (const [route, page] of pages) {
+    if (page.noindex || redirectFor(route, "", englishHomeReady)) continue;
+    const href = new URL(route, SITE_ORIGIN).href;
+    const alternates = new Map();
+    for (const link of page.alternates) {
+      const lang = attribute(link, "hreflang");
+      if (alternates.has(lang)) problems.push(route + " 重复声明 hreflang=" + lang);
+      alternates.set(lang, attribute(link, "href"));
+    }
+    published.set(href, { route, href, lang: route.startsWith("/zh/") ? CHINESE : ENGLISH, alternates });
+  }
+
+  for (const { route, href, lang, alternates } of published.values()) {
+    // 同路径的 en / zh 页面即使双方都漏标，也必须互指。
+    const counterpart = new URL(lang === ENGLISH ? "/zh" + route : route.slice("/zh".length), SITE_ORIGIN).href;
+    const paired = published.get(counterpart);
+    const expected = new Map([[lang, href]]);
+    if (paired) expected.set(paired.lang, paired.href);
+    const english = expected.get(ENGLISH) ?? alternates.get(ENGLISH);
+    if (english) expected.set("x-default", english);
+    for (const [language, target] of expected) {
+      if (alternates.get(language) !== target) problems.push(route + " 的 hreflang=" + language + " 应指向 " + target);
+    }
+    for (const [language, target] of alternates) {
+      if (expected.has(language)) continue;
+      const other = published.get(target);
+      if (!other || other.lang !== language) {
+        problems.push(route + " 的 hreflang=" + language + " 未指向对应语言的站内页面：" + (target ?? "缺少 href"));
+      } else if (other.alternates.get(lang) !== href) {
+        problems.push(route + " 的 hreflang=" + language + " 缺少 " + other.route + " 的反向链接");
+      }
+    }
+  }
+  return problems;
+}
+
+function findEnglishCopyProblems(route, { body, title }) {
+  const unexpected = new Set();
+  function check(value, element, inPaymentLink) {
+    const text = value.trim().replace(/\s+/gu, " ");
+    if (!HAN.test(text) || text === "吉吉") return;
+    if (element.tagName === "a" && attribute(element, "lang") === CHINESE
+      && attribute(element, "href")?.startsWith("/zh/") && LANGUAGE_LINK_LABELS.has(text)) return;
+    if (route === "/404.html" && NOT_FOUND_COPY.has(text)) return;
+    if (route === "/help/" && element.tagName === "p"
+      && !HAN.test(text.replace(/\((?:填报链接|门户催办|导出此人往来|导出全案往来)\)/gu, ""))) return;
+    if (inPaymentLink && (PAYMENT_LINK_COPY.has(text) || /^（\d{4}-\d{2}-\d{2}）和$/u.test(text))) return;
+    unexpected.add(text.slice(0, 120));
+  }
+  function visit(node, inPaymentLink = false) {
+    if (!node || NON_RENDERED.has(node.nodeName)) return;
+    const paymentLink = inPaymentLink || (route === "/pricing/" && node.tagName === "section"
+      && attribute(node, "data-paddle-payment-link") !== undefined);
+    if (node.nodeName === "#text") check(node.value, node.parentNode, paymentLink);
+    for (const { name, value } of node.attrs ?? []) {
+      if (USER_FACING_ATTRIBUTES.has(name) || name.startsWith("data-msg-") || (name === "value" && node.tagName === "input"
+        && ["button", "submit", "reset"].includes(attribute(node, "type")))) check(value, node, paymentLink);
+    }
+    for (const child of node.childNodes ?? []) visit(child, paymentLink);
+  }
+  visit(title);
+  visit(body);
+  return [...unexpected].map((copy) => route + " 的英文页面含中文文案：" + copy);
+}
+
 /**
  * 全站合规与多语言规则。
  * @param {Map<string, string>} html 路由 → HTML
@@ -105,13 +217,17 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
       if (content.includes(host)) problems.push(`${file} 引用了未经同意的第三方域名 ${host}`);
     }
   }
+  const pages = new Map();
   for (const [route, content] of html) {
-    const lang = /<html[^>]*\slang="([^"]+)"/u.exec(content)?.[1];
-    if (!lang) problems.push(`${route} 缺少 <html lang>`);
-    else if (route.startsWith("/zh/") && lang !== "zh-Hans") problems.push(`${route} 的 lang 应为 zh-Hans，实际为 ${lang}`);
-    const noindex = /<meta name="robots" content="noindex"/u.test(content);
-    if (!noindex && !/<link rel="canonical" href="https:\/\/www\.maplayer\.top\//u.test(content)) problems.push(`${route} 缺少 canonical`);
+    const page = readPage(content);
+    const expectedLang = route.startsWith("/zh/") ? CHINESE : ENGLISH;
+    if (!page.lang) problems.push(route + " 缺少 <html lang>");
+    else if (page.lang !== expectedLang) problems.push(route + " 的 lang 应为 " + expectedLang + "，实际为 " + page.lang);
+    if (!page.noindex && !page.canonical?.startsWith(SITE_ORIGIN + "/")) problems.push(route + " 缺少 canonical");
+    if (expectedLang === ENGLISH) problems.push(...findEnglishCopyProblems(route, page));
+    pages.set(route, page);
   }
+  problems.push(...findHreflangProblems(pages, englishHomeReady));
   for (const file of REQUIRED_EDGE_FILES) {
     if (!assets.has(file)) problems.push(`缺少边缘文件 ${file}`);
   }
@@ -188,5 +304,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(`静态站点检查失败（${problems.length} 项）：\n${problems.join("\n")}`);
     process.exit(1);
   }
-  console.log(`静态站点检查通过：${pages} 个页面，站内链接与关键入口完整。`);
+  console.log("静态站点检查通过：" + pages + " 个页面，链接、关键入口与多语言门禁通过。");
 }

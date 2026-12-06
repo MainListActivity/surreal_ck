@@ -120,6 +120,49 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     expect(calls.length).toBeGreaterThan(0);
   });
 
+  test("交付服务更新仅在 origin 验证成功后尝试，且更新结果不改变 origin 发布结果", () => {
+    const steps = doc.jobs.origin.steps as Step[];
+    const activate = steps.findIndex(step => String(step.run).includes("bash scripts/deploy/origin-release-ci.sh"));
+    const update = steps[activate + 1];
+    expect(activate).toBeGreaterThanOrEqual(0);
+    expect(update?.name).toBe("Update delivery service after origin verification");
+    expect(update?.if).toBeUndefined();
+    expect(update?.["continue-on-error"]).toBe(true);
+    expect(update?.env).toBeUndefined();
+    expect(steps[activate + 2]?.name).toBe("Remove SSH key");
+    const root = mkdtempSync(join(tmpdir(), "delivery-update-workflow-"));
+    try {
+      writeFileSync(join(root, "ssh"), [
+        "#!/usr/bin/env bash",
+        '[[ "$*" == *"sudo -n -- /usr/local/sbin/sck-delivery-update \'abc1234-ci42\'"* ]] || exit 126',
+        'printf "%s\\n" "$FIXTURE_RESULT"',
+        'printf "%s\\n" fixture-stderr >&2',
+        'exit "$FIXTURE_EXIT"',
+      ].join("\n"), { mode: 0o755 });
+      for (const [result, code, message] of [
+        ["updated", "0", "delivery update abc1234-ci42 updated"],
+        ["deferred", "0", "::warning::delivery update abc1234-ci42 deferred"],
+        ["rolled-back", "1", "::warning::delivery update abc1234-ci42 rolled-back"],
+        ["helper-not-installed", "0", "delivery update abc1234-ci42 helper-not-installed"],
+        ["fixture-untrusted-stdout", "255", "::warning::delivery update abc1234-ci42 unavailable"],
+      ] as const) {
+        const run = Bun.spawnSync(["bash", "-c", String(update?.run)], {
+          env: {
+            PATH: `${root}:${process.env.PATH}`,
+            RELEASE_ID: "abc1234-ci42",
+            FIXTURE_RESULT: result.startsWith("fixture-") ? result : `abc1234-ci42 ${result}`,
+            FIXTURE_EXIT: code,
+          },
+        });
+        expect(run.exitCode).toBe(0);
+        expect(run.stdout.toString().trim()).toBe(message);
+        expect(run.stderr.toString()).toBe("");
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test("ALL_SECRETS（toJSON(secrets)）只出现在 Build release bundle and env additions 步骤中", () => {
     const withSecrets = stepsOf(doc).filter(([, , step]) => JSON.stringify(step).includes("toJSON(secrets)"));
     expect(withSecrets.length).toBe(1);

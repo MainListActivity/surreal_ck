@@ -131,6 +131,8 @@ origin 是 `data.maplayer.top`（`129.146.179.37`）上的 systemd 服务 `surre
 
 健康探测轮询 `http://127.0.0.1:8080/health` 自开始探测起最多等待 240 秒，每次 curl 超时最多 5 秒、间隔最多 3 秒。使用 Linux 单调计时，最后一秒改用短间隔重试；立即拒绝连接不会提前耗尽窗口，回滚也使用同一探测窗口。钩子失败或健康探测失败时，先过门禁，再恢复 `server.env` 备份与上一个 `current` 并重启，结果为 `rolled-back`，job 失败，Cloudflare 不会发布。CI 发布目录与 env 备份各保留最近 8 个，手工发布目录不动。
 
+origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。交付服务未安装时跳过；忙碌推迟、更新失败或自动回退分别记录结果，origin 发布维持已验收状态。助手和 sudoers 的安装见[交付服务手册](self-host-delivery-service.md#首次启用随-origin-更新)。
+
 ### 状态与处置
 
 | 状态 | 含义 | 处置 |

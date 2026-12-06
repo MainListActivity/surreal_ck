@@ -77,10 +77,17 @@ jobs:
           corepack enable
           corepack prepare pnpm@10.32.1 --activate
           pnpm install --frozen-lockfile
-      - name: Run isolated host installation and firewall tests
+      - name: Build isolated host fixture
         env:
           HOST_IMAGE: ${{ matrix.image }}
         run: |
           docker build --build-arg HOST_IMAGE="$HOST_IMAGE" --tag sck-host-fixture \
             -f deployer/acceptance/host-install.Dockerfile .
+      - name: Test preflight and firewall in a fresh offline container
+        run: |
+          docker run --rm --network none --volume "$PWD:/repo:ro" \
+            --entrypoint /usr/local/bin/bun sck-host-fixture --no-env-file test \
+            src/upgrade-access.test.ts src/preflight.test.ts
+      - name: Test isolated host installation and repeat install
+        run: |
           docker run --rm --volume "$PWD:/repo:ro" sck-host-fixture

@@ -12,6 +12,7 @@ export const OBSERVER_CLAIM_TYPES = [
 ] as const satisfies readonly (ClaimNature | "mixed")[];
 export const OBSERVER_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u;
 export const OBSERVER_TOKEN_ID_PATTERN = /^[0-9a-f]{32}$/u;
+export const OBSERVER_ACCESS_LOCKED = "observer-access-locked";
 export const OBSERVER_TIME_ZONE = "Asia/Shanghai";
 export const OBSERVER_METRIC_VERSION = "observer/v1";
 

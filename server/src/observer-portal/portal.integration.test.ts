@@ -306,13 +306,39 @@ forkTest("限速按来源和令牌独立生效，重启后仍检查令牌锁定"
   const open = (link: ObserverIssuedLink, source: string, target = http) => target.request(`${publicPath("case-a")}/session`, {
     method: "POST", headers: { "content-type": "application/json", "x-fixture-source": source }, body: JSON.stringify(link),
   });
-  for (let i = 0; i < FAIL_THRESHOLD; i++) {
-    expect((await open({ ...locked, access_code: "invalid-code" }, "source-a")).status).toBe(401);
-  }
-  for (const denied of [await open(fresh, "source-a"), await open(locked, "source-b"), await open(locked, "source-b", app())]) {
+  const expectLocked = async (response: Response, seconds: number) => {
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe(String(seconds));
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const body = await response.json();
+    expect(body).toEqual({ error: {
+      code: "observer-access-locked", message: expect.any(String), details: { retryAfterSeconds: seconds },
+    } });
+    return body;
+  };
+  const wrongCode = { ...locked, access_code: "invalid-code" };
+  const unknownLink = { ...wrongCode, token: generateToken() };
+  const restarted = app();
+  for (let i = 0; i < FAIL_THRESHOLD - 1; i++) {
+    const denied = await open(wrongCode, "source-a");
+    const unknown = await open(unknownLink, "source-unknown");
     expect(denied.status).toBe(401);
+    expect(unknown.status).toBe(401);
+    expect(await denied.json()).toEqual(await unknown.json());
   }
+  const lockSeconds = LOCK_MS / 1000;
+  const knownLock = await expectLocked(await open(wrongCode, "source-a"), lockSeconds);
+  const unknownLock = await expectLocked(await open(unknownLink, "source-unknown"), lockSeconds);
+  expect(knownLock).toEqual(unknownLock);
+  await expectLocked(await open(fresh, "source-a"), lockSeconds);
+  await expectLocked(await open(locked, "source-b"), lockSeconds);
+  const deniedOnRestart = await open(wrongCode, "source-b", restarted);
+  expect(deniedOnRestart.status).toBe(401);
+  expect(await deniedOnRestart.json()).toEqual(await open(unknownLink, "source-b", restarted).then(res => res.json()));
+  await expectLocked(await open(locked, "source-b", restarted), lockSeconds);
   expect((await open(fresh, "source-b")).status).toBe(200);
-  advance(LOCK_MS);
-  expect((await open(locked, "source-a")).status).toBe(200);
+  advance(120_000);
+  await expectLocked(await open(locked, "source-c", restarted), lockSeconds - 120);
+  advance(LOCK_MS - 120_000);
+  expect((await open(locked, "source-a", restarted)).status).toBe(200);
 }, 30_000);

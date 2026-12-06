@@ -4,6 +4,7 @@ import type { ContentProjectionClient } from "./reader-session";
 import type { ContentReaderProjectionWrite, ContentReaderTarget } from "./reader-exchange";
 
 type Row = Record<string, unknown>;
+type ProjectionQueryClient = { query(sql: string, params?: Record<string, unknown>): PromiseLike<unknown> };
 
 const asString = (value: unknown): string | null => (typeof value === "string" && value.length > 0 ? value : null);
 const recordId = (value: unknown): string | null => (value == null ? null : String(value));
@@ -19,7 +20,7 @@ const stringsOf = (value: unknown): string[] =>
  * 事实只含门禁所需字段，不读正文；任一部分缺失返回 null（由调用方 fail closed）。
  */
 export async function fetchContentReaderTarget(
-  db: ContentProjectionClient,
+  db: ProjectionQueryClient,
   publicId: string,
 ): Promise<ContentReaderTarget | null> {
   const result = await db.query(
@@ -164,7 +165,7 @@ const MAX_ATTEMPTS = 3;
  * 同一行 active 投影，同一内容版本收敛到同一行门禁；写失败整体回滚、不扩大访问。
  */
 export async function writeContentReaderProjection(
-  db: ContentProjectionClient,
+  db: ProjectionQueryClient,
   write: ContentReaderProjectionWrite,
 ): Promise<void> {
   const params = {
