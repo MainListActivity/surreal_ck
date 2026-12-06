@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # 02 · SSH 部署器与“自带服务器”通道
 
@@ -19,3 +19,7 @@ Status: ready-for-agent
 - [x] 全新 Ubuntu 24.04 虚拟机上从零部署成功，管理员可登录（托管 ma_hono 测试租户）。
 - [x] 重复执行无副作用；中途断开后重跑可完成。
 - [x] 日志中检索不到任何 secret。
+
+## Comments
+
+完成于 #423（Ubuntu 24.04 与隔离 ma_hono 的安装、登录、中断恢复和日志脱敏验收）。
