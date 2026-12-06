@@ -119,6 +119,7 @@ describe("_system native quota control-plane schema", () => {
       63,
 
       64,
+      65, 66,
     ]);
   });
 

@@ -48,6 +48,22 @@ test("票据换地址、声明槽位、二进制帧带槽位号，服务端错�
   expect(sockets[0]!.readyState).toBe(3);
 });
 
+test("工作区月度转写额度耗尽时提示，不自动重连", async () => {
+  let transport: FakeSocket | undefined;
+  const errors: string[] = [];
+  const socket = new TranscriptSocket({
+    ticket: async () => "ticket",
+    url: () => "wss://x",
+    speakers: () => [],
+    onerror: (message) => errors.push(message),
+    socket: (url) => (transport = new FakeSocket(url)) as unknown as WebSocket,
+  });
+  await tick();
+  transport!.onclose?.({ code: 4409 });
+  expect(errors).toEqual(["quotaExceeded"]);
+  socket.close();
+});
+
 test("票据被拒且属于不可重试原因时停止并提示", async () => {
   const errors: string[] = [];
   let calls = 0;

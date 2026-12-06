@@ -12,6 +12,7 @@ import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
+import type { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
 import {
@@ -65,6 +66,7 @@ type Options = {
   requireUser?: () => MiddlewareHandler<AppBindings>;
   checkTokenActivity?: OidcTokenActivityChecker;
   service?: PrivateMeetingSfu;
+  transcriptionQuota?: (workspace: string) => Pick<HostedTranscriptionQuota, "take" | "close">;
 };
 
 function cleanOrigin(raw: string, protocols: string[]): URL | undefined {
@@ -158,12 +160,29 @@ const signalParams = [
 
 export function createMeetingSfuRoutes({
   config = env, workspaceScope, requireUser = requireOidc, checkTokenActivity = introspectOidcAccessToken,
-  service,
+  service, transcriptionQuota,
 }: Options) {
   const resolved = resolveConfig(config);
   const sfu = service ?? createPrivateMeetingSfu(config);
   const webhook = resolved && new WebhookReceiver(resolved.key, resolved.secret);
   const signalRequests = new WeakMap<Request, { lease: SignalLease; upstream: URL }>();
+  const quotaWarningUntil = new Map<string, number>();
+  let pruneQuotaWarningsAt = 0;
+
+  function warnQuotaFailure(workspace: string, error: unknown) {
+    const now = Date.now();
+    if (now >= pruneQuotaWarningsAt) {
+      for (const [key, until] of quotaWarningUntil) {
+        if (until <= now) quotaWarningUntil.delete(key);
+      }
+      pruneQuotaWarningsAt = now + 60_000;
+    }
+    if ((quotaWarningUntil.get(workspace) ?? 0) > now) return;
+    quotaWarningUntil.set(workspace, now + 60_000);
+    console.warn("[meeting-transcript] 检查转录额度失败，继续转录", {
+      workspace, errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
 
   function requireSfu(): PrivateMeetingSfu {
     if (!sfu) throw new HttpError(503, "meeting-sfu-unavailable", "私有会议服务尚未启用");
@@ -306,15 +325,22 @@ export function createMeetingSfuRoutes({
       const lease = streamLeases.get(c.req.raw)!;
       const service = requireSfu();
       const speakers = new Map<number, { id: string; stream: SpeakerStream; since: number; bytes: number }>();
+      const quota = transcriptionQuota?.(lease.actor.workspace);
+      let pending = Promise.resolve();
+      let queued = 0;
+      let closed = false;
       let timer: ReturnType<typeof setInterval> | undefined;
       const drop = (index: number) => {
         speakers.get(index)?.stream.close();
         speakers.delete(index);
       };
       const shutdown = () => {
+        if (closed) return;
+        closed = true;
         if (timer) clearInterval(timer);
         timer = undefined;
         for (const index of [...speakers.keys()]) drop(index);
+        void quota?.close().catch(() => console.warn("[meeting-transcript] 归还转录额度失败"));
       };
       return {
         onOpen(_event, socket) {
@@ -323,59 +349,75 @@ export function createMeetingSfuRoutes({
           }, 5_000);
         },
         onMessage({ data }, socket) {
-          const router = service.transcribeRouter;
-          if (!router || !service.transcriptStreamOpen(lease)) return socket.close(1000, "meeting-transcript-closed");
-          if (typeof data === "string") {
-            let message: z.infer<typeof streamControl>;
-            try {
-              message = streamControl.parse(JSON.parse(data));
-            } catch {
-              return socket.close(1008, "meeting-transcript-message");
-            }
-            if (message.t === "speaker") {
-              if (speakers.get(message.i)?.id === message.id) return;
-              drop(message.i);
-              if (!service.transcriptSpeaker(lease, message.id)) {
-                socket.send(JSON.stringify({ t: "error", i: message.i, code: "speakerMissing" satisfies TranscriptStreamErrorCode }));
-                return;
+          const processMessage = async () => {
+            if (closed) return;
+            const router = service.transcribeRouter;
+            if (!router || !service.transcriptStreamOpen(lease)) return socket.close(1000, "meeting-transcript-closed");
+            if (typeof data === "string") {
+              let message: z.infer<typeof streamControl>;
+              try {
+                message = streamControl.parse(JSON.parse(data));
+              } catch {
+                return socket.close(1008, "meeting-transcript-message");
               }
-              const id = message.id;
-              const stream = new SpeakerStream(router, {
-                partial: (text) => service.transcriptPartial(lease, id, text),
-                final: (text) => service.transcriptFinal(lease, id, text),
-                unavailable: (code) => {
-                  if (socket.readyState === WebSocket.OPEN) {
-                    socket.send(JSON.stringify({ t: "error", i: message.i, code }));
-                  }
-                },
-                provider: (name) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "provider", i: message.i, p: name })); },
-              });
-              speakers.set(message.i, { id, stream, since: Date.now(), bytes: 0 });
-            } else if (message.t === "leave") {
-              drop(message.i);
-            } else {
-              const speaker = speakers.get(message.i);
-              if (message.t === "start") speaker?.stream.start();
-              else speaker?.stream.end();
+              if (message.t === "speaker") {
+                if (speakers.get(message.i)?.id === message.id) return;
+                drop(message.i);
+                if (!service.transcriptSpeaker(lease, message.id)) {
+                  socket.send(JSON.stringify({ t: "error", i: message.i, code: "speakerMissing" satisfies TranscriptStreamErrorCode }));
+                  return;
+                }
+                const id = message.id;
+                const stream = new SpeakerStream(router, {
+                  partial: (text) => service.transcriptPartial(lease, id, text),
+                  final: (text) => service.transcriptFinal(lease, id, text),
+                  unavailable: (code) => {
+                    if (socket.readyState === WebSocket.OPEN) {
+                      socket.send(JSON.stringify({ t: "error", i: message.i, code }));
+                    }
+                  },
+                  provider: (name) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "provider", i: message.i, p: name })); },
+                });
+                speakers.set(message.i, { id, stream, since: Date.now(), bytes: 0 });
+              } else if (message.t === "leave") {
+                drop(message.i);
+              } else {
+                const speaker = speakers.get(message.i);
+                if (message.t === "start") speaker?.stream.start();
+                else speaker?.stream.end();
+              }
+              return;
             }
-            return;
-          }
-          if (data instanceof Blob) return socket.close(1008, "meeting-transcript-type");
-          const bytes = new Uint8Array(data as ArrayBufferLike);
-          if (bytes.byteLength < 3 || bytes.byteLength > MAX_AUDIO_FRAME || (bytes.byteLength - 1) % 2 !== 0) {
-            return socket.close(1008, "meeting-transcript-frame");
-          }
-          const speaker = speakers.get(bytes[0]!);
-          if (!speaker) return;
-          const now = Date.now();
-          if (now - speaker.since >= AUDIO_WINDOW_MS) {
-            speaker.since = now;
-            speaker.bytes = 0;
-          }
-          speaker.bytes += bytes.byteLength - 1;
-          if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
-          // 复制到对齐的新缓冲区再按 16 位解读。
-          speaker.stream.audio(new Int16Array(bytes.slice(1).buffer));
+            if (data instanceof Blob) return socket.close(1008, "meeting-transcript-type");
+            const bytes = new Uint8Array(data as ArrayBufferLike);
+            if (bytes.byteLength < 3 || bytes.byteLength > MAX_AUDIO_FRAME || (bytes.byteLength - 1) % 2 !== 0) {
+              return socket.close(1008, "meeting-transcript-frame");
+            }
+            const speaker = speakers.get(bytes[0]!);
+            if (!speaker) return;
+            const now = Date.now();
+            if (now - speaker.since >= AUDIO_WINDOW_MS) {
+              speaker.since = now;
+              speaker.bytes = 0;
+            }
+            speaker.bytes += bytes.byteLength - 1;
+            if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
+            if (quota) {
+              const allowed = await quota.take((bytes.byteLength - 1) / 2).catch((error: unknown) => {
+                warnQuotaFailure(lease.actor.workspace, error);
+                return true;
+              });
+              if (closed) return;
+              if (!allowed) return socket.close(4409, "meeting-transcript-quota");
+            }
+            // 复制到对齐的新缓冲区再按 16 位解读。
+            speaker.stream.audio(new Int16Array(bytes.slice(1).buffer));
+          };
+          if (queued >= 2 * MAX_STREAM_SPEAKERS) return socket.close(1008, "meeting-transcript-backpressure");
+          queued += 1;
+          pending = pending.then(processMessage).catch(() => {
+            if (!closed) socket.close(1011, "meeting-transcript-unavailable");
+          }).finally(() => { queued -= 1; });
         },
         onClose: shutdown,
         onError: shutdown,

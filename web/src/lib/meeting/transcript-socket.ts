@@ -10,7 +10,7 @@ import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-prese
 import { SfuRequestError } from "./sfu";
 import type { TranscriptSink } from "./meeting-transcriber";
 
-export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive";
+export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive" | "quotaExceeded";
 
 export type SocketOptions = {
   ticket: () => Promise<string>;
@@ -81,6 +81,10 @@ export class TranscriptSocket implements TranscriptSink {
     socket.onclose = ({ code }: CloseEvent) => {
       if (this.socket === socket) this.socket = undefined;
       if (this.closed) return;
+      if (code === 4409) {
+        this.options.onerror("quotaExceeded");
+        return;
+      }
       if (code === 1008) this.options.onerror("rejected");
       this.schedule();
     };

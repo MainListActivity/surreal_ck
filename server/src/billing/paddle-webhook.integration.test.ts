@@ -21,6 +21,9 @@ import { claimPaddlePurchase } from "./paddle-claim";
 import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
 import { createPaddleEventStore } from "./paddle-store";
+import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./paddle-product-backfill";
+import { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
+import { listPendingPaddleClaims } from "../ops/legal-billing";
 import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_TESTS === "1";
@@ -53,6 +56,18 @@ beforeAll(async () => {
   await db.use({ namespace });
   await ensureSystemSchema(db, { namespace });
   await seedQuotaPlans({ namespace, getDbSession: async () => queryClient });
+  for (const environment of ["sandbox", "production"]) {
+    await db.query(`
+      LET $team = type::record("paddle_hosted_product_price", [$environment, "pri_hosted"]);
+      LET $business = type::record("paddle_hosted_product_price", [$environment, "pri_hostedbusiness"]);
+      LET $annualTeam = type::record("paddle_hosted_product_price", [$environment, "pri_annual"]);
+      LET $annualBusiness = type::record("paddle_hosted_product_price", [$environment, "pri_annualbusiness"]);
+      CREATE $team SET price_code = "team_usd_monthly", product_revision = product_plan_revision:hosted_team_v1;
+      CREATE $business SET price_code = "business_usd_monthly", product_revision = product_plan_revision:hosted_business_v1;
+      CREATE $annualTeam SET price_code = "team_cny_annual_once", product_revision = product_plan_revision:hosted_team_v1;
+      CREATE $annualBusiness SET price_code = "business_cny_annual_once", product_revision = product_plan_revision:hosted_business_v1;
+    `, { environment }).collect();
+  }
 }, 30_000);
 
 afterAll(async () => {
@@ -200,7 +215,7 @@ function hostedData(id: string, quantity: number, plan = "team_usd_monthly") {
     custom_data: { plan_code: "team_usd_monthly", workspace_id: "workspace:elsewhere" },
     current_billing_period: { starts_at: iso(periodStart), ends_at: iso(periodEnd) },
     items: [{ quantity, recurring: true, price: {
-      id: "pri_hosted", type: "standard", custom_data: { plan_code: plan },
+      id: plan.startsWith("business_") ? "pri_hostedbusiness" : "pri_hosted", type: "standard", custom_data: { plan_code: plan },
       billing_cycle: { interval: "month", frequency: 1 },
     } }],
   };
@@ -238,7 +253,7 @@ async function subscriptionSnapshot(id: string, environment = "sandbox") {
 async function quotaItems(workspace: StringRecordId) {
   const [items] = await db.query<[{
     id: RecordId; status: string; revision: number; plan_revision: RecordId; seat_quantity?: number;
-    converted_trial_source?: RecordId; ended_reason?: string; effective_until?: DateTime;
+    converted_trial_source?: RecordId; ended_reason?: string; effective_until?: DateTime; product_plan_revision?: RecordId;
   }[]]>("SELECT * FROM quota_subscription_item WHERE workspace = $workspace;", { workspace }).collect();
   return items;
 }
@@ -276,6 +291,7 @@ localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不
   const paid = items.find((item) => item.status === "active");
   expect(paid).toMatchObject({ seat_quantity: 3, revision: 1 });
   expect(paid?.plan_revision.toString()).toBe("quota_plan_revision:max_v4");
+  expect(paid?.product_plan_revision?.toString()).toBe("product_plan_revision:hosted_team_v1");
   expect(paid?.converted_trial_source).toBeInstanceOf(RecordId);
   await applyPolicy(5000);
 
@@ -295,6 +311,7 @@ localTest("待认领 → 转换试用 → 升席 → 取消，重放及乱序不
   expect(await subscriptionSnapshot(initial.id)).toMatchObject({ hosted_price_code: "business_usd_monthly", seat_quantity: 7 });
   expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({
     id: paid?.id, plan_revision: paid?.plan_revision, seat_quantity: 7, revision: 2,
+    product_plan_revision: new RecordId("product_plan_revision", "hosted_business_v1"),
   });
 
   const canceled = { ...upgrade, status: "canceled", items: [], current_billing_period: null };
@@ -511,7 +528,7 @@ function annualPayment(id: string, quantity: number, token?: string, priceCode =
     id, status: "completed", currency_code: "CNY", customer_id: checkoutCustomer, subscription_id: null,
     custom_data: { plan_code: "team_cny_annual_once", workspace_claim_token: token },
     items: [{ quantity, price: {
-      id: "pri_annual", type: "standard", custom_data: { plan_code: priceCode },
+      id: priceCode.startsWith("business_") ? "pri_annualbusiness" : "pri_annual", type: "standard", custom_data: { plan_code: priceCode },
       unit_price: { currency_code: "CNY" }, billing_cycle: null,
     } }],
   };
@@ -777,6 +794,58 @@ localTest("正式开关关闭只入账，开启后年付可认领，重放和重
   expect(liveAlerts.filter((alert) => alert.detail?.purchaseId === paid.id)).toEqual([]);
 });
 
+localTest("正式年付价格不借用沙箱映射；缺失进入队列并告警，不消耗认领凭证", async () => {
+  const key = "live_missing_product_map";
+  const target = await checkoutTarget(key);
+  const token = await checkoutToken(key, liveCheckoutApi);
+  const payment = liveAnnualPayment("txn_live_missing_product", token);
+  payment.items[0]!.price.id = "pri_sandboxonly";
+  const sandboxOnly = new RecordId("paddle_hosted_product_price", ["sandbox", payment.items[0]!.price.id]);
+  await db.query(`CREATE $sandboxOnly SET price_code = "team_cny_annual_once", product_revision = product_plan_revision:hosted_team_v1;`, { sandboxOnly }).collect();
+  expect((await sendLiveAnnual(payment)).status).toBe(200);
+  expect(await liveTransactionSnapshot(payment.id)).toMatchObject({ quota_state: "review_required", auto_review_reason: "product_mapping_missing" });
+  expect(await consumedClaim(token)).toBeUndefined();
+  expect(await quotaItems(target.workspace)).toEqual([]);
+  expect(liveAlerts.find((alert) => alert.detail?.purchaseId === payment.id)?.detail?.reason).toBe("product_mapping_missing");
+  expect((await listPendingPaddleClaims(db, "production", 0)).items).toContainEqual(expect.objectContaining({
+    subscriptionId: payment.id, purchaseKind: "annual_transaction", reviewReason: "product_mapping_missing",
+  }));
+});
+
+localTest("存量按末次签名通知只读盘点，回填仅写入一次并刷新权益；年付转录额度按席共用", async () => {
+  const key = "legacy_paid_product";
+  const target = await checkoutTarget(key);
+  const token = await checkoutToken(key);
+  const payment = annualPayment("txn_legacy_paid_product", 3, token);
+  expect((await deliver("evt_legacy_paid_product", "transaction.completed", iso(Date.now()), payment)).status).toBe(200);
+  const item = (await quotaItems(target.workspace))[0]!;
+  await db.query(`
+    UPDATE $item UNSET product_plan_revision;
+    UPDATE $billing UNSET hosted_price_id;
+  `, { item: item.id, billing: new RecordId("billing_transaction", ["sandbox", payment.id]) }).collect();
+  expect((await inventoryUnboundPaddleProducts(db, key)).map(({ revision }) => String(revision))).toEqual(["product_plan_revision:hosted_team_v1"]);
+  expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
+  expect(await backfillUnboundPaddleProduct(db, item.id)).toBe(true);
+  expect(await backfillUnboundPaddleProduct(db, item.id)).toBe(false);
+  expect(await inventoryUnboundPaddleProducts(db, key)).toEqual([]);
+  expect((await quotaItems(target.workspace))[0]).toMatchObject({ revision: 2, product_plan_revision: new RecordId("product_plan_revision", "hosted_team_v1") });
+
+  const bytesPerSecond = 16_000;
+  const cap = 5 * 3 * 3600 * bytesPerSecond;
+  const source = new RecordId("quota_subscription", ["paddle", "sandbox", payment.id]);
+  const billing = new RecordId("billing_transaction", ["sandbox", payment.id]);
+  const [period] = await db.query<[DateTime]>("SELECT VALUE current_period_start FROM ONLY $billing;", { billing }).collect();
+  const usage = new RecordId("hosted_transcription_usage", [`ws_${key}`, String(source), period.toDate().toISOString()]);
+  await db.query("CREATE $usage SET samples = $used;", { usage, used: cap - 2 * bytesPerSecond }).collect();
+  const first = new HostedTranscriptionQuota(`ws_${key}`, async () => db);
+  const second = new HostedTranscriptionQuota(`ws_${key}`, async () => db);
+  expect(await first.take(bytesPerSecond)).toBe(true);
+  await first.close();
+  expect(await second.take(bytesPerSecond)).toBe(true);
+  expect(await second.take(1)).toBe(false);
+  await second.close();
+});
+
 localTest("开启正式托管开通后，私有云 CNY 续费仍进入原订单的签发队列", async () => {
   const orderId = `txn_${"a".repeat(26)}`;
   const renewalId = `txn_${"b".repeat(26)}`;
@@ -896,4 +965,27 @@ localTest("同一计费账户跨工作区并发首开只成功一单，24 小时
   const next = liveAnnualPayment("txn_livelimitc", tokenC!);
   expect((await sendLiveAnnual(next)).status).toBe(200);
   expect(await liveTransactionSnapshot(next.id)).toMatchObject({ quota_state: "claimed" });
+});
+
+localTest("已认领托管订阅同档续费保留原修订，不因价格映射新版而换档", async () => {
+  const target = await claimTarget("hosted_renewal_product");
+  const initial = hostedData("sub_hosted_renewal_product", 3);
+  expect((await deliver("evt_hosted_renewal_created", "subscription.created", hostedAt(20), initial)).status).toBe(200);
+  expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: initial.id })).toBe("claimed");
+  await db.query(`
+    CREATE product_plan_revision:hosted_team_fixture_v2 SET plan = product_plan:hosted_team, revision = 2,
+      resource_template = quota_plan_revision:max_v4, content_template = content_template_revision:hosted_v1,
+      ai_template = ai_template_revision:hosted_v1, feature_template = feature_template_revision:hosted_team_v1,
+      created_by_subject = "fixture", correlation_id = "fixture";
+    CREATE paddle_hosted_product_price:["sandbox", "pri_teamrenew"] SET
+      price_code = "team_usd_monthly", product_revision = product_plan_revision:hosted_team_fixture_v2;
+  `).collect();
+  const renewal = hostedData(initial.id, 3);
+  renewal.items[0]!.price.id = "pri_teamrenew";
+  renewal.current_billing_period = { starts_at: iso(periodStart + 1_000), ends_at: iso(periodEnd + 1_000) };
+  expect((await deliver("evt_hosted_renewal_invoice", "subscription.updated", hostedAt(21), renewal)).status).toBe(200);
+  expect((await quotaItems(target.workspace))[0]).toMatchObject({
+    effective_until: new DateTime(renewal.current_billing_period.ends_at),
+    product_plan_revision: new RecordId("product_plan_revision", "hosted_team_v1"),
+  });
 });

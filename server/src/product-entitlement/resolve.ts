@@ -32,6 +32,8 @@ export type SubscriptionFact = {
    */
   cycleFrom: string | null;
   cycleUntil: string | null;
+  seatQuantity?: number;
+  hostedChange?: { key: string; effectiveAt: string };
   trialConversion?: { sourceId: string; at: string; eventKey: string };
 };
 
