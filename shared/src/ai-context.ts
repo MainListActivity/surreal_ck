@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AiReplyPart } from "./ai-reply";
 import type { GridColumnDef, GridRow, RecordIdString, ResourceCitationDTO } from "./dto";
 
 export type AiRouteContext = {
@@ -81,6 +82,8 @@ export type AiChatMessage = {
   createdAt: string;
   context: AiContextSnapshot;
   citations?: ResourceCitationDTO[];
+  /** Optional presentation of new replies. Stored legacy messages use content as authored. */
+  replyParts?: AiReplyPart[];
 };
 
 export type CreateAiUserMessageInput = {

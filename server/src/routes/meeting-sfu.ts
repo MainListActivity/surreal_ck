@@ -1,3 +1,4 @@
+import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
 import { SignalRequest, TrackSource, TrackType } from "@livekit/protocol";
 import {
   MEETING_SFU_SIGNAL_PATH,
@@ -335,14 +336,18 @@ export function createMeetingSfuRoutes({
               if (speakers.get(message.i)?.id === message.id) return;
               drop(message.i);
               if (!service.transcriptSpeaker(lease, message.id)) {
-                socket.send(JSON.stringify({ t: "error", i: message.i, m: "发言人不在本场会议中" }));
+                socket.send(JSON.stringify({ t: "error", i: message.i, code: "speakerMissing" satisfies TranscriptStreamErrorCode }));
                 return;
               }
               const id = message.id;
               const stream = new SpeakerStream(router, {
                 partial: (text) => service.transcriptPartial(lease, id, text),
                 final: (text) => service.transcriptFinal(lease, id, text),
-                unavailable: (reason) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "error", i: message.i, m: reason, d: router.health.failures() })); },
+                unavailable: (code) => {
+                  if (socket.readyState === WebSocket.OPEN) {
+                    socket.send(JSON.stringify({ t: "error", i: message.i, code }));
+                  }
+                },
                 provider: (name) => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ t: "provider", i: message.i, p: name })); },
               });
               speakers.set(message.i, { id, stream, since: Date.now(), bytes: 0 });

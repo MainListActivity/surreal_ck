@@ -2,17 +2,22 @@
  * 转写音频流：主持人浏览器与服务端之间的一条 WebSocket，多位发言人按槽位复用。
  * - 文本帧为控制消息：{t:"speaker",i,id} 声明槽位、{t:"start"|"end"|"leave",i}；
  * - 二进制帧为 [槽位号 1 字节][16kHz 16 位小端 PCM]；
- * - 服务端回 {t:"error",m} 表示当前所有转写提供方都不可用等可读原因；{t:"provider"} 表示已接通某家提供方。
+ * - 服务端回 {t:"error",code} 表示当前所有转写提供方都不可用等可读原因；{t:"provider"} 表示已接通某家提供方。
  * 握手不能带 Authorization，先用登录会话换 30 秒一次性票据；断线按退避自动重连并重新声明槽位。
  */
+import { meetingZh } from "../i18n/meeting.zh";
+import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { SfuRequestError } from "./sfu";
 import type { TranscriptSink } from "./meeting-transcriber";
+
+export type TranscriptIssue = TranscriptStreamErrorCode | "rejected" | "stopped" | "inactive";
 
 export type SocketOptions = {
   ticket: () => Promise<string>;
   url: (ticket: string) => string;
   /** 重连后要重新声明的槽位。 */
   speakers: () => { slot: number; id: string }[];
-  onerror: (message: string) => void;
+  onerror: (code: TranscriptIssue) => void;
   /** 服务端重新接通了转写提供方，之前的不可用提示可以撤下。 */
   onrecover?: () => void;
   /** 票据换取失败且不应再重试（如转写已关闭、无权限）。 */
@@ -45,7 +50,9 @@ export class TranscriptSocket implements TranscriptSink {
       this.connecting = false;
       if (this.closed) return;
       if (this.options.fatal?.(error)) {
-        this.options.onerror(error instanceof Error ? error.message : "实时转写已停止");
+        const inactive = error instanceof SfuRequestError && error.code === "meeting-transcript-off"
+          || error instanceof Error && error.message === meetingZh.feedback.transcript.inactive;
+        this.options.onerror(inactive ? "inactive" : "stopped");
         return;
       }
       this.schedule();
@@ -63,15 +70,18 @@ export class TranscriptSocket implements TranscriptSink {
     socket.onmessage = ({ data }: MessageEvent) => {
       if (typeof data !== "string") return;
       try {
-        const message = JSON.parse(data) as { t?: unknown; m?: unknown };
-        if (message.t === "error" && typeof message.m === "string") this.options.onerror(message.m);
+        const message = JSON.parse(data) as { t?: unknown; code?: unknown; m?: unknown };
+        if (message.t === "error") {
+          const missing = message.code === "speakerMissing" || message.m === meetingZh.feedback.transcript.speakerMissing;
+          this.options.onerror(missing ? "speakerMissing" : "unavailable");
+        }
         else if (message.t === "provider") this.options.onrecover?.();
       } catch { /* 忽略无法解析的消息 */ }
     };
     socket.onclose = ({ code }: CloseEvent) => {
       if (this.socket === socket) this.socket = undefined;
       if (this.closed) return;
-      if (code === 1008) this.options.onerror("转写音频流被服务端拒绝，正在重连");
+      if (code === 1008) this.options.onerror("rejected");
       this.schedule();
     };
   }

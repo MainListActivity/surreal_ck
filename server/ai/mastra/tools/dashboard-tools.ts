@@ -1,3 +1,4 @@
+import { DashboardDraftPresentationSchema } from "@surreal-ck/shared/dto";
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { getSurrealSession, type ToolRequestContext } from "../execution-context";
@@ -116,6 +117,7 @@ const DashboardDraftOutputSchema = z.object({
       status: z.enum(["draft", "active", "invalid"]).optional(),
     }),
     explanation: z.string(),
+    presentation: DashboardDraftPresentationSchema.optional(),
     preview: z.unknown().optional(),
   }),
 });

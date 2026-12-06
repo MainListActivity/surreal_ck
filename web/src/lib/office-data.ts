@@ -1,4 +1,5 @@
 import { DateTime } from "surrealdb";
+import { OfficeDdlStatusSchema, type OfficeDdlStatus } from "@surreal-ck/shared/office-ddl";
 import { recordValueToString } from "./record-id";
 
 /**
@@ -29,6 +30,12 @@ export type OfficeEmployee = {
 
 export type OfficeTaskStatus = "open" | "in_progress" | "blocked" | "done" | "cancelled";
 
+type OfficeTaskResult =
+  | { code: "waiting" | "rejected" | "reported" }
+  | { code: "inspected"; count: number }
+  | { code: "structure"; status: OfficeDdlStatus }
+  | { code: "request"; action: "answered" | "rejected" | "cancelled" };
+
 export type OfficeTask = {
   id: string;
   goal: string;
@@ -39,6 +46,7 @@ export type OfficeTask = {
   depth: number;
   dueAt: string | null;
   resultSummary: string | null;
+  resultStatus?: OfficeTaskResult;
   createdAt: string;
   updatedAt: string;
 };
@@ -175,7 +183,9 @@ const TASK_STATUSES: readonly OfficeTaskStatus[] = ["open", "in_progress", "bloc
 
 export function normalizeTask(row: OfficeRow): OfficeTask {
   const rawStatus = text(row.status);
-  const result = row.result;
+  const result = row.result && typeof row.result === "object" ? row.result as Record<string, unknown> : null;
+  const authoredSummary = result && (text(result.summary) || text(result.text));
+  const resultStatus = result && !authoredSummary ? taskResultStatus(result, rawStatus) : undefined;
   return {
     id: idString(row.id) ?? "",
     goal: text(row.goal),
@@ -187,15 +197,23 @@ export function normalizeTask(row: OfficeRow): OfficeTask {
     parentId: idString(row.parent),
     depth: typeof row.depth === "number" && Number.isFinite(row.depth) ? row.depth : 0,
     dueAt: isoTime(row.due_at),
-    resultSummary:
-      result && typeof result === "object"
-        ? text((result as Record<string, unknown>).summary) ||
-          text((result as Record<string, unknown>).text) ||
-          JSON.stringify(result).slice(0, 200)
-        : null,
+    resultSummary: authoredSummary || (result ? JSON.stringify(result).slice(0, 200) : null),
+    ...(resultStatus ? { resultStatus } : {}),
     createdAt: timeOrEmpty(row.created_at),
     updatedAt: timeOrEmpty(row.updated_at),
   };
+}
+
+function taskResultStatus(result: Record<string, unknown>, status: string): OfficeTaskResult | undefined {
+  if (status === "blocked" && result.waiting_on) return { code: "waiting" };
+  if (Array.isArray(result.rejected) && result.rejected.length) return { code: "rejected" };
+  const structure = OfficeDdlStatusSchema.safeParse(result.ddlStatus);
+  if (structure.success) return { code: "structure", status: structure.data };
+  const action = result.answerAction;
+  if (action === "answered" || action === "rejected" || action === "cancelled") return { code: "request", action };
+  if (result.reportId) return { code: "reported" };
+  if (typeof result.count === "number") return { code: "inspected", count: result.count };
+  return undefined;
 }
 
 export function normalizeMessage(row: OfficeRow): OfficeMessage {

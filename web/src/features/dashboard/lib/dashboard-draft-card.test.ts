@@ -226,7 +226,7 @@ describe("草稿 → dashboard_page 持久化", () => {
 
     expect(result).toEqual({
       ok: false,
-      message: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
+      code: "writeForbidden",      message: "没有权限执行该操作（仅工作区管理员可管理仪表盘页）",
     });
   });
 });

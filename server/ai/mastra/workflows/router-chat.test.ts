@@ -5,7 +5,7 @@ import type { Agent } from "@mastra/core/agent";
 import { runRouterChat, type RouterChatStreamPusher } from "./router-chat";
 import { makeAgentExecutor } from "./agent-executor";
 import { createRouterWorkflow, ROUTER_WORKFLOW_ID, type SubAgentExecutor, type SubAgentExecutors } from "./router-workflow";
-import { ROW_ANALYSIS_NO_PROPOSAL_TEXT } from "../agents/row-analysis-agent";
+const NO_PROPOSAL = { code: "noProposal" } as const;
 import type { RouterLlmCaller } from "./router-classifier";
 import type { AiContextSnapshot } from "@surreal-ck/shared";
 
@@ -48,6 +48,8 @@ describe("runRouterChat 端到端", () => {
   test.each([
     { uiLocale: "en" as const, hint: "English", text: "总结本页，用日语回答。" },
     { uiLocale: "zh" as const, hint: "Simplified Chinese", text: "Summarize this page in English." },
+    { uiLocale: "zh" as const, hint: "Simplified Chinese", text: "How many records are visible?" },
+    { uiLocale: "en" as const, hint: "English", text: "?" },
     { uiLocale: "en" as const, hint: "English", text: "总结本页。" },
     { uiLocale: undefined, hint: "Simplified Chinese", text: "Summarize this page in Arabic." },
     { uiLocale: undefined, hint: "Simplified Chinese", text: "Summarize this page." },
@@ -72,8 +74,9 @@ describe("runRouterChat 端到端", () => {
     expect(captured.user).toContain(text);
     expect(captured.system).toContain("Follow any explicit output-language instruction");
     expect(captured.system).toContain("Keep quotations, citation titles, and identifiers in their original form.");
-    const source = uiLocale ? "the interface language" : "the default when no interface language is provided";
-    expect(captured.system).toContain(`Only when the user has not specified an output language, consider ${hint} (${source}) as a soft preference, not a requirement.`);
+    expect(captured.system).toContain("answer a question written in English in English");
+    expect(captured.system).toContain(`If the request has no clear language, default to ${hint}`);
+    expect(captured.system).toContain("independently of routed subtasks, earlier answers");
     expect(result.finalText).toBe("Result [1]");
   });
 
@@ -371,10 +374,10 @@ describe("行分析 reasoning-only / 流中断的工作流级回归（def-row-an
     const mastra = makeMastra();
     const executors = makeExecutors({
       "row-analysis": makeAgentExecutor(fakeStreamAgent(reasoningOnlyChunks), {
-        noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT,
+        noOutputNotice: NO_PROPOSAL,
       }),
     });
-    const done: string[] = [];
+    const done: unknown[] = [];
 
     const result = await runRouterChat({
       mastra,
@@ -386,18 +389,17 @@ describe("行分析 reasoning-only / 流中断的工作流级回归（def-row-an
       planOverride: rowAnalysisPlan,
       streamId: "row-no-proposal",
       pushChunk: (e) => {
-        if (e.type === "done") done.push(e.message.content);
+        if (e.type === "done") done.push(e.message.replyParts);
       },
     });
 
     expect(result.status).toBe("success");
-    expect(done).toEqual([ROW_ANALYSIS_NO_PROPOSAL_TEXT]);
-    expect(done[0]).not.toBe("我没有生成有效回复。");
-    expect(result.finalText).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
+    expect(done).toEqual([[NO_PROPOSAL]]);
+    expect(result.finalText.trim()).toBe("");
   });
 
   test("纯空白流：工作流结束并发布契约 no-proposal done", async () => {
-    const done: string[] = [];
+    const done: unknown[] = [];
     const result = await runRouterChat({
       mastra: makeMastra(),
       text: "分析当前记录",
@@ -406,16 +408,16 @@ describe("行分析 reasoning-only / 流中断的工作流级回归（def-row-an
       executors: makeExecutors({
         "row-analysis": makeAgentExecutor(fakeStreamAgent([
           { type: "text-delta", payload: { text: "\n\n" } },
-        ]), { noOutputText: ROW_ANALYSIS_NO_PROPOSAL_TEXT }),
+        ]), { noOutputNotice: NO_PROPOSAL }),
       }),
       llmCaller: async () => "不应调用",
       planOverride: rowAnalysisPlan,
       streamId: "row-whitespace",
-      pushChunk: (e) => { if (e.type === "done") done.push(e.message.content); },
+      pushChunk: (e) => { if (e.type === "done") done.push(e.message.replyParts); },
     });
     expect(result.status).toBe("success");
-    expect(result.finalText).toBe(ROW_ANALYSIS_NO_PROPOSAL_TEXT);
-    expect(done).toEqual([ROW_ANALYSIS_NO_PROPOSAL_TEXT]);
+    expect(result.finalText.trim()).toBe("");
+    expect(done).toEqual([[NO_PROPOSAL]]);
   });
 
   test("流中途错误：run 以明确错误态失败（可读中断信息），不静默变成空回复", async () => {

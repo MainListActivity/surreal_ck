@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { meetingZh } from "../lib/i18n/meeting.zh";
 import { homeZh } from "../lib/i18n/home.zh";
 
 test("案件办理按户展示已提交的债权申报，并按办案顺序渲染步骤", () => {
@@ -10,5 +11,6 @@ test("案件办理按户展示已提交的债权申报，并按办案顺序渲�
   expect(home).toContain("caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages)");
   const steps = readFileSync(new URL("../features/case/CaseWorkflowSteps.svelte", import.meta.url), "utf8");
   expect(steps).toContain('aria-current={variant === "summary" && step.state === "current" ? "step" : undefined}');
-  expect(card).toContain("<dt>外部已提交</dt><dd>{progress.externalSubmitted} 户</dd>");
+  expect(card).toContain('<dt>{copy.external}</dt><dd>{copy.count(progress.externalSubmitted, "filings")}</dd>');
+  expect(meetingZh.creditorProgress.count(3, "filings")).toBe("3 户");
 });

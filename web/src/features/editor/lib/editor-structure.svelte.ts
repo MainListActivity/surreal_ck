@@ -1,3 +1,4 @@
+import { editorZh } from "../../../lib/i18n/editor.zh";
 /**
  * 编辑器结构变更编排的 runes 镜像 + store 接线（JJI-009）。
  *
@@ -27,7 +28,9 @@ labels.subscribe(() => {
   labelRevision += 1;
 });
 
-export type EditorRenameOutcome = { ok: boolean; error: string | null };
+export type EditorRenameOutcome =
+  | { ok: true }
+  | { ok: false; code: "emptyTableName" | "emptyWorkbookName" | "renameTableFailed" | "renameWorkbookFailed" | "renameRefreshFailed"; error: string };
 
 /** 把结构变更 / 写数据操作排进队列：改名没落库前，后面的操作不启动。 */
 export function runEditorMutation<T>(task: () => Promise<T>): Promise<T> {
@@ -65,46 +68,46 @@ async function refreshWorkbookMeta(): Promise<string | null> {
 export async function renameSheetLabel(sheetId: string, rawLabel: string): Promise<EditorRenameOutcome> {
   const next = rawLabel.trim();
   if (!next) {
-    const message = "智能表名称不能为空";
+    const message = editorZh.emptyTableName;
     labels.fail(sheetId, message);
-    return { ok: false, error: message };
+    return { ok: false, code: "emptyTableName", error: message };
   }
   labels.begin(sheetId, next);
   return queue.run(async () => {
     const ok = await editorStore.renameSheet(sheetId, next);
     if (!ok) {
-      const message = editorStore.saveError ?? "智能表改名未保存";
+      const message = editorStore.saveError ?? editorZh.renameTableFailed;
       labels.fail(sheetId, message);
-      return { ok: false, error: message };
+      return { ok: false, code: "renameTableFailed", error: message };
     }
     labels.commit(sheetId, next);
     // 只有正在打开的那张表的运行时持有旧表名；改的不是当前表时不必重开运行时。
     if (editorStore.activeSheetId === sheetId) {
       const refreshError = await refreshWorkbookMeta();
       if (refreshError) {
-        const message = `改名已保存，但工作簿元数据刷新失败：${refreshError}`;
+        const message = editorZh.renameRefreshDetails(refreshError);
         labels.fail(sheetId, message);
-        return { ok: false, error: message };
+        return { ok: false, code: "renameRefreshFailed", error: message };
       }
     }
-    return { ok: true, error: null };
+    return { ok: true };
   });
 }
 
 /** 重命名工作簿：与智能表改名共用队列，避免与结构变更交错。 */
 export async function renameWorkbookLabel(rawName: string): Promise<EditorRenameOutcome> {
   const next = rawName.trim();
-  if (!next) return { ok: false, error: "工作簿名不能为空" };
+  if (!next) return { ok: false, code: "emptyWorkbookName", error: editorZh.emptyWorkbookName };
   return queue.run(async () => {
     const ok = await editorStore.renameWorkbook(next);
     if (!ok) {
-      return { ok: false, error: editorStore.saveError ?? "工作簿改名未保存" };
+      return { ok: false, code: "renameWorkbookFailed", error: editorStore.saveError ?? editorZh.renameWorkbookFailed };
     }
     const refreshError = await refreshWorkbookMeta();
     if (refreshError) {
-      return { ok: false, error: `改名已保存，但工作簿元数据刷新失败：${refreshError}` };
+      return { ok: false, code: "renameRefreshFailed", error: editorZh.renameRefreshDetails(refreshError) };
     }
-    return { ok: true, error: null };
+    return { ok: true };
   });
 }
 

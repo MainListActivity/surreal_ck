@@ -123,7 +123,7 @@ describe("router workflow suspend & resume", () => {
     const run = await buildMastra().getWorkflow(ROUTER_WORKFLOW_ID).createRun();
     const result = await run.start({ inputData: { text: "查找不存在的结果" }, requestContext: rc });
 
-    expect(result).toMatchObject({ status: "success", result: { finalText: expect.stringContaining("没有找到") } });
+    expect(result).toMatchObject({ status: "success", result: { finalText: "", replyParts: [{ code: kind === "ambiguous" ? "noMatch" : "noResources" }] } });
     expect(events).toEqual([]);
     expect(queries.some((sql) => sql.includes("chat_write_fence"))).toBe(false);
     expect(workflowRows.get(run.runId)?.status).toBe("success");
@@ -315,7 +315,7 @@ describe("router workflow suspend & resume", () => {
       resumeData: { decision: { kind: "resource-candidates-chosen", resourceIds: ["resource_item:r1"] } },
       requestContext: rc,
     });
-    expect(result).toMatchObject({ status: "success", result: { finalText: expect.stringContaining("没有找到相关资料") } });
+    expect(result).toMatchObject({ status: "success", result: { finalText: "", replyParts: [{ code: "noResources" }] } });
     expect(events).toHaveLength(1);
   });
 

@@ -1,3 +1,4 @@
+import { formatVoterStandingZh, type VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
 import { expect, spyOn, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chown, mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
@@ -951,7 +952,7 @@ test.skipIf(!binary)("真实 fork：名册会议事务、配额、代际、等�
       expect(await res.json()).toMatchObject({
         state, title: "名册大会", name, identityHint: expect.stringMatching(/^尾号 [A-Z0-9]{4}$/u),
         meetingId: expect.stringMatching(/^roster_meeting:/u),
-        voterStanding: { modeLabel: expect.stringContaining("一般决议"), votingWeight: expect.any(Number), groupSummary: {} },
+        voterStanding: { threshold: "ordinary", votingWeight: expect.any(Number), groupSummary: {} },
       });
       const header = res.headers.get("Set-Cookie")!;
       for (const flag of ["Secure", "HttpOnly", "SameSite=Strict"]) expect(header).toContain(flag);
@@ -2022,7 +2023,7 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     });
     expect(verifyRes.status).toBe(200);
     expect(await verifyRes.json()).toMatchObject({ voterStanding: {
-      modeLabel: expect.stringContaining("重整计划草案分组表决"),
+      threshold: "reorganization_grouped",
       groupSummary: { ordinary: 400_000, secured: 800_000, employee: 200 },
     } });
     const cookieHeader = verifyRes.headers.getSetCookie().map((item) => item.split(";")[0]).join("; ");
@@ -2124,9 +2125,9 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     expect(await gwSession.query("SELECT id FROM employee_claim; SELECT id FROM bankruptcy_case;")).toEqual([[], []]);
     expect(await (await app.request(room + "/archive-config", { headers: authHeaders })).json()).toMatchObject({ votingSettings });
     const voterSession = await app.request(pub + "/session", { headers: { cookie: cookieHeader } });
-    const { voterStanding } = await voterSession.json() as { voterStanding: { summaryText: string } };
+    const { voterStanding } = await voterSession.json() as { voterStanding: VoterStanding };
     expect(voterStanding).toMatchObject({ votingWeight: 7.25, groupSummary: { ordinary: 400_000, secured: 800_000, employee: 200 } });
-    expect(voterStanding.summaryText).not.toContain("100,000");
+    expect(formatVoterStandingZh(voterStanding)).not.toContain("100,000");
     expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/vote`, {
       method: "POST", headers: { origin, cookie: cookieHeader, "content-type": "application/json" },
       body: JSON.stringify({ option: "reject", requestId: crypto.randomUUID() }),
@@ -2141,7 +2142,7 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       expect(pdf.status).toBe(200);
       expect(new TextDecoder().decode((await pdf.bytes()).subarray(0, 5))).toBe("%PDF-");
       expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
-        expect.stringMatching(/^回执编号：VOT-/u), `表决模式与本户表决权口径：${voterStanding.summaryText}`,
+        expect.stringMatching(/^回执编号：VOT-/u), `表决模式与本户表决权口径：${formatVoterStandingZh(voterStanding)}`,
       ]));
     } finally { drawText.mockRestore(); }
     const hostVotes = await (await app.request(room + "/polls", { headers: authHeaders })).json();

@@ -1,3 +1,4 @@
+import type { AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 import type { AiStructuredIntent, AiToolCallRecord } from "@surreal-ck/shared";
 import type { RecordAnchorField } from "../session/ai-session-memory";
 
@@ -60,27 +61,16 @@ const QUESTION_BEFORE_VERB = /为什么|为何|怎么|如何/;
 /** 无引号目标值含这些虚词或语气词时，值的边界无法单凭文本界定。 */
 const PARTICLE = /[的了着过地得吧啊呀哦嘛呗啦]/;
 
-const NO_PROPOSAL_PREFIX = "未生成字段补全提案：";
-const REASON_NOT_FOUND = `${NO_PROPOSAL_PREFIX}没有找到与目标行匹配的记录，请确认目标行的名称或编号、要修改的字段名后重试。`;
-const REASON_NOT_PROVEN_UNIQUE = `${NO_PROPOSAL_PREFIX}无法确认目标行唯一（定位查询上限为 1），请放宽查询条件后重试。`;
-const REASON_NO_FIELD = `${NO_PROPOSAL_PREFIX}没有为目标记录生成字段建议，请写明要修改的字段后重试。`;
-const REASON_FIELD_REJECTED = `${NO_PROPOSAL_PREFIX}建议的字段未通过校验，见下方说明。`;
-export const REASON_VALUE_UNCLEAR = `${NO_PROPOSAL_PREFIX}无法完整界定要写入的目标值，请把目标值放进「」里（例如：填为「待复核」）后重试。`;
-/** JJI-012：上一轮没有留下可复用的记录锚点。 */
-export const REASON_NO_ANCHOR = `${NO_PROPOSAL_PREFIX}上一轮没有留下可复用的记录锚点，请指明目标记录（债权人名称 + 申报金额，或记录编号）后重试。`;
-/** JJI-012：上一轮定位到多条记录，无法唯一定位。 */
-export const REASON_AMBIGUOUS_ANCHOR = `${NO_PROPOSAL_PREFIX}上一轮定位到多条记录，无法唯一定位目标行，请指明其中一条（债权人名称 + 申报金额）后重试。`;
-const reasonNotUnique = (hits: number) => `${NO_PROPOSAL_PREFIX}目标行不唯一（命中 ${hits} 条），请指定其中一条后重试。`;
-const reasonValueMismatch = (value: string) => `${NO_PROPOSAL_PREFIX}模型给出的建议值与您指定的「${value}」不一致，已忽略。`;
-/** JJI-012：未指明要改的字段——一次性说清缺哪一项，并列出可选字段。 */
-export const reasonNoFieldSpecified = (fields: readonly string[]) =>
-  `${NO_PROPOSAL_PREFIX}未指明要修改的字段${fields.length > 0 ? `（可选：${fields.join("、")}）` : ""}，请指明字段名后重试。`;
-/** JJI-012：字段有歧义（多个字段都命中）——一次性说清是哪几个。 */
-export const reasonFieldAmbiguous = (fields: readonly string[]) =>
-  `${NO_PROPOSAL_PREFIX}要修改的字段不唯一（${fields.join(" / ")}），请指明具体字段后重试。`;
+export const REASON_VALUE_UNCLEAR = { code: "valueUnclear" } as const;
+export const REASON_NO_ANCHOR = { code: "anchorMissing" } as const;
+export const REASON_AMBIGUOUS_ANCHOR = { code: "anchorAmbiguous" } as const;
+export const reasonNoFieldSpecified = (fields: readonly string[]): AiReplyNotice =>
+  ({ code: "chooseField", fields: [...fields] });
+export const reasonFieldAmbiguous = (fields: readonly string[]): AiReplyNotice =>
+  ({ code: "fieldAmbiguous", fields: [...fields] });
 
 export type SupplementPlan = { kind: "supplement"; sheetId: string; recordId: string; value: string };
-export type ExplicitEditPlan = { kind: "skip" } | { kind: "blocked"; reason: string } | SupplementPlan;
+export type ExplicitEditPlan = { kind: "skip" } | { kind: "blocked"; reason: AiReplyNotice } | SupplementPlan;
 
 // ─── 锚点续用（JJI-012） ────────────────────────────────────────────────────────
 
@@ -100,7 +90,7 @@ export type AnchorContext = {
 /** 锚点续用的判定结果。 */
 export type AnchorEditPlan =
   | { kind: "skip" }
-  | { kind: "blocked"; reason: string }
+  | { kind: "blocked"; reason: AiReplyNotice }
   | { kind: "proposal"; workbookId?: string; sheetId: string; recordId: string; value: string; field: AnchorField; mappedFrom?: string };
 
 const CJK_PATTERN = /[一-鿿]/;
@@ -273,11 +263,11 @@ export function planExplicitEditProposal(taskText: string, toolCalls: AiToolCall
   if (!locate) return { kind: "skip" };
 
   const matches = asArray(asRecord(locate.result)?.matches);
-  if (matches.length === 0) return { kind: "blocked", reason: REASON_NOT_FOUND };
-  if (matches.length > 1) return { kind: "blocked", reason: reasonNotUnique(matches.length) };
+  if (matches.length === 0) return { kind: "blocked", reason: { code: "rowNotFound" } };
+  if (matches.length > 1) return { kind: "blocked", reason: { code: "rowAmbiguous", count: matches.length } };
   const args = asRecord(locate.args);
   const limit = typeof args?.limit === "number" ? args.limit : DEFAULT_LOCATE_LIMIT;
-  if (limit <= 1) return { kind: "blocked", reason: REASON_NOT_PROVEN_UNIQUE };
+  if (limit <= 1) return { kind: "blocked", reason: { code: "rowUniquenessUnknown" } };
   if (target.kind === "unclear") return { kind: "blocked", reason: REASON_VALUE_UNCLEAR };
 
   const sheetId = args?.sheetId;
@@ -297,7 +287,7 @@ export function buildSupplementPrompt(base: string, plan: SupplementPlan): strin
     `请现在调用一次 ${ROW_PROPOSAL_TOOL}：`,
     "- workbookId 使用用户上下文快照中的值，sheetId 与 recordId 使用上面的值；",
     "- suggestions 只包含用户点名要修改的字段，suggestedValue 必须逐字等于用户指定的目标值；",
-    "- basis 写「用户明确指定」，confidence 填 high；",
+    "- basis 写 request-explicit-value，confidence 填 high；",
     "- 不要传 values 与 fields，当前值由工具从已读到的记录读取。",
   ].join("\n");
 }
@@ -319,12 +309,12 @@ export function keepValueMatchedProposals(call: AiToolCallRecord, value: string)
  * 补充步骤没有挂起时的明确原因：没有提案调用、建议字段被校验丢弃，或建议值与用户指定值不一致。
  * 字段被丢弃的明细由 agent-executor 的全丢弃说明补在后面。
  */
-export function explainSupplementMiss(supplementCalls: AiToolCallRecord[], value: string): string {
+export function explainSupplementMiss(supplementCalls: AiToolCallRecord[], value: string): AiReplyNotice {
   const intents = supplementCalls.map(readIntent).filter(isRowProposalIntent);
   const empty = intents.every((intent) => proposalsOf(intent).length === 0 && (intent.dropped ?? []).length === 0);
-  if (empty) return REASON_NO_FIELD;
-  if (intents.some((intent) => proposalsOf(intent).length > 0)) return reasonValueMismatch(value);
-  return REASON_FIELD_REJECTED;
+  if (empty) return { code: "fieldMissing" };
+  if (intents.some((intent) => proposalsOf(intent).length > 0)) return { code: "valueMismatch", value };
+  return { code: "fieldRejected" };
 }
 
 function readIntent(call: AiToolCallRecord): AiStructuredIntent | null {

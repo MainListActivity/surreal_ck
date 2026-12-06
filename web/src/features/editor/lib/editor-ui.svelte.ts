@@ -1,7 +1,7 @@
-import { editorZh } from "../../../lib/i18n/editor.zh";
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 import {
   createEditorUi,
+  type ClipboardStatus,
   type EditorPageKind,
   type EditorUiSnapshot,
   type FieldMenuState,
@@ -34,7 +34,7 @@ const reactive = $state<EditorUiSnapshot>({
   showDataCheck: false,
   showMenu: false,
   selectedRowId: null,
-  clipboardStatus: editorZh.clipboardHelp,
+  clipboardStatus: { code: "clipboardHelp" },
   referencePanel: { open: false, targetId: null },
   leaveConfirm: { open: false, draftCount: 0, confirm: null },
 });
@@ -92,8 +92,8 @@ export const editorUi = {
   set showMenu(v: boolean) { store.showMenu = v; },
   get selectedRowId(): RecordIdString | null { return reactive.selectedRowId; },
   set selectedRowId(v: RecordIdString | null) { store.selectedRowId = v; },
-  get clipboardStatus(): string { return reactive.clipboardStatus; },
-  set clipboardStatus(v: string) { store.clipboardStatus = v; },
+  get clipboardStatus(): ClipboardStatus { return reactive.clipboardStatus; },
+  set clipboardStatus(v: ClipboardStatus) { store.clipboardStatus = v; },
   get referencePanel(): ReferencePanelState { return reactive.referencePanel; },
   get leaveConfirm(): LeaveConfirmState { return reactive.leaveConfirm; },
 
