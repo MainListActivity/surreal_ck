@@ -31,6 +31,7 @@ export class SubscriptionEntitlementCascade implements EntitlementRefreshPort {
     );
     if (directive) {
       await this.planCycle.sync(directive, input.correlationId);
+      if (directive.hostedMonthly) return { ...result, hostedAiCycleUntil: directive.expiresAt };
     }
     return result;
   }

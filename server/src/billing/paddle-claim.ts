@@ -3,7 +3,7 @@ import { RecordId, type DateTime, type StringRecordId, type SurrealSession } fro
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import type { PaddleEnvironment } from "./paddle-api";
-import { hostedAnnualSnapshot, parsePaddleEvent } from "./paddle-store";
+import { alertPaddleReview, hostedAnnualSnapshot, parsePaddleEvent, type PaddleReview } from "./paddle-store";
 
 type ClaimResult = PaddleClaimOutcome
   | "subscription_unavailable" | "transaction_unavailable" | "customer_mismatch" | "already_bound" | "target_unavailable";
@@ -36,7 +36,7 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
     ? new RecordId("billing_transaction", [environment, input.transactionId])
     : new RecordId("billing_subscription", [environment, input.subscriptionId]);
   const recordedAnnual = input.transactionId ? await loadRecordedAnnualPayment(db, environment, billing, input.transactionId) : undefined;
-  const results = await db.query<(ClaimResult | undefined)[]>(`
+  const results = await db.query<(ClaimResult | PaddleReview | undefined)[]>(`
     BEGIN TRANSACTION;
     LET $before = SELECT * FROM ONLY $billing;
     LET $snapshot = IF $recordedAnnual != NONE AND $before != NONE AND $before.latest_event_id = NONE {
@@ -45,7 +45,8 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
     LET $claim = $snapshot.quota_claim;
     LET $annual = record::tb($billing) = "billing_transaction";
     LET $customer = IF $annual { $snapshot.hosted_customer_id } ELSE { $snapshot.customer_id };
-    LET $result = IF $claim != NONE {
+    LET $matchingClaim = $claim.workspace = $workspace AND $claim.billing_account = $billingAccount AND $claim.customer_id = $customerId;
+    LET $result = IF $claim != NONE AND (!$matchingClaim OR $snapshot.auto_review_reason != "product_mapping_missing") {
       IF $claim.workspace = $workspace AND $claim.billing_account = $billingAccount
         AND $claim.customer_id = $customerId { $snapshot.quota_state }
       ELSE { "already_bound" }
@@ -61,19 +62,27 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
       IF $recordedAnnual != NONE AND $before.latest_event_id = NONE {
         UPDATE $billing MERGE $recordedAnnual RETURN NONE;
       };
-      UPDATE $billing SET quota_claim = {
-        workspace: $workspace, billing_account: $billingAccount, customer_id: $customerId,
-        claimed_by_subject: $actorSubject, claimed_at: time::now()
-      };
-      LET $quotaState = fn::project_paddle_quota($billing, $planRevision, false);
-      UPDATE $billing SET quota_state = $quotaState RETURN NONE;
-      IF !$annual {
-        INSERT INTO ops_legal_billing_audit {
-          action: "paddle.claimed", target: $billing, actor_subject: $actorSubject,
-          workspace: $workspace, billing_account: $billingAccount, result: $quotaState
+      IF ($annual OR $snapshot.status = "active") AND fn::paddle_hosted_product_revision($snapshot, $planRevision) = NONE {
+        fn::mark_paddle_live_review($billing, "product_mapping_missing", $snapshot.latest_event_id);
+      } ELSE {
+        IF $claim = NONE {
+          UPDATE $billing SET quota_claim = {
+            workspace: $workspace, billing_account: $billingAccount, customer_id: $customerId,
+            claimed_by_subject: $actorSubject, claimed_at: time::now()
+          };
         };
+        LET $quotaState = fn::project_paddle_quota($billing, $planRevision, false);
+        UPDATE $billing SET quota_state = $quotaState,
+          auto_review_reason = IF auto_review_reason = "product_mapping_missing" { NONE } ELSE { auto_review_reason }
+          RETURN NONE;
+        IF !$annual {
+          INSERT INTO ops_legal_billing_audit {
+            action: "paddle.claimed", target: $billing, actor_subject: $actorSubject,
+            workspace: $workspace, billing_account: $billingAccount, result: $quotaState
+          };
+        };
+        $quotaState;
       };
-      $quotaState;
     };
     RETURN $result;
     COMMIT TRANSACTION; /* redact */
@@ -87,6 +96,11 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
   }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
 
   const result = results.find((value) => typeof value === "string");
+  const review = results.find((value): value is PaddleReview => typeof value === "object" && value !== null && "reason" in value);
+  if (review) {
+    void alertPaddleReview(review);
+    return "review_required";
+  }
   if (!result) throw new Error("Paddle 认领事务未返回状态");
   return result;
 }

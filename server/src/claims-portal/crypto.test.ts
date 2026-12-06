@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
-  decodeSessionCookie,
-  encodeSessionCookie,
+  decodePortalSession,
+  encodePortalSession,
   generateToken,
   hashToken,
 } from "./crypto";
@@ -26,19 +26,19 @@ describe("claims-portal crypto", () => {
 
   test("会话 cookie 签名往返，篡改失败", () => {
     const pepper = "test-claims-portal-pepper-32bytes-min!!";
-    const raw = encodeSessionCookie({
+    const raw = encodePortalSession({
       slug: "case-a",
       tokenId: "claim_access_token:t1",
       rosterId: "creditor_roster:r1",
       exp: Date.now() + 60_000,
       pepper,
     });
-    const decoded = decodeSessionCookie(raw, pepper);
+    const decoded = decodePortalSession(raw, pepper);
     expect(decoded?.slug).toBe("case-a");
     expect(decoded?.tokenId).toBe("claim_access_token:t1");
 
     const tampered = `${raw.slice(0, -2)}aa`;
-    expect(decodeSessionCookie(tampered, pepper)).toBeNull();
-    expect(decodeSessionCookie(raw, pepper + "nope")).toBeNull();
+    expect(decodePortalSession(tampered, pepper)).toBeNull();
+    expect(decodePortalSession(raw, pepper + "nope")).toBeNull();
   });
 });

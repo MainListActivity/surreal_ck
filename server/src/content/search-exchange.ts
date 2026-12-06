@@ -83,7 +83,7 @@ export function createContentSearchExchangeHandler(deps: {
       }
       if (subjectExpiresAtSeconds <= nowSeconds) return { ok: false, error: "invalid_lifetime" };
 
-      const targets = await fetchContentReaderCatalogTargets(content, entitlement.collections);
+      const { targets } = await fetchContentReaderCatalogTargets(content, entitlement.collections);
       const activeSubjects = index.flatMap((row) => row.disabled_at == null && typeof row.subject === "string" ? [row.subject] : []);
       const plans: PlannedContentReaderExchange[] = [];
       for (const { publicId, target } of targets) {

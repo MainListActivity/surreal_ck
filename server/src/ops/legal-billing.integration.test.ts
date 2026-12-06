@@ -54,6 +54,10 @@ beforeAll(async () => {
     CREATE platform_operator:operator SET subject = "operator", kind = "human", status = "active";
     CREATE platform_operator:agent SET subject = "agent", kind = "agent", status = "active";
     CREATE platform_operator:other SET subject = "other", kind = "human", status = "active";
+    CREATE paddle_hosted_product_price:["sandbox", "pri_fixture"] SET
+      price_code = "team_usd_monthly", product_revision = product_plan_revision:hosted_team_v1;
+    CREATE paddle_hosted_product_price:["production", "pri_reviewfixture"] SET
+      price_code = "team_usd_monthly", product_revision = product_plan_revision:hosted_team_v1;
     FOR $capability IN ["privacy.manage", "retention.manage", "billing.paddle.claim"] {
       CREATE platform_operator_capability SET operator = platform_operator:operator,
         capability = $capability, status = "active", granted_by_subject = "fixture";

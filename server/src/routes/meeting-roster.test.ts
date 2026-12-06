@@ -133,6 +133,17 @@ test("批签与重签 CSV 保留尾号列并安全转义同名债权人", async 
     expect(rows.every((row) => row.startsWith("'＝同名债权人,") && row.includes("check_mode=suffix4"))).toBe(true);
   }
   expect(issue).toHaveBeenCalledTimes(2);
+  issue.mockResolvedValueOnce(entries);
+  const english = await app.request(batch, {
+    method: "POST", headers: { "Accept-Language": "en" },
+    body: JSON.stringify({ row_ids: ["test_roster:first", "test_roster:second"] }),
+  });
+  expect(english.status).toBe(200);
+  expect(english.headers.get("Cache-Control")).toBe("no-store");
+  const [header, ...rows] = (await english.text()).trim().split("\r\n");
+  expect(header).toBe("Name,Access code,Meeting link,ID suffix");
+  expect(rows.map((row) => row.split(",").at(-1))).toEqual(["Ending in 1001", "Ending in 2002"]);
+  expect(rows.every((row) => row.startsWith("'＝同名债权人,") && row.includes("check_mode=suffix4"))).toBe(true);
 });
 
 test("公开错误统一、校验 Origin；仅在配置后信任代理的来源地址", async () => {

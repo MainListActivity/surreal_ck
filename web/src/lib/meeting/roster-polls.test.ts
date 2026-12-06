@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold } from "@surreal-ck/shared/roster-meeting-voting";
+import { SECURED_ONLY_INELIGIBLE_REASON } from "@surreal-ck/shared/roster-polls";
+import { meetingEn } from "../i18n/meeting.en";
 import type { SurrealConn } from "../surreal";
 import {
   buildRosterBallotsCsv, buildRosterStatementsCsv, canCastRosterBallot, readRosterVotingSource, writeRosterVotingSettings,
@@ -142,16 +144,71 @@ test("主持端从所选名册投影份额，从非草稿职工台账与案件�
 });
 
 test("问答纪要 CSV 转义公式前缀并保留身份尾号与北京时间", () => {
-  const csv = buildRosterStatementsCsv([{
+  const statements = [{
     id: "roster_meeting_statement:1",
-    kind: "question",
+    kind: "question" as const,
     attendee_name: "=张三",
     identity_hint: "尾号 4321",
     content: "异议说明\n第二行",
     created_at: "2026-11-26T16:05:03Z",
-  }]);
+  }];
+  const csv = buildRosterStatementsCsv(statements);
   expect(csv).toBe(
     "\uFEFF类型,姓名,身份尾号,内容,提交时间（北京时间）\r\n"
     + '现场提问,\'=张三,尾号 4321,"异议说明\n第二行",2026-11-27 00:05:03\r\n',
   );
+  expect(buildRosterStatementsCsv(statements, meetingEn.rosterExports)).toContain("Ending in 4321");
+});
+
+test("逐票明细 CSV 在和解/分配方案中为无表决权有担保债权人标注第 59 条第 3 款并输出权重 0", () => {
+  const csv = buildRosterBallotsCsv(
+    [
+      {
+        subject: "ent_roster:a",
+        name: "企业甲",
+        option: "approve",
+        label: "赞成",
+        weight: "1",
+        note: "",
+        at: "2026-11-26T16:05:03Z",
+        version: "v1",
+        revision: 1,
+        receiptNo: "R-1",
+      },
+      {
+        subject: "ent_roster:s",
+        name: "担保银行",
+        option: "approve",
+        label: "赞成",
+        weight: "1",
+        note: "",
+        at: "2026-11-26T16:06:03Z",
+        version: "v1",
+        revision: 1,
+        receiptNo: "R-2",
+      },
+    ],
+    undefined,
+    {
+      "ent_roster:a": { counted: true, effectiveWeight: 102_500 },
+      "ent_roster:s": {
+        counted: false,
+        effectiveWeight: 0,
+        ineligibleReason: "无表决权（第 59 条第 3 款），不计入",
+      },
+    },
+  );
+  expect(csv).toContain("企业甲,赞成,102500,");
+  expect(csv).toContain("担保银行,赞成（无表决权（第 59 条第 3 款），不计入）,0,");
+});
+
+test("英文逐票明细只翻译无表决权标注，保留原选项及有效权重", () => {
+  const csv = buildRosterBallotsCsv([{
+    subject: "bank", name: "担保银行", option: "approve", label: "赞成", weight: "1000",
+    at: "2026-12-06T02:00:00Z", version: "v1", revision: 1, receiptNo: "R-1",
+  }], meetingEn.rosterExports, {
+    bank: { counted: false, effectiveWeight: 0, ineligibleReason: SECURED_ONLY_INELIGIBLE_REASON },
+  });
+  expect(csv).toContain("担保银行,赞成 (No voting rights (Art. 59(3)); not counted),0,");
+  expect(csv).not.toContain(SECURED_ONLY_INELIGIBLE_REASON);
 });

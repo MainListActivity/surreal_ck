@@ -108,6 +108,16 @@
               <dt>{copy.scheduledCancellation}</dt>
               <dd>{subscription.scheduledCancellation === null ? copy.unavailable : subscription.scheduledCancellation ? copy.yes : copy.no}</dd>
             </div>
+            {#if subscription.cancellationAt}
+              <div>
+                <dt>{copy.expiration}</dt>
+                <dd>
+                  {subscription.status === "canceled" ? copy.expiredOn : copy.expiresOn}
+                  <time datetime={subscription.cancellationAt}>{date.format(new Date(subscription.cancellationAt))}</time>
+                  {#if subscription.status !== "canceled"}{copy.accessUntilPeriodEnd}{/if}
+                </dd>
+              </div>
+            {/if}
           </dl>
         </section>
 
@@ -138,7 +148,21 @@
                       <td class="numeric">{money(transaction.amountMinor, transaction.currency)}</td>
                       <td>{transaction.currency ?? copy.unavailable}</td>
                       <td class="numeric">{money(transaction.taxMinor, transaction.currency)}</td>
-                      <td>{label(copy.transactionStatuses, transaction.status)}</td>
+                      <td>
+                        {label(copy.transactionStatuses, transaction.status)}
+                        {#if transaction.refunds.length}
+                          <ul class="refunds">
+                            {#each transaction.refunds as refund (refund.id)}
+                              <li>
+                                {money(refund.amountMinor, refund.currency)}
+                                {#if refund.occurredAt}
+                                  · <time datetime={refund.occurredAt}>{dateTime.format(new Date(refund.occurredAt))}</time>
+                                {/if}
+                              </li>
+                            {/each}
+                          </ul>
+                        {/if}
+                      </td>
                     </tr>
                   {/each}
                 </tbody>
@@ -247,6 +271,7 @@
   th:last-child, td:last-child { padding-right: 22px; }
   th { background: var(--surface); color: var(--text-2); font-weight: 600; }
   .numeric { text-align: right; font-variant-numeric: tabular-nums; }
+  .refunds { margin: 4px 0 0; padding: 0; list-style: none; color: var(--text-2); font-size: 12px; }
 
   .message, .transactions-empty, .unbound { padding: 20px 22px; }
   .transactions-empty { border-top: 1px solid var(--border); }

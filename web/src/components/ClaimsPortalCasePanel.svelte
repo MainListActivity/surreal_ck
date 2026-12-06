@@ -20,10 +20,10 @@
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
   let {
-    apiBase, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
+    fetchPortal, ownSubmissionId, stage, submitted, objections, transfers, payoutAccount, writeBlocked, writeToken,
     readError, resetWrite, onobjection, onpayout,
   }: {
-    apiBase: string;
+    fetchPortal: (suffix: string, init?: RequestInit) => Promise<Response>;
     ownSubmissionId: string | null;
     stage: ClaimProgressStage | null;
     submitted: boolean;
@@ -89,7 +89,7 @@
     scheduleBusy = true;
     scheduleError = "";
     try {
-      const response = await fetch(apiBase + "/claims-schedule", { credentials: "include", cache: "no-store" });
+      const response = await fetchPortal("/claims-schedule");
       if (!response.ok) {
         scheduleError = await readError(response);
         return;
@@ -121,8 +121,8 @@
     writeBusy = true;
     objectionError = "";
     try {
-      const response = await fetch(apiBase + "/objections", {
-        method: "POST", credentials: "include",
+      const response = await fetchPortal("/objections", {
+        method: "POST",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
         body: JSON.stringify({
           targetSubmissionId: objectionTarget.submissionId,
@@ -162,8 +162,8 @@
     writeBusy = true;
     payoutError = "";
     try {
-      const response = await fetch(apiBase + "/payout-account", {
-        method: "PUT", credentials: "include",
+      const response = await fetchPortal("/payout-account", {
+        method: "PUT",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
         body: JSON.stringify({ accountName, bankName, accountNumber, bankCode }),
       });

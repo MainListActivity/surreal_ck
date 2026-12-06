@@ -64,8 +64,8 @@ describe("外部债权人门户填报", () => {
 
   test("open → form：会话成功后不再重置已卸载的 open widget，write widget 独立绑定 writeToken/resetWrite", () => {
     const source = compact(screen);
-    expect(source).toContain('rechecking = false; phase = "form";');
-    expect(source).toContain('finally { if (phase === "open") resetTurnstile(); busy = false; }');
+    expect(source).toContain('rechecking = false; sessionRejected = false; phase = "form";');
+    expect(source).toContain('if (phase === "open" && !sessionToken) resetTurnstile();');
     expect(source).toContain("bind:token={turnstileToken} bind:reset={resetTurnstile}");
     expect(source).toContain("bind:token={writeToken} bind:reset={resetWrite}");
     expect(source).toContain('请完成安全验证后提交申报、异议或收款账户。');
@@ -122,10 +122,10 @@ describe("外部债权人门户填报", () => {
     const source = compact(screen);
     expect(source).toContain('fetch(portalUrl("/status")');
     expect(source).toContain('activeStatus?.caseName || caseRecordName');
-    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if checkingStatus\}[^]*?\{:else\} <section class="card" aria-label="核验身份">/u);
+    expect(source).toMatch(/\{#if inactiveStatus\}[^]*?\{:else if checkingStatus \|\| \(sessionToken && busy\)\}[^]*?\{:else\} <section class="card" aria-label="核验身份">/u);
     expect(source).toContain('placeholder="请输入债权人全称或姓名"');
     expect(source).toContain('setInterval(() => { now = Date.now(); }, 15_000)');
-    expect(source).toContain("当前核验会话已到期，请点击重新核验后再保存或提交");
+    expect(source).toContain("当前核验会话已到期，请重新核验身份后继续");
     expect(source).toContain("已录入的未提交草稿仍保留在当前页面");
     expect(source).toContain('!rechecking || draftId !== submission?.id');
   });

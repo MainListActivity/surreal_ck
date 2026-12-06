@@ -11,7 +11,6 @@ import { bodyLimit } from "hono/body-limit";
 import { publicProtection } from "../public-entry/protection";
 import { Hono } from "hono";
 import type { Context, MiddlewareHandler } from "hono";
-import { getCookie, setCookie } from "hono/cookie";
 import { claimCsvCell, claimReceiptNo } from "@surreal-ck/shared/claims-portal";
 import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
 import type { AppBindings } from "../hono-types";
@@ -23,7 +22,7 @@ import { createCallerSession } from "../ai/caller-session";
 import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import type { SubmissionDraftInput } from "../claims-portal/validation";
 import { renderClaimRecordPdf } from "../claims-portal/record-pdf";
-import { MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE, SESSION_COOKIE_NAME } from "../claims-portal/constants";
+import { MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE } from "../claims-portal/constants";
 
 export type ClaimsPortalRouteOptions = {
   protection?: typeof publicProtection;
@@ -159,33 +158,23 @@ export function createClaimsPortalRoutes(
       }
     })();
 
-    setCookie(c, SESSION_COOKIE_NAME, opened.cookieValue, {
-      httpOnly: true,
-      sameSite: "Lax",
-      path: `/api/claims-portal/${encodeURIComponent(slug)}/`,
-      expires: new Date(opened.exp),
-      secure: true,
-    });
-
-    return c.json({ ok: true, rosterId: opened.rosterId, exp: opened.exp, ...await announcementContext(opened.workspaceDb, slug) });
+    return c.json({ ok: true, sessionToken: opened.sessionToken, rosterId: opened.rosterId, exp: opened.exp,
+      ...await announcementContext(opened.workspaceDb, slug) });
   });
 
   async function authenticatedCreditor(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
     const slug = c.req.param("slug");
     const token = c.req.param("token");
     const { dbName: workspaceDb, name } = await service.resolvePortalWorkspace(slug);
-    const session = service.verifyPortalSession({
-      cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
-      slug,
-      tokenPlaintext: token,
-    });
+    const sessionToken = /^Bearer (\S+)$/iu.exec(c.req.header("Authorization") ?? "")?.[1];
+    const session = service.verifyPortalSession({ sessionToken, slug });
     await service.assertTokenMatchesSession({
       workspaceDb,
       tokenPlaintext: token,
       tokenId: session.tokenId,
       rosterId: session.rosterId,
     });
-    return { workspaceDb, rosterId: session.rosterId, tokenId: session.tokenId, workspaceName: name?.trim() || slug, slug };
+    return { workspaceDb, ...session, workspaceName: name?.trim() || slug, slug };
   }
 
   async function readPortalRecord(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
@@ -227,8 +216,8 @@ export function createClaimsPortalRoutes(
   });
 
   routes.get("/api/claims-portal/:slug/:token/submission", async (c) => {
-    const { record, workspaceName, workspaceDb, slug } = await readPortalRecord(c);
-    return c.json({ ok: true, ...record, workspaceName, ...await announcementContext(workspaceDb, slug) });
+    const { record, workspaceName, workspaceDb, slug, exp } = await readPortalRecord(c);
+    return c.json({ ok: true, ...record, workspaceName, exp, ...await announcementContext(workspaceDb, slug) });
   });
 
   routes.get("/api/claims-portal/:slug/:token/submission.pdf", async (c) => {
@@ -248,49 +237,23 @@ export function createClaimsPortalRoutes(
   });
 
   routes.put("/api/claims-portal/:slug/:token/submission", async (c) => {
-    const slug = c.req.param("slug");
-    const token = c.req.param("token");
-    const workspaceDb = await service.resolveWorkspaceDb(slug);
-    const session = service.verifyPortalSession({
-      cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
-      slug,
-      tokenPlaintext: token,
-    });
-    await service.assertTokenMatchesSession({
-      workspaceDb,
-      tokenPlaintext: token,
-      tokenId: session.tokenId,
-      rosterId: session.rosterId,
-    });
+    const { workspaceDb, rosterId, tokenId, slug } = await authenticatedCreditor(c);
     const submission = await service.saveDraft({
       workspaceDb,
-      rosterId: session.rosterId,
-      tokenId: session.tokenId,
+      rosterId,
+      tokenId,
       draft: await readSubmissionDraft(c),
     });
     return c.json({ ok: true, submission, ...await announcementContext(workspaceDb, slug) });
   });
 
   routes.post("/api/claims-portal/:slug/:token/submission/submit", verifyWrite, async (c) => {
-    const slug = c.req.param("slug");
-    const token = c.req.param("token");
-    const workspaceDb = await service.resolveWorkspaceDb(slug);
-    const session = service.verifyPortalSession({
-      cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
-      slug,
-      tokenPlaintext: token,
-    });
-    await service.assertTokenMatchesSession({
-      workspaceDb,
-      tokenPlaintext: token,
-      tokenId: session.tokenId,
-      rosterId: session.rosterId,
-    });
+    const { workspaceDb, rosterId, tokenId, slug } = await authenticatedCreditor(c);
     const draft = c.req.raw.body ? await readSubmissionDraft(c) : undefined;
     const submission = await service.submit({
       workspaceDb,
-      rosterId: session.rosterId,
-      tokenId: session.tokenId,
+      rosterId,
+      tokenId,
       draft,
       lateSupplementAcknowledged: draft?.lateSupplementAcknowledged === true,
     });
@@ -298,24 +261,11 @@ export function createClaimsPortalRoutes(
   });
 
   routes.post("/api/claims-portal/:slug/:token/submission/supplement", verifyWrite, async (c) => {
-    const slug = c.req.param("slug");
-    const token = c.req.param("token");
+    const { workspaceDb, rosterId } = await authenticatedCreditor(c);
     const body = readJsonBody(await c.req.json().catch(() => null));
-    const workspaceDb = await service.resolveWorkspaceDb(slug);
-    const session = service.verifyPortalSession({
-      cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
-      slug,
-      tokenPlaintext: token,
-    });
-    await service.assertTokenMatchesSession({
-      workspaceDb,
-      tokenPlaintext: token,
-      tokenId: session.tokenId,
-      rosterId: session.rosterId,
-    });
     const supplement = await service.addCreditorSupplementReply({
       workspaceDb,
-      rosterId: session.rosterId,
+      rosterId,
       body: typeof body.body === "string" ? body.body : "",
       requestId: body.requestId,
       attachmentIds: body.attachmentIds,
@@ -324,20 +274,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.post("/api/claims-portal/:slug/:token/attachments", verifyWrite, async (c) => {
-    const slug = c.req.param("slug");
-    const token = c.req.param("token");
-    const workspaceDb = await service.resolveWorkspaceDb(slug);
-    const session = service.verifyPortalSession({
-      cookieRaw: getCookie(c, SESSION_COOKIE_NAME),
-      slug,
-      tokenPlaintext: token,
-    });
-    await service.assertTokenMatchesSession({
-      workspaceDb,
-      tokenPlaintext: token,
-      tokenId: session.tokenId,
-      rosterId: session.rosterId,
-    });
+    const { workspaceDb, rosterId } = await authenticatedCreditor(c);
 
     // 缺附件存储配置时先 fail-closed，不把 multipart/字节体读入内存再 501。
     service.assertAttachmentStorageConfigured();
@@ -390,7 +327,7 @@ export function createClaimsPortalRoutes(
 
     const attachment = await service.uploadBytes({
       workspaceDb,
-      rosterId: session.rosterId,
+      rosterId,
       attachmentType,
       fileName,
       contentType: mime,

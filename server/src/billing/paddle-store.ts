@@ -82,6 +82,7 @@ function hostedSubscriptionSnapshot(data: Record<string, unknown>, checkoutPlan:
   return {
     hosted_candidate: matches.length > 0 || recurringHostedPrices.some((price) => price.plan_code === checkoutPlan),
     hosted_price_code: match?.catalogPrice.plan_code,
+    hosted_price_id: details.items.length === 1 ? match?.item.price.id : undefined,
     seat_quantity: seatQuantity,
     current_period_start: validPeriod?.starts_at,
     current_period_end: validPeriod?.ends_at,
@@ -129,6 +130,7 @@ export function hostedAnnualSnapshot({ event, state }: PaddleEvent, liveCandidat
     latest_event_id: event.event_id,
     hosted_candidate: true,
     hosted_price_code: match?.catalogPrice.plan_code,
+    hosted_price_id: match?.item.price.id,
     hosted_customer_id: data.customer_id ?? undefined,
     seat_quantity: seatQuantity,
     current_period_start: event.occurred_at,
@@ -158,7 +160,8 @@ export function parsePaddleEvent(input: unknown): PaddleEvent | null {
   return data ? { event, state: { kind, data } } : null;
 }
 
-type LiveReview = { purchaseId: string; reason: PaddleLiveReviewReason; eventId: string };
+export type PaddleReview = { purchaseId: string; reason: PaddleLiveReviewReason; eventId: string };
+
 type PendingClaimPayment = {
   environment: PaddleEnvironment;
   subscriptionId?: string;
@@ -167,6 +170,15 @@ type PendingClaimPayment = {
   currency: string;
   amountMinor: string;
 };
+
+export function alertPaddleReview(review: PaddleReview, alert = sendOpsAlert) {
+  return alert({
+    key: `paddle-live-review:${review.purchaseId}`,
+    severity: "warning",
+    title: review.reason === "product_mapping_missing" ? "Paddle 托管价格缺少商用套餐映射" : "Paddle 正式环境自动开通需要人工复核",
+    detail: review,
+  });
+}
 const initialTransactionId = z.string().regex(/^txn_[a-z0-9]+$/u);
 
 async function markPendingClaimAlert(
@@ -240,6 +252,7 @@ export function createPaddleEventStore(
     const projectsSubscription = hostedEnvironment !== undefined && state?.kind === "subscription";
     const tokenId = paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
     const liveSubscription = live && projectsSubscription ? checkPaddleLivePrice(event.data, "subscription", tokenId !== undefined) : undefined;
+    const liveBindingPrice = liveSubscription?.candidate ? checkPaddleLivePrice(event.data, "subscription", false, false) : undefined;
     const initialId = live && event.event_type === "subscription.created" ? initialTransactionId.safeParse(event.data.transaction_id).data : undefined;
     const liveCheckout = initialId ? new RecordId("paddle_live_subscription_payment", initialId) : undefined;
     const completed = event.event_type === "transaction.completed" && data?.status === "completed";
@@ -283,13 +296,14 @@ export function createPaddleEventStore(
           hosted_candidate: true,
           live_catalog_issue: liveSubscription.issue,
           live_price_id: liveSubscription.price?.priceId,
+          live_binding_issue: liveBindingPrice?.issue,
         } : {}),
       } : {}),
     };
 
     const db = await getDb();
     // 唯一键冲突时 INSERT IGNORE 返回空数组。事件与快照在同一事务中提交。
-    const results = await db.query<(LiveReview | undefined)[]>(`
+    const results = await db.query<(PaddleReview | undefined)[]>(`
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
       LET $review = IF $inserted != [] {
@@ -331,9 +345,9 @@ export function createPaddleEventStore(
             };
           } ELSE {
             -- 停用时只更新通用账单列，保留已经写入的认领及复核记录。
-            LET $projection = SELECT latest_event_id, hosted_candidate, hosted_price_code, seat_quantity,
+            LET $projection = SELECT latest_event_id, hosted_candidate, hosted_price_code, hosted_price_id, seat_quantity,
               current_period_start, current_period_end, scheduled_end_at, quota_claim, quota_state,
-              auto_review_reason, live_initial_payment, live_catalog_issue, live_price_id,
+              auto_review_reason, live_initial_payment, live_catalog_issue, live_price_id, live_binding_issue,
               pending_claim_alerted_at FROM ONLY $stateId;
             UPSERT $stateId CONTENT object::extend(object::extend($snapshot, $billing), $projection ?? {})
               WHERE occurred_at < $event.occurred_at RETURN NONE;
@@ -381,14 +395,7 @@ export function createPaddleEventStore(
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();
     const review = results.find((result) => result?.reason);
-    if (review) {
-      void alert({
-        key: `paddle-live-review:${review.purchaseId}`,
-        severity: "warning",
-        title: "Paddle 正式环境自动开通需要人工复核",
-        detail: review,
-      });
-    }
+    if (review) void alertPaddleReview(review, alert);
     const pendingClaim = pendingClaimBilling && await markPendingClaimAlert(db, pendingClaimBilling, environment, signal);
     if (pendingClaim) {
       void alertPendingClaim({
