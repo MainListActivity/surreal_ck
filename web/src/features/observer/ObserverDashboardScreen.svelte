@@ -4,7 +4,7 @@
   import { formatFor } from "../../lib/i18n/format";
   import { localeTag, selectLocale } from "../../lib/i18n/locale";
   import { observerCatalog } from "../../lib/i18n/observer";
-  import { ObserverRequestError, openObserverSession, readObserverSnapshot } from "./observer-api";
+  import { observerAccessError, openObserverSession, readObserverSnapshot } from "./observer-api";
 
   let { slug }: { slug: string } = $props();
   const language = $derived($observerCatalog.language);
@@ -16,7 +16,7 @@
   let session = $state<ObserverSession | null>(null);
   let snapshot = $state<ObserverSnapshot | null>(null);
   let busy = $state(false);
-  let error = $state<"denied" | "unavailable" | "rateLimited" | "expiredSession" | null>(null);
+  let error = $state<ReturnType<typeof observerAccessError> | "expiredSession" | null>(null);
   let request: AbortController | undefined;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -66,8 +66,7 @@
     } catch (cause) {
       if (controller.signal.aborted) return;
       reset();
-      error = cause instanceof ObserverRequestError && cause.status === 401 ? "denied"
-        : cause instanceof ObserverRequestError && cause.status === 429 ? "rateLimited" : "unavailable";
+      error = observerAccessError(cause);
     } finally {
       if (!controller.signal.aborted) busy = false;
     }
@@ -101,7 +100,7 @@
     </label>
   </header>
 
-  {#if error}<p class="notice" role="alert">{copy[error]}</p>{/if}
+  {#if error}<p class="notice" role="alert">{typeof error === "string" ? copy[error] : copy.locked(error.retryMinutes)}</p>{/if}
   {#if !snapshot && token}
     <form class="access surface" onsubmit={(event) => { event.preventDefault(); void load(true); }}>
       <p>{copy.codeInstructions}</p>

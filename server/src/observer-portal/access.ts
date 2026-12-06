@@ -1,5 +1,6 @@
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
 import {
+  OBSERVER_ACCESS_LOCKED,
   type ObserverIssuedLink, type ObserverRole, type ObserverSession, type ObserverSnapshot,
 } from "@surreal-ck/shared/observer-portal";
 import { getClaimsPortalPepper } from "../claims-portal/config";
@@ -13,6 +14,15 @@ import { projectObserverSnapshot } from "./publication";
 
 export const OBSERVER_SESSION_TTL_MS = 2 * 60 * 60 * 1000;
 export const observerDenied = () => new HttpError(401, "observer-access-denied", "无法打开查看链接");
+
+export class ObserverLockoutError extends HttpError {
+  readonly retryAfterSeconds: number;
+
+  constructor(lockedUntil: number, now: number) {
+    super(429, OBSERVER_ACCESS_LOCKED, "尝试次数过多，访问已暂时锁定");
+    this.retryAfterSeconds = Math.max(1, Math.ceil((lockedUntil - now) / 1000));
+  }
+}
 
 type ObserverDb = Pick<SurrealSession, "query">;
 type TokenRow = {
@@ -52,7 +62,7 @@ class AttemptBudget {
 
   constructor(private readonly now: () => number) {}
 
-  reserve(keys: readonly string[]): (success: boolean) => void {
+  reserve(keys: readonly string[]): (success: boolean) => number {
     const at = this.now();
     if (at >= this.nextSweep) {
       for (const [key, bucket] of this.buckets) {
@@ -67,7 +77,7 @@ class AttemptBudget {
         bucket = { start: at, pending: 0, failures: 0, lockedUntil: 0 };
         this.buckets.set(key, bucket);
       }
-      if (bucket.lockedUntil > at) throw observerDenied();
+      if (bucket.lockedUntil > at) throw new ObserverLockoutError(bucket.lockedUntil, at);
       if (at >= bucket.start + FAIL_WINDOW_MS) {
         bucket.start = at;
         bucket.failures = 0;
@@ -77,10 +87,12 @@ class AttemptBudget {
     });
     for (const bucket of buckets) bucket.pending++;
     return (success) => {
+      const at = this.now();
       for (const bucket of buckets) {
         bucket.pending--;
-        if (!success && ++bucket.failures >= FAIL_THRESHOLD) bucket.lockedUntil = this.now() + LOCK_MS;
+        if (!success && ++bucket.failures >= FAIL_THRESHOLD) bucket.lockedUntil = at + LOCK_MS;
       }
+      return Math.max(0, ...buckets.map(bucket => bucket.lockedUntil));
     };
   }
 }
@@ -150,7 +162,7 @@ export class ObserverAccess {
     const key = this.key();
     const hash = tokenHash(key, input.token);
     const finish = this.budget.reserve([`source:${signPayload(input.source, key)}`, `token:${hash}`]);
-    let success = false;
+    let session: ObserverSession;
     try {
       const workspace = await this.options.resolveWorkspace(input.slug);
       const db = workspace ? await this.getDb(workspace.dbName) : undefined;
@@ -161,7 +173,13 @@ export class ObserverAccess {
       const validCode = safeTextEqual(codeHash(key, hash, input.code), row?.code_hash ?? signPayload("missing", key));
       const now = this.now();
       const tokenExpiry = dateTimeTimestamp(row?.expires_at);
-      if (!workspace || !db || !row || row.status !== "active" || tokenExpiry <= now || dateTimeTimestamp(row.locked_until) > now) {
+      if (!workspace || !db || !row || row.status !== "active" || tokenExpiry <= now) {
+        throw observerDenied();
+      }
+      const lockedUntil = dateTimeTimestamp(row.locked_until);
+      if (lockedUntil > now) {
+        // 进程重启后，只有持有正确访问码的一方才能区分持久锁与通用拒绝。
+        if (validCode) throw new ObserverLockoutError(lockedUntil, now);
         throw observerDenied();
       }
       if (!validCode) {
@@ -170,11 +188,17 @@ export class ObserverAccess {
       }
       const expiry = Math.min(now + OBSERVER_SESSION_TTL_MS, tokenExpiry);
       const signature = sessionSignature(key, input.slug, workspace.dbName, hash, expiry);
-      success = true;
-      return { session: `${expiry}.${signature}`, expires_at: expiry };
-    } finally {
-      finish(success);
+      session = { session: `${expiry}.${signature}`, expires_at: expiry };
+    } catch (error) {
+      const lockedUntil = finish(false);
+      const now = this.now();
+      if (error instanceof HttpError && error.code === "observer-access-denied" && lockedUntil > now) {
+        throw new ObserverLockoutError(lockedUntil, now);
+      }
+      throw error;
     }
+    finish(true);
+    return session;
   }
 
   private async recordFailure(db: ObserverDb, id: TokenRow["id"], now: number): Promise<void> {
