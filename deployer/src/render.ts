@@ -2,6 +2,7 @@ import type { SelfHostPlan, SelfHostRelease } from "./bundle";
 import { imageNames, sha256, type ImageName } from "./bundle";
 import type { IdentityHandoff } from "./identity";
 import { mediaPorts } from "./media-ports";
+import type { ContainerRuntime } from "./preflight";
 import { quoteShell } from "./ssh";
 
 export const stateDir = "/var/lib/surreal-ck-byoc";
@@ -28,11 +29,13 @@ export function shellVars(values: Record<string, string>): string {
   return Object.entries(values).map(([key, value]) => `${key}=${quoteShell(value)}`).join("\n");
 }
 
-export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release" | "identity">): string {
+export function hostPrelude(d: Pick<Deployment, "orderId" | "plan" | "release" | "identity">, runtime: ContainerRuntime): string {
   return shellVars({
     order_id: d.orderId,
     binding: deploymentBinding(d),
     region: d.plan.region,
+    expected_runtime: runtime,
+    expected_arch: d.release.architecture,
     generate_hook_secret: d.identity.hookSecret ? "0" : "1",
   });
 }
@@ -162,11 +165,17 @@ function idpNetTargets(d: Deployment): string[] {
   return alias ? [issuer.host, alias] : [issuer.host];
 }
 
-function compose(d: Deployment): string {
+function compose(d: Deployment, runtime: ContainerRuntime): string {
   const extraHosts = Object.entries(d.plan.hostAliases).map(([name, ip]) => `${name}:${ip}`);
-  const image = (name: typeof imageNames[number]) => ({ image: localTag(name, d.release.images[name].configDigest), pull_policy: "never" });
+  const podman = runtime === "podman";
+  const image = (name: typeof imageNames[number]) => ({
+    image: (podman ? "localhost/" : "") + localTag(name, d.release.images[name].configDigest), pull_policy: "never",
+  });
+  const volume = (source: string, target: string, readonly = false) => source + ":" + target
+    + (podman ? (readonly ? ":ro,Z" : ":Z") : (readonly ? ":ro" : ""));
   const common = { restart: "unless-stopped", ...(extraHosts.length ? { extra_hosts: extraHosts } : {}) };
-  const logging = { driver: "local", options: { "max-size": "10m", "max-file": "3" } };
+  const logging = podman ? { driver: "k8s-file", options: { "max-size": "10m" } }
+    : { driver: "local", options: { "max-size": "10m", "max-file": "3" } };
   return JSON.stringify({
     name: "sck-byoc",
     services: {
@@ -177,21 +186,21 @@ function compose(d: Deployment): string {
         user: "0:0",
         env_file: ["./surrealdb.env"],
         // 引擎按 SSL_CERT_FILE 校验 JWKS 的 TLS：自签 IdP CA 并入系统根证书（宿主机合成）。
-        ...(d.release.oidc.caPem
-          ? { environment: { SSL_CERT_FILE: "/etc/sck/trust.pem" }, volumes: ["./rocksdb:/data", "./config/surrealdb-trust.pem:/etc/sck/trust.pem:ro"] }
-          : { volumes: ["./rocksdb:/data"] }),
+        ...(d.release.oidc.caPem ? { environment: { SSL_CERT_FILE: "/etc/sck/trust.pem" } } : {}),
+        volumes: [volume("./rocksdb", "/data"), ...(d.release.oidc.caPem
+          ? [volume(podman ? "./surrealdb-trust.pem" : "./config/surrealdb-trust.pem", "/etc/sck/trust.pem", true)] : [])],
         healthcheck: { test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000"], interval: "3s", timeout: "3s", retries: 40, start_period: "5s" },
       },
       server: {
         ...image("server"), ...common, logging,
         env_file: ["./server.env", "./server-secrets.env"],
-        volumes: ["./config:/config:ro", "./evidence:/evidence"],
+        volumes: [volume("./config", "/config", true), volume("./evidence", "/evidence")],
         depends_on: { surrealdb: { condition: "service_healthy" } },
       },
       caddy: {
         ...image("caddy"), ...common, logging,
         ports: ["80:80", "443:443", "443:443/udp"],
-        volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./web:/srv/web:ro", "./caddy-data:/data"],
+        volumes: [volume("./Caddyfile", "/etc/caddy/Caddyfile", true), volume("./web", "/srv/web", true), volume("./caddy-data", "/data")],
         depends_on: ["server"],
       },
       livekit: {
@@ -199,32 +208,37 @@ function compose(d: Deployment): string {
         command: ["--config", "/etc/livekit.yaml"],
         env_file: ["./livekit.env"],
         ports: [`${mediaPorts.sfuTcp}:${mediaPorts.sfuTcp}`, `${mediaPorts.sfuUdpStart}-${mediaPorts.sfuUdpEnd}:${mediaPorts.sfuUdpStart}-${mediaPorts.sfuUdpEnd}/udp`],
-        volumes: ["./livekit.yaml:/etc/livekit.yaml:ro"],
+        volumes: [volume("./livekit.yaml", "/etc/livekit.yaml", true)],
       },
       turn: {
         ...image("turn"), restart: "unless-stopped", logging,
         network_mode: "host",
         command: ["-c", "/etc/coturn/turnserver.conf"],
-        volumes: ["./turnserver.conf:/etc/coturn/turnserver.conf:ro"],
+        volumes: [volume("./turnserver.conf", "/etc/coturn/turnserver.conf", true)],
       },
     },
   }, null, 2);
 }
 
-function backupUnits(d: Deployment): Record<string, string> {
+function backupUnits(d: Deployment, runtime: ContainerRuntime): Record<string, string> {
+  const engineUnit = runtime === "podman" ? "podman.socket" : "docker.service";
   const script = `#!/usr/bin/env bash
 set -euo pipefail
 umask 077
 state=${stateDir}
 exec 8>"$state/backup.lock"
 flock -n 8
-compose() { docker compose --project-name sck-byoc --project-directory "$state" -f "$state/compose.json" "$@"; }
+source "$state/container-runtime.sh"
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 work=$(mktemp -d "$state/backup.XXXXXX")
 trap 'rm -rf -- "$work"; compose start surrealdb server >/dev/null 2>&1 || true' EXIT
 # RocksDB 冷快照：停写后打包，保证可恢复一致性。
 compose stop server surrealdb >/dev/null 2>&1
-tar -C "$state" -cf "$work/snapshot.tar" rocksdb config Caddyfile compose.json server.env livekit.yaml turnserver.conf image-ids.json evidence
+snapshot=(rocksdb config Caddyfile compose.json server.env livekit.yaml turnserver.conf image-ids.json evidence web container-runtime container-runtime.sh)
+for file in release-sequence surrealdb-trust.pem; do
+  if [[ -f "$state/$file" ]]; then snapshot+=("$file"); fi
+done
+tar -C "$state" -cf "$work/snapshot.tar" "\${snapshot[@]}"
 compose start surrealdb server >/dev/null 2>&1
 openssl cms -encrypt -binary -aes256 -in "$work/snapshot.tar" -out "$work/snapshot.tar.cms" -outform DER "$state/backup-recipient.pem"
 rclone --config "$state/backup-rclone.conf" copyto "$work/snapshot.tar.cms" ${quoteShell(d.plan.backup.destination)}"/sck-$stamp.tar.cms" >/dev/null 2>&1
@@ -235,8 +249,8 @@ mv -T "$state/backup-last-success.tmp" "$state/backup-last-success"
     "backup.sh": script,
     "sck-byoc-backup.service": `[Unit]
 Description=Surreal CK self-host encrypted backup
-After=docker.service
-Requires=docker.service
+After=${engineUnit}
+Requires=${engineUnit}
 
 [Service]
 Type=oneshot
@@ -271,11 +285,12 @@ export function stageBundleImages(release: SelfHostRelease, archives: readonly I
 }
 
 /** 安装脚本前缀：变量、镜像装载清单和配置文件渲染。密钥只经 SSH stdin 传入。 */
-export function installPrelude(d: Deployment): string {
+export function installPrelude(d: Deployment, runtime: ContainerRuntime, runtimeScript: string): string {
   const { release } = d;
   const ids = Object.fromEntries(imageNames.map(name => [name, release.images[name].configDigest]));
   const files: Record<string, string> = {
-    "compose.json": compose(d),
+    "compose.json": compose(d, runtime),
+    "container-runtime.sh": runtimeScript,
     "Caddyfile": caddyfile(d),
     "server.env": serverEnv(d),
     "livekit.yaml": livekitYaml(d),
@@ -290,7 +305,7 @@ export function installPrelude(d: Deployment): string {
     "backup-rclone.conf": d.backup.rcloneConfig,
     "backup-recipient.pem": d.backup.recipientPem,
     ...(d.identity.hookSecret ? { "hook-secret": d.identity.hookSecret } : {}),
-    ...backupUnits(d),
+    ...backupUnits(d, runtime),
   };
   const puts = Object.entries(files).map(([name, contents]) => `  put_file ${quoteShell(name)} ${quoteShell(b64(contents))}`);
   return `${shellVars({
@@ -298,6 +313,10 @@ export function installPrelude(d: Deployment): string {
     binding: deploymentBinding(d),
     region: d.plan.region,
     architecture: release.architecture,
+    expected_runtime: runtime,
+    firewall_ports: ["80/tcp", "443/tcp", "443/udp", mediaPorts.sfuTcp + "/tcp",
+      mediaPorts.sfuUdpStart + "-" + mediaPorts.sfuUdpEnd + "/udp", mediaPorts.turn + "/tcp", mediaPorts.turn + "/udp",
+      mediaPorts.relayStart + "-" + mediaPorts.relayEnd + "/udp"].join(" "),
     web_digest: release.webDigest,
     tls_mode: d.plan.tls,
     app_domain: release.appDomain,

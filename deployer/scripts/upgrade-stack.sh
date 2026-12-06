@@ -16,7 +16,7 @@ bounded() {
   (( left > 3 )) || return 1
   timeout --kill-after=3s "$((left - 3))" "$@"
 }
-docker() { bounded docker "$@"; }
+run_runtime() { bounded "$@"; }
 
 previous="$upgrade_dir/previous"
 probe="$state/upgrade-probe"
@@ -36,7 +36,7 @@ rollback_images() {
   for name in compose.json image-ids.json config/license.json config/license-key.pem; do
     cp -- "$previous/$name" "$state/$name.tmp" && mv -T "$state/$name.tmp" "$state/$name" || return 1
   done
-  compose up -d --pull never --no-build --force-recreate </dev/null >/dev/null 2>&1 || return 1
+  compose_up --force-recreate </dev/null >/dev/null 2>&1 || return 1
   upgrade_health
 }
 
@@ -101,7 +101,7 @@ if [[ -n "${release_expires:-}" ]]; then
   (( $(date +%s) < release_expires ))
 fi
 reason=source_mismatch
-[[ "$(dpkg --print-architecture)" == "$architecture" ]]
+[[ "$(host_architecture)" == "$architecture" ]]
 [[ "$(cat "$state/order")" == "$order_id" ]]
 grep -Fxq "SELF_HOST_LICENSE_ID=$license_id" "$state/server.env"
 grep -Fxq "OIDC_ISSUER=$oidc_issuer" "$state/server.env"
@@ -128,7 +128,7 @@ old_images="$source_images"
 [[ "$(jq -r .server <<<"$old_images")" == "$source_server" && "$(jq -r .surrealdb <<<"$old_images")" == "$source_surrealdb" ]]
 compose_images_match
 while read -r name image; do
-  check_image "sck-local/$name:${image#sha256:}" "$image" || exit 1
+  check_image "$image_namespace/$name:${image#sha256:}" "$image" || exit 1
 done < <(jq -r 'to_entries[] | [.key,.value] | @tsv' <<< "$old_images")
 
 reason=image_mismatch
@@ -153,7 +153,9 @@ compose stop server surrealdb </dev/null >/dev/null 2>&1
 rocks_manifest=$(cat "$state/rocksdb/CURRENT")
 [[ "$rocks_manifest" =~ ^MANIFEST-[0-9]+$ && -s "$state/rocksdb/$rocks_manifest" ]]
 snapshot=(rocksdb config Caddyfile compose.json server.env livekit.yaml turnserver.conf image-ids.json evidence web)
-if [[ -f "$state/release-sequence" ]]; then snapshot+=(release-sequence); fi
+for metadata in release-sequence container-runtime container-runtime.sh surrealdb-trust.pem; do
+  if [[ -f "$state/$metadata" ]]; then snapshot+=("$metadata"); fi
+done
 bounded tar -C "$state" -cf "$work/snapshot.tar" "${snapshot[@]}"
 bounded tar -C "$state" -df "$work/snapshot.tar" >/dev/null
 bounded openssl cms -encrypt -binary -aes256 -in "$work/snapshot.tar" -out "$work/snapshot.tar.cms" -outform DER "$state/backup-recipient.pem"
@@ -174,10 +176,11 @@ reason=window_closed
 reason=activation_failed
 switching=true
 # 保留原配置、环境文件、数据卷、管理员和主机密钥。只改镜像、静态资源及签名许可。
-jq --argjson images "$target_images" '
+jq --argjson images "$target_images" --arg prefix "$image_namespace" '
   reduce ($images | to_entries[]) as $image (.;
-    .services[$image.key].image = ("sck-local/" + $image.key + ":" + ($image.value | sub("^sha256:";""))))
-  | .services.server.volumes |= (map(select(. != "./upgrade-probe:/upgrade-probe")) + ["./upgrade-probe:/upgrade-probe"])
+    .services[$image.key].image = ($prefix + "/" + $image.key + ":" + ($image.value | sub("^sha256:";""))))
+  | .services.server.volumes |= (map(select(startswith("./upgrade-probe:/upgrade-probe") | not))
+      + ["./upgrade-probe:/upgrade-probe" + (if $prefix == "localhost/sck-local" then ":Z" else "" end)])
 ' "$previous/compose.json" > "$state/compose.json.tmp"
 mv -T "$state/compose.json.tmp" "$state/compose.json"
 mv -T "$state/web" "$previous/web"
@@ -185,7 +188,7 @@ mv -T "$upgrade_dir/target-web" "$state/web"
 write_target_release
 rm -f -- "$probe/verified"
 compose config --quiet </dev/null >/dev/null
-compose up -d --pull never --no-build --force-recreate </dev/null >/dev/null 2>&1
+compose_up --force-recreate </dev/null >/dev/null 2>&1
 reason=health_failed
 upgrade_health
 reason=admin_login_failed
