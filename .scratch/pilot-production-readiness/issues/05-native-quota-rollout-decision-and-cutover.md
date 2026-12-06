@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: needs-info
 
 # 05 · 原生配额生产切流决策解冻与灰度收口
 
@@ -51,3 +51,8 @@ Status: ready-for-agent
   - `cutover_completed_at`: `2026-11-29T12:31:41.486Z`
   - `observe_until`（强制 24h）: **`2026-11-30T12:31:41.486Z`**
   - 完整脱敏回执保存在 VPS `/var/lib/surreal-ck-backup/quota-migration-20261128/one-percent-cutover-receipt.json`。观察窗零阻塞信号后，按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 依次晋级。[生产验真记录](../../../docs/runbooks/pilot-production-acceptance.md#原生配额生产只读基线)
+
+## Comments
+
+- #357 已归档 `one_percent` 切流，11-28 的解冻决定已有记录。仓库现有验收记录截至 `one_percent`，后续批次及观察窗结论尚待归档。
+- 待持权运维按 `docs/runbooks/native-quota-release-cutover.md` 提供最新观察、逐表对账及回退证据，供老板确认继续晋级的批次与窗口，或决定暂留现阶段。保留 `ten_percent`、`fifty_percent` 和 `remainder` 各自的晋级回执及 Plus / Pro / Max 业务复验。

@@ -32,6 +32,9 @@
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
   import { creditorApiUrl, fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
+  import { errorCatalog } from "../lib/i18n/errors";
+  import { errorsZh } from "../lib/i18n/errors.zh";
+  import { currentLocale, localeTag } from "../lib/i18n/locale";
 
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
@@ -224,6 +227,13 @@
   }
 
   async function readError(res: Response): Promise<string> {
+    if (res.status === 429) {
+      // 源站可能在英文目录首次加载前就返回限流响应。
+      const messages = currentLocale.current === "en"
+        ? await import("../lib/i18n/errors.en").then(({ errorsEn }) => errorsEn, () => errorsZh)
+        : errorsZh;
+      return messages.codes["public-rate-limited"];
+    }
     try {
       const body = await res.json() as { error?: { message?: string; code?: string } };
       const message = body.error?.message;
@@ -925,7 +935,7 @@
   {/if}
 
   {#if error && (phase !== "open" || error !== inactiveStatus?.message)}
-    <div class="error" role="alert">{error}</div>
+    <div class="error" role="alert" lang={error === $errorCatalog.messages.codes["public-rate-limited"] ? localeTag($errorCatalog.language) : "zh-CN"}>{error}</div>
   {/if}
 </main>
 

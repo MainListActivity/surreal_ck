@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: needs-info
 
 # 04 · 首批云模块：AWS、Google Cloud、Azure、阿里云
 
@@ -18,3 +18,8 @@ Status: ready-for-agent
 
 - [ ] 四家云各在测试账号上完成一次全流程与一次回滚。
 - [ ] 收尾后我方凭证无法再访问该账户。
+
+## Comments
+
+- #446 已合入 `deployer/src/cloud/{aws,gcp,azure,aliyun}.ts` 及对应 OpenTofu 模块。#453 的 `deployer/acceptance/delivery-dry-run.integration.test.ts` 使用假云和假主机覆盖成功交接、凭证擦除及失败回滚。
+- 待老板指定四家云各自的隔离测试账号、项目或订阅，并确认操作人、预算和验收窗口。经授权的交付负责人按 #446 逐家记录一张成功订单、一张回滚订单、资源零残留及撤权后无法继续访问的回执。

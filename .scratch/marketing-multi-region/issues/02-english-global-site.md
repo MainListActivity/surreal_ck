@@ -28,3 +28,8 @@ Status: ready-for-agent
 - 新增 `/early-access/` 英文申请页。表单抽成 `components/TrialForm.astro`，与中文试用页共用。使用场景移到共享的 `TRIAL_SCENES`，服务端同时接受中英文场景，并按场景语言记录来源页面（`/zh/trial/` 或 `/early-access/`）。
 - 修复两个已有问题：吉吉挂件写死了旧字体名，自托管后会退回系统字体；文档类页面没有设置字体，正文显示为浏览器默认衬线体。
 - `ENGLISH_HOME_READY` 仍为 `false`：法律文本中的经营者姓名、联系邮箱、服务器所在国家还未填写。门禁保证这三项未填时不能上线英文站。
+
+### 主干核对
+
+- #409 已补齐经营者信息，并按 D23 将 `marketing/src/edge/routing.ts` 的 `ENGLISH_HOME_READY` 设为 `true`。`marketing/src/i18n/home.ts` 和 `chrome.ts` 已提供英文内容与双语客服处理方式告知，`marketing/src/pages/early-access/index.astro` 是英文申请入口。
+- 剩余缺口是在 `marketing/scripts/check-site.mjs` 补英文首页及申请页的可见中文检查，并针对应保留原文的专名或内容做明确例外。在验收记录补齐 `marketing/src/i18n/home.ts` 中每项宣传能力对应的入口、验证证据和早期体验限制。对照口径可引用 #450 的能力清单。

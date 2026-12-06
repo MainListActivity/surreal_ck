@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # 03 · 交付订单、Paddle webhook 与交付向导
 
@@ -17,6 +17,10 @@ Status: ready-for-agent
 
 ## 验收标准
 
-- [ ] 重放同一 webhook 不产生重复订单。
-- [ ] 主应用进程、数据库、日志中都没有凭证明文或可解密材料。
-- [ ] 状态机任意执行态杀进程后可从检查点继续。
+- [x] 重放同一 webhook 不产生重复订单。
+- [x] 主应用进程、数据库、日志中都没有凭证明文或可解密材料。
+- [x] 状态机任意执行态杀进程后可从检查点继续。
+
+## Comments
+
+完成于 #428（真实 fork 用例见 `server/src/delivery/delivery-order.integration.test.ts`，独立交付服务及沙箱干跑见 #449、#453）。

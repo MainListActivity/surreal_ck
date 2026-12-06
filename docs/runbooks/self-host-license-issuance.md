@@ -29,7 +29,7 @@ pnpm --silent --filter deployer deliver --state-dir "$license_state" --order "$o
 
 ## 备份与轮换
 
-1. 将 `license-signing-key.pem` 和 `licenses/` 纳入交付服务的加密备份，按签发密钥权限限制备份和恢复人员。恢复到对应环境的独立交付状态目录，核对服务用户所有权、目录 `0700`、文件 `0600`，再用对应可信公钥验证恢复后的许可证。对照隔离测试订单演练签发和恢复。
+1. 按[交付状态备份手册](self-host-delivery-backup.md)将 `license-signing-key.pem` 和 `licenses/` 纳入交付服务的加密备份。恢复到对应环境的独立临时目录，核对属主、目录 `0700`、文件 `0600` 和对应可信公钥下的许可证签名。
 2. 以交付服务用户在同一文件系统生成新密钥。把命令输出的新公钥与仍在使用的历史公钥依次拼接进新清单的 `licensePublicKey`，重新签署发布清单并在隔离环境验证新旧许可证。
 
    ```sh
