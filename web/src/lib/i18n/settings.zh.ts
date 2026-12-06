@@ -29,6 +29,7 @@ export const settingsZh = {
     summaryHint: "预览并主动共享最小启用信息；不会共享文件名、记录、正文、材料或成员邮箱。",
     contract: "契约 v2",
     stage: "阶段",
+    stages: { unknown: "未知", incomplete: "未完成", activated: "已激活", failed: "失败" },
     firstLogin: "成员首次登录",
     workbooks: "工作簿",
     imports: "导入完成 / 结果待核实",

@@ -6,7 +6,7 @@ import { formatWorkbookUpdatedAt, homeGreetingForDate, connectionDotPresentation
 import { homeIssueText } from "./home";
 import { homeEn } from "./home.en";
 import { homeZh } from "./home.zh";
-import { settingsIssueText, settingsRoleLabel } from "./settings";
+import { settingsIssueText, settingsRoleLabel, settingsStageLabel } from "./settings";
 import { settingsEn } from "./settings.en";
 import { settingsZh } from "./settings.zh";
 
@@ -20,6 +20,12 @@ const migrated = [
 ];
 
 const han = /\p{Script=Han}/u;
+
+test("工作区运营摘要阶段按语言显示，未知值安全回落", () => {
+  const stages = ["incomplete", "activated", "failed", "unknown", "future"];
+  expect(stages.map((stage) => settingsStageLabel(stage, settingsZh))).toEqual(["未完成", "已激活", "失败", "未知", "未知"]);
+  expect(stages.map((stage) => settingsStageLabel(stage, settingsEn))).toEqual(["Incomplete", "Activated", "Failed", "Unknown", "Unknown"]);
+});
 
 function hardcodedChinese(filename: string, content: string): string[] {
   const violations: string[] = [];

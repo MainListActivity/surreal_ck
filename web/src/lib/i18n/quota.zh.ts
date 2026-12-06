@@ -42,6 +42,7 @@ export const quotaZh = {
   noSource: "无有效来源",
   noProduct: "未绑定产品套餐",
   aiCredits: "AI 额度",
+  aiActions: { generate: "生成", research: "研究", unknown: "未知 AI 动作" },
   noActions: "当前版本没有 AI 动作",
   resourceCapacity: "资源容量",
   notApplied: "尚未应用",
