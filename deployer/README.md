@@ -61,7 +61,7 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
    pnpm --silent --filter deployer deliver --order ORD-001 --host app.example.com --preflight --format json
    ```
 
-   预检检查 Ubuntu 22.04 / 24.04 或 Debian 12、amd64 / arm64、Linux ≥ 5.15、至少 4 vCPU、7 GiB 可见内存、根分区 80 GiB 可用空间、时间同步及非交互 sudo。SSH 超时或断开可自动重连，命令审计仅记录步骤、尝试次数、结果和耗时。默认输出中文，也可用 `--format json` 获取机器可读报告和审计。
+   预检支持 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 和 AlmaLinux 9，架构为 x86_64 或 aarch64。Ubuntu / Debian 须使用 Linux 5.15 或更新内核，EL9 支持发行版 5.14 内核。至少须有 4 vCPU、7 GiB 可见内存、根分区 80 GiB 可用空间、时间同步及非交互 sudo。SSH 预检超时或断开可自动重连。命令审计记录步骤、尝试次数、结果和耗时。默认输出中文，`--format json` 提供机器可读报告和审计。
 
 4. 交接结束后吊销本单授权，再退出 agent shell。此操作只从目标用户的默认 `authorized_keys` 删除本单公钥，随后移除本地 agent 身份。客户侧仍需删除交付出口的 22 端口白名单。吊销时如果 SSH 断开且未收到确认，由客户用自己的通道核对该公钥状态。一小时内重跑可沿用同一订单身份，agent 退出或超时后由客户移除旧公钥，再建立新的交付会话。
 
@@ -74,6 +74,12 @@ Paddle 私有云订单安装时通过交付控制面核验付款，并从交付�
 ## 自部署安装与身份交付
 
 订单已付款并确认计划后，`--install --administrator-file` 自动开通该订单在 ma_hono 的租户、客户端和首个管理员。公开 OIDC 配置可在签名发布清单之前用 `--identity-metadata` 生成。已预建的订单用 `--identity` 读取原交接文件。安装成功后通过报告中的私有文件引用交接管理员激活链接。[自部署客户 IdP 开通与交付](../docs/runbooks/self-host-idp-provisioning.md)
+
+### RHEL 9、Rocky Linux 9 与 AlmaLinux 9
+
+自带服务器使用同一份按架构签名的发布包、安装阶段和回执。EL9 安装通过 `dnf` 准备 Podman、firewalld、age 和备份工具，Compose 通过本机 rootful Podman Unix socket 工作。Rocky 和 Alma 可从发行版软件源安装 `epel-release`。RHEL 主机须先由客户启用有效的系统软件源、CodeReady Builder 和 EPEL 9。Compose 提供程序使用经指纹和 RPM 签名验证的 Docker Compose 2.40.3，Podman 负责运行容器。 [Fedora EPEL 启用说明](https://docs.fedoraproject.org/en-US/epel/getting-started/) [Docker RPM 签名说明](https://docs.docker.com/engine/install/rhel/) [Podman systemd 服务](https://docs.podman.io/en/latest/markdown/podman-system-service.1.html)
+
+保留 SELinux enforcing。Compose 为各客户数据和配置目录使用私有 `:Z` 绑定标签。Podman socket 仅在本机供特权执行器使用。EL9 的公开应用端口登记在 firewalld 默认 zone，客户仍须核对管理网卡、云防火墙和实际服务连通性。真实主机上的 SELinux 策略、firewalld 流量、systemd 开机恢复及管理员登录须在交付时验收。 [Podman 卷标签](https://docs.podman.io/en/latest/markdown/podman-run.1.html) [离线验证范围](../docs/runbooks/delivery-dry-run.md)
 
 ## 客户维护窗口升级
 

@@ -4,7 +4,7 @@
 
 ## 客户主机启用
 
-1. 将经过交付方核验的代理版本和运行依赖放在 `/opt/surreal-ck-pull-upgrade/current`，目录结构沿用本仓库。备齐 Bun、Docker Compose、jq、OpenSSL、rclone、Python 3 和 Debian 系的主机工具。参考单元使用 `/usr/local/bin/bun`。需要登录的镜像以签名归档交付，或使用客户已配置的 HTTPS 镜像站。系统服务加载独立的轮询和执行凭证。轮询账户无法访问 Docker socket 和应用状态目录。它可通过本地 Unix socket 唤醒执行器，执行器独立领取租约、检查许可并切换容器。 [systemd.socket](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html) [systemd.exec](https://manpages.ubuntu.com/manpages/jammy/man5/systemd.exec.5.html)
+1. 将经过交付方核验的代理版本和运行依赖放在 `/opt/surreal-ck-pull-upgrade/current`，目录结构沿用本仓库。备齐 Bun、Compose、jq、OpenSSL、rclone、Python 3 和标准主机工具。执行器沿用已安装的 Docker 或 Podman。EL9 启用 `podman.socket`，保留 firewalld 和 SELinux enforcing。参考单元使用 `/usr/local/bin/bun`。需要登录的镜像以签名归档交付，或使用客户已配置的 HTTPS 镜像站。系统服务加载独立的轮询和执行凭证。轮询账户无法访问容器运行时 socket 和应用状态目录。它通过本地 Unix socket 唤醒执行器，执行器独立领取租约、检查许可并切换容器。 [systemd.socket](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html) [systemd.exec](https://manpages.ubuntu.com/manpages/jammy/man5/systemd.exec.5.html)
 2. 在客户主机以 root 准备账户和配置目录。配置与程序只有 root 可写。应用安装目录应是 02 创建的 `/var/lib/surreal-ck-byoc`。参考命令用于初次配置。
 
    ```sh

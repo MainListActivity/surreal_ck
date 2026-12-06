@@ -1,10 +1,16 @@
 artifact_dir="${artifact_dir:-$state/artifacts}"
-compose() { docker compose --project-name sck-byoc --project-directory "$state" -f "$state/compose.json" "$@"; }
 check_file() {
   printf '%s  %s\n' "${2#sha256:}" "$1" | sha256sum --check --status
 }
 check_image() {
-  [[ "$(docker image inspect "$1" --format '{{.Id}}/{{.Os}}/{{.Architecture}}' 2>/dev/null)" == "$2/linux/$architecture" ]]
+  local ref="$1" actual id os arch format='{{.Id}}/{{.Os}}/{{.Architecture}}'
+  if [[ "$container_runtime" == podman ]]; then
+    if [[ "$ref" == sha256:* ]]; then ref="${ref#sha256:}"; fi
+    format='{{.ID}}/{{.Os}}/{{.Architecture}}'
+  fi
+  actual=$(engine image inspect "$ref" --format "$format" 2>/dev/null) || return 1
+  IFS=/ read -r id os arch <<< "$actual"
+  [[ "$(engine_image_id "$id")" == "$2" && "$os" == linux && "$arch" == "$architecture" ]]
 }
 archive_config() {
   # docker save 归档内 manifest.json 必须恰好一个镜像且配置 blob 为预期 digest。
@@ -18,31 +24,34 @@ with tarfile.open(sys.argv[1]) as tar:
 PY
 }
 stage_image() {
-  local name="$1" ref="$2" id="$3" archive="$4" tag="sck-local/$1:${3#sha256:}"
+  local name="$1" ref="$2" id="$3" archive="$4" tag="$image_namespace/$1:${3#sha256:}"
   if [[ -n "$archive" ]]; then
     # 传输哈希先验，再核对归档绑定的配置 digest；加载后验证实际镜像 ID 与架构。
     if ! check_image "$id" "$id"; then
       check_file "$artifact_dir/$name.tar" "$archive" || return 1
       archive_config "$artifact_dir/$name.tar" "$id" || return 1
-      docker image load --input "$artifact_dir/$name.tar" >/dev/null || return 1
+      engine load --input "$artifact_dir/$name.tar" >/dev/null || return 1
     fi
   else
     # Docker 按 manifest digest 拉取。此处核对仓库引用与实际镜像配置的绑定。
     if ! check_image "$ref" "$id"; then
-      docker pull --platform "linux/$architecture" "$ref" >/dev/null || return 1
+      engine pull --platform "linux/$architecture" "$ref" >/dev/null || return 1
     fi
     check_image "$ref" "$id" || return 1
   fi
   check_image "$id" "$id" || return 1
-  docker tag "$id" "$tag"
+  if [[ "$container_runtime" == podman ]]; then id="${id#sha256:}"; fi
+  engine tag "$id" "$tag"
 }
 
 compose_images_match() {
-  local name id container
+  local name id container image
   for name in server surrealdb caddy livekit turn; do
     id=$(jq -er --arg name "$name" '.[$name]' "$state/image-ids.json") || return 1
     container=$(compose ps -q "$name") || return 1
-    [[ -n "$container" && "$(docker inspect --format '{{.Image}}' "$container")" == "$id" ]] || return 1
+    [[ -n "$container" ]] || return 1
+    image=$(engine inspect --format '{{.Image}}' "$container") || return 1
+    [[ "$(engine_image_id "$image")" == "$id" ]] || return 1
   done
 }
 
