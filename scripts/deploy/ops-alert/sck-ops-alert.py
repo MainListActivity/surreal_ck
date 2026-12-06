@@ -4,6 +4,7 @@
 默认出口：公司系统 ops_alert（OPS_ALERT_COMPANY_URL + OPS_ALERT_COMPANY_KEY，经 /rpc 以 RECORD access 登录后调用
 fn::ops_alert_report）；可选第二出口：OPS_ALERT_WEBHOOK_URL（签名同 server/src/ops-alert/ops-alert.ts）。
 均未配置时 no-op（退出码 0）；任一已配置出口失败退出码 1，只写 journal，不输出 URL 与凭证。
+交付状态备份使用 --company-only，只使用公司出口，缺少配置时退出码 1。
 """
 
 import argparse
@@ -115,7 +116,8 @@ def send_company(config, alert, opener=None):
     variables = {name: alert[name] for name in ("source", "key", "severity", "title", "detail", "occurred_at")}
     results = rpc(opener, endpoint, {"Authorization": f"Bearer {token}", "surreal-ns": ns, "surreal-db": db},
                   "query", [REPORT_QUERY, variables])
-    if not isinstance(results, list) or any(isinstance(item, dict) and item.get("status") == "ERR" for item in results):
+    if (not isinstance(results, list) or len(results) != 1
+            or not isinstance(results[0], dict) or results[0].get("status") != "OK"):
         raise RpcError("ops_alert 写入失败")
 
 
@@ -154,6 +156,7 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", default=DEFAULT_ENV_FILE)
     parser.add_argument("--unit", required=True)
+    parser.add_argument("--company-only", action="store_true", help="仅发送到公司系统，要求公司出口已配置")
     args = parser.parse_args(argv)
     if not UNIT.fullmatch(args.unit):
         print("[ops-alert] 单元名无效", file=sys.stderr)
@@ -168,7 +171,10 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     except ValueError as error:
         print(f"[ops-alert] {error}", file=sys.stderr)
         return 1
-    url = env.get("OPS_ALERT_WEBHOOK_URL", "").strip()
+    if args.company_only and not company:
+        print("[ops-alert] 未配置公司系统告警出口（OPS_ALERT_COMPANY_URL / OPS_ALERT_COMPANY_KEY）", file=sys.stderr)
+        return 1
+    url = "" if args.company_only else env.get("OPS_ALERT_WEBHOOK_URL", "").strip()
     if url and not re.match(r"https?://", url):
         print("[ops-alert] OPS_ALERT_WEBHOOK_URL 须为 http(s)", file=sys.stderr)
         return 1

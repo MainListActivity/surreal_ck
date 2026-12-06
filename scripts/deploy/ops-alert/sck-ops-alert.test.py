@@ -60,12 +60,12 @@ COMPANY_ENV = "OPS_ALERT_COMPANY_URL=https://company.example/\nOPS_ALERT_COMPANY
 
 
 class OpsAlertTests(unittest.TestCase):
-    def run_main(self, env_text, opener, *extra):
+    def run_main(self, env_text, opener, *extra, unit=UNIT):
         with tempfile.TemporaryDirectory() as directory:
             env_file = Path(directory) / "server.env"
             env_file.write_text(env_text)
             with patch("sys.stderr", new_callable=io.StringIO) as stderr:
-                code = alert.main(["--env-file", str(env_file), "--unit", UNIT, *extra], now=NOW, opener=opener,
+                code = alert.main(["--env-file", str(env_file), "--unit", unit, *extra], now=NOW, opener=opener,
                                   state_reader=lambda unit: {"Result": "exit-code", "ExecMainStatus": "1"},
                                   hostname=lambda: "fixture-host")
             return code, stderr.getvalue()
@@ -138,6 +138,52 @@ class OpsAlertTests(unittest.TestCase):
         self.assertIn("ExecStart=/usr/bin/python3 /usr/local/sbin/sck-ops-alert --env-file /etc/surreal-ck/server.env --unit %i", template)
         drop_in = (HERE / "surrealdb-offsite-backup.service.d" / "10-ops-alert.conf").read_text()
         self.assertIn("[Unit]\nOnFailure=sck-ops-alert@%n.service", drop_in)
+
+    def test_delivery_timer_uses_non_root_read_only_backup_and_company_failure_unit(self):
+        directory = HERE.parent / "delivery"
+        unit = (directory / "surreal-ck-delivery-backup.service").read_text()
+        timer = (directory / "surreal-ck-delivery-backup.timer").read_text()
+        notifier = (directory / "surreal-ck-delivery-backup-alert.service").read_text()
+        self.assertIn("\nUnit=surreal-ck-delivery-backup.service\n", timer)
+        self.assertIn("\nPersistent=true\n", timer)
+        self.assertIn("\nOnFailure=surreal-ck-delivery-backup-alert.service\n", unit)
+        self.assertIn("\nUser=surreal-ck-delivery\n", unit)
+        self.assertIn("\nReadOnlyPaths=/var/lib/surreal-ck-delivery\n", unit)
+        self.assertIn("--unit surreal-ck-delivery-backup.service --company-only", notifier)
+
+    def test_delivery_backup_failure_reports_to_company_only(self):
+        unit = "surreal-ck-delivery-backup.service"
+        env = COMPANY_ENV + "OPS_ALERT_WEBHOOK_URL=https://unused.example/hook\n"
+        opener = RpcOpener({"id": 1, "result": "fixture-token"},
+                           {"id": 1, "result": [{"status": "OK", "result": None}]})
+        code, stderr = self.run_main(env, opener, "--company-only", unit=unit)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(opener.requests), 2)
+        request = opener.requests[1][0]
+        self.assertEqual(request.full_url, "https://company.example/rpc")
+        query, event = json.loads(request.data)["params"]
+        self.assertEqual(query, alert.REPORT_QUERY)
+        self.assertEqual(event["severity"], "critical")
+        self.assertEqual(event["detail"]["unit"], unit)
+        self.assertEqual(event["detail"]["Result"], "exit-code")
+        self.assertNotIn("fixture-company-writer-key", stderr)
+        self.assertNotIn("unused.example", stderr)
+
+    def test_delivery_backup_notification_requires_company_configuration_and_never_falls_back(self):
+        webhook = "OPS_ALERT_WEBHOOK_URL=https://unused.example/hook\n"
+        opener = RpcOpener()
+        self.assertEqual(self.run_main(webhook, opener, "--company-only")[0], 1)
+        self.assertEqual(opener.requests, [])
+        opener = RpcOpener({"id": 1, "error": {"message": "fixture-company-writer-key"}})
+        code, stderr = self.run_main(COMPANY_ENV + webhook, opener, "--company-only")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(opener.requests), 1)
+        self.assertNotIn("fixture-company-writer-key", stderr)
+        self.assertNotIn("unused.example", stderr)
+        opener = RpcOpener({"id": 1, "result": "fixture-token"}, {"id": 1, "result": []})
+        code, stderr = self.run_main(COMPANY_ENV, opener, "--company-only")
+        self.assertEqual(code, 1)
+        self.assertIn("ops_alert 写入失败", stderr)
 
     def test_company_exit_signs_in_then_reports_without_leaking_key(self):
         opener = RpcOpener({"id": 1, "result": "fixture-token"}, {"id": 1, "result": [{"status": "OK", "result": None}]})

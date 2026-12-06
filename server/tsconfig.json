@@ -16,6 +16,6 @@
       "@surreal-ck/shared/*": ["../shared/src/*"]
     }
   },
-  "include": ["src/**/*.ts", "ai/**/*.ts", "scripts/billing/**/*.ts"],
+  "include": ["src/**/*.ts", "ai/**/*.ts", "scripts/billing/**/*.ts", "test/claims-portal-browser-fixture.ts"],
   "exclude": ["node_modules", "**/*.test.ts"]
 }

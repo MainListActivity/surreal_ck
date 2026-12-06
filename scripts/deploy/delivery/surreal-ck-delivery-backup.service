@@ -1,0 +1,30 @@
+[Unit]
+Description=Encrypted offsite backup of Surreal CK delivery state
+After=network-online.target
+Wants=network-online.target
+OnFailure=surreal-ck-delivery-backup-alert.service
+
+[Service]
+Type=oneshot
+User=surreal-ck-delivery
+Group=surreal-ck-delivery
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/run/surreal-ck-delivery-backup
+WorkingDirectory=%t/surreal-ck-delivery-backup
+EnvironmentFile=/etc/surreal-ck-delivery-backup/backup.env
+LoadCredential=recipient.pem:/etc/surreal-ck-delivery-backup/recipient.pem
+LoadCredential=rclone.conf:/etc/surreal-ck-delivery-backup/rclone.conf
+RuntimeDirectory=surreal-ck-delivery-backup
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-delivery-state-backup backup --state-dir /var/lib/surreal-ck-delivery --scratch %t/surreal-ck-delivery-backup --certificate %d/recipient.pem --rclone-config %d/rclone.conf --remote ${DELIVERY_BACKUP_REMOTE}
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/surreal-ck-delivery
+InaccessiblePaths=-/var/lib/surreal-ck-delivery/credentials -/var/lib/surreal-ck-delivery/tmp -/var/lib/surreal-ck-delivery/.bun
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitCORE=0

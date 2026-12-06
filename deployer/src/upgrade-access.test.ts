@@ -64,11 +64,12 @@ firewall-cmd() {
     const unrelated = "ssh-ed25519 " + "B".repeat(68) + " customer\n";
     await mkdir(join(home, ".ssh"), { mode: 0o700 });
     await writeFile(keyPath, unrelated, { mode: 0o600 });
-    const run = (action: string, now: string) => {
+    const run = (action: string, now: string, receipt?: string) => {
       const result = Bun.spawnSync(["bash", "--noprofile", "--norc", path, action, id, start, end, "203.0.113.8/32", "client", blob],
         { env: { PATH: process.env.PATH, fixture_root: fixture, fixture_home: home, fixture_now: now }, stderr: "pipe" });
-      expect(result.exitCode, result.stderr.toString()).toBe(0);
-      return result.stdout.toString();
+      const stderr = result.stderr.toString();
+      expect(result.exitCode, stderr).toBe(0);
+      if (receipt !== undefined) expect(result.stdout.toString(), stderr).toBe(receipt);
     };
     run("grant", "1999999940");
     expect(await Bun.file(join(fixture, "runtime-public-allow")).exists()).toBeFalse();
@@ -79,8 +80,8 @@ firewall-cmd() {
     expect(await Bun.file(join(fixture, "runtime-public-allow")).exists()).toBeTrue();
     expect(await Bun.file(join(fixture, "runtime-internal-allow")).exists()).toBeTrue();
     expect((await Bun.file(keyPath).text()).match(new RegExp(blob, "gu"))).toHaveLength(1);
-    expect(run("close-report", "2000000030")).toBe("SCK_UPGRADE_ACCESS_V1 true true\n");
-    expect(run("close", end)).toBe("SCK_UPGRADE_ACCESS_V1 true true\n");
+    run("close-report", "2000000030", "SCK_UPGRADE_ACCESS_V1 true true\n");
+    run("close", end, "SCK_UPGRADE_ACCESS_V1 true true\n");
     for (const zone of ["public", "internal"]) {
       expect(await Bun.file(join(fixture, "runtime-" + zone + "-allow")).exists()).toBeFalse();
       expect(await Bun.file(join(fixture, "runtime-" + zone + "-deny")).exists()).toBeTrue();

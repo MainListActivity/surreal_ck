@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
-import { Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
 import { homedir } from "node:os";
+import { startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
 import type { RuntimeSignal } from "./employee-gates";
@@ -18,69 +19,49 @@ import { createEmployeeTriggerRuntime } from "./employee-trigger-runtime";
  * - 认领次数上限触发真实转 failed 终态。
  */
 
-const opened: Surreal[] = [];
-const fixtureCleanup: Array<() => void> = [];
+type MemoryFork = ReturnType<typeof startMemorySurrealFork>;
+let fork: MemoryFork | undefined;
+const namespace = "main";
 const DB = "ws_ver05";
 const EMPLOYEE = "user:claims_risk_reminder";
 
 afterEach(async () => {
-  await Promise.allSettled(opened.splice(0).map((db) => db.close()));
-  for (const cleanup of fixtureCleanup.splice(0)) cleanup();
+  await fork?.close();
+  fork = undefined;
 });
 
-type Fixture = { url: string; namespace: string; password: string; root: Surreal };
+type Fixture = { fork: MemoryFork; root: Surreal };
 
 async function setupFixture(): Promise<Fixture> {
-  const port = 24000 + Math.floor(Math.random() * 10000);
-  const password = crypto.randomUUID();
   const binary = process.env.SURREAL_BINARY ?? `${homedir()}/.surrealdb/surreal`;
-  const proc = Bun.spawn(
-    [binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "test", "--pass", password, "memory"],
-    { stdout: "ignore", stderr: "ignore" },
-  );
-  const root = new Surreal();
-  opened.push(root);
-  try {
-    for (let i = 0; i < 50; i++) {
-      try { if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) break; } catch { /* startup */ }
-      await Bun.sleep(50);
-    }
-    const url = `ws://127.0.0.1:${port}/rpc`;
-    const namespace = "main";
-    await root.connect(url);
-    await root.signin({ username: "test", password });
-    const scripts = await loadTemplateScripts({ oidcJwksUrl: "https://idp.example.test/jwks" });
-    await root.query(`USE NS ${namespace}; DEFINE DATABASE IF NOT EXISTS ${DB};`).collect();
-    await root.use({ namespace, database: DB });
-    for (const script of scripts) await root.query(script.sql).collect();
-    await root.query(`
-      CREATE ${EMPLOYEE} CONTENT {
-        email: "claims-risk-reminder@virtual.local", subject: "claims-risk-reminder",
-        kind: "virtual", is_admin: false, display_name: "债权风险提醒专员",
-        virtual_profile: { status: "active", role_key: "claims-risk-reminder" }
-      };
-      INSERT INTO employee_credential {
-        employee: ${EMPLOYEE}, secret: "risk-pass-${DB}", created_at: time::now()
-      };
-    `).collect();
-    fixtureCleanup.push(() => { proc.kill(); });
-    return { url, namespace, password, root };
-  } catch (cause) {
-    proc.kill();
-    throw cause;
-  }
+  const instance = startMemorySurrealFork(binary, { allowAll: true });
+  fork = instance;
+  const [, scripts] = await Promise.all([
+    instance.ready(),
+    loadTemplateScripts({ oidcJwksUrl: "https://idp.example.test/jwks" }),
+  ]);
+  const root = await instance.connect({ namespace, database: DB });
+  const schema = [`DEFINE DATABASE IF NOT EXISTS ${DB};`, ...scripts.map(script => script.sql)].join("\n\n");
+  await root.query(schema).collect();
+  await root.query(`
+    CREATE ${EMPLOYEE} CONTENT {
+      email: "claims-risk-reminder@virtual.local", subject: "claims-risk-reminder",
+      kind: "virtual", is_admin: false, display_name: "债权风险提醒专员",
+      virtual_profile: { status: "active", role_key: "claims-risk-reminder" }
+    };
+    INSERT INTO employee_credential {
+      employee: ${EMPLOYEE}, secret: "risk-pass-${DB}", created_at: time::now()
+    };
+  `).collect();
+  return { fork: instance, root };
 }
 
 async function realSessions(fixture: Fixture): Promise<EmployeeRuntime> {
   return createEmployeeRuntime({
-    surrealUrl: fixture.url,
-    namespace: fixture.namespace,
+    surrealUrl: fixture.fork.url,
+    namespace,
     rootSession: async (database) => {
-      const session = new Surreal();
-      opened.push(session);
-      await session.connect(fixture.url);
-      await session.signin({ username: "test", password: fixture.password });
-      await session.use({ namespace: fixture.namespace, database });
+      const session = await fixture.fork.connect({ namespace, database });
       return { query: (sql: string, params?: Record<string, unknown>) => session.query(sql, params) };
     },
   });
@@ -96,7 +77,6 @@ const delivery = (key: string, chainDepth = 0) => ({
 });
 
 async function usageRows(fixture: Fixture) {
-  await fixture.root.use({ namespace: fixture.namespace, database: DB });
   const [rows] = await fixture.root.query<[Array<Record<string, unknown>>]>(
     `SELECT employee, day, provider_input_tokens, provider_output_tokens,
             estimated_input_tokens, estimated_output_tokens, calls, budget_signal_at
@@ -106,7 +86,6 @@ async function usageRows(fixture: Fixture) {
 }
 
 async function triggerRows(fixture: Fixture) {
-  await fixture.root.use({ namespace: fixture.namespace, database: DB });
   const [rows] = await fixture.root.query<[Array<Record<string, unknown>>]>(
     "SELECT id, status, chain_depth, idempotency_key, created_at FROM employee_trigger ORDER BY created_at ASC;",
   );

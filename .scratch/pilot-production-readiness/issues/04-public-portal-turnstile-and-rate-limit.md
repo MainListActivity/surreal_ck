@@ -24,11 +24,25 @@ Status: ready-for-agent
 - [x] 高频请求触发限流返回 `429` 且不消耗业务表配额或生成垃圾记录；无效令牌与错访问码响应形态保持不可区分。
 - [x] 生产试用页渲染 Turnstile。试用 API 拒绝缺失及伪造令牌与非法 Origin，门户开会话接口拒绝缺失令牌。
 - [ ] 前端外部门户与表单完成真实浏览器端到端核验（官网试用表单已于 2026-11-28T06:38:43Z 由真人浏览器通过生产 Turnstile 完成提交、落库隔离校验与清理，回执 `7db09d49a4a7f226cbb1925b0daf1049cc4e553bb648ca7ef7705f73ecf24a07`；外部门户浏览器实测并入 `06` 生产 QA 结案）。
+- [x] 债权人门户隔离 Playwright 回归已接入必过的 Quality gate，保留截图与 trace。
 - [x] 外部名册核验客户端策略定稿：2026-11-28 UTC 老板确认首期试点外部名册核验统一走 Web 浏览器端（`web/src/lib/meeting/roster.ts` 已支持 Turnstile），旧版 Rust 原生名册客户端不再承担首期外部名册核验，后续原生衔接移交主线 1 M-08。
 
 **依赖**：无。Cloudflare Turnstile 生产配置已部署。
 
 **验证方式**：服务端单元/集成测试 + Cloudflare/origin 实测限流与 Turnstile 正反例。
+
+## 债权人门户浏览器回归
+
+安装 Playwright 的 Chromium 后，用公司 fork 运行隔离用例。
+
+```bash
+pnpm --filter @surreal-ck/web exec playwright install --only-shell chromium
+SURREAL_BINARY=/path/to/company-fork/surreal pnpm --filter @surreal-ck/web test:claims-portal-browser
+```
+
+- 走专属链接、姓名和唯一识别码、保存草稿、附件、正式提交、补正及再次提交。逐次核对 fork 中的申报、进度、附件和补正记录，重复发送同一请求后记录完全一致。
+- 源站真实限流返回 `429`、`Retry-After` 和双语提示。过期覆盖 8 小时会话，关闭链接覆盖 `exhausted` 和管理人作废。截图及 trace 位于 `web/test-results/claims-portal/`，CI artifact 保留 14 天。
+- 夹具使用官方公开测试 sitekey 和 secret，为每次验证提供独立回执，并补齐本地 hostname 与 action。剩余生产验收为 P-06 的真实 Widget、边缘限流和门户浏览器回执。 [Cloudflare 测试回执说明](https://developers.cloudflare.com/turnstile/troubleshooting/testing/#dummy-token-behavior)
 
 ## 2026-11-27 / 2026-11-28 UTC 生产实测
 

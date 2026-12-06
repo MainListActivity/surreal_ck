@@ -19,7 +19,7 @@
       "@surreal-ck/server/app-type": ["../server/dist/server/src/app.d.ts"]
     }
   },
-  "include": ["src/**/*.ts", "src/**/*.svelte"],
+  "include": ["src/**/*.ts", "src/**/*.svelte", "e2e/**/*.ts"],
   "exclude": [
     "node_modules",
     "legacy",

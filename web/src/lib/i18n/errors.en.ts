@@ -11,6 +11,7 @@ export const errorsEn = {
     "oidc-token-exchange-not-configured": "Sign-in is temporarily unavailable. Please try again later.",
     "oidc-token-code-required": "The sign-in request was incomplete. Start sign-in again.",
     "oidc-token-exchange-failed": "Could not finish signing in. Start sign-in again.",
+    "public-rate-limited": "Too many requests. Please try again later.",
     "switch-workspace-target-required": "Choose a workspace to open.",
     "workspace-forbidden": "You don’t have access to this workspace. Ask a workspace admin for access.",
     "workspace-user-drift": "Your workspace membership could not be verified. Contact a workspace admin.",
