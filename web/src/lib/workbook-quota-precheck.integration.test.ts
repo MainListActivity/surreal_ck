@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { createHmac, randomBytes } from "node:crypto";
 import { jsonify, Surreal } from "surrealdb";
 import { commercialProductRules, TRIAL_V2_LIMITS } from "@surreal-ck/shared/native-quota";
 import type { ProductQuotaRule } from "@surreal-ck/shared/native-quota";
@@ -194,6 +195,62 @@ async function loadClaimsTemplate(conn: SurrealConn) {
 const V1_MAX = { tables: 3, fields: 9, records: 6 };
 const V2_MAX = { tables: 3, fields: 11, records: 12 };
 const TRIAL_V1 = { tables: 1, fields: 3, records: 2 };
+
+localSurrealTest("实验守卫区分真实工作区 JWT Owner 和 root，保留未变更的存量绑定", async () => {
+  const { root, database } = await setupDatabase();
+  const key = randomBytes(32).toString("hex");
+  await root.query(`
+    DEFINE ACCESS admin ON DATABASE TYPE JWT ALGORITHM HS512 KEY '${key}';
+    CREATE workbook:before SET name = '存量';
+    CREATE workbook:other SET name = '其他';
+    DEFINE TABLE legacy_fixture SCHEMALESS;
+    CREATE sheet:before SET workbook = workbook:before, label = '旧表', table_name = 'legacy_fixture';
+    DEFINE EVENT fixture_binding_guard ON TABLE sheet
+      WHEN $event INSIDE ['CREATE', 'UPDATE']
+        AND ($event = 'CREATE' OR $before.table_name != $after.table_name OR $before.workbook != $after.workbook)
+        AND !string::matches($after.table_name, '^ent_[a-z0-9_]{1,59}$')
+      THEN (INFO FOR ROOT);
+  `).collect();
+  await root.query(quotaPolicySurql(database, { tables: 0, fields: 0, records: 0 })).collect();
+
+  const claims = Buffer.from(JSON.stringify({
+    NS: SURREAL_NS, DB: database, AC: "admin", RL: ["Owner"], sub: "test-admin",
+    exp: Math.floor(Date.now() / 1000) + 120,
+  })).toString("base64url");
+  const header = Buffer.from(JSON.stringify({ alg: "HS512", typ: "JWT" })).toString("base64url");
+  const signature = createHmac("sha512", key).update(`${header}.${claims}`).digest("base64url");
+  const owner = new Surreal();
+  opened.push(owner);
+  await owner.connect(SURREAL_URL, {
+    authentication: `${header}.${claims}.${signature}`, namespace: SURREAL_NS, database,
+  });
+  expect(await owner.query("RETURN session::ac();").collect()).toEqual(["admin"]);
+
+  await owner.query("DEFINE TABLE manual_fixture SCHEMALESS;").collect();
+  await expect(owner.query("CREATE sheet:manual SET workbook = workbook:other, label = '手工', table_name = 'manual_fixture';").collect())
+    .rejects.toThrow(/fixture_binding_guard/u);
+  await expect(owner.query("DEFINE TABLE ent_fixture SCHEMALESS;").collect()).rejects.toThrow(/quota/iu);
+
+  await owner.query("UPDATE sheet:before SET label = '保留';").collect();
+  expect(await owner.query("SELECT VALUE label FROM sheet:before;").collect()).toEqual([["保留"]]);
+  await expect(owner.query("UPDATE sheet:before SET workbook = workbook:other;").collect())
+    .rejects.toThrow(/fixture_binding_guard/u);
+  await expect(owner.query("UPDATE sheet:before SET table_name = 'manual_fixture';").collect())
+    .rejects.toThrow(/fixture_binding_guard/u);
+
+  await root.query(`
+    DEFINE TABLE mtg_arch_fixture SCHEMALESS;
+    CREATE sheet:system SET workbook = workbook:other, label = '归档', table_name = 'mtg_arch_fixture';
+  `).collect();
+  expect(await owner.query("SELECT VALUE table_name FROM sheet:system;").collect()).toEqual([["mtg_arch_fixture"]]);
+
+  await root.query(quotaPolicySurql(database, { tables: 1, fields: 1, records: 0 }, 1)).collect();
+  await owner.query(`
+    DEFINE TABLE ent_fixture SCHEMALESS;
+    CREATE sheet:entity SET workbook = workbook:other, label = '实体', table_name = 'ent_fixture';
+  `).collect();
+  expect(await owner.query("SELECT VALUE table_name FROM sheet:entity;").collect()).toEqual([["ent_fixture"]]);
+}, 30_000);
 
 describe("CV02 — 原生配额下破产债权包创建（公司 fork 真机）", () => {
   localSurrealTest("v1 Max 修订下引擎原子拒绝整包：无残留 workbook/sheet/实体表", async () => {
