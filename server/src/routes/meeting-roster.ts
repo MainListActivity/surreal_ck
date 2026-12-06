@@ -440,6 +440,10 @@ export function createMeetingRosterRoutes(options: Options) {
     const body = await input(c, archiveConfigSchema);
     return c.json(await withCaller(c, (db) => service.bindArchive(database(c), db, param(c, "meeting"), body)));
   });
+  app.post(adminPath + "/:meeting/archive-config", async (c) => {
+    const body = await input(c, z.strictObject({ weightField: archiveConfigSchema.shape.weightField }));
+    return c.json(await withCaller(c, (db) => service.provisionArchive(database(c), db, param(c, "meeting"), body.weightField)));
+  });
   app.post(adminPath + "/:meeting/archive", async (c) =>
     c.json(await service.archive(hostActor(c), param(c, "meeting"))));
   app.get(adminPath + "/:meeting/statements", async (c) =>

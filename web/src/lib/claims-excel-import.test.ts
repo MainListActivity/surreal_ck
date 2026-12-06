@@ -15,6 +15,7 @@ import {
   validateLedgerRows,
   validateRosterRows,
   type ClaimsImportWriteResult,
+  type ClaimsWorkbookRefs,
 } from "./claims-excel-import";
 import type { SurrealConn } from "./surreal";
 
@@ -282,6 +283,11 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
 });
 
 describe("claims excel 写入（假连接）", () => {
+  const refs: ClaimsWorkbookRefs = {
+    workbookId: "workbook:claims",
+    rosterSheetId: "sheet:roster",
+    ledgerSheetId: "sheet:ledger",
+  };
   function createFakeConn(seedCodes: string[] = []) {
     const created: Array<{ table: string; data: Record<string, unknown> }> = [];
     const sheets: Array<{ id: string; workbook: string; table_name: string }> = [];
@@ -335,10 +341,10 @@ describe("claims excel 写入（假连接）", () => {
       ["个人", "李某", "CODE-P", "", ""],
     ]);
     const result: ClaimsImportWriteResult = await importCreditorRoster(fake.conn, buffer, {
-      generateKey: (() => {
-        let n = 0;
-        return () => `k${++n}`;
-      })(),
+      ensureWorkbook: async () => {
+        fake.queries.push({ sql: "绑定系统工作簿", bindings: { rosterTable: "creditor_roster" } });
+        return refs;
+      },
     });
     expect(result.importedCount).toBe(2);
     expect(result.rejected).toEqual([
@@ -360,10 +366,7 @@ describe("claims excel 写入（假连接）", () => {
     );
     const result = await importCreditorRoster(fake.conn, buffer, {
       mapping: { columns: detection.columns },
-      generateKey: (() => {
-        let n = 0;
-        return () => `k${++n}`;
-      })(),
+      ensureWorkbook: async () => refs,
     });
     expect(result.importedCount).toBe(1);
     expect(fake.created[0]!.data).toMatchObject({
@@ -384,7 +387,7 @@ describe("claims excel 写入（假连接）", () => {
       ["CODE-OK", 100, 1, "c1", ""],
       ["MISSING", 50, 0, "", ""],
     ]);
-    const result = await importEnterpriseLedger(fake.conn, buffer);
+    const result = await importEnterpriseLedger(fake.conn, buffer, { ensureWorkbook: async () => refs });
     expect(result.importedCount).toBe(1);
     expect(result.rejected[0]).toMatchObject({ rowNumber: 3, field: "identity_code" });
     expect(fake.created).toHaveLength(1);

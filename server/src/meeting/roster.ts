@@ -4,15 +4,18 @@ import type { MeetingSfuRoom, RosterMeetingCommand } from "@surreal-ck/shared";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { ROSTER_VERIFY_DENIED } from "@surreal-ck/shared/public-entry";
 import { isSafeSheetTableName } from "@surreal-ck/shared/resource-quota";
+import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
 import { canonicalRosterWeightField, MAX_VOTING_ROSTER, rosterVotingSettingsSchema } from "@surreal-ck/shared/roster-meeting-voting";
+import { ARCHIVE_SHEET_SPECS, isEntityWorkbookTable, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { z } from "zod";
 import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { systemWorkbookSessions } from "../db/system-workbook-session";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { HttpError } from "../http-error";
 import { generateToken, hashToken, safeTextEqual, signPayload, verifySignature } from "../secure-token";
-import { archiveMeeting, formatIdentityHint, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
+import { archiveMeeting, formatIdentityHint, matchesArchiveSheet, verifyArchiveSheets, type archiveConfigSchema, type ExpectedSubject } from "./roster-archive";
 import type { MeetingEvidenceArchive } from "./evidence-archive";
 import { evidenceJson, type EvidenceJson } from "./evidence-vault";
 import { renderEvidenceSummary } from "./roster-receipt-pdf";
@@ -65,6 +68,7 @@ type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | 
   & Partial<Pick<PrivateMeetingSfu, "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused">>;
 type Deps = {
   getSession?: (db: string) => Promise<Query>;
+  getSystemWorkbookSession?: (db: string) => Query;
   resolveWorkspace?: typeof resolveWorkspaceBySlug;
   readQuota?: typeof readRosterMeetingQuota;
   getPepper?: () => string | undefined;
@@ -295,6 +299,7 @@ class VerifyLimits {
 export class RosterMeetingService {
   readonly events = new RosterMeetingEvents();
   private readonly getSession: NonNullable<Deps["getSession"]>;
+  private readonly getSystemWorkbookSession: NonNullable<Deps["getSystemWorkbookSession"]>;
   private readonly resolveWorkspace: typeof resolveWorkspaceBySlug;
   private readonly getPepper: NonNullable<Deps["getPepper"]>;
   private readonly readQuota: NonNullable<Deps["readQuota"]>;
@@ -310,6 +315,7 @@ export class RosterMeetingService {
 
   constructor(deps: Deps = {}) {
     this.getSession = deps.getSession ?? getRosterMeetingSession;
+    this.getSystemWorkbookSession = deps.getSystemWorkbookSession ?? systemWorkbookSessions.session;
     this.resolveWorkspace = deps.resolveWorkspace ?? resolveWorkspaceBySlug;
     this.getPepper = deps.getPepper ?? (() => env.MEETING_ROSTER_PEPPER);
     this.media = deps.media;
@@ -1066,7 +1072,65 @@ export class RosterMeetingService {
   }
 
   bindArchive(database: string, db: Query, meetingId: string, input: z.infer<typeof archiveConfigSchema>) {
+    return this.withWorkspace(database, () => this.bindArchiveConfig(database, db, meetingId, input, false));
+  }
+
+  provisionArchive(database: string, db: Query, meetingId: string, weightField?: string) {
     return this.withWorkspace(database, async () => {
+      const meeting = await this.requireMeeting(db, meetingId);
+      if (meeting.archived_at) {
+        return { ...await this.archiveConfig(database, meetingId), createdCount: 0 };
+      }
+      const roster = await this.sheet(db, meeting.roster_sheet);
+      const weight = weightField ?? canonicalRosterWeightField(roster.column_defs);
+      if (weight && !z.array(z.object({ key: z.string(), field_type: z.string().optional() }))
+        .safeParse(roster.column_defs).data?.some((col) => col.key === weight && ["number", "decimal"].includes(col.field_type ?? ""))) {
+        throw invalid();
+      }
+      const sheets = statement<Sheet & { label: string }>(await db.query(
+        "SELECT id, workbook, label, table_name, column_defs FROM sheet WHERE workbook = $workbook AND id != $roster ORDER BY id;",
+        { workbook: roster.workbook, roster: roster.id },
+      ));
+      const used = new Set<string>([roster.table_name]);
+      const resolved: Partial<Record<ArchiveKind, string>> = {};
+      const missing = [];
+      for (const [kind, current] of [
+        ["attendance", meeting.attendance_sheet], ["vote", meeting.vote_sheet], ["ballot", meeting.ballot_sheet],
+      ] as const) {
+        const spec = ARCHIVE_SHEET_SPECS[kind];
+        const matching = sheets.filter((sheet) => !used.has(sheet.table_name) && matchesArchiveSheet(sheet, kind)
+          && (isEntityWorkbookTable(sheet.table_name) || /^mtg_arch_[a-z0-9_]{1,54}$/u.test(sheet.table_name)));
+        const reusable = matching.find((sheet) => String(sheet.id) === String(current))
+          ?? matching.find((sheet) => sheet.label === spec.label) ?? matching[0];
+        if (!reusable) {
+          missing.push({ kind, ...spec });
+          continue;
+        }
+        resolved[kind] = String(reusable.id);
+        used.add(reusable.table_name);
+      }
+      if (missing.length > 0) {
+        const result = await db.query("RETURN record::exists(workspace_resource_quota:current);");
+        const legacyRecordQuota = Array.isArray(result) && result[0] === true;
+        const transaction = buildCreateArchiveSheetsTransaction(String(roster.workbook), missing, { legacyRecordQuota: legacyRecordQuota === true });
+        const system = this.getSystemWorkbookSession(database);
+        try {
+          await system.query("RETURN true;");
+          await retryAtomicConflict(() => db.query(transaction.ddl, transaction.bindings));
+          await retryAtomicConflict(() => system.query(transaction.createSheets, transaction.bindings));
+        } catch (cause) { writeError(cause); }
+        Object.assign(resolved, transaction.createdIds);
+      }
+      const { attendance, vote, ballot } = resolved;
+      if (!attendance || !vote || !ballot) throw conflict();
+      return {
+        ...await this.bindArchiveConfig(database, db, meetingId, { attendanceSheet: attendance, voteSheet: vote, ballotSheet: ballot, weightField: weight }, true),
+        createdCount: missing.length,
+      };
+    });
+  }
+
+  private async bindArchiveConfig(database: string, db: Query, meetingId: string, input: z.infer<typeof archiveConfigSchema>, system: boolean) {
       const meeting = await this.requireMeeting(db, meetingId);
       if (meeting.archived_at && (String(meeting.attendance_sheet) !== input.attendanceSheet
         || String(meeting.vote_sheet) !== input.voteSheet
@@ -1080,6 +1144,10 @@ export class RosterMeetingService {
         input.ballotSheet ? this.sheet(db, record("sheet", input.ballotSheet)) : Promise.resolve(undefined),
       ]);
       verifyArchiveSheets(roster, attendance, vote, input.weightField, ballot);
+      if (!system && [[attendance, meeting.attendance_sheet], [vote, meeting.vote_sheet], [ballot, meeting.ballot_sheet]]
+        .some(([sheet, current]) => sheet && "table_name" in sheet && String(sheet.id) !== String(current) && !isEntityWorkbookTable(sheet.table_name))) {
+        throw new HttpError(400, "sheet-binding-quota-counted-entity-required", "请通过一键创建绑定系统归档表");
+      }
       try {
         const updated = statement<RecordId>(await db.query(`
           UPDATE $id SET attendance_sheet = $attendance, vote_sheet = $vote, ballot_sheet = $ballot, vote_weight_key = $weight
@@ -1091,7 +1159,6 @@ export class RosterMeetingService {
         if (updated.length !== 1) throw conflict();
       } catch (cause) { writeError(cause); }
       return this.archiveConfig(database, meetingId);
-    });
   }
 
   private async snapshotRoster(db: Query, meeting: Meeting): Promise<ExpectedSubject[]> {

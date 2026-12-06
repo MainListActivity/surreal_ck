@@ -94,7 +94,7 @@ describe("OIP-02 多数据表模板实例化", () => {
       "SELECT id, table_name FROM $ids ORDER BY id;", { ids: ids.map((id) => new StringRecordId(id)) },
     );
     expect(rows.map((row) => [String(row.id), row.table_name])).toEqual([
-      [ids[0]!, "ent_arch_1001a"], [ids[1]!, "ent_arch_2002b"], [ids[2]!, "ent_arch_3003c"],
+      [ids[0]!, "mtg_arch_1001a"], [ids[1]!, "mtg_arch_2002b"], [ids[2]!, "mtg_arch_3003c"],
     ]);
   });
 

@@ -141,7 +141,7 @@ test("逐票明细归档表识别支持 decimal/number 权重列并支持一键�
   expect(result.voteSheet).toBe("sheet:arch_2abcdef000000000");
   expect(String(definitions[0]?.sheetId0)).toBe(result.attendanceSheet);
   expect(String(definitions[0]?.sheetId1)).toBe(result.voteSheet);
-  expect(queries[1]).toContain("DEFINE TABLE IF NOT EXISTS ent_arch_1abcdef000000000");
+  expect(queries[1]).toContain("DEFINE TABLE IF NOT EXISTS mtg_arch_1abcdef000000000");
   expect(queries[1]).toBe(queries[2]);
   expect(definitions[0]).toBe(definitions[1]);
   expect(seq).toBe(2);

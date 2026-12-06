@@ -18,6 +18,9 @@ import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
 import { ClaimsPortalService } from "../claims-portal/service";
+import { ensureClaimsWorkbook } from "../claims-portal/workbook";
+import { createCallerSession } from "../ai/caller-session";
+import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import type { SubmissionDraftInput } from "../claims-portal/validation";
 import { renderClaimRecordPdf } from "../claims-portal/record-pdf";
 import { MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE, SESSION_COOKIE_NAME } from "../claims-portal/constants";
@@ -27,6 +30,9 @@ export type ClaimsPortalRouteOptions = {
   service?: ClaimsPortalService;
   requireUser?: () => MiddlewareHandler<AppBindings>;
   getAnnouncementSummary?: (workspaceDb: string, slug: string) => Promise<CreditorAnnouncementSummary | null>;
+  workspaceScope?: Pick<ReturnType<typeof createWorkspaceScopeModule>, "hasCurrentAdminScope">;
+  openCallerSession?: typeof createCallerSession;
+  systemWorkbookSession?: Parameters<typeof ensureClaimsWorkbook>[2];
 };
 
 /** 两种上传格式都需要为文件名、类型和编码信封留出空间。 */
@@ -98,6 +104,7 @@ export function createClaimsPortalRoutes(
   const protection = options.protection ?? publicProtection;
   const service = options.service ?? new ClaimsPortalService();
   const requireUser = options.requireUser ?? requireOidc;
+  const scope = options.workspaceScope ?? createWorkspaceScopeModule();
 
   async function announcementContext(workspaceDb: string, slug: string) {
     // 公告读取失败时，申报会话与写入响应仍按原结果返回。
@@ -394,6 +401,22 @@ export function createClaimsPortalRoutes(
   });
 
   // ── 管理人：OIDC + workspace admin ────────────────────────────────────
+
+  routes.post("/api/workspaces/:slug/claims-portal/workbook", requireUser(), async (c) => {
+    const slug = c.req.param("slug");
+    const workspaceDb = await service.resolveWorkspaceDb(slug);
+    assertAdminScope(c.var.user, workspaceDb);
+    if (!await scope.hasCurrentAdminScope({ subject: c.var.user.subject, workspaceSlug: slug, dbName: workspaceDb })) {
+      throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
+    }
+    const caller = await (options.openCallerSession ?? createCallerSession)(c.var.user.rawToken, { logQueries: false });
+    try {
+      return c.json(await ensureClaimsWorkbook({ query: (sql, vars) => caller.query(sql, vars).collect() },
+        workspaceDb, options.systemWorkbookSession));
+    } finally {
+      await caller.close().catch(() => undefined);
+    }
+  });
 
   routes.post("/api/workspaces/:slug/claims-portal/tokens", requireUser(), async (c) => {
     const slug = c.req.param("slug");
