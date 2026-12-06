@@ -8,7 +8,7 @@
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
   } from "@surreal-ck/shared/roster-meeting-voting";
   import {
-    buildResolutionAnnouncementDraft, formatVotingAmount,
+    buildResolutionAnnouncementDraft, formatVotingAmount, formatVotingBasisMemberText,
     POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
     type EmployeeOfflineBallot, type PollMatterType, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
@@ -197,7 +197,9 @@
     votingSourceLoading = !!table;
     if (!table) return;
     try {
-      const source = await readRosterVotingSource(getSurreal(), table, field, grouped, meeting.check_field);
+      const source = await readRosterVotingSource(
+        getSurreal(), table, field, grouped, meeting.check_field, meeting.display_field,
+      );
       if (!disposed && requested === votingSourceRequest) votingSource = source;
     } catch {
       if (!disposed && requested === votingSourceRequest) votingSourceError = copy.votingBasisFailed;
@@ -287,7 +289,13 @@
   }
 
   function exportBallots(poll: RosterPollResult) {
-    const csv = new Blob([buildRosterBallotsCsv(poll.ballots, $meetingCatalog.messages.rosterExports)], { type: "text/csv;charset=utf-8" });
+    const assessment = voting.evaluations.get(poll.id);
+    const ballotAnnotations = assessment && assessment.threshold !== "reorganization_grouped"
+      ? assessment.ballotAnnotations
+      : undefined;
+    const csv = new Blob([
+      buildRosterBallotsCsv(poll.ballots, $meetingCatalog.messages.rosterExports, ballotAnnotations),
+    ], { type: "text/csv;charset=utf-8" });
     downloadMeetingFile(csv, copy.ballotFilename(poll.title));
   }
 
@@ -642,7 +650,13 @@
         <div class="hint">
           <p><strong>{copy.matterTypeLabel}</strong>{evaluation.matterTypeLabel}</p>
           <p>{evaluation.headcountBasisText}</p>
+          {#if evaluation.headcountBasisMembers.length > 0}
+            <p>{copy.headcountBasisMembersLabel(evaluation.headcountBasisMembers.length)}{evaluation.headcountBasisMembers.map(formatVotingBasisMemberText).join("；")}</p>
+          {/if}
           <p>{evaluation.amountBasisText}</p>
+          {#if evaluation.amountBasisMembers.length > 0}
+            <p>{copy.amountBasisMembersLabel(evaluation.amountBasisMembers.length)}{evaluation.amountBasisMembers.map(formatVotingBasisMemberText).join("；")}</p>
+          {/if}
           <p>{evaluation.countConditionText}</p>
           <p>{evaluation.weightConditionText}</p>
           {#if evaluation.abstainCount > 0 || evaluation.unvotedAttendeeCount > 0}
@@ -734,8 +748,11 @@
                 </thead>
                 <tbody>
                   {#each poll.ballots as ballot (ballot.receiptNo)}
+                    {@const annotation = assessment.threshold !== "reorganization_grouped" ? assessment.ballotAnnotations?.[ballot.subject] : undefined}
                     <tr>
-                      <th scope="row">{ballot.name}</th><td>{ballot.label}</td><td>{ballot.weight}</td>
+                      <th scope="row">{ballot.name}</th>
+                      <td>{ballot.label}{#if annotation?.ineligibleReason}（{annotation.ineligibleReason}）{/if}</td>
+                      <td>{annotation ? formatVotingAmount(annotation.effectiveWeight) : ballot.weight}</td>
                       <td class="ballot-note">{ballot.note || "—"}</td>
                       <td><time datetime={ballot.at}>{formatBeijingTime(ballot.at)}</time></td>
                       <td><code>{ballot.version}</code></td><td>{ballot.revision}</td><td>{ballot.receiptNo}</td>

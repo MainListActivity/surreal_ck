@@ -5,10 +5,11 @@ import {
   computeCaseUnsecuredVotingWeight,
   describeVoterStanding,
   formatVoterStandingZh,
+  resolveRowCaseClaim,
   type RosterCaseClaimRecord,
   type RosterVotingPoll,
 } from "./roster-meeting-voting";
-import { buildResolutionAnnouncementDraft, fixed4ToNumber } from "./roster-polls";
+import { buildResolutionAnnouncementDraft, fixed4ToNumber, SECURED_ONLY_INELIGIBLE_REASON } from "./roster-polls";
 
 test("重整口径列明本户有效的各组份额及适用门槛", () => {
   const standing = describeVoterStanding({ procedureType: "reorganization", votingWeight: new Decimal("400000"),
@@ -535,5 +536,219 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
       expect(summary.evaluation.basisInsufficient).toBe(true);
       expect(summary.evaluation.passed).toBe(false);
     }
+  });
+
+  test("人数基数与金额基数逐户明细列出名称、出席状态与计入金额，公告同步输出；和解/分配方案逐票标第 59 条第 3 款无表决权且权重 0 不计入合计", () => {
+    const openedAt = "2026-12-06T09:00:00Z";
+    const source = {
+      hasWeightField: false,
+      rows: [
+        { id: "ent_roster:a", name: "企业甲", identity_code: "ID-A" },
+        { id: "ent_roster:b", name: "企业乙", identity_code: "ID-B" },
+        { id: "ent_roster:s", name: "担保银行", identity_code: "ID-S" },
+      ],
+      claimSubmissions: [
+        {
+          id: "claim_submission:a",
+          roster_id: "ent_roster:a",
+          identity_code: "ID-A",
+          claim_items: [{ nature: "ordinary", principal: 100_000, fixed_interest: 2_500 }],
+        },
+        {
+          id: "claim_submission:b",
+          roster_id: "ent_roster:b",
+          identity_code: "ID-B",
+          claim_items: [{ nature: "ordinary", principal: 80_000, fixed_interest: 1_500 }],
+        },
+        {
+          id: "claim_submission:s",
+          roster_id: "ent_roster:s",
+          identity_code: "ID-S",
+          claim_items: [{ nature: "secured", principal: 500_000 }],
+        },
+      ],
+      claimDecisions: [
+        { submission_id: "claim_submission:a", version: 1, confirmed_principal: 100_000, confirmed_interest: 2_500 },
+        { submission_id: "claim_submission:b", version: 1, confirmed_principal: 80_000, confirmed_interest: 1_500 },
+        { submission_id: "claim_submission:s", version: 1, confirmed_principal: 500_000 },
+      ],
+    };
+    const passes = [
+      { row_id: "ent_roster:a", status: "active" as const, opened_at: openedAt },
+      // 企业乙缺席
+      { row_id: "ent_roster:b", status: "active" as const, opened_at: null },
+      { row_id: "ent_roster:s", status: "active" as const, opened_at: openedAt },
+    ];
+    const polls: RosterVotingPoll[] = [
+      {
+        id: "poll:other",
+        title: "管理人报酬方案",
+        matterType: "other",
+        results: [
+          { key: "approve", label: "赞成", count: 2, weight: 2 },
+          { key: "oppose", label: "反对", count: 0, weight: 0 },
+        ],
+        ballots: [
+          { subject: "ent_roster:a", option: "approve", name: "企业甲", weight: "1" },
+          { subject: "ent_roster:s", option: "approve", name: "担保银行", weight: "1" },
+        ],
+      },
+      {
+        id: "poll:dist",
+        title: "破产财产分配方案",
+        matterType: "distribution_plan",
+        results: [
+          { key: "approve", label: "赞成", count: 2, weight: 2 },
+          { key: "oppose", label: "反对", count: 0, weight: 0 },
+        ],
+        ballots: [
+          { subject: "ent_roster:a", option: "approve", name: "企业甲", weight: "1" },
+          { subject: "ent_roster:s", option: "approve", name: "担保银行", weight: "1" },
+        ],
+      },
+      {
+        id: "poll:conc",
+        title: "和解协议草案",
+        matterType: "conciliation_agreement",
+        results: [
+          { key: "approve", label: "赞成", count: 1, weight: 1 },
+          { key: "oppose", label: "反对", count: 1, weight: 1 },
+        ],
+        ballots: [
+          { subject: "ent_roster:a", option: "approve", name: "企业甲", weight: "1" },
+          { subject: "ent_roster:s", option: "oppose", name: "担保银行", weight: "1" },
+        ],
+      },
+    ];
+
+    const voting = buildRosterMeetingVoting(source, passes, polls, "ordinary");
+
+    const otherEval = voting.evaluations.get("poll:other");
+    expect(otherEval?.threshold).toBe("ordinary");
+    if (otherEval && otherEval.threshold !== "reorganization_grouped") {
+      expect(otherEval.evaluation.headcountBasisMembers).toEqual([
+        { subject: "ent_roster:a", name: "企业甲", attended: true, unsecuredAmount: 102_500, securedOnly: false },
+        { subject: "ent_roster:s", name: "担保银行", attended: true, unsecuredAmount: 0, securedOnly: true },
+      ]);
+      expect(otherEval.evaluation.amountBasisMembers).toEqual([
+        { subject: "ent_roster:a", name: "企业甲", attended: true, unsecuredAmount: 102_500, securedOnly: false },
+        { subject: "ent_roster:b", name: "企业乙", attended: false, unsecuredAmount: 81_500, securedOnly: false },
+      ]);
+      expect(otherEval.ballotAnnotations?.["ent_roster:s"]).toEqual({ counted: true, effectiveWeight: 0 });
+    }
+
+    const distEval = voting.evaluations.get("poll:dist");
+    if (distEval && distEval.threshold !== "reorganization_grouped") {
+      expect(distEval.evaluation.headcountBasisMembers).toEqual([
+        { subject: "ent_roster:a", name: "企业甲", attended: true, unsecuredAmount: 102_500, securedOnly: false },
+      ]);
+      expect(distEval.evaluation.amountBasisMembers).toEqual([
+        { subject: "ent_roster:a", name: "企业甲", attended: true, unsecuredAmount: 102_500, securedOnly: false },
+        { subject: "ent_roster:b", name: "企业乙", attended: false, unsecuredAmount: 81_500, securedOnly: false },
+      ]);
+      // 担保银行在破产财产分配方案中标无表决权、权重 0，不计入任何选项合计
+      expect(distEval.ballotAnnotations?.["ent_roster:s"]).toEqual({
+        counted: false,
+        effectiveWeight: 0,
+        ineligibleReason: SECURED_ONLY_INELIGIBLE_REASON,
+      });
+      expect(distEval.results).toEqual([
+        { key: "approve", label: "赞成", count: 1, weight: 102_500 },
+        { key: "oppose", label: "反对", count: 0, weight: 0 },
+      ]);
+    }
+
+    const concEval = voting.evaluations.get("poll:conc");
+    if (concEval && concEval.threshold !== "reorganization_grouped") {
+      expect(concEval.ballotAnnotations?.["ent_roster:s"]).toEqual({
+        counted: false,
+        effectiveWeight: 0,
+        ineligibleReason: SECURED_ONLY_INELIGIBLE_REASON,
+      });
+      expect(concEval.results).toEqual([
+        { key: "approve", label: "赞成", count: 1, weight: 102_500 },
+        { key: "oppose", label: "反对", count: 0, weight: 0 },
+      ]);
+    }
+
+    const notice = buildResolutionAnnouncementDraft({
+      meetingTitle: "QA-会议-1206",
+      scheduledAt: openedAt,
+      totalAttendees: voting.totalAttendees,
+      totalUnsecuredWeight: voting.totalUnsecuredWeight,
+      eligibleTotalCount: voting.eligibleTotalCount,
+      absentCount: voting.absentEligibleCount,
+      attendedUnsecuredWeight: voting.attendedUnsecuredWeight,
+      absentUnsecuredWeight: voting.absentUnsecuredWeight,
+      securedOnlyCount: voting.securedOnlyCount,
+      unapprovedCount: voting.unapprovedCount,
+      weightBasis: voting.weightBasis,
+      polls: [...voting.evaluations.values()],
+    });
+    expect(notice.body_markdown).toContain("人数基数明细（2 人）");
+    expect(notice.body_markdown).toContain("企业甲（出席，计入金额 102,500 元）");
+    expect(notice.body_markdown).toContain("担保银行（出席，仅有财产担保，计入金额 0 元）");
+    expect(notice.body_markdown).toContain("金额基数明细（2 人）");
+    expect(notice.body_markdown).toContain("企业乙（缺席，计入金额 81,500 元）");
+  });
+
+  test("参会页顶部按案件核定状态显示：已核定普通债权人不再提示未核定，仅有财产担保债权人提示部分事项无表决权", () => {
+    const source = {
+      hasWeightField: false,
+      rows: [
+        { id: "ent_roster:a", name: "企业甲", identity_code: "ID-A" },
+        { id: "ent_roster:s", name: "担保银行", identity_code: "ID-S" },
+        { id: "ent_roster:u", name: "待核定企业", identity_code: "ID-U" },
+      ],
+      claimSubmissions: [
+        {
+          id: "claim_submission:a",
+          roster_id: "ent_roster:a",
+          claim_items: [{ nature: "ordinary", principal: 100_000, fixed_interest: 2_500 }],
+        },
+        {
+          id: "claim_submission:s",
+          roster_id: "ent_roster:s",
+          claim_items: [{ nature: "secured", principal: 500_000 }],
+        },
+        {
+          id: "claim_submission:u",
+          roster_id: "ent_roster:u",
+          claim_items: [{ nature: "ordinary", principal: 50_000 }],
+        },
+      ],
+      claimDecisions: [
+        { submission_id: "claim_submission:a", version: 1, confirmed_principal: 100_000, confirmed_interest: 2_500 },
+        { submission_id: "claim_submission:s", version: 1, confirmed_principal: 500_000 },
+      ],
+    };
+
+    const ordinaryStanding = describeVoterStanding({
+      procedureType: "liquidation",
+      hasWeightField: false,
+      caseClaim: resolveRowCaseClaim(source.rows[0]!, source),
+    });
+    expect(ordinaryStanding).toMatchObject({ basis: "amount", votingWeight: 102_500 });
+    const ordinaryText = formatVoterStandingZh(ordinaryStanding);
+    expect(ordinaryText).toContain("本户无财产担保债权表决权金额 102,500 元");
+    expect(ordinaryText).not.toContain("未核定无财产担保债权额");
+
+    const securedStanding = describeVoterStanding({
+      procedureType: "liquidation",
+      hasWeightField: false,
+      caseClaim: resolveRowCaseClaim(source.rows[1]!, source),
+    });
+    expect(securedStanding).toMatchObject({ basis: "secured_only", votingWeight: 0 });
+    const securedText = formatVoterStandingZh(securedStanding);
+    expect(securedText).toContain("仅有财产担保债权，部分事项无表决权");
+    expect(securedText).not.toContain("未核定无财产担保债权额");
+
+    const unapprovedStanding = describeVoterStanding({
+      procedureType: "liquidation",
+      hasWeightField: false,
+      caseClaim: resolveRowCaseClaim(source.rows[2]!, source),
+    });
+    expect(unapprovedStanding).toMatchObject({ basis: "unapproved", votingWeight: 0 });
+    expect(formatVoterStandingZh(unapprovedStanding)).toContain("未核定无财产担保债权额");
   });
 });

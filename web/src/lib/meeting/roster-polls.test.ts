@@ -155,3 +155,45 @@ test("问答纪要 CSV 转义公式前缀并保留身份尾号与北京时间", 
     + '现场提问,\'=张三,尾号 4321,"异议说明\n第二行",2026-11-27 00:05:03\r\n',
   );
 });
+
+test("逐票明细 CSV 在和解/分配方案中为无表决权有担保债权人标注第 59 条第 3 款并输出权重 0", () => {
+  const csv = buildRosterBallotsCsv(
+    [
+      {
+        subject: "ent_roster:a",
+        name: "企业甲",
+        option: "approve",
+        label: "赞成",
+        weight: "1",
+        note: "",
+        at: "2026-11-26T16:05:03Z",
+        version: "v1",
+        revision: 1,
+        receiptNo: "R-1",
+      },
+      {
+        subject: "ent_roster:s",
+        name: "担保银行",
+        option: "approve",
+        label: "赞成",
+        weight: "1",
+        note: "",
+        at: "2026-11-26T16:06:03Z",
+        version: "v1",
+        revision: 1,
+        receiptNo: "R-2",
+      },
+    ],
+    undefined,
+    {
+      "ent_roster:a": { counted: true, effectiveWeight: 102_500 },
+      "ent_roster:s": {
+        counted: false,
+        effectiveWeight: 0,
+        ineligibleReason: "无表决权（第 59 条第 3 款），不计入",
+      },
+    },
+  );
+  expect(csv).toContain("企业甲,赞成,102500,");
+  expect(csv).toContain("担保银行,赞成（无表决权（第 59 条第 3 款），不计入）,0,");
+});

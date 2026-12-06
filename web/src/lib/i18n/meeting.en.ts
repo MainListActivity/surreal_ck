@@ -25,6 +25,7 @@ export const meetingEn: MeetingMessages = {
     weight: (weight) => `Your voting weight: ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
     shares: (shares) => `Your eligible voting shares: ${shares}`,
     noWeight: "You have no voting weight for this resolution.",
+    securedOnlyWeight: "Secured claims only — no voting rights on conciliation agreements or distribution plans.",
     unapprovedWeight: "Unsecured claim amount is not yet verified (under Art. 59(2), undetermined claims without a court-set temporary amount cannot exercise voting rights).",
     weightAmount: (weight) => `Your eligible unsecured claim amount: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
     noShares: "You do not have registered voting shares for any group.",
@@ -683,6 +684,8 @@ export const meetingEn: MeetingMessages = {
     pollItem: "Voting item",
     matterType: "Resolution matter type",
     matterTypeLabel: "Matter type: ",
+    headcountBasisMembersLabel: (count: number) => `Headcount basis (${count}): `,
+    amountBasisMembersLabel: (count: number) => `Amount basis (${count}): `,
     matterTypeOptions: {
       other: "Other (default: secured-only creditors count in headcount, excluded from unsecured amount)",
       conciliation_agreement: "Conciliation agreement (Art. 59(3): secured-only creditors have no voting rights)",

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { describeVoterStanding, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
+import { describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
 import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
@@ -214,9 +214,11 @@ export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting,
   const subjectId = String(subject);
   const row = rows.find(({ id }) => String(id) === subjectId);
   if (!row) return undefined;
+  const caseClaim = resolveRowCaseClaim(row, response.body);
   return describeVoterStanding({
     procedureType, votingSettings, hasWeightField,
     votingWeight: hasWeightField ? row.voting_weight : 0, groupSummary: row.reorg_group_summary,
+    caseClaim,
   });
 }
 
