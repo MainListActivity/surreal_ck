@@ -10,7 +10,7 @@ const grantSize = 5 * STREAM_SAMPLE_RATE;
 
 export class HostedTranscriptionQuota {
   private credit?: Credit;
-  private uncheckedUntil = 0;
+  private noHostedSourceUntil = 0;
   private closed = false;
 
   constructor(
@@ -22,7 +22,7 @@ export class HostedTranscriptionQuota {
   async take(samples: number): Promise<boolean> {
     if (this.closed || !Number.isSafeInteger(samples) || samples <= 0 || samples > STREAM_SAMPLE_RATE) return false;
     const now = this.now();
-    if (now.getTime() < this.uncheckedUntil) return true;
+    if (now.getTime() < this.noHostedSourceUntil) return true;
     if (this.credit && (this.credit.expiresAt <= now.getTime() || this.credit.samples < samples)) await this.release();
     if (!this.credit) {
       const db = await this.system();
@@ -36,12 +36,13 @@ export class HostedTranscriptionQuota {
           AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1;
       `, { workspace: this.workspace, now: new DateTime(now.toISOString()) }).collect();
       if (!source) {
-        this.uncheckedUntil = now.getTime() + 5_000;
+        this.noHostedSourceUntil = now.getTime() + 60_000;
         return !this.closed;
       }
       const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), now);
       const cap = source.hours * source.seat_quantity * 3600 * STREAM_SAMPLE_RATE;
-      if (!window || !Number.isSafeInteger(cap) || cap < samples) return false;
+      if (!window || !Number.isSafeInteger(cap) || cap <= 0) throw new Error("转录额度来源无效");
+      if (cap < samples) return false;
       const id = new RecordId("hosted_transcription_usage", [this.workspace, String(source.subscription), window.from]);
       const rows = await db.query<(number | undefined)[]>(`
         BEGIN TRANSACTION;
@@ -55,8 +56,11 @@ export class HostedTranscriptionQuota {
         RETURN $taken;
         COMMIT TRANSACTION;
       `, { id, cap, samples, grantSize }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
-      const reserved = rows.find((row) => typeof row === "number") ?? 0;
-      if (!reserved) return false;
+      const reserved = rows.find((row) => typeof row === "number");
+      if (reserved === 0) return false;
+      if (reserved === undefined || !Number.isSafeInteger(reserved) || reserved < samples) {
+        throw new Error("转录额度预留结果无效");
+      }
       this.credit = { id, samples: reserved, expiresAt: Math.min(Date.parse(window.until), source.effective_until.toDate().getTime()) };
       if (this.closed) {
         await this.release();

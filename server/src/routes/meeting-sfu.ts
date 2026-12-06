@@ -166,6 +166,23 @@ export function createMeetingSfuRoutes({
   const sfu = service ?? createPrivateMeetingSfu(config);
   const webhook = resolved && new WebhookReceiver(resolved.key, resolved.secret);
   const signalRequests = new WeakMap<Request, { lease: SignalLease; upstream: URL }>();
+  const quotaWarningUntil = new Map<string, number>();
+  let pruneQuotaWarningsAt = 0;
+
+  function warnQuotaFailure(workspace: string, error: unknown) {
+    const now = Date.now();
+    if (now >= pruneQuotaWarningsAt) {
+      for (const [key, until] of quotaWarningUntil) {
+        if (until <= now) quotaWarningUntil.delete(key);
+      }
+      pruneQuotaWarningsAt = now + 60_000;
+    }
+    if ((quotaWarningUntil.get(workspace) ?? 0) > now) return;
+    quotaWarningUntil.set(workspace, now + 60_000);
+    console.warn("[meeting-transcript] 检查转录额度失败，继续转录", {
+      workspace, errorName: error instanceof Error ? error.name : typeof error,
+    });
+  }
 
   function requireSfu(): PrivateMeetingSfu {
     if (!sfu) throw new HttpError(503, "meeting-sfu-unavailable", "私有会议服务尚未启用");
@@ -385,9 +402,13 @@ export function createMeetingSfuRoutes({
             }
             speaker.bytes += bytes.byteLength - 1;
             if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
-            if (quota && !await quota.take((bytes.byteLength - 1) / 2)) {
-              if (!closed) socket.close(4409, "meeting-transcript-quota");
-              return;
+            if (quota) {
+              const allowed = await quota.take((bytes.byteLength - 1) / 2).catch((error: unknown) => {
+                warnQuotaFailure(lease.actor.workspace, error);
+                return true;
+              });
+              if (closed) return;
+              if (!allowed) return socket.close(4409, "meeting-transcript-quota");
             }
             // 复制到对齐的新缓冲区再按 16 位解读。
             speaker.stream.audio(new Int16Array(bytes.slice(1).buffer));
