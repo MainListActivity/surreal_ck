@@ -24,7 +24,7 @@ import type { EvidenceJob, EvidenceJobs } from "./evidence-jobs";
 import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { RosterMeetingEvents } from "./roster-stream";
-import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults } from "./roster-votes";
+import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance } from "./roster-votes";
 import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 const PASS_TABLE = "roster_meeting_pass";
@@ -350,12 +350,11 @@ export class RosterMeetingService {
 
   private async recordSfuEvent(event: RosterSfuEvent) {
     const db = await this.getSession(event.workspace);
-    if (this.evidence) {
-      const pass = await this.pass(db, record(PASS_TABLE, event.pass));
-      if (pass) await this.appendEvidence(event.workspace, String(pass.meeting), event.key, event.kind, event.at, {
-        subject: String(pass.roster_row), pass: String(pass.id), connection: event.connection ?? null, actor: event.actor ?? null,
-      });
-    }
+    const passId = record(PASS_TABLE, event.pass);
+    const pass = this.evidence || event.kind === "joined" ? await this.pass(db, passId) : undefined;
+    if (this.evidence && pass) await this.appendEvidence(event.workspace, String(pass.meeting), event.key, event.kind, event.at, {
+      subject: String(pass.roster_row), pass: String(pass.id), connection: event.connection ?? null, actor: event.actor ?? null,
+    });
     const id = new RecordId("roster_meeting_event", "sfu_" + recordDigest(event.pass, event.key));
     await db.query(`
       IF !record::exists($id) {
@@ -365,8 +364,9 @@ export class RosterMeetingService {
             kind = $kind, at = $at, connection = $connection, actor = $actor;
         };
       };
-    `, { id, pass: record(PASS_TABLE, event.pass), kind: event.kind, at: new DateTime(new Date(event.at)),
+    `, { id, pass: passId, kind: event.kind, at: new DateTime(new Date(event.at)),
       connection: event.connection, actor: event.actor });
+    if (pass && event.kind === "joined") this.events.publish(event.workspace, String(pass.meeting), "admin");
   }
 
   private appendEvidence(database: string, meeting: string, id: string, kind: string, at: number, payload: EvidenceJson) {
@@ -1001,7 +1001,7 @@ export class RosterMeetingService {
   hostPolls(database: string, meetingId: string) {
     return this.withWorkspace(database, async () => {
       const db = await this.getSession(database);
-      return voteResults(db, await this.requireMeeting(db, meetingId));
+      return voteResultsWithAttendance(db, await this.requireMeeting(db, meetingId), this.now());
     });
   }
 
@@ -1027,7 +1027,7 @@ export class RosterMeetingService {
         this.readPasses(db, meeting),
         meeting.admission === "waiting" ? this.readWaiting(db, meeting) : [],
         this.open(meeting) && meeting.room_id ? this.readModeration(actor, meeting).catch(() => null) : null,
-        voteResults(db, meeting),
+        voteResultsWithAttendance(db, meeting, this.now()),
         this.readStatements(db, meeting),
       ]);
       return {
@@ -1475,10 +1475,11 @@ export class RosterMeetingService {
           await this.evidenceJobs.enqueue({ kind: "roster", workspace: database, meeting: String(meeting.id),
             room: meeting.room_id, actor: actor.subject, at: new Date(at).toISOString() });
         }
-        await db.query("UPDATE $id SET status = 'closed';", { id: meeting.id });
+        await db.query("UPDATE $id SET status = 'closed', ended_at = ended_at ?? $at;", {
+          id: meeting.id, at: new DateTime(new Date(at)),
+        });
         this.events.publish(database, String(meeting.id), "all");
         if (meeting.room_id) await this.media?.endRoster(database, meeting.room_id);
-        await db.query("UPDATE $id SET ended_at = ended_at ?? $at;", { id: meeting.id, at: new DateTime(new Date(at)) });
         if (this.evidence && meeting.room_id && meeting.status !== "closed") {
           const closed = await this.requireMeeting(db, meetingId);
           await this.appendEvidence(database, String(meeting.id), `${meeting.room_id}:end`, "recording-ended",
