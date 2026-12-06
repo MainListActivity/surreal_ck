@@ -433,6 +433,12 @@ export type ResolutionAnnouncementDraftInput = {
   endedAt?: string;
   totalAttendees: number;
   totalUnsecuredWeight: number;
+  eligibleTotalCount?: number;
+  absentCount?: number;
+  attendedUnsecuredWeight?: number;
+  absentUnsecuredWeight?: number;
+  securedOnlyCount?: number;
+  unapprovedCount?: number;
   weightBasis?: VotingWeightBasisKind;
   polls: readonly ResolutionAnnouncementPollSummary[];
 };
@@ -460,6 +466,32 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
   const weightBasis: VotingWeightBasisKind = input.weightBasis
     ?? firstUnsecured?.evaluation.weightBasis
     ?? (input.totalUnsecuredWeight > 0 ? "case_approved" : "unapproved_statutory");
+  const eligibleTotalCount = input.eligibleTotalCount !== undefined
+    ? Math.max(0, Math.floor(toSafeNonNegative(input.eligibleTotalCount)))
+    : undefined;
+  const absentCount = input.absentCount !== undefined
+    ? Math.max(0, Math.floor(toSafeNonNegative(input.absentCount)))
+    : eligibleTotalCount !== undefined
+      ? Math.max(0, eligibleTotalCount - Math.max(0, Math.floor(toSafeNonNegative(input.totalAttendees))))
+      : undefined;
+  const attendedUnsecuredWeight = input.attendedUnsecuredWeight !== undefined
+    ? toSafeNonNegative(input.attendedUnsecuredWeight)
+    : undefined;
+  const absentUnsecuredWeight = input.absentUnsecuredWeight !== undefined
+    ? toSafeNonNegative(input.absentUnsecuredWeight)
+    : attendedUnsecuredWeight !== undefined
+      ? fixed4ToNumber(
+        scaleFixed4(input.totalUnsecuredWeight) > scaleFixed4(attendedUnsecuredWeight)
+          ? scaleFixed4(input.totalUnsecuredWeight) - scaleFixed4(attendedUnsecuredWeight)
+          : 0n,
+      )
+      : undefined;
+  const securedOnlyCount = Math.max(0, Math.floor(toSafeNonNegative(
+    input.securedOnlyCount ?? firstUnsecured?.evaluation.securedOnlyCount ?? 0,
+  )));
+  const unapprovedCount = Math.max(0, Math.floor(toSafeNonNegative(
+    input.unapprovedCount ?? firstUnsecured?.evaluation.unapprovedCount ?? 0,
+  )));
   const lines: string[] = [
     `# ${input.meetingTitle}会议决议公告`,
     "",
@@ -469,8 +501,30 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
     `- **召开时间（北京时间）**：${scheduledText}${endedText ? ` 至 ${endedText}` : ""}`,
   ];
   if (!input.polls.length || firstUnsecured) {
-    lines.push(`- **有效出席有表决权债权人人数**：${input.totalAttendees} 人`);
-    lines.push(`- **核定无财产担保债权总额**：${formatVotingAmount(input.totalUnsecuredWeight)} 元`);
+    if (eligibleTotalCount !== undefined) {
+      lines.push(`- **应出席有表决权债权人人数（名册基数）**：${eligibleTotalCount} 人`);
+    }
+    lines.push(
+      `- **有效出席有表决权债权人人数**：${input.totalAttendees} 人`
+      + (attendedUnsecuredWeight !== undefined
+        ? `（代表无财产担保债权额 ${formatVotingAmount(attendedUnsecuredWeight)} 元）`
+        : ""),
+    );
+    lines.push(
+      absentCount !== undefined
+        ? `- **缺席有表决权债权人人数**：${absentCount} 人`
+          + (absentUnsecuredWeight !== undefined
+            ? `（代表无财产担保债权额 ${formatVotingAmount(absentUnsecuredWeight)} 元，计入无财产担保债权总额分母）`
+            : "")
+        : "- **缺席有表决权债权人人数**：待核定（未提供名册应出席总人数）",
+    );
+    lines.push(`- **无财产担保债权总额（表决权总额）**：${formatVotingAmount(input.totalUnsecuredWeight)} 元`);
+    if (securedOnlyCount > 0 || unapprovedCount > 0) {
+      const excluded: string[] = [];
+      if (securedOnlyCount > 0) excluded.push(`仅持有财产担保债权（未放弃优先受偿权）${securedOnlyCount} 人`);
+      if (unapprovedCount > 0) excluded.push(`债权尚未核定且未经法院临时确定债权额 ${unapprovedCount} 人`);
+      lines.push(`- **未计入无财产担保表决权基数说明**：${excluded.join("；")}`);
+    }
     lines.push(`- **债权额计票口径**：${VOTING_WEIGHT_BASIS_LABELS[weightBasis]}`);
     lines.push(`- **缺席与弃权口径**：${ABSENT_AND_ABSTAIN_RULE_TEXT}`);
   }
@@ -487,9 +541,12 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
         const grouped = poll.reorganizationGroups;
         lines.push(`- **表决结论**：${grouped?.summaryText ?? "待核定分组基准"}`, "");
         if (grouped?.groups.length) {
-          lines.push("| 表决组 | 出席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |", "| --- | --- | --- | --- | --- |");
+          lines.push("| 表决组 | 出席/缺席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |", "| --- | --- | --- | --- | --- |");
           for (const group of grouped.groups) {
-            lines.push(`| ${REORG_VOTING_GROUP_LABELS[group.key]} | ${group.totalAttendees}/${group.totalMembers ?? "—"} | ${group.approveCount}（${group.countPercentText}） | ${formatVotingAmount(group.approveAmount)} / ${formatVotingAmount(group.totalAmount)}（${group.amountPercentText}） | ${REORG_GROUP_RESULT_LABELS[group.status]} |`);
+            const groupAbsent = group.totalMembers !== undefined
+              ? Math.max(0, group.totalMembers - group.totalAttendees)
+              : "—";
+            lines.push(`| ${REORG_VOTING_GROUP_LABELS[group.key]} | ${group.totalAttendees}/${groupAbsent}/${group.totalMembers ?? "—"} | ${group.approveCount}（${group.countPercentText}） | ${formatVotingAmount(group.approveAmount)} / ${formatVotingAmount(group.totalAmount)}（${group.amountPercentText}） | ${REORG_GROUP_RESULT_LABELS[group.status]} |`);
           }
           lines.push("");
           if (grouped.groups.some(({ key }) => key === "equity")) {

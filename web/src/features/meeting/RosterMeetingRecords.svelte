@@ -173,6 +173,12 @@
       scheduledAt: meeting.scheduled_at,
       totalAttendees: voting.totalAttendees,
       totalUnsecuredWeight: voting.totalUnsecuredWeight,
+      eligibleTotalCount: voting.eligibleTotalCount,
+      absentCount: voting.absentEligibleCount,
+      attendedUnsecuredWeight: voting.attendedUnsecuredWeight,
+      absentUnsecuredWeight: voting.absentUnsecuredWeight,
+      securedOnlyCount: voting.securedOnlyCount,
+      unapprovedCount: voting.unapprovedCount,
       weightBasis: voting.weightBasis,
       polls: [...voting.evaluations.values()],
     });

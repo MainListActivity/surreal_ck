@@ -130,6 +130,8 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
     expect(voting.eligibleTotalCount).toBe(4);
     expect(voting.absentEligibleCount).toBe(1);
     expect(voting.totalUnsecuredWeight).toBe(1_000_000);
+    expect(voting.attendedUnsecuredWeight).toBe(600_000);
+    expect(voting.absentUnsecuredWeight).toBe(400_000);
 
     const summary = voting.evaluations.get("poll:1");
     expect(summary?.threshold).toBe("ordinary");

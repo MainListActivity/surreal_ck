@@ -185,6 +185,43 @@ describe("破产法第 64 条双过半判定", () => {
     expect(draft.body_markdown).toContain("弃权 1 人（代表无财产担保债权额 250 元）");
     expect(draft.body_markdown).toContain("| 赞成 | 3 | 500 |");
     expect(draft.body_markdown).toContain("75.00%");
+    expect(draft.body_markdown).toContain("缺席有表决权债权人人数**：待核定");
+  });
+
+  test("决议公告展示应出席、出席、缺席人数及对应无财产担保债权额等完整计票基数", () => {
+    const evaluation = evaluateBankruptcyArticle64({
+      threshold: "ordinary",
+      approveCount: 2,
+      approveWeight: 500_000,
+      totalAttendees: 3,
+      totalUnsecuredWeight: 1_000_000,
+      weightBasis: "case_approved",
+      securedOnlyCount: 1,
+      unapprovedCount: 2,
+    });
+    const draft = buildResolutionAnnouncementDraft({
+      meetingTitle: "第一次债权人会议",
+      scheduledAt: "2026-12-06T02:00:00.000Z",
+      totalAttendees: 3,
+      totalUnsecuredWeight: 1_000_000,
+      eligibleTotalCount: 5,
+      attendedUnsecuredWeight: 600_000,
+      polls: [{
+        title: "表决财产管理方案",
+        threshold: "ordinary",
+        approveOptionLabel: "赞成",
+        results: [
+          { key: "approve", label: "赞成", count: 2, weight: 500_000 },
+          { key: "reject", label: "反对", count: 1, weight: 100_000 },
+        ],
+        evaluation,
+      }],
+    });
+    expect(draft.body_markdown).toContain("**应出席有表决权债权人人数（名册基数）**：5 人");
+    expect(draft.body_markdown).toContain("**有效出席有表决权债权人人数**：3 人（代表无财产担保债权额 600,000 元）");
+    expect(draft.body_markdown).toContain("**缺席有表决权债权人人数**：2 人（代表无财产担保债权额 400,000 元，计入无财产担保债权总额分母）");
+    expect(draft.body_markdown).toContain("**无财产担保债权总额（表决权总额）**：1,000,000 元");
+    expect(draft.body_markdown).toContain("仅持有财产担保债权（未放弃优先受偿权）1 人；债权尚未核定且未经法院临时确定债权额 2 人");
   });
 });
 
@@ -300,9 +337,9 @@ describe("破产重整计划分组表决", () => {
       }],
     });
     expect(draft.category).toBe("resolution");
-    expect(draft.body_markdown).toContain("| 表决组 | 出席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |");
-    expect(draft.body_markdown).toContain("| 普通债权组 | 1/2 | 1（100.00%） | 400 / 600（66.67%） | 通过 |");
-    expect(draft.body_markdown).toContain("| 出资人组 | 1/3 | 1（100.00%） | 2 / 4（50.00%） | 未通过 |");
+    expect(draft.body_markdown).toContain("| 表决组 | 出席/缺席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |");
+    expect(draft.body_markdown).toContain("| 普通债权组 | 1/1/2 | 1（100.00%） | 400 / 600（66.67%） | 通过 |");
+    expect(draft.body_markdown).toContain("| 出资人组 | 1/2/3 | 1（100.00%） | 2 / 4（50.00%） | 未通过 |");
     expect(draft.body_markdown).toContain("第 87 条");
     expect(draft.body_markdown).not.toMatch(/合成参会人|ent_example|核定无财产担保债权总额/);
   });

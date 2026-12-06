@@ -371,8 +371,20 @@ export function buildRosterMeetingVoting(
 
   const defaultUnsecured = calculateUnsecuredVotingBasis(weights, attended);
   const eligibleTotalCount = [...weights.values()].filter((weight) => weight > 0n).length;
+  let attendedUnsecuredScaled = 0n;
+  for (const subject of attended) {
+    const weight = weights.get(subject) ?? 0n;
+    if (weight > 0n) attendedUnsecuredScaled += weight;
+  }
   const totalAttendees = resolveBasisOverride(settings.totalAttendees, defaultUnsecured.totalAttendees, true);
   const totalUnsecuredWeight = resolveBasisOverride(settings.totalUnsecuredWeight, defaultUnsecured.totalUnsecuredWeight);
+  const totalUnsecuredScaled = scaleFixed4(totalUnsecuredWeight);
+  const attendedUnsecuredWeight = fixed4ToNumber(
+    attendedUnsecuredScaled <= totalUnsecuredScaled ? attendedUnsecuredScaled : totalUnsecuredScaled,
+  );
+  const absentUnsecuredWeight = fixed4ToNumber(
+    totalUnsecuredScaled > attendedUnsecuredScaled ? totalUnsecuredScaled - attendedUnsecuredScaled : 0n,
+  );
   const absentEligibleCount = Math.max(0, eligibleTotalCount - totalAttendees);
   const defaultGroups: ReorgVotingBases = {};
   const groupBases: ReorgVotingBases = {};
@@ -490,6 +502,8 @@ export function buildRosterMeetingVoting(
     totalUnsecuredWeight,
     eligibleTotalCount,
     absentEligibleCount,
+    attendedUnsecuredWeight,
+    absentUnsecuredWeight,
     weightBasis,
     weightBasisLabel,
     securedOnlyCount,
