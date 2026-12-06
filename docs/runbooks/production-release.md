@@ -97,7 +97,7 @@ server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-al
 
 ### Paddle 托管工作区正式开通
 
-1. 核对正式目录、营销站价格映射、`subscription.created` 和 `transaction.completed` 的通知目标，以及 API key 的 `customer.read`、`customer.write` 权限。确认 `ORIGIN_ENV_OPS_ALERT_COMPANY_URL` 与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY` 已配置，值班流程可收到 `route:incident` 任务。按[正式收款切换清单](../../.scratch/pricing/PADDLE-LIVE-CUTOVER.md)取得上线批准。
+1. 运行 [Paddle 只读就绪检查](paddle-readiness.md)，解决自动检查缺口并登记人工确认。另核对营销站价格映射，确认 `ORIGIN_ENV_OPS_ALERT_COMPANY_URL` 与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY` 已配置，值班流程可收到 `route:incident` 任务。按[正式收款切换清单](../../.scratch/pricing/PADDLE-LIVE-CUTOVER.md)取得上线批准。
    - **IdP 令牌契约**：用生产 Web 客户端（`VITE_OIDC_CLIENT_ID`）和已验证邮箱的测试账号重新登录，离线检查新签发的 **access token**（不是 ID token）包含 `email` 和布尔值 `email_verified: true`，不要复制令牌到外部工具或发布记录。缺项时暂停上线，由 IdP 管理员在 ma_hono 为该客户端补齐同名用户字段的 access token 自定义声明，再重新登录复验。运行时若出现「IdP 未下发 email_verified claim」日志，按同样步骤检查。
 2. 在 GitHub `production` Environment 设 variable `ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION=on`。同一次发布把开关写入 origin 的 `server.env`，并开放营销站从工作区发起的正式托管结账。变量接受 `on` 或 `off`，缺省为 `off`。`PADDLE_ENVIRONMENT=production` 时生效。验收时从工作区发起结账，核对付款事件、`quota_state=claimed`、目标工作区席位与配额刷新。
 3. `paddle-live-review:<订阅或交易 ID>` 告警为 `warning`。用告警中的订单 ID 和事件 ID 对照 Paddle 后台与 `_system.billing_event`，确认实收金额和币种、目录与席位、折扣或抵扣、付款方、工作区管理员和计费账户。USD 循环订阅还需核对订阅创建事件指向的首笔完成交易。`account_limit` 表示该账户在过去 24 小时已有一次成功的首次自动授予。核对同账户的两笔付款和对应工作区后再批准。
