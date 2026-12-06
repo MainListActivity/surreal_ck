@@ -80,6 +80,16 @@ type BillingTransaction = {
   tax?: unknown;
 };
 
+type RefundEvent = {
+  adjustment_id: string;
+  transaction_id: string;
+  status: string;
+  kind?: string | null;
+  amount?: unknown;
+  currency?: string;
+  occurred_at: DateTime;
+};
+
 function minorAmount(value: unknown): string | null {
   return typeof value === "string" && /^-?\d+$/u.test(value) ? value : null;
 }
@@ -91,14 +101,32 @@ export async function readWorkspaceBilling(
 ) {
   if (!subscription || !environment) return { subscription: null, transactions: [] };
   const { subscription_id: subscriptionId, customer_id: customerId } = subscription;
-  const [details] = await db.query<[{ next_billed_at?: unknown; scheduled_action?: unknown } | undefined]>(`
-    SELECT data.next_billed_at AS next_billed_at, data.scheduled_change.action AS scheduled_action
-    FROM ONLY billing_event
-    WHERE event_id = $eventId AND environment = $environment AND data.id = $subscriptionId
+  type SubscriptionEvent = {
+    event_id: string;
+    event_type: string;
+    next_billed_at?: unknown;
+    scheduled_action?: unknown;
+    scheduled_at?: unknown;
+    canceled_at?: unknown;
+  };
+  const [events] = await db.query<[SubscriptionEvent[]]>(`
+    SELECT event_id, event_type, data.next_billed_at AS next_billed_at,
+      data.scheduled_change.action AS scheduled_action, data.scheduled_change.effective_at AS scheduled_at,
+      data.canceled_at AS canceled_at, (event_id = $eventId) AS exact
+    FROM billing_event
+    WHERE environment = $environment AND data.id = $subscriptionId AND data.status = $status
       AND occurred_at = $occurredAt AND string::starts_with(event_type, "subscription.")
-    LIMIT 1;
-  `, { eventId: subscription.latest_event_id, environment, subscriptionId, occurredAt: subscription.occurred_at })
-    .collect();
+    ORDER BY exact DESC LIMIT 2;
+  `, {
+    eventId: subscription.latest_event_id, environment, subscriptionId,
+    occurredAt: subscription.occurred_at, status: subscription.status,
+  }).collect();
+  const details = events[0]?.event_id === subscription.latest_event_id || events.length === 1 ? events[0] : undefined;
+  const scheduledCancellation = details ? details.scheduled_action === "cancel" : null;
+  const cancellationAt = subscription.status === "canceled"
+    ? toIsoDateTimeString(details?.canceled_at)
+      ?? (details?.event_type === "subscription.canceled" ? toIsoDateTimeString(subscription.occurred_at) : null)
+    : scheduledCancellation ? toIsoDateTimeString(details?.scheduled_at) : null;
 
   const transactions = customerId && customerId === subscription.claimed_customer_id
     ? await readTransactions(db, environment, customerId, subscriptionId)
@@ -111,7 +139,8 @@ export async function readWorkspaceBilling(
       currentPeriodStart: toIsoDateTimeString(subscription.current_period_start),
       currentPeriodEnd: toIsoDateTimeString(subscription.current_period_end),
       nextBilledAt: toIsoDateTimeString(details?.next_billed_at),
-      scheduledCancellation: details ? details.scheduled_action === "cancel" : null,
+      scheduledCancellation,
+      cancellationAt,
     },
     transactions,
   };
@@ -134,17 +163,61 @@ async function readTransactions(db: BillingSession, environment: PaddleEnvironme
     };
   `, { environment, customerId, subscriptionId }).collect();
 
+  const refundsByTransaction = await readRefunds(db, environment, customerId, transactions.map((row) => row.transaction_id));
   return transactions.map((row) => {
     const grandTotal = minorAmount(row.grand_total);
+    const amountMinor = grandTotal ?? minorAmount(row.total);
+    const refunds = refundsByTransaction.get(row.transaction_id) ?? [];
+    const refundedMinor = refunds.reduce((total, refund) =>
+      total + (refund.currency === row.currency ? BigInt(refund.amountMinor) : 0n), 0n);
+    const fullyRefunded = refunds.some((refund) => refund.full)
+      || (amountMinor !== null && BigInt(amountMinor) > 0n && refundedMinor >= BigInt(amountMinor));
     return {
       id: row.transaction_id,
-      status: row.status,
+      status: fullyRefunded ? "refunded" : refunds.length ? "partially_refunded" : row.status,
       occurredAt: toIsoDateTimeString(row.occurred_at),
       currency: row.currency ?? null,
-      amountMinor: grandTotal ?? minorAmount(row.total),
+      amountMinor,
       taxMinor: (grandTotal === null ? null : minorAmount(row.grand_total_tax)) ?? minorAmount(row.tax),
+      refunds: refunds.map(({ id, amountMinor, currency, occurredAt }) => ({ id, amountMinor, currency, occurredAt })),
     };
   });
+}
+
+async function readRefunds(db: BillingSession, environment: PaddleEnvironment, customerId: string, transactionIds: string[]) {
+  const byTransaction = new Map<string, {
+    id: string; amountMinor: string; currency: string; occurredAt: string | null; full: boolean;
+  }[]>();
+  if (transactionIds.length === 0) return byTransaction;
+
+  const [events] = await db.query<[RefundEvent[]]>(`
+    SELECT data.id AS adjustment_id, data.transaction_id AS transaction_id, data.status AS status,
+      data.type AS kind, data.totals.total AS amount, data.currency_code AS currency,
+      occurred_at, event_type, event_id
+    FROM billing_event
+    WHERE environment = $environment AND event_type IN ["adjustment.created", "adjustment.updated"]
+      AND data.action = "refund" AND data.customer_id = $customerId AND data.transaction_id IN $transactionIds
+    ORDER BY occurred_at DESC, event_type DESC, event_id DESC;
+  `, { environment, customerId, transactionIds }).collect();
+
+  const seen = new Set<string>();
+  for (const event of events) {
+    if (typeof event.adjustment_id !== "string" || !event.adjustment_id || seen.has(event.adjustment_id)) continue;
+    seen.add(event.adjustment_id);
+    const amount = minorAmount(event.amount);
+    if (event.status !== "approved" || amount === null || amount.startsWith("-")
+      || !event.currency || !/^[A-Z]{3}$/u.test(event.currency)) continue;
+    const refunds = byTransaction.get(event.transaction_id) ?? [];
+    refunds.push({
+      id: event.adjustment_id,
+      amountMinor: amount,
+      currency: event.currency,
+      occurredAt: toIsoDateTimeString(event.occurred_at),
+      full: event.kind === "full",
+    });
+    byTransaction.set(event.transaction_id, refunds);
+  }
+  return byTransaction;
 }
 
 export async function workspacePortalCustomer(
