@@ -1,5 +1,6 @@
 import { HttpError } from "../http-error";
 import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
+import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
 
 export type TrialOffer = {
@@ -105,11 +106,13 @@ export class ProTrialService {
         throw new HttpError(503, result.code, "试用尚未完成交付，请使用原请求重试");
       }
     } catch (error) {
-      // 超时只放弃等待，服务端可能尚未完成写入。保留现有租约，不开启并发恢复。
+      // 未按阶段约束的事务超时仍保留租约；试用交付停止派发后续 SQL，激活事务另有租约栅栏。
       releaseLease = !(error instanceof AtomicConflictTimeout);
       failure = error instanceof HttpError ? error : new HttpError(503,
-        releaseLease ? "trial-delivery-failed" : "trial-delivery-timeout", "试用尚未完成交付，请使用原请求重试");
-      console.error("[pro-trial] delivery failed", { claim: claim.id, slug: claim.slug, code: failure.code, elapsedMs: Math.round(performance.now() - started) });
+        error instanceof TrialDeliveryStageError ? error.code : releaseLease ? "trial-delivery-failed" : "trial-delivery-timeout",
+        "试用尚未完成交付，请使用原请求重试");
+      console.error("[pro-trial] delivery failed", { claim: claim.id, slug: claim.slug, code: failure.code,
+        ...(error instanceof TrialDeliveryStageError ? { stage: error.stage } : {}), elapsedMs: Math.round(performance.now() - started) });
     }
     if (releaseLease) {
       try {

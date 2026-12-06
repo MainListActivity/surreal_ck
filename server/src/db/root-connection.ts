@@ -110,7 +110,7 @@ export async function removeRootWorkspaceDatabase(database: string, getConnectio
 
 export function createRootSessionSource(getConnection: () => Surreal = getRootConnection) {
   return {
-    async newSession() {
+    async newSession(signal?: AbortSignal) {
       // forkSession（不是 newSession）：fork 会克隆当前会话的 namespace/database/
       // authentication state，派生出的 session 仍以 root 身份登录；newSession 派生的是
       // 一条**未认证**的全新会话，匿名身份受 PERMISSIONS 限制看不到任何数据
@@ -119,13 +119,16 @@ export function createRootSessionSource(getConnection: () => Surreal = getRootCo
       const session = await connection.forkSession();
       const use = session.use.bind(session);
       session.use = async (scope) => {
+        signal?.throwIfAborted();
         const database = scope?.database;
         if (scope?.namespace !== env.SURREAL_NS || !database?.startsWith("ws_")) return use(scope);
         // Root RPC USE can create a missing database. Check the catalog under the same lock as removal.
         return serializeWorkspaceDatabaseOperation(database, async () => {
+          signal?.throwIfAborted();
           if (!await workspaceDatabaseExists(connection, database)) {
             throw new Error("workspace database does not exist");
           }
+          signal?.throwIfAborted();
           return use(scope);
         });
       };

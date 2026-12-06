@@ -32,6 +32,7 @@ import {
   type ProvisioningWorkspaceRecord,
 } from "./provisioning-saga";
 import { evaluateWorkspaceScopeGate } from "./scope-gate";
+import { runTrialDeliveryStage, trialStageQuery, TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { EntitlementBaseCandidate, EntitlementPlanRevision } from "../quota/entitlement-resolver";
 import type { ProductQuotaRule } from "@surreal-ck/shared/native-quota";
 
@@ -1119,9 +1120,11 @@ async function tryCreateWorkspace({
   }
 
   // Evaluate gate while still provisioning; only then flip to active.
-  const gateSnapshot = await loadScopeGateSnapshot(systemDb, workspace.id, {
-    statusOverride: "active",
-  });
+  const deliveryContext = trial ? { claim: trial.claimId, dbName: provisionedDbName } : undefined;
+  const readGate = (db: CreateWorkspaceClient) => loadScopeGateSnapshot(db, workspace.id, { statusOverride: "active" });
+  const gateSnapshot = deliveryContext
+    ? await runTrialDeliveryStage(deliveryContext, "scope-gate", signal => readGate(trialStageQuery(systemDb, signal)))
+    : await readGate(systemDb);
   const gate = evaluateWorkspaceScopeGate(gateSnapshot);
   if (!gate.ok) {
     await controlPlane.markStage({
@@ -1144,19 +1147,26 @@ async function tryCreateWorkspace({
     try {
       if (!deliverTrial) throw new Error("trial-product-delivery-not-wired");
       await deliverTrial({ workspaceId: workspace.id.toString(), dbName: provisionedDbName, subject: input.subject, trial });
-    } catch {
+    } catch (error) {
+      if (error instanceof TrialDeliveryStageError) throw error;
       await controlPlane.markStage({ workspaceId: workspace.id, stage: "index_ready", status: "provisioning_error", errorCode: "trial-delivery-pending", error: "trial product/content/allowance delivery incomplete" });
       return { kind: "provisioning_error", code: "trial-delivery-pending", message: "trial delivery incomplete", slug: input.slug, dbName: provisionedDbName };
     }
   }
 
-  await controlPlane.markStage({
+  const activate = (plane: ProvisioningControlPlane) => plane.markStage({
     workspaceId: workspace.id,
     stage: "completed",
     status: "active",
     errorCode: null,
     error: null,
   });
+  if (deliveryContext) {
+    await runTrialDeliveryStage(deliveryContext, "activation", signal =>
+      activate(injectedControlPlane ?? createSurrealControlPlane(trialStageQuery(systemDb, signal), trial)));
+  } else {
+    await activate(controlPlane);
+  }
 
   try {
     if (!input.subjectToken) {
