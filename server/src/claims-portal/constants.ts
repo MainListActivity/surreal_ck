@@ -15,8 +15,6 @@ export const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 /** 统一失败文案：不区分姓名 / 识别码哪一项错。 */
 export const OPEN_FAILURE_MESSAGE = "姓名或识别码不正确";
 
-export const SESSION_COOKIE_NAME = "claims_portal_sess";
-
 export const ATTACHMENT_OFFICE_MIME_BY_EXTENSION = {
   docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

@@ -31,7 +31,9 @@
     type PublishedClaimDecision,
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
+  import { claimsPortalTabSession } from "../lib/claims-portal-session";
   import { creditorApiUrl, fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
+  import { downloadFile } from "../lib/download-file";
   import { errorCatalog } from "../lib/i18n/errors";
   import { errorsZh } from "../lib/i18n/errors.zh";
   import { currentLocale, localeTag } from "../lib/i18n/locale";
@@ -53,16 +55,20 @@
   const inactiveStatus = $derived(status && status.tokenStatus !== "active" ? status : undefined);
   const caseName = $derived(activeStatus?.caseName || caseRecordName || announcement?.case_name || workspaceName);
   const initialAnnouncement = new AbortController();
+  const pageRequest = new AbortController();
   onMount(() => {
-    const statusRequest = new AbortController();
     void fetchPublicAnnouncementSummary(slug, initialAnnouncement.signal).then((summary) => {
       if (!initialAnnouncement.signal.aborted) announcement = summary;
     }).catch(() => undefined);
-    void refreshStatus(statusRequest.signal).finally(() => { if (!statusRequest.signal.aborted) checkingStatus = false; });
+    void refreshStatus().then(async () => {
+      if (pageRequest.signal.aborted || inactiveStatus) return;
+      sessionToken = tabSession.read();
+      if (sessionToken) await restoreSession();
+    }).finally(() => { if (!pageRequest.signal.aborted) checkingStatus = false; });
     const clock = setInterval(() => { now = Date.now(); }, 15_000);
     return () => {
       initialAnnouncement.abort();
-      statusRequest.abort();
+      pageRequest.abort();
       clearInterval(clock);
     };
   });
@@ -97,11 +103,31 @@
   };
 
   let phase = $state<"open" | "form">("open");
+  const tabSession = $derived(claimsPortalTabSession(slug, token));
+  let sessionToken = $state<string | null>(null);
+  let sessionRejected = $state(false);
+  let restoreFailed = $state(false);
   let sessionExpiresAt = $state("");
   let now = $state(Date.now());
   let rechecking = $state(false);
   let lateSupplementAcknowledged = $state(false);
-  const sessionExpired = $derived(now >= Date.parse(sessionExpiresAt));
+  const sessionExpired = $derived(sessionRejected || now >= Date.parse(sessionExpiresAt));
+  const sessionText = $derived(currentLocale.current === "en" ? {
+    expired: "Your verification session has expired. Verify your identity again to continue.",
+    revoked: "This claim filing link has been revoked or replaced. Contact the case administrator for a new link.",
+    recheck: "Verify identity again",
+    retry: "Retry session recovery",
+    recoveryFailed: "Could not restore your session. Check your connection and try again.",
+  } : {
+    expired: "当前核验会话已到期，请重新核验身份后继续。",
+    revoked: "该专属申报链接已作废或已被新链接替换，请联系案件管理人获取新链接。",
+    recheck: "重新核验身份",
+    retry: "重试恢复会话",
+    recoveryFailed: "暂时无法恢复核验会话，请检查网络后重试。",
+  });
+  $effect(() => {
+    if (phase === "form" && sessionExpired && sessionToken) forgetSession();
+  });
   const effectiveFilingDeadline = $derived(activeStatus ? activeStatus.effectiveFilingDeadline : announcement?.filing_deadline ?? null);
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
     || formatClaimPortalTime(new Date(now).toISOString()).slice(0, 10) > effectiveFilingDeadline));
@@ -208,19 +234,41 @@
     return creditorApiUrl(`/api/claims-portal/${encodeURIComponent(slug)}/${encodeURIComponent(token)}${suffix}`);
   }
 
-  async function refreshStatus(signal?: AbortSignal) {
+  function fetchPortal(suffix: string, init?: RequestInit) {
+    const headers = new Headers(init?.headers);
+    if (sessionToken) headers.set("Authorization", `Bearer ${sessionToken}`);
+    return fetch(portalUrl(suffix), {
+      ...init, headers, signal: init?.signal ?? pageRequest.signal,
+      credentials: "omit", cache: "no-store", referrerPolicy: "no-referrer",
+    });
+  }
+
+  function forgetSession() {
+    tabSession.clear();
+    sessionToken = null;
+  }
+
+  function applyTokenStatus(next: ClaimPortalTokenStatus) {
+    if (next.tokenStatus !== "active") {
+      forgetSession();
+      phase = "open";
+    }
+    status = next;
+  }
+
+  async function refreshStatus() {
+    const signal = pageRequest.signal;
     try {
-      const deadline = AbortSignal.timeout(8_000);
       const response = await fetch(portalUrl("/status"), {
-        credentials: "omit", cache: "no-store", signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+        credentials: "omit", cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
       });
       if (!response.ok) return;
       const next = await response.json() as ClaimPortalTokenStatus;
-      if (signal?.aborted || !next.ok) return;
+      if (signal.aborted || !next.ok) return;
       if (next.tokenStatus === "active" && activeStatus?.effectiveFilingDeadline !== next.effectiveFilingDeadline) {
         lateSupplementAcknowledged = false;
       }
-      status = next;
+      applyTokenStatus(next);
     } catch {
       // 连接恢复后可继续用核验或提交接口取得最新结果。
     }
@@ -236,18 +284,22 @@
     }
     try {
       const body = await res.json() as { error?: { message?: string; code?: string } };
+      if (pageRequest.signal.aborted) return "";
       const message = body.error?.message;
       const code = body.error?.code;
-      if (phase === "form" && code === "claims-session-invalid") {
-        now = Date.now();
-        sessionExpiresAt = new Date(now).toISOString();
+      if (code === "claims-session-invalid") {
+        forgetSession();
+        sessionRejected = true;
+        await refreshStatus();
+        return "";
       }
       if (code === "claims-late-supplement-acknowledgment-required") {
         lateSupplementAcknowledged = false;
         void refreshStatus();
       }
       if (message && (code === "claims-token-transferred" || code === "claims-token-revoked")) {
-        status = { ok: true, tokenStatus: code === "claims-token-transferred" ? "transferred" : "revoked", message };
+        applyTokenStatus({ ok: true, tokenStatus: code === "claims-token-transferred" ? "transferred" : "revoked", message });
+        return "";
       }
       return message && /\p{Script=Han}/u.test(message) ? message : `请求失败（${res.status}），请稍后重试`;
     } catch {
@@ -258,10 +310,39 @@
   function recheckSession() {
     if (busy || supplementBusy) return;
     rechecking = true;
+    sessionRejected = true;
     sessionExpiresAt = "";
     error = null;
     name = identityCode = "";
     phase = "open";
+  }
+
+  async function enterPortal() {
+    const draftId = submission?.id;
+    if (!await loadSubmission() || pageRequest.signal.aborted) return false;
+    if (!rechecking || draftId !== submission?.id || (submitted && !amendable)) {
+      fillForm(submission);
+      editing = false;
+    }
+    rechecking = false;
+    sessionRejected = false;
+    phase = "form";
+    void refreshStatus();
+    return true;
+  }
+
+  async function restoreSession() {
+    if (busy || !sessionToken) return;
+    busy = true;
+    error = null;
+    try {
+      await enterPortal();
+    } catch {
+      // 暂时的网络错误保留当前会话，允许直接重试校验。
+    } finally {
+      restoreFailed = phase === "open" && sessionToken !== null;
+      busy = false;
+    }
   }
 
   async function openSession() {
@@ -271,7 +352,8 @@
     try {
       const res = await fetch(portalUrl("/session"), {
         method: "POST",
-        credentials: "include",
+        credentials: "omit",
+        signal: pageRequest.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ name: name.trim(), identityCode: identityCode.trim(), turnstileToken }),
       });
@@ -279,35 +361,32 @@
         error = await readError(res);
         return;
       }
-      const body = await res.json() as { exp?: number; announcement?: CreditorAnnouncementSummary | null };
+      const body = await res.json() as { sessionToken: string; announcement?: CreditorAnnouncementSummary | null };
+      if (pageRequest.signal.aborted) return;
+      if (typeof body.sessionToken !== "string" || !body.sessionToken) throw new Error("核验会话凭据缺失");
       applyAnnouncementContext(body);
-      const draftId = submission?.id;
-      if (await loadSubmission()) {
-        now = Date.now();
-        sessionExpiresAt = typeof body.exp === "number" && Number.isFinite(body.exp) ? new Date(body.exp).toISOString() : "";
-        if (!rechecking || draftId !== submission?.id || (submitted && !amendable)) {
-          fillForm(submission);
-          editing = false;
-        }
-        rechecking = false;
-        phase = "form";
-        void refreshStatus();
-      }
+      sessionToken = body.sessionToken;
+      tabSession.save(body.sessionToken);
+      name = identityCode = "";
+      await enterPortal();
     } catch {
       error = requestFailed;
     } finally {
-      if (phase === "open") resetTurnstile();
+      restoreFailed = phase === "open" && sessionToken !== null;
+      if (phase === "open" && !sessionToken) resetTurnstile();
       busy = false;
     }
   }
 
   async function loadSubmission() {
-    const res = await fetch(portalUrl("/submission"), { credentials: "include" });
+    const signal = AbortSignal.any([pageRequest.signal, AbortSignal.timeout(8_000)]);
+    const res = await fetchPortal("/submission", { signal });
     if (!res.ok) {
       error = await readError(res);
       return false;
     }
     const body = await res.json() as {
+      exp: number;
       submission?: ClaimPortalSubmission | null;
       attachments?: ClaimPortalAttachment[];
       supplements?: ClaimPortalSupplement[];
@@ -320,6 +399,9 @@
       workspaceName?: string;
       caseName?: string | null;
     };
+    if (signal.aborted || !sessionToken) return false;
+    now = Date.now();
+    sessionExpiresAt = new Date(body.exp).toISOString();
     applyAnnouncementContext(body);
     workspaceName = body.workspaceName ?? "";
     caseRecordName = body.caseName ?? null;
@@ -335,6 +417,26 @@
       requestId = managerRequests.at(-1)?.id ?? "";
     }
     return true;
+  }
+
+  async function downloadReceipt() {
+    now = Date.now();
+    if (busy || sessionExpired) return;
+    busy = true;
+    error = null;
+    try {
+      const response = await fetchPortal("/submission.pdf", { signal: pageRequest.signal });
+      if (!response.ok) {
+        error = await readError(response);
+        return;
+      }
+      const filename = receiptNo ? `申报回执-${receiptNo}.pdf` : "申报回执.pdf";
+      downloadFile(await response.blob(), filename);
+    } catch {
+      error = requestFailed;
+    } finally {
+      busy = false;
+    }
   }
 
   function draftPayload() {
@@ -378,9 +480,8 @@
     if (!payload) return;
     busy = true;
     try {
-      const res = await fetch(portalUrl("/submission"), {
+      const res = await fetchPortal("/submission", {
         method: "PUT",
-        credentials: "include",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(payload),
       });
@@ -406,9 +507,8 @@
     supplementBusy = true;
     error = null;
     try {
-      const res = await fetch(portalUrl("/submission/supplement"), {
+      const res = await fetchPortal("/submission/supplement", {
         method: "POST",
-        credentials: "include",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
         body: JSON.stringify({ body: text, requestId, attachmentIds: replyAttachments }),
       });
@@ -440,9 +540,8 @@
       const form = new FormData();
       form.set("attachmentType", type);
       form.set("file", file);
-      const res = await fetch(portalUrl("/attachments"), {
+      const res = await fetchPortal("/attachments", {
         method: "POST",
-        credentials: "include",
         headers: { "x-turnstile-token": writeToken },
         body: form,
       });
@@ -472,9 +571,8 @@
     error = null;
     feedback = null;
     try {
-      const res = await fetch(portalUrl("/submission/submit"), {
+      const res = await fetchPortal("/submission/submit", {
         method: "POST",
-        credentials: "include",
         headers: { "content-type": "application/json", "x-turnstile-token": writeToken },
         body: JSON.stringify({ ...payload, lateSupplementAcknowledged }),
       });
@@ -572,9 +670,9 @@
   </header>
 
   {#if phase === "form" && sessionExpired}
-    <section class="warning" role="alert">
-      <strong>当前核验会话已到期，请点击重新核验后再保存或提交</strong>
-      <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={recheckSession}>重新核验身份</button>
+    <section class="warning" role="alert" lang={localeTag(currentLocale.current)}>
+      <strong>{sessionText.expired}</strong>
+      <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={recheckSession}>{sessionText.recheck}</button>
     </section>
   {/if}
 
@@ -605,11 +703,21 @@
 
   {#if phase === "open"}
     {#if inactiveStatus}
-      <section class="warning" role="alert"><strong>{inactiveStatus.message}</strong></section>
-    {:else if checkingStatus}
+      <section class="warning" role="alert" lang={inactiveStatus.tokenStatus === "revoked" ? localeTag(currentLocale.current) : "zh-CN"}>
+        <strong>{inactiveStatus.tokenStatus === "revoked" ? sessionText.revoked : inactiveStatus.message}</strong>
+      </section>
+    {:else if checkingStatus || (sessionToken && busy)}
       <p role="status">正在读取申报链接状态…</p>
+    {:else if restoreFailed}
+      <section class="warning" role="alert" lang={localeTag(currentLocale.current)}>
+        <strong>{sessionText.recoveryFailed}</strong>
+        <button type="button" class="secondary" onclick={() => void restoreSession()}>{sessionText.retry}</button>
+      </section>
     {:else}
     <section class="card" aria-label="核验身份">
+      {#if sessionRejected}
+        <p role="alert" lang={localeTag(currentLocale.current)}>{sessionText.expired}</p>
+      {/if}
       {#if rechecking && (!submitted || editing)}
         <p class="hint">已录入的未提交草稿仍保留在当前页面，重新核验后可继续填写。</p>
       {/if}
@@ -698,7 +806,7 @@
         <PublicTurnstile action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
       </section>
     {/if}
-    <ClaimsPortalCasePanel apiBase={portalUrl("")} ownSubmissionId={submission?.id ?? null}
+    <ClaimsPortalCasePanel {fetchPortal} ownSubmissionId={submission?.id ?? null}
       stage={progress.stage} {submitted} {objections} {transfers} {payoutAccount} {writeBlocked} {writeToken} {readError}
       {resetWrite} onobjection={async () => { await loadSubmission(); }} onpayout={(account) => { payoutAccount = account; }} />
 
@@ -712,7 +820,9 @@
           : attachmentsLocked ? "申报已确认。你可以下载申报回执和往来记录。" : "管理人已发布逐笔结论。如需更正，请在债权表中提出异议。"}</p>
         {#if receiptNo}<p class="receipt-number">申报回执编号 <code>{receiptNo}</code></p>{/if}
         <div class="actions submission-actions">
-          <a href={portalUrl("/submission.pdf")} rel="noreferrer">下载申报回执与往来记录（PDF）</a>
+          <button type="button" class="secondary" disabled={sessionExpired || busy} onclick={() => void downloadReceipt()}>
+            下载申报回执与往来记录（PDF）
+          </button>
           {#if amendable && !editing}
             <button type="button" class="secondary" disabled={sessionExpired || busy || supplementBusy} onclick={startEdit}>
               追加/修改申报明细
@@ -934,7 +1044,7 @@
     </section>
   {/if}
 
-  {#if error && (phase !== "open" || error !== inactiveStatus?.message)}
+  {#if error && !restoreFailed}
     <div class="error" role="alert" lang={error === $errorCatalog.messages.codes["public-rate-limited"] ? localeTag($errorCatalog.language) : "zh-CN"}>{error}</div>
   {/if}
 </main>

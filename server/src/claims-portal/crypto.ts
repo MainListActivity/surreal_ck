@@ -2,7 +2,7 @@ import { signPayload, verifySignature } from "../secure-token";
 
 export { generateToken, hashToken, signPayload, verifySignature } from "../secure-token";
 
-export function encodeSessionCookie(parts: {
+export function encodePortalSession(parts: {
   slug: string;
   tokenId: string;
   rosterId: string;
@@ -22,7 +22,7 @@ export function encodeSessionCookie(parts: {
   return `${payload}.${sig}`;
 }
 
-export function decodeSessionCookie(
+export function decodePortalSession(
   raw: string,
   pepper: string,
 ): { slug: string; tokenId: string; rosterId: string; exp: number } | null {
