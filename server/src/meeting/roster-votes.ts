@@ -210,7 +210,7 @@ export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting,
   if (!row) return undefined;
   return describeVoterStanding({
     procedureType, votingSettings, hasWeightField,
-    votingWeight: hasWeightField ? row.voting_weight : 1, groupSummary: row.reorg_group_summary,
+    votingWeight: hasWeightField ? row.voting_weight : 0, groupSummary: row.reorg_group_summary,
   });
 }
 
