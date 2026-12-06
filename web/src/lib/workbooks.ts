@@ -1,3 +1,4 @@
+import { workbookWriteZh as workbookCopy } from "./i18n/workbook-write.zh";
 import {
   buildSurrealFieldSchema,
   coerceGridFieldValue,
@@ -125,7 +126,7 @@ function recordToWorkbook(rec: Record<string, unknown>): WorkbookRow {
 /** 新建空白工作簿的默认列：仅一个必填文本 name 列。用户后续自行 addField 扩展。 */
 const DEFAULT_BLANK_COLUMN: GridColumnDef = {
   key: "name",
-  label: "名称",
+  label: workbookCopy.defaultNameColumn,
   fieldType: "text",
   required: true,
 };
@@ -253,23 +254,23 @@ function resolveDefaultDashboard(
   dashboard: WorkbookTemplateDefaultDashboard,
   sheetByKey: Map<string, TemplateSheetForCreate & { tableName: string }>,
 ): WorkbookTemplateDefaultDashboard {
-  if (!dashboard.title?.trim()) throw new Error("默认仪表盘标题不能为空");
-  if (!DASHBOARD_SLUG.test(dashboard.slug)) throw new Error(`默认仪表盘 slug 非法：${dashboard.slug}`);
+  if (!dashboard.title?.trim()) throw new Error(workbookCopy.dashboardTitleRequired);
+  if (!DASHBOARD_SLUG.test(dashboard.slug)) throw new Error(`${workbookCopy.invalidDashboardSlug}${dashboard.slug}`);
   if (!Array.isArray(dashboard.widgets) || dashboard.widgets.length === 0) {
-    throw new Error("默认仪表盘至少需要一个组件");
+    throw new Error(workbookCopy.dashboardWidgetRequired);
   }
 
   const widgetIds = new Set<string>();
   const widgets = dashboard.widgets.map((widget, index) => {
     assertTemplateWidget(widget, index);
-    if (widgetIds.has(widget.id)) throw new Error(`默认仪表盘组件 id 重复：${widget.id}`);
+    if (widgetIds.has(widget.id)) throw new Error(`${workbookCopy.duplicateWidgetId}${widget.id}`);
     widgetIds.add(widget.id);
 
     const baseSheet = sheetByKey.get(widget.spec.baseTable);
-    if (!baseSheet) throw new Error(`默认仪表盘引用的数据表不存在：${widget.spec.baseTable}`);
+    if (!baseSheet) throw new Error(`${workbookCopy.missingDashboardTable}${widget.spec.baseTable}`);
     const mapTable = (sheetKey: string): string => {
       const sheet = sheetByKey.get(sheetKey);
-      if (!sheet) throw new Error(`默认仪表盘引用的数据表不存在：${sheetKey}`);
+      if (!sheet) throw new Error(`${workbookCopy.missingDashboardTable}${sheetKey}`);
       return sheet.tableName;
     };
     const spec: DashboardBuilderSpec = {
@@ -292,7 +293,7 @@ function resolveDefaultDashboard(
       area: "time_series",
     }[widget.viewType];
     if (compiled.resultContract !== expectedContract) {
-      throw new Error(`默认仪表盘组件“${widget.id}”的查询结构与组件类型不匹配`);
+      throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.invalidWidgetQuery}`);
     }
     return { ...widget, spec };
   });
@@ -306,17 +307,17 @@ function resolveDefaultDashboard(
 }
 
 function assertTemplateWidget(widget: WorkbookTemplateDashboardWidget, index: number): void {
-  if (!widget || typeof widget !== "object") throw new Error(`默认仪表盘第 ${index + 1} 个组件无效`);
-  if (!widget.id?.trim()) throw new Error(`默认仪表盘第 ${index + 1} 个组件缺少 id`);
-  if (!widget.title?.trim()) throw new Error(`默认仪表盘组件“${widget.id}”缺少标题`);
+  if (!widget || typeof widget !== "object") throw new Error(`${workbookCopy.ordinalWidgetPrefix}${index + 1}${workbookCopy.invalidWidget}`);
+  if (!widget.id?.trim()) throw new Error(`${workbookCopy.ordinalWidgetPrefix}${index + 1}${workbookCopy.widgetIdRequired}`);
+  if (!widget.title?.trim()) throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.widgetTitleRequired}`);
   if (!DASHBOARD_VIEW_TYPES.has(widget.viewType)) {
-    throw new Error(`默认仪表盘组件“${widget.id}”类型无效：${widget.viewType}`);
+    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.invalidWidgetType}${widget.viewType}`);
   }
   if (!widget.spec || typeof widget.spec !== "object") {
-    throw new Error(`默认仪表盘组件“${widget.id}”缺少查询 spec`);
+    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.widgetSpecRequired}`);
   }
   if (!Array.isArray(widget.spec.sourceTables)) {
-    throw new Error(`默认仪表盘组件“${widget.id}”缺少数据表来源`);
+    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.widgetSourceRequired}`);
   }
   const grid = widget.grid;
   if (
@@ -327,7 +328,7 @@ function assertTemplateWidget(widget: WorkbookTemplateDashboardWidget, index: nu
     || grid.w <= 0
     || grid.h <= 0
   ) {
-    throw new Error(`默认仪表盘组件“${widget.id}”布局无效`);
+    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.invalidWidgetLayout}`);
   }
 }
 
@@ -349,11 +350,11 @@ function validateDashboardWidgetFields(
       : []),
   ].filter((field): field is string => typeof field === "string");
   for (const field of usedFields) {
-    if (!fields.has(field)) throw new Error(`默认仪表盘组件“${widget.id}”引用的字段不存在：${field}`);
+    if (!fields.has(field)) throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.unknownWidgetField}${field}`);
   }
   const sortField = widget.spec.sort?.field;
   if (sortField && !fields.has(sortField) && !["value", "x", "y"].includes(sortField)) {
-    throw new Error(`默认仪表盘组件“${widget.id}”引用的排序字段不存在：${sortField}`);
+    throw new Error(`${workbookCopy.widgetPrefix}${widget.id}${workbookCopy.unknownWidgetSortField}${sortField}`);
   }
 }
 
@@ -405,7 +406,7 @@ export function buildCreateWorkbookTransaction(
   for (const sheet of createdSheets) {
     if (!sheet.key) continue;
     if (sheetByKey.has(sheet.key)) {
-      throw new Error(`模板数据表 key 重复：${sheet.key}`);
+      throw new Error(`${workbookCopy.duplicateTemplateSheet}${sheet.key}`);
     }
     sheetByKey.set(sheet.key, sheet);
   }
@@ -414,10 +415,10 @@ export function buildCreateWorkbookTransaction(
     columns: sheet.columns.map((column) => {
       if (!column.referenceSheetKey) return column;
       if (column.fieldType !== "reference") {
-        throw new Error(`字段“${column.label}”不是引用字段，不能声明目标数据表`);
+        throw new Error(`${workbookCopy.fieldPrefix}${column.label}${workbookCopy.nonReferenceTarget}`);
       }
       const target = sheetByKey.get(column.referenceSheetKey);
-      if (!target) throw new Error(`引用目标数据表不存在：${column.referenceSheetKey}`);
+      if (!target) throw new Error(`${workbookCopy.missingReferenceTable}${column.referenceSheetKey}`);
       const { referenceSheetKey: _templateOnlyKey, ...runtimeColumn } = column;
       return {
         ...runtimeColumn,
@@ -437,7 +438,7 @@ export function buildCreateWorkbookTransaction(
     for (const sample of sheet.sampleRecords ?? []) {
       const lookupKey = `${sheet.key}\u0000${sample.key}`;
       if (sampleIds.has(lookupKey)) {
-        throw new Error(`样例记录 key 重复：${sheet.key}/${sample.key}`);
+        throw new Error(`${workbookCopy.duplicateSampleKey}${sheet.key}/${sample.key}`);
       }
       const recordId = `${sheet.tableName}:${generateKey()}`;
       sampleIds.set(lookupKey, recordId);
@@ -452,7 +453,7 @@ export function buildCreateWorkbookTransaction(
       if (typeof candidate.sheetKey !== "string" || typeof candidate.recordKey !== "string") return value;
       const recordId = sampleIds.get(`${candidate.sheetKey}\u0000${candidate.recordKey}`);
       if (!recordId) {
-        throw new Error(`样例数据引用无法解析：${candidate.sheetKey}/${candidate.recordKey}`);
+        throw new Error(`${workbookCopy.invalidSampleReference}${candidate.sheetKey}/${candidate.recordKey}`);
       }
       return toRecordId(recordId);
     }
@@ -574,7 +575,7 @@ COMMIT TRANSACTION;`;
       ? sampleIds.get(`${receipt.sheetKey}\u0000${receipt.sampleKey}`)
       : undefined;
     if (receipt.status === "success" && !targetRecord) {
-      throw new Error(`导入成功回执无法解析目标记录：${receipt.sheetName}/${receipt.rowNumber}`);
+      throw new Error(`${workbookCopy.invalidImportedRecord}${receipt.sheetName}/${receipt.rowNumber}`);
     }
     return {
       batch: toRecordId(options.importBatch!.id),
@@ -643,7 +644,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         .query<Record<string, unknown>>("SELECT * FROM workbook ORDER BY updated_at DESC");
       state.workbooks = records.map(recordToWorkbook);
     } catch (err) {
-      console.error("加载工作簿列表失败", err);
+      console.error(workbookCopy.listFailed, err);
       state.error = describeLoadError(err);
     } finally {
       state.loading = false;
@@ -731,10 +732,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       }
       const message = describeWriteError(err);
       const isInfraFailure = /processing event|does not exist|quota/i.test(message);
-      state[errorScope] = options.includesTemplateDashboard && !message.startsWith("没有权限") && !isInfraFailure
-        ? `模板默认仪表盘无效，工作簿未创建：${message}`
-        : options.includesTemplateSamples && !message.startsWith("没有权限") && !isInfraFailure
-          ? `模板样例数据不符合字段定义，工作簿未创建：${message}`
+      state[errorScope] = options.includesTemplateDashboard && !message.startsWith(workbookCopy.noPermission) && !isInfraFailure
+        ? `${workbookCopy.dashboardCreateFailed}${message}`
+        : options.includesTemplateSamples && !message.startsWith(workbookCopy.noPermission) && !isInfraFailure
+          ? `${workbookCopy.sampleCreateFailed}${message}`
           : message;
       emit();
       return null;
@@ -749,8 +750,8 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
   }
 
   /** 空白工作簿：无模板引用 = 无类型（合法常态，卡片显示「空白工作簿」）。 */
-  function createBlank(name: string): Promise<WorkbookRow | null> {
-    return create(name, {});
+  function createBlank(name: string, nameColumnLabel = DEFAULT_BLANK_COLUMN.label): Promise<WorkbookRow | null> {
+    return create(name, { columns: [{ ...DEFAULT_BLANK_COLUMN, label: nameColumnLabel }] });
   }
 
   async function importCsvWorkbook(
@@ -759,7 +760,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     state.importError = null;
     const workbookName = input.workbookName.trim();
     if (!workbookName) {
-      state.importError = "工作簿名称不能为空";
+      state.importError = workbookCopy.workbookNameRequired;
       emit();
       return null;
     }
@@ -768,7 +769,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       label: field.label.trim(),
     }));
     if (fields.some((field) => !field.label)) {
-      state.importError = "字段名称不能为空";
+      state.importError = workbookCopy.fieldLabelRequired;
       emit();
       return null;
     }
@@ -804,13 +805,13 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     state.importError = null;
     const workbookName = input.workbookName.trim();
     if (!workbookName) {
-      state.importError = "工作簿名称不能为空";
+      state.importError = workbookCopy.workbookNameRequired;
       emit();
       return null;
     }
     const sheets = input.sheets.filter((sheet) => sheet.status === "ready");
     if (!sheets.length) {
-      state.importError = "至少选择一个可导入的 Sheet";
+      state.importError = workbookCopy.importSheetRequired;
       emit();
       return null;
     }
@@ -826,7 +827,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
           : {
               rowNumber,
               sourceCells,
-              reason: converted.skipped[0]?.reason ?? "记录无法转换",
+              reason: converted.skipped[0]?.reason ?? workbookCopy.recordConversionFailed,
             };
       });
       const accepted = convertedRows.filter((row): row is typeof row & { record: Record<string, unknown> } => "record" in row);
@@ -852,7 +853,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
               sheetName: sheet.name,
               rowNumber: row.rowNumber,
               status: "rejected" as const,
-              field: "整条记录",
+              field: workbookCopy.wholeRecord,
               reason: row.reason,
               sourceCells: [...row.sourceCells],
             }),
@@ -869,7 +870,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
       };
     });
     if (convertedSheets.some(({ fields }) => fields.some((field) => !field.label))) {
-      state.importError = "字段名称不能为空";
+      state.importError = workbookCopy.fieldLabelRequired;
       emit();
       return null;
     }
@@ -893,7 +894,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         ...(converted.skipped.length ? {
           rejected: converted.skipped.map((failure) => ({
             rowNumber: failure.rowNumber,
-            field: "整条记录",
+            field: workbookCopy.wholeRecord,
             reason: failure.reason,
             sourceCells: [...sheet.rows[failure.rowNumber - 2]!],
           })),
@@ -912,7 +913,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     name?: string,
     options: CreateFromTemplateOptions = {},
   ): Promise<WorkbookRow | null> {
-    const finalName = (name?.trim() || template.defaultName?.trim() || "未命名工作簿");
+    const finalName = (name?.trim() || template.defaultName?.trim() || workbookCopy.untitled);
     const sheets: TemplateSheetForCreate[] | undefined = options.includeSampleData === false
       ? template.sheets?.map(({ sampleRecords: _sampleRecords, ...sheet }) => sheet)
       : template.sheets;

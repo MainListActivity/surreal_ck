@@ -1,4 +1,9 @@
 <script lang="ts">
+  import { caseMoney } from "../lib/i18n/case-money";
+  import { claimLabels } from "../lib/i18n/claim-labels";
+  import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
+  import { localeTag } from "../lib/i18n/locale";
+  import { claimsInterestCatalog } from "../lib/i18n/claims-interest";
   import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, RefreshCw, X } from "@lucide/svelte";
   import { onMount } from "svelte";
@@ -15,6 +20,12 @@
     type RecalculateResult,
   } from "../lib/claims-interest";
   import { getSurreal } from "../lib/surreal";
+
+  const interestCopy = $derived($claimsInterestCatalog.messages);
+  const language = $derived($claimsInterestCatalog.language);
+  const statuses = $derived(claimLabels[language].submission);
+  let currencyCode = $state<string>();
+  const money = $derived(caseMoney(language, currencyCode));
 
   let { onclose, layout = "modal" }: { onclose?: () => void; layout?: "modal" | "page" } = $props();
 
@@ -36,7 +47,7 @@
 
   function fmtAmount(value: number | null | undefined): string {
     if (typeof value !== "number") return "—";
-    return value.toFixed(2);
+    return money.format(value);
   }
 
   function fmtTime(value: unknown): string {
@@ -61,7 +72,7 @@
     try {
       await loadCalculations(item.id);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : interestCopy.operationFailed;
     }
   }
 
@@ -78,7 +89,7 @@
       lastResult = res;
       if (res.ok) await loadCalculations(item.id);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : interestCopy.operationFailed;
     } finally {
       recalcBusyId = null;
     }
@@ -92,8 +103,9 @@
       const [records, caseRecord] = await Promise.all([listClaimSubmissions(db), loadBankruptcyCase(db)]);
       submissions = records;
       acceptanceDate = caseRecord?.acceptance_date ?? null;
+      currencyCode = caseRecord?.currency_code;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : interestCopy.operationFailed;
     } finally {
       busy = false;
     }
@@ -104,30 +116,29 @@
     <header class="header">
       <div class="title-wrap">
         <Calculator size={18} />
-        <h2 id="claims-interest-title">债权对账 · 利息重算</h2>
+        <h2 id="claims-interest-title">{interestCopy.title}</h2>
       </div>
       {#if layout !== "page"}
-        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+        <button type="button" class="icon-btn" aria-label="{interestCopy.close}" disabled={busy} onclick={() => onclose?.()}>
           <X size={16} />
         </button>
       {/if}
     </header>
 
     <p class="hint">
-      按合同分段利率对债权人申报做单利重算（含起日、不含止日，年日因子 365，逐段计算到分；规则版本 interest-rules/v1）。
-      每次重算追加一条不可变快照；只读申报数据，不改名册和账面。
+      {interestCopy.help}
     </p>
 
     <section class="panel">
-      <h3>债权人申报</h3>
+      <h3>{interestCopy.submissions}</h3>
       {#if busy}
-        <p class="muted">加载中…</p>
+        <p class="muted">{interestCopy.loading}</p>
       {:else if submissions.length === 0}
-        <p class="muted">暂无申报。债权人经填报链接填写（含保存草稿）后即出现在此列表。</p>
+        <p class="muted">{interestCopy.empty}</p>
       {:else}
         <table class="submissions">
           <thead>
-            <tr><th>申报回执</th><th>本金</th><th>状态</th></tr>
+            <tr><th>{interestCopy.receipt}</th><th>{interestCopy.principal}</th><th>{interestCopy.status}</th></tr>
           </thead>
           <tbody>
             {#each submissions as item}
@@ -138,7 +149,7 @@
                   </button>
                 </td>
                 <td class="num">{fmtAmount(item.principal)}</td>
-                <td>{item.status}</td>
+                <td>{language === "en" && Object.hasOwn(statuses, item.status) ? statuses[item.status as keyof typeof statuses] : item.status}</td>
               </tr>
             {/each}
           </tbody>
@@ -148,35 +159,37 @@
 
     {#if selected}
       <section class="panel">
-        <h3>利息重算 · {submissionLabel(selected)}</h3>
+        <h3>{interestCopy.calculateFor} {submissionLabel(selected)}</h3>
         <div class="interest-fields">
-          <label>覆盖起息日<input type="date" bind:value={interestStartOverride} /></label>
-          <label>覆盖止息日<input type="date" bind:value={interestEndOverride} max={acceptanceDate ?? undefined} /></label>
-          <label>覆盖年利率（小数）<input type="number" min="0" step="any" bind:value={annualRateOverride} placeholder="0.05" /></label>
+          <label>{interestCopy.overrideStart}<input type="date" bind:value={interestStartOverride} /></label>
+          <label>{interestCopy.overrideEnd}<input type="date" bind:value={interestEndOverride} max={acceptanceDate ?? undefined} /></label>
+          <label>{interestCopy.overrideRate}<input type="number" min="0" step="any" bind:value={annualRateOverride} placeholder="0.05" /></label>
         </div>
         <p class="hint">
-          申报计息区间 {selected.interest_start ?? "未填"} 至 {selected.interest_end ?? "未填"}。
-          {#if acceptanceDate}裁定受理日 {acceptanceDate} 为止息上限。{:else}尚未登记裁定受理日。{/if}
+          {interestCopy.filedRange} {selected.interest_start ?? interestCopy.missing} {interestCopy.to} {selected.interest_end ?? interestCopy.missing}。
+          {#if acceptanceDate}{interestCopy.acceptanceDate} {acceptanceDate} {interestCopy.acceptanceHint}{:else}{interestCopy.noAcceptanceDate}{/if}
         </p>
         <div class="interest-actions">
           <button type="button" class="link" disabled={!acceptanceDate || recalcBusyId !== null}
             onclick={() => { interestEndOverride = capInterestEnd(interestEndOverride || selected?.interest_end || null, acceptanceDate) ?? ""; }}>
-            采用裁定受理日封顶止息（第 46 条）
+            {interestCopy.capInterest}
           </button>
           <button type="button" class="primary sm" disabled={busy || recalcBusyId !== null}
             onclick={() => { if (selected) void recalc(selected); }}>
-            <RefreshCw size={13} />{recalcBusyId ? "重算中…" : "计算并保存快照"}
+            <RefreshCw size={13} />{recalcBusyId ? interestCopy.calculating : interestCopy.calculate}
           </button>
         </div>
         {#if lastResult && !lastResult.ok}
           <div class="status error" role="alert">
-            计算失败：{lastResult.error.code} · {lastResult.error.message}
+            {interestCopy.calculationFailed}{language === "en"
+              ? " " + claimsInterestErrorsEn[lastResult.error.code]
+              : lastResult.error.code + " · " + lastResult.error.message}
           </div>
         {/if}
         {#if lastResult?.ok}
           <table class="segments">
             <thead>
-              <tr><th>段</th><th>起</th><th>止（不含）</th><th class="num">天数</th><th class="num">基数</th><th class="num">年利率</th><th class="num">利息</th></tr>
+              <tr><th>{interestCopy.segment}</th><th>{interestCopy.start}</th><th>{interestCopy.endExclusive}</th><th class="num">{interestCopy.days}</th><th class="num">{interestCopy.base}</th><th class="num">{interestCopy.annualRate}</th><th class="num">{interestCopy.interest}</th></tr>
             </thead>
             <tbody>
               {#each lastResult.result.segments as seg}
@@ -189,23 +202,22 @@
             </tbody>
           </table>
           <div class="totals">
-            <span>合计利息 <strong>{fmtAmount(lastResult.result.total_interest)}</strong></span>
-            <span>违约金 <strong>{fmtAmount(lastResult.result.penalty_amount)}</strong></span>
-            <span>合计 <strong>{fmtAmount(lastResult.result.total_amount)}</strong></span>
-            <span class="muted">规则版本 {lastResult.result.rule_version} · 快照 {lastResult.calculation_id}</span>
+            <span>{interestCopy.totalInterest} <strong>{fmtAmount(lastResult.result.total_interest)}</strong></span>
+            <span>{interestCopy.penalty} <strong>{fmtAmount(lastResult.result.penalty_amount)}</strong></span>
+            <span>{interestCopy.total} <strong>{fmtAmount(lastResult.result.total_amount)}</strong></span>
+            <span class="muted">{interestCopy.version} {lastResult.result.rule_version} {interestCopy.snapshot} {lastResult.calculation_id}</span>
           </div>
         {/if}
 
-        <h3 class="history-title">历史快照（{calculations.length}）</h3>
+        <h3 class="history-title">{interestCopy.history}{calculations.length}）</h3>
         {#if calculations.length === 0}
-          <p class="muted">尚未保存重算快照。</p>
+          <p class="muted">{interestCopy.emptyHistory}</p>
         {:else}
           <ul class="history">
             {#each calculations as calc}
               <li>
-                <span class="mono">{calc.rule_version}</span> · {fmtTime(calc.calculated_at)} ·
-                利息 {fmtAmount(calc.total_interest)} / 违约金 {fmtAmount(calc.penalty_amount)} / 合计 {fmtAmount(calc.total_amount)} ·
-                {calc.days_total} 天 / {calc.segments.length} 段
+                <span class="mono">{calc.rule_version}</span> · {fmtTime(calc.calculated_at)} {interestCopy.historyInterest} {fmtAmount(calc.total_interest)} {interestCopy.historyPenalty} {fmtAmount(calc.penalty_amount)} {interestCopy.historyTotal} {fmtAmount(calc.total_amount)} ·
+                {calc.days_total} {interestCopy.daysSeparator} {calc.segments.length} {interestCopy.segment}
               </li>
             {/each}
           </ul>
@@ -219,7 +231,7 @@
 {/snippet}
 
 {#if layout === "page"}
-  <section class="dialog page-layout" aria-labelledby="claims-interest-title">
+  <section class="dialog page-layout" aria-labelledby="claims-interest-title" lang={localeTag(language)}>
     {@render content()}
   </section>
 {:else}
@@ -230,7 +242,7 @@
     aria-modal="true"
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-interest-title"
+    aria-labelledby="claims-interest-title" lang={localeTag(language)}
     onclick={(event) => event.stopPropagation()}
   >
     {@render content()}

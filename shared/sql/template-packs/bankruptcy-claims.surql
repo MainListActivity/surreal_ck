@@ -9,10 +9,13 @@ INSERT INTO workbook_template [
   {
     key: "bankruptcy-claims",
     label: "破产债权管理",
+    label_en: "Bankruptcy claims management",
     icon: "scale",
     accent: "#8A5A3C",
     default_name: "破产债权管理台账",
+    default_name_en: "Bankruptcy claims register",
     description: "债权人、债权申报与审查进度的一体化管理台账",
+    description_en: "Track creditors, claim filings and review progress in one workbook",
     builtin: true,
     sort_order: 60,
     roster_meeting_presets: [
@@ -618,10 +621,13 @@ INSERT INTO workbook_template [
 ]
 ON DUPLICATE KEY UPDATE
   label = $input.label,
+  label_en = label_en ?? $input.label_en,
   icon = $input.icon,
   accent = $input.accent,
   default_name = $input.default_name,
+  default_name_en = default_name_en ?? $input.default_name_en,
   description = $input.description,
+  description_en = description_en ?? $input.description_en,
   builtin = $input.builtin,
   sort_order = $input.sort_order,
   sheet_defs = $input.sheet_defs,

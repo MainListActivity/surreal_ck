@@ -120,6 +120,15 @@ describe("load — 直连读 workbook 列表", () => {
 });
 
 describe("createBlank — 管理员建空白 workbook", () => {
+  test("英文创建的默认列保存 Name 标签和原 name 字段标识", async () => {
+    const { store, rec } = setup();
+    await store.createBlank("Untitled workbook", "Name");
+    const transaction = rec.queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql));
+    expect(transaction?.bindings?.columnDefs).toEqual([
+      { key: "name", label: "Name", field_type: "text", required: true },
+    ]);
+  });
+
   test("走单条事务（建实体表+workbook+sheet）并把新 workbook 插到列表头", async () => {
     const { store, rec } = setup({ workbooks: [...sampleRows] });
     await store.load();

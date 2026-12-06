@@ -553,6 +553,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
   decisionDrafts: PendingClaimDecision[];
   transfers: ClaimTransferRecord[];
   requirePartnerApproval: boolean;
+  currencyCode?: string;
 }> {
   const [roster, ledger, submissions, calculations, attachments, findings, supplements, tokens,
     decisions, objections, decisionDrafts, transfers, [caseRecord]] = await Promise.all([
@@ -599,7 +600,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
       FROM claim_decision_draft WHERE status != "approved"; /* redact */`),
     conn.query<ClaimTransferRecord>(`SELECT created_at, roster_id, original_creditor_name, original_identity_code, transferee_name, transfer_amount, notice_date, note
       FROM claim_transfer_record ORDER BY created_at DESC; /* redact */`),
-    conn.query<{ require_partner_approval?: boolean }>("SELECT require_partner_approval FROM bankruptcy_case:current;"),
+    conn.query<{ require_partner_approval?: boolean; currency_code?: string }>("SELECT require_partner_approval, currency_code FROM bankruptcy_case:current;"),
   ]);
   return {
     rows: assembleReconciliation({ roster, ledger, submissions, calculations, attachments, decisions, transfers }),
@@ -609,6 +610,7 @@ export async function loadReconciliation(conn: SurrealConn): Promise<{
     decisionDrafts,
     transfers,
     requirePartnerApproval: caseRecord?.require_partner_approval === true,
+    currencyCode: caseRecord?.currency_code,
     followUp: buildClaimFollowUp({ submissions, tokens, supplements, now: Date.now() }),
   };
 }

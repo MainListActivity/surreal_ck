@@ -16,6 +16,7 @@
     QuotaApiWorkspaceView,
   } from "@surreal-ck/shared/native-quota";
   import { locale } from "../../lib/i18n/locale";
+  import { displayNameFor } from "../../lib/i18n/locale";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { api } from "../../lib/api";
   import type { ProductEntitlementView } from "@surreal-ck/shared";
@@ -48,7 +49,7 @@
   async function loadTrial() {
     try {
       const response = await api.api.workspaces[":slug"]["pro-trial"].$get({ param: { slug } });
-      if (!response.ok) throw new Error("无法核对试用状态");
+      if (!response.ok) throw new Error(copy.trialError);
       trial = await response.json(); trialError = "";
     } catch { trial = null; trialError = copy.trialError; }
   }
@@ -99,7 +100,7 @@
     productError = "";
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug: current } });
-      if (!response.ok) throw new Error("无法读取内容权益");
+      if (!response.ok) throw new Error(copy.contentError);
       product = await response.json() as ProductEntitlementView;
     } catch (cause) {
       productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
@@ -340,6 +341,7 @@
     {:else if !product || !productCopy}
       <p class="product-waiting">{copy.readingContent}</p>
     {:else}
+      {@const planNameEn = product.baseSource.planNameEn}
       <div class="product-grid">
         <article>
           <span>{copy.contentScope}</span>
@@ -350,8 +352,8 @@
         </article>
         <article>
           <span>{copy.source}</span>
-          <strong>{product.content.sources.map((source) => source.label).join(copy.listSeparator) || copy.noSource}</strong>
-          <p>{product.baseSource.planName ?? copy.noProduct}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
+          <strong>{product.content.sources.map((source) => source.kind === "base" ? displayNameFor($locale, source.label, planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
+          <p>{displayNameFor($locale, product.baseSource.planName, product.baseSource.planNameEn) ?? copy.noProduct}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
         </article>
         <article>
           <span>{copy.aiCredits}</span>

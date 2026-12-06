@@ -108,13 +108,16 @@ export type WorkbookTemplate = {
   id: RecordIdString;
   key: string;
   label: string;
+  labelEn?: string;
   description?: string;
+  descriptionEn?: string;
   /** lucide 图标名；卡片直接据此渲染——视觉也由业务数据定义。 */
   icon?: string;
   /** 卡片强调色（hex）。 */
   accent?: string;
   /** 从模板新建时的默认工作簿名。 */
   defaultName?: string;
+  defaultNameEn?: string;
   /** 建实体表的列定义，与 sheet.column_defs 同口径。 */
   columnDefs: StoredGridFieldDef[];
   /** 通用模板包中的数据表定义。OIP-01 只实例化第一项。 */

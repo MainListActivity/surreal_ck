@@ -1,4 +1,10 @@
 <script lang="ts">
+  import WorkspaceLanguagePicker from "../components/WorkspaceLanguagePicker.svelte";
+  import { caseMoney } from "../lib/i18n/case-money";
+  import { claimLabels, claimProgressActorKey } from "../lib/i18n/claim-labels";
+  import { claimsPortalErrorText, inactiveLinkText, type ClaimsPortalHttpError } from "../lib/i18n/claims-portal-errors";
+  import { claimsPortalLocale, resolveClaimsPortalLocale } from "../lib/i18n/claims-portal-locale";
+  import { claimsPortalCatalog } from "../lib/i18n/claims-portal";
   import { onMount } from "svelte";
   import { ExternalLink, Megaphone } from "@lucide/svelte";
   import type { CreditorAnnouncementSummary } from "@surreal-ck/shared/creditor-announcements";
@@ -6,14 +12,9 @@
   import PublicTurnstile from "../components/PublicTurnstile.svelte";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import {
-    CLAIM_ATTACHMENT_LABELS,
-    CLAIM_NATURE_LABELS,
-    CLAIM_PROGRESS_EVENT_LABELS,
-    CLAIM_PROGRESS_LABELS,
     MAX_CLAIM_ATTACHMENT_BYTES,
     canAmendClaim,
     claimReceiptNo,
-    SUPPLEMENT_FEE_STATUS_LABELS,
     formatClaimPortalTime,
     isClaimNature,
     summarizeClaimItems,
@@ -32,9 +33,30 @@
   } from "@surreal-ck/shared/claims-portal";
   import { buildPortalInterestDraft, hasCompleteClaimRateSegment } from "../lib/claims-interest";
   import { creditorApiUrl, fetchPublicAnnouncementSummary } from "../lib/creditor-announcements-api";
-  import { errorCatalog } from "../lib/i18n/errors";
-  import { errorsZh } from "../lib/i18n/errors.zh";
-  import { currentLocale, localeTag } from "../lib/i18n/locale";
+  import { localeTag, type Locale } from "../lib/i18n/locale";
+
+  claimsPortalLocale.set(resolveClaimsPortalLocale(location.search, navigator.languages, document.cookie));
+  const portalCopy = $derived($claimsPortalCatalog.messages);
+  const language = $derived($claimsPortalCatalog.language);
+  const labels = $derived(claimLabels[language]);
+  const verificationCopy = $derived({
+    retry: portalCopy.turnstileRetry,
+    unavailable: portalCopy.turnstileUnavailable,
+    error: language === "en" ? portalCopy.turnstileError : undefined,
+  });
+
+  $effect(() => {
+    const previous = document.documentElement.lang;
+    document.documentElement.lang = localeTag(language);
+    return () => { document.documentElement.lang = previous; };
+  });
+
+  function changeLanguage(next: Locale) {
+    const url = new URL(location.href);
+    url.searchParams.set("lang", next);
+    history.replaceState(history.state, "", url);
+    claimsPortalLocale.set(next);
+  }
 
   let turnstileToken = $state("");
   let resetTurnstile = $state<() => void>(() => {});
@@ -50,6 +72,7 @@
   let status = $state<ClaimPortalTokenStatus>();
   let checkingStatus = $state(true);
   const activeStatus = $derived(status?.tokenStatus === "active" ? status : undefined);
+  const money = $derived(caseMoney(language, activeStatus?.currencyCode));
   const inactiveStatus = $derived(status && status.tokenStatus !== "active" ? status : undefined);
   const caseName = $derived(activeStatus?.caseName || caseRecordName || announcement?.case_name || workspaceName);
   const initialAnnouncement = new AbortController();
@@ -59,11 +82,14 @@
       if (!initialAnnouncement.signal.aborted) announcement = summary;
     }).catch(() => undefined);
     void refreshStatus(statusRequest.signal).finally(() => { if (!statusRequest.signal.aborted) checkingStatus = false; });
+    const updateLanguage = () => claimsPortalLocale.set(resolveClaimsPortalLocale(location.search, navigator.languages, document.cookie));
+    window.addEventListener("popstate", updateLanguage);
     const clock = setInterval(() => { now = Date.now(); }, 15_000);
     return () => {
       initialAnnouncement.abort();
       statusRequest.abort();
       clearInterval(clock);
+      window.removeEventListener("popstate", updateLanguage);
     };
   });
 
@@ -106,8 +132,14 @@
   const effectiveIsPastFilingDeadline = $derived(!!effectiveFilingDeadline && (activeStatus?.isPastFilingDeadline === true
     || formatClaimPortalTime(new Date(now).toISOString()).slice(0, 10) > effectiveFilingDeadline));
   let busy = $state(false);
-  let error = $state<string | null>(null);
-  let feedback = $state<string | null>(null);
+  type LocalError = "networkError" | "interestInvalid" | "filingMissing" | "tabSaveFailed" | "tooLarge";
+  let error = $state<ClaimsPortalHttpError | LocalError | null>(null);
+  let validationDetail = $state<string>();
+  const errorText = $derived(!error ? null : typeof error === "string"
+    ? error === "interestInvalid" && language === "zh" ? validationDetail ?? portalCopy[error] : portalCopy[error]
+    : claimsPortalErrorText(language, error));
+  type FeedbackKind = "savedInTab" | "draftSaved" | "filingUpdated" | "filingSubmitted" | "draftRestored";
+  let feedback = $state<{ kind: FeedbackKind; at: string | null | undefined } | null>(null);
   let name = $state("");
   let identityCode = $state("");
   let nextItemKey = 0;
@@ -119,8 +151,6 @@
   let rateSegmentsJson = $state("");
   const SEGMENTS_PLACEHOLDER = '[{"start":"2024-01-01","end":"2024-07-01","annual_rate":0.05},{"start":"2024-07-01","end":"2025-01-01","annual_rate":0.08}]';
   const attachmentAccept = ".pdf,.png,.jpg,.jpeg,.docx,.xlsx,.xls,.csv,.txt,text/plain";
-  const attachmentFormatHint = "支持 PDF、PNG、JPEG/JPG、DOCX、XLSX、XLS、CSV 和 TXT，单文件最大 20MB。";
-  const requestFailed = "请求未完成，请检查网络后重试";
   let submission = $state<ClaimPortalSubmission | null>(null);
   let attachments = $state<ClaimPortalAttachment[]>([]);
   let attachmentType = $state<ClaimAttachmentType>("contract");
@@ -183,7 +213,7 @@
   function fillForm(saved: ClaimPortalSubmission | null) {
     const legacyItem = saved && (saved.principal != null || saved.fixedInterest != null || saved.penalty != null)
       ? {
-          title: "原申报",
+          title: portalCopy.originalFiling,
           nature: "other" as const,
           principal: saved.principal,
           fixed_interest: saved.fixedInterest,
@@ -226,33 +256,23 @@
     }
   }
 
-  async function readError(res: Response): Promise<string> {
-    if (res.status === 429) {
-      // 源站可能在英文目录首次加载前就返回限流响应。
-      const messages = currentLocale.current === "en"
-        ? await import("../lib/i18n/errors.en").then(({ errorsEn }) => errorsEn, () => errorsZh)
-        : errorsZh;
-      return messages.codes["public-rate-limited"];
+  async function readError(response: Response): Promise<ClaimsPortalHttpError> {
+    const statusCode = response.status;
+    if (statusCode === 429) return { status: statusCode };
+    const body = await response.json().catch(() => null) as { error?: { message?: string; code?: string } } | null;
+    const { code, message } = body?.error ?? {};
+    if (phase === "form" && code === "claims-session-invalid") {
+      now = Date.now();
+      sessionExpiresAt = new Date(now).toISOString();
     }
-    try {
-      const body = await res.json() as { error?: { message?: string; code?: string } };
-      const message = body.error?.message;
-      const code = body.error?.code;
-      if (phase === "form" && code === "claims-session-invalid") {
-        now = Date.now();
-        sessionExpiresAt = new Date(now).toISOString();
-      }
-      if (code === "claims-late-supplement-acknowledgment-required") {
-        lateSupplementAcknowledged = false;
-        void refreshStatus();
-      }
-      if (message && (code === "claims-token-transferred" || code === "claims-token-revoked")) {
-        status = { ok: true, tokenStatus: code === "claims-token-transferred" ? "transferred" : "revoked", message };
-      }
-      return message && /\p{Script=Han}/u.test(message) ? message : `请求失败（${res.status}），请稍后重试`;
-    } catch {
-      return `请求失败（${res.status}），请稍后重试`;
+    if (code === "claims-late-supplement-acknowledgment-required") {
+      lateSupplementAcknowledged = false;
+      void refreshStatus();
     }
+    if (message && (code === "claims-token-transferred" || code === "claims-token-revoked")) {
+      status = { ok: true, tokenStatus: code === "claims-token-transferred" ? "transferred" : "revoked", message };
+    }
+    return { status: statusCode, code, message };
   }
 
   function recheckSession() {
@@ -294,7 +314,7 @@
         void refreshStatus();
       }
     } catch {
-      error = requestFailed;
+      error = "networkError";
     } finally {
       if (phase === "open") resetTurnstile();
       busy = false;
@@ -345,7 +365,8 @@
       segmentsJson: rateSegmentsJson,
     });
     if (!parsed.ok) {
-      error = parsed.error;
+      validationDetail = parsed.error;
+      error = "interestInvalid";
       return null;
     }
     return { claim_items: claimItems, ...totals, ...parsed.fields, statement: statement.trim() || null };
@@ -358,7 +379,7 @@
     feedback = null;
     if (editing) {
       if (!amendmentDraftKey) {
-        error = "未找到申报记录，请重新进入申报门户";
+        error = "filingMissing";
         return;
       }
       const draft: AmendmentDraft = {
@@ -367,9 +388,9 @@
       try {
         // 已提交的明细仅在重新提交时更新，编辑中的草稿保留在当前标签页。
         sessionStorage.setItem(amendmentDraftKey, JSON.stringify(draft));
-        feedback = `草稿已保存到当前标签页 · ${formatClaimPortalTime(draft.savedAt)}`;
+        feedback = { kind: "savedInTab", at: draft.savedAt };
       } catch {
-        error = "当前标签页无法保存草稿，请重新提交申报以保存修改。";
+        error = "tabSaveFailed";
       }
       return;
     }
@@ -391,9 +412,9 @@
       const body = await res.json() as { submission: ClaimPortalSubmission; announcement?: CreditorAnnouncementSummary | null };
       applyAnnouncementContext(body);
       submission = body.submission;
-      feedback = `草稿已保存 · ${formatClaimPortalTime(submission.updatedAt)}`;
+      feedback = { kind: "draftSaved", at: submission.updatedAt };
     } catch {
-      error = requestFailed;
+      error = "networkError";
     } finally {
       busy = false;
     }
@@ -420,7 +441,7 @@
       replyAttachments = [];
       await loadSubmission();
     } catch {
-      error = requestFailed;
+      error = "networkError";
     } finally {
       resetWrite();
       supplementBusy = false;
@@ -431,7 +452,7 @@
     now = Date.now();
     if (!file || busy || supplementBusy || writeBlocked || attachmentsLocked) return;
     if (file.size > MAX_CLAIM_ATTACHMENT_BYTES) {
-      error = "单个附件不得超过 20MB";
+      error = "tooLarge";
       return;
     }
     busy = true;
@@ -456,7 +477,7 @@
       }
       await loadSubmission();
     } catch {
-      error = requestFailed;
+      error = "networkError";
     } finally {
       resetWrite();
       busy = false;
@@ -488,12 +509,12 @@
         try { sessionStorage.removeItem(amendmentDraftKey); } catch { /* 浏览器可能已禁用存储。 */ }
       }
       submission = body.submission;
-      feedback = `${editing ? "申报明细已更新" : "申报已提交"} · ${formatClaimPortalTime(submission.updatedAt)}`;
+      feedback = { kind: editing ? "filingUpdated" : "filingSubmitted", at: submission.updatedAt };
       editing = false;
       fillForm(submission);
       await loadSubmission();
     } catch {
-      error = requestFailed;
+      error = "networkError";
     } finally {
       resetWrite();
       busy = false;
@@ -523,7 +544,7 @@
       statement = draft.statement;
       rateAnnual = draft.rateAnnual;
       rateSegmentsJson = draft.rateSegmentsJson;
-      feedback = `已恢复本标签页草稿 · ${formatClaimPortalTime(draft.savedAt)}`;
+      feedback = { kind: "draftRestored", at: draft.savedAt };
     } catch {
       // 草稿读取失败时仍可继续编辑已提交的明细。
     }
@@ -538,15 +559,15 @@
 </script>
 
 {#snippet attachmentOptions()}
-  {#each Object.entries(CLAIM_ATTACHMENT_LABELS) as [type, label] (type)}
+  {#each Object.entries(labels.attachment) as [type, label] (type)}
     <option value={type}>{label}</option>
   {/each}
 {/snippet}
 
 {#snippet attachmentPicker(type: ClaimAttachmentType, reply = false)}
   <label class="file-picker">
-    <span class="secondary">{reply ? "选择并上传补正附件" : "选择并上传附件"}</span>
-    <span class="hint">{reply ? "上传后自动关联到本次回复。" : "选中文件后自动上传。"}</span>
+    <span class="secondary">{reply ? portalCopy.chooseSupplementFile : portalCopy.chooseFile}</span>
+    <span class="hint">{reply ? portalCopy.replyUploadHint : portalCopy.uploadHint}</span>
     <input
       class="sr-only"
       type="file"
@@ -562,24 +583,26 @@
 {/snippet}
 
 <svelte:head>
-  <title>{caseName ? `${caseName} - ` : ""}债权申报 - 吉吉</title>
+  <title>{caseName ? `${caseName} - ` : ""}{portalCopy.documentTitle}</title>
 </svelte:head>
 
-<main class="portal" lang="zh-CN">
+<main class="portal" lang={localeTag(language)}>
   <header class="hero">
-    <h1>{caseName || "债权申报"}</h1>
-    {#if caseName}<p>债权申报、审查进度与全案《债权表》</p>{/if}
+    <WorkspaceLanguagePicker selected={language} label={portalCopy.language} onselect={changeLanguage} />
+    <span class="portal-brand">{portalCopy.brand}</span>
+    <h1>{caseName || portalCopy.title}</h1>
+    {#if caseName}<p>{portalCopy.tagline}</p>{/if}
   </header>
 
   {#if phase === "form" && sessionExpired}
     <section class="warning" role="alert">
-      <strong>当前核验会话已到期，请点击重新核验后再保存或提交</strong>
-      <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={recheckSession}>重新核验身份</button>
+      <strong>{portalCopy.sessionExpired}</strong>
+      <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={recheckSession}>{portalCopy.verifyAgain}</button>
     </section>
   {/if}
 
   {#if announcement}
-    <section class="case-banner" aria-label="案件公告">
+    <section class="case-banner" aria-label="{portalCopy.caseAnnouncement}">
       <div class="case-heading">
         <Megaphone size={18} aria-hidden="true" />
         <div>
@@ -587,99 +610,99 @@
         </div>
       </div>
       <dl class="case-details">
-        <div><dt>债务人</dt><dd>{announcement.debtor_name}</dd></div>
+        <div><dt>{portalCopy.debtor}</dt><dd>{announcement.debtor_name}</dd></div>
         {#if effectiveFilingDeadline}
-          <div><dt>申报截止日期（北京时间）</dt><dd><time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></dd></div>
+          <div><dt>{portalCopy.filingDeadline}</dt><dd><time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></dd></div>
         {/if}
         {#if announcement.contact_info}
-          <div><dt>管理人联系方式</dt><dd>{announcement.contact_info}</dd></div>
+          <div><dt>{portalCopy.adminContact}</dt><dd>{announcement.contact_info}</dd></div>
         {/if}
       </dl>
       <a href={announcement.path} target="_blank" rel="noopener noreferrer">
-        查看完整公告 <ExternalLink size={14} aria-hidden="true" />
+        {portalCopy.fullNotice} <ExternalLink size={14} aria-hidden="true" />
       </a>
     </section>
   {:else if effectiveFilingDeadline}
-    <p class="hint">申报截止日期（北京时间） <time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></p>
+    <p class="hint">{portalCopy.filingDeadline} <time datetime={effectiveFilingDeadline}>{effectiveFilingDeadline}</time></p>
   {/if}
 
   {#if phase === "open"}
     {#if inactiveStatus}
-      <section class="warning" role="alert"><strong>{inactiveStatus.message}</strong></section>
+      <section class="warning" role="alert"><strong>{inactiveLinkText(language, inactiveStatus)}</strong></section>
     {:else if checkingStatus}
-      <p role="status">正在读取申报链接状态…</p>
+      <p role="status">{portalCopy.checkingLink}</p>
     {:else}
-    <section class="card" aria-label="核验身份">
+    <section class="card" aria-label="{portalCopy.verify}">
       {#if rechecking && (!submitted || editing)}
-        <p class="hint">已录入的未提交草稿仍保留在当前页面，重新核验后可继续填写。</p>
+        <p class="hint">{portalCopy.preservedDraft}</p>
       {/if}
       <label>
-        姓名 / 名称
-        <input bind:value={name} placeholder="请输入债权人全称或姓名" autocomplete="name" disabled={busy} />
+        {portalCopy.creditorName}
+        <input bind:value={name} placeholder="{portalCopy.namePlaceholder}" autocomplete="name" disabled={busy} />
       </label>
       <label>
-        唯一识别码
-        <input bind:value={identityCode} placeholder="请输入统一社会信用代码或身份证号码" autocomplete="off" disabled={busy} />
+        {portalCopy.identityCode}
+        <input bind:value={identityCode} placeholder="{portalCopy.identityPlaceholder}" autocomplete="off" disabled={busy} />
       </label>
-      <p class="hint">请填齐债权人姓名或名称及识别码，然后点击「进入申报」。</p>
-      <PublicTurnstile action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+      <p class="hint">{portalCopy.openHint}</p>
+      <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claims} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       <button type="button" class="primary" disabled={busy || (challengeRequired && !turnstileToken) || !name.trim() || !identityCode.trim()} onclick={() => void openSession()}>
-        {busy ? "校验中…" : "进入申报"}
+        {busy ? portalCopy.verifying : portalCopy.openFiling}
       </button>
     </section>
     {/if}
   {:else}
     {#if !sessionExpired}
       <p class="ok" role="status">
-        身份已核验{#if sessionExpiresAt}，本次会话有效至 <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>（北京时间）{/if}。
+        {portalCopy.verified}{#if sessionExpiresAt}{portalCopy.validUntil} <time datetime={sessionExpiresAt}>{formatClaimPortalTime(sessionExpiresAt)}</time>{portalCopy.beijingTime}{/if}{portalCopy.period}
       </p>
     {/if}
     {#if progress.stage || submitted || progress.events.length > 0}
-      <section class="card" aria-label="申报进度">
-        <h2>申报进度{progress.stage ? `：${CLAIM_PROGRESS_LABELS[progress.stage]}` : ""}</h2>
+      <section class="card" aria-label="{portalCopy.progress}">
+        <h2>{portalCopy.progress}{progress.stage ? portalCopy.progressSeparator + labels.progress[progress.stage] : ""}</h2>
         {#if submission?.submittedAt || submission?.updatedAt || progress.events.length > 0}
-          <p class="hint">以下时间均为北京时间（UTC+8）。</p>
+          <p class="hint">{portalCopy.timeZoneHint}</p>
         {/if}
         {#if submission?.submittedAt || submission?.updatedAt}
           <dl class="progress-times">
             {#if submission.submittedAt}
-              <div><dt>首次提交时间</dt><dd><time datetime={submission.submittedAt}>{formatClaimPortalTime(submission.submittedAt)}</time></dd></div>
+              <div><dt>{portalCopy.firstSubmitted}</dt><dd><time datetime={submission.submittedAt}>{formatClaimPortalTime(submission.submittedAt)}</time></dd></div>
             {/if}
             {#if submission.updatedAt}
-              <div><dt>最近更新时间</dt><dd><time datetime={submission.updatedAt}>{formatClaimPortalTime(submission.updatedAt)}</time></dd></div>
+              <div><dt>{portalCopy.lastUpdated}</dt><dd><time datetime={submission.updatedAt}>{formatClaimPortalTime(submission.updatedAt)}</time></dd></div>
             {/if}
           </dl>
         {/if}
         {#if progress.events.length > 0}
           <ol class="thread">
             {#each progress.events as event}
-              <li>{CLAIM_PROGRESS_EVENT_LABELS[event.stage]} · {event.actor} · <time datetime={event.createdAt}>{formatClaimPortalTime(event.createdAt)}</time></li>
+              <li>{labels.event[event.stage]} · {labels.roles[claimProgressActorKey(event.actor)]} · <time datetime={event.createdAt}>{formatClaimPortalTime(event.createdAt)}</time></li>
             {/each}
           </ol>
         {/if}
       </section>
     {/if}
     {#if decisions.length > 0}
-      <section class="card" aria-label="已发布审查结论">
-        <h2>审查结论</h2>
+      <section class="card" aria-label="{portalCopy.publishedDecisions}">
+        <h2>{portalCopy.decision}</h2>
         {#each decisions as decision, index (decision.version)}
           <details open={index === 0}>
-            <summary>第 {decision.version} 版{index === 0 ? "（最新）" : ""} · {formatClaimPortalTime(decision.publishedAt)}</summary>
+            <summary>{portalCopy.decisionVersion(decision.version, index === 0)} · {formatClaimPortalTime(decision.publishedAt)}</summary>
             <dl>
-              <dt>确认本金</dt><dd>{decision.confirmedPrincipal.toFixed(2)}</dd>
-              <dt>确认利息</dt><dd>{decision.confirmedInterest.toFixed(2)}</dd>
-              <dt>确认违约金</dt><dd>{decision.confirmedPenalty.toFixed(2)}</dd>
-              <dt>未确认金额</dt><dd>{decision.unconfirmedAmount.toFixed(2)}</dd>
-              <dt>理由</dt><dd>{decision.reason}</dd>
+              <dt>{portalCopy.confirmedPrincipal}</dt><dd>{money.format(decision.confirmedPrincipal)}</dd>
+              <dt>{portalCopy.confirmedInterest}</dt><dd>{money.format(decision.confirmedInterest)}</dd>
+              <dt>{portalCopy.confirmedPenalty}</dt><dd>{money.format(decision.confirmedPenalty)}</dd>
+              <dt>{portalCopy.unconfirmedAmount}</dt><dd>{money.format(decision.unconfirmedAmount)}</dd>
+              <dt>{portalCopy.reason}</dt><dd>{decision.reason}</dd>
             </dl>
             {#if decision.itemDecisions?.length}
               <ul class="thread">
                 {#each decision.itemDecisions as item (item.item_index)}
                   <li>
-                    <strong>{item.title || `第 ${item.item_index + 1} 笔`} · {CLAIM_NATURE_LABELS[item.nature]}</strong>
-                    {#if item.collateral_tag}<div>担保物：{item.collateral_tag}</div>{/if}
-                    <div>确认本金 {item.confirmed_principal.toFixed(2)} 元 · 利息 {item.confirmed_interest.toFixed(2)} 元 · 违约金 {item.confirmed_penalty.toFixed(2)} 元</div>
-                    <div>不予确认 {item.unconfirmed_amount.toFixed(2)} 元</div>
+                    <strong>{item.title || portalCopy.compactItemNumber(item.item_index + 1)} · {labels.nature[item.nature]}</strong>
+                    {#if item.collateral_tag}<div>{portalCopy.collateral}{item.collateral_tag}</div>{/if}
+                    <div>{portalCopy.itemAmounts(item.confirmed_principal.toFixed(2), item.confirmed_interest.toFixed(2), item.confirmed_penalty.toFixed(2), money.unit)}</div>
+                    <div>{portalCopy.unconfirmedItem} {money.format(item.unconfirmed_amount)}</div>
                   </li>
                 {/each}
               </ul>
@@ -689,51 +712,51 @@
       </section>
     {/if}
     {#if challengeRequired && !sessionExpired}
-      <section class="card" aria-label="提交前安全验证">
+      <section class="card" aria-label="{portalCopy.securityCheck}">
         {#if writeBlocked}
-          <p class="hint">请完成安全验证后提交申报、异议或收款账户。</p>
+          <p class="hint">{portalCopy.securityHint}</p>
         {:else}
-          <p class="ok">安全验证已通过。</p>
+          <p class="ok">{portalCopy.securityPassed}</p>
         {/if}
-        <PublicTurnstile action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
+        <PublicTurnstile {language} copy={verificationCopy} action={PUBLIC_ACTION.claimsWrite} bind:token={writeToken} bind:reset={resetWrite} />
       </section>
     {/if}
-    <ClaimsPortalCasePanel apiBase={portalUrl("")} ownSubmissionId={submission?.id ?? null}
+    <ClaimsPortalCasePanel apiBase={portalUrl("")} currencyCode={activeStatus?.currencyCode} ownSubmissionId={submission?.id ?? null}
       stage={progress.stage} {submitted} {objections} {transfers} {payoutAccount} {writeBlocked} {writeToken} {readError}
       {resetWrite} onobjection={async () => { await loadSubmission(); }} onpayout={(account) => { payoutAccount = account; }} />
 
-    <section class="card" aria-label="申报表单">
+    <section class="card" aria-label="{portalCopy.formTitle}">
       {#if submission?.isLateSupplement}
-        <p>逾期补充申报（第 56 条） · 审查费状态：{SUPPLEMENT_FEE_STATUS_LABELS[submission.supplementFeeStatus ?? "unpaid"]}</p>
+        <p>{portalCopy.lateFeeStatus}{labels.fee[submission.supplementFeeStatus ?? "unpaid"]}</p>
         {#if submission.supplementFeeNote}<p class="hint">{submission.supplementFeeNote}</p>{/if}
       {/if}
       {#if submitted}
-        <p class="ok">{amendable ? "申报已提交。管理人确认前，你可以修改申报明细或补传附件。"
-          : attachmentsLocked ? "申报已确认。你可以下载申报回执和往来记录。" : "管理人已发布逐笔结论。如需更正，请在债权表中提出异议。"}</p>
-        {#if receiptNo}<p class="receipt-number">申报回执编号 <code>{receiptNo}</code></p>{/if}
+        <p class="ok">{amendable ? portalCopy.filedEditable
+          : attachmentsLocked ? portalCopy.filedConfirmed : portalCopy.filedWithDecisions}</p>
+        {#if receiptNo}<p class="receipt-number">{portalCopy.receiptNumber} <code>{receiptNo}</code></p>{/if}
         <div class="actions submission-actions">
-          <a href={portalUrl("/submission.pdf")} rel="noreferrer">下载申报回执与往来记录（PDF）</a>
+          <a href={portalUrl("/submission.pdf")} rel="noreferrer">{portalCopy.downloadReceipt}</a>
           {#if amendable && !editing}
             <button type="button" class="secondary" disabled={sessionExpired || busy || supplementBusy} onclick={startEdit}>
-              追加/修改申报明细
+              {portalCopy.amend}
             </button>
           {/if}
         </div>
       {/if}
       <fieldset class="claim-fields" disabled={formLocked}>
-        <legend>申报明细</legend>
+        <legend>{portalCopy.items}</legend>
         {#each items as item, index (item.key)}
           <fieldset class="claim-item">
-            <legend>第 {index + 1} 笔债权</legend>
+            <legend>{portalCopy.itemNumber(index + 1)}</legend>
             <div class="row">
               <label>
-                债权名称（合同或事由）
+                {portalCopy.claimName}
                 <input bind:value={item.title} maxlength="512" required />
               </label>
               <label>
-                债权性质
+                {portalCopy.claimNature}
                 <select bind:value={item.nature}>
-                  {#each Object.entries(CLAIM_NATURE_LABELS) as [nature, label] (nature)}
+                  {#each Object.entries(labels.nature) as [nature, label] (nature)}
                     <option value={nature}>{label}</option>
                   {/each}
                 </select>
@@ -741,100 +764,100 @@
             </div>
             <div class="row amounts">
               <label>
-                本金（元，纯利息或违约金项可填 0 或留空）
+                {portalCopy.principalLabel(money.unit)}
                 <input type="number" min="0" step="0.01" bind:value={item.principal} />
               </label>
               <label>
-                固定利息（元，选填）
+                {portalCopy.fixedInterestLabel(money.unit)}
                 <input type="number" min="0" step="0.01" bind:value={item.fixed_interest} />
               </label>
               <label>
-                违约金/费用（元，选填）
+                {portalCopy.penaltyLabel(money.unit)}
                 <input type="number" min="0" step="0.01" bind:value={item.penalty} />
               </label>
             </div>
             <details class="item-interest" open={!!(item.interest_start || item.interest_end || item.annual_rate !== undefined || item.rate_segments?.length)}>
-              <summary>逐笔计息（选填）</summary>
-              <p class="hint">留空时沿用申报表的计息设置。止息日以法院裁定受理日为上限。</p>
+              <summary>{portalCopy.itemInterestOptions}</summary>
+              <p class="hint">{portalCopy.itemInterestHint}</p>
               <div class="row amounts">
-                <label>起息日（选填）<input type="date" bind:value={item.interest_start} /></label>
-                <label>止息日（留空按受理日封顶）<input type="date" bind:value={item.interest_end} /></label>
-                <label>年利率（小数如 0.05，选填）<input type="number" min="0" step="any" bind:value={item.annual_rate} /></label>
+                <label>{portalCopy.itemInterestStart}<input type="date" bind:value={item.interest_start} /></label>
+                <label>{portalCopy.itemInterestEnd}<input type="date" bind:value={item.interest_end} /></label>
+                <label>{portalCopy.itemAnnualRate}<input type="number" min="0" step="any" bind:value={item.annual_rate} /></label>
               </div>
-              {#if item.rate_segments?.length}<p class="hint">本笔已登记 {item.rate_segments.length} 段利率，按分段利率重算。</p>{/if}
+              {#if item.rate_segments?.length}<p class="hint">{portalCopy.segmentsPrefix} {item.rate_segments.length} {portalCopy.segmentsSuffix}</p>{/if}
             </details>
             {#if item.nature === "secured" || item.nature === "construction_priority" || item.collateral_tag.trim()}
-              <label>担保物标签（选填）<input maxlength="256" bind:value={item.collateral_tag} /></label>
+              <label>{portalCopy.collateralTag}<input maxlength="256" bind:value={item.collateral_tag} /></label>
             {/if}
             <label>
-              担保或优先权主张（选填）
+              {portalCopy.priorityClaim}
               <textarea rows="2" maxlength="4096" bind:value={item.priority_claim}></textarea>
             </label>
             <label>
-              备注或计算依据（选填）
+              {portalCopy.itemNote}
               <textarea rows="2" maxlength="4096" bind:value={item.note}></textarea>
             </label>
             {#if (!submitted || editing) && items.length > 1}
               <button type="button" class="secondary remove-item" onclick={() => { items = items.filter((row) => row.key !== item.key); }}>
-                移除第 {index + 1} 笔
+                {portalCopy.removeItemNumber(index + 1)}
               </button>
             {/if}
           </fieldset>
         {/each}
         {#if !submitted || editing}
-          <button type="button" class="secondary add-item" onclick={() => { items = [...items, itemForm()]; }}>+ 添加一笔债权</button>
+          <button type="button" class="secondary add-item" onclick={() => { items = [...items, itemForm()]; }}>{portalCopy.addItem}</button>
         {/if}
         <dl class="row amounts totals">
-          <div><dt>总申报本金</dt><dd>¥{(totals.principal ?? 0).toFixed(2)}</dd></div>
-          <div><dt>固定利息合计</dt><dd>¥{(totals.fixed_interest ?? 0).toFixed(2)}</dd></div>
-          <div><dt>违约金/费用合计</dt><dd>¥{(totals.penalty ?? 0).toFixed(2)}</dd></div>
+          <div><dt>{portalCopy.totalPrincipal}</dt><dd>{money.format(totals.principal ?? 0)}</dd></div>
+          <div><dt>{portalCopy.totalFixedInterest}</dt><dd>{money.format(totals.fixed_interest ?? 0)}</dd></div>
+          <div><dt>{portalCopy.totalPenalty}</dt><dd>{money.format(totals.penalty ?? 0)}</dd></div>
         </dl>
         <div class="interest-fields">
-          <h2>按年利率计息（选填）</h2>
-          <p class="hint">需要按总本金另行测算单利时，请一并填写年利率和起止日期。</p>
+          <h2>{portalCopy.interestOptions}</h2>
+          <p class="hint">{portalCopy.interestHint}</p>
           <div class="row amounts">
             <label>
-              年利率（例如 5% 填 0.05）
+              {portalCopy.annualRate}
               <input type="number" min="0" step="any" bind:value={rateAnnual} />
             </label>
             <label>
-              计息起始日
+              {portalCopy.interestStart}
               <input type="date" bind:value={interestStart} />
             </label>
             <label>
-              计息终止日（不含）
+              {portalCopy.interestEnd}
               <input type="date" bind:value={interestEnd} />
-              <small>留空默认按法院裁定受理日依法止息（以受理日为准）</small>
+              <small>{portalCopy.interestEndHint}</small>
             </label>
           </div>
           <details open={Boolean(rateSegmentsJson)}>
-            <summary>分段利率（选填）</summary>
+            <summary>{portalCopy.rateSchedule}</summary>
             <label>
-              请按示例填写各段利率和起止日期（如 2024-01-01）
+              {portalCopy.rateScheduleHint}
               <textarea rows="3" bind:value={rateSegmentsJson} placeholder={SEGMENTS_PLACEHOLDER}></textarea>
             </label>
           </details>
         </div>
         <label>
-          申报说明（选填）
+          {portalCopy.statement}
           <textarea rows="3" maxlength="8192" bind:value={statement}></textarea>
         </label>
       </fieldset>
 
       <div class="attachments">
-        <h2>附件</h2>
+        <h2>{portalCopy.attachments}</h2>
         <ul>
           {#each attachments as item (item.id)}
-            <li>{CLAIM_ATTACHMENT_LABELS[item.attachmentType ?? "other"]} · {item.fileName ?? "未命名附件"}</li>
+            <li>{labels.attachment[item.attachmentType ?? "other"]} · {item.fileName ?? portalCopy.unnamedAttachment}</li>
           {:else}
-            <li class="muted">尚未登记附件</li>
+            <li class="muted">{portalCopy.emptyAttachments}</li>
           {/each}
         </ul>
         {#if !attachmentsLocked}
-          <p class="hint">{#if !submitted}提交申报前请至少上传一份附件。{/if}{attachmentFormatHint}</p>
+          <p class="hint">{#if !submitted}{portalCopy.attachmentRequired}{/if}{portalCopy.attachmentFormats}</p>
           <div class="row">
             <label>
-              附件分类
+              {portalCopy.attachmentType}
               <select bind:value={attachmentType} disabled={busy || supplementBusy}>
                 {@render attachmentOptions()}
               </select>
@@ -847,47 +870,47 @@
       {#if !submitted || (amendable && editing)}
         {#if lateNoticeRequired}
           <section class="warning" aria-labelledby="late-supplement-notice">
-            <h2 id="late-supplement-notice">《企业破产法》第 56 条逾期补充申报事前告知</h2>
-            <p>申报截止日（北京时间）为 <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>。</p>
-            <p>逾期债权可在破产财产最后一次分配前补充申报。已经完成的分配不会补发，补充申报债权的审查和确认费用由补充申报的债权人承担。</p>
-            {#if activeStatus?.supplementFeeStandard}<p>审查费标准：{activeStatus.supplementFeeStandard}</p>{/if}
+            <h2 id="late-supplement-notice">{portalCopy.lateNotice}</h2>
+            <p>{portalCopy.lateDeadline} <time datetime={effectiveFilingDeadline ?? undefined}>{effectiveFilingDeadline}</time>。</p>
+            <p>{portalCopy.lateNoticeBody}</p>
+            {#if activeStatus?.supplementFeeStandard}<p>{portalCopy.lateFeeStandard}{activeStatus.supplementFeeStandard}</p>{/if}
             <label class="reply-attachment">
               <input type="checkbox" required bind:checked={lateSupplementAcknowledged} disabled={formLocked} />
-              我已知悉本次申报属第 56 条逾期补充申报及审查费用承担规则
+              {portalCopy.acknowledgeLate}
             </label>
           </section>
         {/if}
         <div class="actions">
           {#if editing}
-            <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={cancelEdit}>取消修改</button>
+            <button type="button" class="secondary" disabled={busy || supplementBusy} onclick={cancelEdit}>{portalCopy.cancelAmend}</button>
           {/if}
-          <button type="button" class="secondary" disabled={formLocked} onclick={() => void saveDraft()}>保存草稿</button>
+          <button type="button" class="secondary" disabled={formLocked} onclick={() => void saveDraft()}>{portalCopy.saveDraft}</button>
           <button type="button" class="primary" disabled={formLocked || writeBlocked || (lateNoticeRequired && !lateSupplementAcknowledged)} onclick={() => void submitClaim()}>
-            {editing ? "重新提交申报" : "正式提交申报"}
+            {editing ? portalCopy.resubmit : portalCopy.submit}
           </button>
         </div>
       {/if}
-      {#if feedback}<p class="ok" role="status">{feedback}</p>{/if}
+      {#if feedback}<p class="ok" role="status">{portalCopy[feedback.kind]}{feedback.kind === "filingUpdated" || feedback.kind === "filingSubmitted" ? " · " : ""}{formatClaimPortalTime(feedback.at)}</p>{/if}
 
       {#if supplements.length > 0 || submitted}
         <div class="supplements">
-          <h2>管理人补充要求</h2>
+          <h2>{portalCopy.supplementRequests}</h2>
           {#if supplements.length === 0}
-            <p class="muted">暂无补充要求。</p>
+            <p class="muted">{portalCopy.emptySupplements}</p>
           {:else}
             <ul class="thread">
               {#each supplements as msg}
                 <li class={msg.direction === "manager_request" ? "from-manager" : "from-creditor"}>
                   <div class="meta">
-                    {msg.direction === "manager_request" ? "管理人要求" : "本人回复"}
+                    {msg.direction === "manager_request" ? portalCopy.administratorRequest : portalCopy.myReply}
                     · {formatClaimPortalTime(msg.createdAt)}
                   </div>
                   <div class="msg">{msg.body}</div>
                   {#if msg.dueAt}
-                    <p class="hint">补正截止：<time datetime={msg.dueAt}>{formatClaimPortalTime(msg.dueAt)}</time></p>
+                    <p class="hint">{portalCopy.supplementDue}<time datetime={msg.dueAt}>{formatClaimPortalTime(msg.dueAt)}</time></p>
                   {/if}
                   {#if msg.attachmentIds?.length}
-                    <p class="hint">关联附件：{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join("、")}</p>
+                    <p class="hint">{portalCopy.linkedAttachments}{msg.attachmentIds.map((id) => attachmentNames.get(id) ?? id).join("、")}</p>
                   {/if}
                 </li>
               {/each}
@@ -895,7 +918,7 @@
           {/if}
           {#if managerRequests.length > 0 && !attachmentsLocked}
             <label>
-              回复哪条补正要求
+              {portalCopy.chooseRequest}
               <select bind:value={requestId} disabled={busy || supplementBusy}>
                 {#each managerRequests as request}
                   <option value={request.id}>{formatClaimPortalTime(request.createdAt)} · {request.body?.slice(0, 40)}</option>
@@ -903,12 +926,12 @@
               </select>
             </label>
             <label>
-              回复补充要求
+              {portalCopy.reply}
               <textarea rows="3" maxlength="4000" bind:value={supplementReply} disabled={supplementBusy}></textarea>
             </label>
             <div class="row">
               <label>
-                补正附件分类
+                {portalCopy.replyAttachmentType}
                 <select bind:value={replyAttachmentType} disabled={busy || supplementBusy}>
                   {@render attachmentOptions()}
                 </select>
@@ -920,12 +943,12 @@
                 <label class="reply-attachment">
                   <input type="checkbox" value={item.id} bind:group={replyAttachments}
                     disabled={busy || supplementBusy || (replyAttachments.length >= 20 && !replyAttachments.includes(item.id))} />
-                  {CLAIM_ATTACHMENT_LABELS[item.attachmentType ?? "other"]} · {item.fileName ?? "未命名附件"}
+                  {labels.attachment[item.attachmentType ?? "other"]} · {item.fileName ?? portalCopy.unnamedAttachment}
                 </label>
               {/if}
             {/each}
             <button type="button" class="secondary" disabled={busy || supplementBusy || writeBlocked || !requestId || supplementReply.trim().length === 0} onclick={() => void sendSupplementReply()}>
-              {supplementBusy ? "发送中…" : "发送回复"}
+              {supplementBusy ? portalCopy.sending : portalCopy.sendReply}
             </button>
           {/if}
         </div>
@@ -934,8 +957,8 @@
     </section>
   {/if}
 
-  {#if error && (phase !== "open" || error !== inactiveStatus?.message)}
-    <div class="error" role="alert" lang={error === $errorCatalog.messages.codes["public-rate-limited"] ? localeTag($errorCatalog.language) : "zh-CN"}>{error}</div>
+  {#if errorText && (phase !== "open" || !inactiveStatus || errorText !== inactiveLinkText(language, inactiveStatus))}
+    <div class="error" role="alert" lang={localeTag(language)}>{errorText}</div>
   {/if}
 </main>
 
@@ -955,8 +978,7 @@
     font-weight: 700;
     letter-spacing: -0.01em;
   }
-  .hero h1::before {
-    content: "吉吉 · 债权申报门户";
+  .portal-brand {
     display: block;
     margin-bottom: 4px;
     color: var(--primary);

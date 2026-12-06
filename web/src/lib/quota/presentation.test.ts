@@ -16,6 +16,25 @@ import {
 import { QuotaApiError } from "./client";
 
 describe("quota UI presentation", () => {
+  test("读取运营维护的英文显示名并逐项回退，中文仍用原名", () => {
+    const product = {
+      baseSource: { planName: "试用验收夹具", planNameEn: "Trial acceptance fixture" },
+      content: {
+        projectionStatus: "pending_delivery",
+        collections: [
+          { key: "synthetic", label: "开放合成集", labelEn: "Open synthetic collection" },
+          { key: "local", label: "客户配置名称" },
+        ],
+      },
+      ai: { ledger: "unavailable" },
+      resource: { status: "unknown", syncState: null },
+    } satisfies Parameters<typeof productEntitlementPresentation>[0];
+    expect(productEntitlementPresentation(product, "en").summary)
+      .toBe("Trial acceptance fixture · Open synthetic collection, 客户配置名称 · Content projection pending delivery");
+    expect(productEntitlementPresentation(product, "zh").summary)
+      .toBe("试用验收夹具 · 开放合成集、客户配置名称 · 授权投影待交付");
+  });
+
   test("translates entitlement status without changing configured plan and collection names", () => {
     const product = {
       baseSource: { planName: "Pro 试用" },

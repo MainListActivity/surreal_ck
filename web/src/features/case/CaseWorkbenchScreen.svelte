@@ -1,6 +1,7 @@
 <script lang="ts">
+  import { caseWorkbenchCatalog } from "../../lib/i18n/case-workbench";
   import { onMount } from "svelte";
-  import { BANKRUPTCY_DEADLINE_STATUS_LABELS, evaluateBankruptcyDeadlines } from "@surreal-ck/shared/bankruptcy-deadlines";
+  import { evaluateBankruptcyDeadlines } from "@surreal-ck/shared/bankruptcy-deadlines";
   import type { CreditorCaseProgress } from "@surreal-ck/shared/creditor-announcements";
   import BankruptcyCasePanel from "../../components/BankruptcyCasePanel.svelte";
   import ClaimsImportDialog from "../../components/ClaimsImportDialog.svelte";
@@ -13,7 +14,7 @@
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { createBrowserNavigate } from "../../lib/browser-navigate";
   import {
-    CASE_PROCEDURE_LABELS, convertCaseToLiquidation, isReorgLiquidationConversion, liquidationConversionRuling, loadLatestPublishedFilingAnnouncement,
+    convertCaseToLiquidation, isReorgLiquidationConversion, liquidationConversionRuling, loadLatestPublishedFilingAnnouncement,
   } from "../../lib/bankruptcy-case";
   import { buildCaseDossier, downloadCaseDossier, type AuditItem } from "../../lib/case-dossier-export";
   import {
@@ -26,9 +27,14 @@
   import { workspacePath } from "../../lib/route";
   import { getSurreal } from "../../lib/surreal";
   import { getConnectionState, getCurrentWorkspace } from "../../lib/workspace-store.svelte";
+  import { caseWorkflowCatalog } from "../../lib/i18n/case-workflow";
+  import { localeTag } from "../../lib/i18n/locale";
+  import { bankruptcyCaseCatalog } from "../../lib/i18n/bankruptcy-case";
   import { observerCatalog } from "../../lib/i18n/observer";
   import ObserverManagementPanel from "../observer/ObserverManagementPanel.svelte";
   import CaseWorkflowSteps from "./CaseWorkflowSteps.svelte";
+
+  const caseCopy = $derived($caseWorkbenchCatalog.messages);
 
   let { onopenworkbook }: { onopenworkbook?: (workbookId: string) => void } = $props();
 
@@ -75,7 +81,7 @@
   const filingDeadlineMismatch = $derived(Boolean(caseRecord && currentFilingAnnouncement
     && (caseRecord.filing_deadline ?? null) !== (currentFilingAnnouncement.filing_deadline ?? null)));
   const steps = $derived(currentProgress || currentDetails
-    ? caseWorkflowSteps(currentProgress ?? emptyProgress, currentDetails ?? undefined) : []);
+    ? caseWorkflowSteps(currentProgress ?? emptyProgress, currentDetails ?? undefined, $caseWorkflowCatalog.messages) : []);
   const step = $derived(resolveCaseStep(steps, requestedStep));
   const selected = $derived(steps.find(({ key }) => key === step));
   const canEditCase = $derived(isAdmin && canWrite);
@@ -93,8 +99,8 @@
   });
   const conversionType = $derived(caseRecord ? liquidationConversionRuling(caseRecord.procedure_type) : undefined);
   const conversionLabel = $derived(conversionType === "conciliation_to_liquidation"
-    ? "登记法院《终止和解并宣告破产裁定书》并转为破产清算"
-    : "登记法院《终止重整并宣告破产裁定书》并转为破产清算");
+    ? caseCopy.convertConciliation
+    : caseCopy.convertReorganization);
   const basePath = $derived(workspace?.slug ? workspacePath(workspace.slug, "case") : "");
 
   function readLocation() {
@@ -239,8 +245,8 @@
       reloadTick++;
       go("assets");
     } catch (cause) {
-      conversionError = cause instanceof Error && /^(请|案件主档|裁定日期)/u.test(cause.message)
-        ? cause.message : "转清算未完成，请刷新案件主档并核对法院裁定";
+      conversionError = $caseWorkbenchCatalog.language === "zh" && cause instanceof Error && /^(请|案件主档|裁定日期)/u.test(cause.message)
+        ? cause.message : caseCopy.conversionFailed;
     } finally {
       converting = false;
     }
@@ -259,7 +265,7 @@
         downloadCaseDossier(file);
       }
     } catch {
-      if (workspace?.slug === slug) exportError = "全案电子卷宗生成失败，请刷新后重试。";
+      if (workspace?.slug === slug) exportError = caseCopy.exportFailed;
     } finally {
       exporting = false;
     }
@@ -268,15 +274,15 @@
 
 {#snippet conversionForm()}
   <form class="conversion-form" onsubmit={convert}>
-    <label>裁定文号<input required maxlength="256" bind:value={conversionNumber} /></label>
-    <label>裁定日期<input required type="date" min={caseRecord?.acceptance_date} bind:value={conversionDate} /></label>
-    <label>裁定摘要（选填）<input maxlength="4000" bind:value={conversionSummary} /></label>
-    <label><span><input type="checkbox" bind:checked={updateCaseName} /> 同步更新案件名称（如将“重整”替换为“破产清算”）</span></label>
-    <p>登记后按清算流程继续办理。债权、职工清单、财产台账与历史会议档案随案保留。</p>
+    <label>{caseCopy.rulingNumber}<input required maxlength="256" bind:value={conversionNumber} /></label>
+    <label>{caseCopy.rulingDate}<input required type="date" min={caseRecord?.acceptance_date} bind:value={conversionDate} /></label>
+    <label>{caseCopy.rulingSummary}<input maxlength="4000" bind:value={conversionSummary} /></label>
+    <label><span><input type="checkbox" bind:checked={updateCaseName} /> {caseCopy.updateName}</span></label>
+    <p>{caseCopy.conversionHint}</p>
     {#if conversionError}<p class="head-note" role="alert">{conversionError}</p>{/if}
     <div class="case-actions">
-      <button type="submit" class="primary-btn" disabled={converting}>登记裁定并转清算</button>
-      <button type="button" class="outline-btn" disabled={converting} onclick={() => { convertAt = null; }}>取消</button>
+      <button type="submit" class="primary-btn" disabled={converting}>{caseCopy.convert}</button>
+      <button type="button" class="outline-btn" disabled={converting} onclick={() => { convertAt = null; }}>{caseCopy.cancel}</button>
     </div>
   </form>
 {/snippet}
@@ -288,23 +294,23 @@
   {#if convertAt === "reorg"}<div class="case-banner">{@render conversionForm()}</div>{/if}
 {/snippet}
 
-<section class="case-workbench">
+<section class="case-workbench" lang={localeTag($caseWorkbenchCatalog.language)}>
   <header class="page-head">
-    <h1>{caseRecord?.case_name || workspace?.name || workspace?.slug || "案件办理"}</h1>
+    <h1>{caseRecord?.case_name || workspace?.name || workspace?.slug || caseCopy.title}</h1>
     {#if progressError || detailsError || announcementError}
-      <p class="head-note" role="status">部分案件进度读取失败。<button type="button" class="outline-btn" onclick={() => reloadTick++}>重试</button></p>
+      <p class="head-note" role="status">{caseCopy.progressFailed}<button type="button" class="outline-btn" onclick={() => reloadTick++}>{caseCopy.retry}</button></p>
     {/if}
   </header>
   {#if caseRecord}
     <div class="case-banner">
       <div class="case-actions">
-        <strong>{CASE_PROCEDURE_LABELS[caseRecord.procedure_type]}</strong>
-        <span>{caseRecord.case_number || "待登记案号"}</span>
-        {#if caseRecord.acceptance_date}<span>裁定受理 {caseRecord.acceptance_date}</span>{/if}
+        <strong>{$bankruptcyCaseCatalog.messages.procedures[caseRecord.procedure_type]}</strong>
+        <span>{caseRecord.case_number || caseCopy.missingCaseNumber}</span>
+        {#if caseRecord.acceptance_date}<span>{caseCopy.acceptance} {caseRecord.acceptance_date}</span>{/if}
         {#if caseRecord.reorg_plan_deadline && (caseRecord.procedure_type === "reorganization" || caseRecord.procedure_type === "pre_reorganization")}
-          <span>草案期限 {caseRecord.reorg_plan_deadline}</span>
+          <span>{caseCopy.planDeadline} {caseRecord.reorg_plan_deadline}</span>
         {/if}
-        {#if caseRecord.bankruptcy_declared_at}<span>宣告破产 {caseRecord.bankruptcy_declared_at}</span>{/if}
+        {#if caseRecord.bankruptcy_declared_at}<span>{caseCopy.bankruptcyDeclaration} {caseRecord.bankruptcy_declared_at}</span>{/if}
       </div>
       {#if conversionType && canEditCase}
         <button type="button" class="outline-btn" disabled={converting} onclick={() => openConversion("banner")}>{conversionLabel}</button>
@@ -313,35 +319,35 @@
     </div>
     {#if filingDeadlineMismatch}
       <div class="case-banner notice">
-        <p role="status">案件主档申报截止日与最新已发布受理/更正公告不一致，外部债权人门户公告区可能仍显示旧日期，请前往发布更正公告</p>
-        <small>案件主档 {caseRecord.filing_deadline ?? "未登记"} · 最新公告 {currentFilingAnnouncement?.filing_deadline ?? "未登记"}</small>
-        <button type="button" class="outline-btn" onclick={() => go("announce")}>前往受理公告与申报</button>
+        <p role="status">{caseCopy.deadlineMismatch}</p>
+        <small>{caseCopy.caseRecord} {caseRecord.filing_deadline ?? caseCopy.unrecorded} {caseCopy.latestAnnouncement} {currentFilingAnnouncement?.filing_deadline ?? caseCopy.unrecorded}</small>
+        <button type="button" class="outline-btn" onclick={() => go("announce")}>{caseCopy.openAnnouncement}</button>
       </div>
     {/if}
-    <section class="deadline-bar" aria-label="破产法定时限风控">
-      <h2>破产法定时限风控</h2>
+    <section class="deadline-bar" aria-label="{caseCopy.deadlines}">
+      <h2>{caseCopy.deadlines}</h2>
       {#if deadlines.length}
         <ul>
           {#each deadlines as deadline (deadline.key)}
-            <li class={deadline.status} title={deadline.basis}>
-              <span>{deadline.article} · {deadline.label}</span>
-              <strong>{deadline.dueDate} · {BANKRUPTCY_DEADLINE_STATUS_LABELS[deadline.status]}</strong>
+            <li class={deadline.status} title={caseCopy.deadlineBasis(deadline)}>
+              <span>{caseCopy.deadlineName(deadline)}</span>
+              <strong>{deadline.dueDate} · {caseCopy.deadlineStatuses[deadline.status]}</strong>
             </li>
           {/each}
         </ul>
         {#if deadlines.some((deadline) => deadline.key === "claims-table-review")}
-          <small>债权表公布后的日期用于异议审查提醒。债权确认诉讼自债权人会议核查结束起算。</small>
+          <small>{caseCopy.deadlineHint}</small>
         {/if}
-      {:else}<small>在案件主档登记相关日期后显示期限。</small>{/if}
+      {:else}<small>{caseCopy.noDeadlines}</small>{/if}
     </section>
   {/if}
 
   <div class="layout">
-    <nav class="steps-col" aria-label="办案步骤">
+    <nav class="steps-col" aria-label="{caseCopy.steps}">
       {#if steps.length}
         <CaseWorkflowSteps {steps} variant="nav" selected={step} onselect={(key) => { if (!converting) go(key); }} />
       {:else if !progressError && !detailsError}
-        <p class="muted">正在读取案件进度…</p>
+        <p class="muted">{caseCopy.loading}</p>
       {/if}
     </nav>
 
@@ -366,15 +372,15 @@
             {#if canWrite}
               <ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++} workspaceSlug={workspace.slug} />
             {:else}
-              <p class="locked" role="status">导入名册需要工作区管理员权限。</p>
+              <p class="locked" role="status">{caseCopy.importAdmin}</p>
             {/if}
           {:else if step === "announce" || step === "collect"}
             {@const showObservers = view === "observers" && isAdmin && canWrite && !!caseRecord}
             {@const showTokens = !showObservers && (step === "collect" || requestedStep === "collect" || view === "tokens")}
             {#if caseRecord}
-              <div class="view-tabs" role="tablist" aria-label="公告与申报视图">
-                <button type="button" role="tab" aria-selected={!showTokens && !showObservers} onclick={() => go("announce")}>受理公告</button>
-                <button type="button" role="tab" aria-selected={showTokens} onclick={() => go("announce", "tokens")}>填报链接</button>
+              <div class="view-tabs" role="tablist" aria-label="{caseCopy.announceTabs}">
+                <button type="button" role="tab" aria-selected={!showTokens && !showObservers} onclick={() => go("announce")}>{caseCopy.acceptanceNotice}</button>
+                <button type="button" role="tab" aria-selected={showTokens} onclick={() => go("announce", "tokens")}>{caseCopy.filingLinks}</button>
                 {#if isAdmin && canWrite}
                   <button type="button" role="tab" aria-selected={showObservers} onclick={() => go("announce", "observers")}>{$observerCatalog.messages.management}</button>
                 {/if}
@@ -386,7 +392,7 @@
               {#if canWrite}
                 <ClaimsTokenDialog layout="page" />
               {:else}
-                <p class="locked" role="status">签发填报链接需要工作区管理员权限。</p>
+                <p class="locked" role="status">{caseCopy.issueLinksAdmin}</p>
               {/if}
             {:else}
               <CreditorAnnouncementsDialog layout="page" slug={workspace.slug} onclose={() => go("announce")} />
@@ -394,9 +400,9 @@
           {:else if step === "review" || step === "claim-table"}
             {#if canWrite}
               {#if step === "review"}
-                <div class="view-tabs" role="tablist" aria-label="审查对账视图">
-                  <button type="button" role="tab" aria-selected={view !== "interest"} onclick={() => go("review")}>并排对账</button>
-                  <button type="button" role="tab" aria-selected={view === "interest"} onclick={() => go("review", "interest")}>利息重算</button>
+                <div class="view-tabs" role="tablist" aria-label="{caseCopy.reviewTabs}">
+                  <button type="button" role="tab" aria-selected={view !== "interest"} onclick={() => go("review")}>{caseCopy.reconcile}</button>
+                  <button type="button" role="tab" aria-selected={view === "interest"} onclick={() => go("review", "interest")}>{caseCopy.interest}</button>
                 </div>
               {/if}
               {#if step === "review" && view === "interest"}
@@ -405,23 +411,23 @@
                 <ClaimsReconcileDialog layout="page" slug={workspace.slug} openCourtBatch={step === "claim-table"} onupdated={() => reloadTick++} />
               {/if}
             {:else}
-              <p class="locked" role="status">审查对账需要工作区管理员权限。</p>
+              <p class="locked" role="status">{caseCopy.reviewAdmin}</p>
             {/if}
           {:else if step === "meeting"}
             <div class="meeting-panel">
               {#if currentProgress?.latestOpenMeeting}
-                <p>开放中：<strong>{currentProgress.latestOpenMeeting.title}</strong></p>
+                <p>{caseCopy.openMeeting}<strong>{currentProgress.latestOpenMeeting.title}</strong></p>
               {/if}
               {#if isAdmin}
-                <button type="button" class="primary-btn" onclick={openRosterMeetings}>进入债权人会议管理</button>
+                <button type="button" class="primary-btn" onclick={openRosterMeetings}>{caseCopy.manageMeetings}</button>
               {:else}
-                <p class="locked" role="status">安排和主持名册会议需要工作区管理员权限。</p>
+                <p class="locked" role="status">{caseCopy.meetingAdmin}</p>
               {/if}
             </div>
           {:else if step === "assets"}
             <EstateAssetsPanel canEdit={canEditCase} revision={estateRevision} onupdated={() => reloadTick++} />
             {#if convertedFromReorg}
-              <details class="closeout"><summary>重整历史与保证金处置</summary>{@render reorgExecution()}</details>
+              <details class="closeout"><summary>{caseCopy.reorganizationHistory}</summary>{@render reorgExecution()}</details>
             {/if}
           {:else if step === "distribution" || step === "payout"}
             {#key step}
@@ -447,19 +453,19 @@
               </div>
             {/if}
             {#if isAdmin && caseRecord}
-              <section class="case-banner audit" aria-label="全案独立复核与平账校验清单">
+              <section class="case-banner audit" aria-label="{caseCopy.audit}">
                 <div class="case-actions">
-                  <h3>全案独立复核与平账校验清单</h3>
-                  <button type="button" class="outline-btn" disabled={auditing} onclick={() => reloadTick++}>刷新核验</button>
+                  <h3>{caseCopy.audit}</h3>
+                  <button type="button" class="outline-btn" disabled={auditing} onclick={() => reloadTick++}>{caseCopy.refreshAudit}</button>
                 </div>
-                {#if auditing}<p role="status">正在核对卷宗与台账…</p>
-                {:else if auditError}<p class="head-note" role="alert">无法读取全案校验结果，请刷新核验。</p>
+                {#if auditing}<p role="status">{caseCopy.auditing}</p>
+                {:else if auditError}<p class="head-note" role="alert">{caseCopy.auditFailed}</p>
                 {:else if auditItems}
-                  <strong class:warn={auditHasWarnings} role="status">{auditHasWarnings ? "存在待处理警示项" : "全部通过"}</strong>
+                  <strong class:warn={auditHasWarnings} role="status">{auditHasWarnings ? caseCopy.hasWarnings : caseCopy.allPassed}</strong>
                   <ul>
                     {#each auditItems as item (item.key)}
                       <li>
-                        <strong class:warn={item.status === "warn"}>{item.status === "pass" ? "通过" : "警示"} · {item.label}</strong>
+                        <strong class:warn={item.status === "warn"}>{item.status === "pass" ? caseCopy.passed : caseCopy.warning} · {item.label}</strong>
                         <p>{item.summary}</p>
                       </li>
                     {/each}
@@ -467,7 +473,7 @@
                 {/if}
                 {#if canEditCase}
                   <button type="button" class="primary-btn" disabled={exporting || auditing} onclick={exportDossier}>
-                    {exporting ? "正在汇总全案卷宗…" : "导出《全案电子卷宗归档包》"}
+                    {exporting ? caseCopy.exporting : caseCopy.export}
                   </button>
                   {#if exportError}<p class="head-note" role="alert">{exportError}</p>{/if}
                 {/if}

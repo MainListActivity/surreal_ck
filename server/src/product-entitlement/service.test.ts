@@ -780,6 +780,30 @@ describe("refreshSubscriptionDriven（LCA08 订阅级联）", () => {
     expect(store.snapshots).toHaveLength(1);
   });
 
+  test("客户视图只补充已有权益的英文显示名，沿用现有快照", async () => {
+    let requested: [string | null, string[]] | undefined;
+    const store = Object.assign(lifecycleStore(), {
+      async displayNames(planKey: string | null, keys: string[]) {
+        requested = [planKey, keys];
+        return {
+          planNameEn: "Trial plan fixture",
+          collectionNamesEn: new Map([["fixture_core", "Open synthetic collection"], ["other_case", "Unrelated collection"]]),
+        };
+      },
+    });
+    const service = new ProductEntitlementService(store, () => new Date("2026-09-24T00:00:00.000Z"));
+    const published = await service.publishRevision(operator, publishWithAllowance(1, "fixture_core", "夹具核心", 200));
+    await service.assign(operator, assignment(published.productPlanRevisionId));
+    const before = await store.currentSnapshot("workspace:team");
+
+    const view = await service.getForCustomer("lawyer", "team");
+    expect(requested?.[1]).toEqual(["fixture_core"]);
+    expect(view.baseSource.planNameEn).toBe("Trial plan fixture");
+    expect(view.content.collections).toEqual([{ key: "fixture_core", label: "夹具核心", labelEn: "Open synthetic collection" }]);
+    expect(await store.currentSnapshot("workspace:team")).toEqual(before);
+    expect(store.snapshots).toHaveLength(1);
+  });
+
   test("事实变化（新增授权）时追加快照并移动指针", async () => {
     const store = lifecycleStore();
     const service = new ProductEntitlementService(store, () => new Date("2026-09-24T00:00:00.000Z"));

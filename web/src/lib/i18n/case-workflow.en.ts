@@ -1,8 +1,10 @@
+import { caseProcedureEn } from "./case-procedure.en";
 import type { CaseWorkflowMessages } from "./case-workflow.zh";
 
 const number = new Intl.NumberFormat("en-US");
 
 export const caseWorkflowEn = {
+  procedure: caseProcedureEn,
   roster: { title: "Import creditor roster", hint: "Import the creditor roster and company ledger first. Issue filing links to known creditors and use the ledger to review their claims." },
   announce: { title: "Publish case notice", hint: "Publish the case and filing notice with the deadline and first creditors’ meeting details. Creditors can read it without signing in." },
   collect: { title: "Issue links and collect claims", hint: "Issue individual filing links to creditors on the roster and follow up before the deadline." },

@@ -184,12 +184,13 @@ export type ProductEntitlementView = {
     sourceId: string | null;
     planKey: string | null;
     planName: string | null;
+    planNameEn?: string;
     planRevision: number | null;
   };
   content: {
     projectionStatus: "pending_delivery" | "none";
     consumesAiAllowance: false;
-    collections: { key: string; label: string }[];
+    collections: { key: string; label: string; labelEn?: string }[];
     actions: string[];
     sources: {
       kind: "base" | "grant";
