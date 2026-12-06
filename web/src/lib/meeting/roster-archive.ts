@@ -4,8 +4,12 @@ import {
   mapQuotaFailure,
 } from "@surreal-ck/shared/native-quota";
 import { ROSTER_VOTING_WEIGHT_FIELD, type RosterVotingSettings } from "@surreal-ck/shared/roster-meeting-voting";
+import { POLL_MATTER_TYPES, SECURED_ONLY_INELIGIBLE_REASON, describeDualVotingBases } from "@surreal-ck/shared/roster-polls";
 import { ARCHIVE_SHEET_SPECS, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { StringRecordId } from "surrealdb";
+import { ballotChoiceText, ballotIneligibleReasonText } from "../i18n/meeting";
+import { meetingZh, type MeetingMessages } from "../i18n/meeting.zh";
+import { localeTag, type Locale } from "../i18n/locale";
 import { quotaExceededMessage } from "../quota/presentation";
 import { retryConflictedTransaction } from "../quota/transaction-retry";
 import type { SurrealConn } from "../surreal";
@@ -190,6 +194,62 @@ export async function readRosterArchive(
   return { label, fields, rows };
 }
 
+const archivedIneligibleSuffix = meetingZh.rosterExports.annotatedChoice("", SECURED_ONLY_INELIGIBLE_REASON);
+
+function localizeArchiveVotingJson(value: unknown, copy: Pick<MeetingMessages, "rosterExports" | "votingBasisList">): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    let translated = false;
+    const data: unknown = JSON.parse(value, (key, entry: unknown) => {
+      if (key === "ineligibleReason" && entry === SECURED_ONLY_INELIGIBLE_REASON) {
+        translated = true;
+        return ballotIneligibleReasonText(entry, copy.rosterExports);
+      }
+      if (key === "headcountBasisText" || key === "amountBasisText") {
+        const matterType = POLL_MATTER_TYPES.find(type => describeDualVotingBases(type)[key] === entry);
+        if (matterType) {
+          translated = true;
+          return copy.votingBasisList.describe(matterType)[key];
+        }
+      }
+      return entry;
+    });
+    return translated ? JSON.stringify(data) : value;
+  } catch {
+    return value;
+  }
+}
+
+export function localizeRosterArchive(
+  table: ArchiveTable,
+  kind: ArchiveKind,
+  language: Locale,
+  copy: Pick<MeetingMessages, "rosterExports" | "votingBasisList">,
+): ArchiveTable {
+  if (language === "zh") return table;
+  const { rosterExports } = copy;
+  return {
+    ...table,
+    rows: table.rows.map(row => {
+      if (kind === "attendance" && typeof row.attended === "boolean") {
+        return { ...row, attended: row.attended ? rosterExports.archiveAttendance.attended : rosterExports.archiveAttendance.absent };
+      }
+      if (kind === "ballot" && typeof row.option_label === "string" && row.option_label.endsWith(archivedIneligibleSuffix)) {
+        const choice = row.option_label.slice(0, -archivedIneligibleSuffix.length);
+        return { ...row, option_label: ballotChoiceText(choice, SECURED_ONLY_INELIGIBLE_REASON, rosterExports) };
+      }
+      if (kind === "vote") {
+        return {
+          ...row,
+          legal_result: localizeArchiveVotingJson(row.legal_result, copy),
+          ballots: localizeArchiveVotingJson(row.ballots, copy),
+        };
+      }
+      return row;
+    }),
+  };
+}
+
 function archiveText(value: unknown): string {
   if (value == null) return "";
   if (value instanceof Date) return value.toISOString();
@@ -216,9 +276,9 @@ export function buildRosterArchiveCsv(table: ArchiveTable): string {
   return "\uFEFF" + lines.join("\r\n") + "\r\n";
 }
 
-export function printRosterArchive(target: Window, meetingTitle: string, table: ArchiveTable) {
+export function printRosterArchive(target: Window, meetingTitle: string, table: ArchiveTable, language: Locale = "zh") {
   const doc = target.document;
-  doc.documentElement.lang = "zh-CN";
+  doc.documentElement.lang = localeTag(language);
   doc.title = `${meetingTitle} · ${table.label}`;
   const style = doc.createElement("style");
   style.textContent = "@page{size:A4 landscape;margin:12mm}body{font:11px sans-serif}table{width:100%;table-layout:fixed;border-collapse:collapse}th,td{border:1px solid #888;padding:3px;vertical-align:top;overflow-wrap:anywhere}td{white-space:pre-wrap}";

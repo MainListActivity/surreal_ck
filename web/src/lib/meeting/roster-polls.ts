@@ -1,3 +1,4 @@
+import { ballotChoiceText } from "../i18n/meeting";
 import { meetingZh } from "../i18n/meeting.zh";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
@@ -100,9 +101,7 @@ export function buildRosterBallotsCsv(
   const lines = [copy.ballotsHeader];
   for (const ballot of ballots) {
     const annotation = ballotAnnotations?.[ballot.subject];
-    const label = annotation?.ineligibleReason
-      ? `${ballot.label}（${annotation.ineligibleReason}）`
-      : ballot.label;
+    const label = ballotChoiceText(ballot.label, annotation?.ineligibleReason, copy);
     const weight = annotation ? String(annotation.effectiveWeight) : ballot.weight;
     lines.push([ballot.name, label, weight, ballot.note, formatBeijingTime(ballot.at),
       ballot.version, ballot.revision, ballot.receiptNo].map(claimCsvCell).join(","));
