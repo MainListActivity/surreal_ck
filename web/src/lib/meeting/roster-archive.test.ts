@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test";
-import { SECURED_ONLY_INELIGIBLE_REASON, describeDualVotingBases } from "@surreal-ck/shared/roster-polls";
+import { SECURED_ONLY_INELIGIBLE_REASON, describeDualVotingBases, evaluateBankruptcyArticle64 } from "@surreal-ck/shared/roster-polls";
 import { meetingEn } from "../i18n/meeting.en";
 import { meetingZh } from "../i18n/meeting.zh";
 import type { SurrealConn } from "../surreal";
 import {
   ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
-  isRosterArchiveSheet, localizeRosterArchive, readRosterArchive,
+  isRosterArchiveSheet, localizeRosterArchive, printRosterArchive, readRosterArchive,
 } from "./roster-archive";
 
 test("一键绑定优先选择存在的预置权重列，其次选择名册表决权列", () => {
@@ -101,6 +101,51 @@ test("已绑定的旧表决统计表可从归档导出法定分组结果", async
   const table = await readRosterArchive(conn, "roster_meeting:example", "sheet:votes", "vote");
   expect(table.fields.at(-1)).toBe("legal_result");
   expect(buildRosterArchiveCsv(table)).toContain('"{""reorganizationGroups"":{""status"":""all_passed""}}"');
+});
+
+test("三个归档打印标题随语言切换，且保留旧中文标题", () => {
+  for (const [kind, zh, en] of [
+    ["attendance", "会议签到", "Attendance"],
+    ["vote", "表决统计", "Voting summary"],
+    ["ballot", "逐票明细", "Archived ballot details"],
+  ] as const) {
+    const table = { label: zh, rows: [], fields: [] };
+    const heading = { textContent: "" };
+    const printed: string[] = [];
+    const target = {
+      document: {
+        documentElement: { lang: "" }, title: "",
+        createElement: (tag: string) => tag === "table" ? { createTHead: () => ({ insertRow() {} }), createTBody() {} } : heading,
+        head: { append() {} }, body: { replaceChildren() {} },
+      },
+      focus() {},
+      print() { printed.push(this.document.title); },
+    };
+    printRosterArchive(target as unknown as Window, "Example", localizeRosterArchive(table, kind, "en", meetingEn), "en");
+    expect(target.document.title).toBe(`Example · ${en}`);
+    expect(heading.textContent).toBe(`Example · ${en}`);
+    printRosterArchive(target as unknown as Window, "Example", localizeRosterArchive(table, kind, "zh", meetingZh), "zh");
+    expect(heading.textContent).toBe(`Example · ${zh}`);
+    expect(printed).toEqual([`Example · ${en}`, `Example · ${zh}`]);
+  }
+});
+
+test("英文归档翻译法定门槛和身份尾号，不改动原始数据", () => {
+  const evaluation = evaluateBankruptcyArticle64({
+    threshold: "special", matterType: "conciliation_agreement", approveCount: 1,
+    totalAttendees: 1, approveWeight: 100, totalUnsecuredWeight: 200,
+  });
+  const legalResult = JSON.stringify({ threshold: "special", evaluation });
+  const vote = { label: "表决统计", fields: ["legal_result"], rows: [{ legal_result: legalResult }] };
+  const [row] = localizeRosterArchive(vote, "vote", "en", meetingEn).rows;
+  expect(row?.legal_result).toContain("Headcount condition: 1/1");
+  expect(row?.legal_result).toContain("statutory requirement: ≥ 2/3 (66.67%)) — Not met");
+  expect(row?.legal_result).toContain("Conciliation agreement");
+  expect(row?.legal_result).not.toMatch(/\p{Script=Han}/u);
+  expect(localizeRosterArchive(vote, "vote", "zh", meetingZh)).toBe(vote);
+  const ballot = { label: "逐票明细", fields: ["identity_hint"], rows: [{ identity_hint: "尾号 A012" }] };
+  expect(buildRosterArchiveCsv(localizeRosterArchive(ballot, "ballot", "en", meetingEn))).toContain("Ending in A012");
+  expect(buildRosterArchiveCsv(localizeRosterArchive(ballot, "ballot", "zh", meetingZh))).toContain("尾号 A012");
 });
 
 test("归档 CSV 转义名册中以全角公式字符开头的中文文本", () => {

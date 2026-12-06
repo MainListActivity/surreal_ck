@@ -246,6 +246,10 @@ export type ReorganizationGroupedEvaluation = {
   summaryText: string;
 };
 
+export type ReorganizationGroupedSummary = Pick<ReorganizationGroupedEvaluation, "status" | "summaryText"> & {
+  groups: readonly Pick<ReorgVotingGroupResult, "key" | "status">[];
+};
+
 const EXACT_APPROVE_LABELS = new Set(["赞成", "同意", "通过", "赞成/通过"]);
 const EXACT_APPROVE_KEYS = new Set(["approve", "yes", "agree", "pass"]);
 const NEGATIVE_PREFIX = /^(?:不|反|弃|否)/u;
@@ -599,11 +603,78 @@ export function formatVotingBasisList(
   return `${markdown ? `**${label}**` : label}${copy.labelSeparator}${members.map(copy.member).join(copy.memberSeparator)}`;
 }
 
+export const votingDetailsZh = {
+  matterType: (evaluation: Pick<Article64Evaluation, "matterType" | "matterTypeIsLegacyDefault" | "matterTypeLabel">) =>
+    evaluation.matterTypeLabel,
+  countCondition: (evaluation: Pick<Article64Evaluation, "totalAttendees" | "approveCount" | "countPercentText" | "countPassed" | "countConditionText">) =>
+    evaluation.countConditionText,
+  weightCondition: (evaluation: Pick<Article64Evaluation, "totalUnsecuredWeight" | "approveWeight" | "weightPercentText" | "requiredWeightLabel" | "weightPassed" | "weightConditionText">) =>
+    evaluation.weightConditionText,
+  weightBases: VOTING_WEIGHT_BASIS_LABELS,
+};
+
+export const resolutionNoticeZh = {
+  title: (meeting: string) => `${meeting}会议决议公告`,
+  attendanceHeading: "一、会议召开及法定出席情况",
+  resultsHeading: "二、议题表决结果与法定判定",
+  meetingName: "会议名称",
+  scheduled: "召开时间（北京时间）",
+  dateSeparator: " 至 ",
+  labelSeparator: "：",
+  eligible: "应出席有表决权债权人人数（名册基数）",
+  attended: "有效出席有表决权债权人人数",
+  absent: "缺席有表决权债权人人数",
+  absentUnknown: "待核定（未提供名册应出席总人数）",
+  people: (count: number) => `${count} 人`,
+  amount: (amount: number) => `${formatVotingAmount(amount)} 元`,
+  attendanceAmount: (amount: number, absent: boolean) =>
+    `（代表无财产担保债权额 ${formatVotingAmount(amount)} 元${absent ? "，计入无财产担保债权总额分母" : ""}）`,
+  totalAmount: "无财产担保债权总额（表决权总额）",
+  excluded: "未计入无财产担保表决权基数说明",
+  securedOnly: (count: number) =>
+    `仅持有财产担保债权（未放弃优先受偿权）${count} 人（不计入无财产担保金额基数；依第 59 条第 3 款，在「其他」事项中计入人数基数，在「和解协议」「破产财产分配方案」事项中不计入人数基数）`,
+  unapproved: (count: number) => `债权尚未核定且未经法院临时确定债权额 ${count} 人`,
+  listSeparator: "；",
+  amountBasisSummary: "债权额计票口径",
+  amountBasisResult: "债权额口径",
+  absentRuleTitle: "缺席与弃权口径",
+  absentRule: ABSENT_AND_ABSTAIN_RULE_TEXT,
+  noResults: "本次会议暂未产生正式表决议题记录。",
+  item: (index: number, title: string) => `议题 ${index}：${title}`,
+  standard: "适用标准",
+  thresholds: RESOLUTION_THRESHOLD_LABELS,
+  approvalOption: "赞成计票选项",
+  quote: (label: string) => `「${label}」`,
+  conclusion: "表决结论",
+  groupedVerdict: (grouped: ReorganizationGroupedSummary | undefined) => grouped?.summaryText ?? "待核定分组基准",
+  groupLabels: REORG_VOTING_GROUP_LABELS,
+  groupResults: REORG_GROUP_RESULT_LABELS,
+  groupHeaders: "| 表决组 | 出席/缺席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |",
+  withPercent: (text: string | number, percent: string) => `${text}（${percent}）`,
+  equityRule: "出资人组按赞成出资额达到核定出资额的三分之二判定。人数仅供参考。",
+  verdict: (evaluation: Pick<Article64Evaluation, "basisInsufficient" | "passed">): string => evaluation.basisInsufficient ? "待核定基准"
+    : evaluation.passed ? "表决通过（符合法定双过半）" : "未获通过（未达法定双过半）",
+  matterType: "表决事项类型",
+  abstained: (count: number, amount: number) => `弃权 ${count} 人（代表无财产担保债权额 ${formatVotingAmount(amount)} 元）`,
+  unvoted: (count: number, amount: number) => `出席未投票 ${count} 人（代表无财产担保债权额 ${formatVotingAmount(amount)} 元）`,
+  abstainSummary: "弃权与未投票统计",
+  abstainNote: "（均计入人数及无财产担保债权总额分母，不计入赞成）",
+  resultHeaders: "| 表决选项 | 人数 | 代表无财产担保债权额（元） |",
+  closing: "特此公告。",
+};
+
 /**
  * 组装结构化 Markdown《会议决议公告》草稿，供管理人确认并发布到公告系统。
  * 严格不包含任何个人证件号、口令或专属链接。
  */
-export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDraftInput, basisCopy = votingBasisListZh): {
+export function buildResolutionAnnouncementDraft(
+  input: ResolutionAnnouncementDraftInput,
+  {
+    votingBasisList: basisCopy = votingBasisListZh,
+    resolutionNotice: copy = resolutionNoticeZh,
+    votingDetails: details = votingDetailsZh,
+  } = {},
+): {
   title: string;
   category: "resolution";
   body_markdown: string;
@@ -643,79 +714,70 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
   const unapprovedCount = Math.max(0, Math.floor(toSafeNonNegative(
     input.unapprovedCount ?? firstUnsecured?.evaluation.unapprovedCount ?? 0,
   )));
+  const title = copy.title(input.meetingTitle);
+  const labeled = (label: string, value: string) => `- **${label}**${copy.labelSeparator}${value}`;
   const lines: string[] = [
-    `# ${input.meetingTitle}会议决议公告`,
+    `# ${title}`,
     "",
-    "## 一、会议召开及法定出席情况",
+    `## ${copy.attendanceHeading}`,
     "",
-    `- **会议名称**：${input.meetingTitle}`,
-    `- **召开时间（北京时间）**：${scheduledText}${endedText ? ` 至 ${endedText}` : ""}`,
+    labeled(copy.meetingName, input.meetingTitle),
+    labeled(copy.scheduled, scheduledText + (endedText ? copy.dateSeparator + endedText : "")),
   ];
   if (!input.polls.length || firstUnsecured) {
     if (eligibleTotalCount !== undefined) {
-      lines.push(`- **应出席有表决权债权人人数（名册基数）**：${eligibleTotalCount} 人`);
+      lines.push(labeled(copy.eligible, copy.people(eligibleTotalCount)));
     }
     lines.push(
-      `- **有效出席有表决权债权人人数**：${input.totalAttendees} 人`
-      + (attendedUnsecuredWeight !== undefined
-        ? `（代表无财产担保债权额 ${formatVotingAmount(attendedUnsecuredWeight)} 元）`
-        : ""),
+      labeled(copy.attended, copy.people(input.totalAttendees)
+        + (attendedUnsecuredWeight !== undefined ? copy.attendanceAmount(attendedUnsecuredWeight, false) : "")),
     );
     lines.push(
-      absentCount !== undefined
-        ? `- **缺席有表决权债权人人数**：${absentCount} 人`
-          + (absentUnsecuredWeight !== undefined
-            ? `（代表无财产担保债权额 ${formatVotingAmount(absentUnsecuredWeight)} 元，计入无财产担保债权总额分母）`
-            : "")
-        : "- **缺席有表决权债权人人数**：待核定（未提供名册应出席总人数）",
+      labeled(copy.absent, absentCount !== undefined
+        ? copy.people(absentCount) + (absentUnsecuredWeight !== undefined ? copy.attendanceAmount(absentUnsecuredWeight, true) : "")
+        : copy.absentUnknown),
     );
-    lines.push(`- **无财产担保债权总额（表决权总额）**：${formatVotingAmount(input.totalUnsecuredWeight)} 元`);
+    lines.push(labeled(copy.totalAmount, copy.amount(input.totalUnsecuredWeight)));
     if (securedOnlyCount > 0 || unapprovedCount > 0) {
       const excluded: string[] = [];
       if (securedOnlyCount > 0) {
-        excluded.push(
-          `仅持有财产担保债权（未放弃优先受偿权）${securedOnlyCount} 人（不计入无财产担保金额基数；依第 59 条第 3 款，在「其他」事项中计入人数基数，在「和解协议」「破产财产分配方案」事项中不计入人数基数）`,
-        );
+        excluded.push(copy.securedOnly(securedOnlyCount));
       }
-      if (unapprovedCount > 0) excluded.push(`债权尚未核定且未经法院临时确定债权额 ${unapprovedCount} 人`);
-      lines.push(`- **未计入无财产担保表决权基数说明**：${excluded.join("；")}`);
+      if (unapprovedCount > 0) excluded.push(copy.unapproved(unapprovedCount));
+      lines.push(labeled(copy.excluded, excluded.join(copy.listSeparator)));
     }
-    lines.push(`- **债权额计票口径**：${VOTING_WEIGHT_BASIS_LABELS[weightBasis]}`);
-    lines.push(`- **缺席与弃权口径**：${ABSENT_AND_ABSTAIN_RULE_TEXT}`);
+    lines.push(labeled(copy.amountBasisSummary, details.weightBases[weightBasis]));
+    lines.push(labeled(copy.absentRuleTitle, copy.absentRule));
   }
-  lines.push("", "## 二、议题表决结果与法定判定", "");
+  lines.push("", `## ${copy.resultsHeading}`, "");
 
   if (!input.polls.length) {
-    lines.push("本次会议暂未产生正式表决议题记录。");
+    lines.push(copy.noResults);
   } else {
     input.polls.forEach((poll, index) => {
-      lines.push(`### 议题 ${index + 1}：${poll.title}`, "");
-      lines.push(`- **适用标准**：${RESOLUTION_THRESHOLD_LABELS[poll.threshold]}`);
-      lines.push(`- **赞成计票选项**：「${poll.approveOptionLabel}」`);
+      lines.push(`### ${copy.item(index + 1, poll.title)}`, "");
+      lines.push(labeled(copy.standard, copy.thresholds[poll.threshold]));
+      lines.push(labeled(copy.approvalOption, copy.quote(poll.approveOptionLabel)));
       if (poll.threshold === "reorganization_grouped") {
         const grouped = poll.reorganizationGroups;
-        lines.push(`- **表决结论**：${grouped?.summaryText ?? "待核定分组基准"}`, "");
+        lines.push(labeled(copy.conclusion, copy.groupedVerdict(grouped)), "");
         if (grouped?.groups.length) {
-          lines.push("| 表决组 | 出席/缺席/总人数 | 赞成人数(%) | 赞成债权额/总额(%) | 本组判定 |", "| --- | --- | --- | --- | --- |");
+          lines.push(copy.groupHeaders, "| --- | --- | --- | --- | --- |");
           for (const group of grouped.groups) {
             const groupAbsent = group.totalMembers !== undefined
               ? Math.max(0, group.totalMembers - group.totalAttendees)
               : "—";
-            lines.push(`| ${REORG_VOTING_GROUP_LABELS[group.key]} | ${group.totalAttendees}/${groupAbsent}/${group.totalMembers ?? "—"} | ${group.approveCount}（${group.countPercentText}） | ${formatVotingAmount(group.approveAmount)} / ${formatVotingAmount(group.totalAmount)}（${group.amountPercentText}） | ${REORG_GROUP_RESULT_LABELS[group.status]} |`);
+            const amounts = `${formatVotingAmount(group.approveAmount)} / ${formatVotingAmount(group.totalAmount)}`;
+            lines.push(`| ${copy.groupLabels[group.key]} | ${group.totalAttendees}/${groupAbsent}/${group.totalMembers ?? "—"} | ${copy.withPercent(group.approveCount, group.countPercentText)} | ${copy.withPercent(amounts, group.amountPercentText)} | ${copy.groupResults[group.status]} |`);
           }
           lines.push("");
           if (grouped.groups.some(({ key }) => key === "equity")) {
-            lines.push("出资人组按赞成出资额达到核定出资额的三分之二判定。人数仅供参考。", "");
+            lines.push(copy.equityRule, "");
           }
         }
         return;
       }
-      const verdict = poll.evaluation.basisInsufficient
-        ? "待核定基准"
-        : poll.evaluation.passed
-          ? "表决通过（符合法定双过半）"
-          : "未获通过（未达法定双过半）";
-      lines.push(`- **表决事项类型**：${poll.evaluation.matterTypeLabel}`);
+      lines.push(labeled(copy.matterType, details.matterType(poll.evaluation)));
       const { headcountBasisText, amountBasisText } = basisCopy === votingBasisListZh
         ? poll.evaluation
         : basisCopy.describe(poll.evaluation.matterType);
@@ -737,22 +799,23 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
           `- ${formatVotingBasisList("amount", poll.evaluation.amountBasisMembers, basisCopy, true)}`,
         );
       }
-      lines.push(`- **${poll.evaluation.countConditionText}**`);
-      lines.push(`- **${poll.evaluation.weightConditionText}**`);
-      lines.push(`- **债权额口径**：${poll.evaluation.weightBasisLabel}`);
+      lines.push(`- **${details.countCondition(poll.evaluation)}**`);
+      lines.push(`- **${details.weightCondition(poll.evaluation)}**`);
+      lines.push(labeled(copy.amountBasisResult, details === votingDetailsZh
+        ? poll.evaluation.weightBasisLabel : details.weightBases[poll.evaluation.weightBasis]));
       if (poll.evaluation.abstainCount > 0 || poll.evaluation.unvotedAttendeeCount > 0) {
         const parts: string[] = [];
         if (poll.evaluation.abstainCount > 0) {
-          parts.push(`弃权 ${poll.evaluation.abstainCount} 人（代表无财产担保债权额 ${formatVotingAmount(poll.evaluation.abstainWeight)} 元）`);
+          parts.push(copy.abstained(poll.evaluation.abstainCount, poll.evaluation.abstainWeight));
         }
         if (poll.evaluation.unvotedAttendeeCount > 0) {
-          parts.push(`出席未投票 ${poll.evaluation.unvotedAttendeeCount} 人（代表无财产担保债权额 ${formatVotingAmount(poll.evaluation.unvotedAttendeeWeight)} 元）`);
+          parts.push(copy.unvoted(poll.evaluation.unvotedAttendeeCount, poll.evaluation.unvotedAttendeeWeight));
         }
-        lines.push(`- **弃权与未投票统计**：${parts.join("；")}（均计入人数及无财产担保债权总额分母，不计入赞成）`);
+        lines.push(labeled(copy.abstainSummary, parts.join(copy.listSeparator) + copy.abstainNote));
       }
-      lines.push(`- **表决结论**：**${verdict}**`);
+      lines.push(labeled(copy.conclusion, `**${copy.verdict(poll.evaluation)}**`));
       lines.push("");
-      lines.push("| 表决选项 | 人数 | 代表无财产担保债权额（元） |");
+      lines.push(copy.resultHeaders);
       lines.push("| --- | --- | --- |");
       for (const option of poll.results) {
         lines.push(`| ${option.label.replaceAll("|", "\\|")} | ${option.count} | ${formatVotingAmount(option.weight)} |`);
@@ -761,10 +824,10 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
     });
   }
 
-  lines.push("特此公告。");
+  lines.push(copy.closing);
 
   return {
-    title: `${input.meetingTitle}会议决议公告`.slice(0, 200),
+    title: title.slice(0, 200),
     category: "resolution",
     body_markdown: lines.join("\n"),
   };

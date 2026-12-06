@@ -237,11 +237,14 @@ export function createMeetingRosterRoutes(options: Options) {
   const csv = (c: Context<AppBindings>, site: string, entries: RosterInvitation[]) => {
     c.header("Content-Type", "text/csv; charset=utf-8");
     c.header("Content-Disposition", 'attachment; filename="roster-meeting-invitations.csv"');
-    return c.body("\uFEFF姓名,访问码,参会链接,身份尾号\r\n" + entries.map(({ name, code, pass, checkLabel, checkMode, identityHint }) => {
+    const english = c.req.header("accept-language") === "en";
+    const header = english ? "Name,Access code,Meeting link,ID suffix" : "姓名,访问码,参会链接,身份尾号";
+    return c.body("\uFEFF" + header + "\r\n" + entries.map(({ name, code, pass, checkLabel, checkMode, identityHint }) => {
       const fragment = new URLSearchParams({ pass });
       if (checkLabel) fragment.set("check_label", checkLabel);
       if (checkMode) fragment.set("check_mode", checkMode);
-      return [name, code, `${site}/meeting/roster#${fragment}`, identityHint].map(csvCell).join(",");
+      const hint = english ? identityHint.replace(/^尾号 /u, "Ending in ") : identityHint;
+      return [name, code, `${site}/meeting/roster#${fragment}`, hint].map(csvCell).join(",");
     }).join("\r\n") + "\r\n");
   };
 
