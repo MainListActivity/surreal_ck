@@ -56,9 +56,11 @@ test("authorized catalog filters before pagination and count", async () => {
     const a = { publicId: "a-v1", target: await fetchContentReaderTarget(sync, "a-v1") };
     const b = { publicId: "b-v1", target: await fetchContentReaderTarget(sync, "b-v1") };
     expect(a.target?.licenseId).toBe("source_license_revision:l");
-    expect(await fetchContentReaderCatalogTargets(sync, ["premium", "core"])).toEqual([a, b]);
-    expect(await fetchContentReaderCatalogTargets(sync, ["core"])).toEqual([a]);
-    expect(await fetchContentReaderCatalogTargets(sync, ["missing"])).toEqual([]);
+    const catalog = await fetchContentReaderCatalogTargets(sync, ["premium", "core"]);
+    expect(catalog.targets).toEqual([a, b]);
+    expect(new Set(catalog.publishedCollectionKeys)).toEqual(new Set(["core", "premium"]));
+    expect(await fetchContentReaderCatalogTargets(sync, ["core"])).toEqual({ targets: [a], publishedCollectionKeys: ["core"] });
+    expect(await fetchContentReaderCatalogTargets(sync, ["missing"])).toEqual({ targets: [], publishedCollectionKeys: [] });
     const write: ContentReaderProjectionWrite = {
       workspaceId: "ws_test", revision: "1", revisionNumber: 1, digest: "sha256:fixture", resolverVersion: "test",
       collections: ["core"], contentActions: ["browse", "search", "read", "cite"], aiActions: [], allowedSubjects: ["human"],
@@ -92,7 +94,7 @@ test("authorized catalog filters before pagination and count", async () => {
       UPDATE content_item:a SET current_version=content_version:a2;
       UPDATE content_publication_projection:a SET version=content_version:a2;
       UPDATE content_search_facet SET version=content_version:a2, published_on='2026-02-01' WHERE item=content_item:a;`);
-    expect((await fetchContentReaderCatalogTargets(sync, ["core"])).map(({ publicId }) => publicId)).toEqual(["a-v2"]);
+    expect((await fetchContentReaderCatalogTargets(sync, ["core"])).targets.map(({ publicId }) => publicId)).toEqual(["a-v2"]);
     expect((await reader.query(CONTENT_SEARCH_QUERY, filters))[0]).toHaveLength(0);
     await writeContentReaderProjection(sync, { ...write, versionId: "content_version:a2" });
     expect(JSON.stringify((await reader.query(CONTENT_SEARCH_QUERY, filters))[0])).toContain("a-v2");

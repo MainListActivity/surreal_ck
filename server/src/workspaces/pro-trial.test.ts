@@ -6,7 +6,8 @@ import { createProTrialRoutes } from "../routes/pro-trial";
 import { HttpError } from "../http-error";
 import { handleError } from "../middleware/error";
 import type { AppBindings } from "../hono-types";
-import { createProTrialDelivery } from "./pro-trial-delivery";
+import { createProTrialDelivery, planTrialContentCatalog } from "./pro-trial-delivery";
+import { runTrialDeliveryStage, trialStageQuery } from "./pro-trial-delivery-stage";
 
 const claim: TrialClaim = { id: "pro_trial_claim:test", accountId: "billing_account:test", subject: "owner", slug: "synthetic", name: "Synthetic",
   startedAt: "2026-10-01T12:00:00.000Z", endsAt: "2026-10-08T12:00:00.000Z", state: "provisioning",
@@ -22,7 +23,66 @@ function harness(result: CreateWorkspaceResult, acquired: { claim: TrialClaim; l
   const service = new ProTrialService(store, { createWorkspace: async request => { calls.push(request); return result; } }, () => new Date("2026-10-01T12:00:00Z"));
   return { calls, finishes, service };
 }
+describe("trial content catalog readiness", () => {
+  const input = {
+    subject: "owner", workspaceDb: "ws_test", workspaceActive: true, membership: "active" as const,
+    activeSubjects: ["owner"], subjectExpiresAtSeconds: 1900, nowSeconds: 1000, subjectIsContentReader: false,
+    database: "platform_content", namespace: "main",
+    entitlement: { revision: 1, digest: "sha256:test", resolverVersion: "test", effectiveUntilSeconds: 2000,
+      collections: ["core", "other"], contentActions: ["search", "read", "cite"], aiActions: ["research"] },
+  };
+  const entry = (key: string, licensed = true) => ({
+    publicId: `law-${key}`,
+    target: { versionId: `content_version:${key}`, itemId: `content_item:${key}`, licenseId: licensed ? "source_license_revision:test" : "",
+      sourceActive: true, publicationStatus: "published", collectionKeys: [key], licenseFromSeconds: licensed ? 900 : null,
+      licenseUntilSeconds: null, licenseActions: licensed ? ["search", "read", "cite", "research"] : [] },
+  });
+
+  test("plans all ready collections", () => {
+    const plan = planTrialContentCatalog({ publishedCollectionKeys: ["core", "other"], targets: [entry("core"), entry("other")] }, input);
+    expect(plan).toMatchObject({ licenseReady: true, emptyCollectionKeys: [] });
+    expect(plan.plans).toHaveLength(2);
+  });
+
+  test("allows empty collections, including a wholly empty catalog", () => {
+    const partial = planTrialContentCatalog({ publishedCollectionKeys: ["core"], targets: [entry("core")] }, input);
+    expect(partial).toMatchObject({ licenseReady: true, emptyCollectionKeys: ["other"] });
+    expect(partial.plans).toHaveLength(1);
+    expect(planTrialContentCatalog({ publishedCollectionKeys: [], targets: [] }, input))
+      .toEqual({ licenseReady: true, emptyCollectionKeys: ["core", "other"], plans: [] });
+  });
+
+  test("does not classify a published collection without eligible content as empty", () => {
+    const plan = planTrialContentCatalog({ publishedCollectionKeys: ["core", "other"], targets: [entry("core"), entry("other", false)] }, input);
+    expect(plan).toMatchObject({ licenseReady: false, emptyCollectionKeys: [] });
+    expect(plan.plans).toHaveLength(1);
+  });
+});
+
 describe("explicit Pro trial service", () => {
+  test("logs a static stage cause without echoing query variables or changing the public error", async () => {
+    const timing = spyOn(console, "info");
+    const context = { claim: claim.id, dbName: "ws_test" };
+    try {
+      await expect(runTrialDeliveryStage(context, "content-catalog-targets", async () => {
+        throw new Error("trial-content-license-not-ready");
+      })).rejects.toMatchObject({ code: "trial-delivery-content-catalog-targets-failed" });
+      expect(timing).toHaveBeenCalledWith("[pro-trial] delivery stage ended", expect.objectContaining({
+        outcome: "failed", cause: { name: "Error", message: "trial-content-license-not-ready" },
+      }));
+      const sample = "sample-bound-value";
+      await expect(runTrialDeliveryStage(context, "content-catalog-targets", signal =>
+        trialStageQuery({ async query(_sql, vars) { throw new TypeError(`invalid value: ${vars?.collection}`); } }, signal)
+          .query("RETURN $collection;", { collection: sample }))).rejects.toMatchObject({ code: "trial-delivery-content-catalog-targets-failed" });
+      expect(timing).toHaveBeenCalledWith("[pro-trial] delivery stage ended", expect.objectContaining({
+        outcome: "failed", cause: { name: "TypeError", message: "[redacted]" },
+      }));
+      expect(JSON.stringify(timing.mock.calls)).not.toContain(sample);
+    } finally {
+      timing.mockRestore();
+    }
+  });
+
   test("preview is server-clocked, seven UTC days, no creation or grant", async () => {
     const h = harness({ kind: "slug-conflict" });
     expect(await h.service.preview("owner", "test")).toMatchObject({ durationDays: 7, timezone: "UTC", endsAt: claim.endsAt, fixture: true, researchRate: 2 });

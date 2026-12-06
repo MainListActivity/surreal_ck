@@ -20,6 +20,29 @@ const DELIVERY_TIMEOUTS = {
 export type TrialDeliveryStage = keyof typeof DELIVERY_TIMEOUTS;
 type DeliveryContext = { claim: string; dbName: string };
 
+const SAFE_CAUSE_MESSAGES = new Set([
+  "content catalog targets unavailable",
+  "content catalog exceeds safe target bound",
+  "content catalog has no public pointer",
+  "content projection unavailable",
+  "trial-expired",
+  "trial-product-not-ready",
+  "trial-rate-readback-failed",
+  "trial-allowance-readback-failed",
+  "trial-snapshot-mismatch",
+  "trial-content-license-not-ready",
+  "trial-content-readback-failed",
+  "trial-provisioning-fence-lost",
+  "trial-billing-authority-revoked",
+]);
+
+function stageFailureCause(cause: unknown) {
+  if (!(cause instanceof Error)) return { name: "NonError", message: "[redacted]" };
+  // SurrealDB errors can interpolate bound values; only known static app messages are safe.
+  const message = SAFE_CAUSE_MESSAGES.has(cause.message) ? cause.message : "[redacted]";
+  return { name: cause.constructor.name, message: message.slice(0, 300) };
+}
+
 export class TrialDeliveryStageError extends Error {
   readonly code: string;
 
@@ -39,15 +62,20 @@ export async function runTrialDeliveryStage<T>(
   const fields = { ...context, stage, timeoutMs };
   console.info("[pro-trial] delivery stage started", fields);
   let outcome = "ok";
+  let failureCause: ReturnType<typeof stageFailureCause> | undefined;
   try {
     return await withDeadline(timeoutMs, new TrialDeliveryStageError(stage, "timeout"), run);
   } catch (cause) {
     const error = cause instanceof TrialDeliveryStageError ? cause
       : new TrialDeliveryStageError(stage, cause instanceof AtomicConflictTimeout || cause instanceof RootSessionOpenTimeout ? "timeout" : "failed");
     outcome = error.outcome;
+    if (outcome === "failed") failureCause = stageFailureCause(cause);
     throw error;
   } finally {
-    console.info("[pro-trial] delivery stage ended", { ...fields, outcome, elapsedMs: Math.round(performance.now() - started) });
+    console.info("[pro-trial] delivery stage ended", {
+      ...fields, outcome, elapsedMs: Math.round(performance.now() - started),
+      ...(failureCause ? { cause: failureCause } : {}),
+    });
   }
 }
 
