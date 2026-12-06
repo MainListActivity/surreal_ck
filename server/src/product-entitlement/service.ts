@@ -257,8 +257,9 @@ export class ProductEntitlementService {
     const planCycle = planCycleDirective(
       workspace.dbName,
       draft,
-      subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil } : null,
-      subscription ? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom, trialConversion: subscription.trialConversion } : null,
+      subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity } : null,
+      subscription ? { ...(subscription.hostedChange ?? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom }), trialConversion: subscription.trialConversion } : null,
+      this.now(),
     );
     const current = await this.store.currentSnapshot(workspace.id);
     if (current && current.digest === draft.digest) {
@@ -540,8 +541,9 @@ export class ProductEntitlementService {
         const planCycle = planCycleDirective(
           runtime.dbName,
           draft,
-          subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil } : null,
-          subscription ? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom, trialConversion: subscription.trialConversion } : null,
+          subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity } : null,
+          subscription ? { ...(subscription.hostedChange ?? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom }), trialConversion: subscription.trialConversion } : null,
+          this.now(),
         );
         if (planCycle) {
           await this.ops.syncPlanCycle(planCycle, `repair:${input.idempotencyKey}`);

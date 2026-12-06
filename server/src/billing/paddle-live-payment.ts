@@ -31,6 +31,7 @@ type VerifiedPrice = { priceId: string; planCode: string; quantity: number; curr
 
 export function checkPaddleLivePrice(
   data: Record<string, unknown>, kind: "subscription" | "recurring_payment" | "annual_payment", hasClaim: boolean,
+  checkCheckoutPlan = true,
 ): { candidate: boolean; issue: PaddleLiveReviewReason; price?: never } | { candidate: true; price: VerifiedPrice; issue?: undefined } {
   const checkoutPlan = planHint.safeParse(data.custom_data).data?.plan_code;
   const items: unknown[] = Array.isArray(data.items) ? data.items : [];
@@ -39,7 +40,7 @@ export function checkPaddleLivePrice(
   const item = items.length === 1 ? priceItem.safeParse(items[0]).data : undefined;
   const catalog = kind === "annual_payment" ? annualHostedPrices : recurringHostedPrices;
   const expected = catalog.find((price) => price.plan_code === item?.price.custom_data.plan_code);
-  if (!item || !expected || expected.plan_code !== checkoutPlan || (kind === "subscription" && item.recurring !== true)
+  if (!item || !expected || (checkCheckoutPlan && expected.plan_code !== checkoutPlan) || (kind === "subscription" && item.recurring !== true)
     || item.price.billing_cycle?.interval !== expected.billing_cycle?.interval
     || item.price.billing_cycle?.frequency !== expected.billing_cycle?.frequency
     || item.quantity < expected.quantity.minimum || item.quantity > expected.quantity.maximum) {

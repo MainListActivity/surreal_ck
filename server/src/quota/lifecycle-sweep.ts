@@ -131,6 +131,13 @@ export class SurrealLifecycleBoundarySweepHandler
         LET $dueItemWorkspaces = SELECT VALUE workspace
           FROM quota_subscription_item
           WHERE id IN $dueItemIds;
+        LET $dueHostedCycleWorkspaces = SELECT VALUE active_workspace
+          FROM quota_subscription_item
+          WHERE active_workspace != NONE
+            AND effective_from <= $now AND effective_until > $now
+            AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"]
+            AND subscription.status = "active" AND subscription.current_period_end > $now
+            AND (active_workspace.workspace_hosted_ai_cycle_until = NONE OR active_workspace.workspace_hosted_ai_cycle_until <= $now);
         LET $dueOverrideIds = SELECT VALUE id
           FROM quota_override_revision
           WHERE expires_at != NONE AND expires_at <= $now;
@@ -142,6 +149,7 @@ export class SurrealLifecycleBoundarySweepHandler
           WHERE ($cursor = NONE OR id > $cursor)
             AND (
               paddle_quota_refresh_event != NONE
+              OR id IN $dueHostedCycleWorkspaces
               OR
               (
                 id IN $dueItemWorkspaces
@@ -180,7 +188,7 @@ export class SurrealLifecycleBoundarySweepHandler
     let failed = 0;
     for (const { workspace, paddleEvent } of workspaces) {
       try {
-        await this.refresher.refreshWorkspace({
+        const result = await this.refresher.refreshWorkspace({
           workspace,
           at: now,
           operationKind: paddleEvent ? "provider_update" : "source_expiry",
@@ -190,6 +198,12 @@ export class SurrealLifecycleBoundarySweepHandler
           causationId: paddleEvent ??
             `control-plane-sweep:${input.fencingToken.toString()}:${workspace.toString()}:${now.toString()}`,
         });
+        if (result.hostedAiCycleUntil) {
+          await this.db.query(`UPDATE $workspace SET workspace_hosted_ai_cycle_until = $until
+            WHERE paddle_quota_refresh_event = $paddleEvent RETURN NONE;`, {
+            workspace, paddleEvent, until: new DateTime(result.hostedAiCycleUntil),
+          });
+        }
         if (paddleEvent) {
           // 较新的 Paddle 通知可能已在刷新期间提交，保留它的刷新标记。
           await this.db.query(`UPDATE $workspace UNSET paddle_quota_refresh_event

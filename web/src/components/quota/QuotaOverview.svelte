@@ -131,7 +131,7 @@
 </script>
 
 <section class="quota-section" aria-label={copy.aria}>
-  {#if trial}
+  {#if trial?.state === "active" && trial.remainingSeconds > 0}
     <aside aria-label={copy.trialAria} class="notice">
       <div>
         <strong>{trial.state === "active" ? copy.trialActive : trial.state === "converted" ? copy.trialConverted : trial.state === "ended" ? copy.trialEnded : copy.trialProvisioning}</strong>

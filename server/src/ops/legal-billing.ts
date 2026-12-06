@@ -225,7 +225,8 @@ export async function changeHostedRetention(db: OpsControlDb, input: HostedReten
 }
 
 type PendingPaddleRow = {
-  subscription_id: string;
+  purchase_id: string;
+  annual: boolean;
   customer_id?: string;
   hosted_price_code?: string;
   seat_quantity?: number;
@@ -236,13 +237,17 @@ type PendingPaddleRow = {
 
 export async function listPendingPaddleClaims(db: OpsControlDb, environment: PaddleEnvironment, offset: number): Promise<OpsPage<PendingPaddleSubscription>> {
   const [rows] = await db.query<[PendingPaddleRow[]]>(`
-    SELECT subscription_id, customer_id, hosted_price_code, seat_quantity, status, quota_state, auto_review_reason FROM billing_subscription
-    WHERE environment = $environment AND (quota_state = "pending_claim"
+    SELECT transaction_id ?? subscription_id AS purchase_id, record::tb(id) = "billing_transaction" AS annual,
+      customer_id, hosted_price_code, seat_quantity, status, quota_state, auto_review_reason FROM billing_subscription, billing_transaction
+    WHERE environment = $environment AND (
+      (record::tb(id) = "billing_subscription" AND quota_state = "pending_claim")
+      OR (quota_state = "review_required" AND auto_review_reason = "product_mapping_missing")
       OR ($environment = "production" AND quota_state = "review_required" AND quota_claim = NONE AND auto_review_reason != NONE))
-    ORDER BY subscription_id LIMIT $limit START AT $offset TIMEOUT 15s;
+    ORDER BY purchase_id LIMIT $limit START AT $offset TIMEOUT 15s;
   `, { environment, limit: pageSize + 1, offset }).collect();
   return page(rows, offset, (row) => ({
-    subscriptionId: row.subscription_id, customerId: row.customer_id ?? null, planCode: row.hosted_price_code ?? null,
+    subscriptionId: row.purchase_id, ...(row.annual ? { purchaseKind: "annual_transaction" as const } : {}),
+    customerId: row.customer_id ?? null, planCode: row.hosted_price_code ?? null,
     seatQuantity: row.seat_quantity ?? null, status: row.status, quotaState: row.quota_state,
     ...(row.auto_review_reason ? { reviewReason: row.auto_review_reason } : {}),
   }));
