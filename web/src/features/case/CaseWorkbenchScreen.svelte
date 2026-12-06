@@ -364,7 +364,7 @@
             <BankruptcyCasePanel canEdit={canEditCase} expanded={Boolean(caseRecord)}
               section={caseRecord && caseRecord.procedure_type !== "liquidation" ? "employees" : "all"} onupdated={() => reloadTick++} />
             {#if canWrite}
-              <ClaimsImportDialog layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++} />
+              <ClaimsImportDialog workspaceSlug={workspace.slug} layout="page" onopen={(id) => onopenworkbook?.(id)} onupdated={() => reloadTick++} />
             {:else}
               <p class="locked" role="status">导入名册需要工作区管理员权限。</p>
             {/if}

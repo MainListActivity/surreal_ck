@@ -17,13 +17,16 @@ import PDFDocument from "pdfkit";
 import edge from "../../../cloudflare/edge-proxy";
 import { websocketProbe } from "../../test/websocket-probe";
 import { createCallerSession } from "../ai/caller-session";
+import { ClaimsPortalService } from "../claims-portal/service";
 import { migrateAllWorkspaces } from "../db/migration-runner";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { createSystemWorkbookSessions } from "../db/system-workbook-session";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
 import { createPublicProtection, createSiteverify } from "../public-entry/protection";
 import { createMeetingRosterRoutes } from "../routes/meeting-roster";
+import { createClaimsPortalRoutes } from "../routes/claims-portal";
 import { createMeetingSfuRoutes } from "../routes/meeting-sfu";
 import type { MeetingRoomState } from "../routes/meeting-v2-state";
 import { SurrealMeetingStore } from "../routes/meeting-v2-store";
@@ -72,7 +75,7 @@ async function seedWorkspaceScope(system: SurrealSession) {
   `, { database, slug }).collect();
 }
 
-async function withFork(run: (fixture: ForkFixture) => Promise<void>) {
+async function withFork(run: (fixture: ForkFixture) => Promise<void>, seedBeforeUpgrade?: (db: Surreal) => Promise<unknown>) {
   const version = await Bun.file(binary!).exists() && Bun.spawnSync([binary!, "version"]).stdout.toString();
   if (!version || !version.startsWith("4.0.1-native-quota.1+")) throw new Error("名册联测需要 4.0.1-native-quota.1 公司 fork");
   const reserve = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
@@ -149,6 +152,7 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>) {
         display_field = 'name', admission = 'direct', created_by = 'fixture-admin', scheduled_at = time::now();
       UPSERT schema_version:current SET version = 73;
     `).collect();
+    await seedBeforeUpgrade?.(root);
     await seedWorkspaceScope(await rootSession("_system"));
     const migrationOptions = { namespace: "main", loadScripts: async () => migrations };
     const upgraded = await migrateAllWorkspaces(await rootSession("_system"), migrationOptions);
@@ -173,6 +177,73 @@ async function withFork(run: (fixture: ForkFixture) => Promise<void>) {
     jwks.stop(true);
   }
 }
+
+test.skipIf(!binary)("真实 fork：拒绝 Owner 手工绑定，保留存量，由系统会话绑定会议归档和债权预置表", () => withFork(async ({
+  root, owner, login, rootSession, url, gateway, adminToken, verifyToken,
+}) => {
+  await login();
+  const caller = { query: (sql: string, vars?: Record<string, unknown>) => owner.query(sql, vars).collect() };
+  const system = createSystemWorkbookSessions({ url, namespace: "main", secret: crypto.randomUUID(), getMaintenance: rootSession });
+  const service = new RosterMeetingService({ getPepper: () => pepper, getSession: gateway.session.bind(gateway), getSystemWorkbookSession: system.session });
+  const workspaceScope = createWorkspaceScopeModule({ getDbSession: rootSession, namespace: "main" });
+  const requireUser = (): MiddlewareHandler<AppBindings> => async (c, next) => {
+    const rawToken = (c.req.header("authorization") ?? "").slice(7);
+    const { payload } = await verifyToken(rawToken);
+    c.set("user", { subject: payload.sub!, raw: payload, rawToken });
+    await next();
+  };
+  const openCallerSession: typeof createCallerSession = (token, options) => createCallerSession(token, { ...options, surrealUrl: url });
+  const app = new Hono().onError(handleError).route("/", createMeetingRosterRoutes({
+    service, workspaceScope, openCallerSession, requireUser,
+  })).route("/", createClaimsPortalRoutes({
+    service: new ClaimsPortalService({ resolveWorkspace: async () => ({ dbName: database }) }),
+    workspaceScope, openCallerSession, requireUser, systemWorkbookSession: system.session,
+  }));
+  try {
+    await root.query(`
+      REMOVE EVENT resource_quota_guard ON TABLE sheet;
+      DELETE workspace_resource_quota:current;
+      DEFINE QUOTA ON DATABASE ${database}
+        RULE entity_tables FOR TABLE MATCH REGEX /^ent_/ LIMIT 0
+        RULE entity_fields FOR FIELD MATCH REGEX /^ent_/ LIMIT 0;
+    `).collect();
+    expect(await caller.query("RETURN session::ac();")).toEqual(["admin"]);
+    await owner.query("DEFINE TABLE manual_fixture SCHEMALESS;").collect();
+    await expect(owner.query("CREATE sheet:manual SET workbook = workbook:roster, label = '手工', table_name = 'manual_fixture';").collect())
+      .rejects.toThrow(/sheet-binding:quota-counted-entity-required/u);
+    await expect(owner.query("CREATE sheet:claims_manual SET workbook = workbook:roster, label = '手工', table_name = 'creditor_roster';").collect())
+      .rejects.toThrow(/sheet-binding:quota-counted-entity-required/u);
+    expect(await caller.query("UPDATE sheet:roster SET label = '存量' RETURN VALUE label;")).toEqual([["存量"]]);
+    await expect(owner.query("UPDATE sheet:roster SET workbook = workbook:other;").collect())
+      .rejects.toThrow(/sheet-binding:quota-counted-entity-required/u);
+    await expect(owner.query("DEFINE TABLE ent_bindable SCHEMALESS;").collect()).rejects.toThrow(/quota/iu);
+
+    const headers = { authorization: `Bearer ${await adminToken()}`, "content-type": "application/json" };
+    const oneClick = () => app.request(admin + "/roster_meeting:legacy/archive-config", { method: "POST", headers, body: "{}" });
+    const archive = await oneClick();
+    const config = await archive.json() as { createdCount?: number; ballotSheet?: string };
+    expect({ status: archive.status, body: config }).toEqual({ status: 200, body: expect.objectContaining({ createdCount: 1 }) });
+    expect(await caller.query("SELECT VALUE table_name FROM type::record($id);", { id: config.ballotSheet }))
+      .toEqual([[expect.stringMatching(/^mtg_arch_[a-f0-9]{16}$/u)]]);
+    expect(await (await oneClick()).json()).toEqual(expect.objectContaining({ createdCount: 0 }));
+    const claims = () => app.request(`/api/workspaces/${slug}/claims-portal/workbook`, { method: "POST", headers });
+    const first = await claims();
+    expect(first.status).toBe(200);
+    expect(await (await claims()).json()).toEqual(await first.json());
+    expect(await root.query("SELECT VALUE table_name FROM sheet WHERE workbook = workbook:claims_reconciliation ORDER BY table_name;").collect())
+      .toEqual([["creditor_roster", "enterprise_ledger"]]);
+    expect(await system.session(database).query("SELECT * FROM ent_unrelated;")).toEqual([[]]);
+    await root.query(`DEFINE QUOTA OVERWRITE ON DATABASE ${database} EXPECT GENERATION 1
+      RULE entity_tables FOR TABLE MATCH REGEX /^ent_/ LIMIT 10
+      RULE entity_fields FOR FIELD MATCH REGEX /^ent_/ LIMIT 10
+      RULE counted_custom FOR TABLE MATCH EXACT counted_fixture LIMIT 1;`).collect();
+    await owner.query("DEFINE TABLE ent_bindable SCHEMALESS; CREATE sheet:bindable SET workbook = workbook:roster, label = '实体', table_name = 'ent_bindable';").collect();
+    await owner.query("DEFINE TABLE counted_fixture SCHEMALESS; CREATE sheet:counted SET workbook = workbook:roster, label = '计费', table_name = 'counted_fixture';").collect();
+    await expect(system.session(database).query("DEFINE TABLE denied_fixture SCHEMALESS;")).rejects.toThrow(/permission/iu);
+  } finally {
+    system.close();
+  }
+}), 30_000);
 
 test.skipIf(!binary)("真实 fork：两种会议网关的短期 token 失效后，并发读写仍使用网关身份", () => withFork(async ({ root, url, rootSession, gateway }) => {
   await root.query(`
@@ -1936,19 +2007,6 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     CREATE employee_claim:draft SET employee_name = "合成草稿", total_amount = 5000;
     UPDATE test_roster:first SET reorg_group_summary = "有财产担保债权 800000；普通债权 400000；劳动债权 200";
     UPDATE test_roster:second SET reorg_group_summary = { ordinary: 100000 };
-    DEFINE TABLE mtg_arch_test_ballots SCHEMALESS;
-    CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "mtg_arch_test_ballots",
-      column_defs = [
-        { key: "meeting_id", field_type: "text" },
-        { key: "poll_id", field_type: "text" },
-        { key: "poll_title", field_type: "text" },
-        { key: "attendee_name", field_type: "text" },
-        { key: "identity_hint", field_type: "text" },
-        { key: "option_label", field_type: "text" },
-        { key: "weight", field_type: "decimal" },
-        { key: "voted_at", field_type: "date" },
-        { key: "is_final", field_type: "checkbox" }
-      ];
   `).collect();
 
   const media: NonNullable<ConstructorParameters<typeof RosterMeetingService>[0]["media"]> = {
@@ -2088,14 +2146,9 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     const gwSession = await gateway.session(database);
     await gwSession.query("UPDATE type::record($id) SET ballot_sheet = sheet:roster;", { id: meetingId });
     expect((await app.request(room + "/archive-config", {
-      method: "PUT",
+      method: "POST",
       headers: authHeaders,
-      body: JSON.stringify({
-        attendanceSheet: "sheet:attendance",
-        voteSheet: "sheet:votes",
-        ballotSheet: "sheet:ballots",
-        weightField: "weight",
-      }),
+      body: JSON.stringify({ weightField: "weight" }),
     })).status).toBe(200);
     expect(await (await app.request(room + "/archive-config", { headers: authHeaders })).json()).toMatchObject({
       attendanceSheet: "sheet:attendance",
@@ -2244,4 +2297,19 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
   } finally {
     server.stop(true);
   }
-}), 30_000);
+}, (root) => root.query(`
+    UPDATE resource_quota_plan:max SET max_sheets = 10;
+    DEFINE TABLE mtg_arch_test_ballots SCHEMALESS;
+    CREATE sheet:ballots SET workbook = workbook:roster, label = "《会议逐票明细》", table_name = "mtg_arch_test_ballots",
+      column_defs = [
+        { key: "meeting_id", field_type: "text" },
+        { key: "poll_id", field_type: "text" },
+        { key: "poll_title", field_type: "text" },
+        { key: "attendee_name", field_type: "text" },
+        { key: "identity_hint", field_type: "text" },
+        { key: "option_label", field_type: "text" },
+        { key: "weight", field_type: "decimal" },
+        { key: "voted_at", field_type: "date" },
+        { key: "is_final", field_type: "checkbox" }
+      ];
+`).collect()), 30_000);

@@ -4,6 +4,7 @@
   import {
     describeClaimsFieldSpec,
     detectClaimsFieldMapping,
+    ensureClaimsWorkbook,
     formatClaimsImportSummary,
     importCreditorRoster,
     importEnterpriseLedger,
@@ -23,11 +24,13 @@
   import { workbooksStore } from "../lib/workbooks.svelte";
 
   let {
+    workspaceSlug,
     onclose,
     onopen,
     onupdated,
     layout = "modal",
   }: {
+    workspaceSlug: string;
     layout?: "modal" | "page";
     onclose?: () => void;
     onopen?: (workbookId: string) => void;
@@ -165,9 +168,10 @@
     pending = null;
     try {
       const conn = getSurreal();
+      const options = { mapping, ensureWorkbook: () => ensureClaimsWorkbook(workspaceSlug) };
       const result = item.kind === "roster"
-        ? await importCreditorRoster(conn, item.data, { mapping })
-        : await importEnterpriseLedger(conn, item.data, { mapping });
+        ? await importCreditorRoster(conn, item.data, options)
+        : await importEnterpriseLedger(conn, item.data, options);
       lastResult = result;
       await workbooksStore.load();
       onupdated?.();

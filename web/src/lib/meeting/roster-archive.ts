@@ -1,16 +1,13 @@
-import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
-import { buildSurrealFieldSchema, gridColumnToStoredDef } from "@surreal-ck/shared/field-schema";
+import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
 import {
   extractNativeQuotaError,
   mapQuotaFailure,
 } from "@surreal-ck/shared/native-quota";
-import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
 import { ROSTER_VOTING_WEIGHT_FIELD, type RosterVotingSettings } from "@surreal-ck/shared/roster-meeting-voting";
-import type { GridColumnDef } from "@surreal-ck/shared/dto";
+import { ARCHIVE_SHEET_SPECS, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { StringRecordId } from "surrealdb";
 import { quotaExceededMessage } from "../quota/presentation";
 import { retryConflictedTransaction } from "../quota/transaction-retry";
-import { toRecordId } from "../record-id";
 import type { SurrealConn } from "../surreal";
 import { describeWriteError } from "../workbook-data";
 import type { RosterPollAgenda } from "./roster-polls";
@@ -52,52 +49,9 @@ export const archiveFields = {
     voted_at: "date", is_final: "checkbox",
   },
 };
-export type ArchiveKind = keyof typeof archiveFields;
+export { ARCHIVE_SHEET_SPECS, type ArchiveKind };
 type ArchiveTable = { label: string; fields: string[]; rows: Record<string, unknown>[] };
 
-export const ARCHIVE_SHEET_SPECS: Record<ArchiveKind, { label: string; columns: GridColumnDef[] }> = {
-  attendance: {
-    label: "《会议签到归档》",
-    columns: [
-      { key: "meeting_id", label: "会议ID", fieldType: "text" },
-      { key: "subject_id", label: "名册主体ID", fieldType: "text" },
-      { key: "name", label: "参会人姓名", fieldType: "text" },
-      { key: "attended", label: "是否出席", fieldType: "checkbox" },
-      { key: "duration_ms", label: "参会时长(毫秒)", fieldType: "number" },
-      { key: "segments", label: "参会时段明细", fieldType: "text" },
-      { key: "timeline", label: "参会流水", fieldType: "text" },
-    ],
-  },
-  vote: {
-    label: "《会议表决统计》",
-    columns: [
-      { key: "meeting_id", label: "会议ID", fieldType: "text" },
-      { key: "poll_id", label: "议题ID", fieldType: "text" },
-      { key: "title", label: "议题名称", fieldType: "text" },
-      { key: "version", label: "议题版本", fieldType: "text" },
-      { key: "option", label: "选项标识", fieldType: "text" },
-      { key: "label", label: "选项名称", fieldType: "text" },
-      { key: "count", label: "投票人数", fieldType: "number" },
-      { key: "weight", label: "表决权数额", fieldType: "decimal" },
-      { key: "ballots", label: "选票明细JSON", fieldType: "text" },
-      { key: "legal_result", label: "法定计票结果JSON", fieldType: "text" },
-    ],
-  },
-  ballot: {
-    label: "《会议逐票明细》",
-    columns: [
-      { key: "meeting_id", label: "会议ID", fieldType: "text" },
-      { key: "poll_id", label: "议题ID", fieldType: "text" },
-      { key: "poll_title", label: "议题名称", fieldType: "text" },
-      { key: "attendee_name", label: "债权人/参会人", fieldType: "text" },
-      { key: "identity_hint", label: "身份尾号", fieldType: "text" },
-      { key: "option_label", label: "表决选项", fieldType: "text" },
-      { key: "weight", label: "表决权数额", fieldType: "decimal" },
-      { key: "voted_at", label: "投票时间", fieldType: "date" },
-      { key: "is_final", label: "是否最终有效票", fieldType: "checkbox" },
-    ],
-  },
-};
 
 function matchesArchiveFieldType(actual: string | undefined, key: string, expected: string): boolean {
   if (key === "weight" && (expected === "number" || expected === "decimal")) {
@@ -111,12 +65,6 @@ export function isRosterArchiveSheet(sheet: RosterWorkbookSheet, kind: ArchiveKi
     sheet.column_defs?.some((column) => column.key === key && matchesArchiveFieldType(column.field_type, key, type)));
 }
 
-function randomHexKey(): string {
-  const bytes = new Uint8Array(8);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 function pickReusableSheet(
   candidates: readonly RosterWorkbookSheet[],
   kind: ArchiveKind,
@@ -127,61 +75,6 @@ function pickReusableSheet(
   return matching.find((sheet) => sheet.label === preferredLabel) ?? matching[0];
 }
 
-export function buildCreateArchiveSheetsTransaction(
-  workbookId: string,
-  specs: readonly { kind: ArchiveKind; label: string; columns: GridColumnDef[] }[],
-  options: { legacyRecordQuota?: boolean; generateKey?: () => string } = {},
-): {
-  sql: string;
-  bindings: Record<string, unknown>;
-  createdIds: Partial<Record<ArchiveKind, string>>;
-} {
-  const generateKey = options.generateKey ?? randomHexKey;
-  const created = specs.map((spec, index) => {
-    const sheetKey = generateKey();
-    const sheetId = `sheet:arch_${sheetKey}`;
-    const tableName = `mtg_arch_${sheetKey}`;
-    return { ...spec, index, sheetId, tableName };
-  });
-
-  const statements = created.map((item) => {
-    const fieldDdl = item.columns
-      .map((column) => {
-        const schema = buildSurrealFieldSchema(column);
-        return `DEFINE FIELD IF NOT EXISTS ${schema.fieldName} ON TABLE ${item.tableName} TYPE ${schema.type}${schema.assert};`;
-      })
-      .join("\n");
-    const quotaGuard = options.legacyRecordQuota === false
-      ? ""
-      : buildRecordQuotaGuardSurql({ tableName: item.tableName, sheetId: toRecordId(item.sheetId) });
-    return `DEFINE TABLE IF NOT EXISTS ${item.tableName} SCHEMALESS CHANGEFEED 7d
-  ${ENTITY_TABLE_MEMBER_PERMISSIONS};
-DEFINE FIELD IF NOT EXISTS created_at ON TABLE ${item.tableName} TYPE datetime VALUE time::now() READONLY;
-DEFINE FIELD IF NOT EXISTS updated_at ON TABLE ${item.tableName} TYPE datetime VALUE time::now();
-${fieldDdl}
-${quotaGuard}
-DEFINE EVENT OVERWRITE record_activity ON TABLE ${item.tableName} WHEN $event = "CREATE" OR $event = "UPDATE" OR $event = "DELETE" THEN { LET $verb = IF $event = "DELETE" { "record.delete" } ELSE { "record.write" }; LET $rec = IF $event = "DELETE" { $before } ELSE { $after }; CREATE activity_event CONTENT { verb: $verb, target_kind: "record", target: $rec.id }; };
-CREATE $sheetId${item.index} CONTENT { workbook: $workbook, label: $label${item.index}, table_name: $tableName${item.index}, column_defs: $columnDefs${item.index} };`;
-  });
-
-  const bindings: Record<string, unknown> = {
-    workbook: toRecordId(workbookId),
-  };
-  const createdIds: Partial<Record<ArchiveKind, string>> = {};
-  for (const item of created) {
-    bindings[`sheetId${item.index}`] = toRecordId(item.sheetId);
-    bindings[`label${item.index}`] = item.label;
-    bindings[`tableName${item.index}`] = item.tableName;
-    bindings[`columnDefs${item.index}`] = item.columns.map(gridColumnToStoredDef);
-    createdIds[item.kind] = item.sheetId;
-  }
-
-  return {
-    sql: `BEGIN TRANSACTION;\n${statements.join("\n")}\nCOMMIT TRANSACTION;`,
-    bindings,
-    createdIds,
-  };
-}
 
 function formatArchiveQuotaError(err: unknown): string {
   if (extractNativeQuotaError(err)) {

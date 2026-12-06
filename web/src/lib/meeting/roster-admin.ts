@@ -67,6 +67,8 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
     polls: async (id: string) => (await json<{ polls: RosterPollResult[] }>(`${meetingPath(id)}/polls`)).polls,
     createPoll: (id: string, input: RosterPollInput) => request(`${meetingPath(id)}/polls`, "POST", input),
     archiveConfig: (id: string) => json<RosterArchiveConfig>(`${meetingPath(id)}/archive-config`),
+    provisionArchive: (id: string, weightField?: string) =>
+      json<RosterArchiveConfig & { createdCount: number }>(`${meetingPath(id)}/archive-config`, "POST", { weightField }),
     saveArchiveConfig: (id: string, input: RosterArchiveSheets & { weightField?: string }) =>
       request(`${meetingPath(id)}/archive-config`, "PUT", input),
     archive: (id: string) => json<RosterArchiveSheets>(`${meetingPath(id)}/archive`, "POST"),

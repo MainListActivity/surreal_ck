@@ -2,6 +2,7 @@
   import { meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
+  import { isEntityWorkbookTable } from "@surreal-ck/shared/workbook-system-specs";
   import {
     buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold, employeeOfflineBallotSchema,
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
@@ -12,12 +13,11 @@
     type EmployeeOfflineBallot, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
-  import { recordIdString } from "../../lib/record-id";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting, RosterPass } from "../../lib/meeting/roster-admin";
   import {
-    archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField, isRosterArchiveSheet,
+    archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet,
     printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
@@ -101,9 +101,14 @@
   const weightColumns = $derived(
     rosterSheet?.column_defs?.filter(({ field_type }) => field_type === "number" || field_type === "decimal") ?? [],
   );
-  const attendanceSheets = $derived(sheets.filter((entry) => isRosterArchiveSheet(entry, "attendance")));
-  const voteSheets = $derived(sheets.filter((entry) => isRosterArchiveSheet(entry, "vote")));
-  const ballotSheets = $derived(sheets.filter((entry) => isRosterArchiveSheet(entry, "ballot")));
+  const attendanceSheets = $derived(archiveChoices("attendance", saved?.attendanceSheet));
+  const voteSheets = $derived(archiveChoices("vote", saved?.voteSheet));
+  const ballotSheets = $derived(archiveChoices("ballot", saved?.ballotSheet));
+
+  function archiveChoices(kind: ArchiveKind, current?: string | null) {
+    return sheets.filter((entry) =>
+      (String(entry.id) === current || isEntityWorkbookTable(entry.table_name)) && isRosterArchiveSheet(entry, kind));
+  }
   const targetsAvailable = $derived(
     attendanceSheets.some((entry) => String(entry.id) === attendanceSheet)
     && voteSheets.some((entry) => String(entry.id) === voteSheet)
@@ -365,29 +370,24 @@
 
   function oneClickCreateAndBind() {
     if (archiveBusy) return;
-    const workbookId = recordIdString(rosterSheet?.workbook);
-    const rosterSheetId = recordIdString(rosterSheet?.id);
-    if (!workbookId || !rosterSheetId) {
+    if (!rosterSheet?.workbook || !rosterSheet?.id) {
       archiveError = copy.workbookUnknown;
       return;
     }
     void runArchive(async () => {
-      const created = await createMissingArchiveSheets(
-        getSurreal(),
-        workbookId,
-        sheets,
-        rosterSheetId,
-      );
+      const created = await api.provisionArchive(meeting.id, weightField || defaultRosterWeightField(weightColumns, defaults?.weightField));
       await onSheetsCreated?.();
-      const input: RosterArchiveSheets & { weightField?: string } = {
-        attendanceSheet: String(created.attendanceSheet),
-        voteSheet: String(created.voteSheet),
-        ballotSheet: String(created.ballotSheet),
-        weightField: weightField || defaultRosterWeightField(weightColumns, defaults?.weightField),
-      };
-      await persistArchiveConfig(input, created.createdCount > 0
+      if (disposed) return;
+      attendanceSheet = created.attendanceSheet ?? "";
+      voteSheet = created.voteSheet ?? "";
+      ballotSheet = created.ballotSheet ?? "";
+      saved = attendanceSheet && voteSheet ? { attendanceSheet, voteSheet, ballotSheet: ballotSheet || null } : undefined;
+      savedWeightField = created.weightField ?? "";
+      weightField = savedWeightField;
+      archiveNeedsBindPrompt = false;
+      archiveNotice = created.createdCount > 0
         ? copy.archiveTablesCreated(created.createdCount)
-        : copy.archiveTablesReused);
+        : copy.archiveTablesReused;
     });
   }
 
