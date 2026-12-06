@@ -10,12 +10,40 @@ export const RESOLUTION_THRESHOLD_LABELS: Record<ResolutionThresholdKind, string
   reorganization_grouped: "破产重整计划草案分组表决（各债权组均需人数 > 50% 且本组额 ≥ 2/3，第 82/84 条）",
 };
 
+export const VOTING_WEIGHT_BASIS_KINDS = [
+  "case_approved",
+  "case_approved_with_temporary",
+  "roster_column",
+  "manual_override",
+  "unapproved_statutory",
+] as const;
+export type VotingWeightBasisKind = typeof VOTING_WEIGHT_BASIS_KINDS[number];
+
+export const VOTING_WEIGHT_BASIS_LABELS: Record<VotingWeightBasisKind, string> = {
+  case_approved: "案件核定无财产担保债权额",
+  case_approved_with_temporary: "案件核定无财产担保债权额（含法院临时确定债权额，破产法第 59 条第 2 款）",
+  roster_column: "名册无财产担保债权额字段",
+  manual_override: "管理人手动核定基数",
+  unapproved_statutory: "无核定债权额（按《企业破产法》第 59 条第 2 款，债权尚未确定且未经法院临时确定债权额的，不得行使表决权）",
+};
+
+export const ABSENT_AND_ABSTAIN_RULE_TEXT =
+  "缺席有表决权债权人不计入「出席会议的有表决权债权人人数」分母，但其核定无财产担保债权额计入「无财产担保债权总额」分母；"
+  + "出席会议但投弃权票或未投票的有表决权债权人，同时计入人数分母与无财产担保债权总额分母，均不计入赞成人数与赞成债权额。";
+
 export type Article64EvaluationInput = {
   threshold: UnsecuredResolutionThreshold;
   approveCount: number;
   approveWeight: number;
   totalAttendees: number;
   totalUnsecuredWeight: number;
+  weightBasis?: VotingWeightBasisKind;
+  abstainCount?: number;
+  abstainWeight?: number;
+  unvotedAttendeeCount?: number;
+  unvotedAttendeeWeight?: number;
+  securedOnlyCount?: number;
+  unapprovedCount?: number;
 };
 
 export type Article64Evaluation = {
@@ -33,6 +61,17 @@ export type Article64Evaluation = {
   weightPassed: boolean;
   passed: boolean;
   basisInsufficient: boolean;
+  weightBasis: VotingWeightBasisKind;
+  weightBasisLabel: string;
+  countConditionText: string;
+  weightConditionText: string;
+  absentAndAbstainRuleText: string;
+  abstainCount: number;
+  abstainWeight: number;
+  unvotedAttendeeCount: number;
+  unvotedAttendeeWeight: number;
+  securedOnlyCount: number;
+  unapprovedCount: number;
   summaryText: string;
 };
 
@@ -125,6 +164,8 @@ export type ReorganizationGroupedEvaluation = {
 const EXACT_APPROVE_LABELS = new Set(["赞成", "同意", "通过", "赞成/通过"]);
 const EXACT_APPROVE_KEYS = new Set(["approve", "yes", "agree", "pass"]);
 const NEGATIVE_PREFIX = /^(?:不|反|弃|否)/u;
+const EXACT_ABSTAIN_LABELS = new Set(["弃权", "放弃表决"]);
+const EXACT_ABSTAIN_KEYS = new Set(["abstain", "waive"]);
 
 /**
  * 从议题选项中智能识别默认“赞成/通过”项。
@@ -143,6 +184,16 @@ export function detectApproveOptionKey(options: readonly { key: string; label: s
   if (fuzzyLabel) return fuzzyLabel.key;
   const firstOption = options.find((opt) => opt.key === "option_1");
   return firstOption ? firstOption.key : options[0]!.key;
+}
+
+/** 从议题选项中识别“弃权”项（无则返回 undefined）。 */
+export function detectAbstainOptionKey(options: readonly { key: string; label: string }[]): string | undefined {
+  if (!options.length) return undefined;
+  const exactLabel = options.find((opt) => EXACT_ABSTAIN_LABELS.has(opt.label.trim()));
+  if (exactLabel) return exactLabel.key;
+  const exactKey = options.find((opt) => EXACT_ABSTAIN_KEYS.has(opt.key.trim().toLowerCase()));
+  if (exactKey) return exactKey.key;
+  return options.find((opt) => /弃权/u.test(opt.label.trim()))?.key;
 }
 
 function toSafeNonNegative(value: number): number {
@@ -236,16 +287,37 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
   const requiredWeightLabel = input.threshold === "special" ? "≥ 2/3 (66.67%)" : "≥ 50%";
   const countPercentText = formatRatioPercent(approveCount, totalAttendees);
   const weightPercentText = formatRatioPercent(approveWeight, totalUnsecuredWeight);
+  const weightBasis: VotingWeightBasisKind = input.weightBasis ?? (scaledTotal > 0n ? "case_approved" : "unapproved_statutory");
+  const weightBasisLabel = VOTING_WEIGHT_BASIS_LABELS[weightBasis];
+  const abstainCount = Math.max(0, Math.floor(toSafeNonNegative(input.abstainCount ?? 0)));
+  const abstainWeight = toSafeNonNegative(input.abstainWeight ?? 0);
+  const unvotedAttendeeCount = Math.max(0, Math.floor(toSafeNonNegative(input.unvotedAttendeeCount ?? 0)));
+  const unvotedAttendeeWeight = toSafeNonNegative(input.unvotedAttendeeWeight ?? 0);
+  const securedOnlyCount = Math.max(0, Math.floor(toSafeNonNegative(input.securedOnlyCount ?? 0)));
+  const unapprovedCount = Math.max(0, Math.floor(toSafeNonNegative(input.unapprovedCount ?? 0)));
+
+  const countConditionText = totalAttendees > 0
+    ? `人数条件：${approveCount}/${totalAttendees} 人（${countPercentText}，法定须 > 50%）— ${countPassed ? "达标" : "未达标"}`
+    : "人数条件：出席有表决权人数为 0，待核定";
+  const weightConditionText = scaledTotal > 0n
+    ? `金额条件：${formatVotingAmount(approveWeight)} / ${formatVotingAmount(totalUnsecuredWeight)} 元（${weightPercentText}，法定须 ${requiredWeightLabel}）— ${weightPassed ? "达标" : "未达标"}`
+    : "金额条件：无财产担保债权总额为 0，待核定";
 
   let summaryText: string;
   if (basisInsufficient) {
-    summaryText = "待核定出席人数或无财产担保债权总额基准";
+    if (weightBasis === "unapproved_statutory" && scaledTotal <= 0n) {
+      summaryText = "待核定：未取得案件核定无财产担保债权额（按《企业破产法》第 59 条第 2 款，债权尚未确定且未经法院临时确定债权额的不得行使表决权）";
+    } else if (scaledTotal <= 0n) {
+      summaryText = "待核定：无财产担保债权总额为 0，无法判定金额条件";
+    } else {
+      summaryText = "待核定出席人数或无财产担保债权总额基准";
+    }
   } else if (passed) {
-    summaryText = `双过半通过（人数 ${countPercentText} > 50%，债权额 ${weightPercentText} ${requiredWeightLabel}）`;
+    summaryText = `双过半通过（人数 ${approveCount}/${totalAttendees} 人 ${countPercentText} > 50%，无财产担保债权额 ${formatVotingAmount(approveWeight)}/${formatVotingAmount(totalUnsecuredWeight)} 元 ${weightPercentText} ${requiredWeightLabel}）`;
   } else {
     const reasons: string[] = [];
-    if (!countPassed) reasons.push(`赞成人数 ${countPercentText} 未过半（需 > 50%）`);
-    if (!weightPassed) reasons.push(`赞成债权额 ${weightPercentText} 未达 ${requiredWeightLabel}`);
+    if (!countPassed) reasons.push(`赞成人数 ${approveCount}/${totalAttendees} 人（${countPercentText}）未过半（需 > 50%）`);
+    if (!weightPassed) reasons.push(`赞成无财产担保债权额 ${formatVotingAmount(approveWeight)}/${formatVotingAmount(totalUnsecuredWeight)} 元（${weightPercentText}）未达 ${requiredWeightLabel}`);
     summaryText = `未达双过半（${reasons.join("；")}）`;
   }
 
@@ -264,6 +336,17 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
     weightPassed,
     passed,
     basisInsufficient,
+    weightBasis,
+    weightBasisLabel,
+    countConditionText,
+    weightConditionText,
+    absentAndAbstainRuleText: ABSENT_AND_ABSTAIN_RULE_TEXT,
+    abstainCount,
+    abstainWeight,
+    unvotedAttendeeCount,
+    unvotedAttendeeWeight,
+    securedOnlyCount,
+    unapprovedCount,
     summaryText,
   };
 }
@@ -350,6 +433,7 @@ export type ResolutionAnnouncementDraftInput = {
   endedAt?: string;
   totalAttendees: number;
   totalUnsecuredWeight: number;
+  weightBasis?: VotingWeightBasisKind;
   polls: readonly ResolutionAnnouncementPollSummary[];
 };
 
@@ -369,6 +453,13 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
 } {
   const scheduledText = formatBeijingTime(input.scheduledAt);
   const endedText = input.endedAt ? formatBeijingTime(input.endedAt) : null;
+  const firstUnsecured = input.polls.find(
+    (poll): poll is Extract<ResolutionAnnouncementPollSummary, { threshold: UnsecuredResolutionThreshold }> =>
+      poll.threshold !== "reorganization_grouped",
+  );
+  const weightBasis: VotingWeightBasisKind = input.weightBasis
+    ?? firstUnsecured?.evaluation.weightBasis
+    ?? (input.totalUnsecuredWeight > 0 ? "case_approved" : "unapproved_statutory");
   const lines: string[] = [
     `# ${input.meetingTitle}会议决议公告`,
     "",
@@ -377,9 +468,11 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
     `- **会议名称**：${input.meetingTitle}`,
     `- **召开时间（北京时间）**：${scheduledText}${endedText ? ` 至 ${endedText}` : ""}`,
   ];
-  if (!input.polls.length || input.polls.some(({ threshold }) => threshold !== "reorganization_grouped")) {
+  if (!input.polls.length || firstUnsecured) {
     lines.push(`- **有效出席有表决权债权人人数**：${input.totalAttendees} 人`);
-    lines.push(`- **核定无财产担保债权总额**：${formatVotingAmount(input.totalUnsecuredWeight)}`);
+    lines.push(`- **核定无财产担保债权总额**：${formatVotingAmount(input.totalUnsecuredWeight)} 元`);
+    lines.push(`- **债权额计票口径**：${VOTING_WEIGHT_BASIS_LABELS[weightBasis]}`);
+    lines.push(`- **缺席与弃权口径**：${ABSENT_AND_ABSTAIN_RULE_TEXT}`);
   }
   lines.push("", "## 二、议题表决结果与法定判定", "");
 
@@ -410,13 +503,22 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
         : poll.evaluation.passed
           ? "表决通过（符合法定双过半）"
           : "未获通过（未达法定双过半）";
-      lines.push(
-        `- **双过半统计**：赞成人数 ${poll.evaluation.approveCount}/${poll.evaluation.totalAttendees} 人（${poll.evaluation.countPercentText}）；`
-        + `赞成债权额 ${formatVotingAmount(poll.evaluation.approveWeight)} / ${formatVotingAmount(poll.evaluation.totalUnsecuredWeight)}（${poll.evaluation.weightPercentText}）`,
-      );
+      lines.push(`- **${poll.evaluation.countConditionText}**`);
+      lines.push(`- **${poll.evaluation.weightConditionText}**`);
+      lines.push(`- **债权额口径**：${poll.evaluation.weightBasisLabel}`);
+      if (poll.evaluation.abstainCount > 0 || poll.evaluation.unvotedAttendeeCount > 0) {
+        const parts: string[] = [];
+        if (poll.evaluation.abstainCount > 0) {
+          parts.push(`弃权 ${poll.evaluation.abstainCount} 人（代表无财产担保债权额 ${formatVotingAmount(poll.evaluation.abstainWeight)} 元）`);
+        }
+        if (poll.evaluation.unvotedAttendeeCount > 0) {
+          parts.push(`出席未投票 ${poll.evaluation.unvotedAttendeeCount} 人（代表无财产担保债权额 ${formatVotingAmount(poll.evaluation.unvotedAttendeeWeight)} 元）`);
+        }
+        lines.push(`- **弃权与未投票统计**：${parts.join("；")}（均计入人数及无财产担保债权总额分母，不计入赞成）`);
+      }
       lines.push(`- **表决结论**：**${verdict}**`);
       lines.push("");
-      lines.push("| 表决选项 | 人数 | 代表债权额 |");
+      lines.push("| 表决选项 | 人数 | 代表无财产担保债权额（元） |");
       lines.push("| --- | --- | --- |");
       for (const option of poll.results) {
         lines.push(`| ${option.label.replaceAll("|", "\\|")} | ${option.count} | ${formatVotingAmount(option.weight)} |`);

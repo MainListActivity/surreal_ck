@@ -114,6 +114,22 @@ describe("破产法第 64 条双过半判定", () => {
     expect(missing.basisInsufficient).toBe(true);
     expect(missing.passed).toBe(false);
     expect(missing.countPercentText).toBe("—");
+    expect(missing.weightBasis).toBe("unapproved_statutory");
+    expect(missing.summaryText).toContain("第 59 条第 2 款");
+
+    // 出席人数 > 0 但无财产担保债权总额为 0（如全为有财产担保债权人或未核定）同样不能通过
+    const zeroUnsecured = evaluateBankruptcyArticle64({
+      threshold: "ordinary",
+      approveCount: 2,
+      approveWeight: 0,
+      totalAttendees: 2,
+      totalUnsecuredWeight: 0,
+      weightBasis: "case_approved",
+    });
+    expect(zeroUnsecured.basisInsufficient).toBe(true);
+    expect(zeroUnsecured.weightPassed).toBe(false);
+    expect(zeroUnsecured.passed).toBe(false);
+    expect(zeroUnsecured.weightConditionText).toContain("无财产担保债权总额为 0");
   });
 
   test("智能识别赞成/同意/通过选项，并排除不同意/反对", () => {
@@ -132,13 +148,16 @@ describe("破产法第 64 条双过半判定", () => {
     ])).toBe("option_1");
   });
 
-  test("组装结构化会议决议公告 Markdown 草稿", () => {
+  test("组装结构化会议决议公告 Markdown 草稿（展示人数与金额双条件、口径及缺席弃权说明）", () => {
     const evaluation = evaluateBankruptcyArticle64({
       threshold: "ordinary",
       approveCount: 3,
-      approveWeight: 750,
+      approveWeight: 500,
       totalAttendees: 4,
       totalUnsecuredWeight: 1000,
+      weightBasis: "case_approved",
+      abstainCount: 1,
+      abstainWeight: 250,
     });
     const draft = buildResolutionAnnouncementDraft({
       meetingTitle: "第一次债权人会议",
@@ -150,8 +169,8 @@ describe("破产法第 64 条双过半判定", () => {
         threshold: "ordinary",
         approveOptionLabel: "赞成",
         results: [
-          { key: "approve", label: "赞成", count: 3, weight: 750 },
-          { key: "reject", label: "反对", count: 1, weight: 250 },
+          { key: "approve", label: "赞成", count: 3, weight: 500 },
+          { key: "abstain", label: "弃权", count: 1, weight: 250 },
         ],
         evaluation,
       }],
@@ -159,7 +178,12 @@ describe("破产法第 64 条双过半判定", () => {
     expect(draft.category).toBe("resolution");
     expect(draft.title).toBe("第一次债权人会议会议决议公告");
     expect(draft.body_markdown).toContain("表决通过（符合法定双过半）");
-    expect(draft.body_markdown).toContain("| 赞成 | 3 | 750 |");
+    expect(draft.body_markdown).toContain("人数条件：3/4 人（75.00%，法定须 > 50%）— 达标");
+    expect(draft.body_markdown).toContain("金额条件：500 / 1,000 元（50.00%，法定须 ≥ 50%）— 达标");
+    expect(draft.body_markdown).toContain("案件核定无财产担保债权额");
+    expect(draft.body_markdown).toContain("缺席与弃权口径");
+    expect(draft.body_markdown).toContain("弃权 1 人（代表无财产担保债权额 250 元）");
+    expect(draft.body_markdown).toContain("| 赞成 | 3 | 500 |");
     expect(draft.body_markdown).toContain("75.00%");
   });
 });

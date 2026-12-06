@@ -94,32 +94,51 @@ test("案件程序给出默认门槛，组数及金额可核定，职工台账�
   });
 });
 
-test("无权重列的旧会议保留按人计票，已投票出席者与核验者取并集", () => {
+test("无权重列且无案件核定债权额时不再静默按人头 1 计票，标记待核定法定口径", () => {
   const voting = buildRosterMeetingVoting({ rows: [], hasWeightField: false }, [
     { row_id: "ent_example:three", opened_at: verifiedAt, status: "active" },
   ], [meetingPoll], "ordinary");
-  expect(voting.defaultUnsecured).toEqual({ totalAttendees: 3, totalUnsecuredWeight: 3 });
-  expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({ evaluation: { approveCount: 2, passed: true } });
+  expect(voting.weightBasis).toBe("unapproved_statutory");
+  expect(voting.defaultUnsecured).toEqual({ totalAttendees: 0, totalUnsecuredWeight: 0 });
+  expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({
+    evaluation: { basisInsufficient: true, passed: false, weightBasis: "unapproved_statutory" },
+  });
 });
 
-test("主持端从所选名册投影份额，从非草稿职工台账读取合计并保存核定设置", async () => {
+test("主持端从所选名册投影份额，从非草稿职工台账与案件核定债权读取基数并保存核定设置", async () => {
   const calls: { sql: string; vars?: Record<string, unknown> }[] = [];
   const conn: Pick<SurrealConn, "query"> = {
     async query<T>(sql: string, vars?: Record<string, unknown>): Promise<T[]> {
       calls.push({ sql, vars });
       if (sql.includes("FROM employee_claim")) return [300] as T[];
+      if (sql.includes("FROM claim_submission")) return [{ id: "claim_submission:1", roster_id: "creditor_roster:1", identity_code: "ID-1" }] as T[];
+      if (sql.includes("FROM claim_decision")) {
+        return [
+          { submission_id: "claim_submission:1", version: 1, confirmed_principal: 100 },
+          { submission_id: "claim_submission:1", version: 2, confirmed_principal: 250 },
+        ] as T[];
+      }
       if (sql.includes("voting_settings")) return ["roster_meeting:example"] as T[];
       return rosterRows as T[];
     },
   };
-  expect(await readRosterVotingSource(conn, "ent_example", "voting_weight", true)).toEqual({
-    rows: rosterRows, hasWeightField: true, employeeTotalAmount: 300,
+  expect(await readRosterVotingSource(conn, "ent_example", "voting_weight", true, "id_no")).toEqual({
+    rows: rosterRows,
+    hasWeightField: true,
+    employeeTotalAmount: 300,
+    caseClaims: [{
+      roster_id: "creditor_roster:1",
+      identity_code: "ID-1",
+      claim_items: undefined,
+      decision: { submission_id: "claim_submission:1", version: 2, confirmed_principal: 250 },
+    }],
   });
-  expect(calls[0]?.vars).toMatchObject({ table: "ent_example", weight: "voting_weight", summary: "reorg_group_summary" });
+  expect(calls[0]?.vars).toMatchObject({ table: "ent_example", weight: "voting_weight", summary: "reorg_group_summary", checkField: "id_no" });
   expect(calls[1]?.sql).toContain("publicity_status != 'draft'");
   await writeRosterVotingSettings(conn, "roster_meeting:example", { threshold: "special" });
-  expect(calls[2]?.vars?.settings).toEqual({ threshold: "special" });
-  expect(String(calls[2]?.vars?.meeting)).toBe("roster_meeting:example");
+  const saveCall = calls.find(({ sql }) => sql.includes("voting_settings"));
+  expect(saveCall?.vars?.settings).toEqual({ threshold: "special" });
+  expect(String(saveCall?.vars?.meeting)).toBe("roster_meeting:example");
 });
 
 test("问答纪要 CSV 转义公式前缀并保留身份尾号与北京时间", () => {

@@ -2,6 +2,7 @@ import { Decimal } from "surrealdb";
 import { z } from "zod";
 import {
   calculateUnsecuredVotingBasis,
+  detectAbstainOptionKey,
   detectApproveOptionKey,
   evaluateBankruptcyArticle64,
   evaluateReorganizationGroupedPoll,
@@ -14,11 +15,13 @@ import {
   RESOLUTION_THRESHOLD_LABELS,
   resolveBasisOverride,
   scaleFixed4,
+  VOTING_WEIGHT_BASIS_LABELS,
   type ReorgVotingBases,
   type ReorgVotingGroupKey,
   type ReorgVotingShares,
   type ResolutionAnnouncementPollSummary,
   type ResolutionThresholdKind,
+  type VotingWeightBasisKind,
 } from "./roster-polls";
 
 export const ROSTER_VOTING_WEIGHT_FIELD = "voting_weight";
@@ -61,11 +64,60 @@ export function canonicalRosterWeightField(columns: unknown): string | undefined
   )) return ROSTER_VOTING_WEIGHT_FIELD;
 }
 
-export type RosterVotingRow = { id: unknown; voting_weight?: unknown; reorg_group_summary?: unknown; employee_only?: boolean };
+export type CaseClaimItemInput = {
+  nature?: string | null;
+  principal?: number | null;
+  interest?: number | null;
+  penalty?: number | null;
+  other_amount?: number | null;
+};
+
+export type CaseItemDecisionInput = {
+  nature?: string | null;
+  confirmed_principal?: number | null;
+  confirmed_interest?: number | null;
+  confirmed_penalty?: number | null;
+  confirmed_other?: number | null;
+  waived_priority?: boolean | null;
+};
+
+export type CaseClaimDecisionInput = {
+  confirmed_principal?: number | null;
+  confirmed_interest?: number | null;
+  confirmed_penalty?: number | null;
+  temporary_voting_weight?: number | null;
+  item_decisions?: readonly CaseItemDecisionInput[] | null;
+};
+
+export type RosterCaseClaimRecord = {
+  roster_id?: unknown;
+  identity_code?: unknown;
+  claim_items?: readonly CaseClaimItemInput[] | null;
+  decision?: CaseClaimDecisionInput | null;
+};
+
+export type CaseUnsecuredVotingWeight = {
+  approved: boolean;
+  unsecuredWeight: bigint;
+  usedTemporaryWeight: boolean;
+  hasSecuredClaim: boolean;
+  securedOnly: boolean;
+};
+
+export type RosterVotingRow = {
+  id: unknown;
+  voting_weight?: unknown;
+  reorg_group_summary?: unknown;
+  employee_only?: boolean;
+  identity_code?: unknown;
+  identity_number?: unknown;
+  check_value?: unknown;
+};
 export type RosterVotingSource = {
   hasWeightField: boolean;
   rows: readonly RosterVotingRow[];
   employeeTotalAmount?: unknown;
+  caseClaims?: readonly RosterCaseClaimRecord[];
 };
 export type RosterVotingPass = {
   row_id: string;
@@ -87,9 +139,103 @@ function scaledVotingAmount(value: unknown): bigint {
   return 0n;
 }
 
+function normalizeIdentityKey(value: unknown): string {
+  return typeof value === "string" ? value.trim().toUpperCase() : "";
+}
+
+/**
+ * 按案件已发布审定结论计算单笔申报的无财产担保债权表决权额（放大 10^4 的整数）。
+ * - 法院临时确定表决权额（《企业破产法》第 59 条第 2 款）优先作为无财产担保表决权额。
+ * - 有分项审定结论（item_decisions）时：计入普通债权及已放弃优先受偿权的有财产担保债权；
+ *   未放弃优先受偿权的有财产担保债权、职工债权、税款债权、劣后债权均不计入无财产担保债权表决权额。
+ * - 无分项审定结论但有申报分项（claim_items）时：按优先扣除劣后债权的规则分摊确认总额并汇总普通债权。
+ * - 无审定结论时返回 approved: false, unsecuredWeight: 0n（不得行使表决权）。
+ */
+export function computeCaseUnsecuredVotingWeight(record: RosterCaseClaimRecord): CaseUnsecuredVotingWeight {
+  const decision = record.decision;
+  if (!decision) {
+    return { approved: false, unsecuredWeight: 0n, usedTemporaryWeight: false, hasSecuredClaim: false, securedOnly: false };
+  }
+  const temporaryWeight = scaledVotingAmount(decision.temporary_voting_weight);
+  const itemDecisions = Array.isArray(decision.item_decisions) ? decision.item_decisions : [];
+  if (temporaryWeight > 0n) {
+    const hasSecuredClaim = itemDecisions.some((item) => item.nature === "secured")
+      || (Array.isArray(record.claim_items) && record.claim_items.some((item) => item.nature === "secured"));
+    return {
+      approved: true,
+      unsecuredWeight: temporaryWeight,
+      usedTemporaryWeight: true,
+      hasSecuredClaim,
+      securedOnly: false,
+    };
+  }
+  if (itemDecisions.length > 0) {
+    let unsecuredWeight = 0n;
+    let hasSecuredClaim = false;
+    for (const item of itemDecisions) {
+      const amount = scaledVotingAmount(item.confirmed_principal)
+        + scaledVotingAmount(item.confirmed_interest)
+        + scaledVotingAmount(item.confirmed_penalty)
+        + scaledVotingAmount(item.confirmed_other);
+      if (item.nature === "secured") {
+        hasSecuredClaim = true;
+        if (item.waived_priority === true) unsecuredWeight += amount;
+      } else if (!item.nature || item.nature === "ordinary") {
+        unsecuredWeight += amount;
+      }
+    }
+    return {
+      approved: true,
+      unsecuredWeight,
+      usedTemporaryWeight: false,
+      hasSecuredClaim,
+      securedOnly: hasSecuredClaim && unsecuredWeight === 0n,
+    };
+  }
+
+  const confirmedTotal = scaledVotingAmount(decision.confirmed_principal)
+    + scaledVotingAmount(decision.confirmed_interest)
+    + scaledVotingAmount(decision.confirmed_penalty);
+  const items = Array.isArray(record.claim_items) ? record.claim_items : [];
+  if (!items.length) {
+    return {
+      approved: true,
+      unsecuredWeight: confirmedTotal,
+      usedTemporaryWeight: false,
+      hasSecuredClaim: false,
+      securedOnly: false,
+    };
+  }
+  const hasSecuredClaim = items.some((item) => item.nature === "secured");
+  const declared = items.map((item) => ({
+    nature: item.nature ?? "ordinary",
+    amount: scaledVotingAmount(item.principal)
+      + scaledVotingAmount(item.interest)
+      + scaledVotingAmount(item.penalty)
+      + scaledVotingAmount(item.other_amount),
+  }));
+  let remaining = confirmedTotal;
+  // 与 claims-multidim-sync 保持一致：部分审定时优先满足非劣后债权，再分配给劣后债权。
+  const nonSubordinated = declared.filter((item) => item.nature !== "subordinated");
+  let unsecuredWeight = 0n;
+  for (const item of nonSubordinated) {
+    if (remaining <= 0n) break;
+    const allocated = item.amount <= remaining ? item.amount : remaining;
+    remaining -= allocated;
+    if (item.nature === "ordinary") unsecuredWeight += allocated;
+  }
+  return {
+    approved: true,
+    unsecuredWeight,
+    usedTemporaryWeight: false,
+    hasSecuredClaim,
+    securedOnly: hasSecuredClaim && unsecuredWeight === 0n,
+  };
+}
+
 export type VoterStanding = {
   threshold: ResolutionThresholdKind;
-  basis: "headcount" | "amount";
+  basis: "headcount" | "amount" | "unapproved";
   votingWeight: number;
   groupSummary: ReorgVotingShares;
 };
@@ -103,9 +249,9 @@ export function describeVoterStanding(input: {
 }): VoterStanding {
   const settings = rosterVotingSettingsSchema.safeParse(input.votingSettings).data;
   const threshold = settings?.threshold ?? defaultResolutionThreshold(input.procedureType);
-  const votingWeight = fixed4ToNumber(scaledVotingAmount(input.votingWeight));
+  const votingWeight = input.hasWeightField === false ? 0 : fixed4ToNumber(scaledVotingAmount(input.votingWeight));
   const groupSummary = threshold === "reorganization_grouped" ? parseReorgGroupSummary(input.groupSummary) : {};
-  return { threshold, basis: input.hasWeightField === false ? "headcount" : "amount", votingWeight, groupSummary };
+  return { threshold, basis: input.hasWeightField === false ? "unapproved" : "amount", votingWeight, groupSummary };
 }
 
 /** 原始法律回执的中文口径。 */
@@ -115,13 +261,48 @@ export function formatVoterStandingZh({ threshold, basis, votingWeight, groupSum
     const share = groupSummary[key];
     return share === undefined ? [] : [`${REORG_VOTING_GROUP_LABELS[key]} ${formatVotingAmount(share)} 元`];
   });
-  const weightText = votingWeight === 0 ? "当前无表决权权重（如纯有财产担保或未计入普通表决权）"
+  const weightText = basis === "unapproved"
+    ? "未核定无财产担保债权额（按《企业破产法》第 59 条第 2 款，债权尚未确定且未经法院临时确定债权额的不得行使表决权）"
+    : votingWeight === 0 ? "当前无表决权权重（如纯有财产担保或未计入普通表决权）"
     : basis === "headcount" ? `本户按人数计权（权重 ${formatVotingAmount(votingWeight)}）`
     : `本户无财产担保债权表决权金额 ${formatVotingAmount(votingWeight)} 元`;
   const shareText = threshold === "reorganization_grouped"
     ? groupedShares.length ? `本户有效表决权份额：${groupedShares.join("；")}` : "本户未登记有效分组表决权份额"
     : weightText;
   return `${modeLabel}。${shareText}。`;
+}
+
+function mergeCaseClaimWeights(records: readonly RosterCaseClaimRecord[] | undefined) {
+  const byRosterId = new Map<string, CaseUnsecuredVotingWeight>();
+  const byIdentity = new Map<string, CaseUnsecuredVotingWeight>();
+  if (!records?.length) return { byRosterId, byIdentity };
+
+  const mergeInto = (target: Map<string, CaseUnsecuredVotingWeight>, key: string, next: CaseUnsecuredVotingWeight) => {
+    const existing = target.get(key);
+    if (!existing) {
+      target.set(key, { ...next });
+      return;
+    }
+    const approved = existing.approved || next.approved;
+    const unsecuredWeight = existing.unsecuredWeight + next.unsecuredWeight;
+    const hasSecuredClaim = existing.hasSecuredClaim || next.hasSecuredClaim;
+    target.set(key, {
+      approved,
+      unsecuredWeight,
+      usedTemporaryWeight: existing.usedTemporaryWeight || next.usedTemporaryWeight,
+      hasSecuredClaim,
+      securedOnly: approved && hasSecuredClaim && unsecuredWeight === 0n,
+    });
+  };
+
+  for (const record of records) {
+    const computed = computeCaseUnsecuredVotingWeight(record);
+    const rosterId = record.roster_id ? String(record.roster_id) : "";
+    if (rosterId) mergeInto(byRosterId, rosterId, computed);
+    const identity = normalizeIdentityKey(record.identity_code);
+    if (identity) mergeInto(byIdentity, identity, computed);
+  }
+  return { byRosterId, byIdentity };
 }
 
 export function buildRosterMeetingVoting(
@@ -136,30 +317,63 @@ export function buildRosterMeetingVoting(
     pass.status === "active" && pass.opened_at && pass.lease_state !== "kicked" && pass.lease_state !== "waiting"
       ? [pass.row_id] : [],
   ));
-  const weights = new Map<string, bigint>();
-  if (!source.hasWeightField) {
-    for (const subject of attended) weights.set(subject, 10_000n);
-  }
   for (const poll of polls) {
     for (const ballot of poll.ballots) {
       attended.add(ballot.subject);
-      if (!source.hasWeightField) {
-        const weight = scaledVotingAmount(ballot.weight);
-        if (weight > (weights.get(ballot.subject) ?? 0n)) weights.set(ballot.subject, weight);
-      }
     }
   }
 
+  const caseClaimIndex = mergeCaseClaimWeights(source.caseClaims);
+  const weights = new Map<string, bigint>();
   const groupsBySubject = new Map<string, ReorgVotingShares>();
+  let matchedCaseApproved = 0;
+  let temporaryWeightCount = 0;
+  let securedOnlyCount = 0;
+  let unapprovedCount = 0;
+
   for (const row of source.rows) {
     const subject = String(row.id);
-    if (source.hasWeightField) weights.set(subject, scaledVotingAmount(row.voting_weight));
-    if (row.employee_only) weights.set(subject, 0n);
+    const identityKey = normalizeIdentityKey(row.identity_code)
+      || normalizeIdentityKey(row.identity_number)
+      || normalizeIdentityKey(row.check_value);
+    const caseClaim = caseClaimIndex.byRosterId.get(subject)
+      ?? (identityKey ? caseClaimIndex.byIdentity.get(identityKey) : undefined);
+
+    if (caseClaim) {
+      if (caseClaim.approved) {
+        matchedCaseApproved++;
+        if (caseClaim.usedTemporaryWeight) temporaryWeightCount++;
+        if (caseClaim.securedOnly) securedOnlyCount++;
+        weights.set(subject, row.employee_only ? 0n : caseClaim.unsecuredWeight);
+      } else {
+        unapprovedCount++;
+        weights.set(subject, 0n);
+      }
+    } else if (source.hasWeightField) {
+      const hasExplicitWeight = row.voting_weight !== undefined && row.voting_weight !== null && row.voting_weight !== "";
+      if (!hasExplicitWeight && !row.employee_only) unapprovedCount++;
+      weights.set(subject, row.employee_only ? 0n : scaledVotingAmount(row.voting_weight));
+    } else {
+      if (!row.employee_only) unapprovedCount++;
+      weights.set(subject, 0n);
+    }
     if (threshold === "reorganization_grouped") groupsBySubject.set(subject, parseReorgGroupSummary(row.reorg_group_summary));
   }
+
+  const weightBasis: VotingWeightBasisKind = settings.totalUnsecuredWeight !== undefined
+    ? "manual_override"
+    : matchedCaseApproved > 0
+      ? (temporaryWeightCount > 0 ? "case_approved_with_temporary" : "case_approved")
+      : source.hasWeightField
+        ? "roster_column"
+        : "unapproved_statutory";
+  const weightBasisLabel = VOTING_WEIGHT_BASIS_LABELS[weightBasis];
+
   const defaultUnsecured = calculateUnsecuredVotingBasis(weights, attended);
+  const eligibleTotalCount = [...weights.values()].filter((weight) => weight > 0n).length;
   const totalAttendees = resolveBasisOverride(settings.totalAttendees, defaultUnsecured.totalAttendees, true);
   const totalUnsecuredWeight = resolveBasisOverride(settings.totalUnsecuredWeight, defaultUnsecured.totalUnsecuredWeight);
+  const absentEligibleCount = Math.max(0, eligibleTotalCount - totalAttendees);
   const defaultGroups: ReorgVotingBases = {};
   const groupBases: ReorgVotingBases = {};
   if (threshold === "reorganization_grouped") {
@@ -226,10 +440,11 @@ export function buildRosterMeetingVoting(
     }
 
     const byOption = new Map<string, { count: number; weight: bigint }>();
+    const votedEligibleSubjects = new Set<string>();
     for (const ballot of finalBallots) {
-      const weight = weights.get(ballot.subject) === 0n || source.hasWeightField ? weights.get(ballot.subject) ?? 0n
-        : scaledVotingAmount(ballot.weight);
+      const weight = weights.get(ballot.subject) ?? 0n;
       if (weight <= 0n) continue;
+      votedEligibleSubjects.add(ballot.subject);
       const tally = byOption.get(ballot.option) ?? { count: 0, weight: 0n };
       tally.count++;
       tally.weight += weight;
@@ -240,16 +455,51 @@ export function buildRosterMeetingVoting(
       return { key, label, count: option?.count ?? 0, weight: fixed4ToNumber(option?.weight ?? 0n) };
     });
     const approve = results.find(({ key }) => key === approveKey);
+    const abstainKey = detectAbstainOptionKey(poll.results);
+    const abstain = abstainKey ? results.find(({ key }) => key === abstainKey) : undefined;
+    let unvotedAttendeeCount = 0;
+    let unvotedAttendeeWeightScaled = 0n;
+    for (const subject of attended) {
+      const weight = weights.get(subject) ?? 0n;
+      if (weight <= 0n || votedEligibleSubjects.has(subject)) continue;
+      unvotedAttendeeCount++;
+      unvotedAttendeeWeightScaled += weight;
+    }
     evaluations.set(poll.id, {
       title: poll.title, threshold, approveKey, approveOptionLabel, results,
       evaluation: evaluateBankruptcyArticle64({
-        threshold, approveCount: approve?.count ?? 0, approveWeight: approve?.weight ?? 0,
-        totalAttendees, totalUnsecuredWeight,
+        threshold,
+        approveCount: approve?.count ?? 0,
+        approveWeight: approve?.weight ?? 0,
+        totalAttendees,
+        totalUnsecuredWeight,
+        weightBasis,
+        abstainCount: abstain?.count ?? 0,
+        abstainWeight: abstain?.weight ?? 0,
+        unvotedAttendeeCount,
+        unvotedAttendeeWeight: fixed4ToNumber(unvotedAttendeeWeightScaled),
+        securedOnlyCount,
+        unapprovedCount,
       }),
     });
   }
 
-  return { threshold, totalAttendees, totalUnsecuredWeight, defaultUnsecured, defaultGroups, groupsBySubject, evaluations };
+  return {
+    threshold,
+    totalAttendees,
+    totalUnsecuredWeight,
+    eligibleTotalCount,
+    absentEligibleCount,
+    weightBasis,
+    weightBasisLabel,
+    securedOnlyCount,
+    unapprovedCount,
+    temporaryWeightCount,
+    defaultUnsecured,
+    defaultGroups,
+    groupsBySubject,
+    evaluations,
+  };
 }
 
 export type RosterMeetingVoting = ReturnType<typeof buildRosterMeetingVoting>;

@@ -173,6 +173,7 @@
       scheduledAt: meeting.scheduled_at,
       totalAttendees: voting.totalAttendees,
       totalUnsecuredWeight: voting.totalUnsecuredWeight,
+      weightBasis: voting.weightBasis,
       polls: [...voting.evaluations.values()],
     });
     resolutionDialogOpen = true;
@@ -185,7 +186,7 @@
     votingSourceLoading = !!table;
     if (!table) return;
     try {
-      const source = await readRosterVotingSource(getSurreal(), table, field, grouped);
+      const source = await readRosterVotingSource(getSurreal(), table, field, grouped, meeting.check_field);
       if (!disposed && requested === votingSourceRequest) votingSource = source;
     } catch {
       if (!disposed && requested === votingSourceRequest) votingSourceError = copy.votingBasisFailed;
@@ -552,12 +553,14 @@
         </label>
       </div>
       <p class="hint">
-        {#if rosterWeightField}
-          {copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}
-        {:else}
-          {copy.unweightedAttendance}
+        <strong>{copy.weightBasisLabel}</strong>{voting.weightBasisLabel}
+        {#if voting.weightBasis === "roster_column" && rosterWeightField}
+          （{copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}）
+        {:else if voting.weightBasis === "unapproved_statutory"}
+          —— {copy.unweightedAttendance}
         {/if}
       </p>
+      <p class="hint">{copy.absentAbstainRule}</p>
     {/if}
     {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
@@ -621,6 +624,23 @@
         </label>
         {#if !votingSourceLoading}<span class="hint">{tallyText(grouped, evaluation, $meetingCatalog.language, votingCopy)}</span>{/if}
       </div>
+      {#if !votingSourceLoading && evaluation}
+        <div class="hint">
+          <p>{evaluation.countConditionText}</p>
+          <p>{evaluation.weightConditionText}</p>
+          {#if evaluation.abstainCount > 0 || evaluation.unvotedAttendeeCount > 0}
+            <p>
+              {#if evaluation.abstainCount > 0}
+                {copy.abstainSummary(evaluation.abstainCount, formatVotingAmount(evaluation.abstainWeight))}
+              {/if}
+              {#if evaluation.abstainCount > 0 && evaluation.unvotedAttendeeCount > 0}；{/if}
+              {#if evaluation.unvotedAttendeeCount > 0}
+                {copy.unvotedSummary(evaluation.unvotedAttendeeCount, formatVotingAmount(evaluation.unvotedAttendeeWeight))}
+              {/if}
+            </p>
+          {/if}
+        </div>
+      {/if}
       {#if assessment.threshold === "reorganization_grouped"}
         {@const offline = assessment.employeeOfflineBallot}
         <section class="offline-ballot" aria-label={copy.offlineRecord}>

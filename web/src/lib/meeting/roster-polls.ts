@@ -3,6 +3,7 @@ import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import {
   MAX_VOTING_ROSTER, ROSTER_REORG_SUMMARY_FIELD, rosterVotingSettingsSchema,
+  type CaseClaimDecisionInput, type CaseClaimItemInput, type RosterCaseClaimRecord,
   type RosterVotingRow, type RosterVotingSettings, type RosterVotingSource,
 } from "@surreal-ck/shared/roster-meeting-voting";
 import { toRecordId } from "../record-id";
@@ -22,25 +23,79 @@ export type RosterPollResult = RosterPollInput & {
   ballots: RosterBallotDetail[];
 };
 
+type CaseSubmissionRow = {
+  id: unknown;
+  roster_id?: unknown;
+  identity_code?: unknown;
+  claim_items?: readonly CaseClaimItemInput[] | null;
+};
+
+type CaseDecisionRow = CaseClaimDecisionInput & {
+  submission_id: unknown;
+  version?: number | null;
+};
+
+async function readCaseClaims(conn: Pick<SurrealConn, "query">): Promise<RosterCaseClaimRecord[]> {
+  try {
+    const [submissions, decisions] = await Promise.all([
+      conn.query<CaseSubmissionRow>(
+        "SELECT id, roster_id, identity_code, claim_items FROM claim_submission WHERE status != 'draft'; /* redact */",
+      ),
+      conn.query<CaseDecisionRow>(
+        `SELECT submission_id, version, confirmed_principal, confirmed_interest, confirmed_penalty,
+          temporary_voting_weight, item_decisions FROM claim_decision; /* redact */`,
+      ),
+    ]);
+    if (!submissions.length) return [];
+    const latestBySubmission = new Map<string, CaseDecisionRow>();
+    for (const decision of decisions) {
+      const key = String(decision.submission_id);
+      const current = latestBySubmission.get(key);
+      if (!current || (decision.version ?? 0) >= (current.version ?? 0)) {
+        latestBySubmission.set(key, decision);
+      }
+    }
+    return submissions.map((submission) => ({
+      roster_id: submission.roster_id,
+      identity_code: submission.identity_code,
+      claim_items: submission.claim_items,
+      decision: latestBySubmission.get(String(submission.id)) ?? null,
+    }));
+  } catch {
+    // 非破产案件工作区或无债权表权限时回落为空，由名册列或法定待核定口径处理。
+    return [];
+  }
+}
+
 export async function readRosterVotingSource(
   conn: Pick<SurrealConn, "query">,
   table: string,
   weightField: string | undefined,
   grouped: boolean,
+  checkField?: string,
 ): Promise<RosterVotingSource> {
-  const [rows, [employeeTotalAmount]] = await Promise.all([
+  const [rows, [employeeTotalAmount], caseClaims] = await Promise.all([
     conn.query<RosterVotingRow>(`
       SELECT id, IF $weight != NONE { $this[$weight] } AS voting_weight,
         IF $grouped { $this[$summary] } AS reorg_group_summary,
-        ($table = "creditor_roster" AND employee_claim_id != NONE) AS employee_only
+        ($table = "creditor_roster" AND employee_claim_id != NONE) AS employee_only,
+        identity_code, identity_number,
+        IF $checkField != NONE { $this[$checkField] } AS check_value
       FROM type::table($table) ORDER BY id LIMIT $limit;
-    `, { table, weight: weightField, grouped, summary: ROSTER_REORG_SUMMARY_FIELD, limit: MAX_VOTING_ROSTER + 1 }),
+    `, {
+      table, weight: weightField, grouped, summary: ROSTER_REORG_SUMMARY_FIELD,
+      checkField: checkField || undefined, limit: MAX_VOTING_ROSTER + 1,
+    }),
     grouped
       ? conn.query("SELECT VALUE math::sum(total_amount) FROM employee_claim WHERE publicity_status != 'draft' GROUP ALL;")
       : [],
+    readCaseClaims(conn),
   ]);
   if (rows.length > MAX_VOTING_ROSTER) throw new Error(meetingZh.rosterMeetingRecords.voterLimit);
-  return { rows, hasWeightField: !!weightField, employeeTotalAmount };
+  return {
+    rows, hasWeightField: !!weightField, employeeTotalAmount,
+    ...(caseClaims.length ? { caseClaims } : {}),
+  };
 }
 
 export async function writeRosterVotingSettings(
