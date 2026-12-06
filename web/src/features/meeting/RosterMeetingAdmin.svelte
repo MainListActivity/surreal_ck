@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meetingCatalog } from "../../lib/i18n/meeting";
+  import { meetingCatalog, rosterIdentityHintText } from "../../lib/i18n/meeting";
   import type { RosterMeetingCommand } from "@surreal-ck/shared";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { onMount } from "svelte";
@@ -13,6 +13,7 @@
   import RosterMeetingRecords from "./RosterMeetingRecords.svelte";
 
   const copy = $derived($meetingCatalog.messages.rosterMeetingAdmin);
+  const exportCopy = $derived($meetingCatalog.messages.rosterExports);
 
   let { slug, onhost, onend, onback }: {
     slug: string; onhost: (room: string, title: string) => void; onend: (room: string | undefined) => void; onback: () => void;
@@ -449,7 +450,7 @@
             {@const hint = passHintsById.get(participant.pass)}
             <li>
               <span>{participant.name}
-                {#if hint}<span class="identity-badge">{hint}</span>{/if}
+                {#if hint}<span class="identity-badge">{rosterIdentityHintText(hint, exportCopy)}</span>{/if}
                 · {participant.raisedAt !== undefined
                 ? copy.raisedAt(new Date(participant.raisedAt).toLocaleTimeString()) : participant.speaking ? copy.canSpeak : copy.listenOnly}</span>
               <button disabled={busy} onclick={() => void moderate(current, {
@@ -488,7 +489,7 @@
         <span>{copy.pageNumber(page + 1)}</span>
         <button disabled={busy || !more} onclick={() => void run(() => readRows(current, page + 1))}>{copy.next}</button>
         <button disabled={busy || !rowIds.length} onclick={() => void run(async () => {
-          download(await api.issue(current.id, rowIds)); rowIds = []; nudgeLiveState();
+          download(await api.issue(current.id, rowIds, $meetingCatalog.language)); rowIds = []; nudgeLiveState();
         })}>{copy.issueAndDownload(rowIds.length)}</button>
       </div>
     {/if}
@@ -500,7 +501,7 @@
         {#each waiting as item (item.id)}
           <li>
             <span>{item.name}</span>
-            {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
+            {#if item.identityHint}<span class="identity-badge">{rosterIdentityHintText(item.identityHint, exportCopy)}</span>{/if}
             <button class="primary" disabled={busy || moderation?.locked} onclick={() => void run(() => decide(current, item, "admit"))}>{copy.admit}</button>
             <button disabled={busy} onclick={() => void run(() => decide(current, item, "reject"))}>{copy.reject}</button>
           </li>
@@ -596,7 +597,7 @@
         {@const lockedUntil = item.locked_until}
         <li>
           <span>{rows.find(({ id }) => id === item.row_id)?.name || item.row_id}
-            {#if item.identityHint}<span class="identity-badge">{item.identityHint}</span>{/if}
+            {#if item.identityHint}<span class="identity-badge">{rosterIdentityHintText(item.identityHint, exportCopy)}</span>{/if}
             · {passStatus(item, current)}
             · {item.opened_at ? copy.verifiedAt(new Date(item.opened_at).toLocaleString()) : copy.notVerified}</span>
           {#if item.failure_count > 0}<span>{copy.failedVerification(item.failure_count)}</span>{/if}
@@ -605,7 +606,7 @@
           {/if}
           {#if item.status === "active" && current.status === "open"}
             <button disabled={busy} onclick={() => void run(async () => {
-              download(await api.reissue(current.id, item.row_id)); nudgeLiveState();
+              download(await api.reissue(current.id, item.row_id, $meetingCatalog.language)); nudgeLiveState();
             })}>{copy.reissue}</button>
             <button disabled={busy} onclick={() => void run(() => revokePass(current, item.id))}>{copy.revoke}</button>
             {#if item.lease_state === "admitted"}

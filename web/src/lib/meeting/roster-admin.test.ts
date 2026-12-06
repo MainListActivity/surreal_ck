@@ -20,6 +20,10 @@ test("管理员客户端使用访问令牌并安全编码路径，CSV 不作为 
   expect(requests[2]?.path).toBe("/api/workspaces/fixture/roster-meetings/roster_meeting%3Aa/passes/reissue");
   expect(requests[1]?.options?.credentials).toBe("omit");
   expect(new Headers(requests[1]?.options?.headers).get("Authorization")).toBe("Bearer fixture-token");
+  expect(new Headers(requests[1]?.options?.headers).get("Accept-Language")).toBe("zh");
+  await api.reissue("roster_meeting:a", "ent_fixture:b", "en");
+  expect(new Headers(requests[3]?.options?.headers).get("Accept-Language")).toBe("en");
+  expect(requests[3]?.options?.credentials).toBe("omit");
   await expect(createRosterAdminApi("fixture", async () => null).list()).rejects.toMatchObject({ status: 401 });
 });
 

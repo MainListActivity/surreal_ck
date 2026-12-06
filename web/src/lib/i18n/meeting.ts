@@ -1,7 +1,8 @@
 import { formatVoterStandingZh } from "@surreal-ck/shared/roster-meeting-voting";
-import { SECURED_ONLY_INELIGIBLE_REASON, type Article64Evaluation, type ReorganizationGroupedEvaluation, type ResolutionThresholdKind } from "@surreal-ck/shared/roster-polls";
+import { SECURED_ONLY_INELIGIBLE_REASON, type Article64Evaluation, type ReorganizationGroupedSummary, type ResolutionThresholdKind } from "@surreal-ck/shared/roster-polls";
 import { RosterRequestError, rosterCheckLabel, rosterErrorText, type MeetingVoterStanding } from "../meeting/roster";
 import { messageScope, type Locale } from "./locale";
+import { groupedTallyText } from "./meeting-tally";
 import { meetingZh, type MeetingMessages } from "./meeting.zh";
 
 export const meetingCatalog = messageScope(
@@ -55,6 +56,11 @@ export function ballotChoiceText(choice: string, reason: string | undefined, cop
   return reason ? copy.annotatedChoice(choice, ballotIneligibleReasonText(reason, copy)) : choice;
 }
 
+export function rosterIdentityHintText(hint: string, copy: MeetingMessages["rosterExports"]): string {
+  const prefix = meetingZh.rosterExports.identitySuffix;
+  return hint.startsWith(prefix) ? copy.identitySuffix + hint.slice(prefix.length) : hint;
+}
+
 export function voterStandingText(standing: MeetingVoterStanding, language: Locale, copy: MeetingMessages["voting"]): string {
   const historical = "modeLabel" in standing;
   if (language === "zh") return historical ? standing.summaryText : formatVoterStandingZh(standing);
@@ -78,21 +84,13 @@ export function voterStandingText(standing: MeetingVoterStanding, language: Loca
 }
 
 export function tallyText(
-  grouped: ReorganizationGroupedEvaluation | undefined,
+  grouped: ReorganizationGroupedSummary | undefined,
   evaluation: Article64Evaluation | undefined,
   language: Locale,
   copy: MeetingMessages["voting"],
 ): string | undefined {
   if (language === "zh") return grouped?.summaryText ?? evaluation?.summaryText;
-  if (grouped) {
-    switch (grouped.status) {
-      case "basis_insufficient": return copy.groupedBasis;
-      case "all_passed": return copy.allPassed;
-      case "all_failed": return copy.allFailed;
-      case "partial_failed": return copy.partialFailed(grouped.groups
-        .filter(group => group.status === "failed").map(group => copy.groups[group.key]).join(", "));
-    }
-  }
+  if (grouped) return groupedTallyText(grouped, copy);
   if (!evaluation) return undefined;
   return evaluation.basisInsufficient ? copy.basis
     : copy.tally(evaluation.countPercentText, evaluation.weightPercentText, evaluation.requiredWeightLabel);

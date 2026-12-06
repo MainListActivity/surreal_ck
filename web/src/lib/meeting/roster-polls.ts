@@ -1,4 +1,4 @@
-import { ballotChoiceText } from "../i18n/meeting";
+import { ballotChoiceText, rosterIdentityHintText } from "../i18n/meeting";
 import { meetingZh } from "../i18n/meeting.zh";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
@@ -126,7 +126,7 @@ export function buildRosterStatementsCsv(statements: readonly RosterStatement[],
     lines.push([
       kindLabel,
       item.attendee_name,
-      item.identity_hint,
+      item.identity_hint && rosterIdentityHintText(item.identity_hint, copy),
       item.content,
       formatBeijingTime(item.created_at),
     ].map(claimCsvCell).join(","));

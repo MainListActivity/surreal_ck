@@ -17,6 +17,12 @@ export function settingsRoleLabel(role: string | undefined, messages: SettingsMe
   return role || messages.roles.unknown;
 }
 
+export function settingsStageLabel(stage: string, messages: SettingsMessages): string {
+  return stage === "incomplete" || stage === "activated" || stage === "failed"
+    ? messages.workspace.stages[stage]
+    : messages.workspace.stages.unknown;
+}
+
 export function settingsCheckoutError(status: number, body: unknown, messages: SettingsMessages): string {
   const error = body && typeof body === "object" && "error" in body ? body.error : null;
   if (!error || typeof error !== "object") return messages.workspace.checkoutUnavailable;

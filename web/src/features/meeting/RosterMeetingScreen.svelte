@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meetingCatalog, meetingFeedback, rosterFieldText, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
+  import { meetingCatalog, meetingFeedback, rosterFieldText, rosterIdentityHintText, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
@@ -45,7 +45,8 @@
   const browserBlocked = $derived(support.kind === "in-app" || !supportEnv.isSecureContext || !supportEnv.hasPeerConnection);
   const mobile = window.matchMedia("(pointer: coarse)").matches;
   let session = $state<RosterSession>();
-  const attendeeLabel = $derived([session?.name, session?.identityHint].filter(Boolean).join(" · "));
+  const attendeeLabel = $derived([session?.name, session?.identityHint
+    ? rosterIdentityHintText(session.identityHint, $meetingCatalog.messages.rosterExports) : undefined].filter(Boolean).join(" · "));
   let restoring = $state(!!initialMeetingId);
   let checkingPass = $state(!!pass && !initialMeetingId);
   let passStatus = $state<RosterPassStatus>();

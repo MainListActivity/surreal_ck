@@ -1,5 +1,6 @@
 import type { MeetingSfuRoom, RosterMeetingCommand, RosterMeetingModeration } from "@surreal-ck/shared";
 import { refresh } from "../auth";
+import type { Locale } from "../i18n/locale";
 import { RosterRequestError, rosterRequest, type RosterStatement } from "./roster";
 import type { RosterArchiveConfig, RosterArchiveSheets } from "./roster-archive";
 import type { RosterPollInput, RosterPollResult } from "./roster-polls";
@@ -30,17 +31,17 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
   const base = `/api/workspaces/${encodeURIComponent(slug)}/roster-meetings`;
   const meetingPath = (id: string) => `/${encodeURIComponent(id)}`;
   const passPath = (meeting: string, id: string) => `${meetingPath(meeting)}/passes/${encodeURIComponent(id)}`;
-  async function request(path: string, method?: "POST" | "PUT" | "DELETE", body?: unknown, streaming?: boolean, signal?: AbortSignal) {
+  async function request(path: string, method?: "POST" | "PUT" | "DELETE", body?: unknown, streaming?: boolean, signal?: AbortSignal, language?: Locale) {
     const token = await getToken();
     if (!token) throw new RosterRequestError(401, "请重新登录后再管理名册会议");
-    return rosterRequest(base + path, { token, method, body, fetcher, streaming, signal });
+    return rosterRequest(base + path, { token, method, body, fetcher, streaming, signal, language });
   }
   async function json<T>(path: string, method?: "POST", body?: unknown, signal?: AbortSignal) {
     return (await request(path, method, body, undefined, signal)).json() as Promise<T>;
   }
-  async function invitationsCsv(path: string, body: { row_ids: string[] } | { row_id: string }): Promise<Blob> {
+  async function invitationsCsv(path: string, body: { row_ids: string[] } | { row_id: string }, language: Locale): Promise<Blob> {
     // 直接保留服务端生成的 CSV、身份尾号与 UTF-8 BOM。
-    return (await request(path, "POST", body)).blob();
+    return (await request(path, "POST", body, undefined, undefined, language)).blob();
   }
   async function moderation(id: string, command?: RosterMeetingCommand) {
     try {
@@ -59,8 +60,8 @@ export function createRosterAdminApi(slug: string, getToken: () => Promise<strin
       `${meetingPath(id)}/stream-token`, "POST", undefined, signal,
     ),
     passes: async (id: string) => (await json<{ passes: RosterPass[] }>(`${meetingPath(id)}/passes`)).passes,
-    issue: (id: string, row_ids: string[]) => invitationsCsv(`${meetingPath(id)}/passes`, { row_ids }),
-    reissue: (id: string, row_id: string) => invitationsCsv(`${meetingPath(id)}/passes/reissue`, { row_id }),
+    issue: (id: string, row_ids: string[], language: Locale = "zh") => invitationsCsv(`${meetingPath(id)}/passes`, { row_ids }, language),
+    reissue: (id: string, row_id: string, language: Locale = "zh") => invitationsCsv(`${meetingPath(id)}/passes/reissue`, { row_id }, language),
     revoke: (id: string, pass: string) => request(passPath(id, pass), "DELETE"),
     start: (id: string) => json<MeetingSfuRoom>(`${meetingPath(id)}/start`, "POST"),
     end: (id: string) => request(`${meetingPath(id)}/end`, "POST"),

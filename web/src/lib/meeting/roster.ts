@@ -182,6 +182,7 @@ export function rosterErrorText(error: unknown, fallback: string): string {
 export async function rosterRequest(path: string, options: {
   method?: "GET" | "POST" | "PUT" | "DELETE"; body?: unknown; token?: string; fetcher?: typeof fetch;
   credentials?: RequestCredentials; streaming?: boolean; meetingId?: string; slot?: string; signal?: AbortSignal;
+  language?: "zh" | "en";
 } = {}): Promise<Response> {
   options.signal?.throwIfAborted();
   const { method = "GET", body, token, fetcher = fetch, credentials = "same-origin", meetingId, slot } = options;
@@ -192,6 +193,7 @@ export async function rosterRequest(path: string, options: {
     method, credentials: token ? "omit" : credentials, cache: "no-store",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(options.language ? { "Accept-Language": options.language } : {}),
       ...(meetingId ? { "X-Roster-Meeting": encodeURIComponent(meetingId) } : {}),
       ...(slot ? { "X-Roster-Pass-Slot": slot } : {}),
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
