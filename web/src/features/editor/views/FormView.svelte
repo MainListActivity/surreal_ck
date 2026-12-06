@@ -162,13 +162,13 @@
   function copyAppLink() {
     const link = `surrealck://forms/${editorStore.activeSheetId ?? ""}`;
     void navigator.clipboard?.writeText(link);
-    editorUi.clipboardStatus = copy.appLinkCopied(link);
+    editorUi.clipboardStatus = { code: "appLinkCopied", link };
   }
 
   function copyWebLink() {
     const link = `${location.origin}/forms/${editorStore.activeSheetId ?? ""}`;
     void navigator.clipboard?.writeText(link);
-    editorUi.clipboardStatus = copy.browserLinkCopied(link);
+    editorUi.clipboardStatus = { code: "browserLinkCopied", link };
   }
 </script>
 

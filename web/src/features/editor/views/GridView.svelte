@@ -403,20 +403,20 @@
       const detail = (event as CustomEvent<{ parsed?: unknown[][] }>).detail;
       const parsed = detail?.parsed;
       if (parsed?.length) {
-        editorUi.clipboardStatus = copy.pasteDetected(parsed.length, parsed[0]?.length ?? 0);
+        editorUi.clipboardStatus = { code: "pasteDetected", rows: parsed.length, columns: parsed[0]?.length ?? 0 };
       }
     };
 
     const afterPaste = async () => {
       if (!canWriteEntityData) {
-        editorUi.clipboardStatus = copy.pasteReadOnly;
+        editorUi.clipboardStatus = { code: "pasteReadOnly" };
         return;
       }
-      editorUi.clipboardStatus = copy.pasteSaving;
+      editorUi.clipboardStatus = { code: "pasteSaving" };
       const next = await grid.getSource?.();
       if (next?.length) {
         const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
-        editorUi.clipboardStatus = ok ? copy.saved : copy.pasteSaveFailed(editorStore.saveError ?? copy.saveFailed);
+        editorUi.clipboardStatus = ok ? { code: "saved" } : { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
     };
 
@@ -518,7 +518,7 @@
     if (next?.length) {
       const ok = await runEditorMutation(() => tableView.actions.saveFromSource(next.filter((r) => !r._isGroup)));
       if (!ok && editorStore.saveError) {
-        editorUi.clipboardStatus = copy.pasteSaveFailed(editorStore.saveError ?? copy.saveFailed);
+        editorUi.clipboardStatus = { code: "pasteSaveFailed", detail: editorStore.saveError };
       }
     }
   }

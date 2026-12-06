@@ -189,7 +189,7 @@ describe("AI 抽屉会话", () => {
 
     const sending = h.session.sendMessage("打开工作簿 X", context());
 
-    expect(h.session.snapshot().progressHint).toBe("路由中…");
+    expect(h.session.snapshot().progressHint).toEqual({ kind: "routing" });
     expect(h.session.snapshot().sending).toBe(true);
     expect(h.session.snapshot().messages.map((m) => [m.role, m.content])).toEqual([
       ["user", "打开工作簿 X"],
@@ -248,7 +248,7 @@ describe("AI 抽屉会话", () => {
 
     h.emit({ kind: "ping", runId: "run-1" });
     expect(h.session.snapshot().sending).toBe(true);
-    expect(h.session.snapshot().progressHint).toBe("路由中…");
+    expect(h.session.snapshot().progressHint).toEqual({ kind: "routing" });
 
     h.timeout();
 
@@ -363,7 +363,7 @@ describe("AI 抽屉会话", () => {
     expect(h.resumes).toEqual([
       { runId: "run-1", decision: { kind: "candidate-chosen", candidateId: "workbook:beta" } },
     ]);
-    expect(h.session.snapshot().progressHint).toBe("路由中…");
+    expect(h.session.snapshot().progressHint).toEqual({ kind: "routing" });
     expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(true);
     expect(h.handles).toHaveLength(2);
 
@@ -593,7 +593,7 @@ describe("AI 抽屉会话", () => {
         dismissed: false,
       },
     ]);
-    expect(state.messages[1]?.content).toContain("人工检索");
+    expect(state.messages[1]?.replyParts).toEqual([{ code: "manualResearchNeeded" }]);
   });
 
   test("finishResearch：用全部已保存资源 id resume；成功才 dismiss 检索卡", async () => {
@@ -702,7 +702,9 @@ describe("候选卡收口与重新提问", () => {
 
     const state = h.session.snapshot();
     expect(state.pendingIntents).toEqual([]);
-    expect(state.messages.at(-1)?.content).toStartWith("没有找到");
+    expect(state.messages.at(-1)?.replyParts).toEqual([
+      { code: kind === "ambiguous-candidates" ? "noMatch" : "noResources" },
+    ]);
     expect(state.activeRun).toBeNull();
     expect(state.progressHint).toBeNull();
     expect(state.sending).toBe(false);

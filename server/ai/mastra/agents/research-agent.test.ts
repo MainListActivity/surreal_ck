@@ -133,7 +133,7 @@ describe("legal research executor", () => {
       return "合同成立 [1]";
     } });
     const out = await run(executor, async () => window);
-    expect(out.text).toContain("重新开始授权研究");
+    expect(out.suspend?.kind).toBe("authorization_changed");
     expect(out.text).not.toContain("CANARY-AUTHORIZED");
     expect(out.citations).toBeUndefined();
   });
@@ -172,9 +172,9 @@ describe("legal research executor", () => {
     expect(prompts[0]).not.toContain("CANARY-DENIED");
 
     // 回答文本：来源事实 / 用户材料 / 模型分析 三段区分；授权外内容不出现。
-    expect(out.text).toContain("【来源事实】");
-    expect(out.text).toContain("【用户材料】");
-    expect(out.text).toContain("【模型分析】");
+    expect(out.replyParts).toContainEqual({ code: "sourceFacts" });
+    expect(out.replyParts).toContainEqual({ code: "workspaceMaterials" });
+    expect(out.replyParts).toContainEqual({ code: "modelAnalysis" });
     expect(out.text).toContain("CANARY-AUTHORIZED");
     expect(out.text).not.toContain("CANARY-DENIED");
 
@@ -201,8 +201,8 @@ describe("legal research executor", () => {
     expect(prompts[0]).toContain("[1]");
     expect(out.citations).toHaveLength(1);
     expect(out.citations![0]!.index).toBe(1);
-    expect(out.text).toContain("引用 [9] 未通过核验（句柄未登记），已从引用中移除。");
-    expect(out.text).toContain("【覆盖说明】");
+    expect(out.replyParts).toContainEqual({ code: "forged", handle: 9 });
+    expect(out.replyParts).toContainEqual({ code: "coverageDetails" });
     expect(out.text).not.toContain("伪造 [9]");
   });
 
@@ -213,7 +213,7 @@ describe("legal research executor", () => {
     window.session = { query: async () => { throw new Error("internal-secret"); } } as unknown as Pick<Surreal, "query">;
     const out = await run(executor, async () => window);
     expect(prompts[0]).toContain("unavailable");
-    expect(out.text).toContain("partial");
+    expect(out.replyParts).toContainEqual({ code: "corpusUnavailable" });
     expect(out.text).not.toContain("internal-secret");
 
     closeCount = 0;
@@ -234,8 +234,8 @@ describe("legal research executor", () => {
     const out = await run(executor, () => Promise.resolve({ kind: "unavailable", reason: "entitlement_absent" }));
     expect(prompts[0]).toContain("平台语料当前不可用（unavailable）");
     expect(prompts[0]).not.toContain("CANARY-AUTHORIZED");
-    expect(out.text).toContain("【覆盖说明】");
-    expect(out.text).toContain("仅基于工作区私有资料（partial）");
+    expect(out.replyParts).toContainEqual({ code: "coverageDetails" });
+    expect(out.replyParts).toContainEqual({ code: "corpusUnavailable" });
     expect(out.text).toContain("CANARY-PRIVATE");
     expect(out.citations).toHaveLength(1);
     expect(out.citations![0]!.platformContent).toBeUndefined();
@@ -245,7 +245,7 @@ describe("legal research executor", () => {
     const { executor, prompts } = executorWith({ search: hitResponse() });
     const out = await run(executor);
     expect(prompts[0]).toContain("平台语料当前不可用（unavailable）");
-    expect(out.text).toContain("partial");
+    expect(out.replyParts).toContainEqual({ code: "corpusUnavailable" });
     expect(out.citations).toHaveLength(1);
   });
 
@@ -256,7 +256,7 @@ describe("legal research executor", () => {
     });
     const out = await run(executor, () => Promise.reject(new Error("window open failed")));
     expect(prompts[0]).toContain("平台语料当前不可用（unavailable）");
-    expect(out.text).toContain("partial");
+    expect(out.replyParts).toContainEqual({ code: "corpusUnavailable" });
   });
 
   test("双语料皆空：只说明缺口，不调用模型", async () => {
@@ -271,8 +271,8 @@ describe("legal research executor", () => {
     });
     const out = await run(executor, () => Promise.resolve({ kind: "empty" }));
     expect(modelCalls).toHaveLength(0);
-    expect(out.text).toContain("未登记到任何可用证据；本回答不构成有来源的结论");
-    expect(out.text).toContain("平台语料当前没有可授权集合");
+    expect(out.replyParts).toContainEqual({ code: "noEvidence" });
+    expect(out.replyParts).toContainEqual({ code: "corpusEmpty" });
     expect(out.citations).toBeUndefined();
   });
 
@@ -295,7 +295,7 @@ describe("legal research executor", () => {
       },
     });
     const out = await run(executor, () => Promise.resolve(readyWindow()));
-    expect(out.text).toContain("模型分析暂不可用");
+    expect(out.replyParts).toContainEqual({ code: "analysisUnavailable" });
     expect(out.citations).toHaveLength(1);
     expect(out.citations?.[0]?.index).toBe(1);
     expect(out.text).toContain("CANARY-AUTHORIZED");

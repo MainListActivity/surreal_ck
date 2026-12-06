@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  assembleResearchAnswerText,
+  assembleResearchAnswer,
   buildResearchPrompt,
   createEvidenceRegistry,
   citationDTO,
@@ -177,53 +177,47 @@ describe("validateResearchAnswer", () => {
   });
 });
 
-describe("assembleResearchAnswerText", () => {
+describe("assembleResearchAnswer", () => {
   test("区分来源事实、用户材料与模型分析", () => {
     const { registry } = registryWithCite();
-    const text = assembleResearchAnswerText({
-      question: "q",
+    const { text, replyParts } = assembleResearchAnswer({
       registry,
       corpusAvailability: "ready",
       analysisText: "合同自成立时生效 [1]，并参照私有笔记 [2]。",
       rejected: [],
-      citedHandles: [1, 2],
     });
-    const sections = text.split("\n\n");
-    expect(sections[0]!.startsWith("【来源事实】")).toBe(true);
-    expect(text).toContain("【用户材料】（工作区私有资料）");
-    expect(text).toContain("【模型分析】\n合同自成立时生效 [1]");
-    expect(text).not.toContain("【覆盖说明】");
+    expect(replyParts).toContainEqual({ code: "sourceFacts" });
+    expect(replyParts).toContainEqual({ code: "workspaceMaterials" });
+    expect(replyParts).toContainEqual({ code: "modelAnalysis" });
+    expect(replyParts).not.toContainEqual({ code: "coverageDetails" });
+    expect(text).toContain("合同自成立时生效 [1]，并参照私有笔记 [2]。");
   });
 
   test("平台不可用 / 无证据 / 被拒引用进入覆盖说明", () => {
     const empty = createEvidenceRegistry(12);
-    const unavailable = assembleResearchAnswerText({
-      question: "q",
+    const { replyParts: unavailable } = assembleResearchAnswer({
       registry: empty,
       corpusAvailability: "unavailable" satisfies CorpusAvailability,
       analysisText: "",
       rejected: [{ handle: 5, reason: "forged" }, { handle: 6, reason: "cite_not_allowed" }],
-      citedHandles: [],
       candidateRejections: 2,
     });
-    expect(unavailable).toContain("【覆盖说明】");
-    expect(unavailable).toContain("仅基于工作区私有资料（partial）");
-    expect(unavailable).toContain("未登记到任何可用证据；本回答不构成有来源的结论");
-    expect(unavailable).toContain("引用 [5] 未通过核验（句柄未登记），已从引用中移除。");
-    expect(unavailable).toContain("引用 [6] 缺少引用许可，已从引用中移除。");
-    expect(unavailable).toContain("有 2 条平台候选因授权不足未纳入（未进入模型上下文）。");
+    expect(unavailable).toContainEqual({ code: "coverageDetails" });
+    expect(unavailable).toContainEqual({ code: "corpusUnavailable" });
+    expect(unavailable).toContainEqual({ code: "noEvidence" });
+    expect(unavailable).toContainEqual({ code: "forged", handle: 5 });
+    expect(unavailable).toContainEqual({ code: "cite_not_allowed", handle: 6 });
+    expect(unavailable).toContainEqual({ code: "candidateRejected", count: 2 });
   });
 
   test("empty（无授权集合）单独说明", () => {
-    const text = assembleResearchAnswerText({
-      question: "q",
+    const { replyParts } = assembleResearchAnswer({
       registry: createEvidenceRegistry(12),
       corpusAvailability: "empty",
       analysisText: "",
       rejected: [],
-      citedHandles: [],
     });
-    expect(text).toContain("平台语料当前没有可授权集合");
+    expect(replyParts).toContainEqual({ code: "corpusEmpty" });
   });
 });
 

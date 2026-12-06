@@ -1,3 +1,4 @@
+import { meetingZh } from "../i18n/meeting.zh";
 import { claimCsvCell } from "@surreal-ck/shared/claims-portal";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import {
@@ -38,7 +39,7 @@ export async function readRosterVotingSource(
       ? conn.query("SELECT VALUE math::sum(total_amount) FROM employee_claim WHERE publicity_status != 'draft' GROUP ALL;")
       : [],
   ]);
-  if (rows.length > MAX_VOTING_ROSTER) throw new Error("会议名册超过计票人数上限。");
+  if (rows.length > MAX_VOTING_ROSTER) throw new Error(meetingZh.rosterMeetingRecords.voterLimit);
   return { rows, hasWeightField: !!weightField, employeeTotalAmount };
 }
 
@@ -51,11 +52,11 @@ export async function writeRosterVotingSettings(
     "UPDATE $meeting SET voting_settings = $settings RETURN VALUE id; /* redact */",
     { meeting: toRecordId(meeting), settings: rosterVotingSettingsSchema.parse(settings) },
   );
-  if (!saved) throw new Error("未能保存会议计票设置，请刷新后重试。");
+  if (!saved) throw new Error(meetingZh.rosterMeetingRecords.votingSaveFailed);
 }
 
-export function buildRosterBallotsCsv(ballots: readonly RosterBallotDetail[]): string {
-  const lines = ["姓名,选项,权重,书面意见,提交时间（北京时间）,议题版本,提交序号,回执编号"];
+export function buildRosterBallotsCsv(ballots: readonly RosterBallotDetail[], copy = meetingZh.rosterExports): string {
+  const lines = [copy.ballotsHeader];
   for (const ballot of ballots) {
     lines.push([ballot.name, ballot.label, ballot.weight, ballot.note, formatBeijingTime(ballot.at),
       ballot.version, ballot.revision, ballot.receiptNo].map(claimCsvCell).join(","));
@@ -72,10 +73,10 @@ export function canCastRosterBallot(poll: RosterPoll, now: number, ended: boolea
   return !ended && !isPollClosed(poll.deadline, now) && (!poll.ballot || poll.allowChange);
 }
 
-export function buildRosterStatementsCsv(statements: readonly RosterStatement[]): string {
-  const lines = ["类型,姓名,身份尾号,内容,提交时间（北京时间）"];
+export function buildRosterStatementsCsv(statements: readonly RosterStatement[], copy = meetingZh.rosterExports): string {
+  const lines = [copy.statementsHeader];
   for (const item of statements) {
-    const kindLabel = item.kind === "question" ? "现场提问" : "书面发言";
+    const kindLabel = item.kind === "question" ? copy.question : copy.statement;
     lines.push([
       kindLabel,
       item.attendee_name,

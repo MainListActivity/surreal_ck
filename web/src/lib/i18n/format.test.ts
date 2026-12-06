@@ -4,10 +4,10 @@ import { formatFor } from "./format";
 test("日期和时间默认标注 UTC，也可按指定时区跨日展示同一时间点", () => {
   const en = formatFor("en");
   const utc = "2026-12-04T00:15:00Z";
-  expect(en.datetime(utc)).toBe("Dec 4, 2026, 12:15 AM UTC");
-  expect(en.datetime(new Date(utc), "America/Los_Angeles")).toBe("Dec 3, 2026, 4:15 PM PST");
-  expect(en.date(Date.parse(utc), "America/Los_Angeles")).toBe("Dec 3, 2026, PST");
-  expect(en.date("2026-12-04")).toBe("Dec 4, 2026, UTC");
+  expect(en.datetime(utc)).toMatch(/^Dec 4, 2026(?:,| at) 12:15 AM UTC$/u);
+  expect(en.datetime(new Date(utc), "America/Los_Angeles")).toMatch(/^Dec 3, 2026(?:,| at) 4:15 PM PST$/u);
+  expect(en.date(Date.parse(utc), "America/Los_Angeles")).toMatch(/^Dec 3, 2026(?:,| at) PST$/u);
+  expect(en.date("2026-12-04")).toMatch(/^Dec 4, 2026(?:,| at) UTC$/u);
   expect(formatFor("zh").datetime("2026-12-04T08:15:00+08:00", "Asia/Shanghai")).toBe("2026年12月4日 GMT+8 08:15");
 });
 

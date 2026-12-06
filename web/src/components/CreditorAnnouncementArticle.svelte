@@ -1,13 +1,14 @@
 <script lang="ts">
+  import { meetingZh, type MeetingMessages } from "../lib/i18n/meeting.zh";
   import { CalendarDays, Pin } from "@lucide/svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import {
-    ANNOUNCEMENT_CATEGORY_LABELS,
     type PublishedCreditorAnnouncement,
   } from "@surreal-ck/shared/creditor-announcements";
   import { renderAnnouncementMarkdown } from "../lib/announcement-markdown";
 
-  let { announcement }: {
+  let { announcement, copy = meetingZh.announcements }: {
+    copy?: MeetingMessages["announcements"];
     announcement: Omit<PublishedCreditorAnnouncement, "published_at"> & { published_at: string | null };
   } = $props();
   const body = $derived(renderAnnouncementMarkdown(announcement.body_markdown));
@@ -16,30 +17,30 @@
 <article class="announcement" class:pinned={announcement.pinned} data-category={announcement.category}>
   <header>
     <div class="labels">
-      {#if announcement.pinned}<span class="pin"><Pin size={13} aria-hidden="true" /> 置顶</span>{/if}
-      <span class="category" data-category={announcement.category}>{ANNOUNCEMENT_CATEGORY_LABELS[announcement.category]}</span>
-      <span>第 {announcement.version} 版</span>
+      {#if announcement.pinned}<span class="pin"><Pin size={13} aria-hidden="true" /> {copy.pin}</span>{/if}
+      <span class="category" data-category={announcement.category}>{copy.categories[announcement.category]}</span>
+      <span>{copy.version(announcement.version)}</span>
     </div>
-    <h2>{announcement.title || "未填写标题"}</h2>
+    <h2>{announcement.title || copy.untitled}</h2>
     {#if announcement.published_at}
       <p class="published">
         <CalendarDays size={15} aria-hidden="true" />
         <time datetime={announcement.published_at}>{formatBeijingTime(announcement.published_at)}</time>
-        <span>北京时间</span>
+        <span>{copy.beijingTime}</span>
       </p>
     {/if}
   </header>
   <dl>
-    <div><dt>案名</dt><dd>{announcement.case_name || "—"}</dd></div>
-    <div><dt>债务人</dt><dd>{announcement.debtor_name || "—"}</dd></div>
+    <div><dt>{copy.caseShort}</dt><dd>{announcement.case_name || "—"}</dd></div>
+    <div><dt>{copy.debtor}</dt><dd>{announcement.debtor_name || "—"}</dd></div>
     {#if announcement.filing_deadline}
-      <div><dt>申报截止日期（北京时间）</dt><dd><time datetime={announcement.filing_deadline}>{announcement.filing_deadline}</time></dd></div>
+      <div><dt>{copy.deadline}</dt><dd><time datetime={announcement.filing_deadline}>{announcement.filing_deadline}</time></dd></div>
     {/if}
     {#if announcement.contact_info}
-      <div><dt>管理人联系方式</dt><dd>{announcement.contact_info}</dd></div>
+      <div><dt>{copy.contact}</dt><dd>{announcement.contact_info}</dd></div>
     {/if}
     {#if announcement.meeting_preview}
-      <div class="meeting"><dt>会议预告</dt><dd>{announcement.meeting_preview}</dd></div>
+      <div class="meeting"><dt>{copy.meeting}</dt><dd>{announcement.meeting_preview}</dd></div>
     {/if}
   </dl>
   <div class="body">{@html body}</div>

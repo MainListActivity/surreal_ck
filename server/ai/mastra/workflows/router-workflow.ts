@@ -1,5 +1,6 @@
+import { AiReplyPartSchema, type AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
-import { NO_CANDIDATE_MATCH_TEXT, summarizeToolCallForAudit } from "./agent-executor";
+import { summarizeToolCallForAudit } from "./agent-executor";
 import { z } from "zod";
 import { StringRecordId, type Surreal } from "surrealdb";
 import type {
@@ -134,6 +135,7 @@ export type SubAgentOutput = {
   deliveryProof?: import("@surreal-ck/shared").AiDeliveryProof;
   researchAuthorization?: ResearchAuthorization;
   text: string;
+  replyParts?: AiReplyPart[];
   confirmed: SharedConfirmed;
   citations?: ResourceCitationDTO[];
   /** 可选：流式片段。 */
@@ -170,6 +172,7 @@ export type RouterStepResult = {
   category: RouterCategory;
   taskText: string;
   text: string;
+  replyParts?: AiReplyPart[];
   citations?: ResourceCitationDTO[];
   /**
    * 本步工具调用脱敏审计摘要（PG-1 诊断 §4-2）。只记工具名/参数形状/intent 类型，
@@ -206,7 +209,7 @@ export async function runRouterDispatch(input: RouterDispatchInput): Promise<Rou
       onToolCall: (call) => dispatchCalls.push(call),
     });
     mergeConfirmed(shared.confirmed, out.confirmed);
-    steps.push({ category, taskText: item.taskText, text: out.text, citations: out.citations,
+    steps.push({ category, taskText: item.taskText, text: out.text, replyParts: out.replyParts, citations: out.citations,
       ...(dispatchCalls.length > 0 ? { toolCallSummary: dispatchCalls.map(summarizeToolCallForAudit) } : {}) });
   }
 
@@ -259,6 +262,7 @@ const RouterStepResultSchema = z.object({
   category: RouterCategoryEnum,
   taskText: z.string(),
   text: z.string(),
+  replyParts: z.array(AiReplyPartSchema).optional(),
   citations: z.array(z.object({
     index: z.number(),
     resourceId: z.string(),
@@ -340,6 +344,7 @@ const RouterWorkflowInputSchema = z.object({
 const RouterWorkflowOutputSchema = z.object({
   steps: z.array(RouterStepResultSchema),
   finalText: z.string(),
+  replyParts: z.array(AiReplyPartSchema).optional(),
 });
 
 /**
@@ -447,7 +452,7 @@ export type RouterRuntime = {
     resourceIds: string[];
     taskText: string;
     userContext: AiContextSnapshot;
-  }) => Promise<{ text: string; citations?: ResourceCitationDTO[] }>;
+  }) => Promise<Pick<RouterStepResult, "text" | "replyParts" | "citations">>;
   /** LCA06：调用者 content_reader 窗口工厂；缺席时 resource-retrieval 不做平台语料研究。 */
   openContentSession?: OpenContentResearchSession;
 };
@@ -491,12 +496,10 @@ function persistedResearchStep(item: { category: RouterCategory; taskText: strin
     citations: out.citations?.map(c => ({ ...c, evidence: [] })) };
 }
 
-function emptyCandidateReply(signal: SubAgentSuspendSignal | undefined): string | undefined {
+function emptyCandidateReply(signal: SubAgentSuspendSignal | undefined): AiReplyPart[] | undefined {
   if (signal?.kind !== "ambiguous" && signal?.kind !== "resource-candidates") return undefined;
   if (Array.isArray(signal.candidates) && signal.candidates.length > 0) return undefined;
-  return signal.kind === "ambiguous"
-    ? NO_CANDIDATE_MATCH_TEXT
-    : "没有找到相关资料。请换一个关键词或补充检索条件。";
+  return [{ code: signal.kind === "ambiguous" ? "noMatch" : "noResources" }];
 }
 
 export function createRouterWorkflow() {
@@ -605,7 +608,7 @@ export function createRouterWorkflow() {
           if (sus.kind === "resource-candidates" && selected.some(id => !sus.candidates.some(c => c.id === id))) {
             await suspendGuarded({ kind: "authorization_changed", query: item.taskText, resourceIds: [],
               authorization: sus.authorization ?? { workspaceId: "", kind: "unavailable" } },
-            { kind: "authorization_changed", query: item.taskText, message: "所选候选不属于当前运行，请重新检索。" });
+            { kind: "authorization_changed", query: item.taskText });
             return { plan: inputData.plan };
           }
           const allowed = (sus.kind === "resource-candidates" && ["resource-candidates-chosen", "resource-candidates-manual-research"].includes(decision.kind))
@@ -629,11 +632,10 @@ export function createRouterWorkflow() {
           guardAbort();
           const noMatch = emptyCandidateReply(out.suspend);
           if (noMatch) {
-            resumedStep = { ...item, text: noMatch };
+            resumedStep = { ...item, text: "", replyParts: noMatch };
           } else if (out.suspend) {
             if (out.suspend.kind === "authorization_changed") {
-              await suspendGuarded(out.suspend, { kind: "authorization_changed", query: item.taskText,
-                message: "授权或材料可用性已变化。请重新检索，或继续使用当前合法材料。" });
+              await suspendGuarded(out.suspend, { kind: "authorization_changed", query: item.taskText });
             } else if (out.suspend.kind === "resource-candidates") {
               await suspendGuarded(out.suspend, { kind: "resource-candidates", candidates: out.suspend.candidates });
             } else throw new Error("无法恢复研究步骤");
@@ -654,8 +656,7 @@ export function createRouterWorkflow() {
           resumedStep = {
             category: planItem!.category,
             taskText: planItem!.taskText,
-            text: answer?.text ?? "已选择资源，但当前运行时未配置资源回答生成器。",
-            citations: answer?.citations,
+            ...(answer ?? { text: "", replyParts: [{ code: "answerUnavailable" }] }),
           };
         } else if (decision.kind === "resource-candidates-manual-research" && sus?.kind === "resource-candidates") {
           const cursor = state.cursor;
@@ -663,7 +664,8 @@ export function createRouterWorkflow() {
           resumedStep = {
             category: planItem!.category,
             taskText: planItem!.taskText,
-            text: "已转入人工检索流程。",
+            text: "",
+            replyParts: [{ code: "manualResearchStarted" }],
           };
         } else if (decision.kind === "manual-research-completed" && sus?.kind === "manual-research") {
           const cursor = state.cursor;
@@ -676,8 +678,7 @@ export function createRouterWorkflow() {
           resumedStep = {
             category: planItem!.category,
             taskText: planItem!.taskText,
-            text: answer?.text ?? "已完成人工检索，但当前运行时未配置资源回答生成器。",
-            citations: answer?.citations,
+            ...(answer ?? { text: "", replyParts: [{ code: "answerUnavailable" }] }),
           };
         }
         // write-confirmed：不写入 confirmed（写动作由 ai.executeAction 在 RPC 层做）
@@ -686,7 +687,7 @@ export function createRouterWorkflow() {
         guardAbort();
         const cursor = state.cursor;
         const planItem = planItemAt(cursor);
-        const newSteps = cancelled
+        const newSteps: RouterStepResult[] = cancelled
           ? state.steps
           : resumedStep
             ? [...state.steps, resumedStep]
@@ -695,7 +696,8 @@ export function createRouterWorkflow() {
               {
                 category: planItem!.category,
                 taskText: planItem!.taskText,
-                text: cancelled ? "" : "(已确认)",
+                text: "",
+                replyParts: [{ code: "proposalConfirmed" }],
               },
             ];
 
@@ -762,7 +764,7 @@ export function createRouterWorkflow() {
       // 迟到结果防护：run 已取消时不得再推进 state / suspend / 事件。
       guardAbort();
       const noMatch = emptyCandidateReply(result.suspend);
-      const out: SubAgentOutput = noMatch ? { text: noMatch, confirmed: result.confirmed } : result;
+      const out: SubAgentOutput = noMatch ? { text: "", replyParts: noMatch, confirmed: result.confirmed } : result;
 
       // 非流式 executor 的 deltas 补播
       if (!out.deltas?.length && out.text) {
@@ -785,8 +787,7 @@ export function createRouterWorkflow() {
         });
 
         if (out.suspend.kind === "authorization_changed") {
-          await suspendGuarded(out.suspend, { kind: "authorization_changed", query: out.suspend.query,
-            message: "授权已变化。请重新检索，或继续使用当前合法材料。" });
+          await suspendGuarded(out.suspend, { kind: "authorization_changed", query: out.suspend.query });
           return { plan: inputData.plan };
         }
         if (out.suspend.kind === "ambiguous") {
@@ -837,7 +838,7 @@ export function createRouterWorkflow() {
         userContext,
         steps: [
           ...state.steps,
-          out.researchAuthorization ? persistedResearchStep(planItem, out) : { category: planItem.category, taskText: planItem.taskText, text: out.text, citations: out.citations,
+          out.researchAuthorization ? persistedResearchStep(planItem, out) : { category: planItem.category, taskText: planItem.taskText, text: out.text, replyParts: out.replyParts, citations: out.citations,
             ...(stepCalls.length > 0 ? { toolCallSummary: stepCalls.map(summarizeToolCallForAudit) } : {}) },
         ],
         cursor: cursor + 1,
@@ -888,8 +889,7 @@ export function createRouterWorkflow() {
             }).catch(() => {
               // 同 executeStep：栅栏缺失时确认会被具名拒绝，不放行直写。
             });
-            runtime.onSuspend?.({ kind: "authorization_changed", runId: runtime.runId, suspendKey, query: step.taskText,
-              message: "之前的研究授权或材料已变化。请重新检索或使用当前合法材料。" });
+            runtime.onSuspend?.({ kind: "authorization_changed", runId: runtime.runId, suspendKey, query: step.taskText });
             await ctx.suspend({ suspendKey, kind: "authorization_changed", query: step.taskText,
               authorization: out.researchAuthorization ?? step.researchAuthorization, resourceIds: step.selectedResourceIds ?? [] });
             return { steps: state.steps, finalText: "" };
@@ -897,9 +897,12 @@ export function createRouterWorkflow() {
         }
         if (!out.deliveryProof) throw new Error("research delivery proof unavailable");
         deliveryProof.push(out.deliveryProof);
-        currentSteps.push({ ...step, text: out.text, citations: out.citations });
+        currentSteps.push({ ...step, text: out.text, replyParts: out.replyParts, citations: out.citations });
       }
       const finalText = currentSteps.map((s) => s.text).filter(Boolean).join("\n\n");
+      const replyParts = currentSteps.some(step => step.replyParts?.length)
+        ? currentSteps.flatMap(step => step.replyParts ?? (step.text ? [step.text] : []))
+        : finalText ? undefined : ([{ code: "noReply" }] satisfies AiReplyPart[]);
       const citations = currentSteps.flatMap((s) => s.citations ?? []);
       runtime.pushChunk?.({
         streamId: runtime.streamId,
@@ -907,7 +910,8 @@ export function createRouterWorkflow() {
         message: {
           id: crypto.randomUUID(),
           role: "assistant" as const,
-          content: finalText || "我没有生成有效回复。",
+          content: finalText,
+          ...(replyParts ? { replyParts } : {}),
           createdAt: new Date().toISOString(),
           context: userContext,
           citations: citations.length ? citations : undefined,
@@ -915,7 +919,10 @@ export function createRouterWorkflow() {
         toolCalls: runtime.toolCalls ?? [],
         deliveryProof,
       });
-      return { steps: state.steps, finalText: state.steps.some(s => s.researchAuthorization) ? "研究结果需在新的授权窗口重新读取。" : finalText };
+      // 研究结论、引文和展示分段只经已验证的密封交付，不进入 workflow 快照。
+      return state.steps.some(step => step.researchAuthorization)
+        ? { steps: state.steps, finalText: "" }
+        : { steps: state.steps, finalText, replyParts };
     },
   });
 

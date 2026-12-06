@@ -10,11 +10,12 @@ import {
   type DashboardPageResult,
   type DashboardPageScope,
   type DashboardPageSummary,
+  type DashboardSaveResult,
   type DashboardWidget,
 } from "../../../lib/dashboard-data";
 import { runDashboardWidgetQuery } from "../../../lib/dashboard-query";
 import type { SurrealConn } from "../../../lib/surreal";
-import type { SaveResult } from "../../../lib/workbook-data";
+import { dashboardZh } from "../../../lib/i18n/dashboard.zh";
 
 /** 单个 widget 的直连聚合执行态；error 不拖垮整页，逐卡显示。 */
 export type DashboardWidgetData =
@@ -106,7 +107,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
 
   async function loadPage(pageId: string): Promise<void> {
     const page = await loadDashboardPage(deps.getConn(), pageId);
-    if (!page) throw new Error("仪表盘页不存在或不可见");
+    if (!page) throw new Error(dashboardZh.failures.pageMissing);
     state.activePageId = pageId;
     state.activePage = page;
     state.widgetData = {};
@@ -160,7 +161,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
    * 新建页（作用域沿用 open 时的 workbook）并切过去。create 权限由
    * dashboard_page PERMISSIONS 兜底，引擎拒绝时返回中文错误、不动列表。
    */
-  async function createPage(title: string): Promise<SaveResult> {
+  async function createPage(title: string): Promise<DashboardSaveResult> {
     state.saving = true;
     emit();
     try {
@@ -183,7 +184,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
   }
 
   /** 改名只动 title（slug 稳定）；同步列表与当前页。 */
-  async function renamePage(pageId: string, title: string): Promise<SaveResult> {
+  async function renamePage(pageId: string, title: string): Promise<DashboardSaveResult> {
     state.saving = true;
     emit();
     try {
@@ -198,7 +199,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
   }
 
   /** 删页；删的是当前页时自动切到剩余首页，没有了就回到空态。 */
-  async function deletePage(pageId: string): Promise<SaveResult> {
+  async function deletePage(pageId: string): Promise<DashboardSaveResult> {
     state.saving = true;
     emit();
     try {
@@ -230,9 +231,9 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
    * 新增或编辑 widget：按 id 替换（没有则追加）后整组覆盖保存——AI 草稿（D3-05）
    * 与手工 builder 产出的 widget 走完全相同的入口。成功后只重跑该卡的聚合。
    */
-  async function upsertWidget(widget: DashboardWidget): Promise<SaveResult> {
+  async function upsertWidget(widget: DashboardWidget): Promise<DashboardSaveResult> {
     const page = state.activePage;
-    if (!page) return { ok: false, message: "尚未选择仪表盘页" };
+    if (!page) return { ok: false, code: "noActivePage", message: dashboardZh.failures.noActivePage };
     const exists = page.widgets.some((item) => item.id === widget.id);
     const widgets = exists
       ? page.widgets.map((item) => (item.id === widget.id ? widget : item))
@@ -243,9 +244,9 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
   }
 
   /** 移除 widget：整组覆盖保存，并丢掉该卡的执行数据。 */
-  async function removeWidget(widgetId: string): Promise<SaveResult> {
+  async function removeWidget(widgetId: string): Promise<DashboardSaveResult> {
     const page = state.activePage;
-    if (!page) return { ok: false, message: "尚未选择仪表盘页" };
+    if (!page) return { ok: false, code: "noActivePage", message: dashboardZh.failures.noActivePage };
     const result = await saveWidgets(page.id, page.widgets.filter((item) => item.id !== widgetId));
     if (result.ok) {
       delete state.widgetData[widgetId];
@@ -254,7 +255,7 @@ export function createDashboardStore(deps: DashboardStoreDeps) {
     return result;
   }
 
-  async function saveWidgets(pageId: string, widgets: DashboardWidget[]): Promise<SaveResult> {
+  async function saveWidgets(pageId: string, widgets: DashboardWidget[]): Promise<DashboardSaveResult> {
     state.saving = true;
     emit();
     try {

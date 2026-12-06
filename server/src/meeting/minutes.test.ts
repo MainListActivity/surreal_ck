@@ -47,21 +47,21 @@ test("解析纪要：补默认值、去掉越界与重复的发言编号", () =>
   const minutes = parseMinutes("```json\n" + JSON.stringify({
     summary: "讨论了审查进度。",
     topics: [{ title: "债权审查", points: ["已审九十八笔"], refs: [2, 2, 9, 0] }],
-    decisions: [{ content: "继续审查", status: "待确认", refs: [1] }],
+    decisions: [{ content: "继续审查", status: "pending", refs: [1] }],
     actionItems: [{ task: "发补正通知", owner: null, due: "2026-12-09", dueSaid: "下周三之前", refs: [3] }],
-    checks: [{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [5, 1] }],
-    requests: [{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "未回应", response: null, refs: [3, 3] }],
+    checks: [{ kind: "name", content: "转写为中信银行，已按名单更正为中兴银行", refs: [5, 1] }],
+    requests: [{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "unanswered", response: null, refs: [3, 3] }],
   }) + "\n```", 3);
   expect(minutes.topics[0]!.refs).toEqual([2]);
   expect(minutes.actionItems[0]).toMatchObject({ due: "2026-12-09", dueSaid: "下周三之前" });
-  expect(minutes.checks).toEqual([{ kind: "名称", content: "转写为中信银行，已按名单更正为中兴银行", refs: [1] }]);
-  expect(minutes.requests).toEqual([{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "未回应", response: null, refs: [3] }]);
+  expect(minutes.checks).toEqual([{ kind: "name", content: "转写为中信银行，已按名单更正为中兴银行", refs: [1] }]);
+  expect(minutes.requests).toEqual([{ party: "华辰建设有限公司（代理人刘经理）", content: "变价方案前听取意见", status: "unanswered", response: null, refs: [3] }]);
   expect(parseMinutes(JSON.stringify({ summary: "旧版纪要", caveats: ["x"] }), 1)).toMatchObject({ checks: [], requests: [] });
   expect(() => parseMinutes(JSON.stringify({ summary: "x", checks: [{ kind: "瞎写", content: "y" }] }), 3)).toThrow();
-  const mixed = parseMinutes(JSON.stringify({ summary: "需对照录音 and 申报材料核实，复核 or 不复核", checks: [{ kind: "金额", content: "对照 Android and iOS 版本" }] }), 1);
-  expect(mixed.summary).toBe("需对照录音和申报材料核实，复核或不复核");
+  const mixed = parseMinutes(JSON.stringify({ summary: "需对照录音 and 申报材料核实，复核 or 不复核", checks: [{ kind: "amount", content: "对照 Android and iOS 版本" }] }), 1);
+  expect(mixed.summary).toBe("需对照录音 and 申报材料核实，复核 or 不复核");
   expect(mixed.checks[0]?.content).toBe("对照 Android and iOS 版本");
-  expect(parseMinutes(JSON.stringify({ summary: "x", requests: [{ party: "甲", content: "复核", status: "部分回应", response: "只答复了期限" }] }), 1).requests[0]?.status).toBe("部分回应");
+  expect(parseMinutes(JSON.stringify({ summary: "x", requests: [{ party: "甲", content: "复核", status: "partial", response: "只答复了期限" }] }), 1).requests[0]?.status).toBe("partial");
   expect(minutes.openQuestions).toEqual([]);
   expect(minutes.caveats).toEqual([]);
   expect(() => parseMinutes(JSON.stringify({ summary: "x", decisions: [{ content: "y", status: "通过", refs: [] }] }), 3)).toThrow();
@@ -74,12 +74,15 @@ test("调 Vertex：带系统提示、结构约束与令牌；跳过思考片段�
     return new Response(JSON.stringify(body), { status });
   };
   const config = { project: "p1", location: "global", model: "gemini-3.5-flash", token: async () => "tok" };
-  const minutes = await generateMinutes(input, config, reply(200, {
+  const minutes = await generateMinutes({ ...input, uiLocale: "en" }, config, reply(200, {
     candidates: [{ content: { parts: [{ text: "思考中", thought: true }, { text: JSON.stringify({ summary: "开了会。", refs: [] }) }] }, finishReason: "STOP" }],
   }));
   expect(minutes.summary).toBe("开了会。");
   expect(calls[0]!.url).toBe("https://aiplatform.googleapis.com/v1/projects/p1/locations/global/publishers/google/models/gemini-3.5-flash:generateContent");
   expect(calls[0]!.auth).toBe("Bearer tok");
+  const instruction = calls[0]!.body.systemInstruction as { parts: { text: string }[] };
+  expect(instruction.parts[0]?.text).toContain("Write your summary and analysis in English");
+  expect(instruction.parts[0]?.text).toContain("Preserve names, direct quotations, citations, dueSaid");
   const generation = calls[0]!.body.generationConfig as { responseMimeType: string; responseSchema: { required: string[] } };
   expect(generation.responseMimeType).toBe("application/json");
   expect(generation.responseSchema.required).toContain("actionItems");
@@ -88,7 +91,7 @@ test("调 Vertex：带系统提示、结构约束与令牌；跳过思考片段�
   expect(JSON.stringify(calls[0]!.body.systemInstruction)).toContain("发言人按参会设备的麦克风音轨识别");
 
   await expect(generateMinutes(input, { ...config, location: "us-central1" }, reply(429, { error: { message: "Resource exhausted" } })))
-    .rejects.toThrow(new MinutesError("模型调用失败（429）：Resource exhausted"));
+    .rejects.toThrow(new MinutesError("modelUnavailable", "模型调用失败（429）：Resource exhausted"));
   expect(calls[1]!.url.startsWith("https://us-central1-aiplatform.googleapis.com/")).toBe(true);
   await expect(generateMinutes(input, config, reply(200, { candidates: [{ content: { parts: [] }, finishReason: "SAFETY" }] })))
     .rejects.toThrow("模型没有返回纪要（SAFETY）");

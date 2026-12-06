@@ -24,7 +24,7 @@ export class ChatDeliveryStore {
     if (!/^[a-fA-F0-9]{64}$/.test(hexKey)) throw new Error("AI_DELIVERY_KEY must be a 32-byte hex key");
     this.key = Buffer.from(hexKey, "hex");
   }
-  async claim(session: Session, input: { requestKey: string; requestHash: string; runId: string }): Promise<{ row: DeliveryRow; fresh: boolean }> {
+  async claim(session: Session, input: { requestKey: string; requestHash: string; legacyRequestHashes?: string[]; runId: string }): Promise<{ row: DeliveryRow; fresh: boolean }> {
     const nonce = crypto.randomUUID();
     let row: DeliveryRow | undefined;
     for (let attempt = 0; attempt < 5; attempt++) {
@@ -39,7 +39,9 @@ export class ChatDeliveryStore {
       }
     }
     if (!row) throw new HttpError(403, "chat-run-forbidden", "当前身份不能启动研究");
-    if (row.request_hash !== input.requestHash) throw new HttpError(409, "chat-idempotency-conflict", "重试必须使用原始问题与上下文");
+    if (row.request_hash !== input.requestHash && !input.legacyRequestHashes?.includes(row.request_hash)) {
+      throw new HttpError(409, "chat-idempotency-conflict", "重试必须使用原始问题与上下文");
+    }
     return { row, fresh: row.nonce === nonce };
   }
   async find(session: Session, runId: string): Promise<DeliveryRow | undefined> {

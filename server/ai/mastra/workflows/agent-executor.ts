@@ -1,3 +1,4 @@
+import type { AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 import { internalScope } from "../../../src/internal-ai/context";
 import type { Agent } from "@mastra/core/agent";
 import { RequestContext } from "@mastra/core/request-context";
@@ -44,11 +45,11 @@ export type AgentExecutorOptions = {
   /** 收集 tool 调用时的回调（runId 由 router-chat 注入）。 */
   onToolCall?: (call: AiToolCallRecord) => void;
   /**
-   * 无可见产出（reasoning 模型只思考不落地）时替换空文本的显式收尾文案。
+   * 无可见产出（reasoning 模型只思考不落地）时替换空文本的显式状态。
    * 缺席时保持历史行为：text 返回空串，由上游兜底——调用方负责不把空回复
    * 伪装成有效回答（def-row-analysis-no-proposal 的生产故障形态）。
    */
-  noOutputText?: string;
+  noOutputNotice?: AiReplyNotice;
   /**
    * FV06：显式改字段（子任务点名了目标行与写入值）且本轮只做了只读定位、没有提案调用时，
    * 在同一次请求内补一次强制 analyzeRow（maxSteps=1）。缺席时不补调用，行为与历史一致。
@@ -63,7 +64,6 @@ export type AgentExecutorOptions = {
  * - `empty`：没有任何可见输出（含调了工具但无可确认产出的情形）。
  */
 export type AgentExecutorNoOutput = "reasoning-only" | "empty";
-export const NO_CANDIDATE_MATCH_TEXT = "没有找到匹配结果。请检查名称或换一个关键词。";
 
 /**
  * LLM 流中途失败（provider 断流 / 网关错误）的显式错误态。
@@ -320,6 +320,7 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     const anchorPlan = options.ensureExplicitEditProposal
       ? planAnchorEditProposal(taskText, { anchor: anchorContext, ambiguous: referral.ambiguous })
       : { kind: "skip" as const };
+    const notices: AiReplyNotice[] = [];
     const allDeltas = [...mainRun.deltas];
     let modelText = mainRun.text;
     let reasoningSeen = mainRun.sawReasoning;
@@ -363,7 +364,8 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
         finalCalls = [...finalCalls, proposalCall];
         options.onToolCall?.(proposalCall);
         onToolCall?.(proposalCall);
-        modelText = `已按上一轮指出的记录生成「${anchorPlan.field.label}」字段的写回提案，请确认后写入。`;
+        modelText = "";
+        notices.push({ code: "anchorProposal", field: anchorPlan.field.label });
         anchorReason = undefined;
       }
     }
@@ -376,34 +378,29 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
     let text = modelText;
     let noOutput: AgentExecutorNoOutput | undefined;
     if (!text.trim() && !suspend) {
+      text = "";
       // 无可见产出不静默：按是否走过推理通道归类；有明确原因时以原因收尾，否则交给调用方的契约文案。
       noOutput = finalCalls.length === 0 && reasoningSeen ? "reasoning-only" : "empty";
       const lastCall = finalCalls.at(-1);
       const lastIntent = lastCall ? readToolIntent(lastCall) : null;
       const searchMiss = lastIntent?.type === "ambiguous"
         && Array.isArray(lastIntent.candidates) && lastIntent.candidates.length === 0;
-      text = missReason ?? anchorReason ?? (searchMiss ? NO_CANDIDATE_MATCH_TEXT : options.noOutputText) ?? "";
-    } else if (missReason) {
-      // 模型只是把上轮答复重讲一遍时，用明确的缺项说明替换它（JJI-012）。
-      text = repeatsPreviousAnswer(text, previousAnswer) ? missReason : `${text}\n${missReason}`;
-    } else if (anchorReason) {
-      text = repeatsPreviousAnswer(text, previousAnswer) ? anchorReason : `${text}\n${anchorReason}`;
+      const notice = missReason ?? anchorReason ?? (searchMiss ? { code: "noMatch" } : options.noOutputNotice);
+      if (notice) notices.push(notice);
+    } else {
+      const reason = missReason ?? anchorReason;
+      if (reason) {
+        // 上一轮回复重复时，仅保留这次缺项说明。
+        if (repeatsPreviousAnswer(text, previousAnswer)) text = "";
+        notices.push(reason);
+      }
     }
-    // 全丢弃说明确定性拼接（PG-1 诊断 §4-1）：无论模型是否有可见文本，
-    // 只要 suggestions 全被归一化丢弃就给出数量/原因；保留模型原文、不 suspend、不伪造卡。
-    const droppedNote = deriveDroppedProposalNote(finalCalls);
-    if (droppedNote) text = text ? `${text}\n${droppedNote}` : droppedNote;
-    // JJI-011：聚合被扫描上限截断时，答案必须带「部分结果（仅覆盖 N/M 条）」，
-    // 不补这一句就等于允许把采样结果当全表总计。
+    const droppedNotice = deriveDroppedProposalNote(finalCalls);
+    if (droppedNotice) notices.push(droppedNotice);
     const coverageNotice = derivePartialCoverageNotice(finalCalls);
-    if (coverageNotice && !text.includes("部分结果")) {
-      text = text ? `${text}\n${coverageNotice}` : coverageNotice;
-    }
-    // 行检索撞到返回上限时同样不能当作全量：提示改用全表聚合。
+    if (coverageNotice) notices.push(coverageNotice);
     const locateNotice = deriveLocateLimitNotice(finalCalls);
-    if (locateNotice && !text.includes("aggregateRecords")) {
-      text = text ? `${text}\n${locateNotice}` : locateNotice;
-    }
+    if (locateNotice) notices.push(locateNotice);
     // JJI-010：答复文本里的裸记录 id 换成可辨识名称/中文占位。
     text = scrubRecordIds(text, mergedLabels());
     rememberAnswer(sessionKey, text);
@@ -413,6 +410,7 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
       confirmed: deriveConfirmedFromToolCalls(finalCalls),
       citations: citations.length ? citations : undefined,
       deltas: allDeltas,
+      ...(notices.length ? { replyParts: [...(text.trim() ? [text] : []), ...notices] } : {}),
       suspend,
       ...(noOutput ? { noOutput } : {}),
     };
@@ -506,8 +504,8 @@ async function buildAnchorProposalCall(
       field: plan.field.key,
       suggestedValue: plan.value,
       basis: plan.mappedFrom
-        ? `用户明确给出写入内容，将「${plan.mappedFrom}」映射到可编辑文本列「${plan.field.label}」`
-        : "用户在同一会话中指明上一轮记录并明确给出目标值",
+        ? "request-field-mapping"
+        : "request-previous-record",
       confidence: "high" as const,
     }],
   };
@@ -524,13 +522,15 @@ async function buildAnchorProposalCall(
  * 聚合被扫描上限截断时的覆盖度提示（JJI-011）。
  * 工具返回 coverage=partial 时必须让用户看到「部分结果（仅覆盖 N/M 条）」。
  */
-function derivePartialCoverageNotice(toolCalls: AiToolCallRecord[]): string | undefined {
+function derivePartialCoverageNotice(toolCalls: AiToolCallRecord[]): AiReplyNotice | undefined {
   for (const call of toolCalls) {
     const result = asRecord(call.result);
     if (!result) continue;
     if (result.coverage !== "partial") continue;
-    const notice = result.coverageNotice;
-    if (typeof notice === "string" && notice.trim()) return notice;
+    const { scannedRows, totalRows } = result;
+    if (typeof scannedRows === "number" && typeof totalRows === "number") {
+      return { code: "partialCoverage", scanned: scannedRows, total: totalRows };
+    }
   }
   return undefined;
 }
@@ -540,13 +540,13 @@ function derivePartialCoverageNotice(toolCalls: AiToolCallRecord[]): string | un
  * findRecords 默认只返回 10 条（最多 20）——模型若拿它当全量统计就会少算，
  * 这里明确把它引到 aggregateRecords。
  */
-function deriveLocateLimitNotice(toolCalls: AiToolCallRecord[]): string | undefined {
+function deriveLocateLimitNotice(toolCalls: AiToolCallRecord[]): AiReplyNotice | undefined {
   for (const call of toolCalls) {
     if (call.toolName !== "findRecords") continue;
     const result = asRecord(call.result);
     if (result?.truncated !== true) continue;
     const returned = typeof result.returned === "number" ? result.returned : 0;
-    return `本次行检索已达返回上限（${returned} 条），结果可能不完整：统计条数或金额请改用 aggregateRecords 做全表聚合。`;
+    return { code: "locateLimited", count: returned };
   }
   return undefined;
 }
@@ -663,8 +663,8 @@ export function summarizeToolCallForAudit(call: AiToolCallRecord): AiToolCallSum
  * 返回追加到 step 文本的说明，不 suspend、不伪造提案卡。
  * 无丢弃或仍有存活提案时返回 undefined；全丢弃时调用方无条件拼接（含模型已有文本的情形）。
  */
-export function deriveDroppedProposalNote(toolCalls: AiToolCallRecord[]): string | undefined {
-  let dropped: ProposalDropRecord[] = [];
+export function deriveDroppedProposalNote(toolCalls: AiToolCallRecord[]): AiReplyNotice | undefined {
+  const dropped: ProposalDropRecord[] = [];
   let liveProposals = 0;
   let sawProposalIntent = false;
   for (const call of toolCalls) {
@@ -675,20 +675,14 @@ export function deriveDroppedProposalNote(toolCalls: AiToolCallRecord[]): string
     liveProposals += Array.isArray(intent.proposals) ? intent.proposals.length : 0;
     if (Array.isArray(intent.dropped)) {
       for (const entry of intent.dropped) {
-        if (entry && typeof entry.field === "string" && typeof entry.reason === "string") {
-          dropped.push({ field: entry.field, reason: entry.reason as ProposalDropRecord["reason"] });
+        if (entry && typeof entry.field === "string" && ["unknown-field", "ambiguous-label", "non-editable"].includes(entry.reason)) {
+          dropped.push(entry);
         }
       }
     }
   }
   if (!sawProposalIntent || liveProposals > 0 || dropped.length === 0) return undefined;
-  const reasonLabel: Record<ProposalDropRecord["reason"], string> = {
-    "unknown-field": "未知字段",
-    "ambiguous-label": "名称歧义",
-    "non-editable": "不可编辑",
-  };
-  const detail = dropped.map((entry) => `${entry.field}（${reasonLabel[entry.reason] ?? entry.reason}）`).join("、");
-  return `模型给出的 ${dropped.length} 条字段建议均无法对应到数据表字段，已忽略：${detail}。请用字段存储名或唯一显示名重试。`;
+  return { code: "droppedProposals", fields: dropped };
 }
 
 type StepChunkFields = {
