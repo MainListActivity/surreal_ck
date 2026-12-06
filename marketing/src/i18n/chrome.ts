@@ -275,7 +275,7 @@ const en = {
     ],
   },
   stage: {
-    label: "Jiji product preview",
+    label: "Illustration of a Jiji workspace using sample data",
     windowTitle: "Procurement workspace",
     members: ["A", "M", "J"],
     brand: "Jiji",
@@ -305,9 +305,9 @@ const en = {
     aiContext: "Reads this workbook",
     aiPrompt: "Which orders need attention this week, and why?",
     aiAnswerTitle: "Found 3 high-priority records",
-    aiAnswerSub: "Ranked by receiving progress, amount and due date",
-    aiAction: "Priority view created",
-    aiOpen: "Open view →",
+    aiAnswerSub: "Suggested for review based on receiving progress, amount and due date",
+    aiAction: "Follow-up draft",
+    aiOpen: "Review draft →",
   },
 } as const satisfies ChromeCopy;
 
