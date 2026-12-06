@@ -1,4 +1,4 @@
-Status: ready-for-agent
+Status: done
 
 # 01 · 区域 / 多语言框架与中文迁移到 `/zh/`
 
@@ -58,3 +58,8 @@ Status: ready-for-agent
 
 - #409 已带入中文迁移、边缘区域判断、自托管字体和多语布局。#427 的 `marketing/src/edge/routing.ts` 支持 `?region=` 手动选择并持久化。页脚法律入口按 D21 的全球英文文本方案走。
 - 剩余缺口在 `marketing/scripts/check-site.mjs` 与 `marketing/tests/check-site.test.ts`。布局已生成 `hreflang`，但构建门禁仍需校验成对页面的语言、互指及 `x-default` 目标，加入漏标和错指的反例。已知的测试覆盖为旧路径跳转、区域模拟和 Cookie 覆盖。
+
+### 2026-12-06 构建门禁完成
+
+- 构建检查首页和帮助页等已发布的双语页面，要求语言替代链接指向对应版本并双向声明，默认链接精确指向英文版本。单语页面保留自引用，英文单语页面同时声明默认链接。
+- 反例覆盖双方漏标、重复声明、错指及站外目标。门禁由 Quality gate 的营销站构建执行。
