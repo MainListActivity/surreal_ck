@@ -16,7 +16,7 @@ import { env } from "../env";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { toSurrealNone, toIsoDateTimeString } from "../db/surreal-values";
 import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
-import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { AtomicConflictTimeout, isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import {
   SurrealNativeQuotaClient,
   type NativeQuotaClient,
@@ -109,12 +109,13 @@ export type CreateWorkspaceCreatorOptions = {
 
 const SYSTEM_DATABASE = "_system";
 const MAX_DB_NAME_ATTEMPTS = 5;
+const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
 export async function runProvisioningTransaction(
   db: CreateWorkspaceClient,
   sql: string,
   params?: Record<string, unknown>,
 ): Promise<unknown> {
-  return retryAtomicConflict(() => db.query(sql, params));
+  return retryAtomicConflict(() => db.query(sql, params), undefined, undefined, PROVISIONING_QUERY_TIMEOUT_MS);
 }
 
 function defaultGenerateId(): string {
@@ -785,11 +786,13 @@ function createSurrealControlPlane(
       );
     },
 
-    async createPhysicalDatabase(dbName) {
+    async createPhysicalDatabase(dbName, resumed) {
       try {
-        await runProvisioningTransaction(systemDb, `DEFINE DATABASE ${dbName};`);
+        const guard = resumed ? " IF NOT EXISTS" : "";
+        await runProvisioningTransaction(systemDb, `DEFINE DATABASE${guard} ${dbName};`);
         return { kind: "created" };
       } catch (cause) {
+        if (cause instanceof AtomicConflictTimeout) throw cause;
         if (isDbNameConflict(cause)) return { kind: "db-name-conflict" };
         throw new Error(`workspace database create failed for ${dbName}`, { cause });
       }
@@ -967,7 +970,10 @@ async function tryCreateWorkspace({
 
   const workspace = sagaResult.workspace;
   const provisionedDbName = workspace.dbName;
+  const trial = input.resourceSource.trial;
 
+  let templateVersion = 0;
+  const templateStarted = performance.now();
   try {
     const workspaceDb = await getDbSession(provisionedDbName, namespace);
     const scripts = await loadScripts();
@@ -979,11 +985,17 @@ async function tryCreateWorkspace({
       legacyCleanupEligible: true,
     });
 
-    for (const script of selection.eligible) {
-      await workspaceDb.query(
-        await materializeWorkspaceMigrationSql(workspaceDb, script),
-      );
-      await workspaceDb.query(
+    if (trial && sagaResult.resumed) {
+      const checkpoint = firstRow(await workspaceDb.query("SELECT version FROM schema_version:current;"));
+      if (typeof checkpoint?.version === "number") templateVersion = checkpoint.version;
+    }
+
+    for (const script of selection.eligible.filter(script => script.version > templateVersion)) {
+      templateVersion = script.version;
+      const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
+      // 模板不是原子事务：超时后恢复须读取版本，不能重放整个批次。
+      await retryAtomicConflict(() => workspaceDb.query(sql), undefined, 1, PROVISIONING_QUERY_TIMEOUT_MS);
+      await runProvisioningTransaction(workspaceDb,
         "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
         { version: script.version },
       );
@@ -1049,23 +1061,29 @@ async function tryCreateWorkspace({
       stage: "owner_seeded",
     });
   } catch (cause) {
+    if (cause instanceof AtomicConflictTimeout) throw cause;
     const message = cause instanceof Error ? cause.message : String(cause);
+    const code = isAtomicConflict(cause) ? "workspace-provisioning-conflict" : "workspace-template-apply-failed";
     await controlPlane.markStage({
       workspaceId: workspace.id,
       stage: "policy_applied",
       status: "provisioning_error",
-      errorCode: "workspace-template-apply-failed",
+      errorCode: code,
       error: message,
     }).catch(() => undefined);
     // Keep physical db + control-plane tombstone for idempotent retry; do not
     // drop after native policy was applied (fail-closed retention).
     return {
       kind: "provisioning_error",
-      code: "workspace-template-apply-failed",
+      code,
       message,
       slug: input.slug,
       dbName: provisionedDbName,
     };
+  } finally {
+    if (trial) console.info("[pro-trial] template phase ended", {
+      claim: trial.claimId, dbName: provisionedDbName, templateVersion, elapsedMs: Math.round(performance.now() - templateStarted),
+    });
   }
 
   try {
@@ -1080,6 +1098,7 @@ async function tryCreateWorkspace({
       stage: "index_ready",
     });
   } catch (cause) {
+    if (cause instanceof AtomicConflictTimeout) throw cause;
     const message = cause instanceof Error ? cause.message : String(cause);
     await controlPlane.markStage({
       workspaceId: workspace.id,
@@ -1121,10 +1140,10 @@ async function tryCreateWorkspace({
     };
   }
 
-  if (input.resourceSource.trial) {
+  if (trial) {
     try {
       if (!deliverTrial) throw new Error("trial-product-delivery-not-wired");
-      await deliverTrial({ workspaceId: workspace.id.toString(), dbName: provisionedDbName, subject: input.subject, trial: input.resourceSource.trial });
+      await deliverTrial({ workspaceId: workspace.id.toString(), dbName: provisionedDbName, subject: input.subject, trial });
     } catch {
       await controlPlane.markStage({ workspaceId: workspace.id, stage: "index_ready", status: "provisioning_error", errorCode: "trial-delivery-pending", error: "trial product/content/allowance delivery incomplete" });
       return { kind: "provisioning_error", code: "trial-delivery-pending", message: "trial delivery incomplete", slug: input.slug, dbName: provisionedDbName };

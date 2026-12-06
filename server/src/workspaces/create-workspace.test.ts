@@ -15,6 +15,7 @@ import {
 import type { IdpTokenScopeAdapter } from "./idp-scope-adapter";
 import type { SurrealTokenScope } from "./workspace-scope";
 import type { NativeQuotaClient } from "../db/native-quota/client";
+import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import type {
   ProvisioningControlPlane,
   ProvisioningWorkspaceRecord,
@@ -357,6 +358,25 @@ describe("workspace provisioning transactions", () => {
       expect(await result.catch((cause: unknown) => cause)).toBe(error);
       expect(attempts).toBe(1);
     }
+  });
+
+  test("persistent admission conflict exhausts the attempt limit", async () => {
+    const conflict = { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+    const operation = mock(async () => { throw conflict; });
+    expect(await retryAtomicConflict(operation, undefined, 3, 1_000).catch((error: unknown) => error)).toBe(conflict);
+    expect(operation).toHaveBeenCalledTimes(3);
+  });
+
+  test("retry deadline includes time spent waiting for a stalled attempt", async () => {
+    const conflict = { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+    const stalled = Promise.withResolvers<void>();
+    const operation = mock(() => stalled.promise);
+    operation.mockImplementationOnce(async () => { throw conflict; });
+    await expect(retryAtomicConflict(operation, undefined, 24, 250)).rejects.toBeInstanceOf(AtomicConflictTimeout);
+    expect(operation).toHaveBeenCalledTimes(2);
+    stalled.reject(conflict);
+    await Bun.sleep(30);
+    expect(operation).toHaveBeenCalledTimes(2);
   });
 });
 
