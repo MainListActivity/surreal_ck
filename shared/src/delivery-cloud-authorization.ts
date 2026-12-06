@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   aliyunPolicyActions, awsPolicyActions, azurePolicyActions, digitalOceanScopes, gcpPolicyActions,
-  huaweiPolicyActions, ORDER_TAG, tencentPolicyActions,
+  huaweiPolicyActions, ociPolicyAccess, ORDER_TAG, tencentPolicyActions, volcenginePolicyActions,
 } from "./delivery-cloud-policy";
 import { deliveryCloud, paddleTransactionId } from "./delivery-order";
 
@@ -9,7 +9,11 @@ const awsRoleArn = z.string().regex(/^arn:aws:iam::\d{12}:role\/[a-zA-Z\d+=,.@_/
 const aliyunRoleArn = z.string().regex(/^acs:ram::\d{16}:role\/[a-z0-9-]{1,64}$/u);
 const tencentRoleArn = z.string().regex(/^qcs::cam::uin\/\d{5,20}:roleName\/ml-[a-z0-9]{26}$/u);
 const huaweiAgencyUrn = z.string().regex(/^iam::[a-f0-9]{32}:agency:ml-[a-z0-9]{26}$/u);
+const volcengineRoleTrn = z.string().regex(/^trn:iam::\d{5,20}:role\/ml-[a-z0-9]{26}$/u);
 const projectId = z.string().regex(/^[a-z][a-z\d-]{4,28}[a-z\d]$/u);
+const ociIamId = (kind: "tenancy" | "user" | "compartment" | "group") =>
+  z.string().max(255).regex(new RegExp("^ocid1\\." + kind + "\\.oc1\\.\\.[a-z\\d]+$", "u"));
+const ociPolicyScope = z.object({ groupId: ociIamId("group"), compartmentId: ociIamId("compartment") });
 
 export const cloudGrantSchemas = {
   aws: z.strictObject({ roleArn: awsRoleArn }),
@@ -29,6 +33,14 @@ export const cloudGrantSchemas = {
     spacesAccessKey: z.string().regex(/^[A-Za-z\d]{12,128}$/u),
     spacesSecretKey: z.string().regex(/^[A-Za-z\d/+_=-]{20,128}$/u),
   }),
+  oci: z.strictObject({
+    ...ociPolicyScope.shape,
+    tenancyId: ociIamId("tenancy"),
+    userId: ociIamId("user"),
+    homeRegion: z.string().regex(/^[a-z]{2}-[a-z]+-\d{1,2}$/u),
+    privateKey: z.string().min(512).max(8192).regex(/^[A-Za-z\d+/]+={0,2}$/u),
+  }),
+  volcengine: z.strictObject({ roleTrn: volcengineRoleTrn }),
 } as const;
 
 export const cloudAuthorizationConfig = z.strictObject({
@@ -46,6 +58,8 @@ export const cloudAuthorizationConfig = z.strictObject({
   hetzner: z.literal(true).optional(),
   huawei: z.string().regex(/^iam::[a-f0-9]{32}:user:[a-zA-Z\d_.@-]{1,64}$/u).optional(),
   digitalocean: z.literal(true).optional(),
+  oci: z.literal(true).optional(),
+  volcengine: z.string().regex(/^trn:iam::\d{5,20}:user\/[a-zA-Z\d_.@-]{1,64}$/u).optional(),
 });
 
 export type CloudAuthorizationConfig = z.infer<typeof cloudAuthorizationConfig>;
@@ -88,6 +102,13 @@ export const providerGuides: Record<CloudProvider, ProviderGuide> = {
     { key: "spacesAccessKey", label: "Spaces Access Key", sensitive: true },
     { key: "spacesSecretKey", label: "Spaces Secret Key", sensitive: true },
   ] },
+  oci: { name: "Oracle Cloud", comingSoon: true, fields: [
+    { key: "tenancyId", label: "租户 OCID" }, { key: "homeRegion", label: "租户主地域标识" },
+    { key: "compartmentId", label: "订单专用 compartment OCID" },
+    { key: "groupId", label: "订单专用 IAM 组 OCID" }, { key: "userId", label: "订单专用 IAM 用户 OCID" },
+    { key: "privateKey", label: "本单 API 签名私钥（PKCS#8 DER 的单行 Base64）", sensitive: true },
+  ] },
+  volcengine: { name: "火山引擎", comingSoon: true, fields: [{ key: "roleTrn", label: "订单 IAM 角色 TRN" }] },
 };
 
 export type CloudAuthorization = { steps: string[]; url?: string; script?: string };
@@ -127,6 +148,27 @@ export function huaweiAgencyPolicy(orderId: string, region: string) {
         Condition: { StringEquals: { "g:RequestedRegion": region } } },
       { Effect: "Allow", Action: huaweiPolicyActions.global, Resource: ["*"] },
       { Effect: "Allow", Action: huaweiPolicyActions.bucket, Resource: ["obs:*:*:bucket:" + cloudOrderNames(orderId).resource] },
+    ],
+  };
+}
+
+export function ociOrderPolicy(groupId: string, compartmentId: string) {
+  const scope = ociPolicyScope.parse({ groupId, compartmentId });
+  const prefix = "Allow group id " + scope.groupId + " to ";
+  return [
+    ...ociPolicyAccess.tenancy.map(access => prefix + access + " in tenancy"),
+    ...ociPolicyAccess.compartment.map(access => prefix + access + " in compartment id " + scope.compartmentId),
+  ];
+}
+
+export function volcengineRolePolicy(orderId: string, region: string) {
+  const regional = { StringEquals: { "volc:RequestedRegion": [region] } };
+  return {
+    Statement: [
+      { Effect: "Allow", Action: volcenginePolicyActions.regional,
+        Resource: ["*"], Condition: regional },
+      { Effect: "Allow", Action: volcenginePolicyActions.global, Resource: ["*"] },
+      { Effect: "Allow", Action: volcenginePolicyActions.bucket, Resource: ["trn:tos:::" + cloudOrderNames(orderId).resource], Condition: regional },
     ],
   };
 }
@@ -184,7 +226,9 @@ export function awsAuthorizationTemplate() {
   };
 }
 
-export function cloudAuthorization(config: CloudAuthorizationConfig, orderId: string, input: Cloud, grant?: CloudGrant): CloudAuthorization | undefined {
+type AuthorizationFields = Exclude<CloudGrant, { provider: "oci" }> | ({ provider: "oci" } & z.infer<typeof ociPolicyScope>);
+
+export function cloudAuthorization(config: CloudAuthorizationConfig, orderId: string, input: Cloud, grant?: AuthorizationFields): CloudAuthorization | undefined {
   const cloud = deliveryCloud.parse(input);
   const name = cloudOrderNames(orderId);
   switch (cloud.provider) {
@@ -305,6 +349,30 @@ export function cloudAuthorization(config: CloudAuthorizationConfig, orderId: st
         ],
         script: digitalOceanScopes.join("\n"),
       };
+    case "oci": {
+      if (!config.oci) return;
+      return {
+        steps: [
+          "在根 compartment 下创建空的订单 compartment " + name.resource + "，添加自由格式标签 " + ORDER_TAG + "=" + orderId + "。",
+          "在默认身份域新建同名 IAM 用户及组，仅将用户加入本单组。填写组和 compartment 的 OCID，再到租户根目录创建同名策略，逐行录入下方语句。",
+          "为本单用户创建独立的 RSA API 签名密钥并登记公钥。仅将本单私钥转换成 PKCS#8 DER 的单行 Base64 后填入加密表单。",
+        ],
+        script: grant?.provider === "oci" ? ociOrderPolicy(grant.groupId, grant.compartmentId).join("\n") : undefined,
+      };
+    }
+    case "volcengine": {
+      if (!config.volcengine) return;
+      const trust = { Statement: [{
+        Effect: "Allow", Action: ["sts:AssumeRole"], Principal: { IAM: [config.volcengine] },
+      }] };
+      return {
+        steps: [
+          "在 IAM 创建名为 " + name.resource + " 的订单角色，按下方信任策略授权给公司 IAM 子用户。",
+          "将第二段权限策略保存为同名自定义策略并绑定给角色，填写订单角色 TRN。交付器按阶段申请一小时的 STS 会话。",
+        ],
+        script: [trust, volcengineRolePolicy(orderId, cloud.region)].map(policy => JSON.stringify(policy, null, 2)).join("\n\n"),
+      };
+    }
   }
 }
 
@@ -355,5 +423,9 @@ export function cloudRevocationCommand(config: CloudAuthorizationConfig, orderId
       return `在华为云 IAM 解绑并删除信任委托 ${name.resource} 与本单自定义身份策略，核对 AssumeAgency 已失效。已签发的会话最长一小时到期。`;
     case "digitalocean":
       return `在交付团队的 API → Tokens 删除 ${name.resource} 的 Personal Access Token，再到 Spaces → Access Keys 删除本单的同名交付密钥。`;
+    case "oci":
+      return "在 OCI 控制台删除用户 " + name.resource + " 的本单 API 签名密钥，再移除本单 IAM 用户、组和交付策略。订单 compartment 保留给客户使用。";
+    case "volcengine":
+      return "在 IAM 解绑并删除本单角色 " + name.resource + " 和交付策略，核对 AssumeRole 已失效。已签发的会话最长一小时到期。";
   }
 }

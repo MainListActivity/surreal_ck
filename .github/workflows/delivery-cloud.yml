@@ -35,7 +35,7 @@ jobs:
           set -euo pipefail
           tofu fmt -check -diff -recursive deployer/tofu
           export TF_VAR_state_passphrase="$(openssl rand -hex 32)"
-          for provider in aws gcp azure aliyun tencent hetzner huawei digitalocean; do
+          for provider in aws gcp azure aliyun tencent hetzner huawei digitalocean oci volcengine; do
             tofu -chdir="deployer/tofu/$provider" init -input=false -backend=false -no-color
             tofu -chdir="deployer/tofu/$provider" validate -no-color
           done

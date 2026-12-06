@@ -136,7 +136,9 @@ export async function readUpgradeRelease(directory: string, publicKey: string) {
   return verifyUpgradeRelease(await Bun.file(join(directory, "release.json")).text(), publicKey);
 }
 
-export type CloudBundleBinding = { publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string };
+export type CloudBundleBinding = {
+  publicIPv4: string; region: SelfHostPlan["region"]; bucket: string; domain?: string; architecture?: "amd64" | "arm64";
+};
 
 export async function readBundle(
   planFile: string,
@@ -157,7 +159,7 @@ export async function readBundle(
   const directory = resolve(planDirectory, plan.bundleDirectory);
   const release = verifyRelease(await Bun.file(join(directory, "release.json")).json(), await Bun.file(releaseKeyFile).text());
   if (binding && (plan.backup.destination.split(":")[1]?.split("/")[0] !== binding.bucket
-    || (binding.domain && release.appDomain !== binding.domain) || release.architecture !== "amd64")) {
+    || (binding.domain && release.appDomain !== binding.domain) || release.architecture !== (binding.architecture ?? "amd64"))) {
     throw new DeliveryError("发布包的备份目标、域名或 CPU 架构与云开通计划不一致。");
   }
   if (paddleTransactionId.safeParse(orderId).success) {

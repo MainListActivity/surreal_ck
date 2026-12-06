@@ -63,6 +63,7 @@ export function fakeSshHost(input: {
   orderId: string; orderDir: string; agentSocket: string; failInstall: boolean; sshOpen: () => boolean;
   pinWithoutConsole?: boolean;
   loseRevokeResponse?: boolean;
+  architecture?: "amd64" | "arm64";
   rhel?: boolean;
 }) {
   const key = orderPublicKey(generateKeyPairSync("ed25519").privateKey, input.orderId).split(" ").slice(0, 2).join(" ");
@@ -91,7 +92,8 @@ export function fakeSshHost(input: {
     if (typeof stdin !== "string") return { result: "invalid-output" };
     if (stdin.includes("SCK_CLOUD_INIT_READY_V1")) return { result: "completed", output: "SCK_CLOUD_INIT_READY_V1\n" };
     if (stdin.includes("SCK_PREFLIGHT_V1")) return { result: "completed",
-      output: input.rhel ? "SCK_PREFLIGHT_V1 rocky 9.9 amd64\n" : "SCK_PREFLIGHT_V1 ubuntu 24.04 amd64\n" };
+      output: input.rhel ? "SCK_PREFLIGHT_V1 rocky 9.9 " + (input.architecture ?? "amd64") + "\n"
+        : "SCK_PREFLIGHT_V1 ubuntu 24.04 " + (input.architecture ?? "amd64") + "\n" };
     if (stdin.includes("SCK_HOST_V1")) {
       if (input.rhel && (!stdin.includes("expected_runtime='podman'") || !stdin.includes("dnf -y install") || !stdin.includes("firewalld.service podman.socket"))) {
         return { result: "command-failed" };
