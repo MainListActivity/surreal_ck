@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
+import { SECURED_ONLY_INELIGIBLE_REASON, describeDualVotingBases } from "@surreal-ck/shared/roster-polls";
+import { meetingEn } from "../i18n/meeting.en";
+import { meetingZh } from "../i18n/meeting.zh";
 import type { SurrealConn } from "../surreal";
 import {
   ARCHIVE_SHEET_SPECS, archiveFields, buildRosterArchiveCsv, createMissingArchiveSheets, defaultRosterWeightField,
-  isRosterArchiveSheet, readRosterArchive,
+  isRosterArchiveSheet, localizeRosterArchive, readRosterArchive,
 } from "./roster-archive";
 
 test("一键绑定优先选择存在的预置权重列，其次选择名册表决权列", () => {
@@ -55,6 +58,37 @@ test("归档 CSV 对公式型文本进行转义，保留数字和布尔值", () 
   expect(buildRosterArchiveCsv({ label: "签到", fields: ["name", "attended", "duration_ms"], rows: [
     { name: " =1+1", attended: false, duration_ms: 0 },
   ] })).toBe("\uFEFFname,attended,duration_ms\r\n' =1+1,false,0\r\n");
+});
+
+test("英文归档导出翻译出席状态和第 59 条标注，不改动归档原始值", () => {
+  const attendance = { label: "签到", fields: ["name", "attended"], rows: [
+    { name: "企业甲", attended: true }, { name: "企业乙", attended: false },
+  ] };
+  expect(buildRosterArchiveCsv(localizeRosterArchive(attendance, "attendance", "en", meetingEn)))
+    .toBe("\uFEFFname,attended\r\n企业甲,Attended\r\n企业乙,Absent\r\n");
+  expect(localizeRosterArchive(attendance, "attendance", "zh", meetingZh)).toBe(attendance);
+
+  const annotation = { counted: false, effectiveWeight: 0, ineligibleReason: SECURED_ONLY_INELIGIBLE_REASON };
+  const rawLabel = `赞成（${SECURED_ONLY_INELIGIBLE_REASON}）`;
+  const ballots = { label: "逐票明细", fields: ["option_label", "weight"], rows: [{ option_label: rawLabel, weight: 0 }] };
+  expect(buildRosterArchiveCsv(localizeRosterArchive(ballots, "ballot", "en", meetingEn)))
+    .toContain("赞成 (No voting rights (Art. 59(3)); not counted),0");
+  expect(ballots.rows[0]?.option_label).toBe(rawLabel);
+
+  const evaluation = { ...describeDualVotingBases("distribution_plan"), amountBasisMembers: [{ name: "企业乙", attended: false }] };
+  const rawSummary = {
+    legal_result: JSON.stringify({ evaluation, ballotAnnotations: { bank: annotation } }),
+    ballots: JSON.stringify([{ votingStatus: annotation, revisions: [{ note: SECURED_ONLY_INELIGIBLE_REASON }] }]),
+  };
+  const summary = { label: "表决统计", fields: ["legal_result", "ballots"], rows: [rawSummary] };
+  const [row] = localizeRosterArchive(summary, "vote", "en", meetingEn).rows;
+  expect(row?.legal_result).toContain("Headcount basis: unsecured creditors who attended and are eligible to vote on this bankruptcy estate distribution plan.");
+  expect(row?.legal_result).toContain("Claim amount basis: total verified unsecured claims");
+  expect(row?.legal_result).toContain('"amountBasisMembers":[{"name":"企业乙","attended":false}]');
+  expect(row?.legal_result).toContain("No voting rights (Art. 59(3)); not counted");
+  expect(row?.ballots).toContain("No voting rights (Art. 59(3)); not counted");
+  expect(row?.ballots).toContain(`"note":"${SECURED_ONLY_INELIGIBLE_REASON}"`);
+  expect(summary.rows[0]?.legal_result).toContain(evaluation.headcountBasisText);
 });
 
 test("已绑定的旧表决统计表可从归档导出法定分组结果", async () => {

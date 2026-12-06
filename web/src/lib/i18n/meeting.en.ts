@@ -1,6 +1,25 @@
+import { formatVotingAmount } from "@surreal-ck/shared/roster-polls";
 import type { MeetingMessages } from "./meeting.zh";
 
+const attendanceStatus = { attended: "Attended", absent: "Absent" };
+
 export const meetingEn: MeetingMessages = {
+  votingBasisList: {
+    describe: (matterType) => ({
+      headcountBasisText: matterType === "other"
+        ? "Headcount basis: attendees eligible to vote on this matter, including unsecured creditors and creditors holding only secured claims who have not waived priority (Art. 59(3))."
+        : `Headcount basis: unsecured creditors who attended and are eligible to vote on this ${matterType === "conciliation_agreement" ? "conciliation agreement" : "bankruptcy estate distribution plan"}. Creditors holding only secured claims who have not waived priority are excluded under Art. 59(3).`,
+      amountBasisText: "Claim amount basis: total verified unsecured claims, including ordinary claims and the portion of secured claims for which priority was waived. Secured amounts with unwaived priority are excluded.",
+    }),
+    attendanceSummary: (eligible, attended, securedOnly, absent) =>
+      ` (${eligible} eligible; ${attended} attended${securedOnly > 0 ? `, including ${securedOnly} secured-only creditors` : ""}; ${absent} absent)`,
+    headcount: (count) => `Headcount basis roster (${count})`,
+    amount: (count) => `Unsecured claim amount basis roster (${count})`,
+    labelSeparator: ": ",
+    member: ({ name, attended, securedOnly, unsecuredAmount }) =>
+      `${name} (${attended ? attendanceStatus.attended : attendanceStatus.absent}${securedOnly ? ", secured claims only" : ""}, CNY ${formatVotingAmount(unsecuredAmount)} counted)`,
+    memberSeparator: "; ",
+  },
   voting: {
     thresholds: {
       ordinary: "Bankruptcy liquidation / ordinary resolution (headcount > 50% and unsecured claim value ≥ 50%, Art. 64)",
@@ -25,8 +44,8 @@ export const meetingEn: MeetingMessages = {
     weight: (weight) => `Your voting weight: ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
     shares: (shares) => `Your eligible voting shares: ${shares}`,
     noWeight: "You have no voting weight for this resolution.",
-    securedOnlyWeight: "Secured claims only — no voting rights on conciliation agreements or distribution plans.",
-    unapprovedWeight: "Unsecured claim amount is not yet verified (under Art. 59(2), undetermined claims without a court-set temporary amount cannot exercise voting rights).",
+    securedOnlyWeight: "You hold secured claims only. You cannot vote on conciliation agreements or bankruptcy estate distribution plans (Art. 59(3)). On other matters, you count toward the headcount but not the unsecured claim amount.",
+    unapprovedWeight: "Your unsecured claim amount has not been verified. Under Article 59(2), you cannot vote on an undetermined claim unless the court sets a temporary amount.",
     weightAmount: (weight) => `Your eligible unsecured claim amount: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
     noShares: "You do not have registered voting shares for any group.",
     share: (group, value) => `${group}: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(value)}`,
@@ -645,6 +664,9 @@ export const meetingEn: MeetingMessages = {
     noPolls: "No voting items yet.",
   },
   rosterExports: {
+    securedOnlyIneligible: "No voting rights (Art. 59(3)); not counted",
+    annotatedChoice: (choice, reason) => `${choice} (${reason})`,
+    archiveAttendance: attendanceStatus,
     ballotsHeader: "Name,Selection,Weight,Written comment,Submitted (Beijing time),Agenda version,Submission number,Receipt number",
     statementsHeader: "Type,Name,ID suffix,Text,Submitted (Beijing time)",
     question: "Question",
@@ -684,8 +706,6 @@ export const meetingEn: MeetingMessages = {
     pollItem: "Voting item",
     matterType: "Resolution matter type",
     matterTypeLabel: "Matter type: ",
-    headcountBasisMembersLabel: (count: number) => `Headcount basis (${count}): `,
-    amountBasisMembersLabel: (count: number) => `Amount basis (${count}): `,
     matterTypeOptions: {
       other: "Other (default: secured-only creditors count in headcount, excluded from unsecured amount)",
       conciliation_agreement: "Conciliation agreement (Art. 59(3): secured-only creditors have no voting rights)",

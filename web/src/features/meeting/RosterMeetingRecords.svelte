@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { meetingCatalog, tallyText } from "../../lib/i18n/meeting";
+  import { ballotChoiceText, meetingCatalog, tallyText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { isEntityWorkbookTable } from "@surreal-ck/shared/workbook-system-specs";
@@ -8,7 +8,7 @@
     type RosterVotingBasisField, type RosterVotingSettings, type RosterVotingSource,
   } from "@surreal-ck/shared/roster-meeting-voting";
   import {
-    buildResolutionAnnouncementDraft, formatVotingAmount, formatVotingBasisMemberText,
+    buildResolutionAnnouncementDraft, formatVotingAmount, formatVotingBasisList,
     POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
     type EmployeeOfflineBallot, type PollMatterType, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
@@ -17,7 +17,7 @@
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createRosterAdminApi, RosterMeeting, RosterPass } from "../../lib/meeting/roster-admin";
   import {
-    archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet,
+    archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
     printRosterArchive, readRosterArchive,
     type ArchiveKind, type RosterArchiveConfig, type RosterArchiveSheets, type RosterWorkbookSheet,
   } from "../../lib/meeting/roster-archive";
@@ -28,6 +28,8 @@
 
   const copy = $derived($meetingCatalog.messages.rosterMeetingRecords);
   const votingCopy = $derived($meetingCatalog.messages.voting);
+  const basisCopy = $derived($meetingCatalog.messages.votingBasisList);
+  const exportCopy = $derived($meetingCatalog.messages.rosterExports);
 
   let { api, slug, meeting, sheets, passes = [], polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
     api: ReturnType<typeof createRosterAdminApi>;
@@ -186,7 +188,7 @@
       unapprovedCount: voting.unapprovedCount,
       weightBasis: voting.weightBasis,
       polls: [...voting.evaluations.values()],
-    });
+    }, basisCopy);
     resolutionDialogOpen = true;
   }
 
@@ -294,7 +296,7 @@
       ? assessment.ballotAnnotations
       : undefined;
     const csv = new Blob([
-      buildRosterBallotsCsv(poll.ballots, $meetingCatalog.messages.rosterExports, ballotAnnotations),
+      buildRosterBallotsCsv(poll.ballots, exportCopy, ballotAnnotations),
     ], { type: "text/csv;charset=utf-8" });
     downloadMeetingFile(csv, copy.ballotFilename(poll.title));
   }
@@ -452,9 +454,11 @@
     }
     void runArchive(async () => {
       try {
-        const table = await readRosterArchive(getSurreal(), meeting.id, sheet, kind);
+        const archive = await readRosterArchive(getSurreal(), meeting.id, sheet, kind);
         if (disposed) { printable?.close(); return; }
-        if (printable) printRosterArchive(printable, meeting.title, table);
+        const language = $meetingCatalog.language;
+        const table = localizeRosterArchive(archive, kind, language, $meetingCatalog.messages);
+        if (printable) printRosterArchive(printable, meeting.title, table, language);
         else downloadMeetingFile(new Blob([buildRosterArchiveCsv(table)], { type: "text/csv;charset=utf-8" }),
           `${meeting.title}-${table.label}.csv`);
         if (!table.rows.length) archiveNotice = copy.noArchiveRows;
@@ -647,15 +651,16 @@
         {#if !votingSourceLoading}<span class="hint">{tallyText(grouped, evaluation, $meetingCatalog.language, votingCopy)}</span>{/if}
       </div>
       {#if !votingSourceLoading && evaluation}
+        {@const basis = $meetingCatalog.language === "zh" ? evaluation : basisCopy.describe(evaluation.matterType)}
         <div class="hint">
           <p><strong>{copy.matterTypeLabel}</strong>{evaluation.matterTypeLabel}</p>
-          <p>{evaluation.headcountBasisText}</p>
+          <p>{basis.headcountBasisText}</p>
           {#if evaluation.headcountBasisMembers.length > 0}
-            <p>{copy.headcountBasisMembersLabel(evaluation.headcountBasisMembers.length)}{evaluation.headcountBasisMembers.map(formatVotingBasisMemberText).join("；")}</p>
+            <p>{formatVotingBasisList("headcount", evaluation.headcountBasisMembers, basisCopy)}</p>
           {/if}
-          <p>{evaluation.amountBasisText}</p>
+          <p>{basis.amountBasisText}</p>
           {#if evaluation.amountBasisMembers.length > 0}
-            <p>{copy.amountBasisMembersLabel(evaluation.amountBasisMembers.length)}{evaluation.amountBasisMembers.map(formatVotingBasisMemberText).join("；")}</p>
+            <p>{formatVotingBasisList("amount", evaluation.amountBasisMembers, basisCopy)}</p>
           {/if}
           <p>{evaluation.countConditionText}</p>
           <p>{evaluation.weightConditionText}</p>
@@ -751,7 +756,7 @@
                     {@const annotation = assessment.threshold !== "reorganization_grouped" ? assessment.ballotAnnotations?.[ballot.subject] : undefined}
                     <tr>
                       <th scope="row">{ballot.name}</th>
-                      <td>{ballot.label}{#if annotation?.ineligibleReason}（{annotation.ineligibleReason}）{/if}</td>
+                      <td>{ballotChoiceText(ballot.label, annotation?.ineligibleReason, exportCopy)}</td>
                       <td>{annotation ? formatVotingAmount(annotation.effectiveWeight) : ballot.weight}</td>
                       <td class="ballot-note">{ballot.note || "—"}</td>
                       <td><time datetime={ballot.at}>{formatBeijingTime(ballot.at)}</time></td>

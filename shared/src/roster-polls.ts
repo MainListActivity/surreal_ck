@@ -568,11 +568,42 @@ export function formatVotingBasisMemberText(member: VotingBasisMember): string {
   return `${member.name}（${attendance}${securedTag}，计入金额 ${formatVotingAmount(member.unsecuredAmount)} 元）`;
 }
 
+type VotingBasisListCopy = {
+  describe: typeof describeDualVotingBases;
+  attendanceSummary: (eligible: number, attended: number, securedOnly: number, absent: number) => string;
+  headcount: (count: number) => string;
+  amount: (count: number) => string;
+  labelSeparator: string;
+  member: (member: VotingBasisMember) => string;
+  memberSeparator: string;
+};
+
+export const votingBasisListZh: VotingBasisListCopy = {
+  describe: describeDualVotingBases,
+  attendanceSummary: (eligible, attended, securedOnly, absent) =>
+    `（本议题应出席 ${eligible} 人，有效出席 ${attended} 人${securedOnly > 0 ? `，其中含仅有财产担保债权人 ${securedOnly} 人` : ""}，缺席 ${absent} 人）`,
+  headcount: (count) => `人数基数明细（${count} 人）`,
+  amount: (count) => `金额基数明细（${count} 人）`,
+  labelSeparator: "：",
+  member: formatVotingBasisMemberText,
+  memberSeparator: "；",
+};
+
+export function formatVotingBasisList(
+  kind: "headcount" | "amount",
+  members: readonly VotingBasisMember[],
+  copy = votingBasisListZh,
+  markdown = false,
+): string {
+  const label = copy[kind](members.length);
+  return `${markdown ? `**${label}**` : label}${copy.labelSeparator}${members.map(copy.member).join(copy.memberSeparator)}`;
+}
+
 /**
- * 组装结构化中文 Markdown《会议决议公告》草稿，供管理人确认并发布到公告系统。
+ * 组装结构化 Markdown《会议决议公告》草稿，供管理人确认并发布到公告系统。
  * 严格不包含任何个人证件号、口令或专属链接。
  */
-export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDraftInput): {
+export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDraftInput, basisCopy = votingBasisListZh): {
   title: string;
   category: "resolution";
   body_markdown: string;
@@ -685,25 +716,25 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
           ? "表决通过（符合法定双过半）"
           : "未获通过（未达法定双过半）";
       lines.push(`- **表决事项类型**：${poll.evaluation.matterTypeLabel}`);
+      const { headcountBasisText, amountBasisText } = basisCopy === votingBasisListZh
+        ? poll.evaluation
+        : basisCopy.describe(poll.evaluation.matterType);
       lines.push(
-        `- **${poll.evaluation.headcountBasisText}**`
+        `- **${headcountBasisText}**`
         + (poll.evaluation.eligibleTotalCount !== undefined
-          ? `（本议题应出席 ${poll.evaluation.eligibleTotalCount} 人，有效出席 ${poll.evaluation.totalAttendees} 人`
-            + (poll.evaluation.securedOnlyInHeadcountCount > 0
-              ? `，其中含仅有财产担保债权人 ${poll.evaluation.securedOnlyInHeadcountCount} 人`
-              : "")
-            + `，缺席 ${poll.evaluation.absentCount ?? 0} 人）`
+          ? basisCopy.attendanceSummary(poll.evaluation.eligibleTotalCount, poll.evaluation.totalAttendees,
+            poll.evaluation.securedOnlyInHeadcountCount, poll.evaluation.absentCount ?? 0)
           : ""),
       );
       if (poll.evaluation.headcountBasisMembers.length > 0) {
         lines.push(
-          `- **人数基数明细（${poll.evaluation.headcountBasisMembers.length} 人）**：${poll.evaluation.headcountBasisMembers.map(formatVotingBasisMemberText).join("；")}`,
+          `- ${formatVotingBasisList("headcount", poll.evaluation.headcountBasisMembers, basisCopy, true)}`,
         );
       }
-      lines.push(`- **${poll.evaluation.amountBasisText}**`);
+      lines.push(`- **${amountBasisText}**`);
       if (poll.evaluation.amountBasisMembers.length > 0) {
         lines.push(
-          `- **金额基数明细（${poll.evaluation.amountBasisMembers.length} 人）**：${poll.evaluation.amountBasisMembers.map(formatVotingBasisMemberText).join("；")}`,
+          `- ${formatVotingBasisList("amount", poll.evaluation.amountBasisMembers, basisCopy, true)}`,
         );
       }
       lines.push(`- **${poll.evaluation.countConditionText}**`);
