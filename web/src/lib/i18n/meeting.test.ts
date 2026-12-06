@@ -74,13 +74,59 @@ test("计票卡和决议公告按语言显示双基数名单、出席状态和�
       }),
     }],
   };
-  const en = buildResolutionAnnouncementDraft(input, meetingEn.votingBasisList).body_markdown;
+  const en = buildResolutionAnnouncementDraft(input, meetingEn).body_markdown;
   expect(en).toContain("**Headcount basis roster (1)**: 担保银行 (Attended, secured claims only, CNY 0 counted)");
   expect(en).toContain("**Unsecured claim amount basis roster (1)**: 企业乙 (Absent, CNY 1,250.25 counted)");
   expect(en).toContain("Headcount basis: attendees eligible to vote on this matter");
   const zh = buildResolutionAnnouncementDraft(input).body_markdown;
   expect(zh).toContain("**人数基数明细（1 人）**：担保银行（出席，仅有财产担保，计入金额 0 元）");
   expect(zh).toContain("**金额基数明细（1 人）**：企业乙（缺席，计入金额 1,250.25 元）");
+  expect(buildResolutionAnnouncementDraft(input, meetingZh)).toEqual(buildResolutionAnnouncementDraft(input));
+});
+
+test("计票条件、事项类型及决议公告的自动生成文案随语言切换", () => {
+  const evaluation = evaluateBankruptcyArticle64({
+    threshold: "ordinary", matterType: "other", approveCount: 2, totalAttendees: 3,
+    approveWeight: 250, totalUnsecuredWeight: 1000, eligibleTotalCount: 4, securedOnlyInHeadcountCount: 1,
+  });
+  expect(meetingEn.votingDetails.countCondition(evaluation)).toBe("Headcount condition: 2/3 (66.67%; statutory requirement: > 50%) — Met");
+  expect(meetingEn.votingDetails.weightCondition(evaluation)).toBe("Claim amount condition: CNY 250 / CNY 1,000 (25.00%; statutory requirement: ≥ 50%) — Not met");
+  const matterTypes = ["other", "conciliation_agreement", "distribution_plan"] as const;
+  expect(matterTypes.map(matterType => meetingEn.votingDetails.matterType({ ...evaluation, matterType })))
+    .toEqual(["Other", "Conciliation agreement", "Bankruptcy estate distribution plan"]);
+  expect(meetingZh.votingDetails.countCondition(evaluation)).toBe(evaluation.countConditionText);
+  expect(meetingZh.votingDetails.weightCondition(evaluation)).toBe(evaluation.weightConditionText);
+  const input = {
+    meetingTitle: "Example meeting", scheduledAt: "2026-12-06T02:00:00Z",
+    eligibleTotalCount: 4, totalAttendees: 3, totalUnsecuredWeight: 1000, securedOnlyCount: 1,
+    polls: [{
+      title: "Example poll", threshold: "ordinary" as const, approveOptionLabel: "Yes",
+      evaluation, results: [{ key: "yes", label: "Yes", count: 2, weight: 250 }],
+    }],
+  };
+  const draft = buildResolutionAnnouncementDraft(input, meetingEn);
+  expect(draft.title).toBe("Example meeting — Meeting Resolution Notice");
+  expect(draft.body_markdown).toStartWith("# Example meeting — Meeting Resolution Notice\n");
+  for (const text of [
+    "## 1. Meeting and statutory attendance",
+    "**Creditors eligible to vote (roster total)**: 4 people",
+    "**Eligible creditors who were absent**: 1 person",
+    "1 creditor holding only secured claims",
+    "including 1 secured-only creditor;",
+    "**Claim amount basis**: Case-approved unsecured claim amounts",
+    "**Applicable standard**: Bankruptcy liquidation / ordinary resolution",
+    "**Voting conclusion**: **Not passed (one or both statutory thresholds not met)**",
+    "| Voting option | Headcount | Unsecured claim amount represented (CNY) |",
+  ]) expect(draft.body_markdown).toContain(text);
+  expect(draft.body_markdown).toEndWith("This notice is hereby issued.");
+  expect(draft.body_markdown).not.toMatch(/\p{Script=Han}/u);
+  expect(buildResolutionAnnouncementDraft({ ...input, securedOnlyCount: 2 }, meetingEn).body_markdown)
+    .toContain("2 creditors holding only secured claims");
+  expect(meetingEn.votingBasisList.attendanceSummary(4, 3, 2, 1)).toContain("including 2 secured-only creditors;");
+  const chinese = buildResolutionAnnouncementDraft(input, meetingZh);
+  expect(chinese.title).toBe("Example meeting会议决议公告");
+  expect(chinese.body_markdown).toContain("**表决结论**：**未获通过（未达法定双过半）**");
+  expect(chinese.body_markdown).toEndWith("特此公告。");
 });
 
 test("参会页区分已核定金额、待核定和仅有财产担保，兼容旧中文状态", () => {

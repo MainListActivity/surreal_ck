@@ -144,18 +144,20 @@ test("主持端从所选名册投影份额，从非草稿职工台账与案件�
 });
 
 test("问答纪要 CSV 转义公式前缀并保留身份尾号与北京时间", () => {
-  const csv = buildRosterStatementsCsv([{
+  const statements = [{
     id: "roster_meeting_statement:1",
-    kind: "question",
+    kind: "question" as const,
     attendee_name: "=张三",
     identity_hint: "尾号 4321",
     content: "异议说明\n第二行",
     created_at: "2026-11-26T16:05:03Z",
-  }]);
+  }];
+  const csv = buildRosterStatementsCsv(statements);
   expect(csv).toBe(
     "\uFEFF类型,姓名,身份尾号,内容,提交时间（北京时间）\r\n"
     + '现场提问,\'=张三,尾号 4321,"异议说明\n第二行",2026-11-27 00:05:03\r\n',
   );
+  expect(buildRosterStatementsCsv(statements, meetingEn.rosterExports)).toContain("Ending in 4321");
 });
 
 test("逐票明细 CSV 在和解/分配方案中为无表决权有担保债权人标注第 59 条第 3 款并输出权重 0", () => {
