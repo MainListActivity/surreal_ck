@@ -468,8 +468,9 @@ def run_target_cli(image, name, arguments, binary=None, data=None, maximum_mib=6
 def render_service_dropin(image, data, binary, engine, memory):
     # check 通过 stdin 单文件执行，异地备份也只加载检查和传输逻辑。
     render = runpy.run_path(str(Path(__file__).with_name("render-surrealdb-dropin.py")))["render"]
+    # 本流程仅从 3.3 导入新目录到 4.0.1-native-quota.1。排空写入模式从 .4 开始支持。
     return render(image.split("@", 1)[1], f"{engine}:/data", memory=memory, env_file=str(ENV_FILE),
-                  data_dir=str(data), binary=str(binary) if binary is not None else None)
+                  data_dir=str(data), binary=str(binary) if binary is not None else None, write_fence_drain="false")
 
 
 TRANSFER_CHUNK = 1024 * 1024

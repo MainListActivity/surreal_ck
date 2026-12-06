@@ -1,12 +1,12 @@
 # 由 render-surrealdb-dropin.py 生成。
-[Service]
+${unit}[Service]
 StandardOutput=journal
 StandardError=journal
-ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb
+${image_check}ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb
 ExecStart=
-ExecStart=/usr/bin/podman run --rm --name surrealdb --user 0 --network host \
-    --log-driver=passthrough --memory ${memory} --memory-swap ${memory} \
-    --env-file ${env_file}${data_mount}${binary_mount} \
-    --env SURREAL_QUOTA_WRITE_FENCE_DRAIN=${write_fence_drain} \
-    ghcr.io/mainlistactivity/surrealdb-native-quota@${digest} \
-    start --bind ${bind} --allow-all ${storage}
+ExecStart=/usr/bin/podman run --rm --name surrealdb ${container_options} \
+    --log-driver=passthrough ${memory_options} \
+    ${env_file_option}${data_mount}${binary_mount} \
+${mounts_and_tikv_env}    --env SURREAL_QUOTA_WRITE_FENCE_DRAIN=${write_fence_drain} \
+    ${image} \
+    start ${start_options} ${storage}${stop}
