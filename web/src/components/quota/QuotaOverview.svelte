@@ -23,6 +23,7 @@
   import { loadTranscriptionUsage, type TranscriptionUsage as Usage } from "../../lib/transcription-usage";
   import TranscriptionUsage from "./TranscriptionUsage.svelte";
   import {
+    formatQuotaAiActions,
     formatQuotaCount,
     formatQuotaDate,
     productEntitlementPresentation,
@@ -377,7 +378,7 @@
         <article>
           <span>{copy.aiCredits}</span>
           <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : productCopy.aiLedger}</strong>
-          <p>{product.ai.actions.join(copy.listSeparator) || copy.noActions}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
+          <p>{formatQuotaAiActions(product.ai.actions, $locale)}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
           <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
         </article>
         <article>

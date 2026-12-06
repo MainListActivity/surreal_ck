@@ -42,6 +42,7 @@ export const quotaZh = {
   noSource: "无有效来源",
   noProduct: "未绑定产品套餐",
   aiCredits: "AI 额度",
+  aiActions: { generate: "生成", research: "研究", unknown: "未知 AI 动作" },
   transcriptionQuota: "本计费月转录额度",
   transcriptionHours: (used: string, total: string) => `已用 ${used} 小时 / 共 ${total} 小时`,
   transcriptionExhausted: "本计费月的转录额度已用完。",

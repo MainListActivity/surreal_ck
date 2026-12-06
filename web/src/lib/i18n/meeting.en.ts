@@ -1,7 +1,13 @@
 import { formatVotingAmount } from "@surreal-ck/shared/roster-polls";
+import { groupedTallyText } from "./meeting-tally";
 import type { MeetingMessages } from "./meeting.zh";
 
 const attendanceStatus = { attended: "Attended", absent: "Absent" };
+const matterTypes = { other: "Other", conciliation_agreement: "Conciliation agreement", distribution_plan: "Bankruptcy estate distribution plan" };
+const conditionStatus = (met: boolean) => met ? "Met" : "Not met";
+const people = (count: number) => `${count} ${count === 1 ? "person" : "people"}`;
+const creditors = (count: number) => `${count} ${count === 1 ? "creditor" : "creditors"}`;
+const amountText = (amount: number) => `CNY ${formatVotingAmount(amount)}`;
 
 export const meetingEn: MeetingMessages = {
   votingBasisList: {
@@ -12,13 +18,78 @@ export const meetingEn: MeetingMessages = {
       amountBasisText: "Claim amount basis: total verified unsecured claims, including ordinary claims and the portion of secured claims for which priority was waived. Secured amounts with unwaived priority are excluded.",
     }),
     attendanceSummary: (eligible, attended, securedOnly, absent) =>
-      ` (${eligible} eligible; ${attended} attended${securedOnly > 0 ? `, including ${securedOnly} secured-only creditors` : ""}; ${absent} absent)`,
+      ` (${eligible} eligible; ${attended} attended${securedOnly > 0 ? `, including ${securedOnly} secured-only ${securedOnly === 1 ? "creditor" : "creditors"}` : ""}; ${absent} absent)`,
     headcount: (count) => `Headcount basis roster (${count})`,
     amount: (count) => `Unsecured claim amount basis roster (${count})`,
     labelSeparator: ": ",
     member: ({ name, attended, securedOnly, unsecuredAmount }) =>
       `${name} (${attended ? attendanceStatus.attended : attendanceStatus.absent}${securedOnly ? ", secured claims only" : ""}, CNY ${formatVotingAmount(unsecuredAmount)} counted)`,
     memberSeparator: "; ",
+  },
+  votingDetails: {
+    matterType: ({ matterType, matterTypeIsLegacyDefault }) =>
+      matterTypes[matterType] + (matterTypeIsLegacyDefault ? " (legacy default)" : ""),
+    countCondition: ({ totalAttendees, approveCount, countPercentText, countPassed }) => totalAttendees > 0
+      ? `Headcount condition: ${approveCount}/${totalAttendees} (${countPercentText}; statutory requirement: > 50%) — ${conditionStatus(countPassed)}`
+      : "Headcount condition: no eligible voters attended; verification pending",
+    weightCondition: ({ totalUnsecuredWeight, approveWeight, weightPercentText, requiredWeightLabel, weightPassed }) =>
+      totalUnsecuredWeight > 0
+        ? `Claim amount condition: ${amountText(approveWeight)} / ${amountText(totalUnsecuredWeight)} (${weightPercentText}; statutory requirement: ${requiredWeightLabel}) — ${conditionStatus(weightPassed)}`
+        : "Claim amount condition: total unsecured claims amount to zero; verification pending",
+    weightBases: {
+      case_approved: "Case-approved unsecured claim amounts",
+      case_approved_with_temporary: "Case-approved unsecured claim amounts, including court-set temporary amounts (Art. 59(2))",
+      roster_column: "Unsecured claim amount field in the roster",
+      manual_override: "Basis manually verified by the administrator",
+      unapproved_statutory: "No verified claim amount. Under Article 59(2), an undetermined claim carries no voting rights unless the court sets a temporary amount.",
+    },
+  },
+  resolutionNotice: {
+    title: (meeting) => `${meeting} — Meeting Resolution Notice`,
+    attendanceHeading: "1. Meeting and statutory attendance",
+    resultsHeading: "2. Voting results and statutory findings",
+    meetingName: "Meeting name",
+    scheduled: "Meeting time (Beijing time)",
+    dateSeparator: " to ",
+    labelSeparator: ": ",
+    eligible: "Creditors eligible to vote (roster total)",
+    attended: "Eligible creditors who attended",
+    absent: "Eligible creditors who were absent",
+    absentUnknown: "Verification pending (roster total unavailable)",
+    people,
+    amount: amountText,
+    attendanceAmount: (amount, absent) => ` (representing ${amountText(amount)} in unsecured claims${absent ? ", included in the total unsecured claim denominator" : ""})`,
+    totalAmount: "Total unsecured claims (total voting weight)",
+    excluded: "Exclusions from the unsecured voting basis",
+    securedOnly: (count) => `${creditors(count)} holding only secured claims who have not waived priority. Their claims are excluded from the unsecured amount basis. Under Article 59(3), they count toward headcount on other matters, but not on conciliation agreements or bankruptcy estate distribution plans.`,
+    unapproved: (count) => `${creditors(count)} with unverified claims and no court-set temporary amount`,
+    listSeparator: "; ",
+    amountBasisSummary: "Claim amount basis",
+    amountBasisResult: "Claim amount basis",
+    absentRuleTitle: "Absence and abstention rules",
+    get absentRule() { return meetingEn.rosterMeetingRecords.absentAbstainRule; },
+    noResults: "No formal voting items were recorded for this meeting.",
+    item: (index, title) => `Item ${index}: ${title}`,
+    standard: "Applicable standard",
+    get thresholds() { return meetingEn.voting.thresholds; },
+    approvalOption: "Option counted as approval",
+    quote: (label) => `“${label}”`,
+    conclusion: "Voting conclusion",
+    groupedVerdict: (grouped) => grouped ? groupedTallyText(grouped, meetingEn.voting) : meetingEn.voting.groupedBasis,
+    get groupLabels() { return meetingEn.voting.groups; },
+    get groupResults() { return meetingEn.voting.outcomes; },
+    groupHeaders: "| Voting group | Attended / Absent / Total | In favor (%) | Claim amount in favor / Total (%) | Group result |",
+    withPercent: (text, percent) => `${text} (${percent})`,
+    equityRule: "Capital contributors approve if those in favor represent at least two-thirds of the verified capital. Headcounts are for reference only.",
+    verdict: ({ basisInsufficient, passed }) => basisInsufficient ? "Voting basis pending verification"
+      : passed ? "Passed (both statutory thresholds met)" : "Not passed (one or both statutory thresholds not met)",
+    matterType: "Resolution matter type",
+    abstained: (count, amount) => `${people(count)} abstained (representing ${amountText(amount)} in unsecured claims)`,
+    unvoted: (count, amount) => `${people(count)} attended but did not vote (representing ${amountText(amount)} in unsecured claims)`,
+    abstainSummary: "Abstentions and votes not cast",
+    abstainNote: " (included in both denominators, but not counted as approvals)",
+    resultHeaders: "| Voting option | Headcount | Unsecured claim amount represented (CNY) |",
+    closing: "This notice is hereby issued.",
   },
   voting: {
     thresholds: {
@@ -665,6 +736,8 @@ export const meetingEn: MeetingMessages = {
     noPolls: "No voting items yet.",
   },
   rosterExports: {
+    archiveTitles: { attendance: "Attendance", vote: "Voting summary", ballot: "Archived ballot details" },
+    identitySuffix: "Ending in ",
     securedOnlyIneligible: "No voting rights (Art. 59(3)); not counted",
     annotatedChoice: (choice, reason) => `${choice} (${reason})`,
     archiveAttendance: attendanceStatus,

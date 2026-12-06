@@ -4,10 +4,13 @@ import {
   mapQuotaFailure,
 } from "@surreal-ck/shared/native-quota";
 import { ROSTER_VOTING_WEIGHT_FIELD, type RosterVotingSettings } from "@surreal-ck/shared/roster-meeting-voting";
-import { POLL_MATTER_TYPES, SECURED_ONLY_INELIGIBLE_REASON, describeDualVotingBases } from "@surreal-ck/shared/roster-polls";
+import {
+  ABSENT_AND_ABSTAIN_RULE_TEXT, POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, SECURED_ONLY_INELIGIBLE_REASON,
+  VOTING_WEIGHT_BASIS_KINDS, describeDualVotingBases, type ReorganizationGroupedSummary,
+} from "@surreal-ck/shared/roster-polls";
 import { ARCHIVE_SHEET_SPECS, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { StringRecordId } from "surrealdb";
-import { ballotChoiceText, ballotIneligibleReasonText } from "../i18n/meeting";
+import { ballotChoiceText, ballotIneligibleReasonText, rosterIdentityHintText } from "../i18n/meeting";
 import { meetingZh, type MeetingMessages } from "../i18n/meeting.zh";
 import { localeTag, type Locale } from "../i18n/locale";
 import { quotaExceededMessage } from "../quota/presentation";
@@ -188,7 +191,7 @@ export async function readRosterArchive(
     rows.push(...page);
     if (page.length < limit) break;
   }
-  const label = kind === "attendance" ? "会议签到" : kind === "vote" ? "表决统计" : "逐票明细";
+  const label = meetingZh.rosterExports.archiveTitles[kind];
   const fields = Object.keys(archiveFields[kind]);
   if (kind === "vote" && rows.some((row) => typeof row.legal_result === "string")) fields.push("legal_result");
   return { label, fields, rows };
@@ -196,23 +199,17 @@ export async function readRosterArchive(
 
 const archivedIneligibleSuffix = meetingZh.rosterExports.annotatedChoice("", SECURED_ONLY_INELIGIBLE_REASON);
 
-function localizeArchiveVotingJson(value: unknown, copy: Pick<MeetingMessages, "rosterExports" | "votingBasisList">): unknown {
+type ArchiveCopy = Pick<MeetingMessages, "rosterExports" | "votingBasisList" | "votingDetails" | "resolutionNotice">;
+
+function localizeArchiveVotingJson(value: unknown, copy: ArchiveCopy): unknown {
   if (typeof value !== "string") return value;
   try {
     let translated = false;
-    const data: unknown = JSON.parse(value, (key, entry: unknown) => {
-      if (key === "ineligibleReason" && entry === SECURED_ONLY_INELIGIBLE_REASON) {
-        translated = true;
-        return ballotIneligibleReasonText(entry, copy.rosterExports);
-      }
-      if (key === "headcountBasisText" || key === "amountBasisText") {
-        const matterType = POLL_MATTER_TYPES.find(type => describeDualVotingBases(type)[key] === entry);
-        if (matterType) {
-          translated = true;
-          return copy.votingBasisList.describe(matterType)[key];
-        }
-      }
-      return entry;
+    const data: unknown = JSON.parse(value, function (this: Record<string, unknown>, key, entry: unknown) {
+      if (typeof entry !== "string") return entry;
+      const localized = localizeArchiveVotingText(this, key, entry, copy);
+      translated ||= localized !== entry;
+      return localized;
     });
     return translated ? JSON.stringify(data) : value;
   } catch {
@@ -220,23 +217,78 @@ function localizeArchiveVotingJson(value: unknown, copy: Pick<MeetingMessages, "
   }
 }
 
+function localizeArchiveVotingText(row: Record<string, unknown>, key: string, entry: string, copy: ArchiveCopy): string {
+  if (key === "ineligibleReason") return ballotIneligibleReasonText(entry, copy.rosterExports);
+  if (key === "absentAndAbstainRuleText" && entry === ABSENT_AND_ABSTAIN_RULE_TEXT) return copy.resolutionNotice.absentRule;
+  if (key === "weightBasisLabel") {
+    const weightBasis = VOTING_WEIGHT_BASIS_KINDS.find(basis => basis === row.weightBasis);
+    return weightBasis ? copy.votingDetails.weightBases[weightBasis] : entry;
+  }
+  if (key === "headcountBasisText" || key === "amountBasisText") {
+    const matterType = POLL_MATTER_TYPES.find(type => describeDualVotingBases(type)[key] === entry);
+    return matterType ? copy.votingBasisList.describe(matterType)[key] : entry;
+  }
+  if (key === "matterTypeLabel") {
+    const matterType = POLL_MATTER_TYPES.find(type => type === row.matterType);
+    return matterType ? copy.votingDetails.matterType({
+      matterType, matterTypeLabel: entry, matterTypeIsLegacyDefault: row.matterTypeIsLegacyDefault === true,
+    }) : entry;
+  }
+  const { approveCount, totalAttendees, countPercentText, countPassed, approveWeight,
+    totalUnsecuredWeight, weightPercentText, requiredWeightLabel, weightPassed, basisInsufficient, passed } = row;
+  if (key === "countConditionText" && typeof approveCount === "number" && typeof totalAttendees === "number"
+    && typeof countPercentText === "string" && typeof countPassed === "boolean") {
+    return copy.votingDetails.countCondition({ approveCount, totalAttendees, countPercentText, countPassed, countConditionText: entry });
+  }
+  if (key === "weightConditionText" && typeof approveWeight === "number" && typeof totalUnsecuredWeight === "number"
+    && typeof weightPercentText === "string" && typeof requiredWeightLabel === "string" && typeof weightPassed === "boolean") {
+    return copy.votingDetails.weightCondition({
+      approveWeight, totalUnsecuredWeight, weightPercentText, requiredWeightLabel, weightPassed, weightConditionText: entry,
+    });
+  }
+  if (key === "summaryText") {
+    if (typeof basisInsufficient === "boolean" && typeof passed === "boolean") {
+      return copy.resolutionNotice.verdict({ basisInsufficient, passed });
+    }
+    const { status, groups } = row;
+    if (Array.isArray(groups) && (status === "all_passed" || status === "all_failed" || status === "partial_failed" || status === "basis_insufficient")) {
+      const groupResults = groups.flatMap((group: unknown): ReorganizationGroupedSummary["groups"] => {
+        if (!group || typeof group !== "object" || !("key" in group) || !("status" in group)) return [];
+        const groupKey = REORG_VOTING_GROUP_KEYS.find(key => group.key === key);
+        const groupStatus = group.status;
+        return groupKey && (groupStatus === "passed" || groupStatus === "failed" || groupStatus === "basis_insufficient")
+          ? [{ key: groupKey, status: groupStatus }] : [];
+      });
+      return copy.resolutionNotice.groupedVerdict({ status, groups: groupResults, summaryText: entry });
+    }
+  }
+  return entry;
+}
+
 export function localizeRosterArchive(
   table: ArchiveTable,
   kind: ArchiveKind,
   language: Locale,
-  copy: Pick<MeetingMessages, "rosterExports" | "votingBasisList">,
+  copy: ArchiveCopy,
 ): ArchiveTable {
   if (language === "zh") return table;
   const { rosterExports } = copy;
   return {
     ...table,
+    label: rosterExports.archiveTitles[kind],
     rows: table.rows.map(row => {
       if (kind === "attendance" && typeof row.attended === "boolean") {
         return { ...row, attended: row.attended ? rosterExports.archiveAttendance.attended : rosterExports.archiveAttendance.absent };
       }
-      if (kind === "ballot" && typeof row.option_label === "string" && row.option_label.endsWith(archivedIneligibleSuffix)) {
-        const choice = row.option_label.slice(0, -archivedIneligibleSuffix.length);
-        return { ...row, option_label: ballotChoiceText(choice, SECURED_ONLY_INELIGIBLE_REASON, rosterExports) };
+      if (kind === "ballot") {
+        const { option_label, identity_hint } = row;
+        return {
+          ...row,
+          option_label: typeof option_label === "string" && option_label.endsWith(archivedIneligibleSuffix)
+            ? ballotChoiceText(option_label.slice(0, -archivedIneligibleSuffix.length), SECURED_ONLY_INELIGIBLE_REASON, rosterExports)
+            : option_label,
+          identity_hint: typeof identity_hint === "string" ? rosterIdentityHintText(identity_hint, rosterExports) : identity_hint,
+        };
       }
       if (kind === "vote") {
         return {

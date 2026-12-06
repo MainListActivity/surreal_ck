@@ -44,6 +44,7 @@ export const quotaEn = {
   noSource: "No active source",
   noProduct: "No linked product plan",
   aiCredits: "AI credits",
+  aiActions: { generate: "Generate", research: "Research", unknown: "Unknown AI action" },
   transcriptionQuota: "Transcription quota this billing month",
   transcriptionHours: (used: string, total: string) => `${used} hours used / ${total} hours total`,
   transcriptionExhausted: "You've used all your transcription hours for this billing month.",

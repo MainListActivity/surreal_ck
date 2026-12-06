@@ -1,8 +1,10 @@
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
-import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, votingBasisListZh } from "@surreal-ck/shared/roster-polls";
+import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, resolutionNoticeZh, votingBasisListZh, votingDetailsZh } from "@surreal-ck/shared/roster-polls";
 
 export const meetingZh = {
   votingBasisList: votingBasisListZh,
+  votingDetails: votingDetailsZh,
+  resolutionNotice: resolutionNoticeZh,
   voting: {
     thresholds: RESOLUTION_THRESHOLD_LABELS,
     groups: REORG_VOTING_GROUP_LABELS,
@@ -638,6 +640,8 @@ export const meetingZh = {
     noPolls: "暂无表决议题。",
   },
   rosterExports: {
+    archiveTitles: { attendance: "会议签到", vote: "表决统计", ballot: "逐票明细" },
+    identitySuffix: "尾号 ",
     securedOnlyIneligible: SECURED_ONLY_INELIGIBLE_REASON,
     annotatedChoice: (choice: string, reason: string) => `${choice}（${reason}）`,
     archiveAttendance: { attended: "出席", absent: "缺席" },
