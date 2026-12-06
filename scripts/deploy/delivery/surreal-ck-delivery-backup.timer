@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily encrypted offsite backup of Surreal CK delivery state
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+Persistent=true
+Unit=surreal-ck-delivery-backup.service
+
+[Install]
+WantedBy=timers.target
