@@ -53,3 +53,8 @@ Status: ready-for-agent
 - [x] 产物中无 Google 字体域名（门禁强制）
 - [x] 中间件区域判定与手动覆盖（本地实测；真实国家判定待生产验证）
 - [x] build / typecheck / test 通过，门禁在 CI 的 `pnpm build:marketing` 中执行
+
+### 主干核对
+
+- #409 已带入中文迁移、边缘区域判断、自托管字体和多语布局。#427 的 `marketing/src/edge/routing.ts` 支持 `?region=` 手动选择并持久化。页脚法律入口按 D21 的全球英文文本方案走。
+- 剩余缺口在 `marketing/scripts/check-site.mjs` 与 `marketing/tests/check-site.test.ts`。布局已生成 `hreflang`，但构建门禁仍需校验成对页面的语言、互指及 `x-default` 目标，加入漏标和错指的反例。已知的测试覆盖为旧路径跳转、区域模拟和 Cookie 覆盖。
