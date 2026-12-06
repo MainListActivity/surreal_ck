@@ -1,4 +1,6 @@
 import { HttpError } from "../http-error";
+import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
+import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
 
 export type TrialOffer = {
@@ -33,12 +35,16 @@ export interface TrialStore {
   status(subject: string, slug: string): Promise<{ state: string; remainingSeconds: number; startedAt: string; endsAt: string; allowance: number; collections: { key: string; label: string }[]; fixture: boolean; reminder: boolean; retention: string } | null>;
   finish(claim: TrialClaim, lease: string, success: boolean): Promise<void>;
 }
-export type TrialStart = { subject: string; subjectToken: string; email: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string };
+export type TrialStart = { subject: string; email: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string };
+
+const START_RESPONSE_TIMEOUT_MS = 5_000;
+const provisioning = () => new HttpError(409, "trial-provisioning", "试用正在交付，请使用原请求查询进度");
 
 /** 账户资格与跨进程并发归 store；模板/native 配额归现有 creator；
  * 产品/内容/额度交付在 creator 的 activate 之前完成。 */
 export class ProTrialService {
-  constructor(private readonly store: TrialStore, private readonly creator: WorkspaceCreator, private readonly now: () => Date = () => new Date()) {}
+  constructor(private readonly store: TrialStore, private readonly creator: WorkspaceCreator, private readonly now: () => Date = () => new Date(),
+    private readonly responseTimeoutMs = START_RESPONSE_TIMEOUT_MS) {}
 
   status(subject: string, slug: string) { return this.store.status(subject, slug); }
 
@@ -53,25 +59,70 @@ export class ProTrialService {
   }
 
   async start(input: TrialStart) {
-    const { claim, lease } = await this.store.claim(input);
-    if (!lease) {
-      if (claim.state === "active") return { slug: claim.slug, startedAt: claim.startedAt, endsAt: claim.endsAt, state: "active" as const };
-      throw new HttpError(409, "trial-provisioning", "试用正在交付，请使用原请求重试");
+    let delivering = false;
+    const execution = this.startDelivery(input, () => { delivering = true; });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([execution, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(delivering ? provisioning() :
+          new HttpError(503, "trial-start-timeout", "暂未确认试用请求，请使用原请求重试")), this.responseTimeoutMs);
+      })]);
+    } finally {
+      clearTimeout(timer);
     }
-    let success = false;
+  }
+
+  private async startDelivery(input: TrialStart, onDelivery: () => void) {
+    let claimed: Awaited<ReturnType<TrialStore["claim"]>>;
+    try {
+      claimed = await this.store.claim(input);
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+      const code = error instanceof AtomicConflictTimeout ? "trial-claim-timeout"
+        : isAtomicConflict(error) ? "trial-claim-conflict" : "trial-claim-failed";
+      console.error("[pro-trial] claim failed", { slug: input.slug, code });
+      throw new HttpError(503, code, "未能确认试用请求，请使用原请求重试");
+    }
+    const { claim, lease } = claimed;
+    const active = { slug: claim.slug, startedAt: claim.startedAt, endsAt: claim.endsAt, state: "active" as const };
+    if (!lease) {
+      if (claim.state === "active") return active;
+      throw provisioning();
+    }
+    onDelivery();
+    const started = performance.now();
+    let failure: HttpError | undefined;
+    let releaseLease = true;
     try {
       const result = await this.creator.createWorkspace({
-        subject: claim.subject, subjectToken: input.subjectToken, email: input.email, name: claim.name, slug: claim.slug,
+        subject: claim.subject, email: input.email, name: claim.name, slug: claim.slug,
         resourceSource: { planKey: claim.offer.resourcePlanKey, sourceKind: "trial", trial: {
           claimId: claim.id, billingAccountId: claim.accountId, productRevisionId: claim.offer.productRevision,
           resourceRevisionId: claim.offer.resourceRevision, researchRate: claim.offer.researchRate, rateRevision: claim.offer.rateRevision, fixture: claim.offer.fixture, leaseId: lease, startsAt: claim.startedAt, endsAt: claim.endsAt,
         } },
       });
-      success = result.kind === "created" || result.kind === "scope-update-failed";
-      if (!success) throw new HttpError(503, "trial-delivery-pending", "试用尚未完成交付，请使用原请求重试");
-      return { slug: claim.slug, startedAt: claim.startedAt, endsAt: claim.endsAt, state: "active" as const };
-    } finally {
-      await this.store.finish(claim, lease, success);
+      if (result.kind === "slug-conflict") throw new HttpError(409, "trial-delivery-slug-conflict", "试用交付时发现工作区短名已被使用");
+      if (result.kind === "provisioning_error" || result.kind === "no-resource-source") {
+        throw new HttpError(503, result.code, "试用尚未完成交付，请使用原请求重试");
+      }
+    } catch (error) {
+      // 未按阶段约束的事务超时仍保留租约；试用交付停止派发后续 SQL，激活事务另有租约栅栏。
+      releaseLease = !(error instanceof AtomicConflictTimeout);
+      failure = error instanceof HttpError ? error : new HttpError(503,
+        error instanceof TrialDeliveryStageError ? error.code : releaseLease ? "trial-delivery-failed" : "trial-delivery-timeout",
+        "试用尚未完成交付，请使用原请求重试");
+      console.error("[pro-trial] delivery failed", { claim: claim.id, slug: claim.slug, code: failure.code,
+        ...(error instanceof TrialDeliveryStageError ? { stage: error.stage } : {}), elapsedMs: Math.round(performance.now() - started) });
     }
+    if (releaseLease) {
+      try {
+        await this.store.finish(claim, lease, !failure);
+      } catch {
+        console.error("[pro-trial] lease finalization failed", { claim: claim.id, slug: claim.slug, code: "trial-lease-finalization-failed" });
+        failure ??= new HttpError(503, "trial-lease-finalization-failed", "暂未确认试用交付结果，请使用原请求重试");
+      }
+    }
+    if (failure) throw failure;
+    return active;
   }
 }

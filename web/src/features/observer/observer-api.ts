@@ -1,10 +1,10 @@
-import { observerCommonSnapshot, observerCourtSnapshot, type ObserverIssuedLink, type ObserverPublishResult, type ObserverRole, type ObserverSession } from "@surreal-ck/shared/observer-portal";
+import { OBSERVER_ACCESS_LOCKED, observerCommonSnapshot, observerCourtSnapshot, type ObserverIssuedLink, type ObserverPublishResult, type ObserverRole, type ObserverSession } from "@surreal-ck/shared/observer-portal";
 import type { DateTime } from "surrealdb";
 import { apiUrl, authFetch } from "../../lib/api";
 import type { SurrealConn } from "../../lib/surreal";
 
 export class ObserverRequestError extends Error {
-  constructor(readonly status: number, readonly code?: string) {
+  constructor(readonly status: number, readonly code?: string, readonly retryAfterSeconds?: number) {
     super(code ?? String(status));
   }
 }
@@ -15,8 +15,22 @@ const privateRequest = { cache: "no-store", credentials: "omit", referrerPolicy:
 
 async function checked(response: Response) {
   if (response.ok) return response;
-  const body = await response.json().catch(() => null) as { error?: { code?: string } } | null;
-  throw new ObserverRequestError(response.status, body?.error?.code);
+  const body = await response.json().catch(() => null) as {
+    error?: { code?: string; details?: { retryAfterSeconds?: unknown } };
+  } | null;
+  const seconds = body?.error?.details?.retryAfterSeconds;
+  throw new ObserverRequestError(response.status, body?.error?.code,
+    typeof seconds === "number" && Number.isSafeInteger(seconds) && seconds > 0 ? seconds : undefined);
+}
+
+export function observerAccessError(cause: unknown): "denied" | "rateLimited" | "unavailable" | { retryMinutes: number } {
+  if (!(cause instanceof ObserverRequestError)) return "unavailable";
+  if (cause.status === 401) return "denied";
+  if (cause.status !== 429) return "unavailable";
+  if (cause.code === OBSERVER_ACCESS_LOCKED && cause.retryAfterSeconds !== undefined) {
+    return { retryMinutes: Math.ceil(cause.retryAfterSeconds / 60) };
+  }
+  return "rateLimited";
 }
 
 export async function openObserverSession(slug: string, token: string, code: string, signal: AbortSignal): Promise<ObserverSession> {
@@ -63,6 +77,7 @@ export type ManagedObserverLink = {
 };
 
 export type ObserverAuditEvent = {
+  token_id: string;
   action: "issued" | "revoked" | "accessed";
   occurred_at: string;
   actor?: string;
@@ -81,10 +96,13 @@ export async function listObserverLinks(db: SurrealConn): Promise<ManagedObserve
 
 export async function listObserverAudit(db: SurrealConn, tokenId: string, offset: number, limit: number): Promise<ObserverAuditEvent[]> {
   const rows = await db.query<Omit<ObserverAuditEvent, "occurred_at"> & { occurred_at: DateTime }>(`
-    SELECT id, action, occurred_at, actor, role FROM observer_access_audit
+    SELECT id, <string>record::id(token_id) AS token_id, action, occurred_at, actor,
+      role ?? token_id.role AS role FROM observer_access_audit
     WHERE token_id = type::record("observer_access_token", $tokenId) ORDER BY occurred_at DESC, id LIMIT $limit START $offset; /* redact */
   `, { tokenId, limit, offset });
-  return rows.map(({ occurred_at, ...row }) => ({ ...row, occurred_at: occurred_at.toISOString() }));
+  return rows.map(({ token_id, action, role, actor, occurred_at }) => ({
+    token_id, action, role, occurred_at: occurred_at.toISOString(), ...(actor ? { actor } : {}),
+  }));
 }
 
 export async function loadObserverGeneratedAt(db: SurrealConn): Promise<string | null> {

@@ -1,0 +1,66 @@
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { withDeadline } from "../db/operation-deadline";
+import { RootSessionOpenTimeout } from "../db/root-session-pool";
+
+const DELIVERY_TIMEOUTS = {
+  "scope-gate": 20_000,
+  "refresh-subscription-driven": 30_000,
+  "workspace-session": 12_000,
+  "ai-rate-card": 20_000,
+  "allowance-sync": 30_000,
+  "current-snapshot": 20_000,
+  "content-session": 12_000,
+  "content-catalog-scan": 20_000,
+  "content-catalog-targets": 60_000,
+  "content-projection": 60_000,
+  "system-session": 12_000,
+  "system-validation": 20_000,
+  activation: 30_000,
+} as const;
+
+export type TrialDeliveryStage = keyof typeof DELIVERY_TIMEOUTS;
+type DeliveryContext = { claim: string; dbName: string };
+
+export class TrialDeliveryStageError extends Error {
+  readonly code: string;
+
+  constructor(readonly stage: TrialDeliveryStage, readonly outcome: "timeout" | "failed") {
+    super(`trial-delivery-${stage}-${outcome}`);
+    this.code = this.message;
+  }
+}
+
+export async function runTrialDeliveryStage<T>(
+  context: DeliveryContext,
+  stage: TrialDeliveryStage,
+  run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number = DELIVERY_TIMEOUTS[stage],
+): Promise<T> {
+  const started = performance.now();
+  const fields = { ...context, stage, timeoutMs };
+  console.info("[pro-trial] delivery stage started", fields);
+  let outcome = "ok";
+  try {
+    return await withDeadline(timeoutMs, new TrialDeliveryStageError(stage, "timeout"), run);
+  } catch (cause) {
+    const error = cause instanceof TrialDeliveryStageError ? cause
+      : new TrialDeliveryStageError(stage, cause instanceof AtomicConflictTimeout || cause instanceof RootSessionOpenTimeout ? "timeout" : "failed");
+    outcome = error.outcome;
+    throw error;
+  } finally {
+    console.info("[pro-trial] delivery stage ended", { ...fields, outcome, elapsedMs: Math.round(performance.now() - started) });
+  }
+}
+
+type TrialQueryClient = { query(sql: string, vars?: Record<string, unknown>): PromiseLike<unknown> };
+
+export function trialStageQuery(client: TrialQueryClient, signal: AbortSignal) {
+  return {
+    async query(sql: string, vars?: Record<string, unknown>): Promise<unknown> {
+      signal.throwIfAborted();
+      const result = client.query(sql, vars);
+      if ("signal" in result && typeof result.signal === "function") return await result.signal(signal);
+      return await result;
+    },
+  };
+}

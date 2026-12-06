@@ -125,6 +125,16 @@ export class DeliveryOrderStore {
     return order;
   }
 
+  async hasActiveLease(): Promise<boolean> {
+    const db = await this.getDb();
+    const [leases] = await db.query<[RecordId[]]>(`
+      SELECT VALUE id FROM delivery_order WHERE environment = $environment
+        AND (lease_until > time::now() OR upgrade_lease_until > time::now())
+      LIMIT 1 TIMEOUT 5s; /* redact */
+    `, { environment: this.environment }).collect();
+    return leases.length > 0;
+  }
+
   async licensePayment(id: string, renewal?: DeliveryLicenseRenewalRef): Promise<DeliveryLicensePayment | undefined> {
     const db = await this.getDb();
     const [order] = await db.query<[LicensePaymentRow | undefined]>(`
