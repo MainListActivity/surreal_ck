@@ -52,3 +52,8 @@ SURREAL_BINARY=/path/to/company-fork/surreal pnpm --filter @surreal-ck/web test:
 - 2026-11-28T06:38:43Z 老板在真实浏览器访问 `https://www.maplayer.top/trial/` 完成真人 Cloudflare Turnstile 勾选提交，获取收件回执 `7db09d49a4a7f226cbb1925b0daf1049cc4e553bb648ca7ef7705f73ecf24a07`，生产库回读确认 `product_feedback` 与自动生成 `product_requirement` 均正确落库且联系方式零泄漏，随后完成双表清理归零。
 - 2026-11-28 UTC 老板确认首期试点外部名册核验统一走 Web 浏览器端，旧版原生名册客户端 Turnstile 衔接移交主线 1（M-08）。
 - 单测已覆盖失败关闭、跨 action 与 hostname、重放和边缘/源站限流。唯一余项为外部门户浏览器端复测（并入 `06` 生产 QA 结案）。[发布与验收手册](../../../docs/runbooks/public-entry-protection.md)
+
+## Comments
+
+- #323 已在 `cloudflare/edge-proxy.ts` 和 `server/src/public-entry/protection.ts` 接入双层限流及源站校验。#338 留存试用表单真人回执，#348 和 #365 补充门户、名册修复以及夹具和本地浏览器验证。
+- 剩余验收在 `web/src/screens/ClaimsPortalScreen.svelte` 的打开和写入两段校验。需要归档通过真实组件完成填报或补正、重放无二次写入以及合成数据清理的独立浏览器回执，生产验收仍并入 06。可先用隔离 Hono、公司 fork 和 Turnstile 测试夹具补可重复运行的浏览器回归。
