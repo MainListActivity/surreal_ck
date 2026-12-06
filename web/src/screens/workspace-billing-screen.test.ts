@@ -28,13 +28,14 @@ const bound = {
       currentPeriodStart: "2026-11-28T00:00:00.000Z",
       currentPeriodEnd: "2026-12-28T00:00:00.000Z",
       nextBilledAt: "2026-12-26T08:00:00.000Z",
+      cancellationAt: "2026-12-28T00:00:00.000Z",
     },
     transactions: [
       { id: "txn_fixture", occurredAt: "2026-12-01T00:00:00.000Z", amountMinor: "1200",
-        taxMinor: "100", currency: "USD", status: "completed" },
-      { id: "txn_jpy", occurredAt: null, amountMinor: "999", taxMinor: "0", currency: "JPY", status: "past_due" },
+        taxMinor: "100", currency: "USD", status: "completed", refunds: [] },
+      { id: "txn_jpy", occurredAt: null, amountMinor: "999", taxMinor: "0", currency: "JPY", status: "past_due", refunds: [] },
       { id: "txn_precise", occurredAt: null, amountMinor: "900719925474099399",
-        taxMinor: "-1", currency: "USD", status: "completed" },
+        taxMinor: "-1", currency: "USD", status: "completed", refunds: [] },
     ],
   },
 } satisfies BillingState;
@@ -83,6 +84,42 @@ test("未绑定显示套餐说明、营销价格入口及认领插槽，受限�
   expect(forbidden).not.toContain("Claim fixture");
   expect(forbidden).not.toContain("View plans and upgrade");
   expect(forbidden).not.toContain("Manage payment methods");
+});
+
+test("中英文显示退款状态、实退金额和时间，以及计划到期或实际结束日期", () => {
+  const renderBilling = (state: BillingState, copy = billingEn, languageTag = "en-US") =>
+    render(Details, { props: { state, copy, languageTag, workspaceName: "Fixture" } }).body.replaceAll(/<!--.*?-->/gu, "");
+  const state = {
+    kind: "ready",
+    billing: {
+      ...bound.billing,
+      transactions: [
+        { ...bound.billing.transactions[0]!, status: "partially_refunded", refunds: [
+          { id: "adj_partial", amountMinor: "400", currency: "USD", occurredAt: "2026-12-08T12:00:00.000Z" },
+        ] },
+        { ...bound.billing.transactions[1]!, status: "refunded", refunds: [
+          { id: "adj_full", amountMinor: "999", currency: "JPY", occurredAt: "2026-12-09T12:00:00.000Z" },
+        ] },
+      ],
+    },
+  } satisfies BillingState;
+  const zh = renderBilling(state, billingZh, "zh-CN");
+  expect(zh).toContain("部分退款");
+  expect(zh).toContain("已退款");
+  expect(zh).toMatch(/将于\s*<time datetime="2026-12-28T00:00:00.000Z">2026年12月28日<\/time>\s*到期（取消后至周期末可用）/u);
+
+  const en = renderBilling(state);
+  expect(en).toMatch(/Partially refunded[\s\S]*?\$4\.00[\s\S]*?datetime="2026-12-08T12:00:00.000Z"/u);
+  expect(en).toMatch(/Refunded[\s\S]*?¥999[\s\S]*?datetime="2026-12-09T12:00:00.000Z"/u);
+  expect(en).toMatch(/Expires on\s*<time datetime="2026-12-28T00:00:00.000Z">Dec 28, 2026<\/time>\s*\(available until the end of the billing period after cancellation\)/u);
+
+  const canceled = renderBilling({
+    ...state, billing: { ...state.billing, subscription: {
+      ...state.billing.subscription, status: "canceled", scheduledCancellation: false, cancellationAt: "2026-12-09T12:00:00.000Z",
+    } },
+  });
+  expect(canceled).toMatch(/Ended on\s*<time datetime="2026-12-09T12:00:00.000Z">Dec 9, 2026<\/time>/u);
+  expect(canceled).not.toContain(billingEn.accessUntilPeriodEnd);
 });
 
 test("加载和门户失败提供双语提示，空交易不渲染空表格", () => {
