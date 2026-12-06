@@ -169,6 +169,13 @@ describe("订单控制面和云模块边界", () => {
     expect(huawei.events).toEqual([]);
     expect(JSON.stringify(huawei.results)).not.toContain("FAKE-ROOT-HW");
 
+    const volcengine = await harness(clouds.volcengine);
+    volcengine.replaceCredential({ accessKeyId: "FAKE-ROOT-VOLC-AK", secretAccessKey: "FAKE-ROOT-VOLC-SK" });
+    await volcengine.run();
+    expect(volcengine.results).toEqual([{ kind: "failed", code: "root_credential" }]);
+    expect(volcengine.events).toEqual([]);
+    expect(JSON.stringify(volcengine.results)).not.toContain("FAKE-ROOT-VOLC");
+
     const rights = await harness();
     rights.session.permissions = async () => ({ missing: ["ec2:TerminateInstances"], excess: true });
     await rights.run();

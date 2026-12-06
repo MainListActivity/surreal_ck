@@ -23,6 +23,9 @@ const providerEnvs = {
   huawei: { HW_ACCESS_KEY: "FakeHuaweiHostAK", HW_SECRET_KEY: "FakeHuaweiHostSK", HW_SECURITY_TOKEN: "FakeHuaweiHostSession" },
   digitalocean: { DIGITALOCEAN_TOKEN: grants.digitalocean.apiToken, TF_VAR_digitalocean_token: grants.digitalocean.apiToken,
     SPACES_ACCESS_KEY_ID: grants.digitalocean.spacesAccessKey, SPACES_SECRET_ACCESS_KEY: grants.digitalocean.spacesSecretKey },
+  oci: { OCI_PRIVATE_KEY: "FakeOciHostSigningKey", OCI_FINGERPRINT: "FakeOciKeyFingerprint" },
+  volcengine: { VOLCENGINE_ACCESS_KEY: "FakeVolcHostAK", VOLCENGINE_SECRET_KEY: "FakeVolcHostSK",
+    VOLCENGINE_SESSION_TOKEN: "FakeVolcHostSession" },
 };
 
 function update(address: string, before: unknown, after: unknown) {
@@ -57,7 +60,7 @@ test("两个云的交接计划仅移除已确认 CIDR 的临时 SSH 规则", asy
   expect(() => verifyPlan(update(address, tencent, { ...tencentClosed, security_group_id: "sg-foreign" }), input, false)).toThrow();
 });
 
-test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥、恢复撤销，交付报告和审计不含凭证", async (provider) => {
+test.each(["hetzner", "huawei", "digitalocean", "oci", "volcengine"] as const)("%s 固定主机公钥、恢复撤销，交付报告和审计不含凭证", async (provider) => {
   const state = await mkdtemp(join(tmpdir(), "dc2-"));
   const agentSocket = join(state, "agent");
   const agent = Bun.spawn(["ssh-agent", "-D", "-a", agentSocket], { stdout: "ignore", stderr: "ignore" });
@@ -88,7 +91,8 @@ test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥
     } };
     let sshClosed = false;
     const remote = fakeSshHost({ orderId, orderDir: directory, agentSocket, failInstall: false,
-      sshOpen: () => !sshClosed, pinWithoutConsole: true, loseRevokeResponse: true });
+      sshOpen: () => !sshClosed, pinWithoutConsole: true, loseRevokeResponse: true,
+      architecture: provider === "oci" ? "arm64" : "amd64" });
     remote.authorize(publicKey);
     let fail = true;
     let closureReadbacks = 0;
@@ -98,6 +102,10 @@ test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥
     const firewall = { id: "42", labels: { "maplayer-order": orderId }, rule: [appRule] };
     const doRule = { protocol: "tcp", port_range: "80", source_addresses: ["0.0.0.0/0"] };
     const doClosed = { id: firewall.id, inbound_rule: [doRule], tags: ["maplayer-order-ml-" + orderId.slice(4)] };
+    const ociRule = (source: string, port: number) => ({
+      source, protocol: "6", source_type: "CIDR_BLOCK", tcp_options: [{ min: port, max: port }], description: marker,
+    });
+    const ociClosed = { id: firewall.id, freeform_tags: firewall.labels, ingress_security_rules: [ociRule("0.0.0.0/0", 80)] };
     const closePlan = {
       hetzner: update("hcloud_firewall.order", { ...firewall, rule: [appRule, sshRule] }, firewall),
       digitalocean: update("digitalocean_firewall.order", {
@@ -110,13 +118,29 @@ test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥
             direction: "ingress", ethertype: "IPv4", protocol: "tcp", port_range_min: 22, port_range_max: 22, remote_ip_prefix: source },
         } },
       ] },
+      oci: update("oci_core_security_list.order", { ...ociClosed,
+        ingress_security_rules: [ociRule(source, 22), ...ociClosed.ingress_security_rules] }, ociClosed),
+      volcengine: { resource_changes: [
+        { address: "volcengine_security_group.order", mode: "managed", change: { actions: ["no-op"], before: { id: firewall.id } } },
+        { address: "volcengine_security_group_rule.ssh[0]", mode: "managed", change: {
+          actions: ["delete"], before: { id: "ssh-fixture", security_group_id: firewall.id, description: marker,
+            direction: "ingress", protocol: "tcp", policy: "accept", port_start: 22, port_end: 22, cidr_ip: source },
+        } },
+      ] },
     };
+    const cloud = clouds[provider];
+    const scopedFirewall = [{ id: firewall.id, kind: "firewall" as const, orderTag: orderId, rank: 0, remove: async () => {} }];
+    if (provider === "oci" || provider === "volcengine") {
+      const plan = planFor(cloud, location, "a".repeat(64), "203.0.113.99/32", "fixture");
+      expect(() => verifyPlan(closePlan[provider], { cloud, order: files, discovered: scopedFirewall, plan }, false)).toThrow("adapter_failed");
+    }
     const io: CloudIO = {
       fetch: async () => { throw new Error("测试仅使用假命令"); },
       audit: event => audit.push(event),
       command: async ({ argv, env: commandEnv }) => {
         const config = JSON.parse(commandEnv.TF_VAR_config ?? "") as Record<string, unknown>;
         expect(config).toMatchObject({ instance_size: "S", admin_cidrs: [source], ssh_public_key: publicKey });
+        if (provider === "oci") expect(config.architecture).toBe("arm64");
         expect(config.cloud_init).not.toContain("MAPLAYER_HOST_KEY");
         redact(argv.join(" "));
         expect(commandEnv).toMatchObject(env);
@@ -139,7 +163,6 @@ test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥
       },
     };
     const tofu = openTofu(io);
-    const cloud = clouds[provider];
     const plan = planFor(cloud, location, await tofu.digest(cloud.provider), source, "fixture");
     const input = { order: files, cloud, plan, account: session, publicKey, discovered: [], signal };
     const failure: unknown = await tofu.apply(input).catch((error: unknown) => error);
@@ -151,7 +174,7 @@ test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥
     expect(await Bun.file(join(directory, "known_hosts")).text()).toBe(output.public_ip + " " + remote.hostKey + "\n");
 
     const inputRoot = join(state, "inputs");
-    await writeHostInputs(inputRoot, orderId, await generateLicenseKey(state));
+    await writeHostInputs(inputRoot, orderId, await generateLicenseKey(state), undefined, provider === "oci" ? "arm64" : "amd64");
     const issuer = new LicenseIssuer(state, { licensePayment: async () => ({
       orderId, environment: "sandbox", paidAt: "2026-12-05T00:00:00Z", licensee: "ctm_" + "a".repeat(26),
     }) });
@@ -163,16 +186,14 @@ test.each(["hetzner", "huawei", "digitalocean"] as const)("%s 固定主机公钥
       }
       return remote.execute(args, stdin, timeout, signal);
     } });
-    const lease: DeliveryLease = { stage: "deploying", orderId, leaseId: leaseToken, credentialId: orderToken, checkpoint: 0, cloud, resources: [] };
+    const lease: DeliveryLease = { stage: "deploying", orderId, leaseId: leaseToken, credentialId: orderToken, checkpoint: 0, cloud, plan, resources: [] };
     const target = { lease, output: provisioned, files, readConsole: undefined, signal };
     await host().install({ ...target, renewLease: async () => true });
     expect(remote.licenseInstalled).toBeTrue();
     await expect(host().revoke(target)).rejects.toThrow("SSH 会话失败");
     expect(remote.keyPresent).toBeFalse();
     await host().revoke(target);
-    await tofu.closeSsh({ ...input, discovered: [{
-      id: firewall.id, kind: "firewall", orderTag: orderId, rank: 0, remove: async () => {},
-    }] });
+    await tofu.closeSsh({ ...input, discovered: scopedFirewall });
     expect(sshClosed).toBeTrue();
     expect(closureReadbacks).toBe(1);
     expect(confirmedFirewall).toBe(provider === "digitalocean");

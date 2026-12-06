@@ -127,6 +127,7 @@ export function sshCloudHost(inputRoot: string, licenseIssuer: Pick<LicenseIssue
           cloud: {
             publicIPv4: input.output.public_ip, region: isMainlandRegion(input.lease.cloud.region) ? "cn" : "global",
             domain: input.lease.cloud.domain, bucket: input.output.bucket.name,
+            architecture: input.lease.plan?.provisioning?.architecture,
           },
         }, options.execute);
       });

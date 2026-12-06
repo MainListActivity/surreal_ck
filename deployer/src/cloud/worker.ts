@@ -53,7 +53,15 @@ async function grantFor(lease: DeliveryLease, vault: Options["vault"]): Promise<
       z.object({ accessKeyId: z.string(), secretAccessKey: z.string() }),
     ]).safeParse(raw).success
   );
-  if (rootArn || tencentKeyPair || huaweiRoot) {
+  const volcengineRoot = lease.cloud.provider === "volcengine" && (
+    /^trn:iam::\d+:root$/u.test(z.object({ roleTrn: z.string() }).safeParse(raw).data?.roleTrn ?? "")
+    || z.union([
+      z.object({ accessKey: z.string(), secretKey: z.string() }),
+      z.object({ ak: z.string(), sk: z.string() }),
+      z.object({ accessKeyId: z.string(), secretAccessKey: z.string() }),
+    ]).safeParse(raw).success
+  );
+  if (rootArn || tencentKeyPair || huaweiRoot || volcengineRoot) {
     throw new CloudError("root_credential");
   }
   const parse = <T extends z.ZodType>(schema: T) => {
@@ -71,6 +79,8 @@ async function grantFor(lease: DeliveryLease, vault: Options["vault"]): Promise<
     case "hetzner": return { provider, ...parse(cloudGrantSchemas.hetzner) };
     case "huawei": return { provider, ...parse(cloudGrantSchemas.huawei) };
     case "digitalocean": return { provider, ...parse(cloudGrantSchemas.digitalocean) };
+    case "oci": return { provider, ...parse(cloudGrantSchemas.oci) };
+    case "volcengine": return { provider, ...parse(cloudGrantSchemas.volcengine) };
   }
 }
 
@@ -87,6 +97,8 @@ async function openSession(options: Options, lease: DeliveryLease, grant: CloudG
     case "hetzner": session = await api.hetzner?.open(lease, grant, signal); break;
     case "huawei": session = await api.huawei?.open(lease, grant, signal); break;
     case "digitalocean": session = await api.digitalocean?.open(lease, grant, signal); break;
+    case "oci": session = await api.oci?.open(lease, grant, signal); break;
+    case "volcengine": session = await api.volcengine?.open(lease, grant, signal); break;
   }
   if (!session) throw new CloudError("adapter_unavailable");
   if (session.identity === "root") throw new CloudError("root_credential");
