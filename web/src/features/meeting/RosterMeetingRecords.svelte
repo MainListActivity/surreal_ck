@@ -12,7 +12,6 @@
     type EmployeeOfflineBallot, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
-  import { loadWorkspaceQuota } from "../../lib/quota/client";
   import { recordIdString } from "../../lib/record-id";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
@@ -378,7 +377,6 @@
         workbookId,
         sheets,
         rosterSheetId,
-        { getWorkspaceQuotaView: () => loadWorkspaceQuota(slug).catch(() => null) },
       );
       await onSheetsCreated?.();
       const input: RosterArchiveSheets & { weightField?: string } = {

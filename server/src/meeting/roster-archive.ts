@@ -28,7 +28,7 @@ const ballotFields = {
   option_label: "text", weight: "decimal", voted_at: "date", is_final: "checkbox",
 };
 
-const safeEntTable = /^ent_[a-z0-9_]{1,59}$/u;
+const safeArchiveTable = /^(ent_[a-z0-9_]{1,59}|mtg_arch_[a-z0-9_]{1,54})$/u;
 
 export type ArchiveSheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown };
 export type ExpectedSubject = { subject: string; name: string };
@@ -74,7 +74,7 @@ export function verifyArchiveSheets(
 ) {
   const targets = ballot ? [attendance, vote, ballot] : [attendance, vote];
   if (new Set([roster.table_name, ...targets.map((sheet) => sheet.table_name)]).size !== targets.length + 1
-    || targets.some((sheet) => String(sheet.workbook) !== String(roster.workbook) || !safeEntTable.test(sheet.table_name))
+    || targets.some((sheet) => String(sheet.workbook) !== String(roster.workbook) || !safeArchiveTable.test(sheet.table_name))
     || (weightField && !["number", "decimal"].includes(columns(roster).get(weightField) ?? ""))) throw configError();
   const pairs: readonly [ArchiveSheet, Record<string, string>][] = ballot
     ? [[attendance, attendanceFields], [vote, voteFields], [ballot, ballotFields]]
