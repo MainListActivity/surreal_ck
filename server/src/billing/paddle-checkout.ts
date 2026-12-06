@@ -107,6 +107,12 @@ export function createPaddleCheckoutService({
       ).collect();
       requireEligible(results[2]);
 
+      if (!Object.hasOwn(user.raw, "email_verified")) {
+        console.error("[paddle-checkout] IdP 未下发 email_verified claim");
+        throw new HttpError(403, "paddle-checkout-email-unverified", "登录令牌缺少邮箱验证声明，请联系支持。", {
+          reason: "email_verified_claim_missing",
+        });
+      }
       const email = user.email?.trim().toLowerCase();
       if (user.raw.email_verified !== true || !z.email().safeParse(email).success || !email) {
         throw new HttpError(403, "paddle-checkout-email-unverified", "请先验证登录邮箱，再发起结账。");

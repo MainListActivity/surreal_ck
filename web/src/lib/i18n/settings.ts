@@ -16,3 +16,15 @@ export function settingsRoleLabel(role: string | undefined, messages: SettingsMe
   if (role === "admin" || role === "participant" || role === "employee") return messages.roles[role];
   return role || messages.roles.unknown;
 }
+
+export function settingsCheckoutError(status: number, body: unknown, messages: SettingsMessages): string {
+  const error = body && typeof body === "object" && "error" in body ? body.error : null;
+  if (!error || typeof error !== "object") return messages.workspace.checkoutUnavailable;
+  if (status === 403 && "code" in error && error.code === "paddle-checkout-email-unverified") {
+    const details = "details" in error ? error.details : null;
+    return details && typeof details === "object" && "reason" in details && details.reason === "email_verified_claim_missing"
+      ? messages.workspace.checkoutEmailClaimMissing
+      : messages.workspace.checkoutEmailUnverified;
+  }
+  return "message" in error && typeof error.message === "string" ? error.message : messages.workspace.checkoutUnavailable;
+}
