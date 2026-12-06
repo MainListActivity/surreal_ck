@@ -9,8 +9,8 @@
   } from "@surreal-ck/shared/roster-meeting-voting";
   import {
     buildResolutionAnnouncementDraft, formatVotingAmount,
-    REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
-    type EmployeeOfflineBallot, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
+    POLL_MATTER_TYPES, REORG_VOTING_GROUP_KEYS, RESOLUTION_THRESHOLD_KINDS,
+    type EmployeeOfflineBallot, type PollMatterType, type ReorganizationGroupedEvaluation, type ReorgVotingGroupKey, type ResolutionThresholdKind,
   } from "@surreal-ck/shared/roster-polls";
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { getSurreal } from "../../lib/surreal";
@@ -50,6 +50,7 @@
   let createError = $state("");
   let agendaIndex = $state("");
   let title = $state("");
+  let matterType = $state<PollMatterType>("other");
   let deadline = $state("");
   let allowChange = $state(false);
   let options = $state<RosterPollOption[]>([{ key: "option_1", label: "" }, { key: "option_2", label: "" }]);
@@ -243,6 +244,7 @@
     const item = value ? defaults?.agenda?.[Number(value)] : undefined;
     if (!item) return;
     title = item.title;
+    matterType = item.matterType ?? "other";
     options = item.options.map((option) => ({ ...option }));
     allowChange = item.allowChange;
   }
@@ -268,8 +270,9 @@
     createError = "";
     revision++;
     try {
-      await api.createPoll(meeting.id, { title: title.trim(), deadline: new Date(deadlineAt).toISOString(), options: trimmed, allowChange });
+      await api.createPoll(meeting.id, { title: title.trim(), deadline: new Date(deadlineAt).toISOString(), options: trimmed, allowChange, matterType });
       title = deadline = agendaIndex = "";
+      matterType = "other";
       allowChange = false;
       options = [{ key: "option_1", label: "" }, { key: "option_2", label: "" }];
       nextOption = 3;
@@ -486,6 +489,13 @@
         </label>
       {/if}
       <label>{copy.pollItem} <input required bind:value={title} disabled={creating} /></label>
+      <label>{copy.matterType}
+        <select bind:value={matterType} disabled={creating}>
+          {#each POLL_MATTER_TYPES as kind (kind)}
+            <option value={kind}>{copy.matterTypeOptions[kind]}</option>
+          {/each}
+        </select>
+      </label>
       <label>{copy.deadline}<input type="datetime-local" required bind:value={deadline} disabled={creating} /></label>
       {#each options as option, index (option.key)}
         <div class="actions">
@@ -630,6 +640,9 @@
       </div>
       {#if !votingSourceLoading && evaluation}
         <div class="hint">
+          <p><strong>{copy.matterTypeLabel}</strong>{evaluation.matterTypeLabel}</p>
+          <p>{evaluation.headcountBasisText}</p>
+          <p>{evaluation.amountBasisText}</p>
           <p>{evaluation.countConditionText}</p>
           <p>{evaluation.weightConditionText}</p>
           {#if evaluation.abstainCount > 0 || evaluation.unvotedAttendeeCount > 0}

@@ -10,6 +10,58 @@ export const RESOLUTION_THRESHOLD_LABELS: Record<ResolutionThresholdKind, string
   reorganization_grouped: "破产重整计划草案分组表决（各债权组均需人数 > 50% 且本组额 ≥ 2/3，第 82/84 条）",
 };
 
+export const POLL_MATTER_TYPES = ["other", "conciliation_agreement", "distribution_plan"] as const;
+export type PollMatterType = typeof POLL_MATTER_TYPES[number];
+
+export const POLL_MATTER_TYPE_SHORT_LABELS: Record<PollMatterType, string> = {
+  other: "其他",
+  conciliation_agreement: "和解协议",
+  distribution_plan: "破产财产分配方案",
+};
+
+export const POLL_MATTER_TYPE_LABELS: Record<PollMatterType, string> = {
+  other: "其他事项（未放弃优先受偿权的有财产担保债权人计入人数基数，不计入无财产担保金额基数）",
+  conciliation_agreement: "和解协议（第 59 条第 3 款：未放弃优先受偿权的有财产担保债权人不享有表决权）",
+  distribution_plan: "破产财产分配方案（第 59 条第 3 款：未放弃优先受偿权的有财产担保债权人不享有表决权）",
+};
+
+/** 依《企业破产法》第 59 条第 3 款：未放弃优先受偿权的仅有财产担保债权人仅对和解协议、破产财产分配方案不享有表决权。 */
+export function securedOnlyHasVotingRights(matterType: PollMatterType): boolean {
+  return matterType === "other";
+}
+
+export function resolvePollMatterType(raw: unknown): { matterType: PollMatterType; isLegacyDefault: boolean } {
+  if (raw === "other" || raw === "conciliation_agreement" || raw === "distribution_plan") {
+    return { matterType: raw, isLegacyDefault: false };
+  }
+  return { matterType: "other", isLegacyDefault: true };
+}
+
+export function formatPollMatterTypeLabel(matterType: PollMatterType, isLegacyDefault = false): string {
+  const shortLabel = POLL_MATTER_TYPE_SHORT_LABELS[matterType];
+  return isLegacyDefault ? `${shortLabel}（存量表决默认）` : shortLabel;
+}
+
+export function describeDualVotingBases(matterType: PollMatterType): {
+  headcountBasisText: string;
+  amountBasisText: string;
+} {
+  const amountBasisText =
+    "金额基数：核定无财产担保债权总额（含普通债权及放弃优先受偿权的有担保债权部分；不含未放弃优先受偿权的有财产担保债权额）";
+  if (securedOnlyHasVotingRights(matterType)) {
+    return {
+      headcountBasisText:
+        "人数基数：出席且对本事项有表决权的债权人（含无财产担保债权人及未放弃优先受偿权的仅有财产担保债权人，第 59 条第 3 款）",
+      amountBasisText,
+    };
+  }
+  return {
+    headcountBasisText:
+      `人数基数：出席且对本事项有表决权的无财产担保债权人（本事项为「${POLL_MATTER_TYPE_SHORT_LABELS[matterType]}」，依第 59 条第 3 款排除未放弃优先受偿权的仅有财产担保债权人）`,
+    amountBasisText,
+  };
+}
+
 export const VOTING_WEIGHT_BASIS_KINDS = [
   "case_approved",
   "case_approved_with_temporary",
@@ -38,6 +90,11 @@ export type Article64EvaluationInput = {
   totalAttendees: number;
   totalUnsecuredWeight: number;
   weightBasis?: VotingWeightBasisKind;
+  matterType?: PollMatterType;
+  matterTypeIsLegacyDefault?: boolean;
+  eligibleTotalCount?: number;
+  absentCount?: number;
+  securedOnlyInHeadcountCount?: number;
   abstainCount?: number;
   abstainWeight?: number;
   unvotedAttendeeCount?: number;
@@ -63,6 +120,14 @@ export type Article64Evaluation = {
   basisInsufficient: boolean;
   weightBasis: VotingWeightBasisKind;
   weightBasisLabel: string;
+  matterType: PollMatterType;
+  matterTypeIsLegacyDefault: boolean;
+  matterTypeLabel: string;
+  headcountBasisText: string;
+  amountBasisText: string;
+  eligibleTotalCount?: number;
+  absentCount?: number;
+  securedOnlyInHeadcountCount: number;
   countConditionText: string;
   weightConditionText: string;
   absentAndAbstainRuleText: string;
@@ -289,6 +354,19 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
   const weightPercentText = formatRatioPercent(approveWeight, totalUnsecuredWeight);
   const weightBasis: VotingWeightBasisKind = input.weightBasis ?? (scaledTotal > 0n ? "case_approved" : "unapproved_statutory");
   const weightBasisLabel = VOTING_WEIGHT_BASIS_LABELS[weightBasis];
+  const matterType: PollMatterType = input.matterType ?? "other";
+  const matterTypeIsLegacyDefault = input.matterTypeIsLegacyDefault ?? (input.matterType === undefined);
+  const matterTypeLabel = formatPollMatterTypeLabel(matterType, matterTypeIsLegacyDefault);
+  const { headcountBasisText, amountBasisText } = describeDualVotingBases(matterType);
+  const eligibleTotalCount = input.eligibleTotalCount !== undefined
+    ? Math.max(0, Math.floor(toSafeNonNegative(input.eligibleTotalCount)))
+    : undefined;
+  const absentCount = input.absentCount !== undefined
+    ? Math.max(0, Math.floor(toSafeNonNegative(input.absentCount)))
+    : eligibleTotalCount !== undefined
+      ? Math.max(0, eligibleTotalCount - totalAttendees)
+      : undefined;
+  const securedOnlyInHeadcountCount = Math.max(0, Math.floor(toSafeNonNegative(input.securedOnlyInHeadcountCount ?? 0)));
   const abstainCount = Math.max(0, Math.floor(toSafeNonNegative(input.abstainCount ?? 0)));
   const abstainWeight = toSafeNonNegative(input.abstainWeight ?? 0);
   const unvotedAttendeeCount = Math.max(0, Math.floor(toSafeNonNegative(input.unvotedAttendeeCount ?? 0)));
@@ -338,6 +416,14 @@ export function evaluateBankruptcyArticle64(input: Article64EvaluationInput): Ar
     basisInsufficient,
     weightBasis,
     weightBasisLabel,
+    matterType,
+    matterTypeIsLegacyDefault,
+    matterTypeLabel,
+    headcountBasisText,
+    amountBasisText,
+    ...(eligibleTotalCount !== undefined ? { eligibleTotalCount } : {}),
+    ...(absentCount !== undefined ? { absentCount } : {}),
+    securedOnlyInHeadcountCount,
     countConditionText,
     weightConditionText,
     absentAndAbstainRuleText: ABSENT_AND_ABSTAIN_RULE_TEXT,
@@ -420,6 +506,8 @@ export const REORG_GROUP_RESULT_LABELS: Record<ReorgVotingGroupResult["status"],
 export type ResolutionAnnouncementPollSummary = {
   title: string;
   approveOptionLabel: string;
+  matterType?: PollMatterType;
+  matterTypeIsLegacyDefault?: boolean;
   results: readonly { key: string; label: string; count: number; weight: number }[];
 } & (
   | { threshold: UnsecuredResolutionThreshold; evaluation: Article64Evaluation }
@@ -521,7 +609,11 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
     lines.push(`- **无财产担保债权总额（表决权总额）**：${formatVotingAmount(input.totalUnsecuredWeight)} 元`);
     if (securedOnlyCount > 0 || unapprovedCount > 0) {
       const excluded: string[] = [];
-      if (securedOnlyCount > 0) excluded.push(`仅持有财产担保债权（未放弃优先受偿权）${securedOnlyCount} 人`);
+      if (securedOnlyCount > 0) {
+        excluded.push(
+          `仅持有财产担保债权（未放弃优先受偿权）${securedOnlyCount} 人（不计入无财产担保金额基数；依第 59 条第 3 款，在「其他」事项中计入人数基数，在「和解协议」「破产财产分配方案」事项中不计入人数基数）`,
+        );
+      }
       if (unapprovedCount > 0) excluded.push(`债权尚未核定且未经法院临时确定债权额 ${unapprovedCount} 人`);
       lines.push(`- **未计入无财产担保表决权基数说明**：${excluded.join("；")}`);
     }
@@ -560,6 +652,18 @@ export function buildResolutionAnnouncementDraft(input: ResolutionAnnouncementDr
         : poll.evaluation.passed
           ? "表决通过（符合法定双过半）"
           : "未获通过（未达法定双过半）";
+      lines.push(`- **表决事项类型**：${poll.evaluation.matterTypeLabel}`);
+      lines.push(
+        `- **${poll.evaluation.headcountBasisText}**`
+        + (poll.evaluation.eligibleTotalCount !== undefined
+          ? `（本议题应出席 ${poll.evaluation.eligibleTotalCount} 人，有效出席 ${poll.evaluation.totalAttendees} 人`
+            + (poll.evaluation.securedOnlyInHeadcountCount > 0
+              ? `，其中含仅有财产担保债权人 ${poll.evaluation.securedOnlyInHeadcountCount} 人`
+              : "")
+            + `，缺席 ${poll.evaluation.absentCount ?? 0} 人）`
+          : ""),
+      );
+      lines.push(`- **${poll.evaluation.amountBasisText}**`);
       lines.push(`- **${poll.evaluation.countConditionText}**`);
       lines.push(`- **${poll.evaluation.weightConditionText}**`);
       lines.push(`- **债权额口径**：${poll.evaluation.weightBasisLabel}`);

@@ -97,7 +97,8 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
     ];
     const poll: RosterVotingPoll = {
       id: "poll:1",
-      title: "审议财产管理方案",
+      title: "表决破产财产分配方案",
+      matterType: "distribution_plan",
       results: [
         { key: "approve", label: "赞成", count: 2, weight: 2 },
         { key: "reject", label: "反对", count: 1, weight: 1 },
@@ -269,7 +270,7 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
     expect(notice.body_markdown).toContain("81,500");
   });
 
-  test("混合样本中的仅有财产担保债权人不计入无财产担保金额基数与一般决议表决，且公告明示排除人数", () => {
+  test("存量表决默认按「其他」解释：仅有财产担保债权人计入人数基数、不计入无财产担保金额基数，公告写清双基数与存量默认标注", () => {
     const voting = buildRosterMeetingVoting(
       {
         rows: [
@@ -302,8 +303,9 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
         { row_id: "ent_roster:secured", status: "active", opened_at: openedAt },
       ],
       [{
-        id: "poll:with-secured",
-        title: "通过一般决议",
+        id: "poll:legacy-other",
+        title: "通过管理人财产管理方案",
+        // 存量表决无 matterType，按「其他」解释并标注
         results: [
           { key: "approve", label: "同意", count: 2, weight: 2 },
           { key: "reject", label: "反对", count: 1, weight: 1 },
@@ -311,7 +313,6 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
         ballots: [
           { subject: "ent_roster:a", option: "approve", name: "企业甲", weight: "1" },
           { subject: "ent_roster:b", option: "reject", name: "企业乙", weight: "1" },
-          // 仅有担保债权人即便出席并点击投票，也不应计入一般决议无财产担保表决人数与金额
           { subject: "ent_roster:secured", option: "approve", name: "担保银行", weight: "1" },
         ],
       }],
@@ -319,19 +320,23 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
     );
 
     expect(voting.securedOnlyCount).toBe(1);
-    expect(voting.eligibleTotalCount).toBe(2);
-    expect(voting.totalAttendees).toBe(2);
     expect(voting.totalUnsecuredWeight).toBe(184_000);
-    const summary = voting.evaluations.get("poll:with-secured")!;
+    const summary = voting.evaluations.get("poll:legacy-other")!;
     if (summary.threshold !== "reorganization_grouped") {
+      expect(summary.matterType).toBe("other");
+      expect(summary.matterTypeIsLegacyDefault).toBe(true);
+      expect(summary.evaluation.matterTypeLabel).toBe("其他（存量表决默认）");
+      expect(summary.evaluation.eligibleTotalCount).toBe(3);
+      expect(summary.evaluation.totalAttendees).toBe(3);
+      expect(summary.evaluation.securedOnlyInHeadcountCount).toBe(1);
+      // 人数：企业甲 + 担保银行 = 2/3 > 50%；金额：仅计企业甲无担保额 102,500 / 184,000 ≥ 50%，担保银行金额不计入
       expect(summary.results).toEqual([
-        { key: "approve", label: "同意", count: 1, weight: 102_500 },
+        { key: "approve", label: "同意", count: 2, weight: 102_500 },
         { key: "reject", label: "反对", count: 1, weight: 81_500 },
       ]);
-      expect(summary.evaluation.securedOnlyCount).toBe(1);
-      expect(summary.evaluation.approveCount).toBe(1);
+      expect(summary.evaluation.approveCount).toBe(2);
       expect(summary.evaluation.approveWeight).toBe(102_500);
-      expect(summary.evaluation.passed).toBe(false);
+      expect(summary.evaluation.passed).toBe(true);
     }
 
     const notice = buildResolutionAnnouncementDraft({
@@ -348,9 +353,161 @@ describe("案件核定无财产担保债权额计票（破产法第 64 条 / 第
       weightBasis: voting.weightBasis,
       polls: [summary],
     });
+    expect(notice.body_markdown).toContain("其他（存量表决默认）");
+    expect(notice.body_markdown).toContain("人数基数：出席且对本事项有表决权的债权人");
+    expect(notice.body_markdown).toContain("金额基数：核定无财产担保债权总额");
     expect(notice.body_markdown).toContain("仅持有财产担保债权（未放弃优先受偿权）1 人");
     expect(notice.body_markdown).toContain("184,000 元");
     expect(notice.body_markdown).not.toContain("520,000");
+  });
+
+  test("三类事项（其他 / 和解协议 / 破产财产分配方案）× 有担保/普通/混合债权人双基数拆分", () => {
+    // 4 位出席债权人：
+    // 1. 普通债权人 A：无担保 100,000 元 → 投同意
+    // 2. 混合债权人 M：有担保未放弃 300,000 元 + 普通 60,000 元 + 有担保放弃优先权 40,000 元（无担保计 100,000 元）→ 投同意
+    // 3. 普通债权人 B：无担保 50,000 元 → 投反对
+    // 4. 仅有财产担保债权人 S：有担保未放弃 500,000 元（无担保 0 元）→ 投反对
+    // 无财产担保总额 = 100,000 + 100,000 + 50,000 = 250,000 元；赞成无担保额 = 200,000 元（80%，满足 ≥ 50% 及 ≥ 2/3）
+    // - 其他事项（other）：人数基数 4 人（含 S），赞成 2/4 = 50%（未严格过半 → 不通过）
+    // - 和解协议（conciliation_agreement）：依第 59 条第 3 款排除 S，人数基数 3 人（A/M/B），赞成 2/3 = 66.67% > 50% → 通过
+    // - 破产财产分配方案（distribution_plan）：依第 59 条第 3 款排除 S，人数基数 3 人（A/M/B），赞成 2/3 = 66.67% > 50% → 通过
+    const ballots = [
+      { subject: "ent_roster:a", option: "approve", name: "普通甲", weight: "1" },
+      { subject: "ent_roster:m", option: "approve", name: "混合丙", weight: "1" },
+      { subject: "ent_roster:b", option: "reject", name: "普通乙", weight: "1" },
+      { subject: "ent_roster:s", option: "reject", name: "纯担保丁", weight: "1" },
+    ];
+    const baseResults = [
+      { key: "approve", label: "同意", count: 2, weight: 2 },
+      { key: "reject", label: "反对", count: 2, weight: 2 },
+    ];
+    const voting = buildRosterMeetingVoting(
+      {
+        rows: [
+          { id: "ent_roster:a", identity_code: "ORD-A" },
+          { id: "ent_roster:m", identity_code: "MIX-M" },
+          { id: "ent_roster:b", identity_code: "ORD-B" },
+          { id: "ent_roster:s", identity_code: "SEC-S" },
+        ],
+        hasWeightField: false,
+        caseClaims: [
+          {
+            identity_code: "ORD-A",
+            decision: { item_decisions: [{ nature: "ordinary", confirmed_principal: 100_000 }] },
+          },
+          {
+            identity_code: "MIX-M",
+            decision: {
+              item_decisions: [
+                { nature: "secured", confirmed_principal: 300_000, waived_priority: false },
+                { nature: "ordinary", confirmed_principal: 60_000 },
+                { nature: "secured", confirmed_principal: 40_000, waived_priority: true },
+              ],
+            },
+          },
+          {
+            identity_code: "ORD-B",
+            decision: { item_decisions: [{ nature: "ordinary", confirmed_principal: 50_000 }] },
+          },
+          {
+            identity_code: "SEC-S",
+            decision: { item_decisions: [{ nature: "secured", confirmed_principal: 500_000, waived_priority: false }] },
+          },
+        ],
+      },
+      [
+        { row_id: "ent_roster:a", status: "active", opened_at: openedAt },
+        { row_id: "ent_roster:m", status: "active", opened_at: openedAt },
+        { row_id: "ent_roster:b", status: "active", opened_at: openedAt },
+        { row_id: "ent_roster:s", status: "active", opened_at: openedAt },
+      ],
+      [
+        { id: "poll:other", title: "审议债务人财产管理方案", matterType: "other", results: baseResults, ballots },
+        { id: "poll:conciliation", title: "表决和解协议草案", matterType: "conciliation_agreement", results: baseResults, ballots },
+        { id: "poll:distribution", title: "表决破产财产分配方案", matterType: "distribution_plan", results: baseResults, ballots },
+      ],
+      "ordinary",
+    );
+
+    expect(voting.securedOnlyCount).toBe(1);
+    expect(voting.totalUnsecuredWeight).toBe(250_000);
+
+    const otherEval = voting.evaluations.get("poll:other")!;
+    const conciliationEval = voting.evaluations.get("poll:conciliation")!;
+    const distributionEval = voting.evaluations.get("poll:distribution")!;
+
+    if (
+      otherEval.threshold !== "reorganization_grouped"
+      && conciliationEval.threshold !== "reorganization_grouped"
+      && distributionEval.threshold !== "reorganization_grouped"
+    ) {
+      // 1. 其他事项：纯担保丁计入人数（2/4=50% 未严格过半 → 不通过），金额仅计无担保 200,000/250,000
+      expect(otherEval.evaluation.matterType).toBe("other");
+      expect(otherEval.evaluation.matterTypeIsLegacyDefault).toBe(false);
+      expect(otherEval.evaluation.matterTypeLabel).toBe("其他");
+      expect(otherEval.evaluation.eligibleTotalCount).toBe(4);
+      expect(otherEval.evaluation.totalAttendees).toBe(4);
+      expect(otherEval.evaluation.securedOnlyInHeadcountCount).toBe(1);
+      expect(otherEval.evaluation.approveCount).toBe(2);
+      expect(otherEval.evaluation.approveWeight).toBe(200_000);
+      expect(otherEval.evaluation.countPassed).toBe(false);
+      expect(otherEval.evaluation.weightPassed).toBe(true);
+      expect(otherEval.evaluation.passed).toBe(false);
+      expect(otherEval.results).toEqual([
+        { key: "approve", label: "同意", count: 2, weight: 200_000 },
+        { key: "reject", label: "反对", count: 2, weight: 50_000 },
+      ]);
+
+      // 2. 和解协议：纯担保丁不享有表决权（排除出人数与金额），混合丙保留无担保部分，人数 2/3 > 50%、金额 200,000/250,000 → 通过
+      expect(conciliationEval.evaluation.matterType).toBe("conciliation_agreement");
+      expect(conciliationEval.evaluation.matterTypeLabel).toBe("和解协议");
+      expect(conciliationEval.evaluation.eligibleTotalCount).toBe(3);
+      expect(conciliationEval.evaluation.totalAttendees).toBe(3);
+      expect(conciliationEval.evaluation.securedOnlyInHeadcountCount).toBe(0);
+      expect(conciliationEval.evaluation.approveCount).toBe(2);
+      expect(conciliationEval.evaluation.approveWeight).toBe(200_000);
+      expect(conciliationEval.evaluation.passed).toBe(true);
+      expect(conciliationEval.results).toEqual([
+        { key: "approve", label: "同意", count: 2, weight: 200_000 },
+        { key: "reject", label: "反对", count: 1, weight: 50_000 },
+      ]);
+
+      // 3. 破产财产分配方案：纯担保丁不享有表决权，混合丙保留无担保部分，人数 2/3 > 50%、金额 200,000/250,000 → 通过
+      expect(distributionEval.evaluation.matterType).toBe("distribution_plan");
+      expect(distributionEval.evaluation.matterTypeLabel).toBe("破产财产分配方案");
+      expect(distributionEval.evaluation.eligibleTotalCount).toBe(3);
+      expect(distributionEval.evaluation.totalAttendees).toBe(3);
+      expect(distributionEval.evaluation.securedOnlyInHeadcountCount).toBe(0);
+      expect(distributionEval.evaluation.approveCount).toBe(2);
+      expect(distributionEval.evaluation.approveWeight).toBe(200_000);
+      expect(distributionEval.evaluation.passed).toBe(true);
+      expect(distributionEval.results).toEqual([
+        { key: "approve", label: "同意", count: 2, weight: 200_000 },
+        { key: "reject", label: "反对", count: 1, weight: 50_000 },
+      ]);
+    }
+
+    const notice = buildResolutionAnnouncementDraft({
+      meetingTitle: "三类事项表决测试会议",
+      scheduledAt: openedAt,
+      totalAttendees: voting.totalAttendees,
+      totalUnsecuredWeight: voting.totalUnsecuredWeight,
+      eligibleTotalCount: voting.eligibleTotalCount,
+      absentCount: voting.absentEligibleCount,
+      attendedUnsecuredWeight: voting.attendedUnsecuredWeight,
+      absentUnsecuredWeight: voting.absentUnsecuredWeight,
+      securedOnlyCount: voting.securedOnlyCount,
+      unapprovedCount: voting.unapprovedCount,
+      weightBasis: voting.weightBasis,
+      polls: [otherEval, conciliationEval, distributionEval],
+    });
+    expect(notice.body_markdown).toContain("表决事项类型**：其他");
+    expect(notice.body_markdown).toContain("表决事项类型**：和解协议");
+    expect(notice.body_markdown).toContain("表决事项类型**：破产财产分配方案");
+    expect(notice.body_markdown).toContain("本议题应出席 4 人，有效出席 4 人，其中含仅有财产担保债权人 1 人，缺席 0 人");
+    expect(notice.body_markdown).toContain("依第 59 条第 3 款排除未放弃优先受偿权的仅有财产担保债权人");
+    expect(notice.body_markdown).not.toContain("500,000");
+    expect(notice.body_markdown).not.toContain("300,000");
   });
 
   test("全体均为纯有财产担保债权人（无财产担保债权总额为 0）时不能通过并标记待核定", () => {

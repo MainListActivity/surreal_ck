@@ -4,8 +4,8 @@ import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { AiAllowancePlanCycleSynchronizer } from "../ai-allowance/plan-cycle";
 import { getContentProjectionSession } from "../content/reader-session";
-import { fetchContentReaderCatalogTargets, writeContentReaderProjection } from "../content/reader-projection";
-import { planContentReaderExchange } from "../content/reader-exchange";
+import { fetchContentReaderCatalogTargets, writeContentReaderProjection, type ContentReaderCatalog } from "../content/reader-projection";
+import { planContentReaderExchange, type ContentReaderEntitlement } from "../content/reader-exchange";
 import { env } from "../env";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import type { ContentProjectionClient } from "../content/reader-session";
@@ -14,6 +14,28 @@ import { runTrialDeliveryStage, trialStageQuery, type TrialDeliveryStage } from 
 
 type Row = Record<string, unknown>;
 const rows = (v: unknown): Row[] => Array.isArray(v) && Array.isArray(v[0]) ? v[0] as Row[] : [];
+
+export function planTrialContentCatalog(
+  catalog: ContentReaderCatalog,
+  input: Omit<Parameters<typeof planContentReaderExchange>[0], "body" | "content" | "entitlement"> & {
+    entitlement: ContentReaderEntitlement;
+  },
+) {
+  const matched = new Set<string>();
+  const plans = [];
+  for (const { publicId, target } of catalog.targets) {
+    const planned = planContentReaderExchange({ ...input, body: { contentPublicId: publicId }, content: target });
+    if (planned.ok && ["search", "read", "cite"].every(a => planned.plan.write.gateActions.includes(a))
+      && planned.plan.write.gateAiActions.includes("research")) {
+      plans.push(planned.plan);
+      for (const key of target.collectionKeys) matched.add(key);
+    }
+  }
+  const published = new Set(catalog.publishedCollectionKeys);
+  const emptyCollectionKeys = input.entitlement.collections.filter(key => !published.has(key));
+  const licenseReady = catalog.publishedCollectionKeys.every(key => matched.has(key));
+  return { plans, emptyCollectionKeys, licenseReady };
+}
 
 /** activate 前的控制面交付。仅声明来源的 creator 可调用；无业务正文读取、无用户 token。 */
 export function createProTrialDelivery(deps: {
@@ -75,28 +97,22 @@ export function createProTrialDelivery(deps: {
     const plans = await stage("content-catalog-targets", async signal => {
       const nowSeconds = Math.floor(Date.now() / 1000);
       const collections = snapshot.collections.map(c => c.key);
-      const targets = await fetchContentReaderCatalogTargets(trialStageQuery(content, signal), collections);
-      const matched = new Set<string>();
-      const plannedWrites = [];
-      for (const { publicId, target } of targets) {
-        const planned = planContentReaderExchange({ body: { contentPublicId: publicId }, subject: input.subject,
-          workspaceDb: input.dbName, workspaceActive: true, membership: "active", activeSubjects: [input.subject],
-          nowSeconds, subjectExpiresAtSeconds: nowSeconds + 900, subjectIsContentReader: false,
-          database: env.CONTENT_DATABASE, namespace: env.SURREAL_NS,
-          entitlement: { revision: snapshot.revision, digest: snapshot.digest, resolverVersion: snapshot.resolverVersion,
-            effectiveUntilSeconds: Math.floor(Date.parse(trial.endsAt) / 1000), collections,
-            contentActions: snapshot.actions, aiActions: snapshot.aiActions }, content: target,
-        });
-        if (planned.ok && ["search", "read", "cite"].every(a => planned.plan.write.gateActions.includes(a))
-          && planned.plan.write.gateAiActions.includes("research")) {
-          plannedWrites.push(planned.plan);
-          for (const key of target.collectionKeys) matched.add(key);
-        }
+      const catalog = await fetchContentReaderCatalogTargets(trialStageQuery(content, signal), collections);
+      const plan = planTrialContentCatalog(catalog, { subject: input.subject,
+        workspaceDb: input.dbName, workspaceActive: true, membership: "active", activeSubjects: [input.subject],
+        nowSeconds, subjectExpiresAtSeconds: nowSeconds + 900, subjectIsContentReader: false,
+        database: env.CONTENT_DATABASE, namespace: env.SURREAL_NS,
+        entitlement: { revision: snapshot.revision, digest: snapshot.digest, resolverVersion: snapshot.resolverVersion,
+          effectiveUntilSeconds: Math.floor(Date.parse(trial.endsAt) / 1000), collections,
+          contentActions: snapshot.actions, aiActions: snapshot.aiActions },
+      });
+      if (plan.emptyCollectionKeys.length) {
+        console.info("[pro-trial] empty content collections", { ...context, collectionKeys: plan.emptyCollectionKeys });
       }
-      if (!snapshot.collections.every(c => matched.has(c.key))) throw new Error("trial-content-license-not-ready");
-      return plannedWrites;
+      if (!plan.licenseReady) throw new Error("trial-content-license-not-ready");
+      return plan.plans;
     });
-    await stage("content-projection", async signal => {
+    if (plans.length > 0) await stage("content-projection", async signal => {
       const projection = trialStageQuery(content, signal);
       for (const plan of plans) await writeContentReaderProjection(projection, plan.write);
       const state = rows(await projection.query("SELECT digest, status FROM $id;", { id: new RecordId("content_authorization_projection", [input.dbName]) }))[0];

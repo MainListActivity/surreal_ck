@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { describeVoterStanding, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
+import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -20,6 +21,7 @@ const agendaItem = z.strictObject({
   options: z.array(z.strictObject({ key: choice, label: z.string().trim().min(1).max(96) })).min(2).max(10)
     .refine((options) => new Set(options.map(({ key }) => key)).size === options.length),
   allowChange: z.boolean(),
+  matterType: z.enum(POLL_MATTER_TYPES).optional(),
 });
 export const voteAgendaSchema = z.array(agendaItem).max(MAX_POLLS);
 export const openPollSchema = agendaItem.extend({ deadline: z.iso.datetime({ offset: true }) });
@@ -32,7 +34,7 @@ type OpenPoll = z.infer<typeof openPollSchema>;
 type Vote = z.infer<typeof castVoteSchema>;
 type Poll = {
   id: RecordId; meeting: RecordId; title: string; version: string; deadline: DateTime;
-  options: OpenPoll["options"]; allow_change: boolean; weight_key?: string;
+  options: OpenPoll["options"]; allow_change: boolean; weight_key?: string; matter_type?: PollMatterType;
 };
 export type Ballot = {
   id: RecordId; poll: RecordId; subject: RecordId; name: string; choice: string; note?: string;
@@ -103,8 +105,11 @@ async function requirePoll(db: RosterQuery, meeting: VotingMeeting, id: string):
 }
 
 function publicPoll(poll: Poll) {
-  return { id: String(poll.id), title: poll.title, version: poll.version, deadline: toIsoDateTimeString(poll.deadline),
-    options: poll.options, allowChange: poll.allow_change };
+  return {
+    id: String(poll.id), title: poll.title, version: poll.version, deadline: toIsoDateTimeString(poll.deadline),
+    options: poll.options, allowChange: poll.allow_change,
+    ...(poll.matter_type ? { matterType: poll.matter_type } : {}),
+  };
 }
 
 function publicBallot(ballot: Ballot) {
@@ -127,7 +132,8 @@ export async function pollsForMeeting(db: RosterQuery, meeting: VotingMeeting) {
 export async function publishPoll(db: RosterQuery, meeting: VotingMeeting, input: OpenPoll) {
   const id = new RecordId(pollTable, randomUUID());
   const deadline = new DateTime(new Date(input.deadline));
-  const version = recordDigest(String(id), input.title, deadline.toString(), JSON.stringify(input.options), String(input.allowChange), meeting.vote_weight_key ?? "");
+  const matterType: PollMatterType = input.matterType ?? "other";
+  const version = recordDigest(String(id), input.title, deadline.toString(), JSON.stringify(input.options), String(input.allowChange), meeting.vote_weight_key ?? "", matterType);
   await writeVotingTransaction(db, `
     BEGIN TRANSACTION;
     IF !(SELECT VALUE id FROM $meeting WHERE status = "open"
@@ -136,10 +142,10 @@ export async function publishPoll(db: RosterQuery, meeting: VotingMeeting, input
       THROW "poll-limit";
     };
     CREATE $id SET meeting = $meeting, title = $title, deadline = $deadline, options = $options,
-      allow_change = $allow, weight_key = $weightKey, version = $version;
+      allow_change = $allow, weight_key = $weightKey, matter_type = $matterType, version = $version;
     COMMIT TRANSACTION;
   `, { id, meeting: meeting.id, deadline, version, title: input.title, options: input.options,
-    allow: input.allowChange, weightKey: meeting.vote_weight_key, max: MAX_POLLS });
+    allow: input.allowChange, weightKey: meeting.vote_weight_key, matterType, max: MAX_POLLS });
   return publicPoll(await requirePoll(db, meeting, String(id)));
 }
 
