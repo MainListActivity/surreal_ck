@@ -14,8 +14,11 @@ import {
   RESOLUTION_THRESHOLD_KINDS,
   RESOLUTION_THRESHOLD_LABELS,
   resolveBasisOverride,
+  resolvePollMatterType,
   scaleFixed4,
+  securedOnlyHasVotingRights,
   VOTING_WEIGHT_BASIS_LABELS,
+  type PollMatterType,
   type ReorgVotingBases,
   type ReorgVotingGroupKey,
   type ReorgVotingShares,
@@ -132,6 +135,7 @@ type RosterVotingBallot = { subject: string; option: string; name: string; weigh
 export type RosterVotingPoll = {
   id: string;
   title: string;
+  matterType?: PollMatterType;
   results: ResolutionAnnouncementPollSummary["results"];
   ballots: readonly RosterVotingBallot[];
 };
@@ -369,6 +373,7 @@ export function buildRosterMeetingVoting(
 
   const caseClaimIndex = mergeCaseClaimWeights(source.caseClaims);
   const weights = new Map<string, bigint>();
+  const securedOnlySubjects = new Set<string>();
   const groupsBySubject = new Map<string, ReorgVotingShares>();
   let matchedCaseApproved = 0;
   let temporaryWeightCount = 0;
@@ -387,7 +392,10 @@ export function buildRosterMeetingVoting(
       if (caseClaim.approved) {
         matchedCaseApproved++;
         if (caseClaim.usedTemporaryWeight) temporaryWeightCount++;
-        if (caseClaim.securedOnly) securedOnlyCount++;
+        if (caseClaim.securedOnly && !row.employee_only) {
+          securedOnlyCount++;
+          securedOnlySubjects.add(subject);
+        }
         weights.set(subject, row.employee_only ? 0n : caseClaim.unsecuredWeight);
       } else {
         unapprovedCount++;
@@ -495,11 +503,30 @@ export function buildRosterMeetingVoting(
       continue;
     }
 
+    const { matterType, isLegacyDefault } = resolvePollMatterType(poll.matterType);
+    const includeSecuredOnly = securedOnlyHasVotingRights(matterType);
+    const isHeadcountEligible = (subject: string) =>
+      (weights.get(subject) ?? 0n) > 0n || (includeSecuredOnly && securedOnlySubjects.has(subject));
+
+    const pollEligibleTotalCount = [...weights.keys()].filter(isHeadcountEligible).length;
+    let pollDefaultAttendees = 0;
+    let securedOnlyAttendedCount = 0;
+    for (const subject of attended) {
+      if ((weights.get(subject) ?? 0n) > 0n) {
+        pollDefaultAttendees++;
+      } else if (includeSecuredOnly && securedOnlySubjects.has(subject)) {
+        pollDefaultAttendees++;
+        securedOnlyAttendedCount++;
+      }
+    }
+    const pollTotalAttendees = resolveBasisOverride(settings.totalAttendees, pollDefaultAttendees, true);
+    const pollAbsentCount = Math.max(0, pollEligibleTotalCount - pollTotalAttendees);
+
     const byOption = new Map<string, { count: number; weight: bigint }>();
     const votedEligibleSubjects = new Set<string>();
     for (const ballot of finalBallots) {
+      if (!isHeadcountEligible(ballot.subject)) continue;
       const weight = weights.get(ballot.subject) ?? 0n;
-      if (weight <= 0n) continue;
       votedEligibleSubjects.add(ballot.subject);
       const tally = byOption.get(ballot.option) ?? { count: 0, weight: 0n };
       tally.count++;
@@ -516,20 +543,30 @@ export function buildRosterMeetingVoting(
     let unvotedAttendeeCount = 0;
     let unvotedAttendeeWeightScaled = 0n;
     for (const subject of attended) {
-      const weight = weights.get(subject) ?? 0n;
-      if (weight <= 0n || votedEligibleSubjects.has(subject)) continue;
+      if (!isHeadcountEligible(subject) || votedEligibleSubjects.has(subject)) continue;
       unvotedAttendeeCount++;
-      unvotedAttendeeWeightScaled += weight;
+      unvotedAttendeeWeightScaled += weights.get(subject) ?? 0n;
     }
     evaluations.set(poll.id, {
-      title: poll.title, threshold, approveKey, approveOptionLabel, results,
+      title: poll.title,
+      threshold,
+      approveKey,
+      approveOptionLabel,
+      matterType,
+      matterTypeIsLegacyDefault: isLegacyDefault,
+      results,
       evaluation: evaluateBankruptcyArticle64({
         threshold,
         approveCount: approve?.count ?? 0,
         approveWeight: approve?.weight ?? 0,
-        totalAttendees,
+        totalAttendees: pollTotalAttendees,
         totalUnsecuredWeight,
         weightBasis,
+        matterType,
+        matterTypeIsLegacyDefault: isLegacyDefault,
+        eligibleTotalCount: pollEligibleTotalCount,
+        absentCount: pollAbsentCount,
+        securedOnlyInHeadcountCount: securedOnlyAttendedCount,
         abstainCount: abstain?.count ?? 0,
         abstainWeight: abstain?.weight ?? 0,
         unvotedAttendeeCount,
