@@ -96,6 +96,18 @@ test("主持端识别媒体房间丢失，保留其他会控错误", async () =>
   expect(screen).toContain("Date.parse(lockedUntil) > Date.now()");
 });
 
+test("结会后参会凭证列表保留吊销入口并明示不能再入会", () => {
+  const screen = readFileSync(new URL("../../features/meeting/RosterMeetingAdmin.svelte", import.meta.url), "utf8");
+  const passList = screen.slice(screen.indexOf("{copy.meetingPasses}"));
+  expect(passList).toContain('{#if current.status === "closed" && activePasses.size}<p class="hint">{copy.closedPassesHint}</p>{/if}');
+  const closedBranch = passList.slice(passList.indexOf('{:else if item.status === "active" && item.lease_state !== "kicked"}'));
+  expect(closedBranch.indexOf("api.revoke(current.id, item.id)")).toBeGreaterThan(0);
+  expect(closedBranch.slice(0, closedBranch.indexOf("{/if}"))).not.toContain("api.reissue");
+  expect(screen).toContain('if (target.status === "closed") return pass.lease_state === "admitted" ? copy.closedReceiptOnly : copy.closedNoEntry;');
+  expect(meetingZh.rosterMeetingAdmin.closedNoEntry).toBe("会议已结束，不能再入会");
+  expect(meetingZh.rosterMeetingAdmin.closedPassesHint).toContain("吊销");
+});
+
 test.each(["%E2%9F%A82fixture%E2%9F%A9", "⟨2fixture⟩"])("存证下载识别带括号的会议编号（%s）并返回流", async (grantId) => {
   const path = "/api/workspaces/fixture/roster-meetings/roster_meeting%3A%E2%9F%A82fixture%E2%9F%A9/evidence";
   const content = new Response("tar");
