@@ -54,7 +54,7 @@
 ### 首次启用随 origin 更新
 
 1. 确认交付 unit 使用本机 `127.0.0.1:8788` 和上述目录结构，`current` 指向有效回退版本。第一次启用需要 origin 和正在运行的交付服务都包含维护探针。已安装的旧版由运维在获批窗口内按原人工流程切换一次，先暂停新交付和升级预约，等当前订单和凭证处理完毕，再复制经过验证的 release、切换链接、重启并检查 `/health`。自动助手遇到尚未支持握手的进程会推迟。
-2. 在主机的 root shell 中，从一份已审阅的仓库副本安装下列文件。sudoers 参数正则要求 sudo 1.9.10 或以上。示例固定授权 origin 发布用户 `ubuntu`，且只接受一个 `<7 位小写十六进制 SHA>-ci<运行号>` 参数。[sudo 版本说明](https://github.com/sudo-project/sudo/blob/main/docs/UPGRADE.md)
+2. 在主机的 root shell 中，用 `sudo --version` 核对版本。规则以 Ubuntu 22.04 自带的 sudo 1.9.9 为兼容基线，使用 glob 匹配 origin 发布用户 `ubuntu` 的命令参数。glob 中的 `*` 也能匹配空格和额外参数。助手在访问任何目录或服务前，严格校验只传入一个 `<7 位小写十六进制 SHA>-ci<纯数字运行号>` 参数。从已审阅的仓库副本安装下列文件。[sudo 1.9.9 手册](https://github.com/sudo-project/sudo/blob/SUDO_1_9_9/docs/sudoers.mdoc.in)
 
    ```sh
    install -d -o root -g root -m 0755 /opt/surreal-ck-delivery /opt/surreal-ck-delivery/releases
@@ -64,7 +64,7 @@
    visudo -c
    ```
 
-   用 `sudo -l -U ubuntu` 核对发布用户的有效授权，确认该助手只匹配上面的参数规则。
+   用 `sudo -l -U ubuntu` 核对有效授权，确认助手条目显示 `(root)`、`NOPASSWD`、`NOSETENV` 和上述 glob，且没有覆盖该助手的更宽规则。用 `sudo -l -U ubuntu -- /usr/local/sbin/sck-delivery-update a1b2c3d-ci123456789` 验证合法示例的授权匹配。列表查询只检查规则和参数，无需实际运行更新。
 
 3. 下一次批准的 origin 发布验证成功后，检查 CI 日志中的 `delivery update <release> <结果>`。更新助手从 origin 的 `current` 所指 release 复制到交付目录，用临时目录落盘、原子切换符号链接，再重启 unit 并核对 `/health`。配置继续由 systemd 从原 `/etc/surreal-ck-delivery/service.env` 读取。
 

@@ -1,9 +1,10 @@
 import os
 from pathlib import Path
 import runpy
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 helper = runpy.run_path(str(Path(__file__).with_name("sck-delivery-update")))
@@ -11,6 +12,14 @@ RELEASE = "aabbccd-ci35"
 CURRENT = "112233a-ci34"
 PREVIOUS = "222333a-ci33"
 OLDER = "333444a-ci32"
+
+
+class SudoersTest(unittest.TestCase):
+    def test_uses_sudo_1_9_9_compatible_glob(self):
+        config = Path(__file__).with_name("sck-delivery-update.sudoers")
+        result = subprocess.run(["visudo", "-cf", config], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotRegex(config.read_text(encoding="utf-8"), r"[\^$]")
 
 
 class UpdateTest(unittest.TestCase):
@@ -62,10 +71,17 @@ class UpdateTest(unittest.TestCase):
 
     def test_cli_rejects_paths_extra_arguments_and_uppercase(self):
         main = helper["main"]
-        for args in ([], [RELEASE, "extra"], ["../" + RELEASE], ["AABBCCD-ci35"], [RELEASE + "\n"]):
-            with self.subTest(args=args), patch("builtins.print") as output:
-                self.assertEqual(main(args), 2)
-                output.assert_called_once_with("invalid-release")
+        invalid_args = (
+            [], [RELEASE, "extra"], [RELEASE + " extra"], [RELEASE + "x"],
+            ["../" + RELEASE], ["AABBCCD-ci35"], [RELEASE + "\n"],
+        )
+        updater = Mock()
+        with patch.dict(main.__globals__, {"update": updater}):
+            for args in invalid_args:
+                with self.subTest(args=args), patch("builtins.print") as output:
+                    self.assertEqual(main(args), 2)
+                    output.assert_called_once_with("invalid-release")
+        updater.assert_not_called()
         self.assertFalse(self.fence.exists())
 
     def test_symlinked_release_is_rejected_even_if_inside_origin(self):
