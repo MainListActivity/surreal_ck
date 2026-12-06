@@ -7,6 +7,7 @@ import { HttpError } from "../http-error";
 import { handleError } from "../middleware/error";
 import type { AppBindings } from "../hono-types";
 import { createProTrialDelivery } from "./pro-trial-delivery";
+import { runTrialDeliveryStage, trialStageQuery } from "./pro-trial-delivery-stage";
 
 const claim: TrialClaim = { id: "pro_trial_claim:test", accountId: "billing_account:test", subject: "owner", slug: "synthetic", name: "Synthetic",
   startedAt: "2026-10-01T12:00:00.000Z", endsAt: "2026-10-08T12:00:00.000Z", state: "provisioning",
@@ -23,6 +24,29 @@ function harness(result: CreateWorkspaceResult, acquired: { claim: TrialClaim; l
   return { calls, finishes, service };
 }
 describe("explicit Pro trial service", () => {
+  test("logs a static stage cause without echoing query variables or changing the public error", async () => {
+    const timing = spyOn(console, "info");
+    const context = { claim: claim.id, dbName: "ws_test" };
+    try {
+      await expect(runTrialDeliveryStage(context, "content-catalog-targets", async () => {
+        throw new Error("trial-content-license-not-ready");
+      })).rejects.toMatchObject({ code: "trial-delivery-content-catalog-targets-failed" });
+      expect(timing).toHaveBeenCalledWith("[pro-trial] delivery stage ended", expect.objectContaining({
+        outcome: "failed", cause: { name: "Error", message: "trial-content-license-not-ready" },
+      }));
+      const sample = "sample-bound-value";
+      await expect(runTrialDeliveryStage(context, "content-catalog-targets", signal =>
+        trialStageQuery({ async query(_sql, vars) { throw new TypeError(`invalid value: ${vars?.collection}`); } }, signal)
+          .query("RETURN $collection;", { collection: sample }))).rejects.toMatchObject({ code: "trial-delivery-content-catalog-targets-failed" });
+      expect(timing).toHaveBeenCalledWith("[pro-trial] delivery stage ended", expect.objectContaining({
+        outcome: "failed", cause: { name: "TypeError", message: "[redacted]" },
+      }));
+      expect(JSON.stringify(timing.mock.calls)).not.toContain(sample);
+    } finally {
+      timing.mockRestore();
+    }
+  });
+
   test("preview is server-clocked, seven UTC days, no creation or grant", async () => {
     const h = harness({ kind: "slug-conflict" });
     expect(await h.service.preview("owner", "test")).toMatchObject({ durationDays: 7, timezone: "UTC", endsAt: claim.endsAt, fixture: true, researchRate: 2 });
