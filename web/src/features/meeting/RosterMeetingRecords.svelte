@@ -29,6 +29,7 @@
   const copy = $derived($meetingCatalog.messages.rosterMeetingRecords);
   const votingCopy = $derived($meetingCatalog.messages.voting);
   const basisCopy = $derived($meetingCatalog.messages.votingBasisList);
+  const votingDetails = $derived($meetingCatalog.messages.votingDetails);
   const exportCopy = $derived($meetingCatalog.messages.rosterExports);
 
   let { api, slug, meeting, sheets, passes = [], polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
@@ -188,7 +189,7 @@
       unapprovedCount: voting.unapprovedCount,
       weightBasis: voting.weightBasis,
       polls: [...voting.evaluations.values()],
-    }, basisCopy);
+    }, $meetingCatalog.messages);
     resolutionDialogOpen = true;
   }
 
@@ -579,7 +580,7 @@
         </label>
       </div>
       <p class="hint">
-        <strong>{copy.weightBasisLabel}</strong>{voting.weightBasisLabel}
+        <strong>{copy.weightBasisLabel}</strong>{$meetingCatalog.language === "zh" ? voting.weightBasisLabel : votingDetails.weightBases[voting.weightBasis]}
         {#if voting.weightBasis === "roster_column" && rosterWeightField}
           （{copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}）
         {:else if voting.weightBasis === "unapproved_statutory"}
@@ -653,7 +654,7 @@
       {#if !votingSourceLoading && evaluation}
         {@const basis = $meetingCatalog.language === "zh" ? evaluation : basisCopy.describe(evaluation.matterType)}
         <div class="hint">
-          <p><strong>{copy.matterTypeLabel}</strong>{evaluation.matterTypeLabel}</p>
+          <p><strong>{copy.matterTypeLabel}</strong>{votingDetails.matterType(evaluation)}</p>
           <p>{basis.headcountBasisText}</p>
           {#if evaluation.headcountBasisMembers.length > 0}
             <p>{formatVotingBasisList("headcount", evaluation.headcountBasisMembers, basisCopy)}</p>
@@ -662,14 +663,14 @@
           {#if evaluation.amountBasisMembers.length > 0}
             <p>{formatVotingBasisList("amount", evaluation.amountBasisMembers, basisCopy)}</p>
           {/if}
-          <p>{evaluation.countConditionText}</p>
-          <p>{evaluation.weightConditionText}</p>
+          <p>{votingDetails.countCondition(evaluation)}</p>
+          <p>{votingDetails.weightCondition(evaluation)}</p>
           {#if evaluation.abstainCount > 0 || evaluation.unvotedAttendeeCount > 0}
             <p>
               {#if evaluation.abstainCount > 0}
                 {copy.abstainSummary(evaluation.abstainCount, formatVotingAmount(evaluation.abstainWeight))}
               {/if}
-              {#if evaluation.abstainCount > 0 && evaluation.unvotedAttendeeCount > 0}；{/if}
+              {#if evaluation.abstainCount > 0 && evaluation.unvotedAttendeeCount > 0}{$meetingCatalog.messages.resolutionNotice.listSeparator}{/if}
               {#if evaluation.unvotedAttendeeCount > 0}
                 {copy.unvotedSummary(evaluation.unvotedAttendeeCount, formatVotingAmount(evaluation.unvotedAttendeeWeight))}
               {/if}
@@ -721,8 +722,8 @@
                 <tr>
                   <th scope="row">{votingCopy.groups[group.key]}</th>
                   <td>{group.totalAttendees} / {group.totalMembers ?? "—"}</td>
-                  <td>{group.approveCount}（{group.countPercentText}）</td>
-                  <td>{formatVotingAmount(group.approveAmount)} / {formatVotingAmount(group.totalAmount)}（{group.amountPercentText}）</td>
+                  <td>{$meetingCatalog.messages.resolutionNotice.withPercent(group.approveCount, group.countPercentText)}</td>
+                  <td>{$meetingCatalog.messages.resolutionNotice.withPercent(`${formatVotingAmount(group.approveAmount)} / ${formatVotingAmount(group.totalAmount)}`, group.amountPercentText)}</td>
                   <td>{votingCopy.outcomes[group.status]}</td>
                 </tr>
               {/each}
