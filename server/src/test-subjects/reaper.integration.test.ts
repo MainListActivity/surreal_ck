@@ -1,10 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { createServer } from "node:net";
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { DateTime, Surreal, jsonify } from "surrealdb";
+import { DateTime, jsonify, type Surreal } from "surrealdb";
 
+import { applySystemFixtureSchema, startMemorySurrealFork } from "../../test/memory-surreal-fork";
 import { runTestSubjectReaper } from "./reaper";
 import { createOpsTestSubjectsRoutes } from "../routes/ops-test-subjects";
 import { findTestSubject, isActiveTestSubject, isExpiredTestSubject } from "./store";
@@ -16,11 +13,8 @@ const localTest = test.skipIf(!RUN_INTEGRATION);
 const surrealBinary = process.env.SURREAL_BINARY ?? "surreal";
 const namespace = "main";
 const database = "_system";
-const migrationsUrl = new URL("../../../shared/sql/system/", import.meta.url);
 
-let endpoint = "";
-let workingDirectory = "";
-let server: ReturnType<typeof Bun.spawn> | undefined;
+let fork: ReturnType<typeof startMemorySurrealFork> | undefined;
 let db: Surreal | undefined;
 
 function rows(result: unknown): Record<string, unknown>[] {
@@ -37,34 +31,6 @@ function queryClient() {
   };
 }
 
-async function allocatePort(): Promise<number> {
-  return await new Promise((resolve, reject) => {
-    const listener = createServer();
-    listener.once("error", reject);
-    listener.listen(0, "127.0.0.1", () => {
-      const address = listener.address();
-      if (!address || typeof address === "string") {
-        listener.close();
-        reject(new Error("failed to allocate port"));
-        return;
-      }
-      listener.close((error) => (error ? reject(error) : resolve(address.port)));
-    });
-  });
-}
-
-async function waitUntilReady(): Promise<void> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    const probe = Bun.spawn(
-      [surrealBinary, "is-ready", "--endpoint", endpoint],
-      { stdout: "ignore", stderr: "ignore" },
-    );
-    if ((await probe.exited) === 0) return;
-    await Bun.sleep(100);
-  }
-  throw new Error("local SurrealDB did not become ready");
-}
-
 const deps = (now: string) => ({
   systemDb: queryClient(),
   dropDatabase: async (dbName: string) => {
@@ -77,32 +43,10 @@ const deps = (now: string) => ({
 describe("test-subject reaper against real fork SurrealDB", () => {
   beforeAll(async () => {
     if (!RUN_INTEGRATION) return;
-    workingDirectory = await mkdtemp(join(tmpdir(), "surreal-ck-test-subject-"));
-    const port = await allocatePort();
-    endpoint = `ws://127.0.0.1:${port}`;
-    server = Bun.spawn(
-      [
-        surrealBinary, "start", "--no-banner", "--log", "none",
-        "--bind", `127.0.0.1:${port}`,
-        "--user", "root", "--pass", "root",
-        `rocksdb:${join(workingDirectory, "data")}`,
-      ],
-      { cwd: workingDirectory, stdout: "ignore", stderr: "ignore" },
-    );
-    await waitUntilReady();
-
-    db = new Surreal();
-    await db.connect(`${endpoint}/rpc`, {
-      authentication: { username: "root", password: "root" },
-    });
-    await db.use({ namespace, database });
-
-    const migrations = (await readdir(migrationsUrl))
-      .filter((entry) => /^\d{3}-.+\.surql$/u.test(entry))
-      .sort();
-    for (const migration of migrations) {
-      await db.query(await readFile(new URL(migration, migrationsUrl), "utf8"));
-    }
+    fork = startMemorySurrealFork(surrealBinary);
+    await fork.ready();
+    db = await fork.connect({ namespace, database });
+    await applySystemFixtureSchema(db);
 
     // 两个测试主体：expired（已到期）与 live（未到期）
     await db.query(
@@ -175,9 +119,7 @@ describe("test-subject reaper against real fork SurrealDB", () => {
   });
 
   afterAll(async () => {
-    try { await db?.close(); } catch { /* noop */ }
-    server?.kill();
-    if (workingDirectory) await rm(workingDirectory, { recursive: true, force: true });
+    await fork?.close();
   });
 
   localTest("048 schema：test_subject 与 workspace 到期字段落成", async () => {
