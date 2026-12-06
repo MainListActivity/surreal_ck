@@ -17,19 +17,37 @@ class RenderTests(unittest.TestCase):
             capture_output=True, text=True, check=False,
         )
 
-    def test_tikv_defaults_match_snapshot(self):
-        result = self.render()
+    def test_production_tikv_matches_expected_dropin(self):
+        result = self.render(
+            storage="tikv://127.0.0.1:32379", memory="6144m",
+            env_file="/etc/surrealdb/surrealdb.env",
+            tls_dir="/opt/sck-tikv-251-retry2/surreal", log_dir="/opt/sck-tikv-251-retry2/logs",
+        )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, (HERE / "fixtures" / "surrealdb-tikv.conf").read_text())
+        self.assertEqual(result.stdout, (HERE / "fixtures" / "surrealdb-tikv.conf").read_text(encoding="utf-8"))
 
     def test_renders_explicit_host_settings(self):
         result = self.render(memory="8192m", bind="127.0.0.1:18000", storage="tikv://pd.test:2379",
-                             env_file="/etc/surrealdb/fixture.env", write_fence_drain="true")
+                             env_file="/etc/surrealdb/fixture.env", tls_dir="/opt/fixture/tls",
+                             log_dir="/var/log/surrealdb", write_fence_drain="false")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("--memory 8192m --memory-swap 8192m", result.stdout)
-        self.assertIn("--env-file /etc/surrealdb/fixture.env", result.stdout)
-        self.assertIn("--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=true", result.stdout)
-        self.assertIn("--bind 127.0.0.1:18000 --allow-all tikv://pd.test:2379", result.stdout)
+        self.assertIn("--memory=8192m --memory-swap=8192m", result.stdout)
+        self.assertIn("--env-file=/etc/surrealdb/fixture.env", result.stdout)
+        self.assertIn("--mount type=bind,src=/opt/fixture/tls,dst=/tls,ro", result.stdout)
+        self.assertIn("--mount type=bind,src=/var/log/surrealdb,dst=/logs", result.stdout)
+        self.assertIn("--env SURREAL_QUOTA_WRITE_FENCE_DRAIN=false", result.stdout)
+        self.assertIn("--bind=127.0.0.1:18000 --no-defaults --allow-all tikv://pd.test:2379", result.stdout)
+
+    def test_help_documents_full_quota_rebuild_before_disabling_drain(self):
+        result = subprocess.run(
+            [sys.executable, "-B", str(HERE / "render-surrealdb-dropin.py"), "--help"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("默认 true", result.stdout)
+        help_text = " ".join(result.stdout.split())
+        self.assertIn("全库 REBUILD QUOTA", help_text)
+        self.assertIn("--write-fence-drain false", help_text)
 
     def test_rejects_invalid_inputs_before_emitting_a_unit(self):
         for name, value in (
@@ -40,6 +58,7 @@ class RenderTests(unittest.TestCase):
             ("storage", "rocksdb:/data"), ("storage", "memory"),
             ("bind", "127.0.0.1:8000\nExecStart=/bin/true"),
             ("env_file", "/etc/surrealdb/%n.env"), ("data_dir", "../data"),
+            ("tls_dir", "/opt/tls,ro=false"), ("log_dir", "/var/log/space separated"),
             ("binary", "/opt/surreal --privileged"), ("write_fence_drain", "yes"),
         ):
             with self.subTest(name=name, value=value):
