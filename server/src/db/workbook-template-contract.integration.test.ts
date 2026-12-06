@@ -194,10 +194,10 @@ describe("CV-01 workbook_template 契约（真实 SurrealDB）", () => {
 
       await root.query(`
         CREATE workbook:roster SET name = "示例工作簿";
-        CREATE sheet:roster SET workbook = workbook:roster, label = "名册", table_name = "test_roster";
-        DEFINE TABLE test_roster SCHEMALESS;
-        CREATE test_roster:first SET name = "样例一";
-        CREATE test_roster:second SET name = "样例二";
+        CREATE sheet:roster SET workbook = workbook:roster, label = "名册", table_name = "ent_test_roster";
+        DEFINE TABLE ent_test_roster SCHEMALESS;
+        CREATE ent_test_roster:first SET name = "样例一";
+        CREATE ent_test_roster:second SET name = "样例二";
         FOR $id IN [roster_meeting:first, roster_meeting:second] {
           CREATE $id SET title = "名册会议", scheduled_at = time::now(),
             roster_sheet = sheet:roster, display_field = "name", admission = "direct", created_by = "fixture";
@@ -209,7 +209,7 @@ describe("CV-01 workbook_template 契约（真实 SurrealDB）", () => {
       `, {
         id: new StringRecordId(`roster_meeting_pass:${id}`),
         meeting: new StringRecordId(`roster_meeting:${meeting}`),
-        row: new StringRecordId(`test_roster:${row}`),
+        row: new StringRecordId(`ent_test_roster:${row}`),
         hash: `fixture-digest-${id}`,
       }).collect();
 
@@ -236,7 +236,7 @@ describe("CV-01 workbook_template 契约（真实 SurrealDB）", () => {
         SELECT VALUE roster_meeting_presets FROM workbook_template WHERE key = "bankruptcy-claims";
         SELECT VALUE roster_meeting_presets FROM workbook_template WHERE key = "legacy-ledger";
         SELECT VALUE status FROM roster_meeting_pass
-          WHERE meeting = roster_meeting:first AND roster_row = test_roster:first;
+          WHERE meeting = roster_meeting:first AND roster_row = ent_test_roster:first;
       `).collect();
       expect(presets).toEqual([[
         {
