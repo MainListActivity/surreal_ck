@@ -1,6 +1,6 @@
 /**
  * 首页文案。zh 逐字保持迁移前的线上首页；en 面向全球（首站美国），按“早期体验”如实定位：
- * Web 应用目前只有中文界面（决策 D20），英文站不暗示已有英文界面；私有云版标注开发中。
+ * Web 已提供部分英文化界面。宣传口径见 docs/sales/seed-law-firm-capabilities.md。
  */
 import type { Locale } from "./locales";
 import type { ProductIcon, ProductTone } from "../data/product";
@@ -301,8 +301,8 @@ const zh = {
 
 const en = {
   meta: {
-    title: "Jiji Workspace｜The AI-native data workspace for law firms",
-    description: "A shared workspace where every table is a real database, your team collaborates live, and AI works with your records — hosted by us or deployed in your own cloud.",
+    title: "Jiji Workspace | A shared data workspace for law firms",
+    description: "Organize records in linked tables, collaborate in shared workbooks, and use AI to draft summaries for review. Request early access for your firm.",
   },
   header: {
     homeLabel: "Jiji home",
@@ -325,30 +325,30 @@ const en = {
     badge: "AI-native data workspace",
     titleLabel: "Work shouldn't be stuck in spreadsheets. Let your data move forward.",
     titleLines: ["Work shouldn't be", "stuck in spreadsheets.", "Let your data move forward."],
-    leadLines: ["Every table is a database, a place to work together, and the context your AI works in.", "Jiji turns records into decisions and next steps — not just rows."],
+    leadLines: ["Organize your records in database-backed tables and work on them together.", "Ask AI questions about your workbook and review its suggestions before acting."],
     primary: { label: "Request early access", href: "/early-access/" },
     secondary: "Explore capabilities",
     notesLabel: "Highlights",
     notes: ["Real database underneath", "Live collaboration", "Context-aware AI"],
-    notice: "Early access: the workspace interface is currently in Chinese. The English interface is in development, and early-access firms help shape it.",
+    notice: "Early access: the web app has an English setting. Some workflows and content still appear in Chinese.",
   },
   signal: {
-    label: "Live workspace preview",
-    live: "LIVE WORKSPACE",
-    syncing: "Syncing",
+    label: "Illustrative workspace preview",
+    live: "WORKSPACE PREVIEW",
+    syncing: "Sample data",
     metric: "Weekly progress",
     delta: "↑ 12.4%",
     analyzed: "126 records analyzed",
-    updated: "Updated just now",
+    updated: "Illustrative results",
     cursorOne: ["A", "Editing"],
-    cursorTwo: ["AI", "View created"],
+    cursorTwo: ["AI", "Suggestion ready"],
   },
   premise: {
     eyebrow: "One source of truth, many ways to work",
     titleLines: ["Not more spreadsheet features —", "work organized around your data."],
     paragraphs: [
-      "Teams don't need more scattered tools. They need one set of data that is always accurate, easy to understand, and ready to act on.",
-      "Jiji keeps the feel of a spreadsheet and puts structure, relationships, permissions and AI behind it, so complex work stays simple.",
+      "Give your team a shared place to maintain records and review changes as they happen.",
+      "Edit in a grid, link related records, and look up the information you can access from the same workspace.",
     ],
   },
   capabilities: {
@@ -356,9 +356,9 @@ const en = {
     title: "A familiar start, with more underneath",
     lead: "Every capability serves one goal: getting your team from information to a conclusion faster.",
     cards: [
-      { icon: "database", eyebrow: "Structured data", title: "Spreadsheet feel, database strength", description: "Fields, links and permissions form a real schema — more data makes the work clearer, not messier." },
+      { icon: "database", eyebrow: "Structured data", title: "Spreadsheet feel, database strength", description: "Work in tables with typed fields and links to related records. Workspace roles govern who can change the structure." },
       { icon: "layout", eyebrow: "Flexible views", title: "One dataset, many ways to work", description: "Switch between grid, kanban, gallery and form so every role can get going quickly." },
-      { icon: "sparkles", eyebrow: "AI in the work", title: "AI that works on your real records", description: "The assistant reads your current workspace and produces insights, views and next steps in context." },
+      { icon: "sparkles", eyebrow: "AI in the work", title: "AI that works on your records", description: "Ask the assistant to look up and summarize workbook records you can access. Review the results before using them." },
     ],
   },
   showcase: {
@@ -380,15 +380,15 @@ const en = {
     },
     ai: {
       label: "Jiji AI",
-      titleLines: ["Ask in plain words,", "and the answer lands back in your work."],
-      body: "The assistant understands the current workbook, filters and linked records. It answers questions and can also create views, charts and next steps.",
+      titleLines: ["Ask in plain words.", "Review the answer in context."],
+      body: "Ask questions about workbook records and draft summaries or next steps. In enabled workspaces, preview suggested edits and dashboard drafts before confirming.",
       prompt: "“Summarize overdue orders by owner and draft this week's follow-up plan.”",
       working: "Analyzing 126 records",
     },
     dashboard: {
-      label: "Live dashboards",
-      title: "When the numbers change, so do the conclusions",
-      body: "No separate report to maintain — charts always reflect the latest data.",
+      label: "Workbook dashboards",
+      title: "Build charts from your workbook",
+      body: "Use workbook records to create charts. Refresh the dashboard to rerun its queries.",
       demoLabel: "Dashboard chart preview",
       metricLabel: "Total purchases",
       metric: "$1.78M",
@@ -397,26 +397,26 @@ const en = {
       days: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Today"],
     },
     research: {
-      label: "Documents linked to records",
-      title: "Every conclusion has a source",
-      body: "Link research, evidence and business records so you can always trace how a decision was made.",
+      label: "Supporting documents",
+      title: "Review evidence alongside a claim",
+      body: "In the creditor workflow, a reviewer can open attachments submitted with a claim.",
       docName: "Supply agreement.pdf",
-      docMeta: "12 pages · extracted",
+      docMeta: "Claim attachment",
       recordTag: "Record",
-      fields: [{ label: "Supplier", value: "Harbor Supply Co." }, { label: "Order total", value: "$ 98,000" }],
+      fields: [{ label: "Creditor", value: "Harbor Supply Co." }, { label: "Claimed amount", value: "$ 98,000" }],
     },
   },
   templates: {
     eyebrow: "Templates",
-    titleLines: ["Start from proven structures,", "not a blank sheet."],
-    lead: "Fields, views and workflows come organized for real scenarios. Pick a template, import your data, then adapt it to how your team works.",
-    loginNote: "Templates are created inside a workspace. Sign in to your Jiji account first — clicking a template opens the sign-in window.",
-    browseAll: "Sign in to browse all templates",
+    titleLines: ["Start with a workbook template", "available in your workspace."],
+    lead: "Administrators can create a workbook from an available template, then adapt it before importing records. The options depend on the template packs enabled for your workspace.",
+    loginNote: "Sign in and choose Create from template on the workspace home page. The legal starter pack includes these examples.",
+    browseAll: "Sign in to your workspace",
     cards: [
-      { number: "01", name: "Procurement & suppliers", meta: "Order tracking · Receiving · Reconciliation", tone: "green" },
-      { number: "02", name: "Project delivery", meta: "Task progress · Collaboration · Risk tracking", tone: "orange" },
-      { number: "03", name: "Clients & leads", meta: "Client records · Follow-ups · Conversion", tone: "purple" },
-      { number: "04", name: "Research library", meta: "Document archive · Key excerpts · Linked records", tone: "sand" },
+      { number: "01", name: "Case management", meta: "Case register", tone: "green" },
+      { number: "02", name: "Entity tracking", meta: "People, organizations and relationships", tone: "orange" },
+      { number: "03", name: "Compliance", meta: "Compliance matters and risk tracking", tone: "purple" },
+      { number: "04", name: "Due diligence", meta: "Checklists and supporting materials", tone: "sand" },
     ],
     requiresLogin: "Sign-in required",
   },
@@ -425,16 +425,16 @@ const en = {
     title: "Three steps from information to team capability",
     lead: "Jiji doesn't ask your team to change how it works. It connects each step more naturally.",
     steps: [
-      { number: "01", title: "Bring in what you have", description: "Excel, CSV and documents move into the workspace quickly, keeping the knowledge your team already has." },
-      { number: "02", title: "Invite your team", description: "Share workbooks by role and collaborate, comment and update in real time — no more emailing files around." },
-      { number: "03", title: "Let AI carry it forward", description: "Draw conclusions from your data, generate views, and turn repetitive clean-up into reusable workflows." },
+      { number: "01", title: "Bring in what you have", description: "Import Excel or CSV files and review how their columns map to your workbook before confirming." },
+      { number: "02", title: "Invite your team", description: "Workspace administrators invite members by role. Members can edit shared data according to table permissions." },
+      { number: "03", title: "Review AI suggestions", description: "Use the assistant to summarize records and suggest follow-up tasks. Your team checks the results and confirms any proposed edits." },
     ],
   },
   security: {
     eyebrow: "Security",
     titleLines: ["Permissions aren't a switch on a page —", "they're a boundary in the data itself."],
     body: "Each workspace has its own database boundary. Member permissions, live queries and data changes are enforced by the database, and only admins can change structure.",
-    points: ["Each workspace is an isolated database", "Roles and data permissions enforced together", "Every action is attributed to a real identity"],
+    points: ["Each workspace has its own database", "Table access follows workspace permissions", "AI suggestions respect the current user's data access"],
     visualLabel: "Permission model preview",
     core: "Isolated data boundary",
     roles: [
@@ -445,15 +445,15 @@ const en = {
   },
   privateCloud: {
     eyebrow: "Private Cloud",
-    status: "In development · early-access firms first",
-    title: "Your data stays in your own cloud account.",
-    lead: "After purchase, Jiji deploys the full workspace into your firm's own cloud account. Your matters, records and AI calls stay inside infrastructure you control — we never hold your business data.",
+    status: "Early access · assisted setup",
+    title: "Explore running Jiji on a server you provide.",
+    lead: "Request a review of your firm's setup for assisted Private Cloud deployment. We confirm the supported server, identity and model services, data location and backup responsibilities with you before delivery.",
     points: [
-      { title: "One-time license, no per-seat fees", description: "Buy the software once and use it with as many people as you need. Annual support and updates are optional." },
-      { title: "Automated deployment", description: "Grant temporary, least-privilege access. We provision the servers, deploy over SSH, then remove our access when delivery is done." },
-      { title: "AI inside your account", description: "Use the model services in your own cloud, so prompts and documents don't leave it." },
+      { title: "Bring your own Linux server", description: "We can demonstrate an assisted installation over SSH on a fresh Ubuntu 24.04 server." },
+      { title: "Plan your account setup", description: "Our team prepares a separate sign-in tenant and helps set up the first workspace administrator." },
+      { title: "Review where your data goes", description: "Confirm which services will handle workspace data and AI requests as part of the deployment review." },
     ],
-    clouds: "Planned first: AWS, Google Cloud, Microsoft Azure, Alibaba Cloud, and Linux servers reachable over SSH. Tencent Cloud, Hetzner, Huawei Cloud, DigitalOcean, Oracle Cloud, and Volcengine are coming soon.",
+    clouds: "Automated provisioning in customer cloud accounts is still under evaluation.",
     cta: { label: "Join the Private Cloud early-access list", href: "/early-access/" },
   },
   final: {
