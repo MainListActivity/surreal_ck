@@ -41,16 +41,20 @@ async function openPortal(page: Page, portal: Portal) {
   const opened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => page.getByRole("button", { name: "进入申报" }).click());
   expect(opened.status()).toBe(200);
   await expect(page.getByRole("status").filter({ hasText: "身份已核验" })).toBeVisible();
+  const { sessionToken } = await opened.json() as { sessionToken: string };
+  return `Bearer ${sessionToken}`;
 }
 
 async function replay(page: Page, original: Response) {
   const sent = original.request();
   const body = sent.postDataBuffer();
   const token = await sent.headerValue("x-turnstile-token");
+  const authorization = await sent.headerValue("authorization");
   expect(body).not.toBeNull();
   expect(token).toBeTruthy();
+  expect(authorization).toBeTruthy();
   const response = await page.request.post(original.url(), {
-    data: body!, headers: { "content-type": "application/json", "x-turnstile-token": token! },
+    data: body!, headers: { "content-type": "application/json", "x-turnstile-token": token!, authorization: authorization! },
   });
   expect(response.status()).toBe(401);
   expect(await response.json()).toMatchObject({ error: { code: "claims-open-failed" } });
@@ -62,10 +66,33 @@ async function records(page: Page): Promise<Records> {
   return response.json();
 }
 
+const storedSessions = (page: Page) => page.evaluate(() => Object.keys(sessionStorage)
+  .filter((key) => key.startsWith("claims-portal:session:")).length);
+
+test("同一标签页刷新从服务端恢复核验，新标签页需要核验", async ({ page, context, portal }) => {
+  await openPortal(page, portal);
+  const verified = page.getByRole("status").filter({ hasText: "身份已核验" });
+  const expiry = await verified.locator("time").getAttribute("datetime");
+  expect(expiry).toBeTruthy();
+  const restored = await responseFor(page, "GET", `${portal.apiPath}/submission`, () => page.reload());
+  expect(restored.status()).toBe(200);
+  await expect(verified.locator("time")).toHaveAttribute("datetime", expiry!);
+  await expect(page.getByRole("button", { name: "进入申报" })).toHaveCount(0);
+  expect(await storedSessions(page)).toBe(1);
+  expect((await context.cookies()).some(({ name }) => name === "claims_portal_sess")).toBe(false);
+
+  const otherTab = await context.newPage();
+  try {
+    await otherTab.goto(portal.portalPath);
+    await expect(otherTab.getByLabel("唯一识别码")).toBeVisible();
+    await expect(otherTab.getByRole("status").filter({ hasText: "身份已核验" })).toHaveCount(0);
+  } finally {
+    await otherTab.close();
+  }
+});
+
 test("专属链接核验、草稿、提交、补正和再次提交在真实 fork 落库，重放不追加写入", async ({ page, portal }) => {
   await openPortal(page, portal);
-  const sessionCookie = (await page.context().cookies()).find(({ name }) => name === "claims_portal_sess");
-  expect(sessionCookie).toMatchObject({ httpOnly: true, secure: true });
 
   await page.getByLabel("债权名称（合同或事由）").fill("浏览器回归应收款");
   await page.getByLabel(/本金（元，纯利息/u).fill("1250.50");
@@ -94,9 +121,12 @@ test("专属链接核验、草稿、提交、补正和再次提交在真实 fork
     progress: [{ stage: "submitted" }], attachments: [{ file_name: "browser-fixture.csv" }], supplements: [] });
   await replay(page, submitted);
   expect(await records(page)).toEqual(first);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "下载申报回执与往来记录（PDF）" }).click();
+  expect((await download).suggestedFilename()).toMatch(/\.pdf$/u);
 
   await expect(await page.request.post(`${fixturePath}/supplement`)).toBeOK();
-  await openPortal(page, portal);
+  await page.reload();
   await expect(page.getByText("请补充对账说明", { exact: true })).toBeVisible();
   await page.getByLabel("回复补充要求").fill("已核对凭证并补充说明。");
   const reply = page.getByRole("button", { name: "发送回复" });
@@ -155,10 +185,10 @@ for (const [locale, message, lang] of [
 }
 
 test("旧会话达到有效期后拒绝读写，浏览器引导重新核验", async ({ page, portal }) => {
-  await openPortal(page, portal);
+  const authorization = await openPortal(page, portal);
   const before = await records(page);
   await expect(await page.request.post(`${fixturePath}/expire-session`)).toBeOK();
-  const read = await page.request.get(`${portal.apiPath}/submission`);
+  const read = await page.request.get(`${portal.apiPath}/submission`, { headers: { authorization } });
   expect(read.status()).toBe(401);
   expect(await read.json()).toMatchObject({ error: { code: "claims-session-invalid" } });
   await page.getByLabel("债权名称（合同或事由）").fill("不应保存的草稿");
@@ -166,21 +196,45 @@ test("旧会话达到有效期后拒绝读写，浏览器引导重新核验", as
   const rejected = await responseFor(page, "PUT", `${portal.apiPath}/submission`, () => page.getByRole("button", { name: "保存草稿" }).click());
   expect(rejected.status()).toBe(401);
   await expect(page.getByRole("button", { name: "重新核验身份" })).toBeVisible();
+  expect(await storedSessions(page)).toBe(0);
   await expect(page.getByLabel("债权名称（合同或事由）")).toBeDisabled();
   expect(await records(page)).toEqual(before);
 });
 
+test("刷新时以服务端到期为准，清除凭据并用英文提示重新核验", async ({ page, context, baseURL, portal }) => {
+  await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+  await openPortal(page, portal);
+  await expect(await page.request.post(`${fixturePath}/expire-session`)).toBeOK();
+  const response = await responseFor(page, "GET", `${portal.apiPath}/submission`, () => page.reload());
+  expect(response.status()).toBe(401);
+  const notice = page.getByRole("alert").filter({ hasText: "Your verification session has expired." });
+  await expect(notice).toBeVisible();
+  await expect(notice).toHaveAttribute("lang", "en-US");
+  await expect(page.getByLabel("唯一识别码")).toBeVisible();
+  await expect(page.getByRole("button", { name: "进入申报" })).toBeDisabled();
+  expect(await storedSessions(page)).toBe(0);
+  await fillIdentity(page, portal);
+  const reopened = await responseFor(page, "POST", `${portal.apiPath}/session`, () => page.getByRole("button", { name: "进入申报" }).click());
+  expect(reopened.status()).toBe(200);
+  await expect(page.getByRole("status").filter({ hasText: "身份已核验" })).toBeVisible();
+});
+
 for (const status of ["exhausted", "revoked"] as const) {
-  test(`${status} 链接拒绝已有会话及重新打开`, async ({ page, portal }) => {
-    await openPortal(page, portal);
+  test(`${status} 链接拒绝已有会话及重新打开`, async ({ page, context, baseURL, portal }) => {
+    if (status === "revoked") await context.addCookies([{ name: "mp_lang", value: "en", url: baseURL! }]);
+    const authorization = await openPortal(page, portal);
     const before = await records(page);
     await expect(await page.request.post(`${fixturePath}/link/${status}`)).toBeOK();
-    const read = await page.request.get(`${portal.apiPath}/submission`);
+    const read = await page.request.get(`${portal.apiPath}/submission`, { headers: { authorization } });
     expect(read.status()).toBe(401);
     expect(await read.json()).toMatchObject({ error: { code: "claims-session-invalid" } });
     await page.reload();
-    await expect(page.getByRole("alert").filter({ hasText: "该专属申报链接已作废或已被新链接替换" })).toBeVisible();
+    const notice = page.getByRole("alert").filter({ hasText: status === "revoked"
+      ? "This claim filing link has been revoked or replaced." : "该专属申报链接已作废或已被新链接替换" });
+    await expect(notice).toBeVisible();
+    await expect(notice).toHaveAttribute("lang", status === "revoked" ? "en-US" : "zh-CN");
     await expect(page.getByRole("button", { name: "进入申报" })).toHaveCount(0);
+    expect(await storedSessions(page)).toBe(0);
     expect(await records(page)).toEqual(before);
   });
 }

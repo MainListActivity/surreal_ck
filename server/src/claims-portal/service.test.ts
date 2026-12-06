@@ -480,7 +480,7 @@ describe("ClaimsPortalService", () => {
       identityCode: "ID-001",
     });
     expect(opened.rosterId).toBe("creditor_roster:r1");
-    expect(opened.cookieValue.includes(".")).toBe(true);
+    expect(opened.sessionToken.includes(".")).toBe(true);
   });
 
   test("限速：连续 5 次失败后锁定", async () => {

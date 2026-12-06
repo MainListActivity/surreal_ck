@@ -13,7 +13,6 @@ import {
   type ManagedCreditorAnnouncement,
 } from "@surreal-ck/shared/creditor-announcements";
 import { ClaimsPortalService } from "./service";
-import { SESSION_COOKIE_NAME } from "./constants";
 import { createClaimsPortalRoutes } from "../routes/claims-portal";
 import { createCreditorAnnouncementRoutes } from "../routes/creditor-announcements";
 import { createCallerSession } from "../ai/caller-session";
@@ -269,12 +268,13 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
     body: JSON.stringify({ name: "测试债权人", identityCode: "PRIVATE-IDENTITY" }),
   });
   expect(open.status).toBe(200);
-  expect(await open.json()).toMatchObject({ announcement: summary });
-  const cookie = open.headers.get("set-cookie")!.split(";")[0]!;
-  const readPortal = () => app.request(`${portalPath}/submission`, { headers: { cookie } }).then((response) => response.json());
+  const session = await open.json() as { sessionToken: string };
+  expect(session).toMatchObject({ announcement: summary });
+  const authorization = `Bearer ${session.sessionToken}`;
+  const readPortal = () => app.request(`${portalPath}/submission`, { headers: { authorization } }).then((response) => response.json());
   expect(await readPortal()).toMatchObject({ announcement: summary });
   const saved = await app.request(`${portalPath}/submission`, {
-    method: "PUT", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ principal: 150 }),
+    method: "PUT", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ principal: 150 }),
   });
   expect(saved.status).toBe(200);
   expect(await saved.json()).toMatchObject({ announcement: summary });
@@ -319,9 +319,9 @@ forkTest("076：公告发布及更正隔离私有数据，申报门户返回置�
   const form = new FormData();
   form.set("attachmentType", "contract");
   form.set("file", new File(["测试材料"], "合同.pdf", { type: "application/pdf" }));
-  expect((await app.request(`${portalPath}/attachments`, { method: "POST", headers: { cookie }, body: form })).status).toBe(200);
+  expect((await app.request(`${portalPath}/attachments`, { method: "POST", headers: { authorization }, body: form })).status).toBe(200);
   const submitted = await app.request(`${portalPath}/submission/submit`, {
-    method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ principal: 150 }),
+    method: "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify({ principal: 150 }),
   });
   expect(submitted.status).toBe(200);
   expect(await submitted.json()).toMatchObject({ announcement: latestSummary });
@@ -447,16 +447,16 @@ forkTest("门户接口保存多笔草稿、上传多格式、重新提交并锁�
     method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "测试债权人", identityCode: "OWN" }),
   });
   expect(open.status).toBe(200);
-  const cookie = open.headers.get("set-cookie")!.split(";")[0];
-  const read = () => app.request(`${base}/submission`, { headers: { cookie } });
+  const authorization = `Bearer ${(await open.json()).sessionToken}`;
+  const read = () => app.request(`${base}/submission`, { headers: { authorization } });
   const submit = (body: unknown, draft = false) => app.request(`${base}/submission${draft ? "" : "/submit"}`, {
-    method: draft ? "PUT" : "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
+    method: draft ? "PUT" : "POST", headers: { authorization, "content-type": "application/json" }, body: JSON.stringify(body),
   });
   const upload = (fileName: string, mime: string, type: string, content: BlobPart = "测试材料") => {
     const form = new FormData();
     form.set("attachmentType", type);
     form.set("file", new File([content], fileName, { type: mime }));
-    return app.request(`${base}/attachments`, { method: "POST", headers: { cookie }, body: form });
+    return app.request(`${base}/attachments`, { method: "POST", headers: { authorization }, body: form });
   };
   const claimItems = [
     { title: "设备货款", nature: "subordinated", principal: 100.05, fixed_interest: 10.25, penalty: 2.50,
@@ -617,7 +617,7 @@ forkTest("门户进度和补正：真实 fork 的角色权限、追加记录、�
   });
   const app = createClaimsPortalRoutes({ service }).onError(handleError);
   const path = `/api/claims-portal/case-a/${invite.tokenPlaintext}/submission`;
-  const headers = { Cookie: `${SESSION_COOKIE_NAME}=${session.cookieValue}`, "Content-Type": "application/json" };
+  const headers = { authorization: `Bearer ${session.sessionToken}`, "Content-Type": "application/json" };
   await Bun.sleep(5);
   const response = await app.request(path + "/supplement", {
     method: "POST", headers, body: JSON.stringify({
@@ -704,7 +704,7 @@ forkTest("留存 PDF 只含会话本人提出的异议，令牌作废后拒绝�
   });
   const app = createClaimsPortalRoutes({ service }).onError(handleError);
   const path = (token: string) => `/api/claims-portal/case-a/${token}/submission.pdf`;
-  const request = { headers: { Cookie: `${SESSION_COOKIE_NAME}=${opened.cookieValue}` } };
+  const request = { headers: { authorization: `Bearer ${opened.sessionToken}` } };
   expect((await app.request(path(own.tokenPlaintext))).status).toBe(401);
   expect((await app.request(path(other.tokenPlaintext), request)).status).toBe(401);
   const drawText = spyOn(PDFDocument.prototype, "text");
@@ -899,20 +899,20 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
       workspaceDb: database, slug, tokenPlaintext: mint.tokenPlaintext, name: `测试债权人 ${i}`, identityCode: identities[i]!,
     });
     const path = `/api/claims-portal/${slug}/${mint.tokenPlaintext}`;
-    const cookie = `${SESSION_COOKIE_NAME}=${opened.cookieValue}`;
+    const authorization = `Bearer ${opened.sessionToken}`;
     const call = (endpoint: string, method = "GET", body?: unknown) => app.request(path + endpoint, {
       method,
-      headers: { cookie, "content-type": "application/json" },
+      headers: { authorization, "content-type": "application/json" },
       ...(body !== undefined && { body: JSON.stringify(body) }),
     });
-    return { path, cookie, call, tokenId: opened.tokenId };
+    return { path, authorization, call, tokenId: opened.tokenId };
   }
   const first = await creditor(0);
   const second = await creditor(1);
   const draft = await creditor(3);
 
   expect((await app.request(first.path + "/claims-schedule")).status).toBe(401);
-  expect((await app.request(first.path + "/payout-account", { headers: { cookie: second.cookie } })).status).toBe(401);
+  expect((await app.request(first.path + "/payout-account", { headers: { authorization: second.authorization } })).status).toBe(401);
   const response = await first.call("/claims-schedule");
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toBe("private, no-store");
@@ -1405,7 +1405,7 @@ forkTest("085 之前：链接事前状态、默认止息、逾期审查费及债
   const drawText = spyOn(PDFDocument.prototype, "text");
   try {
     const pdf = await app.request(`/api/claims-portal/${slug}/${renewed.tokenPlaintext}/submission.pdf`, {
-      headers: { cookie: `${SESSION_COOKIE_NAME}=${open.cookieValue}` },
+      headers: { authorization: `Bearer ${open.sessionToken}` },
     });
     expect(pdf.status).toBe(200);
     expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
