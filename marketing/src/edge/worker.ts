@@ -29,6 +29,8 @@ interface Env {
   readonly ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
+const CSP_REPORT_ENDPOINT = "https://l.maplayer.top/api/public/csp-report";
+
 // 先 Report-Only：覆盖 Turnstile、Paddle.js/Retain 与登录 iframe 的已知资源面，不阻断执行。
 const MARKETING_CSP_REPORT_ONLY = [
   "default-src 'self'",
@@ -46,7 +48,7 @@ const MARKETING_CSP_REPORT_ONLY = [
 
 function withSecurityHeaders(response: Response): Response {
   const headers = new Headers(response.headers);
-  applySecurityHeaders(headers, { cspReportOnly: MARKETING_CSP_REPORT_ONLY });
+  applySecurityHeaders(headers, { cspReportOnly: MARKETING_CSP_REPORT_ONLY, reportEndpoint: CSP_REPORT_ENDPOINT });
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 

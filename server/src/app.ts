@@ -1,4 +1,5 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
+import { createCspReportOpsRoutes, createCspReportRoutes } from "./routes/csp-report";
 import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
@@ -518,6 +519,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
     .route("/", createUpgradeProbeRoutes(workspaceScope))
     .route("/", createTrialRequestRoutes())
+    .route("/", createCspReportRoutes())
     .route("/", createAuthRoutes(
       options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),
       options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
@@ -627,6 +629,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser,
     }))
     .route("/", createFunnelRoutes())
+    .route("/", createCspReportOpsRoutes())
     .route("/", createOpsFollowUpRoutes({ service: opsFollowUpService }))
     .route("/", createOpsProposalRoutes({ service: opsProposalService }))
     .route("/", createOpsAutonomyRoutes({ service: opsAutonomyService }))

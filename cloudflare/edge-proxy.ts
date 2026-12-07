@@ -14,7 +14,12 @@ export interface Env {
   PUBLIC_MEETING_LIMIT: RateLimit;
 }
 
-function jsonError(status: number, code: string, message?: string): Response {
+function cspReportEndpoint(request: Request): string {
+  const incoming = new URL(request.url);
+  return `${incoming.origin}/api/public/csp-report`;
+}
+
+function jsonError(status: number, code: string, message?: string, reportEndpoint?: string): Response {
   const response = Response.json(
     { error: { code, message } },
     {
@@ -22,7 +27,7 @@ function jsonError(status: number, code: string, message?: string): Response {
       headers: { "cache-control": "no-store" },
     },
   );
-  applySecurityHeaders(response.headers);
+  applySecurityHeaders(response.headers, { reportEndpoint });
   return response;
 }
 
@@ -67,13 +72,14 @@ function meetingTarget(body: Uint8Array | null, rosterVerify: boolean, fallback:
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const reportEndpoint = cspReportEndpoint(request);
     if (!env.ORIGIN_BASE_URL || !env.EDGE_PROXY_SECRET) {
-      return jsonError(500, "edge-proxy-not-configured");
+      return jsonError(500, "edge-proxy-not-configured", undefined, reportEndpoint);
     }
 
     const incoming = new URL(request.url);
     if (incoming.pathname.startsWith("/api/meeting/sfu/signal/")) {
-      return jsonError(404, "meeting-signal-private-ingress");
+      return jsonError(404, "meeting-signal-private-ingress", undefined, reportEndpoint);
     }
     const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
     const entry = publicEntry(incoming.pathname);
@@ -81,7 +87,7 @@ export default {
     const readBody = request.method === "POST" && (rosterVerify || incoming.pathname === "/api/meeting/v2/guest");
     let meetingBody: Uint8Array<ArrayBuffer> | null = null;
     const rateResponse = (response: Response) => {
-      applySecurityHeaders(response.headers);
+      applySecurityHeaders(response.headers, { reportEndpoint });
       const origin = request.headers.get("origin");
       if (entry?.area === "trial" && origin && origin === env.TRIAL_REQUEST_ORIGIN) {
         response.headers.set("access-control-allow-origin", origin);
@@ -101,8 +107,8 @@ export default {
             meetingBody = await readMeetingBody(request, rosterVerify ? ROSTER_VERIFY_MAX_BYTES : MEETING_GUEST_MAX_BYTES);
           } catch {
             return rosterVerify
-              ? jsonError(401, ROSTER_VERIFY_DENIED.code, ROSTER_VERIFY_DENIED.message)
-              : jsonError(403, "meeting-denied", "会议请求被拒绝");
+              ? jsonError(401, ROSTER_VERIFY_DENIED.code, ROSTER_VERIFY_DENIED.message, reportEndpoint)
+              : jsonError(403, "meeting-denied", "会议请求被拒绝", reportEndpoint);
           }
         }
         const key = readBody ? meetingTarget(meetingBody, rosterVerify, entry.target) : entry.target;
@@ -110,7 +116,7 @@ export default {
         const target = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
         if (!(await limiter.limit({ key: `${source}:${target}` })).success) return rateResponse(publicRateLimited());
       } catch {
-        return rateResponse(jsonError(503, "public-rate-limit-unavailable"));
+        return rateResponse(jsonError(503, "public-rate-limit-unavailable", undefined, reportEndpoint));
       }
     }
     const origin = new URL(env.ORIGIN_BASE_URL);
@@ -146,7 +152,7 @@ export default {
         }),
       );
     } catch {
-      return rateResponse(jsonError(502, "hono-origin-unreachable"));
+      return rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
     }
   },
 };
