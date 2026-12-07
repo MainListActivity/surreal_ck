@@ -16,6 +16,9 @@ type Dependencies = {
 
 const hostedPrices = paddleCatalog.filter(({ plan_code }) => plan_code === "team" || plan_code === "business")
   .flatMap(({ prices }) => [...prices]);
+const hostedCodes = new Set<string>(hostedPrices.map(({ plan_code }) => plan_code));
+const priceId = z.string().regex(/^pri_[a-z0-9]{26}$/u);
+const publicPriceMap = z.record(z.string().regex(/^[a-z0-9_]+$/u), priceId);
 const requiredEvents = [
   "transaction.paid", "transaction.completed",
   "subscription.created", "subscription.updated", "subscription.activated", "subscription.canceled",
@@ -23,7 +26,7 @@ const requiredEvents = [
   "adjustment.created", "adjustment.updated",
 ] as const;
 const price = z.object({
-  id: z.string().regex(/^pri_[a-z0-9]{26}$/u),
+  id: priceId,
   custom_data: z.object({ plan_code: z.string().optional() }).nullable(),
 });
 const subscription = z.object({
@@ -43,13 +46,33 @@ function httpsUrl(value: string | undefined) {
 }
 
 export async function checkPaddleReadiness(
-  config: { environment: Environment; apiKey?: string; webhookUrl?: string; issuer?: string },
+  config: {
+    environment: Environment;
+    apiKey?: string;
+    webhookSecret?: string;
+    publicPriceMap?: string;
+    webhookUrl?: string;
+    issuer?: string;
+  },
   { fetcher = fetch, mapping }: Dependencies,
 ) {
   const { environment, apiKey } = config;
   const { origin, prefix } = environments[environment];
   const checks: Check[] = [];
   const add = (check: string, status: Check["status"], detail: string) => checks.push({ check, status, detail });
+  for (const [name, value] of [["PADDLE_API_KEY", apiKey], ["PADDLE_WEBHOOK_SECRET", config.webhookSecret]] as const) {
+    const configured = !!value?.trim();
+    add(name, configured ? "pass" : "fail", configured ? "已配置。" : "未配置。");
+  }
+  let deployedPrices: [string, string][] = [];
+  try {
+    const parsed = publicPriceMap.safeParse(JSON.parse(config.publicPriceMap ?? ""));
+    if (parsed.success) deployedPrices = Object.entries(parsed.data);
+  } catch {
+    // 价格配置原文可能误含凭证，不输出解析错误。
+  }
+  add("PUBLIC_PADDLE_PRICE_MAP", deployedPrices.length ? "pass" : "fail", deployedPrices.length
+    ? `已读取 ${deployedPrices.length} 条部署价格。` : "未配置有效的价格映射；需要非空的 plan_code → pri_ ID JSON 对象。");
   const webhook = httpsUrl(config.webhookUrl);
   if (webhook?.pathname !== "/api/billing/paddle/webhook") {
     add("webhook-url", "fail", "PADDLE_WEBHOOK_URL 必须是目标环境的 HTTPS /api/billing/paddle/webhook 地址。");
@@ -141,13 +164,28 @@ export async function checkPaddleReadiness(
   add("web-email-verified", "manual", "需人工确认：使用目标 VITE_OIDC_CLIENT_ID 和已验证邮箱测试账号重新登录，离线确认 Web access token（不是 ID token）包含 email，且 email_verified 为布尔 true。");
 
   let databaseAvailable = true;
-  for (const { plan_code: code } of hostedPrices) {
-    const matches = prices?.filter(({ custom_data }) => custom_data?.plan_code === code);
-    if (!matches?.length) {
-      add(code, "fail", prices ? "Paddle 目录缺少此编码的有效价格。" : "无法读取 Paddle 价格目录，映射未核验。");
-      continue;
+  const mappings = new Map<string, Set<string>>();
+  function includeMapping(code: string, id: string) {
+    const ids = mappings.get(code) ?? new Set<string>();
+    ids.add(id);
+    mappings.set(code, ids);
+  }
+  const activePrices = new Map(prices?.map((entry) => [entry.id, entry.custom_data?.plan_code]));
+  const deployed = new Map(deployedPrices);
+  for (const [code, id] of deployed) {
+    includeMapping(code, id);
+    if (prices && activePrices.get(id) !== code) {
+      add(`public-price:${code}`, "fail", `${id} 在目标 Paddle 环境中不是此编码的有效价格。`);
     }
-    for (const { id } of matches) {
+  }
+  for (const { plan_code: code } of hostedPrices) {
+    if (!deployed.has(code)) {
+      add(`public-price:${code}`, "fail", "部署价格映射缺少此托管目录编码。");
+    }
+    for (const [id, priceCode] of activePrices) if (priceCode === code) includeMapping(code, id);
+  }
+  for (const [code, ids] of mappings) {
+    for (const id of ids) {
       if (!databaseAvailable) {
         add(code, "fail", `${id}：_system 不可读，映射未核验。`);
         continue;
@@ -155,7 +193,7 @@ export async function checkPaddleReadiness(
       try {
         const matched = await mapping(environment, id, code);
         add(code, matched ? "pass" : "fail", matched
-          ? `${id} 已映射到正确档位的已发布修订。` : `${id} 缺少有效映射；核对价格编码、修订发布状态、档位及 max_v4 模板。`);
+          ? `${id} 已映射到已发布修订。` : `${id} 缺少有效映射；核对价格编码、修订是否存在且已发布，以及托管档位和 max_v4 模板（如适用）。`);
       } catch {
         databaseAvailable = false;
         add(code, "fail", `${id}：无法读取 _system 价格映射；检查连接、权限和迁移版本。`);
@@ -188,6 +226,7 @@ async function main() {
   try {
     const report = await checkPaddleReadiness({
       environment, apiKey: process.env.PADDLE_API_KEY, webhookUrl: process.env.PADDLE_WEBHOOK_URL, issuer: process.env.OIDC_ISSUER,
+      webhookSecret: process.env.PADDLE_WEBHOOK_SECRET, publicPriceMap: process.env.PUBLIC_PADDLE_PRICE_MAP,
     }, {
       async mapping(environment, priceId, code) {
         if (!db.isConnected) {
@@ -196,13 +235,20 @@ async function main() {
           await db.connect(SURREAL_URL, { authentication: { username: SURREAL_ROOT_USER, password: SURREAL_ROOT_PASS } });
           await db.use({ namespace: SURREAL_NS, database: "_system" });
         }
-        const [revision] = await db.query<[RecordId | undefined]>(`
-          RETURN fn::paddle_hosted_product_revision(
-            { environment: $environment, hosted_price_id: $priceId, hosted_price_code: $code },
-            quota_plan_revision:max_v4
-          );
-        `, { environment, priceId, code }).collect();
-        return !!revision;
+        if (hostedCodes.has(code)) {
+          const [revision] = await db.query<[RecordId | undefined]>(`
+            RETURN fn::paddle_hosted_product_revision(
+              { environment: $environment, hosted_price_id: $priceId, hosted_price_code: $code },
+              quota_plan_revision:max_v4
+            );
+          `, { environment, priceId, code }).collect();
+          return !!revision;
+        }
+        const [matched] = await db.query<[boolean | undefined]>(`
+          SELECT VALUE price_code = $code AND product_revision.published_at != NONE
+          FROM ONLY $id;
+        `, { id: new RecordId("paddle_hosted_product_price", [environment, priceId]), code }).collect();
+        return matched === true;
       },
     });
     console.log(JSON.stringify(report, null, 2));
