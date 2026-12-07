@@ -198,7 +198,7 @@ export const helpTopics: readonly HelpTopic[] = [
         },
       },
     ],
-    links: [{ label: { en: "Refund policy and how to request a refund", zh: "退款政策及申请方式" }, href: "/legal/refunds/" }],
+    links: [{ label: { en: "Refund policy and how to request a refund", zh: "退款政策及申请方式（英文）" }, href: "/legal/refunds/" }],
   },
   {
     // legal 服务条款第 6–7 节、docs/adr/self-host-bundle.md、deployer/README.md、docs/runbooks/self-host-idp-provisioning.md。

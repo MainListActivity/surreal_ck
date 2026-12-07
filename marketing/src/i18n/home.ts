@@ -41,6 +41,7 @@ export interface HomeCopy {
     readonly cursorOne: readonly [string, string];
     readonly cursorTwo: readonly [string, string];
   };
+  readonly stageCaption: { readonly productView: string; readonly scrollExplore: string };
   readonly premise: { readonly eyebrow: string; readonly titleLines: readonly [string, string]; readonly paragraphs: readonly [string, string] };
   readonly capabilities: {
     readonly eyebrow: string;
@@ -106,6 +107,7 @@ export interface HomeCopy {
     readonly points: readonly [string, string, string];
     readonly visualLabel: string;
     readonly core: string;
+    readonly databaseLabel: string;
     readonly roles: readonly [
       { readonly mark: string; readonly title: string; readonly sub: string },
       { readonly mark: string; readonly title: string; readonly sub: string },
@@ -169,7 +171,7 @@ const zh = {
   },
   signal: {
     label: "实时工作状态示意",
-    live: "LIVE WORKSPACE",
+    live: "实时工作区",
     syncing: "同步中",
     metric: "本周业务推进率",
     delta: "↑ 12.4%",
@@ -177,6 +179,10 @@ const zh = {
     updated: "刚刚更新",
     cursorOne: ["林", "正在编辑"],
     cursorTwo: ["AI", "已生成视图"],
+  },
+  stageCaption: {
+    productView: "01 / 产品界面",
+    scrollExplore: "向下滚动探索",
   },
   premise: {
     eyebrow: "一个事实源，多种工作方式",
@@ -273,6 +279,7 @@ const zh = {
     points: ["工作区数据库天然隔离", "角色与数据权限统一约束", "所有操作保留真实身份归因"],
     visualLabel: "权限结构示意",
     core: "独立数据边界",
+    databaseLabel: "工作区数据库",
     roles: [
       { mark: "管", title: "管理员", sub: "结构 + 数据" },
       { mark: "员", title: "团队成员", sub: "按权限协作" },
@@ -342,6 +349,10 @@ const en = {
     updated: "Illustrative results",
     cursorOne: ["A", "Editing"],
     cursorTwo: ["AI", "Suggestion ready"],
+  },
+  stageCaption: {
+    productView: "01 / PRODUCT VIEW",
+    scrollExplore: "SCROLL TO EXPLORE",
   },
   premise: {
     eyebrow: "One source of truth, many ways to work",
@@ -437,6 +448,7 @@ const en = {
     points: ["Each workspace has its own database", "Table access follows workspace permissions", "AI suggestions respect the current user's data access"],
     visualLabel: "Permission model preview",
     core: "Isolated data boundary",
+    databaseLabel: "Workspace DB",
     roles: [
       { mark: "A", title: "Admin", sub: "Structure + data" },
       { mark: "M", title: "Member", sub: "Works within permissions" },

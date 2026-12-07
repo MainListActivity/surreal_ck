@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 // @ts-expect-error 构建脚本是无类型声明的 ESM
-import { collectPage, findBrokenLinks, findPolicyProblems, pageRoute, workerExportNames } from "../scripts/check-site.mjs";
+import { collectPage, findBrokenLinks, findPolicyProblems, findSitemapProblems, pageRoute, workerExportNames } from "../scripts/check-site.mjs";
 
 const SITE = "https://www.maplayer.top";
 const edgeFiles = new Set(["/_worker.js", "/_routes.json"]);
@@ -12,11 +12,12 @@ function page(route: string, lang: string, alternates: Record<string, string>, b
   });
   const pageUrl = SITE + route;
   const ogLocale = lang === "en" ? "en_US" : "zh_CN";
+  const summary = lang === "en" ? "Page summary" : "中文摘要";
   return '<html lang="' + lang + '"><head><link rel="canonical" href="' + pageUrl + '">'
     + links.join("")
-    + '<meta name="description" content="Page summary">'
+    + '<meta name="description" content="' + summary + '">'
     + '<meta property="og:title" content="Page title">'
-    + '<meta property="og:description" content="Page summary">'
+    + '<meta property="og:description" content="' + summary + '">'
     + '<meta property="og:url" content="' + pageUrl + '">'
     + '<meta property="og:locale" content="' + ogLocale + '">'
     + '<meta property="og:image" content="' + SITE + '/og.png">'
@@ -191,9 +192,9 @@ describe("英文页面可见中文", () => {
 
   test("忽略脚本、样式、注释、模板、品牌与切换器，拒绝超出白名单的文字", () => {
     const body = '<!--中文--><script>const text = "测试";</script><style>.a::before{content:"标题"}</style>'
-      + '<template><p>占位</p></template><svg aria-label="吉吉"></svg><a lang="zh-Hans" href="/zh/help/">简体中文</a>';
+      + '<template><p>占位</p></template><svg aria-label="吉吉"></svg><a lang="zh-Hans" hreflang="zh-Hans" href="/zh/help/">简体中文</a>';
     expect(check(earlyAccess, body)).toEqual([]);
-    expect(check(earlyAccess, body + '<p>吉吉客服</p><a lang="zh-Hans" href="/zh/">简体中文菜单</a>')).toEqual([
+    expect(check(earlyAccess, body + '<p>吉吉客服</p><a lang="zh-Hans" hreflang="zh-Hans" href="/zh/">简体中文菜单</a>')).toEqual([
       "/early-access/ 的英文页面含中文文案：吉吉客服",
       "/early-access/ 的英文页面含中文文案：简体中文菜单",
     ]);
@@ -207,6 +208,61 @@ describe("英文页面可见中文", () => {
     ]);
     expect(check("/pricing/", '<section data-paddle-payment-link><h2>新付款功能</h2></section>')).toEqual([
       "/pricing/ 的英文页面含中文文案：新付款功能",
+    ]);
+  });
+});
+
+describe("中文页面文案与跨语言链接", () => {
+  const zhRoute = "/zh/help/";
+  const check = (route: string, body: string, lang = "zh-Hans") => findPolicyProblems(
+    new Map([[route, page(route, lang, lang === "en" ? { [lang]: route, "x-default": route } : { [lang]: route }, body)]]),
+    new Map(),
+    edgeFiles,
+    true,
+  );
+
+  test("拦截中文页残留的英文界面装饰文案", () => {
+    expect(check(zhRoute, '<p>SCROLL TO EXPLORE</p><strong>Workspace DB</strong><span>测试版（Pre-release）</span>')).toEqual([
+      "/zh/help/ 的中文页面残留英文界面文案：SCROLL TO EXPLORE",
+      "/zh/help/ 的中文页面残留英文界面文案：Workspace DB",
+      "/zh/help/ 的中文页面残留英文界面文案：测试版（Pre-release）",
+    ]);
+  });
+
+  test("允许中文页使用产品名、技术名词与已标注的跨语言链接", () => {
+    expect(check(zhRoute, '<p>AI 额度、Excel、CSV、macOS、GitHub Release</p><a lang="en" hreflang="en" href="/legal/refunds/">退款政策及申请方式（英文）</a>')).toEqual([]);
+  });
+
+  test("拒绝未标注目标语言的跨语言站内链接", () => {
+    expect(check(zhRoute, '<a href="/legal/refunds/">退款政策</a>')).toEqual([
+      "/zh/help/ 的跨语言链接 /legal/refunds/ 缺少 lang/hreflang=en",
+    ]);
+    expect(check("/help/", '<a href="/zh/help/">Chinese help</a>', "en")).toEqual([
+      "/help/ 的跨语言链接 /zh/help/ 缺少 lang/hreflang=zh-Hans",
+    ]);
+  });
+});
+
+describe("sitemap 与 robots", () => {
+  const en = page("/", "en", { en: "/" });
+  const zh = page("/zh/", "zh-Hans", { "zh-Hans": "/zh/" });
+  const sitemap = (urls: string[]) => `<?xml version="1.0"?><urlset>${urls.map((url) => `<url><loc>${SITE}${url}</loc></url>`).join("")}</urlset>`;
+  const robots = "User-agent: *\nSitemap: https://www.maplayer.top/sitemap.xml\n";
+
+  test("覆盖两种语言的全部可收录页面且不包含 noindex", () => {
+    const html = new Map([["/", en], ["/zh/", zh]]);
+    const texts = new Map([["/robots.txt", robots], ["/sitemap.xml", sitemap(["/", "/zh/"])]]);
+    expect(findSitemapProblems(html, texts)).toEqual([]);
+  });
+
+  test("拦截缺失条目、无对应页面、noindex 条目与 robots 缺漏", () => {
+    const noindexZh = zh.replace("</head>", '<meta name="robots" content="noindex"></head>');
+    const html = new Map([["/", en], ["/zh/", noindexZh]]);
+    const texts = new Map([["/robots.txt", "User-agent: *\n"], ["/sitemap.xml", sitemap(["/", "/zh/", "/missing/"])]]);
+    expect(findSitemapProblems(html, texts)).toEqual([
+      "robots.txt 缺少正确的 Sitemap 地址",
+      "sitemap.xml 列出 noindex 页面：/zh/",
+      "sitemap.xml 条目无对应页面：/missing/",
     ]);
   });
 });
