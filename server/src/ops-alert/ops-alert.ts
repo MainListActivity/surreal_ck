@@ -256,3 +256,9 @@ export function sendCompanyOpsAlert(alert: OpsAlert): Promise<void> {
   });
   return companyAlerter(alert);
 }
+
+export async function deliverCompanyOpsAlert(alert: OpsAlert): Promise<void> {
+  const [sender] = createOpsAlertSendersFromEnv(env, { companyOnly: true });
+  if (!sender) throw new Error("公司告警出口未配置");
+  await sender.send(sanitizeOpsAlert(alert), new Date());
+}

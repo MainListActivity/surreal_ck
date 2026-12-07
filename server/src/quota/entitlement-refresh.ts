@@ -184,7 +184,10 @@ function nextRevision(rows: UnknownRecord[]): number {
 export class SurrealEntitlementRefreshService
   implements EntitlementRefreshPort
 {
-  constructor(private readonly db: EntitlementRefreshQueryClient) {}
+  constructor(
+    private readonly db: EntitlementRefreshQueryClient,
+    private readonly callerOwnsTransaction = false,
+  ) {}
 
   async refreshWorkspace(input: {
     workspace: StringRecordId;
@@ -391,7 +394,7 @@ export class SurrealEntitlementRefreshService
     );
     await this.db.query(
       `
-        BEGIN TRANSACTION;
+        ${this.callerOwnsTransaction ? "" : "BEGIN TRANSACTION;"}
         LET $currentDesired = (
           SELECT VALUE desired_entitlement
           FROM ONLY $workspace
@@ -453,7 +456,7 @@ export class SurrealEntitlementRefreshService
         } ELSE {
           UPDATE $runtime SET sync_state = "pending";
         };
-        COMMIT TRANSACTION;
+        ${this.callerOwnsTransaction ? "" : "COMMIT TRANSACTION;"}
       `,
       {
         workspace: input.workspace,
