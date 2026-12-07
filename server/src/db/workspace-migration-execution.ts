@@ -21,6 +21,7 @@ const RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION = 29;
 const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
+export const WORKSPACE_WRITE_STATE_MIGRATION_VERSION = 92;
 const runtimeMigrationVersions = new Set([
   LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION,
   RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION,
@@ -28,6 +29,7 @@ const runtimeMigrationVersions = new Set([
   ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION,
   ROSTER_MEETING_GATEWAY_MIGRATION_VERSION,
   SYSTEM_WORKBOOK_MIGRATION_VERSION,
+  WORKSPACE_WRITE_STATE_MIGRATION_VERSION,
 ]);
 
 export function isRuntimeWorkspaceMigration(version: number): boolean {
@@ -46,6 +48,27 @@ const tableCatalog = z.tuple([z.object({ tables: z.array(z.object({
   permissions: z.object({ select: permission, create: permission, update: permission, delete: permission }),
 })) })]);
 const gatewayGuard = "IF session::ac() = 'roster_meeting_gateway' { false } ELSE";
+
+async function restrictWorkspaceWrites(db: WorkspaceMigrationExecutionClient, sql: string): Promise<string> {
+  const [{ tables }] = tableCatalog.parse(await db.query("INFO FOR DB STRUCTURE;"));
+  const alters = tables.flatMap(({ name, permissions }) => {
+    if (dml.slice(1).every(action => permissions[action] === false)) return [];
+    const clauses = dml.map(action => {
+      const predicate = permissions[action];
+      if (predicate === false) return `FOR ${action} NONE`;
+      if (action === "select") return predicate === true ? "FOR select FULL" : `FOR select WHERE ${predicate}`;
+      if (typeof predicate === "string" && predicate.includes("fn::workspace_writes_allowed()")) {
+        return `FOR ${action} WHERE ${predicate}`;
+      }
+      return `FOR ${action} WHERE fn::workspace_writes_allowed()${predicate === true ? "" : ` AND (${predicate})`}`;
+    });
+    return `ALTER TABLE ${escapeIdent(name)} PERMISSIONS ${clauses.join(" ")};`;
+  });
+  return `BEGIN TRANSACTION;
+${sql}
+${alters.join("\n")}
+COMMIT TRANSACTION;`;
+}
 
 async function restrictGateway(
   db: WorkspaceMigrationExecutionClient,
@@ -114,6 +137,9 @@ export async function materializeWorkspaceMigrationSql(
   script: WorkspaceTemplateScript,
 ): Promise<string> {
   if (!isRuntimeWorkspaceMigration(script.version)) return script.sql;
+  if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
+    return restrictWorkspaceWrites(db, script.sql);
+  }
   if (script.version === ROSTER_MEETING_GATEWAY_MIGRATION_VERSION) {
     return restrictGateway(db, `${script.sql}\nINSERT INTO roster_meeting_gateway { id: roster_meeting_gateway:origin }
   ON DUPLICATE KEY UPDATE verifier = verifier RETURN NONE;`, rosterGatewayTables, gatewayGuard);

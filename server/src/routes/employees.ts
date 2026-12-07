@@ -94,6 +94,7 @@ export function createEmployeeRoutes(input: {
   triggerRuntime: Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
   resolveWorkspace: (slug: string) => Promise<{ dbName: string } | null>;
   requireUser?: () => MiddlewareHandler<AppBindings>;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
 }): Hono<AppBindings> {
   const requireUser = input.requireUser ?? requireOidc;
   const routes = new Hono<AppBindings>();
@@ -133,6 +134,7 @@ export function createEmployeeRoutes(input: {
    */
   routes.post("/api/internal/workspaces/:slug/employees/:employeeKey/triggers", requireUser(), async (c) => {
     const database = await scopedDb(c);
+    await input.assertWorkspaceWritable?.(database);
     const employeeKey = c.req.param("employeeKey");
     if (!EMPLOYEE_KEY_PATTERN.test(employeeKey)) {
       throw new HttpError(400, "employee-id-invalid", "员工 key 格式不合法");
@@ -176,7 +178,8 @@ export function createEmployeeRoutes(input: {
   });
 
   routes.post("/api/workspaces/:slug/employees", requireUser(), async (c) => {
-    await scopedDb(c);
+    const database = await scopedDb(c);
+    await input.assertWorkspaceWritable?.(database);
     const body = await c.req.json().catch(() => null);
     const requestKey = typeof body?.requestKey === "string" ? body.requestKey.trim() : "";
     if (!REQUEST_KEY_PATTERN.test(requestKey)) {
@@ -205,7 +208,8 @@ export function createEmployeeRoutes(input: {
 
   for (const action of ["pause", "resume", "retire"] as const) {
     routes.post(`/api/workspaces/:slug/employees/:employeeKey/${action}`, requireUser(), async (c) => {
-      await scopedDb(c);
+      const database = await scopedDb(c);
+      await input.assertWorkspaceWritable?.(database);
       const result = await input.lifecycle[action](
         c.req.param("slug"),
         c.req.param("employeeKey"),

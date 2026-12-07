@@ -1,4 +1,6 @@
-import type { RecordId, SurrealSession } from "surrealdb";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
+import type { RecordId, StringRecordId, SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 
 const eligible = `
@@ -48,7 +50,7 @@ export async function inventoryUnboundPaddleProducts(db: Pick<SurrealSession, "q
 }
 
 export async function backfillUnboundPaddleProduct(db: Pick<SurrealSession, "query">, id: RecordId) {
-  const rows = await db.query<(RecordId | undefined)[]>(`
+  const rows = await db.query<({ updated?: RecordId; recovery?: StringRecordId } | undefined)[]>(`
     BEGIN TRANSACTION;
     LET $item = SELECT * FROM ONLY $id WHERE ${eligible};
     ${resolve}
@@ -60,8 +62,14 @@ export async function backfillUnboundPaddleProduct(db: Pick<SurrealSession, "que
     IF $updated != NONE {
       UPDATE $item.workspace SET paddle_quota_refresh_event = "hosted-product-backfill:" + <string>$id RETURN NONE;
     };
-    RETURN $updated;
+    ${workspaceWriteStateProjectionSql("IF $updated != NONE { $item.workspace } ELSE { NONE }", "defer")}
+    RETURN {
+      updated: $updated,
+      recovery: IF $needsWriteRecovery { $item.workspace } ELSE { NONE }
+    };
     COMMIT TRANSACTION;
   `, { id }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
-  return rows.some((row) => row?.toString() === id.toString());
+  const outcome = rows.find((row) => row?.updated?.toString() === id.toString());
+  if (outcome?.recovery) await restoreHostedWorkspaceWrites(db, outcome.recovery, `backfill:${id}`);
+  return outcome !== undefined;
 }

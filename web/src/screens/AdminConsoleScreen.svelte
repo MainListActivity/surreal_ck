@@ -2,7 +2,7 @@
   import { Trash2, RefreshCw, Search, Copy } from "@lucide/svelte";
   import { isWorkspaceAdmin as isWorkspaceAdminFn } from "../lib/permissions.svelte";
   import { getSurreal } from "../lib/surreal";
-  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getCurrentWorkspace, isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
 
   type QueryMode = "table" | "json";
   type PlainRow = Record<string, unknown>;
@@ -16,9 +16,12 @@
   let elapsedMs = $state<number | null>(null);
   let mode = $state<QueryMode>("json");
   let history = $state<string[]>([]);
+  let table = $state("");
 
   const workspace = $derived(getCurrentWorkspace());
   const canRun = $derived(isWorkspaceAdminFn());
+  const readOnly = $derived(isWorkspaceWriteLocked());
+  const canSelectTable = $derived(/^[a-z][a-z0-9_]{0,62}$/iu.test(table));
   const historyKey = $derived(workspace ? `surreal-ck:admin-console:${workspace.slug}` : null);
   const resultJson = $derived(result ? stringify(result) : "");
   const tableRows = $derived(extractRows(result));
@@ -35,6 +38,7 @@
   });
 
   async function runQuery() {
+    if (readOnly) return;
     const trimmed = sql.trim();
     if (!trimmed || loading) return;
 
@@ -56,6 +60,22 @@
       history = [trimmed, ...history.filter((item) => item !== trimmed)].slice(0, HISTORY_LIMIT);
       writeHistory(historyKey, history);
       mode = canShowTable ? "table" : "json";
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    } finally {
+      loading = false;
+    }
+  }
+
+  async function runRead(kind: "info" | "table") {
+    if (!canRun || loading || (kind === "table" && !canSelectTable)) return;
+    loading = true;
+    error = "";
+    try {
+      const conn = getSurreal();
+      result = kind === "info"
+        ? [await conn.query("INFO FOR DB;")]
+        : [await conn.query("SELECT * FROM type::table($table) LIMIT 100;", { table })];
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     } finally {
@@ -186,19 +206,27 @@
         <button type="button" class="secondary-btn" onclick={clearResult}>
           <Trash2 size={13} />清空
         </button>
-        <button type="button" class="primary-btn" disabled={loading || !sql.trim() || !canRun} onclick={runQuery}>
+        <button type="button" class="primary-btn" disabled={readOnly || loading || !sql.trim() || !canRun} onclick={runQuery}>
           {#if loading}<RefreshCw size={13} color="#fff" />{:else}<Search size={13} color="#fff" />{/if}{loading ? "执行中" : "执行"}
         </button>
       </div>
     </header>
 
-    <textarea
+    {#if readOnly}
+      <div class="actions">
+        <button type="button" class="secondary-btn" disabled={loading || !canRun} onclick={() => runRead("info")}>INFO</button>
+        <input aria-label="表名" placeholder="表名" bind:value={table} />
+        <button type="button" class="secondary-btn" disabled={loading || !canRun || !canSelectTable} onclick={() => runRead("table")}>SELECT</button>
+      </div>
+    {:else}
+      <textarea
       bind:value={sql}
       spellcheck="false"
       onkeydown={onEditorKeydown}
       aria-label="SurrealQL 输入"
       disabled={!canRun}
-    ></textarea>
+      ></textarea>
+    {/if}
 
     <section class="result-panel">
       <div class="result-head">

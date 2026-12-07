@@ -61,6 +61,7 @@ function allowsRosterSignal(data: string | ArrayBufferLike, screenOnly = false):
 type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_URL" | "MEETING_SFU_KEY"
   | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV">;
 type Options = {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   config?: Config;
   workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope" | "hasCurrentAdminScope">;
   requireUser?: () => MiddlewareHandler<AppBindings>;
@@ -160,7 +161,7 @@ const signalParams = [
 
 export function createMeetingSfuRoutes({
   config = env, workspaceScope, requireUser = requireOidc, checkTokenActivity = introspectOidcAccessToken,
-  service, transcriptionQuota,
+  service, transcriptionQuota, assertWorkspaceWritable,
 }: Options) {
   const resolved = resolveConfig(config);
   const sfu = service ?? createPrivateMeetingSfu(config);
@@ -213,6 +214,7 @@ export function createMeetingSfuRoutes({
       throw new HttpError(403, "workspace-forbidden", "无法访问当前工作区");
     }
     if (!(await checkTokenActivity(user.rawToken))) throw new HttpError(401, "oidc-revoked", "登录会话已失效");
+    if (c.req.method !== "GET" && !c.req.path.endsWith("/ticket")) await assertWorkspaceWritable?.(db);
     const workspaceAdmin = ac === "admin" && await workspaceScope.hasCurrentAdminScope({ subject: user.subject, dbName: db });
     actors.set(c.req.raw, {
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,

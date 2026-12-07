@@ -5,6 +5,7 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { connectMeetingGateway, MeetingGatewaySessions, meetingGatewayExpiry } from "../meeting/gateway-sessions";
 import type { MeetingRoomState, MeetingStore } from "./meeting-v2-state";
+import { assertWorkspaceWritable } from "../workspaces/workspace-write-access";
 
 const gatewayAccess = "meeting_v2_gateway";
 
@@ -13,7 +14,12 @@ export class SurrealMeetingStore implements MeetingStore {
 
   constructor(
     private readonly key: string,
-    private readonly config = { url: env.SURREAL_URL, namespace: env.SURREAL_NS, credentialSession: getRootDatabaseSession },
+    private readonly config: {
+      url: string;
+      namespace: string;
+      credentialSession: typeof getRootDatabaseSession;
+      checkWritable?: typeof assertWorkspaceWritable;
+    } = { url: env.SURREAL_URL, namespace: env.SURREAL_NS, credentialSession: getRootDatabaseSession, checkWritable: assertWorkspaceWritable },
   ) {}
 
   async #connect(db: Surreal, database: string, provision: boolean): Promise<number> {
@@ -36,7 +42,8 @@ export class SurrealMeetingStore implements MeetingStore {
     });
   }
 
-  write(database: string, id: string, revision: number | null, state: MeetingRoomState): Promise<boolean> {
+  async write(database: string, id: string, revision: number | null, state: MeetingRoomState): Promise<boolean> {
+    await this.config.checkWritable?.(database);
     const params = {
       id: new RecordId("meeting_v2_room", id),
       state,

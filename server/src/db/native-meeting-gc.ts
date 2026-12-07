@@ -65,7 +65,9 @@ export async function sweepNativeMeetingWorkspaces(
   shouldContinue = () => true,
 ): Promise<void> {
   await session.use({ namespace, database: "_system" });
-  const result = await session.query("SELECT VALUE db_name FROM workspace WHERE status IN ['active', 'archived'];");
+  // 保留失效工作区的会议记录；清理仅在恢复可写后继续。
+  const result = await session.query(`SELECT VALUE db_name FROM workspace
+    WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;`);
   const databases = Array.isArray(result) ? result[0] : undefined;
   if (!Array.isArray(databases)) return;
   for (const database of databases) {

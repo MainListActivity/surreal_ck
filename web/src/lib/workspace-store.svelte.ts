@@ -1,6 +1,7 @@
 import { getUserClaims } from "./auth";
 import { loadCurrentUser } from "./profile-data";
-import { connectSurreal } from "./surreal";
+import { connectSurreal, getSurreal } from "./surreal";
+import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
 import {
   createWorkspaceState,
   type ConnectionState,
@@ -24,6 +25,17 @@ const reactive = $state<{
   connectionState: "closed",
 });
 
+let writeStatus = $state<WorkspaceWriteStatus>("checking");
+let writeMonitor: ReturnType<typeof monitorWorkspaceWriteState> | undefined;
+
+export function isWorkspaceWriteLocked(): boolean {
+  return writeStatus !== "writable";
+}
+
+export function getWorkspaceWriteStatus(): WorkspaceWriteStatus { return writeStatus; }
+
+export function retryWorkspaceWriteStatus(): void { writeMonitor?.retry(); }
+
 const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
@@ -37,9 +49,13 @@ const state = createWorkspaceState({
 });
 
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
+  writeMonitor?.stop();
+  writeStatus = "checking";
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
   const user = input.user ?? (await getUserClaims(input.rawToken)) ?? undefined;
-  return state.enterWorkspace({ ...input, user });
+  await state.enterWorkspace({ ...input, user });
+  writeMonitor = monitorWorkspaceWriteState(getSurreal(), (status) => { writeStatus = status; });
+  await writeMonitor.ready;
 }
 
 export function setCurrentUserDisplayName(displayName: string | null): void {

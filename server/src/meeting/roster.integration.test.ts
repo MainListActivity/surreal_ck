@@ -62,7 +62,8 @@ type ForkFixture = {
 
 async function seedWorkspaceScope(system: SurrealSession) {
   for (const file of ["001-init.surql", "004-quota-commercial-authority.surql", "005-quota-entitlement-reconciliation.surql",
-    "009-workspace-provisioning-migration-gates.surql", "048-remote-test-subjects.surql"]) {
+    "009-workspace-provisioning-migration-gates.surql", "021-product-entitlement.surql",
+    "048-remote-test-subjects.surql", "072-hosted-workspace-write-state.surql"]) {
     await system.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8")).collect();
   }
   await system.query(`

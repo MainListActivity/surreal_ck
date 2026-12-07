@@ -98,6 +98,7 @@ class AttemptBudget {
 }
 
 type ObserverAccessOptions = {
+  isWorkspaceReadOnly?: (database: string) => Promise<boolean>;
   resolveWorkspace: (slug: string) => Promise<{ dbName: string } | null>;
   getDb?: (name: string) => Promise<ObserverDb>;
   getPepper?: () => string | null;
@@ -243,6 +244,7 @@ export class ObserverAccess {
     `, { hash, now: new DateTime(new Date(now)), expiry: expiryAt });
     if (!tokenRow) throw observerDenied();
     const snapshot = projectObserverSnapshot(tokenRow.role, stored);
+    if (await this.options.isWorkspaceReadOnly?.(workspace.dbName)) return snapshot;
 
     const results = await retryAtomicConflict(() => {
       const visit = this.now();

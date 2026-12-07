@@ -1,3 +1,5 @@
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
 import type { PaddleClaimOutcome } from "@surreal-ck/shared/ops-legal-billing";
 import { RecordId, type DateTime, type StringRecordId, type SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
@@ -36,7 +38,7 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
     ? new RecordId("billing_transaction", [environment, input.transactionId])
     : new RecordId("billing_subscription", [environment, input.subscriptionId]);
   const recordedAnnual = input.transactionId ? await loadRecordedAnnualPayment(db, environment, billing, input.transactionId) : undefined;
-  const results = await db.query<(ClaimResult | PaddleReview | undefined)[]>(`
+  const results = await db.query<({ result: ClaimResult | PaddleReview; recover: boolean } | undefined)[]>(`
     BEGIN TRANSACTION;
     LET $before = SELECT * FROM ONLY $billing;
     LET $snapshot = IF $recordedAnnual != NONE AND $before != NONE AND $before.latest_event_id = NONE {
@@ -84,7 +86,8 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
         $quotaState;
       };
     };
-    RETURN $result;
+    ${workspaceWriteStateProjectionSql('IF $result = "claimed" { $workspace } ELSE { NONE }', "defer")}
+    RETURN { result: $result, recover: $needsWriteRecovery };
     COMMIT TRANSACTION; /* redact */
   `, {
     billing, recordedAnnual,
@@ -95,12 +98,14 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
     actorSubject: input.actorSubject,
   }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
 
-  const result = results.find((value) => typeof value === "string");
-  const review = results.find((value): value is PaddleReview => typeof value === "object" && value !== null && "reason" in value);
-  if (review) {
-    void alertPaddleReview(review);
+  const outcome = results.find((result) => result && typeof result === "object" && "result" in result);
+  if (!outcome) throw new Error("Paddle 认领事务未返回状态");
+  const { result } = outcome;
+  if (typeof result === "object") {
+    void alertPaddleReview(result);
     return "review_required";
   }
   if (!result) throw new Error("Paddle 认领事务未返回状态");
+  if (outcome.recover) await restoreHostedWorkspaceWrites(db, input.workspace, `claim:${billing}`);
   return result;
 }
