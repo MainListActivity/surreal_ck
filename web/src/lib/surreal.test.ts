@@ -227,6 +227,8 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
     };
 
     const conn = createBrowserConn(rawDriver as never);
+    await expect(conn.queryRaw("INFO FOR DB;")).rejects.toThrow("workspace-read-only");
+    setWorkspaceWriteLocked(conn, false);
     const result = await conn.queryRaw("SELECT * FROM workbook LIMIT 1; INFO FOR DB;");
 
     expect(calls).toEqual(["SELECT * FROM workbook LIMIT 1; INFO FOR DB;"]);
@@ -464,5 +466,34 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
 
     expect(committed).toBe(false);
     expect(cancelled).toBe(true);
+  });
+
+  test("撤销事务在写入前以及提交前复核当前连接状态，读事务仍可用", async () => {
+    const calls: string[] = [];
+    const conn = createBrowserConn({
+      async beginTransaction() {
+        calls.push("begin");
+        return {
+          query(sql: string) {
+            calls.push(sql);
+            return { collect: async () => [[{ id: "row:1" }]] };
+          },
+          async commit() { calls.push("commit"); },
+          async cancel() { calls.push("cancel"); },
+        };
+      },
+    } as never);
+    const undo = () => conn.transaction(async (tx) => {
+      await tx.query("DELETE row:1");
+      setWorkspaceWriteLocked(conn, true);
+    });
+    setWorkspaceWriteLocked(conn, true);
+    await expect(undo()).rejects.toThrow("workspace-read-only");
+    expect(calls).toEqual([]);
+    setWorkspaceWriteLocked(conn, false);
+    await expect(undo()).rejects.toThrow("workspace-read-only");
+    expect(calls).toEqual(["begin", "DELETE row:1", "cancel"]);
+    expect(await conn.readTransaction((tx) => tx.query("SELECT * FROM row"))).toEqual([{ id: "row:1" }]);
+    expect(calls.slice(3)).toEqual(["begin", "SELECT * FROM row", "cancel"]);
   });
 });

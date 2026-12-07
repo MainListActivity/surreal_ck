@@ -3,6 +3,9 @@ DEFINE TABLE IF NOT EXISTS workspace_write_state SCHEMAFULL CHANGEFEED 7d
 DEFINE FIELD IF NOT EXISTS hosted ON TABLE workspace_write_state TYPE bool;
 DEFINE FIELD IF NOT EXISTS writable_until ON TABLE workspace_write_state TYPE option<datetime>;
 
+INSERT INTO workspace_write_state { id: workspace_write_state:current, hosted: false }
+  ON DUPLICATE KEY UPDATE hosted = hosted RETURN NONE;
+
 DEFINE FUNCTION OVERWRITE fn::workspace_writes_allowed() -> bool {
   LET $state = SELECT hosted, writable_until FROM ONLY workspace_write_state:current;
   RETURN $state = NONE OR !$state.hosted OR ($state.writable_until != NONE AND $state.writable_until > time::now());

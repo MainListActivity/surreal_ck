@@ -28,7 +28,7 @@
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { shellCatalog } from "./lib/i18n/shell";
-  import { getCurrentWorkspace, isWorkspaceWriteLocked } from "./lib/workspace-store.svelte";
+  import { getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
@@ -218,6 +218,20 @@
   });
 </script>
 
+{#snippet writeStatusBanner()}
+  {@const status = getWorkspaceWriteStatus()}
+  {#if status !== "writable"}
+    {@const messages = $workspaceCatalog.messages}
+    <div class="workspace-read-only">
+      <span role="status">{status === "lapsed" ? messages.hostedReadOnly
+        : status === "checking" ? messages.writeStatusChecking : messages.writeStatusUnverified}</span>
+      {#if status === "unverified"}
+        <button type="button" onclick={retryWorkspaceWriteStatus}>{messages.retryWriteStatus}</button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 <svelte:head>
   <title>{browserTitle}</title>
 </svelte:head>
@@ -293,9 +307,7 @@
     {@const r = route}
     <div class="app-with-ai">
       <main class="editor-shell app-main">
-        {#if isWorkspaceWriteLocked()}
-          <p class="workspace-read-only" role="status">{$workspaceCatalog.messages.hostedReadOnly}</p>
-        {/if}
+        {@render writeStatusBanner()}
         <EditorScreen
           slug={r.slug}
           workbookId={r.workbookId}
@@ -330,9 +342,7 @@
     {@const r = route}
     <div class="app-with-ai">
       <main class="app-main">
-        {#if isWorkspaceWriteLocked()}
-          <p class="workspace-read-only" role="status">{$workspaceCatalog.messages.hostedReadOnly}</p>
-        {/if}
+        {@render writeStatusBanner()}
         <WorkspaceScreen
           slug={r.slug}
           page={r.page}

@@ -9,6 +9,7 @@ import {
   watchNotificationInbox,
 } from "./risk-notifications";
 import { createBrowserConn, createSurrealClient, type SurrealConn } from "./surreal";
+import { monitorWorkspaceWriteState } from "./workspace-write-state";
 
 /**
  * VO03/AC8 收件箱断线重连（真实 SurrealDB fork + 真实 WebSocket 中断）：
@@ -200,6 +201,8 @@ describe("VO03 收件箱断线重连（真实 fork + 真实 WS 中断）", () =>
   test("断线窗口变更不补推、connected 补快照收敛；重连后 LIVE 恢复且 participant 可解决请求与债权提醒", async () => {
     const fixture = await setupFixture("ws_vo03_web_reconnect");
     const member = await memberConn(fixture);
+    const writeState = monitorWorkspaceWriteState(member, () => {});
+    await writeState.ready;
     const admin = await adminConn(fixture);
 
     // 员工发问 + 既有债权提醒：同一收件箱视图。office_task.assigner 依赖
@@ -306,5 +309,6 @@ describe("VO03 收件箱断线重连（真实 fork + 真实 WS 中断）", () =>
     expect(latest.some((n) => n.id === "user_notification:risk_keep")).toBe(false);
 
     unwatch();
+    writeState.stop();
   }, 60_000);
 });

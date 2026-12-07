@@ -79,6 +79,7 @@ export type SurrealConn = SurrealWriter & {
   ): Promise<() => void>;
   /** 在 SurrealDB 事务内执行一批写入；失败时 cancel，成功时 commit。 */
   transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T>;
+  readTransaction<T>(run: (tx: Pick<SurrealConn, "query">) => Promise<T>): Promise<T>;
 };
 
 /** driver 上 query / live / update / create 的最小形状，仅用于浏览器 adapter 内部桥接。 */
@@ -139,19 +140,31 @@ function createBrowserQueryLogger(
   });
 }
 
-const lockedConnections = new WeakSet<object>();
+const writeStates = new WeakMap<object, { locked: boolean; until?: number }>();
+const connectionOwners = new WeakMap<object, object>();
 
-export function setWorkspaceWriteLocked(connection: SurrealConn, locked: boolean): void {
-  if (locked) lockedConnections.add(connection);
-  else lockedConnections.delete(connection);
+export function setWorkspaceWriteLocked(connection: SurrealConn, locked: boolean, until?: number): void {
+  writeStates.set(connection, { locked, until });
+}
+
+export function inheritWorkspaceWriteState(transport: SurrealConn, owner: SurrealConn): void {
+  connectionOwners.set(transport, owner);
 }
 
 export function isWorkspaceConnectionWriteLocked(connection: object): boolean {
-  return lockedConnections.has(connection);
+  const state = writeStates.get(connectionOwners.get(connection) ?? connection);
+  return !!state && (state.locked || (state.until !== undefined && state.until <= Date.now()));
 }
 
 export function assertWorkspaceConnectionWritable(connection: object): void {
   if (isWorkspaceConnectionWriteLocked(connection)) throw new Error("workspace-read-only");
+}
+
+export async function queryWorkspaceWrite<T = unknown>(
+  conn: SurrealConn, sql: string, bindings?: Record<string, unknown>,
+): Promise<T[]> {
+  assertWorkspaceConnectionWritable(conn);
+  return await conn.query<T>(sql, bindings);
 }
 
 function createWriter(raw: RawWriter, queryLogger: SurrealQueryLogger, connection: object): SurrealWriter {
@@ -226,6 +239,7 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
       });
     },
     async queryRaw(sql: string): Promise<unknown[]> {
+      if (!writeStates.has(connectionOwners.get(conn) ?? conn)) throw new Error("workspace-read-only");
       assertWorkspaceConnectionWritable(conn);
       return await queryLogger(sql, undefined, async () => {
         return await rawQuery.call(raw, sql).collect();
@@ -253,6 +267,8 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
     createRecord: writer.createRecord,
     deleteRecord: writer.deleteRecord,
     async transaction<T>(run: (tx: SurrealTransactionWriter) => Promise<T>): Promise<T> {
+      const checkWrite = () => assertWorkspaceConnectionWritable(conn);
+      checkWrite();
       const tx = await rawBeginTransaction.call(raw);
       try {
         const txQuery = tx.query;
@@ -263,6 +279,7 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
               sql: string,
               bindings?: Record<string, unknown>,
             ): Promise<TValue[]> {
+              checkWrite();
               return await queryLogger(sql, bindings, async () => {
                 const collected = await txQuery.call(tx, sql, bindings).collect();
                 return (collected[0] ?? []) as TValue[];
@@ -271,6 +288,7 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
           },
         );
         const result = await run(transactionWriter);
+        checkWrite();
         await tx.commit();
         return result;
       } catch (err) {
@@ -280,6 +298,21 @@ export function createBrowserConn(raw: RawDriver, logOptions: BrowserQueryLogOpt
           // The original write error is more useful to callers than a rollback error.
         }
         throw err;
+      }
+    },
+    async readTransaction<T>(run: (tx: Pick<SurrealConn, "query">) => Promise<T>): Promise<T> {
+      const tx = await rawBeginTransaction.call(raw);
+      try {
+        return await run({
+          async query<R>(sql: string, bindings?: Record<string, unknown>): Promise<R[]> {
+            return await queryLogger(sql, bindings, async () => {
+              const results = await tx.query(sql, bindings).collect();
+              return (results[0] ?? []) as R[];
+            });
+          },
+        });
+      } finally {
+        await tx.cancel();
       }
     },
   });
