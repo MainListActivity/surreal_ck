@@ -952,7 +952,15 @@ describe("production-external-probe.yml（生产外部拨测）", () => {
     expect(restore?.with?.key).toBe("production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}");
     expect(save?.with?.key).toBe(restore?.with?.key);
     expect(restore?.with?.["restore-keys"]).toContain("production-external-probe-state-");
-    expect(save?.if).toContain("github.event.inputs.validate_alert_path != true");
+    expect(save?.if).toContain("inputs.validate_alert_path != true");
+    expect(save?.if).toContain("github.event.inputs.validate_alert_path != 'true'");
+  });
+
+  test("workflow_dispatch 的 boolean 输入同时兼容 UI boolean 与 API 字符串 true", () => {
+    const probe = (job.steps as Step[]).find((step) => step.name === "Probe production");
+    const expression = String(probe?.env?.PROBE_VALIDATE_ALERT_PATH);
+    expect(expression).toContain("inputs.validate_alert_path == true");
+    expect(expression).toContain("github.event.inputs.validate_alert_path == 'true'");
   });
 
   test("只复用公司 ops_alert 写入 secret，不引入个人通知或新 webhook", () => {

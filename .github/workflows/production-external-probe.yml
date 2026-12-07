@@ -57,7 +57,7 @@ jobs:
       - name: Probe production
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PROBE_VALIDATE_ALERT_PATH: ${{ github.event.inputs.validate_alert_path == true }}
+          PROBE_VALIDATE_ALERT_PATH: ${{ inputs.validate_alert_path == true || github.event.inputs.validate_alert_path == 'true' }}
           OPS_ALERT_COMPANY_URL: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_URL }}
           OPS_ALERT_COMPANY_KEY: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_KEY }}
           OPS_ALERT_COMPANY_NS: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_NS }}
@@ -66,7 +66,7 @@ jobs:
         run: python3 scripts/production-probe.py
 
       - name: Save probe state
-        if: ${{ always() && (github.event.inputs.validate_alert_path != true) }}
+        if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .probe-state
