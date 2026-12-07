@@ -17,6 +17,8 @@ import { createOpsInternalAiRoutes } from "./routes/ops-internal-ai";
 import { createInternalAiIdentityRoutes } from "./routes/internal-ai-identity";
 import { ProTrialService } from "./workspaces/pro-trial";
 import { SurrealTrialStore } from "./workspaces/pro-trial-store";
+import { SurrealTrialJobStore } from "./workspaces/pro-trial-job-store";
+import { ProTrialJobs } from "./workspaces/pro-trial-jobs";
 import { deliverProTrial } from "./workspaces/pro-trial-delivery";
 import { createProTrialRoutes } from "./routes/pro-trial";
 import { Hono } from "hono";
@@ -282,6 +284,7 @@ export type AppOptions = {
 /** createApp 返回的 Hono 实例上额外挂载的 Bun WS handler；startup 把它透传给 Bun.serve。 */
 export type AppWithWebSocket = Hono<AppBindings> & {
   websocket: typeof websocket;
+  startTrialJobWorker: ProTrialJobs["startWorker"];
 };
 
 /**
@@ -372,7 +375,7 @@ const NOT_WIRED_AI_SERVICE: AiChatService = {
  * 一旦改回逐条 in-place `app.route(...)` 调用或给返回值标 `: Hono<AppBindings>`，
  * schema 会被丢弃、hc<AppType> 的 path 退化为 unknown。AppType 从这里推导。
  */
-function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>) {
+function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>, trialJobs: ProTrialJobs) {
   const workspaceScope = options.workspaceScope ?? createWorkspaceScopeModule();
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
@@ -532,7 +535,8 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       searchExchange: contentSearchExchange,
       requireUser: options.requireUser,
     }))
-    .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator), options.requireUser))
+    .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator),
+      options.requireUser, undefined, undefined, undefined, trialJobs))
     .route("/", createWorkspaceRoutes(workspaceCreator, workspaceScope, options.requireUser, workspaceSettingsManager))
     .route("/", createWorkspaceBillingRoutes({ requireUser: options.requireUser }))
     .route("/", createHostedTranscriptionUsageRoutes({ requireUser: options.requireUser }))
@@ -703,8 +707,11 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const runRegistry = options.runRegistry ?? createRunRegistry();
   const runBus = options.runBus ?? createRunBus();
   const aiStream = createAiStreamRoutes({ registry: runRegistry, bus: runBus });
-  const app = buildRoutes({ ...options, runRegistry, runBus }, aiStream);
+  const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
+  const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
+  const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
+  const app = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(app, { websocket }) as unknown as AppWithWebSocket;
+  return Object.assign(app, { websocket, startTrialJobWorker: () => trialJobs.startWorker() }) as unknown as AppWithWebSocket;
 }

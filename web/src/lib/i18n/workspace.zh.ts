@@ -41,6 +41,15 @@ export const workspaceZh = {
   cancel: "取消",
   close: "Close",
   starting: "正在开通试用…",
+  provisioning: {
+    queued: "正在等待开通…",
+    quota: "正在配置试用配额…",
+    templates: (completed: string, total: string) => `正在安装模板：已完成 ${completed}/${total} 批次`,
+    members: "正在设置工作区成员…",
+    entitlements: "正在发放试用权益…",
+    activation: "正在激活工作区…",
+    resume: "继续查看进度",
+  },
   start: "开始七日 Pro 试用",
   exclusions: {
     speciality: "专业模块",
@@ -69,6 +78,7 @@ export const workspaceZh = {
     trialExpired: "试用已到期，请重新核对试用资格",
     trialProvisioning: "正在开通试用…",
     trialProgressTimeout: "暂未确认试用是否开通。系统可能仍在处理；请稍后使用原请求重试，无需更改名称或标识。",
+    trialJobProgressTimeout: "试用可能仍在开通中。请稍后继续查看进度，无需重新提交。",
     trialOfferChanged: "试用配置已变更，请重新核对范围",
     trialRequestConflict: "此请求与已有的试用请求不一致，请检查账户、名称和标识",
     trialAlreadyStarted: "此计费账户已开始试用",

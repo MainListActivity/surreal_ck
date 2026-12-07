@@ -53,6 +53,7 @@ type AppLike = {
   fetch: ReturnType<typeof createApp>["fetch"];
   /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
+  startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
 };
 
 type ServerHandle = {
@@ -311,6 +312,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const licenseReminders = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleLicenseReminders() : undefined;
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
+  const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
   // 旧内容逐行比对同理：启动前只检查迁移标记，完整比对由正式进程监听后后台跑。
@@ -323,6 +325,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       console.info("[server] shutting down", { signal });
       // 先停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       await drainServer(server, shutdownDrainMs);
+      trialJobWorker?.stop();
       reconcileLoop?.stop();
       funnelLoop?.stop();
       paddleReconciliation?.stop();
