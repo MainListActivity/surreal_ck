@@ -232,7 +232,9 @@ export class TestKitService {
     const activationUrl = result.delivery?.activationUrl ?? null;
     if (!row && !activationUrl) return this.processing(email);
     if (!row) return this.fallback(result, activationUrl);
-    if (row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) return this.report(actor, db, this.own(actor, row));
+    if (row.status === "failed" && (row.errorCode === INVITE_PROVISIONING_CONFLICT || row.errorCode === INVITE_PROVISIONING_REPAIR)) {
+      return this.report(actor, db, this.own(actor, row));
+    }
     return this.settleAndCollect(actor, db, this.own(actor, row), result, activationUrl);
   }
 
@@ -405,7 +407,7 @@ export class TestKitService {
   /** 已有开通行的现状：已清理 → 拒绝；中断 → 收养；其余按 InviteService 记录结算并补收链接。 */
   private async report(actor: TestKitActor, db: Queryable, row: InviteRow) {
     if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) {
-      throw new TestKitError(INVITE_PROVISIONING_CONFLICT, "工作区开通遇到事务冲突，请使用原请求重试", true);
+      throw new TestKitError(INVITE_PROVISIONING_CONFLICT, "工作区开通暂未完成，请使用原请求重试", true);
     }
     if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_REPAIR) {
       throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);

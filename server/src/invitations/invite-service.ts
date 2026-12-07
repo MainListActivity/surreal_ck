@@ -221,7 +221,10 @@ export class InviteService {
         const resumed = await budget.run(() => this.deps.store.resumeConflict(row.id, actor.subject, execution, legacyRepair ? digest : undefined));
         if (!resumed) {
           const current = await this.deps.store.byKey(input.idempotencyKey) ?? row;
-          if (current.errorCode === INVITE_PROVISIONING_REPAIR) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+          if (current.errorCode === INVITE_PROVISIONING_REPAIR
+            || (current.repairWorkspace && current.errorCode === INVITE_PROVISIONING_CONFLICT)) {
+            throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+          }
           return replayResult(current);
         }
         return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace);
@@ -266,16 +269,18 @@ export class InviteService {
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
     const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
+        const inviteCode = error instanceof InviteError ? error.code : null;
         const retryable = error instanceof WorkspaceProvisioningConflict || error instanceof AtomicConflictTimeout
-          || (error instanceof TrialDeliveryStageError && error.outcome === "timeout");
+          || (error instanceof TrialDeliveryStageError && error.outcome === "timeout")
+          || (repairing && inviteCode === INVITE_PROVISIONING_CONFLICT);
         const code = retryable ? INVITE_PROVISIONING_CONFLICT
-          : error instanceof InviteError ? error.code
-          : error instanceof IdpAdminError ? error.code
-            : "invite-internal-error";
+          : repairing ? INVITE_PROVISIONING_REPAIR
+          : inviteCode ?? (error instanceof IdpAdminError ? error.code : "invite-internal-error");
         const message = error instanceof Error ? error.message : String(error);
         if (!(error instanceof AtomicConflictTimeout) && !(error instanceof TrialDeliveryStageError && error.outcome === "timeout")) {
           await budget.run(signal => this.deps.store.fail(recordId, code, message, execution, signal)).catch(() => undefined);
         }
+        if (code === INVITE_PROVISIONING_REPAIR && repairing) throw new InviteError(code, PROVISIONING_REPAIR_MESSAGE);
         if (cancellationToken && !retryable && code !== INVITE_PROVISIONING_REPAIR) return TIMED;
         throw retryable || error instanceof InviteError || error instanceof IdpAdminError
           ? new InviteError(code, message)
@@ -328,7 +333,10 @@ export class InviteService {
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
     const ensured: EnsureUserResult = await budget.run(async signal => {
       if (repairing) {
-        const user = await idp.findUserByEmail(input.email, signal);
+        const user = await idp.findUserByEmail(input.email, signal).catch(error => {
+          if (error instanceof IdpAdminError && error.status !== 429 && (error.status ?? 0) < 500) throw error;
+          throw new InviteError(INVITE_PROVISIONING_CONFLICT, "身份系统暂不可用，请使用原请求重试");
+        });
         if (!user || user.id !== resumedUserId) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
         return { user, created: false, activationUrl: null };
       }

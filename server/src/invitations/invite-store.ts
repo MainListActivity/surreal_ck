@@ -295,17 +295,22 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
         error_code = NONE, error_message = NONE, completed_at = NONE,
         repair_request_digest = repair_request_digest ?? $repairDigest
         WHERE status = "failed" AND operator_subject = $operator AND test_kit_purged_at = NONE
-          AND (error_code = $code OR (error_code = $repair
-            AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace)
-            AND (test_kit_managed != true OR execution != NONE OR (
-              $repairDigest != NONE AND test_kit_adopted_at = NONE AND test_kit_cancellation_token != NONE
-              AND idp_user_id != NONE AND repair_workspace != NONE
+          AND error_code INSIDE [$code, $repair]
+          AND (IF repair_workspace != NONE THEN
+              (repair_request_digest != NONE OR $repairDigest != NONE)
+              AND test_kit_managed = true AND test_kit_adopted_at = NONE AND test_kit_cancellation_token != NONE
+              AND idp_user_id != NONE
               AND repair_workspace.owner_subject = idp_user_id AND repair_workspace.slug != workspace_slug
               AND repair_workspace.status INSIDE ["provisioning", "provisioning_error"]
               AND repair_workspace.provisioning_stage = "reserved" AND repair_workspace.provisioning_operation = NONE
-            ))))
+              AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace
+                WHERE provisioning_operation = NONE OR provisioning_operation != $operation)
+            ELSE error_code = $code OR (
+              (test_kit_managed != true OR execution != NONE)
+              AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace)
+            ) END)
         RETURN test_kit_cancellation_token, idp_user_id;`,
-      { id: new StringRecordId(recordId), execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, repairDigest },
+      { id: new StringRecordId(recordId), operation: recordId, execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, repairDigest },
     ));
     return row ? {
       cancellationToken: typeof row.test_kit_cancellation_token === "string" ? row.test_kit_cancellation_token : undefined,
