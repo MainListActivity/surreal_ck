@@ -44,6 +44,7 @@ export const quotaEn = {
   noSource: "No active source",
   noProduct: "No linked product plan",
   aiCredits: "AI credits",
+  aiActions: { generate: "Generate", research: "Research", unknown: "Unknown AI action" },
   noActions: "No AI actions in the current version",
   resourceCapacity: "Resource capacity",
   notApplied: "Not applied",
