@@ -54,6 +54,7 @@ export function buildBrowserTitle(input: BrowserTitleInput, copy: ShellMessages 
   if (route.kind === "claims-portal") return title(copy.claimsPortal);
   if (route.kind === "public-announcements") return title(copy.creditorAnnouncements);
   if (route.kind === "observer-portal") return title(copy.observerDashboard);
+  if (route.kind === "billing-claim") return title(input.billingPageTitle ?? billingZh.claim.title);
   if (route.kind === "billing-quota") {
     return title(copy.billingQuota, route.accountKey);
   }

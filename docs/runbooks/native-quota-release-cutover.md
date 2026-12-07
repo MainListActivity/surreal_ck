@@ -54,10 +54,19 @@ keyless 签名，SurrealDB promotion workflow 仍会验证候选、镜像和 acc
 
 [`surrealdb.service.conf.in`](../../scripts/deploy/surrealdb.service.conf.in) 由
 [`render-surrealdb-dropin.py`](../../scripts/deploy/render-surrealdb-dropin.py) 渲染。
-前台 Podman 使用 `--log-driver=passthrough`，将容器的标准输出和标准错误交给 systemd 的
-journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u surrealdb` 查看日志。
+前台 Podman 同时使用 `journald` 日志驱动与 systemd journal 输出时，容器的同一行会由
+conmon 直写一次，再由 Podman 转发至 systemd 写入一次。模板保留 conmon 的直写记录，以便
+继续按 `CONTAINER_NAME`、`CONTAINER_ID_FULL`、`SYSLOG_IDENTIFIER=surrealdb`
+及优先级筛选。`--cgroups=no-conmon` 让 conmon 留在服务的 cgroup，
+`journalctl -u surrealdb` 仍可查到此服务的日志。
+[Podman 日志和 cgroup 参数](https://docs.podman.io/en/v3.4.4/markdown/podman-run.1.html) [conmon 日志字段](https://github.com/containers/conmon/blob/main/src/ctr_logging.c)
+
+模板用 `--attach=stdout` 只连接容器的标准输出，并以 `StandardOutput=null` 丢弃这一份转发。
+`StandardError=journal` 和 `SyslogIdentifier=surrealdb` 保留 Podman 自身的启动及退出诊断。
+容器的标准错误由 conmon 写入。 [systemd 输出通道](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#StandardOutput=)
+
 `ExecStartPre` 先确认指定 digest 的镜像已存在，再用 `podman rm -f --ignore surrealdb`
-清理残留同名容器。任一步失败都会停止本次启动。 [Podman 日志驱动](https://docs.podman.io/en/stable/markdown/podman-run.1.html#log-driver-driver)
+清理残留同名容器。任一步失败都会停止本次启动。
 
 ### 从手写 drop-in 切到模板
 
@@ -120,10 +129,36 @@ journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u sur
 后续 TiKV 镜像切换沿用相同的渲染、diff、备份和替换步骤。`--digest` 改为新 receipt 的 digest，
 先核对 receipt 的 `capability.storage_backend=tikv` 及目标构建的后端能力，再用已复核的主机参数渲染。
 
-### 回退到手写 drop-in
+### 在安静窗口切换日志路径
+
+1. 用上面的渲染命令输入当前 digest 和现行主机参数。逐项核对候选文件与当前生效的 drop-in。
+   对已经采用模板的主机，差异应限于日志驱动、转发、标识和 conmon 的 cgroup。
+   若仍在使用手写文件，按「从手写 drop-in 切到模板」核对全部参数。
+2. 按前文第 2 步在原位置保留带时间戳的 `.bak` 文件，以临时文件原子替换 drop-in，
+   执行 `daemon-reload` 并重启 `surrealdb.service`。保存 `backup` 和 `changed_at`。
+3. 重复启动、镜像、健康及后端核对，再检查本次重启后的日志。
+
+   ```bash
+   sudo systemctl show -p StandardOutput -p StandardError -p SyslogIdentifier surrealdb.service
+   sudo /usr/bin/podman inspect --format '{{.HostConfig.LogConfig.Type}}' surrealdb
+   sudo journalctl -u surrealdb.service --since "$changed_at" --no-pager -o json |
+     jq -r '[._TRANSPORT, .SYSLOG_IDENTIFIER, .CONTAINER_NAME, .CONTAINER_ID_FULL, .PRIORITY,
+             ((.MESSAGE // "") | rtrimstr("\n"))] | @tsv'
+   ```
+
+   有效输出应为 `StandardOutput=null`、`StandardError=journal`、
+   `SyslogIdentifier=surrealdb` 和 `journald` 日志驱动。抽查本次启动的容器日志，
+   每条只出现一份 `_TRANSPORT=journal` 记录，带 `SYSLOG_IDENTIFIER=surrealdb`、
+   `CONTAINER_NAME=surrealdb`、完整容器 ID 和优先级。Podman 的诊断可以通过
+   `_TRANSPORT=stdout` 出现。历史日志按主机现有策略留存。
+4. 健康检查失败、容器日志未归到本单元或仍有重复时，用下节的原子替换命令恢复本次
+   `.bak`，执行 `daemon-reload` 后重启。用回退时刻重新核对健康、当前运行镜像和
+   `journalctl -u surrealdb` 输出。
+
+### 恢复备份的 drop-in
 
 先确认 `.bak` 的镜像和排空开关与当前存储兼容。若回退会关闭排空或恢复到不支持排空的镜像，
-必须先完成下节的全库配额重建。恢复本次备份，重启后重复第 3 步核验。
+必须先完成下节的全库配额重建。恢复本次备份，重启后按切换前的配置核对运行镜像、健康和日志。
 
 ```bash
 sudo cp -a -- "$backup" "$dropin.pending" &&

@@ -120,6 +120,8 @@ describe("_system native quota control-plane schema", () => {
 
       64,
       65, 66,
+      // 067：已付款的待认领来源按订阅或交易登记公司提醒。
+      67,
     ]);
   });
 

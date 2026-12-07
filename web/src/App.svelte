@@ -16,6 +16,7 @@
   import ObserverDashboardScreen from "./features/observer/ObserverDashboardScreen.svelte";
   import PublicAnnouncementsScreen from "./screens/PublicAnnouncementsScreen.svelte";
   import BillingQuotaScreen from "./screens/BillingQuotaScreen.svelte";
+  import BillingClaimScreen from "./screens/BillingClaimScreen.svelte";
   import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
   import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
   import QuotaOperationsScreen from "./screens/QuotaOperationsScreen.svelte";
@@ -88,7 +89,7 @@
     dashboardWorkbookId: dashboardStore.workbookId,
     dashboardTitle: dashboardStore.activePage?.title,
     editorPageKind: editorUi.pageKind,
-    billingPageTitle: $billingCatalog.messages.title,
+    billingPageTitle: route.kind === "billing-claim" ? $billingCatalog.messages.claim.title : $billingCatalog.messages.title,
   }, shellCopy));
 
   function currentPath(): string {
@@ -137,7 +138,7 @@
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
   async function ensureWorkspace(): Promise<void> {
     const r = route;
-    if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "delivery") {
+    if (isPublicRoute(r) || r.kind === "ops" || r.kind === "billing-quota" || r.kind === "billing-claim" || r.kind === "delivery") {
       return;
     }
 
@@ -269,6 +270,8 @@
       onback={() => navigateTo("/")}
       onopenworkspace={(slug) => navigateTo(workspacePath(slug, "admin"))}
     />
+  {:else if route.kind === "billing-claim"}
+    <BillingClaimScreen />
   {:else if wsState === "connecting" || wsState === "idle"}
     <main class="loading" lang={shellLang} aria-live="polite">{shellCopy.connectingWorkspace}</main>
   {:else if wsState === "empty"}
