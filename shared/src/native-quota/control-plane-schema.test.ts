@@ -128,6 +128,7 @@ describe("_system native quota control-plane schema", () => {
       73,
       // 074：CSP Report-Only 违规的隐私保护聚合，支撑 enforce 前评估。
       74,
+      75,
     ];
     expect(versions).toEqual(expected);
   });

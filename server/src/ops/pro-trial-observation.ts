@@ -21,7 +21,10 @@ const claim = z.object({
 const accountSnapshot = z.object({
   serverTime: z.string(), account: z.object({ id: z.string(), account_key: z.string(), status: z.string() }).nullable(),
   membership: z.object({ role: z.string(), status: z.string() }).nullable(),
-  eligibility: z.object({ enabled: z.boolean(), approved_by: nullableString, updated_at: nullableString }).nullable(),
+  eligibility: z.object({
+    enabled: z.boolean(), approved_by: nullableString, updated_at: nullableString,
+    consumed_at: nullableString, consumed_workspace: nullableString, regranted_at: nullableString,
+  }).nullable(),
   trials: z.array(z.object({ id: z.string(), trial_start: z.string(), trial_end: z.string() })),
   slots: z.array(z.object({ id: z.string(), current_claim: z.string() })), claims: z.array(claim),
 });
@@ -45,7 +48,8 @@ LET $member = IF $account != NONE THEN (
   (SELECT role, status FROM billing_account_member WHERE billing_account = $account.id AND subject = $subject LIMIT 1)[0]
 ) ELSE NONE END;
 LET $eligibility = IF $account != NONE THEN (
-  (SELECT enabled, approved_by ?? NULL AS approved_by, updated_at ?? NULL AS updated_at
+  (SELECT enabled, approved_by ?? NULL AS approved_by, updated_at ?? NULL AS updated_at,
+    consumed_at ?? NULL AS consumed_at, consumed_workspace ?? NULL AS consumed_workspace, regranted_at ?? NULL AS regranted_at
     FROM pro_trial_eligibility WHERE billing_account = $account.id LIMIT 1)[0]
 ) ELSE NONE END;
 LET $trials = (
@@ -90,7 +94,9 @@ export class ProTrialObservation {
     return { ...snapshot, slots, subject, accountState: snapshot.account ? "present" : "missing",
       active: snapshot.account ? snapshot.account.status === "active" : null,
       administrator: snapshot.account ? snapshot.membership?.status === "active" && ["owner", "admin"].includes(snapshot.membership.role) : null,
-      eligibilityState: snapshot.eligibility ? snapshot.eligibility.enabled ? "enabled" : "disabled" : "missing",
+      eligibilityState: snapshot.eligibility
+        ? snapshot.eligibility.enabled ? "enabled" : snapshot.eligibility.consumed_at ? "consumed" : "disabled"
+        : "missing",
       eligible: snapshot.eligibility?.enabled ?? null,
       boundaries: { trial: "trial_start <= serverTime < trial_end", slot: "claim.ends_at > serverTime", lease: "lease_until > serverTime" },
     };
