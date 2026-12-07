@@ -1,12 +1,15 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
+import { createConvergenceOpsAlertSink, type ConvergenceOpsAlertSend, type ConvergenceOpsAlertSink } from "../ops-alert/convergence-alert";
 
 export const PROVISIONING_CONVERGENCE_STALE_MS = 30 * 60_000;
 
 const SYSTEM_DATABASE = "_system";
-const SCAN_BATCH_SIZE = 100;
+// 单轮上限同时保证汇总告警 detail 不触发公司出口 4KB 截断；后台每分钟继续收敛剩余 backlog。
+const SCAN_BATCH_SIZE = 20;
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -18,6 +21,8 @@ export type ProvisioningConvergenceResult = {
   workspace: string;
   slug: string;
   dbName: string;
+  stage: string;
+  createdAt: string | null;
   outcome: "cleaned" | "skipped" | "failed";
   reason?: string;
 };
@@ -80,6 +85,7 @@ export async function runProvisioningConvergence(options: {
   staleAfterMs?: number;
   contentDatabase?: string;
   batchSize?: number;
+  alert?: ConvergenceOpsAlertSink;
 }): Promise<ProvisioningConvergenceSummary> {
   const now = options.now ?? new Date();
   const staleAfterMs = options.staleAfterMs ?? PROVISIONING_CONVERGENCE_STALE_MS;
@@ -113,25 +119,47 @@ export async function runProvisioningConvergence(options: {
     const workspace = String(row.id);
     const slug = String(row.slug ?? "");
     const dbName = String(row.db_name ?? "");
+    const base = {
+      workspace,
+      slug,
+      dbName,
+      stage: typeof row.provisioning_stage === "string" ? row.provisioning_stage : "unknown",
+      createdAt: toIsoDateTimeString(row.created_at),
+    };
     const result = await compensateOne(options, row, cutoff).then(
-      (): ProvisioningConvergenceResult => ({ workspace, slug, dbName, outcome: "cleaned" }),
+      (): ProvisioningConvergenceResult => ({ ...base, outcome: "cleaned" }),
       (cause): ProvisioningConvergenceResult => {
         if (isNotStale(cause) || isUnverified(cause)) {
           return {
-            workspace,
-            slug,
-            dbName,
+            ...base,
             outcome: "skipped",
             reason: isUnverified(cause) ? "ownership-unverified" : "no-longer-stale",
           };
         }
-        return { workspace, slug, dbName, outcome: "failed", reason: errorMessage(cause) };
+        return { ...base, outcome: "failed", reason: errorMessage(cause) };
       },
     );
     if (result.outcome === "cleaned") summary.cleaned += 1;
     if (result.outcome === "skipped") summary.skipped += 1;
     if (result.outcome === "failed") summary.failed += 1;
     summary.results.push(result);
+  }
+  const items = summary.results.filter(result => result.outcome === "cleaned").map(result => ({
+    objectKey: result.workspace,
+    slug: result.slug,
+    stage: result.stage,
+    createdAt: result.createdAt,
+    result: result.outcome,
+  }));
+  if (options.alert && items.length > 0) {
+    try {
+      await options.alert({ converger: "workspace-provisioning", items });
+    } catch (cause) {
+      console.error("[ops-alert] 收敛告警发送失败", {
+        converger: "workspace-provisioning",
+        reason: errorMessage(cause),
+      });
+    }
   }
   return summary;
 }
@@ -222,11 +250,13 @@ export function startProvisioningConvergence(options: {
   intervalMs?: number;
   staleAfterMs?: number;
   systemDb?: () => Promise<Queryable>;
+  alert?: ConvergenceOpsAlertSend;
   log?: (event: string, fields: Record<string, unknown>) => void;
 } = {}): { stop(): void } {
   const intervalMs = options.intervalMs ?? 60_000;
   const log = options.log ?? ((event, fields) => console.info(`[provisioning-convergence] ${event}`, fields));
   const getDb = options.systemDb ?? (() => getRootDatabaseSession(SYSTEM_DATABASE));
+  const alert = createConvergenceOpsAlertSink(options.alert === undefined ? {} : { send: options.alert });
   let stopped = false;
   let running = false;
   const tick = async () => {
@@ -236,6 +266,7 @@ export function startProvisioningConvergence(options: {
       const summary = await runProvisioningConvergence({
         systemDb: await getDb(),
         staleAfterMs: options.staleAfterMs,
+        alert,
       });
       if (summary.cleaned || summary.failed || summary.skipped) log("sweep", {
         candidates: summary.candidates,
