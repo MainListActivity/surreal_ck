@@ -5,7 +5,7 @@ import { filled, legalVersions, operator } from "../../../legal/operator";
 const v = legalVersions.terms;
 const email = filled(operator.email);
 ---
-<DocumentLayout title="Terms of Service" locale="en" alternates={{ en: "/legal/terms/" }}>
+<DocumentLayout title="Terms of Service" locale="en" alternates={{ en: "/legal/terms/", zh: "/zh/terms/" }} description="Terms of Service for the Jiji Workspace Hosted Service and Private Cloud software license.">
   <p><small>Version {v.version} · Effective {v.effective}</small></p>
 
   <h2>1. Who we are</h2>
@@ -16,7 +16,7 @@ const email = filled(operator.email);
   <p>The Services are intended for law firms and other businesses, not for personal, family or household use. You must be at least 18 years old and use the Services for your organization's business purposes.</p>
 
   <h2>3. Early access</h2>
-  <p>Some parts of the Services are offered as early access. The workspace interface is currently available in Chinese; the English interface and Private Cloud automated deployment are in development. Early-access features may change, may be less reliable than generally available features, and are described on our website with their current status. We will not charge you for a feature that is labeled as in development until it is available to you.</p>
+  <p>Some parts of the Services are offered as early access. The web app has an English setting, though some workflows and content still appear in Chinese. Private Cloud automated deployment is in development. Early-access features may change, may be less reliable than generally available features, and are described on our website with their current status. We will not charge you for a feature that is labeled as in development until it is available to you.</p>
 
   <h2>4. Orders, payment and taxes</h2>
   <p>Our online orders are processed by Paddle.com Market Limited and its affiliates (“Paddle”), which acts as the reseller and Merchant of Record for those orders. Paddle handles payment, invoicing, sales tax and VAT, and Paddle's buyer terms also apply to your purchase. We do not receive or store your full payment card details.</p>
@@ -30,7 +30,7 @@ const email = filled(operator.email);
   <p>The first 12 months of updates and support are included in the license fee. After that, updates and support are available through an optional annual Support plan. You may not resell, sublicense, or provide the software as a service to third parties, or remove license or proprietary notices.</p>
 
   <h2>7. Private Cloud deployment authorization</h2>
-  <p>If you ask us to deploy the software into your cloud account, you authorize us to create and configure the resources shown in the deployment plan you approve, within the time window needed to complete delivery. You agree to grant only temporary, least-privilege access in the way our setup guide describes, and not to give us your cloud account's root or owner credentials. We use that access only to carry out the approved plan, then remove our network access and SSH keys and delete the credentials you provided. You should revoke the access you granted once we confirm delivery.</p>
+  <p>If you ask us to deploy the software into your cloud account, you authorize us to create and configure the resources shown in the deployment plan you approve, within the time window needed to complete delivery. You agree to grant only temporary, least-privilege access using the method described in our setup guide, and not to give us your cloud account's root or owner credentials. We use that access only to carry out the approved plan, then remove our network access and SSH keys and delete the credentials you provided. You should revoke the access you granted once we confirm delivery.</p>
   <p>You are responsible for all fees charged by your cloud provider, for keeping your cloud account in good standing, and for any registrations your deployment needs under local law. In particular, if you deploy in mainland China and serve the workspace on a domain name, you are responsible for that domain's ICP filing.</p>
 
   <h2>8. Your data</h2>
