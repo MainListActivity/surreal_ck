@@ -166,11 +166,14 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 ### 生产外部拨测
 
-`Production external probe` 每 5 分钟由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（`status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。
+`Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（`status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。
 
 连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
 
 告警不直连公司库：`OPS_ALERT_COMPANY_URL` 是 origin 主机侧内网/回环地址，GitHub runner 不应也无法直连。拨测只在需要发送 incident/恢复/演练时，复用 production environment 现有的 `ORIGIN_SSH_KEY`（或 `SSH_KEY`）与 `ORIGIN_HOST` / `ORIGIN_USER` / `ORIGIN_KNOWN_HOSTS`，经 #524 同一条受控 SSH 路径在 origin 上调用已安装的 `/usr/local/sbin/sck-ops-alert`；公司 URL 与写入密钥只留在主机 `server.env`，不会进入 GitHub runner。workflow 使用后删除 runner 上的临时 SSH key。公司 `ops_alert` schema 目前只允许 `surreal-ck-server` / `surreal-ck-host` 两个 source，拨测因此按实际发送身份使用 `surreal-ck-host`；detail 只放公司白名单内的 `environment` / `consecutiveFailures` / `failures` / `threshold`，run URL、目标列表与逐检查错误留在 Actions 日志，避免被公司侧脱敏器静默丢弃。不新增 webhook，不发送给个人，也不需要新增仓库 secret。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
+
+
+workflow 文件为 `.github/workflows/production-public-surface-probe.yml`。2026-12-07 首次启用时，一个手动 run 在 GitHub Actions 后端永久停在 queued（无法 cancel/delete），挡住同 workflow id 的 schedule；因此后续版本使用新 workflow id/path，不沿用被卡住的 `production-external-probe.yml` 注册。
 
 告警链路演练：手动运行 `Production external probe`，勾选 `validate_alert_path`。它会用 `.invalid` 测试目标产生必然失败，发送标题含 `[演练]` 且 key 含 run id 的 incident；不修改真实拨测状态。演练后由值班流程关闭该 incident。
 

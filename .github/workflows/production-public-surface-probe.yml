@@ -4,8 +4,8 @@ run-name: "Production external probe ${{ github.run_number }}"
 
 on:
   schedule:
-    # GitHub 控制面独立于生产 Cloudflare/origin；5 分钟拨测，连续两轮失败才告警。
-    - cron: "*/5 * * * *"
+    # GitHub 控制面独立于生产 Cloudflare/origin；5 分钟拨测（错开整点），连续两轮失败才告警。
+    - cron: "2-57/5 * * * *"
   workflow_dispatch:
     inputs:
       validate_alert_path:
