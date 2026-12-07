@@ -30,6 +30,7 @@ describe("字体静态发布配置", () => {
     const headers = readFileSync(fileURLToPath(new URL("../public/_headers", import.meta.url)), "utf8");
     expect(prepare).toContain('"/fonts/*"');
     expect(headers).toContain("/fonts/generated/*\n  Cache-Control: public, max-age=31536000, immutable");
+    expect(headers).toContain("/fonts/marketing-fonts.*.css\n  Cache-Control: public, max-age=31536000, immutable");
     expect(headers).toContain("/fonts/marketing-fonts.css\n  Cache-Control: no-cache");
   });
 });

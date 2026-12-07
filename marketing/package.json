@@ -7,7 +7,7 @@
     "dev": "node scripts/generate-font-subsets.mjs && astro dev",
     "build": "node scripts/generate-font-subsets.mjs && astro build && node scripts/prepare-sites.mjs && bun scripts/check-site.mjs",
     "preview": "astro preview",
-    "typecheck": "astro check",
+    "typecheck": "node scripts/generate-font-subsets.mjs && astro check",
     "check:site": "bun scripts/check-site.mjs",
     "test": "bun test ./tests"
   },
