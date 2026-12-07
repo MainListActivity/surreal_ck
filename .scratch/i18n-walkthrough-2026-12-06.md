@@ -26,3 +26,16 @@
 - 只在测试工作区创建了空白工作簿、一条合成名册记录和一场合成会。首次开启表决时显示英文 `Could not open voting.`；随后启动媒体室并选定事项类型后成功开启 `QA-only Sample Resolution`，未确认第一次失败的原因。为合成参会人生成了测试通行证，只在隔离浏览器尝试，不发邮件；有效格式的访问码已填入，但人机验证未完成、提交按钮仍禁用，未验到实际入场、投票回执及有数据的归档。会议结束后已确认显示 `Ended`，本地通行证 CSV 已删除。
 - AI 英文问候已返回；只读表格查询走到路由，离开页面时结果尚未返回，不把该次计数结果记为通过。未试其他代理、复核模型法律建议或通过 AI 修改表格数据。
 - 没有付费工作区、发票或续费记录，未验证实际账单的地区币种、金额或续费日期；未开启任何 checkout 或创建付费订单。未发送邀请，也未触发成员新增请求，因此未验证服务器校验和成功后文案。未检查移动端/窄屏；不包含上一轮已单列的案件办理步骤。本轮未改代码、未提交、未开 PR。
+
+## 第三轮
+
+| 步骤 / 页面 | 位置 | 问题类型 | 原文 / 实际表现 | 严重程度 |
+|---|---|---|---|---|
+| 主持端／创建名册会议 | `Display name field` 字段选择器 | 中英混排（继承表字段） | 表单为英文，空白表默认字段名仍是「名称」，在会议选择器中沿用；不是选择器标签未译。 | **低** |
+| 主持端／会议列表 | 并排的会议卡片 | 英文溢出 | 在 1272 CSS 像素宽视口，长标题 `QA only – External Creditor Attendance and Voting Retest` 超出卡片边框并挤入相邻卡片区域；计划时间行也越界。 | **中** |
+| 访客端／链接核验 | 核验表单及页首 | 缺少语言入口 | 本轮先在同一未登录的 Chrome 配置中从产品登录页选 `English`，再打开外部链接，页面显示 `Jiji · Roster meeting`、`Access code`、`Verify and join`，但核验页本身无可见语言切换入口。本轮没有重新测无语言偏好时的默认语言。 | **中** |
+| 主持端／表决 | `Matter type` 和 `Live statutory tally → Voting threshold` | 法律术语不一致 | 事项显示 `Conciliation agreement`；第 97 条阈值的英文选项仍为 `Bankruptcy settlement / special resolution (headcount > 50% and unsecured claim value ≥ two-thirds, Art. 97)`。按产品决定 **D36**，和解协议统一译为 `Conciliation agreement`。本轮未改变阈值配置或作法律有效性验收。 | **中** |
+| 访客端／投票与网页回执 | 表决资格提示、提交按钮、回执 | 英文状态表述不清 | 提示 `you cannot vote on an undetermined claim unless the court sets a temporary amount`，但可点 `Cast vote`、选 `Approve` 并提交；网页只显示 `Vote recorded: Approve`，没有就近提示已留存但不计入有效票。主持端和导出均证实有效票数为 0；本项是文案区分问题，不是计票异常。 | **中** |
+| 访客端／个人回执 PDF | `Download personal receipt (PDF)` 打开的 PDF | 重要产物未译 | English 网页下载的 PDF 标题仍为「会议表决个人回执」，其他标签及资格说明也是中文，标题数据与所选项 `Approve` 为英文。与网页、主持端明细显示的回执号一致。 | **中** |
+| 主持端／会议及通行证；访客端／回执 | 计划时间、核验时间、投票截止与提交时间 | 时间分隔／时区不一致 | 主持端 `Scheduled time (Beijing time)2026-12-07 10:00:00`、`Deadline (Beijing time)2026-12-07 10:30:00`，访客回执 `Submitted (Beijing time)2026-12-07 09:46:10`，标签和值黏连；主持端通行证 `Verified 12/7/2026, 1:45:16 AM` 使用本机 UTC 时间却不标时区，而附近的会议时间用北京时间。对照归档时间，未发现北京时间换算错误。 | **低** |
+| 主持端／闭会归档 | `Meeting archive (three AI-ready tables)` 的三个表选择器 | 自动生成的表名未译 | 本轮在 English 下点 `Create and link archive tables`，三个新表显示为 `Untitled workbook / 《会议签到归档》`、`Untitled workbook / 《会议表决统计》`、`Untitled workbook / 《会议逐票明细》`。写入成功提示为英文。 | **中** |
