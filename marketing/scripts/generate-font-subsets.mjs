@@ -13,6 +13,7 @@ const marketingRoot = fileURLToPath(new URL("..", import.meta.url));
 const outputRoot = path.join(marketingRoot, "public", "fonts");
 const generatedRoot = path.join(outputRoot, "generated");
 const sourceRoot = path.join(marketingRoot, "src");
+const generatedSourceRoot = path.join(sourceRoot, "generated");
 
 const FONT_PACKAGES = [
   ["@fontsource/spectral", "500.css"],
@@ -164,11 +165,25 @@ export async function generateFontSubsets() {
   }
 
   await mkdir(outputRoot, { recursive: true });
-  await writeFile(path.join(outputRoot, "marketing-fonts.css"), `${cssBlocks.join("\n")}\n`, "utf8");
-  return { inputBytes, outputBytes, outputFiles, characters: sourceText.length, faces: faces.length };
+  const cssText = `${cssBlocks.join("\n")}\n`;
+  const cssHash = createHash("sha256").update(cssText).digest("hex").slice(0, 12);
+  const cssFileName = `marketing-fonts.${cssHash}.css`;
+  for (const entry of await readdir(outputRoot)) {
+    if (/^marketing-fonts\.[0-9a-f]{12}\.css$/u.test(entry)) await rm(path.join(outputRoot, entry), { force: true });
+  }
+  await writeFile(path.join(outputRoot, cssFileName), cssText, "utf8");
+  // 上一版的未指纹 URL 已在生产出现过；保留一个过渡副本，避免回退缓存或旧 HTML 立即 404。
+  await writeFile(path.join(outputRoot, "marketing-fonts.css"), cssText, "utf8");
+  await mkdir(generatedSourceRoot, { recursive: true });
+  await writeFile(
+    path.join(generatedSourceRoot, "font-manifest.ts"),
+    `export const marketingFontCssPath = "/fonts/${cssFileName}";\n`,
+    "utf8",
+  );
+  return { inputBytes, outputBytes, outputFiles, characters: sourceText.length, faces: faces.length, cssFileName };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const result = await generateFontSubsets();
-  console.log(`font subsets: ${result.outputFiles}/${result.faces} files, ${(result.inputBytes / 1024).toFixed(1)} KiB -> ${(result.outputBytes / 1024).toFixed(1)} KiB, ${result.characters} chars`);
+  console.log(`font subsets: ${result.outputFiles}/${result.faces} files, ${(result.inputBytes / 1024).toFixed(1)} KiB -> ${(result.outputBytes / 1024).toFixed(1)} KiB, ${result.characters} chars, css ${result.cssFileName}`);
 }
