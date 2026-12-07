@@ -32,7 +32,7 @@ import {
   type ProvisioningWorkspaceRecord,
 } from "./provisioning-saga";
 import { evaluateWorkspaceScopeGate } from "./scope-gate";
-import { WorkspaceProvisioningConflict } from "./provisioning-conflict";
+import { PROVISIONING_REPAIR_MESSAGE, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { runTrialDeliveryStage, trialStageQuery, TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { EntitlementBaseCandidate, EntitlementPlanRevision } from "../quota/entitlement-resolver";
@@ -424,9 +424,11 @@ function createSurrealControlPlane(
         );
 
       const resume = async (existing: Record<string, unknown> | null): ReturnType<ProvisioningControlPlane["reserveWorkspace"]> => {
-        if (!existing || existing.owner_subject !== input.ownerSubject || existing.provisioning_operation !== ownership.operation
+        if (!existing || existing.owner_subject !== input.ownerSubject
           || existing.status !== "provisioning" && existing.status !== "provisioning_error") return { kind: "slug-conflict" };
         const workspace = provisioningWorkspaceFromRow(existing, fallback);
+        if (existing.provisioning_operation == null) return { kind: "legacy-provisioning", dbName: workspace.dbName };
+        if (existing.provisioning_operation !== ownership.operation) return { kind: "slug-conflict" };
         const result = await runProvisioningTransaction(systemDb, `
           BEGIN TRANSACTION;
           ${TRIAL_FENCE}
@@ -1224,6 +1226,13 @@ async function tryCreateWorkspace({
   });
 
   if (sagaResult.kind === "slug-conflict") return { kind: "slug-conflict" };
+  if (sagaResult.kind === "legacy-provisioning") return {
+    kind: "provisioning_error",
+    code: WORKSPACE_PROVISIONING_REPAIR,
+    message: PROVISIONING_REPAIR_MESSAGE,
+    slug: input.slug,
+    dbName: sagaResult.dbName,
+  };
   if (sagaResult.kind === "db-name-conflict") return { kind: "db-name-conflict" };
   if (sagaResult.kind === "no-resource-source") {
     return {

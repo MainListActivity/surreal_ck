@@ -28,7 +28,7 @@ import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, typ
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
-import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE } from "../workspaces/provisioning-conflict";
 
 export class TestKitError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
@@ -66,6 +66,7 @@ type InviteRow = {
   status: string;
   errorCode: string | null;
   createdAtMs: number;
+  executionUntilMs: number;
   /** InviteService 新建 IdP 用户后立即落下的用户 id（= 本行建出的用户）。 */
   idpUserId: string | null;
   purged: boolean;
@@ -94,7 +95,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -104,6 +105,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     status: String(row.status),
     errorCode: typeof row.error_code === "string" ? row.error_code : null,
     createdAtMs: dateTimeTimestamp(row.created_at),
+    executionUntilMs: dateTimeTimestamp(row.execution_until),
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
     managed: row.test_kit_managed === true,
@@ -161,7 +163,9 @@ export class TestKitService {
     const db = this.systemDb();
     const found = await this.inviteRow(db, key);
     const existing = found ? this.own(actor, found) : null;
-    if (existing && (existing.status !== "failed" || existing.errorCode !== INVITE_PROVISIONING_CONFLICT || existing.purged)) {
+    const canResume = existing?.status === "failed" && (existing.errorCode === INVITE_PROVISIONING_CONFLICT || existing.errorCode === INVITE_PROVISIONING_REPAIR)
+      || existing?.status === "processing" && existing.managed && existing.executionUntilMs > 0 && existing.executionUntilMs <= this.now().getTime();
+    if (existing && (!canResume || existing.purged)) {
       return this.report(actor, db, existing);
     }
 
@@ -402,6 +406,9 @@ export class TestKitService {
   private async report(actor: TestKitActor, db: Queryable, row: InviteRow) {
     if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) {
       throw new TestKitError(INVITE_PROVISIONING_CONFLICT, "工作区开通遇到事务冲突，请使用原请求重试", true);
+    }
+    if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_REPAIR) {
+      throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
     }
     if (row.status === "failed" && row.managed) return this.reportManagedFailure(row);
     if (row.purged) throw new TestKitError("purged", "该邮箱的测试账号已清理，不能复用；换一个新别名");

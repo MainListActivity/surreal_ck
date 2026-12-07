@@ -2,6 +2,7 @@ import { isRetryableConflict, QueryError, StringRecordId, SurrealError } from "s
 import { aiAllowancePlanPrefix, aiAllowanceConsumptionReason, AI_ALLOWANCE_CONSUMABLE_SQL,
   emptyAiAllowanceBalance, addAiAllowanceBalance } from "@surreal-ck/shared";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { stableSha256 } from "../quota/canonical";
 
 /**
  * LCA05 工作区共享 AI 额度账本服务。
@@ -546,22 +547,34 @@ export class AiAllowanceService {
     effectiveFrom: Date;
     expiresAt: Date;
     source?: string;
+    idempotent?: boolean;
+    signal?: AbortSignal;
     operatorSubject: string;
   }): Promise<{ bucket: unknown }> {
     if (!Number.isInteger(input.amount) || input.amount <= 0) {
       throw new AiAllowanceError("ai-allowance-unavailable", "grant amount must be a positive integer");
     }
     const session = await this.deps.workspaceSession(input.db);
-    const result = await retryAtomicConflict(async () => await session.query(
+    const key = new StringRecordId(`ai_allowance_bucket:grant_${input.idempotent
+      ? stableSha256(JSON.stringify([input.source, input.periodKey])) : crypto.randomUUID().replaceAll("-", "")}`);
+    const result = await retryAtomicConflict(async () => {
+      input.signal?.throwIfAborted();
+      const query = session.query(
       `BEGIN;
-       LET $b = (CREATE ONLY ai_allowance_bucket CONTENT {
-         kind: $kind, label: $label, source: $source, period_key: $period,
-         total: $amt, available: $amt, reserved: 0, settled: 0,
-         effective_from: $eff, expires_at: $exp
-       });
-       CREATE ai_ledger_entry CONTENT {
-         kind: "grant", bucket: $b.id, amount: $amt,
-         note: $note, resulting_available: $b.available
+       LET $existing = IF $idempotent {
+         (SELECT * FROM ai_allowance_bucket WHERE source = $source AND period_key = $period LIMIT 1)[0]
+       } ELSE { NONE };
+       LET $b = IF $existing != NONE { $existing } ELSE {
+         LET $bucket = (CREATE ONLY $key CONTENT {
+           kind: $kind, label: $label, source: $source, period_key: $period,
+           total: $amt, available: $amt, reserved: 0, settled: 0,
+           effective_from: $eff, expires_at: $exp
+         });
+         CREATE ai_ledger_entry CONTENT {
+           kind: "grant", bucket: $bucket.id, amount: $amt,
+           note: $note, resulting_available: $bucket.available
+         };
+         $bucket
        };
        COMMIT;
        RETURN $b;`,
@@ -574,8 +587,13 @@ export class AiAllowanceService {
         eff: input.effectiveFrom,
         exp: input.expiresAt,
         note: `${input.kind} grant by ${input.operatorSubject}`,
+        key,
+        idempotent: input.idempotent ?? false,
       },
-    )).catch(toAllowanceError);
+      );
+      return input.signal && "signal" in query && typeof query.signal === "function"
+        ? await query.signal(input.signal) : await query;
+    }).catch(toAllowanceError);
     const bucket = first<{ id: unknown }>(Array.isArray(result) ? result[result.length - 1] : result);
     return { bucket: bucket?.id };
   }

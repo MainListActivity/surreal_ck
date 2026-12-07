@@ -52,6 +52,7 @@ class MemStore implements InviteAuditStore {
       createdAt: new Date().toISOString(),
       completedAt: null,
       processingSince: new Date().toISOString(),
+      executionUntil: insert.execution.deadline.toISOString(),
       activationUrlPending: false,
       resentAt: null,
       resentBy: null,
@@ -86,13 +87,13 @@ class MemStore implements InviteAuditStore {
 
   async markProcessing(recordId: string, staleBefore: Date) {
     this.markProcessingCalls += 1;
-    if (this.markProcessingResult !== null) return this.markProcessingResult;
+    if (this.markProcessingResult !== null) return this.markProcessingResult ? {} : null;
     const row = [...this.rows.values()].find((r) => r.id === recordId);
-    if (!row || row.status !== "processing") return false;
+    if (!row || row.status !== "processing") return null;
     const startedAt = row.processingSince ?? row.createdAt;
-    if (startedAt && Date.parse(startedAt) >= staleBefore.getTime()) return false;
+    if (startedAt && Date.parse(startedAt) >= staleBefore.getTime()) return null;
     this.rows.set(row.idempotencyKey, { ...row, processingSince: new Date().toISOString() });
-    return true;
+    return {};
   }
 
   async saveActivationUrl(recordId: string, activationUrl: string) {
@@ -398,14 +399,18 @@ describe("G2 InviteService", () => {
       if (init?.method !== "POST") {
         return Response.json({ tenants: [{ id: "t-1", slug: "ck" }] });
       }
-      expect(init.signal).toBeUndefined();
+      expect(init.signal?.aborted).toBe(false);
       started.resolve();
       return reply.promise;
     }) as typeof fetch);
-    const { service } = makeService({ idp, syncWindowMs: 1 });
+    const { service, store } = makeService({ idp, syncWindowMs: 1 });
     const pending = service.provision(ACTOR, input());
     await started.promise;
     expect(await pending).toMatchObject({ status: "processing", delivery: { activationUrl: null } });
+    const row = store.rows.get(input().idempotencyKey)!;
+    store.rows.set(row.idempotencyKey, { ...row, processingSince: new Date(Date.now() - 241_000).toISOString() });
+    expect(await service.provision(ACTOR, input())).toMatchObject({ status: "processing", replayed: true });
+    expect(store.markProcessingCalls).toBe(0);
     const activationUrl = "https://idp.example.test/activate?token=fixture";
     reply.resolve(Response.json({
       user: { id: "user-1", email: input().email, status: "provisioned" },

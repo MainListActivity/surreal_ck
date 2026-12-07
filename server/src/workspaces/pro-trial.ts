@@ -2,7 +2,7 @@ import { HttpError } from "../http-error";
 import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
-import { WORKSPACE_PROVISIONING_CONFLICT, WorkspaceProvisioningConflict } from "./provisioning-conflict";
+import { WORKSPACE_PROVISIONING_CONFLICT, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
 import { ProvisioningBudget } from "./provisioning-budget";
 
 export type TrialOffer = {
@@ -107,6 +107,9 @@ export class ProTrialService {
         } },
       });
       if (result.kind === "slug-conflict") throw new HttpError(409, "trial-delivery-slug-conflict", "试用交付时发现工作区短名已被使用");
+      if (result.kind === "provisioning_error" && result.code === WORKSPACE_PROVISIONING_REPAIR) {
+        throw new HttpError(409, result.code, result.message);
+      }
       if (result.kind === "provisioning_error" || result.kind === "no-resource-source") {
         throw new HttpError(503, result.code, "试用尚未完成交付，请使用原请求重试");
       }

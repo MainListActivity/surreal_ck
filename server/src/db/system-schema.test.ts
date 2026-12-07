@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -92,13 +92,17 @@ describe("system schema seed", () => {
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
     const db = new FakeSystemSchemaClient();
     db.currentVersion = 3;
+    const versions = (await readdir(new URL("../../../shared/sql/system/", import.meta.url)))
+      .filter(name => /^\d{3}-.+\.surql$/.test(name))
+      .sort()
+      .map(name => Number(name.slice(0, 3)));
 
     const firstRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 68,
-      appliedVersions: Array.from({ length: 65 }, (_, index) => index + 4),
+      toVersion: 70,
+      appliedVersions: versions.filter(version => version > 3),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -150,13 +154,25 @@ describe("system schema seed", () => {
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 68,
-      toVersion: 68,
+      fromVersion: 70,
+      toVersion: 70,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([
       "DEFINE DATABASE IF NOT EXISTS _system;",
       "SELECT version FROM _system_schema_version:current;",
     ]);
+  });
+
+  test("rejects a migration gap before writing anything", async () => {
+    const migrationsDir = await createMigrations({
+      "001-init.surql": "-- first migration",
+      "003-third.surql": "-- third migration",
+    });
+    const db = new FakeSystemSchemaClient();
+    db.currentVersion = 1;
+    await expect(ensureSystemSchema(db, { migrationsDir, namespace: "main" }))
+      .rejects.toThrow("expected version 2 before 003-third.surql");
+    expect(db.queryCalls).toEqual([]);
   });
 });

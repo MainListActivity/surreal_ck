@@ -79,6 +79,7 @@ export type ProvisioningControlPlane = {
         resumed: boolean;
       }
     | { kind: "slug-conflict" }
+    | { kind: "legacy-provisioning"; dbName: string }
     | { kind: "db-name-conflict" }
   >;
   loadPlan(planKey: string, revisionId?: string): Promise<ProvisioningPlanLookup | null>;
@@ -154,6 +155,7 @@ export type ProvisioningSagaResult =
       correlationId: string;
     }
   | { kind: "slug-conflict" }
+  | { kind: "legacy-provisioning"; dbName: string }
   | { kind: "db-name-conflict" }
   | {
       kind: "no-resource-source";

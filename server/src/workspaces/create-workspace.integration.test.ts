@@ -169,6 +169,31 @@ describe("workspace provisioning against local SurrealDB", () => {
     await expect(pending).resolves.toMatchObject({ kind: "created" });
   });
 
+  localTest("旧版未完成预留返回待修复，不认领也不删除原库；隔离短名后原操作可重投", async () => {
+    const system = await getDbSession("_system");
+    const input = manual("legacy-repair");
+    const dbName = "ws_legacy_repair";
+    await system.query(`DEFINE DATABASE ${dbName};
+      CREATE workspace:legacy_repair CONTENT { db_name: $dbName, slug: $slug, name: $slug,
+        owner_subject: $subject, status: "provisioning_error", provisioning_stage: "reserved",
+        quota_migration_state: "not_started" };`, { dbName, slug: input.slug, subject: input.subject });
+    const creator = createWorkspaceCreator({ ...creatorOptions, generateId: () => "legacy_replacement" });
+    await expect(creator.createWorkspace(input)).resolves.toMatchObject({
+      kind: "provisioning_error", dbName, code: "workspace-provisioning-repair-required",
+    });
+    await expect(creator.createWorkspace({ ...input, subject: "different" })).resolves.toEqual({ kind: "slug-conflict" });
+    expect(await system.query("SELECT status, provisioning_operation FROM workspace:legacy_repair;"))
+      .toEqual([[{ status: "provisioning_error" }]]);
+    await system.query(`UPDATE workspace:legacy_repair SET slug = "quarantine-legacy-repair"
+      WHERE status INSIDE ["provisioning", "provisioning_error"] AND provisioning_operation = NONE
+      AND slug = $slug AND db_name = $dbName;`, { slug: input.slug, dbName });
+    await expect(creator.createWorkspace(input)).resolves.toMatchObject({ kind: "created", dbName: "ws_legacy_replacement" });
+    const [catalog] = await system.query<[{ databases: Record<string, unknown> }]>("INFO FOR NS;");
+    expect(catalog.databases).toHaveProperty(dbName);
+    expect(await system.query("SELECT slug, status, provisioning_operation FROM workspace:legacy_repair;"))
+      .toEqual([[{ slug: "quarantine-legacy-repair", status: "provisioning_error" }]]);
+  });
+
   localTest("旧执行在新代次激活后继续时不能更新阶段", async () => {
     const system = await getDbSession("_system");
     const input = manual("stale-after-activation");

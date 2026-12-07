@@ -6,12 +6,12 @@ import type { ProductEntitlementService } from "../product-entitlement/service";
 import type { AiAllowanceService } from "../ai-allowance/service";
 import type { EnsureUserResult, HttpIdpAdminClient, IdpAdminClientSource } from "./idp-admin-client";
 import { IdpAdminError } from "./idp-admin-client";
-import type { InviteAuditStore, InviteAuditRow, InviteOutcome } from "./invite-store";
+import type { InviteAuditStore, InviteAuditRow, InviteExecution, InviteOutcome } from "./invite-store";
 import { runningTestKitProvisions, TEST_KIT_KEY_PREFIX, testKitInviteKey } from "../test-kit/provision-state";
-import { INVITE_PROVISIONING_CONFLICT, WorkspaceProvisioningConflict } from "../workspaces/provisioning-conflict";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE, WorkspaceProvisioningConflict } from "../workspaces/provisioning-conflict";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "../workspaces/pro-trial-delivery-stage";
-import { ProvisioningBudget } from "../workspaces/provisioning-budget";
+import { PROVISIONING_BUDGET_MS, ProvisioningBudget } from "../workspaces/provisioning-budget";
 
 export class InviteError extends Error {
   constructor(
@@ -87,8 +87,7 @@ type InviteDeps = Readonly<{
    */
   syncWindowMs?: number;
   /**
-   * processing 僵死阈值：行在该阈值前仍未完结视为上轮执行已断，允许同参重发续跑
-   * （execute 各步幂等）。默认 240s（= 同步窗 + 上游最坏耗时的余量）。
+   * 升级前无执行租约的 processing 记录使用此阈值；新记录使用共享开通截止时间。
    */
   staleProcessingMs?: number;
 }>;
@@ -131,7 +130,8 @@ function replayResult(row: InviteAuditRow): InviteResult {
         ? "重放返回既有结果；激活链接已收取或本未签发"
         : row.errorCode === INVITE_PROVISIONING_CONFLICT
           ? "开通遇到事务冲突，请使用原请求重试"
-          : "重放返回既有失败结果；换用新幂等键可重试";
+          : row.errorCode === INVITE_PROVISIONING_REPAIR ? PROVISIONING_REPAIR_MESSAGE
+            : "重放返回既有失败结果；换用新幂等键可重试";
   return {
     idempotencyKey: row.idempotencyKey,
     status: row.status,
@@ -157,7 +157,7 @@ export class InviteService {
 
   constructor(private readonly deps: InviteDeps) {
     this.syncWindowMs = deps.syncWindowMs ?? 60_000;
-    this.staleProcessingMs = deps.staleProcessingMs ?? 240_000;
+    this.staleProcessingMs = deps.staleProcessingMs ?? PROVISIONING_BUDGET_MS;
   }
 
   async provision(actor: InviteActor, input: CreateOpsInvitation, options?: { testKit: true }): Promise<InviteResult> {
@@ -179,9 +179,12 @@ export class InviteService {
     const recordId = recordIdFor(input.idempotencyKey);
     const workspaceName = input.workspaceName ?? input.displayName;
     const cancellationToken = options?.testKit ? crypto.randomUUID() : undefined;
+    const budget = new ProvisioningBudget();
+    const execution = { id: crypto.randomUUID(), deadline: new Date(Date.now() + budget.remaining()) };
 
-    const claim = await this.deps.store.claim({
+    const claim = await budget.run(() => this.deps.store.claim({
       recordId,
+      execution,
       idempotencyKey: input.idempotencyKey,
       operatorSubject: actor.subject,
       authorizedCapability: "subscription.manage",
@@ -193,37 +196,43 @@ export class InviteService {
       reason: input.reason,
       requestDigest: digest,
       testKitCancellationToken: cancellationToken,
-    });
+    }));
     if (claim.kind === "existing") {
       const row = claim.row;
       if (options?.testKit && row.operatorSubject !== actor.subject) {
         throw new InviteError("not_owned", "该邮箱已被其他 agent 用于开通测试账号");
       }
-      if (options?.testKit && row.status !== "failed") return replayResult(row);
+      if (options?.testKit && (row.status === "completed" || (row.status === "processing" && !row.executionUntil))) return replayResult(row);
       if (row.requestDigest !== digest) {
-        if (options?.testKit && row.errorCode !== INVITE_PROVISIONING_CONFLICT) return replayResult(row);
+        if (options?.testKit && row.status === "failed" && row.errorCode !== INVITE_PROVISIONING_CONFLICT && row.errorCode !== INVITE_PROVISIONING_REPAIR) return replayResult(row);
         throw new InviteError("invite-conflict", "幂等键已用于其他请求");
       }
-      if (row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) {
-        const resumed = await this.deps.store.resumeConflict(row.id, actor.subject);
-        if (!resumed) return replayResult(await this.deps.store.byKey(input.idempotencyKey) ?? row);
-        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, resumed.cancellationToken, resumed.userId);
+      if (row.status === "failed" && (row.errorCode === INVITE_PROVISIONING_CONFLICT
+        || row.errorCode === INVITE_PROVISIONING_REPAIR)) {
+        const resumed = await budget.run(() => this.deps.store.resumeConflict(row.id, actor.subject, execution));
+        if (!resumed) {
+          const current = await this.deps.store.byKey(input.idempotencyKey) ?? row;
+          if (current.errorCode === INVITE_PROVISIONING_REPAIR) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+          return replayResult(current);
+        }
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId);
       }
       if (row.status === "processing") {
         const startedAt = row.processingSince ?? row.createdAt;
         const staleBefore = new Date(Date.now() - this.staleProcessingMs);
-        const stale = !startedAt || Date.parse(startedAt) < staleBefore.getTime();
+        const stale = row.executionUntil ? Date.parse(row.executionUntil) <= Date.now()
+          : !startedAt || Date.parse(startedAt) < staleBefore.getTime();
         // 仍在执行：直接回 processing 供轮询（旧契约的 invite-in-progress 409 改为可轮询 200）。
-        if (!stale || options?.testKit) return replayResult(row);
+        if (!stale) return replayResult(row);
         // 僵死行（上轮请求被断连杀死）：CAS 抢续跑权，失败者只读不回写。
-        const resumed = await this.deps.store.markProcessing(row.id, staleBefore);
+        const resumed = await budget.run(() => this.deps.store.markProcessing(row.id, staleBefore, execution));
         if (!resumed) return replayResult(row);
-        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true);
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId);
       }
       return replayResult(row);
     }
 
-    return this.runWithWindow(actor, input, recordId, workspaceName, expiresAt, idp, false, cancellationToken);
+    return this.runWithWindow(actor, input, recordId, workspaceName, expiresAt, idp, false, budget, execution, cancellationToken);
   }
 
   /**
@@ -239,11 +248,13 @@ export class InviteService {
     expiresAtMs: number,
     idp: HttpIdpAdminClient,
     replayed: boolean,
+    budget: ProvisioningBudget,
+    execution: InviteExecution,
     cancellationToken?: string,
     resumedUserId?: string,
   ): Promise<InviteResult> {
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
-    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, cancellationToken, resumedUserId)
+    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
         const retryable = error instanceof WorkspaceProvisioningConflict || error instanceof AtomicConflictTimeout
           || (error instanceof TrialDeliveryStageError && error.outcome === "timeout");
@@ -252,12 +263,10 @@ export class InviteService {
           : error instanceof IdpAdminError ? error.code
             : "invite-internal-error";
         const message = error instanceof Error ? error.message : String(error);
-        const persisted = this.deps.store.fail(recordId, code, message);
-        if (code === INVITE_PROVISIONING_CONFLICT) await persisted;
-        else {
-          await persisted.catch(() => undefined);
-          if (cancellationToken) return TIMED;
+        if (!(error instanceof AtomicConflictTimeout) && !(error instanceof TrialDeliveryStageError && error.outcome === "timeout")) {
+          await budget.run(signal => this.deps.store.fail(recordId, code, message, execution, signal)).catch(() => undefined);
         }
+        if (cancellationToken && !retryable && code !== INVITE_PROVISIONING_REPAIR) return TIMED;
         throw retryable || error instanceof InviteError || error instanceof IdpAdminError
           ? new InviteError(code, message)
           : error;
@@ -300,12 +309,14 @@ export class InviteService {
     workspaceName: string,
     expiresAtMs: number,
     idp: HttpIdpAdminClient,
+    budget: ProvisioningBudget,
+    execution: InviteExecution,
     cancellationToken?: string,
     resumedUserId?: string,
   ): Promise<InviteResult> {
-    const budget = new ProvisioningBudget();
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
-    const ensured: EnsureUserResult = await budget.run(() => idp.ensureUser({
+    const ensured: EnsureUserResult = await budget.run(signal => idp.ensureUser({
+      signal,
       email: input.email,
       displayName: input.displayName,
       ...(cancellationToken ? { cancellationToken } : {}),
@@ -319,9 +330,9 @@ export class InviteService {
     // 执行中断/失败后可凭行找回「本行建出的用户」做清理归因（测试物料自助收养用）。
     let activationUrl = ensured.activationUrl;
     if (cancellationToken && ensured.created) {
-      await budget.run(() => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, user.id));
+      await budget.run(signal => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, user.id, execution, signal));
     } else if (activationUrl) {
-      await budget.run(() => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, ensured.created ? user.id : undefined).catch(() => undefined));
+      await budget.run(signal => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, ensured.created ? user.id : undefined, execution, signal).catch(() => undefined));
     } else {
       // 续跑/复用：IdP 不重复签发，读回上环已签发暂存的链接。
       activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId).catch(() => null));
@@ -386,7 +397,7 @@ export class InviteService {
     const existingBucket = balance.buckets.find((b) => b.period_key === periodKey);
     let bucketId: string | null = existingBucket ? String(existingBucket.id) : null;
     if (!existingBucket) {
-      const granted = await budget.run(() => this.deps.allowance.grant({
+      const granted = await budget.run(signal => this.deps.allowance.grant({
         db: workspaceDb,
         kind: "compensation",
         amount: input.aiAllowance.amount,
@@ -395,6 +406,8 @@ export class InviteService {
         effectiveFrom: new Date(),
         expiresAt: new Date(expiresAtMs),
         source: "ops-invite",
+        idempotent: true,
+        signal,
         operatorSubject: actor.subject,
       }));
       bucketId = granted.bucket ? String(granted.bucket) : null;
@@ -418,7 +431,7 @@ export class InviteService {
       deliveryChannel: activationUrl ? "activation_url" : "none",
       activationUrlIssued: activationUrl !== null,
     };
-    await budget.run(() => this.deps.store.complete(recordId, outcome));
+    await budget.run(signal => this.deps.store.complete(recordId, outcome, execution, signal));
 
     return {
       idempotencyKey: input.idempotencyKey,

@@ -294,6 +294,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const key = `test-kit:${stableSha256(email).slice(0, 32)}`;
     const store = new SurrealInviteAuditStore(async () => queryClient() as never);
     await store.claim({
+      execution: { id: crypto.randomUUID(), deadline: new Date(Date.now() - 1000) },
       recordId: `ops_invitation:${stableSha256(key).slice(0, 40)}`,
       idempotencyKey: key, operatorSubject: AGENT.subject, authorizedCapability: "subscription.manage",
       email, displayName: "Interrupted", workspaceSlug: "interrupted", workspaceName: "Interrupted",

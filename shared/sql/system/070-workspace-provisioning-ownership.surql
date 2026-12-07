@@ -4,6 +4,8 @@ DEFINE FIELD IF NOT EXISTS provisioning_lease_until ON workspace TYPE option<dat
 DEFINE FIELD IF NOT EXISTS provisioning_database_id ON workspace TYPE option<int>;
 DEFINE FIELD IF NOT EXISTS provisioning_database_marker ON workspace TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS provisioning_compensation ON workspace TYPE option<record<workspace_provisioning_compensation>>;
+DEFINE FIELD IF NOT EXISTS execution ON ops_invitation TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS execution_until ON ops_invitation TYPE option<datetime>;
 
 DEFINE TABLE IF NOT EXISTS workspace_provisioning_compensation SCHEMAFULL PERMISSIONS NONE;
 DEFINE FIELD IF NOT EXISTS workspace ON workspace_provisioning_compensation TYPE record<workspace>;

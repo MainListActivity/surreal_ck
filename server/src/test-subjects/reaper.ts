@@ -6,7 +6,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
-import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -71,7 +71,6 @@ interface ExpiredWorkspaceRow {
   owner_subject: string;
   test_origin: string | null;
   status?: string;
-  provisioning_operation?: string;
 }
 
 function firstArray(result: unknown): Record<string, unknown>[] {
@@ -131,11 +130,11 @@ export async function purgeTestWorkspace(
     .map((row) => String(row.subject ?? row.email ?? ""));
 
   const [workspace] = firstArray(await deps.systemDb.query(
-    `SELECT id, slug, db_name, owner_subject, test_origin, status, provisioning_operation FROM workspace WHERE id = $wid;`,
+    `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace WHERE id = $wid;`,
     { wid },
   )) as unknown as ExpiredWorkspaceRow[];
   if (workspace === undefined) return "purged";
-  if (workspace.provisioning_operation && (workspace.status === "provisioning" || workspace.status === "provisioning_error")) {
+  if (workspace.status === "provisioning" || workspace.status === "provisioning_error") {
     return "skipped";
   }
 
@@ -302,8 +301,9 @@ async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key
   const db: Queryable = { query: (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params)) };
   const [row] = firstArray(await db.query(
     `SELECT id, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token
-     FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed" LIMIT 1;`,
-    { key },
+     FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed"
+       AND (error_code = NONE OR error_code != $repair) LIMIT 1;`,
+    { key, repair: INVITE_PROVISIONING_REPAIR },
   ));
   if (!row) return false;
   if (row.test_kit_purged_at) return true;
@@ -354,9 +354,9 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
   const pending = firstArray(await query(
     `SELECT id, idempotency_key, status, error_code FROM ops_invitation
      WHERE test_kit_managed = true AND test_kit_purged_at = NONE
-       AND ((status = "failed" AND (error_code = NONE OR error_code != $conflict OR completed_at < $stale))
-         OR (status = "processing" AND processing_since < $stale));`,
-    { stale, conflict: INVITE_PROVISIONING_CONFLICT },
+       AND ((status = "failed" AND (error_code = NONE OR (error_code != $repair AND (error_code != $conflict OR completed_at < $stale))))
+         OR (status = "processing" AND processing_since < $stale AND (execution_until = NONE OR execution_until <= time::now())));`,
+    { stale, conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR },
   ));
   for (const row of pending) {
     try {
@@ -367,7 +367,8 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
         const updated = firstArray(await query(
           `UPDATE $id SET status = "failed", completed_at = time::now(),
             error_code = "invite-interrupted", activation_url = NONE
-           WHERE status = "processing" AND processing_since < $stale;`,
+           WHERE status = "processing" AND processing_since < $stale
+             AND (execution_until = NONE OR execution_until <= time::now());`,
           { id: new StringRecordId(String(row.id)), stale },
         ));
         if (!updated.length) continue;

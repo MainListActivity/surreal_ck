@@ -123,11 +123,8 @@ describe("_system native quota control-plane schema", () => {
       // 067：已付款的待认领来源按订阅或交易登记公司提醒。
       67,
       // 068：D37 正式试用修订 pro_trial_r2 切换至 trial_v3。
-      68,
+      68, 69, 70,
     ];
-    // 069 由 #496 占用；#522 单独检查时尚无该文件，发布前须先合入 #496。
-    if (entries.includes("069-product-display-names.surql")) expected.push(69);
-    expected.push(70);
     expect(versions).toEqual(expected);
   });
 
