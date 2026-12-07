@@ -114,6 +114,19 @@ async function readWorkspaceRemoval(db: MigrationClient, workspace: unknown, dbN
   return Object.hasOwn(databases, dbName) ? undefined : "workspace database no longer exists";
 }
 
+async function replayResourceLibraryMigration(
+  db: MigrationClient,
+  script: WorkspaceTemplateScript,
+  workspaceVersion: number,
+): Promise<void> {
+  const sql = await materializeWorkspaceMigrationSql(db, script);
+  const guarded = workspaceVersion >= WORKSPACE_WRITE_STATE_MIGRATION_VERSION
+    ? sql.replace(/^(\s*FOR (?:create|update|delete)(?:, (?:create|update|delete))* WHERE )(.+?)([,;])$/gm,
+        "$1fn::workspace_writes_allowed() AND ($2)$3")
+    : sql;
+  await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
+}
+
 async function repairResourceLibrarySchemaDrift(
   db: MigrationClient,
   scripts: readonly WorkspaceTemplateScript[],
@@ -135,7 +148,7 @@ async function repairResourceLibrarySchemaDrift(
     if (!resourceLibrary) {
       throw new Error("resource library repair migration is unavailable");
     }
-    await db.query(await materializeWorkspaceMigrationSql(db, resourceLibrary));
+    await replayResourceLibraryMigration(db, resourceLibrary, currentVersion);
     return true;
   }
 }
@@ -165,12 +178,7 @@ async function repairResourceLibraryIdentity(
   if (!identityRepair) {
     throw new Error("resource library identity repair migration is unavailable");
   }
-  const sql = await materializeWorkspaceMigrationSql(db, identityRepair);
-  const guarded = effectiveVersion >= WORKSPACE_WRITE_STATE_MIGRATION_VERSION
-    ? sql.replace(/^(\s*FOR (?:create|update|delete)(?:, (?:create|update|delete))* WHERE )(.+?)([,;])$/gm,
-        "$1fn::workspace_writes_allowed() AND ($2)$3")
-    : sql;
-  await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
+  await replayResourceLibraryMigration(db, identityRepair, effectiveVersion);
   return true;
 }
 

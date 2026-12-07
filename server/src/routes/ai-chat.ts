@@ -369,7 +369,15 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     await assertResearchAiEnabled(user);
     // 内存 registry 只负责 stream；运行归属和并发窗口由当前 workspace 的持久化记录决定。
     const session = await signIn(user.rawToken);
+    const assertWritable = async () => { await assertChatWritable(user); };
     let release: (() => Promise<void>) | undefined;
+    const releaseWindow = async () => {
+      await release?.().catch((error: unknown) => {
+        console.warn("[ai-chat] resume window release failed", {
+          runId, message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
     let fenceClaim: { claimed: boolean; prevStatus?: string } | undefined;
     let suspendKeyForClaim: string | undefined;
     try {
@@ -394,7 +402,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           runStatus: runState?.status,
         });
       }
-      release = await claimResumeWindow(session, runId);
+      release = await claimResumeWindow(session, runId, assertWritable);
       const resumeDb = workspaceDb(user);
       if (deps.allowance?.resume && resumeDb) {
         try {
@@ -405,14 +413,17 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       const hooks = delivered ? deliveryHooks(session, runId, user, resumeDb) : undefined;
       const finish = hooks?.onTerminal ?? (deps.allowance && resumeDb ? meteredTerminalHandler(resumeDb, runId) : undefined);
       const onTerminal = async (outcome: RunTerminalOutcome) => {
-        await finish?.(outcome);
-        await release?.();
+        try {
+          await finish?.(outcome);
+        } finally {
+          await releaseWindow();
+        }
       };
       const { streamToken } = delivered ? registerRun(runId, user) : deps.registry.register({ runId, ownerSubject: user.subject });
       const internalScope = deps.internalAiGate && resumeDb
         ? await deps.internalAiGate.bind(user.subject, resumeDb, runId) : undefined;
       await (deps.internalAiGate?.inRun.bind(deps.internalAiGate) ?? ((_scope, work) => work()))(internalScope, () => deps.service.resumeChat({ runId, decision, surrealSession: session, ownerSubject: user.subject,
-        assertWritable: async () => { await assertChatWritable(user); },
+        assertWritable,
         openContentSession: deps.createContentResearchSession ? () => deps.createContentResearchSession!(user) : undefined,
         onResult: hooks?.onResult, onTerminal }));
       return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken };
@@ -427,7 +438,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           prevStatus: fenceClaim.prevStatus,
         }).catch(() => undefined);
       }
-      await release?.();
+      await releaseWindow();
       await closeCallerSessionQuietly(session);
       throw error;
     }

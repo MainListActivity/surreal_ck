@@ -619,6 +619,41 @@ describe("POST /api/chat", () => {
       expect(retry.status).toBe(200);
       expect(fs.fence.status).toBe("resumed");
     });
+
+    test.each([false, true])("管理员续跑终态独立结算，仅在可写时释放恢复窗口（失效=%s）", async (lapse) => {
+      let lapsed = false;
+      let terminal: Parameters<AiChatService["resumeChat"]>[0]["onTerminal"];
+      const finishCalls: Parameters<AiAllowanceGate["finishByRun"]>[0][] = [];
+      const queries: string[] = [];
+      const base = makeFenceSession().session;
+      const session = {
+        query(sql: string, params?: Record<string, unknown>) {
+          queries.push(sql);
+          return base.query(sql, params);
+        },
+      } as unknown as Surreal;
+      const app = makeApp({
+        sessionFactory: async () => session,
+        service: stubService({ async resumeChat(input) { terminal = input.onTerminal; } }),
+        assertWorkspaceWritable: async () => {
+          if (lapsed) throw new Error("workspace-read-only");
+        },
+        allowance: {
+          reserve: async () => ({ metered: true }),
+          finishByRun: async (input) => { finishCalls.push(input); },
+        },
+      });
+      const response = await post(app, "/api/chat/runs/run-1/resume", {
+        runId: "run-1", decision: { kind: "write-rejected" }, suspendKey: "execute-one#0",
+      });
+      expect(response.status).toBe(200);
+      expect(queries.some(sql => sql.includes("SET resume_fence"))).toBe(true);
+      expect(terminal).toBeDefined();
+      lapsed = lapse;
+      await terminal?.("failed");
+      expect(finishCalls).toEqual([{ db: "ws_demo", runId: "run-1", outcome: "failure" }]);
+      expect(queries.some(sql => sql.includes("UNSET resume_fence"))).toBe(!lapse);
+    });
   });
 });
 
