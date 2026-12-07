@@ -19,6 +19,8 @@ import { QuotaApiError } from "./client";
 describe("quota UI presentation", () => {
   test("读取运营维护的英文显示名并逐项回退，中文仍用原名", () => {
     const product = {
+      effectiveFrom: "2026-12-06T00:00:00.000Z",
+      effectiveUntil: "2027-01-06T00:00:00.000Z",
       baseSource: { planName: "试用验收夹具", planNameEn: "Trial acceptance fixture" },
       content: {
         projectionStatus: "delivered",
@@ -31,7 +33,9 @@ describe("quota UI presentation", () => {
       resource: { status: "unknown", syncState: null },
     } satisfies Parameters<typeof productEntitlementPresentation>[0];
     expect(productEntitlementPresentation(product, "en")).toMatchObject({
-      summary: "Trial acceptance fixture · Open synthetic collection, 客户配置名称", projection: "Delivered",
+      summary: "Trial acceptance fixture · Open synthetic collection, 客户配置名称",
+      projection: "Delivered",
+      contentDetail: "Delivered · Starts 2026-12-06 · Ends 2027-01-06",
     });
     expect(productEntitlementPresentation(product, "zh").summary).toBe("试用验收夹具 · 开放合成集、客户配置名称");
   });
