@@ -36,6 +36,7 @@ Status: 草稿（2026-12-04）。沙箱阶段完成后逐项打勾；任何一�
 - [ ] 正式通知目标同一地址，同样 21 个事件；新 secret
 - [ ] 同一次发布内替换三个值并把 `PADDLE_ENVIRONMENT` 改为 `production`（启动检查保证不会混用沙箱 key 与正式环境）
 - [ ] 正式目录 dry-run → `--apply`，核对价格与 PRICING.md 逐项一致（含税口径：美国 / 欧盟不含税、中国含税）
+- [ ] 按[只读就绪检查手册](../../docs/runbooks/paddle-readiness.md)运行正式环境检查；解决所有自动检查缺口，并登记 Paddle 写权限与 Web access token 的人工确认结果，再切换收款。
 - [ ] 营销站结账入口切正式 token；结账前展示条款版本并勾选同意
 - [ ] 核对公司系统 `ops_alert` 出口、正式目录及 `subscription.created` / `transaction.completed` 投递后，经老板批准把 `ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION` 设为 `on`。纳入正式结账验收，并按[运营手册](../../docs/runbooks/production-release.md#paddle-托管工作区正式开通)抽查 24 小时上限和复核队列。
 - [ ] 第一笔正式交易：老板本人用真卡购买最低价商品并全额退款，确认 webhook、退款事件与对账
