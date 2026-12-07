@@ -56,6 +56,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     private readonly getSession?: SessionFactory,
     private readonly namespace = env.SURREAL_NS,
     private readonly callerOwnsTransaction = false,
+    private readonly fencedWrite?: (db: Queryable, sql: string, params: Record<string, unknown>) => Promise<unknown>,
   ) {}
 
   private async db(): Promise<Queryable> {
@@ -63,6 +64,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
   }
 
   private async atomicWrite(sql: string, params: Record<string, unknown>): Promise<unknown> {
+    if (this.fencedWrite) return this.fencedWrite(await this.db(), sql, params);
     if (this.getSession) {
       const db = await this.db();
       if (this.callerOwnsTransaction) return db.query(sql, params);

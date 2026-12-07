@@ -97,6 +97,18 @@ describe("G2 ops 邀请路由", () => {
     }
   });
 
+  test("工作区开通事务冲突 → 可重试 409", async () => {
+    const code = "invite-provisioning-workspace-provisioning-conflict";
+    const { app } = makeApp({ provision: async () => { throw new InviteError(code, "请使用原请求重试"); } });
+    const res = await app.request("/api/ops/invitations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(BODY),
+    });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: { code, details: { retryable: true } } });
+  });
+
   test("无 subscription.manage 能力 → 403（不触达 service）", async () => {
     let hit = false;
     const { app } = makeApp({
