@@ -52,13 +52,15 @@ function isConflict(error: unknown): boolean {
 }
 
 export class SurrealProductEntitlementStore implements ProductEntitlementStore {
-  constructor(private readonly getSession?: SessionFactory, private readonly namespace = env.SURREAL_NS) {}
+  constructor(private readonly getSession?: SessionFactory, private readonly namespace = env.SURREAL_NS,
+    private readonly fencedWrite?: (db: Queryable, sql: string, params: Record<string, unknown>) => Promise<unknown>) {}
 
   private async db(): Promise<Queryable> {
     return await (this.getSession ?? getRootDatabaseSession)("_system", this.namespace);
   }
 
   private async atomicWrite(sql: string, params: Record<string, unknown>): Promise<unknown> {
+    if (this.fencedWrite) return this.fencedWrite(await this.db(), sql, params);
     if (this.getSession) {
       const db = await this.db();
       return retryAtomicConflict(() => db.query(sql, params));

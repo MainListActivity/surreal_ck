@@ -125,11 +125,11 @@ export type ProvisioningControlPlane = {
     ledgerState: string;
     usageTrusted: boolean;
   }): Promise<void>;
-  createPhysicalDatabase(dbName: string, resumed: boolean): Promise<
+  createPhysicalDatabase(dbName: string, resumed: boolean, workspace?: ProvisioningWorkspaceRecord): Promise<
     | { kind: "created" }
     | { kind: "db-name-conflict" }
   >;
-  dropPhysicalDatabase(dbName: string): Promise<void>;
+  dropPhysicalDatabase?(dbName: string): Promise<void>;
   /** Optional: free slug/db_name reservation after a physical name collision. */
   releaseReservation?(workspace: ProvisioningWorkspaceRecord): Promise<void>;
 };
@@ -205,7 +205,7 @@ export async function runProvisioningQuotaSaga(
   options: Readonly<{
     now?: DateTime;
     onReserved?: (workspace: ProvisioningWorkspaceRecord, resumed: boolean) => void;
-    onDatabaseCreated?: () => void;
+    assertOwned?: (workspace: ProvisioningWorkspaceRecord) => Promise<unknown>;
     nextIds?: () => {
       entitlementId: StringRecordId;
       projectionId: StringRecordId;
@@ -381,26 +381,28 @@ export async function runProvisioningQuotaSaga(
       error: null,
     });
 
-    const physical = await controlPlane.createPhysicalDatabase(workspace.dbName, reserved.resumed);
-    if (physical.kind === "db-name-conflict" && !reserved.resumed) {
+    const physical = await controlPlane.createPhysicalDatabase(workspace.dbName, reserved.resumed, workspace);
+    if (physical.kind === "db-name-conflict") {
       // Free the reserved slug/db_name so the outer allocator can retry with a
       // new physical name without permanent slug capture.
-      await controlPlane.releaseReservation?.(workspace).catch(() => undefined);
+      if (!reserved.resumed) await controlPlane.releaseReservation?.(workspace).catch(() => undefined);
       return { kind: "db-name-conflict" };
     }
-    options.onDatabaseCreated?.();
 
     // INFO-first makes a resumed operation idempotent and refuses to overwrite
     // unexpected native drift without an explicit operator action.
+    await options.assertOwned?.(workspace);
     let info = await native.info(workspace.dbName);
     const initialDigest = info.policy
       ? canonicalNativePolicyDigest(info.policy.rules)
       : undefined;
     if (!info.policy) {
+      await options.assertOwned?.(workspace);
       await native.applyPolicy({
         database: workspace.dbName,
         rules: compiled.projection.rules,
       });
+      await options.assertOwned?.(workspace);
       info = await native.info(workspace.dbName);
     } else if (initialDigest !== compiled.projection.canonical_digest) {
       throw new Error(
@@ -409,7 +411,9 @@ export async function runProvisioningQuotaSaga(
     }
 
     if (!isReadyLedger(info)) {
+      await options.assertOwned?.(workspace);
       await native.rebuild(workspace.dbName);
+      await options.assertOwned?.(workspace);
       info = await native.info(workspace.dbName);
     }
 
@@ -484,7 +488,9 @@ export async function runProvisioningQuotaSaga(
   } catch (cause) {
     if (cause instanceof AtomicConflictTimeout || isAtomicConflict(cause)) throw cause;
     const message = cause instanceof Error ? cause.message : String(cause);
-    const code = "workspace-provisioning-failed";
+    const code = message.includes("workspace-provisioning-database-unverified")
+      ? "workspace-provisioning-database-unverified"
+      : "workspace-provisioning-failed";
     await controlPlane.markStage({
       workspaceId: workspace.id,
       stage: workspace.stage ?? "reserved",
@@ -498,7 +504,7 @@ export async function runProvisioningQuotaSaga(
       message.includes("native_quota")
       || message.includes(NATIVE_QUOTA_EXPECTED_CONTRACT.capabilityName)
     ) {
-      await controlPlane.dropPhysicalDatabase(workspace.dbName).catch(() => undefined);
+      await controlPlane.dropPhysicalDatabase?.(workspace.dbName).catch(() => undefined);
     }
 
     return {

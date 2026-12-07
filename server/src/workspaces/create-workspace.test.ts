@@ -219,8 +219,8 @@ function createMockControlPlane(state: FakeDbState): ProvisioningControlPlane {
       if (input.status === "active") stages.push("active");
     },
     async markAppliedFromNative() {},
-    async createPhysicalDatabase(dbName) {
-      if (state.physicalDbNames.has(dbName)) return { kind: "db-name-conflict" };
+    async createPhysicalDatabase(dbName, resumed) {
+      if (state.physicalDbNames.has(dbName)) return { kind: resumed ? "created" : "db-name-conflict" };
       state.physicalDbNames.add(dbName);
       return { kind: "created" };
     },

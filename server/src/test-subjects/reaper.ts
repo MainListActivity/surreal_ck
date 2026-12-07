@@ -70,6 +70,8 @@ interface ExpiredWorkspaceRow {
   db_name: string;
   owner_subject: string;
   test_origin: string | null;
+  status?: string;
+  provisioning_operation?: string;
 }
 
 function firstArray(result: unknown): Record<string, unknown>[] {
@@ -129,10 +131,13 @@ export async function purgeTestWorkspace(
     .map((row) => String(row.subject ?? row.email ?? ""));
 
   const [workspace] = firstArray(await deps.systemDb.query(
-    `SELECT id, slug, db_name, owner_subject, test_origin FROM workspace WHERE id = $wid;`,
+    `SELECT id, slug, db_name, owner_subject, test_origin, status, provisioning_operation FROM workspace WHERE id = $wid;`,
     { wid },
   )) as unknown as ExpiredWorkspaceRow[];
   if (workspace === undefined) return "purged";
+  if (workspace.provisioning_operation && (workspace.status === "provisioning" || workspace.status === "provisioning_error")) {
+    return "skipped";
+  }
 
   if (foreignMembers.length > 0) {
     log("workspace.skip_foreign_members", {
@@ -369,7 +374,10 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
       } else if (row.error_code === INVITE_PROVISIONING_CONFLICT) {
         const updated = firstArray(await query(
           `UPDATE $id SET error_code = "invite-interrupted", activation_url = NONE
-           WHERE status = "failed" AND error_code = $conflict AND completed_at < $stale RETURN AFTER;`,
+           WHERE status = "failed" AND error_code = $conflict AND completed_at < $stale
+             AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace WHERE provisioning_operation != NONE
+               AND status INSIDE ["provisioning", "provisioning_error"])
+           RETURN AFTER;`,
           { id: new StringRecordId(String(row.id)), conflict: INVITE_PROVISIONING_CONFLICT, stale },
         ));
         if (!updated.length) continue;

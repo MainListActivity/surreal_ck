@@ -4,7 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
-import { DateTime, escapeIdent, Surreal } from "surrealdb";
+import { DateTime, escapeIdent, StringRecordId, Surreal } from "surrealdb";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
@@ -84,7 +84,6 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
     }
     expect(nativeConflict).toMatchObject({ status: "rejected", reason: { details: { code: "quota_conflict", retryable: true } } });
     const admissionError = (nativeConflict as PromiseRejectedResult).reason;
-    const defines: string[] = [];
     let resumed = false;
     let ownerAttempts = 0;
     const creator = createWorkspaceCreator({
@@ -93,12 +92,11 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
       getDbSession: async database => ({
         async query(sql, bindings) {
           if (database === "_system") {
-            if (sql.startsWith("DEFINE DATABASE")) defines.push(sql);
             return await db.query(sql, bindings);
           }
           expect(database).toBe("ws_trial_resume");
           if (!workspace.isConnected) await connect(workspace, database);
-          if (resumed && sql.startsWith("INSERT INTO user") && ++ownerAttempts === 1) throw admissionError;
+          if (resumed && sql.includes("INSERT INTO user") && ++ownerAttempts === 1) throw admissionError;
           return await workspace.query(sql, bindings);
         },
       }),
@@ -115,13 +113,15 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
       slug: "trial-recovery", key: "original", offerRevision: recoveryOffer.revision };
     await expect(service.start(input)).rejects.toMatchObject({ code: "trial-delivery-pending" });
     const [before] = await db.query<[Record<string, unknown>[]]>("SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';");
+    const [physicalBefore] = await db.query<[unknown[]]>("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';");
     resumed = true;
     await expect(service.start(input)).resolves.toMatchObject({ state: "active", slug: input.slug });
     const [after, workspaces] = await db.query<[unknown[], unknown[]]>(`SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';
       SELECT db_name, status FROM workspace WHERE slug = 'trial-recovery';`);
     expect(after).toEqual(before);
     expect(workspaces).toEqual([{ db_name: "ws_trial_resume", status: "active" }]);
-    expect(defines).toEqual(["DEFINE DATABASE ws_trial_resume;", "DEFINE DATABASE IF NOT EXISTS ws_trial_resume;"]);
+    expect(physicalBefore[0]).toMatchObject({ provisioning_database_id: expect.any(Number), provisioning_database_marker: expect.any(String) });
+    expect(await db.query("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';")).toEqual([physicalBefore]);
     expect(ownerAttempts).toBe(2);
     expect(await workspace.query("SELECT VALUE subject FROM user;")).toEqual([["owner"]]);
   } finally {
@@ -155,8 +155,12 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
     namespace,
     generateId: () => database.slice(3),
     loadTemplatePackScripts: async () => [],
-    deliverTrial: async () => {
+    deliverTrial: async ({ workspaceId }) => {
       if (!deliveryConflict) return;
+      await db.query(`CREATE product_entitlement_audit:conflict_fixture CONTENT {
+        workspace: $workspace, actor_subject: "fixture", action: "assign", reason: "fixture",
+        idempotency_key: "preserve-after-compensation", request_digest: "original"
+      };`, { workspace: new StringRecordId(workspaceId) });
       await content.query(`CREATE content_read_gate SET workspace_id = $db;
         CREATE content_authorization_projection SET workspace_id = $db;`, { db: database });
       throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
@@ -205,6 +209,14 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
     });
     expect(await content.query(`SELECT id FROM content_read_gate WHERE workspace_id = $db;
       SELECT id FROM content_authorization_projection WHERE workspace_id = $db;`, { db: database })).toEqual([[], []]);
+    const [claimIds] = await db.query<[unknown[]]>("SELECT VALUE id FROM pro_trial_claim WHERE slug = $slug;", { slug: input.slug });
+    const [audit, events] = await db.query<[Record<string, unknown>, Record<string, unknown>[]]>(`
+      SELECT workspace, idempotency_key, request_digest FROM ONLY product_entitlement_audit:conflict_fixture;
+      SELECT workspace, operation, reason FROM workspace_provisioning_compensation WHERE operation = $operation;
+    `, { operation: String(claimIds[0]) });
+    expect(audit).toMatchObject({ idempotency_key: "preserve-after-compensation", request_digest: "original" });
+    expect(events).toHaveLength(2);
+    expect(events).toContainEqual(expect.objectContaining({ workspace: audit.workspace, reason: "transaction-conflict" }));
     deliveryConflict = false;
     await expect(service.start(input)).resolves.toMatchObject({ slug: input.slug, state: "active" });
     expect(attempts).toBe(8);
@@ -219,7 +231,7 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
   await db.query('CREATE billing_account:template_test CONTENT { account_key: "template-test", name: "Template fixture", kind: "personal", status: "active" };');
   const startsAt = new Date(Date.now() - 60_000).toISOString();
-  const endsAt = new Date(Date.now() + 7 * 86400_000).toISOString();
+  const endsAt = new Date(Date.parse(startsAt) + 7 * 86400_000).toISOString();
   const packs = () => loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims", "legal-starter"] });
   const snapshot = async (workspace: Surreal) => {
     const [catalog] = await workspace.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
@@ -266,7 +278,7 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
         });
         return {
           async query(sql, bindings) {
-            if (sql.startsWith("BEGIN TRANSACTION;") && sql.includes("UPSERT schema_version:current") &&
+            if (sql.includes("UPSERT schema_version:current") &&
               typeof bindings?.previousVersion === "number" && typeof bindings.version === "number") {
               batches.push({
                 previous: bindings.previousVersion, end: bindings.version,
@@ -278,10 +290,10 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
                 throw new AtomicConflictTimeout();
               }
             }
-            if (sql.startsWith("UPSERT schema_version:current") && typeof bindings?.version === "number") {
+            if (sql.includes("UPSERT schema_version:current") && typeof bindings?.previousVersion !== "number" && typeof bindings?.version === "number") {
               singleCheckpoints.push(bindings.version);
             }
-            if (fault && scenario === "uncommitted" && !lateSubmitted && sql === scripts[1]?.sql) {
+            if (fault && scenario === "uncommitted" && !lateSubmitted && scripts[1] && sql.includes(scripts[1].sql)) {
               lateSubmitted = true;
               try {
                 await workspace.query(fault.sql, fault.bindings);
@@ -290,9 +302,10 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
               }
             }
             const result = await workspace.query(sql, bindings);
-            if (fault && sql.startsWith("SELECT version, applied_at FROM schema_version:current") &&
+            if (fault && sql.includes("SELECT version, applied_at FROM schema_version:current") &&
               recoveryReads.length === 0) {
-              const [[row]] = result as [{ version: number }[]];
+              const row = result.flat().find((entry): entry is { version: number } =>
+                typeof entry === "object" && entry !== null && "version" in entry && typeof entry.version === "number");
               recoveryReads.push(row!.version);
             }
             return result;
@@ -311,6 +324,12 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
         startsAt, endsAt,
       } },
     };
+    await db.query(`CREATE $id CONTENT { billing_account: billing_account:template_test, subject: $subject,
+      name: $idName, slug: $slug, request_key: $idName, started_at: $startsAt, ends_at: $endsAt,
+      offer: {}, state: "provisioning", lease: "local", lease_until: time::now() + 10m };`, {
+      id: new StringRecordId(`pro_trial_claim:${id}`), subject: input.subject, idName: id, slug: input.slug,
+      startsAt: new DateTime(startsAt), endsAt: new DateTime(endsAt),
+    });
     try {
       await expect(creator.createWorkspace(input)).resolves.toMatchObject({ code: "trial-delivery-pending" });
       if (scenario === "sequential") {

@@ -1,6 +1,7 @@
 import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { withDeadline } from "../db/operation-deadline";
 import { RootSessionOpenTimeout } from "../db/root-session-pool";
+import type { ProvisioningBudget } from "./provisioning-budget";
 
 const DELIVERY_TIMEOUTS = {
   "scope-gate": 20_000,
@@ -57,7 +58,9 @@ export async function runTrialDeliveryStage<T>(
   stage: TrialDeliveryStage,
   run: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number = DELIVERY_TIMEOUTS[stage],
+  budget?: ProvisioningBudget,
 ): Promise<T> {
+  timeoutMs = Math.min(timeoutMs, budget?.remaining() ?? Infinity);
   const started = performance.now();
   const fields = { ...context, stage, timeoutMs };
   console.info("[pro-trial] delivery stage started", fields);
@@ -81,16 +84,18 @@ export async function runTrialDeliveryStage<T>(
 
 type TrialQueryClient = { query(sql: string, vars?: Record<string, unknown>): PromiseLike<unknown> };
 
-export function trialStageQuery(client: TrialQueryClient, signal: AbortSignal, retry = false) {
+export function trialStageQuery(client: TrialQueryClient, signal: AbortSignal, retry = false, budget?: ProvisioningBudget) {
   return {
+    budget,
     async query(sql: string, vars?: Record<string, unknown>): Promise<unknown> {
       const run = async () => {
         signal.throwIfAborted();
+        budget?.remaining();
         const result = client.query(sql, vars);
         if ("signal" in result && typeof result.signal === "function") return await result.signal(signal);
         return await result;
       };
-      return retry ? retryAtomicConflict(run) : run();
+      return retry ? retryAtomicConflict(run, undefined, undefined, budget?.remaining()) : run();
     },
   };
 }

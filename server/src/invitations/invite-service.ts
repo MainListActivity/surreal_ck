@@ -9,6 +9,9 @@ import { IdpAdminError } from "./idp-admin-client";
 import type { InviteAuditStore, InviteAuditRow, InviteOutcome } from "./invite-store";
 import { runningTestKitProvisions, TEST_KIT_KEY_PREFIX, testKitInviteKey } from "../test-kit/provision-state";
 import { INVITE_PROVISIONING_CONFLICT, WorkspaceProvisioningConflict } from "../workspaces/provisioning-conflict";
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { TrialDeliveryStageError } from "../workspaces/pro-trial-delivery-stage";
+import { ProvisioningBudget } from "../workspaces/provisioning-budget";
 
 export class InviteError extends Error {
   constructor(
@@ -242,7 +245,9 @@ export class InviteService {
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
     const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, cancellationToken, resumedUserId)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
-        const code = error instanceof WorkspaceProvisioningConflict ? INVITE_PROVISIONING_CONFLICT
+        const retryable = error instanceof WorkspaceProvisioningConflict || error instanceof AtomicConflictTimeout
+          || (error instanceof TrialDeliveryStageError && error.outcome === "timeout");
+        const code = retryable ? INVITE_PROVISIONING_CONFLICT
           : error instanceof InviteError ? error.code
           : error instanceof IdpAdminError ? error.code
             : "invite-internal-error";
@@ -253,7 +258,7 @@ export class InviteService {
           await persisted.catch(() => undefined);
           if (cancellationToken) return TIMED;
         }
-        throw error instanceof WorkspaceProvisioningConflict || error instanceof InviteError || error instanceof IdpAdminError
+        throw retryable || error instanceof InviteError || error instanceof IdpAdminError
           ? new InviteError(code, message)
           : error;
       }).finally(() => {
@@ -298,12 +303,13 @@ export class InviteService {
     cancellationToken?: string,
     resumedUserId?: string,
   ): Promise<InviteResult> {
+    const budget = new ProvisioningBudget();
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
-    const ensured: EnsureUserResult = await idp.ensureUser({
+    const ensured: EnsureUserResult = await budget.run(() => idp.ensureUser({
       email: input.email,
       displayName: input.displayName,
       ...(cancellationToken ? { cancellationToken } : {}),
-    });
+    }));
     const user = ensured.user;
     if (cancellationToken && (resumedUserId ? user.id !== resumedUserId : !ensured.created)) {
       throw new InviteError("email_in_use", "该邮箱在身份系统已有账号；请换一个未用过的邮箱");
@@ -313,12 +319,12 @@ export class InviteService {
     // 执行中断/失败后可凭行找回「本行建出的用户」做清理归因（测试物料自助收养用）。
     let activationUrl = ensured.activationUrl;
     if (cancellationToken && ensured.created) {
-      await this.deps.store.saveActivationUrl(recordId, activationUrl, user.id);
+      await budget.run(() => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, user.id));
     } else if (activationUrl) {
-      await this.deps.store.saveActivationUrl(recordId, activationUrl, ensured.created ? user.id : undefined).catch(() => undefined);
+      await budget.run(() => this.deps.store.saveActivationUrl(recordId, ensured.activationUrl, ensured.created ? user.id : undefined).catch(() => undefined));
     } else {
       // 续跑/复用：IdP 不重复签发，读回上环已签发暂存的链接。
-      activationUrl = await this.deps.store.storedActivationUrl(recordId).catch(() => null);
+      activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId).catch(() => null));
     }
 
     // 2) workspace bootstrap：manual 商业套餐分配（非售假——不产生付费事实），
@@ -326,6 +332,8 @@ export class InviteService {
     let workspaceDb: string;
     let workspaceOutcome: "created" | "reused";
     const created = await this.deps.workspaceCreator.createWorkspace({
+      operationId: recordId,
+      budget,
       subject: user.id,
       email: user.email,
       name: workspaceName,
@@ -341,7 +349,7 @@ export class InviteService {
       workspaceDb = created.dbName;
       workspaceOutcome = "created";
     } else if (created.kind === "slug-conflict") {
-      const existing = await this.deps.store.workspaceBySlug(input.workspaceSlug);
+      const existing = await budget.run(() => this.deps.store.workspaceBySlug(input.workspaceSlug));
       if (existing && existing.status === "active" && existing.ownerSubject === user.id && existing.dbName) {
         workspaceDb = existing.dbName;
         workspaceOutcome = "reused";
@@ -352,15 +360,16 @@ export class InviteService {
       workspaceDb = created.dbName;
       workspaceOutcome = "reused";
     } else {
+      if (created.code === "workspace-provisioning-database-unverified") throw new WorkspaceProvisioningConflict(new Error(created.code));
       throw new InviteError(`invite-provisioning-${created.code}`, `workspace 供应失败：${created.message}`);
     }
 
     // 3) 内容权益：manual 订阅 + 绑定产品版本（subscription.manage，自带幂等与审计）。
-    const productRevisionId = input.productPlanRevisionId ?? await this.deps.defaultProductRevision();
+    const productRevisionId = input.productPlanRevisionId ?? await budget.run(() => this.deps.defaultProductRevision());
     if (!productRevisionId) {
       throw new InviteError("invite-product-revision-missing", "未指定产品版本且无可用默认（pro_trial_configuration）");
     }
-    await this.deps.products.assign(
+    await budget.run(() => this.deps.products.assign(
       { subject: actor.subject, capabilities: actor.capabilities },
       {
         workspaceSlug: input.workspaceSlug,
@@ -369,15 +378,15 @@ export class InviteService {
         reason: input.reason,
         idempotencyKey: `${input.idempotencyKey}:assign`,
       },
-    );
+    ));
 
     // 4) AI 额度桶：period_key=invite:<key> 查重防重放重复授额（中途失败重试场景）。
     const periodKey = `invite:${input.idempotencyKey}`;
-    const balance = await this.deps.allowance.balance(workspaceDb);
+    const balance = await budget.run(() => this.deps.allowance.balance(workspaceDb));
     const existingBucket = balance.buckets.find((b) => b.period_key === periodKey);
     let bucketId: string | null = existingBucket ? String(existingBucket.id) : null;
     if (!existingBucket) {
-      const granted = await this.deps.allowance.grant({
+      const granted = await budget.run(() => this.deps.allowance.grant({
         db: workspaceDb,
         kind: "compensation",
         amount: input.aiAllowance.amount,
@@ -387,7 +396,7 @@ export class InviteService {
         expiresAt: new Date(expiresAtMs),
         source: "ops-invite",
         operatorSubject: actor.subject,
-      });
+      }));
       bucketId = granted.bucket ? String(granted.bucket) : null;
     }
 
@@ -409,7 +418,7 @@ export class InviteService {
       deliveryChannel: activationUrl ? "activation_url" : "none",
       activationUrlIssued: activationUrl !== null,
     };
-    await this.deps.store.complete(recordId, outcome);
+    await budget.run(() => this.deps.store.complete(recordId, outcome));
 
     return {
       idempotencyKey: input.idempotencyKey,
