@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 // @ts-expect-error 构建脚本是无类型声明的 ESM
-import { collectPage, findBrokenLinks, findPolicyProblems, findSitemapProblems, pageRoute, workerExportNames } from "../scripts/check-site.mjs";
+import { collectPage, findBrokenLinks, findFontInheritProblems, findPolicyProblems, findSitemapProblems, pageRoute, workerExportNames } from "../scripts/check-site.mjs";
 
 const SITE = "https://www.maplayer.top";
 const edgeFiles = new Set(["/_worker.js", "/_routes.json"]);
@@ -240,6 +240,15 @@ describe("中文页面文案与跨语言链接", () => {
     expect(check("/help/", '<a href="/zh/help/">Chinese help</a>', "en")).toEqual([
       "/help/ 的跨语言链接 /zh/help/ 缺少 lang/hreflang=zh-Hans",
     ]);
+  });
+});
+
+describe("全局字体重置", () => {
+  test("拒绝把 body 纳入表单控件的 font:inherit 重置", () => {
+    expect(findFontInheritProblems(new Map([["/site.css", "body{font-family:var(--font-sans)}body,button,input{font:inherit}"]]))).toEqual([
+      "/site.css 不应把 body 纳入 font:inherit 重置",
+    ]);
+    expect(findFontInheritProblems(new Map([["/site.css", "body{font-family:var(--font-sans)}button,input{font:inherit}"]]))).toEqual([]);
   });
 });
 
