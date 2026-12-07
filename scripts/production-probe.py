@@ -348,6 +348,7 @@ def write_state(path: Path, state: Mapping[str, Any]) -> None:
 
 REMOTE_ALERT_SENDER = r"""
 import base64
+import importlib.machinery
 import importlib.util
 import json
 import sys
@@ -366,10 +367,11 @@ def safe_reason(error):
 
 
 try:
-    spec = importlib.util.spec_from_file_location("sck_ops_alert", MODULE_PATH)
+    loader = importlib.machinery.SourceFileLoader("sck_ops_alert", MODULE_PATH)
+    spec = importlib.util.spec_from_loader("sck_ops_alert", loader)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    loader.exec_module(module)
     env = module.read_env(module.DEFAULT_ENV_FILE)
     company = module.company_config(env)
     if company is None:
