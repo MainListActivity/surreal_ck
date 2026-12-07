@@ -1323,6 +1323,8 @@ localTest("存量按末次签名通知只读盘点，回填仅写入一次并刷
     UPDATE $item UNSET product_plan_revision;
     UPDATE $billing UNSET hosted_price_id;
   `, { item: item.id, billing: new RecordId("billing_transaction", ["sandbox", payment.id]) }).collect();
+  expect(await db.query("RETURN fn::hosted_workspace_write_state($workspace);", target).collect())
+    .toMatchObject([{ hosted: true, read_only: false }]);
   expect((await inventoryUnboundPaddleProducts(db, key)).map(({ revision }) => String(revision))).toEqual(["product_plan_revision:hosted_team_v1"]);
   expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
   expect(await backfillUnboundPaddleProduct(db, item.id)).toBe(true);
@@ -1344,6 +1346,38 @@ localTest("存量按末次签名通知只读盘点，回填仅写入一次并刷
   expect(await second.take(bytesPerSecond)).toBe(true);
   expect(await second.take(1)).toBe(false);
   await second.close();
+});
+
+localTest("未回填的旧 Paddle 认领失效后仍锁定，未认领工作区保持可写", async () => {
+  const key = "legacy_claim_write_state";
+  const database = `ws_${key}`;
+  const target = await claimTarget(key);
+  const neverHosted = await claimTarget("unclaimed_write_state", "manual");
+  const subscription = hostedData("sub_legacy_claim_write_state", 3);
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`).collect();
+    await root.use({ namespace, database });
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(migration.sql).collect();
+    expect((await deliver("evt_legacy_claim_create", "subscription.created", hostedAt(1), subscription)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: subscription.id })).toBe("claimed");
+    const item = (await quotaItems(target.workspace))[0]!;
+    await db.query("UPDATE $item UNSET product_plan_revision;", { item: item.id }).collect();
+    const state = (workspace: StringRecordId) =>
+      db.query("RETURN fn::hosted_workspace_write_state($workspace);", { workspace }).collect();
+    expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: false }]);
+    expect(await state(neverHosted.workspace)).toMatchObject([{ hosted: false, read_only: false }]);
+    expect((await deliver("evt_legacy_claim_cancel", "subscription.canceled", hostedAt(2), {
+      ...subscription, status: "canceled",
+    })).status).toBe(200);
+    expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
+    expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: true }]);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(true);
+    expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+  } finally {
+    await root.closeSession();
+  }
 });
 
 localTest("开启正式托管开通后，私有云 CNY 续费仍进入原订单的签发队列", async () => {

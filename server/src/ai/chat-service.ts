@@ -40,6 +40,7 @@ export type ChatRunner = (input: {
   deadlineAt?: number;
   streamId: string;
   surrealSession: Surreal;
+  assertWritable?: () => Promise<void>;
   /** 调用者 OIDC subject；stream 授权和 Mastra 上下文识别用，DB 归因走 caller session 的 $auth。 */
   ownerSubject: string;
   userContext: AiContextSnapshot;
@@ -60,6 +61,7 @@ export type ChatResumer = (input: {
   streamId: string;
   decision: ResumeDecision;
   surrealSession: Surreal;
+  assertWritable?: () => Promise<void>;
   /** 调用者 OIDC subject；stream 授权和 Mastra 上下文识别用，DB 归因走 caller session 的 $auth。 */
   ownerSubject: string;
   userContext: AiContextSnapshot;
@@ -164,7 +166,7 @@ export function createAiChatService(options: CreateAiChatServiceOptions): AiChat
   const { runBus, runner, resumer } = options;
 
   return {
-    async startChat({ runId, message, userContext, surrealSession, ownerSubject, composerMode, openContentSession, onTerminal, onResult }) {
+    async startChat({ runId, message, userContext, surrealSession, ownerSubject, composerMode, openContentSession, assertWritable, onTerminal, onResult }) {
       const bridge = bridgeToBus(runBus, runId);
       // composer 的「搜索资源」模式 = 确定性单步 plan，不经 LLM 路由（RR-011/RR-014 契约）。
       const planOverride: RouterPlan | undefined = composerMode === "resource-search"
@@ -187,6 +189,7 @@ export function createAiChatService(options: CreateAiChatServiceOptions): AiChat
             runId,
             streamId: runId, // streamId 与 runId 同步，前端无需再额外配对
             surrealSession,
+            assertWritable,
             ownerSubject,
             userContext: userContext ?? createDefaultAiContextSnapshot(),
             planOverride,
@@ -222,7 +225,7 @@ export function createAiChatService(options: CreateAiChatServiceOptions): AiChat
       })();
     },
 
-    async resumeChat({ runId, decision, surrealSession, ownerSubject, openContentSession, onTerminal, onResult }) {
+    async resumeChat({ runId, decision, surrealSession, ownerSubject, openContentSession, assertWritable, onTerminal, onResult }) {
       if (!resumer) {
         throw new Error("AiChatService: resumer not configured");
       }
@@ -250,6 +253,7 @@ export function createAiChatService(options: CreateAiChatServiceOptions): AiChat
             decision,
             openContentSession,
             surrealSession,
+            assertWritable,
             ownerSubject,
             userContext,
             pushChunk: bridge.pushChunk,

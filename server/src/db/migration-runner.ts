@@ -165,7 +165,12 @@ async function repairResourceLibraryIdentity(
   if (!identityRepair) {
     throw new Error("resource library identity repair migration is unavailable");
   }
-  await db.query(await materializeWorkspaceMigrationSql(db, identityRepair));
+  const sql = await materializeWorkspaceMigrationSql(db, identityRepair);
+  const guarded = effectiveVersion >= WORKSPACE_WRITE_STATE_MIGRATION_VERSION
+    ? sql.replace(/^(\s*FOR (?:create|update|delete)(?:, (?:create|update|delete))* WHERE )(.+?)([,;])$/gm,
+        "$1fn::workspace_writes_allowed() AND ($2)$3")
+    : sql;
+  await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
   return true;
 }
 

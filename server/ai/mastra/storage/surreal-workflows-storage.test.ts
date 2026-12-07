@@ -96,6 +96,21 @@ describe("SurrealWorkflowsStorage（绑定调用者 surrealSession）", () => {
     expect(rows.get("run-1")?.status).toBe("suspended");
   });
 
+  test("运行中权益失效后拒绝保存终态快照，已有快照仍可读", async () => {
+    let lapsed = false;
+    const guarded = new SurrealWorkflowsStorage(
+      () => ({ db: fakeSession(rows) as never, subject: "user:test" }),
+      { assertWritable: async () => { if (lapsed) throw new Error("workspace-read-only"); } },
+    );
+    const initial = snapshot("run-lapse", "running");
+    await guarded.persistWorkflowSnapshot({ workflowName: "router", runId: "run-lapse", snapshot: initial });
+    lapsed = true;
+    await expect(guarded.persistWorkflowSnapshot({
+      workflowName: "router", runId: "run-lapse", snapshot: snapshot("run-lapse", "suspended"),
+    })).rejects.toThrow("workspace-read-only");
+    expect(await guarded.loadWorkflowSnapshot({ workflowName: "router", runId: "run-lapse" })).toEqual(initial);
+  });
+
   test("storage 写入不携带 owner_user，让 workflow_run schema 用 DEFAULT $auth 归因", async () => {
     const captured: Record<string, unknown>[] = [];
     const spySession = {

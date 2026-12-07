@@ -85,6 +85,7 @@ export type SurrealWorkflowsStorageOptions = {
    * Router 侧保持默认降级（已有 UX 约定：存储抖动时仍可读历史）。
    */
   strict?: boolean;
+  assertWritable?: () => Promise<void>;
 };
 
 /**
@@ -113,6 +114,7 @@ export class SurrealWorkflowsStorage extends WorkflowsStorage {
 
   async dangerouslyClearAll(): Promise<void> {
     const { db } = this.getSession();
+    await this.options.assertWritable?.();
     await db.query("DELETE workflow_run;");
   }
 
@@ -131,6 +133,7 @@ export class SurrealWorkflowsStorage extends WorkflowsStorage {
   }): Promise<void> {
     try {
       const { db } = this.getSession();
+      await this.options.assertWritable?.();
       // 唯一索引在 run_id 上，按规约用 INSERT ... ON DUPLICATE KEY UPDATE 处理冲突。
       await db.query(
         `INSERT INTO workflow_run $content
@@ -329,6 +332,7 @@ export class SurrealWorkflowsStorage extends WorkflowsStorage {
   async deleteWorkflowRunById({ workflowName, runId }: { workflowName: string; runId: string }): Promise<void> {
     try {
       const { db } = this.getSession();
+      await this.options.assertWritable?.();
       await db.query(
         `DELETE workflow_run WHERE run_id = $runId AND workflow_name = $workflowName`,
         { runId, workflowName },
