@@ -13,6 +13,8 @@ import { MaterializationWorker } from "../quota/sweeps";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
 import type { OpsAlert } from "../ops-alert/ops-alert";
+import { ProductEntitlementService } from "../product-entitlement/service";
+import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { createMemberRoutes } from "../routes/members";
 import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
@@ -1033,6 +1035,62 @@ localTest("正式循环订阅以首笔完成付款开通，支持两种到达顺
     expect((await sendPayment()).status).toBe(200);
     expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ revision: 1 });
   }
+});
+
+localTest("正式订阅收到签名的换席、换档和取消通知后重算产品额度", async () => {
+  const key = "live_subscription_changes";
+  const target = await checkoutTarget(key, true);
+  const token = await checkoutToken(key, liveCheckoutApi);
+  const subscription = hostedCheckoutData("sub_livechanges", 4, token);
+  const transactionId = "txn_livechanges";
+  const price = {
+    ...subscription.items[0]!.price, unit_price: { currency_code: "USD", amount: "4900" }, tax_mode: "external",
+  };
+  const items = [{ price, quantity: 4, recurring: true }];
+  const occurred = Date.now();
+  const notify = (id: string, type: string, offset: number, payload: Record<string, unknown>) =>
+    deliver(`evt_livechanges_${id}`, type, iso(occurred + offset), payload, undefined, liveProduction);
+  expect((await notify("created", "subscription.created", 0, { ...subscription, items, transaction_id: transactionId })).status).toBe(200);
+  expect((await notify("paid", "transaction.completed", 1, {
+    ...subscription, items, id: transactionId, subscription_id: subscription.id, status: "completed",
+    details: { totals: capturedTotals("USD", 19_600, 800) },
+  })).status).toBe(200);
+
+  const products = new ProductEntitlementService(
+    new SurrealProductEntitlementStore(async () => queryClient, namespace),
+  );
+  const planCycle = async (correlationId: string) =>
+    (await products.refreshSubscriptionDriven(target.workspace.toString(), { correlationId })).planCycle;
+  expect(await planCycle("portal-initial")).toMatchObject({ cycleAllowance: 800 });
+
+  expect((await notify("seats", "subscription.updated", 2, {
+    ...subscription, items: [{ ...items[0]!, quantity: 6 }],
+  })).status).toBe(200);
+  expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({
+    seat_quantity: 6, product_plan_revision: new RecordId("product_plan_revision", "hosted_team_v1"),
+  });
+  expect(await planCycle("portal-seats")).toMatchObject({ cycleAllowance: 1_200 });
+
+  const upgrade = {
+    ...subscription, items: [{ quantity: 7, recurring: true, price: {
+      ...price, id: "pri_hostedbusiness", custom_data: { plan_code: "business_usd_monthly" },
+      unit_price: { currency_code: "USD", amount: "9900" },
+    } }],
+  };
+  // 原结账的 custom_data 不会随订阅档位更新。
+  expect((await notify("tier", "subscription.updated", 3, upgrade)).status).toBe(200);
+  expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({
+    seat_quantity: 7, product_plan_revision: new RecordId("product_plan_revision", "hosted_business_v1"),
+  });
+  expect(await planCycle("portal-tier")).toMatchObject({ cycleAllowance: 4_200 });
+
+  expect((await notify("canceled", "subscription.canceled", 4, {
+    ...upgrade, status: "canceled", items: [], current_billing_period: null,
+  })).status).toBe(200);
+  expect((await quotaItems(target.workspace)).find((item) => item.ended_reason === "canceled")).toMatchObject({
+    status: "ended", seat_quantity: 7,
+  });
+  expect(await planCycle("portal-canceled")).toBeNull();
 });
 
 localTest("同一计费账户跨工作区并发首开只成功一单，24 小时后可开通新订单", async () => {

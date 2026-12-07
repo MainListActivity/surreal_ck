@@ -31,6 +31,7 @@ export const settingsEn = {
     summaryHint: "Preview and choose to share minimal adoption details. File names, records, content, materials, and member emails are never shared.",
     contract: "Contract v2",
     stage: "Stage",
+    stages: { unknown: "Unknown", incomplete: "Incomplete", activated: "Activated", failed: "Failed" },
     firstLogin: "Members signed in for the first time",
     workbooks: "Workbooks",
     imports: "Imports completed / outcome unverified",

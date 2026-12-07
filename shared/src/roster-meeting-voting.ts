@@ -164,12 +164,6 @@ export type RosterVotingSource = {
   claimSubmissions?: readonly CaseClaimSubmissionRow[];
   claimDecisions?: readonly CaseClaimDecisionRow[];
 };
-export type RosterVotingPass = {
-  row_id: string;
-  status: "active" | "revoked";
-  opened_at?: string | null;
-  lease_state?: "waiting" | "admitted" | "kicked";
-};
 type RosterVotingBallot = { subject: string; option: string; name: string; weight: string };
 export type RosterVotingPoll = {
   id: string;
@@ -177,7 +171,12 @@ export type RosterVotingPoll = {
   matterType?: PollMatterType;
   results: ResolutionAnnouncementPollSummary["results"];
   ballots: readonly RosterVotingBallot[];
+  joinedSubjects: readonly string[];
 };
+
+export function rosterPollAttendees(poll: Pick<RosterVotingPoll, "joinedSubjects" | "ballots">): Set<string> {
+  return new Set([...poll.joinedSubjects, ...poll.ballots.map(({ subject }) => subject)]);
+}
 
 function scaledVotingAmount(value: unknown): bigint {
   if (typeof value === "number" || typeof value === "string") return scaleFixed4(value);
@@ -426,21 +425,13 @@ function mergeCaseClaimWeights(records: readonly RosterCaseClaimRecord[] | undef
 
 export function buildRosterMeetingVoting(
   source: RosterVotingSource,
-  passes: readonly RosterVotingPass[],
   polls: readonly RosterVotingPoll[],
   defaultThreshold: ResolutionThresholdKind,
   settings: RosterVotingSettings = {},
 ) {
   const threshold = settings.threshold ?? defaultThreshold;
-  const attended = new Set(passes.flatMap((pass) =>
-    pass.status === "active" && pass.opened_at && pass.lease_state !== "kicked" && pass.lease_state !== "waiting"
-      ? [pass.row_id] : [],
-  ));
-  for (const poll of polls) {
-    for (const ballot of poll.ballots) {
-      attended.add(ballot.subject);
-    }
-  }
+  const attendeesByPoll = new Map(polls.map((poll) => [poll, rosterPollAttendees(poll)]));
+  const meetingAttendees = new Set([...attendeesByPoll.values()].flatMap((attendees) => [...attendees]));
 
   const caseClaims = source.caseClaims ?? assembleCaseClaims(source.claimSubmissions, source.claimDecisions);
   const caseClaimIndex = mergeCaseClaimWeights(caseClaims);
@@ -506,10 +497,10 @@ export function buildRosterMeetingVoting(
         : "unapproved_statutory";
   const weightBasisLabel = VOTING_WEIGHT_BASIS_LABELS[weightBasis];
 
-  const defaultUnsecured = calculateUnsecuredVotingBasis(weights, attended);
+  const defaultUnsecured = calculateUnsecuredVotingBasis(weights, meetingAttendees);
   const eligibleTotalCount = [...weights.values()].filter((weight) => weight > 0n).length;
   let attendedUnsecuredScaled = 0n;
-  for (const subject of attended) {
+  for (const subject of meetingAttendees) {
     const weight = weights.get(subject) ?? 0n;
     if (weight > 0n) attendedUnsecuredScaled += weight;
   }
@@ -524,7 +515,6 @@ export function buildRosterMeetingVoting(
   );
   const absentEligibleCount = Math.max(0, eligibleTotalCount - totalAttendees);
   const defaultGroups: ReorgVotingBases = {};
-  const groupBases: ReorgVotingBases = {};
   if (threshold === "reorganization_grouped") {
     for (const key of REORG_VOTING_GROUP_KEYS) {
       let members = 0;
@@ -534,7 +524,7 @@ export function buildRosterMeetingVoting(
         const share = scaleFixed4(shares[key] ?? 0);
         if (share <= 0n) continue;
         members++;
-        if (attended.has(subject)) attendees++;
+        if (meetingAttendees.has(subject)) attendees++;
         total += share;
       }
       if (key === "employee") {
@@ -546,25 +536,31 @@ export function buildRosterMeetingVoting(
         totalAttendees: attendees, totalAmount: fixed4ToNumber(total), totalMembers: members || undefined,
       };
       const override = settings.groups?.[key];
-      const adjusted = {
-        ...basis,
-        totalAttendees: resolveBasisOverride(override?.totalAttendees, basis.totalAttendees, true),
-        totalAmount: resolveBasisOverride(override?.totalAmount, basis.totalAmount),
-      };
-      if (basis.totalAmount > 0 || adjusted.totalAmount > 0 || adjusted.totalAttendees > 0) {
+      if (basis.totalAmount > 0 || (override?.totalAmount ?? 0) > 0 || (override?.totalAttendees ?? attendees) > 0) {
         defaultGroups[key] = basis;
-        groupBases[key] = adjusted;
       }
     }
   }
 
   const evaluations = new Map<string, ResolutionAnnouncementPollSummary & { approveKey: string }>();
-  for (const poll of polls) {
+  for (const [poll, attended] of attendeesByPoll) {
     const selected = settings.approveKeys?.[poll.id];
     const approveKey = selected && poll.results.some(({ key }) => key === selected) ? selected : detectApproveOptionKey(poll.results);
     const approveOptionLabel = poll.results.find(({ key }) => key === approveKey)?.label ?? approveKey;
     const finalBallots = [...new Map(poll.ballots.map((ballot) => [ballot.subject, ballot])).values()];
     if (threshold === "reorganization_grouped") {
+      const groupBases: ReorgVotingBases = {};
+      for (const key of REORG_VOTING_GROUP_KEYS) {
+        const basis = defaultGroups[key];
+        if (!basis) continue;
+        const attendees = [...attended].filter((subject) => scaleFixed4(groupsBySubject.get(subject)?.[key] ?? 0) > 0n).length;
+        const override = settings.groups?.[key];
+        groupBases[key] = {
+          ...basis,
+          totalAttendees: resolveBasisOverride(override?.totalAttendees, attendees, true),
+          totalAmount: resolveBasisOverride(override?.totalAmount, basis.totalAmount),
+        };
+      }
       const groupedBallots = finalBallots.map(({ subject, option, name }) => ({
         subject, optionKey: option, attendeeName: name, reorgGroups: groupsBySubject.get(subject) ?? {},
       }));

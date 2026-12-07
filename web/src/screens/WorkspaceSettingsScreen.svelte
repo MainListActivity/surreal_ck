@@ -16,7 +16,7 @@
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
-  import { settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, type SettingsIssue } from "../lib/i18n/settings";
+  import { settingsCatalog, settingsCheckoutError, settingsIssueText, settingsRoleLabel, settingsStageLabel, type SettingsIssue } from "../lib/i18n/settings";
   import {
     shareActivationSummary,
     withdrawActivationSummary,
@@ -351,7 +351,7 @@
       </div>
       {#if summaryPreview}
         <div class="summary-preview">
-          <div><span>{copy.workspace.stage}</span><strong>{summaryPreview.stage}</strong></div>
+          <div><span>{copy.workspace.stage}</span><strong>{settingsStageLabel(summaryPreview.stage, copy)}</strong></div>
           <div><span>{copy.workspace.firstLogin}</span><strong>{number(summaryPreview.progress.members.firstLoginCompleted)} / {number(summaryPreview.progress.members.total)}</strong></div>
           <div><span>{copy.workspace.workbooks}</span><strong>{metricText({ ...summaryPreview.progress.workbooks, count: summaryPreview.progress.workbooks.count })}</strong></div>
           <div><span>{copy.workspace.imports}</span><strong>{number(summaryPreview.progress.imports.completed)} / {number(summaryPreview.progress.imports.outcomeUnknown)}</strong></div>

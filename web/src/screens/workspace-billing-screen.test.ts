@@ -12,7 +12,7 @@ import { openWorkspaceBillingPortal, type BillingState } from "../lib/workspace-
 Bun.plugin({
   name: "workspace-billing-component-test",
   setup(build) {
-    build.onLoad({ filter: /\/WorkspaceBillingDetails\.svelte$/u }, ({ path }) => ({
+    build.onLoad({ filter: /\/(WorkspaceBillingDetails|TranscriptionUsage)\.svelte$/u }, ({ path }) => ({
       contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code,
       loader: "js",
     }));
@@ -23,6 +23,7 @@ const { default: Details } = await import("./WorkspaceBillingDetails.svelte");
 const bound = {
   kind: "ready",
   billing: {
+    canManageSubscription: true,
     subscription: {
       planCode: "business_usd_monthly", seats: 7, status: "active", scheduledCancellation: true,
       currentPeriodStart: "2026-11-28T00:00:00.000Z",
@@ -40,11 +41,28 @@ const bound = {
   },
 } satisfies BillingState;
 
+test("转录额度独立于账单权限显示，非托管隐藏，用尽时提供双语提示", () => {
+  const html = (copy: typeof billingZh, languageTag: string, usedHours: number | null) =>
+    render(Details, { props: {
+      state: { kind: "forbidden" }, copy, languageTag, workspaceName: "Fixture", aiCredits: 1200,
+      transcription: usedHours === null ? null : { usedHours, totalHours: 45, exhausted: usedHours >= 45 },
+    } }).body.replaceAll(/<!--.*?-->/gu, "");
+  const zh = html(billingZh, "zh-CN", 1.25);
+  expect(zh).toContain("AI 额度");
+  expect(zh).toContain("已用 1.25 小时 / 共 45 小时");
+  expect(zh).not.toContain("转录额度已用完");
+  const en = html(billingEn, "en-US", 45);
+  expect(en).toContain("45 hours used / 45 hours total");
+  expect(en).toContain("You've used all your transcription hours for this billing month.");
+  expect(html(billingZh, "zh-CN", 45)).toContain("本计费月的转录额度已用完");
+  expect(html(billingEn, "en-US", null)).not.toContain("Transcription quota");
+});
+
 test("账单组件用所选语言渲染已绑定订阅、UTC 账期与不同币种的交易", () => {
   const zh = render(Details, { props: { state: bound, copy: billingZh, languageTag: "zh-CN", workspaceName: "Fixture" } }).body;
   expect(zh).toContain("订阅与账单");
   expect(zh).toContain("Business（月付）");
-  expect(zh).toContain("管理付款方式与发票");
+  expect(zh).toContain("管理订阅");
   expect(zh).toContain("已完成");
 
   const en = render(Details, { props: {
@@ -71,19 +89,29 @@ test("未绑定显示套餐说明、营销价格入口及认领插槽，受限�
     claimEntry: createRawSnippet(() => ({ render: () => "<button>Claim fixture</button>" })),
   };
   const empty = render(Details, { props: { ...props, state: {
-    kind: "ready", billing: { subscription: null, transactions: [] },
+    kind: "ready", billing: { subscription: null, transactions: [], canManageSubscription: false },
   } } }).body;
   expect(empty).toContain("No paid subscription is linked");
   expect(empty).toContain('href="https://www.maplayer.top/pricing/"');
   expect(empty).toContain("Claim fixture");
-  expect(empty).not.toContain("Manage payment methods");
+  expect(empty).not.toContain("Manage subscription");
   expect(empty).not.toContain("<table");
 
   const forbidden = render(Details, { props: { ...props, state: { kind: "forbidden" } } }).body;
   expect(forbidden).toContain("Only admins of this workspace");
   expect(forbidden).not.toContain("Claim fixture");
   expect(forbidden).not.toContain("View plans and upgrade");
-  expect(forbidden).not.toContain("Manage payment methods");
+  expect(forbidden).not.toContain("Manage subscription");
+});
+
+test("已有订阅但没有门户权限时只展示账单；有权限时以所选语言显示管理入口", () => {
+  const props = { copy: billingEn, languageTag: "en-US", workspaceName: "Fixture" };
+  expect(render(Details, { props: { ...props, state: bound } }).body).toContain("Manage subscription");
+  const readOnly = render(Details, { props: { ...props, state: {
+    ...bound, billing: { ...bound.billing, canManageSubscription: false },
+  } } }).body;
+  expect(readOnly).toContain("Business (monthly)");
+  expect(readOnly).not.toContain("Manage subscription");
 });
 
 test("中英文显示退款状态、实退金额和时间，以及计划到期或实际结束日期", () => {
@@ -171,6 +199,19 @@ test("弹窗被拦截时不创建会话，失败或离开工作区时关闭空�
   }, () => popup)).toBeNull();
   expect(popup.close).toHaveBeenCalledTimes(2);
   expect(popup.location.replace).not.toHaveBeenCalled();
+});
+
+test("门户 API 权限不足时关闭空白窗口并返回明确的双语错误", async () => {
+  const popup = { opener: {}, location: { replace: mock() }, close: mock(), closed: false };
+  const signal = new AbortController().signal;
+  const issue = await openWorkspaceBillingPortal("acme", signal,
+    async () => ({ status: 502, code: "paddle-portal-permission" }), () => popup);
+  expect(issue).toBe("portalPermission");
+  expect(popup.close).toHaveBeenCalledTimes(1);
+  for (const [copy, languageTag] of [[billingEn, "en-US"], [billingZh, "zh-CN"]] as const) {
+    const { body } = render(Details, { props: { copy, languageTag, workspaceName: "Fixture", state: bound, portalIssue: issue } });
+    expect(body).toContain("customer_portal_session.write");
+  }
 });
 
 test("账单深链接及侧栏入口接入当前工作区管理员条件", () => {

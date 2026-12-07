@@ -18,6 +18,12 @@ Webhook 在同一事务复核工作区及计费账户权限、通知的 customer
 
 直购由运营核对付款归属。OIDC 的 `email_verified` 能确认调用者控制登录邮箱。Paddle 客户邮箱是可更新的计费联系字段，共享邮箱、团队代付或邮箱变更时，仅比较这两个地址无法确认订单授权和目标工作区。未来自助认领需要与具体付款和同一 Paddle 环境绑定的单次证明，并在消费时复核已验证邮箱、当前工作区和计费账户权限。当前继续使用 `billing.paddle.claim` 人工核对。[Paddle 客户字段](https://developer.paddle.com/api-reference/customers/update-customer/)
 
+## 客户门户
+
+「订阅与账单」只向仍在任的工作区管理员开放。「管理订阅」还要求操作者是工作区所有者或订阅认领所用计费账户的有效 owner/admin。服务端只使用当前 `PADDLE_ENVIRONMENT` 已认领且与账单快照一致的客户；如果该客户还有不能确认属于此工作区的订阅或交易，则不开放整个客户门户。部署需给当前环境的 Paddle API 密钥配置 `customer_portal_session.write` 权限。每次点击都创建新会话，不缓存会话链接。[Paddle 客户门户会话](https://developer.paddle.com/api-reference/customer-portals/create-customer-portal-session)
+
+付款方式及取消由 Paddle 门户管理。Paddle 的公开门户文档不提供通用的自助换席或换档操作；经 Paddle 其他渠道确认的修改仍通过签名 `subscription.updated` 更新席位及套餐权益，应用不提供自建换档表单。[Paddle 客户门户](https://developer.paddle.com/concepts/customer-portal) · [Paddle 换档指南](https://developer.paddle.com/build/subscriptions/replace-products-prices-upgrade-downgrade)
+
 ## 席位与有效期
 
 托管目录包含 USD 年付、月付的 Team 和 Business 循环价格。CNY 的 `team_cny_annual_once` 和 `business_cny_annual_once` 采用一次性付款，需要无订阅关联的 `transaction.completed`。系统以签名通知中 `items[].price.custom_data.plan_code` 识别目录价格，以对应价格项的整数 `quantity` 记录 3 至 100 个席位。CNY 一次性交易限一个合格目录价格项，交易币种与价格币种均须为 CNY。两档资源容量使用 `max_v4`，包含 20 表、每表 24 物理字段、5,000 条记录。[Paddle 订阅载荷](https://developer.paddle.com/webhooks/subscriptions/subscription-updated/) · [Paddle 完成交易载荷](https://developer.paddle.com/webhooks/transactions/transaction-completed/)

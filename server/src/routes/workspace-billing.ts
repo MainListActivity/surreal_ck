@@ -33,20 +33,27 @@ export function createWorkspaceBillingRoutes({
   const path = "/api/workspaces/:slug/billing";
   return new Hono<AppBindings>()
     .get(path, noStore, requireUser(), async (c) => {
-      const { system, workspace } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), c.var.user.subject);
+      const { subject } = c.var.user;
+      const { system, workspace, isOwner } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), subject);
       const subscription = await findWorkspaceSubscription(system, workspace, environment);
-      return c.json(await readWorkspaceBilling(system, environment, subscription));
+      const [billing, portalCustomer] = await Promise.all([
+        readWorkspaceBilling(system, environment, subscription),
+        subscription && environment && workspacePortalCustomer(system, workspace, environment, subscription, subject, isOwner),
+      ]);
+      return c.json({ ...billing, canManageSubscription: !!portalCustomer });
     })
     .post(`${path}/portal-session`, noStore, requireUser(), async (c) => {
-      const { system, workspace } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), c.var.user.subject);
-      if (!environment || !apiKey) {
+      const { subject } = c.var.user;
+      const { system, workspace, isOwner } = await authorizeWorkspaceBilling(getDb, c.req.param("slug"), subject);
+      if (!environment) {
         throw new HttpError(503, "paddle-portal-not-configured", "Paddle is not configured");
       }
       const subscription = await findWorkspaceSubscription(system, workspace, environment);
-      const customerId = subscription && await workspacePortalCustomer(system, workspace, environment, subscription);
+      const customerId = subscription && await workspacePortalCustomer(system, workspace, environment, subscription, subject, isOwner);
       if (!customerId) {
-        throw new HttpError(409, "paddle-portal-unavailable", "The customer portal cannot be scoped to this workspace");
+        throw new HttpError(403, "paddle-portal-forbidden", "只有工作区所有者或此计费账户的管理员可以管理已绑定的订阅。");
       }
+      if (!apiKey) throw new HttpError(503, "paddle-portal-not-configured", "Paddle 尚未配置。");
 
       const url = await createPaddlePortalSession({ environment, apiKey, customerId, signal: c.req.raw.signal }, fetcher);
       return c.json({ url });

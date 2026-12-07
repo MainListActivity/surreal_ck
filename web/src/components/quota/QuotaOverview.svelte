@@ -15,12 +15,15 @@
     QuotaApiOperatorView,
     QuotaApiWorkspaceView,
   } from "@surreal-ck/shared/native-quota";
-  import { locale } from "../../lib/i18n/locale";
+  import { locale, localeTag } from "../../lib/i18n/locale";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { api } from "../../lib/api";
   import type { ProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
+  import { loadTranscriptionUsage, type TranscriptionUsage as Usage } from "../../lib/transcription-usage";
+  import TranscriptionUsage from "./TranscriptionUsage.svelte";
   import {
+    formatQuotaAiActions,
     formatQuotaCount,
     formatQuotaDate,
     productEntitlementPresentation,
@@ -41,6 +44,7 @@
   let error = $state("");
   let loadedSlug = $state("");
   let product = $state<ProductEntitlementView | null>(null);
+  let transcription = $state<Usage | null>(null);
   const productCopy = $derived(product ? productEntitlementPresentation(product, $locale) : null);
   let productError = $state("");
   let trial = $state<{ state: string; remainingSeconds: number; endsAt: string; allowance: number; collections: { key: string; label: string }[]; reminder: boolean; retention: string; fixture: boolean } | null>(null);
@@ -105,6 +109,24 @@
       productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
     }
   }
+
+  $effect(() => {
+    const current = slug;
+    const controller = new AbortController();
+    transcription = null;
+    async function refreshUsage() {
+      const usage = await loadTranscriptionUsage(current, controller.signal).catch(() => null);
+      if (!controller.signal.aborted) transcription = usage;
+    }
+    if (current) void refreshUsage();
+    const interval = window.setInterval(() => {
+      if (current && document.visibilityState === "visible") void refreshUsage();
+    }, POLL_INTERVAL_MS);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+    };
+  });
 
   onMount(() => {
     void load(false);
@@ -356,7 +378,8 @@
         <article>
           <span>{copy.aiCredits}</span>
           <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : productCopy.aiLedger}</strong>
-          <p>{product.ai.actions.join(copy.listSeparator) || copy.noActions}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
+          <p>{formatQuotaAiActions(product.ai.actions, $locale)}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
+          <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
         </article>
         <article>
           <span>{copy.resourceCapacity}</span>
@@ -364,6 +387,9 @@
           <p>{productCopy.resourceStatus}</p>
         </article>
       </div>
+    {/if}
+    {#if !product && transcription}
+      <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
     {/if}
   </div>
 </section>
