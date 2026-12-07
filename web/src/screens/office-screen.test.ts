@@ -18,6 +18,8 @@ Bun.plugin({
         .replace(/import \{([^}]+)\} from "@lucide\/svelte";/u, (_, names: string) =>
           names.split(",").map((name) => name.trim()).filter(Boolean).map((name) => `const ${name} = () => {};`).join("\n"))
         .replace(/import \{ isWorkspaceAdmin \} from "[^"]+permissions\.svelte";/u, "const isWorkspaceAdmin = () => false;")
+        .replace(/import \{ canWriteSharedStructure \} from "[^"]+permissions\.svelte";/u, "const canWriteSharedStructure = () => false;")
+        .replace(/import \{ isWorkspaceWriteLocked \} from "[^"]+workspace-store\.svelte";/u, "const isWorkspaceWriteLocked = () => false;")
         .replace(/import \{ workbooksStore \} from "[^"]+workbooks\.svelte";/u, "const workbooksStore = {};"),
       loader: "js",
     }));
