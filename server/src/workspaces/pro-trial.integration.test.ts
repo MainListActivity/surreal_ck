@@ -5,6 +5,7 @@ import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
 import { DateTime, escapeIdent, Surreal } from "surrealdb";
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { env } from "../env";
@@ -128,7 +129,7 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
   }
 }, 20_000);
 
-localTest("批量试用模板与逐版本安装等价，且提交应答丢失后从同笔检查点恢复", async () => {
+localTest("限额分批与逐版本安装等价：超时后仅降级未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
   await seedQuotaPlans({ getDbSession: async () => db, namespace });
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
@@ -161,11 +162,16 @@ localTest("批量试用模板与逐版本安装等价，且提交应答丢失后
     })) };
   };
 
-  const install = async (batched: boolean) => {
-    const id = batched ? "template_batched" : "template_sequential";
+  const scripts = await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL });
+  const install = async (scenario: "sequential" | "uncommitted" | "committed") => {
+    const id = `template_${scenario}`;
     const workspace = new Surreal();
-    let firstReplyLost = false;
-    let initialBatches = 0;
+    const batches: { previous: number; end: number; ddl: number }[] = [];
+    const singleCheckpoints: number[] = [];
+    const recoveryReads: number[] = [];
+    let fault: { sql: string; bindings?: Record<string, unknown> } | undefined;
+    let lateSubmitted = false;
+    let lateRejected = false;
     const creator = createWorkspaceCreator({
       namespace,
       generateId: () => id,
@@ -176,19 +182,40 @@ localTest("批量试用模板与逐版本安装等价，且提交应答丢失后
         });
         return {
           async query(sql, bindings) {
-            const result = await workspace.query(sql, bindings);
-            if (sql.startsWith("BEGIN TRANSACTION;") && sql.includes("UPSERT schema_version:current") && bindings?.version === 20) {
-              initialBatches++;
-              if (!firstReplyLost) {
-                firstReplyLost = true;
-                throw new Error("fixture: batch reply lost after COMMIT");
+            if (sql.startsWith("BEGIN TRANSACTION;") && sql.includes("UPSERT schema_version:current") &&
+              typeof bindings?.previousVersion === "number" && typeof bindings.version === "number") {
+              batches.push({
+                previous: bindings.previousVersion, end: bindings.version,
+                ddl: [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length,
+              });
+              if (!fault) {
+                if (scenario === "committed") await workspace.query(sql, bindings);
+                fault = { sql, bindings };
+                throw new AtomicConflictTimeout();
               }
+            }
+            if (sql.startsWith("UPSERT schema_version:current") && typeof bindings?.version === "number") {
+              singleCheckpoints.push(bindings.version);
+            }
+            if (fault && scenario === "uncommitted" && !lateSubmitted && sql === scripts[1]?.sql) {
+              lateSubmitted = true;
+              try {
+                await workspace.query(fault.sql, fault.bindings);
+              } catch {
+                lateRejected = true;
+              }
+            }
+            const result = await workspace.query(sql, bindings);
+            if (fault && sql.startsWith("SELECT version, applied_at FROM schema_version:current") &&
+              recoveryReads.length === 0) {
+              const [[row]] = result as [{ version: number }[]];
+              recoveryReads.push(row!.version);
             }
             return result;
           },
         };
       },
-      ...(batched ? {} : { loadTemplateScripts: () => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }) }),
+      ...(scenario === "sequential" ? { loadTemplateScripts: async () => scripts } : {}),
       loadTemplatePackScripts: packs,
       async deliverTrial() { throw new Error("fixture: product delivery outside template test"); },
     });
@@ -201,14 +228,25 @@ localTest("批量试用模板与逐版本安装等价，且提交应答丢失后
       } },
     };
     try {
-      if (batched) {
-        await expect(creator.createWorkspace(input)).resolves.toMatchObject({
-          code: "workspace-template-apply-failed", message: "fixture: batch reply lost after COMMIT",
-        });
-        expect(await workspace.query("SELECT VALUE version FROM schema_version:current;")).toEqual([[20]]);
-      }
       await expect(creator.createWorkspace(input)).resolves.toMatchObject({ code: "trial-delivery-pending" });
-      expect(initialBatches).toBe(batched ? 1 : 0);
+      if (scenario === "sequential") {
+        expect(batches).toEqual([]);
+      } else {
+        const first = batches[0]!;
+        expect(first.previous).toBe(1);
+        expect(batches.length).toBeGreaterThan(8);
+        expect(batches.filter(batch => batch.previous === first.previous)).toEqual([first]);
+        for (const batch of batches) {
+          expect(batch.end - batch.previous).toBeLessThanOrEqual(10);
+          expect(batch.ddl).toBeLessThanOrEqual(200);
+        }
+        expect(recoveryReads).toEqual([scenario === "committed" ? first.end : first.previous]);
+        expect(singleCheckpoints.filter(version => first.previous < version && version <= first.end)).toEqual(
+          scenario === "committed" ? [] : scripts.slice(first.previous, first.end).map(({ version }) => version),
+        );
+        expect(lateSubmitted).toBe(scenario === "uncommitted");
+        expect(lateRejected).toBe(scenario === "uncommitted");
+      }
       const quota = await new SurrealNativeQuotaClient(db).info(`ws_${id}`);
       expect(quota.ledger).toMatchObject({ state: "ready", usage_trusted: true });
       expect(quota.policy?.rules.length).toBeGreaterThan(0);
@@ -218,8 +256,9 @@ localTest("批量试用模板与逐版本安装等价，且提交应答丢失后
     }
   };
 
-  const sequential = await install(false);
-  expect(await install(true)).toEqual(sequential);
+  const sequential = await install("sequential");
+  expect(await install("uncommitted")).toEqual(sequential);
+  expect(await install("committed")).toEqual(sequential);
 }, 30_000);
 
 afterAll(async () => { await db.close(); child?.kill(); if (child) await child.exited; });
