@@ -180,6 +180,38 @@ function createManager(minReconnectIntervalMs = 0) {
   });
 }
 
+test.each([
+  { namespaceExists: false, databaseExists: false },
+  { namespaceExists: true, databaseExists: false },
+  { namespaceExists: true, databaseExists: true },
+])("要求系统库已存在时先核对目录后选择连接范围 %j", async ({ namespaceExists, databaseExists }) => {
+  const namespace = env.SURREAL_NS;
+  const selected: Array<{ namespace: string; database?: string }> = [];
+  const db = {
+    subscribe() {},
+    async connect(_url: string, scope: { namespace?: string; database?: string }) {
+      expect(scope.namespace).toBeUndefined();
+      expect(scope.database).toBeUndefined();
+    },
+    async query(statement: string) {
+      if (statement === "INFO FOR ROOT;") return [{ namespaces: namespaceExists ? { [namespace]: true } : {} }];
+      expect(statement).toBe("INFO FOR NS;");
+      return [{ databases: databaseExists ? { _system: true } : {} }];
+    },
+    async use(scope: { namespace: string; database?: string }) { selected.push(scope); },
+    async close() {},
+  } as unknown as Surreal;
+  const manager = createRootConnectionManager({ createSurreal: () => db });
+  try {
+    await manager.init({ quiet: true, requireExistingSystemDatabase: true });
+    const expected = namespaceExists ? [{ namespace }] : [];
+    expect(selected).toEqual(databaseExists ? [...expected, { namespace, database: "_system" }] : expected);
+    expect(manager.snapshot().state).toBe(databaseExists ? "connected" : "disconnected");
+  } finally {
+    await manager.close();
+  }
+});
+
 describe("root connection manager health state machine", () => {
   test("半开/瞬断后旧连接仍存活：探测实测恢复 ok，不卡 down 也不重建连接（生产假阴性回归）", async () => {
     resetFakes();
