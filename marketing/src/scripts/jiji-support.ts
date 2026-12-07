@@ -35,6 +35,9 @@ launcher?.addEventListener("click", () => {
   launcher.setAttribute("aria-expanded", "true");
   input?.focus();
 });
+for (const trigger of document.querySelectorAll("[data-open-jiji-support]")) {
+  trigger.addEventListener("click", () => launcher?.click());
+}
 close?.addEventListener("click", () => {
   if (!dialog) return;
   dialog.hidden = true;

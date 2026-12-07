@@ -7,6 +7,39 @@ import { STREAM_SAMPLE_RATE } from "./transcribe-providers";
 type QuotaSource = { subscription: RecordId; seat_quantity: number; start: DateTime; end: DateTime; effective_until: DateTime; hours: number };
 type Credit = { id: RecordId; samples: number; expiresAt: number };
 const grantSize = 5 * STREAM_SAMPLE_RATE;
+const samplesPerHour = 3600 * STREAM_SAMPLE_RATE;
+type QuotaSession = Pick<SurrealSession, "query">;
+
+async function currentQuota(db: QuotaSession, workspace: string, now: Date) {
+  const [, source] = await db.query<[undefined, QuotaSource | undefined]>(`
+    LET $target = SELECT VALUE id FROM ONLY workspace WHERE db_name = $workspace LIMIT 1;
+    SELECT subscription, seat_quantity, subscription.current_period_start AS start,
+      subscription.current_period_end AS end, effective_until,
+      (product_plan_revision.feature_template.features[WHERE feature_key = "meeting_transcription_hours" AND enabled])[0].limit_value AS hours
+    FROM ONLY quota_subscription_item WHERE active_workspace = $target AND $target != NONE
+      AND effective_from <= $now AND effective_until > $now AND subscription.status = "active"
+      AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1;
+  `, { workspace, now: new DateTime(now.toISOString()) }).collect();
+  if (!source) return null;
+  const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), now);
+  const cap = source.hours * source.seat_quantity * samplesPerHour;
+  if (!window || !Number.isSafeInteger(cap) || cap <= 0) throw new Error("转录额度来源无效");
+  return {
+    id: new RecordId("hosted_transcription_usage", [workspace, String(source.subscription), window.from]),
+    cap,
+    expiresAt: Math.min(Date.parse(window.until), source.effective_until.toDate().getTime()),
+  };
+}
+
+export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: string, now: Date) {
+  const quota = await currentQuota(db, workspace, now);
+  if (!quota) return null;
+  const [samples] = await db.query<[number | undefined]>(
+    "SELECT VALUE samples FROM ONLY $id;", { id: quota.id },
+  ).collect();
+  const used = samples ?? 0;
+  return { usedHours: used / samplesPerHour, totalHours: quota.cap / samplesPerHour, exhausted: used >= quota.cap };
+}
 
 export class HostedTranscriptionQuota {
   private credit?: Credit;
@@ -15,7 +48,7 @@ export class HostedTranscriptionQuota {
 
   constructor(
     private readonly workspace: string,
-    private readonly system: () => Promise<Pick<SurrealSession, "query">> = () => getRootDatabaseSession("_system"),
+    private readonly system: () => Promise<QuotaSession> = () => getRootDatabaseSession("_system"),
     private readonly now = () => new Date(),
   ) {}
 
@@ -26,24 +59,13 @@ export class HostedTranscriptionQuota {
     if (this.credit && (this.credit.expiresAt <= now.getTime() || this.credit.samples < samples)) await this.release();
     if (!this.credit) {
       const db = await this.system();
-      const [, source] = await db.query<[undefined, QuotaSource | undefined]>(`
-        LET $target = SELECT VALUE id FROM ONLY workspace WHERE db_name = $workspace LIMIT 1;
-        SELECT subscription, seat_quantity, subscription.current_period_start AS start,
-          subscription.current_period_end AS end, effective_until,
-          (product_plan_revision.feature_template.features[WHERE feature_key = "meeting_transcription_hours" AND enabled])[0].limit_value AS hours
-        FROM ONLY quota_subscription_item WHERE active_workspace = $target AND $target != NONE
-          AND effective_from <= $now AND effective_until > $now AND subscription.status = "active"
-          AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1;
-      `, { workspace: this.workspace, now: new DateTime(now.toISOString()) }).collect();
-      if (!source) {
+      const quota = await currentQuota(db, this.workspace, now);
+      if (!quota) {
         this.noHostedSourceUntil = now.getTime() + 60_000;
         return !this.closed;
       }
-      const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), now);
-      const cap = source.hours * source.seat_quantity * 3600 * STREAM_SAMPLE_RATE;
-      if (!window || !Number.isSafeInteger(cap) || cap <= 0) throw new Error("转录额度来源无效");
+      const { id, cap, expiresAt } = quota;
       if (cap < samples) return false;
-      const id = new RecordId("hosted_transcription_usage", [this.workspace, String(source.subscription), window.from]);
       const rows = await db.query<(number | undefined)[]>(`
         BEGIN TRANSACTION;
         LET $used = (SELECT VALUE samples FROM ONLY $id) ?? 0;
@@ -61,7 +83,7 @@ export class HostedTranscriptionQuota {
       if (reserved === undefined || !Number.isSafeInteger(reserved) || reserved < samples) {
         throw new Error("转录额度预留结果无效");
       }
-      this.credit = { id, samples: reserved, expiresAt: Math.min(Date.parse(window.until), source.effective_until.toDate().getTime()) };
+      this.credit = { id, samples: reserved, expiresAt };
       if (this.closed) {
         await this.release();
         return false;

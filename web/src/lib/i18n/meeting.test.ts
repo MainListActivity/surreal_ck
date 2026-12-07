@@ -37,6 +37,17 @@ test("表决基准与工作区名称使用原业务数据，中英文仅改变�
   expect(meetingEn.inviteMemberDialog.inviteInstructions("原工作区名称")).toContain("“原工作区名称”");
 });
 
+test("中英文计票帮助按议题说明入会截止时间、实际投票与仅持证的区别", () => {
+  const zh = meetingZh.rosterMeetingRecords;
+  const en = meetingEn.rosterMeetingRecords;
+  expect(zh.attendanceRule).toContain("在该议题表决截止前有入会记录，或在该议题实际投票");
+  expect(zh.attendanceRule).toContain("仅持有效参会凭证不算出席");
+  expect(en.attendanceRule).toContain("joined the meeting before that poll closed or cast a vote in it");
+  expect(en.attendanceRule).toContain("Holding a valid pass alone does not count");
+  expect(zh.rosterWeightBasis("权重")).toContain("「权重」大于 0");
+  expect(en.rosterWeightBasis("权重")).toContain("greater than 0 in “权重”");
+});
+
 test("会议纪要支持状态码和旧中文记录，旧诊断只在中文界面显示", () => {
   expect(minutesFieldCode("待确认", meetingZh.feedback.minutesDecision)).toBe("pending");
   expect(minutesFieldCode("pending", meetingZh.feedback.minutesDecision)).toBe("pending");
