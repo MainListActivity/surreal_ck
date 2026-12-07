@@ -15,7 +15,7 @@
   import CreditorAnnouncementsDialog from "../../components/CreditorAnnouncementsDialog.svelte";
   import { getSurreal } from "../../lib/surreal";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
-  import type { createRosterAdminApi, RosterMeeting, RosterPass } from "../../lib/meeting/roster-admin";
+  import type { createRosterAdminApi, RosterMeeting } from "../../lib/meeting/roster-admin";
   import {
     archiveFields, buildRosterArchiveCsv, defaultRosterWeightField, isRosterArchiveSheet, localizeRosterArchive,
     printRosterArchive, readRosterArchive,
@@ -32,12 +32,11 @@
   const votingDetails = $derived($meetingCatalog.messages.votingDetails);
   const exportCopy = $derived($meetingCatalog.messages.rosterExports);
 
-  let { api, slug, meeting, sheets, passes = [], polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
+  let { api, slug, meeting, sheets, polls: providedPolls, pollsError: providedError, onrefresh, onSheetsCreated }: {
     api: ReturnType<typeof createRosterAdminApi>;
     slug: string;
     meeting: RosterMeeting;
     sheets: RosterWorkbookSheet[];
-    passes?: RosterPass[];
     polls?: RosterPollResult[];
     pollsError?: string;
     onrefresh?: () => void;
@@ -97,7 +96,7 @@
   const threshold = $derived(votingSettings.threshold ?? defaultThreshold);
   const voting = $derived(buildRosterMeetingVoting(
     votingSource ?? { rows: [], hasWeightField: !!rosterWeightField },
-    passes, polls ?? [], defaultThreshold, votingSettings,
+    polls ?? [], defaultThreshold, votingSettings,
   ));
   const groupedVerdicts: Record<ReorganizationGroupedEvaluation["status"], string> = $derived({
     all_passed: copy.allGroupsPassed, partial_failed: copy.someGroupsFailed, all_failed: copy.allGroupsFailed, basis_insufficient: copy.groupBasisPending,
@@ -582,13 +581,14 @@
       <p class="hint">
         <strong>{copy.weightBasisLabel}</strong>{$meetingCatalog.language === "zh" ? voting.weightBasisLabel : votingDetails.weightBases[voting.weightBasis]}
         {#if voting.weightBasis === "roster_column" && rosterWeightField}
-          （{copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}）
+          （{copy.rosterWeightBasis(rosterWeightField)}）
         {:else if voting.weightBasis === "unapproved_statutory"}
           —— {copy.unweightedAttendance}
         {/if}
       </p>
       <p class="hint">{copy.absentAbstainRule}</p>
     {/if}
+    <p class="hint">{copy.attendanceRule}</p>
     {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
     <div class="actions">

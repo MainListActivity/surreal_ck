@@ -56,6 +56,12 @@ describe("parseRoute", () => {
     );
   });
 
+  test("直购认领在独立路由可打开，无需预先选定工作区", () => {
+    expect(parseRoute("/billing/claim")).toEqual({ kind: "billing-claim" });
+    expect(parseRoute("/billing/claim/")).toEqual({ kind: "billing-claim" });
+    expect(parseRoute("/billing/claim/quota")).toEqual({ kind: "billing-quota", accountKey: "claim" });
+  });
+
   test("workspace 首页与子页面", () => {
     expect(parseRoute("/w/acme")).toEqual({ kind: "workspace", slug: "acme", page: "home" });
     expect(parseRoute("/w/acme/docs")).toEqual({ kind: "workspace", slug: "acme", page: "docs" });

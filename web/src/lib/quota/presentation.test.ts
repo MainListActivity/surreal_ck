@@ -3,6 +3,7 @@ import {
   availableQuotaOpsActions,
   capacityPresentation,
   overrideRuleOptions,
+  formatQuotaAiActions,
   formatQuotaCount,
   formatQuotaDate,
   isIntentTerminal,
@@ -33,6 +34,13 @@ describe("quota UI presentation", () => {
       .toBe("Trial acceptance fixture · Open synthetic collection, 客户配置名称 · Content projection pending delivery");
     expect(productEntitlementPresentation(product, "zh").summary)
       .toBe("试用验收夹具 · 开放合成集、客户配置名称 · 授权投影待交付");
+  });
+
+  test("localizes all AI actions without leaking unknown keys", () => {
+    expect(formatQuotaAiActions(["generate", "research"], "zh")).toBe("生成、研究");
+    expect(formatQuotaAiActions(["generate", "research"], "en")).toBe("Generate, Research");
+    expect(formatQuotaAiActions(["constructor"], "zh")).toBe("未知 AI 动作");
+    expect(formatQuotaAiActions([], "en")).toBe("No AI actions in the current version");
   });
 
   test("translates entitlement status without changing configured plan and collection names", () => {

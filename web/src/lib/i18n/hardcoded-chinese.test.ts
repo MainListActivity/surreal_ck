@@ -16,6 +16,7 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
   const files = [
     ...directories.flatMap(directory => runtimeFiles(new URL(`${directory}/`, src), `${directory}/`)),
     "screens/EditorScreen.svelte",
+    "screens/BillingClaimScreen.svelte",
     "screens/ClaimsPortalScreen.svelte",
     "screens/OfficeScreen.svelte",
     "screens/TemplatesScreen.svelte",
@@ -48,6 +49,7 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
     "components/WorkspaceLanguagePicker.svelte",
     "components/XlsxImportDialog.svelte",
     "components/quota/QuotaOverview.svelte",
+    "components/quota/TranscriptionUsage.svelte",
     "lib/activity-panel.ts",
     "lib/ai-drawer.ts",
     "lib/case-workflow.ts",

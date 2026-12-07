@@ -2,8 +2,13 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import { readFile, readdir } from "node:fs/promises";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { Surreal } from "surrealdb";
+import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
+import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
+import { DateTime, escapeIdent, Surreal } from "surrealdb";
+import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
+import { env } from "../env";
 import { createWorkspaceCreator } from "./create-workspace";
 import { SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
@@ -123,6 +128,139 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
     await Promise.allSettled([contention.close(), peer.close(), workspace.close()]);
   }
 }, 20_000);
+
+localTest("限额分批与逐版本安装等价：超时后仅降级未提交批次，已提交批次不重放", async () => {
+  const namespace = "main";
+  await seedQuotaPlans({ getDbSession: async () => db, namespace });
+  const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
+  await db.query('CREATE billing_account:template_test CONTENT { account_key: "template-test", name: "Template fixture", kind: "personal", status: "active" };');
+  const startsAt = new Date(Date.now() - 60_000).toISOString();
+  const endsAt = new Date(Date.now() + 7 * 86400_000).toISOString();
+  const packs = () => loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims", "legal-starter"] });
+  const snapshot = async (workspace: Surreal) => {
+    const [catalog] = await workspace.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
+    const tableInfo = await workspace.query<Array<Record<string, unknown> & { migrations?: { guaranteed?: string[]; generation: number; migrations: unknown[] } }>>(
+      Object.keys(catalog.tables).sort().map(table => `INFO FOR TABLE ${escapeIdent(table)};`).join("\n"),
+    );
+    const seeds = await workspace.query<unknown[][]>(`
+      SELECT * OMIT created_at, updated_at FROM office_role ORDER BY id;
+      SELECT * OMIT published_at FROM ai_rate_card ORDER BY id;
+      SELECT * FROM roster_meeting_gateway ORDER BY id;
+      SELECT * FROM system_workbook ORDER BY id;
+      SELECT * FROM observer_snapshot ORDER BY id;
+      SELECT id, string::len(secret) AS secret_length FROM creditor_announcement_reader ORDER BY id;
+      SELECT * OMIT id, created_at, updated_at FROM workbook_template ORDER BY key;
+      SELECT * OMIT id, created_at, updated_at FROM claim_supplement_template ORDER BY key;
+      SELECT * OMIT id, created_at, updated_at, last_seen_at FROM user ORDER BY subject;
+    `);
+    expect(seeds.every(rows => rows.length > 0)).toBe(true);
+    const [checkpoint] = await workspace.query<[{ version: number; applied_at: DateTime }[]]>("SELECT * FROM schema_version:current;");
+    expect(checkpoint).toMatchObject([{ version: WORKSPACE_TEMPLATE_VERSION, applied_at: expect.any(DateTime) }]);
+    // guaranteed 是引擎的字段验证缓存，不是字段定义或迁移历史。
+    return { catalog, seeds, tableInfo: tableInfo.map(({ migrations, ...definition }) => ({
+      ...definition, generation: migrations?.generation, migrations: migrations?.migrations,
+    })) };
+  };
+
+  const scripts = await loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL });
+  const install = async (scenario: "sequential" | "uncommitted" | "committed") => {
+    const id = `template_${scenario}`;
+    const workspace = new Surreal();
+    const batches: { previous: number; end: number; ddl: number }[] = [];
+    const singleCheckpoints: number[] = [];
+    const recoveryReads: number[] = [];
+    let fault: { sql: string; bindings?: Record<string, unknown> } | undefined;
+    let lateSubmitted = false;
+    let lateRejected = false;
+    const creator = createWorkspaceCreator({
+      namespace,
+      generateId: () => id,
+      async getDbSession(database) {
+        if (database === "_system") return db;
+        if (!workspace.isConnected) await workspace.connect(rpcUrl, {
+          authentication: { username: "root", password: "local-test" }, namespace, database,
+        });
+        return {
+          async query(sql, bindings) {
+            if (sql.startsWith("BEGIN TRANSACTION;") && sql.includes("UPSERT schema_version:current") &&
+              typeof bindings?.previousVersion === "number" && typeof bindings.version === "number") {
+              batches.push({
+                previous: bindings.previousVersion, end: bindings.version,
+                ddl: [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length,
+              });
+              if (!fault) {
+                if (scenario === "committed") await workspace.query(sql, bindings);
+                fault = { sql, bindings };
+                throw new AtomicConflictTimeout();
+              }
+            }
+            if (sql.startsWith("UPSERT schema_version:current") && typeof bindings?.version === "number") {
+              singleCheckpoints.push(bindings.version);
+            }
+            if (fault && scenario === "uncommitted" && !lateSubmitted && sql === scripts[1]?.sql) {
+              lateSubmitted = true;
+              try {
+                await workspace.query(fault.sql, fault.bindings);
+              } catch {
+                lateRejected = true;
+              }
+            }
+            const result = await workspace.query(sql, bindings);
+            if (fault && sql.startsWith("SELECT version, applied_at FROM schema_version:current") &&
+              recoveryReads.length === 0) {
+              const [[row]] = result as [{ version: number }[]];
+              recoveryReads.push(row!.version);
+            }
+            return result;
+          },
+        };
+      },
+      ...(scenario === "sequential" ? { loadTemplateScripts: async () => scripts } : {}),
+      loadTemplatePackScripts: packs,
+      async deliverTrial() { throw new Error("fixture: product delivery outside template test"); },
+    });
+    const input = {
+      subject: "owner", email: "fixture@example.invalid", name: "Template comparison", slug: id.replaceAll("_", "-"),
+      resourceSource: { planKey: "trial", trial: {
+        claimId: `pro_trial_claim:${id}`, billingAccountId: "billing_account:template_test", productRevisionId: offer.productRevision,
+        resourceRevisionId: String(revisions[0]), researchRate: 2, rateRevision: 2, fixture: true, leaseId: "local",
+        startsAt, endsAt,
+      } },
+    };
+    try {
+      await expect(creator.createWorkspace(input)).resolves.toMatchObject({ code: "trial-delivery-pending" });
+      if (scenario === "sequential") {
+        expect(batches).toEqual([]);
+      } else {
+        const first = batches[0]!;
+        expect(first.previous).toBe(1);
+        expect(batches.length).toBeGreaterThan(8);
+        expect(batches.filter(batch => batch.previous === first.previous)).toEqual([first]);
+        for (const batch of batches) {
+          expect(batch.end - batch.previous).toBeLessThanOrEqual(10);
+          expect(batch.ddl).toBeLessThanOrEqual(200);
+        }
+        expect(recoveryReads).toEqual([scenario === "committed" ? first.end : first.previous]);
+        expect(singleCheckpoints.filter(version => first.previous < version && version <= first.end)).toEqual(
+          scenario === "committed" ? [] : scripts.slice(first.previous, first.end).map(({ version }) => version),
+        );
+        expect(lateSubmitted).toBe(scenario === "uncommitted");
+        expect(lateRejected).toBe(scenario === "uncommitted");
+      }
+      const quota = await new SurrealNativeQuotaClient(db).info(`ws_${id}`);
+      expect(quota.ledger).toMatchObject({ state: "ready", usage_trusted: true });
+      expect(quota.policy?.rules.length).toBeGreaterThan(0);
+      return await snapshot(workspace);
+    } finally {
+      await workspace.close();
+    }
+  };
+
+  const sequential = await install("sequential");
+  expect(await install("uncommitted")).toEqual(sequential);
+  expect(await install("committed")).toEqual(sequential);
+}, 30_000);
+
 afterAll(async () => { await db.close(); child?.kill(); if (child) await child.exited; });
 localTest("authoritative billing role: workspace admin/member cannot claim", async () => {
   await expect(store.claim({ subject: "workspace-admin", accountKey: "a", name: "A", slug: "trial-a", offerRevision: offer.revision, key: "forbidden" })).rejects.toMatchObject({ status: 403 });

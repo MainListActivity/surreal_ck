@@ -16,6 +16,32 @@ UPSERT paddle_hosted_product_price:["sandbox", "pri_replace"] SET
 
 AI 与转写按计费期起点的 UTC 月周年切桶（月末夹取至当月末日），以当前席位数计算工作区共享额度；年付不跨月结转。转写按送入转写链路的各发言人音频样本计量，断开时归还未消耗的预留额度，进程异常退出最多遗留该连接五秒预留。既有非商用套餐的转写行为不变。
 
+### 用命令批量维护价格映射
+
+核对目标 `_system` 已应用迁移 065 和 066。从同一个 Paddle 环境取得实际 `pri_…`，按 `PUBLIC_PADDLE_PRICE_MAP` 的键名准备仅含托管 Team 和 Business 价格的 JSON 文件。下面用两条示例展示格式，实际配置时填写该环境在售的所有托管价格。
+
+```json
+{
+  "team_usd_annual": "pri_exampleteam",
+  "business_cny_annual_once": "pri_examplebusiness"
+}
+```
+
+在已配置目标系统库 root 连接的环境中，从 `server/` 执行。先用沙箱文件预览，再以对应的正式环境文件和 `--env production` 重复核对。数据库连接由当前服务端 root 配置决定，`--env` 指定映射记录键中的 Paddle 环境。
+
+```bash
+pnpm exec bun scripts/billing/paddle-hosted-price-map.ts --env sandbox --file paddle-sandbox-hosted-prices.json
+pnpm exec bun scripts/billing/paddle-hosted-price-map.ts --env production --file paddle-production-hosted-prices.json
+```
+
+默认只读并输出 JSON。`rows` 中的 `insert` 表示将新增，`exists` 表示编码和修订均匹配，`conflict` 表示同一环境下相同价格 ID 已指向不同编码或修订。冲突行的 `previous` 显示可识别的旧编码和修订，字段为 `null` 时按原记录人工核对。检查配置及冲突后，再用同一文件正式写入。
+
+```bash
+pnpm exec bun scripts/billing/paddle-hosted-price-map.ts --env production --file paddle-production-hosted-prices.json --apply
+```
+
+`--apply` 在同一事务内按 `[环境, 价格 ID]` 新增或更新冲突行，并回读核对。已一致的行跳过写入。以退出码 0、`mode: "apply"` 和 `verified: true` 为成功回执。失败时核查报错并先重跑预览。同一套餐编码有多个仍在续费的历史价格 ID 时，放在不同输入文件中分别提交。
+
 ## 存量盘点和回填
 
 在已配置目标系统库连接的服务器上，从 `server/` 执行。先对首个样本 `qa-billing-1206` 只读确认，再明确开启写入：

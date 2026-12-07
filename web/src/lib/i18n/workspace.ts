@@ -31,6 +31,7 @@ const trialErrors = new Map<string, WorkspaceErrorKey>([
 ]);
 
 export function trialStartIssue(code: string, detail?: string): WorkspaceIssue {
+  if (code === "trial-provisioning") return { key: "trialProvisioning" };
   return { key: "startFailed", detail, englishKey: trialErrors.get(code) };
 }
 

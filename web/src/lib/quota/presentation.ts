@@ -214,6 +214,13 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
   };
 }
 
+export function formatQuotaAiActions(actions: readonly string[], language = currentLocale.current): string {
+  const copy = quotaMessages[language];
+  return actions.map((action) => action === "generate" || action === "research"
+    ? copy.aiActions[action]
+    : copy.aiActions.unknown).join(copy.listSeparator) || copy.noActions;
+}
+
 function compliancePresentation(
   value: QuotaCompliance,
   language = currentLocale.current,

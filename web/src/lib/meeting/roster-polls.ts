@@ -28,6 +28,7 @@ export type RosterPoll = RosterPollInput & { id: string; version: string; ballot
 export type RosterPollResult = RosterPollInput & {
   id: string; version: string; results: (RosterPollOption & { count: number; weight: number })[];
   ballots: RosterBallotDetail[];
+  joinedSubjects: string[];
 };
 
 async function readCaseClaims(conn: Pick<SurrealConn, "query">): Promise<RosterCaseClaimRecord[]> {

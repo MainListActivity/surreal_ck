@@ -2,8 +2,9 @@
   import * as Dialog from "$lib/components/ui/dialog/index.js";
   import { api } from "../lib/api";
   import { refresh } from "../lib/auth";
-  import { onMount } from "svelte";
+  import { onDestroy, onMount } from "svelte";
   import { switchWorkspace } from "../lib/switch-workspace.svelte";
+  import { startTrialWithRetry } from "../lib/trial-start";
   import { localeTag } from "../lib/i18n/locale";
   import {
     issueText,
@@ -33,11 +34,13 @@
       const v: unknown = JSON.parse(sessionStorage.getItem("pro-trial-pending-request") ?? "null");
       if (typeof v !== "object" || v === null || !("name" in v) || !("slug" in v) || !("accountKey" in v) || !("key" in v)) return null;
       if (typeof v.name !== "string" || typeof v.slug !== "string" || typeof v.accountKey !== "string" || typeof v.key !== "string") return null;
-      return { name: v.name, slug: v.slug, accountKey: v.accountKey, key: v.key };
+      const offerRevision = "offerRevision" in v && typeof v.offerRevision === "string" ? v.offerRevision : undefined;
+      return { name: v.name, slug: v.slug, accountKey: v.accountKey, key: v.key, offerRevision };
     } catch { return null; }
   })();
   let requestLocked = $state(savedRequest !== null);
   let requestKey = savedRequest?.key ?? sessionStorage.getItem("pro-trial-request-key") ?? crypto.randomUUID();
+  let requestRevision = savedRequest?.offerRevision;
   sessionStorage.setItem("pro-trial-request-key", requestKey);
   onMount(() => { void loadAccounts(); });
   async function loadAccounts() {
@@ -73,6 +76,9 @@
   let name = $state(savedRequest?.name ?? "");
   let slug = $state(savedRequest?.slug ?? "");
   let submitting = $state(false);
+  let provisioning = $state(false);
+  const dialogLifetime = new AbortController();
+  onDestroy(() => dialogLifetime.abort());
   let error = $state<WorkspaceIssue | null>(null);
   const errorText = $derived(error ? issueText(error, language, copy) : "");
   /** 非空时表示 workspace 已建但 token scope 没切，展示「重试进入」按钮。 */
@@ -122,38 +128,55 @@
         error = { key: "sessionExpired" };
         return;
       }
+      if (dialogLifetime.signal.aborted) return;
       const original = { name: name.trim(), slug, accountKey, key: requestKey };
-      sessionStorage.setItem("pro-trial-pending-request", JSON.stringify(original));
+      requestRevision ??= preview!.revision;
+      const request = { ...original, offerRevision: requestRevision };
+      sessionStorage.setItem("pro-trial-pending-request", JSON.stringify(request));
       requestLocked = true;
-      const res = await api.api["pro-trial"].start.$post({ json: { ...original, offerRevision: preview!.revision } });
-      if (!res.ok) {
-        const body = await res.json();
-        const code = "error" in body && typeof body.error === "object" && body.error && "code" in body.error ? String(body.error.code) : "";
+      const outcome = await startTrialWithRetry(
+        request,
+        (json, signal) => api.api["pro-trial"].start.$post({ json }, { init: { signal } }),
+        () => { provisioning = true; },
+        dialogLifetime.signal,
+      );
+      provisioning = false;
+      if (outcome.kind === "timeout") {
+        error = { key: "trialProgressTimeout" };
+        return;
+      }
+      if (outcome.kind === "error") {
+        const { code, detail, status } = outcome;
         if (code === "trial-expired") {
           sessionStorage.removeItem("pro-trial-pending-request");
           requestKey = crypto.randomUUID();
+          requestRevision = undefined;
           sessionStorage.setItem("pro-trial-request-key", requestKey);
           requestLocked = false;
           await loadPreview();
         } else if (code === "trial-offer-changed") {
+          requestRevision = undefined;
+          sessionStorage.setItem("pro-trial-pending-request", JSON.stringify(original));
           await loadPreview();
         }
-        if (res.status === 400 || code === "trial-slug-conflict") {
+        if (status === 400 || code === "trial-slug-conflict") {
           sessionStorage.removeItem("pro-trial-pending-request");
+          requestRevision = undefined;
           requestLocked = false;
         }
-        const detail = "error" in body && typeof body.error === "object" && body.error && "message" in body.error ? String(body.error.message) : undefined;
         error = trialStartIssue(code, detail);
         return;
       }
-      const result = await res.json();
+      const result = await outcome.response.json();
+      if (dialogLifetime.signal.aborted) return;
       pendingEnter = result.slug;
       sessionStorage.removeItem("pro-trial-request-key");
       sessionStorage.removeItem("pro-trial-pending-request");
       await retryEnter();
     } catch (e) {
-      error = workspaceError("submissionFailed", e);
+      if (!dialogLifetime.signal.aborted) error = workspaceError("submissionFailed", e);
     } finally {
+      provisioning = false;
       submitting = false;
     }
   }
@@ -232,7 +255,9 @@
         <small>{copy.slugHint}</small>
       </label>
 
-      {#if errorText}
+      {#if provisioning}
+        <p role="status">{copy.starting}</p>
+      {:else if errorText}
         <p class="error" role="alert">{errorText}</p>
       {/if}
 

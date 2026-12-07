@@ -56,7 +56,7 @@ case "$1" in
     if [ -f "$CTL/launch.out" ]; then cat "$CTL/launch.out"; fi
     exit "$rc" ;;
   --recover) rc=$(pick recover 0); exit "$rc" ;;
-  --log) echo "stub log line for $2" ;;
+  --log) if [ -f "$CTL/log.out" ]; then cat "$CTL/log.out"; else echo "stub log line for $2"; fi ;;
   *) exit 64 ;;
 esac
 `;
@@ -87,6 +87,7 @@ function makeHarness(opts: {
   launch?: number[];
   recover?: number[];
   launchOut?: string;
+  logOut?: string;
 }): Harness {
   const staging = mkdtempSync(join(tmpdir(), "origin-ci-"));
   roots.push(staging);
@@ -103,6 +104,7 @@ function makeHarness(opts: {
   if (opts.launch) writeSeq(join(ctl, "launch.seq"), opts.launch);
   if (opts.recover) writeSeq(join(ctl, "recover.seq"), opts.recover);
   if (opts.launchOut !== undefined) writeFileSync(join(ctl, "launch.out"), opts.launchOut);
+  if (opts.logOut !== undefined) writeFileSync(join(ctl, "log.out"), opts.logOut);
   const archive = join(staging, `surreal_ck-${ID}.tar.gz`);
   const envFile = join(staging, `surreal_ck-env-${ID}`);
   writeFileSync(archive, "placeholder-archive");
@@ -223,6 +225,23 @@ describe("origin-release-ci.sh 收敛", () => {
     const r = await runCi(h, validArgs(h));
     expect(r.code).toBe(1);
     expect(r.out).toContain("ended in state 'rolled-back'");
+    expect(count(h, "--launch")).toBe(0);
+    expect(count(h, "--recover")).toBe(0);
+  });
+
+  test("install 超时在 CI 输出包重试与阶段耗时，并按失败终态退出", async () => {
+    const summary = "origin install: summary stage=importing_started elapsed_ms=600000 pending=fixture@1.2.3 last_retry=host=registry.example.test package=fixture attempt=2 code=ETIMEDOUT";
+    const timing = "timing: phase=install elapsed_sec=600";
+    const h = makeHarness({
+      status: ["state=failed phase=install note=dependency install timed out after 600s; no service change"],
+      logOut: `earlier log line\n${"install progress\n".repeat(70)}${summary}\n${timing}\n`,
+    });
+    const r = await runCi(h, validArgs(h));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain(summary);
+    expect(r.out).toContain(timing);
+    expect(r.out).toContain("ended in state 'failed'");
+    expect(r.out).not.toContain("earlier log line");
     expect(count(h, "--launch")).toBe(0);
     expect(count(h, "--recover")).toBe(0);
   });
