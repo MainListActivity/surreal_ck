@@ -278,6 +278,13 @@ describe("server startup", () => {
     const running = await startServer({
       ...minimalDeps(),
       backgroundWorkers: false,
+      createApp: () => ({
+        fetch: () => new Response("ok"),
+        startTrialJobWorker: () => {
+          calls.push("trial-jobs:start");
+          return { stop() {} };
+        },
+      }),
       serve: () => {
         calls.push("listen");
         return { stop: () => calls.push("server:stop") };
@@ -300,6 +307,28 @@ describe("server startup", () => {
     await running.shutdown("SIGTERM");
 
     expect(calls).toEqual(["listen", "server:stop", "root:close"]);
+  });
+
+  test("正式进程监听后启动试用任务 worker，并在关闭数据库前停止领取任务", async () => {
+    const calls: string[] = [];
+    const running = await startServer({
+      ...minimalDeps(),
+      backgroundWorkers: true,
+      createApp: () => ({
+        fetch: () => new Response("ok"),
+        startTrialJobWorker: () => {
+          calls.push("jobs:start");
+          return { stop: () => { calls.push("jobs:stop"); } };
+        },
+      }),
+      serve: () => {
+        calls.push("listen");
+        return { stop: () => { calls.push("server:stop"); } };
+      },
+      closeRootConnection: async () => { calls.push("root:close"); },
+    });
+    await running.shutdown("SIGTERM");
+    expect(calls).toEqual(["listen", "jobs:start", "server:stop", "jobs:stop", "root:close"]);
   });
 
   test("启动步骤遇到可重试事务冲突时整步重试", async () => {

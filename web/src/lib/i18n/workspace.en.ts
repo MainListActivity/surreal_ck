@@ -41,6 +41,15 @@ export const workspaceEn = {
   cancel: "Cancel",
   close: "Close",
   starting: "Setting up your trial…",
+  provisioning: {
+    queued: "Waiting to start setup…",
+    quota: "Setting trial quotas…",
+    templates: (completed: string, total: string) => `Installing templates: ${completed}/${total} batches complete`,
+    members: "Setting up workspace members…",
+    entitlements: "Applying trial benefits…",
+    activation: "Activating your workspace…",
+    resume: "Check setup progress",
+  },
   start: "Start 7-day Pro trial",
   exclusions: {
     speciality: "Specialty modules",
@@ -64,6 +73,7 @@ export const workspaceEn = {
     trialExpired: "The trial has expired. Check trial eligibility again.",
     trialProvisioning: "Setting up your trial…",
     trialProgressTimeout: "We haven’t confirmed that your trial is ready yet. Setup may still be running. Try again later with the original request, without changing the name or slug.",
+    trialJobProgressTimeout: "Trial setup may still be running. Check progress again later without resubmitting.",
     trialOfferChanged: "The trial offer has changed. Review what’s included again.",
     trialRequestConflict: "This request doesn’t match an existing trial request. Check the account, name, and slug.",
     trialAlreadyStarted: "This billing account has already started a trial.",

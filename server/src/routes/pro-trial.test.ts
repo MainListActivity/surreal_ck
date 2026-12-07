@@ -5,6 +5,7 @@ import type { JWK } from "jose";
 import { overrideEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
+import { HttpError } from "../http-error";
 import { type PlatformOperatorCapabilityReader } from "../ops/operator-auth";
 import { createProTrialRoutes, requireTrialObserver } from "./pro-trial";
 import { ProTrialObservation } from "../ops/pro-trial-observation";
@@ -13,6 +14,57 @@ const issuer = "http://127.0.0.1:18092/issuer";
 const opsAudience = "https://ops.example.test/mcp";
 const clientAudience = "https://auth.example.test";
 const jwksPort = 18092;
+
+test("异步启动返回任务位置，GET 只读；未显式启用异步的客户端仍收到原有 409", async () => {
+  const jobId = "a".repeat(64);
+  const body = { accountKey: "account", name: "Trial", slug: "trial", key: "key", offerRevision: "pro_trial_revision:test" };
+  const unavailable = async (): Promise<never> => { throw new Error("unexpected operation"); };
+  let submits = 0;
+  let reads = 0;
+  let legacyStarts = 0;
+  const app = new Hono<AppBindings>().onError(handleError);
+  app.route("/", createProTrialRoutes({
+    accounts: unavailable, preview: unavailable, status: unavailable,
+    start: async () => {
+      legacyStarts++;
+      throw new HttpError(409, "trial-provisioning", "试用正在交付");
+    },
+  }, () => async (c, next) => {
+    c.set("user", { subject: c.req.header("x-fixture-subject") ?? "owner", rawToken: "fixture", raw: {} });
+    await next();
+  }, undefined, undefined, undefined, {
+    submit: async input => {
+      submits++;
+      expect(input).toEqual({ ...body, subject: "owner", email: "" });
+      return { jobId };
+    },
+    status: async (subject, id) => {
+      reads++;
+      expect(id).toBe(jobId);
+      if (subject !== "owner") throw new HttpError(404, "trial-job-not-found", "任务不可访问");
+      return { state: "running", progress: { stage: "templates", completed: 2, total: 6 } };
+    },
+  }));
+  const post = (path: string) => app.request(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const accepted = await post("/api/pro-trial/start?mode=async");
+  expect(accepted.status).toBe(202);
+  expect(await accepted.json()).toEqual({ jobId });
+  const location = accepted.headers.get("Location")!;
+  expect(location).toBe(`/api/pro-trial/jobs/${jobId}`);
+  for (let i = 0; i < 2; i++) {
+    const read = await app.request(location);
+    expect(read.status).toBe(200);
+    expect(read.headers.get("Cache-Control")).toBe("no-store");
+    expect(await read.json()).toEqual({ state: "running", progress: { stage: "templates", completed: 2, total: 6 } });
+  }
+  expect((await app.request(location, { headers: { "x-fixture-subject": "other" } })).status).toBe(404);
+  expect((await app.request("/api/pro-trial/jobs/invalid")).status).toBe(404);
+  expect({ submits, reads, legacyStarts }).toEqual({ submits: 1, reads: 3, legacyStarts: 0 });
+  const legacy = await post("/api/pro-trial/start");
+  expect(legacy.status).toBe(409);
+  expect(await legacy.json()).toMatchObject({ error: { code: "trial-provisioning" } });
+  expect(legacyStarts).toBe(1);
+});
 
 let privateKey: CryptoKey;
 let publicJwk: JWK;

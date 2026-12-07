@@ -35,6 +35,7 @@ import { evaluateWorkspaceScopeGate } from "./scope-gate";
 import { runTrialDeliveryStage, trialStageQuery, TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { EntitlementBaseCandidate, EntitlementPlanRevision } from "../quota/entitlement-resolver";
 import type { ProductQuotaRule } from "@surreal-ck/shared/native-quota";
+import type { TrialJobProgress } from "@surreal-ck/shared/pro-trial-job";
 
 export type CreateWorkspaceClient = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -57,6 +58,7 @@ export type CreateWorkspaceInput = {
   email: string;
   name: string;
   slug: string;
+  onProgress?: (progress: TrialJobProgress) => void | Promise<void>;
   /** Explicit resource source; Plus is never implicit. */
   resourceSource: ExplicitResourceSource;
 };
@@ -942,6 +944,16 @@ async function tryCreateWorkspace({
   controlPlane: injectedControlPlane,
   deliverTrial,
 }: TryCreateWorkspaceInput): Promise<TryCreateWorkspaceResult> {
+  const onProgress = input.onProgress;
+  const reportProgress = (progress: TrialJobProgress) => {
+    if (!onProgress) return;
+    const log = () => console.warn("[pro-trial] progress observer failed", { slug: input.slug, stage: progress.stage });
+    try {
+      void Promise.resolve(onProgress(progress)).catch(log);
+    } catch {
+      log();
+    }
+  };
   const controlPlane =
     injectedControlPlane
     ?? createSurrealControlPlane(systemDb, input.resourceSource.trial);
@@ -968,6 +980,7 @@ async function tryCreateWorkspace({
     if (!(value instanceof DateTime)) throw new Error("trial-authoritative-clock-unavailable");
     trialNow = value;
   }
+  reportProgress({ stage: "quota" });
   const sagaResult = await runProvisioningQuotaSaga(controlPlane, native, {
     subject: input.subject,
     email: input.email,
@@ -1032,24 +1045,45 @@ async function tryCreateWorkspace({
       && script.version <= LAST_BATCHABLE_TEMPLATE_VERSION
       && script.version !== REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION
       && !isRuntimeWorkspaceMigration(script.version);
+    const planBatch = (script: WorkspaceTemplateScript, i: number) => {
+      let ddlStatements = canBatch(script) ? countTemplateDdl(script.sql) : undefined;
+      const batch = [script];
+      if (ddlStatements !== undefined && ddlStatements <= MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
+        while (i < pending.length && batch.length < MAX_TEMPLATE_BATCH_MIGRATIONS && canBatch(pending[i]!)) {
+          const next = pending[i]!;
+          const nextDdl = countTemplateDdl(next.sql);
+          if (ddlStatements + nextDdl > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) break;
+          batch.push(next);
+          ddlStatements += nextDdl;
+          i++;
+        }
+      }
+      return { batch, ddlStatements, next: i };
+    };
+    const batchEnds: number[] = [];
+    if (onProgress) {
+      for (let i = 0; i < pending.length;) {
+        const { batch, next } = planBatch(pending[i]!, i + 1);
+        batchEnds.push(batch[batch.length - 1]!.version);
+        i = next;
+      }
+    }
+    const reportBatch = () => {
+      if (onProgress) reportProgress({
+        stage: "templates", completed: batchEnds.filter(end => end <= templateVersion).length, total: batchEnds.length,
+      });
+    };
+    reportBatch();
     for (let i = 0; i < pending.length;) {
       const script = pending[i++]!;
       if (script.version <= templateVersion) continue;
-      let ddlStatements = canBatch(script) ? countTemplateDdl(script.sql) : undefined;
+      const { batch, ddlStatements, next } = planBatch(script, i);
+      i = next;
       if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
         await applySingleMigration(script);
+        reportBatch();
         continue;
       }
-      const batch = [script];
-      while (i < pending.length && batch.length < MAX_TEMPLATE_BATCH_MIGRATIONS && canBatch(pending[i]!)) {
-        const next = pending[i]!;
-        const nextDdl = countTemplateDdl(next.sql);
-        if (ddlStatements + nextDdl > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) break;
-        batch.push(next);
-        ddlStatements += nextDdl;
-        i++;
-      }
-
       const version = batch[batch.length - 1]!.version;
       const readCheckpoint = async () =>
         firstRow(await runProvisioningTransaction(workspaceDb, READ_TEMPLATE_CHECKPOINT));
@@ -1084,6 +1118,7 @@ async function tryCreateWorkspace({
             } finally {
               console.warn("[pro-trial] template batch fallback", { ...batchLog(), batchElapsedMs });
             }
+            reportBatch();
             continue;
           }
           checkpoint = await readCheckpoint();
@@ -1094,6 +1129,7 @@ async function tryCreateWorkspace({
       }
       if (!recovered) templateVersion = version;
       console.info("[pro-trial] template batch completed", { ...batchLog(), recovered });
+      reportBatch();
     }
 
     const cleanupInTemplateSet = scripts.some(
@@ -1134,6 +1170,7 @@ async function tryCreateWorkspace({
       await workspaceDb.query(script.sql);
     }
 
+    reportProgress({ stage: "members" });
     await runProvisioningTransaction(workspaceDb,
       `INSERT INTO user {
          subject: $subject,
@@ -1238,6 +1275,7 @@ async function tryCreateWorkspace({
   }
 
   if (trial) {
+    reportProgress({ stage: "entitlements" });
     try {
       if (!deliverTrial) throw new Error("trial-product-delivery-not-wired");
       await deliverTrial({ workspaceId: workspace.id.toString(), dbName: provisionedDbName, subject: input.subject, trial });
@@ -1248,6 +1286,7 @@ async function tryCreateWorkspace({
     }
   }
 
+  reportProgress({ stage: "activation" });
   const activate = (plane: ProvisioningControlPlane) => plane.markStage({
     workspaceId: workspace.id,
     stage: "completed",

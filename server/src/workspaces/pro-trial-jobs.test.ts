@@ -1,0 +1,101 @@
+import { expect, test } from "bun:test";
+import type { TrialJobProgress, TrialJobResult, TrialJobStatus } from "@surreal-ck/shared/pro-trial-job";
+import type { CreateWorkspaceResult } from "./create-workspace";
+import type { TrialClaim, TrialStart, TrialStore } from "./pro-trial";
+import type { TrialJobStore } from "./pro-trial-job-store";
+import { ProTrialJobs } from "./pro-trial-jobs";
+
+const input: TrialStart = {
+  subject: "owner", email: "", accountKey: "account", name: "Trial", slug: "trial", key: "key", offerRevision: "pro_trial_revision:test",
+};
+const claim: TrialClaim = {
+  id: "pro_trial_claim:test", subject: input.subject, accountId: "billing_account:test", slug: input.slug, name: input.name,
+  state: "provisioning", startedAt: "2026-01-01T00:00:00Z", endsAt: "2026-01-08T00:00:00Z",
+  offer: { revision: input.offerRevision, resourcePlanKey: "plan", productRevision: "product_plan_revision:test",
+    resourceRevision: "quota_plan_revision:test", collections: [], allowance: 0, researchRate: 2, rateRevision: 2,
+    capacity: [], reminderHours: [], fixture: true },
+};
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(accept => { resolve = accept; });
+  return { promise, resolve };
+}
+
+function harness(lease: string | null = "claim-lease") {
+  const job = { id: "id", lease: "job-lease", input };
+  const delivery = deferred<CreateWorkspaceResult>();
+  const firstProgress = deferred<void>();
+  const finished = deferred<TrialJobStatus>();
+  const deferredJob = deferred<void>();
+  let state: TrialJobStatus = { state: "queued" };
+  let queued = false;
+  let starts = 0;
+  const store: TrialJobStore = {
+    enqueue: async () => { queued = true; return job.id; },
+    take: async () => { if (!queued) return null; queued = false; return job; },
+    status: async subject => subject === input.subject ? state : null,
+    heartbeat: async () => true,
+    progress: async (_, progress: TrialJobProgress) => { state = { state: "running", progress }; firstProgress.resolve(); },
+    finish: async (_, result) => { state = result; finished.resolve(result); },
+    defer: async () => { deferredJob.resolve(); },
+  };
+  const trials: TrialStore = {
+    accounts: async () => [],
+    offer: async () => claim.offer,
+    claim: async () => ({ claim, lease }),
+    status: async () => null,
+    finish: async () => {},
+  };
+  const service = new ProTrialJobs(store, trials, {
+    createWorkspace: async request => {
+      starts++;
+      await request.onProgress?.({ stage: "templates", completed: 1, total: 3 });
+      return delivery.promise;
+    },
+  });
+  return { service, firstProgress, delivery, finished, deferredJob, starts: () => starts };
+}
+
+test("登记不启动交付；worker 独立交付，期间可读阶段且不得被其他用户读取", async () => {
+  const h = harness();
+  expect(await h.service.submit(input)).toEqual({ jobId: "id" });
+  expect(h.starts()).toBe(0);
+  expect(await h.service.status(input.subject, "id")).toEqual({ state: "queued" });
+  const worker = h.service.startWorker();
+  try {
+    await h.firstProgress.promise;
+    expect(await h.service.status(input.subject, "id")).toEqual({ state: "running", progress: { stage: "templates", completed: 1, total: 3 } });
+    await expect(h.service.status("other", "id")).rejects.toMatchObject({ status: 404 });
+    h.delivery.resolve({ kind: "created", slug: input.slug, dbName: "ws_test", accessToken: null, expiresIn: null });
+    const result: TrialJobResult = { slug: claim.slug, startedAt: claim.startedAt, endsAt: claim.endsAt, state: "active" };
+    expect(await h.finished.promise).toEqual({ state: "succeeded", result });
+    expect(h.starts()).toBe(1);
+  } finally {
+    worker.stop();
+  }
+});
+
+test("旧请求正持有 claim 租约时，worker 延后任务而不是重复开通", async () => {
+  const h = harness(null);
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    await h.deferredJob.promise;
+    expect(h.starts()).toBe(0);
+  } finally {
+    worker.stop();
+  }
+});
+
+test("交付错误作为任务终态返回，保留错误码与可重试性", async () => {
+  const h = harness();
+  await h.service.submit(input);
+  const worker = h.service.startWorker();
+  try {
+    h.delivery.resolve({ kind: "provisioning_error", code: "trial-delivery-pending", message: "internal", slug: input.slug, dbName: "ws_test" });
+    expect(await h.finished.promise).toMatchObject({ state: "failed", error: { status: 503, code: "trial-delivery-pending", retryable: true } });
+  } finally {
+    worker.stop();
+  }
+});
