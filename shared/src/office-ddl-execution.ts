@@ -18,7 +18,6 @@ export type OfficeDdlIntent = {
 };
 
 
-/** 直接使用办公室当前浏览器连接；完全不接收 token，也不调用后端 DDL 接口。 */
 export async function readOfficeDdl(conn: DdlQueryConnection, id: string): Promise<OfficeDdlIntent> {
   if (!id.startsWith("office_ddl_intent:")) throw new Error("结构变更请求 ID 不合法");
   const [row] = await conn.query<Record<string, unknown>>("SELECT * FROM $intent", { intent: new StringRecordId(id) });
@@ -66,11 +65,14 @@ async function requireAbsent(tx: DdlTransactionWriter, change: OfficeDdlChange):
   }
 }
 
-export async function decideOfficeDdl(conn: DdlConnection, id: string, decision: "approve" | "reject"): Promise<OfficeDdlIntent> {
+export async function decideOfficeDdl(
+  conn: DdlConnection, id: string, decision: "approve" | "reject", checkWritable?: () => Promise<void>,
+): Promise<OfficeDdlIntent> {
   let intent = await readOfficeDdl(conn, id);
   if (DDL_TERMINAL.has(intent.status)) return intent;
   if (decision === "reject") {
     if (intent.status === "requested" || intent.status === "approved") {
+      await checkWritable?.();
       if (!await transition(conn, intent, intent.status, "rejected", { outcome: "rejected", message: "管理员拒绝结构变更" })) {
         throw new Error("请求已由其他会话处理，或当前会话无管理员权限");
       }
@@ -78,12 +80,14 @@ export async function decideOfficeDdl(conn: DdlConnection, id: string, decision:
     return readOfficeDdl(conn, id);
   }
   if (intent.status === "requested") {
+    await checkWritable?.();
     if (!await transition(conn, intent, "requested", "approved", { outcome: "approved", message: "管理员确认所显示的变更" })) {
       throw new Error("请求已由其他会话处理，或当前会话无管理员权限");
     }
     intent = await readOfficeDdl(conn, id);
   }
   if (intent.status !== "approved") return intent; // executing/ambiguous 绝不重放 DDL。
+  await checkWritable?.();
   if (!await transition(conn, intent, "approved", "executing", { outcome: "executing", message: "等待数据库事务提交" })) {
     return readOfficeDdl(conn, id);
   }
@@ -95,6 +99,7 @@ export async function decideOfficeDdl(conn: DdlConnection, id: string, decision:
       });
       if (claimed.length !== 1) throw new Error("执行状态已变更");
       await requireAbsent(tx, intent.change);
+      await checkWritable?.();
       await tx.query(intent.sql);
       const saved = await tx.query(
         "UPDATE $intent SET status = 'succeeded', result = $result WHERE status = 'executing' RETURN AFTER",
@@ -103,6 +108,7 @@ export async function decideOfficeDdl(conn: DdlConnection, id: string, decision:
       if (saved.length !== 1) throw new Error("结果写入失败，取消结构变更");
     });
   } catch (cause) {
+    await checkWritable?.();
     // transaction 保证 DDL 与回执原子性。网络错误仍可能是已提交但响应丢失，先回读。
     const current = await readOfficeDdl(conn, id);
     if (DDL_TERMINAL.has(current.status)) return current;
@@ -116,13 +122,15 @@ export async function decideOfficeDdl(conn: DdlConnection, id: string, decision:
 }
 
 /** 刷新/丢响应后只核对持久事务结果；不重试 DDL。竞争事务被状态写冲突取消。 */
-export async function reconcileOfficeDdl(conn: DdlConnection, id: string): Promise<OfficeDdlIntent> {
+export async function reconcileOfficeDdl(conn: DdlConnection, id: string, checkWritable?: () => Promise<void>): Promise<OfficeDdlIntent> {
   let intent = await readOfficeDdl(conn, id);
   if (intent.status === "executing") {
+    await checkWritable?.();
     await transition(conn, intent, "executing", "ambiguous", { outcome: "ambiguous", message: "执行会话中断，待核对" });
     intent = await readOfficeDdl(conn, id);
   }
   if (intent.status === "ambiguous") {
+    await checkWritable?.();
     await conn.transaction(async (tx) => {
       await tx.query("UPDATE $intent SET status = 'reconciled', result = $result WHERE status = 'ambiguous' RETURN AFTER", {
         intent: new StringRecordId(id),

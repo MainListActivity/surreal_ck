@@ -11,6 +11,7 @@ import type {
 } from "@surreal-ck/shared/native-quota";
 import { DateTime, StringRecordId } from "surrealdb";
 import { toStringRecordId } from "../db/surreal-values";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { stableSha256 } from "./canonical";
 import {
   QuotaLifecycleError,
@@ -1365,6 +1366,7 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
         IF $failure = NONE {
           UPDATE $state SET affected_workspaces = [$workspace];
         };
+        ${workspaceWriteStateProjectionSql("IF $failure = NONE { $workspace } ELSE { NONE }", "defer")}
         RETURN { failure: $failure, workspace: $workspace };
         COMMIT TRANSACTION;
       `,
@@ -1422,6 +1424,15 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
         "subscription end status must be paused, canceled, or expired",
       );
     }
+    const assignments = await this.db.query<unknown[]>(
+      `SELECT VALUE workspace FROM quota_subscription_item WHERE subscription = $subscription AND status = "active";
+       SELECT VALUE affected_workspaces FROM ONLY $state;`,
+      { subscription, state: claim.state },
+    );
+    const targets = [...new Map(assignments.flat().filter((value) => value != null).map((value) => {
+      const id = requiredRecordId(value, "subscription workspace");
+      return [id.toString(), id] as const;
+    })).values()];
     const result = await this.db.query(
       `
         BEGIN TRANSACTION;
@@ -1449,6 +1460,9 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
           "operator-subscription-missing"
         } ELSE {
           NONE
+        };
+        IF array::len(array::intersect($workspaces, $projectionTargets)) < array::len(array::distinct($workspaces)) {
+          RETURN { retry: true };
         };
         IF $failure = NONE AND !$replayed {
           UPDATE $subscription SET
@@ -1478,11 +1492,15 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
           WHERE subscription = $subscription AND status = "active";
           UPDATE $state SET affected_workspaces = $workspaces;
         };
+        ${targets.map((_, index) => workspaceWriteStateProjectionSql(
+          `IF $failure = NONE AND $projectionTargets[${index}] IN $workspaces { $projectionTargets[${index}] } ELSE { NONE }`, "defer",
+        )).join("\n")}
         RETURN { failure: $failure, workspaces: $workspaces };
         COMMIT TRANSACTION;
       `,
       {
         subscription,
+        projectionTargets: targets,
         state: claim.state,
         worker: claim.workerId,
         fencingToken: claim.fencingToken,
@@ -1493,6 +1511,9 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
       },
     );
     const row = lastRecord(result);
+    if (row?.retry === true) {
+      throw new QuotaLifecycleError("operator_subscription_assignments_changed", "subscription assignments changed", true);
+    }
     const failure = optionalString(row?.failure);
     if (failure !== undefined) {
       throw operatorMutationFailureError(failure);

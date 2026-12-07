@@ -2,6 +2,7 @@ import { env } from "../env";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toStringRecordId } from "../db/surreal-values";
 import type { StringRecordId } from "surrealdb";
+import { assertWorkspaceWritable } from "./workspace-write-access";
 
 export type WorkspaceSettingsClient = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -41,6 +42,7 @@ async function defaultGetDbSession(database: string, namespace: string): Promise
 type WorkspaceRef = { workspaceId: StringRecordId; dbName: string };
 
 export function createWorkspaceSettingsManager(options: WorkspaceSettingsManagerOptions = {}): WorkspaceSettingsManager {
+  const checkWritable = options.getDbSession ? undefined : assertWorkspaceWritable;
   const namespace = options.namespace ?? env.SURREAL_NS;
   const getDbSession = options.getDbSession ?? defaultGetDbSession;
 
@@ -82,6 +84,7 @@ export function createWorkspaceSettingsManager(options: WorkspaceSettingsManager
         return { kind: "forbidden" };
       }
 
+      await checkWritable?.(workspace.dbName);
       await systemDb.query("UPDATE $workspace SET name = $name;", {
         workspace: workspace.workspaceId,
         name: input.name,

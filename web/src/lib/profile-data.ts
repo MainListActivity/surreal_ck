@@ -1,6 +1,6 @@
 import { mapNullToSurrealNone } from "@surreal-ck/shared/surreal-values";
 import { toRecordId } from "./record-id";
-import type { SurrealConn } from "./surreal";
+import { queryWorkspaceWrite, type SurrealConn } from "./surreal";
 
 /**
  * 个人中心身份卡的数据层（纯逻辑，无 Svelte runes）。
@@ -66,7 +66,7 @@ export async function saveDisplayName(
   const trimmed = rawName.trim();
   const next = trimmed === "" ? null : trimmed;
   try {
-    await conn.query("UPDATE $id SET display_name = $name", {
+    await queryWorkspaceWrite(conn, "UPDATE $id SET display_name = $name", {
       id: toRecordId(userId),
       name: mapNullToSurrealNone(next),
     });

@@ -21,6 +21,8 @@ import { createMemberRoutes } from "../routes/members";
 import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
 import { createMemberManager } from "../workspaces/member-manager";
+import { isWorkspaceReadOnly } from "../workspaces/workspace-write-access";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { claimPaddlePurchase } from "./paddle-claim";
 import { dispatchPaddleChargebackAlerts } from "./paddle-chargeback";
 import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
@@ -36,7 +38,10 @@ const localTest = test.skipIf(!enabled);
 const namespace = `paddle_billing_${crypto.randomUUID().replaceAll("-", "")}`;
 const db = new Surreal();
 const secret = "fixture-paddle-webhook";
-const persist = createPaddleEventStore(async () => db);
+const persist = createPaddleEventStore(async () => db, {
+  alertAdjustment: async () => {},
+  alertChargeback: async () => {},
+});
 const app = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist });
 const production = createPaddleWebhookRoutes({ environment: "production", secret, persist: createPaddleEventStore(async () => db, { liveAutoProvision: "off" }) });
 const liveAlerts: OpsAlert[] = [];
@@ -843,6 +848,118 @@ localTest("欠费保留原席位和首次宽限截止时间，退款仅入账，
   expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ seat_quantity: 3 });
 });
 
+localTest("签名调整通知：部分退款不关闸，全额退款锁定，重新订阅立即恢复，重放不改变权益", async () => {
+  const target = await claimTarget("paddle_write_state");
+  const database = "ws_paddle_write_state";
+  const active = hostedData("sub_write_state", 3);
+  const payment = { id: "txn_0123456789abcdefghijklmnop", status: "completed", customer_id: target.customerId, subscription_id: active.id };
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`);
+    await root.use({ namespace, database });
+    const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(script.sql);
+    await root.query("DEFINE TABLE ent_recovery SCHEMALESS;").collect();
+    const native = new SurrealNativeQuotaClient(queryClient);
+    const authority = new SurrealQuotaControlPlaneStore(queryClient);
+    const worker = new MaterializationWorker(authority, new QuotaReconciler(authority, native), "fixture-recovery");
+    const refresh = new SurrealEntitlementRefreshService(queryClient);
+    const applyQuota = async (event: string) => {
+      await refresh.refreshWorkspace({
+        workspace: target.workspace, at: DateTime.now(), operationKind: "provider_update",
+        actorKind: "provider", correlationId: event, causationId: event,
+      });
+      expect(await worker.runOnce(target.workspace)).toMatchObject({ kind: "processed", reconcile: { kind: "succeeded" } });
+    };
+    const read = () => root.query("RETURN fn::workspace_writes_allowed();").collect();
+    expect(await read()).toEqual([true]);
+    expect((await deliver("evt_write_state_create", "subscription.created", hostedAt(10), active)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+    await applyQuota("fixture-active-quota");
+    expect((await deliver("evt_write_state_payment", "transaction.completed", hostedAt(11), payment)).status).toBe(200);
+    const refund = { id: "adj_write_state", action: "refund", status: "approved", transaction_id: payment.id, customer_id: target.customerId };
+    expect((await deliver("evt_write_state_partial", "adjustment.updated", hostedAt(12), { ...refund, type: "partial" })).status).toBe(200);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(false);
+    expect(await read()).toEqual([true]);
+    const full = () => deliver("evt_write_state_full", "adjustment.updated", hostedAt(13), { ...refund, id: "adj_write_state_full", type: "full" });
+    expect((await full()).status).toBe(200);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(true);
+    expect(await read()).toEqual([false]);
+    await applyQuota("fixture-lapsed-quota");
+    const insert = () => root.query("INSERT INTO ent_recovery { proof: true };").collect();
+    await expect(insert()).rejects.toThrow(/limit 0/);
+    const renewed = hostedData("sub_write_state_renewed", 3);
+    expect((await deliver("evt_write_state_renew", "subscription.created", hostedAt(14), renewed)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: renewed.id })).toBe("claimed");
+    expect(await read()).toEqual([true]);
+    expect(await insert()).toMatchObject([[{ proof: true }]]);
+    expect((await native.info(database)).policy?.rules).toEqual(expect.arrayContaining([
+      expect.objectContaining({ resource: "record", selector: { kind: "regex", pattern: "^ent_" }, limit: { kind: "finite", value: 5000 } }),
+    ]));
+    expect((await full()).status).toBe(200);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(false);
+    expect(await read()).toEqual([true]);
+
+    expect((await deliver("evt_write_state_pause", "subscription.paused", hostedAt(15), {
+      ...renewed, status: "paused",
+    })).status).toBe(200);
+    expect(await read()).toEqual([false]);
+    await applyQuota("fixture-paused-quota");
+    await expect(insert()).rejects.toThrow(/limit 0/);
+    expect((await deliver("evt_write_state_resume", "subscription.resumed", hostedAt(16), renewed)).status).toBe(200);
+    expect(await read()).toEqual([true]);
+    expect(await insert()).toMatchObject([[{ proof: true }]]);
+
+    expect((await deliver("evt_write_state_pause_again", "subscription.paused", hostedAt(17), {
+      ...renewed, status: "paused",
+    })).status).toBe(200);
+    await applyQuota("fixture-paused-quota-again");
+    await db.query(`UPDATE workspace_quota_runtime SET lease_owner = "periodic-worker",
+      lease_expires_at = time::now() + 1m WHERE workspace = $workspace;`, target).collect();
+    expect((await deliver("evt_write_state_resume_contended", "subscription.resumed", hostedAt(18), renewed)).status).toBe(500);
+    expect(await read()).toEqual([false]);
+    await db.query("UPDATE workspace_quota_runtime SET lease_expires_at = time::now() - 1s WHERE workspace = $workspace;", target).collect();
+    expect(await worker.runOnce(target.workspace)).toMatchObject({ kind: "processed", reconcile: { kind: "succeeded" } });
+    expect(await read()).toEqual([true]);
+    expect(await insert()).toMatchObject([[{ proof: true }]]);
+  } finally {
+    await root.closeSession();
+  }
+}, 15_000);
+
+localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", async () => {
+  const target = await claimTarget("paddle_chargeback_write_state");
+  const database = "ws_paddle_chargeback_write_state";
+  const active = hostedData("sub_chargeback_write_state", 3);
+  const payment = { id: "txn_1123456789abcdefghijklmnop", status: "completed", customer_id: target.customerId, subscription_id: active.id };
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`).collect();
+    await root.use({ namespace, database });
+    const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(script.sql).collect();
+    expect((await deliver("evt_chargeback_write_create", "subscription.created", hostedAt(20), active)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+    expect((await deliver("evt_chargeback_write_payment", "transaction.completed", hostedAt(21), payment)).status).toBe(200);
+    const assertReadOnly = async (locked: boolean) => {
+      expect(await isWorkspaceReadOnly(database, db)).toBe(locked);
+      expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([!locked]);
+    };
+    await assertReadOnly(false);
+    expect((await deliver("evt_chargeback_write_reversal", "adjustment.created", hostedAt(23), {
+      id: "adj_write_state_chargeback", action: "chargeback", status: "approved",
+      transaction_id: payment.id, customer_id: target.customerId,
+    })).status).toBe(200);
+    await assertReadOnly(true);
+    expect((await deliver("evt_chargeback_write_stale", "subscription.updated", hostedAt(22), active)).status).toBe(200);
+    await assertReadOnly(true);
+    expect((await deliver("evt_chargeback_write_later", "subscription.updated", hostedAt(24), active)).status).toBe(200);
+    await assertReadOnly(true);
+  } finally {
+    await root.closeSession();
+  }
+});
+
 localTest("签名欠费通知保留商用快照和当月额度，跨账期不续发且保留模式仍拒绝转录", async () => {
   const key = "hosted_grace_entitlements";
   const target = await claimTarget(key);
@@ -1206,6 +1323,8 @@ localTest("存量按末次签名通知只读盘点，回填仅写入一次并刷
     UPDATE $item UNSET product_plan_revision;
     UPDATE $billing UNSET hosted_price_id;
   `, { item: item.id, billing: new RecordId("billing_transaction", ["sandbox", payment.id]) }).collect();
+  expect(await db.query("RETURN fn::hosted_workspace_write_state($workspace);", target).collect())
+    .toMatchObject([{ hosted: true, read_only: false }]);
   expect((await inventoryUnboundPaddleProducts(db, key)).map(({ revision }) => String(revision))).toEqual(["product_plan_revision:hosted_team_v1"]);
   expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
   expect(await backfillUnboundPaddleProduct(db, item.id)).toBe(true);
@@ -1227,6 +1346,38 @@ localTest("存量按末次签名通知只读盘点，回填仅写入一次并刷
   expect(await second.take(bytesPerSecond)).toBe(true);
   expect(await second.take(1)).toBe(false);
   await second.close();
+});
+
+localTest("未回填的旧 Paddle 认领失效后仍锁定，未认领工作区保持可写", async () => {
+  const key = "legacy_claim_write_state";
+  const database = `ws_${key}`;
+  const target = await claimTarget(key);
+  const neverHosted = await claimTarget("unclaimed_write_state", "manual");
+  const subscription = hostedData("sub_legacy_claim_write_state", 3);
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`).collect();
+    await root.use({ namespace, database });
+    const migration = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(migration.sql).collect();
+    expect((await deliver("evt_legacy_claim_create", "subscription.created", hostedAt(1), subscription)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: subscription.id })).toBe("claimed");
+    const item = (await quotaItems(target.workspace))[0]!;
+    await db.query("UPDATE $item UNSET product_plan_revision;", { item: item.id }).collect();
+    const state = (workspace: StringRecordId) =>
+      db.query("RETURN fn::hosted_workspace_write_state($workspace);", { workspace }).collect();
+    expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: false }]);
+    expect(await state(neverHosted.workspace)).toMatchObject([{ hosted: false, read_only: false }]);
+    expect((await deliver("evt_legacy_claim_cancel", "subscription.canceled", hostedAt(2), {
+      ...subscription, status: "canceled",
+    })).status).toBe(200);
+    expect((await quotaItems(target.workspace))[0]?.product_plan_revision).toBeUndefined();
+    expect(await state(target.workspace)).toMatchObject([{ hosted: true, read_only: true }]);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(true);
+    expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+  } finally {
+    await root.closeSession();
+  }
 });
 
 localTest("开启正式托管开通后，私有云 CNY 续费仍进入原订单的签发队列", async () => {

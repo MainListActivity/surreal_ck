@@ -25,7 +25,7 @@
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { templateSheetKeyForInstance } from "../lib/workbook-templates";
-  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getCurrentWorkspace, isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
   import { editorUi } from "../features/editor/lib/editor-ui.svelte";
   import {
     createAiDrawerSession,
@@ -69,6 +69,7 @@
   } from "@surreal-ck/shared";
 
   const copy = $derived($aiCatalog.messages);
+  const readOnly = $derived(isWorkspaceWriteLocked());
 
   type Props = {
     open?: boolean;
@@ -435,7 +436,7 @@
       }
       return;
     }
-    if (!session.canSendMessage()) return;
+    if (readOnly || !session.canSendMessage()) return;
     const sending = session.sendMessage(next, contextSnapshot(), { composerMode });
     prompt = "";
     await sending;
@@ -821,7 +822,7 @@
           aria-pressed={feedbackMode}
           onclick={() => { if (feedbackMode) feedbackMode = false; else openFeedback(); }}
         >{copy.feedbackToggle}</button>
-        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending}>
+        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending || (readOnly && !feedbackMode)}>
           <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? copy.sending : feedbackMode ? copy.sendFeedback : copy.send}
         </button>
       </div>

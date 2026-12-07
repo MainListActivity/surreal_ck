@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Table } from "surrealdb";
-import { createBrowserConn, createSurrealClient, type SurrealConn, type SurrealConnectInput } from "./surreal";
+import { createBrowserConn, createSurrealClient, setWorkspaceWriteLocked, type SurrealConn, type SurrealConnectInput } from "./surreal";
 
 type ConnectCall = { url: string; opts: unknown };
 
@@ -227,10 +227,22 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
     };
 
     const conn = createBrowserConn(rawDriver as never);
+    await expect(conn.queryRaw("INFO FOR DB;")).rejects.toThrow("workspace-read-only");
+    setWorkspaceWriteLocked(conn, false);
     const result = await conn.queryRaw("SELECT * FROM workbook LIMIT 1; INFO FOR DB;");
 
     expect(calls).toEqual(["SELECT * FROM workbook LIMIT 1; INFO FOR DB;"]);
     expect(result).toEqual([firstRows, info]);
+  });
+
+  test("只读工作区停用任意控制台查询和显式写入，但保留读查询并可原地恢复", async () => {
+    const conn = createBrowserConn({ query: () => ({ collect: async () => [[{ id: "workbook:1" }]] }) } as never);
+    setWorkspaceWriteLocked(conn, true);
+    await expect(conn.queryRaw("UPDATE workbook SET name = 'new'")).rejects.toThrow("workspace-read-only");
+    await expect(conn.deleteRecord("workbook:1")).rejects.toThrow("workspace-read-only");
+    expect(await conn.query("SELECT * FROM workbook")).toEqual([{ id: "workbook:1" }]);
+    setWorkspaceWriteLocked(conn, false);
+    expect(await conn.queryRaw("INFO FOR DB")).toEqual([[{ id: "workbook:1" }]]);
   });
 
   test("query 日志开启时成功查询不打印日志", async () => {
@@ -454,5 +466,34 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
 
     expect(committed).toBe(false);
     expect(cancelled).toBe(true);
+  });
+
+  test("撤销事务在写入前以及提交前复核当前连接状态，读事务仍可用", async () => {
+    const calls: string[] = [];
+    const conn = createBrowserConn({
+      async beginTransaction() {
+        calls.push("begin");
+        return {
+          query(sql: string) {
+            calls.push(sql);
+            return { collect: async () => [[{ id: "row:1" }]] };
+          },
+          async commit() { calls.push("commit"); },
+          async cancel() { calls.push("cancel"); },
+        };
+      },
+    } as never);
+    const undo = () => conn.transaction(async (tx) => {
+      await tx.query("DELETE row:1");
+      setWorkspaceWriteLocked(conn, true);
+    });
+    setWorkspaceWriteLocked(conn, true);
+    await expect(undo()).rejects.toThrow("workspace-read-only");
+    expect(calls).toEqual([]);
+    setWorkspaceWriteLocked(conn, false);
+    await expect(undo()).rejects.toThrow("workspace-read-only");
+    expect(calls).toEqual(["begin", "DELETE row:1", "cancel"]);
+    expect(await conn.readTransaction((tx) => tx.query("SELECT * FROM row"))).toEqual([{ id: "row:1" }]);
+    expect(calls.slice(3)).toEqual(["begin", "SELECT * FROM row", "cancel"]);
   });
 });

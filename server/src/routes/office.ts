@@ -1,8 +1,11 @@
 import { Hono } from "hono";
+import { decideOfficeDdl, reconcileOfficeDdl, type DdlConnection } from "@surreal-ck/shared/office-ddl-execution";
 import type { MiddlewareHandler } from "hono";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
+import { createCallerSession } from "../ai/caller-session";
+import { assertWorkspaceWritable } from "../workspaces/workspace-write-access";
 import type {
   OfficeBootstrapResult,
   OfficeRequestWakeResult,
@@ -120,10 +123,57 @@ export function createOfficeRoutes(input: {
   resolveWorkspace: (slug: string) => Promise<{ dbName: string } | null>;
   wakeRequest?: OfficeRequestWakeAction;
   dispatchTask?: OfficeTaskDispatchAction;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
+  openCallerSession?: typeof createCallerSession;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 }): Hono<AppBindings> {
   const requireUser = input.requireUser ?? requireOidc;
   const routes = new Hono<AppBindings>();
+
+  routes.post("/api/workspaces/:slug/office/ddl/:intent/:decision", requireUser(), async (c) => {
+    const workspace = await input.resolveWorkspace(c.req.param("slug"));
+    if (!workspace) throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
+    assertAdminScope(c.var.user, workspace.dbName);
+    const checkWritable = () => (input.assertWorkspaceWritable ?? assertWorkspaceWritable)(workspace.dbName);
+    await checkWritable();
+    const decision = c.req.param("decision");
+    const intent = c.req.param("intent");
+    if (!/^office_ddl_intent:ddl_[a-f0-9]+$/.test(intent)
+      || (decision !== "approve" && decision !== "reject" && decision !== "reconcile")) {
+      throw new HttpError(400, "office-ddl-invalid", "结构变更请求不合法");
+    }
+    const db = await (input.openCallerSession ?? createCallerSession)(c.var.user.rawToken);
+    try {
+      const conn: DdlConnection = {
+        async query<T>(sql: string, bindings?: Record<string, unknown>) {
+          const [rows] = await db.query<[T[]]>(sql, bindings).collect();
+          return rows ?? [];
+        },
+        async transaction<T>(run: (tx: Pick<DdlConnection, "query">) => Promise<T>) {
+          const tx = await db.beginTransaction();
+          try {
+            const result = await run({
+              async query<R>(sql: string, bindings?: Record<string, unknown>) {
+                const [rows] = await tx.query<[R[]]>(sql, bindings).collect();
+                return rows ?? [];
+              },
+            });
+            await checkWritable();
+            await tx.commit();
+            return result;
+          } catch (error) {
+            await tx.cancel().catch(() => undefined);
+            throw error;
+          }
+        },
+      };
+      return c.json(decision === "reconcile"
+        ? await reconcileOfficeDdl(conn, intent, checkWritable)
+        : await decideOfficeDdl(conn, intent, decision, checkWritable));
+    } finally {
+      await db.close().catch(() => undefined);
+    }
+  });
 
   routes.post("/api/workspaces/:slug/office/bootstrap", requireUser(), async (c) => {
     const workspace = await input.resolveWorkspace(c.req.param("slug"));
@@ -131,6 +181,7 @@ export function createOfficeRoutes(input: {
       throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
     }
     assertAdminScope(c.var.user, workspace.dbName);
+    await input.assertWorkspaceWritable?.(workspace.dbName);
 
     const result = await input.bootstrap({
       slug: c.req.param("slug"),
@@ -160,6 +211,7 @@ export function createOfficeRoutes(input: {
         throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
       }
       assertMemberScope(c.var.user, workspace.dbName);
+      await input.assertWorkspaceWritable?.(workspace.dbName);
 
       const result = await input.wakeRequest({
         slug: c.req.param("slug"),
@@ -185,6 +237,7 @@ export function createOfficeRoutes(input: {
         throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
       }
       assertAdminScope(c.var.user, workspace.dbName);
+      await input.assertWorkspaceWritable?.(workspace.dbName);
 
       const result = await input.dispatchTask({
         slug: c.req.param("slug"),

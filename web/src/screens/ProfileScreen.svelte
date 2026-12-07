@@ -8,7 +8,7 @@
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
   import { settingsCatalog, settingsIssueText, settingsRoleLabel, type SettingsIssue } from "../lib/i18n/settings";
-  import { getConnectionState, getCurrentUser, getCurrentWorkspace, setCurrentUserDisplayName } from "../lib/workspace-store.svelte";
+  import { getConnectionState, getCurrentUser, getCurrentWorkspace, isWorkspaceWriteLocked, setCurrentUserDisplayName } from "../lib/workspace-store.svelte";
 
   // 个人中心身份卡：当前 workspace db 的个人账户页。唯一可写字段 display_name；
   // email / 角色只读，头像为字母头像（不上传）。读写直连 SurrealDB，db 为 SSOT。
@@ -16,6 +16,7 @@
   const copy = $derived($settingsCatalog.messages);
   const connectionState = $derived(getConnectionState());
   const currentUser = $derived(getCurrentUser());
+  const readOnly = $derived(isWorkspaceWriteLocked());
 
   let profile = $state<CurrentUserProfile | null>(null);
   let loading = $state(true);
@@ -60,7 +61,7 @@
   }
 
   async function save() {
-    if (!profile || !dirty || saving) return;
+    if (!profile || !dirty || saving || readOnly) return;
     saveError = null;
     savedFlash = false;
     if (nameDraft.trim() && !editableDisplayName(nameDraft)) {
@@ -116,7 +117,7 @@
           bind:value={nameDraft}
           placeholder={defaultName}
           maxlength="120"
-          disabled={saving}
+          disabled={saving || readOnly}
           oninput={() => {
             saveError = null;
             savedFlash = false;
@@ -144,7 +145,7 @@
       {/if}
 
       <div class="actions">
-        <button class="primary-btn" disabled={!dirty || saving} onclick={() => void save()}>
+        <button class="primary-btn" disabled={!dirty || saving || readOnly} onclick={() => void save()}>
           {saving ? copy.saving : copy.save}
         </button>
       </div>

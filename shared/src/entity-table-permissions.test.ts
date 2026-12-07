@@ -7,14 +7,15 @@ import {
 describe("entity table member permissions", () => {
   test("clause grants member DML through the active-user contract, never FULL", () => {
     expect(ENTITY_TABLE_MEMBER_PERMISSIONS).toBe(
-      "PERMISSIONS FOR select, create, update, delete WHERE fn::current_user() != NONE AND fn::current_user().disabled_at = NONE",
+      "PERMISSIONS FOR select WHERE fn::current_user() != NONE AND fn::current_user().disabled_at = NONE\n" +
+      "  FOR create, update, delete WHERE fn::workspace_writes_allowed() AND fn::current_user() != NONE AND fn::current_user().disabled_at = NONE",
     );
     expect(ENTITY_TABLE_MEMBER_PERMISSIONS).not.toContain("FULL");
   });
 
-  test("alter statement targets the table and carries the same clause", () => {
+  test("historical migration alter statement does not require the new function", () => {
     expect(buildEntityTableMemberPermissionsAlter("ent_cv06_claims")).toBe(
-      `ALTER TABLE ent_cv06_claims ${ENTITY_TABLE_MEMBER_PERMISSIONS};`,
+      "ALTER TABLE ent_cv06_claims PERMISSIONS FOR select, create, update, delete WHERE fn::current_user() != NONE AND fn::current_user().disabled_at = NONE;",
     );
   });
 

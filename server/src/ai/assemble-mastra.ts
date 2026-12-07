@@ -172,7 +172,7 @@ export type CreateMastraRunnerOptions = {
   /** 默认：复用 chitchat agent 的 model 作为 RouterLlmCaller。 */
   buildLlmCaller?: (agents: AssembleAgents) => RouterLlmCaller;
   /** 默认：每 run 一个 Mastra，storage resolver 闭包绑死当前 session + subject。 */
-  buildMastra?: (surrealSession: Surreal, subject: string) => Mastra;
+  buildMastra?: (surrealSession: Surreal, subject: string, assertWritable?: () => Promise<void>) => Mastra;
   /** 默认：真 runRouterChat。 */
   runRouterChat?: (input: RunRouterChatInput) => Promise<{ runId: string; finalText: string; status: "success" | "suspended" }>;
   /** 默认：真 Mastra resume（按 runId 找 workflow 并 run.resume）。 */
@@ -208,10 +208,10 @@ const defaultBuildAgents: NonNullable<CreateMastraRunnerOptions["buildAgents"]> 
 const defaultBuildLlmCaller: NonNullable<CreateMastraRunnerOptions["buildLlmCaller"]> = (agents) =>
   buildRouterLlmCaller(agents.chitchatAgent);
 
-const defaultBuildMastra: NonNullable<CreateMastraRunnerOptions["buildMastra"]> = (session, subject) =>
+const defaultBuildMastra: NonNullable<CreateMastraRunnerOptions["buildMastra"]> = (session, subject, assertWritable) =>
   // PG-1：workflow/Mastra 存储读写记 persist 阶段——取消后仍允许派发
   // （被取消 run 的终态快照必须能落库），业务 query 则在取消后拒绝派发。
-  initMastraForCurrentUser(() => ({ db: sessionForPhase(session, "persist"), subject }));
+  initMastraForCurrentUser(() => ({ db: sessionForPhase(session, "persist"), subject }), { assertWritable });
 
 /**
  * 默认 resume 实现：用 storage 校验 runId 是否已 suspended，然后 run.resume({ resumeData, requestContext })。
@@ -370,7 +370,7 @@ export function createMastraRunner(options: CreateMastraRunnerOptions = {}): { r
   return {
     async runner(input) {
       const { executors, llm } = ensureAgents();
-      const mastra = buildMastra(input.surrealSession, input.ownerSubject);
+      const mastra = buildMastra(input.surrealSession, input.ownerSubject, input.assertWritable);
       return runRouterChatImpl({
         mastra,
         signal: input.signal,
@@ -395,7 +395,7 @@ export function createMastraRunner(options: CreateMastraRunnerOptions = {}): { r
 
     async resumer(input) {
       const { executors, llm } = ensureAgents();
-      const mastra = buildMastra(input.surrealSession, input.ownerSubject);
+      const mastra = buildMastra(input.surrealSession, input.ownerSubject, input.assertWritable);
       return resumeWorkflowImpl({
         mastra,
         runId: input.runId,
