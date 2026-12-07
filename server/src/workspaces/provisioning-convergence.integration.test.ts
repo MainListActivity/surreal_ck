@@ -163,7 +163,7 @@ describe("provisioning convergence against local SurrealDB", () => {
        SELECT VALUE id FROM workspace_quota_runtime WHERE workspace = $workspace;
        SELECT VALUE id FROM quota_subscription_item WHERE workspace = $workspace;
        SELECT VALUE id FROM quota_subscription WHERE id = $subscription;
-       SELECT operation, reason FROM workspace_provisioning_compensation WHERE workspace = $workspace;`,
+       SELECT operation, reason, slug, db_name FROM workspace_provisioning_compensation WHERE workspace = $workspace;`,
       { workspace: workspaceId, subscription: new StringRecordId(`quota_subscription:provision_${dbName}`) },
     );
     expect(workspaces).toEqual([]);
@@ -173,7 +173,7 @@ describe("provisioning convergence against local SurrealDB", () => {
     expect(runtimes).toEqual([]);
     expect(items).toEqual([]);
     expect(subscriptions).toEqual([]);
-    expect(compensation).toEqual([{ operation: "legacy-provisioning", reason: "stale-provisioning-convergence" }]);
+    expect(compensation).toEqual([{ operation: "legacy-provisioning", reason: "stale-provisioning-convergence", slug, db_name: dbName }]);
     expect(await databaseNames()).not.toContain(dbName);
     expect(await content.query("SELECT VALUE id FROM content_read_gate WHERE workspace_id = $dbName; SELECT VALUE id FROM content_authorization_projection WHERE workspace_id = $dbName;", { dbName }))
       .toEqual([[], []]);
@@ -231,8 +231,8 @@ describe("provisioning convergence against local SurrealDB", () => {
     const summary = await runProvisioningConvergence({ systemDb: system, now: future });
     expect(summary).toMatchObject({ candidates: 1, cleaned: 1, skipped: 0, failed: 0 });
     expect(await databaseNames()).not.toContain(dbName);
-    expect(await system.query("SELECT operation, reason FROM workspace_provisioning_compensation WHERE workspace = $workspace;", { workspace: workspace.id }))
-      .toEqual([[{ operation: input.operationId, reason: "stale-provisioning-convergence" }]]);
+    expect(await system.query("SELECT operation, reason, slug, db_name FROM workspace_provisioning_compensation WHERE workspace = $workspace;", { workspace: workspace.id }))
+      .toEqual([[{ operation: input.operationId, reason: "stale-provisioning-convergence", slug, db_name: dbName }]]);
   }, 20_000);
 
   localTest("并发重入扫描只有一个执行补偿，另一个安全退出", async () => {

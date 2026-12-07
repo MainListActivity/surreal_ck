@@ -185,7 +185,9 @@ async function compensateOne(
         workspace: $workspace,
         operation: $operation,
         execution: $execution,
-        reason: "stale-provisioning-convergence"
+        reason: "stale-provisioning-convergence",
+        slug: $slug,
+        db_name: $dbName
       });
       UPDATE $workspace SET provisioning_compensation = $compensation.id;
       ${includeContent ? `
@@ -207,6 +209,7 @@ async function compensateOne(
     {
       workspace,
       cutoff,
+      slug: String(row.slug ?? ""),
       dbName,
       operation,
       execution,
