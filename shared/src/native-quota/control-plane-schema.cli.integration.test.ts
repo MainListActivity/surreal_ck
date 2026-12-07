@@ -222,9 +222,13 @@ const compiledRule = `{
     async () => {
       const migrations = await readMigrations();
       expect(migrations).toHaveLength(70);
-      expect(await applyPendingMigrations(migrations)).toBe(70);
+      expect(await applyPendingMigrations(migrations.filter(({ version }) => version <= 69))).toBe(69);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
-        .toEqual([[72]]);
+        .toEqual([[69]]);
+      expect(await applyPendingMigrations(migrations)).toBe(1);
+      expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
+        .toEqual([[70]]);
+      expect(await runSurrealCli("INFO FOR TABLE paddle_chargeback_alert;")).toContain("paddle_chargeback_alert_due");
 
       expectSuccessful(await runSurrealCli(`
         CREATE platform_operator:probe CONTENT {
