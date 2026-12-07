@@ -330,16 +330,16 @@ export type BallotExclusion = "secured_only" | "unapproved" | "no_weight" | "no_
 
 export const ballotExclusionMessages = {
   zh: {
-    secured_only: "本票已留存。按照《企业破产法》第 59 条第 3 款，对该事项不享有表决权，本票不计入有效票。",
-    unapproved: "本票已留存。当前没有可计票的核定债权额或法院临时确定金额，本票不计入有效票。",
-    no_weight: "本票已留存。该事项无有效表决权权重，本票不计入有效票。",
-    no_group_shares: "本票已留存。未登记有效分组表决权份额，本票不计入有效票。",
+    secured_only: "本票已留存。按当前口径，根据《企业破产法》第 59 条第 3 款，对该事项不享有表决权，本票不计入有效票。",
+    unapproved: "本票已留存。按当前口径，没有可计票的核定债权额或法院临时确定金额，本票不计入有效票。",
+    no_weight: "本票已留存。按当前口径，该事项无有效表决权权重，本票不计入有效票。",
+    no_group_shares: "本票已留存。按当前口径，未登记有效分组表决权份额，本票不计入有效票。",
   },
   en: {
-    secured_only: "Your selection was recorded. Article 59(3) excludes this ballot from the valid tally on this item.",
-    unapproved: "Your selection was recorded. There is no verified or court-set temporary claim amount in the voting basis for this item. This ballot is excluded from the valid tally.",
-    no_weight: "Your selection was recorded. This ballot has no eligible voting weight for this item and is excluded from the valid tally.",
-    no_group_shares: "Your selection was recorded. This ballot has no eligible voting shares in any group and is excluded from the valid tally.",
+    secured_only: "Your selection was recorded. Under the current voting basis, Article 59(3) excludes this ballot from the valid tally on this item.",
+    unapproved: "Your selection was recorded. Under the current voting basis, there is no verified or court-set temporary claim amount in the voting basis for this item. This ballot is excluded from the valid tally.",
+    no_weight: "Your selection was recorded. Under the current voting basis, this ballot has no eligible voting weight for this item and is excluded from the valid tally.",
+    no_group_shares: "Your selection was recorded. Under the current voting basis, this ballot has no eligible voting shares in any group and is excluded from the valid tally.",
   },
 } satisfies Record<"zh" | "en", Record<BallotExclusion, string>>;
 

@@ -54,7 +54,7 @@ export const deliveryGuideEn: DeliveryCloudGuide = {
         "Copy Role.Arn from the CreateRole response."],
       tencent: [`Create the CAM role ${resource} for this order. Set the trusted sub-user to ${config.tencent ?? ""} and enable external ID ${externalId}.`,
         `Enter qcs::cam::uin/<primary account UIN>:roleName/${resource} and the account APPID. Save the policy below as a custom policy with the same name and attach it to the role.`,
-        "For first-time disk encryption, enable the role for Cloud Block Storage to access KMS in the target region. Submit the role ARN and APPID."],
+        "For first-time disk encryption, enable the separate Cloud Block Storage service role for KMS access in the target region. Submit only this order's CAM role ARN and APPID."],
       hetzner: [`Create an empty project called ${resource} and generate a Read & Write token for this order under Security → API Tokens. The token covers the entire project.`,
         "Create S3 credentials for this order under Object Storage → S3 credentials in the same project. Revoke both credentials after delivery or rollback."],
       huawei: [`Create the trust agency ${resource} for this order in the new IAM console. Apply the trust policy below.`,

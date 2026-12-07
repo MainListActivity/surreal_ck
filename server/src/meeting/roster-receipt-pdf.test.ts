@@ -21,6 +21,7 @@ test("留存但不计票的个人 PDF 两种语言展示说明，并保留输入
       expect(written).toContain(title);
       expect(written).toContain(date);
       expect(written.join("\n")).toContain(exclusion);
+      expect(written.join("\n")).toContain(language === "en" ? "current voting basis" : "当前口径");
       for (const original of [record.receiptNo, record.name, record.title, record.label, record.note]) {
         expect(written.join("\n")).toContain(original);
       }

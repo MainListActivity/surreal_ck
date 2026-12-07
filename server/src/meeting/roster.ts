@@ -1105,15 +1105,14 @@ export class RosterMeetingService {
         ["attendance", meeting.attendance_sheet], ["vote", meeting.vote_sheet], ["ballot", meeting.ballot_sheet],
       ] as const) {
         const spec = ARCHIVE_SHEET_SPECS[kind];
-        const label = archiveSheetLabel(kind, language);
         const matching = sheets.filter((sheet) => !used.has(sheet.table_name) && matchesArchiveSheet(sheet, kind)
           && (isEntityWorkbookTable(sheet.table_name) || /^mtg_arch_[a-z0-9_]{1,54}$/u.test(sheet.table_name)));
         const reusable = matching.find((sheet) => String(sheet.id) === String(current))
-          ?? matching.find((sheet) => sheet.label === label)
-          ?? matching.find((sheet) => sheet.label === archiveSheetLabel(kind, language === "en" ? "zh" : "en"))
+          ?? matching.find((sheet) => sheet.label === spec.label)
+          ?? matching.find((sheet) => sheet.label === archiveSheetLabel(kind, "en"))
           ?? matching[0];
         if (!reusable) {
-          missing.push({ kind, columns: spec.columns, label });
+          missing.push({ kind, ...spec, label: archiveSheetLabel(kind, language) });
           continue;
         }
         resolved[kind] = String(reusable.id);

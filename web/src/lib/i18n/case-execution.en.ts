@@ -47,6 +47,7 @@ export const caseExecutionEn = {
     calculationBasis: "Calculation basis",
     statutory: "Supreme People’s Court, Article 2 (last two bands: 1% and 0.5%)",
     scenario: "Custom estimate (last two bands: 2% and 1%)",
+    cnyEstimateOnly: "The statutory remuneration bands are in CNY. The ledger and court-approved remuneration use the case currency.",
     statutoryMaximum: "Estimated statutory remuneration cap across seven progressive bands",
     effectiveFee: "Remuneration used in the calculation or approved by the court",
     awaitingCourtFee: "Using the expense ledger until the court-approved amount is recorded",

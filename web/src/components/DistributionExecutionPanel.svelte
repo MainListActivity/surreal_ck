@@ -92,7 +92,7 @@
       return null;
     }
   });
-  const statutoryRemuneration = $derived(preview ? calculateAdministratorRemuneration(
+  const statutoryRemuneration = $derived(preview && money.currency === "CNY" ? calculateAdministratorRemuneration(
     preview.totals.availableEstate + preview.totals.securedCollateralSurplus,
     { securedRealizationValue: preview.totals.securedPoolUsed },
   ) : null);
@@ -275,10 +275,14 @@
         <p class="muted">{copy.employeeHint}</p>
       {/if}
       {#if preview}
-        {#if statutoryRemuneration && ledgerCosts}
+        {#if ledgerCosts}
           <dl class="totals">
-            <div><dt>{fees.statutoryMaximum}</dt>
-              <dd>{money.format(statutoryRemuneration.maximum)}</dd><small>{fees.securedMaximum(money.format(statutoryRemuneration.securedMaximum))}</small></div>
+            {#if statutoryRemuneration}
+              <div><dt>{fees.statutoryMaximum}</dt>
+                <dd>{money.format(statutoryRemuneration.maximum)}</dd><small>{fees.securedMaximum(money.format(statutoryRemuneration.securedMaximum))}</small></div>
+            {:else}
+              <div><dt>{fees.calculator}</dt><small>{fees.cnyEstimateOnly}</small></div>
+            {/if}
             <div><dt>{fees.effectiveFee}</dt>
               <dd>{money.format(ledgerCosts.remuneration)}</dd><small>{approvedRemuneration === undefined ? fees.awaitingCourtFee : fees.courtFeeRecorded(money.format(ledgerCosts.recordedRemuneration))}</small></div>
           </dl>

@@ -32,6 +32,7 @@
   let rates = $state<"statutory" | "scenario">("statutory");
   let approvedRemuneration = $state<number>();
   const remuneration = $derived.by(() => {
+    if (money.currency !== "CNY") return null;
     try {
       return calculateAdministratorRemuneration(distributableValue ?? 0, { securedRealizationValue: securedValue, rates });
     } catch {
@@ -204,20 +205,26 @@
   <div class="section">
     <header class="toolbar">
       <h3>{copy.calculator}</h3>
-      {#if canEdit}<button type="button" disabled={busy || !ready} onclick={fillFromAssets}>{copy.fillFromLedger}</button>{/if}
+      {#if canEdit && money.currency === "CNY"}<button type="button" disabled={busy || !ready} onclick={fillFromAssets}>{copy.fillFromLedger}</button>{/if}
     </header>
-    <div class="fields">
-      <label>{copy.distributableLabel(money.unit)}<input type="number" min="0" step="0.01" bind:value={distributableValue} /></label>
-      <label>{money.label(copy.securedValue)}<input type="number" min="0" step="0.01" bind:value={securedValue} /></label>
-      <label>{copy.calculationBasis}<select bind:value={rates}><option value="statutory">{copy.statutory}</option><option value="scenario">{copy.scenario}</option></select></label>
-    </div>
-    {#if remuneration && statutoryRemuneration}
-      <dl class="fee-facts">
+    {#if money.currency === "CNY"}
+      <div class="fields">
+        <label>{copy.distributableLabel(money.unit)}<input type="number" min="0" step="0.01" bind:value={distributableValue} /></label>
+        <label>{money.label(copy.securedValue)}<input type="number" min="0" step="0.01" bind:value={securedValue} /></label>
+        <label>{copy.calculationBasis}<select bind:value={rates}><option value="statutory">{copy.statutory}</option><option value="scenario">{copy.scenario}</option></select></label>
+      </div>
+    {:else}
+      <p class="muted">{copy.cnyEstimateOnly}</p>
+    {/if}
+    <dl class="fee-facts">
+      {#if statutoryRemuneration}
         <div><dt>{copy.statutoryMaximum}</dt><dd>{money.format(statutoryRemuneration.maximum)}</dd>
           <small>{copy.securedMaximum(money.format(statutoryRemuneration.securedMaximum))}</small></div>
-        <div><dt>{copy.effectiveFee}</dt><dd>{money.format(remunerationCosts.remuneration)}</dd>
-          <small>{approvedRemuneration === undefined ? copy.awaitingCourtFee : copy.courtFeeRecorded(money.format(remunerationCosts.recordedRemuneration))}</small></div>
-      </dl>
+      {/if}
+      <div><dt>{copy.effectiveFee}</dt><dd>{money.format(remunerationCosts.remuneration)}</dd>
+        <small>{approvedRemuneration === undefined ? copy.awaitingCourtFee : copy.courtFeeRecorded(money.format(remunerationCosts.recordedRemuneration))}</small></div>
+    </dl>
+    {#if remuneration}
       <div class="table-scroll">
         <table aria-label={copy.remunerationBands}>
           <thead><tr><th>{copy.bandRange(money.unit)}</th><th>{copy.rate}</th><th>{money.label(copy.bandValue)}</th><th>{money.label(copy.bandMaximum)}</th></tr></thead>
@@ -227,11 +234,11 @@
         </table>
       </div>
       {#if rates === "scenario"}<p>{copy.scenarioEstimate} <strong>{money.format(remuneration.maximum)}</strong></p>{/if}
-      {#if canEdit && ready && approvedRemuneration !== undefined}
-        <button class="primary-btn" type="button" disabled={busy} onclick={prefillFee}>{copy.prefillFee}</button>
-      {/if}
-    {:else}
+    {:else if money.currency === "CNY"}
       <p class="error" role="alert">{copy.invalidAmounts}</p>
+    {/if}
+    {#if canEdit && ready && approvedRemuneration !== undefined}
+      <button class="primary-btn" type="button" disabled={busy} onclick={prefillFee}>{copy.prefillFee}</button>
     {/if}
   </div>
 

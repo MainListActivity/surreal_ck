@@ -8,6 +8,8 @@ import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
+import { ARCHIVE_SHEET_SPECS } from "@surreal-ck/shared/workbook-system-specs";
 import { EDGE_IP_HEADER, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { Hono, type MiddlewareHandler } from "hono";
 import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError, WebhookEvent } from "livekit-server-sdk";
@@ -232,6 +234,24 @@ test.skipIf(!binary)("真实 fork：拒绝 Owner 手工绑定，保留存量，�
     expect(await owner.select<{ label: string }>(archiveId)).toMatchObject({ label: "Meeting ballot details" });
     expect(await (await oneClick("zh")).json()).toEqual(expect.objectContaining({ createdCount: 0, ballotSheet: config.ballotSheet }));
     expect(await owner.select<{ label: string }>(archiveId)).toMatchObject({ label: "Meeting ballot details" });
+    const chineseSheet = buildCreateArchiveSheetsTransaction(
+      "workbook:roster", [{ kind: "ballot", ...ARCHIVE_SHEET_SPECS.ballot }], { legacyRecordQuota: false },
+    );
+    await caller.query(chineseSheet.ddl, chineseSheet.bindings);
+    await system.session(database).query(chineseSheet.createSheets, chineseSheet.bindings);
+    for (const language of ["zh", "en"] as const) {
+      const meeting = await app.request(admin, {
+        method: "POST", headers,
+        body: JSON.stringify({ title: `Archive language fixture ${language}`, scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name", admission: "waiting" }),
+      });
+      expect(meeting.status).toBe(201);
+      const { id } = await meeting.json() as { id: string };
+      const existing = await app.request(`${admin}/${encodeURIComponent(id)}/archive-config`, {
+        method: "POST", headers, body: JSON.stringify({ language }),
+      });
+      expect(existing.status).toBe(200);
+      expect(await existing.json()).toMatchObject({ createdCount: 0, ballotSheet: chineseSheet.createdIds.ballot });
+    }
     const claims = () => app.request(`/api/workspaces/${slug}/claims-portal/workbook`, { method: "POST", headers });
     const first = await claims();
     expect(first.status).toBe(200);

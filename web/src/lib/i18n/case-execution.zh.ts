@@ -42,6 +42,7 @@ export const caseExecutionZh = {
     calculationBasis: "计算口径",
     statutory: "最高法第 2 条（后两档 1%／0.5%）",
     scenario: "自定义测算（后两档 2%／1%）",
+    cnyEstimateOnly: "法定报酬试算采用人民币分档。本案使用其他币种，仍可查看台账金额及法院核定报酬。",
     statutoryMaximum: "最高院七级超额累进报酬法定上限试算",
     effectiveFee: "当前实际计入／法院核定管理人报酬",
     awaitingCourtFee: "取自费用台账，法院核定金额待登记",
