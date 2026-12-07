@@ -1,6 +1,7 @@
 # ADR: 预热工作区池，开通时认领独立 database
 
-- **Status**: Proposed
+Status: Proposed（暂缓，见产品决定 D39：触发重评条件为自助试用获批或开通等待成为瓶颈）
+
 - **Date**: 2026-12-07
 - **Scope**: 工作区开通、启动迁移、原生配额与 scope；本稿不修改实现。
 - **Companions**: [工作区即数据库](./workspace-as-database.md)、[前端直连与 scope](./frontend-direct-connect.md)、[原生配额](../resource-quotas.md)
