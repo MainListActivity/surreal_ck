@@ -366,9 +366,7 @@
         <article>
           <span>{copy.contentScope}</span>
           <strong>{productCopy.summary}</strong>
-          <p>
-            {[product.content.projectionStatus !== "none" && productCopy.projection, product.effectiveFrom && copy.from(product.effectiveFrom.slice(0, 10)), product.effectiveUntil && copy.until(product.effectiveUntil.slice(0, 10))].filter(Boolean).join(" · ")}
-          </p>
+          {#if productCopy.contentDetail}<p>{productCopy.contentDetail}</p>{/if}
         </article>
         <article>
           <span>{copy.source}</span>
