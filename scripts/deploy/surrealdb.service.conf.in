@@ -1,11 +1,13 @@
 # 由 render-surrealdb-dropin.py 生成。
 ${unit}[Service]
-StandardOutput=journal
+StandardOutput=null
 StandardError=journal
+SyslogIdentifier=surrealdb
 ${image_check}ExecStartPre=/usr/bin/podman rm -f --ignore surrealdb
 ExecStart=
 ExecStart=/usr/bin/podman run --rm --name surrealdb ${container_options} \
-    --log-driver=passthrough ${memory_options} \
+    --cgroups=no-conmon --attach=stdout --log-driver=journald --log-opt=tag=surrealdb \
+    ${memory_options} \
     ${env_file_option}${data_mount}${binary_mount} \
 ${mounts_and_tikv_env}    --env SURREAL_QUOTA_WRITE_FENCE_DRAIN=${write_fence_drain} \
     ${image} \

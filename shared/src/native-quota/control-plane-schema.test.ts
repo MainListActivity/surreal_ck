@@ -120,6 +120,10 @@ describe("_system native quota control-plane schema", () => {
 
       64,
       65, 66,
+      // 067：已付款的待认领来源按订阅或交易登记公司提醒。
+      67,
+      // 068：D37 正式试用修订 pro_trial_r2 切换至 trial_v3。
+      68,
     ]);
   });
 

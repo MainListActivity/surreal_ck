@@ -1,4 +1,5 @@
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import unittest
@@ -25,6 +26,26 @@ class RenderTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, (HERE / "fixtures" / "surrealdb-tikv.conf").read_text(encoding="utf-8"))
+
+    def test_only_conmon_records_container_logs_for_each_backend(self):
+        for storage, extra in (
+            ("tikv://127.0.0.1:2379", {}),
+            ("rocksdb:/data", {"data_dir": "/var/lib/surrealdb/data"}),
+            ("surrealkv:/data", {"data_dir": "/var/lib/surrealdb/data"}),
+        ):
+            with self.subTest(storage=storage):
+                result = self.render(storage=storage, **extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                lines = result.stdout.replace("\\\n", "").splitlines()
+                for setting, value in (
+                    ("StandardOutput", "null"), ("StandardError", "journal"), ("SyslogIdentifier", "surrealdb"),
+                ):
+                    self.assertEqual([line for line in lines if line.startswith(f"{setting}=")], [f"{setting}={value}"])
+                start = next(line.removeprefix("ExecStart=") for line in lines if line.startswith("ExecStart=/"))
+                argv = shlex.split(start)
+                for option in ("--log-driver=journald", "--log-opt=tag=surrealdb", "--cgroups=no-conmon", "--attach=stdout"):
+                    self.assertEqual([arg for arg in argv if arg.split("=", 1)[0] == option.split("=", 1)[0]], [option])
+                self.assertFalse({"--tty", "-t", "--detach", "-d", "-a"}.intersection(argv))
 
     def test_renders_explicit_host_settings(self):
         result = self.render(memory="8192m", bind="127.0.0.1:18000", storage="tikv://pd.test:2379",

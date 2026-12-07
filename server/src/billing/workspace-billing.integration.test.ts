@@ -2,9 +2,12 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHmac, randomUUID } from "node:crypto";
 import { Hono } from "hono";
 import { DateTime, RecordId, Surreal, Table, type SurrealSession } from "surrealdb";
+import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
 import type { AppBindings } from "../hono-types";
 import { handleError } from "../middleware/error";
+import { STREAM_SAMPLE_RATE } from "../meeting/transcribe-providers";
+import { createHostedTranscriptionUsageRoutes } from "../routes/hosted-transcription-usage";
 import { createPaddleWebhookRoutes, PADDLE_WEBHOOK_PATH } from "../routes/paddle-webhook";
 import { createWorkspaceBillingRoutes } from "../routes/workspace-billing";
 import { createPaddleEventStore, parsePaddleEvent, type PaddleEnvironment } from "./paddle-store";
@@ -141,10 +144,22 @@ beforeAll(async () => {
   await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${namespace};`).collect();
   await root.use({ namespace });
   await ensureSystemSchema(root, { namespace });
+  await seedQuotaPlans({ namespace, getDbSession: async () => {
+    const system = await getDb("_system");
+    return { query: <T = unknown>(sql: string, params?: Record<string, unknown>) => system.query(sql, params).collect() as Promise<T> };
+  } });
   const paid = await addWorkspace("paid");
   const empty = await addWorkspace("empty");
   await deliver("evt_workspace_billing_sub", "subscription.updated", subscription);
   await bindSubscription(subscriptionId, paid);
+  const system = await getDb("_system");
+  const billingAccount = new RecordId("billing_account", paid.id);
+  await system.insert(new Table("billing_account"), {
+    id: billingAccount, account_key: "paid_fixture", name: "Paid fixture", kind: "team", status: "active",
+  });
+  await system.insert(new Table("billing_account_member"), {
+    billing_account: billingAccount, subject: "admin", role: "admin", status: "active",
+  });
   await deliver("evt_workspace_billing_tx", "transaction.completed", transaction("txn_paid", subscriptionId, "170"), "2026-12-02T12:00:00Z");
   await deliver("evt_workspace_billing_tx_older", "transaction.paid", transaction("txn_older", null), periodStart);
   await deliver("evt_workspace_billing_tx_completed", "transaction.completed", transaction("txn_older"), "2026-11-29T12:00:00Z");
@@ -163,6 +178,56 @@ afterAll(async () => {
     if (root.isConnected) await root.query(`REMOVE NAMESPACE IF EXISTS ${namespace};`).collect();
   } finally {
     await root.close();
+  }
+});
+
+localTest("转录用量只向有效成员返回当前月池化额度，不改写账本", async () => {
+  const system = await getDb("_system");
+  const workspace = await addWorkspace("transcription");
+  const account = new RecordId("billing_account", "transcription");
+  const source = new RecordId("quota_subscription", "transcription");
+  const start = new DateTime("2026-01-31T00:00:00Z");
+  const end = new DateTime("2027-01-31T00:00:00Z");
+  const samplesPerHour = 3600 * STREAM_SAMPLE_RATE;
+  const current = new RecordId("hosted_transcription_usage", ["ws_transcription", String(source), "2026-02-28T00:00:00.000Z"]);
+  const previous = new RecordId("hosted_transcription_usage", ["ws_transcription", String(source), "2026-01-31T00:00:00.000Z"]);
+  await system.insert(new Table("billing_account"), {
+    id: account, account_key: "transcription", name: "Transcription", kind: "team", status: "active",
+  });
+  await system.insert(new Table("quota_subscription"), {
+    id: source, billing_account: account, source: "provider", status: "active", revision: 1,
+    current_period_start: start, current_period_end: end, correlation_id: "fixture",
+  });
+  await system.insert(new Table("quota_subscription_item"), {
+    subscription: source, workspace, active_workspace: workspace, status: "active", revision: 1,
+    effective_from: start, effective_until: end, seat_quantity: 3, correlation_id: "fixture",
+    plan_revision: new RecordId("quota_plan_revision", "max_v4"),
+    product_plan_revision: new RecordId("product_plan_revision", "hosted_business_v1"),
+  });
+  await system.insert(new Table("hosted_transcription_usage"), { id: previous, samples: 45 * samplesPerHour });
+
+  const usageApp = new Hono<AppBindings>().onError(handleError).route("/", createHostedTranscriptionUsageRoutes({
+    getDb, now: () => new Date("2026-03-01T00:00:00Z"),
+    requireUser: () => async (c, next) => {
+      c.set("user", { subject: c.req.header("X-Fixture-Subject") ?? "member", raw: {}, rawToken: "fixture" });
+      await next();
+    },
+  }));
+  const read = (slug = "transcription", subject = "member") => usageApp.request(
+    `/api/workspaces/${slug}/transcription-usage`, { headers: { "X-Fixture-Subject": subject } },
+  );
+
+  const zero = await read();
+  expect(zero.status).toBe(200);
+  expect(zero.headers.get("cache-control")).toContain("no-store");
+  expect(await zero.json()).toEqual({ usage: { usedHours: 0, totalHours: 45, exhausted: false } });
+  const [newRow] = await system.query("SELECT * FROM ONLY $id;", { id: current }).collect();
+  expect(newRow).toBeUndefined();
+  await system.insert(new Table("hosted_transcription_usage"), { id: current, samples: 45 * samplesPerHour });
+  expect(await (await read()).json()).toEqual({ usage: { usedHours: 45, totalHours: 45, exhausted: true } });
+  expect(await (await read("empty")).json()).toEqual({ usage: null });
+  for (const subject of ["disabled", "stale_index", "outsider"]) {
+    expect((await read("transcription", subject)).status).toBe(404);
   }
 });
 
@@ -185,6 +250,7 @@ localTest("返回当前绑定、账期和实际下次扣费，仅包含当前环
   expect(response.status).toBe(200);
   expect(response.headers.get("cache-control")).toContain("no-store");
   expect(await response.json()).toEqual({
+    canManageSubscription: true,
     subscription: {
       planCode: "business_usd_monthly", seats: 7, status: "active", scheduledCancellation: true,
       currentPeriodStart: "2026-11-28T00:00:00.000Z", currentPeriodEnd: "2026-12-28T00:00:00.000Z",
@@ -198,8 +264,8 @@ localTest("返回当前绑定、账期和实际下次扣费，仅包含当前环
         occurredAt: "2026-11-29T12:00:00.000Z", refunds: [] },
     ],
   });
-  expect(await (await request("empty", "owner")).json()).toEqual({ subscription: null, transactions: [] });
-  expect((await request("empty", "owner", true)).status).toBe(409);
+  expect(await (await request("empty", "owner")).json()).toEqual({ subscription: null, transactions: [], canManageSubscription: false });
+  expect((await request("empty", "owner", true)).status).toBe(403);
 });
 
 localTest("每次点击都按已绑定客户创建全新的门户会话，且不泄露 Paddle 错误内容", async () => {
@@ -219,9 +285,35 @@ localTest("每次点击都按已绑定客户创建全新的门户会话，且不
   try {
     const failure = await request("paid", "admin", true);
     expect(failure.status).toBe(502);
-    expect(await failure.text()).not.toContain("fixture upstream error");
+    expect(await failure.json()).toEqual({ error: {
+      code: "paddle-portal-permission",
+      message: "请检查当前环境的 Paddle API 密钥是否具有 customer_portal_session.write 权限。",
+    } });
   } finally {
     upstreamFailure = false;
+  }
+});
+
+localTest("工作区管理员没有该账单账户权限时只能查看；认领客户不匹配时连所有者也不能开门户", async () => {
+  const system = await getDb("_system");
+  const account = new RecordId("billing_account", "paid");
+  const binding = new RecordId("billing_subscription", ["sandbox", subscriptionId]);
+  const callCount = upstreamCalls.length;
+  await system.query("UPDATE billing_account_member SET status = 'revoked' WHERE billing_account = $account AND subject = 'admin';", { account }).collect();
+  try {
+    expect(await (await request("paid", "admin")).json()).toMatchObject({ canManageSubscription: false });
+    expect((await request("paid", "admin", true)).status).toBe(403);
+    expect(await (await request("paid", "owner")).json()).toMatchObject({ canManageSubscription: true });
+
+    await system.query("UPDATE $binding SET quota_claim.customer_id = 'ctm_other';", { binding }).collect();
+    expect(await (await request("paid", "owner")).json()).toMatchObject({ canManageSubscription: false });
+    expect((await request("paid", "owner", true)).status).toBe(403);
+    expect(upstreamCalls).toHaveLength(callCount);
+  } finally {
+    await system.query(`
+      UPDATE $binding SET quota_claim.customer_id = $customerId;
+      UPDATE billing_account_member SET status = 'active' WHERE billing_account = $account AND subject = 'admin';
+    `, { binding, customerId, account }).collect();
   }
 });
 
@@ -231,7 +323,7 @@ localTest("同一客户的其他订阅付款及同时间冲突不得出现在交
   await deliver("evt_workspace_billing_conflict_b", "transaction.completed", transaction("txn_conflict", "sub_other_workspace"));
   await deliver("evt_workspace_billing_other", "transaction.completed", transaction("txn_other", "sub_other_workspace"));
   const callCount = upstreamCalls.length;
-  expect((await request("paid", "admin", true)).status).toBe(409);
+  expect((await request("paid", "admin", true)).status).toBe(403);
   await deliver("evt_workspace_billing_other_sub", "subscription.updated", {
     ...subscription, id: "sub_other_workspace",
   });
@@ -239,7 +331,7 @@ localTest("同一客户的其他订阅付款及同时间冲突不得出现在交
   const response = await request("paid", "owner");
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ transactions: [{ id: "txn_paid" }, { id: "txn_older" }] });
-  expect((await request("paid", "admin", true)).status).toBe(409);
+  expect((await request("paid", "admin", true)).status).toBe(403);
   expect(upstreamCalls).toHaveLength(callCount);
 });
 
@@ -310,6 +402,19 @@ localTest("验签退款只展示最新的已批准调整，订阅状态由 Paddl
     ],
   });
 
+  const paymentMethodChange = {
+    ...transaction("txn_method_change"), origin: "subscription_payment_method_change",
+    details: { totals: { grand_total: "0", grand_total_tax: "0" } },
+    payments: [{ payment_method_id: "paym_fixture", method_details: { card: { last4: "4242" } } }],
+  };
+  await notify("evt_payment_method_change", "transaction.completed", "2026-12-04T13:30:00Z", paymentMethodChange);
+  const afterPaymentMethodChange = await (await request("paid", "admin")).json();
+  expect(afterPaymentMethodChange).toMatchObject({
+    subscription: { status: "active", planCode: "business_usd_monthly", seats: 7 },
+    transactions: [{ id: "txn_method_change", status: "completed", amountMinor: "0" }, expect.anything(), expect.anything()],
+  });
+  expect(JSON.stringify(afterPaymentMethodChange)).not.toContain("paym_fixture");
+
   await notify("evt_refund_canceled", "subscription.canceled", "2026-12-04T14:00:00Z", {
     ...subscription, status: "canceled", canceled_at: "2026-12-04T13:59:00Z",
     scheduled_change: null, current_billing_period: null, next_billed_at: null,
@@ -317,6 +422,7 @@ localTest("验签退款只展示最新的已批准调整，订阅状态由 Paddl
   await notify("evt_cancel_late_active", "subscription.updated", approvedAt, subscription);
   expect(await (await request("paid", "admin")).json()).toMatchObject({
     subscription: { status: "canceled", scheduledCancellation: false, cancellationAt: "2026-12-04T13:59:00.000Z" },
-    transactions: [{ id: "txn_paid", status: "refunded" }, { id: "txn_older", status: "refunded" }],
+    transactions: [{ id: "txn_method_change", status: "completed" },
+      { id: "txn_paid", status: "refunded" }, { id: "txn_older", status: "refunded" }],
   });
 });

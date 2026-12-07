@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
+import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, directPurchaseClaimLoginUrl, isHostedCheckoutOffer, paddleCheckoutConfig, parsePriceMap, readPaddlePaymentLink, readWorkspaceCheckout } from "../src/checkout";
 import { legalVersions } from "../src/legal/operator";
 
 describe("Paddle 构建配置", () => {
@@ -66,6 +66,20 @@ test("工作区片段过期或格式错误时拒绝结账，只向托管版方�
   expect(isHostedCheckoutOffer("pc_support_cny_once")).toBe(false);
 });
 
+test("只有从价格页直购托管版时才跳转到对应语言的认领指引", () => {
+  const origin = "https://marketing.example.test";
+  expect(checkoutOverlaySettings("public", "team_usd_monthly", origin, "en-US")).toEqual({
+    displayMode: "overlay", successUrl: origin + "/pricing/claim/",
+  });
+  expect(checkoutOverlaySettings("public", "business_cny_annual_once", origin, "zh-Hans")).toEqual({
+    displayMode: "overlay", successUrl: origin + "/zh/pricing/claim/",
+  });
+  expect(checkoutOverlaySettings("public", "pc_license_eur", origin, "en")).toEqual({ displayMode: "overlay" });
+  expect(checkoutOverlaySettings("workspace", "team_usd_monthly", origin, "en")).toEqual({ displayMode: "overlay", allowLogout: false });
+  const login = new URL(directPurchaseClaimLoginUrl("https://app.example.test/auth/login"));
+  expect(login.pathname).toBe("/auth/login");
+  expect([...login.searchParams]).toEqual([["returnTo", "/billing/claim"]]);
+});
 describe("区域可售方案和结账元数据", () => {
   const codes = (region: Parameters<typeof checkoutOffers>[0]) => checkoutOffers(region).map((offer) => offer.planCode);
 

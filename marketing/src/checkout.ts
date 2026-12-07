@@ -1,6 +1,26 @@
 import { legalVersions } from "./legal/operator";
 import { regionProfiles, type RegionId } from "./regions/region";
 
+export const directPurchaseSuccessPaths = { en: "/pricing/claim/", zh: "/zh/pricing/claim/" } as const;
+
+export function checkoutOverlaySettings(
+  kind: "public" | "workspace",
+  planCode: string,
+  origin: string,
+  language: string,
+): { displayMode: "overlay"; allowLogout?: false; successUrl?: string } {
+  if (kind === "workspace") return { displayMode: "overlay", allowLogout: false };
+  if (!isHostedCheckoutOffer(planCode)) return { displayMode: "overlay" };
+  const locale = /^zh(?:-|$)/iu.test(language) ? "zh" : "en";
+  return { displayMode: "overlay", successUrl: new URL(directPurchaseSuccessPaths[locale], origin).href };
+}
+
+export function directPurchaseClaimLoginUrl(appUrl: string): string {
+  const login = new URL("/auth/login", appUrl);
+  login.searchParams.set("returnTo", "/billing/claim");
+  return login.href;
+}
+
 export function paddleCheckoutConfig(environment: string | undefined, token: string | undefined, liveAutoProvision?: string) {
   if (liveAutoProvision && liveAutoProvision !== "on" && liveAutoProvision !== "off") {
     throw new Error("PUBLIC_PADDLE_LIVE_AUTO_PROVISION 必须为 on 或 off");

@@ -12,6 +12,18 @@ Web 应用通过 URL 片段跳到现有营销站价格页。这个入口复用�
 
 Webhook 在同一事务复核工作区及计费账户权限、通知的 customer ID、通知时间与兑换时间、令牌的未使用状态和有效期。符合条件时消费凭证并绑定同一工作区。原始凭证从本地 `billing_event` 的 `custom_data` 移除。缺失、过期、重放、权限已撤回或客户不匹配的凭证保留运营认领路径。运营核对付款方与工作区管理员后，可用下方命令绑定已入账的付款。
 
+### 营销站直购
+
+价格页直接购买托管版时，Paddle 结账完成后进入中英文付款成功页。客户用付款邮箱登录或注册，再从 `/billing/claim` 的指引通过吉吉客服提供 Paddle 交易编号和目标工作区。资料齐全后预计一个工作日内回复，由运营核对并完成绑定。已有工作区凭证的结账沿用预绑定流程。正式收款入口由原发布开关和结账门禁控制。[Paddle 结账成功页](https://developer.paddle.com/build/checkout/handle-success-post-checkout/)
+
+直购由运营核对付款归属。OIDC 的 `email_verified` 能确认调用者控制登录邮箱。Paddle 客户邮箱是可更新的计费联系字段，共享邮箱、团队代付或邮箱变更时，仅比较这两个地址无法确认订单授权和目标工作区。未来自助认领需要与具体付款和同一 Paddle 环境绑定的单次证明，并在消费时复核已验证邮箱、当前工作区和计费账户权限。当前继续使用 `billing.paddle.claim` 人工核对。[Paddle 客户字段](https://developer.paddle.com/api-reference/customers/update-customer/)
+
+## 客户门户
+
+「订阅与账单」只向仍在任的工作区管理员开放。「管理订阅」还要求操作者是工作区所有者或订阅认领所用计费账户的有效 owner/admin。服务端只使用当前 `PADDLE_ENVIRONMENT` 已认领且与账单快照一致的客户；如果该客户还有不能确认属于此工作区的订阅或交易，则不开放整个客户门户。部署需给当前环境的 Paddle API 密钥配置 `customer_portal_session.write` 权限。每次点击都创建新会话，不缓存会话链接。[Paddle 客户门户会话](https://developer.paddle.com/api-reference/customer-portals/create-customer-portal-session)
+
+付款方式及取消由 Paddle 门户管理。Paddle 的公开门户文档不提供通用的自助换席或换档操作；经 Paddle 其他渠道确认的修改仍通过签名 `subscription.updated` 更新席位及套餐权益，应用不提供自建换档表单。[Paddle 客户门户](https://developer.paddle.com/concepts/customer-portal) · [Paddle 换档指南](https://developer.paddle.com/build/subscriptions/replace-products-prices-upgrade-downgrade)
+
 ## 席位与有效期
 
 托管目录包含 USD 年付、月付的 Team 和 Business 循环价格。CNY 的 `team_cny_annual_once` 和 `business_cny_annual_once` 采用一次性付款，需要无订阅关联的 `transaction.completed`。系统以签名通知中 `items[].price.custom_data.plan_code` 识别目录价格，以对应价格项的整数 `quantity` 记录 3 至 100 个席位。CNY 一次性交易限一个合格目录价格项，交易币种与价格币种均须为 CNY。两档资源容量使用 `max_v4`，包含 20 表、每表 24 物理字段、5,000 条记录。[Paddle 订阅载荷](https://developer.paddle.com/webhooks/subscriptions/subscription-updated/) · [Paddle 完成交易载荷](https://developer.paddle.com/webhooks/transactions/transaction-completed/)
@@ -45,6 +57,8 @@ Webhook 在同一事务复核工作区及计费账户权限、通知的 customer
 ## 运营认领
 
 持 `billing.paddle.claim` 的真人运营人员在「留存与计费」选择当前 Paddle 环境的待认领或待复核订阅，核实付款方、工作区与计费账户后确认。若结果提示已有分配优先或需要复核，认领关系已登记，需按提示跟进资源授予。
+
+托管版来源处于 `pending_claim` 且已有同一环境、同一客户的完成交易时，服务端在相关通知入账后原子登记提醒，仅向公司 `ops_alert` 发送一条 `info`。提醒包含环境、交易 ID、订阅 ID（如有）、客户 ID、币种和最小货币单位金额。交易与订阅可以乱序或并发入账。重放和续费沿用同一来源的提醒标记。出口发送失败按现有通道记日志，运营可从待认领队列继续处理。金额优先使用交易的 `grand_total`，缺省时使用 `total`。[Paddle 完成交易载荷](https://developer.paddle.com/webhooks/transactions/transaction-completed/)
 
 运营从已开放认领的服务端控制面运行认领，查询 `_system.billing_subscription.quota_state` 或 `_system.billing_transaction.quota_state` 跟进处理进度。重复认领同一付款、客户和工作区可安全重跑，改绑需单独核查。迁移前入账的订阅在收到新的订阅通知后可认领，历史一次性交易从当前环境已入账的完成通知恢复原付款日期和席位。
 

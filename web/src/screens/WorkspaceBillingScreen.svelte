@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import { api } from "../lib/api";
   import { billingCatalog } from "../lib/i18n/billing";
   import { localeTag } from "../lib/i18n/locale";
+  import { loadTranscriptionUsage, type TranscriptionUsage } from "../lib/transcription-usage";
   import {
     loadWorkspaceBilling,
     openWorkspaceBillingPortal,
@@ -21,11 +23,27 @@
   let billingState = $state<BillingState>({ kind: "loading" });
   let portalBusy = $state(false);
   let portalIssue = $state<BillingPortalIssue | null>(null);
+  let transcription = $state<TranscriptionUsage | null>(null);
+  let aiCredits = $state<number | null>(null);
 
   onMount(() => {
     if (canManage) void reload();
+    void loadUsage();
     return () => lifetime.abort();
   });
+
+  async function loadUsage() {
+    const signal = lifetime.signal;
+    const usage = await loadTranscriptionUsage(slug, signal).catch(() => null);
+    if (signal.aborted || !usage) return;
+    transcription = usage;
+    try {
+      const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } }, { init: { signal } });
+      if (!response.ok) return;
+      const { ai } = await response.json();
+      if (!signal.aborted && ai.ledger === "ok") aiCredits = ai.consumableAllowance;
+    } catch { /* 转录用量独立于 AI 账本读取。 */ }
+  }
 
   async function reload() {
     billingState = { kind: "loading" };
@@ -58,6 +76,8 @@
   languageTag={localeTag($billingCatalog.language)}
   {portalBusy}
   {portalIssue}
+  {transcription}
+  {aiCredits}
   onretry={reload}
   onportal={openPortal}
 />
