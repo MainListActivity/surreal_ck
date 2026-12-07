@@ -50,6 +50,7 @@ created_at=""
 updated_at=""
 state=""
 note=""
+alert_note=""
 phase=init
 timed_phase=""
 phase_started_sec=0
@@ -398,6 +399,7 @@ write_state() {
     echo "updated_at=$updated_at"
     echo "log=$log_file"
     echo "note=$note"
+    echo "alert_note=$alert_note"
   } > "$tmp"
   mv -f "$tmp" "$state_file"
 }
@@ -735,17 +737,35 @@ cleanup_old_releases() {
   ls -1t "$env_dir"/server.env.*-ci* 2>/dev/null | tail -n +"$((keep + 1))" | xargs -r rm -f || true
 }
 
-# settle <terminal-state> <message>：记录终态、释放锁、删除暂存的归档与 env 文件（含密钥）。
-# 终态之后不再有主机状态变更。
+alert_failed_release() {
+  local run_id
+  if [[ "$approval_ref" =~ ^deploy-production-([0-9]{1,20})$ ]]; then
+    run_id=${BASH_REMATCH[1]}
+  else
+    return 0
+  fi
+  [[ "$release_id" = "${sha:0:7}-ci$run_id" && "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  if ! timeout --kill-after=5s 45s "${ORIGIN_OPS_ALERT_BIN:-/usr/local/sbin/sck-ops-alert}" \
+    --company-only --env-file "$env_file" --deploy-state-dir "$state_dir" --release "$run_id" "$sha" >/dev/null 2>&1; then
+    echo "warning: production release ops alert could not be sent" >&2
+  fi
+}
+
+# settle <terminal-state> <message> [alert-note]：清除暂存件（含密钥），记录终态并释放锁。
 settle() {
   finish_phase_timing
   settled=1
   stop_bridge
   echo "$2" >&2
+  if [ -n "$archive" ]; then rm -f "$archive" || echo "warning: staged archive cleanup failed" >&2; fi
+  if [ -n "$env_additions" ]; then rm -f "$env_additions" || echo "warning: staged env cleanup failed" >&2; fi
+  case "$1" in
+    failed) alert_note=${3:-release_failed} ;;
+    rolled-back) alert_note=previous_restored ;;
+  esac
   write_state "$1" "$2"
   release_lock
-  if [ -n "$archive" ]; then rm -f "$archive"; fi
-  if [ -n "$env_additions" ]; then rm -f "$env_additions"; fi
+  if [ -n "$alert_note" ]; then alert_failed_release; fi
 }
 
 # 桥接进程以新发布目录（非 current）启动，端口与后台循环开关经进程环境覆盖（bun --env-file 不覆盖已有变量）。
@@ -1211,7 +1231,7 @@ run_release() {
         restore_env
         env_dirty=0
       fi
-      settle failed "bridge health check failed; $service kept serving ${previous:-the running release}; no service change"
+      settle failed "bridge health check failed; $service kept serving ${previous:-the running release}; no service change" bridge_health_failed
       exit 1
     elif [ "$bridge_rc" -eq 0 ]; then
       main_health_cs=$bridge_health_cs

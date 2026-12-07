@@ -9,6 +9,7 @@
   import { localeTag } from "../lib/i18n/locale";
   import {
     issueText,
+    trialCapacityLabel,
     trialExclusion,
     trialExpiryNotice,
     trialFormat,
@@ -40,6 +41,8 @@
     } catch { return null; }
   })();
   let requestLocked = $state(savedRequest !== null);
+  // 只有恢复上次未完成的请求时才提示“正在恢复”，首次提交不提示。
+  let resumed = $state(savedRequest !== null);
   let requestKey = savedRequest?.key ?? sessionStorage.getItem("pro-trial-request-key") ?? crypto.randomUUID();
   let requestRevision = savedRequest?.offerRevision;
   let jobId = $state(savedRequest ? sessionStorage.getItem("pro-trial-pending-job") : null);
@@ -204,6 +207,7 @@
     } finally {
       progress = null;
       submitting = false;
+      resumed = requestLocked && pendingEnter === null;
     }
   }
 
@@ -240,17 +244,18 @@
           {#each accounts as account}<option value={account.key}>{account.name}</option>{/each}
         </select></label>
       {/if}
-      {#if requestLocked}<p>{copy.restoredRequest}</p>{/if}
+      {#if resumed}<p>{copy.restoredRequest}</p>{/if}
       {#if preview}
         <div aria-label={copy.trialScope}>
           {#if preview.fixture}<p>{copy.fixture}</p>{/if}
           <p>{copy.trialWindow(format.datetime(preview.startedAt), format.datetime(preview.endsAt))}</p>
           <p>{copy.trialCollections(format.list(preview.collections.map(c => c.label)))}</p>
           <p>{copy.trialAllowance(format.number(preview.allowance), format.number(preview.researchRate))}</p>
-          <p>{copy.trialCapacity(format.list(preview.capacity.map(c => `${c.label} ${format.number(c.limit)}`)))}</p>
-          <p>{copy.trialExclusions(format.list(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
+          <p>{copy.trialCapacity(format.list(preview.capacity.map(c => copy.trialCapacityItem(trialCapacityLabel(c.label, copy), format.number(c.limit)))))}</p>
+          <p>{copy.trialExclusions(format.clauses(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
           <p>{copy.trialExpiry(trialExpiryNotice(preview.expiry, copy))}</p>
           <p>{copy.trialReminders(format.list(preview.reminderHours.map(format.number)))}</p>
+          <p>{copy.trialSemanticSearch}</p>
           <label><input type="checkbox" bind:checked={confirmed} disabled={submitting} />{copy.confirmScope}</label>
         </div>
       {/if}

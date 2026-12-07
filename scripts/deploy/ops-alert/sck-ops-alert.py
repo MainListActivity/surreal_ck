@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""systemd OnFailure 告警：读取 server.env 的运营告警出口配置，把失败单元的告警发往与 server 相同的出口。
+"""systemd OnFailure 与生产发布告警：读取 server.env 的运营告警出口配置。
 
 默认出口：公司系统 ops_alert（OPS_ALERT_COMPANY_URL + OPS_ALERT_COMPANY_KEY，经 /rpc 以 RECORD access 登录后调用
 fn::ops_alert_report）；可选第二出口：OPS_ALERT_WEBHOOK_URL（签名同 server/src/ops-alert/ops-alert.ts）。
 均未配置时 no-op（退出码 0）；任一已配置出口失败退出码 1，只写 journal，不输出 URL 与凭证。
-交付状态备份使用 --company-only，只使用公司出口，缺少配置时退出码 1。
+交付状态备份和生产发布使用 --company-only，只使用公司出口，缺少配置时退出码 1。
 """
 
 import argparse
 import datetime
+import fcntl
 import hashlib
 import hmac
 import json
@@ -24,6 +25,14 @@ SIGNATURE_HEADER = "X-Ops-Alert-Signature"
 REPORT_QUERY = "fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)"
 IDENT = re.compile(r"\w+")
 DEFAULT_ENV_FILE = "/etc/surreal-ck/server.env"
+DEFAULT_DEPLOY_STATE_DIR = "/home/ubuntu/surreal_ck/deploy-state"
+RUN_ID = re.compile(r"[0-9]{1,20}")
+SHA = re.compile(r"[0-9a-f]{40}")
+RUN_URL = "https://github.com/MainListActivity/surreal_ck/actions/runs/"
+TERMINAL_NOTES = {
+    "failed": {"bridge_health_failed", "release_failed"},
+    "rolled-back": {"previous_restored"},
+}
 UNIT = re.compile(r"[A-Za-z0-9:_.@\\-]+\.(service|timer)")
 UNIT_PROPERTIES = ("Result", "ExecMainStatus", "ExecMainExitTimestamp", "InvocationID")
 TIMEOUT_SECONDS = 10
@@ -71,6 +80,26 @@ def build_alert(unit, state, host, now):
         "severity": "critical",
         "title": f"主机任务失败：{unit}"[:200],
         "detail": {"host": host, "unit": unit, **state, "journal": f"journalctl -u {unit} -n 200"},
+        "source": "surreal-ck-host",
+        "occurred_at": now.isoformat().replace("+00:00", "Z"),
+    }
+
+
+def build_deploy_alert(run_id, sha, state_dir, now):
+    release_id = f"{sha[:7]}-ci{run_id}"
+    try:
+        release = read_env(state_dir / f"{release_id}.state")
+    except FileNotFoundError:
+        release = {}
+    state, note = release.get("state"), release.get("alert_note")
+    if (release.get("sha") != sha or release.get("approval_ref") != f"deploy-production-{run_id}"
+            or note not in TERMINAL_NOTES.get(state, ())):
+        state, note = "job_failed", "origin_job_failed"
+    return {
+        "key": f"production-origin-deploy:{run_id}",
+        "severity": "critical",
+        "title": "Hono origin 生产发布失败",
+        "detail": {"run_url": RUN_URL + run_id, "target_sha": sha, "state": state, "note": note},
         "source": "surreal-ck-host",
         "occurred_at": now.isoformat().replace("+00:00", "Z"),
     }
@@ -152,15 +181,62 @@ def send(url, secret, alert, now, opener=None):
             raise RuntimeError(f"HTTP {response.status}")
 
 
+def deliver(alert, company, url, webhook_secret, now, opener):
+    exits = []
+    if company:
+        exits.append(("company", lambda: send_company(company, alert, opener)))
+    if url:
+        exits.append(("webhook", lambda: send(url, webhook_secret, alert, now, opener)))
+    failed = False
+    for name, deliver in exits:
+        try:
+            deliver()
+        except (OSError, RuntimeError, ValueError, urllib.error.URLError) as error:
+            reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else (
+                str(error) if isinstance(error, RpcError) else type(error).__name__)
+            print(f"[ops-alert] 告警发送失败（{name}）：{reason}", file=sys.stderr)
+            failed = True
+        else:
+            print(f"[ops-alert] 已发送（{name}）{alert['key']}", file=sys.stderr)
+    return 1 if failed else 0
+
+
+def deploy_alert(run_id, sha, state_dir, company, now, opener):
+    try:
+        delivery_dir = state_dir / "ops-alert-deliveries"
+        delivery_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with (delivery_dir / run_id).open("a+", encoding="utf-8") as receipt:
+            fcntl.flock(receipt, fcntl.LOCK_EX)
+            receipt.seek(0)
+            if receipt.read(1) == "1":
+                return 0
+            alert = build_deploy_alert(run_id, sha, state_dir, now)
+            result = deliver(alert, company, "", "", now, opener)
+            if result == 0:
+                receipt.write("1\n")
+            return result
+    except OSError as error:
+        print(f"[ops-alert] 无法处理发布告警状态：{error.strerror}", file=sys.stderr)
+        return 1
+
+
 def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=socket.gethostname):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", default=DEFAULT_ENV_FILE)
-    parser.add_argument("--unit", required=True)
+    target = parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--unit")
+    target.add_argument("--release", nargs=2, metavar=("RUN_ID", "TARGET_SHA"))
+    parser.add_argument("--deploy-state-dir", type=Path, default=Path(DEFAULT_DEPLOY_STATE_DIR))
     parser.add_argument("--company-only", action="store_true", help="仅发送到公司系统，要求公司出口已配置")
     args = parser.parse_args(argv)
-    if not UNIT.fullmatch(args.unit):
+    if args.unit is not None and not UNIT.fullmatch(args.unit):
         print("[ops-alert] 单元名无效", file=sys.stderr)
         return 2
+    if args.release:
+        run_id, sha = args.release
+        if not args.company_only or not RUN_ID.fullmatch(run_id) or not SHA.fullmatch(sha):
+            print("[ops-alert] 发布告警参数无效", file=sys.stderr)
+            return 2
     try:
         env = read_env(args.env_file)
     except OSError as error:
@@ -182,24 +258,11 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
         print("[ops-alert] 未配置运营告警出口（OPS_ALERT_COMPANY_URL / OPS_ALERT_WEBHOOK_URL），跳过", file=sys.stderr)
         return 0
     now = now or datetime.datetime.now(datetime.timezone.utc)
+    if args.release:
+        return deploy_alert(run_id, sha, args.deploy_state_dir, company, now, opener)
     alert = build_alert(args.unit, state_reader(args.unit), hostname(), now)
-    exits = []
-    if company:
-        exits.append(("company", lambda: send_company(company, alert, opener)))
-    if url:
-        exits.append(("webhook", lambda: send(url, env.get("OPS_ALERT_WEBHOOK_SECRET", "").strip(), alert, now, opener)))
-    failed = False
-    for name, deliver in exits:
-        try:
-            deliver()
-        except (OSError, RuntimeError, ValueError, urllib.error.URLError) as error:
-            reason = f"HTTP {error.code}" if isinstance(error, urllib.error.HTTPError) else (
-                str(error) if isinstance(error, RpcError) else type(error).__name__)
-            print(f"[ops-alert] 告警发送失败（{name}）：{reason}", file=sys.stderr)
-            failed = True
-        else:
-            print(f"[ops-alert] 已发送（{name}）{alert['key']}", file=sys.stderr)
-    return 1 if failed else 0
+    return deliver(alert, company, url, env.get("OPS_ALERT_WEBHOOK_SECRET", "").strip(), now, opener)
+
 
 if __name__ == "__main__":
     sys.exit(main())
