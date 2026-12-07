@@ -1001,6 +1001,16 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     const active = hostedData(`sub_${key}`, 3);
     const transcription = new HostedTranscriptionQuota(database, async () => db);
     expect(await transcription.take(1)).toBe(true);
+    const unavailable = async () => { throw new Error("额度数据库暂不可用"); };
+    if (action === "chargeback") {
+      let primaryFailed = false;
+      const neverHosted = new HostedTranscriptionQuota(database, async () => {
+        if (primaryFailed) return db;
+        primaryFailed = true;
+        return unavailable();
+      });
+      await expect(neverHosted.take(1)).rejects.toMatchObject({ allowLegacy: true });
+    }
     expect((await deliver(`evt_${key}_sub`, "subscription.created", hostedAt(30), active)).status).toBe(200);
     expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
     const transaction_id = `txn_${key}`;
@@ -1039,6 +1049,8 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: action }]);
     expect(await transcription.take(1)).toBe(false);
     if (action === "chargeback") {
+      const newConnection = new HostedTranscriptionQuota(database, unavailable);
+      await expect(newConnection.take(1)).rejects.toMatchObject({ allowLegacy: false });
       expect(await ai.entitledActions(database)).toEqual([]);
       await expect(ai.reserve({ db: database, actor: new StringRecordId("user:chargeback"), channel: "interactive",
         actionKey: "research", idempotencyKey: "after-chargeback", runId: "after-chargeback" }))

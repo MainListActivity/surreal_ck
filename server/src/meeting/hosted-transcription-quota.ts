@@ -78,19 +78,23 @@ export class HostedTranscriptionQuota {
       db = await this.system();
       quota = await currentQuota(db, this.workspace, now);
     } catch (cause) {
+      let allowLegacy = false;
       if (!this.hostedHistory) {
         try {
-          const [history] = await (await this.system()).query<[RecordId | undefined]>(`
-            SELECT VALUE id FROM ONLY quota_subscription_item
-              WHERE workspace.db_name = $workspace
-              AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1;
+          const [, history] = await (await this.system()).query<[undefined, boolean | undefined]>(`
+            LET $target = SELECT VALUE id FROM ONLY workspace WHERE db_name = $workspace LIMIT 1;
+            RETURN IF $target != NONE {
+              (SELECT VALUE id FROM ONLY quota_subscription_item WHERE workspace = $target
+                AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1) != NONE
+            } ELSE { NONE };
           `, { workspace: this.workspace }).collect();
-          this.hostedHistory = history != null;
+          this.hostedHistory = history === true;
+          allowLegacy = history === false;
         } catch {
-          // 历史查询不可用时，继续使用本连接上一次观察到的托管事实。
+          // 未确认历史，不走旧路径。
         }
       }
-      throw new TranscriptionQuotaLookupError(!this.hostedHistory, cause);
+      throw new TranscriptionQuotaLookupError(allowLegacy, cause);
     }
     this.hostedHistory ||= quota !== null;
     if (this.credit && (quota?.kind !== "metered" || String(this.credit.id) !== String(quota.id) ||
