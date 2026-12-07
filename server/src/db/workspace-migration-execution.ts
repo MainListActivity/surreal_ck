@@ -21,6 +21,19 @@ const RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION = 29;
 const ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION = 43;
 const ROSTER_MEETING_GATEWAY_MIGRATION_VERSION = 74;
 const SYSTEM_WORKBOOK_MIGRATION_VERSION = 89;
+const runtimeMigrationVersions = new Set([
+  LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION,
+  RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION,
+  LEGACY_QUOTA_GUARD_RESIDUAL_MIGRATION_VERSION,
+  ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION,
+  ROSTER_MEETING_GATEWAY_MIGRATION_VERSION,
+  SYSTEM_WORKBOOK_MIGRATION_VERSION,
+]);
+
+export function isRuntimeWorkspaceMigration(version: number): boolean {
+  return runtimeMigrationVersions.has(version);
+}
+
 const rosterGatewayTables = new Set([
   "roster_meeting_gateway", "roster_meeting", "roster_meeting_pass", "roster_meeting_audit", "roster_meeting_event",
   "roster_meeting_poll", "roster_meeting_ballot", "roster_meeting_ballot_head", "roster_meeting_statement",
@@ -100,20 +113,13 @@ export async function materializeWorkspaceMigrationSql(
   db: WorkspaceMigrationExecutionClient,
   script: WorkspaceTemplateScript,
 ): Promise<string> {
+  if (!isRuntimeWorkspaceMigration(script.version)) return script.sql;
   if (script.version === ROSTER_MEETING_GATEWAY_MIGRATION_VERSION) {
     return restrictGateway(db, `${script.sql}\nINSERT INTO roster_meeting_gateway { id: roster_meeting_gateway:origin }
   ON DUPLICATE KEY UPDATE verifier = verifier RETURN NONE;`, rosterGatewayTables, gatewayGuard);
   }
   if (script.version === SYSTEM_WORKBOOK_MIGRATION_VERSION) {
     return restrictGateway(db, script.sql, new Set(["sheet", "workbook"]), "IF session::ac() = 'system_workbook' { false } ELSE");
-  }
-  if (
-    script.version !== LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION
-    && script.version !== LEGACY_QUOTA_GUARD_RESIDUAL_MIGRATION_VERSION
-    && script.version !== RECORD_UPDATE_ACTIVITY_MIGRATION_VERSION
-    && script.version !== ENTITY_MEMBER_PERMISSIONS_MIGRATION_VERSION
-  ) {
-    return script.sql;
   }
   const rawTableNames = stringRows(
     await db.query("SELECT VALUE table_name FROM sheet;"),

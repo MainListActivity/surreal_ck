@@ -15,7 +15,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import { env } from "../env";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { toSurrealNone, toIsoDateTimeString } from "../db/surreal-values";
-import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { isRuntimeWorkspaceMigration, materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
 import { AtomicConflictTimeout, isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import {
   SurrealNativeQuotaClient,
@@ -111,6 +111,15 @@ export type CreateWorkspaceCreatorOptions = {
 const SYSTEM_DATABASE = "_system";
 const MAX_DB_NAME_ATTEMPTS = 5;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
+// 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
+const LAST_BATCHABLE_TEMPLATE_VERSION = 91;
+// 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
+const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
+// 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
+const REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION = 84;
+const WRITE_TEMPLATE_CHECKPOINT =
+  "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };";
+
 export async function runProvisioningTransaction(
   db: CreateWorkspaceClient,
   sql: string,
@@ -861,6 +870,7 @@ export function createWorkspaceCreator(
             input,
             dbName,
             loadScripts,
+            useTemplateBatches: options.loadTemplateScripts === undefined,
             loadPackScripts,
             idpTokenScopeAdapter,
             nativeQuotaClient: options.nativeQuotaClient,
@@ -889,6 +899,7 @@ type TryCreateWorkspaceInput = {
   input: CreateWorkspaceInput;
   dbName: string;
   loadScripts: () => Promise<WorkspaceTemplateScript[]>;
+  useTemplateBatches: boolean;
   loadPackScripts: () => Promise<TemplatePackScript[]>;
   idpTokenScopeAdapter: IdpTokenScopeAdapter;
   nativeQuotaClient?: NativeQuotaClient;
@@ -908,6 +919,7 @@ async function tryCreateWorkspace({
   input,
   dbName,
   loadScripts,
+  useTemplateBatches,
   loadPackScripts,
   idpTokenScopeAdapter,
   nativeQuotaClient,
@@ -991,15 +1003,36 @@ async function tryCreateWorkspace({
       if (typeof checkpoint?.version === "number") templateVersion = checkpoint.version;
     }
 
-    for (const script of selection.eligible.filter(script => script.version > templateVersion)) {
+    const pending = selection.eligible.filter(script => script.version > templateVersion);
+    const canBatch = (script: WorkspaceTemplateScript) => trial !== undefined && useTemplateBatches
+      && script.version >= FIRST_BATCHABLE_TEMPLATE_VERSION
+      && script.version <= LAST_BATCHABLE_TEMPLATE_VERSION
+      && script.version !== REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION
+      && !isRuntimeWorkspaceMigration(script.version);
+    for (let i = 0; i < pending.length;) {
+      const script = pending[i++]!;
+      if (canBatch(script)) {
+        const batch = [script.sql];
+        let version = script.version;
+        while (i < pending.length && canBatch(pending[i]!)) {
+          const next = pending[i++]!;
+          batch.push(next.sql);
+          version = next.version;
+        }
+        // 模板与版本同笔提交；超时后由持久检查点判定整批是否已应用。
+        await runProvisioningTransaction(workspaceDb,
+          ["BEGIN TRANSACTION;", ...batch, WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
+          { version },
+        );
+        templateVersion = version;
+        continue;
+      }
+
       templateVersion = script.version;
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
       // 模板不是原子事务：超时后恢复须读取版本，不能重放整个批次。
       await retryAtomicConflict(() => workspaceDb.query(sql), undefined, 1, PROVISIONING_QUERY_TIMEOUT_MS);
-      await runProvisioningTransaction(workspaceDb,
-        "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
-        { version: script.version },
-      );
+      await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
     }
 
     const cleanupInTemplateSet = scripts.some(
