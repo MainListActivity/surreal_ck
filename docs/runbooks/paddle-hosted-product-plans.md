@@ -27,20 +27,20 @@ AI 与转写按计费期起点的 UTC 月周年切桶（月末夹取至当月末
 }
 ```
 
-在已配置目标系统库 root 连接的环境中，从 `server/` 执行。先用沙箱文件预览，再以对应的正式环境文件和 `--env production` 重复核对。数据库连接由当前服务端 root 配置决定，`--env` 指定映射记录键中的 Paddle 环境。
+在已配置目标系统库 root 连接的环境中，从 `server/` 执行。先用沙箱文件预览，再切换到正式环境配置并使用对应的文件。已设置 `PADDLE_ENVIRONMENT` 时必须与 `--env` 一致。工具可以通过 `PADDLE_PRICE_MAP_API_KEY` 使用目标环境专用的 `price.read` 密钥，也可以复用当前环境同等权限的 `PADDLE_API_KEY`。两种模式均向目标 Paddle 环境只读查询输入的价格 ID，逐条核对 `custom_data.plan_code`，支持已归档的历史价格。 [Paddle 价格列表](https://developer.paddle.com/api-reference/prices/list-prices/)
 
 ```bash
 pnpm exec bun scripts/billing/paddle-hosted-price-map.ts --env sandbox --file paddle-sandbox-hosted-prices.json
 pnpm exec bun scripts/billing/paddle-hosted-price-map.ts --env production --file paddle-production-hosted-prices.json
 ```
 
-默认只读并输出 JSON。`rows` 中的 `insert` 表示将新增，`exists` 表示编码和修订均匹配，`conflict` 表示同一环境下相同价格 ID 已指向不同编码或修订。冲突行的 `previous` 显示可识别的旧编码和修订，字段为 `null` 时按原记录人工核对。检查配置及冲突后，再用同一文件正式写入。
+默认使用同一 SurrealDB 地址的 HTTP 请求范围直接读取 `_system` 并输出 JSON。目标库缺失或被移除时预览失败，目录保持原样。`rows` 中的 `insert` 表示将新增，`exists` 表示编码和修订均匹配，`conflict` 表示同一环境下相同价格 ID 已指向不同编码或修订。冲突行的 `previous` 显示可识别的旧编码和修订，字段为 `null` 时按原记录人工核对。检查配置及冲突后，再用同一文件正式写入。
 
 ```bash
 pnpm exec bun scripts/billing/paddle-hosted-price-map.ts --env production --file paddle-production-hosted-prices.json --apply
 ```
 
-`--apply` 在同一事务内按 `[环境, 价格 ID]` 新增或更新冲突行，并回读核对。已一致的行跳过写入。以退出码 0、`mode: "apply"` 和 `verified: true` 为成功回执。失败时核查报错并先重跑预览。同一套餐编码有多个仍在续费的历史价格 ID 时，放在不同输入文件中分别提交。
+`--apply` 在可取消的 WebSocket 事务内选择并检查 `_system`，然后按 `[环境, 价格 ID]` 新增或更新冲突行，并回读核对。已一致的行跳过写入。以退出码 0、`mode: "apply"` 和 `verified: true` 为成功回执。失败时核查报错并先重跑预览。同一套餐编码有多个仍在续费的历史价格 ID 时，放在不同输入文件中分别提交。
 
 ## 存量盘点和回填
 
