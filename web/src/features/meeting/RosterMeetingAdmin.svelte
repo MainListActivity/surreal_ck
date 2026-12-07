@@ -540,7 +540,6 @@
         {slug}
         meeting={current}
         {sheets}
-        {passes}
         {polls}
         pollsError={liveError}
         onrefresh={nudgeLiveState}

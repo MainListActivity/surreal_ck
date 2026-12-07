@@ -1,8 +1,10 @@
 import { expect, test } from "bun:test";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import { buildRosterMeetingVoting, canonicalRosterWeightField, defaultResolutionThreshold } from "@surreal-ck/shared/roster-meeting-voting";
-import { SECURED_ONLY_INELIGIBLE_REASON } from "@surreal-ck/shared/roster-polls";
+import { buildResolutionAnnouncementDraft, SECURED_ONLY_INELIGIBLE_REASON } from "@surreal-ck/shared/roster-polls";
+import { tallyText } from "../i18n/meeting";
 import { meetingEn } from "../i18n/meeting.en";
+import { meetingZh } from "../i18n/meeting.zh";
 import type { SurrealConn } from "../surreal";
 import {
   buildRosterBallotsCsv, buildRosterStatementsCsv, canCastRosterBallot, readRosterVotingSource, writeRosterVotingSettings,
@@ -46,24 +48,68 @@ const votes = [
 ].map((ballot) => ({ ...ballot, name: "同名合成主体", label: "赞成", revision: 1, version: "1", at: verifiedAt }));
 const meetingPoll: RosterPollResult = {
   id: "poll:example", title: "表决议题", version: "1", deadline: verifiedAt, allowChange: true,
+  joinedSubjects: [],
   options: [{ key: "yes", label: "赞成" }, { key: "no", label: "反对" }], ballots: votes,
   results: [{ key: "yes", label: "赞成", count: 2, weight: 2 }, { key: "no", label: "反对", count: 0, weight: 0 }],
 };
 
-test("清算与和解按名册主体去重，只计正权重的核验参会者和最终选票", () => {
+test("清算与和解按名册主体去重，只计正权重的到场者和最终选票", () => {
   for (const threshold of ["ordinary", "special"] as const) {
     const voting = buildRosterMeetingVoting({ rows: rosterRows, hasWeightField: true }, [
-      { row_id: "ent_example:one", opened_at: verifiedAt, status: "active" },
-      { row_id: "ent_example:two", opened_at: verifiedAt, status: "active" },
-      { row_id: "ent_example:three", opened_at: verifiedAt, status: "active", lease_state: "waiting" },
-      { row_id: "ent_example:one", opened_at: verifiedAt, status: "revoked" },
-    ], [meetingPoll], threshold);
+      { ...meetingPoll, joinedSubjects: ["ent_example:one", "ent_example:two", "ent_example:one"] },
+    ], threshold);
     expect(voting.defaultUnsecured).toEqual({ totalAttendees: 1, totalUnsecuredWeight: 600_000 });
     expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({
       threshold, evaluation: { approveCount: 1, approveWeight: 400_000, passed: true },
       results: [{ count: 1, weight: 400_000 }, { count: 0, weight: 0 }],
     });
   }
+});
+
+test("计票卡与公告逐议题区分未到持票人、到场未投者和未加入投票者", () => {
+  const rows = [
+    { id: "pass-only", name: "仅持票", voting_weight: 25 },
+    { id: "joined-only", name: "到场未投", voting_weight: 25, reorg_group_summary: "普通债权 25" },
+    { id: "voted-only", name: "未加入但投票", voting_weight: 50, reorg_group_summary: "普通债权 50" },
+  ];
+  const polls = [{
+    ...meetingPoll, id: "early", title: "早期议题", ballots: [], joinedSubjects: [],
+  }, {
+    ...meetingPoll, id: "late", title: "后期议题", joinedSubjects: ["joined-only"],
+    ballots: [{ ...votes[0]!, subject: "voted-only", name: "未加入但投票" }],
+  }];
+  const source = { rows, hasWeightField: true };
+  const voting = buildRosterMeetingVoting(source, polls, "ordinary");
+  const early = voting.evaluations.get("early")!;
+  const late = voting.evaluations.get("late")!;
+  if (early.threshold === "reorganization_grouped" || late.threshold === "reorganization_grouped") {
+    throw new Error("应使用普通决议口径");
+  }
+  expect(early.evaluation.totalAttendees).toBe(0);
+  expect(late.evaluation).toMatchObject({
+    totalAttendees: 2, approveCount: 1, unvotedAttendeeCount: 1, absentCount: 1,
+    headcountBasisMembers: [{ subject: "joined-only" }, { subject: "voted-only" }],
+    amountBasisMembers: [
+      { subject: "pass-only", attended: false }, { subject: "joined-only", attended: true }, { subject: "voted-only", attended: true },
+    ],
+  });
+  expect(tallyText(undefined, late.evaluation, "zh", meetingZh.voting)).toContain("1/2 人");
+  const notice = buildResolutionAnnouncementDraft({
+    meetingTitle: "出席口径", scheduledAt: verifiedAt,
+    totalAttendees: voting.totalAttendees, totalUnsecuredWeight: voting.totalUnsecuredWeight,
+    polls: [early, late],
+  }).body_markdown;
+  expect(notice).toContain("人数基数明细（2 人）");
+  expect(notice).toContain("到场未投（出席");
+  expect(notice).toContain("未加入但投票（出席");
+  expect(notice).toContain("仅持票（缺席");
+  const grouped = buildRosterMeetingVoting(source, polls, "reorganization_grouped");
+  expect(grouped.evaluations.get("early")).toMatchObject({
+    reorganizationGroups: { groups: [{ key: "ordinary", totalAttendees: 0 }] },
+  });
+  expect(grouped.evaluations.get("late")).toMatchObject({
+    reorganizationGroups: { groups: [{ key: "ordinary", totalAttendees: 2 }] },
+  });
 });
 
 test("案件程序给出默认门槛，组数及金额可核定，职工台账和名册合计避免重复计算", () => {
@@ -73,7 +119,7 @@ test("案件程序给出默认门槛，组数及金额可核定，职工台账�
   expect(canonicalRosterWeightField([{ key: "voting_weight", field_type: "text" }])).toBeUndefined();
   const source = { rows: rosterRows, hasWeightField: true, employeeTotalAmount: 300 };
   const threshold = defaultResolutionThreshold("reorganization");
-  const voting = buildRosterMeetingVoting(source, [], [meetingPoll], threshold, {
+  const voting = buildRosterMeetingVoting(source, [meetingPoll], threshold, {
     groups: { ordinary: { totalAttendees: 2, totalAmount: 600_000 }, employee: { totalAmount: 0 } },
   });
   expect(voting.threshold).toBe("reorganization_grouped");
@@ -88,7 +134,7 @@ test("案件程序给出默认门槛，组数及金额可核定，职工台账�
       ],
     },
   });
-  const manual = buildRosterMeetingVoting(source, [], [meetingPoll], threshold, {
+  const manual = buildRosterMeetingVoting(source, [meetingPoll], threshold, {
     threshold: "special", totalAttendees: 2, totalUnsecuredWeight: 100_000,
   });
   expect(manual.evaluations.get(meetingPoll.id)).toMatchObject({
@@ -98,8 +144,8 @@ test("案件程序给出默认门槛，组数及金额可核定，职工台账�
 
 test("无权重列且无案件核定债权额时不再静默按人头 1 计票，标记待核定法定口径", () => {
   const voting = buildRosterMeetingVoting({ rows: [], hasWeightField: false }, [
-    { row_id: "ent_example:three", opened_at: verifiedAt, status: "active" },
-  ], [meetingPoll], "ordinary");
+    { ...meetingPoll, joinedSubjects: ["ent_example:three"] },
+  ], "ordinary");
   expect(voting.weightBasis).toBe("unapproved_statutory");
   expect(voting.defaultUnsecured).toEqual({ totalAttendees: 0, totalUnsecuredWeight: 0 });
   expect(voting.evaluations.get(meetingPoll.id)).toMatchObject({

@@ -4,12 +4,12 @@ import type { ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { extractNativeQuotaError, type NativeQuotaInfo } from "@surreal-ck/shared/native-quota";
 import {
   buildRosterMeetingVoting, defaultResolutionThreshold, MAX_VOTING_ROSTER, rosterVotingSettingsSchema,
-  type RosterMeetingVoting, type RosterVotingPass, type RosterVotingSource,
+  rosterPollAttendees, type RosterMeetingVoting, type RosterVotingSource,
 } from "@surreal-ck/shared/roster-meeting-voting";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
-import { recordDigest, rows, voteResults, type Ballot } from "./roster-votes";
+import { recordDigest, rosterJoinedSubjects, rows, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 
 export const archiveConfigSchema = z.strictObject({
   attendanceSheet: z.string().min(7).max(512),
@@ -33,8 +33,8 @@ const safeArchiveTable = /^(ent_[a-z0-9_]{1,59}|mtg_arch_[a-z0-9_]{1,54})$/u;
 
 export type ArchiveSheet = { id: RecordId; workbook: RecordId; table_name: string; column_defs: unknown };
 export type ExpectedSubject = { subject: string; name: string };
-type ArchiveMeeting = { id: RecordId; title: string; vote_weight_key?: string };
-type ArchivePass = Pick<RosterVotingPass, "status" | "lease_state"> & { id: RecordId; roster_row: RecordId; opened_at?: DateTime };
+type ArchiveMeeting = { id: RecordId; title: string; vote_weight_key?: string; ends_at?: unknown; ended_at?: unknown };
+type ArchivePass = { id: RecordId; roster_row: RecordId };
 export type TimelineEvent = {
   id: RecordId; subject: RecordId; pass: RecordId; kind: string; at: DateTime; connection?: string; actor?: string; name?: string;
 };
@@ -89,7 +89,7 @@ export function verifyArchiveSheets(
   }
 }
 
-function attendanceRow(subject: ExpectedSubject, events: TimelineEvent[], cutoff: number) {
+function attendanceRow(subject: ExpectedSubject, events: TimelineEvent[], cutoff: number, attended: boolean) {
   const connections = new Map<string, { joined?: number; left?: number; pass: string }>();
   const detachments = new Map<string, number[]>();
   let name = subject.name;
@@ -123,7 +123,7 @@ function attendanceRow(subject: ExpectedSubject, events: TimelineEvent[], cutoff
     duration += Math.max(0, left - Math.max(last, joined));
     last = Math.max(last, left);
   }
-  return { subject_id: subject.subject, name, attended: intervals.length > 0,
+  return { subject_id: subject.subject, name, attended,
     duration_ms: duration, timeline: JSON.stringify(timeline),
     segments: JSON.stringify(intervals.map(({ id, joined, left, estimated }) => ({
       id, joined: new Date(joined).toISOString(), left: new Date(left).toISOString(), estimated,
@@ -158,10 +158,6 @@ export async function archiveMeeting(
     entries.push(event);
     history.set(subject, entries);
   }
-  const attendance = [...expected.values()].map((subject) => ({
-    id: new RecordId(targets.attendance.table_name, "meeting_" + recordDigest(meetingId, subject.subject)),
-    values: attendanceRow(subject, history.get(subject.subject) ?? [], cutoff),
-  }));
   const ballots = rows<Ballot>(await db.query(
     "SELECT * FROM roster_meeting_ballot WHERE meeting = $meeting ORDER BY revision, id;", { meeting: meeting.id },
   ));
@@ -175,10 +171,23 @@ export async function archiveMeeting(
     groups.set(subject, revisions);
     ballotsByPoll.set(poll, groups);
   }
-  const pollResults = await voteResults(db, meeting);
-  const passRows = pollResults.length || targets.ballot
+  const joinedEvents = events.filter(({ kind }) => kind === "joined");
+  const pollResults = await voteResultsWithAttendance(db, meeting, cutoff, joinedEvents);
+  const attendees = new Set(pollResults.length
+    ? pollResults.flatMap((poll) => [...rosterPollAttendees(poll)])
+    : rosterJoinedSubjects(joinedEvents, cutoff));
+  for (const poll of pollResults) {
+    for (const { subject, name } of poll.ballots) {
+      if (!expected.has(subject)) expected.set(subject, { subject, name });
+    }
+  }
+  const attendance = [...expected.values()].map((subject) => ({
+    id: new RecordId(targets.attendance.table_name, "meeting_" + recordDigest(meetingId, subject.subject)),
+    values: attendanceRow(subject, history.get(subject.subject) ?? [], cutoff, attendees.has(subject.subject)),
+  }));
+  const passRows = targets.ballot
     ? rows<ArchivePass>(await db.query(`
-      SELECT id, roster_row, status, lease_state, opened_at FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;
+      SELECT id, roster_row FROM roster_meeting_pass WHERE meeting = $meeting ORDER BY created_at, id;
     `, { meeting: meeting.id }))
     : [];
   let voting: RosterMeetingVoting | undefined;
@@ -192,10 +201,6 @@ export async function archiveMeeting(
     }
     voting = buildRosterMeetingVoting(
       response.body,
-      passRows.map((pass) => ({
-        row_id: String(pass.roster_row), status: pass.status, lease_state: pass.lease_state,
-        opened_at: toIsoDateTimeString(pass.opened_at),
-      })),
       pollResults,
       defaultResolutionThreshold(response.body.procedureType),
       rosterVotingSettingsSchema.safeParse(response.body.votingSettings).data,
