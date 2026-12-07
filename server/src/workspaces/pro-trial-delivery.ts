@@ -60,7 +60,7 @@ export function createProTrialDelivery(deps: {
       new SurrealProductEntitlementStore(async (database, namespace) => {
         signal.throwIfAborted();
         return trialStageQuery(await getSession(database, namespace), signal, false, input.budget);
-      }, env.SURREAL_NS, input.writeSystem);
+      }, env.SURREAL_NS, false, input.writeSystem);
 
     const planCycle = await stage("refresh-subscription-driven", async signal => {
       if (Date.parse(trial.endsAt) <= Date.now()) throw new Error("trial-expired");

@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -92,17 +92,12 @@ describe("system schema seed", () => {
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
     const db = new FakeSystemSchemaClient();
     db.currentVersion = 3;
-    const versions = (await readdir(new URL("../../../shared/sql/system/", import.meta.url)))
-      .filter(name => /^\d{3}-.+\.surql$/.test(name))
-      .sort()
-      .map(name => Number(name.slice(0, 3)));
-
     const firstRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(firstRun).toEqual({
       fromVersion: 3,
       toVersion: 71,
-      appliedVersions: versions.filter(version => version > 3),
+      appliedVersions: Array.from({ length: 68 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();

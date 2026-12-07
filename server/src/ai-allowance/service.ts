@@ -1,8 +1,10 @@
-import { isRetryableConflict, QueryError, StringRecordId, SurrealError } from "surrealdb";
+import { DateTime, isRetryableConflict, QueryError, StringRecordId, SurrealError } from "surrealdb";
 import { aiAllowancePlanPrefix, aiAllowanceConsumptionReason, AI_ALLOWANCE_CONSUMABLE_SQL,
   emptyAiAllowanceBalance, addAiAllowanceBalance } from "@surreal-ck/shared";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { stableSha256 } from "../quota/canonical";
+import { hostedMonthlyWindow } from "../product-entitlement/hosted-cycle";
+import { syncPlanCycleAllowance, type PlanCycleDirective } from "./plan-cycle";
 
 /**
  * LCA05 工作区共享 AI 额度账本服务。
@@ -198,20 +200,66 @@ export class AiAllowanceService {
   private async entitlementGate(dbName: string): Promise<{
     actions: readonly string[];
     planCyclePrefix: string | null;
+    hostedCycle?: PlanCycleDirective;
+    hostedGraceUntil?: DateTime;
+    hostedDisabled?: boolean;
   } | null> {
     const sys = await this.deps.systemSession();
-    const row = first<{ ai_actions?: unknown; base_kind?: unknown; base_id?: unknown; effective_from?: unknown; effective_until?: unknown }>(
+    const row = first<{
+      ai_actions?: unknown; base_kind?: unknown; base_id?: unknown; effective_from?: unknown; effective_until?: unknown;
+      hosted_history?: unknown[];
+      hosted?: { subscription: StringRecordId; status: string; start?: DateTime; end?: DateTime;
+        grace_until?: DateTime; seats: number; allowance: number; actions: string[]; name: string };
+    }>(
       await collect(
         sys,
         `SELECT current_product_entitlement.ai_actions AS ai_actions,
                 current_product_entitlement.base_source_kind AS base_kind,
                 current_product_entitlement.base_source_id AS base_id,
                 current_product_entitlement.effective_from AS effective_from,
-                current_product_entitlement.effective_until AS effective_until
+                current_product_entitlement.effective_until AS effective_until,
+                (SELECT VALUE id FROM quota_subscription_item WHERE workspace = $parent.id AND
+                  product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1) AS hosted_history,
+                (SELECT subscription, subscription.status AS status, subscription.current_period_start AS start,
+                  subscription.current_period_end AS end, seat_quantity AS seats,
+                  IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
+                  product_plan_revision.ai_template.actions AS actions,
+                  product_plan_revision.plan.display_name AS name,
+                  (product_plan_revision.feature_template.features[WHERE feature_key = "ai_cycle_allowance" AND enabled])[0].limit_value AS allowance
+                  FROM ONLY quota_subscription_item WHERE active_workspace = $parent.id AND
+                    effective_from <= $now AND effective_until > $now AND
+                    product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] AND
+                    (subscription.status = "active" OR (subscription.status = "past_due" AND subscription.grace_until > $now))
+                  LIMIT 1) AS hosted
          FROM workspace WHERE db_name = $db LIMIT 1`,
-        { db: dbName },
+        { db: dbName, now: new DateTime(new Date(this.nowMs)) },
       ),
     );
+    const hosted = row?.hosted;
+    if (hosted || row?.hosted_history?.length) {
+      const now = new Date(this.nowMs);
+      const window = hosted?.start && hosted.end && hostedMonthlyWindow(
+        String(hosted.start), String(hosted.end), now, hosted.grace_until?.toDate(),
+      );
+      if (!hosted || !window || Date.parse(window.until) <= now.getTime()) {
+        return { actions: [], planCyclePrefix: null, hostedDisabled: true };
+      }
+      const sourceId = String(hosted.subscription);
+      const periodKey = `subscription:${sourceId}:${window.from}`;
+      const cycleAllowance = hosted.seats * hosted.allowance;
+      return {
+        actions: hosted.actions,
+        planCyclePrefix: periodKey,
+        hostedGraceUntil: hosted.grace_until,
+        ...(hosted.status === "active" && Number.isSafeInteger(cycleAllowance) && cycleAllowance > 0 ? {
+          hostedCycle: {
+            workspaceDb: dbName, usable: true, baseSourceKind: "subscription", baseSourceId: sourceId,
+            periodKey, cycleAllowance, expiresAt: window.until, periodStart: window.from,
+            eventKey: periodKey, eventEffectiveAt: window.from, label: `${hosted.name}周期 AI 额度`, hostedMonthly: true,
+          },
+        } : {}),
+      };
+    }
     if (!row || !Array.isArray(row.ai_actions)) return null;
     const baseKind = row.base_kind;
     const baseId = typeof row.base_id === "string" ? row.base_id : null;
@@ -221,6 +269,19 @@ export class AiAllowanceService {
       effectiveUntil: row.effective_until == null ? null : String(row.effective_until),
     }, this.nowMs);
     return { actions: row.ai_actions.map(String), planCyclePrefix };
+  }
+
+  private async retainHostedGraceBalance(session: Queryable, gate: {
+    planCyclePrefix: string | null; hostedGraceUntil?: DateTime;
+  }): Promise<void> {
+    if (!gate.hostedGraceUntil || !gate.planCyclePrefix) return;
+    await retryAtomicConflict(async () => {
+      await session.query(`UPDATE ai_allowance_bucket SET expires_at = $until
+        WHERE kind = "plan_cycle" AND period_key = $period AND expires_at < $until
+          AND $until > time::now() AND terminated_at = NONE RETURN NONE;`, {
+        period: gate.planCyclePrefix, until: gate.hostedGraceUntil,
+      });
+    });
   }
 
   /**
@@ -242,7 +303,12 @@ export class AiAllowanceService {
     }
 
     const session = await this.deps.workspaceSession(input.db);
+    await this.retainHostedGraceBalance(session, gate);
     await this.sweepExpired(session);
+    if (gate.hostedCycle) {
+      const directive = gate.hostedCycle;
+      await retryAtomicConflict(() => syncPlanCycleAllowance({ session, directive, correlationId: input.idempotencyKey }));
+    }
 
     const rate = first<{ id: unknown; amount: number; revision: number }>(
       await collect(
@@ -393,7 +459,7 @@ export class AiAllowanceService {
          // LCA08：已终止桶（试用转付费）的未用预留只冲销，不返还可消费余额。
          IF $excess > 0 {
            IF $b.expires_at > time::now() AND $b.terminated_at = NONE {
-             UPDATE ONLY $r.bucket SET available += $excess;
+             UPDATE ONLY $r.bucket SET available = math::min([available + $excess, math::max([0, total - settled - reserved])]);
              CREATE ai_ledger_entry CONTENT {
                kind: "release", bucket: $r.bucket, reservation: $r.id, amount: $excess,
                note: "unused hold after partial settle",
@@ -432,7 +498,7 @@ export class AiAllowanceService {
          UPDATE ONLY $r.bucket SET reserved -= $r.max_amount;
          LET $b = (SELECT expires_at, terminated_at FROM ONLY $r.bucket);
          IF $b.expires_at > time::now() AND $b.terminated_at = NONE {
-           UPDATE ONLY $r.bucket SET available += $r.max_amount;
+           UPDATE ONLY $r.bucket SET available = math::min([available + $r.max_amount, math::max([0, total - settled - reserved])]);
            CREATE ai_ledger_entry CONTENT {
              kind: "release", bucket: $r.bucket, reservation: $r.id, amount: $r.max_amount,
              note: $reason, resulting_available: (SELECT VALUE available FROM ONLY $r.bucket)[0]
@@ -488,7 +554,7 @@ export class AiAllowanceService {
              UPDATE ONLY $r.bucket SET reserved -= $r.max_amount;
              LET $b = (SELECT expires_at, terminated_at FROM ONLY $r.bucket);
              IF $b.expires_at > time::now() AND $b.terminated_at = NONE {
-               UPDATE ONLY $r.bucket SET available += $r.max_amount;
+               UPDATE ONLY $r.bucket SET available = math::min([available + $r.max_amount, math::max([0, total - settled - reserved])]);
                CREATE ai_ledger_entry CONTENT {
                  kind: "expire", bucket: $r.bucket, reservation: $r.id, amount: $r.max_amount,
                  note: "reservation deadline lapsed", resulting_available: (SELECT VALUE available FROM ONLY $r.bucket)[0]
@@ -523,15 +589,21 @@ export class AiAllowanceService {
   /** 客户余额视图：可用 / 预留 / 暂停 / 已终止 / 已过期 + 桶明细。 */
   async balance(db: string): Promise<AllowanceBalance> {
     const session = await this.deps.workspaceSession(db);
-    await this.sweepExpired(session);
     const gate = await this.entitlementGate(db);
+    if (gate) await this.retainHostedGraceBalance(session, gate);
+    await this.sweepExpired(session);
+    if (gate?.hostedCycle) {
+      const directive = gate.hostedCycle;
+      await retryAtomicConflict(() => syncPlanCycleAllowance({ session, directive, correlationId: "hosted-balance" }));
+    }
     const buckets = rows<AllowanceBucketRow>(
       await collect(session, `SELECT * FROM ai_allowance_bucket ORDER BY expires_at ASC`),
     );
     const now = this.nowMs;
     const balance: AllowanceBalance = { ...emptyAiAllowanceBalance(), buckets };
     for (const b of buckets) {
-      const reason = aiAllowanceConsumptionReason({ ...b, effective_from: String(b.effective_from), expires_at: String(b.expires_at) }, gate?.planCyclePrefix ?? null, now);
+      const reason = gate?.hostedDisabled ? "suspended" :
+        aiAllowanceConsumptionReason({ ...b, effective_from: String(b.effective_from), expires_at: String(b.expires_at) }, gate?.planCyclePrefix ?? null, now);
       addAiAllowanceBalance(balance, reason, b.available, b.reserved);
     }
     return balance;

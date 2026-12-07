@@ -15,6 +15,7 @@ import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import { env, overrideEnv } from "../env";
 import { loadPlatformContentScripts } from "@surreal-ck/shared/platform-content-schema";
+import { verifyContentProjection } from "../content/projection-verify";
 import { fetchContentReaderCatalogTargets, fetchContentReaderTarget } from "../content/reader-projection";
 import { ProvisioningBudget } from "./provisioning-budget";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
@@ -570,6 +571,15 @@ describe("workspace provisioning against local SurrealDB", () => {
     const snapshot = await productStore.currentSnapshot(String((await productStore.workspaceBySlug("positive-trial"))!.id));
     expect(snapshot?.baseSourceKind).toBe("trial"); expect(snapshot?.effectiveUntil).toBe(active.endsAt);
     expect((await content.query<unknown[][]>("SELECT status, digest FROM content_authorization_projection;"))[0]?.[0]).toMatchObject({ status: "active", digest: snapshot?.digest });
+    const customerProducts = new ProductEntitlementService(productStore, undefined, {
+      projectionVerify: input => verifyContentProjection(input, projection),
+    });
+    const readCustomer = () => customerProducts.getForCustomer("trial-owner", "positive-trial");
+    expect((await readCustomer()).content).toMatchObject({ projectionStatus: "delivered", projection: null });
+    for (let i = 0; i < 9; i++) {
+      await content.update(new StringRecordId(`content_item:synthetic_${i}`)).merge({ publication_status: "unpublished" });
+    }
+    expect((await readCustomer()).content).toMatchObject({ projectionStatus: "no_available_content", projection: null });
   }, 30000);
 
   localTest("stamps test_expires_at and test_origin from a live test_subject, including missing origin", async () => {
