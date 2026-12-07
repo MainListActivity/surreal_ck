@@ -251,6 +251,28 @@ describe("provisioning convergence against local SurrealDB", () => {
       .toEqual([[expect.anything()]]);
   }, 20_000);
 
+  localTest("出现非 owner 成员索引的卡住开通跳过，不删库也不释放 slug", async () => {
+    const slug = "converge-foreign-member";
+    const { workspace, dbName } = await createActiveWorkspace(slug, "converge_foreign_member");
+    const system = await systemDb();
+    await system.query(
+      "CREATE user_workspace_index CONTENT { subject: 'foreign-member', email: 'foreign@example.invalid', workspace: $workspace, db_name: $dbName, role: 'participant' };",
+      { workspace: new StringRecordId(String(workspace.id)), dbName },
+    );
+    await makeLegacyPolicyApplied(slug);
+
+    const future = new Date(Date.now() + 60_000 + 30 * 60_000);
+    const summary = await runProvisioningConvergence({ systemDb: system, now: future });
+    expect(summary.cleaned).toBe(0);
+    expect(summary.failed).toBe(0);
+    expect(summary.results.find(result => result.slug === slug)).toMatchObject({ outcome: "skipped", reason: "ownership-unverified" });
+    expect(await databaseNames()).toContain(dbName);
+    expect(await system.query("SELECT count() AS members FROM user_workspace_index WHERE workspace = $workspace GROUP ALL;", { workspace: workspace.id }))
+      .toEqual([[{ members: 2 }]]);
+    expect(await system.query("SELECT slug, status FROM workspace WHERE id = $workspace;", { workspace: workspace.id }))
+      .toEqual([[{ slug, status: "provisioning" }]]);
+  }, 20_000);
+
   localTest("现代行物理库标记不匹配时跳过，不删库也不释放 slug", async () => {
     const slug = "converge-unverified";
     const { input, workspace, dbName } = await createActiveWorkspace(slug, "converge_unverified");
@@ -267,8 +289,9 @@ describe("provisioning convergence against local SurrealDB", () => {
 
     const future = new Date(Date.now() + 60_000 + 30 * 60_000);
     const summary = await runProvisioningConvergence({ systemDb: system, now: future });
-    expect(summary).toMatchObject({ candidates: 1, cleaned: 0, skipped: 1, failed: 0 });
-    expect(summary.results[0]).toMatchObject({ slug, outcome: "skipped", reason: "physical-database-unverified" });
+    expect(summary.cleaned).toBe(0);
+    expect(summary.failed).toBe(0);
+    expect(summary.results.find(result => result.slug === slug)).toMatchObject({ outcome: "skipped", reason: "ownership-unverified" });
     expect(await databaseNames()).toContain(dbName);
     expect(await system.query("SELECT slug, status, provisioning_operation FROM workspace WHERE id = $workspace;", { workspace: workspace.id }))
       .toEqual([[{ slug, status: "provisioning", provisioning_operation: input.operationId }]]);

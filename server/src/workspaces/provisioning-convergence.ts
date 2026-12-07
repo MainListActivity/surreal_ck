@@ -122,7 +122,7 @@ export async function runProvisioningConvergence(options: {
             slug,
             dbName,
             outcome: "skipped",
-            reason: isUnverified(cause) ? "physical-database-unverified" : "no-longer-stale",
+            reason: isUnverified(cause) ? "ownership-unverified" : "no-longer-stale",
           };
         }
         return { workspace, slug, dbName, outcome: "failed", reason: errorMessage(cause) };
