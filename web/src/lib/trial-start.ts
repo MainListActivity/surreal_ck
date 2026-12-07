@@ -47,7 +47,10 @@ export async function startTrialWithRetry<T extends Response>(
       const error = body && typeof body === "object" && "error" in body ? body.error : null;
       const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
       const detail = error && typeof error === "object" && "message" in error ? String(error.message) : undefined;
-      if (!(response.status === 409 && code === "trial-provisioning")
+      const details = error && typeof error === "object" && "details" in error ? error.details : null;
+      const retryableConflict = (code === "trial-claim-conflict" || code === "workspace-provisioning-conflict")
+        && details && typeof details === "object" && "retryable" in details && details.retryable === true;
+      if (!(response.status === 409 && (code === "trial-provisioning" || retryableConflict))
         && !(response.status === 503 && code === "trial-start-timeout")) {
         return { kind: "error" as const, status: response.status, code, detail };
       }

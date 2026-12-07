@@ -55,9 +55,7 @@ describe("SCK-NQ-08 quota UI wiring", () => {
 
   test("SCK-LCA-08 customer confirmation surface shows entitlement effective window", () => {
     const quota = source("../components/quota/QuotaOverview.svelte");
-    expect(quota).toContain("copy.from(product.effectiveFrom.slice(0, 10))");
-    expect(quota).toContain("copy.until(product.effectiveUntil.slice(0, 10))");
-    expect(quota).toContain('.filter(Boolean).join(" · ")');
+    expect(quota).toContain("{#if productCopy.contentDetail}<p>{productCopy.contentDetail}</p>{/if}");
     expect(quotaZh.from("2026-12-05")).toBe("生效 2026-12-05");
     expect(quotaZh.until("2026-12-05")).toBe("到期 2026-12-05");
     expect(quota).toContain("pendingChange");

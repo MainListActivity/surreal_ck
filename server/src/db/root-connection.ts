@@ -69,26 +69,11 @@ type RootAuthentication = {
   password: string;
 };
 
-type RootConnectionInitOptions = {
-  quiet?: boolean;
-  /** 运维命令只连接已初始化的系统库，避免 USE 隐式创建命名空间或数据库。 */
-  requireExistingSystemDatabase?: boolean;
-};
-
 function rootAuthentication(): RootAuthentication {
   return {
     username: env.SURREAL_ROOT_USER,
     password: env.SURREAL_ROOT_PASS,
   };
-}
-
-async function assertExistingSystemDatabase(connection: Surreal, namespace: string): Promise<void> {
-  const [rootCatalog] = await connection.query<[{ namespaces: Record<string, unknown> }]>("INFO FOR ROOT;");
-  if (!rootCatalog?.namespaces || !Object.hasOwn(rootCatalog.namespaces, namespace)) {
-    throw new Error("SurrealDB namespace does not exist");
-  }
-  await connection.use({ namespace });
-  if (!await databaseExists(connection, "_system")) throw new Error("SurrealDB system database does not exist");
 }
 
 const workspaceDatabaseOperations = new Map<string, Promise<void>>();
@@ -104,10 +89,10 @@ async function serializeWorkspaceDatabaseOperation<T>(database: string, run: () 
   }
 }
 
-async function databaseExists(connection: Surreal, database: string): Promise<boolean> {
+async function workspaceDatabaseExists(connection: Surreal, database: string): Promise<boolean> {
   const [catalog] = await connection.query<[{ databases: Record<string, unknown> }]>("INFO FOR NS;");
   if (!catalog?.databases || typeof catalog.databases !== "object") {
-    throw new Error("SurrealDB database catalog is unavailable");
+    throw new Error("workspace database catalog is unavailable");
   }
   return Object.hasOwn(catalog.databases, database);
 }
@@ -117,7 +102,7 @@ export async function removeRootWorkspaceDatabase(database: string, getConnectio
   await serializeWorkspaceDatabaseOperation(database, async () => {
     const connection = getConnection();
     await retryAtomicConflict(() => connection.query(`REMOVE DATABASE IF EXISTS ${database};`));
-    if (await databaseExists(connection, database)) {
+    if (await workspaceDatabaseExists(connection, database)) {
       throw new Error("workspace database is still present after removal");
     }
   });
@@ -140,7 +125,7 @@ export function createRootSessionSource(getConnection: () => Surreal = getRootCo
         // Root RPC USE can create a missing database. Check the catalog under the same lock as removal.
         return serializeWorkspaceDatabaseOperation(database, async () => {
           signal?.throwIfAborted();
-          if (!await databaseExists(connection, database)) {
+          if (!await workspaceDatabaseExists(connection, database)) {
             throw new Error("workspace database does not exist");
           }
           signal?.throwIfAborted();
@@ -189,7 +174,6 @@ export class RootConnectionManager {
   /** 受控演练的重连抑制窗口：此前任何路径都不允许发起连接尝试。 */
   private reconnectNotBefore = 0;
   private closing = false;
-  private initOptions: RootConnectionInitOptions = {};
 
   constructor(options: RootConnectionManagerOptions = {}) {
     this.createSurreal = options.createSurreal ?? (() => new Surreal());
@@ -210,8 +194,7 @@ export class RootConnectionManager {
     };
   }
 
-  async init(options: RootConnectionInitOptions = {}): Promise<void> {
-    this.initOptions = options;
+  async init(): Promise<void> {
     this.closing = false;
     this.reconnectNotBefore = 0;
     await this.ensureConnected();
@@ -280,7 +263,7 @@ export class RootConnectionManager {
           this.reconnectAttempts = 0;
           // 实测旧连接已恢复：不让并行的候选握手再替换它、清空仍可用的池。
           this.connectAbort?.abort(new Error(`SurrealDB ${this.label} connection recovered via probe`));
-          if (!this.initOptions.quiet) console.info(`[surrealdb] ${this.label} connection recovered via probe`, {
+          console.info(`[surrealdb] ${this.label} connection recovered via probe`, {
             url: env.SURREAL_URL,
           });
         }
@@ -337,7 +320,7 @@ export class RootConnectionManager {
       ]);
       return true;
     } catch (error) {
-      if (!this.initOptions.quiet) console.warn(`[surrealdb] ${this.label} health probe failed`, {
+      console.warn(`[surrealdb] ${this.label} health probe failed`, {
         message: error instanceof Error ? error.message : String(error),
       });
       return false;
@@ -349,7 +332,7 @@ export class RootConnectionManager {
   private markDisconnected(reason: string): void {
     if (this.state !== "disconnected") {
       this.state = "disconnected";
-      if (!this.initOptions.quiet) console.warn(`[surrealdb] ${this.label} connection marked disconnected`, { reason });
+      console.warn(`[surrealdb] ${this.label} connection marked disconnected`, { reason });
     }
     // 无论此前是否已 disconnected，都要保证有自治重试计划：
     // 被最小间隔 gate 挡住的探测失败不能变成「谁都不再重试」。
@@ -451,7 +434,7 @@ export class RootConnectionManager {
     if (delayMs === undefined) {
       this.reconnectAttempts += 1;
     }
-    if (!this.initOptions.quiet) console.warn(`[surrealdb] ${this.label} reconnect scheduled`, {
+    console.warn(`[surrealdb] ${this.label} reconnect scheduled`, {
       delayMs: delay,
       attempt: this.reconnectAttempts,
     });
@@ -508,13 +491,10 @@ export class RootConnectionManager {
             await db.connect(env.SURREAL_URL, {
               reconnect: false,
               authentication: rootAuthentication,
-              ...(this.initOptions.requireExistingSystemDatabase ? {} : { namespace: env.SURREAL_NS, database: "_system" }),
+              namespace: env.SURREAL_NS,
+              database: "_system",
             });
             if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
-            if (this.initOptions.requireExistingSystemDatabase) {
-              await assertExistingSystemDatabase(db, env.SURREAL_NS);
-              if (invalidated()) throw new Error(`SurrealDB ${this.label} connection attempt cancelled`);
-            }
             await db.use({ namespace: env.SURREAL_NS, database: "_system" });
           } finally {
             // SDK 握手可能在超时/close 后迟到完成，再次关闭以免留下活连接。
@@ -535,11 +515,10 @@ export class RootConnectionManager {
       this.connection = instrumentSurrealQuery(db, {
         source: `server:${this.label}`,
         initialScope: { namespace: env.SURREAL_NS, database: "_system" },
-        enabled: this.initOptions.quiet ? false : undefined,
       });
       this.state = "connected";
       this.reconnectAttempts = 0;
-      if (!this.initOptions.quiet) console.info(`[surrealdb] ${this.label} connected`, { url: env.SURREAL_URL, namespace: env.SURREAL_NS });
+      console.info(`[surrealdb] ${this.label} connected`, { url: env.SURREAL_URL, namespace: env.SURREAL_NS });
 
       await this.pool.closeAll();
       if (previousConnection && previousConnection !== db) {
@@ -553,7 +532,7 @@ export class RootConnectionManager {
     } catch (error) {
       await closeCandidate();
 
-      if (!this.initOptions.quiet) console.warn(`[surrealdb] ${this.label} connection failed`, {
+      console.warn(`[surrealdb] ${this.label} connection failed`, {
         message: error instanceof Error ? error.message : String(error),
       });
       // 尝试失败即断开；除非探测自愈在尝试期间已把旧连接修回 connected
@@ -587,8 +566,8 @@ export function createRootConnectionManager(
   return new RootConnectionManager(options);
 }
 
-export function initRootConnection(options?: RootConnectionInitOptions): Promise<void> {
-  return manager.init(options);
+export function initRootConnection(): Promise<void> {
+  return manager.init();
 }
 
 export function getRootConnection(): Surreal {

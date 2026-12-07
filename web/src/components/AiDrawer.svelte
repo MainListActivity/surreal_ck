@@ -59,7 +59,7 @@
     formatAllowanceTime,
     loadAiAllowanceSnapshot,
   } from "../lib/ai-allowance";
-  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, ProductEntitlementView } from "@surreal-ck/shared";
+  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
   import type {
     ChatStreamEvent,
     DashboardDraftIntent,
@@ -322,7 +322,7 @@
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } });
       if (!response.ok) throw new Error(copy.quotaSourceFailed);
-      const product = await response.json() as ProductEntitlementView;
+      const product = await response.json() as CustomerProductEntitlementView;
       if (product.workspaceSlug !== slug) throw new Error(copy.quotaWorkspaceMismatch);
       const next = await loadAiAllowanceSnapshot(conn, { ...product.baseSource,
         effectiveFrom: product.effectiveFrom, effectiveUntil: product.effectiveUntil });

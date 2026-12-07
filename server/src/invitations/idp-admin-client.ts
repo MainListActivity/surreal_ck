@@ -100,8 +100,9 @@ export class HttpIdpAdminClient {
     return this.resolveTenantId();
   }
 
-  async findUserByEmail(email: string): Promise<IdpUser | null> {
-    return this.findUser(email, AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS));
+  async findUserByEmail(email: string, signal?: AbortSignal): Promise<IdpUser | null> {
+    const timeout = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    return this.findUser(email, signal ? AbortSignal.any([timeout, signal]) : timeout);
   }
 
   private async findUser(email: string, signal?: AbortSignal): Promise<IdpUser | null> {
@@ -119,9 +120,10 @@ export class HttpIdpAdminClient {
     return null;
   }
 
-  async ensureUser(input: { email: string; displayName: string; cancellationToken?: string }): Promise<EnsureUserResult> {
+  async ensureUser(input: { email: string; displayName: string; cancellationToken?: string; signal?: AbortSignal }): Promise<EnsureUserResult> {
     // 只有携带凭证的请求才能在响应丢失后安全撤销。
-    const signal = input.cancellationToken ? AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS) : undefined;
+    const timeout = input.cancellationToken ? AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS) : undefined;
+    const signal = timeout && input.signal ? AbortSignal.any([timeout, input.signal]) : timeout ?? input.signal;
     const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users`, {
       method: "POST",
