@@ -296,7 +296,7 @@ describe("runProvisioningQuotaSaga", () => {
         };
       },
       async createPhysicalDatabase() {
-        return { kind: "db-name-conflict" };
+        return { kind: "created" };
       },
     });
 

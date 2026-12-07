@@ -3,9 +3,10 @@ import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Surreal } from "surrealdb";
+import { StringRecordId, Surreal } from "surrealdb";
 
 import { SurrealInviteAuditStore, type InviteOutcome } from "./invite-store";
+import { AiAllowanceService } from "../ai-allowance/service";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_INVITE_STORE_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
@@ -138,8 +139,10 @@ describe("SurrealInviteAuditStore.complete against local SurrealDB", () => {
     const presentKey = "invite-bucket-present";
     const noneId = "ops_invitation:bucket_none";
     const presentId = "ops_invitation:bucket_present";
+    const execution = { id: "test-execution", deadline: new Date(Date.now() + 60_000) };
 
     expect(await audit.claim({
+      execution,
       recordId: noneId,
       idempotencyKey: noneKey,
       operatorSubject: "op",
@@ -152,9 +155,10 @@ describe("SurrealInviteAuditStore.complete against local SurrealDB", () => {
       reason: "bucket none fixture",
       requestDigest: "digest-none",
     })).toEqual({ kind: "claimed" });
-    await audit.complete(noneId, outcome(null));
+    await audit.complete(noneId, outcome(null), execution);
 
     expect(await audit.claim({
+      execution,
       recordId: presentId,
       idempotencyKey: presentKey,
       operatorSubject: "op",
@@ -167,7 +171,7 @@ describe("SurrealInviteAuditStore.complete against local SurrealDB", () => {
       reason: "bucket present fixture",
       requestDigest: "digest-present",
     })).toEqual({ kind: "claimed" });
-    await audit.complete(presentId, outcome("ai_allowance_bucket:1"));
+    await audit.complete(presentId, outcome("ai_allowance_bucket:1"), execution);
 
     const noneRow = await audit.byKey(noneKey);
     const presentRow = await audit.byKey(presentKey);
@@ -184,4 +188,59 @@ describe("SurrealInviteAuditStore.complete against local SurrealDB", () => {
     expect(buckets).toContain("ai_allowance_bucket:1");
     expect(buckets.some((value) => value === undefined || value === null)).toBe(true);
   }, 30_000);
+
+  localTest("邀请未到截止时间不可接管，交接后旧代次不能回写", async () => {
+    const audit = store();
+    const recordId = "ops_invitation:handoff";
+    const id = new StringRecordId(recordId);
+    const first = { id: "first", deadline: new Date(Date.now() + 59_000) };
+    const next = { id: "next", deadline: new Date(Date.now() + 300_000) };
+    await audit.claim({ recordId, execution: first, idempotencyKey: "handoff", operatorSubject: "op",
+      authorizedCapability: "subscription.manage", email: "handoff@example.invalid", displayName: "Handoff",
+      workspaceSlug: "handoff", workspaceName: "Handoff", planKey: "pro", reason: "test", requestDigest: "digest" });
+    await db!.query("UPDATE $id SET processing_since = time::now() - 241s;", { id });
+    expect(await audit.markProcessing(recordId, new Date(Date.now() - 240_000), next)).toBeNull();
+    await db!.query("UPDATE $id SET execution_until = time::now() - 1s;", { id });
+    expect(await audit.markProcessing(recordId, new Date(Date.now() - 300_000), next)).not.toBeNull();
+    await audit.fail(recordId, "invite-provisioning-workspace-provisioning-conflict", "old failure", first);
+    await audit.saveActivationUrl(recordId, "old", "old-user", first);
+    await expect(audit.complete(recordId, outcome("old"), first)).rejects.toThrow("invite-execution-fence-lost");
+    expect(await audit.byKey("handoff")).toMatchObject({ status: "processing", errorCode: null });
+    expect(await audit.storedActivationUrl(recordId)).toBeNull();
+    await audit.complete(recordId, outcome("new"), next);
+    expect((await audit.byKey("handoff"))?.outcome?.aiAllowance.bucket).toBe("new");
+  });
+
+  localTest("同邀请额度的迟到提交和续跑共享一个桶和一条流水", async () => {
+    await db!.query("DEFINE DATABASE invite_grant_fixture;");
+    const workspace = new Surreal();
+    await workspace.connect(`${endpoint}/rpc`, {
+      authentication: { username: "root", password: "root" }, namespace, database: "invite_grant_fixture",
+    });
+    try {
+      await workspace.query(await readFile(new URL("../../../shared/sql/workspace-template/035-ai-allowance.surql", import.meta.url), "utf8"));
+      const dispatched = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const service = new AiAllowanceService({ workspaceSession: async () => workspace, systemSession: async () => db! });
+      const old = new AiAllowanceService({ workspaceSession: async () => ({ async query(sql, vars) {
+        dispatched.resolve();
+        await release.promise;
+        return workspace.query(sql, vars);
+      } }), systemSession: async () => db! });
+      const input = { db: "invite_grant_fixture", amount: 500, kind: "compensation" as const, label: "fixture",
+        source: "ops-invite", idempotent: true, periodKey: "invite:late", effectiveFrom: new Date(),
+        expiresAt: new Date(Date.now() + 60_000), operatorSubject: "op" };
+      const deferred = old.grant(input);
+      await dispatched.promise;
+      const current = await service.grant(input).finally(release.resolve);
+      expect(await deferred).toEqual(current);
+      const concurrent = { ...input, periodKey: "invite:concurrent" };
+      const claims = await Promise.all(Array.from({ length: 4 }, () => service.grant(concurrent)));
+      expect(claims.every(({ bucket }) => String(bucket) === String(claims[0]?.bucket))).toBe(true);
+      const [buckets, ledger] = await workspace.query<[unknown[], unknown[]]>(
+        "SELECT total FROM ai_allowance_bucket; SELECT amount FROM ai_ledger_entry WHERE kind = 'grant';");
+      expect(buckets).toEqual([{ total: 500 }, { total: 500 }]);
+      expect(ledger).toEqual([{ amount: 500 }, { amount: 500 }]);
+    } finally { await workspace.close(); }
+  });
 });

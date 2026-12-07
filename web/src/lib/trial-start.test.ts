@@ -26,7 +26,21 @@ test("交付中和启动超时都重试原请求，直到返回工作区", async
   if (result.kind === "success") expect(await result.response.json()).toEqual({ slug: original.slug });
 });
 
+test("开通冲突明确标记为可重试时继续提交原请求", async () => {
+  const requests: TrialStartRequest[] = [];
+  const codes = ["trial-claim-conflict", "workspace-provisioning-conflict"];
+  const result = await startTrialWithRetry(original, async request => {
+    requests.push(request);
+    const code = codes.shift();
+    return code ? Response.json({ error: { code, details: { retryable: true } } }, { status: 409 }) : Response.json({ slug: original.slug });
+  }, () => {}, new AbortController().signal, policy);
+  expect(result.kind).toBe("success");
+  expect(requests).toEqual([original, original, original]);
+});
+
 test.each([
+  [409, "workspace-provisioning-conflict"],
+  [409, "trial-claim-conflict"],
   [409, "trial-slug-conflict"],
   [503, "trial-delivery-failed"],
   [409, "trial-start-timeout"],

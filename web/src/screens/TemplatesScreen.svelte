@@ -19,6 +19,7 @@
   import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
   import TemplateCheckRulesDialog from "../components/TemplateCheckRulesDialog.svelte";
   import { describeWriteError } from "../lib/workbook-data";
+  import { homeCatalog } from "../lib/i18n/home";
 
   // 模板选择页：列出 workspace 内 workbook_template 数据行，点选即按模板建工作簿（带类型）。
   // 类型语义全在模板数据里——本页不硬编码任何行业类型，只渲染数据 + 触发 createFromTemplate。
@@ -33,7 +34,15 @@
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   let creatingKey = $state<string | null>(null);
   let includeSampleData = $state(true);
-  let createError = $state("");
+  const language = $derived($homeCatalog.language);
+  const copy = $derived($homeCatalog.messages.templates);
+  // 中文保留存储层原始错误；英文统一显示本地化提示。
+  let createIssue = $state<{ detail?: string; storeMessage?: string } | null>(null);
+  const createError = $derived(
+    !createIssue ? ""
+      : createIssue.detail !== undefined ? copy.createFailedDetail(createIssue.detail)
+      : language === "zh" ? createIssue.storeMessage ?? copy.createFailed : copy.createFailed,
+  );
   let configuringTemplate = $state<WorkbookTemplate | null>(null);
 
   // 模板 icon 名（lucide kebab-case，存在数据里）→ 组件。未知图标回退通用图标。
@@ -56,7 +65,7 @@
   async function createFrom(template: WorkbookTemplate) {
     if (creatingKey || !canWriteSharedStructure) return;
     creatingKey = template.key;
-    createError = "";
+    createIssue = null;
     try {
       const sheets = templateSheetsForCreate(template);
       const columns = templateColumnDefs(template);
@@ -68,9 +77,9 @@
         defaultDashboard: template.defaultDashboard,
       }, undefined, { includeSampleData });
       if (wb) onopen?.(wb.id);
-      else createError = workbooksStore.error ?? "模板创建失败，请稍后重试";
+      else createIssue = { storeMessage: workbooksStore.error ?? undefined };
     } catch (err) {
-      createError = `模板创建失败：${describeWriteError(err)}`;
+      createIssue = { detail: describeWriteError(err) };
     } finally {
       creatingKey = null;
     }
@@ -81,32 +90,32 @@
   <div class="content">
     <header class="head">
       <div>
-        <h1>从模板创建</h1>
-        <p>选择一个业务模板，快速生成带预设结构的工作簿。模板由工作区维护，可由管理员增删。</p>
+        <h1>{copy.title}</h1>
+        <p>{copy.intro}</p>
       </div>
-      <button type="button" class="back" onclick={() => onback?.()}>返回首页</button>
+      <button type="button" class="back" onclick={() => onback?.()}>{copy.back}</button>
     </header>
 
     <fieldset class="sample-choice" disabled={!!creatingKey || !canWriteSharedStructure}>
-      <legend>初始数据</legend>
+      <legend>{copy.initialData}</legend>
       <label>
         <input type="radio" name="sample-data" value={true} bind:group={includeSampleData} />
-        <span><strong>包含样例数据</strong><small>推荐用于演示，可立即查看完整台账效果</small></span>
+        <span><strong>{copy.withSample}</strong><small>{copy.withSampleHint}</small></span>
       </label>
       <label>
         <input type="radio" name="sample-data" value={false} bind:group={includeSampleData} />
-        <span><strong>创建空台账</strong><small>只创建数据表和字段结构</small></span>
+        <span><strong>{copy.blank}</strong><small>{copy.blankHint}</small></span>
       </label>
     </fieldset>
 
     {#if createError}<div class="state error" role="alert">{createError}</div>{/if}
 
     {#if workbookTemplatesStore.loading}
-      <div class="state">加载模板中…</div>
+      <div class="state">{copy.loading}</div>
     {:else if workbookTemplatesStore.error}
-      <div class="state error">{workbookTemplatesStore.error}</div>
+      <div class="state error">{language === "zh" ? workbookTemplatesStore.error : copy.loadFailed}</div>
     {:else if workbookTemplatesStore.templates.length === 0}
-      <div class="state">当前工作区还没有模板。管理员可在数据库中新增 workbook_template 数据行。</div>
+      <div class="state">{copy.none}</div>
     {:else}
       <div class="grid">
         {#each workbookTemplatesStore.templates as tpl (tpl.id)}
@@ -116,9 +125,9 @@
               <span class="badge" style={`background:${tpl.accent ?? "#8C8472"}1A;color:${tpl.accent ?? "#6F6859"}`}><Ico size={22} /></span>
               <strong>{tpl.label}</strong>
               {#if tpl.description}<small>{tpl.description}</small>{/if}
-              <span class="action">{creatingKey === tpl.key ? "创建中…" : (canWriteSharedStructure ? "使用此模板" : "需要管理员权限")}</span>
+              <span class="action">{creatingKey === tpl.key ? copy.creating : (canWriteSharedStructure ? copy.use : copy.needsAdmin)}</span>
             </button>
-            {#if canWriteSharedStructure}<button class="configure" type="button" onclick={() => (configuringTemplate = tpl)}>配置数据检查规则{tpl.checkRules ? ` · ${tpl.checkRules.version}` : ""}</button>{/if}
+            {#if canWriteSharedStructure}<button class="configure" type="button" onclick={() => (configuringTemplate = tpl)}>{copy.configureRules}{tpl.checkRules ? ` · ${tpl.checkRules.version}` : ""}</button>{/if}
           </article>
         {/each}
       </div>
