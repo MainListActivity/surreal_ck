@@ -170,7 +170,7 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
 
-告警复用 production environment 中现有的 `ORIGIN_ENV_OPS_ALERT_COMPANY_URL` 与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY`（用途：GitHub runner 以最小权限 `ops_alert_writer` 登录 company/main，调用 `fn::ops_alert_report`；可选 `ORIGIN_ENV_OPS_ALERT_COMPANY_NS` / `_DB` / `_ACCESS` 覆盖默认 `company` / `main` / `ops_alert_writer`）。不新增 webhook，不发送给个人。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
+告警不直连公司库：`OPS_ALERT_COMPANY_URL` 是 origin 主机侧内网/回环地址，GitHub runner 不应也无法直连。拨测只在需要发送 incident/恢复/演练时，复用 production environment 现有的 `ORIGIN_SSH_KEY`（或 `SSH_KEY`）与 `ORIGIN_HOST` / `ORIGIN_USER` / `ORIGIN_KNOWN_HOSTS`，经 #524 同一条受控 SSH 路径在 origin 上调用已安装的 `/usr/local/sbin/sck-ops-alert`；公司 URL 与写入密钥只留在主机 `server.env`，不会进入 GitHub runner。workflow 使用后删除 runner 上的临时 SSH key。不新增 webhook，不发送给个人，也不需要新增仓库 secret。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
 
 告警链路演练：手动运行 `Production external probe`，勾选 `validate_alert_path`。它会用 `.invalid` 测试目标产生必然失败，发送标题含 `[演练]` 且 key 含 run id 的 incident；不修改真实拨测状态。演练后由值班流程关闭该 incident。
 

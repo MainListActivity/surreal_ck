@@ -12,13 +12,13 @@ import argparse
 import base64
 import datetime as dt
 import hashlib
-import importlib.util
 import json
 import os
 from pathlib import Path
 import re
 import socket
 import ssl
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -71,10 +71,6 @@ class ProbeTargets:
 
 
 class ProbeError(RuntimeError):
-    pass
-
-
-class AlertConfigError(RuntimeError):
     pass
 
 
@@ -350,34 +346,76 @@ def write_state(path: Path, state: Mapping[str, Any]) -> None:
     temporary.replace(path)
 
 
-def load_ops_alert_module() -> Any:
-    script = Path(__file__).resolve().parent / "deploy" / "ops-alert" / "sck-ops-alert.py"
-    spec = importlib.util.spec_from_file_location("sck_ops_alert", script)
-    if spec is None or spec.loader is None:
-        raise AlertConfigError("无法加载 sck-ops-alert")
+REMOTE_ALERT_SENDER = r"""
+import base64
+import importlib.util
+import json
+import sys
+import urllib.error
+
+ALERT_B64 = "__ALERT_B64__"
+MODULE_PATH = "/usr/local/sbin/sck-ops-alert"
+
+
+def safe_reason(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return f"HTTP {error.code}"
+    if isinstance(error, urllib.error.URLError):
+        return str(error.reason)[:160]
+    return str(error)[:160]
+
+
+try:
+    spec = importlib.util.spec_from_file_location("sck_ops_alert", MODULE_PATH)
     module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
-    return module
+    env = module.read_env(module.DEFAULT_ENV_FILE)
+    company = module.company_config(env)
+    if company is None:
+        raise RuntimeError("missing-company-config")
+    alert = json.loads(base64.b64decode(ALERT_B64).decode("utf-8"))
+    module.send_company(company, alert)
+except Exception as error:
+    print(f"[probe-alert-send] failed: {safe_reason(error)}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("[probe-alert-send] sent")
+"""
 
 
-def company_alert_config_from_env(env: Mapping[str, str]) -> Mapping[str, str]:
-    module = load_ops_alert_module()
-    try:
-        config = module.company_config(env)
-    except ValueError as error:
-        raise AlertConfigError(str(error)) from error
-    if config is None:
-        raise AlertConfigError("缺少 OPS_ALERT_COMPANY_URL / OPS_ALERT_COMPANY_KEY")
-    return config
+def remote_alert_script(alert: Mapping[str, Any]) -> str:
+    encoded = base64.b64encode(json.dumps(dict(alert), ensure_ascii=False, separators=(",", ":")).encode("utf-8")).decode("ascii")
+    return REMOTE_ALERT_SENDER.replace("__ALERT_B64__", encoded)
 
 
 def send_company_ops_alert(alert: Mapping[str, Any], env: Mapping[str, str]) -> None:
-    module = load_ops_alert_module()
-    config = company_alert_config_from_env(env)
+    # OPS_ALERT_COMPANY_URL 是 origin 主机内网/回环地址（见发布 runbook），GitHub runner 不能直连。
+    # 与 #524 一样通过 production environment 的受控 SSH 在 origin 上复用已安装的 sck-ops-alert；
+    # 告警 JSON 以 base64 嵌入 stdin 脚本，不把公司 URL、token 或 server.env 内容带到 runner。
+    del env
+    command = [
+        "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "origin", "python3", "-",
+    ]
     try:
-        module.send_company(config, dict(alert))
-    except Exception as error:  # 公司出口异常类型由 helper 聚合；日志只保留类型，避免泄露 URL 或凭证。
-        raise ProbeError(f"公司 ops_alert 发送失败：{type(error).__name__}") from error
+        completed = subprocess.run(
+            command,
+            input=remote_alert_script(alert),
+            capture_output=True,
+            text=True,
+            timeout=70,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ProbeError(f"公司 ops_alert SSH 发送失败：{type(error).__name__}") from error
+    if completed.returncode != 0:
+        controlled = [
+            line.removeprefix("[probe-alert-send] failed: ").strip()
+            for line in (completed.stderr or "").splitlines()
+            if line.startswith("[probe-alert-send] failed: ")
+        ]
+        reason = truncate(controlled[-1], 160) if controlled else f"ssh exit {completed.returncode}"
+        raise ProbeError(f"公司 ops_alert SSH 发送失败：{reason}")
 
 
 def failed_details(results: list[CheckResult]) -> list[dict[str, Any]]:
@@ -497,13 +535,6 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
     run_id = env.get("GITHUB_RUN_ID", "")
     current_run_url = run_url(repo, run_id)
 
-    if not args.no_alert:
-        try:
-            company_alert_config_from_env(env)
-        except AlertConfigError as error:
-            print(f"[probe] 告警出口未配置：{truncate(str(error))}", file=sys.stderr)
-            return 2
-
     if args.validate_alert_path:
         targets = ProbeTargets(app_base_url="https://probe-invalid.maplayer.invalid")
         results = run_checks(targets)
@@ -513,7 +544,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
             return 0
         try:
             send_company_ops_alert(build_test_alert(results, run_id, current_run_url, now), env)
-        except (ProbeError, AlertConfigError) as error:
+        except ProbeError as error:
             print(f"[probe] {truncate(str(error))}", file=sys.stderr)
             return 2
         print("[probe] 演练 incident 已发送到公司 ops_alert")
@@ -541,7 +572,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
             else:
                 try:
                     send_company_ops_alert(build_recovery_alert(state, current_run_url, now), env)
-                except (ProbeError, AlertConfigError) as error:
+                except ProbeError as error:
                     print(f"[probe] {truncate(str(error))}", file=sys.stderr)
                     exit_code = 2
                 else:
@@ -560,7 +591,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
             else:
                 try:
                     send_company_ops_alert(build_incident_alert(results, state, current_run_url, now), env)
-                except (ProbeError, AlertConfigError) as error:
+                except ProbeError as error:
                     print(f"[probe] {truncate(str(error))}", file=sys.stderr)
                     exit_code = 2
                 else:

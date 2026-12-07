@@ -16,7 +16,7 @@ on:
 
 # 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写导致重复 incident 或丢失恢复。
 concurrency:
-  group: production-external-probe
+  group: production-external-probe-public-surface
   cancel-in-progress: false
 
 defaults:
@@ -32,6 +32,9 @@ jobs:
     timeout-minutes: 8
     environment:
       name: production
+    env:
+      ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
+      ORIGIN_USER: ${{ vars.ORIGIN_USER }}
     permissions:
       actions: read
       contents: read
@@ -46,6 +49,38 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Configure SSH
+        id: origin_ssh
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY ORIGIN_KNOWN_HOSTS ORIGIN_HOST ORIGIN_USER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured in the production environment"
+              exit 1
+            fi
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          if ! ssh-keygen -y -P '' -f ~/.ssh/origin >/dev/null 2>&1; then
+            echo "::error::SSH_KEY is not an unencrypted OpenSSH/PEM private key"
+            exit 1
+          fi
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+
       - name: Restore probe state
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -58,11 +93,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PROBE_VALIDATE_ALERT_PATH: ${{ inputs.validate_alert_path == true || github.event.inputs.validate_alert_path == 'true' }}
-          OPS_ALERT_COMPANY_URL: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_URL }}
-          OPS_ALERT_COMPANY_KEY: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_KEY }}
-          OPS_ALERT_COMPANY_NS: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_NS }}
-          OPS_ALERT_COMPANY_DB: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_DB }}
-          OPS_ALERT_COMPANY_ACCESS: ${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_ACCESS }}
         run: python3 scripts/production-probe.py
 
       - name: Save probe state
@@ -71,3 +101,7 @@ jobs:
         with:
           path: .probe-state
           key: production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/origin
