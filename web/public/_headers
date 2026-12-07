@@ -1,3 +1,10 @@
+/*
+  Strict-Transport-Security: max-age=31536000
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self' wss://l.maplayer.top wss://data.maplayer.top https://data.maplayer.top https://o.maplayer.top https://challenges.cloudflare.com https://delivery-upload.maplayer.top; frame-src https://challenges.cloudflare.com https://o.maplayer.top; worker-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self' https://www.maplayer.top
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(), usb=(), bluetooth=(), serial=(), hid=(), browsing-topics=()
+  ! Access-Control-Allow-Origin
 /assets/*
   Cache-Control: public, max-age=31536000, immutable
 /assets/404.html
@@ -8,9 +15,11 @@
 /auth/*
   Content-Security-Policy: frame-ancestors 'self' https://www.maplayer.top
 /claims/*
+  ! Referrer-Policy
   Referrer-Policy: no-referrer
 /observer/*
   Cache-Control: private, no-store
+  ! Referrer-Policy
   Referrer-Policy: no-referrer
 /.well-known/oauth-protected-resource*
   Access-Control-Allow-Origin: *

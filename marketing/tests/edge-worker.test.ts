@@ -47,7 +47,7 @@ describe("请求区域", () => {
     const response = await worker.fetch(override, { ASSETS: assets });
     expect(await response.text()).toContain(`<html data-site-region="${region}">`);
     expect(response.headers.getSetCookie()).toEqual([
-      `mp_region=${region}; Path=/; Max-Age=31536000; SameSite=Lax; Secure`,
+      `mp_region=${region}; Path=/; Max-Age=31536000; SameSite=Lax; Secure; HttpOnly`,
     ]);
   });
 
@@ -81,6 +81,26 @@ describe("请求区域", () => {
     const landing = await worker.fetch(new Request(redirect.headers.get("location")!), { ASSETS: assets });
     expect(await landing.text()).toContain('<html data-site-region="eu">');
     expect(landing.headers.getSetCookie()[0]).toStartWith("mp_region=eu;");
+  });
+});
+
+describe("安全响应头", () => {
+  const assets = {
+    fetch: async () => new Response("<html><body>Fixture</body></html>", {
+      headers: { "content-type": "text/html; charset=utf-8" },
+    }),
+  };
+
+  test("HTML 与跳转都带 HSTS、Permissions-Policy 与营销站 CSP Report-Only", async () => {
+    const page = await worker.fetch(new Request("https://www.maplayer.top/"), { ASSETS: assets });
+    for (const response of [page, await worker.fetch(new Request("https://www.maplayer.top/trial"), { ASSETS: assets })]) {
+      expect(response.headers.get("strict-transport-security")).toBe("max-age=31536000");
+      expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(response.headers.get("permissions-policy")).toContain("geolocation=()");
+      expect(response.headers.get("content-security-policy-report-only")).toContain("https://cdn.paddle.com");
+      expect(response.headers.get("content-security-policy-report-only")).toContain("https://challenges.cloudflare.com");
+      expect(response.headers.get("content-security-policy-report-only")).toContain("frame-ancestors 'self'");
+    }
   });
 });
 

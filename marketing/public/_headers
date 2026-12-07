@@ -1,3 +1,10 @@
+/*
+  Strict-Transport-Security: max-age=31536000
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.paddle.com https://*.paddle.com https://public.profitwell.com https://challenges.cloudflare.com; style-src 'self' 'unsafe-inline' https://cdn.paddle.com https://*.paddle.com; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self' https://l.maplayer.top https://cdn.paddle.com https://*.paddle.com https://checkout-service.paddle.com https://sandbox-checkout-service.paddle.com https://challenges.cloudflare.com; frame-src https://challenges.cloudflare.com https://o.maplayer.top https://buy.paddle.com https://sandbox-buy.paddle.com https://checkout.paddle.com https://sandbox-checkout.paddle.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: geolocation=(), usb=(), bluetooth=(), serial=(), hid=(), browsing-topics=()
+  ! Access-Control-Allow-Origin
 /_astro/*
   Cache-Control: public, max-age=31536000, immutable
 /fonts/generated/*

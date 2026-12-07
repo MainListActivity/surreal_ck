@@ -74,6 +74,8 @@ test("边缘超限先于 origin 转发，覆盖公告且预算键不含邀请凭
     const response = await edge.fetch(request, env);
     expect(response.status).toBe(429);
     expect(response.headers.get("retry-after")).toBe("60");
+    expect(response.headers.get("strict-transport-security")).toBe("max-age=31536000");
+    expect(response.headers.get("content-security-policy-report-only")).toContain("frame-ancestors 'none'");
   }
   expect(keys).toEqual(["claims:192.0.2.1", "roster:192.0.2.1", "announcements:192.0.2.1"]);
 

@@ -1,4 +1,5 @@
 import type { DeliveryCredentialVault } from "./delivery-credential-vault";
+import { API_CSP_REPORT_ONLY, BASELINE_SECURITY_HEADERS } from "./security-headers";
 import { deliveryUpgrade, upgradeLease, type DeliveryUpgrade, type PullUpgradeOffer, type UpgradeLease, type UpgradeOffer, type UpgradeReport } from "./delivery-upgrade";
 import {
   DELIVERY_MAX_CIPHERTEXT_BYTES, deliveryActivityResponse, deliveryControlPaths, deliveryId, deliveryLicensePaymentResponse,
@@ -110,7 +111,12 @@ export function createDeliveryUploadHandler(options: {
   allowedOrigin: string;
   allowRequest?: (request: Request) => boolean;
 }): (request: Request) => Promise<Response> {
-  const responseHeaders = { Vary: "Origin", "Cache-Control": "no-store" };
+  const responseHeaders = {
+    ...BASELINE_SECURITY_HEADERS,
+    "content-security-policy-report-only": API_CSP_REPORT_ONLY,
+    Vary: "Origin",
+    "Cache-Control": "no-store",
+  };
   const cors = {
     ...responseHeaders,
     "Access-Control-Allow-Origin": options.allowedOrigin,
