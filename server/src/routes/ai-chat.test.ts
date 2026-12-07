@@ -778,6 +778,52 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     expect(body.streamUrl).toBe("");
   });
 
+  test.each(["suspended", "running"])("交付行仍为 %s 时恢复已写入的确认，并拒绝重复写", async (deliveryStatus) => {
+    const { session: fenceSession, fence } = makeFenceSession();
+    const intent = { ...writeConfirmPayload.intent, sheetId: "sheet:s1", recordId: "p1:v1", proposals: [] };
+    const workflowRow = {
+      status: "suspended",
+      state: { suspendedPaths: { "execute-one": [0] }, context: {
+        "execute-one": { status: "suspended", suspendPayload: { ...writeConfirmPayload, intent }, suspendedAt: 1 },
+      } },
+    };
+    const session = {
+      close: async () => {},
+      beginTransaction: () => fenceSession.beginTransaction(),
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: deliveryStatus }]];
+        if (sql.includes("FROM workflow_run")) return [[workflowRow]];
+        if (sql.includes("RETURN fn::current_user() != NONE")) return [true];
+        return fenceSession.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const app = makeApp({ deliveries, service, sessionFactory: async () => session });
+    const post = (path: string, body: unknown) => app.request("/api/chat/runs/run-1/" + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const proposal = { suspendKey: "execute-one#0", intent, values: { field_1: false } };
+    expect((await post("proposal-write", proposal)).status).toBe(200);
+    expect(fence.status).toBe("consumed");
+
+    const recovered = await post("recover", {});
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({
+      runId: "run-1", streamToken: "", suspended: {
+        kind: "await-write-confirm", suspendKey: proposal.suspendKey, writeCommitted: true,
+      },
+    });
+    expect(fence.status).toBe("consumed");
+    expect(service.resumeCalls).toHaveLength(0);
+    const duplicate = await post("proposal-write", proposal);
+    expect(duplicate.status).toBe(409);
+    expect((await duplicate.json()).error.code).toBe("chat-write-fence-consumed");
+
+    expect((await post("resume", { suspendKey: proposal.suspendKey, decision: { kind: "write-confirmed" } })).status).toBe(200);
+    expect(service.resumeCalls).toHaveLength(1);
+    expect(fence.status).toBe("resumed");
+  });
+
   test("suspended 但持久态已被 resume 成 running 且 run 仍在执行窗：改签 streamToken 重挂 stream", async () => {
     const { session } = recoverSession({
       deliveryStatus: "suspended",

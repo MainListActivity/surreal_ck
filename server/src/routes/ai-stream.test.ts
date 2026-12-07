@@ -89,9 +89,38 @@ describe("attachStream", () => {
     const result = attachStream({ runId: "run-1", streamToken, registry, bus, sink: f.sink });
 
     expect(result.ok).toBe(true);
-    expect(f.events()).toEqual([{ kind: "error", runId: "run-1", code: "chat-failed", message: "storage failed", sequence: 1 }]);
+    expect(f.events()).toEqual([{ kind: "error", runId: "run-1", code: "chat-failed", message: "storage failed", sequence: 1, segmentId: expect.any(String) }]);
     expect(f.closed).toBeDefined();
   });
+});
+
+test("跨 origin 的旧执行段游标不会吞掉新段正文或终态", () => {
+  const runId = "segmented";
+  const original = createRunBus();
+  const registry = createRunRegistry();
+  const { streamToken } = registry.register({ runId, ownerSubject: "alice" });
+  for (const text of ["一", "二", "三"]) original.publish(runId, { kind: "chunk", runId, text });
+  const old = fakeSink();
+  attachStream({ runId, streamToken, registry, bus: original, sink: old.sink });
+  const cursor = old.events().at(-1)!;
+
+  const resumed = createRunBus();
+  resumed.segment(runId);
+  resumed.publish(runId, { kind: "chunk", runId, text: "续跑正文" });
+  resumed.publish(runId, { kind: "done", runId, message: {} as never, toolCalls: [] });
+  const next = fakeSink();
+  attachStream({ runId, streamToken, registry, bus: resumed, sink: next.sink,
+    afterSequence: cursor.sequence, afterSegment: cursor.segmentId });
+  expect(next.events().map(frame => frame.kind)).toEqual(["chunk", "done"]);
+  const current = next.events()[0]!.segmentId;
+  expect(current).toBeString();
+  expect(current).not.toBe(cursor.segmentId);
+  expect(next.closed?.code).toBe(1000);
+
+  const terminal = fakeSink();
+  attachStream({ runId, streamToken, registry, bus: resumed, sink: terminal.sink, afterSequence: 999, afterSegment: current });
+  expect(terminal.events().map(frame => frame.kind)).toEqual(["done"]);
+  expect(terminal.closed?.code).toBe(1000);
 });
 
 test("WS 重连从 after 游标继续，决策续跑后的序号保持递增", async () => {
@@ -103,9 +132,14 @@ test("WS 重连从 after 游标继续，决策续跑后的序号保持递增", a
   bus.segment(runId);
   bus.publish(runId, { kind: "chunk", runId, text: "已经收到" });
   bus.publish(runId, { kind: "chunk", runId, text: "待补取" });
+  const recorded = fakeSink();
+  const attached = attachStream({ runId, streamToken, registry, bus, sink: recorded.sink });
+  if (attached.ok) attached.detach();
+  const segmentId = recorded.events()[0]!.segmentId;
+  expect(segmentId).toBeString();
   const routes = createAiStreamRoutes({ registry, bus });
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: routes.fetch, websocket });
-  const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/chat/stream?runId=${runId}&streamToken=${streamToken}&after=2`);
+  const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/chat/stream?runId=${runId}&streamToken=${streamToken}&after=2&afterSegment=${segmentId}`);
   const frames: ChatStreamFrame[] = [];
   try {
     const code = await new Promise<number>((resolve, reject) => {
@@ -119,8 +153,8 @@ test("WS 重连从 after 游标继续，决策续跑后的序号保持递增", a
     });
     expect(code).toBe(1000);
     expect(frames).toEqual([
-      { kind: "chunk", runId, sequence: 3, text: "待补取" },
-      { kind: "done", runId, sequence: 4, message: {}, toolCalls: [] },
+      { kind: "chunk", runId, sequence: 3, segmentId, text: "待补取" },
+      { kind: "done", runId, sequence: 4, segmentId, message: {}, toolCalls: [] },
     ]);
   } finally {
     socket.close();

@@ -326,8 +326,11 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   async function recoverRun(session: Surreal, runId: string, user: AppBindings["Variables"]["user"]):
     Promise<{ runId: string; streamUrl: string; streamToken: string; result?: Extract<ChatStreamEvent, { kind: "done" }>; suspended?: WorkflowSuspendedEvent }> {
     let row = await deps.deliveries!.read(session, runId);
+    let suspendedWhileRunning = false;
     if (row.status === "running" && !deps.registry.get(runId)) {
       const workflow = await loadRunFenceState(session, runId);
+      // 进程可能在挂起快照落库后、更新交付状态之前退出。
+      suspendedWhileRunning = workflow?.status === "suspended";
       // 只有持久化的执行失败才可归还预留。success 快照仍可能在保存最终回复。
       if (["failed", "cancelled", "canceled"].includes(workflow?.status ?? "")) {
         await authorizeDelivery(session, [], platformVerifier(user));
@@ -347,23 +350,28 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       if (deps.allowance && db) await deps.allowance.finishByRun({ db, runId, outcome: "success" });
       return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "", result: payload.event };
     }
-    if (row.status === "running") return reattachRun(session, runId, user);
-    if (row.status === "suspended") {
+    if (row.status === "suspended" || suspendedWhileRunning) {
       const decision = await loadSuspendedRunDecision(session, runId);
       if (decision?.suspended) {
-        const { suspendKey } = decision.suspended;
+        let suspended = decision.suspended;
+        const { suspendKey } = suspended;
         const fence = suspendKey ? await loadSuspendFence(session, runId, suspendKey) : undefined;
-        if (fence?.status === "consumed") throw fenceRejected(CHAT_WRITE_FENCE_ERRORS.consumed);
+        if (fence?.status === "consumed") {
+          if (suspended.kind !== "await-write-confirm") throw fenceRejected(CHAT_WRITE_FENCE_ERRORS.consumed);
+          // 业务写已提交，但该决策仍可认领一次 write-confirmed 续跑。
+          suspended = { ...suspended, writeCommitted: true };
+        }
         if (fence?.status === "resumed" || (!fence && decision.resumeFence)) {
           return reattachRun(session, runId, user, { resumeFence: decision.resumeFence, suspendKey });
         }
         await authorizeDelivery(session, [], platformVerifier(user));
-        return { runId, streamUrl: "", streamToken: "", suspended: decision.suspended };
+        return { runId, streamUrl: "", streamToken: "", suspended };
       }
       if (decision?.status === "running" || decision?.resumeFence) {
         return reattachRun(session, runId, user, { resumeFence: decision.resumeFence });
       }
     }
+    if (row.status === "running") return reattachRun(session, runId, user);
     throw new HttpError(409, "chat-run-not-running", row.status === "suspended" ? "研究已暂停，请提交原决策继续" : "该运行已中断且未交付结果，请重新提交研究");
   }
 

@@ -22,6 +22,7 @@ function proposal(over: Partial<RowPatchProposal> = {}): RowPatchProposal {
 
 function cardHarness(input: {
   proposal?: ConfirmableRecordProposal;
+  initiallyCommitted?: boolean;
   write?: (values: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; message: string; stale?: boolean }>;
   resume?: (decision: { kind: "write-confirmed" | "write-rejected" }) => Promise<void>;
 } = {}) {
@@ -30,6 +31,7 @@ function cardHarness(input: {
   const states: RowPatchCardState[] = [];
   const card = createRowPatchCard({
     proposal: input.proposal ?? proposal(),
+    initiallyCommitted: input.initiallyCommitted,
     write: input.write ?? (async (values) => {
       writes.push(values);
       return { ok: true };
@@ -43,6 +45,19 @@ function cardHarness(input: {
 }
 
 describe("行分析提案卡状态机", () => {
+  test("恢复已提交的提案只继续回复，不重写或提交忽略", async () => {
+    const { card, writes, resumes } = cardHarness({ initiallyCommitted: true });
+    expect(card.snapshot().writeCommitted).toBe(true);
+    card.setAccepted(0, false);
+    expect(card.snapshot().fields[0]?.accepted).toBe(true);
+    await card.rejectAll();
+    expect(resumes).toEqual([]);
+    await card.confirm();
+    expect(writes).toEqual([]);
+    expect(resumes).toEqual([{ kind: "write-confirmed" }]);
+    expect(card.snapshot().status).toBe("done");
+  });
+
   test("新建记录提案在确认前零写入，确认后只提交接受的字段", async () => {
     const createProposal: RecordWriteProposal = {
       type: "record-write-proposal",

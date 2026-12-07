@@ -259,11 +259,11 @@
         const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.recoverFailed);
       },
-      async resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string) {
+      async resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal) {
         const res = await api.api.chat.runs[":runId"].resume.$post({
           param: { runId },
           json: { runId, decision, ...(suspendKey ? { suspendKey } : {}) },
-        });
+        }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.resumeFailed);
       },
       /**
@@ -289,7 +289,9 @@
         url: resolveStreamUrl(input.url),
         params: {
           streamToken: input.streamToken,
-          ...(input.afterSequence > 0 ? { after: String(input.afterSequence) } : {}),
+          ...(input.afterSegment && input.afterSequence > 0
+            ? { after: String(input.afterSequence), afterSegment: input.afterSegment }
+            : {}),
         },
         // 断链由恢复端点重新鉴权并换新 stream token，不重用旧许可回放。
         maxReconnects: 0,
@@ -706,14 +708,17 @@
                     finish={finishResearchFor(pending.messageId, pending.suspendKey)}
                   />
                 {:else if pending.proposal}
-                  <RowPatchCard
-                    proposal={pending.proposal}
-                    targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
-                    session={session}
-                    messageId={pending.messageId}
-                    suspendKey={pending.suspendKey}
-                    resume={(decision) => session.resumeWrite(pending.messageId, decision.kind, pending.suspendKey)}
-                  />
+                  {#key pending.writeCommitted}
+                    <RowPatchCard
+                      proposal={pending.proposal}
+                      targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
+                      session={session}
+                      messageId={pending.messageId}
+                      suspendKey={pending.suspendKey}
+                      initiallyCommitted={pending.writeCommitted}
+                      resume={(decision) => session.resumeWrite(pending.messageId, decision.kind, pending.suspendKey)}
+                    />
+                  {/key}
                 {:else if pending.dashboardDraft}
                   <DashboardDraftCard
                     intent={pending.dashboardDraft}

@@ -15,6 +15,7 @@ export type AttachStreamInput = {
   runId: string;
   streamToken: string;
   afterSequence?: number;
+  afterSegment?: string;
   registry: RunRegistry;
   bus: RunBus;
   sink: StreamSink;
@@ -33,7 +34,7 @@ export type AttachStreamResult =
  * workflow 本身在后台进程继续跑——关 WS 不影响它，客户端可重连再订阅。
  */
 export function attachStream(input: AttachStreamInput): AttachStreamResult {
-  const { runId, streamToken, afterSequence = 0, registry, bus, sink } = input;
+  const { runId, streamToken, afterSequence = 0, afterSegment, registry, bus, sink } = input;
 
   const record = registry.resolveStreamToken({ runId, streamToken });
   if (!record) {
@@ -50,10 +51,11 @@ export function attachStream(input: AttachStreamInput): AttachStreamResult {
     unsubscribe?.();
   }
 
-  unsubscribe = bus.subscribe(runId, (event, sequence) => {
-    if (closed || sequence <= afterSequence) return;
-    sink.send(JSON.stringify({ ...event, sequence }));
-    if (event.kind === "done" || event.kind === "error") {
+  unsubscribe = bus.subscribe(runId, (event, sequence, segmentId) => {
+    const terminal = event.kind === "done" || event.kind === "error";
+    if (closed || (!terminal && segmentId === afterSegment && sequence <= afterSequence)) return;
+    sink.send(JSON.stringify({ ...event, sequence, segmentId }));
+    if (terminal) {
       closed = true;
       detach();
       sink.close(1000, "stream-complete");
@@ -88,6 +90,7 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
       const streamToken = c.req.query("streamToken") ?? "";
       const after = Number(c.req.query("after"));
       const afterSequence = Number.isSafeInteger(after) && after > 0 ? after : 0;
+      const afterSegment = c.req.query("afterSegment");
       let disconnected = false;
       let attached: AttachStreamResult | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -105,7 +108,7 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
             send: (data) => ws.send(data),
             close: (code, reason) => { completed = true; ws.close(code, reason); },
           };
-          attached = attachStream({ runId, streamToken, afterSequence, registry: deps.registry, bus: deps.bus, sink });
+          attached = attachStream({ runId, streamToken, afterSequence, afterSegment, registry: deps.registry, bus: deps.bus, sink });
           if (!attached.ok) {
             // 鉴权失败：WS 已升级，只能用 close code 拒（1008 = policy violation）。
             ws.close(1008, attached.code);

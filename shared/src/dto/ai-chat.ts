@@ -445,6 +445,8 @@ const AwaitWriteConfirmEventSchema = z.object({
   runId: z.string(),
   suspendKey: SuspendKeySchema.optional(),
   intent: AiStructuredIntentSchema,
+  /** 恢复已提交的提案写入时，卡片只能继续原回复。 */
+  writeCommitted: z.literal(true).optional(),
 });
 
 export const ResearchAuthorizationSchema = z.object({
@@ -522,8 +524,8 @@ export type ChatStreamEvent =
   | { kind: "error"; runId: string; code: string; message?: string }
   | { kind: "ping"; runId: string };
 
-/** WS 回放游标。心跳和旧版服务端的帧没有序号。 */
-export type ChatStreamFrame = ChatStreamEvent & { sequence?: number };
+/** WS 回放序号只在同一执行段内比较。心跳和旧版帧可能不带游标。 */
+export type ChatStreamFrame = ChatStreamEvent & { sequence?: number; segmentId?: string };
 
 /** done / error 之后 RunBus 仍保留事件供迟到订阅重放的窗口。 */
 export const CHAT_STREAM_TERMINAL_RETENTION_MS = 60_000;

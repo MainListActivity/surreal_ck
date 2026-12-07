@@ -13,7 +13,7 @@
 
 import { CHAT_STREAM_TERMINAL_RETENTION_MS, type ChatStreamEvent } from "@surreal-ck/shared";
 
-export type RunBusListener = (event: ChatStreamEvent, sequence: number) => void;
+export type RunBusListener = (event: ChatStreamEvent, sequence: number, segmentId: string) => void;
 
 export type RunBus = {
   /** workflow 侧投递一条事件；缓存进该 runId 的回放缓冲，并广播给当前订阅者。 */
@@ -32,6 +32,7 @@ export type RunBus = {
 type RunChannel = {
   backlog: Array<{ event: ChatStreamEvent; sequence: number }>;
   sequence: number;
+  segmentId: string;
   listeners: Set<RunBusListener>;
   /** done / error 发布时刻；越过此刻 + 保留窗口后该 channel 可被清理。undefined = 仍在跑。 */
   terminalAt?: number;
@@ -52,7 +53,7 @@ export function createRunBus(now: () => number = Date.now): RunBus {
     }
     let ch = channels.get(runId);
     if (!ch) {
-      ch = { backlog: [], sequence: 0, listeners: new Set() };
+      ch = { backlog: [], sequence: 0, segmentId: crypto.randomUUID(), listeners: new Set() };
       channels.set(runId, ch);
     }
     return ch;
@@ -62,16 +63,18 @@ export function createRunBus(now: () => number = Date.now): RunBus {
     publish(runId, event) {
       const ch = channel(runId);
       const sequence = ++ch.sequence;
+      const { segmentId } = ch;
       ch.backlog.push({ event, sequence });
       if (isTerminal(event)) ch.terminalAt = now();
       for (const listener of ch.listeners) {
-        try { listener(event, sequence); } catch { ch.listeners.delete(listener); }
+        try { listener(event, sequence, segmentId); } catch { ch.listeners.delete(listener); }
       }
     },
 
     subscribe(runId, listener) {
       const ch = channel(runId);
-      for (const { event, sequence } of ch.backlog) listener(event, sequence);
+      const { segmentId } = ch;
+      for (const { event, sequence } of ch.backlog) listener(event, sequence, segmentId);
       ch.listeners.add(listener);
       return () => {
         ch.listeners.delete(listener);
@@ -82,6 +85,7 @@ export function createRunBus(now: () => number = Date.now): RunBus {
       const ch = channels.get(runId);
       if (ch) {
         ch.backlog = [];
+        ch.segmentId = crypto.randomUUID();
         ch.terminalAt = undefined;
       }
     },
