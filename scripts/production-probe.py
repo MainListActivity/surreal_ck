@@ -31,7 +31,7 @@ USER_AGENT = "sck-production-probe/1.0"
 DEFAULT_APP_BASE_URL = "https://l.maplayer.top"
 DEFAULT_MARKETING_BASE_URL = "https://www.maplayer.top"
 DEFAULT_SURREAL_WS_URL = "wss://data.maplayer.top/rpc"
-ALERT_SOURCE = "surreal-ck-actions-probe"
+ALERT_SOURCE = "surreal-ck-host"
 INCIDENT_KEY = "production-external-probe:public-surface"
 TEST_ALERT_KEY_PREFIX = "production-external-probe:alert-path-test"
 STATE_VERSION = 1
@@ -420,31 +420,25 @@ def send_company_ops_alert(alert: Mapping[str, Any], env: Mapping[str, str]) -> 
         raise ProbeError(f"公司 ops_alert SSH 发送失败：{reason}")
 
 
-def failed_details(results: list[CheckResult]) -> list[dict[str, Any]]:
-    return [
-        {"check": result.name, "error": truncate(result.error or "失败"), "latency_ms": result.latency_ms}
-        for result in results if not result.ok
-    ]
-
-
-def build_incident_alert(results: list[CheckResult], state: Mapping[str, Any], run_url: str, now: dt.datetime) -> dict[str, Any]:
+def build_incident_alert(results: list[CheckResult], state: Mapping[str, Any], now: dt.datetime) -> dict[str, Any]:
     return {
         "key": INCIDENT_KEY,
         "severity": "critical",
         "title": "生产公开面外部拨测连续失败",
+        # company schema 075/077 的 detail 白名单只保留少量无标识计数/状态；
+        # run URL、目标列表与逐检查错误会被公司侧脱敏器丢弃，因此这里不发送它们。
         "detail": {
-            "run_url": run_url,
-            "consecutive_failures": state["consecutiveFailures"],
-            "failed_checks": failed_details(results),
-            "first_failure_at": state.get("firstFailureAt"),
-            "targets": ["l.maplayer.top", "www.maplayer.top", "data.maplayer.top"],
+            "environment": "production",
+            "consecutiveFailures": int(state["consecutiveFailures"]),
+            "failures": sum(1 for result in results if not result.ok),
+            "threshold": 2,
         },
         "source": ALERT_SOURCE,
         "occurred_at": iso_now(now),
     }
 
 
-def build_recovery_alert(state: Mapping[str, Any], run_url: str, now: dt.datetime) -> dict[str, Any]:
+def build_recovery_alert(state: Mapping[str, Any], now: dt.datetime) -> dict[str, Any]:
     started = str(state.get("incidentStartedAt") or "unknown")
     compact = re.sub(r"[^0-9A-Za-z]+", "", started)[:32] or "unknown"
     return {
@@ -452,26 +446,27 @@ def build_recovery_alert(state: Mapping[str, Any], run_url: str, now: dt.datetim
         "severity": "info",
         "title": "生产公开面外部拨测已恢复",
         "detail": {
-            "run_url": run_url,
-            "incident_started_at": state.get("incidentStartedAt"),
-            "recovered_at": iso_now(now),
+            "environment": "production",
+            "consecutiveFailures": 0,
+            "failures": 0,
+            "threshold": 2,
         },
         "source": ALERT_SOURCE,
         "occurred_at": iso_now(now),
     }
 
 
-def build_test_alert(results: list[CheckResult], run_id: str, run_url: str, now: dt.datetime) -> dict[str, Any]:
+def build_test_alert(results: list[CheckResult], run_id: str, now: dt.datetime) -> dict[str, Any]:
     suffix = run_id if RUN_ID_PATTERN.fullmatch(run_id) else "manual"
     return {
         "key": f"{TEST_ALERT_KEY_PREFIX}:{suffix}",
         "severity": "critical",
         "title": "[演练] 生产外部拨测告警链路验证",
         "detail": {
-            "run_url": run_url,
-            "exercise": True,
-            "production_impact": False,
-            "failed_checks": failed_details(results),
+            "environment": "production",
+            "consecutiveFailures": sum(1 for result in results if not result.ok),
+            "failures": sum(1 for result in results if not result.ok),
+            "threshold": 2,
         },
         "source": ALERT_SOURCE,
         "occurred_at": iso_now(now),
@@ -505,12 +500,6 @@ def deploy_production_active(repo: str, token: str) -> bool | None:
         return None
 
 
-def run_url(repo: str, run_id: str) -> str:
-    if repo and RUN_ID_PATTERN.fullmatch(run_id):
-        return f"https://github.com/{repo}/actions/runs/{run_id}"
-    return ""
-
-
 def print_summary(results: list[CheckResult]) -> None:
     for result in results:
         status = "ok" if result.ok else "FAIL"
@@ -535,7 +524,6 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
     now = now or utcnow()
     repo = env.get("GITHUB_REPOSITORY", "")
     run_id = env.get("GITHUB_RUN_ID", "")
-    current_run_url = run_url(repo, run_id)
 
     if args.validate_alert_path:
         targets = ProbeTargets(app_base_url="https://probe-invalid.maplayer.invalid")
@@ -545,7 +533,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
             print("[probe] 演练模式 --no-alert，未发送")
             return 0
         try:
-            send_company_ops_alert(build_test_alert(results, run_id, current_run_url, now), env)
+            send_company_ops_alert(build_test_alert(results, run_id, now), env)
         except ProbeError as error:
             print(f"[probe] {truncate(str(error))}", file=sys.stderr)
             return 2
@@ -573,7 +561,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
                 print("[probe] 已恢复；--no-alert，未发送恢复通知")
             else:
                 try:
-                    send_company_ops_alert(build_recovery_alert(state, current_run_url, now), env)
+                    send_company_ops_alert(build_recovery_alert(state, now), env)
                 except ProbeError as error:
                     print(f"[probe] {truncate(str(error))}", file=sys.stderr)
                     exit_code = 2
@@ -592,7 +580,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
                 print("[probe] 达到告警阈值；--no-alert，未发送 incident")
             else:
                 try:
-                    send_company_ops_alert(build_incident_alert(results, state, current_run_url, now), env)
+                    send_company_ops_alert(build_incident_alert(results, state, now), env)
                 except ProbeError as error:
                     print(f"[probe] {truncate(str(error))}", file=sys.stderr)
                     exit_code = 2

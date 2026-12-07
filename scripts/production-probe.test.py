@@ -104,8 +104,8 @@ class MainTransitionTests(unittest.TestCase):
             alert = send.call_args.args[0]
             self.assertEqual(alert["key"], probe.INCIDENT_KEY)
             self.assertEqual(alert["severity"], "critical")
-            self.assertEqual(alert["source"], "surreal-ck-actions-probe")
-            self.assertEqual(alert["detail"]["failed_checks"][0]["check"], "app-health")
+            self.assertEqual(alert["source"], "surreal-ck-host")
+            self.assertEqual(alert["detail"], {"environment": "production", "consecutiveFailures": 2, "failures": 1, "threshold": 2})
             self.assertTrue(state["incidentOpen"])
             self.assertEqual(state["consecutiveFailures"], 2)
 
@@ -162,12 +162,32 @@ class MainTransitionTests(unittest.TestCase):
         alert = probe.build_incident_alert(
             [result("app-health", False, "HTTP 500")],
             {"consecutiveFailures": 2, "firstFailureAt": "2026-12-07T00:00:00Z"},
-            "https://github.com/MainListActivity/surreal_ck/actions/runs/1",
             NOW,
         )
         encoded = json.dumps(alert, ensure_ascii=False)
         self.assertNotIn("OPS_ALERT_COMPANY_KEY", encoded)
         self.assertNotIn("secret", encoded.lower())
+
+
+    def test_alert_source_and_detail_match_company_ops_alert_whitelist(self):
+        incident = probe.build_incident_alert(
+            [result("app-health", False, "HTTP 500")],
+            {"consecutiveFailures": 2},
+            NOW,
+        )
+        drill = probe.build_test_alert(
+            [result("app-health", False, "DNS"), result("runtime-version")],
+            "123",
+            NOW,
+        )
+        self.assertEqual(incident["source"], "surreal-ck-host")
+        self.assertEqual(drill["source"], "surreal-ck-host")
+        for alert in (incident, drill):
+            self.assertIn(alert["severity"], {"critical", "warning", "info"})
+            self.assertLessEqual(len(alert["title"]), 200)
+            self.assertLessEqual(len(alert["key"]), 200)
+            self.assertTrue(set(alert["detail"]).issubset({"environment", "consecutiveFailures", "failures", "threshold"}))
+        self.assertEqual(drill["detail"]["failures"], 1)
 
 
 class DeploymentStatusTests(unittest.TestCase):
