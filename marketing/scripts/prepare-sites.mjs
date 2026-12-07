@@ -37,6 +37,6 @@ execFileSync(
 
 await writeFile(
   new URL("_routes.json", client),
-  `${JSON.stringify({ version: 1, include: ["/*"], exclude: ["/_astro/*", "/favicon.svg", "/og.png"] }, null, 2)}\n`,
+  `${JSON.stringify({ version: 1, include: ["/*"], exclude: ["/_astro/*", "/fonts/*", "/favicon.svg", "/og.png"] }, null, 2)}\n`,
   "utf8",
 );
