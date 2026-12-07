@@ -835,7 +835,9 @@ describe("POST /api/chat/runs/:runId/recover", () => {
       },
     } as unknown as Surreal;
     const service = stubService();
-    const app = makeApp({ deliveries, service, sessionFactory: async () => session });
+    const registry = createRunRegistry();
+    registry.register({ runId: "run-1", ownerSubject: testUser.subject });
+    const app = makeApp({ deliveries, service, registry, sessionFactory: async () => session });
     const post = (path: string, body: unknown) => app.request("/api/chat/runs/run-1/" + path, {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
@@ -881,7 +883,8 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.ownerSubject).toBe(testUser.subject);
   });
 
-  test("续跑已受理但快照还没刷新时，断线恢复不再返回已消费的确认卡", async () => {
+  test("跨节点续跑已受理后，旧 origin 不重挂旧执行段或返回旧卡", async () => {
+    let deliveryStatus = "suspended";
     const { session: fenceSession, fence } = makeFenceSession();
     const workflowRow = {
       status: "suspended",
@@ -897,7 +900,7 @@ describe("POST /api/chat/runs/:runId/recover", () => {
       close: async () => {},
       async query(sql: string, params?: Record<string, unknown>) {
         if (sql.includes("UPDATE workflow_run SET resume_fence")) workflowRow.active_resume_fence = String(params?.fence);
-        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: "suspended" }]];
+        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: deliveryStatus }]];
         if (sql.includes("FROM workflow_run")) return [[workflowRow]];
         if (sql.includes("RETURN fn::current_user() != NONE")) return [true];
         return fenceSession.query(sql, params);
@@ -927,9 +930,15 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     const staleRegistry = createRunRegistry();
     staleRegistry.register({ runId: "run-1", ownerSubject: testUser.subject, resume: { fence: "old-fence", suspendKey: "execute-one#0" } });
     const bridge = makeApp({ deliveries, registry: staleRegistry, service, sessionFactory: async () => session });
-    const unavailable = await bridge.request("/api/chat/runs/run-1/recover", { method: "POST" });
-    expect(unavailable.status).toBe(503);
-    expect((await unavailable.json()).error.code).toBe("chat-stream-temporarily-unavailable");
+    const recoverFromBridge = () => bridge.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    for (deliveryStatus of ["suspended", "running"]) {
+      const unavailable = await recoverFromBridge();
+      expect(unavailable.status).toBe(503);
+      expect((await unavailable.json()).error.code).toBe("chat-stream-temporarily-unavailable");
+    }
+    workflowRow.status = "running";
+    expect((await recoverFromBridge()).status).toBe(503);
+    expect((await app.request("/api/chat/runs/run-1/recover", { method: "POST" })).status).toBe(200);
     expect(service.resumeCalls).toHaveLength(1);
   });
 
