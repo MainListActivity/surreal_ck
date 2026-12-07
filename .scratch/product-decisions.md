@@ -69,3 +69,88 @@
 
 | D25 | Paddle 目录税类：私有云许可 `standard`，托管版与 AI 额度 `saas`；年度支持、咨询工时包应为 `professional-services`、上线包应为 `implementation-services`，但 12-04 sandbox 返回 product_tax_category_not_approved，**获批前暂用 `standard`**；CNY 价格含税（`tax_mode=internal`），USD/EUR 不含税；数量上限沿用 Paddle 默认 1–100 | 咨询工时是预付专业服务；非 standard 税类需 Paddle 账户启用，sandbox 同步失败时再申请 | 正式环境若某税类未获批，改用 `standard` 并记录 |
 | D26 | 批准 ADR `observer-aggregate-portal`（债委会/法院只读聚合入口，Hono 第二个窄例外）。依据：只发固定口径的预生成快照、无明细/名称/单笔金额、少于 3 人分组合并或隐藏并做跨快照差分防推断、逐人签发可过期作废、访问码+限速+审计。先实现 09（C1–C5），异议字段在 06 截止规则经律师确认前保持空值（不渲染为零） | 2026-12-05 Claude（产品负责人授权） |
+
+## D27 · QA 测试账号临时试用资格（2026-12-06）
+
+- 为沙箱付费账单验收，给 ck-test-kit 账号的个人计费账户 `billing_account:3pntp8yghv66lvz3uk4f` 写入 `pro_trial_eligibility`（enabled=true，approved_by 产品负责人）。验收后改 enabled=false。
+- 验收中确认的现状：新用户既不能空建工作区（需商业来源），也没有默认试用资格（仅运营显式授予），直接在营销站付款只会进入「待认领」由真人运营处理。正式切换前，新客户自助开通路径完全依赖人工；营销站直接付款后的指引与待认领告警已派 codex（fix/direct-purchase-claim-guidance）。是否给新用户默认试用资格属于定价/开通策略，待老板在正式切换清单中决定。
+
+## D28 · 工作簿绑定配额防护（2026-12-06）
+
+- 存量「绑定非配额表的工作簿」默认保留并标记 grandfathered（先跑只读盘点确认数量）；新建/换绑走新规则（迁移 089 守卫 + 服务端校验 + 前端限制）。
+- 已知风险：工作区管理员是数据库 Owner，可故意删除守卫事件后绑定，绕过自己套餐的表上限。暂不改 fork；后续若调整原生配额策略为限制全部用户表（不只 ent_ 前缀），一并在引擎层处理。
+- 12-06 11:25 UTC 只读盘点（48 个 active 工作区，仅计数）：仅 2 个工作区存在非 ent_ 绑定，各为固定债权表 creditor_roster/enterprise_ledger 2 张（系统流程），无其他非配额绑定；A（保留并标记）确认，无需处置。
+
+## D29 · 会议表决额口径（2026-12-06）
+
+- 表决额按经核定的无财产担保债权总额计：本金 + 受理前利息 + 违约金/其他确认项（受理后停止计息），不只本金。生产复验发现只取了本金，派 Anita 修正。
+
+## D30 · 试用交付遇空内容合集不阻塞（2026-12-06）
+
+- 快照合集当前无任何已发布绑定条目时视为空合集，试用交付继续（记日志）；合集有条目但无一可通过许可规划时仍失败（trial-content-license-not-ready）。背景：生产内容模板引用的 lca06_readonly 等 QA 合集无内容，导致 qa-billing-1206 交付持续 503。
+- D29 补充：未放弃优先受偿的有担保债权人仅对和解协议、破产财产分配方案（第 61 条第 1 款第 7、10 项）无表决权（第 59 条第 3 款）；其他事项计入第 64 条人数基数、不计入无担保金额基数。表决事项增加类型，默认「其他」。待律师确认清单同步追加。
+
+## D31 · QA 夹具许可续期（2026-12-06）
+
+- Pro 试用 QA 套餐 pro_trial_qa 的唯一合集 lca06_open，其来源 lca06-f7668435.example.invalid 许可 rev5 已于 2026-10-31 到期，导致 qa-billing-1206 交付 trial-content-license-not-ready。
+- 负责人用平台内容 publisher 会话（与 POST /api/content/sources 相同的 store.registerSource 路径，未用 root 写内容）登记 rev6：2026-12-06 至 2027-12-31，动作不变，actor=product-owner-claude-2026-12-06。
+- 缺口：bot 的 QA 账号都不是平台运营身份；后续 QA 需要内容运营动作时仍由负责人代办。
+
+## D32 · Web 客户端下发 email_verified（2026-12-06）
+
+- 生产 Web OIDC 客户端（ma_hono ck 租户 b10df483…，内部 id 1b184f36…）的访问令牌只配了 ns/db/ac/email，缺 email_verified；Paddle 托管结账（paddle-checkout.ts）要求 raw.email_verified === true，导致所有用户应用内升级结账 403（ADR paddle-hosted-workspace-quota 要求部署核对此 claim，未落实）。
+- 已在 ma_hono D1 client_access_token_claims 增加 email_verified=user_field:email_verified。需在部署 runbook/上线检查中固化。
+
+## D33 · 托管付费订阅自动绑定商用产品套餐（2026-12-06）
+
+- 问题：Paddle 自助开通/续费只写资源 plan_revision（Team/Business 均 max_v4），不写 product_plan_revision；付费客户只拿到配额，AI 额度与内容权益为空，设置页仍显示试用倒计时。
+- 决定（按现行定价页承诺执行，不改价）：
+  1. 发布 hosted_team、hosted_business 两个商用产品套餐修订，资源模板引用 max_v4；AI：Team 200、Business 600 credits/席/月（席位池化，每月发放，年付不结转）；转录 Team 5、Business 15 小时/席/月（同口径）。
+  2. 功能：Business 额外含外部协作者门户、名册核验会议与表决、会议证据记录——仅对已有权益开关的功能做门控，不得收回现有用户已在用的功能（如需门控现有功能，先盘点再报我）。
+  3. 内容：定价页未承诺内容库，商用套餐暂不含内容合集（生产也无正式内容）；CNY Business 目录描述的破产模板指工作区模板包，不是内容库。
+  4. 服务端按环境维护 Paddle price ID → 已发布修订映射；首次认领自动绑定，续费保留原修订，确认换档才重新绑定；映射缺失告警并进复核队列，不静默交付。
+  5. 试用倒计时只在真实试用期内显示。
+- 待老板：定价页写了「Team includes a 14-day free trial with no card required」，但当前试用资格只能由运营显式授予（D27），二者不一致。
+
+## D34 · 应用内订阅管理走 Paddle 客户门户（2026-12-06）
+
+- 应用账单页增加「管理订阅」入口，跳转 Paddle 托管客户门户（服务端按工作区所属 customer 生成 portal session，不自建升降级表单）；换席位/换档/支付方式/取消在 Paddle 完成，经签名 webhook 同步，换档由 #502 的有效换档重绑处理。
+- 仅工作区所有者/计费管理员可见；不改价格。
+- D33 执行（2026-12-06 17:45 UTC）：#502 上线；_system 写入 sandbox 价格映射 6 条（team_usd_annual/monthly、team_cny_annual_once → hosted_team_v1；business_* → hosted_business_v1）；回填唯一存量 qa-billing-1206 → hosted_team_v1，快照 rev3 base_source_kind=subscription。正式环境上线前需另配 production 价格映射。
+
+## D35 · 会议「出席」口径统一（2026-12-06）
+
+- 计票卡与存档统一：出席 = 表决截止前有加入（joined）记录，或在该表决中实际投票；仅持有有效票、未加入也未投票不算出席。用于第 64 条人数基数。
+- D34 补充：Paddle 客户门户只支持支付方式与取消；换席位/换档暂由支持人员在 Paddle 处理（webhook 回流 + #502 重绑已覆盖），不做应用内变更表单。付费量上来后再做应用内换席位（调 Paddle subscription update，按比例计费）。
+
+## D36 · 「和解协议」英文译法统一为 Conciliation agreement（2026-12-06）
+
+- 决定：界面、文档与模板中「和解」程序统一译 conciliation，「和解协议」译 conciliation agreement；不用 Bankruptcy settlement（易与重整/破产清偿混淆）。
+- 依据：企业破产法第九章「和解」（第 95–106 条，第 97 条为和解协议表决）；D29 已按第 59 条第 3 款引用 conciliation agreement，现有代码多数已用此译法。
+- 执行：Anita 英文走查（生产 d103ab0）发现两种译法并存，并入 codex 英文化第 5 阶段统一。律师如对外文书另有要求，以律师意见为准再修订。
+- D27 补充（2026-12-07 02:03Z）：为新用户试用全流程回归，给测试账号 trial-reg-1207 的个人计费账户 `billing_account:4dq6ookozurz059zoge6` 开 `pro_trial_eligibility`（enabled=true）；回归完成后改 false。新用户默认资格仍待老板决定。
+
+## D37 · 7 日试用改用可装模板的容量（2026-12-07）
+
+- 现状（Emmy 生产回归发现）：`pro_trial_configuration:current` 指向 10-02 的 QA fixture `pro_trial_revision:lca10_qa_r1`，其产品修订的资源模板是 `trial_v1`（1 表 / 3 字段 / 2 记录），任何内置模板（含空台账，需 2/11/12）都装不下，试用工作区基本不可用。
+- 决定：新增非 fixture 的试用产品修订，资源模板用 `trial_v3`（8 表 / 每表 14 字段 / 每表 100 记录，与 max_v3 同形），并要求所有内置模板在试用容量内可装（测试断言）；AI、功能、内容模板沿用当前试用修订，不改额度。试用时长仍 7 天（schema 断言），资格仍由运营显式授予（D27 未变），14 天 Team 试用文案仍待老板定。已开通的试用保持原修订不迁移。
+- 执行：迁移（Emmy 实现）创建新修订并把 `pro_trial_configuration:current` 指向它；合入部署后用 trial-reg-1207 复测「从模板创建」。
+- D27 补充（2026-12-07）：D37 复测另开 trial-reg-1207b 的个人计费账户 `billing_account:faz2fwm461zc6p233nn9` 试用资格（enabled=true）；与 1207 一并在复测后停用。
+
+## D38 · 法律内容权益维持 D33（2026-12-07）
+
+- Anita 审计（main@427d64f）：content_template 空 collections = 无授权；生产 platform_content 共 1,828 条内容，仅 18 条绑定到集合且全为 QA 集合（qa_lca11_gap 等），法规库/法院案例等真实来源条目均未入任何集合。试用（068 沿用 QA 模板）只能检索两条合成条目，付费 hosted_v1 无平台法律检索。
+- 决定：维持 D33——商用与试用套餐暂不承诺内容库，不在本轮补授权。把真实来源整理成正式集合并纳入套餐属于定价/产品定位，列入老板正式切换清单。
+
+## D39 · 预热工作区池 ADR 记为 Proposed，暂缓实施（2026-12-07）
+
+- #518 后生产试用开通 57 秒（界面 60 秒，#516 有进度与自动等待）；批次日志显示每条 DDL 15–55ms，分批已到头。Anita 的 ADR（#523）给出 <10 秒的预热池方案，但需新增池清单、fencing、一次性首管理员 bootstrap 凭据、发布代际协调等，复杂度与风险高。
+- 决定：ADR 以 Proposed（暂缓）合入留档，不实施。当前试用仅运营显式授予、量极小，60 秒带进度可接受。触发重评：老板批准新用户自助试用（D27 待定），或试用开通量/放弃率证明等待成为瓶颈。
+
+## D40 · 托管订阅生命周期期望（2026-12-07）
+
+依据 Anita 审计（main@cf5ebd01，hosted-subscription-lifecycle.md）确认期望列：
+1. **past_due 宽限 72 小时**：宽限内保留原产品修订与当期剩余 AI、转录额度（转录仍执行托管上限，不回落旧路径）；宽限跨月不发新月额度。宽限结束仍未付 → 按失效处理。
+2. **失效后**：曾有托管订阅、现已失效（期末取消到期、宽限结束、立即取消）的工作区——AI 与转录停用（转录执行上限 0，不回落旧的不限路径），资源配额按 D28/现有降级规则处理，数据保留只读可导出；从未使用托管套餐的工作区维持现状。
+3. **换档**：升档立即生效，当期额度 = 新档额度，已用量照计（不按天折算）；降档立即按新档上限收紧，已用超出部分不追扣但当期不能再用；跨账期按新档发放。换档仍只经 Paddle（D34），应用不提供表单。
+4. **退款/拒付**：全额退款按立即取消处理（进入失效）；拒付（chargeback/dispute）立即停用付费权益并发 ops_alert 给公司系统；部分退款不改权益，只记账并发 ops_alert 供运营核查。
