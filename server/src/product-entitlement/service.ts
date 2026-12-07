@@ -257,7 +257,7 @@ export class ProductEntitlementService {
     const planCycle = planCycleDirective(
       workspace.dbName,
       draft,
-      subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity } : null,
+      subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity, pastDue: subscription.subscriptionStatus === "past_due" } : null,
       subscription ? { ...(subscription.hostedChange ?? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom }), trialConversion: subscription.trialConversion } : null,
       this.now(),
     );
@@ -541,7 +541,7 @@ export class ProductEntitlementService {
         const planCycle = planCycleDirective(
           runtime.dbName,
           draft,
-          subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity } : null,
+          subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity, pastDue: subscription.subscriptionStatus === "past_due" } : null,
           subscription ? { ...(subscription.hostedChange ?? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom }), trialConversion: subscription.trialConversion } : null,
           this.now(),
         );

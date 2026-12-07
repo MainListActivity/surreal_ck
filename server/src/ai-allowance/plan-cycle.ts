@@ -91,6 +91,7 @@ type DraftFacts = Pick<
 
 /** 订阅级付费周期身份（来自 SubscriptionFact，见 store.activeItem）。 */
 export type CycleIdentity = Readonly<{
+  pastDue?: boolean;
   cycleFrom: string | null;
   cycleUntil: string | null;
   seatQuantity?: number;
@@ -129,6 +130,7 @@ export function planCycleDirective(
   let allowance = feature.limit;
   const hostedMonthly = isHostedProductPlan(draft.productPlanKey);
   if (hostedMonthly) {
+    if (cycle?.pastDue) return null;
     const seats = cycle?.seatQuantity;
     if (!seats || !Number.isSafeInteger(seats) || seats < 1) return null;
     const window = hostedMonthlyWindow(periodFrom, periodUntil, now);
@@ -366,6 +368,32 @@ export async function syncPlanCycleAllowance(input: {
         throw error;
       }
     }
+  }
+
+  if (directive.hostedMonthly) {
+    await input.session.query(`
+      BEGIN;
+      LET $old = SELECT total, available FROM ONLY $bucket;
+      LET $spent = SELECT VALUE settled + reserved FROM ai_allowance_bucket
+        WHERE kind = "plan_cycle" AND period_key = $period;
+      LET $available = math::max([0, $target - (math::sum($spent) ?? 0)]);
+      UPDATE ai_allowance_bucket SET terminated_at = time::now()
+        WHERE kind = "plan_cycle" AND period_key = $period AND id != $bucket AND terminated_at = NONE;
+      IF $old.total != $target OR $old.available != $available {
+        UPDATE $bucket SET total = $target, available = $available;
+        IF $old.total != $target {
+          CREATE ai_ledger_entry CONTENT {
+            kind: IF $target > $old.total { "grant" } ELSE { "writeoff" },
+            bucket: $bucket, amount: math::abs($target - $old.total),
+            note: $note, resulting_available: $available
+          };
+        };
+      };
+      COMMIT;
+    `, baseBindings);
+    return baseBefore === null
+      ? { kind: "created", delta: directive.cycleAllowance, bucketId: baseBucket.toString(), trialTerminated, ruleVersion: AI_PLAN_CYCLE_RULE_VERSION }
+      : { kind: "none", delta: 0, bucketId: baseBucket.toString(), trialTerminated, ruleVersion: AI_PLAN_CYCLE_RULE_VERSION };
   }
 
   const supplement = await syncUpgradeSupplement(input);

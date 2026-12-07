@@ -405,7 +405,7 @@ export function createMeetingSfuRoutes({
             if (quota) {
               const allowed = await quota.take((bytes.byteLength - 1) / 2).catch((error: unknown) => {
                 warnQuotaFailure(lease.actor.workspace, error);
-                return true;
+                return false;
               });
               if (closed) return;
               if (!allowed) return socket.close(4409, "meeting-transcript-quota");

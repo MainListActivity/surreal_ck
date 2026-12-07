@@ -162,6 +162,17 @@ export function parsePaddleEvent(input: unknown): PaddleEvent | null {
 
 export type PaddleReview = { purchaseId: string; reason: PaddleLiveReviewReason; eventId: string };
 
+const hostedAdjustmentSchema = z.object({
+  id: z.string().startsWith("adj_"),
+  transaction_id: z.string().startsWith("txn_"),
+  customer_id: z.string().startsWith("ctm_"),
+  status: z.literal("approved"),
+  action: z.enum(["refund", "chargeback"]),
+  type: z.enum(["full", "partial"]).optional(),
+}).refine((data) => data.action === "chargeback" || data.type !== undefined);
+
+type HostedAdjustment = z.infer<typeof hostedAdjustmentSchema>;
+
 type PendingClaimPayment = {
   environment: PaddleEnvironment;
   subscriptionId?: string;
@@ -226,10 +237,12 @@ export function createPaddleEventStore(
   getDb: () => Promise<Pick<SurrealSession, "query">> = () => getRootDatabaseSession("_system"),
   {
     liveAutoProvision = env.PADDLE_LIVE_AUTO_PROVISION, alert = sendOpsAlert, alertPendingClaim = sendCompanyOpsAlert,
+    alertAdjustment = sendCompanyOpsAlert,
   }: {
     liveAutoProvision?: ServerEnv["PADDLE_LIVE_AUTO_PROVISION"];
     alert?: typeof sendOpsAlert;
     alertPendingClaim?: typeof sendCompanyOpsAlert;
+    alertAdjustment?: typeof sendCompanyOpsAlert;
   } = {},
 ) {
   return async (environment: PaddleEnvironment, paddleEvent: PaddleEvent, signal?: AbortSignal) => {
@@ -248,6 +261,8 @@ export function createPaddleEventStore(
     const planCode = (state?.kind === "transaction" && parseDeliveryPurchase(event.data)?.plan)
       || data?.custom_data?.plan_code;
     const hostedEnvironment = paddleHostedEnvironment(environment, liveAutoProvision);
+    const adjustment = hostedEnvironment && (event.event_type === "adjustment.created" || event.event_type === "adjustment.updated")
+      ? hostedAdjustmentSchema.safeParse(event.data).data : undefined;
     const live = hostedEnvironment === "production";
     const projectsSubscription = hostedEnvironment !== undefined && state?.kind === "subscription";
     const tokenId = paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
@@ -303,9 +318,12 @@ export function createPaddleEventStore(
 
     const db = await getDb();
     // 唯一键冲突时 INSERT IGNORE 返回空数组。事件与快照在同一事务中提交。
-    const results = await db.query<(PaddleReview | undefined)[]>(`
+    const results = await db.query<({ review?: PaddleReview; adjustments?: HostedAdjustment[] } | undefined)[]>(`
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
+      LET $previousPayment = IF $hostedPayment {
+        SELECT customer_id, subscription_id, latest_event_id FROM ONLY $stateId;
+      };
       LET $review = IF $inserted != [] {
         LET $review = IF $stateId != NONE {
           LET $inherited = IF $inheritsCountry {
@@ -325,7 +343,13 @@ export function createPaddleEventStore(
               UPDATE $stateId SET live_initial_payment = $liveCheckout RETURN NONE;
             };
             IF $advanced != [] OR $linked {
-              fn::project_paddle_webhook_quota($stateId, $planRevision, $tokenId, NONE);
+              LET $source = type::record("quota_subscription", ["paddle", $environment, $snapshot.subscription_id]);
+              LET $paidWindow = SELECT current_period_start, current_period_end FROM ONLY $source;
+              LET $review = fn::project_paddle_webhook_quota($stateId, $planRevision, $tokenId, NONE);
+              IF $source.status = "past_due" AND $paidWindow.current_period_start != NONE {
+                UPDATE $source MERGE $paidWindow RETURN NONE;
+              };
+              $review;
             };
           } ELSE IF $transaction {
             UPSERT $stateId MERGE object::extend($snapshot, $billing) WHERE occurred_at < $event.occurred_at RETURN NONE;
@@ -381,11 +405,69 @@ export function createPaddleEventStore(
         };
         $review;
       };
-      RETURN $review;
+      LET $adjustments = IF $inserted = [] { [] } ELSE IF $adjustment != NONE {
+        LET $previous = SELECT VALUE id FROM ONLY billing_event
+          WHERE environment = $environment AND event_id != $event.event_id
+            AND event_type INSIDE ["adjustment.created", "adjustment.updated"]
+            AND data.id = $adjustment.id AND data.transaction_id = $adjustment.transaction_id
+            AND data.customer_id = $adjustment.customer_id AND data.action = $adjustment.action
+            AND data.status = "approved" AND (data.type = $adjustment.type OR $adjustment.action = "chargeback") LIMIT 1;
+        IF $previous = NONE { [$adjustment] } ELSE { [] };
+      } ELSE IF $hostedPayment AND $stateId.customer_id != NONE AND (
+        $previousPayment.customer_id != $stateId.customer_id
+        OR $previousPayment.subscription_id != $stateId.subscription_id
+        OR ($stateId.subscription_id = NONE AND $previousPayment.latest_event_id = NONE AND $stateId.latest_event_id != NONE)
+      ) {
+        array::distinct(SELECT VALUE {
+          id: data.id, transaction_id: data.transaction_id, customer_id: data.customer_id, action: data.action,
+          status: data.status, type: IF data.action = "refund" { data.type } ELSE { NONE }
+        } FROM billing_event
+          WHERE environment = $environment AND data.transaction_id = $stateId.transaction_id
+            AND data.customer_id = $stateId.customer_id AND data.status = "approved"
+            AND event_type INSIDE ["adjustment.created", "adjustment.updated"]
+            AND ((data.action = "refund" AND data.type INSIDE ["full", "partial"]) OR data.action = "chargeback")
+            AND type::is_string(data.id) AND string::starts_with(data.id, "adj_"));
+      } ELSE { [] };
+      LET $payment = IF $adjustments != [] {
+        SELECT * FROM ONLY type::record("billing_transaction", [$environment, $adjustments[0].transaction_id]);
+      };
+      LET $providerId = $payment.subscription_id ?? $payment.transaction_id;
+      LET $adjustmentSource = IF $providerId != NONE AND $payment.customer_id = $adjustments[0].customer_id {
+        LET $source = type::record("quota_subscription", ["paddle", $environment, $providerId]);
+        IF $source.provider_customer_id = $payment.customer_id { $source };
+      };
+      IF $adjustmentSource != NONE {
+        LET $source = $adjustmentSource;
+        FOR $applied IN $adjustments {
+          IF $applied.action = "chargeback" OR $applied.type = "full" {
+            LET $adjustmentEvent = IF $adjustment != NONE { $event } ELSE {
+              SELECT event_id, occurred_at FROM ONLY billing_event
+                WHERE environment = $environment AND data.id = $applied.id AND data.transaction_id = $applied.transaction_id
+                  AND data.customer_id = $applied.customer_id AND data.action = $applied.action AND data.status = "approved"
+                  AND event_type INSIDE ["adjustment.created", "adjustment.updated"]
+                  AND ($applied.action = "chargeback" OR data.type = $applied.type)
+                ORDER BY occurred_at ASC, event_id ASC LIMIT 1;
+            };
+            LET $item = SELECT * FROM ONLY quota_subscription_item WHERE subscription = $source AND active_workspace != NONE LIMIT 1;
+            UPDATE $source SET status = "canceled", revision += 1, grace_until = NONE,
+              canceled_at = $adjustmentEvent.occurred_at, correlation_id = $adjustmentEvent.event_id, causation_id = $adjustmentEvent.event_id
+              WHERE status != "canceled" RETURN NONE;
+            IF $item != NONE {
+              LET $cutoff = IF $adjustmentEvent.occurred_at > $item.effective_from { $adjustmentEvent.occurred_at } ELSE { $item.effective_from + 1ns };
+              UPDATE $item.id SET status = "ended", revision += 1,
+                effective_until = IF effective_until = NONE OR effective_until > $cutoff { $cutoff } ELSE { effective_until },
+                ended_reason = $applied.action, correlation_id = $adjustmentEvent.event_id, causation_id = $adjustmentEvent.event_id RETURN NONE;
+              UPDATE $item.workspace SET paddle_quota_refresh_event = $adjustmentEvent.event_id RETURN NONE;
+            };
+          };
+        };
+      };
+      RETURN { review: $review, adjustments: IF $adjustmentSource != NONE { $adjustments } ELSE { [] } };
       COMMIT TRANSACTION; /* redact */
     `, {
       event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
-      environment, inheritsCountry: state?.kind === "subscription", projectsSubscription,
+      environment, adjustment, hostedPayment: hostedEnvironment !== undefined && state?.kind === "transaction",
+      inheritsCountry: state?.kind === "subscription", projectsSubscription,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
       live, liveCheckout, liveProof, livePaymentId,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
@@ -394,8 +476,18 @@ export function createPaddleEventStore(
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();
-    const review = results.find((result) => result?.reason);
+    const outcome = results.find((result) => result?.review || result?.adjustments?.length);
+    const review = outcome?.review;
     if (review) void alertPaddleReview(review, alert);
+    for (const appliedAdjustment of outcome?.adjustments ?? []) {
+      if (appliedAdjustment.action !== "chargeback" && appliedAdjustment.type !== "partial") continue;
+      void alertAdjustment({
+        key: `paddle-hosted-adjustment:${environment}:${appliedAdjustment.id}`,
+        severity: "warning",
+        title: appliedAdjustment.action === "chargeback" ? "Paddle 托管订阅拒付" : "Paddle 托管订阅部分退款",
+        detail: { environment, adjustmentId: appliedAdjustment.id, transactionId: appliedAdjustment.transaction_id },
+      });
+    }
     const pendingClaim = pendingClaimBilling && await markPendingClaimAlert(db, pendingClaimBilling, environment, signal);
     if (pendingClaim) {
       void alertPendingClaim({
