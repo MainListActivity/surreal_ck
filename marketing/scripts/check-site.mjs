@@ -113,15 +113,24 @@ function readPage(content) {
   const head = root.childNodes.find((node) => node.nodeName === "head");
   const body = root.childNodes.find((node) => node.nodeName === "body");
   const links = head.childNodes.filter((node) => node.nodeName === "link");
+  const metas = head.childNodes.filter((node) => node.nodeName === "meta");
+  const metaByName = (name) => attribute(metas.find((node) => attribute(node, "name") === name), "content");
+  const metaByProperty = (name) => attribute(metas.find((node) => attribute(node, "property") === name), "content");
   return {
     lang: attribute(root, "lang"),
     title: head.childNodes.find((node) => node.nodeName === "title"),
     body,
-    noindex: head.childNodes.some((node) => node.nodeName === "meta" && attribute(node, "name") === "robots"
+    noindex: metas.some((node) => attribute(node, "name") === "robots"
       && attribute(node, "content")?.split(/[,\s]+/u).includes("noindex")),
     canonical: attribute(links.find((link) => attribute(link, "rel") === "canonical"), "href"),
     alternates: links.filter((link) => attribute(link, "rel")?.toLowerCase().split(/\s+/u).includes("alternate")
       && attribute(link, "hreflang") !== undefined),
+    description: metaByName("description"),
+    ogTitle: metaByProperty("og:title"),
+    ogDescription: metaByProperty("og:description"),
+    ogUrl: metaByProperty("og:url"),
+    ogLocale: metaByProperty("og:locale"),
+    ogImage: metaByProperty("og:image"),
   };
 }
 
@@ -224,6 +233,22 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
     if (!page.lang) problems.push(route + " 缺少 <html lang>");
     else if (page.lang !== expectedLang) problems.push(route + " 的 lang 应为 " + expectedLang + "，实际为 " + page.lang);
     if (!page.noindex && !page.canonical?.startsWith(SITE_ORIGIN + "/")) problems.push(route + " 缺少 canonical");
+
+    // canonical 缺失已经单独报错，避免同一页面级联出一串 OG 缺失；noindex 页面仍检查分享标签。
+    if (page.canonical || page.noindex) {
+      const pageUrl = new URL(route, SITE_ORIGIN).href;
+      const expectedOgLocale = expectedLang === ENGLISH ? "en_US" : "zh_CN";
+      if (!page.description) problems.push(route + " 缺少 meta description");
+      if (!page.ogTitle) problems.push(route + " 缺少 og:title");
+      if (!page.ogDescription) problems.push(route + " 缺少 og:description");
+      if (page.canonical && page.ogUrl !== pageUrl) problems.push(route + " 的 og:url 应指向 " + pageUrl);
+      if (page.ogLocale !== expectedOgLocale) problems.push(route + " 的 og:locale 应为 " + expectedOgLocale);
+      if (!page.ogImage?.startsWith(SITE_ORIGIN + "/")) problems.push(route + " 缺少站内绝对地址 og:image");
+      if (expectedLang === ENGLISH && (HAN.test(page.description ?? "") || HAN.test(page.ogDescription ?? ""))) {
+        problems.push(route + " 的英文 meta/OG description 含中文");
+      }
+    }
+
     if (expectedLang === ENGLISH) problems.push(...findEnglishCopyProblems(route, page));
     pages.set(route, page);
   }
