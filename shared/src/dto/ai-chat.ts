@@ -522,5 +522,8 @@ export type ChatStreamEvent =
   | { kind: "error"; runId: string; code: string; message?: string }
   | { kind: "ping"; runId: string };
 
+/** WS 回放游标。心跳和旧版服务端的帧没有序号。 */
+export type ChatStreamFrame = ChatStreamEvent & { sequence?: number };
+
 /** done / error 之后 RunBus 仍保留事件供迟到订阅重放的窗口。 */
 export const CHAT_STREAM_TERMINAL_RETENTION_MS = 60_000;

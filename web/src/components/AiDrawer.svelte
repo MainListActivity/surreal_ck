@@ -61,7 +61,7 @@
   } from "../lib/ai-allowance";
   import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, ProductEntitlementView } from "@surreal-ck/shared";
   import type {
-    ChatStreamEvent,
+    ChatStreamFrame,
     DashboardDraftIntent,
     RecordWriteProposal,
     ResumeDecision,
@@ -97,6 +97,7 @@
       activeRun: null,
       workspaceSlug: null,
       retryableMessageId: null,
+      streamStatus: null,
     };
   }
 
@@ -254,8 +255,8 @@
         });
         return expectJson<ChatRunStart>(res, copy.chatFailed);
       },
-      async recoverChat(runId: string) {
-        const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } });
+      async recoverChat(runId: string, signal?: AbortSignal) {
+        const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.recoverFailed);
       },
       async resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string) {
@@ -286,11 +287,14 @@
     connectStream(input) {
       return connectWs({
         url: resolveStreamUrl(input.url),
-        params: { streamToken: input.streamToken },
+        params: {
+          streamToken: input.streamToken,
+          ...(input.afterSequence > 0 ? { after: String(input.afterSequence) } : {}),
+        },
         // 断链由恢复端点重新鉴权并换新 stream token，不重用旧许可回放。
         maxReconnects: 0,
         onMessage(message) {
-          input.onEvent(message as ChatStreamEvent);
+          input.onEvent(message as ChatStreamFrame);
         },
         onClose: input.onClose,
         onIdleTimeout: input.onIdleTimeout,
@@ -570,7 +574,11 @@
     {#if drawerState.sendError}
       <div class="send-error-row">
         <p class="send-error header-error" role="alert">{aiRuntimeMessage(drawerState.sendError, copy, copy.sendProblem)}</p>
-        {#if drawerState.retryableMessageId}
+        {#if drawerState.streamStatus === "retryable"}
+          <button type="button" class="retry-message" disabled={drawerState.sending} onclick={() => void session.retryStream()}>
+            {copy.retryStream}
+          </button>
+        {:else if drawerState.retryableMessageId}
           <button
             type="button"
             class="retry-message"
@@ -581,7 +589,9 @@
       </div>
     {/if}
 
-    {#if drawerState.progressHint}
+    {#if drawerState.streamStatus === "reconnecting"}
+      <div class="progress-hint" aria-live="polite">{copy.reconnectingStream}</div>
+    {:else if drawerState.progressHint}
       <div class="progress-hint" aria-live="polite">{aiProgressMessage(drawerState.progressHint, copy)}</div>
     {/if}
 

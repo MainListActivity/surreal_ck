@@ -101,6 +101,9 @@ local("HTTP concurrent retry, disconnected delivery, process restart recovery an
   const first = await h.post("/api/chat", { message: "fixture research", idempotencyKey: "concurrent" });
   expect(first.status).toBe(200);
   const start = await first.json() as { runId: string };
+  const running = await h.post(`/api/chat/runs/${start.runId}/recover`);
+  expect(running.status).toBe(200);
+  expect(await running.json()).toMatchObject({ runId: start.runId, streamToken: expect.any(String) });
   const retries = await Promise.all(Array.from({ length: 3 }, () => h.post("/api/chat", { message: "fixture research", idempotencyKey: "concurrent" })));
   for (const retry of retries) { expect(retry.status).toBe(200); expect((await retry.json()).runId).toBe(start.runId); }
   expect(invocations).toBe(1);

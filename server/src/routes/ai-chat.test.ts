@@ -683,7 +683,7 @@ describe("LCA14 legal_research_ai 灰度开关", () => {
   });
 });
 
-describe("POST /api/chat/runs/:runId/recover — suspended run 决策载荷恢复", () => {
+describe("POST /api/chat/runs/:runId/recover", () => {
   const deliveries = new ChatDeliveryStore("a".repeat(64));
   const writeConfirmPayload = {
     kind: "await-write-confirm",
@@ -719,6 +719,35 @@ describe("POST /api/chat/runs/:runId/recover — suspended run 决策载荷恢�
     } as unknown as Surreal;
     return { session, queries };
   }
+
+  test("恢复正在运行的原 run 只改签 stream token，无需启动或预留 AI 额度", async () => {
+    const registry = createRunRegistry();
+    const original = registry.register({ runId: "run-1", ownerSubject: testUser.subject });
+    const { session } = recoverSession({ deliveryStatus: "running" });
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      registry,
+      deliveries,
+      service,
+      sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { runId: string; streamUrl: string; streamToken: string };
+    expect(body).toMatchObject({ runId: "run-1", streamUrl: "/api/chat/stream?runId=run-1" });
+    expect(body.streamToken).not.toBe(original.streamToken);
+    expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.ownerSubject).toBe(testUser.subject);
+    expect(service.startCalls).toEqual([]);
+    expect(service.resumeCalls).toEqual([]);
+    expect(usageCalls).toEqual([]);
+  });
 
   test("suspended run：返回持久化 suspendPayload，前端据此重渲染确认卡（不连 stream、不消费决策）", async () => {
     const { session } = recoverSession({

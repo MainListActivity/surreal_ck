@@ -6,6 +6,7 @@ import type {
   AiProgressEvent,
   AiToolCallRecord,
   ChatStreamEvent,
+  ChatStreamFrame,
   DashboardDraftIntent,
   ResumeDecision,
   RecordWriteProposal,
@@ -41,7 +42,7 @@ export type AiDrawerChatClient = {
     /** 提交级幂等键：重试复用同一键，服务端预留不重复扣款（LCA05）。 */
     idempotencyKey?: string;
   }): Promise<ChatRunStart>;
-  recoverChat?(runId: string): Promise<ChatRunStart>;
+  recoverChat?(runId: string, signal?: AbortSignal): Promise<ChatRunStart>;
   /** `suspendKey` 为本次暂停的键；缺席时服务端按持久态推导当前挂起的那次。 */
   resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string): Promise<ChatRunStart>;
   /**
@@ -59,7 +60,8 @@ export type AiDrawerChatClient = {
 export type AiDrawerStreamInput = {
   url: string;
   streamToken: string;
-  onEvent: (event: ChatStreamEvent) => void;
+  afterSequence: number;
+  onEvent: (event: ChatStreamFrame) => void;
   onClose?: (code: number) => void;
   onIdleTimeout?: () => void;
 };
@@ -119,6 +121,7 @@ export type AiDrawerState = {
   workspaceSlug: string | null;
   /** 最近一次可安全重发的读取请求所对应的用户消息。 */
   retryableMessageId: string | null;
+  streamStatus: "reconnecting" | "retryable" | null;
 };
 
 export type AiDrawerSessionOptions = {
@@ -128,6 +131,7 @@ export type AiDrawerSessionOptions = {
   pendingStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   createId?: () => string;
   now?: () => string;
+  scheduleTimeout?: (callback: () => void, delayMs: number) => () => void;
   onChange?: (state: AiDrawerState) => void;
 };
 
@@ -153,12 +157,15 @@ export type AiDrawerSession = {
   finishResearch(messageId: string, resourceIds: string[], suspendKey?: string): Promise<void>;
   /** 在原用户消息下重发同一读取请求，不复制用户消息。 */
   retryMessage(messageId: string): Promise<void>;
+  retryStream(): Promise<void>;
   syncWorkspace(workspaceSlug: string | null | undefined): void;
   dispose(): void;
 };
 
 const ROUTING_HINT = { kind: "routing" } as const;
 const STREAM_TIMEOUT_MESSAGE = aiZh.runtimeMessage.timeout;
+const STREAM_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
+const STREAM_RECOVERY_TIMEOUT_MS = 10_000;
 const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
 
 type RetryableRequest = {
@@ -176,6 +183,12 @@ type PendingRunCompletion = {
   pendingIntent: PendingAiIntent;
   resolve: () => void;
   reject: (error: Error) => void;
+};
+
+type StreamContinuation = ActiveAiRun & {
+  allowRequestRetry: boolean;
+  lastSequence: number;
+  displayedChunks: number;
 };
 
 function errorCode(error: unknown): string | undefined {
@@ -231,7 +244,12 @@ function aiErrorMessage(error: unknown): string {
 export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawerSession {
   const createId = options.createId ?? (() => crypto.randomUUID());
   const now = options.now ?? (() => new Date().toISOString());
+  const scheduleTimeout = options.scheduleTimeout ?? ((callback, delayMs) => {
+    const timer = setTimeout(callback, delayMs);
+    return () => clearTimeout(timer);
+  });
   let activeStream: AiDrawerStreamHandle | null = null;
+  let retryableStream: StreamContinuation | null = null;
   let pendingRunCompletion: PendingRunCompletion | null = null;
   const retryableRequests = new Map<string, RetryableRequest>();
 
@@ -245,6 +263,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     activeRun: null,
     workspaceSlug: null,
     retryableMessageId: null,
+    streamStatus: null,
   };
 
   function cloneState(): AiDrawerState {
@@ -348,48 +367,161 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   function closeActiveStream(): void {
     const stream = activeStream;
     activeStream = null;
+    state.streamStatus = null;
     stream?.close();
   }
 
   function connectRun(run: ChatRunStart, messageId: string, allowRequestRetry = false): void {
+    connectContinuation({ runId: run.runId, messageId, allowRequestRetry, lastSequence: 0, displayedChunks: 0 }, run);
+  }
+
+  function connectContinuation(continuation: StreamContinuation, initial?: ChatRunStart): Promise<void> | void {
     closeActiveStream();
-    state.activeRun = { runId: run.runId, messageId };
+    retryableStream = null;
+    const { runId, messageId, allowRequestRetry } = continuation;
+    state.activeRun = { runId, messageId };
     if (state.workspaceSlug) {
-      try { options.pendingStorage?.setItem(`sck.ai.pending:${state.workspaceSlug}`, run.runId); } catch { /* Storage may be disabled. */ }
+      try { options.pendingStorage?.setItem(`sck.ai.pending:${state.workspaceSlug}`, runId); } catch { /* Storage may be disabled. */ }
     }
-    if (run.result) { handleStreamEvent(run.result, messageId, allowRequestRetry); return; }
-    if (run.suspended) {
-      // 持久态还原的 suspended 决策：按 suspend 事件同一语义落成 pendingIntent，
-      // 确认/选择后仍走 resume 契约（不自动写入），随后重连 stream 收口。
-      handleStreamEvent({ kind: "suspend", runId: run.runId, payload: run.suspended }, messageId, allowRequestRetry);
+
+    const recoverChat = options.chatClient.recoverChat;
+    let socket: { handle?: AiDrawerStreamHandle } | undefined;
+    let cancelRetry: (() => void) | undefined;
+    let cancelRecoveryTimeout: (() => void) | undefined;
+    let recovery: AbortController | undefined;
+    let attempts = 0;
+    const stream: AiDrawerStreamHandle = {
+      close() {
+        closeSocket();
+        cancelRetry?.();
+        cancelRecoveryTimeout?.();
+        recovery?.abort();
+      },
+    };
+    activeStream = stream;
+
+    function closeSocket(): void {
+      const handle = socket?.handle;
+      socket = undefined;
+      handle?.close();
+    }
+
+    function stopWithError(message: string, canRetry: boolean): void {
+      state.sending = false;
+      state.progressHint = null;
+      state.sendError = message;
+      state.retryableMessageId = !recoverChat && allowRequestRetry ? userMessageIdForAssistant(messageId) : null;
+      settleRunCompletion(runId, new Error(message));
+      clearRun(runId);
+      closeActiveStream();
+      if (canRetry) {
+        retryableStream = continuation;
+        state.streamStatus = "retryable";
+      }
+      emitChange();
+    }
+
+    function scheduleReconnect(fallbackMessage = aiZh.runtimeMessage.interrupted): void {
+      closeSocket();
+      if (!recoverChat) {
+        stopWithError(fallbackMessage, false);
+        return;
+      }
+      const delay = STREAM_RETRY_DELAYS_MS[attempts];
+      if (delay === undefined) {
+        stopWithError(aiZh.runtimeMessage.streamRetryExhausted, true);
+        return;
+      }
+      attempts += 1;
+      state.streamStatus = "reconnecting";
+      cancelRetry = scheduleTimeout(() => void recover(), delay);
+      emitChange();
+    }
+
+    async function recover(): Promise<void> {
+      if (activeStream !== stream || !recoverChat) return;
+      const controller = new AbortController();
+      recovery = controller;
+      const cancelTimeout = scheduleTimeout(() => controller.abort(), STREAM_RECOVERY_TIMEOUT_MS);
+      cancelRecoveryTimeout = cancelTimeout;
+      try {
+        const run = await recoverChat(runId, controller.signal);
+        if (activeStream === stream) attach(run);
+      } catch (error) {
+        if (activeStream !== stream) return;
+        const status = typeof error === "object" && error !== null && "status" in error ? error.status : undefined;
+        if (typeof status === "number" && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          recordAuthorizationChange(messageId, error);
+          stopWithError(aiErrorMessage(error), status === 401 || status === 403);
+        } else {
+          scheduleReconnect();
+        }
+      } finally {
+        cancelTimeout();
+        recovery = undefined;
+        cancelRecoveryTimeout = undefined;
+      }
+    }
+
+    function attach(run: ChatRunStart): void {
+      if (run.runId !== runId) throw new Error("Unexpected chat run");
+      if (run.result) {
+        handleStreamEvent(run.result, messageId, allowRequestRetry);
+        return;
+      }
+      if (run.suspended) {
+        handleStreamEvent({ kind: "suspend", runId, payload: run.suspended }, messageId, allowRequestRetry);
+        return;
+      }
+      // 滚动发布期间，旧服务端仍会从头回放当前执行段。按已显示的增量条数跳过前缀。
+      let legacyReplay = continuation.displayedChunks;
+      const connection: NonNullable<typeof socket> = {};
+      socket = connection;
+      const isCurrentSocket = () => activeStream === stream && socket === connection;
+      try {
+        const handle = options.connectStream({
+          url: run.streamUrl,
+          streamToken: run.streamToken,
+          afterSequence: continuation.lastSequence,
+          onEvent(event) {
+            if (!isCurrentSocket() || event.runId !== runId) return;
+            if (typeof event.sequence === "number") {
+              if (event.sequence <= continuation.lastSequence) return;
+              continuation.lastSequence = event.sequence;
+            } else if (event.kind === "chunk" && legacyReplay > 0) {
+              legacyReplay -= 1;
+              return;
+            }
+            if (event.kind === "chunk") continuation.displayedChunks += 1;
+            const wasReconnecting = state.streamStatus === "reconnecting";
+            state.streamStatus = null;
+            handleStreamEvent(event, messageId, allowRequestRetry);
+            if (wasReconnecting && event.kind === "ping") emitChange();
+          },
+          onClose() {
+            if (isCurrentSocket()) scheduleReconnect();
+          },
+          onIdleTimeout() {
+            if (isCurrentSocket()) scheduleReconnect(STREAM_TIMEOUT_MESSAGE);
+          },
+        });
+        if (isCurrentSocket()) connection.handle = handle;
+        else handle.close();
+      } catch {
+        if (isCurrentSocket()) scheduleReconnect();
+      }
+    }
+
+    if (initial) {
+      attach(initial);
+      emitChange();
       return;
     }
-    activeStream = options.connectStream({
-      url: run.streamUrl,
-      streamToken: run.streamToken,
-      onEvent: (event) => handleStreamEvent(event, messageId, allowRequestRetry),
-      onClose: () => {
-        if (activeStream && state.activeRun?.runId === run.runId) {
-          state.sending = false;
-          state.progressHint = null;
-          state.sendError = aiZh.runtimeMessage.interrupted;
-          state.retryableMessageId = allowRequestRetry ? userMessageIdForAssistant(messageId) : null;
-          settleRunCompletion(run.runId, new Error(state.sendError));
-          clearRun(run.runId);
-          closeActiveStream();
-          emitChange();
-        }
-      },
-      onIdleTimeout: () => {
-        handleStreamEvent({
-          kind: "error",
-          runId: run.runId,
-          code: "stream-timeout",
-          message: STREAM_TIMEOUT_MESSAGE,
-        }, messageId, allowRequestRetry);
-      },
-    });
+    state.sending = true;
+    state.sendError = null;
+    state.streamStatus = "reconnecting";
     emitChange();
+    return recover();
   }
 
   function handleStreamEvent(event: ChatStreamEvent, messageId: string, allowRequestRetry = false): void {
@@ -718,6 +850,8 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     const content = message.trim();
     if (!content || !canSendMessage()) return;
     if (state.activeRun) abandonRun(state.activeRun.runId);
+    retryableStream = null;
+    state.streamStatus = null;
 
     state.workspaceSlug = contextSnapshot.workspaceSlug ?? state.workspaceSlug;
     const userMessage: AiChatMessage = {
@@ -810,6 +944,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     }
   }
 
+  async function retryStream(): Promise<void> {
+    if (!retryableStream || !canSendMessage()) return;
+    await connectContinuation(retryableStream);
+  }
+
   function syncWorkspace(workspaceSlug: string | null | undefined): void {
     const nextSlug = workspaceSlug ?? null;
     if (state.workspaceSlug === nextSlug) return;
@@ -817,8 +956,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     state.workspaceSlug = nextSlug;
     if (hadWorkspace) {
       closeActiveStream();
+      retryableStream = null;
       state.activeRun = null;
       state.sending = false;
+      state.sendError = null;
       state.progressHint = null;
       state.pendingIntents = state.pendingIntents.map((intent) => ({ ...intent, dismissed: true }));
       state.retryableMessageId = null;
@@ -857,9 +998,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     continueResearch,
     finishResearch,
     retryMessage,
+    retryStream,
     syncWorkspace,
     dispose() {
       closeActiveStream();
+      retryableStream = null;
       state.sending = false;
       state.progressHint = null;
       state.activeRun = null;

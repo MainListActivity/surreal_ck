@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { ChatStreamEvent } from "@surreal-ck/shared";
+import type { ChatStreamEvent, ChatStreamFrame } from "@surreal-ck/shared";
 import { createApp } from "../app";
 import { createRunBus } from "../ai/run-bus";
 import { createRunRegistry } from "../ai/run-registry";
@@ -18,7 +18,7 @@ function fakeSink() {
   return {
     sink,
     sent,
-    events: () => sent.map((s) => JSON.parse(s) as ChatStreamEvent),
+    events: () => sent.map((s) => JSON.parse(s) as ChatStreamFrame),
     get closed() {
       return closed;
     },
@@ -89,9 +89,43 @@ describe("attachStream", () => {
     const result = attachStream({ runId: "run-1", streamToken, registry, bus, sink: f.sink });
 
     expect(result.ok).toBe(true);
-    expect(f.events()).toEqual([{ kind: "error", runId: "run-1", code: "chat-failed", message: "storage failed" }]);
+    expect(f.events()).toEqual([{ kind: "error", runId: "run-1", code: "chat-failed", message: "storage failed", sequence: 1 }]);
     expect(f.closed).toBeDefined();
   });
+});
+
+test("WS 重连从 after 游标继续，决策续跑后的序号保持递增", async () => {
+  const registry = createRunRegistry();
+  const bus = createRunBus();
+  const runId = "interrupted";
+  const { streamToken } = registry.register({ runId, ownerSubject: "member", authorize: async () => {} });
+  bus.publish(runId, { kind: "progress", runId, progress: { kind: "routing", runId } });
+  bus.segment(runId);
+  bus.publish(runId, { kind: "chunk", runId, text: "已经收到" });
+  bus.publish(runId, { kind: "chunk", runId, text: "待补取" });
+  const routes = createAiStreamRoutes({ registry, bus });
+  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: routes.fetch, websocket });
+  const socket = new WebSocket(`ws://127.0.0.1:${server.port}/api/chat/stream?runId=${runId}&streamToken=${streamToken}&after=2`);
+  const frames: ChatStreamFrame[] = [];
+  try {
+    const code = await new Promise<number>((resolve, reject) => {
+      socket.onerror = () => reject(new Error("local WS failed"));
+      socket.onclose = (event) => resolve(event.code);
+      socket.onmessage = (event) => {
+        const frame = JSON.parse(String(event.data)) as ChatStreamFrame;
+        frames.push(frame);
+        if (frame.kind === "chunk") bus.publish(runId, { kind: "done", runId, message: {} as never, toolCalls: [] });
+      };
+    });
+    expect(code).toBe(1000);
+    expect(frames).toEqual([
+      { kind: "chunk", runId, sequence: 3, text: "待补取" },
+      { kind: "done", runId, sequence: 4, message: {}, toolCalls: [] },
+    ]);
+  } finally {
+    socket.close();
+    server.stop(true);
+  }
 });
 
 

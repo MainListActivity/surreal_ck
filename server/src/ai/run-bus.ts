@@ -13,7 +13,7 @@
 
 import { CHAT_STREAM_TERMINAL_RETENTION_MS, type ChatStreamEvent } from "@surreal-ck/shared";
 
-export type RunBusListener = (event: ChatStreamEvent) => void;
+export type RunBusListener = (event: ChatStreamEvent, sequence: number) => void;
 
 export type RunBus = {
   /** workflow 侧投递一条事件；缓存进该 runId 的回放缓冲，并广播给当前订阅者。 */
@@ -30,7 +30,8 @@ export type RunBus = {
 };
 
 type RunChannel = {
-  backlog: ChatStreamEvent[];
+  backlog: Array<{ event: ChatStreamEvent; sequence: number }>;
+  sequence: number;
   listeners: Set<RunBusListener>;
   /** done / error 发布时刻；越过此刻 + 保留窗口后该 channel 可被清理。undefined = 仍在跑。 */
   terminalAt?: number;
@@ -51,7 +52,7 @@ export function createRunBus(now: () => number = Date.now): RunBus {
     }
     let ch = channels.get(runId);
     if (!ch) {
-      ch = { backlog: [], listeners: new Set() };
+      ch = { backlog: [], sequence: 0, listeners: new Set() };
       channels.set(runId, ch);
     }
     return ch;
@@ -60,16 +61,17 @@ export function createRunBus(now: () => number = Date.now): RunBus {
   return {
     publish(runId, event) {
       const ch = channel(runId);
-      ch.backlog.push(event);
+      const sequence = ++ch.sequence;
+      ch.backlog.push({ event, sequence });
       if (isTerminal(event)) ch.terminalAt = now();
       for (const listener of ch.listeners) {
-        try { listener(event); } catch { ch.listeners.delete(listener); }
+        try { listener(event, sequence); } catch { ch.listeners.delete(listener); }
       }
     },
 
     subscribe(runId, listener) {
       const ch = channel(runId);
-      for (const event of ch.backlog) listener(event);
+      for (const { event, sequence } of ch.backlog) listener(event, sequence);
       ch.listeners.add(listener);
       return () => {
         ch.listeners.delete(listener);
@@ -78,7 +80,10 @@ export function createRunBus(now: () => number = Date.now): RunBus {
 
     segment(runId) {
       const ch = channels.get(runId);
-      if (ch) ch.backlog = [];
+      if (ch) {
+        ch.backlog = [];
+        ch.terminalAt = undefined;
+      }
     },
   };
 }
