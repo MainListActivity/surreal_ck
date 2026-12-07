@@ -1,4 +1,5 @@
 import { ANNOUNCEMENT_CATEGORY_LABELS } from "@surreal-ck/shared/creditor-announcements";
+import { ballotExclusionMessages } from "@surreal-ck/shared/roster-meeting-voting";
 import { REORG_GROUP_RESULT_LABELS, REORG_VOTING_GROUP_LABELS, RESOLUTION_THRESHOLD_LABELS, SECURED_ONLY_INELIGIBLE_REASON, resolutionNoticeZh, votingBasisListZh, votingDetailsZh } from "@surreal-ck/shared/roster-polls";
 
 export const meetingZh = {
@@ -631,6 +632,10 @@ export const meetingZh = {
     writtenComment: "书面意见：",
     downloadReceipt: "下载个人回执 PDF",
     noVotingWeight: "暂未取得本户表决权口径，请向会议管理人核对。",
+    ballotExclusions: ballotExclusionMessages.zh,
+    exclusionBeforeSubmit: "可以留存选择和书面说明。按当前表决口径，本票不计入有效票。",
+    recordSelection: "留存选择",
+    changeSelection: "修改留存的选择",
     chooseOption: "选择选项",
     select: "请选择",
     writtenObjection: "书面异议或意见（选填）",

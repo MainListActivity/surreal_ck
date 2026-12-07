@@ -5,14 +5,20 @@
   import { buildDistributionClaimsFromReconRows } from "../lib/claims-multidim-sync";
   import { loadDistributionReconRows } from "../lib/claims-reconcile";
   import {
-    ESTATE_ASSET_CATEGORIES, ESTATE_ASSET_STATUSES, ESTATE_EXPENSE_KINDS,
     estateCollateralInputs, estateDistributionCosts, estateExpenseTotal, listEstateAssets, listEstateExpenses,
     removeEstateEntry, saveEstateAsset, saveEstateExpense,
     type EstateAsset, type EstateAssetInput, type EstateCreditor, type EstateExpense, type EstateExpenseInput,
   } from "../lib/estate-ledger";
+  import { CaseExecutionError } from "../lib/case-execution-error";
+  import { caseExecutionCatalog } from "../lib/i18n/case-execution";
+  import { caseMoney } from "../lib/i18n/case-money";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
 
   let { canEdit, revision = 0, onupdated }: { canEdit: boolean; revision?: number; onupdated?: () => void } = $props();
+  const { messages, language } = $derived($caseExecutionCatalog);
+  const copy = $derived(messages.estate);
+  let currencyCode = $state<string>();
+  const money = $derived(caseMoney(language, currencyCode));
   let assets = $state<EstateAsset[]>([]);
   let expenses = $state<EstateExpense[]>([]);
   let creditors = $state<EstateCreditor[]>([]);
@@ -20,7 +26,7 @@
   let expenseDraft = $state<{ prior?: EstateExpense; data: EstateExpenseInput } | null>(null);
   let ready = $state(false);
   let busy = $state(false);
-  let error = $state("");
+  let error = $state<{ cause: unknown; failure: Failure }>();
   let distributableValue = $state<number | undefined>(0);
   let securedValue = $state<number | undefined>(0);
   let rates = $state<"statutory" | "scenario">("statutory");
@@ -48,17 +54,23 @@
     expenses = nextExpenses;
     creditors = nextCreditors;
     approvedRemuneration = caseRecord?.court_approved_remuneration;
+    currencyCode = caseRecord?.currency_code;
     ready = true;
   }
 
-  async function run(operation: (conn: SurrealConn) => Promise<void>, failure: string) {
+  const visibleError = $derived(error && (error.cause instanceof CaseExecutionError ? messages.errors[error.cause.code]
+    : language === "zh" && error.cause instanceof Error && /^(请|台账记录|费用记录|记录已更新)/u.test(error.cause.message)
+      ? error.cause.message : copy[error.failure]));
+  type Failure = "loadFailed" | "refreshFailed" | "saveFailed" | "deleteFailed" | "calculationFailed";
+
+  async function run(operation: (conn: SurrealConn) => Promise<void>, failure: Failure) {
     if (busy) return;
     busy = true;
-    error = "";
+    error = undefined;
     try {
       await operation(getSurreal());
     } catch (cause) {
-      error = cause instanceof Error && /^(请|台账记录|费用记录|记录已更新)/u.test(cause.message) ? cause.message : failure;
+      error = { cause, failure };
     } finally {
       busy = false;
     }
@@ -68,7 +80,7 @@
   $effect(() => {
     if (busy || loadedRevision === revision) return;
     loadedRevision = revision;
-    untrack(() => { void run(reload, "暂时无法读取财产与费用台账"); });
+    untrack(() => { void run(reload, "loadFailed"); });
   });
 
   function editAsset(row?: EstateAsset) {
@@ -97,7 +109,7 @@
     editExpense(prior, amount);
     if (!expenseDraft) return;
     expenseDraft.data.kind = "administrator_fee";
-    expenseDraft.data.title = prior?.title ?? "管理人报酬";
+    expenseDraft.data.title = prior?.title ?? copy.expenseKinds.administrator_fee;
     expenseDraft.data.amount = amount;
   }
 
@@ -116,16 +128,16 @@
       }
       await reload(conn);
       onupdated?.();
-    }, "保存台账失败，请核对填写内容");
+    }, "saveFailed");
   }
 
   function remove(row: EstateAsset | EstateExpense) {
-    if (!canEdit || !window.confirm("删除此条台账记录？")) return;
+    if (!canEdit || !window.confirm(copy.confirmDelete)) return;
     void run(async (conn) => {
       await removeEstateEntry(conn, row);
       await reload(conn);
       onupdated?.();
-    }, "删除台账记录失败");
+    }, "deleteFailed");
   }
 
   function fillFromAssets() {
@@ -136,125 +148,125 @@
         assets: estateCollateralInputs(assets),
         bankruptcyCosts: 0,
       });
-      if (totals.unmatchedSecuredCollateral > 0) throw new Error("请先核对未匹配的担保物标签或名册关联");
+      if (totals.unmatchedSecuredCollateral > 0) throw new CaseExecutionError("unmatchedCollateral");
       distributableValue = totals.generalPoolForCreditors;
       securedValue = totals.securedPoolUsed;
-    }, "暂时无法按变现台账计算报酬基数");
+    }, "calculationFailed");
   }
 </script>
 
 <section class="ledger">
   <header class="toolbar">
-    <h3>债务人财产与担保物台账</h3>
-    <button type="button" disabled={busy} onclick={() => void run(reload, "暂时无法读取台账")}>刷新</button>
-    {#if canEdit && ready}<button type="button" disabled={busy} onclick={() => editAsset()}>新增财产</button>{/if}
+    <h3>{copy.title}</h3>
+    <button type="button" disabled={busy} onclick={() => void run(reload, "refreshFailed")}>{copy.refresh}</button>
+    {#if canEdit && ready}<button type="button" disabled={busy} onclick={() => editAsset()}>{copy.addAsset}</button>{/if}
   </header>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if visibleError}<p class="error" role="alert">{visibleError}</p>{/if}
   {#if assetDraft && canEdit}
     <form class="fields" onsubmit={(event) => save(event, "asset")}>
-      <label>财产名称<input required maxlength="256" bind:value={assetDraft.data.asset_name} /></label>
-      <label>类别<select bind:value={assetDraft.data.category}>
-        {#each Object.entries(ESTATE_ASSET_CATEGORIES) as [key, label] (key)}<option value={key}>{label}</option>{/each}
+      <label>{copy.assetName}<input required maxlength="256" bind:value={assetDraft.data.asset_name} /></label>
+      <label>{copy.category}<select bind:value={assetDraft.data.category}>
+        {#each Object.entries(copy.categories) as [key, label] (key)}<option value={key}>{label}</option>{/each}
       </select></label>
-      <label>状态<select bind:value={assetDraft.data.status}>
-        {#each Object.entries(ESTATE_ASSET_STATUSES) as [key, label] (key)}<option value={key}>{label}</option>{/each}
+      <label>{copy.status}<select bind:value={assetDraft.data.status}>
+        {#each Object.entries(copy.statuses) as [key, label] (key)}<option value={key}>{label}</option>{/each}
       </select></label>
-      <label>评估价值（元）<input type="number" min="0" step="0.01" required bind:value={assetDraft.data.appraisal_value} /></label>
-      <label>变现净额（元）<input type="number" min="0" step="0.01" required bind:value={assetDraft.data.realized_net_value} /></label>
-      <label>担保物标签（选填）<input maxlength="256" bind:value={assetDraft.data.collateral_tag} /></label>
-      <label>担保债权人（选填）<select bind:value={assetDraft.data.secured_creditor_code}>
-        <option value={undefined}>未绑定名册</option>
+      <label>{money.label(copy.appraisal)}<input type="number" min="0" step="0.01" required bind:value={assetDraft.data.appraisal_value} /></label>
+      <label>{money.label(copy.netRealization)}<input type="number" min="0" step="0.01" required bind:value={assetDraft.data.realized_net_value} /></label>
+      <label>{copy.collateralTag}<input maxlength="256" bind:value={assetDraft.data.collateral_tag} /></label>
+      <label>{copy.securedCreditor}<select bind:value={assetDraft.data.secured_creditor_code}>
+        <option value={undefined}>{copy.noRosterLink}</option>
         {#each creditors as creditor (String(creditor.id))}<option value={String(creditor.id)}>{creditor.name}</option>{/each}
       </select></label>
-      <label>备注（选填）<input maxlength="1000" bind:value={assetDraft.data.note} /></label>
-      <div class="toolbar"><button type="submit" disabled={busy}>保存财产</button><button type="button" onclick={() => { assetDraft = null; }}>取消</button></div>
+      <label>{copy.optionalNote}<input maxlength="1000" bind:value={assetDraft.data.note} /></label>
+      <div class="toolbar"><button type="submit" disabled={busy}>{copy.saveAsset}</button><button type="button" onclick={() => { assetDraft = null; }}>{copy.cancel}</button></div>
     </form>
   {/if}
   {#if assets.length}
     <div class="table-scroll">
-      <table aria-label="债务人财产与担保物">
-        <thead><tr><th>财产</th><th>类别</th><th>状态</th><th>评估价值</th><th>变现净额</th><th>担保关联</th><th>备注</th>{#if canEdit}<th>操作</th>{/if}</tr></thead>
+      <table aria-label={copy.assets}>
+        <thead><tr><th>{copy.asset}</th><th>{copy.category}</th><th>{copy.status}</th><th>{copy.appraisal}</th><th>{copy.netRealization}</th><th>{copy.collateralLink}</th><th>{copy.note}</th>{#if canEdit}<th>{copy.actions}</th>{/if}</tr></thead>
         <tbody>
           {#each assets as row (String(row.id))}
             <tr>
-              <td>{row.asset_name}</td><td>{ESTATE_ASSET_CATEGORIES[row.category]}</td><td>{ESTATE_ASSET_STATUSES[row.status]}</td>
+              <td>{row.asset_name}</td><td>{copy.categories[row.category]}</td><td>{copy.statuses[row.status]}</td>
               <td class="num">{row.appraisal_value.toFixed(2)}</td><td class="num">{row.realized_net_value.toFixed(2)}</td>
               <td>{[row.collateral_tag, creditorNames.get(row.secured_creditor_code ?? "")].filter(Boolean).join(" · ") || "—"}</td>
               <td>{row.note || "—"}</td>
-              {#if canEdit}<td><button type="button" disabled={busy} onclick={() => editAsset(row)}>编辑</button> <button type="button" disabled={busy} onclick={() => remove(row)}>删除</button></td>{/if}
+              {#if canEdit}<td><button type="button" disabled={busy} onclick={() => editAsset(row)}>{copy.edit}</button> <button type="button" disabled={busy} onclick={() => remove(row)}>{copy.delete}</button></td>{/if}
             </tr>
           {/each}
         </tbody>
       </table>
     </div>
-  {:else if ready}<p class="muted">尚未登记财产。</p>{/if}
+  {:else if ready}<p class="muted">{copy.noAssets}</p>{/if}
 
   <div class="section">
     <header class="toolbar">
-      <h3>管理人报酬计算器</h3>
-      {#if canEdit}<button type="button" disabled={busy || !ready} onclick={fillFromAssets}>按台账填入基数</button>{/if}
+      <h3>{copy.calculator}</h3>
+      {#if canEdit}<button type="button" disabled={busy || !ready} onclick={fillFromAssets}>{copy.fillFromLedger}</button>{/if}
     </header>
     <div class="fields">
-      <label>可分配财产价值（含担保溢价，元）<input type="number" min="0" step="0.01" bind:value={distributableValue} /></label>
-      <label>担保权人优先受偿价值（元）<input type="number" min="0" step="0.01" bind:value={securedValue} /></label>
-      <label>计算口径<select bind:value={rates}><option value="statutory">最高法第 2 条（后两档 1%／0.5%）</option><option value="scenario">自定义测算（后两档 2%／1%）</option></select></label>
+      <label>{copy.distributableLabel(money.unit)}<input type="number" min="0" step="0.01" bind:value={distributableValue} /></label>
+      <label>{money.label(copy.securedValue)}<input type="number" min="0" step="0.01" bind:value={securedValue} /></label>
+      <label>{copy.calculationBasis}<select bind:value={rates}><option value="statutory">{copy.statutory}</option><option value="scenario">{copy.scenario}</option></select></label>
     </div>
     {#if remuneration && statutoryRemuneration}
       <dl class="fee-facts">
-        <div><dt>最高院七级超额累进报酬法定上限试算</dt><dd>¥{statutoryRemuneration.maximum.toFixed(2)}</dd>
-          <small>另列第 13 条担保物报酬上限 ¥{statutoryRemuneration.securedMaximum.toFixed(2)}</small></div>
-        <div><dt>当前实际计入／法院核定管理人报酬</dt><dd>¥{remunerationCosts.remuneration.toFixed(2)}</dd>
-          <small>{approvedRemuneration === undefined ? "取自费用台账，法院核定金额待登记" : `法院核定，费用台账已登记 ¥${remunerationCosts.recordedRemuneration.toFixed(2)}`}</small></div>
+        <div><dt>{copy.statutoryMaximum}</dt><dd>{money.format(statutoryRemuneration.maximum)}</dd>
+          <small>{copy.securedMaximum(money.format(statutoryRemuneration.securedMaximum))}</small></div>
+        <div><dt>{copy.effectiveFee}</dt><dd>{money.format(remunerationCosts.remuneration)}</dd>
+          <small>{approvedRemuneration === undefined ? copy.awaitingCourtFee : copy.courtFeeRecorded(money.format(remunerationCosts.recordedRemuneration))}</small></div>
       </dl>
       <div class="table-scroll">
-        <table aria-label="管理人报酬七档明细">
-          <thead><tr><th>分档区间（万元）</th><th>比例</th><th>本档财产价值（元）</th><th>本档上限（元）</th></tr></thead>
+        <table aria-label={copy.remunerationBands}>
+          <thead><tr><th>{copy.bandRange(money.unit)}</th><th>{copy.rate}</th><th>{money.label(copy.bandValue)}</th><th>{money.label(copy.bandMaximum)}</th></tr></thead>
           <tbody>{#each remuneration.bands as band (band.from)}
-            <tr><td>{band.to === null ? `超过 ${band.from / 10000}` : `${band.from / 10000} 至 ${band.to / 10000}`}</td><td>{band.ratePct}%</td><td class="num">{band.value.toFixed(2)}</td><td class="num">{band.maximum.toFixed(2)}</td></tr>
+            <tr><td>{copy.band(band.from, band.to)}</td><td>{band.ratePct}%</td><td class="num">{band.value.toFixed(2)}</td><td class="num">{band.maximum.toFixed(2)}</td></tr>
           {/each}</tbody>
         </table>
       </div>
-      {#if rates === "scenario"}<p>自定义口径试算 <strong>¥{remuneration.maximum.toFixed(2)}</strong></p>{/if}
+      {#if rates === "scenario"}<p>{copy.scenarioEstimate} <strong>{money.format(remuneration.maximum)}</strong></p>{/if}
       {#if canEdit && ready && approvedRemuneration !== undefined}
-        <button class="primary-btn" type="button" disabled={busy} onclick={prefillFee}>按法院核定金额预填费用</button>
+        <button class="primary-btn" type="button" disabled={busy} onclick={prefillFee}>{copy.prefillFee}</button>
       {/if}
     {:else}
-      <p class="error" role="alert">请核对金额，填写可计算的非负数值。</p>
+      <p class="error" role="alert">{copy.invalidAmounts}</p>
     {/if}
   </div>
 
   <div class="section">
     <header class="toolbar">
-      <h3>破产费用、共益债务与报酬</h3>
-      <span>合计 ¥{estateExpenseTotal(expenses).toFixed(2)}</span>
-      {#if canEdit && ready}<button type="button" disabled={busy} onclick={() => editExpense()}>新增费用</button>{/if}
+      <h3>{copy.expensesTitle}</h3>
+      <span>{copy.expenseTotal(money.format(estateExpenseTotal(expenses)))}</span>
+      {#if canEdit && ready}<button type="button" disabled={busy} onclick={() => editExpense()}>{copy.addExpense}</button>{/if}
     </header>
     {#if expenseDraft && canEdit}
       <form class="fields" onsubmit={(event) => save(event, "expense")}>
-        <label>费用名称<input required maxlength="256" bind:value={expenseDraft.data.title} /></label>
-        <label>类型<select bind:value={expenseDraft.data.kind}>
-          {#each Object.entries(ESTATE_EXPENSE_KINDS) as [key, label] (key)}<option value={key}>{label}</option>{/each}
+        <label>{copy.expenseName}<input required maxlength="256" bind:value={expenseDraft.data.title} /></label>
+        <label>{copy.kind}<select bind:value={expenseDraft.data.kind}>
+          {#each Object.entries(copy.expenseKinds) as [key, label] (key)}<option value={key}>{label}</option>{/each}
         </select></label>
-        <label>金额（元）<input type="number" min="0" step="0.01" required bind:value={expenseDraft.data.amount} /></label>
-        <label>备注（选填）<input maxlength="1000" bind:value={expenseDraft.data.note} /></label>
+        <label>{money.label(copy.amount)}<input type="number" min="0" step="0.01" required bind:value={expenseDraft.data.amount} /></label>
+        <label>{copy.optionalNote}<input maxlength="1000" bind:value={expenseDraft.data.note} /></label>
         <div class="toolbar">
-          <label class="inline"><input type="checkbox" bind:checked={expenseDraft.data.paid} />已支付</label>
-          <button type="submit" disabled={busy}>保存费用</button><button type="button" onclick={() => { expenseDraft = null; }}>取消</button>
+          <label class="inline"><input type="checkbox" bind:checked={expenseDraft.data.paid} />{copy.paid}</label>
+          <button type="submit" disabled={busy}>{copy.saveExpense}</button><button type="button" onclick={() => { expenseDraft = null; }}>{copy.cancel}</button>
         </div>
       </form>
     {/if}
     {#if expenses.length}
       <div class="table-scroll">
-        <table aria-label="费用与报酬">
-          <thead><tr><th>费用</th><th>类型</th><th>金额</th><th>已支付</th><th>备注</th>{#if canEdit}<th>操作</th>{/if}</tr></thead>
+        <table aria-label={copy.expenses}>
+          <thead><tr><th>{copy.expense}</th><th>{copy.kind}</th><th>{copy.amount}</th><th>{copy.paid}</th><th>{copy.note}</th>{#if canEdit}<th>{copy.actions}</th>{/if}</tr></thead>
           <tbody>{#each expenses as row (String(row.id))}
-            <tr><td>{row.title}</td><td>{ESTATE_EXPENSE_KINDS[row.kind]}</td><td class="num">{row.amount.toFixed(2)}</td><td>{row.paid ? "是" : "否"}</td><td>{row.note || "—"}</td>
-              {#if canEdit}<td><button type="button" disabled={busy} onclick={() => editExpense(row)}>编辑</button> <button type="button" disabled={busy} onclick={() => remove(row)}>删除</button></td>{/if}
+            <tr><td>{row.title}</td><td>{copy.expenseKinds[row.kind]}</td><td class="num">{row.amount.toFixed(2)}</td><td>{row.paid ? copy.yes : copy.no}</td><td>{row.note || "—"}</td>
+              {#if canEdit}<td><button type="button" disabled={busy} onclick={() => editExpense(row)}>{copy.edit}</button> <button type="button" disabled={busy} onclick={() => remove(row)}>{copy.delete}</button></td>{/if}
             </tr>
           {/each}</tbody>
         </table>
       </div>
-    {:else if ready}<p class="muted">尚未登记费用。</p>{/if}
+    {:else if ready}<p class="muted">{copy.noExpenses}</p>{/if}
   </div>
 </section>
 

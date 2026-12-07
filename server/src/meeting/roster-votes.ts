@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
+import { ballotExclusion, describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
 import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
@@ -220,7 +220,7 @@ export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting,
   return describeVoterStanding({
     procedureType, votingSettings, hasWeightField,
     votingWeight: hasWeightField ? row.voting_weight : 0, groupSummary: row.reorg_group_summary,
-    caseClaim,
+    caseClaim, employeeOnly: row.employee_only === true,
   });
 }
 
@@ -231,7 +231,8 @@ export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: 
   if (!ballot || !label) throw notFound();
   const voterStanding = await readVoterStanding(db, meeting, subject);
   return { title: poll.title, version: poll.version, deadline: toIsoDateTimeString(poll.deadline), name: ballot.name,
-    ...publicBallot(ballot), label, revision: ballot.revision, voterStanding } as const;
+    ...publicBallot(ballot), label, revision: ballot.revision, voterStanding,
+    exclusion: voterStanding && ballotExclusion(voterStanding, poll.matter_type) } as const;
 }
 
 export async function voteResults(db: RosterQuery, meeting: VotingMeeting) {

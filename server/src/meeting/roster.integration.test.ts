@@ -12,7 +12,7 @@ import { EDGE_IP_HEADER, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { Hono, type MiddlewareHandler } from "hono";
 import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError, WebhookEvent } from "livekit-server-sdk";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
-import { DateTime, RecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
+import { DateTime, RecordId, StringRecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
 import PDFDocument from "pdfkit";
 import edge from "../../../cloudflare/edge-proxy";
 import { websocketProbe } from "../../test/websocket-probe";
@@ -220,13 +220,18 @@ test.skipIf(!binary)("真实 fork：拒绝 Owner 手工绑定，保留存量，�
     await expect(owner.query("DEFINE TABLE ent_bindable SCHEMALESS;").collect()).rejects.toThrow(/quota/iu);
 
     const headers = { authorization: `Bearer ${await adminToken()}`, "content-type": "application/json" };
-    const oneClick = () => app.request(admin + "/roster_meeting:legacy/archive-config", { method: "POST", headers, body: "{}" });
-    const archive = await oneClick();
+    const oneClick = (language: "en" | "zh") => app.request(admin + "/roster_meeting:legacy/archive-config", {
+      method: "POST", headers, body: JSON.stringify({ language }),
+    });
+    const archive = await oneClick("en");
     const config = await archive.json() as { createdCount?: number; ballotSheet?: string };
     expect({ status: archive.status, body: config }).toEqual({ status: 200, body: expect.objectContaining({ createdCount: 1 }) });
     expect(await caller.query("SELECT VALUE table_name FROM type::record($id);", { id: config.ballotSheet }))
       .toEqual([[expect.stringMatching(/^mtg_arch_[a-f0-9]{16}$/u)]]);
-    expect(await (await oneClick()).json()).toEqual(expect.objectContaining({ createdCount: 0 }));
+    const archiveId = new StringRecordId(config.ballotSheet!);
+    expect(await owner.select<{ label: string }>(archiveId)).toMatchObject({ label: "Meeting ballot details" });
+    expect(await (await oneClick("zh")).json()).toEqual(expect.objectContaining({ createdCount: 0, ballotSheet: config.ballotSheet }));
+    expect(await owner.select<{ label: string }>(archiveId)).toMatchObject({ label: "Meeting ballot details" });
     const claims = () => app.request(`/api/workspaces/${slug}/claims-portal/workbook`, { method: "POST", headers });
     const first = await claims();
     expect(first.status).toBe(200);
@@ -2234,6 +2239,15 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       expect(new TextDecoder().decode((await pdf.bytes()).subarray(0, 5))).toBe("%PDF-");
       expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
         expect.stringMatching(/^回执编号：VOT-/u), `表决模式与本户表决权口径：${formatVoterStandingZh(voterStanding)}`,
+      ]));
+      drawText.mockClear();
+      const english = await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=en`, { headers: { cookie: cookieHeader } });
+      expect(english.status).toBe(200);
+      expect(english.headers.get("content-language")).toBe("en-US");
+      expect(new TextDecoder().decode((await english.bytes()).subarray(0, 5))).toBe("%PDF-");
+      expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
+        "Personal meeting ballot receipt", expect.stringMatching(/^Receipt number: VOT-/u),
+        expect.stringContaining("Secured creditors: CNY 800,000"),
       ]));
     } finally { drawText.mockRestore(); }
     const hostVotes = await (await app.request(room + "/polls", { headers: authHeaders })).json();

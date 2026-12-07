@@ -6,6 +6,8 @@
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { saveLegalReference } from "../lib/legal-reference";
   import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+  import { contentCatalog } from "../lib/i18n/content";
+  import { localeTag } from "../lib/i18n/locale";
 
   let { slug, publicId, onback }: {
     slug: string;
@@ -14,8 +16,12 @@
   } = $props();
 
   const reader = createBrowserContentReader();
+  const copy = $derived($contentCatalog.messages.reader);
+  const common = $derived($contentCatalog.messages.common);
+  type ReaderFailure = Extract<ContentReaderResult, { ok: false }>["reason"];
+  const messages: Partial<Record<ReaderFailure, string>> = $derived(copy.reasons);
   let page = $state<ContentPage | null>(null);
-  let reason = $state<string | null>(null);
+  let reason = $state<ReaderFailure | null>(null);
   let loading = $state(true);
   let researchExcerpt = $state<string | null>(null);
   let selectedLocator = $state<string | null>(null);
@@ -23,30 +29,6 @@
   let saveStatus = $state<"idle" | "saving" | "saved" | "denied" | "quota" | "failed">("idle");
   let sequence = 0;
   let expiryTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const messages: Record<string, string> = {
-    invalid_id: "内容指针格式无效。",
-    workspace_changed: "工作区已切换，请从当前工作区重新打开内容。",
-    session_expired: "内容授权已到期，请重新验证后打开。",
-    content_unavailable: "内容不存在或当前授权不允许读取正文。",
-    not_member: "当前身份不是该工作区的有效成员。",
-    member_removed: "成员资格已失效。",
-    workspace_inactive: "工作区当前不可读取内容。",
-    entitlement_absent: "当前工作区没有内容权益。",
-    entitlement_expired: "内容权益已到期。",
-    license_unknown: "内容来源许可尚未确认。",
-    license_expired: "内容来源许可已到期。",
-    content_not_published: "内容尚未发布。",
-    content_withdrawn: "内容已撤回。",
-    collection_denied: "当前权益不包含该内容集合。",
-    action_denied: "当前权益不允许读取正文。",
-    metadata_only: "当前授权仅可查看元数据。",
-    projection_incomplete: "内容授权尚未完成同步。",
-    projection_stale: "内容授权需要重新确认。",
-    projection_closed: "内容授权已撤销。",
-    idp_rejected: "内容授权服务暂不可用，请稍后重试。",
-    invalid_lifetime: "内容授权服务暂不可用，请稍后重试。",
-  };
 
   function clearPage() {
     if (expiryTimer) clearTimeout(expiryTimer);
@@ -154,33 +136,34 @@
   });
 </script>
 
-<main class="reader">
+<main class="reader" lang={localeTag($contentCatalog.language)}>
   <div class="reader-inner">
-    <button class="back" type="button" onclick={onback}>← 返回工作区内容</button>
+    <button class="back" type="button" onclick={onback}>{copy.back}</button>
     <header>
-      <span class="eyebrow">平台内容 · 独立授权阅读</span>
-      <h1>{page?.title ?? "内容阅读"}</h1>
-      <p>当前工作区：{slug}</p>
+      <span class="eyebrow">{copy.eyebrow}</span>
+      <h1>{page?.title ?? copy.title}</h1>
+      <p>{copy.workspace(slug)}</p>
     </header>
 
     {#if loading}
-      <p class="notice" role="status">正在核验成员、权益与内容授权…</p>
+      <p class="notice" role="status">{copy.checking}</p>
     {:else if reason}
       <div class="notice denied" role="alert">
-        <strong>无法打开正文</strong>
-        <p>{messages[reason] ?? "当前授权不允许读取，请返回工作区后重试。"}</p>
-        <button type="button" onclick={() => void load()}>重新验证</button>
+        <strong>{copy.denied}</strong>
+        <p>{messages[reason] ?? copy.deniedDetail}</p>
+        <button type="button" onclick={() => void load()}>{common.reverify}</button>
       </div>
     {:else if page}
-      {#if researchExcerpt}<section id="research-citation" class="body" aria-label="研究引用的精确位置"><h2>研究引用的精确位置</h2><p>{researchExcerpt}</p></section>{/if}
-      <section class="metadata" aria-label="内容版本与授权">
-        <div><span>精确版本</span><strong>{page.versionLabel ?? `修订 ${page.revision}`} · #{page.revision}</strong></div>
-        <div><span>来源</span><strong>{page.sourceForm} · {page.sourceUrl}</strong></div>
-        <div><span>授权状态</span><strong>当前已授权读取 · 到期后需重新验证</strong></div>
-        <div><span>内容指针</span><strong>{page.publicId}</strong></div>
+      {#if researchExcerpt}<section id="research-citation" class="body" aria-label={copy.excerpt}><h2>{copy.excerpt}</h2><p>{researchExcerpt}</p></section>{/if}
+      <section class="metadata" aria-label={copy.metadata}>
+        <div><span>{copy.version}</span><strong>{page.versionLabel ?? common.revision(page.revision)} · #{page.revision}</strong></div>
+        <div><span>{copy.source}</span><strong>{page.sourceForm} · {page.sourceUrl}</strong></div>
+        <div><span>{copy.authorization}</span><strong>{copy.authorized}</strong></div>
+        <div><span>{copy.pointer}</span><strong>{page.publicId}</strong></div>
       </section>
+      <p class="source-text-note">{copy.sourceTextNotice}</p>
       {#if page.articles.length > 0}
-        <nav class="locators" aria-label="内容定位">
+        <nav class="locators" aria-label={copy.locators}>
           {#each page.articles as article (article.id)}
             <button type="button" onclick={() => chooseLocator(`article:${article.localKey}`)}>{article.label}</button>
           {/each}
@@ -191,29 +174,29 @@
           </section>
         {/each}
       {:else}
-        <nav class="locators" aria-label="段落定位">
+        <nav class="locators" aria-label={copy.paragraphs}>
           {#each page.bodyText.split(/\n\s*\n/u).filter(Boolean) as paragraph, index}
-            <button type="button" onclick={() => chooseLocator(`paragraph:${index + 1}`)}>第 {index + 1} 段</button>
+            <button type="button" onclick={() => chooseLocator(`paragraph:${index + 1}`)}>{copy.paragraph(index + 1)}</button>
           {/each}
         </nav>
-        <article class="body" aria-label="平台内容正文">
+        <article class="body" aria-label={copy.body}>
           {#each page.bodyText.split(/\n\s*\n/u).filter(Boolean) as paragraph, index}
             <p id={`legal-paragraph:${index + 1}`}>{paragraph}</p>
           {/each}
         </article>
       {/if}
-      <section class="reference" aria-label="收藏与批注">
-        <h2>保存引用卡片</h2>
-        <p>仅保存精确版本、来源、定位及你写的批注；平台正文不会复制到工作区。</p>
-        <p>定位：{selectedLocator ?? "全文"}</p>
-        <label for="legal-note">我的批注</label>
+      <section class="reference" aria-label={copy.referenceRegion}>
+        <h2>{copy.saveTitle}</h2>
+        <p>{copy.saveHint}</p>
+        <p>{copy.locator(selectedLocator ?? common.fullText)}</p>
+        <label for="legal-note">{copy.note}</label>
         <textarea id="legal-note" bind:value={note} maxlength="4000" rows="4"></textarea>
-        <button type="button" disabled={!page.canCite || saveStatus === "saving"} onclick={() => void save()}>保存到工作区</button>
-        {#if !page.canCite}<p role="status">当前许可不允许引用或收藏。</p>{/if}
-        {#if saveStatus === "saved"}<p role="status">引用已保存。</p>{/if}
-        {#if saveStatus === "denied"}<p role="alert">当前内容授权已变化，未保存引用。</p>{/if}
-        {#if saveStatus === "quota"}<p role="alert">工作区记录配额已满，引用未保存。</p>{/if}
-        {#if saveStatus === "failed"}<p role="alert">引用保存失败，请检查工作区连接后重试。</p>{/if}
+        <button type="button" disabled={!page.canCite || saveStatus === "saving"} onclick={() => void save()}>{copy.save}</button>
+        {#if !page.canCite}<p role="status">{copy.citationDenied}</p>{/if}
+        {#if saveStatus === "saved"}<p role="status">{copy.saved}</p>{/if}
+        {#if saveStatus === "denied"}<p role="alert">{copy.saveDenied}</p>{/if}
+        {#if saveStatus === "quota"}<p role="alert">{copy.quotaFull}</p>{/if}
+        {#if saveStatus === "failed"}<p role="alert">{copy.saveFailed}</p>{/if}
       </section>
     {/if}
   </div>
@@ -232,6 +215,7 @@
   .metadata span { display: block; color: var(--text-3); font-size: 12px; margin-bottom: 7px; }
   .metadata strong { display: block; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
   .body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.9; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); padding: 28px; }
+  .source-text-note { color: var(--text-2); font-size: 13px; }
   .locators { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0; }
   .locators button { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); padding: 7px 10px; cursor: pointer; }
   .reference { margin-top: 24px; padding: 24px; border: 1px solid var(--border); border-radius: 12px; }

@@ -128,7 +128,7 @@ test("名册表决沿用 Cookie，并以 PDF 原样下载个人回执", async ()
   const api = createPublicRosterApi(Object.assign(async (path: unknown, init?: RequestInit) => {
     seen.push({ path, init });
     if (init?.method === "POST") return Response.json(ballot);
-    if (String(path).endsWith(".pdf")) return new Response("%PDF", { headers: { "Content-Type": "application/pdf" } });
+    if (String(path).includes("/receipt.pdf")) return new Response("%PDF", { headers: { "Content-Type": "application/pdf" } });
     return Response.json({ meetingId, polls: [] });
   }, { preconnect: () => {} }), meetingId);
   const vote = { option: "no", note: "保留意见", requestId: "4fede346-5465-4e77-826a-c697f7b76638" };
@@ -137,10 +137,12 @@ test("名册表决沿用 Cookie，并以 PDF 原样下载个人回执", async ()
   const file = await api.receipt("poll:a/b");
   expect(file.type).toBe("application/pdf");
   expect(await file.text()).toBe("%PDF");
+  expect(await (await api.receipt("poll:a/b", "en")).text()).toBe("%PDF");
   expect(seen.map(({ path, init }) => [path, init?.method])).toEqual([
     ["/api/meeting/roster/polls", "GET"],
     ["/api/meeting/roster/polls/poll%3Aa%2Fb/vote", "POST"],
     ["/api/meeting/roster/polls/poll%3Aa%2Fb/receipt.pdf", "GET"],
+    ["/api/meeting/roster/polls/poll%3Aa%2Fb/receipt.pdf?lang=en", "GET"],
   ]);
   expect(seen[1]?.init?.body).toBe(JSON.stringify(vote));
   expect(seen[2]?.init?.credentials).toBe("include");

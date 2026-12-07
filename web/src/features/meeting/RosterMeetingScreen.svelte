@@ -2,10 +2,12 @@
   import { meetingCatalog, meetingFeedback, rosterFieldText, rosterIdentityHintText, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
+  import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
   import { PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { localeTag } from "../../lib/i18n/locale";
+  import { selectPublicLocale } from "../../lib/i18n/public-locale";
   import { onMount, untrack } from "svelte";
   import RosterMeetingPolls from "./RosterMeetingPolls.svelte";
   import { Room, RoomEvent, Track, type RemoteTrack, type RemoteTrackPublication } from "livekit-client";
@@ -498,6 +500,7 @@
 <main lang={localeTag($meetingCatalog.language)} class="ui-native roster-page" class:narrow={!session && !!pass}>
   <header class="page-head">
     <span class="eyebrow">{copy.pageTitle}</span>
+    <WorkspaceLanguagePicker onselect={selectPublicLocale} />
     <h1>{title}</h1>
     {#if attendeeLabel}<p>{attendeeLabel}</p>{/if}
   </header>
@@ -583,7 +586,7 @@
           {copy.optionalCheckHint}
         {/if}
       </p>
-      <PublicTurnstile action={PUBLIC_ACTION.roster} copy={feedbackCopy.verification} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+      <PublicTurnstile action={PUBLIC_ACTION.roster} language={$meetingCatalog.language} copy={feedbackCopy.verification} bind:token={turnstileToken} bind:reset={resetTurnstile} />
       <button class="primary" disabled={busy || (challengeRequired && !turnstileToken)}>{copy.verifyAndJoin}</button>
     </form>
   {:else}

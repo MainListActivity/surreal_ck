@@ -395,7 +395,8 @@
       return;
     }
     void runArchive(async () => {
-      const created = await api.provisionArchive(meeting.id, weightField || defaultRosterWeightField(weightColumns, defaults?.weightField));
+      const selectedWeight = weightField || defaultRosterWeightField(weightColumns, defaults?.weightField);
+      const created = await api.provisionArchive(meeting.id, selectedWeight, $meetingCatalog.language);
       await onSheetsCreated?.();
       if (disposed) return;
       attendanceSheet = created.attendanceSheet ?? "";
@@ -638,7 +639,7 @@
       </div>
       <p>{meeting.status === "closed" || isPollClosed(poll.deadline, now) ? copy.closed : copy.open}
         · {poll.allowChange ? copy.canRevote : copy.cannotRevote}</p>
-      <p>{copy.deadline}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
+      <p>{copy.deadline}{" "}<time datetime={poll.deadline}>{formatBeijingTime(poll.deadline)}</time></p>
       <div class="actions">
         <label>{copy.yesOption}
           <select value={assessment.approveKey} onchange={(event) => {

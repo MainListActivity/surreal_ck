@@ -74,6 +74,25 @@ export const DISTRIBUTION_DISPOSITION_LABELS = {
 
 export type DistributionDisposition = keyof typeof DISTRIBUTION_DISPOSITION_LABELS;
 
+export type DistributionNoteText = {
+  securedPayment: (amount: number, rate: number) => string;
+  collateralShortfall: (amount: number) => string;
+  reclassifiedShortfall: (hasSecuredPayment: boolean) => string;
+  disputedReserve: string;
+  dispositions: Readonly<Record<DistributionDisposition, string>>;
+  separator: string;
+};
+
+const distributionNoteTextZh: DistributionNoteText = {
+  securedPayment: (amount, rate) => `特定变现专款受偿 ${amount.toFixed(2)} 元，占原担保债权清偿率 ${rate.toFixed(2)}%`,
+  collateralShortfall: (amount) => `差额 ${amount.toFixed(2)} 元转入第三顺位·普通`,
+  reclassifiedShortfall: (hasSecuredPayment) => hasSecuredPayment
+    ? "担保物变现不足转普通债权" : "担保物变现不足转普通债权（专款受偿 0.00 元，原担保清偿率 0.00%）",
+  disputedReserve: "第119条涉诉未决争议差额预留提存",
+  dispositions: DISTRIBUTION_DISPOSITION_LABELS,
+  separator: "；",
+};
+
 export type DistributionClaimInput = {
   creditorName: string;
   identityCode: string;
@@ -363,6 +382,7 @@ function distributeTierRows(
   tier: DistributionPriorityTier,
   items: Iterable<GroupedItem>,
   poolCents: number,
+  noteText: DistributionNoteText,
 ): { rows: DistributionRow[]; allocatedTotalCents: number; confirmedTotalCents: number } {
   const groups = [...items];
   const weights = groups.map((item) => item.confirmedCents);
@@ -373,9 +393,9 @@ function distributeTierRows(
     const original = item.originalSecuredCents;
     const originalRate = pctFromCents(allocated, original);
     const details = original > 0
-      ? [`特定变现专款受偿 ${centsToYuan(allocated).toFixed(2)} 元，占原担保债权清偿率 ${originalRate.toFixed(2)}%`]
+      ? [noteText.securedPayment(centsToYuan(allocated), originalRate)]
       : [];
-    if (item.isDisputedReserve) details.push("第119条涉诉未决争议差额预留提存");
+    if (item.isDisputedReserve) details.push(noteText.disputedReserve);
     return {
       creditor_name: item.creditorName,
       identity_hint: item.identityHint,
@@ -392,7 +412,7 @@ function distributeTierRows(
         original_secured_amount: centsToYuan(original),
         original_secured_payout_rate_pct: originalRate,
       }),
-      note: [...details, ...item.notes, DISTRIBUTION_DISPOSITION_LABELS[item.disposition]].join("；"),
+      note: [...details, ...item.notes, noteText.dispositions[item.disposition]].join(noteText.separator),
     };
   });
   return { rows, allocatedTotalCents: sumCents(allocations), confirmedTotalCents };
@@ -471,7 +491,10 @@ function allocateCollateral(items: readonly InternalItem[], pools: readonly Coll
 }
 
 /** 逐笔担保分配、剩余一般财产按法定顺位分配，全部以整数分运算。 */
-export function calculateClaimsDistribution(input: ClaimsDistributionInput): ClaimsDistributionResult {
+export function calculateClaimsDistribution(
+  input: ClaimsDistributionInput,
+  noteText: DistributionNoteText = distributionNoteTextZh,
+): ClaimsDistributionResult {
   const bankruptcyCosts = toCents(input.bankruptcyCosts, "破产费用与共益债务");
   const collateral = readCollateral(input);
   const securedValue = sumCents(collateral.pools.map((pool) => pool.cents));
@@ -529,10 +552,10 @@ export function calculateClaimsDistribution(input: ClaimsDistributionInput): Cla
     groupItem(grouped.get("担保优先")!, item, paid, {
       securedOriginal: item.confirmedCents,
       separateByTag: collateral.detailed,
-      note: shortfall > 0 ? `差额 ${centsToYuan(shortfall).toFixed(2)} 元转入第三顺位·普通` : undefined,
+      note: shortfall > 0 ? noteText.collateralShortfall(centsToYuan(shortfall)) : undefined,
     });
     groupItem(grouped.get("第三顺位·普通")!, item, shortfall, {
-      note: paid > 0 ? "担保物变现不足转普通债权" : "担保物变现不足转普通债权（专款受偿 0.00 元，原担保清偿率 0.00%）",
+      note: noteText.reclassifiedShortfall(paid > 0),
     });
   });
 
@@ -543,7 +566,7 @@ export function calculateClaimsDistribution(input: ClaimsDistributionInput): Cla
   const rows: DistributionRow[] = [];
   const tierSummaries = DISTRIBUTION_PRIORITY_TIERS.map((tier): DistributionTierSummary => {
     const pool = tier === "担保优先" ? securedUsed : tier === "劣后不予分配" ? 0 : remainingGeneral;
-    const result = distributeTierRows(tier, grouped.get(tier)!.values(), pool);
+    const result = distributeTierRows(tier, grouped.get(tier)!.values(), pool, noteText);
     if (tier !== "担保优先") remainingGeneral -= result.allocatedTotalCents;
     rows.push(...result.rows.sort((a, b) =>
       b.confirmed_amount - a.confirmed_amount || a.creditor_name.localeCompare(b.creditor_name, "zh-Hans-CN")));

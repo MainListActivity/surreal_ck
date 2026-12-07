@@ -3,6 +3,8 @@
   import { meetingCatalog } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
+  import WorkspaceLanguagePicker from "../../components/WorkspaceLanguagePicker.svelte";
+  import { selectPublicLocale } from "../../lib/i18n/public-locale";
   import { Button } from "$lib/components/ui/button/index.js";
   import { Input } from "$lib/components/ui/input/index.js";
   import { Label } from "$lib/components/ui/label/index.js";
@@ -155,6 +157,7 @@
   <main lang={localeTag($meetingCatalog.language)} class="meeting-shell" class:narrow={stage === "form" || stage === "waiting" || stage === "finished"}>
     <header class="meeting-head">
       <span class="eyebrow">{copy.pageTitle}</span>
+      <WorkspaceLanguagePicker onselect={selectPublicLocale} />
       <h1>{copy.guestMeeting}</h1>
     </header>
     {#if support.kind !== "supported"}
@@ -162,7 +165,7 @@
     {:else if stage === "form"}
       <Card.Root>
         <form onsubmit={submit}>
-          <PublicTurnstile action={PUBLIC_ACTION.guest} copy={feedbackCopy.verification} bind:token={turnstileToken} bind:reset={resetTurnstile} />
+          <PublicTurnstile action={PUBLIC_ACTION.guest} language={$meetingCatalog.language} copy={feedbackCopy.verification} bind:token={turnstileToken} bind:reset={resetTurnstile} />
           <Label>{copy.displayName} <Input class="h-10" bind:value={name} maxlength={80} required /></Label>
           <Label>{copy.accessCode} <Input class="h-10" bind:value={code} inputmode="numeric" maxlength={6} type="password" /></Label>
           <div class="device-check">

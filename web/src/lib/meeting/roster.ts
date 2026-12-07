@@ -1,5 +1,6 @@
 import type { MeetingSfuCredentials, RosterMeetingFocus } from "@surreal-ck/shared";
 import type { VoterStanding } from "@surreal-ck/shared/roster-meeting-voting";
+import type { Locale } from "../i18n/locale";
 import type { RosterBallot, RosterPoll } from "./roster-polls";
 
 const publicBase = "/api/meeting/roster";
@@ -258,8 +259,8 @@ export function createPublicRosterApi(fetcher?: typeof fetch, initialMeetingId?:
     polls: async () => (await request<{ readonly meetingId: string; polls: RosterPoll[] }>("polls")).polls,
     vote: (poll: string, input: { option: string; note?: string; requestId?: string }) =>
       request<RosterBallot & { readonly meetingId: string }>(`${pollPath(poll)}/vote`, { method: "POST", body: input }),
-    receipt: async (poll: string) =>
-      (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf`, {
+    receipt: async (poll: string, language: Locale = "zh") =>
+      (await rosterRequest(`${publicBase}/${pollPath(poll)}/receipt.pdf${language === "en" ? "?lang=en" : ""}`, {
         fetcher, credentials: "include", meetingId: requireMeetingId(), slot,
       })).blob(),
     statements: async () =>

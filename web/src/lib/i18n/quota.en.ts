@@ -90,7 +90,7 @@ export const quotaEn = {
   available: (value: string) => `${value} available`,
   settled: (value: string) => `${value} settled`,
   trialTime: (endsAt: string, hours: string, allowance: string) => `The seven-day trial uses the server clock and ends at ${endsAt} (UTC). Hours left: ${hours}. Shared AI credits: ${allowance}. Capacity is limited.`,
-  trialContent: (names: string) => `Trial content: ${names}. Professional modules, the Max machine channel, and bulk copying are excluded.`,
+  trialContent: (names: string) => `Trial content: ${names}. Specialty modules, Max API/MCP access and bulk copying are excluded.`,
   selectorExact: (table: string) => `Table ${table}`,
   resourceLabels: {
     "fallback-table": "Other tables",

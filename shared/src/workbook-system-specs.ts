@@ -47,6 +47,16 @@ export const ARCHIVE_SHEET_SPECS: Record<ArchiveKind, { label: string; columns: 
   },
 };
 
+const archiveSheetLabelsEn: Record<ArchiveKind, string> = {
+  attendance: "Meeting attendance archive",
+  vote: "Meeting voting summary",
+  ballot: "Meeting ballot details",
+};
+
+export function archiveSheetLabel(kind: ArchiveKind, language: "zh" | "en" = "zh"): string {
+  return language === "en" ? archiveSheetLabelsEn[kind] : ARCHIVE_SHEET_SPECS[kind].label;
+}
+
 export const ROSTER_COLUMN_DEFS: GridColumnDef[] = [
   { key: "subject_type", label: "主体类型", fieldType: "single_select", required: true, options: ["enterprise", "person", "individual"] },
   { key: "name", label: "名称", fieldType: "text", required: true },
