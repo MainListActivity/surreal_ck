@@ -35,7 +35,7 @@ export const LANGUAGE_COOKIE = "mp_lang";
 const ONE_YEAR_SECONDS = 60 * 60 * 24 * 365;
 
 function preferenceCookie(name: string, value: string): string {
-  return `${name}=${value}; Path=/; Max-Age=${ONE_YEAR_SECONDS}; SameSite=Lax; Secure`;
+  return `${name}=${value}; Path=/; Max-Age=${ONE_YEAR_SECONDS}; SameSite=Lax; Secure; HttpOnly`;
 }
 
 export interface LanguageDecision {

@@ -1,13 +1,8 @@
 ---
 // 字体全部自托管：不向 Google 传访客 IP（欧盟合规），中国大陆访问也稳定。
-// 中文字体按 unicode-range 分片，浏览器只下载页面实际用到的字形。
-import "@fontsource/spectral/500.css";
-import "@fontsource/spectral/600.css";
-import "@fontsource/spectral/500-italic.css";
-import "@fontsource-variable/plus-jakarta-sans";
-import "@fontsource-variable/noto-sans-sc";
-import "@fontsource-variable/noto-serif-sc";
+// 构建脚本按站内实际字符集二次 subset，浏览器仍按 unicode-range 只下载用到的分片。
 import "../styles/global.css";
+import { marketingFontCssPath } from "../generated/font-manifest";
 import JijiSupport from "../components/JijiSupport.astro";
 import { SITE_ORIGIN, htmlLang, hreflangLinks, locales, ogLocale, type Alternates, type Locale } from "../i18n/locales";
 
@@ -65,6 +60,7 @@ const alternateOgLocales = locales.filter((item) => item !== locale && alternate
     <meta name="twitter:title" content={resolvedTitle} />
     <meta name="twitter:description" content={resolvedDescription} />
     <meta name="twitter:image" content={`${siteOrigin}/og.png`} />
+    <link rel="stylesheet" href={marketingFontCssPath} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>{resolvedTitle}</title>
   </head>

@@ -8,7 +8,7 @@ import type { EnsureUserResult, HttpIdpAdminClient, IdpAdminClientSource } from 
 import { IdpAdminError } from "./idp-admin-client";
 import type { InviteAuditStore, InviteAuditRow, InviteExecution, InviteOutcome } from "./invite-store";
 import { runningTestKitProvisions, TEST_KIT_KEY_PREFIX, testKitInviteKey } from "../test-kit/provision-state";
-import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE, WorkspaceProvisioningConflict } from "../workspaces/provisioning-conflict";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, INVITE_PROVISIONING_STALE, PROVISIONING_REPAIR_MESSAGE, WorkspaceProvisioningConflict } from "../workspaces/provisioning-conflict";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "../workspaces/pro-trial-delivery-stage";
 import { PROVISIONING_BUDGET_MS, ProvisioningBudget } from "../workspaces/provisioning-budget";
@@ -112,6 +112,10 @@ function requestDigest(input: CreateOpsInvitation, testKit?: true): string {
 
 const TIMED = "timed" as const;
 
+function retryableInviteFailure(code: string | null): boolean {
+  return code === INVITE_PROVISIONING_CONFLICT || code === INVITE_PROVISIONING_REPAIR || code === INVITE_PROVISIONING_STALE;
+}
+
 /** IdP 邀请 token 有效期（ma_hono provision/reissue 恒定 24h）。 */
 const ACTIVATION_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -130,8 +134,10 @@ function replayResult(row: InviteAuditRow): InviteResult {
         ? "重放返回既有结果；激活链接已收取或本未签发"
         : row.errorCode === INVITE_PROVISIONING_CONFLICT
           ? "开通遇到事务冲突，请使用原请求重试"
-          : row.errorCode === INVITE_PROVISIONING_REPAIR ? PROVISIONING_REPAIR_MESSAGE
-            : "重放返回既有失败结果；换用新幂等键可重试";
+          : row.errorCode === INVITE_PROVISIONING_STALE
+            ? "开通执行已中断且无完成证据，请使用原请求重试"
+            : row.errorCode === INVITE_PROVISIONING_REPAIR ? PROVISIONING_REPAIR_MESSAGE
+              : "重放返回既有失败结果；换用新幂等键可重试";
   return {
     idempotencyKey: row.idempotencyKey,
     status: row.status,
@@ -213,11 +219,10 @@ export class InviteService {
           && row.planKey === input.planKey && row.reason === input.reason
         : (row.repairRequestDigest ?? row.requestDigest) === digest;
       if (!matches) {
-        if (options?.testKit && row.status === "failed" && row.errorCode !== INVITE_PROVISIONING_CONFLICT && row.errorCode !== INVITE_PROVISIONING_REPAIR) return replayResult(row);
+        if (options?.testKit && row.status === "failed" && !retryableInviteFailure(row.errorCode)) return replayResult(row);
         throw new InviteError("invite-conflict", "幂等键已用于其他请求");
       }
-      if (row.status === "failed" && (row.errorCode === INVITE_PROVISIONING_CONFLICT
-        || row.errorCode === INVITE_PROVISIONING_REPAIR)) {
+      if (row.status === "failed" && retryableInviteFailure(row.errorCode)) {
         const resumed = await budget.run(() => this.deps.store.resumeConflict(row.id, actor.subject, execution, legacyRepair ? digest : undefined));
         if (!resumed) {
           const current = await this.deps.store.byKey(input.idempotencyKey) ?? row;

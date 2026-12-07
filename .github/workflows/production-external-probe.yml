@@ -1,0 +1,107 @@
+name: Production external probe
+
+run-name: "Production external probe ${{ github.run_number }}"
+
+on:
+  schedule:
+    # GitHub 控制面独立于生产 Cloudflare/origin；5 分钟拨测，连续两轮失败才告警。
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      validate_alert_path:
+        description: "用必然失败的测试目标发送一次标明演练的 incident，验证公司 ops_alert → route:incident 链路"
+        required: false
+        type: boolean
+        default: false
+
+# 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写导致重复 incident 或丢失恢复。
+concurrency:
+  group: production-external-probe-public-surface
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  probe:
+    name: Probe production public surface
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    environment:
+      name: production
+    env:
+      ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
+      ORIGIN_USER: ${{ vars.ORIGIN_USER }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Configure SSH
+        id: origin_ssh
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY ORIGIN_KNOWN_HOSTS ORIGIN_HOST ORIGIN_USER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured in the production environment"
+              exit 1
+            fi
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          if ! ssh-keygen -y -P '' -f ~/.ssh/origin >/dev/null 2>&1; then
+            echo "::error::SSH_KEY is not an unencrypted OpenSSH/PEM private key"
+            exit 1
+          fi
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+
+      - name: Restore probe state
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .probe-state
+          key: production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            production-external-probe-state-
+
+      - name: Probe production
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PROBE_VALIDATE_ALERT_PATH: ${{ inputs.validate_alert_path == true || github.event.inputs.validate_alert_path == 'true' }}
+        run: python3 scripts/production-probe.py
+
+      - name: Save probe state
+        if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .probe-state
+          key: production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/origin

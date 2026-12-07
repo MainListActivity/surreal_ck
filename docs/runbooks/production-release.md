@@ -91,6 +91,8 @@ Variables（2026-10-19 只读核对，前端 12 项全部存在，核对方法�
 
 server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-alert/`）按 key 限流（`ORIGIN_ENV_OPS_ALERT_DEDUPE_MINUTES`，默认 30 分钟），出口前统一脱敏（敏感字段名的值替换）与限长（key/title ≤200 字符、detail ≤4KB），再发往全部已配置出口。Paddle webhook 连续失败、对账发现本地缺少事件及正式自动开通转复核时使用此出口。
 
+工作区开通与邀请开通的两个 convergence worker 在实际清理/标记成功后，另按轮发送一条 company-only `warning` 汇总（`workspace-provisioning:convergence:*` 或 `ops-invitation:convergence:*`）。明细只含 slug、阶段、创建时间与处理结果，不含邮箱、激活链接或凭据；同一对象在同一进程内不重复告警，成功收敛后的终态也使其跨进程不再成为候选。告警失败只记日志，不影响收敛。
+
 - **默认出口：公司系统**。`ORIGIN_ENV_OPS_ALERT_COMPANY_URL`（公司库 http(s) 地址，调用 `/rpc`）与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY`（`ops_alert_writer` 写入密钥，≥16 字符）须一起配置；可选 `ORIGIN_ENV_OPS_ALERT_COMPANY_NS` / `_DB` / `_ACCESS`（默认 `company` / `main` / `ops_alert_writer`）。server 以该 RECORD access 登录 company/main，只调用 `fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)`；去重、计数与转 incident 任务由公司系统（surreal-ck-operations）负责。写入身份与密钥由老板在公司库开通。
 - **可选第二出口：webhook**。`ORIGIN_ENV_OPS_ALERT_WEBHOOK_URL`（http(s)）与可选 `ORIGIN_ENV_OPS_ALERT_WEBHOOK_SECRET`（≥16 字符）；报文 `POST` JSON `{ key, severity, title, detail, source, occurred_at }`，配置密钥时附 `X-Ops-Alert-Signature: t=<unix 秒>,v1=<hex HMAC-SHA256(secret, "<t>.<body>")>`。
 - **未配置 / 失败**：全部未配置（含空值）时不外发，只保留现有日志。出口之间互不影响；失败只记 `[ops-alert] 告警发送失败`（含出口名与原因，不含 URL、密钥、令牌），不影响业务请求与后台循环。凭证只进 `server.env`，不进日志与前端。主机侧备份失败通知见 [异地备份手册](surrealdb-offsite-backup.md#失败通知)。
@@ -161,6 +163,16 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 公司系统 `ops_alert` 收到一条 `critical`：Actions run 链接、目标完整 SHA、state、固定 note 诊断码（`bridge_health_failed`、`release_failed`、`previous_restored` 或 `origin_job_failed`）。不发送原始状态 note、日志、env 值或密钥，不走个人通知或 webhook。发送失败只记警告，不改变发布结果；SSH 未配置、不可达或作业在补发步骤前被终止时，未落终态的失败可能无法投递，须查 GitHub run。
 
 启用前需先应用 `surreal-ck-operations` 的 **schema 077**（否则公司库会丢掉发布详情），再按[异地备份手册](surrealdb-offsite-backup.md)的安装方式更新主机 `/usr/local/sbin/sck-ops-alert`。确认部署用户可执行它，且可经现有权限读取 `server.env`（`OPS_ALERT_COMPANY_URL` / `OPS_ALERT_COMPANY_KEY`）和写入发布状态目录；无需给 GitHub runner 增加告警出口。
+
+### 生产外部拨测
+
+`Production external probe` 每 5 分钟由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（`status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。
+
+连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
+
+告警不直连公司库：`OPS_ALERT_COMPANY_URL` 是 origin 主机侧内网/回环地址，GitHub runner 不应也无法直连。拨测只在需要发送 incident/恢复/演练时，复用 production environment 现有的 `ORIGIN_SSH_KEY`（或 `SSH_KEY`）与 `ORIGIN_HOST` / `ORIGIN_USER` / `ORIGIN_KNOWN_HOSTS`，经 #524 同一条受控 SSH 路径在 origin 上调用已安装的 `/usr/local/sbin/sck-ops-alert`；公司 URL 与写入密钥只留在主机 `server.env`，不会进入 GitHub runner。workflow 使用后删除 runner 上的临时 SSH key。公司 `ops_alert` schema 目前只允许 `surreal-ck-server` / `surreal-ck-host` 两个 source，拨测因此按实际发送身份使用 `surreal-ck-host`；detail 只放公司白名单内的 `environment` / `consecutiveFailures` / `failures` / `threshold`，run URL、目标列表与逐检查错误留在 Actions 日志，避免被公司侧脱敏器静默丢弃。不新增 webhook，不发送给个人，也不需要新增仓库 secret。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
+
+告警链路演练：手动运行 `Production external probe`，勾选 `validate_alert_path`。它会用 `.invalid` 测试目标产生必然失败，发送标题含 `[演练]` 且 key 含 run id 的 incident；不修改真实拨测状态。演练后由值班流程关闭该 incident。
 
 只读查看（不改变主机状态）：在 origin 上用 `main` 分支中 `scripts/deploy/origin-release.sh` 的副本执行 `--status <release-id>` 与 `--log <release-id>`。CI 在终态后会删除 `/tmp` 中的副本。
 

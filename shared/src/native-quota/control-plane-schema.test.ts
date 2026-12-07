@@ -126,8 +126,10 @@ describe("_system native quota control-plane schema", () => {
       68, 69, 70, 71, 72,
       // 073：开通补偿审计保留 slug 与物理库名，便于清理后只读核验。
       73,
-      // 074：方案与内容集合可选英文显示名。
+      // 074：CSP Report-Only 违规的隐私保护聚合，支撑 enforce 前评估。
       74,
+      // 075：方案与内容集合可选英文显示名。
+      75,
     ];
     expect(versions).toEqual(expected);
   });

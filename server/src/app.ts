@@ -1,4 +1,5 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
+import { createCspReportOpsRoutes, createCspReportRoutes } from "./routes/csp-report";
 import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
@@ -24,6 +25,7 @@ import { createProTrialRoutes } from "./routes/pro-trial";
 import { Hono } from "hono";
 import { handleError } from "./middleware/error";
 import { requestLogger } from "./middleware/logger";
+import { securityHeaders } from "./middleware/security-headers";
 import { healthRoutes } from "./routes/health";
 import { createAiChatRoutes, type AiChatService, type CallerSessionFactory } from "./routes/ai-chat";
 import { createAiStreamRoutes } from "./routes/ai-stream";
@@ -505,6 +507,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     }
   }
   base.use("*", requestLogger);
+  base.use("*", securityHeaders);
   base.use(TRIAL_PATH, trialRequestCors());
   base.use("*", publicProtection.traffic);
   base.onError(handleError);
@@ -516,6 +519,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
     .route("/", createUpgradeProbeRoutes(workspaceScope))
     .route("/", createTrialRequestRoutes())
+    .route("/", createCspReportRoutes())
     .route("/", createAuthRoutes(
       options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),
       options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
@@ -625,6 +629,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser,
     }))
     .route("/", createFunnelRoutes())
+    .route("/", createCspReportOpsRoutes())
     .route("/", createOpsFollowUpRoutes({ service: opsFollowUpService }))
     .route("/", createOpsProposalRoutes({ service: opsProposalService }))
     .route("/", createOpsAutonomyRoutes({ service: opsAutonomyService }))

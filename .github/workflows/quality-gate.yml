@@ -151,7 +151,8 @@ jobs:
           "$SURREAL_BINARY" validate shared/sql/system/071-workspace-provisioning-ownership.surql
           "$SURREAL_BINARY" validate shared/sql/system/072-hosted-workspace-write-state.surql
           "$SURREAL_BINARY" validate shared/sql/system/073-provisioning-compensation-audit.surql
-          "$SURREAL_BINARY" validate shared/sql/system/074-product-display-names.surql
+          "$SURREAL_BINARY" validate shared/sql/system/074-csp-report-aggregate.surql
+          "$SURREAL_BINARY" validate shared/sql/system/075-product-display-names.surql
           pnpm --filter @surreal-ck/shared exec bun test ./sql/workspace-template/index.test.ts
           export LOCAL_SURREAL_ROOT_PASS="$(openssl rand -hex 24)"
           "$SURREAL_BINARY" start --no-banner --log none --allow-all --bind 127.0.0.1:18000 \
@@ -189,6 +190,7 @@ jobs:
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
+          python3 scripts/production-probe.test.py
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer

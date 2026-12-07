@@ -329,10 +329,14 @@ describe("server startup", () => {
         calls.push("convergence:start");
         return { stop: () => { calls.push("convergence:stop"); } };
       },
+      startInvitationConvergence: () => {
+        calls.push("invite-convergence:start");
+        return { stop: () => { calls.push("invite-convergence:stop"); } };
+      },
       closeRootConnection: async () => { calls.push("root:close"); },
     });
     await running.shutdown("SIGTERM");
-    expect(calls).toEqual(["listen", "jobs:start", "convergence:start", "server:stop", "jobs:stop", "convergence:stop", "root:close"]);
+    expect(calls).toEqual(["listen", "jobs:start", "convergence:start", "invite-convergence:start", "server:stop", "jobs:stop", "convergence:stop", "invite-convergence:stop", "root:close"]);
   });
 
   test("启动步骤遇到可重试事务冲突时整步重试", async () => {
