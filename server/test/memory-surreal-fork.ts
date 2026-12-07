@@ -6,17 +6,18 @@ export function startMemorySurrealFork(binary: string, { allowAll = false } = {}
   const reservation = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const address = `127.0.0.1:${reservation.port}`;
   reservation.stop(true);
-  const password = crypto.randomUUID();
+  const authentication = { username: "fixture", password: crypto.randomUUID() };
   const url = `ws://${address}/rpc`;
   const clients: Surreal[] = [];
   const fork = Bun.spawn([
     binary, "start", "--no-banner", "--log", "none",
     ...(allowAll ? ["--allow-all"] : []),
-    "--bind", address, "--user", "fixture", "--pass", password, "memory",
+    "--bind", address, "--user", authentication.username, "--pass", authentication.password, "memory",
   ], { stdout: "ignore", stderr: "ignore" });
 
   return {
     url,
+    authentication,
     async ready() {
       const signal = AbortSignal.timeout(3_000);
       while (!signal.aborted && fork.exitCode === null && !fork.signalCode) {
@@ -29,7 +30,7 @@ export function startMemorySurrealFork(binary: string, { allowAll = false } = {}
     async connect(scope: { namespace: string; database: string }) {
       const db = new Surreal();
       clients.push(db);
-      await db.connect(url, { authentication: { username: "fixture", password }, reconnect: false });
+      await db.connect(url, { authentication, reconnect: false });
       await db.use(scope);
       return db;
     },
