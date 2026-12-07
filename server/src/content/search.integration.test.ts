@@ -84,6 +84,14 @@ test("authorized catalog filters before pagination and count", async () => {
     expect(denied[0]).toHaveLength(0);
     const count = await reader.query(CONTENT_SEARCH_COUNT_QUERY, { ...filters, keyword: "", kind: "all", from: "", until: "", jurisdiction: "" });
     expect(count[0]).toEqual([{ total: 1 }]);
+    const defaultFilters = { ...filters, kind: "all", from: "", until: "", jurisdiction: "" };
+    for (const keyword of ["", "甲法"]) {
+      const matches = (await reader.query(CONTENT_SEARCH_QUERY, { ...defaultFilters, keyword }))[0] as Array<{ public_id: string }>;
+      expect(matches.map(({ public_id }) => public_id)).toEqual(["a-v1"]);
+    }
+    const unmatched = { ...defaultFilters, keyword: "LCA06" };
+    expect((await reader.query(CONTENT_SEARCH_QUERY, unmatched))[0]).toEqual([]);
+    expect(((await reader.query(CONTENT_SEARCH_COUNT_QUERY, unmatched))[0] as Array<{ total: number }>)[0]?.total ?? 0).toBe(0);
     expect((await reader.query("SELECT * FROM content_publication_projection;"))[0]).toEqual([]);
     // A corrected publication replaces the searchable facet, while the old
     // version remains a stable pointer and needs its own read authorization.
