@@ -24,5 +24,7 @@ test("交付上传公开响应带安全基线头，CORS 仍只放行配置源", 
   expect(response.headers.get("access-control-allow-credentials")).toBeNull();
   expect(response.headers.get("strict-transport-security")).toBe("max-age=31536000");
   expect(response.headers.get("x-content-type-options")).toBe("nosniff");
-  expect(response.headers.get("content-security-policy-report-only")).toBe(API_CSP_REPORT_ONLY);
+  expect(response.headers.get("content-security-policy-report-only"))
+    .toBe(`${API_CSP_REPORT_ONLY}; report-uri https://app.test/api/public/csp-report; report-to csp`);
+  expect(response.headers.get("reporting-endpoints")).toBe('csp="https://app.test/api/public/csp-report"');
 });
