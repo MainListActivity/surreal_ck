@@ -123,7 +123,9 @@ describe("_system native quota control-plane schema", () => {
       // 067：已付款的待认领来源按订阅或交易登记公司提醒。
       67,
       // 068：D37 正式试用修订 pro_trial_r2 切换至 trial_v3。
-      68, 69, 70, 71,
+      68, 69, 70, 71, 72,
+      // 073：开通补偿审计保留 slug 与物理库名，便于清理后只读核验。
+      73,
     ];
     expect(versions).toEqual(expected);
   });

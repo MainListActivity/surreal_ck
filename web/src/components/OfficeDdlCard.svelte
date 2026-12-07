@@ -1,16 +1,16 @@
 <script lang="ts">
   import { officeCatalog, officeError, officeGeneratedText } from "../lib/i18n/office";
   import { getSurreal } from "../lib/surreal";
-  import { isWorkspaceAdmin } from "../lib/permissions.svelte";
-  import { readOfficeDdl, decideOfficeDdl, reconcileOfficeDdl, type OfficeDdlIntent } from "../lib/office-ddl";
+  import { canWriteSharedStructure } from "../lib/permissions.svelte";
+  import { readOfficeDdl, executeOfficeDdl, type OfficeDdlIntent } from "../lib/office-ddl";
   import { DDL_TERMINAL } from "@surreal-ck/shared/office-ddl";
 
-  let { id, onresolved }: { id: string; onresolved?: () => Promise<void> } = $props();
+  let { id, slug, onresolved }: { id: string; slug?: string; onresolved?: () => Promise<void> } = $props();
   let intent = $state<OfficeDdlIntent | null>(null);
   let error = $state<string | null>(null);
   let busy = $state(false);
   let generation = 0;
-  const admin = $derived(isWorkspaceAdmin());
+  const admin = $derived(Boolean(slug) && canWriteSharedStructure());
   // 每个请求绑定打开时的连接；卸载/换 workspace 后迟到结果不更新新界面。
   $effect(() => {
     const target = id;
@@ -43,7 +43,7 @@
   });
 
   async function act(action: "approve" | "reject" | "reconcile") {
-    if (!intent || busy) return;
+    if (!intent || busy || !slug || !admin) return;
     if (action === "approve" && !window.confirm(copy.confirmDdl)) return;
     busy = true;
     error = null;
@@ -51,9 +51,7 @@
     const conn = getSurreal();
     const started = generation;
     try {
-      const next = action === "reconcile"
-        ? await reconcileOfficeDdl(conn, target)
-        : await decideOfficeDdl(conn, target, action);
+      const next = await executeOfficeDdl(slug, target, action);
       if (started !== generation || target !== id || conn !== getSurreal()) return;
       intent = next;
       if (DDL_TERMINAL.has(next.status)) await onresolved?.();

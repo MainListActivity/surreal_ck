@@ -10,6 +10,7 @@ import { omitNullishSurrealFields } from "@surreal-ck/shared";
 import { DateTime, jsonify, StringRecordId } from "surrealdb";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { toStringRecordId } from "../db/surreal-values";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { stableSha256 } from "./canonical";
 import type {
   AppliedQuotaState,
@@ -188,6 +189,7 @@ export class SurrealQuotaControlPlaneStore
     workerId: string;
     now: DateTime;
     leaseDurationMs: number;
+    workspace?: StringRecordId;
   }): Promise<MaterializationLease | undefined> {
     const leaseExpiresAt = addMilliseconds(input.now, input.leaseDurationMs);
     const claim = async () => await this.db.query(
@@ -196,13 +198,13 @@ export class SurrealQuotaControlPlaneStore
         LET $candidate = (
           SELECT *
           FROM quota_materialization_operation
-          WHERE (
+          WHERE ($workspace = NONE OR (workspace = $workspace AND projection = workspace.desired_quota_projection)) AND ((
             status = "pending"
             AND (next_attempt_at = NONE OR next_attempt_at <= $now)
           ) OR (
             status = "applying"
             AND (lease_expires_at = NONE OR lease_expires_at <= $now)
-          )
+          ))
           ORDER BY created_at ASC
           LIMIT 1
         )[0];
@@ -248,6 +250,7 @@ export class SurrealQuotaControlPlaneStore
       `,
       {
         worker: input.workerId,
+        workspace: input.workspace,
         now: input.now,
         leaseExpiresAt,
       },
@@ -554,6 +557,7 @@ export class SurrealQuotaControlPlaneStore
             CREATE $audit CONTENT $auditContent;
           };
         };
+        ${workspaceWriteStateProjectionSql("IF $owns AND $succeeded { $workspace } ELSE { NONE }", "applied")}
         RETURN $owns;
         COMMIT TRANSACTION;
       `,
@@ -575,7 +579,9 @@ export class SurrealQuotaControlPlaneStore
         auditContent,
       },
     );
-    return statementValue(result, 6) === true ? "committed" : "lease_lost";
+    return Array.isArray(result) && result.slice().reverse().find((value: unknown) => typeof value === "boolean") === true
+      ? "committed"
+      : "lease_lost";
   }
 
   private operationPatch(

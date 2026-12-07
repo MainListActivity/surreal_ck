@@ -28,7 +28,8 @@
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { shellCatalog } from "./lib/i18n/shell";
-  import { getCurrentWorkspace } from "./lib/workspace-store.svelte";
+  import { getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
+  import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
@@ -217,6 +218,20 @@
   });
 </script>
 
+{#snippet writeStatusBanner()}
+  {@const status = getWorkspaceWriteStatus()}
+  {#if status !== "writable"}
+    {@const messages = $workspaceCatalog.messages}
+    <div class="workspace-read-only">
+      <span role="status">{status === "lapsed" ? messages.hostedReadOnly
+        : status === "checking" ? messages.writeStatusChecking : messages.writeStatusUnverified}</span>
+      {#if status === "unverified"}
+        <button type="button" onclick={retryWorkspaceWriteStatus}>{messages.retryWriteStatus}</button>
+      {/if}
+    </div>
+  {/if}
+{/snippet}
+
 <svelte:head>
   <title>{browserTitle}</title>
 </svelte:head>
@@ -292,6 +307,7 @@
     {@const r = route}
     <div class="app-with-ai">
       <main class="editor-shell app-main">
+        {@render writeStatusBanner()}
         <EditorScreen
           slug={r.slug}
           workbookId={r.workbookId}
@@ -326,6 +342,7 @@
     {@const r = route}
     <div class="app-with-ai">
       <main class="app-main">
+        {@render writeStatusBanner()}
         <WorkspaceScreen
           slug={r.slug}
           page={r.page}
@@ -374,6 +391,7 @@
 
   .editor-shell {
     display: flex;
+    flex-direction: column;
     height: 100vh;
     overflow: hidden;
   }
@@ -390,6 +408,16 @@
   .app-main {
     min-width: 0;
     flex: 1;
+  }
+
+  .workspace-read-only {
+    flex: none;
+    position: relative;
+    z-index: 20;
+    margin: 0;
+    padding: 8px 16px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--gold);
   }
 
   .ai-launcher {

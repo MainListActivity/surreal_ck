@@ -48,6 +48,7 @@ import {
   startNativeQuotaRuntime,
   type NativeQuotaRuntimeHandle,
 } from "./quota/runtime";
+import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
 
 type AppLike = {
   fetch: ReturnType<typeof createApp>["fetch"];
@@ -102,6 +103,7 @@ export type StartServerDeps = {
   /** 办公室领域 reconciliation（VO02）；test 环境默认不启动。 */
   startOfficeReconciler?: () => OfficeReconcilerHandle;
   startTestSubjectReaper?: () => { stop(): void };
+  startProvisioningConvergence?: () => { stop(): void };
   closeRootConnection?: () => Promise<void>;
   closeHealthProbe?: () => Promise<void>;
   closeContentPublisherSession?: () => Promise<void>;
@@ -230,6 +232,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           clearInterval(cleanupTimer);
         } };
       });
+  const startConvergence = deps.startProvisioningConvergence
+    ?? (envName === "test" ? () => ({ stop() {} }) : startProvisioningConvergence);
   const closeRoot = deps.closeRootConnection ?? closeRootConnection;
   const initProbe = deps.initHealthProbe
     ?? (envName === "test" ? async () => undefined : initHealthProbe);
@@ -313,6 +317,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
   // 旧内容逐行比对同理：启动前只检查迁移标记，完整比对由正式进程监听后后台跑。
@@ -326,6 +331,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       // 先停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       await drainServer(server, shutdownDrainMs);
       trialJobWorker?.stop();
+      provisioningConvergence?.stop();
       reconcileLoop?.stop();
       funnelLoop?.stop();
       paddleReconciliation?.stop();

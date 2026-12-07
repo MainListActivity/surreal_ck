@@ -28,7 +28,7 @@ export function normalizeOfficeDdl(value: unknown): OfficeDdlChange {
 export function compileOfficeDdl(value: unknown): string {
   const change = normalizeOfficeDdl(value);
   if (change.op === "define_table") {
-    return `DEFINE TABLE ${change.table} SCHEMAFULL PERMISSIONS FOR select, create, update, delete WHERE fn::current_user() != NONE;`;
+    return `DEFINE TABLE ${change.table} SCHEMAFULL PERMISSIONS FOR select WHERE fn::current_user() != NONE FOR create, update, delete WHERE fn::workspace_writes_allowed() AND fn::current_user() != NONE;`;
   }
   if (change.op === "define_field") {
     return `DEFINE FIELD ${change.field} ON TABLE ${change.table} TYPE option<${change.type}>;`;

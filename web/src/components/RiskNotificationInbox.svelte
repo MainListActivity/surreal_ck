@@ -187,7 +187,7 @@
             <div class="detail">
               {#if notification.questionType !== "ddl" || !notification.ddlIntent}<p>{notification.body}</p>{/if}
               {#if notification.questionType === "ddl" && notification.ddlIntent}
-                <OfficeDdlCard id={notification.ddlIntent} onresolved={async () => { await retryWake(notification); await load(); }} />
+                <OfficeDdlCard {slug} id={notification.ddlIntent} onresolved={async () => { await retryWake(notification); await load(); }} />
                 {#if wakeErrors[notification.id]}
                   <p class="request-error" role="alert">{wakeErrors[notification.id]}</p>
                   <button onclick={() => void retryWake(notification)}>{copy.retryWake}</button>

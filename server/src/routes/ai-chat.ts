@@ -55,6 +55,7 @@ export type AiChatService = {
     message: string;
     userContext?: AiContextSnapshot;
     surrealSession: Surreal;
+    assertWritable?: () => Promise<void>;
     /** 调用者 OIDC subject；stream 授权和 Mastra 上下文识别用，DB 归因走 caller session 的 $auth。 */
     ownerSubject: string;
     /** composer 显式提交模式；resource-search 确定性进入资源检索子 agent。 */
@@ -70,6 +71,7 @@ export type AiChatService = {
     runId: string;
     decision: ResumeDecision;
     surrealSession: Surreal;
+    assertWritable?: () => Promise<void>;
     /** 调用者 OIDC subject；stream 授权和 Mastra 上下文识别用，DB 归因走 caller session 的 $auth。 */
     ownerSubject: string;
     openContentSession?: OpenContentResearchSession;
@@ -109,6 +111,7 @@ export type AiChatRoutesDeps = {
   createDeliveryVerifier?: (user: SessionUser) => DeliveryPlatformVerifier;
   /** LCA14：legal_research_ai 灰度开关；默认真实实现（_system 每请求新读，无缓存）。 */
   rolloutGates?: RolloutGateChecker;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 };
 
@@ -152,6 +155,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   async function assertResearchAiEnabled(user: AppBindings["Variables"]["user"]): Promise<void> {
     const db = workspaceDb(user);
     if (!db) return;
+    await deps.assertWorkspaceWritable?.(db);
     let state: "enabled" | "disabled";
     try {
       state = await rolloutGates(db, "legal_research_ai");
@@ -171,6 +175,19 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   function workspaceDb(user: AppBindings["Variables"]["user"]): string | undefined {
     const db = (user.raw as Record<string, unknown> | undefined)?.db;
     return typeof db === "string" && db.length > 0 ? db : undefined;
+  }
+
+  function assertChatWritable(user: AppBindings["Variables"]["user"]): Promise<void> | undefined {
+    const db = workspaceDb(user);
+    return db ? deps.assertWorkspaceWritable?.(db) : undefined;
+  }
+
+  async function setDeliveryStatus(
+    session: Surreal, runId: string, user: AppBindings["Variables"]["user"], status: "suspended" | "failed",
+  ): Promise<void> {
+    if (!deps.deliveries) return;
+    await assertChatWritable(user);
+    await deps.deliveries.status(session, runId, status);
   }
 
   /** 调用者会话 → user record id（admin JWT 经 $token.sub 反查；participant/employee 即 $auth）。 */
@@ -275,6 +292,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     return {
       onResult: deps.deliveries ? async (event: Extract<ChatStreamEvent, { kind: "done" }>, proofs: AiDeliveryProof[]) => {
         await authorizeDelivery(session, proofs, platformVerifier(user));
+        await assertChatWritable(user);
         await deps.deliveries!.save(persist, workspaceDb(user)!, user.subject, { event, proofs });
       } : undefined,
       onTerminal: async (outcome: RunTerminalOutcome) => {
@@ -294,7 +312,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         }
         // status 的 WHERE 守卫（status INSIDE ["running","suspended"]）保证不会覆盖 complete 行。
         if (deps.deliveries && !durableSuccess) {
-          await deps.deliveries.status(persist, runId, outcome === "suspended" ? "suspended" : "failed")
+          await setDeliveryStatus(persist, runId, user, outcome === "suspended" ? "suspended" : "failed")
             .catch((error) => warn("status", error));
         }
         if (meteredDb) {
@@ -306,6 +324,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         const diag = callerRunDiagnostics(session);
         if (deps.deliveries && diag) {
           try {
+            await assertChatWritable(user);
             await boundedAwait(
               deps.deliveries.recordRunDiagnostics(persist, runId, diag.snapshot(outcome)),
               {
@@ -334,7 +353,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       // 只有持久化的执行失败才可归还预留。success 快照仍可能在保存最终回复。
       if (["failed", "cancelled", "canceled"].includes(workflow?.status ?? "")) {
         await authorizeDelivery(session, [], platformVerifier(user));
-        await deps.deliveries!.status(session, runId, "failed");
+        await setDeliveryStatus(session, runId, user, "failed");
         row = await deps.deliveries!.read(session, runId);
         const db = workspaceDb(user);
         if (row.status === "failed" && deps.allowance && db) {
@@ -389,7 +408,15 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     await assertResearchAiEnabled(user);
     // 内存 registry 只负责 stream；运行归属和并发窗口由当前 workspace 的持久化记录决定。
     const session = await signIn(user.rawToken);
+    const assertWritable = async () => { await assertChatWritable(user); };
     let release: (() => Promise<void>) | undefined;
+    const releaseWindow = async () => {
+      await release?.().catch((error: unknown) => {
+        console.warn("[ai-chat] resume window release failed", {
+          runId, message: error instanceof Error ? error.message : String(error),
+        });
+      });
+    };
     let fenceClaim: { claimed: boolean; prevStatus?: string } | undefined;
     let suspendKeyForClaim: string | undefined;
     try {
@@ -415,7 +442,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         });
       }
       const resumeFence = crypto.randomUUID();
-      release = await claimResumeWindow(session, runId, resumeFence);
+      release = await claimResumeWindow(session, runId, { fence: resumeFence, assertWritable });
       const resumeDb = workspaceDb(user);
       if (deps.allowance?.resume && resumeDb) {
         try {
@@ -426,12 +453,16 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       const hooks = delivered ? deliveryHooks(session, runId, user, resumeDb) : undefined;
       const finish = hooks?.onTerminal ?? (deps.allowance && resumeDb ? meteredTerminalHandler(resumeDb, runId) : undefined);
       const onTerminal = async (outcome: RunTerminalOutcome) => {
-        await finish?.(outcome);
-        await release?.();
+        try {
+          await finish?.(outcome);
+        } finally {
+          await releaseWindow();
+        }
       };
       const internalScope = deps.internalAiGate && resumeDb
         ? await deps.internalAiGate.bind(user.subject, resumeDb, runId) : undefined;
       await (deps.internalAiGate?.inRun.bind(deps.internalAiGate) ?? ((_scope, work) => work()))(internalScope, () => deps.service.resumeChat({ runId, decision, surrealSession: session, ownerSubject: user.subject,
+        assertWritable,
         openContentSession: deps.createContentResearchSession ? () => deps.createContentResearchSession!(user) : undefined,
         onResult: hooks?.onResult, onTerminal }));
       const { streamToken } = registerRun(runId, user, { fence: resumeFence, suspendKey });
@@ -447,7 +478,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           prevStatus: fenceClaim.prevStatus,
         }).catch(() => undefined);
       }
-      await release?.();
+      await releaseWindow();
       await closeCallerSessionQuietly(session);
       throw error;
     }
@@ -526,6 +557,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       finally { await closeCallerSessionQuietly(session); }
     })
     .post("/api/chat/runs/:runId/proposal-write", requireUser(), proposalWriteJson, async (c) => {
+      const db = workspaceDb(c.var.user);
+      if (db) await deps.assertWorkspaceWritable?.(db);
       const parsed = c.req.valid("json");
       const result = await confirmProposalWrite({
         runId: c.req.param("runId"),
@@ -633,7 +666,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           });
           if (begun.metered) meteredDb = gateDb;
         } catch (error) {
-          await deps.deliveries?.status(session, runId, "failed");
+          await setDeliveryStatus(session, runId, user, "failed").catch((cause) =>
+            console.warn("[ai-chat] reservation failure status could not be saved", { runId, cause }));
           await closeCallerSessionQuietly(session);
           return allowanceFail(error);
         }
@@ -651,6 +685,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           surrealSession: session,
           ownerSubject: user.subject,
           composerMode,
+          assertWritable: async () => { await assertChatWritable(user); },
           // 惰性工厂：executor 在执行窗口内才打开 content_reader 会话；闭包持有调用者 token，
           // 不进入 workflow state / 消息 / 日志。
           openContentSession: deps.createContentResearchSession
@@ -659,7 +694,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
           ...(deps.deliveries ? deliveryHooks(session, runId, user, meteredDb) : { onTerminal: meteredDb ? meteredTerminalHandler(meteredDb, runId) : undefined }),
         }));
       } catch (error) {
-        await deps.deliveries?.status(session, runId, "failed");
+        await setDeliveryStatus(session, runId, user, "failed").catch((cause) =>
+          console.warn("[ai-chat] startup failure status could not be saved", { runId, cause }));
         if (meteredDb) {
           await deps.allowance
             ?.finishByRun({ db: meteredDb, runId, outcome: "failure" })

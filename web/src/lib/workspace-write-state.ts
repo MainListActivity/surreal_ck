@@ -1,0 +1,82 @@
+import { setWorkspaceWriteLocked, type SurrealConn } from "./surreal";
+
+export type WorkspaceWriteStatus = "checking" | "writable" | "lapsed" | "unverified";
+
+export function monitorWorkspaceWriteState(connection: SurrealConn, publish: (status: WorkspaceWriteStatus) => void) {
+  let stopped = false;
+  let subscribed = false;
+  let revision = 0;
+  let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+  let subscription: AbortController | undefined;
+
+  function update(status: WorkspaceWriteStatus, until?: number) {
+    if (stopped) return;
+    setWorkspaceWriteLocked(connection, status !== "writable", until);
+    publish(status);
+  }
+
+  async function refresh() {
+    const current = ++revision;
+    try {
+      const [entitlement] = await connection.query<{ hosted?: unknown; writable_until?: unknown }>(
+        "SELECT hosted, writable_until FROM workspace_write_state:current;",
+      );
+      if (stopped || current !== revision) return;
+      if (typeof entitlement?.hosted !== "boolean") throw new Error("workspace-write-state-invalid");
+      const until = entitlement.writable_until == null
+        ? undefined : Date.parse(String(entitlement.writable_until));
+      if (until !== undefined && !Number.isFinite(until)) throw new Error("workspace-write-state-invalid");
+      clearTimeout(expiryTimer);
+      if (!subscribed) return update("unverified");
+      if (!entitlement.hosted) return update("writable");
+      if (until === undefined || until <= Date.now()) return update("lapsed");
+      update("writable", until);
+      expiryTimer = setTimeout(() => {
+        if (Date.now() >= until) update("lapsed");
+        void refresh();
+      }, Math.min(until - Date.now(), 2_147_483_647));
+    } catch {
+      if (!stopped && current === revision) update("unverified");
+    }
+  }
+
+  function pause() {
+    subscribed = false;
+    revision++;
+    clearTimeout(expiryTimer);
+    update("unverified");
+  }
+
+  function subscribe() {
+    subscription?.abort();
+    const attempt = new AbortController();
+    subscription = attempt;
+    void connection.liveTable("workspace_write_state", () => { void refresh(); }, {
+      signal: attempt.signal,
+      onSubscribed() {
+        if (attempt.signal.aborted || stopped) return;
+        subscribed = true;
+        void refresh();
+      },
+      onPaused: pause,
+    }).catch(() => { if (!attempt.signal.aborted) pause(); });
+  }
+
+  update("checking");
+  const off = [connection.subscribe("reconnecting", pause), connection.subscribe("disconnected", pause)];
+  subscribe();
+  return {
+    ready: refresh(),
+    retry() {
+      if (stopped) return;
+      if (!subscribed) subscribe();
+      void refresh();
+    },
+    stop() {
+      pause();
+      stopped = true;
+      subscription?.abort();
+      off.forEach((cancel) => cancel());
+    },
+  };
+}

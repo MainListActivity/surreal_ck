@@ -9,7 +9,7 @@ import "@fontsource-variable/noto-sans-sc";
 import "@fontsource-variable/noto-serif-sc";
 import "../styles/global.css";
 import JijiSupport from "../components/JijiSupport.astro";
-import { SITE_ORIGIN, htmlLang, hreflangLinks, ogLocale, type Alternates, type Locale } from "../i18n/locales";
+import { SITE_ORIGIN, htmlLang, hreflangLinks, locales, ogLocale, type Alternates, type Locale } from "../i18n/locales";
 
 interface Props {
   locale: Locale;
@@ -25,14 +25,22 @@ const {
   locale,
   alternates = {},
   noindex = false,
-  title = "吉吉｜AI 原生的数据工作空间",
-  description = "从一张表开始，让数据、协作与 AI 在同一个工作空间里自然生长。",
+  title,
+  description,
 } = Astro.props;
+
+const resolvedTitle = title ?? (locale === "zh"
+  ? "吉吉｜AI 原生的数据工作空间"
+  : "Jiji Workspace | AI-native data workspace");
+const resolvedDescription = description ?? (locale === "zh"
+  ? "从一张表开始，让数据、协作与 AI 在同一个工作空间里自然生长。"
+  : "Organize records in linked tables, collaborate in shared workspaces, and review AI-assisted summaries with your team.");
 
 // 分享图、canonical 和 hreflang 必须是绝对 URL，统一用生产域名。
 const siteOrigin = SITE_ORIGIN;
 const canonical = new URL(Astro.url.pathname, SITE_ORIGIN).href;
 const languageLinks = hreflangLinks(alternates);
+const alternateOgLocales = locales.filter((item) => item !== locale && alternates[item]).map((item) => ogLocale(item));
 ---
 
 <!doctype html>
@@ -40,19 +48,25 @@ const languageLinks = hreflangLinks(alternates);
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="description" content={description} />
+    <meta name="description" content={resolvedDescription} />
     <meta name="theme-color" content="#161513" />
     <meta property="og:type" content="website" />
     <meta property="og:locale" content={ogLocale(locale)} />
+    {alternateOgLocales.map((item) => <meta property="og:locale:alternate" content={item} />)}
     {noindex ? <meta name="robots" content="noindex" /> : <link rel="canonical" href={canonical} />}
     {languageLinks.map((link) => <link rel="alternate" hreflang={link.hreflang} href={link.href} />)}
-    <meta property="og:title" content={title} />
-    <meta property="og:description" content={description} />
+    <meta property="og:title" content={resolvedTitle} />
+    <meta property="og:description" content={resolvedDescription} />
+    <meta property="og:url" content={canonical} />
     <meta property="og:image" content={`${siteOrigin}/og.png`} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={resolvedTitle} />
+    <meta name="twitter:description" content={resolvedDescription} />
     <meta name="twitter:image" content={`${siteOrigin}/og.png`} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
-    <title>{title}</title>
+    <title>{resolvedTitle}</title>
   </head>
   <body>
     <slot />

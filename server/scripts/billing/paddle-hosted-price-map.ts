@@ -1,7 +1,8 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
-import { RecordId } from "surrealdb";
-import type { PaddleEnvironment } from "../../src/billing/paddle-api";
+import { RecordId, Surreal } from "surrealdb";
+import { z } from "zod";
+import type { PaddleConfig, PaddleFetcher } from "../../src/billing/paddle-api";
 import { paddleCatalog } from "./paddle-catalog";
 
 const hostedPlanCodes: ReadonlySet<string> = new Set(paddleCatalog
@@ -22,6 +23,8 @@ type PriceMapDatabase = QuerySession & {
   beginTransaction(): Promise<QuerySession & { commit(): Promise<void>; cancel(): Promise<void> }>;
 };
 
+type PriceMapOptions = PaddleConfig & { namespace: string; apply?: boolean; fetcher?: PaddleFetcher };
+
 type StoredPrice = { id: RecordId; price_code: string; product_revision: RecordId };
 type ReceiptRow = {
   planCode: string;
@@ -32,6 +35,12 @@ type ReceiptRow = {
 };
 
 class PriceMapError extends Error {}
+
+const priceIdPattern = /^pri_[a-z0-9]{26}$/u;
+const paddlePrice = z.object({
+  id: z.string().regex(priceIdPattern),
+  custom_data: z.object({ plan_code: z.string().optional() }).nullish(),
+});
 
 export function parseHostedPriceMap(raw: string): HostedPrice[] {
   let data: unknown;
@@ -47,13 +56,37 @@ export function parseHostedPriceMap(raw: string): HostedPrice[] {
   const priceIds = new Set<string>();
   return Object.entries(data as Record<string, unknown>).map(([planCode, priceId], index) => {
     if (!hostedPlanCodes.has(planCode)) throw new PriceMapError(`第 ${index + 1} 项包含未知的托管价格键`);
-    if (typeof priceId !== "string" || !/^pri_[a-z0-9]+$/u.test(priceId)) {
+    if (typeof priceId !== "string" || !priceIdPattern.test(priceId)) {
       throw new PriceMapError(`${planCode} 的价格 ID 格式无效`);
     }
     if (priceIds.has(priceId)) throw new PriceMapError(`${planCode} 的价格 ID 已用于另一条输入映射`);
     priceIds.add(priceId);
     return { planCode, priceId, revision: planCode.startsWith("team_") ? "hosted_team_v1" : "hosted_business_v1" };
   });
+}
+
+async function assertPaddlePrices(config: PaddleConfig, prices: readonly HostedPrice[], fetcher: PaddleFetcher): Promise<void> {
+  const prefix = config.environment === "sandbox" ? "pdl_sdbx_apikey_" : "pdl_live_apikey_";
+  if (!config.apiKey.startsWith(prefix) || config.apiKey.length === prefix.length || /\s/u.test(config.apiKey)) {
+    throw new PriceMapError("请配置与目标 Paddle 环境匹配且具备 price.read 权限的 API key");
+  }
+
+  const remoteCodes = new Map<string, string | undefined>();
+  try {
+    const { paddlePages } = await import("../../src/billing/paddle-api");
+    const pages = paddlePages(config, "/prices", {
+      id: prices.map(({ priceId }) => priceId).join(","),
+      status: "active,archived",
+    }, paddlePrice, fetcher, AbortSignal.timeout(30_000));
+    for await (const page of pages) {
+      for (const item of page) remoteCodes.set(item.id, item.custom_data?.plan_code);
+    }
+  } catch {
+    throw new PriceMapError("无法读取目标 Paddle 价格目录，请核对环境、网络和 price.read 权限");
+  }
+
+  const unmatched = prices.findIndex(({ planCode, priceId }) => remoteCodes.get(priceId) !== planCode);
+  if (unmatched >= 0) throw new PriceMapError(`第 ${unmatched + 1} 项的价格与目标 Paddle 环境中的套餐键不匹配`);
 }
 
 async function readPrices(session: QuerySession, ids: RecordId[]): Promise<Map<string, StoredPrice>> {
@@ -69,15 +102,10 @@ function matchesPrice(current: StoredPrice | undefined, planCode: string, revisi
 
 export async function syncHostedPriceMap(
   db: PriceMapDatabase,
-  environment: PaddleEnvironment,
   prices: readonly HostedPrice[],
-  apply = false,
+  { environment, apiKey, namespace, apply = false, fetcher = fetch }: PriceMapOptions,
 ) {
-  // 防止在未迁移的系统库上由 root 隐式创建无 schema 的表。
-  const [schema] = await db.query<[{ fields: Record<string, unknown> }]>("INFO FOR TABLE paddle_hosted_product_price;");
-  if (!schema?.fields || !Object.hasOwn(schema.fields, "price_code") || !Object.hasOwn(schema.fields, "product_revision")) {
-    throw new PriceMapError("系统库缺少托管价格映射表的字段，请先应用迁移 066");
-  }
+  await assertPaddlePrices({ environment, apiKey }, prices, fetcher);
   const desired = prices.map(({ planCode, priceId, revision }) => ({
     id: new RecordId("paddle_hosted_product_price", [environment, priceId]),
     planCode,
@@ -87,8 +115,22 @@ export async function syncHostedPriceMap(
   const ids = desired.map(({ id }) => id);
   const revisions = [...new Set(prices.map(({ revision }) => revision))].map((revision) => new RecordId("product_plan_revision", revision));
   const tx = apply ? await db.beginTransaction() : undefined;
-  const session = tx ?? db;
+  // WS 的 USE 可能隐式创建范围。apply 只在可取消的事务内选库；
+  // dry-run 的 HTTP 请求已经绑定目标范围，无需提交任何 USE。
+  const session: QuerySession = tx ? {
+    async query<T extends unknown[]>(statement: string, params?: Record<string, unknown>): Promise<T> {
+      const [, ...results] = await tx.query<[unknown, ...T]>(
+        `USE NS $priceMapNamespace DB _system;
+${statement}`, { ...params, priceMapNamespace: namespace },
+      );
+      return results;
+    },
+  } : db;
   try {
+    const [schema] = await session.query<[{ fields: Record<string, unknown> }]>("INFO FOR TABLE paddle_hosted_product_price;");
+    if (!schema?.fields || !Object.hasOwn(schema.fields, "price_code") || !Object.hasOwn(schema.fields, "product_revision")) {
+      throw new PriceMapError("系统库缺少托管价格映射表的字段，请先应用迁移 066");
+    }
     const [published] = await session.query<[{ id: RecordId }[]]>(
       "SELECT id FROM $revisions WHERE published_at != NONE;", { revisions },
     );
@@ -113,9 +155,9 @@ export async function syncHostedPriceMap(
     if (tx) {
       for (const { id, planCode, revision } of desired) {
         if (matchesPrice(before.get(String(id)), planCode, revision)) continue;
-        await tx.query("UPSERT $id SET price_code = $planCode, product_revision = $revision RETURN NONE;", { id, planCode, revision });
+        await session.query("UPSERT $id SET price_code = $planCode, product_revision = $revision RETURN NONE;", { id, planCode, revision });
       }
-      const after = await readPrices(tx, ids);
+      const after = await readPrices(session, ids);
       if (!desired.every(({ id, planCode, revision }) => matchesPrice(after.get(String(id)), planCode, revision))) {
         throw new PriceMapError("回读结果与计划不一致，本次事务未提交");
       }
@@ -125,6 +167,30 @@ export async function syncHostedPriceMap(
   } catch (error) {
     await tx?.cancel().catch(() => undefined);
     throw error;
+  }
+}
+
+export async function runHostedPriceMap(
+  prices: readonly HostedPrice[],
+  { databaseUrl, authentication, ...options }: PriceMapOptions & {
+    databaseUrl: string;
+    authentication: { username: string; password: string };
+  },
+) {
+  const { apply, namespace } = options;
+  const url = new URL(databaseUrl);
+  if (!apply && url.protocol === "ws:") url.protocol = "http:";
+  if (!apply && url.protocol === "wss:") url.protocol = "https:";
+  const db = new Surreal();
+  try {
+    await db.connect(url, {
+      reconnect: false,
+      authentication,
+      ...(apply ? {} : { namespace, database: "_system" }),
+    });
+    return await syncHostedPriceMap(db, prices, options);
+  } finally {
+    await db.close().catch(() => undefined);
   }
 }
 
@@ -147,15 +213,19 @@ async function main() {
   }
   const raw = await readFile(values.file, "utf8").catch(() => { throw new PriceMapError("无法读取价格映射文件"); });
   const prices = parseHostedPriceMap(raw);
-  const root = await import("../../src/db/root-connection");
-  try {
-    // root 主会话固定连接 _system，静默模式保留标准输出作为 JSON 回执。
-    await root.initRootConnection({ quiet: true, requireExistingSystemDatabase: true });
-    const db = root.getRootConnection();
-    return await syncHostedPriceMap(db, values.env, prices, values.apply);
-  } finally {
-    await root.closeRootConnection();
+  const { env } = await import("../../src/env");
+  const environment = values.env;
+  if (env.PADDLE_ENVIRONMENT && env.PADDLE_ENVIRONMENT !== environment) {
+    throw new PriceMapError("--env 须与当前 PADDLE_ENVIRONMENT 一致");
   }
+  const apiKey = process.env.PADDLE_PRICE_MAP_API_KEY || env.PADDLE_API_KEY;
+  if (!apiKey) throw new PriceMapError("请提供具备 price.read 权限的目标环境 Paddle API key");
+
+  return runHostedPriceMap(prices, {
+    environment, apiKey, apply: values.apply, namespace: env.SURREAL_NS,
+    databaseUrl: env.SURREAL_URL,
+    authentication: { username: env.SURREAL_ROOT_USER, password: env.SURREAL_ROOT_PASS },
+  });
 }
 
 if (import.meta.main) {

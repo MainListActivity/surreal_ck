@@ -19,6 +19,7 @@ export type NotesSession = Pick<Surreal, "query" | "close">;
 export type MinutesGenerator = { model: string; generate: (input: MinutesInput) => Promise<MeetingMinutes> };
 
 type Options = {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope">;
   requireUser?: () => MiddlewareHandler<AppBindings>;
   openCallerSession?: (token: string) => Promise<NotesSession>;
@@ -107,6 +108,7 @@ export function createMeetingNotesRoutes(options: Options) {
     if (typeof db !== "string" || (ac !== "admin" && ac !== "participant")) throw denied();
     const scope = await options.workspaceScope.resolveCollaborationScope({ subject: c.var.user.subject, dbName: db });
     if (scope.kind !== "participant" || scope.scope.db !== db) throw denied();
+    await options.assertWorkspaceWritable?.(db);
     const key = `${db}/${room}`;
     if (running.has(key)) return c.json({ status: "generating" }, 202);
 
@@ -141,6 +143,7 @@ export function createMeetingNotesRoutes(options: Options) {
     const job = (async () => {
       try {
         const minutes = await generator.generate(input);
+        await options.assertWorkspaceWritable?.(db);
         await session.query(
           "UPDATE $note SET minutes = $minutes, minutes_status = 'ready', minutes_model = $model, minutes_at = time::now(), minutes_error = NONE",
           { note, minutes, model: generator.model },
@@ -148,8 +151,9 @@ export function createMeetingNotesRoutes(options: Options) {
       } catch (error) {
         const message = error instanceof MinutesError ? error.code : "failed";
         if (!(error instanceof MinutesError)) console.error("[meeting-minutes] generate failed", error instanceof Error ? error.message : error);
-        await session.query("UPDATE $note SET minutes_status = 'failed', minutes_error = $message", { note, message })
-          .collect().catch(() => undefined);
+        await Promise.resolve(options.assertWorkspaceWritable?.(db)).then(() =>
+          session.query("UPDATE $note SET minutes_status = 'failed', minutes_error = $message", { note, message }).collect()
+        ).catch(() => undefined);
       } finally {
         running.delete(key);
         await session.close().catch(() => undefined);

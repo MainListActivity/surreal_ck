@@ -12,7 +12,7 @@
     updateMemberRole,
     type WorkspaceMember,
   } from "../lib/members-data";
-  import { isWorkspaceAdmin as isWorkspaceAdminFn } from "../lib/permissions.svelte";
+  import { canWriteSharedStructure, isWorkspaceAdmin } from "../lib/permissions.svelte";
   import { renameWorkspace } from "../lib/workspace-meta-data";
   import { getSurreal } from "../lib/surreal";
   import { localeTag } from "../lib/i18n/locale";
@@ -34,7 +34,8 @@
   const connectionState = $derived(getConnectionState());
   const workspace = $derived(getCurrentWorkspace());
   const currentUser = $derived(getCurrentUser());
-  const canManage = $derived(isWorkspaceAdminFn());
+  const canManage = $derived(canWriteSharedStructure());
+  const isAdmin = $derived(isWorkspaceAdmin());
   const workspaceSlug = $derived(workspace?.slug ?? "");
 
   let members = $state<WorkspaceMember[]>([]);
@@ -96,7 +97,7 @@
   });
 
   async function refresh() {
-    if (canManage && workspaceSlug) void loadHostedCheckout(workspaceSlug);
+    if (isAdmin && workspaceSlug) void loadHostedCheckout(workspaceSlug);
     loading = true;
     loadError = null;
     try {
@@ -123,7 +124,7 @@
 
   async function startHostedCheckout() {
     const slug = workspaceSlug;
-    if (!canManage || !slug || checkoutPending) return;
+    if (!isAdmin || !slug || checkoutPending) return;
     checkoutPending = true;
     checkoutError = "";
     try {
@@ -331,7 +332,7 @@
     <QuotaOverview slug={workspaceSlug} />
   {/if}
 
-  {#if canManage && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
+  {#if isAdmin && hostedCheckout?.slug === workspaceSlug && hostedCheckout.available}
     <div class="section-head">
       <button type="button" class="primary-btn" disabled={checkoutPending} onclick={() => void startHostedCheckout()}>
         {checkoutPending ? copy.workspace.preparingCheckout : copy.workspace.upgradeToPaid}

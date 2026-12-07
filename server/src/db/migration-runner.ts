@@ -13,7 +13,8 @@ import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { dateTimeTimestamp } from "./surreal-values";
 import { createRootSessionSource } from "./root-connection";
-import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { materializeWorkspaceMigrationSql, WORKSPACE_WRITE_STATE_MIGRATION_VERSION } from "./workspace-migration-execution";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 
 export type MigrationClient = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -113,6 +114,19 @@ async function readWorkspaceRemoval(db: MigrationClient, workspace: unknown, dbN
   return Object.hasOwn(databases, dbName) ? undefined : "workspace database no longer exists";
 }
 
+async function replayResourceLibraryMigration(
+  db: MigrationClient,
+  script: WorkspaceTemplateScript,
+  workspaceVersion: number,
+): Promise<void> {
+  const sql = await materializeWorkspaceMigrationSql(db, script);
+  const guarded = workspaceVersion >= WORKSPACE_WRITE_STATE_MIGRATION_VERSION
+    ? sql.replace(/^(\s*FOR (?:create|update|delete)(?:, (?:create|update|delete))* WHERE )(.+?)([,;])$/gm,
+        "$1fn::workspace_writes_allowed() AND ($2)$3")
+    : sql;
+  await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
+}
+
 async function repairResourceLibrarySchemaDrift(
   db: MigrationClient,
   scripts: readonly WorkspaceTemplateScript[],
@@ -134,7 +148,7 @@ async function repairResourceLibrarySchemaDrift(
     if (!resourceLibrary) {
       throw new Error("resource library repair migration is unavailable");
     }
-    await db.query(await materializeWorkspaceMigrationSql(db, resourceLibrary));
+    await replayResourceLibraryMigration(db, resourceLibrary, currentVersion);
     return true;
   }
 }
@@ -164,7 +178,7 @@ async function repairResourceLibraryIdentity(
   if (!identityRepair) {
     throw new Error("resource library identity repair migration is unavailable");
   }
-  await db.query(await materializeWorkspaceMigrationSql(db, identityRepair));
+  await replayResourceLibraryMigration(db, identityRepair, effectiveVersion);
   return true;
 }
 
@@ -242,6 +256,13 @@ export async function migrateAllWorkspaces(
 
       for (const script of selection.eligible) {
         await db.query(await materializeWorkspaceMigrationSql(db, script));
+        if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
+          await db.use({ namespace, database: SYSTEM_DATABASE });
+          await db.query(`BEGIN TRANSACTION;
+            ${workspaceWriteStateProjectionSql("(SELECT VALUE id FROM ONLY workspace WHERE db_name = $database LIMIT 1)")}
+            COMMIT TRANSACTION;`, { database: dbName });
+          await db.use({ namespace, database: dbName });
+        }
         await db.query(
           "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
           { version: script.version },

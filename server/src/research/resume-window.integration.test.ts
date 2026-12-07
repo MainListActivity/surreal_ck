@@ -44,7 +44,7 @@ test("LCA07 fork：恢复 owner/workspace/disabled 边界、并发 fence 与重�
     await root.query("UPDATE workflow_run:r SET resume_until=time::now()-1s;");
     expect((await loadSuspendedRunDecision(a, "research"))?.resumeFence).toBeUndefined();
     const currentFence = crypto.randomUUID();
-    const release = await claimResumeWindow(await caller("ws_a"), "research", currentFence);
+    const release = await claimResumeWindow(await caller("ws_a"), "research", { fence: currentFence });
     await oldRelease();
     await expect(claimResumeWindow(a, "research")).rejects.toMatchObject({ code: "authorization_changed" });
     expect((await loadSuspendedRunDecision(a, "research"))?.resumeFence).toBe(currentFence);

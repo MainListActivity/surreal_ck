@@ -39,6 +39,7 @@ const mutation = z.strictObject({
 });
 
 type Options = {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope">;
   resolveWorkspace: (slug: string) => Promise<{ dbName: string } | null>;
   publicReader: PublicAnnouncementReader;
@@ -64,7 +65,7 @@ export function createCreditorAnnouncementRoutes(options: Options) {
   const user = (options.requireUser ?? requireOidc)();
   const openSession = options.openCallerSession ?? ((token) => createCallerSession(token, { logQueries: false }));
 
-  async function withMember<T>(c: Context<AppBindings>, slug: string, run: (db: AnnouncementSession) => Promise<T>) {
+  async function withMember<T>(c: Context<AppBindings>, slug: string, run: (db: AnnouncementSession) => Promise<T>, write = false) {
     const { db, ac } = c.var.user.raw;
     if (typeof db !== "string" || (ac !== "admin" && ac !== "participant")) throw denied();
     const scope = await options.workspaceScope.resolveCollaborationScope({
@@ -73,6 +74,7 @@ export function createCreditorAnnouncementRoutes(options: Options) {
       dbName: db,
     });
     if (scope.kind !== "participant" || scope.scope.db !== db) throw denied();
+    if (write) await options.assertWorkspaceWritable?.(db);
     const session = await openSession(c.var.user.rawToken).catch(() => { throw denied(); });
     try {
       return await run(session);
@@ -98,7 +100,7 @@ export function createCreditorAnnouncementRoutes(options: Options) {
   });
   routes.post(memberPath, user, limitBody, async (c) => {
     const input = await readInput(c, content);
-    const announcement = await withMember(c, c.req.param("slug"), (db) => createAnnouncement(db, input));
+    const announcement = await withMember(c, c.req.param("slug"), (db) => createAnnouncement(db, input), true);
     return c.json({ announcement }, 201);
   });
   routes.get(`${memberPath}/progress`, user, async (c) => {
@@ -113,7 +115,7 @@ export function createCreditorAnnouncementRoutes(options: Options) {
     }
     const { expected_updated_at, change } = await readInput(c, mutation);
     const announcement = await withMember(c, c.req.param("slug"), (db) =>
-      changeAnnouncement(db, new StringRecordId(id), new DateTime(expected_updated_at), change));
+      changeAnnouncement(db, new StringRecordId(id), new DateTime(expected_updated_at), change), true);
     return c.json({ announcement });
   });
   return routes;

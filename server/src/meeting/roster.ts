@@ -67,6 +67,7 @@ type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | 
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
   & Partial<Pick<PrivateMeetingSfu, "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused">>;
 type Deps = {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   getSession?: (db: string) => Promise<Query>;
   getSystemWorkbookSession?: (db: string) => Query;
   resolveWorkspace?: typeof resolveWorkspaceBySlug;
@@ -297,6 +298,7 @@ class VerifyLimits {
 }
 
 export class RosterMeetingService {
+  private readonly assertWorkspaceWritable: NonNullable<Deps["assertWorkspaceWritable"]>;
   readonly events = new RosterMeetingEvents();
   private readonly getSession: NonNullable<Deps["getSession"]>;
   private readonly getSystemWorkbookSession: NonNullable<Deps["getSystemWorkbookSession"]>;
@@ -314,6 +316,7 @@ export class RosterMeetingService {
   private readonly queues = new Map<string, Promise<unknown>>();
 
   constructor(deps: Deps = {}) {
+    this.assertWorkspaceWritable = deps.assertWorkspaceWritable ?? (async () => {});
     this.getSession = deps.getSession ?? getRosterMeetingSession;
     this.getSystemWorkbookSession = deps.getSystemWorkbookSession ?? systemWorkbookSessions.session;
     this.resolveWorkspace = deps.resolveWorkspace ?? resolveWorkspaceBySlug;
@@ -349,6 +352,7 @@ export class RosterMeetingService {
   }
 
   private async recordSfuEvent(event: RosterSfuEvent) {
+    await this.assertWorkspaceWritable(event.workspace);
     const db = await this.getSession(event.workspace);
     const passId = record(PASS_TABLE, event.pass);
     const pass = this.evidence || event.kind === "joined" ? await this.pass(db, passId) : undefined;
@@ -872,6 +876,7 @@ export class RosterMeetingService {
 
   raiseHand(cookie: RosterSessionCookie) {
     return this.withSession(cookie, async ({ database, meeting, pass, state }) => {
+      await this.assertWorkspaceWritable(database);
       if (state !== "admitted" || !pass.lease_session) throw rosterDenied();
       if (!meeting.room_id || !this.media?.hasRosterRoom(database, meeting.room_id)) throw noRoom();
       await this.media.raiseRosterHand(database, meeting.room_id, rosterSubject(pass.id), pass.lease_session);
@@ -888,6 +893,7 @@ export class RosterMeetingService {
 
   vote(cookie: RosterSessionCookie, poll: string, input: Parameters<typeof castVote>[5]) {
     return this.withSession(cookie, async ({ db, database, meeting, pass, state, name, canReadReceipt }) => {
+      await this.assertWorkspaceWritable(database);
       if (!canReadReceipt || (state !== "admitted" && this.open(meeting))) throw rosterDenied();
       const saved = await castVote(db, meeting, pass, name, poll, input, async (ballot, version) => {
         this.events.publish(database, String(meeting.id), { targetPassId: String(pass.id) });
@@ -927,6 +933,7 @@ export class RosterMeetingService {
     input: { kind: "question" | "statement"; content: string; requestId?: string },
   ) {
     return this.withSession(cookie, async ({ db, database, meeting, pass, state, name }) => {
+      await this.assertWorkspaceWritable(database);
       if (!this.open(meeting)) {
         throw new HttpError(409, "meeting-roster-closed", "会议已结束，无法继续提交书面发言或提问");
       }
@@ -1251,6 +1258,7 @@ export class RosterMeetingService {
   }
 
   async finalizeEvidence({ workspace, meeting: meetingId, room, actor, at }: EvidenceJob) {
+    await this.assertWorkspaceWritable(workspace);
     const { evidence, recording } = this;
     if (!evidence || !recording) throw unavailable();
     if (await evidence.hasRoot(workspace, meetingId)) {

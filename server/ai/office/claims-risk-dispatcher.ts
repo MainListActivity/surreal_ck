@@ -1,5 +1,6 @@
 import { StringRecordId } from "surrealdb";
 import { getRootDatabaseSession } from "../../src/db/root-connection";
+import { isWorkspaceReadOnly } from "../../src/workspaces/workspace-write-access";
 import { runDailyClaimsRiskCheck, type ClaimsRiskStore } from "./daily-claims-risk";
 import { getEmployeeTriggerRuntime } from "./employee-service";
 import type {
@@ -112,6 +113,7 @@ function shanghaiDateKey(date: Date): string {
  */
 export async function listClaimsRiskEmployees(
   getSession: typeof getRootDatabaseSession = getRootDatabaseSession,
+  readOnly = (database: string) => getSession("_system").then((db) => isWorkspaceReadOnly(database, db)),
 ): Promise<ClaimsRiskEmployeeTarget[]> {
   const system = await getSession("_system");
   const [workspaces] = await system.query<[{ db_name?: unknown }[]]>(
@@ -128,6 +130,7 @@ export async function listClaimsRiskEmployees(
        LIMIT 1`,
     );
     if (!enabledWorkbooks?.length) continue;
+    if (await readOnly(database)) continue;
     const provisioningSession: RootEmployeeProvisioningSession = {
       async query<T = Record<string, unknown>>(sql: string, params?: Record<string, unknown>) {
         const [rows] = await root.query<[T[]]>(sql, params);

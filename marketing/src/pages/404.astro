@@ -8,7 +8,7 @@ import BaseLayout from "../layouts/BaseLayout.astro";
 const appUrl = import.meta.env.PUBLIC_APP_URL || "https://l.maplayer.top/auth/login";
 ---
 
-<BaseLayout locale="en" noindex title="Page not found｜Jiji Workspace" description="The page you are looking for does not exist or has moved.">
+<BaseLayout locale="en" noindex title="Page not found · Jiji Workspace" description="The page you are looking for does not exist or has moved.">
   <main class="notfound">
     <Brand locale="en" />
     <p class="code">404</p>
@@ -16,7 +16,7 @@ const appUrl = import.meta.env.PUBLIC_APP_URL || "https://l.maplayer.top/auth/lo
     <p class="hint" lang="zh-Hans">页面不存在或已被移动。链接可能已过期，可以从下面的入口继续。</p>
     <div class="actions">
       <a class="button button-primary" href="/">Home <ArrowRight size={15} /></a>
-      <a class="button button-secondary" href="/zh/" lang="zh-Hans">中文首页 <ArrowRight size={15} /></a>
+      <a class="button button-secondary" href="/zh/" lang="zh-Hans" hreflang="zh-Hans">中文首页 <ArrowRight size={15} /></a>
       <a class="button button-secondary" href={appUrl}>Open workspace · 进入工作空间 <ArrowRight size={15} /></a>
     </div>
   </main>

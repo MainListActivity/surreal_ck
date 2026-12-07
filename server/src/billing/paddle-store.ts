@@ -1,3 +1,6 @@
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
+import { toStringRecordId } from "../db/surreal-values";
 import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
 import type { PaddleLiveReviewReason } from "@surreal-ck/shared/ops-legal-billing";
 import { DateTime, RecordId, StringRecordId, type SurrealSession } from "surrealdb";
@@ -320,7 +323,10 @@ export function createPaddleEventStore(
 
     const db = await getDb();
     // 唯一键冲突时 INSERT IGNORE 返回空数组。事件与快照在同一事务中提交。
-    type Outcome = { review?: PaddleReview; adjustments?: HostedAdjustment[]; chargebacks?: { workspace: RecordId; event: string }[]; alerts?: RecordId[] };
+    type Outcome = {
+      review?: PaddleReview; adjustments?: HostedAdjustment[]; chargebacks?: { workspace: RecordId; event: string }[];
+      alerts?: RecordId[]; recovery?: RecordId;
+    };
     const outcome = await retryAtomicConflict(async () => {
       const tx = await db.beginTransaction();
       try {
@@ -488,7 +494,11 @@ export function createPaddleEventStore(
         };
       };
       LET $charges = $adjustments.filter(|$applied| $applied.action = "chargeback");
+      ${workspaceWriteStateProjectionSql(`$revocations[0].workspace
+        ?? (SELECT VALUE id FROM ONLY workspace WHERE paddle_quota_refresh_event = $event.event_id AND status = "active" LIMIT 1)
+        ?? (IF $projectsSubscription OR $annual != NONE { $stateId.quota_claim.workspace } ELSE { NONE })`, "defer")}
       RETURN { review: $review, adjustments: IF $adjustmentSource != NONE { $adjustments } ELSE { [] },
+        recovery: IF $needsWriteRecovery { $writeTarget } ELSE { NONE },
         chargebacks: IF $charges != [] { $revocations.map(|$item| { workspace: $item.workspace, event: $event.event_id }) } ELSE { [] },
         alerts: IF $adjustmentSource != NONE {
           $charges.map(|$applied| type::record("paddle_chargeback_alert", [$environment, $applied.id]))
@@ -503,7 +513,7 @@ export function createPaddleEventStore(
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
       ...deliveryPaymentFacts({ environment, eventType: event.event_type, data: event.data, billingCountry, customData: data?.custom_data }),
         }).signal(signal).collect();
-        const result = results.find((row) => row?.review || row?.adjustments?.length);
+        const result = results.find((row) => row?.review || row?.adjustments?.length || row?.recovery);
         for (const revoked of result?.chargebacks ?? []) {
           await revokeChargebackEntitlements(tx, new StringRecordId(String(revoked.workspace)), revoked.event);
         }
@@ -515,6 +525,8 @@ export function createPaddleEventStore(
         throw error;
       }
     }, undefined, 3);
+    const recovery = toStringRecordId(outcome?.recovery);
+    if (recovery) await restoreHostedWorkspaceWrites(db, recovery, event.event_id, signal);
     const review = outcome?.review;
     if (review) void alertPaddleReview(review, alert);
     for (const appliedAdjustment of outcome?.adjustments ?? []) {

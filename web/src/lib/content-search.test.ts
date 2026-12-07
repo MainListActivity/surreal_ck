@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ContentSearchExchangeSuccess } from "@surreal-ck/shared";
-import { createContentSearch, type LegalSearchFilters } from "./content-search";
+import { createContentSearch, postContentSearch, type LegalSearchFilters } from "./content-search";
 
 const filters: LegalSearchFilters = { keyword: "甲", kind: "legislation", publishedFrom: "", publishedUntil: "", jurisdiction: "", effectiveOn: "" };
 const lease: ContentSearchExchangeSuccess = {
@@ -10,6 +10,23 @@ const lease: ContentSearchExchangeSuccess = {
 };
 
 describe("browser authorized content search", () => {
+  test.each([
+    { baseUrl: "/api", origin: "" },
+    { baseUrl: "https://app.example.test", origin: "https://app.example.test" },
+  ])("posts both search routes with API base $baseUrl", async ({ baseUrl, origin }) => {
+    const requests: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      requests.push(String(input));
+      return Response.json({});
+    };
+    await postContentSearch("/api/session/content-search", "synthetic", "{}", { baseUrl, fetch: fetchImpl });
+    await postContentSearch("/api/legal/search", "synthetic", '{"query":"甲"}', { baseUrl, fetch: fetchImpl });
+    expect(requests).toEqual([
+      `${origin}/api/session/content-search`,
+      `${origin}/api/legal/search`,
+    ]);
+  });
+
   test("uses separate content session, paginates and counts only returned rows", async () => {
     const calls: string[] = [];
     const search = createContentSearch({
