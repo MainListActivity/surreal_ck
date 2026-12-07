@@ -4,6 +4,7 @@ import { NATIVE_QUOTA_EXPECTED_CONTRACT } from "@surreal-ck/shared/native-quota"
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { QueryError, ValidationError } from "surrealdb";
 import { migrateAllWorkspaces } from "./migration-runner";
 
 type QueryCall = {
@@ -15,6 +16,9 @@ type WorkspaceFixture = {
   id: string;
   dbName: string;
   schemaVersion: number;
+  status?: string;
+  hostedPurgeStartedAt?: string;
+  testOrigin?: string;
   quotaMigrationState?: string;
   legacyCleanupAfter?: string;
   lastMigrationError?: string | null;
@@ -24,6 +28,8 @@ type WorkspaceFixture = {
 class FakeMigrationClient {
   readonly useCalls: Array<{ namespace: string; database: string }> = [];
   readonly queryCalls: QueryCall[] = [];
+  readonly removedDatabases = new Set<string>();
+  onMigration?: (database: string, sql: string) => void;
   currentDatabase = "_system";
 
   constructor(
@@ -47,10 +53,23 @@ class FakeMigrationClient {
         this.workspaces.map((workspace) => ({
           id: workspace.id,
           db_name: workspace.dbName,
+          status: workspace.status,
+          hosted_purge_started_at: workspace.hostedPurgeStartedAt,
+          test_origin: workspace.testOrigin,
           quota_migration_state: workspace.quotaMigrationState ?? "not_started",
           legacy_cleanup_after: workspace.legacyCleanupAfter,
         })),
       ];
+    }
+
+    if (sql === "SELECT id FROM $workspace;" && this.currentDatabase === "_system") {
+      return [this.workspaces.filter((row) => row.id === params?.workspace).map(({ id }) => ({ id }))];
+    }
+
+    if (sql === "INFO FOR NS;" && this.currentDatabase === "_system") {
+      return [{ databases: Object.fromEntries(this.workspaces
+        .filter(({ dbName }) => !this.removedDatabases.has(dbName))
+        .map(({ dbName }) => [dbName, `DEFINE DATABASE ${dbName}`])) }];
     }
 
     if (sql.includes("SELECT") && sql.includes("schema_version:current")) {
@@ -75,8 +94,11 @@ class FakeMigrationClient {
       return [{ fields: { created_by: `DEFINE FIELD created_by ON research_session TYPE record<user> DEFAULT ${defaultExpression}` } }];
     }
 
-    if (sql.includes("migration") && this.currentDatabase === this.failOnDb) {
-      throw new Error(`forced failure while migrating ${this.currentDatabase}`);
+    if (sql.startsWith("-- migration")) {
+      this.onMigration?.(this.currentDatabase, sql);
+      if (this.currentDatabase === this.failOnDb) {
+        throw new ValidationError({ kind: "Validation", message: "invalid migration SQL" });
+      }
     }
 
     if (sql.includes("UPSERT schema_version:current")) {
@@ -392,6 +414,61 @@ describe("workspace migration runner", () => {
     expect(db.useCalls).toEqual([{ namespace: "main", database: "_system" }]);
   });
 
+  test("skips unfinished provisioning and marked purges without opening those databases", async () => {
+    const db = new FakeMigrationClient([
+      { id: "workspace:new", dbName: "ws_new", schemaVersion: 0, status: "provisioning" },
+      { id: "workspace:resume", dbName: "ws_resume", schemaVersion: 1, status: "provisioning_error" },
+      { id: "workspace:purging", dbName: "ws_purging", schemaVersion: 1, status: "archived", hostedPurgeStartedAt: "2026-07-26T00:00:00Z" },
+      { id: "workspace:test-purge", dbName: "ws_test_purge", schemaVersion: 1, status: "active", testOrigin: "test-teardown" },
+      { id: "workspace:archived", dbName: "ws_archived", schemaVersion: 1, status: "archived" },
+    ]);
+
+    const result = await migrateAllWorkspaces(db, { loadScripts: async () => fakeScripts(1, 2) });
+
+    expect(result).toEqual({ total: 5, migrated: [{ dbName: "ws_archived", fromVersion: 1, toVersion: 2 }] });
+    expect(db.useCalls.filter(({ database }) => database !== "_system").map(({ database }) => database))
+      .toEqual(["ws_archived"]);
+  });
+
+  test.each([true, false])("continues when a workspace is removed mid-migration (row gone: %s)", async (rowGone) => {
+    const workspaces: WorkspaceFixture[] = [
+      { id: "workspace:gone", dbName: "ws_gone", schemaVersion: 1 },
+      { id: "workspace:next", dbName: "ws_next", schemaVersion: 1 },
+    ];
+    const db = new FakeMigrationClient(workspaces);
+    db.onMigration = (database, sql) => {
+      if (database !== "ws_gone" || sql !== "-- migration 3") return;
+      db.removedDatabases.add(database);
+      if (rowGone) workspaces.shift();
+      throw new Error("The database 'ws_gone' does not exist");
+    };
+
+    const result = await migrateAllWorkspaces(db, { loadScripts: async () => fakeScripts(1, 2, 3) });
+
+    expect(result).toEqual({ total: 2, migrated: [{ dbName: "ws_next", fromVersion: 1, toVersion: 3 }] });
+    expect(db.queryCalls).toContainEqual({ sql: "SELECT id FROM $workspace;", params: { workspace: "workspace:gone" } });
+    expect(db.queryCalls.some(({ sql, params }) => sql.includes("UPDATE $workspace SET") && params?.workspace === "workspace:gone")).toBe(false);
+  });
+
+  test("retries a transaction conflict without replaying a checkpointed migration", async () => {
+    const db = new FakeMigrationClient([{ id: "workspace:busy", dbName: "ws_busy", schemaVersion: 1 }]);
+    let attempts = 0;
+    db.onMigration = (_database, sql) => {
+      if (sql === "-- migration 3" && ++attempts === 1) {
+        throw new QueryError({
+          kind: "Query",
+          message: "Cannot COMMIT: Transaction conflict: fixture!qm. This transaction can be retried",
+        });
+      }
+    };
+
+    const result = await migrateAllWorkspaces(db, { loadScripts: async () => fakeScripts(1, 2, 3) });
+
+    expect(result.migrated).toEqual([{ dbName: "ws_busy", fromVersion: 1, toVersion: 3 }]);
+    expect(db.queryCalls.filter(({ sql }) => sql.startsWith("-- migration")).map(({ sql }) => sql))
+      .toEqual(["-- migration 2", "-- migration 3", "-- migration 3"]);
+  });
+
   test("fails fast when a workspace db throws, keeps progress and writes error to _system", async () => {
     const workspaces: WorkspaceFixture[] = [
       { id: "workspace:ok", dbName: "ws_ok", schemaVersion: 1 },
@@ -414,6 +491,8 @@ describe("workspace migration runner", () => {
     const message = (thrown as Error).message;
     expect(message).toContain("ws_broken");
     expect(message).toContain("1/3");
+    expect((thrown as Error).cause).toBeInstanceOf(ValidationError);
+    expect(db.queryCalls.filter(({ sql }) => sql === "INFO FOR NS;")).toHaveLength(1);
 
     expect(workspaces.find((entry) => entry.dbName === "ws_ok")?.schemaVersion).toBe(3);
     expect(workspaces.find((entry) => entry.dbName === "ws_broken")?.schemaVersion).toBe(1);
