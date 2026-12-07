@@ -5,6 +5,7 @@ import { StringRecordId, Surreal } from "surrealdb";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { createWorkspaceCreator, type CreateWorkspaceSessionFactory } from "./create-workspace";
 import { runProvisioningConvergence } from "./provisioning-convergence";
+import type { ConvergenceOpsAlertInput } from "../ops-alert/convergence-alert";
 
 const binary = process.env.SURREAL_BINARY;
 const localTest = test.skipIf(!binary);
@@ -149,8 +150,20 @@ describe("provisioning convergence against local SurrealDB", () => {
     );
 
     const future = new Date(Date.now() + 60_000 + 30 * 60_000);
-    const first = await runProvisioningConvergence({ systemDb: system, now: future });
+    const alerts: ConvergenceOpsAlertInput[] = [];
+    const first = await runProvisioningConvergence({
+      systemDb: system,
+      now: future,
+      alert: async input => { alerts.push(input); },
+    });
     expect(first).toMatchObject({ candidates: 1, cleaned: 1, skipped: 0, failed: 0 });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      converger: "workspace-provisioning",
+      items: [{ slug, stage: "policy_applied", result: "cleaned" }],
+    });
+    expect(alerts[0]?.items[0]?.createdAt).toEqual(expect.any(String));
+    expect(JSON.stringify(alerts[0])).not.toMatch(/example\.invalid|activation_url|token|secret|password/iu);
 
     const workspaceId = new StringRecordId(String(workspace.id));
     const [workspaces, indexes, entitlements, projections, runtimes, items, subscriptions, compensation] = await system.query<
@@ -178,8 +191,13 @@ describe("provisioning convergence against local SurrealDB", () => {
     expect(await content.query("SELECT VALUE id FROM content_read_gate WHERE workspace_id = $dbName; SELECT VALUE id FROM content_authorization_projection WHERE workspace_id = $dbName;", { dbName }))
       .toEqual([[], []]);
 
-    const second = await runProvisioningConvergence({ systemDb: system, now: future });
+    const second = await runProvisioningConvergence({
+      systemDb: system,
+      now: future,
+      alert: async input => { alerts.push(input); },
+    });
     expect(second).toMatchObject({ candidates: 0, cleaned: 0, skipped: 0, failed: 0 });
+    expect(alerts).toHaveLength(1);
     const [compensationAfterReplay] = await system.query<[unknown[]]>(
       "SELECT VALUE id FROM workspace_provisioning_compensation WHERE workspace = $workspace;",
       { workspace: workspaceId },

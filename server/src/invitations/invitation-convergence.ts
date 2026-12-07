@@ -1,12 +1,15 @@
 import { DateTime, StringRecordId } from "surrealdb";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
+import { toIsoDateTimeString } from "../db/surreal-values";
+import { createConvergenceOpsAlertSink, type ConvergenceOpsAlertSend, type ConvergenceOpsAlertSink } from "../ops-alert/convergence-alert";
 import { INVITE_PROVISIONING_STALE } from "../workspaces/provisioning-conflict";
 
 export const INVITATION_CONVERGENCE_STALE_MS = 30 * 60_000;
 
 const SYSTEM_DATABASE = "_system";
-const SCAN_BATCH_SIZE = 100;
+// 单轮上限同时保证汇总告警 detail 不触发公司出口 4KB 截断；后台每分钟继续收敛剩余 backlog。
+const SCAN_BATCH_SIZE = 20;
 const STALE_INVITATION_PREDICATE = `
   status = "processing"
   AND idp_user_id = NONE
@@ -24,6 +27,8 @@ type Row = Record<string, unknown>;
 export type InvitationConvergenceResult = {
   invitation: string;
   workspaceSlug: string;
+  stage: string;
+  createdAt: string | null;
   outcome: "marked_failed" | "skipped" | "failed";
   reason?: string;
 };
@@ -54,6 +59,7 @@ export async function runInvitationConvergence(options: {
   now?: Date;
   staleAfterMs?: number;
   batchSize?: number;
+  alert?: ConvergenceOpsAlertSink;
 }): Promise<InvitationConvergenceSummary> {
   const now = options.now ?? new Date();
   const staleAfterMs = options.staleAfterMs ?? INVITATION_CONVERGENCE_STALE_MS;
@@ -81,6 +87,12 @@ export async function runInvitationConvergence(options: {
   for (const row of rows) {
     const invitation = String(row.id);
     const workspaceSlug = String(row.workspace_slug ?? "");
+    const base = {
+      invitation,
+      workspaceSlug,
+      stage: "invite_processing",
+      createdAt: toIsoDateTimeString(row.created_at),
+    };
     try {
       const updated = firstArray(await retryAtomicConflict(() => options.systemDb.query(
         `
@@ -100,14 +112,31 @@ export async function runInvitationConvergence(options: {
         },
       )));
       const result: InvitationConvergenceResult = updated.length
-        ? { invitation, workspaceSlug, outcome: "marked_failed" }
-        : { invitation, workspaceSlug, outcome: "skipped", reason: "no-longer-stale" };
+        ? { ...base, outcome: "marked_failed" }
+        : { ...base, outcome: "skipped", reason: "no-longer-stale" };
       if (result.outcome === "marked_failed") summary.markedFailed += 1;
       else summary.skipped += 1;
       summary.results.push(result);
     } catch (cause) {
       summary.failed += 1;
-      summary.results.push({ invitation, workspaceSlug, outcome: "failed", reason: errorMessage(cause) });
+      summary.results.push({ ...base, outcome: "failed", reason: errorMessage(cause) });
+    }
+  }
+  const items = summary.results.filter(result => result.outcome === "marked_failed").map(result => ({
+    objectKey: result.invitation,
+    slug: result.workspaceSlug,
+    stage: result.stage,
+    createdAt: result.createdAt,
+    result: result.outcome,
+  }));
+  if (options.alert && items.length > 0) {
+    try {
+      await options.alert({ converger: "ops-invitation", items });
+    } catch (cause) {
+      console.error("[ops-alert] 收敛告警发送失败", {
+        converger: "ops-invitation",
+        reason: errorMessage(cause),
+      });
     }
   }
   return summary;
@@ -117,11 +146,13 @@ export function startInvitationConvergence(options: {
   intervalMs?: number;
   staleAfterMs?: number;
   systemDb?: () => Promise<Queryable>;
+  alert?: ConvergenceOpsAlertSend;
   log?: (event: string, fields: Record<string, unknown>) => void;
 } = {}): { stop(): void } {
   const intervalMs = options.intervalMs ?? 60_000;
   const log = options.log ?? ((event, fields) => console.info(`[invitation-convergence] ${event}`, fields));
   const getDb = options.systemDb ?? (() => getRootDatabaseSession(SYSTEM_DATABASE));
+  const alert = createConvergenceOpsAlertSink(options.alert === undefined ? {} : { send: options.alert });
   let stopped = false;
   let running = false;
   const tick = async () => {
@@ -131,6 +162,7 @@ export function startInvitationConvergence(options: {
       const summary = await runInvitationConvergence({
         systemDb: await getDb(),
         staleAfterMs: options.staleAfterMs,
+        alert,
       });
       if (summary.markedFailed || summary.failed || summary.skipped) log("sweep", {
         candidates: summary.candidates,
