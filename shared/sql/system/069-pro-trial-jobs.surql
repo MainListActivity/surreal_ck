@@ -1,0 +1,15 @@
+DEFINE TABLE IF NOT EXISTS pro_trial_job SCHEMAFULL PERMISSIONS NONE;
+DEFINE FIELD IF NOT EXISTS subject ON pro_trial_job TYPE string;
+DEFINE FIELD IF NOT EXISTS email ON pro_trial_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS account_key ON pro_trial_job TYPE string;
+DEFINE FIELD IF NOT EXISTS request_key ON pro_trial_job TYPE string;
+DEFINE FIELD IF NOT EXISTS offer_revision ON pro_trial_job TYPE string;
+DEFINE FIELD IF NOT EXISTS name ON pro_trial_job TYPE string;
+DEFINE FIELD IF NOT EXISTS slug ON pro_trial_job TYPE string;
+DEFINE FIELD IF NOT EXISTS state ON pro_trial_job TYPE string ASSERT $value INSIDE ["queued", "running", "succeeded", "failed"];
+DEFINE FIELD IF NOT EXISTS available_at ON pro_trial_job TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS lease ON pro_trial_job TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS progress ON pro_trial_job TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS result ON pro_trial_job TYPE option<object> FLEXIBLE;
+DEFINE FIELD IF NOT EXISTS error ON pro_trial_job TYPE option<object> FLEXIBLE;
+DEFINE INDEX IF NOT EXISTS pro_trial_job_ready ON pro_trial_job COLUMNS state, available_at;

@@ -8,6 +8,7 @@ import { requirePlatformOperator } from "../ops/operator-auth";
 import { HttpError } from "../http-error";
 import { getRootDatabaseSession } from "../db/root-connection";
 import type { ProTrialService } from "../workspaces/pro-trial";
+import type { ProTrialJobs } from "../workspaces/pro-trial-jobs";
 import { ProTrialObservation } from "../ops/pro-trial-observation";
 import { readRuntimeVersion } from "../ops/runtime-version";
 
@@ -33,7 +34,8 @@ const accountReadSchema = z.object({ accountKey: z.string().trim().min(1).max(20
 
 export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" | "preview" | "start" | "status">, requireUser: () => MiddlewareHandler<AppBindings> = requireOidc,
   observation: Pick<ProTrialObservation, "configuration" | "account"> = new ProTrialObservation(), observer: () => MiddlewareHandler<AppBindings> = requireTrialObserver,
-  runtimeVersion: typeof readRuntimeVersion = readRuntimeVersion) {
+  runtimeVersion: typeof readRuntimeVersion = readRuntimeVersion,
+  jobs?: Pick<ProTrialJobs, "submit" | "status">) {
   return new Hono<AppBindings>()
     .get("/api/ops/pro-trial/configuration", observer(), async c => {
       c.header("Cache-Control", "no-store");
@@ -52,10 +54,24 @@ export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" |
     .get("/api/workspaces/:slug/pro-trial", requireUser(), async c => c.json(await service.status(c.var.user.subject, c.req.param("slug"))))
     .get("/api/pro-trial/accounts", requireUser(), async c => c.json(await service.accounts(c.var.user.subject)))
     .get("/api/pro-trial/preview", requireUser(), async c => c.json(await service.preview(c.var.user.subject, c.req.query("accountKey") ?? "", c.req.query("key"))))
+    .get("/api/pro-trial/jobs/:id", requireUser(), async c => {
+      c.header("Cache-Control", "no-store");
+      const id = c.req.param("id");
+      if (!jobs || !/^[a-f0-9]{64}$/.test(id)) throw new HttpError(404, "trial-job-not-found", "开通任务不存在或不可访问");
+      return c.json(await jobs.status(c.var.user.subject, id));
+    })
     .post("/api/pro-trial/start", requireUser(), async c => {
       const parsed = startSchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new HttpError(400, "trial-input-invalid", "试用请求无效，时长与商品版本由服务端配置决定");
-      return c.json(await service.start({ ...parsed.data, subject: c.var.user.subject, email: c.var.user.email ?? "" }));
+      const input = { ...parsed.data, subject: c.var.user.subject, email: c.var.user.email ?? "" };
+      if (c.req.query("mode") === "async") {
+        if (!jobs) throw new HttpError(503, "trial-jobs-unavailable", "试用任务暂不可用");
+        const accepted = await jobs.submit(input);
+        c.header("Location", `/api/pro-trial/jobs/${accepted.jobId}`);
+        c.header("Cache-Control", "no-store");
+        return c.json(accepted, 202);
+      }
+      return c.json(await service.start(input));
     })
     .post("/api/ops/pro-trial/configuration", requirePlatformOperator("subscription.manage"), async c => {
       const parsed = configSchema.safeParse(await c.req.json().catch(() => null));
