@@ -21,7 +21,7 @@
   import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
   import QuotaOperationsScreen from "./screens/QuotaOperationsScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
-  import { contentReaderPath, editorPath, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
+  import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
   import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
   import type { AiDrawerContextSnapshot } from "./lib/ai-drawer";
@@ -40,20 +40,6 @@
   function initialRoute(): Route {
     if (typeof window === "undefined") return { kind: "home" };
     return parseRoute(window.location.pathname);
-  }
-
-  function isPublicRoute(value: Route): boolean {
-    return (
-      value.kind === "login"
-      || value.kind === "callback"
-      || value.kind === "form"
-      || value.kind === "form-success"
-      || value.kind === "discover"
-      || value.kind === "claims-portal"
-      || value.kind === "public-announcements"
-      || value.kind === "observer-portal"
-      || value.kind === "upgrade-probe"
-    );
   }
 
   const bootRoute = initialRoute();

@@ -1,0 +1,6 @@
+/_astro/*
+  Cache-Control: public, max-age=31536000, immutable
+/fonts/generated/*
+  Cache-Control: public, max-age=31536000, immutable
+/fonts/marketing-fonts.css
+  Cache-Control: no-cache
