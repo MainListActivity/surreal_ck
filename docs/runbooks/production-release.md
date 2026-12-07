@@ -164,6 +164,16 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 启用前需先应用 `surreal-ck-operations` 的 **schema 077**（否则公司库会丢掉发布详情），再按[异地备份手册](surrealdb-offsite-backup.md)的安装方式更新主机 `/usr/local/sbin/sck-ops-alert`。确认部署用户可执行它，且可经现有权限读取 `server.env`（`OPS_ALERT_COMPANY_URL` / `OPS_ALERT_COMPANY_KEY`）和写入发布状态目录；无需给 GitHub runner 增加告警出口。
 
+### 生产外部拨测
+
+`Production external probe` 每 5 分钟由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（`status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。
+
+连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
+
+告警复用 production environment 中现有的 `ORIGIN_ENV_OPS_ALERT_COMPANY_URL` 与 `ORIGIN_ENV_OPS_ALERT_COMPANY_KEY`（用途：GitHub runner 以最小权限 `ops_alert_writer` 登录 company/main，调用 `fn::ops_alert_report`；可选 `ORIGIN_ENV_OPS_ALERT_COMPANY_NS` / `_DB` / `_ACCESS` 覆盖默认 `company` / `main` / `ops_alert_writer`）。不新增 webhook，不发送给个人。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
+
+告警链路演练：手动运行 `Production external probe`，勾选 `validate_alert_path`。它会用 `.invalid` 测试目标产生必然失败，发送标题含 `[演练]` 且 key 含 run id 的 incident；不修改真实拨测状态。演练后由值班流程关闭该 incident。
+
 只读查看（不改变主机状态）：在 origin 上用 `main` 分支中 `scripts/deploy/origin-release.sh` 的副本执行 `--status <release-id>` 与 `--log <release-id>`。CI 在终态后会删除 `/tmp` 中的副本。
 
 ### 失败后的受控读回（F8）

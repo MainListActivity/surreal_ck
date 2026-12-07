@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+"""生产外部拨测：公开 HTTP 面、静态资源与 SurrealDB WSS 握手。
+
+只使用 Python 标准库，供 GitHub Actions schedule 在 GitHub 控制面之外观察生产。
+告警复用 scripts/deploy/ops-alert/sck-ops-alert.py 的公司 ops_alert 出口；
+脚本不把 URL、令牌或告警密钥写入日志。
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import ssl
+import sys
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+import urllib.error
+import urllib.parse
+import urllib.request
+
+USER_AGENT = "sck-production-probe/1.0"
+DEFAULT_APP_BASE_URL = "https://l.maplayer.top"
+DEFAULT_MARKETING_BASE_URL = "https://www.maplayer.top"
+DEFAULT_SURREAL_WS_URL = "wss://data.maplayer.top/rpc"
+ALERT_SOURCE = "surreal-ck-actions-probe"
+INCIDENT_KEY = "production-external-probe:public-surface"
+TEST_ALERT_KEY_PREFIX = "production-external-probe:alert-path-test"
+STATE_VERSION = 1
+MAX_BODY_BYTES = 512 * 1024
+HTTP_TIMEOUT_SECONDS = 8.0
+WSS_TIMEOUT_SECONDS = 8.0
+GITHUB_API_TIMEOUT_SECONDS = 5.0
+DEPLOY_WORKFLOW = "deploy-production.yml"
+WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+RUN_ID_PATTERN = re.compile(r"^[0-9]{1,20}$")
+DEPLOYMENT_ID_PATTERN = re.compile(r"^[0-9]+-[0-9]+$")
+SHA_PATTERN = re.compile(r"^[0-9a-f]{40}$")
+ASSET_PATH_PATTERN = re.compile(r"""["'](/assets/[^"'?#\s]+\.(?:js|css))["']""", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class FetchResponse:
+    status: int
+    headers: Mapping[str, str]
+    body: bytes
+    url: str
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    name: str
+    ok: bool
+    latency_ms: int
+    error: str | None = None
+
+
+@dataclass(frozen=True)
+class ProbeTargets:
+    app_base_url: str = DEFAULT_APP_BASE_URL
+    marketing_base_url: str = DEFAULT_MARKETING_BASE_URL
+    surreal_ws_url: str = DEFAULT_SURREAL_WS_URL
+
+
+class ProbeError(RuntimeError):
+    pass
+
+
+class AlertConfigError(RuntimeError):
+    pass
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
+def utcnow() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def iso_now(now: dt.datetime) -> str:
+    return now.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def truncate(text: str, limit: int = 300) -> str:
+    return text if len(text) <= limit else f"{text[:limit - 1]}…"
+
+
+def network_error_reason(error: BaseException) -> str:
+    reason = getattr(error, "reason", None)
+    if reason:
+        return truncate(str(reason), 120)
+    strerror = getattr(error, "strerror", None)
+    if strerror:
+        return truncate(str(strerror), 120)
+    return type(error).__name__
+
+
+def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") -> FetchResponse:
+    request = urllib.request.Request(url, headers={
+        "User-Agent": USER_AGENT,
+        "Accept": accept,
+    })
+    try:
+        opener = urllib.request.build_opener(NoRedirect)
+        with opener.open(request, timeout=timeout) as response:
+            return FetchResponse(
+                status=response.status,
+                headers=dict(response.headers.items()),
+                body=response.read(MAX_BODY_BYTES + 1),
+                url=response.url,
+            )
+    except urllib.error.HTTPError as error:
+        body = error.read(MAX_BODY_BYTES + 1)
+        return FetchResponse(
+            status=error.code,
+            headers=dict(error.headers.items()) if error.headers else {},
+            body=body,
+            url=error.url or url,
+        )
+    except (OSError, urllib.error.URLError, TimeoutError) as error:
+        raise ProbeError(network_error_reason(error)) from error
+
+
+def require_200(response: FetchResponse, label: str) -> None:
+    if response.status != 200:
+        raise ProbeError(f"{label} HTTP {response.status}")
+    if len(response.body) > MAX_BODY_BYTES:
+        raise ProbeError(f"{label} 响应超过 {MAX_BODY_BYTES} 字节")
+
+
+def decode_text(response: FetchResponse) -> str:
+    return response.body.decode("utf-8", "strict")
+
+
+def validate_health_payload(payload: Any) -> None:
+    if not isinstance(payload, dict):
+        raise ProbeError("/health 不是 JSON object")
+    if payload.get("status") != "ok":
+        raise ProbeError(f"/health status={payload.get('status')!r}")
+    if payload.get("surrealdb") != "up":
+        raise ProbeError(f"/health surrealdb={payload.get('surrealdb')!r}")
+    quota = payload.get("quotaWorker")
+    if not isinstance(quota, dict) or quota.get("ok") is not True:
+        raise ProbeError("/health quotaWorker 不健康")
+
+
+def validate_runtime_payload(payload: Any) -> None:
+    if not isinstance(payload, dict):
+        raise ProbeError("runtime-version 不是 JSON object")
+    sha = payload.get("sha")
+    deployment = payload.get("deploymentId")
+    if not isinstance(sha, str) or not SHA_PATTERN.fullmatch(sha):
+        raise ProbeError("runtime-version sha 无效")
+    if not isinstance(deployment, str) or not DEPLOYMENT_ID_PATTERN.fullmatch(deployment):
+        raise ProbeError("runtime-version deploymentId 无效")
+
+
+def validate_marketing_html(body: str, canonical_url: str) -> None:
+    if "<html" not in body[:2_000].lower():
+        raise ProbeError("营销页不是 HTML")
+    escaped = re.escape(canonical_url)
+    canonical_pattern = re.compile(
+        rf"<link\b(?=[^>]*\brel=[\"']canonical[\"'])(?=[^>]*\bhref=[\"']{escaped}[\"'])[^>]*>",
+        re.IGNORECASE,
+    )
+    if not canonical_pattern.search(body):
+        raise ProbeError("营销页 canonical 缺失或不匹配")
+    if not re.search(r"<title(?:\s[^>]*)?>", body, re.IGNORECASE):
+        raise ProbeError("营销页 title 缺失")
+
+
+def extract_asset_path(html: str) -> str:
+    matches = ASSET_PATH_PATTERN.findall(html)
+    if not matches:
+        raise ProbeError("应用 HTML 未引用 /assets 资源")
+    for path in matches:
+        if path.endswith(".js"):
+            return path
+    return matches[0]
+
+
+def check_json_endpoint(name: str, url: str, validator: Callable[[Any], None]) -> CheckResult:
+    started = time.monotonic()
+    try:
+        response = fetch(url, accept="application/json")
+        require_200(response, name)
+        payload = json.loads(decode_text(response))
+        validator(payload)
+    except (ProbeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return CheckResult(name, False, elapsed_ms(started), truncate(str(error)))
+    return CheckResult(name, True, elapsed_ms(started))
+
+
+def check_marketing_page(name: str, base_url: str, path: str, canonical_path: str) -> CheckResult:
+    started = time.monotonic()
+    try:
+        url = urllib.parse.urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
+        response = fetch(url, accept="text/html")
+        require_200(response, name)
+        content_type = response.headers.get("Content-Type", response.headers.get("content-type", ""))
+        if "text/html" not in content_type.lower():
+            raise ProbeError(f"{name} Content-Type 不是 text/html")
+        canonical_url = urllib.parse.urljoin(DEFAULT_MARKETING_BASE_URL, canonical_path)
+        validate_marketing_html(decode_text(response), canonical_url)
+    except (ProbeError, UnicodeDecodeError) as error:
+        return CheckResult(name, False, elapsed_ms(started), truncate(str(error)))
+    return CheckResult(name, True, elapsed_ms(started))
+
+
+def check_app_asset(app_base_url: str) -> CheckResult:
+    name = "app-asset"
+    started = time.monotonic()
+    try:
+        base = app_base_url.rstrip("/") + "/"
+        html_response = fetch(base, accept="text/html")
+        require_200(html_response, "应用 HTML")
+        asset_path = extract_asset_path(decode_text(html_response))
+        asset_url = urllib.parse.urljoin(base, asset_path)
+        asset_response = fetch(asset_url, accept="*/*")
+        require_200(asset_response, "应用 /assets")
+        if not asset_response.body:
+            raise ProbeError("应用 /assets 资源为空")
+    except (ProbeError, UnicodeDecodeError) as error:
+        return CheckResult(name, False, elapsed_ms(started), truncate(str(error)))
+    return CheckResult(name, True, elapsed_ms(started))
+
+
+def websocket_accept(key: str) -> str:
+    digest = hashlib.sha1((key + WEBSOCKET_GUID).encode("ascii")).digest()
+    return base64.b64encode(digest).decode("ascii")
+
+
+def websocket_handshake(url: str, timeout: float = WSS_TIMEOUT_SECONDS) -> Mapping[str, str]:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "wss" or not parsed.hostname:
+        raise ProbeError("SurrealDB 目标不是 wss URL")
+    port = parsed.port or 443
+    path = parsed.path or "/"
+    if parsed.query:
+        path += "?" + parsed.query
+    key = base64.b64encode(os.urandom(16)).decode("ascii")
+    request = (
+        f"GET {path} HTTP/1.1\r\n"
+        f"Host: {parsed.hostname}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {key}\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        f"User-Agent: {USER_AGENT}\r\n"
+        "\r\n"
+    ).encode("ascii")
+    context = ssl.create_default_context()
+    try:
+        with socket.create_connection((parsed.hostname, port), timeout=timeout) as tcp:
+            with context.wrap_socket(tcp, server_hostname=parsed.hostname) as tls:
+                tls.settimeout(timeout)
+                tls.sendall(request)
+                raw = b""
+                while b"\r\n\r\n" not in raw and len(raw) <= 16_384:
+                    chunk = tls.recv(4_096)
+                    if not chunk:
+                        break
+                    raw += chunk
+    except (OSError, ssl.SSLError, TimeoutError) as error:
+        raise ProbeError(network_error_reason(error)) from error
+    head, separator, _ = raw.partition(b"\r\n\r\n")
+    if not separator:
+        raise ProbeError("WSS 握手未返回完整 HTTP 头")
+    lines = head.decode("iso-8859-1", "replace").split("\r\n")
+    if not lines or not lines[0].startswith("HTTP/") or " 101" not in lines[0]:
+        raise ProbeError(f"WSS 握手状态异常：{lines[0] if lines else '空响应'}")
+    headers: dict[str, str] = {}
+    for line in lines[1:]:
+        name, separator, value = line.partition(":")
+        if separator:
+            headers[name.strip().lower()] = value.strip()
+    if headers.get("sec-websocket-accept") != websocket_accept(key):
+        raise ProbeError("WSS Sec-WebSocket-Accept 不匹配")
+    return headers
+
+
+def check_wss(url: str) -> CheckResult:
+    name = "surreal-wss"
+    started = time.monotonic()
+    try:
+        websocket_handshake(url)
+    except ProbeError as error:
+        return CheckResult(name, False, elapsed_ms(started), truncate(str(error)))
+    return CheckResult(name, True, elapsed_ms(started))
+
+
+def elapsed_ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1_000)
+
+
+def run_checks(targets: ProbeTargets) -> list[CheckResult]:
+    app_base = targets.app_base_url.rstrip("/") + "/"
+    return [
+        check_json_endpoint("app-health", urllib.parse.urljoin(app_base, "health"), validate_health_payload),
+        check_json_endpoint("runtime-version", urllib.parse.urljoin(app_base, "runtime-version.json"), validate_runtime_payload),
+        check_marketing_page("marketing-home-en", targets.marketing_base_url, "/", "/"),
+        check_marketing_page("marketing-home-zh", targets.marketing_base_url, "/zh/", "/zh/"),
+        check_app_asset(targets.app_base_url),
+        check_wss(targets.surreal_ws_url),
+    ]
+
+
+def initial_state() -> dict[str, Any]:
+    return {
+        "version": STATE_VERSION,
+        "consecutiveFailures": 0,
+        "incidentOpen": False,
+        "incidentStartedAt": None,
+    }
+
+
+def read_state(path: Path) -> dict[str, Any]:
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return initial_state()
+    if not isinstance(payload, dict) or payload.get("version") != STATE_VERSION:
+        return initial_state()
+    state = initial_state()
+    failures = payload.get("consecutiveFailures")
+    if isinstance(failures, int) and failures >= 0:
+        state["consecutiveFailures"] = failures
+    if payload.get("incidentOpen") is True:
+        state["incidentOpen"] = True
+    started = payload.get("incidentStartedAt")
+    if isinstance(started, str) and started:
+        state["incidentStartedAt"] = started
+    return state
+
+
+def write_state(path: Path, state: Mapping[str, Any]) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(state, ensure_ascii=False, sort_keys=True) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def load_ops_alert_module() -> Any:
+    script = Path(__file__).resolve().parent / "deploy" / "ops-alert" / "sck-ops-alert.py"
+    spec = importlib.util.spec_from_file_location("sck_ops_alert", script)
+    if spec is None or spec.loader is None:
+        raise AlertConfigError("无法加载 sck-ops-alert")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def company_alert_config_from_env(env: Mapping[str, str]) -> Mapping[str, str]:
+    module = load_ops_alert_module()
+    try:
+        config = module.company_config(env)
+    except ValueError as error:
+        raise AlertConfigError(str(error)) from error
+    if config is None:
+        raise AlertConfigError("缺少 OPS_ALERT_COMPANY_URL / OPS_ALERT_COMPANY_KEY")
+    return config
+
+
+def send_company_ops_alert(alert: Mapping[str, Any], env: Mapping[str, str]) -> None:
+    module = load_ops_alert_module()
+    config = company_alert_config_from_env(env)
+    try:
+        module.send_company(config, dict(alert))
+    except Exception as error:  # 公司出口异常类型由 helper 聚合；日志只保留类型，避免泄露 URL 或凭证。
+        raise ProbeError(f"公司 ops_alert 发送失败：{type(error).__name__}") from error
+
+
+def failed_details(results: list[CheckResult]) -> list[dict[str, Any]]:
+    return [
+        {"check": result.name, "error": truncate(result.error or "失败"), "latency_ms": result.latency_ms}
+        for result in results if not result.ok
+    ]
+
+
+def build_incident_alert(results: list[CheckResult], state: Mapping[str, Any], run_url: str, now: dt.datetime) -> dict[str, Any]:
+    return {
+        "key": INCIDENT_KEY,
+        "severity": "critical",
+        "title": "生产公开面外部拨测连续失败",
+        "detail": {
+            "run_url": run_url,
+            "consecutive_failures": state["consecutiveFailures"],
+            "failed_checks": failed_details(results),
+            "first_failure_at": state.get("firstFailureAt"),
+            "targets": ["l.maplayer.top", "www.maplayer.top", "data.maplayer.top"],
+        },
+        "source": ALERT_SOURCE,
+        "occurred_at": iso_now(now),
+    }
+
+
+def build_recovery_alert(state: Mapping[str, Any], run_url: str, now: dt.datetime) -> dict[str, Any]:
+    started = str(state.get("incidentStartedAt") or "unknown")
+    compact = re.sub(r"[^0-9A-Za-z]+", "", started)[:32] or "unknown"
+    return {
+        "key": f"{INCIDENT_KEY}:recovery:{compact}",
+        "severity": "info",
+        "title": "生产公开面外部拨测已恢复",
+        "detail": {
+            "run_url": run_url,
+            "incident_started_at": state.get("incidentStartedAt"),
+            "recovered_at": iso_now(now),
+        },
+        "source": ALERT_SOURCE,
+        "occurred_at": iso_now(now),
+    }
+
+
+def build_test_alert(results: list[CheckResult], run_id: str, run_url: str, now: dt.datetime) -> dict[str, Any]:
+    suffix = run_id if RUN_ID_PATTERN.fullmatch(run_id) else "manual"
+    return {
+        "key": f"{TEST_ALERT_KEY_PREFIX}:{suffix}",
+        "severity": "critical",
+        "title": "[演练] 生产外部拨测告警链路验证",
+        "detail": {
+            "run_url": run_url,
+            "exercise": True,
+            "production_impact": False,
+            "failed_checks": failed_details(results),
+        },
+        "source": ALERT_SOURCE,
+        "occurred_at": iso_now(now),
+    }
+
+
+def github_api_json(url: str, token: str) -> Any:
+    request = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json",
+        "Authorization": f"Bearer {token}",
+        "User-Agent": USER_AGENT,
+        "X-GitHub-Api-Version": "2022-11-28",
+    })
+    with urllib.request.urlopen(request, timeout=GITHUB_API_TIMEOUT_SECONDS) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def deploy_production_active(repo: str, token: str) -> bool | None:
+    if not repo or not token:
+        return None
+    base = f"https://api.github.com/repos/{repo}/actions/workflows/{DEPLOY_WORKFLOW}/runs"
+    try:
+        for status in ("in_progress", "queued"):
+            query = urllib.parse.urlencode({"status": status, "per_page": 1})
+            payload = github_api_json(f"{base}?{query}", token)
+            runs = payload.get("workflow_runs") if isinstance(payload, dict) else None
+            if isinstance(runs, list) and runs:
+                return True
+        return False
+    except (OSError, urllib.error.URLError, TimeoutError, json.JSONDecodeError):
+        return None
+
+
+def run_url(repo: str, run_id: str) -> str:
+    if repo and RUN_ID_PATTERN.fullmatch(run_id):
+        return f"https://github.com/{repo}/actions/runs/{run_id}"
+    return ""
+
+
+def print_summary(results: list[CheckResult]) -> None:
+    for result in results:
+        status = "ok" if result.ok else "FAIL"
+        detail = f" — {result.error}" if result.error else ""
+        print(f"[probe] {status} {result.name} {result.latency_ms}ms{detail}")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-file", type=Path, default=Path(".probe-state/state.json"))
+    parser.add_argument("--app-base-url", default=os.environ.get("PROBE_APP_BASE_URL", DEFAULT_APP_BASE_URL))
+    parser.add_argument("--marketing-base-url", default=os.environ.get("PROBE_MARKETING_BASE_URL", DEFAULT_MARKETING_BASE_URL))
+    parser.add_argument("--surreal-ws-url", default=os.environ.get("PROBE_SURREAL_WS_URL", DEFAULT_SURREAL_WS_URL))
+    parser.add_argument("--validate-alert-path", action="store_true", default=os.environ.get("PROBE_VALIDATE_ALERT_PATH") == "true")
+    parser.add_argument("--no-alert", action="store_true", help="只拨测，不发送公司 ops_alert（本地调试用）")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, now: dt.datetime | None = None) -> int:
+    args = parse_args(argv)
+    env = env or os.environ
+    now = now or utcnow()
+    repo = env.get("GITHUB_REPOSITORY", "")
+    run_id = env.get("GITHUB_RUN_ID", "")
+    current_run_url = run_url(repo, run_id)
+
+    if not args.no_alert:
+        try:
+            company_alert_config_from_env(env)
+        except AlertConfigError as error:
+            print(f"[probe] 告警出口未配置：{truncate(str(error))}", file=sys.stderr)
+            return 2
+
+    if args.validate_alert_path:
+        targets = ProbeTargets(app_base_url="https://probe-invalid.maplayer.invalid")
+        results = run_checks(targets)
+        print_summary(results)
+        if args.no_alert:
+            print("[probe] 演练模式 --no-alert，未发送")
+            return 0
+        try:
+            send_company_ops_alert(build_test_alert(results, run_id, current_run_url, now), env)
+        except (ProbeError, AlertConfigError) as error:
+            print(f"[probe] {truncate(str(error))}", file=sys.stderr)
+            return 2
+        print("[probe] 演练 incident 已发送到公司 ops_alert")
+        return 0
+
+    active = deploy_production_active(repo, env.get("GITHUB_TOKEN", ""))
+    state = read_state(args.state_file)
+    if active is True:
+        write_state(args.state_file, state)
+        print("[probe] Deploy production 正在排队或运行，本轮抑制拨测与告警")
+        return 0
+    if active is None:
+        print("[probe] Deploy production 状态不可确认；继续拨测")
+
+    targets = ProbeTargets(args.app_base_url, args.marketing_base_url, args.surreal_ws_url)
+    results = run_checks(targets)
+    print_summary(results)
+    healthy = all(result.ok for result in results)
+    exit_code = 0
+
+    if healthy:
+        if state["incidentOpen"]:
+            if args.no_alert:
+                print("[probe] 已恢复；--no-alert，未发送恢复通知")
+            else:
+                try:
+                    send_company_ops_alert(build_recovery_alert(state, current_run_url, now), env)
+                except (ProbeError, AlertConfigError) as error:
+                    print(f"[probe] {truncate(str(error))}", file=sys.stderr)
+                    exit_code = 2
+                else:
+                    print("[probe] 恢复通知已发送到公司 ops_alert")
+                    state["incidentOpen"] = False
+                    state["incidentStartedAt"] = None
+        state["consecutiveFailures"] = 0
+        state.pop("firstFailureAt", None)
+    else:
+        state["consecutiveFailures"] = int(state["consecutiveFailures"]) + 1
+        state.setdefault("firstFailureAt", iso_now(now))
+        print(f"[probe] 连续失败次数：{state['consecutiveFailures']}")
+        if state["consecutiveFailures"] >= 2 and not state["incidentOpen"]:
+            if args.no_alert:
+                print("[probe] 达到告警阈值；--no-alert，未发送 incident")
+            else:
+                try:
+                    send_company_ops_alert(build_incident_alert(results, state, current_run_url, now), env)
+                except (ProbeError, AlertConfigError) as error:
+                    print(f"[probe] {truncate(str(error))}", file=sys.stderr)
+                    exit_code = 2
+                else:
+                    print("[probe] incident 已发送到公司 ops_alert")
+                    state["incidentOpen"] = True
+                    state["incidentStartedAt"] = iso_now(now)
+
+    state["lastProbeAt"] = iso_now(now)
+    state["lastHealthy"] = healthy
+    write_state(args.state_file, state)
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

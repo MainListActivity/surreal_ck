@@ -923,6 +923,54 @@ describe("native-quota-release-acceptance.yml", () => {
   });
 });
 
+describe("production-external-probe.yml（生产外部拨测）", () => {
+  const doc = load("production-external-probe.yml");
+  const job = doc.jobs.probe;
+
+  test("每 5 分钟 schedule，且保留手动告警链路演练入口", () => {
+    expect(doc.on.schedule).toEqual([{ cron: "*/5 * * * *" }]);
+    expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.type).toBe("boolean");
+    expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.default).toBe(false);
+  });
+
+  test("顶层 permissions 为空；probe 只读 contents/actions，使用 production environment", () => {
+    expect(doc.permissions).toEqual({});
+    expect(job.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(job.environment?.name).toBe("production");
+  });
+
+  test("并发锁防止状态竞态，且不取消进行中拨测", () => {
+    expect(doc.concurrency).toEqual({ group: "production-external-probe", "cancel-in-progress": false });
+  });
+
+  test("状态使用唯一 key 保存、前缀恢复；演练不写真实状态", () => {
+    const steps = job.steps as Step[];
+    const restore = steps.find((step) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
+    const save = steps.find((step) => String(step.uses ?? "").startsWith("actions/cache/save@"));
+    expect(restore?.with?.path).toBe(".probe-state");
+    expect(save?.with?.path).toBe(".probe-state");
+    expect(restore?.with?.key).toBe("production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}");
+    expect(save?.with?.key).toBe(restore?.with?.key);
+    expect(restore?.with?.["restore-keys"]).toContain("production-external-probe-state-");
+    expect(save?.if).toContain("github.event.inputs.validate_alert_path != true");
+  });
+
+  test("只复用公司 ops_alert 写入 secret，不引入个人通知或新 webhook", () => {
+    const probe = (job.steps as Step[]).find((step) => step.name === "Probe production");
+    expect(String(probe?.run)).toBe("python3 scripts/production-probe.py");
+    expect(probe?.env?.OPS_ALERT_COMPANY_URL).toBe("${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_URL }}");
+    expect(probe?.env?.OPS_ALERT_COMPANY_KEY).toBe("${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_KEY }}");
+    expect(JSON.stringify(doc)).not.toMatch(/slack|boss|webhook|个人/iu);
+  });
+
+  test("所有非本地 uses 均为 owner/repo@<40 位小写 hex>", () => {
+    for (const use of usesOf(doc)) {
+      if (use.startsWith("./")) continue;
+      expect(use).toMatch(/^[^/\s]+\/[^@\s]+@[0-9a-f]{40}$/);
+    }
+  });
+});
+
 describe("工作流文件集合", () => {
   test("所有契约文件都可被解析且为对象", () => {
     for (const file of FILES) {
