@@ -850,8 +850,10 @@ describe("refreshSubscriptionDriven（LCA08 订阅级联）", () => {
 
   test("客户视图只补充已有权益的英文显示名，沿用现有快照", async () => {
     let requested: [string | null, string[]] | undefined;
+    let displayNamesUnavailable = false;
     const store = Object.assign(lifecycleStore(), {
       async displayNames(planKey: string | null, keys: string[]) {
+        if (displayNamesUnavailable) throw new Error("Fixture display names are unavailable");
         requested = [planKey, keys];
         return {
           planNameEn: "Trial plan fixture",
@@ -868,6 +870,11 @@ describe("refreshSubscriptionDriven（LCA08 订阅级联）", () => {
     expect(requested?.[1]).toEqual(["fixture_core"]);
     expect(view.baseSource.planNameEn).toBe("Trial plan fixture");
     expect(view.content.collections).toEqual([{ key: "fixture_core", label: "夹具核心", labelEn: "Open synthetic collection" }]);
+    displayNamesUnavailable = true;
+    const fallback = await service.getForCustomer("lawyer", "team");
+    expect(fallback.baseSource.planNameEn).toBeUndefined();
+    expect(fallback.content.collections).toEqual([{ key: "fixture_core", label: "夹具核心" }]);
+    expect(fallback.content.projectionStatus).toBe(view.content.projectionStatus);
     expect(await store.currentSnapshot("workspace:team")).toEqual(before);
     expect(store.snapshots).toHaveLength(1);
   });

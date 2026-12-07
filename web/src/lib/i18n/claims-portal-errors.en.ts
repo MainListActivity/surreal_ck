@@ -1,4 +1,5 @@
 export const claimsPortalErrorsEn: Readonly<Record<string, string>> = {
+  "workspace-read-only": "This workspace is read-only. Your changes could not be saved. Contact the case administrator.",
   "claims-open-invalid": "Check the creditor’s name and unique ID and try again.",
   "claims-open-failed": "Verification failed. Check the details on your filing link and try again.",
   "claims-session-invalid": "Your verification session has expired. Open the filing link again.",

@@ -640,7 +640,7 @@ export class ProductEntitlementService {
   private async enrichCustomerView(workspace: WorkspaceRef, view: ProductEntitlementView, snapshot: SnapshotRecord | null): Promise<CustomerProductEntitlementView> {
     const [runtime, displayNames] = await Promise.all([
       this.store.workspaceById(workspace.id),
-      this.store.displayNames?.(view.baseSource.planKey, view.content.collections.map(({ key }) => key)),
+      this.store.displayNames?.(view.baseSource.planKey, view.content.collections.map(({ key }) => key)).catch(() => undefined),
     ]);
     const actions = [...view.content.actions, ...view.ai.actions];
     const [ai, verification] = await Promise.all([
