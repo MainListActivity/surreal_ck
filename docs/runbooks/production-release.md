@@ -154,6 +154,14 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 同一运行的重试沿用同一个 release id。终态不会被重新激活；要重新发布，用 `Deploy origin (manual)` 启动新的运行。
 
+### 生产发布失败告警
+
+`Deploy production` 调用的 Hono origin 作业失败时，通过现有 SSH 路径在 origin 上调用 `sck-ops-alert --company-only`；主机在写入 `failed` 或 `rolled-back` 终态时也直接调用，因而不依赖 CI 仍在线。GitHub runner 不直连主机的回环地址。发送前按 Actions run ID 加锁，成功后在 `deploy-state/ops-alert-deliveries/` 留下回执；同一 run 的主机发送和 CI 补发共享回执。若补发时尚无上述终态，告警为 `job_failed`，不据此认定已回滚。
+
+公司系统 `ops_alert` 收到一条 `critical`：Actions run 链接、目标完整 SHA、state、固定 note 诊断码（`bridge_health_failed`、`release_failed`、`previous_restored` 或 `origin_job_failed`）。不发送原始状态 note、日志、env 值或密钥，不走个人通知或 webhook。发送失败只记警告，不改变发布结果；SSH 未配置、不可达或作业在补发步骤前被终止时，未落终态的失败可能无法投递，须查 GitHub run。
+
+启用前需先应用 `surreal-ck-operations` 的 **schema 077**（否则公司库会丢掉发布详情），再按[异地备份手册](surrealdb-offsite-backup.md)的安装方式更新主机 `/usr/local/sbin/sck-ops-alert`。确认部署用户可执行它，且可经现有权限读取 `server.env`（`OPS_ALERT_COMPANY_URL` / `OPS_ALERT_COMPANY_KEY`）和写入发布状态目录；无需给 GitHub runner 增加告警出口。
+
 只读查看（不改变主机状态）：在 origin 上用 `main` 分支中 `scripts/deploy/origin-release.sh` 的副本执行 `--status <release-id>` 与 `--log <release-id>`。CI 在终态后会删除 `/tmp` 中的副本。
 
 ### 失败后的受控读回（F8）

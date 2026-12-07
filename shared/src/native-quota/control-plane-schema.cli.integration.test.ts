@@ -223,7 +223,7 @@ const compiledRule = `{
       const migrations = await readMigrations();
       expect(await applyPendingMigrations(migrations)).toBe(migrations.length);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
-        .toEqual([[70]]);
+        .toEqual([[71]]);
 
       expectSuccessful(await runSurrealCli(`
         CREATE platform_operator:probe CONTENT {
