@@ -27,19 +27,19 @@ describe("quota UI presentation", () => {
   test("translates entitlement status without changing configured plan and collection names", () => {
     const product = {
       baseSource: { planName: "Pro 试用" },
-      content: { projectionStatus: "pending_delivery", collections: [{ key: "fixture", label: "开放合成集" }] },
+      content: { projectionStatus: "delivered", collections: [{ key: "fixture", label: "开放合成集" }] },
       ai: { ledger: "unavailable" },
       resource: { status: "applied", syncState: "in_sync" },
     } satisfies Parameters<typeof productEntitlementPresentation>[0];
     expect(productEntitlementPresentation(product, "en")).toEqual({
-      summary: "Pro 试用 · 开放合成集 · Content projection pending delivery",
-      projection: "Pending delivery",
+      summary: "Pro 试用 · 开放合成集",
+      projection: "Delivered",
       aiLedger: "No AI credit ledger available",
       resourceStatus: "Applied · In sync",
     });
     expect(productEntitlementPresentation(product, "zh")).toEqual({
-      summary: "Pro 试用 · 开放合成集 · 授权投影待交付",
-      projection: "待交付",
+      summary: "Pro 试用 · 开放合成集",
+      projection: "已交付",
       aiLedger: "尚无可用 AI 额度账本",
       resourceStatus: "已生效 · 已同步",
     });
@@ -54,15 +54,18 @@ describe("quota UI presentation", () => {
     });
     expect(productEntitlementPresentation({
       ...product,
-      content: { projectionStatus: "pending_delivery", collections: [{ key: "fixture", label: "授权投影待交付" }] },
+      content: { projectionStatus: "unconfirmed", collections: [{ key: "fixture", label: "授权投影待交付" }] },
       ai: { ledger: "ok" },
       resource: { status: "pending", syncState: "applying" },
     }, "en")).toEqual({
-      summary: "Pro 试用 · 授权投影待交付 · Content projection pending delivery",
-      projection: "Pending delivery",
+      summary: "Pro 试用 · 授权投影待交付",
+      projection: "Content delivery could not be confirmed",
       aiLedger: "AI credit ledger available",
       resourceStatus: "Syncing · Applying",
     });
+    const empty = { ...product, content: { ...product.content, projectionStatus: "no_available_content" as const } };
+    expect(productEntitlementPresentation(empty, "en").projection).toBe("No available content in scope");
+    expect(productEntitlementPresentation(empty, "zh").projection).toBe("授权范围内暂无可用内容");
   });
 
   test("quota status, dates and counts follow the selected language", () => {

@@ -230,3 +230,12 @@ export type ProductEntitlementView = {
     status: "applied" | "pending" | "unknown";
   };
 };
+
+export type ContentDeliveryStatus = "delivered" | "no_available_content" | "unconfirmed" | "none";
+
+export type CustomerProductEntitlementView = Omit<ProductEntitlementView, "content"> & {
+  content: Omit<ProductEntitlementView["content"], "projectionStatus" | "projection"> & {
+    projectionStatus: ContentDeliveryStatus;
+    projection: null;
+  };
+};
