@@ -18,6 +18,7 @@
     "./billing-date": "./src/billing-date.ts",
     "./self-host-license": "./src/self-host-license.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
+    "./security-headers": "./src/security-headers.ts",
     "./billing-region": "./src/billing-region.ts",
     "./delivery-order": "./src/delivery-order.ts",
     "./delivery-upgrade": "./src/delivery-upgrade.ts",
