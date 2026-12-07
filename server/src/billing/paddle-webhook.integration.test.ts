@@ -22,6 +22,7 @@ import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
 import { createMemberManager } from "../workspaces/member-manager";
 import { claimPaddlePurchase } from "./paddle-claim";
+import { dispatchPaddleChargebackAlerts } from "./paddle-chargeback";
 import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
 import { createPaddleEventStore } from "./paddle-store";
@@ -814,7 +815,7 @@ localTest("欠费保留原席位和首次宽限截止时间，退款仅入账，
   expect((await deliver("evt_grace_refund", "adjustment.updated", hostedAt(13), {
     id: "adj_grace", subscription_id: active.id, status: "approved", action: "refund",
   })).status).toBe(200);
-  const graceUntil = new DateTime(iso(periodStart + 11_000 + 3 * day));
+  const graceUntil = new DateTime(iso(periodEnd + 3 * day));
   expect(await quotaItems(target.workspace)).toMatchObject([{
     status: "active", seat_quantity: 3, effective_until: graceUntil,
   }]);
@@ -861,26 +862,46 @@ localTest("签名欠费通知保留商用快照和当月额度，跨账期不续
   const products = new ProductEntitlementService(
     new SurrealProductEntitlementStore(async () => queryClient, namespace), () => new Date(clock),
   );
-  const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => db, now: () => clock });
+  await db.query("DEFINE DATABASE ws_hosted_grace_entitlements;").collect();
+  const ledger = await db.forkSession();
+  try {
+  await ledger.use({ namespace, database });
+  for (const script of ["035-ai-allowance.surql", "042-ai-plan-upgrade-proration.surql", "047-ai-source-termination.surql"]) {
+    await ledger.query(await Bun.file(new URL(`../../../shared/sql/workspace-template/${script}`, import.meta.url)).text()).collect();
+  }
+  const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => ledger, now: () => clock });
+  const reserve = (id: string) => ai.reserve({
+    db: database, actor: new StringRecordId("user:billing_test"), channel: "interactive",
+    actionKey: "research", idempotencyKey: id, runId: id,
+  });
+  await reserve("pre-grace");
+  await ai.settle({ db: database, idempotencyKey: "pre-grace" });
   expect((await products.refreshSubscriptionDriven(target.workspace.toString(), { correlationId: "paid" })).planCycle).toMatchObject({ cycleAllowance: 600 });
-  expect((await deliver("evt_d40_grace_overdue", "subscription.past_due", iso(now + 1000), {
+  expect((await deliver("evt_d40_grace_overdue", "subscription.past_due", iso(end), {
     ...active, status: "past_due",
     current_billing_period: { starts_at: iso(end), ends_at: iso(end + 30 * day) },
   })).status).toBe(200);
-  clock = Math.max(Date.now(), now + 2000);
+  clock = end + 3 * day - 60_000;
   expect((await products.refreshSubscriptionDriven(target.workspace.toString(), { correlationId: "grace" })).planCycle).toBeNull();
   expect((await products.getForOperator({ subject: "fixture", capabilities: ["quota.read"] }, key)).baseSource.planKey).toBe("hosted_team");
   expect(await ai.entitledActions(database)).toContain("research");
-  expect(await readHostedTranscriptionUsage(db, database, new Date(clock))).toMatchObject({ totalHours: 15, exhausted: false });
+  expect(await ai.balance(database)).toMatchObject({ available: 595, buckets: [{ settled: 5 }] });
+  await expect(reserve("during-grace")).resolves.toMatchObject({ metered: true });
+  expect(await readHostedTranscriptionUsage(db, database, new Date(clock))).toMatchObject({
+    usedHours: 5 / 3600, totalHours: 15, exhausted: false,
+  });
   expect(await transcription.take(16_000)).toBe(true);
-  clock = end;
-  expect(await transcription.take(1)).toBe(false);
-  expect(await ai.entitledActions(database)).toEqual([]);
-  clock = now + 3 * day + 1000;
+  const [usage] = await db.query<[number[]]>("SELECT VALUE samples FROM hosted_transcription_usage WHERE id[0] = $database;", { database }).collect();
+  expect(usage).toHaveLength(1);
+  clock = end + 3 * day;
   expect(await readHostedTranscriptionUsage(db, database, new Date(clock))).toEqual({ usedHours: 0, totalHours: 0, exhausted: true });
   expect(await transcription.take(1)).toBe(false);
   expect(await ai.entitledActions(database)).toEqual([]);
+  await expect(reserve("after-grace")).rejects.toMatchObject({ code: "ai-action-not-entitled" });
+  } finally {
+  await ledger.closeSession();
   await transcription.close();
+  }
 });
 
 localTest("期末取消保留当期权益，边界到达即停用托管 AI 和转录", async () => {
@@ -968,13 +989,18 @@ localTest("Paddle 签名换档立即调整当月 AI 上限，降档不追扣超�
 
 localTest("签名退款与拒付只处理同工作区付款，部分退款不变更权益且不重复告警", async () => {
   const alerts: OpsAlert[] = [];
+  const failedSend = Promise.withResolvers<void>();
   const handler = createPaddleWebhookRoutes({ environment: "sandbox", secret, persist: createPaddleEventStore(async () => db, {
     alertAdjustment: async (alert) => { alerts.push(alert); },
+    alertChargeback: async () => { failedSend.resolve(); throw new Error("公司出口暂不可用"); },
   }) });
   for (const action of ["refund", "chargeback"] as const) {
     const key = `d40_${action}`;
+    const database = `ws_${key}`;
     const target = await claimTarget(key);
     const active = hostedData(`sub_${key}`, 3);
+    const transcription = new HostedTranscriptionQuota(database, async () => db);
+    expect(await transcription.take(1)).toBe(true);
     expect((await deliver(`evt_${key}_sub`, "subscription.created", hostedAt(30), active)).status).toBe(200);
     expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
     const transaction_id = `txn_${key}`;
@@ -982,6 +1008,26 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
       id: transaction_id, status: "completed", subscription_id: active.id, customer_id: active.customer_id,
     })).status).toBe(200);
     const refund = { id: `adj_${key}_partial`, transaction_id, customer_id: active.customer_id, status: "approved", action: "refund", type: "partial" };
+    const native = new SurrealNativeQuotaClient(queryClient);
+    const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => db });
+    if (action === "chargeback") {
+      await db.query("DEFINE DATABASE ws_d40_chargeback;").collect();
+      const refresher = new SurrealEntitlementRefreshService(queryClient);
+      await refresher.refreshWorkspace({ workspace: target.workspace, at: new DateTime(), operationKind: "provider_update",
+        actorKind: "provider", correlationId: "fixture_chargeback", causationId: "fixture_chargeback" });
+      const [rules] = await db.query<[Parameters<typeof native.applyPolicy>[0]["rules"]]>(
+        "SELECT VALUE desired_quota_projection.rules FROM ONLY $workspace;", { workspace: target.workspace },
+      ).collect();
+      await native.applyPolicy({ database, rules });
+      expect((await native.info(database)).policy?.rules.some((rule) => rule.resource === "record" &&
+        rule.limit.kind === "finite" && Number(rule.limit.value) > 0)).toBe(true);
+      expect(await ai.entitledActions(database)).toContain("research");
+      expect(await transcription.take(1)).toBe(true);
+      expect((await deliver("evt_d40_chargeback_wrong_customer", "adjustment.updated", hostedAt(32), {
+        ...refund, id: "adj_d40_chargeback_revoke", customer_id: "ctm_wrong", action, type: "full",
+      }, undefined, handler)).status).toBe(200);
+      expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active" }]);
+    }
     if (action === "refund") {
       for (const offset of [32, 33]) expect((await deliver(`evt_${key}_partial_${offset}`, "adjustment.updated", hostedAt(offset), refund, undefined, handler)).status).toBe(200);
       expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active" }]);
@@ -991,8 +1037,27 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
       ...refund, id: `adj_${key}_revoke`, action, type: "full",
     }, undefined, handler)).status).toBe(200);
     expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: action }]);
-    const transcription = new HostedTranscriptionQuota(`ws_${key}`, async () => db);
     expect(await transcription.take(1)).toBe(false);
+    if (action === "chargeback") {
+      expect(await ai.entitledActions(database)).toEqual([]);
+      await expect(ai.reserve({ db: database, actor: new StringRecordId("user:chargeback"), channel: "interactive",
+        actionKey: "research", idempotencyKey: "after-chargeback", runId: "after-chargeback" }))
+        .rejects.toMatchObject({ code: "ai-action-not-entitled" });
+      expect(await readHostedTranscriptionUsage(db, database, new Date())).toMatchObject({ totalHours: 0 });
+      expect((await native.info(database)).policy?.rules.find((rule) => rule.resource === "record" &&
+        rule.selector.kind === "regex" && rule.selector.pattern === "^ent_")?.limit).toEqual({ kind: "finite", value: 0 });
+      await failedSend.promise;
+      const id = new RecordId("paddle_chargeback_alert", ["sandbox", "adj_d40_chargeback_revoke"]);
+      const [pending] = await db.query<[{
+        next_attempt_at: DateTime; delivered_at?: DateTime;
+      }]>("SELECT * FROM ONLY $id;", { id }).collect();
+      expect(pending.next_attempt_at.toDate().getTime()).toBeGreaterThan(Date.now());
+      expect(pending.delivered_at).toBeUndefined();
+      await db.query("UPDATE $id SET next_attempt_at = time::now() RETURN NONE;", { id }).collect();
+      for (let i = 0; i < 2; i++) await dispatchPaddleChargebackAlerts(db, async (alert) => { alerts.push(alert); }, [id]);
+      const [delivered] = await db.query<[DateTime]>("SELECT VALUE delivered_at FROM ONLY $id;", { id }).collect();
+      expect(delivered).toBeInstanceOf(DateTime);
+    }
     expect((await deliver(`evt_${key}_later_active`, "subscription.updated", hostedAt(35), active)).status).toBe(200);
     expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended" }]);
   }

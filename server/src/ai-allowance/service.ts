@@ -200,6 +200,7 @@ export class AiAllowanceService {
     actions: readonly string[];
     planCyclePrefix: string | null;
     hostedCycle?: PlanCycleDirective;
+    hostedGraceUntil?: DateTime;
     hostedDisabled?: boolean;
   } | null> {
     const sys = await this.deps.systemSession();
@@ -207,7 +208,7 @@ export class AiAllowanceService {
       ai_actions?: unknown; base_kind?: unknown; base_id?: unknown; effective_from?: unknown; effective_until?: unknown;
       hosted_history?: unknown[];
       hosted?: { subscription: StringRecordId; status: string; start?: DateTime; end?: DateTime;
-        grace_start?: DateTime; seats: number; allowance: number; actions: string[]; name: string };
+        grace_until?: DateTime; seats: number; allowance: number; actions: string[]; name: string };
     }>(
       await collect(
         sys,
@@ -220,7 +221,7 @@ export class AiAllowanceService {
                   product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1) AS hosted_history,
                 (SELECT subscription, subscription.status AS status, subscription.current_period_start AS start,
                   subscription.current_period_end AS end, seat_quantity AS seats,
-                  IF subscription.status = "past_due" { subscription.grace_until - 3d } ELSE { NONE } AS grace_start,
+                  IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
                   product_plan_revision.ai_template.actions AS actions,
                   product_plan_revision.plan.display_name AS name,
                   (product_plan_revision.feature_template.features[WHERE feature_key = "ai_cycle_allowance" AND enabled])[0].limit_value AS allowance
@@ -237,7 +238,7 @@ export class AiAllowanceService {
     if (hosted || row?.hosted_history?.length) {
       const now = new Date(this.nowMs);
       const window = hosted?.start && hosted.end && hostedMonthlyWindow(
-        String(hosted.start), String(hosted.end), hosted.grace_start?.toDate() ?? now,
+        String(hosted.start), String(hosted.end), now, hosted.grace_until?.toDate(),
       );
       if (!hosted || !window || Date.parse(window.until) <= now.getTime()) {
         return { actions: [], planCyclePrefix: null, hostedDisabled: true };
@@ -248,6 +249,7 @@ export class AiAllowanceService {
       return {
         actions: hosted.actions,
         planCyclePrefix: periodKey,
+        hostedGraceUntil: hosted.grace_until,
         ...(hosted.status === "active" && Number.isSafeInteger(cycleAllowance) && cycleAllowance > 0 ? {
           hostedCycle: {
             workspaceDb: dbName, usable: true, baseSourceKind: "subscription", baseSourceId: sourceId,
@@ -266,6 +268,19 @@ export class AiAllowanceService {
       effectiveUntil: row.effective_until == null ? null : String(row.effective_until),
     }, this.nowMs);
     return { actions: row.ai_actions.map(String), planCyclePrefix };
+  }
+
+  private async retainHostedGraceBalance(session: Queryable, gate: {
+    planCyclePrefix: string | null; hostedGraceUntil?: DateTime;
+  }): Promise<void> {
+    if (!gate.hostedGraceUntil || !gate.planCyclePrefix) return;
+    await retryAtomicConflict(async () => {
+      await session.query(`UPDATE ai_allowance_bucket SET expires_at = $until
+        WHERE kind = "plan_cycle" AND period_key = $period AND expires_at < $until
+          AND $until > time::now() AND terminated_at = NONE RETURN NONE;`, {
+        period: gate.planCyclePrefix, until: gate.hostedGraceUntil,
+      });
+    });
   }
 
   /**
@@ -287,6 +302,7 @@ export class AiAllowanceService {
     }
 
     const session = await this.deps.workspaceSession(input.db);
+    await this.retainHostedGraceBalance(session, gate);
     await this.sweepExpired(session);
     if (gate.hostedCycle) {
       const directive = gate.hostedCycle;
@@ -572,8 +588,9 @@ export class AiAllowanceService {
   /** 客户余额视图：可用 / 预留 / 暂停 / 已终止 / 已过期 + 桶明细。 */
   async balance(db: string): Promise<AllowanceBalance> {
     const session = await this.deps.workspaceSession(db);
-    await this.sweepExpired(session);
     const gate = await this.entitlementGate(db);
+    if (gate) await this.retainHostedGraceBalance(session, gate);
+    await this.sweepExpired(session);
     if (gate?.hostedCycle) {
       const directive = gate.hostedCycle;
       await retryAtomicConflict(() => syncPlanCycleAllowance({ session, directive, correlationId: "hosted-balance" }));

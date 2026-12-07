@@ -6,19 +6,25 @@ import { STREAM_SAMPLE_RATE } from "./transcribe-providers";
 
 type QuotaSource = {
   subscription: RecordId; seat_quantity: number; start?: DateTime; end?: DateTime;
-  grace_start?: DateTime; effective_until: DateTime; hours: number;
+  grace_until?: DateTime; effective_until: DateTime; hours: number;
 };
 type Credit = { id: RecordId; samples: number; cap: number };
 const grantSize = 5 * STREAM_SAMPLE_RATE;
 const samplesPerHour = 3600 * STREAM_SAMPLE_RATE;
 type QuotaSession = Pick<SurrealSession, "query">;
 
+export class TranscriptionQuotaLookupError extends Error {
+  constructor(readonly allowLegacy: boolean, cause: unknown) {
+    super("转录额度查询失败", { cause });
+  }
+}
+
 async function currentQuota(db: QuotaSession, workspace: string, now: Date) {
   const [, source, previouslyHosted] = await db.query<[undefined, QuotaSource | undefined, boolean]>(`
     LET $target = SELECT VALUE id FROM ONLY workspace WHERE db_name = $workspace LIMIT 1;
     SELECT subscription, seat_quantity, subscription.current_period_start AS start,
       subscription.current_period_end AS end, effective_until,
-      IF subscription.status = "past_due" { subscription.grace_until - 3d } ELSE { NONE } AS grace_start,
+      IF subscription.status = "past_due" { effective_until } ELSE { NONE } AS grace_until,
       (product_plan_revision.feature_template.features[WHERE feature_key = "meeting_transcription_hours" AND enabled])[0].limit_value AS hours
     FROM ONLY quota_subscription_item WHERE active_workspace = $target AND $target != NONE
       AND effective_from <= $now AND effective_until > $now AND (
@@ -30,7 +36,7 @@ async function currentQuota(db: QuotaSession, workspace: string, now: Date) {
   `, { workspace, now: new DateTime(now.toISOString()) }).collect();
   if (!source) return previouslyHosted ? { kind: "disabled" } as const : null;
   if (!source.start || !source.end) return { kind: "disabled" } as const;
-  const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), source.grace_start?.toDate() ?? now);
+  const window = hostedMonthlyWindow(source.start.toString(), source.end.toString(), now, source.grace_until?.toDate());
   if (!window || Date.parse(window.until) <= now.getTime()) return { kind: "disabled" } as const;
   const cap = source.hours * source.seat_quantity * samplesPerHour;
   if (!Number.isSafeInteger(cap) || cap <= 0) return { kind: "disabled" } as const;
@@ -54,7 +60,7 @@ export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: 
 
 export class HostedTranscriptionQuota {
   private credit?: Credit;
-  private noHostedSourceUntil = 0;
+  private hostedHistory = false;
   private closed = false;
 
   constructor(
@@ -66,16 +72,31 @@ export class HostedTranscriptionQuota {
   async take(samples: number): Promise<boolean> {
     if (this.closed || !Number.isSafeInteger(samples) || samples <= 0 || samples > STREAM_SAMPLE_RATE) return false;
     const now = this.now();
-    if (now.getTime() < this.noHostedSourceUntil) return true;
-    const db = await this.system();
-    const quota = await currentQuota(db, this.workspace, now);
+    let db: QuotaSession;
+    let quota: Awaited<ReturnType<typeof currentQuota>>;
+    try {
+      db = await this.system();
+      quota = await currentQuota(db, this.workspace, now);
+    } catch (cause) {
+      if (!this.hostedHistory) {
+        try {
+          const [history] = await (await this.system()).query<[RecordId | undefined]>(`
+            SELECT VALUE id FROM ONLY quota_subscription_item
+              WHERE workspace.db_name = $workspace
+              AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"] LIMIT 1;
+          `, { workspace: this.workspace }).collect();
+          this.hostedHistory = history != null;
+        } catch {
+          // 历史查询不可用时，继续使用本连接上一次观察到的托管事实。
+        }
+      }
+      throw new TranscriptionQuotaLookupError(!this.hostedHistory, cause);
+    }
+    this.hostedHistory ||= quota !== null;
     if (this.credit && (quota?.kind !== "metered" || String(this.credit.id) !== String(quota.id) ||
       this.credit.cap !== quota.cap || this.credit.samples < samples)) await this.release();
     if (this.closed) return false;
-    if (!quota) {
-      this.noHostedSourceUntil = now.getTime() + 60_000;
-      return true;
-    }
+    if (!quota) return !this.hostedHistory;
     if (quota.kind === "disabled") return false;
     if (!this.credit) {
       const { id, cap } = quota;

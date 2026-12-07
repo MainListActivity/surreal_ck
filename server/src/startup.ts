@@ -1,6 +1,7 @@
 import { createApp } from "./app";
 import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
+import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
@@ -308,6 +309,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
   const licenseReminders = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleLicenseReminders() : undefined;
+  const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
@@ -325,6 +327,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       funnelLoop?.stop();
       paddleReconciliation?.stop();
       paddleBillingCountry?.stop();
+      chargebackAlerts?.stop();
       await licenseReminders?.stop();
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();

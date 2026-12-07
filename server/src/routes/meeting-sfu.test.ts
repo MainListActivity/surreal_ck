@@ -265,17 +265,19 @@ test("转写音频流：票据一次性，WebSocket 按槽位把 PCM 送进提�
   }
 });
 
-test("转录额度查询失败时停止传送音频，同一工作区只记录一次警告", async () => {
+test("未识别出托管历史时，转录额度查询失败仍传送音频并只记录一次警告", async () => {
   const { service, host } = rosterTelemetryFixture();
   const app = topologyFixture(service, config, (workspace) => new HostedTranscriptionQuota(workspace, async () => {
     throw new TypeError("额度数据库暂不可用");
   })).onError(handleError);
   const heard: number[] = [];
+  const audioReceived = Promise.withResolvers<void>();
   service.setTranscribeRouter({
     health: new ProviderHealth(),
     providers: [{ name: "fake", open() {
       return { append(pcm) {
         heard.push(pcm.length);
+        if (heard.length === 2) audioReceived.resolve();
       }, end() {}, close() {} };
     } }],
   });
@@ -292,8 +294,9 @@ test("转录额度查询失败时停止传送音频，同一工作区只记录�
     client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
     client.socket.send(new Uint8Array([3, 1, 0]));
     client.socket.send(new Uint8Array([3, 2, 0]));
-    expect(await client.closed()).toBe(4409);
-    expect(heard).toEqual([]);
+    await audioReceived.promise;
+    expect(heard).toEqual([1, 1]);
+    expect(client.socket.readyState).toBe(WebSocket.OPEN);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(expect.any(String), { workspace: actor.workspace, errorName: "TypeError" });
   } finally {
