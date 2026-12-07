@@ -95,7 +95,7 @@ export function createProTrialDelivery(deps: {
       if (rate?.amount !== trial.researchRate || rate.revision !== trial.rateRevision) throw new Error("trial-rate-readback-failed");
     });
     await stage("allowance-sync", async signal => {
-      const workspace = workspaceQuery(signal);
+      const workspace = workspaceQuery(signal, input.writeWorkspace !== undefined);
       await new AiAllowancePlanCycleSynchronizer({ workspaceSession: async () => workspace }).sync(planCycle, trial.claimId);
       const bucket = rows(await workspace.query("SELECT total, expires_at FROM ai_allowance_bucket WHERE period_key = $period AND upgrade_event_key = NONE;", { period: planCycle.periodKey }))[0];
       if (!bucket || bucket.total !== planCycle.cycleAllowance) throw new Error("trial-allowance-readback-failed");

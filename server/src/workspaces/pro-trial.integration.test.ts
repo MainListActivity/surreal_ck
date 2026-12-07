@@ -10,6 +10,9 @@ import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { env } from "../env";
 import { createWorkspaceCreator } from "./create-workspace";
+import { runTrialDeliveryStage } from "./pro-trial-delivery-stage";
+import { SurrealTrialJobStore } from "./pro-trial-job-store";
+import { ProTrialJobs } from "./pro-trial-jobs";
 import { SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
 
@@ -163,7 +166,9 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
       };`, { workspace: new StringRecordId(workspaceId) });
       await content.query(`CREATE content_read_gate SET workspace_id = $db;
         CREATE content_authorization_projection SET workspace_id = $db;`, { db: database });
-      throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+      await runTrialDeliveryStage({ claim: "fixture", dbName: database }, "content-projection", async () => {
+        throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+      });
     },
     getDbSession: async name => {
       if (name === "_system") return db;
@@ -224,6 +229,88 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
     await Promise.allSettled(connections.map(connection => connection.close()));
   }
 }, 30_000);
+
+localTest("异步试用任务在内部重试；耗尽后安全清理并可用同键重投", async () => {
+  await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
+  const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
+  const jobOffer = { ...offer, resourceRevision: String(revisions[0]) };
+  const trialStore = new class extends SurrealTrialStore {
+    override async offer() { return jobOffer; }
+  }(async () => db);
+  for (const scenario of ["once", "exhausted"] as const) {
+    const accountKey = `async-${scenario}`;
+    const account = new StringRecordId(`billing_account:async_${scenario}`);
+    await db.query(`CREATE $account CONTENT { account_key: $accountKey, name: "Async trial", kind: "personal", status: "active" };
+      CREATE billing_account_member CONTENT { billing_account: $account, subject: "owner", role: "owner", status: "active" };
+      CREATE pro_trial_eligibility CONTENT { billing_account: $account, enabled: true, reason: "synthetic", approved_by: "test" };
+    `, { account, accountKey });
+    const database = `ws_trial_async_${scenario}`;
+    const connections: Surreal[] = [];
+    let remaining = scenario === "once" ? 1 : Infinity;
+    let attempts = 0;
+    const creator = createWorkspaceCreator({
+      namespace: "main", generateId: () => database.slice(3), loadTemplatePackScripts: async () => [],
+      deliverTrial: async () => {},
+      getDbSession: async name => {
+        if (name === "_system") return db;
+        const workspace = new Surreal();
+        connections.push(workspace);
+        await workspace.connect(rpcUrl, {
+          authentication: { username: "root", password: "local-test" }, namespace: "main", database: name,
+        });
+        return { async query(sql, bindings) {
+          if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
+            attempts++;
+            if (remaining-- > 0) throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+          }
+          return await workspace.query(sql, bindings);
+        } };
+      },
+    });
+    const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator);
+    const input = { subject: "owner", email: "fixture@example.invalid", accountKey, name: "Async Trial",
+      slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
+    const { jobId } = await jobs.submit(input);
+    const terminal = async () => {
+      const timeout = AbortSignal.timeout(20_000);
+      while (!timeout.aborted) {
+        const status = await jobs.status(input.subject, jobId);
+        if (status.state === "succeeded" || status.state === "failed") return status;
+        await Bun.sleep(25);
+      }
+      throw new Error(`trial job did not finish: ${scenario}`);
+    };
+    const worker = jobs.startWorker();
+    try {
+      if (scenario === "exhausted") {
+        expect(await terminal()).toMatchObject({
+          state: "failed", error: { status: 409, code: "workspace-provisioning-conflict", retryable: true },
+        });
+        expect(attempts).toBe(6);
+        const [workspaces, members, subscriptions, claims, info] = await db.query<
+          [unknown[], unknown[], unknown[], Record<string, unknown>[], { databases: Record<string, unknown> }]
+        >(`SELECT id FROM workspace WHERE slug = $slug;
+            SELECT id FROM user_workspace_index WHERE db_name = $database;
+            SELECT id FROM quota_subscription WHERE id = type::record("quota_subscription", $key);
+            SELECT id, state, lease FROM pro_trial_claim WHERE slug = $slug;
+            INFO FOR NS;`, { slug: input.slug, database, key: `provision_${database}` });
+        expect([workspaces, members, subscriptions]).toEqual([[], [], []]);
+        expect(info.databases).not.toHaveProperty(database);
+        expect(claims).toEqual([{ id: expect.anything(), state: "provisioning" }]);
+        remaining = 0;
+        expect(await jobs.submit(input)).toEqual({ jobId });
+        expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
+        expect(await db.query("SELECT VALUE id FROM pro_trial_claim WHERE slug = $slug;", { slug: input.slug })).toEqual([[claims[0]!.id]]);
+      } else {
+        expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
+      }
+      expect(attempts).toBe(scenario === "once" ? 2 : 7);
+    } finally {
+      worker.stop();
+      await Promise.allSettled(connections.map(connection => connection.close()));
+    }
+  }
+}, 45_000);
 
 localTest("限额分批与逐版本安装等价：超时后仅降级未提交批次，已提交批次不重放", async () => {
   const namespace = "main";

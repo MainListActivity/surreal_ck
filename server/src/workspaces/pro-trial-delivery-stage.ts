@@ -1,4 +1,4 @@
-import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { AtomicConflictTimeout, isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { withDeadline } from "../db/operation-deadline";
 import { RootSessionOpenTimeout } from "../db/root-session-pool";
 import type { ProvisioningBudget } from "./provisioning-budget";
@@ -69,6 +69,11 @@ export async function runTrialDeliveryStage<T>(
   try {
     return await withDeadline(timeoutMs, new TrialDeliveryStageError(stage, "timeout"), run);
   } catch (cause) {
+    if (isAtomicConflict(cause)) {
+      outcome = "failed";
+      failureCause = stageFailureCause(cause);
+      throw cause;
+    }
     const error = cause instanceof TrialDeliveryStageError ? cause
       : new TrialDeliveryStageError(stage, cause instanceof AtomicConflictTimeout || cause instanceof RootSessionOpenTimeout ? "timeout" : "failed", cause);
     outcome = error.outcome;

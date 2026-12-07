@@ -62,7 +62,7 @@ export class ProTrialService {
 
   async start(input: TrialStart) {
     let delivering = false;
-    const execution = this.startDelivery(input, () => { delivering = true; });
+    const execution = this.deliver(input, () => { delivering = true; });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([execution, new Promise<never>((_, reject) => {
@@ -74,7 +74,7 @@ export class ProTrialService {
     }
   }
 
-  private async startDelivery(input: TrialStart, onDelivery: () => void) {
+  async deliver(input: TrialStart, onDelivery?: () => void) {
     const budget = new ProvisioningBudget();
     let claimed: Awaited<ReturnType<TrialStore["claim"]>>;
     try {
@@ -93,7 +93,7 @@ export class ProTrialService {
       if (claim.state === "active") return active;
       throw provisioning();
     }
-    onDelivery();
+    onDelivery?.();
     const started = performance.now();
     let failure: HttpError | undefined;
     let releaseLease = true;
