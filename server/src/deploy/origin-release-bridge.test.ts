@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   HOOK_OK,
   SERVICE,
+  SHA,
   TEST_TIMEOUT_MS,
   cleanupHarnesses,
   countPrefix,
@@ -11,6 +12,7 @@ import {
   gateCalls,
   launch,
   makeHarness,
+  readText,
   serviceState,
   stageRelease,
   waitTerminal,
@@ -110,5 +112,31 @@ describe("origin-release 零停机桥接", () => {
     const calls = gateCalls(h);
     expect(countPrefix(calls, "curl-bridge:")).toBe(0);
     expect(countPrefix(calls, `systemctl:restart ${SERVICE}`)).toBe(1);
+  });
+
+  t("生产终态调用公司告警；发送失败不改变发布结果", async () => {
+    for (const [runId, state, note, extraEnv] of [
+      ["123", "failed", "bridge_health_failed", { T_HEALTH_BAD_BRIDGE: "1", ORIGIN_BRIDGE_HEALTH_TIMEOUT_SEC: "5" }],
+      ["124", "rolled-back", "previous_restored", { T_HEALTH_BAD_RELEASE: `${SHA.slice(0, 7)}-ci124` }],
+    ] as const) {
+      const h = makeHarness();
+      const id = `${SHA.slice(0, 7)}-ci${runId}`;
+      const helper = join(h.dir, "sck-ops-alert");
+      writeFileSync(helper, '#!/bin/bash\nprintf "alert:%s\\n" "$*" >>"$GATE_LOG"\nexit 1\n', { mode: 0o700 });
+      const staged = stageRelease(h, id, { target: "explicit", filtered: true });
+      expect(launch(h, id, {
+        approval: `deploy-production-${runId}`,
+        extraEnv: { ...BRIDGE, ...extraEnv, ORIGIN_OPS_ALERT_BIN: helper },
+      }).exitCode).toBe(0);
+      const terminal = await waitTerminal(h, id);
+      expect(terminal.state).toBe(state);
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(existsSync(staged.envPath)).toBe(false);
+      expect(gateCalls(h).filter((line) => line.startsWith("alert:"))).toEqual([
+        `alert:--company-only --env-file ${h.envFile} --deploy-state-dir ${h.stateDir} --release ${runId} ${SHA}`,
+      ]);
+      expect(readText(join(h.stateDir, `${id}.state`))).toContain(`alert_note=${note}\n`);
+      expect(readText(join(h.stateDir, `${id}.log`))).toContain("production release ops alert could not be sent");
+    }
   });
 });
