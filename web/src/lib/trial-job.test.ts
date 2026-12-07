@@ -63,3 +63,22 @@ test("兼容旧 origin 时不会将 409 当成写请求轮询信号", async () =
   expect(outcome).toMatchObject({ kind: "error", status: 409, code: "trial-provisioning" });
   expect(posts).toBe(1);
 });
+
+test("任务冲突耗尽时返回终态，不发第二次 POST", async () => {
+  let posts = 0;
+  const outcome = await followTrialJob({
+    jobId: null,
+    post: async () => { posts++; return Response.json({ jobId }, { status: 202 }); },
+    get: async id => {
+      expect(id).toBe(jobId);
+      return Response.json({ state: "failed", error: {
+        status: 409, code: "workspace-provisioning-conflict", message: "请使用原请求重试", retryable: true,
+      } });
+    },
+    accepted: () => {},
+    progress: () => {},
+    cancellation: new AbortController().signal,
+  }, policy);
+  expect(outcome).toEqual({ kind: "error", status: 409, code: "workspace-provisioning-conflict", detail: "请使用原请求重试" });
+  expect(posts).toBe(1);
+});

@@ -4,10 +4,13 @@ import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requirePlatformOperator } from "../ops/operator-auth";
 import { InviteError, type InviteService } from "../invitations/invite-service";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 
 function fail(error: unknown): never {
   if (!(error instanceof InviteError)) throw error;
+  if (error.code === INVITE_PROVISIONING_CONFLICT) throw new HttpError(409, error.code, error.message, { retryable: true });
   const status = error.code === "invite-conflict" || error.code === "invite-in-progress" || error.code === "invite-slug-taken"
+    || error.code === INVITE_PROVISIONING_REPAIR
     || error.code === "invite-resend-while-processing" || error.code === "invite-resend-invalid-state"
     || error.code === "invite-already-activated" || error.code === "invite-idp-user-missing"
     ? 409

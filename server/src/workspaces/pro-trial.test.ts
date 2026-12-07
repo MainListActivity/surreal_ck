@@ -158,7 +158,7 @@ describe("explicit Pro trial service", () => {
     }
     expect(h.calls).toHaveLength(0);
   });
-  test("a stalled delivery stage returns pending at five seconds, then logs the stage and releases the lease", async () => {
+  test("a stalled delivery stage returns pending at five seconds, then logs the stage and retains the lease", async () => {
     const finished = Promise.withResolvers<boolean>();
     const query = Promise.withResolvers<unknown>();
     const store: TrialStore = {
@@ -190,7 +190,8 @@ describe("explicit Pro trial service", () => {
       await expect(service.start(input)).rejects.toMatchObject({ status: 409, code: "trial-provisioning" });
       expect(performance.now() - started).toBeGreaterThanOrEqual(4_900);
       expect(log).not.toHaveBeenCalledWith("[pro-trial] delivery failed", expect.anything());
-      await expect(finished.promise).resolves.toBe(false);
+      await Bun.sleep(1_200);
+      expect(await Promise.race([finished.promise, Promise.resolve("lease retained")])).toBe("lease retained");
       expect(log).toHaveBeenCalledWith("[pro-trial] delivery failed", expect.objectContaining({
         stage: "refresh-subscription-driven", code: "trial-delivery-refresh-subscription-driven-timeout",
       }));

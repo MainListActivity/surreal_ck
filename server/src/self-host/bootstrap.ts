@@ -19,6 +19,7 @@ async function bootstrap() {
   if (before.canCreate) throw new Error("unexpected global workspace creation switch");
   if (before.workspaces.length === 0) {
     const result = await createWorkspaceCreator().createWorkspace({
+      operationId: `self-host-bootstrap:${JSON.stringify([subject, slug])}`,
       subject, email, name, slug, resourceSource: { planKey: SELF_HOSTED_PLAN_KEY, sourceKind: "manual" },
     });
     if (result.kind !== "created") throw new Error("initial workspace provisioning did not complete");

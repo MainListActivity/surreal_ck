@@ -52,15 +52,22 @@ function isConflict(error: unknown): boolean {
 }
 
 export class SurrealProductEntitlementStore implements ProductEntitlementStore {
-  constructor(private readonly getSession?: SessionFactory, private readonly namespace = env.SURREAL_NS) {}
+  constructor(
+    private readonly getSession?: SessionFactory,
+    private readonly namespace = env.SURREAL_NS,
+    private readonly callerOwnsTransaction = false,
+    private readonly fencedWrite?: (db: Queryable, sql: string, params: Record<string, unknown>) => Promise<unknown>,
+  ) {}
 
   private async db(): Promise<Queryable> {
     return await (this.getSession ?? getRootDatabaseSession)("_system", this.namespace);
   }
 
   private async atomicWrite(sql: string, params: Record<string, unknown>): Promise<unknown> {
+    if (this.fencedWrite) return this.fencedWrite(await this.db(), sql, params);
     if (this.getSession) {
       const db = await this.db();
+      if (this.callerOwnsTransaction) return db.query(sql, params);
       return retryAtomicConflict(() => db.query(sql, params));
     }
     // 每次重试都用不受共享池淘汰影响的会话；会话不存在时 RPC 尚未执行事务。
@@ -494,7 +501,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     // digest 命中旧快照的恢复指派（降级→恢复、grant 到期回退）需要回指到
     // 当前绑定产品的既有快照。单调保护只拦「目标产品不是当前绑定产品」的旧快照。
     await this.atomicWrite(`
-      BEGIN TRANSACTION;
+      ${this.callerOwnsTransaction ? "" : "BEGIN TRANSACTION;"}
       LET $next = (SELECT revision, product_plan_revision FROM ONLY $snapshot);
       LET $current = (SELECT current_product_entitlement FROM ONLY $workspace);
       LET $linked = IF $current = NONE THEN NONE ELSE $current.current_product_entitlement END;
@@ -512,7 +519,7 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
            OR ($bound != NONE AND $next.product_plan_revision = $bound)) {
         UPDATE $workspace SET current_product_entitlement = $snapshot;
       };
-      COMMIT TRANSACTION;
+      ${this.callerOwnsTransaction ? "" : "COMMIT TRANSACTION;"}
     `, {
       workspace: new StringRecordId(workspaceId), snapshot: new StringRecordId(snapshotId),
     });

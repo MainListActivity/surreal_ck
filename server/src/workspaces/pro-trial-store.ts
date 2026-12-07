@@ -7,6 +7,7 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { stableSha256 } from "../quota/canonical";
 import { AiAllowanceService, isRetryableTxnError } from "../ai-allowance/service";
 import type { TrialClaim, TrialOffer, TrialStore } from "./pro-trial";
+import type { ProvisioningBudget } from "./provisioning-budget";
 
 type Row = Record<string, unknown>;
 type Db = { query(sql: string, vars?: Record<string, unknown>): Promise<unknown> };
@@ -126,7 +127,7 @@ export class SurrealTrialStore implements TrialStore {
     };
   }
 
-  async claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }) {
+  async claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }, budget?: ProvisioningBudget) {
     const db = await this.getDb();
     const offer = await this.offer(input.subject, input.accountKey, input.key);
     if (offer.revision !== input.offerRevision) throw new HttpError(409, "trial-offer-changed", "试用配置已变更，请重新核对范围");
@@ -134,8 +135,11 @@ export class SurrealTrialStore implements TrialStore {
     const lease = crypto.randomUUID();
     try {
       const result = await retryAtomicConflict(
-        () => db.query(CLAIM_TRIAL_SQL, { subject: input.subject, accountKey: input.accountKey, name: input.name, slug: input.slug, requestKey: input.key, claimKey, offerId: new StringRecordId(offer.revision), offer, lease }),
-        isRetryableTxnError, 4, 8_000,
+        () => {
+          budget?.remaining();
+          return db.query(CLAIM_TRIAL_SQL, { subject: input.subject, accountKey: input.accountKey, name: input.name, slug: input.slug, requestKey: input.key, claimKey, offerId: new StringRecordId(offer.revision), offer, lease });
+        },
+        isRetryableTxnError, 4, Math.min(8_000, budget?.remaining() ?? Infinity),
       );
       // SDK transactions omit COMMIT results; find the explicit RETURN object.
       const resultRow = (Array.isArray(result) ? result : []).find(v => v && typeof v === "object" && "claim" in v) as { error?: string; claim: Row; acquired: boolean } | undefined;
@@ -177,9 +181,12 @@ export class SurrealTrialStore implements TrialStore {
       retention: "到期直接进入保留模式，自己的成果保留；全文和追问使用当前权限。新付费来源不继承旧试用余额。" };
   }
 
-  async finish(claim: TrialClaim, lease: string, success: boolean) {
+  async finish(claim: TrialClaim, lease: string, success: boolean, budget?: ProvisioningBudget) {
     const db = await this.getDb();
-    await retryAtomicConflict(() => db.query(`UPDATE $claim SET state = $state, lease = NONE, lease_until = NONE
-      WHERE lease = $lease;`, { claim: new StringRecordId(claim.id), lease, state: success ? "active" : "provisioning" }), undefined, 4, 8_000);
+    await retryAtomicConflict(() => {
+      budget?.remaining();
+      return db.query(`UPDATE $claim SET state = $state, lease = NONE, lease_until = NONE
+        WHERE lease = $lease AND state = "provisioning";`, { claim: new StringRecordId(claim.id), lease, state: success ? "active" : "provisioning" });
+    }, undefined, 4, Math.min(8_000, budget?.remaining() ?? Infinity));
   }
 }

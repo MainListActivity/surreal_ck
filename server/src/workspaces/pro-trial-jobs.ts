@@ -6,7 +6,6 @@ import type { LeasedTrialJob, TrialJobStore } from "./pro-trial-job-store";
 
 const intervalMs = 2_000;
 const heartbeatMs = 10_000;
-const workerResponseTimeoutMs = 8 * 60_000;
 
 export class ProTrialJobs {
   constructor(
@@ -72,12 +71,12 @@ export class ProTrialJobs {
           return progressWrite;
         },
       }),
-    }, undefined, workerResponseTimeoutMs);
+    });
 
     try {
       let outcome: Extract<TrialJobStatus, { state: "succeeded" | "failed" }> | undefined;
       try {
-        outcome = { state: "succeeded", result: await service.start(job.input) };
+        outcome = { state: "succeeded", result: await service.deliver(job.input) };
       } catch (error) {
         if (!(error instanceof HttpError && error.code === "trial-provisioning")) {
           const failure = error instanceof HttpError ? error : new HttpError(503, "trial-delivery-failed", "试用尚未完成交付，请重试");

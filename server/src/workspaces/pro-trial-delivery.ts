@@ -10,6 +10,8 @@ import { env } from "../env";
 import { toIsoDateTimeString } from "../db/surreal-values";
 import type { ContentProjectionClient } from "../content/reader-session";
 import type { ExplicitResourceSource } from "./provisioning-saga";
+import type { ProvisioningBudget } from "./provisioning-budget";
+import type { ProvisioningSystemWrite } from "./create-workspace";
 import { runTrialDeliveryStage, trialStageQuery, type TrialDeliveryStage } from "./pro-trial-delivery-stage";
 
 type Row = Record<string, unknown>;
@@ -45,16 +47,20 @@ export function createProTrialDelivery(deps: {
 } = {}) {
   const session = deps.session ?? getRootDatabaseSession;
   const getContent = deps.content ?? getContentProjectionSession;
-  return async (input: { workspaceId: string; dbName: string; subject: string; trial: NonNullable<ExplicitResourceSource["trial"]> }) => {
+  return async (input: { workspaceId: string; dbName: string; subject: string; trial: NonNullable<ExplicitResourceSource["trial"]>; budget?: ProvisioningBudget; assertOwned?: () => Promise<void>; writeSystem?: ProvisioningSystemWrite; writeWorkspace?: ProvisioningSystemWrite; writeContent?: ProvisioningSystemWrite }) => {
     const { trial } = input;
     const context = { claim: trial.claimId, dbName: input.dbName };
     const stage = <T>(name: TrialDeliveryStage, run: (signal: AbortSignal) => Promise<T>) =>
-      runTrialDeliveryStage(context, name, run, deps.stageTimeoutMs?.[name]);
+      runTrialDeliveryStage(context, name, async signal => {
+        await input.assertOwned?.();
+        signal.throwIfAborted();
+        return run(signal);
+      }, deps.stageTimeoutMs?.[name], input.budget);
     const trialStore = (signal: AbortSignal, getSession: typeof session = session) =>
       new SurrealProductEntitlementStore(async (database, namespace) => {
         signal.throwIfAborted();
-        return trialStageQuery(await getSession(database, namespace), signal);
-      });
+        return trialStageQuery(await getSession(database, namespace), signal, false, input.budget);
+      }, env.SURREAL_NS, false, input.writeSystem);
 
     const planCycle = await stage("refresh-subscription-driven", async signal => {
       if (Date.parse(trial.endsAt) <= Date.now()) throw new Error("trial-expired");
@@ -70,8 +76,14 @@ export function createProTrialDelivery(deps: {
       return result.planCycle;
     });
     const db = await stage("workspace-session", () => session(input.dbName));
+    const workspaceQuery = (signal: AbortSignal, retry = false) => {
+      const scoped = trialStageQuery(db, signal, false, input.budget);
+      const write = input.writeWorkspace;
+      return trialStageQuery(write ? { query: (sql, params) => write(scoped, sql, params ?? {}) } : scoped,
+        signal, retry, input.budget);
+    };
     await stage("ai-rate-card", async signal => {
-      const workspace = trialStageQuery(db, signal);
+      const workspace = workspaceQuery(signal, true);
       await workspace.query(`INSERT INTO ai_rate_card {
         id: $id, action_key: "research", revision: $revision, amount: $amount,
         revision_label: $label, tier_label: "Pro 试用研究", status: "active"
@@ -83,7 +95,7 @@ export function createProTrialDelivery(deps: {
       if (rate?.amount !== trial.researchRate || rate.revision !== trial.rateRevision) throw new Error("trial-rate-readback-failed");
     });
     await stage("allowance-sync", async signal => {
-      const workspace = trialStageQuery(db, signal);
+      const workspace = workspaceQuery(signal, input.writeWorkspace !== undefined);
       await new AiAllowancePlanCycleSynchronizer({ workspaceSession: async () => workspace }).sync(planCycle, trial.claimId);
       const bucket = rows(await workspace.query("SELECT total, expires_at FROM ai_allowance_bucket WHERE period_key = $period AND upgrade_event_key = NONE;", { period: planCycle.periodKey }))[0];
       if (!bucket || bucket.total !== planCycle.cycleAllowance) throw new Error("trial-allowance-readback-failed");
@@ -113,8 +125,16 @@ export function createProTrialDelivery(deps: {
       return plan.plans;
     });
     if (plans.length > 0) await stage("content-projection", async signal => {
-      const projection = trialStageQuery(content, signal);
-      for (const plan of plans) await writeContentReaderProjection(projection, plan.write);
+      const projection = trialStageQuery(content, signal, false, input.budget);
+      for (const plan of plans) {
+        const write = input.writeContent;
+        await writeContentReaderProjection(write ? {
+          query(sql, params) {
+            signal.throwIfAborted();
+            return write(projection, sql, params ?? {});
+          },
+        } : projection, plan.write);
+      }
       const state = rows(await projection.query("SELECT digest, status FROM $id;", { id: new RecordId("content_authorization_projection", [input.dbName]) }))[0];
       if (state?.digest !== snapshot.digest || state.status !== "active") throw new Error("trial-content-readback-failed");
     });

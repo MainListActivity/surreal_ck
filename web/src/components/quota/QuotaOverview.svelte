@@ -18,7 +18,7 @@
   import { locale, localeTag } from "../../lib/i18n/locale";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { api } from "../../lib/api";
-  import type { ProductEntitlementView } from "@surreal-ck/shared";
+  import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
   import { loadTranscriptionUsage, type TranscriptionUsage as Usage } from "../../lib/transcription-usage";
   import TranscriptionUsage from "./TranscriptionUsage.svelte";
@@ -43,7 +43,7 @@
   let refreshing = $state(false);
   let error = $state("");
   let loadedSlug = $state("");
-  let product = $state<ProductEntitlementView | null>(null);
+  let product = $state<CustomerProductEntitlementView | null>(null);
   let transcription = $state<Usage | null>(null);
   const productCopy = $derived(product ? productEntitlementPresentation(product, $locale) : null);
   let productError = $state("");
@@ -104,7 +104,7 @@
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug: current } });
       if (!response.ok) throw new Error("无法读取内容权益");
-      product = await response.json() as ProductEntitlementView;
+      product = await response.json() as CustomerProductEntitlementView;
     } catch (cause) {
       productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
     }
@@ -367,7 +367,7 @@
           <span>{copy.contentScope}</span>
           <strong>{productCopy.summary}</strong>
           <p>
-            {[productCopy.projection, product.effectiveFrom && copy.from(product.effectiveFrom.slice(0, 10)), product.effectiveUntil && copy.until(product.effectiveUntil.slice(0, 10))].filter(Boolean).join(" · ")}
+            {[product.content.projectionStatus !== "none" && productCopy.projection, product.effectiveFrom && copy.from(product.effectiveFrom.slice(0, 10)), product.effectiveUntil && copy.until(product.effectiveUntil.slice(0, 10))].filter(Boolean).join(" · ")}
           </p>
         </article>
         <article>
