@@ -1,4 +1,4 @@
-import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
+import { AtomicConflictTimeout, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { withDeadline } from "../db/operation-deadline";
 import { RootSessionOpenTimeout } from "../db/root-session-pool";
 
@@ -46,8 +46,8 @@ function stageFailureCause(cause: unknown) {
 export class TrialDeliveryStageError extends Error {
   readonly code: string;
 
-  constructor(readonly stage: TrialDeliveryStage, readonly outcome: "timeout" | "failed") {
-    super(`trial-delivery-${stage}-${outcome}`);
+  constructor(readonly stage: TrialDeliveryStage, readonly outcome: "timeout" | "failed", cause?: unknown) {
+    super(`trial-delivery-${stage}-${outcome}`, { cause });
     this.code = this.message;
   }
 }
@@ -67,7 +67,7 @@ export async function runTrialDeliveryStage<T>(
     return await withDeadline(timeoutMs, new TrialDeliveryStageError(stage, "timeout"), run);
   } catch (cause) {
     const error = cause instanceof TrialDeliveryStageError ? cause
-      : new TrialDeliveryStageError(stage, cause instanceof AtomicConflictTimeout || cause instanceof RootSessionOpenTimeout ? "timeout" : "failed");
+      : new TrialDeliveryStageError(stage, cause instanceof AtomicConflictTimeout || cause instanceof RootSessionOpenTimeout ? "timeout" : "failed", cause);
     outcome = error.outcome;
     if (outcome === "failed") failureCause = stageFailureCause(cause);
     throw error;
@@ -81,13 +81,16 @@ export async function runTrialDeliveryStage<T>(
 
 type TrialQueryClient = { query(sql: string, vars?: Record<string, unknown>): PromiseLike<unknown> };
 
-export function trialStageQuery(client: TrialQueryClient, signal: AbortSignal) {
+export function trialStageQuery(client: TrialQueryClient, signal: AbortSignal, retry = false) {
   return {
     async query(sql: string, vars?: Record<string, unknown>): Promise<unknown> {
-      signal.throwIfAborted();
-      const result = client.query(sql, vars);
-      if ("signal" in result && typeof result.signal === "function") return await result.signal(signal);
-      return await result;
+      const run = async () => {
+        signal.throwIfAborted();
+        const result = client.query(sql, vars);
+        if ("signal" in result && typeof result.signal === "function") return await result.signal(signal);
+        return await result;
+      };
+      return retry ? retryAtomicConflict(run) : run();
     },
   };
 }

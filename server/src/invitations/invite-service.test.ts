@@ -74,6 +74,8 @@ class MemStore implements InviteAuditStore {
     if (row) this.rows.set(row.idempotencyKey, { ...row, status: "failed", errorCode: code, errorMessage: message });
   }
 
+  async resumeConflict() { return null; }
+
   async byKey(key: string) {
     return this.rows.get(key) ?? null;
   }

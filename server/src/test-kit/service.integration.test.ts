@@ -7,9 +7,10 @@ import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DateTime, Surreal, jsonify } from "surrealdb";
+import { DateTime, QueryError, Surreal, jsonify } from "surrealdb";
 
 import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "../db/native-meeting-gc";
+import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { InviteService } from "../invitations/invite-service";
 import { SurrealInviteAuditStore } from "../invitations/invite-store";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
@@ -17,6 +18,8 @@ import { stableSha256 } from "../quota/canonical";
 import type { Queryable } from "../test-subjects/store";
 import { purgeTestWorkspace, runFailedTestKitInvitationReaper } from "../test-subjects/reaper";
 import { TestKitService, type TestKitActor, type TestKitDeps } from "./service";
+import { createWorkspaceCreator } from "../workspaces/create-workspace";
+import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
@@ -66,7 +69,7 @@ const fakeIdp = {
   },
 };
 
-function inviteService(opts: { syncWindowMs?: number; staleProcessingMs?: number } = {}) {
+function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteService>[0], "syncWindowMs" | "staleProcessingMs" | "workspaceCreator">> = {}) {
   return new InviteService({
     idp: async () => fakeIdp as never,
     workspaceCreator: {
@@ -333,6 +336,57 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await svc.purge(AGENT, { subject: "sub-conflict", confirm: "purge sub-conflict" })).toMatchObject({ workspacesPurged: 1 });
     expect(await databases()).not.toContain("ws_kit_conflict");
   });
+
+  localTest("employee_trigger 冲突会重试；耗尽后清理开通产物并允许原请求重新提交", async () => {
+    await seedQuotaPlans({ getDbSession: async () => db!, namespace: "main" });
+    for (const name of ["template-once", "template-exhausted"]) {
+      const args = provisionArgs(name);
+      const dbName = `ws_kit_${name.replaceAll("-", "_")}`;
+      const connections: Surreal[] = [];
+      let failures = name === "template-once" ? 1 : Infinity;
+      let attempts = 0;
+      const svc = kit(inviteService({ workspaceCreator: createWorkspaceCreator({
+        namespace: "main",
+        generateId: () => dbName.slice(3),
+        loadTemplatePackScripts: async () => [],
+        getDbSession: async database => {
+          if (database === "_system") return queryClient();
+          const workspace = new Surreal();
+          connections.push(workspace);
+          await workspace.connect(`${endpoint}/rpc`, { authentication: { username: "root", password: "root" }, namespace: "main", database });
+          return {
+            async query(sql, params) {
+              if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
+                attempts += 1;
+                if (failures-- > 0) throw new QueryError({
+                  kind: "Query",
+                  message: "There was a problem with the key-value store: Transaction conflict: employee_trigger. This transaction can be retried",
+                });
+              }
+              return await workspace.query(sql, params);
+            },
+          };
+        },
+      }) }));
+      try {
+        if (name === "template-exhausted") {
+          await expect(svc.provision(AGENT, args)).rejects.toMatchObject({ code: INVITE_PROVISIONING_CONFLICT, retryable: true });
+          expect(attempts).toBe(6);
+          expect(await databases()).not.toContain(dbName);
+          expect(await q("SELECT id FROM workspace WHERE slug = $slug;", { slug: args.workspaceSlug })).toEqual([]);
+          expect(await q("SELECT id FROM quota_subscription WHERE id = type::record('quota_subscription', $key);", { key: `provision_${dbName}` })).toEqual([]);
+          await expect(svc.status(AGENT, args)).rejects.toMatchObject({ code: INVITE_PROVISIONING_CONFLICT, retryable: true });
+          failures = 0;
+        }
+        await expect(svc.provision(AGENT, args)).resolves.toMatchObject({ status: "completed", activationUrl: expect.any(String), subject: `sub-${name}` });
+        expect(attempts).toBe(name === "template-once" ? 2 : 7);
+        expect(await databases()).toContain(dbName);
+        expect(await svc.purge(AGENT, { subject: `sub-${name}`, confirm: `purge sub-${name}` })).toMatchObject({ workspacesPurged: 1 });
+      } finally {
+        await Promise.allSettled(connections.map(connection => connection.close()));
+      }
+    }
+  }, 30_000);
 
   localTest("建出用户后失败：自动清理后才返回 failed，邮箱作废", async () => {
     assignBehaviour = "fail";

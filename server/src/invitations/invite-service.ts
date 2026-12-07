@@ -8,6 +8,7 @@ import type { EnsureUserResult, HttpIdpAdminClient, IdpAdminClientSource } from 
 import { IdpAdminError } from "./idp-admin-client";
 import type { InviteAuditStore, InviteAuditRow, InviteOutcome } from "./invite-store";
 import { runningTestKitProvisions, TEST_KIT_KEY_PREFIX, testKitInviteKey } from "../test-kit/provision-state";
+import { INVITE_PROVISIONING_CONFLICT, WorkspaceProvisioningConflict } from "../workspaces/provisioning-conflict";
 
 export class InviteError extends Error {
   constructor(
@@ -93,7 +94,7 @@ function recordIdFor(idempotencyKey: string): string {
   return `ops_invitation:${stableSha256(idempotencyKey).slice(0, 40)}`;
 }
 
-function requestDigest(input: CreateOpsInvitation): string {
+function requestDigest(input: CreateOpsInvitation, testKit?: true): string {
   return stableSha256(JSON.stringify({
     email: input.email.trim().toLowerCase(),
     displayName: input.displayName,
@@ -102,7 +103,7 @@ function requestDigest(input: CreateOpsInvitation): string {
     planKey: input.planKey,
     productPlanRevisionId: input.productPlanRevisionId ?? null,
     quotaPlanRevisionId: input.quotaPlanRevisionId ?? null,
-    aiAllowance: input.aiAllowance,
+    aiAllowance: testKit ? { ...input.aiAllowance, expiresAt: undefined } : input.aiAllowance,
     reason: input.reason,
   }));
 }
@@ -125,7 +126,9 @@ function replayResult(row: InviteAuditRow): InviteResult {
       ? "重放返回既有结果；激活链接尚未收取，调用 collect-delivery 一次性获取"
       : row.status === "completed"
         ? "重放返回既有结果；激活链接已收取或本未签发"
-        : "重放返回既有失败结果；换用新幂等键可重试";
+        : row.errorCode === INVITE_PROVISIONING_CONFLICT
+          ? "开通遇到事务冲突，请使用原请求重试"
+          : "重放返回既有失败结果；换用新幂等键可重试";
   return {
     idempotencyKey: row.idempotencyKey,
     status: row.status,
@@ -169,7 +172,7 @@ export class InviteService {
       throw new InviteError("invite-allowance-expiry-invalid", "AI 额度有效期必须是将来时间");
     }
 
-    const digest = requestDigest(input);
+    const digest = requestDigest(input, options?.testKit);
     const recordId = recordIdFor(input.idempotencyKey);
     const workspaceName = input.workspaceName ?? input.displayName;
     const cancellationToken = options?.testKit ? crypto.randomUUID() : undefined;
@@ -190,8 +193,18 @@ export class InviteService {
     });
     if (claim.kind === "existing") {
       const row = claim.row;
+      if (options?.testKit && row.operatorSubject !== actor.subject) {
+        throw new InviteError("not_owned", "该邮箱已被其他 agent 用于开通测试账号");
+      }
+      if (options?.testKit && row.status !== "failed") return replayResult(row);
       if (row.requestDigest !== digest) {
+        if (options?.testKit && row.errorCode !== INVITE_PROVISIONING_CONFLICT) return replayResult(row);
         throw new InviteError("invite-conflict", "幂等键已用于其他请求");
+      }
+      if (row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) {
+        const resumed = await this.deps.store.resumeConflict(row.id, actor.subject);
+        if (!resumed) return replayResult(await this.deps.store.byKey(input.idempotencyKey) ?? row);
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, resumed.cancellationToken, resumed.userId);
       }
       if (row.status === "processing") {
         const startedAt = row.processingSince ?? row.createdAt;
@@ -224,17 +237,23 @@ export class InviteService {
     idp: HttpIdpAdminClient,
     replayed: boolean,
     cancellationToken?: string,
+    resumedUserId?: string,
   ): Promise<InviteResult> {
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
-    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, cancellationToken)
+    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, cancellationToken, resumedUserId)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
-        const code = error instanceof InviteError ? error.code
+        const code = error instanceof WorkspaceProvisioningConflict ? INVITE_PROVISIONING_CONFLICT
+          : error instanceof InviteError ? error.code
           : error instanceof IdpAdminError ? error.code
             : "invite-internal-error";
         const message = error instanceof Error ? error.message : String(error);
-        await this.deps.store.fail(recordId, code, message).catch(() => undefined);
-        if (cancellationToken) return TIMED;
-        throw error instanceof InviteError || error instanceof IdpAdminError
+        const persisted = this.deps.store.fail(recordId, code, message);
+        if (code === INVITE_PROVISIONING_CONFLICT) await persisted;
+        else {
+          await persisted.catch(() => undefined);
+          if (cancellationToken) return TIMED;
+        }
+        throw error instanceof WorkspaceProvisioningConflict || error instanceof InviteError || error instanceof IdpAdminError
           ? new InviteError(code, message)
           : error;
       }).finally(() => {
@@ -277,6 +296,7 @@ export class InviteService {
     expiresAtMs: number,
     idp: HttpIdpAdminClient,
     cancellationToken?: string,
+    resumedUserId?: string,
   ): Promise<InviteResult> {
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
     const ensured: EnsureUserResult = await idp.ensureUser({
@@ -285,14 +305,14 @@ export class InviteService {
       ...(cancellationToken ? { cancellationToken } : {}),
     });
     const user = ensured.user;
-    if (cancellationToken && !ensured.created) {
+    if (cancellationToken && (resumedUserId ? user.id !== resumedUserId : !ensured.created)) {
       throw new InviteError("email_in_use", "该邮箱在身份系统已有账号；请换一个未用过的邮箱");
     }
     // 一次性激活链接：拿到就先落行——此后任务被断连/超时打断，续跑或
     // collect-delivery 仍能救回（否则链接随请求死亡永久丢失）。新建用户时同一次写入记下其 id，
     // 执行中断/失败后可凭行找回「本行建出的用户」做清理归因（测试物料自助收养用）。
     let activationUrl = ensured.activationUrl;
-    if (cancellationToken) {
+    if (cancellationToken && ensured.created) {
       await this.deps.store.saveActivationUrl(recordId, activationUrl, user.id);
     } else if (activationUrl) {
       await this.deps.store.saveActivationUrl(recordId, activationUrl, ensured.created ? user.id : undefined).catch(() => undefined);
@@ -322,7 +342,7 @@ export class InviteService {
       workspaceOutcome = "created";
     } else if (created.kind === "slug-conflict") {
       const existing = await this.deps.store.workspaceBySlug(input.workspaceSlug);
-      if (existing && existing.ownerSubject === user.id && existing.dbName) {
+      if (existing && existing.status === "active" && existing.ownerSubject === user.id && existing.dbName) {
         workspaceDb = existing.dbName;
         workspaceOutcome = "reused";
       } else {

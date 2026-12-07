@@ -28,9 +28,10 @@ import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, typ
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
+import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
 
 export class TestKitError extends Error {
-  constructor(readonly code: string, message: string) {
+  constructor(readonly code: string, message: string, readonly retryable = false) {
     super(message);
     this.name = "TestKitError";
   }
@@ -63,6 +64,7 @@ type InviteRow = {
   operator: string;
   email: string;
   status: string;
+  errorCode: string | null;
   createdAtMs: number;
   /** InviteService 新建 IdP 用户后立即落下的用户 id（= 本行建出的用户）。 */
   idpUserId: string | null;
@@ -92,7 +94,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, created_at, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -100,6 +102,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     operator: String(row.operator_subject),
     email: String(row.email),
     status: String(row.status),
+    errorCode: typeof row.error_code === "string" ? row.error_code : null,
     createdAtMs: dateTimeTimestamp(row.created_at),
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
@@ -143,7 +146,7 @@ export class TestKitService {
       plan: "trial",
       aiAllowance: TEST_KIT_AI_AMOUNT,
       origin: TestKitService.originFor(actor.subject),
-      note: "一个邮箱只能开一次（失败、清理后都不能复用）；每个测试账号用一个新别名。",
+      note: "每个测试账号用一个新别名；若开通返回可重试的事务冲突，请用原请求重试。",
     };
   }
 
@@ -156,8 +159,11 @@ export class TestKitService {
     }
     const key = testKitInviteKey(email);
     const db = this.systemDb();
-    const existing = await this.inviteRow(db, key);
-    if (existing) return this.report(actor, db, this.own(actor, existing));
+    const found = await this.inviteRow(db, key);
+    const existing = found ? this.own(actor, found) : null;
+    if (existing && (existing.status !== "failed" || existing.errorCode !== INVITE_PROVISIONING_CONFLICT || existing.purged)) {
+      return this.report(actor, db, existing);
+    }
 
     const displayName = str(args, "displayName")!;
     const workspaceSlug = str(args, "workspaceSlug")!;
@@ -165,23 +171,25 @@ export class TestKitService {
     if (displayName.length > 80 || workspaceName.length > 80) throw new TestKitError("invalid_request", "displayName/workspaceName 最长 80 字");
     if (!SLUG_RE.test(workspaceSlug)) throw new TestKitError("invalid_request", "workspaceSlug 须为小写 kebab-case，2–40 字符");
 
-    await this.reconcile(actor, db);
-    const active = await this.activeCount(db, actor);
-    if (active >= this.maxActive) {
-      throw new TestKitError("limit_reached", `未到期/开通中测试账号已有 ${active} 个（上限 ${this.maxActive}），先用 test_kit_purge 清理不用的`);
+    if (!existing) {
+      await this.reconcile(actor, db);
+      const active = await this.activeCount(db, actor);
+      if (active >= this.maxActive) {
+        throw new TestKitError("limit_reached", `未到期/开通中测试账号已有 ${active} 个（上限 ${this.maxActive}），先用 test_kit_purge 清理不用的`);
+      }
+      if ((await lookupSubjectsByEmail(db, email)).length > 0) {
+        throw new TestKitError("email_in_use", "该邮箱已属于既有账号；测试物料只开新账号，请换一个未用过的邮箱");
+      }
+      const slugOwner = rows(await db.query(`SELECT VALUE owner_subject FROM workspace WHERE slug = $slug LIMIT 1;`, { slug: workspaceSlug }))[0];
+      if (slugOwner !== undefined) throw new TestKitError("slug_taken", "workspaceSlug 已被占用，换一个");
+      let idpHas: { id: string } | null;
+      try {
+        idpHas = await this.deps.idpFindUser(email);
+      } catch {
+        throw new TestKitError("idp_unavailable", "身份系统暂不可用，稍后重试");
+      }
+      if (idpHas) throw new TestKitError("email_in_use", "该邮箱在身份系统已有账号（含清理过的测试账号）；请换一个未用过的邮箱");
     }
-    if ((await lookupSubjectsByEmail(db, email)).length > 0) {
-      throw new TestKitError("email_in_use", "该邮箱已属于既有账号；测试物料只开新账号，请换一个未用过的邮箱");
-    }
-    const slugOwner = rows(await db.query(`SELECT VALUE owner_subject FROM workspace WHERE slug = $slug LIMIT 1;`, { slug: workspaceSlug }))[0];
-    if (slugOwner !== undefined) throw new TestKitError("slug_taken", "workspaceSlug 已被占用，换一个");
-    let idpHas: { id: string } | null;
-    try {
-      idpHas = await this.deps.idpFindUser(email);
-    } catch {
-      throw new TestKitError("idp_unavailable", "身份系统暂不可用，稍后重试");
-    }
-    if (idpHas) throw new TestKitError("email_in_use", "该邮箱在身份系统已有账号（含清理过的测试账号）；请换一个未用过的邮箱");
 
     const parsed = createOpsInvitationSchema.safeParse({
       email,
@@ -192,7 +200,7 @@ export class TestKitService {
       quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
       aiAllowance: {
         amount: TEST_KIT_AI_AMOUNT,
-        expiresAt: new Date(this.now().getTime() + (TEST_KIT_TTL_DAYS + 1) * DAY_MS).toISOString(),
+        expiresAt: new Date((existing?.createdAtMs || this.now().getTime()) + (TEST_KIT_TTL_DAYS + 1) * DAY_MS).toISOString(),
         label: "测试物料 AI 额度",
       },
       reason: `test-kit: agent ${actor.subject} 自助开通测试账号`,
@@ -206,6 +214,10 @@ export class TestKitService {
       // 输入已收窄到 trial/小额度/受限邮箱，审计行 operator_subject 记为该 agent。
       result = await this.deps.invites.provision({ subject: actor.subject, capabilities: ["subscription.manage"] }, input, { testKit: true });
     } catch (error) {
+      if (error instanceof InviteError && error.code === INVITE_PROVISIONING_CONFLICT) {
+        throw new TestKitError(error.code, error.message, true);
+      }
+      if (existing && error instanceof InviteError) throw new TestKitError(error.code, error.message);
       // 失败已落库（或别人抢先占了该邮箱的行）：按行的现状汇报，所有权照常校验。
       const row = await this.inviteRow(db, key).catch(() => null);
       if (row) return this.report(actor, db, this.own(actor, row));
@@ -216,6 +228,7 @@ export class TestKitService {
     const activationUrl = result.delivery?.activationUrl ?? null;
     if (!row && !activationUrl) return this.processing(email);
     if (!row) return this.fallback(result, activationUrl);
+    if (row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) return this.report(actor, db, this.own(actor, row));
     return this.settleAndCollect(actor, db, this.own(actor, row), result, activationUrl);
   }
 
@@ -387,6 +400,9 @@ export class TestKitService {
 
   /** 已有开通行的现状：已清理 → 拒绝；中断 → 收养；其余按 InviteService 记录结算并补收链接。 */
   private async report(actor: TestKitActor, db: Queryable, row: InviteRow) {
+    if (!row.purged && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_CONFLICT) {
+      throw new TestKitError(INVITE_PROVISIONING_CONFLICT, "工作区开通遇到事务冲突，请使用原请求重试", true);
+    }
     if (row.status === "failed" && row.managed) return this.reportManagedFailure(row);
     if (row.purged) throw new TestKitError("purged", "该邮箱的测试账号已清理，不能复用；换一个新别名");
     if (row.managed && row.status === "processing") return this.processing(row.email);

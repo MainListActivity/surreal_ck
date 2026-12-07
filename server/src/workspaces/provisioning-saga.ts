@@ -204,6 +204,8 @@ export async function runProvisioningQuotaSaga(
   input: ProvisioningSagaInput,
   options: Readonly<{
     now?: DateTime;
+    onReserved?: (workspace: ProvisioningWorkspaceRecord, resumed: boolean) => void;
+    onDatabaseCreated?: () => void;
     nextIds?: () => {
       entitlementId: StringRecordId;
       projectionId: StringRecordId;
@@ -231,6 +233,7 @@ export async function runProvisioningQuotaSaga(
     dbName: input.dbName,
   });
   if (reserved.kind !== "reserved") return reserved;
+  options.onReserved?.(reserved.workspace, reserved.resumed);
 
   let workspace = reserved.workspace;
   const plan = await controlPlane.loadPlan(
@@ -385,6 +388,7 @@ export async function runProvisioningQuotaSaga(
       await controlPlane.releaseReservation?.(workspace).catch(() => undefined);
       return { kind: "db-name-conflict" };
     }
+    options.onDatabaseCreated?.();
 
     // INFO-first makes a resumed operation idempotent and refuses to overwrite
     // unexpected native drift without an explicit operator action.
@@ -478,9 +482,9 @@ export async function runProvisioningQuotaSaga(
       correlationId,
     };
   } catch (cause) {
-    if (cause instanceof AtomicConflictTimeout) throw cause;
+    if (cause instanceof AtomicConflictTimeout || isAtomicConflict(cause)) throw cause;
     const message = cause instanceof Error ? cause.message : String(cause);
-    const code = isAtomicConflict(cause) ? "workspace-provisioning-conflict" : "workspace-provisioning-failed";
+    const code = "workspace-provisioning-failed";
     await controlPlane.markStage({
       workspaceId: workspace.id,
       stage: workspace.stage ?? "reserved",

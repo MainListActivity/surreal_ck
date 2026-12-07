@@ -6,6 +6,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
+import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -346,10 +347,11 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
   const stale = new DateTime(new Date((deps.now?.() ?? new Date()).getTime() - TEST_KIT_STALE_MS));
   const query: Queryable["query"] = (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params));
   const pending = firstArray(await query(
-    `SELECT id, idempotency_key, status FROM ops_invitation
+    `SELECT id, idempotency_key, status, error_code FROM ops_invitation
      WHERE test_kit_managed = true AND test_kit_purged_at = NONE
-       AND (status = "failed" OR (status = "processing" AND processing_since < $stale));`,
-    { stale },
+       AND ((status = "failed" AND (error_code = NONE OR error_code != $conflict OR completed_at < $stale))
+         OR (status = "processing" AND processing_since < $stale));`,
+    { stale, conflict: INVITE_PROVISIONING_CONFLICT },
   ));
   for (const row of pending) {
     try {
@@ -362,6 +364,13 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
             error_code = "invite-interrupted", activation_url = NONE
            WHERE status = "processing" AND processing_since < $stale;`,
           { id: new StringRecordId(String(row.id)), stale },
+        ));
+        if (!updated.length) continue;
+      } else if (row.error_code === INVITE_PROVISIONING_CONFLICT) {
+        const updated = firstArray(await query(
+          `UPDATE $id SET error_code = "invite-interrupted", activation_url = NONE
+           WHERE status = "failed" AND error_code = $conflict AND completed_at < $stale RETURN AFTER;`,
+          { id: new StringRecordId(String(row.id)), conflict: INVITE_PROVISIONING_CONFLICT, stale },
         ));
         if (!updated.length) continue;
       }

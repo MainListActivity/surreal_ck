@@ -129,6 +129,90 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
   }
 }, 20_000);
 
+localTest("模板事务持续冲突返回可重试 409，清理后用同一试用申请成功", async () => {
+  const namespace = "main";
+  const database = "ws_trial_template_conflict";
+  const content = new Surreal();
+  await db.query(`DEFINE DATABASE IF NOT EXISTS ${escapeIdent(env.CONTENT_DATABASE)};`);
+  await content.connect(rpcUrl, {
+    authentication: { username: "root", password: "local-test" }, namespace, database: env.CONTENT_DATABASE,
+  });
+  await content.query("DEFINE TABLE IF NOT EXISTS content_read_gate; DEFINE TABLE IF NOT EXISTS content_authorization_projection;");
+  await seedQuotaPlans({ getDbSession: async () => db, namespace });
+  const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
+  const conflictOffer = { ...offer, resourceRevision: String(revisions[0]) };
+  await db.query(`CREATE billing_account:template_conflict CONTENT { account_key: "template-conflict", name: "Template Conflict", kind: "personal", status: "active" };
+    CREATE billing_account_member CONTENT { billing_account: billing_account:template_conflict, subject: "owner", role: "owner", status: "active" };
+    CREATE pro_trial_eligibility CONTENT { billing_account: billing_account:template_conflict, enabled: true, reason: "synthetic", approved_by: "test" };`);
+  const store = new class extends SurrealTrialStore {
+    override async offer() { return conflictOffer; }
+  }(async () => db);
+  const connections: Surreal[] = [content];
+  let conflict = true;
+  let deliveryConflict = false;
+  let attempts = 0;
+  const creator = createWorkspaceCreator({
+    namespace,
+    generateId: () => database.slice(3),
+    loadTemplatePackScripts: async () => [],
+    deliverTrial: async () => {
+      if (!deliveryConflict) return;
+      await content.query(`CREATE content_read_gate SET workspace_id = $db;
+        CREATE content_authorization_projection SET workspace_id = $db;`, { db: database });
+      throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+    },
+    getDbSession: async name => {
+      if (name === "_system") return db;
+      if (name === env.CONTENT_DATABASE) return content;
+      const workspace = new Surreal();
+      connections.push(workspace);
+      await workspace.connect(rpcUrl, {
+        authentication: { username: "root", password: "local-test" }, namespace, database: name,
+      });
+      return {
+        async query(sql, bindings) {
+          if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
+            attempts += 1;
+            if (conflict) throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+          }
+          return await workspace.query(sql, bindings);
+        },
+      };
+    },
+  });
+  const service = new ProTrialService(store, creator, undefined, 20_000);
+  const input = { subject: "owner", email: "fixture@example.invalid", accountKey: "template-conflict", name: "Template Conflict",
+    slug: "trial-template-conflict", key: "original", offerRevision: conflictOffer.revision };
+  try {
+    await expect(service.start(input)).rejects.toMatchObject({
+      status: 409, code: "workspace-provisioning-conflict", details: { retryable: true },
+    });
+    expect(attempts).toBe(6);
+    const [workspaces, members, claim, namespaceInfo] = await db.query<[unknown[], unknown[], unknown[], { databases: Record<string, unknown> }]>(
+      `SELECT id FROM workspace WHERE slug = $slug;
+       SELECT id FROM user_workspace_index WHERE db_name = $database;
+       SELECT state, lease FROM pro_trial_claim WHERE slug = $slug;
+       INFO FOR NS;`, { slug: input.slug, database },
+    );
+    expect(workspaces).toEqual([]);
+    expect(members).toEqual([]);
+    expect(claim).toEqual([{ state: "provisioning" }]);
+    expect(namespaceInfo.databases).not.toHaveProperty(database);
+    conflict = false;
+    deliveryConflict = true;
+    await expect(service.start(input)).rejects.toMatchObject({
+      status: 409, code: "workspace-provisioning-conflict", details: { retryable: true },
+    });
+    expect(await content.query(`SELECT id FROM content_read_gate WHERE workspace_id = $db;
+      SELECT id FROM content_authorization_projection WHERE workspace_id = $db;`, { db: database })).toEqual([[], []]);
+    deliveryConflict = false;
+    await expect(service.start(input)).resolves.toMatchObject({ slug: input.slug, state: "active" });
+    expect(attempts).toBe(8);
+  } finally {
+    await Promise.allSettled(connections.map(connection => connection.close()));
+  }
+}, 30_000);
+
 localTest("限额分批与逐版本安装等价：超时后仅降级未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
   await seedQuotaPlans({ getDbSession: async () => db, namespace });

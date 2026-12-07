@@ -71,7 +71,7 @@ export function createProTrialDelivery(deps: {
     });
     const db = await stage("workspace-session", () => session(input.dbName));
     await stage("ai-rate-card", async signal => {
-      const workspace = trialStageQuery(db, signal);
+      const workspace = trialStageQuery(db, signal, true);
       await workspace.query(`INSERT INTO ai_rate_card {
         id: $id, action_key: "research", revision: $revision, amount: $amount,
         revision_label: $label, tier_label: "Pro 试用研究", status: "active"

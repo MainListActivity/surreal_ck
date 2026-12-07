@@ -2,6 +2,7 @@ import { StringRecordId } from "surrealdb";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toIsoDateTimeString, toSurrealNone } from "../db/surreal-values";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -84,6 +85,7 @@ export interface InviteAuditStore {
   claim(input: InviteClaimInsert): Promise<{ kind: "claimed" } | { kind: "existing"; row: InviteAuditRow }>;
   complete(recordId: string, outcome: InviteOutcome): Promise<void>;
   fail(recordId: string, code: string, message: string): Promise<void>;
+  resumeConflict(recordId: string, operatorSubject: string): Promise<{ cancellationToken?: string; userId?: string } | null>;
   byKey(idempotencyKey: string): Promise<InviteAuditRow | null>;
   /** slug 冲突时判别「同一邀请人名下复用」还是「他人占用」。 */
   workspaceBySlug(slug: string): Promise<WorkspaceIndexRow | null>;
@@ -253,10 +255,25 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     const db = await this.session(this.database);
     await db.query(
       `UPDATE $id SET status = "failed", error_code = $code, error_message = $message,
-        completed_at = time::now(), activation_url = IF test_kit_managed = true THEN NONE ELSE activation_url END
+        completed_at = time::now(), activation_url = IF test_kit_managed = true AND $code != $conflict THEN NONE ELSE activation_url END
         WHERE status = "processing";`,
-      { id: new StringRecordId(recordId), code, message: message.slice(0, 500) },
+      { id: new StringRecordId(recordId), code, message: message.slice(0, 500), conflict: INVITE_PROVISIONING_CONFLICT },
     );
+  }
+
+  async resumeConflict(recordId: string, operatorSubject: string) {
+    const db = await this.session(this.database);
+    const [row] = rows(await db.query(
+      `UPDATE $id SET status = "processing", processing_since = time::now(),
+        error_code = NONE, error_message = NONE, completed_at = NONE
+        WHERE status = "failed" AND error_code = $code AND operator_subject = $operator AND test_kit_purged_at = NONE
+        RETURN test_kit_cancellation_token, idp_user_id;`,
+      { id: new StringRecordId(recordId), operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT },
+    ));
+    return row ? {
+      cancellationToken: typeof row.test_kit_cancellation_token === "string" ? row.test_kit_cancellation_token : undefined,
+      userId: typeof row.idp_user_id === "string" ? row.idp_user_id : undefined,
+    } : null;
   }
 
   async markProcessing(recordId: string, staleBefore: Date): Promise<boolean> {
