@@ -22,7 +22,7 @@ test.skipIf(!binary)("持久任务幂等、按发起人读取、跨连接接管�
     await a.connect(`${base}/rpc`, { authentication: { username: "root", password: "local-test" } });
     await a.query("DEFINE NAMESPACE IF NOT EXISTS main; USE NS main; DEFINE DATABASE IF NOT EXISTS _system;");
     await a.use({ namespace: "main", database: "_system" });
-    await a.query(await Bun.file(new URL("../../../shared/sql/system/071-pro-trial-jobs.surql", import.meta.url)).text());
+    await a.query(await Bun.file(new URL("../../../shared/sql/system/069-pro-trial-jobs.surql", import.meta.url)).text());
     await b.connect(`${base}/rpc`, { authentication: { username: "root", password: "local-test" }, namespace: "main", database: "_system" });
     const first = new SurrealTrialJobStore(async () => a);
     const restarted = new SurrealTrialJobStore(async () => b);
