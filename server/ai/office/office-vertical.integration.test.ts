@@ -3,13 +3,13 @@ import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { Surreal } from "surrealdb";
 import { SignJWT, exportSPKI, generateKeyPair } from "jose";
 import { homedir } from "node:os";
+import { createEmployeeReconciler, watchWorkspaceReconcile } from "./employee-reconciler";
 import { createEmployeeLifecycle } from "./employee-lifecycle";
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeTriggerRuntime, type EmployeeTriggerRuntime } from "./employee-trigger-runtime";
 import {
   bootstrapOffice,
-  createOfficeReconcileTick,
   notifyOfficeTask,
   officeManagerEmployeeId,
   reconcileOfficeWorkspace,
@@ -33,8 +33,10 @@ import {
 
 const opened: Surreal[] = [];
 const fixtureCleanup: Array<() => void> = [];
+const reconcilers: { stop(): Promise<void> }[] = [];
 
 afterEach(async () => {
+  await Promise.all(reconcilers.splice(0).map((reconciler) => reconciler.stop()));
   await Promise.allSettled(opened.splice(0).map((db) => db.close()));
   for (const cleanup of fixtureCleanup.splice(0)) cleanup();
 });
@@ -490,15 +492,24 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
     });
 
     let at = Date.now();
-    const tick = createOfficeReconcileTick({
-      now: () => new Date(at), listDatabases: async () => [fixture.database],
-      rootSession: async () => fixture.root,
-      triggerRuntime: stack.triggerRuntime,
-      onError: (_database, cause) => { throw cause; },
+    let disconnect: (() => Promise<void>) | undefined;
+    const reconciler = createEmployeeReconciler({
+      now: () => at, listDatabases: async () => [fixture.database],
+      connection: () => fixture.root,
+      async watch(root, _database, wake) {
+        const watch = await watchWorkspaceReconcile(root, wake);
+        disconnect = watch.close;
+        return watch;
+      },
+      runtime: stack.triggerRuntime,
+      onError: (phase, database) => { throw new Error(phase + " failed: " + database); },
     });
-    await tick();
+    reconcilers.push(reconciler);
+    await reconciler.tick();
 
-    // 模拟一次"浏览器写入但事件丢失"：admin 直接建任务，不走任何投递。
+    // 订阅中断期间 admin 直写任务，重新订阅后的快照补投。
+    expect(disconnect).toBeDefined();
+    await disconnect?.();
     await admin.query(
       `CREATE office_task:manual_lost CONTENT {
         goal: "未被通知的任务", assignee: ${pmId},
@@ -508,7 +519,7 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
 
     expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:manual_lost"')).toHaveLength(0);
     at += 60_000;
-    await tick();
+    await reconciler.tick();
     expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:manual_lost"')).toHaveLength(1);
 
     const summary = await reconcileOfficeWorkspace({
@@ -547,7 +558,7 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
     await stack.employeeRuntime.stop();
   }, 120_000);
 
-  test("直写补全 office_meta、恢复暂停员工后，普通 60s tick 即补投任务", async () => {
+  test("直写补全 office_meta、恢复暂停员工后通过订阅补投任务", async () => {
     const fixture = await setupFixture("ws_vo02_wake");
     const stack = buildStack(fixture);
     const admin = await jwtSession(fixture, { sub: "owner-sub", ac: "admin" });
@@ -558,37 +569,49 @@ describe("VO02 项目经理纵切（真实 SurrealDB）", () => {
     const employee = officeManagerEmployeeId(fixture.database);
     await admin.query(`UPDATE office_meta:office SET goal = "";`).collect();
     let at = Date.now();
-    const tick = createOfficeReconcileTick({
-      now: () => new Date(at), listDatabases: async () => [fixture.database],
-      rootSession: async () => fixture.root,
-      triggerRuntime: stack.triggerRuntime,
-      onError: (_database, cause) => { throw cause; },
+    const reconciler = createEmployeeReconciler({
+      now: () => at, listDatabases: async () => [fixture.database],
+      connection: () => fixture.root,
+      watch: (root, _database, wake) => watchWorkspaceReconcile(root, wake),
+      runtime: stack.triggerRuntime,
+      onError: (phase, database) => { throw new Error(phase + " failed: " + database); },
     });
-    await tick();
+    reconcilers.push(reconciler);
+    await reconciler.tick();
     await admin.query(`CREATE office_task:wait_meta CONTENT { goal: "wait for meta", assignee: ${employee} };`).collect();
     at += 60_000;
-    await tick();
+    await reconciler.tick();
     expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_meta"')).toHaveLength(0);
     await admin.query(`UPDATE office_meta:office SET goal = "restored";`).collect();
     at += 60_000;
-    await tick();
-    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_meta"')).toHaveLength(1);
+    await reconciler.tick();
+    const wait_meta = await waitFor(async () => {
+      await reconciler.tick();
+      const result = await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_meta"');
+      return result.length ? result : null;
+    });
+    expect(wait_meta).toHaveLength(1);
 
     await admin.query(`
       UPDATE office_meta:office SET goal = "";
       CREATE office_task:wait_resume CONTENT { goal: "wait for resume", assignee: ${employee} };
     `).collect();
     at += 60_000;
-    await tick();
+    await reconciler.tick();
     await fixture.root.query(`UPDATE ${employee} SET virtual_profile.status = "paused";`).collect();
     await admin.query(`UPDATE office_meta:office SET goal = "restored";`).collect();
     at += 60_000;
-    await tick();
+    await reconciler.tick();
     expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_resume"')).toHaveLength(0);
     await fixture.root.query(`UPDATE ${employee} SET virtual_profile.status = "active";`).collect();
     at += 60_000;
-    await tick();
-    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_resume"')).toHaveLength(1);
+    await reconciler.tick();
+    const wait_resume = await waitFor(async () => {
+      await reconciler.tick();
+      const result = await rows(fixture, 'SELECT id FROM employee_trigger WHERE payload_ref = "office_task:wait_resume"');
+      return result.length ? result : null;
+    });
+    expect(wait_resume).toHaveLength(1);
     await stack.triggerRuntime.stop();
     await stack.employeeRuntime.stop();
   }, 120_000);

@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { StringRecordId } from "surrealdb";
-import { getRootDatabaseSession } from "../../src/db/root-connection";
 import { createCallerSession } from "../../src/ai/caller-session";
 import {
   getEmployeeTriggerRuntime,
@@ -8,7 +7,7 @@ import {
   resolveWorkspaceBySlug,
 } from "./employee-service";
 import type { EmployeeLifecycle } from "./employee-lifecycle";
-import type { EmployeeTriggerRuntime, TriggerDelivery, TriggerSession } from "./employee-trigger-runtime";
+import type { EmployeeTarget, EmployeeTriggerRuntime, TriggerDelivery, TriggerSession } from "./employee-trigger-runtime";
 import {
   OFFICE_BOOTSTRAP_REASON,
   OFFICE_REQUEST_REASON,
@@ -29,11 +28,10 @@ import { OFFICE_META_ID } from "./office-domain";
  * - 新任务/任务状态：notifyOfficeTask 把"任务落到某员工名下"翻译成
  *   office-task 触发（payloadRef=任务 id，幂等键=office-task:<taskId>）；
  *   PM 在 handler 里创建/级联任务时也经同一键投递，不存在第二套投递通道。
- * - 定期 reconciliation：扫 workspace database 里仍开放的任务与已开岗员工，
- *   补投缺失触发并回收孤儿执行窗口，关闭"事件在 LIVE/投递间隙丢失"的缝。
+ * - reconciliation：补投仍开放的任务与已回复的请求，恢复订阅中断时遗漏的触发。
  *
  * 边界：本模块不做 SIGNIN、不建会话池、不管租约/重试/预算——全部交给
- * EmployeeTriggerRuntime；root 只枚举 workspace 与在岗员工，领域补扫使用员工会话。
+ * EmployeeTriggerRuntime；root 只筛选待唤醒的员工 ID，领域补扫使用员工会话。
  */
 
 export type Queryable = {
@@ -157,7 +155,6 @@ export async function bootstrapOffice(
 
     registerProjectManagerHandlers(deps.triggerRuntime);
     deps.triggerRuntime.start();
-    deps.triggerRuntime.markReconcileDue({ database, employeeId: provisioned.employee.id });
     const result = await deps.triggerRuntime.enqueue({
       database,
       employeeId: provisioned.employee.id,
@@ -205,7 +202,7 @@ export type OfficeTaskDispatch = {
   taskId: string;
 };
 
-type OfficeDispatchRuntime = Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler" | "markReconcileDue">;
+type OfficeDispatchRuntime = Pick<EmployeeTriggerRuntime, "enqueue" | "start" | "registerHandler">;
 
 /** 把"任务落到某员工名下"翻译成通用触发；返回 runtime 的终态。 */
 export async function notifyOfficeTask(
@@ -214,7 +211,6 @@ export async function notifyOfficeTask(
 ) {
   registerProjectManagerHandlers(runtime);
   runtime.start();
-  runtime.markReconcileDue({ database: input.database, employeeId: input.assigneeId });
   return runtime.enqueue({
     database: input.database,
     employeeId: input.assigneeId,
@@ -237,7 +233,6 @@ export async function notifyOfficeRequestResolved(
 ) {
   registerProjectManagerHandlers(runtime);
   runtime.start();
-  runtime.markReconcileDue(input);
   return runtime.enqueue({
     database: input.database,
     employeeId: input.employeeId,
@@ -514,163 +509,70 @@ async function discoverOfficeDeliveries(
   return deliveries;
 }
 
-export async function reconcileOfficeWorkspace(deps: {
-  runtime: EmployeeTriggerRuntime;
-  root: Queryable;
-  database: string;
-  dueAt?: Date;
-  onError?: (cause: unknown) => void;
-}): Promise<OfficeReconcileResult> {
-  const { runtime, root, database, dueAt, onError } = deps;
-  const [rows] = await root.query<[{ id?: unknown }[]]>(
-    `SELECT id FROM user WHERE kind = "virtual" AND virtual_profile.status = "active";`,
-  );
-  const employees = new Set((rows ?? []).flatMap((row) => row.id == null ? [] : [String(row.id)]));
-  const summary = { database, employees: employees.size, dispatched: 0, coalesced: 0, failed: 0 };
-  registerProjectManagerHandlers(runtime);
-  runtime.start();
-  for (const employeeId of employees) {
-    const target = { database, employeeId };
-    if (dueAt && !runtime.isReconcileDue(target, dueAt, true)) continue;
-    const result = await runtime.reconcile(target, {
-      trackDue: true,
-      consumeChange: true,
-      discover: (session) => discoverOfficeDeliveries(session, database, employeeId),
-    }).catch((cause) => {
-      if (!onError) throw cause;
-      onError(cause);
-      runtime.markReconcileDue(target);
-      return null;
-    });
-    if (!result) {
-      summary.failed += 1;
-      continue;
-    }
-    if (!result.deliveries) summary.failed += 1;
-    for (const delivery of result.deliveries ?? []) {
-      if (delivery.outcome === "completed" || delivery.outcome === "waiting") summary.dispatched += 1;
-      else if (delivery.outcome === "coalesced") summary.coalesced += 1;
-      else {
-        summary.failed += 1;
-        if (!delivery.triggerId) runtime.markReconcileDue(target);
-      }
-    }
-  }
-  return summary;
-}
-
-async function listActiveWorkspaceDatabases(): Promise<string[]> {
-  const system = await getRootDatabaseSession("_system");
-  const [rows] = await system.query<[{ db_name?: unknown }[]]>(
-    'SELECT db_name FROM workspace WHERE status = "active";',
-  );
-  return (rows ?? [])
-    .map((row) => (typeof row.db_name === "string" ? row.db_name : ""))
-    .filter(Boolean);
-}
-
-export type OfficeReconcilerHandle = { stop(): Promise<void> };
-
-type OfficeReconcilerDeps = {
-  intervalMs?: number;
-  now?: () => Date;
-  triggerRuntime?: EmployeeTriggerRuntime;
-  listDatabases?: () => Promise<string[]>;
-  rootSession?: (database: string) => Promise<Queryable>;
-  onError?: (database: string, cause: unknown) => void;
-};
-
-type OfficeWakeRow = { id: unknown; employee?: unknown; revision: unknown };
-
-async function readOfficeWakeMarkers(root: Queryable): Promise<OfficeWakeRow[] | null> {
+/** 只向调度器返回有办公室工作且可 SIGNIN 的员工 ID。 */
+export async function findOfficeReconcileCandidates(
+  root: Queryable,
+  database: string,
+  employeeIds?: ReadonlySet<string>,
+): Promise<string[]> {
   try {
-    const [rows] = await root.query<[OfficeWakeRow[]]>("SELECT id, employee, revision FROM office_reconcile_wake;");
-    return rows ?? [];
+    const [rows] = await root.query<[{ id: unknown }[]]>(
+      `RETURN IF array::len((SELECT VALUE id FROM ${OFFICE_META_ID}
+        WHERE string::trim(goal) != "" AND primary_contact != NONE)) > 0 {
+        LET $candidates = array::concat(
+          [$manager],
+          (SELECT VALUE assignee FROM office_task
+            WHERE status INSIDE ["open", "in_progress", "blocked"] AND assignee != NONE
+              AND ($all OR assignee INSIDE $employees)
+            GROUP BY assignee),
+          (SELECT VALUE from_employee FROM user_notification
+            WHERE purpose = "office-request" AND resolved_at != NONE AND from_employee != NONE
+              AND ($all OR from_employee INSIDE $employees)
+            GROUP BY from_employee)
+        );
+        SELECT id FROM user WHERE kind = "virtual" AND virtual_profile.status = "active"
+          AND id INSIDE $candidates AND ($all OR id INSIDE $employees);
+      } ELSE { [] };`,
+      {
+        manager: new StringRecordId(officeManagerEmployeeId(database)),
+        all: employeeIds === undefined,
+        employees: [...(employeeIds ?? [])].map((id) => new StringRecordId(id)),
+      },
+    );
+    return rows.map(({ id }) => String(id));
   } catch (cause) {
-    const message = cause instanceof Error ? cause.message : String(cause);
-    if (message.includes("'office_reconcile_wake'") && message.includes("does not exist")) return null;
+    if (isMissingOfficeMetaTable(cause)) return [];
     throw cause;
   }
 }
 
-/**
- * 生产周期 reconciliation：扫所有 active workspace 补投缺失触发、回收孤儿窗口。
- * 失败只记日志不抛出——下一轮 tick 继续收敛。
- */
-export function createOfficeReconcileTick(deps: OfficeReconcilerDeps = {}): () => Promise<void> {
-  const runtime = deps.triggerRuntime ?? getEmployeeTriggerRuntime();
-  registerProjectManagerHandlers(runtime);
-  runtime.start();
-  const listDatabases = deps.listDatabases ?? listActiveWorkspaceDatabases;
-  const rootSession = deps.rootSession ?? ((database: string) => getRootDatabaseSession(database));
-  const onError =
-    deps.onError ??
-    ((database, cause) =>
-      console.warn("[office] reconcile failed", {
-        database,
-        message: cause instanceof Error ? cause.message : String(cause),
-      }));
-
-  let nextFullAt = -Infinity;
-  const seenByDatabase = new Map<string, Map<string, string>>();
-  return async () => {
-    const databases = new Set(await listDatabases());
-    const now = (deps.now ?? (() => new Date()))();
-    const full = now.getTime() >= nextFullAt;
-    if (full) nextFullAt = now.getTime() + 10 * 60_000;
-    for (const database of seenByDatabase.keys()) {
-      if (!databases.has(database)) seenByDatabase.delete(database);
-    }
-    for (const database of databases) {
-      try {
-        const root = await rootSession(database);
-        const markers = await readOfficeWakeMarkers(root);
-        const seen = seenByDatabase.get(database);
-        let workspaceDue = full || markers === null;
-        const revisions = new Map<string, string>();
-        for (const marker of markers ?? []) {
-          const id = String(marker.id);
-          const revision = String(marker.revision);
-          revisions.set(id, revision);
-          if (seen?.get(id) === revision) continue;
-          if (marker.employee == null) workspaceDue = true;
-          else runtime.markReconcileDue({ database, employeeId: String(marker.employee) });
-        }
-        await reconcileOfficeWorkspace({
-          runtime, root, database, dueAt: workspaceDue ? undefined : now,
-          onError: (cause) => onError(database, cause),
-        });
-        seenByDatabase.set(database, revisions);
-      } catch (cause) {
-        onError(database, cause);
-      }
-    }
-  };
+export function reconcileOfficeEmployee(
+  runtime: Pick<EmployeeTriggerRuntime, "reconcile">,
+  target: EmployeeTarget,
+) {
+  return runtime.reconcile(target, {
+    discover: (session) => discoverOfficeDeliveries(session, target.database, target.employeeId),
+  });
 }
 
-export function startOfficeReconciler(deps: OfficeReconcilerDeps = {}): OfficeReconcilerHandle {
-  const reconcile = createOfficeReconcileTick(deps);
-  let running: Promise<unknown> | null = null;
-  const tick = () => {
-    if (running) return;
-    running = reconcile()
-      .catch((cause) => {
-        if (deps.onError) deps.onError("_system", cause);
-        else console.warn("[office] reconcile failed", {
-          database: "_system",
-          message: cause instanceof Error ? cause.message : String(cause),
-        });
-      })
-      .finally(() => {
-        running = null;
-      });
-  };
-  tick();
-  const timer = setInterval(tick, deps.intervalMs ?? 60_000);
-  return {
-    async stop() {
-      clearInterval(timer);
-      await running;
-    },
-  };
+export async function reconcileOfficeWorkspace(deps: {
+  runtime: EmployeeTriggerRuntime;
+  root: Queryable;
+  database: string;
+}): Promise<OfficeReconcileResult> {
+  const { runtime, root, database } = deps;
+  const employees = await findOfficeReconcileCandidates(root, database);
+  const summary = { database, employees: employees.length, dispatched: 0, coalesced: 0, failed: 0 };
+  registerProjectManagerHandlers(runtime);
+  runtime.start();
+  for (const employeeId of employees) {
+    const result = await reconcileOfficeEmployee(runtime, { database, employeeId });
+    if (!result.deliveries) summary.failed += 1;
+    for (const delivery of result.deliveries ?? []) {
+      if (delivery.outcome === "completed" || delivery.outcome === "waiting") summary.dispatched += 1;
+      else if (delivery.outcome === "coalesced") summary.coalesced += 1;
+      else summary.failed += 1;
+    }
+  }
+  return summary;
 }

@@ -124,6 +124,7 @@ type ObservationState = Pick<EmployeeRuntimeObservation,
 
 /** employee access session DURATION 为 1h，默认在 45min 时续约（保留余量）。 */
 const DEFAULT_RENEW_AFTER_MS = 45 * 60_000;
+const CONNECTION_LOG_WINDOW_MS = 60_000;
 
 /** SDK 托管的 WS 自动重连：无限重试、500ms 起步指数退避到 30s。 */
 const DEFAULT_RECONNECT: Partial<ReconnectOptions> = {
@@ -157,6 +158,8 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
   const observations = new Map<EmployeeKey, ObservationState>();
   const instanceId = crypto.randomUUID();
   const counters = { connects: 0, reconnects: 0, disconnects: 0, renewals: 0, renewalFailures: 0, invalidated: 0 };
+  const connectionEvents = { reconnects: 0, disconnects: 0 };
+  let connectionLogTimer: unknown = null;
   let stopped = false;
 
   const schedule = deps.schedule ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
@@ -181,6 +184,21 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
   // 日志只发固定事件和随机实例标识；不输出输入、SDK 错误或错误链。
   function event(code: "registered" | "closed" | "close-failed" | "signin-failed") {
     console.info("[employee-runtime]", { event: code, instanceId });
+  }
+
+  function flushConnectionEvents() {
+    connectionLogTimer = null;
+    console.warn("[employee-runtime] connection changes", { instanceId, ...connectionEvents });
+    connectionEvents.reconnects = 0;
+    connectionEvents.disconnects = 0;
+  }
+
+  function connectionEvent(key: EmployeeKey, entry: SessionEntry, event: keyof typeof connectionEvents) {
+    counters[event] += 1;
+    // 主动关闭先从注册表摘除。保留计数，告警只汇总意外连接变化。
+    if (stopped || sessions.get(key) !== entry) return;
+    connectionEvents[event] += 1;
+    connectionLogTimer ??= schedule(flushConnectionEvents, CONNECTION_LOG_WINDOW_MS);
   }
 
   function serialized<T>(key: EmployeeKey, work: () => Promise<T>): Promise<T> {
@@ -260,14 +278,8 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
     const db = entry.db as Surreal & {
       subscribe?: (event: string, listener: (...args: never[]) => void) => unknown;
     };
-    db.subscribe?.("reconnecting", () => {
-      counters.reconnects += 1;
-      console.warn("[employee-runtime] session reconnecting", { database, employeeId });
-    });
-    db.subscribe?.("disconnected", () => {
-      counters.disconnects += 1;
-      console.warn("[employee-runtime] session disconnected", { database, employeeId });
-    });
+    db.subscribe?.("reconnecting", () => connectionEvent(key, entry, "reconnects"));
+    db.subscribe?.("disconnected", () => connectionEvent(key, entry, "disconnects"));
     // token 失效（过期或服务端 invalidate）：SDK 发 auth(null)，立即用缓存凭证重签。
     db.subscribe?.("auth", (tokens: unknown) => {
       if (tokens != null) return;
@@ -530,6 +542,10 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
 
     async stop() {
       stopped = true;
+      if (connectionLogTimer != null) {
+        cancelScheduled(connectionLogTimer);
+        flushConnectionEvents();
+      }
       await Promise.all([...inflight.values()]);
       const keys = new Set([...sessions.keys(), ...closing.keys()]);
       const results = await Promise.allSettled([...keys].map((key) => closeSession(key)));

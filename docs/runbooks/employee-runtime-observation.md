@@ -16,7 +16,13 @@
 | lastClosedAt / closeConfirmed | 实际 SDK close 完成时间和确认结果；null=尚无实际关闭或关闭处理中，false=实际关闭失败，true=待关闭对象均完成；它是最近一次关闭的证据，恢复后仍保留 |
 | probeCode | ok / absent / unavailable / timeout / changed；探测期间发生关闭或换代返回 changed 且 usable=false |
 
-SDK WebSocket 引擎的 close 在 disconnected 事件后完成。失败会返回稳定 `employee-close-failed`，保留待关闭连接用于重试，不确认成功。普通窗口 close 完成后允许下一次显式注册；生命周期暂停/退休才持续封禁。暂停/退休立即封住 session 获取，作废旧注册，并串行等待旧 SIGNIN 与实际 close；退休不能通过 activate 复活。重复 pause/retire 重试关闭。替换会话也先确认旧连接关闭，关闭失败时不新开连接。日志只发 registered/closed/close-failed/signin-failed 和随机实例标识，不输出目标输入、凭证、payload、原始错误链。
+SDK WebSocket 引擎的 close 在 disconnected 事件后完成。失败会返回稳定 `employee-close-failed`，保留待关闭连接用于重试，不确认成功。普通窗口 close 完成后允许下一次显式注册；生命周期暂停/退休才持续封禁。暂停/退休立即封住 session 获取，作废旧注册，并串行等待旧 SIGNIN 与实际 close；退休不能通过 activate 复活。重复 pause/retire 重试关闭。替换会话也先确认旧连接关闭，关闭失败时不新开连接。单次注册和关闭的诊断日志只记录 registered/closed/close-failed/signin-failed 和随机实例标识。
+
+## Reconcile 与连接日志
+
+办公室补投和每日债权提醒共用一个调度器。它每分钟读一次 `_system` 的活动工作区目录，在共享 root 连接上为每个工作区订阅一条 `office_reconcile_wake`。注册间隔至少两秒，启动、重连和新加入的工作区在订阅生效后补读持久化状态。办公室变更唤醒对应员工，待处理触发从租约索引读取，未来租约到期前无需打开员工会话。债权提醒的资格在开关变更时更新，按上海日期每日投递。
+
+24 个空闲工作区的离线夹具中，每分钟的 `_system` 查询从 2 次降到 1 次，工作区查询从 72 次降到 0 次。启动扫描、订阅恢复和到期任务会访问对应工作区。收到意外断连或重连后，同一进程将随后 60 秒的事件合成一条 `[employee-runtime] connection changes` 日志。主动关闭仍计入断连指标。
 
 ## QA 最小复测
 

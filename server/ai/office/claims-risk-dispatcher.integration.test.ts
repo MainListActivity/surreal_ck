@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { Surreal } from "surrealdb";
-import { createClaimsRiskReconcileTick, listClaimsRiskEmployees } from "./claims-risk-dispatcher";
-import type { getRootDatabaseSession } from "../../src/db/root-connection";
+import { claimsRiskEnabled, dispatchClaimsRiskReminder } from "./claims-risk-dispatcher";
+import { createEmployeeReconciler, watchWorkspaceReconcile } from "./employee-reconciler";
+import type { TriggerDelivery } from "./employee-trigger-runtime";
 
 const localSurrealTest = test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1");
 const opened: Surreal[] = [];
@@ -54,12 +56,16 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
       DEFINE TABLE workbook SCHEMALESS PERMISSIONS FULL;
       DEFINE TABLE user SCHEMALESS PERMISSIONS FULL;
       DEFINE TABLE employee_credential SCHEMALESS PERMISSIONS FULL;
+      DEFINE TABLE office_meta SCHEMALESS PERMISSIONS NONE;
+      DEFINE TABLE employee_trigger SCHEMALESS PERMISSIONS NONE;
       DEFINE INDEX IF NOT EXISTS employee_credential_employee_unique
         ON TABLE employee_credential COLUMNS employee UNIQUE;
     `;
+    const wakeScripts = (await loadTemplateScripts()).filter(({ version }) => version === 86 || version === 92);
     for (const db of Object.values(databases)) {
       const ws = await connect(db);
       await ws.query(workspaceShape).collect();
+      for (const script of wakeScripts) await ws.query(script.sql).collect();
     }
 
     // 通用包且开启了提醒字段——flag 打开但非债权包，不应命中。
@@ -83,14 +89,18 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
       CREATE workbook:w1 CONTENT { name: "债权台账", template: workbook_template:claims, risk_reminders_enabled: true };
     `).collect();
 
-    const targets = await listClaimsRiskEmployees(
-      connect as unknown as typeof getRootDatabaseSession,
-    );
-
-    expect(targets).toEqual([{
-      database: databases.enabled,
-      employeeId: "user:claims_risk_reminder",
-    }]);
+    expect(await claimsRiskEnabled(generic)).toBe(false);
+    expect(await claimsRiskEnabled(disabled)).toBe(false);
+    expect(await claimsRiskEnabled(enabled)).toBe(true);
+    const deliveries: TriggerDelivery[] = [];
+    const runtime = {
+      async enqueue(delivery: TriggerDelivery) {
+        deliveries.push(delivery);
+        return { outcome: "coalesced", triggerId: "employee_trigger:test" } as const;
+      },
+    };
+    await dispatchClaimsRiskReminder(runtime, enabled, databases.enabled, "2026-09-30");
+    expect(deliveries.map((target) => target.database)).toEqual([databases.enabled]);
 
     // 零尾迹：通用与未启用 workspace 不得出现 claims 员工或凭证。
     for (const db of [databases.generic, databases.disabled]) {
@@ -111,11 +121,9 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
     expect(credentials).toHaveLength(1);
     expect(typeof credentials[0]?.secret).toBe("string");
 
-    // 幂等：第二次枚举复用既有员工与凭证，不新增行。
-    const second = await listClaimsRiskEmployees(
-      connect as unknown as typeof getRootDatabaseSession,
-    );
-    expect(second).toEqual(targets);
+    // 同一天幂等重投复用已有身份和凭证。
+    await dispatchClaimsRiskReminder(runtime, enabled, databases.enabled, "2026-09-30");
+    expect(deliveries[0]?.idempotencyKey).toBe(deliveries[1]?.idempotencyKey);
     const [userCount] = await enabled.query<[{ count: number }[]]>(
       "SELECT count() FROM user GROUP ALL",
     ).collect();
@@ -125,27 +133,36 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
     expect(userCount[0]?.count).toBe(1);
     expect(credCount[0]?.count).toBe(1);
 
-    let at = Date.parse("2026-09-30T01:00:00Z");
-    const reconciled: string[] = [];
-    const tick = createClaimsRiskReconcileTick({
-      now: () => new Date(at),
-      listEmployees: () => listClaimsRiskEmployees(connect as unknown as typeof getRootDatabaseSession),
-      triggerRuntime: {
-        isReconcileDue: () => false,
-        async reconcile(target) {
-          reconciled.push(target.database);
-          return {
-            scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0,
-            deliveries: [{ outcome: "coalesced", triggerId: "employee_trigger:test" }],
-          };
-        },
+    await enabled.query("CREATE employee_trigger:already SET idempotency_key = $key, status = 'completed';", {
+      key: deliveries[0]?.idempotencyKey,
+    }).collect();
+    deliveries.length = 0;
+    let at = Date.parse("2026-09-30T01:00:00.000Z");
+    const reconciler = createEmployeeReconciler({
+      connection: () => bootstrap,
+      listDatabases: async () => Object.values(databases),
+      now: () => at,
+      watch: async (_connection, database, wake) => watchWorkspaceReconcile(await connect(database), wake),
+      runtime: {
+        ...runtime,
+        async reconcile() { throw new Error("unexpected employee recovery"); },
       },
+      onError: (phase, database) => { throw new Error(phase + " failed: " + database); },
     });
-    await tick();
-    expect(reconciled.splice(0)).toEqual([databases.enabled]);
-    await disabled.query("UPDATE workbook:w1 SET risk_reminders_enabled = true;").collect();
-    at += 60_000;
-    await tick();
-    expect(reconciled).toEqual([databases.disabled]);
+    try {
+      for (const _database of Object.values(databases)) {
+        await reconciler.tick();
+        at += 2_000;
+      }
+      expect(deliveries).toHaveLength(0);
+      await disabled.query("UPDATE workbook:w1 SET risk_reminders_enabled = true;").collect();
+      for (let attempt = 0; attempt < 50 && deliveries.length === 0; attempt++) {
+        await reconciler.tick();
+        await Bun.sleep(20);
+      }
+      expect(deliveries.map((target) => target.database)).toEqual([databases.disabled]);
+    } finally {
+      await reconciler.stop();
+    }
   });
 });

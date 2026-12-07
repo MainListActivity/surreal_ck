@@ -1,201 +1,195 @@
 import { expect, test } from "bun:test";
-import { CLAIMS_RISK_REASON, createClaimsRiskReconcileTick } from "./claims-risk-dispatcher";
-import { createEmployeeTriggerRuntime, type EmployeeTarget, type TriggerSession } from "./employee-trigger-runtime";
-import {
-  createOfficeReconcileTick,
-  notifyOfficeRequestResolved,
-  notifyOfficeTask,
-  OFFICE_BOOTSTRAP_KEY,
-  officeManagerEmployeeId,
-} from "./office-trigger-adapter";
-import { OFFICE_BOOTSTRAP_REASON } from "./project-manager";
+import { createEmployeeReconciler } from "./employee-reconciler";
+import type { EmployeeTarget, TriggerDelivery, TriggerSession } from "./employee-trigger-runtime";
 
 const minuteMs = 60_000;
-const date = "2026-09-30";
-const key = ({ database, employeeId }: EmployeeTarget) => `${database}/${employeeId}`;
+const employee = "user:ve";
+const riskEmployee = "user:claims_risk_reminder";
 
-function sessionCounter(now: () => Date) {
-  const opened: string[] = [];
+function fixture(databases = ["ws_work", "ws_idle"]) {
+  let time = Date.parse("2026-09-30T15:55:00Z");
+  let connection = {};
+  const known = new Set(databases);
+  const queries = { system: 0, workspace: new Map<string, number>() };
+  const watched: string[] = [];
   const closed: string[] = [];
-  const pending = new Set<string>();
-  const leases = new Map<string, Date>();
-  const discovered = new Map<string, { tasks: string[]; requests: string[] }>();
-  const inserted = new Map<string, string[]>();
-  const runtime = createEmployeeTriggerRuntime({
-    now,
-    sessions: {
-      async openSession(database, employeeId) {
-        const id = key({ database, employeeId });
-        opened.push(id);
-        return {
+  const watches = new Map<string, { wake: (row: { kind?: "triggers" | "claims" | "employee"; employee?: string }) => void; fail: () => void }>();
+  const office = new Map<string, string[]>();
+  const risks = new Set<string>();
+  const leases = new Map<string, { employee: string; status: string; lease_expires_at?: Date }[]>();
+  const reconciled: EmployeeTarget[] = [];
+  const delivered: TriggerDelivery[] = [];
+  const errors: string[] = [];
+  const failReads = new Set<string>();
+  const coordinator = createEmployeeReconciler({
+    now: () => time,
+    connection: () => connection,
+    async listDatabases() {
+      queries.system += 1;
+      return [...known];
+    },
+    async watch(_connection, database, wake) {
+      let alive = true;
+      watched.push(database);
+      watches.set(database, { wake, fail: () => { alive = false; } });
+      return {
+        alive: () => alive,
+        async close() { closed.push(database); alive = false; },
+        root: {
           query: (async (sql, params) => {
-            if (sql.includes("INSERT INTO employee_trigger")) {
-              const content = params?.content as { idempotency_key: string };
-              const keys = inserted.get(id) ?? [];
-              keys.push(content.idempotency_key);
-              inserted.set(id, keys);
-              return [[{ id: `employee_trigger:t${keys.length}`, status: "completed" }]];
+            queries.workspace.set(database, (queries.workspace.get(database) ?? 0) + 1);
+            if (failReads.has(database)) throw new Error("fixture read failure");
+            if (sql.includes("FROM workbook")) {
+              return [risks.has(database) ? [{ id: "workbook:risk" }] : [], []];
             }
-            if (sql.includes("FROM office_meta")) return [[{ goal: "g", primary_contact: "user:owner" }]];
-            if (sql.includes("FROM office_task")) {
-              expect(String(params?.employee)).toBe(employeeId);
-              expect(sql).toContain("from_employee = $employee");
-              const items = discovered.get(id);
-              return [
-                (items?.tasks ?? []).map((id) => ({ id })),
-                (items?.requests ?? []).map((id) => ({ id })),
-              ];
+            if (sql.includes("FROM employee_trigger")) return [leases.get(database) ?? []];
+            if (sql.includes("LET $candidates")) {
+              const employees = (office.get(database) ?? []).filter((id) =>
+                params?.all || (params?.employees as unknown[]).some((employee) => String(employee) === id));
+              return [employees.map((id) => ({ id }))];
             }
-            if (sql.includes("SELECT lease_expires_at")) {
-              const expires = leases.get(id);
-              return [
-                pending.has(id) ? [{ id: "employee_trigger:pending" }] : [],
-                expires ? [{ lease_expires_at: expires }] : [],
-              ];
-            }
-            if (sql.includes("FROM employee_trigger")) return [[]];
-            throw new Error(`unexpected employee query: ${sql}`);
+            if (sql.includes("SELECT id, subject")) return [[{ id: riskEmployee, subject: "claims-risk-reminder" }]];
+            if (sql.includes("SELECT secret")) return [[{ secret: "fixture-only" }]];
+            throw new Error("unexpected reconcile query");
           }) as TriggerSession["query"],
-        };
+        },
+      };
+    },
+    runtime: {
+      async reconcile(target, options) {
+        reconciled.push(target);
+        return { scanned: 1, reclaimed: 1, completed: 1, waiting: 0, failed: 0, deliveries: options?.discover ? [] : undefined };
       },
-      async close(database, employeeId) {
-        closed.push(key({ database, employeeId }));
+      async enqueue(delivery) {
+        delivered.push(delivery);
+        return { outcome: "completed", triggerId: "employee_trigger:one" };
       },
     },
-    driver() { throw new Error("idle sweep must not run the driver"); },
+    onError: (phase, database) => errors.push(phase + "/" + database),
   });
-  runtime.start();
-  return { opened, closed, pending, leases, discovered, inserted, runtime };
+  return {
+    queries, watches, watched, closed, office, leases, risks, reconciled, delivered, known, errors, failReads,
+    restartConnection: () => { connection = {}; },
+    async tick(ms = 2_000) {
+      time += ms;
+      await coordinator.tick();
+    },
+    stop: coordinator.stop,
+  };
 }
 
-test("24 名员工/调度器：原空闲每分钟 96 次 SIGNIN，改后普通分钟 0 次，含兜底平均每分钟 4.8 次", async () => {
-  let time = Date.parse(`${date}T00:00:00Z`);
-  const now = () => new Date(time);
-  const claims = Array.from({ length: 24 }, (_, i) => ({
-    database: `ws_claims_${i}`, employeeId: "user:claims_risk_reminder",
-  }));
-  const office = Array.from({ length: 24 }, (_, i) => {
-    const database = `ws_office_${i}`;
-    return { database, employeeId: officeManagerEmployeeId(database) };
-  });
-  const before = sessionCounter(now);
-  for (const target of claims) {
-    await before.runtime.reconcile(target);
-    await before.runtime.enqueue({
-      ...target, reason: CLAIMS_RISK_REASON, payloadRef: date,
-      idempotencyKey: `${CLAIMS_RISK_REASON}:${target.employeeId}:${date}`,
-    });
+test("24 个空闲工作区连续 11 轮仅各查一次 _system，工作区查询与员工会话均为零", async () => {
+  const databases = Array.from({ length: 24 }, (_, i) => "ws_idle_" + i);
+  const f = fixture(databases);
+  for (const database of databases) {
+    await f.tick();
+    expect(f.watched.at(-1)).toBe(database);
   }
-  for (const target of office) {
-    await before.runtime.reconcile(target);
-    await before.runtime.enqueue({ ...target, reason: OFFICE_BOOTSTRAP_REASON, idempotencyKey: OFFICE_BOOTSTRAP_KEY });
+  expect(f.queries.workspace.size).toBe(24);
+  f.queries.workspace.clear();
+  f.queries.system = 0;
+  for (let minute = 0; minute < 11; minute++) {
+    await f.tick(minuteMs);
+    expect(f.queries.system).toBe(minute + 1);
+    expect(f.queries.workspace.size).toBe(0);
   }
-  expect(before.opened.filter((id) => id.startsWith("ws_claims"))).toHaveLength(48);
-  expect(before.opened.filter((id) => id.startsWith("ws_office"))).toHaveLength(48);
-  expect(before.closed).toEqual(before.opened);
-
-  const after = sessionCounter(now);
-  const claimsTick = createClaimsRiskReconcileTick({
-    now, listEmployees: async () => [...claims, claims[0]!], triggerRuntime: after.runtime,
-  });
-  const officeDeps = {
-    now, triggerRuntime: after.runtime,
-    listDatabases: async () => [...office.map(({ database }) => database), office[0]!.database],
-    rootSession: async (database: string) => ({
-      query: (async (sql) => {
-        if (sql === "SELECT id, employee, revision FROM office_reconcile_wake;") return [[]];
-        expect(sql).toMatch(/^SELECT id FROM user WHERE kind = "virtual"/);
-        const id = officeManagerEmployeeId(database);
-        return [[{ id }, { id }]];
-      }) as TriggerSession["query"],
-    }),
-    onError: (_database: string, cause: unknown) => { throw cause; },
-  };
-  const officeTick = createOfficeReconcileTick(officeDeps);
-  const fleet = [...claims, ...office].map(key);
-  const sweep = async () => {
-    await claimsTick();
-    await officeTick();
-    expect(after.closed.splice(0)).toEqual(after.opened);
-    return after.opened.splice(0);
-  };
-  expect(await sweep()).toEqual(fleet);
-  const steadyState: number[] = [];
-  for (let minute = 1; minute <= 10; minute += 1) {
-    time += minuteMs;
-    const opened = await sweep();
-    expect(opened).toEqual(minute === 10 ? fleet : []);
-    steadyState.push(opened.length);
-  }
-  expect(steadyState.reduce((total, count) => total + count, 0) / steadyState.length).toBe(4.8);
-
-  const restart = sessionCounter(now);
-  await createClaimsRiskReconcileTick({ now, listEmployees: async () => claims, triggerRuntime: restart.runtime })();
-  await createOfficeReconcileTick({ ...officeDeps, triggerRuntime: restart.runtime })();
-  expect(restart.opened).toEqual(fleet);
+  expect(f.watched).toEqual(databases);
+  expect(f.reconciled).toEqual([]);
+  expect(f.delivered).toEqual([]);
+  await f.stop();
+  expect(f.closed).toEqual(databases);
 });
 
-test("pending、未来 lease、首次开岗、跨上海日期及办公室变更只唤醒对应员工", async () => {
-  let time = Date.parse(`${date}T15:55:00Z`);
-  const now = () => new Date(time);
-  const counter = sessionCounter(now);
-  const { runtime, opened, pending, leases, discovered, inserted } = counter;
-  const employeeId = "user:claims_risk_reminder";
-  const ready = { database: "ws_ready", employeeId };
-  const leased = { database: "ws_leased", employeeId };
-  const newHire = { database: "ws_new", employeeId };
-  const claims = [ready, leased];
-  const office = { database: "ws_office", employeeId: "user:ve_office" };
-  const markers: unknown[] = [];
-  pending.add(key(ready));
-  leases.set(key(leased), new Date(time + 2 * minuteMs));
-  const claimsTick = createClaimsRiskReconcileTick({ now, triggerRuntime: runtime, listEmployees: async () => claims });
-  const officeTick = createOfficeReconcileTick({
-    now, triggerRuntime: runtime, listDatabases: async () => [office.database],
-    rootSession: async () => ({
-      query: (async (sql) => sql.includes("FROM office_reconcile_wake") ? [markers] : [[{ id: office.employeeId }]]) as TriggerSession["query"],
-    }),
-    onError: (_database, cause) => { throw cause; },
-  });
-  await claimsTick();
-  await officeTick();
-  expect(opened.splice(0)).toEqual([key(ready), key(leased), key(office)]);
-  pending.clear();
-  time += minuteMs;
-  await claimsTick();
-  expect(opened.splice(0)).toEqual([key(ready)]);
-  time += minuteMs;
-  leases.clear();
-  await claimsTick();
-  expect(opened.splice(0)).toEqual([key(leased)]);
-  time += minuteMs;
-  claims.push(newHire);
-  await claimsTick();
-  expect(opened.splice(0)).toEqual([key(newHire)]);
+test("任务唤醒合并，只有到期租约进入员工窗口，隔壁工作区零查询", async () => {
+  const f = fixture();
+  await f.tick();
+  await f.tick();
+  f.queries.workspace.clear();
+  f.office.set("ws_work", [employee, "user:other"]);
+  f.watches.get("ws_work")!.wake({ employee });
+  f.watches.get("ws_work")!.wake({ employee });
+  await f.tick();
+  expect(f.reconciled.splice(0)).toEqual([{ database: "ws_work", employeeId: employee }]);
+  expect([...f.queries.workspace]).toEqual([["ws_work", 1]]);
 
-  await notifyOfficeTask(runtime, { database: office.database, assigneeId: office.employeeId, taskId: "office_task:t1" });
-  await notifyOfficeRequestResolved(runtime, { ...office, notificationId: "user_notification:n1" });
-  opened.length = 0;
-  inserted.clear();
-  discovered.set(key(office), {
-    tasks: ["office_task:t1", "office_task:t2", "office_task:t1"],
-    requests: ["user_notification:n1"],
-  });
-  time += minuteMs;
-  await officeTick();
-  expect(opened.splice(0)).toEqual([key(office)]);
-  expect(inserted.get(key(office))).toEqual([
-    "office-task:office_task:t1", "office-task:office_task:t2", "office-request:user_notification:n1",
+  const leased = { employee, status: "running", lease_expires_at: new Date("2026-09-30T15:57:00Z") };
+  f.leases.set("ws_work", [leased]);
+  f.watches.get("ws_work")!.wake({ kind: "triggers", employee });
+  await f.tick();
+  expect(f.reconciled).toEqual([]);
+  f.queries.workspace.clear();
+  await f.tick(minuteMs);
+  expect(f.queries.workspace.size).toBe(0);
+  // 到旧期限前续租，模拟通知延迟。到期限读回最新租约，不开会话。
+  leased.lease_expires_at = new Date("2026-09-30T15:58:00Z");
+  await f.tick(minuteMs);
+  expect([...f.queries.workspace]).toEqual([["ws_work", 1]]);
+  expect(f.reconciled).toEqual([]);
+  await f.tick(minuteMs);
+  expect(f.reconciled).toEqual([{ database: "ws_work", employeeId: employee }]);
+  f.leases.delete("ws_work");
+  f.watches.get("ws_work")!.wake({ kind: "triggers", employee });
+  await f.tick();
+  f.queries.workspace.clear();
+  await f.tick(12 * minuteMs);
+  expect(f.queries.workspace.size).toBe(0);
+  expect(f.reconciled).toHaveLength(1);
+  await f.stop();
+});
+
+test("债权提醒仅对启用的工作区按上海日期投递，开关变更后更新资格", async () => {
+  const f = fixture();
+  await f.tick();
+  await f.tick();
+  expect(f.delivered).toEqual([]);
+  f.risks.add("ws_work");
+  f.watches.get("ws_work")!.wake({ kind: "claims" });
+  f.queries.workspace.clear();
+  await f.tick();
+  expect(f.delivered.map((delivery) => delivery.idempotencyKey)).toEqual([
+    "daily-claims-risk:user:claims_risk_reminder:2026-09-30",
   ]);
-  time += minuteMs;
-  await officeTick();
-  expect(opened.splice(0)).toEqual([]);
-  markers.push({ id: "office_reconcile_wake:wake", employee: office.employeeId, revision: "new" });
-  await officeTick();
-  expect(opened.splice(0)).toEqual([key(office)]);
-  await officeTick();
-  expect(opened.splice(0)).toEqual([]);
-  await claimsTick();
-  expect(opened.splice(0)).toEqual(claims.map(key));
-  expect(inserted.get(key(leased))?.[0]).toEndWith(":2026-10-01");
+  expect(f.queries.workspace.has("ws_idle")).toBe(false);
+  f.queries.workspace.clear();
+  await f.tick(minuteMs);
+  expect(f.queries.workspace.size).toBe(0);
+  await f.tick(4 * minuteMs);
+  expect(f.delivered.at(-1)?.payloadRef).toBe("2026-10-01");
+  f.risks.clear();
+  f.watches.get("ws_work")!.wake({ kind: "claims" });
+  await f.tick();
+  f.queries.workspace.clear();
+  await f.tick(24 * 60 * minuteMs);
+  expect(f.delivered).toHaveLength(2);
+  expect(f.queries.workspace.size).toBe(0);
+  await f.stop();
+});
+
+test("失去订阅或更换 root 后补读；读失败只在退避后重试该工作区", async () => {
+  const f = fixture();
+  await f.tick();
+  await f.tick();
+  f.watches.get("ws_work")!.fail();
+  f.office.set("ws_work", [employee]);
+  f.failReads.add("ws_work");
+  await f.tick();
+  expect(f.errors).toEqual(["reconcile/ws_work"]);
+  f.queries.workspace.clear();
+  await f.tick();
+  expect(f.queries.workspace.size).toBe(0);
+  f.failReads.clear();
+  await f.tick(minuteMs);
+  expect(f.reconciled.splice(0)).toEqual([{ database: "ws_work", employeeId: employee }]);
+  expect(f.queries.workspace.has("ws_idle")).toBe(false);
+  expect(f.watched).toEqual(["ws_work", "ws_idle", "ws_work"]);
+
+  f.office.clear();
+  f.restartConnection();
+  f.known.delete("ws_work");
+  f.leases.set("ws_idle", [{ employee, status: "pending" }]);
+  await f.tick();
+  expect(f.closed).toHaveLength(3);
+  expect(f.watched).toEqual(["ws_work", "ws_idle", "ws_work", "ws_idle"]);
+  expect(f.reconciled).toEqual([{ database: "ws_idle", employeeId: employee }]);
+  await f.stop();
 });

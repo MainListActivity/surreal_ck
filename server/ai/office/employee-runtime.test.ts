@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import type { Surreal } from "surrealdb";
 import { createEmployeeRuntime } from "./employee-runtime";
 
@@ -179,6 +179,7 @@ function fakeSupervisedConnect(log: string[]) {
       },
       async close() {
         log.push("close");
+        for (const cb of listeners.get("disconnected") ?? []) cb();
       },
     };
     made.push({
@@ -308,34 +309,44 @@ describe("employee runtime 会话监督（VER06）", () => {
     await runtime.stop();
   });
 
-  test("reconnecting/disconnected 事件计入 stats；stats 与日志不含 secret", async () => {
+  test("一分钟内的异常断连与重连合并告警，主动关闭只计数", async () => {
     const log: string[] = [];
     const base = fakeSupervisedConnect(log);
     const clock = fakeScheduler();
     const runtime = createEmployeeRuntime({
       surrealUrl: "wss://x", namespace: "main",
       connect: base.connect,
-      renewAfterMs: 60_000,
+      renewAfterMs: 90_000,
       schedule: clock.schedule,
       cancelScheduled: clock.cancel,
     });
-    await runtime.register(target());
-    const entry = base.made[0]!;
-    entry.emit("disconnected");
-    entry.emit("reconnecting");
-    entry.emit("reconnecting");
-    const stats = runtime.sessionStats();
-    expect(stats).toMatchObject({
-      activeSessions: 1,
-      connects: 1,
-      disconnects: 1,
-      reconnects: 2,
-      renewals: 0,
-      renewalFailures: 0,
-      invalidated: 0,
-    });
-    expect(JSON.stringify(stats)).not.toContain("s3cret");
-    await runtime.stop();
+    const warnings = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const employee = target();
+      await runtime.register(employee);
+      const entry = base.made[0]!;
+      for (let n = 0; n < 50; n++) {
+        entry.emit("disconnected", "s3cret");
+        entry.emit("reconnecting", "s3cret");
+      }
+      await clock.advance(59_999);
+      expect(warnings).toHaveBeenCalledTimes(0);
+      await clock.advance(1);
+      expect(warnings).toHaveBeenCalledTimes(1);
+      expect(warnings.mock.calls[0]).toEqual([
+        "[employee-runtime] connection changes",
+        { instanceId: expect.any(String), reconnects: 50, disconnects: 50 },
+      ]);
+      await runtime.close(employee.database, employee.employeeId);
+      await clock.advance(60_000);
+      expect(warnings).toHaveBeenCalledTimes(1);
+      const stats = runtime.sessionStats();
+      expect(stats).toMatchObject({ activeSessions: 0, connects: 1, disconnects: 51, reconnects: 50 });
+      expect(JSON.stringify({ stats, warnings: warnings.mock.calls })).not.toContain("s3cret");
+    } finally {
+      await runtime.stop();
+      warnings.mockRestore();
+    }
   });
 
   test("续约 transient 失败走有界重试；最终失败计入 renewalFailures 但会话仍在", async () => {

@@ -239,10 +239,28 @@ export type ReconcileResult = {
 export type EmployeeTarget = { database: string; employeeId: string };
 
 export type ReconcileOptions = {
-  trackDue?: boolean;
-  consumeChange?: boolean;
   discover?: (session: TriggerSession) => Promise<TriggerDelivery[]>;
 };
+
+/** 控制面只读员工 ID 与最早恢复时间，窗口和业务数据仍走员工会话。 */
+export async function readEmployeeReconcileTimes(root: TriggerSession): Promise<Map<string, number>> {
+  const [rows] = await root.query<[{
+    employee: unknown;
+    status: string;
+    lease_expires_at?: unknown;
+  }[]]>(
+    `SELECT employee, status, lease_expires_at FROM employee_trigger
+      WHERE status INSIDE ["pending", "leased", "running"]
+        AND employee.kind = "virtual" AND employee.virtual_profile.status = "active";`,
+  );
+  const times = new Map<string, number>();
+  for (const row of rows) {
+    const employeeId = String(row.employee);
+    const expiry = row.status === "pending" ? 0 : Date.parse(String(row.lease_expires_at));
+    times.set(employeeId, Math.min(times.get(employeeId) ?? Infinity, Number.isNaN(expiry) ? 0 : expiry));
+  }
+  return times;
+}
 
 /**
  * 运行时健康/容量指标快照（VER06）：只有计数、时间戳与毫秒数，
@@ -321,8 +339,6 @@ export type EmployeeTriggerRuntime = {
    * waiting 不动——显式 suspend 只走 resumeTrigger）。
    */
   reconcile(input: EmployeeTarget, options?: ReconcileOptions): Promise<ReconcileResult>;
-  isReconcileDue(input: EmployeeTarget, at: Date, includeChanges?: boolean): boolean;
-  markReconcileDue(input: EmployeeTarget): void;
   /**
    * 恢复一个 waiting 触发：装载其 suspended run 并以 resumeData 走
    * Mastra resume 语义。非 waiting 触发或 snapshot 非 suspended 都拒绝。
@@ -481,8 +497,6 @@ type Lane = {
   windowStartedAt?: number;
   /** triggerId → 等待其终态的 enqueue 调用方。 */
   waiters: Map<string, LaneWaiter>;
-  nextReconcileAt?: number;
-  reconcileChanged?: boolean;
   reconciling?: boolean;
 };
 
@@ -905,31 +919,9 @@ export function createEmployeeTriggerRuntime(deps: {
         return;
       }
       if (!lane.windowPlanned) {
-        if (started && lane.session && lane.nextReconcileAt !== undefined) {
-          await refreshReconcileDue(lane, lane.session);
-        }
         await closeLaneSession(lane, windowCloseBudget);
       }
     });
-  }
-
-  async function refreshReconcileDue(lane: Lane, session: TriggerSession): Promise<void> {
-    try {
-      const [ready, leased] = await session.query<[{ id: unknown }[], { lease_expires_at: unknown }[]]>(
-        `SELECT id FROM employee_trigger WHERE employee = $employee
-           AND (status = "pending" OR (status INSIDE ["leased", "running"] AND lease_expires_at = NONE))
-           LIMIT 1;
-         SELECT lease_expires_at FROM employee_trigger WHERE employee = $employee
-           AND status INSIDE ["leased", "running"] AND lease_expires_at != NONE
-           ORDER BY lease_expires_at ASC LIMIT 1;`,
-        { employee: new StringRecordId(lane.employeeId) },
-      );
-      const lease = leased?.[0];
-      const expiry = lease ? Date.parse(String(lease.lease_expires_at)) : Infinity;
-      lane.nextReconcileAt = ready?.length || Number.isNaN(expiry) ? now().getTime() : expiry;
-    } catch {
-      lane.nextReconcileAt = now().getTime();
-    }
   }
 
   // ── 触发持久化与窗口互斥 ────────────────────────────────────────────────
@@ -1626,18 +1618,6 @@ export function createEmployeeTriggerRuntime(deps: {
       return promise;
     },
 
-    isReconcileDue({ database, employeeId }, at, includeChanges = false) {
-      const lane = lanes.get(keyOf(database, employeeId));
-      return Boolean(includeChanges && lane?.reconcileChanged) ||
-        (lane?.nextReconcileAt ?? Infinity) <= at.getTime();
-    },
-
-    markReconcileDue({ database, employeeId }) {
-      const lane = laneOf(database, employeeId);
-      lane.nextReconcileAt ??= now().getTime();
-      lane.reconcileChanged = true;
-    },
-
     async reconcile({ database, employeeId }, options) {
       const lane = laneOf(database, employeeId);
       return laneTask(lane, async (): Promise<ReconcileResult> => {
@@ -1645,7 +1625,6 @@ export function createEmployeeTriggerRuntime(deps: {
         metricsState.reconcile.runs += 1;
         metricsState.reconcile.lastRunAt = now().toISOString();
         if (!started) return summary;
-        if (options?.trackDue) lane.nextReconcileAt = now().getTime();
         lane.reconciling = true;
         let session: TriggerSession;
         try {
@@ -1654,8 +1633,6 @@ export function createEmployeeTriggerRuntime(deps: {
           lane.reconciling = false;
           return summary;
         }
-        const changed = options?.consumeChange && lane.reconcileChanged;
-        if (changed) lane.reconcileChanged = false;
         let outcomes: Map<string, EnqueueResult> | undefined;
         const recover = async () => {
           const [rows] = await session.query<[TriggerRow[]]>(
@@ -1754,9 +1731,6 @@ export function createEmployeeTriggerRuntime(deps: {
             outcomes = await inPersist(lane, () => persistDiscovered(session, lane, deliveries));
           }
           return await recover();
-        } catch (cause) {
-          if (changed) lane.reconcileChanged = true;
-          throw cause;
         } finally {
           if (outcomes) summary.deliveries = [...outcomes.values()];
           lane.reconciling = false;
