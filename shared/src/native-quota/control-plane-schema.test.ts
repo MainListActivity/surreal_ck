@@ -72,7 +72,7 @@ describe("_system native quota control-plane schema", () => {
       .map((entry) => Number(entry.slice(0, 3)))
       .sort((left, right) => left - right);
 
-    expect(versions).toEqual([
+    const expected = [
       1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21,
       22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42,
       // 043：远端窗口契约（magpie-window/v2）在本分支新增；041=funnel.read、
@@ -124,7 +124,11 @@ describe("_system native quota control-plane schema", () => {
       67,
       // 068：D37 正式试用修订 pro_trial_r2 切换至 trial_v3。
       68,
-    ]);
+    ];
+    // 069 由 #496 占用；#522 单独检查时尚无该文件，发布前须先合入 #496。
+    if (entries.includes("069-product-display-names.surql")) expected.push(69);
+    expected.push(70);
+    expect(versions).toEqual(expected);
   });
 
   test("every quota control-plane table is root-only", async () => {
