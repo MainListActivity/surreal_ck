@@ -188,7 +188,7 @@ export function syncPresentation(
   return { ...quotaMessages[language].sync[value], tone: tones[value] };
 }
 
-type ProductEntitlementStatus = {
+type ProductEntitlementStatus = Pick<CustomerProductEntitlementView, "effectiveFrom" | "effectiveUntil"> & {
   baseSource: Pick<CustomerProductEntitlementView["baseSource"], "planName" | "planNameEn">;
   content: Pick<CustomerProductEntitlementView["content"], "projectionStatus" | "collections">;
   ai: Pick<CustomerProductEntitlementView["ai"], "ledger">;
@@ -208,6 +208,11 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
       product.content.collections.map(({ label, labelEn }) => displayNameFor(language, label, labelEn)).join(copy.listSeparator),
     ].join(" · "),
     projection,
+    contentDetail: product.content.projectionStatus === "none" ? null : [
+      projection,
+      product.effectiveFrom && copy.from(product.effectiveFrom.slice(0, 10)),
+      product.effectiveUntil && copy.until(product.effectiveUntil.slice(0, 10)),
+    ].filter(Boolean).join(" · "),
     aiLedger: copy.contentAiLedger[product.ai.ledger],
     resourceStatus: [copy.contentResourceStatus[product.resource.status], sync].filter(Boolean).join(" · "),
   };

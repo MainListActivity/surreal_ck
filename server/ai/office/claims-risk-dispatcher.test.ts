@@ -109,11 +109,11 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
       async query(sql: string) {
         queried.push({ db: database, sql });
         if (database === "_system") {
-          return [[{ db_name: "ws_generic" }, { db_name: "ws_claims" }]];
+          return [[{ db_name: "ws_generic" }, { db_name: "ws_claims" }, { db_name: "ws_lapsed" }]];
         }
         if (sql.includes("FROM workbook")) {
           // ws_generic 无债权包/未启用 → 空；ws_claims 已启用。
-          return [[...(database === "ws_claims" ? [{ id: "workbook:c1" }] : [])]];
+          return [[...(database !== "ws_generic" ? [{ id: "workbook:c1" }] : [])]];
         }
         if (sql.includes("FROM user:claims_risk_reminder")) {
           return [[{ id: "user:claims_risk_reminder", subject: "claims-risk-reminder" }]];
@@ -125,7 +125,7 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
       },
     })) as unknown as typeof getRootDatabaseSession;
 
-    const targets = await listClaimsRiskEmployees(getSession);
+    const targets = await listClaimsRiskEmployees(getSession, async (database) => database === "ws_lapsed");
 
     expect(targets).toEqual([{ database: "ws_claims", employeeId: "user:claims_risk_reminder" }]);
     // 通用工作区只做了一次门控 SELECT，不触碰 user / employee_credential。
@@ -133,6 +133,7 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
     expect(genericQueries).toHaveLength(1);
     expect(genericQueries[0]).toContain("FROM workbook");
     expect(queried.some((entry) => entry.db === "ws_generic" && entry.sql.includes("employee_credential"))).toBe(false);
+    expect(queried.filter((entry) => entry.db === "ws_lapsed")).toHaveLength(1);
   });
 
   test("dispatch 为每个 workspace 投递持久化触发，幂等键含员工与日期", async () => {

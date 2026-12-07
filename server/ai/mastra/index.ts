@@ -1,6 +1,7 @@
 import { Mastra } from "@mastra/core";
 import { ConsoleLogger } from "@mastra/core/logger";
 import { SurrealMastraStore, type SurrealSessionResolver } from "./storage/surreal-store";
+import type { SurrealWorkflowsStorageOptions } from "./storage/surreal-workflows-storage";
 import { createRouterWorkflow, ROUTER_WORKFLOW_ID } from "./workflows/router-workflow";
 
 let _lastMastra: Mastra | null = null;
@@ -10,9 +11,9 @@ let _lastMastra: Mastra | null = null;
  * storage 不再持有全局 / root 连接：snapshot、对话历史、观测都按调用者 $auth 归因。
  * 解析器从 Mastra runtime context 取已 SIGNIN 到当前 workspace database 的会话（簇 D1-03 接线）。
  */
-export function initMastraForCurrentUser(getSession: SurrealSessionResolver): Mastra {
+export function initMastraForCurrentUser(getSession: SurrealSessionResolver, workflowsOptions?: SurrealWorkflowsStorageOptions): Mastra {
   const mastra = new Mastra({
-    storage: new SurrealMastraStore(getSession),
+    storage: new SurrealMastraStore(getSession, undefined, workflowsOptions),
     workflows: {
       [ROUTER_WORKFLOW_ID]: createRouterWorkflow(),
     },

@@ -45,6 +45,8 @@ describe("quota UI presentation", () => {
 
   test("translates entitlement status without changing configured plan and collection names", () => {
     const product = {
+      effectiveFrom: "2026-12-06T00:00:00.000Z",
+      effectiveUntil: "2027-01-06T00:00:00.000Z",
       baseSource: { planName: "Pro 试用" },
       content: { projectionStatus: "delivered", collections: [{ key: "fixture", label: "开放合成集" }] },
       ai: { ledger: "unavailable" },
@@ -53,12 +55,14 @@ describe("quota UI presentation", () => {
     expect(productEntitlementPresentation(product, "en")).toEqual({
       summary: "Pro 试用 · 开放合成集",
       projection: "Delivered",
+      contentDetail: "Delivered · Starts 2026-12-06 · Ends 2027-01-06",
       aiLedger: "No AI credit ledger available",
       resourceStatus: "Applied · In sync",
     });
     expect(productEntitlementPresentation(product, "zh")).toEqual({
       summary: "Pro 试用 · 开放合成集",
       projection: "已交付",
+      contentDetail: "已交付 · 生效 2026-12-06 · 到期 2027-01-06",
       aiLedger: "尚无可用 AI 额度账本",
       resourceStatus: "已生效 · 已同步",
     });
@@ -69,6 +73,7 @@ describe("quota UI presentation", () => {
     }, "en")).toMatchObject({
       summary: "No active content entitlement",
       projection: "No active content entitlement",
+      contentDetail: null,
       resourceStatus: "Not applied",
     });
     expect(productEntitlementPresentation({
@@ -79,12 +84,14 @@ describe("quota UI presentation", () => {
     }, "en")).toEqual({
       summary: "Pro 试用 · 授权投影待交付",
       projection: "Content delivery could not be confirmed",
+      contentDetail: "Content delivery could not be confirmed · Starts 2026-12-06 · Ends 2027-01-06",
       aiLedger: "AI credit ledger available",
       resourceStatus: "Syncing · Applying",
     });
     const empty = { ...product, content: { ...product.content, projectionStatus: "no_available_content" as const } };
     expect(productEntitlementPresentation(empty, "en").projection).toBe("No available content in scope");
     expect(productEntitlementPresentation(empty, "zh").projection).toBe("授权范围内暂无可用内容");
+    expect(productEntitlementPresentation(empty, "zh").contentDetail).toBe("授权范围内暂无可用内容 · 生效 2026-12-06 · 到期 2027-01-06");
   });
 
   test("quota status, dates and counts follow the selected language", () => {

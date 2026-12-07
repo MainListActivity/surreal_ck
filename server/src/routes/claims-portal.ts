@@ -32,6 +32,7 @@ export type ClaimsPortalRouteOptions = {
   workspaceScope?: Pick<ReturnType<typeof createWorkspaceScopeModule>, "hasCurrentAdminScope">;
   openCallerSession?: typeof createCallerSession;
   systemWorkbookSession?: Parameters<typeof ensureClaimsWorkbook>[2];
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
 };
 
 /** 两种上传格式都需要为文件名、类型和编码信封留出空间。 */
@@ -182,6 +183,12 @@ export function createClaimsPortalRoutes(
     return { ...creditor, record: await service.getSubmission(creditor) };
   }
 
+  async function writableCreditor(c: Context<AppBindings, "/api/claims-portal/:slug/:token">) {
+    const creditor = await authenticatedCreditor(c);
+    await options.assertWorkspaceWritable?.(creditor.workspaceDb);
+    return creditor;
+  }
+
   const verifyWrite: MiddlewareHandler<AppBindings, "/api/claims-portal/:slug/:token/*"> = async (c, next) => {
     const key = JSON.stringify([c.req.param("slug"), c.req.param("token")]);
     const blocked = await protection.challenge(c, PUBLIC_ACTION.claimsWrite, key, c.req.header("x-turnstile-token"), denied);
@@ -199,7 +206,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.post("/api/claims-portal/:slug/:token/objections", limitPortalWrite, verifyWrite, async (c) => {
-    const creditor = await authenticatedCreditor(c);
+    const creditor = await writableCreditor(c);
     const objection = await service.fileObjection(creditor, readJsonBody(await c.req.json().catch(() => null)));
     return c.json({ ok: true, objection }, 201);
   });
@@ -210,7 +217,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.put("/api/claims-portal/:slug/:token/payout-account", limitPortalWrite, verifyWrite, async (c) => {
-    const creditor = await authenticatedCreditor(c);
+    const creditor = await writableCreditor(c);
     const payoutAccount = await service.savePayoutAccount(creditor, readJsonBody(await c.req.json().catch(() => null)));
     return c.json({ ok: true, payoutAccount });
   });
@@ -237,7 +244,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.put("/api/claims-portal/:slug/:token/submission", async (c) => {
-    const { workspaceDb, rosterId, tokenId, slug } = await authenticatedCreditor(c);
+    const { workspaceDb, rosterId, tokenId, slug } = await writableCreditor(c);
     const submission = await service.saveDraft({
       workspaceDb,
       rosterId,
@@ -248,7 +255,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.post("/api/claims-portal/:slug/:token/submission/submit", verifyWrite, async (c) => {
-    const { workspaceDb, rosterId, tokenId, slug } = await authenticatedCreditor(c);
+    const { workspaceDb, rosterId, tokenId, slug } = await writableCreditor(c);
     const draft = c.req.raw.body ? await readSubmissionDraft(c) : undefined;
     const submission = await service.submit({
       workspaceDb,
@@ -261,7 +268,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.post("/api/claims-portal/:slug/:token/submission/supplement", verifyWrite, async (c) => {
-    const { workspaceDb, rosterId } = await authenticatedCreditor(c);
+    const { workspaceDb, rosterId } = await writableCreditor(c);
     const body = readJsonBody(await c.req.json().catch(() => null));
     const supplement = await service.addCreditorSupplementReply({
       workspaceDb,
@@ -274,7 +281,7 @@ export function createClaimsPortalRoutes(
   });
 
   routes.post("/api/claims-portal/:slug/:token/attachments", verifyWrite, async (c) => {
-    const { workspaceDb, rosterId } = await authenticatedCreditor(c);
+    const { workspaceDb, rosterId } = await writableCreditor(c);
 
     // 缺附件存储配置时先 fail-closed，不把 multipart/字节体读入内存再 501。
     service.assertAttachmentStorageConfigured();
@@ -343,6 +350,7 @@ export function createClaimsPortalRoutes(
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
     assertAdminScope(c.var.user, workspaceDb);
+    await options.assertWorkspaceWritable?.(workspaceDb);
     if (!await scope.hasCurrentAdminScope({ subject: c.var.user.subject, workspaceSlug: slug, dbName: workspaceDb })) {
       throw new HttpError(403, "claims-portal-scope-mismatch", "需要目标工作区的 admin 身份");
     }
@@ -359,6 +367,7 @@ export function createClaimsPortalRoutes(
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
     assertAdminScope(c.var.user, workspaceDb);
+    await options.assertWorkspaceWritable?.(workspaceDb);
     const body = readJsonBody(await c.req.json().catch(() => null));
     const rosterId = typeof body.rosterId === "string"
       ? body.rosterId
@@ -388,6 +397,7 @@ export function createClaimsPortalRoutes(
     const slug = c.req.param("slug");
     const workspaceDb = await service.resolveWorkspaceDb(slug);
     assertAdminScope(c.var.user, workspaceDb);
+    await options.assertWorkspaceWritable?.(workspaceDb);
     const body = readJsonBody(await c.req.json().catch(() => null));
     const origin = portalLinkOrigin(c.req.header("origin"), c.req.url);
     const issued = await service.mintTokenBatch({
@@ -404,6 +414,7 @@ export function createClaimsPortalRoutes(
   routes.delete("/api/workspaces/:slug/claims-portal/tokens/:tokenId", requireUser(), async (c) => {
     const workspaceDb = await service.resolveWorkspaceDb(c.req.param("slug"));
     assertAdminScope(c.var.user, workspaceDb);
+    await options.assertWorkspaceWritable?.(workspaceDb);
     await service.revokeToken({ workspaceDb, tokenId: c.req.param("tokenId"), actor: c.var.user.subject });
     return c.json({ ok: true });
   });

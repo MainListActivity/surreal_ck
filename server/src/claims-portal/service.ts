@@ -71,6 +71,7 @@ export type ClaimsQueryable = {
 type PortalWorkspace = { dbName: string; name?: string };
 
 export type ClaimsPortalDeps = {
+  isWorkspaceReadOnly?: (database: string) => Promise<boolean>;
   getSession?: (workspaceDb: string) => Promise<ClaimsQueryable>;
   resolveWorkspace?: (slug: string) => Promise<PortalWorkspace | null>;
   getPepper?: () => string | null;
@@ -411,6 +412,7 @@ async function precheckTokenQuota(db: ClaimsQueryable, workspaceDb: string, requ
 }
 
 export class ClaimsPortalService {
+  private readonly isWorkspaceReadOnly: (database: string) => Promise<boolean>;
   private readonly getSession: (workspaceDb: string) => Promise<ClaimsQueryable>;
   private readonly resolveWorkspace: (slug: string) => Promise<PortalWorkspace | null>;
   private readonly getPepper: () => string | null;
@@ -422,6 +424,7 @@ export class ClaimsPortalService {
   private readonly now: () => number;
 
   constructor(deps: ClaimsPortalDeps = {}) {
+    this.isWorkspaceReadOnly = deps.isWorkspaceReadOnly ?? (async () => false);
     this.getSession = deps.getSession ?? ((db) => getRootDatabaseSession(db) as Promise<ClaimsQueryable>);
     this.resolveWorkspace = deps.resolveWorkspace ?? resolveWorkspaceBySlug;
     this.getPepper = deps.getPepper ?? (() => getClaimsPortalPepper());
@@ -667,15 +670,29 @@ export class ClaimsPortalService {
     );
 
     const nameOk = typeof roster?.name === "string" && roster.name.trim() === input.name.trim();
-    const codeOk =
-      typeof roster?.identity_code === "string"
-      && roster.identity_code.trim() === input.identityCode.trim();
+    const identityCode = roster?.identity_code;
 
-    if (!nameOk || !codeOk) {
+    if (!nameOk || typeof identityCode !== "string" || identityCode.trim() !== input.identityCode.trim()) {
       await this.recordFailedAttempt(db, token, now);
       throw new HttpError(401, "claims-open-failed", OPEN_FAILURE_MESSAGE);
     }
 
+    if (!await this.isWorkspaceReadOnly(input.workspaceDb)) {
+      await this.initializeOpenSession(db, tokenId, rosterId, identityCode, now);
+    }
+
+    const exp = now + SESSION_TTL_MS;
+    const sessionToken = encodePortalSession({
+      slug: input.slug,
+      tokenId,
+      rosterId,
+      exp,
+      pepper,
+    });
+    return { sessionToken, rosterId, tokenId, exp };
+  }
+
+  private async initializeOpenSession(db: ClaimsQueryable, tokenId: string, rosterId: string, identityCode: string, now: number) {
     await db.query(
       `UPDATE $id SET opened_at = IF opened_at = NONE THEN type::datetime($now) ELSE opened_at END,
         last_attempt_at = type::datetime($now),
@@ -712,20 +729,10 @@ export class ClaimsPortalService {
         }; /* redact */`,
         {
           roster: new StringRecordId(rosterId),
-          identityCode: typeof roster?.identity_code === "string" ? roster.identity_code : input.identityCode,
+          identityCode,
         },
       );
     }
-
-    const exp = now + SESSION_TTL_MS;
-    const sessionToken = encodePortalSession({
-      slug: input.slug,
-      tokenId,
-      rosterId,
-      exp,
-      pepper,
-    });
-    return { sessionToken, rosterId, tokenId, exp };
   }
 
   /** 供限速单测直接推进失败计数。 */

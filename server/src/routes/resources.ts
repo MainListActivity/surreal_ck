@@ -20,6 +20,7 @@ export type ResourceRoutesDeps = {
   createCallerSession: CallerSessionFactory;
   /** 服务端持 key 的 embedding 生成器；未配置时有 profile 的 workspace 保存会以 error 事件失败。 */
   embeddingProvider?: EmbeddingProvider;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 };
 
@@ -27,6 +28,11 @@ export function createResourceRoutes(deps: ResourceRoutesDeps) {
   const requireUser = deps.requireUser ?? requireOidc;
 
   return new Hono<AppBindings>().post("/api/resources/research/save", requireUser(), async (c) => {
+    const database = c.var.user.raw.db;
+    const checkWritable = typeof database === "string" && deps.assertWorkspaceWritable
+      ? () => deps.assertWorkspaceWritable!(database)
+      : undefined;
+    await checkWritable?.();
     const body = await c.req.json().catch(() => null);
 
     let session;
@@ -41,7 +47,7 @@ export function createResourceRoutes(deps: ResourceRoutesDeps) {
     return streamSSE(c, async (stream) => {
       try {
         for await (const event of runResearchSave(
-          { session, embeddingProvider: deps.embeddingProvider },
+          { session, embeddingProvider: deps.embeddingProvider, checkWritable },
           body,
         )) {
           await stream.writeSSE({ event: event.kind, data: JSON.stringify(event) });

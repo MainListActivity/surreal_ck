@@ -182,8 +182,8 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
       runtimes.push(roster);
       const claims = await openImportBatchFixtureTable(reviewer, workbook.id, claimSheet.id);
       runtimes.push(claims);
-      const adminActor = String((await admin.queryRaw("RETURN fn::current_user()"))[0]);
-      const reviewerActor = String((await reviewer.queryRaw("RETURN fn::current_user()"))[0]);
+      const adminActor = String((await admin.query("RETURN [fn::current_user()]"))[0]);
+      const reviewerActor = String((await reviewer.query("RETURN [fn::current_user()]"))[0]);
       expect(adminActor).toMatch(/^user:/u);
       expect(reviewerActor).toMatch(/^user:/u);
       expect(adminActor).not.toBe(reviewerActor);

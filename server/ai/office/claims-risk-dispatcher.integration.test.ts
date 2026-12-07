@@ -85,6 +85,7 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
 
     const targets = await listClaimsRiskEmployees(
       connect as unknown as typeof getRootDatabaseSession,
+      async () => false,
     );
 
     expect(targets).toEqual([{
@@ -114,6 +115,7 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
     // 幂等：第二次枚举复用既有员工与凭证，不新增行。
     const second = await listClaimsRiskEmployees(
       connect as unknown as typeof getRootDatabaseSession,
+      async () => false,
     );
     expect(second).toEqual(targets);
     const [userCount] = await enabled.query<[{ count: number }[]]>(
@@ -129,7 +131,7 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
     const reconciled: string[] = [];
     const tick = createClaimsRiskReconcileTick({
       now: () => new Date(at),
-      listEmployees: () => listClaimsRiskEmployees(connect as unknown as typeof getRootDatabaseSession),
+      listEmployees: () => listClaimsRiskEmployees(connect as unknown as typeof getRootDatabaseSession, async () => false),
       triggerRuntime: {
         isReconcileDue: () => false,
         async reconcile(target) {

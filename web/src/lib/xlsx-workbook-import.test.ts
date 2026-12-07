@@ -67,7 +67,7 @@ describe("OIP-13 workbooksStore.importXlsxWorkbook", () => {
     expect(queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql))!.sql).toMatch(/^BEGIN TRANSACTION;/u);
     expect(queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql))!.sql.match(/DEFINE TABLE IF NOT EXISTS ent_/gu)).toHaveLength(2);
     // Excel 建表与空白/模板建表走同一 DDL 构造器，同样带成员 DML 权限。
-    expect(queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql))!.sql.match(/PERMISSIONS FOR select, create, update, delete WHERE fn::current_user\(\) != NONE/gu)).toHaveLength(2);
+    expect(queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql))!.sql.match(/FOR create, update, delete WHERE fn::workspace_writes_allowed\(\) AND fn::current_user\(\) != NONE/gu)).toHaveLength(2);
     expect(queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql))!.sql).toMatch(/COMMIT TRANSACTION;$/u);
     const samples = queries.find((query) => /BEGIN TRANSACTION/i.test(query.sql))!.bindings?.sampleRecords as Array<{ content: Record<string, unknown> }>;
     expect(samples.map((sample) => sample.content)).toEqual([

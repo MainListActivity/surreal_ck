@@ -27,6 +27,7 @@ export function createObserverPortalRoutes(options: {
   requireUser?: () => MiddlewareHandler<AppBindings>;
   openCaller?: (token: string) => Promise<Pick<Surreal, "query" | "close">>;
   source?: typeof publicClientIp;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
 }) {
   const routes = new Hono<AppBindings>();
   const authenticate = (options.requireUser ?? requireOidc)();
@@ -82,6 +83,7 @@ export function createObserverPortalRoutes(options: {
       !await options.workspaceScope.hasCurrentAdminScope({ subject: user.subject, workspaceSlug: slug, dbName: db })) {
       throw new HttpError(403, "observer-admin-required", "需要本案的工作区管理员权限");
     }
+    await options.assertWorkspaceWritable?.(db);
     const session = await openCaller(user.rawToken);
     try {
       return await run(session);

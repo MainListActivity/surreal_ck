@@ -17,7 +17,8 @@ export const ENTITY_TABLE_MEMBER_PERMISSION_WHERE =
 
 /** 新建实体表 DEFINE TABLE 尾部携带的 PERMISSIONS 子句。 */
 export const ENTITY_TABLE_MEMBER_PERMISSIONS =
-  `PERMISSIONS FOR select, create, update, delete WHERE ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}`;
+  `PERMISSIONS FOR select WHERE ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}
+  FOR create, update, delete WHERE fn::workspace_writes_allowed() AND ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE}`;
 
 /**
  * 既有实体表的权限回填语句（root / 控制面维护会话执行）。ALTER TABLE 只改
@@ -27,5 +28,5 @@ export function buildEntityTableMemberPermissionsAlter(tableName: string): strin
   if (!isSafeSheetTableName(tableName)) {
     throw new Error(`invalid entity table name: ${tableName}`);
   }
-  return `ALTER TABLE ${tableName} ${ENTITY_TABLE_MEMBER_PERMISSIONS};`;
+  return `ALTER TABLE ${tableName} PERMISSIONS FOR select, create, update, delete WHERE ${ENTITY_TABLE_MEMBER_PERMISSION_WHERE};`;
 }

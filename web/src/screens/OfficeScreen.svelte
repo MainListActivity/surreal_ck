@@ -26,7 +26,8 @@
     type OfficeSnapshot,
   } from "../lib/office-runtime";
   import { createOfficeLifecycleClient } from "../lib/office-lifecycle";
-  import { isWorkspaceAdmin } from "../lib/permissions.svelte";
+  import { canWriteSharedStructure } from "../lib/permissions.svelte";
+  import { isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
   import type { OfficeEmployee } from "../lib/office-data";
 
   // 办公室页面（VO04）：花名册 + 活动流 + 任务/报告钻取 + 现有通知收件箱。
@@ -41,7 +42,7 @@
   let busyKey = $state<string | null>(null);
   let runtime: OfficeDataRuntime | null = null;
 
-  const isAdmin = $derived(isWorkspaceAdmin());
+  const isAdmin = $derived(canWriteSharedStructure());
   const selected = $derived(
     snap?.activity.find((item) => item.id === selectedId) ?? null,
   );
@@ -345,7 +346,7 @@
                           <button
                             type="button"
                             class="secondary-btn"
-                            disabled={busyKey !== null}
+                            disabled={busyKey !== null || isWorkspaceWriteLocked()}
                             onclick={() => void resolveSelectedNotification(notification.id)}
                           ><Check size={12} />{copy.markResolved}</button>
                         {/if}

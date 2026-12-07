@@ -41,6 +41,7 @@ export interface HomeCopy {
     readonly cursorOne: readonly [string, string];
     readonly cursorTwo: readonly [string, string];
   };
+  readonly stageCaption: { readonly productView: string; readonly scrollExplore: string };
   readonly premise: { readonly eyebrow: string; readonly titleLines: readonly [string, string]; readonly paragraphs: readonly [string, string] };
   readonly capabilities: {
     readonly eyebrow: string;
@@ -106,6 +107,7 @@ export interface HomeCopy {
     readonly points: readonly [string, string, string];
     readonly visualLabel: string;
     readonly core: string;
+    readonly databaseLabel: string;
     readonly roles: readonly [
       { readonly mark: string; readonly title: string; readonly sub: string },
       { readonly mark: string; readonly title: string; readonly sub: string },
@@ -169,7 +171,7 @@ const zh = {
   },
   signal: {
     label: "实时工作状态示意",
-    live: "LIVE WORKSPACE",
+    live: "实时工作区",
     syncing: "同步中",
     metric: "本周业务推进率",
     delta: "↑ 12.4%",
@@ -177,6 +179,10 @@ const zh = {
     updated: "刚刚更新",
     cursorOne: ["林", "正在编辑"],
     cursorTwo: ["AI", "已生成视图"],
+  },
+  stageCaption: {
+    productView: "01 / 产品界面",
+    scrollExplore: "向下滚动探索",
   },
   premise: {
     eyebrow: "一个事实源，多种工作方式",
@@ -273,6 +279,7 @@ const zh = {
     points: ["工作区数据库天然隔离", "角色与数据权限统一约束", "所有操作保留真实身份归因"],
     visualLabel: "权限结构示意",
     core: "独立数据边界",
+    databaseLabel: "工作区数据库",
     roles: [
       { mark: "管", title: "管理员", sub: "结构 + 数据" },
       { mark: "员", title: "团队成员", sub: "按权限协作" },
@@ -329,7 +336,7 @@ const en = {
     primary: { label: "Request early access", href: "/early-access/" },
     secondary: "Explore capabilities",
     notesLabel: "Highlights",
-    notes: ["Real database underneath", "Live collaboration", "Context-aware AI"],
+    notes: ["A real database underneath", "Live collaboration", "Context-aware AI"],
     notice: "Early access: the web app has an English setting. Some workflows and content still appear in Chinese.",
   },
   signal: {
@@ -342,6 +349,10 @@ const en = {
     updated: "Illustrative results",
     cursorOne: ["A", "Editing"],
     cursorTwo: ["AI", "Suggestion ready"],
+  },
+  stageCaption: {
+    productView: "01 / PRODUCT VIEW",
+    scrollExplore: "SCROLL TO EXPLORE",
   },
   premise: {
     eyebrow: "One source of truth, many ways to work",
@@ -358,7 +369,7 @@ const en = {
     cards: [
       { icon: "database", eyebrow: "Structured data", title: "Spreadsheet feel, database strength", description: "Work in tables with typed fields and links to related records. Workspace roles govern who can change the structure." },
       { icon: "layout", eyebrow: "Flexible views", title: "One dataset, many ways to work", description: "Switch between grid, kanban, gallery and form so every role can get going quickly." },
-      { icon: "sparkles", eyebrow: "AI in the work", title: "AI that works on your records", description: "Ask the assistant to look up and summarize workbook records you can access. Review the results before using them." },
+      { icon: "sparkles", eyebrow: "AI in your workflow", title: "AI that works on your records", description: "Ask the assistant to look up and summarize workbook records you can access. Review the results before using them." },
     ],
   },
   showcase: {
@@ -380,7 +391,7 @@ const en = {
     },
     ai: {
       label: "Jiji AI",
-      titleLines: ["Ask in plain words.", "Review the answer in context."],
+      titleLines: ["Ask in plain language.", "Review the answer in context."],
       body: "Ask questions about workbook records and draft summaries or next steps. In enabled workspaces, preview suggested edits and dashboard drafts before confirming.",
       prompt: "“Summarize overdue orders by owner and draft this week's follow-up plan.”",
       working: "Analyzing 126 records",
@@ -433,10 +444,11 @@ const en = {
   security: {
     eyebrow: "Security",
     titleLines: ["Permissions aren't a switch on a page —", "they're a boundary in the data itself."],
-    body: "Each workspace has its own database boundary. Member permissions, live queries and data changes are enforced by the database, and only admins can change structure.",
+    body: "Each workspace has its own database boundary. Member permissions, live queries and data changes are enforced by the database, and only admins can change the structure.",
     points: ["Each workspace has its own database", "Table access follows workspace permissions", "AI suggestions respect the current user's data access"],
     visualLabel: "Permission model preview",
     core: "Isolated data boundary",
+    databaseLabel: "Workspace DB",
     roles: [
       { mark: "A", title: "Admin", sub: "Structure + data" },
       { mark: "M", title: "Member", sub: "Works within permissions" },
@@ -458,7 +470,7 @@ const en = {
   },
   final: {
     kicker: "Start from a table you already know",
-    titleLines: ["Let your team's data", "grow its own answers."],
+    titleLines: ["Let your team's data", "reveal the answers."],
     cta: { label: "Request early access", href: "/early-access/" },
   },
   footer: {

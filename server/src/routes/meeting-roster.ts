@@ -67,6 +67,7 @@ const moderationBody = z.discriminatedUnion("action", [
 ]);
 
 type Options = {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   workspaceScope: Pick<WorkspaceScopeModule, "hasCurrentAdminScope">;
   openCallerSession?: typeof createCallerSession;
   protection?: typeof publicProtection;
@@ -196,6 +197,9 @@ export function createMeetingRosterRoutes(options: Options) {
       throw adminRequired();
     }
     service.assertEnabled();
+    if (c.req.method !== "GET" && !c.req.path.endsWith("/stream-token") && !c.req.path.endsWith("/grant")) {
+      await options.assertWorkspaceWritable?.(db);
+    }
     dbs.set(c.req.raw, db);
     await next();
   };

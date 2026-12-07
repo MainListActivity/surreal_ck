@@ -1,5 +1,6 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
+import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
 
 const MAX_DELAY = 60_000;
 const LIVE_SPACING = 100;
@@ -125,6 +126,7 @@ export function createWorkspaceConnection(
 
   async function dial() {
     const conn = factory();
+    inheritWorkspaceWriteState(conn, workspaceConnection);
     const attempt: Transport = { conn, off: conn.subscribe("disconnected", () => loseConnection(attempt)) };
     dialing = attempt;
     let authenticating = false;
@@ -262,7 +264,7 @@ export function createWorkspaceConnection(
     }
   }
 
-  const conn: SurrealConn = {
+  const workspaceConnection: SurrealConn = {
     get status() { return status; },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
@@ -289,11 +291,27 @@ export function createWorkspaceConnection(
       return () => { group.delete(listener); };
     },
     query: async (sql, bindings) => transport().query(sql, bindings),
-    queryRaw: async (sql) => transport().queryRaw(sql),
-    transaction: async (run) => transport().transaction(run),
-    updateRecord: async (id, patch) => transport().updateRecord(id, patch),
-    createRecord: async (table, data) => transport().createRecord(table, data),
-    deleteRecord: async (id) => transport().deleteRecord(id),
+    queryRaw: async (sql) => {
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      return transport().queryRaw(sql);
+    },
+    transaction: async (run) => {
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      return transport().transaction(run);
+    },
+    readTransaction: async (run) => transport().readTransaction(run),
+    updateRecord: async (id, patch) => {
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      return transport().updateRecord(id, patch);
+    },
+    createRecord: async (table, data) => {
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      return transport().createRecord(table, data);
+    },
+    deleteRecord: async (id) => {
+      assertWorkspaceConnectionWritable(workspaceConnection);
+      return transport().deleteRecord(id);
+    },
     liveTable(table, receive, options = {}) {
       if (closed || terminal || options.signal?.aborted) return Promise.reject(cancelled());
       return new Promise((resolve, reject) => {
@@ -314,8 +332,9 @@ export function createWorkspaceConnection(
       });
     },
   };
+  setWorkspaceWriteLocked(workspaceConnection, true);
   return {
-    conn,
+    conn: workspaceConnection,
     async open() {
       env.page?.addEventListener("visibilitychange", visibilityChanged);
       if (visible()) void dial();

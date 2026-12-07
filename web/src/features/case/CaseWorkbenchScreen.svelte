@@ -185,7 +185,7 @@
   });
 
   function readDossier() {
-    return getSurreal().transaction((tx) => buildCaseDossier(tx));
+    return getSurreal().readTransaction((tx) => buildCaseDossier(tx));
   }
 
   $effect(() => {

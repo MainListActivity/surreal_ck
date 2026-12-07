@@ -99,17 +99,21 @@
       <label>发布止日<input type="date" bind:value={filters.publishedUntil} /></label>
       <label>法域<input bind:value={filters.jurisdiction} placeholder="已收录法域" /></label>
       <label>生效日期<input type="date" bind:value={filters.effectiveOn} /></label>
-      <button type="submit" disabled={busy}>检索</button>
+      <button type="submit" disabled={busy}>{busy ? "检索中…" : "检索"}</button>
     </form>
     {#if error}
       <p role="alert">检索失败或会话已到期；结果可能不完整。请重新建立授权会话。</p>
       <button type="button" onclick={() => void openSearch()}>重新验证</button>
-    {:else if !busy && results.length === 0 && semanticHits.length === 0}
+    {:else if busy}
+      <p role="status">正在检索授权内容…</p>
+    {:else if results.length === 0 && semanticHits.length === 0}
       <p role="status">没有符合条件的授权内容。</p>
       {#if retrievalNotice}<p role="status">{retrievalNotice}</p>{/if}
     {:else}
       <p role="status">授权范围内共 {total} 条结果。</p>
       {#if retrievalNotice}<p role="status">{retrievalNotice}</p>{/if}
+    {/if}
+    {#if !error && (semanticHits.length > 0 || results.length > 0)}
       <ul class="results">
         {#each semanticHits as hit (hit.versionId)}
           <li>

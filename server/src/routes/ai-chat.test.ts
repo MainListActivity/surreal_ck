@@ -139,6 +139,7 @@ function makeApp(opts: {
   registry?: ReturnType<typeof createRunRegistry>;
   deliveries?: ChatDeliveryStore;
   allowance?: Parameters<typeof createAiChatRoutes>[0]["allowance"];
+  assertWorkspaceWritable?: Parameters<typeof createAiChatRoutes>[0]["assertWorkspaceWritable"];
   /** LCA14：默认放行；注入 disabled/抛错替身覆盖开关拒绝与 fail closed 路径。 */
   rolloutGates?: import("../rollout/gate-check").RolloutGateChecker;
   /** 传 undefined 时用真实 requireOidc（用于鉴权失败用例）。 */
@@ -154,6 +155,7 @@ function makeApp(opts: {
       registry: opts.registry ?? createRunRegistry(),
       deliveries: opts.deliveries,
       allowance: opts.allowance,
+      assertWorkspaceWritable: opts.assertWorkspaceWritable,
       rolloutGates: opts.rolloutGates ?? (async () => "enabled"),
       requireUser: opts.requireUser === "real" ? undefined : (opts.requireUser ?? (() => useUser())),
     }),
@@ -617,6 +619,41 @@ describe("POST /api/chat", () => {
       expect(retry.status).toBe(200);
       expect(fs.fence.status).toBe("resumed");
     });
+
+    test.each([false, true])("管理员续跑终态独立结算，仅在可写时释放恢复窗口（失效=%s）", async (lapse) => {
+      let lapsed = false;
+      let terminal: Parameters<AiChatService["resumeChat"]>[0]["onTerminal"];
+      const finishCalls: Parameters<AiAllowanceGate["finishByRun"]>[0][] = [];
+      const queries: string[] = [];
+      const base = makeFenceSession().session;
+      const session = {
+        query(sql: string, params?: Record<string, unknown>) {
+          queries.push(sql);
+          return base.query(sql, params);
+        },
+      } as unknown as Surreal;
+      const app = makeApp({
+        sessionFactory: async () => session,
+        service: stubService({ async resumeChat(input) { terminal = input.onTerminal; } }),
+        assertWorkspaceWritable: async () => {
+          if (lapsed) throw new Error("workspace-read-only");
+        },
+        allowance: {
+          reserve: async () => ({ metered: true }),
+          finishByRun: async (input) => { finishCalls.push(input); },
+        },
+      });
+      const response = await post(app, "/api/chat/runs/run-1/resume", {
+        runId: "run-1", decision: { kind: "write-rejected" }, suspendKey: "execute-one#0",
+      });
+      expect(response.status).toBe(200);
+      expect(queries.some(sql => sql.includes("SET resume_fence"))).toBe(true);
+      expect(terminal).toBeDefined();
+      lapsed = lapse;
+      await terminal?.("failed");
+      expect(finishCalls).toEqual([{ db: "ws_demo", runId: "run-1", outcome: "failure" }]);
+      expect(queries.some(sql => sql.includes("UNSET resume_fence"))).toBe(!lapse);
+    });
   });
 });
 
@@ -850,11 +887,12 @@ describe("PG-1：终态诊断快照持久化（有界 best-effort）", () => {
 
   // 验收退回回归：onTerminal 首步 find 抛错不得跳过后续终态链——
   // status 落库、额度释放、诊断写各尽力而为且失败可见（不静默整链吞掉）。
-  test("onTerminal 单步失败不拖垮终态链：find 抛错后 status/额度/诊断写照常执行", async () => {
+  test.each([false, true])("onTerminal 查询失败时仍结算，只在工作区可写时保存终态和诊断（失效=%s）", async (lapse) => {
     const deliveries = new ChatDeliveryStore("a".repeat(64));
     const diag = createRunDiagnostics();
     const finishCalls: Array<{ db: string; runId: string; outcome: string }> = [];
     const queries: string[] = [];
+    let lapsed = false;
     const session = attachRunDiagnostics({
       close: async () => {},
       query: async (sql: string, params?: Record<string, unknown>) => {
@@ -871,6 +909,9 @@ describe("PG-1：终态诊断快照持久化（有界 best-effort）", () => {
 
     const service = stubService({
       async startChat(input) {
+        await input.assertWritable?.();
+        lapsed = lapse;
+        if (lapsed) await expect(input.assertWritable?.()).rejects.toThrow("workspace-read-only");
         await input.onTerminal?.("failed");
       },
     });
@@ -878,6 +919,10 @@ describe("PG-1：终态诊断快照持久化（有界 best-effort）", () => {
       service,
       deliveries,
       sessionFactory: async () => session,
+      assertWorkspaceWritable: async (db) => {
+        expect(db).toBe("ws_demo");
+        if (lapsed) throw new Error("workspace-read-only");
+      },
       allowance: {
         reserve: async () => ({ metered: true }),
         finishByRun: async (input) => { finishCalls.push(input); },
@@ -893,8 +938,8 @@ describe("PG-1：终态诊断快照持久化（有界 best-effort）", () => {
     const { runId } = (await res.json()) as { runId: string };
 
     // find 已抛错，但后续链没有断：
-    expect(queries.some((sql) => sql.includes("SET status"))).toBe(true);      // delivery 终态落库
+    expect(queries.some((sql) => sql.includes("SET status"))).toBe(!lapse);    // delivery 终态落库
     expect(finishCalls).toEqual([{ db: "ws_demo", runId, outcome: "failure" }]); // 额度释放
-    expect(queries.some((sql) => sql.includes("run_diagnostic"))).toBe(true);   // 诊断快照写
+    expect(queries.some((sql) => sql.includes("run_diagnostic"))).toBe(!lapse); // 诊断快照写
   });
 });
