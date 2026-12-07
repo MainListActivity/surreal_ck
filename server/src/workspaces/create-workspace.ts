@@ -15,7 +15,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import { env } from "../env";
 import { withRootDatabaseSessions } from "../db/root-connection";
 import { toSurrealNone, toIsoDateTimeString } from "../db/surreal-values";
-import { materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
+import { isRuntimeWorkspaceMigration, materializeWorkspaceMigrationSql } from "../db/workspace-migration-execution";
 import { AtomicConflictTimeout, isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import {
   SurrealNativeQuotaClient,
@@ -111,6 +111,30 @@ export type CreateWorkspaceCreatorOptions = {
 const SYSTEM_DATABASE = "_system";
 const MAX_DB_NAME_ATTEMPTS = 5;
 const PROVISIONING_QUERY_TIMEOUT_MS = 30_000;
+// 仅批处理已验证可共用事务的内置迁移；新增迁移先沿用独立执行路径。
+const LAST_BATCHABLE_TEMPLATE_VERSION = 91;
+// 保留 001 的检查点先于 002：原有流程会先隐式创建 schema_version 表。
+const FIRST_BATCHABLE_TEMPLATE_VERSION = 2;
+// 084 删除 081 创建的索引，必须在索引定义已提交后单独执行。
+const REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION = 84;
+const MAX_TEMPLATE_BATCH_MIGRATIONS = 10;
+const MAX_TEMPLATE_BATCH_DDL_STATEMENTS = 200;
+const READ_TEMPLATE_CHECKPOINT = "SELECT version, applied_at FROM schema_version:current;";
+const WRITE_TEMPLATE_CHECKPOINT =
+  "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };";
+const REQUIRE_TEMPLATE_CHECKPOINT = `
+  IF (SELECT VALUE applied_at FROM ONLY schema_version:current WHERE version = $previousVersion) != $previousAppliedAt {
+    THROW "workspace template checkpoint changed";
+  };`;
+const FENCE_TEMPLATE_BATCH = `
+  UPDATE schema_version:current SET applied_at = time::now()
+  WHERE version = $previousVersion AND applied_at = $previousAppliedAt RETURN AFTER;`;
+
+function countTemplateDdl(sql: string): number {
+  // 内置模板的 DDL 关键字独占其语句首行；嵌套定义也计入预算。
+  return [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length;
+}
+
 export async function runProvisioningTransaction(
   db: CreateWorkspaceClient,
   sql: string,
@@ -861,6 +885,7 @@ export function createWorkspaceCreator(
             input,
             dbName,
             loadScripts,
+            useTemplateBatches: options.loadTemplateScripts === undefined,
             loadPackScripts,
             idpTokenScopeAdapter,
             nativeQuotaClient: options.nativeQuotaClient,
@@ -889,6 +914,7 @@ type TryCreateWorkspaceInput = {
   input: CreateWorkspaceInput;
   dbName: string;
   loadScripts: () => Promise<WorkspaceTemplateScript[]>;
+  useTemplateBatches: boolean;
   loadPackScripts: () => Promise<TemplatePackScript[]>;
   idpTokenScopeAdapter: IdpTokenScopeAdapter;
   nativeQuotaClient?: NativeQuotaClient;
@@ -908,6 +934,7 @@ async function tryCreateWorkspace({
   input,
   dbName,
   loadScripts,
+  useTemplateBatches,
   loadPackScripts,
   idpTokenScopeAdapter,
   nativeQuotaClient,
@@ -987,19 +1014,86 @@ async function tryCreateWorkspace({
     });
 
     if (trial && sagaResult.resumed) {
-      const checkpoint = firstRow(await workspaceDb.query("SELECT version FROM schema_version:current;"));
+      const checkpoint = firstRow(await workspaceDb.query(READ_TEMPLATE_CHECKPOINT));
       if (typeof checkpoint?.version === "number") templateVersion = checkpoint.version;
     }
 
-    for (const script of selection.eligible.filter(script => script.version > templateVersion)) {
+    const applySingleMigration = async (script: WorkspaceTemplateScript) => {
       templateVersion = script.version;
       const sql = await materializeWorkspaceMigrationSql(workspaceDb, script);
-      // 模板不是原子事务：超时后恢复须读取版本，不能重放整个批次。
+      // 单个迁移可能不是原子事务，不重试整段 SQL。
       await retryAtomicConflict(() => workspaceDb.query(sql), undefined, 1, PROVISIONING_QUERY_TIMEOUT_MS);
-      await runProvisioningTransaction(workspaceDb,
-        "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
-        { version: script.version },
-      );
+      await runProvisioningTransaction(workspaceDb, WRITE_TEMPLATE_CHECKPOINT, { version: script.version });
+    };
+
+    const pending = selection.eligible.filter(script => script.version > templateVersion);
+    const canBatch = (script: WorkspaceTemplateScript) => trial !== undefined && useTemplateBatches
+      && script.version >= FIRST_BATCHABLE_TEMPLATE_VERSION
+      && script.version <= LAST_BATCHABLE_TEMPLATE_VERSION
+      && script.version !== REMOVE_DISTRIBUTION_INDEX_MIGRATION_VERSION
+      && !isRuntimeWorkspaceMigration(script.version);
+    for (let i = 0; i < pending.length;) {
+      const script = pending[i++]!;
+      if (script.version <= templateVersion) continue;
+      let ddlStatements = canBatch(script) ? countTemplateDdl(script.sql) : undefined;
+      if (ddlStatements === undefined || ddlStatements > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) {
+        await applySingleMigration(script);
+        continue;
+      }
+      const batch = [script];
+      while (i < pending.length && batch.length < MAX_TEMPLATE_BATCH_MIGRATIONS && canBatch(pending[i]!)) {
+        const next = pending[i]!;
+        const nextDdl = countTemplateDdl(next.sql);
+        if (ddlStatements + nextDdl > MAX_TEMPLATE_BATCH_DDL_STATEMENTS) break;
+        batch.push(next);
+        ddlStatements += nextDdl;
+        i++;
+      }
+
+      const version = batch[batch.length - 1]!.version;
+      const readCheckpoint = async () =>
+        firstRow(await runProvisioningTransaction(workspaceDb, READ_TEMPLATE_CHECKPOINT));
+      const previous = await readCheckpoint();
+      if (previous?.version !== templateVersion || !(previous.applied_at instanceof DateTime)) {
+        throw new Error("workspace template batch checkpoint unavailable");
+      }
+      const guard = { previousVersion: templateVersion, previousAppliedAt: previous.applied_at };
+      const startedAt = performance.now();
+      const batchLog = () => ({
+        claim: trial?.claimId, dbName: provisionedDbName,
+        fromVersion: script.version, toVersion: version, migrations: batch.length, ddlStatements,
+        elapsedMs: Math.round(performance.now() - startedAt),
+      });
+      let recovered = false;
+      try {
+        await runProvisioningTransaction(workspaceDb,
+          ["BEGIN TRANSACTION;", REQUIRE_TEMPLATE_CHECKPOINT, ...batch.map(({ sql }) => sql),
+            WRITE_TEMPLATE_CHECKPOINT, "COMMIT TRANSACTION;"].join("\n"),
+          { ...guard, version },
+        );
+      } catch (cause) {
+        let checkpoint = await readCheckpoint();
+        if (checkpoint?.version === guard.previousVersion) {
+          // 客户端超时不会取消服务端事务。先更新同一检查点，阻止未结束或迟到的事务提交。
+          const fenced = firstRow(await runProvisioningTransaction(workspaceDb, FENCE_TEMPLATE_BATCH, guard));
+          if (fenced?.version === guard.previousVersion &&
+            fenced.applied_at instanceof DateTime && !fenced.applied_at.equals(guard.previousAppliedAt)) {
+            const batchElapsedMs = batchLog().elapsedMs;
+            try {
+              for (const migration of batch) await applySingleMigration(migration);
+            } finally {
+              console.warn("[pro-trial] template batch fallback", { ...batchLog(), batchElapsedMs });
+            }
+            continue;
+          }
+          checkpoint = await readCheckpoint();
+        }
+        if (typeof checkpoint?.version !== "number" || checkpoint.version < version) throw cause;
+        templateVersion = checkpoint.version;
+        recovered = true;
+      }
+      if (!recovered) templateVersion = version;
+      console.info("[pro-trial] template batch completed", { ...batchLog(), recovered });
     }
 
     const cleanupInTemplateSet = scripts.some(
