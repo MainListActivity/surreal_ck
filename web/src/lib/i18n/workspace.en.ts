@@ -62,6 +62,8 @@ export const workspaceEn = {
     enterFailed: "Could not open the workspace. Please try again.",
     trialForbidden: "Only eligible billing account admins can start the trial.",
     trialExpired: "The trial has expired. Check trial eligibility again.",
+    trialProvisioning: "Setting up your trial…",
+    trialProgressTimeout: "We haven’t confirmed that your trial is ready yet. Setup may still be running. Try again later with the original request, without changing the name or slug.",
     trialOfferChanged: "The trial offer has changed. Review what’s included again.",
     trialRequestConflict: "This request doesn’t match an existing trial request. Check the account, name, and slug.",
     trialAlreadyStarted: "This billing account has already started a trial.",

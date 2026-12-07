@@ -126,3 +126,11 @@ test("英文展示错误码对应说明或通用提示，中文继续显示服�
   expect(issueText(unknown, "en", workspaceEn)).toBe("Trial setup did not finish. Retry with the same name and slug.");
   expect(issueText(trialStartIssue("unrecognized"), "zh", workspaceZh)).toBe("试用交付未完成，请使用相同名称与标识重试");
 });
+
+test("交付中在中英文中均为进行中提示，等待超时引导使用原请求", () => {
+  const issue = trialStartIssue("trial-provisioning", "试用正在交付，请使用原请求查询进度");
+  expect(issueText(issue, "zh", workspaceZh)).toBe("正在开通试用…");
+  expect(issueText(issue, "en", workspaceEn)).toBe("Setting up your trial…");
+  expect(issueText({ key: "trialProgressTimeout" }, "zh", workspaceZh)).toContain("使用原请求重试");
+  expect(issueText({ key: "trialProgressTimeout" }, "en", workspaceEn)).toContain("Try again later with the original request");
+});
