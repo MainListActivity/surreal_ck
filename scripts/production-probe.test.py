@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """scripts/production-probe.py 的离线单元测试。"""
 
+import base64
 import datetime as dt
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -18,12 +20,6 @@ assert SPEC.loader is not None
 SPEC.loader.exec_module(probe)
 
 NOW = dt.datetime(2026, 12, 7, 12, 0, tzinfo=dt.timezone.utc)
-ALERT_ENV = {
-    "OPS_ALERT_COMPANY_URL": "https://company.example",
-    "OPS_ALERT_COMPANY_KEY": "fixture-company-writer-key",
-}
-
-
 def result(name, ok=True, error=None):
     return probe.CheckResult(name, ok, 12, error)
 
@@ -88,7 +84,7 @@ class MainTransitionTests(unittest.TestCase):
         with mock.patch.object(probe, "deploy_production_active", return_value=False), \
              mock.patch.object(probe, "run_checks", return_value=check_results), \
              mock.patch.object(probe, "send_company_ops_alert") as send:
-            code = probe.main(["--state-file", str(Path(tmp) / "state.json")], env=env or ALERT_ENV, now=NOW)
+            code = probe.main(["--state-file", str(Path(tmp) / "state.json")], env=env or {}, now=NOW)
         return code, send, probe.read_state(Path(tmp) / "state.json")
 
     def test_two_consecutive_failures_open_one_incident_and_recovery_closes_it(self):
@@ -140,7 +136,7 @@ class MainTransitionTests(unittest.TestCase):
                  mock.patch.object(probe, "run_checks", return_value=failing), \
                  mock.patch.object(probe, "send_company_ops_alert", side_effect=probe.ProbeError("公司 ops_alert 发送失败：RuntimeError")) as send:
                 self.run_probe(tmp, failing)
-                code = probe.main(["--state-file", str(Path(tmp) / "state.json")], env=ALERT_ENV, now=NOW)
+                code = probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW)
             self.assertEqual(code, 2)
             self.assertEqual(send.call_count, 1)
             state = probe.read_state(Path(tmp) / "state.json")
@@ -155,7 +151,7 @@ class MainTransitionTests(unittest.TestCase):
             probe.write_state(state_path, state)
             with mock.patch.object(probe, "deploy_production_active", return_value=True), \
                  mock.patch.object(probe, "run_checks") as checks:
-                code = probe.main(["--state-file", str(state_path)], env=ALERT_ENV, now=NOW)
+                code = probe.main(["--state-file", str(state_path)], env={}, now=NOW)
             self.assertEqual(code, 0)
             checks.assert_not_called()
             self.assertEqual(probe.read_state(state_path)["consecutiveFailures"], 1)
@@ -191,10 +187,31 @@ class DeploymentStatusTests(unittest.TestCase):
             self.assertIsNone(probe.deploy_production_active("owner/repo", "token"))
 
 
-class AlertConfigTests(unittest.TestCase):
-    def test_missing_company_alert_config_is_explicit(self):
-        with self.assertRaises(probe.AlertConfigError):
-            probe.company_alert_config_from_env({})
+class SshAlertTransportTests(unittest.TestCase):
+    def test_remote_script_embeds_alert_as_base64_and_uses_installed_host_sender(self):
+        alert = {"key": "fixture:key", "severity": "critical", "title": "演练", "detail": {"x": 1}, "source": "fixture", "occurred_at": "2026-12-07T00:00:00Z"}
+        script = probe.remote_alert_script(alert)
+        self.assertIn("/usr/local/sbin/sck-ops-alert", script)
+        self.assertIn("module.send_company(company, alert)", script)
+        self.assertNotIn("fixture:key", script)
+        self.assertNotIn("OPS_ALERT_COMPANY_KEY", script)
+
+    def test_send_uses_batch_ssh_stdin_without_exposing_alert_on_command_line(self):
+        alert = {"key": "fixture:key", "severity": "critical"}
+        completed = subprocess.CompletedProcess(["ssh"], 0, stdout="[probe-alert-send] sent\n", stderr="")
+        with mock.patch.object(probe.subprocess, "run", return_value=completed) as run:
+            probe.send_company_ops_alert(alert, {})
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], ["ssh", "-o"])
+        self.assertEqual(command[-3:], ["origin", "python3", "-"])
+        self.assertNotIn("fixture:key", " ".join(command))
+        self.assertIn("fixture:key", json.dumps(base64.b64decode(run.call_args.kwargs["input"].split('ALERT_B64 = "')[1].split('"')[0]).decode("utf-8")))
+
+    def test_controlled_remote_failure_reason_is_returned_without_ssh_noise(self):
+        completed = subprocess.CompletedProcess(["ssh"], 1, stdout="", stderr="ssh noise\n[probe-alert-send] failed: missing-company-config\n")
+        with mock.patch.object(probe.subprocess, "run", return_value=completed):
+            with self.assertRaisesRegex(probe.ProbeError, "missing-company-config"):
+                probe.send_company_ops_alert({"key": "fixture:key"}, {})
 
 
 if __name__ == "__main__":

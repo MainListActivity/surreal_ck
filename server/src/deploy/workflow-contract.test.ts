@@ -940,7 +940,7 @@ describe("production-external-probe.yml（生产外部拨测）", () => {
   });
 
   test("并发锁防止状态竞态，且不取消进行中拨测", () => {
-    expect(doc.concurrency).toEqual({ group: "production-external-probe", "cancel-in-progress": false });
+    expect(doc.concurrency).toEqual({ group: "production-external-probe-public-surface", "cancel-in-progress": false });
   });
 
   test("状态使用唯一 key 保存、前缀恢复；演练不写真实状态", () => {
@@ -963,11 +963,21 @@ describe("production-external-probe.yml（生产外部拨测）", () => {
     expect(expression).toContain("github.event.inputs.validate_alert_path == 'true'");
   });
 
-  test("只复用公司 ops_alert 写入 secret，不引入个人通知或新 webhook", () => {
-    const probe = (job.steps as Step[]).find((step) => step.name === "Probe production");
+  test("告警经 #524 的 origin SSH/host sck-ops-alert 路径，不在 runner 直连公司库或引入个人通知", () => {
+    const steps = job.steps as Step[];
+    const ssh = steps.find((step) => step.name === "Configure SSH");
+    const probe = steps.find((step) => step.name === "Probe production");
+    const cleanup = steps.find((step) => step.name === "Remove SSH key");
+    expect(ssh?.env?.SSH_KEY).toBe("${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}");
+    expect(ssh?.env?.ORIGIN_KNOWN_HOSTS).toBe("${{ vars.ORIGIN_KNOWN_HOSTS }}");
+    expect(job.env?.ORIGIN_HOST).toBe("${{ vars.ORIGIN_HOST }}");
+    expect(job.env?.ORIGIN_USER).toBe("${{ vars.ORIGIN_USER }}");
+    expect(String(ssh?.run)).toContain("StrictHostKeyChecking yes");
+    expect(String(ssh?.run)).toContain("Host origin");
     expect(String(probe?.run)).toBe("python3 scripts/production-probe.py");
-    expect(probe?.env?.OPS_ALERT_COMPANY_URL).toBe("${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_URL }}");
-    expect(probe?.env?.OPS_ALERT_COMPANY_KEY).toBe("${{ secrets.ORIGIN_ENV_OPS_ALERT_COMPANY_KEY }}");
+    expect(probe?.env?.OPS_ALERT_COMPANY_URL).toBeUndefined();
+    expect(probe?.env?.OPS_ALERT_COMPANY_KEY).toBeUndefined();
+    expect(cleanup?.if).toBe("always()");
     expect(JSON.stringify(doc)).not.toMatch(/slack|boss|webhook|个人/iu);
   });
 
