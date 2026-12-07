@@ -38,9 +38,11 @@ const appUrl = import.meta.env.PUBLIC_APP_URL || "https://l.maplayer.top/auth/lo
       ))}
       {topic.links && (
         <ul class="topic-links">
-          {topic.links.map(({ href, label }) => (
-            <li><a href={typeof href === "string" ? href : href[locale]}>{label[locale]}</a></li>
-          ))}
+          {topic.links.map(({ href, label }) => {
+            const target = typeof href === "string" ? href : href[locale];
+            const targetLang = locale === "zh" && target.startsWith("/legal/") ? htmlLang("en") : undefined;
+            return <li><a href={target} lang={targetLang} hreflang={targetLang}>{label[locale]}</a></li>;
+          })}
         </ul>
       )}
     </section>

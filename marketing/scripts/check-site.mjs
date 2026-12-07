@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { parse } from "parse5";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
-import { helpPaths } from "../src/i18n/help.ts";
 import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
 
@@ -202,10 +201,108 @@ function findEnglishCopyProblems(route, { body, title }) {
   return [...unexpected].map((copy) => route + " 的英文页面含中文文案：" + copy);
 }
 
+const CHINESE_LEGACY_COPY = new Set(["Workspace DB", "Pre-release"]);
+const UPPERCASE_ENGLISH_PHRASE = /\b[A-Z][A-Z0-9]+(?:\s+[A-Z][A-Z0-9]+)+\b/u;
+
+/** 中文页允许保留产品名与技术名词，但不应留下英文界面装饰文案。 */
+function findChineseCopyProblems(route, { body, title }) {
+  const unexpected = new Set();
+  function check(value) {
+    const text = value.trim().replace(/\s+/gu, " ");
+    if (!/[A-Za-z]/u.test(text)) return;
+    if (CHINESE_LEGACY_COPY.has(text) || text.includes("Pre-release") || UPPERCASE_ENGLISH_PHRASE.test(text)) {
+      unexpected.add(text.slice(0, 120));
+    }
+  }
+  function visit(node) {
+    if (!node || NON_RENDERED.has(node.nodeName)) return;
+    if (node.nodeName === "#text") check(node.value);
+    for (const { name, value } of node.attrs ?? []) {
+      if (USER_FACING_ATTRIBUTES.has(name) || name.startsWith("data-msg-")) check(value);
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  }
+  visit(title);
+  visit(body);
+  return [...unexpected].map((copy) => route + " 的中文页面残留英文界面文案：" + copy);
+}
+
+/** 跨语言站内链接必须显式标注目标语言，避免读者无预期地跳到另一语言。 */
+function findCrossLanguageLinkProblems(route, { body }, sourceLang) {
+  const problems = [];
+  function visit(node) {
+    if (!node) return;
+    if (node.tagName === "a") {
+      const href = attribute(node, "href");
+      if (href && !href.startsWith("#")) {
+        let target;
+        try { target = new URL(href, SITE_ORIGIN); } catch { target = null; }
+        if (target?.origin === SITE_ORIGIN) {
+          const targetLang = target.pathname === "/zh" || target.pathname.startsWith("/zh/") ? CHINESE : ENGLISH;
+          if (targetLang !== sourceLang && (attribute(node, "lang") !== targetLang || attribute(node, "hreflang") !== targetLang)) {
+            problems.push(`${route} 的跨语言链接 ${href} 缺少 lang/hreflang=${targetLang}`);
+          }
+        }
+      }
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  }
+  visit(body);
+  return problems;
+}
+
+/** sitemap 与 robots 必须覆盖两种语言的全部可收录页面，且不得列出 404 或 noindex 页面。 */
+export function findSitemapProblems(html, texts) {
+  const problems = [];
+  const robots = texts.get("/robots.txt");
+  if (!robots) problems.push("缺少 robots.txt");
+  else {
+    if (!/^User-agent:\s*\*\s*$/imu.test(robots)) problems.push("robots.txt 缺少 User-agent: *");
+    if (!/^Sitemap:\s*https:\/\/www\.maplayer\.top\/sitemap\.xml\s*$/imu.test(robots)) problems.push("robots.txt 缺少正确的 Sitemap 地址");
+    if (/^Disallow:\s*\/\s*$/imu.test(robots)) problems.push("robots.txt 禁止了全站抓取");
+  }
+
+  const sitemap = texts.get("/sitemap.xml");
+  if (!sitemap) {
+    problems.push("缺少 sitemap.xml");
+    return problems;
+  }
+  const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/gu)].map((match) => match[1]);
+  const locSet = new Set(locs);
+  if (locSet.size !== locs.length) problems.push("sitemap.xml 含重复 URL");
+
+  const indexable = new Map();
+  for (const [route, content] of html) {
+    const page = readPage(content);
+    if (!page.noindex) indexable.set(route, page);
+  }
+  for (const loc of locs) {
+    let target;
+    try { target = new URL(loc); } catch { target = null; }
+    if (!target || target.origin !== SITE_ORIGIN) {
+      problems.push(`sitemap.xml 含站外或非法 URL：${loc}`);
+      continue;
+    }
+    const route = target.pathname;
+    if (!html.has(route)) problems.push(`sitemap.xml 条目无对应页面：${route}`);
+    else if (!indexable.has(route)) problems.push(`sitemap.xml 列出 noindex 页面：${route}`);
+  }
+  for (const route of indexable.keys()) {
+    const location = new URL(route, SITE_ORIGIN).href;
+    if (!locSet.has(location)) problems.push(`/sitemap.xml 缺少${route}`);
+  }
+  const paths = [...locSet].map((loc) => {
+    try { return new URL(loc).pathname; } catch { return ""; }
+  });
+  if (!paths.some((route) => route === "/" || !route.startsWith("/zh/"))) problems.push("sitemap.xml 未覆盖英文页面");
+  if (!paths.some((route) => route.startsWith("/zh/"))) problems.push("sitemap.xml 未覆盖中文页面");
+  return problems;
+}
+
 /**
  * 全站合规与多语言规则。
  * @param {Map<string, string>} html 路由 → HTML
- * @param {Map<string, string>} texts 资源路径 → 文本内容（HTML / CSS / JS）
+ * @param {Map<string, string>} texts 资源路径 → 文本内容（HTML / CSS / JS / XML / TXT）
  * @param {Set<string>} assets 全部产物路径
  */
 export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLISH_HOME_READY) {
@@ -244,12 +341,18 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
       if (page.canonical && page.ogUrl !== pageUrl) problems.push(route + " 的 og:url 应指向 " + pageUrl);
       if (page.ogLocale !== expectedOgLocale) problems.push(route + " 的 og:locale 应为 " + expectedOgLocale);
       if (!page.ogImage?.startsWith(SITE_ORIGIN + "/")) problems.push(route + " 缺少站内绝对地址 og:image");
+      if (page.canonical && page.canonical !== pageUrl) problems.push(route + " 的 canonical 应指向 " + pageUrl);
       if (expectedLang === ENGLISH && (HAN.test(page.description ?? "") || HAN.test(page.ogDescription ?? ""))) {
         problems.push(route + " 的英文 meta/OG description 含中文");
+      }
+      if (expectedLang === CHINESE && (!HAN.test(page.description ?? "") || !HAN.test(page.ogDescription ?? ""))) {
+        problems.push(route + " 的中文 meta/OG description 缺少中文");
       }
     }
 
     if (expectedLang === ENGLISH) problems.push(...findEnglishCopyProblems(route, page));
+    if (expectedLang === CHINESE) problems.push(...findChineseCopyProblems(route, page));
+    problems.push(...findCrossLanguageLinkProblems(route, page, expectedLang));
     pages.set(route, page);
   }
   problems.push(...findHreflangProblems(pages, englishHomeReady));
@@ -302,7 +405,7 @@ export async function checkSite(root) {
     const route = pageRoute(file);
     const asset = `/${file.split(path.sep).join("/")}`;
     assets.add(asset);
-    if (!/\.(?:html|css|js|xml)$/u.test(file)) continue;
+    if (!/\.(?:html|css|js|xml|txt)$/u.test(file)) continue;
     const content = await readFile(path.join(root, file), "utf8");
     texts.set(asset, content);
     if (!file.endsWith(".html")) continue;
@@ -314,11 +417,7 @@ export async function checkSite(root) {
   for (const rule of REQUIRED) {
     if (!rule.pattern.test(html.get(rule.route) ?? "")) problems.push(`${rule.route} 缺少${rule.label}`);
   }
-  const sitemap = texts.get("/sitemap.xml") ?? "";
-  for (const route of ENGLISH_HOME_READY ? Object.values(helpPaths) : [helpPaths.zh]) {
-    const location = new URL(route, SITE_ORIGIN).href;
-    if (!sitemap.includes(`<loc>${location}</loc>`)) problems.push(`/sitemap.xml 缺少${route}`);
-  }
+  problems.push(...findSitemapProblems(html, texts));
   return { pages: pages.size, problems };
 }
 

@@ -138,7 +138,7 @@ const zh = {
   download: {
     eyebrow: "客户端下载",
     titlePrefix: "桌面客户端",
-    channel: "测试版（Pre-release）",
+    channel: "测试版（预发布）",
     intro: "安装包只在官方 GitHub Release 发布，请勿从其他渠道获取。无需安装也可以直接在浏览器中使用网页版。",
     downloadButton: "前往 GitHub Release 下载",
     webButton: "使用网页版",
