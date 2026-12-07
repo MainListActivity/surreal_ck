@@ -1,9 +1,12 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import TranscriptionUsage from "../components/quota/TranscriptionUsage.svelte";
+  import { quotaMessages } from "../lib/i18n/quota";
+  import type { TranscriptionUsage as Usage } from "../lib/transcription-usage";
   import type { BillingMessages } from "../lib/i18n/billing.zh";
   import type { BillingPortalIssue, BillingState } from "../lib/workspace-billing";
 
-  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, onretry, onportal }: {
+  let { workspaceName, copy, languageTag, state, claimEntry, portalBusy = false, portalIssue, transcription = null, aiCredits = null, onretry, onportal }: {
     workspaceName: string;
     copy: BillingMessages;
     languageTag: string;
@@ -11,6 +14,8 @@
     claimEntry?: Snippet;
     portalBusy?: boolean;
     portalIssue?: BillingPortalIssue | null;
+    transcription?: Usage | null;
+    aiCredits?: number | null;
     onretry?: () => void;
     onportal?: () => void;
   } = $props();
@@ -21,6 +26,7 @@
     timeZone: "UTC", timeZoneName: "short",
   }));
   const number = $derived(new Intl.NumberFormat(languageTag));
+  const quotaCopy = $derived(quotaMessages[languageTag.startsWith("zh") ? "zh" : "en"]);
 
   function label(choices: Record<string, string>, value: string | null) {
     return value && Object.hasOwn(choices, value) ? choices[value] : copy.unknown;
@@ -52,6 +58,16 @@
       <p>{workspaceName}</p>
     </header>
 
+    {#if transcription}
+      <section class="card summary" aria-label={quotaCopy.transcriptionQuota}>
+        <div>
+          <span>{quotaCopy.aiCredits}</span>
+          <strong>{aiCredits === null ? copy.unavailable : quotaCopy.available(number.format(aiCredits))}</strong>
+        </div>
+        <TranscriptionUsage usage={transcription} {languageTag} />
+      </section>
+    {/if}
+
     {#if state.kind === "forbidden"}
       <p class="card message" role="status">{copy.forbidden}</p>
     {:else if state.kind === "loading"}
@@ -62,15 +78,17 @@
         <button class="secondary-btn" type="button" onclick={onretry}>{copy.retry}</button>
       </div>
     {:else if state.kind === "ready"}
-      {@const { subscription, transactions } = state.billing}
+      {@const { subscription, transactions, canManageSubscription } = state.billing}
       {#if subscription}
         <section class="card" aria-label={copy.subscription}>
           <div class="card-heading">
             <h2>{copy.subscription}</h2>
-            <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
-              {portalBusy ? copy.openingPortal : copy.managePayment}
-              <span class="sr-only"> ({copy.opensInNewWindow})</span>
-            </button>
+            {#if canManageSubscription}
+              <button class="secondary-btn" type="button" disabled={portalBusy} onclick={onportal}>
+                {portalBusy ? copy.openingPortal : copy.manageSubscription}
+                <span class="sr-only"> ({copy.opensInNewWindow})</span>
+              </button>
+            {/if}
           </div>
           {#if portalIssue}<p class="portal-error" role="alert">{copy[portalIssue]}</p>{/if}
           <dl class="summary">
