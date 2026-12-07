@@ -120,6 +120,7 @@ export function createOfficeRoutes(input: {
   resolveWorkspace: (slug: string) => Promise<{ dbName: string } | null>;
   wakeRequest?: OfficeRequestWakeAction;
   dispatchTask?: OfficeTaskDispatchAction;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 }): Hono<AppBindings> {
   const requireUser = input.requireUser ?? requireOidc;
@@ -131,6 +132,7 @@ export function createOfficeRoutes(input: {
       throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
     }
     assertAdminScope(c.var.user, workspace.dbName);
+    await input.assertWorkspaceWritable?.(workspace.dbName);
 
     const result = await input.bootstrap({
       slug: c.req.param("slug"),
@@ -160,6 +162,7 @@ export function createOfficeRoutes(input: {
         throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
       }
       assertMemberScope(c.var.user, workspace.dbName);
+      await input.assertWorkspaceWritable?.(workspace.dbName);
 
       const result = await input.wakeRequest({
         slug: c.req.param("slug"),
@@ -185,6 +188,7 @@ export function createOfficeRoutes(input: {
         throw new HttpError(404, "workspace-not-found", "Workspace does not exist or is not active");
       }
       assertAdminScope(c.var.user, workspace.dbName);
+      await input.assertWorkspaceWritable?.(workspace.dbName);
 
       const result = await input.dispatchTask({
         slug: c.req.param("slug"),

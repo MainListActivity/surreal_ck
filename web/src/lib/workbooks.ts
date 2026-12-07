@@ -20,7 +20,7 @@ import type {
   WorkbookTemplateDashboardWidget,
   WorkbookTemplateDefaultDashboard,
 } from "@surreal-ck/shared/dto";
-import type { SurrealConn } from "./surreal";
+import { assertWorkspaceConnectionWritable, type SurrealConn } from "./surreal";
 import { describeLoadError, describeWriteError } from "./workbook-data";
 import { quotaExceededMessage } from "./quota/presentation";
 import { retryConflictedTransaction } from "./quota/transaction-retry";
@@ -715,7 +715,10 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
           }
         } catch { /* 配额读数不可用 → 引擎兜底 */ }
       }
-      await retryConflictedTransaction(() => conn.query(sql, bindings));
+      await retryConflictedTransaction(() => {
+        assertWorkspaceConnectionWritable(conn);
+        return conn.query(sql, bindings);
+      });
     } catch (err) {
       if (extractNativeQuotaError(err)) {
         // 建簿事务是 DDL：产品访问模型下只有 workspace admin 能执行（participant

@@ -100,6 +100,7 @@ function stubTriggerRuntime(outcome: "completed" | "coalesced" | "waiting" | "fa
 
 function appWith(lifecycle: EmployeeLifecycle, user = adminUser) {
   return createApp({
+    assertWorkspaceWritable: async () => {},
     employeeLifecycle: lifecycle,
     employeeTriggerRuntime: stubTriggerRuntime().runtime,
     employeeWorkspaceResolver: async (slug) => (slug === "acme" ? { dbName: "ws_acme" } : null),
@@ -266,6 +267,7 @@ describe("POST /api/internal/workspaces/:slug/employees/:employeeKey/triggers (q
   ) {
     const stub = stubTriggerRuntime(result, error);
     const app = createApp({
+      assertWorkspaceWritable: async () => {},
       employeeLifecycle: stubLifecycle({ kind: "ok", employee: okEmployee, created: false }).lifecycle,
       employeeTriggerRuntime: stub.runtime,
       employeeWorkspaceResolver: async (slug) => (slug === "acme" ? { dbName: "ws_acme" } : null),

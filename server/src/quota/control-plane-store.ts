@@ -188,6 +188,7 @@ export class SurrealQuotaControlPlaneStore
     workerId: string;
     now: DateTime;
     leaseDurationMs: number;
+    workspace?: StringRecordId;
   }): Promise<MaterializationLease | undefined> {
     const leaseExpiresAt = addMilliseconds(input.now, input.leaseDurationMs);
     const claim = async () => await this.db.query(
@@ -196,13 +197,13 @@ export class SurrealQuotaControlPlaneStore
         LET $candidate = (
           SELECT *
           FROM quota_materialization_operation
-          WHERE (
+          WHERE ($workspace = NONE OR (workspace = $workspace AND projection = workspace.desired_quota_projection)) AND ((
             status = "pending"
             AND (next_attempt_at = NONE OR next_attempt_at <= $now)
           ) OR (
             status = "applying"
             AND (lease_expires_at = NONE OR lease_expires_at <= $now)
-          )
+          ))
           ORDER BY created_at ASC
           LIMIT 1
         )[0];
@@ -248,6 +249,7 @@ export class SurrealQuotaControlPlaneStore
       `,
       {
         worker: input.workerId,
+        workspace: input.workspace,
         now: input.now,
         leaseExpiresAt,
       },

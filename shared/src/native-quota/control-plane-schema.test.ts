@@ -125,6 +125,7 @@ describe("_system native quota control-plane schema", () => {
       // 068：D37 正式试用修订 pro_trial_r2 切换至 trial_v3。
       68,
       69,
+      70,
     ]);
   });
 

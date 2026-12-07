@@ -13,7 +13,8 @@ import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { dateTimeTimestamp } from "./surreal-values";
 import { createRootSessionSource } from "./root-connection";
-import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { materializeWorkspaceMigrationSql, WORKSPACE_WRITE_STATE_MIGRATION_VERSION } from "./workspace-migration-execution";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 
 export type MigrationClient = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -242,6 +243,13 @@ export async function migrateAllWorkspaces(
 
       for (const script of selection.eligible) {
         await db.query(await materializeWorkspaceMigrationSql(db, script));
+        if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
+          await db.use({ namespace, database: SYSTEM_DATABASE });
+          await db.query(`BEGIN TRANSACTION;
+            ${workspaceWriteStateProjectionSql("(SELECT VALUE id FROM ONLY workspace WHERE db_name = $database LIMIT 1)")}
+            COMMIT TRANSACTION;`, { database: dbName });
+          await db.use({ namespace, database: dbName });
+        }
         await db.query(
           "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
           { version: script.version },

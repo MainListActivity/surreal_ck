@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { Table } from "surrealdb";
-import { createBrowserConn, createSurrealClient, type SurrealConn, type SurrealConnectInput } from "./surreal";
+import { createBrowserConn, createSurrealClient, setWorkspaceWriteLocked, type SurrealConn, type SurrealConnectInput } from "./surreal";
 
 type ConnectCall = { url: string; opts: unknown };
 
@@ -231,6 +231,16 @@ describe("浏览器 adapter 的 query / liveTable 透传", () => {
 
     expect(calls).toEqual(["SELECT * FROM workbook LIMIT 1; INFO FOR DB;"]);
     expect(result).toEqual([firstRows, info]);
+  });
+
+  test("只读工作区停用任意控制台查询和显式写入，但保留读查询并可原地恢复", async () => {
+    const conn = createBrowserConn({ query: () => ({ collect: async () => [[{ id: "workbook:1" }]] }) } as never);
+    setWorkspaceWriteLocked(conn, true);
+    await expect(conn.queryRaw("UPDATE workbook SET name = 'new'")).rejects.toThrow("workspace-read-only");
+    await expect(conn.deleteRecord("workbook:1")).rejects.toThrow("workspace-read-only");
+    expect(await conn.query("SELECT * FROM workbook")).toEqual([{ id: "workbook:1" }]);
+    setWorkspaceWriteLocked(conn, false);
+    expect(await conn.queryRaw("INFO FOR DB")).toEqual([[{ id: "workbook:1" }]]);
   });
 
   test("query 日志开启时成功查询不打印日志", async () => {

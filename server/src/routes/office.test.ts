@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { MiddlewareHandler } from "hono";
 import { createApp } from "../app";
+import { HttpError } from "../http-error";
+import type { AssertWorkspaceWritable } from "../workspaces/workspace-write-access";
 import type { AppBindings } from "../hono-types";
 import type {
   OfficeBootstrapResult,
@@ -37,13 +39,14 @@ const useUser = (user: typeof adminUser): MiddlewareHandler<AppBindings> => asyn
   await next();
 };
 
-function appWith(result: OfficeBootstrapResult, user = adminUser) {
+function appWith(result: OfficeBootstrapResult, user = adminUser, assertWorkspaceWritable: AssertWorkspaceWritable = async () => {}) {
   const calls: Array<{ slug: string; callerToken: string }> = [];
   const bootstrap: OfficeBootstrapAction = async (input) => {
     calls.push(input);
     return result;
   };
   const app = createApp({
+    assertWorkspaceWritable,
     officeBootstrap: bootstrap,
     employeeWorkspaceResolver: async (slug) => (slug === "acme" ? { dbName: "ws_acme" } : null),
     requireUser: () => useUser(user),
@@ -58,6 +61,17 @@ const post = (path: string) =>
   });
 
 describe("POST /api/workspaces/:slug/office/bootstrap", () => {
+  test("工作区只读时返回 409，且不启动办公室", async () => {
+    const { app, calls } = appWith({ kind: "meta-incomplete", missing: [] }, adminUser, async (database) => {
+      expect(database).toBe("ws_acme");
+      throw new HttpError(409, "workspace-read-only", "工作区目前只读");
+    });
+    const response = await app.fetch(post("/api/workspaces/acme/office/bootstrap"));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "workspace-read-only" } });
+    expect(calls).toHaveLength(0);
+  });
+
   test("admin token + 已有 meta → 200 与员工/触发视图（不含凭证）", async () => {
     const { app, calls } = appWith({
       kind: "ok",
@@ -126,6 +140,7 @@ describe("POST /api/workspaces/:slug/office/requests/:notificationId/wake", () =
       return result;
     };
     const app = createApp({
+      assertWorkspaceWritable: async () => {},
       officeBootstrap: async () => ({ kind: "meta-incomplete", missing: [] }),
       officeRequestWake: wakeRequest,
       employeeWorkspaceResolver: async (slug) => (slug === "acme" ? { dbName: "ws_acme" } : null),
@@ -190,6 +205,7 @@ describe("POST /api/workspaces/:slug/office/tasks/:taskId/dispatch（VO06）", (
   ) {
     const calls: Array<{ slug: string; callerToken: string; taskId: string }> = [];
     const app = createApp({
+      assertWorkspaceWritable: async () => {},
       officeBootstrap: async () => ({ kind: "meta-incomplete", missing: [] }),
       ...(withDispatch
         ? {

@@ -1,3 +1,4 @@
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import type { RecordId, SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
 
@@ -60,6 +61,7 @@ export async function backfillUnboundPaddleProduct(db: Pick<SurrealSession, "que
     IF $updated != NONE {
       UPDATE $item.workspace SET paddle_quota_refresh_event = "hosted-product-backfill:" + <string>$id RETURN NONE;
     };
+    ${workspaceWriteStateProjectionSql("IF $updated != NONE { $item.workspace } ELSE { NONE }")}
     RETURN $updated;
     COMMIT TRANSACTION;
   `, { id }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();

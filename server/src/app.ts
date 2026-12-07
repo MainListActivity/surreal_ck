@@ -70,6 +70,7 @@ import { createRunRegistry, type RunRegistry } from "./ai/run-registry";
 import { createRunBus, type RunBus } from "./ai/run-bus";
 import { createCallerSession } from "./ai/caller-session";
 import { HttpError } from "./http-error";
+import { assertWorkspaceWritable as defaultAssertWorkspaceWritable, isWorkspaceReadOnly, type AssertWorkspaceWritable } from "./workspaces/workspace-write-access";
 import { createWorkspaceCreator, type WorkspaceCreator } from "./workspaces/create-workspace";
 import { createMemberManager, type MemberManager } from "./workspaces/member-manager";
 import {
@@ -195,6 +196,7 @@ import {
 import { createPlatformSecretStore, type PlatformSecretStore } from "./platform/secret-store";
 
 export type AppOptions = {
+  assertWorkspaceWritable?: AssertWorkspaceWritable;
   workspaceScope?: WorkspaceScopeModule;
   idpTokenScopeAdapter?: IdpTokenScopeAdapter;
   workspaceCreator?: WorkspaceCreator;
@@ -376,6 +378,7 @@ const NOT_WIRED_AI_SERVICE: AiChatService = {
  * schema 会被丢弃、hc<AppType> 的 path 退化为 unknown。AppType 从这里推导。
  */
 function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>, trialJobs: ProTrialJobs) {
+  const assertWorkspaceWritable = options.assertWorkspaceWritable ?? defaultAssertWorkspaceWritable;
   const workspaceScope = options.workspaceScope ?? createWorkspaceScopeModule();
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
@@ -493,6 +496,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const meetingSfu = createPrivateMeetingSfu(env, recording?.start.bind(recording),
     meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined);
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
+    assertWorkspaceWritable,
     requireEvidence: env.NODE_ENV === "production" });
   evidenceJobs?.start();
   if (env.DEPLOYMENT_MODE === "self-host") {
@@ -520,15 +524,17 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
+      assertWorkspaceWritable,
       workspaceScope, requireUser: options.requireUser, service: meetingSfu,
       transcriptionQuota: (workspace) => new HostedTranscriptionQuota(workspace),
     }))
     .route("/", createMeetingRosterRoutes({
+      assertWorkspaceWritable,
       requireUser: options.requireUser, evidence: meetingEvidence,
       service: roster, workspaceScope,
     }))
     .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser }))
-    .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser }))
+    .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser, assertWorkspaceWritable }))
     .route("/", createInternalAiIdentityRoutes({ db: async () => getRootDatabaseSession("_system"), requireUser: options.requireUser?.() }))
     .route("/", createContentReaderRoutes({
       exchange: options.contentReaderExchange ?? createContentReaderExchangeHandler({ rolloutGates }),
@@ -542,25 +548,30 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createHostedTranscriptionUsageRoutes({ requireUser: options.requireUser }))
     .route("/", createMemberRoutes(memberManager, options.requireUser))
     .route("/", createCreditorAnnouncementRoutes({
+      assertWorkspaceWritable,
       workspaceScope,
       resolveWorkspace: resolvePortalWorkspace,
       publicReader: publicAnnouncements,
       requireUser: options.requireUser,
     }))
     .route("/", createClaimsPortalRoutes({
+      assertWorkspaceWritable,
       workspaceScope,
       service: options.claimsPortalService ?? new ClaimsPortalService({
         resolveWorkspace: resolvePortalWorkspace,
+        isWorkspaceReadOnly,
       }),
       getAnnouncementSummary: publicAnnouncements.summary,
       requireUser: options.requireUser,
     }))
     .route("/", createObserverPortalRoutes({
-      access: new ObserverAccess({ resolveWorkspace: resolvePortalWorkspace }),
+      assertWorkspaceWritable,
+      access: new ObserverAccess({ resolveWorkspace: resolvePortalWorkspace, isWorkspaceReadOnly }),
       workspaceScope,
       requireUser: options.requireUser,
     }))
     .route("/", createEmployeeRoutes({
+      assertWorkspaceWritable,
       lifecycle: options.employeeLifecycle ?? createProductionEmployeeLifecycle(),
       runtime: options.employeeRuntime ?? getEmployeeRuntime(),
       triggerRuntime: options.employeeTriggerRuntime ?? getEmployeeTriggerRuntime(),
@@ -568,6 +579,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser,
     }))
     .route("/", createOfficeRoutes({
+      assertWorkspaceWritable,
       bootstrap: options.officeBootstrap ?? createProductionOfficeBootstrap(),
       wakeRequest: options.officeRequestWake ?? createProductionOfficeRequestWake(),
       dispatchTask: options.officeTaskDispatch ?? createProductionOfficeTaskDispatch(),
@@ -664,6 +676,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route(
       "/",
       createAiChatRoutes({
+        assertWorkspaceWritable,
         internalAiGate: options.aiChatService ? undefined : internalAiGate,
         deliveries: env.AI_DELIVERY_KEY ? new ChatDeliveryStore(env.AI_DELIVERY_KEY) : undefined,
         service: autoAiChatService ?? NOT_WIRED_AI_SERVICE,
@@ -692,6 +705,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route(
       "/",
       createResourceRoutes({
+        assertWorkspaceWritable,
         createCallerSession: options.createCallerSession ?? ((rawToken) => createCallerSession(rawToken)),
         embeddingProvider,
         requireUser: options.requireUser,

@@ -19,6 +19,8 @@ import { createMemberRoutes } from "../routes/members";
 import { createPaddleCheckoutRoutes } from "../routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "../routes/paddle-webhook";
 import { createMemberManager } from "../workspaces/member-manager";
+import { isWorkspaceReadOnly } from "../workspaces/workspace-write-access";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { claimPaddlePurchase } from "./paddle-claim";
 import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
@@ -808,6 +810,60 @@ localTest("欠费保留原席位和首次宽限截止时间，退款仅入账，
   expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: "paused" }]);
   expect((await deliver("evt_grace_resumed", "subscription.resumed", hostedAt(16), active)).status).toBe(200);
   expect((await quotaItems(target.workspace)).find((item) => item.status === "active")).toMatchObject({ seat_quantity: 3 });
+});
+
+localTest("签名调整通知：部分退款不关闸，全额退款锁定，续订立即恢复，重放不改变权益", async () => {
+  const target = await claimTarget("paddle_write_state");
+  const database = "ws_paddle_write_state";
+  const active = hostedData("sub_write_state", 3);
+  const payment = { id: "txn_0123456789abcdefghijklmnop", status: "completed", customer_id: target.customerId, subscription_id: active.id };
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`);
+    await root.use({ namespace, database });
+    const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(script.sql);
+    await root.query("DEFINE TABLE ent_recovery SCHEMALESS;").collect();
+    const native = new SurrealNativeQuotaClient(queryClient);
+    const authority = new SurrealQuotaControlPlaneStore(queryClient);
+    const worker = new MaterializationWorker(authority, new QuotaReconciler(authority, native), "fixture-recovery");
+    const refresh = new SurrealEntitlementRefreshService(queryClient);
+    const applyQuota = async (event: string) => {
+      await refresh.refreshWorkspace({
+        workspace: target.workspace, at: DateTime.now(), operationKind: "provider_update",
+        actorKind: "provider", correlationId: event, causationId: event,
+      });
+      expect(await worker.runOnce(target.workspace)).toMatchObject({ kind: "processed", reconcile: { kind: "succeeded" } });
+    };
+    const read = () => root.query("RETURN fn::workspace_writes_allowed();").collect();
+    expect(await read()).toEqual([true]);
+    expect((await deliver("evt_write_state_create", "subscription.created", hostedAt(10), active)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+    await applyQuota("fixture-active-quota");
+    expect((await deliver("evt_write_state_payment", "transaction.completed", hostedAt(11), payment)).status).toBe(200);
+    const refund = { id: "adj_write_state", action: "refund", status: "approved", transaction_id: payment.id };
+    expect((await deliver("evt_write_state_partial", "adjustment.updated", hostedAt(12), { ...refund, type: "partial" })).status).toBe(200);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(false);
+    expect(await read()).toEqual([true]);
+    const full = () => deliver("evt_write_state_full", "adjustment.updated", hostedAt(13), { ...refund, type: "full" });
+    expect((await full()).status).toBe(200);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(true);
+    expect(await read()).toEqual([false]);
+    await applyQuota("fixture-lapsed-quota");
+    const insert = () => root.query("INSERT INTO ent_recovery { proof: true };").collect();
+    await expect(insert()).rejects.toThrow(/limit 0/);
+    expect((await deliver("evt_write_state_renew", "subscription.updated", hostedAt(14), active)).status).toBe(200);
+    expect(await read()).toEqual([true]);
+    expect(await insert()).toMatchObject([[{ proof: true }]]);
+    expect((await native.info(database)).policy?.rules).toEqual(expect.arrayContaining([
+      expect.objectContaining({ resource: "record", selector: { kind: "regex", pattern: "^ent_" }, limit: { kind: "finite", value: 5000 } }),
+    ]));
+    expect((await full()).status).toBe(200);
+    expect(await isWorkspaceReadOnly(database, db)).toBe(false);
+    expect(await read()).toEqual([true]);
+  } finally {
+    await root.closeSession();
+  }
 });
 
 const capturedTotals = (currency: "CNY" | "USD", subtotal: number, tax: number) => ({

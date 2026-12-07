@@ -28,7 +28,8 @@
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
   import { shellCatalog } from "./lib/i18n/shell";
-  import { getCurrentWorkspace } from "./lib/workspace-store.svelte";
+  import { getCurrentWorkspace, isWorkspaceWriteLocked } from "./lib/workspace-store.svelte";
+  import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
   import { editorUi } from "./features/editor/lib/editor-ui.svelte";
   import { dashboardStore } from "./features/dashboard/lib/dashboard-store.svelte";
@@ -292,6 +293,9 @@
     {@const r = route}
     <div class="app-with-ai">
       <main class="editor-shell app-main">
+        {#if isWorkspaceWriteLocked()}
+          <p class="workspace-read-only" role="status">{$workspaceCatalog.messages.hostedReadOnly}</p>
+        {/if}
         <EditorScreen
           slug={r.slug}
           workbookId={r.workbookId}
@@ -326,6 +330,9 @@
     {@const r = route}
     <div class="app-with-ai">
       <main class="app-main">
+        {#if isWorkspaceWriteLocked()}
+          <p class="workspace-read-only" role="status">{$workspaceCatalog.messages.hostedReadOnly}</p>
+        {/if}
         <WorkspaceScreen
           slug={r.slug}
           page={r.page}
@@ -374,6 +381,7 @@
 
   .editor-shell {
     display: flex;
+    flex-direction: column;
     height: 100vh;
     overflow: hidden;
   }
@@ -390,6 +398,16 @@
   .app-main {
     min-width: 0;
     flex: 1;
+  }
+
+  .workspace-read-only {
+    flex: none;
+    position: relative;
+    z-index: 20;
+    margin: 0;
+    padding: 8px 16px;
+    background: var(--surface-2);
+    border-bottom: 1px solid var(--gold);
   }
 
   .ai-launcher {

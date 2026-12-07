@@ -3,7 +3,7 @@ import type {
   QuotaSweepName,
   SurrealInteger,
 } from "@surreal-ck/shared/native-quota";
-import { DateTime } from "surrealdb";
+import { DateTime, type StringRecordId } from "surrealdb";
 import type { MaterializationLease } from "./reconciler";
 import { QuotaReconciler } from "./reconciler";
 import {
@@ -23,6 +23,7 @@ export interface MaterializationQueue {
     workerId: string;
     now: DateTime;
     leaseDurationMs: number;
+    workspace?: StringRecordId;
   }>): Promise<MaterializationLease | undefined>;
 }
 
@@ -44,9 +45,10 @@ export class MaterializationWorker {
     }> = {},
   ) {}
 
-  async runOnce(): Promise<MaterializationWorkerResult> {
+  async runOnce(workspace?: StringRecordId): Promise<MaterializationWorkerResult> {
     const lease = await this.queue.claimNextMaterialization({
       workerId: this.workerId,
+      ...(workspace ? { workspace } : {}),
       now: this.options.clock?.now() ?? DateTime.now(),
       leaseDurationMs:
         this.options.leaseDurationMs ?? DEFAULT_SWEEP_LEASE_MS,

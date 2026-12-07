@@ -108,6 +108,7 @@ export type AiChatRoutesDeps = {
   createDeliveryVerifier?: (user: SessionUser) => DeliveryPlatformVerifier;
   /** LCA14：legal_research_ai 灰度开关；默认真实实现（_system 每请求新读，无缓存）。 */
   rolloutGates?: RolloutGateChecker;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   requireUser?: () => MiddlewareHandler<AppBindings>;
 };
 
@@ -151,6 +152,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
   async function assertResearchAiEnabled(user: AppBindings["Variables"]["user"]): Promise<void> {
     const db = workspaceDb(user);
     if (!db) return;
+    await deps.assertWorkspaceWritable?.(db);
     let state: "enabled" | "disabled";
     try {
       state = await rolloutGates(db, "legal_research_ai");
@@ -249,6 +251,7 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     return {
       onResult: deps.deliveries ? async (event: Extract<ChatStreamEvent, { kind: "done" }>, proofs: AiDeliveryProof[]) => {
         await authorizeDelivery(session, proofs, platformVerifier(user));
+        await deps.assertWorkspaceWritable?.(workspaceDb(user)!);
         await deps.deliveries!.save(persist, workspaceDb(user)!, user.subject, { event, proofs });
       } : undefined,
       onTerminal: async (outcome: RunTerminalOutcome) => {
@@ -324,8 +327,9 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
         }
       }
       if (row.status === "running") {
-        await deps.deliveries!.status(session, runId, "failed");
         const db = workspaceDb(user);
+        if (db) await deps.assertWorkspaceWritable?.(db);
+        await deps.deliveries!.status(session, runId, "failed");
         if (deps.allowance && db) await deps.allowance.finishByRun({ db, runId, outcome: "failure" });
       }
       throw new HttpError(409, "chat-run-not-running", row.status === "suspended" ? "研究已暂停，请提交原决策继续" : "该运行已中断且未交付结果，请重新提交研究");
@@ -485,6 +489,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
       finally { await closeCallerSessionQuietly(session); }
     })
     .post("/api/chat/runs/:runId/proposal-write", requireUser(), proposalWriteJson, async (c) => {
+      const db = workspaceDb(c.var.user);
+      if (db) await deps.assertWorkspaceWritable?.(db);
       const parsed = c.req.valid("json");
       const result = await confirmProposalWrite({
         runId: c.req.param("runId"),

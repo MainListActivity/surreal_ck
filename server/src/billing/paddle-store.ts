@@ -1,3 +1,6 @@
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
+import { toStringRecordId } from "../db/surreal-values";
 import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
 import type { PaddleLiveReviewReason } from "@surreal-ck/shared/ops-legal-billing";
 import { DateTime, RecordId, type SurrealSession } from "surrealdb";
@@ -7,7 +10,7 @@ import { getRootDatabaseSession } from "../db/root-connection";
 import { MAX_V4_REVISION_KEY } from "../db/quota-plan-rules";
 import { env, type ServerEnv } from "../env";
 import { sendCompanyOpsAlert, sendOpsAlert } from "../ops-alert/ops-alert";
-import { deliveryPaymentFacts, parseDeliveryPurchase } from "./paddle-delivery-payment";
+import { deliveryPaymentFacts, parseDeliveryPurchase, paymentReversal } from "./paddle-delivery-payment";
 import { paddleHostedEnvironment, paddleTimestamp, type PaddleEnvironment } from "./paddle-api";
 import { paddleCheckoutClaimId } from "./paddle-checkout";
 import { parseDeliveryLicenseRenewal } from "./paddle-license-renewal";
@@ -248,6 +251,11 @@ export function createPaddleEventStore(
     const planCode = (state?.kind === "transaction" && parseDeliveryPurchase(event.data)?.plan)
       || data?.custom_data?.plan_code;
     const hostedEnvironment = paddleHostedEnvironment(environment, liveAutoProvision);
+    const adjustment = hostedEnvironment !== undefined && ["adjustment.created", "adjustment.updated"].includes(event.event_type)
+      ? paymentReversal.safeParse(event.data).data : undefined;
+    const hostedReversal = adjustment && (adjustment.action === "chargeback" ||
+      (adjustment.action === "refund" && event.data.type === "full"))
+      ? new RecordId("billing_transaction", [environment, adjustment.transaction_id]) : undefined;
     const live = hostedEnvironment === "production";
     const projectsSubscription = hostedEnvironment !== undefined && state?.kind === "subscription";
     const tokenId = paddleCheckoutClaimId(data?.custom_data?.workspace_claim_token);
@@ -303,7 +311,7 @@ export function createPaddleEventStore(
 
     const db = await getDb();
     // 唯一键冲突时 INSERT IGNORE 返回空数组。事件与快照在同一事务中提交。
-    const results = await db.query<(PaddleReview | undefined)[]>(`
+    const results = await db.query<({ review?: PaddleReview; recovery?: unknown; needsWriteRecovery: boolean } | undefined)[]>(`
       BEGIN TRANSACTION;
       LET $inserted = (INSERT IGNORE INTO billing_event $event RETURN VALUE id);
       LET $review = IF $inserted != [] {
@@ -381,11 +389,34 @@ export function createPaddleEventStore(
         };
         $review;
       };
-      RETURN $review;
+      IF $inserted != [] AND $hostedReversal != NONE {
+        LET $payment = SELECT transaction_id, subscription_id, occurred_at, customer_id FROM ONLY $hostedReversal;
+        LET $item = SELECT id, workspace, subscription FROM ONLY quota_subscription_item
+          WHERE status = "active"
+            AND product_plan_revision.plan.plan_key INSIDE ["hosted_team", "hosted_business"]
+            AND subscription.provider = "paddle:" + $environment
+            AND subscription.provider_customer_id = $payment.customer_id
+            AND (subscription.provider_transaction_id = $payment.transaction_id OR (
+              $payment.subscription_id != NONE AND subscription.provider_subscription_id = $payment.subscription_id
+              AND $payment.occurred_at >= subscription.current_period_start
+              AND $payment.occurred_at <= subscription.current_period_end
+            ))
+          LIMIT 1;
+        IF $payment != NONE AND $item != NONE {
+          UPDATE $item.subscription SET status = "paused",
+            grace_until = NONE, revision += 1 RETURN NONE;
+          UPDATE $item.id SET status = "ended", ended_reason = $event.data.action, revision += 1 RETURN NONE;
+          UPDATE $item.workspace SET paddle_quota_refresh_event = $event.event_id RETURN NONE;
+        };
+      };
+      ${workspaceWriteStateProjectionSql(`(SELECT VALUE id FROM ONLY workspace WHERE paddle_quota_refresh_event = $event.event_id AND status = "active" LIMIT 1)
+        ?? (IF $projectsSubscription OR $annual != NONE { $stateId.quota_claim.workspace } ELSE { NONE })`, "defer")}
+      RETURN { review: $review, recovery: $writeTarget, needsWriteRecovery: $needsWriteRecovery };
       COMMIT TRANSACTION; /* redact */
     `, {
       event: { ...eventForStorage(event), environment, billing_country_lookup_at: lookupAt }, stateId, snapshot, billingCountry,
       environment, inheritsCountry: state?.kind === "subscription", projectsSubscription,
+      hostedReversal,
       transaction: state?.kind === "transaction", annual, tokenId, licenseRenewal,
       live, liveCheckout, liveProof, livePaymentId,
       planRevision: new RecordId("quota_plan_revision", MAX_V4_REVISION_KEY),
@@ -394,7 +425,14 @@ export function createPaddleEventStore(
       .signal(signal)
       .retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict })
       .collect();
-    const review = results.find((result) => result?.reason);
+    const outcome = results.find((result) => result && typeof result === "object" && "needsWriteRecovery" in result);
+    if (!outcome) throw new Error("Paddle webhook transaction missing outcome");
+    if (outcome.needsWriteRecovery) {
+      const recovery = toStringRecordId(outcome.recovery);
+      if (!recovery) throw new Error("Paddle webhook transaction missing recovery workspace");
+      await restoreHostedWorkspaceWrites(db, recovery, event.event_id, signal);
+    }
+    const review = outcome.review;
     if (review) void alertPaddleReview(review, alert);
     const pendingClaim = pendingClaimBilling && await markPendingClaimAlert(db, pendingClaimBilling, environment, signal);
     if (pendingClaim) {

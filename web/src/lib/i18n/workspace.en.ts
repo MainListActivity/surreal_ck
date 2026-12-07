@@ -5,6 +5,7 @@ export const workspaceEn = {
   chinese: workspaceZh.chinese,
   english: "English",
   switchWorkspace: "Switch workspace",
+  hostedReadOnly: "The hosted subscription has lapsed. This workspace is read-only; you can still view and export its data.",
   connection: (state) => `Connection status: ${state}`,
   chooseWorkspace: "Choose a workspace",
   admin: "Admin",

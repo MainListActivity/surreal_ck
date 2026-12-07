@@ -3,6 +3,7 @@ export const workspaceZh = {
   chinese: "简体中文",
   english: "English",
   switchWorkspace: "切换工作区",
+  hostedReadOnly: "托管订阅已失效。工作区目前只读，仍可查看和导出数据。",
   connection: (state: string) => `连接状态：${state}`,
   chooseWorkspace: "选择工作区",
   admin: "管理员",

@@ -1,5 +1,6 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
+import { assertWorkspaceConnectionWritable, isWorkspaceConnectionWriteLocked, setWorkspaceWriteLocked } from "./surreal";
 
 const MAX_DELAY = 60_000;
 const LIVE_SPACING = 100;
@@ -289,11 +290,27 @@ export function createWorkspaceConnection(
       return () => { group.delete(listener); };
     },
     query: async (sql, bindings) => transport().query(sql, bindings),
-    queryRaw: async (sql) => transport().queryRaw(sql),
-    transaction: async (run) => transport().transaction(run),
-    updateRecord: async (id, patch) => transport().updateRecord(id, patch),
-    createRecord: async (table, data) => transport().createRecord(table, data),
-    deleteRecord: async (id) => transport().deleteRecord(id),
+    queryRaw: async (sql) => {
+      assertWorkspaceConnectionWritable(conn);
+      return transport().queryRaw(sql);
+    },
+    transaction: async (run) => {
+      const db = transport();
+      setWorkspaceWriteLocked(db, isWorkspaceConnectionWriteLocked(conn));
+      return db.transaction(run);
+    },
+    updateRecord: async (id, patch) => {
+      assertWorkspaceConnectionWritable(conn);
+      return transport().updateRecord(id, patch);
+    },
+    createRecord: async (table, data) => {
+      assertWorkspaceConnectionWritable(conn);
+      return transport().createRecord(table, data);
+    },
+    deleteRecord: async (id) => {
+      assertWorkspaceConnectionWritable(conn);
+      return transport().deleteRecord(id);
+    },
     liveTable(table, receive, options = {}) {
       if (closed || terminal || options.signal?.aborted) return Promise.reject(cancelled());
       return new Promise((resolve, reject) => {
