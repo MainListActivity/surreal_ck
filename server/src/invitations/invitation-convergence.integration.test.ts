@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { StringRecordId, Surreal } from "surrealdb";
 import { runInvitationConvergence } from "./invitation-convergence";
+import type { ConvergenceOpsAlertInput } from "../ops-alert/convergence-alert";
 import { SurrealInviteAuditStore } from "./invite-store";
 import { INVITE_PROVISIONING_STALE } from "../workspaces/provisioning-conflict";
 
@@ -136,8 +137,19 @@ describe("invitation convergence against local SurrealDB", () => {
 
   localTest("陈旧无租约且无 IdP 用户证据的 processing 邀请幂等标记为可重试失败", async () => {
     const recordId = await createProcessing("invite-stale", { activationUrl: "stored-activation-url" });
-    const first = await runInvitationConvergence({ systemDb: systemDb() });
+    const alerts: ConvergenceOpsAlertInput[] = [];
+    const first = await runInvitationConvergence({
+      systemDb: systemDb(),
+      alert: async input => { alerts.push(input); },
+    });
     expect(first).toMatchObject({ candidates: 1, markedFailed: 1, skipped: 0, failed: 0 });
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      converger: "ops-invitation",
+      items: [{ slug: "invite-stale", stage: "invite_processing", result: "marked_failed" }],
+    });
+    expect(alerts[0]?.items[0]?.createdAt).toEqual(expect.any(String));
+    expect(JSON.stringify(alerts[0])).not.toMatch(/example\.invalid|stored-activation-url|SECRET|token|password/iu);
 
     const row = await rawInvitation(recordId);
     expect(row).toMatchObject({
@@ -151,8 +163,12 @@ describe("invitation convergence against local SurrealDB", () => {
     expect(row?.completed_at).toBeDefined();
     expect(row?.idp_user_id).toBeUndefined();
 
-    const second = await runInvitationConvergence({ systemDb: systemDb() });
+    const second = await runInvitationConvergence({
+      systemDb: systemDb(),
+      alert: async input => { alerts.push(input); },
+    });
     expect(second).toMatchObject({ candidates: 0, markedFailed: 0, skipped: 0, failed: 0 });
+    expect(alerts).toHaveLength(1);
     expect((await rawInvitation(recordId))?.completed_at).toEqual(row?.completed_at);
 
     const resumed = await store().resumeConflict(recordId, "op-convergence", {
@@ -186,7 +202,10 @@ describe("invitation convergence against local SurrealDB", () => {
       clearLease: false,
       executionUntil: new Date(Date.now() - 1_000),
     });
-    const summary = await runInvitationConvergence({ systemDb: systemDb() });
+    const summary = await runInvitationConvergence({
+      systemDb: systemDb(),
+      alert: async () => { throw new Error("alert backend unavailable"); },
+    });
     expect(summary).toMatchObject({ candidates: 1, markedFailed: 1, skipped: 0, failed: 0 });
     expect(await rawInvitation(recordId)).toMatchObject({ status: "failed", error_code: INVITE_PROVISIONING_STALE });
   }, 20_000);
