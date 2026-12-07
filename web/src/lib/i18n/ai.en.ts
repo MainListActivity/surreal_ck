@@ -4,6 +4,33 @@ export const aiEn: AiMessages = {
   title: "Ask Jiji",
   close: "Close Ask Jiji",
   feedback: "Send feedback",
+  feedbackToggle: "Feedback",
+  templateTasks: {
+    "selected-claim-review-summary": {
+      label: "Summarize claim review",
+      taskText: "Write a review summary for the selected claim covering the claimed amount, review status, evidence notes, and supporting references. If no resources are linked, keep ledger facts separate from model suggestions.",
+    },
+    "review-progress-dashboard": {
+      label: "Build review progress dashboard",
+      taskText: "Draft a claim review progress dashboard from the current workbook. Show the results and a preview of the changes first, and wait for my confirmation before saving.",
+    },
+    "claim-nature-amount-summary": {
+      label: "Total amounts by claim type",
+      taskText: "Group claims by claim type and total the claimed and approved amounts, showing each group’s amounts and the grand total.",
+    },
+    "large-claim-list": {
+      label: "Find large claims",
+      taskText: "Find claims with a claimed amount over 1,000,000, list them from highest to lowest amount, and include their review status.",
+    },
+    "evidence-gap-list": {
+      label: "Check for missing evidence",
+      taskText: "List claims whose evidence notes are empty or clearly insufficient, and explain for each one what needs to be added.",
+    },
+    "creditor-claim-summary": {
+      label: "Summarize by creditor",
+      taskText: "Summarize the number of claims, claimed amounts, and approved amounts by creditor, and identify creditors with more than one claim.",
+    },
+  },
   workbookExample: "Open workbook X",
   workbook: "Workbook",
   findExample: "Search the current data",
@@ -128,7 +155,7 @@ export const aiEn: AiMessages = {
   exactCitation: "Exact version and location",
   incompleteCitation: "This historical reference is incomplete. Run new research to verify it.",
   authorizationChange: "Access has changed. Search again or continue with currently authorized sources.",
-  routing: "Routing…",
+  routing: "Thinking…",
   sendProblem: "AI is temporarily unavailable. Try again later.",
   feedbackProblem: "Could not submit feedback. Try again later.",
   quotaSourceFailed: "Could not verify the current credit source",

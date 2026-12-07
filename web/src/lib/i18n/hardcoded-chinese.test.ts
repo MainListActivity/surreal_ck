@@ -17,6 +17,8 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
     ...directories.flatMap(directory => runtimeFiles(new URL(`${directory}/`, src), `${directory}/`)),
     "screens/EditorScreen.svelte",
     "screens/OfficeScreen.svelte",
+    "screens/TemplatesScreen.svelte",
+    "components/CreateWorkspaceDialog.svelte",
     "components/ActivityPanel.svelte",
     "components/AiDrawer.svelte",
     "components/CreditorAnnouncementArticle.svelte",
