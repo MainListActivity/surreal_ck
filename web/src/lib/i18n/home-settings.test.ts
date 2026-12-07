@@ -12,6 +12,7 @@ import { settingsZh } from "./settings.zh";
 
 const migrated = [
   "screens/HomeScreen.svelte",
+  "screens/TemplatesScreen.svelte",
   "screens/ProfileScreen.svelte",
   "screens/WorkspaceSettingsScreen.svelte",
   "lib/workbook-home.ts",

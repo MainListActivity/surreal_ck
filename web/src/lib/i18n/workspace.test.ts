@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "svelte/compiler";
 import ts from "typescript";
-import { issueText, trialExclusion, trialExpiryNotice, trialFormat, trialStartIssue } from "./workspace";
+import { issueText, trialCapacityLabel, trialExclusion, trialExpiryNotice, trialFormat, trialStartIssue } from "./workspace";
 import { workspaceEn } from "./workspace.en";
 import { workspaceZh } from "./workspace.zh";
 
@@ -113,7 +113,7 @@ test("试用预览保持中文原时间、数值、标点和规则；英文格�
   expect(zh.list([zh.number(1000), zh.number(24)])).toBe("1000、24");
   expect(en.datetime(start)).toContain("UTC");
   expect(en.list([en.number(1000), en.number(24)])).toBe("1,000 and 24");
-  expect(trialExclusion("自动充值和自动转付费", workspaceEn)).toBe("Automatic top-ups and automatic conversion to a paid plan");
+  expect(trialExclusion("自动充值和自动转付费", workspaceEn)).toBe("automatic top-ups and automatic conversion to a paid plan");
   expect(trialExclusion("其他条款", workspaceEn)).toBe("其他条款");
   expect(trialExpiryNotice(workspaceZh.expiryNotice, workspaceEn)).toBe(workspaceEn.expiryNotice);
 });
@@ -133,4 +133,35 @@ test("交付中在中英文中均为进行中提示，等待超时引导使用�
   expect(issueText(issue, "en", workspaceEn)).toBe("Setting up your trial…");
   expect(issueText({ key: "trialProgressTimeout" }, "zh", workspaceZh)).toContain("使用原请求重试");
   expect(issueText({ key: "trialProgressTimeout" }, "en", workspaceEn)).toContain("Try again later with the original request");
+});
+
+test("试用容量标签、不包含项和到期提醒在英文中可读，中文原文不变", () => {
+  const zh = trialFormat("zh");
+  const en = trialFormat("en");
+  const capacity = [{ label: "实体数据表数", limit: 20 }, { label: "每张实体表字段数", limit: 50 }, { label: "每张实体表记录数", limit: 10000 }];
+  expect(workspaceZh.trialCapacity(zh.list(capacity.map(c => workspaceZh.trialCapacityItem(trialCapacityLabel(c.label, workspaceZh), zh.number(c.limit))))))
+    .toBe("容量：实体数据表数 20、每张实体表字段数 50、每张实体表记录数 10000");
+  expect(workspaceEn.trialCapacity(en.list(capacity.map(c => workspaceEn.trialCapacityItem(trialCapacityLabel(c.label, workspaceEn), en.number(c.limit))))))
+    .toBe("Capacity: up to 20 entity tables, 50 fields per entity table, and 10,000 records per entity table");
+  expect(trialCapacityLabel("自建数据表", workspaceEn)).toBe("自建数据表");
+
+  const excludes = Object.values(workspaceZh.exclusions);
+  expect(workspaceZh.trialExclusions(zh.clauses(excludes.map(value => trialExclusion(value, workspaceZh)))))
+    .toBe("不包含：专业模块、Max API/MCP 与批量复制、自动充值和自动转付费");
+  expect(workspaceEn.trialExclusions(en.clauses(excludes.map(value => trialExclusion(value, workspaceEn)))))
+    .toBe("Not included: specialty modules; Max API/MCP access and bulk copying; automatic top-ups and automatic conversion to a paid plan");
+
+  expect(workspaceZh.trialReminders(zh.list(["72", "24"])) + workspaceZh.trialSemanticSearch)
+    .toBe("到期前提醒：72、24 小时。语义检索销售范围需另行获批。");
+  expect(workspaceEn.trialReminders(en.list([72, 24].map(en.number)))).toBe("We’ll send reminders 72 and 24 hours before the trial ends.");
+  expect(workspaceEn.trialReminders(en.list([24].map(en.number)))).not.toContain("semantic");
+});
+
+test("首次提交试用不显示“正在恢复原请求”，只在恢复未完成的请求时显示", async () => {
+  const source = await Bun.file(new URL("../../components/CreateWorkspaceDialog.svelte", import.meta.url)).text();
+  expect(source).toContain("let resumed = $state(savedRequest !== null);");
+  expect(source).toContain("{#if resumed}<p>{copy.restoredRequest}</p>{/if}");
+  expect(source).not.toContain("{#if requestLocked}<p>{copy.restoredRequest}</p>{/if}");
+  expect(source).toContain("resumed = requestLocked && pendingEnter === null;");
+  expect(source).toContain("<p>{copy.trialSemanticSearch}</p>");
 });
