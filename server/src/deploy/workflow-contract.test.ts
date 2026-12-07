@@ -928,7 +928,7 @@ describe("production-public-surface-probe.yml（生产外部拨测）", () => {
   const job = doc.jobs.probe;
 
   test("每 5 分钟 schedule，且保留手动告警链路演练入口", () => {
-    expect(doc.on.schedule).toEqual([{ cron: "2-57/5 * * * *" }]);
+    expect(doc.on.schedule).toEqual([{ cron: "2/5 * * * *" }]);
     expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.type).toBe("boolean");
     expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.default).toBe(false);
   });
