@@ -22,6 +22,10 @@ const root = new Surreal();
 const connections: Surreal[] = [];
 const key = "11".repeat(32); // isolated test key, never a deployment credential
 const store = new ChatDeliveryStore(key);
+const rootAuthentication = {
+  username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root",
+  password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
+};
 const context = createDefaultAiContextSnapshot();
 let allowance: AiAllowanceService;
 let subject = "member";
@@ -73,7 +77,7 @@ async function ledger(runId: string) {
 
 beforeAll(async () => {
   if (process.env.RUN_LOCAL_SURREALDB_TESTS !== "1") return;
-  await root.connect(url, { authentication: { username: "root", password: "root" }, namespace: "d1_test", database: db });
+  await root.connect(url, { authentication: rootAuthentication, namespace: "d1_test", database: db });
   for (const script of await loadTemplateScripts({ oidcJwksUrl: "https://fixture.test/jwks" })) await root.query(script.sql);
   await root.query(`CREATE user:member CONTENT { subject: "member", kind: "human", email: "member@fixture.test", is_admin: false };
     CREATE user:other CONTENT { subject: "other", kind: "human", email: "other@fixture.test", is_admin: false };
@@ -128,6 +132,47 @@ local("HTTP concurrent retry, disconnected delivery, process restart recovery an
   subject = "other";
   expect((await restarted.post(`/api/chat/runs/${start.runId}/recover`)).status).toBe(403);
   subject = "member";
+});
+
+local("恢复请求切到另一进程时，仍在执行的原运行可以交付并结算一次", async () => {
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const original = makeApp(async input => {
+    await held;
+    return { runId: input.runId, finalText: "桥接期间生成的原回复", status: "success" };
+  });
+  const bridge = makeApp(async () => { throw new Error("recovery must not call the model"); });
+  try {
+    const started = await original.post("/api/chat", { message: "fixture", idempotencyKey: "origin-handoff" });
+    expect(started.status).toBe(200);
+    const { runId } = await started.json() as { runId: string };
+    expect(original.registry.get(runId)).toBeDefined();
+    expect(bridge.registry.get(runId)).toBeUndefined();
+
+    const events: ChatStreamEvent[] = [];
+    original.bus.subscribe(runId, event => events.push(event));
+    const disconnected = await bridge.post(`/api/chat/runs/${runId}/recover`);
+    expect(disconnected.status).toBe(503);
+    expect(await disconnected.json()).toMatchObject({ code: "chat-stream-temporarily-unavailable" });
+    const pending = await ledger(runId);
+    release();
+    await until(async () => events.some(event => event.kind === "done" || event.kind === "error"));
+
+    const recovered = await bridge.post(`/api/chat/runs/${runId}/recover`);
+    expect({
+      pending: pending.map(({ kind }) => kind).sort(),
+      terminal: events.find(event => event.kind === "done" || event.kind === "error")?.kind,
+      recovered: recovered.status,
+      final: (await ledger(runId)).map(({ kind }) => kind).sort(),
+    }).toEqual({
+      pending: ["reserve"],
+      terminal: "done",
+      recovered: 200,
+      final: ["reserve", "settle"],
+    });
+  } finally {
+    release();
+  }
 });
 
 local("real persistence rejection and model failure release, with no success broadcast", async () => {
@@ -189,7 +234,7 @@ local("platform evidence re-verification reads current facts: license/item/colle
   const contentDb = `${db}_content`;
   await root.query(`DEFINE DATABASE ${contentDb};`);
   const contentRoot = new Surreal(); connections.push(contentRoot);
-  await contentRoot.connect(url, { authentication: { username: "root", password: "root" }, namespace: "d1_test", database: contentDb });
+  await contentRoot.connect(url, { authentication: rootAuthentication, namespace: "d1_test", database: contentDb });
   for (const script of await loadPlatformContentScripts()) await contentRoot.query(script.sql);
   await contentRoot.query(`
     CREATE content_source:s SET source_key='s', label='synthetic', base_url='https://example.invalid', status='active', allowed_actions=['publish'];
@@ -271,6 +316,9 @@ local("私有证据变化后旧答复失效，中断后的恢复只释放额度"
   const runId = "process-interrupted";
   await store.claim(session, { runId, requestKey: runId, requestHash: requestDigest(runId) });
   await allowance.reserve({ db, runId, actionKey: "research", channel: "interactive", actor: new StringRecordId("user:member"), idempotencyKey: runId });
+  // registry 缺席也可能是发布桥接。只在共享库确认执行已失败时释放预留。
+  await root.query(`CREATE workflow_run:interrupted SET owner_user = user:member, run_id = $runId,
+    workflow_name = "routerWorkflow", kind = "router", state = {}, status = "failed";`, { runId });
   const h = makeApp(async () => { throw new Error("must not rerun"); });
   expect((await h.post(`/api/chat/runs/${runId}/recover`)).status).toBe(409);
   expect((await ledger(runId)).filter(e => e.kind === "release")).toHaveLength(1);

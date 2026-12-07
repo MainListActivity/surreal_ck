@@ -3,8 +3,11 @@ import { isRetryableTxnError } from "../ai-allowance/service";
 import { HttpError } from "../http-error";
 
 /** 原子抢占当前调用者的研究恢复窗口；进程重启后可恢复，旧 fence 不能释放新窗口。 */
-export async function claimResumeWindow(session: Pick<Surreal, "query">, runId: string): Promise<() => Promise<void>> {
-  const fence = crypto.randomUUID();
+export async function claimResumeWindow(
+  session: Pick<Surreal, "query">,
+  runId: string,
+  fence: string = crypto.randomUUID(),
+): Promise<() => Promise<void>> {
   const result = await session.query<[Array<{ resume_fence?: string }>]>(`
     UPDATE workflow_run SET resume_fence = $fence, resume_until = time::now() + 15m
     WHERE run_id = $runId AND workflow_name = "routerWorkflow"

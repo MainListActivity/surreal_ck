@@ -3,6 +3,7 @@ import { Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { homedir } from "node:os";
 import { claimResumeWindow } from "./resume-window";
+import { loadSuspendedRunDecision } from "../ai/suspend-recovery";
 
 // 独立 memory 实例；业务调用者为 RECORD 会话，root 只准备夹具与模拟控制面变更。
 test("LCA07 fork：恢复 owner/workspace/disabled 边界、并发 fence 与重启窗口", async () => {
@@ -41,10 +42,14 @@ test("LCA07 fork：恢复 owner/workspace/disabled 边界、并发 fence 与重�
     const oldRelease = winner.value;
     // 进程失联后等待期限：新进程可以抢占，旧 fence 无权释放新窗口。
     await root.query("UPDATE workflow_run:r SET resume_until=time::now()-1s;");
-    const release = await claimResumeWindow(await caller("ws_a"), "research");
+    expect((await loadSuspendedRunDecision(a, "research"))?.resumeFence).toBeUndefined();
+    const currentFence = crypto.randomUUID();
+    const release = await claimResumeWindow(await caller("ws_a"), "research", currentFence);
     await oldRelease();
     await expect(claimResumeWindow(a, "research")).rejects.toMatchObject({ code: "authorization_changed" });
+    expect((await loadSuspendedRunDecision(a, "research"))?.resumeFence).toBe(currentFence);
     await release();
+    expect((await loadSuspendedRunDecision(a, "research"))?.resumeFence).toBeUndefined();
     await root.query("UPDATE user:a SET disabled_at=time::now();");
     await expect(claimResumeWindow(a, "research")).rejects.toMatchObject({ code: "authorization_changed" });
   } finally { await Promise.all(callers.map(c=>c.close().catch(()=>{}))); await root.close().catch(()=>{}); proc.kill(); await proc.exited; }
