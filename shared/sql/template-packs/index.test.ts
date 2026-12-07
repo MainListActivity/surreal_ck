@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { computeEntityCapacityNeed, ENTITY_SYSTEM_FIELD_COUNT } from "../../src/native-quota/capacity";
+import { TRIAL_V3_LIMITS } from "../../src/native-quota/plan-rules";
 import { loadTemplatePackScripts } from "./index";
 
 type VoteOption = { key: string; label: string };
@@ -9,7 +12,39 @@ type VoteAgendaItem = { title: string; options: VoteOption[]; allowChange: boole
 type RosterPreset = { key: string; sheet_key: string; display_key: string; check_key?: string; vote_weight_key?: string; vote_agenda?: VoteAgendaItem[] };
 type ColumnDef = { key: string; field_type: string; required?: boolean; constraints?: { min?: number } };
 type SampleRecord = { key: string; values: Record<string, unknown> };
-type SheetDef = { key: string; column_defs: ColumnDef[]; sample_records?: SampleRecord[] };
+type SheetDef = { key: string; label?: string; column_defs: ColumnDef[]; sample_records?: SampleRecord[] };
+type WorkbookTemplateSeed = {
+  key: string;
+  label: string;
+  builtin?: boolean;
+  column_defs?: ColumnDef[];
+  sheet_defs?: SheetDef[];
+};
+
+function extractInsertTemplatesLiteral(sql: string): string {
+  const start = sql.indexOf("INSERT INTO workbook_template [");
+  if (start < 0) throw new Error("missing INSERT INTO workbook_template [");
+  let depth = 0;
+  let inString = false;
+  const openBracket = sql.indexOf("[", start);
+  for (let i = openBracket; i < sql.length; i += 1) {
+    const char = sql[i];
+    if (inString) {
+      if (char === "\\") i += 1;
+      else if (char === '"') inString = false;
+    } else if (char === '"') inString = true;
+    else if (char === "[" || char === "{") depth += 1;
+    else if (char === "]" || char === "}") {
+      depth -= 1;
+      if (depth === 0) return sql.slice(openBracket, i + 1);
+    }
+  }
+  throw new Error("unterminated INSERT INTO workbook_template [");
+}
+
+function parseTemplatePackEntries(sql: string): WorkbookTemplateSeed[] {
+  return parseSurqlLiteral<WorkbookTemplateSeed[]>(extractInsertTemplatesLiteral(sql));
+}
 
 // 从模板包 SurrealQL 中截取 `<field>: [ ... ]` 字面量；仅用于只含字符串/数字/布尔/嵌套对象的配置片段。
 function extractArrayLiteral(sql: string, field: string, from = 0): string {
@@ -286,5 +321,72 @@ describe("template pack scripts", () => {
       "loose: vote_weight_key loose_weight must forbid negative weights",
       "sample: sample bad has invalid weight -1",
     ]);
+  });
+
+  test("D37：所有内置工作区模板在 trial_v3 容量（8 表 / 14 物理字段 / 100 记录）内可装", async () => {
+    const packsDir = fileURLToPath(new URL(".", import.meta.url));
+    const packNames = (await readdir(packsDir))
+      .filter((entry) => entry.endsWith(".surql"))
+      .map((entry) => entry.slice(0, -".surql".length))
+      .sort();
+    expect(packNames).toEqual(["bankruptcy-claims", "legal-starter"]);
+
+    const scripts = await loadTemplatePackScripts({ selectedPacks: packNames, packsDir });
+    const builtinTemplates: Array<{ pack: string; template: WorkbookTemplateSeed }> = [];
+    for (const script of scripts) {
+      for (const template of parseTemplatePackEntries(script.sql)) {
+        if (template.builtin === true) {
+          builtinTemplates.push({ pack: script.name, template });
+        }
+      }
+    }
+
+    expect(builtinTemplates.map(({ template }) => template.key).sort()).toEqual([
+      "asset",
+      "bankruptcy-claims",
+      "case",
+      "compliance",
+      "diligence",
+      "entity",
+    ]);
+
+    for (const { template } of builtinTemplates) {
+      const sheets = template.sheet_defs && template.sheet_defs.length > 0
+        ? template.sheet_defs.map((sheet) => ({
+            label: sheet.label ?? sheet.key,
+            businessFields: sheet.column_defs.length,
+            initialRecords: sheet.sample_records?.length ?? 0,
+          }))
+        : [{
+            label: template.label,
+            businessFields: template.column_defs?.length ?? 0,
+            initialRecords: 0,
+          }];
+
+      const need = computeEntityCapacityNeed(sheets);
+      expect(need.tables).toBeLessThanOrEqual(TRIAL_V3_LIMITS.tables);
+      expect(need.maxPhysicalFields).toBeLessThanOrEqual(TRIAL_V3_LIMITS.fields);
+      expect(need.maxRecordsPerTable).toBeLessThanOrEqual(TRIAL_V3_LIMITS.records);
+
+      for (const sheet of sheets) {
+        expect(sheet.businessFields + ENTITY_SYSTEM_FIELD_COUNT).toBeLessThanOrEqual(TRIAL_V3_LIMITS.fields);
+        expect(sheet.initialRecords).toBeLessThanOrEqual(TRIAL_V3_LIMITS.records);
+      }
+    }
+
+    // 显式核对破产债权管理两表物理口径：2 张实体表、creditors=7+2=9 字段/6 记录、claims=9+2=11 字段/12 记录。
+    const claimsTemplate = builtinTemplates.find(({ template }) => template.key === "bankruptcy-claims")!.template;
+    const claimsNeed = computeEntityCapacityNeed(
+      claimsTemplate.sheet_defs!.map((sheet) => ({
+        label: sheet.label ?? sheet.key,
+        businessFields: sheet.column_defs.length,
+        initialRecords: sheet.sample_records?.length ?? 0,
+      })),
+    );
+    expect(claimsNeed).toEqual({
+      tables: 2,
+      maxPhysicalFields: 11,
+      maxRecordsPerTable: 12,
+    });
   });
 });
