@@ -580,6 +580,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     }))
     .route("/", createOfficeRoutes({
       assertWorkspaceWritable,
+      openCallerSession: options.createCallerSession,
       bootstrap: options.officeBootstrap ?? createProductionOfficeBootstrap(),
       wakeRequest: options.officeRequestWake ?? createProductionOfficeRequestWake(),
       dispatchTask: options.officeTaskDispatch ?? createProductionOfficeTaskDispatch(),

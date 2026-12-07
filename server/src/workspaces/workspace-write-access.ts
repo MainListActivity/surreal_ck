@@ -27,23 +27,24 @@ export async function assertWorkspaceWritable(database: string): Promise<void> {
   }
 }
 
-export function workspaceWriteStateProjectionSql(workspace: string, recovery: "defer" | "verify" | "ignore" = "ignore"): string {
+export function workspaceWriteStateProjectionSql(workspace: string, recovery: "defer" | "verify" | "applied" | "ignore" = "ignore"): string {
   return `
     LET $writeTarget = ${workspace};
     LET $requestedDb = $writeTarget.db_name ?? "_system";
     LET $writeDb = IF (INFO FOR NS).databases[$requestedDb] != NONE { $requestedDb } ELSE { "_system" };
     LET $writeState = IF $writeDb != "_system" { fn::hosted_workspace_write_state($writeTarget) } ELSE { NONE };
-    IF ${recovery === "verify"} AND $writeState.hosted AND !$writeState.read_only AND (
+    LET $quotaPending = $writeState.hosted AND !$writeState.read_only AND (
       $writeTarget.applied_entitlement = NONE OR $writeTarget.applied_entitlement != $writeTarget.desired_entitlement
       OR $writeTarget.applied_quota_projection = NONE OR $writeTarget.applied_quota_projection != $writeTarget.desired_quota_projection
       OR $writeTarget.applied_entitlement.service_mode NOT IN ["standard", "grace"]
-    ) { THROW "Hosted workspace quota recovery is still pending"; };
+    );
+    IF ${recovery === "verify"} AND $quotaPending { THROW "Hosted workspace quota recovery is still pending"; };
     USE DB $writeDb;
     LET $hasWriteState = $writeState != NONE AND (INFO FOR DB).tables.workspace_write_state != NONE;
     LET $needsWriteRecovery = IF ${recovery === "defer"} AND $hasWriteState AND $writeState.hosted AND !$writeState.read_only {
       !fn::workspace_writes_allowed()
     } ELSE { false };
-    IF $hasWriteState AND !$needsWriteRecovery {
+    IF $hasWriteState AND !$needsWriteRecovery AND !(${recovery === "applied"} AND $quotaPending) {
       UPSERT workspace_write_state:current CONTENT {
         hosted: $writeState.hosted,
         writable_until: $writeState.writable_until

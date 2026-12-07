@@ -5,6 +5,8 @@ import { normalizeOfficeDdl, officeDdlFingerprint, DDL_TERMINAL } from "@surreal
 import type { TriggerHandlerContext, TriggerSession } from "./employee-trigger-runtime";
 import { createEmployeeLifecycle } from "./employee-lifecycle";
 import { getRootDatabaseSession } from "../../src/db/root-connection";
+import { HttpError } from "../../src/http-error";
+import { WORKSPACE_READ_ONLY } from "../../src/workspaces/workspace-write-access";
 import { getEmployeeRuntime } from "./employee-service";
 import {
   createOfficeRequest, createOfficeTaskOnce, deliverOfficeReport, getOfficeTask,
@@ -72,6 +74,8 @@ export async function proposeOfficeDdl(session: TriggerSession, input: {
     notification: new StringRecordId(notification), op: change.op, spec: change,
     rationale: input.rationale.trim(), impact: input.impact.trim(), fingerprint,
   };
+  const [writable] = await session.query<[boolean]>("RETURN fn::workspace_writes_allowed();");
+  if (writable !== true) throw new HttpError(409, WORKSPACE_READ_ONLY, "托管订阅已失效，工作区目前只读。");
   await session.query("INSERT INTO office_ddl_intent $content ON DUPLICATE KEY UPDATE fingerprint = $content.fingerprint;", { content });
   const [[stored]] = await session.query<[{ author?: unknown }[]]>("SELECT author FROM $intent", { intent: new StringRecordId(id) });
   if (String(stored?.author) !== input.author) throw new Error("ddl-proposal-denied");

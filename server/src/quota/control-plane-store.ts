@@ -10,6 +10,7 @@ import { omitNullishSurrealFields } from "@surreal-ck/shared";
 import { DateTime, jsonify, StringRecordId } from "surrealdb";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { toStringRecordId } from "../db/surreal-values";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { stableSha256 } from "./canonical";
 import type {
   AppliedQuotaState,
@@ -556,6 +557,7 @@ export class SurrealQuotaControlPlaneStore
             CREATE $audit CONTENT $auditContent;
           };
         };
+        ${workspaceWriteStateProjectionSql("IF $owns AND $succeeded { $workspace } ELSE { NONE }", "applied")}
         RETURN $owns;
         COMMIT TRANSACTION;
       `,
@@ -577,7 +579,9 @@ export class SurrealQuotaControlPlaneStore
         auditContent,
       },
     );
-    return statementValue(result, 6) === true ? "committed" : "lease_lost";
+    return Array.isArray(result) && result.slice().reverse().find((value: unknown) => typeof value === "boolean") === true
+      ? "committed"
+      : "lease_lost";
   }
 
   private operationPatch(

@@ -909,10 +909,23 @@ localTest("签名调整通知：部分退款不关闸，全额退款锁定，重
     expect((await deliver("evt_write_state_resume", "subscription.resumed", hostedAt(16), renewed)).status).toBe(200);
     expect(await read()).toEqual([true]);
     expect(await insert()).toMatchObject([[{ proof: true }]]);
+
+    expect((await deliver("evt_write_state_pause_again", "subscription.paused", hostedAt(17), {
+      ...renewed, status: "paused",
+    })).status).toBe(200);
+    await applyQuota("fixture-paused-quota-again");
+    await db.query(`UPDATE workspace_quota_runtime SET lease_owner = "periodic-worker",
+      lease_expires_at = time::now() + 1m WHERE workspace = $workspace;`, target).collect();
+    expect((await deliver("evt_write_state_resume_contended", "subscription.resumed", hostedAt(18), renewed)).status).toBe(500);
+    expect(await read()).toEqual([false]);
+    await db.query("UPDATE workspace_quota_runtime SET lease_expires_at = time::now() - 1s WHERE workspace = $workspace;", target).collect();
+    expect(await worker.runOnce(target.workspace)).toMatchObject({ kind: "processed", reconcile: { kind: "succeeded" } });
+    expect(await read()).toEqual([true]);
+    expect(await insert()).toMatchObject([[{ proof: true }]]);
   } finally {
     await root.closeSession();
   }
-});
+}, 15_000);
 
 localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", async () => {
   const target = await claimTarget("paddle_chargeback_write_state");

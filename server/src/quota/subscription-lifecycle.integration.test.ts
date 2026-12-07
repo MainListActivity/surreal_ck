@@ -918,8 +918,33 @@ describe("quota subscription lifecycle against local SurrealDB", () => {
         leaseDurationMs: 1,
       });
       if (!firstEndClaim) throw new Error("expected first end claim");
-      const firstEnd = await store.applyOperatorMutation(firstEndClaim);
-      expect(firstEnd.workspaces.map(String)).toEqual(["workspace:acme"]);
+      const gateSession = await db!.forkSession();
+      await gateSession.use({ namespace, database: "ws_acme" });
+      const gateSql = await readFile(new URL("../../../shared/sql/workspace-template/092-hosted-workspace-read-only.surql", import.meta.url), "utf8");
+      await gateSession.query(gateSql).collect();
+      await gateSession.query(`
+        UPSERT workspace_write_state:current SET hosted = true, writable_until = time::now() + 1h;
+        DEFINE TABLE gate_member PERMISSIONS NONE;
+        CREATE gate_member:member;
+        DEFINE ACCESS gate_employee ON DATABASE TYPE RECORD SIGNIN (SELECT * FROM gate_member:member) DURATION FOR SESSION 1h;
+        DEFINE TABLE gate_probe PERMISSIONS FOR select FULL FOR create, update, delete WHERE fn::workspace_writes_allowed();
+      `).collect();
+      await db!.query(`UPDATE quota_subscription_item SET product_plan_revision = product_plan_revision:hosted_team_v1
+        WHERE subscription = $subscription AND status = "active";`, { subscription: id(activeSubscription) }).collect();
+      const employee = await db!.forkSession();
+      try {
+        await employee.signin({ namespace, database: "ws_acme", access: "gate_employee", variables: {} });
+        await employee.query("CREATE gate_probe:proof SET value = 1;").collect();
+        expect(await employee.query("SELECT VALUE value FROM gate_probe;").collect()).toEqual([[1]]);
+        const firstEnd = await store.applyOperatorMutation(firstEndClaim);
+        expect(firstEnd.workspaces.map(String)).toEqual(["workspace:acme"]);
+        expect(await gateSession.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([false]);
+        await employee.query("UPDATE gate_probe:proof SET value = 2;").collect();
+        expect(await employee.query("SELECT VALUE value FROM gate_probe;").collect()).toEqual([[1]]);
+      } finally {
+        await employee.closeSession();
+        await gateSession.closeSession();
+      }
       const revisionAfterFirst = rows(await db!.query(
         "SELECT revision FROM ONLY $subscription;",
         { subscription: id(activeSubscription) },

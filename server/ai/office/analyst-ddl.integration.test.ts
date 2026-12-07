@@ -290,6 +290,14 @@ test("VO05 实际 fork + admin/participant/employee + Mastra：开岗、DDL、�
     expect(forgedNote).toHaveLength(0);
     expect((await readOfficeDdl(connection, intent.id)).status).toBe("requested");
 
+    await fixture.root.query("UPSERT workspace_write_state:current SET hosted = true, writable_until = NONE;").collect();
+    await expect(proposeOfficeDdl(analyst, {
+      task: intent.task, author: analystId, to: "user:owner",
+      change: { op: "define_table", table: "ent_lapsed_proposal" },
+      rationale: "只读验证", impact: "只新增结构",
+    })).rejects.toMatchObject({ status: 409, code: "workspace-read-only" });
+    await fixture.root.query("UPDATE workspace_write_state:current SET writable_until = time::now() + 1h;").collect();
+
     expect((await decideOfficeDdl(connection, intent.id, "approve")).status).toBe("succeeded");
     const [fields] = await admin.query<[Record<string, string>]>("RETURN (INFO FOR TABLE ent_sales).fields");
     expect(fields?.note).toMatch(/TYPE (none \| string|option<string>)/);

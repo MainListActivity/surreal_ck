@@ -349,6 +349,7 @@ export class QuotaLifecycleCoordinator {
   private readonly leaseDurationMs: number;
   private readonly retryMs: number;
   private readonly operatorMaintenance?: QuotaOperatorMaintenancePort;
+  private readonly recoverWorkspaceWrites?: (workspace: StringRecordId) => Promise<void>;
 
   constructor(
     private readonly store: QuotaLifecycleStore,
@@ -360,12 +361,14 @@ export class QuotaLifecycleCoordinator {
       leaseDurationMs?: number;
       retryMs?: number;
       operatorMaintenance?: QuotaOperatorMaintenancePort;
+      recoverWorkspaceWrites?: (workspace: StringRecordId) => Promise<void>;
     }> = {},
   ) {
     this.clock = options.clock ?? { now: () => DateTime.now() };
     this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_MS;
     this.retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
     this.operatorMaintenance = options.operatorMaintenance;
+    this.recoverWorkspaceWrites = options.recoverWorkspaceWrites;
   }
 
   ingestProviderEvent(
@@ -514,6 +517,9 @@ export class QuotaLifecycleCoordinator {
             correlationId: claim.correlationId,
             causationId: claim.intent.toString(),
           });
+          if (claim.kind === "subscription_upsert") {
+            await this.recoverWorkspaceWrites?.(workspace);
+          }
         }
       }
       const settled = await this.store.settleOperatorIntent(

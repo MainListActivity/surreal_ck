@@ -130,6 +130,25 @@ describe("POST /api/workspaces/:slug/office/bootstrap", () => {
   });
 });
 
+test("失效工作区拒绝办公室 DDL，不打开管理员数据库会话", async () => {
+  let opened = false;
+  const app = createApp({
+    assertWorkspaceWritable: async (database) => {
+      expect(database).toBe("ws_acme");
+      throw new HttpError(409, "workspace-read-only", "只读");
+    },
+    createCallerSession: async () => { opened = true; throw new Error("unexpected session"); },
+    employeeWorkspaceResolver: async () => ({ dbName: "ws_acme" }),
+    requireUser: () => useUser(adminUser),
+  });
+  for (const action of ["approve", "reject", "reconcile"]) {
+    const response = await app.fetch(post(`/api/workspaces/acme/office/ddl/office_ddl_intent%3Addl_a1/${action}`));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "workspace-read-only" } });
+  }
+  expect(opened).toBeFalse();
+});
+
 describe("POST /api/workspaces/:slug/office/requests/:notificationId/wake", () => {
   const WAKE_PATH = "/api/workspaces/acme/office/requests/user_notification%3Aofreq_t1_x/wake";
 
