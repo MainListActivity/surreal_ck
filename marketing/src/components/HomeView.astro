@@ -144,8 +144,8 @@ const year = new Date().getFullYear();
           </div>
           <div class="hero-stage-shell">
             <div class="stage-caption" aria-hidden="true">
-              <span>01 / PRODUCT VIEW</span>
-              <span>SCROLL TO EXPLORE</span>
+              <span>{t.stageCaption.productView}</span>
+              <span>{t.stageCaption.scrollExplore}</span>
             </div>
             <ProductStage locale={locale} />
           </div>
@@ -324,7 +324,7 @@ const year = new Date().getFullYear();
             </div>
           </div>
           <div class="security-visual" aria-label={t.security.visualLabel}>
-            <div class="security-core"><ShieldCheck size={28} /><strong>Workspace DB</strong><small>{t.security.core}</small></div>
+            <div class="security-core"><ShieldCheck size={28} /><strong>{t.security.databaseLabel}</strong><small>{t.security.core}</small></div>
             <div class="role role-admin"><span>{t.security.roles[0].mark}</span><p><strong>{t.security.roles[0].title}</strong><small>{t.security.roles[0].sub}</small></p><i></i></div>
             <div class="role role-member"><span>{t.security.roles[1].mark}</span><p><strong>{t.security.roles[1].title}</strong><small>{t.security.roles[1].sub}</small></p><i></i></div>
             <div class="role role-ai"><span><Sparkles size={13} /></span><p><strong>{t.security.roles[2].title}</strong><small>{t.security.roles[2].sub}</small></p><i></i></div>
