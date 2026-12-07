@@ -866,6 +866,39 @@ localTest("签名调整通知：部分退款不关闸，全额退款锁定，续
   }
 });
 
+localTest("拒付先送达：延迟及同订阅活跃通知不会解除只读", async () => {
+  const target = await claimTarget("paddle_chargeback_write_state");
+  const database = "ws_paddle_chargeback_write_state";
+  const active = hostedData("sub_chargeback_write_state", 3);
+  const payment = { id: "txn_1123456789abcdefghijklmnop", status: "completed", customer_id: target.customerId, subscription_id: active.id };
+  const root = await db.forkSession();
+  try {
+    await db.query(`DEFINE DATABASE ${database};`).collect();
+    await root.use({ namespace, database });
+    const script = (await loadTemplateScripts()).find(({ version }) => version === 92)!;
+    await root.query(script.sql).collect();
+    expect((await deliver("evt_chargeback_write_create", "subscription.created", hostedAt(20), active)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+    expect((await deliver("evt_chargeback_write_payment", "transaction.completed", hostedAt(21), payment)).status).toBe(200);
+    const assertReadOnly = async (locked: boolean) => {
+      expect(await isWorkspaceReadOnly(database, db)).toBe(locked);
+      expect(await root.query("RETURN fn::workspace_writes_allowed();").collect()).toEqual([!locked]);
+    };
+    await assertReadOnly(false);
+    expect((await deliver("evt_chargeback_write_reversal", "adjustment.created", hostedAt(23), {
+      id: "adj_write_state_chargeback", action: "chargeback", status: "approved",
+      transaction_id: payment.id, customer_id: target.customerId,
+    })).status).toBe(200);
+    await assertReadOnly(true);
+    expect((await deliver("evt_chargeback_write_stale", "subscription.updated", hostedAt(22), active)).status).toBe(200);
+    await assertReadOnly(true);
+    expect((await deliver("evt_chargeback_write_later", "subscription.updated", hostedAt(24), active)).status).toBe(200);
+    await assertReadOnly(true);
+  } finally {
+    await root.closeSession();
+  }
+});
+
 const capturedTotals = (currency: "CNY" | "USD", subtotal: number, tax: number) => ({
   currency_code: currency, subtotal: String(subtotal), tax: String(tax),
   total: String(subtotal + tax), grand_total: String(subtotal + tax), discount: "0", credit: "0", balance: "0",

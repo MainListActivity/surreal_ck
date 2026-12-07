@@ -403,7 +403,9 @@ export function createPaddleEventStore(
             ))
           LIMIT 1;
         IF $payment != NONE AND $item != NONE {
-          UPDATE $item.subscription SET status = "paused",
+          UPDATE $item.subscription SET
+            status = IF $event.data.action = "chargeback" { "canceled" } ELSE { "paused" },
+            canceled_at = IF $event.data.action = "chargeback" { $event.occurred_at } ELSE { canceled_at },
             grace_until = NONE, revision += 1 RETURN NONE;
           UPDATE $item.id SET status = "ended", ended_reason = $event.data.action, revision += 1 RETURN NONE;
           UPDATE $item.workspace SET paddle_quota_refresh_event = $event.event_id RETURN NONE;
