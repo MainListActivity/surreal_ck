@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { parse } from "parse5";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
+import { MARKETING_CSP_REPORT_ONLY_DIRECTIVES } from "../src/edge/security-policy.ts";
 import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
 
@@ -80,6 +81,14 @@ export const FORBIDDEN_HOSTS = [
 
 /** Pages 高级模式必需的边缘文件。 */
 export const REQUIRED_EDGE_FILES = ["/_worker.js", "/_routes.json"];
+
+/** CSP 只声明浏览器允许什么，本身不会加载资源；检查真实资源引用前先把这些声明从打包后的 Worker 中剔除。 */
+function withoutCspDeclarations(file, content) {
+  if (file !== "/_worker.js") return content;
+  let result = content;
+  for (const directive of MARKETING_CSP_REPORT_ONLY_DIRECTIVES) result = result.replaceAll(directive, "");
+  return result;
+}
 
 const ENGLISH = htmlLang("en");
 const CHINESE = htmlLang("zh");
@@ -332,7 +341,8 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
       if (legacy.test(content)) problems.push(`${file} 使用了未加载的字体族名 ${legacy.source}，应使用带 Variable 后缀的族名`);
     }
   }
-  for (const [file, content] of texts) {
+  for (const [file, original] of texts) {
+    const content = withoutCspDeclarations(file, original);
     for (const host of FORBIDDEN_HOSTS) {
       if (content.includes(host)) problems.push(`${file} 引用了未经同意的第三方域名 ${host}`);
     }
