@@ -4,6 +4,8 @@
 import base64
 import datetime as dt
 import importlib.util
+import importlib.machinery
+import importlib.util
 import json
 from pathlib import Path
 import subprocess
@@ -192,9 +194,22 @@ class SshAlertTransportTests(unittest.TestCase):
         alert = {"key": "fixture:key", "severity": "critical", "title": "演练", "detail": {"x": 1}, "source": "fixture", "occurred_at": "2026-12-07T00:00:00Z"}
         script = probe.remote_alert_script(alert)
         self.assertIn("/usr/local/sbin/sck-ops-alert", script)
+        self.assertIn("SourceFileLoader", script)
         self.assertIn("module.send_company(company, alert)", script)
         self.assertNotIn("fixture:key", script)
         self.assertNotIn("OPS_ALERT_COMPANY_KEY", script)
+
+    def test_source_file_loader_loads_extensionless_host_sender(self):
+        source = HERE / "deploy" / "ops-alert" / "sck-ops-alert.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "sck-ops-alert"
+            target.write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+            loader = importlib.machinery.SourceFileLoader("sck_ops_alert_fixture", str(target))
+            spec = importlib.util.spec_from_loader("sck_ops_alert_fixture", loader)
+            module = importlib.util.module_from_spec(spec)
+            sys.modules[spec.name] = module
+            loader.exec_module(module)
+        self.assertTrue(callable(module.send_company))
 
     def test_send_uses_batch_ssh_stdin_without_exposing_alert_on_command_line(self):
         alert = {"key": "fixture:key", "severity": "critical"}
