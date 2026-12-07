@@ -1,6 +1,6 @@
 import { expect, mock, test } from "bun:test";
 import { Hono } from "hono";
-import { MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES, TRIAL_PATH } from "@surreal-ck/shared/public-entry";
+import { CSP_REPORT_PATH, MEETING_GUEST_MAX_BYTES, PUBLIC_ACTION, ROSTER_VERIFY_DENIED, ROSTER_VERIFY_MAX_BYTES, TRIAL_PATH } from "@surreal-ck/shared/public-entry";
 import edge from "../../../cloudflare/edge-proxy";
 import { HttpError } from "../http-error";
 import { handleError } from "../middleware/error";
@@ -160,6 +160,51 @@ test("Worker 原样转发 Paddle-Signature 和分片的通知字节", async () =
   }
 });
 
+test("Worker 转发 CSP 报告 preflight 与 POST，并携带可信公开 Host", async () => {
+  const forwarded: { method: string; path: string; host: string | null; proto: string | null; secret: string | null; body: string }[] = [];
+  const upstream = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
+    forwarded.push({
+      method: request.method,
+      path: new URL(request.url).pathname,
+      host: request.headers.get("x-surreal-ck-public-host"),
+      proto: request.headers.get("x-surreal-ck-public-proto"),
+      secret: request.headers.get("x-edge-proxy-secret"),
+      body: await request.text(),
+    });
+    return new Response(null, {
+      status: 204,
+      headers: { "access-control-allow-origin": "https://www.maplayer.top" },
+    });
+  } });
+  const keys: string[] = [];
+  const limiter = { limit: async ({ key }: { key: string }) => { keys.push(key); return { success: true }; } };
+  const env = { ORIGIN_BASE_URL: upstream.url.href, EDGE_PROXY_SECRET: "fixture", PUBLIC_ENTRY_LIMIT: limiter, PUBLIC_MEETING_LIMIT: limiter };
+  try {
+    const preflight = await edge.fetch(new Request(`https://l.maplayer.top${CSP_REPORT_PATH}`, {
+      method: "OPTIONS",
+      headers: { origin: "https://www.maplayer.top", "access-control-request-method": "POST", "cf-connecting-ip": "192.0.2.1" },
+    }), env);
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("https://www.maplayer.top");
+    expect(keys).toEqual([]);
+
+    const body = JSON.stringify({ "csp-report": { "document-uri": "https://www.maplayer.top/", "violated-directive": "script-src", "blocked-uri": "inline" } });
+    const post = await edge.fetch(new Request(`https://l.maplayer.top${CSP_REPORT_PATH}`, {
+      method: "POST",
+      headers: { origin: "https://www.maplayer.top", "content-type": "application/csp-report", "cf-connecting-ip": "192.0.2.1" },
+      body,
+    }), env);
+    expect(post.status).toBe(204);
+    expect(keys).toHaveLength(2);
+    expect(forwarded).toEqual([
+      { method: "OPTIONS", path: `/__surreal_ck_hono${CSP_REPORT_PATH}`, host: "l.maplayer.top", proto: "https", secret: "fixture", body: "" },
+      { method: "POST", path: `/__surreal_ck_hono${CSP_REPORT_PATH}`, host: "l.maplayer.top", proto: "https", secret: "fixture", body },
+    ]);
+  } finally {
+    upstream.stop(true);
+  }
+});
+
 test("Worker 保留名册会议 Upgrade、Origin 与作用域 Cookie，重连票据共用路径预算", async () => {
   const origin = "https://app.example";
   const publicRoot = "/api/meeting/roster";
@@ -204,6 +249,15 @@ test("Worker 保留名册会议 Upgrade、Origin 与作用域 Cookie，重连票
   } finally {
     upstream.stop(true);
   }
+});
+
+test("CSP 报告端点在源站使用更严格的目标限流", async () => {
+  const { traffic } = createPublicProtection({ enabled: true, source: () => "192.0.2.1" });
+  const app = new Hono().use("*", traffic).post(CSP_REPORT_PATH, (c) => c.body(null, 204));
+  for (let i = 0; i < 30; i++) {
+    expect((await app.request(CSP_REPORT_PATH, { method: "POST" })).status).toBe(204);
+  }
+  expect((await app.request(CSP_REPORT_PATH, { method: "POST" })).status).toBe(429);
 });
 
 test("公开公告全文与摘要共享源站限流预算", async () => {

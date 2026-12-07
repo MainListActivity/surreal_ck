@@ -17,7 +17,10 @@ test("应用 Pages 全局安全头与 CSP Report-Only 覆盖 OIDC、Turnstile �
     "wss://l.maplayer.top",
     "https://delivery-upload.maplayer.top",
     "frame-ancestors 'self' https://www.maplayer.top",
+    "report-uri https://l.maplayer.top/api/public/csp-report",
+    "report-to csp",
   ]) expect(csp).toContain(required);
+  expect(headers).toContain('Reporting-Endpoints: csp="https://l.maplayer.top/api/public/csp-report"');
   expect(headers).toContain("! Access-Control-Allow-Origin");
   expect(headers.indexOf("! Access-Control-Allow-Origin")).toBeLessThan(headers.indexOf("/.well-known/oauth-protected-resource*"));
   for (const line of headers.split("\n")) expect(line.length).toBeLessThanOrEqual(2000);
