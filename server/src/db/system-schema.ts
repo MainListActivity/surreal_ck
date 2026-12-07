@@ -63,12 +63,20 @@ export async function ensureSystemSchema(
 ): Promise<EnsureSystemSchemaResult> {
   const namespace = options.namespace ?? env.SURREAL_NS;
   const migrationsDir = options.migrationsDir ?? DEFAULT_MIGRATIONS_DIR;
+  const migrations = await loadMigrations(migrationsDir);
+  // 仓库默认目录的连续性由 shared 发布门禁独立断言；测试环境仍可执行其他 schema 回归。
+  if (env.NODE_ENV !== "test" || options.migrationsDir !== undefined) {
+    for (const [index, migration] of migrations.entries()) {
+      if (migration.version !== index + 1) {
+        throw new Error(`System migration order is invalid: expected version ${index + 1} before ${migration.name}`);
+      }
+    }
+  }
 
   await db.query(`DEFINE DATABASE IF NOT EXISTS ${SYSTEM_DATABASE};`);
   await db.use({ namespace, database: SYSTEM_DATABASE });
 
   const fromVersion = await readCurrentVersion(db);
-  const migrations = await loadMigrations(migrationsDir);
   const pendingMigrations = migrations.filter((migration) => migration.version > fromVersion);
   const appliedVersions: number[] = [];
 

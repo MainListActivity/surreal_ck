@@ -1,5 +1,5 @@
 import { quotaOperationsZh as quotaOpsCopy } from "../i18n/quota-operations.zh";
-import type { ProductEntitlementView } from "@surreal-ck/shared";
+import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
 import type {
   PlatformOperatorCapability,
   QuotaApiCount,
@@ -189,15 +189,15 @@ export function syncPresentation(
 }
 
 type ProductEntitlementStatus = {
-  baseSource: Pick<ProductEntitlementView["baseSource"], "planName" | "planNameEn">;
-  content: Pick<ProductEntitlementView["content"], "projectionStatus" | "collections">;
-  ai: Pick<ProductEntitlementView["ai"], "ledger">;
-  resource: Pick<ProductEntitlementView["resource"], "status" | "syncState">;
+  baseSource: Pick<CustomerProductEntitlementView["baseSource"], "planName" | "planNameEn">;
+  content: Pick<CustomerProductEntitlementView["content"], "projectionStatus" | "collections">;
+  ai: Pick<CustomerProductEntitlementView["ai"], "ledger">;
+  resource: Pick<CustomerProductEntitlementView["resource"], "status" | "syncState">;
 };
 
 export function productEntitlementPresentation(product: ProductEntitlementStatus, language = currentLocale.current) {
   const copy = quotaMessages[language];
-  const projection = copy.contentProjection[product.content.projectionStatus];
+  const projection = copy.contentProjection[product.content.projectionStatus] ?? copy.contentProjection.unconfirmed;
   const syncState = product.resource.syncState;
   const sync = syncState && Object.hasOwn(copy.sync, syncState)
     ? syncPresentation(syncState as QuotaSyncState, language).label
@@ -206,7 +206,6 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
     summary: product.content.projectionStatus === "none" ? projection : [
       displayNameFor(language, product.baseSource.planName, product.baseSource.planNameEn) ?? copy.contentPlan,
       product.content.collections.map(({ label, labelEn }) => displayNameFor(language, label, labelEn)).join(copy.listSeparator),
-      copy.contentDeliveryPending,
     ].join(" · "),
     projection,
     aiLedger: copy.contentAiLedger[product.ai.ledger],

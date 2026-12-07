@@ -1,6 +1,6 @@
 import { createDefaultAiContextSnapshot, type AiChatMessage } from "@surreal-ck/shared";
 import { expect, test } from "bun:test";
-import { aiProgressMessage, aiReplyText, aiRuntimeMessage } from "./ai";
+import { aiProgressMessage, aiReplyText, aiRuntimeMessage, aiTemplateTask } from "./ai";
 import { aiEn } from "./ai.en";
 import { aiZh } from "./ai.zh";
 
@@ -35,4 +35,29 @@ test("切换界面语言只重新渲染状态，历史答复和引文原样保�
   expect(aiReplyText(reply, aiEn)).toBe("AI analysis\n\n历史答复 [1]\n\nPartial result. The total covers 3 of 9 records.");
   expect(aiReplyText(reply, aiZh)).toContain("历史答复 [1]");
   expect(reply.citations).toEqual(recorded.citations);
+});
+
+test("内置模板快捷任务在英文中翻译标签和任务，中文与模板包原文一致", async () => {
+  const sql = await Bun.file(new URL("../../../../shared/sql/template-packs/bankruptcy-claims.surql", import.meta.url)).text();
+  for (const [key, task] of Object.entries(aiZh.templateTasks)) {
+    expect(sql).toContain(`key: "${key}",\n        label: "${task.label}",\n        task_text: "${task.taskText}",`);
+  }
+  const creditor = { key: "creditor-claim-summary", ...aiZh.templateTasks["creditor-claim-summary"], sheetKeys: ["creditors"], risk: "query" as const };
+  expect(aiTemplateTask(creditor, aiEn)).toEqual({ ...creditor, ...aiEn.templateTasks["creditor-claim-summary"] });
+  expect(aiTemplateTask(creditor, aiEn).label).toBe("Summarize by creditor");
+  expect(aiTemplateTask(creditor, aiZh)).toEqual(creditor);
+  const customized = { ...creditor, label: "自定义汇总" };
+  expect(aiTemplateTask(customized, aiEn)).toEqual(customized);
+  const custom = { key: "custom", label: "汇总", taskText: "汇总当前数据" };
+  expect(aiTemplateTask(custom, aiEn)).toEqual(custom);
+});
+
+test("英文进度提示与反馈入口不重复、不生硬", async () => {
+  expect(aiProgressMessage({ kind: "routing" }, aiEn)).toBe("Thinking…");
+  expect(aiProgressMessage({ kind: "routing" }, aiZh)).toBe("路由中…");
+  expect(aiEn.feedbackToggle).not.toBe(aiEn.feedback);
+  expect(aiZh.feedbackToggle).toBe("提意见");
+  const source = await Bun.file(new URL("../../components/AiDrawer.svelte", import.meta.url)).text();
+  expect(source).toContain(">{copy.feedbackToggle}</button>");
+  expect(source).toContain("aiTemplateTask(action.task, copy)");
 });

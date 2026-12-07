@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFile } from "node:fs/promises";
 import { editorZh } from "../../lib/i18n/editor.zh";
+import { homeZh } from "../../lib/i18n/home.zh";
 import { templateCheckRulesZh } from "../../lib/i18n/template-check-rules.zh";
 
 const root = new URL("./", import.meta.url);
@@ -56,7 +57,8 @@ describe("全范围数据体检界面", () => {
       read("../../screens/TemplatesScreen.svelte"),
       read("../../components/TemplateCheckRulesDialog.svelte"),
     ]);
-    expect(templates).toContain("{templatesCopy.configureRules}");
+    expect(templates).toContain("copy.configureRules");
+    expect(homeZh.templates.configureRules).toBe("配置数据检查规则");
     expect(templates).toContain("canWriteSharedStructure");
     for (const field of ["duplicateHint", "referenceHint", "consistencyHint", "rulesHint"]) {
       expect(rulesDialog).toContain(`{ruleCopy.${field}}`);

@@ -1,5 +1,6 @@
 import { PRODUCT_ENTITLEMENT_RESOLVER_VERSION, type ProductEntitlementView } from "@surreal-ck/shared";
 import { canonicalSha256 } from "../quota/canonical";
+import { isHostedProductPlan } from "./hosted-cycle";
 
 export type NamedCollection = { key: string; label: string };
 export type FeatureValue = { key: string; enabled: boolean; limit: number | null };
@@ -85,12 +86,13 @@ function activeWindow(now: string, from: string, until: string | null): boolean 
   return from <= now && (until === null || until > now);
 }
 
-function usableBase(now: string, subscription: SubscriptionFact | null): SubscriptionFact | null {
+function usableBase(now: string, subscription: SubscriptionFact | null, revision: ProductRevisionBody | null): SubscriptionFact | null {
   if (!subscription) return null;
   if (subscription.status !== "active") return null;
   if (!activeWindow(now, subscription.effectiveFrom, subscription.effectiveUntil)) return null;
   if (subscription.subscriptionStatus === "active") return subscription;
   if (subscription.subscriptionStatus === "trialing") return subscription;
+  if (subscription.subscriptionStatus === "past_due" && isHostedProductPlan(revision?.planKey)) return subscription;
   return null;
 }
 
@@ -101,7 +103,7 @@ function uniqueCollections(items: NamedCollection[]): NamedCollection[] {
 }
 
 export function resolveEntitlement(facts: ResolveFacts): EntitlementDraft {
-  const subscription = usableBase(facts.now, facts.subscription);
+  const subscription = usableBase(facts.now, facts.subscription, facts.productRevision);
   const linked = subscription?.productPlanRevisionId
     && facts.productRevision
     && facts.productRevision.id === subscription.productPlanRevisionId

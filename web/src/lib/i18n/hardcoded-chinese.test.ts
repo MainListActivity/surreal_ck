@@ -20,6 +20,7 @@ test("国际化区域的运行时代码不可硬编码中文", () => {
     "screens/ClaimsPortalScreen.svelte",
     "screens/OfficeScreen.svelte",
     "screens/TemplatesScreen.svelte",
+    "components/CreateWorkspaceDialog.svelte",
     "components/ActivityPanel.svelte",
     "components/AiDrawer.svelte",
     "components/BankruptcyCasePanel.svelte",

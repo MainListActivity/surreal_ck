@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { templatesCatalog } from "../lib/i18n/templates";
-  import { displayNameFor, localeTag } from "../lib/i18n/locale";
   import { onMount } from "svelte";
   import {
     FileQuestion,
@@ -21,9 +19,8 @@
   import type { WorkbookTemplate } from "@surreal-ck/shared/dto";
   import TemplateCheckRulesDialog from "../components/TemplateCheckRulesDialog.svelte";
   import { describeWriteError } from "../lib/workbook-data";
-
-  const templatesCopy = $derived($templatesCatalog.messages);
-  const language = $derived($templatesCatalog.language);
+  import { homeCatalog } from "../lib/i18n/home";
+  import { displayNameFor, localeTag } from "../lib/i18n/locale";
 
   // 模板选择页：列出 workspace 内 workbook_template 数据行，点选即按模板建工作簿（带类型）。
   // 类型语义全在模板数据里——本页不硬编码任何行业类型，只渲染数据 + 触发 createFromTemplate。
@@ -38,7 +35,15 @@
   const canWriteSharedStructure = $derived(canWriteSharedStructureFn());
   let creatingKey = $state<string | null>(null);
   let includeSampleData = $state(true);
-  let createError = $state("");
+  const language = $derived($homeCatalog.language);
+  const copy = $derived($homeCatalog.messages.templates);
+  // 中文保留存储层原始错误；英文统一显示本地化提示。
+  let createIssue = $state<{ detail?: string; storeMessage?: string } | null>(null);
+  const createError = $derived(
+    !createIssue ? ""
+      : createIssue.detail !== undefined ? copy.createFailedDetail(createIssue.detail)
+      : language === "zh" ? createIssue.storeMessage ?? copy.createFailed : copy.createFailed,
+  );
   let configuringTemplate = $state<WorkbookTemplate | null>(null);
 
   // 模板 icon 名（lucide kebab-case，存在数据里）→ 组件。未知图标回退通用图标。
@@ -61,7 +66,7 @@
   async function createFrom(template: WorkbookTemplate) {
     if (creatingKey || !canWriteSharedStructure) return;
     creatingKey = template.key;
-    createError = "";
+    createIssue = null;
     try {
       const sheets = templateSheetsForCreate(template);
       const columns = templateColumnDefs(template);
@@ -73,9 +78,9 @@
         defaultDashboard: template.defaultDashboard,
       }, undefined, { includeSampleData });
       if (wb) onopen?.(wb.id);
-      else createError = (language === "zh" && workbooksStore.error) || templatesCopy.createFailed;
+      else createIssue = { storeMessage: workbooksStore.error ?? undefined };
     } catch (err) {
-      createError = language === "zh" ? `${templatesCopy.createDetail}${describeWriteError(err)}` : templatesCopy.createFailed;
+      createIssue = { detail: describeWriteError(err) };
     } finally {
       creatingKey = null;
     }
@@ -86,32 +91,32 @@
   <div class="content">
     <header class="head">
       <div>
-        <h1>{templatesCopy.title}</h1>
-        <p>{templatesCopy.intro}</p>
+        <h1>{copy.title}</h1>
+        <p>{copy.intro}</p>
       </div>
-      <button type="button" class="back" onclick={() => onback?.()}>{templatesCopy.home}</button>
+      <button type="button" class="back" onclick={() => onback?.()}>{copy.back}</button>
     </header>
 
     <fieldset class="sample-choice" disabled={!!creatingKey || !canWriteSharedStructure}>
-      <legend>{templatesCopy.initialData}</legend>
+      <legend>{copy.initialData}</legend>
       <label>
         <input type="radio" name="sample-data" value={true} bind:group={includeSampleData} />
-        <span><strong>{templatesCopy.includeSample}</strong><small>{templatesCopy.sampleHelp}</small></span>
+        <span><strong>{copy.withSample}</strong><small>{copy.withSampleHint}</small></span>
       </label>
       <label>
         <input type="radio" name="sample-data" value={false} bind:group={includeSampleData} />
-        <span><strong>{templatesCopy.emptyWorkbook}</strong><small>{templatesCopy.emptyHelp}</small></span>
+        <span><strong>{copy.blank}</strong><small>{copy.blankHint}</small></span>
       </label>
     </fieldset>
 
     {#if createError}<div class="state error" role="alert">{createError}</div>{/if}
 
     {#if workbookTemplatesStore.loading}
-      <div class="state">{templatesCopy.loading}</div>
+      <div class="state">{copy.loading}</div>
     {:else if workbookTemplatesStore.error}
-      <div class="state error">{language === "zh" ? workbookTemplatesStore.error : templatesCopy.loadFailed}</div>
+      <div class="state error">{language === "zh" ? workbookTemplatesStore.error : copy.loadFailed}</div>
     {:else if workbookTemplatesStore.templates.length === 0}
-      <div class="state">{templatesCopy.empty}</div>
+      <div class="state">{copy.none}</div>
     {:else}
       <div class="grid">
         {#each workbookTemplatesStore.templates as tpl (tpl.id)}
@@ -122,9 +127,9 @@
               <span class="badge" style={`background:${tpl.accent ?? "#8C8472"}1A;color:${tpl.accent ?? "#6F6859"}`}><Ico size={22} /></span>
               <strong>{displayNameFor(language, tpl.label, tpl.labelEn)}</strong>
               {#if description}<small>{description}</small>{/if}
-              <span class="action">{creatingKey === tpl.key ? templatesCopy.creating : (canWriteSharedStructure ? templatesCopy.useTemplate : templatesCopy.adminRequired)}</span>
+              <span class="action">{creatingKey === tpl.key ? copy.creating : (canWriteSharedStructure ? copy.use : copy.needsAdmin)}</span>
             </button>
-            {#if canWriteSharedStructure}<button class="configure" type="button" onclick={() => (configuringTemplate = tpl)}>{templatesCopy.configureRules}{tpl.checkRules ? ` · ${tpl.checkRules.version}` : ""}</button>{/if}
+            {#if canWriteSharedStructure}<button class="configure" type="button" onclick={() => (configuringTemplate = tpl)}>{copy.configureRules}{tpl.checkRules ? ` · ${tpl.checkRules.version}` : ""}</button>{/if}
           </article>
         {/each}
       </div>

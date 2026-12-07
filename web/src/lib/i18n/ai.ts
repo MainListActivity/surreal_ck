@@ -14,6 +14,16 @@ export function aiRuntimeMessage(message: string, copy: AiMessages, fallback: st
   return message === aiZh.sendProblem ? copy.sendProblem : copy === aiZh ? message : fallback;
 }
 
+/** 内置模板快捷任务按 key 且文案未改动时才翻译；自定义模板任务原样显示。 */
+export function aiTemplateTask<Task extends { key: string; label: string; taskText: string }>(task: Task, copy: AiMessages): Task {
+  if (!Object.hasOwn(aiZh.templateTasks, task.key)) return task;
+  const key = task.key as keyof AiMessages["templateTasks"];
+  const source = aiZh.templateTasks[key];
+  if (task.label !== source.label) return task;
+  const target = copy.templateTasks[key];
+  return { ...task, label: target.label, taskText: task.taskText === source.taskText ? target.taskText : task.taskText };
+}
+
 export function aiProgressMessage(progress: AiProgressEvent | { kind: "routing" }, copy: AiMessages): string {
   switch (progress.kind) {
     case "routing": return copy.routing;

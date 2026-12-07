@@ -12,7 +12,7 @@ import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import type { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
+import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
 import {
@@ -179,7 +179,7 @@ export function createMeetingSfuRoutes({
     }
     if ((quotaWarningUntil.get(workspace) ?? 0) > now) return;
     quotaWarningUntil.set(workspace, now + 60_000);
-    console.warn("[meeting-transcript] 检查转录额度失败，继续转录", {
+    console.warn("[meeting-transcript] 检查转录额度失败", {
       workspace, errorName: error instanceof Error ? error.name : typeof error,
     });
   }
@@ -404,8 +404,9 @@ export function createMeetingSfuRoutes({
             if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
             if (quota) {
               const allowed = await quota.take((bytes.byteLength - 1) / 2).catch((error: unknown) => {
-                warnQuotaFailure(lease.actor.workspace, error);
-                return true;
+                const legacy = error instanceof TranscriptionQuotaLookupError && error.allowLegacy;
+                warnQuotaFailure(lease.actor.workspace, error instanceof TranscriptionQuotaLookupError ? error.cause : error);
+                return legacy;
               });
               if (closed) return;
               if (!allowed) return socket.close(4409, "meeting-transcript-quota");
