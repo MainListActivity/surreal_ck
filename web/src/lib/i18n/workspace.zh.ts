@@ -38,7 +38,7 @@ export const workspaceZh = {
   retryEnter: "重试进入",
   cancel: "取消",
   close: "Close",
-  starting: "交付试用中…",
+  starting: "正在开通试用…",
   start: "开始七日 Pro 试用",
   exclusions: {
     speciality: "专业模块",
@@ -60,6 +60,8 @@ export const workspaceZh = {
     enterFailed: "进入失败，请重试",
     trialForbidden: "仅有资格的计费账户管理员可开始试用",
     trialExpired: "试用已到期，请重新核对试用资格",
+    trialProvisioning: "正在开通试用…",
+    trialProgressTimeout: "暂未确认试用是否开通。系统可能仍在处理；请稍后使用原请求重试，无需更改名称或标识。",
     trialOfferChanged: "试用配置已变更，请重新核对范围",
     trialRequestConflict: "此请求与已有的试用请求不一致，请检查账户、名称和标识",
     trialAlreadyStarted: "此计费账户已开始试用",
