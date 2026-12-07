@@ -1,3 +1,4 @@
+import type { ApiError } from "@surreal-ck/shared";
 import type { InferResponseType } from "hono/client";
 import { api } from "./api";
 
@@ -14,7 +15,7 @@ export async function loadWorkspaceBilling(slug: string, signal: AbortSignal): P
   return { kind: Number(response.status) === 403 ? "forbidden" : "error" };
 }
 
-export type BillingPortalIssue = "popupBlocked" | "portalFailed" | "portalUnavailable" | "forbidden";
+export type BillingPortalIssue = "popupBlocked" | "portalFailed" | "portalUnavailable" | "portalPermission" | "forbidden";
 
 type BillingPopup = {
   opener: unknown;
@@ -25,7 +26,9 @@ type BillingPopup = {
 
 async function startPortalSession(slug: string, signal: AbortSignal) {
   const response = await endpoint["portal-session"].$post({ param: { slug } }, { init: { signal, cache: "no-store" } });
-  return response.ok ? { status: 200, url: (await response.json()).url } : { status: Number(response.status) };
+  if (response.ok) return { status: 200, url: (await response.json()).url };
+  const body = await response.json().catch(() => null) as ApiError | null;
+  return { status: Number(response.status), code: body?.error?.code };
 }
 
 export async function openWorkspaceBillingPortal(
@@ -47,6 +50,8 @@ export async function openWorkspaceBillingPortal(
       navigated = true;
       return null;
     }
+    if (response.code === "paddle-portal-permission") return "portalPermission";
+    if (response.code === "paddle-portal-forbidden") return "portalUnavailable";
     if (response.status === 403) return "forbidden";
     return response.status === 409 || response.status === 503 ? "portalUnavailable" : "portalFailed";
   } catch {

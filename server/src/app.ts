@@ -53,6 +53,7 @@ import { createMeetingV2Routes } from "./routes/meeting-v2";
 import { createMeetingNotesRoutes } from "./routes/meeting-notes";
 import { createWorkspaceRoutes } from "./routes/workspaces";
 import { createWorkspaceBillingRoutes } from "./routes/workspace-billing";
+import { createHostedTranscriptionUsageRoutes } from "./routes/hosted-transcription-usage";
 import {
   createAuthRoutes,
   createOidcOpsBrowserProxyFromEnv,
@@ -534,6 +535,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator), options.requireUser))
     .route("/", createWorkspaceRoutes(workspaceCreator, workspaceScope, options.requireUser, workspaceSettingsManager))
     .route("/", createWorkspaceBillingRoutes({ requireUser: options.requireUser }))
+    .route("/", createHostedTranscriptionUsageRoutes({ requireUser: options.requireUser }))
     .route("/", createMemberRoutes(memberManager, options.requireUser))
     .route("/", createCreditorAnnouncementRoutes({
       workspaceScope,
