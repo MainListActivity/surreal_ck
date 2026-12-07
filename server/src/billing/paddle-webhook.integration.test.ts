@@ -252,6 +252,50 @@ async function subscriptionSnapshot(id: string, environment = "sandbox") {
   return snapshot;
 }
 
+localTest("直购的订阅收款后通知公司认领，乱序、并发和重放只发一次", async () => {
+  const alerts: OpsAlert[] = [];
+  const handler = createPaddleWebhookRoutes({ environment: "sandbox", secret,
+    persist: createPaddleEventStore(async () => db, { alertPendingClaim: async alert => { alerts.push(alert); } }),
+  });
+  for (const suffix of ["early_subscription", "early_payment", "concurrent"]) {
+    const subscription = hostedData("sub_" + suffix, 3);
+    const transaction = {
+      id: "txn_" + suffix, subscription_id: subscription.id, status: "completed",
+      customer_id: subscription.customer_id, currency_code: "USD", details: { totals: { total: "14700", grand_total: "14000" } },
+    };
+    const sendSubscription = () => deliver("evt_sub_" + suffix, "subscription.created", hostedAt(1),
+      { ...subscription, transaction_id: transaction.id }, undefined, handler);
+    const sendPayment = () => deliver("evt_txn_" + suffix, "transaction.completed", hostedAt(2), transaction, undefined, handler);
+    const [first, second] = suffix === "early_payment" ? [sendPayment, sendSubscription] : [sendSubscription, sendPayment];
+    const countBefore = alerts.length;
+    // 即使共享一个订阅 ID，其他客户的交易也不能触发认领通知。
+    expect((await deliver("evt_mismatched_" + suffix, "transaction.completed", hostedAt(0), {
+      ...transaction, id: "txn_mismatched_" + suffix, customer_id: "ctm_other",
+    }, undefined, handler)).status).toBe(200);
+    expect(alerts).toHaveLength(countBefore);
+    if (suffix === "concurrent") {
+      expect((await Promise.all([sendSubscription(), sendPayment()])).map(response => response.status)).toEqual([200, 200]);
+    } else {
+      expect((await first()).status).toBe(200);
+      expect(alerts).toHaveLength(countBefore);
+      expect((await second()).status).toBe(200);
+    }
+    expect(await subscriptionSnapshot(subscription.id)).toMatchObject({ quota_state: "pending_claim" });
+    expect(alerts.slice(countBefore)).toEqual([{
+      key: "paddle-pending-claim:sandbox:" + subscription.id,
+      severity: "info", title: "Paddle 付款待认领",
+      detail: {
+        environment: "sandbox", subscriptionId: subscription.id, transactionId: transaction.id,
+        customerId: transaction.customer_id, currency: "USD", amountMinor: "14000",
+      },
+    }]);
+    expect((await second()).status).toBe(200);
+    expect((await deliver("evt_duplicate_txn_" + suffix, "transaction.completed", hostedAt(3), transaction, undefined, handler)).status).toBe(200);
+    expect((await deliver("evt_updated_sub_" + suffix, "subscription.updated", hostedAt(4), subscription, undefined, handler)).status).toBe(200);
+    expect(alerts).toHaveLength(countBefore + 1);
+  }
+}, 15_000);
+
 async function quotaItems(workspace: StringRecordId) {
   const [items] = await db.query<[{
     id: RecordId; status: string; revision: number; plan_revision: RecordId; seat_quantity?: number;
@@ -784,6 +828,31 @@ function sendLiveAnnual(data: ReturnType<typeof liveAnnualPayment>, suffix = "",
   const eventId = `evt_${data.id}${suffix}`;
   return deliver(eventId, "transaction.completed", iso(Date.now()), data, `ntf_${eventId}`, target);
 }
+
+localTest("正式环境开关下的一次性直购仅向待认领来源发公司通知", async () => {
+  const alerts: OpsAlert[] = [];
+  const alertPendingClaim = async (alert: OpsAlert) => { alerts.push(alert); };
+  const handler = (liveAutoProvision: "off" | "on") => createPaddleWebhookRoutes({ environment: "production", secret,
+    persist: createPaddleEventStore(async () => db, { liveAutoProvision, alertPendingClaim }),
+  });
+  const direct = { ...liveAnnualPayment("txn_live_direct_annual", ""), custom_data: { plan_code: "team_cny_annual_once" } };
+  expect((await sendLiveAnnual(direct, "_disabled", handler("off"))).status).toBe(200);
+  expect(alerts).toEqual([]);
+  // 使用同一款隔离目录价格模拟开通后的另一笔付款。
+  const enabledPayment = { ...direct, id: "txn_live_direct_annual_enabled" };
+  const enabledHandler = handler("on");
+  expect((await sendLiveAnnual(enabledPayment, "", enabledHandler)).status).toBe(200);
+  expect(await liveTransactionSnapshot(enabledPayment.id)).toMatchObject({ quota_state: "pending_claim" });
+  expect((await sendLiveAnnual(enabledPayment, "_repeat", enabledHandler)).status).toBe(200);
+  expect(alerts).toEqual([{
+    key: "paddle-pending-claim:production:" + enabledPayment.id,
+    severity: "info", title: "Paddle 付款待认领",
+    detail: {
+      environment: "production", transactionId: enabledPayment.id,
+      customerId: enabledPayment.customer_id, currency: "CNY", amountMinor: "504000",
+    },
+  }]);
+}, 15_000);
 
 async function liveTransactionSnapshot(transactionId: string) {
   const [snapshot] = await db.query<[{ status: string; quota_state?: string; auto_review_reason?: string; latest_event_id?: string }]>(

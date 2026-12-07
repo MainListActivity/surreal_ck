@@ -1,7 +1,7 @@
-import { checkoutCustomData, checkoutOffers, isHostedCheckoutOffer, readPaddlePaymentLink, readWorkspaceCheckout } from "../checkout";
+import { checkoutCustomData, checkoutOffers, checkoutOverlaySettings, isHostedCheckoutOffer, readPaddlePaymentLink, readWorkspaceCheckout } from "../checkout";
 import { isRegionId } from "../regions/region";
 
-type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean };
+type OverlaySettings = { displayMode: "overlay"; allowLogout?: boolean; successUrl?: string };
 
 interface PaddleV2 {
   Environment: { set(environment: "sandbox"): void };
@@ -206,7 +206,7 @@ export function wirePaddleCheckout() {
         if (!canCheckout()) return;
         const customData = checkoutCustomData(region, offer.planCode);
         paddle.Checkout.open({
-          settings: { displayMode: "overlay", ...(workspaceCheckout ? { allowLogout: false } : {}) },
+          settings: checkoutOverlaySettings(claim.kind, offer.planCode, window.location.origin, navigator.language),
           items: [{ priceId, quantity: workspaceCheckout && seats ? seats.valueAsNumber : offer.quantity }],
           customData: claim.kind === "workspace" ? { ...customData, workspace_claim_token: claim.token } : customData,
           ...(claim.kind === "workspace" ? { customer: { id: claim.customerId } } : {}),

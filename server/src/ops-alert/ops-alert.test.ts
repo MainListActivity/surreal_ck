@@ -78,6 +78,16 @@ test("未配置或空串时 no-op，不发请求", async () => {
   }
 });
 
+test("仅公司出口的告警即使配置了通用 webhook 也只走公司系统", () => {
+  const webhook = { OPS_ALERT_WEBHOOK_URL: "https://alerts.example/hook" };
+  expect(createOpsAlertSendersFromEnv(webhook, { companyOnly: true })).toEqual([]);
+  const config = {
+    ...webhook, OPS_ALERT_COMPANY_URL: "https://company.example", OPS_ALERT_COMPANY_KEY: "fixture-company-key",
+  };
+  expect(createOpsAlertSendersFromEnv(config, { companyOnly: true }).map(sender => sender.name)).toEqual(["company"]);
+  expect(createOpsAlertSendersFromEnv(config).map(sender => sender.name)).toEqual(["company", "webhook"]);
+});
+
 test("发送失败与非 2xx 只记日志，不抛错", async () => {
   const logError = mock(() => {});
   const failing = createOpsAlerter({

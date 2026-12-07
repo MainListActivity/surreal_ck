@@ -37,6 +37,15 @@ export const billingEn: BillingMessages = {
   currency: "Currency",
   tax: "Tax",
   updatedAt: "Last updated",
+  claim: {
+    title: "Claim a hosted purchase",
+    home: "Go to workspaces",
+    instructions: "Open Jiji Support in the bottom-right corner and send the following details to request that we link your purchase to a workspace.",
+    receipt: "The transaction ID on your Paddle receipt.",
+    email: "The email address you used at checkout and sign-in.",
+    workspace: "The name or link of a workspace you administer. Tell us if you do not have a workspace yet.",
+    eta: "Expect a reply within one business day once we have your details. Our team will verify the payment and your workspace permissions before linking the purchase.",
+  },
   plans: {
     team_usd_monthly: "Team (monthly)",
     team_usd_annual: "Team (annual)",
