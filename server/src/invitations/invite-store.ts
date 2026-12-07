@@ -60,6 +60,8 @@ export type InviteAuditRow = Readonly<{
   /** 本轮执行开始的时刻（claim 或续跑刷新）；判断 processing 是否僵死用。 */
   processingSince: string | null;
   executionUntil?: string | null;
+  repairWorkspace?: boolean;
+  repairRequestDigest?: string;
   /** activation_url 暂存待收取（completed 且未 collect）；URL 本体不上读路径。 */
   activationUrlPending: boolean;
   /** 最近一次重签发时刻（resend 归因 + 24h 内重放去重）；从未重发为 null。 */
@@ -88,6 +90,7 @@ export type WorkspaceIndexRow = Readonly<{
   ownerSubject: string | null;
   dbName: string | null;
   status: string;
+  provisioningOperation?: string;
 }>;
 
 export type InviteExecution = Readonly<{ id: string; deadline: Date }>;
@@ -99,7 +102,7 @@ export interface InviteAuditStore {
   claim(input: InviteClaimInsert): Promise<{ kind: "claimed" } | { kind: "existing"; row: InviteAuditRow }>;
   complete(recordId: string, outcome: InviteOutcome, execution: InviteExecution, signal?: AbortSignal): Promise<void>;
   fail(recordId: string, code: string, message: string, execution: InviteExecution, signal?: AbortSignal): Promise<void>;
-  resumeConflict(recordId: string, operatorSubject: string, execution: InviteExecution): Promise<{ cancellationToken?: string; userId?: string } | null>;
+  resumeConflict(recordId: string, operatorSubject: string, execution: InviteExecution, repairDigest?: string): Promise<{ cancellationToken?: string; userId?: string } | null>;
   byKey(idempotencyKey: string): Promise<InviteAuditRow | null>;
   /** slug 冲突时判别「同一邀请人名下复用」还是「他人占用」。 */
   workspaceBySlug(slug: string): Promise<WorkspaceIndexRow | null>;
@@ -179,6 +182,8 @@ function parseRow(row: Row): InviteAuditRow {
     completedAt: toIsoDateTimeString(row.completed_at),
     processingSince: toIsoDateTimeString(row.processing_since),
     executionUntil: toIsoDateTimeString(row.execution_until),
+    repairWorkspace: row.repair_workspace != null,
+    repairRequestDigest: typeof row.repair_request_digest === "string" ? row.repair_request_digest : undefined,
     activationUrlPending: typeof row.activation_url === "string" && row.activation_url !== ""
       && row.activation_url_delivered_at == null,
     resentAt: toIsoDateTimeString(row.resent_at),
@@ -283,16 +288,24 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     );
   }
 
-  async resumeConflict(recordId: string, operatorSubject: string, execution: InviteExecution) {
+  async resumeConflict(recordId: string, operatorSubject: string, execution: InviteExecution, repairDigest?: string) {
     const db = await this.session(this.database);
     const [row] = rows(await db.query(
       `UPDATE $id SET status = "processing", processing_since = time::now(), execution = $execution, execution_until = $deadline,
-        error_code = NONE, error_message = NONE, completed_at = NONE
+        error_code = NONE, error_message = NONE, completed_at = NONE,
+        repair_request_digest = repair_request_digest ?? $repairDigest
         WHERE status = "failed" AND operator_subject = $operator AND test_kit_purged_at = NONE
           AND (error_code = $code OR (error_code = $repair
-            AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace)))
+            AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace)
+            AND (test_kit_managed != true OR execution != NONE OR (
+              $repairDigest != NONE AND test_kit_adopted_at = NONE AND test_kit_cancellation_token != NONE
+              AND idp_user_id != NONE AND repair_workspace != NONE
+              AND repair_workspace.owner_subject = idp_user_id AND repair_workspace.slug != workspace_slug
+              AND repair_workspace.status INSIDE ["provisioning", "provisioning_error"]
+              AND repair_workspace.provisioning_stage = "reserved" AND repair_workspace.provisioning_operation = NONE
+            ))))
         RETURN test_kit_cancellation_token, idp_user_id;`,
-      { id: new StringRecordId(recordId), execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR },
+      { id: new StringRecordId(recordId), execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, repairDigest },
     ));
     return row ? {
       cancellationToken: typeof row.test_kit_cancellation_token === "string" ? row.test_kit_cancellation_token : undefined,
@@ -401,7 +414,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     const db = await this.session(this.database);
     const row = rows(
       await db.query(
-        "SELECT owner_subject, db_name, status FROM workspace WHERE slug = $slug LIMIT 1;",
+        "SELECT owner_subject, db_name, status, provisioning_operation FROM workspace WHERE slug = $slug LIMIT 1;",
         { slug },
       ),
     )[0];
@@ -410,6 +423,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
       ownerSubject: typeof row.owner_subject === "string" ? row.owner_subject : row.owner_subject ? String(row.owner_subject) : null,
       dbName: typeof row.db_name === "string" ? row.db_name : null,
       status: String(row.status),
+      provisioningOperation: typeof row.provisioning_operation === "string" ? row.provisioning_operation : undefined,
     };
   }
 }

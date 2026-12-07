@@ -203,19 +203,28 @@ export class InviteService {
         throw new InviteError("not_owned", "该邮箱已被其他 agent 用于开通测试账号");
       }
       if (options?.testKit && (row.status === "completed" || (row.status === "processing" && !row.executionUntil))) return replayResult(row);
-      if (row.requestDigest !== digest) {
+      const legacyRepair = options?.testKit && row.status === "failed" && row.errorCode === INVITE_PROVISIONING_REPAIR
+        && !row.executionUntil && !row.repairRequestDigest;
+      if (legacyRepair && !row.repairWorkspace) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+      // 旧测试物料摘要包含未单独持久化的额度截止时间；审批后用原始请求字段核对，原摘要保留。
+      const matches = legacyRepair
+        ? row.email === input.email.trim().toLowerCase() && row.displayName === input.displayName
+          && row.workspaceSlug === input.workspaceSlug && row.workspaceName === workspaceName
+          && row.planKey === input.planKey && row.reason === input.reason
+        : (row.repairRequestDigest ?? row.requestDigest) === digest;
+      if (!matches) {
         if (options?.testKit && row.status === "failed" && row.errorCode !== INVITE_PROVISIONING_CONFLICT && row.errorCode !== INVITE_PROVISIONING_REPAIR) return replayResult(row);
         throw new InviteError("invite-conflict", "幂等键已用于其他请求");
       }
       if (row.status === "failed" && (row.errorCode === INVITE_PROVISIONING_CONFLICT
         || row.errorCode === INVITE_PROVISIONING_REPAIR)) {
-        const resumed = await budget.run(() => this.deps.store.resumeConflict(row.id, actor.subject, execution));
+        const resumed = await budget.run(() => this.deps.store.resumeConflict(row.id, actor.subject, execution, legacyRepair ? digest : undefined));
         if (!resumed) {
           const current = await this.deps.store.byKey(input.idempotencyKey) ?? row;
           if (current.errorCode === INVITE_PROVISIONING_REPAIR) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
           return replayResult(current);
         }
-        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId);
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace);
       }
       if (row.status === "processing") {
         const startedAt = row.processingSince ?? row.createdAt;
@@ -227,7 +236,7 @@ export class InviteService {
         // 僵死行（上轮请求被断连杀死）：CAS 抢续跑权，失败者只读不回写。
         const resumed = await budget.run(() => this.deps.store.markProcessing(row.id, staleBefore, execution));
         if (!resumed) return replayResult(row);
-        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId);
+        return this.runWithWindow(actor, input, row.id, workspaceName, expiresAt, idp, true, budget, execution, resumed.cancellationToken, resumed.userId, row.repairWorkspace);
       }
       return replayResult(row);
     }
@@ -252,9 +261,10 @@ export class InviteService {
     execution: InviteExecution,
     cancellationToken?: string,
     resumedUserId?: string,
+    repairing?: boolean,
   ): Promise<InviteResult> {
     if (cancellationToken) runningTestKitProvisions.add(input.idempotencyKey);
-    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId)
+    const task = this.execute(actor, input, recordId, workspaceName, expiresAtMs, idp, budget, execution, cancellationToken, resumedUserId, repairing)
       .catch(async (error: unknown): Promise<typeof TIMED> => {
         const retryable = error instanceof WorkspaceProvisioningConflict || error instanceof AtomicConflictTimeout
           || (error instanceof TrialDeliveryStageError && error.outcome === "timeout");
@@ -313,14 +323,22 @@ export class InviteService {
     execution: InviteExecution,
     cancellationToken?: string,
     resumedUserId?: string,
+    repairing?: boolean,
   ): Promise<InviteResult> {
     // 1) IdP：建用户或幂等复用；仅新建返回一次性 activation_url。
-    const ensured: EnsureUserResult = await budget.run(signal => idp.ensureUser({
-      signal,
-      email: input.email,
-      displayName: input.displayName,
-      ...(cancellationToken ? { cancellationToken } : {}),
-    }));
+    const ensured: EnsureUserResult = await budget.run(async signal => {
+      if (repairing) {
+        const user = await idp.findUserByEmail(input.email, signal);
+        if (!user || user.id !== resumedUserId) throw new InviteError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+        return { user, created: false, activationUrl: null };
+      }
+      return idp.ensureUser({
+        signal,
+        email: input.email,
+        displayName: input.displayName,
+        ...(cancellationToken ? { cancellationToken } : {}),
+      });
+    });
     const user = ensured.user;
     if (cancellationToken && (resumedUserId ? user.id !== resumedUserId : !ensured.created)) {
       throw new InviteError("email_in_use", "该邮箱在身份系统已有账号；请换一个未用过的邮箱");
@@ -361,7 +379,8 @@ export class InviteService {
       workspaceOutcome = "created";
     } else if (created.kind === "slug-conflict") {
       const existing = await budget.run(() => this.deps.store.workspaceBySlug(input.workspaceSlug));
-      if (existing && existing.status === "active" && existing.ownerSubject === user.id && existing.dbName) {
+      if (existing && existing.status === "active" && existing.ownerSubject === user.id && existing.dbName
+        && (!repairing || existing.provisioningOperation === recordId)) {
         workspaceDb = existing.dbName;
         workspaceOutcome = "reused";
       } else {

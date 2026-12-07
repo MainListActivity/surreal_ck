@@ -100,8 +100,9 @@ export class HttpIdpAdminClient {
     return this.resolveTenantId();
   }
 
-  async findUserByEmail(email: string): Promise<IdpUser | null> {
-    return this.findUser(email, AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS));
+  async findUserByEmail(email: string, signal?: AbortSignal): Promise<IdpUser | null> {
+    const timeout = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    return this.findUser(email, signal ? AbortSignal.any([timeout, signal]) : timeout);
   }
 
   private async findUser(email: string, signal?: AbortSignal): Promise<IdpUser | null> {

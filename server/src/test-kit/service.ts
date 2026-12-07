@@ -444,6 +444,10 @@ export class TestKitService {
       const deps = await this.deps.reaperDeps();
       return purgeFailedTestKitInvitation(deps, row.key);
     })().catch(() => false);
+    if (!cleaned && row.errorCode === "invite-interrupted"
+      && (await this.inviteRow(this.systemDb(), row.key))?.errorCode === INVITE_PROVISIONING_REPAIR) {
+      throw new TestKitError(INVITE_PROVISIONING_REPAIR, PROVISIONING_REPAIR_MESSAGE);
+    }
     if (!cleaned) return { ...this.processing(row.email), next: "正在自动清理开通产物：稍后用同一 email 调 test_kit_status" };
     return { email: row.email, status: "failed", activationUrl: null, next: "开通失败，测试工作区和权限已自动清理；请换一个新别名重试" };
   }

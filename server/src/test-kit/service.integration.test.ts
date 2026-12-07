@@ -7,10 +7,11 @@ import { createServer } from "node:net";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DateTime, QueryError, Surreal, jsonify } from "surrealdb";
+import { DateTime, QueryError, StringRecordId, Surreal, jsonify } from "surrealdb";
 
 import { createNativeMeetingBatchRunner, sweepNativeMeetingWorkspaces } from "../db/native-meeting-gc";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
+import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
 import { InviteService } from "../invitations/invite-service";
 import { SurrealInviteAuditStore } from "../invitations/invite-store";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
@@ -19,7 +20,7 @@ import type { Queryable } from "../test-subjects/store";
 import { purgeTestWorkspace, runFailedTestKitInvitationReaper } from "../test-subjects/reaper";
 import { TestKitService, type TestKitActor, type TestKitDeps } from "./service";
 import { createWorkspaceCreator } from "../workspaces/create-workspace";
-import { INVITE_PROVISIONING_CONFLICT } from "../workspaces/provisioning-conflict";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 
 const RUN_INTEGRATION = process.env.RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS === "1";
 const localTest = test.skipIf(!RUN_INTEGRATION);
@@ -309,6 +310,72 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await fakeIdp.findUserByEmail(email)).toBeNull();
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "failed", activationUrl: null });
   });
+
+  localTest("旧 managed 邀请保留产物；仅经归属核验隔离后可用同一键重投", async () => {
+    const approveSql = await readFile(new URL("../../../docs/runbooks/approve-legacy-test-kit-repair.surql", import.meta.url), "utf8");
+    const reaper = () => runFailedTestKitInvitationReaper({
+      systemDb: queryClient(),
+      dropDatabase: async () => { throw new Error("legacy database must not be removed"); },
+      cancelIdpProvision: fakeIdp.cancelProvision, log: () => {},
+    });
+    for (const name of ["legacy-processing", "legacy-interrupted"]) {
+      const args = provisionArgs(name);
+      const key = `test-kit:${stableSha256(args.email).slice(0, 32)}`;
+      const invite = new StringRecordId(`ops_invitation:${stableSha256(key).slice(0, 40)}`);
+      const workspace = new StringRecordId(`workspace:${name.replaceAll("-", "_")}`);
+      const token = crypto.randomUUID();
+      const { user, activationUrl } = await fakeIdp.ensureUser({ ...args, cancellationToken: token });
+      const original = args.workspaceSlug;
+      const quarantine = `quarantine-${name}`;
+      const database = `ws_old_${name.replaceAll("-", "_")}`;
+      const interrupted = name === "legacy-interrupted";
+      const reason = `test-kit: agent ${AGENT.subject} 自助开通测试账号`;
+      const digest = stableSha256(JSON.stringify({
+        ...args, workspaceName: args.displayName, planKey: "trial", productPlanRevisionId: null,
+        quotaPlanRevisionId: DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
+        aiAllowance: { amount: 100, expiresAt: new Date(Date.now() + 30 * DAY).toISOString(), label: "测试物料 AI 额度" },
+        reason,
+      }));
+      const approvals = { invite, workspace, key, operator: AGENT.subject, user: user.id,
+        database, original, current: original, quarantine };
+      await db!.query(`
+        CREATE $invite CONTENT { idempotency_key: $key, operator_subject: $operator, authorized_capability: "subscription.manage",
+          email: $email, display_name: $name, workspace_slug: $original, workspace_name: $name, plan_key: "trial",
+          reason: $reason, request_digest: $digest, status: $status, error_code: $code, activation_url: $url,
+          activation_url_issued: false, created_at: time::now() - 1d, processing_since: time::now() - 1d,
+          test_kit_managed: true, test_kit_cancellation_token: $cancellation, idp_user_id: $user };
+        CREATE $workspace CONTENT { slug: $original, name: $name, owner_subject: $user, db_name: $database,
+          status: "provisioning", provisioning_stage: "reserved" };
+        DEFINE DATABASE ${database};
+      `, { ...approvals, email: args.email, name, digest, reason, cancellation: token, status: interrupted ? "failed" : "processing",
+        code: interrupted ? "invite-interrupted" : undefined, url: interrupted ? undefined : activationUrl });
+      const svc = kit();
+      if (interrupted) {
+        // 旧 reaper 已清除链接，旧 runbook 也已隔离短名，但尚未记录邀请级批准。
+        await db!.query("UPDATE $workspace SET slug = $quarantine;", approvals);
+        await expect(svc.provision(AGENT, args)).resolves.toMatchObject({ status: "processing" });
+      } else {
+        await reaper();
+        await expect(svc.status(AGENT, args)).rejects.toMatchObject({ code: INVITE_PROVISIONING_REPAIR, retryable: false });
+        await expect(svc.provision(AGENT, args)).rejects.toMatchObject({ code: INVITE_PROVISIONING_REPAIR });
+        expect(await q("SELECT activation_url, test_kit_purged_at FROM $invite;", { invite })).toEqual([{ activation_url: activationUrl }]);
+      }
+      const bindings = { ...approvals, current: interrupted ? quarantine : original };
+      await expect(db!.query(approveSql, { ...bindings, user: "unrelated" }).collect()).rejects.toThrow();
+      await db!.query(approveSql, bindings).collect();
+      await reaper();
+      expect(await fakeIdp.findUserByEmail(args.email)).toEqual(user);
+      await expect(svc.provision(OTHER_AGENT, args)).rejects.toMatchObject({ code: "not_owned" });
+      await expect(svc.provision(AGENT, { ...args, displayName: "changed" })).rejects.toMatchObject({ code: "invite-conflict" });
+      await expect(svc.provision(AGENT, args)).resolves.toMatchObject({
+        status: "completed", subject: user.id, workspace: original, activationUrl: interrupted ? null : activationUrl,
+      });
+      expect(await q("SELECT request_digest, status FROM $invite;", { invite })).toEqual([{ request_digest: digest, status: "completed" }]);
+      expect(await q("SELECT slug, db_name, provisioning_operation FROM $workspace;", { workspace })).toEqual([{ slug: quarantine, db_name: database }]);
+      expect(await q("SELECT db_name FROM workspace WHERE slug = $original;", { original })).toEqual([{ db_name: `ws_${original.replaceAll("-", "_")}` }]);
+      expect(await databases()).toContain(database);
+    }
+  }, 30_000);
 
   localTest("收养绝不按邮箱认领：本行没建出用户（未记 idp_user_id）时，之后别人建的同邮箱用户不会被登记", async () => {
     assignBehaviour = "hang";

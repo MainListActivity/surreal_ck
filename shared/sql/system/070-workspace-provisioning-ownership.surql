@@ -6,6 +6,8 @@ DEFINE FIELD IF NOT EXISTS provisioning_database_marker ON workspace TYPE option
 DEFINE FIELD IF NOT EXISTS provisioning_compensation ON workspace TYPE option<record<workspace_provisioning_compensation>>;
 DEFINE FIELD IF NOT EXISTS execution ON ops_invitation TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS execution_until ON ops_invitation TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS repair_workspace ON ops_invitation TYPE option<record<workspace>>;
+DEFINE FIELD IF NOT EXISTS repair_request_digest ON ops_invitation TYPE option<string>;
 
 DEFINE TABLE IF NOT EXISTS workspace_provisioning_compensation SCHEMAFULL PERMISSIONS NONE;
 DEFINE FIELD IF NOT EXISTS workspace ON workspace_provisioning_compensation TYPE record<workspace>;
