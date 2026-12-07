@@ -329,7 +329,7 @@ const en = {
     primary: { label: "Request early access", href: "/early-access/" },
     secondary: "Explore capabilities",
     notesLabel: "Highlights",
-    notes: ["Real database underneath", "Live collaboration", "Context-aware AI"],
+    notes: ["A real database underneath", "Live collaboration", "Context-aware AI"],
     notice: "Early access: the web app has an English setting. Some workflows and content still appear in Chinese.",
   },
   signal: {
@@ -358,7 +358,7 @@ const en = {
     cards: [
       { icon: "database", eyebrow: "Structured data", title: "Spreadsheet feel, database strength", description: "Work in tables with typed fields and links to related records. Workspace roles govern who can change the structure." },
       { icon: "layout", eyebrow: "Flexible views", title: "One dataset, many ways to work", description: "Switch between grid, kanban, gallery and form so every role can get going quickly." },
-      { icon: "sparkles", eyebrow: "AI in the work", title: "AI that works on your records", description: "Ask the assistant to look up and summarize workbook records you can access. Review the results before using them." },
+      { icon: "sparkles", eyebrow: "AI in your workflow", title: "AI that works on your records", description: "Ask the assistant to look up and summarize workbook records you can access. Review the results before using them." },
     ],
   },
   showcase: {
@@ -380,7 +380,7 @@ const en = {
     },
     ai: {
       label: "Jiji AI",
-      titleLines: ["Ask in plain words.", "Review the answer in context."],
+      titleLines: ["Ask in plain language.", "Review the answer in context."],
       body: "Ask questions about workbook records and draft summaries or next steps. In enabled workspaces, preview suggested edits and dashboard drafts before confirming.",
       prompt: "“Summarize overdue orders by owner and draft this week's follow-up plan.”",
       working: "Analyzing 126 records",
@@ -433,7 +433,7 @@ const en = {
   security: {
     eyebrow: "Security",
     titleLines: ["Permissions aren't a switch on a page —", "they're a boundary in the data itself."],
-    body: "Each workspace has its own database boundary. Member permissions, live queries and data changes are enforced by the database, and only admins can change structure.",
+    body: "Each workspace has its own database boundary. Member permissions, live queries and data changes are enforced by the database, and only admins can change the structure.",
     points: ["Each workspace has its own database", "Table access follows workspace permissions", "AI suggestions respect the current user's data access"],
     visualLabel: "Permission model preview",
     core: "Isolated data boundary",
@@ -458,7 +458,7 @@ const en = {
   },
   final: {
     kicker: "Start from a table you already know",
-    titleLines: ["Let your team's data", "grow its own answers."],
+    titleLines: ["Let your team's data", "reveal the answers."],
     cta: { label: "Request early access", href: "/early-access/" },
   },
   footer: {

@@ -10,8 +10,17 @@ function page(route: string, lang: string, alternates: Record<string, string>, b
     const url = new URL(target, SITE);
     return '<link href="' + url.href + '" hreflang="' + locale + '" rel="alternate">';
   });
-  return '<html lang="' + lang + '"><head><link rel="canonical" href="' + SITE + route + '">'
-    + links.join("") + '</head><body>' + body + '</body></html>';
+  const pageUrl = SITE + route;
+  const ogLocale = lang === "en" ? "en_US" : "zh_CN";
+  return '<html lang="' + lang + '"><head><link rel="canonical" href="' + pageUrl + '">'
+    + links.join("")
+    + '<meta name="description" content="Page summary">'
+    + '<meta property="og:title" content="Page title">'
+    + '<meta property="og:description" content="Page summary">'
+    + '<meta property="og:url" content="' + pageUrl + '">'
+    + '<meta property="og:locale" content="' + ogLocale + '">'
+    + '<meta property="og:image" content="' + SITE + '/og.png">'
+    + '</head><body>' + body + '</body></html>';
 }
 
 describe("静态站点链接检查", () => {
@@ -73,6 +82,36 @@ describe("合规与多语言门禁", () => {
       "/zh/trial/ 缺少 canonical",
       "/zh/trial/ 的 hreflang=zh-Hans 应指向 https://www.maplayer.top/zh/trial/",
       "缺少边缘文件 /_routes.json",
+    ]);
+  });
+});
+
+describe("分享与 meta 标签", () => {
+  test("拦截英文 meta description 中文、错误的 og:url 与 og:locale", () => {
+    const route = "/pricing/";
+    let html = page(route, "en", { en: route, "x-default": route });
+    html = html.replace('content="Page summary">', 'content="中文摘要">');
+    html = html.replace(`<meta property="og:url" content="${SITE}${route}">`, `<meta property="og:url" content="${SITE}/zh/pricing/">`);
+    html = html.replace('<meta property="og:locale" content="en_US">', '<meta property="og:locale" content="zh_CN">');
+    expect(findPolicyProblems(new Map([[route, html]]), new Map(), edgeFiles, true)).toEqual([
+      `/pricing/ 的 og:url 应指向 ${SITE}/pricing/`,
+      "/pricing/ 的 og:locale 应为 en_US",
+      "/pricing/ 的英文 meta/OG description 含中文",
+    ]);
+  });
+
+  test("有 canonical 的页面缺少分享标签时逐项报错", () => {
+    const route = "/legal/terms/";
+    const html = page(route, "en", { en: route, "x-default": route })
+      .replace('<meta name="description" content="Page summary">', "")
+      .replace('<meta property="og:title" content="Page title">', "")
+      .replace('<meta property="og:description" content="Page summary">', "")
+      .replace(`<meta property="og:image" content="${SITE}/og.png">`, "");
+    expect(findPolicyProblems(new Map([[route, html]]), new Map(), edgeFiles, true)).toEqual([
+      "/legal/terms/ 缺少 meta description",
+      "/legal/terms/ 缺少 og:title",
+      "/legal/terms/ 缺少 og:description",
+      "/legal/terms/ 缺少站内绝对地址 og:image",
     ]);
   });
 });

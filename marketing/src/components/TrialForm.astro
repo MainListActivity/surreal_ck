@@ -70,7 +70,9 @@ const copy = {
       <legend>{copy.legend}</legend>
       {scenes.map(scene => <label><input name="scenes" type="checkbox" value={scene} /> {scene}</label>)}
     </fieldset>
-    <p>{copy.privacy}<a href={copy.privacyLink.href}>{copy.privacyLink.label}</a></p>
+    <p>
+      {copy.privacy}{" "}<a href={copy.privacyLink.href}>{copy.privacyLink.label}</a>
+    </p>
     <div data-turnstile></div>
     <button type="submit" disabled>{copy.submit}</button>
     <p role="status" aria-live="polite" data-result></p>
