@@ -67,7 +67,7 @@ type Options = {
   requireUser?: () => MiddlewareHandler<AppBindings>;
   checkTokenActivity?: OidcTokenActivityChecker;
   service?: PrivateMeetingSfu;
-  transcriptionQuota?: (workspace: string) => Pick<HostedTranscriptionQuota, "take" | "close">;
+  transcriptionQuota?: (workspace: string) => Pick<HostedTranscriptionQuota, "prepareFrame" | "close">;
 };
 
 function cleanOrigin(raw: string, protocols: string[]): URL | undefined {
@@ -404,17 +404,28 @@ export function createMeetingSfuRoutes({
             }
             speaker.bytes += bytes.byteLength - 1;
             if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
-            if (quota) {
-              const allowed = await quota.take((bytes.byteLength - 1) / 2).catch((error: unknown) => {
+            // 复制到对齐的新缓冲区再按 16 位解读。
+            const pcm = new Int16Array(bytes.slice(1).buffer);
+            if (!quota) {
+              speaker.stream.audio(pcm);
+              return;
+            }
+            for (let attempt = 0; attempt < 2; attempt++) {
+              const permit = await quota.prepareFrame(pcm.length).catch((error: unknown) => {
                 const legacy = error instanceof TranscriptionQuotaLookupError && error.allowLegacy;
                 warnQuotaFailure(lease.actor.workspace, error instanceof TranscriptionQuotaLookupError ? error.cause : error);
-                return legacy;
+                return legacy ? () => true : undefined;
               });
               if (closed) return;
-              if (!allowed) return socket.close(4409, "meeting-transcript-quota");
+              if (!permit) break;
+              if (permit()) {
+                speaker.stream.audio(pcm);
+                return;
+              }
+              // 查询或记账期间过期的许可需要重新确认，当前帧仍未转发。
             }
-            // 复制到对齐的新缓冲区再按 16 位解读。
-            speaker.stream.audio(new Int16Array(bytes.slice(1).buffer));
+            shutdown();
+            socket.close(4409, "meeting-transcript-quota");
           };
           if (queued >= 2 * MAX_STREAM_SPEAKERS) return socket.close(1008, "meeting-transcript-backpressure");
           queued += 1;

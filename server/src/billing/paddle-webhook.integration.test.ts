@@ -29,7 +29,7 @@ import { paddleHostedEnvironment, type PaddleEnvironment } from "./paddle-api";
 import { createPaddleCheckoutService, paddleCheckoutClaimId } from "./paddle-checkout";
 import { createPaddleEventStore } from "./paddle-store";
 import { backfillUnboundPaddleProduct, inventoryUnboundPaddleProducts } from "./paddle-product-backfill";
-import { HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
+import { createHostedTranscriptionQuotaFactory, HostedTranscriptionQuota, readHostedTranscriptionUsage } from "../meeting/hosted-transcription-quota";
 import { listPendingPaddleClaims } from "../ops/legal-billing";
 import { loadRecordedPaddleEventIds } from "./paddle-reconciliation";
 
@@ -1035,7 +1035,7 @@ localTest("期末取消保留当期权益，边界到达即停用托管 AI 和�
   })).status).toBe(200);
   const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => db, now: () => clock });
   expect(await ai.entitledActions(database)).toContain("research");
-  const transcription = new HostedTranscriptionQuota(database, async () => db, () => new Date(clock));
+  const transcription = createHostedTranscriptionQuotaFactory(async () => db, () => new Date(clock), () => 0)(database);
   expect(await transcription.take(1)).toBe(true);
   clock = end;
   expect(await ai.entitledActions(database)).toEqual([]);
@@ -1116,7 +1116,7 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     const database = `ws_${key}`;
     const target = await claimTarget(key);
     const active = hostedData(`sub_${key}`, 3);
-    const transcription = new HostedTranscriptionQuota(database, async () => db);
+    const transcription = createHostedTranscriptionQuotaFactory(async () => db, () => new Date(), () => 0)(database);
     expect(await transcription.take(1)).toBe(true);
     const unavailable = async () => { throw new Error("额度数据库暂不可用"); };
     if (action === "chargeback") {
@@ -1160,10 +1160,14 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
       expect(await quotaItems(target.workspace)).toMatchObject([{ status: "active" }]);
       expect(alerts).toHaveLength(1);
     }
+    // 固定缓存时钟，确保测试的是通知主动失效，而非自然超时。
+    const queuedFrame = await transcription.prepareFrame(1_600);
+    expect(queuedFrame).toBeDefined();
     expect((await deliver(`evt_${key}_revoke`, "adjustment.updated", hostedAt(34), {
       ...refund, id: `adj_${key}_revoke`, action, type: "full",
     }, undefined, handler)).status).toBe(200);
     expect(await quotaItems(target.workspace)).toMatchObject([{ status: "ended", ended_reason: action }]);
+    expect(queuedFrame?.()).toBe(false);
     expect(await transcription.take(1)).toBe(false);
     if (action === "chargeback") {
       const newConnection = new HostedTranscriptionQuota(database, unavailable);
