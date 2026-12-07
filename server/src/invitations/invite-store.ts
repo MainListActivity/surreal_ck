@@ -2,7 +2,7 @@ import { StringRecordId } from "surrealdb";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toIsoDateTimeString, toSurrealNone } from "../db/surreal-values";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
-import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, INVITE_PROVISIONING_STALE } from "../workspaces/provisioning-conflict";
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
@@ -281,9 +281,9 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     const db = await this.openSession(this.database);
     await executionQuery(db,
       `UPDATE $id SET status = "failed", error_code = $code, error_message = $message,
-        completed_at = time::now(), activation_url = IF test_kit_managed = true AND $code NOT IN [$conflict, $repair] THEN NONE ELSE activation_url END
+        completed_at = time::now(), activation_url = IF test_kit_managed = true AND $code NOT IN [$conflict, $repair, $stale] THEN NONE ELSE activation_url END
         WHERE ${EXECUTION_FENCE};`,
-      { id: new StringRecordId(recordId), execution: execution.id, code, message: message.slice(0, 500), conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR },
+      { id: new StringRecordId(recordId), execution: execution.id, code, message: message.slice(0, 500), conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, stale: INVITE_PROVISIONING_STALE },
       signal,
     );
   }
@@ -295,7 +295,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
         error_code = NONE, error_message = NONE, completed_at = NONE,
         repair_request_digest = repair_request_digest ?? $repairDigest
         WHERE status = "failed" AND operator_subject = $operator AND test_kit_purged_at = NONE
-          AND error_code INSIDE [$code, $repair]
+          AND error_code INSIDE [$code, $repair, $stale]
           AND (IF repair_workspace != NONE THEN
               (repair_request_digest != NONE OR $repairDigest != NONE)
               AND test_kit_managed = true AND test_kit_adopted_at = NONE AND test_kit_cancellation_token != NONE
@@ -305,12 +305,12 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
               AND repair_workspace.provisioning_stage = "reserved" AND repair_workspace.provisioning_operation = NONE
               AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace
                 WHERE provisioning_operation = NONE OR provisioning_operation != $operation)
-            ELSE error_code = $code OR (
+            ELSE error_code INSIDE [$code, $stale] OR (
               (test_kit_managed != true OR execution != NONE)
               AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace)
             ) END)
         RETURN test_kit_cancellation_token, idp_user_id;`,
-      { id: new StringRecordId(recordId), operation: recordId, execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, repairDigest },
+      { id: new StringRecordId(recordId), operation: recordId, execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, stale: INVITE_PROVISIONING_STALE, repairDigest },
     ));
     return row ? {
       cancellationToken: typeof row.test_kit_cancellation_token === "string" ? row.test_kit_cancellation_token : undefined,

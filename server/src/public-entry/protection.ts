@@ -8,13 +8,31 @@ import { HttpError } from "../http-error";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 
+function fromVerifiedEdge(c: Context<AppBindings>): boolean {
+  const proxySecret = c.req.header("x-edge-proxy-secret");
+  return Boolean(env.EDGE_PROXY_SECRET && proxySecret &&
+    timingSafeEqual(Buffer.from(hash(proxySecret)), Buffer.from(hash(env.EDGE_PROXY_SECRET))));
+}
+
 export function publicClientIp(c: Context<AppBindings>): string {
   const fromEdge = c.req.header(EDGE_IP_HEADER);
-  const proxySecret = c.req.header("x-edge-proxy-secret");
-  if (env.EDGE_PROXY_SECRET && proxySecret && fromEdge && isIP(fromEdge) &&
-    timingSafeEqual(Buffer.from(hash(proxySecret)), Buffer.from(hash(env.EDGE_PROXY_SECRET)))) return fromEdge;
+  if (fromVerifiedEdge(c) && fromEdge && isIP(fromEdge)) return fromEdge;
   const bun = c.env as { requestIP?(request: Request): { address: string } | null } | undefined;
   return bun?.requestIP?.(c.req.raw)?.address ?? "unknown";
+}
+
+/** 边缘转发带来的公开 Host 只在 edge secret 校验通过后可信；否则回退到当前请求 Host。 */
+export function publicRequestHost(c: Context<AppBindings>): string {
+  const forwarded = c.req.header("x-surreal-ck-public-host");
+  const host = fromVerifiedEdge(c) && forwarded ? forwarded : new URL(c.req.url).host;
+  return host.toLowerCase().replace(/\.$/u, "");
+}
+
+export function publicRequestOrigin(c: Context<AppBindings>): string {
+  const forwarded = c.req.header("x-surreal-ck-public-proto");
+  const fallback = new URL(c.req.url).protocol.slice(0, -1);
+  const proto = (fromVerifiedEdge(c) && forwarded ? forwarded : fallback).toLowerCase();
+  return `${proto === "https" ? "https" : "http"}://${publicRequestHost(c)}`;
 }
 
 export function createSiteverify(
@@ -91,8 +109,11 @@ export function createPublicProtection(options: {
     const target = hash(entry.target);
     c.header("Cache-Control", "no-store");
     const meeting = entry.area === "guest" || entry.area === "roster";
-    return limit(`traffic:${entry.area}:${source}`, meeting ? 2400 : 240) ??
-      limit(`target:${entry.area}:${source}:${target}`, meeting ? 1800 : 120) ?? next();
+    const cspReport = entry.area === "csp-report";
+    const trafficMax = cspReport ? 60 : meeting ? 2400 : 240;
+    const targetMax = cspReport ? 30 : meeting ? 1800 : 120;
+    return limit(`traffic:${entry.area}:${source}`, trafficMax) ??
+      limit(`target:${entry.area}:${source}:${target}`, targetMax) ?? next();
   };
   async function challenge(c: Context<AppBindings>, action: string, target: string, token: unknown, denied: () => HttpError) {
     if (!enabled) return;

@@ -8,6 +8,7 @@ import {
   contentReaderPath,
   editorPath,
   opsQuotaPath,
+  isPublicRoute,
   parseRoute,
   workspacePath,
 } from "./route";
@@ -103,6 +104,15 @@ describe("parseRoute", () => {
     expect(parseRoute("/w/acme/wb")).toEqual({ kind: "workspace", slug: "acme", page: "home" });
   });
 
+
+  test("升级探测路由只接受 UUID 形 ID", () => {
+    expect(parseRoute("/maintenance/verify/550e8400-e29b-41d4-a716-446655440000")).toEqual({
+      kind: "upgrade-probe",
+      upgradeId: "550e8400-e29b-41d4-a716-446655440000",
+    });
+    expect(parseRoute("/maintenance/verify/not-an-upgrade")).toEqual({ kind: "home" });
+  });
+
   test("公开表单占位页", () => {
     expect(parseRoute("/form")).toEqual({ kind: "form" });
     expect(parseRoute("/form-success")).toEqual({ kind: "form-success" });
@@ -161,6 +171,21 @@ describe("parseRoute", () => {
     });
   });
 });
+
+describe("isPublicRoute", () => {
+  test("登录、公开表单、发现页与债权人公开路由无需会话", () => {
+    for (const path of ["/auth/login", "/auth/callback", "/form", "/form-success", "/discover", "/claims/case-a/token", "/announcements/case-a", "/observer/case-a"]) {
+      expect(isPublicRoute(parseRoute(path))).toBe(true);
+    }
+  });
+
+  test("首页与工作区、运营、计费路由需要先判断会话", () => {
+    for (const path of ["/", "/w/acme", "/ops", "/billing/team/quota", "/billing/claim"]) {
+      expect(isPublicRoute(parseRoute(path))).toBe(false);
+    }
+  });
+});
+
 
 describe("editorPath", () => {
   test("无 sheet", () => {

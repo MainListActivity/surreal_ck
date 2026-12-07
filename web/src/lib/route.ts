@@ -1,5 +1,3 @@
-import { upgradeId } from "@surreal-ck/shared/delivery-upgrade";
-
 /**
  * 极简前端路由解析（纯函数，单测覆盖）。
  *
@@ -57,6 +55,23 @@ export type Route =
   | { kind: "content-reader"; slug: string; publicId: string }
   | { kind: "editor"; slug: string; workbookId: string; sheetId: string | null };
 
+/** 不需要登录即可由访客打开的应用路由。 */
+export function isPublicRoute(value: Route): boolean {
+  return (
+    value.kind === "login"
+    || value.kind === "callback"
+    || value.kind === "form"
+    || value.kind === "form-success"
+    || value.kind === "discover"
+    || value.kind === "claims-portal"
+    || value.kind === "public-announcements"
+    || value.kind === "observer-portal"
+    || value.kind === "upgrade-probe"
+  );
+}
+
+const UPGRADE_ID_PATH = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
 const WORKSPACE_PAGES: readonly WorkspacePage[] = [
   "home",
   "docs",
@@ -113,8 +128,7 @@ export function parseRoute(pathname: string): Route {
     return { kind: "delivery", orderId: segments[1] };
   }
   if (segments.length === 3 && segments[0] === "maintenance" && segments[1] === "verify") {
-    const id = upgradeId.safeParse(segments[2]).data;
-    if (id) return { kind: "upgrade-probe", upgradeId: id };
+    if (UPGRADE_ID_PATH.test(segments[2])) return { kind: "upgrade-probe", upgradeId: segments[2] };
   }
   if (
     segments[0] === "billing"
