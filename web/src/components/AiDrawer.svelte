@@ -2,7 +2,7 @@
 
 <script lang="ts">
   import { dashboardCatalog, dashboardDraftCopy } from "../lib/i18n/dashboard";
-  import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage } from "../lib/i18n/ai";
+  import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage, aiTemplateTask } from "../lib/i18n/ai";
   import { locale, localeTag } from "../lib/i18n/locale";
   import { onDestroy } from "svelte";
   import { marked } from "marked";
@@ -59,7 +59,7 @@
     formatAllowanceTime,
     loadAiAllowanceSnapshot,
   } from "../lib/ai-allowance";
-  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, ProductEntitlementView } from "@surreal-ck/shared";
+  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
   import type {
     ChatStreamFrame,
     DashboardDraftIntent,
@@ -326,7 +326,7 @@
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } });
       if (!response.ok) throw new Error(copy.quotaSourceFailed);
-      const product = await response.json() as ProductEntitlementView;
+      const product = await response.json() as CustomerProductEntitlementView;
       if (product.workspaceSlug !== slug) throw new Error(copy.quotaWorkspaceMismatch);
       const next = await loadAiAllowanceSnapshot(conn, { ...product.baseSource,
         effectiveFrom: product.effectiveFrom, effectiveUntil: product.effectiveUntil });
@@ -410,7 +410,8 @@
     templateSheetKeyForInstance(currentTemplate, activeSheet, editorStore.sheets),
   );
   const templateQuickTasks = $derived(
-    presentAiQuickTasks(currentTemplate, currentTemplateSheetKey, getCurrentWorkspace()?.role),
+    presentAiQuickTasks(currentTemplate, currentTemplateSheetKey, getCurrentWorkspace()?.role)
+      .map((action) => ({ ...action, task: aiTemplateTask(action.task, copy) })),
   );
 
   function openFeedback(): void {
@@ -829,7 +830,7 @@
           class:active={feedbackMode}
           aria-pressed={feedbackMode}
           onclick={() => { if (feedbackMode) feedbackMode = false; else openFeedback(); }}
-        >{copy.feedback}</button>
+        >{copy.feedbackToggle}</button>
         <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending}>
           <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? copy.sending : feedbackMode ? copy.sendFeedback : copy.send}
         </button>

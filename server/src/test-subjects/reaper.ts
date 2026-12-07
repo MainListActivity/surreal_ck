@@ -6,6 +6,7 @@ import { DateTime, StringRecordId } from "surrealdb";
 import type { Queryable } from "./store";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { runningTestKitProvisions, TEST_KIT_STALE_MS } from "../test-kit/provision-state";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR } from "../workspaces/provisioning-conflict";
 
 type Log = (event: string, fields: Record<string, unknown>) => void;
 
@@ -69,6 +70,7 @@ interface ExpiredWorkspaceRow {
   db_name: string;
   owner_subject: string;
   test_origin: string | null;
+  status?: string;
 }
 
 function firstArray(result: unknown): Record<string, unknown>[] {
@@ -128,10 +130,13 @@ export async function purgeTestWorkspace(
     .map((row) => String(row.subject ?? row.email ?? ""));
 
   const [workspace] = firstArray(await deps.systemDb.query(
-    `SELECT id, slug, db_name, owner_subject, test_origin FROM workspace WHERE id = $wid;`,
+    `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace WHERE id = $wid;`,
     { wid },
   )) as unknown as ExpiredWorkspaceRow[];
   if (workspace === undefined) return "purged";
+  if (workspace.status === "provisioning" || workspace.status === "provisioning_error") {
+    return "skipped";
+  }
 
   if (foreignMembers.length > 0) {
     log("workspace.skip_foreign_members", {
@@ -282,6 +287,13 @@ export async function purgeTestSubject(
 }
 
 const failedInvitationCleanups = new Map<string, Promise<boolean>>();
+const LEGACY_INVITE_RESERVATION = `execution = NONE AND execution_until = NONE AND idp_user_id != NONE
+  AND array::len((SELECT VALUE id FROM workspace
+    WHERE slug = $parent.workspace_slug AND owner_subject = $parent.idp_user_id
+      AND status INSIDE ["provisioning", "provisioning_error"] AND provisioning_operation = NONE LIMIT 1)) > 0`;
+const STALE_TEST_KIT_EXECUTION = `(execution_until = NONE OR execution_until <= time::now())
+  AND ((processing_since ?? created_at) < $stale OR (repair_workspace != NONE AND execution_until != NONE))`;
+const KEEP_INVITE_FOR_REPAIR = `repair_workspace != NONE OR (${LEGACY_INVITE_RESERVATION})`;
 
 /** 失败行本身是持久清理队列，不依赖调用方再次轮询。 */
 export function purgeFailedTestKitInvitation(deps: TestSubjectReaperDeps, key: string): Promise<boolean> {
@@ -294,10 +306,20 @@ export function purgeFailedTestKitInvitation(deps: TestSubjectReaperDeps, key: s
 
 async function purgeFailedTestKitInvitationOnce(deps: TestSubjectReaperDeps, key: string): Promise<boolean> {
   const db: Queryable = { query: (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params)) };
+  const repaired = firstArray(await db.query(
+    `UPDATE ops_invitation SET error_code = $repair
+     WHERE idempotency_key = $key AND test_kit_managed = true AND test_kit_purged_at = NONE
+       AND status = "failed" AND error_code = "invite-interrupted" AND (${LEGACY_INVITE_RESERVATION})
+     RETURN AFTER;`,
+    { key, repair: INVITE_PROVISIONING_REPAIR },
+  ));
+  if (repaired.length) return false;
   const [row] = firstArray(await db.query(
     `SELECT id, operator_subject, email, idp_user_id, workspace_slug, test_kit_purged_at, test_kit_cancellation_token
-     FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed" LIMIT 1;`,
-    { key },
+     FROM ops_invitation WHERE idempotency_key = $key AND test_kit_managed = true AND status = "failed"
+       AND repair_workspace = NONE
+       AND (error_code = NONE OR error_code != $repair) LIMIT 1;`,
+    { key, repair: INVITE_PROVISIONING_REPAIR },
   ));
   if (!row) return false;
   if (row.test_kit_purged_at) return true;
@@ -346,10 +368,12 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
   const stale = new DateTime(new Date((deps.now?.() ?? new Date()).getTime() - TEST_KIT_STALE_MS));
   const query: Queryable["query"] = (sql, params) => retryAtomicConflict(() => deps.systemDb.query(sql, params));
   const pending = firstArray(await query(
-    `SELECT id, idempotency_key, status FROM ops_invitation
+    `SELECT id, idempotency_key, status, error_code FROM ops_invitation
      WHERE test_kit_managed = true AND test_kit_purged_at = NONE
-       AND (status = "failed" OR (status = "processing" AND processing_since < $stale));`,
-    { stale },
+       AND ((status = "failed" AND repair_workspace = NONE
+           AND (error_code = NONE OR (error_code != $repair AND (error_code != $conflict OR completed_at < $stale))))
+         OR (status = "processing" AND ${STALE_TEST_KIT_EXECUTION}));`,
+    { stale, conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR },
   ));
   for (const row of pending) {
     try {
@@ -359,9 +383,22 @@ export async function runFailedTestKitInvitationReaper(deps: TestSubjectReaperDe
         if (runningTestKitProvisions.has(key)) continue;
         const updated = firstArray(await query(
           `UPDATE $id SET status = "failed", completed_at = time::now(),
-            error_code = "invite-interrupted", activation_url = NONE
-           WHERE status = "processing" AND processing_since < $stale;`,
-          { id: new StringRecordId(String(row.id)), stale },
+            error_code = IF ${KEEP_INVITE_FOR_REPAIR} THEN $repair ELSE "invite-interrupted" END,
+            activation_url = IF ${KEEP_INVITE_FOR_REPAIR} THEN activation_url ELSE NONE END
+           WHERE status = "processing" AND ${STALE_TEST_KIT_EXECUTION}
+           RETURN AFTER;`,
+          { id: new StringRecordId(String(row.id)), stale, repair: INVITE_PROVISIONING_REPAIR },
+        ));
+        if (!updated.length || updated[0]?.error_code === INVITE_PROVISIONING_REPAIR) continue;
+      } else if (row.error_code === INVITE_PROVISIONING_CONFLICT) {
+        const updated = firstArray(await query(
+          `UPDATE $id SET error_code = "invite-interrupted", activation_url = NONE
+           WHERE status = "failed" AND error_code = $conflict AND completed_at < $stale
+             AND repair_workspace = NONE
+             AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace WHERE provisioning_operation != NONE
+               AND status INSIDE ["provisioning", "provisioning_error"])
+           RETURN AFTER;`,
+          { id: new StringRecordId(String(row.id)), conflict: INVITE_PROVISIONING_CONFLICT, stale },
         ));
         if (!updated.length) continue;
       }

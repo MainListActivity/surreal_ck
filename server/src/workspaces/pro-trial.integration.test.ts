@@ -4,12 +4,15 @@ import { readFile, readdir } from "node:fs/promises";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts, WORKSPACE_TEMPLATE_VERSION } from "@surreal-ck/shared/workspace-template";
-import { DateTime, escapeIdent, Surreal } from "surrealdb";
+import { DateTime, escapeIdent, StringRecordId, Surreal } from "surrealdb";
 import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { env } from "../env";
 import { createWorkspaceCreator } from "./create-workspace";
+import { runTrialDeliveryStage } from "./pro-trial-delivery-stage";
+import { SurrealTrialJobStore } from "./pro-trial-job-store";
+import { ProTrialJobs } from "./pro-trial-jobs";
 import { SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
 
@@ -84,7 +87,6 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
     }
     expect(nativeConflict).toMatchObject({ status: "rejected", reason: { details: { code: "quota_conflict", retryable: true } } });
     const admissionError = (nativeConflict as PromiseRejectedResult).reason;
-    const defines: string[] = [];
     let resumed = false;
     let ownerAttempts = 0;
     const creator = createWorkspaceCreator({
@@ -93,12 +95,11 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
       getDbSession: async database => ({
         async query(sql, bindings) {
           if (database === "_system") {
-            if (sql.startsWith("DEFINE DATABASE")) defines.push(sql);
             return await db.query(sql, bindings);
           }
           expect(database).toBe("ws_trial_resume");
           if (!workspace.isConnected) await connect(workspace, database);
-          if (resumed && sql.startsWith("INSERT INTO user") && ++ownerAttempts === 1) throw admissionError;
+          if (resumed && sql.includes("INSERT INTO user") && ++ownerAttempts === 1) throw admissionError;
           return await workspace.query(sql, bindings);
         },
       }),
@@ -115,13 +116,15 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
       slug: "trial-recovery", key: "original", offerRevision: recoveryOffer.revision };
     await expect(service.start(input)).rejects.toMatchObject({ code: "trial-delivery-pending" });
     const [before] = await db.query<[Record<string, unknown>[]]>("SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';");
+    const [physicalBefore] = await db.query<[unknown[]]>("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';");
     resumed = true;
     await expect(service.start(input)).resolves.toMatchObject({ state: "active", slug: input.slug });
     const [after, workspaces] = await db.query<[unknown[], unknown[]]>(`SELECT id, started_at FROM pro_trial_claim WHERE slug = 'trial-recovery';
       SELECT db_name, status FROM workspace WHERE slug = 'trial-recovery';`);
     expect(after).toEqual(before);
     expect(workspaces).toEqual([{ db_name: "ws_trial_resume", status: "active" }]);
-    expect(defines).toEqual(["DEFINE DATABASE ws_trial_resume;", "DEFINE DATABASE IF NOT EXISTS ws_trial_resume;"]);
+    expect(physicalBefore[0]).toMatchObject({ provisioning_database_id: expect.any(Number), provisioning_database_marker: expect.any(String) });
+    expect(await db.query("SELECT provisioning_database_id, provisioning_database_marker FROM workspace WHERE slug = 'trial-recovery';")).toEqual([physicalBefore]);
     expect(ownerAttempts).toBe(2);
     expect(await workspace.query("SELECT VALUE subject FROM user;")).toEqual([["owner"]]);
   } finally {
@@ -129,13 +132,193 @@ localTest("原请求恢复已占用的物理库，并重试 fork 返回的 admis
   }
 }, 20_000);
 
+localTest("模板事务持续冲突返回可重试 409，清理后用同一试用申请成功", async () => {
+  const namespace = "main";
+  const database = "ws_trial_template_conflict";
+  const content = new Surreal();
+  await db.query(`DEFINE DATABASE IF NOT EXISTS ${escapeIdent(env.CONTENT_DATABASE)};`);
+  await content.connect(rpcUrl, {
+    authentication: { username: "root", password: "local-test" }, namespace, database: env.CONTENT_DATABASE,
+  });
+  await content.query("DEFINE TABLE IF NOT EXISTS content_read_gate; DEFINE TABLE IF NOT EXISTS content_authorization_projection;");
+  await seedQuotaPlans({ getDbSession: async () => db, namespace });
+  const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
+  const conflictOffer = { ...offer, resourceRevision: String(revisions[0]) };
+  await db.query(`CREATE billing_account:template_conflict CONTENT { account_key: "template-conflict", name: "Template Conflict", kind: "personal", status: "active" };
+    CREATE billing_account_member CONTENT { billing_account: billing_account:template_conflict, subject: "owner", role: "owner", status: "active" };
+    CREATE pro_trial_eligibility CONTENT { billing_account: billing_account:template_conflict, enabled: true, reason: "synthetic", approved_by: "test" };`);
+  const store = new class extends SurrealTrialStore {
+    override async offer() { return conflictOffer; }
+  }(async () => db);
+  const connections: Surreal[] = [content];
+  let conflict = true;
+  let deliveryConflict = false;
+  let attempts = 0;
+  const creator = createWorkspaceCreator({
+    namespace,
+    generateId: () => database.slice(3),
+    loadTemplatePackScripts: async () => [],
+    deliverTrial: async ({ workspaceId }) => {
+      if (!deliveryConflict) return;
+      await db.query(`CREATE product_entitlement_audit:conflict_fixture CONTENT {
+        workspace: $workspace, actor_subject: "fixture", action: "assign", reason: "fixture",
+        idempotency_key: "preserve-after-compensation", request_digest: "original"
+      };`, { workspace: new StringRecordId(workspaceId) });
+      await content.query(`CREATE content_read_gate SET workspace_id = $db;
+        CREATE content_authorization_projection SET workspace_id = $db;`, { db: database });
+      await runTrialDeliveryStage({ claim: "fixture", dbName: database }, "content-projection", async () => {
+        throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+      });
+    },
+    getDbSession: async name => {
+      if (name === "_system") return db;
+      if (name === env.CONTENT_DATABASE) return content;
+      const workspace = new Surreal();
+      connections.push(workspace);
+      await workspace.connect(rpcUrl, {
+        authentication: { username: "root", password: "local-test" }, namespace, database: name,
+      });
+      return {
+        async query(sql, bindings) {
+          if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
+            attempts += 1;
+            if (conflict) throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+          }
+          return await workspace.query(sql, bindings);
+        },
+      };
+    },
+  });
+  const service = new ProTrialService(store, creator, undefined, 20_000);
+  const input = { subject: "owner", email: "fixture@example.invalid", accountKey: "template-conflict", name: "Template Conflict",
+    slug: "trial-template-conflict", key: "original", offerRevision: conflictOffer.revision };
+  try {
+    await expect(service.start(input)).rejects.toMatchObject({
+      status: 409, code: "workspace-provisioning-conflict", details: { retryable: true },
+    });
+    expect(attempts).toBe(6);
+    const [workspaces, members, claim, namespaceInfo] = await db.query<[unknown[], unknown[], unknown[], { databases: Record<string, unknown> }]>(
+      `SELECT id FROM workspace WHERE slug = $slug;
+       SELECT id FROM user_workspace_index WHERE db_name = $database;
+       SELECT state, lease FROM pro_trial_claim WHERE slug = $slug;
+       INFO FOR NS;`, { slug: input.slug, database },
+    );
+    expect(workspaces).toEqual([]);
+    expect(members).toEqual([]);
+    expect(claim).toEqual([{ state: "provisioning" }]);
+    expect(namespaceInfo.databases).not.toHaveProperty(database);
+    conflict = false;
+    deliveryConflict = true;
+    await expect(service.start(input)).rejects.toMatchObject({
+      status: 409, code: "workspace-provisioning-conflict", details: { retryable: true },
+    });
+    expect(await content.query(`SELECT id FROM content_read_gate WHERE workspace_id = $db;
+      SELECT id FROM content_authorization_projection WHERE workspace_id = $db;`, { db: database })).toEqual([[], []]);
+    const [claimIds] = await db.query<[unknown[]]>("SELECT VALUE id FROM pro_trial_claim WHERE slug = $slug;", { slug: input.slug });
+    const [audit, events] = await db.query<[Record<string, unknown>, Record<string, unknown>[]]>(`
+      SELECT workspace, idempotency_key, request_digest FROM ONLY product_entitlement_audit:conflict_fixture;
+      SELECT workspace, operation, reason FROM workspace_provisioning_compensation WHERE operation = $operation;
+    `, { operation: String(claimIds[0]) });
+    expect(audit).toMatchObject({ idempotency_key: "preserve-after-compensation", request_digest: "original" });
+    expect(events).toHaveLength(2);
+    expect(events).toContainEqual(expect.objectContaining({ workspace: audit.workspace, reason: "transaction-conflict" }));
+    deliveryConflict = false;
+    await expect(service.start(input)).resolves.toMatchObject({ slug: input.slug, state: "active" });
+    expect(attempts).toBe(8);
+  } finally {
+    await Promise.allSettled(connections.map(connection => connection.close()));
+  }
+}, 30_000);
+
+localTest("异步试用任务在内部重试；耗尽后安全清理并可用同键重投", async () => {
+  await seedQuotaPlans({ getDbSession: async () => db, namespace: "main" });
+  const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
+  const jobOffer = { ...offer, resourceRevision: String(revisions[0]) };
+  const trialStore = new class extends SurrealTrialStore {
+    override async offer() { return jobOffer; }
+  }(async () => db);
+  for (const scenario of ["once", "exhausted"] as const) {
+    const accountKey = `async-${scenario}`;
+    const account = new StringRecordId(`billing_account:async_${scenario}`);
+    await db.query(`CREATE $account CONTENT { account_key: $accountKey, name: "Async trial", kind: "personal", status: "active" };
+      CREATE billing_account_member CONTENT { billing_account: $account, subject: "owner", role: "owner", status: "active" };
+      CREATE pro_trial_eligibility CONTENT { billing_account: $account, enabled: true, reason: "synthetic", approved_by: "test" };
+    `, { account, accountKey });
+    const database = `ws_trial_async_${scenario}`;
+    const connections: Surreal[] = [];
+    let remaining = scenario === "once" ? 1 : Infinity;
+    let attempts = 0;
+    const creator = createWorkspaceCreator({
+      namespace: "main", generateId: () => database.slice(3), loadTemplatePackScripts: async () => [],
+      deliverTrial: async () => {},
+      getDbSession: async name => {
+        if (name === "_system") return db;
+        const workspace = new Surreal();
+        connections.push(workspace);
+        await workspace.connect(rpcUrl, {
+          authentication: { username: "root", password: "local-test" }, namespace: "main", database: name,
+        });
+        return { async query(sql, bindings) {
+          if (sql.includes("DEFINE TABLE IF NOT EXISTS employee_trigger")) {
+            attempts++;
+            if (remaining-- > 0) throw { kind: "Quota", details: { code: "quota_conflict", retryable: true, details: {} } };
+          }
+          return await workspace.query(sql, bindings);
+        } };
+      },
+    });
+    const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => db), trialStore, creator);
+    const input = { subject: "owner", email: "fixture@example.invalid", accountKey, name: "Async Trial",
+      slug: `trial-${accountKey}`, key: "original", offerRevision: jobOffer.revision };
+    const { jobId } = await jobs.submit(input);
+    const terminal = async () => {
+      const timeout = AbortSignal.timeout(20_000);
+      while (!timeout.aborted) {
+        const status = await jobs.status(input.subject, jobId);
+        if (status.state === "succeeded" || status.state === "failed") return status;
+        await Bun.sleep(25);
+      }
+      throw new Error(`trial job did not finish: ${scenario}`);
+    };
+    const worker = jobs.startWorker();
+    try {
+      if (scenario === "exhausted") {
+        expect(await terminal()).toMatchObject({
+          state: "failed", error: { status: 409, code: "workspace-provisioning-conflict", retryable: true },
+        });
+        expect(attempts).toBe(6);
+        const [workspaces, members, subscriptions, claims, info] = await db.query<
+          [unknown[], unknown[], unknown[], Record<string, unknown>[], { databases: Record<string, unknown> }]
+        >(`SELECT id FROM workspace WHERE slug = $slug;
+            SELECT id FROM user_workspace_index WHERE db_name = $database;
+            SELECT id FROM quota_subscription WHERE id = type::record("quota_subscription", $key);
+            SELECT id, state, lease FROM pro_trial_claim WHERE slug = $slug;
+            INFO FOR NS;`, { slug: input.slug, database, key: `provision_${database}` });
+        expect([workspaces, members, subscriptions]).toEqual([[], [], []]);
+        expect(info.databases).not.toHaveProperty(database);
+        expect(claims).toEqual([{ id: expect.anything(), state: "provisioning" }]);
+        remaining = 0;
+        expect(await jobs.submit(input)).toEqual({ jobId });
+        expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
+        expect(await db.query("SELECT VALUE id FROM pro_trial_claim WHERE slug = $slug;", { slug: input.slug })).toEqual([[claims[0]!.id]]);
+      } else {
+        expect(await terminal()).toMatchObject({ state: "succeeded", result: { slug: input.slug, state: "active" } });
+      }
+      expect(attempts).toBe(scenario === "once" ? 2 : 7);
+    } finally {
+      worker.stop();
+      await Promise.allSettled(connections.map(connection => connection.close()));
+    }
+  }
+}, 45_000);
+
 localTest("限额分批与逐版本安装等价：超时后仅降级未提交批次，已提交批次不重放", async () => {
   const namespace = "main";
   await seedQuotaPlans({ getDbSession: async () => db, namespace });
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
   await db.query('CREATE billing_account:template_test CONTENT { account_key: "template-test", name: "Template fixture", kind: "personal", status: "active" };');
   const startsAt = new Date(Date.now() - 60_000).toISOString();
-  const endsAt = new Date(Date.now() + 7 * 86400_000).toISOString();
+  const endsAt = new Date(Date.parse(startsAt) + 7 * 86400_000).toISOString();
   const packs = () => loadTemplatePackScripts({ selectedPacks: ["bankruptcy-claims", "legal-starter"] });
   const snapshot = async (workspace: Surreal) => {
     const [catalog] = await workspace.query<[{ tables: Record<string, string> }]>("INFO FOR DB;");
@@ -182,7 +365,7 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
         });
         return {
           async query(sql, bindings) {
-            if (sql.startsWith("BEGIN TRANSACTION;") && sql.includes("UPSERT schema_version:current") &&
+            if (sql.includes("UPSERT schema_version:current") &&
               typeof bindings?.previousVersion === "number" && typeof bindings.version === "number") {
               batches.push({
                 previous: bindings.previousVersion, end: bindings.version,
@@ -194,10 +377,10 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
                 throw new AtomicConflictTimeout();
               }
             }
-            if (sql.startsWith("UPSERT schema_version:current") && typeof bindings?.version === "number") {
+            if (sql.includes("UPSERT schema_version:current") && typeof bindings?.previousVersion !== "number" && typeof bindings?.version === "number") {
               singleCheckpoints.push(bindings.version);
             }
-            if (fault && scenario === "uncommitted" && !lateSubmitted && sql === scripts[1]?.sql) {
+            if (fault && scenario === "uncommitted" && !lateSubmitted && scripts[1] && sql.includes(scripts[1].sql)) {
               lateSubmitted = true;
               try {
                 await workspace.query(fault.sql, fault.bindings);
@@ -206,9 +389,10 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
               }
             }
             const result = await workspace.query(sql, bindings);
-            if (fault && sql.startsWith("SELECT version, applied_at FROM schema_version:current") &&
+            if (fault && sql.includes("SELECT version, applied_at FROM schema_version:current") &&
               recoveryReads.length === 0) {
-              const [[row]] = result as [{ version: number }[]];
+              const row = result.flat().find((entry): entry is { version: number } =>
+                typeof entry === "object" && entry !== null && "version" in entry && typeof entry.version === "number");
               recoveryReads.push(row!.version);
             }
             return result;
@@ -227,6 +411,12 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
         startsAt, endsAt,
       } },
     };
+    await db.query(`CREATE $id CONTENT { billing_account: billing_account:template_test, subject: $subject,
+      name: $idName, slug: $slug, request_key: $idName, started_at: $startsAt, ends_at: $endsAt,
+      offer: {}, state: "provisioning", lease: "local", lease_until: time::now() + 10m };`, {
+      id: new StringRecordId(`pro_trial_claim:${id}`), subject: input.subject, idName: id, slug: input.slug,
+      startsAt: new DateTime(startsAt), endsAt: new DateTime(endsAt),
+    });
     try {
       await expect(creator.createWorkspace(input)).resolves.toMatchObject({ code: "trial-delivery-pending" });
       if (scenario === "sequential") {

@@ -2,6 +2,33 @@ export const aiZh = {
   title: "问问吉吉",
   close: "关闭问问吉吉",
   feedback: "提意见",
+  feedbackToggle: "提意见",
+  templateTasks: {
+    "selected-claim-review-summary": {
+      label: "生成申报审查摘要",
+      taskText: "为当前选中的债权申报记录生成审查摘要，覆盖申报金额、审查状态、证据材料说明和引用依据；无关联资源时区分台账事实与模型建议。",
+    },
+    "review-progress-dashboard": {
+      label: "生成审查进度看板",
+      taskText: "根据当前工作簿生成债权审查进度看板草稿，先展示结果和变更预览，等待我确认后再保存。",
+    },
+    "claim-nature-amount-summary": {
+      label: "按性质汇总金额",
+      taskText: "按债权性质分组汇总申报金额和审定金额，展示每组金额和总计。",
+    },
+    "large-claim-list": {
+      label: "筛选大额申报",
+      taskText: "找出申报金额大于 100 万的债权申报记录，按金额从高到低列出并附审查状态。",
+    },
+    "evidence-gap-list": {
+      label: "检查证据缺口",
+      taskText: "列出证据材料说明为空或明显不足的债权申报记录，并逐条说明需要补充什么。",
+    },
+    "creditor-claim-summary": {
+      label: "按债权人汇总",
+      taskText: "按债权人汇总申报笔数、申报金额和审定金额，识别有多笔申报的债权人。",
+    },
+  },
   workbookExample: "打开工作簿 X",
   workbook: "工作簿",
   findExample: "查找当前数据",

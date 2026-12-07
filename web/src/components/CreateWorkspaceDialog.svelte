@@ -1,13 +1,15 @@
 <script lang="ts">
   import * as Dialog from "$lib/components/ui/dialog/index.js";
-  import { api } from "../lib/api";
+  import { api, authFetch } from "../lib/api";
   import { refresh } from "../lib/auth";
   import { onDestroy, onMount } from "svelte";
   import { switchWorkspace } from "../lib/switch-workspace.svelte";
-  import { startTrialWithRetry } from "../lib/trial-start";
+  import { followTrialJob } from "../lib/trial-job";
+  import type { TrialJobProgress } from "@surreal-ck/shared/pro-trial-job";
   import { localeTag } from "../lib/i18n/locale";
   import {
     issueText,
+    trialCapacityLabel,
     trialExclusion,
     trialExpiryNotice,
     trialFormat,
@@ -39,8 +41,11 @@
     } catch { return null; }
   })();
   let requestLocked = $state(savedRequest !== null);
+  // 只有恢复上次未完成的请求时才提示“正在恢复”，首次提交不提示。
+  let resumed = $state(savedRequest !== null);
   let requestKey = savedRequest?.key ?? sessionStorage.getItem("pro-trial-request-key") ?? crypto.randomUUID();
   let requestRevision = savedRequest?.offerRevision;
+  let jobId = $state(savedRequest ? sessionStorage.getItem("pro-trial-pending-job") : null);
   sessionStorage.setItem("pro-trial-request-key", requestKey);
   onMount(() => { void loadAccounts(); });
   async function loadAccounts() {
@@ -48,6 +53,10 @@
       if (!await refresh()) {
         error = { key: "signIn" };
         return;
+      }
+      if (jobId) {
+        await startOrFollow();
+        if (jobId || pendingEnter) return;
       }
       const res = await api.api["pro-trial"].accounts.$get();
       if (!res.ok) {
@@ -76,7 +85,10 @@
   let name = $state(savedRequest?.name ?? "");
   let slug = $state(savedRequest?.slug ?? "");
   let submitting = $state(false);
-  let provisioning = $state(false);
+  let progress = $state<TrialJobProgress | "queued" | null>(null);
+  const progressText = $derived(progress === null ? "" : progress === "queued" ? copy.provisioning.queued
+    : progress.stage === "templates" ? copy.provisioning.templates(format.number(progress.completed), format.number(progress.total))
+    : copy.provisioning[progress.stage]);
   const dialogLifetime = new AbortController();
   onDestroy(() => dialogLifetime.abort());
   let error = $state<WorkspaceIssue | null>(null);
@@ -85,13 +97,12 @@
   let pendingEnter = $state<string | null>(null);
   let retrying = $state(false);
 
-  // 父组件用 {#if} 控制挂载，所以挂载即打开；用户通过 Escape / 外点 / 关闭按钮关闭时
-  // onOpenChange(false) 回流到父组件的 onclose（提交中阻止关闭，避免丢失进行中的创建）。
+  // 任务登记后可以关闭；再次打开时从任务 ID 恢复进度。
   let open = $state(true);
 
   function handleOpenChange(next: boolean) {
     if (next) return;
-    if (submitting || retrying) {
+    if ((submitting && !jobId) || retrying) {
       open = true;
       return;
     }
@@ -114,12 +125,16 @@
     if (!slugTouched) slug = slugify(name);
   });
 
-  const canSubmit = $derived(name.trim().length > 0 && slug.length > 0 && !submitting && preview !== null && confirmed && !loading);
+  const canSubmit = $derived(!submitting && (jobId !== null ||
+    (name.trim().length > 0 && slug.length > 0 && preview !== null && confirmed && !loading)));
 
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (!canSubmit) return;
+    await startOrFollow();
+  }
 
+  async function startOrFollow(): Promise<void> {
     error = null;
     pendingEnter = null;
     submitting = true;
@@ -129,24 +144,36 @@
         return;
       }
       if (dialogLifetime.signal.aborted) return;
-      const original = { name: name.trim(), slug, accountKey, key: requestKey };
-      requestRevision ??= preview!.revision;
-      const request = { ...original, offerRevision: requestRevision };
-      sessionStorage.setItem("pro-trial-pending-request", JSON.stringify(request));
-      requestLocked = true;
-      const outcome = await startTrialWithRetry(
-        request,
-        (json, signal) => api.api["pro-trial"].start.$post({ json }, { init: { signal } }),
-        () => { provisioning = true; },
-        dialogLifetime.signal,
-      );
-      provisioning = false;
+      const original = { name: name.trim(), slug, accountKey: accountKey || savedRequest?.accountKey || "", key: requestKey };
+      if (!jobId) {
+        requestRevision ??= preview!.revision;
+        sessionStorage.setItem("pro-trial-pending-request", JSON.stringify({ ...original, offerRevision: requestRevision }));
+        requestLocked = true;
+      }
+      const outcome = await followTrialJob({
+        jobId,
+        post: signal => authFetch("/api/pro-trial/start?mode=async", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...original, offerRevision: requestRevision }), signal,
+        }),
+        get: (id, signal) => api.api["pro-trial"].jobs[":id"].$get({ param: { id } }, { init: { signal } }),
+        accepted: id => {
+          sessionStorage.setItem("pro-trial-pending-job", id);
+          jobId = id;
+        },
+        progress: value => { progress = value; },
+        cancellation: dialogLifetime.signal,
+      });
+      progress = null;
+      if (dialogLifetime.signal.aborted) return;
       if (outcome.kind === "timeout") {
-        error = { key: "trialProgressTimeout" };
+        error = { key: jobId ? "trialJobProgressTimeout" : "trialProgressTimeout" };
         return;
       }
       if (outcome.kind === "error") {
         const { code, detail, status } = outcome;
+        sessionStorage.removeItem("pro-trial-pending-job");
+        jobId = null;
         if (code === "trial-expired") {
           sessionStorage.removeItem("pro-trial-pending-request");
           requestKey = crypto.randomUUID();
@@ -161,23 +188,26 @@
         }
         if (status === 400 || code === "trial-slug-conflict") {
           sessionStorage.removeItem("pro-trial-pending-request");
+          requestKey = crypto.randomUUID();
+          sessionStorage.setItem("pro-trial-request-key", requestKey);
           requestRevision = undefined;
           requestLocked = false;
         }
         error = trialStartIssue(code, detail);
         return;
       }
-      const result = await outcome.response.json();
-      if (dialogLifetime.signal.aborted) return;
-      pendingEnter = result.slug;
+      pendingEnter = outcome.result.slug;
+      sessionStorage.removeItem("pro-trial-pending-job");
+      jobId = null;
       sessionStorage.removeItem("pro-trial-request-key");
       sessionStorage.removeItem("pro-trial-pending-request");
       await retryEnter();
     } catch (e) {
       if (!dialogLifetime.signal.aborted) error = workspaceError("submissionFailed", e);
     } finally {
-      provisioning = false;
+      progress = null;
       submitting = false;
+      resumed = requestLocked && pendingEnter === null;
     }
   }
 
@@ -214,17 +244,18 @@
           {#each accounts as account}<option value={account.key}>{account.name}</option>{/each}
         </select></label>
       {/if}
-      {#if requestLocked}<p>{copy.restoredRequest}</p>{/if}
+      {#if resumed}<p>{copy.restoredRequest}</p>{/if}
       {#if preview}
         <div aria-label={copy.trialScope}>
           {#if preview.fixture}<p>{copy.fixture}</p>{/if}
           <p>{copy.trialWindow(format.datetime(preview.startedAt), format.datetime(preview.endsAt))}</p>
           <p>{copy.trialCollections(format.list(preview.collections.map(c => c.label)))}</p>
           <p>{copy.trialAllowance(format.number(preview.allowance), format.number(preview.researchRate))}</p>
-          <p>{copy.trialCapacity(format.list(preview.capacity.map(c => `${c.label} ${format.number(c.limit)}`)))}</p>
-          <p>{copy.trialExclusions(format.list(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
+          <p>{copy.trialCapacity(format.list(preview.capacity.map(c => copy.trialCapacityItem(trialCapacityLabel(c.label, copy), format.number(c.limit)))))}</p>
+          <p>{copy.trialExclusions(format.clauses(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
           <p>{copy.trialExpiry(trialExpiryNotice(preview.expiry, copy))}</p>
           <p>{copy.trialReminders(format.list(preview.reminderHours.map(format.number)))}</p>
+          <p>{copy.trialSemanticSearch}</p>
           <label><input type="checkbox" bind:checked={confirmed} disabled={submitting} />{copy.confirmScope}</label>
         </div>
       {/if}
@@ -255,8 +286,8 @@
         <small>{copy.slugHint}</small>
       </label>
 
-      {#if provisioning}
-        <p role="status">{copy.starting}</p>
+      {#if progressText}
+        <p role="status">{progressText}</p>
       {:else if errorText}
         <p class="error" role="alert">{errorText}</p>
       {/if}
@@ -267,11 +298,11 @@
             {retrying ? copy.retryingEnter : copy.retryEnter}
           </button>
         {/if}
-        <button type="button" class="cancel" disabled={submitting} onclick={() => onclose?.()}>
+        <button type="button" class="cancel" disabled={submitting && !jobId} onclick={() => onclose?.()}>
           {copy.cancel}
         </button>
         <button type="submit" class="confirm" disabled={!canSubmit}>
-          {submitting ? copy.starting : copy.start}
+          {submitting ? copy.starting : jobId ? copy.provisioning.resume : copy.start}
         </button>
       </div>
     </form>

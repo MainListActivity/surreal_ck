@@ -73,7 +73,7 @@ function toolError(error: unknown) {
       : error instanceof OpsRunError
         ? { error: { code: error.code, message: error.message } }
       : error instanceof TestKitError
-        ? { error: { code: error.code, message: error.message } }
+        ? { error: { code: error.code, message: error.message, ...(error.retryable ? { status: 409, details: { retryable: true } } : {}) } }
       : error instanceof ZodError
         ? {
             error: {
