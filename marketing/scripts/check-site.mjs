@@ -251,6 +251,20 @@ function findCrossLanguageLinkProblems(route, { body }, sourceLang) {
   return problems;
 }
 
+/** body 已有明确的营销站字体栈，不能被表单控件的 font:inherit 重置一起覆盖。 */
+export function findFontInheritProblems(texts) {
+  const problems = [];
+  for (const [asset, content] of texts) {
+    if (!asset.endsWith(".css")) continue;
+    for (const match of content.matchAll(/([^\{\}]+)\{([^\{\}]*)\}/gu)) {
+      const selectors = match[1].split(",").map((selector) => selector.trim());
+      if (!selectors.includes("body")) continue;
+      if (/(?:^|;)\s*font\s*:\s*inherit\b/u.test(match[2])) problems.push(asset + " 不应把 body 纳入 font:inherit 重置");
+    }
+  }
+  return problems;
+}
+
 /** sitemap 与 robots 必须覆盖两种语言的全部可收录页面，且不得列出 404 或 noindex 页面。 */
 export function findSitemapProblems(html, texts) {
   const problems = [];
@@ -355,6 +369,7 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
     problems.push(...findCrossLanguageLinkProblems(route, page, expectedLang));
     pages.set(route, page);
   }
+  problems.push(...findFontInheritProblems(texts));
   problems.push(...findHreflangProblems(pages, englishHomeReady));
   for (const file of REQUIRED_EDGE_FILES) {
     if (!assets.has(file)) problems.push(`缺少边缘文件 ${file}`);
