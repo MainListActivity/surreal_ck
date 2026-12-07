@@ -44,6 +44,7 @@ const EXTRACTED = [
   "require_allowance_source_compat",
   "write_state",
   "release_lock",
+  "finish_phase_timing",
   "settle",
   "stop_bridge",
   "service_active",
@@ -145,6 +146,8 @@ archive=
 release_id=rel-new
 sha=
 phase=sim
+timed_phase=
+phase_started_sec=0
 settled=0
 state_file=
 state=
