@@ -158,6 +158,7 @@ jobs:
     with:
       sha: ${{ github.event.workflow_run.head_sha || github.sha }}
       approval_ref: ${{ format('deploy-production-{0}', github.run_id) }}
+      alert_on_failure: true
     secrets: inherit
 
   deploy:

@@ -129,7 +129,7 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     expect(update?.if).toBeUndefined();
     expect(update?.["continue-on-error"]).toBe(true);
     expect(update?.env).toBeUndefined();
-    expect(steps[activate + 2]?.name).toBe("Remove SSH key");
+    expect(steps[activate + 3]?.name).toBe("Remove SSH key");
     const root = mkdtempSync(join(tmpdir(), "delivery-update-workflow-"));
     try {
       writeFileSync(join(root, "ssh"), [
@@ -161,6 +161,17 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test("生产 origin 作业失败时在清理 SSH 前补发公司告警", () => {
+    const steps = doc.jobs.origin.steps as Step[];
+    const index = steps.findIndex(step => String(step.run).includes("sck-ops-alert --company-only"));
+    const alert = steps[index];
+    expect(index).toBeGreaterThan(steps.findIndex(step => step.name === "Configure SSH"));
+    expect(alert?.if).toBe("${{ failure() && inputs.alert_on_failure && steps.origin_ssh.outcome == 'success' }}");
+    expect(steps[index + 1]?.name).toBe("Remove SSH key");
+    expect(doc.on.workflow_call.inputs.alert_on_failure.default).toBe(false);
+    expect(load("deploy-production.yml").jobs.origin.with.alert_on_failure).toBe(true);
   });
 
   test("ALL_SECRETS（toJSON(secrets)）只出现在 Build release bundle and env additions 步骤中", () => {

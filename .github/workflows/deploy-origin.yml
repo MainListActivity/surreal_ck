@@ -18,6 +18,9 @@ on:
       approval_ref:
         type: string
         required: true
+      alert_on_failure:
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -50,25 +53,8 @@ jobs:
         with:
           egress-policy: audit
 
-      - name: Checkout deploy tooling
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          sparse-checkout: scripts/deploy
-          persist-credentials: false
-
-      - name: Verify the release target (main ancestor and Quality gate)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/deploy/release-target-gate.sh
-
-      - name: Checkout the CI-approved commit
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ env.RELEASE_SHA }}
-          path: release
-          persist-credentials: false
-
       - name: Configure SSH
+        id: origin_ssh
         env:
           SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
           ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
@@ -99,6 +85,24 @@ jobs:
             PubkeyAcceptedAlgorithms +ssh-rsa
             ServerAliveInterval 15
           CFG
+
+      - name: Checkout deploy tooling
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: scripts/deploy
+          persist-credentials: false
+
+      - name: Verify the release target (main ancestor and Quality gate)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/deploy/release-target-gate.sh
+
+      - name: Checkout the CI-approved commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          path: release
+          persist-credentials: false
 
       - name: Derive release identifiers
         run: |
@@ -206,6 +210,20 @@ jobs:
             *)
               printf '::warning::delivery update %s unavailable\n' "$RELEASE_ID" ;;
           esac
+
+      - name: Report failed Hono origin job to company ops
+        if: ${{ failure() && inputs.alert_on_failure && steps.origin_ssh.outcome == 'success' }}
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          if ! [[ "$GITHUB_RUN_ID" =~ ^[0-9]{1,20}$ && "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::warning::production release ops alert has invalid release identifiers"
+          # 参数在上方已严格校验，远端命令在此展开是有意的。
+          # shellcheck disable=SC2029
+          elif ! timeout --kill-after=5s 60s ssh -o BatchMode=yes -o ConnectTimeout=20 origin \
+            "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$RELEASE_SHA'" >/dev/null 2>&1; then
+            echo "::warning::production release ops alert could not be sent over SSH"
+          fi
 
       - name: Remove SSH key
         if: always()
