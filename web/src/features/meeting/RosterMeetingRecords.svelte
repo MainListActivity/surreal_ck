@@ -581,13 +581,14 @@
       <p class="hint">
         <strong>{copy.weightBasisLabel}</strong>{$meetingCatalog.language === "zh" ? voting.weightBasisLabel : votingDetails.weightBases[voting.weightBasis]}
         {#if voting.weightBasis === "roster_column" && rosterWeightField}
-          （{copy.weightedAttendancePrefix}{rosterWeightField}{copy.weightedAttendanceSuffix}）
+          （{copy.rosterWeightBasis(rosterWeightField)}）
         {:else if voting.weightBasis === "unapproved_statutory"}
           —— {copy.unweightedAttendance}
         {/if}
       </p>
       <p class="hint">{copy.absentAbstainRule}</p>
     {/if}
+    <p class="hint">{copy.attendanceRule}</p>
     {#if votingSourceLoading}<p role="status">{copy.loadingBasis}</p>{/if}
     {#if votingSourceError}<p role="alert">{votingSourceError}</p>{/if}
     <div class="actions">
