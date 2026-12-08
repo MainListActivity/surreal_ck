@@ -182,6 +182,15 @@ jobs:
             ./src/billing/workspace-billing.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
             ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \
             --preload ./test/setup-env.ts
+          # VER/VO 验收证据链：虚拟员工与办公室集成测试纳入质量门，防止证据腐朽（claims 教训）。
+          # office-domain/daily-claims-risk/office-vertical/claims-risk-dispatcher 用 18000 共享实例；
+          # employee-trigger-runtime 系列用 SURREAL_BINARY 自起独立内存库。
+          pnpm --filter @surreal-ck/server exec bun test ./src/db/office-domain.integration.test.ts \
+            ./src/db/daily-claims-risk.integration.test.ts ./ai/office/office-vertical.integration.test.ts \
+            ./ai/office/claims-risk-dispatcher.integration.test.ts ./ai/office/employee-trigger-runtime.integration.test.ts \
+            ./ai/office/employee-trigger-runtime.ver04.integration.test.ts ./ai/office/employee-trigger-runtime.ver05.integration.test.ts \
+            ./ai/office/employee-trigger-runtime.ver06.integration.test.ts ./ai/office/employee-trigger-runtime.ver06-shutdown-gate.integration.test.ts \
+            --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \

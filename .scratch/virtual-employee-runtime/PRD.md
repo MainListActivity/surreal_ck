@@ -2,8 +2,8 @@
 
 更新时间：2026-07-19
 
-Status: ready-for-agent
-Label: ready-for-agent
+Status: done
+Label: done
 
 ## Problem Statement
 
