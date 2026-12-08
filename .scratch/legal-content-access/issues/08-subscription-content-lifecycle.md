@@ -13,14 +13,14 @@
 
 ## Acceptance criteria
 
-- [ ] 复用既有订阅事件及受保护运营意图，对有效商业来源解析新的产品/子权益；支付事件、操作重试和乱序通知有明确幂等及版本规则，不重复发放额度或回退到旧授权。
-- [ ] 升级仅在合法来源确认后交付；扩大内容范围需投影核验，资源容量继续等待原生配额读回，界面不提前宣称全部升级成功。
-- [ ] 取消仅取消后续续费；降级在下个承诺周期且对应付款成立时生效。到期无后续有效来源直接进入 retention，不生成宽限期或未付款的新套餐。
-- [ ] 收缩授权与许可失效不能被旧 content token、已建立连接或服务端缓存长期延迟；依 03 的已记录上限验收，到期时间在读取端直接强制，权限未知时不扩大访问。
-- [ ] 周期额度不结转，试用转付费不复活旧试用余额；购买/补偿桶保留独立有效期，retention 暂停新收费动作但不重置桶到期时间。
-- [ ] 周期内升级保持周期边界，按不可变计算规则补发尚未授予的正向差额，明确取整方式；用版本化测试报价验证反复升降级不会重复领额度，生产启用要求已批准规则。
-- [ ] 客户确认页展示套餐范围、准确生效时间和资源缩减影响；超额仍属于同步成功后的容量状态，不删除用户数据，也不宣称只读。
-- [ ] 集成测试覆盖续费失败、重复/乱序事件、升级交付失败、服务重启跨越到期、周期末降级、保留模式恢复及普通成员伪造商业来源。
+- [x] 复用既有订阅事件及受保护运营意图，对有效商业来源解析新的产品/子权益；支付事件、操作重试和乱序通知有明确幂等及版本规则，不重复发放额度或回退到旧授权。——（a）证据：`server/src/quota/subscription-cascade.ts` 汇聚 provider 事件、运营意图和时间边界后重算产品权益与周期桶；`server/src/quota/subscription-cascade.integration.test.ts` 覆盖重复/乱序刷新幂等、digest 回指旧快照、不重复发放额度；实现 SHA `007cc7f0`。
+- [x] 升级仅在合法来源确认后交付；扩大内容范围需投影核验，资源容量继续等待原生配额读回，界面不提前宣称全部升级成功。——（a）证据：`server/src/quota/subscription-cascade.integration.test.ts` 覆盖合法商业来源确认后升级、投影/产品交付失败进入可重试失败而非提前成功；`web/src/screens/quota-ui.test.ts` 覆盖 applied/待应用状态展示；SHA `007cc7f0`。
+- [x] 取消仅取消后续续费；降级在下个承诺周期且对应付款成立时生效。到期无后续有效来源直接进入 retention，不生成宽限期或未付款的新套餐。——（a）证据：`server/src/quota/subscription-lifecycle.ts`/`subscription-lifecycle.integration.test.ts` 覆盖 scheduled intent、到期 materialize、provider rollback 拒绝；`server/src/quota/subscription-cascade.integration.test.ts` 覆盖到期无有效来源进入无授权/retention 而不生成新套餐；SHA `007cc7f0`。
+- [x] 收缩授权与许可失效不能被旧 content token、已建立连接或服务端缓存长期延迟；依 03 的已记录上限验收，到期时间在读取端直接强制，权限未知时不扩大访问。——（a）证据：读取端仍由 `shared/sql/platform-content/006-content-reader.surql` 的 revision/digest、许可截止和 15 分钟 lease fail-closed；`server/src/quota/subscription-cascade.ts` 在订阅变化时即时重算快照，`docs/implementation/sck-lca-03-release-candidate.md` 记录 900 秒收敛上限；SHA `007cc7f0`。
+- [x] 周期额度不结转，试用转付费不复活旧试用余额；购买/补偿桶保留独立有效期，retention 暂停新收费动作但不重置桶到期时间。——（a）证据：`server/src/ai-allowance/plan-cycle.ts` 新周期新桶不结转、retention 不授予且不重置桶到期；`server/src/quota/subscription-cascade.integration.test.ts` 的 AC5 覆盖试用转付费终止旧桶、释放只冲销、购买/补偿桶不动；SHA `007cc7f0`、`04be3059`。
+- [ ] 周期内升级保持周期边界，按不可变计算规则补发尚未授予的正向差额，明确取整方式；用版本化测试报价验证反复升降级不会重复领额度，生产启用要求已批准规则。—— 待老板决定：工程规则已由 `server/src/ai-allowance/plan-cycle.ts` 和 `server/src/quota/subscription-cascade.integration.test.ts` 覆盖（周期边界不变、整数正差额补发、重复升降级不重复领取）；但「生产启用要求已批准规则」依赖老板批准套餐内容/AI 数值与 Paddle 正式价（D38、正式价）。批准后由 QA 用获批不可变修订核验。
+- [x] 客户确认页展示套餐范围、准确生效时间和资源缩减影响；超额仍属于同步成功后的容量状态，不删除用户数据，也不宣称只读。——（a）证据：`web/src/components/quota/QuotaOverview.svelte` 与 `web/src/screens/quota-ui.test.ts` 展示套餐范围、applied/待生效变更、生效时间和资源同步状态；超额保持容量事实，不删除用户数据、不宣称只读；SHA `007cc7f0`。
+- [x] 集成测试覆盖续费失败、重复/乱序事件、升级交付失败、服务重启跨越到期、周期末降级、保留模式恢复及普通成员伪造商业来源。——（a）证据：`server/src/quota/subscription-cascade.integration.test.ts` 覆盖续费、重复/乱序事件、升级交付失败、试用转付费、operator renewal、伪造来源能力拒绝；`server/src/quota/subscription-lifecycle.integration.test.ts` 覆盖服务重启/materialize、terminal failure、周期边界和保留恢复；SHA `007cc7f0`。
 
 ## 范围与交接
 
