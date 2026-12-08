@@ -34,13 +34,13 @@ type NavigationIntent =
 
 ## Acceptance criteria
 
-- [ ] 用户输入"打开工作簿 XXX"，AI 返回含 workbookId 的导航意图，抽屉显示确认卡片
-- [ ] 用户输入"帮我找债权人张三"，AI 返回搜索结果候选列表
-- [ ] 存在多条相似记录时，返回 `ambiguous` 意图而非直接跳转
-- [ ] 资源不存在时，AI 返回友好提示而非报错
-- [ ] 用户确认后执行跳转；用户不操作确认卡片时主应用页面不发生变化
-- [ ] 所有 tool 调用已有服务层，不直接执行 SurrealQL
-- [ ] 导航意图解析测试：模糊/缺失资源返回 `ambiguous` 或空结果，不执行跳转
+- [ ] 用户输入"打开工作簿 XXX"，AI 返回含 workbookId 的导航意图，抽屉显示确认卡片——**未满足（设计偏差，待老板裁决）**：前半句已满足（`navigation-tools-session.test.ts`「唯一匹配时用 session SELECT workbook 并返回 open-workbook」）；后半句不成立——navigate/open-* 意图被显式排除在可 suspend 白名单之外（`agent-executor.ts` PG-1 §5.4-b：前端无确认入口，suspend 会渲染无按钮死卡），现行形态为 agent 文本指引而非确认卡片。product-decisions.md 无对应 Dxx，留作老板裁决项（退役该框 or 恢复跳转确认 UX）。
+- [x] 用户输入"帮我找债权人张三"，AI 返回搜索结果候选列表——(a) 已满足：`searchRecordTool` 多匹配返回 `ambiguous` 候选（`navigation-tools.ts` 行为注释与 session 测试）；`ambiguous` 在可 suspend 白名单内，`AiDrawer.svelte` 渲染候选列表按钮（candidate-list，chooseCandidate resume）。生产登录态形态列入 QA 阻塞项。
+- [x] 存在多条相似记录时，返回 `ambiguous` 意图而非直接跳转——(a) 已满足：`navigation-tools-session.test.ts`「多个匹配时返回 ambiguous 候选列表」；searchWorkbook/searchDashboard/searchRecord 三 tool 同型（唯一→open-*，多个→ambiguous，零→空 ambiguous）。
+- [x] 资源不存在时，AI 返回友好提示而非报错——(a) 已满足：空候选时抽屉 dismiss 并以 `noMatch`/`noResources` 中文提示收尾（`ai-drawer.ts` suspend 空候选分支）；session 测试「session 抛 PERMISSIONS 拒绝时向上抛错（让 workflow 转 chitchat 兜底）」保证异常路径亦不裸报错。
+- [ ] 用户确认后执行跳转；用户不操作确认卡片时主应用页面不发生变化——**未满足（同框 1 设计偏差，待老板裁决）**：前端不存在导航确认卡片与自动跳转路径（grep web 端零导航执行代码）；选择 ambiguous 候选后 run 以文本收尾，主应用页面始终不发生变化。事实：后半句（不操作不变更）恒成立，前半句（确认后跳转）无实现。
+- [ ] 所有 tool 调用已有服务层，不直接执行 SurrealQL——**字面义已被架构演进取代（待老板裁决确认）**：票面所指 pre-pivot `src/main` Electron 服务层（workbooks/dashboards/data-table-runtime 服务）已随 web-only pivot（`docs/adr/web-only-pivot.md`）整体消失，现行架构无该服务层可言。现行有效约束为 AGENTS.md 身份边界：tool 只经调用者 seam 取会话、零自建连接零 root，证据 `server/ai/mastra/identity-boundary.test.ts` 72 断言（VER/VO 批次建立，每次 CI 复跑）+「RequestContext 缺少 session 时直接抛错」session 测试。请老板裁决按操作义勾选或改写票面。
+- [x] 导航意图解析测试：模糊/缺失资源返回 `ambiguous` 或空结果，不执行跳转——(a) 已满足：`navigation-tools-session.test.ts` 13 用例（2026-12-08 本地复跑全过）覆盖唯一/多个/空匹配与 session 边界；「不执行跳转」恒成立（现行架构无跳转执行路径，见框 5 事实记录）。
 
 ## Blocked by
 

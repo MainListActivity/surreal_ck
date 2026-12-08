@@ -33,12 +33,12 @@ Label: done
 - editor store 的选择态（当前 workbook / sheet / 选中行）——接线半边的输入来源。
 
 **Acceptance criteria:**
-- [ ] 四种选择状态各有独立测试，断言快照字段存在性与取值。
-- [ ] 切 sheet / 切 workbook / 取消选行的陈旧态清除均有测试。
-- [ ] label 优先级测试：name 存在时不落到 code 或 id。
-- [ ] 全部测试无网络、无 LLM 依赖（纯函数输入输出）。
-- [ ] （D2-08 后）抽屉消息携带由真实选择态构建的快照；选中行时快照含 record id 与可见值。
-- [ ] （D2-08 后）上下文提示随选择变化更新，发送的快照与提示一致。
+- [x] 四种选择状态各有独立测试，断言快照字段存在性与取值。——(a) 已满足：`shared/src/ai-context.test.ts`「no-selection / workbook-only / sheet-selected / row-selected」四独立用例（2026-12-08 本地复跑 15/15 通过）。
+- [x] 切 sheet / 切 workbook / 取消选行的陈旧态清除均有测试。——(a) 已满足：同文件「切 sheet 后旧 selectedRowId 不在新行集里…」「切 workbook 后未选 sheet…」「取消选行（selectedRowId 为 null）…」三用例。
+- [x] label 优先级测试：name 存在时不落到 code 或 id。——(a) 已满足：同文件「name 存在时主标签取 name，不落到 code 或 id」+「name 缺失时落到 code，id 始终以 RecordId 字符串形态垫底」+「name 与 code 都缺失时只剩 RecordId 字符串」。
+- [x] 全部测试无网络、无 LLM 依赖（纯函数输入输出）。——(a) 已满足：套件为纯函数输入输出，零网络零 LLM（15 用例毫秒级完成）。
+- [x] （D2-08 后）抽屉消息携带由真实选择态构建的快照；选中行时快照含 record id 与可见值。——(a) 已满足：`web/src/lib/ai-context-source.ts` `buildDrawerContextSnapshot` 每次发消息现算（不缓存→不发陈旧快照）；证据 `ai-context-source.test.ts`「editor 路由 + 选中行：快照含 workbook/sheet/记录 id 与可见值」「陈旧 selectedRowId…不发送陈旧记录」（2026-12-08 本地复跑通过）。生产登录态形态列入 QA 阻塞项。
+- [x] （D2-08 后）上下文提示随选择变化更新，发送的快照与提示一致。——(a) 已满足：`AiDrawer.svelte` 头部与空态 `contextHint` 为 `$derived`（随选择变化更新），提示与提交快照同源（所见即所发）；`ai-context-source.test.ts`「editor 路由 + 未选行：提示为『工作簿 / Sheet』」等用例。
 
 **Out of scope:**
 - 快照字段瘦身 / sidecar 字段裁剪（独立优化，不混入本 issue）。

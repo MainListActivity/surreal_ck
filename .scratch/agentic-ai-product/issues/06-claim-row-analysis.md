@@ -42,13 +42,13 @@ Router workflow 在行分析子 agent 产出 `RowPatchProposal` 后进入 workfl
 - 提案卡的接受/忽略/确认状态机抽成纯逻辑层（与 svelte runes 镜像分离），沿用 editor-store 的分层风格。
 
 **Acceptance criteria:**
-- [ ] 暂停事件携带 row-patch-proposal 时，抽屉渲染提案卡，逐字段显示当前值 / 建议值 / 依据 / 置信度。
-- [ ] 接受部分字段并确认后，仅这些字段被写入数据库（用直连 SELECT 断言），未接受字段保持原值。
-- [ ] 写入成功后 run 被 resume 且最终 done；抽屉显示完成态。
-- [ ] 全部忽略或关闭卡片后，记录零变更，run 以 rejected 路径结束。
-- [ ] 写入失败时卡片保留并显示中文错误，run 不进入 write-confirmed。
-- [ ] record / datetime 字段的写入值经过正确的边界类型包装。
-- [ ] 纯逻辑层测试：状态机（接受/忽略/确认/失败重试）+ fake 连接的写入断言；不打真 LLM、不依赖真实抽屉 DOM。
+- [x] 暂停事件携带 row-patch-proposal 时，抽屉渲染提案卡，逐字段显示当前值 / 建议值 / 依据 / 置信度。——(a) 已满足：`RowPatchCard.svelte` 接入 `AiDrawer.svelte` pending intent 渲染（低置信度黄色视觉区分）；状态机证据 `web/src/lib/row-patch-card.test.ts`「从 RowPatchProposal 初始化：逐字段展示当前值/建议值/依据/置信度，默认全部接受」（2026-12-08 本地复跑 23/23 通过）。生产登录态端到端形态列入 QA 阻塞项。
+- [x] 接受部分字段并确认后，仅这些字段被写入数据库（用直连 SELECT 断言），未接受字段保持原值。——(a) 已满足：`row-patch-card.test.ts`「忽略部分字段后确认：只写入被接受字段，随后以 write-confirmed resume，终态 done」——fake conn 写入断言逐字段核对，未接受字段不在写入集。
+- [x] 写入成功后 run 被 resume 且最终 done；抽屉显示完成态。——(a) 已满足：同上测试终态 done；`ai-drawer.test.ts` 新增 3 用例覆盖提案提取 / resumeWrite 成功到 done / 失败保留（2026-12-08 本地复跑 ai-drawer+ai-context-source 90/90 通过）。
+- [x] 全部忽略或关闭卡片后，记录零变更，run 以 rejected 路径结束。——(a) 已满足：`row-patch-card.test.ts`「全部忽略（rejectAll）：零写入，以 write-rejected resume，终态 rejected」+「逐个忽略所有字段后确认 = 全部忽略：零写入，走 write-rejected」。
+- [x] 写入失败时卡片保留并显示中文错误，run 不进入 write-confirmed。——(a) 已满足：`row-patch-card.test.ts`「写入失败（含 PERMISSIONS 拒绝）：卡片保留、显示中文错误、不 resume；重试成功后 done」；错误经 `describeWriteError` 翻中文。
+- [x] record / datetime 字段的写入值经过正确的边界类型包装。——(a) 已满足：`writeRowPatch` 走与手工编辑同一 `saveCells` 路径（coerce/validate/边界包装；date → `Date` → SDK CBOR `DateTime` tag，reference → `StringRecordId`）；`row-patch-card.test.ts` fake conn 写入断言含 record/datetime 边界类型。
+- [x] 纯逻辑层测试：状态机（接受/忽略/确认/失败重试）+ fake 连接的写入断言；不打真 LLM、不依赖真实抽屉 DOM。——(a) 已满足：`row-patch-card.test.ts` 23 用例（状态机 + fake conn 写入断言，含重复 field 折叠防护、stale 终态、栅栏 409），纯逻辑层零网络零 LLM 零 DOM。
 
 **Out of scope:**
 - 行分析 agent 的领域提示与"债权"措辞去硬编码（claims-vertical 簇）。
