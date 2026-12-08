@@ -11,6 +11,7 @@ import type {
 } from "@surreal-ck/shared/native-quota";
 import { DateTime, StringRecordId } from "surrealdb";
 import { toStringRecordId } from "../db/surreal-values";
+import { invalidateHostedTranscriptionQuotas } from "../meeting/hosted-transcription-quota";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 import { stableSha256 } from "./canonical";
 import {
@@ -584,8 +585,10 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
         true,
       );
     }
+    const kind = row.kind === "stale_ignored" ? "stale_ignored" : "applied";
+    if (kind === "applied") invalidateHostedTranscriptionQuotas();
     return Object.freeze({
-      kind: row.kind === "stale_ignored" ? "stale_ignored" : "applied",
+      kind,
       subscription: requiredRecordId(row.subscription, "subscription"),
       providerRevision: integer(
         row.provider_revision,
@@ -953,11 +956,12 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
     claim: OperatorIntentClaim,
   ): Promise<OperatorMutationResult> {
     await this.assertOperatorLease(claim);
-    if (claim.kind === "subscription_upsert") {
-      return await this.applySubscriptionUpsert(claim);
-    }
-    if (claim.kind === "subscription_end") {
-      return await this.applySubscriptionEnd(claim);
+    if (claim.kind === "subscription_upsert" || claim.kind === "subscription_end") {
+      const result = claim.kind === "subscription_upsert"
+        ? await this.applySubscriptionUpsert(claim)
+        : await this.applySubscriptionEnd(claim);
+      invalidateHostedTranscriptionQuotas();
+      return result;
     }
     if (
       claim.kind === "override_schedule"
