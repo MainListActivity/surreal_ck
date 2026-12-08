@@ -34,3 +34,8 @@ codex 额度：每 5 分钟 `paseo usage` 检查；恢复后 `paseo agent reload
 - 访客等候室全链路（#557 修复 MEETING_GUEST_ORIGIN 漏配；自 #309 / 2026-11-26 起生产不可用）：QA 主持人账号建可邀请访客的会议 → 访客入等候室 → 主持人放行 → 媒体/聊天。
 - #534「无有效内容授权」卡片生产截图（qa-billing-1206，中英）。
 - 验收缺口任务（#567/#569/#570，生产 e0f668dd）的登录态核验：VO04 办公室页（管理员/普通成员，动作可见性、office-request 解决后唤醒、无新增 office 代理）；/ops/ 运营配额动作（fresh preflight、确认后 202、archived/keyset 分页、清空 billing account 被拒）；MCP OAuth 全链路 discovery→授权→tools/list 与撤销即失效；客户 token 访问 /api/ops/* 得 401/403。
+
+## 12-08 16:10Z codex 周额度耗尽交接
+- d075b8f7：#511、#550 已合入，生产只剩 QA 账号核验（见上）。
+- c5aa6f20 的 #551、70765550 的 #577（迁移 096）：都卡在同步主干后的最后一轮 CI，转交 Devin Free 会话 c5a6aa22，负责合并、发布、生产验证和报告。
+- codex 周额度于 12-14 09:38Z 重置。
