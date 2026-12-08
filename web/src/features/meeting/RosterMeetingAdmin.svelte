@@ -388,7 +388,7 @@
           <span class="meeting-title">{item.title}</span>
           <span class="meeting-meta">
             <span class="status-chip" class:open={item.status === "open"}>{item.status === "open" ? copy.open : copy.ended}</span>
-            <span>{copy.scheduledTime}<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
+            <span>{copy.scheduledTime}{" "}<time datetime={item.scheduled_at}>{formatBeijingTime(item.scheduled_at)}</time></span>
           </span>
         </button>
       {/each}
@@ -659,15 +659,17 @@
   .create-form { max-width: none; padding: 1rem 1.1rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }
   .create-form h3 { margin: 0; font-size: var(--fs-md); }
   .create-form label { display: grid; gap: 0.3rem; max-width: 32rem; font-size: var(--fs-sm); font-weight: 600; color: var(--text-2); }
-  .meeting-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.6rem; }
+  .meeting-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 0.6rem; }
   .meeting-item {
-    display: grid; gap: 0.35rem; justify-items: start; height: auto; padding: 0.7rem 0.85rem; text-align: left;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 0.35rem; justify-items: start;
+    min-width: 0; height: auto; padding: 0.7rem 0.85rem; text-align: left; white-space: normal;
     border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); font-weight: 500;
   }
   .meeting-item:hover:not(:disabled) { border-color: var(--border-dark); background: var(--surface); }
   .meeting-item[aria-current="true"] { border-color: var(--primary); box-shadow: var(--focus-ring); }
   .meeting-title { font-weight: 600; color: var(--text-1); overflow-wrap: anywhere; }
-  .meeting-meta { display: flex; align-items: center; gap: 0.5rem; color: var(--text-3); font-size: var(--fs-xs); }
+  .meeting-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; min-width: 0; color: var(--text-3); font-size: var(--fs-xs); }
+  .meeting-meta > span { min-width: 0; overflow-wrap: anywhere; }
   .status-chip { padding: 0.05rem 0.5rem; border-radius: var(--radius-pill); background: var(--soft); color: var(--text-2); font-weight: 600; }
   .status-chip.open { background: var(--primary-light); color: var(--primary); }
   .statements-panel { display: grid; gap: 0.5rem; padding: 0.9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--surface); }

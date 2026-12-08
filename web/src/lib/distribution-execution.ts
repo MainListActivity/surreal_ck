@@ -1,3 +1,4 @@
+import { CaseExecutionError } from "./case-execution-error";
 import {
   DISTRIBUTION_DISPOSITION_LABELS,
   calculateSupplementalDistribution,
@@ -100,9 +101,9 @@ export function listDistributionBatchItems(conn: QueryConn, batch: string): Prom
 }
 
 export async function saveDistributionBatch(conn: QueryConn, name: string, rulingId: string, result: ClaimsDistributionResult) {
-  if (!rulingId.startsWith("court_ruling:")) throw new Error("请选择认可本分配方案的法院裁定");
+  if (!rulingId.startsWith("court_ruling:")) throw new CaseExecutionError("chooseRuling");
   if (!result.rows.length || result.totals.unmatchedSecuredCollateral > 0) {
-    throw new Error("请核对分配明细及未匹配担保物后再登记批次");
+    throw new CaseExecutionError("checkDistribution");
   }
 
   return await insertDistributionBatch(conn, name, new StringRecordId(rulingId), result.rows);
@@ -116,7 +117,7 @@ async function insertDistributionBatch(
   parentBatchName?: string,
 ) {
   const batchName = name.trim();
-  if (!batchName || batchName.length > 160) throw new Error("请填写 1 至 160 字的批次名称");
+  if (!batchName || batchName.length > 160) throw new CaseExecutionError("invalidBatchName");
   const rows = items.map((row, index) => ({
     batch_name: batchName,
     ruling_id: rulingId,
@@ -135,7 +136,7 @@ async function insertDistributionBatch(
   }));
   // 一条 INSERT 原子登记整批，批次名称及行号的唯一索引阻止重复登记。
   const saved = await conn.query("INSERT INTO distribution_batch_item $rows RETURN id; /* redact */", { rows });
-  if (saved.length !== rows.length) throw new Error("批次登记失败，请确认管理员权限");
+  if (saved.length !== rows.length) throw new CaseExecutionError("batchPermission");
   return batchName;
 }
 
@@ -159,9 +160,9 @@ export async function saveDistributionReceipt(
   const receiptNo = receipt.trim();
   const validStatus = resolvesEscrow ? row.payout_status === "escrowed" && row.allocated_amount > 0
     : status !== undefined && status === nextPayoutStatus(row);
-  if (!validStatus || !receiptNo || receiptNo.length > 256) throw new Error("请核对执行状态及 1 至 256 字的回单编号");
+  if (!validStatus || !receiptNo || receiptNo.length > 256) throw new CaseExecutionError("invalidReceipt");
   const note = judgmentNote?.trim();
-  if (resolvesEscrow && (!note || note.length > 2000)) throw new Error("请填写 1 至 2000 字的解付或冲回依据");
+  if (resolvesEscrow && (!note || note.length > 2000)) throw new CaseExecutionError("invalidReleaseBasis");
   const data = {
     payout_status: status,
     receipt_no: receiptNo,
@@ -172,7 +173,7 @@ export async function saveDistributionReceipt(
     "UPDATE $id MERGE $data WHERE updated_at = $updated RETURN id; /* redact */",
     { id: row.id, data, updated: row.updated_at },
   );
-  if (updated.length !== 1) throw new Error("执行记录已更新或无法登记回单，请刷新后重试");
+  if (updated.length !== 1) throw new CaseExecutionError("receiptChanged");
 }
 
 export async function loadSupplementalDistribution(conn: QueryConn, batch: string) {
@@ -229,7 +230,7 @@ export async function saveSupplementalDistribution(
     const current = await loadSupplementalDistribution(tx, preview.parentBatchName);
     if (!current?.rows.length || current.poolAmount !== preview.poolAmount
       || JSON.stringify(current.rows) !== JSON.stringify(preview.rows)) {
-      throw new Error("请刷新并重新测算，冲回资金或未偿债权已更新");
+      throw new CaseExecutionError("supplementalChanged");
     }
     return await insertDistributionBatch(tx, name, current.rulingId, current.rows, current.parentBatchName);
   });
@@ -245,8 +246,8 @@ export async function buildBankPayoutCsv(conn: QueryConn, batch: string): Promis
       OR roster_id.employee_claim_id.publicity_status = 'objected') AS disputed
     FROM distribution_batch_item WHERE batch_name = $batch AND disposition = 'payable'
       AND payout_status = 'pending' AND allocated_amount > 0 ORDER BY line_no; /* redact */`, { batch });
-  if (!rows.length) throw new Error("该批次没有待划付金额");
-  if (rows.some((row) => row.disputed)) throw new Error("批次含新增未决争议，请核对裁定与分配方案后导出");
+  if (!rows.length) throw new CaseExecutionError("noPendingPayout");
+  if (rows.some((row) => row.disputed)) throw new CaseExecutionError("newDisputes");
   const accounts = await conn.query<PayoutAccount>(`
     SELECT roster_id, account_name, bank_name, account_number, bank_code FROM creditor_payout_account
     WHERE roster_id INSIDE $ids; /* redact */`,
@@ -254,7 +255,7 @@ export async function buildBankPayoutCsv(conn: QueryConn, batch: string): Promis
   const byRoster = new Map(accounts.map((account) => [String(account.roster_id), account]));
   const records = rows.map((row) => {
     const account = byRoster.get(String(row.roster_id));
-    if (!account) throw new Error("有待划付债权人缺少收款账户，请先核对登记信息");
+    if (!account) throw new CaseExecutionError("missingPayoutAccount");
     return [account.account_name, account.bank_name, account.account_number, account.bank_code, row.allocated_amount.toFixed(2)];
   });
   return { fileName: "网银批量代发清单.csv", content: csv([["收款户名", "开户行", "账号", "联行号", "实发金额"], ...records]) };

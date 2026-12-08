@@ -14,6 +14,7 @@ import type {
   QuotaSyncState,
 } from "@surreal-ck/shared/native-quota";
 import { currentLocale, displayNameFor, localeTag } from "../i18n/locale";
+import { trialText } from "../i18n/trial-text";
 import { quotaMessages } from "../i18n/quota";
 import { QuotaApiError } from "./client";
 
@@ -204,8 +205,8 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
     : syncState;
   return {
     summary: product.content.projectionStatus === "none" ? projection : [
-      displayNameFor(language, product.baseSource.planName, product.baseSource.planNameEn) ?? copy.contentPlan,
-      product.content.collections.map(({ label, labelEn }) => displayNameFor(language, label, labelEn)).join(copy.listSeparator),
+      displayNameFor(language, trialText(product.baseSource.planName ?? copy.contentPlan, language), product.baseSource.planNameEn),
+      product.content.collections.map(({ label, labelEn }) => displayNameFor(language, trialText(label, language), labelEn)).join(copy.listSeparator),
     ].join(" · "),
     projection,
     contentDetail: product.content.projectionStatus === "none" ? null : [

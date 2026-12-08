@@ -1,15 +1,33 @@
 import { describe, expect, test } from "bun:test";
 import { Decimal } from "surrealdb";
 import {
+  ballotExclusion,
   buildRosterMeetingVoting,
   computeCaseUnsecuredVotingWeight,
   describeVoterStanding,
+  formatVoterStandingEn,
   formatVoterStandingZh,
   resolveRowCaseClaim,
   type RosterCaseClaimRecord,
   type RosterVotingPoll,
+  type VoterStanding,
 } from "./roster-meeting-voting";
 import { buildResolutionAnnouncementDraft, fixed4ToNumber, SECURED_ONLY_INELIGIBLE_REASON } from "./roster-polls";
+
+test("个人回执按事项和本户权重区分留存选择与有效票", () => {
+  const secured: VoterStanding = { threshold: "special", basis: "secured_only", votingWeight: 0, groupSummary: {} };
+  expect(ballotExclusion(secured, "other")).toBeUndefined();
+  expect(ballotExclusion(secured, "conciliation_agreement")).toBe("secured_only");
+  expect(ballotExclusion(secured, "distribution_plan")).toBe("secured_only");
+  expect(ballotExclusion({ ...secured, basis: "unapproved" }, "other")).toBe("unapproved");
+  expect(ballotExclusion({ ...secured, basis: "amount", votingWeight: 400 }, "other")).toBeUndefined();
+  expect(ballotExclusion(describeVoterStanding({ employeeOnly: true, votingWeight: 400 }), "other")).toBe("no_weight");
+  expect(ballotExclusion({ ...secured, threshold: "reorganization_grouped" })).toBe("no_group_shares");
+  expect(ballotExclusion({ ...secured, threshold: "reorganization_grouped", groupSummary: { secured: 600 } })).toBeUndefined();
+  expect(formatVoterStandingEn(secured)).toContain("Conciliation agreement / special resolution");
+  expect(formatVoterStandingEn({ ...secured, basis: "amount", votingWeight: 400 })).toContain("Eligible unsecured voting weight: 400");
+  expect(formatVoterStandingEn({ ...secured, basis: "amount", votingWeight: 400 })).not.toContain("CNY");
+});
 
 test("重整口径列明本户有效的各组份额及适用门槛", () => {
   const standing = describeVoterStanding({ procedureType: "reorganization", votingWeight: new Decimal("400000"),

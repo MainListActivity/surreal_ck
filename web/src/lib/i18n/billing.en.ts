@@ -54,7 +54,7 @@ export const billingEn: BillingMessages = {
   },
   subscriptionStatuses: {
     active: "Active",
-    trialing: "Trialing",
+    trialing: "On trial",
     past_due: "Past due",
     paused: "Paused",
     canceled: "Canceled",

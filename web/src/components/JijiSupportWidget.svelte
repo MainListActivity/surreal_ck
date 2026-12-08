@@ -4,8 +4,9 @@
 
   import { shellCatalog } from "../lib/i18n/shell";
 
+  let { catalog = shellCatalog }: { catalog?: typeof shellCatalog } = $props();
   type Message = { id: string; role: "user" | "assistant"; text: string };
-  const copy = $derived($shellCatalog.messages.support);
+  const copy = $derived($catalog.messages.support);
   const sender = createProductFeedbackSender();
   let open = $state(false);
   let text = $state("");
@@ -47,7 +48,7 @@
 {#if open}
   <div class="support-dialog" role="dialog" aria-label={copy.name} tabindex="-1">
     <header>
-      <JijiAssistant state={widgetJijiState} size={36} />
+      <div aria-hidden="true"><JijiAssistant state={widgetJijiState} size={36} /></div>
       <strong>{copy.title}</strong>
       <button type="button" class="close" aria-label={copy.close} onclick={() => (open = false)}>×</button>
     </header>
@@ -60,7 +61,7 @@
     <form onsubmit={(event) => { event.preventDefault(); void send(); }}>
       <input aria-label={copy.contact} bind:value={contact} disabled={sending} maxlength="200" placeholder={copy.contactPlaceholder} />
       <textarea aria-label={copy.feedback} bind:value={text} disabled={sending} maxlength="6000" placeholder={copy.feedbackPlaceholder} onkeydown={handleKeydown}></textarea>
-      {#if error}<p class="error" role="alert">{$shellCatalog.language === "en" ? copy.error : error}</p>{/if}
+      {#if error}<p class="error" role="alert">{$catalog.language === "en" ? copy.error : error}</p>{/if}
       <div class="footer">
         <small>{copy.privacy}</small>
         <button type="submit" disabled={sending}>{sending ? copy.sending : copy.send}</button>
@@ -68,7 +69,7 @@
     </form>
   </div>
 {:else}
-  <button type="button" class="launcher" onclick={() => (open = true)}>
+  <button type="button" class="launcher" aria-label={copy.name} onclick={() => (open = true)}>
     <JijiAssistant state={widgetJijiState} size={32} /><span>{copy.name}</span>
   </button>
 {/if}

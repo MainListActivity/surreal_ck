@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
-import { describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
+import { ballotExclusion, describeVoterStanding, resolveRowCaseClaim, type RosterVotingSource } from "@surreal-ck/shared/roster-meeting-voting";
 import { POLL_MATTER_TYPES, type PollMatterType } from "@surreal-ck/shared/roster-polls";
 import { DateTime, jsonify, QueryError, RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
@@ -40,7 +40,7 @@ export type Ballot = {
   id: RecordId; poll: RecordId; subject: RecordId; name: string; choice: string; note?: string;
   at: DateTime; weight: unknown; revision: number;
 };
-type VotingMeeting = { id: RecordId; vote_weight_key?: string };
+type VotingMeeting = { id: RecordId; vote_weight_key?: string; status?: string; archived_at?: unknown };
 type AttendanceMeeting = VotingMeeting & { ends_at?: unknown; ended_at?: unknown };
 type JoinedEvent = { subject: RecordId; at: DateTime };
 type Identity = { id: RecordId; roster_row: RecordId; lease_generation: number };
@@ -51,6 +51,10 @@ export function rows<T>(result: unknown): T[] {
 
 export function recordDigest(...values: string[]): string {
   return createHash("sha256").update(JSON.stringify(values)).digest("hex");
+}
+
+export function archiveVoteRowKey(meeting: string, poll: string, option: string): string {
+  return "meeting_" + recordDigest(meeting, poll, option);
 }
 
 function pollId(id: string): StringRecordId {
@@ -158,10 +162,37 @@ export async function participantPolls(db: RosterQuery, meeting: VotingMeeting, 
     heads: polls.map(({ id }) => ballotHead(id, subject)),
   }));
   const byPoll = new Map(ballots.map((ballot) => [String(ballot.poll), ballot]));
+  const archived = await readArchivedBallotCounts(db, meeting, subject, ballots);
   return polls.map((poll) => {
     const ballot = byPoll.get(String(poll.id));
-    return { ...publicPoll(poll), ballot: ballot && publicBallot(ballot) };
+    return {
+      ...publicPoll(poll),
+      ballot: ballot && { ...publicBallot(ballot), archivedCounted: archived.get(String(ballot.id)) },
+    };
   });
+}
+
+async function readArchivedBallotCounts(db: RosterQuery, meeting: VotingMeeting, subject: RecordId, ballots: Ballot[]) {
+  const counts = new Map<string, boolean>();
+  if (meeting.status !== "closed" || !meeting.archived_at || !ballots.length) return counts;
+  try {
+    const response = await callRosterGateway<Array<{ id: RecordId; counted: boolean }>>(db, "receipt-tally", {
+      meeting: meeting.id,
+      subject: String(subject),
+      ballots: ballots.map((ballot) => ({
+        id: ballot.id, poll: String(ballot.poll),
+        archiveKey: archiveVoteRowKey(String(meeting.id), String(ballot.poll), ballot.choice),
+      })),
+    });
+    if (response?.status === 200 && Array.isArray(response.body)) {
+      for (const { id, counted } of response.body) {
+        if (typeof counted === "boolean") counts.set(String(id), counted);
+      }
+    }
+  } catch {
+    // 旧库未升级或归档暂不可读时，仍可下载选票留存回执，计票状态显示未确认。
+  }
+  return counts;
 }
 
 export async function castVote(db: RosterQuery, meeting: VotingMeeting, pass: Identity, name: string, id: string, input: Vote,
@@ -220,7 +251,7 @@ export async function readVoterStanding(db: RosterQuery, meeting: VotingMeeting,
   return describeVoterStanding({
     procedureType, votingSettings, hasWeightField,
     votingWeight: hasWeightField ? row.voting_weight : 0, groupSummary: row.reorg_group_summary,
-    caseClaim,
+    caseClaim, employeeOnly: row.employee_only === true,
   });
 }
 
@@ -229,9 +260,15 @@ export async function receipt(db: RosterQuery, meeting: VotingMeeting, subject: 
   const ballot = await latestBallot(db, poll.id, subject);
   const label = ballot && poll.options.find(({ key }) => key === ballot.choice)?.label;
   if (!ballot || !label) throw notFound();
-  const voterStanding = await readVoterStanding(db, meeting, subject);
+  const [voterStanding, archived] = await Promise.all([
+    readVoterStanding(db, meeting, subject),
+    readArchivedBallotCounts(db, meeting, subject, [ballot]),
+  ]);
   return { title: poll.title, version: poll.version, deadline: toIsoDateTimeString(poll.deadline), name: ballot.name,
-    ...publicBallot(ballot), label, revision: ballot.revision, voterStanding } as const;
+    ...publicBallot(ballot), label, revision: ballot.revision, voterStanding,
+    closed: meeting.status === "closed",
+    archivedCounted: archived.get(String(ballot.id)),
+    exclusion: meeting.status !== "closed" && voterStanding ? ballotExclusion(voterStanding, poll.matter_type) : undefined } as const;
 }
 
 export async function voteResults(db: RosterQuery, meeting: VotingMeeting) {
