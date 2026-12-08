@@ -59,10 +59,16 @@ function renderShell() {
           <div class="panel-heading"><h2>工作区目录</h2><button id="refresh" class="ghost">刷新</button></div>
           <form id="search-form" class="search-form">
             <input id="search-input" type="search" placeholder="搜索工作区、账单账户或运营主体" autocomplete="off" />
+            <select id="workspace-status-filter" aria-label="工作区状态">
+              <option value="active">未归档</option>
+              <option value="archived">已归档</option>
+              <option value="all">全部状态</option>
+            </select>
             <button type="submit">搜索</button>
           </form>
           <div id="search-status" class="status muted">登录后加载工作区。</div>
           <div id="results" class="results"></div>
+          <button id="workspace-search-more" class="ghost more-button" hidden>加载更多工作区</button>
         </section>
         <section class="panel detail-panel">
           <div class="panel-heading"><h2>工作区详情</h2><span id="detail-badge" class="badge">未选择</span></div>
@@ -171,6 +177,8 @@ ${legalBillingMarkup()}
   });
   document.querySelector("#exception-refresh")?.addEventListener("click", () => void loadExceptions());
   document.querySelector("#refresh").addEventListener("click", () => void search(document.querySelector("#search-input").value));
+  document.querySelector("#workspace-status-filter")?.addEventListener("change", () => void search(document.querySelector("#search-input").value));
+  document.querySelector("#workspace-search-more")?.addEventListener("click", () => void search(workspaceSearchState.query, { append: true }));
   document.querySelectorAll(".section-tab").forEach((button) => {
     button.addEventListener("click", () => {
       activeView = ["content", "activation", "followup", "proposal", "autonomy", "legalbilling", "testaccounts", "invitations"].includes(button.dataset.view) ? button.dataset.view : "quota";
@@ -618,6 +626,13 @@ async function api(path, options = {}) {
   return response.json();
 }
 
+const workspaceSearchState = {
+  query: "",
+  status: "active",
+  nextCursor: null,
+  results: [],
+};
+
 function renderResults(results) {
   const container = document.querySelector("#results");
   if (!results.length) {
@@ -645,18 +660,42 @@ function renderResults(results) {
   });
 }
 
-async function search(query = "") {
+async function search(query = "", { append = false } = {}) {
   const status = document.querySelector("#search-status");
+  const more = document.querySelector("#workspace-search-more");
+  const statusFilter = document.querySelector("#workspace-status-filter")?.value || "active";
   status.textContent = "正在查询……";
   status.className = "status muted";
+  if (more) more.disabled = true;
   try {
-    const result = await api(`/ops/quota/search?q=${encodeURIComponent(query.trim())}&limit=100`);
-    renderResults(result.results || []);
-    status.textContent = `共 ${result.results?.length || 0} 个结果`;
+    const params = new URLSearchParams({ q: query.trim(), limit: "25", workspaceStatus: statusFilter });
+    if (append && workspaceSearchState.nextCursor) params.set("workspaceCursor", workspaceSearchState.nextCursor);
+    const result = await api(`/ops/quota/search?${params.toString()}`);
+    const incoming = result.results || [];
+    workspaceSearchState.query = query;
+    workspaceSearchState.status = statusFilter;
+    workspaceSearchState.results = append ? [...workspaceSearchState.results, ...incoming] : incoming;
+    workspaceSearchState.nextCursor = result.workspace_next_cursor || null;
+    renderResults(workspaceSearchState.results);
+    status.textContent = workspaceSearchState.nextCursor
+      ? `已加载 ${workspaceSearchState.results.length} 个结果，还有更多工作区`
+      : `共 ${workspaceSearchState.results.length} 个结果`;
+    if (more) {
+      more.hidden = !workspaceSearchState.nextCursor;
+      more.disabled = false;
+    }
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "查询失败";
     status.className = "status error";
-    renderResults([]);
+    if (!append) {
+      workspaceSearchState.results = [];
+      workspaceSearchState.nextCursor = null;
+      renderResults([]);
+    }
+    if (more) {
+      more.hidden = !workspaceSearchState.nextCursor;
+      more.disabled = false;
+    }
   }
 }
 

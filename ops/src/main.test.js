@@ -33,6 +33,16 @@ describe("运营启用摘要页面", () => {
     expect(source).not.toContain("资源 applied");
     expect(zhEntitlement.capacity).toBe("资源容量");
   });
+
+  test("工作区目录支持归档筛选与工作区 keyset 翻页", () => {
+    expect(source).toContain('id="workspace-status-filter"');
+    expect(source).toContain('option value="archived"');
+    expect(source).toContain('workspaceStatus: statusFilter');
+    expect(source).toContain('params.set("workspaceCursor", workspaceSearchState.nextCursor)');
+    expect(source).toContain('result.workspace_next_cursor');
+    expect(source).toContain('id="workspace-search-more"');
+    expect(source).toContain('void search(workspaceSearchState.query, { append: true })');
+  });
 });
 
 describe("LCA13 运营解释与交付修复界面", () => {
