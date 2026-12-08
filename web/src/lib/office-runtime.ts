@@ -1,4 +1,5 @@
 import type { ConnectionStatus, LiveMessage, SurrealConn } from "./surreal";
+import { resolveOfficeRequest, wakeOfficeRequest } from "./risk-notifications";
 import {
   normalizeEmployee,
   normalizeMessage,
@@ -30,7 +31,8 @@ import {
  * - 恢复：所有 LIVE 重新注册完成后，重查有界快照一次；期间缓冲已恢复的推送。
  * - workspace 切换 / 卸载：close() 幂等，退订全部 LIVE 与状态监听；关闭后
  *   迟到的旧 database 事件被直接丢弃，无法污染新 workspace 的 runtime。
- * - 更新操作：通知解决走当前浏览器 SurrealDB 封装（updateRecord + RecordId）；
+ * - 更新操作：普通通知走当前浏览器 SurrealDB 封装（updateRecord + RecordId）；
+ *   office-request 走浏览器直写 CAS 终态并调用既有幂等 wake endpoint；
  *   员工生命周期走既有后端 lifecycle endpoint（VER02），不新增 office CRUD /
  *   LIVE 代理。
  */
@@ -81,6 +83,8 @@ export type OpenOfficeRuntimeInput = {
   conn: SurrealConn;
   slug: string;
   lifecycle?: OfficeLifecycleClient;
+  /** office-request 幂等唤醒使用的 hc client；生产缺省为 lib/api 单例，测试注入 fake。 */
+  wakeClient?: unknown;
   onChange?: (snapshot: OfficeSnapshot) => void;
   signal?: AbortSignal;
   /** 快照分页上限；默认 200，测试可调小。 */
@@ -91,7 +95,7 @@ export type OfficeDataRuntime = {
   readonly snapshot: OfficeSnapshot;
   /** 手动刷新（错误重试 / 下拉刷新共用）；重连时也会自动触发。 */
   refresh(): Promise<void>;
-  /** 解决一条通知：浏览器当前会话直写 user_notification，解析落库即终态。 */
+  /** 解决一条通知：office-request 先 CAS 落终态再幂等唤醒；其他通知浏览器直写终态。 */
   resolveNotification(id: string, resolution: string): Promise<OfficeActionResult>;
   /** 花名册生命周期动作（admin）；未注入 lifecycle 客户端时返回不可用。 */
   lifecycleAction(employeeId: string, action: OfficeLifecycleAction): Promise<OfficeActionResult>;
@@ -372,9 +376,16 @@ export async function openOfficeRuntime(input: OpenOfficeRuntimeInput): Promise<
     const message = resolution.trim();
     if (!message) return { ok: false, message: "处理说明不能为空" };
     try {
-      // id 是 `table:id` 字符串；SDK 写入边界包成 StringRecordId（updateRecord 内部处理）。
-      await conn.updateRecord(id, { resolution: message, resolved_at: new Date() });
       const notification = notifications.get(id);
+      if (notification?.purpose === "office-request") {
+        const terminal = await resolveOfficeRequest(conn, id, { action: "answered", text: message });
+        if (terminal.status === "not-visible") return { ok: false, message: "通知不存在或当前会话不可见" };
+        // 终态可能已由并发提交落库；wake 键幂等，重试仍必须送到，不能让员工永远挂起。
+        await wakeOfficeRequest(slug, id, input.wakeClient);
+      } else {
+        // id 是 `table:id` 字符串；SDK 写入边界包成 StringRecordId（updateRecord 内部处理）。
+        await conn.updateRecord(id, { resolution: message, resolved_at: new Date() });
+      }
       if (notification) {
         notifications.set(id, {
           ...notification,

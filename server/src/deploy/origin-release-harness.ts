@@ -56,6 +56,10 @@ bunx() {
 bun() {
   echo "bun:$*" >>"$GATE_LOG"
   case "$*" in
+    *schema-drift-cli.ts*)
+      printf '%s\\n' 'drift-preflight: scanned databases=3 tables=9 drifted=0 auto-repairable=0 human=0 errors=0'
+      if [ -n "\${T_DRIFT_RC:-}" ]; then return "\${T_DRIFT_RC}"; fi
+      return 0 ;;
     *validate-runtime-env.ts*)
       if [ -n "\${T_FEATURE_CONFIG_RC:-}" ]; then return "$T_FEATURE_CONFIG_RC"; fi
       printf '%s\\n' 'feature-config gate: ok'
@@ -77,6 +81,14 @@ sudo() { echo "sudo:$*" >>"$GATE_LOG"; if [ "\${1:-}" = "-n" ]; then shift; fi; 
 systemd-run() {
   echo "systemd-run:$*" >>"$GATE_LOG"
   if [ -n "\${T_BRIDGE_RUN_FAIL:-}" ]; then return 1; fi
+  # 模拟桥接进程向 StandardOutput=append: 指定的文件写启动日志。
+  local arg out=""
+  for arg in "$@"; do
+    case "$arg" in StandardOutput=append:*) out=\${arg#StandardOutput=append:} ;; esac
+  done
+  if [ -n "$out" ]; then
+    printf '%s\\n' '[server] boot step { step: "workspace-migrations" }' 'fake bridge log line' >>"$out"
+  fi
   return 0
 }
 systemctl() {
@@ -142,6 +154,12 @@ export type Harness = {
 const harnesses: Harness[] = [];
 
 export function writeChecker(base: string) {
+  mkdirSync(join(base, "server", "src", "db"), { recursive: true });
+  writeFileSync(join(base, "server", "src", "db", "grant-revocation-check-cli.ts"), "// checker\n");
+  writeFileSync(join(base, "server", "src", "db", "schema-drift-cli.ts"), "// drift checker\n");
+}
+
+export function writeCheckerWithoutDrift(base: string) {
   mkdirSync(join(base, "server", "src", "db"), { recursive: true });
   writeFileSync(join(base, "server", "src", "db", "grant-revocation-check-cli.ts"), "// checker\n");
 }
@@ -247,6 +265,8 @@ export type StageOpts = {
   archiveBody?: string;
   hookBody?: string;
   checkBody?: string;
+  /** false 时发布包不含 schema-drift-cli（滚动兼容旧发布形态）。 */
+  driftChecker?: boolean;
 };
 
 // 生成发布包与 env 增改文件，放入暂存目录（与 CI 上传位置一致）。hookBody 存在时包含 scripts/deploy/origin-pre-start.sh。
@@ -259,7 +279,11 @@ export function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     const payload = mkdtempSync(join(h.dir, "payload-"));
     writeTrialTree(payload, opts.target ?? "explicit");
     writeStore(payload, opts.filtered !== false);
-    writeChecker(payload);
+    if (opts.driftChecker === false) {
+      writeCheckerWithoutDrift(payload);
+    } else {
+      writeChecker(payload);
+    }
     const parts = ["server", "shared"];
     if (opts.hookBody !== undefined) {
       mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });
@@ -485,14 +509,16 @@ export function sensitiveViolations(baseline: SensitiveBaseline): string[] {
   return bad;
 }
 
-// 零触碰审计：systemctl 调用只能作用于目标服务，且不得出现 surrealdb 相关 unit 或 journalctl。
+// 零触碰审计：systemctl/journalctl 调用只能作用于目标服务自身（含其桥接 transient unit），
+// 且不得出现 surrealdb 相关 unit。桥接 unit 是发布自身拉起的进程，读其 journal 属服务自身生命周期。
 // 返回违规列表（空数组表示通过）。
 export function zeroTouchViolations(calls: string[], service: string = SERVICE): string[] {
   const bad: string[] = [];
-  for (const c of calls) {
-    if (/surrealdb/i.test(c)) bad.push(c);
-    if (c.startsWith("journalctl")) bad.push(c);
-    if (c.startsWith("systemctl:") && !c.endsWith(` ${service}`)) bad.push(c);
+  for (const raw of calls) {
+    if (/surrealdb/i.test(raw)) bad.push(raw);
+    const c = raw.replace(/^sudo:(?:-n )?/, "");
+    if (!c.startsWith("systemctl:") && !c.startsWith("journalctl:")) continue;
+    if (!c.includes(` ${service}`)) bad.push(raw);
   }
   return bad;
 }

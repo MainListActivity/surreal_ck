@@ -1,5 +1,5 @@
 Status: done
-Label: ready-for-agent
+Label: done
 
 # CV-02 — 破产债权模板包数据与选择性播种
 

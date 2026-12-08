@@ -180,6 +180,21 @@ describe("workspace template scripts", () => {
     ]);
   });
 
+  test("093：既有行漂移修复先于任何显示名 UPDATE", async () => {
+    // 生产证据：016 之前写入的 workbook_template 行缺少 quick_tasks 等后加字段，
+    // SurrealDB 对 UPDATE 做全行类型强制，按 NONE 校验失败导致迁移中止、发布桥接无法启动。
+    const scripts = await loadTemplateScripts();
+    const sql = scripts.find((script) => script.name === "093-casework-display-metadata.surql")?.sql ?? "";
+    const repair = sql.indexOf("quick_tasks = quick_tasks ?? []");
+    const firstDisplayUpdate = sql.indexOf('label_en = label_en ?? "Bankruptcy claims management"');
+    expect(repair).toBeGreaterThan(-1);
+    expect(firstDisplayUpdate).toBeGreaterThan(-1);
+    expect(repair).toBeLessThan(firstDisplayUpdate);
+    expect(sql).toContain("sheet_defs = sheet_defs ?? []");
+    expect(sql).toContain("builtin = builtin ?? false");
+    expect(sql).toContain("sort_order = sort_order ?? 0");
+  });
+
   test("闭会回执迁移限定会议网关，并读取已归档的个人计票状态", async () => {
     const migration = (await loadTemplateScripts()).find(({ name }) => name === "094-roster-receipt-tally.surql");
     expect(migration?.version).toBe(94);
