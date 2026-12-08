@@ -1,7 +1,9 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: done
+Label: done
 
 # 首期本地法律内容采集实施簇
+
+> 2026-12-08 收口：01–04 全部按证据验收（含 pilot 真实来源记录）。遗留为运营/老板事项而非工程缺口——真实来源发布许可未授权、持续采集未启动、生产来源注册未执行，跟踪于 `.scratch/EXECUTION_PATH.md` Open items。
 
 ## Parent 与边界
 

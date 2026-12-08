@@ -1,5 +1,5 @@
 Status: done
-Label: ready-for-agent
+Label: done
 ID: SCK-LCAQ-04
 Repository: surreal_ck
 

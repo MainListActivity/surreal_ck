@@ -116,6 +116,11 @@ jobs:
         id: office-runtime-browser
         run: pnpm --filter @surreal-ck/web test:office-runtime-browser
 
+      # SHADCN 验收证据链：bits-ui 交互行为（浮层/键盘/Escape/焦点陷阱/scroll-lock）纳入质量门，防止证据腐朽。
+      - name: Test shadcn interactions in Chromium
+        id: shadcn-interaction-browser
+        run: pnpm --filter @surreal-ck/web test:shadcn-interaction-browser
+
       - name: Upload office runtime traces
         if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

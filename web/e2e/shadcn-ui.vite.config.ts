@@ -1,0 +1,41 @@
+import { mergeConfig, type Plugin } from "vite";
+import base from "../vite.config";
+
+// 只 mock 传输层：getSurreal 返回内存查询假连接，
+// reference-cache / searchReferenceCandidates 的真实 SQL 组装与裁剪逻辑原样运行。
+function shadcnMocks(): Plugin {
+  return {
+    name: "shadcn-interaction-mocks",
+    enforce: "pre",
+    resolveId(source) {
+      if (source === "../lib/surreal" || source === "./surreal") return "\0shadcn-surreal-mock";
+      return null;
+    },
+    load(id) {
+      if (id !== "\0shadcn-surreal-mock") return null;
+      return `export function getSurreal() {
+        return {
+          async query(_sql, bindings = {}) {
+            const rows = window.__refRows ?? [];
+            const tb = bindings.tb;
+            let rs = tb ? rows.filter((r) => String(r.id).startsWith(tb + ":")) : rows;
+            if (bindings.ids) {
+              const wanted = new Set(bindings.ids.map((x) => String(x)));
+              const norm = (x) => String(x).replace(/[⟨⟩\u27e8\u27e9]/g, "");
+              rs = rs.filter((r) => { const idn = norm(r.id); return [...wanted].some((w) => norm(w) === idn); });
+            }
+            if (bindings.q) {
+              rs = rs.filter((r) => Object.values(r).some((v) => typeof v === "string" && v.includes(bindings.q)));
+            }
+            return rs;
+          },
+        };
+      }
+      export function workspaceId() { return "ws-test"; }`;
+    },
+  };
+}
+
+export default mergeConfig(base, {
+  plugins: [shadcnMocks()],
+});

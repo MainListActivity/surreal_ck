@@ -15,10 +15,10 @@ Repository: surreal_ck
 
 ## Acceptance criteria
 
-- [ ] 每个候选有来源 URL、获取日期、文件形态与完整性证据、可访问方式、限制和许可原文/出处；无法验证的权利明确为未知并拒绝进入相应生产动作。
-- [ ] 不绕过登录、验证码、反自动化或访问限制；需要外部联系、签约或专业法律判断时先按公司授权链升级，不代行。
-- [ ] 已准入来源写入现有许可修订机制，历史修订可追溯；批次在提交时固化 `sourceLicenseSnapshot`，权限与发布前再次检查。
-- [ ] 样本只保存许可允许留存的证据，全文、摘要、指导案例整理稿与裁判原件不混称；记录真实样本与合成 fixture 的差别。
+- [x] 每个候选有来源 URL、获取日期、文件形态与完整性证据、可访问方式、限制和许可原文/出处；无法验证的权利明确为未知并拒绝进入相应生产动作。——（a）证据：真实来源（非 fixture）准入记录见 `.scratch/legal-content-acquisition/pilot-2026-10-01.md` 与 `adapter/sources.ts`：`fgk.chinatax.gov.cn`（法规，许可 `official-statutory-text-internal-verification` rev 1，仅 submit）与 `cicc.court.gov.cn`（裁判文书，`site-statement-research-use-only` rev 2，仅 submit），含真实材料 sha256 快照（公司法 2023 修订、（2022）最高法商初7号 等，跨日可复现）；`robotsVerifiedNoRestrictions` 逐源登记。**发布/客户读取许可未获授权，如实记为未知并阻断**：两源许可范围仅到 submit，发布权缺失在 pilot 文档明示为升级事项（老板事项），adapter 准入动作上限 `ADAPTER_ALLOWED_ACTION = "submit"`（`adapter/sources.ts`）从机制上拒绝进入发布等未授权生产动作。
+- [x] 不绕过登录、验证码、反自动化或访问限制；需要外部联系、签约或专业法律判断时先按公司授权链升级，不代行。——（a）证据：`adapter/sources.ts` 中 robots 禁止源（flk.npc.gov.cn、wenshu.court.gov.cn）为**硬编码拒绝**（`ROBOTS_FORBIDDEN_SOURCES`）；`adapter/incremental.test.ts`（今日复跑 41/41 通过）：`未准入来源 URL 直接拒绝`、AccessRestrictedError 源停用；发布许可缺失不自行扩张，pilot 明示升级为老板事项，未代行签约/判断。
+- [x] 已准入来源写入现有许可修订机制，历史修订可追溯；批次在提交时固化 `sourceLicenseSnapshot`，权限与发布前再次检查。——（a）证据：机制层在公司 fork 上有集成测试——`server/src/content/store.integration.test.ts:117/137` 批次提交时固化 `sourceLicenseSnapshot` 且后续许可修订不回溯改写；`server/src/content/service.test.ts`（今日复跑 13/13）：`source_not_authorized` 拒绝未授权来源提交；`projection-verify.test.ts:134` 最新许可修订解析。如实注明：pilot 的实写演练在 vanilla SurrealDB 隔离栈进行（pilot 文档自标注违反 fork 约定、不作验收证据），但机制正确性已由上述 fork 集成测试独立证明；**生产环境来源注册未执行**（属部署/运营腿，见 EXECUTION_PATH Open items）。
+- [x] 样本只保存许可允许留存的证据，全文、摘要、指导案例整理稿与裁判原件不混称；记录真实样本与合成 fixture 的差别。——（a）证据：pilot 流程中真实样本快照仅留本地 gitignored 运行目录、入仓证据为哈希与许可范围元数据（符合内部核验许可的留存边界）；种类区分在 `adapter/sources.ts` 的 license kind（`legislation` vs `judicial_document`）与逐源快照键；真实样本与合成 fixture 的差别由 pilot 文档显式记录——「同案不同文书的真实样本未采到，仅合成 fixture 覆盖」及「测试为合成页面、注入 fetcher 与假 MCP，不代表真实来源发布或生产鉴权实测」；adapter 测试文件头亦标注合成性质。
 
 ## Scope handoff
 

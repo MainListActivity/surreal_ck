@@ -63,8 +63,12 @@
 
   // 让 cache 知道当前 selected ids 需要 resolve（用于显示徽章 label）
   // 带 displayKey：展示字段与列定义一致，徽章显示名称而不是内部记录 id（JJI-010）。
+  // 注意必须在 untrack 之外读取 selected/displayKey，否则 effect 只在挂载时跑一次，
+  // 新选中的引用永远不会进 cache，徽章停留在裸 RecordId。
   $effect(() => {
-    untrack(() => referenceCache.ensure(selected, displayKey));
+    const ids = selected;
+    const key = displayKey;
+    untrack(() => referenceCache.ensure(ids, key));
   });
 
   async function runSearch(q: string) {
