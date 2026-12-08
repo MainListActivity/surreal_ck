@@ -728,6 +728,17 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     expect(r.currentTarget).toContain("rel-old");
   });
 
+  test("过渡兼容：D42 前版本仅 ai-decision-model config degraded 时发布可通过", () => {
+    const r = runFullRelease({
+      target: "explicit",
+      filteredTarget: true,
+      additions: "REVIEW_FIXTURE=after\n",
+      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}}',
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.currentTarget).toContain("lca10-ci7");
+  });
+
   test("UNSET 哨兵：值精确等于 UNSET → 从 server.env 删除该键、不写 UNSET 行，同批普通值仍 upsert", () => {
     const r = runFullRelease({ target: "explicit", filteredTarget: true, additions: "REVIEW_FIXTURE=UNSET\nNEW_K=v\n", healthyBody: '{"status":"ok","surrealdb":"up"}' });
     expect(r.exitCode).toBe(0);

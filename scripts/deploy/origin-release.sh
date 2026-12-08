@@ -69,12 +69,16 @@ health_clock_cs() {
 
 # D42 后 optional/conditional 能力缺省关闭不置 degraded；degraded 只表示
 # 数据面异常或真实配置缺陷。因此发布健康重新严格要求 status=ok。
-# 输出格式由 server /health 固定（紧凑 JSON）。
+# 唯一过渡例外：D42 前的 current/rollback 目标无法区分 typesafe 主动关闭与配置缺陷；
+# 生产已按 ADR 用 UNSET 主动关闭 ai-decision-model，所以仅接受「只有 ai-decision-model」
+# 的旧版 config degraded。多任一其他功能仍失败。输出格式由 server /health 固定（紧凑 JSON）。
 health_body_operational() {
   local body
   body=$(cat) || return 1
   grep -q '"surrealdb":"up"' <<<"$body" || return 1
-  grep -q '"status":"ok"' <<<"$body"
+  if grep -q '"status":"ok"' <<<"$body"; then return 0; fi
+  grep -q '"status":"degraded"' <<<"$body" \
+    && grep -Fq '"config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}' <<<"$body"
 }
 
 # healthy [url] [window-cs]：默认探测正式端口，窗口 240 秒。

@@ -40,7 +40,7 @@ fi
 [ "$passed" = "true" ] || fail "Quality gate has not succeeded for $RELEASE_SHA"
 
 curl --fail --silent --show-error --max-time 15 "$health_url" \
-  | jq -e '.surrealdb == "up" and .status == "ok"' >/dev/null \
+  | jq -e '.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false and .config.featuresMisconfigured == ["ai-decision-model"] and (.config | has("featuresOff") | not)))' >/dev/null \
   || fail "origin health probe is not operational; frontend is not published"
 
 echo "frontend recovery gate passed: release=$RELEASE_SHA evidence_pr=$EVIDENCE_PR approval=$APPROVAL_REF"

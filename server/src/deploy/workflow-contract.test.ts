@@ -613,9 +613,9 @@ describe("release-frontend-recovery.yml（前端定向恢复：锁内 barrier、
     }
   });
 
-  test("生产验证严格要求 status=ok（D42 后 degraded 即真实降级）", () => {
+  test("生产验证严格要求 status=ok；仅兼容 D42 前 ai-decision-model 单项降级", () => {
     const verify = stepNamed("Verify production");
-    expect(String(verify.run ?? "")).toContain('jq -e \'.surrealdb == "up" and .status == "ok"\'');
+    expect(String(verify.run ?? "")).toContain('jq -e \'.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false and .config.featuresMisconfigured == ["ai-decision-model"] and (.config | has("featuresOff") | not)))\'');
   });
 
   test("构建与写入步骤在仓库根目录执行（与 deploy-production 相同布局）；barrier、wait、verify 只从 tooling 检出的 scripts/deploy 执行", () => {

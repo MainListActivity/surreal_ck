@@ -295,6 +295,14 @@ describe("frontend-recovery-gate.sh 准入门禁（只读）", () => {
     expect(r.out).toContain("origin health probe is not operational");
   });
 
+  test("过渡兼容：D42 前版本仅 ai-decision-model degraded 时允许恢复", async () => {
+    const ctx = makeContext();
+    const r = await runGate(ctx, {
+      FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}}',
+    });
+    expect(r.code).toBe(0);
+  });
+
   test("无 config 解释的 degraded 仍拒绝", async () => {
     const ctx = makeContext();
     const r = await runGate(ctx, { FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up"}' });

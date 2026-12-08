@@ -35,6 +35,13 @@ class ValidationTests(unittest.TestCase):
             "quotaWorker": {"ok": True},
             "config": {"ok": True, "featuresMisconfigured": [], "featuresOff": ["ai-decision-model"]},
         })
+        # 过渡例外：D42 前版本无法区分 typesafe 主动关闭；只允许精确这一项。
+        probe.validate_health_payload({
+            "status": "degraded",
+            "surrealdb": "up",
+            "quotaWorker": {"ok": True},
+            "config": {"ok": False, "featuresMisconfigured": ["ai-decision-model"]},
+        })
         for payload in (
             {"status": "down", "surrealdb": "up", "quotaWorker": {"ok": True}},
             {"status": "ok", "surrealdb": "down", "quotaWorker": {"ok": True}},
@@ -43,7 +50,8 @@ class ValidationTests(unittest.TestCase):
             {"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": False}},
             {"status": "ok", "surrealdb": "up"},
             {"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": True}, "config": {"ok": "false"}},
-            {"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": True}, "config": {"ok": True, "featuresMisconfigured": []}},
+            {"status": "degraded", "surrealdb": "up", "quotaWorker": {"ok": True}, "config": {"ok": False, "featuresMisconfigured": ["ai-decision-model", "meeting-turn"]}},
+            {"status": "degraded", "surrealdb": "up", "quotaWorker": {"ok": True}, "config": {"ok": False, "featuresMisconfigured": ["ai-decision-model"], "featuresOff": []}},
         ):
             with self.assertRaises(probe.ProbeError, msg=json.dumps(payload)):
                 probe.validate_health_payload(payload)

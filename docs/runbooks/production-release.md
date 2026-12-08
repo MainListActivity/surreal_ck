@@ -136,7 +136,7 @@ origin 是 `data.maplayer.top`（`129.146.179.37`）上的 systemd 服务 `surre
 
 发布钩子 `origin-pre-start.sh` 要求冻结写入，桥接不能与它并存：若发布包含只读预检 `scripts/deploy/origin-pre-start-check.sh` 且其输出 `pre-start: not-needed`（一次性内容迁移已完成），跳过停服与钩子、走桥接；预检缺失、失败或输出其它结果时，沿用停服执行钩子的旧路径（该次发布仍有停机）。撤销兼容门禁冻结写入（服务已停）时同样不桥接。
 
-健康探测轮询 `http://127.0.0.1:8080/health` 自开始探测起最多等待 240 秒，每次 curl 超时最多 5 秒、间隔最多 3 秒。使用 Linux 单调计时，最后一秒改用短间隔重试；立即拒绝连接不会提前耗尽窗口，回滚也使用同一探测窗口。通过条件是 `surrealdb=up` 且 `status=ok`。D42 后 optional/conditional 能力缺省关闭只进入 `/health.config.featuresOff`，不再置 `degraded`；任何 `degraded` 都表示数据面异常或真实配置缺陷，视为不健康。钩子失败或健康探测失败时，先过门禁，再恢复 `server.env` 备份与上一个 `current` 并重启，结果为 `rolled-back`，job 失败，Cloudflare 不会发布。CI 发布目录与 env 备份各保留最近 8 个，手工发布目录不动。
+健康探测轮询 `http://127.0.0.1:8080/health` 自开始探测起最多等待 240 秒，每次 curl 超时最多 5 秒、间隔最多 3 秒。使用 Linux 单调计时，最后一秒改用短间隔重试；立即拒绝连接不会提前耗尽窗口，回滚也使用同一探测窗口。通过条件是 `surrealdb=up` 且 `status=ok`。D42 后 optional/conditional 能力缺省关闭只进入 `/health.config.featuresOff`，不再置 `degraded`；任何 `degraded` 都表示数据面异常或真实配置缺陷，视为不健康；唯一过渡例外是 D42 前版本且 `featuresMisconfigured` 精确只有 `ai-decision-model`（生产已按 ADR 主动关闭，旧版本无法表达 featuresOff）。钩子失败或健康探测失败时，先过门禁，再恢复 `server.env` 备份与上一个 `current` 并重启，结果为 `rolled-back`，job 失败，Cloudflare 不会发布。CI 发布目录与 env 备份各保留最近 8 个，手工发布目录不动。
 
 origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。交付服务未安装时跳过；忙碌推迟、更新失败或自动回退分别记录结果，origin 发布维持已验收状态。助手和 sudoers 的安装见[交付服务手册](self-host-delivery-service.md#首次启用随-origin-更新)。
 
@@ -166,7 +166,7 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 ### 生产外部拨测
 
-`Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（严格要求 `status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。取舍：D42 后可选能力缺省关闭不是降级，只进入 `/health.config.featuresOff`；剩下的 `degraded` 只可能来自数据面异常或真实配置缺陷，因此外拨恢复「`degraded` 即失败」，避免漏报真实降级。
+`Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（严格要求 `status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。取舍：D42 后可选能力缺省关闭不是降级，只进入 `/health.config.featuresOff`；剩下的 `degraded` 只可能来自数据面异常或真实配置缺陷，因此外拨恢复「`degraded` 即失败」，避免漏报真实降级；唯一过渡例外同上：D42 前响应形状（无 `featuresOff`）且只有 `ai-decision-model` 单项。
 
 连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
 
@@ -412,7 +412,7 @@ python3 origin-verification.py receipt --repo MainListActivity/surreal_ck \
 
 整条运行持有顶层发布锁 `production-release`，直到发布结束或失败结束。其它入口在此期间排队（见「发布互斥」）。
 
-1. **`validate`**（不使用 environment 与 secrets，仅以只读的 `GITHUB_TOKEN` 读取 PR 与 check runs）：运行 `scripts/deploy/frontend-recovery-gate.sh`。检查输入格式、`RELEASE_APPROVER_LOGINS` 已配置、`sha` 已合入 `main`、证据 PR 存在（只读 PR 元数据，不读评论）、`Quality gate` 成功、origin 数据面可用（`surrealdb=up` 且 `status=ok`）。origin 运行 SHA 不在这一步读取，因为 CI 读不到它。
+1. **`validate`**（不使用 environment 与 secrets，仅以只读的 `GITHUB_TOKEN` 读取 PR 与 check runs）：运行 `scripts/deploy/frontend-recovery-gate.sh`。检查输入格式、`RELEASE_APPROVER_LOGINS` 已配置、`sha` 已合入 `main`、证据 PR 存在（只读 PR 元数据，不读评论）、`Quality gate` 成功、origin 数据面可用（`surrealdb=up` 且 `status=ok`；过渡例外同 D42 前 `ai-decision-model` 单项 degraded）。origin 运行 SHA 不在这一步读取，因为 CI 读不到它。
 2. **`deploy`**（`environment: production`，只有这一作业使用 secrets）：
    1. 拒绝重跑：`GITHUB_RUN_ATTEMPT` 不为 `1` 即失败。
    2. 复核 `Quality gate` 成功，校验 production 配置。
@@ -421,7 +421,7 @@ python3 origin-verification.py receipt --repo MainListActivity/surreal_ck \
    5. **有界等待**：最多 20 分钟，等待一条绑定该 barrier 的运营核定评论。CI 只以本作业生成的 barrier 比对，不读取 artifact。超时、无证据、证据不合格或 API 持续失败，作业都会失败，锁随之释放。
    6. **写入前复核**：`verify` 再次校验评论，并检查 origin `/health`。任一失败都在第一次 Cloudflare 写入之前停止。
    7. **写入**：Hono edge Worker，然后 Pages 应用（含 `/ops/`），最后 marketing 站点。
-   8. **发布后检查**（`Verify production` 步骤，按顺序）：`https://l.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/health` 返回 HTTP 200，且 JSON 中 `surrealdb` 为 `up`，`status` 为 `ok`；`https://l.maplayer.top/runtime-version.json` 的 `sha` 为本次 `sha`、`deploymentId` 为本次运行的 `<run id>-<run attempt>`（每 10 秒轮询，最多 30 次）；`https://www.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/ops/` 页面包含「运营控制台」。
+   8. **发布后检查**（`Verify production` 步骤，按顺序）：`https://l.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/health` 返回 HTTP 200，且 JSON 中 `surrealdb` 为 `up`，`status` 为 `ok`（Frontend recovery 目标兼容上述 D42 前单项例外；自动发布新目标仍严格要求 ok）；`https://l.maplayer.top/runtime-version.json` 的 `sha` 为本次 `sha`、`deploymentId` 为本次运行的 `<run id>-<run attempt>`（每 10 秒轮询，最多 30 次）；`https://www.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/ops/` 页面包含「运营控制台」。
 
 ### 运营核定证据
 
@@ -448,7 +448,7 @@ python3 origin-verification.py fetch --repo MainListActivity/surreal_ck \
 2. `ops_info`：确认运维工具可用。
 3. `ops_operator_login`：登录运营会话。
 4. `ops_request`：以 GET 请求 `/api/ops/runtime-version`。记下 origin 实际运行的完整 SHA，以及核定时间（UTC，`YYYY-MM-DDTHH:MM:SSZ`）。
-5. `ops_health`：确认 `surrealdb=up` 且 `status=ok`。
+5. `ops_health`：确认 `surrealdb=up` 且 `status=ok`；若目标是 D42 前版本，只允许 `ai-decision-model` 单项 config degraded 的过渡例外。
 6. `ops_logout`。
 7. 若 origin 运行 SHA 不等于 `barrier.target_sha`，或状态未知，或健康异常，停止，不发表评论，并报告 GM。不得为了让发布通过而发表旧目标的证据。
 8. 在 barrier 之后、20 分钟等待窗口内发表评论。脚本取自 barrier 的 `tooling_sha`（需先 `git fetch`），不使用本地未审副本。运营机器时钟须与标准时间同步：核定时间早于 barrier，或超前当前时间 60 秒以上，都会被拒绝。
