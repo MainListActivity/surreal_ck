@@ -170,7 +170,9 @@ try {
       try {
         await db.use({ namespace: env.SURREAL_NS, database: drift.database });
         await db.query(sql);
-        console.info(`drift-preflight: auto-repaired ${drift.database}/${drift.table} fields=${Object.keys(drift.repairableDefaults).join(",")}`);
+        const counts = Object.keys(drift.repairableDefaults)
+          .map((f) => `${f}×${drift.missingRequired[f] ?? "?"}`).join(",");
+        console.info(`drift-preflight: auto-repaired ${drift.database}/${drift.table} rows=${drift.rows} fields=${counts}`);
       } catch (cause) {
         // 修复 UPDATE 触发全行强制时，同行若存在人工类漂移（类型不符等）会失败——如实升级人工。
         console.error(
