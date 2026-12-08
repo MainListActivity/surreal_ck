@@ -3,6 +3,17 @@ DEFINE FIELD IF NOT EXISTS label_en ON TABLE workbook_template TYPE option<strin
 DEFINE FIELD IF NOT EXISTS description_en ON TABLE workbook_template TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS default_name_en ON TABLE workbook_template TYPE option<string>;
 
+-- 既有行漂移修复必须先于任何 UPDATE：SurrealDB 对 UPDATE 做全行类型强制，
+-- 016 之前写入的行缺少后加的带 DEFAULT 字段时按 NONE 校验，再小的 UPDATE 也会失败
+-- （生产证据：workbook_template 行 quick_tasks 缺失，"Expected `array` but found `NONE`"
+-- 导致 ws_d286c8bca83d 迁移中止、发布桥接无法启动）。?? 合流对健康行是幂等 no-op。
+UPDATE workbook_template SET
+  quick_tasks = quick_tasks ?? [],
+  sheet_defs = sheet_defs ?? [],
+  column_defs = column_defs ?? [],
+  builtin = builtin ?? false,
+  sort_order = sort_order ?? 0;
+
 -- 仅补齐未改名的内置模板，保留管理员已经配置的英文显示名。
 UPDATE workbook_template SET
   label_en = label_en ?? "Bankruptcy claims management",
