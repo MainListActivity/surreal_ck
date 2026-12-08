@@ -80,6 +80,66 @@ describe("platform content ingestion service", () => {
     expect(nounPhraseSearch.items[0]?.bodyText).toContain("委托事务");
   });
 
+
+  test("same case number may identify distinct documents without collapsing item identity", async () => {
+    const store = new InMemoryPlatformContentStore();
+    let id = 0;
+    const service = new PlatformContentService({ store, sources: [source], idFactory: (prefix) => `${prefix}_${++id}` });
+    const batch = await createSyntheticJudgmentBatch();
+    const first = batch.items[0]!;
+    if (first.operation !== "upsert" || first.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    const second = structuredClone(first);
+    second.entryKey = "fixture-judgment-same-number-2";
+    second.payload.source.recordKey = "judgment-same-number-2";
+    second.payload.document.title = "同号不同文书（合成）";
+    batch.idempotencyKey = "same-case-number-documents";
+    batch.items = [first, second];
+
+    const submitted = await service.submitBatch(operator, batch);
+    const publication = await service.publishBatch(operator, {
+      batchId: submitted.batchId,
+      validationRevision: 1,
+      entryKeys: [first.entryKey, second.entryKey],
+      idempotencyKey: "publish-same-case-number",
+    });
+    expect(publication.entries.map((entry) => entry.status)).toEqual(["published", "published"]);
+    const search = await service.searchContent(operator, {
+      filters: { caseNumber: first.payload.judgment.caseNumber },
+      limit: 20,
+    });
+    expect(search.items).toHaveLength(2);
+    expect(new Set(search.items.map((item) => item.itemId)).size).toBe(2);
+    expect(search.items.every((item) => item.judgment?.caseNumber === first.payload.judgment.caseNumber)).toBe(true);
+  });
+
+
+  test("freezes protocol compatibility: unsupported contract versions are rejected explicitly", async () => {
+    const store = new InMemoryPlatformContentStore();
+    const service = new PlatformContentService({ store, sources: [source] });
+
+    expect((await service.getDataContract(operator, { contractVersion: "1" })).contractVersion).toBe("1");
+    expect((await service.getDataContract(operator, {})).contractVersion).toBe("1");
+    await expect(service.getDataContract(operator, { contractVersion: "2" })).rejects.toMatchObject<ContentServiceError>({
+      code: "unsupported_contract",
+    });
+  });
+
+  test("read capability does not imply submit or publish capability", async () => {
+    const store = new InMemoryPlatformContentStore();
+    const service = new PlatformContentService({ store, sources: [source] });
+    const reader = { subject: "operator:reader", capabilities: ["content.read"] } as const;
+    const batch = await createSyntheticJudgmentBatch();
+
+    expect((await service.searchContent(reader, { limit: 20 })).items).toEqual([]);
+    await expect(service.submitBatch(reader, batch)).rejects.toMatchObject<ContentServiceError>({ code: "source_not_authorized" });
+    await expect(service.publishBatch(reader, {
+      batchId: "missing",
+      validationRevision: 1,
+      entryKeys: ["fixture-judgment-1"],
+      idempotencyKey: "publish-read-only",
+    })).rejects.toMatchObject<ContentServiceError>({ code: "source_not_authorized" });
+  });
+
   test("detects stale publication assumptions and allows correction, withdraw, and restore", async () => {
     const store = new InMemoryPlatformContentStore();
     const service = new PlatformContentService({ store, sources: [source] });

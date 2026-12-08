@@ -11,6 +11,7 @@ import {
   type QuotaOpsSearchView,
   type QuotaOpsTimelineItem,
   type QuotaOpsTimelineView,
+  type QuotaOpsWorkspaceSearchStatus,
   type QuotaSyncState,
 } from "@surreal-ck/shared/native-quota";
 import { StringRecordId } from "surrealdb";
@@ -36,6 +37,8 @@ export interface QuotaOpsConsolePort {
     actor: QuotaOpsConsoleActor;
     query: string;
     limit: number;
+    workspaceStatus?: QuotaOpsWorkspaceSearchStatus;
+    workspaceCursor?: string | null;
   }>): Promise<QuotaOpsSearchView | null>;
   getTimeline(input: Readonly<{
     actor: QuotaOpsConsoleActor;
@@ -321,13 +324,23 @@ export class SurrealQuotaOpsConsole implements QuotaOpsConsolePort {
     actor: QuotaOpsConsoleActor;
     query: string;
     limit: number;
+    workspaceStatus?: QuotaOpsWorkspaceSearchStatus;
+    workspaceCursor?: string | null;
   }>): Promise<QuotaOpsSearchView | null> {
     const db = await this.getDb();
     const capabilities = await this.authorized(db, input.actor);
     if (!capabilities) return null;
     const query = input.query.trim();
+    const workspaceStatus = input.workspaceStatus ?? "active";
+    const workspaceCursor = input.workspaceCursor ? recordIdWithPrefix(input.workspaceCursor, "workspace:") : null;
+    if (input.workspaceCursor && !workspaceCursor) throw new Error("invalid workspace search cursor");
     const workspaceId = recordIdWithPrefix(query, "workspace:");
     const accountId = recordIdWithPrefix(query, "billing_account:");
+    const workspaceStatusClause = workspaceStatus === "all"
+      ? ""
+      : workspaceStatus === "archived"
+        ? 'AND status = "archived"'
+        : 'AND status != "archived"';
     const [workspaceResult, accountResult, workspaceSubjectResult, billingSubjectResult] =
       await Promise.all([
         db.query(
@@ -343,13 +356,15 @@ export class SurrealQuotaOpsConsole implements QuotaOpsConsolePort {
             : `
                 SELECT *
                 FROM workspace
-                WHERE status != "archived"
+                WHERE true
+                  ${workspaceStatusClause}
+                  ${workspaceCursor ? "AND id > $workspaceCursor" : ""}
                   AND (
                     string::lowercase(<string> (slug ?? "")) CONTAINS string::lowercase($query)
                     OR string::lowercase(<string> (name ?? "")) CONTAINS string::lowercase($query)
                   )
-                ORDER BY updated_at DESC
-                LIMIT $limit
+                ORDER BY id ASC
+                LIMIT $limitPlusOne
                 FETCH
                   applied_entitlement,
                   applied_entitlement.plan_revision,
@@ -357,7 +372,11 @@ export class SurrealQuotaOpsConsole implements QuotaOpsConsolePort {
               `,
           workspaceId
             ? { workspace: workspaceId }
-            : { query, limit: input.limit },
+            : {
+                query,
+                limitPlusOne: input.limit + 1,
+                ...(workspaceCursor ? { workspaceCursor } : {}),
+              },
         ),
         db.query(
           accountId
@@ -401,7 +420,11 @@ export class SurrealQuotaOpsConsole implements QuotaOpsConsolePort {
         ),
       ]);
 
-    const workspaceResults = await Promise.all(rows(workspaceResult).map(
+    const workspacePageRows = workspaceId ? rows(workspaceResult) : rows(workspaceResult).slice(0, input.limit);
+    const workspaceNextCursor = !workspaceId && rows(workspaceResult).length > input.limit
+      ? recordString(workspacePageRows.at(-1)?.id, "workspace cursor")
+      : null;
+    const workspaceResults = await Promise.all(workspacePageRows.map(
       async (workspace): Promise<QuotaOpsSearchResult> => {
         const workspaceRecord = toStringRecordId(workspace.id);
         if (!workspaceRecord) throw new Error("workspace search row has no id");
@@ -536,11 +559,14 @@ export class SurrealQuotaOpsConsole implements QuotaOpsConsolePort {
         capabilities,
       },
       query,
+      workspace_status: workspaceStatus,
+      workspace_next_cursor: workspaceNextCursor,
+      // 账号/主体是首屏关联索引；后续工作区翻页不重复携带，避免翻页重复卡片。
       results: [
         ...workspaceResults,
-        ...accountResults,
-        ...subjectResults,
-      ].slice(0, input.limit),
+        ...(workspaceCursor ? [] : accountResults),
+        ...(workspaceCursor ? [] : subjectResults),
+      ],
     };
   }
 

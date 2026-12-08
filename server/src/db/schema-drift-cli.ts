@@ -1,0 +1,156 @@
+import { Surreal } from "surrealdb";
+import { env } from "../env";
+import {
+  buildRepairSql,
+  formatDriftLines,
+  scanDatabase,
+  type DriftScanResult,
+} from "./schema-drift";
+
+/**
+ * 发布前 schema 漂移预检（只读扫描 + 可选安全类幂等修复）。
+ *
+ * 背景：迁移 093 因 ws_d286c8bca83d 的 workbook_template 老行缺 quick_tasks
+ * （016 之前写入）在 UPDATE 全行类型强制下失败，连续三次发布在桥接阶段 600s 超时。
+ * 本预检在迁移执行前扫描全部 SCHEMAFULL 表，把「迁移中途中止」前移为「迁移前明确失败」。
+ *
+ * 分类处置（依据见 schema-drift.ts 头注）：
+ * - 缺带字面量 DEFAULT 的必填字段：--repair-safe 时用 schema 自己的 DEFAULT 幂等回填
+ *   （?? 合流，健康行 no-op），不失败；
+ * - 缺无 DEFAULT 必填 / 类型不符 / 多余字段：列出库/表/行数/字段后失败（exit 1），人工处理。
+ *
+ * 用法：bun run --env-file=<server.env> src/db/schema-drift-cli.ts [--repair-safe]
+ * 退出码：0=无人工类漂移（含已自动修复）；1=存在人工类漂移或扫描错误；2=连接/枚举异常。
+ */
+function fail(message: string): never {
+  console.error(`drift-preflight: ${message}`);
+  process.exit(2);
+}
+
+const repairSafe = process.argv.includes("--repair-safe");
+const timeout = setTimeout(() => fail("timed out after 25 minutes"), 25 * 60 * 1000);
+
+const db = new Surreal();
+try {
+  await db.connect(env.SURREAL_URL, {
+    namespace: env.SURREAL_NS,
+    database: "_system",
+    authentication: {
+      username: env.SURREAL_ROOT_USER,
+      password: env.SURREAL_ROOT_PASS,
+    },
+  });
+
+  const workspaceRows = await db.query(
+    "SELECT id, db_name, status, hosted_purge_started_at, test_origin FROM workspace;",
+  );
+  const rows = Array.isArray(workspaceRows) && Array.isArray(workspaceRows[0]) ? workspaceRows[0] : [];
+  const databases: string[] = ["_system", env.CONTENT_DATABASE];
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const dbName = Reflect.get(row, "db_name");
+    const status = Reflect.get(row, "status");
+    if (typeof dbName !== "string") continue;
+    if (status === "provisioning" || status === "provisioning_error") continue;
+    if (Reflect.get(row, "hosted_purge_started_at") != null) continue;
+    if (Reflect.get(row, "test_origin") === "test-teardown") continue;
+    databases.push(dbName);
+  }
+
+  const result: DriftScanResult = { databases: 0, tables: 0, drifted: [], errors: [] };
+  console.info(`drift-preflight: scanning ${databases.length} databases`);
+  // 4 路并发扫库：单连接多路复用（SDK 单连接即可并发 query），全量扫描不阻塞发布过久。
+  // 注意 use() 切换是连接级状态，scanDatabase 内每次 use 后紧跟的查询在同一数据库上下文
+  // 串行执行——因此并发必须按库分连接。改为每并发 worker 独立连接。
+  const concurrency = 4;
+  const queue = [...databases];
+  async function worker() {
+    const scoped = new Surreal();
+    try {
+      await scoped.connect(env.SURREAL_URL, {
+        namespace: env.SURREAL_NS,
+        database: "_system",
+        authentication: {
+          username: env.SURREAL_ROOT_USER,
+          password: env.SURREAL_ROOT_PASS,
+        },
+      });
+      for (;;) {
+        const database = queue.shift();
+        if (database === undefined) return;
+        try {
+          const scan = await scanDatabase(scoped, env.SURREAL_NS, database);
+          result.databases += 1;
+          result.tables += scan.tables;
+          result.drifted.push(...scan.drifted);
+          result.errors.push(...scan.errors);
+        } catch (cause) {
+          result.errors.push({
+            database,
+            message: cause instanceof Error ? cause.message : String(cause),
+          });
+        }
+      }
+    } finally {
+      await scoped.close().catch(() => undefined);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, databases.length) }, () => worker()));
+
+  const humanDrift = result.drifted.filter((d) => d.humanRequired.length > 0);
+  const repairable = result.drifted.filter((d) =>
+    d.humanRequired.length === 0 && Object.keys(d.repairableDefaults).length > 0);
+
+  for (const line of formatDriftLines(result)) {
+    console.info(`drift: ${line}`);
+  }
+  console.info(
+    `drift-preflight: scanned databases=${result.databases} tables=${result.tables}`
+    + ` drifted=${result.drifted.length} auto-repairable=${repairable.length} human=${humanDrift.length}`
+    + ` errors=${result.errors.length}`,
+  );
+
+  if (repairSafe && repairable.length > 0) {
+    for (const drift of repairable) {
+      const sql = buildRepairSql(drift.table, drift.repairableDefaults);
+      if (!sql) continue;
+      try {
+        await db.use({ namespace: env.SURREAL_NS, database: drift.database });
+        await db.query(sql);
+        console.info(`drift-preflight: auto-repaired ${drift.database}/${drift.table} fields=${Object.keys(drift.repairableDefaults).join(",")}`);
+      } catch (cause) {
+        // 修复 UPDATE 触发全行强制时，同行若存在人工类漂移（类型不符等）会失败——如实升级人工。
+        console.error(
+          `drift-preflight: auto-repair FAILED ${drift.database}/${drift.table}:`
+          + ` ${cause instanceof Error ? cause.message : String(cause)}`,
+        );
+        humanDrift.push({
+          ...drift,
+          humanRequired: [{
+            field: Object.keys(drift.repairableDefaults).join(","),
+            class: "type-mismatch",
+            reason: "自动回填 UPDATE 被全行强制拒绝，同行可能存在类型不符等人工类漂移",
+          }],
+        });
+      }
+    }
+  } else if (!repairSafe && repairable.length > 0) {
+    console.info(`drift-preflight: report-only, ${repairable.length} tables have auto-repairable drift`);
+  }
+
+  if (result.errors.length > 0) {
+    console.error(`drift-preflight: scan errors present, failing closed`);
+    process.exit(1);
+  }
+  if (humanDrift.length > 0) {
+    const summary = humanDrift.map((d) => `${d.database}/${d.table}`).join(" ");
+    console.error(`drift-preflight: HUMAN-required drift in ${humanDrift.length} tables: ${summary}`);
+    process.exit(1);
+  }
+  process.exit(0);
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+} finally {
+  clearTimeout(timeout);
+  await db.close().catch(() => undefined);
+}

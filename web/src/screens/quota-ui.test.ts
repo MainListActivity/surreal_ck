@@ -29,17 +29,13 @@ describe("SCK-NQ-08 quota UI wiring", () => {
     expect(quota).toContain("summarizeQuotaMatches(resource.selector.matched_tables)");
   });
 
-  test("operations console is independent and gates actions by capabilities", () => {
+  test("legacy operations route is a migration hint and customer web does not import the operations component", () => {
     const app = source("../App.svelte");
-    const operations = source("./QuotaOperationsScreen.svelte");
     expect(app).toContain('route.kind === "ops"');
-    expect(app).toContain("<QuotaOperationsScreen");
-    expect(operations).toContain("availableQuotaOpsActions");
-    expect(operations).toContain("Fresh preflight 与影响预览");
-    expect(operations).toContain("预计超额项");
-    expect(operations).toContain("我确认已核对 current/target");
-    expect(operations).toContain("HTTP 202 只表示意图已持久化");
-    expect(operations).not.toContain("root token");
+    expect(app).toContain("运营控制台已迁移");
+    expect(app).toContain('href="/ops/"');
+    expect(app).not.toContain("QuotaOperationsScreen");
+    expect(app).not.toContain("submitQuotaIntent");
   });
 
   test("billing aggregate and in-app notifications have dedicated entry points", () => {

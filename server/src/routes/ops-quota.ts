@@ -3,6 +3,7 @@ import type {
   PlatformOperatorCapability,
   QuotaOperatorIntentKind,
   QuotaOpsIntentPreflightView,
+  QuotaOpsWorkspaceSearchStatus,
 } from "@surreal-ck/shared/native-quota";
 import { DateTime, StringRecordId } from "surrealdb";
 import { Hono } from "hono";
@@ -130,6 +131,31 @@ function listLimit(value: string | undefined, fallback = 25): number {
   return parsed;
 }
 
+
+function workspaceSearchStatus(value: string | undefined): QuotaOpsWorkspaceSearchStatus {
+  const status = value ?? "active";
+  if (status !== "active" && status !== "archived" && status !== "all") {
+    throw new HttpError(
+      400,
+      "quota-ops-workspace-status-invalid",
+      "workspaceStatus must be active, archived or all",
+    );
+  }
+  return status;
+}
+
+function workspaceSearchCursor(value: string | undefined): string | null {
+  if (!value) return null;
+  if (!/^workspace:[A-Za-z0-9_-]+$/u.test(value)) {
+    throw new HttpError(
+      400,
+      "quota-ops-workspace-cursor-invalid",
+      "workspaceCursor must be a workspace record id",
+    );
+  }
+  return value;
+}
+
 function preflightObject(
   value: QuotaOpsIntentPreflightView,
 ): ControlPlaneObject {
@@ -179,6 +205,8 @@ export function createOpsQuotaRoutes(input: Readonly<{
         actor: { subject: c.var.user.subject },
         query: (c.req.query("q") ?? "").trim().slice(0, 160),
         limit: listLimit(c.req.query("limit")),
+        workspaceStatus: workspaceSearchStatus(c.req.query("workspaceStatus")),
+        workspaceCursor: workspaceSearchCursor(c.req.query("workspaceCursor")),
       });
       if (!result) {
         throw new HttpError(
