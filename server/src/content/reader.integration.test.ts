@@ -43,6 +43,8 @@ test("content reader development DB permissions", async () => {
       CREATE content_version:v2 SET public_id='v2', item=content_item:i2, revision=1, source=content_source:s, source_url='https://example.invalid/v2', fetched_at=time::now(), title='workspace two', body_text='workspace two body', body_sha256='w2', source_form='full_text', evidence=[], field_issues=[], processing={}, content_kind_payload={}, created_by_subject='fixture';
       CREATE content_authorization_projection:p2 SET workspace_id='ws_other', revision='1', revision_number=1, digest='sha256:other', resolver_version='test', collections=['core'], content_actions=['read'], ai_actions=[], allowed_subjects=['human-two'], confirmed_at=time::now(), confirmed_until=time::now()+1m, status='active';
       CREATE content_read_gate:g2 SET version=content_version:v2, item=content_item:i2, license=source_license_revision:l, workspace_id='ws_other', revision='1', actions=['read'], ai_actions=[], source_status='active', publication_status='published', license_from=time::now()-1h, license_until=NONE, license_actions=['browse','search','read','cite','export','research','generate'], collection_matched=true, allowed_subjects=['human-two'], status='active';
+      CREATE ingestion_batch:staging_fixture SET public_id='staging-fixture', actor_subject='operator:fixture', idempotency_key='fixture', request_digest='digest', contract_version='1', request={}, source_license_snapshot={}, status='ready';
+      CREATE platform_content_audit_event:audit_fixture SET kind='batch_received', actor_subject='operator:fixture', details={marker:'audit-secret'};
     `);
     const issue = (subject = "human", revision = "1", lifetime = "60s", workspace = "ws_test") =>
       new SignJWT({ ns: "test", db: "content", ac: "content_reader", workspace_id: workspace, entitlement_revision: revision, RL: ["Owner"] })
@@ -54,6 +56,15 @@ test("content reader development DB permissions", async () => {
     const rows = await reader.query("SELECT title, body_text FROM content_version;");
     expect(rows).toEqual([[expect.objectContaining({ title: 'synthetic' })]]);
     expect(JSON.stringify(rows)).not.toContain('synthetic body');
+
+    // 客户内容读者不能读 staging / 审计；无权限写即使静默无行，也不能改变真实数据。
+    expect(await reader.query("SELECT public_id FROM ingestion_batch;")).toEqual([[]]);
+    expect(await reader.query("SELECT details FROM platform_content_audit_event;")).toEqual([[]]);
+    await reader.query("CREATE ingestion_batch:reader_forged CONTENT { public_id:'reader-forged', actor_subject:'attacker', idempotency_key:'forged', request_digest:'x', contract_version:'1', request:{}, source_license_snapshot:{}, status:'ready' };").catch(() => undefined);
+    await reader.query("UPDATE platform_content_audit_event:audit_fixture SET details={marker:'tampered'};").catch(() => undefined);
+    expect(await root.query("SELECT id FROM ingestion_batch:reader_forged;")).toEqual([[]]);
+    const [auditRows] = await root.query<[Array<{ details?: { marker?: string } }>]>("SELECT details FROM platform_content_audit_event:audit_fixture;");
+    expect(auditRows?.[0]?.details?.marker).toBe("audit-secret");
     const ddl = new Surreal();
     await ddl.connect(url, { namespace: "test", database: "content" });
     await ddl.authenticate(token);

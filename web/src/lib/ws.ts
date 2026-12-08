@@ -177,6 +177,7 @@ export function connectWs(input: ConnectWsInput): WsHandle {
       }
     };
     sock.onerror = () => sock.close();
+    armIdleTimer();
   }
 
   open();

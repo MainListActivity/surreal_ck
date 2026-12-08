@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { AiChatMessage, AiContextSnapshot } from "@surreal-ck/shared";
-import type { ChatStreamEvent, ResumeDecision } from "@surreal-ck/shared";
-import { createAiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
+import type { AiChatMessage, AiContextSnapshot, WorkflowSuspendedEvent } from "@surreal-ck/shared";
+import type { ChatStreamEvent, ChatStreamFrame, ResumeDecision } from "@surreal-ck/shared";
+import { createAiDrawerSession, type AiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
 
 function context(workspaceSlug = "acme"): AiContextSnapshot & { workspaceSlug: string } {
   return {
@@ -49,8 +49,8 @@ function harness(over: {
     composerMode?: "chat" | "resource-search";
   }) => Promise<{ runId: string; streamUrl: string; streamToken: string }>;
   pendingStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
-  recoverChat?: (runId: string) => Promise<ChatRunStart>;
-  resumeChat?: (runId: string, decision: ResumeDecision, suspendKey?: string) => Promise<{ runId: string; streamUrl: string; streamToken: string }>;
+  recoverChat?: (runId: string, signal?: AbortSignal) => Promise<ChatRunStart>;
+  resumeChat?: (runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal) => Promise<ChatRunStart>;
   writeProposal?: (input: { runId: string; suspendKey: string; intent: unknown; values: Record<string, unknown> }) => Promise<unknown>;
 } = {}) {
   const start = deferred<{ runId: string; streamUrl: string; streamToken: string }>();
@@ -63,13 +63,19 @@ function harness(over: {
   const resumes: Array<{ runId: string; decision: ResumeDecision; suspendKey?: string }> = [];
   const writes: Array<{ runId: string; suspendKey: string; intent: unknown; values: Record<string, unknown> }> = [];
   const handles: AiDrawerStreamHandle[] = [];
-  const streamListeners: Array<(event: ChatStreamEvent) => void> = [];
+  const streamListeners: Array<(event: ChatStreamFrame) => void> = [];
+  const streamCursors: number[] = [];
   const idleTimeoutListeners: Array<() => void> = [];
   const closeListeners: Array<(code: number) => void> = [];
+  const timeouts = new Map<() => void, number>();
 
   const session = createAiDrawerSession({
     onChange: over.onChange,
     pendingStorage: over.pendingStorage,
+    scheduleTimeout(callback, delayMs) {
+      timeouts.set(callback, delayMs);
+      return () => timeouts.delete(callback);
+    },
     chatClient: {
       recoverChat: over.recoverChat,
       startChat(input) {
@@ -77,8 +83,8 @@ function harness(over: {
         if (over.startChat) return over.startChat(input);
         return start.promise;
       },
-      async resumeChat(runId, decision, suspendKey) {
-        if (over.resumeChat) return over.resumeChat(runId, decision, suspendKey);
+      async resumeChat(runId, decision, suspendKey, signal?: AbortSignal) {
+        if (over.resumeChat) return over.resumeChat(runId, decision, suspendKey, signal);
         resumes.push({ runId, decision, suspendKey });
         return { runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "resume-token" };
       },
@@ -90,6 +96,7 @@ function harness(over: {
     },
     connectStream(input) {
       streamListeners.push(input.onEvent);
+      streamCursors.push(input.afterSequence);
       if (input.onIdleTimeout) idleTimeoutListeners.push(input.onIdleTimeout);
       if (input.onClose) closeListeners.push(input.onClose);
       const handle: AiDrawerStreamHandle = {
@@ -115,7 +122,17 @@ function harness(over: {
     resumes,
     writes,
     handles,
-    emit(event: ChatStreamEvent, index = 0) {
+    streamCursors,
+    timeouts,
+    async fireTimeout(delayMs: number) {
+      const timeout = [...timeouts].find(([, delay]) => delay === delayMs);
+      if (!timeout) throw new Error(`No scheduled timeout at ${delayMs}ms`);
+      const [callback] = timeout;
+      timeouts.delete(callback);
+      callback();
+      await Promise.resolve();
+    },
+    emit(event: ChatStreamFrame, index = 0) {
       streamListeners[index]?.(event);
     },
     timeout(index = 0) {
@@ -261,7 +278,7 @@ describe("AI 抽屉会话", () => {
     expect(h.handles[0]?.closed).toBe(true);
   });
 
-  test("stream 重连耗尽后中断：保留原消息、退出 loading 并提供网络错误重试", async () => {
+  test("未注入恢复接口时，关闭连接仍退出等待并保留原消息", async () => {
     const h = harness();
 
     const sending = h.session.sendMessage("读取当前记录", context());
@@ -277,6 +294,235 @@ describe("AI 抽屉会话", () => {
       retryableMessageId: "id-1",
     });
     expect(h.session.snapshot().messages[0]).toMatchObject({ role: "user", content: "读取当前记录" });
+  });
+
+  test.each([1006, 1000])("close %i 未收到终态时按游标续读，去掉重放的旧帧", async (code) => {
+    const recoveries: string[] = [];
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries.push(runId);
+      return { runId, streamUrl: "/stream", streamToken: "new-token" };
+    } });
+    const sending = h.session.sendMessage("读取当前记录", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "initial-token" });
+    await sending;
+    const firstChunk = { kind: "chunk", runId: "run-1", sequence: 1, text: "回" } as const;
+    h.emit(firstChunk);
+
+    h.disconnect(code);
+
+    expect(h.session.snapshot()).toMatchObject({ sending: true, sendError: null, streamStatus: "reconnecting", activeRun: { runId: "run-1", messageId: "id-2" } });
+    expect(h.session.snapshot().messages[1]?.content).toBe("回");
+    expect(recoveries).toEqual([]);
+    expect([...h.timeouts.values()]).toEqual([1_000]);
+    await h.fireTimeout(1_000);
+    expect(recoveries).toEqual(["run-1"]);
+    expect(h.streamCursors).toEqual([0, 1]);
+    h.emit({ ...firstChunk, sequence: 99, text: "旧连接的迟到帧" });
+    h.disconnect(code, 0);
+    h.emit(firstChunk, 1);
+    // 文本相同但序号不同，是正常生成的下一段。
+    h.emit({ ...firstChunk, sequence: 2 }, 1);
+    expect(h.session.snapshot().messages[1]?.content).toBe("回回");
+    h.emit({ kind: "done", runId: "run-1", sequence: 3, message: assistantMessage("回回，结束"), toolCalls: [] }, 1);
+    h.disconnect(1000, 1);
+    expect(h.session.snapshot().messages.map(({ content }) => content)).toEqual(["读取当前记录", "回回，结束"]);
+    expect(h.session.snapshot()).toMatchObject({ sending: false, sendError: null, streamStatus: null, activeRun: null });
+    expect(h.timeouts.size).toBe(0);
+    expect(h.starts).toHaveLength(1);
+    expect(h.resumes).toHaveLength(0);
+  });
+
+  test("旧服务端重放无序号的增量时保留已经显示的前缀", async () => {
+    const h = harness({ recoverChat: async (runId) => ({ runId, streamUrl: "/stream", streamToken: "reconnected" }) });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    const chunk = { kind: "chunk", runId: "run-1", text: "一" } as const;
+    h.emit(chunk);
+    h.disconnect();
+    await h.fireTimeout(1_000);
+    h.emit(chunk, 1);
+    h.emit({ ...chunk, text: "二" }, 1);
+    expect(h.session.snapshot().messages[1]?.content).toBe("一二");
+    h.session.dispose();
+  });
+
+  test("退避四次仍失败时保留部分内容，手动续读只补取原 run", async () => {
+    const recoveries: string[] = [];
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries.push(runId);
+      if (recoveries.length <= 4) throw new Error("offline");
+      return { runId, streamUrl: "/stream", streamToken: "reconnected" };
+    } });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "部分内容", sequence: 1 });
+    h.timeout();
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      expect([...h.timeouts.values()]).toEqual([delay]);
+      await h.fireTimeout(delay);
+    }
+    expect(h.timeouts.size).toBe(0);
+    expect(h.session.snapshot()).toMatchObject({ sending: false, activeRun: null, streamStatus: "retryable", sendError: expect.stringContaining("暂时无法续读") });
+    expect(h.session.snapshot().messages[1]).toMatchObject({ id: "id-2", content: "部分内容" });
+
+    await h.session.retryStream();
+    expect(h.streamCursors).toEqual([0, 1]);
+    expect(h.session.snapshot().messages[1]).toMatchObject({ id: "id-2", content: "部分内容" });
+    expect(recoveries).toEqual(Array(5).fill("run-1"));
+    expect(h.starts).toHaveLength(1);
+    expect(h.resumes).toHaveLength(0);
+    h.session.dispose();
+  });
+
+  test("切换工作区时取消正在补取的请求，忽略旧工作区的迟到结果", async () => {
+    const recovery = deferred<ChatRunStart>();
+    let signal: AbortSignal | undefined;
+    const h = harness({ recoverChat: (_runId, requestSignal) => {
+      signal = requestSignal;
+      return recovery.promise;
+    } });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.disconnect();
+    await h.fireTimeout(1_000);
+    expect(signal?.aborted).toBe(false);
+    h.session.syncWorkspace("other");
+    expect(signal?.aborted).toBe(true);
+    recovery.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "late" });
+    await Promise.resolve();
+    expect(h.handles).toHaveLength(1);
+    expect(h.timeouts.size).toBe(0);
+    expect(h.session.snapshot()).toMatchObject({ workspaceSlug: "other", activeRun: null, sending: false, streamStatus: null });
+  });
+
+  test.each(["切换工作区", "销毁抽屉"] as const)("%s 后迟到的首发响应不应重新连接旧流", async (action) => {
+    const values = new Map<string, string>();
+    const h = harness({ pendingStorage: {
+      getItem: key => values.get(key) ?? null,
+      setItem: (key, value) => { values.set(key, value); },
+      removeItem: key => { values.delete(key); },
+    } });
+    h.session.syncWorkspace("acme");
+    const sending = h.session.sendMessage("旧工作区的问题", context());
+    if (action === "切换工作区") h.session.syncWorkspace("other");
+    else h.session.dispose();
+
+    h.start.resolve({ runId: "old-run", streamUrl: "/stream", streamToken: "fixture" });
+    await sending;
+    const { activeRun, sending: busy } = h.session.snapshot();
+    expect({ streams: h.handles.length, activeRun, busy, otherPending: values.get("sck.ai.pending:other") }).toEqual({
+      streams: 0, activeRun: null, busy: false, otherPending: undefined,
+    });
+  });
+
+  test("工作区切换后忽略迟到的续跑响应", async () => {
+    const response = deferred<ChatRunStart>();
+    const h = harness({ resumeChat: () => response.promise });
+    const sending = h.session.sendMessage("选择工作簿", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "fixture" });
+    await sending;
+    h.emit({ kind: "suspend", runId: "run-1", payload: {
+      kind: "ambiguous-candidates", runId: "run-1", candidates: [{ id: "one", label: "一" }],
+    } });
+    const choosing = h.session.chooseCandidate("id-2", "one");
+    h.session.syncWorkspace("other");
+    response.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "late" });
+    await choosing;
+    expect(h.handles).toHaveLength(1);
+    expect(h.session.snapshot()).toMatchObject({ workspaceSlug: "other", activeRun: null, sending: false, sendError: null });
+  });
+
+  test("旧手动补取失败时保留新工作区的请求状态", async () => {
+    const recovery = deferred<ChatRunStart>();
+    const h = harness({
+      pendingStorage: { getItem: (key) => key === "sck.ai.pending:acme" ? "old-run" : null, setItem() {}, removeItem() {} },
+      recoverChat: () => recovery.promise,
+    });
+    h.session.syncWorkspace("acme");
+    const retrying = h.session.retryMessage(h.session.snapshot().retryableMessageId!);
+    h.session.syncWorkspace("other");
+    const sending = h.session.sendMessage("新工作区的问题", context("other"));
+    recovery.reject(new Error("old request failed"));
+    await retrying;
+    expect(h.session.snapshot()).toMatchObject({ workspaceSlug: "other", sending: true, sendError: null });
+    h.start.resolve({ runId: "new-run", streamUrl: "/stream", streamToken: "fixture" });
+    await sending;
+    expect(h.session.snapshot().activeRun?.runId).toBe("new-run");
+  });
+
+  test("切回原工作区恢复已开始显示的回复时只保留一条回复", async () => {
+    const values = new Map<string, string>();
+    const h = harness({
+      pendingStorage: {
+        getItem: key => values.get(key) ?? null,
+        setItem: (key, value) => { values.set(key, value); },
+        removeItem: key => { values.delete(key); },
+      },
+      async recoverChat(runId) {
+        return { runId, streamUrl: "", streamToken: "", result: {
+          kind: "done", runId, message: assistantMessage("原回复完整内容"), toolCalls: [],
+        } };
+      },
+    });
+    h.session.syncWorkspace("acme");
+    const sending = h.session.sendMessage("原问题", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "fixture" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "原回复", sequence: 1 });
+    h.disconnect();
+    h.session.syncWorkspace("other");
+    h.session.syncWorkspace("acme");
+    await h.session.retryMessage(h.session.snapshot().retryableMessageId!);
+    expect(h.session.snapshot().messages.filter(message => message.role === "assistant").map(message => message.content))
+      .toEqual(["原回复完整内容"]);
+  });
+
+  test("切回工作区重用回复位置时，新执行段从低序号开始也能显示并完成", async () => {
+    const pointers = new Map<string, string>();
+    const h = harness({
+      pendingStorage: {
+        getItem: key => pointers.get(key) ?? null,
+        setItem: (key, value) => { pointers.set(key, value); },
+        removeItem: key => { pointers.delete(key); },
+      },
+      recoverChat: async runId => ({ runId, streamUrl: "/stream", streamToken: "other-origin" }),
+    });
+    h.session.syncWorkspace("acme");
+    const sent = h.session.sendMessage("原问题", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "first-origin" });
+    await sent;
+    h.emit({ kind: "chunk", runId: "run-1", segmentId: "first", sequence: 20, text: "前半段" });
+    h.session.syncWorkspace("other");
+    h.session.syncWorkspace("acme");
+    await h.session.retryMessage(h.session.snapshot().retryableMessageId!);
+    const resumed = { kind: "chunk", runId: "run-1", segmentId: "second", sequence: 1, text: "续跑正文" } as const;
+    h.emit(resumed, 1);
+    h.emit(resumed, 1);
+    expect(h.session.snapshot().messages[1]?.content).toBe("前半段续跑正文");
+    h.emit({ kind: "done", runId: "run-1", segmentId: "second", sequence: 2,
+      message: assistantMessage("完整回复"), toolCalls: [] }, 1);
+    expect(h.session.snapshot()).toMatchObject({ sending: false, activeRun: null });
+    expect(h.session.snapshot().messages.filter(message => message.role === "assistant").map(message => message.content))
+      .toEqual(["完整回复"]);
+  });
+
+  test("主动关闭时清除退避定时器，关闭事件不会重新发起续读", async () => {
+    const recoveries: string[] = [];
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries.push(runId);
+      return { runId, streamUrl: "/stream", streamToken: "reconnected" };
+    } });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.disconnect();
+    h.session.dispose();
+    h.disconnect(1000);
+    expect(h.timeouts.size).toBe(0);
+    expect(recoveries).toEqual([]);
   });
 
   test("未知 stream error：退出路由中状态并隐藏 provider 技术细节", async () => {
@@ -496,6 +742,112 @@ describe("AI 抽屉会话", () => {
     expect(done.messages[1]?.content).toBe("已写入 1 个字段");
   });
 
+  const writeConfirm = {
+    kind: "await-write-confirm", runId: "run-1", suspendKey: "execute-one#0",
+    intent: { type: "row-patch-proposal", sheetId: "sheet:items", recordId: "ent_items:one", proposals: [] },
+  } as const;
+
+  async function showWriteConfirmation(h: ReturnType<typeof harness>) {
+    const sent = h.session.sendMessage("分析记录", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "initial" });
+    await sent;
+    h.emit({ kind: "suspend", runId: "run-1", payload: { ...writeConfirm, intent: { ...writeConfirm.intent, proposals: [] } } });
+  }
+
+  test("续跑已受理但 HTTP 应答丢失时只补取原回复，确认等待随最终结果结清", async () => {
+    const calls: string[] = [];
+    const h = harness({
+      async resumeChat(runId) {
+        calls.push("resume:" + runId);
+        throw new Error("network connection lost after admission");
+      },
+      async recoverChat(runId) {
+        calls.push("recover:" + runId);
+        return { runId, streamUrl: "", streamToken: "", result: {
+          kind: "done", runId, message: assistantMessage("已写入"), toolCalls: [],
+        } };
+      },
+    });
+    await showWriteConfirmation(h);
+    await h.session.resumeWrite("id-2", "write-confirmed", writeConfirm.suspendKey);
+    expect(calls).toEqual(["resume:run-1", "recover:run-1"]);
+    expect(h.session.snapshot()).toMatchObject({ sending: false, pendingIntents: [{ dismissed: true }] });
+    expect(h.session.snapshot().messages[1]?.content).toBe("已写入");
+  });
+
+  test("原决策仍未受理时恢复同一张已写入卡，下一次确认只续跑", async () => {
+    let attempts = 0;
+    const h = harness({
+      async resumeChat(runId) {
+        attempts += 1;
+        if (attempts === 1) throw new Error("network connection lost before admission");
+        return { runId, streamUrl: "", streamToken: "", result: {
+          kind: "done", runId, message: assistantMessage("原回复"), toolCalls: [],
+        } };
+      },
+      async recoverChat(runId) {
+        return { runId, streamUrl: "", streamToken: "",
+          suspended: { ...writeConfirm, intent: { ...writeConfirm.intent, proposals: [] }, writeCommitted: true } };
+      },
+    });
+    await showWriteConfirmation(h);
+    const resume = () => h.session.resumeWrite("id-2", "write-confirmed", writeConfirm.suspendKey);
+    await expect(resume()).rejects.toThrow("续跑尚未受理");
+    expect(h.session.snapshot()).toMatchObject({
+      sending: false, streamStatus: null, pendingIntents: [{ dismissed: false, writeCommitted: true }],
+    });
+    await expect(h.session.confirmProposalWrite({ messageId: "id-2", suspendKey: writeConfirm.suspendKey, values: {} }))
+      .resolves.toMatchObject({ ok: false });
+    await h.session.resumeWrite("id-2", "write-rejected", writeConfirm.suspendKey);
+    expect(attempts).toBe(1);
+    await resume();
+    expect(attempts).toBe(2);
+    expect(h.writes).toHaveLength(0);
+    expect(h.session.snapshot().messages[1]?.content).toBe("原回复");
+  });
+
+  test.each(["切换工作区", "销毁"] as const)("%s时结清仍在等待 HTTP 的确认，并忽略迟到应答", async (action) => {
+    const delayed = deferred<ChatRunStart>();
+    let signal: AbortSignal | undefined;
+    const h = harness({
+      resumeChat(_runId, _decision, _suspendKey, requestSignal) {
+        signal = requestSignal;
+        return delayed.promise;
+      },
+    });
+    await showWriteConfirmation(h);
+    let finished = false;
+    const operation = h.session.resumeWrite("id-2", "write-confirmed", writeConfirm.suspendKey).finally(() => { finished = true; });
+    if (action === "销毁") h.session.dispose();
+    else h.session.syncWorkspace("other");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect({ finished, aborted: signal?.aborted, timers: h.timeouts.size }).toEqual({ finished: true, aborted: true, timers: 0 });
+    delayed.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "late" });
+    await operation;
+    expect(h.handles).toHaveLength(1);
+    expect(h.session.snapshot()).toMatchObject({ activeRun: null, sending: false });
+  });
+
+  test("续跑断线期间切换工作区时，结清旧确认卡的等待状态", async () => {
+    const h = harness({ recoverChat: async runId => ({ runId, streamUrl: "/stream", streamToken: "fixture" }) });
+    const sent = h.session.sendMessage("分析记录", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "fixture" });
+    await sent;
+    h.emit({ kind: "suspend", runId: "run-1", payload: {
+      kind: "await-write-confirm", runId: "run-1",
+      intent: { type: "row-patch-proposal", sheetId: "sheet:items", recordId: "ent_items:one", proposals: [] },
+    } });
+    let finished = false;
+    void h.session.resumeWrite("id-2", "write-rejected").finally(() => { finished = true; }).catch(() => {});
+    await Promise.resolve();
+    expect(h.handles).toHaveLength(2);
+    h.disconnect(1006, 1);
+    expect([...h.timeouts.values()]).toEqual([1_000]);
+    h.session.syncWorkspace("other");
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect({ finished, timers: h.timeouts.size }).toEqual({ finished: true, timers: 0 });
+  });
+
   test("resumeWrite 失败：错误上抛、提案卡保留（不 dismiss）、sending 复位", async () => {
     const h = harness({
       resumeChat: async () => {
@@ -676,6 +1028,93 @@ describe("AI 抽屉会话", () => {
   });
 });
 
+describe("各类续跑决定的 HTTP 应答恢复", () => {
+  const runId = "run-1";
+  const suspendKey = "lookup#0";
+  const cases: { name: string; suspended: WorkflowSuspendedEvent; decide: (session: AiDrawerSession) => Promise<void> }[] = [
+    {
+      name: "候选选择",
+      suspended: { kind: "ambiguous-candidates", runId, suspendKey, candidates: [{ id: "one", label: "候选一" }] },
+      decide: session => session.chooseCandidate("id-2", "one", suspendKey),
+    },
+    {
+      name: "人工检索",
+      suspended: { kind: "manual-research", runId, suspendKey, sessionId: "lookup", workspaceId: "acme", query: "查找资料", resourceType: "law" },
+      decide: session => session.finishResearch("id-2", ["resource_item:qa"], suspendKey),
+    },
+    {
+      name: "继续研究",
+      suspended: { kind: "authorization_changed", runId, suspendKey, query: "查找资料" },
+      decide: session => session.continueResearch("id-2", "research-continue-current", suspendKey),
+    },
+  ];
+
+  for (const { name, suspended, decide } of cases) {
+    test(name + "已受理而应答丢失时仅补取原回复", async () => {
+      const calls: string[] = [];
+      const h = harness({
+        async resumeChat(id) {
+          calls.push("resume:" + id);
+          throw new Error("network lost after admission");
+        },
+        async recoverChat(id) {
+          calls.push("recover:" + id);
+          if (suspended.kind === "manual-research") return { runId: id, streamUrl: "/stream", streamToken: "recovered" };
+          return { runId: id, streamUrl: "", streamToken: "", result: {
+            kind: "done", runId: id, message: assistantMessage("同一条回复"), toolCalls: [],
+          } };
+        },
+      });
+      const sent = h.session.sendMessage("查找资料", context());
+      h.start.resolve({ runId, streamUrl: "/stream", streamToken: "fixture" });
+      await sent;
+      h.emit({ kind: "suspend", runId, payload: suspended });
+
+      await decide(h.session);
+      if (suspended.kind === "manual-research") {
+        expect(h.handles).toHaveLength(2);
+        expect(h.session.snapshot()).toMatchObject({ sending: true, pendingIntents: [{ dismissed: true }] });
+        h.emit({ kind: "done", runId, message: assistantMessage("同一条回复"), toolCalls: [] }, 1);
+      }
+      expect(calls).toEqual(["resume:run-1", "recover:run-1"]);
+      expect(h.session.snapshot()).toMatchObject({ sending: false, pendingIntents: [{ dismissed: true }] });
+      expect(h.session.snapshot().messages.filter(message => message.role === "assistant").map(message => message.content))
+        .toEqual(["同一条回复"]);
+      expect(h.starts).toHaveLength(1);
+    });
+
+    test(name + "未受理时恢复原卡，用户重试同一个决定", async () => {
+      const decisions: ResumeDecision[] = [];
+      const recoveries: string[] = [];
+      const h = harness({
+        async resumeChat(id, decision) {
+          decisions.push(decision);
+          if (decisions.length === 1) throw new Error("network lost before admission");
+          return { runId: id, streamUrl: "/stream", streamToken: "resumed" };
+        },
+        async recoverChat(id) {
+          recoveries.push(id);
+          return { runId: id, streamUrl: "", streamToken: "", suspended };
+        },
+      });
+      const sent = h.session.sendMessage("查找资料", context());
+      h.start.resolve({ runId, streamUrl: "/stream", streamToken: "fixture" });
+      await sent;
+      h.emit({ kind: "suspend", runId, payload: suspended });
+
+      if (suspended.kind === "manual-research") await expect(decide(h.session)).rejects.toThrow("续跑尚未受理");
+      else await decide(h.session);
+      expect(recoveries).toEqual([runId]);
+      expect(decisions).toHaveLength(1);
+      expect(h.session.snapshot()).toMatchObject({ sending: false, pendingIntents: [{ dismissed: false, suspendKey }] });
+      await decide(h.session);
+      expect(decisions).toEqual([decisions[0], decisions[0]]);
+      expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(true);
+      h.session.dispose();
+    });
+  }
+});
+
 describe("候选卡收口与重新提问", () => {
   const storageKey = "sck.ai.pending:acme";
 
@@ -744,20 +1183,21 @@ describe("候选卡收口与重新提问", () => {
     h.emit({ kind: "suspend", runId: "run-1", payload: {
       kind: "ambiguous-candidates", runId: "run-1", suspendKey: "execute-one#0", candidates: [{ id: "r:a", label: "A" }],
     } });
+    await h.session.chooseCandidate("id-2", "r:a", "execute-one#0");
     h.emit({ kind: "suspend", runId: "run-1", payload: {
       kind: "resource-candidates", runId: "run-1", suspendKey: "execute-one#1", candidates: [{ id: "resource_item:b", label: "资料 B" }],
-    } });
+    } }, 1);
 
-    h.session.dismissPendingIntent("id-2", "execute-one#1");
-    expect(h.session.snapshot().pendingIntents.map(({ dismissed }) => dismissed)).toEqual([false, true]);
+    h.session.dismissPendingIntent("id-2", "execute-one#0");
+    expect(h.session.snapshot().pendingIntents.map(({ dismissed }) => dismissed)).toEqual([true, false]);
     expect(h.values.get(storageKey)).toBe("run-1");
     expect(h.session.snapshot().activeRun?.runId).toBe("run-1");
 
-    h.session.dismissPendingIntent("id-2");
+    h.session.dismissPendingIntent("id-2", "execute-one#1");
     expect(h.session.snapshot().pendingIntents.every(({ dismissed }) => dismissed)).toBe(true);
     expect(h.session.snapshot().activeRun).toBeNull();
     expect(h.values.has(storageKey)).toBe(false);
-    expect(h.resumes).toEqual([]);
+    expect(h.resumes).toEqual([{ runId: "run-1", decision: { kind: "candidate-chosen", candidateId: "r:a" }, suspendKey: "execute-one#0" }]);
   });
 
   test("请求未返回和流式输出时均拦截并发提交，断开后可以开始新提问", async () => {
@@ -836,7 +1276,7 @@ test("LCA07 已结束研究重新检索：新 run 只发送用户问题，不带
 });
 
 
-test("断线与页面刷新按原 run 补取完整结果，不调用 startChat；成功清除恢复指针", async () => {
+test("断线后自动补取已经完成的原回复，无须建立新连接", async () => {
   const values = new Map<string, string>();
   const pendingStorage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => { values.set(k, v); }, removeItem: (k: string) => { values.delete(k); } };
   const recovered: string[] = [];
@@ -845,15 +1285,32 @@ test("断线与页面刷新按原 run 补取完整结果，不调用 startChat�
   h.session.syncWorkspace("acme");
   const sent = h.session.sendMessage("合同研究", context());
   h.start.resolve({ runId: "run-original", streamUrl: "/stream", streamToken: "token" }); await sent;
+  h.emit({ kind: "chunk", runId: "run-original", text: "部分答案", sequence: 1 });
   h.disconnect();
   expect(values.get("sck.ai.pending:acme")).toBe("run-original");
+  await h.fireTimeout(1_000);
+  expect(recovered).toEqual(["run-original"]);
+  expect(h.starts).toHaveLength(1);
+  expect(h.handles).toHaveLength(1);
+  expect(h.session.snapshot().messages.map(({ content }) => content)).toEqual(["合同研究", "完整授权答案"]);
+  expect(h.session.snapshot()).toMatchObject({ sending: false, activeRun: null, sendError: null });
+  expect(values.has("sck.ai.pending:acme")).toBe(false);
+});
+
+test("刷新后按原工作区持有的 run 补取完整结果，无须再次提交", async () => {
+  const values = new Map([["sck.ai.pending:acme", "run-original"]]);
+  const pendingStorage = { getItem: (k: string) => values.get(k) ?? null, setItem: (k: string, v: string) => { values.set(k, v); }, removeItem: (k: string) => { values.delete(k); } };
+  const recovered: string[] = [];
+  const recoverChat = async (runId: string): Promise<ChatRunStart> => {
+    recovered.push(runId);
+    return { runId, streamUrl: "/stream", streamToken: "", result: { kind: "done", runId, message: assistantMessage("完整授权答案"), toolCalls: [] } };
+  };
   const reload = harness({ pendingStorage, recoverChat });
   reload.session.syncWorkspace("beta"); expect(reload.session.snapshot().retryableMessageId).toBeNull();
   reload.session.syncWorkspace("acme");
   await reload.session.retryMessage(reload.session.snapshot().retryableMessageId!);
   expect(recovered).toEqual(["run-original"]); expect(reload.starts).toHaveLength(0); expect(reload.handles).toHaveLength(0);
   expect(reload.session.snapshot().messages.at(-1)?.content).toBe("完整授权答案"); expect(values.has("sck.ai.pending:acme")).toBe(false);
-  await h.session.retryMessage("id-1"); expect(h.starts).toHaveLength(1); expect(recovered).toEqual(["run-original", "run-original"]);
 });
 
 
@@ -981,7 +1438,8 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
     await connected(h);
 
     h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "ambiguous-candidates", runId: "run-1", suspendKey: "execute-one#0", candidates: [{ id: "a", label: "A" }] } });
-    h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "resource-candidates", runId: "run-1", suspendKey: "execute-one#1", candidates: [{ id: "b", label: "B" }] } });
+    await h.session.chooseCandidate("id-2", "a", "execute-one#0");
+    h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "resource-candidates", runId: "run-1", suspendKey: "execute-one#1", candidates: [{ id: "b", label: "B" }] } }, 1);
 
     const pending = h.session.snapshot().pendingIntents;
     expect(pending).toHaveLength(2);
@@ -1004,15 +1462,14 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
     const messageId = await connected(h);
 
     h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "ambiguous-candidates", runId: "run-1", suspendKey: "execute-one#0", candidates: [{ id: "a", label: "A" }] } });
-    h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "resource-candidates", runId: "run-1", suspendKey: "execute-one#1", candidates: [{ id: "b", label: "B" }] } });
+    await h.session.chooseCandidate(messageId, "a", "execute-one#0");
+    h.emit({ kind: "suspend", runId: "run-1", payload: { kind: "resource-candidates", runId: "run-1", suspendKey: "execute-one#1", candidates: [{ id: "b", label: "B" }] } }, 1);
 
-    h.session.chooseCandidate(messageId, "b", "execute-one#1");
+    await h.session.chooseCandidate(messageId, "b", "execute-one#1");
 
     const pending = h.session.snapshot().pendingIntents;
-    // 第一张卡仍在，第二张已 dismiss（按对象身份而非 messageId 批量置位）。
-    expect(pending.find((i) => i.suspendKey === "execute-one#0")?.dismissed).toBe(false);
     expect(pending.find((i) => i.suspendKey === "execute-one#1")?.dismissed).toBe(true);
-    expect(h.resumes[0]?.suspendKey).toBe("execute-one#1");
+    expect(h.resumes.map(({ suspendKey }) => suspendKey)).toEqual(["execute-one#0", "execute-one#1"]);
   });
 
   test("确认写带上 suspendKey 走服务端写端点；resume 随后才发", async () => {
@@ -1097,21 +1554,4 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
     expect(h.writes).toHaveLength(0);
   });
 
-  test("断线后的手动恢复是显式入口：既有 banner 与按钮不静默空白", async () => {
-    const h = harness({
-      recoverChat: async (runId) => ({ runId, streamUrl: `/api/chat/stream?runId=${runId}`, streamToken: "recovered" }),
-    });
-    const sending = h.session.sendMessage("分析这一行", { userId: "u1" } as never);
-    h.start.resolve({ runId: "run-1", streamUrl: "/api/chat/stream?runId=run-1", streamToken: "t" });
-    await sending;
-
-    h.disconnect();
-    const state = h.session.snapshot();
-    expect(state.sendError).toContain("AI 连接已中断");
-    // 有可点的重试 id：恢复走 recoverChat 重鉴权并换新 stream token，不是空白。
-    expect(state.retryableMessageId).toBe("id-1");
-
-    await h.session.retryMessage(state.retryableMessageId!);
-    expect(h.session.snapshot().sending).toBe(true);
-  });
 });

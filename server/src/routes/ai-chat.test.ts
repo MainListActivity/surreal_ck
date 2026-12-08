@@ -720,7 +720,7 @@ describe("LCA14 legal_research_ai 灰度开关", () => {
   });
 });
 
-describe("POST /api/chat/runs/:runId/recover — suspended run 决策载荷恢复", () => {
+describe("POST /api/chat/runs/:runId/recover", () => {
   const deliveries = new ChatDeliveryStore("a".repeat(64));
   const writeConfirmPayload = {
     kind: "await-write-confirm",
@@ -757,6 +757,35 @@ describe("POST /api/chat/runs/:runId/recover — suspended run 决策载荷恢�
     return { session, queries };
   }
 
+  test("恢复正在运行的原 run 只改签 stream token，无需启动或预留 AI 额度", async () => {
+    const registry = createRunRegistry();
+    const original = registry.register({ runId: "run-1", ownerSubject: testUser.subject });
+    const { session } = recoverSession({ deliveryStatus: "running" });
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      registry,
+      deliveries,
+      service,
+      sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(200);
+    const body = await res.json() as { runId: string; streamUrl: string; streamToken: string };
+    expect(body).toMatchObject({ runId: "run-1", streamUrl: "/api/chat/stream?runId=run-1" });
+    expect(body.streamToken).not.toBe(original.streamToken);
+    expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.ownerSubject).toBe(testUser.subject);
+    expect(service.startCalls).toEqual([]);
+    expect(service.resumeCalls).toEqual([]);
+    expect(usageCalls).toEqual([]);
+  });
+
   test("suspended run：返回持久化 suspendPayload，前端据此重渲染确认卡（不连 stream、不消费决策）", async () => {
     const { session } = recoverSession({
       deliveryStatus: "suspended",
@@ -786,6 +815,54 @@ describe("POST /api/chat/runs/:runId/recover — suspended run 决策载荷恢�
     expect(body.streamUrl).toBe("");
   });
 
+  test.each(["suspended", "running"])("交付行仍为 %s 时恢复已写入的确认，并拒绝重复写", async (deliveryStatus) => {
+    const { session: fenceSession, fence } = makeFenceSession();
+    const intent = { ...writeConfirmPayload.intent, sheetId: "sheet:s1", recordId: "p1:v1", proposals: [] };
+    const workflowRow = {
+      status: "suspended",
+      state: { suspendedPaths: { "execute-one": [0] }, context: {
+        "execute-one": { status: "suspended", suspendPayload: { ...writeConfirmPayload, intent }, suspendedAt: 1 },
+      } },
+    };
+    const session = {
+      close: async () => {},
+      beginTransaction: () => fenceSession.beginTransaction(),
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: deliveryStatus }]];
+        if (sql.includes("FROM workflow_run")) return [[workflowRow]];
+        if (sql.includes("RETURN fn::current_user() != NONE")) return [true];
+        return fenceSession.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const registry = createRunRegistry();
+    registry.register({ runId: "run-1", ownerSubject: testUser.subject });
+    const app = makeApp({ deliveries, service, registry, sessionFactory: async () => session });
+    const post = (path: string, body: unknown) => app.request("/api/chat/runs/run-1/" + path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    const proposal = { suspendKey: "execute-one#0", intent, values: { field_1: false } };
+    expect((await post("proposal-write", proposal)).status).toBe(200);
+    expect(fence.status).toBe("consumed");
+
+    const recovered = await post("recover", {});
+    expect(recovered.status).toBe(200);
+    expect(await recovered.json()).toMatchObject({
+      runId: "run-1", streamToken: "", suspended: {
+        kind: "await-write-confirm", suspendKey: proposal.suspendKey, writeCommitted: true,
+      },
+    });
+    expect(fence.status).toBe("consumed");
+    expect(service.resumeCalls).toHaveLength(0);
+    const duplicate = await post("proposal-write", proposal);
+    expect(duplicate.status).toBe(409);
+    expect((await duplicate.json()).error.code).toBe("chat-write-fence-consumed");
+
+    expect((await post("resume", { suspendKey: proposal.suspendKey, decision: { kind: "write-confirmed" } })).status).toBe(200);
+    expect(service.resumeCalls).toHaveLength(1);
+    expect(fence.status).toBe("resumed");
+  });
+
   test("suspended 但持久态已被 resume 成 running 且 run 仍在执行窗：改签 streamToken 重挂 stream", async () => {
     const { session } = recoverSession({
       deliveryStatus: "suspended",
@@ -804,6 +881,65 @@ describe("POST /api/chat/runs/:runId/recover — suspended run 决策载荷恢�
     expect(body.streamToken).toBeTruthy();
     expect(body.streamUrl).toBe("/api/chat/stream?runId=run-1");
     expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.ownerSubject).toBe(testUser.subject);
+  });
+
+  test("跨节点续跑已受理后，旧 origin 不重挂旧执行段或返回旧卡", async () => {
+    let deliveryStatus = "suspended";
+    const { session: fenceSession, fence } = makeFenceSession();
+    const workflowRow = {
+      status: "suspended",
+      active_resume_fence: undefined as string | undefined,
+      state: {
+        suspendedPaths: { "execute-one": [0] },
+        context: {
+          "execute-one": { status: "suspended", suspendPayload: writeConfirmPayload, suspendedAt: 1 },
+        },
+      },
+    };
+    const session = {
+      close: async () => {},
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("UPDATE workflow_run SET resume_fence")) workflowRow.active_resume_fence = String(params?.fence);
+        if (sql.includes("FROM chat_delivery")) return [[{ run_id: "run-1", status: deliveryStatus }]];
+        if (sql.includes("FROM workflow_run")) return [[workflowRow]];
+        if (sql.includes("RETURN fn::current_user() != NONE")) return [true];
+        return fenceSession.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const service = stubService();
+    const registry = createRunRegistry();
+    const app = makeApp({ deliveries, registry, service, sessionFactory: async () => session });
+
+    const resumed = await app.request("/api/chat/runs/run-1/resume", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ runId: "run-1", decision: { kind: "write-rejected" } }),
+    });
+    expect(resumed.status).toBe(200);
+    expect(fence.status).toBe("resumed");
+    expect(registry.get("run-1")).toBeDefined();
+
+    const recovered = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(service.resumeCalls).toHaveLength(1);
+    expect(recovered.status).toBe(200);
+    const body = await recovered.json() as { streamToken: string; suspended?: unknown };
+    expect(body.suspended).toBeUndefined();
+    expect(registry.resolveStreamToken({ runId: "run-1", streamToken: body.streamToken })?.resume?.fence).toBe(workflowRow.active_resume_fence);
+
+    // 另一节点即使还缓存了同一次暂停的旧执行窗，也不能换签或重现卡片。
+    const staleRegistry = createRunRegistry();
+    staleRegistry.register({ runId: "run-1", ownerSubject: testUser.subject, resume: { fence: "old-fence", suspendKey: "execute-one#0" } });
+    const bridge = makeApp({ deliveries, registry: staleRegistry, service, sessionFactory: async () => session });
+    const recoverFromBridge = () => bridge.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    for (deliveryStatus of ["suspended", "running"]) {
+      const unavailable = await recoverFromBridge();
+      expect(unavailable.status).toBe(503);
+      expect((await unavailable.json()).error.code).toBe("chat-stream-temporarily-unavailable");
+    }
+    workflowRow.status = "running";
+    expect((await recoverFromBridge()).status).toBe(503);
+    expect((await app.request("/api/chat/runs/run-1/recover", { method: "POST" })).status).toBe(200);
+    expect(service.resumeCalls).toHaveLength(1);
   });
 
   test("suspended 且 workflow_run 不可见（他人/丢失）→ 409，不泄露 run 状态", async () => {

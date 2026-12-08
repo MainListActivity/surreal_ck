@@ -13,6 +13,7 @@ import {
   launch,
   makeHarness,
   readText,
+  run,
   serviceState,
   stageRelease,
   waitTerminal,
@@ -101,6 +102,22 @@ describe("origin-release 零停机桥接", () => {
     expect(calls).toContain(`systemctl:stop ${SERVICE}-bridge`);
     expect(serviceState(h)).toBe("active");
     expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+    // 健康失败必须先把桥接输出（状态目录下的 bridge.log）写进发布日志，再清理桥接：
+    // 没有这些日志 CI 无法分辨迁移失败与启动崩溃。
+    const logOut = run(h, ["--log", id]).stdout;
+    expect(logOut).toContain(`begin ${SERVICE}-bridge diagnostics`);
+    expect(logOut).toContain("bridge: log fake bridge log line");
+    expect(logOut).toContain("bridge: log [server] boot step");
+    expect(logOut).toContain(`end ${SERVICE}-bridge diagnostics`);
+    const diagLine = logOut.split("\n").findIndex((line) => line.includes(`begin ${SERVICE}-bridge diagnostics`));
+    const stopLine = logOut.split("\n").findIndex((line) => line.includes(`bridge: stopping ${SERVICE}-bridge`));
+    expect(diagLine).toBeGreaterThan(-1);
+    expect(stopLine).toBeGreaterThan(diagLine);
+    // systemd-run 必须把 stdout/stderr 重定向到状态目录，而不是依赖 journald。
+    const runCall = calls.find((c) => c.startsWith("systemd-run:")) ?? "";
+    expect(runCall).toContain("StandardOutput=append:");
+    expect(runCall).toContain("StandardError=append:");
+    expect(runCall).toContain("bridge.log");
   });
 
   t("systemd-run 不可用 → 退回直接重启路径并正常完成", async () => {

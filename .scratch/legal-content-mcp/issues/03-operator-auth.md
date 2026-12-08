@@ -21,9 +21,9 @@ Parent: [实施规格](../PRD.md)
 
 ## Acceptance
 
-- [ ] 无 workspace 的有效运营可以访问控制面，普通客户/付款管理员被拒绝。
-- [ ] 错误 audience、伪造主体、禁用运营、撤销能力后的旧 token 都不能操作。
-- [ ] 读权限不自动包含发布权限；异步执行前重新核验调用者资格。
+- [x] 无 workspace 的有效运营可以访问控制面，普通客户/付款管理员被拒绝。——（b）证据：[`operator-auth.test.ts`:`requires the separate ops audience and live capability lookup`](../../../server/src/ops/operator-auth.test.ts)；[`operator-auth.test.ts`:`ordinary customer or billing-admin JWT claims do not become control-plane access without operator capability`](../../../server/src/ops/operator-auth.test.ts)
+- [x] 错误 audience、伪造主体、禁用运营、撤销能力后的旧 token 都不能操作。——（b）证据：[`operator-auth.test.ts`:`requires the separate ops audience and live capability lookup`](../../../server/src/ops/operator-auth.test.ts)（错误 audience / 撤销能力后的旧 token）；[`operator-auth.test.ts`:`forged signed subject, disabled operator and read-only capability are rejected at execution time`](../../../server/src/ops/operator-auth.test.ts)；[`operator-auth.test.ts`:`rejects a JWT that the IdP reports as revoked`](../../../server/src/ops/operator-auth.test.ts)
+- [x] 读权限不自动包含发布权限；异步执行前重新核验调用者资格。——（c）证据：[`service.test.ts`:`read capability does not imply submit or publish capability`](../../../server/src/content/service.test.ts)；[`operator-intent-reauthorization.integration.test.ts`:`operator intent 异步执行前重新核验运营资格：撤销能力后不落变更并 terminal_failed`](../../../server/src/quota/operator-intent-reauthorization.integration.test.ts)；修复点见 [`lifecycle-store.ts`](../../../server/src/quota/lifecycle-store.ts)
 
 ## Handoff
 

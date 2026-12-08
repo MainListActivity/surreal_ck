@@ -20,6 +20,7 @@ type Session = Pick<Surreal, "query">;
 export type SuspendedRunDecision = {
   /** workflow_run.status 列原值（Mastra snapshot.status）。 */
   status: string;
+  resumeFence?: string;
   /** 处于 suspended 且带可还原 suspendPayload 时给出的事件；否则 undefined。 */
   suspended?: WorkflowSuspendedEvent;
 };
@@ -112,8 +113,9 @@ export function extractSuspendedPayload(state: unknown): unknown {
  * 返回 undefined：该 run 对调用者不可见或不存在（不泄露他人 run 的存在）。
  */
 export async function loadSuspendedRunDecision(session: Session, runId: string): Promise<SuspendedRunDecision | undefined> {
-  const rows = firstStatementRows<{ status?: unknown; state?: unknown }>(await session.query(
-    `SELECT status, state FROM workflow_run WHERE run_id = $runId AND workflow_name = "routerWorkflow"
+  const rows = firstStatementRows<{ status?: unknown; state?: unknown; active_resume_fence?: unknown }>(await session.query(
+    `SELECT status, state, IF resume_until > time::now() { resume_fence } ELSE { NONE } AS active_resume_fence
+      FROM workflow_run WHERE run_id = $runId AND workflow_name = "routerWorkflow"
       AND owner_user = fn::current_user() AND (SELECT VALUE disabled_at FROM ONLY fn::current_user()) = NONE
       LIMIT 1`,
     { runId },
@@ -121,11 +123,12 @@ export async function loadSuspendedRunDecision(session: Session, runId: string):
   const row = rows[0];
   if (!row) return undefined;
   const status = typeof row.status === "string" ? row.status : "";
-  if (status !== "suspended") return { status };
+  const resumeFence = typeof row.active_resume_fence === "string" ? row.active_resume_fence : undefined;
+  if (status !== "suspended") return { status, resumeFence };
   // 恢复出来的卡必须带与原 stream 事件同一个 suspendKey：否则前端会去重成新卡、
   // 提交决策时也无法命中服务端那一条栅栏行。键从同一份持久态推导（payload 优先）。
   const suspendKey = suspendPathKeyFromState({ state: row.state });
   const event = suspendedEventFromPayload(runId, extractSuspendedPayload(row.state), suspendKey);
   const parsed = event ? WorkflowSuspendedEventSchema.safeParse(event) : undefined;
-  return parsed?.success ? { status, suspended: parsed.data } : { status };
+  return parsed?.success ? { status, resumeFence, suspended: parsed.data } : { status, resumeFence };
 }

@@ -4,6 +4,18 @@ import { setupTestAccounts, testAccountsMarkup } from "./test-accounts.js";
 import { invitationsMarkup, setupInvitations } from "./invitations.js";
 import { entitlementCopy } from "./entitlement-copy.js";
 import { capacityLabel, planLabel, productEntitlementLabels, timelineDetail, timelineTime, usageNumbers, workspaceRecordId } from "./quota-view.js";
+import {
+  availableQuotaOpsActions,
+  buildQuotaIntentDraft,
+  buildQuotaIntentInput,
+  intentTerminal,
+  newQuotaRequestId,
+  overrideRuleOptions,
+  quotaActionDefinition,
+  quotaActionRequiresOverride,
+  quotaActionRequiresPlan,
+  quotaBillingAccountInput,
+} from "./quota-actions.js";
 import { escapeHtml } from "./html.ts";
 import { legalBillingMarkup, setupLegalBilling } from "./legal-billing.ts";
 
@@ -59,10 +71,16 @@ function renderShell() {
           <div class="panel-heading"><h2>工作区目录</h2><button id="refresh" class="ghost">刷新</button></div>
           <form id="search-form" class="search-form">
             <input id="search-input" type="search" placeholder="搜索工作区、账单账户或运营主体" autocomplete="off" />
+            <select id="workspace-status-filter" aria-label="工作区状态">
+              <option value="active">未归档</option>
+              <option value="archived">已归档</option>
+              <option value="all">全部状态</option>
+            </select>
             <button type="submit">搜索</button>
           </form>
           <div id="search-status" class="status muted">登录后加载工作区。</div>
           <div id="results" class="results"></div>
+          <button id="workspace-search-more" class="ghost more-button" hidden>加载更多工作区</button>
         </section>
         <section class="panel detail-panel">
           <div class="panel-heading"><h2>工作区详情</h2><span id="detail-badge" class="badge">未选择</span></div>
@@ -171,6 +189,8 @@ ${legalBillingMarkup()}
   });
   document.querySelector("#exception-refresh")?.addEventListener("click", () => void loadExceptions());
   document.querySelector("#refresh").addEventListener("click", () => void search(document.querySelector("#search-input").value));
+  document.querySelector("#workspace-status-filter")?.addEventListener("change", () => void search(document.querySelector("#search-input").value));
+  document.querySelector("#workspace-search-more")?.addEventListener("click", () => void search(workspaceSearchState.query, { append: true }));
   document.querySelectorAll(".section-tab").forEach((button) => {
     button.addEventListener("click", () => {
       activeView = ["content", "activation", "followup", "proposal", "autonomy", "legalbilling", "testaccounts", "invitations"].includes(button.dataset.view) ? button.dataset.view : "quota";
@@ -618,6 +638,13 @@ async function api(path, options = {}) {
   return response.json();
 }
 
+const workspaceSearchState = {
+  query: "",
+  status: "active",
+  nextCursor: null,
+  results: [],
+};
+
 function renderResults(results) {
   const container = document.querySelector("#results");
   if (!results.length) {
@@ -645,18 +672,42 @@ function renderResults(results) {
   });
 }
 
-async function search(query = "") {
+async function search(query = "", { append = false } = {}) {
   const status = document.querySelector("#search-status");
+  const more = document.querySelector("#workspace-search-more");
+  const statusFilter = document.querySelector("#workspace-status-filter")?.value || "active";
   status.textContent = "正在查询……";
   status.className = "status muted";
+  if (more) more.disabled = true;
   try {
-    const result = await api(`/ops/quota/search?q=${encodeURIComponent(query.trim())}&limit=100`);
-    renderResults(result.results || []);
-    status.textContent = `共 ${result.results?.length || 0} 个结果`;
+    const params = new URLSearchParams({ q: query.trim(), limit: "25", workspaceStatus: statusFilter });
+    if (append && workspaceSearchState.nextCursor) params.set("workspaceCursor", workspaceSearchState.nextCursor);
+    const result = await api(`/ops/quota/search?${params.toString()}`);
+    const incoming = result.results || [];
+    workspaceSearchState.query = query;
+    workspaceSearchState.status = statusFilter;
+    workspaceSearchState.results = append ? [...workspaceSearchState.results, ...incoming] : incoming;
+    workspaceSearchState.nextCursor = result.workspace_next_cursor || null;
+    renderResults(workspaceSearchState.results);
+    status.textContent = workspaceSearchState.nextCursor
+      ? `已加载 ${workspaceSearchState.results.length} 个结果，还有更多工作区`
+      : `共 ${workspaceSearchState.results.length} 个结果`;
+    if (more) {
+      more.hidden = !workspaceSearchState.nextCursor;
+      more.disabled = false;
+    }
   } catch (error) {
     status.textContent = error instanceof Error ? error.message : "查询失败";
     status.className = "status error";
-    renderResults([]);
+    if (!append) {
+      workspaceSearchState.results = [];
+      workspaceSearchState.nextCursor = null;
+      renderResults([]);
+    }
+    if (more) {
+      more.hidden = !workspaceSearchState.nextCursor;
+      more.disabled = false;
+    }
   }
 }
 
@@ -866,7 +917,206 @@ async function loadExceptions() {
   }
 }
 
-function renderDetail(view, timeline, product) {
+let quotaActionSubmission = null;
+
+function localDateTimeInputValue(date = new Date()) {
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function quotaCountText(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (value === "unlimited") return "不限";
+  return String(value);
+}
+
+function renderQuotaActionButtons(view) {
+  const actions = availableQuotaOpsActions(view.operator?.capabilities || []);
+  if (!actions.length) {
+    return `<div class="empty-state compact">当前运营 capability 没有可执行配额动作；读取与审计结果不受影响。</div>`;
+  }
+  return actions.map((action) => `<button type="button" class="quota-action-choice" data-action-kind="${escapeHtml(action.kind)}">
+    <strong>${escapeHtml(action.label)}</strong><span class="muted">${escapeHtml(action.description)}</span><code>${escapeHtml(action.capability)}</code>
+  </button>`).join("");
+}
+
+function renderQuotaActionForm(view, context, kind) {
+  const action = quotaActionDefinition(kind);
+  const container = document.querySelector("#quota-action-form");
+  if (!action || !container) return;
+  const plans = context?.plans || [];
+  const overrideOptions = overrideRuleOptions(view.resources || []);
+  const planFields = quotaActionRequiresPlan(kind) ? `
+    <label>分配类型
+      <select name="assignmentSource">
+        <option value="manual">手工赠送</option>
+        <option value="contract">合同计划</option>
+      </select>
+    </label>
+    <label>目标计划 revision
+      <select name="planRevision" required>
+        ${plans.map((plan) => `<option value="${escapeHtml(plan.id)}">${escapeHtml(plan.plan_name)} · r${escapeHtml(String(plan.revision))}</option>`).join("")}
+      </select>
+    </label>
+    <label>Billing account record
+      <input name="billingAccountRecord" value="${escapeHtml(view.operator?.billing_account_record || "")}" placeholder="billing_account:…" required />
+    </label>` : "";
+  const overrideFields = quotaActionRequiresOverride(kind) ? `
+    <label>目标 rule key
+      <select name="overrideRuleKey" required>
+        ${overrideOptions.map((rule) => `<option value="${escapeHtml(rule.key)}">${escapeHtml(rule.label)}</option>`).join("")}
+      </select>
+    </label>
+    <label class="inline-check"><input name="overrideUnlimited" type="checkbox" /> <span>目标设为不限</span></label>
+    <label>目标上限<input name="overrideLimit" type="number" min="0" step="1" /></label>
+    <label>到期时间（可选）<input name="overrideExpiresAt" type="datetime-local" /></label>` : "";
+  const subscriptionFields = kind === "subscription_end" ? `
+    <label>结束状态
+      <select name="subscriptionEndStatus">
+        <option value="canceled">canceled（取消）</option>
+        <option value="paused">paused（暂停）</option>
+        <option value="expired">expired（到期）</option>
+      </select>
+    </label>
+    ${view.operator?.current_subscription ? "" : `<p class="form-warning">当前工作区没有可结束的 subscription。</p>`}` : "";
+  container.innerHTML = `<form id="quota-action-editor" class="quota-action-editor">
+    <div class="quota-action-form-head"><div><strong>${escapeHtml(action.label)}</strong><p class="muted">${escapeHtml(action.description)}</p></div><button type="button" class="ghost" id="quota-action-close">关闭</button></div>
+    ${planFields}${overrideFields}${subscriptionFields}
+    <label>生效时间<input name="effectiveAt" type="datetime-local" value="${localDateTimeInputValue()}" required /></label>
+    <label>客户可见原因<textarea name="customerReason" maxlength="500" required placeholder="向客户解释为什么有此变更"></textarea></label>
+    <label>内部原因<textarea name="operatorReason" maxlength="2000" required placeholder="工单、合同或排障依据"></textarea></label>
+    <label>幂等 request id<input name="requestId" value="${escapeHtml(newQuotaRequestId())}" maxlength="128" required /></label>
+    <button type="submit" class="primary">Fresh preflight 与影响预览</button>
+    <p id="quota-action-error" class="status error" role="alert"></p>
+    <div id="quota-action-impact"></div>
+  </form>`;
+  document.querySelector("#quota-action-close")?.addEventListener("click", () => {
+    quotaActionSubmission = null;
+    container.innerHTML = "";
+  });
+  document.querySelector("#quota-action-editor")?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    void preflightQuotaAction(view, action, new FormData(event.currentTarget));
+  });
+}
+
+function collectQuotaActionDraft(view, action, fields) {
+  const billingAccountRecord = quotaBillingAccountInput(
+    fields.get("billingAccountRecord"),
+    view.operator?.billing_account_record,
+  );
+  const input = buildQuotaIntentInput({
+    kind: action.kind,
+    workspaceRecord: view.operator?.workspace_record,
+    billingAccountRecord,
+    planRevision: String(fields.get("planRevision") || ""),
+    assignmentSource: String(fields.get("assignmentSource") || "manual"),
+    subscriptionRecord: view.operator?.current_subscription,
+    subscriptionEndStatus: String(fields.get("subscriptionEndStatus") || "canceled"),
+    overrideRuleKey: String(fields.get("overrideRuleKey") || ""),
+    overrideLimit: String(fields.get("overrideLimit") || ""),
+    overrideUnlimited: fields.get("overrideUnlimited") === "on",
+    overrideExpiresAt: String(fields.get("overrideExpiresAt") || ""),
+  });
+  return buildQuotaIntentDraft({
+    view,
+    action,
+    input,
+    billingAccountRecord,
+    requestId: String(fields.get("requestId") || ""),
+    customerReason: String(fields.get("customerReason") || ""),
+    operatorReason: String(fields.get("operatorReason") || ""),
+    effectiveAt: String(fields.get("effectiveAt") || ""),
+  });
+}
+
+function quotaActionError(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function renderQuotaPreflight(preflight, action) {
+  const changed = (preflight.resources || []).filter((item) => item.current_limit !== item.target_limit);
+  const rows = changed.map((item) => `<div class="quota-diff-row"><span>${escapeHtml(item.label || item.key)}</span><code>${escapeHtml(quotaCountText(item.current_limit))} → ${escapeHtml(quotaCountText(item.target_limit))}</code><small>used ${escapeHtml(quotaCountText(item.used))} · over ${escapeHtml(quotaCountText(item.projected_over_by))}</small></div>`).join("");
+  return `<div class="quota-preflight">
+    <div class="metric-grid">
+      <div><span class="muted">工作区</span><strong>${escapeHtml(preflight.workspace?.name || "")}</strong></div>
+      <div><span class="muted">生效时间</span><strong>${escapeHtml((preflight.effective_at || "").slice(0, 19).replace("T", " "))}</strong></div>
+      <div><span class="muted">Fresh INFO</span><strong>${escapeHtml((preflight.observed_at || "").slice(0, 19).replace("T", " "))}</strong></div>
+      <div><span class="muted">预计超额项</span><strong class="${preflight.overage_count > 0 ? "status-error" : ""}">${escapeHtml(String(preflight.overage_count ?? 0))}</strong></div>
+    </div>
+    <div class="quota-diff-list">${rows || `<p class="muted">此动作不直接改变额度数值，将影响 ${escapeHtml((preflight.affected_capabilities || []).join("、") || "—")}。</p>`}</div>
+    ${action.impact === "high" ? `<label class="inline-check risk-confirm"><input id="quota-risk-confirm" type="checkbox" /> <span>我确认已核对 current/target、fresh usage、预计 overage 和 effective_at；该动作不会删除客户数据。</span></label>` : ""}
+    <div class="quota-submit-row"><button type="button" id="quota-action-submit" class="primary" ${action.impact === "high" ? "disabled" : ""}>确认提交审计意图</button><span class="muted">HTTP 202 只表示 intent 已持久化，完成以 operation/native INFO readback 为准。</span></div>
+    <div id="quota-intent-status"></div>
+  </div>`;
+}
+
+async function preflightQuotaAction(view, action, fields) {
+  const error = document.querySelector("#quota-action-error");
+  const impact = document.querySelector("#quota-action-impact");
+  if (!error || !impact) return;
+  error.textContent = "";
+  impact.innerHTML = `<div class="loading">正在执行 fresh preflight……</div>`;
+  try {
+    const draft = collectQuotaActionDraft(view, action, fields);
+    const preflight = await api("/ops/quota/preflight", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...draft, view: "full" }),
+    });
+    quotaActionSubmission = { view, action, draft, preflight };
+    impact.innerHTML = renderQuotaPreflight(preflight, action);
+    document.querySelector("#quota-risk-confirm")?.addEventListener("change", (event) => {
+      const submit = document.querySelector("#quota-action-submit");
+      if (submit) submit.disabled = !event.currentTarget.checked;
+    });
+    document.querySelector("#quota-action-submit")?.addEventListener("click", () => void submitQuotaAction());
+  } catch (cause) {
+    quotaActionSubmission = null;
+    impact.innerHTML = "";
+    error.textContent = quotaActionError(cause);
+  }
+}
+
+function renderQuotaIntentStatus(status) {
+  const container = document.querySelector("#quota-intent-status");
+  if (!container || !status) return;
+  container.innerHTML = `<div class="intent-status"><strong>${escapeHtml(status.state)}</strong><span>attempt ${escapeHtml(String(status.attempt_count ?? "—"))} · ${escapeHtml(status.last_error_code || "no error")}</span><code>${escapeHtml(status.id)}</code></div>`;
+}
+
+async function submitQuotaAction() {
+  const submission = quotaActionSubmission;
+  if (!submission) return;
+  if (submission.action.impact === "high" && !document.querySelector("#quota-risk-confirm")?.checked) return;
+  const error = document.querySelector("#quota-action-error");
+  const button = document.querySelector("#quota-action-submit");
+  if (error) error.textContent = "";
+  if (button) button.disabled = true;
+  try {
+    const accepted = await api("/ops/quota/intents", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(submission.draft),
+    });
+    await followQuotaIntent(accepted.id, submission.view.workspace.slug);
+  } catch (cause) {
+    if (error) error.textContent = quotaActionError(cause);
+    if (button) button.disabled = false;
+  }
+}
+
+async function followQuotaIntent(id, slug) {
+  let status = null;
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    status = await api(`/ops/quota/intents/${encodeURIComponent(id)}`);
+    renderQuotaIntentStatus(status);
+    if (intentTerminal(status.state)) break;
+    await new Promise((resolve) => window.setTimeout(resolve, 1000));
+  }
+  if (slug) await loadWorkspace(slug);
+}
+
+function renderDetail(view, timeline, product, quotaContext) {
   const copy = entitlementCopy(document.cookie);
   document.querySelector("#detail-badge").textContent = view.workspace.slug;
   const resources = (view.resources || []).map((resource) => {
@@ -880,8 +1130,12 @@ function renderDetail(view, timeline, product) {
     <div class="detail-head"><div><p class="eyebrow">${escapeHtml(view.workspace.slug)}</p><h3>${escapeHtml(view.workspace.name)}</h3></div><span class="badge">${escapeHtml(view.view)}</span></div>
     <div class="metric-grid"><div><span class="muted">当前计划</span><strong>${valueOrDash(planLabel(view.applied))}</strong></div><div><span class="muted">配额状态</span><strong>${escapeHtml(capacityLabel(view.statuses?.capacity))}</strong></div><div><span class="muted">工作区 ID</span><strong class="mono">${valueOrDash(workspaceRecordId(view))}</strong></div></div>
     <h4>资源使用</h4><div class="resource-list">${resources || `<div class="empty-state">暂无资源观测。</div>`}</div>
+    <h4>配额运营动作</h4><div id="quota-action-list" class="quota-action-list">${renderQuotaActionButtons(view)}</div><div id="quota-action-form"></div>
     <div lang="${copy.lang}"><h4>${copy.title}</h4>${renderProductEntitlement(product, copy)}</div>
     <h4>最近操作</h4><ul class="timeline">${events || `<li class="muted">暂无时间线。</li>`}</ul>`;
+  document.querySelectorAll("#quota-action-list .quota-action-choice").forEach((button) => {
+    button.addEventListener("click", () => renderQuotaActionForm(view, quotaContext, button.dataset.actionKind));
+  });
   document.querySelector("#product-assign")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
@@ -937,12 +1191,13 @@ async function loadWorkspace(slug) {
   const detail = document.querySelector("#detail");
   detail.innerHTML = `<div class="loading">正在加载 ${escapeHtml(slug)}……</div>`;
   try {
-    const [view, timeline, product] = await Promise.all([
+    const [view, timeline, product, quotaContext] = await Promise.all([
       api(`/ops/quota/workspaces/${encodeURIComponent(slug)}`),
       api(`/ops/quota/workspaces/${encodeURIComponent(slug)}/timeline?limit=20`),
       api(`/ops/product-entitlements/workspaces/${encodeURIComponent(slug)}`),
+      api("/ops/quota/context"),
     ]);
-    renderDetail(view, timeline, product);
+    renderDetail(view, timeline, product, quotaContext);
   } catch (error) {
     detail.innerHTML = `<div class="empty-state error">${escapeHtml(error instanceof Error ? error.message : "加载失败")}</div>`;
   }

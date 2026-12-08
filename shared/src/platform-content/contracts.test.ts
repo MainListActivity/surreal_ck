@@ -9,7 +9,7 @@ import {
   SubmitBatchResponseSchema,
   WithdrawContentPayloadSchema,
 } from ".";
-import { createSyntheticJudgmentBatch } from "./fixtures";
+import { createSyntheticJudgmentBatch, OFFICIAL_SAMPLE_METADATA } from "./fixtures";
 import { validatePlatformContentBatch, validateCitationLocator, utf8ByteLength } from "./validation";
 
 describe("platform content contract v1", () => {
@@ -33,6 +33,58 @@ describe("platform content contract v1", () => {
     const forged = { ...batch, actor: { subject: "attacker" } };
     const forgedResult = await validatePlatformContentBatch(forged);
     expect(forgedResult).toMatchObject({ ok: false, code: "forged_actor" });
+  });
+
+
+  test("rejects wrong field types and separates business-unknown fields from missing schema fields", async () => {
+    const batch = await createSyntheticJudgmentBatch();
+    const wrongType = structuredClone(batch) as Record<string, unknown>;
+    ((wrongType.items as Array<Record<string, unknown>>)[0]!.payload as Record<string, unknown>).document = {
+      ...((wrongType.items as Array<Record<string, unknown>>)[0]!.payload as { document: unknown }).document,
+      title: 42,
+    };
+    expect((await validatePlatformContentBatch(wrongType)).code).toBe("invalid_request");
+
+    if (batch.items[0]!.operation !== "upsert" || batch.items[0]!.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    const unexplained = structuredClone(batch);
+    if (unexplained.items[0]!.operation !== "upsert" || unexplained.items[0]!.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    unexplained.items[0]!.payload.judgment.documentType = null;
+    const missing = await validatePlatformContentBatch(unexplained);
+    expect(missing).toMatchObject({ ok: false, code: "required_field_missing" });
+    if (!missing.ok) {
+      expect(missing.issues[0]).toMatchObject({ fieldPath: "judgment.documentType" });
+    }
+
+    const businessUnknown = structuredClone(batch);
+    if (businessUnknown.items[0]!.operation !== "upsert" || businessUnknown.items[0]!.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    businessUnknown.items[0]!.payload.judgment.documentType = null;
+    businessUnknown.items[0]!.payload.document.fieldIssues.push({
+      path: "judgment.documentType",
+      code: "unknown",
+      severity: "warning",
+      message: "来源未标明文书类型",
+    });
+    expect((await validatePlatformContentBatch(businessUnknown)).ok).toBe(true);
+  });
+
+  test("date and timestamp precision are distinct contract types", async () => {
+    const batch = await createSyntheticJudgmentBatch();
+    if (batch.items[0]!.operation !== "upsert") throw new Error("fixture operation changed");
+
+    const dateAsTimestamp = structuredClone(batch);
+    if (dateAsTimestamp.items[0]!.operation !== "upsert") throw new Error("fixture operation changed");
+    dateAsTimestamp.items[0]!.payload.source.fetchedAt = "2026-09-01";
+    expect((await validatePlatformContentBatch(dateAsTimestamp)).ok).toBe(false);
+
+    const timestampAsDate = structuredClone(batch);
+    if (timestampAsDate.items[0]!.operation !== "upsert" || timestampAsDate.items[0]!.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    timestampAsDate.items[0]!.payload.judgment.decidedOn = "2026-09-01T12:00:00Z";
+    expect((await validatePlatformContentBatch(timestampAsDate)).ok).toBe(false);
+
+    const invalidCalendarDate = structuredClone(batch);
+    if (invalidCalendarDate.items[0]!.operation !== "upsert" || invalidCalendarDate.items[0]!.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    invalidCalendarDate.items[0]!.payload.judgment.decidedOn = "2026-02-30";
+    expect((await validatePlatformContentBatch(invalidCalendarDate)).ok).toBe(false);
   });
 
   test("distinguishes body/evidence/request limits", async () => {
@@ -80,6 +132,24 @@ describe("platform content contract v1", () => {
     ).toBeNull();
   });
 
+
+  test("same case number may appear on distinct judicial documents without collapsing entry identity", async () => {
+    const batch = await createSyntheticJudgmentBatch();
+    const first = batch.items[0]!;
+    if (first.operation !== "upsert" || first.payload.kind !== "judicial_document") throw new Error("fixture kind changed");
+    const second = structuredClone(first);
+    second.entryKey = "fixture-judgment-same-number-2";
+    second.payload.source.recordKey = "judgment-same-number-2";
+    second.payload.document.title = "同号不同文书（契约测试）";
+    batch.idempotencyKey = "contract-same-case-number-documents";
+    batch.items = [first, second];
+
+    const result = await validatePlatformContentBatch(batch);
+    expect(result.ok).toBe(true);
+    expect(new Set(batch.items.map((item) => item.entryKey)).size).toBe(2);
+    expect(batch.items.every((item) => item.operation === "upsert" && item.payload.kind === "judicial_document" && item.payload.judgment.caseNumber === first.payload.judgment.caseNumber)).toBe(true);
+  });
+
   test("withdraw and restore carry no document and require a target", () => {
     expect(
       WithdrawContentPayloadSchema.safeParse({
@@ -91,6 +161,17 @@ describe("platform content contract v1", () => {
     expect(
       WithdrawContentPayloadSchema.safeParse({ reason: "missing target", evidenceRefs: [] }).success,
     ).toBe(false);
+  });
+
+
+  test("freezes contract version and labels synthetic versus official sample completeness honestly", async () => {
+    const batch = await createSyntheticJudgmentBatch();
+    expect(batch.contractVersion).toBe("1");
+    const first = batch.items[0]!;
+    if (first.operation !== "upsert") throw new Error("fixture operation changed");
+    expect(first.payload.document.processing.methods).toContain("synthetic-fixture");
+    expect(OFFICIAL_SAMPLE_METADATA.evidenceStatus).toBe("official_html_read_without_local_snapshot");
+    expect(OFFICIAL_SAMPLE_METADATA.bodyIncluded).toBe(false);
   });
 
   test("parses the five tool envelopes with stable pagination fields", () => {
