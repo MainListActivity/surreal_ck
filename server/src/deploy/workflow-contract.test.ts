@@ -429,6 +429,11 @@ describe("deploy-production.yml（自动发布编排）", () => {
     });
   });
 
+  test("自动发布验证接受 config 段明确解释的 degraded，但未知 degraded 仍失败", () => {
+    const verify = (doc.jobs.deploy.steps as Step[]).find((step) => step.name === "Verify production");
+    expect(String(verify?.run ?? "")).toContain('jq -e \'.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false))\'');
+  });
+
   test("所有非本地 uses 均为 owner/repo@<40 位小写 hex>", () => {
     for (const use of usesOf(doc)) {
       if (use.startsWith("./")) continue;
@@ -606,6 +611,11 @@ describe("release-frontend-recovery.yml（前端定向恢复：锁内 barrier、
     for (let i = 1; i < indices.length; i += 1) {
       expect(indices[i]).toBeGreaterThan(indices[i - 1]!);
     }
+  });
+
+  test("生产验证接受 config 段明确解释的 degraded，但未知 degraded 仍失败", () => {
+    const verify = stepNamed("Verify production");
+    expect(String(verify.run ?? "")).toContain('jq -e \'.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false))\'');
   });
 
   test("构建与写入步骤在仓库根目录执行（与 deploy-production 相同布局）；barrier、wait、verify 只从 tooling 检出的 scripts/deploy 执行", () => {
