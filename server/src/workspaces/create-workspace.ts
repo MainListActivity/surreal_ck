@@ -879,14 +879,18 @@ function createSurrealControlPlane(
           };
           IF $activateTrial {
             LET $claim = (SELECT * FROM ONLY $trialClaim);
-            IF $claim = NONE OR $claim.lease != $trialLease OR $claim.lease_until <= time::now() OR $claim.ends_at <= time::now() {
+            IF $claim = NONE OR $claim.state != "provisioning" OR $claim.lease != $trialLease
+              OR $claim.lease_until <= time::now() OR $claim.ends_at <= time::now() {
               THROW "trial-activation-fence-lost";
             };
             LET $authorized = (SELECT id FROM billing_account_member WHERE billing_account = $claim.billing_account
               AND subject = $claim.subject AND status = "active" AND role INSIDE ["owner", "admin"]
-              AND billing_account.status = "active"
-              AND billing_account IN (SELECT VALUE billing_account FROM pro_trial_eligibility WHERE enabled = true) LIMIT 1)[0];
+              AND billing_account.status = "active" LIMIT 1)[0];
             IF $authorized = NONE { THROW "trial-billing-authority-revoked"; };
+            LET $consumed = (UPDATE pro_trial_eligibility SET
+              enabled = false, consumed_at = time::now(), consumed_workspace = $workspace
+              WHERE billing_account = $claim.billing_account AND enabled = true RETURN VALUE id)[0];
+            IF $consumed = NONE { THROW "trial-billing-authority-revoked"; };
           };
           UPDATE $workspace SET
             provisioning_stage = IF provisioning_stage INSIDE $earlierStages THEN $stage ELSE provisioning_stage END,

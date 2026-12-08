@@ -13,7 +13,7 @@ import { createWorkspaceCreator } from "./create-workspace";
 import { runTrialDeliveryStage } from "./pro-trial-delivery-stage";
 import { SurrealTrialJobStore } from "./pro-trial-job-store";
 import { ProTrialJobs } from "./pro-trial-jobs";
-import { SurrealTrialStore } from "./pro-trial-store";
+import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService, type TrialOffer } from "./pro-trial";
 
 const enabled = process.env.RUN_LOCAL_SURREALDB_PRO_TRIAL_TESTS === "1" || Boolean(process.env.SURREAL_BINARY);
@@ -145,8 +145,8 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
   const [revisions] = await db.query<[unknown[]]>("SELECT VALUE active_revision FROM quota_plan WHERE plan_key = 'trial';");
   const conflictOffer = { ...offer, resourceRevision: String(revisions[0]) };
   await db.query(`CREATE billing_account:template_conflict CONTENT { account_key: "template-conflict", name: "Template Conflict", kind: "personal", status: "active" };
-    CREATE billing_account_member CONTENT { billing_account: billing_account:template_conflict, subject: "owner", role: "owner", status: "active" };
-    CREATE pro_trial_eligibility CONTENT { billing_account: billing_account:template_conflict, enabled: true, reason: "synthetic", approved_by: "test" };`);
+    CREATE billing_account_member CONTENT { billing_account: billing_account:template_conflict, subject: "owner", role: "owner", status: "active" };`);
+  await setTrialEligibility(db, { accountKey: "template-conflict", enabled: true, reason: "synthetic", subject: "test" });
   const store = new class extends SurrealTrialStore {
     override async offer() { return conflictOffer; }
   }(async () => db);
@@ -192,6 +192,8 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
   const service = new ProTrialService(store, creator, undefined, 20_000);
   const input = { subject: "owner", email: "fixture@example.invalid", accountKey: "template-conflict", name: "Template Conflict",
     slug: "trial-template-conflict", key: "original", offerRevision: conflictOffer.revision };
+  const readEligibility = () => db.query(`SELECT enabled, consumed_at, consumed_workspace
+    FROM pro_trial_eligibility WHERE billing_account = billing_account:template_conflict;`);
   try {
     await expect(service.start(input)).rejects.toMatchObject({
       status: 409, code: "workspace-provisioning-conflict", details: { retryable: true },
@@ -207,6 +209,7 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
     expect(members).toEqual([]);
     expect(claim).toEqual([{ state: "provisioning" }]);
     expect(namespaceInfo.databases).not.toHaveProperty(database);
+    expect(await readEligibility()).toEqual([[{ enabled: true }]]);
     conflict = false;
     deliveryConflict = true;
     await expect(service.start(input)).rejects.toMatchObject({
@@ -222,9 +225,17 @@ localTest("模板事务持续冲突返回可重试 409，清理后用同一试�
     expect(audit).toMatchObject({ idempotency_key: "preserve-after-compensation", request_digest: "original" });
     expect(events).toHaveLength(2);
     expect(events).toContainEqual(expect.objectContaining({ workspace: audit.workspace, reason: "transaction-conflict" }));
+    expect(await readEligibility()).toEqual([[{ enabled: true }]]);
     deliveryConflict = false;
     await expect(service.start(input)).resolves.toMatchObject({ slug: input.slug, state: "active" });
     expect(attempts).toBe(8);
+    expect((await readEligibility())[0]).toEqual([{
+      enabled: false, consumed_at: expect.any(DateTime), consumed_workspace: expect.anything(),
+    }]);
+    const realStore = new SurrealTrialStore(async () => db);
+    expect(await realStore.claim(input)).toMatchObject({ claim: { state: "active" }, lease: null });
+    await expect(realStore.claim({ ...input, key: "new-request", slug: "other-workspace" }))
+      .rejects.toMatchObject({ status: 409, code: "trial-already-started" });
   } finally {
     await Promise.allSettled(connections.map(connection => connection.close()));
   }
@@ -454,6 +465,17 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
 afterAll(async () => { await db.close(); child?.kill(); if (child) await child.exited; });
 localTest("authoritative billing role: workspace admin/member cannot claim", async () => {
   await expect(store.claim({ subject: "workspace-admin", accountKey: "a", name: "A", slug: "trial-a", offerRevision: offer.revision, key: "forbidden" })).rejects.toMatchObject({ status: 403 });
+});
+localTest("新版首次授予的资格能用旧版运营语句撤销", async () => {
+  await db.query(`CREATE billing_account:legacy_revoke CONTENT {
+    account_key: "legacy-revoke", name: "Rollback fixture", kind: "personal", status: "active"
+  };`);
+  await setTrialEligibility(db, { accountKey: "legacy-revoke", enabled: true, reason: "fixture", subject: "operator" });
+  await db.query(`UPSERT type::record("pro_trial_eligibility", [billing_account:legacy_revoke]) CONTENT {
+    billing_account: billing_account:legacy_revoke, enabled: false, reason: "旧版撤权", approved_by: "operator"
+  };`);
+  expect(await db.query(`SELECT enabled, reason FROM pro_trial_eligibility
+    WHERE billing_account = billing_account:legacy_revoke;`)).toEqual([[{ enabled: false, reason: "旧版撤权" }]]);
 });
 localTest("parallel same request produces one claim/workspace identity; changed key cannot obtain another", async () => {
   const input = { subject: "owner", accountKey: "a", name: "A", slug: "trial-a", offerRevision: offer.revision, key: "parallel" };
