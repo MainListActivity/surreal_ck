@@ -6,6 +6,7 @@ import type {
   AiProgressEvent,
   AiToolCallRecord,
   ChatStreamEvent,
+  ChatStreamFrame,
   DashboardDraftIntent,
   ResumeDecision,
   RecordWriteProposal,
@@ -41,9 +42,9 @@ export type AiDrawerChatClient = {
     /** 提交级幂等键：重试复用同一键，服务端预留不重复扣款（LCA05）。 */
     idempotencyKey?: string;
   }): Promise<ChatRunStart>;
-  recoverChat?(runId: string): Promise<ChatRunStart>;
+  recoverChat?(runId: string, signal?: AbortSignal): Promise<ChatRunStart>;
   /** `suspendKey` 为本次暂停的键；缺席时服务端按持久态推导当前挂起的那次。 */
-  resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string): Promise<ChatRunStart>;
+  resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal): Promise<ChatRunStart>;
   /**
    * PG-1 受栅栏写端点：确认写与「消费该 suspend」在服务端同一事务内原子完成。
    * 缺席 = 服务端未开启栅栏，调用方必须回落到旧的浏览器直写路径。
@@ -59,7 +60,9 @@ export type AiDrawerChatClient = {
 export type AiDrawerStreamInput = {
   url: string;
   streamToken: string;
-  onEvent: (event: ChatStreamEvent) => void;
+  afterSequence: number;
+  afterSegment?: string;
+  onEvent: (event: ChatStreamFrame) => void;
   onClose?: (code: number) => void;
   onIdleTimeout?: () => void;
 };
@@ -97,6 +100,8 @@ export type PendingAiIntent = {
   }>;
   /** 仅 kind === "await-write-confirm" 且 intent 是行分析提案时携带，驱动提案卡渲染。 */
   proposal?: RowPatchProposal | RecordWriteProposal;
+  /** 服务端已确认写入已提交，等待继续回复。 */
+  writeCommitted?: true;
   /** 仅 kind === "await-write-confirm" 且 intent 是仪表盘草稿时携带，驱动草稿卡渲染（D3-05）。 */
   dashboardDraft?: DashboardDraftIntent;
   /** 仅 kind === "manual-research" 携带：人工检索 panel 的会话上下文（RR-012）。 */
@@ -119,6 +124,7 @@ export type AiDrawerState = {
   workspaceSlug: string | null;
   /** 最近一次可安全重发的读取请求所对应的用户消息。 */
   retryableMessageId: string | null;
+  streamStatus: "reconnecting" | "retryable" | null;
 };
 
 export type AiDrawerSessionOptions = {
@@ -128,6 +134,7 @@ export type AiDrawerSessionOptions = {
   pendingStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">;
   createId?: () => string;
   now?: () => string;
+  scheduleTimeout?: (callback: () => void, delayMs: number) => () => void;
   onChange?: (state: AiDrawerState) => void;
 };
 
@@ -153,20 +160,25 @@ export type AiDrawerSession = {
   finishResearch(messageId: string, resourceIds: string[], suspendKey?: string): Promise<void>;
   /** 在原用户消息下重发同一读取请求，不复制用户消息。 */
   retryMessage(messageId: string): Promise<void>;
+  retryStream(): Promise<void>;
   syncWorkspace(workspaceSlug: string | null | undefined): void;
   dispose(): void;
 };
 
 const ROUTING_HINT = { kind: "routing" } as const;
 const STREAM_TIMEOUT_MESSAGE = aiZh.runtimeMessage.timeout;
+const STREAM_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
+const STREAM_RECOVERY_TIMEOUT_MS = 10_000;
 const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
 
 type RetryableRequest = {
   message: string;
   contextSnapshot: AiDrawerContextSnapshot;
+  workspaceSlug: string | null;
   composerMode?: AiComposerMode;
   assistantMessageId: string;
   runId?: string;
+  continuation?: StreamContinuation;
   /** 提交级幂等键：发送与重试共用，服务端据此复用同一预留。 */
   idempotencyKey: string;
 };
@@ -174,13 +186,34 @@ type RetryableRequest = {
 type PendingRunCompletion = {
   runId: string;
   pendingIntent: PendingAiIntent;
+  waitForReply: boolean;
   resolve: () => void;
   reject: (error: Error) => void;
+};
+
+type StreamContinuation = ActiveAiRun & {
+  allowRequestRetry: boolean;
+  lastSequence: number;
+  segmentId?: string;
+  displayedChunks: number;
+  resumedIntent?: PendingAiIntent;
 };
 
 function errorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
   return typeof error.code === "string" ? error.code : undefined;
+}
+
+function httpStatus(error: unknown): number | undefined {
+  return typeof error === "object" && error !== null && "status" in error && typeof error.status === "number"
+    ? error.status
+    : undefined;
+}
+
+function needsResumeRecovery(error: unknown): boolean {
+  const status = httpStatus(error);
+  return status === undefined || status >= 500 || status === 408 || status === 429
+    || errorCode(error) === "chat-write-fence-consumed";
 }
 
 function aiErrorMessage(error: unknown): string {
@@ -231,9 +264,16 @@ function aiErrorMessage(error: unknown): string {
 export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawerSession {
   const createId = options.createId ?? (() => crypto.randomUUID());
   const now = options.now ?? (() => new Date().toISOString());
+  const scheduleTimeout = options.scheduleTimeout ?? ((callback, delayMs) => {
+    const timer = setTimeout(callback, delayMs);
+    return () => clearTimeout(timer);
+  });
   let activeStream: AiDrawerStreamHandle | null = null;
+  let retryableStream: StreamContinuation | null = null;
   let pendingRunCompletion: PendingRunCompletion | null = null;
   const retryableRequests = new Map<string, RetryableRequest>();
+  let workspaceGeneration = 0;
+  let disposed = false;
 
   const state: AiDrawerState = {
     messages: [],
@@ -245,6 +285,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     activeRun: null,
     workspaceSlug: null,
     retryableMessageId: null,
+    streamStatus: null,
   };
 
   function cloneState(): AiDrawerState {
@@ -287,7 +328,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     } catch { /* Storage may be disabled. */ }
   }
 
-  function abandonRun(runId: string): void {
+  function dismissRun(runId: string): void {
     state.pendingIntents = state.pendingIntents.map((intent) =>
       intent.runId === runId && !intent.dismissed ? { ...intent, dismissed: true } : intent,
     );
@@ -295,7 +336,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   }
 
   function canSendMessage(): boolean {
-    return !state.sending && activeStream === null;
+    return !disposed && !state.sending && activeStream === null;
+  }
+
+  function isCurrentWorkspace(generation: number): boolean {
+    return !disposed && generation === workspaceGeneration;
   }
 
   function userMessageIdForAssistant(assistantMessageId: string): string | null {
@@ -348,48 +393,186 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   function closeActiveStream(): void {
     const stream = activeStream;
     activeStream = null;
+    state.streamStatus = null;
     stream?.close();
   }
 
+  function rememberRun(runId: string, messageId: string, allowRequestRetry = false): StreamContinuation {
+    const continuation = { runId, messageId, allowRequestRetry, lastSequence: 0, displayedChunks: 0 };
+    const requestId = userMessageIdForAssistant(messageId);
+    const request = requestId ? retryableRequests.get(requestId) : undefined;
+    if (request) request.continuation = continuation;
+    return continuation;
+  }
+
   function connectRun(run: ChatRunStart, messageId: string, allowRequestRetry = false): void {
+    connectContinuation(rememberRun(run.runId, messageId, allowRequestRetry), run);
+  }
+
+  function connectContinuation(continuation: StreamContinuation, initial?: ChatRunStart): Promise<void> | void {
     closeActiveStream();
-    state.activeRun = { runId: run.runId, messageId };
+    retryableStream = null;
+    const { runId, messageId, allowRequestRetry } = continuation;
+    state.activeRun = { runId, messageId };
     if (state.workspaceSlug) {
-      try { options.pendingStorage?.setItem(`sck.ai.pending:${state.workspaceSlug}`, run.runId); } catch { /* Storage may be disabled. */ }
+      try { options.pendingStorage?.setItem(`sck.ai.pending:${state.workspaceSlug}`, runId); } catch { /* Storage may be disabled. */ }
     }
-    if (run.result) { handleStreamEvent(run.result, messageId, allowRequestRetry); return; }
-    if (run.suspended) {
-      // 持久态还原的 suspended 决策：按 suspend 事件同一语义落成 pendingIntent，
-      // 确认/选择后仍走 resume 契约（不自动写入），随后重连 stream 收口。
-      handleStreamEvent({ kind: "suspend", runId: run.runId, payload: run.suspended }, messageId, allowRequestRetry);
+
+    const recoverChat = options.chatClient.recoverChat;
+    let socket: { handle?: AiDrawerStreamHandle } | undefined;
+    let cancelRetry: (() => void) | undefined;
+    let cancelRecoveryTimeout: (() => void) | undefined;
+    let recovery: AbortController | undefined;
+    let attempts = 0;
+    const stream: AiDrawerStreamHandle = {
+      close() {
+        closeSocket();
+        cancelRetry?.();
+        cancelRecoveryTimeout?.();
+        recovery?.abort();
+      },
+    };
+    activeStream = stream;
+
+    function closeSocket(): void {
+      const handle = socket?.handle;
+      socket = undefined;
+      handle?.close();
+    }
+
+    function stopWithError(message: string, canRetry: boolean, code?: string): void {
+      state.sending = false;
+      state.progressHint = null;
+      state.sendError = message;
+      state.retryableMessageId = !recoverChat && allowRequestRetry ? userMessageIdForAssistant(messageId) : null;
+      settleRunCompletion(runId, Object.assign(new Error(message), { code }));
+      clearRun(runId);
+      closeActiveStream();
+      if (canRetry) {
+        retryableStream = continuation;
+        state.streamStatus = "retryable";
+      }
+      emitChange();
+    }
+
+    function scheduleReconnect(fallbackMessage = aiZh.runtimeMessage.interrupted): void {
+      closeSocket();
+      if (!recoverChat) {
+        stopWithError(fallbackMessage, false);
+        return;
+      }
+      const delay = STREAM_RETRY_DELAYS_MS[attempts];
+      if (delay === undefined) {
+        stopWithError(aiZh.runtimeMessage.streamRetryExhausted, true);
+        return;
+      }
+      attempts += 1;
+      state.streamStatus = "reconnecting";
+      cancelRetry = scheduleTimeout(() => void recover(), delay);
+      emitChange();
+    }
+
+    async function recover(): Promise<void> {
+      if (activeStream !== stream || !recoverChat) return;
+      const controller = new AbortController();
+      recovery = controller;
+      const cancelTimeout = scheduleTimeout(() => controller.abort(), STREAM_RECOVERY_TIMEOUT_MS);
+      cancelRecoveryTimeout = cancelTimeout;
+      try {
+        const run = await recoverChat(runId, controller.signal);
+        if (activeStream === stream) attach(run);
+      } catch (error) {
+        if (activeStream !== stream) return;
+        const status = httpStatus(error);
+        if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+          recordAuthorizationChange(messageId, error);
+          stopWithError(aiErrorMessage(error), status === 401 || status === 403, errorCode(error));
+        } else {
+          scheduleReconnect();
+        }
+      } finally {
+        cancelTimeout();
+        recovery = undefined;
+        cancelRecoveryTimeout = undefined;
+      }
+    }
+
+    function attach(run: ChatRunStart): void {
+      if (run.runId !== runId) throw new Error("Unexpected chat run");
+      if (run.result) {
+        handleStreamEvent(run.result, messageId, allowRequestRetry);
+        return;
+      }
+      const resumedIntent = continuation.resumedIntent;
+      if (run.suspended) {
+        const recoveredKey = run.suspended.suspendKey ?? `${runId}|${run.suspended.kind}`;
+        if (resumedIntent && intentKey(resumedIntent) !== recoveredKey) markIntentDismissed(resumedIntent);
+        handleStreamEvent({ kind: "suspend", runId, payload: run.suspended }, messageId, allowRequestRetry);
+        return;
+      }
+      if (resumedIntent) {
+        if (pendingRunCompletion?.runId !== runId) markIntentDismissed(resumedIntent);
+        else if (!pendingRunCompletion.waitForReply) settleRunCompletion(runId);
+        emitChange();
+      }
+      // 滚动发布期间，旧服务端仍会从头回放当前执行段。按已显示的增量条数跳过前缀。
+      let legacyReplay = continuation.displayedChunks;
+      const connection: NonNullable<typeof socket> = {};
+      socket = connection;
+      const isCurrentSocket = () => activeStream === stream && socket === connection;
+      try {
+        const handle = options.connectStream({
+          url: run.streamUrl,
+          streamToken: run.streamToken,
+          afterSequence: continuation.lastSequence,
+          afterSegment: continuation.segmentId,
+          onEvent(event) {
+            if (!isCurrentSocket() || event.runId !== runId) return;
+            if (typeof event.sequence === "number") {
+              if (event.segmentId !== continuation.segmentId) {
+                continuation.segmentId = event.segmentId;
+                continuation.lastSequence = 0;
+                continuation.displayedChunks = 0;
+                legacyReplay = 0;
+              }
+              const terminal = event.kind === "done" || event.kind === "error";
+              if (!terminal && event.sequence <= continuation.lastSequence) return;
+              continuation.lastSequence = Math.max(event.sequence, continuation.lastSequence);
+            } else if (event.kind === "chunk" && legacyReplay > 0) {
+              legacyReplay -= 1;
+              return;
+            }
+            if (event.kind === "chunk") continuation.displayedChunks += 1;
+            const wasReconnecting = state.streamStatus === "reconnecting";
+            state.streamStatus = null;
+            handleStreamEvent(event, messageId, allowRequestRetry);
+            if (wasReconnecting && event.kind === "ping") emitChange();
+          },
+          onClose() {
+            if (isCurrentSocket()) scheduleReconnect();
+          },
+          onIdleTimeout() {
+            if (isCurrentSocket()) scheduleReconnect(STREAM_TIMEOUT_MESSAGE);
+          },
+        });
+        if (isCurrentSocket()) connection.handle = handle;
+        else handle.close();
+      } catch {
+        if (isCurrentSocket()) scheduleReconnect();
+      }
+    }
+
+    if (initial) {
+      attach(initial);
+      emitChange();
       return;
     }
-    activeStream = options.connectStream({
-      url: run.streamUrl,
-      streamToken: run.streamToken,
-      onEvent: (event) => handleStreamEvent(event, messageId, allowRequestRetry),
-      onClose: () => {
-        if (activeStream && state.activeRun?.runId === run.runId) {
-          state.sending = false;
-          state.progressHint = null;
-          state.sendError = aiZh.runtimeMessage.interrupted;
-          state.retryableMessageId = allowRequestRetry ? userMessageIdForAssistant(messageId) : null;
-          settleRunCompletion(run.runId, new Error(state.sendError));
-          clearRun(run.runId);
-          closeActiveStream();
-          emitChange();
-        }
-      },
-      onIdleTimeout: () => {
-        handleStreamEvent({
-          kind: "error",
-          runId: run.runId,
-          code: "stream-timeout",
-          message: STREAM_TIMEOUT_MESSAGE,
-        }, messageId, allowRequestRetry);
-      },
-    });
+    state.sending = true;
+    state.sendError = null;
+    state.retryableMessageId = null;
+    state.streamStatus = "reconnecting";
     emitChange();
+    return recover();
   }
 
   function handleStreamEvent(event: ChatStreamEvent, messageId: string, allowRequestRetry = false): void {
@@ -416,37 +599,39 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       }
       state.sending = false;
       state.progressHint = null;
-      releaseRun(event.runId);
-      closeActiveStream();
       settleRunCompletion(event.runId);
+      dismissRun(event.runId);
+      closeActiveStream();
       emitChange();
       return;
     }
 
     if (event.kind === "suspend") {
-      settleRunCompletion(event.runId);
       const { payload } = event;
+      const suspendKey = payload.suspendKey;
+      const existing = state.pendingIntents.find((intent) =>
+        intent.runId === event.runId && !intent.dismissed
+        && (suspendKey ? intent.suspendKey === suspendKey : intent.suspendKey === undefined && intent.kind === payload.kind));
+      const awaitingSameDecision = existing && pendingRunCompletion?.pendingIntent === existing;
+      settleRunCompletion(event.runId, awaitingSameDecision ? new Error(aiZh.runtimeMessage.resumeNotAccepted) : undefined);
+      state.sending = false;
+      state.progressHint = null;
+      closeActiveStream();
       if ((payload.kind === "ambiguous-candidates" || payload.kind === "resource-candidates")
         && (!Array.isArray(payload.candidates) || payload.candidates.length === 0)) {
-        abandonRun(event.runId);
+        dismissRun(event.runId);
         patchMessage(messageId, {
           content: "",
           replyParts: [{ code: payload.kind === "resource-candidates" ? "noResources" : "noMatch" }],
         });
-        state.sending = false;
-        state.progressHint = null;
-        closeActiveStream();
         emitChange();
         return;
       }
-      // 幂等按「本次暂停」而非 run：同一 run 的第 2 次 suspend（不同 plan item，或同一 item
-      // 授权变化后再次提问）必须能各自成卡——旧的 runId 级去重会把它整条吞掉。键缺席
-      // （老事件 / 老恢复态）时退化成 run|kind，仍保持「同一次暂停只一张卡」。
-      const suspendKey = event.payload.suspendKey;
-      const alreadyShown = state.pendingIntents.some((intent) =>
-        intent.runId === event.runId && !intent.dismissed
-        && (suspendKey ? intent.suspendKey === suspendKey : intent.suspendKey === undefined && intent.kind === event.payload.kind));
-      if (alreadyShown) return;
+      if (existing) {
+        if (payload.kind === "await-write-confirm" && payload.writeCommitted) existing.writeCommitted = true;
+        emitChange();
+        return;
+      }
       const key = suspendKey ? { suspendKey } : {};
       if (payload.kind === "authorization_changed") {
         state.pendingIntents = [...state.pendingIntents, { messageId, runId: event.runId, ...key, kind: "authorization_changed",
@@ -505,13 +690,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
               ? { proposal: intent }
               : {}),
             ...(intent.type === "dashboard-draft" ? { dashboardDraft: intent } : {}),
+            ...(event.payload.writeCommitted ? { writeCommitted: true } : {}),
             dismissed: false,
           },
         ];
       }
-      state.sending = false;
-      state.progressHint = null;
-      closeActiveStream();
       emitChange();
       return;
     }
@@ -541,21 +724,20 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   async function continueResearch(messageId: string, action: "research-retry" | "research-continue-current", suspendKey?: string): Promise<void> {
     const pending = findIntent(messageId, suspendKey, "authorization_changed");
     if (!pending?.authorizationChange || !canSendMessage()) return;
+    const generation = workspaceGeneration;
     try {
       if (pending.authorizationChange.restart) {
         const context = state.messages.find(m => m.id === messageId)?.context ?? createDefaultAiContextSnapshot();
         releaseRun(pending.runId);
         await sendMessage(pending.authorizationChange.query, context, { composerMode: "resource-search" });
+        if (!isCurrentWorkspace(generation)) return;
         if (state.sendError) throw new Error(state.sendError);
+        markIntentDismissed(pending);
       } else {
-        state.sending = true;
-        state.sendError = null;
-        emitChange();
-        const run = await options.chatClient.resumeChat(pending.runId, { kind: action }, pending.suspendKey);
-        connectRun(run, messageId);
+        await resumePendingIntent(pending, { kind: action });
       }
-      markIntentDismissed(pending);
     } catch (error) {
+      if (!isCurrentWorkspace(generation)) return;
       state.sending = false;
       state.sendError = aiErrorMessage(error);
     }
@@ -588,50 +770,71 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       && intentKey(intent) === (suspendKey ?? `${intent.runId}|${intent.kind}`),
     );
     if (!pending) return;
+    const generation = workspaceGeneration;
 
     const decision: ResumeDecision = pending.kind === "resource-candidates"
       ? { kind: "resource-candidates-chosen", resourceIds: [candidateId] }
       : { kind: "candidate-chosen", candidateId };
 
-    markIntentDismissed(pending);
-    state.sending = true;
-    state.sendError = null;
-    state.progressHint = ROUTING_HINT;
-    emitChange();
-
     try {
-      const run = await options.chatClient.resumeChat(pending.runId, decision, pending.suspendKey);
-      connectRun(run, messageId);
+      await resumePendingIntent(pending, decision);
     } catch (error) {
-      recordAuthorizationChange(messageId, error);
-      state.sending = false;
-      state.progressHint = null;
+      if (!isCurrentWorkspace(generation)) return;
       state.sendError = aiErrorMessage(error);
       emitChange();
     }
   }
 
-  /**
-   * 提案卡确认/忽略后的 resume：成功才 dismiss 卡片并重连 stream；
-   * 失败把错误上抛给卡片状态机展示（卡片保留可重试），不污染 sendError。
-   */
-  async function resumeWrite(messageId: string, decision: "write-confirmed" | "write-rejected", suspendKey?: string): Promise<void> {
-    const pending = findIntent(messageId, suspendKey, "await-write-confirm");
-    if (!pending) return;
+  /** 在受理结果不明时只读取原 run。写确认卡等待回复终态，其他卡按受理结果关闭。 */
+  async function resumePendingIntent(pending: PendingAiIntent, decision: ResumeDecision, waitForReply = false): Promise<void> {
+    const { runId, messageId } = pending;
+    const generation = workspaceGeneration;
+    const controller = new AbortController();
+    const completion = new Promise<void>((resolve, reject) => {
+      pendingRunCompletion = { runId, pendingIntent: pending, waitForReply, resolve, reject };
+    });
+    const operation = pendingRunCompletion;
+    const stillWaiting = () => isCurrentWorkspace(generation) && pendingRunCompletion === operation;
+    let cancelHttpTimeout: (() => void) | undefined;
 
     state.sending = true;
     state.sendError = null;
     state.progressHint = ROUTING_HINT;
     emitChange();
 
+    const attachResumption = (initial?: ChatRunStart) => {
+      const continuation = rememberRun(runId, messageId);
+      continuation.resumedIntent = pending;
+      return connectContinuation(continuation, initial);
+    };
+
+    const resumeOrRecover = async () => {
+      if (!stillWaiting()) return;
+      if (retryableStream?.runId === runId) {
+        await connectContinuation(retryableStream);
+        return;
+      }
+
+      cancelHttpTimeout = scheduleTimeout(() => controller.abort(), STREAM_RECOVERY_TIMEOUT_MS);
+      let run: ChatRunStart;
+      try {
+        run = await options.chatClient.resumeChat(runId, decision, pending.suspendKey, controller.signal);
+      } catch (error) {
+        if (!stillWaiting()) return;
+        if (!options.chatClient.recoverChat || !needsResumeRecovery(error)) throw error;
+        cancelHttpTimeout();
+        await attachResumption();
+        return;
+      } finally {
+        cancelHttpTimeout();
+      }
+      if (stillWaiting()) attachResumption(run);
+    };
+
     try {
-      const run = await options.chatClient.resumeChat(pending.runId, { kind: decision }, pending.suspendKey);
-      const completion = new Promise<void>((resolve, reject) => {
-        pendingRunCompletion = { runId: run.runId, pendingIntent: pending, resolve, reject };
-      });
-      connectRun(run, messageId);
-      await completion;
+      await Promise.race([completion, resumeOrRecover().then(() => completion)]);
     } catch (error) {
+      if (!isCurrentWorkspace(generation)) return;
       recordAuthorizationChange(messageId, error);
       state.sending = false;
       state.progressHint = null;
@@ -642,7 +845,17 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       const code = errorCode(error);
       if (code) (mapped as Error & { code?: string }).code = code;
       throw mapped;
+    } finally {
+      cancelHttpTimeout?.();
+      controller.abort();
+      if (pendingRunCompletion === operation) pendingRunCompletion = null;
     }
+  }
+
+  async function resumeWrite(messageId: string, decision: "write-confirmed" | "write-rejected", suspendKey?: string): Promise<void> {
+    const pending = findIntent(messageId, suspendKey, "await-write-confirm");
+    if (!pending || !canSendMessage() || (pending.writeCommitted && decision !== "write-confirmed")) return;
+    await resumePendingIntent(pending, { kind: decision }, true);
   }
 
   /**
@@ -662,10 +875,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   }): Promise<RowPatchWriteResult> {
     const pending = findIntent(input.messageId, input.suspendKey, "await-write-confirm");
     const writeProposal = options.chatClient.writeProposal;
-    if (!pending?.proposal || !writeProposal) {
+    if (!pending?.proposal || pending.writeCommitted || !writeProposal) {
       return { ok: false, message: aiZh.runtimeMessage.proposalExpired };
     }
     if (!canSendMessage()) return { ok: false, message: aiZh.runtimeMessage.busy };
+    const generation = workspaceGeneration;
     const proposal = pending.proposal;
     state.sending = true;
     emitChange();
@@ -678,36 +892,19 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       // 其它错误同样上抛，卡片进 error 态可重试（写未发生，重试是安全的）。
       return { ok: false, message: aiErrorMessage(error), ...(stale ? { stale: true } : {}) };
     } finally {
-      state.sending = false;
-      emitChange();
+      if (isCurrentWorkspace(generation)) {
+        state.sending = false;
+        emitChange();
+      }
     }
-    return { ok: true };
+    return isCurrentWorkspace(generation) ? { ok: true } : { ok: false, message: aiZh.runtimeMessage.proposalExpired, stale: true };
   }
 
   /** 与 resumeWrite 同语义：成功才 dismiss 检索卡并重连 stream；失败上抛，检索卡保留可重试。 */
   async function finishResearch(messageId: string, resourceIds: string[], suspendKey?: string): Promise<void> {
     const pending = findIntent(messageId, suspendKey, "manual-research");
-    if (!pending || resourceIds.length === 0) return;
-
-    state.sending = true;
-    state.sendError = null;
-    state.progressHint = ROUTING_HINT;
-    emitChange();
-
-    try {
-      const run = await options.chatClient.resumeChat(pending.runId, {
-        kind: "manual-research-completed",
-        resourceIds,
-      }, pending.suspendKey);
-      markIntentDismissed(pending);
-      connectRun(run, messageId);
-    } catch (error) {
-      recordAuthorizationChange(messageId, error);
-      state.sending = false;
-      state.progressHint = null;
-      emitChange();
-      throw new Error(aiErrorMessage(error));
-    }
+    if (!pending || resourceIds.length === 0 || !canSendMessage()) return;
+    await resumePendingIntent(pending, { kind: "manual-research-completed", resourceIds });
   }
 
   async function sendMessage(
@@ -717,7 +914,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   ): Promise<void> {
     const content = message.trim();
     if (!content || !canSendMessage()) return;
-    if (state.activeRun) abandonRun(state.activeRun.runId);
+    const generation = workspaceGeneration;
+    if (state.activeRun) dismissRun(state.activeRun.runId);
+    retryableStream = null;
+    state.streamStatus = null;
 
     state.workspaceSlug = contextSnapshot.workspaceSlug ?? state.workspaceSlug;
     const userMessage: AiChatMessage = {
@@ -738,6 +938,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     retryableRequests.set(userMessage.id, {
       message: content,
       contextSnapshot,
+      workspaceSlug: state.workspaceSlug,
       ...(sendOptions?.composerMode ? { composerMode: sendOptions.composerMode } : {}),
       assistantMessageId: assistantMessage.id,
       idempotencyKey: createId(),
@@ -757,9 +958,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         ...(sendOptions?.composerMode ? { composerMode: sendOptions.composerMode } : {}),
         idempotencyKey: retryableRequests.get(userMessage.id)?.idempotencyKey,
       });
+      if (!isCurrentWorkspace(generation)) return;
       retryableRequests.get(userMessage.id)!.runId = run.runId;
       connectRun(run, assistantMessage.id, true);
     } catch (error) {
+      if (!isCurrentWorkspace(generation)) return;
       state.sending = false;
       state.progressHint = null;
       state.sendError = aiErrorMessage(error);
@@ -771,7 +974,13 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
 
   async function retryMessage(messageId: string): Promise<void> {
     const request = retryableRequests.get(messageId);
-    if (!request || state.activeRun || !canSendMessage()) return;
+    if (!request || request.workspaceSlug !== state.workspaceSlug || state.activeRun || !canSendMessage()) return;
+    if (request.continuation && options.chatClient.recoverChat
+      && state.messages.some((message) => message.id === request.continuation?.messageId)) {
+      await connectContinuation(request.continuation);
+      return;
+    }
+    const generation = workspaceGeneration;
 
     const assistantMessage: AiChatMessage = {
       id: createId(),
@@ -798,9 +1007,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         ...(request.composerMode ? { composerMode: request.composerMode } : {}),
         idempotencyKey: request.idempotencyKey,
       });
+      if (!isCurrentWorkspace(generation)) return;
       request.runId = run.runId;
       connectRun(run, assistantMessage.id, true);
     } catch (error) {
+      if (!isCurrentWorkspace(generation)) return;
       state.sending = false;
       state.progressHint = null;
       state.sendError = aiErrorMessage(error);
@@ -810,25 +1021,40 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     }
   }
 
+  async function retryStream(): Promise<void> {
+    if (!retryableStream || !canSendMessage()) return;
+    await connectContinuation(retryableStream);
+  }
+
+  function invalidateWorkspaceWork(): void {
+    workspaceGeneration += 1;
+    closeActiveStream();
+    retryableStream = null;
+    if (pendingRunCompletion) {
+      settleRunCompletion(pendingRunCompletion.runId, new Error(aiZh.runtimeMessage.interrupted));
+    }
+    state.activeRun = null;
+    state.sending = false;
+    state.sendError = null;
+    state.progressHint = null;
+    state.pendingIntents = state.pendingIntents.map((intent) => ({ ...intent, dismissed: true }));
+    state.retryableMessageId = null;
+  }
+
   function syncWorkspace(workspaceSlug: string | null | undefined): void {
     const nextSlug = workspaceSlug ?? null;
-    if (state.workspaceSlug === nextSlug) return;
-    const hadWorkspace = state.workspaceSlug !== null;
+    if (disposed || state.workspaceSlug === nextSlug) return;
+    invalidateWorkspaceWork();
     state.workspaceSlug = nextSlug;
-    if (hadWorkspace) {
-      closeActiveStream();
-      state.activeRun = null;
-      state.sending = false;
-      state.progressHint = null;
-      state.pendingIntents = state.pendingIntents.map((intent) => ({ ...intent, dismissed: true }));
-      state.retryableMessageId = null;
-    }
     let runId: string | null = null;
     try { runId = nextSlug ? options.pendingStorage?.getItem(`sck.ai.pending:${nextSlug}`) ?? null : null; } catch { /* Storage may be disabled. */ }
     if (runId && options.chatClient.recoverChat) {
-      const id = createId();
-      const contextSnapshot = { ...createDefaultAiContextSnapshot(), workspaceSlug: nextSlug ?? undefined };
-      retryableRequests.set(id, { runId, message: "", contextSnapshot, assistantMessageId: createId(), idempotencyKey: createId() });
+      const existing = [...retryableRequests].find(([, request]) => request.runId === runId && request.workspaceSlug === nextSlug);
+      const id = existing?.[0] ?? createId();
+      if (!existing) {
+        const contextSnapshot = { ...createDefaultAiContextSnapshot(), workspaceSlug: nextSlug ?? undefined };
+        retryableRequests.set(id, { runId, message: "", contextSnapshot, workspaceSlug: nextSlug, assistantMessageId: createId(), idempotencyKey: createId() });
+      }
       state.retryableMessageId = id;
       state.sendError = aiZh.runtimeMessage.previousRun;
     }
@@ -857,12 +1083,11 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     continueResearch,
     finishResearch,
     retryMessage,
+    retryStream,
     syncWorkspace,
     dispose() {
-      closeActiveStream();
-      state.sending = false;
-      state.progressHint = null;
-      state.activeRun = null;
+      disposed = true;
+      invalidateWorkspaceWork();
       emitChange();
     },
   };

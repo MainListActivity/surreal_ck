@@ -6,9 +6,8 @@ import { HttpError } from "../http-error";
 export async function claimResumeWindow(
   session: Pick<Surreal, "query">,
   runId: string,
-  assertWritable?: () => Promise<void>,
+  { fence = crypto.randomUUID(), assertWritable }: { fence?: string; assertWritable?: () => Promise<void> } = {},
 ): Promise<() => Promise<void>> {
-  const fence = crypto.randomUUID();
   await assertWritable?.();
   const result = await session.query<[Array<{ resume_fence?: string }>]>(`
     UPDATE workflow_run SET resume_fence = $fence, resume_until = time::now() + 15m

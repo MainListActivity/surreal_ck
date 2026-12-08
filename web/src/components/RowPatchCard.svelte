@@ -25,10 +25,11 @@
     messageId: string;
     /** 本次暂停的键；缺席（老事件）时回落到浏览器直写，卡片显式提示。 */
     suspendKey?: string;
+    initiallyCommitted?: boolean;
     resume: (decision: RowPatchResumeDecision) => Promise<void>;
   };
 
-  let { proposal, targetLabel, session, messageId, suspendKey, resume }: Props = $props();
+  let { proposal, targetLabel, session, messageId, suspendKey, initiallyCommitted, resume }: Props = $props();
 
   /**
    * PG-1：确认写走服务端受栅栏端点，写与「消费该 suspend」同一事务原子完成。
@@ -48,6 +49,7 @@
   // svelte-ignore state_referenced_locally
   const card = createRowPatchCard({
     proposal,
+    initiallyCommitted,
     write: (values) => fencedWrite(values),
     resume: (decision) => resume(decision),
     onChange(next) {
@@ -77,29 +79,31 @@
     <small>{targetLabel?.trim() || (isCreate ? copy.currentTable : copy.targetRecord)}</small>
   </header>
 
-  <ul class="proposal-list">
-    <!-- 按索引遍历：归一后的提案可能含重复 field，不能用 field 名做 each key -->
-    {#each cardState.fields as field, i}
-      <li class:ignored={!field.accepted} class:low-confidence={field.confidence === "low"}>
-        <label>
-          <input
-            type="checkbox"
-            checked={field.accepted}
-            disabled={busy || cardState.writeCommitted}
-            onchange={(event) => card.setAccepted(i, event.currentTarget.checked)}
-          />
-          <span class="field-name">{field.field}</span>
-          <span class="confidence" data-level={field.confidence}>{confidenceLabel[field.confidence]}</span>
-        </label>
-        <p class="values">
-          <s>{formatRowPatchValue(field.currentValue)}</s>
-          <span class="arrow">→</span>
-          <strong>{formatRowPatchValue(field.suggestedValue)}</strong>
-        </p>
-        <p class="basis">{Object.hasOwn(copy.proposalBasis, field.basis) ? copy.proposalBasis[field.basis as keyof typeof copy.proposalBasis] : field.basis}</p>
-      </li>
-    {/each}
-  </ul>
+  {#if !initiallyCommitted}
+    <ul class="proposal-list">
+      <!-- 按索引遍历：归一后的提案可能含重复 field，不能用 field 名做 each key -->
+      {#each cardState.fields as field, i}
+        <li class:ignored={!field.accepted} class:low-confidence={field.confidence === "low"}>
+          <label>
+            <input
+              type="checkbox"
+              checked={field.accepted}
+              disabled={busy || cardState.writeCommitted}
+              onchange={(event) => card.setAccepted(i, event.currentTarget.checked)}
+            />
+            <span class="field-name">{field.field}</span>
+            <span class="confidence" data-level={field.confidence}>{confidenceLabel[field.confidence]}</span>
+          </label>
+          <p class="values">
+            <s>{formatRowPatchValue(field.currentValue)}</s>
+            <span class="arrow">→</span>
+            <strong>{formatRowPatchValue(field.suggestedValue)}</strong>
+          </p>
+          <p class="basis">{Object.hasOwn(copy.proposalBasis, field.basis) ? copy.proposalBasis[field.basis as keyof typeof copy.proposalBasis] : field.basis}</p>
+        </li>
+      {/each}
+    </ul>
+  {/if}
 
   {#if cardState.error}
     <p class="write-error" class:stale-note={stale} role={stale ? "status" : "alert"}>{aiRuntimeMessage(cardState.error, copy, copy.proposalFailed)}</p>
@@ -121,9 +125,11 @@
             ? copy.confirmAgain
             : copy.confirmFields(acceptedCount)}
       </button>
-      <button type="button" class="ghost-btn" disabled={busy || cardState.writeCommitted} onclick={() => void card.rejectAll()}>
-        {copy.allIgnored}
-      </button>
+      {#if !cardState.writeCommitted}
+        <button type="button" class="ghost-btn" disabled={busy} onclick={() => void card.rejectAll()}>
+          {copy.allIgnored}
+        </button>
+      {/if}
     </footer>
   {/if}
 </div>
