@@ -345,3 +345,43 @@ export function formatDriftLines(result: DriftScanResult): string[] {
   }
   return lines;
 }
+
+// ---- 迁移内预检修复块 ----
+// 解决死锁：修复写在版本化迁移里（可审计、适用所有工作区、含全新环境），但预检先于迁移执行，
+// 人工类漂移不除则发布永远过不了预检。迁移作者把幂等修复语句包在标记块内，预检在扫描后、
+// 判定前对工作区库执行一次（重复执行必须 no-op），再复扫。非收窄修复不得入块。
+
+const REPAIR_BEGIN = "-- >>preflight-repair-begin";
+const REPAIR_END = "-- >>preflight-repair-end";
+
+/** 从迁移 SQL 文本提取全部预检修复块（保留原始顺序，含注释以便审计）。 */
+export function extractPreflightRepairs(sql: string): string[] {
+  const blocks: string[] = [];
+  let rest = sql;
+  for (;;) {
+    const begin = rest.indexOf(REPAIR_BEGIN);
+    if (begin === -1) break;
+    const end = rest.indexOf(REPAIR_END, begin);
+    if (end === -1) break;
+    const body = rest.slice(begin + REPAIR_BEGIN.length, end);
+    const statements = body
+      .split("\n")
+      .filter((line) => line.trim().length > 0 && !line.trim().startsWith("--"))
+      .join("\n")
+      .trim();
+    if (statements.length > 0) blocks.push(statements);
+    rest = rest.slice(end + REPAIR_END.length);
+  }
+  return blocks;
+}
+
+/** 单语句 `DELETE FROM t WHERE <cond>;` 形态的修复块可推导删除前计数查询；其他形态返回 null（跳过计数不阻断）。 */
+export function deriveDeleteCountSql(block: string): { table: string; countSql: string } | null {
+  const match = /^DELETE\s+FROM\s+(?:ONLY\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\s+WHERE\s+(.+?);?\s*$/is.exec(block.trim());
+  if (!match) return null;
+  const [, table, cond] = match;
+  return {
+    table,
+    countSql: `SELECT count() FROM \`${table}\` WHERE ${cond.replace(/;$/, "")} GROUP ALL;`,
+  };
+}
