@@ -143,7 +143,8 @@ test("计票条件、事项类型及决议公告的自动生成文案随语言�
 test("参会页区分已核定金额、待核定和仅有财产担保，兼容旧中文状态", () => {
   const base = { threshold: "ordinary", groupSummary: {}, votingWeight: 0 } as const;
   const approved = { ...base, basis: "amount", votingWeight: 1250 } as const;
-  expect(voterStandingText(approved, "en", meetingEn.voting)).toContain("Your eligible unsecured claim amount: CNY 1,250");
+  expect(voterStandingText(approved, "en", meetingEn.voting)).toContain("Your eligible unsecured voting weight: 1,250");
+  expect(voterStandingText(approved, "en", meetingEn.voting)).not.toContain("CNY");
   for (const [basis, status] of [
     ["unapproved", "Your unsecured claim amount has not been verified."],
     ["secured_only", "You hold secured claims only."],

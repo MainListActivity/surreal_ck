@@ -107,9 +107,9 @@ export const meetingEn: MeetingMessages = {
     noWeight: "You have no voting weight for this resolution.",
     securedOnlyWeight: "You hold secured claims only. You cannot vote on conciliation agreements or bankruptcy estate distribution plans (Art. 59(3)). On other matters, you count toward the headcount but not the unsecured claim amount.",
     unapprovedWeight: "Your unsecured claim amount has not been verified. Under Article 59(2), you cannot vote on an undetermined claim unless the court sets a temporary amount.",
-    weightAmount: (weight) => `Your eligible unsecured claim amount: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
+    weightAmount: (weight) => `Your eligible unsecured voting weight: ${formatVotingAmount(weight)}`,
     noShares: "You do not have registered voting shares for any group.",
-    share: (group, value) => `${group}: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(value)}`,
+    share: (group, value) => `${group}: ${formatVotingAmount(value)}`,
   },
   feedback: {
     verification: { error: "Security verification failed. Try again.", retry: "Retry", unavailable: "Security verification is not configured." },
