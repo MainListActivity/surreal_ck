@@ -51,12 +51,10 @@ legacy widget 的 props 是 `{ view: DashboardViewDTO; cache?: DashboardCacheDTO
 
 ## Acceptance criteria
 
-- [ ] 6 个 widget + `DashboardWidgetFrame` + 注册表迁入 `web/src/features/dashboard/`，
-      不再 import 任何 `web/legacy/**` 或已退役 DTO（`DashboardCacheDTO` 等）。
-- [ ] 每种 `DashboardViewType` 在注册表可查得组件；查不到时调用方可拿到 undefined。
-- [ ] widget 用 fake `DashboardNormalizedResult` 渲染正确（KPI 值 / 分类条 / 饼图占比 /
-      时间序列 / 表格行），结果缺失或形态不匹配时显示占位不抛错——纯逻辑部分有单测。
-- [ ] `pnpm --filter @surreal-ck/web test` 与 `typecheck` 通过。
+- [x] 6 个 widget + `DashboardWidgetFrame` + 注册表迁入 `web/src/features/dashboard/`， _（6 个 widget（Area/CategoryBar/Kpi/Pie/Table/TimeSeries）+ DashboardWidgetFrame + registries 全部就位，`web/legacy/` 已删除故无 legacy/退役 DTO import 可能存在）_
+- [x] 每种 `DashboardViewType` 在注册表可查得组件；查不到时调用方可拿到 undefined。 _（`registries/widgets.test.ts`「covers every DashboardViewType and returns undefined for unknown keys」）_
+- [x] widget 用 fake `DashboardNormalizedResult` 渲染正确（KPI 值 / 分类条 / 饼图占比 / _（`widgets/model.test.ts`：KPI 单值/分类条行/饼图占比/时间序列 x-y/表格列序与空格 +「wrong result shapes become placeholders or empty models without throwing」精确覆盖，含缺失/形态不匹配占位不抛错）_
+- [x] `pnpm --filter @surreal-ck/web test` 与 `typecheck` 通过。 _（Quality gate CI 绿）_
 
 ## Blocked by
 

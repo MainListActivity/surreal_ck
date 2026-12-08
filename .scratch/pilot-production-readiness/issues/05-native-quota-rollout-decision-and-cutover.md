@@ -18,7 +18,7 @@ Status: needs-info
 ## 独立验收标准
 
 - [x] 留存老板对 PR `#59` 冻结状态的明确书面裁决（2026-11-28 UTC 老板明确书面解冻授权，按 Runbook 从 `synthetic_internal` 启动灰度切流并严格保留 24h/48h 观察窗）。
-- [ ] （解冻路径）完成账本回填与全部 cohort 晋级，附每阶段真实运行日志、零异常回滚记录及 48h 观察窗结论（`synthetic_internal` 31/31 已通过 32.5h+ 零报错观察窗；**`one_percent`（1/16 `standard`：`sck-g2-r3-1791227485` / `ws_229157feb021`）已于 `2026-11-29T12:31:41.486Z` 完成切流并进入强制 24h 观察窗至 `2026-11-30T12:31:41.486Z`**，余下 15 个 `standard` 工作区待观察窗结束后按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 推进）。
+- [ ] （解冻路径）完成账本回填与全部 cohort 晋级，附每阶段真实运行日志、零异常回滚记录及 48h 观察窗结论（`synthetic_internal` 31/31 已通过 32.5h+ 零报错观察窗；**`one_percent`（1/16 `standard`：`sck-g2-r3-1791227485` / `ws_229157feb021`）已于 `2026-11-29T12:31:41.486Z` 完成切流并进入强制 24h 观察窗至 `2026-11-30T12:31:41.486Z`**，余下 15 个 `standard` 工作区待观察窗结束后按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 推进）。 _阻塞：灰度切流余下批次（ten_percent → fifty_percent → remainder）是主机侧多日生产写操作（含 48h 观察窗），属生产操作授权项，不自行执行；截至本文件记录 one_percent 已完成，进度以 runbook 为准。_
 - [x] 生产测试工作区实测证实数据库原生配额策略生效（`synthetic_internal` 31/31 与 `_system` 均通过 `REBUILD QUOTA`、`DEFINE QUOTA`、`INFO FOR QUOTA` 回读及独立物理扫描零差异校验，既有数据完整保留）。
 - [x] `TODOS.md` 与 `docs/runbooks/pilot-production-acceptance.md` 同步更新为实测状态，不再存在“生产状态未知”的矛盾表述。
 

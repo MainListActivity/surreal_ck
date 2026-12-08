@@ -17,9 +17,9 @@ Status: needs-info
 
 ## 验收标准
 
-- [ ] 三套文本上线，页脚按区域链接正确。
-- [ ] us 隐私政策覆盖 CalOPPA 披露项（含 Do Not Track）；eu 隐私政策覆盖 GDPR 第 13 条全部项；cn 隐私政策覆盖 PIPL 告知项及跨境单独同意。
-- [ ] 门禁校验版本号与生效日期。
+- [x] 三套文本上线，页脚按区域链接正确。 _已被 D21 取代：改为一套全球英文文本（`/legal/terms|privacy|refunds/`，#409；中文 zh/terms、zh/privacy 另页）。页脚法律入口按 D21 全球方案接线，门禁校验英文页脚必须链接隐私/条款/退款/价格页。_
+- [x] us 隐私政策覆盖 CalOPPA 披露项（含 Do Not Track）；eu 隐私政策覆盖 GDPR 第 13 条全部项；cn 隐私政策覆盖 PIPL 告知项及跨境单独同意。 _已被 D21 取代（区域分套 → 一套全球文本）；实质覆盖达成：实现记录确认全球英文隐私政策同时覆盖 CalOPPA（含 Do Not Track）、OCPA、GDPR 第 13 条、PIPL 权利与跨境单独同意（`marketing/src/pages/legal/privacy/`）。_
+- [x] 门禁校验版本号与生效日期。 _已补（本次扫尾）：`check-site.mjs` findPolicyProblems 逐法律页面校验产物展示 `Version {version}`/`Effective {effective}` 与 `legalVersions` 登记一致；`check-site.test.ts`「法律文本版本与生效日期门禁」正反例。_
 
 ## Comments
 

@@ -19,9 +19,9 @@ Status: needs-info
 ## 独立验收标准
 
 - [x] `claims-vertical` 离线整链通过公司 SurrealDB fork 内存回归，接入阻断性 CI 并归档 `CLAIMSE2E.json`。
-- [ ] `claims-vertical` 生产全链路（导入 → 体检 → AI 提案 → 人工确认写回）完成实测并归档脱敏证据（含生产 SHA、测试工作区清理回执）。
-- [ ] `external-collaborator-portal` 全模块生产验收完成，补测回执与 PR `#278` 的历史记录一并归档。
-- [ ] `VER-06`、`VO-04`、`VO-06` 产出真实运行/浏览器验收证据，明确区分已验证项与已知限制。
+- [ ] `claims-vertical` 生产全链路（导入 → 体检 → AI 提案 → 人工确认写回）完成实测并归档脱敏证据（含生产 SHA、测试工作区清理回执）。 _待 QA 生产写路径核验：需 ck-test-kit 专用测试主体在隔离工作区执行导入→体检→AI 提案→人工确认写回并清理（`docs/runbooks/pilot-production-acceptance.md` 取证格式）；涉生产写操作授权，不得使用个人账号。离线整链 CLAIMSE2E 已在 CI 归档。_
+- [ ] `external-collaborator-portal` 全模块生产验收完成，补测回执与 PR `#278` 的历史记录一并归档。 _待 QA 生产写路径核验：补测批量签发（CSV 防注入）/单人作废踢出/补正提交/结论发布与只读聚合看板（<3 合并规则），需 ck-test-kit 主体与生产写授权。_
+- [ ] `VER-06`、`VO-04`、`VO-06` 产出真实运行/浏览器验收证据，明确区分已验证项与已知限制。 _部分已验：#512 员工 reconcile 生产验证报告已归档（2026-12-08，稳态零查询/风暴防护/内存趋势）；onboarding bootstrap 与花名册/活动页浏览器实测仍需登录态核验——待 QA，不得使用个人账号。_
 - [x] 输出一份《种子律所可承诺能力与已知边界清单》（含法律内容授权现状），供老板与 CS 团队对外沟通使用。（#450）
 
 **依赖**：无（可与 `meeting-and-collaboration` 并行推进）。  

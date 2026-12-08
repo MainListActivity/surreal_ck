@@ -20,10 +20,10 @@ Status: done
 
 ## 验收标准
 
-- [ ] `/zh/` 各页面与当前生产中文页面截图对比无差异；旧 URL 301 到 `/zh/`。
-- [ ] 产物中无 `fonts.googleapis.com` / `fonts.gstatic.com`。
-- [ ] 中间件在 `wrangler pages dev` 下可用 `cf` 模拟不同国家，`data-region` 正确；手动切换后保持。
-- [ ] `pnpm --filter @surreal-ck/marketing build`、`typecheck`、`test` 通过；门禁在 CI 中执行。
+- [x] `/zh/` 各页面与当前生产中文页面截图对比无差异；旧 URL 301 到 `/zh/`。 _（#409 带入中文迁移；本文件 Comments 实现记录有无头 Chrome 截图对比一致；2026-12-08 扫尾时生产实测 `curl -I /trial/` → `HTTP/2 301` + `location: /zh/trial/`）_
+- [x] 产物中无 `fonts.googleapis.com` / `fonts.gstatic.com`。 _（`check-site.mjs` 门禁强制（FORBIDDEN_HOSTS 含两域名），`check-site.test.ts` 反例拦截；grep marketing/src 零命中）_
+- [x] 中间件在 `wrangler pages dev` 下可用 `cf` 模拟不同国家，`data-region` 正确；手动切换后保持。 _（`src/edge/worker.ts`+`routing.ts`（#427 `?region=` 手动选择并持久化 mp_region）；`edge-worker.test.ts`；实现记录本地实测 region 覆盖；生产 html 实测含 `data-region` 属性）_
+- [x] `pnpm --filter @surreal-ck/marketing build`、`typecheck`、`test` 通过；门禁在 CI 中执行。 _（Quality gate 营销站构建执行门禁，CI 绿）_
 
 ## Comments
 

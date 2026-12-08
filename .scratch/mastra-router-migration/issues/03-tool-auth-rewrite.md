@@ -33,9 +33,9 @@ Label: needs-triage
 - [x] 单测覆盖：navigation `searchWorkbook` 用调用者 session SELECT workbook 表（之前用 root，现在走注入 session）。
   - `navigation-tools-session.test.ts`：唯一匹配 → open-workbook；多匹配 → ambiguous；缺 session → 抛错（不退回 root）。
   - ⚠️ **未做**：真实 participant vs admin-only 表的 PERMISSIONS 拒绝是 DB 引擎行为，需 live SurrealDB 集成测试；本轮以假 session + 抛错替身覆盖到「session 缺失即抛」「query 抛 PERMISSIONS 即向上抛」。留到有 DB 的集成测试簇。
-- [ ] changefeed 验证：用 admin OIDC 登录，让 Router workflow 跑一遍 dashboard draft → 写入归因到 `$auth = 该 admin user`，不是任何 service。
+- [ ] changefeed 验证：用 admin OIDC 登录，让 Router workflow 跑一遍 dashboard draft → 写入归因到 `$auth = 该 admin user`，不是任何 service。 _待 QA 登录态核验：admin OIDC 登录 → AI 抽屉触发一次 dashboard draft 流程 → 直连查写入行的归因字段为 `$auth = 该 admin user`（非 service/root）；不得使用个人账号。_
   - ⚠️ **未做**：需 live SurrealDB + 真实 OIDC token。session 透传管道已就位（`RouterRuntime.surrealSession` → `executeStep` → `agent.stream({ requestContext })` → tool `getSurrealSession`），归因正确性等集成测试验证。
-- [ ] 任何 tool 抛 SurrealDB PERMISSIONS 拒绝 → Router workflow 不崩，把错误转给 chitchat agent 兜底。
+- [x] 任何 tool 抛 SurrealDB PERMISSIONS 拒绝 → Router workflow 不崩，把错误转给 chitchat agent 兜底。 _已补（本次扫尾）：probe 先实证原行为为整轮失败；`router-workflow.ts` executor 调用捕获取舍——权限类错误（`isPermissionDeniedError`：IAM/permission 措辞）该步降级 `answerUnavailable` 通知、workflow 继续正常收尾，取消/超时等非权限错误维持原抛出语义（含 diag fatal 还原）。测试 `router-chat.test.ts`「executor 抛 SurrealDB 权限拒绝 → run 不崩，该步降级 answerUnavailable 并正常 done」「非权限错误（如超时）维持原语义向外抛」。注：按现行架构错误以 answerUnavailable 通知随 done 消息送达用户，而非字面调 chitchat agent——chitchat 兜底是旧 router 形态措辞，降级语义等价。_
   - ⚠️ **本轮未做，刻意推迟**（见下 Notes）。本轮只交付「tool 层正确抛错、不吞」；workflow 层的 chitchat 兜底是独立的编排行为改动。
 
 ## 本轮（D1-03）实际交付
