@@ -1,4 +1,5 @@
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { invalidateHostedTranscriptionQuotas } from "../meeting/hosted-transcription-quota";
 import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
 import type { RecordId, StringRecordId, SurrealSession } from "surrealdb";
 import { isAtomicConflict } from "../db/atomic-conflict-retry";
@@ -70,6 +71,7 @@ export async function backfillUnboundPaddleProduct(db: Pick<SurrealSession, "que
     COMMIT TRANSACTION;
   `, { id }).retry({ attempts: 3, retryDelay: 20, retryable: isAtomicConflict }).collect();
   const outcome = rows.find((row) => row?.updated?.toString() === id.toString());
+  if (outcome) invalidateHostedTranscriptionQuotas();
   if (outcome?.recovery) await restoreHostedWorkspaceWrites(db, outcome.recovery, `backfill:${id}`);
   return outcome !== undefined;
 }

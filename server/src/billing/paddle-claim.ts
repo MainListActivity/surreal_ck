@@ -1,4 +1,5 @@
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { invalidateHostedTranscriptionQuotas } from "../meeting/hosted-transcription-quota";
 import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
 import type { PaddleClaimOutcome } from "@surreal-ck/shared/ops-legal-billing";
 import { RecordId, type DateTime, type StringRecordId, type SurrealSession } from "surrealdb";
@@ -106,6 +107,7 @@ export async function claimPaddlePurchase(db: Pick<SurrealSession, "query">, env
     return "review_required";
   }
   if (!result) throw new Error("Paddle 认领事务未返回状态");
+  if (result === "claimed") invalidateHostedTranscriptionQuotas();
   if (outcome.recover) await restoreHostedWorkspaceWrites(db, input.workspace, `claim:${billing}`);
   return result;
 }

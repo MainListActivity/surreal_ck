@@ -1,4 +1,5 @@
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
+import { invalidateHostedTranscriptionQuotas } from "../meeting/hosted-transcription-quota";
 import { restoreHostedWorkspaceWrites } from "./hosted-write-recovery";
 import { toStringRecordId } from "../db/surreal-values";
 import { utcCalendarYearAfter } from "@surreal-ck/shared/billing-date";
@@ -519,6 +520,7 @@ export function createPaddleEventStore(
         }
         signal?.throwIfAborted();
         await tx.commit();
+        if (hostedEnvironment) invalidateHostedTranscriptionQuotas();
         return result;
       } catch (error) {
         await tx.cancel().catch(() => undefined);
