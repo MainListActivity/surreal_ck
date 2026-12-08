@@ -82,17 +82,20 @@ describe("health route", () => {
     const routes = createHealthRoutes({
       checkHealthProbe: up,
       checkRootConnection: up,
-      auditConfig: () => [{ feature: "meeting-guest", missingKeys: ["MEETING_GUEST_ORIGIN"], gate: true }],
+      auditConfig: () => ({
+        misconfigured: [{ feature: "meeting-guest", missingKeys: ["MEETING_GUEST_ORIGIN"], gate: true, mode: "required" }],
+        featuresOff: [],
+      }),
     });
 
     const body = (await (await request(routes)).json()) as {
       status: string;
       surrealdb: string;
-      config: { ok: boolean; featuresMisconfigured: string[] };
+      config: { ok: boolean; featuresMisconfigured: string[]; featuresOff: string[] };
     };
     expect(body.status).toBe("degraded");
     expect(body.surrealdb).toBe("up");
-    expect(body.config).toEqual({ ok: false, featuresMisconfigured: ["meeting-guest"] });
+    expect(body.config).toEqual({ ok: false, featuresMisconfigured: ["meeting-guest"], featuresOff: [] });
     expect(JSON.stringify(body)).not.toContain("MEETING_GUEST_ORIGIN");
   });
 
@@ -100,14 +103,29 @@ describe("health route", () => {
     const routes = createHealthRoutes({
       checkHealthProbe: up,
       checkRootConnection: up,
-      auditConfig: () => [],
+      auditConfig: () => ({ misconfigured: [], featuresOff: [] }),
     });
 
     const body = (await (await request(routes)).json()) as {
       status: string;
-      config: { ok: boolean; featuresMisconfigured: string[] };
+      config: { ok: boolean; featuresMisconfigured: string[]; featuresOff: string[] };
     };
     expect(body.status).toBe("ok");
-    expect(body.config).toEqual({ ok: true, featuresMisconfigured: [] });
+    expect(body.config).toEqual({ ok: true, featuresMisconfigured: [], featuresOff: [] });
+  });
+
+  test("可选能力关闭只进入 featuresOff，不拉低 status", async () => {
+    const routes = createHealthRoutes({
+      checkHealthProbe: up,
+      checkRootConnection: up,
+      auditConfig: () => ({ misconfigured: [], featuresOff: ["ai-decision-model"] }),
+    });
+
+    const body = (await (await request(routes)).json()) as {
+      status: string;
+      config: { ok: boolean; featuresMisconfigured: string[]; featuresOff: string[] };
+    };
+    expect(body.status).toBe("ok");
+    expect(body.config).toEqual({ ok: true, featuresMisconfigured: [], featuresOff: ["ai-decision-model"] });
   });
 });
