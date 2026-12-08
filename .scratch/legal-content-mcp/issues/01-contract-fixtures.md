@@ -21,9 +21,9 @@ Parent: [实施规格](../PRD.md)
 
 ## Acceptance
 
-- [ ] 运行校验拒绝未知操作、伪造 actor、错误类型、非法定位、超限正文；业务未知与缺字段分开。
-- [ ] 日期精度、重复引文、同号不同文书、撤回无需正文均有契约测试。
-- [ ] 冻结 schema/协议版本及兼容策略；清楚标注合成与真实样本，未验证部分不伪报通过。
+- [x] 运行校验拒绝未知操作、伪造 actor、错误类型、非法定位、超限正文；业务未知与缺字段分开。——（b）证据：[`contracts.test.ts`:`rejects unknown operations and self-reported actors`](../../../shared/src/platform-content/contracts.test.ts)；[`contracts.test.ts`:`rejects wrong field types and separates business-unknown fields from missing schema fields`](../../../shared/src/platform-content/contracts.test.ts)；[`contracts.test.ts`:`distinguishes body/evidence/request limits`](../../../shared/src/platform-content/contracts.test.ts)；[`contracts.test.ts`:`rejects stale or split UTF-8 locators and accepts exact repeated-text positions`](../../../shared/src/platform-content/contracts.test.ts)
+- [x] 日期精度、重复引文、同号不同文书、撤回无需正文均有契约测试。——（b）证据：[`contracts.test.ts`:`date and timestamp precision are distinct contract types`](../../../shared/src/platform-content/contracts.test.ts)；[`contracts.test.ts`:`rejects stale or split UTF-8 locators and accepts exact repeated-text positions`](../../../shared/src/platform-content/contracts.test.ts)；[`contracts.test.ts`:`same case number may appear on distinct judicial documents without collapsing entry identity`](../../../shared/src/platform-content/contracts.test.ts)；[`contracts.test.ts`:`withdraw and restore carry no document and require a target`](../../../shared/src/platform-content/contracts.test.ts)
+- [x] 冻结 schema/协议版本及兼容策略；清楚标注合成与真实样本，未验证部分不伪报通过。——（b）证据：[`contracts.test.ts`:`freezes contract version and labels synthetic versus official sample completeness honestly`](../../../shared/src/platform-content/contracts.test.ts)；[`service.test.ts`:`freezes protocol compatibility: unsupported contract versions are rejected explicitly`](../../../server/src/content/service.test.ts)；样本标注见 [`fixtures.ts`](../../../shared/src/platform-content/fixtures.ts)
 
 ## Handoff
 

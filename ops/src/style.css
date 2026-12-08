@@ -9,7 +9,7 @@
 /* 作者样式（.activation-layout/.source-form label 等的 display）会盖过 UA 的 [hidden]；统一以 hidden 属性为准。 */
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 320px; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { cursor: pointer; }
 .shell { max-width: 1440px; margin: 0 auto; padding: 36px 40px 24px; }
 .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
@@ -28,7 +28,8 @@ h4 { margin: 26px 0 10px; font-size: 13px; letter-spacing: .04em; text-transform
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .search-form { display: flex; gap: 8px; margin-bottom: 14px; }
 input { width: 100%; min-width: 0; border: 1px solid #d9dee5; border-radius: 10px; padding: 11px 12px; outline: none; }
-input:focus { border-color: #7963d5; box-shadow: 0 0 0 3px #7963d51c; }
+input:focus, select:focus { border-color: #7963d5; box-shadow: 0 0 0 3px #7963d51c; }
+select { border: 1px solid #d9dee5; border-radius: 10px; padding: 10px 34px 10px 10px; color: #4f5965; background: #fff; }
 button { border: 0; border-radius: 10px; padding: 10px 14px; color: #fff; background: #6550c5; font-weight: 650; }
 button:hover { filter: brightness(.97); }
 button:disabled { cursor: not-allowed; opacity: .5; }
@@ -171,3 +172,91 @@ button.primary { padding: 11px 16px; }
 .ops-legal-table button { white-space: nowrap; }
 .ops-overdue { background: #fff0f0; }
 @media (max-width: 900px) { .ops-legal-split { grid-template-columns: 1fr; } }
+
+.quota-action-list {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.quota-action-choice {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.quota-action-choice:hover { border-color: var(--primary); }
+.quota-action-choice .muted { grid-column: 1; font-size: 12px; }
+.quota-action-choice code { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: var(--text-3); font-size: 11px; }
+
+.quota-action-editor {
+  display: grid;
+  gap: 10px;
+  margin: 0 0 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.quota-action-form-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.quota-action-form-head p { margin: 3px 0 0; font-size: 12px; }
+.quota-action-editor label { display: grid; gap: 4px; font-size: 12px; font-weight: 700; color: var(--text-2); }
+.quota-action-editor input:not([type="checkbox"]),
+.quota-action-editor select,
+.quota-action-editor textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-1);
+  color: var(--text-1);
+  font: inherit;
+}
+
+.quota-action-editor textarea { min-height: 54px; resize: vertical; }
+.quota-action-editor .inline-check { display: flex; align-items: center; gap: 7px; font-weight: 500; }
+.quota-action-editor .primary { justify-self: start; }
+
+.quota-preflight {
+  display: grid;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.quota-diff-list { display: grid; gap: 6px; }
+.quota-diff-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 10px;
+  padding: 7px 8px;
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+.quota-diff-row small { grid-column: 1 / -1; color: var(--text-3); }
+.quota-submit-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.quota-submit-row .muted { font-size: 12px; }
+.intent-status {
+  display: grid;
+  gap: 3px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+.intent-status code { color: var(--text-3); font-size: 11px; overflow-wrap: anywhere; }
+.form-warning { margin: 0; color: var(--warning, #a16207); font-size: 12px; }

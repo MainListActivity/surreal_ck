@@ -187,6 +187,87 @@ describe("SurrealQuotaOpsConsole", () => {
     ]);
   });
 
+
+  test("archived workspace search uses stable keyset pages without duplicates or omissions", async () => {
+    const calls: Array<{ sql: string; params?: Record<string, unknown> }> = [];
+    const pageRow = (index: number) => ({
+      id: `workspace:w${String(index).padStart(3, "0")}`,
+      slug: `arch-${index}`,
+      name: `Archived ${index}`,
+      status: "archived",
+    });
+    const reader = new SurrealQuotaOpsConsole({
+      db: {
+        async query(sql, params) {
+          const granted = capabilities(sql);
+          if (granted) return granted;
+          calls.push({ sql, params });
+          if (sql.includes("FROM workspace\n") && sql.includes("ORDER BY id ASC")) {
+            return params?.workspaceCursor
+              ? [Array.from({ length: 10 }, (_, offset) => pageRow(25 + offset))]
+              : [Array.from({ length: 26 }, (_, index) => pageRow(index))];
+          }
+          return [[]];
+        },
+      },
+    });
+
+    const first = await reader.search({
+      actor: { subject: "operator" },
+      query: "arch",
+      limit: 25,
+      workspaceStatus: "archived",
+    });
+    expect(first?.workspace_status).toBe("archived");
+    expect(first?.workspace_next_cursor).toBe("workspace:w024");
+    expect(first?.results).toHaveLength(25);
+
+    const second = await reader.search({
+      actor: { subject: "operator" },
+      query: "arch",
+      limit: 25,
+      workspaceStatus: "archived",
+      workspaceCursor: first?.workspace_next_cursor,
+    });
+    expect(second?.workspace_next_cursor).toBeNull();
+    expect(second?.results).toHaveLength(10);
+
+    const firstIds = new Set(first?.results.map((result) => result.kind === "workspace" ? result.workspace.id : ""));
+    const secondIds = second?.results.map((result) => result.kind === "workspace" ? result.workspace.id : "") ?? [];
+    expect(secondIds.every((id) => !firstIds.has(id))).toBe(true);
+    expect([...firstIds, ...secondIds]).toHaveLength(35);
+
+    const workspaceQueries = calls.filter((call) => call.sql.includes("ORDER BY id ASC"));
+    expect(workspaceQueries[0]?.sql).toContain('AND status = "archived"');
+    expect(workspaceQueries[0]?.sql).not.toContain("id > $workspaceCursor");
+    expect(workspaceQueries[1]?.sql).toContain("id > $workspaceCursor");
+    expect(String(workspaceQueries[1]?.params?.workspaceCursor)).toBe("workspace:w024");
+  });
+
+  test("all workspace status search does not add an archived exclusion", async () => {
+    const seen: string[] = [];
+    const reader = new SurrealQuotaOpsConsole({
+      db: {
+        async query(sql) {
+          const granted = capabilities(sql);
+          if (granted) return granted;
+          seen.push(sql);
+          return [[]];
+        },
+      },
+    });
+    await expect(reader.search({
+      actor: { subject: "operator" },
+      query: "arch",
+      limit: 25,
+      workspaceStatus: "all",
+    })).resolves.toMatchObject({ workspace_status: "all", results: [] });
+    const workspaceSql = seen.find((sql) => sql.includes("ORDER BY id ASC"));
+    expect(workspaceSql).toBeTruthy();
+    expect(workspaceSql).not.toContain('status != "archived"');
+    expect(workspaceSql).not.toContain('status = "archived"');
+  });
+
   test("search guards optional member subjects against NONE", async () => {
     const seen: string[] = [];
     const reader = new SurrealQuotaOpsConsole({

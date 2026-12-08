@@ -109,13 +109,27 @@ function officeHarness(tables: HarnessTables) {
     use: async () => ({}),
     close: async () => true,
     subscribe: (() => () => {}) as SurrealConn["subscribe"],
-    query: (async (sql: string) => {
+    query: (async (sql: string, bindings?: Record<string, unknown>) => {
       queries.push(sql);
       if (holdPattern?.test(sql)) {
         holdPattern = null;
         await new Promise<void>((resolve) => {
           release = resolve;
         });
+      }
+      if (/^UPDATE \$notification/i.test(sql.trim())) {
+        const id = String(bindings?.notification ?? "");
+        const row = tables.user_notification.find((candidate) => candidate.id === id);
+        if (!row || row.resolved_at != null) return [];
+        row.answer = bindings?.answer;
+        row.resolution = bindings?.resolution;
+        row.resolved_at = new Date().toISOString();
+        return [{ ...row }];
+      }
+      if (/SELECT resolved_at, answer, resolution FROM \$notification/i.test(sql)) {
+        const id = String(bindings?.notification ?? "");
+        const row = tables.user_notification.find((candidate) => candidate.id === id);
+        return row ? [{ resolved_at: row.resolved_at, answer: row.answer, resolution: row.resolution }] : [];
       }
       if (/FROM office_meta/i.test(sql)) return [...tables.office_meta];
       if (/FROM user\b/i.test(sql)) return [...tables.user];
@@ -480,8 +494,52 @@ describe("OfficeDataRuntime 生命周期动作与通知解决", () => {
     await runtime.close();
   });
 
-  test("resolveNotification 通过浏览器 updateRecord 直写并本地合并", async () => {
+
+  test("office-request 解决走 CAS 终态并幂等唤醒，不用普通 updateRecord 绕过闭环", async () => {
     const h = officeHarness(seedTables());
+    const wakeCalls: Array<{ slug: string; notificationId: string }> = [];
+    const wakeClient = {
+      api: {
+        workspaces: {
+          ":slug": {
+            office: {
+              requests: {
+                ":notificationId": {
+                  wake: {
+                    async $post({ param }: { param: { slug: string; notificationId: string } }) {
+                      wakeCalls.push(param);
+                      return new Response(JSON.stringify({ outcome: "queued" }), { status: 200 });
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    const runtime = await openOfficeRuntime({ conn: h.conn, slug: "acme", wakeClient });
+
+    const outcome = await runtime.resolveNotification("user_notification:n1", "可以选择方案 A");
+    expect(outcome).toEqual({ ok: true });
+    expect(h.updates).toEqual([]);
+    expect(h.queries.some((sql) => sql.includes("WHERE resolved_at = NONE"))).toBe(true);
+    expect(wakeCalls).toEqual([{ slug: "acme", notificationId: "user_notification%3An1" }]);
+    expect(runtime.snapshot.notifications[0]).toMatchObject({
+      resolution: "可以选择方案 A",
+      resolvedAt: expect.any(String),
+    });
+
+    // 终态已存在时重试仍走同一幂等 wake 键，用于补偿首次唤醒失败。
+    expect((await runtime.resolveNotification("user_notification:n1", "可以选择方案 A")).ok).toBe(true);
+    expect(wakeCalls).toHaveLength(2);
+    await runtime.close();
+  });
+
+  test("resolveNotification 通过浏览器 updateRecord 直写并本地合并", async () => {
+    const tables = seedTables();
+    tables.user_notification = [notificationRow({ purpose: "claims-risk" })];
+    const h = officeHarness(tables);
     const runtime = await openOfficeRuntime({ conn: h.conn, slug: "acme" });
 
     const outcome = await runtime.resolveNotification("user_notification:n1", "已补充清单");

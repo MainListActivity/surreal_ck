@@ -19,7 +19,6 @@
   import BillingClaimScreen from "./screens/BillingClaimScreen.svelte";
   import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
   import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
-  import QuotaOperationsScreen from "./screens/QuotaOperationsScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
@@ -258,9 +257,12 @@
   {/key}
 {:else if ready && isAuthenticated()}
   {#if route.kind === "ops"}
-    <QuotaOperationsScreen
-      onexit={() => navigateTo("/")}
-    />
+    <main class="ops-migration">
+      <h1>运营控制台已迁移</h1>
+      <p>配额与平台运营功能已移到独立运营控制台。</p>
+      <a href="/ops/">打开独立运营控制台</a>
+      <button type="button" onclick={() => navigateTo("/")}>返回首页</button>
+    </main>
   {:else if route.kind === "delivery"}
     {#key route.orderId}
       <DeliveryWizardScreen orderId={route.orderId} onback={() => navigateTo("/")} />
@@ -444,5 +446,28 @@
 
   .loading {
     color: var(--text-2);
+  }
+
+  .ops-migration {
+    max-width: 560px;
+    margin: 15vh auto;
+    padding: 32px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--panel);
+  }
+
+  .ops-migration h1 { margin: 0 0 12px; font-size: 24px; }
+  .ops-migration p { color: var(--text-2); }
+  .ops-migration a, .ops-migration button {
+    display: inline-block;
+    margin: 12px 12px 0 0;
+    padding: 8px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--soft);
+    color: var(--text);
+    cursor: pointer;
+    text-decoration: none;
   }
 </style>
