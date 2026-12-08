@@ -14,6 +14,7 @@ import {
   quotaActionDefinition,
   quotaActionRequiresOverride,
   quotaActionRequiresPlan,
+  quotaBillingAccountInput,
 } from "./quota-actions.js";
 import { escapeHtml } from "./html.ts";
 import { legalBillingMarkup, setupLegalBilling } from "./legal-billing.ts";
@@ -1000,10 +1001,14 @@ function renderQuotaActionForm(view, context, kind) {
 }
 
 function collectQuotaActionDraft(view, action, fields) {
+  const billingAccountRecord = quotaBillingAccountInput(
+    fields.get("billingAccountRecord"),
+    view.operator?.billing_account_record,
+  );
   const input = buildQuotaIntentInput({
     kind: action.kind,
     workspaceRecord: view.operator?.workspace_record,
-    billingAccountRecord: String(fields.get("billingAccountRecord") || view.operator?.billing_account_record || ""),
+    billingAccountRecord,
     planRevision: String(fields.get("planRevision") || ""),
     assignmentSource: String(fields.get("assignmentSource") || "manual"),
     subscriptionRecord: view.operator?.current_subscription,
@@ -1017,7 +1022,7 @@ function collectQuotaActionDraft(view, action, fields) {
     view,
     action,
     input,
-    billingAccountRecord: String(fields.get("billingAccountRecord") || view.operator?.billing_account_record || ""),
+    billingAccountRecord,
     requestId: String(fields.get("requestId") || ""),
     customerReason: String(fields.get("customerReason") || ""),
     operatorReason: String(fields.get("operatorReason") || ""),

@@ -76,6 +76,12 @@ function finiteLimit(value, unlimited) {
   return { kind: "finite", value: parsed };
 }
 
+
+export function quotaBillingAccountInput(fieldValue, fallback) {
+  if (fieldValue === null || fieldValue === undefined) return fallback || "";
+  return String(fieldValue).trim();
+}
+
 export function buildQuotaIntentInput({
   kind,
   workspaceRecord,
