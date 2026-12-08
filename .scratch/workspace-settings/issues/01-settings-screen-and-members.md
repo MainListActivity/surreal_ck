@@ -54,14 +54,14 @@ Priority: P0
 
 ## Acceptance criteria
 
-- [ ] 管理员从侧栏专属入口进入工作区设置页（新 page key，未覆盖 `/w/:slug/settings` 个人设置）；普通成员看不到该入口。
-- [ ] 花名册浏览器直连读 `user`（`kind='human' AND disabled_at = NONE`），展示 display_name / email / 角色；`subject` 空的成员显示「待加入」态。
-- [ ] 添加 email + 角色 → 调 `POST .../members` → 成功后重新直连读，花名册出现新「待加入」成员。
-- [ ] 改角色调 `PATCH .../members/:userId`、移除调 `DELETE .../members/:userId`，均生效且花名册刷新。
-- [ ] 写路径全部走后端 endpoint，前端无对 human `user` 的直连 INSERT/UPDATE/DELETE。
-- [ ] 入口可见性走 `permissions.ts` seam；非管理员写操作后端 403 时前端有错误态、不崩。
-- [ ] `members-data.ts` 有单测覆盖 load（含 pending 派生）与三个写动作（成功 / 失败归一）。
-- [ ] `pnpm --filter @surreal-ck/web test` / `typecheck` / `build` 通过；无 legacy `appApi` / desktop import。
+- [x] 管理员从侧栏专属入口进入工作区设置页（新 page key，未覆盖 `/w/:slug/settings` 个人设置）；普通成员看不到该入口。 _（`workspace-settings-screen.test.ts`「admin page 渲染工作区设置页，settings page 仍保留个人设置」「侧栏工作区设置入口只在管理员条件下显示」）_
+- [x] 花名册浏览器直连读 `user`（`kind='human' AND disabled_at = NONE`），展示 display_name / email / 角色；`subject` 空的成员显示「待加入」态。 _（`members-data.test.ts`「只读 human 且未 disabled 的用户，并把 subject 空值派生成待加入」）_
+- [x] 添加 email + 角色 → 调 `POST .../members` → 成功后重新直连读，花名册出现新「待加入」成员。 _（`members-data.test.ts`「添加 email + 角色成功时返回 ok:true」；`members-data.ts` `$post` 走 `/api/workspaces/:slug/members`；重读冒烟归入 QA 批次）_
+- [x] 改角色调 `PATCH .../members/:userId`、移除调 `DELETE .../members/:userId`，均生效且花名册刷新。 _（`members-data.test.ts` patch/delete 成功与失败归一各例）_
+- [x] 写路径全部走后端 endpoint，前端无对 human `user` 的直连 INSERT/UPDATE/DELETE。 _（`members-data.ts` 写路径仅 hono client `$post/$patch/$delete` 后端 endpoint，无直连写 SQL）_
+- [x] 入口可见性走 `permissions.ts` seam；非管理员写操作后端 403 时前端有错误态、不崩。 _（`permissions.ts`+`permissions.test.ts` seam；`members-data.test.ts`「后端拒绝时返回 ok:false 和错误消息」「请求抛错时返回 ok:false」归一错误态）_
+- [x] `members-data.ts` 有单测覆盖 load（含 pending 派生）与三个写动作（成功 / 失败归一）。 _（`members-data.test.ts` 7+ 例精确匹配）_
+- [x] `pnpm --filter @surreal-ck/web test` / `typecheck` / `build` 通过；无 legacy `appApi` / desktop import。 _（CI 绿；`web/legacy/` 已删除，无 legacy import 可能存在）_
 
 ## 显式不做
 

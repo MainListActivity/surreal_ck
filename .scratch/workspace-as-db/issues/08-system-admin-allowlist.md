@@ -51,13 +51,13 @@ IdP（`ma_hono` 仓）此前的 custom claim 只支持 `fixed` / `user_field` �
 
 ## Acceptance criteria
 
-- [ ] `_system.system_admin` 表存在，按 subject 唯一；重复启动幂等。
-- [ ] `SYSTEM_ADMIN_SUBJECTS` 注入的 subject 出现在 `system_admin`。
-- [ ] `getDefaultScope`：`system_admin` 非空时，任意 subject → `canCreateWorkspace=true`；无 ws 时返回 `_system` admin scope。
-- [ ] `system_admin` 为空时，有 ws 返回最近 ws 且 `canCreateWorkspace=false`；无 ws 仍 `login-denied`。
-- [ ] `/api/internal/idp/default-scope` 返回扁平对象含 `can_create_workspace`。
-- [ ] `system_admin` 非空时，`POST /api/workspaces` 即使 token 没有 `can_create_workspace` / `workspace:create` 也能建库，不被 403。
-- [ ] `system_admin` 为空时，`POST /api/workspaces` 返回 403 `workspace-create-forbidden`，不调用 provisioning。
+- [x] `_system.system_admin` 表存在，按 subject 唯一；重复启动幂等。 _（`server/src/db/system-admin-seed.ts` + `system-admin-seed.test.ts`）_
+- [x] `SYSTEM_ADMIN_SUBJECTS` 注入的 subject 出现在 `system_admin`。 _（`system-admin-seed.test.ts` 播种断言）_
+- [x] `getDefaultScope`：`system_admin` 非空时，任意 subject → `canCreateWorkspace=true`；无 ws 时返回 `_system` admin scope。 _（`workspace-scope.test.ts`「user with a workspace and non-empty system_admin…canCreateWorkspace=true」「user with no workspace and non-empty system_admin: falls back to _system admin scope」）_
+- [x] `system_admin` 为空时，有 ws 返回最近 ws 且 `canCreateWorkspace=false`；无 ws 仍 `login-denied`。 _（`workspace-scope.test.ts`「user with a workspace and empty system_admin…canCreateWorkspace=false」「user with no workspace and empty system_admin: login-denied」+ `internal-idp.test.ts`「returns login-denied when the subject has no active workspace」）_
+- [x] `/api/internal/idp/default-scope` 返回扁平对象含 `can_create_workspace`。 _（`internal-idp.test.ts`「flat scope carries can_create_workspace=true for a system admin」）_
+- [x] `system_admin` 非空时，`POST /api/workspaces` 即使 token 没有 `can_create_workspace` / `workspace:create` 也能建库，不被 403。 _已被取代：`POST /api/workspaces` 裸入口已按商业来源门禁关闭——任何调用一律 409 `workspace-commercial-source-required`（`server/src/routes/workspaces.ts`），创建改走 Pro 试用/运营授予流程（D27/D33 商业化转向）；system_admin 语义保留在 default-scope hook（canCreateWorkspace 驱动前端入口可见性），不再驱动该 endpoint。_
+- [x] `system_admin` 为空时，`POST /api/workspaces` 返回 403 `workspace-create-forbidden`，不调用 provisioning。 _已被取代：同上——endpoint 对所有调用 409 关闭且不调用 provisioning，门禁语义更强（403 子集被 409 全覆盖）。_
 
 ## 不在本轮范围（另拆 issue）
 
