@@ -278,19 +278,43 @@ describe("frontend-recovery-gate.sh 准入门禁（只读）", () => {
     expect(r.out).toContain("could not read check runs");
   });
 
-  test("origin 健康 body 非 ok（degraded）时拒绝", async () => {
+  test("origin 数据面不可用（degraded/down）时拒绝", async () => {
     const ctx = makeContext();
     const r = await runGate(ctx, { FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"down"}' });
     expect(r.code).toBe(1);
-    expect(r.out).toContain("origin health probe is not ok");
+    expect(r.out).toContain("origin health probe is not operational");
     expect(remoteCalls(ctx)).toEqual([]);
+  });
+
+  test("config 段解释的 degraded 也拒绝（D42 后 degraded 即真实降级）", async () => {
+    const ctx = makeContext();
+    const r = await runGate(ctx, {
+      FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"],"featuresOff":[]}}',
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("origin health probe is not operational");
+  });
+
+  test("过渡兼容：D42 前版本仅 ai-decision-model degraded 时允许恢复", async () => {
+    const ctx = makeContext();
+    const r = await runGate(ctx, {
+      FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}}',
+    });
+    expect(r.code).toBe(0);
+  });
+
+  test("无 config 解释的 degraded 仍拒绝", async () => {
+    const ctx = makeContext();
+    const r = await runGate(ctx, { FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up"}' });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("origin health probe is not operational");
   });
 
   test("origin 健康探测 curl 失败时拒绝", async () => {
     const ctx = makeContext();
     const r = await runGate(ctx, { FAKE_HEALTH_RC: "22", FAKE_HEALTH_BODY: "" });
     expect(r.code).toBe(1);
-    expect(r.out).toContain("origin health probe is not ok");
+    expect(r.out).toContain("origin health probe is not operational");
     expect(remoteCalls(ctx)).toEqual([]);
   });
 });

@@ -10,7 +10,13 @@ test("zod-jitless 先执行时共享 schema 初始化不触发 eval 能力探测
     await import("./web/src/zod-jitless.ts");
     await import("./shared/src/roster-meeting-voting.ts");
     const { util } = await import("zod");
-    console.log(typeof Object.getOwnPropertyDescriptor(util.allowsEval, "value")?.get);
+    let owner = util.allowsEval;
+    let descriptor;
+    while (owner && !descriptor) {
+      descriptor = Object.getOwnPropertyDescriptor(owner, "value");
+      owner = Object.getPrototypeOf(owner);
+    }
+    console.log(typeof descriptor?.get);
   `;
   const proc = Bun.spawn(["bun", "-e", script], {
     cwd: new URL("../../", import.meta.url).pathname,
