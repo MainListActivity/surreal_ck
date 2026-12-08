@@ -151,6 +151,7 @@ jobs:
           "$SURREAL_BINARY" validate shared/sql/workspace-template/087-observer-aggregate-portal.surql
           "$SURREAL_BINARY" validate shared/sql/workspace-template/092-hosted-workspace-read-only.surql
           "$SURREAL_BINARY" validate shared/sql/workspace-template/093-casework-display-metadata.surql
+          "$SURREAL_BINARY" validate shared/sql/workspace-template/096-roster-receipt-tally.surql
           "$SURREAL_BINARY" validate shared/sql/system/053-paddle-billing-webhook.surql
           "$SURREAL_BINARY" validate shared/sql/system/056-paddle-hosted-workspace-quota.surql
           "$SURREAL_BINARY" validate shared/sql/system/057-paddle-billing-country.surql

@@ -326,17 +326,66 @@ export type VoterStanding = {
   groupSummary: ReorgVotingShares;
 };
 
+export type BallotExclusion = "secured_only" | "unapproved" | "no_weight" | "no_group_shares";
+
+export const ballotExclusionMessages = {
+  zh: {
+    secured_only: "本票已留存。按当前口径，根据《企业破产法》第 59 条第 3 款，对该事项不享有表决权，本票不计入有效票。",
+    unapproved: "本票已留存。按当前口径，没有可计票的核定债权额或法院临时确定金额，本票不计入有效票。",
+    no_weight: "本票已留存。按当前口径，该事项无有效表决权权重，本票不计入有效票。",
+    no_group_shares: "本票已留存。按当前口径，未登记有效分组表决权份额，本票不计入有效票。",
+  },
+  en: {
+    secured_only: "Your selection was recorded. Under the current voting basis, Article 59(3) excludes this ballot from the valid tally on this item.",
+    unapproved: "Your selection was recorded. Under the current voting basis, there is no verified or court-set temporary claim amount in the voting basis for this item. This ballot is excluded from the valid tally.",
+    no_weight: "Your selection was recorded. Under the current voting basis, this ballot has no eligible voting weight for this item and is excluded from the valid tally.",
+    no_group_shares: "Your selection was recorded. Under the current voting basis, this ballot has no eligible voting shares in any group and is excluded from the valid tally.",
+  },
+} satisfies Record<"zh" | "en", Record<BallotExclusion, string>>;
+
+const archivedBallotMessages = {
+  zh: {
+    excluded: "本票已留存。工作区归档表目前标记为未计入有效票，最终结果请向会议管理人核对。",
+    unavailable: "暂无法确认本票的归档计票状态，可稍后重查或向会议管理人核对。",
+  },
+  en: {
+    excluded: "Your selection was recorded. The workspace archive table currently marks this ballot as excluded. Ask the meeting administrator to confirm the final tally.",
+    unavailable: "The archived tally for this ballot is unavailable. Check again later or contact the meeting administrator.",
+  },
+};
+
+export function archivedBallotText(language: "zh" | "en", counted: boolean | undefined): string | undefined {
+  if (counted === true) return undefined;
+  const copy = archivedBallotMessages[language];
+  return counted === false ? copy.excluded : copy.unavailable;
+}
+
+export function ballotExclusion(standing: VoterStanding, matterType?: PollMatterType): BallotExclusion | undefined {
+  if (standing.threshold === "reorganization_grouped") {
+    return Object.values(standing.groupSummary).some(share => share > 0) ? undefined : "no_group_shares";
+  }
+  if (standing.basis === "secured_only") {
+    return securedOnlyHasVotingRights(resolvePollMatterType(matterType).matterType) ? undefined : "secured_only";
+  }
+  if (standing.basis === "unapproved") return "unapproved";
+  return standing.votingWeight > 0 ? undefined : "no_weight";
+}
+
 export function describeVoterStanding(input: {
   procedureType?: unknown;
   votingSettings?: unknown;
   votingWeight?: unknown;
   groupSummary?: unknown;
   hasWeightField?: boolean;
+  employeeOnly?: boolean;
   caseClaim?: CaseUnsecuredVotingWeight | null;
 }): VoterStanding {
   const settings = rosterVotingSettingsSchema.safeParse(input.votingSettings).data;
   const threshold = settings?.threshold ?? defaultResolutionThreshold(input.procedureType);
   const groupSummary = threshold === "reorganization_grouped" ? parseReorgGroupSummary(input.groupSummary) : {};
+  if (input.employeeOnly && threshold !== "reorganization_grouped") {
+    return { threshold, basis: "amount", votingWeight: 0, groupSummary };
+  }
   if (input.caseClaim) {
     if (!input.caseClaim.approved) {
       return { threshold, basis: "unapproved", votingWeight: 0, groupSummary };
@@ -373,6 +422,38 @@ export function formatVoterStandingZh({ threshold, basis, votingWeight, groupSum
     ? groupedShares.length ? `本户有效表决权份额：${groupedShares.join("；")}` : "本户未登记有效分组表决权份额"
     : weightText;
   return `${modeLabel}。${shareText}。`;
+}
+
+export const resolutionThresholdLabelsEn: Record<ResolutionThresholdKind, string> = {
+  ordinary: "Bankruptcy liquidation / ordinary resolution (headcount > 50% and unsecured claim value ≥ 50%, Art. 64)",
+  special: "Conciliation agreement / special resolution (headcount > 50% and unsecured claim value ≥ two-thirds, Art. 97)",
+  reorganization_grouped: "Draft reorganization plan / group voting (each creditor group: headcount > 50% and claim value ≥ two-thirds, Arts. 82 and 84)",
+};
+
+export const reorgVotingGroupLabelsEn: Record<ReorgVotingGroupKey, string> = {
+  secured: "Secured creditors", employee: "Employee claims", tax: "Tax claims",
+  ordinary: "Ordinary unsecured claims", small_ordinary: "Small ordinary unsecured claims", equity: "Capital contributors",
+};
+
+export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSummary }: VoterStanding): string {
+  const amount = new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 });
+  let detail: string;
+  if (threshold === "reorganization_grouped") {
+    const shares = REORG_VOTING_GROUP_KEYS.flatMap(key => {
+      const value = groupSummary[key];
+      return value === undefined ? [] : [`${reorgVotingGroupLabelsEn[key]}: ${amount.format(value)}`];
+    });
+    detail = shares.length ? `Eligible voting shares: ${shares.join("; ")}` : "No registered voting shares";
+  } else if (basis === "secured_only") {
+    detail = "Secured claims only. Article 59(3) excludes voting on conciliation agreements and bankruptcy estate distribution plans.";
+  } else if (basis === "unapproved") {
+    detail = "The claim amount is undetermined. Article 59(2) requires a court-set temporary amount for voting.";
+  } else if (basis === "headcount") {
+    detail = `Headcount voting weight: ${amount.format(votingWeight)}`;
+  } else {
+    detail = `Eligible unsecured voting weight: ${amount.format(votingWeight)}`;
+  }
+  return `${resolutionThresholdLabelsEn[threshold]}. ${detail}`;
 }
 
 export function resolveRowCaseClaim(

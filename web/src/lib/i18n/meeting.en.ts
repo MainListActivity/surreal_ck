@@ -1,4 +1,5 @@
 import { formatVotingAmount } from "@surreal-ck/shared/roster-polls";
+import { ballotExclusionMessages, reorgVotingGroupLabelsEn, resolutionThresholdLabelsEn } from "@surreal-ck/shared/roster-meeting-voting";
 import { groupedTallyText } from "./meeting-tally";
 import type { MeetingMessages } from "./meeting.zh";
 
@@ -92,19 +93,8 @@ export const meetingEn: MeetingMessages = {
     closing: "This notice is hereby issued.",
   },
   voting: {
-    thresholds: {
-      ordinary: "Bankruptcy liquidation / ordinary resolution (headcount > 50% and unsecured claim value ≥ 50%, Art. 64)",
-      special: "Bankruptcy settlement / special resolution (headcount > 50% and unsecured claim value ≥ two-thirds, Art. 97)",
-      reorganization_grouped: "Draft reorganization plan / group voting (each creditor group: headcount > 50% and claim value ≥ two-thirds, Arts. 82 and 84)",
-    },
-    groups: {
-      secured: "Secured creditors",
-      employee: "Employee claims",
-      tax: "Tax claims",
-      ordinary: "Ordinary unsecured claims",
-      small_ordinary: "Small ordinary unsecured claims",
-      equity: "Capital contributors",
-    },
+    thresholds: resolutionThresholdLabelsEn,
+    groups: reorgVotingGroupLabelsEn,
     outcomes: { passed: "Passed", failed: "Not passed", basis_insufficient: "Basis not verified" },
     groupedBasis: "The voting basis for the groups still needs verification.",
     allPassed: "All voting groups approved the plan. Under Article 86, submit it to the people’s court for approval within 10 days.",
@@ -117,9 +107,9 @@ export const meetingEn: MeetingMessages = {
     noWeight: "You have no voting weight for this resolution.",
     securedOnlyWeight: "You hold secured claims only. You cannot vote on conciliation agreements or bankruptcy estate distribution plans (Art. 59(3)). On other matters, you count toward the headcount but not the unsecured claim amount.",
     unapprovedWeight: "Your unsecured claim amount has not been verified. Under Article 59(2), you cannot vote on an undetermined claim unless the court sets a temporary amount.",
-    weightAmount: (weight) => `Your eligible unsecured claim amount: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(weight)}`,
+    weightAmount: (weight) => `Your eligible unsecured voting weight: ${formatVotingAmount(weight)}`,
     noShares: "You do not have registered voting shares for any group.",
-    share: (group, value) => `${group}: CNY ${new Intl.NumberFormat("en-US", { maximumFractionDigits: 4 }).format(value)}`,
+    share: (group, value) => `${group}: ${formatVotingAmount(value)}`,
   },
   feedback: {
     verification: { error: "Security verification failed. Try again.", retry: "Retry", unavailable: "Security verification is not configured." },
@@ -722,6 +712,10 @@ export const meetingEn: MeetingMessages = {
     deadline: "Deadline (Beijing time)",
     revision: "Item version",
     voteRecorded: "Vote recorded:",
+    ballotExclusions: ballotExclusionMessages.en,
+    exclusionBeforeSubmit: "You can record a selection and written comment. Under the current voting rules, this ballot is excluded from the valid tally.",
+    recordSelection: "Record selection",
+    changeSelection: "Change recorded selection",
     submissionTime: "Submitted (Beijing time)",
     receiptNumber: "Receipt number",
     writtenComment: "Written comment:",
@@ -901,6 +895,7 @@ export const meetingEn: MeetingMessages = {
   rosterMeetingScreen: {
     rosterMeeting: "Roster meeting",
     hostEnded: "The host ended the meeting",
+    currentVotingBasis: "Current voting eligibility",
     questionSubmitted: "Your written question was sent. The host can see it now.",
     statementSubmitted: "Your written statement was submitted. The host can see it now.",
     submitFailed: "Couldn't submit. Try again later.",

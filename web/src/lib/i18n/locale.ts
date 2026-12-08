@@ -41,6 +41,10 @@ const preference = writable<Locale>(initialLocale());
 export const locale: Readable<Locale> = { subscribe: preference.subscribe };
 export const currentLocale = fromStore(locale);
 
+export function setPageLocale(language: Locale): void {
+  preference.set(language);
+}
+
 locale.subscribe((language) => {
   if (typeof document !== "undefined") {
     document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
@@ -53,7 +57,7 @@ export function selectLocale(language: Locale): void {
   } catch {
     // 浏览器不允许写 Cookie 时，当前页仍可切换。
   }
-  preference.set(language);
+  setPageLocale(language);
 }
 
 export function messageScope<Messages>(

@@ -3,12 +3,11 @@
   import DeliveryPullAgentCard from "./DeliveryPullAgentCard.svelte";
   import DeliveryUpgradeCard from "./DeliveryUpgradeCard.svelte";
   import { ArrowLeft, Cloud as CloudIcon, KeyRound, ShieldCheck } from "@lucide/svelte";
-  import { locale } from "../lib/i18n/locale";
+  import { deliveryCatalog } from "../lib/i18n/delivery";
   import { cloudAuthorization, cloudGrantSchemas } from "@surreal-ck/shared/delivery-cloud-authorization";
   import { cloudRegions, cloudSizes, isMainlandRegion, type DeliveryOrderView } from "@surreal-ck/shared/delivery-order";
   import {
-    createDeliveryClient, DeliveryApiError, DeliveryUploadError, estimateMonthlyUsd, failureLabels, providerGuides, stateLabels, submitCredential,
-    preflightWarningLabels,
+    createDeliveryClient, DeliveryApiError, deliveryErrorMessage, estimateMonthlyUsd, providerGuides, submitCredential,
     type Cloud, type Provider,
   } from "../lib/delivery/wizard";
 
@@ -21,7 +20,7 @@
   let view = $state<DeliveryOrderView | null>(null);
   let needCountry = $state(false);
   let country = $state("");
-  let error = $state("");
+  let error = $state<{ cause: unknown } | "credential-format" | null>(null);
   let busy = $state(false);
   let editingCloud = $state(false);
   let provider = $state<Provider>("aws");
@@ -33,6 +32,8 @@
   let credential = $state<Record<string, string>>({});
   let agreed = $state(false);
 
+  const { messages, language } = $derived($deliveryCatalog);
+  const { wizard: copy, guide: cloudGuide } = $derived(messages);
   const mainland = $derived(isMainlandRegion(region));
   const showCloudForm = $derived(Boolean(view && configurable.has(view.state) && !view.consent && (editingCloud || !view.cloud)));
   const awaitingCredentials = $derived(Boolean(view?.state === "credentials_pending" && view.cloud && !view.preflightPending && !editingCloud));
@@ -61,20 +62,14 @@
     return cloudAuthorization(view.authorization, orderId, cloud);
   });
 
-  function message(cause: unknown): string {
-    if (cause instanceof DeliveryApiError) return cause.message;
-    if (cause instanceof DeliveryUploadError) return "凭证上传失败，请重新提交";
-    return "交付订单请求失败，请稍后重试";
-  }
-
   async function run(action: () => Promise<DeliveryOrderView | void>) {
     busy = true;
-    error = "";
+    error = null;
     try {
       const next = await action();
       if (next) view = next;
     } catch (cause) {
-      error = message(cause);
+      error = { cause };
     } finally {
       busy = false;
     }
@@ -85,14 +80,14 @@
       view = await client.load(orderId);
     } catch (cause) {
       if (!(cause instanceof DeliveryApiError) || cause.status !== 404) {
-        error = message(cause);
+        error = { cause };
         return;
       }
       try {
         view = await client.claim(orderId);
       } catch (claimError) {
         if (claimError instanceof DeliveryApiError && claimError.code === "delivery-country-required") needCountry = true;
-        else error = message(claimError);
+        else error = { cause: claimError };
       }
     }
   }
@@ -120,7 +115,7 @@
       if (!view?.cloud) return;
       const grant = cloudGrantSchemas[view.cloud.provider].safeParse($state.snapshot(credential));
       if (!grant.success) {
-        error = "请核对本单授权标识的格式。";
+        error = "credential-format";
         return;
       }
       const ticket = await client.issueUpload(orderId);
@@ -141,112 +136,109 @@
 
 <div class="delivery-page">
   <header class="topbar">
-    <button class="back" type="button" onclick={() => onback?.()}><ArrowLeft size={14} />返回</button>
-    <span class="brand"><CloudIcon size={15} />私有云一键交付</span>
+    <button class="back" type="button" onclick={() => onback?.()}><ArrowLeft size={14} />{copy.back}</button>
+    <span class="brand"><CloudIcon size={15} />{copy.title}</span>
   </header>
 
   <main class="content">
     <section class="hero">
-      <h1>订单 {orderId}</h1>
-      {#if view}<p>{stateLabels[view.state]}{view.paymentStatus === "reversed" ? "（付款已撤销，交付已停止）" : ""}</p>{/if}
+      <h1>{copy.order(orderId)}</h1>
+      {#if view}<p>{messages.orderStates[view.state]}{view.paymentStatus === "reversed" ? copy.paymentReversed : ""}</p>{/if}
     </section>
 
-    {#if error}<p class="error" role="alert">{error}</p>{/if}
+    {#if error}<p class="error" role="alert">{error === "credential-format" ? copy.invalidCredentialFormat : deliveryErrorMessage(error.cause, language, messages)}</p>{/if}
 
     {#if needCountry && !view}
       <section class="card">
-        <h2>确认账单国家或地区</h2>
-        <label>两位国家代码<input bind:value={country} maxlength="2" placeholder="例如 US、DE、CN" /></label>
+        <h2>{copy.confirmCountry}</h2>
+        <label>{copy.countryCode}<input bind:value={country} maxlength="2" placeholder={copy.countryExample} /></label>
         <button type="button" disabled={busy || !/^[A-Za-z]{2}$/u.test(country)}
-          onclick={() => run(() => client.claim(orderId, country.toUpperCase()))}>认领订单</button>
+          onclick={() => run(() => client.claim(orderId, country.toUpperCase()))}>{copy.claim}</button>
       </section>
     {/if}
 
     {#if view && showCloudForm}
       <section class="card">
-        <h2>选择云环境</h2>
-        <p class="hint">{$locale === "en"
-          ? "Bring your own server with Ubuntu 22.04/24.04, Debian 12, RHEL 9, Rocky Linux 9 or AlmaLinux 9 on x86_64 or aarch64. EL9 support has been validated in containers. Coordinate host acceptance with the delivery team."
-          : "自带服务器可用 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 或 AlmaLinux 9，支持 x86_64 和 aarch64。EL9 已完成容器验证，真实主机须由交付团队验收。"}</p>
+        <h2>{copy.cloud}</h2>
+        <p class="hint">{copy.hostRequirements}</p>
         <div class="choices">
           {#each Object.entries(providerGuides) as [id, guide] (id)}
             <button type="button" class:selected={provider === id} disabled={guide.comingSoon && !view.authorization?.[id as Provider]}
-              onclick={() => selectProvider(id as Provider)}>{guide.name}{guide.comingSoon ? "（即将推出）" : ""}</button>
+              onclick={() => selectProvider(id as Provider)}>{cloudGuide.providerName(id as Provider, guide.name)}{guide.comingSoon ? copy.comingSoon : ""}</button>
           {/each}
         </div>
-        <label>地域
+        <label>{copy.region}
           <select bind:value={region}>
-            {#each cloudRegions[provider] as entry (entry.id)}<option value={entry.id}>{entry.label}（{entry.id}）</option>{/each}
+            {#each cloudRegions[provider] as entry (entry.id)}<option value={entry.id}>{copy.regionOption(cloudGuide.regionName(entry.id, entry.label), entry.id)}</option>{/each}
           </select>
         </label>
-        <label>规格
+        <label>{copy.size}
           <select bind:value={size}>
             {#each Object.entries(cloudSizes) as [id, spec] (id)}
-              <option value={id}>{id} · {spec.vcpu} vCPU / {spec.ramGb} GB 内存 / {spec.diskGb} GB 磁盘</option>
+              <option value={id}>{copy.sizeOption(id, spec.vcpu, spec.ramGb, spec.diskGb)}</option>
             {/each}
           </select>
         </label>
         {#if provider === "oci"}
-          <label>处理器架构
+          <label>{copy.architecture}
             <select bind:value={architecture}>
-              <option value="amd64">AMD E4（amd64）</option>
-              <option value="arm64">Ampere A1（arm64）</option>
+              <option value="amd64">{copy.amd64}</option>
+              <option value="arm64">{copy.arm64}</option>
             </select>
           </label>
         {/if}
         {#if mainland}
-          <label>应用域名<input bind:value={domain} placeholder="ck.example.cn" /></label>
-          <label class="check"><input type="checkbox" bind:checked={icpFiled} />该域名已完成 ICP 备案</label>
-          <p class="hint">请使用您已备案的域名，或将地域改为香港。</p>
+          <label>{copy.domain}<input bind:value={domain} placeholder="ck.example.cn" /></label>
+          <label class="check"><input type="checkbox" bind:checked={icpFiled} />{copy.icpFiled}</label>
+          <p class="hint">{copy.icpHint}</p>
         {/if}
         {#if providerGuides[provider].comingSoon}
-          <p class="hint">预检后按所选地域及规格显示月费预估，以云账单为准。</p>
+          <p class="hint">{copy.preflightEstimate}</p>
         {:else}
-          <p class="hint">预估云费用：{estimateMonthlyUsd(size)}</p>
+          <p class="hint">{copy.estimatedCost(estimateMonthlyUsd(size, copy.budget))}</p>
         {/if}
-        <button type="button" disabled={busy || (mainland && (!domain.trim() || !icpFiled))} onclick={saveCloud}>保存并继续</button>
+        <button type="button" disabled={busy || (mainland && (!domain.trim() || !icpFiled))} onclick={saveCloud}>{copy.continue}</button>
       </section>
     {/if}
 
     {#if view && awaitingCredentials && view.cloud}
       {@const guide = providerGuides[view.cloud.provider]}
       <section class="card">
-        <h2><KeyRound size={15} />授权 {guide.name} 账户</h2>
-        {#if authorization}
-          <ol>{#each authorization.steps as step (step)}<li>{step}</li>{/each}</ol>
-          {#if authorization.url}<a href={authorization.url} target="_blank" rel="noopener noreferrer">打开 CloudFormation</a>{/if}
+        <h2><KeyRound size={15} />{copy.authorize(cloudGuide.providerName(view.cloud.provider, guide.name))}</h2>
+        {#if authorization && view.authorization}
+          <ol>{#each cloudGuide.steps(view.cloud.provider, orderId, view.authorization, authorization) as step (step)}<li>{step}</li>{/each}</ol>
+          {#if authorization.url}<a href={authorization.url} target="_blank" rel="noopener noreferrer">{copy.openCloudFormation}</a>{/if}
         {:else}
-          <p class="hint">该云尚未开放自动开通，请选择其他云环境。</p>
+          <p class="hint">{copy.cloudUnavailable}</p>
         {/if}
-        {#if view.credentialsExpired}<p class="error">上次提交的凭证已过期并被擦除，请重新提交。</p>{/if}
+        {#if view.credentialsExpired}<p class="error">{copy.expired}</p>{/if}
         {#each guide.fields as field (field.key)}
-          <label>{field.label}
+          <label>{cloudGuide.fieldName(view.cloud.provider, field.key, field.label)}
             <input type={field.sensitive ? "password" : "text"} autocomplete="off" spellcheck="false" bind:value={credential[field.key]} />
           </label>
         {/each}
         {#if authorization?.script}<pre class="command">{authorization.script}</pre>{/if}
-        <p class="hint"><ShieldCheck size={13} />凭证在浏览器内用 age 加密后直接提交给交付服务；本站不接收明文。72 小时内未确认或订单结束即擦除。</p>
+        <p class="hint"><ShieldCheck size={13} />{copy.encryption}</p>
         <div class="actions">
-          <button type="button" disabled={busy || !authorization || guide.fields.some((field) => !credential[field.key]?.trim())} onclick={uploadCredential}>加密并提交</button>
-          <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>更换云环境</button>
+          <button type="button" disabled={busy || !authorization || guide.fields.some((field) => !credential[field.key]?.trim())} onclick={uploadCredential}>{copy.submitCredentials}</button>
+          <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>{copy.changeCloud}</button>
         </div>
       </section>
     {/if}
 
     {#if view?.preflightPending}
-      <section class="card"><h2>正在预检</h2><p class="hint">交付服务正在只读核验权限、配额和地域，完成后此页自动更新。</p></section>
+      <section class="card"><h2>{copy.preflightRunning}</h2><p class="hint">{copy.preflightHint}</p></section>
     {/if}
 
     {#if view?.state === "preflight_failed" && view.failure && !editingCloud}
       <section class="card">
-        <h2>预检未通过</h2>
-        <p class="error">{failureLabels[view.failure]}</p>
-        {#if view.permissions?.missing.length}<p>请补齐以下权限：{view.permissions.missing.join("、")}</p>{/if}
+        <h2>{copy.preflightFailed}</h2>
+        <p class="error">{messages.failures[view.failure]}</p>
+        {#if view.permissions?.missing.length}<p>{copy.permissions(view.permissions.missing.join(language === "en" ? ", " : "、"))}</p>{/if}
         {#if view.permissions?.excess}
-          <p>{view.cloud?.provider === "hetzner" ? "请为本单使用空项目，并使用该项目的 API token 与 S3 凭证。"
-            : "检测到超出本单范围的授权，请按指引收窄后重试。"}</p>
+          <p>{view.cloud?.provider === "hetzner" ? copy.hetznerExcess : copy.excess}</p>
         {/if}
-        <button type="button" disabled={busy} onclick={() => { editingCloud = true; }}>调整后重新提交</button>
+        <button type="button" disabled={busy} onclick={() => { editingCloud = true; }}>{copy.retryConfig}</button>
       </section>
     {/if}
 
@@ -254,38 +246,38 @@
       {@const plan = view.plan}
       {@const planHash = view.planHash}
       <section class="card">
-        <h2>开通计划</h2>
+        <h2>{copy.plan}</h2>
         {#if plan.provisioning}
-          <p>{plan.provisioning.zone} · {plan.provisioning.instanceType} · {view.cloud?.provider === "hetzner" ? "至少 " : ""}{plan.provisioning.diskGb} GiB SSD</p>
-          {#if plan.provisioning.architecture}<p>发布包架构 {plan.provisioning.architecture}</p>{/if}
+          <p>{plan.provisioning.zone} · {plan.provisioning.instanceType} · {view.cloud?.provider === "hetzner" ? copy.atLeast : ""}{plan.provisioning.diskGb} GiB SSD</p>
+          {#if plan.provisioning.architecture}<p>{copy.planArchitecture(plan.provisioning.architecture)}</p>{/if}
         {/if}
         <ul>{#each plan.resources as resource (resource.kind)}<li>{resource.kind} × {resource.quantity}</li>{/each}</ul>
         {#if plan.inbound.length}
-          <p>入站规则：{plan.inbound.map((rule) => `${rule.protocol} ${rule.from}-${rule.to} ← ${rule.source}`).join("；")}</p>
+          <p>{copy.inbound(plan.inbound.map((rule) => `${rule.protocol} ${rule.from}-${rule.to} ← ${rule.source}`).join(language === "en" ? "; " : "；"))}</p>
         {/if}
-        <p>预估月费：{(plan.monthlyCost.minorUnits / 100).toFixed(2)} {plan.monthlyCost.currency}（按 100 GiB 备份存储估算，以云账单为准）</p>
+        <p>{copy.monthlyEstimate((plan.monthlyCost.minorUnits / 100).toFixed(2), plan.monthlyCost.currency)}</p>
         {#each plan.warnings ?? [] as warning (warning)}
-          <p class="hint">{preflightWarningLabels[warning]}</p>
+          <p class="hint">{messages.warnings[warning]}</p>
         {/each}
-        <p class="hint">计划摘要 {planHash.slice(0, 12)}…</p>
-        <h3>授权条款（版本 {view.terms.version}）</h3>
+        <p class="hint">{copy.planDigest(planHash.slice(0, 12))}</p>
+        <h3>{copy.terms(view.terms.version)}</h3>
         <pre class="terms">{view.terms.text}</pre>
-        <label class="check"><input type="checkbox" bind:checked={agreed} />我已阅读并同意按上述计划代为开通</label>
+        <label class="check"><input type="checkbox" bind:checked={agreed} />{copy.agree}</label>
         <div class="actions">
           <button type="button" disabled={busy || !agreed}
-            onclick={() => run(() => client.consent(orderId, { planHash, termsVersion: view!.terms.version, termsHash: view!.terms.hash }))}>确认开通</button>
-          <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>修改配置</button>
+            onclick={() => run(() => client.consent(orderId, { planHash, termsVersion: view!.terms.version, termsHash: view!.terms.hash }))}>{copy.provision}</button>
+          <button type="button" class="ghost" disabled={busy} onclick={() => { editingCloud = true; }}>{copy.changeConfig}</button>
         </div>
       </section>
     {/if}
 
     {#if (view?.state === "completed" || view?.state === "rolled_back") && view.plan?.provisioning}
       <section class="card">
-        <h2>撤销本单云授权</h2>
+        <h2>{copy.revoke}</h2>
         {#if view.cloud && providerGuides[view.cloud.provider].comingSoon}
-          <p>{view.plan.provisioning.revokeCommand}</p>
+          <p>{cloudGuide.revocation(view.cloud.provider, orderId, view.plan.provisioning.revokeCommand)}</p>
         {:else}
-          <p>请在目标云账户执行以下命令，并核对交付身份已失去本单访问权限。</p>
+          <p>{copy.revokeCommand}</p>
           <pre class="command">{view.plan.provisioning.revokeCommand}</pre>
         {/if}
       </section>
@@ -303,12 +295,12 @@
 
     {#if view?.state === "failed"}
       <section class="card">
-        <h2>交付失败</h2>
-        {#if view.failure}<p class="error">{failureLabels[view.failure]}</p>{/if}
+        <h2>{copy.deliveryFailed}</h2>
+        {#if view.failure}<p class="error">{messages.failures[view.failure]}</p>{/if}
         {#if view.canRecover}
           <div class="actions">
-            <button type="button" disabled={busy} onclick={() => run(() => client.recover(orderId, "retry"))}>从检查点重试</button>
-            <button type="button" class="ghost" disabled={busy} onclick={() => run(() => client.recover(orderId, "rollback"))}>回滚已创建资源</button>
+            <button type="button" disabled={busy} onclick={() => run(() => client.recover(orderId, "retry"))}>{copy.retryCheckpoint}</button>
+            <button type="button" class="ghost" disabled={busy} onclick={() => run(() => client.recover(orderId, "rollback"))}>{copy.rollBack}</button>
           </div>
         {/if}
       </section>

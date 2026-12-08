@@ -144,7 +144,7 @@ describe("Markdown 卷宗与组件", () => {
       return source;
     });
     expect(master).toContain("bind:value={caseDraft.supplement_fee_standard}");
-    expect(reorg).toContain("{@render reorgConversionHistory(conversions)}");
+    expect(reorg).toContain("{@render reorgConversionHistory(conversions, $bankruptcyCaseCatalog.messages, money)}");
     expect(reorg).toContain("await syncForfeitedDepositToEstateAsset(conn, row);\n      onupdated?.();");
     expect(assets).toContain("loadedRevision === revision");
     expect(workbench).toContain('onclick={() => go("announce")}>{caseCopy.openAnnouncement}');
