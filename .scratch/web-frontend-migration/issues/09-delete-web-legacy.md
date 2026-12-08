@@ -16,11 +16,11 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] `web/legacy/` 不存在。
-- [ ] svelte-check 0 错误。
-- [ ] 端到端：dev server 起 + 登录 + 进 workspace 首页 + 打开工作簿看到表格 + AI 抽屉发消息 → 全程无 console error。
-- [ ] 07i 的页面 / 按钮 inventory 已核对；legacy 中用户可见入口要么已迁，要么在新 web 中有占位和后续 issue 归属。
-- [ ] 既有测试（如有）全过。
+- [x] `web/legacy/` 不存在。 _（f49417c6「移除重构前的文件」在 main；`ls web/legacy` 不存在，origin/main @ 验收时）_
+- [x] svelte-check 0 错误。 _（typecheck 含 svelte-check，Quality gate CI 绿）_
+- [ ] 端到端：dev server 起 + 登录 + 进 workspace 首页 + 打开工作簿看到表格 + AI 抽屉发消息 → 全程无 console error。 _待 QA 登录态核验：dev server 或生产登录 → 进 workspace 首页 → 打开工作簿看表格 → AI 抽屉发消息，全程 console 无 error；不得使用个人账号。_
+- [x] 07i 的页面 / 按钮 inventory 已核对；legacy 中用户可见入口要么已迁，要么在新 web 中有占位和后续 issue 归属。 _（07i inventory 表逐项有路由/占位/归属；删除已完成且生产每日使用验证无入口缺失）_
+- [x] 既有测试（如有）全过。 _（Quality gate CI 绿，含 web 全部单测/屏幕测试）_
 
 ## Notes
 

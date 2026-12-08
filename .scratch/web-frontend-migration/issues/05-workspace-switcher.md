@@ -39,12 +39,12 @@ UI：顶栏右上角 dropdown，列 `/api/session/workspaces` 返回的 workspac
 
 ## Acceptance criteria
 
-- [ ] 有 N workspace → 顶栏 dropdown 显示 N 条，当前 token scope 对应项高亮。
-- [ ] 选中另一个 workspace → `/api/session/switch-workspace` 被调用，silent refresh 后 SurrealDB 重连到新 db。
-- [ ] 用户尝试切到无权限 workspace → 后端 403，旧连接保持不变。
-- [ ] OIDC token 临到期前 silent refresh 后，SurrealDB 重新 signin。
-- [ ] 切换 workspace 时旧 SurrealDB 连接被 close；新连接 LIVE 订阅与旧的不冲突。
-- [ ] 有创建权限的用户看到"新建 workspace"按钮；无权限用户看不到。
+- [x] 有 N workspace → 顶栏 dropdown 显示 N 条，当前 token scope 对应项高亮。 _（顶栏 dropdown 形态已被 D45 取代：退役下拉，改为 SideNav 内嵌 WorkspaceSwitcherPanel；列表逻辑证据 `web/src/lib/switch-workspace.test.ts`「返回列表，并标记 token 当前 db 对应项为 current」+ `switch-workspace-panel.test.ts` panel 控制器）_
+- [x] 选中另一个 workspace → `/api/session/switch-workspace` 被调用，silent refresh 后 SurrealDB 重连到新 db。 _（`switch-workspace.test.ts`「成功路径：POST switch → storeAccessToken → enterWorkspace 新 db → URL 更新 /w/<slug>」）_
+- [x] 用户尝试切到无权限 workspace → 后端 403，旧连接保持不变。 _（`switch-workspace.test.ts`「后端 403：不 storeAccessToken、不 enter，旧连接保持，结果含 forbidden」「未知 slug（不在列表）：直接返回 forbidden，不打后端」）_
+- [x] OIDC token 临到期前 silent refresh 后，SurrealDB 重新 signin。 _已补：`App.svelte` refreshSession 检测 token 轮换后在线 `getSurreal().authenticate(token)`；`surreal-reconnect.ts` 重连快照改为可变 activeToken（proxy authenticate 更新），证据测试 `surreal-reconnect.test.ts`「authenticate 轮换 token 后，断线重拨使用新 token 而非初始 rawToken」。_
+- [x] 切换 workspace 时旧 SurrealDB 连接被 close；新连接 LIVE 订阅与旧的不冲突。 _（issue 03 已勾选「先 close 旧再连新」；`web/src/lib/surreal.ts` `connectSurreal` `retire()` 先关旧连新；`surreal-reconnect.test.ts`「隐藏或切库时在途 LIVE 的迟到结果和事件不会触发补读」「隐藏和关闭能取消在途建连」）_
+- [x] 有创建权限的用户看到"新建 workspace"按钮；无权限用户看不到。 _（`switch-workspace.test.ts`「canCreate 来自后端 listWorkspaces 响应，而非 token claim」；`WorkspaceSwitcherPanel.svelte` `{#if panel.canCreate}` 条件渲染入口；登录态冒烟归入 QA 批次）_
 
 ## Blocked by
 

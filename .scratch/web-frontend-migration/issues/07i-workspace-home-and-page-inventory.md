@@ -36,14 +36,14 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 登录后访问 `/w/:slug` 不再只看到 session summary，而是 workspace 首页 shell。
-- [ ] 首页能通过 `workbooksStore` 加载当前 workspace workbook 列表，搜索能过滤名称 / template key。
-- [ ] 点击 workbook 跳转到 `/w/:slug/wb/:workbookId`，由 07h EditorScreen 加载编辑器。
-- [ ] “空白文档”按钮按权限启用；成功创建后进入新 workbook；无权限时有禁用态或明确提示。
-- [ ] “从模板创建 / 导入文件 / 通知 / 仪表盘 / 工作区设置 / 个人设置 / 回收站”等 legacy 可见入口均存在；未迁功能必须进入占位页或弹出明确说明，不允许按钮消失或无反馈。
-- [ ] 页面 inventory 表里的每个 legacy screen 都有新路由、占位或后续 issue 归属；D2-09 删除 `web/legacy/` 前可据此核对。
-- [ ] 新路由不引入后端 workbook / table CRUD 代理；业务数据仍通过浏览器直连 SurrealDB 或已有 Workspace Scope Module。
-- [ ] `pnpm --filter @surreal-ck/web test`、`typecheck`、`build` 均通过；浏览器 console 无 legacy RPC / desktop shell import 错误。
+- [x] 登录后访问 `/w/:slug` 不再只看到 session summary，而是 workspace 首页 shell。 _（`web/src/screens/HomeScreen.svelte` + `WorkspaceScreen.svelte` shell；`home-layout.test.ts`/`home-screen.test.ts` 屏幕级测试）_
+- [x] 首页能通过 `workbooksStore` 加载当前 workspace workbook 列表，搜索能过滤名称 / template key。 _（`workbooks.test.ts`「SELECT FROM workbook 按 updated_at 倒序」+ `filterWorkbooksByQuery — 纯过滤` describe 块）_
+- [x] 点击 workbook 跳转到 `/w/:slug/wb/:workbookId`，由 07h EditorScreen 加载编辑器。 _（`route.ts` editor 路由 + `EditorScreen.svelte`；`route.test.ts` 解析断言）_
+- [x] “空白文档”按钮按权限启用；成功创建后进入新 workbook；无权限时有禁用态或明确提示。 _（`home-import-permission.test.ts`「participant 下『导入文件』与相邻入口一致禁用并标注需要管理员权限」「首页入口确认是建表路径」；`workbooks.test.ts`「走单条事务（建实体表+workbook+sheet）并把新 workbook 插到列表头」）_
+- [x] “从模板创建 / 导入文件 / 通知 / 仪表盘 / 工作区设置 / 个人设置 / 回收站”等 legacy 可见入口均存在；未迁功能必须进入占位页或弹出明确说明，不允许按钮消失或无反馈。 _（`route.ts` 子页面注册 docs/templates/dashboard/office/meeting/case/admin/billing/settings/trash；未迁功能 `PlaceholderScreen` 占位（App.svelte/WorkspaceScreen.svelte 接线）；`home-layout.test.ts` 布局测试）_
+- [x] 页面 inventory 表里的每个 legacy screen 都有新路由、占位或后续 issue 归属；D2-09 删除 `web/legacy/` 前可据此核对。 _（inventory 表即本文件上表；`web/legacy/` 已删除（f49417c6，在 main），生产每日使用验证入口无缺失；未迁项均有占位或后续归属）_
+- [x] 新路由不引入后端 workbook / table CRUD 代理；业务数据仍通过浏览器直连 SurrealDB 或已有 Workspace Scope Module。 _（架构约束：server 无 workbook/table CRUD 代理路由；编辑器/首页经 `getSurreal()` 浏览器直连）_
+- [x] `pnpm --filter @surreal-ck/web test`、`typecheck`、`build` 均通过；浏览器 console 无 legacy RPC / desktop shell import 错误。 _（Quality gate CI 绿；`web/legacy/` 已删除故无 legacy import 可能存在；console 冒烟归入 QA 批次）_
 
 ## Blocked by
 

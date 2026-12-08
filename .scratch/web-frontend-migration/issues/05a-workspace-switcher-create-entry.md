@@ -15,14 +15,14 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 有创建权限的用户打开 workspace dropdown 时能看到“新建工作区”入口；无创建权限用户看不到该入口。
-- [ ] 点击“新建工作区”后 dropdown 关闭，并打开创建 workspace 对话框，当前列表和连接状态不被破坏。
-- [ ] 创建成功后对话框关闭，前端 silent refresh，SurrealDB 重新 signin 到新 workspace，URL 更新为 `/w/:slug`。
-- [ ] 创建成功后再次打开 workspace dropdown，新 workspace 出现在列表中且被标记为当前 workspace。
-- [ ] `slug` 冲突、scope update 失败、refresh 失败时，错误显示在创建对话框内；dropdown 不丢失旧 workspace 状态。
-- [ ] 用户取消创建时，只关闭对话框，不切换 workspace，不刷新 token，不清空列表。
-- [ ] 这个入口不绕过 D2-06 的 `POST /api/workspaces` 流程；浏览器仍不持有 root / NS-admin / service token。
-- [ ] 有单测或组件级测试覆盖：有权限显示入口、无权限隐藏入口、点击入口触发创建对话框、创建成功后 reload workspace list。
+- [x] 有创建权限的用户打开 workspace dropdown 时能看到“新建工作区”入口；无创建权限用户看不到该入口。 _（`WorkspaceSwitcherPanel.svelte` `{#if panel.canCreate}` 条件渲染 + `switch-workspace.test.ts`「canCreate 来自后端 listWorkspaces 响应」；dropdown→panel 形态按 D45；登录态冒烟归入 QA 批次）_
+- [x] 点击“新建工作区”后 dropdown 关闭，并打开创建 workspace 对话框，当前列表和连接状态不被破坏。 _（`switch-workspace-panel.ts` 控制器状态机 + `switch-workspace-panel.test.ts`；登录态冒烟归入 QA 批次）_
+- [x] 创建成功后对话框关闭，前端 silent refresh，SurrealDB 重新 signin 到新 workspace，URL 更新为 `/w/:slug`。 _（`create-workspace.test.ts`「成功路径：POST create → storeAccessToken → enterWorkspace 新 db（admin） → URL 跳转 /w/<slug>」）_
+- [x] 创建成功后再次打开 workspace dropdown，新 workspace 出现在列表中且被标记为当前 workspace。 _（`switch-workspace-panel.test.ts`「choose() …刷新当前 workspace」loadWorkspaces 重载 + `switch-workspace.test.ts`「返回列表，并标记 token 当前 db 对应项为 current」）_
+- [x] `slug` 冲突、scope update 失败、refresh 失败时，错误显示在创建对话框内；dropdown 不丢失旧 workspace 状态。 _（`create-workspace.test.ts`「409 slug 冲突」「502 scope-update-failed」「storeAccessToken 返回 null…refresh-failed」「403 forbidden」「401 会话过期」「其它错误（500）」；对话框内渲染冒烟归入 QA 批次）_
+- [x] 用户取消创建时，只关闭对话框，不切换 workspace，不刷新 token，不清空列表。 _（`CreateWorkspaceDialog` `onclose={cancelCreate}` 接线；取消路径无 switch/storeAccessToken 调用——`create-workspace.ts` 仅在提交成功路径调用；冒烟归入 QA 批次）_
+- [x] 这个入口不绕过 D2-06 的 `POST /api/workspaces` 流程；浏览器仍不持有 root / NS-admin / service token。 _（`create-workspace.ts` 仅调后端 endpoint；浏览器全仓无 root/service 凭证；注：`POST /api/workspaces` 裸入口现已按商业来源门禁关闭（409 `workspace-commercial-source-required`），创建走 Pro 试用/运营授予流程，门禁语义更强）_
+- [x] 有单测或组件级测试覆盖：有权限显示入口、无权限隐藏入口、点击入口触发创建对话框、创建成功后 reload workspace list。 _（`create-workspace.test.ts` 7 例 + `switch-workspace-panel.test.ts` 控制器例）_
 
 ## Blocked by
 

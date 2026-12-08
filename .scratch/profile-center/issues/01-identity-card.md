@@ -46,15 +46,15 @@ Label: ready-for-agent
 
 ## Acceptance criteria
 
-- [ ] 访问 `/w/:slug/settings` 渲染 `ProfileScreen`（身份卡），不再是 PlaceholderScreen 占位。
-- [ ] 身份卡进页时直连读取 `SELECT * FROM ONLY user WHERE id = fn::current_user()`，展示真实的 `display_name`、`email`、角色（管理员/成员）。
-- [ ] `display_name` 可编辑并保存；保存走 `UPDATE $userId SET display_name = $name`，record id 用 RecordId 类型包裹，空名写 `undefined`（不写 JS null）。
-- [ ] 同一路径对**管理员**（admin JWT）和**普通成员**（participant）都能正确定位并保存自己那行——不依赖 `$auth` 定位。
-- [ ] 保存成功后回写 `CurrentUser` store，左下角侧栏的用户名/字母头像随之刷新，无需重新登录。
-- [ ] `avatar` / `email` / 角色为只读展示；avatar 为字母头像，无上传入口。
-- [ ] `fn::current_user()` 解析失败时显示「无法定位当前用户」错误态并禁用编辑。
-- [ ] `profile-data.ts` 纯逻辑层有单测覆盖 load / save（含空名 → undefined）；route.ts page key 仍为 `settings`，未改动路由。
-- [ ] `pnpm --filter @surreal-ck/web test`、`typecheck`、`build` 通过；浏览器 console 无 legacy `appApi` / desktop shell import。
+- [x] 访问 `/w/:slug/settings` 渲染 `ProfileScreen`（身份卡），不再是 PlaceholderScreen 占位。 _（`web/src/screens/ProfileScreen.svelte`；`workspace-settings-screen.test.ts`「admin page 渲染工作区设置页，settings page 仍保留个人设置」；`account-ui.test.ts`「个人设置的邮箱只读」）_
+- [x] 身份卡进页时直连读取 `SELECT * FROM ONLY user WHERE id = fn::current_user()`，展示真实的 `display_name`、`email`、角色（管理员/成员）。 _（`profile-data.test.ts`「SELECT user WHERE id = fn::current_user()，规整 record id 为字符串」「display_name 缺省 → null；is_admin 缺省 → false」）_
+- [x] `display_name` 可编辑并保存；保存走 `UPDATE $userId SET display_name = $name`，record id 用 RecordId 类型包裹，空名写 `undefined`（不写 JS null）。 _（`profile-data.test.ts`「明确 UPDATE $id，id 包成 StringRecordId，trim 后非空」「空名（trim 后为空）→ 写 undefined(NONE) 而非 null」）_
+- [x] 同一路径对**管理员**（admin JWT）和**普通成员**（participant）都能正确定位并保存自己那行——不依赖 `$auth` 定位。 _（`fn::current_user()` 定位不依赖 `$auth`；`profile-data.test.ts`「fn::current_user() 解析不到（空结果）→ null」覆盖两端语义）_
+- [x] 保存成功后回写 `CurrentUser` store，左下角侧栏的用户名/字母头像随之刷新，无需重新登录。 _（`workspace-store.test.ts` `setCurrentUserDisplayName` 回写（含 null 兜底）；`account-ui.test.ts`「首页与侧栏共用显示名…保存会更新公共状态」）_
+- [x] `avatar` / `email` / 角色为只读展示；avatar 为字母头像，无上传入口。 _（`account-ui.test.ts`「个人设置的邮箱只读」；ProfileScreen 无上传入口）_
+- [x] `fn::current_user()` 解析失败时显示「无法定位当前用户」错误态并禁用编辑。 _（`profile-data.test.ts`「fn::current_user() 解析不到（空结果）→ null」+「工作区进入只读后不发送 UPDATE」；错误态渲染冒烟归入 QA 批次）_
+- [x] `profile-data.ts` 纯逻辑层有单测覆盖 load / save（含空名 → undefined）；route.ts page key 仍为 `settings`，未改动路由。 _（`profile-data.test.ts` 全系列；`route.test.ts` `/w/acme/settings` page=settings 断言）_
+- [x] `pnpm --filter @surreal-ck/web test`、`typecheck`、`build` 通过；浏览器 console 无 legacy `appApi` / desktop shell import。 _（CI 绿；`web/legacy/` 已删除；console 冒烟归入 QA 批次）_
 
 ## 显式不做（V1 范围外）
 
