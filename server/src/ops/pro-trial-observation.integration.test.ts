@@ -24,7 +24,7 @@ beforeAll(async () => {
   await db.use({ namespace: "main" });
   await db.query("DEFINE DATABASE IF NOT EXISTS _system;");
   await db.use({ namespace: "main", database: "_system" });
-  for (const file of ["001-init.surql", "004-quota-commercial-authority.surql", "026-explicit-pro-trial.surql", "075-pro-trial-eligibility-consumption.surql"]) {
+  for (const file of ["001-init.surql", "004-quota-commercial-authority.surql", "026-explicit-pro-trial.surql", "076-pro-trial-eligibility-consumption.surql"]) {
     await db.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8"));
   }
   await db.query(`CREATE billing_account:a CONTENT { account_key: "a", name: "Synthetic", kind: "personal", status: "active" };
