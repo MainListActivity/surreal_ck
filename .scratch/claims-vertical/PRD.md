@@ -1,5 +1,5 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: done
+Label: done
 
 # PRD: 律师破产债权管理垂直簇（claims-vertical）
 

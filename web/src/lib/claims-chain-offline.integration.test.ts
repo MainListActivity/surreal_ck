@@ -42,7 +42,8 @@ type ClaimsCheckpoint =
   | "confirm-write"
   | "import-with-rejections"
   | "retry-rejections"
-  | "final-readback";
+  | "final-readback"
+  | "sample-instantiation";
 
 type ClaimsReport = {
   suite: "CLAIMSE2E";
@@ -526,6 +527,42 @@ async function runClaimsChain(report: ClaimsReport): Promise<void> {
         name: "final-readback", status: clean.status, counts: {
           rosterRows: finalRosterScan.scannedCount, claimsRows: finalClaimsScan.scannedCount,
           scannedRows: clean.scannedCount, findings: clean.findingCount, recordWriteAudits: finalAudits.length,
+        },
+      });
+
+      report.failedAt = "sample-instantiation";
+      // 样例开关另一侧：默认建簿必须带样例数据。模板样例的 datetime 经 JSON 序列化边界
+      // 退化为 ISO 字符串（CV-06 收口时的生产阻断形态）后，仍须按列 field_type 还原落库。
+      const degradedSampleSheets = JSON.parse(
+        JSON.stringify(templateSheetsForCreate(template)),
+      ) as ReturnType<typeof templateSheetsForCreate>;
+      const sampledWorkbook = await workbooks.createFromTemplate(
+        { ...template, sheets: degradedSampleSheets },
+        undefined,
+      );
+      ok(sampledWorkbook, workbooks.error ?? "带样例数据建簿失败");
+      const sampleSheets = await reviewer.query<{ label: string; table_name: string }>(
+        "SELECT label, table_name FROM sheet WHERE workbook = $workbook ORDER BY label",
+        { workbook: toRecordId(sampledWorkbook.id) },
+      );
+      const sampleRoster = sampleSheets.find(sheet => sheet.label === "债权人");
+      const sampleClaims = sampleSheets.find(sheet => sheet.label === "债权申报");
+      ok(sampleRoster && sampleClaims, "带样例工作簿缺少模板数据表");
+      const sampleRosterRows = await reviewer.query<{ id: unknown }>(`SELECT id FROM ${sampleRoster.table_name}`);
+      const sampleClaimRows = await reviewer.query<{ declared_date: unknown; creditor: unknown; t: string }>(
+        `SELECT declared_date, creditor, type::of(declared_date) AS t FROM ${sampleClaims.table_name}`,
+      );
+      expect(sampleRosterRows).toHaveLength(6);
+      expect(sampleClaimRows).toHaveLength(12);
+      // 全部样例申报的日期落库为 datetime 类型，引用解析到本实例的债权人记录。
+      expect(sampleClaimRows.every(row => row.t === "datetime")).toBe(true);
+      const sampleRosterIds = new Set(sampleRosterRows.map(row => recordIdString(row.id)));
+      expect(sampleClaimRows.every(row => sampleRosterIds.has(recordIdString(row.creditor)))).toBe(true);
+      expect(sampleClaimRows.some(row => String(row.declared_date).includes("2026-06-02"))).toBe(true);
+      report.checkpoints.push({
+        name: "sample-instantiation", status: "created", counts: {
+          rosterRows: sampleRosterRows.length, claimsRows: sampleClaimRows.length,
+          datetimeTypedRows: sampleClaimRows.filter(row => row.t === "datetime").length,
         },
       });
     } finally {

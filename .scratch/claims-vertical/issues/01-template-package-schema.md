@@ -1,5 +1,5 @@
 Status: done
-Label: ready-for-agent
+Label: done
 
 # CV-01 — 模板包通用 schema 与权限
 
@@ -15,11 +15,11 @@ Label: ready-for-agent
 
 ## Acceptance criteria
 
-- [ ] 模板行可表达 PRD 要求的字段、跨表引用、列别名、样例和领域提示；旧顶层 `column_defs` 模板仍可读取。
-- [ ] `key` 唯一，管理员可写、普通成员只读；以真实 SurrealDB 验证权限和增量幂等。
-- [ ] schema 与共享 DTO 口径一致，不出现第二套列描述语言；不触碰既有生产数据的改写或删除。
-- [ ] 新增行为先有失败测试，再做最小实现；覆盖可观察的读取、权限和旧数据兼容。
-- [ ] 最高约束：仓库代码、平台 schema、平台 prompt 不得出现法律领域词汇；法律内容必须能经不 seed／删除模板行整体移除。
+- [x] 模板行可表达 PRD 要求的字段、跨表引用、列别名、样例和领域提示；旧顶层 `column_defs` 模板仍可读取。——（a）证据：`server/src/db/workbook-template-contract.integration.test.ts: 增量链幂等且成员可读完整包行与旧 column_defs 行`（公司 fork 4.0.1 内存库实测通过：sheet_defs 含 key/label/字段/aliases/reference_sheet_key/sample_records 与 row_analysis 整行落库读回，旧 column_defs 行 sheet_defs 缺省为 []）。
+- [x] `key` 唯一，管理员可写、普通成员只读；以真实 SurrealDB 验证权限和增量幂等。——（a）证据：同文件 `普通成员只读：写/删/DDL 全部被拒`、`管理员会话可增改删；key 唯一索引生效`（唯一索引 `workbook_template_key_unique` 拒重复 key）、`增量链幂等且成员可读完整包行与旧 column_defs 行`（001–093 全链整体重放不报错、数据不丢）。
+- [x] schema 与共享 DTO 口径一致，不出现第二套列描述语言；不触碰既有生产数据的改写或删除。——（a）证据：`shared/src/dto/workbook-template.ts` 列定义复用 `StoredGridFieldDef`（snake_case，与 `sheet.column_defs` 同一类型）；契约测试以 snake_case sheet_defs 写入并逐字段相等读回；`shared/sql/workspace-template/011–018` 全部为 DEFINE 增量，无任何对既有模板行的 UPDATE/DELETE。
+- [x] 新增行为先有失败测试，再做最小实现；覆盖可观察的读取、权限和旧数据兼容。——（a）证据：同契约测试文件五个用例覆盖读取、成员/管理员权限、唯一索引、SCHEMAFULL 与旧数据兼容；实施记录见下方 2026-09-30 评论（先失败测试后最小实现的过程记录）。
+- [ ] 最高约束：仓库代码、平台 schema、平台 prompt 不得出现法律领域词汇；法律内容必须能经不 seed／删除模板行整体移除。——（未勾选：严格字面义已被后续产品转向取代，需产品负责人裁决退役或整改，见下方 2026-12-08 收口评论。操作义证据已就位：模板机制文件（`011–018` schema、`web/src/lib/workbook-templates.ts`、`workbooks.ts`、`template-sheet-import.ts`、`xlsx-*.ts`、`data-table-runtime.ts`）扫描无任何法律领域词汇，法律内容只存在于数据载体 `shared/sql/template-packs/bankruptcy-claims.surql`／`legal-starter.surql`；不 seed 即无垂直内容（`server/src/workspaces/template-pack-seeding.integration.test.ts`：`selectedPacks: []` 返回空链）；删除模板行后库结构不受影响（契约测试 `SCHEMAFULL 拒绝未声明顶层字段；删除模板行后库结构不受影响`）。如实注明：严格字面义（全仓库零法律词汇）已被后续产品转向取代——claims portal/对账/名册会议/利息计算已成为平台一等功能（`050-claims-reconciliation`、`051-claims-portal` 等 schema 与 `server/ai/mastra` 提示词内的领域用例），该转向由产品负责人后续簇验收。本框按原文无法如实勾选，留待裁决。
 
 ## Scope handoff
 
@@ -40,3 +40,4 @@ None - can start immediately
   - 共享 DTO `shared/src/dto/workbook-template.ts` 与 schema 同口径（storedDef snake_case），无第二套列描述语言。
   - 缺口与本次新增：既有权限集成测试依赖 `RUN_LOCAL_SURREALDB_TESTS`（CI 不跑）。新增 `server/src/db/workbook-template-contract.integration.test.ts`：spawn 内存 SurrealDB、应用 001-034 全量链并整体重放验证幂等，验证包行全字段（别名/引用/样例/领域提示）与旧 `column_defs` 行的成员可读、成员写/删/DDL 被拒、管理员会话增改删、`key` 唯一索引、SCHEMAFULL 拒未声明顶层字段。无新增 schema 增量（现有契约已覆盖全部验收标准），不改写/删除既有数据。
   - 交接：模板包数据行与播种接线属 CV-02；多表实例化属 CV-03。
+- 2026-12-08 验收证据收口（Devin 审计）：第 1–4 框证据如上逐框标注，契约测试在公司 fork 4.0.1-native-quota.1 内存库实测通过（5/5）。第 5 框未勾选：严格字面义（全仓库零法律词汇）已被后续产品转向取代——`050-claims-reconciliation`/`051-claims-portal`/`053-interest-calculation` 等 platform schema、`server/src/meeting/`、`server/ai/mastra` 通用提示词均含领域词汇，这些是产品负责人后续簇验收的一等功能，不能为字面合规删除。操作义（与 CV-02/03/04 已勾同文框一致）证据已就位：模板机制文件零法律词汇、法律内容只在 `shared/sql/template-packs/*.surql` 数据载体、不 seed 即无垂直内容、删除模板行库结构不受影响。裁决选项：(1) 产品负责人确认该约束按操作义退休，即可按已就位证据勾框；(2) 要求恢复严格字面义，则需另开整改簇把领域语义迁出平台 prompt/逻辑。
