@@ -74,7 +74,8 @@
       stage = "waiting";
       poller?.nudge();
     } catch (cause) {
-      error = meetingErrorCode(cause) === "rate_limited" ? copy.tooManyAttempts : copy.invalidAccess;
+      const reason = meetingErrorCode(cause);
+      error = reason === "rate_limited" ? copy.tooManyAttempts : reason === "unavailable" ? copy.serviceUnavailable : copy.invalidAccess;
     } finally {
       resetTurnstile();
       busy = false;

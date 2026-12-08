@@ -180,6 +180,11 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     expect(withSecrets[0]?.[2].name).toBe("Build release bundle and env additions");
   });
 
+  test("env additions 显式配置生产访客会议同源入口", () => {
+    const build = (doc.jobs.origin.steps as Step[]).find((step) => step.name === "Build release bundle and env additions");
+    expect(String(build?.run ?? "")).toContain('printf \'MEETING_GUEST_ORIGIN=%s\\n\' "https://l.maplayer.top" >> env.additions');
+  });
+
   test("上传步骤与激活步骤存在，且其 run 不含 systemctl、--launch 或 --recover", () => {
     const upload = stepsOf(doc).find(([, , step]) => String(step.name).startsWith("Upload release bundle"));
     const activate = stepsOf(doc).find(([, , step]) => String(step.name).startsWith("Activate release on origin"));
