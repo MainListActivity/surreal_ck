@@ -1112,11 +1112,23 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
           AND lease_owner = $worker
           AND fencing_token = $fencingToken
         FROM ONLY $state;
+        SELECT VALUE capability
+        FROM platform_operator_capability
+        WHERE status = "active"
+          AND capability = $requiredCapability
+          AND operator IN (
+            SELECT VALUE id
+            FROM platform_operator
+            WHERE subject = $actorSubject
+              AND status = "active"
+          );
       `,
       {
         state: claim.state,
         worker: claim.workerId,
         fencingToken: claim.fencingToken,
+        actorSubject: claim.actorSubject,
+        requiredCapability: claim.authorizedCapability,
       },
     );
     const statement = resultValues(result)[0];
@@ -1126,6 +1138,16 @@ export class SurrealQuotaLifecycleStore implements QuotaLifecycleStore {
         "operator_intent_lease_lost",
         "operator intent lease was lost",
         true,
+      );
+    }
+    // 提交 intent 时的能力只是授权来源记录；异步 worker 真正执行前必须按
+    // 当前 _system 重新核验，撤销 capability / 禁用 operator 后旧 intent 不得继续落变更。
+    const capabilityStatement = resultValues(result)[1];
+    const capabilities = Array.isArray(capabilityStatement) ? capabilityStatement : [capabilityStatement];
+    if (!capabilities.includes(claim.authorizedCapability)) {
+      throw new QuotaLifecycleError(
+        "operator_capability_mismatch",
+        "operator capability is no longer active",
       );
     }
   }

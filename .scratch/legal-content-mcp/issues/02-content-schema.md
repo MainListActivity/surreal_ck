@@ -21,9 +21,9 @@ Parent: [实施规格](../PRD.md)
 
 ## Acceptance
 
-- [ ] 实际配额 fork CLI 校验并在临时数据库执行迁移，重复应用安全。
-- [ ] 客户会话不能读取 staging/审计、不能写平台内容；publisher 不能绕过入口改写历史版本。
-- [ ] 唯一冲突、旧法引用、同案不同文书和字段日期 SDK 类型一致性测试通过。
+- [x] 实际配额 fork CLI 校验并在临时数据库执行迁移，重复应用安全。——（b）证据：[`schema.integration.test.ts`:`平台内容 schema 逐脚本通过实际配额 fork CLI validate`](../../../server/src/content/schema.integration.test.ts)；[`schema.integration.test.ts`:`平台内容 schema 在真实临时库从零迁移且重复应用安全`](../../../server/src/content/schema.integration.test.ts)
+- [x] 客户会话不能读取 staging/审计、不能写平台内容；publisher 不能绕过入口改写历史版本。——（b）证据：[`reader.integration.test.ts`:`content reader development DB permissions`](../../../server/src/content/reader.integration.test.ts)（staging/审计空结果、伪造写入/审计篡改均无效）；[`parameterized-writes.integration.test.ts`:`固定参数化批量内容写入保留 publisher 权限、引用、幂等与事务回滚`](../../../server/src/content/parameterized-writes.integration.test.ts)（publisher UPDATE/DELETE 后历史版本读回不变）
+- [x] 唯一冲突、旧法引用、同案不同文书和字段日期 SDK 类型一致性测试通过。——（b）证据：[`schema.integration.test.ts`:`平台内容 schema 在真实临时库从零迁移且重复应用安全`](../../../server/src/content/schema.integration.test.ts)（真实唯一索引冲突拒绝）；[`citation-resolution.test.ts`:`按裁判日期从多个已解析版本中唯一选择生效版本并标记 verified`](../../../server/src/content/citation-resolution.test.ts)；[`contracts.test.ts`:`same case number may appear on distinct judicial documents without collapsing entry identity`](../../../shared/src/platform-content/contracts.test.ts)；[`service.test.ts`:`same case number may identify distinct documents without collapsing item identity`](../../../server/src/content/service.test.ts)；[`store.test.ts`:`许可 effective_until 以 datetime 读回时序列化为 ISO 字符串而不是 null`](../../../server/src/content/store.test.ts)、[`store.test.ts`:`searchPublished 读回 version 的 published_at/updated_at_source datetime 为 ISO 字符串`](../../../server/src/content/store.test.ts)
 
 ## Handoff
 

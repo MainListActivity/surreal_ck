@@ -79,7 +79,7 @@ Reference: `.scratch/virtual-office/PRD.md` (header still says `ready-for-agent`
 1. `VO-01` office domain tables and generalized `user_notification` channel: done. `shared/sql/workspace-template/031-office-domain.surql`, `044-notification-generic-purpose.surql`, `server/src/db/office-domain.integration.test.ts`. Open: body status line still `ready-for-agent`; 7 acceptance boxes unchecked.
 2. `VO-02` project-manager dispatch-to-report tracer: done. `server/ai/office/project-manager.ts`, `office-vertical.integration.test.ts`. Open: 8 acceptance boxes unchecked. No implementation note in the ticket.
 3. `VO-03` human request once-only resolution loop: done. Note dated 2026-10-01 (resume fix for `waiting_on`/`requestId`); `041-office-request-resolution.surql`, `office-request.integration.test.ts`.
-4. `VO-04` office live roster and activity page: done per header and body status, but all eight acceptance boxes are unchecked. Code: `web/src/screens/OfficeScreen.svelte`, `web/src/lib/office-runtime.ts` and its test. Acceptance evidence is not recorded in the ticket.
+4. `VO-04` office live roster and activity page: done; all eight acceptance boxes are checked with ticket-linked evidence. Code: `web/src/screens/OfficeScreen.svelte`, `web/src/lib/office-runtime.ts`, real-fork browser integration test, and Chromium office-runtime/UI acceptance tests.
 5. `VO-05` analyst-proposed, browser-admin-confirmed DDL: done. `045-office-analyst-ddl.surql`, `server/ai/office/analyst-ddl.integration.test.ts`, `web/src/components/OfficeDdlCard.svelte`.
 6. `VO-06` idempotent onboarding from workspace creation to first report: done; all acceptance boxes checked. `POST /api/workspaces/:slug/office/bootstrap` (`server/src/routes/office.ts`), `web/src/lib/office-onboarding.ts` and its test, `046-office-onboarding.surql`. No production onboarding run is recorded.
 
@@ -95,7 +95,7 @@ Gate status:
 - `SHADCN-04`: done, all boxes checked. Its prerequisites 01..03 are `done`, but their acceptance boxes are unchecked (6, 7, and 6 boxes).
 - `WP-B-06`: done. The 2026-09-29 closeout records a local podman build (158MB), then `podman compose up -d` and a `/health` check; ticket lines 59–60 are checked from that record. The CI `quality-gate` `docker build` step runs on each PR, and run 43837485703 on `010aea67` passed it. Still open: no record of `docker compose up` and `/health` with a Docker runtime. No workflow runs `docker compose up`; the manual `native-quota-release-acceptance.yml` only runs `docker compose config`. The 2026-05-21 note asks for that re-test (it says no Docker daemon was available then); the ticket is not edited.
 - `legal-content-acquisition` (the implementation split of wayfinder 12): headers `done` for 01..04. Acceptance boxes: 01 has 4 unchecked, 02 has 4 checked, 03 has 5 unchecked, 04 has 5 checked. Headers of 02, 03, and 04 still say `Label: ready-for-agent`. Ticket 12 says its spec closure does not mean real sources are licensed or continuous collection has started. Do not treat the cluster as production-ready from its header.
-- `legal-content-mcp` 01..04: headers `done`, but each has 3 acceptance boxes unchecked. This update did not verify whether the implementation covers them. Treat it as an evidence gap.
+- `legal-content-mcp` 01..04: headers `done`; all 12 acceptance boxes are checked with ticket-linked evidence. During evidence closure two real defects were fixed: operator intents now re-verify current operator capability before asynchronous execution, and the legacy customer-web ops console route was retired to a migration hint while archived workspace keyset pagination was implemented.
 
 ## Operations-only remainders
 
@@ -111,23 +111,22 @@ Not implementation work; do not open code tickets for them.
 ## Open items (evidence, not implementation)
 
 1. VER-06 production QA revalidation (renewal, reconnect, capacity, long-term operation). Owner: QA with ops access. Per the runbook. No run is recorded.
-2. VO-04 acceptance: all eight boxes unchecked. Needs evidence (tests or a browser run) before office roster acceptance is claimed.
-3. VO-06 production onboarding: no production run recorded. Acceptance is unknown in production.
-4. claims-vertical 01/05/06 acceptance boxes. For 06, the code fix is traceable, but the claimed `CLAIMSE2E` closure run and the production deployment re-test have no recorded evidence (see Parallel slices). Production is unknown.
-5. Ticket bookkeeping. Fix only in an authorized ticket-hygiene change. Counts are unchecked acceptance boxes in tickets whose header is `done`:
+2. VO-06 production onboarding: no production run recorded. Acceptance is unknown in production.
+3. claims-vertical 01/05/06 acceptance boxes. For 06, the code fix is traceable, but the claimed `CLAIMSE2E` closure run and the production deployment re-test have no recorded evidence (see Parallel slices). Production is unknown.
+4. Ticket bookkeeping. Fix only in an authorized ticket-hygiene change. Counts are unchecked acceptance boxes in tickets whose header is `done`:
 
    | Ticket set | Unchecked boxes |
    | --- | --- |
    | VER-01 / 02 / 03 | 5 / 7 / 7 |
-   | VO-01 / 02 / 04 | 7 / 8 / 8 |
+   | VO-01 / 02 / 04 | 7 / 8 / 0 |
    | claims-vertical 01 / 05 / 06 | 5 / 6 / 6 |
    | shadcn-migration 01 / 02 / 03 | 6 / 7 / 6 |
    | legal-content-acquisition 01 / 03 | 4 / 5 |
-   | legal-content-mcp 01 / 02 / 03 / 04 | 3 / 3 / 3 / 3 |
+   | legal-content-mcp 01 / 02 / 03 / 04 | 0 / 0 / 0 / 0 |
 
    Body status line still `ready-for-agent`: VER-01, VER-03, VO-01. Header `Label: ready-for-agent`: claims-vertical 01, 02, 05; `legal-content-acquisition` 02..04. PRD headers still `ready-for-agent`: VER, VO, claims-vertical, and `legal-content-acquisition` (`.scratch/legal-content-acquisition/PRD.md`: `Status` and `Label` both `ready-for-agent`). The `legal-content-mcp` PRD header says `Status: open`.
-6. Native quota production rollout status: to be confirmed. See Operations-only remainders, including the unmerged PR #59 record.
-7. `legal-content-mcp` production operator bootstrap config (OIDC subject and content capability). Its state is unknown since the 2026-09-11 record.
+5. Native quota production rollout status: to be confirmed. See Operations-only remainders, including the unmerged PR #59 record.
+6. `legal-content-mcp` production operator bootstrap config (OIDC subject and content capability). Its state is unknown since the 2026-09-11 record.
 
 Code completion is not production acceptance. Do not report a production result from a ticket's `done` header alone.
 

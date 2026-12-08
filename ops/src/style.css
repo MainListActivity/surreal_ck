@@ -9,7 +9,7 @@
 /* 作者样式（.activation-layout/.source-form label 等的 display）会盖过 UA 的 [hidden]；统一以 hidden 属性为准。 */
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 320px; }
-button, input { font: inherit; }
+button, input, select { font: inherit; }
 button { cursor: pointer; }
 .shell { max-width: 1440px; margin: 0 auto; padding: 36px 40px 24px; }
 .topbar { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; margin-bottom: 28px; }
@@ -28,7 +28,8 @@ h4 { margin: 26px 0 10px; font-size: 13px; letter-spacing: .04em; text-transform
 .panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
 .search-form { display: flex; gap: 8px; margin-bottom: 14px; }
 input { width: 100%; min-width: 0; border: 1px solid #d9dee5; border-radius: 10px; padding: 11px 12px; outline: none; }
-input:focus { border-color: #7963d5; box-shadow: 0 0 0 3px #7963d51c; }
+input:focus, select:focus { border-color: #7963d5; box-shadow: 0 0 0 3px #7963d51c; }
+select { border: 1px solid #d9dee5; border-radius: 10px; padding: 10px 34px 10px 10px; color: #4f5965; background: #fff; }
 button { border: 0; border-radius: 10px; padding: 10px 14px; color: #fff; background: #6550c5; font-weight: 650; }
 button:hover { filter: brightness(.97); }
 button:disabled { cursor: not-allowed; opacity: .5; }

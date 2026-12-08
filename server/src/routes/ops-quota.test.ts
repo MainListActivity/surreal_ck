@@ -141,6 +141,55 @@ describe("quota operations routes", () => {
     expect(submissions[0]?.workspace?.toString()).toBe("workspace:demo");
   });
 
+
+  test("workspace search passes archived filter and cursor, and rejects invalid values before reads", async () => {
+    const calls: Array<Parameters<QuotaOpsConsolePort["search"]>[0]> = [];
+    const console: QuotaOpsConsolePort = {
+      async getContext() { return null; },
+      async search(input) {
+        calls.push(input);
+        return {
+          format_version: 1,
+          viewer: { subject: input.actor.subject, capabilities: ["quota.read"] },
+          query: input.query,
+          workspace_status: input.workspaceStatus ?? "active",
+          workspace_next_cursor: null,
+          results: [],
+        };
+      },
+      async getTimeline() { return null; },
+      async findPlanRevision() { return null; },
+    };
+    const app = createApp({
+      quotaReadService: noReads,
+      quotaOperatorIntents: { async submitOperatorIntent() { throw new Error("not used"); } },
+      quotaIntentStatus: noStatus,
+      quotaOpsConsole: console,
+      requireUser: () => useTestUser,
+    });
+
+    const ok = await app.fetch(new Request(
+      "http://localhost/api/ops/quota/search?q=arch&limit=25&workspaceStatus=archived&workspaceCursor=workspace%3Aarch_page_1",
+    ));
+    expect(ok.status).toBe(200);
+    expect(calls[0]).toMatchObject({
+      query: "arch",
+      limit: 25,
+      workspaceStatus: "archived",
+      workspaceCursor: "workspace:arch_page_1",
+    });
+
+    for (const path of [
+      "/api/ops/quota/search?workspaceStatus=bogus",
+      "/api/ops/quota/search?workspaceCursor=not-a-workspace",
+    ]) {
+      const before = calls.length;
+      const denied = await app.fetch(new Request(`http://localhost${path}`));
+      expect(denied.status).toBe(400);
+      expect(calls).toHaveLength(before);
+    }
+  });
+
   test("status reader decides authorization; object id alone returns 404", async () => {
     const app = createApp({
       quotaReadService: noReads,

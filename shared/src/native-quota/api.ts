@@ -318,6 +318,8 @@ export type QuotaOpsSearchResult =
       billing_account_keys: readonly string[];
     }>;
 
+export type QuotaOpsWorkspaceSearchStatus = "active" | "archived" | "all";
+
 export type QuotaOpsSearchView = Readonly<{
   format_version: typeof QUOTA_API_FORMAT_VERSION;
   viewer: Readonly<{
@@ -325,6 +327,8 @@ export type QuotaOpsSearchView = Readonly<{
     capabilities: readonly PlatformOperatorCapability[];
   }>;
   query: string;
+  workspace_status: QuotaOpsWorkspaceSearchStatus;
+  workspace_next_cursor: string | null;
   results: readonly QuotaOpsSearchResult[];
 }>;
 

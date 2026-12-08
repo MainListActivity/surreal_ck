@@ -18,12 +18,12 @@ let publicJwk: JWK;
 let jwksServer: ReturnType<typeof Bun.serve>;
 let originalEnv: Record<string, unknown>;
 
-async function signToken(audience: string): Promise<string> {
-  return new SignJWT({ email: "operator@example.test" })
+async function signToken(audience: string, subject = "operator:ada", claims: Record<string, unknown> = {}): Promise<string> {
+  return new SignJWT({ email: "operator@example.test", ...claims })
     .setProtectedHeader({ alg: "RS256", kid: "ops-key" })
     .setIssuer(issuer)
     .setAudience(audience)
-    .setSubject("operator:ada")
+    .setSubject(subject)
     .setExpirationTime("5m")
     .sign(privateKey);
 }
@@ -66,6 +66,9 @@ describe("platform operator authentication", () => {
     app.get("/ops", requirePlatformOperator("content.read", { reader, tokenActivityChecker }), (c) =>
       c.json({ subject: c.var.platformOperator.subject, capabilities: c.var.platformOperator.capabilities }),
     );
+    app.get("/publish", requirePlatformOperator("content.publish", { reader, tokenActivityChecker }), (c) =>
+      c.json({ ok: true }),
+    );
     return app;
   }
 
@@ -96,6 +99,54 @@ describe("platform operator authentication", () => {
     }));
     expect(afterRevocation.status).toBe(403);
     expect(await afterRevocation.json()).toMatchObject({ error: { code: "platform-operator-inactive" } });
+  });
+
+
+  test("ordinary customer or billing-admin JWT claims do not become control-plane access without operator capability", async () => {
+    const reader: PlatformOperatorCapabilityReader = {
+      async getCapabilities(subject) {
+        return subject === "operator:ada" ? ["content.read"] : [];
+      },
+    };
+    const app = createApp(reader);
+
+    const workspaceLessOperator = await app.fetch(new Request("http://localhost/ops", {
+      headers: { authorization: `Bearer ${await signToken(opsAudience)}` },
+    }));
+    expect(workspaceLessOperator.status).toBe(200);
+
+    for (const subject of ["customer:ordinary", "billing-admin:acme"]) {
+      const denied = await app.fetch(new Request("http://localhost/ops", {
+        headers: { authorization: `Bearer ${await signToken(opsAudience, subject, { db: "ws_customer", ac: "admin" })}` },
+      }));
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toMatchObject({ error: { code: "platform-operator-inactive" } });
+    }
+  });
+
+  test("forged signed subject, disabled operator and read-only capability are rejected at execution time", async () => {
+    const disabled = new Set(["operator:disabled"]);
+    const reader: PlatformOperatorCapabilityReader = {
+      async getCapabilities(subject) {
+        if (disabled.has(subject)) return [];
+        return subject === "operator:ada" ? ["content.read"] : [];
+      },
+    };
+    const app = createApp(reader);
+
+    for (const subject of ["operator:attacker", "operator:disabled"]) {
+      const response = await app.fetch(new Request("http://localhost/ops", {
+        headers: { authorization: `Bearer ${await signToken(opsAudience, subject)}` },
+      }));
+      expect(response.status).toBe(403);
+      expect(await response.json()).toMatchObject({ error: { code: "platform-operator-inactive" } });
+    }
+
+    const readOnlyPublish = await app.fetch(new Request("http://localhost/publish", {
+      headers: { authorization: `Bearer ${await signToken(opsAudience)}` },
+    }));
+    expect(readOnlyPublish.status).toBe(403);
+    expect(await readOnlyPublish.json()).toMatchObject({ error: { code: "platform-operator-capability-missing" } });
   });
 
   test("rejects a JWT that the IdP reports as revoked", async () => {

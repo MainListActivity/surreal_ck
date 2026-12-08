@@ -69,6 +69,14 @@ test.skipIf(!process.env.SURREAL_BINARY)("固定参数化批量内容写入保�
     const [articles] = await root.query<[Array<{ regulation_version: unknown; local_key: string }>]>("SELECT regulation_version, local_key FROM legal_article_version;");
     expect(articles).toHaveLength(6);
     expect(new Set(articles.map((row) => String(row.regulation_version))).size).toBe(2);
+
+    // 历史版本是 immutable ledger：publisher 可以走固定入库事务，但不能绕过入口改写或删除已发布版本。
+    const [beforeVersions] = await root.query<[Array<{ id: unknown; title: string }>]>("SELECT id, title FROM content_version;");
+    await publisher.query("UPDATE content_version SET title='publisher-tampered';").then(() => undefined, () => undefined);
+    await publisher.query("DELETE content_version;").then(() => undefined, () => undefined);
+    const [afterVersions] = await root.query<[Array<{ id: unknown; title: string }>]>("SELECT id, title FROM content_version;");
+    expect(afterVersions).toEqual(beforeVersions);
+    expect(JSON.stringify(afterVersions)).not.toContain("publisher-tampered");
     const judgment = await createSyntheticJudgmentBatch();
     const document = judgment.items[0]!;
     if (document.operation !== "upsert" || document.payload.kind !== "judicial_document") throw new Error("expected judgment fixture");
