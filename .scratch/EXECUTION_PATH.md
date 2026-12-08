@@ -42,7 +42,7 @@ Phase 2, virtual office:
 
 Claims vertical (highest constraint, from `.scratch/claims-vertical/PRD.md`, "Further Notes"):
 
-- Repository code, platform schema, and platform prompts must not contain legal domain vocabulary. All legal vocabulary stays in `workbook_template` rows. Legal content must be removable as a whole by not seeding the template package or by deleting its template rows.
+- Repository code, platform schema, and platform prompts must not contain legal domain vocabulary. All legal vocabulary stays in `workbook_template` rows. Legal content must be removable as a whole by not seeding the template package or by deleting its template rows. — NOTE: the literal reading of this constraint was retired by product decision D44 (`.scratch/product-decisions.md`, 2026-12-08). The operative constraint is now: template mechanism neutral; packs removable; no vertical content without seeding; non-template workbooks unaffected; and vertical judgment must not be hardcoded into generic table/query/formula paths in ways that change non-legal workspace behavior.
 
 Evidence for these gates is the named tests in items 1–6 of each phase. No gate is verified as a whole in this file, and no production gate is verified.
 
@@ -90,7 +90,7 @@ Gate status:
 
 ## Parallel slices
 
-- `claims-vertical`: 2026-12-08 验收证据收口完成（Devin 审计）：01/05/06 共 17 框中 13 框按证据勾选，4 框未勾——CV-01-5、CV-05-2、CV-05-6、CV-06-6 均为「严格字面义零法律词汇」类约束，已被后续产品转向（claims portal/对账/名册会议成为平台一等功能）取代，需产品负责人裁决退役或整改，操作义证据已就位并写入各框注记。01/02/05 标头 `Label` 与 PRD 标头已统一为 done。CLAIMSE2E 已在真实公司 fork 重跑通过并新增 sample-instantiation 检查点；CI 质量门每次运行并归档制品。
+- `claims-vertical`: 2026-12-08 验收证据收口完成（Devin 审计）：01/05/06 共 17 框全部按证据勾选。其中 4 个「严格字面义零法律词汇」约束框经产品负责人 D44 裁决退役字面义后按操作义证据勾选，框后已注明；D44 保留守卫（垂直判断不得硬编码进通用表格/查询/公式路径）由 `server/ai/mastra/agents/generic-path-neutrality.test.ts` 独立证明。01/02/05 标头 `Label` 与 PRD 标头已统一为 done。CLAIMSE2E 已在真实公司 fork 重跑通过并新增 sample-instantiation 检查点；CI 质量门每次运行并归档制品。
   - 06 end-to-end acceptance: the ticket has a 2026-10-02 comment (`06-end-to-end-acceptance.md`, line 39). It says the closure re-test's only blocker was fixed by task `2ffbc97b`, and that the remaining acceptance criteria were completed by `CLAIMSE2E`. The code fix is traceable: branch `origin/task/2ffbc97b` has commit `74cad9d0d6406640835184462a65b147b6f73b34` (PR #132). PR #132's merge commit `69d91ab2` is an ancestor of `origin/main` at `7263024b` (GitHub compare `69d91ab2...7263024b`: behind 0, merge base `69d91ab2`). The same fix is on `main` at `web/src/lib/workbooks.ts:452–457`, with regression tests in `web/src/lib/workbooks.test.ts` and `web/src/lib/bankruptcy-claims-template-pack.integration.test.ts`. `CLAIMSE2E` has no run record in the repo; it appears in that comment and the PR #132 description. The six acceptance boxes are unchecked. The production deployment re-test, named as the final confirmation step, has no record. Status: code fix on `main`; closure acceptance unproven; production unknown. Do not treat it as production acceptance.
 - `SHADCN-04`: done, all boxes checked. Its prerequisites 01..03 are `done`, but their acceptance boxes are unchecked (6, 7, and 6 boxes).
 - `WP-B-06`: done. The 2026-09-29 closeout records a local podman build (158MB), then `podman compose up -d` and a `/health` check; ticket lines 59–60 are checked from that record. The CI `quality-gate` `docker build` step runs on each PR, and run 43837485703 on `010aea67` passed it. Still open: no record of `docker compose up` and `/health` with a Docker runtime. No workflow runs `docker compose up`; the manual `native-quota-release-acceptance.yml` only runs `docker compose config`. The 2026-05-21 note asks for that re-test (it says no Docker daemon was available then); the ticket is not edited.
@@ -112,14 +112,14 @@ Not implementation work; do not open code tickets for them.
 
 1. VER-06 production QA revalidation (renewal, reconnect, capacity, long-term operation). Owner: QA with ops access. Per the runbook. No run is recorded.
 2. VO-06 production onboarding: no production run recorded. Acceptance is unknown in production.
-3. claims-vertical 01/05/06 acceptance boxes: closed 2026-12-08 except four strict-reading constraint boxes awaiting the product owner's pivot decision (see Parallel slices). CLAIMSE2E re-run evidence is archived in CI artifacts.
+3. claims-vertical 01/05/06 acceptance boxes: fully closed 2026-12-08. The four strict-reading constraint boxes were checked under D44 (literal reading retired; operational-meaning evidence plus the generic-path neutrality test). CLAIMSE2E re-run evidence is archived in CI artifacts.
 4. Ticket bookkeeping. Fix only in an authorized ticket-hygiene change. Counts are unchecked acceptance boxes in tickets whose header is `done`:
 
    | Ticket set | Unchecked boxes |
    | --- | --- |
    | VER-01 / 02 / 03 | 5 / 7 / 7 |
    | VO-01 / 02 / 04 | 7 / 8 / 0 |
-   | claims-vertical 01 / 05 / 06 | 1 / 2 / 1 |
+   | claims-vertical 01 / 05 / 06 | 0 / 0 / 0 |
    | shadcn-migration 01 / 02 / 03 | 6 / 7 / 6 |
    | legal-content-acquisition 01 / 03 | 4 / 5 |
    | legal-content-mcp 01 / 02 / 03 / 04 | 0 / 0 / 0 / 0 |
