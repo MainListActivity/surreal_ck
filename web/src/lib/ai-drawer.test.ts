@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { AiChatMessage, AiContextSnapshot } from "@surreal-ck/shared";
+import type { AiChatMessage, AiContextSnapshot, WorkflowSuspendedEvent } from "@surreal-ck/shared";
 import type { ChatStreamEvent, ChatStreamFrame, ResumeDecision } from "@surreal-ck/shared";
-import { createAiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
+import { createAiDrawerSession, type AiDrawerSession, type AiDrawerState, type AiDrawerStreamHandle, type ChatRunStart } from "./ai-drawer";
 
 function context(workspaceSlug = "acme"): AiContextSnapshot & { workspaceSlug: string } {
   return {
@@ -1026,6 +1026,93 @@ describe("AI 抽屉会话", () => {
     expect(state.sending).toBe(false);
     expect(state.progressHint).toBeNull();
   });
+});
+
+describe("各类续跑决定的 HTTP 应答恢复", () => {
+  const runId = "run-1";
+  const suspendKey = "lookup#0";
+  const cases: { name: string; suspended: WorkflowSuspendedEvent; decide: (session: AiDrawerSession) => Promise<void> }[] = [
+    {
+      name: "候选选择",
+      suspended: { kind: "ambiguous-candidates", runId, suspendKey, candidates: [{ id: "one", label: "候选一" }] },
+      decide: session => session.chooseCandidate("id-2", "one", suspendKey),
+    },
+    {
+      name: "人工检索",
+      suspended: { kind: "manual-research", runId, suspendKey, sessionId: "lookup", workspaceId: "acme", query: "查找资料", resourceType: "law" },
+      decide: session => session.finishResearch("id-2", ["resource_item:qa"], suspendKey),
+    },
+    {
+      name: "继续研究",
+      suspended: { kind: "authorization_changed", runId, suspendKey, query: "查找资料" },
+      decide: session => session.continueResearch("id-2", "research-continue-current", suspendKey),
+    },
+  ];
+
+  for (const { name, suspended, decide } of cases) {
+    test(name + "已受理而应答丢失时仅补取原回复", async () => {
+      const calls: string[] = [];
+      const h = harness({
+        async resumeChat(id) {
+          calls.push("resume:" + id);
+          throw new Error("network lost after admission");
+        },
+        async recoverChat(id) {
+          calls.push("recover:" + id);
+          if (suspended.kind === "manual-research") return { runId: id, streamUrl: "/stream", streamToken: "recovered" };
+          return { runId: id, streamUrl: "", streamToken: "", result: {
+            kind: "done", runId: id, message: assistantMessage("同一条回复"), toolCalls: [],
+          } };
+        },
+      });
+      const sent = h.session.sendMessage("查找资料", context());
+      h.start.resolve({ runId, streamUrl: "/stream", streamToken: "fixture" });
+      await sent;
+      h.emit({ kind: "suspend", runId, payload: suspended });
+
+      await decide(h.session);
+      if (suspended.kind === "manual-research") {
+        expect(h.handles).toHaveLength(2);
+        expect(h.session.snapshot()).toMatchObject({ sending: true, pendingIntents: [{ dismissed: true }] });
+        h.emit({ kind: "done", runId, message: assistantMessage("同一条回复"), toolCalls: [] }, 1);
+      }
+      expect(calls).toEqual(["resume:run-1", "recover:run-1"]);
+      expect(h.session.snapshot()).toMatchObject({ sending: false, pendingIntents: [{ dismissed: true }] });
+      expect(h.session.snapshot().messages.filter(message => message.role === "assistant").map(message => message.content))
+        .toEqual(["同一条回复"]);
+      expect(h.starts).toHaveLength(1);
+    });
+
+    test(name + "未受理时恢复原卡，用户重试同一个决定", async () => {
+      const decisions: ResumeDecision[] = [];
+      const recoveries: string[] = [];
+      const h = harness({
+        async resumeChat(id, decision) {
+          decisions.push(decision);
+          if (decisions.length === 1) throw new Error("network lost before admission");
+          return { runId: id, streamUrl: "/stream", streamToken: "resumed" };
+        },
+        async recoverChat(id) {
+          recoveries.push(id);
+          return { runId: id, streamUrl: "", streamToken: "", suspended };
+        },
+      });
+      const sent = h.session.sendMessage("查找资料", context());
+      h.start.resolve({ runId, streamUrl: "/stream", streamToken: "fixture" });
+      await sent;
+      h.emit({ kind: "suspend", runId, payload: suspended });
+
+      if (suspended.kind === "manual-research") await expect(decide(h.session)).rejects.toThrow("续跑尚未受理");
+      else await decide(h.session);
+      expect(recoveries).toEqual([runId]);
+      expect(decisions).toHaveLength(1);
+      expect(h.session.snapshot()).toMatchObject({ sending: false, pendingIntents: [{ dismissed: false, suspendKey }] });
+      await decide(h.session);
+      expect(decisions).toEqual([decisions[0], decisions[0]]);
+      expect(h.session.snapshot().pendingIntents[0]?.dismissed).toBe(true);
+      h.session.dispose();
+    });
+  }
 });
 
 describe("候选卡收口与重新提问", () => {
