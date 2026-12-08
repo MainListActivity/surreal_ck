@@ -10,18 +10,24 @@
 
 export const STREAM_TOKEN_TTL_MS = 5 * 60 * 1000;
 
-export type RunRecord = {
-  runId: string;
+type RunOwner = {
   ownerSubject: string;
+  ownerDatabase?: string;
+  /** 与共享续跑窗口对应。仅在分段后的本地流已就绪时记录。 */
+  resume?: { fence: string; suspendKey?: string };
+  authorize?: () => Promise<void>;
+};
+
+export type RunRecord = RunOwner & {
+  runId: string;
   streamToken: string;
   expiresAt: number;
   retainUntil: number;
-  authorize?: () => Promise<void>;
 };
 
 export type RunRegistry = {
   /** 注册一个新 run；返回 mint 出的 streamToken。 */
-  register(input: { runId: string; ownerSubject: string; authorize?: () => Promise<void> }): { streamToken: string };
+  register(input: RunOwner & { runId: string }): { streamToken: string };
   /** 按 runId 取记录（resume / owner 校验用）；不存在或已过期返回 undefined。 */
   get(runId: string): RunRecord | undefined;
   /** WS 握手：streamToken + runId 同时匹配且未过期才返回记录。 */
@@ -40,9 +46,9 @@ export function createRunRegistry(now: () => number = Date.now): RunRegistry {
   }
 
   return {
-    register({ runId, ownerSubject, authorize }) {
+    register(input) {
       const streamToken = crypto.randomUUID().replace(/-/g, "");
-      runs.set(runId, { runId, ownerSubject, streamToken, authorize, expiresAt: now() + STREAM_TOKEN_TTL_MS, retainUntil: now() + 10 * 60_000 });
+      runs.set(input.runId, { ...input, streamToken, expiresAt: now() + STREAM_TOKEN_TTL_MS, retainUntil: now() + 10 * 60_000 });
       return { streamToken };
     },
 
