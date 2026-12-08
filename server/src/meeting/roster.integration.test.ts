@@ -2385,8 +2385,8 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
     const rereadText = spyOn(PDFDocument.prototype, "text");
     try {
       for (const [language, explanation] of [
-        ["zh", "归档计票结果显示本票未计入有效票"],
-        ["en", "The archived tally shows that this ballot was excluded"],
+        ["zh", "工作区归档表目前标记为未计入有效票"],
+        ["en", "The workspace archive table currently marks this ballot as excluded"],
       ] as const) {
         rereadText.mockClear();
         const pdf = await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=${language}`, {

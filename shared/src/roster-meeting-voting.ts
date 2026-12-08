@@ -345,11 +345,11 @@ export const ballotExclusionMessages = {
 
 const archivedBallotMessages = {
   zh: {
-    excluded: "本票已留存，归档计票结果显示本票未计入有效票。",
+    excluded: "本票已留存。工作区归档表目前标记为未计入有效票，最终结果请向会议管理人核对。",
     unavailable: "暂无法确认本票的归档计票状态，可稍后重查或向会议管理人核对。",
   },
   en: {
-    excluded: "Your selection was recorded. The archived tally shows that this ballot was excluded.",
+    excluded: "Your selection was recorded. The workspace archive table currently marks this ballot as excluded. Ask the meeting administrator to confirm the final tally.",
     unavailable: "The archived tally for this ballot is unavailable. Check again later or contact the meeting administrator.",
   },
 };

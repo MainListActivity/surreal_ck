@@ -895,6 +895,7 @@ export const meetingEn: MeetingMessages = {
   rosterMeetingScreen: {
     rosterMeeting: "Roster meeting",
     hostEnded: "The host ended the meeting",
+    currentVotingBasis: "Current voting eligibility",
     questionSubmitted: "Your written question was sent. The host can see it now.",
     statementSubmitted: "Your written statement was submitted. The host can see it now.",
     submitFailed: "Couldn't submit. Try again later.",

@@ -516,7 +516,12 @@
     <p role="alert">{exit}</p>
   {:else if session}
     {#if exit}<p role="status">{exit}</p>{/if}
-    {#if session.voterStanding}<p class="notice">{voterStandingText(session.voterStanding, $meetingCatalog.language, $meetingCatalog.messages.voting)}</p>{/if}
+    {#if session.voterStanding}
+      <p class="notice">
+        {#if session.ended}<strong>{copy.currentVotingBasis}</strong><br />{/if}
+        {voterStandingText(session.voterStanding, $meetingCatalog.language, $meetingCatalog.messages.voting)}
+      </p>
+    {/if}
     {#if session.recording && connected}
       <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>{copy.recording}</p>
     {/if}

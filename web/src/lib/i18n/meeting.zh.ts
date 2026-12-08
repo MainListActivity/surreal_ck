@@ -810,6 +810,7 @@ export const meetingZh = {
   rosterMeetingScreen: {
     rosterMeeting: "名册会议",
     hostEnded: "主持人已结束会议",
+    currentVotingBasis: "当前表决权口径",
     questionSubmitted: "已发出书面提问，主持人可实时查看。",
     statementSubmitted: "已提交书面发言，主持人可实时查看。",
     submitFailed: "提交失败，请稍后重试。",
