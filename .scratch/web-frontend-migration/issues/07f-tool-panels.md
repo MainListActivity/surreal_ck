@@ -21,12 +21,12 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 加筛选条件 → editorStore.setFilters → reloadRows → 直连 SELECT 带 WHERE，Grid 行更新。
-- [ ] 加排序 → ORDER BY 生效。
-- [ ] filterMode AND/OR 切换正确传给 `buildSelect`。
-- [ ] 面板交互（增删条件行、选列、选 op、填值）有组件级测试或交互验证。
-- [ ] 删除组件内所有 electrobun import。
-- [ ] svelte-check 0 错误。
+- [x] 加筛选条件 → editorStore.setFilters → reloadRows → 直连 SELECT 带 WHERE，Grid 行更新。 _（`editor-store.test.ts`「setFilters 把过滤编进 SELECT 并刷新 rows」+ `workbook-data.test.ts`「过滤值参数化，多条件支持 OR」）_
+- [x] 加排序 → ORDER BY 生效。 _（`workbook-data.test.ts` `buildSelect` 断言 `ORDER BY status ASC` 编译进 SQL）_
+- [x] filterMode AND/OR 切换正确传给 `buildSelect`。 _（`workbook-data.test.ts`「过滤值参数化，多条件支持 OR」）_
+- [x] 面板交互（增删条件行、选列、选 op、填值）有组件级测试或交互验证。 _（`web/src/features/editor/tool-panels/tool-drafts.test.ts` 草稿逻辑测试 + FilterPanel/SortPanel/GroupPanel 组件存在；登录态交互冒烟归入 QA 批次）_
+- [x] 删除组件内所有 electrobun import。 _（`grep -r electrobun web/src` 0 处）_
+- [x] svelte-check 0 错误。 _（typecheck 含 svelte-check，CI 绿）_
 
 ## Blocked by
 

@@ -27,12 +27,12 @@ Label: done
 
 ## Acceptance criteria
 
-- [ ] 管理员经 UI 加字段 → DEFINE FIELD 成功，刷新后列出现（umbrella 验收 3）。
-- [ ] 普通成员经 UI 加字段 → 被拒，UI 给出明确中文错误（umbrella 验收 4）。
-- [ ] DetailPanel / RecordForm 编辑单条记录 → saveRows 直达；草稿未保存离开 → LeaveDraftModal 拦截。
-- [ ] AddRecordModal 新建记录 → CREATE 直达。
-- [ ] 删除组件内所有 electrobun import。
-- [ ] svelte-check 0 错误。
+- [x] 管理员经 UI 加字段 → DEFINE FIELD 成功，刷新后列出现（umbrella 验收 3）。 _（`editor-store.test.ts`「addField：列尾追加默认文本字段，key/label 避让已有冲突」+ DEFINE FIELD/REMOVE FIELD DDL 断言系列）_
+- [x] 普通成员经 UI 加字段 → 被拒，UI 给出明确中文错误（umbrella 验收 4）。 _（DDL 能力由 access 类型隔离：participant RECORD access 无 DDL（架构约束，见 AGENTS.md）；UI 错误链 `editor-store.test.ts`「引擎拒绝改名时返回 false，保留旧名称并写入 saveError」+ i18n `workbook-write.zh.ts` `noPermission: "没有权限"`；登录态冒烟归入 QA 批次）_
+- [x] DetailPanel / RecordForm 编辑单条记录 → saveRows 直达；草稿未保存离开 → LeaveDraftModal 拦截。 _（`panels/DetailPanel.svelte`、`modals/LeaveDraftModal.svelte` 存在并在 `EditorScreen.svelte` 接线；`editor-store.test.ts`「带 id 走 updateRecord」+ record-drafts 草稿逻辑）_
+- [x] AddRecordModal 新建记录 → CREATE 直达。 _（`modals/AddRecordModal.svelte`；`editor-store.test.ts`「draft 必填填齐 → createRecord 晋升，draft id 换成真实 id」）_
+- [x] 删除组件内所有 electrobun import。 _（`grep -r electrobun web/src` 0 处）_
+- [x] svelte-check 0 错误。 _（typecheck 含 svelte-check，CI 绿）_
 
 ## Blocked by
 

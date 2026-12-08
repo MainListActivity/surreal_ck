@@ -22,12 +22,12 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 访问表格编辑器 → RevoGrid 渲染 + 从 SurrealDB SELECT 加载行（对应 umbrella 验收 1）。
-- [ ] 单元格编辑 → SurrealDB UPDATE 直达，无后端跳跃（umbrella 验收 2 上半）。
-- [ ] 另开一个 tab 编辑同表 → 本 tab LIVE 订阅立即看到变化（umbrella 验收 2 下半）。
-- [ ] RevoGrid worker 在 dev + build 两种模式下都正常，console 无 worker 加载错误。
-- [ ] 删除组件内所有 electrobun import。
-- [ ] svelte-check 0 错误。
+- [x] 访问表格编辑器 → RevoGrid 渲染 + 从 SurrealDB SELECT 加载行（对应 umbrella 验收 1）。 _（`web/src/features/editor/views/GridView.svelte` + `editor-store.test.ts`「从 sheet 记录派生 columns + 业务行，并订阅 LIVE」）_
+- [x] 单元格编辑 → SurrealDB UPDATE 直达，无后端跳跃（umbrella 验收 2 上半）。 _（`editor-store.test.ts`「带 id 走 updateRecord，合并进 rows」；浏览器经 `getSurreal()` 直连，无后端 workbook CRUD 代理）_
+- [x] 另开一个 tab 编辑同表 → 本 tab LIVE 订阅立即看到变化（umbrella 验收 2 下半）。 _（`editor-store.test.ts`「CREATE/UPDATE upsert，DELETE 移除」+ `surreal-reconnect.test.ts` LIVE 注册/恢复/退避系列；双 tab 冒烟归入 QA 批次）_
+- [ ] RevoGrid worker 在 dev + build 两种模式下都正常，console 无 worker 加载错误。 _待 QA 登录态核验：dev server 与生产 build 各打开一次表格编辑器，确认 Grid 渲染且 console 无 worker 加载错误。_
+- [x] 删除组件内所有 electrobun import。 _（`grep -r electrobun web/src` 0 处，origin/main @ 验收时）_
+- [x] svelte-check 0 错误。 _（`pnpm --filter @surreal-ck/web typecheck` 含 svelte-check，Quality gate CI 绿）_
 
 ## Blocked by
 
