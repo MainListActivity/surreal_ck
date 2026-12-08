@@ -196,8 +196,8 @@ describe("workspace template scripts", () => {
   });
 
   test("闭会回执迁移限定会议网关，并读取已归档的个人计票状态", async () => {
-    const migration = (await loadTemplateScripts()).find(({ name }) => name === "094-roster-receipt-tally.surql");
-    expect(migration?.version).toBe(94);
+    const migration = (await loadTemplateScripts()).find(({ name }) => name === "096-roster-receipt-tally.surql");
+    expect(migration?.version).toBe(96);
     expect(migration?.sql).toContain("PERMISSIONS WHERE fn::is_roster_meeting_gateway()");
     expect(migration?.sql).toContain("status = 'closed' AND archived_at != NONE");
     expect(migration?.sql).toContain("AND subject = $subject");
