@@ -173,7 +173,41 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 告警不直连公司库：`OPS_ALERT_COMPANY_URL` 是 origin 主机侧内网/回环地址，GitHub runner 不应也无法直连。拨测只在需要发送 incident/恢复/演练时，复用 production environment 现有的 `ORIGIN_SSH_KEY`（或 `SSH_KEY`）与 `ORIGIN_HOST` / `ORIGIN_USER` / `ORIGIN_KNOWN_HOSTS`，经 #524 同一条受控 SSH 路径在 origin 上调用已安装的 `/usr/local/sbin/sck-ops-alert`；公司 URL 与写入密钥只留在主机 `server.env`，不会进入 GitHub runner。workflow 使用后删除 runner 上的临时 SSH key。公司 `ops_alert` schema 目前只允许 `surreal-ck-server` / `surreal-ck-host` 两个 source，拨测因此按实际发送身份使用 `surreal-ck-host`；detail 只放公司白名单内的 `environment` / `consecutiveFailures` / `failures` / `threshold`，run URL、目标列表与逐检查错误留在 Actions 日志，避免被公司侧脱敏器静默丢弃。不新增 webhook，不发送给个人，也不需要新增仓库 secret。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
 
 
-workflow 文件为 `.github/workflows/production-public-surface-probe.yml`。2026-12-07 首次启用时，一个手动 run 在 GitHub Actions 后端永久停在 queued（无法 cancel/delete），挡住同 workflow id 的 schedule；因此后续版本使用新 workflow id/path，不沿用被卡住的 `production-external-probe.yml` 注册。
+workflow 文件为 `.github/workflows/production-public-surface-probe.yml`。2026-12-07 首次启用时，一个手动 run 在 GitHub Actions 后端永久停在 queued（无法 cancel/delete），挡住同 workflow id 的 schedule；因此后续版本使用新 workflow id/path，不沿用被卡住的 `production-external-probe.yml` 注册。2026-12-07/08 在新 workflow id、有效 cron、禁用/启用重新注册后，schedule 仍未创建任何 run；GitHub hosted workflow 保留为 best-effort 外部路径，生产保底拨测改用下列主机 systemd timer。
+
+### 主机 systemd 拨测 timer（保底）
+
+主机 timer 复用同一个 `scripts/production-probe.py` 检查六项公开面，使用相同的连续 2 轮失败 / 恢复通知状态机；告警在 origin 本机直接调用 `/usr/local/sbin/sck-ops-alert`，继续使用公司 `ops_alert` 出口，不新增外部服务或密钥。与 GitHub runner 路径的差异是：
+
+- 它不查询 GitHub API，而是以 `/home/ubuntu/surreal_ck/deploy-state/lock` 的 origin 激活锁抑制发布切换窗口；Cloudflare Pages/Worker 的后续发布是原子切换，抖动风险低于 origin 切换。取舍是它不是完整 GitHub `Deploy production` 排队窗口。
+- 它从生产主机访问公开 HTTPS/WSS 地址，不是真正第三方外部拨测；主机整体宕机时无法自告警。公司 `ops_alert` 与 origin 同主机，即便外部拨测器存在，主机整体宕机也会使公司告警写入失败，因此这是现有告警出口的共有限制。
+- timer 每 5 分钟在 02/07/…/57 分触发，`RandomizedDelaySec=20`；单次最多 90 秒，状态存于 `/var/lib/surreal-ck/production-probe/state.json`。
+
+首次安装必须在包含本节的发布到达 origin 后，由管理员在主机执行（不输出或修改任何密钥）：
+
+```sh
+cd /home/ubuntu/surreal_ck/current
+sudo install -d -o ubuntu -g ubuntu -m 0700 /var/lib/surreal-ck/production-probe
+sudo install -o root -g root -m 0755 scripts/deploy/production-probe/sck-production-probe /usr/local/sbin/sck-production-probe
+sudo install -o root -g root -m 0644 scripts/deploy/production-probe/sck-production-probe.service /etc/systemd/system/sck-production-probe.service
+sudo install -o root -g root -m 0644 scripts/deploy/production-probe/sck-production-probe.timer /etc/systemd/system/sck-production-probe.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now sck-production-probe.timer
+```
+
+只读验证：
+
+```sh
+systemctl list-timers sck-production-probe.timer --no-pager
+sudo systemctl start sck-production-probe.service
+journalctl -u sck-production-probe.service -n 40 --no-pager
+```
+
+成功日志应包含六条 `[probe] ok ...`。手动 `systemctl start` 不改变 timer；同一 service 已由 systemd 串行化。停用/回退：
+
+```sh
+sudo systemctl disable --now sck-production-probe.timer
+```
 
 告警链路演练：手动运行 `Production external probe`，勾选 `validate_alert_path`。它会用 `.invalid` 测试目标产生必然失败，发送标题含 `[演练]` 且 key 含 run id 的 incident；不修改真实拨测状态。演练后由值班流程关闭该 incident。
 

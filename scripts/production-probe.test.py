@@ -158,6 +158,26 @@ class MainTransitionTests(unittest.TestCase):
             checks.assert_not_called()
             self.assertEqual(probe.read_state(state_path)["consecutiveFailures"], 1)
 
+    def test_origin_deploy_lock_suppresses_without_github_api(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lock = root / "deploy-state" / "lock"
+            lock.mkdir(parents=True)
+            state_path = root / "state.json"
+            state = probe.initial_state()
+            state["consecutiveFailures"] = 1
+            probe.write_state(state_path, state)
+            with mock.patch.object(probe, "deploy_production_active") as github_status, \
+                 mock.patch.object(probe, "run_checks") as checks:
+                code = probe.main([
+                    "--state-file", str(state_path),
+                    "--deploy-lock-path", str(lock),
+                ], env={}, now=NOW)
+            self.assertEqual(code, 0)
+            github_status.assert_not_called()
+            checks.assert_not_called()
+            self.assertEqual(probe.read_state(state_path)["consecutiveFailures"], 1)
+
     def test_alert_detail_does_not_include_secret_environment(self):
         alert = probe.build_incident_alert(
             [result("app-health", False, "HTTP 500")],
@@ -209,6 +229,41 @@ class DeploymentStatusTests(unittest.TestCase):
             self.assertIsNone(probe.deploy_production_active("owner/repo", "token"))
 
 
+class LocalAlertTransportTests(unittest.TestCase):
+    def test_local_sender_uses_installed_host_module_without_logging_configuration(self):
+        alert = {"key": "fixture:key", "severity": "critical"}
+        module = mock.Mock()
+        module.DEFAULT_ENV_FILE = "/etc/surreal-ck/server.env"
+        module.read_env.return_value = {"OPS_ALERT_COMPANY_URL": "configured", "OPS_ALERT_COMPANY_KEY": "configured"}
+        module.company_config.return_value = {"url": "configured"}
+        with mock.patch.object(probe, "load_host_ops_alert_sender", return_value=module):
+            probe.send_local_company_ops_alert(alert)
+        module.read_env.assert_called_once_with("/etc/surreal-ck/server.env")
+        module.send_company.assert_called_once_with({"url": "configured"}, alert)
+
+    def test_local_sender_missing_company_config_is_controlled_error(self):
+        module = mock.Mock()
+        module.DEFAULT_ENV_FILE = "/etc/surreal-ck/server.env"
+        module.read_env.return_value = {}
+        module.company_config.return_value = None
+        with mock.patch.object(probe, "load_host_ops_alert_sender", return_value=module):
+            with self.assertRaisesRegex(probe.ProbeError, "missing-company-config"):
+                probe.send_local_company_ops_alert({"key": "fixture:key"})
+
+    def test_local_alert_flag_reaches_transport(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            failing = [result("app-health", False, "HTTP 500")]
+            with mock.patch.object(probe, "deploy_production_active", return_value=False), \
+                 mock.patch.object(probe, "run_checks", return_value=failing), \
+                 mock.patch.object(probe, "send_company_ops_alert") as send:
+                probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW)
+                probe.main([
+                    "--state-file", str(Path(tmp) / "state.json"),
+                    "--local-alert",
+                ], env={}, now=NOW)
+            self.assertTrue(send.call_args.kwargs["local"])
+
+
 class SshAlertTransportTests(unittest.TestCase):
     def test_remote_script_embeds_alert_as_base64_and_uses_installed_host_sender(self):
         alert = {"key": "fixture:key", "severity": "critical", "title": "演练", "detail": {"x": 1}, "source": "fixture", "occurred_at": "2026-12-07T00:00:00Z"}
@@ -247,6 +302,29 @@ class SshAlertTransportTests(unittest.TestCase):
         with mock.patch.object(probe.subprocess, "run", return_value=completed):
             with self.assertRaisesRegex(probe.ProbeError, "missing-company-config"):
                 probe.send_company_ops_alert({"key": "fixture:key"}, {})
+
+
+class HostSystemdContractTests(unittest.TestCase):
+    def test_wrapper_uses_current_release_local_alert_and_deploy_lock(self):
+        wrapper = (HERE / "deploy" / "production-probe" / "sck-production-probe").read_text(encoding="utf-8")
+        self.assertIn("/home/ubuntu/surreal_ck/current/scripts/production-probe.py", wrapper)
+        self.assertIn("--local-alert", wrapper)
+        self.assertIn("--deploy-lock-path /home/ubuntu/surreal_ck/deploy-state/lock", wrapper)
+        self.assertIn("/var/lib/surreal-ck/production-probe/state.json", wrapper)
+        self.assertNotIn("OPS_ALERT_COMPANY_KEY", wrapper)
+
+    def test_systemd_unit_contract(self):
+        directory = HERE / "deploy" / "production-probe"
+        service = (directory / "sck-production-probe.service").read_text(encoding="utf-8")
+        timer = (directory / "sck-production-probe.timer").read_text(encoding="utf-8")
+        self.assertIn("Type=oneshot", service)
+        self.assertIn("User=ubuntu", service)
+        self.assertIn("ExecStart=/usr/local/sbin/sck-production-probe", service)
+        self.assertIn("TimeoutStartSec=90s", service)
+        self.assertIn("ReadWritePaths=/var/lib/surreal-ck/production-probe", service)
+        self.assertIn("OnCalendar=*-*-* *:02/5:00", timer)
+        self.assertIn("Persistent=true", timer)
+        self.assertIn("Unit=sck-production-probe.service", timer)
 
 
 if __name__ == "__main__":
