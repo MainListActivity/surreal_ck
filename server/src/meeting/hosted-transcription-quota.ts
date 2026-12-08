@@ -3,6 +3,7 @@ import { isAtomicConflict } from "../db/atomic-conflict-retry";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { hostedMonthlyWindow } from "../product-entitlement/hosted-cycle";
 import { STREAM_SAMPLE_RATE } from "./transcribe-providers";
+import type { TranscriptionQuotaMetrics } from "./transcription-quota-metrics";
 
 type QuotaSource = {
   subscription: RecordId; seat_quantity: number; start?: DateTime; end?: DateTime;
@@ -26,7 +27,7 @@ const maximumChecksPerFrame = 4;
 const maximumCachedWorkspaces = 1_024;
 let revision = Symbol();
 
-/** 与 Paddle 投影提交使用同一进程时，立即丢弃旧许可及仍在路上的读回。 */
+/** 订阅变动提交后，立即使同进程的旧许可及仍在路上的读回失效。 */
 export function invalidateHostedTranscriptionQuotas(): void {
   revision = Symbol();
 }
@@ -93,7 +94,12 @@ class TranscriptionFrameChecks {
   private pendingSince = 0;
   private loading = false;
 
-  constructor(private readonly system: QuotaSessionFactory, private readonly now: () => Date, private readonly ticks: () => number) {}
+  constructor(
+    private readonly system: QuotaSessionFactory,
+    private readonly now: () => Date,
+    private readonly ticks: () => number,
+    private readonly metrics?: TranscriptionQuotaMetrics,
+  ) {}
 
   isCurrent(check: FrameCheck): boolean {
     return check.revision === revision && this.ticks() < check.deadline
@@ -104,7 +110,11 @@ class TranscriptionFrameChecks {
     const cached = this.reuse.get(workspace);
     this.reuse.delete(workspace);
     // 一次读回至多再授权一个正常大小的帧，包括同工作区跨连接的突发。
-    if (samples <= frameSamples && cached && this.isCurrent(cached)) return cached;
+    if (samples <= frameSamples && cached && this.isCurrent(cached)) {
+      this.metrics?.recordLookup(true);
+      return cached;
+    }
+    this.metrics?.recordLookup(false);
     if (this.checking.has(workspace)) return (await this.load([workspace]))(workspace);
     const request = Promise.withResolvers<FrameCheck>();
     this.checking.add(workspace);
@@ -155,11 +165,11 @@ class TranscriptionFrameChecks {
   }
 }
 
-export function createHostedTranscriptionQuotaFactory(
-  system: QuotaSessionFactory = quotaSystem, now = nowDate, ticks = () => performance.now(),
-) {
-  const checks = new TranscriptionFrameChecks(system, now, ticks);
-  return (workspace: string) => new HostedTranscriptionQuota(workspace, system, now, checks);
+export function createHostedTranscriptionQuotaFactory({
+  system = quotaSystem, now = nowDate, ticks = () => performance.now(), metrics,
+}: { system?: QuotaSessionFactory; now?: () => Date; ticks?: () => number; metrics?: TranscriptionQuotaMetrics } = {}) {
+  const checks = new TranscriptionFrameChecks(system, now, ticks, metrics);
+  return (workspace: string) => new HostedTranscriptionQuota(workspace, system, now, checks, metrics);
 }
 
 export async function readHostedTranscriptionUsage(db: QuotaSession, workspace: string, now: Date) {
@@ -183,14 +193,25 @@ export class HostedTranscriptionQuota {
     private readonly system: QuotaSessionFactory = quotaSystem,
     private readonly now = nowDate,
     private readonly checks?: TranscriptionFrameChecks,
+    private readonly metrics?: TranscriptionQuotaMetrics,
   ) {}
 
   async take(samples: number): Promise<boolean> {
     return (await this.prepareFrame(samples))?.() ?? false;
   }
 
-  /** 在转发 PCM 的同一同步段内消费许可，避免排队或异步预留延长旧许可。 */
   async prepareFrame(samples: number): Promise<(() => boolean) | undefined> {
+    if (!this.metrics) return this.preparePermit(samples);
+    const started = performance.now();
+    try {
+      return await this.preparePermit(samples);
+    } finally {
+      this.metrics.recordCheck(performance.now() - started);
+    }
+  }
+
+  /** 在转发 PCM 的同一同步段内消费许可，避免排队或异步预留延长旧许可。 */
+  private async preparePermit(samples: number): Promise<(() => boolean) | undefined> {
     if (this.closed || !Number.isSafeInteger(samples) || samples <= 0 || samples > STREAM_SAMPLE_RATE) return;
     for (let attempt = 0; attempt < maximumChecksPerFrame && !this.closed; attempt++) {
       const { db, quota, check } = await this.read(samples);

@@ -44,7 +44,9 @@ function quotaFixture() {
     }
     return { retry: () => ({ collect: async () => sql.includes("LET $used") ? [80_000] : [] }) };
   }) as SurrealSession["query"];
-  const factory = createHostedTranscriptionQuotaFactory(async () => ({ query }), () => new Date(anchor + elapsed), () => elapsed);
+  const factory = createHostedTranscriptionQuotaFactory({
+    system: async () => ({ query }), now: () => new Date(anchor + elapsed), ticks: () => elapsed,
+  });
   return {
     factory, lookups,
     advance(ms: number) { elapsed += ms; },

@@ -15,12 +15,16 @@ const namespace = "transcription_bench";
 const frameMs = 100;
 const frameSamples = STREAM_SAMPLE_RATE * frameMs / 1_000;
 const warmupSeconds = 2;
-const [binary = "surreal", secondsArg = "12", phaseArg = "staggered", roomsArg = "10,50,100"] = process.argv.slice(2);
+const [binary = "surreal", secondsArg = "12", phaseArg = "staggered", roomsArg = "10,50,100", layout = "split"] = process.argv.slice(2);
 const seconds = Number(secondsArg);
 const groups = [...new Set(roomsArg.split(",").map(Number))];
 if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 60 || !["staggered", "aligned"].includes(phaseArg)
-  || groups.some(rooms => !Number.isSafeInteger(rooms) || rooms < 1 || rooms > 100)) {
-  throw new Error("用法：bench-transcription-quota.ts [公司 fork 路径] [采样秒数 1–60] [staggered|aligned] [房间数，默认 10,50,100]");
+  || !["split", "shared"].includes(layout) || groups.some(rooms => !Number.isSafeInteger(rooms) || rooms < 1 || rooms > 100)) {
+  throw new Error("用法：bench-transcription-quota.ts [公司 fork 路径] [采样秒数 1–60] [staggered|aligned] [房间数，默认 10,50,100] [split|shared]");
+}
+
+function workspaceNames(rooms: number): string[] {
+  return Array.from({ length: rooms }, (_, index) => `ws_bench_${rooms}_${layout === "shared" ? 0 : index}`);
 }
 
 function distribution(values: number[]) {
@@ -62,7 +66,7 @@ async function seedWorkspaces(db: Surreal, workspaces: string[]) {
 }
 
 async function scenario(db: Surreal, forkPid: number, rooms: number, metered: boolean) {
-  const workspaces = Array.from({ length: rooms }, (_, index) => `ws_bench_${rooms}_${index}`);
+  const workspaces = workspaceNames(rooms);
   const audioMs: number[] = [];
   const takeMs: number[] = [];
   const readMs: number[] = [];
@@ -80,6 +84,8 @@ async function scenario(db: Surreal, forkPid: number, rooms: number, metered: bo
   let cpuAtStart: number | undefined;
   let reservationReads = 0;
   let releaseWrites = 0;
+  let cacheLookups = 0;
+  let cacheHits = 0;
   const session: Pick<SurrealSession, "query"> = {
     query: ((sql: string, bindings?: Record<string, unknown>) => {
       const query = db.query(sql, bindings);
@@ -103,7 +109,19 @@ async function scenario(db: Surreal, forkPid: number, rooms: number, metered: bo
       return query;
     }) as SurrealSession["query"],
   };
-  const quotaFor = createHostedTranscriptionQuotaFactory(async () => session);
+  const quotaFor = createHostedTranscriptionQuotaFactory({
+    system: async () => session,
+    metrics: {
+      recordLookup(hit) {
+        if (performance.now() < measureAt) return;
+        cacheLookups += 1;
+        if (hit) cacheHits += 1;
+      },
+      recordCheck(durationMs) {
+        if (performance.now() - durationMs >= measureAt) takeMs.push(durationMs);
+      },
+    },
+  });
   const config = { privateUrl: `http://${loopback}:1`, signalUrl: `http://${loopback}:2`, key: "fixture",
     secret: crypto.randomUUID(), maxSeats: 2 * rooms };
   const service = new PrivateMeetingSfu(config, {
@@ -144,9 +162,7 @@ async function scenario(db: Surreal, forkPid: number, rooms: number, metered: bo
       quotas.push(quota);
       return {
         async prepareFrame(samples) {
-          const start = performance.now();
           const permit = await quota.prepareFrame(samples);
-          if (start >= measureAt) takeMs.push(performance.now() - start);
           if (!permit) {
             denied += 1;
             return;
@@ -213,14 +229,17 @@ async function scenario(db: Surreal, forkPid: number, rooms: number, metered: bo
       throw new Error(`测量样本不足：${audioMs.length}/${expected}，额度检查 ${takeMs.length}`);
     }
     console.log(JSON.stringify({
-      phase: phaseArg, mode: metered ? "quota" : "control", rooms, seconds,
+      phase: phaseArg, layout, mode: metered ? "quota" : "control", rooms, seconds,
       frameMs, frames: audioMs.length, deliveredFrames: received, audioMs: distribution(audioMs),
       quotaCheckMs: distribution(takeMs), systemReadMs: distribution(readMs),
       systemReadCallsPerSecond: readMs.length / seconds, reservations: reservationReads, releases: releaseWrites, expired,
+      cacheLookups, cacheHits, cacheHitRate: cacheLookups ? cacheHits / cacheLookups : null,
       forkCpuSeconds: cpuAtStart !== undefined && cpuAtEnd !== undefined ? Number((cpuAtEnd - cpuAtStart).toFixed(2)) : null,
     }));
   } catch (error) {
-    console.error(error instanceof Error ? error.message : "压测失败", { denied, expired });
+    console.error(error instanceof Error ? error.message : "压测失败", {
+      denied, expired, cacheLookups, cacheHits, queries: readMs.length,
+    });
     throw error;
   } finally {
     clearTimeout(deadline);
@@ -257,7 +276,7 @@ try {
   await db.query("DEFINE NAMESPACE transcription_bench;").collect();
   await db.use({ namespace });
   const schema = await ensureSystemSchema(db, { namespace });
-  await seedWorkspaces(db, groups.flatMap(rooms => Array.from({ length: rooms }, (_, index) => `ws_bench_${rooms}_${index}`)));
+  await seedWorkspaces(db, [...new Set(groups.flatMap(workspaceNames))]);
   console.log(JSON.stringify({ forkVersion, systemSchema: schema.toVersion, bun: Bun.version, cpu: cpus()[0]?.model }));
   for (const rooms of groups) {
     await scenario(db, fork.pid, rooms, false);

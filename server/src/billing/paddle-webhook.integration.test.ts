@@ -9,7 +9,9 @@ import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { ensureSystemSchema } from "../db/system-schema";
 import { SurrealQuotaControlPlaneStore } from "../quota/control-plane-store";
 import { SurrealEntitlementRefreshService } from "../quota/entitlement-refresh";
+import { SurrealQuotaLifecycleStore } from "../quota/lifecycle-store";
 import { SurrealLifecycleBoundarySweepHandler } from "../quota/lifecycle-sweep";
+import { operatorIntentDigest, type OperatorIntentSubmission } from "../quota/subscription-lifecycle";
 import { QuotaReconciler } from "../quota/reconciler";
 import { MaterializationWorker } from "../quota/sweeps";
 import type { AppBindings } from "../hono-types";
@@ -1021,6 +1023,63 @@ localTest("签名欠费通知保留商用快照和当月额度，跨账期不续
   }
 });
 
+localTest("独立生命周期终止托管订阅后立即收回已准备的转录帧", async () => {
+  const lifecycle = new SurrealQuotaLifecycleStore(queryClient);
+  await db.query(`
+    CREATE platform_operator:transcription_fixture SET subject = "operator:transcription-fixture",
+      display_name = "Fixture", status = "active";
+    CREATE platform_operator_capability:transcription_fixture SET operator = platform_operator:transcription_fixture,
+      capability = "subscription.manage", status = "active", granted_by_subject = "system:fixture";
+  `).collect();
+  for (const source of ["operator", "provider"] as const) {
+    const key = `transcription_end_${source}`;
+    const target = await claimTarget(key);
+    const active = hostedData(`sub_${key}`, 3);
+    expect((await deliver(`evt_${key}`, "subscription.created", hostedAt(10), active)).status).toBe(200);
+    expect(await claimPaddlePurchase(db, "sandbox", { ...target, subscriptionId: active.id })).toBe("claimed");
+    const now = DateTime.now();
+    const quota = createHostedTranscriptionQuotaFactory({ system: async () => db, now: () => now.toDate(), ticks: () => 0 })(`ws_${key}`);
+    try {
+      const frame = await quota.prepareFrame(1_600);
+      expect(frame).toBeDefined();
+      if (source === "operator") {
+        const intent: OperatorIntentSubmission = {
+          kind: "subscription_end", actorSubject: "operator:transcription-fixture", actorCapability: "subscription.manage",
+          requestId: key, workspace: target.workspace, billingAccount: target.billingAccount,
+          customerReason: "测试客户终止", operatorReason: "离线回归", effectiveAt: now,
+          input: { subscription: new RecordId("quota_subscription", ["paddle", "sandbox", active.id]), status: "canceled" },
+          impactPreview: { service_mode: "retention" }, correlationId: key,
+        };
+        await lifecycle.persistOperatorIntent({
+          ...intent, requiredCapability: "subscription.manage", inputDigest: operatorIntentDigest(intent), now,
+        });
+        const claim = await lifecycle.claimOperatorIntent({ workerId: key, now, leaseDurationMs: 10_000 });
+        if (!claim) throw new Error("缺少测试运营意图");
+        const result = await lifecycle.applyOperatorMutation(claim);
+        expect(result.workspaces.map(String)).toEqual([String(target.workspace)]);
+      } else {
+        await lifecycle.ingestProviderEvent({
+          provider: "paddle:sandbox", eventId: key, eventType: "subscription.canceled", payloadDigest: key,
+          safePayload: {}, signatureVerifiedAt: now, receivedAt: now, correlationId: key,
+          snapshot: {
+            billingAccount: target.billingAccount, providerSubscriptionId: active.id,
+            sourceRevision: 1, status: "canceled", cancelAtPeriodEnd: false,
+          },
+        });
+        const claim = await lifecycle.claimProviderEvent({ workerId: key, now, leaseDurationMs: 10_000 });
+        if (!claim) throw new Error("缺少测试供应商事件");
+        const result = await lifecycle.applyProviderSnapshot(claim);
+        expect(result.kind).toBe("applied");
+        expect(result.workspaces.map(String)).toEqual([String(target.workspace)]);
+      }
+      expect(frame?.()).toBe(false);
+      expect(await quota.take(1_600)).toBe(false);
+    } finally {
+      await quota.close();
+    }
+  }
+});
+
 localTest("期末取消保留当期权益，边界到达即停用托管 AI 和转录", async () => {
   const target = await claimTarget("d40_scheduled_cancel");
   const database = "ws_d40_scheduled_cancel";
@@ -1035,7 +1094,7 @@ localTest("期末取消保留当期权益，边界到达即停用托管 AI 和�
   })).status).toBe(200);
   const ai = new AiAllowanceService({ systemSession: async () => db, workspaceSession: async () => db, now: () => clock });
   expect(await ai.entitledActions(database)).toContain("research");
-  const transcription = createHostedTranscriptionQuotaFactory(async () => db, () => new Date(clock), () => 0)(database);
+  const transcription = createHostedTranscriptionQuotaFactory({ system: async () => db, now: () => new Date(clock), ticks: () => 0 })(database);
   expect(await transcription.take(1)).toBe(true);
   clock = end;
   expect(await ai.entitledActions(database)).toEqual([]);
@@ -1116,7 +1175,7 @@ localTest("签名退款与拒付只处理同工作区付款，部分退款不变
     const database = `ws_${key}`;
     const target = await claimTarget(key);
     const active = hostedData(`sub_${key}`, 3);
-    const transcription = createHostedTranscriptionQuotaFactory(async () => db, () => new Date(), () => 0)(database);
+    const transcription = createHostedTranscriptionQuotaFactory({ system: async () => db, ticks: () => 0 })(database);
     expect(await transcription.take(1)).toBe(true);
     const unavailable = async () => { throw new Error("额度数据库暂不可用"); };
     if (action === "chargeback") {
