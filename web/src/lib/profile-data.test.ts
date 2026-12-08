@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { StringRecordId } from "surrealdb";
 import { loadCurrentUser, saveDisplayName } from "./profile-data";
-import type { SurrealConn } from "./surreal";
+import { setWorkspaceWriteLocked, type SurrealConn } from "./surreal";
 
 /** 仅实现 profile-data 用到的 SurrealConn 窄接口。 */
 function fakeConn(over: Partial<SurrealConn> = {}): SurrealConn {
@@ -69,6 +69,13 @@ describe("loadCurrentUser — 直连 fn::current_user() 读当前用户", () => 
 });
 
 describe("saveDisplayName — UPDATE record id，空名写 NONE", () => {
+  test("工作区进入只读后不发送 UPDATE", async () => {
+    let sent = false;
+    const conn = fakeConn({ query: async () => { sent = true; return []; } });
+    setWorkspaceWriteLocked(conn, true);
+    expect(await saveDisplayName(conn, "user:abc", "李四")).toEqual({ ok: false, message: "workspace-read-only" });
+    expect(sent).toBeFalse();
+  });
   test("明确 UPDATE $id，id 包成 StringRecordId，trim 后非空", async () => {
     let capturedSql = "";
     let capturedBindings: Record<string, unknown> = {};

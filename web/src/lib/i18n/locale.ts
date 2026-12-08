@@ -2,14 +2,18 @@ import { derived, fromStore, writable, type Readable } from "svelte/store";
 
 export type Locale = "zh" | "en";
 
-export function localeFromCookie(cookie: string): Locale {
+export function preferredLocaleFromCookie(cookie: string): Locale | undefined {
   for (const entry of cookie.split(";")) {
     const separator = entry.indexOf("=");
     if (separator >= 0 && entry.slice(0, separator).trim() === "mp_lang") {
-      return entry.slice(separator + 1).trim() === "en" ? "en" : "zh";
+      const selected = entry.slice(separator + 1).trim();
+      return selected === "en" || selected === "zh" ? selected : undefined;
     }
   }
-  return "zh";
+}
+
+export function localeFromCookie(cookie: string): Locale {
+  return preferredLocaleFromCookie(cookie) ?? "zh";
 }
 
 export function localeCookie(language: Locale, secure: boolean): string {
@@ -18,6 +22,11 @@ export function localeCookie(language: Locale, secure: boolean): string {
 
 export function localeTag(language: Locale): string {
   return language === "zh" ? "zh-CN" : "en-US";
+}
+
+/** 仅使用数据维护者提供的译名。空译名或旧记录沿用原值。 */
+export function displayNameFor(language: Locale, original: string | undefined | null, english?: string | null) {
+  return (language === "en" && english?.trim()) || original;
 }
 
 function initialLocale(): Locale {

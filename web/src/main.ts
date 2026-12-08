@@ -1,3 +1,4 @@
+import "./zod-jitless";
 import "./app.css";
 import { mount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
@@ -25,6 +26,42 @@ function chunkFailed(error: unknown) {
   });
 }
 
+function mountLogin() {
+  void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root }), chunkFailed);
+}
+
+function mountCallback() {
+  void import("./routes/auth/callback.svelte").then(({ default: CallbackRoute }) => mount(CallbackRoute, { target: root }), chunkFailed);
+}
+
+function mountApp() {
+  void import("./App.svelte").then(({ default: App }) => mount(App, { target: root }), chunkFailed);
+}
+
+async function mountDefaultRoute() {
+  const pathname = window.location.pathname;
+  if (pathname === "/auth/login") {
+    mountLogin();
+    return;
+  }
+  if (pathname === "/auth/callback") {
+    mountCallback();
+    return;
+  }
+
+  const [{ isAuthenticated }, { isPublicRoute, parseRoute }] = await Promise.all([
+    import("./lib/auth"),
+    import("./lib/route"),
+  ]);
+  if (!isPublicRoute(parseRoute(pathname)) && !isAuthenticated()) {
+    const returnTo = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+    window.history.replaceState(null, "", `/auth/login?returnTo=${encodeURIComponent(returnTo)}`);
+    mountLogin();
+    return;
+  }
+  mountApp();
+}
+
 if (window.location.pathname === "/meeting/roster") {
   const invitation = parseRosterInvitation(window.location.hash);
   if (window.location.hash) window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -40,5 +77,5 @@ if (window.location.pathname === "/meeting/roster") {
   void import("./features/meeting/GuestMeetingScreen.svelte").then(({ default: GuestMeetingScreen }) =>
     mount(GuestMeetingScreen, { target, props: { token } }), chunkFailed);
 } else {
-  void import("./App.svelte").then(({ default: App }) => mount(App, { target }), chunkFailed);
+  void mountDefaultRoute().catch(chunkFailed);
 }

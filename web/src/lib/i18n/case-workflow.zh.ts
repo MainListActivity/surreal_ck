@@ -1,4 +1,6 @@
+import { caseProcedureZh } from "./case-procedure.zh";
 export const caseWorkflowZh = {
+  procedure: caseProcedureZh,
   roster: { title: "导入债权人名册", hint: "先导入名册和企业账面：填报链接按名册中的已知债权人签发，审查时将申报与账面核对。" },
   announce: { title: "发布受理公告", hint: "发布受理及债权申报公告，写明申报期限与第一次债权人会议的时间、地点，债权人可免登录查看。" },
   collect: { title: "签发链接 · 收集申报", hint: "为名册债权人签发专属填报链接，按截止日期催办未提交的债权人。" },

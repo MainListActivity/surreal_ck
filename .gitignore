@@ -23,3 +23,9 @@ error.log
 cv02_hist.json
 .wrangler/state/
 web/test-results/
+
+# 营销站构建期生成的字体子集
+marketing/public/fonts/generated/
+marketing/public/fonts/marketing-fonts.css
+marketing/public/fonts/marketing-fonts.*.css
+marketing/src/generated/font-manifest.ts

@@ -183,6 +183,15 @@ describe("WS 客户端", () => {
     expect(messages.at(-1)).toMatchObject({ kind: "done" });
   });
 
+  test("握手一直未完成也会触发静默超时并关闭 socket", () => {
+    let timeout = false;
+    const { clock, closes } = setup({ onIdleTimeout: () => { timeout = true; } });
+    clock.advance(45_000);
+    expect(timeout).toBe(true);
+    expect(FakeSocket.instances[0]?.closeCode).toBe(4000);
+    expect(closes).toEqual([]);
+  });
+
   test("最后一个有效 ping 后静默45s → 真正超时并关闭 socket", () => {
     let idleTimeouts = 0;
     const { clock } = setup({ onIdleTimeout: () => { idleTimeouts += 1; } });

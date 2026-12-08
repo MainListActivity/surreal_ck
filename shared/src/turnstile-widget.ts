@@ -2,6 +2,7 @@ type Widget = {
   render(element: HTMLElement, options: {
     sitekey: string;
     action: string;
+    language?: "zh" | "en";
     callback: (token: string) => void;
     "expired-callback": () => void;
     "timeout-callback": () => void;
@@ -52,6 +53,7 @@ export type TurnstileHandle = {
 export function mountTurnstile(
   element: HTMLElement, sitekey: string, action: string,
   update: (token: string) => void, failure: (message: string) => void,
+  language?: "zh" | "en",
 ): TurnstileHandle {
   let widget: Widget | undefined;
   let id: string | undefined;
@@ -69,6 +71,7 @@ export function mountTurnstile(
       id = api.render(element, {
         sitekey,
         action,
+        ...(language ? { language } : {}),
         callback: token => { if (!disposed) { failure(""); update(token); } },
         "expired-callback": live(() => fail(TURNSTILE_EXPIRED)),
         "timeout-callback": live(() => fail(TURNSTILE_EXPIRED)),

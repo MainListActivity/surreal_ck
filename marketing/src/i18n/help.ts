@@ -52,7 +52,7 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Choose or create a workspace", zh: "选择或新建工作区" },
         body: {
-          en: "Use the workspace switcher to enter an existing workspace. If you see “New workspace,” select it, fill in the name and identifier for the URL, and create the workspace.",
+          en: "Use the workspace switcher to enter an existing workspace. If you see “New workspace,” select it, enter a workspace name and the identifier used in its URL, and create the workspace.",
           zh: "从工作区切换器进入已有工作区。如果看到「新建工作区」，点击后填写名称及用于网址的标识，再创建工作区。",
         },
       },
@@ -193,12 +193,12 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Check seats and quotas", zh: "查看席位与配额" },
         body: {
-          en: "Where paid seats apply, active human members and pending members count toward the seat limit. Open “Workspace settings” to check resource limits and usage for tables, fields, and records. When a resource reaches its applicable limit, further growth in that resource is blocked.",
+          en: "Where paid seats apply, active human members and pending members count toward the seat limit. Open “Workspace settings” to check resource limits and usage for tables, fields, and records. When a resource reaches its applicable limit, further net growth in that resource is blocked.",
           zh: "适用付费席位的工作区中，未停用的真人成员计入席位，包含待加入成员。打开「工作区设置」，可核对表、字段和记录的资源上限与用量。达到某项资源上限后，该项资源的进一步增长会受到限制。",
         },
       },
     ],
-    links: [{ label: { en: "Refund policy and how to request a refund", zh: "退款政策及申请方式" }, href: "/legal/refunds/" }],
+    links: [{ label: { en: "Refund policy and how to request a refund", zh: "退款政策及申请方式（英文）" }, href: "/legal/refunds/" }],
   },
   {
     // legal 服务条款第 6–7 节、docs/adr/self-host-bundle.md、deployer/README.md、docs/runbooks/self-host-idp-provisioning.md。
@@ -215,7 +215,7 @@ export const helpTopics: readonly HelpTopic[] = [
       {
         title: { en: "Prepare your own server", zh: "自带服务器的准备事项" },
         body: {
-          en: "For an assisted installation, prepare a server you control, a DNS domain, and the first administrator’s email. Supported systems on x86_64 and aarch64 are Ubuntu 22.04/24.04, Debian 12, RHEL 9, Rocky Linux 9 and AlmaLinux 9. EL9 has been validated in containers. Agree on host acceptance, temporary SSH access, backup responsibilities and any model service configuration with the delivery team.",
+          en: "For an assisted installation, prepare a server you control, a DNS domain, and the first administrator’s email. On x86_64 and aarch64, supported systems are Ubuntu 22.04/24.04, Debian 12, RHEL 9, Rocky Linux 9, and AlmaLinux 9. EL9 has been validated in containers. Agree with the delivery team on host acceptance criteria, temporary SSH access, backup responsibilities, and any model-service configuration.",
           zh: "采用协助安装时，请准备由你方控制的服务器、可管理 DNS 的域名和首位管理员邮箱。x86_64 和 aarch64 均支持 Ubuntu 22.04 / 24.04、Debian 12、RHEL 9、Rocky Linux 9 和 AlmaLinux 9。EL9 已完成容器验证。请与交付团队约定真实主机验收、临时 SSH 访问、备份分工及按需使用的模型服务配置。",
         },
       },
@@ -227,7 +227,7 @@ export const helpTopics: readonly HelpTopic[] = [
         },
       },
     ],
-    links: [{ label: { en: "License and deployment terms", zh: "许可与部署条款" }, href: "/legal/terms/" }],
+    links: [{ label: { en: "License and deployment terms", zh: "许可与部署条款" }, href: { en: "/legal/terms/", zh: "/zh/terms/" } }],
   },
   {
     // web/src/features/editor/registries/menu.ts、docs/runbooks/legal-data-retention.md、legal 服务条款第 15 节与隐私政策第 7 节。
@@ -251,8 +251,8 @@ export const helpTopics: readonly HelpTopic[] = [
     ],
     links: [
       { label: { en: "Workbook export instructions", zh: "工作簿导出步骤" }, href: "#workbooks" },
-      { label: { en: "Terms of Service", zh: "服务条款" }, href: "/legal/terms/" },
-      { label: { en: "Privacy Policy", zh: "隐私政策" }, href: "/legal/privacy/" },
+      { label: { en: "Terms of Service", zh: "服务条款" }, href: { en: "/legal/terms/", zh: "/zh/terms/" } },
+      { label: { en: "Privacy Policy", zh: "隐私政策" }, href: { en: "/legal/privacy/", zh: "/zh/privacy/" } },
     ],
   },
 ];
@@ -286,7 +286,7 @@ export const helpFaq: readonly HelpArticle[] = [
     // web/src/screens/WorkspaceBillingDetails.svelte、web/src/lib/i18n/billing.zh.ts。
     title: { en: "What if the Paddle portal doesn’t open?", zh: "Paddle 客户门户打不开怎么办？" },
     body: {
-      en: "If your browser blocked the new window, allow pop-ups for the workspace and try again. If the billing page says the portal is unavailable, contact the person responsible for payment.",
+      en: "If your browser blocked the new window, allow pop-ups for the workspace and try again. If the billing page says the portal is unavailable, contact your organization's billing contact.",
       zh: "如果浏览器拦截了新窗口，请允许该工作区打开弹窗后重试。如果账单页提示门户不可用，请联系机构付款负责人。",
     },
   },

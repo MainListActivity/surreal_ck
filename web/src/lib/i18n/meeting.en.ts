@@ -233,6 +233,7 @@ export const meetingEn: MeetingMessages = {
   guestMeetingScreen: {
     tooManyAttempts: "Too many attempts. Try again later.",
     invalidAccess: "The guest link or access code is invalid.",
+    serviceUnavailable: "Guest meetings are temporarily unavailable. Try again later or contact the meeting host.",
     guestMeeting: "Guest meeting",
     pageTitle: "Jiji · Join as a guest",
     displayName: "Display name",
@@ -805,8 +806,8 @@ export const meetingEn: MeetingMessages = {
     attendanceWithRights: "Total attendees eligible to vote",
     unsecuredTotal: "Total unsecured claims",
     weightBasisLabel: "Claim amount basis: ",
-    weightedAttendancePrefix: "By default, attendance counts verified roster entries admitted to the meeting or that cast a vote. Headcounts and claim totals only include entries with a value greater than 0 in “",
-    weightedAttendanceSuffix: "”.",
+    attendanceRule: "By default, attendance is counted per poll: a creditor counts as present if they joined the meeting before that poll closed or cast a vote in it. Holding a valid pass alone does not count.",
+    rosterWeightBasis: (field) => `Headcounts and claim totals only include entries with a value greater than 0 in “${field}”.`,
     unweightedAttendance: "No approved unsecured claim amount or weight field is available. Per-head fallback is disabled; complete claim verification or enter the verified unsecured total manually.",
     absentAbstainRule: "Absent & abstain rule: absent eligible creditors are excluded from the attendee headcount denominator, while their approved unsecured claims remain in the total unsecured claim denominator; attending creditors who abstain or do not vote stay in both denominators and do not count as approvals.",
     abstainSummary: (count, weight) => `Abstained: ${count} (unsecured claims CNY ${weight})`,

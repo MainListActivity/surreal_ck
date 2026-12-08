@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { parse } from "parse5";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
-import { helpPaths } from "../src/i18n/help.ts";
+import { MARKETING_CSP_REPORT_ONLY_DIRECTIVES } from "../src/edge/security-policy.ts";
 import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
 
@@ -82,6 +82,14 @@ export const FORBIDDEN_HOSTS = [
 /** Pages 高级模式必需的边缘文件。 */
 export const REQUIRED_EDGE_FILES = ["/_worker.js", "/_routes.json"];
 
+/** CSP 只声明浏览器允许什么，本身不会加载资源；检查真实资源引用前先把这些声明从打包后的 Worker 中剔除。 */
+function withoutCspDeclarations(file, content) {
+  if (file !== "/_worker.js") return content;
+  let result = content;
+  for (const directive of MARKETING_CSP_REPORT_ONLY_DIRECTIVES) result = result.replaceAll(directive, "");
+  return result;
+}
+
 const ENGLISH = htmlLang("en");
 const CHINESE = htmlLang("zh");
 const HAN = /\p{Script=Han}/u;
@@ -113,15 +121,24 @@ function readPage(content) {
   const head = root.childNodes.find((node) => node.nodeName === "head");
   const body = root.childNodes.find((node) => node.nodeName === "body");
   const links = head.childNodes.filter((node) => node.nodeName === "link");
+  const metas = head.childNodes.filter((node) => node.nodeName === "meta");
+  const metaByName = (name) => attribute(metas.find((node) => attribute(node, "name") === name), "content");
+  const metaByProperty = (name) => attribute(metas.find((node) => attribute(node, "property") === name), "content");
   return {
     lang: attribute(root, "lang"),
     title: head.childNodes.find((node) => node.nodeName === "title"),
     body,
-    noindex: head.childNodes.some((node) => node.nodeName === "meta" && attribute(node, "name") === "robots"
+    noindex: metas.some((node) => attribute(node, "name") === "robots"
       && attribute(node, "content")?.split(/[,\s]+/u).includes("noindex")),
     canonical: attribute(links.find((link) => attribute(link, "rel") === "canonical"), "href"),
     alternates: links.filter((link) => attribute(link, "rel")?.toLowerCase().split(/\s+/u).includes("alternate")
       && attribute(link, "hreflang") !== undefined),
+    description: metaByName("description"),
+    ogTitle: metaByProperty("og:title"),
+    ogDescription: metaByProperty("og:description"),
+    ogUrl: metaByProperty("og:url"),
+    ogLocale: metaByProperty("og:locale"),
+    ogImage: metaByProperty("og:image"),
   };
 }
 
@@ -193,10 +210,122 @@ function findEnglishCopyProblems(route, { body, title }) {
   return [...unexpected].map((copy) => route + " 的英文页面含中文文案：" + copy);
 }
 
+const CHINESE_LEGACY_COPY = new Set(["Workspace DB", "Pre-release"]);
+const UPPERCASE_ENGLISH_PHRASE = /\b[A-Z][A-Z0-9]+(?:\s+[A-Z][A-Z0-9]+)+\b/u;
+
+/** 中文页允许保留产品名与技术名词，但不应留下英文界面装饰文案。 */
+function findChineseCopyProblems(route, { body, title }) {
+  const unexpected = new Set();
+  function check(value) {
+    const text = value.trim().replace(/\s+/gu, " ");
+    if (!/[A-Za-z]/u.test(text)) return;
+    if (CHINESE_LEGACY_COPY.has(text) || text.includes("Pre-release") || UPPERCASE_ENGLISH_PHRASE.test(text)) {
+      unexpected.add(text.slice(0, 120));
+    }
+  }
+  function visit(node) {
+    if (!node || NON_RENDERED.has(node.nodeName)) return;
+    if (node.nodeName === "#text") check(node.value);
+    for (const { name, value } of node.attrs ?? []) {
+      if (USER_FACING_ATTRIBUTES.has(name) || name.startsWith("data-msg-")) check(value);
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  }
+  visit(title);
+  visit(body);
+  return [...unexpected].map((copy) => route + " 的中文页面残留英文界面文案：" + copy);
+}
+
+/** 跨语言站内链接必须显式标注目标语言，避免读者无预期地跳到另一语言。 */
+function findCrossLanguageLinkProblems(route, { body }, sourceLang) {
+  const problems = [];
+  function visit(node) {
+    if (!node) return;
+    if (node.tagName === "a") {
+      const href = attribute(node, "href");
+      if (href && !href.startsWith("#")) {
+        let target;
+        try { target = new URL(href, SITE_ORIGIN); } catch { target = null; }
+        if (target?.origin === SITE_ORIGIN) {
+          const targetLang = target.pathname === "/zh" || target.pathname.startsWith("/zh/") ? CHINESE : ENGLISH;
+          if (targetLang !== sourceLang && (attribute(node, "lang") !== targetLang || attribute(node, "hreflang") !== targetLang)) {
+            problems.push(`${route} 的跨语言链接 ${href} 缺少 lang/hreflang=${targetLang}`);
+          }
+        }
+      }
+    }
+    for (const child of node.childNodes ?? []) visit(child);
+  }
+  visit(body);
+  return problems;
+}
+
+/** body 已有明确的营销站字体栈，不能被表单控件的 font:inherit 重置一起覆盖。 */
+export function findFontInheritProblems(texts) {
+  const problems = [];
+  for (const [asset, content] of texts) {
+    if (!asset.endsWith(".css")) continue;
+    for (const match of content.matchAll(/([^\{\}]+)\{([^\{\}]*)\}/gu)) {
+      const selectors = match[1].split(",").map((selector) => selector.trim());
+      if (!selectors.includes("body")) continue;
+      if (/(?:^|;)\s*font\s*:\s*inherit\b/u.test(match[2])) problems.push(asset + " 不应把 body 纳入 font:inherit 重置");
+    }
+  }
+  return problems;
+}
+
+/** sitemap 与 robots 必须覆盖两种语言的全部可收录页面，且不得列出 404 或 noindex 页面。 */
+export function findSitemapProblems(html, texts) {
+  const problems = [];
+  const robots = texts.get("/robots.txt");
+  if (!robots) problems.push("缺少 robots.txt");
+  else {
+    if (!/^User-agent:\s*\*\s*$/imu.test(robots)) problems.push("robots.txt 缺少 User-agent: *");
+    if (!/^Sitemap:\s*https:\/\/www\.maplayer\.top\/sitemap\.xml\s*$/imu.test(robots)) problems.push("robots.txt 缺少正确的 Sitemap 地址");
+    if (/^Disallow:\s*\/\s*$/imu.test(robots)) problems.push("robots.txt 禁止了全站抓取");
+  }
+
+  const sitemap = texts.get("/sitemap.xml");
+  if (!sitemap) {
+    problems.push("缺少 sitemap.xml");
+    return problems;
+  }
+  const locs = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/gu)].map((match) => match[1]);
+  const locSet = new Set(locs);
+  if (locSet.size !== locs.length) problems.push("sitemap.xml 含重复 URL");
+
+  const indexable = new Map();
+  for (const [route, content] of html) {
+    const page = readPage(content);
+    if (!page.noindex) indexable.set(route, page);
+  }
+  for (const loc of locs) {
+    let target;
+    try { target = new URL(loc); } catch { target = null; }
+    if (!target || target.origin !== SITE_ORIGIN) {
+      problems.push(`sitemap.xml 含站外或非法 URL：${loc}`);
+      continue;
+    }
+    const route = target.pathname;
+    if (!html.has(route)) problems.push(`sitemap.xml 条目无对应页面：${route}`);
+    else if (!indexable.has(route)) problems.push(`sitemap.xml 列出 noindex 页面：${route}`);
+  }
+  for (const route of indexable.keys()) {
+    const location = new URL(route, SITE_ORIGIN).href;
+    if (!locSet.has(location)) problems.push(`/sitemap.xml 缺少${route}`);
+  }
+  const paths = [...locSet].map((loc) => {
+    try { return new URL(loc).pathname; } catch { return ""; }
+  });
+  if (!paths.some((route) => route === "/" || !route.startsWith("/zh/"))) problems.push("sitemap.xml 未覆盖英文页面");
+  if (!paths.some((route) => route.startsWith("/zh/"))) problems.push("sitemap.xml 未覆盖中文页面");
+  return problems;
+}
+
 /**
  * 全站合规与多语言规则。
  * @param {Map<string, string>} html 路由 → HTML
- * @param {Map<string, string>} texts 资源路径 → 文本内容（HTML / CSS / JS）
+ * @param {Map<string, string>} texts 资源路径 → 文本内容（HTML / CSS / JS / XML / TXT）
  * @param {Set<string>} assets 全部产物路径
  */
 export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLISH_HOME_READY) {
@@ -212,7 +341,8 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
       if (legacy.test(content)) problems.push(`${file} 使用了未加载的字体族名 ${legacy.source}，应使用带 Variable 后缀的族名`);
     }
   }
-  for (const [file, content] of texts) {
+  for (const [file, original] of texts) {
+    const content = withoutCspDeclarations(file, original);
     for (const host of FORBIDDEN_HOSTS) {
       if (content.includes(host)) problems.push(`${file} 引用了未经同意的第三方域名 ${host}`);
     }
@@ -224,9 +354,32 @@ export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLI
     if (!page.lang) problems.push(route + " 缺少 <html lang>");
     else if (page.lang !== expectedLang) problems.push(route + " 的 lang 应为 " + expectedLang + "，实际为 " + page.lang);
     if (!page.noindex && !page.canonical?.startsWith(SITE_ORIGIN + "/")) problems.push(route + " 缺少 canonical");
+
+    // canonical 缺失已经单独报错，避免同一页面级联出一串 OG 缺失；noindex 页面仍检查分享标签。
+    if (page.canonical || page.noindex) {
+      const pageUrl = new URL(route, SITE_ORIGIN).href;
+      const expectedOgLocale = expectedLang === ENGLISH ? "en_US" : "zh_CN";
+      if (!page.description) problems.push(route + " 缺少 meta description");
+      if (!page.ogTitle) problems.push(route + " 缺少 og:title");
+      if (!page.ogDescription) problems.push(route + " 缺少 og:description");
+      if (page.canonical && page.ogUrl !== pageUrl) problems.push(route + " 的 og:url 应指向 " + pageUrl);
+      if (page.ogLocale !== expectedOgLocale) problems.push(route + " 的 og:locale 应为 " + expectedOgLocale);
+      if (!page.ogImage?.startsWith(SITE_ORIGIN + "/")) problems.push(route + " 缺少站内绝对地址 og:image");
+      if (page.canonical && page.canonical !== pageUrl) problems.push(route + " 的 canonical 应指向 " + pageUrl);
+      if (expectedLang === ENGLISH && (HAN.test(page.description ?? "") || HAN.test(page.ogDescription ?? ""))) {
+        problems.push(route + " 的英文 meta/OG description 含中文");
+      }
+      if (expectedLang === CHINESE && (!HAN.test(page.description ?? "") || !HAN.test(page.ogDescription ?? ""))) {
+        problems.push(route + " 的中文 meta/OG description 缺少中文");
+      }
+    }
+
     if (expectedLang === ENGLISH) problems.push(...findEnglishCopyProblems(route, page));
+    if (expectedLang === CHINESE) problems.push(...findChineseCopyProblems(route, page));
+    problems.push(...findCrossLanguageLinkProblems(route, page, expectedLang));
     pages.set(route, page);
   }
+  problems.push(...findFontInheritProblems(texts));
   problems.push(...findHreflangProblems(pages, englishHomeReady));
   for (const file of REQUIRED_EDGE_FILES) {
     if (!assets.has(file)) problems.push(`缺少边缘文件 ${file}`);
@@ -277,7 +430,7 @@ export async function checkSite(root) {
     const route = pageRoute(file);
     const asset = `/${file.split(path.sep).join("/")}`;
     assets.add(asset);
-    if (!/\.(?:html|css|js|xml)$/u.test(file)) continue;
+    if (!/\.(?:html|css|js|xml|txt)$/u.test(file)) continue;
     const content = await readFile(path.join(root, file), "utf8");
     texts.set(asset, content);
     if (!file.endsWith(".html")) continue;
@@ -289,11 +442,7 @@ export async function checkSite(root) {
   for (const rule of REQUIRED) {
     if (!rule.pattern.test(html.get(rule.route) ?? "")) problems.push(`${rule.route} 缺少${rule.label}`);
   }
-  const sitemap = texts.get("/sitemap.xml") ?? "";
-  for (const route of ENGLISH_HOME_READY ? Object.values(helpPaths) : [helpPaths.zh]) {
-    const location = new URL(route, SITE_ORIGIN).href;
-    if (!sitemap.includes(`<loc>${location}</loc>`)) problems.push(`/sitemap.xml 缺少${route}`);
-  }
+  problems.push(...findSitemapProblems(html, texts));
   return { pages: pages.size, problems };
 }
 

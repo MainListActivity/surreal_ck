@@ -31,6 +31,7 @@ const trialErrors = new Map<string, WorkspaceErrorKey>([
 ]);
 
 export function trialStartIssue(code: string, detail?: string): WorkspaceIssue {
+  if (code === "trial-provisioning") return { key: "trialProvisioning" };
   return { key: "startFailed", detail, englishKey: trialErrors.get(code) };
 }
 
@@ -53,12 +54,20 @@ export function trialFormat(language: Locale) {
     },
     number: (value: number) => language === "zh" ? String(value) : number.format(value),
     list: (values: string[]) => language === "zh" ? values.join("、") : list.format(values),
+    clauses: (values: string[]) => values.join(language === "zh" ? "、" : "; "),
   };
 }
 
 export function trialExclusion(value: string, messages: WorkspaceMessages): string {
   for (const key of ["speciality", "max", "autoBilling"] as const) {
     if (workspaceZh.exclusions[key] === value) return messages.exclusions[key];
+  }
+  return value;
+}
+
+export function trialCapacityLabel(value: string, messages: WorkspaceMessages): string {
+  for (const key of ["entityTables", "entityFields", "entityRecords"] as const) {
+    if (workspaceZh.capacityLabels[key] === value) return messages.capacityLabels[key];
   }
   return value;
 }

@@ -111,6 +111,18 @@ export function isRunTerminal(status: string): boolean {
   return status === "success" || status === "done" || status === "failed" || status === "cancelled" || status === "canceled";
 }
 
+export async function loadSuspendFence(
+  session: Pick<Surreal, "query">,
+  runId: string,
+  suspendKey: string,
+): Promise<{ status?: unknown } | undefined> {
+  return firstRow<{ status?: unknown }>(await session.query(
+    `SELECT status FROM chat_write_fence WHERE run_id = $runId AND suspend_path = $suspendKey
+      AND owner_user = fn::current_user() LIMIT 1;`,
+    { runId, suspendKey },
+  ));
+}
+
 /**
  * 事务内消费一次 suspend：只有仍 pending 的那一行会被原子置为 consumed。
  *
@@ -146,11 +158,7 @@ export async function consumeSuspendAndWrite<T>(
       if (input.runStatus && isRunTerminal(input.runStatus)) {
         throw fenceRejected(CHAT_WRITE_FENCE_ERRORS.runEnded);
       }
-      const existing = firstRow<{ status?: unknown }>(await session.query(
-        `SELECT status FROM chat_write_fence WHERE run_id = $runId AND suspend_path = $suspendKey
-          AND owner_user = fn::current_user() LIMIT 1;`,
-        { runId: input.runId, suspendKey: input.suspendKey },
-      ));
+      const existing = await loadSuspendFence(session, input.runId, input.suspendKey);
       throw existing
         ? fenceRejected(CHAT_WRITE_FENCE_ERRORS.consumed)
         : fenceRejected(CHAT_WRITE_FENCE_ERRORS.notPending);
@@ -198,11 +206,7 @@ export async function claimSuspendDecision(
   if (claimed) {
     return { claimed: true, prevStatus: typeof claimed.status === "string" ? claimed.status : undefined };
   }
-  const existing = firstRow<{ status?: unknown }>(await session.query(
-    `SELECT status FROM chat_write_fence WHERE run_id = $runId AND suspend_path = $suspendKey
-      AND owner_user = fn::current_user() LIMIT 1;`,
-    { runId: input.runId, suspendKey: input.suspendKey },
-  ));
+  const existing = await loadSuspendFence(session, input.runId, input.suspendKey);
   if (existing) throw fenceRejected(CHAT_WRITE_FENCE_ERRORS.consumed);
   if (input.runStatus && isRunTerminal(input.runStatus)) {
     throw fenceRejected(CHAT_WRITE_FENCE_ERRORS.runEnded);

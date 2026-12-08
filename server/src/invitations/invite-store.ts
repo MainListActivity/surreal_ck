@@ -2,10 +2,19 @@ import { StringRecordId } from "surrealdb";
 import { getRootDatabaseSession } from "../db/root-connection";
 import { toIsoDateTimeString, toSurrealNone } from "../db/surreal-values";
 import { retryAtomicConflict } from "../db/atomic-conflict-retry";
+import { INVITE_PROVISIONING_CONFLICT, INVITE_PROVISIONING_REPAIR, INVITE_PROVISIONING_STALE } from "../workspaces/provisioning-conflict";
 
 type Queryable = {
   query(sql: string, params?: Record<string, unknown>): Promise<unknown>;
 };
+
+async function executionQuery(db: Queryable, sql: string, params: Record<string, unknown>, signal?: AbortSignal) {
+  return retryAtomicConflict(async () => {
+    signal?.throwIfAborted();
+    const query = db.query(sql, params);
+    return signal && "signal" in query && typeof query.signal === "function" ? await query.signal(signal) : await query;
+  });
+}
 
 type Row = Record<string, unknown>;
 
@@ -50,6 +59,9 @@ export type InviteAuditRow = Readonly<{
   completedAt: string | null;
   /** 本轮执行开始的时刻（claim 或续跑刷新）；判断 processing 是否僵死用。 */
   processingSince: string | null;
+  executionUntil?: string | null;
+  repairWorkspace?: boolean;
+  repairRequestDigest?: string;
   /** activation_url 暂存待收取（completed 且未 collect）；URL 本体不上读路径。 */
   activationUrlPending: boolean;
   /** 最近一次重签发时刻（resend 归因 + 24h 内重放去重）；从未重发为 null。 */
@@ -59,6 +71,7 @@ export type InviteAuditRow = Readonly<{
 }>;
 
 export type InviteClaimInsert = Readonly<{
+  execution: InviteExecution;
   testKitCancellationToken?: string;
   recordId: string;
   idempotencyKey: string;
@@ -77,13 +90,19 @@ export type WorkspaceIndexRow = Readonly<{
   ownerSubject: string | null;
   dbName: string | null;
   status: string;
+  provisioningOperation?: string;
 }>;
+
+export type InviteExecution = Readonly<{ id: string; deadline: Date }>;
+type ResumedInvite = { cancellationToken?: string; userId?: string };
+const EXECUTION_FENCE = 'status = "processing" AND execution = $execution AND execution_until > time::now()';
 
 export interface InviteAuditStore {
   /** CREATE ONLY 占位；幂等键冲突时返回既有行。 */
   claim(input: InviteClaimInsert): Promise<{ kind: "claimed" } | { kind: "existing"; row: InviteAuditRow }>;
-  complete(recordId: string, outcome: InviteOutcome): Promise<void>;
-  fail(recordId: string, code: string, message: string): Promise<void>;
+  complete(recordId: string, outcome: InviteOutcome, execution: InviteExecution, signal?: AbortSignal): Promise<void>;
+  fail(recordId: string, code: string, message: string, execution: InviteExecution, signal?: AbortSignal): Promise<void>;
+  resumeConflict(recordId: string, operatorSubject: string, execution: InviteExecution, repairDigest?: string): Promise<{ cancellationToken?: string; userId?: string } | null>;
   byKey(idempotencyKey: string): Promise<InviteAuditRow | null>;
   /** slug 冲突时判别「同一邀请人名下复用」还是「他人占用」。 */
   workspaceBySlug(slug: string): Promise<WorkspaceIndexRow | null>;
@@ -91,10 +110,10 @@ export interface InviteAuditStore {
    * 僵死续跑闸门：仅当行仍是 processing 且本轮开始时间早于 staleBefore 时刷新
    * processing_since 并返回 true；否则（在跑或已被别人续跑）返回 false。
    */
-  markProcessing(recordId: string, staleBefore: Date): Promise<boolean>;
+  markProcessing(recordId: string, staleBefore: Date, execution: InviteExecution): Promise<ResumedInvite | null>;
   /** ensureUser 一拿到一次性激活链接就先落行——任务此后中断也能被续跑/收取救回。 */
   /** createdIdpUserId：本行新建出的 IdP 用户 id，与链接同一次写入（执行中断也能凭行找回）。 */
-  saveActivationUrl(recordId: string, activationUrl: string | null, createdIdpUserId?: string): Promise<void>;
+  saveActivationUrl(recordId: string, activationUrl: string | null, createdIdpUserId: string | undefined, execution: InviteExecution, signal?: AbortSignal): Promise<void>;
   /** 续跑时读回上次已签发的链接（不读全新建时不签发）。 */
   storedActivationUrl(recordId: string): Promise<string | null>;
   /**
@@ -162,6 +181,9 @@ function parseRow(row: Row): InviteAuditRow {
     createdAt: toIsoDateTimeString(row.created_at),
     completedAt: toIsoDateTimeString(row.completed_at),
     processingSince: toIsoDateTimeString(row.processing_since),
+    executionUntil: toIsoDateTimeString(row.execution_until),
+    repairWorkspace: row.repair_workspace != null,
+    repairRequestDigest: typeof row.repair_request_digest === "string" ? row.repair_request_digest : undefined,
     activationUrlPending: typeof row.activation_url === "string" && row.activation_url !== ""
       && row.activation_url_delivered_at == null,
     resentAt: toIsoDateTimeString(row.resent_at),
@@ -190,11 +212,13 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
           email: $email, display_name: $displayName, workspace_slug: $slug, workspace_name: $wsName,
           plan_key: $plan, reason: $reason, request_digest: $digest,
           status: "processing", activation_url_issued: false, created_at: time::now(),
-          processing_since: time::now(), test_kit_managed: $testKit,
+          processing_since: time::now(), execution: $execution, execution_until: $deadline, test_kit_managed: $testKit,
           test_kit_cancellation_token: $testKitCancellationToken
         };`,
         {
           id: new StringRecordId(input.recordId),
+          execution: input.execution.id,
+          deadline: input.execution.deadline,
           key: input.idempotencyKey,
           operator: input.operatorSubject,
           cap: input.authorizedCapability,
@@ -218,9 +242,9 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     }
   }
 
-  async complete(recordId: string, outcome: InviteOutcome): Promise<void> {
-    const db = await this.session(this.database);
-    await db.query(
+  async complete(recordId: string, outcome: InviteOutcome, execution: InviteExecution, signal?: AbortSignal): Promise<void> {
+    const db = await this.openSession(this.database);
+    const updated = await executionQuery(db,
       `UPDATE $id SET
         status = "completed", completed_at = time::now(),
         idp_user_id = $userId, idp_user_status = $userStatus, user_outcome = $userOutcome,
@@ -228,9 +252,11 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
         product_revision = $revision, content_assigned = $assigned,
         ai_allowance = { kind: $aiKind, amount: $aiAmount, period_key: $aiPeriod, expires_at: $aiExpires, bucket: $aiBucket },
         delivery_channel = $channel, activation_url_issued = $issued,
-        test_kit_cancellation_token = NONE;`,
+        test_kit_cancellation_token = NONE
+        WHERE ${EXECUTION_FENCE} RETURN AFTER;`,
       {
         id: new StringRecordId(recordId),
+        execution: execution.id,
         userId: outcome.idpUserId,
         userStatus: outcome.idpUserStatus,
         userOutcome: outcome.userOutcome,
@@ -246,40 +272,77 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
         channel: outcome.deliveryChannel,
         issued: outcome.activationUrlIssued,
       },
+      signal,
     );
+    if (!rows(updated).length) throw new Error("invite-execution-fence-lost");
   }
 
-  async fail(recordId: string, code: string, message: string): Promise<void> {
-    const db = await this.session(this.database);
-    await db.query(
+  async fail(recordId: string, code: string, message: string, execution: InviteExecution, signal?: AbortSignal): Promise<void> {
+    const db = await this.openSession(this.database);
+    await executionQuery(db,
       `UPDATE $id SET status = "failed", error_code = $code, error_message = $message,
-        completed_at = time::now(), activation_url = IF test_kit_managed = true THEN NONE ELSE activation_url END
-        WHERE status = "processing";`,
-      { id: new StringRecordId(recordId), code, message: message.slice(0, 500) },
+        completed_at = time::now(), activation_url = IF test_kit_managed = true AND $code NOT IN [$conflict, $repair, $stale] THEN NONE ELSE activation_url END
+        WHERE ${EXECUTION_FENCE};`,
+      { id: new StringRecordId(recordId), execution: execution.id, code, message: message.slice(0, 500), conflict: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, stale: INVITE_PROVISIONING_STALE },
+      signal,
     );
   }
 
-  async markProcessing(recordId: string, staleBefore: Date): Promise<boolean> {
+  async resumeConflict(recordId: string, operatorSubject: string, execution: InviteExecution, repairDigest?: string) {
     const db = await this.session(this.database);
-    const updated = rows(
+    const [row] = rows(await db.query(
+      `UPDATE $id SET status = "processing", processing_since = time::now(), execution = $execution, execution_until = $deadline,
+        error_code = NONE, error_message = NONE, completed_at = NONE,
+        repair_request_digest = repair_request_digest ?? $repairDigest
+        WHERE status = "failed" AND operator_subject = $operator AND test_kit_purged_at = NONE
+          AND error_code INSIDE [$code, $repair, $stale]
+          AND (IF repair_workspace != NONE THEN
+              (repair_request_digest != NONE OR $repairDigest != NONE)
+              AND test_kit_managed = true AND test_kit_adopted_at = NONE AND test_kit_cancellation_token != NONE
+              AND idp_user_id != NONE
+              AND repair_workspace.owner_subject = idp_user_id AND repair_workspace.slug != workspace_slug
+              AND repair_workspace.status INSIDE ["provisioning", "provisioning_error"]
+              AND repair_workspace.provisioning_stage = "reserved" AND repair_workspace.provisioning_operation = NONE
+              AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace
+                WHERE provisioning_operation = NONE OR provisioning_operation != $operation)
+            ELSE error_code INSIDE [$code, $stale] OR (
+              (test_kit_managed != true OR execution != NONE)
+              AND workspace_slug NOT IN (SELECT VALUE slug FROM workspace)
+            ) END)
+        RETURN test_kit_cancellation_token, idp_user_id;`,
+      { id: new StringRecordId(recordId), operation: recordId, execution: execution.id, deadline: execution.deadline, operator: operatorSubject, code: INVITE_PROVISIONING_CONFLICT, repair: INVITE_PROVISIONING_REPAIR, stale: INVITE_PROVISIONING_STALE, repairDigest },
+    ));
+    return row ? {
+      cancellationToken: typeof row.test_kit_cancellation_token === "string" ? row.test_kit_cancellation_token : undefined,
+      userId: typeof row.idp_user_id === "string" ? row.idp_user_id : undefined,
+    } : null;
+  }
+
+  async markProcessing(recordId: string, staleBefore: Date, execution: InviteExecution): Promise<ResumedInvite | null> {
+    const db = await this.session(this.database);
+    const [updated] = rows(
       await db.query(
-        `UPDATE $id SET processing_since = time::now()
+        `UPDATE $id SET processing_since = time::now(), execution = $execution, execution_until = $deadline
          WHERE status = "processing"
-           AND ((processing_since IS NONE AND created_at < $stale)
-             OR (processing_since IS NOT NONE AND processing_since < $stale));`,
-        { id: new StringRecordId(recordId), stale: staleBefore },
+           AND (execution_until <= time::now() OR (execution_until = NONE
+             AND (processing_since ?? created_at) < $stale)) RETURN AFTER;`,
+        { id: new StringRecordId(recordId), stale: staleBefore, execution: execution.id, deadline: execution.deadline },
       ),
     );
-    return updated.length > 0;
+    return updated ? {
+      cancellationToken: typeof updated.test_kit_cancellation_token === "string" ? updated.test_kit_cancellation_token : undefined,
+      userId: typeof updated.idp_user_id === "string" ? updated.idp_user_id : undefined,
+    } : null;
   }
 
-  async saveActivationUrl(recordId: string, activationUrl: string | null, createdIdpUserId?: string): Promise<void> {
-    const db = await this.session(this.database);
-    await db.query(
+  async saveActivationUrl(recordId: string, activationUrl: string | null, createdIdpUserId: string | undefined, execution: InviteExecution, signal?: AbortSignal): Promise<void> {
+    const db = await this.openSession(this.database);
+    await executionQuery(db,
       createdIdpUserId
-        ? `UPDATE $id SET activation_url = $url, idp_user_id = $userId WHERE status = "processing";`
-        : `UPDATE $id SET activation_url = $url WHERE status = "processing";`,
-      { id: new StringRecordId(recordId), url: toSurrealNone(activationUrl), userId: createdIdpUserId },
+        ? `UPDATE $id SET activation_url = $url, idp_user_id = $userId WHERE ${EXECUTION_FENCE};`
+        : `UPDATE $id SET activation_url = $url WHERE ${EXECUTION_FENCE};`,
+      { id: new StringRecordId(recordId), url: toSurrealNone(activationUrl), userId: createdIdpUserId, execution: execution.id },
+      signal,
     );
   }
 
@@ -356,7 +419,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
     const db = await this.session(this.database);
     const row = rows(
       await db.query(
-        "SELECT owner_subject, db_name, status FROM workspace WHERE slug = $slug LIMIT 1;",
+        "SELECT owner_subject, db_name, status, provisioning_operation FROM workspace WHERE slug = $slug LIMIT 1;",
         { slug },
       ),
     )[0];
@@ -365,6 +428,7 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
       ownerSubject: typeof row.owner_subject === "string" ? row.owner_subject : row.owner_subject ? String(row.owner_subject) : null,
       dbName: typeof row.db_name === "string" ? row.db_name : null,
       status: String(row.status),
+      provisioningOperation: typeof row.provisioning_operation === "string" ? row.provisioning_operation : undefined,
     };
   }
 }

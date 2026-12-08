@@ -54,10 +54,19 @@ keyless 签名，SurrealDB promotion workflow 仍会验证候选、镜像和 acc
 
 [`surrealdb.service.conf.in`](../../scripts/deploy/surrealdb.service.conf.in) 由
 [`render-surrealdb-dropin.py`](../../scripts/deploy/render-surrealdb-dropin.py) 渲染。
-前台 Podman 使用 `--log-driver=passthrough`，将容器的标准输出和标准错误交给 systemd 的
-journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u surrealdb` 查看日志。
+前台 Podman 同时使用 `journald` 日志驱动与 systemd journal 输出时，容器的同一行会由
+conmon 直写一次，再由 Podman 转发至 systemd 写入一次。模板保留 conmon 的直写记录，以便
+继续按 `CONTAINER_NAME`、`CONTAINER_ID_FULL`、`SYSLOG_IDENTIFIER=surrealdb`
+及优先级筛选。`--cgroups=no-conmon` 让 conmon 留在服务的 cgroup，
+`journalctl -u surrealdb` 仍可查到此服务的日志。
+[Podman 日志和 cgroup 参数](https://docs.podman.io/en/v3.4.4/markdown/podman-run.1.html) [conmon 日志字段](https://github.com/containers/conmon/blob/main/src/ctr_logging.c)
+
+模板用 `--attach=stdout` 只连接容器的标准输出，并以 `StandardOutput=null` 丢弃这一份转发。
+`StandardError=journal` 和 `SyslogIdentifier=surrealdb` 保留 Podman 自身的启动及退出诊断。
+容器的标准错误由 conmon 写入。 [systemd 输出通道](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#StandardOutput=)
+
 `ExecStartPre` 先确认指定 digest 的镜像已存在，再用 `podman rm -f --ignore surrealdb`
-清理残留同名容器。任一步失败都会停止本次启动。 [Podman 日志驱动](https://docs.podman.io/en/stable/markdown/podman-run.1.html#log-driver-driver)
+清理残留同名容器。任一步失败都会停止本次启动。
 
 ### 从手写 drop-in 切到模板
 
@@ -120,10 +129,36 @@ journal 通道，避免 conmon 为同一行再写一份。用 `journalctl -u sur
 后续 TiKV 镜像切换沿用相同的渲染、diff、备份和替换步骤。`--digest` 改为新 receipt 的 digest，
 先核对 receipt 的 `capability.storage_backend=tikv` 及目标构建的后端能力，再用已复核的主机参数渲染。
 
-### 回退到手写 drop-in
+### 在安静窗口切换日志路径
+
+1. 用上面的渲染命令输入当前 digest 和现行主机参数。逐项核对候选文件与当前生效的 drop-in。
+   对已经采用模板的主机，差异应限于日志驱动、转发、标识和 conmon 的 cgroup。
+   若仍在使用手写文件，按「从手写 drop-in 切到模板」核对全部参数。
+2. 按前文第 2 步在原位置保留带时间戳的 `.bak` 文件，以临时文件原子替换 drop-in，
+   执行 `daemon-reload` 并重启 `surrealdb.service`。保存 `backup` 和 `changed_at`。
+3. 重复启动、镜像、健康及后端核对，再检查本次重启后的日志。
+
+   ```bash
+   sudo systemctl show -p StandardOutput -p StandardError -p SyslogIdentifier surrealdb.service
+   sudo /usr/bin/podman inspect --format '{{.HostConfig.LogConfig.Type}}' surrealdb
+   sudo journalctl -u surrealdb.service --since "$changed_at" --no-pager -o json |
+     jq -r '[._TRANSPORT, .SYSLOG_IDENTIFIER, .CONTAINER_NAME, .CONTAINER_ID_FULL, .PRIORITY,
+             ((.MESSAGE // "") | rtrimstr("\n"))] | @tsv'
+   ```
+
+   有效输出应为 `StandardOutput=null`、`StandardError=journal`、
+   `SyslogIdentifier=surrealdb` 和 `journald` 日志驱动。抽查本次启动的容器日志，
+   每条只出现一份 `_TRANSPORT=journal` 记录，带 `SYSLOG_IDENTIFIER=surrealdb`、
+   `CONTAINER_NAME=surrealdb`、完整容器 ID 和优先级。Podman 的诊断可以通过
+   `_TRANSPORT=stdout` 出现。历史日志按主机现有策略留存。
+4. 健康检查失败、容器日志未归到本单元或仍有重复时，用下节的原子替换命令恢复本次
+   `.bak`，执行 `daemon-reload` 后重启。用回退时刻重新核对健康、当前运行镜像和
+   `journalctl -u surrealdb` 输出。
+
+### 恢复备份的 drop-in
 
 先确认 `.bak` 的镜像和排空开关与当前存储兼容。若回退会关闭排空或恢复到不支持排空的镜像，
-必须先完成下节的全库配额重建。恢复本次备份，重启后重复第 3 步核验。
+必须先完成下节的全库配额重建。恢复本次备份，重启后按切换前的配置核对运行镜像、健康和日志。
 
 ```bash
 sudo cp -a -- "$backup" "$dropin.pending" &&
@@ -148,6 +183,78 @@ sudo systemctl restart surrealdb.service
 核对每库执行成功及记录数已合入基础计数器。使用完整重建，避免 `IF NEEDED` 跳过重建。
 完成后才切换配置或兼容镜像、重启、复核，并恢复业务写入。
 [fork 的开启与回退步骤](https://github.com/MainListActivity/surrealdb/blob/da48181eaad4/doc/NATIVE_QUOTA_4_0_UPGRADE.md#enabling-the-write-drain-on-a-single-node-production-server)
+
+## 内存排查
+
+用现有的 `surrealdb.service` journal 和同名 Podman 容器采样，离线对照进程 RSS、
+容器内存、OOM / 重启、RPC 连接数及已记录的 `/health` 失败。不需要重启服务、修改
+配置或主动探测；报告脚本只读本地导出文件，不连接生产。
+
+### 导出采样和日志
+
+在主机上选定同一观察窗口，以下示例采集约 10 分钟。Podman 的 `.MemUsage` 是容器用量，
+不是进程 RSS。若可读取容器主进程的 `/proc/<pid>/status`，同时记录 `VmRSS`
+（将 KiB 转为字节）；读不到则写 `-`，不要拿容器用量补齐 RSS。
+
+```bash
+umask 077
+since="$(date -u --date='1 minute ago' +%FT%TZ)"
+for ((i = 0; i < 60; i++)); do
+  if stats="$(sudo /usr/bin/podman stats --no-stream --format '{{printf "%s\t%s" .Name .MemUsage}}' surrealdb)" &&
+     [ -n "$stats" ]; then
+    at="$(date -u +%FT%T.%3NZ)"
+    rss=
+    if pid="$(sudo /usr/bin/podman inspect --format '{{.State.Pid}}' surrealdb)" && [[ "$pid" =~ ^[1-9][0-9]*$ ]]; then
+      rss="$(sudo awk '$1 == "Name:" { surreal = ($2 == "surreal" || $2 == "surrealdb") }
+                       $1 == "VmRSS:" && surreal { printf "%.0f", $2 * 1024 }' "/proc/$pid/status")"
+    fi
+    printf '%s\t%s\t%s\n' "$at" "$stats" "${rss:--}"
+  fi
+  sleep 10
+done > surrealdb-stats.tsv
+until="$(date -u +%FT%TZ)"
+{
+  sudo journalctl --utc --since "$since" --until "$until" --no-pager -o json -u surrealdb.service
+  sudo journalctl --utc --since "$since" --until "$until" --no-pager -o json _TRANSPORT=kernel
+} > surrealdb-journal.jsonl
+```
+
+采样每行格式为 `时间<TAB>surrealdb<TAB>用量 / 上限<TAB>RSS 字节或 -`，最后一列可省略。
+已有 journal 文本也可用 `-o short-iso-precise`（时间须含时区）。如已有同一窗口的
+`/health` 错误日志，可追加带时间的 HTTP 4xx/5xx、超时或 `surrealdb=down` 记录，
+包括适用时从 `surreal-ck-hono.service` 导出的记录；未记录不等于未发生。
+
+RPC 输入使用 12-03 开启的 Caddy `/var/log/caddy/rpc-access.log`（逐行 JSON）。
+可只导出报告用到的字段，不带请求头和查询串：
+
+```bash
+sudo jq -c '{ts, duration, status, request: {method: .request.method, uri: (.request.uri // "" | split("?")[0])}}' \
+  /var/log/caddy/rpc-access.log > surrealdb-rpc.jsonl
+```
+
+若观察窗口涉及轮转，将相关轮转文件解压后一起导出，避免重复记录。不要只截取观察窗口内
+写出的行：窗口内打开的连接可能要到窗口结束后才断开并写日志，补取后续日志可提高覆盖率。
+导出文件留在受控位置，不提交到仓库。
+
+### 本地生成报告
+
+在仓库根目录用 Bun 执行下面两条命令。没有 RPC 导出时可省略 `--rpc`，报告不填连接数。
+
+```bash
+bun --no-env-file server/scripts/ops/surreal-memory-report.ts \
+  --stats surrealdb-stats.tsv --journal surrealdb-journal.jsonl --rpc surrealdb-rpc.jsonl \
+  --format json > surrealdb-memory-report.json
+bun --no-env-file server/scripts/ops/surreal-memory-report.ts \
+  --stats surrealdb-stats.tsv --journal surrealdb-journal.jsonl --rpc surrealdb-rpc.jsonl \
+  --format markdown > surrealdb-memory-report.md
+```
+
+时间统一为 UTC、内存统一为字节。对每条成功升级（`GET /rpc`、HTTP 101）的记录，
+用 Caddy 写日志的时间 `ts` 减去请求时长 `duration`（秒）估算会话开始时间；对齐表
+统计与每个内存采样时点重叠的会话（含开始、不含结束）。Caddy 在会话结束后才写记录，
+所以该计数是下界：不含导出时还打开、日志遗漏或绕过 Caddy 的连接。零只表示没有已记录
+的会话与该采样重叠，空值表示缺测。先核对日志覆盖范围和采样间隔，再检查 RSS 与容器
+用量是否同步走高、连接数是否持续增加，以及健康失败相对 OOM/重启的顺序；时间相邻不等于因果。
 
 ## 三阶段切换
 

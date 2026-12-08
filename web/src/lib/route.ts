@@ -1,5 +1,3 @@
-import { upgradeId } from "@surreal-ck/shared/delivery-upgrade";
-
 /**
  * 极简前端路由解析（纯函数，单测覆盖）。
  *
@@ -11,6 +9,7 @@ import { upgradeId } from "@surreal-ck/shared/delivery-upgrade";
  * - `/auth/callback`                               → callback
  * - `/ops`                                         → 平台配额运营台
  * - `/billing/:accountKey/quota`                   → 计费账户配额
+ * - `/billing/claim`                               → 托管版直购认领指引
  * - `/w/:slug`                                     → workspace（首页 shell）
  * - `/w/:slug/{docs|templates|dashboard|office|meeting|case|admin|admin-console|billing|settings|trash}` → workspace 子页面
  * - `/w/:slug/wb/:workbookId`                      → editor（默认 sheet）
@@ -49,11 +48,29 @@ export type Route =
   | { kind: "observer-portal"; slug: string }
   | { kind: "ops" }
   | { kind: "billing-quota"; accountKey: string }
+  | { kind: "billing-claim" }
   | { kind: "delivery"; orderId: string }
   | { kind: "upgrade-probe"; upgradeId: string }
   | { kind: "workspace"; slug: string; page: WorkspacePage }
   | { kind: "content-reader"; slug: string; publicId: string }
   | { kind: "editor"; slug: string; workbookId: string; sheetId: string | null };
+
+/** 不需要登录即可由访客打开的应用路由。 */
+export function isPublicRoute(value: Route): boolean {
+  return (
+    value.kind === "login"
+    || value.kind === "callback"
+    || value.kind === "form"
+    || value.kind === "form-success"
+    || value.kind === "discover"
+    || value.kind === "claims-portal"
+    || value.kind === "public-announcements"
+    || value.kind === "observer-portal"
+    || value.kind === "upgrade-probe"
+  );
+}
+
+const UPGRADE_ID_PATH = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
 const WORKSPACE_PAGES: readonly WorkspacePage[] = [
   "home",
@@ -80,6 +97,9 @@ export function parseRoute(pathname: string): Route {
   if (pathname === "/discover") return { kind: "discover" };
 
   const segments = pathname.split("/").filter(Boolean);
+  if (segments[0] === "billing" && segments[1] === "claim" && segments.length === 2) {
+    return { kind: "billing-claim" };
+  }
   if (segments[0] === "observer" && segments[1] && segments.length === 2) {
     try {
       return { kind: "observer-portal", slug: decodeURIComponent(segments[1]) };
@@ -108,8 +128,7 @@ export function parseRoute(pathname: string): Route {
     return { kind: "delivery", orderId: segments[1] };
   }
   if (segments.length === 3 && segments[0] === "maintenance" && segments[1] === "verify") {
-    const id = upgradeId.safeParse(segments[2]).data;
-    if (id) return { kind: "upgrade-probe", upgradeId: id };
+    if (UPGRADE_ID_PATH.test(segments[2])) return { kind: "upgrade-probe", upgradeId: segments[2] };
   }
   if (
     segments[0] === "billing"

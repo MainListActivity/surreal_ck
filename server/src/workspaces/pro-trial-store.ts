@@ -7,6 +7,7 @@ import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { stableSha256 } from "../quota/canonical";
 import { AiAllowanceService, isRetryableTxnError } from "../ai-allowance/service";
 import type { TrialClaim, TrialOffer, TrialStore } from "./pro-trial";
+import type { ProvisioningBudget } from "./provisioning-budget";
 
 type Row = Record<string, unknown>;
 type Db = { query(sql: string, vars?: Record<string, unknown>): Promise<unknown> };
@@ -27,23 +28,37 @@ function parseClaim(r: Row): TrialClaim {
     state: r.state === "active" ? "active" : "provisioning" };
 }
 
-export const CLAIM_TRIAL_SQL = `
-BEGIN;
+function trialClaimId(accountKey: string, requestKey: string) {
+  return new StringRecordId(`pro_trial_claim:${stableSha256(JSON.stringify([accountKey, requestKey]))}`);
+}
+
+// A consumed grant still allows its account's authorized callers to replay their own active claims.
+const TRIAL_CLAIM_ACCESS = `
 LET $account = (SELECT id FROM billing_account WHERE account_key = $accountKey AND status = "active" LIMIT 1)[0];
 LET $member = (SELECT id FROM billing_account_member WHERE billing_account = $account.id AND subject = $subject AND status = "active" AND role INSIDE ["owner", "admin"] LIMIT 1)[0];
-LET $eligible = (SELECT id FROM pro_trial_eligibility WHERE billing_account = $account.id AND enabled = true LIMIT 1)[0];
+LET $eligibility = (SELECT enabled, consumed_at FROM pro_trial_eligibility WHERE billing_account = $account.id LIMIT 1)[0];
+LET $old = IF $claim != NONE { SELECT * FROM ONLY $claim } ELSE { NONE };
+LET $accessError = IF $account = NONE OR $member = NONE OR $eligibility = NONE { "trial-forbidden" }
+  ELSE IF $old != NONE AND ($old.billing_account != $account.id OR $old.subject != $subject) { "trial-forbidden" }
+  ELSE IF $eligibility.enabled { NONE }
+  ELSE IF $eligibility.consumed_at = NONE { "trial-forbidden" }
+  ELSE IF $old.state = "active" { NONE }
+  ELSE { "trial-already-started" };
+`;
+
+export const CLAIM_TRIAL_SQL = `
+BEGIN;
+${TRIAL_CLAIM_ACCESS}
 LET $now = time::now();
 LET $slot = type::record("pro_trial_slot", [$account.id]);
-LET $claim = type::record("pro_trial_claim", $claimKey);
-LET $old = (SELECT * FROM ONLY $claim);
 LET $busyId = (SELECT current_claim FROM ONLY $slot).current_claim;
 LET $busy = IF $busyId != NONE { SELECT * FROM ONLY $busyId } ELSE { NONE };
 LET $existingTrial = (SELECT id FROM quota_subscription WHERE billing_account = $account.id AND status = "trialing" AND trial_start <= $now AND trial_end > $now LIMIT 1)[0];
 LET $workspaceSlug = (SELECT id FROM workspace WHERE slug = $slug LIMIT 1)[0];
 LET $otherSlug = (SELECT id FROM pro_trial_claim WHERE slug = $slug AND id != $claim LIMIT 1)[0];
-LET $error = IF $account = NONE OR $member = NONE OR $eligible = NONE { "trial-forbidden" }
+LET $error = IF $accessError != NONE { $accessError }
   ELSE IF $old = NONE AND (SELECT revision FROM ONLY pro_trial_configuration:current).revision != $offerId { "trial-offer-changed" }
-  ELSE IF $old != NONE AND ($old.subject != $subject OR $old.slug != $slug OR $old.name != $name) { "trial-request-conflict" }
+  ELSE IF $old != NONE AND ($old.slug != $slug OR $old.name != $name) { "trial-request-conflict" }
   ELSE IF $old != NONE AND $old.ends_at <= $now { "trial-expired" }
   ELSE IF $old = NONE AND $existingTrial != NONE { "trial-already-started" }
   ELSE IF $old = NONE AND $busy != NONE AND $busy.ends_at > $now { "trial-already-started" }
@@ -67,6 +82,30 @@ RETURN { error: $error, claim: (SELECT * FROM ONLY $claim), acquired: (SELECT le
 COMMIT;
 `;
 
+export async function setTrialEligibility(db: Db, input: { accountKey: string; enabled: boolean; reason: string; subject: string }) {
+  // Keep imported rows in place and use the legacy deterministic ID for new grants.
+  const grantChanges = `
+    regranted_at = IF $enabled AND !enabled THEN time::now() ELSE regranted_at END,
+    consumed_at = IF $enabled THEN NONE ELSE consumed_at END,
+    consumed_workspace = IF $enabled THEN NONE ELSE consumed_workspace END,
+    enabled = $enabled, reason = $reason, approved_by = $subject
+  `;
+  await retryAtomicConflict(() => db.query(`
+    BEGIN;
+    LET $account = (SELECT id FROM billing_account WHERE account_key = $accountKey AND status = "active" LIMIT 1)[0];
+    IF $account = NONE { THROW "trial-account-missing"; };
+    LET $updated = (UPDATE pro_trial_eligibility SET ${grantChanges}
+      WHERE billing_account = $account.id RETURN VALUE id)[0];
+    IF $updated = NONE {
+      INSERT INTO pro_trial_eligibility {
+        id: type::record("pro_trial_eligibility", [$account.id]),
+        billing_account: $account.id, enabled: $enabled, reason: $reason, approved_by: $subject
+      } ON DUPLICATE KEY UPDATE ${grantChanges} RETURN NONE;
+    };
+    COMMIT;
+  `, input));
+}
+
 /** 明确授权的 trial eligibility 不从 workspace admin 或 system_admin 推导。 */
 export class SurrealTrialStore implements TrialStore {
   constructor(private readonly getDb: () => Promise<Db> = () => getRootDatabaseSession("_system")) {}
@@ -82,18 +121,15 @@ export class SurrealTrialStore implements TrialStore {
 
   async offer(subject: string, accountKey: string, requestKey?: string): Promise<TrialOffer> {
     const db = await this.getDb();
-    const authorized = (await this.accounts(subject)).some(a => a.key === accountKey);
-    if (!authorized) throw new HttpError(403, "trial-forbidden", "仅有资格的计费账户管理员可开始试用");
-    // A retry must recover its approved immutable version even after the current
-    // offer rolls forward. Current account role/eligibility is still rechecked.
-    if (requestKey) {
-      const claimId = new StringRecordId(`pro_trial_claim:${stableSha256(JSON.stringify([accountKey, requestKey]))}`);
-      const existing = first(await db.query("SELECT * FROM ONLY $id;", { id: claimId }));
-      if (existing) {
-        if (existing.subject !== subject) throw new HttpError(403, "trial-forbidden", "原试用请求属于其他管理员");
-        return parseClaim(existing).offer;
-      }
-    }
+    const access = first(await db.query(`
+      ${TRIAL_CLAIM_ACCESS}
+      RETURN { error: $accessError, claim: $old };
+    `, { accountKey, subject, claim: requestKey ? trialClaimId(accountKey, requestKey) : undefined }));
+    if (!access) throw new Error("trial access returned no result");
+    if (access.error === "trial-forbidden") throw new HttpError(403, "trial-forbidden", "仅有资格的计费账户管理员可开始试用");
+    if (access.error === "trial-already-started") throw new HttpError(409, "trial-already-started", "该计费账户的试用资格已使用");
+    // Recover the frozen offer even after the current offer rolls forward.
+    if (access.claim) return parseClaim(access.claim as Row).offer;
     const config = first(await db.query("SELECT * FROM ONLY pro_trial_configuration:current FETCH revision;"));
     const revision = config?.revision as Row | undefined;
     if (!revision || config?.enabled !== true) throw new HttpError(503, "trial-not-configured", "试用配置尚未获批启用");
@@ -126,16 +162,19 @@ export class SurrealTrialStore implements TrialStore {
     };
   }
 
-  async claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }) {
+  async claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }, budget?: ProvisioningBudget) {
     const db = await this.getDb();
     const offer = await this.offer(input.subject, input.accountKey, input.key);
     if (offer.revision !== input.offerRevision) throw new HttpError(409, "trial-offer-changed", "试用配置已变更，请重新核对范围");
-    const claimKey = stableSha256(JSON.stringify([input.accountKey, input.key]));
+    const claim = trialClaimId(input.accountKey, input.key);
     const lease = crypto.randomUUID();
     try {
       const result = await retryAtomicConflict(
-        () => db.query(CLAIM_TRIAL_SQL, { subject: input.subject, accountKey: input.accountKey, name: input.name, slug: input.slug, requestKey: input.key, claimKey, offerId: new StringRecordId(offer.revision), offer, lease }),
-        isRetryableTxnError, 4, 8_000,
+        () => {
+          budget?.remaining();
+          return db.query(CLAIM_TRIAL_SQL, { subject: input.subject, accountKey: input.accountKey, name: input.name, slug: input.slug, requestKey: input.key, claim, offerId: new StringRecordId(offer.revision), offer, lease });
+        },
+        isRetryableTxnError, 4, Math.min(8_000, budget?.remaining() ?? Infinity),
       );
       // SDK transactions omit COMMIT results; find the explicit RETURN object.
       const resultRow = (Array.isArray(result) ? result : []).find(v => v && typeof v === "object" && "claim" in v) as { error?: string; claim: Row; acquired: boolean } | undefined;
@@ -177,9 +216,12 @@ export class SurrealTrialStore implements TrialStore {
       retention: "到期直接进入保留模式，自己的成果保留；全文和追问使用当前权限。新付费来源不继承旧试用余额。" };
   }
 
-  async finish(claim: TrialClaim, lease: string, success: boolean) {
+  async finish(claim: TrialClaim, lease: string, success: boolean, budget?: ProvisioningBudget) {
     const db = await this.getDb();
-    await retryAtomicConflict(() => db.query(`UPDATE $claim SET state = $state, lease = NONE, lease_until = NONE
-      WHERE lease = $lease;`, { claim: new StringRecordId(claim.id), lease, state: success ? "active" : "provisioning" }), undefined, 4, 8_000);
+    await retryAtomicConflict(() => {
+      budget?.remaining();
+      return db.query(`UPDATE $claim SET state = $state, lease = NONE, lease_until = NONE
+        WHERE lease = $lease AND state = "provisioning";`, { claim: new StringRecordId(claim.id), lease, state: success ? "active" : "provisioning" });
+    }, undefined, 4, Math.min(8_000, budget?.remaining() ?? Infinity));
   }
 }

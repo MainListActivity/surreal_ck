@@ -1,4 +1,5 @@
 import { createTrialRequestRoutes, trialRequestCors } from "./routes/trial-request";
+import { createCspReportOpsRoutes, createCspReportRoutes } from "./routes/csp-report";
 import { createPaddleCheckoutRoutes } from "./routes/paddle-checkout";
 import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
@@ -17,11 +18,14 @@ import { createOpsInternalAiRoutes } from "./routes/ops-internal-ai";
 import { createInternalAiIdentityRoutes } from "./routes/internal-ai-identity";
 import { ProTrialService } from "./workspaces/pro-trial";
 import { SurrealTrialStore } from "./workspaces/pro-trial-store";
+import { SurrealTrialJobStore } from "./workspaces/pro-trial-job-store";
+import { ProTrialJobs } from "./workspaces/pro-trial-jobs";
 import { deliverProTrial } from "./workspaces/pro-trial-delivery";
 import { createProTrialRoutes } from "./routes/pro-trial";
 import { Hono } from "hono";
 import { handleError } from "./middleware/error";
 import { requestLogger } from "./middleware/logger";
+import { securityHeaders } from "./middleware/security-headers";
 import { healthRoutes } from "./routes/health";
 import { createAiChatRoutes, type AiChatService, type CallerSessionFactory } from "./routes/ai-chat";
 import { createAiStreamRoutes } from "./routes/ai-stream";
@@ -53,6 +57,7 @@ import { createMeetingV2Routes } from "./routes/meeting-v2";
 import { createMeetingNotesRoutes } from "./routes/meeting-notes";
 import { createWorkspaceRoutes } from "./routes/workspaces";
 import { createWorkspaceBillingRoutes } from "./routes/workspace-billing";
+import { createHostedTranscriptionUsageRoutes } from "./routes/hosted-transcription-usage";
 import {
   createAuthRoutes,
   createOidcOpsBrowserProxyFromEnv,
@@ -67,6 +72,7 @@ import { createRunRegistry, type RunRegistry } from "./ai/run-registry";
 import { createRunBus, type RunBus } from "./ai/run-bus";
 import { createCallerSession } from "./ai/caller-session";
 import { HttpError } from "./http-error";
+import { assertWorkspaceWritable as defaultAssertWorkspaceWritable, isWorkspaceReadOnly, type AssertWorkspaceWritable } from "./workspaces/workspace-write-access";
 import { createWorkspaceCreator, type WorkspaceCreator } from "./workspaces/create-workspace";
 import { createMemberManager, type MemberManager } from "./workspaces/member-manager";
 import {
@@ -192,6 +198,7 @@ import {
 import { createPlatformSecretStore, type PlatformSecretStore } from "./platform/secret-store";
 
 export type AppOptions = {
+  assertWorkspaceWritable?: AssertWorkspaceWritable;
   workspaceScope?: WorkspaceScopeModule;
   idpTokenScopeAdapter?: IdpTokenScopeAdapter;
   workspaceCreator?: WorkspaceCreator;
@@ -281,6 +288,7 @@ export type AppOptions = {
 /** createApp 返回的 Hono 实例上额外挂载的 Bun WS handler；startup 把它透传给 Bun.serve。 */
 export type AppWithWebSocket = Hono<AppBindings> & {
   websocket: typeof websocket;
+  startTrialJobWorker: ProTrialJobs["startWorker"];
 };
 
 /**
@@ -371,7 +379,8 @@ const NOT_WIRED_AI_SERVICE: AiChatService = {
  * 一旦改回逐条 in-place `app.route(...)` 调用或给返回值标 `: Hono<AppBindings>`，
  * schema 会被丢弃、hc<AppType> 的 path 退化为 unknown。AppType 从这里推导。
  */
-function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>) {
+function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiStreamRoutes>, trialJobs: ProTrialJobs) {
+  const assertWorkspaceWritable = options.assertWorkspaceWritable ?? defaultAssertWorkspaceWritable;
   const workspaceScope = options.workspaceScope ?? createWorkspaceScopeModule();
   const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
   const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
@@ -489,6 +498,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   const meetingSfu = createPrivateMeetingSfu(env, recording?.start.bind(recording),
     meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined);
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
+    assertWorkspaceWritable,
     requireEvidence: env.NODE_ENV === "production" });
   evidenceJobs?.start();
   if (env.DEPLOYMENT_MODE === "self-host") {
@@ -497,6 +507,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     }
   }
   base.use("*", requestLogger);
+  base.use("*", securityHeaders);
   base.use(TRIAL_PATH, trialRequestCors());
   base.use("*", publicProtection.traffic);
   base.onError(handleError);
@@ -508,6 +519,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createDeliveryOrderRoutes({ requireUser: options.requireUser }))
     .route("/", createUpgradeProbeRoutes(workspaceScope))
     .route("/", createTrialRequestRoutes())
+    .route("/", createCspReportRoutes())
     .route("/", createAuthRoutes(
       options.oidcTokenExchange ?? createOidcTokenExchangeFromEnv(),
       options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
@@ -516,45 +528,54 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
+      assertWorkspaceWritable,
       workspaceScope, requireUser: options.requireUser, service: meetingSfu,
       transcriptionQuota: (workspace) => new HostedTranscriptionQuota(workspace),
     }))
     .route("/", createMeetingRosterRoutes({
+      assertWorkspaceWritable,
       requireUser: options.requireUser, evidence: meetingEvidence,
       service: roster, workspaceScope,
     }))
     .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser }))
-    .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser }))
+    .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser, assertWorkspaceWritable }))
     .route("/", createInternalAiIdentityRoutes({ db: async () => getRootDatabaseSession("_system"), requireUser: options.requireUser?.() }))
     .route("/", createContentReaderRoutes({
       exchange: options.contentReaderExchange ?? createContentReaderExchangeHandler({ rolloutGates }),
       searchExchange: contentSearchExchange,
       requireUser: options.requireUser,
     }))
-    .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator), options.requireUser))
+    .route("/", createProTrialRoutes(options.proTrialService ?? new ProTrialService(new SurrealTrialStore(), workspaceCreator),
+      options.requireUser, undefined, undefined, undefined, trialJobs))
     .route("/", createWorkspaceRoutes(workspaceCreator, workspaceScope, options.requireUser, workspaceSettingsManager))
     .route("/", createWorkspaceBillingRoutes({ requireUser: options.requireUser }))
+    .route("/", createHostedTranscriptionUsageRoutes({ requireUser: options.requireUser }))
     .route("/", createMemberRoutes(memberManager, options.requireUser))
     .route("/", createCreditorAnnouncementRoutes({
+      assertWorkspaceWritable,
       workspaceScope,
       resolveWorkspace: resolvePortalWorkspace,
       publicReader: publicAnnouncements,
       requireUser: options.requireUser,
     }))
     .route("/", createClaimsPortalRoutes({
+      assertWorkspaceWritable,
       workspaceScope,
       service: options.claimsPortalService ?? new ClaimsPortalService({
         resolveWorkspace: resolvePortalWorkspace,
+        isWorkspaceReadOnly,
       }),
       getAnnouncementSummary: publicAnnouncements.summary,
       requireUser: options.requireUser,
     }))
     .route("/", createObserverPortalRoutes({
-      access: new ObserverAccess({ resolveWorkspace: resolvePortalWorkspace }),
+      assertWorkspaceWritable,
+      access: new ObserverAccess({ resolveWorkspace: resolvePortalWorkspace, isWorkspaceReadOnly }),
       workspaceScope,
       requireUser: options.requireUser,
     }))
     .route("/", createEmployeeRoutes({
+      assertWorkspaceWritable,
       lifecycle: options.employeeLifecycle ?? createProductionEmployeeLifecycle(),
       runtime: options.employeeRuntime ?? getEmployeeRuntime(),
       triggerRuntime: options.employeeTriggerRuntime ?? getEmployeeTriggerRuntime(),
@@ -562,6 +583,8 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser,
     }))
     .route("/", createOfficeRoutes({
+      assertWorkspaceWritable,
+      openCallerSession: options.createCallerSession,
       bootstrap: options.officeBootstrap ?? createProductionOfficeBootstrap(),
       wakeRequest: options.officeRequestWake ?? createProductionOfficeRequestWake(),
       dispatchTask: options.officeTaskDispatch ?? createProductionOfficeTaskDispatch(),
@@ -606,6 +629,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser,
     }))
     .route("/", createFunnelRoutes())
+    .route("/", createCspReportOpsRoutes())
     .route("/", createOpsFollowUpRoutes({ service: opsFollowUpService }))
     .route("/", createOpsProposalRoutes({ service: opsProposalService }))
     .route("/", createOpsAutonomyRoutes({ service: opsAutonomyService }))
@@ -658,6 +682,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route(
       "/",
       createAiChatRoutes({
+        assertWorkspaceWritable,
         internalAiGate: options.aiChatService ? undefined : internalAiGate,
         deliveries: env.AI_DELIVERY_KEY ? new ChatDeliveryStore(env.AI_DELIVERY_KEY) : undefined,
         service: autoAiChatService ?? NOT_WIRED_AI_SERVICE,
@@ -686,6 +711,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route(
       "/",
       createResourceRoutes({
+        assertWorkspaceWritable,
         createCallerSession: options.createCallerSession ?? ((rawToken) => createCallerSession(rawToken)),
         embeddingProvider,
         requireUser: options.requireUser,
@@ -701,8 +727,11 @@ export function createApp(options: AppOptions = {}): AppWithWebSocket {
   const runRegistry = options.runRegistry ?? createRunRegistry();
   const runBus = options.runBus ?? createRunBus();
   const aiStream = createAiStreamRoutes({ registry: runRegistry, bus: runBus });
-  const app = buildRoutes({ ...options, runRegistry, runBus }, aiStream);
+  const idpTokenScopeAdapter = options.idpTokenScopeAdapter ?? createIdpTokenScopeAdapter();
+  const workspaceCreator = options.workspaceCreator ?? createWorkspaceCreator({ idpTokenScopeAdapter, deliverTrial: deliverProTrial });
+  const trialJobs = new ProTrialJobs(new SurrealTrialJobStore(), new SurrealTrialStore(), workspaceCreator);
+  const app = buildRoutes({ ...options, runRegistry, runBus, idpTokenScopeAdapter, workspaceCreator }, aiStream, trialJobs);
 
   // 把 Bun WS handler 挂到 app 上，startup 透传给 Bun.serve；不改变 app 的 fetch/request 用法。
-  return Object.assign(app, { websocket }) as unknown as AppWithWebSocket;
+  return Object.assign(app, { websocket, startTrialJobWorker: () => trialJobs.startWorker() }) as unknown as AppWithWebSocket;
 }

@@ -92,13 +92,12 @@ describe("system schema seed", () => {
   test("upgrades an existing system database through quota migrations and is restart-safe", async () => {
     const db = new FakeSystemSchemaClient();
     db.currentVersion = 3;
-
     const firstRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(firstRun).toEqual({
       fromVersion: 3,
-      toVersion: 66,
-      appliedVersions: Array.from({ length: 63 }, (_, index) => index + 4),
+      toVersion: 76,
+      appliedVersions: Array.from({ length: 73 }, (_, index) => index + 4),
     });
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS platform_operator_temporary_grant_request "))).toBeTrue();
@@ -143,18 +142,33 @@ describe("system schema seed", () => {
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS billing_event "))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE FUNCTION IF NOT EXISTS fn::project_paddle_sandbox_quota"))).toBeTrue();
     expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS ops_legal_billing_audit"))).toBeTrue();
+    expect(db.queryCalls.some((call) => call.sql.includes("DEFINE FIELD IF NOT EXISTS pending_claim_alerted_at"))).toBeTrue();
+    expect(db.queryCalls.some((call) => call.sql.includes("pro_trial_revision:pro_trial_r2"))).toBeTrue();
+    expect(db.queryCalls.some((call) => call.sql.includes("DEFINE TABLE IF NOT EXISTS csp_report_aggregate "))).toBeTrue();
 
     const callsAfterFirstRun = db.queryCalls.length;
     const secondRun = await ensureSystemSchema(db, { namespace: "main" });
 
     expect(secondRun).toEqual({
-      fromVersion: 66,
-      toVersion: 66,
+      fromVersion: 76,
+      toVersion: 76,
       appliedVersions: [],
     });
     expect(db.queryCalls.slice(callsAfterFirstRun).map((call) => call.sql.trim())).toEqual([
       "DEFINE DATABASE IF NOT EXISTS _system;",
       "SELECT version FROM _system_schema_version:current;",
     ]);
+  });
+
+  test("rejects a migration gap before writing anything", async () => {
+    const migrationsDir = await createMigrations({
+      "001-init.surql": "-- first migration",
+      "003-third.surql": "-- third migration",
+    });
+    const db = new FakeSystemSchemaClient();
+    db.currentVersion = 1;
+    await expect(ensureSystemSchema(db, { migrationsDir, namespace: "main" }))
+      .rejects.toThrow("expected version 2 before 003-third.surql");
+    expect(db.queryCalls).toEqual([]);
   });
 });

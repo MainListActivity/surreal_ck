@@ -214,6 +214,49 @@ class OpsAlertTests(unittest.TestCase):
         self.assertEqual(opener.requests[1][0].get_header("Authorization"), "Bearer fixture-access")
         self.assertEqual(opener.requests[2][0].full_url, "https://alerts.example/hook")
 
+    def test_release_retries_then_deduplicates_and_preserves_safe_terminal_details(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            env_file = path / "server.env"
+            env_file.write_text(COMPANY_ENV + "OPS_ALERT_WEBHOOK_URL=https://alerts.example/hook\n")
+            state = path / f"{sha[:7]}-ci123.state"
+            state.write_text(f"state=failed\nsha={sha}\napproval_ref=deploy-production-123\n"
+                             "note=fixture-secret\nalert_note=bridge_health_failed\n")
+            argv = ["--env-file", str(env_file), "--deploy-state-dir", directory, "--company-only", "--release", "123", sha]
+            denied = RpcOpener({"error": {"message": "fixture-company-writer-key"}})
+            sent = RpcOpener({"result": "fixture-token"}, {"result": [{"status": "OK"}]})
+            duplicate = RpcOpener()
+            with patch("sys.stderr", new_callable=io.StringIO) as stderr:
+                self.assertEqual(alert.main(argv, now=NOW, opener=denied), 1)
+                self.assertEqual(alert.main(argv, now=NOW, opener=sent), 0)
+                self.assertEqual(alert.main(argv, now=NOW, opener=duplicate), 0)
+                self.assertNotIn("fixture-company-writer-key", stderr.getvalue())
+            self.assertEqual(len(sent.requests), 2)
+            self.assertEqual(duplicate.requests, [])
+            report = sent.requests[1][0].data
+            self.assertNotIn(b"fixture-secret", report)
+            self.assertNotIn(b"fixture-company-writer-key", report)
+            variables = json.loads(report)["params"][1]
+            self.assertEqual(variables["key"], "production-origin-deploy:123")
+            self.assertEqual(variables["severity"], "critical")
+            self.assertEqual(variables["detail"], {
+                "run_url": "https://github.com/MainListActivity/surreal_ck/actions/runs/123",
+                "target_sha": sha, "state": "failed", "note": "bridge_health_failed",
+            })
+
+    def test_release_uses_job_failure_when_no_matching_terminal_state_exists(self):
+        sha = "0123456789abcdef0123456789abcdef01234567"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            detail = alert.build_deploy_alert("123", sha, path, NOW)["detail"]
+            self.assertEqual((detail["state"], detail["note"]), ("job_failed", "origin_job_failed"))
+            state = path / f"{sha[:7]}-ci123.state"
+            state.write_text(f"sha={sha}\napproval_ref=deploy-production-123\n"
+                             "state=rolled-back\nalert_note=previous_restored\n")
+            detail = alert.build_deploy_alert("123", sha, path, NOW)["detail"]
+            self.assertEqual((detail["state"], detail["note"]), ("rolled-back", "previous_restored"))
+
     def test_company_failures_exit_nonzero_without_secrets(self):
         for reply, reason in (
             ({"id": 1, "error": {"message": "bad key fixture-company-writer-key"}}, "signin 被拒绝"),

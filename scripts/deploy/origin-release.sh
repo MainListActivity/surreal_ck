@@ -32,6 +32,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 state_dir="$root/deploy-state"
 lock_dir="$state_dir/lock"
 env_dir="$root/backups/env"
+bridge_log="$state_dir/bridge.log"
 
 # 当前激活上下文：由 launch / worker / recover / 前台入口分别填充。
 release_id=""
@@ -50,7 +51,10 @@ created_at=""
 updated_at=""
 state=""
 note=""
+alert_note=""
 phase=init
+timed_phase=""
+phase_started_sec=0
 settled=0
 svc_touched=0
 env_dirty=0
@@ -62,6 +66,20 @@ health_clock_cs() {
   uptime=$(cat /proc/uptime) || return 1
   [[ "$uptime" =~ ^([0-9]+)\.([0-9]{2})[[:space:]] ]] || return 1
   printf '%s\n' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))"
+}
+
+# D42 后 optional/conditional 能力缺省关闭不置 degraded；degraded 只表示
+# 数据面异常或真实配置缺陷。因此发布健康重新严格要求 status=ok。
+# 唯一过渡例外：D42 前的 current/rollback 目标无法区分 typesafe 主动关闭与配置缺陷；
+# 生产已按 ADR 用 UNSET 主动关闭 ai-decision-model，所以仅接受「只有 ai-decision-model」
+# 的旧版 config degraded。多任一其他功能仍失败。输出格式由 server /health 固定（紧凑 JSON）。
+health_body_operational() {
+  local body
+  body=$(cat) || return 1
+  grep -q '"surrealdb":"up"' <<<"$body" || return 1
+  if grep -q '"status":"ok"' <<<"$body"; then return 0; fi
+  grep -q '"status":"degraded"' <<<"$body" \
+    && grep -Fq '"config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}' <<<"$body"
 }
 
 # healthy [url] [window-cs]：默认探测正式端口，窗口 240 秒。
@@ -80,7 +98,7 @@ healthy() {
     printf -v duration '%d.%02d' "$((limit / 100))" "$((limit % 100))"
     matched=0
     if body=$(curl -fsS --max-time "$duration" "$url" 2>/dev/null) \
-      && grep -q '"status":"ok","surrealdb":"up"' <<<"$body"; then
+      && health_body_operational <<<"$body"; then
       matched=1
     fi
     now=$(health_clock_cs) || return 1
@@ -396,13 +414,23 @@ write_state() {
     echo "updated_at=$updated_at"
     echo "log=$log_file"
     echo "note=$note"
+    echo "alert_note=$alert_note"
   } > "$tmp"
   mv -f "$tmp" "$state_file"
 }
 
+finish_phase_timing() {
+  [ -n "$timed_phase" ] || return 0
+  printf 'timing: phase=%s elapsed_sec=%s\n' "$timed_phase" "$((SECONDS - phase_started_sec))" >&2
+  timed_phase=""
+}
+
 # 进入新阶段：标记先落盘，再执行可能中断的动作。
 set_phase() {
+  finish_phase_timing
   phase=$1
+  timed_phase=$phase
+  phase_started_sec=$SECONDS
   write_state running "${2:-}"
 }
 
@@ -713,7 +741,7 @@ release_reclaim() {
 probe_once() {
   local body
   body=$(curl -fsS --max-time 5 "$health_url" 2>/dev/null) || return 1
-  printf '%s' "$body" | grep -q '"status":"ok","surrealdb":"up"'
+  printf '%s' "$body" | health_body_operational
 }
 
 cleanup_old_releases() {
@@ -724,16 +752,35 @@ cleanup_old_releases() {
   ls -1t "$env_dir"/server.env.*-ci* 2>/dev/null | tail -n +"$((keep + 1))" | xargs -r rm -f || true
 }
 
-# settle <terminal-state> <message>：记录终态、释放锁、删除暂存的归档与 env 文件（含密钥）。
-# 终态之后不再有主机状态变更。
+alert_failed_release() {
+  local run_id
+  if [[ "$approval_ref" =~ ^deploy-production-([0-9]{1,20})$ ]]; then
+    run_id=${BASH_REMATCH[1]}
+  else
+    return 0
+  fi
+  [[ "$release_id" = "${sha:0:7}-ci$run_id" && "$sha" =~ ^[0-9a-f]{40}$ ]] || return 0
+  if ! timeout --kill-after=5s 45s "${ORIGIN_OPS_ALERT_BIN:-/usr/local/sbin/sck-ops-alert}" \
+    --company-only --env-file "$env_file" --deploy-state-dir "$state_dir" --release "$run_id" "$sha" >/dev/null 2>&1; then
+    echo "warning: production release ops alert could not be sent" >&2
+  fi
+}
+
+# settle <terminal-state> <message> [alert-note]：清除暂存件（含密钥），记录终态并释放锁。
 settle() {
+  finish_phase_timing
   settled=1
   stop_bridge
   echo "$2" >&2
+  if [ -n "$archive" ]; then rm -f "$archive" || echo "warning: staged archive cleanup failed" >&2; fi
+  if [ -n "$env_additions" ]; then rm -f "$env_additions" || echo "warning: staged env cleanup failed" >&2; fi
+  case "$1" in
+    failed) alert_note=${3:-release_failed} ;;
+    rolled-back) alert_note=previous_restored ;;
+  esac
   write_state "$1" "$2"
   release_lock
-  if [ -n "$archive" ]; then rm -f "$archive"; fi
-  if [ -n "$env_additions" ]; then rm -f "$env_additions"; fi
+  if [ -n "$alert_note" ]; then alert_failed_release; fi
 }
 
 # 桥接进程以新发布目录（非 current）启动，端口与后台循环开关经进程环境覆盖（bun --env-file 不覆盖已有变量）。
@@ -742,8 +789,12 @@ start_bridge() {
   set_phase bridge "starting $bridge_unit from $release on port $bridge_port"
   sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1 || true
   sudo -n systemctl reset-failed "$bridge_unit" >/dev/null 2>&1 || true
+  # 桥接输出落到本激活状态目录（不落 journald）：健康失败时无需读取主机日志即可回读启动输出，
+  # 保住部署工具「不碰主机 journal」的零触碰不变量。每次激活先截断， activations 由锁串行。
+  : >"$bridge_log"
   if ! sudo -n systemd-run --quiet --unit="$bridge_unit" --uid="$(id -un)" --gid="$(id -gn)" \
     --working-directory="$release" -p KillMode=mixed -p TimeoutStopSec=30 \
+    -p "StandardOutput=append:$bridge_log" -p "StandardError=append:$bridge_log" \
     --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
     --setenv=HOST=127.0.0.1 --setenv=PORT="$bridge_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
     "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
@@ -754,10 +805,26 @@ start_bridge() {
   : >"$state_dir/bridge.active"
   if ! healthy "$bridge_health_url" "$bridge_health_cs"; then
     echo "bridge: $bridge_unit did not become healthy on port $bridge_port" >&2
+    dump_bridge_log
     stop_bridge
     return 1
   fi
   echo "bridge: $bridge_unit is serving $release_id on port $bridge_port"
+}
+
+# 桥接健康失败时把 unit 状态与应用输出尾部写入发布日志：没有这一步，
+# CI 只能看到「未健康」，无法区分迁移失败、启动崩溃与环境问题。
+# 应用自身不打印 env/密钥；这里只读本激活状态目录下的桥接输出，不取 systemctl show 的 Environment。
+dump_bridge_log() {
+  echo "bridge: ---- begin $bridge_unit diagnostics ----" >&2
+  sudo -n systemctl show "$bridge_unit" -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts 2>/dev/null \
+    | sed 's/^/bridge: unit /' >&2 || echo "bridge: WARN systemctl show unavailable" >&2
+  if [ -s "$bridge_log" ]; then
+    tail -n 120 "$bridge_log" | sed 's/^/bridge: log /' >&2
+  else
+    echo "bridge: WARN $bridge_log missing or empty" >&2
+  fi
+  echo "bridge: ---- end $bridge_unit diagnostics ----" >&2
 }
 
 stop_bridge() {
@@ -817,6 +884,7 @@ refuse_with_env_restore() {
 # abort_forward <reason>：转发路径失败。服务被停或已切换则回滚到登记的 previous；
 # 否则只恢复已写入的 env，并以 failed 结束（主机未改动服务）。
 abort_forward() {
+  finish_phase_timing
   if [ "$svc_touched" = 1 ] || [ "$switched" = 1 ]; then
     rollback "$1"
   fi
@@ -851,6 +919,7 @@ rollback_refuse() {
 # 门禁先于任何状态变更执行：试用与分配来源门禁拒绝时 env/current/服务均未被触碰；
 # 撤销门禁拒绝时门禁已自行拉回服务。
 rollback() {
+  finish_phase_timing
   phase=rollback
   stop_bridge
   write_state running "rolling back to ${previous:-none}: $1"
@@ -904,6 +973,7 @@ rollback() {
 
 # abort_unsettled <why>：工作进程在终态前异常结束（未预期失败或信号）。
 abort_unsettled() {
+  finish_phase_timing
   case "$phase" in
     env-restore)
       # 前向路径（门禁拒绝或中止后的 env 恢复）：恢复未完成则服务保持停止，以 failed 结束要求人工核查。
@@ -1032,6 +1102,99 @@ rollback_revocation_precheck() {
   fi
 }
 
+# 只输出 pnpm NDJSON 中可诊断的白名单字段。URL 仅取主机名和标准包名，
+# 原始日志、异常正文及 registry 路径参数不进入 --log 或 CI。
+report_dependency_install() {
+  if ! command bun --no-env-file -e '
+import { createInterface } from "node:readline";
+
+const packageName = "(?:@[a-zA-Z0-9._-]+/)?[a-zA-Z0-9._-]+";
+const packageId = new RegExp("^(" + packageName + "@[0-9][a-zA-Z0-9.+_-]*)(?:\\(|$)", "u");
+const tarballPath = new RegExp("^/(" + packageName + ")/-/[a-zA-Z0-9._-]+\\.tgz$", "u");
+const packagePath = new RegExp("^/(" + packageName + ")$", "u");
+const safeCode = /^(?:ERR_PNPM_[A-Z0-9_]{1,60}|E[A-Z0-9_]{1,24})$/u;
+const stages = new Set(["resolution_started", "resolution_done", "importing_started", "importing_done"]);
+const pending = new Set();
+const startedAt = performance.now();
+const elapsedMs = () => Math.round(performance.now() - startedAt);
+let stage = "starting-pnpm";
+let lastPackage = "-";
+let lastRetry = "-";
+let sawPnpm = false;
+
+for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+  let event;
+  try { event = JSON.parse(line); } catch { continue; }
+  if (typeof event?.name !== "string" || !/^pnpm(?::|$)/u.test(event.name)) continue;
+  sawPnpm = true;
+  if (event.name === "pnpm:stage" && stages.has(event.stage)) {
+    stage = event.stage;
+    console.log("origin install: stage=" + stage + " elapsed_ms=" + elapsedMs());
+  }
+  const id = typeof event.packageId === "string" ? packageId.exec(event.packageId)?.[1] : undefined;
+  if (id && event.name === "pnpm:fetching-progress") {
+    pending.add(id);
+    lastPackage = id;
+  }
+  if (id && event.name === "pnpm:progress") {
+    if (event.status === "fetched" || event.status === "imported" || event.status === "found_in_store") pending.delete(id);
+    lastPackage = id;
+  }
+  if (event.name === "pnpm:request-retry" && typeof event.url === "string") {
+    try {
+      const url = new URL(event.url);
+      if (url.protocol !== "https:" && url.protocol !== "http:") continue;
+      const name = tarballPath.exec(url.pathname)?.[1] ?? packagePath.exec(decodeURIComponent(url.pathname))?.[1] ?? "-";
+      const attempt = Number.isSafeInteger(event.attempt) && event.attempt >= 1 ? event.attempt : "-";
+      const code = typeof event.error?.code === "string" && safeCode.test(event.error.code) ? event.error.code : "-";
+      lastRetry = "host=" + url.hostname + " package=" + name + " attempt=" + attempt + " code=" + code;
+      console.log("origin install: retry " + lastRetry);
+    } catch { /* 无法解析的 URL 不输出。 */ }
+  }
+  if (event.name === "pnpm" && event.level === "error" && typeof event.code === "string" && safeCode.test(event.code)) {
+    console.log("origin install: error code=" + event.code);
+  }
+}
+
+if (sawPnpm && stage === "starting-pnpm") stage = "pnpm-started";
+if (stage === "importing_done") pending.clear();
+console.log("origin install: summary stage=" + stage + " elapsed_ms=" + elapsedMs() + " last_package=" + lastPackage
+  + " pending=" + ([...pending].slice(0, 8).join(",") || "-") + " pending_count=" + pending.size
+  + " last_retry=" + lastRetry);
+' 2>/dev/null; then
+    # 诊断进程不可用时仍继续排空管道，让安装退出码决定发布结果。
+    echo "origin install: diagnostics unavailable" >&2
+    cat >/dev/null
+  fi
+}
+
+install_origin_dependencies() {
+  local install_timeout=${ORIGIN_INSTALL_TIMEOUT_SEC:-600}
+  local -a install_status=(0 0)
+  local -a pnpm_args=(
+    pnpm@10.32.1 install --filter=@surreal-ck/server... --fail-if-no-match
+    --frozen-lockfile --prod --ignore-scripts --prefer-offline --config.confirmModulesPurge=false
+    --reporter=ndjson
+  )
+  local store=${ORIGIN_PNPM_STORE_DIR:-}
+  if [ -n "$store" ]; then
+    [[ "$store" = /* ]] || store="$root/$store"
+    pnpm_args+=("--store-dir=$store")
+  fi
+
+  echo "origin install: stage=starting-pnpm tool=pnpm@10.32.1 scope=@surreal-ck/server... cache=prefer-offline timeout_sec=$install_timeout"
+  # 默认沿用发布用户的持久 pnpm store。整个安装（含 bunx 启动）共用一个截止时间。
+  # timeout 不加 --foreground，信号覆盖 pnpm 与 bun 的整个进程组。
+  (cd "$release" && timeout --kill-after=30 "$install_timeout" \
+    bunx "${pnpm_args[@]}") 2>&1 | report_dependency_install || install_status=("${PIPESTATUS[@]}")
+  local install_rc=${install_status[0]}
+  if [ "$install_rc" -eq 124 ] || [ "$install_rc" -eq 137 ]; then
+    abort_forward "dependency install timed out after ${install_timeout}s"
+  elif [ "$install_rc" -ne 0 ]; then
+    abort_forward "dependency install failed (exit $install_rc)"
+  fi
+}
+
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，
 # 上传校验、解包、依赖安装与静态门禁已全部完成；每个可能中断的动作前标记已先落盘。
 run_release() {
@@ -1048,16 +1211,7 @@ run_release() {
   rollback_preflight
 
   set_phase install "installing production dependencies"
-  local install_rc=0 install_timeout=${ORIGIN_INSTALL_TIMEOUT_SEC:-600}
-  # 无超时上限时卡死的安装会永久占住部署锁（真实事故：worker pid 633794，phase=install）。
-  # timeout 不加 --foreground：向整个进程组发信号，pnpm/bun 的后代一并被杀。
-  (cd "$release" && timeout --kill-after=30 "$install_timeout" \
-    bunx pnpm@10.32.1 install --frozen-lockfile --prod --config.confirmModulesPurge=false) || install_rc=$?
-  if [ "$install_rc" -eq 124 ] || [ "$install_rc" -eq 137 ]; then
-    abort_forward "dependency install timed out after ${install_timeout}s"
-  elif [ "$install_rc" -ne 0 ]; then
-    abort_forward "dependency install failed"
-  fi
+  install_origin_dependencies
 
   # 撤销预检：安装之后、任何 env 写入与停服之前执行（检查器需要新发布的依赖）。
   set_phase preflight "revocation precheck for previous ${previous:-none}"
@@ -1086,11 +1240,37 @@ run_release() {
   apply_env_additions
   if [ -n "$env_additions" ]; then rm -f "$env_additions"; fi
 
+  # 功能配置门禁：在停服/切换前校验合并后的有效 server.env。脚本只输出功能标识与缺失键名，
+  # 不输出任何配置值；主机持久密钥与发布链增改在同一个事实源上验收。
+  set_phase gate "production feature configuration gate"
+  if ! (cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/config/validate-runtime-env.ts); then
+    refuse_with_env_restore "feature configuration gate refused $release"
+  fi
+
   # 撤销兼容门禁：可能停服冻结写入；拒绝时门禁已拉回服务，这里恢复 env 并以 refused 结束。
   svc_touched=1
   set_phase revocation "revocation compatibility gate for $release"
   if ! require_revocation_compat "$release"; then
     refuse_with_env_restore "revocation gate refused $release"
+  fi
+
+  # schema 漂移预检（ws_d286c8bca83d 事故：迁移 UPDATE 撞全行类型强制，三次发布在桥接
+  # 600s 超时且日志无明细）。在迁移执行前扫描全部 SCHEMAFULL 表：缺带字面量 DEFAULT 的
+  # 必填字段用 schema 自己的 DEFAULT 幂等回填（安全类）；其余人工类列出库/表/行数/字段后
+  # 立即失败——此时服务未做任何切换，旧版本继续服务。旧发布无检查器时跳过（滚动兼容）。
+  if [ -f "$release/server/src/db/schema-drift-cli.ts" ]; then
+    set_phase drift-preflight "schema drift preflight before migrations"
+    local drift_rc=0
+    (cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/db/schema-drift-cli.ts --repair-safe) || drift_rc=$?
+    if [ "$drift_rc" -ne 0 ]; then
+      if [ "$env_dirty" = 1 ]; then
+        phase=env-restore
+        restore_env
+        env_dirty=0
+      fi
+      settle failed "schema drift preflight failed (rc=$drift_rc); no service change, see drift-preflight output above" drift_preflight_failed
+      exit 1
+    fi
   fi
 
   # 发布钩子：只有通过全部门禁与 env 写入之后才停服执行；只读预检确认无需冻结时跳过停服。
@@ -1112,7 +1292,7 @@ run_release() {
         restore_env
         env_dirty=0
       fi
-      settle failed "bridge health check failed; $service kept serving ${previous:-the running release}; no service change"
+      settle failed "bridge health check failed; $service kept serving ${previous:-the running release}; no service change" bridge_health_failed
       exit 1
     elif [ "$bridge_rc" -eq 0 ]; then
       main_health_cs=$bridge_health_cs

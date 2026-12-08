@@ -1,0 +1,28 @@
+import type { ClaimsTokensMessages } from "./claims-tokens.zh";
+
+export const claimsTokensEn = {
+  loadFailed: "Could not load links (",
+  issueFailed: "Could not issue the link (",
+  batchFailed: "Could not issue links (",
+  downloadStarted: "The download has started. Keep the CSV safe. The full links will not be available again.",
+  confirmRevoke: "Revoking a link invalidates it and any open sessions. Revoke this link?",
+  revokeFailed: "Could not revoke the link (",
+  revoked: "Link revoked.",
+  copyFailed: "Could not copy the link. Select and copy it manually.",
+  title: "Creditor filing links",
+  close: "Close",
+  help: "Issue a unique link to each creditor on the roster. Reissuing a link invalidates the old one. You can download the full links only once, in this batch CSV.",
+  copyNow: "Copy now (shown once)",
+  copyLink: "Copy full link",
+  opened: "· Opened",
+  revoke: "Revoke",
+  reissue: "Reissue",
+  issue: "Issue link",
+  emptyRoster: "The roster is empty. Import the creditor roster under Roster and ledger import.",
+  batchCount: (selected: number, limit: number) => `Issue links and download CSV (${selected} / ${limit} selected)`,
+  apiFailure: (prefix: string, status: number) => `${prefix}${status})`,
+  loadError: "Could not load links. Try again.",
+  issueError: "Could not issue the link. Refresh the list to check the result.",
+  batchError: "Could not issue the batch. Refresh the list to check the result.",
+  revokeError: "Could not revoke the link. Refresh the list to check the result.",
+} satisfies ClaimsTokensMessages;

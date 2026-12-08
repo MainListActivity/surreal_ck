@@ -15,11 +15,13 @@
     QuotaApiOperatorView,
     QuotaApiWorkspaceView,
   } from "@surreal-ck/shared/native-quota";
-  import { locale } from "../../lib/i18n/locale";
+  import { displayNameFor, locale, localeTag } from "../../lib/i18n/locale";
   import { quotaMessages } from "../../lib/i18n/quota";
   import { api } from "../../lib/api";
-  import type { ProductEntitlementView } from "@surreal-ck/shared";
+  import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
+  import { loadTranscriptionUsage, type TranscriptionUsage as Usage } from "../../lib/transcription-usage";
+  import TranscriptionUsage from "./TranscriptionUsage.svelte";
   import {
     formatQuotaAiActions,
     formatQuotaCount,
@@ -41,7 +43,8 @@
   let refreshing = $state(false);
   let error = $state("");
   let loadedSlug = $state("");
-  let product = $state<ProductEntitlementView | null>(null);
+  let product = $state<CustomerProductEntitlementView | null>(null);
+  let transcription = $state<Usage | null>(null);
   const productCopy = $derived(product ? productEntitlementPresentation(product, $locale) : null);
   let productError = $state("");
   let trial = $state<{ state: string; remainingSeconds: number; endsAt: string; allowance: number; collections: { key: string; label: string }[]; reminder: boolean; retention: string; fixture: boolean } | null>(null);
@@ -49,7 +52,7 @@
   async function loadTrial() {
     try {
       const response = await api.api.workspaces[":slug"]["pro-trial"].$get({ param: { slug } });
-      if (!response.ok) throw new Error("无法核对试用状态");
+      if (!response.ok) throw new Error(copy.trialError);
       trial = await response.json(); trialError = "";
     } catch { trial = null; trialError = copy.trialError; }
   }
@@ -100,12 +103,30 @@
     productError = "";
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug: current } });
-      if (!response.ok) throw new Error("无法读取内容权益");
-      product = await response.json() as ProductEntitlementView;
+      if (!response.ok) throw new Error(copy.contentError);
+      product = await response.json() as CustomerProductEntitlementView;
     } catch (cause) {
       productError = $locale === "zh" && cause instanceof Error ? cause.message : copy.contentError;
     }
   }
+
+  $effect(() => {
+    const current = slug;
+    const controller = new AbortController();
+    transcription = null;
+    async function refreshUsage() {
+      const usage = await loadTranscriptionUsage(current, controller.signal).catch(() => null);
+      if (!controller.signal.aborted) transcription = usage;
+    }
+    if (current) void refreshUsage();
+    const interval = window.setInterval(() => {
+      if (current && document.visibilityState === "visible") void refreshUsage();
+    }, POLL_INTERVAL_MS);
+    return () => {
+      controller.abort();
+      window.clearInterval(interval);
+    };
+  });
 
   onMount(() => {
     void load(false);
@@ -341,23 +362,23 @@
     {:else if !product || !productCopy}
       <p class="product-waiting">{copy.readingContent}</p>
     {:else}
+      {@const planNameEn = product.baseSource.planNameEn}
       <div class="product-grid">
         <article>
           <span>{copy.contentScope}</span>
           <strong>{productCopy.summary}</strong>
-          <p>
-            {[productCopy.projection, product.effectiveFrom && copy.from(product.effectiveFrom.slice(0, 10)), product.effectiveUntil && copy.until(product.effectiveUntil.slice(0, 10))].filter(Boolean).join(" · ")}
-          </p>
+          {#if productCopy.contentDetail}<p>{productCopy.contentDetail}</p>{/if}
         </article>
         <article>
           <span>{copy.source}</span>
-          <strong>{product.content.sources.map((source) => source.label).join(copy.listSeparator) || copy.noSource}</strong>
-          <p>{product.baseSource.planName ?? copy.noProduct}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
+          <strong>{product.content.sources.map((source) => source.kind === "base" ? displayNameFor($locale, source.label, planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
+          <p>{displayNameFor($locale, product.baseSource.planName, product.baseSource.planNameEn) ?? copy.noProduct}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
         </article>
         <article>
           <span>{copy.aiCredits}</span>
           <strong>{product.ai.ledger === "ok" && product.ai.consumableAllowance !== null ? copy.available(formatQuotaCount(product.ai.consumableAllowance, $locale)) : productCopy.aiLedger}</strong>
           <p>{formatQuotaAiActions(product.ai.actions, $locale)}{typeof product.ai.settled === "number" ? ` · ${copy.settled(formatQuotaCount(product.ai.settled, $locale))}` : ""}</p>
+          <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
         </article>
         <article>
           <span>{copy.resourceCapacity}</span>
@@ -365,6 +386,9 @@
           <p>{productCopy.resourceStatus}</p>
         </article>
       </div>
+    {/if}
+    {#if !product && transcription}
+      <TranscriptionUsage usage={transcription} languageTag={localeTag($locale)} />
     {/if}
   </div>
 </section>

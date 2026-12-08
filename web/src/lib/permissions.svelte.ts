@@ -1,4 +1,4 @@
-import { getCurrentWorkspace } from "./workspace-store.svelte";
+import { getCurrentWorkspace, isWorkspaceWriteLocked } from "./workspace-store.svelte";
 import {
   canWriteEntityData as canWriteEntityDataFor,
   canWriteSharedStructure as canWriteSharedStructureFor,
@@ -17,13 +17,13 @@ export function isWorkspaceAdmin(): boolean {
 }
 
 export function canWriteEntityData(): boolean {
-  return canWriteEntityDataFor(currentRole());
+  return !isWorkspaceWriteLocked() && canWriteEntityDataFor(currentRole());
 }
 
 export function canWriteSharedStructure(): boolean {
-  return canWriteSharedStructureFor(currentRole());
+  return !isWorkspaceWriteLocked() && canWriteSharedStructureFor(currentRole());
 }
 
 export function editorAccessLevel(): EditorAccessLevel {
-  return editorAccessLevelFor(currentRole());
+  return isWorkspaceWriteLocked() ? "readonly" : editorAccessLevelFor(currentRole());
 }

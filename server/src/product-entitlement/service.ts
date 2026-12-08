@@ -1,5 +1,7 @@
 import type {
   AssignProductEntitlement,
+  ContentDeliveryStatus,
+  CustomerProductEntitlementView,
   DeliveryRepairResult,
   EntitlementExceptionItem,
   GrantContentCollection,
@@ -55,6 +57,10 @@ export interface ProductEntitlementStore {
   workspaceBySlug(slug: string): Promise<WorkspaceRef | null>;
   workspaceById(id: string): Promise<WorkspaceRuntimeRef | null>;
   membership(subject: string, workspaceId: string): Promise<"admin" | "participant" | null>;
+  displayNames?(planKey: string | null, collectionKeys: string[]): Promise<{
+    planNameEn?: string;
+    collectionNamesEn: ReadonlyMap<string, string>;
+  }>;
   activeItem(workspaceId: string): Promise<SubscriptionFact | null>;
   bindProductRevision(itemId: string, productPlanRevisionId: string): Promise<boolean>;
   productRevision(id: string): Promise<ProductRevisionBody | null>;
@@ -131,6 +137,16 @@ function sameRevisionContent(current: ProductRevisionBody, input: PublishProduct
 
 function assertActions(actions: readonly string[]): void {
   if (new Set(actions).size !== actions.length) throw new ProductEntitlementError("invalid_request", "动作重复");
+}
+
+function customerContentDelivery(verification: ProjectionVerification | null): ContentDeliveryStatus {
+  if (!verification || verification.verdict === "unavailable" || verification.collections.length === 0) return "unconfirmed";
+  const available = verification.collections.some(collection =>
+    collection.readableItems > 0 || collection.metadataItems > 0
+    || collection.sources.some(source => source.reason === "read_denied"));
+  if (!available) return verification.verdict === "projection_error" ? "unconfirmed" : "no_available_content";
+  const { matchesExpected, state } = verification.workspace;
+  return matchesExpected === true && (state === "active" || state === "expired") ? "delivered" : "unconfirmed";
 }
 
 export class ProductEntitlementService {
@@ -257,7 +273,7 @@ export class ProductEntitlementService {
     const planCycle = planCycleDirective(
       workspace.dbName,
       draft,
-      subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity } : null,
+      subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity, pastDue: subscription.subscriptionStatus === "past_due" } : null,
       subscription ? { ...(subscription.hostedChange ?? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom }), trialConversion: subscription.trialConversion } : null,
       this.now(),
     );
@@ -272,17 +288,17 @@ export class ProductEntitlementService {
   async getForOperator(actor: ProductActor, workspaceSlug: string): Promise<ProductEntitlementView> {
     denyUnless(actor, "quota.read");
     const workspace = await this.requireWorkspace(workspaceSlug);
-    const view = await this.viewFor(workspace);
+    const { view } = await this.viewFor(workspace);
     return await this.enrichOperatorView(workspace, view);
   }
 
-  async getForCustomer(subject: string, workspaceSlug: string): Promise<ProductEntitlementView> {
+  async getForCustomer(subject: string, workspaceSlug: string): Promise<CustomerProductEntitlementView> {
     const workspace = await this.store.workspaceBySlug(workspaceSlug);
     if (!workspace || !(await this.store.membership(subject, workspace.id))) {
       throw new ProductEntitlementError("not_found", "工作区不存在或不可访问");
     }
-    const view = await this.viewFor(workspace);
-    return await this.enrichCustomerView(workspace, view);
+    const { view, snapshot } = await this.viewFor(workspace);
+    return await this.enrichCustomerView(workspace, view, snapshot);
   }
 
   private async requireWorkspace(slug: string): Promise<WorkspaceRef> {
@@ -365,13 +381,12 @@ export class ProductEntitlementService {
     }
   }
 
-  private async viewFor(workspace: WorkspaceRef): Promise<ProductEntitlementView> {
+  private async viewFor(workspace: WorkspaceRef): Promise<{ view: ProductEntitlementView; snapshot: SnapshotRecord | null }> {
     const current = await this.store.currentSnapshot(workspace.id);
     const draft = await this.draftFor(workspace);
-    if (current && current.digest !== draft.digest) return (await this.materialize(workspace, "read")).view;
+    if (current && current.digest !== draft.digest) return await this.materialize(workspace, "read");
     const resource = await this.store.resourceStatus(workspace.id);
-    if (current) return toView(workspace.slug, current.revision, current, resource);
-    return toView(workspace.slug, 0, draft, resource);
+    return { view: toView(workspace.slug, current?.revision ?? 0, current ?? draft, resource), snapshot: current };
   }
 
   /**
@@ -458,7 +473,7 @@ export class ProductEntitlementService {
     const workspace = await this.requireWorkspace(input.workspaceSlug);
     const grant = await this.store.grantById(workspace.id, input.grantId);
     if (!grant) throw new ProductEntitlementError("not_found", "赠送授权不存在或不属于该工作区");
-    const before = await this.viewFor(workspace);
+    const { view: before } = await this.viewFor(workspace);
     const replay = await this.claim(actor, "revoke", input.reason, input.idempotencyKey, requestDigest, workspace.id, null);
     if (!replay) {
       const wrote = await this.store.insertGrantRevocation(workspace.id, input.grantId, input.reason, actor.subject, input.idempotencyKey);
@@ -467,7 +482,7 @@ export class ProductEntitlementService {
       await this.store.attachAuditEntitlement(actor.subject, input.idempotencyKey, (await this.store.currentSnapshot(workspace.id))?.id ?? "");
     }
     const after = (await this.storedView(actor.subject, input.idempotencyKey, requestDigest))
-      ?? await this.viewFor(workspace);
+      ?? (await this.viewFor(workspace)).view;
     return { before, after };
   }
 
@@ -541,7 +556,7 @@ export class ProductEntitlementService {
         const planCycle = planCycleDirective(
           runtime.dbName,
           draft,
-          subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity } : null,
+          subscription ? { cycleFrom: subscription.cycleFrom, cycleUntil: subscription.cycleUntil, seatQuantity: subscription.seatQuantity, pastDue: subscription.subscriptionStatus === "past_due" } : null,
           subscription ? { ...(subscription.hostedChange ?? { key: subscription.itemId, effectiveAt: subscription.effectiveFrom }), trialConversion: subscription.trialConversion } : null,
           this.now(),
         );
@@ -622,18 +637,40 @@ export class ProductEntitlementService {
    * 账本可用性）；预留、暂停/终止/过期明细与卡死预留诊断仍属运营解释。
    * aiStatus 未接线或账本读不到时如实回落 unavailable，不把未知当零。
    */
-  private async enrichCustomerView(workspace: WorkspaceRef, view: ProductEntitlementView): Promise<ProductEntitlementView> {
-    const runtime = await this.store.workspaceById(workspace.id);
-    const ai = runtime && this.ops?.aiStatus ? await this.ops.aiStatus(runtime.dbName) : null;
-    if (!ai) return view;
+  private async enrichCustomerView(workspace: WorkspaceRef, view: ProductEntitlementView, snapshot: SnapshotRecord | null): Promise<CustomerProductEntitlementView> {
+    const [runtime, displayNames] = await Promise.all([
+      this.store.workspaceById(workspace.id),
+      this.store.displayNames?.(view.baseSource.planKey, view.content.collections.map(({ key }) => key)).catch(() => undefined),
+    ]);
+    const actions = [...view.content.actions, ...view.ai.actions];
+    const [ai, verification] = await Promise.all([
+      runtime && this.ops?.aiStatus ? this.ops.aiStatus(runtime.dbName) : null,
+      runtime && this.ops?.projectionVerify && view.content.collections.length > 0 && actions.length > 0
+        ? this.ops.projectionVerify({
+            workspaceDb: runtime.dbName,
+            expected: snapshot ? { revisionNumber: snapshot.revision, digest: snapshot.digest } : null,
+            collections: view.content.collections,
+            actions,
+          }).catch(() => null)
+        : null,
+    ]);
+    const projectionStatus = view.content.collections.length === 0 ? "none"
+      : actions.length === 0 ? "no_available_content" : customerContentDelivery(verification);
+    const planNameEn = displayNames?.planNameEn;
+    const collections = displayNames ? view.content.collections.map((collection) => {
+      const labelEn = displayNames.collectionNamesEn.get(collection.key);
+      return labelEn ? { ...collection, labelEn } : collection;
+    }) : view.content.collections;
     return {
       ...view,
-      ai: {
+      baseSource: planNameEn ? { ...view.baseSource, planNameEn } : view.baseSource,
+      content: { ...view.content, collections, projectionStatus, projection: null },
+      ai: ai ? {
         ...view.ai,
         consumableAllowance: ai.consumableAllowance,
         settled: ai.settled,
         ledger: ai.consumableAllowance === null ? view.ai.ledger : "ok",
-      },
+      } : view.ai,
     };
   }
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { caseWorkflowZh } from "../lib/i18n/case-workflow.zh";
 import { homeZh } from "../lib/i18n/home.zh";
 import { shellZh } from "../lib/i18n/shell.zh";
 import { hardcodedChineseInWebFiles } from "../../test-utils/hardcoded-chinese";
@@ -120,22 +121,21 @@ describe("HR-02 首页搜索状态提升", () => {
 describe("HR-05 首页快捷操作与 AI 入口", () => {
   test("HomeScreen 渲染快捷操作卡片，空白工作簿、CSV/XLSX 有入口，债权工具按办案步骤进入", () => {
     const home = readScreen("HomeScreen.svelte");
-    const workflow = readFileSync(new URL("../lib/case-workflow.ts", import.meta.url), "utf8");
 
     expect(home).toContain('class="quick-actions"');
     expect(home).toContain("copy.blank");
     expect(home).toContain("{copy.fromTemplate}");
     expect(home).toContain("{copy.importFile}");
     expect([homeZh.blank, homeZh.fromTemplate, homeZh.importFile]).toEqual(["空白工作簿", "从模板创建", "导入文件"]);
-    expect(workflow).toContain("导入名册");
-    expect(workflow).toContain("签发填报链接");
+    expect([caseWorkflowZh.importRoster, caseWorkflowZh.issueLinks]).toEqual(["导入名册", "签发填报链接"]);
+    expect(home).toContain("caseWorkflowSteps(caseOverview, undefined, $caseWorkflowCatalog.messages)");
     expect(home).toContain("caseActionTarget(action)");
     expect(home).toContain("<CaseWorkflowSteps steps={caseSteps}");
     const workbench = readFileSync(new URL("../features/case/CaseWorkbenchScreen.svelte", import.meta.url), "utf8");
     expect(workbench).toContain('<ClaimsImportDialog layout="page"');
     expect(workbench).toContain('<ClaimsTokenDialog layout="page" />');
     expect(home).not.toContain("导入文件功能尚未迁移");
-    expect(home).toContain("workbooksStore.createBlank(copy.untitledWorkbook)");
+    expect(home).toContain("workbooksStore.createBlank(copy.untitledWorkbook, copy.blankNameColumn)");
     expect(homeZh.untitledWorkbook).toBe("未命名工作簿");
     expect(home).toContain("onopen?.(wb.id)");
     expect(home).toContain("handleImportClick");

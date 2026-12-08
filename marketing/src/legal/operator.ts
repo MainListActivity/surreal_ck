@@ -23,7 +23,7 @@ export const operator: Operator = {
   tradeName: "Jiji Workspace",
   location: "Portland, Oregon, United States",
   email: "yyx1025988443@outlook.com",
-  hostingCountry: "the United States (Phoenix, Arizona)",
+  hostingCountry: "Phoenix, Arizona, United States",
 };
 
 export function filled(value: string | null): string {

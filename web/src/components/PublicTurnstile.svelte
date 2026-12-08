@@ -1,14 +1,20 @@
 <script lang="ts">
+  import { publicTurnstileCatalog } from "../lib/i18n/public-turnstile";
+  import type { Locale } from "../lib/i18n/locale";
   import { mountTurnstile, type TurnstileHandle } from "@surreal-ck/shared/turnstile-widget";
+
+  const turnstileCopy = $derived($publicTurnstileCatalog.messages);
 
   let {
     action,
     copy,
+    language,
     token = $bindable(""),
     reset = $bindable<() => void>(() => {}),
   }: {
     action: string;
     copy?: { error?: string; retry: string; unavailable: string };
+    language?: Locale;
     token?: string;
     reset?: () => void;
   } = $props();
@@ -19,7 +25,8 @@
 
   $effect(() => {
     if (!sitekey || !container) return;
-    const widget = mountTurnstile(container, sitekey, action, value => { token = value; }, value => { error = value; });
+    error = "";
+    const widget = mountTurnstile(container, sitekey, action, value => { token = value; }, value => { error = value; }, language);
     handle = widget;
     reset = widget.reset;
     return () => {
@@ -40,10 +47,10 @@
 {:else}
   {#if error}
     <p role="alert">{error}</p>
-    <button type="button" class="secondary" onclick={() => handle?.retry()}>重试</button>
+    <button type="button" class="secondary" onclick={() => handle?.retry()}>{turnstileCopy.retry}</button>
   {/if}
 {/if}
-{#if import.meta.env.PROD && !sitekey}<p role="alert">{copy?.unavailable ?? "安全验证暂未配置。"}</p>{/if}
+{#if import.meta.env.PROD && !sitekey}<p role="alert">{copy?.unavailable ?? turnstileCopy.unconfigured}</p>{/if}
 
 <style>
   [role="alert"] { margin: 0; color: var(--error); font-size: var(--fs-sm); }

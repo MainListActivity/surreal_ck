@@ -221,7 +221,7 @@ export function createOpsAlertSendersFromEnv(config: {
   OPS_ALERT_COMPANY_KEY?: string;
   OPS_ALERT_WEBHOOK_URL?: string;
   OPS_ALERT_WEBHOOK_SECRET?: string;
-}): OpsAlertSender[] {
+}, { companyOnly = false } = {}): OpsAlertSender[] {
   const senders: OpsAlertSender[] = [];
   if (config.OPS_ALERT_COMPANY_URL && config.OPS_ALERT_COMPANY_KEY) {
     senders.push(createCompanyOpsAlertSender({
@@ -232,13 +232,14 @@ export function createOpsAlertSendersFromEnv(config: {
       key: config.OPS_ALERT_COMPANY_KEY,
     }));
   }
-  if (config.OPS_ALERT_WEBHOOK_URL) {
+  if (!companyOnly && config.OPS_ALERT_WEBHOOK_URL) {
     senders.push(createWebhookOpsAlertSender({ url: config.OPS_ALERT_WEBHOOK_URL, secret: config.OPS_ALERT_WEBHOOK_SECRET }));
   }
   return senders;
 }
 
 let defaultAlerter: ReturnType<typeof createOpsAlerter> | undefined;
+let companyAlerter: ReturnType<typeof createOpsAlerter> | undefined;
 
 export function sendOpsAlert(alert: OpsAlert): Promise<void> {
   defaultAlerter ??= createOpsAlerter({
@@ -246,4 +247,18 @@ export function sendOpsAlert(alert: OpsAlert): Promise<void> {
     dedupeMs: env.OPS_ALERT_DEDUPE_MINUTES * 60_000,
   });
   return defaultAlerter(alert);
+}
+
+export function sendCompanyOpsAlert(alert: OpsAlert): Promise<void> {
+  companyAlerter ??= createOpsAlerter({
+    senders: createOpsAlertSendersFromEnv(env, { companyOnly: true }),
+    dedupeMs: env.OPS_ALERT_DEDUPE_MINUTES * 60_000,
+  });
+  return companyAlerter(alert);
+}
+
+export async function deliverCompanyOpsAlert(alert: OpsAlert): Promise<void> {
+  const [sender] = createOpsAlertSendersFromEnv(env, { companyOnly: true });
+  if (!sender) throw new Error("公司告警出口未配置");
+  await sender.send(sanitizeOpsAlert(alert), new Date());
 }

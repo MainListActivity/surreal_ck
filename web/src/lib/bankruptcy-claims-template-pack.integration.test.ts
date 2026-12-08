@@ -99,6 +99,8 @@ describe("CV-02 破产债权管理模板包（两表形状）", () => {
     expect(templates.byKey("bankruptcy-claims")).toEqual(expect.objectContaining({
       label: "破产债权管理",
       defaultName: "破产债权管理台账",
+      labelEn: "Bankruptcy claims management",
+      defaultNameEn: "Bankruptcy claims register",
     }));
   }, 15_000);
 

@@ -501,6 +501,7 @@ type Lane = {
 };
 
 export function createEmployeeTriggerRuntime(deps: {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   sessions: TriggerSessionManager;
   driver: EmployeeRunDriverFactory;
   /** 执行窗口 lease 时长；默认 60s。 */
@@ -1280,6 +1281,7 @@ export function createEmployeeTriggerRuntime(deps: {
     abortSignal?: AbortSignal,
   ): Promise<EnqueueResult> {
     const triggerId = String(row.id);
+    await deps.assertWorkspaceWritable?.(envelope.database);
     const runId = typeof row.run_id === "string" && row.run_id ? row.run_id : `er-${triggerId}`;
     const driver = deps.driver({
       session,
@@ -1554,6 +1556,7 @@ export function createEmployeeTriggerRuntime(deps: {
 
     async enqueue(delivery) {
       if (!started) throw new Error("employee-trigger-runtime-stopped");
+      await deps.assertWorkspaceWritable?.(delivery.database);
       const depth = delivery.chainDepth ?? 0;
       if (depth > limits.maxChainDepth) {
         await emitRuntimeSignal({
@@ -1740,6 +1743,7 @@ export function createEmployeeTriggerRuntime(deps: {
     },
 
     async resumeTrigger({ database, employeeId, triggerId, resumeData }) {
+      await deps.assertWorkspaceWritable?.(database);
       const lane = laneOf(database, employeeId);
       return laneTask(lane, async (): Promise<EnqueueResult> => {
         if (!started) throw new Error("employee-trigger-runtime-stopped");

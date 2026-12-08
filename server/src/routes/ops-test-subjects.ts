@@ -225,14 +225,14 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
 
       // 幂等：同 subject 已有同 slug → 返回已有；slug 被其他人占 → 409。
       const existing = rows(await db.query(
-        `SELECT id, slug, db_name, owner_subject, test_expires_at FROM workspace WHERE slug = $slug LIMIT 1;`,
+        `SELECT id, slug, db_name, owner_subject, test_expires_at, status FROM workspace WHERE slug = $slug LIMIT 1;`,
         { slug },
       ))[0];
       if (existing !== undefined) {
         if (String(existing.owner_subject) !== subject) {
           throw new HttpError(409, "test-subject-workspace-slug-taken", "该 slug 已被其他主体占用");
         }
-        return c.json({
+        if (existing.status !== "provisioning" && existing.status !== "provisioning_error") return c.json({
           slug: String(existing.slug),
           dbName: String(existing.db_name),
           testExpiresAt: dateTimeTimestamp(existing.test_expires_at) > 0
@@ -248,6 +248,7 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
       const revisionId = input.quotaPlanRevisionId
         ?? env.TEST_SUBJECT_QUOTA_PLAN_REVISION;
       const created = await input.workspaceCreator.createWorkspace({
+        operationId: `test-subject-workspace:${JSON.stringify([subject, slug, name])}`,
         subject,
         email: stored.email ?? "",
         name,
@@ -262,10 +263,10 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
       if (created.kind === "slug-conflict") {
         // 并发/既有占用：重读以判定归属。
         const raced = rows(await db.query(
-          `SELECT id, slug, db_name, owner_subject, test_expires_at FROM workspace WHERE slug = $slug LIMIT 1;`,
+          `SELECT id, slug, db_name, owner_subject, test_expires_at, status FROM workspace WHERE slug = $slug LIMIT 1;`,
           { slug },
         ))[0];
-        if (raced !== undefined && String(raced.owner_subject) === subject) {
+        if (raced !== undefined && raced.status !== "provisioning" && raced.status !== "provisioning_error" && String(raced.owner_subject) === subject) {
           return c.json({
             slug: String(raced.slug),
             dbName: String(raced.db_name),

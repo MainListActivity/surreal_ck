@@ -1,3 +1,4 @@
+import { assertWorkspaceWritable } from "./workspace-write-access";
 import { RecordId, StringRecordId } from "surrealdb";
 import { z } from "zod";
 import { env } from "../env";
@@ -76,6 +77,7 @@ function roleFor(isAdmin: boolean): "admin" | "participant" {
 }
 
 export function createMemberManager(options: MemberManagerOptions = {}): MemberManager {
+  const checkWritable = options.getDbSession ? undefined : assertWorkspaceWritable;
   const namespace = options.namespace ?? env.SURREAL_NS;
   const getDbSession = options.getDbSession ?? defaultGetDbSession;
 
@@ -132,6 +134,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       }
 
       // USE 只改变本条 SQL 的作用域。计数、成员、索引与工作区写冲突在同一个事务内。
+      await checkWritable?.(workspace.dbName);
       const response = await retryAtomicConflict(() => systemDb.query(`
         BEGIN TRANSACTION;
         LET $target = SELECT status, db_name FROM ONLY $workspace;
@@ -202,6 +205,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
       const role = roleFor(input.isAdmin);
 
       // ws db user 是 DDL 权限真相源，先写它；再把 _system 索引 role 拉齐到同一值。
+      await checkWritable?.(workspace.dbName);
       await workspaceDb.query("UPDATE $userRecord SET is_admin = $isAdmin;", {
         userRecord,
         isAdmin: input.isAdmin,
@@ -236,6 +240,7 @@ export function createMemberManager(options: MemberManagerOptions = {}): MemberM
 
       // 软移除：只写 disabled_at，保留 user record 让历史 office_* / workflow_run /
       // 业务记录的 $auth 归因不悬空。
+      await checkWritable?.(workspace.dbName);
       await workspaceDb.query("UPDATE $userRecord SET disabled_at = time::now();", { userRecord });
 
       await systemDb.query(

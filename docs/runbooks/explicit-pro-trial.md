@@ -22,7 +22,10 @@
 使用 operator 的 `subscription.manage` 能力，通过受控运维通道调用：
 
 - `POST /api/ops/pro-trial/configuration`：`revisionKey`、`productRevision`、`researchRate`、`rateRevision`（至少 2）、`reminderHours`（1–167 小时）、`fixture`、`reason`、`enabled`（默认 true）。同 key 内容不可改；新配置使用新 key。费率修订必须避免与既有不同费率修订冲突。`enabled:false` 停止新领取；已有领取仍可按原不可变版本恢复。
-- `POST /api/ops/pro-trial/eligibility`：`accountKey`、`enabled`、`reason`。仅已有 active 账户可被放行；不新增账号或将 workspace admin 提升为计费管理员。撤销资格会拒绝原请求恢复。
+- `POST /api/ops/pro-trial/eligibility` 接收 `accountKey`、`enabled` 和 `reason`。仅已有 active 账户可被放行。运营在开通前撤销资格后，待开通的原请求须等重新授予后才能恢复。
+- 每次授权可成功开通一次。工作区激活的同一事务会关闭资格，记录 `consumed_at` 与 `consumed_workspace`，保留本次批准的原因与批准人。交付失败或补偿清理后可用原请求重试，已开通的原请求仍可由具备账户权限的申请人重放。资格用完后，新请求返回 `trial-already-started`。
+- 再次授予同一账户时调用 `POST /api/ops/pro-trial/eligibility` 并传 `enabled: true`。重授清空消费标记并记录 `regranted_at`。撤权导致异步任务失败时，原申请人可按原请求键和参数重新提交同一任务。尚未到期的试用订阅或其他申请仍会阻止重复开通。
+- 迁移只追加审计字段。存量资格从下一次成功开通时按单次使用规则处理。
 
 fixture:true 显示内部验收说明，不能作为正式商业承诺；语义检索销售承诺仍依赖 LCA12。禁止直接找 token、手工 root 业务写入或开启机器通道。
 
@@ -66,7 +69,7 @@ fixture:true 显示内部验收说明，不能作为正式商业承诺；语义�
 以下入口仅 GET，无迁移、回填、slot 释放、资格设置或额度变更。每次请求沿用运营 audience、token 活跃性、active operator 与 `subscription.manage` 实时能力校验；客户 audience 返回 403，无登录返回 401，无能力或撤权返回 403。能力是平台范围，具该能力的运营可核定指定账户；不是 billing owner 身份授权。必须给出精确 `accountKey` 和待核定成员的 IdP `subject`，没有账户枚举入口；额外参数拒绝。通过现有 `ops_request` 调用，不持有 token、不新建代理。
 
 - `GET /api/ops/pro-trial/configuration`：当前配置 `enabled/revision/updated_by/updated_at` 与该不可变修订 `fixture/product_revision/research_rate/rate_revision/duration_days/reminder_hours/approved_by/created_at`。没有配置为 `configurationState:missing`；配置引用悬空为 `revisionState:missing`。不泄漏审批理由。
-- `GET /api/ops/pro-trial/eligibility?accountKey=<精确账户键>&subject=<成员subject>`（URL 编码参数）：账户状态、该成员 role/status、资格批准人/时间、全部有效旧订阅 trial、全部未到期冻结 claim，以及仍存在的 slot（包括已过期或悬空）。`active` 与 `administrator` 针对指定账户/成员；`eligible` 是显式资格开关，**不是可立即开始试用的总判断**。账户缺失返回 `accountState:missing` 及 `active/administrator:null`；没有资格记录为 `eligibilityState:missing, eligible:null`，明确关闭为 `disabled,false`。不会把无记录/未知当 false。slot 悬空返回 `claimState:missing, blocksNewClaim:null`；原冻结修订缺元数据为 null，不代用当前配置。日期/审计元数据 null 表示未知。
+- `GET /api/ops/pro-trial/eligibility?accountKey=<精确账户键>&subject=<成员subject>`（URL 编码参数）返回账户状态、指定成员的角色与状态、资格审计、全部有效试用订阅、全部未到期的冻结申请，以及仍存在的 slot（包括已过期或悬空）。`eligible` 表示显式资格开关。成功开通后为 `eligibilityState: "consumed"`、`eligible: false`，并返回 `eligibility.consumed_at` 和 `eligibility.consumed_workspace`。运营关闭且未消费的资格为 `"disabled"`，缺少资格记录为 `"missing"` 且 `eligible: null`。重授后状态为 `"enabled"`，可用 `eligibility.regranted_at` 核对重授时间。账户缺失时 `accountState: "missing"`，`active` 和 `administrator` 均为 null。slot 悬空时 `claimState: "missing"`、`blocksNewClaim: null`。冻结修订缺少的元数据和未知审计字段返回 null。
 - 数据库 `serverTime` 固定本次观察时钟。有效订阅条件是 `trial_start <= serverTime < trial_end` 且 trialing；claim 的 `unexpired` 是 `ends_at > serverTime`；只有 slot 当前引用的未过期 claim 才使该 slot 的 `blocksNewClaim:true`，与现有启动逻辑一致；lease 只返回 `leaseHeld` 与 `lease_until`（严格大于时钟有效），绝不返回 lease token。数组没有 LIMIT，不能只看第一条；未到期且不再由 slot 引用的冻结 claim 也返回。截止恰等于时钟为过期。
 - 引用商品继续使用 `GET /api/ops/product-entitlements/revisions/<product_revision>/inspect`：`templates.resource` 补充原不可变资源模板（id、selector、finite limits、rules）；content/ai/feature 沿用现有读回。workspace 的当前来源与内容不可变修订继续通过 `GET /api/ops/product-entitlements/workspaces/<slug>`（`quota.read`）核对。本链不复制 entitlement 控制面，不读取客户正文。
 - `GET /api/ops/runtime-version`：独立返回 `origin` 和 `web` 的 `{state,sha,deploymentId}`。origin 是进程启动时从当前发布包 `server/runtime-release.json` 捕获的完整 SHA；web 是从固定 `https://l.maplayer.top/runtime-version.json` 无凭证、no-store 读取的当前 Pages 构建 SHA。发布 workflow 用批准的 RELEASE_SHA 和 run_id-run_attempt 生成，均非 secret；不新增 `ORIGIN_ENV_*` 或主机准备。缺失、无效、404、SPA fallback 或读回失败均为 `state:unknown,sha:null,deploymentId:null`。origin/web 分开观察，滚动发布时可能不一致；不能把 CI 成功或 health 200 当运行 SHA。web 标识证明当前 Pages 部署，不证明某浏览器仍缓存的旧 JS 已刷新。
@@ -99,4 +102,4 @@ sck call ops_request {"session":"<本任务运营句柄>","method":"GET","path":
 - 不自动收费与失败重试：无需信用卡、不自动转付费；交付失败用原请求字段重试，不重新计时；slug 冲突或输入错误可修改后重试。
 - 无资格/无有效配置：给出明确可恢复步骤（联系计费管理员或邀请人、稍后重试），不承诺所有新用户能新建工作区。
 
-运营配置与读回：更改用 `POST /api/ops/pro-trial/configuration` 与 `eligibility`（`subscription.manage`）；`GET` 同名端点读回 revision/资格/期限/费率/fixture/enabled 与 slot/claim/订阅边界，容量经 `GET /api/ops/product-entitlements/revisions/<product_revision>/inspect` 的不可变资源模板核对。`enabled:false` 停止新领取，已领取按原不可变版本恢复；撤销资格停止旧请求恢复。新增配置不默认启用公众试用，配置与权限 fail-closed。
+具备 `subscription.manage` 的运营通过 `POST /api/ops/pro-trial/configuration` 与 `eligibility` 修改配置或资格，通过同名 `GET` 端点读回配置、资格、期限和订阅边界。容量经 `GET /api/ops/product-entitlements/revisions/<product_revision>/inspect` 的不可变资源模板核对。配置设为 `enabled: false` 后停止新领取，已领取的请求仍按原不可变版本恢复。开通前撤销账户资格会暂停待开通请求。新增配置默认关闭公众试用，配置和权限均须校验通过。

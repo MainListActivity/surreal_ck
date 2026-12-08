@@ -2,6 +2,7 @@ import type { ListWorkspacesResponse, WorkspaceListItem } from "@surreal-ck/shar
 import { getRootDatabaseSession } from "../db/root-connection";
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
+import { isWorkspaceReadOnly } from "./workspace-write-access";
 import {
   evaluateWorkspaceScopeGate,
   type WorkspaceScopeGateSnapshot,
@@ -255,18 +256,21 @@ async function loadScopeGateSnapshot(
   };
 }
 
-async function isScopeEligible(client: Queryable, row: WorkspaceIndexRow, admin = false): Promise<boolean> {
-  if (row.workspace?.status !== "active") return false;
-  const snapshot = await loadScopeGateSnapshot(client, row);
-  return evaluateWorkspaceScopeGate(snapshot).ok
-    && (!admin || snapshot.serviceMode === "standard" || snapshot.serviceMode === "grace");
-}
-
 export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeModuleOptions): WorkspaceScopeModule {
   const options = input && isWorkspaceScopeModuleOptions(input) ? input : { db: input };
   const db = options.db;
   const namespace = options.namespace ?? env.SURREAL_NS;
   const getDbSession = options.getDbSession ?? defaultGetDbSession;
+  async function isScopeEligible(client: Queryable, row: WorkspaceIndexRow, admin = false): Promise<boolean> {
+    if (row.workspace?.status !== "active") return false;
+    const snapshot = await loadScopeGateSnapshot(client, row);
+    const gate = evaluateWorkspaceScopeGate(snapshot);
+    if (gate.ok
+      && (!admin || snapshot.serviceMode === "standard" || snapshot.serviceMode === "grace")) return true;
+    if (!gate.ok && gate.reason !== "projection_out_of_sync" && gate.reason !== "entitlement_out_of_sync") return false;
+    const database = row.workspace.db_name;
+    return !db && !options.getDbSession && typeof database === "string" && await isWorkspaceReadOnly(database, client);
+  }
   const getSystemDb = async () =>
     db ? await useInjectedDb(db, namespace, SYSTEM_DATABASE) : await getDbSession(SYSTEM_DATABASE, namespace);
 

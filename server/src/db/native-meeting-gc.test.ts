@@ -12,6 +12,7 @@ test("会议清理只调用有版本栅栏的有界批次；单库失败不阻�
     },
     async query(sql) {
       expect(sql).toContain("status IN ['active', 'archived']");
+      expect(sql).toContain("!fn::hosted_workspace_write_state(id).read_only");
       return [["old", "busy", "unreachable", "next"]];
     },
   }, "fixture", async (namespace, database) => {

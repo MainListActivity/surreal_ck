@@ -2,6 +2,8 @@ import { HttpError } from "../http-error";
 import { AtomicConflictTimeout, isAtomicConflict } from "../db/atomic-conflict-retry";
 import { TrialDeliveryStageError } from "./pro-trial-delivery-stage";
 import type { WorkspaceCreator } from "./create-workspace";
+import { WORKSPACE_PROVISIONING_CONFLICT, WORKSPACE_PROVISIONING_REPAIR, WorkspaceProvisioningConflict } from "./provisioning-conflict";
+import { ProvisioningBudget } from "./provisioning-budget";
 
 export type TrialOffer = {
   revision: string;
@@ -31,9 +33,9 @@ export interface TrialStore {
 
   accounts(subject: string): Promise<{ key: string; name: string }[]>;
   offer(subject: string, accountKey: string, requestKey?: string): Promise<TrialOffer>;
-  claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }): Promise<{ claim: TrialClaim; lease: string | null }>;
+  claim(input: { subject: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string }, budget?: ProvisioningBudget): Promise<{ claim: TrialClaim; lease: string | null }>;
   status(subject: string, slug: string): Promise<{ state: string; remainingSeconds: number; startedAt: string; endsAt: string; allowance: number; collections: { key: string; label: string }[]; fixture: boolean; reminder: boolean; retention: string } | null>;
-  finish(claim: TrialClaim, lease: string, success: boolean): Promise<void>;
+  finish(claim: TrialClaim, lease: string, success: boolean, budget?: ProvisioningBudget): Promise<void>;
 }
 export type TrialStart = { subject: string; email: string; accountKey: string; name: string; slug: string; key: string; offerRevision: string };
 
@@ -60,7 +62,7 @@ export class ProTrialService {
 
   async start(input: TrialStart) {
     let delivering = false;
-    const execution = this.startDelivery(input, () => { delivering = true; });
+    const execution = this.deliver(input, () => { delivering = true; });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([execution, new Promise<never>((_, reject) => {
@@ -72,14 +74,16 @@ export class ProTrialService {
     }
   }
 
-  private async startDelivery(input: TrialStart, onDelivery: () => void) {
+  async deliver(input: TrialStart, onDelivery?: () => void) {
+    const budget = new ProvisioningBudget();
     let claimed: Awaited<ReturnType<TrialStore["claim"]>>;
     try {
-      claimed = await this.store.claim(input);
+      claimed = await budget.run(() => this.store.claim(input, budget));
     } catch (error) {
       if (error instanceof HttpError) throw error;
+      if (isAtomicConflict(error)) throw new HttpError(409, "trial-claim-conflict", "试用申请遇到事务冲突，请使用原请求重试", { retryable: true });
       const code = error instanceof AtomicConflictTimeout ? "trial-claim-timeout"
-        : isAtomicConflict(error) ? "trial-claim-conflict" : "trial-claim-failed";
+        : "trial-claim-failed";
       console.error("[pro-trial] claim failed", { slug: input.slug, code });
       throw new HttpError(503, code, "未能确认试用请求，请使用原请求重试");
     }
@@ -89,26 +93,32 @@ export class ProTrialService {
       if (claim.state === "active") return active;
       throw provisioning();
     }
-    onDelivery();
+    onDelivery?.();
     const started = performance.now();
     let failure: HttpError | undefined;
     let releaseLease = true;
     try {
       const result = await this.creator.createWorkspace({
         subject: claim.subject, email: input.email, name: claim.name, slug: claim.slug,
+        operationId: claim.id, budget,
         resourceSource: { planKey: claim.offer.resourcePlanKey, sourceKind: "trial", trial: {
           claimId: claim.id, billingAccountId: claim.accountId, productRevisionId: claim.offer.productRevision,
           resourceRevisionId: claim.offer.resourceRevision, researchRate: claim.offer.researchRate, rateRevision: claim.offer.rateRevision, fixture: claim.offer.fixture, leaseId: lease, startsAt: claim.startedAt, endsAt: claim.endsAt,
         } },
       });
       if (result.kind === "slug-conflict") throw new HttpError(409, "trial-delivery-slug-conflict", "试用交付时发现工作区短名已被使用");
+      if (result.kind === "provisioning_error" && result.code === WORKSPACE_PROVISIONING_REPAIR) {
+        throw new HttpError(409, result.code, result.message);
+      }
       if (result.kind === "provisioning_error" || result.kind === "no-resource-source") {
         throw new HttpError(503, result.code, "试用尚未完成交付，请使用原请求重试");
       }
     } catch (error) {
-      // 未按阶段约束的事务超时仍保留租约；试用交付停止派发后续 SQL，激活事务另有租约栅栏。
-      releaseLease = !(error instanceof AtomicConflictTimeout);
-      failure = error instanceof HttpError ? error : new HttpError(503,
+      releaseLease = !(error instanceof AtomicConflictTimeout || (error instanceof TrialDeliveryStageError && error.outcome === "timeout"));
+      failure = error instanceof HttpError ? error
+        : error instanceof WorkspaceProvisioningConflict
+          ? new HttpError(409, WORKSPACE_PROVISIONING_CONFLICT, error.message, { retryable: true })
+          : new HttpError(503,
         error instanceof TrialDeliveryStageError ? error.code : releaseLease ? "trial-delivery-failed" : "trial-delivery-timeout",
         "试用尚未完成交付，请使用原请求重试");
       console.error("[pro-trial] delivery failed", { claim: claim.id, slug: claim.slug, code: failure.code,
@@ -116,7 +126,7 @@ export class ProTrialService {
     }
     if (releaseLease) {
       try {
-        await this.store.finish(claim, lease, !failure);
+        await budget.run(() => this.store.finish(claim, lease, !failure, budget));
       } catch {
         console.error("[pro-trial] lease finalization failed", { claim: claim.id, slug: claim.slug, code: "trial-lease-finalization-failed" });
         failure ??= new HttpError(503, "trial-lease-finalization-failed", "暂未确认试用交付结果，请使用原请求重试");

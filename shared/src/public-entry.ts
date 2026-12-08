@@ -7,6 +7,7 @@ export const PUBLIC_ACTION = {
 } as const;
 
 export const TRIAL_PATH = "/api/public/trial-request";
+export const CSP_REPORT_PATH = "/api/public/csp-report";
 /** 官网试用 / 早期体验申请可选的使用场景；前端表单与服务端校验共用。 */
 export const TRIAL_SCENES = {
   zh: ["破产债权管理", "外部协作者门户", "保密日常协同", "债权人会议"],
@@ -30,6 +31,7 @@ export function publicEntry(path: string) {
   if (path.startsWith("/api/meeting/roster/")) return { area: "roster", target: path } as const;
   if (path === "/api/meeting/v2/guest") return { area: "guest", target: path } as const;
   if (path === TRIAL_PATH) return { area: "trial", target: path } as const;
+  if (path === CSP_REPORT_PATH) return { area: "csp-report", target: path } as const;
 }
 
 export function publicRateLimited(retryAfter = PUBLIC_LIMIT_SECONDS) {

@@ -89,6 +89,8 @@
   </label>
 {/snippet}
 
+<svelte:head><title>{copy.login} - {copy.brand}</title></svelte:head>
+
 <main class="auth-page" lang={localeTag(language)}>
   <div class="language"><WorkspaceLanguagePicker /></div>
   {#if switchUrl}

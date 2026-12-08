@@ -12,7 +12,7 @@ import { z } from "zod";
 import { env, type ServerEnv } from "../env";
 import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
-import type { HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
+import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
 import {
@@ -61,6 +61,7 @@ function allowsRosterSignal(data: string | ArrayBufferLike, screenOnly = false):
 type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_URL" | "MEETING_SFU_KEY"
   | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV">;
 type Options = {
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   config?: Config;
   workspaceScope: Pick<WorkspaceScopeModule, "resolveCollaborationScope" | "hasCurrentAdminScope">;
   requireUser?: () => MiddlewareHandler<AppBindings>;
@@ -160,7 +161,7 @@ const signalParams = [
 
 export function createMeetingSfuRoutes({
   config = env, workspaceScope, requireUser = requireOidc, checkTokenActivity = introspectOidcAccessToken,
-  service, transcriptionQuota,
+  service, transcriptionQuota, assertWorkspaceWritable,
 }: Options) {
   const resolved = resolveConfig(config);
   const sfu = service ?? createPrivateMeetingSfu(config);
@@ -179,7 +180,7 @@ export function createMeetingSfuRoutes({
     }
     if ((quotaWarningUntil.get(workspace) ?? 0) > now) return;
     quotaWarningUntil.set(workspace, now + 60_000);
-    console.warn("[meeting-transcript] 检查转录额度失败，继续转录", {
+    console.warn("[meeting-transcript] 检查转录额度失败", {
       workspace, errorName: error instanceof Error ? error.name : typeof error,
     });
   }
@@ -213,6 +214,7 @@ export function createMeetingSfuRoutes({
       throw new HttpError(403, "workspace-forbidden", "无法访问当前工作区");
     }
     if (!(await checkTokenActivity(user.rawToken))) throw new HttpError(401, "oidc-revoked", "登录会话已失效");
+    if (c.req.method !== "GET" && !c.req.path.endsWith("/ticket")) await assertWorkspaceWritable?.(db);
     const workspaceAdmin = ac === "admin" && await workspaceScope.hasCurrentAdminScope({ subject: user.subject, dbName: db });
     actors.set(c.req.raw, {
       workspace: db, subject: user.subject, expiresAt, workspaceAdmin,
@@ -404,8 +406,9 @@ export function createMeetingSfuRoutes({
             if (speaker.bytes > AUDIO_WINDOW_BYTES) return socket.close(1008, "meeting-transcript-rate");
             if (quota) {
               const allowed = await quota.take((bytes.byteLength - 1) / 2).catch((error: unknown) => {
-                warnQuotaFailure(lease.actor.workspace, error);
-                return true;
+                const legacy = error instanceof TranscriptionQuotaLookupError && error.allowLegacy;
+                warnQuotaFailure(lease.actor.workspace, error instanceof TranscriptionQuotaLookupError ? error.cause : error);
+                return legacy;
               });
               if (closed) return;
               if (!allowed) return socket.close(4409, "meeting-transcript-quota");

@@ -60,6 +60,8 @@
   });
 </script>
 
+<svelte:head><title>{copy.signingIn} - {copy.brand}</title></svelte:head>
+
 <main class="auth-page" class:embedded={isFramed()} lang={localeTag(language)}>
   <section class="auth-panel" class:compact={isFramed()} aria-live="polite">
     {#if embeddedDone}

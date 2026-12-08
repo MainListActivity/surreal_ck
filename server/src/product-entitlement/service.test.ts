@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { AssignProductEntitlement, GrantContentCollection, PublishProductRevision } from "@surreal-ck/shared";
+import type { AssignProductEntitlement, ContentDeliveryStatus, GrantContentCollection, PublishProductRevision } from "@surreal-ck/shared";
+import { verifyContentProjection } from "../content/projection-verify";
+import type { ContentProjectionClient } from "../content/reader-session";
 import { resolveEntitlement, type ContentGrantFact, type FeatureValue, type ProductRevisionBody, type ResourceFact, type SubscriptionFact } from "./resolve";
 import { ProductEntitlementService, type AuditRecord, type ProductActor, type ProductEntitlementStore, type SnapshotRecord, type WorkspaceRef } from "./service";
 
@@ -189,6 +191,72 @@ function publishBody(revision: number, key: string, label: string): PublishProdu
 }
 
 describe("product entitlement", () => {
+  test("客户试用状态按当前快照核验，不把读租约过期当成交付失败，也不返回运营明细", async () => {
+    const store = new MemoryStore();
+    workspace(store);
+    store.items.set("workspace:team", { ...store.items.get("workspace:team")!, subscriptionStatus: "trialing" });
+    const revisionId = "product_plan_revision:trial:1";
+    const fixture = { key: "fixture_core", label: "合成合集" };
+    const empty = { key: "fixture_empty", label: "空合集" };
+    store.revisions.set(revisionId, {
+      id: revisionId, planKey: "fixture_trial", planName: "Pro 试用", revision: 1,
+      collections: [fixture, empty], actions: ["read"], aiActions: ["research"], features: [],
+    });
+    const candidates = [{ item: "content_item:synthetic", version: "content_version:synthetic", source: "content_source:synthetic" }];
+    let items = candidates;
+    let allowedActions = ["read", "research"];
+    let projection: Record<string, unknown> | null = null;
+    let failing = false;
+    const service = new ProductEntitlementService(store, () => new Date("2026-09-24T00:00:00.000Z"), {
+      projectionVerify: input => verifyContentProjection(input, {
+        async query(_sql: string, vars?: Record<string, unknown>) {
+          if (failing) throw new Error("projection down");
+          expect(vars?.ws).toBe("ws_team");
+          expect(input.collections).toEqual([fixture, empty]);
+          expect(input.expected).toEqual({ revisionNumber: projectionSnapshot.revision, digest: projectionSnapshot.digest });
+          return [{
+            items: vars?.key === fixture.key ? items : [],
+            sources: [{ id: "content_source:synthetic", status: "active" }],
+            licenses: [{ source: "content_source:synthetic", effective_from: "2000-01-01T00:00:00Z", allowed_actions: allowedActions }],
+            projection,
+          }];
+        },
+      } as unknown as ContentProjectionClient),
+    });
+    await expect(service.getForCustomer("lawyer", "team")).resolves.toMatchObject({ content: { projectionStatus: "none" } });
+    await service.assign(operator, assignment(revisionId));
+    const projectionSnapshot = (await store.currentSnapshot("workspace:team"))!;
+    const read = () => service.getForCustomer("lawyer", "team");
+    const expectStatus = async (projectionStatus: ContentDeliveryStatus) => {
+      const view = await read();
+      expect(view.baseSource.kind).toBe("trial");
+      expect(view.content).toMatchObject({ projectionStatus, projection: null });
+      expect(view.content.collections).toEqual([fixture, empty]);
+    };
+
+    await expectStatus("unconfirmed");
+    const matching = {
+      revision: "trial-fixture", revision_number: projectionSnapshot.revision, digest: projectionSnapshot.digest,
+      confirmed_until: new Date(Date.now() + 60_000).toISOString(), status: "active",
+    };
+    projection = matching;
+    await expectStatus("delivered");
+    projection = { ...matching, confirmed_until: "2000-01-01T00:00:00Z" };
+    await expectStatus("delivered");
+    projection = { ...matching, digest: "sha256:different" };
+    await expectStatus("unconfirmed");
+    projection = { ...matching, status: "closed" };
+    await expectStatus("unconfirmed");
+    projection = matching;
+    allowedActions = ["export"];
+    await expectStatus("no_available_content");
+    projection = null;
+    items = [];
+    await expectStatus("no_available_content");
+    failing = true;
+    await expectStatus("unconfirmed");
+  });
+
   test("分配夹具套餐、幂等重试、并发解析和旧资源订阅互不改写", async () => {
     const store = new MemoryStore();
     workspace(store);
@@ -477,13 +545,13 @@ describe("product entitlement", () => {
     now = new Date("2026-10-15T00:00:00.000Z");
     const started = await service.getForCustomer("lawyer", "team");
     expect(started.content.collections.map((item) => item.key)).toEqual(["fixture_core", "fixture_later"]);
-    expect(started.content.projectionStatus).toBe("pending_delivery");
+    expect(started.content.projectionStatus).toBe("unconfirmed");
     expect(started.revision).toBeGreaterThan(hidden.revision);
     expect(store.snapshots.find((item) => item.revision === hidden.revision)?.collections.map((item) => item.key)).toEqual(["fixture_core"]);
     store.grantRows[0]!.effectiveUntil = "2026-10-02T00:00:00.000Z";
     const ended = await service.getForCustomer("lawyer", "team");
     expect(ended.content.collections.map((item) => item.key)).toEqual(["fixture_core"]);
-    expect(ended.content.projectionStatus).toBe("pending_delivery");
+    expect(ended.content.projectionStatus).toBe("unconfirmed");
     expect(ended.ai.consumableAllowance).toBeNull();
     expect(store.snapshots.find((item) => item.revision === started.revision)?.collections.map((item) => item.key)).toEqual(["fixture_core", "fixture_later"]);
   });
@@ -777,6 +845,37 @@ describe("refreshSubscriptionDriven（LCA08 订阅级联）", () => {
     const repeat = await service.refreshSubscriptionDriven("workspace:team", { correlationId: "lifecycle-2" });
     expect(repeat.changed).toBe(false);
     expect(repeat.planCycle).toEqual(first.planCycle);
+    expect(store.snapshots).toHaveLength(1);
+  });
+
+  test("客户视图只补充已有权益的英文显示名，沿用现有快照", async () => {
+    let requested: [string | null, string[]] | undefined;
+    let displayNamesUnavailable = false;
+    const store = Object.assign(lifecycleStore(), {
+      async displayNames(planKey: string | null, keys: string[]) {
+        if (displayNamesUnavailable) throw new Error("Fixture display names are unavailable");
+        requested = [planKey, keys];
+        return {
+          planNameEn: "Trial plan fixture",
+          collectionNamesEn: new Map([["fixture_core", "Open synthetic collection"], ["other_case", "Unrelated collection"]]),
+        };
+      },
+    });
+    const service = new ProductEntitlementService(store, () => new Date("2026-09-24T00:00:00.000Z"));
+    const published = await service.publishRevision(operator, publishWithAllowance(1, "fixture_core", "夹具核心", 200));
+    await service.assign(operator, assignment(published.productPlanRevisionId));
+    const before = await store.currentSnapshot("workspace:team");
+
+    const view = await service.getForCustomer("lawyer", "team");
+    expect(requested?.[1]).toEqual(["fixture_core"]);
+    expect(view.baseSource.planNameEn).toBe("Trial plan fixture");
+    expect(view.content.collections).toEqual([{ key: "fixture_core", label: "夹具核心", labelEn: "Open synthetic collection" }]);
+    displayNamesUnavailable = true;
+    const fallback = await service.getForCustomer("lawyer", "team");
+    expect(fallback.baseSource.planNameEn).toBeUndefined();
+    expect(fallback.content.collections).toEqual([{ key: "fixture_core", label: "夹具核心" }]);
+    expect(fallback.content.projectionStatus).toBe(view.content.projectionStatus);
+    expect(await store.currentSnapshot("workspace:team")).toEqual(before);
     expect(store.snapshots).toHaveLength(1);
   });
 

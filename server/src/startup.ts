@@ -1,6 +1,7 @@
 import { createApp } from "./app";
 import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
+import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
@@ -40,11 +41,14 @@ import {
   startNativeQuotaRuntime,
   type NativeQuotaRuntimeHandle,
 } from "./quota/runtime";
+import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
+import { startInvitationConvergence } from "./invitations/invitation-convergence";
 
 type AppLike = {
   fetch: ReturnType<typeof createApp>["fetch"];
   /** Bun WS handler 由 createApp 挂载，供 Bun.serve 升级应用的 WebSocket 路由。 */
   websocket?: ReturnType<typeof createApp>["websocket"];
+  startTrialJobWorker?: ReturnType<typeof createApp>["startTrialJobWorker"];
 };
 
 type ServerHandle = {
@@ -92,6 +96,8 @@ export type StartServerDeps = {
   /** 办公室触发恢复与每日债权提醒；test 环境默认不启动。 */
   startEmployeeReconciler?: () => EmployeeReconcilerHandle;
   startTestSubjectReaper?: () => { stop(): void };
+  startProvisioningConvergence?: () => { stop(): void };
+  startInvitationConvergence?: () => { stop(): void };
   closeRootConnection?: () => Promise<void>;
   closeHealthProbe?: () => Promise<void>;
   closeContentPublisherSession?: () => Promise<void>;
@@ -218,6 +224,10 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           clearInterval(cleanupTimer);
         } };
       });
+  const startConvergence = deps.startProvisioningConvergence
+    ?? (envName === "test" ? () => ({ stop() {} }) : startProvisioningConvergence);
+  const startInviteConvergence = deps.startInvitationConvergence
+    ?? (envName === "test" ? () => ({ stop() {} }) : startInvitationConvergence);
   const closeRoot = deps.closeRootConnection ?? closeRootConnection;
   const initProbe = deps.initHealthProbe
     ?? (envName === "test" ? async () => undefined : initHealthProbe);
@@ -298,7 +308,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
   const licenseReminders = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleLicenseReminders() : undefined;
+  const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
+  const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
+  const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
   // 旧内容逐行比对同理：启动前只检查迁移标记，完整比对由正式进程监听后后台跑。
@@ -311,10 +325,14 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       console.info("[server] shutting down", { signal });
       // 先停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       await drainServer(server, shutdownDrainMs);
+      trialJobWorker?.stop();
+      provisioningConvergence?.stop();
+      invitationConvergence?.stop();
       reconcileLoop?.stop();
       funnelLoop?.stop();
       paddleReconciliation?.stop();
       paddleBillingCountry?.stop();
+      chargebackAlerts?.stop();
       await licenseReminders?.stop();
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();

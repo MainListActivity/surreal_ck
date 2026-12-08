@@ -1,5 +1,6 @@
 import { StringRecordId } from "surrealdb";
 import { CONTENT_SEARCH_COUNT_QUERY, CONTENT_SEARCH_QUERY, type ContentReaderFailure, type ContentSearchExchangeSuccess } from "@surreal-ck/shared";
+import { apiUrl } from "./api";
 
 export type LegalSearchFilters = {
   keyword: string;
@@ -35,6 +36,18 @@ type Queryable = {
 
 const PAGE_SIZE = 20;
 export { CONTENT_SEARCH_QUERY, CONTENT_SEARCH_COUNT_QUERY } from "@surreal-ck/shared";
+
+export function postContentSearch(
+  path: "/api/legal/search" | "/api/session/content-search",
+  token: string,
+  body: string,
+  options: { baseUrl?: string; fetch?: typeof fetch } = {},
+): Promise<Response> {
+  return (options.fetch ?? fetch)(apiUrl(path, options.baseUrl), {
+    method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body, cache: "no-store",
+  });
+}
 
 function rows(value: unknown[]): Record<string, unknown>[] {
   return Array.isArray(value[0]) ? value[0] as Record<string, unknown>[] : [];

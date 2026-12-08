@@ -1,4 +1,5 @@
 import { DateTime } from "surrealdb";
+import { settleHostedWorkspaceWriteRecovery } from "../billing/hosted-write-recovery";
 import {
   getRootDatabaseSession,
   getStableRootConnection,
@@ -13,7 +14,7 @@ import { SurrealEntitlementRefreshService } from "./entitlement-refresh";
 import { SurrealQuotaLifecycleStore } from "./lifecycle-store";
 import { SurrealLifecycleBoundarySweepHandler } from "./lifecycle-sweep";
 import { QuotaReconciler } from "./reconciler";
-import { QuotaLifecycleCoordinator } from "./subscription-lifecycle";
+import { QuotaLifecycleCoordinator, QuotaLifecycleError } from "./subscription-lifecycle";
 import { SubscriptionEntitlementCascade } from "./subscription-cascade";
 import {
   ControlPlaneSweep,
@@ -191,6 +192,13 @@ export function startNativeQuotaRuntime(
     `${workerId}:lifecycle`,
     { wake: wakeMaterialization },
     {
+      async recoverWorkspaceWrites(workspace) {
+        try {
+          await settleHostedWorkspaceWriteRecovery(db, workspace, materializationWorker);
+        } catch {
+          throw new QuotaLifecycleError("hosted_write_recovery_pending", "Hosted workspace quota recovery is still pending", true);
+        }
+      },
       operatorMaintenance: new SurrealQuotaOperatorMaintenance(
         db,
         authorityReader,

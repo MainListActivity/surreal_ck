@@ -239,6 +239,7 @@ function makeMemoryStorage() {
 }
 
 function makeService(options?: {
+  isWorkspaceReadOnly?: (database: string) => Promise<boolean>;
   pepper?: string | null;
   attachmentConfigured?: boolean;
   now?: () => number;
@@ -259,6 +260,7 @@ function makeService(options?: {
   const db = createMemoryDb(store);
   const memoryStorage = makeMemoryStorage();
   const service = new ClaimsPortalService({
+    isWorkspaceReadOnly: options?.isWorkspaceReadOnly,
     getSession: async () => db,
     resolveWorkspace: async (slug) => (slug === "case-a" ? { dbName: "ws_case_a" } : null),
     getPepper: () => (options && "pepper" in options ? options.pepper ?? null : PEPPER),
@@ -280,6 +282,19 @@ function makeService(options?: {
 }
 
 describe("ClaimsPortalService", () => {
+  test("只读工作区保留登录防刷，登录成功不创建草稿或更新令牌", async () => {
+    const { service, store } = makeService({ isWorkspaceReadOnly: async () => true });
+    const workspaceDb = "ws_case_a";
+    const slug = "case-a";
+    const minted = await service.mintToken({ workspaceDb, slug, rosterId: "creditor_roster:r1", createdBy: "user-1" });
+    const input = { workspaceDb, slug, tokenPlaintext: minted.tokenPlaintext, name: "张三" };
+    await expect(service.openSession({ ...input, identityCode: "wrong" })).rejects.toMatchObject({ status: 401 });
+    expect(store.tokens[0]?.failure_count).toBe(1);
+    const before = structuredClone(store.tokens);
+    expect(await service.openSession({ ...input, identityCode: "ID-001" })).toMatchObject({ rosterId: "creditor_roster:r1" });
+    expect(store.tokens).toEqual(before);
+    expect(store.submissions).toEqual([]);
+  });
   test("签发和作废遇到结构化事务冲突返回可重试的中文 409", async () => {
     const { service, db, store } = makeService();
     const query = db.query;

@@ -1,6 +1,7 @@
 import { env } from "../../src/env";
 import { getRootDatabaseSession } from "../../src/db/root-connection";
 import { createCallerSession } from "../../src/ai/caller-session";
+import { assertWorkspaceWritable } from "../../src/workspaces/workspace-write-access";
 import { createEmployeeLifecycle, type EmployeeLifecycle } from "./employee-lifecycle";
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
 import {
@@ -57,6 +58,7 @@ let sharedTriggerRuntime: EmployeeTriggerRuntime | null = null;
 /** 进程内单例持久化触发 runtime（VER3/VER4）：会话走 employee runtime，durable run 走 Mastra driver。 */
 export function getEmployeeTriggerRuntime(): EmployeeTriggerRuntime {
   sharedTriggerRuntime ??= createEmployeeTriggerRuntime({
+    assertWorkspaceWritable,
     sessions: getEmployeeRuntime(),
     driver: createMastraEmployeeDriver,
     shutdownDeadlineMs: env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS,

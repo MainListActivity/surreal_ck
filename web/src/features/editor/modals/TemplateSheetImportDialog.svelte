@@ -24,6 +24,7 @@
   import { createImportBatchService, importFingerprint, type ImportBatchSnapshot, type ImportBatchStatus } from "../../../lib/import-batch";
   import { createImportBatchUndoService, type ImportUndoPreview } from "../../../lib/import-batch-undo";
   import { getSurreal } from "../../../lib/surreal";
+  import { isWorkspaceWriteLocked } from "../../../lib/workspace-store.svelte";
 
   const copy = $derived($editorCatalog.messages);
 
@@ -43,6 +44,7 @@
   let selectedBatch = $state<ImportBatchSnapshot | null>(null);
   let undoPreview = $state<ImportUndoPreview | null>(null);
   let undoing = $state(false);
+  const undoDisabled = $derived(undoing || isWorkspaceWriteLocked());
 
   onMount(() => {
     void loadRecentBatches();
@@ -216,7 +218,7 @@
   }
 
   async function confirmBatchUndo(batchId = csvBatchId ?? selectedBatch?.id ?? null): Promise<void> {
-    if (!batchId || undoPreview?.status !== "ready") return;
+    if (undoDisabled || !batchId || undoPreview?.status !== "ready") return;
     undoing = true;
     try {
       const result = await undoService.undo(batchId, undoPreview.token);
@@ -280,11 +282,11 @@
               {/if}
             </section>
           {/if}
-          {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoing} onclick={() => void confirmBatchUndo()}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
+          {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoDisabled} onclick={() => void confirmBatchUndo()}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
         {:else if view.importedCount > 0 || view.rejected.length > 0}
           {#if csvBatchId}<p class="batch-result">{copy.batch} {csvBatchId} · {csvBatchStatus === "partial_failure" ? copy.partialFailure : csvBatchStatus === "undone" ? copy.undone : copy.resultSaved} {#if csvBatchStatus !== "undone"}<button type="button" onclick={() => void previewBatchUndo(csvBatchId)}>{copy.previewUndo}</button>{/if}</p>{/if}
-          {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoing} onclick={() => void confirmBatchUndo(csvBatchId)}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
+          {#if undoPreview}<section class="undo-preview"><h3>{copy.previewUndo}</h3>{#if undoPreview.status === "ready"}<p>{copy.undoCountPrefix} {undoPreview.deletableCount} {copy.undoCountSuffix}</p><button class="danger" type="button" disabled={undoDisabled} onclick={() => void confirmBatchUndo(csvBatchId)}>{undoing ? copy.undoing : copy.confirmUndo}</button>{:else if undoPreview.status === "already_undone"}<p>{copy.batchUndone}</p>{:else}<ul>{#each undoPreview.blockers as blocker}<li>{$editorCatalog.language === "zh" ? blocker.message : copy.undoPreviewFailed}</li>{/each}</ul>{/if}</section>{/if}
           {#if fileError}<p class="error" role="alert">{fileError}</p>{/if}
           <div class="summary" aria-live="polite">
             <div><strong>{view.importedCount}</strong><span>{copy.successfulRecords}</span></div>

@@ -8,8 +8,8 @@ export type BillingSessionFactory = (database: string) => Promise<BillingSession
 
 export async function authorizeWorkspaceBilling(getDb: BillingSessionFactory, slug: string, subject: string) {
   const system = await getDb("_system");
-  const [workspace] = await system.query<[{ id: RecordId; db_name: string } | undefined]>(`
-    SELECT workspace AS id, db_name FROM ONLY user_workspace_index
+  const [workspace] = await system.query<[{ id: RecordId; db_name: string; owner_subject: string } | undefined]>(`
+    SELECT workspace AS id, db_name, workspace.owner_subject AS owner_subject FROM ONLY user_workspace_index
     WHERE subject = $subject AND role = "admin" AND disabled_at = NONE
       AND workspace IN (SELECT VALUE id FROM workspace WHERE slug = $slug AND status = "active")
       AND db_name = workspace.db_name LIMIT 1;
@@ -24,13 +24,14 @@ export async function authorizeWorkspaceBilling(getDb: BillingSessionFactory, sl
     WHERE subject = $subject AND kind = "human" AND is_admin = true AND disabled_at = NONE LIMIT 1;
   `, { subject }).collect();
   if (!admins.length) throw denied();
-  return { system, workspace: workspace.id };
+  return { system, workspace: workspace.id, isOwner: workspace.owner_subject === subject };
 }
 
 type BillingSubscription = {
   subscription_id: string;
   customer_id?: string;
   claimed_customer_id: string;
+  billing_account: RecordId;
   status: string;
   hosted_price_code?: string;
   seat_quantity?: number;
@@ -47,7 +48,8 @@ export async function findWorkspaceSubscription(
 ) {
   if (!environment) return undefined;
   const [subscription] = await db.query<[BillingSubscription | undefined]>(`
-    SELECT subscription_id, customer_id, quota_claim.customer_id AS claimed_customer_id, status,
+    SELECT subscription_id, customer_id, quota_claim.customer_id AS claimed_customer_id,
+      quota_claim.billing_account AS billing_account, status,
       hosted_price_code, seat_quantity, current_period_start, current_period_end, latest_event_id,
       occurred_at, (status != "canceled") AS ongoing
     FROM ONLY billing_subscription
@@ -225,13 +227,21 @@ export async function workspacePortalCustomer(
   workspace: RecordId,
   environment: PaddleEnvironment,
   subscription: BillingSubscription,
+  subject: string,
+  isOwner: boolean,
 ): Promise<string | null> {
-  const { customer_id: customerId, claimed_customer_id: claimedCustomer } = subscription;
-  if (!customerId || customerId !== claimedCustomer) return null;
+  const { customer_id: customerId, claimed_customer_id: claimedCustomer, billing_account: billingAccount } = subscription;
+  if (!customerId || !/^ctm_[a-z0-9]{26}$/u.test(customerId) || customerId !== claimedCustomer) return null;
 
   // Paddle 门户的权限覆盖整个客户账户。发现其他工作区或尚未绑定的账单时拒绝生成链接。
   const [eligible] = await db.query<[boolean]>(`
     RETURN {
+      IF !$isOwner {
+        LET $member = SELECT VALUE id FROM ONLY billing_account_member
+          WHERE billing_account = $billingAccount AND billing_account.status = "active"
+            AND subject = $subject AND role INSIDE ["owner", "admin"] AND status = "active" LIMIT 1;
+        IF $member = NONE { RETURN false; };
+      };
       LET $subscriptions = SELECT VALUE subscription_id FROM billing_subscription
         WHERE environment = $environment AND customer_id = $customerId
           AND quota_claim.workspace = $workspace AND quota_claim.customer_id = $customerId;
@@ -247,6 +257,6 @@ export async function workspacePortalCustomer(
         LIMIT 1;
       RETURN $otherTransactions = [];
     };
-  `, { environment, workspace, customerId }).collect();
+  `, { environment, workspace, customerId, billingAccount, subject, isOwner }).collect();
   return eligible ? customerId : null;
 }

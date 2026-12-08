@@ -33,6 +33,7 @@ export type ResearchSaveDeps = {
   session: Surreal;
   /** 服务端持 key 的 embedding 生成器；未配置而 workspace 有 profile 时保存失败。 */
   embeddingProvider?: EmbeddingProvider;
+  checkWritable?: () => Promise<void>;
 };
 
 const SESSION_NOT_OPEN = "research-session-not-open";
@@ -216,6 +217,7 @@ export async function* runResearchSave(
   statements.push("COMMIT TRANSACTION;");
 
   try {
+    await deps.checkWritable?.();
     await deps.session.query(statements.join("\n"), binds);
   } catch (error) {
     const message = errorMessage(error);

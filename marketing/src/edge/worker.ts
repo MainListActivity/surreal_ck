@@ -10,7 +10,9 @@
  * 注意：Workers 运行时只接受处理函数作为入口模块的导出，本文件只能有默认导出；
  * 规则放在 ./routing.ts。
  */
+import { applySecurityHeaders } from "@surreal-ck/shared/security-headers";
 import { ENGLISH_HOME_READY, languageDecision, redirectFor, regionDecision, type CfRequest } from "./routing";
+import { MARKETING_CSP_REPORT_ONLY } from "./security-policy";
 
 interface ElementLike {
   setAttribute(name: string, value: string): void;
@@ -28,22 +30,31 @@ interface Env {
   readonly ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
+const CSP_REPORT_ENDPOINT = "https://l.maplayer.top/api/public/csp-report";
+
+// 先 Report-Only：覆盖 Cloudflare Web Analytics、Turnstile、Paddle.js/Retain 与登录 iframe 的已知资源面，不阻断执行。
+function withSecurityHeaders(response: Response): Response {
+  const headers = new Headers(response.headers);
+  applySecurityHeaders(headers, { cspReportOnly: MARKETING_CSP_REPORT_ONLY, reportEndpoint: CSP_REPORT_ENDPOINT });
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
 const worker = {
   async fetch(request: CfRequest, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const redirect = redirectFor(url.pathname, url.search, ENGLISH_HOME_READY);
-    if (redirect) return Response.redirect(new URL(redirect.location, url.origin).href, redirect.status);
+    if (redirect) return withSecurityHeaders(Response.redirect(new URL(redirect.location, url.origin).href, redirect.status));
     const language = languageDecision(url.pathname, url.search, request.headers.get("accept-language"), request.headers.get("cookie"), ENGLISH_HOME_READY);
     if (language.redirect) {
       const response = Response.redirect(new URL(language.redirect.location, url.origin).href, language.redirect.status);
       const headers = new Headers(response.headers);
       headers.set("vary", "accept-language, cookie");
       headers.set("cache-control", "private, no-cache");
-      return new Response(null, { status: response.status, headers });
+      return withSecurityHeaders(new Response(null, { status: response.status, headers }));
     }
 
     const response = await env.ASSETS.fetch(request);
-    if (!(response.headers.get("content-type") ?? "").includes("text/html")) return response;
+    if (!(response.headers.get("content-type") ?? "").includes("text/html")) return withSecurityHeaders(response);
 
     const { region, setCookie } = regionDecision(request, url.searchParams);
     const transformed = new HTMLRewriter()
@@ -55,7 +66,7 @@ const worker = {
     headers.set("cache-control", "private, no-cache");
     if (language.setCookie) headers.append("set-cookie", language.setCookie);
     if (setCookie) headers.append("set-cookie", setCookie);
-    return new Response(transformed.body, { status: transformed.status, statusText: transformed.statusText, headers });
+    return withSecurityHeaders(new Response(transformed.body, { status: transformed.status, statusText: transformed.statusText, headers }));
   },
 };
 

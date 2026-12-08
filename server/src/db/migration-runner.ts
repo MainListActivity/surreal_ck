@@ -8,10 +8,13 @@ import {
   type WorkspaceQuotaMigrationState,
 } from "@surreal-ck/shared/workspace-migration-manifest";
 import { NATIVE_QUOTA_EXPECTED_CONTRACT } from "@surreal-ck/shared/native-quota";
+import { NotFoundError } from "surrealdb";
 import { env } from "../env";
+import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { dateTimeTimestamp } from "./surreal-values";
-import { getRootConnection } from "./root-connection";
-import { materializeWorkspaceMigrationSql } from "./workspace-migration-execution";
+import { createRootSessionSource } from "./root-connection";
+import { materializeWorkspaceMigrationSql, WORKSPACE_WRITE_STATE_MIGRATION_VERSION } from "./workspace-migration-execution";
+import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 
 export type MigrationClient = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -49,6 +52,9 @@ const RESOURCE_LIBRARY_IDENTITY_PROBE = "INFO FOR TABLE research_session;";
 type WorkspaceMigrationRow = {
   id?: unknown;
   db_name?: unknown;
+  status?: unknown;
+  hosted_purge_started_at?: unknown;
+  test_origin?: unknown;
   quota_migration_state?: unknown;
   legacy_cleanup_after?: unknown;
 };
@@ -84,9 +90,41 @@ function readQuotaMigrationState(value: unknown): WorkspaceQuotaMigrationState {
 async function readCurrentVersion(db: MigrationClient): Promise<number> {
   try {
     return readVersionResult(await db.query("SELECT version FROM schema_version:current;"));
-  } catch {
-    return 0;
+  } catch (cause) {
+    if ((cause instanceof NotFoundError && cause.tableName === "schema_version")
+      || (cause instanceof Error && cause.message === "The table 'schema_version' does not exist")) {
+      return 0;
+    }
+    throw cause;
   }
+}
+
+async function readWorkspaceRemoval(db: MigrationClient, workspace: unknown, dbName: string) {
+  const result = await db.query("SELECT id FROM $workspace;", { workspace });
+  const rows = Array.isArray(result) ? result[0] : undefined;
+  if (!Array.isArray(rows)) throw new Error("cannot re-read workspace row");
+  if (rows.length === 0) return "workspace row no longer exists";
+
+  const catalog = await db.query("INFO FOR NS;");
+  const info = Array.isArray(catalog) ? catalog[0] : undefined;
+  const databases = typeof info === "object" && info !== null ? Reflect.get(info, "databases") : undefined;
+  if (!databases || typeof databases !== "object" || Array.isArray(databases)) {
+    throw new Error("SurrealDB database catalog is unavailable");
+  }
+  return Object.hasOwn(databases, dbName) ? undefined : "workspace database no longer exists";
+}
+
+async function replayResourceLibraryMigration(
+  db: MigrationClient,
+  script: WorkspaceTemplateScript,
+  workspaceVersion: number,
+): Promise<void> {
+  const sql = await materializeWorkspaceMigrationSql(db, script);
+  const guarded = workspaceVersion >= WORKSPACE_WRITE_STATE_MIGRATION_VERSION
+    ? sql.replace(/^(\s*FOR (?:create|update|delete)(?:, (?:create|update|delete))* WHERE )(.+?)([,;])$/gm,
+        "$1fn::workspace_writes_allowed() AND ($2)$3")
+    : sql;
+  await db.query(`BEGIN TRANSACTION;\n${guarded}\nCOMMIT TRANSACTION;`);
 }
 
 async function repairResourceLibrarySchemaDrift(
@@ -110,7 +148,7 @@ async function repairResourceLibrarySchemaDrift(
     if (!resourceLibrary) {
       throw new Error("resource library repair migration is unavailable");
     }
-    await db.query(await materializeWorkspaceMigrationSql(db, resourceLibrary));
+    await replayResourceLibraryMigration(db, resourceLibrary, currentVersion);
     return true;
   }
 }
@@ -140,14 +178,29 @@ async function repairResourceLibraryIdentity(
   if (!identityRepair) {
     throw new Error("resource library identity repair migration is unavailable");
   }
-  await db.query(await materializeWorkspaceMigrationSql(db, identityRepair));
+  await replayResourceLibraryMigration(db, identityRepair, effectiveVersion);
   return true;
 }
 
 export async function migrateAllWorkspaces(
-  db: MigrationClient = getRootConnection(),
+  client?: MigrationClient,
   options: MigrateAllWorkspacesOptions = {},
 ): Promise<MigrateAllWorkspacesResult> {
+  if (!client) {
+    // 通过受保护的 root session 切换库，避免 USE 隐式重建已删除的工作区库。
+    const session = await createRootSessionSource().newSession();
+    try {
+      return await migrateAllWorkspaces(session, options);
+    } finally {
+      await session.closeSession().catch(() => undefined);
+    }
+  }
+
+  // 按查询重试冲突；模板脚本可从未提交版本检查点重放，不回放已完成的版本。
+  const db: MigrationClient = {
+    use: (scope) => retryAtomicConflict(() => client.use(scope)),
+    query: (sql, params) => retryAtomicConflict(() => client.query(sql, params)),
+  };
   const namespace = options.namespace ?? env.SURREAL_NS;
   const loadScripts = options.loadScripts
     ?? (() => loadTemplateScripts({ oidcJwksUrl: env.OIDC_JWKS_URL }));
@@ -159,7 +212,7 @@ export async function migrateAllWorkspaces(
   await db.use({ namespace, database: SYSTEM_DATABASE });
   const workspaceRows = readWorkspaceRows(
     await db.query(
-      "SELECT id, db_name, quota_migration_state, legacy_cleanup_after FROM workspace;",
+      "SELECT id, db_name, status, hosted_purge_started_at, test_origin, quota_migration_state, legacy_cleanup_after FROM workspace;",
     ),
   );
 
@@ -173,6 +226,13 @@ export async function migrateAllWorkspaces(
   for (const row of workspaceRows) {
     const dbName = typeof row.db_name === "string" ? row.db_name : null;
     if (!dbName) continue;
+
+    // 开通 saga 会自行将模板迁移到最新可用版本后再激活；清理流程先标记再删库。
+    if (row.status === "provisioning" || row.status === "provisioning_error"
+      || row.hosted_purge_started_at != null || row.test_origin === "test-teardown") {
+      console.info("[migration]", `${dbName}: skipped workspace provisioning or purge`);
+      continue;
+    }
 
     try {
       await db.use({ namespace, database: dbName });
@@ -196,6 +256,13 @@ export async function migrateAllWorkspaces(
 
       for (const script of selection.eligible) {
         await db.query(await materializeWorkspaceMigrationSql(db, script));
+        if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
+          await db.use({ namespace, database: SYSTEM_DATABASE });
+          await db.query(`BEGIN TRANSACTION;
+            ${workspaceWriteStateProjectionSql("(SELECT VALUE id FROM ONLY workspace WHERE db_name = $database LIMIT 1)")}
+            COMMIT TRANSACTION;`, { database: dbName });
+          await db.use({ namespace, database: dbName });
+        }
         await db.query(
           "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
           { version: script.version },
@@ -265,6 +332,11 @@ export async function migrateAllWorkspaces(
       const message = cause instanceof Error ? cause.message : String(cause);
       try {
         await db.use({ namespace, database: SYSTEM_DATABASE });
+        const removal = await readWorkspaceRemoval(db, row.id, dbName).catch(() => undefined);
+        if (removal) {
+          console.info("[migration]", `${dbName}: skipped migration (${removal})`);
+          continue;
+        }
         await db.query(
           `
             UPDATE $workspace SET

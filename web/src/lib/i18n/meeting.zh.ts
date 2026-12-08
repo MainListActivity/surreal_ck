@@ -136,6 +136,7 @@ export const meetingZh = {
   guestMeetingScreen: {
     tooManyAttempts: "尝试过于频繁，请稍后再试",
     invalidAccess: "访客链接或访问码无效",
+    serviceUnavailable: "访客会议服务暂时不可用，请稍后再试或联系会议主持人",
     guestMeeting: "访客会议",
     pageTitle: "吉吉 · 访客入会",
     displayName: "展示名称",
@@ -709,8 +710,8 @@ export const meetingZh = {
     attendanceWithRights: "出席有表决权总人数",
     unsecuredTotal: "无财产担保债权总额",
     weightBasisLabel: "债权额计票口径：",
-    weightedAttendancePrefix: "默认以已核验且获准参会或已投票的名册主体统计出席人数。人数与债权总额均只计入「",
-    weightedAttendanceSuffix: "」大于 0 的主体。",
+    attendanceRule: "默认按议题统计出席：在该议题表决截止前有入会记录，或在该议题实际投票。仅持有效参会凭证不算出席。",
+    rosterWeightBasis: (field: string) => `人数与债权总额均只计入「${field}」大于 0 的主体。`,
     unweightedAttendance: "未取得案件核定无财产担保债权额，亦未配置权重列，系统不再按人头 1 计为债权额；请先完成债权核定或手动核定债权总额。",
     absentAbstainRule: "缺席与弃权口径：缺席有表决权债权人不计入「出席人数」分母，但其核定无财产担保债权额计入「无财产担保债权总额」分母；出席但弃权或未投票的债权人同时计入人数与金额分母，均不计入赞成。",
     abstainSummary: (count: number, weight: string) => `弃权 ${count} 人（无财产担保债权额 ${weight} 元）`,

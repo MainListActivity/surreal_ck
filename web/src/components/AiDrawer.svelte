@@ -2,7 +2,7 @@
 
 <script lang="ts">
   import { dashboardCatalog, dashboardDraftCopy } from "../lib/i18n/dashboard";
-  import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage } from "../lib/i18n/ai";
+  import { aiCatalog, aiNoticeText, aiProgressMessage, aiReplyText, aiRuntimeMessage, aiTemplateTask } from "../lib/i18n/ai";
   import { locale, localeTag } from "../lib/i18n/locale";
   import { onDestroy } from "svelte";
   import { marked } from "marked";
@@ -25,7 +25,7 @@
   import { referenceCache } from "../lib/reference-cache.svelte";
   import { workbookTemplatesStore } from "../lib/workbook-templates.svelte";
   import { templateSheetKeyForInstance } from "../lib/workbook-templates";
-  import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
+  import { getCurrentWorkspace, isWorkspaceWriteLocked } from "../lib/workspace-store.svelte";
   import { editorUi } from "../features/editor/lib/editor-ui.svelte";
   import {
     createAiDrawerSession,
@@ -59,9 +59,9 @@
     formatAllowanceTime,
     loadAiAllowanceSnapshot,
   } from "../lib/ai-allowance";
-  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, ProductEntitlementView } from "@surreal-ck/shared";
+  import type { AiAllowanceSnapshot, AiChatMessage, ResourceCitationDTO, CustomerProductEntitlementView } from "@surreal-ck/shared";
   import type {
-    ChatStreamEvent,
+    ChatStreamFrame,
     DashboardDraftIntent,
     RecordWriteProposal,
     ResumeDecision,
@@ -69,6 +69,7 @@
   } from "@surreal-ck/shared";
 
   const copy = $derived($aiCatalog.messages);
+  const readOnly = $derived(isWorkspaceWriteLocked());
 
   type Props = {
     open?: boolean;
@@ -97,6 +98,7 @@
       activeRun: null,
       workspaceSlug: null,
       retryableMessageId: null,
+      streamStatus: null,
     };
   }
 
@@ -254,15 +256,15 @@
         });
         return expectJson<ChatRunStart>(res, copy.chatFailed);
       },
-      async recoverChat(runId: string) {
-        const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } });
+      async recoverChat(runId: string, signal?: AbortSignal) {
+        const res = await api.api.chat.runs[":runId"].recover.$post({ param: { runId } }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.recoverFailed);
       },
-      async resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string) {
+      async resumeChat(runId: string, decision: ResumeDecision, suspendKey?: string, signal?: AbortSignal) {
         const res = await api.api.chat.runs[":runId"].resume.$post({
           param: { runId },
           json: { runId, decision, ...(suspendKey ? { suspendKey } : {}) },
-        });
+        }, { init: { signal } });
         return expectJson<ChatRunStart>(res, copy.resumeFailed);
       },
       /**
@@ -286,11 +288,16 @@
     connectStream(input) {
       return connectWs({
         url: resolveStreamUrl(input.url),
-        params: { streamToken: input.streamToken },
+        params: {
+          streamToken: input.streamToken,
+          ...(input.afterSegment && input.afterSequence > 0
+            ? { after: String(input.afterSequence), afterSegment: input.afterSegment }
+            : {}),
+        },
         // 断链由恢复端点重新鉴权并换新 stream token，不重用旧许可回放。
         maxReconnects: 0,
         onMessage(message) {
-          input.onEvent(message as ChatStreamEvent);
+          input.onEvent(message as ChatStreamFrame);
         },
         onClose: input.onClose,
         onIdleTimeout: input.onIdleTimeout,
@@ -322,7 +329,7 @@
     try {
       const response = await api.api.workspaces[":slug"]["product-entitlement"].$get({ param: { slug } });
       if (!response.ok) throw new Error(copy.quotaSourceFailed);
-      const product = await response.json() as ProductEntitlementView;
+      const product = await response.json() as CustomerProductEntitlementView;
       if (product.workspaceSlug !== slug) throw new Error(copy.quotaWorkspaceMismatch);
       const next = await loadAiAllowanceSnapshot(conn, { ...product.baseSource,
         effectiveFrom: product.effectiveFrom, effectiveUntil: product.effectiveUntil });
@@ -406,7 +413,8 @@
     templateSheetKeyForInstance(currentTemplate, activeSheet, editorStore.sheets),
   );
   const templateQuickTasks = $derived(
-    presentAiQuickTasks(currentTemplate, currentTemplateSheetKey, getCurrentWorkspace()?.role),
+    presentAiQuickTasks(currentTemplate, currentTemplateSheetKey, getCurrentWorkspace()?.role)
+      .map((action) => ({ ...action, task: aiTemplateTask(action.task, copy) })),
   );
 
   function openFeedback(): void {
@@ -434,7 +442,7 @@
       }
       return;
     }
-    if (!session.canSendMessage()) return;
+    if (readOnly || !session.canSendMessage()) return;
     const sending = session.sendMessage(next, contextSnapshot(), { composerMode });
     prompt = "";
     await sending;
@@ -570,7 +578,11 @@
     {#if drawerState.sendError}
       <div class="send-error-row">
         <p class="send-error header-error" role="alert">{aiRuntimeMessage(drawerState.sendError, copy, copy.sendProblem)}</p>
-        {#if drawerState.retryableMessageId}
+        {#if drawerState.streamStatus === "retryable"}
+          <button type="button" class="retry-message" disabled={drawerState.sending} onclick={() => void session.retryStream()}>
+            {copy.retryStream}
+          </button>
+        {:else if drawerState.retryableMessageId}
           <button
             type="button"
             class="retry-message"
@@ -581,7 +593,9 @@
       </div>
     {/if}
 
-    {#if drawerState.progressHint}
+    {#if drawerState.streamStatus === "reconnecting"}
+      <div class="progress-hint" aria-live="polite">{copy.reconnectingStream}</div>
+    {:else if drawerState.progressHint}
       <div class="progress-hint" aria-live="polite">{aiProgressMessage(drawerState.progressHint, copy)}</div>
     {/if}
 
@@ -695,14 +709,17 @@
                     finish={finishResearchFor(pending.messageId, pending.suspendKey)}
                   />
                 {:else if pending.proposal}
-                  <RowPatchCard
-                    proposal={pending.proposal}
-                    targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
-                    session={session}
-                    messageId={pending.messageId}
-                    suspendKey={pending.suspendKey}
-                    resume={(decision) => session.resumeWrite(pending.messageId, decision.kind, pending.suspendKey)}
-                  />
+                  {#key pending.writeCommitted}
+                    <RowPatchCard
+                      proposal={pending.proposal}
+                      targetLabel={buildProposalTargetLabel(pending.proposal, editorStore, referenceCache, copy)}
+                      session={session}
+                      messageId={pending.messageId}
+                      suspendKey={pending.suspendKey}
+                      initiallyCommitted={pending.writeCommitted}
+                      resume={(decision) => session.resumeWrite(pending.messageId, decision.kind, pending.suspendKey)}
+                    />
+                  {/key}
                 {:else if pending.dashboardDraft}
                   <DashboardDraftCard
                     intent={pending.dashboardDraft}
@@ -819,8 +836,8 @@
           class:active={feedbackMode}
           aria-pressed={feedbackMode}
           onclick={() => { if (feedbackMode) feedbackMode = false; else openFeedback(); }}
-        >{copy.feedback}</button>
-        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending}>
+        >{copy.feedbackToggle}</button>
+        <button type="submit" class="primary-btn" disabled={!prompt.trim() || drawerState.sending || feedbackSending || (readOnly && !feedbackMode)}>
           <Send size={14} color="#fff" />{drawerState.sending || feedbackSending ? copy.sending : feedbackMode ? copy.sendFeedback : copy.send}
         </button>
       </div>

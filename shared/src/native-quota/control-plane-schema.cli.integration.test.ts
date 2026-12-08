@@ -221,10 +221,30 @@ const compiledRule = `{
     "041 放宽能力白名单到 funnel.read：历史项仍通过、未知能力仍拒绝、重复迁移安全",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(66);
-      expect(await applyPendingMigrations(migrations)).toBe(66);
+      expect(migrations).toHaveLength(76);
+      expect(await applyPendingMigrations(migrations.filter(({ version }) => version <= 69))).toBe(69);
       expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
-        .toEqual([[66]]);
+        .toEqual([[69]]);
+      expect(await applyPendingMigrations(migrations.filter(({ version }) => version <= 70))).toBe(1);
+      expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
+        .toEqual([[70]]);
+      expect(await runSurrealCli("INFO FOR TABLE paddle_chargeback_alert;")).toContain("paddle_chargeback_alert_due");
+      expect(await applyPendingMigrations(migrations.filter(({ version }) => version <= 75))).toBe(5);
+      expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
+        .toEqual([[75]]);
+      expectSuccessful(await runSurrealCli(`
+        CREATE billing_account:legacy_trial CONTENT { account_key: "legacy-trial", name: "Legacy trial", kind: "personal", status: "active" };
+        CREATE pro_trial_eligibility:legacy_trial CONTENT {
+          billing_account: billing_account:legacy_trial, enabled: true, reason: "fixture", approved_by: "test"
+        };
+      `));
+      const legacyEligibility = "SELECT * FROM ONLY pro_trial_eligibility:legacy_trial;";
+      const before = JSON.parse(await runSurrealCli(legacyEligibility));
+      expect(await applyPendingMigrations(migrations)).toBe(1);
+      expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
+        .toEqual([[76]]);
+      expect(JSON.parse(await runSurrealCli(legacyEligibility))).toEqual(before);
+      expect(await runSurrealCli("INFO FOR TABLE pro_trial_eligibility;")).toContain("consumed_workspace");
 
       expectSuccessful(await runSurrealCli(`
         CREATE platform_operator:probe CONTENT {
@@ -274,7 +294,7 @@ describe("_system native quota schema against local SurrealDB", () => {
     "upgrades existing data, enforces authority invariants, denies database users, and reruns safely",
     async () => {
       const migrations = await readMigrations();
-      expect(migrations).toHaveLength(66);
+      expect(migrations).toHaveLength(76);
 
       // 001–003 历史夹具来自 3.x 创建的数据库。
       expectSuccessful(await runSurrealCli("ALTER DATABASE COMPATIBILITY 3;"));
