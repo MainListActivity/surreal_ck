@@ -147,7 +147,7 @@ describe("Markdown 卷宗与组件", () => {
     expect(reorg).toContain("{@render reorgConversionHistory(conversions)}");
     expect(reorg).toContain("await syncForfeitedDepositToEstateAsset(conn, row);\n      onupdated?.();");
     expect(assets).toContain("loadedRevision === revision");
-    expect(workbench).toContain('onclick={() => go("announce")}>前往受理公告与申报');
+    expect(workbench).toContain('onclick={() => go("announce")}>{caseCopy.openAnnouncement}');
     expect(workbench).toContain('closeout={convertedFromReorg}');
     expect(workbench).toContain("{#each auditItems as item (item.key)}");
   });

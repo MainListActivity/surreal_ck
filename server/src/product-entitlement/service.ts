@@ -57,6 +57,10 @@ export interface ProductEntitlementStore {
   workspaceBySlug(slug: string): Promise<WorkspaceRef | null>;
   workspaceById(id: string): Promise<WorkspaceRuntimeRef | null>;
   membership(subject: string, workspaceId: string): Promise<"admin" | "participant" | null>;
+  displayNames?(planKey: string | null, collectionKeys: string[]): Promise<{
+    planNameEn?: string;
+    collectionNamesEn: ReadonlyMap<string, string>;
+  }>;
   activeItem(workspaceId: string): Promise<SubscriptionFact | null>;
   bindProductRevision(itemId: string, productPlanRevisionId: string): Promise<boolean>;
   productRevision(id: string): Promise<ProductRevisionBody | null>;
@@ -634,7 +638,10 @@ export class ProductEntitlementService {
    * aiStatus 未接线或账本读不到时如实回落 unavailable，不把未知当零。
    */
   private async enrichCustomerView(workspace: WorkspaceRef, view: ProductEntitlementView, snapshot: SnapshotRecord | null): Promise<CustomerProductEntitlementView> {
-    const runtime = await this.store.workspaceById(workspace.id);
+    const [runtime, displayNames] = await Promise.all([
+      this.store.workspaceById(workspace.id),
+      this.store.displayNames?.(view.baseSource.planKey, view.content.collections.map(({ key }) => key)).catch(() => undefined),
+    ]);
     const actions = [...view.content.actions, ...view.ai.actions];
     const [ai, verification] = await Promise.all([
       runtime && this.ops?.aiStatus ? this.ops.aiStatus(runtime.dbName) : null,
@@ -649,9 +656,15 @@ export class ProductEntitlementService {
     ]);
     const projectionStatus = view.content.collections.length === 0 ? "none"
       : actions.length === 0 ? "no_available_content" : customerContentDelivery(verification);
+    const planNameEn = displayNames?.planNameEn;
+    const collections = displayNames ? view.content.collections.map((collection) => {
+      const labelEn = displayNames.collectionNamesEn.get(collection.key);
+      return labelEn ? { ...collection, labelEn } : collection;
+    }) : view.content.collections;
     return {
       ...view,
-      content: { ...view.content, projectionStatus, projection: null },
+      baseSource: planNameEn ? { ...view.baseSource, planNameEn } : view.baseSource,
+      content: { ...view.content, collections, projectionStatus, projection: null },
       ai: ai ? {
         ...view.ai,
         consumableAllowance: ai.consumableAllowance,

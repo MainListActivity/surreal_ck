@@ -1,0 +1,28 @@
+export const claimsTokensZh = {
+  loadFailed: "加载令牌失败（",
+  issueFailed: "生成失败（",
+  batchFailed: "批量生成失败（",
+  downloadStarted: "已发起下载。请妥善保管 CSV，系统不会保留明文链接。",
+  confirmRevoke: "作废后，旧链接和已经打开的会话都将失效。确定作废？",
+  revokeFailed: "作废失败（",
+  revoked: "链接已作废。",
+  copyFailed: "复制失败，请手动选择文本",
+  title: "债权人填报链接",
+  close: "关闭",
+  help: "为名册中的债权人生成专属链接。换发后旧链接即失效；批量生成的明文只在本次 CSV 下载中提供。",
+  copyNow: "请立即复制（只显示一次）",
+  copyLink: "复制完整链接",
+  opened: " · 已打开",
+  revoke: "作废",
+  reissue: "重新生成",
+  issue: "生成链接",
+  emptyRoster: "名册为空。请先通过「债权对账导入」导入债权人名册。",
+  batchCount: (selected: number, limit: number) => `批量生成并下载 CSV（已选 ${selected} / ${limit}）`,
+  apiFailure: (prefix: string, status: number) => `${prefix}${status}）`,
+  loadError: "加载令牌失败，请稍后重试",
+  issueError: "生成失败，请刷新链接列表核对结果",
+  batchError: "批量生成失败，请刷新链接列表核对结果",
+  revokeError: "作废失败，请刷新链接列表核对结果",
+};
+
+export type ClaimsTokensMessages = typeof claimsTokensZh;

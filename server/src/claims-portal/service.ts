@@ -2,6 +2,7 @@ import { DateTime, isRetryableConflict, RecordId, StringRecordId } from "surreal
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
 import {
   canAmendClaim,
+  caseCurrency,
   claimIdentityHint,
   claimObjectionReceiptNo,
   claimProgressStage,
@@ -102,7 +103,7 @@ const tokenStatusMessages = {
   revoked: "该专属申报链接已作废或已被新链接替换，请使用最新签发的专属链接",
 } as const;
 
-type CaseRow = { case_name?: string; acceptance_date?: string; filing_deadline?: string; supplement_fee_standard?: unknown };
+type CaseRow = { case_name?: string; acceptance_date?: string; filing_deadline?: string; supplement_fee_standard?: unknown; currency_code?: string };
 type FilingAnnouncement = Pick<CaseRow, "case_name" | "filing_deadline">;
 
 type RosterRow = {
@@ -612,6 +613,7 @@ export class ClaimsPortalService {
     return {
       ok: true, tokenStatus: "active",
       caseName: caseName ? redactClaimPortalLinks(caseName) : null,
+      ...(caseRow?.currency_code && { currencyCode: caseCurrency(caseRow.currency_code) }),
       acceptanceDate: caseRow?.acceptance_date ?? null,
       effectiveFilingDeadline,
       isPastFilingDeadline: isPastFilingDeadline(effectiveFilingDeadline, this.now()),
@@ -857,6 +859,7 @@ export class ClaimsPortalService {
           ? roundCents(decision.confirmed_principal + decision.confirmed_interest + decision.confirmed_penalty) : null,
         unconfirmedTotal: decision?.unconfirmed_amount ?? null,
         stageLabel: stage ? CLAIM_PROGRESS_LABELS[stage] : "已提交",
+        stage: stage ?? "submitted",
         isLateSupplement: row.is_late_supplement === true,
         supplementFeeStatus: row.is_late_supplement ? row.supplement_fee_status ?? "unpaid" : null,
       };
