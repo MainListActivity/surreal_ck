@@ -921,7 +921,7 @@ forkTest("079：门户互查白名单、双向异议、收款账户隔离与法�
   expect(schedule.entries[0]).toEqual({
     submissionId: "claim_submission:s0", receiptNo: "CLM-s0", creditorName: "测试债权人 0",
     identityHint: "尾号 1001", claimNatures: ["ordinary"], declaredTotal: 164, confirmedTotal: 107,
-    unconfirmedTotal: 57, stageLabel: "已出结论", isLateSupplement: true, supplementFeeStatus: "unpaid",
+    unconfirmedTotal: 57, stage: "decision_published", stageLabel: "已出结论", isLateSupplement: true, supplementFeeStatus: "unpaid",
     isOwnSubmission: true, collateralSummary: null,
   });
   expect(schedule.employeeClaims).toEqual({

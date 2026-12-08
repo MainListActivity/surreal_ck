@@ -1,5 +1,10 @@
 import { roundCents } from "./claims-interest";
 
+/** 旧案件沿用原人民币账面口径，界面语言与币种独立。 */
+export function caseCurrency(value: unknown): string {
+  return typeof value === "string" && /^[A-Z]{3}$/u.test(value) ? value : "CNY";
+}
+
 export const CLAIM_ATTACHMENT_LABELS = {
   contract: "合同协议",
   statement: "对账/申报明细",
@@ -88,6 +93,7 @@ export type ClaimPortalTokenStatus =
       ok: true;
       tokenStatus: "active";
       caseName: string | null;
+      currencyCode?: string;
       acceptanceDate: string | null;
       effectiveFilingDeadline: string | null;
       isPastFilingDeadline: boolean;
@@ -179,6 +185,7 @@ export type PublicClaimsScheduleEntry = {
   confirmedTotal: number | null;
   unconfirmedTotal: number | null;
   stageLabel: string;
+  stage?: ClaimProgressStage;
   isLateSupplement: boolean;
   supplementFeeStatus?: SupplementFeeStatus | null;
   collateralSummary?: string | null;

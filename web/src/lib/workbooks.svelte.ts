@@ -49,7 +49,7 @@ export const workbooksStore = {
 
   load: () => store.load(),
   clearImportError: () => store.clearImportError(),
-  createBlank: (name: string) => store.createBlank(name),
+  createBlank: (name: string, nameColumnLabel?: string) => store.createBlank(name, nameColumnLabel),
   importCsvWorkbook: (input: CsvWorkbookImportInput) => store.importCsvWorkbook(input),
   importXlsxWorkbook: (input: XlsxWorkbookImportInput) => store.importXlsxWorkbook(input),
   createFromTemplate: (

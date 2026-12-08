@@ -23,6 +23,7 @@ export function hardcodedChinese(filename: string, content: string): string[] {
       const offset = typeof fields.start === "number" ? fields.start : 0;
       if (fields.type === "Text") record(fields.data, offset);
       if (fields.type === "Literal") record(fields.value, offset);
+      if (fields.type === "Declaration" && fields.property === "content") record(fields.value, offset);
       if (fields.type === "TemplateElement" && fields.value && typeof fields.value === "object" && "cooked" in fields.value) {
         record(fields.value.cooked, offset);
       }
@@ -34,6 +35,7 @@ export function hardcodedChinese(filename: string, content: string): string[] {
     visit(ast.fragment);
     visit(ast.instance?.content);
     visit(ast.module?.content);
+    visit(ast.css);
   } else {
     const source = ts.createSourceFile(filename, content, ts.ScriptTarget.Latest, true);
     function visit(node: ts.Node): void {

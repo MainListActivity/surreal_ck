@@ -170,6 +170,16 @@ describe("workspace template scripts", () => {
     expect(WORKSPACE_TEMPLATE_VERSION).toBe(scripts.at(-1)?.version);
   });
 
+  test("案件显示元数据迁移紧接托管工作区只读迁移", async () => {
+    const scripts = await loadTemplateScripts();
+    expect(scripts.slice(89, 93).map(({ name }) => name)).toEqual([
+      "090-roster-meeting-poll-matter-type.surql",
+      "091-roster-meeting-voting-basis-case-claims.surql",
+      "092-hosted-workspace-read-only.surql",
+      "093-casework-display-metadata.surql",
+    ]);
+  });
+
   test("通用 workspace schema 不包含垂直模板数据播种", async () => {
     const scripts = await loadTemplateScripts();
 

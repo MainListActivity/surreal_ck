@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { localeTag } from "../lib/i18n/locale";
+  import { claimsTokensCatalog } from "../lib/i18n/claims-tokens";
   import { modalDialog } from "../lib/modal-dialog";
   import { Copy, Download, Link2, X } from "@lucide/svelte";
   import { onMount } from "svelte";
@@ -6,6 +8,9 @@
   import { getSurreal } from "../lib/surreal";
   import { getCurrentWorkspace } from "../lib/workspace-store.svelte";
   import { claimsPortalPath } from "../lib/route";
+
+  const tokenCopy = $derived($claimsTokensCatalog.messages);
+  const language = $derived($claimsTokensCatalog.language);
 
   let { onclose, layout = "modal" }: { onclose?: () => void; layout?: "modal" | "page" } = $props();
 
@@ -38,6 +43,8 @@
     ? `${apiBase()}/api/workspaces/${encodeURIComponent(workspace.slug)}/claims-portal/tokens`
     : "");
 
+  class LinkRequestError extends Error {}
+
   function apiBase(): string {
     return import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, "") ?? "";
   }
@@ -69,7 +76,7 @@
     });
     if (!res.ok) {
       const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
-      throw new Error(body?.error?.message ?? `加载令牌失败（${res.status}）`);
+      throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.loadFailed, res.status));
     }
     const body = await res.json() as { tokens?: TokenRow[] };
     tokens = body.tokens ?? [];
@@ -81,7 +88,7 @@
     try {
       await Promise.all([loadRoster(), loadTokens()]);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.loadError;
     } finally {
       busy = false;
     }
@@ -111,14 +118,14 @@
         error?: { message?: string; code?: string };
       };
       if (!res.ok) {
-        error = body.error?.message ?? `生成失败（${res.status}）`;
+        error = (language === "zh" && body.error?.message) || tokenCopy.apiFailure(tokenCopy.issueFailed, res.status);
         return;
       }
       lastPlaintext = body.tokenPlaintext ?? null;
       lastPath = body.portalPath ?? (body.tokenPlaintext ? claimsPortalPath(slug, body.tokenPlaintext) : null);
       await loadTokens();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.issueError;
     } finally {
       busy = false;
     }
@@ -141,7 +148,7 @@
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
-        throw new Error(body?.error?.message ?? `批量生成失败（${res.status}）`);
+        throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.batchFailed, res.status));
       }
       const url = URL.createObjectURL(await res.blob());
       const link = document.createElement("a");
@@ -150,10 +157,10 @@
       link.click();
       URL.revokeObjectURL(url);
       selectedIds = [];
-      status = "已发起下载。请妥善保管 CSV，系统不会保留明文链接。";
+      status = tokenCopy.downloadStarted;
       await loadTokens();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.batchError;
     } finally {
       busy = false;
     }
@@ -161,7 +168,7 @@
 
   async function revoke(existing: TokenRow) {
     const bearer = getToken();
-    if (busy || !tokenEndpoint || !bearer || !window.confirm("作废后，旧链接和已经打开的会话都将失效。确定作废？")) return;
+    if (busy || !tokenEndpoint || !bearer || !window.confirm(tokenCopy.confirmRevoke)) return;
     busy = true;
     error = null;
     status = "";
@@ -175,12 +182,12 @@
       });
       if (!res.ok) {
         const body = await res.json().catch(() => null) as { error?: { message?: string } } | null;
-        throw new Error(body?.error?.message ?? `作废失败（${res.status}）`);
+        throw new LinkRequestError((language === "zh" && body?.error?.message) || tokenCopy.apiFailure(tokenCopy.revokeFailed, res.status));
       }
-      status = "链接已作废。";
+      status = tokenCopy.revoked;
       await loadTokens();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = cause instanceof Error && (language === "zh" || cause instanceof LinkRequestError) ? cause.message : tokenCopy.revokeError;
     } finally {
       busy = false;
     }
@@ -190,7 +197,7 @@
     try {
       await navigator.clipboard.writeText(value);
     } catch {
-      error = "复制失败，请手动选择文本";
+      error = tokenCopy.copyFailed;
     }
   }
 
@@ -207,29 +214,29 @@
     <header class="header">
       <div class="title-wrap">
         <Link2 size={18} />
-        <h2 id="claims-token-title">债权人填报链接</h2>
+        <h2 id="claims-token-title">{tokenCopy.title}</h2>
       </div>
       {#if layout !== "page"}
-        <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+        <button type="button" class="icon-btn" aria-label="{tokenCopy.close}" disabled={busy} onclick={() => onclose?.()}>
           <X size={16} />
         </button>
       {/if}
     </header>
 
     <p class="hint">
-      为名册中的债权人生成专属链接。换发后旧链接即失效；批量生成的明文只在本次 CSV 下载中提供。
+      {tokenCopy.help}
     </p>
 
     {#if lastPlaintext && lastPath}
       <div class="once" role="status">
-        <strong>请立即复制（只显示一次）</strong>
+        <strong>{tokenCopy.copyNow}</strong>
         <code>{typeof window !== "undefined" ? `${window.location.origin}${lastPath}` : lastPath}</code>
         <button
           type="button"
           class="secondary"
           onclick={() => void copyText(`${window.location.origin}${lastPath}`)}
         >
-          <Copy size={14} />复制完整链接
+          <Copy size={14} />{tokenCopy.copyLink}
         </button>
       </div>
     {/if}
@@ -239,7 +246,7 @@
     {/if}
     {#if status}<p role="status">{status}</p>{/if}
     <button type="button" class="secondary" disabled={busy || selectedIds.length === 0 || selectedIds.length > 500} onclick={() => void downloadBatch()}>
-      <Download size={14} />批量生成并下载 CSV（已选 {selectedIds.length} / 500）
+      <Download size={14} />{tokenCopy.batchCount(selectedIds.length, 500)}
     </button>
 
     <div class="list">
@@ -253,26 +260,26 @@
             </label>
             <small>{row.identity_code}</small>
             {#if existing}
-              <span class="badge">{existing.status}{existing.openedAt ? " · 已打开" : ""}</span>
+              <span class="badge">{existing.status}{existing.openedAt ? tokenCopy.opened : ""}</span>
             {/if}
           </div>
           <div class="actions">
             {#if existing?.status === "active"}
-              <button type="button" class="secondary" disabled={busy} onclick={() => void revoke(existing)}>作废</button>
+              <button type="button" class="secondary" disabled={busy} onclick={() => void revoke(existing)}>{tokenCopy.revoke}</button>
             {/if}
             <button type="button" class="primary" disabled={busy} onclick={() => void mint(row.id)}>
-              {existing?.status === "active" ? "重新生成" : "生成链接"}
+              {existing?.status === "active" ? tokenCopy.reissue : tokenCopy.issue}
             </button>
           </div>
         </div>
       {:else}
-        <p class="empty">名册为空。请先通过「债权对账导入」导入债权人名册。</p>
+        <p class="empty">{tokenCopy.emptyRoster}</p>
       {/each}
     </div>
 {/snippet}
 
 {#if layout === "page"}
-  <section class="dialog page-layout" aria-labelledby="claims-token-title">
+  <section class="dialog page-layout" aria-labelledby="claims-token-title" lang={localeTag(language)}>
     {@render content()}
   </section>
 {:else}
@@ -283,7 +290,7 @@
     aria-modal="true"
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-token-title"
+    aria-labelledby="claims-token-title" lang={localeTag(language)}
     onclick={(event) => event.stopPropagation()}
   >
     {@render content()}
