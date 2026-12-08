@@ -119,7 +119,7 @@ export function createEmployeeReconciler<Connection>(deps: {
   pollIntervalMs?: number;
   now?: () => number;
   onError?: (phase: "catalog" | "subscribe" | "reconcile", database: string) => void;
-}): { tick(): Promise<void>; stop(): Promise<void> } {
+}): { tick(): Promise<void>; stop(): Promise<void>; stats(): { live: number; poll: number; subscribed: number } } {
   const { runtime } = deps;
   const now = deps.now ?? Date.now;
   const concurrency = deps.concurrency ?? 4;
@@ -315,6 +315,18 @@ export function createEmployeeReconciler<Connection>(deps: {
       workspaces.clear();
       await Promise.all(running.values());
     },
+    stats() {
+      let live = 0;
+      let poll = 0;
+      let subscribed = 0;
+      for (const workspace of workspaces.values()) {
+        if (!workspace.watch?.alive()) continue;
+        subscribed += 1;
+        if (workspace.liveMode) live += 1;
+        else poll += 1;
+      }
+      return { live, poll, subscribed };
+    },
   };
 }
 
@@ -325,6 +337,8 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
   registerClaimsRiskHandler(runtime);
   registerProjectManagerHandlers(runtime);
   runtime.start();
+  // 生产取证计数：目录查询与经监听会话的工作区读，随 stats 日志每 10 分钟输出一次。
+  const counts = { catalog: 0, workspaceReads: 0 };
   const reconciler = createEmployeeReconciler<Surreal>({
     runtime,
     concurrency: env.EMPLOYEE_STARTUP_RECONCILE_CONCURRENCY,
@@ -338,7 +352,10 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
         return undefined;
       }
     },
-    listDatabases: listActiveWorkspaceDatabases,
+    async listDatabases() {
+      counts.catalog += 1;
+      return listActiveWorkspaceDatabases();
+    },
     watch(connection, database, wake, options) {
       return withDeadline(10_000, new Error("employee-live-open-timeout"), async (signal) => {
         const root = await createRootSessionSource(() => connection).newSession(signal);
@@ -350,6 +367,11 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
         try {
           signal.throwIfAborted();
           await root.use({ namespace: env.SURREAL_NS, database });
+          const originalQuery = root.query.bind(root);
+          root.query = ((...args: unknown[]) => {
+            counts.workspaceReads += 1;
+            return (originalQuery as (...inner: unknown[]) => unknown)(...args);
+          }) as typeof root.query;
           if (!options.live) {
             // 轮询降级：只开读会话，不注册 LIVE；唤醒由固定间隔全量补读替代。
             signal.throwIfAborted();
@@ -372,5 +394,13 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
   };
   tick();
   const timer = setInterval(tick, 1_000);
-  return { stop() { clearInterval(timer); return reconciler.stop(); } };
+  const statsTimer = setInterval(() => {
+    const snapshot = reconciler.stats();
+    console.info("[employee-reconcile] stats", {
+      ...snapshot, catalogQueries: counts.catalog, workspaceReads: counts.workspaceReads,
+    });
+    counts.catalog = 0;
+    counts.workspaceReads = 0;
+  }, 600_000);
+  return { stop() { clearInterval(timer); clearInterval(statsTimer); return reconciler.stop(); } };
 }
