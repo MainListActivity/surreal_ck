@@ -366,7 +366,7 @@ jobs:
             --retry-delay 5 https://l.maplayer.top/ >/dev/null
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
             --retry-delay 5 https://l.maplayer.top/health \
-            | jq -e '.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false))' >/dev/null
+            | jq -e '.surrealdb == "up" and .status == "ok"' >/dev/null
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
             --retry-delay 5 https://www.maplayer.top/ >/dev/null
           # /ops/ 必须是 ops 控制台页面；未发布时 SPA fallback 会返回客户应用壳，

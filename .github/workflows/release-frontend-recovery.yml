@@ -322,7 +322,7 @@ jobs:
             --approval-ref "$APPROVAL_REF" \
             --result "$RUNNER_TEMP/origin-evidence.json"
           curl --fail --silent --show-error --max-time 15 https://l.maplayer.top/health \
-            | jq -e '.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false))' >/dev/null \
+            | jq -e '.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false and .config.featuresMisconfigured == ["ai-decision-model"] and (.config | has("featuresOff") | not)))' >/dev/null \
             || { echo "::error::origin health is not ok immediately before the production writes; stopping"; exit 1; }
           echo "origin evidence and origin health hold immediately before the first production write"
 
@@ -367,7 +367,7 @@ jobs:
             --retry-delay 5 https://l.maplayer.top/ >/dev/null
           curl --fail --silent --show-error --retry 8 --retry-all-errors \
             --retry-delay 5 https://l.maplayer.top/health \
-            | jq -e '.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false))' >/dev/null
+            | jq -e '.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false and .config.featuresMisconfigured == ["ai-decision-model"] and (.config | has("featuresOff") | not)))' >/dev/null
           # 前端身份：公开的 runtime-version.json 必须显示本次目标 SHA 与本次运行的 deploymentId。
           # 这证明当前 Pages 部署即目标构建；不证明某浏览器仍缓存的旧 JS 已刷新。
           ok=0

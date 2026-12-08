@@ -717,12 +717,23 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     expect(r.calls.filter((c) => c.startsWith("ENVSNAP:"))).toEqual(["ENVSNAP:restart:BASE_KEY=keep|REVIEW_FIXTURE=after|"]);
   });
 
-  test("健康 degraded 但由 config.ok=false 解释且 surrealdb=up → 发布仍通过", () => {
+  test("健康 degraded 即使由 config.ok=false 解释也拒绝并回滚（D42 后 degraded 即真实降级）", () => {
     const r = runFullRelease({
       target: "explicit",
       filteredTarget: true,
       additions: "REVIEW_FIXTURE=after\n",
-      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"]}}',
+      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"],"featuresOff":[]}}',
+    });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.currentTarget).toContain("rel-old");
+  });
+
+  test("过渡兼容：D42 前版本仅 ai-decision-model config degraded 时发布可通过", () => {
+    const r = runFullRelease({
+      target: "explicit",
+      filteredTarget: true,
+      additions: "REVIEW_FIXTURE=after\n",
+      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}}',
     });
     expect(r.exitCode).toBe(0);
     expect(r.currentTarget).toContain("lca10-ci7");

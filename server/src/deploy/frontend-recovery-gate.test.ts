@@ -286,10 +286,19 @@ describe("frontend-recovery-gate.sh 准入门禁（只读）", () => {
     expect(remoteCalls(ctx)).toEqual([]);
   });
 
-  test("config 段解释的 degraded 不阻塞前端恢复", async () => {
+  test("config 段解释的 degraded 也拒绝（D42 后 degraded 即真实降级）", async () => {
     const ctx = makeContext();
     const r = await runGate(ctx, {
-      FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"]}}',
+      FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"],"featuresOff":[]}}',
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("origin health probe is not operational");
+  });
+
+  test("过渡兼容：D42 前版本仅 ai-decision-model degraded 时允许恢复", async () => {
+    const ctx = makeContext();
+    const r = await runGate(ctx, {
+      FAKE_HEALTH_BODY: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}}',
     });
     expect(r.code).toBe(0);
   });

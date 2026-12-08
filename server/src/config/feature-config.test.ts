@@ -17,6 +17,14 @@ const fullValues = Object.fromEntries([
   "CONTENT_PUBLISHER_SECRET", "FUNNEL_HASH_KEY",
 ].map((key) => [key, "configured"]));
 
+const completeValues = {
+  ...fullValues,
+  TURN_URLS: ["turn:media.example:3478"],
+  INTERNAL_AI_ENDPOINT_PROBE_ENABLED: "1",
+  ENDPOINT_PROBE_TEMPORARY_GRANTOR_SUBJECT: "configured",
+  ENDPOINT_PROBE_TEMPORARY_GRANTEE_SUBJECT: "configured",
+};
+
 describe("production feature config contract", () => {
   test("功能标识稳定且 releaseKeys 是规则键的子集或独立发布链键", () => {
     const features = PRODUCTION_FEATURE_CONFIG_RULES.map((rule) => rule.feature);
@@ -25,46 +33,93 @@ describe("production feature config contract", () => {
     expect(requiredReleaseEnvKeys()).toContain("MEETING_ROSTER_ORIGIN");
   });
 
-  test("完整配置没有缺口", () => {
-    expect(auditFeatureConfig({ ...fullValues, TURN_URLS: ["turn:media.example:3478"] })).toEqual([]);
+  test("目录逐项标清 required / optional / conditional", () => {
+    const byMode = (mode: string) => PRODUCTION_FEATURE_CONFIG_RULES.filter((rule) => rule.mode === mode).map((rule) => rule.feature);
+    expect(byMode("required")).toEqual([
+      "oidc-token-exchange",
+      "ops-console-auth",
+      "edge-proxy-trust",
+      "workspace-invitation-provision",
+      "meeting-guest",
+      "meeting-roster",
+      "meeting-evidence",
+      "meeting-recording",
+      "meeting-sfu",
+      "meeting-transcription",
+      "ai-chat",
+      "internal-ai-company-status",
+      "claims-portal",
+      "claims-attachments",
+      "paddle-billing",
+      "delivery-control",
+      "ops-alert-company",
+      "trial-request",
+      "content-publishing",
+    ]);
+    expect(byMode("optional")).toEqual([
+      "meeting-turn",
+      "meeting-minutes",
+      "ai-decision-model",
+      "resource-embedding",
+      "funnel-analytics",
+    ]);
+    expect(byMode("conditional")).toEqual(["internal-ai-endpoint-probe"]);
+  });
+
+  test("完整配置没有配置缺陷或关闭项", () => {
+    expect(auditFeatureConfig(completeValues)).toEqual({ misconfigured: [], featuresOff: [] });
   });
 
   test("MEETING_GUEST_ORIGIN 缺失时报告 meeting-guest 而不泄露值", () => {
-    const gaps = auditFeatureConfig({ ...fullValues, TURN_URLS: ["turn:media.example:3478"], MEETING_GUEST_ORIGIN: undefined });
-    expect(gaps).toEqual([{ feature: "meeting-guest", missingKeys: ["MEETING_GUEST_ORIGIN"], gate: true }]);
+    const audit = auditFeatureConfig({ ...completeValues, MEETING_GUEST_ORIGIN: undefined });
+    expect(audit.misconfigured).toEqual([{ feature: "meeting-guest", missingKeys: ["MEETING_GUEST_ORIGIN"], gate: true, mode: "required" }]);
+    expect(audit.featuresOff).toEqual([]);
   });
 
-  test("TURN_URLS 空数组按缺失处理", () => {
-    const gaps = auditFeatureConfig({ ...fullValues, TURN_URLS: [] });
-    expect(gaps.some((gap) => gap.feature === "meeting-turn" && gap.missingKeys.includes("TURN_URLS"))).toBe(true);
+  test("可选能力完全未配置 → featuresOff，不算配置缺陷", () => {
+    const audit = auditFeatureConfig({ ...completeValues, TYPESAFE_API_KEY: undefined });
+    expect(audit.misconfigured).toEqual([]);
+    expect(audit.featuresOff).toEqual(["ai-decision-model"]);
+  });
+
+  test("可选能力只配半套 → featuresMisconfigured", () => {
+    const audit = auditFeatureConfig({ ...completeValues, TURN_URLS: [] });
+    const turn = audit.misconfigured.find((gap) => gap.feature === "meeting-turn");
+    expect(turn?.missingKeys).toEqual(["TURN_URLS"]);
+    expect(turn?.mode).toBe("optional");
+    expect(audit.featuresOff).toEqual([]);
   });
 
   test("转写允许 Google 或 OpenAI 任一提供方齐备", () => {
-    const values = { ...fullValues, TURN_URLS: ["turn:media.example:3478"], MEETING_GOOGLE_SA_JSON: undefined, MEETING_OPENAI_API_KEY: undefined };
-    const gaps = auditFeatureConfig(values);
-    const transcription = gaps.find((gap) => gap.feature === "meeting-transcription");
+    const values = { ...completeValues, MEETING_GOOGLE_SA_JSON: undefined, MEETING_OPENAI_API_KEY: undefined };
+    const audit = auditFeatureConfig(values);
+    const transcription = audit.misconfigured.find((gap) => gap.feature === "meeting-transcription");
     expect(transcription?.gate).toBe(true);
     expect(transcription?.missingKeys).toEqual(["MEETING_GOOGLE_SA_JSON", "MEETING_OPENAI_API_KEY"]);
-    expect(auditFeatureConfig({ ...values, MEETING_OPENAI_API_KEY: "configured" })
+    expect(auditFeatureConfig({ ...values, MEETING_OPENAI_API_KEY: "configured" }).misconfigured
       .some((gap) => gap.feature === "meeting-transcription")).toBe(false);
   });
 
-  test("endpoint probe 只有显式开启时才要求两个引导主体", () => {
-    const base = { ...fullValues, TURN_URLS: ["turn:media.example:3478"] };
-    expect(auditFeatureConfig(base).some((gap) => gap.feature === "internal-ai-endpoint-probe")).toBe(false);
-    const enabled = auditFeatureConfig({ ...base, INTERNAL_AI_ENDPOINT_PROBE_ENABLED: "1" });
-    expect(enabled.find((gap) => gap.feature === "internal-ai-endpoint-probe")?.missingKeys)
+  test("endpoint probe 默认关闭进 featuresOff，显式开启时才要求两个引导主体", () => {
+    const base = { ...completeValues, INTERNAL_AI_ENDPOINT_PROBE_ENABLED: undefined };
+    expect(auditFeatureConfig(base)).toEqual({ misconfigured: [], featuresOff: ["internal-ai-endpoint-probe"] });
+    const enabled = auditFeatureConfig({
+      ...base,
+      INTERNAL_AI_ENDPOINT_PROBE_ENABLED: "1",
+      ENDPOINT_PROBE_TEMPORARY_GRANTOR_SUBJECT: undefined,
+      ENDPOINT_PROBE_TEMPORARY_GRANTEE_SUBJECT: undefined,
+    });
+    expect(enabled.misconfigured.find((gap) => gap.feature === "internal-ai-endpoint-probe")?.missingKeys)
       .toEqual(["ENDPOINT_PROBE_TEMPORARY_GRANTEE_SUBJECT", "ENDPOINT_PROBE_TEMPORARY_GRANTOR_SUBJECT"]);
   });
 
   test("转写只按启用的提供方判定缺失", () => {
-    const gaps = auditFeatureConfig({
-      ...fullValues,
-      TURN_URLS: ["turn:media.example:3478"],
+    const audit = auditFeatureConfig({
+      ...completeValues,
       MEETING_TRANSCRIBE_PROVIDERS: "openai",
       MEETING_GOOGLE_SA_JSON: undefined,
       MEETING_OPENAI_API_KEY: undefined,
     });
-    expect(gaps.find((gap) => gap.feature === "meeting-transcription")?.missingKeys).toEqual(["MEETING_OPENAI_API_KEY"]);
+    expect(audit.misconfigured.find((gap) => gap.feature === "meeting-transcription")?.missingKeys).toEqual(["MEETING_OPENAI_API_KEY"]);
   });
 });

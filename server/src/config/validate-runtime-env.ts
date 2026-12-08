@@ -1,7 +1,7 @@
 import { env } from "../env";
 import { auditFeatureConfig } from "./feature-config";
 
-const gaps = auditFeatureConfig(env).filter((gap) => gap.gate);
+const gaps = auditFeatureConfig(env).misconfigured;
 if (gaps.length) {
   for (const gap of gaps) {
     console.error(`feature-config missing ${gap.feature}: ${gap.missingKeys.join(",")}`);
