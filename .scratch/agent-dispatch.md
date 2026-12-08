@@ -39,3 +39,8 @@ codex 额度：每 5 分钟 `paseo usage` 检查；恢复后 `paseo agent reload
 - VER/VO 登录态（#579）：员工生命周期（requestKey 幂等、participant 403、pause/resume/retire）、办公室纵切 bootstrap、每日债权提醒、ops 员工运行时 health。
 - #511 断线续读：QA 会话制造一次断线，回贴同一 runId 的恢复响应、最终交付和账本回执（PR 评论里有只读查询）。
 - #550 试用单次消费：给 qa-pro-trial-single-use-550 计费账户授予一次资格，用该账户开通试用；运营 GET 读回 eligibilityState=consumed、eligible=false、eligibility.enabled=false、consumed_at 非空、consumed_workspace 指向本次工作区。
+
+## 12-08 16:10Z codex 周额度耗尽交接
+- d075b8f7：#511、#550 已合入，生产只剩 QA 账号核验（见上）。
+- c5aa6f20 的 #551、70765550 的 #577（迁移 096）：都卡在同步主干后的最后一轮 CI，转交 Devin Free 会话 c5a6aa22，负责合并、发布、生产验证和报告。
+- codex 周额度于 12-14 09:38Z 重置。
