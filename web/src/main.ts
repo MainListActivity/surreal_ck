@@ -1,3 +1,4 @@
+import "./zod-jitless";
 import "./app.css";
 import { mount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
