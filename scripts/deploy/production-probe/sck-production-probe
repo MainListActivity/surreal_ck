@@ -1,0 +1,9 @@
+#!/bin/sh
+# 生产公开面拨测的主机执行入口。业务逻辑随 current 发布原子更新；
+# 状态与告警凭证不进入仓库或 unit 文件。
+set -eu
+
+exec /usr/bin/python3 /home/ubuntu/surreal_ck/current/scripts/production-probe.py \
+  --state-file /var/lib/surreal-ck/production-probe/state.json \
+  --local-alert \
+  --deploy-lock-path /home/ubuntu/surreal_ck/deploy-state/lock

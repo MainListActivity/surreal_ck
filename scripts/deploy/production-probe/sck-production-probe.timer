@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the Surreal CK production public surface probe every five minutes
+
+[Timer]
+Unit=sck-production-probe.service
+OnCalendar=*-*-* *:02/5:00
+RandomizedDelaySec=20
+AccuracySec=1s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

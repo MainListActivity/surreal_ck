@@ -3,6 +3,8 @@ import { checkRootConnection } from "../db/root-connection";
 import { checkHealthProbe } from "../db/health-probe";
 import { getWorkerLivenessSnapshot } from "../quota/worker-liveness";
 import type { AppBindings } from "../hono-types";
+import { env } from "../env";
+import { auditFeatureConfig, type FeatureConfigAudit } from "../config/feature-config";
 
 const startedAt = Date.now();
 
@@ -11,6 +13,8 @@ export type HealthRoutesDeps = {
   checkRootConnection?: (timeoutMs?: number) => Promise<boolean>;
   /** 生产用 /health 专用探测连接；测试注入可控实现。 */
   checkHealthProbe?: (timeoutMs?: number) => Promise<boolean>;
+  /** 生产默认读进程 env；测试注入固定结果，避免测试环境密钥清单影响连接语义。 */
+  auditConfig?: () => FeatureConfigAudit;
 };
 
 /**
@@ -22,6 +26,7 @@ export type HealthRoutesDeps = {
 export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
   const checkRoot = deps.checkRootConnection ?? checkRootConnection;
   const checkProbe = deps.checkHealthProbe ?? checkHealthProbe;
+  const auditConfig = deps.auditConfig ?? (() => env.NODE_ENV === "production" ? auditFeatureConfig(env) : { misconfigured: [], featuresOff: [] });
   const routes = new Hono<AppBindings>();
 
   // /api/health 是 /health 的别名，供只转发 /api/* 的探针使用。
@@ -33,13 +38,22 @@ export function createHealthRoutes(deps: HealthRoutesDeps = {}) {
     ]);
     const surrealUp = probeUp && rootUp;
     // worker 存活性与 DB 可达性分开报告：控制面环路挂起/连续报错时
-    // status 仍由 DB 决定，但 quotaWorker.ok=false 让部署验收与 QA
-    // 不再把「/health 正常」误读为「worker 正常」。
+    // quotaWorker.ok=false 让部署验收与 QA 不再把「/health 正常」误读为
+    // 「worker 正常」。配置缺陷/关闭项只按功能标识汇总，绝不输出配置值。
     const worker = getWorkerLivenessSnapshot();
+    const configAudit = auditConfig();
+    const configOk = configAudit.misconfigured.length === 0;
 
     return c.json({
-      status: surrealUp ? "ok" : "degraded",
+      status: surrealUp && configOk ? "ok" : "degraded",
       surrealdb: surrealUp ? "up" : "down",
+      config: {
+        ok: configOk,
+        // 只暴露稳定功能标识，不暴露 env 键值、密钥片段或主机路径。
+        featuresMisconfigured: configAudit.misconfigured.map((gap) => gap.feature),
+        // optional/conditional 能力缺省关闭是受支持配置，不属于降级。
+        featuresOff: configAudit.featuresOff,
+      },
       quotaWorker: {
         ok: worker.ok,
         loops: worker.loops.map((loop) => ({

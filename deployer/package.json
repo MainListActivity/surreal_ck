@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@surreal-ck/shared": "workspace:*",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "bun-types": "^1.3.12"

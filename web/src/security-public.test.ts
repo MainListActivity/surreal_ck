@@ -11,6 +11,8 @@ test("应用 Pages 全局安全头与 CSP Report-Only 覆盖 OIDC、Turnstile �
   const csp = headers.match(/Content-Security-Policy-Report-Only: ([^\n]+)/u)?.[1] ?? "";
   for (const required of [
     "default-src 'self'",
+    "https://static.cloudflareinsights.com",
+    "https://cloudflareinsights.com",
     "https://challenges.cloudflare.com",
     "https://o.maplayer.top",
     "wss://data.maplayer.top",

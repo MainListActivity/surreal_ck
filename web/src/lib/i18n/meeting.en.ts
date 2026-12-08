@@ -233,6 +233,7 @@ export const meetingEn: MeetingMessages = {
   guestMeetingScreen: {
     tooManyAttempts: "Too many attempts. Try again later.",
     invalidAccess: "The guest link or access code is invalid.",
+    serviceUnavailable: "Guest meetings are temporarily unavailable. Try again later or contact the meeting host.",
     guestMeeting: "Guest meeting",
     pageTitle: "Jiji · Join as a guest",
     displayName: "Display name",

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { requiredReleaseEnvKeys } from "../config/feature-config";
 
 /**
  * 发布工作流契约测试：解析 .github/workflows 下的 YAML，断言 origin 发布、
@@ -73,6 +74,19 @@ function runCapture(cwd: string, script: string, env: Record<string, string>): {
   const proc = Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${script}`], { cwd, env: { ...process.env, ...env } });
   return { code: proc.exitCode, stdout: proc.stdout.toString() };
 }
+
+describe("GitHub Actions 供应链固定", () => {
+  test("所有 workflow 的第三方 uses 均固定到 40 位 commit SHA", () => {
+    const files = readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      for (const use of usesOf(load(file))) {
+        if (use.startsWith("./") || use.startsWith("docker://")) continue;
+        expect({ file, use }).toMatchObject({ use: expect.stringMatching(/^[^/\s]+\/[^@\s]+@[0-9a-f]{40}$/) });
+      }
+    }
+  });
+});
 
 const FILES = [
   "deploy-origin.yml",
@@ -178,6 +192,12 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     const withSecrets = stepsOf(doc).filter(([, , step]) => JSON.stringify(step).includes("toJSON(secrets)"));
     expect(withSecrets.length).toBe(1);
     expect(withSecrets[0]?.[2].name).toBe("Build release bundle and env additions");
+  });
+
+  test("env additions 显式配置生产访客与名册会议同源入口", () => {
+    const build = (doc.jobs.origin.steps as Step[]).find((step) => step.name === "Build release bundle and env additions");
+    expect(String(build?.run ?? "")).toContain('printf \'MEETING_GUEST_ORIGIN=%s\\n\' "https://l.maplayer.top" >> env.additions');
+    expect(String(build?.run ?? "")).toContain('printf \'MEETING_ROSTER_ORIGIN=%s\\n\' "https://l.maplayer.top" >> env.additions');
   });
 
   test("上传步骤与激活步骤存在，且其 run 不含 systemctl、--launch 或 --recover", () => {
@@ -295,6 +315,28 @@ describe("deploy-production.yml（自动发布编排）", () => {
     expect(doc.jobs.precheck).toBeDefined();
   });
 
+  test("server release env 契约在静态配置校验前执行，secret 只注入校验步骤", () => {
+    const contractJob = doc.jobs["server-config-contract"];
+    expect(contractJob).toBeDefined();
+    expect(needsOf(doc.jobs.precheck)).toContain("server-config-contract");
+    expect(contractJob.environment?.name).toBe("production");
+    expect(contractJob.env?.ALL_SECRETS).toBeUndefined();
+    const steps = contractJob.steps as Step[];
+    const validate = steps.find((step) => step.name === "Validate server release env contract");
+    expect(String(validate?.run ?? "")).toContain("bun server/src/config/check-release-env.ts");
+    expect(validate?.env?.ALL_SECRETS).toBeUndefined();
+    expect(validate?.env?.ALL_VARS).toBeUndefined();
+    expect(readFileSync(join(WORKFLOWS, "deploy-production.yml"), "utf8")).not.toContain("toJSON(secrets)");
+    expect(validate?.env?.PADDLE_ENVIRONMENT).toBe("${{ vars.PADDLE_ENVIRONMENT }}");
+    const deterministicOrVariable = new Set(["MEETING_GUEST_ORIGIN", "MEETING_ROSTER_ORIGIN", "PADDLE_ENVIRONMENT"]);
+    for (const key of requiredReleaseEnvKeys().filter((item) => !deterministicOrVariable.has(item))) {
+      expect(validate?.env?.[`ORIGIN_ENV_${key}`]).toBe('${{ secrets.ORIGIN_ENV_' + key + ' }}');
+    }
+    for (const step of steps.filter((item) => item !== validate)) {
+      expect(JSON.stringify(step)).not.toContain("secrets.ORIGIN_ENV_");
+    }
+  });
+
   describe("Paddle 结账发布配置", () => {
     const precheck = doc.jobs.precheck;
     const run = String((precheck.steps as Step[]).find((step) => step.name === "Validate required configuration")?.run);
@@ -385,6 +427,11 @@ describe("deploy-production.yml（自动发布编排）", () => {
       expect(missingAlerts.stdout).toContain("requires the company ops alert destination");
       expect(validate({ ...noAlerts, ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION: "on" }).code).toBe(0);
     });
+  });
+
+  test("自动发布验证严格要求 status=ok（D42 后 degraded 即真实降级）", () => {
+    const verify = (doc.jobs.deploy.steps as Step[]).find((step) => step.name === "Verify production");
+    expect(String(verify?.run ?? "")).toContain('jq -e \'.surrealdb == "up" and .status == "ok"\'');
   });
 
   test("所有非本地 uses 均为 owner/repo@<40 位小写 hex>", () => {
@@ -564,6 +611,11 @@ describe("release-frontend-recovery.yml（前端定向恢复：锁内 barrier、
     for (let i = 1; i < indices.length; i += 1) {
       expect(indices[i]).toBeGreaterThan(indices[i - 1]!);
     }
+  });
+
+  test("生产验证严格要求 status=ok；仅兼容 D42 前 ai-decision-model 单项降级", () => {
+    const verify = stepNamed("Verify production");
+    expect(String(verify.run ?? "")).toContain('jq -e \'.surrealdb == "up" and (.status == "ok" or (.status == "degraded" and .config.ok == false and .config.featuresMisconfigured == ["ai-decision-model"] and (.config | has("featuresOff") | not)))\'');
   });
 
   test("构建与写入步骤在仓库根目录执行（与 deploy-production 相同布局）；barrier、wait、verify 只从 tooling 检出的 scripts/deploy 执行", () => {
@@ -923,12 +975,12 @@ describe("native-quota-release-acceptance.yml", () => {
   });
 });
 
-describe("production-external-probe.yml（生产外部拨测）", () => {
-  const doc = load("production-external-probe.yml");
+describe("production-public-surface-probe.yml（生产外部拨测）", () => {
+  const doc = load("production-public-surface-probe.yml");
   const job = doc.jobs.probe;
 
   test("每 5 分钟 schedule，且保留手动告警链路演练入口", () => {
-    expect(doc.on.schedule).toEqual([{ cron: "*/5 * * * *" }]);
+    expect(doc.on.schedule).toEqual([{ cron: "2/5 * * * *" }]);
     expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.type).toBe("boolean");
     expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.default).toBe(false);
   });
