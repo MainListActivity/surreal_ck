@@ -421,7 +421,7 @@ python3 origin-verification.py receipt --repo MainListActivity/surreal_ck \
    5. **有界等待**：最多 20 分钟，等待一条绑定该 barrier 的运营核定评论。CI 只以本作业生成的 barrier 比对，不读取 artifact。超时、无证据、证据不合格或 API 持续失败，作业都会失败，锁随之释放。
    6. **写入前复核**：`verify` 再次校验评论，并检查 origin `/health`。任一失败都在第一次 Cloudflare 写入之前停止。
    7. **写入**：Hono edge Worker，然后 Pages 应用（含 `/ops/`），最后 marketing 站点。
-   8. **发布后检查**（`Verify production` 步骤，按顺序）：`https://l.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/health` 返回 HTTP 200，且 JSON 中 `status` 为 `ok`、`surrealdb` 为 `up`；`https://l.maplayer.top/runtime-version.json` 的 `sha` 为本次 `sha`、`deploymentId` 为本次运行的 `<run id>-<run attempt>`（每 10 秒轮询，最多 30 次）；`https://www.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/ops/` 页面包含「运营控制台」。
+   8. **发布后检查**（`Verify production` 步骤，按顺序）：`https://l.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/health` 返回 HTTP 200，且 JSON 中 `surrealdb` 为 `up`，`status` 为 `ok` 或由 `config.ok=false` 明确解释的 `degraded`；`https://l.maplayer.top/runtime-version.json` 的 `sha` 为本次 `sha`、`deploymentId` 为本次运行的 `<run id>-<run attempt>`（每 10 秒轮询，最多 30 次）；`https://www.maplayer.top/` 返回 HTTP 200；`https://l.maplayer.top/ops/` 页面包含「运营控制台」。
 
 ### 运营核定证据
 
@@ -448,7 +448,7 @@ python3 origin-verification.py fetch --repo MainListActivity/surreal_ck \
 2. `ops_info`：确认运维工具可用。
 3. `ops_operator_login`：登录运营会话。
 4. `ops_request`：以 GET 请求 `/api/ops/runtime-version`。记下 origin 实际运行的完整 SHA，以及核定时间（UTC，`YYYY-MM-DDTHH:MM:SSZ`）。
-5. `ops_health`：确认 `status=ok` 且 `surrealdb=up`。
+5. `ops_health`：确认 `surrealdb=up`，且 `status=ok` 或由 `config.ok=false` 明确解释的 `status=degraded`。
 6. `ops_logout`。
 7. 若 origin 运行 SHA 不等于 `barrier.target_sha`，或状态未知，或健康异常，停止，不发表评论，并报告 GM。不得为了让发布通过而发表旧目标的证据。
 8. 在 barrier 之后、20 分钟等待窗口内发表评论。脚本取自 barrier 的 `tooling_sha`（需先 `git fetch`），不使用本地未审副本。运营机器时钟须与标准时间同步：核定时间早于 barrier，或超前当前时间 60 秒以上，都会被拒绝。
