@@ -58,6 +58,15 @@ test.skipIf(!binary)("漂移扫描：真实 schema 全量零误报 + 修复 SQL 
       }
     }
 
+    // 保留字字段名（INFO 反引号错位，生产误报实证）：健康行必须零误报。
+    await db.use({ namespace: "main", database: "ws_drift" });
+    await db.query(`
+      DEFINE TABLE IF NOT EXISTS seq_probe SCHEMAFULL;
+      DEFINE FIELD IF NOT EXISTS sequence ON seq_probe TYPE int;
+      DEFINE FIELD IF NOT EXISTS label ON seq_probe TYPE string;
+    `).collect();
+    await db.query("CREATE seq_probe:1 SET sequence = 5, label = 'x';").collect();
+
     // 零误报门禁：全部迁移落库后的种子数据必须干净——误报会阻断每一次发布。
     const scanner: DriftQueryClient = {
       use: async (scope) => db.use(scope),

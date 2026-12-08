@@ -103,6 +103,8 @@ function rows<T>(result: T[] | T[][]): T[] {
 }
 
 describe("VO01 办公室领域 schema 合约（真实三类会话）", () => {
+  // 本用例做 4 次全链应用（fresh + legacy upto30 + 升级 + 整链重放），链随版本增长后
+  // 需要显式超时；幂等性本身由重放断言证明，不靠压缩链应用次数。
   localSurrealTest("新旧 workspace 幂等获得两个默认岗位，且不产生员工实例或凭证", async () => {
     const suffix = Date.now().toString(36);
     const fresh = `vo01_fresh_${suffix}`;
@@ -138,7 +140,7 @@ describe("VO01 办公室领域 schema 合约（真实三类会话）", () => {
       await rootLegacy.query<{ key: string }[]>("SELECT key FROM office_role ORDER BY key").collect(),
     );
     expect(legacyRoles.map((r) => r.key)).toEqual(["data-analyst", "project-manager"]);
-  });
+  }, 20_000);
 
   localSurrealTest("office_meta：管理员可写目标与合法 primary_contact，成员/员工只读", async () => {
     const database = `vo01_meta_${Date.now().toString(36)}`;

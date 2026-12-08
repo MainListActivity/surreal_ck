@@ -1,6 +1,6 @@
 # .scratch issue execution path
 
-Updated: 2026-11-16 (basis: `origin/main` at 7263024b; corrected after checking ticket files, `main` paths, and the PR history cited below)
+Updated: 2026-12-08（Devin 收尾审计轮；事实基准 `origin/main` 含 PR #579 `bc2c111b` 及本收口轮 PR）
 
 This file is the canonical scheduling order for the next agents.
 
@@ -50,19 +50,19 @@ Evidence for these gates is the named tests in items 1–6 of each phase. No gat
 
 - Implementation recorded complete (ticket header `Status: done`, code on `main`): `virtual-employee-runtime` VER-01..06; `virtual-office` VO-01..06; `legal-content-mcp` 01..10 (07 included); `claims-vertical` 01..06 (issues already split from the PRD); `shadcn-migration` 01..04; `server-skeleton` WP-B-06; `native-resource-quota` 01..10.
 - Decision and scope tickets recorded complete in their headers (not proof of an implemented program): `legal-data-product-wayfinder` 01..12. Tickets 01..11 are `## Question` decision tickets. Ticket 12 is a scope ticket that says the collection program is not implemented; its body still says `in_progress` (see the historical-text conflict below).
-- `legal-content-acquisition` 01..04 is the implementation split of wayfinder 12. Headers are `done`, but acceptance boxes remain unchecked or unaudited. See Parallel slices.
+- `legal-content-acquisition` 01..04 is the implementation split of wayfinder 12. Acceptance closed 2026-12-08: all boxes resolved with evidence (see Parallel slices); cluster PRD header reconciled to done. Real-source licensing, continuous collection, and production source registration remain open as operations/boss matters — not engineering gaps.
 - Open, evidence or operations only (no new code tickets): see "Open items".
-- Ticket text is historical. Several tickets disagree with themselves: a header `Status: done` with a body status line `ready-for-agent` (VER-01, VER-03, VO-01), a header `Label: ready-for-agent` (claims-vertical 01, 02, 05; `legal-content-acquisition` 02..04), or unchecked acceptance boxes (counts in Open items, item 5). Wayfinder 12 also has a `Status: done` header but says its ticket remains `in_progress` in the body (line 125); this update does not resolve that conflict. Treat those as bookkeeping, not as new work. Reconcile them only in a separate change that is authorized to edit the tickets.
+- Ticket text is historical. Several tickets disagree with themselves: a header `Status: done` with a body status line `ready-for-agent` (VER-01, VER-03, VO-01 — fixed 2026-12-08), a header `Label: ready-for-agent` (claims-vertical 01, 02, 05 — fixed 2026-12-08; `legal-content-acquisition` 02..04), or unchecked acceptance boxes (counts in Open items, item 5). Wayfinder 12 also has a `Status: done` header but says its ticket remains `in_progress` in the body (line 125); this update does not resolve that conflict. Treat those as bookkeeping, not as new work. Reconcile them only in a separate change that is authorized to edit the tickets.
 - `.scratch/` folders outside the clusters named in this file were not audited.
 - `TODOS.md` (dated 2026-09-18) is stale. It lists VER/VO as the mainline, MCP 07 as `open`, and wayfinder 09..12 as `in_progress`/`open`. Do not use it for dispatch. Fixing it needs a separate change that is authorized to edit it.
 
 ## Phase 1: Virtual employee runtime (complete in code)
 
-Reference: `.scratch/virtual-employee-runtime/PRD.md` (its header still says `ready-for-agent`; not reconciled here).
+Reference: `.scratch/virtual-employee-runtime/PRD.md` (header reconciled to done 2026-12-08).
 
-1. `VER-01` shared execution context seam: done. `server/ai/office/employee-runtime.ts`, `employee-runtime.test.ts`. Open: body status line still `ready-for-agent`; 5 acceptance boxes unchecked.
-2. `VER-02` idempotent employee lifecycle and session registration: done. Implementation note dated 2026-09-30 in the ticket; `server/src/routes/employees.ts`, `server/src/db/employee-lifecycle.integration.test.ts`. Open: 7 acceptance boxes unchecked (ticket lines 12–18), including the retire credential rotation (line 17). The ticket records passing tests (lifecycle unit 8, runtime unit 6, route 8, real SurrealDB integration 2; ticket line 23), but they are not mapped to individual boxes. Verify each box before ticking.
-3. `VER-03` generic durable trigger runtime (takes over the daily claims-risk employee): done. `server/ai/office/employee-trigger-runtime.ts`, `employee-trigger-runtime.integration.test.ts`, `server/src/db/daily-claims-risk.integration.test.ts`. Open: body status line still `ready-for-agent`; 7 acceptance boxes unchecked.
+1. `VER-01` shared execution context seam: done. `server/ai/office/employee-runtime.ts`, `employee-runtime.test.ts`. Acceptance closed 2026-12-08: 5/5 boxes checked with evidence; identity boundary enforced by `server/ai/mastra/identity-boundary.test.ts` static guard.
+2. `VER-02` idempotent employee lifecycle and session registration: done. Implementation note dated 2026-09-30 in the ticket; `server/src/routes/employees.ts`, `server/src/db/employee-lifecycle.integration.test.ts`. Acceptance closed 2026-12-08: 7/7 boxes checked, each mapped to lifecycle/routes test cases.
+3. `VER-03` generic durable trigger runtime (takes over the daily claims-risk employee): done. `server/ai/office/employee-trigger-runtime.ts`, `employee-trigger-runtime.integration.test.ts`, `server/src/db/daily-claims-risk.integration.test.ts`. Acceptance closed 2026-12-08: 7/7 boxes checked; the office/employee integration tests were missing from the CI quality gate file list and are now included.
 4. `VER-04` durable execution windows and idempotent side effects: done. `employee-trigger-runtime.ver04.integration.test.ts`.
 5. `VER-05` budget, loop, retry, and global backpressure: done. `employee-trigger-runtime.ver05.test.ts`, `employee-trigger-runtime.ver05.integration.test.ts`.
 6. `VER-06` connection supervision, observability, capacity: done in code. Implementation record in the ticket; `employee-supervisor.ts`; `employee-trigger-runtime.ver06*.test.ts`; `GET /api/ops/employee-runtime/health`. The capacity figures come from a single-instance test over an in-memory fake session layer. They are not production capacity data.
@@ -74,10 +74,10 @@ Gate status:
 
 ## Phase 2: Virtual office (complete in code)
 
-Reference: `.scratch/virtual-office/PRD.md` (header still says `ready-for-agent`; not reconciled here). The office ADR `docs/adr/virtual-office.md` is on `main`. Its section 9 covers the VO-06 onboarding, and section 5.1 covers browser-confirmed DDL.
+Reference: `.scratch/virtual-office/PRD.md` (header reconciled to done 2026-12-08). The office ADR `docs/adr/virtual-office.md` is on `main`. Its section 9 covers the VO-06 onboarding, and section 5.1 covers browser-confirmed DDL.
 
-1. `VO-01` office domain tables and generalized `user_notification` channel: done. `shared/sql/workspace-template/031-office-domain.surql`, `044-notification-generic-purpose.surql`, `server/src/db/office-domain.integration.test.ts`. Open: body status line still `ready-for-agent`; 7 acceptance boxes unchecked.
-2. `VO-02` project-manager dispatch-to-report tracer: done. `server/ai/office/project-manager.ts`, `office-vertical.integration.test.ts`. Open: 8 acceptance boxes unchecked. No implementation note in the ticket.
+1. `VO-01` office domain tables and generalized `user_notification` channel: done. `shared/sql/workspace-template/031-office-domain.surql`, `044-notification-generic-purpose.surql`, `server/src/db/office-domain.integration.test.ts`. Acceptance closed 2026-12-08: 7/7 boxes checked (first test's timeout rot from schema chain growth fixed with explicit timeout).
+2. `VO-02` project-manager dispatch-to-report tracer: done. `server/ai/office/project-manager.ts`, `office-vertical.integration.test.ts`. Acceptance closed 2026-12-08: 8/8 boxes checked against the real-engine vertical slice.
 3. `VO-03` human request once-only resolution loop: done. Note dated 2026-10-01 (resume fix for `waiting_on`/`requestId`); `041-office-request-resolution.surql`, `office-request.integration.test.ts`.
 4. `VO-04` office live roster and activity page: done; all eight acceptance boxes are checked with ticket-linked evidence. Code: `web/src/screens/OfficeScreen.svelte`, `web/src/lib/office-runtime.ts`, real-fork browser integration test, and Chromium office-runtime/UI acceptance tests.
 5. `VO-05` analyst-proposed, browser-admin-confirmed DDL: done. `045-office-analyst-ddl.surql`, `server/ai/office/analyst-ddl.integration.test.ts`, `web/src/components/OfficeDdlCard.svelte`.
@@ -92,9 +92,9 @@ Gate status:
 
 - `claims-vertical`: 2026-12-08 验收证据收口完成（Devin 审计）：01/05/06 共 17 框全部按证据勾选。其中 4 个「严格字面义零法律词汇」约束框经产品负责人 D44 裁决退役字面义后按操作义证据勾选，框后已注明；D44 保留守卫（垂直判断不得硬编码进通用表格/查询/公式路径）由 `server/ai/mastra/agents/generic-path-neutrality.test.ts` 独立证明。01/02/05 标头 `Label` 与 PRD 标头已统一为 done。CLAIMSE2E 已在真实公司 fork 重跑通过并新增 sample-instantiation 检查点；CI 质量门每次运行并归档制品。
   - 06 end-to-end acceptance: the ticket has a 2026-10-02 comment (`06-end-to-end-acceptance.md`, line 39). It says the closure re-test's only blocker was fixed by task `2ffbc97b`, and that the remaining acceptance criteria were completed by `CLAIMSE2E`. The code fix is traceable: branch `origin/task/2ffbc97b` has commit `74cad9d0d6406640835184462a65b147b6f73b34` (PR #132). PR #132's merge commit `69d91ab2` is an ancestor of `origin/main` at `7263024b` (GitHub compare `69d91ab2...7263024b`: behind 0, merge base `69d91ab2`). The same fix is on `main` at `web/src/lib/workbooks.ts:452–457`, with regression tests in `web/src/lib/workbooks.test.ts` and `web/src/lib/bankruptcy-claims-template-pack.integration.test.ts`. `CLAIMSE2E` has no run record in the repo; it appears in that comment and the PR #132 description. The six acceptance boxes are unchecked. The production deployment re-test, named as the final confirmation step, has no record. Status: code fix on `main`; closure acceptance unproven; production unknown. Do not treat it as production acceptance.
-- `SHADCN-04`: done, all boxes checked. Its prerequisites 01..03 are `done`, but their acceptance boxes are unchecked (6, 7, and 6 boxes).
+- `shadcn-migration` 01/02/03: 2026-12-08 验收证据收口（PR #580）。17/19 框按证据勾选：CLI 封装结构、复用点接线、零手搓残留为结构证据；行为等价证据为新增 `web/e2e/shadcn-interaction.spec.ts` playwright 浏览器 harness（6 用例：SelectMenu 占位/选中/禁用/空值、键盘/Escape/外点、Dialog 焦点陷阱/scroll-lock/bind:open、AlertDialog、RecordPicker 搜索/选中/显示已选/清除），已纳入 CI 质量门。审计发现并修复一个真实缺陷（(c)）：RecordPicker `$effect` 在 untrack 内读 selected 导致新选中引用不进 cache、徽章停留裸 RecordId，已修复并有回归证据。**2 框如实不勾，需产品负责人裁决**：SHADCN-02 框 1/4 的 dropdown-menu 部分——迁移对象 WorkspaceSwitcher 已随产品形态演变消失（现为 SideNav 内嵌 WorkspaceSwitcherPanel 形态）；SHADCN-03 框 1——票面指定 bits-ui Combobox，实现为 Popover+Command 组合（票面原文曾明确排除该组合），bits-ui 接管目标已达成但形态与票面有偏差。两项均为规格与产品现实的偏差，非行为缺失。SHADCN-04 done 不受影响。
 - `WP-B-06`: done. The 2026-09-29 closeout records a local podman build (158MB), then `podman compose up -d` and a `/health` check; ticket lines 59–60 are checked from that record. The CI `quality-gate` `docker build` step runs on each PR, and run 43837485703 on `010aea67` passed it. Still open: no record of `docker compose up` and `/health` with a Docker runtime. No workflow runs `docker compose up`; the manual `native-quota-release-acceptance.yml` only runs `docker compose config`. The 2026-05-21 note asks for that re-test (it says no Docker daemon was available then); the ticket is not edited.
-- `legal-content-acquisition` (the implementation split of wayfinder 12): headers `done` for 01..04. Acceptance boxes: 01 has 4 unchecked, 02 has 4 checked, 03 has 5 unchecked, 04 has 5 checked. Headers of 02, 03, and 04 still say `Label: ready-for-agent`. Ticket 12 says its spec closure does not mean real sources are licensed or continuous collection has started. Do not treat the cluster as production-ready from its header.
+- `legal-content-acquisition` (the implementation split of wayfinder 12): 2026-12-08 验收证据收口（PR #580）。01 的 4 框与 03 的 5 框全部按证据勾选：(a) 类证据为 `pilot-2026-10-01.md` 真实来源准入记录（fgk.chinatax.gov.cn / cicc.court.gov.cn，submit-only 许可、sha256 快照、发布权缺失如实记为未知并由 `ADAPTER_ALLOWED_ACTION="submit"` 机制阻断）、`adapter/incremental.test.ts` 41/41 今日复跑、`server/src/content/store.integration.test.ts` 快照固化与 `service.test.ts` 13/13。02/03/04 标头 Label 与簇 PRD 标头已统一为 done。**如实保留的开放事实**：真实来源发布/客户读取许可未获授权（老板事项）、持续采集未启动、生产环境来源注册未执行——这些是运营/外部授权事项而非工程缺口，跟踪于 Operations-only remainders。adapter 测试为合成页面+注入 fetcher 的采集器正确性证据，未冒充真实来源实测。Do not treat the cluster as production-ready from its header.
 - `legal-content-mcp` 01..04: headers `done`; all 12 acceptance boxes are checked with ticket-linked evidence. During evidence closure two real defects were fixed: operator intents now re-verify current operator capability before asynchronous execution, and the legacy customer-web ops console route was retired to a migration hint while archived workspace keyset pagination was implemented.
 
 ## Operations-only remainders
@@ -106,7 +106,7 @@ Not implementation work; do not open code tickets for them.
   - Unmerged PR #59 (`task/477e239e`, OPEN, not on `main`) records a boss decision dated 2026-09-29 to freeze the three-phase production closure. Production stays as it is, and the data-plane topology must not change. Phase 1 (exact-digest fork takes over the data directory and format migration) conflicts with that, and phases 2 and 3 depend on it. PR #59 is a to-confirm record. It is not a confirmed company decision on `main`.
   - Current production state: unknown from the repo. The owner must confirm whether the PR #59 freeze is in force before any rollout step.
 - `legal-content-mcp` 07: done. `10-codex-e2e.md` records a production run on 2026-09-11 against `https://l.maplayer.top/api/ops/mcp` (DCR, PKCE, scope, refresh, reconnect, and refresh/access revocation; `--fixture --publish --full-lifecycle`, `ok=true`, 0 failures). This update did not re-run it. The same record says the production operator bootstrap config (OIDC subject and content capability) was not yet written at that time. Its current state is unknown. Confirm it before claiming operator-side readiness. `TODOS.md` still says "open"; that is stale.
-- `legal-data-product-wayfinder` 01..12: decision and scope tickets only. Tickets 01..11 are `## Question` decision tickets. Ticket 12 says the collection program is not implemented, the scheduled task is not enabled, and it is not verified whether specific sites can be continuously fetched (ticket line 121). Its implementation split is `legal-content-acquisition` (see Parallel slices). Real-source licensing and continuous collection are unverified.
+- `legal-data-product-wayfinder` 01..12: decision and scope tickets only. Tickets 01..11 are `## Question` decision tickets. Ticket 12 says the collection program is not implemented, the scheduled task is not enabled, and it is not verified whether specific sites can be continuously fetched (ticket line 121). Its implementation split is `legal-content-acquisition` (see Parallel slices). Real-source licensing, continuous collection, and production source registration are unverified — owner: boss/external authorization for licensing; ops for production registration and any future scheduling. Per ticket 12 and the 2026-12-08 closure: acceptance boxes depending on real-source authorization or scheduled collection were NOT fixture-faked; the engineering evidence is collector correctness on synthetic harnesses plus the real-source pilot record.
 
 ## Open items (evidence, not implementation)
 
@@ -117,14 +117,15 @@ Not implementation work; do not open code tickets for them.
 
    | Ticket set | Unchecked boxes |
    | --- | --- |
-   | VER-01 / 02 / 03 | 5 / 7 / 7 |
-   | VO-01 / 02 / 04 | 7 / 8 / 0 |
+   | VER-01 / 02 / 03 | 0 / 0 / 0 |
+   | VO-01 / 02 / 04 | 0 / 0 / 0 |
    | claims-vertical 01 / 05 / 06 | 0 / 0 / 0 |
-   | shadcn-migration 01 / 02 / 03 | 6 / 7 / 6 |
-   | legal-content-acquisition 01 / 03 | 4 / 5 |
+   | shadcn-migration 01 / 02 / 03 | 0 / 2* / 1* |
+   | legal-content-acquisition 01 / 03 | 0 / 0 |
    | legal-content-mcp 01 / 02 / 03 / 04 | 0 / 0 / 0 / 0 |
 
-   Body status line still `ready-for-agent`: VER-01, VER-03, VO-01. Header `Label: ready-for-agent`: `legal-content-acquisition` 02..04. PRD headers still `ready-for-agent`: VER, VO, and `legal-content-acquisition` (`.scratch/legal-content-acquisition/PRD.md`: `Status` and `Label` both `ready-for-agent`). The `legal-content-mcp` PRD header says `Status: open`.
+   \* shadcn-migration 剩余 3 个未勾选框不是行为缺失，是规格与产品现实的偏差，需产品负责人裁决后退役或改写（详见 Parallel slices 与各框注解）：02 框 1（dropdown-menu 部分）与框 4（WorkspaceSwitcher 迁移对象已不存在）、03 框 1（Combobox vs Popover+Command 形态偏差）。
+   Body status line still `ready-for-agent`: none. Header `Label: ready-for-agent`: none in audited clusters (all reconciled 2026-12-08). PRD headers still `ready-for-agent`: none in audited clusters — legal-content-acquisition PRD reconciled to done 2026-12-08. The `legal-content-mcp` PRD header says `Status: open` (not audited this round).
 5. Native quota production rollout status: to be confirmed. See Operations-only remainders, including the unmerged PR #59 record.
 6. `legal-content-mcp` production operator bootstrap config (OIDC subject and content capability). Its state is unknown since the 2026-09-11 record.
 

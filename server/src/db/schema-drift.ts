@@ -71,9 +71,14 @@ export function parseTableFields(table: string, infoResult: unknown): FieldInfo[
   const out: FieldInfo[] = [];
   for (const f of fields) {
     if (typeof f !== "object" || f === null) continue;
-    const name = Reflect.get(f, "name");
+    const rawName = Reflect.get(f, "name");
     const kind = Reflect.get(f, "kind");
-    if (typeof name !== "string" || typeof kind !== "string") continue;
+    if (typeof rawName !== "string" || typeof kind !== "string") continue;
+    // 保留字字段名在 INFO 输出中带反引号（实测：`sequence`/`before`/`after` 返回为
+    // "`sequence`" 等），而物理行键不带——不归一化会把 schema 字段误判为缺失+多余双重漂移。
+    const name = rawName.length > 2 && rawName.startsWith("`") && rawName.endsWith("`")
+      ? rawName.slice(1, -1)
+      : rawName;
     if (name.includes(".")) continue; // 嵌套字段（x.* 与 x.y 点路径）v1 不覆盖：实测父对象缺失时嵌套键不触发全行强制失败
     const defaultExpr = Reflect.get(f, "default");
     out.push({
@@ -339,4 +344,44 @@ export function formatDriftLines(result: DriftScanResult): string[] {
     lines.push(`ERROR ${err.database}${err.table ? `/${err.table}` : ""} ${err.message}`);
   }
   return lines;
+}
+
+// ---- 迁移内预检修复块 ----
+// 解决死锁：修复写在版本化迁移里（可审计、适用所有工作区、含全新环境），但预检先于迁移执行，
+// 人工类漂移不除则发布永远过不了预检。迁移作者把幂等修复语句包在标记块内，预检在扫描后、
+// 判定前对工作区库执行一次（重复执行必须 no-op），再复扫。非收窄修复不得入块。
+
+const REPAIR_BEGIN = "-- >>preflight-repair-begin";
+const REPAIR_END = "-- >>preflight-repair-end";
+
+/** 从迁移 SQL 文本提取全部预检修复块（保留原始顺序，含注释以便审计）。 */
+export function extractPreflightRepairs(sql: string): string[] {
+  const blocks: string[] = [];
+  let rest = sql;
+  for (;;) {
+    const begin = rest.indexOf(REPAIR_BEGIN);
+    if (begin === -1) break;
+    const end = rest.indexOf(REPAIR_END, begin);
+    if (end === -1) break;
+    const body = rest.slice(begin + REPAIR_BEGIN.length, end);
+    const statements = body
+      .split("\n")
+      .filter((line) => line.trim().length > 0 && !line.trim().startsWith("--"))
+      .join("\n")
+      .trim();
+    if (statements.length > 0) blocks.push(statements);
+    rest = rest.slice(end + REPAIR_END.length);
+  }
+  return blocks;
+}
+
+/** 块内含 `DELETE FROM t WHERE <cond>;` 语句时可推导删除前计数查询；其他形态返回 null（跳过计数不阻断）。 */
+export function deriveDeleteCountSql(block: string): { table: string; countSql: string } | null {
+  const match = /DELETE\s+FROM\s+(?:ONLY\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\s+WHERE\s+([^;]+);/is.exec(block);
+  if (!match) return null;
+  const [, table, cond] = match;
+  return {
+    table,
+    countSql: `SELECT count() FROM \`${table}\` WHERE ${cond.trim()} GROUP ALL;`,
+  };
 }

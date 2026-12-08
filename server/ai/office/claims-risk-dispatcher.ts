@@ -1,8 +1,5 @@
 import { StringRecordId } from "surrealdb";
-import { getRootDatabaseSession } from "../../src/db/root-connection";
-import { isWorkspaceReadOnly } from "../../src/workspaces/workspace-write-access";
 import { runDailyClaimsRiskCheck, type ClaimsRiskStore } from "./daily-claims-risk";
-import { getEmployeeTriggerRuntime } from "./employee-service";
 import type {
   EmployeeTriggerRuntime,
   TriggerSession,
@@ -10,43 +7,17 @@ import type {
 import { createSurrealClaimsRiskStore, type EmployeeQuerySession } from "./surreal-claims-risk-store";
 
 /**
- * 每日债权风险 trigger adapter（VER03）：定时观察只负责两件事——
- * 用 root 枚举 active workspace 并保证专用员工身份/凭证存在（启动枚举与凭证维护），
- * 然后向通用 trigger runtime 投递幂等触发。employee SIGNIN、执行窗口、
- * 触发持久化、结果与关停全部归 runtime；用户提醒由 handler 内既有检查逻辑产生。
+ * 每日债权风险提醒的资格检查、开岗与投递。检查和提醒在员工执行窗口内运行。
  */
 
 export const CLAIMS_RISK_REASON = "daily-claims-risk";
-
-export type ClaimsRiskEmployeeTarget = {
-  database: string;
-  /** 员工 user record id（如 "user:claims_risk_reminder"）。 */
-  employeeId: string;
-};
-
-export type ClaimsRiskTriggerQueue = Pick<EmployeeTriggerRuntime, "isReconcileDue" | "reconcile">;
-
-export type ClaimsRiskDispatchDeps = {
-  now?: () => Date;
-  listEmployees?: () => Promise<ClaimsRiskEmployeeTarget[]>;
-  /** 测试注入 trigger runtime；默认生产单例。 */
-  triggerRuntime?: ClaimsRiskTriggerQueue;
-};
-
-export type ClaimsRiskDispatchResult = {
-  targets: number;
-  completed: number;
-  /** 当日幂等键已由先前投递完成，本次只观察不重跑。 */
-  coalesced: number;
-  failed: number;
-};
 
 export type RootEmployeeProvisioningSession = {
   query<T = Record<string, unknown>>(sql: string, params?: Record<string, unknown>): Promise<T[]>;
 };
 
 const CLAIMS_RISK_EMPLOYEE_SUBJECT = "claims-risk-reminder";
-const CLAIMS_RISK_EMPLOYEE_ID = "user:claims_risk_reminder";
+export const CLAIMS_RISK_EMPLOYEE_ID = "user:claims_risk_reminder";
 
 export async function ensureClaimsRiskEmployee(
   root: RootEmployeeProvisioningSession,
@@ -94,56 +65,30 @@ export async function ensureClaimsRiskEmployee(
   return { employeeId, subject, secret };
 }
 
-function shanghaiDateKey(date: Date): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Asia/Shanghai",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(date);
+const shanghaiDateFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Shanghai",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+export function shanghaiDateKey(date: Date): string {
+  const parts = shanghaiDateFormat.formatToParts(date);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((item) => item.type === type)?.value ?? "";
   return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
-/**
- * 债权提醒是可选模板包能力（bankruptcy-claims）：只在工作区真实启用了该包
- * 工作簿（risk_reminders_enabled = true）时才 provision 专用员工身份/凭证。
- * 通用工作区连门控检查都发生在其自身库内一次轻量 SELECT——不创建
- * claims-risk 员工、凭证或触发，默认产品不留法律域尾迹。
- */
-export async function listClaimsRiskEmployees(
-  getSession: typeof getRootDatabaseSession = getRootDatabaseSession,
-  readOnly = (database: string) => getSession("_system").then((db) => isWorkspaceReadOnly(database, db)),
-): Promise<ClaimsRiskEmployeeTarget[]> {
-  const system = await getSession("_system");
-  const [workspaces] = await system.query<[{ db_name?: unknown }[]]>(
-    'SELECT db_name FROM workspace WHERE status = "active"',
-  );
-  const targets: ClaimsRiskEmployeeTarget[] = [];
-  for (const workspace of workspaces) {
-    const database = typeof workspace.db_name === "string" ? workspace.db_name : "";
-    if (!database) continue;
-    const root = await getSession(database);
-    const [enabledWorkbooks] = await root.query<[{ id?: unknown }[]]>(
-      `SELECT id FROM workbook
+export async function claimsRiskEnabled(root: TriggerSession): Promise<boolean> {
+  const [workbooks, employees] = await root.query<[{ id: unknown }[], { status?: string }[]]>(
+    `SELECT id FROM workbook
        WHERE risk_reminders_enabled = true AND template.key = "bankruptcy-claims"
-       LIMIT 1`,
-    );
-    if (!enabledWorkbooks?.length) continue;
-    if (await readOnly(database)) continue;
-    const provisioningSession: RootEmployeeProvisioningSession = {
-      async query<T = Record<string, unknown>>(sql: string, params?: Record<string, unknown>) {
-        const [rows] = await root.query<[T[]]>(sql, params);
-        return rows ?? [];
-      },
-    };
-    const employee = await ensureClaimsRiskEmployee(provisioningSession);
-    targets.push({ database, employeeId: employee.employeeId });
-  }
-  return targets;
+       LIMIT 1;
+     SELECT virtual_profile.status AS status FROM ${CLAIMS_RISK_EMPLOYEE_ID};`,
+  );
+  return workbooks.length > 0 && (employees.length === 0 || employees[0]?.status === "active");
 }
 
-function asEmployeeQuerySession(session: TriggerSession): EmployeeQuerySession {
+function rowQuery(session: TriggerSession): EmployeeQuerySession {
   return {
     async query<T = Record<string, unknown>>(sql: string, params?: Record<string, unknown>) {
       const results = await session.query<[T[]]>(sql, params);
@@ -167,7 +112,7 @@ export function registerClaimsRiskHandler(
 ): void {
   const now = deps.now ?? (() => new Date());
   const storeFor = deps.storeFor
-    ?? ((session: TriggerSession) => createSurrealClaimsRiskStore(asEmployeeQuerySession(session)));
+    ?? ((session: TriggerSession) => createSurrealClaimsRiskStore(rowQuery(session)));
   runtime.registerHandler(CLAIMS_RISK_REASON, async ({ trigger, session, effects }) =>
     effects.runEffect("risk-check", () =>
       runDailyClaimsRiskCheck(storeFor(session), {
@@ -178,84 +123,26 @@ export function registerClaimsRiskHandler(
   );
 }
 
-export function createClaimsRiskReconcileTick(
-  deps: ClaimsRiskDispatchDeps = {},
-): () => Promise<ClaimsRiskDispatchResult> {
-  const runtime = deps.triggerRuntime ?? getEmployeeTriggerRuntime();
-  const dispatchedDates = new Map<string, string>();
-  let nextFullAt = -Infinity;
-  return async () => {
-    const now = (deps.now ?? (() => new Date()))();
-    const checkDate = shanghaiDateKey(now);
-    const targets = new Map((await (deps.listEmployees ?? listClaimsRiskEmployees)())
-      .map((target) => [JSON.stringify([target.database, target.employeeId]), target]));
-    const full = now.getTime() >= nextFullAt;
-    if (full) nextFullAt = now.getTime() + 10 * 60_000;
-    for (const key of dispatchedDates.keys()) {
-      if (!targets.has(key)) dispatchedDates.delete(key);
-    }
-    const summary = { targets: targets.size, completed: 0, coalesced: 0, failed: 0 };
-    for (const [key, target] of targets) {
-      const dispatchDue = dispatchedDates.get(key) !== checkDate;
-      if (!full && !dispatchDue && !runtime.isReconcileDue(target, now)) continue;
-      try {
-        const result = await runtime.reconcile(target, {
-          trackDue: true,
-          discover: dispatchDue ? async () => [{
-            ...target,
-            reason: CLAIMS_RISK_REASON,
-            payloadRef: checkDate,
-            chainDepth: 0,
-            idempotencyKey: `${CLAIMS_RISK_REASON}:${target.employeeId}:${checkDate}`,
-          }] : undefined,
-        });
-        if (!dispatchDue) continue;
-        const delivery = result.deliveries?.[0];
-        if (delivery?.triggerId) dispatchedDates.set(key, checkDate);
-        if (delivery?.outcome === "completed") summary.completed += 1;
-        else if (delivery?.outcome === "coalesced") summary.coalesced += 1;
-        else summary.failed += 1;
-      } catch (cause) {
-        summary.failed += 1;
-        console.error("[claims-risk] trigger delivery failed", {
-          database: target.database,
-          message: cause instanceof Error ? cause.message : String(cause),
-        });
-      }
-    }
-    return summary;
-  };
-}
+export async function dispatchClaimsRiskReminder(
+  runtime: Pick<EmployeeTriggerRuntime, "enqueue">,
+  root: TriggerSession,
+  database: string,
+  checkDate: string,
+) {
+  const idempotencyKey = `${CLAIMS_RISK_REASON}:${CLAIMS_RISK_EMPLOYEE_ID}:${checkDate}`;
+  const [existing] = await root.query<[unknown[]]>(
+    "SELECT VALUE id FROM employee_trigger WHERE idempotency_key = $key LIMIT 1;",
+    { key: idempotencyKey },
+  );
+  if (existing[0] != null) return { outcome: "coalesced" as const, triggerId: String(existing[0]) };
 
-export type ClaimsRiskDispatcherHandle = { stop(): Promise<void> };
-
-export function startClaimsRiskReminderDispatcher(
-  deps: ClaimsRiskDispatchDeps & {
-    intervalMs?: number;
-    triggerRuntime?: EmployeeTriggerRuntime;
-    storeFor?: (session: TriggerSession) => ClaimsRiskStore;
-  } = {},
-): ClaimsRiskDispatcherHandle {
-  const runtime = deps.triggerRuntime ?? getEmployeeTriggerRuntime();
-  registerClaimsRiskHandler(runtime, { now: deps.now, storeFor: deps.storeFor });
-  runtime.start();
-  const dispatch = createClaimsRiskReconcileTick({ ...deps, triggerRuntime: runtime });
-  let running: Promise<unknown> | null = null;
-  const tick = () => {
-    if (running) return;
-    running = dispatch()
-      .catch((cause) => console.error("[claims-risk] dispatch failed", {
-        message: cause instanceof Error ? cause.message : String(cause),
-      }))
-      .finally(() => { running = null; });
-  };
-  tick();
-  const timer = setInterval(tick, deps.intervalMs ?? 60_000);
-  return {
-    async stop() {
-      clearInterval(timer);
-      await running;
-      await runtime.stop();
-    },
-  };
+  const { employeeId } = await ensureClaimsRiskEmployee(rowQuery(root));
+  return runtime.enqueue({
+    database,
+    employeeId,
+    reason: CLAIMS_RISK_REASON,
+    payloadRef: checkDate,
+    chainDepth: 0,
+    idempotencyKey,
+  });
 }
