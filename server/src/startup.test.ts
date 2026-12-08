@@ -151,7 +151,7 @@ describe("server startup", () => {
     ]);
   });
 
-  test("监听后启动债权风险 dispatcher，关停时等待执行窗口收尾", async () => {
+  test("监听后启动员工 reconcile，关停时等待执行窗口收尾", async () => {
     const calls: string[] = [];
     const running = await startServer({
       host: "127.0.0.1",
@@ -167,9 +167,9 @@ describe("server startup", () => {
       createApp: () => ({ fetch: () => new Response("ok") }),
       serve: () => ({ stop: () => calls.push("server:stop") }),
       startReconcileLoop: () => ({ stop: () => {} }),
-      startClaimsRiskDispatcher: () => {
-        calls.push("claims-risk:start");
-        return { async stop() { calls.push("claims-risk:stop"); } };
+      startEmployeeReconciler: () => {
+        calls.push("employee-reconcile:start");
+        return { async stop() { calls.push("employee-reconcile:stop"); } };
       },
       closeRootConnection: async () => { calls.push("root:close"); },
     });
@@ -177,9 +177,9 @@ describe("server startup", () => {
     await running.shutdown("SIGTERM");
 
     expect(calls).toEqual([
-      "claims-risk:start",
+      "employee-reconcile:start",
       "server:stop",
-      "claims-risk:stop",
+      "employee-reconcile:stop",
       "root:close",
     ]);
   });
@@ -297,8 +297,8 @@ describe("server startup", () => {
         calls.push("reconcile:start");
         return { stop: () => {} };
       },
-      startClaimsRiskDispatcher: () => {
-        calls.push("claims-risk:start");
+      startEmployeeReconciler: () => {
+        calls.push("employee-reconcile:start");
         return { async stop() {} };
       },
       closeRootConnection: async () => { calls.push("root:close"); },

@@ -3,13 +3,13 @@ import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { StringRecordId, Surreal } from "surrealdb";
 import { SignJWT, exportSPKI, generateKeyPair } from "jose";
 import { homedir } from "node:os";
+import { createEmployeeReconciler, watchWorkspaceReconcile } from "./employee-reconciler";
 import { createEmployeeLifecycle } from "./employee-lifecycle";
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeTriggerRuntime, type EmployeeTriggerRuntime } from "./employee-trigger-runtime";
 import {
   bootstrapOffice,
-  createOfficeReconcileTick,
   notifyOfficeTask,
   officeManagerEmployeeId,
   reconcileOfficeWorkspace,
@@ -35,8 +35,10 @@ import { createOfficeRequest } from "./office-domain";
 
 const opened: Surreal[] = [];
 const fixtureCleanup: Array<() => void> = [];
+const reconcilers: { stop(): Promise<void> }[] = [];
 
 afterEach(async () => {
+  await Promise.all(reconcilers.splice(0).map((reconciler) => reconciler.stop()));
   await Promise.allSettled(opened.splice(0).map((db) => db.close()));
   for (const cleanup of fixtureCleanup.splice(0)) cleanup();
 });
@@ -511,13 +513,15 @@ describe("VO03 人类请求一次性解决闭环（真实 SurrealDB）", () => {
     await other.close();
 
     let at = Date.now();
-    const tick = createOfficeReconcileTick({
-      now: () => new Date(at), listDatabases: async () => [fixture.database],
-      rootSession: async () => fixture.root,
-      triggerRuntime: stack.triggerRuntime,
-      onError: (_database, cause) => { throw cause; },
+    const reconciler = createEmployeeReconciler({
+      now: () => at, listDatabases: async () => [fixture.database],
+      connection: () => fixture.root,
+      watch: (root, _database, wake) => watchWorkspaceReconcile(root, wake),
+      runtime: stack.triggerRuntime,
+      onError: (phase, database) => { throw new Error(phase + " failed: " + database); },
     });
-    await tick();
+    reconcilers.push(reconciler);
+    await reconciler.tick();
 
     // 收件人拒绝 ask_pick——终态落库但**不**调用 wake（模拟浏览器在两者之间崩溃）。
     const member = await jwtSession(fixture, { sub: "member-sub", ac: "participant" });
@@ -526,8 +530,12 @@ describe("VO03 人类请求一次性解决闭环（真实 SurrealDB）", () => {
 
     // reconcile 补投丢失的唤醒：同幂等键投递，收件人不需要重新回答。
     at += 60_000;
-    await tick();
-    expect(await rows(fixture, 'SELECT id FROM employee_trigger WHERE reason = "office-request-resolved"')).toHaveLength(1);
+    const triggers = await waitFor(async () => {
+      await reconciler.tick();
+      const result = await rows(fixture, 'SELECT id FROM employee_trigger WHERE reason = "office-request-resolved"');
+      return result.length ? result : null;
+    });
+    expect(triggers).toHaveLength(1);
     const summary = await reconcileOfficeWorkspace({
       runtime: stack.triggerRuntime,
       root: { query: (sql, params) => fixture.root.query(sql, params) },

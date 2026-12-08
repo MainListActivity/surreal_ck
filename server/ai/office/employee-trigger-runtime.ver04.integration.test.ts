@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { Surreal } from "surrealdb";
 import { homedir } from "node:os";
+import { createEmployeeReconciler, watchWorkspaceReconcile } from "./employee-reconciler";
 import { createMastraEmployeeDriver } from "./employee-mastra-runner";
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
 import { createEmployeeTriggerRuntime, type TriggerSession } from "./employee-trigger-runtime";
@@ -173,7 +174,7 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     await employeeRuntime.stop();
   }, 60_000);
 
-  test("认领后崩溃：lease 持有期间不抢跑，过期后 reconcile 恢复窗口", async () => {
+  test("认领后崩溃：重启时记住未来 lease，到期才开会话并恢复一次", async () => {
     const fixture = await setupFixture();
     const employeeRuntime = await realSessions(fixture);
     let killed = false;
@@ -185,10 +186,12 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
       }
       return false;
     });
+    let at = Date.now();
     const runtime = createEmployeeTriggerRuntime({
       sessions,
       driver: createMastraEmployeeDriver,
       leaseTtlMs: 150,
+      now: () => new Date(at),
     });
     runtime.start();
     let businessWrites = 0;
@@ -215,10 +218,30 @@ describe("VER04 可恢复执行窗口（真实 SurrealDB + 真实 Mastra driver�
     expect(held.outcome).toBe("coalesced");
     expect(businessWrites).toBe(0);
 
-    // lease 过期：reconcile 原子重认领（attempts=2）→ 无 snapshot → start → 完成
-    await Bun.sleep(250);
-    const summary = await runtime.reconcile({ database: DB, employeeId: EMPLOYEE });
-    expect(summary).toMatchObject({ scanned: 1, reclaimed: 1, completed: 1 });
+    // 重建调度器从数据库恢复期限。到期前不查询工作区、不新开 SIGNIN。
+    const reconciler = createEmployeeReconciler({
+      runtime,
+      now: () => at,
+      connection: () => fixture.root,
+      listDatabases: async () => [DB],
+      watch: (root, _database, wake) => watchWorkspaceReconcile(root, wake),
+      onError: (phase, database) => { throw new Error(phase + " failed: " + database); },
+    });
+    try {
+      const signins = employeeRuntime.sessionStats().connects;
+      await reconciler.tick();
+      at += 149;
+      await reconciler.tick();
+      expect(employeeRuntime.sessionStats().connects).toBe(signins);
+      expect((await triggerRows(fixture))[0]?.status).toBe("leased");
+      at += 1;
+      await Promise.all([reconciler.tick(), reconciler.tick()]);
+      expect(employeeRuntime.sessionStats().connects).toBe(signins + 1);
+      await reconciler.tick();
+      expect(employeeRuntime.sessionStats().connects).toBe(signins + 1);
+    } finally {
+      await reconciler.stop();
+    }
     row = (await triggerRows(fixture))[0]!;
     expect(row.status).toBe("completed");
     expect(row.attempts).toBe(2);

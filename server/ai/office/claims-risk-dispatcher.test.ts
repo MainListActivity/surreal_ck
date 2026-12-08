@@ -3,39 +3,18 @@ import type { ClaimsRiskStore } from "./daily-claims-risk";
 import {
   CLAIMS_RISK_REASON,
   ensureClaimsRiskEmployee,
-  listClaimsRiskEmployees,
+  claimsRiskEnabled,
+  dispatchClaimsRiskReminder,
+  shanghaiDateKey,
   registerClaimsRiskHandler,
-  createClaimsRiskReconcileTick,
-  type ClaimsRiskTriggerQueue,
   type RootEmployeeProvisioningSession,
 } from "./claims-risk-dispatcher";
-import type { getRootDatabaseSession } from "../../src/db/root-connection";
 import type {
-  EnqueueResult,
   TriggerDelivery,
   TriggerEnvelope,
   TriggerHandler,
   TriggerSession,
 } from "./employee-trigger-runtime";
-
-function fakeQueue(
-  respond: (delivery: TriggerDelivery) => Promise<EnqueueResult>,
-): { queue: ClaimsRiskTriggerQueue; deliveries: TriggerDelivery[] } {
-  const deliveries: TriggerDelivery[] = [];
-  return {
-    deliveries,
-    queue: {
-      isReconcileDue() {
-        return false;
-      },
-      async reconcile(_target, options) {
-        const discovered = await options?.discover?.({ query: async () => { throw new Error("unexpected query"); } }) ?? [];
-        deliveries.push(...discovered);
-        return { scanned: 0, reclaimed: 0, completed: 0, waiting: 0, failed: 0, deliveries: await Promise.all(discovered.map(respond)) };
-      },
-    },
-  };
-}
 
 function captureHandler(): {
   runtime: { registerHandler(reason: string, handler: TriggerHandler): void };
@@ -103,101 +82,58 @@ describe("OIP-18 风险提醒 trigger adapter", () => {
     });
   });
 
-  test("门控：只有存在已启用债权工作簿的 workspace 才 provision 员工并进入投递名单", async () => {
-    const queried: { db: string; sql: string }[] = [];
-    const getSession = (async (database: string) => ({
-      async query(sql: string) {
-        queried.push({ db: database, sql });
-        if (database === "_system") {
-          return [[{ db_name: "ws_generic" }, { db_name: "ws_claims" }, { db_name: "ws_lapsed" }]];
-        }
-        if (sql.includes("FROM workbook")) {
-          // ws_generic 无债权包/未启用 → 空；ws_claims 已启用。
-          return [[...(database !== "ws_generic" ? [{ id: "workbook:c1" }] : [])]];
-        }
-        if (sql.includes("FROM user:claims_risk_reminder")) {
-          return [[{ id: "user:claims_risk_reminder", subject: "claims-risk-reminder" }]];
-        }
-        if (sql.includes("FROM employee_credential")) {
-          return [[{ secret: "existing-secret" }]];
-        }
-        return [[]];
-      },
-    })) as unknown as typeof getRootDatabaseSession;
-
-    const targets = await listClaimsRiskEmployees(getSession, async (database) => database === "ws_lapsed");
-
-    expect(targets).toEqual([{ database: "ws_claims", employeeId: "user:claims_risk_reminder" }]);
-    // 通用工作区只做了一次门控 SELECT，不触碰 user / employee_credential。
-    const genericQueries = queried.filter((entry) => entry.db === "ws_generic").map((entry) => entry.sql);
-    expect(genericQueries).toHaveLength(1);
-    expect(genericQueries[0]).toContain("FROM workbook");
-    expect(queried.some((entry) => entry.db === "ws_generic" && entry.sql.includes("employee_credential"))).toBe(false);
-    expect(queried.filter((entry) => entry.db === "ws_lapsed")).toHaveLength(1);
+  test("资格检查只读已启用的债权工作簿与员工状态", async () => {
+    const queries: string[] = [];
+    let enabled = false;
+    let status: string | undefined;
+    const root: TriggerSession = {
+      query: (async (sql) => {
+        queries.push(sql);
+        return [enabled ? [{ id: "workbook:claims" }] : [], status ? [{ status }] : []];
+      }) as TriggerSession["query"],
+    };
+    expect(await claimsRiskEnabled(root)).toBe(false);
+    enabled = true;
+    expect(await claimsRiskEnabled(root)).toBe(true);
+    status = "paused";
+    expect(await claimsRiskEnabled(root)).toBe(false);
+    status = "active";
+    expect(await claimsRiskEnabled(root)).toBe(true);
+    expect(queries).toHaveLength(4);
+    expect(queries.every((sql) => sql.includes('template.key = "bankruptcy-claims"'))).toBe(true);
+    expect(queries.some((sql) => sql.includes("employee_credential"))).toBe(false);
   });
 
-  test("dispatch 为每个 workspace 投递持久化触发，幂等键含员工与日期", async () => {
-    const { queue, deliveries } = fakeQueue(async () => ({
-      outcome: "completed",
-      triggerId: "employee_trigger:t1",
-    }));
-    const result = await createClaimsRiskReconcileTick({
-      now: () => new Date("2026-09-30T01:00:00.000Z"),
-      listEmployees: async () => [
-        { database: "ws_alpha", employeeId: "user:claims_risk_reminder" },
-        { database: "ws_beta", employeeId: "user:claims_risk_reminder" },
-      ],
-      triggerRuntime: queue,
-    })();
-
-    expect(result).toEqual({ targets: 2, completed: 2, coalesced: 0, failed: 0 });
-    expect(deliveries).toEqual([
-      {
-        database: "ws_alpha",
-        employeeId: "user:claims_risk_reminder",
-        reason: "daily-claims-risk",
-        payloadRef: "2026-09-30",
-        chainDepth: 0,
-        idempotencyKey: "daily-claims-risk:user:claims_risk_reminder:2026-09-30",
+  test("每日触发携带上海日期和稳定幂等键，复用 runtime 对重复触发的处理", async () => {
+    const deliveries: TriggerDelivery[] = [];
+    let persisted = false;
+    const root: TriggerSession = {
+      query: (async (sql) => {
+        if (sql.includes("FROM employee_trigger")) return [persisted ? ["employee_trigger:t1"] : []];
+        if (sql.includes("SELECT id, subject")) return [[{ id: "user:claims_risk_reminder", subject: "claims-risk-reminder" }]];
+        return [[{ secret: "fixture-only" }]];
+      }) as TriggerSession["query"],
+    };
+    const queue = {
+      async enqueue(delivery: TriggerDelivery) {
+        deliveries.push(delivery);
+        persisted = true;
+        return { outcome: "completed", triggerId: "employee_trigger:t1" } as const;
       },
-      {
-        database: "ws_beta",
-        employeeId: "user:claims_risk_reminder",
-        reason: "daily-claims-risk",
-        payloadRef: "2026-09-30",
-        chainDepth: 0,
-        idempotencyKey: "daily-claims-risk:user:claims_risk_reminder:2026-09-30",
-      },
-    ]);
-  });
-
-  test("同一工作区同一天重复投递由 runtime 收敛为 coalesced，不再产生第二次检查", async () => {
-    const { queue } = fakeQueue(async () => ({
-      outcome: "coalesced",
-      triggerId: "employee_trigger:t1",
-    }));
-    const result = await createClaimsRiskReconcileTick({
-      now: () => new Date("2026-09-30T01:00:00.000Z"),
-      listEmployees: async () => [{ database: "ws_alpha", employeeId: "user:claims_risk_reminder" }],
-      triggerRuntime: queue,
-    })();
-    expect(result).toEqual({ targets: 1, completed: 0, coalesced: 1, failed: 0 });
-  });
-
-  test("投递被拒或执行失败计入 failed，其余目标不受影响", async () => {
-    const { queue } = fakeQueue(async (delivery) => {
-      if (delivery.database === "ws_bad") throw new Error("employee-trigger-runtime-stopped");
-      return { outcome: "failed", error: "no such employee" };
+    };
+    const date = shanghaiDateKey(new Date("2026-09-30T16:00:00.000Z"));
+    expect((await dispatchClaimsRiskReminder(queue, root, "ws_alpha", date)).outcome).toBe("completed");
+    expect(await dispatchClaimsRiskReminder(queue, root, "ws_alpha", date)).toEqual({
+      outcome: "coalesced", triggerId: "employee_trigger:t1",
     });
-    const result = await createClaimsRiskReconcileTick({
-      now: () => new Date("2026-09-30T01:00:00.000Z"),
-      listEmployees: async () => [
-        { database: "ws_bad", employeeId: "user:claims_risk_reminder" },
-        { database: "ws_ok", employeeId: "user:claims_risk_reminder" },
-      ],
-      triggerRuntime: queue,
-    })();
-    expect(result).toEqual({ targets: 2, completed: 0, coalesced: 0, failed: 2 });
+    expect(deliveries).toEqual([{
+      database: "ws_alpha",
+      employeeId: "user:claims_risk_reminder",
+      reason: "daily-claims-risk",
+      payloadRef: "2026-10-01",
+      chainDepth: 0,
+      idempotencyKey: "daily-claims-risk:user:claims_risk_reminder:2026-10-01",
+    }]);
   });
 
   test("handler 用触发的 payloadRef 作为 checkDate，以员工会话跑既有检查逻辑", async () => {

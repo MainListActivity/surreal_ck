@@ -31,19 +31,12 @@ import {
   probeNativeQuotaHttp,
   verifyNativeQuotaRootHandshake,
 } from "./db/native-quota/startup-gate";
-import {
-  startClaimsRiskReminderDispatcher,
-  type ClaimsRiskDispatcherHandle,
-} from "../ai/office/claims-risk-dispatcher";
+import { startEmployeeReconciler, type EmployeeReconcilerHandle } from "../ai/office/employee-reconciler";
 import {
   startEmployeeSupervision,
   stopEmployeeRuntime,
   stopEmployeeTriggerRuntime,
 } from "../ai/office/employee-service";
-import {
-  startOfficeReconciler,
-  type OfficeReconcilerHandle,
-} from "../ai/office/office-trigger-adapter";
 import {
   startNativeQuotaRuntime,
   type NativeQuotaRuntimeHandle,
@@ -100,9 +93,8 @@ export type StartServerDeps = {
   startPaddleReconciliation?: () => ReturnType<typeof startPaddleReconciliationLoop>;
   startPaddleBillingCountry?: () => ReturnType<typeof startPaddleBillingCountryBackfill>;
   startQuotaRuntime?: () => NativeQuotaRuntimeHandle;
-  startClaimsRiskDispatcher?: () => ClaimsRiskDispatcherHandle;
-  /** 办公室领域 reconciliation（VO02）；test 环境默认不启动。 */
-  startOfficeReconciler?: () => OfficeReconcilerHandle;
+  /** 办公室触发恢复与每日债权提醒；test 环境默认不启动。 */
+  startEmployeeReconciler?: () => EmployeeReconcilerHandle;
   startTestSubjectReaper?: () => { stop(): void };
   startProvisioningConvergence?: () => { stop(): void };
   startInvitationConvergence?: () => { stop(): void };
@@ -187,10 +179,8 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     ?? (envName === "test"
       ? () => ({ stop() {} })
       : startNativeQuotaRuntime);
-  const startClaimsRisk = deps.startClaimsRiskDispatcher
-    ?? (envName === "test" ? () => ({ async stop() {} }) : startClaimsRiskReminderDispatcher);
-  const startOffice = deps.startOfficeReconciler
-    ?? (envName === "test" ? () => ({ async stop() {} }) : startOfficeReconciler);
+  const startEmployeeReconcile = deps.startEmployeeReconciler
+    ?? (envName === "test" ? () => ({ async stop() {} }) : startEmployeeReconciler);
   const startReaper = deps.startTestSubjectReaper
     ?? (envName === "test" || selfHosted ? () => ({ stop() {} }) : () => {
         // 测试主体清理心跳：每轮扫到期 workspace/test_subject，失败只告警。
@@ -327,7 +317,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
   // 旧内容逐行比对同理：启动前只检查迁移标记，完整比对由正式进程监听后后台跑。
   const contentCopyAudit = backgroundWorkers ? runAfterListen("content-copy-audit", verifyContentCopy) : undefined;
-  const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, claimsRiskDispatcher, testSubjectReaper, officeReconciler } = handles;
+  const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler } = handles;
 
   return {
     server,
@@ -348,12 +338,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       quotaRuntime.stop();
       testSubjectReaper?.stop();
       legalRetention?.stop();
-      await claimsRiskDispatcher?.stop();
-      await officeReconciler?.stop();
       if (backgroundWorkers) {
-        await stopEmployeeTriggerRuntime({
-          deadlineMs: env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS,
-        });
+        await Promise.all([
+          employeeReconciler?.stop(),
+          stopEmployeeTriggerRuntime({ deadlineMs: env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS }),
+        ]);
         await stopEmployeeRuntime();
       }
       citationReconcile?.abandon();
@@ -432,15 +421,6 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       });
     }
 
-    let claimsRiskDispatcher: ClaimsRiskDispatcherHandle | undefined;
-    try {
-      claimsRiskDispatcher = startClaimsRisk();
-    } catch (cause) {
-      console.error("[server] failed to start claims risk dispatcher; continuing without it", {
-        message: cause instanceof Error ? cause.message : String(cause),
-      });
-    }
-
     let testSubjectReaper: { stop(): void } | undefined;
     try {
       testSubjectReaper = startReaper();
@@ -450,11 +430,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       });
     }
 
-    let officeReconciler: OfficeReconcilerHandle | undefined;
+    let employeeReconciler: EmployeeReconcilerHandle | undefined;
     try {
-      officeReconciler = startOffice();
+      employeeReconciler = startEmployeeReconcile();
     } catch (cause) {
-      console.error("[server] failed to start office reconciler; continuing without it", {
+      console.error("[server] failed to start employee reconciler; continuing without it", {
         message: cause instanceof Error ? cause.message : String(cause),
       });
     }
@@ -463,7 +443,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     // active 员工的孤儿触发；失败不阻塞对外服务，进度经运维端点可观测。
     void startEmployeeSupervision();
 
-    return { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, claimsRiskDispatcher, testSubjectReaper, officeReconciler };
+    return { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler };
   }
 }
 
@@ -472,9 +452,8 @@ type BackgroundWorkerHandles = {
   funnelLoop?: FunnelLoopHandle;
   paddleReconciliation?: ReturnType<typeof startPaddleReconciliationLoop>;
   paddleBillingCountry?: ReturnType<typeof startPaddleBillingCountryBackfill>;
-  claimsRiskDispatcher?: ClaimsRiskDispatcherHandle;
   testSubjectReaper?: { stop(): void };
-  officeReconciler?: OfficeReconcilerHandle;
+  employeeReconciler?: EmployeeReconcilerHandle;
 };
 
 async function drainServer(server: ServerHandle, drainMs: number): Promise<void> {
