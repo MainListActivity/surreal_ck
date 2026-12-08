@@ -3,6 +3,8 @@ import {
   acceptedTypeNames,
   buildRepairSql,
   buildViolationQueries,
+  deriveDeleteCountSql,
+  extractPreflightRepairs,
   formatDriftLines,
   isOptionalKind,
   parseTableFields,
@@ -44,6 +46,17 @@ describe("parseTableFields", () => {
   test("异常输入返回空数组", () => {
     expect(parseTableFields("t", null)).toEqual([]);
     expect(parseTableFields("t", [{}])).toEqual([]);
+  });
+
+  test("保留字字段名反引号归一化（生产误报实证）", () => {
+    const fields = parseTableFields("t", [{
+      fields: [
+        { name: "`sequence`", kind: "int" },
+        { name: "`before`", kind: "none | object" },
+        { name: "normal", kind: "string" },
+      ],
+    }]);
+    expect(fields.map((f) => f.name)).toEqual(["sequence", "before", "normal"]);
   });
 });
 
@@ -188,5 +201,43 @@ describe("formatDriftLines", () => {
     expect(lines[0]).toContain("auto-repairable ws_x/workbook_template rows=1");
     expect(lines[0]).toContain("missing=quick_tasks×1");
     expect(lines[1]).toContain("ERROR ws_y/t2 boom");
+  });
+});
+
+describe("预检修复块提取与计数推导", () => {
+  test("extractPreflightRepairs 提取标记块并剥离注释", () => {
+    const sql = `-- 头部注释
+DEFINE FIELD x ON t TYPE int;
+-- >>preflight-repair-begin
+-- 块内注释也剥离
+DELETE FROM chat_delivery WHERE owner_user IS NONE AND status = "running" AND created_at IS NONE;
+-- >>preflight-repair-end
+DEFINE FIELD y ON t TYPE int;`;
+    const blocks = extractPreflightRepairs(sql);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toContain("DELETE FROM chat_delivery");
+    expect(blocks[0]).not.toContain("块内注释");
+  });
+
+  test("无标记或残缺标记返回空", () => {
+    expect(extractPreflightRepairs("SELECT 1;")).toEqual([]);
+    expect(extractPreflightRepairs("-- >>preflight-repair-begin\nSELECT 1;")).toEqual([]);
+  });
+
+  test("deriveDeleteCountSql 收窄 DELETE 可推导", () => {
+    const block = `DELETE FROM chat_delivery WHERE owner_user IS NONE AND status = "running" AND created_at IS NONE;`;
+    const derived = deriveDeleteCountSql(block);
+    expect(derived?.table).toBe("chat_delivery");
+    expect(derived?.countSql).toContain("SELECT count() FROM `chat_delivery` WHERE owner_user IS NONE");
+    expect(derived?.countSql).toContain("GROUP ALL");
+    expect(deriveDeleteCountSql("UPDATE t SET a = 1;")).toBeNull();
+  });
+
+  test("094 迁移文件含收窄三元组与标记块", async () => {
+    const sql = await Bun.file(new URL("../../../shared/sql/workspace-template/094-chat-delivery-orphan-cleanup.surql", import.meta.url)).text();
+    const blocks = extractPreflightRepairs(sql);
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]).toContain('owner_user IS NONE AND status = "running" AND created_at IS NONE');
+    expect(deriveDeleteCountSql(blocks[0])).not.toBeNull();
   });
 });
