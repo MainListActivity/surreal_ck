@@ -20,6 +20,7 @@
   import DeliveryWizardScreen from "./screens/DeliveryWizardScreen.svelte";
   import UpgradeProbeScreen from "./screens/UpgradeProbeScreen.svelte";
   import { isAuthenticated, logout, refresh, requireAuthenticatedRoute } from "./lib/auth";
+  import { getSurreal } from "./lib/surreal";
   import { contentReaderPath, editorPath, isPublicRoute, parseRoute, workspacePath, type Route, type WorkspacePage } from "./lib/route";
   import { bootstrapWorkspace } from "./lib/switch-workspace.svelte";
   import { buildRiskReminderAiContext, type RiskNotification } from "./lib/risk-notifications";
@@ -117,8 +118,24 @@
     navigateTo(`${editorPath(slug, target.workbookId, target.sheetId)}?record=${encodeURIComponent(target.recordId)}`);
   }
 
+  // 上一次已用于在线重签的 access token：silent refresh 轮换后需要重新 signin
+  // SurrealDB（scope 在 IdP 会话侧持久，换新 token 仍带 db/ac claim）。
+  let lastReauthToken: string | null = null;
+
   async function refreshSession(): Promise<string | null> {
-    return refresh();
+    const token = await refresh();
+    if (!token || token === lastReauthToken) return token;
+    const first = lastReauthToken === null;
+    lastReauthToken = token;
+    // 首轮（连接尚未建立）不需要在线重签：建连本身会用最新 token。
+    if (!first && wsState === "ready") {
+      try {
+        await getSurreal().authenticate(token);
+      } catch {
+        // 重签失败不致命：重连层退避重拨时会用已更新的 token 快照重试。
+      }
+    }
+    return token;
   }
 
   /** 按当前路由建立 / 复用 workspace 直连；home 落地后跳到具体 /w/:slug。 */
