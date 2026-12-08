@@ -18,6 +18,7 @@ import {
   type ClaimsWorkbookRefs,
 } from "./claims-excel-import";
 import type { SurrealConn } from "./surreal";
+import { SPREADSHEET_IMPORT_MAX_BYTES } from "./spreadsheet-import-limits";
 
 function rosterRows(extra: Array<Array<string | number>> = []): string[][] {
   return [
@@ -142,6 +143,13 @@ describe("claims excel 逐行校验", () => {
     const ledgerParsed = parseLedgerWorkbook(ledgerBuffer);
     expect(ledgerParsed[0]?.[0]).toBe("唯一识别码");
     expect(validateLedgerRows(ledgerParsed, new Set(["CODE-A"])).accepted[0]!.rowNumber).toBe(2);
+  });
+
+  test("债权名册/账面二进制 Excel 超过 10 MiB 时在解析前拒绝", () => {
+    const oversized = new Uint8Array(SPREADSHEET_IMPORT_MAX_BYTES + 1);
+    oversized.set([0x50, 0x4b, 0x03, 0x04]);
+    expect(() => parseRosterWorkbook(oversized)).toThrow("超过 10.0 MiB 导入上限");
+    expect(() => parseLedgerWorkbook(oversized)).toThrow("超过 10.0 MiB 导入上限");
   });
 
   test("摘要文案包含行号", () => {

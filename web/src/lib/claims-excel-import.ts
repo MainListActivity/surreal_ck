@@ -12,6 +12,7 @@ import { omitNullishSurrealFields } from "@surreal-ck/shared/surreal-values";
 import { parseCsvRows } from "./csv-import";
 import type { SurrealConn } from "./surreal";
 import { toRecordId } from "./record-id";
+import { assertSpreadsheetImportSize } from "./spreadsheet-import-limits";
 
 export const CREDITOR_ROSTER_TABLE = "creditor_roster";
 export const ENTERPRISE_LEDGER_TABLE = "enterprise_ledger";
@@ -226,6 +227,7 @@ function sheetRows(data: ArrayBuffer | Uint8Array, expectedSheetName: string): s
     return parseCsvSheetRows(bytes);
   }
 
+  assertSpreadsheetImportSize(bytes.byteLength);
   const workbook = XLSX.read(bytes, { type: "array", cellDates: true, cellText: true });
   const sheetName = workbook.SheetNames.find((name) => name === expectedSheetName)
     ?? workbook.SheetNames[0];
