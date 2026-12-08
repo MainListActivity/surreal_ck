@@ -100,11 +100,12 @@ class StateTests(unittest.TestCase):
 
 
 class MainTransitionTests(unittest.TestCase):
-    def run_probe(self, tmp, check_results, env=None):
+    def run_probe(self, tmp, check_results, env=None, contract_results=None, extra_args=None):
         with mock.patch.object(probe, "deploy_production_active", return_value=False), \
              mock.patch.object(probe, "run_checks", return_value=check_results), \
+             mock.patch.object(probe, "run_contract_checks", return_value=contract_results or []), \
              mock.patch.object(probe, "send_company_ops_alert") as send:
-            code = probe.main(["--state-file", str(Path(tmp) / "state.json")], env=env or {}, now=NOW)
+            code = probe.main(["--state-file", str(Path(tmp) / "state.json"), *(extra_args or [])], env=env or {}, now=NOW)
         return code, send, probe.read_state(Path(tmp) / "state.json")
 
     def test_two_consecutive_failures_open_one_incident_and_recovery_closes_it(self):
@@ -154,6 +155,7 @@ class MainTransitionTests(unittest.TestCase):
             failing = [result("app-health", False, "HTTP 500")]
             with mock.patch.object(probe, "deploy_production_active", return_value=False), \
                  mock.patch.object(probe, "run_checks", return_value=failing), \
+                 mock.patch.object(probe, "run_contract_checks", return_value=[]), \
                  mock.patch.object(probe, "send_company_ops_alert", side_effect=probe.ProbeError("公司 ops_alert 发送失败：RuntimeError")) as send:
                 self.run_probe(tmp, failing)
                 code = probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW)
@@ -273,6 +275,7 @@ class LocalAlertTransportTests(unittest.TestCase):
             failing = [result("app-health", False, "HTTP 500")]
             with mock.patch.object(probe, "deploy_production_active", return_value=False), \
                  mock.patch.object(probe, "run_checks", return_value=failing), \
+                 mock.patch.object(probe, "run_contract_checks", return_value=[]), \
                  mock.patch.object(probe, "send_company_ops_alert") as send:
                 probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW)
                 probe.main([
@@ -343,6 +346,215 @@ class HostSystemdContractTests(unittest.TestCase):
         self.assertIn("OnCalendar=*-*-* *:02/5:00", timer)
         self.assertIn("Persistent=true", timer)
         self.assertIn("Unit=sck-production-probe.service", timer)
+
+
+class ContractCadenceTests(unittest.TestCase):
+    def test_contract_due_logic(self):
+        self.assertTrue(probe.contract_due({"lastRunAt": None}, NOW))
+        self.assertTrue(probe.contract_due({}, NOW))
+        self.assertTrue(probe.contract_due({"lastRunAt": "broken"}, NOW))
+        recent = {"lastRunAt": probe.iso_now(NOW - dt.timedelta(seconds=100))}
+        self.assertFalse(probe.contract_due(recent, NOW))
+        old = {"lastRunAt": probe.iso_now(NOW - dt.timedelta(seconds=probe.CONTRACT_INTERVAL_SECONDS + 1))}
+        self.assertTrue(probe.contract_due(old, NOW))
+
+    def test_contract_skipped_within_interval_and_state_survives_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(probe, "deploy_production_active", return_value=False), \
+                 mock.patch.object(probe, "run_checks", return_value=[result("app-health")]), \
+                 mock.patch.object(probe, "run_contract_checks", return_value=[result("contract-x")]) as contracts, \
+                 mock.patch.object(probe, "send_company_ops_alert"):
+                probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW)
+                self.assertEqual(contracts.call_count, 1)
+                # 同一 15 分钟窗口内的第二轮：契约检查跳过，可用性照常。
+                probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW + dt.timedelta(minutes=5))
+                self.assertEqual(contracts.call_count, 1)
+                probe.main(["--state-file", str(Path(tmp) / "state.json")], env={}, now=NOW + dt.timedelta(minutes=16))
+                self.assertEqual(contracts.call_count, 2)
+            loaded = probe.read_state(Path(tmp) / "state.json")
+            self.assertIn("contract", loaded)
+            self.assertIsNotNone(loaded["contract"]["lastRunAt"])
+
+
+class ContractIncidentTests(unittest.TestCase):
+    def run_probe(self, tmp, contract_results, availability=None):
+        with mock.patch.object(probe, "deploy_production_active", return_value=False), \
+             mock.patch.object(probe, "run_checks", return_value=availability or [result("app-health")]), \
+             mock.patch.object(probe, "run_contract_checks", return_value=contract_results), \
+             mock.patch.object(probe, "send_company_ops_alert") as send:
+            code = probe.main([
+                "--state-file", str(Path(tmp) / "state.json"),
+                "--contract-interval-seconds", "0",
+            ], env={}, now=NOW)
+        return code, send, probe.read_state(Path(tmp) / "state.json")
+
+    def test_contract_failure_opens_contract_incident_with_distinct_key_and_title(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            failing = [result("contract-meeting-guest-auth", False, "HTTP 200，期望 401/403")]
+            self.run_probe(tmp, failing)
+            code, send, state = self.run_probe(tmp, failing)
+            self.assertEqual(code, 0)
+            send.assert_called_once()
+            alert = send.call_args.args[0]
+            # 告警文案区分「契约回归」与「可用性」：契约 incident 用独立 key 与标题。
+            self.assertEqual(alert["key"], probe.CONTRACT_INCIDENT_KEY)
+            self.assertNotEqual(alert["key"], probe.INCIDENT_KEY)
+            self.assertIn("契约回归", alert["title"])
+            self.assertNotIn("可用性", alert["title"])
+            self.assertTrue(state["contract"]["incidentOpen"])
+            self.assertEqual(state["contract"]["consecutiveFailures"], 2)
+            # 可用性状态机不受契约失败影响。
+            self.assertEqual(state["consecutiveFailures"], 0)
+            self.assertFalse(state["incidentOpen"])
+
+            code, send, state = self.run_probe(tmp, [result("contract-meeting-guest-auth")])
+            send.assert_called_once()
+            recovery = send.call_args.args[0]
+            self.assertIn("契约", recovery["title"])
+            self.assertIn(":recovery:", recovery["key"])
+            self.assertTrue(recovery["key"].startswith(probe.CONTRACT_INCIDENT_KEY))
+            self.assertFalse(state["contract"]["incidentOpen"])
+
+    def test_availability_incident_key_and_title_carry_availability_label(self):
+        alert = probe.build_incident_alert([result("app-health", False, "x")], {"consecutiveFailures": 2}, NOW)
+        self.assertEqual(alert["key"], probe.INCIDENT_KEY)
+        self.assertIn("可用性", alert["title"])
+
+
+class ContractFixtureServerTests(unittest.TestCase):
+    """失败→告警演练：本地假端点，不打生产。健康面全过；破坏任一契约后状态机开 incident。"""
+
+    def start_fixture(self, broken=None):
+        import http.server
+        import threading
+
+        repo_root = HERE.parent
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def send_bytes(self, status, body, headers=None, content_type="application/json"):
+                self.send_response(status)
+                for key, value in (headers or {}).items():
+                    self.send_header(key, value)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                base = f"http://127.0.0.1:{self.server.server_address[1]}"
+                if self.path == "/api/ops/mcp":
+                    if broken == "ops-mcp-auth":
+                        return self.send_bytes(200, b"{}")
+                    metadata = f'{base}/api/ops/.well-known/oauth-protected-resource'
+                    return self.send_bytes(401, b"{}", {"WWW-Authenticate": f'Bearer resource_metadata="{metadata}"'})
+                if self.path == "/api/ops/.well-known/oauth-protected-resource":
+                    payload = {"resource": f"{base}/api/ops/mcp", "authorization_servers": [base], "scopes_supported": ["openid"]}
+                    return self.send_bytes(200, json.dumps(payload).encode())
+                if self.path == "/.well-known/oauth-authorization-server":
+                    payload = {"issuer": base, "code_challenge_methods_supported": ["S256"]}
+                    if broken == "idp-pkce":
+                        payload["code_challenge_methods_supported"] = ["plain"]
+                    return self.send_bytes(200, json.dumps(payload).encode())
+                if self.path == "/api/content/contract":
+                    return self.send_bytes(401, b"{}")
+                if self.path.startswith("/api/claims-portal/") and self.path.endswith("/status"):
+                    return self.send_bytes(200, json.dumps({"ok": True, "tokenStatus": "invalid"}).encode())
+                if self.path.startswith("/claims-reconciliation/"):
+                    name = self.path.rsplit("/", 1)[-1]
+                    try:
+                        body = (repo_root / "web" / "public" / "claims-reconciliation" / name).read_bytes()
+                    except OSError:
+                        return self.send_bytes(404, b"{}")
+                    if broken == "xlsx-sha256" and name == "creditor-roster.xlsx":
+                        body = body + b"tampered"
+                    return self.send_bytes(200, body, content_type="application/octet-stream")
+                if self.path == "/api/meeting/roster/session":
+                    if broken == "meeting-guest":
+                        return self.send_bytes(200, json.dumps({"sessions": []}).encode())
+                    return self.send_bytes(401, b"{}")
+                if self.path == "/health":
+                    headers = {
+                        "strict-transport-security": "max-age=31536000",
+                        "content-security-policy-report-only": "default-src 'none'",
+                    }
+                    if broken == "acao-star":
+                        headers["access-control-allow-origin"] = "*"
+                    return self.send_bytes(200, b"{}", headers)
+                if self.path in ("/", "/zh/"):
+                    return self.send_bytes(200, b"<html><title>fixture</title></html>", content_type="text/html")
+                return self.send_bytes(404, b"{}")
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.shutdown)
+        return server
+
+    def run_main_against_fixture(self, tmp, server, extra=()):
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        argv = [
+            "--state-file", str(Path(tmp) / "state.json"),
+            "--app-base-url", base,
+            "--marketing-base-url", base,
+            "--idp-base-url", base,
+            "--surreal-ws-url", "wss://unused.invalid/rpc",
+            "--contract-interval-seconds", "0",
+            *extra,
+        ]
+        with mock.patch.object(probe, "deploy_production_active", return_value=False), \
+             mock.patch.object(probe, "run_checks", return_value=[result("app-health")]), \
+             mock.patch.object(probe, "send_company_ops_alert") as send:
+            code = probe.main(argv, env={}, now=NOW)
+        return code, send, probe.read_state(Path(tmp) / "state.json")
+
+    def test_healthy_fixture_passes_all_contract_checks(self):
+        server = self.start_fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(probe, "deploy_production_active", return_value=False), \
+                 mock.patch.object(probe, "run_checks", return_value=[result("app-health")]):
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                targets = probe.ProbeTargets(base, base, "wss://unused.invalid/rpc")
+                results = probe.run_contract_checks(targets, HERE.parent, base)
+            failures = [f"{r.name}: {r.error}" for r in results if not r.ok]
+            self.assertEqual(failures, [], msg="; ".join(failures))
+            self.assertEqual(len(results), 11)
+
+    def test_broken_meeting_guest_contract_escalates_to_contract_incident(self):
+        # #557 回归演练：访客会议 API 未授权不再拒绝时，连续两轮后契约 incident 发出。
+        server = self.start_fixture(broken="meeting-guest")
+        with tempfile.TemporaryDirectory() as tmp:
+            _, send_first, state_first = self.run_main_against_fixture(tmp, server)
+            send_first.assert_not_called()
+            self.assertEqual(state_first["contract"]["consecutiveFailures"], 1)
+            _, send_second, state_second = self.run_main_against_fixture(tmp, server)
+            send_second.assert_called_once()
+            alert = send_second.call_args.args[0]
+            self.assertEqual(alert["key"], probe.CONTRACT_INCIDENT_KEY)
+            self.assertIn("契约回归", alert["title"])
+            self.assertEqual(alert["detail"]["failures"], 1)
+            self.assertTrue(state_second["contract"]["incidentOpen"])
+
+    def test_each_broken_contract_is_detected_by_its_check(self):
+        cases = {
+            "ops-mcp-auth": "contract-ops-mcp-auth",
+            "idp-pkce": "contract-idp-metadata",
+            "xlsx-sha256": "contract-claims-template-creditor-roster",
+            "acao-star": "contract-security-headers",
+        }
+        for broken, expected_check in cases.items():
+            with self.subTest(broken=broken):
+                server = self.start_fixture(broken=broken)
+                base = f"http://127.0.0.1:{server.server_address[1]}"
+                targets = probe.ProbeTargets(base, base, "wss://unused.invalid/rpc")
+                results = probe.run_contract_checks(targets, HERE.parent, base)
+                by_name = {r.name: r for r in results}
+                self.assertFalse(by_name[expected_check].ok, msg=f"{expected_check} 应检出 {broken}")
+                others = [r.name for r in results if not r.ok and r.name != expected_check]
+                self.assertEqual(others, [], msg=f"{broken} 不应误伤其他契约：{others}")
 
 
 if __name__ == "__main__":
