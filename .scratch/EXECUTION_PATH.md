@@ -52,17 +52,17 @@ Evidence for these gates is the named tests in items 1–6 of each phase. No gat
 - Decision and scope tickets recorded complete in their headers (not proof of an implemented program): `legal-data-product-wayfinder` 01..12. Tickets 01..11 are `## Question` decision tickets. Ticket 12 is a scope ticket that says the collection program is not implemented; its body still says `in_progress` (see the historical-text conflict below).
 - `legal-content-acquisition` 01..04 is the implementation split of wayfinder 12. Headers are `done`, but acceptance boxes remain unchecked or unaudited. See Parallel slices.
 - Open, evidence or operations only (no new code tickets): see "Open items".
-- Ticket text is historical. Several tickets disagree with themselves: a header `Status: done` with a body status line `ready-for-agent` (VER-01, VER-03, VO-01), a header `Label: ready-for-agent` (claims-vertical 01, 02, 05; `legal-content-acquisition` 02..04), or unchecked acceptance boxes (counts in Open items, item 5). Wayfinder 12 also has a `Status: done` header but says its ticket remains `in_progress` in the body (line 125); this update does not resolve that conflict. Treat those as bookkeeping, not as new work. Reconcile them only in a separate change that is authorized to edit the tickets.
+- Ticket text is historical. Several tickets disagree with themselves: a header `Status: done` with a body status line `ready-for-agent` (VER-01, VER-03, VO-01 — fixed 2026-12-08), a header `Label: ready-for-agent` (claims-vertical 01, 02, 05 — fixed 2026-12-08; `legal-content-acquisition` 02..04), or unchecked acceptance boxes (counts in Open items, item 5). Wayfinder 12 also has a `Status: done` header but says its ticket remains `in_progress` in the body (line 125); this update does not resolve that conflict. Treat those as bookkeeping, not as new work. Reconcile them only in a separate change that is authorized to edit the tickets.
 - `.scratch/` folders outside the clusters named in this file were not audited.
 - `TODOS.md` (dated 2026-09-18) is stale. It lists VER/VO as the mainline, MCP 07 as `open`, and wayfinder 09..12 as `in_progress`/`open`. Do not use it for dispatch. Fixing it needs a separate change that is authorized to edit it.
 
 ## Phase 1: Virtual employee runtime (complete in code)
 
-Reference: `.scratch/virtual-employee-runtime/PRD.md` (its header still says `ready-for-agent`; not reconciled here).
+Reference: `.scratch/virtual-employee-runtime/PRD.md` (header reconciled to done 2026-12-08).
 
-1. `VER-01` shared execution context seam: done. `server/ai/office/employee-runtime.ts`, `employee-runtime.test.ts`. Open: body status line still `ready-for-agent`; 5 acceptance boxes unchecked.
-2. `VER-02` idempotent employee lifecycle and session registration: done. Implementation note dated 2026-09-30 in the ticket; `server/src/routes/employees.ts`, `server/src/db/employee-lifecycle.integration.test.ts`. Open: 7 acceptance boxes unchecked (ticket lines 12–18), including the retire credential rotation (line 17). The ticket records passing tests (lifecycle unit 8, runtime unit 6, route 8, real SurrealDB integration 2; ticket line 23), but they are not mapped to individual boxes. Verify each box before ticking.
-3. `VER-03` generic durable trigger runtime (takes over the daily claims-risk employee): done. `server/ai/office/employee-trigger-runtime.ts`, `employee-trigger-runtime.integration.test.ts`, `server/src/db/daily-claims-risk.integration.test.ts`. Open: body status line still `ready-for-agent`; 7 acceptance boxes unchecked.
+1. `VER-01` shared execution context seam: done. `server/ai/office/employee-runtime.ts`, `employee-runtime.test.ts`. Acceptance closed 2026-12-08: 5/5 boxes checked with evidence; identity boundary enforced by `server/ai/mastra/identity-boundary.test.ts` static guard.
+2. `VER-02` idempotent employee lifecycle and session registration: done. Implementation note dated 2026-09-30 in the ticket; `server/src/routes/employees.ts`, `server/src/db/employee-lifecycle.integration.test.ts`. Acceptance closed 2026-12-08: 7/7 boxes checked, each mapped to lifecycle/routes test cases.
+3. `VER-03` generic durable trigger runtime (takes over the daily claims-risk employee): done. `server/ai/office/employee-trigger-runtime.ts`, `employee-trigger-runtime.integration.test.ts`, `server/src/db/daily-claims-risk.integration.test.ts`. Acceptance closed 2026-12-08: 7/7 boxes checked; the office/employee integration tests were missing from the CI quality gate file list and are now included.
 4. `VER-04` durable execution windows and idempotent side effects: done. `employee-trigger-runtime.ver04.integration.test.ts`.
 5. `VER-05` budget, loop, retry, and global backpressure: done. `employee-trigger-runtime.ver05.test.ts`, `employee-trigger-runtime.ver05.integration.test.ts`.
 6. `VER-06` connection supervision, observability, capacity: done in code. Implementation record in the ticket; `employee-supervisor.ts`; `employee-trigger-runtime.ver06*.test.ts`; `GET /api/ops/employee-runtime/health`. The capacity figures come from a single-instance test over an in-memory fake session layer. They are not production capacity data.
@@ -74,10 +74,10 @@ Gate status:
 
 ## Phase 2: Virtual office (complete in code)
 
-Reference: `.scratch/virtual-office/PRD.md` (header still says `ready-for-agent`; not reconciled here). The office ADR `docs/adr/virtual-office.md` is on `main`. Its section 9 covers the VO-06 onboarding, and section 5.1 covers browser-confirmed DDL.
+Reference: `.scratch/virtual-office/PRD.md` (header reconciled to done 2026-12-08). The office ADR `docs/adr/virtual-office.md` is on `main`. Its section 9 covers the VO-06 onboarding, and section 5.1 covers browser-confirmed DDL.
 
-1. `VO-01` office domain tables and generalized `user_notification` channel: done. `shared/sql/workspace-template/031-office-domain.surql`, `044-notification-generic-purpose.surql`, `server/src/db/office-domain.integration.test.ts`. Open: body status line still `ready-for-agent`; 7 acceptance boxes unchecked.
-2. `VO-02` project-manager dispatch-to-report tracer: done. `server/ai/office/project-manager.ts`, `office-vertical.integration.test.ts`. Open: 8 acceptance boxes unchecked. No implementation note in the ticket.
+1. `VO-01` office domain tables and generalized `user_notification` channel: done. `shared/sql/workspace-template/031-office-domain.surql`, `044-notification-generic-purpose.surql`, `server/src/db/office-domain.integration.test.ts`. Acceptance closed 2026-12-08: 7/7 boxes checked (first test's timeout rot from schema chain growth fixed with explicit timeout).
+2. `VO-02` project-manager dispatch-to-report tracer: done. `server/ai/office/project-manager.ts`, `office-vertical.integration.test.ts`. Acceptance closed 2026-12-08: 8/8 boxes checked against the real-engine vertical slice.
 3. `VO-03` human request once-only resolution loop: done. Note dated 2026-10-01 (resume fix for `waiting_on`/`requestId`); `041-office-request-resolution.surql`, `office-request.integration.test.ts`.
 4. `VO-04` office live roster and activity page: done; all eight acceptance boxes are checked with ticket-linked evidence. Code: `web/src/screens/OfficeScreen.svelte`, `web/src/lib/office-runtime.ts`, real-fork browser integration test, and Chromium office-runtime/UI acceptance tests.
 5. `VO-05` analyst-proposed, browser-admin-confirmed DDL: done. `045-office-analyst-ddl.surql`, `server/ai/office/analyst-ddl.integration.test.ts`, `web/src/components/OfficeDdlCard.svelte`.
@@ -117,14 +117,14 @@ Not implementation work; do not open code tickets for them.
 
    | Ticket set | Unchecked boxes |
    | --- | --- |
-   | VER-01 / 02 / 03 | 5 / 7 / 7 |
-   | VO-01 / 02 / 04 | 7 / 8 / 0 |
+   | VER-01 / 02 / 03 | 0 / 0 / 0 |
+   | VO-01 / 02 / 04 | 0 / 0 / 0 |
    | claims-vertical 01 / 05 / 06 | 0 / 0 / 0 |
    | shadcn-migration 01 / 02 / 03 | 6 / 7 / 6 |
    | legal-content-acquisition 01 / 03 | 4 / 5 |
    | legal-content-mcp 01 / 02 / 03 / 04 | 0 / 0 / 0 / 0 |
 
-   Body status line still `ready-for-agent`: VER-01, VER-03, VO-01. Header `Label: ready-for-agent`: `legal-content-acquisition` 02..04. PRD headers still `ready-for-agent`: VER, VO, and `legal-content-acquisition` (`.scratch/legal-content-acquisition/PRD.md`: `Status` and `Label` both `ready-for-agent`). The `legal-content-mcp` PRD header says `Status: open`.
+   Body status line still `ready-for-agent`: none in VER/VO (fixed 2026-12-08). Header `Label: ready-for-agent`: `legal-content-acquisition` 02..04. PRD headers still `ready-for-agent`: `legal-content-acquisition` (`.scratch/legal-content-acquisition/PRD.md`: `Status` and `Label` both `ready-for-agent`). The `legal-content-mcp` PRD header says `Status: open`.
 5. Native quota production rollout status: to be confirmed. See Operations-only remainders, including the unmerged PR #59 record.
 6. `legal-content-mcp` production operator bootstrap config (OIDC subject and content capability). Its state is unknown since the 2026-09-11 record.
 
