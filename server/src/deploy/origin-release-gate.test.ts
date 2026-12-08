@@ -500,6 +500,8 @@ function runFullRelease(opts: {
   checkerOut?: string;
   /** systemctl stop 失败（服务仍活跃时即 Finding A 路径）。 */
   stopFails?: boolean;
+  /** 功能配置门禁失败。 */
+  featureConfigFails?: boolean;
 }): FullSimResult {
   const dir = mkdtempSync(join(tmpdir(), "full-release-sim-"));
   const root = join(dir, "root");
@@ -546,7 +548,16 @@ function runFullRelease(opts: {
   "$@"
 }
 bunx() { echo "bunx:$*" >>"$GATE_LOG"; return 0; }
-bun() { echo "bun:$*" >>"$GATE_LOG"; printf '%s\\n' "\${T_CHECKER_OUT:-grant_revocations=0}"; }
+bun() {
+  echo "bun:$*" >>"$GATE_LOG"
+  case "$*" in
+    *validate-runtime-env.ts*)
+      if [ -n "\${T_FEATURE_CONFIG_FAIL:-}" ]; then return 1; fi
+      printf '%s\\n' 'feature-config gate: ok'
+      return 0 ;;
+  esac
+  printf '%s\\n' "\${T_CHECKER_OUT:-grant_revocations=0}"
+}
 sudo() { echo "sudo:$*" >>"$GATE_LOG"; [ "\${1:-}" = "-n" ] && shift; "$@"; }
 systemctl() {
   echo "systemctl:$*" >>"$GATE_LOG"
@@ -585,6 +596,7 @@ cat() {
       ORIGIN_ROOT: root,
       ORIGIN_ENV_FILE: envFile,
       ORIGIN_SERVICE: "fixture-svc",
+      ORIGIN_BUN_BIN: "bun",
       ORIGIN_KEEP_RELEASES: "8",
       REVOCATION_GATE_DRAIN_SEC: "0",
       T_HEALTH_BODY: opts.healthyBody ?? "",
@@ -592,6 +604,7 @@ cat() {
       GATE_UNIT: unitFile,
       T_CHECKER_OUT: opts.checkerOut ?? "",
       T_STOP_FAIL: opts.stopFails ? "1" : "",
+      T_FEATURE_CONFIG_FAIL: opts.featureConfigFails ? "1" : "",
     },
   });
 
@@ -665,7 +678,7 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     const r = runFullRelease({ target: "explicit", filteredTarget: false, additions: "REVIEW_FIXTURE=after\n", stopFails: true });
     expect(r.exitCode).not.toBe(0);
     expect(r.stderr).toContain("not confirmed stopped");
-    expect(r.calls.some((c) => c.startsWith("bun:"))).toBe(false);
+    expect(r.calls.some((c) => c.startsWith("bun:") && c.includes("grant-revocation-check-cli"))).toBe(false);
     expect(r.calls.filter((c) => c.startsWith("ENVSNAP:"))).toEqual(["ENVSNAP:start:REVIEW_FIXTURE=before|BASE_KEY=keep|"]);
     expect(r.envAfter).toBe(BEFORE);
     expect(r.unit).toBe("active");
@@ -682,6 +695,18 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     expect(r.calls.some((c) => c.includes("restart"))).toBe(false);
   });
 
+  test("功能配置门禁拒绝 → 合并后 env 恢复备份、服务与 current 零变更", () => {
+    const r = runFullRelease({ target: "explicit", filteredTarget: true, additions: "REVIEW_FIXTURE=after\n", featureConfigFails: true });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toContain("feature configuration gate refused");
+    expect(r.envAfter).toBe(BEFORE);
+    expect(r.envBackupExists).toBe(true);
+    expect(r.calls.some((c) => c.startsWith("bun:") && c.includes("validate-runtime-env.ts"))).toBe(true);
+    expect(r.calls.some((c) => c.startsWith("systemctl:stop") || c.startsWith("systemctl:restart"))).toBe(false);
+    expect(r.currentTarget).toContain("rel-old");
+    expect(r.state).toBe("refused");
+  });
+
   test("正向路径：显式 + 过滤目标完整发布 → env 增改生效、current 切换、健康通过", () => {
     const r = runFullRelease({ target: "explicit", filteredTarget: true, additions: "REVIEW_FIXTURE=after\n", healthyBody: '{"status":"ok","surrealdb":"up"}' });
     expect(r.exitCode).toBe(0);
@@ -690,6 +715,17 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     expect(r.calls.some((c) => c === "systemctl:restart fixture-svc")).toBe(true);
     // 对照：正向重启时 env 已是增改后的内容（证明 ENVSNAP 仪器有效，非恒为激活前内容）。
     expect(r.calls.filter((c) => c.startsWith("ENVSNAP:"))).toEqual(["ENVSNAP:restart:BASE_KEY=keep|REVIEW_FIXTURE=after|"]);
+  });
+
+  test("健康 degraded 但由 config.ok=false 解释且 surrealdb=up → 发布仍通过", () => {
+    const r = runFullRelease({
+      target: "explicit",
+      filteredTarget: true,
+      additions: "REVIEW_FIXTURE=after\n",
+      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"]}}',
+    });
+    expect(r.exitCode).toBe(0);
+    expect(r.currentTarget).toContain("lca10-ci7");
   });
 
   test("UNSET 哨兵：值精确等于 UNSET → 从 server.env 删除该键、不写 UNSET 行，同批普通值仍 upsert", () => {

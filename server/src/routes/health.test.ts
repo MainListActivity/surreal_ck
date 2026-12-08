@@ -77,4 +77,37 @@ describe("health route", () => {
     expect(body.status).toBe("degraded");
     expect(body.surrealdb).toBe("down");
   });
+
+  test("数据库正常但功能配置缺失 → status degraded 且只暴露功能标识", async () => {
+    const routes = createHealthRoutes({
+      checkHealthProbe: up,
+      checkRootConnection: up,
+      auditConfig: () => [{ feature: "meeting-guest", missingKeys: ["MEETING_GUEST_ORIGIN"], gate: true }],
+    });
+
+    const body = (await (await request(routes)).json()) as {
+      status: string;
+      surrealdb: string;
+      config: { ok: boolean; featuresMisconfigured: string[] };
+    };
+    expect(body.status).toBe("degraded");
+    expect(body.surrealdb).toBe("up");
+    expect(body.config).toEqual({ ok: false, featuresMisconfigured: ["meeting-guest"] });
+    expect(JSON.stringify(body)).not.toContain("MEETING_GUEST_ORIGIN");
+  });
+
+  test("数据库与功能配置都正常 → config.ok=true 且不拉低 status", async () => {
+    const routes = createHealthRoutes({
+      checkHealthProbe: up,
+      checkRootConnection: up,
+      auditConfig: () => [],
+    });
+
+    const body = (await (await request(routes)).json()) as {
+      status: string;
+      config: { ok: boolean; featuresMisconfigured: string[] };
+    };
+    expect(body.status).toBe("ok");
+    expect(body.config).toEqual({ ok: true, featuresMisconfigured: [] });
+  });
 });
