@@ -144,10 +144,9 @@ def decode_text(response: FetchResponse) -> str:
 def validate_health_payload(payload: Any) -> None:
     if not isinstance(payload, dict):
         raise ProbeError("/health 不是 JSON object")
-    # status 是汇总读数：配置缺失也会置 degraded，但不代表公开基础设施面失联。
-    # 外部拨测只对真实依赖可用性告警，因此以 surrealdb/quotaWorker 组件为准；
-    # config 段供运营观察，不在此处把功能配置降级升级为外拨 incident。
-    if payload.get("status") not in {"ok", "degraded"}:
+    # D42 后 featuresOff 不再置 degraded；degraded 只剩数据面异常或真实配置缺陷。
+    # 外部拨测因此恢复严格语义：degraded 必须告警，避免漏报真实降级。
+    if payload.get("status") != "ok":
         raise ProbeError(f"/health status={payload.get('status')!r}")
     if payload.get("surrealdb") != "up":
         raise ProbeError(f"/health surrealdb={payload.get('surrealdb')!r}")
@@ -156,11 +155,11 @@ def validate_health_payload(payload: Any) -> None:
         raise ProbeError("/health quotaWorker 不健康")
     config = payload.get("config")
     if config is not None:
-        features = config.get("featuresMisconfigured") if isinstance(config, dict) else None
-        if not isinstance(config, dict) or not isinstance(config.get("ok"), bool) or not isinstance(features, list):
+        misconfigured = config.get("featuresMisconfigured") if isinstance(config, dict) else None
+        features_off = config.get("featuresOff") if isinstance(config, dict) else None
+        if (not isinstance(config, dict) or not isinstance(config.get("ok"), bool)
+                or not isinstance(misconfigured, list) or not isinstance(features_off, list)):
             raise ProbeError("/health config 结构无效")
-    if payload.get("status") == "degraded" and (not isinstance(config, dict) or config.get("ok") is not False):
-        raise ProbeError("/health degraded 原因不在 config 段")
 
 
 def validate_runtime_payload(payload: Any) -> None:

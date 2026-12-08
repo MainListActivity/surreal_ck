@@ -29,12 +29,11 @@ def result(name, ok=True, error=None):
 class ValidationTests(unittest.TestCase):
     def test_health_payload_contract(self):
         probe.validate_health_payload({"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": True}})
-        # 配置降级只作为运营可见性，不触发外部基础设施 incident。
         probe.validate_health_payload({
-            "status": "degraded",
+            "status": "ok",
             "surrealdb": "up",
             "quotaWorker": {"ok": True},
-            "config": {"ok": False, "featuresMisconfigured": ["meeting-turn"]},
+            "config": {"ok": True, "featuresMisconfigured": [], "featuresOff": ["ai-decision-model"]},
         })
         for payload in (
             {"status": "down", "surrealdb": "up", "quotaWorker": {"ok": True}},
@@ -44,6 +43,7 @@ class ValidationTests(unittest.TestCase):
             {"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": False}},
             {"status": "ok", "surrealdb": "up"},
             {"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": True}, "config": {"ok": "false"}},
+            {"status": "ok", "surrealdb": "up", "quotaWorker": {"ok": True}, "config": {"ok": True, "featuresMisconfigured": []}},
         ):
             with self.assertRaises(probe.ProbeError, msg=json.dumps(payload)):
                 probe.validate_health_payload(payload)

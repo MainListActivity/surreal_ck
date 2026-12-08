@@ -67,15 +67,14 @@ health_clock_cs() {
   printf '%s\n' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))"
 }
 
-# 发布健康只要求数据面真实可用。功能配置缺失会把 status 置为 degraded，
-# 但配置门禁已经在切换前拒绝了阻断项；这里只接受「config 段明确解释」的降级，
-# 避免未知 degraded 被静默放过。输出格式由 server /health 固定（紧凑 JSON）。
+# D42 后 optional/conditional 能力缺省关闭不置 degraded；degraded 只表示
+# 数据面异常或真实配置缺陷。因此发布健康重新严格要求 status=ok。
+# 输出格式由 server /health 固定（紧凑 JSON）。
 health_body_operational() {
   local body
   body=$(cat) || return 1
   grep -q '"surrealdb":"up"' <<<"$body" || return 1
-  if grep -q '"status":"ok"' <<<"$body"; then return 0; fi
-  grep -q '"status":"degraded"' <<<"$body" && grep -q '"config":{"ok":false' <<<"$body"
+  grep -q '"status":"ok"' <<<"$body"
 }
 
 # healthy [url] [window-cs]：默认探测正式端口，窗口 240 秒。

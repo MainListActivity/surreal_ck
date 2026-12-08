@@ -717,15 +717,15 @@ describe("origin-release.sh 整段发布流：env 顺序与门禁拒绝恢复原
     expect(r.calls.filter((c) => c.startsWith("ENVSNAP:"))).toEqual(["ENVSNAP:restart:BASE_KEY=keep|REVIEW_FIXTURE=after|"]);
   });
 
-  test("健康 degraded 但由 config.ok=false 解释且 surrealdb=up → 发布仍通过", () => {
+  test("健康 degraded 即使由 config.ok=false 解释也拒绝并回滚（D42 后 degraded 即真实降级）", () => {
     const r = runFullRelease({
       target: "explicit",
       filteredTarget: true,
       additions: "REVIEW_FIXTURE=after\n",
-      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"]}}',
+      healthyBody: '{"status":"degraded","surrealdb":"up","config":{"ok":false,"featuresMisconfigured":["meeting-turn"],"featuresOff":[]}}',
     });
-    expect(r.exitCode).toBe(0);
-    expect(r.currentTarget).toContain("lca10-ci7");
+    expect(r.exitCode).not.toBe(0);
+    expect(r.currentTarget).toContain("rel-old");
   });
 
   test("UNSET 哨兵：值精确等于 UNSET → 从 server.env 删除该键、不写 UNSET 行，同批普通值仍 upsert", () => {
