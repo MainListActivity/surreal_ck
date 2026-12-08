@@ -13,13 +13,13 @@
 
 ## Acceptance criteria
 
-- [ ] 工作区运营页展示基础产品、各类权益来源/有效期、当前与期望修订、内容投影核验和 AI 预留/结算状态；资源使用可信原生配额事实。
-- [ ] 对投影失败提供限定修订的幂等重试；旧修订任务不能覆盖新的撤权，失败不重复下单、不重复发额度，核验后客户状态同步更新。
-- [ ] 临时内容赠送是独立版本化来源，必须有范围、动作、理由、操作者和有效期；撤销只移除该来源，与基础订阅重叠时保留仍有效的授权。
-- [ ] 运营能力分别控制查看、订阅调整、内容赠送及交付修复；工作区管理员或普通客户不能调用，失去运营资格的旧 token 不继续执行动作。
-- [ ] 动作前显示当前与目标影响，审计记录来源、修订、结果及关联事件；运营不能直接改当前快照或绕过来源许可，也不读取客户私有研究材料。
-- [ ] 异常队列区分已确认商业来源但尚未交付、内容投影故障及 AI 结算异常；正常到期与合法 over_limit 不当作系统失败。
-- [ ] 在 UI 完成一次模拟交付失败修复、重叠赠送的授予/撤销及赠送到期；测试并发修订、越权运营、重复请求、来源许可收紧和服务重启恢复。
+- [x] 工作区运营页展示基础产品、各类权益来源/有效期、当前与期望修订、内容投影核验和 AI 预留/结算状态；资源使用可信原生配额事实。——（a）证据：`server/src/product-entitlement/service.ts`/`server/src/ai-allowance/ops-status.ts` 向运营视图注入基础产品、来源/有效期、当前/期望修订、投影核验和 AI 预留/结算事实；`ops/src/main.js` 展示来源明细，`server/src/product-entitlement/recovery.test.ts` 覆盖；实现 SHA `97a160a2`。
+- [x] 对投影失败提供限定修订的幂等重试；旧修订任务不能覆盖新的撤权，失败不重复下单、不重复发额度，核验后客户状态同步更新。——（a）证据：`POST /api/ops/product-entitlements/workspaces/:slug/delivery-repair` 以 expectedCurrentRevision 护栏、digest/auditByKey 幂等和 plan-cycle 重驱实现限定修订修复；`server/src/product-entitlement/recovery.test.ts` 覆盖护栏失败零写入、并发收敛、不重复下单/发额；SHA `97a160a2`、`29eff9e4`。
+- [x] 临时内容赠送是独立版本化来源，必须有范围、动作、理由、操作者和有效期；撤销只移除该来源，与基础订阅重叠时保留仍有效的授权。——（a）证据：`shared/sql/system/023-entitlement-recovery.surql` 的 content_grant_revocation 追加式撤销与 `server/src/product-entitlement/store.ts` 解析排除已撤销赠送；`server/src/product-entitlement/recovery.test.ts` 覆盖重叠赠送撤销后基础订阅仍有效；SHA `97a160a2`。
+- [x] 运营能力分别控制查看、订阅调整、内容赠送及交付修复；工作区管理员或普通客户不能调用，失去运营资格的旧 token 不继续执行动作。——（a）证据：`shared/src/native-quota/control-plane.ts` 分设 `entitlement.gift`/`entitlement.repair`，`server/src/routes/product-entitlement.ts` 挂接能力检查；`server/src/product-entitlement/recovery.test.ts` 覆盖客户/失格运营 403 和登出撤销 token；SHA `97a160a2`、`c8a5c560`。
+- [x] 动作前显示当前与目标影响，审计记录来源、修订、结果及关联事件；运营不能直接改当前快照或绕过来源许可，也不读取客户私有研究材料。——（a）证据：`server/src/product-entitlement/service.ts` 的 delivery-preview 只读计算当前/目标影响，修复写审计来源、修订、结果与关联事件；`server/src/product-entitlement/recovery.test.ts` 覆盖 preview 零写入四场景，运营不能直接改快照或读客户私有材料；SHA `29eff9e4`。
+- [x] 异常队列区分已确认商业来源但尚未交付、内容投影故障及 AI 结算异常；正常到期与合法 over_limit 不当作系统失败。——（a）证据：`GET /api/ops/product-entitlements/exceptions` 按 delivery_pending/projection_failure/ai_settlement_anomaly 分型；`server/src/product-entitlement/recovery.test.ts` 与 `server/src/content/projection-verify.integration.test.ts` 覆盖正常到期、empty_collection、合法 over_limit 不入系统失败队列；SHA `97a160a2`、`29eff9e4`。
+- [ ] 在 UI 完成一次模拟交付失败修复、重叠赠送的授予/撤销及赠送到期；测试并发修订、越权运营、重复请求、来源许可收紧和服务重启恢复。—— 待 QA 登录态核验：QA 用专用运营账号在 `/ops/` 完成一次模拟交付失败 repair preview→confirm、重叠 content grant 授予/撤销和赠送到期；再用无能力运营、普通客户、重复请求键、并发修订和服务重启回放核对拒绝/幂等；不得使用个人账号。
 
 ## 范围与交接
 

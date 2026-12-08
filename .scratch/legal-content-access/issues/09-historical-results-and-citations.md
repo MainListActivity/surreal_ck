@@ -13,14 +13,14 @@
 
 ## Acceptance criteria
 
-- [ ] 历史报告与用户批注保持原文和版本，不因平台内容失权被整份隐藏、删除或静默重写。
-- [ ] 引用展示捕获时允许保留的身份、精确版本、locator、哈希和访问时间；摘录同时满足捕获许可及当前留存展示约束，否则隐藏摘录并说明原因。
-- [ ] 每次打开平台正文都经过当前授权；分别展示报告可见、引用可核验、全文可打开及可重跑状态，不用单一可用标记替代。
-- [ ] Pro 降 Plus 后按引用逐项锁定超出集合的全文，当前仍覆盖的部分可正常打开；重新升级仅在新授权投影核验后恢复。
-- [ ] 来源撤回、许可终止与删除要求优先于历史套餐；显示允许保留的 tombstone 和原因类别，不暴露被要求删除的实质内容，不擅自改写法律事实。
-- [ ] 导出用户报告时仅包含当前可展示的引用信息，不重新读取或嵌入锁定正文；不声称远程回收此前已合法交付的本地导出。
-- [ ] 重跑生成新的成果版本，使用当前授权及收费规则；保留旧版本的研究时间和依据，不把旧引用快照当作新的模型授权。
-- [ ] 浏览器与数据层测试覆盖混合授权引用、到期、重新订阅、来源撤回、不可留存摘录、导出与重跑，并确认用户私有资料按其原有 workspace 权限继续可用。
+- [x] 历史报告与用户批注保持原文和版本，不因平台内容失权被整份隐藏、删除或静默重写。——（a）证据：`server/src/research/citation-status.ts` 只分类引用可核验状态，不删除/隐藏整份 workspace 报告；`server/src/research/citation-status.test.ts` 覆盖到期、降级、撤回、成员移除等矩阵，`shared/src/citation-status.ts` 固定四态契约；实现 SHA `3f392629`。
+- [x] 引用展示捕获时允许保留的身份、精确版本、locator、哈希和访问时间；摘录同时满足捕获许可及当前留存展示约束，否则隐藏摘录并说明原因。——（a）证据：`shared/src/citation-status.ts` 保留身份、精确版本、locator、哈希、捕获/访问时间与摘录展示位；`server/src/research/citation-status.test.ts` 覆盖许可终止/撤回时摘录隐藏并给原因类别；SHA `3f392629`。
+- [x] 每次打开平台正文都经过当前授权；分别展示报告可见、引用可核验、全文可打开及可重跑状态，不用单一可用标记替代。——（a）证据：`server/src/routes/legal-content.ts` 的 `/api/legal/citation-status` 复用当前授权计划器 fail-closed，`web/src/lib/citation-status.ts` 分开展示报告可见、引用可核验、全文可打开和可重跑状态；`web/src/lib/citation-status.test.ts` 覆盖四态汇总；SHA `3f392629`。
+- [x] Pro 降 Plus 后按引用逐项锁定超出集合的全文，当前仍覆盖的部分可正常打开；重新升级仅在新授权投影核验后恢复。——（a）证据：`server/src/research/citation-status.test.ts` 覆盖 Pro 降 Plus 后超集合全文逐项 locked、仍覆盖部分 verifiable；重新升级后的正文打开仍走 03/08 的 content reader 新投影核验，不用旧快照放行；SHA `3f392629`。
+- [x] 来源撤回、许可终止与删除要求优先于历史套餐；显示允许保留的 tombstone 和原因类别，不暴露被要求删除的实质内容，不擅自改写法律事实。——（a）证据：`server/src/research/citation-status.test.ts` 覆盖 withdrawn/deleted/license_terminated 优先于历史套餐并返回 tombstone/原因类别；`web/src/lib/research-export.test.ts` 断言墓碑不暴露实质摘录；SHA `3f392629`。
+- [x] 导出用户报告时仅包含当前可展示的引用信息，不重新读取或嵌入锁定正文；不声称远程回收此前已合法交付的本地导出。——（a）证据：`web/src/lib/research-export.ts` 导出仅使用当前 citation-status 可展示信息，不重读或嵌入锁定正文，也不声称远程回收既有本地导出；`web/src/lib/research-export.test.ts` 覆盖导出矩阵；SHA `3f392629`。
+- [x] 重跑生成新的成果版本，使用当前授权及收费规则；保留旧版本的研究时间和依据，不把旧引用快照当作新的模型授权。——（a）证据：`web/src/components/AiDrawer.svelte` 的「按当前语料重跑」创建新 run 并走当前授权/收费规则，旧消息与依据保留；`web/src/lib/research-export.test.ts`、`web/src/lib/citation-status.test.ts` 覆盖重跑问题提取和旧快照不作为授权；SHA `3f392629`。
+- [x] 浏览器与数据层测试覆盖混合授权引用、到期、重新订阅、来源撤回、不可留存摘录、导出与重跑，并确认用户私有资料按其原有 workspace 权限继续可用。——（a）证据：`server/src/research/citation-status.test.ts` 覆盖混合授权、到期、重新订阅、撤回、不可留存摘录；`web/src/lib/citation-status.test.ts`/`research-export.test.ts` 覆盖浏览器状态、导出与重跑；`server/src/research/private-retrieval.integration.test.ts` 证明私有资料仍按原 workspace 权限；SHA `3f392629`。
 
 ## 范围与交接
 
