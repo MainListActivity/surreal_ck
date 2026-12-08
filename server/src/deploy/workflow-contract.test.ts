@@ -180,6 +180,11 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     expect(withSecrets[0]?.[2].name).toBe("Build release bundle and env additions");
   });
 
+  test("env additions 显式配置生产访客会议同源入口", () => {
+    const build = (doc.jobs.origin.steps as Step[]).find((step) => step.name === "Build release bundle and env additions");
+    expect(String(build?.run ?? "")).toContain('printf \'MEETING_GUEST_ORIGIN=%s\\n\' "https://l.maplayer.top" >> env.additions');
+  });
+
   test("上传步骤与激活步骤存在，且其 run 不含 systemctl、--launch 或 --recover", () => {
     const upload = stepsOf(doc).find(([, , step]) => String(step.name).startsWith("Upload release bundle"));
     const activate = stepsOf(doc).find(([, , step]) => String(step.name).startsWith("Activate release on origin"));
@@ -920,6 +925,72 @@ describe("native-quota-release-acceptance.yml", () => {
       new RegExp(`\\b${port}\\b`).test(readFileSync(join(root, file), "utf8")),
     );
     expect(conflicts).toEqual([]);
+  });
+});
+
+describe("production-public-surface-probe.yml（生产外部拨测）", () => {
+  const doc = load("production-public-surface-probe.yml");
+  const job = doc.jobs.probe;
+
+  test("每 5 分钟 schedule，且保留手动告警链路演练入口", () => {
+    expect(doc.on.schedule).toEqual([{ cron: "2/5 * * * *" }]);
+    expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.type).toBe("boolean");
+    expect(doc.on.workflow_dispatch.inputs.validate_alert_path?.default).toBe(false);
+  });
+
+  test("顶层 permissions 为空；probe 只读 contents/actions，使用 production environment", () => {
+    expect(doc.permissions).toEqual({});
+    expect(job.permissions).toEqual({ actions: "read", contents: "read" });
+    expect(job.environment?.name).toBe("production");
+  });
+
+  test("并发锁防止状态竞态，且不取消进行中拨测", () => {
+    expect(doc.concurrency).toEqual({ group: "production-external-probe-public-surface", "cancel-in-progress": false });
+  });
+
+  test("状态使用唯一 key 保存、前缀恢复；演练不写真实状态", () => {
+    const steps = job.steps as Step[];
+    const restore = steps.find((step) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
+    const save = steps.find((step) => String(step.uses ?? "").startsWith("actions/cache/save@"));
+    expect(restore?.with?.path).toBe(".probe-state");
+    expect(save?.with?.path).toBe(".probe-state");
+    expect(restore?.with?.key).toBe("production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}");
+    expect(save?.with?.key).toBe(restore?.with?.key);
+    expect(restore?.with?.["restore-keys"]).toContain("production-external-probe-state-");
+    expect(save?.if).toContain("inputs.validate_alert_path != true");
+    expect(save?.if).toContain("github.event.inputs.validate_alert_path != 'true'");
+  });
+
+  test("workflow_dispatch 的 boolean 输入同时兼容 UI boolean 与 API 字符串 true", () => {
+    const probe = (job.steps as Step[]).find((step) => step.name === "Probe production");
+    const expression = String(probe?.env?.PROBE_VALIDATE_ALERT_PATH);
+    expect(expression).toContain("inputs.validate_alert_path == true");
+    expect(expression).toContain("github.event.inputs.validate_alert_path == 'true'");
+  });
+
+  test("告警经 #524 的 origin SSH/host sck-ops-alert 路径，不在 runner 直连公司库或引入个人通知", () => {
+    const steps = job.steps as Step[];
+    const ssh = steps.find((step) => step.name === "Configure SSH");
+    const probe = steps.find((step) => step.name === "Probe production");
+    const cleanup = steps.find((step) => step.name === "Remove SSH key");
+    expect(ssh?.env?.SSH_KEY).toBe("${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}");
+    expect(ssh?.env?.ORIGIN_KNOWN_HOSTS).toBe("${{ vars.ORIGIN_KNOWN_HOSTS }}");
+    expect(job.env?.ORIGIN_HOST).toBe("${{ vars.ORIGIN_HOST }}");
+    expect(job.env?.ORIGIN_USER).toBe("${{ vars.ORIGIN_USER }}");
+    expect(String(ssh?.run)).toContain("StrictHostKeyChecking yes");
+    expect(String(ssh?.run)).toContain("Host origin");
+    expect(String(probe?.run)).toBe("python3 scripts/production-probe.py");
+    expect(probe?.env?.OPS_ALERT_COMPANY_URL).toBeUndefined();
+    expect(probe?.env?.OPS_ALERT_COMPANY_KEY).toBeUndefined();
+    expect(cleanup?.if).toBe("always()");
+    expect(JSON.stringify(doc)).not.toMatch(/slack|boss|webhook|个人/iu);
+  });
+
+  test("所有非本地 uses 均为 owner/repo@<40 位小写 hex>", () => {
+    for (const use of usesOf(doc)) {
+      if (use.startsWith("./")) continue;
+      expect(use).toMatch(/^[^/\s]+\/[^@\s]+@[0-9a-f]{40}$/);
+    }
   });
 });
 

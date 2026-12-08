@@ -3,6 +3,7 @@ import { env } from "../env";
 import { startQuotaLoop } from "../quota/sweeps";
 import type { Queryable } from "../test-subjects/store";
 import { sweepHostedWorkspaces } from "../workspaces/hosted-retention";
+import { deleteExpiredCspReportAggregates } from "../security/csp-report-store";
 import { removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./root-connection";
 import { toIsoDateTimeString } from "./surreal-values";
 
@@ -52,6 +53,9 @@ export function startLegalRetention(): { stop(): void } {
       for (const reminder of await listPrivacyReminders(db, now)) {
         console.warn("[legal-retention] privacy.deadline", reminder);
       }
+    }),
+    start("csp-report-retention", HOUR_MS / 4, async (db) => {
+      await deleteExpiredCspReportAggregates(db);
     }),
   ];
   return { stop: () => workers.forEach((worker) => worker.stop()) };

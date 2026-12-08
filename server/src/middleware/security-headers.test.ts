@@ -21,5 +21,8 @@ test("API 成功与错误响应都带安全基线头和 CSP Report-Only", async 
     expect(response.headers.get("referrer-policy")).toBe("strict-origin-when-cross-origin");
     expect(response.headers.get("permissions-policy")).toContain("geolocation=()");
     expect(response.headers.get("content-security-policy-report-only")).toContain("frame-ancestors 'none'");
+    expect(response.headers.get("content-security-policy-report-only")).toContain("report-uri http://localhost/api/public/csp-report");
+    expect(response.headers.get("content-security-policy-report-only")).toContain("report-to csp");
+    expect(response.headers.get("reporting-endpoints")).toBe('csp="http://localhost/api/public/csp-report"');
   }
 });
