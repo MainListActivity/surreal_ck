@@ -10,7 +10,8 @@
     "typecheck": "pnpm run build:upstream-types && tsc --noEmit -p tsconfig.json && svelte-check --tsconfig ./tsconfig.json",
     "test": "bun test ./src",
     "test:claims-portal-browser": "playwright test --config e2e/claims-portal.playwright.config.ts",
-    "test:office-runtime-browser": "playwright test --config e2e/office-runtime.playwright.config.ts"
+    "test:office-runtime-browser": "playwright test --config e2e/office-runtime.playwright.config.ts",
+    "test:shadcn-interaction-browser": "playwright test --config e2e/shadcn-interaction.playwright.config.ts"
   },
   "dependencies": {
     "age-encryption": "0.3.1",

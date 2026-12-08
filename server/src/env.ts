@@ -184,6 +184,10 @@ const EnvSchema = z.object({
   EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS: z.coerce.number().int().positive().default(30000),
   EMPLOYEE_SHUTDOWN_ABORT_GRACE_MS: z.coerce.number().int().positive().default(5000),
   EMPLOYEE_STARTUP_RECONCILE_CONCURRENCY: z.coerce.number().int().positive().default(4),
+  // 员工 reconcile 唤醒模式：live=每工作区一条 LIVE 订阅；poll=降级回固定间隔轮询（不注册 LIVE）。
+  EMPLOYEE_RECONCILE_MODE: z.enum(["live", "poll"]).default("live"),
+  // LIVE 订阅总数上限：12-03 TiKV 心跳风暴防护，溢出工作区自动降级轮询。
+  EMPLOYEE_RECONCILE_MAX_SUBSCRIPTIONS: z.coerce.number().int().positive().default(256),
 
   MASTRA_OBSERVABILITY_RETENTION_DAYS: z.coerce.number().int().positive().max(3650).default(30),
   // Mastra EE 遥测（PostHog，us.posthog.com）的开关。"1" 关闭；缺省关闭，只有显式写 "0" 才允许外发。

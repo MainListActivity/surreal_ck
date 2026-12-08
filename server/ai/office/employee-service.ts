@@ -6,6 +6,7 @@ import { createEmployeeLifecycle, type EmployeeLifecycle } from "./employee-life
 import { createEmployeeRuntime, type EmployeeRuntime } from "./employee-runtime";
 import {
   createEmployeeTriggerRuntime,
+  readEmployeeReconcileTimes,
   type EmployeeRuntimeMetrics,
   type EmployeeTriggerRuntime,
 } from "./employee-trigger-runtime";
@@ -20,7 +21,7 @@ import { registerQaProbeHandler } from "./qa-probe";
 /**
  * 生产装配：进程内单例 employee runtime + 生命周期服务 + 启动监督。
  * runtime 重启后 secret 缓存为空，supervisor.start() 先 warmup 回装凭证，
- * 再有界并发 reconcile 全部 active workspace 的 active 员工；startup.ts 的
+ * 再有界并发恢复到期触发；startup.ts 的
  * shutdown 负责 stopEmployeeTriggerRuntime()（限时 drain+ abort）与
  * stopEmployeeRuntime()（关掉所有员工连接）。
  */
@@ -79,26 +80,39 @@ export async function stopEmployeeTriggerRuntime(options?: { deadlineMs?: number
 
 let sharedSupervisor: EmployeeRuntimeSupervisor | null = null;
 
-/** _system workspace 索引 → active database 名。 */
-async function listActiveWorkspaceDatabases(): Promise<string[]> {
+/**
+ * _system workspace 索引 → 可写 active database 名。
+ * 只读工作区（托管订阅失效或 retention）被排除：reconcile 的全部产出都是写，
+ * 写入侧本就被 runtime 的 assertWorkspaceWritable 拒绝，订阅/补读纯属浪费；
+ * 恢复可写后下一轮目录刷新重新纳入，全量补读自动补齐中断期间的工作。
+ */
+export async function listActiveWorkspaceDatabases(): Promise<string[]> {
   const system = await getRootDatabaseSession("_system");
-  const [rows] = await system.query<[{ db_name?: unknown }[]]>(
-    'SELECT db_name FROM workspace WHERE status = "active";',
+  const [rows] = await system.query<[{ db_name?: unknown; write_state?: unknown; service_mode?: unknown }[]]>(
+    `SELECT db_name,
+       fn::hosted_workspace_write_state(id) AS write_state,
+       applied_entitlement.service_mode AS service_mode
+     FROM workspace WHERE status = "active";`,
   );
   return (rows ?? [])
+    .filter((row) => {
+      const state = row.write_state as { hosted?: unknown; read_only?: unknown } | null;
+      if (state && typeof state === "object") {
+        if (state.read_only === true) return false;
+        if (state.hosted === true && row.service_mode === "retention") return false;
+      }
+      return true;
+    })
     .map((row) => (typeof row.db_name === "string" ? row.db_name : ""))
     .filter(Boolean);
 }
 
-/** 单 workspace database 内的 active 虚拟员工 user id（root 只读枚举）。 */
-async function listActiveEmployeesInDatabase(database: string): Promise<string[]> {
+/** 启动监督先处理当前已到期的触发，未来租约由持续调度器接管。 */
+async function listDueEmployeesInDatabase(database: string): Promise<string[]> {
   const root = await getRootDatabaseSession(database);
-  const [rows] = await root.query<[{ id?: unknown }[]]>(
-    'SELECT id FROM user WHERE kind = "virtual" AND virtual_profile.status = "active";',
-  );
-  return (rows ?? [])
-    .map((row) => (row.id == null ? "" : String(row.id)))
-    .filter(Boolean);
+  const at = Date.now();
+  const times = await readEmployeeReconcileTimes(root);
+  return [...times].flatMap(([employeeId, dueAt]) => dueAt <= at ? [employeeId] : []);
 }
 
 export function getEmployeeSupervisor(): EmployeeRuntimeSupervisor {
@@ -106,7 +120,7 @@ export function getEmployeeSupervisor(): EmployeeRuntimeSupervisor {
     sessions: getEmployeeRuntime(),
     runtime: getEmployeeTriggerRuntime(),
     listWorkspaces: listActiveWorkspaceDatabases,
-    listActiveEmployees: listActiveEmployeesInDatabase,
+    listActiveEmployees: listDueEmployeesInDatabase,
     concurrency: env.EMPLOYEE_STARTUP_RECONCILE_CONCURRENCY,
   });
   return sharedSupervisor;

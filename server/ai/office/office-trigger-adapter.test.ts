@@ -53,7 +53,6 @@ function fakeRuntime(outcome: EnqueueResult["outcome"] = "completed", session?: 
       enqueued.push(d);
       return { outcome, triggerId: "employee_trigger:t1" } as EnqueueResult;
     },
-    markReconcileDue() {},
     async reconcile(input: EmployeeTarget, options?: ReconcileOptions) {
       reconciled.push(input.employeeId);
       const discovered = session ? await options?.discover?.(session) ?? [] : [];

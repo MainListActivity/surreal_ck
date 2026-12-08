@@ -1,7 +1,11 @@
 import { Surreal } from "surrealdb";
 import { env } from "../env";
+import { readdir, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import {
   buildRepairSql,
+  deriveDeleteCountSql,
+  extractPreflightRepairs,
   formatDriftLines,
   scanDatabase,
   type DriftScanResult,
@@ -97,13 +101,62 @@ try {
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, databases.length) }, () => worker()));
 
+  // 扫描摘要先行输出——这是修复前计数证据（人工类行数/样本随漂移行一并落发布日志）。
+  for (const line of formatDriftLines(result)) {
+    console.info(`drift: ${line}`);
+  }
+
+  // 迁移内预检修复块：人工类漂移存在时，对工作区库执行版本化迁移中标记的幂等修复
+  // （解决「修复在迁移里、预检先于迁移」死锁），逐库输出删除行数后复扫。仅 DELETE 收窄
+  // 形态可推导计数；其余形态跳过计数但不阻断执行。
+  const preScanHuman = result.drifted.filter((d) => d.humanRequired.length > 0);
+  if (preScanHuman.length > 0) {
+    const migrationsDir = fileURLToPath(new URL("../../../shared/sql/workspace-template", import.meta.url));
+    const files = (await readdir(migrationsDir)).filter((f) => f.endsWith(".surql")).sort();
+    const blocks: Array<{ migration: string; sql: string }> = [];
+    for (const file of files) {
+      for (const block of extractPreflightRepairs(await readFile(`${migrationsDir}/${file}`, "utf8"))) {
+        blocks.push({ migration: file, sql: block });
+      }
+    }
+    if (blocks.length > 0) {
+      const workspaceDbs = databases.filter((d) => d.startsWith("ws_"));
+      for (const database of workspaceDbs) {
+        await db.use({ namespace: env.SURREAL_NS, database });
+        for (const block of blocks) {
+          const countQuery = deriveDeleteCountSql(block.sql);
+          let deleted = "?";
+          if (countQuery) {
+            try {
+              const countResult = await db.query(countQuery.countSql);
+              const rows = Array.isArray(countResult) && Array.isArray(countResult[0]) ? countResult[0] : [];
+              const n = typeof rows[0] === "object" && rows[0] !== null ? Reflect.get(rows[0], "count") : 0;
+              deleted = String(typeof n === "number" ? n : 0);
+            } catch { deleted = "?"; }
+          }
+          if (deleted !== "0") {
+            await db.query(block.sql);
+            console.info(`drift-preflight: pre-repair ${database} migration=${block.migration} deleted=${deleted}`);
+          }
+        }
+      }
+      // 复扫仅人工类漂移库：修复块幂等，未漂移库不会有变化。
+      const driftedDbs = [...new Set(preScanHuman.map((d) => d.database))];
+      for (const database of driftedDbs) {
+        const rescan = await scanDatabase(db, env.SURREAL_NS, database);
+        result.drifted = result.drifted.filter((d) => d.database !== database);
+        result.drifted.push(...rescan.drifted);
+        result.errors = result.errors.filter((e) => e.database !== database);
+        result.errors.push(...rescan.errors);
+      }
+      console.info(`drift-preflight: re-scanned ${driftedDbs.length} databases after migration repairs`);
+    }
+  }
+
   const humanDrift = result.drifted.filter((d) => d.humanRequired.length > 0);
   const repairable = result.drifted.filter((d) =>
     d.humanRequired.length === 0 && Object.keys(d.repairableDefaults).length > 0);
 
-  for (const line of formatDriftLines(result)) {
-    console.info(`drift: ${line}`);
-  }
   console.info(
     `drift-preflight: scanned databases=${result.databases} tables=${result.tables}`
     + ` drifted=${result.drifted.length} auto-repairable=${repairable.length} human=${humanDrift.length}`
@@ -117,7 +170,9 @@ try {
       try {
         await db.use({ namespace: env.SURREAL_NS, database: drift.database });
         await db.query(sql);
-        console.info(`drift-preflight: auto-repaired ${drift.database}/${drift.table} fields=${Object.keys(drift.repairableDefaults).join(",")}`);
+        const counts = Object.keys(drift.repairableDefaults)
+          .map((f) => `${f}×${drift.missingRequired[f] ?? "?"}`).join(",");
+        console.info(`drift-preflight: auto-repaired ${drift.database}/${drift.table} rows=${drift.rows} fields=${counts}`);
       } catch (cause) {
         // 修复 UPDATE 触发全行强制时，同行若存在人工类漂移（类型不符等）会失败——如实升级人工。
         console.error(
