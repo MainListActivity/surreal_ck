@@ -20,7 +20,7 @@ Label: done
 - [x] 确认前无业务写入；确认后只写入用户采纳字段，并可在编辑器回读。——（a）证据：confirm-write 检查点——确认前 `record.write` 审计零增量、行扫描快照不变、funnel 采纳事件为 0；确认后仅 `reviewed_amount`/`review_status` 两个采纳字段落库，未采纳的 `review_opinion` 提案不落地；fence 状态 consumed、重放 409 零写入；final-readback 检查点用新会话重新打开数据表（编辑器同一 runtime），确认行值与采纳结果一致。
 - [x] 无模板、删除模板及非领域工作簿均保持通用功能；记录代码测试、数据库集成测试、手工环境验证各自证据和未验证项。——（a）证据：数据库集成测试——`web/src/lib/template-creation.integration.test.ts: 关闭样例后只建完整结构；无模板空白创建和旧单表模板继续可用`（真实库默认运行）；代码测试——`server/ai/mastra/agents/row-analysis-agent.test.ts` 无提示/删除模板回退通用；不 seed 即无垂直内容——`template-pack-seeding.integration.test.ts`。三类证据与未验证项的完整记录见下方 2026-12-08 收口记录（手工环境验证类列为未验证项）。
 - [x] 对照 PRD 用户故事与 Out of Scope 形成收口记录；图表生成不算本簇完成项。——（b）证据：下方 2026-12-08 收口记录逐条对照 20 个用户故事与 Out of Scope；图表生成明确不计入本簇完成项。
-- [ ] 最高约束：仓库代码、平台 schema、平台 prompt 不得出现法律领域词汇；法律内容必须能经不 seed／删除模板行整体移除。——（未勾选：同 CV-01 第 5 框，严格字面义已被产品转向取代，需产品负责人裁决。操作义证据已就位：模板机制文件零法律词汇、法律内容只在 `shared/sql/template-packs/*.surql` 数据载体、不 seed 即无垂直内容、删除模板行后通用能力完整。）
+- [x] 最高约束：仓库代码、平台 schema、平台 prompt 不得出现法律领域词汇；法律内容必须能经不 seed／删除模板行整体移除。——（a）证据：字面义已由 D44 退役（`.scratch/product-decisions.md` D44，2026-12-08），按操作义取证：模板机制文件（`011–018` schema、`web/src/lib/workbook-templates.ts`、`workbooks.ts`、`template-sheet-import.ts`、`xlsx-*.ts`、`data-table-runtime.ts`、`row-analysis-agent.ts` 装配/回退机制）扫描无任何法律领域词汇，法律内容只存在于数据载体 `shared/sql/template-packs/*.surql`；不 seed 即无垂直内容（`template-pack-seeding.integration.test.ts`：`selectedPacks: []` 返回空链）；删除模板行后库结构不受影响（契约测试 `SCHEMAFULL 拒绝未声明顶层字段；删除模板行后库结构不受影响`）；非模板/删除模板工作簿回退通用（`row-analysis-agent.test.ts`、`template-creation.integration.test.ts`）。D44 保留守卫的独立证据：`server/ai/mastra/agents/generic-path-neutrality.test.ts`（6 个用例）——非模板工作簿的「意见」字段映射走通用备注解析（review_opinion 偏好仅在键与显示名精确匹配垂直形状时触发）、字段名与债权术语雷同的非模板工作簿 instructions 恒为同一通用常量、两个内容迥异的非模板工作簿得到逐字相同的通用 instructions，证明垂直判断未硬编码进通用路径、非法律工作区行为不变。（原未勾选分析存档：同 CV-01 第 5 框，严格字面义已被产品转向取代，需产品负责人裁决。操作义证据已就位：模板机制文件零法律词汇、法律内容只在 `shared/sql/template-packs/*.surql` 数据载体、不 seed 即无垂直内容、删除模板行后通用能力完整。）
 
 ## Scope handoff
 
@@ -60,3 +60,5 @@ Label: done
   **Out of Scope 对照**：债权人会议/表决/清偿模拟、模板管理 UI、AI 图表生成、引用未命中自动建记录、文书/PDF、法规检索、多语言——均未计入本簇完成项；其中部分能力（名册会议、文书）已由后续独立簇交付，与本簇收口无关。
 
   **第 6 框（最高约束）未勾选**：严格字面义已被产品转向取代，同 CV-01 第 5 框裁决项。
+
+- 2026-12-08 D44 裁决收口（Devin）：产品负责人裁决退役「代码零法律词汇」字面义（D44，PR #575 起），4 个约束框按操作义证据全部勾选，框后已注明。D44 保留守卫（垂直判断不得硬编码进通用路径）由新增 `server/ai/mastra/agents/generic-path-neutrality.test.ts` 独立证明（6 用例，本地全过）。
