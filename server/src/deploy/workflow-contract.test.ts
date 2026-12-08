@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { requiredReleaseEnvKeys } from "../config/feature-config";
 
 /**
  * 发布工作流契约测试：解析 .github/workflows 下的 YAML，断言 origin 发布、
@@ -323,11 +324,16 @@ describe("deploy-production.yml（自动发布编排）", () => {
     const steps = contractJob.steps as Step[];
     const validate = steps.find((step) => step.name === "Validate server release env contract");
     expect(String(validate?.run ?? "")).toContain("bun server/src/config/check-release-env.ts");
-    expect(validate?.env?.ALL_SECRETS).toBe("${{ toJSON(secrets) }}");
-    expect(validate?.env?.ALL_VARS).toBe("${{ toJSON(vars) }}");
-    expect(String(validate?.run ?? "")).not.toContain("echo $ALL_SECRETS");
+    expect(validate?.env?.ALL_SECRETS).toBeUndefined();
+    expect(validate?.env?.ALL_VARS).toBeUndefined();
+    expect(readFileSync(join(WORKFLOWS, "deploy-production.yml"), "utf8")).not.toContain("toJSON(secrets)");
+    expect(validate?.env?.PADDLE_ENVIRONMENT).toBe("${{ vars.PADDLE_ENVIRONMENT }}");
+    const deterministicOrVariable = new Set(["MEETING_GUEST_ORIGIN", "MEETING_ROSTER_ORIGIN", "PADDLE_ENVIRONMENT"]);
+    for (const key of requiredReleaseEnvKeys().filter((item) => !deterministicOrVariable.has(item))) {
+      expect(validate?.env?.[`ORIGIN_ENV_${key}`]).toBe('${{ secrets.ORIGIN_ENV_' + key + ' }}');
+    }
     for (const step of steps.filter((item) => item !== validate)) {
-      expect(JSON.stringify(step)).not.toContain("toJSON(secrets)");
+      expect(JSON.stringify(step)).not.toContain("secrets.ORIGIN_ENV_");
     }
   });
 
