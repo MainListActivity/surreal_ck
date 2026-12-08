@@ -136,6 +136,7 @@ export const meetingZh = {
   guestMeetingScreen: {
     tooManyAttempts: "尝试过于频繁，请稍后再试",
     invalidAccess: "访客链接或访问码无效",
+    serviceUnavailable: "访客会议服务暂时不可用，请稍后再试或联系会议主持人",
     guestMeeting: "访客会议",
     pageTitle: "吉吉 · 访客入会",
     displayName: "展示名称",

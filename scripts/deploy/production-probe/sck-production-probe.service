@@ -1,0 +1,24 @@
+[Unit]
+Description=Surreal CK production public surface probe
+Documentation=https://github.com/MainListActivity/surreal_ck/blob/main/docs/runbooks/production-release.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+UMask=0077
+WorkingDirectory=/home/ubuntu/surreal_ck/current
+ExecStart=/usr/local/sbin/sck-production-probe
+TimeoutStartSec=90s
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/var/lib/surreal-ck/production-probe
+RestrictSUIDSGID=true
+LockPersonality=true

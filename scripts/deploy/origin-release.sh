@@ -67,6 +67,20 @@ health_clock_cs() {
   printf '%s\n' "$((10#${BASH_REMATCH[1]} * 100 + 10#${BASH_REMATCH[2]}))"
 }
 
+# D42 后 optional/conditional 能力缺省关闭不置 degraded；degraded 只表示
+# 数据面异常或真实配置缺陷。因此发布健康重新严格要求 status=ok。
+# 唯一过渡例外：D42 前的 current/rollback 目标无法区分 typesafe 主动关闭与配置缺陷；
+# 生产已按 ADR 用 UNSET 主动关闭 ai-decision-model，所以仅接受「只有 ai-decision-model」
+# 的旧版 config degraded。多任一其他功能仍失败。输出格式由 server /health 固定（紧凑 JSON）。
+health_body_operational() {
+  local body
+  body=$(cat) || return 1
+  grep -q '"surrealdb":"up"' <<<"$body" || return 1
+  if grep -q '"status":"ok"' <<<"$body"; then return 0; fi
+  grep -q '"status":"degraded"' <<<"$body" \
+    && grep -Fq '"config":{"ok":false,"featuresMisconfigured":["ai-decision-model"]}' <<<"$body"
+}
+
 # healthy [url] [window-cs]：默认探测正式端口，窗口 240 秒。
 healthy() {
   local url=${1:-$health_url} window=${2:-24000}
@@ -83,7 +97,7 @@ healthy() {
     printf -v duration '%d.%02d' "$((limit / 100))" "$((limit % 100))"
     matched=0
     if body=$(curl -fsS --max-time "$duration" "$url" 2>/dev/null) \
-      && grep -q '"status":"ok","surrealdb":"up"' <<<"$body"; then
+      && health_body_operational <<<"$body"; then
       matched=1
     fi
     now=$(health_clock_cs) || return 1
@@ -726,7 +740,7 @@ release_reclaim() {
 probe_once() {
   local body
   body=$(curl -fsS --max-time 5 "$health_url" 2>/dev/null) || return 1
-  printf '%s' "$body" | grep -q '"status":"ok","surrealdb":"up"'
+  printf '%s' "$body" | health_body_operational
 }
 
 cleanup_old_releases() {
@@ -1204,6 +1218,13 @@ run_release() {
   set_phase env-write "applying server.env additions"
   apply_env_additions
   if [ -n "$env_additions" ]; then rm -f "$env_additions"; fi
+
+  # 功能配置门禁：在停服/切换前校验合并后的有效 server.env。脚本只输出功能标识与缺失键名，
+  # 不输出任何配置值；主机持久密钥与发布链增改在同一个事实源上验收。
+  set_phase gate "production feature configuration gate"
+  if ! (cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/config/validate-runtime-env.ts); then
+    refuse_with_env_restore "feature configuration gate refused $release"
+  fi
 
   # 撤销兼容门禁：可能停服冻结写入；拒绝时门禁已拉回服务，这里恢复 env 并以 refused 结束。
   svc_touched=1

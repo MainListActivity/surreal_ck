@@ -160,3 +160,10 @@
 - Anita 方案（lapsed-readonly-plan.md）：admin JWT 为库级 Owner，表 PERMISSIONS 拦不住；原生配额 LIMIT 0 只禁净增长，仍允许 UPDATE/DELETE。严格数据库级只读需 fork 新增「每库写入闸门」及发版链。
 - 决定：选 B——用 schema PERMISSIONS 拦 participant/employee 等 RECORD 会话，服务端与前端拦截所有写入口，失效状态在界面明确提示；Owner 直连仍可改写存量数据（零增长限制仍在）为已知风险，同 089。暂不改 fork：生产尚无真实付费客户，fork 改动+发版链的成本与风险不划算。
 - 触发重评：出现真实付费客户失效案例或发现 Owner 直连绕过被利用；届时按 Anita 方案 A 做 fork 写入闸门。
+
+## D42 · 可选能力未启用不算配置缺失，/health 不应常驻 degraded（2026-12-08）
+
+- 现状：#560 配置完整性门禁上线后，生产 /health 常驻 `status=degraded`，唯一原因 `ai-decision-model`。部署日志显示 `TYPESAFE_API_KEY` 是用 UNSET 哨兵**主动移除**的；ADR jev-decision-model 明确「缺省即纯 LLM 路径」是受支持的配置。
+- 决定：把「可选能力，缺省即关闭」与「必需配置缺失」分开。可选能力未启用时进 `/health.config.featuresOff`（或同义字段），不置 degraded；`featuresMisconfigured` 只放「声明要启用但配置不全/不合法」的情况（例如半套键）。必需配置缺失仍由发布门禁拒绝。
+- 理由：常驻 degraded 会让告警和人眼都对它脱敏，真正的降级反而看不出来；拨测对 degraded 的放宽（#560）也应随之收紧回「degraded 即失败」或保持只认 config 解释，由执行者按新语义定并说明。
+- 验收：生产 /health 回到 `status=ok`，`ai-decision-model` 出现在关闭列表；主机拨测持续通过。
