@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { DateTime, RecordId, Surreal } from "surrealdb";
+import { CloseBoundedWebSocket } from "../../test-utils/close-bounded-websocket";
 import { compile } from "svelte/compiler";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
@@ -163,7 +164,7 @@ async function workspaceFixture() {
   const url = process.env.LOCAL_SURREAL_URL ?? "ws://127.0.0.1:8000/rpc";
   const namespace = process.env.LOCAL_SURREAL_NS ?? "main";
   const database = `p2_dossier_${crypto.randomUUID().replaceAll("-", "")}`;
-  const root = new Surreal();
+  const root = new Surreal({ websocketImpl: CloseBoundedWebSocket });
   sessions.push(root);
   await root.connect(url, { namespace, database, authentication: {
     username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root", password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
@@ -289,7 +290,7 @@ forkTest("公司 fork：从当前名册和签发、转让台账追溯，按最�
   expect((await loadBankruptcyCase(conn))?.filing_deadline).toBe("2026-12-10");
 
   async function admin(sub: "author" | "reviewer") {
-    const client = new Surreal();
+    const client = new Surreal({ websocketImpl: CloseBoundedWebSocket });
     sessions.push(client);
     await client.connect(url, { namespace, database });
     const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");

@@ -9,6 +9,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test
 import { createServer } from "node:net";
 import { homedir } from "node:os";
 import { Surreal } from "surrealdb";
+import { CloseBoundedWebSocket } from "../../test-utils/close-bounded-websocket";
+
 import { calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
@@ -82,7 +84,7 @@ afterAll(async () => {
 
 async function setupAdminWorkspace(realAdmin = false): Promise<{ conn: SurrealConn; root: Surreal }> {
   const database = `claims_sync_${Date.now().toString(36)}_${Math.random().toString(36).slice(2)}`;
-  const root = new Surreal();
+  const root = new Surreal({ websocketImpl: CloseBoundedWebSocket });
   opened.push(root);
   await root.connect(url, { authentication: auth });
   await root.query(`DEFINE NAMESPACE IF NOT EXISTS ${NS}; USE NS ${NS}; DEFINE DATABASE IF NOT EXISTS ${database};`).collect();
@@ -113,7 +115,7 @@ async function setupAdminWorkspace(realAdmin = false): Promise<{ conn: SurrealCo
     UPDATE resource_quota_plan:plus SET max_sheets = 20, max_fields_per_sheet = 40, max_records_per_sheet = 10000;
   `).collect();
 
-  const admin = new Surreal();
+  const admin = new Surreal({ websocketImpl: CloseBoundedWebSocket });
   opened.push(admin);
   if (keys) {
     await admin.connect(url);

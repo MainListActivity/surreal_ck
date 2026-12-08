@@ -5,6 +5,8 @@
 //   RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/claims-interest.integration.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
 import { Surreal } from "surrealdb";
+import { CloseBoundedWebSocket } from "../../test-utils/close-bounded-websocket";
+
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import {
   listClaimSubmissions,
@@ -29,7 +31,7 @@ async function setupWorkspace(): Promise<{ conn: SurrealConn }> {
     password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
   };
 
-  const inspector = new Surreal();
+  const inspector = new Surreal({ websocketImpl: CloseBoundedWebSocket });
   opened.push(inspector);
   await inspector.connect(url, { authentication, namespace, database });
 

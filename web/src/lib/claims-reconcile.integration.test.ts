@@ -5,6 +5,8 @@
 //   SURREAL_BINARY="$HOME/.surrealdb/surreal" RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/claims-reconcile.integration.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
 import { StringRecordId, Surreal } from "surrealdb";
+import { CloseBoundedWebSocket } from "../../test-utils/close-bounded-websocket";
+
 import { calculateAdministratorRemuneration, calculateClaimsDistribution } from "@surreal-ck/shared/claims-distribution";
 import { evaluateBankruptcyDeadlines, loadBankruptcyDeadlineFacts } from "@surreal-ck/shared/bankruptcy-deadlines";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
@@ -50,7 +52,7 @@ async function setupWorkspace(): Promise<{ conn: SurrealConn }> {
     password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root",
   };
 
-  const inspector = new Surreal();
+  const inspector = new Surreal({ websocketImpl: CloseBoundedWebSocket });
   opened.push(inspector);
   await inspector.connect(url, { authentication, namespace, database });
 
