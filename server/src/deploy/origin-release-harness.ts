@@ -56,6 +56,10 @@ bunx() {
 bun() {
   echo "bun:$*" >>"$GATE_LOG"
   case "$*" in
+    *schema-drift-cli.ts*)
+      printf '%s\\n' 'drift-preflight: scanned databases=3 tables=9 drifted=0 auto-repairable=0 human=0 errors=0'
+      if [ -n "\${T_DRIFT_RC:-}" ]; then return "\${T_DRIFT_RC}"; fi
+      return 0 ;;
     *validate-runtime-env.ts*)
       if [ -n "\${T_FEATURE_CONFIG_RC:-}" ]; then return "$T_FEATURE_CONFIG_RC"; fi
       printf '%s\\n' 'feature-config gate: ok'
@@ -150,6 +154,12 @@ export type Harness = {
 const harnesses: Harness[] = [];
 
 export function writeChecker(base: string) {
+  mkdirSync(join(base, "server", "src", "db"), { recursive: true });
+  writeFileSync(join(base, "server", "src", "db", "grant-revocation-check-cli.ts"), "// checker\n");
+  writeFileSync(join(base, "server", "src", "db", "schema-drift-cli.ts"), "// drift checker\n");
+}
+
+export function writeCheckerWithoutDrift(base: string) {
   mkdirSync(join(base, "server", "src", "db"), { recursive: true });
   writeFileSync(join(base, "server", "src", "db", "grant-revocation-check-cli.ts"), "// checker\n");
 }
@@ -255,6 +265,8 @@ export type StageOpts = {
   archiveBody?: string;
   hookBody?: string;
   checkBody?: string;
+  /** false 时发布包不含 schema-drift-cli（滚动兼容旧发布形态）。 */
+  driftChecker?: boolean;
 };
 
 // 生成发布包与 env 增改文件，放入暂存目录（与 CI 上传位置一致）。hookBody 存在时包含 scripts/deploy/origin-pre-start.sh。
@@ -267,7 +279,11 @@ export function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     const payload = mkdtempSync(join(h.dir, "payload-"));
     writeTrialTree(payload, opts.target ?? "explicit");
     writeStore(payload, opts.filtered !== false);
-    writeChecker(payload);
+    if (opts.driftChecker === false) {
+      writeCheckerWithoutDrift(payload);
+    } else {
+      writeChecker(payload);
+    }
     const parts = ["server", "shared"];
     if (opts.hookBody !== undefined) {
       mkdirSync(join(payload, "scripts", "deploy"), { recursive: true });

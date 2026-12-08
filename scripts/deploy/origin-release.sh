@@ -1254,6 +1254,25 @@ run_release() {
     refuse_with_env_restore "revocation gate refused $release"
   fi
 
+  # schema 漂移预检（ws_d286c8bca83d 事故：迁移 UPDATE 撞全行类型强制，三次发布在桥接
+  # 600s 超时且日志无明细）。在迁移执行前扫描全部 SCHEMAFULL 表：缺带字面量 DEFAULT 的
+  # 必填字段用 schema 自己的 DEFAULT 幂等回填（安全类）；其余人工类列出库/表/行数/字段后
+  # 立即失败——此时服务未做任何切换，旧版本继续服务。旧发布无检查器时跳过（滚动兼容）。
+  if [ -f "$release/server/src/db/schema-drift-cli.ts" ]; then
+    set_phase drift-preflight "schema drift preflight before migrations"
+    local drift_rc=0
+    (cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/db/schema-drift-cli.ts --repair-safe) || drift_rc=$?
+    if [ "$drift_rc" -ne 0 ]; then
+      if [ "$env_dirty" = 1 ]; then
+        phase=env-restore
+        restore_env
+        env_dirty=0
+      fi
+      settle failed "schema drift preflight failed (rc=$drift_rc); no service change, see drift-preflight output above" drift_preflight_failed
+      exit 1
+    fi
+  fi
+
   # 发布钩子：只有通过全部门禁与 env 写入之后才停服执行；只读预检确认无需冻结时跳过停服。
   hook="$release/scripts/deploy/origin-pre-start.sh"
   local frozen_hook=0
