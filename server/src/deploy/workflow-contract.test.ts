@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -73,6 +73,19 @@ function runCapture(cwd: string, script: string, env: Record<string, string>): {
   const proc = Bun.spawnSync(["bash", "-c", `set -euo pipefail\n${script}`], { cwd, env: { ...process.env, ...env } });
   return { code: proc.exitCode, stdout: proc.stdout.toString() };
 }
+
+describe("GitHub Actions 供应链固定", () => {
+  test("所有 workflow 的第三方 uses 均固定到 40 位 commit SHA", () => {
+    const files = readdirSync(WORKFLOWS).filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"));
+    expect(files.length).toBeGreaterThan(0);
+    for (const file of files) {
+      for (const use of usesOf(load(file))) {
+        if (use.startsWith("./") || use.startsWith("docker://")) continue;
+        expect({ file, use }).toMatchObject({ use: expect.stringMatching(/^[^/\s]+\/[^@\s]+@[0-9a-f]{40}$/) });
+      }
+    }
+  });
+});
 
 const FILES = [
   "deploy-origin.yml",

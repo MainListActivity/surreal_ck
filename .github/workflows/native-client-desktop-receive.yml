@@ -44,8 +44,8 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: '1.99.1'
           components: rustfmt, clippy
@@ -77,7 +77,7 @@ jobs:
             printf '%s\n' 'Windows symlink attack tests were requested with existing runner privileges. Check the test log: missing privilege is a failure, not a skipped pass. No elevation or Developer Mode change is allowed.' >> "$GITHUB_STEP_SUMMARY"
           fi
           printf '%s\n' 'Full Transfer tests use real ICE/DTLS/SCTP over virtual networking and real native disk APIs. The subprocess fixture is ignored only as a standalone entry: its parent test invokes it twice and kills it at actual partial-receive and saved-before-ACK checkpoints. Check logs for execution results. Cross-user isolation, actual disk-full, OS/power failure and automatic orphan recovery remain separate gaps.' >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: desktop-receive-candidate-${{ matrix.target }}
