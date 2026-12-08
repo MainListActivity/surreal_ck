@@ -1,0 +1,17 @@
+# CI 专用覆盖：WP-B-06 证据 job 用 docker compose 实证 server+SurrealDB 启动与 /health。
+# 全部是格式合法的 CI 非 secret 测试值（hex 为确定性测试常量），仅用于通过启动期 env 校验；
+# 这些键在启动路径上不被实际调用（OIDC/AI/IdP 均为按请求懒用）。
+services:
+  server:
+    environment:
+      IDP_ADMIN_BASE_URL: "http://ci-invalid.test"
+      IDP_ADMIN_TENANT: "ci-tenant"
+      IDP_PROVISION_TOKEN: "ci-test-token-not-a-secret"
+      PLATFORM_OPERATOR_DISPLAY_NAME: "ci-operator"
+      PLATFORM_SECRET_KEY: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      AI_PROVIDER: "ci-disabled"
+      AI_MODEL: "ci-disabled"
+      AI_API_KEY: "ci-test-key-not-a-secret"
+      AI_DELIVERY_KEY: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      AI_BASE_URL: "http://ci-invalid.test"
+      EMBEDDING_API_KEY: "ci-test-key-not-a-secret"

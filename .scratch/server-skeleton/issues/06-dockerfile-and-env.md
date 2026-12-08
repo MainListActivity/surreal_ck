@@ -57,7 +57,7 @@ IDP_HOOK_SECRET=change_me
 ## Acceptance criteria
 
 - [x] `docker build .` 成功，镜像 158MB < 200MB（2026-09-29 实测，详见收口注记）。
-- [x] `docker compose up` 后 `curl localhost:8080/health` 返回 `{ status: 'ok', surrealdb: 'up' }`（2026-09-29 实测）。
+- [x] `docker compose up` 后 `curl localhost:8080/health` 返回 `{ status: 'ok', surrealdb: 'up' }`（2026-09-29 实测）。——2026-12-08 补强：Docker 运行时证据（原缺口为 podman-only）由 `.github/workflows/compose-smoke.yml` 建立——GitHub runner Docker 上 `compose up -d --build` + 轮询断言 `/health` 含 `"status":"ok","surrealdb":"up"` 并打印原文，main 推送与 Dockerfile/compose 改动 PR 均触发；fork 镜像 digest 取自 `.env.example` 生产 receipt 记录，缺失即失败不回退 vanilla；本地 Docker 29.10.0 预验通过。
 - [x] `.env.example` 不含任何真实 secret / 占位 secret 看就知道是占位。
 - [x] `server/README.md` 三句话能让新人跑起来。
 

@@ -1,0 +1,96 @@
+name: Compose boot smoke
+
+# WP-B-06 证据链：在真实 Docker 运行时上实证 docker compose up 后 /health 正常。
+# 触发：main 每次推送 + 改动 Dockerfile/compose/本工作流的 PR。
+# 数据库镜像必须是公司 fork 的 digest 固定引用（.env.example 记录的当前生产 receipt），
+# 解析不到或拉取失败即失败，不回退 vanilla。
+
+on:
+  pull_request:
+    paths:
+      - Dockerfile
+      - docker-compose.yml
+      - docker-compose.ci.yml
+      - .github/workflows/compose-smoke.yml
+  push:
+    branches: [main]
+
+concurrency:
+  group: compose-smoke-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  compose-health:
+    name: docker compose up + /health
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Resolve fork image digest from .env.example production reference
+        id: image
+        run: |
+          set -euo pipefail
+          # .env.example 注释里记录的当前生产 receipt 引用是唯一事实源；
+          # 没有它就无法满足「必须是公司 fork receipt digest」的约束，直接失败。
+          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1 || true)"
+          if [ -z "$line" ]; then
+            echo "::error::.env.example 缺少当前生产 fork receipt digest 记录，compose 冒烟被阻塞（不允许回退 vanilla）"
+            exit 1
+          fi
+          image="${line#'# '}"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "resolved fork image: $image"
+
+      - name: Write compose interpolation env (non-secret CI test values)
+        run: |
+          set -euo pipefail
+          {
+            echo "SURREALDB_NATIVE_QUOTA_IMAGE=${{ steps.image.outputs.image }}"
+            echo "SURREAL_ROOT_USER=root"
+            echo "SURREAL_ROOT_PASS=ci-compose-smoke-not-a-secret"
+          } > .compose-ci.env
+
+      - name: docker compose up (build server image)
+        run: |
+          set -euo pipefail
+          docker compose --env-file .compose-ci.env \
+            -f docker-compose.yml -f docker-compose.ci.yml up -d --build
+
+      - name: Wait for /health ok
+        id: health
+        run: |
+          set -euo pipefail
+          body=""
+          for i in $(seq 1 40); do
+            body="$(curl -s --max-time 5 http://127.0.0.1:8080/health || true)"
+            if printf '%s' "$body" | grep -q '"status":"ok"'; then
+              break
+            fi
+            sleep 6
+          done
+          echo "--- /health response ---"
+          printf '%s\n' "$body"
+          echo "------------------------"
+          printf '%s' "$body" | grep -q '"status":"ok"' || {
+            echo "::error::/health 未在超时内返回 status ok"
+            echo "--- server logs (tail) ---"
+            docker compose --env-file .compose-ci.env -f docker-compose.yml -f docker-compose.ci.yml logs server | tail -40 || true
+            exit 1
+          }
+          printf '%s' "$body" | grep -q '"surrealdb":"up"' || {
+            echo "::error::/health 中 surrealdb 不是 up"
+            exit 1
+          }
+
+      - name: docker compose down
+        if: always()
+        run: |
+          docker compose --env-file .compose-ci.env \
+            -f docker-compose.yml -f docker-compose.ci.yml down -v || true
+          rm -f .compose-ci.env
