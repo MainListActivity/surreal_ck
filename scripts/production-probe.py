@@ -12,6 +12,8 @@ import argparse
 import base64
 import datetime as dt
 import hashlib
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -40,6 +42,7 @@ HTTP_TIMEOUT_SECONDS = 8.0
 WSS_TIMEOUT_SECONDS = 8.0
 GITHUB_API_TIMEOUT_SECONDS = 5.0
 DEPLOY_WORKFLOW = "deploy-production.yml"
+LOCAL_ALERT_SENDER_PATH = "/usr/local/sbin/sck-ops-alert"
 WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 RUN_ID_PATTERN = re.compile(r"^[0-9]{1,20}$")
 DEPLOYMENT_ID_PATTERN = re.compile(r"^[0-9]+-[0-9]+$")
@@ -391,11 +394,45 @@ def remote_alert_script(alert: Mapping[str, Any]) -> str:
     return REMOTE_ALERT_SENDER.replace("__ALERT_B64__", encoded)
 
 
-def send_company_ops_alert(alert: Mapping[str, Any], env: Mapping[str, str]) -> None:
+def load_host_ops_alert_sender(module_path: str = LOCAL_ALERT_SENDER_PATH) -> Any:
+    loader = importlib.machinery.SourceFileLoader("sck_ops_alert_host", module_path)
+    spec = importlib.util.spec_from_loader("sck_ops_alert_host", loader)
+    if spec is None:
+        raise ProbeError("host ops alert sender 无法加载")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    loader.exec_module(module)
+    return module
+
+
+def send_local_company_ops_alert(alert: Mapping[str, Any]) -> None:
+    # 主机 systemd timer 路径：与 #524 共用已安装的 sck-ops-alert 与 server.env。
+    # 这里只把固定告警对象交给公司出口；URL、token 与 server.env 内容永远不写入 probe 日志。
+    try:
+        module = load_host_ops_alert_sender()
+        sender_env = module.read_env(module.DEFAULT_ENV_FILE)
+        company = module.company_config(sender_env)
+        if company is None:
+            raise RuntimeError("missing-company-config")
+        module.send_company(company, dict(alert))
+    except Exception as error:
+        if isinstance(error, urllib.error.HTTPError):
+            reason = f"HTTP {error.code}"
+        elif isinstance(error, urllib.error.URLError):
+            reason = str(error.reason)[:160]
+        else:
+            reason = str(error)[:160]
+        raise ProbeError(f"公司 ops_alert 本机发送失败：{reason}") from error
+
+
+def send_company_ops_alert(alert: Mapping[str, Any], env: Mapping[str, str], local: bool = False) -> None:
     # OPS_ALERT_COMPANY_URL 是 origin 主机内网/回环地址（见发布 runbook），GitHub runner 不能直连。
     # 与 #524 一样通过 production environment 的受控 SSH 在 origin 上复用已安装的 sck-ops-alert；
     # 告警 JSON 以 base64 嵌入 stdin 脚本，不把公司 URL、token 或 server.env 内容带到 runner。
     del env
+    if local:
+        send_local_company_ops_alert(alert)
+        return
     command = [
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "origin", "python3", "-",
     ]
@@ -500,6 +537,13 @@ def deploy_production_active(repo: str, token: str) -> bool | None:
         return None
 
 
+def deploy_lock_active(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
 def print_summary(results: list[CheckResult]) -> None:
     for result in results:
         status = "ok" if result.ok else "FAIL"
@@ -514,6 +558,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--marketing-base-url", default=os.environ.get("PROBE_MARKETING_BASE_URL", DEFAULT_MARKETING_BASE_URL))
     parser.add_argument("--surreal-ws-url", default=os.environ.get("PROBE_SURREAL_WS_URL", DEFAULT_SURREAL_WS_URL))
     parser.add_argument("--validate-alert-path", action="store_true", default=os.environ.get("PROBE_VALIDATE_ALERT_PATH") == "true")
+    parser.add_argument("--local-alert", action="store_true", help="在 origin 本机直接调用已安装的 sck-ops-alert（systemd timer 用）")
+    parser.add_argument("--deploy-lock-path", type=Path, help="存在该 origin 激活锁时抑制本轮拨测与告警")
     parser.add_argument("--no-alert", action="store_true", help="只拨测，不发送公司 ops_alert（本地调试用）")
     return parser.parse_args(argv)
 
@@ -533,18 +579,23 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
             print("[probe] 演练模式 --no-alert，未发送")
             return 0
         try:
-            send_company_ops_alert(build_test_alert(results, run_id, now), env)
+            send_company_ops_alert(build_test_alert(results, run_id, now), env, local=args.local_alert)
         except ProbeError as error:
             print(f"[probe] {truncate(str(error))}", file=sys.stderr)
             return 2
         print("[probe] 演练 incident 已发送到公司 ops_alert")
         return 0
 
-    active = deploy_production_active(repo, env.get("GITHUB_TOKEN", ""))
+    if args.deploy_lock_path is not None:
+        active = deploy_lock_active(args.deploy_lock_path)
+        suppression_reason = "origin 发布激活锁存在"
+    else:
+        active = deploy_production_active(repo, env.get("GITHUB_TOKEN", ""))
+        suppression_reason = "Deploy production 正在排队或运行"
     state = read_state(args.state_file)
     if active is True:
         write_state(args.state_file, state)
-        print("[probe] Deploy production 正在排队或运行，本轮抑制拨测与告警")
+        print(f"[probe] {suppression_reason}，本轮抑制拨测与告警")
         return 0
     if active is None:
         print("[probe] Deploy production 状态不可确认；继续拨测")
@@ -561,7 +612,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
                 print("[probe] 已恢复；--no-alert，未发送恢复通知")
             else:
                 try:
-                    send_company_ops_alert(build_recovery_alert(state, now), env)
+                    send_company_ops_alert(build_recovery_alert(state, now), env, local=args.local_alert)
                 except ProbeError as error:
                     print(f"[probe] {truncate(str(error))}", file=sys.stderr)
                     exit_code = 2
@@ -580,7 +631,7 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
                 print("[probe] 达到告警阈值；--no-alert，未发送 incident")
             else:
                 try:
-                    send_company_ops_alert(build_incident_alert(results, state, now), env)
+                    send_company_ops_alert(build_incident_alert(results, state, now), env, local=args.local_alert)
                 except ProbeError as error:
                     print(f"[probe] {truncate(str(error))}", file=sys.stderr)
                     exit_code = 2
