@@ -244,7 +244,7 @@ sudo systemctl disable --now sck-production-probe.timer
 
 门禁拒绝 = 发布/自动回滚失败：job 以明确原因退出，`current`、`server.env` 与服务状态保持不变——试用门禁在 env 写入之前拒绝所以本就零接触；env 键校验失败时先把 `server.env` 恢复成发布前备份。撤销门禁拒绝时同样先恢复 `server.env`，再拉起原服务：服务只能以激活前的配置启动，不得以被拒绝的增改启动。恢复失败会显式中止，服务保持停止，备份保留在 `backups/env/`，结果为 `failed`，须人工核查。之后等待人工处置，**向前修复优先**。自动回滚在「上一个 release 不满足门禁」（例如 LCA10/LCA13 之前的旧 origin）时会被拒绝，不会在人工处置前静默恢复旧入口。三道门禁的判定矩阵回归在 `server/src/deploy/origin-release-gate.test.ts`（逐字提取脚本函数在受控 harness 中仿真）。
 
-新增服务端环境变量：`gh secret set ORIGIN_ENV_<NAME> --env production`，下一次发布生效。不需要登录主机。`Deploy production` 在 origin 更新前另跑 `Validate server release env contract`：从 `server/src/config/feature-config.ts` 读取发布链 authoritative 键清单，与 `ORIGIN_ENV_*` secret、workflow 确定性增改和 GitHub variables 重建出的键名集合对比；缺失即失败，只输出键名不输出值。它无法看到主机 `/etc/surreal-ck/server.env` 中的持久基线键，因此主机功能配置门禁仍以合并后的有效 env 做最终验收。
+新增服务端环境变量：`gh secret set ORIGIN_ENV_<NAME> --env production`，下一次发布生效。不需要登录主机。`Deploy production` 在 origin 更新前另跑 `Validate server release env contract`：从 `server/src/config/feature-config.ts` 读取发布链 authoritative 键清单，与逐个显式注入校验步骤的 `ORIGIN_ENV_*` secret、workflow 确定性增改和 GitHub variables 重建出的键名集合对比；缺失即失败，只输出键名不输出值。它无法看到主机 `/etc/surreal-ck/server.env` 中的持久基线键，因此主机功能配置门禁仍以合并后的有效 env 做最终验收。
 
 G2 邀请开通的 IdP 凭证用 `ORIGIN_ENV_IDP_PROVISION_TOKEN`（进程名 `IDP_PROVISION_TOKEN`），轮换与红线见 [idp-provision-token.md](./idp-provision-token.md)。禁止配置人类 admin 密码。免部署轮换另需一次性配置 `ORIGIN_ENV_PLATFORM_SECRET_KEY`（进程名 `PLATFORM_SECRET_KEY`，`openssl rand -hex 32`），此后 provision token 轮换经 `POST /api/ops/idp-provision-token/rotate`，不再依赖发布。
 

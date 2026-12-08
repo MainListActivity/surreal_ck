@@ -1,14 +1,5 @@
 import { PRODUCTION_FEATURE_CONFIG_RULES, requiredReleaseEnvKeys } from "./feature-config";
 
-function jsonObject(name: string): Record<string, unknown> {
-  try {
-    const value: unknown = JSON.parse(process.env[name] ?? "{}");
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  } catch {
-    return {};
-  }
-}
-
 function configured(value: unknown): boolean {
   return typeof value === "string" && value.trim() !== "" && value !== "UNSET";
 }
@@ -27,6 +18,10 @@ export function releaseEnvKeysFromContexts(secrets: Record<string, unknown>, var
   return keys;
 }
 
+export function releaseEnvKeysFromEnvironment(values: Record<string, unknown>): Set<string> {
+  return releaseEnvKeysFromContexts(values, values);
+}
+
 export function missingReleaseEnvKeys(available: ReadonlySet<string>): string[] {
   const missing: string[] = [];
   for (const rule of PRODUCTION_FEATURE_CONFIG_RULES.filter((item) => item.gate)) {
@@ -42,7 +37,7 @@ export function missingReleaseEnvKeys(available: ReadonlySet<string>): string[] 
 }
 
 if (import.meta.main) {
-  const available = releaseEnvKeysFromContexts(jsonObject("ALL_SECRETS"), jsonObject("ALL_VARS"));
+  const available = releaseEnvKeysFromEnvironment(process.env);
   const missing = missingReleaseEnvKeys(available);
   if (missing.length) {
     console.error(`production release env missing required keys: ${missing.join(", ")}`);

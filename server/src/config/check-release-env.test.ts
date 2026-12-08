@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { missingReleaseEnvKeys, releaseEnvKeysFromContexts } from "./check-release-env";
+import { missingReleaseEnvKeys, releaseEnvKeysFromContexts, releaseEnvKeysFromEnvironment } from "./check-release-env";
 import { requiredReleaseEnvKeys } from "./feature-config";
 
 function secretsFor(keys: readonly string[]): Record<string, string> {
@@ -13,6 +13,15 @@ describe("release env gate", () => {
     expect(keys.has("PLATFORM_SECRET_KEY")).toBe(true);
     expect(keys.has("MEETING_GUEST_ORIGIN")).toBe(true);
     expect(keys.has("MEETING_ROSTER_ORIGIN")).toBe(true);
+  });
+
+  test("CLI 直接扫描显式注入的 process env，不序列化 secrets 上下文", () => {
+    const keys = releaseEnvKeysFromEnvironment({
+      ORIGIN_ENV_PLATFORM_SECRET_KEY: "secret-value",
+      PADDLE_ENVIRONMENT: "production",
+    });
+    expect(keys.has("PLATFORM_SECRET_KEY")).toBe(true);
+    expect(keys.has("PADDLE_ENVIRONMENT")).toBe(true);
   });
 
   test("UNSET 或空 secret 不按已配置处理", () => {
