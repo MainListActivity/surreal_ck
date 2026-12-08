@@ -211,7 +211,11 @@ test.describe("英文债权人门户", () => {
   test("按浏览器与 URL 选语言，切换保留会话与草稿，英文提交和补正可用", async ({ page, portal }) => {
     await page.goto(portal.portalPath);
     await expect(page.locator("html")).toHaveAttribute("lang", "en-US");
-    await expect(page.getByRole("button", { name: "Jiji Support", exact: true })).toBeVisible();
+    const support = page.getByRole("button", { name: "Jiji Support", exact: true });
+    await expect(support).toBeVisible();
+    await support.click();
+    await expect(page.getByRole("dialog", { name: "Jiji Support", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Close Jiji Support" }).click();
     await fillIdentity(page, portal, "en");
     const session = await responseFor(page, "POST", `${portal.apiPath}/session`, () => openButton(page, "en").click());
     expect(session.status()).toBe(200);

@@ -48,7 +48,7 @@
 {#if open}
   <div class="support-dialog" role="dialog" aria-label={copy.name} tabindex="-1">
     <header>
-      <JijiAssistant state={widgetJijiState} size={36} />
+      <div aria-hidden="true"><JijiAssistant state={widgetJijiState} size={36} /></div>
       <strong>{copy.title}</strong>
       <button type="button" class="close" aria-label={copy.close} onclick={() => (open = false)}>×</button>
     </header>
@@ -69,7 +69,7 @@
     </form>
   </div>
 {:else}
-  <button type="button" class="launcher" onclick={() => (open = true)}>
+  <button type="button" class="launcher" aria-label={copy.name} onclick={() => (open = true)}>
     <JijiAssistant state={widgetJijiState} size={32} /><span>{copy.name}</span>
   </button>
 {/if}
