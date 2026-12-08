@@ -18,6 +18,7 @@
   const reader = createBrowserContentReader();
   const copy = $derived($contentCatalog.messages.reader);
   const common = $derived($contentCatalog.messages.common);
+  const sourceForms: Readonly<Record<string, string | undefined>> = $derived(copy.sourceForms);
   type ReaderFailure = Extract<ContentReaderResult, { ok: false }>["reason"];
   const messages: Partial<Record<ReaderFailure, string>> = $derived(copy.reasons);
   let page = $state<ContentPage | null>(null);
@@ -154,10 +155,11 @@
         <button type="button" onclick={() => void load()}>{common.reverify}</button>
       </div>
     {:else if page}
+      {@const sourceForm = Object.hasOwn(sourceForms, page.sourceForm) ? sourceForms[page.sourceForm] : undefined}
       {#if researchExcerpt}<section id="research-citation" class="body" aria-label={copy.excerpt}><h2>{copy.excerpt}</h2><p>{researchExcerpt}</p></section>{/if}
       <section class="metadata" aria-label={copy.metadata}>
         <div><span>{copy.version}</span><strong>{page.versionLabel ?? common.revision(page.revision)} · #{page.revision}</strong></div>
-        <div><span>{copy.source}</span><strong>{page.sourceForm} · {page.sourceUrl}</strong></div>
+        <div><span>{copy.source}</span><strong>{sourceForm ? sourceForm + " · " : ""}{page.sourceUrl}</strong></div>
         <div><span>{copy.authorization}</span><strong>{copy.authorized}</strong></div>
         <div><span>{copy.pointer}</span><strong>{page.publicId}</strong></div>
       </section>

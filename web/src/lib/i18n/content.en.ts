@@ -9,7 +9,7 @@ export const contentEn = {
   entry: {
     eyebrow: "Workspace content",
     title: "Search authorized content",
-    intro: "Searches are limited to content authorized for this workspace. When you open the full text, we verify membership, the source license and the exact version again. Search and reading do not use your AI allowance.",
+    intro: "Searches are limited to content authorized for this workspace. When you open the full text, we verify membership, the source license and the exact version again. Search and reading do not use your AI credits.",
     loading: "Opening a short-lived content search session…",
     notMember: "Only active workspace members can search content here.",
     notAuthorized: "This workspace lacks permission to search content.",
@@ -97,6 +97,7 @@ export const contentEn = {
     metadata: "Content version and access",
     version: "Exact version",
     source: "Source",
+    sourceForms: { full_text: "Full text", excerpt: "Excerpt", case_summary: "Case summary", amendment_notice: "Amendment notice" },
     authorization: "Access status",
     authorized: "Reading authorized · Verify again after expiry",
     pointer: "Public content ID",

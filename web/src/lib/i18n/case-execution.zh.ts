@@ -1,4 +1,4 @@
-import { DISTRIBUTION_DISPOSITION_LABELS, DISTRIBUTION_PRIORITY_TIERS, type DistributionNoteText } from "@surreal-ck/shared/claims-distribution";
+import { DISTRIBUTION_DISPOSITION_LABELS, DISTRIBUTION_PRIORITY_TIERS, distributionNotesZh, type DistributionNoteText } from "@surreal-ck/shared/claims-distribution";
 import { PAYOUT_STATUS_LABELS } from "../distribution-execution";
 import { ESTATE_ASSET_CATEGORIES, ESTATE_ASSET_STATUSES, ESTATE_EXPENSE_KINDS } from "../estate-ledger";
 import {
@@ -174,7 +174,8 @@ export const caseExecutionZh = {
       [subordinated]: subordinated as string,
     },
     dispositions: DISTRIBUTION_DISPOSITION_LABELS as TextByKey<typeof DISTRIBUTION_DISPOSITION_LABELS>,
-    formatNotes: (_formatMoney: (amount: number) => string): DistributionNoteText | undefined => undefined,
+    formatNotes: (formatMoney: (amount: number) => string, currency: string): DistributionNoteText | undefined =>
+      currency === "CNY" ? undefined : distributionNotesZh(formatMoney),
     payoutStatuses: PAYOUT_STATUS_LABELS as TextByKey<typeof PAYOUT_STATUS_LABELS>,
     sheetUpdated: (name: string, count: number) => `已更新 ${name}，共 ${count} 行。`,
     batchSaved: (name: string) => `已登记执行批次「${name}」。`,

@@ -13,7 +13,12 @@ test("案件分配词典只改变预览说明，保留金额、顺位、身份�
   };
   const chinese = calculateClaimsDistribution(input);
   const english = calculateClaimsDistribution(input, caseExecutionEn.distribution.formatNotes(caseMoney("en").format));
+  const usd = caseMoney("zh", "USD");
+  const chineseUsd = calculateClaimsDistribution(input, caseExecutionZh.distribution.formatNotes(usd.format, usd.currency));
   expect(english.totals).toEqual(chinese.totals);
+  expect(chineseUsd.totals).toEqual(chinese.totals);
+  expect(chineseUsd.rows[0]?.note).toContain("USD");
+  expect(chineseUsd.rows[0]?.note).not.toContain(" 元");
   expect(english.rows.map(({ note: _note, ...row }) => row)).toEqual(chinese.rows.map(({ note: _note, ...row }) => row));
   expect(chinese.rows[0]?.note).toContain("转入第三顺位");
   expect(english.rows[0]?.note).toContain("CNY");

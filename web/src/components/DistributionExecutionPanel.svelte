@@ -87,7 +87,7 @@
   const preview = $derived.by(() => {
     if (!previewInput) return null;
     try {
-      return calculateClaimsDistribution(previewInput, copy.formatNotes(money.format));
+      return calculateClaimsDistribution(previewInput, copy.formatNotes(money.format, money.currency));
     } catch {
       return null;
     }
@@ -166,7 +166,7 @@
     const input = previewInput;
     if (!canEdit || !input || !result?.rows.length || includeUnpublished) return;
     void run(async (conn) => {
-      const saved = await writeDistributionSheet(conn, language === "zh" ? result : calculateClaimsDistribution(input), {
+      const saved = await writeDistributionSheet(conn, calculateClaimsDistribution(input), {
         getWorkspaceQuotaView: slug ? () => loadWorkspaceQuota(slug!).catch(() => null) : undefined,
       });
       notice = copy.sheetUpdated(saved.sheetLabel, saved.writtenRows);

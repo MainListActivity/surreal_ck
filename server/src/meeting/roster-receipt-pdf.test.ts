@@ -7,6 +7,7 @@ test("留存但不计票的个人 PDF 两种语言展示说明，并保留输入
     receiptNo: "VOT-123456789012", name: "示例姓名", title: "议题原文", version: "fixture-v1",
     at: "2026-12-07T02:17:19.000Z", deadline: "2026-12-07T03:00:00.000Z",
     revision: 1, option: "reject", label: "反对原文", note: "本人保留意见", exclusion: "secured_only",
+    closed: false, archivedCounted: undefined,
     voterStanding: { threshold: "special", basis: "secured_only", votingWeight: 0, groupSummary: {} },
   } satisfies Parameters<typeof renderVoteReceipt>[0];
   const drawText = spyOn(PDFDocument.prototype, "text");

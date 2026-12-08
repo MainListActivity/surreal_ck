@@ -2,7 +2,7 @@
   import { meetingCatalog, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import { onMount } from "svelte";
   import { formatBeijingTime } from "@surreal-ck/shared/date-format";
-  import { ballotExclusion } from "@surreal-ck/shared/roster-meeting-voting";
+  import { archivedBallotText, ballotExclusion } from "@surreal-ck/shared/roster-meeting-voting";
   import type { MeetingVoterStanding } from "../../lib/meeting/roster";
   import { createAdaptivePoller, isTerminalPollingError, type AdaptivePoller } from "../../lib/meeting/adaptive-poller";
   import type { createPublicRosterApi } from "../../lib/meeting/roster";
@@ -16,7 +16,7 @@
     onrefresh?: () => void; onvote?: (id: string, ballot: RosterBallot) => void;
   } = $props();
   let localPolls = $state<RosterPoll[]>();
-  const polls = $derived(providedPolls ?? localPolls);
+  const polls = $derived(ended ? localPolls ?? providedPolls : providedPolls ?? localPolls);
   let now = $state(Date.now());
   let loadError = $state("");
   let actionError = $state("");
@@ -49,7 +49,8 @@
   function requestRefresh() {
     if (disposed) return;
     now = Date.now();
-    if (onrefresh) onrefresh();
+    if (ended) void refresh().catch(() => undefined);
+    else if (onrefresh) onrefresh();
     else poller?.nudge();
   }
 
@@ -121,14 +122,15 @@
 
 <section class="ui-native polls" aria-label={copy.meetingVoting}>
   <header class="polls-head"><h2>{copy.meetingVoting}</h2>
-  {#if !ended}<button class="refresh" disabled={!!busy} onclick={requestRefresh}>{copy.refresh}</button>{/if}</header>
+  <button class="refresh" disabled={!!busy} onclick={requestRefresh}>{copy.refresh}</button></header>
   {#if !polls && !loadError}<p role="status">{copy.loading}</p>{/if}
   {#if loadError}<p role="alert">{loadError}</p>{/if}
   {#if actionError}<p role="alert">{actionError}</p>{/if}
   {#each polls ?? [] as poll (poll.id)}
     {@const draft = drafts[poll.id]}
     {@const editable = canCastRosterBallot(poll, now, ended)}
-    {@const exclusion = voterStanding && !("modeLabel" in voterStanding) ? ballotExclusion(voterStanding, poll.matterType) : undefined}
+    {@const exclusion = !ended && voterStanding && !("modeLabel" in voterStanding) ? ballotExclusion(voterStanding, poll.matterType) : undefined}
+    {@const tally = ended ? archivedBallotText($meetingCatalog.language, poll.ballot?.archivedCounted) : exclusion && copy.ballotExclusions[exclusion]}
     <article>
       <h3>{poll.title}</h3>
       <p class="meta"><span class="tag" class:open={!(ended || isPollClosed(poll.deadline, now))}>{ended || isPollClosed(poll.deadline, now) ? copy.closed : copy.open}</span> {poll.allowChange ? copy.canRevote : copy.cannotRevote}</p>
@@ -137,7 +139,7 @@
       {#if poll.ballot}
         <div role="status">
           <p class="recorded">{copy.voteRecorded}{" "}{poll.options.find(({ key }) => key === poll.ballot?.option)?.label ?? poll.ballot.option}</p>
-          {#if exclusion}<p class="standing">{copy.ballotExclusions[exclusion]}</p>{/if}
+          {#if tally}<p class="standing">{tally}</p>{/if}
         </div>
         <p>{copy.submissionTime}{" "}<time datetime={poll.ballot.at}>{formatBeijingTime(poll.ballot.at)}</time></p>
         <p>{copy.receiptNumber} <code>{poll.ballot.receiptNo}</code></p>

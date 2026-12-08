@@ -100,6 +100,7 @@ export const contentZh = {
     metadata: "内容版本与授权",
     version: "精确版本",
     source: "来源",
+    sourceForms: { full_text: "全文", excerpt: "节选", case_summary: "案例摘要", amendment_notice: "修订公告" },
     authorization: "授权状态",
     authorized: "当前已授权读取 · 到期后需重新验证",
     pointer: "内容指针",

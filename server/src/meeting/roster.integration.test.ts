@@ -443,6 +443,7 @@ test.skipIf(!binary)("真实 fork：名册网关仅可访问会议授权数据�
   await login();
   expect(await member.query("SELECT VALUE value FROM ent_unrelated:sample;").collect()).toEqual([["fixture"]]);
   expect((await callRosterGateway(member, "rows", { meeting })).status).toBe(403);
+  expect((await callRosterGateway(member, "receipt-tally", { meeting, ballots: [] })).status).toBe(403);
   expect(await callRosterGateway(session, "rows", { meeting, ids: [new RecordId("ent_unrelated", "sample")] })).toMatchObject({ status: 400 });
   await session.query("UPDATE $meeting SET roster_sheet = sheet:attendance, display_field = 'weight';", { meeting });
   expect(await root.query("SELECT VALUE roster_sheet FROM $meeting; SELECT VALUE display_field FROM $meeting;", { meeting }).collect())
@@ -2267,7 +2268,7 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       expect(new TextDecoder().decode((await english.bytes()).subarray(0, 5))).toBe("%PDF-");
       expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
         "Personal meeting ballot receipt", expect.stringMatching(/^Receipt number: VOT-/u),
-        expect.stringContaining("Secured creditors: CNY 800,000"),
+        expect.stringContaining("Secured creditors: 800,000"),
       ]));
     } finally { drawText.mockRestore(); }
     const hostVotes = await (await app.request(room + "/polls", { headers: authHeaders })).json();
@@ -2358,6 +2359,46 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
         is_final: true,
       }),
     ]);
+
+    const readPersonalPolls = async () => {
+      const response = await app.request(pub + "/polls", { headers: { cookie: cookieHeader } });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const recorded = await readPersonalPolls();
+    const receiptNo = recorded.polls[0].ballot.receiptNo;
+    expect(recorded.polls).toEqual([expect.objectContaining({
+      ballot: expect.objectContaining({ archivedCounted: true, receiptNo }),
+    })]);
+
+    await owner.query("UPDATE type::record($id) SET voting_settings = { threshold: 'ordinary' };", { id: meetingId }).collect();
+    await root.query("UPDATE test_roster:first SET weight = 0dec;").collect();
+    expect((await app.request(room + "/archive", { method: "POST", headers: authHeaders })).status).toBe(200);
+    await root.query("UPDATE test_roster:first SET weight = 400dec;").collect();
+
+    const closedPolls = await readPersonalPolls();
+    expect(closedPolls.polls).toEqual([expect.objectContaining({
+      ballot: expect.objectContaining({ archivedCounted: false, receiptNo }),
+    })]);
+    expect(JSON.stringify(closedPolls)).not.toContain("test_roster:");
+    expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=en`)).status).toBe(401);
+    const rereadText = spyOn(PDFDocument.prototype, "text");
+    try {
+      for (const [language, explanation] of [
+        ["zh", "归档计票结果显示本票未计入有效票"],
+        ["en", "The archived tally shows that this ballot was excluded"],
+      ] as const) {
+        rereadText.mockClear();
+        const pdf = await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=${language}`, {
+          headers: { cookie: cookieHeader },
+        });
+        expect(pdf.status).toBe(200);
+        const text = rereadText.mock.calls.map(([value]) => String(value)).join("\n");
+        expect(text).toContain(receiptNo);
+        expect(text).toContain(explanation);
+        expect(text).toContain("400");
+      }
+    } finally { rereadText.mockRestore(); }
   } finally {
     server.stop(true);
   }

@@ -1,4 +1,4 @@
-import { ballotExclusionMessages, formatVoterStandingEn, formatVoterStandingZh } from "@surreal-ck/shared/roster-meeting-voting";
+import { archivedBallotText, ballotExclusionMessages, formatVoterStandingEn, formatVoterStandingZh } from "@surreal-ck/shared/roster-meeting-voting";
 import { fileURLToPath } from "node:url";
 import { formatBeijingTime } from "@surreal-ck/shared/date-format";
 import PDFDocument from "pdfkit";
@@ -11,13 +11,13 @@ const receiptMessages = {
   zh: {
     title: "会议表决个人回执", separator: "：", number: "回执编号", name: "核验姓名", item: "议题", version: "议题版本",
     deadline: "截止时间（北京时间）", submitted: "提交时间（北京时间）", revision: "提交序号", selection: "选择",
-    standing: "表决模式与本户表决权口径", noStanding: "暂未取得本户表决权口径", comment: "本人说明",
+    standing: "表决模式与本户表决权口径", closedStanding: "本户当前表决权口径", noStanding: "暂未取得本户表决权口径", comment: "本人说明",
     formatStanding: formatVoterStandingZh,
   },
   en: {
     title: "Personal meeting ballot receipt", separator: ": ", number: "Receipt number", name: "Verified name", item: "Voting item", version: "Item version",
     deadline: "Deadline (Beijing time)", submitted: "Submitted (Beijing time)", revision: "Submission number", selection: "Selection",
-    standing: "Voting procedure and your voting eligibility", noStanding: "Your voting eligibility is not yet available", comment: "Your comment",
+    standing: "Voting procedure and your voting eligibility", closedStanding: "Your current voting eligibility", noStanding: "Your voting eligibility is not yet available", comment: "Your comment",
     formatStanding: formatVoterStandingEn,
   },
 };
@@ -41,8 +41,11 @@ export function renderVoteReceipt(record: Awaited<ReturnType<typeof receipt>>, l
     line(copy.submitted, formatBeijingTime(record.at));
     line(copy.revision, record.revision);
     line(copy.selection, record.label);
-    line(copy.standing, record.voterStanding ? copy.formatStanding(record.voterStanding) : copy.noStanding);
-    if (record.exclusion) document.text(ballotExclusionMessages[language][record.exclusion]);
+    line(record.closed ? copy.closedStanding : copy.standing,
+      record.voterStanding ? copy.formatStanding(record.voterStanding) : copy.noStanding);
+    const tally = record.closed ? archivedBallotText(language, record.archivedCounted)
+      : record.exclusion && ballotExclusionMessages[language][record.exclusion];
+    if (tally) document.text(tally);
     if (record.note) line(copy.comment, record.note);
     document.end();
   });

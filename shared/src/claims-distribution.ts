@@ -83,15 +83,19 @@ export type DistributionNoteText = {
   separator: string;
 };
 
-const distributionNoteTextZh: DistributionNoteText = {
-  securedPayment: (amount, rate) => `特定变现专款受偿 ${amount.toFixed(2)} 元，占原担保债权清偿率 ${rate.toFixed(2)}%`,
-  collateralShortfall: (amount) => `差额 ${amount.toFixed(2)} 元转入第三顺位·普通`,
-  reclassifiedShortfall: (hasSecuredPayment) => hasSecuredPayment
-    ? "担保物变现不足转普通债权" : "担保物变现不足转普通债权（专款受偿 0.00 元，原担保清偿率 0.00%）",
-  disputedReserve: "第119条涉诉未决争议差额预留提存",
-  dispositions: DISTRIBUTION_DISPOSITION_LABELS,
-  separator: "；",
-};
+export function distributionNotesZh(formatAmount: (amount: number) => string): DistributionNoteText {
+  return {
+    securedPayment: (amount, rate) => `特定变现专款受偿 ${formatAmount(amount)}，占原担保债权清偿率 ${rate.toFixed(2)}%`,
+    collateralShortfall: (amount) => `差额 ${formatAmount(amount)}转入第三顺位·普通`,
+    reclassifiedShortfall: (hasSecuredPayment) => hasSecuredPayment
+      ? "担保物变现不足转普通债权" : `担保物变现不足转普通债权（专款受偿 ${formatAmount(0)}，原担保清偿率 0.00%）`,
+    disputedReserve: "第119条涉诉未决争议差额预留提存",
+    dispositions: DISTRIBUTION_DISPOSITION_LABELS,
+    separator: "；",
+  };
+}
+
+const distributionNoteTextZh = distributionNotesZh(amount => `${amount.toFixed(2)} 元`);
 
 export type DistributionClaimInput = {
   creditorName: string;

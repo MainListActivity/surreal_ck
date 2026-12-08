@@ -343,6 +343,23 @@ export const ballotExclusionMessages = {
   },
 } satisfies Record<"zh" | "en", Record<BallotExclusion, string>>;
 
+const archivedBallotMessages = {
+  zh: {
+    excluded: "本票已留存，归档计票结果显示本票未计入有效票。",
+    unavailable: "暂无法确认本票的归档计票状态，可稍后重查或向会议管理人核对。",
+  },
+  en: {
+    excluded: "Your selection was recorded. The archived tally shows that this ballot was excluded.",
+    unavailable: "The archived tally for this ballot is unavailable. Check again later or contact the meeting administrator.",
+  },
+};
+
+export function archivedBallotText(language: "zh" | "en", counted: boolean | undefined): string | undefined {
+  if (counted === true) return undefined;
+  const copy = archivedBallotMessages[language];
+  return counted === false ? copy.excluded : copy.unavailable;
+}
+
 export function ballotExclusion(standing: VoterStanding, matterType?: PollMatterType): BallotExclusion | undefined {
   if (standing.threshold === "reorganization_grouped") {
     return Object.values(standing.groupSummary).some(share => share > 0) ? undefined : "no_group_shares";
@@ -424,7 +441,7 @@ export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSum
   if (threshold === "reorganization_grouped") {
     const shares = REORG_VOTING_GROUP_KEYS.flatMap(key => {
       const value = groupSummary[key];
-      return value === undefined ? [] : [`${reorgVotingGroupLabelsEn[key]}: CNY ${amount.format(value)}`];
+      return value === undefined ? [] : [`${reorgVotingGroupLabelsEn[key]}: ${amount.format(value)}`];
     });
     detail = shares.length ? `Eligible voting shares: ${shares.join("; ")}` : "No registered voting shares";
   } else if (basis === "secured_only") {
@@ -434,7 +451,7 @@ export function formatVoterStandingEn({ threshold, basis, votingWeight, groupSum
   } else if (basis === "headcount") {
     detail = `Headcount voting weight: ${amount.format(votingWeight)}`;
   } else {
-    detail = `Eligible unsecured claim amount: CNY ${amount.format(votingWeight)}`;
+    detail = `Eligible unsecured voting weight: ${amount.format(votingWeight)}`;
   }
   return `${resolutionThresholdLabelsEn[threshold]}. ${detail}`;
 }
