@@ -213,6 +213,12 @@ sudo systemctl disable --now sck-production-probe.timer
 
 告警链路演练：手动运行 `Production external probe`，勾选 `validate_alert_path`。它会用 `.invalid` 测试目标产生必然失败，发送标题含 `[演练]` 且 key 含 run id 的 incident；不修改真实拨测状态。演练后由值班流程关闭该 incident。
 
+### 公开契约拨测（同一脚本的第二组检查）
+
+同一个 `scripts/production-probe.py` 在可用性检查之外附带一组**公开契约**检查，只用 GET、零副作用，覆盖：`/api/ops/mcp` 无 token 401 且 `WWW-Authenticate` 带 `resource_metadata`；`oauth-protected-resource` 的 resource/authorization_servers/scopes；IdP `oauth-authorization-server` 的 issuer 精确匹配与 PKCE S256；`/api/content/contract` 无 token 401；债权人门户反枚举契约（不存在的 slug + 无效 token 必须返回不可区分的 200 + `tokenStatus=invalid`——服务故意不返回 404，避免泄露工作区是否存在）；两个公开 claims 模板 xlsx 的 sha256 与发布件仓库文件一致（参照值随发布从 `current/` 检出读取，不写死）；`/api/meeting/roster/session` 未授权 401/403（#557 回归点）；安全头基线（HSTS max-age ≥ 180 天、CSP 或其 report-only 变体存在、默认响应不带 `Access-Control-Allow-Origin: *`）；营销英文站 `/`（英文 canonical 在根，`/en/` 路由不存在）与 `/zh/` 200。
+
+频率与告警：契约检查每 15 分钟一轮（timer 每 5 分钟一次，每第 3 个 tick 附带执行，节奏由 state.json 的 `contract.lastRunAt` 控制）。理由：契约只随发布变化，发布窗口已被 deploy lock 抑制；稀疏频率把最坏检测延迟控制在约 30 分钟（连续 2 轮失败才告警），同时避免契约噪声混进可用性信号。11 项检查并行执行——生产故障时串行会超过 unit 的 90s TimeoutStartSec，导致拨测被杀、可用性告警反而发不出去。契约 incident 用独立 key `production-external-probe:public-contract` 与标题「生产公开契约回归连续失败」，可用性 incident 标题带「（可用性）」，两者在同一 state.json 内各有独立的连续失败计数与 incident 开关，互不影响；状态机、恢复通知、deploy lock 抑制与告警出口完全复用。契约检查失败不影响脚本退出码语义（与可用性一致：告警路径失败才 exit 2）。
+
 只读查看（不改变主机状态）：在 origin 上用 `main` 分支中 `scripts/deploy/origin-release.sh` 的副本执行 `--status <release-id>` 与 `--log <release-id>`。CI 在终态后会删除 `/tmp` 中的副本。
 
 ### 失败后的受控读回（F8）
