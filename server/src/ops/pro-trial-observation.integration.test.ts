@@ -24,7 +24,9 @@ beforeAll(async () => {
   await db.use({ namespace: "main" });
   await db.query("DEFINE DATABASE IF NOT EXISTS _system;");
   await db.use({ namespace: "main", database: "_system" });
-  for (const file of ["001-init.surql", "004-quota-commercial-authority.surql", "026-explicit-pro-trial.surql"]) await db.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8"));
+  for (const file of ["001-init.surql", "004-quota-commercial-authority.surql", "026-explicit-pro-trial.surql", "076-pro-trial-eligibility-consumption.surql"]) {
+    await db.query(await readFile(new URL(`../../../shared/sql/system/${file}`, import.meta.url), "utf8"));
+  }
   await db.query(`CREATE billing_account:a CONTENT { account_key: "a", name: "Synthetic", kind: "personal", status: "active" };
     CREATE billing_account:b CONTENT { account_key: "b", name: "Synthetic B", kind: "personal", status: "active" };
     CREATE pro_trial_revision:test CONTENT { product_revision: product_plan_revision:test, duration_days: 7, research_rate: 2, rate_revision: 2, reminder_hours: [24], fixture: true, approved_by: "test", approval_reason: "synthetic" };
@@ -39,17 +41,17 @@ afterAll(async () => { await db.close(); child?.kill(); if (child) await child.e
 localTest("real configuration and account read twice without changing any control-plane facts", async () => {
   await db.query(`
     LET $now = time::now();
-    CREATE pro_trial_claim:live CONTENT { billing_account: billing_account:a, subject: "owner", name: "Private", slug: "live",
+    CREATE pro_trial_claim:in_window CONTENT { billing_account: billing_account:a, subject: "owner", name: "Private", slug: "live",
       request_key: "private-key", started_at: $now - 1d, ends_at: $now + 6d,
       offer: { revision: "pro_trial_revision:test", productRevision: "product_plan_revision:test", resourceRevision: "quota_plan_revision:test" },
       state: "provisioning", lease: "private-lease", lease_until: time::now() + 10m };
-    CREATE pro_trial_slot:live CONTENT { billing_account: billing_account:a, current_claim: pro_trial_claim:live };
+    CREATE pro_trial_slot:in_window CONTENT { billing_account: billing_account:a, current_claim: pro_trial_claim:in_window };
     CREATE pro_trial_claim:expired CONTENT { billing_account: billing_account:b, subject: "owner", name: "Private", slug: "expired",
       request_key: "private-key", started_at: $now - 8d, ends_at: $now - 1d, offer: {}, state: "active" };
     CREATE pro_trial_slot:expired CONTENT { billing_account: billing_account:b, current_claim: pro_trial_claim:expired };
-    CREATE quota_subscription:live CONTENT { billing_account: billing_account:a, source: "manual", status: "trialing", revision: 1,
+    CREATE quota_subscription:in_window CONTENT { billing_account: billing_account:a, source: "manual", status: "trialing", revision: 1,
       trial_start: time::now() - 1d, trial_end: time::now() + 1d, correlation_id: "test" };
-    CREATE quota_subscription:live2 CONTENT { billing_account: billing_account:a, source: "manual", status: "trialing", revision: 1,
+    CREATE quota_subscription:in_window_second CONTENT { billing_account: billing_account:a, source: "manual", status: "trialing", revision: 1,
       trial_start: time::now() - 1d, trial_end: time::now() + 2d, correlation_id: "test" };
     CREATE pro_trial_claim:unlinked CONTENT { billing_account: billing_account:a, subject: "owner", name: "Private", slug: "unlinked",
       request_key: "second-key", started_at: $now - 1d, ends_at: $now + 6d, offer: {}, state: "active" };
@@ -70,9 +72,9 @@ localTest("real configuration and account read twice without changing any contro
     expect(config.configuration?.updated_at).toBeString();
     const account = await observation.account("a", "owner");
     expect(account).toMatchObject({ active: true, administrator: true, eligible: true });
-    expect(account.trials.map(t => t.id).sort()).toEqual(["quota_subscription:live", "quota_subscription:live2"]);
+    expect(account.trials.map(t => t.id).sort()).toEqual(["quota_subscription:in_window", "quota_subscription:in_window_second"]);
     expect(account.claims).toHaveLength(2);
-    expect(account.claims.find(c => c.id === "pro_trial_claim:live")).toMatchObject({ unexpired: true, leaseHeld: true, revision: "pro_trial_revision:test" });
+    expect(account.claims.find(c => c.id === "pro_trial_claim:in_window")).toMatchObject({ unexpired: true, leaseHeld: true, revision: "pro_trial_revision:test" });
     const expired = await observation.account("b", "owner");
     expect(expired.slots).toHaveLength(1);
     expect(expired.claims[0]).toMatchObject({ unexpired: false, leaseHeld: false, revision: null });
@@ -106,9 +108,9 @@ localTest("missing, disabled, inactive and non-admin are distinguishable; no cro
 });
 
 localTest("exact trial/lease boundary is expired on the database clock", async () => {
-  await db.query(`LET $now = time::now(); UPDATE pro_trial_claim:live SET started_at = $now - 7d, ends_at = $now, lease_until = $now;
-    UPDATE quota_subscription SET trial_end = $now WHERE id IN [quota_subscription:live, quota_subscription:live2];`);
+  await db.query(`LET $now = time::now(); UPDATE pro_trial_claim:in_window SET started_at = $now - 7d, ends_at = $now, lease_until = $now;
+    UPDATE quota_subscription SET trial_end = $now WHERE id IN [quota_subscription:in_window, quota_subscription:in_window_second];`);
   const result = await observation.account("a", "owner");
   expect(result.trials).toHaveLength(0);
-  expect(result.claims.find(c => c.id === "pro_trial_claim:live")).toMatchObject({ unexpired: false, leaseHeld: false });
+  expect(result.claims.find(c => c.id === "pro_trial_claim:in_window")).toMatchObject({ unexpired: false, leaseHeld: false });
 });
