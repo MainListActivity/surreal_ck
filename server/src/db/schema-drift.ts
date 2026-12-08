@@ -375,13 +375,13 @@ export function extractPreflightRepairs(sql: string): string[] {
   return blocks;
 }
 
-/** 单语句 `DELETE FROM t WHERE <cond>;` 形态的修复块可推导删除前计数查询；其他形态返回 null（跳过计数不阻断）。 */
+/** 块内含 `DELETE FROM t WHERE <cond>;` 语句时可推导删除前计数查询；其他形态返回 null（跳过计数不阻断）。 */
 export function deriveDeleteCountSql(block: string): { table: string; countSql: string } | null {
-  const match = /^DELETE\s+FROM\s+(?:ONLY\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\s+WHERE\s+(.+?);?\s*$/is.exec(block.trim());
+  const match = /DELETE\s+FROM\s+(?:ONLY\s+)?`?([A-Za-z_][A-Za-z0-9_]*)`?\s+WHERE\s+([^;]+);/is.exec(block);
   if (!match) return null;
   const [, table, cond] = match;
   return {
     table,
-    countSql: `SELECT count() FROM \`${table}\` WHERE ${cond.replace(/;$/, "")} GROUP ALL;`,
+    countSql: `SELECT count() FROM \`${table}\` WHERE ${cond.trim()} GROUP ALL;`,
   };
 }
