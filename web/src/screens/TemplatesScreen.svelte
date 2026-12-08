@@ -20,6 +20,7 @@
   import TemplateCheckRulesDialog from "../components/TemplateCheckRulesDialog.svelte";
   import { describeWriteError } from "../lib/workbook-data";
   import { homeCatalog } from "../lib/i18n/home";
+  import { displayNameFor, localeTag } from "../lib/i18n/locale";
 
   // 模板选择页：列出 workspace 内 workbook_template 数据行，点选即按模板建工作簿（带类型）。
   // 类型语义全在模板数据里——本页不硬编码任何行业类型，只渲染数据 + 触发 createFromTemplate。
@@ -71,7 +72,7 @@
       const columns = templateColumnDefs(template);
       const wb = await workbooksStore.createFromTemplate({
         id: template.id,
-        defaultName: template.defaultName,
+        defaultName: displayNameFor(language, template.defaultName, template.defaultNameEn) ?? undefined,
         sheets: sheets.length ? sheets : undefined,
         columns: sheets.length ? undefined : columns,
         defaultDashboard: template.defaultDashboard,
@@ -86,7 +87,7 @@
   }
 </script>
 
-<section class="templates">
+<section class="templates" lang={localeTag(language)}>
   <div class="content">
     <header class="head">
       <div>
@@ -120,11 +121,12 @@
       <div class="grid">
         {#each workbookTemplatesStore.templates as tpl (tpl.id)}
           {@const Ico = iconFor(tpl.icon)}
+          {@const description = displayNameFor(language, tpl.description, tpl.descriptionEn)}
           <article class="card">
             <button class="use-template" type="button" onclick={() => createFrom(tpl)} disabled={!!creatingKey || !canWriteSharedStructure}>
               <span class="badge" style={`background:${tpl.accent ?? "#8C8472"}1A;color:${tpl.accent ?? "#6F6859"}`}><Ico size={22} /></span>
-              <strong>{tpl.label}</strong>
-              {#if tpl.description}<small>{tpl.description}</small>{/if}
+              <strong>{displayNameFor(language, tpl.label, tpl.labelEn)}</strong>
+              {#if description}<small>{description}</small>{/if}
               <span class="action">{creatingKey === tpl.key ? copy.creating : (canWriteSharedStructure ? copy.use : copy.needsAdmin)}</span>
             </button>
             {#if canWriteSharedStructure}<button class="configure" type="button" onclick={() => (configuringTemplate = tpl)}>{copy.configureRules}{tpl.checkRules ? ` · ${tpl.checkRules.version}` : ""}</button>{/if}

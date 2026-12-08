@@ -31,6 +31,7 @@ export const homeEn = {
   importHint: "Excel / CSV · Fields detected automatically",
   cancelParsing: "Cancel",
   untitledWorkbook: "Untitled workbook",
+  blankNameColumn: "Name",
   untitledType: "Untitled type",
   askJiji: "Ask Jiji",
   jijiPrompt: "Query data, build reports, and organize ledgers in plain language. Try “List tasks due this month.”",

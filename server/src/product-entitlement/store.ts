@@ -101,6 +101,23 @@ export class SurrealProductEntitlementStore implements ProductEntitlementStore {
     return row?.role === "admin" || row?.role === "participant" ? row.role : null;
   }
 
+  async displayNames(planKey: string | null, collectionKeys: string[]) {
+    const collectionNamesEn = new Map<string, string>();
+    if (!planKey && collectionKeys.length === 0) return { collectionNamesEn };
+    const db = await this.db();
+    const [plan, collections] = await Promise.all([
+      planKey ? db.query("SELECT display_name_en FROM product_plan WHERE plan_key = $planKey LIMIT 1;", { planKey }) : null,
+      collectionKeys.length ? db.query("SELECT collection_key, display_name_en FROM content_collection WHERE collection_key INSIDE $collectionKeys;", { collectionKeys }) : null,
+    ]);
+    for (const row of rows(collections)) {
+      if (typeof row.collection_key === "string" && typeof row.display_name_en === "string") {
+        collectionNamesEn.set(row.collection_key, row.display_name_en);
+      }
+    }
+    const planNameEn = first(plan)?.display_name_en;
+    return { collectionNamesEn, ...(typeof planNameEn === "string" ? { planNameEn } : {}) };
+  }
+
   async activeItem(workspaceId: string): Promise<SubscriptionFact | null> {
     const db = await this.db();
     const item = first(await db.query(`SELECT * FROM quota_subscription_item WHERE active_workspace = $workspace LIMIT 1;`, {

@@ -26,6 +26,7 @@ export const homeZh = {
   importHint: "Excel / CSV · 自动识别字段",
   cancelParsing: "取消解析",
   untitledWorkbook: "未命名工作簿",
+  blankNameColumn: "名称",
   untitledType: "未命名类型",
   askJiji: "问问吉吉",
   jijiPrompt: "用自然语言查询数据、生成报表、自动整理数据台账——试试「列出本月即将到期的任务」。",
