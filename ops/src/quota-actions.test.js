@@ -5,6 +5,7 @@ import {
   buildQuotaIntentInput,
   intentTerminal,
   overrideRuleOptions,
+  quotaBillingAccountInput,
 } from "./quota-actions.js";
 
 describe("配额运营动作迁移", () => {
@@ -26,6 +27,13 @@ describe("配额运营动作迁移", () => {
       { key: "record:table", label: "记录 · regex:^workbook_.*$" },
       { key: "table", label: "数据表 · table count" },
     ]);
+  });
+
+  test("billing account 只在字段缺失时回退；运营清空输入不回退", () => {
+    expect(quotaBillingAccountInput(null, "billing_account:current")).toBe("billing_account:current");
+    expect(quotaBillingAccountInput(undefined, "billing_account:current")).toBe("billing_account:current");
+    expect(quotaBillingAccountInput("  billing_account:other  ", "billing_account:current")).toBe("billing_account:other");
+    expect(quotaBillingAccountInput("", "billing_account:current")).toBe("");
   });
 
   test("subscription upsert/end 与 override 输入保持旧运营台形状", () => {
