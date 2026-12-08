@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import base64
 import datetime as dt
 import hashlib
@@ -33,8 +34,17 @@ USER_AGENT = "sck-production-probe/1.0"
 DEFAULT_APP_BASE_URL = "https://l.maplayer.top"
 DEFAULT_MARKETING_BASE_URL = "https://www.maplayer.top"
 DEFAULT_SURREAL_WS_URL = "wss://data.maplayer.top/rpc"
+DEFAULT_IDP_BASE_URL = "https://o.maplayer.top/t/ck"
 ALERT_SOURCE = "surreal-ck-host"
 INCIDENT_KEY = "production-external-probe:public-surface"
+# 公开契约回归与可用性故障是不同事件类别：用独立 incident key 与告警文案区分，
+# 状态机（连续失败阈值、恢复通知）完全复用。
+CONTRACT_INCIDENT_KEY = "production-external-probe:public-contract"
+# 契约检查每 15 分钟一轮（主机 timer 每 5 分钟一次，每第 3 个 tick 附带执行）。
+# 理由：契约只随发布变化，发布窗口已被 deploy lock 抑制；稀疏频率把最坏检测延迟
+# 控制在约 30 分钟（2 次连续失败才告警），同时避免把契约噪声混进可用性信号。
+CONTRACT_INTERVAL_SECONDS = 15 * 60
+CLAIMS_TEMPLATE_NAMES = ("creditor-roster.xlsx", "enterprise-ledger.xlsx")
 TEST_ALERT_KEY_PREFIX = "production-external-probe:alert-path-test"
 STATE_VERSION = 1
 MAX_BODY_BYTES = 512 * 1024
@@ -322,6 +332,182 @@ def elapsed_ms(started: float) -> int:
     return int((time.monotonic() - started) * 1_000)
 
 
+def header_value(headers: Mapping[str, str], name: str) -> str:
+    lowered = name.lower()
+    for key, value in headers.items():
+        if key.lower() == lowered:
+            return value
+    return ""
+
+
+def join_url(base_url: str, path: str) -> str:
+    return urllib.parse.urljoin(base_url.rstrip("/") + "/", path.lstrip("/"))
+
+
+def contract_check(name: str, verify: Callable[[], None]) -> CheckResult:
+    started = time.monotonic()
+    try:
+        verify()
+    except (ProbeError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        return CheckResult(name, False, elapsed_ms(started), truncate(str(error)))
+    return CheckResult(name, True, elapsed_ms(started))
+
+
+def check_ops_mcp_auth(app_base_url: str) -> CheckResult:
+    def verify() -> None:
+        response = fetch(join_url(app_base_url, "api/ops/mcp"))
+        if response.status != 401:
+            raise ProbeError(f"/api/ops/mcp 无 token HTTP {response.status}，期望 401")
+        challenge = header_value(response.headers, "www-authenticate")
+        metadata_url = join_url(app_base_url, "api/ops/.well-known/oauth-protected-resource")
+        if f'resource_metadata="{metadata_url}"' not in challenge:
+            raise ProbeError("/api/ops/mcp WWW-Authenticate 缺少 resource_metadata")
+    return contract_check("contract-ops-mcp-auth", verify)
+
+
+def check_ops_protected_resource(app_base_url: str, idp_base_url: str) -> CheckResult:
+    def verify() -> None:
+        url = join_url(app_base_url, "api/ops/.well-known/oauth-protected-resource")
+        response = fetch(url, accept="application/json")
+        require_200(response, "oauth-protected-resource")
+        payload = json.loads(decode_text(response))
+        if not isinstance(payload, dict):
+            raise ProbeError("oauth-protected-resource 不是 JSON object")
+        if payload.get("resource") != join_url(app_base_url, "api/ops/mcp"):
+            raise ProbeError("oauth-protected-resource resource 不匹配")
+        servers = payload.get("authorization_servers")
+        if not isinstance(servers, list) or idp_base_url not in servers:
+            raise ProbeError("oauth-protected-resource authorization_servers 缺少 IdP issuer")
+        scopes = payload.get("scopes_supported")
+        if not isinstance(scopes, list) or not scopes:
+            raise ProbeError("oauth-protected-resource scopes_supported 为空")
+    return contract_check("contract-ops-protected-resource", verify)
+
+
+def check_idp_metadata(idp_base_url: str) -> CheckResult:
+    def verify() -> None:
+        url = idp_base_url.rstrip("/") + "/.well-known/oauth-authorization-server"
+        response = fetch(url, accept="application/json")
+        require_200(response, "oauth-authorization-server")
+        payload = json.loads(decode_text(response))
+        if not isinstance(payload, dict):
+            raise ProbeError("oauth-authorization-server 不是 JSON object")
+        if payload.get("issuer") != idp_base_url.rstrip("/"):
+            raise ProbeError(f"IdP issuer 不匹配：{payload.get('issuer')!r}")
+        methods = payload.get("code_challenge_methods_supported")
+        if not isinstance(methods, list) or "S256" not in methods:
+            raise ProbeError("IdP 未声明 PKCE S256")
+    return contract_check("contract-idp-metadata", verify)
+
+
+def check_content_contract_auth(app_base_url: str) -> CheckResult:
+    def verify() -> None:
+        response = fetch(join_url(app_base_url, "api/content/contract"))
+        if response.status != 401:
+            raise ProbeError(f"/api/content/contract 无 token HTTP {response.status}，期望 401")
+    return contract_check("contract-content-contract-auth", verify)
+
+
+def check_claims_portal_oracle(app_base_url: str) -> CheckResult:
+    # 反枚举契约：不存在的工作区 slug 与无效 token 必须返回不可区分的
+    # 200 + tokenStatus=invalid（service 设计使然，故意不返回 404，避免泄露
+    # 工作区是否存在）。任一侧变成 404/4xx/5xx 或可区分即视为契约回归。
+    def verify() -> None:
+        slug = "probe-nonexistent-" + hashlib.sha256(os.urandom(16)).hexdigest()[:16]
+        url = join_url(app_base_url, f"api/claims-portal/{slug}/probe-invalid-token/status")
+        response = fetch(url, accept="application/json")
+        if response.status != 200:
+            raise ProbeError(f"claims-portal status HTTP {response.status}，期望 200（反枚举）")
+        payload = json.loads(decode_text(response))
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            raise ProbeError("claims-portal status 响应结构异常")
+        if payload.get("tokenStatus") != "invalid":
+            raise ProbeError(f"claims-portal tokenStatus={payload.get('tokenStatus')!r}，期望 invalid")
+    return contract_check("contract-claims-portal-oracle", verify)
+
+
+def check_claims_template_xlsx(app_base_url: str, repo_root: Path, template_name: str) -> CheckResult:
+    name = f"contract-claims-template-{template_name.removesuffix('.xlsx')}"
+    def verify() -> None:
+        local_path = repo_root / "web" / "public" / "claims-reconciliation" / template_name
+        try:
+            local_bytes = local_path.read_bytes()
+        except OSError as error:
+            raise ProbeError(f"仓库模板 {template_name} 不可读：{type(error).__name__}") from error
+        expected = hashlib.sha256(local_bytes).hexdigest()
+        response = fetch(join_url(app_base_url, f"claims-reconciliation/{template_name}"), accept="application/octet-stream")
+        require_200(response, f"claims 模板 {template_name}")
+        actual = hashlib.sha256(response.body).hexdigest()
+        if actual != expected:
+            raise ProbeError(f"{template_name} sha256 与仓库文件不一致")
+    return contract_check(name, verify)
+
+
+def check_meeting_guest_auth(app_base_url: str) -> CheckResult:
+    def verify() -> None:
+        response = fetch(join_url(app_base_url, "api/meeting/roster/session"), accept="application/json")
+        if response.status not in (401, 403):
+            raise ProbeError(f"/api/meeting/roster/session 未授权 HTTP {response.status}，期望 401/403")
+    return contract_check("contract-meeting-guest-auth", verify)
+
+
+def check_security_headers(app_base_url: str) -> CheckResult:
+    def verify() -> None:
+        response = fetch(join_url(app_base_url, "health"))
+        require_200(response, "安全头基线")
+        hsts = header_value(response.headers, "strict-transport-security")
+        match = re.search(r"max-age=(\d+)", hsts, re.IGNORECASE)
+        if not match or int(match.group(1)) < 15_552_000:
+            raise ProbeError("HSTS 缺失或 max-age 不足 180 天")
+        csp = header_value(response.headers, "content-security-policy")
+        csp_ro = header_value(response.headers, "content-security-policy-report-only")
+        if not csp and not csp_ro:
+            raise ProbeError("CSP 头缺失（含 report-only 变体）")
+        acao = header_value(response.headers, "access-control-allow-origin")
+        if acao.strip() == "*":
+            raise ProbeError("默认响应带 Access-Control-Allow-Origin: *")
+    return contract_check("contract-security-headers", verify)
+
+
+def check_marketing_status(name: str, base_url: str, path: str) -> CheckResult:
+    def verify() -> None:
+        response = fetch(join_url(base_url, path), accept="text/html")
+        require_200(response, name)
+    return contract_check(name, verify)
+
+
+def run_contract_checks(targets: ProbeTargets, repo_root: Path, idp_base_url: str) -> list[CheckResult]:
+    """公开契约拨测：只用 GET，零副作用。营销英文站 canonical 在 /（/en/ 路由不存在）。
+
+    并行执行：生产故障时每个检查最坏等待 HTTP_TIMEOUT_SECONDS，串行 11 项会超过
+    主机 unit 的 90s TimeoutStartSec，导致拨测被杀、可用性告警反而发不出去。
+    """
+    app_base = targets.app_base_url
+    thunks: list[Callable[[], CheckResult]] = [
+        lambda: check_ops_mcp_auth(app_base),
+        lambda: check_ops_protected_resource(app_base, idp_base_url),
+        lambda: check_idp_metadata(idp_base_url),
+        lambda: check_content_contract_auth(app_base),
+        lambda: check_claims_portal_oracle(app_base),
+        *[lambda template=template: check_claims_template_xlsx(app_base, repo_root, template) for template in CLAIMS_TEMPLATE_NAMES],
+        lambda: check_meeting_guest_auth(app_base),
+        lambda: check_security_headers(app_base),
+        lambda: check_marketing_status("contract-marketing-en", targets.marketing_base_url, "/"),
+        lambda: check_marketing_status("contract-marketing-zh", targets.marketing_base_url, "/zh/"),
+    ]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(lambda thunk: thunk(), thunks))
+
+
+def initial_contract_state() -> dict[str, Any]:
+    return {
+        "consecutiveFailures": 0,
+        "incidentOpen": False,
+        "incidentStartedAt": None,
+        "lastRunAt": None,
+    }
+
+
 def run_checks(targets: ProbeTargets) -> list[CheckResult]:
     app_base = targets.app_base_url.rstrip("/") + "/"
     return [
@@ -340,7 +526,24 @@ def initial_state() -> dict[str, Any]:
         "consecutiveFailures": 0,
         "incidentOpen": False,
         "incidentStartedAt": None,
+        "contract": initial_contract_state(),
     }
+
+
+def sanitize_contract_state(raw: Any) -> dict[str, Any]:
+    contract = initial_contract_state()
+    if not isinstance(raw, dict):
+        return contract
+    failures = raw.get("consecutiveFailures")
+    if isinstance(failures, int) and failures >= 0:
+        contract["consecutiveFailures"] = failures
+    if raw.get("incidentOpen") is True:
+        contract["incidentOpen"] = True
+    for key in ("incidentStartedAt", "lastRunAt"):
+        value = raw.get(key)
+        if isinstance(value, str) and value:
+            contract[key] = value
+    return contract
 
 
 def read_state(path: Path) -> dict[str, Any]:
@@ -359,6 +562,7 @@ def read_state(path: Path) -> dict[str, Any]:
     started = payload.get("incidentStartedAt")
     if isinstance(started, str) and started:
         state["incidentStartedAt"] = started
+    state["contract"] = sanitize_contract_state(payload.get("contract"))
     return state
 
 
@@ -477,11 +681,12 @@ def send_company_ops_alert(alert: Mapping[str, Any], env: Mapping[str, str], loc
         raise ProbeError(f"公司 ops_alert SSH 发送失败：{reason}")
 
 
-def build_incident_alert(results: list[CheckResult], state: Mapping[str, Any], now: dt.datetime) -> dict[str, Any]:
+def build_incident_alert(results: list[CheckResult], state: Mapping[str, Any], now: dt.datetime,
+                         key: str = INCIDENT_KEY, title: str = "生产公开面外部拨测连续失败（可用性）") -> dict[str, Any]:
     return {
-        "key": INCIDENT_KEY,
+        "key": key,
         "severity": "critical",
-        "title": "生产公开面外部拨测连续失败",
+        "title": title,
         # company schema 075/077 的 detail 白名单只保留少量无标识计数/状态；
         # run URL、目标列表与逐检查错误会被公司侧脱敏器丢弃，因此这里不发送它们。
         "detail": {
@@ -495,13 +700,14 @@ def build_incident_alert(results: list[CheckResult], state: Mapping[str, Any], n
     }
 
 
-def build_recovery_alert(state: Mapping[str, Any], now: dt.datetime) -> dict[str, Any]:
+def build_recovery_alert(state: Mapping[str, Any], now: dt.datetime,
+                         key: str = INCIDENT_KEY, title: str = "生产公开面外部拨测已恢复（可用性）") -> dict[str, Any]:
     started = str(state.get("incidentStartedAt") or "unknown")
     compact = re.sub(r"[^0-9A-Za-z]+", "", started)[:32] or "unknown"
     return {
-        "key": f"{INCIDENT_KEY}:recovery:{compact}",
+        "key": f"{key}:recovery:{compact}",
         "severity": "info",
-        "title": "生产公开面外部拨测已恢复",
+        "title": title,
         "detail": {
             "environment": "production",
             "consecutiveFailures": 0,
@@ -571,12 +777,69 @@ def print_summary(results: list[CheckResult]) -> None:
         print(f"[probe] {status} {result.name} {result.latency_ms}ms{detail}")
 
 
+def contract_due(contract_state: Mapping[str, Any], now: dt.datetime, interval_seconds: int = CONTRACT_INTERVAL_SECONDS) -> bool:
+    last = contract_state.get("lastRunAt")
+    if not isinstance(last, str) or not last:
+        return True
+    try:
+        parsed = dt.datetime.fromisoformat(last.replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    return (now - parsed).total_seconds() >= interval_seconds
+
+
+def apply_check_outcome(results: list[CheckResult], state: dict[str, Any], env: Mapping[str, str],
+                        no_alert: bool, local_alert: bool, now: dt.datetime,
+                        incident_key: str, incident_title: str, recovery_title: str) -> int:
+    """共用告警状态机：直接就地更新传入的 state 切片，返回 exit code 增量。"""
+    exit_code = 0
+    healthy = all(result.ok for result in results)
+    if healthy:
+        if state["incidentOpen"]:
+            if no_alert:
+                print("[probe] 已恢复；--no-alert，未发送恢复通知")
+            else:
+                try:
+                    send_company_ops_alert(build_recovery_alert(state, now, key=incident_key, title=recovery_title), env, local=local_alert)
+                except ProbeError as error:
+                    print(f"[probe] {truncate(str(error))}", file=sys.stderr)
+                    exit_code = 2
+                else:
+                    print("[probe] 恢复通知已发送到公司 ops_alert")
+                    state["incidentOpen"] = False
+                    state["incidentStartedAt"] = None
+        state["consecutiveFailures"] = 0
+        state.pop("firstFailureAt", None)
+    else:
+        state["consecutiveFailures"] = int(state["consecutiveFailures"]) + 1
+        state.setdefault("firstFailureAt", iso_now(now))
+        print(f"[probe] 连续失败次数：{state['consecutiveFailures']}")
+        if state["consecutiveFailures"] >= 2 and not state["incidentOpen"]:
+            if no_alert:
+                print("[probe] 达到告警阈值；--no-alert，未发送 incident")
+            else:
+                try:
+                    send_company_ops_alert(build_incident_alert(results, state, now, key=incident_key, title=incident_title), env, local=local_alert)
+                except ProbeError as error:
+                    print(f"[probe] {truncate(str(error))}", file=sys.stderr)
+                    exit_code = 2
+                else:
+                    print("[probe] incident 已发送到公司 ops_alert")
+                    state["incidentOpen"] = True
+                    state["incidentStartedAt"] = iso_now(now)
+    return exit_code
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-file", type=Path, default=Path(".probe-state/state.json"))
     parser.add_argument("--app-base-url", default=os.environ.get("PROBE_APP_BASE_URL", DEFAULT_APP_BASE_URL))
     parser.add_argument("--marketing-base-url", default=os.environ.get("PROBE_MARKETING_BASE_URL", DEFAULT_MARKETING_BASE_URL))
     parser.add_argument("--surreal-ws-url", default=os.environ.get("PROBE_SURREAL_WS_URL", DEFAULT_SURREAL_WS_URL))
+    parser.add_argument("--idp-base-url", default=os.environ.get("PROBE_IDP_BASE_URL", DEFAULT_IDP_BASE_URL))
+    parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent,
+                        help="claims 模板 sha256 参照的仓库检出根（主机上即 current/ 发布件）")
+    parser.add_argument("--contract-interval-seconds", type=int, default=CONTRACT_INTERVAL_SECONDS)
     parser.add_argument("--validate-alert-path", action="store_true", default=os.environ.get("PROBE_VALIDATE_ALERT_PATH") == "true")
     parser.add_argument("--local-alert", action="store_true", help="在 origin 本机直接调用已安装的 sck-ops-alert（systemd timer 用）")
     parser.add_argument("--deploy-lock-path", type=Path, help="存在该 origin 激活锁时抑制本轮拨测与告警")
@@ -624,41 +887,27 @@ def main(argv: list[str] | None = None, env: Mapping[str, str] | None = None, no
     results = run_checks(targets)
     print_summary(results)
     healthy = all(result.ok for result in results)
-    exit_code = 0
+    exit_code = apply_check_outcome(
+        results, state, env, args.no_alert, args.local_alert, now,
+        INCIDENT_KEY,
+        "生产公开面外部拨测连续失败（可用性）",
+        "生产公开面外部拨测已恢复（可用性）",
+    )
 
-    if healthy:
-        if state["incidentOpen"]:
-            if args.no_alert:
-                print("[probe] 已恢复；--no-alert，未发送恢复通知")
-            else:
-                try:
-                    send_company_ops_alert(build_recovery_alert(state, now), env, local=args.local_alert)
-                except ProbeError as error:
-                    print(f"[probe] {truncate(str(error))}", file=sys.stderr)
-                    exit_code = 2
-                else:
-                    print("[probe] 恢复通知已发送到公司 ops_alert")
-                    state["incidentOpen"] = False
-                    state["incidentStartedAt"] = None
-        state["consecutiveFailures"] = 0
-        state.pop("firstFailureAt", None)
+    contract_state = state.setdefault("contract", initial_contract_state())
+    if contract_due(contract_state, now, args.contract_interval_seconds):
+        contract_results = run_contract_checks(targets, args.repo_root, args.idp_base_url)
+        print_summary(contract_results)
+        contract_state["lastRunAt"] = iso_now(now)
+        contract_exit = apply_check_outcome(
+            contract_results, contract_state, env, args.no_alert, args.local_alert, now,
+            CONTRACT_INCIDENT_KEY,
+            "生产公开契约回归连续失败",
+            "生产公开契约已恢复",
+        )
+        exit_code = exit_code or contract_exit
     else:
-        state["consecutiveFailures"] = int(state["consecutiveFailures"]) + 1
-        state.setdefault("firstFailureAt", iso_now(now))
-        print(f"[probe] 连续失败次数：{state['consecutiveFailures']}")
-        if state["consecutiveFailures"] >= 2 and not state["incidentOpen"]:
-            if args.no_alert:
-                print("[probe] 达到告警阈值；--no-alert，未发送 incident")
-            else:
-                try:
-                    send_company_ops_alert(build_incident_alert(results, state, now), env, local=args.local_alert)
-                except ProbeError as error:
-                    print(f"[probe] {truncate(str(error))}", file=sys.stderr)
-                    exit_code = 2
-                else:
-                    print("[probe] incident 已发送到公司 ops_alert")
-                    state["incidentOpen"] = True
-                    state["incidentStartedAt"] = iso_now(now)
+        print("[probe] 契约检查未到周期（15 分钟一轮），本轮跳过")
 
     state["lastProbeAt"] = iso_now(now)
     state["lastHealthy"] = healthy
