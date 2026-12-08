@@ -30,7 +30,7 @@ test("表决基准与工作区名称使用原业务数据，中英文仅改变�
     votingWeight: 0,
   };
   expect(voterStandingText(standing, "zh", meetingZh.voting)).toBe(standing.summaryText);
-  expect(voterStandingText(standing, "en", meetingEn.voting)).toContain("Secured creditors: CNY 1,250.5");
+  expect(voterStandingText(standing, "en", meetingEn.voting)).toContain("Secured creditors: 1,250.5");
   const grouped = { groups: [], status: "all_passed" as const, summaryText: "原法定计票结果。" };
   expect(tallyText(grouped, undefined, "zh", meetingZh.voting)).toBe(grouped.summaryText);
   expect(tallyText(grouped, undefined, "en", meetingEn.voting)).toContain("within 10 days");
@@ -56,7 +56,7 @@ test("会议纪要支持状态码和旧中文记录，旧诊断只在中文界�
   expect(minutesErrorText("旧诊断", "en", meetingEn)).toBe(meetingEn.meetingNotes.unknownCause);
   expect(minutesErrorText("旧诊断", "zh", meetingZh)).toBe("旧诊断");
   const standing = { threshold: "ordinary", basis: "amount", votingWeight: 800, groupSummary: {} } as const;
-  expect(voterStandingText(standing, "en", meetingEn.voting)).toContain("CNY 800");
+  expect(voterStandingText(standing, "en", meetingEn.voting)).toContain("eligible unsecured voting weight: 800");
 });
 
 test("计票卡和决议公告按语言显示双基数名单、出席状态和计入金额", () => {
