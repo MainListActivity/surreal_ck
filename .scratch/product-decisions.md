@@ -167,3 +167,8 @@
 - 决定：把「可选能力，缺省即关闭」与「必需配置缺失」分开。可选能力未启用时进 `/health.config.featuresOff`（或同义字段），不置 degraded；`featuresMisconfigured` 只放「声明要启用但配置不全/不合法」的情况（例如半套键）。必需配置缺失仍由发布门禁拒绝。
 - 理由：常驻 degraded 会让告警和人眼都对它脱敏，真正的降级反而看不出来；拨测对 degraded 的放宽（#560）也应随之收紧回「degraded 即失败」或保持只认 config 解释，由执行者按新语义定并说明。
 - 验收：生产 /health 回到 `status=ok`，`ai-decision-model` 出现在关闭列表；主机拨测持续通过。
+
+## D43 · 发布前 schema 漂移预检与孤儿行处置（2026-12-08）
+
+- #571 上线迁移前漂移预检：安全类（schema 有字面量 DEFAULT 的缺字段）在发布链幂等回填并记日志；缺无 DEFAULT 必填、类型不符、多余字段一律人工裁定，未裁定前阻断发布（运行中版本不受影响）。
+- 首例人工类：ws_d286c8bca83d（slug 442d）chat_delivery 3 行 owner_user=NONE、status=running、无 created_at/envelope，对任何用户不可见且永不完成。决定删除，迁移条件限定为三者同时成立，其他缺所有者形态仍走人工。
