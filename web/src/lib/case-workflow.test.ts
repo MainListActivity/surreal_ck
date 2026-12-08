@@ -85,6 +85,11 @@ test("重整、预重整与和解保留共同进度，批准重整后开放监�
   expect(initial.map(({ key }) => key)).toEqual(["case", "roster", "announce", "review", "claim-table", "assets", "meeting", "outcome"]);
   expect(initial[6]?.title).toContain("第82/84条");
   expect(initial[4]).toMatchObject({ state: "current", metric: "1 笔异议或诉讼未决" });
+  const english = caseWorkflowSteps(progress, details, caseWorkflowEn);
+  expect(english.map(({ key, state }) => [key, state])).toEqual(initial.map(({ key, state }) => [key, state]));
+  expect(english[0]?.title).toBe("Case record and reorganization deadlines");
+  expect(english[6]?.title).toContain("Articles 82 and 84");
+  expect(JSON.stringify(english)).not.toMatch(/\p{Script=Han}/u);
   const preReorg = caseWorkflowSteps(progress, { ...details, caseRecord: { ...details.caseRecord!, procedure_type: "pre_reorganization" } });
   expect(preReorg).toEqual(initial);
   const approved = caseWorkflowSteps(progress, { ...details, rulings: ["reorg_cramdown"] });

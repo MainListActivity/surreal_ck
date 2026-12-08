@@ -86,6 +86,7 @@ export type ProcedureConversion = {
 };
 
 export type BankruptcyCase = BankruptcyCaseInput & {
+  currency_code?: string;
   updated_at: DateTime;
   procedure_conversions?: ProcedureConversion[];
   reorg_supervision_report?: string;

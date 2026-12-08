@@ -1,12 +1,16 @@
 <script lang="ts">
-  import { locale, selectLocale } from "../lib/i18n/locale";
+  import { locale, selectLocale, type Locale } from "../lib/i18n/locale";
   import { workspaceCatalog } from "../lib/i18n/workspace";
+
+  let { selected, label, onselect = selectLocale }: {
+    selected?: Locale; label?: string; onselect?: (language: Locale) => void;
+  } = $props();
 </script>
 
 <select
-  aria-label={$workspaceCatalog.messages.picker}
-  value={$locale}
-  onchange={(event) => selectLocale(event.currentTarget.value === "en" ? "en" : "zh")}
+  aria-label={label ?? $workspaceCatalog.messages.picker}
+  value={selected ?? $locale}
+  onchange={(event) => onselect(event.currentTarget.value === "en" ? "en" : "zh")}
 >
   <option value="zh" lang="zh-CN">{$workspaceCatalog.messages.chinese}</option>
   <option value="en" lang="en-US">{$workspaceCatalog.messages.english}</option>

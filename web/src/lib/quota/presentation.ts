@@ -1,3 +1,4 @@
+import { quotaOperationsZh as quotaOpsCopy } from "../i18n/quota-operations.zh";
 import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
 import type {
   PlatformOperatorCapability,
@@ -12,7 +13,7 @@ import type {
   QuotaServiceMode,
   QuotaSyncState,
 } from "@surreal-ck/shared/native-quota";
-import { currentLocale, localeTag } from "../i18n/locale";
+import { currentLocale, displayNameFor, localeTag } from "../i18n/locale";
 import { quotaMessages } from "../i18n/quota";
 import { QuotaApiError } from "./client";
 
@@ -40,85 +41,85 @@ export type QuotaOpsActionDefinition = Readonly<{
 const QUOTA_OPS_ACTIONS: readonly QuotaOpsActionDefinition[] = [
   {
     kind: "subscription_upsert",
-    label: "设置手工/合同计划",
-    description: "创建版本化 subscription assignment，经调和后生效。",
+    label: quotaOpsCopy.manualPlan,
+    description: quotaOpsCopy.manualPlanHint,
     capability: "subscription.manage",
     impact: "high",
   },
   {
     kind: "subscription_end",
-    label: "结束计划分配",
-    description: "结束当前 subscription，数据不会被删除。",
+    label: quotaOpsCopy.endPlan,
+    description: quotaOpsCopy.endPlanHint,
     capability: "subscription.manage",
     impact: "high",
   },
   {
     kind: "override_schedule",
-    label: "排期额度调整",
-    description: "建立有期限的版本化 override。",
+    label: quotaOpsCopy.scheduleOverride,
+    description: quotaOpsCopy.scheduleOverrideHint,
     capability: "override.manage",
     impact: "high",
   },
   {
     kind: "override_end",
-    label: "结束额度调整",
-    description: "停止当前 override，恢复基础计划。",
+    label: quotaOpsCopy.endOverride,
+    description: quotaOpsCopy.endOverrideHint,
     capability: "override.manage",
     impact: "high",
   },
   {
     kind: "reconcile_now",
-    label: "立即调和",
-    description: "唤醒 resolver 与 native policy reconciler。",
+    label: quotaOpsCopy.reconcile,
+    description: quotaOpsCopy.reconcileHint,
     capability: "reconcile.audit",
     impact: "normal",
   },
   {
     kind: "audit_now",
-    label: "立即审计",
-    description: "重新读取 native INFO 并更新观测状态。",
+    label: quotaOpsCopy.audit,
+    description: quotaOpsCopy.auditHint,
     capability: "reconcile.audit",
     impact: "normal",
   },
   {
     kind: "materialization_retry",
-    label: "重试应用",
-    description: "重新排队最近失败的 materialization operation。",
+    label: quotaOpsCopy.retry,
+    description: quotaOpsCopy.retryHint,
     capability: "reconcile.audit",
     impact: "normal",
   },
   {
     kind: "auto_reconcile_pause",
-    label: "暂停自动调和",
-    description: "暂停自动策略修复；不会解除 native enforcement。",
+    label: quotaOpsCopy.pause,
+    description: quotaOpsCopy.pauseHint,
     capability: "reconcile.audit",
     impact: "high",
   },
   {
     kind: "auto_reconcile_resume",
-    label: "恢复自动调和",
-    description: "恢复自动策略调和并立即进入 pending。",
+    label: quotaOpsCopy.resume,
+    description: quotaOpsCopy.resumeHint,
     capability: "reconcile.audit",
     impact: "normal",
   },
   {
     kind: "drift_reapply",
-    label: "重新应用 desired",
-    description: "用控制面 desired policy 覆盖外部漂移。",
+    label: quotaOpsCopy.reapply,
+    description: quotaOpsCopy.reapplyHint,
     capability: "drift.manage",
     impact: "high",
   },
   {
     kind: "drift_to_override",
-    label: "将漂移转为 override",
-    description: "把经审核的差异建模为正式临时调整。",
+    label: quotaOpsCopy.overrideDrift,
+    description: quotaOpsCopy.overrideDriftHint,
     capability: "drift.manage",
     impact: "high",
   },
   {
     kind: "ledger_rebuild",
-    label: "重建配额账本",
-    description: "重建期间用量不可确认，数据库保持 fail-closed。",
+    label: quotaOpsCopy.rebuild,
+    description: quotaOpsCopy.rebuildHint,
     capability: "ledger.rebuild",
     impact: "high",
   },
@@ -149,7 +150,7 @@ export function overrideRuleOptions(
     const key = semanticQuotaRuleKey(resource);
     if (!options.has(key)) {
       const selector = resource.selector.kind === "regex"
-        ? `正则 ${resource.selector.pattern ?? resource.selector.description}`
+        ? `${quotaOpsCopy.regexPrefix}${resource.selector.pattern ?? resource.selector.description}`
         : resource.selector.description;
       options.set(key, `${resource.label} · ${selector}`);
     }
@@ -188,7 +189,7 @@ export function syncPresentation(
 }
 
 type ProductEntitlementStatus = Pick<CustomerProductEntitlementView, "effectiveFrom" | "effectiveUntil"> & {
-  baseSource: Pick<CustomerProductEntitlementView["baseSource"], "planName">;
+  baseSource: Pick<CustomerProductEntitlementView["baseSource"], "planName" | "planNameEn">;
   content: Pick<CustomerProductEntitlementView["content"], "projectionStatus" | "collections">;
   ai: Pick<CustomerProductEntitlementView["ai"], "ledger">;
   resource: Pick<CustomerProductEntitlementView["resource"], "status" | "syncState">;
@@ -203,8 +204,8 @@ export function productEntitlementPresentation(product: ProductEntitlementStatus
     : syncState;
   return {
     summary: product.content.projectionStatus === "none" ? projection : [
-      product.baseSource.planName ?? copy.contentPlan,
-      product.content.collections.map(({ label }) => label).join(copy.listSeparator),
+      displayNameFor(language, product.baseSource.planName, product.baseSource.planNameEn) ?? copy.contentPlan,
+      product.content.collections.map(({ label, labelEn }) => displayNameFor(language, label, labelEn)).join(copy.listSeparator),
     ].join(" · "),
     projection,
     contentDetail: product.content.projectionStatus === "none" ? null : [
@@ -318,9 +319,9 @@ export function isIntentTerminal(
 }
 
 const QUOTA_RESOURCE_LABELS: Record<NativeQuotaResource, string> = {
-  table: "数据表数量",
-  field: "字段数量",
-  record: "记录数量",
+  table: quotaOpsCopy.tables,
+  field: quotaOpsCopy.fields,
+  record: quotaOpsCopy.records,
 };
 
 /**
@@ -335,16 +336,16 @@ export function quotaExceededMessage(
     current?: number | bigint;
   }>[],
 ): string {
-  const tail = "本次事务未提交，草稿已保留；请删除或减少用量，或联系你的邀请人调整容量。";
+  const tail = quotaOpsCopy.transactionBlocked;
   if (violations.length === 0) {
-    return `当前资源已达到配额。${tail}`;
+    return `${quotaOpsCopy.defaultLimit}${tail}`;
   }
   const lines = violations.map((violation) => {
     const label = QUOTA_RESOURCE_LABELS[violation.resource];
     if (violation.limit === undefined || violation.current === undefined) {
-      return `${label}已达到上限`;
+      return `${label}${quotaOpsCopy.limitReached}`;
     }
-    return `${label}：当前 ${violation.current}，上限 ${violation.limit}`;
+    return `${label}${quotaOpsCopy.current}${violation.current}${quotaOpsCopy.limit}${violation.limit}`;
   });
   return `${[...new Set(lines)].join("；")}。${tail}`;
 }
