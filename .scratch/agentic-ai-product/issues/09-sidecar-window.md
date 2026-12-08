@@ -37,8 +37,8 @@ Label: wontfix
 - [x] 调研结论明确：可行 / 降级方案 / 需要 Electrobun 版本升级
 - [x] 若可行：sidecar 窗口可打开，磁吸在主窗口右侧，主窗口表格操作不受影响
 - [x] 若可行：主窗口 resize 时 sidecar 位置同步更新
-- [ ] 若可行：sidecar 接收 AI-002 上下文状态更新（跨窗口 RPC 或共享 main process state）
-- [ ] 若降级：在此 issue 记录降级理由和未来升级条件
+- [ ] 若可行：sidecar 接收 AI-002 上下文状态更新（跨窗口 RPC 或共享 main process state）——**已被 web-only pivot 取代**：`docs/adr/web-only-pivot.md` 取消 Electrobun sidecar 窗口方向，本票 2026-05-21 以 wontfix 关闭；「若可行」前提永不成立，框随票退役（非 Dxx 系列决策，依据为 ADR + 票面关闭记录）。AI 面板现行形态为 web 应用内 drawer（见 AI-006/007 证据）。
+- [ ] 若降级：在此 issue 记录降级理由和未来升级条件——**已被 web-only pivot 取代**：同上，wontfix 关闭即降级路径的终结记录；2026-05-07 产品决策更新已记明「不再创建第二个 BrowserWindow…未来如需要桌面壳，也应包装同一 Web 域名」，升级条件已在票面留存。
 
 ## Blocked by
 
