@@ -342,9 +342,11 @@ export function createMeetingRosterRoutes(options: Options) {
   app.post(publicPath + "/polls/:poll/vote", requireOrigin, async (c) =>
     c.json(await service.vote(rosterCookie(c), param(c, "poll"), await input(c, castVoteSchema))));
   app.get(publicPath + "/polls/:poll/receipt.pdf", async (c) => {
-    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")));
+    const language = c.req.query("lang") === "en" ? "en" : "zh";
+    const pdf = await renderVoteReceipt(await service.voteReceipt(rosterCookie(c), param(c, "poll")), language);
     return c.body(new Uint8Array(pdf), 200, {
       "Content-Type": "application/pdf",
+      "Content-Language": language === "en" ? "en-US" : "zh-CN",
       "Content-Disposition": 'attachment; filename="meeting-vote-receipt.pdf"',
       "X-Content-Type-Options": "nosniff",
     });
@@ -448,8 +450,11 @@ export function createMeetingRosterRoutes(options: Options) {
     return c.json(await withCaller(c, (db) => service.bindArchive(database(c), db, param(c, "meeting"), body)));
   });
   app.post(adminPath + "/:meeting/archive-config", async (c) => {
-    const body = await input(c, z.strictObject({ weightField: archiveConfigSchema.shape.weightField }));
-    return c.json(await withCaller(c, (db) => service.provisionArchive(database(c), db, param(c, "meeting"), body.weightField)));
+    const body = await input(c, z.strictObject({
+      weightField: archiveConfigSchema.shape.weightField,
+      language: z.enum(["zh", "en"]).optional(),
+    }));
+    return c.json(await withCaller(c, (db) => service.provisionArchive(database(c), db, param(c, "meeting"), body.weightField, body.language)));
   });
   app.post(adminPath + "/:meeting/archive", async (c) =>
     c.json(await service.archive(hostActor(c), param(c, "meeting"))));

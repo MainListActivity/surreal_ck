@@ -2,6 +2,8 @@ import "./zod-jitless";
 import "./app.css";
 import { mount } from "svelte";
 import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-recovery";
+import { setPageLocale } from "./lib/i18n/locale";
+import { resolvePublicLocale } from "./lib/i18n/public-locale";
 import { parseRosterInvitation } from "./lib/meeting/roster";
 
 const target = document.getElementById("app");
@@ -62,7 +64,12 @@ async function mountDefaultRoute() {
   mountApp();
 }
 
-if (window.location.pathname === "/meeting/roster") {
+const { pathname, search } = window.location;
+if (pathname === "/meeting/roster" || pathname === "/meeting/guest") {
+  setPageLocale(resolvePublicLocale(search, navigator.languages, document.cookie));
+}
+
+if (pathname === "/meeting/roster") {
   const invitation = parseRosterInvitation(window.location.hash);
   if (window.location.hash) window.history.replaceState(null, "", window.location.pathname + window.location.search);
   // 在同一标签页重新打开邀请只会改变片段，需要重新读取新凭证。
@@ -71,9 +78,9 @@ if (window.location.pathname === "/meeting/roster") {
   });
   void import("./features/meeting/RosterMeetingScreen.svelte").then(({ default: RosterMeetingScreen }) =>
     mount(RosterMeetingScreen, { target, props: invitation }), chunkFailed);
-} else if (window.location.pathname === "/meeting/guest") {
+} else if (pathname === "/meeting/guest") {
   const token = window.location.hash.slice(1);
-  window.history.replaceState(null, "", "/meeting/guest");
+  window.history.replaceState(null, "", pathname + search);
   void import("./features/meeting/GuestMeetingScreen.svelte").then(({ default: GuestMeetingScreen }) =>
     mount(GuestMeetingScreen, { target, props: { token } }), chunkFailed);
 } else {

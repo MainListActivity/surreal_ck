@@ -7,6 +7,7 @@
   import { followTrialJob } from "../lib/trial-job";
   import type { TrialJobProgress } from "@surreal-ck/shared/pro-trial-job";
   import { localeTag } from "../lib/i18n/locale";
+  import { trialText } from "../lib/i18n/trial-text";
   import {
     issueText,
     trialCapacityLabel,
@@ -237,19 +238,21 @@
     </Dialog.Header>
 
     <form onsubmit={submit}>
-      {#if loading}<p>{copy.checkingEligibility}</p>
-      {:else if accounts.length === 0}<p>{copy.notEligible}</p>
-      {:else}
-        <label class="field"><span>{copy.billingAccount}</span><select bind:value={accountKey} onchange={() => void loadPreview()} disabled={submitting || requestLocked}>
-          {#each accounts as account}<option value={account.key}>{account.name}</option>{/each}
-        </select></label>
+      {#if !jobId && !submitting && !pendingEnter}
+        {#if loading}<p role="status">{copy.checkingEligibility}</p>
+        {:else if accounts.length === 0}<p>{copy.notEligible}</p>
+        {:else}
+          <label class="field"><span>{copy.billingAccount}</span><select bind:value={accountKey} onchange={() => void loadPreview()} disabled={requestLocked}>
+            {#each accounts as account}<option value={account.key}>{account.name}</option>{/each}
+          </select></label>
+        {/if}
       {/if}
       {#if resumed}<p>{copy.restoredRequest}</p>{/if}
       {#if preview}
         <div aria-label={copy.trialScope}>
           {#if preview.fixture}<p>{copy.fixture}</p>{/if}
           <p>{copy.trialWindow(format.datetime(preview.startedAt), format.datetime(preview.endsAt))}</p>
-          <p>{copy.trialCollections(format.list(preview.collections.map(c => c.label)))}</p>
+          <p>{copy.trialCollections(format.list(preview.collections.map(c => trialText(c.label, language))))}</p>
           <p>{copy.trialAllowance(format.number(preview.allowance), format.number(preview.researchRate))}</p>
           <p>{copy.trialCapacity(format.list(preview.capacity.map(c => copy.trialCapacityItem(trialCapacityLabel(c.label, copy), format.number(c.limit)))))}</p>
           <p>{copy.trialExclusions(format.clauses(preview.excludes.map(value => trialExclusion(value, copy))))}</p>
@@ -299,7 +302,7 @@
           </button>
         {/if}
         <button type="button" class="cancel" disabled={submitting && !jobId} onclick={() => onclose?.()}>
-          {copy.cancel}
+          {jobId || submitting || pendingEnter ? copy.close : copy.cancel}
         </button>
         <button type="submit" class="confirm" disabled={!canSubmit}>
           {submitting ? copy.starting : jobId ? copy.provisioning.resume : copy.start}

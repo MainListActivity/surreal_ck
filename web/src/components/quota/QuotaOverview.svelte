@@ -17,6 +17,7 @@
   } from "@surreal-ck/shared/native-quota";
   import { displayNameFor, locale, localeTag } from "../../lib/i18n/locale";
   import { quotaMessages } from "../../lib/i18n/quota";
+  import { trialText } from "../../lib/i18n/trial-text";
   import { api } from "../../lib/api";
   import type { CustomerProductEntitlementView } from "@surreal-ck/shared";
   import { loadWorkspaceQuota } from "../../lib/quota/client";
@@ -159,9 +160,9 @@
         <strong>{trial.state === "active" ? copy.trialActive : trial.state === "converted" ? copy.trialConverted : trial.state === "ended" ? copy.trialEnded : copy.trialProvisioning}</strong>
         {#if trial.fixture}<span>{copy.trialFixture}</span>{/if}
         <span>{copy.trialTime(trial.endsAt, formatQuotaCount(Math.ceil(trial.remainingSeconds / 3600), $locale), formatQuotaCount(trial.allowance, $locale))}</span>
-        <span>{copy.trialContent(trial.collections.map(c => c.label).join(copy.listSeparator))}</span>
+        <span>{copy.trialContent(trial.collections.map(c => trialText(c.label, $locale)).join(copy.listSeparator))}</span>
         {#if trial.reminder}<span role="status">{copy.trialReminder}</span>{/if}
-        <span>{trial.retention}</span>
+        <span>{trialText(trial.retention, $locale)}</span>
       </div>
     </aside>
   {:else if trialError}<p role="status">{trialError}</p>{/if}
@@ -371,8 +372,8 @@
         </article>
         <article>
           <span>{copy.source}</span>
-          <strong>{product.content.sources.map((source) => source.kind === "base" ? displayNameFor($locale, source.label, planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
-          <p>{displayNameFor($locale, product.baseSource.planName, product.baseSource.planNameEn) ?? copy.noProduct}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
+          <strong>{product.content.sources.map((source) => source.kind === "base" ? displayNameFor($locale, trialText(source.label, $locale), planNameEn) : source.label).join(copy.listSeparator) || copy.noSource}</strong>
+          <p>{displayNameFor($locale, trialText(product.baseSource.planName ?? copy.noProduct, $locale), planNameEn)}{#if product.baseSource.planRevision} · v{product.baseSource.planRevision}{/if}</p>
         </article>
         <article>
           <span>{copy.aiCredits}</span>

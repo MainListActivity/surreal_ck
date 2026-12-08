@@ -26,7 +26,7 @@
   import type { AiDrawerContextSnapshot } from "./lib/ai-drawer";
   import { buildBrowserTitle } from "./lib/browser-title";
   import { localeTag } from "./lib/i18n/locale";
-  import { shellCatalog } from "./lib/i18n/shell";
+  import { claimsPortalShellCatalog, shellCatalog } from "./lib/i18n/shell";
   import { getCurrentWorkspace, getWorkspaceWriteStatus, retryWorkspaceWriteStatus } from "./lib/workspace-store.svelte";
   import { workspaceCatalog } from "./lib/i18n/workspace";
   import { editorStore } from "./lib/editor-store.svelte";
@@ -365,7 +365,7 @@
 {/if}
 
 {#if route.kind !== "callback" && route.kind !== "ops" && route.kind !== "observer-portal" && !(ready && isAuthenticated() && wsState === "ready" && (route.kind === "workspace" || route.kind === "editor"))}
-  <JijiSupportWidget />
+  <JijiSupportWidget catalog={route.kind === "claims-portal" ? claimsPortalShellCatalog : shellCatalog} />
 {/if}
 
 <style>

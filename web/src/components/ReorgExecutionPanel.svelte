@@ -5,27 +5,38 @@
   import { reorgConversionHistory } from "./BankruptcyCasePanel.svelte";
   import type { ProcedureConversion } from "../lib/bankruptcy-case";
   import {
-    effectiveReorgMilestoneStatus, loadReorgExecution, REORG_DEPOSIT_DISPOSITIONS, REORG_INVESTOR_ROLES, REORG_INVESTOR_STATUSES,
-    REORG_MILESTONE_GROUPS, REORG_MILESTONE_STATUSES, saveReorgInvestor, saveReorgMilestone,
+    effectiveReorgMilestoneStatus, loadReorgExecution, REORG_MILESTONE_GROUPS, DEFAULT_REORG_MILESTONE_GROUP,
+    saveReorgInvestor, saveReorgMilestone,
     saveReorgSupervisionReport, summarizeReorgExecution, syncForfeitedDepositToEstateAsset,
     type ReorgInvestor, type ReorgInvestorInput, type ReorgMilestone, type ReorgMilestoneInput,
   } from "../lib/reorg-execution";
+  import { bankruptcyCaseCatalog } from "../lib/i18n/bankruptcy-case";
+  import { CaseExecutionError } from "../lib/case-execution-error";
+  import { caseExecutionCatalog } from "../lib/i18n/case-execution";
+  import { caseMoney } from "../lib/i18n/case-money";
   import { getSurreal, type SurrealConn } from "../lib/surreal";
 
-  let { canEdit, closeout = false, conversions = [], onconvert, onupdated }: {
+  let { canEdit, closeout = false, conversions = [], currencyCode, onconvert, onupdated }: {
     canEdit: boolean;
     closeout?: boolean;
     conversions?: readonly ProcedureConversion[];
+    currencyCode?: string;
     onconvert?: () => void;
     onupdated?: () => void;
   } = $props();
+  const { messages, language } = $derived($caseExecutionCatalog);
+  const copy = $derived(messages.reorg);
+  const money = $derived(caseMoney(language, currencyCode));
   let ledger = $state<Awaited<ReturnType<typeof loadReorgExecution>>>();
   let investor = $state<{ prior?: ReorgInvestor; data: ReorgInvestorInput }>();
   let milestone = $state<{ prior?: ReorgMilestone; data: ReorgMilestoneInput }>();
   let report = $state<{ summary: string; updatedAt: DateTime }>();
   let referenceDate = $state("");
   let busy = $state(false);
-  let error = $state("");
+  let error = $state<{ cause: unknown }>();
+  const visibleError = $derived(error && (error.cause instanceof CaseExecutionError ? messages.errors[error.cause.code]
+    : language === "zh" && error.cause instanceof Error
+    && /^(请|台账记录)/u.test(error.cause.message) ? error.cause.message : copy.failed));
   let notice = $state("");
 
   const totals = $derived(ledger && summarizeReorgExecution(ledger.investors, ledger.milestones, referenceDate));
@@ -38,12 +49,12 @@
   async function run(operation: (conn: SurrealConn) => Promise<void>) {
     if (busy) return;
     busy = true;
-    error = "";
+    error = undefined;
     notice = "";
     try {
       await operation(getSurreal());
     } catch (cause) {
-      error = cause instanceof Error && /^(请|台账记录)/u.test(cause.message) ? cause.message : "重整台账操作失败，请刷新后重试";
+      error = { cause };
     } finally {
       busy = false;
     }
@@ -65,13 +76,13 @@
       await syncForfeitedDepositToEstateAsset(conn, row);
       onupdated?.();
       await reload(conn);
-      notice = "罚没保证金已同步至破产财产台账。";
+      notice = copy.synced;
     });
   }
 
   function editMilestone(prior?: ReorgMilestone) {
     milestone = { prior, data: prior ? { ...prior } : {
-      installment_title: "", target_group: "全部组别", due_date: "", planned_amount: 0, actual_paid_amount: 0, status: "pending",
+      installment_title: "", target_group: DEFAULT_REORG_MILESTONE_GROUP, due_date: "", planned_amount: 0, actual_paid_amount: 0, status: "pending",
     } };
   }
 
@@ -100,63 +111,63 @@
 
 <section class="ledger" aria-labelledby="reorg-ledger-heading">
   <header class="toolbar">
-    <h3 id="reorg-ledger-heading">{closeout ? "重整历史与保证金处置" : "重整投资人与重整计划执行监督台账"}</h3>
-    <button type="button" disabled={busy} onclick={() => void run(reload)}>刷新台账</button>
+    <h3 id="reorg-ledger-heading">{closeout ? copy.closeout : copy.title}</h3>
+    <button type="button" disabled={busy} onclick={() => void run(reload)}>{copy.refresh}</button>
   </header>
-  {#if error}<p class="error" role="alert">{error}</p>{/if}
+  {#if visibleError}<p class="error" role="alert">{visibleError}</p>{/if}
   {#if notice}<p role="status">{notice}</p>{/if}
-  {@render reorgConversionHistory(conversions)}
+  {@render reorgConversionHistory(conversions, $bankruptcyCaseCatalog.messages, money)}
   {#if ledger && totals}
     <div class="facts">
-      <div><strong>投资款到位进度</strong><span>¥{totals.investment.actual.toFixed(2)} / ¥{totals.investment.planned.toFixed(2)} · {totals.investment.pct?.toFixed(2) ?? "—"}{totals.investment.pct !== null ? "%" : ""}</span></div>
-      <div><strong>计划总体履约进度</strong><span>¥{totals.repayment.actual.toFixed(2)} / ¥{totals.repayment.planned.toFixed(2)} · {totals.repayment.pct?.toFixed(2) ?? "—"}{totals.repayment.pct !== null ? "%" : ""}</span></div>
+      <div><strong>{copy.investmentProgress}</strong><span>{money.format(totals.investment.actual)} / {money.format(totals.investment.planned)} · {totals.investment.pct?.toFixed(2) ?? "—"}{totals.investment.pct !== null ? "%" : ""}</span></div>
+      <div><strong>{copy.repaymentProgress}</strong><span>{money.format(totals.repayment.actual)} / {money.format(totals.repayment.planned)} · {totals.repayment.pct?.toFixed(2) ?? "—"}{totals.repayment.pct !== null ? "%" : ""}</span></div>
     </div>
     {#if !closeout && (totals.defaultedInvestors || totals.atRiskMilestones)}
       <div class="risk" role="status">
-        <p>{totals.defaultedInvestors} 位投资人违约，{totals.atRiskMilestones} 项计划分期逾期或违约。债务人不能执行或不执行计划时，依第 93 条提请法院裁定。</p>
-        {#if onconvert}<button type="button" disabled={busy} onclick={onconvert}>登记终止重整并宣告破产裁定</button>{/if}
+        <p>{copy.risk(totals.defaultedInvestors, totals.atRiskMilestones)}</p>
+        {#if onconvert}<button type="button" disabled={busy} onclick={onconvert}>{copy.recordConversion}</button>{/if}
       </div>
     {/if}
 
-    <div class="toolbar"><h4>重整投资人</h4>{#if canEdit && !closeout}<button type="button" disabled={busy} onclick={() => editInvestor()}>新增投资人</button>{/if}</div>
+    <div class="toolbar"><h4>{copy.investors}</h4>{#if canEdit && !closeout}<button type="button" disabled={busy} onclick={() => editInvestor()}>{copy.addInvestor}</button>{/if}</div>
     {#if investor && canEdit}
       <form class="fields" onsubmit={(event) => save(event, "investor")}>
-        <label>投资人名称<input required maxlength="256" readonly={closeout} bind:value={investor.data.investor_name} /></label>
-        <label>投资人类型<select disabled={closeout} bind:value={investor.data.investor_role}>
-          {#each Object.entries(REORG_INVESTOR_ROLES) as [value, label] (value)}<option {value}>{label}</option>{/each}
+        <label>{copy.investorName}<input required maxlength="256" readonly={closeout} bind:value={investor.data.investor_name} /></label>
+        <label>{copy.investorRole}<select disabled={closeout} bind:value={investor.data.investor_role}>
+          {#each Object.entries(copy.roles) as [value, label] (value)}<option {value}>{label}</option>{/each}
         </select></label>
-        <label>承诺金额（元）<input required type="number" min="0" step="0.01" readonly={closeout} bind:value={investor.data.committed_amount} /></label>
-        <label>保证金（元）<input required type="number" min="0" step="0.01" readonly={closeout} bind:value={investor.data.deposit_amount} /></label>
-        <label>已到位投资款（元）<input required type="number" min="0" step="0.01" readonly={closeout} bind:value={investor.data.paid_amount} /></label>
-        <label>履约状态<select bind:value={investor.data.status}>
-          {#each Object.entries(REORG_INVESTOR_STATUSES) as [value, label] (value)}<option {value}>{label}</option>{/each}
+        <label>{money.label(copy.commitment)}<input required type="number" min="0" step="0.01" readonly={closeout} bind:value={investor.data.committed_amount} /></label>
+        <label>{money.label(copy.deposit)}<input required type="number" min="0" step="0.01" readonly={closeout} bind:value={investor.data.deposit_amount} /></label>
+        <label>{money.label(copy.funded)}<input required type="number" min="0" step="0.01" readonly={closeout} bind:value={investor.data.paid_amount} /></label>
+        <label>{copy.performance}<select bind:value={investor.data.status}>
+          {#each Object.entries(copy.statuses) as [value, label] (value)}<option {value}>{label}</option>{/each}
         </select></label>
-        <label>保证金处置方式<select bind:value={investor.data.deposit_disposition}>
-          {#each Object.entries(REORG_DEPOSIT_DISPOSITIONS) as [value, label] (value)}<option {value}>{label}</option>{/each}
+        <label>{copy.disposition}<select bind:value={investor.data.deposit_disposition}>
+          {#each Object.entries(copy.depositDispositions) as [value, label] (value)}<option {value}>{label}</option>{/each}
         </select></label>
-        <label>处置金额（元）<input type="number" min="0" max={investor.data.deposit_amount} step="0.01"
+        <label>{money.label(copy.dispositionAmount)}<input type="number" min="0" max={investor.data.deposit_amount} step="0.01"
           required disabled={investor.data.deposit_disposition === "held"} bind:value={investor.data.deposit_disposition_amount} /></label>
-        <label class="wide">处置依据<textarea maxlength="1000" rows="2" bind:value={investor.data.deposit_disposition_note}></textarea></label>
-        {#if !closeout}<label class="wide">联系备注<textarea maxlength="2000" rows="2" bind:value={investor.data.contact_note}></textarea></label>{/if}
-        <div class="toolbar wide"><button class="primary-btn" type="submit" disabled={busy}>保存投资人</button><button type="button" onclick={() => { investor = undefined; }}>取消</button></div>
+        <label class="wide">{copy.dispositionBasis}<textarea maxlength="1000" rows="2" bind:value={investor.data.deposit_disposition_note}></textarea></label>
+        {#if !closeout}<label class="wide">{copy.contactNote}<textarea maxlength="2000" rows="2" bind:value={investor.data.contact_note}></textarea></label>{/if}
+        <div class="toolbar wide"><button class="primary-btn" type="submit" disabled={busy}>{copy.saveInvestor}</button><button type="button" onclick={() => { investor = undefined; }}>{copy.cancel}</button></div>
       </form>
     {/if}
     {#if ledger.investors.length}
       <div class="table-scroll">
-        <table aria-label="重整投资人">
-          <thead><tr><th>名称</th><th>类型</th><th>承诺金额</th><th>保证金</th><th>已到位投资款</th><th>状态</th><th>联系备注</th>
-            <th>保证金处置方式</th><th>处置金额</th><th>处置依据</th><th>关联财产台账</th>{#if canEdit}<th>操作</th>{/if}</tr></thead>
+        <table aria-label={copy.investors}>
+          <thead><tr><th>{copy.name}</th><th>{copy.type}</th><th>{copy.commitment}</th><th>{copy.deposit}</th><th>{copy.funded}</th><th>{copy.status}</th><th>{copy.contactNote}</th>
+            <th>{copy.disposition}</th><th>{copy.dispositionAmount}</th><th>{copy.dispositionBasis}</th><th>{copy.linkedAsset}</th>{#if canEdit}<th>{copy.actions}</th>{/if}</tr></thead>
           <tbody>{#each ledger.investors as row (String(row.id))}
-            <tr><td>{row.investor_name}</td><td>{REORG_INVESTOR_ROLES[row.investor_role]}</td><td>{row.committed_amount.toFixed(2)}</td>
-              <td>{row.deposit_amount.toFixed(2)}</td><td>{row.paid_amount.toFixed(2)}</td><td>{REORG_INVESTOR_STATUSES[row.status]}</td>
-              <td>{row.contact_note ?? "—"}</td><td>{REORG_DEPOSIT_DISPOSITIONS[row.deposit_disposition ?? "held"]}</td>
+            <tr><td>{row.investor_name}</td><td>{copy.roles[row.investor_role]}</td><td>{row.committed_amount.toFixed(2)}</td>
+              <td>{row.deposit_amount.toFixed(2)}</td><td>{row.paid_amount.toFixed(2)}</td><td>{copy.statuses[row.status]}</td>
+              <td>{row.contact_note ?? "—"}</td><td>{copy.depositDispositions[row.deposit_disposition ?? "held"]}</td>
               <td>{(row.deposit_disposition_amount ?? 0).toFixed(2)}</td><td>{row.deposit_disposition_note ?? "—"}</td>
-              <td>{row.deposit_asset_exists ? "已关联" : row.linked_estate_asset_id ? "关联财产已不存在" : "未关联"}</td>
+              <td>{row.deposit_asset_exists ? copy.linked : row.linked_estate_asset_id ? copy.missingAsset : copy.unlinked}</td>
               {#if canEdit}<td><div class="toolbar deposit-actions">
-                <button type="button" disabled={busy} onclick={() => editInvestor(row)}>{closeout ? "编辑保证金处置" : "编辑"}</button>
+                <button type="button" disabled={busy} onclick={() => editInvestor(row)}>{closeout ? copy.editDisposition : copy.edit}</button>
                 {#if row.deposit_disposition === "forfeited_to_estate" && (row.deposit_disposition_amount ?? 0) > 0}
                   <button type="button" disabled={busy || Boolean(investor)} onclick={() => syncDeposit(row)}>
-                    {row.deposit_asset_exists ? "已同步至财产台账 · 更新同步" : "同步罚没保证金至破产财产台账"}
+                    {row.deposit_asset_exists ? copy.resync : copy.sync}
                   </button>
                 {/if}
               </div></td>{/if}
@@ -164,53 +175,53 @@
           {/each}</tbody>
         </table>
       </div>
-    {:else}<p class="muted">尚未登记投资人。</p>{/if}
+    {:else}<p class="muted">{copy.noInvestors}</p>{/if}
 
-    <div class="toolbar"><h4>计划清偿分期</h4>{#if canEdit && !closeout}<button type="button" disabled={busy} onclick={() => editMilestone()}>新增分期</button>{/if}</div>
+    <div class="toolbar"><h4>{copy.installments}</h4>{#if canEdit && !closeout}<button type="button" disabled={busy} onclick={() => editMilestone()}>{copy.addInstallment}</button>{/if}</div>
     {#if milestone && canEdit && !closeout}
       <form class="fields" onsubmit={(event) => save(event, "milestone")}>
-        <label>分期名称<input required maxlength="256" bind:value={milestone.data.installment_title} /></label>
-        <label>清偿组别<select bind:value={milestone.data.target_group}>
-          {#each REORG_MILESTONE_GROUPS as value (value)}<option {value}>{value}</option>{/each}
+        <label>{copy.installmentName}<input required maxlength="256" bind:value={milestone.data.installment_title} /></label>
+        <label>{copy.repaymentGroup}<select bind:value={milestone.data.target_group}>
+          {#each REORG_MILESTONE_GROUPS as value (value)}<option {value}>{copy.repaymentGroups[value]}</option>{/each}
         </select></label>
-        <label>到期日<input required type="date" bind:value={milestone.data.due_date} /></label>
-        <label>计划清偿金额（元）<input required type="number" min="0" step="0.01" bind:value={milestone.data.planned_amount} /></label>
-        <label>实际清偿金额（元）<input required type="number" min="0" step="0.01" bind:value={milestone.data.actual_paid_amount} /></label>
-        <label>执行状态<select bind:value={milestone.data.status}>
-          {#each Object.entries(REORG_MILESTONE_STATUSES) as [value, label] (value)}<option {value}>{label}</option>{/each}
+        <label>{copy.dueDate}<input required type="date" bind:value={milestone.data.due_date} /></label>
+        <label>{money.label(copy.plannedAmount)}<input required type="number" min="0" step="0.01" bind:value={milestone.data.planned_amount} /></label>
+        <label>{money.label(copy.actualAmount)}<input required type="number" min="0" step="0.01" bind:value={milestone.data.actual_paid_amount} /></label>
+        <label>{copy.executionStatus}<select bind:value={milestone.data.status}>
+          {#each Object.entries(copy.milestoneStatuses) as [value, label] (value)}<option {value}>{label}</option>{/each}
         </select></label>
-        <label class="wide">监督备注<textarea maxlength="2000" rows="2" bind:value={milestone.data.supervision_note}></textarea></label>
-        <div class="toolbar wide"><button class="primary-btn" type="submit" disabled={busy}>保存分期</button><button type="button" onclick={() => { milestone = undefined; }}>取消</button></div>
+        <label class="wide">{copy.supervisionNote}<textarea maxlength="2000" rows="2" bind:value={milestone.data.supervision_note}></textarea></label>
+        <div class="toolbar wide"><button class="primary-btn" type="submit" disabled={busy}>{copy.saveInstallment}</button><button type="button" onclick={() => { milestone = undefined; }}>{copy.cancel}</button></div>
       </form>
     {/if}
     {#if ledger.milestones.length}
       <div class="table-scroll">
-        <table aria-label="计划清偿分期">
-          <thead><tr><th>分期</th><th>组别</th><th>到期日</th><th>计划清偿</th><th>实际清偿</th><th>状态</th><th>监督备注</th>{#if canEdit && !closeout}<th>操作</th>{/if}</tr></thead>
+        <table aria-label={copy.installments}>
+          <thead><tr><th>{copy.installment}</th><th>{copy.group}</th><th>{copy.dueDate}</th><th>{copy.planned}</th><th>{copy.actual}</th><th>{copy.status}</th><th>{copy.supervisionNote}</th>{#if canEdit && !closeout}<th>{copy.actions}</th>{/if}</tr></thead>
           <tbody>{#each ledger.milestones as row (String(row.id))}
-            <tr><td>{row.installment_title}</td><td>{row.target_group}</td><td>{row.due_date}</td><td>{row.planned_amount.toFixed(2)}</td>
-              <td>{row.actual_paid_amount.toFixed(2)}</td><td>{REORG_MILESTONE_STATUSES[effectiveReorgMilestoneStatus(row, referenceDate)]}</td>
-              <td>{row.supervision_note ?? "—"}</td>{#if canEdit && !closeout}<td><button type="button" disabled={busy} onclick={() => editMilestone(row)}>编辑</button></td>{/if}</tr>
+            <tr><td>{row.installment_title}</td><td>{copy.repaymentGroups[row.target_group] ?? row.target_group}</td><td>{row.due_date}</td><td>{row.planned_amount.toFixed(2)}</td>
+              <td>{row.actual_paid_amount.toFixed(2)}</td><td>{copy.milestoneStatuses[effectiveReorgMilestoneStatus(row, referenceDate)]}</td>
+              <td>{row.supervision_note ?? "—"}</td>{#if canEdit && !closeout}<td><button type="button" disabled={busy} onclick={() => editMilestone(row)}>{copy.edit}</button></td>{/if}</tr>
           {/each}</tbody>
         </table>
       </div>
-    {:else}<p class="muted">尚未登记清偿分期。</p>{/if}
+    {:else}<p class="muted">{copy.noInstallments}</p>{/if}
 
     <div class="toolbar">
-      <h4>监督期报告摘要（第 91 条）</h4>
+      <h4>{copy.summary}</h4>
       {#if canEdit && !closeout && ledger.report && report === undefined}
         {@const currentReport = ledger.report}
         <button type="button" disabled={busy} onclick={() => {
           report = { summary: currentReport.reorg_supervision_report ?? "", updatedAt: currentReport.updated_at };
-        }}>编辑摘要</button>
+        }}>{copy.editSummary}</button>
       {/if}
     </div>
     {#if report !== undefined && canEdit && !closeout}
       <form class="fields" onsubmit={(event) => save(event, "report")}>
-        <label class="wide">报告内容<textarea rows="4" maxlength="4000" bind:value={report.summary}></textarea></label>
-        <div class="toolbar wide"><button class="primary-btn" type="submit" disabled={busy}>保存摘要</button><button type="button" onclick={() => { report = undefined; }}>取消</button></div>
+        <label class="wide">{copy.report}<textarea rows="4" maxlength="4000" bind:value={report.summary}></textarea></label>
+        <div class="toolbar wide"><button class="primary-btn" type="submit" disabled={busy}>{copy.saveSummary}</button><button type="button" onclick={() => { report = undefined; }}>{copy.cancel}</button></div>
       </form>
-    {:else}<p class="report">{ledger.report?.reorg_supervision_report || "尚未登记监督期报告摘要。"}</p>{/if}
+    {:else}<p class="report">{ledger.report?.reorg_supervision_report || copy.noSummary}</p>{/if}
   {/if}
 </section>
 

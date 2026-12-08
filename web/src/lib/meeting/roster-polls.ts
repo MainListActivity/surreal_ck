@@ -20,7 +20,7 @@ export type RosterPollAgenda = {
   matterType?: PollMatterType;
 };
 export type RosterPollInput = RosterPollAgenda & { deadline: string };
-export type RosterBallot = { option: string; note?: string; at: string; readonly receiptNo: string };
+export type RosterBallot = { option: string; note?: string; at: string; readonly receiptNo: string; archivedCounted?: boolean };
 export type RosterBallotDetail = RosterBallot & {
   subject: string; name: string; label: string; weight: string; version: string; revision: number;
 };

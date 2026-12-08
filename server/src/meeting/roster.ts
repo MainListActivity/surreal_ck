@@ -6,7 +6,7 @@ import { ROSTER_VERIFY_DENIED } from "@surreal-ck/shared/public-entry";
 import { isSafeSheetTableName } from "@surreal-ck/shared/resource-quota";
 import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
 import { canonicalRosterWeightField, MAX_VOTING_ROSTER, rosterVotingSettingsSchema } from "@surreal-ck/shared/roster-meeting-voting";
-import { ARCHIVE_SHEET_SPECS, isEntityWorkbookTable, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
+import { ARCHIVE_SHEET_SPECS, archiveSheetLabel, isEntityWorkbookTable, type ArchiveKind } from "@surreal-ck/shared/workbook-system-specs";
 import { z } from "zod";
 import { resolveWorkspaceBySlug } from "../../ai/office/employee-service";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -1082,7 +1082,7 @@ export class RosterMeetingService {
     return this.withWorkspace(database, () => this.bindArchiveConfig(database, db, meetingId, input, false));
   }
 
-  provisionArchive(database: string, db: Query, meetingId: string, weightField?: string) {
+  provisionArchive(database: string, db: Query, meetingId: string, weightField?: string, language: "zh" | "en" = "zh") {
     return this.withWorkspace(database, async () => {
       const meeting = await this.requireMeeting(db, meetingId);
       if (meeting.archived_at) {
@@ -1108,9 +1108,11 @@ export class RosterMeetingService {
         const matching = sheets.filter((sheet) => !used.has(sheet.table_name) && matchesArchiveSheet(sheet, kind)
           && (isEntityWorkbookTable(sheet.table_name) || /^mtg_arch_[a-z0-9_]{1,54}$/u.test(sheet.table_name)));
         const reusable = matching.find((sheet) => String(sheet.id) === String(current))
-          ?? matching.find((sheet) => sheet.label === spec.label) ?? matching[0];
+          ?? matching.find((sheet) => sheet.label === spec.label)
+          ?? matching.find((sheet) => sheet.label === archiveSheetLabel(kind, "en"))
+          ?? matching[0];
         if (!reusable) {
-          missing.push({ kind, ...spec });
+          missing.push({ kind, ...spec, label: archiveSheetLabel(kind, language) });
           continue;
         }
         resolved[kind] = String(reusable.id);

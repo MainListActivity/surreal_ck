@@ -6,6 +6,7 @@ import type {
   DiscoverQueryResult,
 } from "@surreal-ck/shared";
 import { getToken } from "./auth";
+import { contentZh, type ContentMessages } from "./i18n/content.zh";
 
 /**
  * LCA11 公开发现客户端。
@@ -75,22 +76,12 @@ export async function sendDiscoverEvent(event: DiscoverEventInput): Promise<void
   }
 }
 
-export const KIND_LABELS: Record<string, string> = {
-  legislation: "法规",
-  judicial_document: "司法文书",
-};
+type DiscoverMessages = ContentMessages["discover"];
 
-export function kindLabel(key: string): string {
-  return KIND_LABELS[key] ?? key;
+export function kindLabel(key: string, messages: DiscoverMessages = contentZh.discover): string {
+  return Object.hasOwn(messages.kinds, key) ? messages.kinds[key as keyof DiscoverMessages["kinds"]] : key;
 }
 
-export const COVERAGE_LABELS: Record<DiscoverCoverage, string> = {
-  full: "已覆盖",
-  partial: "部分覆盖",
-  locked: "平台有覆盖，当前套餐未授权",
-  unavailable: "暂无覆盖证据",
-};
-
-export function coverageLabel(coverage: DiscoverCoverage): string {
-  return COVERAGE_LABELS[coverage];
+export function coverageLabel(coverage: DiscoverCoverage, messages: DiscoverMessages = contentZh.discover): string {
+  return messages.coverageLabels[coverage];
 }

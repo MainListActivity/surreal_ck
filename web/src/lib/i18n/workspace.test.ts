@@ -5,6 +5,25 @@ import ts from "typescript";
 import { issueText, trialCapacityLabel, trialExclusion, trialExpiryNotice, trialFormat, trialStartIssue } from "./workspace";
 import { workspaceEn } from "./workspace.en";
 import { workspaceZh } from "./workspace.zh";
+import { trialText } from "./trial-text";
+import { trialTextZh } from "./trial-text.zh";
+
+test("恢复试用仅显示开通反馈，关闭对话框不暗示取消后台任务", () => {
+  const screen = readFileSync(new URL("../../components/CreateWorkspaceDialog.svelte", import.meta.url), "utf8");
+  expect(screen).toMatch(/\{#if !jobId && !submitting && !pendingEnter\}\s*\{#if loading\}<p role="status">\{copy.checkingEligibility\}/u);
+  expect(screen).toContain("{jobId || submitting || pendingEnter ? copy.close : copy.cancel}");
+  expect(workspaceZh.close).toBe("关闭");
+  expect(workspaceEn.restoredRequest).not.toContain("trial clock");
+  expect(workspaceEn.trialAllowance("120", "10")).toContain("120 AI credits");
+});
+
+test("翻译已知试用夹具和到期说明，保留运营配置的其他名称", () => {
+  expect(trialText(trialTextZh.qaCollection, "en")).toBe("LCA06 Open Synthetic Collection");
+  expect(trialText(trialTextZh.qaPlan, "en")).toBe("Pro trial (QA fixture)");
+  expect(trialText(trialTextZh.retention, "en")).toContain("You keep your work after the trial ends");
+  expect(trialText(trialTextZh.retention, "zh")).toBe(trialTextZh.retention);
+  expect(trialText("运营配置集合", "en")).toBe("运营配置集合");
+});
 
 const migrated = [
   "components/WorkspaceSwitcherPanel.svelte",

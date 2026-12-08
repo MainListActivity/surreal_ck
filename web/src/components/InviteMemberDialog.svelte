@@ -200,7 +200,7 @@
   }
   .invite-form {
     display: grid;
-    grid-template-columns: minmax(180px, 1fr) minmax(140px, .8fr) 110px auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
     align-items: end;
     margin-top: 8px;
@@ -291,9 +291,13 @@
     gap: 6px;
   }
   .primary {
+    justify-self: start;
+    max-width: 100%;
     background: var(--primary);
     color: #fff;
-    white-space: nowrap;
+  }
+  @media (max-width: 480px) {
+    .invite-form { grid-template-columns: minmax(0, 1fr); }
   }
   .icon-btn {
     background: transparent;
