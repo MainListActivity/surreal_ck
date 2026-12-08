@@ -18,7 +18,7 @@
     "@fontsource/spectral": "^5.3.0",
     "@lucide/astro": "^1.28.0",
     "@surreal-ck/shared": "workspace:*",
-    "astro": "^7.1.6",
+    "astro": "^7.4.14",
     "gsap": "^3.15.1"
   },
   "devDependencies": {
