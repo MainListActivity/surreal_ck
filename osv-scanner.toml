@@ -1,0 +1,9 @@
+[[IgnoredVulns]]
+id = "GHSA-4r6h-8v6p-xvw6"
+effectiveUntil = 2027-06-08
+reason = "xlsx 固定为 SheetJS 官方 CDN 0.20.3 tarball（SHA-512 oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==）；上游公告 CVE-2023-30533 的修复版本为 0.19.3+，OSV 条目范围未标出修复上限导致误报。到期后重新核对 OSV 数据。"
+
+[[IgnoredVulns]]
+id = "GHSA-5pgg-2g8v-p4x9"
+effectiveUntil = 2027-06-08
+reason = "xlsx 固定为 SheetJS 官方 CDN 0.20.3 tarball；上游公告 CVE-2024-22363 的修复版本为 0.20.2+，OSV 条目范围未标出修复上限导致误报。到期后重新核对 OSV 数据。"

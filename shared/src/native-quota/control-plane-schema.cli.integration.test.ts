@@ -230,6 +230,8 @@ const compiledRule = `{
         .toEqual([[70]]);
       expect(await runSurrealCli("INFO FOR TABLE paddle_chargeback_alert;")).toContain("paddle_chargeback_alert_due");
       expect(await applyPendingMigrations(migrations.filter(({ version }) => version <= 75))).toBe(5);
+      expect(JSON.parse(await runSurrealCli("SELECT VALUE version FROM _system_schema_version:current;")))
+        .toEqual([[75]]);
       expectSuccessful(await runSurrealCli(`
         CREATE billing_account:legacy_trial CONTENT { account_key: "legacy-trial", name: "Legacy trial", kind: "personal", status: "active" };
         CREATE pro_trial_eligibility:legacy_trial CONTENT {

@@ -1,15 +1,15 @@
 <script lang="ts">
+  import { caseMoney } from "../lib/i18n/case-money";
+  import { claimLabels } from "../lib/i18n/claim-labels";
+  import { claimsInterestErrorsEn } from "../lib/i18n/claims-interest-errors.en";
+  import { localeTag } from "../lib/i18n/locale";
+  import { claimsReviewCatalog } from "../lib/i18n/claims-review";
   import { modalDialog } from "../lib/modal-dialog";
   import { Calculator, Download, FileSpreadsheet, GitCompareArrows, RefreshCw, Send, X } from "@lucide/svelte";
   import { onMount } from "svelte";
   import { DateTime } from "surrealdb";
   import { roundCents } from "@surreal-ck/shared/claims-interest";
   import {
-    CLAIM_ATTACHMENT_LABELS,
-    CLAIM_NATURE_LABELS,
-    CLAIM_OBJECTION_STATUS_LABELS,
-    CLAIM_PROGRESS_LABELS,
-    SUPPLEMENT_FEE_STATUS_LABELS,
     type SupplementFeeStatus,
     claimIdentityHint,
     formatClaimPortalTime,
@@ -21,9 +21,6 @@
   import { syncClaimsToMultidimSheets } from "../lib/claims-multidim-sync";
   import DistributionExecutionPanel from "./DistributionExecutionPanel.svelte";
   import {
-    CLAIM_FOLLOW_UP_LABELS,
-    FINDING_STATE_LABELS,
-    RECON_CATEGORY_LABELS,
     advanceClaimProgress,
     advanceClaimProgressBatch,
     buildClaimCorrespondenceCsv,
@@ -63,6 +60,12 @@
   import { getSurreal } from "../lib/surreal";
   import { downloadCsvFile } from "../lib/workbook-csv-export";
 
+  const reviewCopy = $derived($claimsReviewCatalog.messages);
+  const language = $derived($claimsReviewCatalog.language);
+  const labels = $derived(claimLabels[language]);
+  let currencyCode = $state<string>();
+  const money = $derived(caseMoney(language, currencyCode));
+
   let { slug, onclose, layout = "modal", openCourtBatch = false, onupdated }: {
     slug?: string;
     onclose?: () => void;
@@ -78,7 +81,7 @@
   let supplements = $state<ClaimSupplement[]>([]);
   let objections = $state<ReconObjection[]>([]);
   let selected = $state<ReconRow | null>(null);
-  let actorName = $state("管理人");
+  let actorName = $state(claimLabels.zh.roles.administrator);
   let isAdmin = $state(false);
   let currentUserId = $state("");
   let requirePartnerApproval = $state(false);
@@ -117,12 +120,12 @@
   let decisionReason = $state("");
   let temporaryVotingWeight = $state<number>();
   let temporaryVotingNote = $state("");
-  const itemAmountFields = [
-    ["confirmed_principal", "确认本金"],
-    ["confirmed_interest", "确认利息"],
-    ["confirmed_penalty", "确认违约金"],
-    ["unconfirmed_amount", "不予确认金额"],
-  ] as const;
+  const itemAmountFields = $derived([
+    ["confirmed_principal", reviewCopy.confirmedPrincipal],
+    ["confirmed_interest", reviewCopy.confirmedInterest],
+    ["confirmed_penalty", reviewCopy.confirmedPenalty],
+    ["unconfirmed_amount", reviewCopy.rejectedAmount],
+  ] as const);
   type ItemAmountField = typeof itemAmountFields[number][0];
   type ItemDecisionForm = Omit<ClaimItemDecision, ItemAmountField> & Partial<Pick<ClaimItemDecision, ItemAmountField>>;
   let useItemDecisions = $state(false);
@@ -174,20 +177,20 @@
         { rows, findings },
         { getWorkspaceQuotaView: quotaViewProvider() },
       );
-      syncNotice = `已同步至多维表格台账：更新/写入 ${res.syncedCreditors} 户债权人（《${res.creditorsSheetLabel}》）、${res.syncedClaims} 笔申报记录（《${res.claimsSheetLabel}》）。`;
+      syncNotice = `${reviewCopy.syncPrefix}${res.syncedCreditors}${reviewCopy.syncedCreditors}${res.creditorsSheetLabel}》）、${res.syncedClaims}${reviewCopy.syncedFilings}${res.claimsSheetLabel}》）。`;
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       syncBusy = false;
     }
   }
 
   function fmtAmount(value: number | null | undefined): string {
-    return typeof value === "number" && Number.isFinite(value) ? value.toFixed(2) : "—";
+    return typeof value === "number" && Number.isFinite(value) ? money.format(value) : "—";
   }
 
   function fmtFileSize(bytes: number | null): string {
-    if (bytes === null) return "大小未知";
+    if (bytes === null) return reviewCopy.unknownSize;
     if (bytes < 1024) return `${bytes} B`;
     if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`;
     return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
@@ -197,7 +200,7 @@
     if (downloadingId) return;
     downloadError = "";
     if (!slug) {
-      downloadError = "当前工作区缺少地址标识，无法下载附件。";
+      downloadError = reviewCopy.workspaceMissing;
       return;
     }
     downloadingId = attachment.id;
@@ -207,14 +210,14 @@
         { cache: "no-store", credentials: "omit" },
       );
       if (response.ok) {
-        downloadFile(await response.blob(), attachment.file_name ?? "申报附件");
+        downloadFile(await response.blob(), attachment.file_name ?? reviewCopy.claimAttachment);
       } else {
         const body = await response.json().catch(() => null) as { error?: { message?: string } } | null;
         const message = body?.error?.message;
-        downloadError = message && /\p{Script=Han}/u.test(message) ? message : "附件下载失败，请稍后重试。";
+        downloadError = message && /\p{Script=Han}/u.test(message) ? message : reviewCopy.attachmentDownloadFailed;
       }
     } catch (cause) {
-      downloadError = cause instanceof OidcExpiredError ? "登录已失效，请重新登录后下载。" : "附件下载失败，请稍后重试。";
+      downloadError = cause instanceof OidcExpiredError ? reviewCopy.loginExpired : reviewCopy.attachmentDownloadFailed;
     } finally {
       downloadingId = null;
     }
@@ -291,7 +294,7 @@
     confirmedInterest = decision?.confirmed_interest;
     confirmedPenalty = decision?.confirmed_penalty;
     unconfirmedAmount = decision?.unconfirmed_amount;
-    decisionReason = decision?.reason ?? "经管理人审查确认";
+    decisionReason = decision?.reason ?? reviewCopy.defaultDecisionReason;
     temporaryVotingWeight = decision?.temporary_voting_weight;
     temporaryVotingNote = decision?.temporary_voting_note ?? "";
     useItemDecisions = Boolean(decision?.item_decisions?.length);
@@ -299,7 +302,7 @@
     decisionsByItem = (row?.claim_items ?? []).map((item, index) => {
       const saved = previous.get(index);
       return saved ? { ...saved }
-        : { item_index: index, title: item.title ?? `第 ${index + 1} 笔债权`, nature: item.nature ?? "other", collateral_tag: item.collateral_tag };
+        : { item_index: index, title: item.title ?? `${reviewCopy.ordinal}${index + 1}${reviewCopy.claimSuffix}`, nature: item.nature ?? "other", collateral_tag: item.collateral_tag };
     });
   }
 
@@ -310,7 +313,7 @@
         const { confirmed_principal, confirmed_interest, confirmed_penalty, unconfirmed_amount } = item;
         if (confirmed_principal === undefined || confirmed_interest === undefined
           || confirmed_penalty === undefined || unconfirmed_amount === undefined) {
-          throw new Error("请填写每笔债权的四项金额，无金额时填写 0");
+          throw new Error(reviewCopy.itemAmountsRequired);
         }
         return { ...item, confirmed_principal, confirmed_interest, confirmed_penalty, unconfirmed_amount };
       });
@@ -323,20 +326,20 @@
 
   function actionError(cause: unknown, fallback: string): string {
     if (!(cause instanceof Error)) return fallback;
-    if (cause.message.includes("unresolved objections")) return "选中申报中有待复核异议或未结诉讼，请刷新";
-    if (cause.message.includes("court ruling: only published")) return "有申报已推进到其他状态，请刷新后重新选择";
-    if (cause.message.includes("claim decision: version changed")) return "已有新的结论版本，请刷新后重试";
-    if (cause.message.includes("partner approval required")) return "案件已启用四眼复核，请先提交拟稿";
-    if (cause.message.includes("separate approver required")) return "请由另一名管理人负责人复核签发";
-    if (cause.message.includes("claim draft: submission changed")) return "申报已更新，请经办人重新核对并提交拟稿";
-    if (cause.message.includes("claim draft: invalid")) return "拟稿或案件进度已变化，请刷新后重试";
-    if (cause.message.includes("claim objection: revised decision required")) return "请先发布异议提出后的调整结论，再登记本次调整";
-    if (cause.message.includes("claim transfer: full")) return "请填写该户全部在册金额。部分转让需先拆分债权份额";
-    if (cause.message.includes("claim transfer: roster changed")) return "名册或受让人识别码已变化，请刷新后核对";
-    if (cause.message.includes("creditor_roster_identity_code_unique")) return "受让人识别码已在名册中，请先核对相关债权";
-    if (cause.message.includes("claim decision: item coverage mismatch")) return "申报明细已变更，请刷新后逐笔审定";
-    if (cause.message.includes("claim objection: invalid review")) return "当前申报进度与异议处理方式不匹配，请刷新";
-    return /^(请|异议已更新|审查结论已有|部分申报状态已变更|未能)/u.test(cause.message) ? cause.message : fallback;
+    if (cause.message.includes("unresolved objections")) return reviewCopy.openDispute;
+    if (cause.message.includes("court ruling: only published")) return reviewCopy.stageChanged;
+    if (cause.message.includes("claim decision: version changed")) return reviewCopy.newDecision;
+    if (cause.message.includes("partner approval required")) return reviewCopy.secondaryReviewRequired;
+    if (cause.message.includes("separate approver required")) return reviewCopy.separateReviewer;
+    if (cause.message.includes("claim draft: submission changed")) return reviewCopy.submissionChanged;
+    if (cause.message.includes("claim draft: invalid")) return reviewCopy.draftChanged;
+    if (cause.message.includes("claim objection: revised decision required")) return reviewCopy.objectionAdjustmentRequired;
+    if (cause.message.includes("claim transfer: full")) return reviewCopy.completeTransferRequired;
+    if (cause.message.includes("claim transfer: roster changed")) return reviewCopy.identityChanged;
+    if (cause.message.includes("creditor_roster_identity_code_unique")) return reviewCopy.identityInUse;
+    if (cause.message.includes("claim decision: item coverage mismatch")) return reviewCopy.itemSetChanged;
+    if (cause.message.includes("claim objection: invalid review")) return reviewCopy.objectionStageMismatch;
+    return language === "zh" && /^(请|异议已更新|审查结论已有|部分申报状态已变更|未能)/u.test(cause.message) ? cause.message : fallback;
   }
 
   async function publishDecision() {
@@ -346,7 +349,7 @@
     try {
       if (requirePartnerApproval) {
         await submitClaimDecisionDraft(getSurreal(), selected.submission_id, decisionDraft(), currentUserId);
-        actionNotice = "已提交拟稿，待另一名管理人负责人复核签发";
+        actionNotice = reviewCopy.draftSubmitted;
       } else {
         await publishClaimDecision(getSurreal(), selected.submission_id, decisionDraft());
       }
@@ -354,7 +357,7 @@
       resetDecision(selected);
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "未能保存审查结论，请核对填写内容");
+      error = actionError(cause, reviewCopy.decisionSaveFailed);
     } finally {
       actionBusy = false;
     }
@@ -366,13 +369,13 @@
     error = null;
     try {
       await reviewClaimDecisionDraft(getSurreal(), selectedDraft, status, reviewComment);
-      actionNotice = status === "approved" ? "已复核签发审查结论" : "拟稿已退回";
+      actionNotice = status === "approved" ? reviewCopy.decisionPublished : reviewCopy.draftReturned;
       reviewComment = "";
       await reload();
       resetDecision(selected);
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "拟稿复核失败，请刷新后重试");
+      error = actionError(cause, reviewCopy.reviewFailed);
     } finally {
       actionBusy = false;
     }
@@ -384,10 +387,10 @@
     error = null;
     try {
       await saveSupplementFee(getSurreal(), selected.submission_id, feeStatus, feeNote);
-      actionNotice = "已登记逾期补充申报审查费";
+      actionNotice = reviewCopy.feeSaved;
       await reload();
     } catch (cause) {
-      error = actionError(cause, "未能保存审查费状态");
+      error = actionError(cause, reviewCopy.feeSaveFailed);
     } finally {
       actionBusy = false;
     }
@@ -402,16 +405,16 @@
       if (transferForm) {
         await registerClaimTransfer(getSurreal(), selected, { ...transferForm, amount: transferForm.amount });
         transferForm = null;
-        actionNotice = "转让已登记，旧申报链接及原收款账户已失效。请为受让人重新签发链接、核对收款账户并同步多维台账。";
+        actionNotice = reviewCopy.transferRecorded;
       } else {
         await bindTransferredCreditor(getSurreal(), selected.roster_id, bindingCode);
         bindingCode = "";
-        actionNotice = "受让人身份已绑定。请重新签发申报链接并核对收款账户。";
+        actionNotice = reviewCopy.assigneeLinked;
       }
       await reload();
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "未能登记转让或绑定受让人，请核对名册");
+      error = actionError(cause, reviewCopy.transferFailed);
     } finally {
       actionBusy = false;
     }
@@ -424,6 +427,7 @@
       const db = getSurreal();
       const data = await loadReconciliation(db);
       rows = data.rows;
+      currencyCode = data.currencyCode;
       findings = data.findings;
       supplements = data.supplements;
       objections = data.objections;
@@ -442,7 +446,7 @@
         if (itemsChanged || (requirePartnerApproval && !preserveDecision)) resetDecision(selected);
       }
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       busy = false;
     }
@@ -469,7 +473,7 @@
       resetDecision(selected);
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "异议处理失败，请核对填写内容");
+      error = actionError(cause, reviewCopy.objectionReviewFailed);
     } finally {
       actionBusy = false;
     }
@@ -482,11 +486,11 @@
     actionNotice = "";
     try {
       await advanceClaimProgressBatch(getSurreal(), { submissionIds: checkedIds, stage, actor: actorName });
-      actionNotice = `已将 ${checkedIds.length} 笔申报推进为「${CLAIM_PROGRESS_LABELS[stage]}」`;
+      actionNotice = `${reviewCopy.advancedPrefix}${checkedIds.length}${reviewCopy.advancedSuffix}${labels.progress[stage]}」`;
       await reload();
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "未能批量推进状态，请刷新后重试");
+      error = actionError(cause, reviewCopy.advanceFailed);
     } finally {
       actionBusy = false;
     }
@@ -494,7 +498,7 @@
 
   function downloadUndisputedClaims() {
     if (!checkedForCourt) return;
-    downloadCsvFile({ content: buildUndisputedClaimsCsv(checkedRows), fileName: "无异议债权表.csv" });
+    downloadCsvFile({ content: buildUndisputedClaimsCsv(checkedRows), fileName: reviewCopy.uncontestedFilename });
   }
 
   async function confirmCourtBatch(event: SubmitEvent) {
@@ -505,7 +509,7 @@
     actionNotice = "";
     try {
       await registerClaimsConfirmation(getSurreal(), { ruling_number: rulingNumber, ruled_at: ruledAt, summary: rulingSummary }, checkedRows);
-      actionNotice = `已登记法院确认裁定并锁定 ${checkedRows.length} 笔债权`;
+      actionNotice = `${reviewCopy.confirmedOrderPrefix}${checkedRows.length}${reviewCopy.claimSuffix}`;
       checkedIds = [];
       rulingNumber = "";
       ruledAt = "";
@@ -513,7 +517,7 @@
       await reload();
       onupdated?.();
     } catch (cause) {
-      error = actionError(cause, "法院裁定未能登记，请核对裁定和所选申报");
+      error = actionError(cause, reviewCopy.confirmOrderFailed);
     } finally {
       actionBusy = false;
     }
@@ -526,13 +530,14 @@
     try {
       const res = await recalculateSubmission(getSurreal(), selected.submission_id);
       if (!res.ok) {
-        error = `重算失败：${res.error.code} · ${res.error.message}`;
+        const detail = language === "en" ? claimsInterestErrorsEn[res.error.code] : `${res.error.code} · ${res.error.message}`;
+        error = reviewCopy.recalculationError + detail;
       } else {
         itemRecalculation = null;
         await reload();
       }
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       recalcBusy = false;
     }
@@ -548,7 +553,10 @@
       const result = await recalculateSubmissionItems(getSurreal(), submissionId,
         itemOverrides.map(({ start, end, annualRate }) => ({ start: start || undefined, end: end || undefined, annualRate })));
       if (!result.ok) {
-        if (selected?.submission_id === submissionId) error = `分项重算失败：${result.error.message}`;
+        if (selected?.submission_id === submissionId) {
+          const detail = language === "en" ? claimsInterestErrorsEn[result.error.code] : result.error.message;
+          error = reviewCopy.itemRecalculationError + detail;
+        }
         return;
       }
       await reload(true);
@@ -556,7 +564,7 @@
         itemRecalculation = result;
       }
     } catch (cause) {
-      if (selected?.submission_id === submissionId) error = actionError(cause, "未能保存分项重算快照，请重试");
+      if (selected?.submission_id === submissionId) error = actionError(cause, reviewCopy.itemSnapshotFailed);
     } finally {
       recalcBusy = false;
     }
@@ -572,7 +580,7 @@
     useItemDecisions = true;
     confirmedPrincipal = roundCents(decisionsByItem.reduce((sum, item) => sum + (item.confirmed_principal ?? 0), 0));
     confirmedInterest = roundCents(decisionsByItem.reduce((sum, item) => sum + (item.confirmed_interest ?? 0), 0));
-    actionNotice = "已填入分项重算利息，请核对逐笔审定金额";
+    actionNotice = reviewCopy.interestCopied;
   }
 
   async function saveConclusion() {
@@ -590,7 +598,7 @@
       });
       await reload();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       actionBusy = false;
     }
@@ -613,7 +621,7 @@
       supplementTemplateKey = "";
       await reload();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       actionBusy = false;
     }
@@ -628,7 +636,7 @@
       await saveSupplementTemplate(db, { ...selectedTemplate, body: supplementBody });
       supplementTemplates = await loadSupplementTemplates(db);
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       actionBusy = false;
     }
@@ -646,7 +654,7 @@
       });
       await reload();
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       actionBusy = false;
     }
@@ -665,9 +673,9 @@
     error = null;
     try {
       const content = await buildClaimCorrespondenceCsv(getSurreal(), submissionId);
-      downloadCsvFile({ content, fileName: submissionId ? "债权往来-单人.csv" : "债权往来-全案.csv" });
+      downloadCsvFile({ content, fileName: submissionId ? reviewCopy.creditorCorrespondenceFile : reviewCopy.caseCorrespondenceFile });
     } catch (cause) {
-      error = cause instanceof Error ? cause.message : String(cause);
+      error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
     } finally {
       actionBusy = false;
     }
@@ -677,7 +685,7 @@
     try {
       const me = await loadCurrentUser(getSurreal());
       if (me) {
-        actorName = me.displayName && !me.displayName.includes("@") ? me.displayName : "管理人";
+        actorName = me.displayName && !me.displayName.includes("@") ? me.displayName : claimLabels.zh.roles.administrator;
         isAdmin = me.isAdmin;
         currentUserId = me.id;
       }
@@ -689,7 +697,7 @@
       try {
         supplementTemplates = await loadSupplementTemplates(getSurreal());
       } catch (cause) {
-        error = cause instanceof Error ? cause.message : String(cause);
+        error = language === "zh" ? (cause instanceof Error ? cause.message : String(cause)) : reviewCopy.operationFailed;
       }
     }
   });
@@ -699,14 +707,14 @@
     <header class="header">
       <div class="title-wrap">
         <GitCompareArrows size={18} />
-        <h2 id="claims-reconcile-title">债权对账 · 并排差异</h2>
+        <h2 id="claims-reconcile-title">{reviewCopy.title}</h2>
       </div>
       <div class="header-actions">
         <button type="button" class="ghost sm" disabled={busy} onclick={() => void reload()}>
-          <RefreshCw size={13} />刷新
+          <RefreshCw size={13} />{reviewCopy.refresh}
         </button>
         <button type="button" class="primary sm" disabled={busy || rows.length === 0} onclick={exportCsv}>
-          <Download size={13} />导出 CSV
+          <Download size={13} />{reviewCopy.exportCsv}
         </button>
         {#if isAdmin}
           <button
@@ -715,7 +723,7 @@
             disabled={busy || actionBusy || syncBusy || rows.length === 0}
             onclick={() => void syncToMultidim()}
           >
-            <FileSpreadsheet size={13} />{syncBusy ? "同步中…" : "同步至多维表格台账"}
+            <FileSpreadsheet size={13} />{syncBusy ? reviewCopy.syncing : reviewCopy.syncWorkbench}
           </button>
           <button
             type="button"
@@ -723,14 +731,14 @@
             disabled={busy || actionBusy || syncBusy}
             onclick={() => { distOpen = true; }}
           >
-            <Calculator size={13} />生成破产财产分配测算表
+            <Calculator size={13} />{reviewCopy.createDistributionSheet}
           </button>
           <button type="button" class="ghost sm" disabled={busy || actionBusy} onclick={() => void exportCorrespondence()}>
-            <Download size={13} />导出全案往来
+            <Download size={13} />{reviewCopy.exportCaseCorrespondence}
           </button>
         {/if}
         {#if layout !== "page"}
-          <button type="button" class="icon-btn" aria-label="关闭" disabled={busy} onclick={() => onclose?.()}>
+          <button type="button" class="icon-btn" aria-label="{reviewCopy.close}" disabled={busy} onclick={() => onclose?.()}>
             <X size={16} />
           </button>
         {/if}
@@ -738,15 +746,14 @@
     </header>
 
     <p class="hint">
-      每债权人一行：申报（债权人自述）/ 账面（企业台账聚合）/ 重算（interest-rules/v1 最新快照）三列并排。
-      差异类别限四类；管理人结论与补充往返按债权人持久化。导出行数 = 下方债权人行数（{rows.length}）。
+      {reviewCopy.comparisonHint}{rows.length}）。
     </p>
 
     <div class="filters">
       <button type="button" class="chip" class:active={filter === "all"} onclick={() => (filter = "all")}>
-        全部 {rows.length}
+        {reviewCopy.all} {rows.length}
       </button>
-      {#each Object.entries(RECON_CATEGORY_LABELS) as [key, label]}
+      {#each Object.entries(reviewCopy.categories) as [key, label]}
         <button
           type="button"
           class="chip warn"
@@ -760,10 +767,10 @@
 
     <div class="filters">
       <label>
-        门户催办
+        {reviewCopy.followUp}
         <select bind:value={followUpFilter}>
-          <option value="all">所有状态</option>
-          {#each Object.entries(CLAIM_FOLLOW_UP_LABELS) as [state, label] (state)}
+          <option value="all">{reviewCopy.allStatuses}</option>
+          {#each Object.entries(reviewCopy.followUpStates) as [state, label] (state)}
             <option value={state}>{label}</option>
           {/each}
         </select>
@@ -779,64 +786,64 @@
     {#if actionNotice}<div class="status ok" role="status">{actionNotice}</div>{/if}
 
     {#if isAdmin && rows.length}
-      <section class="batch" aria-label="批量推进状态">
+      <section class="batch" aria-label="{reviewCopy.batchAdvance}">
         <div class="form-row">
-          <strong>批量推进状态</strong>
-          <span>已选 {checkedRows.length} 笔</span>
+          <strong>{reviewCopy.batchAdvance}</strong>
+          <span>{reviewCopy.selected} {checkedRows.length} {reviewCopy.filings}</span>
           <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length || checkedRows.some((row) => row.portal_stage !== "submitted")}
-            onclick={() => void batchProgress("accepted")}>批量受理</button>
+            onclick={() => void batchProgress("accepted")}>{reviewCopy.batchAccept}</button>
           <button type="button" class="secondary sm" disabled={busy || actionBusy || !checkedRows.length
             || checkedRows.some((row) => row.portal_stage !== "accepted" && row.portal_stage !== "needs_info")}
-            onclick={() => void batchProgress("under_review")}>批量进入审查</button>
+            onclick={() => void batchProgress("under_review")}>{reviewCopy.batchReview}</button>
           <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedRows.length}
-            onclick={() => { checkedIds = []; }}>清空选择</button>
+            onclick={() => { checkedIds = []; }}>{reviewCopy.clearSelection}</button>
         </div>
         <details open={openCourtBatch}>
-          <summary>《无异议债权表》与法院确认裁定</summary>
+          <summary>{reviewCopy.uncontestedOrders}</summary>
           <div class="form-row">
             <button type="button" class="secondary sm" disabled={busy || actionBusy || !courtCandidates.length}
               onclick={() => { checkedIds = courtCandidates.flatMap((row) => row.submission_id ? [row.submission_id] : []); }}>
-              选中全部可确认申报（{courtCandidates.length}）
+              {reviewCopy.selectConfirmable}{courtCandidates.length}）
             </button>
             <button type="button" class="ghost sm" disabled={busy || actionBusy || !checkedForCourt} onclick={downloadUndisputedClaims}>
-              <Download size={13} />生成《无异议债权表》
+              <Download size={13} />{reviewCopy.generateUncontested}
             </button>
           </div>
           {#if checkedRows.length && !checkedForCourt}
-            <p class="muted">请仅勾选已出结论且异议和诉讼均已处理的申报。</p>
+            <p class="muted">{reviewCopy.selectUncontestedHint}</p>
           {/if}
           <form class="form-row" onsubmit={confirmCourtBatch}>
-            <label>确认裁定文号<input maxlength="256" required bind:value={rulingNumber} /></label>
-            <label>裁定日期<input type="date" required bind:value={ruledAt} /></label>
-            <label>裁定摘要（选填）<input maxlength="4000" bind:value={rulingSummary} /></label>
+            <label>{reviewCopy.confirmationNumber}<input maxlength="256" required bind:value={rulingNumber} /></label>
+            <label>{reviewCopy.rulingDate}<input type="date" required bind:value={ruledAt} /></label>
+            <label>{reviewCopy.rulingSummary}<input maxlength="4000" bind:value={rulingSummary} /></label>
             <button type="submit" class="primary sm" disabled={busy || actionBusy || !checkedForCourt}>
-              登记裁定并锁定所选债权
+              {reviewCopy.recordAndLock}
             </button>
           </form>
-          <p class="muted">收到法院确认裁定后登记文号与日期。保存后锁定所选申报及其已发布结论。</p>
+          <p class="muted">{reviewCopy.recordAndLockHint}</p>
         </details>
       </section>
     {/if}
 
     <section class="panel">
       {#if busy && rows.length === 0}
-        <p class="muted">加载中…</p>
+        <p class="muted">{reviewCopy.loading}</p>
       {:else if filteredRows.length === 0}
-        <p class="muted">还没有可对账的债权人。请先在首页「案件办理」导入债权人名册，并签发填报链接收集申报。</p>
+        <p class="muted">{reviewCopy.empty}</p>
       {:else}
         <table class="recon">
           <thead>
             <tr>
-              {#if isAdmin}<th scope="col">选择</th>{/if}
-              <th>债权人</th>
-              <th>催办状态</th>
-              <th class="num">申报本金</th>
-              <th class="num">申报违约金</th>
-              <th class="num">账面本金</th>
-              <th class="num">账面利息</th>
-              <th class="num">重算利息</th>
-              <th class="num">重算合计</th>
-              <th>差异</th>
+              {#if isAdmin}<th scope="col">{reviewCopy.select}</th>{/if}
+              <th>{reviewCopy.creditor}</th>
+              <th>{reviewCopy.followUpStatus}</th>
+              <th class="num">{reviewCopy.filedPrincipal}</th>
+              <th class="num">{reviewCopy.filedPenalty}</th>
+              <th class="num">{reviewCopy.ledgerPrincipal}</th>
+              <th class="num">{reviewCopy.ledgerInterest}</th>
+              <th class="num">{reviewCopy.recalculatedInterest}</th>
+              <th class="num">{reviewCopy.recalculatedTotal}</th>
+              <th>{reviewCopy.differences}</th>
             </tr>
           </thead>
           <tbody>
@@ -847,20 +854,20 @@
                   <td>
                     {#if row.submission_id && row.portal_stage && row.portal_stage !== "final"}
                       <input type="checkbox" value={row.submission_id} bind:group={checkedIds}
-                        aria-label={`选择${row.name ?? claimIdentityHint(row.identity_code) ?? "该债权"}`} disabled={actionBusy || busy} />
+                        aria-label={`${reviewCopy.select}${row.name ?? claimIdentityHint(row.identity_code) ?? reviewCopy.fallbackClaim}`} disabled={actionBusy || busy} />
                     {/if}
                   </td>
                 {/if}
                 <td>
                   <button type="button" class="creditor ghost sm" disabled={actionBusy} onclick={() => selectRow(row)}>
-                    <span class="name">{row.name ?? "（无名册）"}</span>
+                    <span class="name">{row.name ?? reviewCopy.offRoster}</span>
                     <span class="code">{claimIdentityHint(row.identity_code) ?? "—"}</span>
                   </button>
-                  {#if row.is_late_supplement}<small>逾期补充申报</small>{/if}
+                  {#if row.is_late_supplement}<small>{reviewCopy.lateSupplement}</small>{/if}
                 </td>
                 <td>
                   {#each reminder?.states ?? [] as state (state)}
-                    <span class="badge">{CLAIM_FOLLOW_UP_LABELS[state]}</span>
+                    <span class="badge">{reviewCopy.followUpStates[state]}</span>
                   {:else}
                     —
                   {/each}
@@ -868,18 +875,18 @@
                     <time class="meta" datetime={reminder.dueAt}>{fmtTime(reminder.dueAt)} UTC</time>
                   {/if}
                 </td>
-                <td class="num">{row.submission_id ? fmtAmount(row.declared_principal) : "未申报"}</td>
+                <td class="num">{row.submission_id ? fmtAmount(row.declared_principal) : reviewCopy.notFiled}</td>
                 <td class="num">{row.submission_id ? fmtAmount(row.declared_penalty) : ""}</td>
                 <td class="num">{fmtAmount(row.book_principal)}</td>
                 <td class="num">{fmtAmount(row.book_interest)}</td>
-                <td class="num">{row.calculation ? fmtAmount(row.calculation.total_interest) : "未重算"}</td>
+                <td class="num">{row.calculation ? fmtAmount(row.calculation.total_interest) : reviewCopy.notCalculated}</td>
                 <td class="num">{row.calculation ? fmtAmount(row.calculation.total_amount) : ""}</td>
                 <td>
                   {#if row.categories.length === 0}
-                    <span class="badge ok">一致</span>
+                    <span class="badge ok">{reviewCopy.matched}</span>
                   {:else}
                     {#each row.categories as c}
-                      <span class="badge">{RECON_CATEGORY_LABELS[c]}</span>
+                      <span class="badge">{reviewCopy.categories[c]}</span>
                     {/each}
                   {/if}
                 </td>
@@ -892,39 +899,39 @@
 
     {#if selected}
       <section class="panel detail">
-        <h3>明细 · {selected.name ?? claimIdentityHint(selected.identity_code) ?? "债权人"}</h3>
+        <h3>{reviewCopy.details} {selected.name ?? claimIdentityHint(selected.identity_code) ?? reviewCopy.creditor}</h3>
         {#if isAdmin && selected.submission_id}
           <button type="button" class="ghost sm" disabled={actionBusy || busy} onclick={() => {
             if (selected?.submission_id) void exportCorrespondence(selected.submission_id);
           }}>
-            <Download size={13} />导出此人往来
+            <Download size={13} />{reviewCopy.exportCreditorCorrespondence}
           </button>
         {/if}
         {#if selected.submission_id}
-          <h4 id="claim-items-heading">申报分笔明细</h4>
+          <h4 id="claim-items-heading">{reviewCopy.claimItems}</h4>
           {#if selected.claim_items.length > 0}
             <div class="claim-items">
               <table aria-labelledby="claim-items-heading">
                 <thead>
                   <tr>
-                    <th scope="col">债权名称</th>
-                    <th scope="col">性质</th>
-                    <th scope="col" class="num">本金</th>
-                    <th scope="col" class="num">固定利息</th>
-                    <th scope="col" class="num">违约金</th>
-                    <th scope="col">担保或优先受偿权主张</th>
-                    <th scope="col">备注</th>
+                    <th scope="col">{reviewCopy.claimName}</th>
+                    <th scope="col">{reviewCopy.nature}</th>
+                    <th scope="col" class="num">{reviewCopy.principal}</th>
+                    <th scope="col" class="num">{reviewCopy.fixedInterest}</th>
+                    <th scope="col" class="num">{reviewCopy.penalty}</th>
+                    <th scope="col">{reviewCopy.priorityClaim}</th>
+                    <th scope="col">{reviewCopy.note}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {#each selected.claim_items as item}
                     <tr>
                       <td>{item.title ?? "—"}</td>
-                      <td>{item.nature ? CLAIM_NATURE_LABELS[item.nature] : "—"}</td>
+                      <td>{item.nature ? labels.nature[item.nature] : "—"}</td>
                       <td class="num">{fmtAmount(item.principal)}</td>
                       <td class="num">{fmtAmount(item.fixed_interest)}</td>
                       <td class="num">{fmtAmount(item.penalty)}</td>
-                      <td>{formatClaimPrioritySummary(item)}</td>
+                      <td>{language === "zh" ? formatClaimPrioritySummary(item) : [item.collateral_tag && (reviewCopy.collateral + " " + item.collateral_tag), item.priority_claim].filter(Boolean).join("; ") || "—"}</td>
                       <td>{item.note ?? "—"}</td>
                     </tr>
                   {/each}
@@ -932,50 +939,50 @@
               </table>
             </div>
           {:else}
-            <p class="muted">这份申报暂无分笔明细。</p>
+            <p class="muted">{reviewCopy.noItems}</p>
           {/if}
           {#if selected.declared_fixed_interest !== null}
-            <p class="muted">申报固定利息合计 ¥{fmtAmount(selected.declared_fixed_interest)}</p>
+            <p class="muted">{reviewCopy.fixedInterestTotal} {fmtAmount(selected.declared_fixed_interest)}</p>
           {/if}
 
-          <h4>申报附件（{selected.attachments.length} 份）</h4>
+          <h4>{reviewCopy.attachments}{selected.attachments.length} {reviewCopy.attachmentCount}</h4>
           <ul class="claim-files">
             {#each selected.attachments as attachment (attachment.id)}
               <li>
                 <span class="file-info">
-                  <strong title={attachment.content_type ?? undefined}>{attachment.file_name ?? "未命名附件"}</strong>
+                  <strong title={attachment.content_type ?? undefined}>{attachment.file_name ?? reviewCopy.unnamedAttachment}</strong>
                   <span class="muted">
-                    {attachment.attachment_type ? CLAIM_ATTACHMENT_LABELS[attachment.attachment_type] : "其他材料"}
+                    {attachment.attachment_type ? labels.attachment[attachment.attachment_type] : reviewCopy.otherAttachment}
                     · {fmtFileSize(attachment.byte_size)}
                     {#if attachment.uploaded_at}
-                      · <time datetime={attachment.uploaded_at}>{formatClaimPortalTime(attachment.uploaded_at)}（北京时间）</time>
+                      · <time datetime={attachment.uploaded_at}>{formatClaimPortalTime(attachment.uploaded_at)}{reviewCopy.beijingTime}</time>
                     {/if}
                   </span>
                 </span>
                 <button type="button" class="ghost sm" disabled={downloadingId !== null}
-                  aria-label={`下载 ${attachment.file_name ?? "申报附件"}`}
+                  aria-label={`${reviewCopy.download}${attachment.file_name ?? reviewCopy.claimAttachment}`}
                   onclick={() => void downloadAttachment(attachment)}>
-                  <Download size={13} />{downloadingId === attachment.id ? "下载中…" : "下载"}
+                  <Download size={13} />{downloadingId === attachment.id ? reviewCopy.downloading : reviewCopy.download}
                 </button>
               </li>
             {:else}
-              <li class="muted">暂无申报附件。</li>
+              <li class="muted">{reviewCopy.noAttachments}</li>
             {/each}
           </ul>
           {#if downloadError}<p class="status error" role="alert">{downloadError}</p>{/if}
         {/if}
         <div class="detail-grid">
           <div>
-            <h4>重算分段 {selected.calculation ? `（${selected.calculation.rule_version}）` : ""}</h4>
+            <h4>{reviewCopy.rateSegments} {selected.calculation ? `（${selected.calculation.rule_version}）` : ""}</h4>
             {#if selected.calculation?.segments?.length}
               <table class="segments">
                 <thead>
-                  <tr>{#if selected.calculation.inputs.mode === "per_item"}<th>分项</th>{/if}<th>起</th><th>止（不含）</th><th class="num">天数</th><th class="num">基数</th><th class="num">年利率</th><th class="num">利息</th></tr>
+                  <tr>{#if selected.calculation.inputs.mode === "per_item"}<th>{reviewCopy.item}</th>{/if}<th>{reviewCopy.start}</th><th>{reviewCopy.endExclusive}</th><th class="num">{reviewCopy.days}</th><th class="num">{reviewCopy.basis}</th><th class="num">{reviewCopy.annualRate}</th><th class="num">{reviewCopy.interest}</th></tr>
                 </thead>
                 <tbody>
                   {#each selected.calculation.segments as seg}
                     <tr>
-                      {#if typeof seg.item_index === "number"}<td>第 {seg.item_index + 1} 笔</td>{/if}
+                      {#if typeof seg.item_index === "number"}<td>{reviewCopy.ordinal} {seg.item_index + 1} {reviewCopy.filings}</td>{/if}
                       <td>{segText(seg, "start")}</td>
                       <td>{segText(seg, "end")}</td>
                       <td class="num">{segText(seg, "days")}</td>
@@ -987,36 +994,36 @@
                 </tbody>
               </table>
               <p class="muted">
-                利息 {fmtAmount(selected.calculation.total_interest)} + 违约金 {fmtAmount(selected.calculation.penalty_amount)}
+                {reviewCopy.interest} {fmtAmount(selected.calculation.total_interest)} {reviewCopy.plusPenalty} {fmtAmount(selected.calculation.penalty_amount)}
                 = {fmtAmount(selected.calculation.total_amount)} · {fmtTime(selected.calculation.calculated_at)}
               </p>
             {:else}
-              <p class="muted">{selected.submission_id ? "尚无重算快照。" : "无申报，不可重算。"}</p>
+              <p class="muted">{selected.submission_id ? reviewCopy.noSnapshot : reviewCopy.noFilingForCalc}</p>
             {/if}
             {#if selected.claim_items.length && selected.submission_id}
               <section aria-labelledby="claim-item-interest-title">
-                <h4 id="claim-item-interest-title">逐笔分项止息重算</h4>
-                <p class="muted">留空沿用申报计息条件。每笔止息日均以法院裁定受理日为上限。</p>
+                <h4 id="claim-item-interest-title">{reviewCopy.itemCalculation}</h4>
+                <p class="muted">{reviewCopy.itemCalculationHint}</p>
                 <!-- svelte-ignore a11y_no_noninteractive_tabindex (键盘用户可横向滚动重算表) -->
                 <div class="claim-items" role="region" aria-labelledby="claim-item-interest-title" tabindex="0">
                   <table>
-                    <thead><tr><th>名称</th><th>性质</th><th>本金（元）</th><th>起息日</th><th>止息日</th><th>年利率（小数）</th><th>重算结果</th></tr></thead>
+                    <thead><tr><th>{reviewCopy.itemName}</th><th>{reviewCopy.nature}</th><th>{money.label(reviewCopy.principalInput)}</th><th>{reviewCopy.interestStart}</th><th>{reviewCopy.interestEnd}</th><th>{reviewCopy.decimalRate}</th><th>{reviewCopy.calculationResult}</th></tr></thead>
                     <tbody>
                       {#each selected.claim_items as item, index}
                         {@const override = itemOverrides[index]}
                         {@const result = itemRecalculation?.items.find((entry) => entry.item_index === index)}
-                        {@const label = item.title || `第 ${index + 1} 笔债权`}
+                        {@const label = item.title || `${reviewCopy.ordinal}${index + 1}${reviewCopy.claimSuffix}`}
                         <tr>
-                          <td>{label}</td><td>{item.nature ? CLAIM_NATURE_LABELS[item.nature] : "—"}</td><td class="num">{fmtAmount(item.principal)}</td>
+                          <td>{label}</td><td>{item.nature ? labels.nature[item.nature] : "—"}</td><td class="num">{fmtAmount(item.principal)}</td>
                           {#if override && (item.principal ?? 0) > 0}
-                            <td><input aria-label={`${label}起息日`} type="date" bind:value={override.start} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
-                            <td><input aria-label={`${label}止息日`} type="date" bind:value={override.end} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
-                            <td><input aria-label={`${label}年利率`} class="item-rate" type="number" min="0" step="any" bind:value={override.annualRate} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
+                            <td><input aria-label={`${label}${reviewCopy.interestStart}`} type="date" bind:value={override.start} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
+                            <td><input aria-label={`${label}${reviewCopy.interestEnd}`} type="date" bind:value={override.end} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
+                            <td><input aria-label={`${label}${reviewCopy.annualRate}`} class="item-rate" type="number" min="0" step="any" bind:value={override.annualRate} disabled={recalcBusy || busy} oninput={() => { itemRecalculation = null; }} /></td>
                             <td>{#if result}
-                              {result.days_total} 天 · {result.annual_rate === null ? "分段利率（见上表）" : segText(result, "annual_rate")} · {fmtAmount(result.total_interest)} 元
+                              {result.days_total} {reviewCopy.daysLabel} {result.annual_rate === null ? reviewCopy.segmentRates : segText(result, "annual_rate")} · {fmtAmount(result.total_interest)}
                             {:else}—{/if}</td>
                           {:else}
-                            <td colspan="4" class="muted">无正本金</td>
+                            <td colspan="4" class="muted">{reviewCopy.noPositivePrincipal}</td>
                           {/if}
                         </tr>
                       {/each}
@@ -1025,43 +1032,43 @@
                 </div>
                 <div class="item-recalc-actions">
                   <button type="button" class="secondary sm" disabled={recalcBusy || actionBusy || busy || !selected.claim_items.some((item) => (item.principal ?? 0) > 0)}
-                    onclick={() => void recalcItemsSelected()}>分项重算并保存快照</button>
+                    onclick={() => void recalcItemsSelected()}>{reviewCopy.saveItemCalculation}</button>
                   {#if itemRecalculation}
                     <button type="button" class="primary sm" disabled={!canFillItemInterest || recalcBusy || actionBusy || busy}
-                      onclick={fillItemInterest}>将分项利息填入逐笔审定</button>
+                      onclick={fillItemInterest}>{reviewCopy.useItemInterest}</button>
                   {/if}
                 </div>
               </section>
             {/if}
             {#if selected.roster_id}
             <div class="decision-box">
-              <h4>债权转让登记</h4>
+              <h4>{reviewCopy.claimTransfer}</h4>
               {#each selectedTransfers as transfer}
-                <p>{transfer.notice_date} · {transfer.original_creditor_name} → {transfer.transferee_name} · ¥{fmtAmount(transfer.transfer_amount)}</p>
+                <p>{transfer.notice_date} · {transfer.original_creditor_name} → {transfer.transferee_name} · {fmtAmount(transfer.transfer_amount)}</p>
               {/each}
               {#if selected.transfer_identity_pending}
-                <p>受让人身份待绑定。绑定后请重新签发申报链接，并请受让人登记收款账户。</p>
+                <p>{reviewCopy.assigneeMissing}</p>
                 {#if isAdmin}
                   <form class="form-row" onsubmit={submitTransfer}>
-                    <label>受让人识别码<input required maxlength="128" autocomplete="off" bind:value={bindingCode} /></label>
-                    <button type="submit" class="secondary sm" disabled={actionBusy}>绑定受让人</button>
+                    <label>{reviewCopy.assigneeId}<input required maxlength="128" autocomplete="off" bind:value={bindingCode} /></label>
+                    <button type="submit" class="secondary sm" disabled={actionBusy}>{reviewCopy.linkAssignee}</button>
                   </form>
                 {/if}
               {:else if isAdmin}
                 {#if transferForm}
                   <form class="decision-fields" onsubmit={submitTransfer}>
-                    <label>受让人名称<input required maxlength="512" bind:value={transferForm.name} /></label>
-                    <label>受让人主体<select bind:value={transferForm.subjectType}>
-                      <option value="enterprise">单位</option><option value="person">个人</option>
+                    <label>{reviewCopy.assigneeName}<input required maxlength="512" bind:value={transferForm.name} /></label>
+                    <label>{reviewCopy.assigneeType}<select bind:value={transferForm.subjectType}>
+                      <option value="enterprise">{reviewCopy.organization}</option><option value="person">{reviewCopy.individual}</option>
                     </select></label>
-                    <label>受让人识别码（选填）<input maxlength="128" autocomplete="off" bind:value={transferForm.identityCode} /></label>
-                    <label>转让金额（元）<input required type="number" min="0.01" step="0.01" bind:value={transferForm.amount} /></label>
-                    <label>通知日期<input required type="date" bind:value={transferForm.noticeDate} /></label>
-                    <label>备注（选填）<input maxlength="1000" bind:value={transferForm.note} /></label>
-                    <p class="muted">完整转让该户在册债权。登记后请重新签发申报链接，并由受让人核对收款账户。</p>
+                    <label>{reviewCopy.optionalAssigneeId}<input maxlength="128" autocomplete="off" bind:value={transferForm.identityCode} /></label>
+                    <label>{money.label(reviewCopy.transferAmount)}<input required type="number" min="0.01" step="0.01" bind:value={transferForm.amount} /></label>
+                    <label>{reviewCopy.noticeDate}<input required type="date" bind:value={transferForm.noticeDate} /></label>
+                    <label>{reviewCopy.optionalNote}<input maxlength="1000" bind:value={transferForm.note} /></label>
+                    <p class="muted">{reviewCopy.fullTransferHint}</p>
                     <div class="form-row">
-                      <button type="submit" class="primary sm" disabled={actionBusy}>确认登记转让</button>
-                      <button type="button" class="ghost sm" onclick={() => { transferForm = null; }} disabled={actionBusy}>取消</button>
+                      <button type="submit" class="primary sm" disabled={actionBusy}>{reviewCopy.confirmTransfer}</button>
+                      <button type="button" class="ghost sm" onclick={() => { transferForm = null; }} disabled={actionBusy}>{reviewCopy.cancel}</button>
                     </div>
                   </form>
                 {:else}
@@ -1070,7 +1077,7 @@
                       identityCode: "", noticeDate: "", note: "",
                       amount: selected?.latest_decision ? selected.latest_decision.confirmed_principal
                         + selected.latest_decision.confirmed_interest + selected.latest_decision.confirmed_penalty : undefined };
-                  }}>登记债权转让</button>
+                  }}>{reviewCopy.openTransfer}</button>
                 {/if}
               {/if}
             </div>
@@ -1078,189 +1085,185 @@
 
           {#if selected.submission_id}
               <button type="button" class="ghost sm" disabled={recalcBusy || actionBusy} onclick={() => void recalcSelected()}>
-                <RefreshCw size={13} />{recalcBusy ? "重算中…" : "重新计算"}
+                <RefreshCw size={13} />{recalcBusy ? reviewCopy.recalculating : reviewCopy.recalculate}
               </button>
             {/if}
           </div>
 
           <div>
-            <h4>管理人结论</h4>
+            <h4>{reviewCopy.adminDecision}</h4>
             <div class="form-row">
               <label>
-                状态
+                {reviewCopy.status}
                 <select bind:value={findingState}>
-                  {#each Object.entries(FINDING_STATE_LABELS) as [value, label]}
+                  {#each Object.entries(reviewCopy.findingStates) as [value, label]}
                     <option {value}>{label}</option>
                   {/each}
                 </select>
               </label>
               <button type="button" class="primary sm" disabled={actionBusy} onclick={() => void saveConclusion()}>
-                保存结论
+                {reviewCopy.saveConclusion}
               </button>
             </div>
             <textarea
               rows="3"
               maxlength="4096"
-              placeholder="对该债权人差异的结论（内部字段，债权人不可见）"
+              placeholder="{reviewCopy.conclusionPlaceholder}"
               bind:value={findingNote}
             ></textarea>
             {#if findingFor(selected)?.updated_at}
               <p class="muted">
-                最近更新：{findingFor(selected)!.updated_by ?? "?"} · {fmtTime(findingFor(selected)!.updated_at)}
+                {reviewCopy.lastUpdated}{findingFor(selected)!.updated_by ?? "?"} · {fmtTime(findingFor(selected)!.updated_at)}
               </p>
             {/if}
 
-            <h4>对外申报进度</h4>
-            <p>{selected.portal_stage ? CLAIM_PROGRESS_LABELS[selected.portal_stage] : "未提交"}</p>
+            <h4>{reviewCopy.publicProgress}</h4>
+            <p>{selected.portal_stage ? labels.progress[selected.portal_stage] : reviewCopy.notSubmitted}</p>
             {#if selected.is_late_supplement}
-              <h4>逾期补充申报审查费（第 56 条）</h4>
+              <h4>{reviewCopy.lateReviewFee}</h4>
               {#if isAdmin}
                 <div class="form-row">
-                  <label>缴费状态<select bind:value={feeStatus}>
-                    {#each Object.entries(SUPPLEMENT_FEE_STATUS_LABELS) as [value, label] (value)}
+                  <label>{reviewCopy.feeStatus}<select bind:value={feeStatus}>
+                    {#each Object.entries(labels.fee) as [value, label] (value)}
                       <option {value}>{label}</option>
                     {/each}
                   </select></label>
-                  <label>对外说明（选填）<input maxlength="1000" bind:value={feeNote} /></label>
-                  <button class="secondary sm" type="button" disabled={actionBusy} onclick={() => void updateFee()}>登记审查费</button>
+                  <label>{reviewCopy.publicNote}<input maxlength="1000" bind:value={feeNote} /></label>
+                  <button class="secondary sm" type="button" disabled={actionBusy} onclick={() => void updateFee()}>{reviewCopy.recordFee}</button>
                 </div>
               {:else}
-                <p>{selected.supplement_fee_status ? SUPPLEMENT_FEE_STATUS_LABELS[selected.supplement_fee_status] : "待登记"}</p>
+                <p>{selected.supplement_fee_status ? labels.fee[selected.supplement_fee_status] : reviewCopy.pendingRecord}</p>
               {/if}
             {/if}
             {#if selected.latest_decision}
               {@const decision = selected.latest_decision}
               <div class="decision-box">
                 <div class="meta">
-                  最新已发布审查结论 v{decision.version}
+                  {reviewCopy.latestPublished}{decision.version}
                   {#if decision.published_at}· {fmtTime(decision.published_at)} UTC{/if}
                 </div>
                 <p>
-                  确认本金 ¥{fmtAmount(decision.confirmed_principal)} ·
-                  利息 ¥{fmtAmount(decision.confirmed_interest)} ·
-                  违约金 ¥{fmtAmount(decision.confirmed_penalty)} ·
-                  合计确认 ¥{fmtAmount(decision.confirmed_principal + decision.confirmed_interest + decision.confirmed_penalty)} ·
-                  未确认 ¥{fmtAmount(decision.unconfirmed_amount)}
+                  {reviewCopy.publishedPrincipal} {fmtAmount(decision.confirmed_principal)} {reviewCopy.publishedInterest} {fmtAmount(decision.confirmed_interest)} {reviewCopy.publishedPenalty} {fmtAmount(decision.confirmed_penalty)} {reviewCopy.publishedTotal} {fmtAmount(decision.confirmed_principal + decision.confirmed_interest + decision.confirmed_penalty)} {reviewCopy.publishedUnconfirmed} {fmtAmount(decision.unconfirmed_amount)}
                 </p>
-                {#if decision.approved_by}<p class="muted">已复核签发 · {fmtTime(decision.approved_at)} UTC</p>{/if}
+                {#if decision.approved_by}<p class="muted">{reviewCopy.reviewed} {fmtTime(decision.approved_at)} UTC</p>{/if}
                 {#if decision.reason}
-                  <p class="muted">理由：{decision.reason}</p>
+                  <p class="muted">{reviewCopy.reason}{decision.reason}</p>
                 {/if}
                 {#if decision.temporary_voting_weight !== undefined}
-                  <p>临时无担保表决权总额 ¥{fmtAmount(decision.temporary_voting_weight)}{decision.temporary_voting_note ? ` · ${decision.temporary_voting_note}` : ""}</p>
+                  <p>{reviewCopy.provisionalVotingAmount} {fmtAmount(decision.temporary_voting_weight)}{decision.temporary_voting_note ? ` · ${decision.temporary_voting_note}` : ""}</p>
                 {/if}
               </div>
             {/if}
             {#if nextStage && isAdmin}
               <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => void updateProgress()}>
-                {nextStage === "accepted" ? "受理申报" : "进入审查"}
+                {nextStage === "accepted" ? reviewCopy.accept : reviewCopy.moveToReview}
               </button>
             {/if}
 
             {#if canDraft}
-              <h4>{requirePartnerApproval ? "管理人拟稿与复核签发" : "对外审查结论"}</h4>
+              <h4>{requirePartnerApproval ? reviewCopy.draftAndReview : reviewCopy.publicDecision}</h4>
               {#if requirePartnerApproval && selectedDraft}
-                <p>{selectedDraft.status === "returned" ? "拟稿已退回" : `拟稿 v${selectedDraft.version} 待复核`}</p>
-                {#if selectedDraft.review_comment}<p>复核意见 · {selectedDraft.review_comment}</p>{/if}
+                <p>{selectedDraft.status === "returned" ? reviewCopy.draftReturned : `${reviewCopy.decisionDraftPrefix}${selectedDraft.version}${reviewCopy.pendingReview}`}</p>
+                {#if selectedDraft.review_comment}<p>{reviewCopy.reviewNote} {selectedDraft.review_comment}</p>{/if}
               {/if}
               <fieldset class="decision-form" disabled={actionBusy || draftingLocked}>
               {#if decisionsByItem.length}
-                <label class="choice"><input type="checkbox" bind:checked={useItemDecisions} />逐笔审定</label>
+                <label class="choice"><input type="checkbox" bind:checked={useItemDecisions} />{reviewCopy.itemReview}</label>
               {/if}
               {#if useItemDecisions}
                 {#each decisionsByItem as item (item.item_index)}
                   <fieldset class="item-decision">
                     <legend>{item.title}</legend>
                     <div class="decision-fields">
-                      <label>审定性质<select bind:value={item.nature}>
-                        {#each Object.entries(CLAIM_NATURE_LABELS) as [value, label] (value)}<option {value}>{label}</option>{/each}
+                      <label>{reviewCopy.decisionNature}<select bind:value={item.nature}>
+                        {#each Object.entries(labels.nature) as [value, label] (value)}<option {value}>{label}</option>{/each}
                       </select></label>
                       {#each itemAmountFields as [field, label] (field)}
                         <label>{label}<input type="number" min="0" step="0.01" bind:value={item[field]} /></label>
                       {/each}
-                      <label>担保物标签<input maxlength="256" bind:value={item.collateral_tag} /></label>
-                      <label>重整表决组<input maxlength="120" bind:value={item.voting_group} /></label>
+                      <label>{reviewCopy.collateral}<input maxlength="256" bind:value={item.collateral_tag} /></label>
+                      <label>{reviewCopy.votingClass}<input maxlength="120" bind:value={item.voting_group} /></label>
                     </div>
                     {#if item.nature === "secured" || item.nature === "construction_priority"}
-                      <label class="choice"><input type="checkbox" bind:checked={item.waived_priority} />已放弃优先受偿权</label>
+                      <label class="choice"><input type="checkbox" bind:checked={item.waived_priority} />{reviewCopy.waivedPriority}</label>
                     {/if}
                   </fieldset>
                 {/each}
               {:else}
                 <div class="decision-fields">
-                  <label>确认本金 <input type="number" min="0" step="0.01" bind:value={confirmedPrincipal} /></label>
-                  <label>确认利息 <input type="number" min="0" step="0.01" bind:value={confirmedInterest} /></label>
-                  <label>确认违约金 <input type="number" min="0" step="0.01" bind:value={confirmedPenalty} /></label>
-                  <label>未确认金额 <input type="number" min="0" step="0.01" bind:value={unconfirmedAmount} /></label>
+                  <label>{reviewCopy.confirmedPrincipal} <input type="number" min="0" step="0.01" bind:value={confirmedPrincipal} /></label>
+                  <label>{reviewCopy.confirmedInterest} <input type="number" min="0" step="0.01" bind:value={confirmedInterest} /></label>
+                  <label>{reviewCopy.confirmedPenalty} <input type="number" min="0" step="0.01" bind:value={confirmedPenalty} /></label>
+                  <label>{reviewCopy.unconfirmedAmount} <input type="number" min="0" step="0.01" bind:value={unconfirmedAmount} /></label>
                 </div>
               {/if}
-              <label>临时无担保表决权总额（第 59 条）<input type="number" min="0" step="0.01" bind:value={temporaryVotingWeight} /></label>
-              <p class="muted">填写大于零的金额时，以该户核定的无担保临时表决权总额计票。重整普通债权组同步采用该金额，有财产担保部分按相应分组计票。</p>
-              <label>临时表决权依据（选填）<input maxlength="4000" bind:value={temporaryVotingNote} /></label>
-              <label>对外理由 <textarea rows="3" maxlength="4000" bind:value={decisionReason}></textarea></label>
+              <label>{reviewCopy.votingAmountArticle}<input type="number" min="0" step="0.01" bind:value={temporaryVotingWeight} /></label>
+              <p class="muted">{reviewCopy.votingAmountHint}</p>
+              <label>{reviewCopy.votingBasis}<input maxlength="4000" bind:value={temporaryVotingNote} /></label>
+              <label>{reviewCopy.publicReason} <textarea rows="3" maxlength="4000" bind:value={decisionReason}></textarea></label>
               {#if !draftingLocked}
                 <button type="button" class="primary sm" disabled={!decisionReason.trim() || (canPublish && reviewId !== "" && reviewStatus === "adjusted")} onclick={() => void publishDecision()}>
-                  {requirePartnerApproval ? "提交拟稿复核" : "发布审查确认结论"}
+                  {requirePartnerApproval ? reviewCopy.submitDraft : reviewCopy.publishDecision}
                 </button>
               {/if}
               </fieldset>
               {#if requirePartnerApproval && isAdmin && selectedDraft?.status === "pending_approval"}
-                <label>复核意见（退回必填）<textarea rows="2" maxlength="4000" bind:value={reviewComment}></textarea></label>
+                <label>{reviewCopy.reviewNotes}<textarea rows="2" maxlength="4000" bind:value={reviewComment}></textarea></label>
                 <div class="form-row">
-                  <button class="primary sm" type="button" disabled={actionBusy || !draftingLocked} onclick={() => void reviewDraft("approved")}>复核签发</button>
-                  <button class="secondary sm" type="button" disabled={actionBusy || !reviewComment.trim()} onclick={() => void reviewDraft("returned")}>退回拟稿</button>
+                  <button class="primary sm" type="button" disabled={actionBusy || !draftingLocked} onclick={() => void reviewDraft("approved")}>{reviewCopy.approveDraft}</button>
+                  <button class="secondary sm" type="button" disabled={actionBusy || !reviewComment.trim()} onclick={() => void reviewDraft("returned")}>{reviewCopy.returnDraft}</button>
                 </div>
-                {#if !draftingLocked}<p class="muted">请由另一名管理人负责人复核签发。</p>{/if}
+                {#if !draftingLocked}<p class="muted">{reviewCopy.reviewerHint}</p>{/if}
               {/if}
             {/if}
 
-            <h4>异议复核与确权诉讼（第 58 条）</h4>
+            <h4>{reviewCopy.objectionReview}</h4>
             {#each disputed as objection (idStr(objection.id))}
               {@const canReview = objection.status === "pending" || objection.status === "litigation_pending"}
               {@const canRegisterLawsuit = selected.latest_decision !== null && selected.portal_stage !== "final"
                 && objection.status !== "withdrawn"}
               <article class="decision-box">
-                <strong>{objection.objector_name} · {objection.kind === "self" ? "本人异议" : "他户异议"} · {CLAIM_OBJECTION_STATUS_LABELS[objection.status]}</strong>
+                <strong>{objection.objector_name} · {objection.kind === "self" ? reviewCopy.ownObjection : reviewCopy.otherObjection} · {labels.objection[objection.status]}</strong>
                 <p>{objection.grounds}</p>
-                {#if objection.requested_amount != null}<p>请求确认 ¥{fmtAmount(objection.requested_amount)}</p>{/if}
-                {#if objection.manager_reply}<p>对外答复 · {objection.manager_reply}</p>{/if}
-                {#if objection.lawsuit_case_no}<p>确权诉讼案号 · {objection.lawsuit_case_no}</p>{/if}
+                {#if objection.requested_amount != null}<p>{reviewCopy.requestedAmount} {fmtAmount(objection.requested_amount)}</p>{/if}
+                {#if objection.manager_reply}<p>{reviewCopy.publicReply} {objection.manager_reply}</p>{/if}
+                {#if objection.lawsuit_case_no}<p>{reviewCopy.caseReference} {objection.lawsuit_case_no}</p>{/if}
                 {#if isAdmin && selected.portal_stage !== "final" && (canReview || canRegisterLawsuit)}
                   {#if reviewId === idStr(objection.id)}
-                    <label>处理方式<select bind:value={reviewStatus}>
+                    <label>{reviewCopy.resolutionMethod}<select bind:value={reviewStatus}>
                       {#if canReview}
-                        <option value="upheld">维持原结论</option>
+                        <option value="upheld">{reviewCopy.upholdDecision}</option>
                         {#if selected.latest_decision}
-                          <option value="adjusted">{requirePartnerApproval ? "按已签发结论登记调整" : "采纳并发布调整结论"}</option>
+                          <option value="adjusted">{requirePartnerApproval ? reviewCopy.recordAdjustment : reviewCopy.publishAdjustment}</option>
                         {/if}
-                        <option value="withdrawn">登记异议撤回</option>
+                        <option value="withdrawn">{reviewCopy.withdrawObjection}</option>
                       {/if}
                       {#if canRegisterLawsuit}
-                        <option value="litigation_pending">{objection.status === "litigation_pending" ? "更新确权诉讼案号" : "登记提起债权确认之诉"}</option>
+                        <option value="litigation_pending">{objection.status === "litigation_pending" ? reviewCopy.updateLawsuit : reviewCopy.recordLawsuit}</option>
                       {/if}
                     </select></label>
-                    <label>管理人对外答复<textarea rows="2" maxlength="4000" bind:value={managerReply} placeholder="请勿填写个人识别信息"></textarea></label>
+                    <label>{reviewCopy.administratorReply}<textarea rows="2" maxlength="4000" bind:value={managerReply} placeholder="{reviewCopy.noPersonalInfo}"></textarea></label>
                     {#if reviewStatus === "litigation_pending" || lawsuitCaseNo}
-                      <label>确权诉讼案号<input maxlength="256" bind:value={lawsuitCaseNo} /></label>
+                      <label>{reviewCopy.lawsuitReference}<input maxlength="256" bind:value={lawsuitCaseNo} /></label>
                     {/if}
                     {#if reviewStatus === "adjusted"}
-                      <p class="muted">{requirePartnerApproval ? "请先完成调整结论的拟稿和复核签发，再登记异议处理结果。"
-                        : "填写上方调整后结论，保存时一并发布。"}</p>
+                      <p class="muted">{requirePartnerApproval ? reviewCopy.adjustmentReviewRequired
+                        : reviewCopy.adjustmentHint}</p>
                     {/if}
                     <div class="form-row">
-                      <button type="button" class="primary sm" disabled={actionBusy} onclick={() => void reviewObjection(objection)}>保存异议处理</button>
-                      <button type="button" class="ghost sm" disabled={actionBusy} onclick={() => { reviewId = ""; }}>取消</button>
+                      <button type="button" class="primary sm" disabled={actionBusy} onclick={() => void reviewObjection(objection)}>{reviewCopy.saveObjection}</button>
+                      <button type="button" class="ghost sm" disabled={actionBusy} onclick={() => { reviewId = ""; }}>{reviewCopy.cancel}</button>
                     </div>
                   {:else}
-                    <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => startReview(objection)}>处理异议</button>
+                    <button type="button" class="secondary sm" disabled={actionBusy} onclick={() => startReview(objection)}>{reviewCopy.handleObjection}</button>
                   {/if}
                 {/if}
               </article>
             {:else}
-              <p class="muted">暂无异议。</p>
+              <p class="muted">{reviewCopy.noObjections}</p>
             {/each}
 
-            <h4>补充往返</h4>
+            <h4>{reviewCopy.correspondence}</h4>
             {#if selected.submission_id}
               {@const thread = supplementsFor(selected)}
               {#if thread.length > 0}
@@ -1268,28 +1271,28 @@
                   {#each thread as msg (idStr(msg.id))}
                     <li class={msg.direction === "manager_request" ? "from-manager" : "from-creditor"}>
                       <div class="meta">
-                        {msg.direction === "manager_request" ? "管理人要求" : "债权人回复"}
+                        {msg.direction === "manager_request" ? reviewCopy.managerRequest : reviewCopy.creditorReply}
                         · {msg.actor ?? "?"} · {fmtTime(msg.created_at)}
                       </div>
                       <div class="body">{msg.body}</div>
                       {#if msg.due_at}
-                        <div class="meta">补正截止：{fmtTime(msg.due_at)} UTC</div>
+                        <div class="meta">{reviewCopy.supplementDeadline}{fmtTime(msg.due_at)} UTC</div>
                       {/if}
                     </li>
                   {/each}
                 </ul>
               {:else}
-                <p class="muted">暂无往返记录。</p>
+                <p class="muted">{reviewCopy.noCorrespondence}</p>
               {/if}
               {#if canRequestSupplement && isAdmin}
                 {#if supplementTemplates.length > 0}
-                  <label>补正模板
+                  <label>{reviewCopy.supplementTemplate}
                     <select value={supplementTemplateKey} onchange={(event) => {
                       supplementTemplateKey = event.currentTarget.value;
                       const entry = supplementTemplates.find((item) => item.key === supplementTemplateKey);
                       if (entry) supplementBody = entry.body;
                     }}>
-                      <option value="">不使用模板</option>
+                      <option value="">{reviewCopy.noTemplate}</option>
                       {#each supplementTemplates as template (template.key)}
                         <option value={template.key}>{template.label}</option>
                       {/each}
@@ -1299,21 +1302,21 @@
                 <textarea
                   rows="2"
                   maxlength="4000"
-                  placeholder="向债权人发出的补充要求（债权人可在其门户看到并回复）"
+                  placeholder="{reviewCopy.requestPlaceholder}"
                   bind:value={supplementBody}
                 ></textarea>
-                <label>补正截止（本地时间）<input type="datetime-local" bind:value={supplementDueAt} /></label>
+                <label>{reviewCopy.supplementDeadlineLocal}<input type="datetime-local" bind:value={supplementDueAt} /></label>
                 {#if selectedTemplate}
                   <button type="button" class="ghost sm" disabled={actionBusy || !supplementBody.trim() || supplementBody.trim() === selectedTemplate.body} onclick={() => void saveTemplate()}>
-                    保存为模板默认正文
+                    {reviewCopy.saveTemplateBody}
                   </button>
                 {/if}
                 <button type="button" class="primary sm" disabled={actionBusy || supplementBody.trim().length === 0} onclick={() => void sendRequest()}>
-                  <Send size={13} />发出补充要求
+                  <Send size={13} />{reviewCopy.sendRequest}
                 </button>
               {/if}
             {:else}
-              <p class="muted">无申报行，无法发起补充往返。</p>
+              <p class="muted">{reviewCopy.noFilingForRequest}</p>
             {/if}
           </div>
         </div>
@@ -1323,10 +1326,10 @@
       <div class="overlay nested" role="presentation" onclick={(event) => { if (event.target === event.currentTarget) distOpen = false; }}>
         <div class="dialog wide" role="dialog" aria-modal="true" tabindex="-1"
           use:modalDialog={{ onescape: () => { distOpen = false; } }}
-          aria-label="破产财产分配测算与执行">
+          aria-label="{reviewCopy.distributionTitle}">
           <header class="header">
-            <div class="title-wrap"><Calculator size={18} /><h2>分配测算与执行</h2></div>
-            <button type="button" class="icon-btn" aria-label="关闭分配测算" onclick={() => { distOpen = false; }}><X size={16} /></button>
+            <div class="title-wrap"><Calculator size={18} /><h2>{reviewCopy.distribution}</h2></div>
+            <button type="button" class="icon-btn" aria-label="{reviewCopy.closeDistribution}" onclick={() => { distOpen = false; }}><X size={16} /></button>
           </header>
           <DistributionExecutionPanel canEdit={isAdmin} {slug} {onupdated} />
         </div>
@@ -1335,7 +1338,7 @@
 {/snippet}
 
 {#if layout === "page"}
-  <section class="dialog page-layout" aria-labelledby="claims-reconcile-title">
+  <section class="dialog page-layout" aria-labelledby="claims-reconcile-title" lang={localeTag(language)}>
     {@render content()}
   </section>
 {:else}
@@ -1346,7 +1349,7 @@
     aria-modal="true"
     tabindex="-1"
     use:modalDialog={{ onescape: () => !busy && onclose?.() }}
-    aria-labelledby="claims-reconcile-title"
+    aria-labelledby="claims-reconcile-title" lang={localeTag(language)}
   >
     {@render content()}
   </div>

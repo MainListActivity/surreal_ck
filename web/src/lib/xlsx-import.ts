@@ -1,6 +1,7 @@
 import * as XLSX from "xlsx";
 import { parseCsvImport, type CsvImportField } from "./csv-import";
 import { officeZh, type OfficeMessages } from "./i18n/office.zh";
+import { assertSpreadsheetImportSize } from "./spreadsheet-import-limits";
 
 export type XlsxSheetStatus = "ready" | "empty" | "invalid";
 
@@ -24,6 +25,7 @@ export function parseXlsxImport(
   fileName: string,
   naming: OfficeMessages["importNaming"] = officeZh.importNaming,
 ): ParsedXlsxImport {
+  assertSpreadsheetImportSize(data.byteLength);
   const workbook = XLSX.read(data, { type: "array", cellDates: true });
   const visibility = new Map(
     (workbook.Workbook?.Sheets ?? []).map((sheet) => [sheet.name, sheet.Hidden ?? 0]),

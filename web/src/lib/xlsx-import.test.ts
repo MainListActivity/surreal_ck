@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import * as XLSX from "xlsx";
+import { convertCsvImportRows } from "./csv-import";
+import { SPREADSHEET_IMPORT_MAX_BYTES } from "./spreadsheet-import-limits";
 import { parseXlsxImport } from "./xlsx-import";
 
 function workbookBytes(): ArrayBuffer {
@@ -46,6 +48,36 @@ describe("OIP-13 XLSX 多 Sheet 解析", () => {
     expect(parsed.sheets[0]!.previewRows[0]).toEqual(["负责人 1", "2026-07-01", "1"]);
     expect(parsed.sheets[1]!.issue).toBe("Sheet 为空");
     expect(parsed.sheets[2]!.issue).toBe("存在重复表头：名称");
+  });
+});
+
+describe("XLSX 行保留与输入上限", () => {
+  test("中间空行保留原始行位置，转换时标为空白记录而不压缩后续行号", () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([
+      ["债权人名称", "申报日期"],
+      ["债权人 1", "2026-07-01"],
+      ["", ""],
+      ["债权人 2", "2026-07-02"],
+    ]), "债权申报表");
+    const bytes = XLSX.write(workbook, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+
+    const parsed = parseXlsxImport(bytes, "含空行.xlsx");
+    const sheet = parsed.sheets[0]!;
+
+    expect(sheet.rows).toEqual([
+      ["债权人 1", "2026-07-01"],
+      ["", ""],
+      ["债权人 2", "2026-07-02"],
+    ]);
+    const converted = convertCsvImportRows(sheet.rows, sheet.fields);
+    expect(converted.skipped).toEqual([{ rowNumber: 3, reason: "空白记录" }]);
+    expect(converted.records).toHaveLength(2);
+  });
+
+  test("超过 10 MiB 的 Excel 输入在解析前拒绝", () => {
+    expect(() => parseXlsxImport(new ArrayBuffer(SPREADSHEET_IMPORT_MAX_BYTES + 1), "过大.xlsx"))
+      .toThrow("超过 10.0 MiB 导入上限");
   });
 });
 
