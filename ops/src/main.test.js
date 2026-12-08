@@ -43,6 +43,20 @@ describe("运营启用摘要页面", () => {
     expect(source).toContain('id="workspace-search-more"');
     expect(source).toContain('void search(workspaceSearchState.query, { append: true })');
   });
+
+  test("配额运营动作保留 preflight、确认提交、状态轮询与 capability 过滤", () => {
+    expect(source).toContain('availableQuotaOpsActions(view.operator?.capabilities || [])');
+    expect(source).toContain('api("/ops/quota/context")');
+    expect(source).toContain('api("/ops/quota/preflight"');
+    expect(source).toContain('api("/ops/quota/intents"');
+    expect(source).toContain('api(`/ops/quota/intents/${encodeURIComponent(id)}`)');
+    expect(source).toContain('Fresh preflight 与影响预览');
+    expect(source).toContain('我确认已核对 current/target、fresh usage、预计 overage 和 effective_at');
+    expect(source).toContain('HTTP 202 只表示 intent 已持久化');
+    expect(source).toContain('quotaActionRequiresPlan(kind)');
+    expect(source).toContain('quotaActionRequiresOverride(kind)');
+    expect(source).toContain('newQuotaRequestId()');
+  });
 });
 
 describe("LCA13 运营解释与交付修复界面", () => {
