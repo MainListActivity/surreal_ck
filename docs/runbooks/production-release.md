@@ -125,7 +125,7 @@ origin 是 `data.maplayer.top`（`129.146.179.37`）上的 systemd 服务 `surre
 发布分三段。**停服只发生在第 2 段的工作进程内，且只在上传、解包、依赖安装与全部门禁通过之后。**
 
 1. **上传（CI，不停服）**：确认 commit 通过 Quality gate；`git archive` 打包并附加 `server/runtime-release.json`；scp 上传 env 增改件、发布包与 `origin-release.sh` 副本到 `/tmp`（文件名含 `<sha7>-ci<run_id>`）。上传失败在停服之前结束，旧版本继续运行。
-2. **登记并分离执行（主机）**：`scripts/deploy/origin-release-ci.sh` 通过 SSH 调用 `--launch`。launch 只校验参数与上传件，登记状态并取锁，然后以 `nohup` 启动分离的工作进程并立即返回；SSH 断开不影响工作进程。工作进程依次执行：解包到 `releases/<sha7>-ci<run_id>`；回滚前提预检（登记的 `previous` 必须存在，并通过试用与分配来源门禁；纯静态，零服务与 env 变更，不通过即以 `refused` 结束）；安装 server 运行依赖（见下文）；撤销预检（`previous` 不含撤销过滤时，于新发布目录中读取撤销计数，计数非零或不可证明即以 `refused` 结束；零服务与 env 变更）；试用与分配来源门禁（纯静态、无副作用）；备份 `server.env` 到 `~/surreal_ck/backups/env/`；把 GitHub `production` Environment 中的 `ORIGIN_ENV_<NAME>` secret 逐行写成 `<NAME>=<值>`（只增改这些键，值必须单行，日志只打印键名；`UNSET` 哨兵表示删除该键）；撤销兼容门禁（见下）；若存在 `scripts/deploy/origin-pre-start.sh` 则停服执行该钩子（`ORIGIN_ENV_FILE` 指向 `server.env`，钩子必须幂等）；原子切换 `current`；重启服务；健康探测。
+2. **登记并分离执行（主机）**：`scripts/deploy/origin-release-ci.sh` 通过 SSH 调用 `--launch`。launch 只校验参数与上传件，登记状态并取锁，然后以 `nohup` 启动分离的工作进程并立即返回；SSH 断开不影响工作进程。工作进程依次执行：解包到 `releases/<sha7>-ci<run_id>`；回滚前提预检（登记的 `previous` 必须存在，并通过试用与分配来源门禁；纯静态，零服务与 env 变更，不通过即以 `refused` 结束）；安装 server 运行依赖（见下文）；撤销预检（`previous` 不含撤销过滤时，于新发布目录中读取撤销计数，计数非零或不可证明即以 `refused` 结束；零服务与 env 变更）；试用与分配来源门禁（纯静态、无副作用）；备份 `server.env` 到 `~/surreal_ck/backups/env/`；把 GitHub `production` Environment 中的 `ORIGIN_ENV_<NAME>` secret 逐行写成 `<NAME>=<值>`（只增改这些键，值必须单行，日志只打印键名；`UNSET` 哨兵表示删除该键）；功能配置门禁（以合并后的有效 `server.env` 运行 `server/src/config/validate-runtime-env.ts`，只输出功能标识与缺失键名，不输出值；失败即恢复 env 并拒绝，尚未停服或切换）；撤销兼容门禁（见下）；若存在 `scripts/deploy/origin-pre-start.sh` 则停服执行该钩子（`ORIGIN_ENV_FILE` 指向 `server.env`，钩子必须幂等）；原子切换 `current`；重启服务；健康探测。
 3. **收敛（CI 读取主机状态文件）**：CI 每 15 秒用 `--status` 读取状态，最多等 20 分钟。只有 `healthy` 才算成功。`interrupted`（工作进程已消失且未到终态）时 CI 在主机接受 `--recover` 之前每轮请求一次（忙或结果未知时下一轮重试），接受后只等待主机状态，不重复请求。任何终态失败都会让 job 失败。SSH 失败、超时或状态不可读**既不是成功，也不是回滚**：job 以「结果未知」失败，由运维读取主机状态后判定。
 
 **主机依赖安装**使用 `bunx pnpm@10.32.1 install --filter=@surreal-ck/server... --fail-if-no-match --frozen-lockfile --prod --ignore-scripts --prefer-offline`。范围包括 server 和它依赖的工作区包，跳过依赖的生命周期脚本。pnpm 优先从发布用户的持久 store 复用包，缺包时从 registry 拉取。`ORIGIN_PNPM_STORE_DIR` 可指定主机缓存目录，相对路径以 `ORIGIN_ROOT` 为基准。
@@ -136,7 +136,7 @@ origin 是 `data.maplayer.top`（`129.146.179.37`）上的 systemd 服务 `surre
 
 发布钩子 `origin-pre-start.sh` 要求冻结写入，桥接不能与它并存：若发布包含只读预检 `scripts/deploy/origin-pre-start-check.sh` 且其输出 `pre-start: not-needed`（一次性内容迁移已完成），跳过停服与钩子、走桥接；预检缺失、失败或输出其它结果时，沿用停服执行钩子的旧路径（该次发布仍有停机）。撤销兼容门禁冻结写入（服务已停）时同样不桥接。
 
-健康探测轮询 `http://127.0.0.1:8080/health` 自开始探测起最多等待 240 秒，每次 curl 超时最多 5 秒、间隔最多 3 秒。使用 Linux 单调计时，最后一秒改用短间隔重试；立即拒绝连接不会提前耗尽窗口，回滚也使用同一探测窗口。钩子失败或健康探测失败时，先过门禁，再恢复 `server.env` 备份与上一个 `current` 并重启，结果为 `rolled-back`，job 失败，Cloudflare 不会发布。CI 发布目录与 env 备份各保留最近 8 个，手工发布目录不动。
+健康探测轮询 `http://127.0.0.1:8080/health` 自开始探测起最多等待 240 秒，每次 curl 超时最多 5 秒、间隔最多 3 秒。使用 Linux 单调计时，最后一秒改用短间隔重试；立即拒绝连接不会提前耗尽窗口，回滚也使用同一探测窗口。通过条件是 `surrealdb=up`，且 `status=ok` 或 `status=degraded` 由 `config.ok=false` 明确解释；未知原因的 `degraded` 仍视为不健康。钩子失败或健康探测失败时，先过门禁，再恢复 `server.env` 备份与上一个 `current` 并重启，结果为 `rolled-back`，job 失败，Cloudflare 不会发布。CI 发布目录与 env 备份各保留最近 8 个，手工发布目录不动。
 
 origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。交付服务未安装时跳过；忙碌推迟、更新失败或自动回退分别记录结果，origin 发布维持已验收状态。助手和 sudoers 的安装见[交付服务手册](self-host-delivery-service.md#首次启用随-origin-更新)。
 
@@ -166,7 +166,7 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 ### 生产外部拨测
 
-`Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（`status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。
+`Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（`status` 为 `ok`，或 `status=degraded` 且 `config.ok=false` 明确解释；始终要求 `surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。取舍：功能配置缺失是需要运营修复的产品降级，不等于公开基础设施失联；外拨只按数据面与 worker 组件告警，配置功能清单留在 `/health.config.featuresMisconfigured` 供运营观察。未知原因的 `degraded` 仍然失败。
 
 连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
 
@@ -236,14 +236,15 @@ sudo systemctl disable --now sck-production-probe.timer
 
 ### 切换与回滚的可执行门禁
 
-每次激活（正常发布、自动回滚、手动 Deploy origin 旧 sha）前，`origin-release.sh` 按序执行两道门禁。脚本副本来自 main 侧的 deploy tooling checkout（不是发布包），因此门禁代码始终是最新版，对旧目标一视同仁：
+每次激活（正常发布、自动回滚、手动 Deploy origin 旧 sha）前，`origin-release.sh` 按序执行三道门禁。脚本副本来自 main 侧的 deploy tooling checkout（不是发布包），因此门禁代码始终是最新版，对旧目标一视同仁：
 
 1. **试用来源门禁（LCA10，纯静态、无副作用）**：目标是正向契约判定，不是「没命中危险拼写」——必须同时满足：①`server/src/routes/workspaces.ts` 命中 `workspace-commercial-source-required` 关闭契约（LCA10 起公共创建入口一律 409 并指向显式入口）；②该文件不再发起任何 `createWorkspace` 供应调用（直接/间接来源赋值同拒）；③无 `planKey`/`sourceKind`/`resourceSource` 的 trial 键值字面量（含空白与引号变体）；④`server/src/routes/pro-trial.ts` 在场且为配置驱动实现（引用 `pro_trial_configuration`）、并被 `server/src/app.ts` 挂载（`createProTrialRoutes`）。目标树缺失/不可读/检查命令出错一律 fail-closed 拒绝。门禁在 env 增改与停服之前执行，拒绝时 `current`/`server.env`/服务零接触。
-2. **撤销兼容门禁（LCA13）**：目标不含撤销过滤时，先停服冻结写入、静置排空 in-flight，再以受控检查器读 `_system` 撤销计数；有撤销或无法证明为空即拒绝。stop 失败时仅当 is-active 证明进程已死才采信冻结（进程已死与命令失败区分）。检查器的任何失败都按拒绝处理：非零退出、非整数计数、前导零、重复或缺失的计数行（F2，见 `server/src/deploy/origin-release-faults.test.ts`）。
+2. **功能配置门禁**：env 增改写入后、停服/切换之前，用合并后的有效 `server.env` 运行 `server/src/config/validate-runtime-env.ts`。规则来自 `server/src/config/feature-config.ts`：只把产品上线语义依赖、缺失会静默禁用/降级的键列入；`gate=true` 的缺口即拒绝，`gate=false` 只在 `/health.config.featuresMisconfigured` 暴露。输出只含功能标识与缺失键名，不含配置值。拒绝时先恢复 `server.env`，尚未停服或切换。
+3. **撤销兼容门禁（LCA13）**：目标不含撤销过滤时，先停服冻结写入、静置排空 in-flight，再以受控检查器读 `_system` 撤销计数；有撤销或无法证明为空即拒绝。stop 失败时仅当 is-active 证明进程已死才采信冻结（进程已死与命令失败区分）。检查器的任何失败都按拒绝处理：非零退出、非整数计数、前导零、重复或缺失的计数行（F2，见 `server/src/deploy/origin-release-faults.test.ts`）。
 
-门禁拒绝 = 发布/自动回滚失败：job 以明确原因退出，`current`、`server.env` 与服务状态保持不变——试用门禁在 env 写入之前拒绝所以本就零接触；env 键校验失败时先把 `server.env` 恢复成发布前备份。撤销门禁拒绝时同样先恢复 `server.env`，再拉起原服务：服务只能以激活前的配置启动，不得以被拒绝的增改启动。恢复失败会显式中止，服务保持停止，备份保留在 `backups/env/`，结果为 `failed`，须人工核查。之后等待人工处置，**向前修复优先**。自动回滚在「上一个 release 不满足门禁」（例如 LCA10/LCA13 之前的旧 origin）时会被拒绝，不会在人工处置前静默恢复旧入口。两道门禁的判定矩阵回归在 `server/src/deploy/origin-release-gate.test.ts`（逐字提取脚本函数在受控 harness 中仿真）。
+门禁拒绝 = 发布/自动回滚失败：job 以明确原因退出，`current`、`server.env` 与服务状态保持不变——试用门禁在 env 写入之前拒绝所以本就零接触；env 键校验失败时先把 `server.env` 恢复成发布前备份。撤销门禁拒绝时同样先恢复 `server.env`，再拉起原服务：服务只能以激活前的配置启动，不得以被拒绝的增改启动。恢复失败会显式中止，服务保持停止，备份保留在 `backups/env/`，结果为 `failed`，须人工核查。之后等待人工处置，**向前修复优先**。自动回滚在「上一个 release 不满足门禁」（例如 LCA10/LCA13 之前的旧 origin）时会被拒绝，不会在人工处置前静默恢复旧入口。三道门禁的判定矩阵回归在 `server/src/deploy/origin-release-gate.test.ts`（逐字提取脚本函数在受控 harness 中仿真）。
 
-新增服务端环境变量：`gh secret set ORIGIN_ENV_<NAME> --env production`，下一次发布生效。不需要登录主机。
+新增服务端环境变量：`gh secret set ORIGIN_ENV_<NAME> --env production`，下一次发布生效。不需要登录主机。`Deploy production` 在 origin 更新前另跑 `Validate server release env contract`：从 `server/src/config/feature-config.ts` 读取发布链 authoritative 键清单，与 `ORIGIN_ENV_*` secret、workflow 确定性增改和 GitHub variables 重建出的键名集合对比；缺失即失败，只输出键名不输出值。它无法看到主机 `/etc/surreal-ck/server.env` 中的持久基线键，因此主机功能配置门禁仍以合并后的有效 env 做最终验收。
 
 G2 邀请开通的 IdP 凭证用 `ORIGIN_ENV_IDP_PROVISION_TOKEN`（进程名 `IDP_PROVISION_TOKEN`），轮换与红线见 [idp-provision-token.md](./idp-provision-token.md)。禁止配置人类 admin 密码。免部署轮换另需一次性配置 `ORIGIN_ENV_PLATFORM_SECRET_KEY`（进程名 `PLATFORM_SECRET_KEY`，`openssl rand -hex 32`），此后 provision token 轮换经 `POST /api/ops/idp-provision-token/rotate`，不再依赖发布。
 
@@ -411,7 +412,7 @@ python3 origin-verification.py receipt --repo MainListActivity/surreal_ck \
 
 整条运行持有顶层发布锁 `production-release`，直到发布结束或失败结束。其它入口在此期间排队（见「发布互斥」）。
 
-1. **`validate`**（不使用 environment 与 secrets，仅以只读的 `GITHUB_TOKEN` 读取 PR 与 check runs）：运行 `scripts/deploy/frontend-recovery-gate.sh`。检查输入格式、`RELEASE_APPROVER_LOGINS` 已配置、`sha` 已合入 `main`、证据 PR 存在（只读 PR 元数据，不读评论）、`Quality gate` 成功、origin 健康探测 `status=ok` 且 `surrealdb=up`。origin 运行 SHA 不在这一步读取，因为 CI 读不到它。
+1. **`validate`**（不使用 environment 与 secrets，仅以只读的 `GITHUB_TOKEN` 读取 PR 与 check runs）：运行 `scripts/deploy/frontend-recovery-gate.sh`。检查输入格式、`RELEASE_APPROVER_LOGINS` 已配置、`sha` 已合入 `main`、证据 PR 存在（只读 PR 元数据，不读评论）、`Quality gate` 成功、origin 数据面可用（`surrealdb=up`，且 `status=ok` 或 `status=degraded` 由 `config.ok=false` 明确解释）。origin 运行 SHA 不在这一步读取，因为 CI 读不到它。
 2. **`deploy`**（`environment: production`，只有这一作业使用 secrets）：
    1. 拒绝重跑：`GITHUB_RUN_ATTEMPT` 不为 `1` 即失败。
    2. 复核 `Quality gate` 成功，校验 production 配置。
