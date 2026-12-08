@@ -178,3 +178,8 @@
 - claims-vertical 01/05/06 的「最高约束」框原文要求仓库代码、平台 schema、平台 prompt 不得出现法律领域词汇。产品已转向：债权人门户、对账、名册会议、利息计算等是平台一等功能（050/051 schema、行分析指令、review_opinion 等），字面义不再成立，也不应为它删除核心功能。
 - 决定：退役字面义，现行约束改为操作义（与 CV-02/03/04 已接受口径一致）：模板机制中性；垂直模板包可移除；不 seed 即无垂直内容；非模板工作簿正常。按操作义有证据即可勾选，并注明「字面义已由 D44 退役」。
 - 仍然禁止：把垂直领域判断硬编码进通用表格/查询/公式路径，导致非法律工作区行为改变。
+
+## D45 · shadcn 迁移两处规格偏差按现状收口（2026-12-08）
+
+- SHADCN-02 框 4（及框 1 的 dropdown-menu 部分）：WorkspaceSwitcher 下拉已随产品形态演变为 SideNav 内嵌 WorkspaceSwitcherPanel，迁移对象不存在。决定：退役该框，改为 panel 形态验收（切换逻辑单测 + 登录态冒烟），不为对齐旧票重做下拉。
+- SHADCN-03 框 1：RecordPicker 用 bits-ui Popover+Command 组合而非票面 Combobox。目标「bits-ui 接管、零手搓浮层」已达成。决定：接受组合为终态，不迁 Combobox；行为以 harness 与登录态冒烟为准。
