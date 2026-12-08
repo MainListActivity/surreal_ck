@@ -51,6 +51,7 @@ function fixture() {
   const registrations: Array<{ table: string; at: number }> = [];
   const handshake: string[] = [];
   const kills: string[] = [];
+  const authTokens: string[] = [];
   let connect = async () => {};
   let use = async () => {};
   let authenticate = async () => {};
@@ -77,8 +78,9 @@ function fixture() {
           expect(scope?.namespace).toBe("main");
           await use();
         },
-        async authenticate() {
+        async authenticate(token) {
           handshake.push("auth");
+          authTokens.push(token);
           await authenticate();
         },
         close: async () => { this.cut(); return true; },
@@ -118,7 +120,7 @@ function fixture() {
   });
 
   return {
-    client, clock, page, sockets, dials, handshake, registrations, kills,
+    client, clock, page, sockets, dials, handshake, registrations, kills, authTokens,
     setConnect(fn: typeof connect) { connect = fn; },
     setUse(fn: typeof use) { use = fn; },
     setAuthenticate(fn: typeof authenticate) { authenticate = fn; },
@@ -159,6 +161,18 @@ test("重新拨号持续退避；仅选库和认证全部成功才重置计数",
   await f.clock.advance(1_000);
   expect(f.dials.at(-1)).toBe(244_000);
   expect(connected).toHaveBeenCalledTimes(2);
+  await f.client.closeSurreal();
+});
+
+test("authenticate 轮换 token 后，断线重拨使用新 token 而非初始 rawToken", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  expect(f.authTokens).toEqual(["test"]);
+  await conn.authenticate("rotated");
+  f.sockets[0].cut();
+  await f.clock.advance(1_000);
+  expect(f.authTokens.at(-1)).toBe("rotated");
+  expect(f.authTokens.filter((t) => t === "rotated").length).toBeGreaterThanOrEqual(2);
   await f.client.closeSurreal();
 });
 

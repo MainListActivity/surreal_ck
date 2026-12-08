@@ -61,6 +61,10 @@ export function createWorkspaceConnection(
   env = browserEnvironment(),
 ) {
   const scope = { namespace: input.namespace, database: input.dbName };
+  // token 会被 IdP silent refresh 轮换：重连必须用最新 token，否则 session 过期后
+  // 任何断线重连都会拿着已失效快照被拒、进入 terminal 断连。proxy 的 authenticate()
+  // 是唯一更新入口——外层（App refresh 循环）调它即同时完成在线重签与快照更新。
+  let activeToken = input.rawToken;
   const listeners = new Map<string, Set<(...payload: unknown[]) => void>>();
   const entries = new Set<LiveEntry>();
   let status: ConnectionStatus = "connecting";
@@ -137,7 +141,7 @@ export function createWorkspaceConnection(
       await conn.use(scope);
       if (!stillDialing()) return;
       authenticating = true;
-      await conn.authenticate(input.rawToken);
+      await conn.authenticate(activeToken);
       if (!stillDialing()) return;
       if (conn.status !== "connected") throw unavailable();
     } catch (error) {
@@ -268,7 +272,11 @@ export function createWorkspaceConnection(
     get status() { return status; },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
-    async authenticate(token) { return transport().authenticate(token); },
+    async authenticate(token) {
+      // 先更新快照再委托：即便本次在线重签失败（如连接正断线），后续重连也用新 token。
+      activeToken = token;
+      return transport().authenticate(token);
+    },
     close() {
       if (closing) return closing;
       closed = true;
