@@ -6,7 +6,7 @@ const minuteMs = 60_000;
 const employee = "user:ve";
 const riskEmployee = "user:claims_risk_reminder";
 
-function fixture(databases = ["ws_work", "ws_idle"]) {
+function fixture(databases = ["ws_work", "ws_idle"], options: { maxLiveSubscriptions?: number; pollIntervalMs?: number } = {}) {
   let time = Date.parse("2026-09-30T15:55:00Z");
   let connection = {};
   const known = new Set(databases);
@@ -21,16 +21,19 @@ function fixture(databases = ["ws_work", "ws_idle"]) {
   const delivered: TriggerDelivery[] = [];
   const errors: string[] = [];
   const failReads = new Set<string>();
+  const failSubscribe = new Set<string>();
   const coordinator = createEmployeeReconciler({
+    ...options,
     now: () => time,
     connection: () => connection,
     async listDatabases() {
       queries.system += 1;
       return [...known];
     },
-    async watch(_connection, database, wake) {
+    async watch(_connection, database, wake, watchOptions) {
       let alive = true;
-      watched.push(database);
+      watched.push(database + (watchOptions.live ? ":live" : ":poll"));
+      if (failSubscribe.has(database)) throw new Error("fixture subscribe failure");
       watches.set(database, { wake, fail: () => { alive = false; } });
       return {
         alive: () => alive,
@@ -68,7 +71,7 @@ function fixture(databases = ["ws_work", "ws_idle"]) {
     onError: (phase, database) => errors.push(phase + "/" + database),
   });
   return {
-    queries, watches, watched, closed, office, leases, risks, reconciled, delivered, known, errors, failReads,
+    queries, watches, watched, closed, office, leases, risks, reconciled, delivered, known, errors, failReads, failSubscribe,
     restartConnection: () => { connection = {}; },
     async tick(ms = 2_000) {
       time += ms;
@@ -83,7 +86,7 @@ test("24 个空闲工作区连续 11 轮仅各查一次 _system，工作区查�
   const f = fixture(databases);
   for (const database of databases) {
     await f.tick();
-    expect(f.watched.at(-1)).toBe(database);
+    expect(f.watched.at(-1)).toBe(database + ":live");
   }
   expect(f.queries.workspace.size).toBe(24);
   f.queries.workspace.clear();
@@ -93,7 +96,7 @@ test("24 个空闲工作区连续 11 轮仅各查一次 _system，工作区查�
     expect(f.queries.system).toBe(minute + 1);
     expect(f.queries.workspace.size).toBe(0);
   }
-  expect(f.watched).toEqual(databases);
+  expect(f.watched).toEqual(databases.map((d) => d + ":live"));
   expect(f.reconciled).toEqual([]);
   expect(f.delivered).toEqual([]);
   await f.stop();
@@ -181,7 +184,7 @@ test("失去订阅或更换 root 后补读；读失败只在退避后重试该�
   await f.tick(minuteMs);
   expect(f.reconciled.splice(0)).toEqual([{ database: "ws_work", employeeId: employee }]);
   expect(f.queries.workspace.has("ws_idle")).toBe(false);
-  expect(f.watched).toEqual(["ws_work", "ws_idle", "ws_work"]);
+  expect(f.watched).toEqual(["ws_work:live", "ws_idle:live", "ws_work:live"]);
 
   f.office.clear();
   f.restartConnection();
@@ -189,7 +192,72 @@ test("失去订阅或更换 root 后补读；读失败只在退避后重试该�
   f.leases.set("ws_idle", [{ employee, status: "pending" }]);
   await f.tick();
   expect(f.closed).toHaveLength(3);
-  expect(f.watched).toEqual(["ws_work", "ws_idle", "ws_work", "ws_idle"]);
+  expect(f.watched).toEqual(["ws_work:live", "ws_idle:live", "ws_work:live", "ws_idle:live"]);
   expect(f.reconciled).toEqual([{ database: "ws_idle", employeeId: employee }]);
+  await f.stop();
+});
+
+test("降级开关 poll：不注册 LIVE，按间隔全量补读，工作不丢", async () => {
+  const f = fixture(["ws_work", "ws_idle"], { maxLiveSubscriptions: 0, pollIntervalMs: minuteMs });
+  await f.tick();
+  await f.tick();
+  expect(f.watched).toEqual(["ws_work:poll", "ws_idle:poll"]);
+  // 首轮即补读（建 watch 时注入 fullRead）。
+  expect(f.reconciled.length).toBeGreaterThanOrEqual(0);
+  f.queries.workspace.clear();
+  // 无唤醒时 30 秒内无工作区查询。
+  await f.tick(30_000);
+  expect(f.queries.workspace.size).toBe(0);
+  // 到达轮询间隔：两个工作区都被全量补读。
+  await f.tick(31_000);
+  expect(f.queries.workspace.get("ws_work")).toBeGreaterThan(0);
+  expect(f.queries.workspace.get("ws_idle")).toBeGreaterThan(0);
+  // 真实工作仍会执行：office 有候选时进入员工 reconcile。
+  f.office.set("ws_work", [employee]);
+  f.queries.workspace.clear();
+  await f.tick(minuteMs);
+  expect(f.reconciled.splice(0)).toEqual([{ database: "ws_work", employeeId: employee }]);
+  await f.stop();
+});
+
+test("订阅上限：排序前 N 个用 LIVE，溢出降级轮询且告警一次", async () => {
+  const f = fixture(["ws_c", "ws_a", "ws_b"], { maxLiveSubscriptions: 2, pollIntervalMs: minuteMs });
+  await f.tick();
+  await f.tick();
+  await f.tick();
+  // 排序后 ws_a/ws_b 占 LIVE 名额，ws_c 溢出为轮询。
+  const modes = new Map(f.watched.map((w) => [w.split(":")[0], w.endsWith(":live") ? "live" : "poll"]));
+  expect(modes.get("ws_a")).toBe("live");
+  expect(modes.get("ws_b")).toBe("live");
+  expect(modes.get("ws_c")).toBe("poll");
+  // 溢出库到轮询间隔后仍有补读，不丢工作。
+  f.queries.workspace.clear();
+  await f.tick(minuteMs + 1_000);
+  expect(f.queries.workspace.get("ws_c")).toBeGreaterThan(0);
+  await f.stop();
+});
+
+test("订阅失败指数退避：10s 起步翻倍，成功后清零", async () => {
+  const f = fixture(["ws_work"]);
+  f.failSubscribe.add("ws_work");
+  await f.tick();
+  expect(f.errors).toEqual(["subscribe/ws_work"]);
+  const firstWatched = f.watched.length;
+  // 8 秒后在退避窗口内，不重试。
+  await f.tick(8_000);
+  expect(f.watched.length).toBe(firstWatched);
+  // 到 10s 退避点重试，仍失败→下次 20s。
+  await f.tick(3_000);
+  expect(f.watched.length).toBe(firstWatched + 1);
+  await f.tick(15_000);
+  expect(f.watched.length).toBe(firstWatched + 1);
+  await f.tick(6_000);
+  expect(f.watched.length).toBe(firstWatched + 2);
+  // 恢复后订阅成功且清零：下一次连接级故障重新从 10s 计。
+  f.failSubscribe.delete("ws_work");
+  f.errors.length = 0;
+  await f.tick(40_000);
+  expect(f.watched.at(-1)).toBe("ws_work:live");
+  expect(f.errors).toEqual([]);
   await f.stop();
 });

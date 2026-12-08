@@ -80,13 +80,29 @@ export async function stopEmployeeTriggerRuntime(options?: { deadlineMs?: number
 
 let sharedSupervisor: EmployeeRuntimeSupervisor | null = null;
 
-/** _system workspace 索引 → active database 名。 */
+/**
+ * _system workspace 索引 → 可写 active database 名。
+ * 只读工作区（托管订阅失效或 retention）被排除：reconcile 的全部产出都是写，
+ * 写入侧本就被 runtime 的 assertWorkspaceWritable 拒绝，订阅/补读纯属浪费；
+ * 恢复可写后下一轮目录刷新重新纳入，全量补读自动补齐中断期间的工作。
+ */
 export async function listActiveWorkspaceDatabases(): Promise<string[]> {
   const system = await getRootDatabaseSession("_system");
-  const [rows] = await system.query<[{ db_name?: unknown }[]]>(
-    'SELECT db_name FROM workspace WHERE status = "active";',
+  const [rows] = await system.query<[{ db_name?: unknown; write_state?: unknown; service_mode?: unknown }[]]>(
+    `SELECT db_name,
+       fn::hosted_workspace_write_state(id) AS write_state,
+       applied_entitlement.service_mode AS service_mode
+     FROM workspace WHERE status = "active";`,
   );
   return (rows ?? [])
+    .filter((row) => {
+      const state = row.write_state as { hosted?: unknown; read_only?: unknown } | null;
+      if (state && typeof state === "object") {
+        if (state.read_only === true) return false;
+        if (state.hosted === true && row.service_mode === "retention") return false;
+      }
+      return true;
+    })
     .map((row) => (typeof row.db_name === "string" ? row.db_name : ""))
     .filter(Boolean);
 }

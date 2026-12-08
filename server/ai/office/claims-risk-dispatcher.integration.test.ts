@@ -61,7 +61,7 @@ describe("CV01/CV05 债权提醒门控（真实引擎）", () => {
       DEFINE INDEX IF NOT EXISTS employee_credential_employee_unique
         ON TABLE employee_credential COLUMNS employee UNIQUE;
     `;
-    const wakeScripts = (await loadTemplateScripts()).filter(({ version }) => version === 86 || version === 92);
+    const wakeScripts = (await loadTemplateScripts()).filter(({ version }) => version === 86 || version === 95);
     for (const db of Object.values(databases)) {
       const ws = await connect(db);
       await ws.query(workspaceShape).collect();

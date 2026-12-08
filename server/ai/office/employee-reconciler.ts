@@ -31,12 +31,32 @@ type Workspace = {
   triggerTimes: Map<string, number>;
   claimsEnabled: boolean;
   claimsDate?: string;
+  /** true= LIVE 订阅模式；false= 轮询降级（上限溢出或降级开关）。 */
+  liveMode: boolean;
+  /** 连续订阅失败次数，驱动指数退避。 */
+  failures: number;
+  /** 轮询模式下一次全量补读时间。 */
+  nextPollAt: number;
 };
 
 const catalogIntervalMs = 60_000;
 const retryMs = 60_000;
 // 12-03 事故：LIVE 注册会竞争配额写栅栏。启动及重连时最多每 2 秒注册一条。
 const attachIntervalMs = 2_000;
+// 订阅失败指数退避：10s 起步翻倍，封顶 10 分钟，成功后清零。
+const subscribeBackoffBaseMs = 10_000;
+const subscribeBackoffCapMs = 600_000;
+
+function subscribeBackoffMs(failures: number): number {
+  return Math.min(subscribeBackoffBaseMs * 2 ** Math.max(0, failures - 1), subscribeBackoffCapMs);
+}
+
+function mergeFullRead(pending: Pending): void {
+  // "all"/true 是各通道的超集，直接覆盖不丢已排队工作。
+  pending.office = "all";
+  pending.triggers = true;
+  pending.claims = true;
+}
 
 function fullRead(): Pending {
   return { office: "all", triggers: true, claims: true };
@@ -91,14 +111,21 @@ export function createEmployeeReconciler<Connection>(deps: {
   runtime: Pick<EmployeeTriggerRuntime, "reconcile" | "enqueue">;
   connection: () => Connection | undefined;
   listDatabases: () => Promise<string[]>;
-  watch: (connection: Connection, database: string, wake: (event: Wake) => void) => Promise<Watch>;
+  watch: (connection: Connection, database: string, wake: (event: Wake) => void, options: { live: boolean }) => Promise<Watch>;
   concurrency?: number;
+  /** LIVE 订阅总数上限；溢出的工作区降级为轮询。0 表示全部轮询（降级开关）。 */
+  maxLiveSubscriptions?: number;
+  /** 轮询模式全量补读间隔。 */
+  pollIntervalMs?: number;
   now?: () => number;
   onError?: (phase: "catalog" | "subscribe" | "reconcile", database: string) => void;
 }): { tick(): Promise<void>; stop(): Promise<void> } {
   const { runtime } = deps;
   const now = deps.now ?? Date.now;
   const concurrency = deps.concurrency ?? 4;
+  const maxLive = deps.maxLiveSubscriptions ?? Number.POSITIVE_INFINITY;
+  const pollIntervalMs = deps.pollIntervalMs ?? 60_000;
+  let overflowWarned = false;
   const report = deps.onError ?? ((phase, database) => console.warn("[employee-reconcile] retry scheduled", { phase, database }));
   const workspaces = new Map<string, Workspace>();
   const running = new Map<string, Promise<void>>();
@@ -130,16 +157,37 @@ export function createEmployeeReconciler<Connection>(deps: {
         const active = new Set(await deps.listDatabases());
         for (const [database, workspace] of workspaces) {
           if (active.has(database)) continue;
+          // 工作区归档/删除/转只读后从目录消失：退订并释放 LIVE。
           workspaces.delete(database);
           await dropWatch(workspace);
         }
+        // 排序保证上限内外的订阅分配稳定，避免每次目录刷新互相挤占。
+        const ordered = [...active].sort();
+        if (ordered.length > maxLive && !overflowWarned) {
+          overflowWarned = true;
+          console.warn("[employee-reconcile] live subscription cap reached; overflow workspaces use polling", {
+            active: ordered.length, maxLive,
+          });
+        }
+        if (ordered.length <= maxLive) overflowWarned = false;
+        const liveSet = new Set(ordered.slice(0, maxLive));
         for (const database of active) {
-          if (!workspaces.has(database)) {
-            workspaces.set(database, {
-              attachAt: -Infinity, retryAt: -Infinity, pending: fullRead(),
-              triggerTimes: new Map(), claimsEnabled: false,
-            });
+          const liveMode = liveSet.has(database);
+          const existing = workspaces.get(database);
+          if (existing) {
+            if (existing.liveMode !== liveMode) {
+              // 模式翻转（上限变化或容量恢复）：重建监听，沿用全量补读。
+              existing.liveMode = liveMode;
+              existing.attachAt = -Infinity;
+              await dropWatch(existing);
+            }
+            continue;
           }
+          workspaces.set(database, {
+            attachAt: -Infinity, retryAt: -Infinity, pending: fullRead(),
+            triggerTimes: new Map(), claimsEnabled: false,
+            liveMode, failures: 0, nextPollAt: now() + pollIntervalMs,
+          });
         }
       } catch {
         report("catalog", "_system");
@@ -152,11 +200,15 @@ export function createEmployeeReconciler<Connection>(deps: {
       nextAttachAt = now() + attachIntervalMs;
       try {
         // 先设全量补读，再订阅，避免覆盖注册后、补读前到达的通知。
-        workspace.pending = fullRead();
-        workspace.watch = await deps.watch(current, database, (wake) => onWake(workspace.pending, wake));
+        mergeFullRead(workspace.pending);
+        workspace.watch = await deps.watch(
+          current, database, (wake) => onWake(workspace.pending, wake), { live: workspace.liveMode },
+        );
         workspace.retryAt = -Infinity;
+        workspace.failures = 0;
       } catch {
-        workspace.attachAt = now() + retryMs;
+        workspace.failures += 1;
+        workspace.attachAt = now() + subscribeBackoffMs(workspace.failures);
         report("subscribe", database);
       }
       break;
@@ -231,6 +283,12 @@ export function createEmployeeReconciler<Connection>(deps: {
       if (stopped || deps.connection() !== connection) return;
       const at = now();
       const checkDate = shanghaiDateKey(new Date(at));
+      // 轮询降级：无 LIVE 唤醒，按固定间隔注入全量补读，与原轮询实现的查询量级一致。
+      for (const workspace of workspaces.values()) {
+        if (workspace.liveMode || !workspace.watch?.alive() || at < workspace.nextPollAt) continue;
+        workspace.nextPollAt = at + pollIntervalMs;
+        mergeFullRead(workspace.pending);
+      }
       const batch: Promise<void>[] = [];
       for (const [database, workspace] of [...workspaces]) {
         if (running.size >= concurrency) break;
@@ -270,6 +328,8 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
   const reconciler = createEmployeeReconciler<Surreal>({
     runtime,
     concurrency: env.EMPLOYEE_STARTUP_RECONCILE_CONCURRENCY,
+    // 降级开关：poll 模式不注册任何 LIVE，退回固定间隔全量补读，无需回滚版本。
+    maxLiveSubscriptions: env.EMPLOYEE_RECONCILE_MODE === "poll" ? 0 : env.EMPLOYEE_RECONCILE_MAX_SUBSCRIPTIONS,
     connection() {
       try {
         const root = getRootConnection();
@@ -279,7 +339,7 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
       }
     },
     listDatabases: listActiveWorkspaceDatabases,
-    watch(connection, database, wake) {
+    watch(connection, database, wake, options) {
       return withDeadline(10_000, new Error("employee-live-open-timeout"), async (signal) => {
         const root = await createRootSessionSource(() => connection).newSession(signal);
         const closeSession = () => withDeadline(
@@ -290,6 +350,11 @@ export function startEmployeeReconciler(): EmployeeReconcilerHandle {
         try {
           signal.throwIfAborted();
           await root.use({ namespace: env.SURREAL_NS, database });
+          if (!options.live) {
+            // 轮询降级：只开读会话，不注册 LIVE；唤醒由固定间隔全量补读替代。
+            signal.throwIfAborted();
+            return { root, alive: () => true, close: closeSession };
+          }
           const watch = await watchWorkspaceReconcile(root, wake);
           signal.throwIfAborted();
           return { ...watch, async close() { await watch.close(); await closeSession(); } };
