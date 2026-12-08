@@ -126,6 +126,9 @@ jobs:
             echo "::error::ORIGIN_ENV_* secrets must be single-line values"
             exit 1
           fi
+          # 访客/名册会议入口不是密钥；生产应用与 API 同站，必须显式允许同源入口。
+          printf 'MEETING_GUEST_ORIGIN=%s\n' "https://l.maplayer.top" >> env.additions
+          printf 'MEETING_ROSTER_ORIGIN=%s\n' "https://l.maplayer.top" >> env.additions
           # 非密钥使用已配置的 GitHub variable，经同一增改件进入 server.env。
           case "$PADDLE_ENVIRONMENT" in
             sandbox|production|"")

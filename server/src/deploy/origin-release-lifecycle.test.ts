@@ -208,6 +208,7 @@ function run(h: Harness, args: string[], extraEnv: Record<string, string> = {}):
       ORIGIN_ENV_FILE: h.envFile,
       ORIGIN_STAGING_DIR: h.stagingDir,
       ORIGIN_SERVICE: "fixture-svc",
+      ORIGIN_BUN_BIN: "bun",
       ORIGIN_KEEP_RELEASES: "8",
       REVOCATION_GATE_DRAIN_SEC: "0",
       T_HEALTH_BAD_RELEASE: "",
