@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { ParsedXlsxImport } from "./xlsx-import";
+import { SPREADSHEET_IMPORT_MAX_BYTES } from "./spreadsheet-import-limits";
 import { createXlsxParseTask, type XlsxParserWorker } from "./xlsx-parse-task";
 
 class FakeWorker implements XlsxParserWorker {
@@ -37,6 +38,24 @@ describe("OIP-13 XLSX Worker 解析任务", () => {
     worker.onmessage?.(new MessageEvent("message", { data: { ok: true, parsed } }));
 
     expect(await task.promise).toEqual(parsed);
+    expect(worker.terminated).toBe(true);
+  });
+
+  test("文件尺寸已超过上限时不读取内容、不交给 Worker", async () => {
+    const worker = new FakeWorker();
+    let reads = 0;
+    const task = createXlsxParseTask({
+      name: "too-large.xlsx",
+      size: SPREADSHEET_IMPORT_MAX_BYTES + 1,
+      arrayBuffer: async () => {
+        reads += 1;
+        return new Uint8Array([1]).buffer;
+      },
+    }, () => worker, "en");
+
+    await expect(task.promise).rejects.toThrow("exceeding the 10.0 MiB import limit");
+    expect(reads).toBe(0);
+    expect(worker.posted).toHaveLength(0);
     expect(worker.terminated).toBe(true);
   });
 
