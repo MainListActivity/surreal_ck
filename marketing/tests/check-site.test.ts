@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 // @ts-expect-error 构建脚本是无类型声明的 ESM
 import { collectPage, findBrokenLinks, findFontInheritProblems, findPolicyProblems, findSitemapProblems, pageRoute, workerExportNames } from "../scripts/check-site.mjs";
+import { MARKETING_CSP_REPORT_ONLY_DIRECTIVES } from "../src/edge/security-policy";
 
 const SITE = "https://www.maplayer.top";
 const edgeFiles = new Set(["/_worker.js", "/_routes.json"]);
@@ -83,6 +84,15 @@ describe("合规与多语言门禁", () => {
       "/zh/trial/ 缺少 canonical",
       "/zh/trial/ 的 hreflang=zh-Hans 应指向 https://www.maplayer.top/zh/trial/",
       "缺少边缘文件 /_routes.json",
+    ]);
+  });
+
+  test("CSP 白名单声明不视为加载，真实的 Cloudflare Insights 脚本引用仍被拦截", () => {
+    const cspOnly = MARKETING_CSP_REPORT_ONLY_DIRECTIVES.map((directive) => JSON.stringify(directive)).join(",");
+    expect(findPolicyProblems(new Map([["/zh/", goodZh]]), new Map([["/_worker.js", cspOnly]]), edgeFiles)).toEqual([]);
+    const injected = cspOnly + ";script.src='https://static.cloudflareinsights.com/beacon.min.js'";
+    expect(findPolicyProblems(new Map([["/zh/", goodZh]]), new Map([["/_worker.js", injected]]), edgeFiles)).toEqual([
+      "/_worker.js 引用了未经同意的第三方域名 static.cloudflareinsights.com",
     ]);
   });
 });

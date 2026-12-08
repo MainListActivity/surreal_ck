@@ -7,6 +7,8 @@ const headers = readFileSync(new URL("../public/_headers", import.meta.url), "ut
 test("营销站静态 _headers 与边缘 Worker CSP 一致，默认跨域头被移除", async () => {
   const csp = headers.match(/Content-Security-Policy-Report-Only: ([^\n]+)/u)?.[1] ?? "";
   expect(csp).toContain("https://cdn.paddle.com");
+  expect(csp).toContain("https://static.cloudflareinsights.com");
+  expect(csp).toContain("https://cloudflareinsights.com");
   expect(csp).toContain("https://challenges.cloudflare.com");
   expect(csp).toContain("report-uri https://l.maplayer.top/api/public/csp-report");
   expect(csp).toContain("report-to csp");
