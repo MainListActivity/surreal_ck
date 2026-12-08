@@ -9,6 +9,7 @@ import { HttpError } from "../http-error";
 import { getRootDatabaseSession } from "../db/root-connection";
 import type { ProTrialService } from "../workspaces/pro-trial";
 import type { ProTrialJobs } from "../workspaces/pro-trial-jobs";
+import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { ProTrialObservation } from "../ops/pro-trial-observation";
 import { readRuntimeVersion } from "../ops/runtime-version";
 
@@ -96,13 +97,7 @@ export function createProTrialRoutes(service: Pick<ProTrialService, "accounts" |
     .post("/api/ops/pro-trial/eligibility", requirePlatformOperator("subscription.manage"), async c => {
       const parsed = eligibilitySchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) throw new HttpError(400, "trial-eligibility-invalid", "资格请求无效");
-      const v = parsed.data;
-      await (await getRootDatabaseSession("_system")).query(`
-        LET $account = (SELECT id FROM billing_account WHERE account_key = $key AND status = "active" LIMIT 1)[0];
-        IF $account = NONE { THROW "trial-account-missing"; };
-        UPSERT type::record("pro_trial_eligibility", [$account.id]) CONTENT {
-          billing_account: $account.id, enabled: $enabled, reason: $reason, approved_by: $subject
-        };`, { key: v.accountKey, enabled: v.enabled, reason: v.reason, subject: c.var.user.subject });
+      await setTrialEligibility(await getRootDatabaseSession("_system"), { ...parsed.data, subject: c.var.user.subject });
       return c.json({ ok: true });
     });
 }

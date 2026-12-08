@@ -130,6 +130,7 @@ describe("_system native quota control-plane schema", () => {
       74,
       // 075：方案与内容集合可选英文显示名。
       75,
+      76,
     ];
     expect(versions).toEqual(expected);
   });
