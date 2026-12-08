@@ -9,7 +9,7 @@ import {
 import { dateTimeTimestamp, toIsoDateTimeString } from "../db/surreal-values";
 import { HttpError } from "../http-error";
 import { callRosterGateway, rosterArchiveApi, type RosterQuery } from "./roster-gateway";
-import { recordDigest, rosterJoinedSubjects, rows, voteResultsWithAttendance, type Ballot } from "./roster-votes";
+import { archiveVoteRowKey, recordDigest, rosterJoinedSubjects, rows, voteResultsWithAttendance, type Ballot } from "./roster-votes";
 
 export const archiveConfigSchema = z.strictObject({
   attendanceSheet: z.string().min(7).max(512),
@@ -214,7 +214,7 @@ export async function archiveMeeting(
     return poll.results.map((result) => {
       const evaluatedOption = evaluatedPoll?.results.find(({ key }) => key === result.key);
       return {
-        id: new RecordId(targets.vote.table_name, "meeting_" + recordDigest(meetingId, poll.id, result.key)),
+        id: new RecordId(targets.vote.table_name, archiveVoteRowKey(meetingId, poll.id, result.key)),
         values: {
           poll_id: poll.id,
           title: poll.title,

@@ -5,7 +5,8 @@ import { createPaddleWebhookRoutes } from "./routes/paddle-webhook";
 import { createDeliveryOrderRoutes } from "./routes/delivery-orders";
 import { createUpgradeProbeRoutes } from "./self-host/upgrade-probe";
 import { evidenceAbandonReason } from "./meeting/evidence-abandon";
-import { HostedTranscriptionQuota } from "./meeting/hosted-transcription-quota";
+import { createHostedTranscriptionQuotaFactory } from "./meeting/hosted-transcription-quota";
+import { createTranscriptionQuotaMetrics } from "./meeting/transcription-quota-metrics";
 import { workspaceDatabaseExists } from "./workspaces/workspace-exists";
 import { TRIAL_PATH } from "@surreal-ck/shared/public-entry";
 import { publicProtection } from "./public-entry/protection";
@@ -530,7 +531,9 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     .route("/", createMeetingSfuRoutes({
       assertWorkspaceWritable,
       workspaceScope, requireUser: options.requireUser, service: meetingSfu,
-      transcriptionQuota: (workspace) => new HostedTranscriptionQuota(workspace),
+      transcriptionQuota: createHostedTranscriptionQuotaFactory({
+        metrics: env.NODE_ENV === "production" ? createTranscriptionQuotaMetrics() : undefined,
+      }),
     }))
     .route("/", createMeetingRosterRoutes({
       assertWorkspaceWritable,

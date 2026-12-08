@@ -23,7 +23,7 @@ export const workspaceZh = {
   checkingEligibility: "正在核对试用资格…",
   notEligible: "仅有资格的计费账户管理员可以启动试用。请联系计费管理员或你的邀请人；普通创建不会启动倒计时。",
   billingAccount: "计费账户",
-  restoredRequest: "正在恢复原启动请求；账户、名称与标识保持原值，重试不会重新计时。",
+  restoredRequest: "正在恢复原启动请求，计费账户、名称与标识保持原值。",
   trialScope: "试用范围确认",
   fixture: "内部验收配置，不代表正式商业承诺。",
   trialWindow: (start: string, end: string) => `七个自然日（UTC），预计开始 ${start}，结束 ${end}。实际边界以服务端启动回执为准。`,
@@ -43,7 +43,7 @@ export const workspaceZh = {
   retryingEnter: "进入中…",
   retryEnter: "重试进入",
   cancel: "取消",
-  close: "Close",
+  close: "关闭",
   starting: "正在开通试用…",
   provisioning: {
     queued: "正在等待开通…",

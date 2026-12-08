@@ -9,6 +9,7 @@ export function caseMoney(language: Locale, code?: string | null) {
     style: "currency", currency, currencyDisplay: language === "zh" && currency === "CNY" ? "narrowSymbol" : "code",
   });
   return {
+    currency,
     unit,
     label: (text: string) => language === "zh" ? text + "（" + unit + "）" : text + " (" + unit + ")",
     format: (value: number | null | undefined) => value == null ? "—" : format.format(value),

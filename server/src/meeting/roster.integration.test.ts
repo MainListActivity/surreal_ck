@@ -8,11 +8,13 @@ import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared";
 import { loadTemplatePackScripts } from "@surreal-ck/shared/template-packs";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { extractNativeQuotaError } from "@surreal-ck/shared/native-quota";
+import { buildCreateArchiveSheetsTransaction } from "@surreal-ck/shared/roster-archive-provisioning";
+import { ARCHIVE_SHEET_SPECS } from "@surreal-ck/shared/workbook-system-specs";
 import { EDGE_IP_HEADER, PUBLIC_ACTION } from "@surreal-ck/shared/public-entry";
 import { Hono, type MiddlewareHandler } from "hono";
 import { DirectFileOutput, EgressClient, EgressInfo, EgressStatus, ParticipantInfo, Room, RoomServiceClient, TwirpError, WebhookEvent } from "livekit-server-sdk";
 import { SignJWT, decodeJwt, exportJWK, generateKeyPair, jwtVerify } from "jose";
-import { DateTime, RecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
+import { DateTime, RecordId, StringRecordId, Surreal, Table, TextCodec, type SurrealSession } from "surrealdb";
 import PDFDocument from "pdfkit";
 import edge from "../../../cloudflare/edge-proxy";
 import { websocketProbe } from "../../test/websocket-probe";
@@ -220,13 +222,36 @@ test.skipIf(!binary)("真实 fork：拒绝 Owner 手工绑定，保留存量，�
     await expect(owner.query("DEFINE TABLE ent_bindable SCHEMALESS;").collect()).rejects.toThrow(/quota/iu);
 
     const headers = { authorization: `Bearer ${await adminToken()}`, "content-type": "application/json" };
-    const oneClick = () => app.request(admin + "/roster_meeting:legacy/archive-config", { method: "POST", headers, body: "{}" });
-    const archive = await oneClick();
+    const oneClick = (language: "en" | "zh") => app.request(admin + "/roster_meeting:legacy/archive-config", {
+      method: "POST", headers, body: JSON.stringify({ language }),
+    });
+    const archive = await oneClick("en");
     const config = await archive.json() as { createdCount?: number; ballotSheet?: string };
     expect({ status: archive.status, body: config }).toEqual({ status: 200, body: expect.objectContaining({ createdCount: 1 }) });
     expect(await caller.query("SELECT VALUE table_name FROM type::record($id);", { id: config.ballotSheet }))
       .toEqual([[expect.stringMatching(/^mtg_arch_[a-f0-9]{16}$/u)]]);
-    expect(await (await oneClick()).json()).toEqual(expect.objectContaining({ createdCount: 0 }));
+    const archiveId = new StringRecordId(config.ballotSheet!);
+    expect(await owner.select<{ label: string }>(archiveId)).toMatchObject({ label: "Meeting ballot details" });
+    expect(await (await oneClick("zh")).json()).toEqual(expect.objectContaining({ createdCount: 0, ballotSheet: config.ballotSheet }));
+    expect(await owner.select<{ label: string }>(archiveId)).toMatchObject({ label: "Meeting ballot details" });
+    const chineseSheet = buildCreateArchiveSheetsTransaction(
+      "workbook:roster", [{ kind: "ballot", ...ARCHIVE_SHEET_SPECS.ballot }], { legacyRecordQuota: false },
+    );
+    await caller.query(chineseSheet.ddl, chineseSheet.bindings);
+    await system.session(database).query(chineseSheet.createSheets, chineseSheet.bindings);
+    for (const language of ["zh", "en"] as const) {
+      const meeting = await app.request(admin, {
+        method: "POST", headers,
+        body: JSON.stringify({ title: `Archive language fixture ${language}`, scheduled_at: new Date().toISOString(), sheet_id: "sheet:roster", display_field: "name", admission: "waiting" }),
+      });
+      expect(meeting.status).toBe(201);
+      const { id } = await meeting.json() as { id: string };
+      const existing = await app.request(`${admin}/${encodeURIComponent(id)}/archive-config`, {
+        method: "POST", headers, body: JSON.stringify({ language }),
+      });
+      expect(existing.status).toBe(200);
+      expect(await existing.json()).toMatchObject({ createdCount: 0, ballotSheet: chineseSheet.createdIds.ballot });
+    }
     const claims = () => app.request(`/api/workspaces/${slug}/claims-portal/workbook`, { method: "POST", headers });
     const first = await claims();
     expect(first.status).toBe(200);
@@ -418,6 +443,7 @@ test.skipIf(!binary)("真实 fork：名册网关仅可访问会议授权数据�
   await login();
   expect(await member.query("SELECT VALUE value FROM ent_unrelated:sample;").collect()).toEqual([["fixture"]]);
   expect((await callRosterGateway(member, "rows", { meeting })).status).toBe(403);
+  expect((await callRosterGateway(member, "receipt-tally", { meeting, ballots: [] })).status).toBe(403);
   expect(await callRosterGateway(session, "rows", { meeting, ids: [new RecordId("ent_unrelated", "sample")] })).toMatchObject({ status: 400 });
   await session.query("UPDATE $meeting SET roster_sheet = sheet:attendance, display_field = 'weight';", { meeting });
   expect(await root.query("SELECT VALUE roster_sheet FROM $meeting; SELECT VALUE display_field FROM $meeting;", { meeting }).collect())
@@ -2235,6 +2261,15 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
       expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
         expect.stringMatching(/^回执编号：VOT-/u), `表决模式与本户表决权口径：${formatVoterStandingZh(voterStanding)}`,
       ]));
+      drawText.mockClear();
+      const english = await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=en`, { headers: { cookie: cookieHeader } });
+      expect(english.status).toBe(200);
+      expect(english.headers.get("content-language")).toBe("en-US");
+      expect(new TextDecoder().decode((await english.bytes()).subarray(0, 5))).toBe("%PDF-");
+      expect(drawText.mock.calls.map(([line]) => line)).toEqual(expect.arrayContaining([
+        "Personal meeting ballot receipt", expect.stringMatching(/^Receipt number: VOT-/u),
+        expect.stringContaining("Secured creditors: 800,000"),
+      ]));
     } finally { drawText.mockRestore(); }
     const hostVotes = await (await app.request(room + "/polls", { headers: authHeaders })).json();
     expect(hostVotes).toMatchObject({ polls: [{ ballots: [{ subject: "test_roster:first", option: "approve" }] }] });
@@ -2324,6 +2359,46 @@ test.skipIf(!binary)("真实 fork：三表归档、重整分组判定、决议�
         is_final: true,
       }),
     ]);
+
+    const readPersonalPolls = async () => {
+      const response = await app.request(pub + "/polls", { headers: { cookie: cookieHeader } });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    const recorded = await readPersonalPolls();
+    const receiptNo = recorded.polls[0].ballot.receiptNo;
+    expect(recorded.polls).toEqual([expect.objectContaining({
+      ballot: expect.objectContaining({ archivedCounted: true, receiptNo }),
+    })]);
+
+    await owner.query("UPDATE type::record($id) SET voting_settings = { threshold: 'ordinary' };", { id: meetingId }).collect();
+    await root.query("UPDATE test_roster:first SET weight = 0dec;").collect();
+    expect((await app.request(room + "/archive", { method: "POST", headers: authHeaders })).status).toBe(200);
+    await root.query("UPDATE test_roster:first SET weight = 400dec;").collect();
+
+    const closedPolls = await readPersonalPolls();
+    expect(closedPolls.polls).toEqual([expect.objectContaining({
+      ballot: expect.objectContaining({ archivedCounted: false, receiptNo }),
+    })]);
+    expect(JSON.stringify(closedPolls)).not.toContain("test_roster:");
+    expect((await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=en`)).status).toBe(401);
+    const rereadText = spyOn(PDFDocument.prototype, "text");
+    try {
+      for (const [language, explanation] of [
+        ["zh", "工作区归档表目前标记为未计入有效票"],
+        ["en", "The workspace archive table currently marks this ballot as excluded"],
+      ] as const) {
+        rereadText.mockClear();
+        const pdf = await app.request(`${pub}/polls/${encodeURIComponent(pollId)}/receipt.pdf?lang=${language}`, {
+          headers: { cookie: cookieHeader },
+        });
+        expect(pdf.status).toBe(200);
+        const text = rereadText.mock.calls.map(([value]) => String(value)).join("\n");
+        expect(text).toContain(receiptNo);
+        expect(text).toContain(explanation);
+        expect(text).toContain("400");
+      }
+    } finally { rereadText.mockRestore(); }
   } finally {
     server.stop(true);
   }

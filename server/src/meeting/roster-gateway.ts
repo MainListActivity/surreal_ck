@@ -12,7 +12,7 @@ const rosterGatewayPrefix = "/internal/roster-meeting";
 export const rosterRowsApi = `${rosterGatewayPrefix}/rows`;
 export const rosterArchiveApi = `${rosterGatewayPrefix}/archive`;
 
-export async function callRosterGateway<T>(db: RosterQuery, operation: "rows" | "sheets" | "archive" | "voting-basis", body: Record<string, unknown>) {
+export async function callRosterGateway<T>(db: RosterQuery, operation: "rows" | "sheets" | "archive" | "voting-basis" | "receipt-tally", body: Record<string, unknown>) {
   const [response] = await db.query("RETURN api::invoke($path, { method: 'post', body: $body });", {
     path: `${rosterGatewayPrefix}/${operation}`, body,
   }) as [{ status: number; body: T }];

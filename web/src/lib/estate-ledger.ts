@@ -1,3 +1,5 @@
+import { CaseExecutionError } from "./case-execution-error";
+import type { CaseExecutionErrorCode } from "./i18n/case-execution-errors.zh";
 import { centsToYuan, toCents, type SecuredCollateralPool } from "@surreal-ck/shared/claims-distribution";
 import { StringRecordId, type DateTime, type RecordId } from "surrealdb";
 import type { SurrealConn } from "./surreal";
@@ -78,18 +80,18 @@ export function estateDistributionCosts(expenses: readonly EstateExpenseInput[],
   return { remuneration, recordedRemuneration, total: centsToYuan(toCents(otherCosts) + toCents(remuneration)) };
 }
 
-function titleField(value: string, label: string): string {
+function titleField(value: string, code: CaseExecutionErrorCode): string {
   const title = value.trim();
-  if (!title || title.length > 256) throw new Error(`请填写 1 至 256 字的${label}`);
+  if (!title || title.length > 256) throw new CaseExecutionError(code);
   return title;
 }
 
 export async function saveEstateAsset(conn: QueryConn, input: EstateAssetInput, prior?: LedgerEntry): Promise<void> {
   const rosterId = input.secured_creditor_code?.trim() || undefined;
-  if (rosterId && !rosterId.startsWith("creditor_roster:")) throw new Error("请选择担保债权人名册记录");
+  if (rosterId && !rosterId.startsWith("creditor_roster:")) throw new CaseExecutionError("chooseSecuredCreditor");
   const data = {
     ...input,
-    asset_name: titleField(input.asset_name, "财产名称"),
+    asset_name: titleField(input.asset_name, "invalidAssetName"),
     appraisal_value: centsToYuan(toCents(input.appraisal_value, "评估价值")),
     realized_net_value: centsToYuan(toCents(input.realized_net_value, "变现净额")),
     collateral_tag: input.collateral_tag?.trim() || undefined,
@@ -100,13 +102,13 @@ export async function saveEstateAsset(conn: QueryConn, input: EstateAssetInput, 
     ? "UPDATE $id MERGE $data WHERE updated_at = $updated RETURN id; /* redact */"
     : "CREATE estate_asset CONTENT $data RETURN id; /* redact */",
   { data, ...(prior && { id: prior.id, updated: prior.updated_at }) });
-  if (rows.length !== 1) throw new Error("台账记录已更新或无法保存，请刷新后重试");
+  if (rows.length !== 1) throw new CaseExecutionError("ledgerChanged");
 }
 
 export async function saveEstateExpense(conn: QueryConn, input: EstateExpenseInput, prior?: LedgerEntry): Promise<void> {
   const data = {
     ...input,
-    title: titleField(input.title, "费用名称"),
+    title: titleField(input.title, "invalidExpenseName"),
     amount: centsToYuan(toCents(input.amount, "费用金额")),
     note: input.note?.trim() || undefined,
   };
@@ -114,11 +116,11 @@ export async function saveEstateExpense(conn: QueryConn, input: EstateExpenseInp
     ? "UPDATE $id MERGE $data WHERE updated_at = $updated RETURN id; /* redact */"
     : "CREATE estate_expense CONTENT $data RETURN id; /* redact */",
   { data, ...(prior && { id: prior.id, updated: prior.updated_at }) });
-  if (rows.length !== 1) throw new Error("费用记录已更新或无法保存，请刷新后重试");
+  if (rows.length !== 1) throw new CaseExecutionError("expenseChanged");
 }
 
 export async function removeEstateEntry(conn: QueryConn, entry: LedgerEntry): Promise<void> {
   const rows = await conn.query("DELETE $id WHERE updated_at = $updated RETURN BEFORE; /* redact */",
     { id: new StringRecordId(String(entry.id)), updated: entry.updated_at });
-  if (rows.length !== 1) throw new Error("记录已更新或无法删除，请刷新后重试");
+  if (rows.length !== 1) throw new CaseExecutionError("deleteChanged");
 }

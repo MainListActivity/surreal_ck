@@ -289,7 +289,7 @@
 
 {#snippet reorgExecution()}
   <ReorgExecutionPanel canEdit={canEditCase && (reorg || convertedFromReorg)} closeout={convertedFromReorg}
-    conversions={caseRecord?.procedure_conversions} onupdated={refreshAfterReorgUpdate}
+    conversions={caseRecord?.procedure_conversions} currencyCode={caseRecord?.currency_code} onupdated={refreshAfterReorgUpdate}
     onconvert={canEditCase && reorg ? () => openConversion("reorg") : undefined} />
   {#if convertAt === "reorg"}<div class="case-banner">{@render conversionForm()}</div>{/if}
 {/snippet}

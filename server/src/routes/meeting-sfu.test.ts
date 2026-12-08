@@ -321,6 +321,44 @@ test.each([
   }
 });
 
+test("到达转录出口时过期的帧重新查验，停权后队列中的帧一并丢弃", async () => {
+  const { service, host } = rosterTelemetryFixture();
+  const heard: number[] = [];
+  let checks = 0;
+  const app = topologyFixture(service, config, () => ({
+    async prepareFrame() {
+      checks += 1;
+      if (checks === 1) return () => false;
+      if (checks === 2) return () => true;
+    },
+    async close() {},
+  }));
+  service.setTranscribeRouter({
+    health: new ProviderHealth(),
+    providers: [{ name: "fake", open() {
+      return { append: pcm => heard.push(pcm[0]!), end() {}, close() {} };
+    } }],
+  });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch, websocket });
+  try {
+    const actor = { ...host, subject: "host", workspaceAdmin: false };
+    const room = await service.create(actor, 2);
+    service.setTranscribing(actor, room.id, true);
+    const { ticket } = service.issueTranscriptTicket(actor, room.id);
+    const speaker = service.participants(actor, room.id).find(person => person.role === "host")!;
+    const client = websocketProbe(server.url, `/api/meeting/sfu/transcription/stream?ticket=${ticket}`);
+    await new Promise(resolve => client.socket.addEventListener("open", resolve, { once: true }));
+    client.socket.send(JSON.stringify({ t: "speaker", i: 3, id: speaker.id }));
+    for (const value of [1, 2, 3]) client.socket.send(new Uint8Array([3, value, 0]));
+    expect(await client.closed()).toBe(4409);
+    expect(checks).toBe(3);
+    expect(heard).toEqual([1]);
+  } finally {
+    server.stop(true);
+    service.close();
+  }
+});
+
 test("受控房间要求主持人与访客确认，只有受控房间派发已签名轨道录制事件", async () => {
   const tracks: string[] = [];
   const { service, host, guest, now, post, app, body } = rosterTelemetryFixture(async (_room, track) => { tracks.push(track); });
