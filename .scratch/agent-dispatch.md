@@ -34,3 +34,15 @@ codex 额度：每 5 分钟 `paseo usage` 检查；恢复后 `paseo agent reload
 - 访客等候室全链路（#557 修复 MEETING_GUEST_ORIGIN 漏配；自 #309 / 2026-11-26 起生产不可用）：QA 主持人账号建可邀请访客的会议 → 访客入等候室 → 主持人放行 → 媒体/聊天。
 - #534「无有效内容授权」卡片生产截图（qa-billing-1206，中英）。
 - 验收缺口任务（#567/#569/#570，生产 e0f668dd）的登录态核验：VO04 办公室页（管理员/普通成员，动作可见性、office-request 解决后唤醒、无新增 office 代理）；/ops/ 运营配额动作（fresh preflight、确认后 202、archived/keyset 分页、清空 billing account 被拒）；MCP OAuth 全链路 discovery→授权→tools/list 与撤销即失效；客户 token 访问 /api/ops/* 得 401/403。
+- RecordPicker 修复（#580，优先）：编辑器内引用字段搜索并选中一条记录，徽章应立即显示 displayKey 名称，而不是裸 table:id。另外冒烟排序/筛选下拉、ShareModal/AddRecordModal/LeaveDraftModal 的焦点陷阱和 Escape，以及 SideNav 工作区切换面板（D45）。
+- claims-vertical 登录态（#573/#576）：中文表头多 sheet xlsx 导入闭环、行分析领域提示（模板与非模板对比）、提案确认写回（重放 409）、债权人门户有效 token。
+- VER/VO 登录态（#579）：员工生命周期（requestKey 幂等、participant 403、pause/resume/retire）、办公室纵切 bootstrap、每日债权提醒、ops 员工运行时 health。
+- #511 断线续读：QA 会话制造一次断线，回贴同一 runId 的恢复响应、最终交付和账本回执（PR 评论里有只读查询）。
+- #550 试用单次消费：给 qa-pro-trial-single-use-550 计费账户授予一次资格，用该账户开通试用；运营 GET 读回 eligibilityState=consumed、eligible=false、eligibility.enabled=false、consumed_at 非空、consumed_workspace 指向本次工作区。
+- #551 转写额度帧检查（生产 925b408b）：QA 账号把转写额度用尽后确认会议转写即时停止并提示额度；生命周期变更（降级/到期）后无需重登即生效。
+- #577 英文化第 5 阶段 + 迁移 096（生产 e57c35f4，49 个工作区均为 96）：/en 下三个业务页面无中文残留；名册回执按 096 新行为写入并可读回。
+
+## 12-08 16:10Z codex 周额度耗尽交接
+- d075b8f7：#511、#550 已合入，生产只剩 QA 账号核验（见上）。
+- c5aa6f20 的 #551、70765550 的 #577（迁移 096）：都卡在同步主干后的最后一轮 CI，转交 Devin Free 会话 c5a6aa22，负责合并、发布、生产验证和报告。
+- codex 周额度于 12-14 09:38Z 重置。
