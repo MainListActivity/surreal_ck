@@ -183,3 +183,9 @@
 
 - SHADCN-02 框 4（及框 1 的 dropdown-menu 部分）：WorkspaceSwitcher 下拉已随产品形态演变为 SideNav 内嵌 WorkspaceSwitcherPanel，迁移对象不存在。决定：退役该框，改为 panel 形态验收（切换逻辑单测 + 登录态冒烟），不为对齐旧票重做下拉。
 - SHADCN-03 框 1：RecordPicker 用 bits-ui Popover+Command 组合而非票面 Combobox。目标「bits-ui 接管、零手搓浮层」已达成。决定：接受组合为终态，不迁 Combobox；行为以 harness 与登录态冒烟为准。
+
+## D46 · AI-004 导航确认卡与服务层字面义按现状收口（2026-12-08）
+
+- 框 1/5（导航确认卡 + 确认后自动跳转）：navigate/open-* 被显式排除在可 suspend 白名单外（前端无确认入口，suspend 会成死卡）。决定：退役，现行形态「文本指引 + ambiguous 候选卡」即为终态；不为对齐旧票恢复自动跳转。若后续要做，须先有前端确认入口与 resume 通路，另立票。
+- 框 6（tool 经服务层，不直接 SurrealQL）：票面所指的 pre-pivot 服务层已随 web-only pivot 消失。决定：按操作义验收——tool 走调用者会话与 seam 身份边界（identity-boundary 静态守卫），有证据即勾选并注明「字面义由 D46 改写」。
+- #42（LCA-03 closeout 旧证据）：不合并旧文本，由重审会话按现行证据口径再核验 LCA-03 后关闭。
