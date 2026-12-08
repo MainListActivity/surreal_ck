@@ -83,18 +83,25 @@ COMMIT;
 `;
 
 export async function setTrialEligibility(db: Db, input: { accountKey: string; enabled: boolean; reason: string; subject: string }) {
+  // Keep imported rows in place and use the legacy deterministic ID for new grants.
+  const grantChanges = `
+    regranted_at = IF $enabled AND !enabled THEN time::now() ELSE regranted_at END,
+    consumed_at = IF $enabled THEN NONE ELSE consumed_at END,
+    consumed_workspace = IF $enabled THEN NONE ELSE consumed_workspace END,
+    enabled = $enabled, reason = $reason, approved_by = $subject
+  `;
   await retryAtomicConflict(() => db.query(`
     BEGIN;
     LET $account = (SELECT id FROM billing_account WHERE account_key = $accountKey AND status = "active" LIMIT 1)[0];
     IF $account = NONE { THROW "trial-account-missing"; };
-    INSERT INTO pro_trial_eligibility {
-      billing_account: $account.id, enabled: $enabled, reason: $reason, approved_by: $subject
-    } ON DUPLICATE KEY UPDATE
-      regranted_at = IF $enabled AND !enabled THEN time::now() ELSE regranted_at END,
-      consumed_at = IF $enabled THEN NONE ELSE consumed_at END,
-      consumed_workspace = IF $enabled THEN NONE ELSE consumed_workspace END,
-      enabled = $enabled, reason = $reason, approved_by = $subject
-    RETURN NONE;
+    LET $updated = (UPDATE pro_trial_eligibility SET ${grantChanges}
+      WHERE billing_account = $account.id RETURN VALUE id)[0];
+    IF $updated = NONE {
+      INSERT INTO pro_trial_eligibility {
+        id: type::record("pro_trial_eligibility", [$account.id]),
+        billing_account: $account.id, enabled: $enabled, reason: $reason, approved_by: $subject
+      } ON DUPLICATE KEY UPDATE ${grantChanges} RETURN NONE;
+    };
     COMMIT;
   `, input));
 }

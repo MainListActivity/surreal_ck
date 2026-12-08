@@ -466,6 +466,17 @@ afterAll(async () => { await db.close(); child?.kill(); if (child) await child.e
 localTest("authoritative billing role: workspace admin/member cannot claim", async () => {
   await expect(store.claim({ subject: "workspace-admin", accountKey: "a", name: "A", slug: "trial-a", offerRevision: offer.revision, key: "forbidden" })).rejects.toMatchObject({ status: 403 });
 });
+localTest("新版首次授予的资格能用旧版运营语句撤销", async () => {
+  await db.query(`CREATE billing_account:legacy_revoke CONTENT {
+    account_key: "legacy-revoke", name: "Rollback fixture", kind: "personal", status: "active"
+  };`);
+  await setTrialEligibility(db, { accountKey: "legacy-revoke", enabled: true, reason: "fixture", subject: "operator" });
+  await db.query(`UPSERT type::record("pro_trial_eligibility", [billing_account:legacy_revoke]) CONTENT {
+    billing_account: billing_account:legacy_revoke, enabled: false, reason: "旧版撤权", approved_by: "operator"
+  };`);
+  expect(await db.query(`SELECT enabled, reason FROM pro_trial_eligibility
+    WHERE billing_account = billing_account:legacy_revoke;`)).toEqual([[{ enabled: false, reason: "旧版撤权" }]]);
+});
 localTest("parallel same request produces one claim/workspace identity; changed key cannot obtain another", async () => {
   const input = { subject: "owner", accountKey: "a", name: "A", slug: "trial-a", offerRevision: offer.revision, key: "parallel" };
   const results = await Promise.all(Array.from({ length: 4 }, () => store.claim(input)));

@@ -1,6 +1,8 @@
 import { createProTrialDelivery } from "./pro-trial-delivery";
 import { setTrialEligibility, SurrealTrialStore } from "./pro-trial-store";
 import { ProTrialService } from "./pro-trial";
+import { ProTrialJobs } from "./pro-trial-jobs";
+import { SurrealTrialJobStore } from "./pro-trial-job-store";
 import { ProductEntitlementService } from "../product-entitlement/service";
 import { SurrealProductEntitlementStore } from "../product-entitlement/store";
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -577,11 +579,43 @@ describe("workspace provisioning against local SurrealDB", () => {
       } finally {
         await systemDb.query("REMOVE EVENT fixture_trial_activation_failure ON workspace;");
       }
-      [active] = await Promise.all([
-        service.start(input),
+      const jobs = new ProTrialJobs(new SurrealTrialJobStore(async () => systemDb), store, creator);
+      const { jobId } = await jobs.submit(input);
+      const grant = { accountKey: input.accountKey, reason: "local fixture", subject: "test" };
+      await setTrialEligibility(systemDb, { ...grant, enabled: false });
+      const revoked = await readEligibility();
+      const runJob = async () => {
+        const worker = jobs.startWorker();
+        try {
+          const timeout = AbortSignal.timeout(5_000);
+          while (!timeout.aborted) {
+            const status = await jobs.status(input.subject, jobId);
+            if (status.state === "failed" || status.state === "succeeded") return status;
+            await Bun.sleep(25);
+          }
+          throw new Error("trial job did not reach a terminal state");
+        } finally {
+          worker.stop();
+        }
+      };
+      expect(await runJob()).toMatchObject({
+        state: "failed", error: { code: "trial-forbidden", retryable: false },
+      });
+      expect(await readEligibility()).toEqual(revoked);
+      await expect(jobs.submit(input)).rejects.toMatchObject({ status: 403, code: "trial-forbidden" });
+      await setTrialEligibility(systemDb, { ...grant, enabled: true });
+      await expect(jobs.submit({ ...input, subject: "other-trial-admin" })).rejects.toMatchObject({ status: 403 });
+      await expect(jobs.submit({ ...input, name: "Changed request" })).rejects.toMatchObject({ status: 409, code: "trial-request-conflict" });
+      expect(await jobs.submit(input)).toEqual({ jobId });
+      expect(await jobs.status(input.subject, jobId)).toEqual({ state: "queued" });
+      const [outcome] = await Promise.all([
+        runJob(),
         expect(service.start({ ...input, key: "parallel-positive", slug: "parallel-trial" }))
           .rejects.toMatchObject({ status: 409, code: "trial-already-started" }),
       ]);
+      expect(outcome.state).toBe("succeeded");
+      if (outcome.state !== "succeeded") throw new Error("regranted trial did not succeed");
+      active = outcome.result;
       expect(timing).toHaveBeenCalledWith("[pro-trial] empty content collections", expect.objectContaining({
         collectionKeys: ["lca06_readonly"],
       }));
@@ -600,7 +634,7 @@ describe("workspace provisioning against local SurrealDB", () => {
     const observed = await readObservation();
     expect(observed).toMatchObject({
       eligibilityState: "consumed", eligible: false,
-      eligibility: { consumed_at: expect.any(String), consumed_workspace: String(workspace.id), regranted_at: null },
+      eligibility: { consumed_at: expect.any(String), consumed_workspace: String(workspace.id), regranted_at: expect.any(String) },
     });
     expect(await store.accounts(input.subject)).toEqual([]);
     expect(await service.start(input)).toEqual(active);

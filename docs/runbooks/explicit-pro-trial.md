@@ -24,7 +24,7 @@
 - `POST /api/ops/pro-trial/configuration`：`revisionKey`、`productRevision`、`researchRate`、`rateRevision`（至少 2）、`reminderHours`（1–167 小时）、`fixture`、`reason`、`enabled`（默认 true）。同 key 内容不可改；新配置使用新 key。费率修订必须避免与既有不同费率修订冲突。`enabled:false` 停止新领取；已有领取仍可按原不可变版本恢复。
 - `POST /api/ops/pro-trial/eligibility` 接收 `accountKey`、`enabled` 和 `reason`。仅已有 active 账户可被放行。运营在开通前撤销资格后，待开通的原请求须等重新授予后才能恢复。
 - 每次授权可成功开通一次。工作区激活的同一事务会关闭资格，记录 `consumed_at` 与 `consumed_workspace`，保留本次批准的原因与批准人。交付失败或补偿清理后可用原请求重试，已开通的原请求仍可由具备账户权限的申请人重放。资格用完后，新请求返回 `trial-already-started`。
-- 再次授予同一账户时调用 `POST /api/ops/pro-trial/eligibility` 并传 `enabled: true`。重授清空消费标记并记录 `regranted_at`。尚未到期的试用订阅或申请仍会阻止重复开通。
+- 再次授予同一账户时调用 `POST /api/ops/pro-trial/eligibility` 并传 `enabled: true`。重授清空消费标记并记录 `regranted_at`。撤权导致异步任务失败时，原申请人可按原请求键和参数重新提交同一任务。尚未到期的试用订阅或其他申请仍会阻止重复开通。
 - 迁移只追加审计字段。存量资格从下一次成功开通时按单次使用规则处理。
 
 fixture:true 显示内部验收说明，不能作为正式商业承诺；语义检索销售承诺仍依赖 LCA12。禁止直接找 token、手工 root 业务写入或开启机器通道。

@@ -51,6 +51,7 @@ export class SurrealTrialJobStore implements TrialJobStore {
 
   async enqueue(input: TrialStart) {
     const jobId = stableSha256(JSON.stringify([input.accountKey, input.key]));
+    // ProTrialJobs.submit rechecks current authority before an explicit resubmission.
     const response = await this.write(`
       BEGIN;
       LET $old = (SELECT * FROM ONLY $id);
@@ -60,7 +61,8 @@ export class SurrealTrialJobStore implements TrialJobStore {
           state = "queued", available_at = time::now();
       } ELSE IF $old.subject = $subject AND $old.name = $name AND $old.slug = $slug
         AND $old.state = "failed"
-        AND ($old.error.retryable = true OR ($old.error.code = "trial-offer-changed" AND $old.offer_revision != $offerRevision)) {
+        AND ($old.error.retryable = true OR $old.error.code = "trial-forbidden"
+          OR ($old.error.code = "trial-offer-changed" AND $old.offer_revision != $offerRevision)) {
         UPDATE $id SET state = "queued", available_at = time::now(), email = $email,
           offer_revision = $offerRevision, progress = NONE, error = NONE;
       };
