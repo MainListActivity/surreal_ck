@@ -181,7 +181,7 @@ jobs:
             ./src/db/workspace-read-only.integration.test.ts \
             ./src/db/meeting-notes.integration.test.ts ./src/billing/paddle-webhook.integration.test.ts ./src/billing/paddle-billing-country.integration.test.ts \
             ./src/billing/workspace-billing.integration.test.ts ./src/ops/legal-billing.integration.test.ts \
-            ./src/delivery/delivery-order.integration.test.ts \
+            ./src/delivery/delivery-order.integration.test.ts ./src/ai/delivery.integration.test.ts \
             --preload ./test/setup-env.ts
           pnpm --filter @surreal-ck/web exec bun test ./src/lib/claims-interest.integration.test.ts \
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \

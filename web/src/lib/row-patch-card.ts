@@ -58,6 +58,7 @@ export type RowPatchCardState = {
 
 export type RowPatchCardDeps = {
   proposal: ConfirmableRecordProposal;
+  initiallyCommitted?: boolean;
   write: (values: Record<string, unknown>) => Promise<RowPatchWriteResult>;
   resume: (decision: RowPatchResumeDecision) => Promise<void>;
   onChange?: (state: RowPatchCardState) => void;
@@ -89,12 +90,12 @@ export function createRowPatchCard(deps: RowPatchCardDeps) {
       accepted: true,
     })),
     error: null,
-    writeCommitted: false,
+    writeCommitted: deps.initiallyCommitted ?? false,
   };
 
   // 初始 fields 全部接受，提案自带的重复 field 此刻即已处于 accepted；
   // 构建时立即进入可见 error 态，不等用户 confirm 才暴露。
-  const initialDuplicate = findDuplicateAcceptedField(state.fields);
+  const initialDuplicate = state.writeCommitted ? null : findDuplicateAcceptedField(state.fields);
   if (initialDuplicate !== null) {
     state.status = "error";
     state.error = duplicateFieldMessage(initialDuplicate);
@@ -126,7 +127,7 @@ export function createRowPatchCard(deps: RowPatchCardDeps) {
   }
 
   /**
-   * resume 失败时回到 error 态保留卡片（写入可能已落库，重试 confirm 走 MERGE 幂等）。
+   * resume 失败时回到 error 态保留卡片。写入已提交时只重试续跑。
    * 例外：具名栅栏 409（chat-write-fence-*）说明该 suspend 已被另一实例落定——
    * 标 stale 终态而非 error，重试在服务端语义上永远不可能成功。
    */

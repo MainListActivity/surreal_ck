@@ -8,6 +8,8 @@ test("AI 抽屉使用可访问的语言标签和带参数的状态文案", async
   const source = await Bun.file(new URL("../../components/AiDrawer.svelte", import.meta.url)).text();
   expect(source).toContain('class="ai-drawer" lang={localeTag($aiCatalog.language)} aria-label={copy.title}');
   expect(source).toContain("aria-label={copy.close}");
+  expect(source).toContain("onclick={() => void session.retryStream()}");
+  expect(source).toContain("{copy.reconnectingStream}");
   expect(aiEn.title).toBe("Ask Jiji");
   expect(aiZh.title).toBe("问问吉吉");
   expect(aiEn.confirmFields(1)).toBe("Confirm write (1 field)");
@@ -16,6 +18,7 @@ test("AI 抽屉使用可访问的语言标签和带参数的状态文案", async
 
 test("应用错误和进度标签可翻译，但保留工具标识和用户任务", () => {
   expect(aiRuntimeMessage(aiZh.runtimeMessage.forbidden, aiEn, aiEn.sendProblem)).toBe(aiEn.runtimeMessage.forbidden);
+  expect(aiRuntimeMessage(aiZh.runtimeMessage.streamRetryExhausted, aiEn, aiEn.sendProblem)).toBe(aiEn.runtimeMessage.streamRetryExhausted);
   expect(aiProgressMessage({ kind: "tool-call", toolId: "searchRecord", runId: "run" }, aiEn)).toBe("Running searchRecord…");
   expect(aiProgressMessage({ kind: "agent-step", agentName: "rowAnalysisAgent", taskText: "巡检规程", runId: "run" }, aiEn)).toBe("rowAnalysisAgent: 巡检规程");
 });
