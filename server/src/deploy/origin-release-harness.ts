@@ -55,6 +55,12 @@ bunx() {
 }
 bun() {
   echo "bun:$*" >>"$GATE_LOG"
+  case "$*" in
+    *validate-runtime-env.ts*)
+      if [ -n "\${T_FEATURE_CONFIG_RC:-}" ]; then return "$T_FEATURE_CONFIG_RC"; fi
+      printf '%s\\n' 'feature-config gate: ok'
+      return 0 ;;
+  esac
   if [ -n "\${T_CHECKER_RC:-}" ]; then return "$T_CHECKER_RC"; fi
   if [ -n "\${T_CHECKER_SEQ:-}" ]; then
     local n
@@ -281,6 +287,7 @@ export function runEnv(h: Harness, extraEnv: Record<string, string> = {}): Recor
     ORIGIN_ENV_FILE: h.envFile,
     ORIGIN_STAGING_DIR: h.stagingDir,
     ORIGIN_SERVICE: h.service,
+    ORIGIN_BUN_BIN: "bun",
     ORIGIN_KEEP_RELEASES: "8",
     REVOCATION_GATE_DRAIN_SEC: "0",
     ORIGIN_BRIDGE: "0",

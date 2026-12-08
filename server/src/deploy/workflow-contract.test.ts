@@ -193,9 +193,10 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     expect(withSecrets[0]?.[2].name).toBe("Build release bundle and env additions");
   });
 
-  test("env additions 显式配置生产访客会议同源入口", () => {
+  test("env additions 显式配置生产访客与名册会议同源入口", () => {
     const build = (doc.jobs.origin.steps as Step[]).find((step) => step.name === "Build release bundle and env additions");
     expect(String(build?.run ?? "")).toContain('printf \'MEETING_GUEST_ORIGIN=%s\\n\' "https://l.maplayer.top" >> env.additions');
+    expect(String(build?.run ?? "")).toContain('printf \'MEETING_ROSTER_ORIGIN=%s\\n\' "https://l.maplayer.top" >> env.additions');
   });
 
   test("上传步骤与激活步骤存在，且其 run 不含 systemctl、--launch 或 --recover", () => {
@@ -311,6 +312,23 @@ describe("deploy-production.yml（自动发布编排）", () => {
 
   test("job precheck 仍然存在", () => {
     expect(doc.jobs.precheck).toBeDefined();
+  });
+
+  test("server release env 契约在静态配置校验前执行，secret 只注入校验步骤", () => {
+    const contractJob = doc.jobs["server-config-contract"];
+    expect(contractJob).toBeDefined();
+    expect(needsOf(doc.jobs.precheck)).toContain("server-config-contract");
+    expect(contractJob.environment?.name).toBe("production");
+    expect(contractJob.env?.ALL_SECRETS).toBeUndefined();
+    const steps = contractJob.steps as Step[];
+    const validate = steps.find((step) => step.name === "Validate server release env contract");
+    expect(String(validate?.run ?? "")).toContain("bun server/src/config/check-release-env.ts");
+    expect(validate?.env?.ALL_SECRETS).toBe("${{ toJSON(secrets) }}");
+    expect(validate?.env?.ALL_VARS).toBe("${{ toJSON(vars) }}");
+    expect(String(validate?.run ?? "")).not.toContain("echo $ALL_SECRETS");
+    for (const step of steps.filter((item) => item !== validate)) {
+      expect(JSON.stringify(step)).not.toContain("toJSON(secrets)");
+    }
   });
 
   describe("Paddle 结账发布配置", () => {
