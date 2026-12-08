@@ -1,5 +1,6 @@
 import type { ParsedXlsxImport } from "./xlsx-import";
 import type { Locale } from "./i18n/locale";
+import { SPREADSHEET_IMPORT_MAX_BYTES, spreadsheetImportSizeError } from "./spreadsheet-import-limits";
 
 export type XlsxParserWorker = {
   onmessage: ((event: MessageEvent) => void) | null;
@@ -10,6 +11,7 @@ export type XlsxParserWorker = {
 
 export type XlsxFileLike = {
   name: string;
+  size?: number;
   arrayBuffer: () => Promise<ArrayBuffer>;
 };
 
@@ -40,8 +42,20 @@ export function createXlsxParseTask(
       worker.terminate();
       reject(new Error("XLSX 解析失败，请检查文件后重试"));
     };
+    if (typeof file.size === "number" && file.size > SPREADSHEET_IMPORT_MAX_BYTES) {
+      settled = true;
+      worker.terminate();
+      reject(spreadsheetImportSizeError(file.size, language));
+      return;
+    }
     void file.arrayBuffer().then((data) => {
       if (settled) return;
+      if (data.byteLength > SPREADSHEET_IMPORT_MAX_BYTES) {
+        settled = true;
+        worker.terminate();
+        reject(spreadsheetImportSizeError(data.byteLength, language));
+        return;
+      }
       worker.postMessage({ data, fileName: file.name, ...(language ? { language } : {}) }, [data]);
     }, (cause) => {
       if (settled) return;
