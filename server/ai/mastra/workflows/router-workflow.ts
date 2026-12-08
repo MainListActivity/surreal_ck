@@ -471,6 +471,12 @@ function getRuntime(requestContext: { get(key: string): unknown }): RouterRuntim
  * PG-1：run 取消后立刻抛——挡在 setState / suspend / onSuspend 之前，
  * 迟到 executor 结果不得再推进 workflow 状态或发确认卡。
  */
+/** SurrealDB 权限拒绝判定：引擎 PERMISSIONS 与 access 层都以 IAM/permission 措辞抛错。 */
+function isPermissionDeniedError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /not enough permissions|permission\s*denied|iam error/i.test(message);
+}
+
 function throwIfAborted(signal: AbortSignal | undefined): void {
   if (signal?.aborted) throw new AiRunCancelledError();
 }
@@ -743,24 +749,34 @@ export function createRouterWorkflow() {
       // PG-1 诊断 §4-2：工具调用持久化——full record 进 runtime.toolCalls（done 事件带出，
       // 经 chat_delivery envelope 持久），脱敏摘要随 step 进 workflow state。
       const stepCalls: AiToolCallRecord[] = [];
-      const result = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME[planItem.category] ?? planItem.category, () =>
-        executor({
-          taskText: planItem.taskText,
-          originalRequest: state.originalRequest,
-          shared: {
-            userContext,
-            confirmed: state.confirmed,
-          },
-          runId: runtime.runId,
-          surrealSession: runtime.surrealSession,
-          onDelta,
-          openContentSession: runtime.openContentSession,
-          signal: ctx.abortSignal,
-          onToolCall: (call) => {
-            stepCalls.push(call);
-            (runtime.toolCalls ??= []).push(call);
-          },
-        }));
+      let result: SubAgentOutput;
+      try {
+        result = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME[planItem.category] ?? planItem.category, () =>
+          executor({
+            taskText: planItem.taskText,
+            originalRequest: state.originalRequest,
+            shared: {
+              userContext,
+              confirmed: state.confirmed,
+            },
+            runId: runtime.runId,
+            surrealSession: runtime.surrealSession,
+            onDelta,
+            openContentSession: runtime.openContentSession,
+            signal: ctx.abortSignal,
+            onToolCall: (call) => {
+              stepCalls.push(call);
+              (runtime.toolCalls ??= []).push(call);
+            },
+          }));
+      } catch (error) {
+        // SurrealDB PERMISSIONS 拒绝（或 access 校验失败）不拖垮整轮：该步降级为
+        // answerUnavailable 通知，workflow 继续后续步骤或正常收尾——工具层权限拒绝
+        // 是数据面常态（participant 无 DDL、行权限不覆盖），不是基础设施故障。
+        // 取消/超时等其他错误维持原语义向外抛（含 diag fatal 还原）。
+        if (!isPermissionDeniedError(error)) throw error;
+        result = { text: "", confirmed: {}, replyParts: [{ code: "answerUnavailable" }] };
+      }
       // 迟到结果防护：run 已取消时不得再推进 state / suspend / 事件。
       guardAbort();
       const noMatch = emptyCandidateReply(result.suspend);

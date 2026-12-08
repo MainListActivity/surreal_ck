@@ -449,3 +449,51 @@ describe("行分析 reasoning-only / 流中断的工作流级回归（def-row-an
     expect(done).toEqual([]);
   });
 });
+
+describe("PERMISSIONS 降级（03-tool-auth-rewrite 框：tool 权限拒绝不崩、兜底收尾）", () => {
+  test("executor 抛 SurrealDB 权限拒绝 → run 不崩，该步降级 answerUnavailable 并正常 done", async () => {
+    const mastra = makeMastra();
+    const executors = makeExecutors({
+      navigation: async () => { throw new Error("IAM error: Not enough permissions"); },
+      chitchat: streamingExecutor(["兜底回答"]),
+    });
+    const doneMessages: Array<{ content: string; replyParts?: unknown[] }> = [];
+    const result = await runRouterChat({
+      mastra,
+      text: "打开工作簿",
+      userContext: ctx,
+      surrealSession: fakeSession,
+      executors,
+      llmCaller: async () => "不应调用",
+      planOverride: [
+        { category: "navigation", taskText: "打开工作簿" },
+        { category: "chitchat", taskText: "陪用户聊" },
+      ],
+      streamId: "perm-degrade",
+      pushChunk: (event) => {
+        if (event.type === "done") doneMessages.push({ content: event.message.content, replyParts: event.message.replyParts as unknown[] });
+      },
+    });
+    expect(result.status).toBe("success");
+    expect(result.finalText).toBe("兜底回答");
+    expect(doneMessages).toHaveLength(1);
+    expect(JSON.stringify(doneMessages[0].replyParts)).toContain("answerUnavailable");
+  });
+
+  test("非权限错误（如超时）维持原语义向外抛，不被降级吞掉", async () => {
+    const mastra = makeMastra();
+    const executors = makeExecutors({
+      navigation: async () => { throw new Error("socket timeout after 30s"); },
+    });
+    await expect(runRouterChat({
+      mastra,
+      text: "打开工作簿",
+      userContext: ctx,
+      surrealSession: fakeSession,
+      executors,
+      llmCaller: async () => "不应调用",
+      planOverride: [{ category: "navigation", taskText: "打开工作簿" }],
+      streamId: "perm-non-degrade",
+    })).rejects.toThrow();
+  });
+});

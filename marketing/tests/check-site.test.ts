@@ -111,9 +111,11 @@ describe("分享与 meta 标签", () => {
     ]);
   });
 
-  test("有 canonical 的页面缺少分享标签时逐项报错", () => {
+  test("有 canonical 的页面缺少分享标签时逐项报错", async () => {
+    const { legalVersions } = await import("../src/legal/operator");
     const route = "/legal/terms/";
-    const html = page(route, "en", { en: route, "x-default": route })
+    const versionLine = `<small>Version ${legalVersions.terms.version} · Effective ${legalVersions.terms.effective}</small>`;
+    const html = page(route, "en", { en: route, "x-default": route }, versionLine)
       .replace('<meta name="description" content="Page summary">', "")
       .replace('<meta property="og:title" content="Page title">', "")
       .replace('<meta property="og:description" content="Page summary">', "")
@@ -287,9 +289,10 @@ describe("sitemap 与 robots", () => {
 });
 
 describe("上线前置条件", () => {
-  test("英文站上线后不允许待填写的法律信息", () => {
+  test("英文站上线后不允许待填写的法律信息", async () => {
+    const { legalVersions } = await import("../src/legal/operator");
     const route = "/legal/terms/";
-    const html = new Map([[route, page(route, "en", { en: route, "x-default": route }, "operated by ⟦TO BE FILLED⟧")]]);
+    const html = new Map([[route, page(route, "en", { en: route, "x-default": route }, `operated by ⟦TO BE FILLED⟧ <small>Version ${legalVersions.terms.version} · Effective ${legalVersions.terms.effective}</small>`)]]);
     const edge = new Set(["/_worker.js", "/_routes.json"]);
     expect(findPolicyProblems(html, new Map(), edge, false)).toEqual([]);
     expect(findPolicyProblems(html, new Map(), edge, true)).toEqual([
@@ -317,5 +320,26 @@ describe("边缘 Worker 导出检查", () => {
     expect(findPolicyProblems(new Map(), texts, new Set(["/_worker.js", "/_routes.json"]))).toEqual([
       "_worker.js 导出了 ENGLISH_HOME_READY：Workers 运行时只接受默认导出的处理函数，启动会失败",
     ]);
+  });
+});
+
+describe("法律文本版本与生效日期门禁", () => {
+  test("展示登记版本与生效日的法律页面通过；缺失或错位被拦截", async () => {
+    const { legalVersions } = await import("../src/legal/operator");
+    const legalHtml = new Map(Object.entries(legalVersions).map(([name, meta]) => {
+      const route = `/legal/${name}/`;
+      return [route, page(route, "en", { en: route, "x-default": route }, `<small>Version ${meta.version} · Effective ${meta.effective}</small>`)];
+    }));
+    const versionProblems = (problems: string[]) => problems.filter((p: string) => p.includes("版本号") || p.includes("生效日期"));
+    expect(versionProblems(findPolicyProblems(new Map(legalHtml), new Map(), edgeFiles))).toEqual([]);
+
+    const broken = new Map(legalHtml);
+    broken.set("/legal/terms/", page("/legal/terms/", "en", { en: "/legal/terms/", "x-default": "/legal/terms/" }, "<small>Version 1999-01-01 · Effective January 1, 1999</small>"));
+    broken.delete("/legal/refunds/");
+    const problems = versionProblems(findPolicyProblems(new Map(broken), new Map(), edgeFiles));
+    expect(problems).toContain(`/legal/terms/ 未展示登记版本号 ${legalVersions.terms.version}`);
+    expect(problems).toContain(`/legal/terms/ 未展示登记生效日期 ${legalVersions.terms.effective}`);
+    // 缺失的 /legal/refunds/ 不在本门禁报错（由死链与 sitemap 门禁覆盖）。
+    expect(problems.some((p: string) => p.includes("/legal/refunds/"))).toBe(false);
   });
 });

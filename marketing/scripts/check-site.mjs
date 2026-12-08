@@ -6,7 +6,7 @@ import { parse } from "parse5";
 import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
 import { MARKETING_CSP_REPORT_ONLY_DIRECTIVES } from "../src/edge/security-policy.ts";
 import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
-import { PENDING_MARKER } from "../src/legal/operator.ts";
+import { PENDING_MARKER, legalVersions } from "../src/legal/operator.ts";
 
 const ATTRIBUTE = /\s(?:href|src)="([^"]*)"/gu;
 const ID = /\sid="([^"]+)"/gu;
@@ -330,6 +330,16 @@ export function findSitemapProblems(html, texts) {
  */
 export function findPolicyProblems(html, texts, assets, englishHomeReady = ENGLISH_HOME_READY) {
   const problems = [];
+  // 法律文本版本与生效日期门禁：页面正文展示的版本/生效日必须与 operator.ts 登记一致，
+  // 防止改版本号漏改文案（或反之）导致交付授权记录的 terms_hash 指向错误文本。
+  for (const [name, meta] of Object.entries(legalVersions)) {
+    const route = `/legal/${name}/`;
+    const content = html.get(route);
+    // 页面缺失由死链与 sitemap 门禁覆盖；此处只对存在的页面校验版本与生效日期。
+    if (!content) continue;
+    if (!content.includes(`Version ${meta.version}`)) problems.push(`${route} 未展示登记版本号 ${meta.version}`);
+    if (!content.includes(`Effective ${meta.effective}`)) problems.push(`${route} 未展示登记生效日期 ${meta.effective}`);
+  }
   if (englishHomeReady) {
     for (const [route, content] of html) {
       if (content.includes(PENDING_MARKER)) problems.push(`${route} 仍有待填写的法律信息（${PENDING_MARKER}），英文站上线前必须补全`);
