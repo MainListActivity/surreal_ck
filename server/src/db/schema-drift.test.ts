@@ -45,6 +45,17 @@ describe("parseTableFields", () => {
     expect(parseTableFields("t", null)).toEqual([]);
     expect(parseTableFields("t", [{}])).toEqual([]);
   });
+
+  test("保留字字段名反引号归一化（生产误报实证）", () => {
+    const fields = parseTableFields("t", [{
+      fields: [
+        { name: "`sequence`", kind: "int" },
+        { name: "`before`", kind: "none | object" },
+        { name: "normal", kind: "string" },
+      ],
+    }]);
+    expect(fields.map((f) => f.name)).toEqual(["sequence", "before", "normal"]);
+  });
 });
 
 describe("kind 分类", () => {

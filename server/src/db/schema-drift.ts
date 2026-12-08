@@ -71,9 +71,14 @@ export function parseTableFields(table: string, infoResult: unknown): FieldInfo[
   const out: FieldInfo[] = [];
   for (const f of fields) {
     if (typeof f !== "object" || f === null) continue;
-    const name = Reflect.get(f, "name");
+    const rawName = Reflect.get(f, "name");
     const kind = Reflect.get(f, "kind");
-    if (typeof name !== "string" || typeof kind !== "string") continue;
+    if (typeof rawName !== "string" || typeof kind !== "string") continue;
+    // 保留字字段名在 INFO 输出中带反引号（实测：`sequence`/`before`/`after` 返回为
+    // "`sequence`" 等），而物理行键不带——不归一化会把 schema 字段误判为缺失+多余双重漂移。
+    const name = rawName.length > 2 && rawName.startsWith("`") && rawName.endsWith("`")
+      ? rawName.slice(1, -1)
+      : rawName;
     if (name.includes(".")) continue; // 嵌套字段（x.* 与 x.y 点路径）v1 不覆盖：实测父对象缺失时嵌套键不触发全行强制失败
     const defaultExpr = Reflect.get(f, "default");
     out.push({
