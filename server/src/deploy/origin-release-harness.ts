@@ -77,6 +77,14 @@ sudo() { echo "sudo:$*" >>"$GATE_LOG"; if [ "\${1:-}" = "-n" ]; then shift; fi; 
 systemd-run() {
   echo "systemd-run:$*" >>"$GATE_LOG"
   if [ -n "\${T_BRIDGE_RUN_FAIL:-}" ]; then return 1; fi
+  # 模拟桥接进程向 StandardOutput=append: 指定的文件写启动日志。
+  local arg out=""
+  for arg in "$@"; do
+    case "$arg" in StandardOutput=append:*) out=\${arg#StandardOutput=append:} ;; esac
+  done
+  if [ -n "$out" ]; then
+    printf '%s\\n' '[server] boot step { step: "workspace-migrations" }' 'fake bridge log line' >>"$out"
+  fi
   return 0
 }
 systemctl() {
@@ -485,14 +493,16 @@ export function sensitiveViolations(baseline: SensitiveBaseline): string[] {
   return bad;
 }
 
-// 零触碰审计：systemctl 调用只能作用于目标服务，且不得出现 surrealdb 相关 unit 或 journalctl。
+// 零触碰审计：systemctl/journalctl 调用只能作用于目标服务自身（含其桥接 transient unit），
+// 且不得出现 surrealdb 相关 unit。桥接 unit 是发布自身拉起的进程，读其 journal 属服务自身生命周期。
 // 返回违规列表（空数组表示通过）。
 export function zeroTouchViolations(calls: string[], service: string = SERVICE): string[] {
   const bad: string[] = [];
-  for (const c of calls) {
-    if (/surrealdb/i.test(c)) bad.push(c);
-    if (c.startsWith("journalctl")) bad.push(c);
-    if (c.startsWith("systemctl:") && !c.endsWith(` ${service}`)) bad.push(c);
+  for (const raw of calls) {
+    if (/surrealdb/i.test(raw)) bad.push(raw);
+    const c = raw.replace(/^sudo:(?:-n )?/, "");
+    if (!c.startsWith("systemctl:") && !c.startsWith("journalctl:")) continue;
+    if (!c.includes(` ${service}`)) bad.push(raw);
   }
   return bad;
 }

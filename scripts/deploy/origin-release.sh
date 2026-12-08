@@ -32,6 +32,7 @@ export PATH="$HOME/.bun/bin:$PATH"
 state_dir="$root/deploy-state"
 lock_dir="$state_dir/lock"
 env_dir="$root/backups/env"
+bridge_log="$state_dir/bridge.log"
 
 # 当前激活上下文：由 launch / worker / recover / 前台入口分别填充。
 release_id=""
@@ -788,8 +789,12 @@ start_bridge() {
   set_phase bridge "starting $bridge_unit from $release on port $bridge_port"
   sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1 || true
   sudo -n systemctl reset-failed "$bridge_unit" >/dev/null 2>&1 || true
+  # 桥接输出落到本激活状态目录（不落 journald）：健康失败时无需读取主机日志即可回读启动输出，
+  # 保住部署工具「不碰主机 journal」的零触碰不变量。每次激活先截断， activations 由锁串行。
+  : >"$bridge_log"
   if ! sudo -n systemd-run --quiet --unit="$bridge_unit" --uid="$(id -un)" --gid="$(id -gn)" \
     --working-directory="$release" -p KillMode=mixed -p TimeoutStopSec=30 \
+    -p "StandardOutput=append:$bridge_log" -p "StandardError=append:$bridge_log" \
     --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
     --setenv=HOST=127.0.0.1 --setenv=PORT="$bridge_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
     "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
@@ -800,10 +805,26 @@ start_bridge() {
   : >"$state_dir/bridge.active"
   if ! healthy "$bridge_health_url" "$bridge_health_cs"; then
     echo "bridge: $bridge_unit did not become healthy on port $bridge_port" >&2
+    dump_bridge_log
     stop_bridge
     return 1
   fi
   echo "bridge: $bridge_unit is serving $release_id on port $bridge_port"
+}
+
+# 桥接健康失败时把 unit 状态与应用输出尾部写入发布日志：没有这一步，
+# CI 只能看到「未健康」，无法区分迁移失败、启动崩溃与环境问题。
+# 应用自身不打印 env/密钥；这里只读本激活状态目录下的桥接输出，不取 systemctl show 的 Environment。
+dump_bridge_log() {
+  echo "bridge: ---- begin $bridge_unit diagnostics ----" >&2
+  sudo -n systemctl show "$bridge_unit" -p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts 2>/dev/null \
+    | sed 's/^/bridge: unit /' >&2 || echo "bridge: WARN systemctl show unavailable" >&2
+  if [ -s "$bridge_log" ]; then
+    tail -n 120 "$bridge_log" | sed 's/^/bridge: log /' >&2
+  else
+    echo "bridge: WARN $bridge_log missing or empty" >&2
+  fi
+  echo "bridge: ---- end $bridge_unit diagnostics ----" >&2
 }
 
 stop_bridge() {
