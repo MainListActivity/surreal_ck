@@ -97,5 +97,50 @@ class EntryEquivalenceTest(unittest.TestCase):
         self.assertIn('--notify-export-complete "$NOTIFY"', self.src)
 
 
+class ShebangDirectExecTest(unittest.TestCase):
+    """主机按路径直接执行（不经 python3 前缀）必须可运行——
+    `#!/usr/bin/env python3 -I` 在 Linux 下内核把 'python3 -I' 整串作为 env 的
+    单个参数，必然 127。本测试按安装后的真实调用方式执行，防回退。"""
+
+    REPO = Path(__file__).resolve().parents[3]
+
+    def _direct_exec(self, script, *argv):
+        import tempfile
+        import shutil
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / script.name
+            shutil.copy(script, copy)
+            os.chmod(copy, 0o755)
+            return subprocess.run([str(copy), *argv], capture_output=True, timeout=30)
+
+    def test_orchestrator_direct_exec_help(self):
+        script = Path(__file__).parent / "sck_backup_window.py"
+        result = self._direct_exec(script, "--help")
+        self.assertEqual(result.returncode, 0,
+                         f"直接执行失败（rc={result.returncode}）：{result.stderr.decode()[:200]}")
+        self.assertIn("fence", result.stdout.decode())
+
+    def test_fingerprint_tool_direct_exec_help(self):
+        script = self.REPO / "scripts/deploy/origin-runtime-fingerprint.py"
+        result = self._direct_exec(script, "--help")
+        self.assertEqual(result.returncode, 0,
+                         f"直接执行失败（rc={result.returncode}）：{result.stderr.decode()[:200]}")
+
+    def test_no_env_shebang_with_args_in_deploy_scripts(self):
+        """全仓扫描：env shebang 携带参数的写法在 Linux 必炸，禁止新增。"""
+        offenders = []
+        for script in (self.REPO / "scripts").rglob("*"):
+            if not script.is_file() or script.suffix in (".pyc",):
+                continue
+            try:
+                first = script.open("rb").readline().decode("utf-8", "replace").strip()
+            except OSError:
+                continue
+            if first.startswith("#!/usr/bin/env ") and len(first.split()) > 2:
+                offenders.append(f"{script.relative_to(self.REPO)}: {first}")
+        self.assertEqual(offenders, [], "env shebang 携带参数（Linux 必炸）：" + "; ".join(offenders))
+
+
 if __name__ == "__main__":
     unittest.main()
