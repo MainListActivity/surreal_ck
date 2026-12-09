@@ -1,8 +1,9 @@
+import { isSurrealPermissionDenied } from "./surreal-permission-denial";
 import { AiReplyPartSchema, type AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { summarizeToolCallForAudit } from "./agent-executor";
 import { z } from "zod";
-import { NotAllowedError, StringRecordId, type Surreal } from "surrealdb";
+import { StringRecordId, type Surreal } from "surrealdb";
 import type {
   ResearchAuthorization,
   AiMessageChunkEvent,
@@ -467,15 +468,6 @@ function getRuntime(requestContext: { get(key: string): unknown }): RouterRuntim
   return runtime;
 }
 
-// SDK 的 NotAllowed 也包含过期会话、无效登录等；只接住已经认证后的权限拒绝。
-function isSurrealPermissionDenied(error: unknown): boolean {
-  if (error instanceof NotAllowedError) {
-    return error.details?.kind === "Auth" && error.details.details.kind === "NotAllowed";
-  }
-  // 旧版引擎/工具可能将 IAM 错误转为普通 Error。不要把任意 IAM/HTTP 403 当数据权限。
-  return error instanceof Error && /^IAM error: Not enough permissions(?: to perform this action)?[.!]?$/i.test(error.message);
-}
-
 /**
  * PG-1：run 取消后立刻抛——挡在 setState / suspend / onSuspend 之前，
  * 迟到 executor 结果不得再推进 workflow 状态或发确认卡。
@@ -777,7 +769,7 @@ export function createRouterWorkflow() {
           const fallback = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME.chitchat, () =>
             runtime.executors.chitchat({
               taskText: "请用对方的语言简短说明：当前账号没有权限完成此操作。不要尝试执行或建议重试。",
-              shared: { userContext: { route: { screen: "home" }, workbook: null, sheet: null, selectedRow: null, contextHint: "" }, confirmed: {} },
+              shared: { userContext: { uiLocale: userContext.uiLocale, route: { screen: "home" }, workbook: null, sheet: null, selectedRow: null, contextHint: "" }, confirmed: {} },
               signal: ctx.abortSignal,
             }));
           return { text: fallback.text, replyParts: [{ code: "answerUnavailable" }], confirmed: {} };

@@ -1,8 +1,10 @@
+import { createTool } from "@mastra/core/tools";
+import { z } from "zod";
 import { describe, expect, test } from "bun:test";
 import { NotAllowedError } from "surrealdb";
 import { Mastra } from "@mastra/core";
 import { InMemoryStore } from "@mastra/core/storage";
-import type { Agent } from "@mastra/core/agent";
+import { Agent } from "@mastra/core/agent";
 import { runRouterChat, type RouterChatStreamPusher } from "./router-chat";
 import { makeAgentExecutor } from "./agent-executor";
 import { createRouterWorkflow, ROUTER_WORKFLOW_ID, type SubAgentExecutor, type SubAgentExecutors } from "./router-workflow";
@@ -484,6 +486,46 @@ describe("权限拒绝不拖垮 Router（#593 的拒绝/超时对照，单步 pl
     });
     expect((await run(denied("NotAllowed"), fallback)).status).toBe("success");
     await expect(run(denied("TokenExpired"), fallback)).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
+  test("真实 Mastra tool-error 流经 agent-executor：仅工具和模型使用隔离假数据", async () => {
+    // @ts-expect-error 安装版本 Mastra 1.36.0 的官方测试入口未提供声明
+    const { MastraLanguageModelV2Mock } = await import("@mastra/core/test-utils/llm-mock");
+    let modelCalls = 0, toolCalls = 0, fallbackCalls = 0;
+    const model = new MastraLanguageModelV2Mock({
+      doStream: async () => {
+        const first = ++modelCalls === 1;
+        return { stream: new ReadableStream({ start(c) {
+          c.enqueue({ type: "stream-start", warnings: [] });
+          if (first) c.enqueue({ type: "tool-call", toolCallId: "fixture", toolName: "readFixture", input: "{}" });
+          c.enqueue({ type: "finish", finishReason: first ? "tool-calls" : "stop", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } });
+          c.close();
+        } }), rawCall: { rawPrompt: null, rawSettings: {} }, warnings: [] };
+      },
+    });
+    const agent = new Agent({ id: "denial-fixture", name: "denial-fixture", instructions: "读取测试数据。", model,
+      tools: { readFixture: createTool({ id: "readFixture", description: "测试数据", inputSchema: z.object({}), execute: async () => {
+        toolCalls++;
+        throw new NotAllowedError({ kind: "NotAllowed", message: "opaque fixture",
+          details: { kind: "Auth", details: { kind: "NotAllowed", details: { actor: "fixture", action: "read", resource: "fixture" } } } });
+      } }) },
+    });
+    const result = await runRouterChat({
+      mastra: makeMastra(), text: "查看测试数据", userContext: ctx, surrealSession: fakeSession,
+      executors: makeExecutors({ navigation: makeAgentExecutor(agent), chitchat: async () => {
+        fallbackCalls++; return { text: "没有权限", confirmed: {} };
+      } }), llmCaller: async () => "不应分类", planOverride: [{ category: "navigation", taskText: "查看测试数据" }], streamId: "real-agent-denial",
+    });
+    expect(result.status).toBe("success");
+    expect(result.finalText).toContain("没有权限");
+    expect(toolCalls).toBe(1);
+    expect(fallbackCalls).toBe(1);
+  });
+
+  test("独立的 chitchat 服务故障不伪造成成功，也不再次递归兜底", async () => {
+    let calls = 0;
+    await expect(run("IAM error: Not enough permissions", async () => { calls++; throw new Error("model offline"); })).rejects.toThrow();
     expect(calls).toBe(1);
   });
 
