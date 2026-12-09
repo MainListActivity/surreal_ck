@@ -1,36 +1,19 @@
 # GitHub production release
 
-公开入口配置与验收见 [Turnstile 运维手册](public-entry-protection.md)。生产数据库归档与恢复见 [异地备份手册](surrealdb-offsite-backup.md)。
+公开入口配置与验收见 [Turnstile 运维手册](public-entry-protection.md)。生产数据库归档与恢复见 [异地备份手册](surrealdb-offsite-backup.md)。依赖漏洞门禁见 [dependency-vuln-gate.md](dependency-vuln-gate.md)。
 
 生产发布由 GitHub Actions 串成一条不可绕过的链：
 
 1. 变更通过 Pull Request 进入 `main`。
-2. `Quality gate` 执行 lint、类型检查、测试、前端构建与 Docker 构建。
+2. `Quality gate` 执行 lint、类型检查、测试、前端构建与 Docker 构建。前端生产构建（chromium 安装 → web → marketing → ops（`VITE_OPS_BASE=/ops/`）→ ops 并入 `web/dist/ops/`）由 `scripts/ci/build-production-sites.sh` 单一实现，质量门与 `Deploy production` 调用同一脚本（#643）——两侧构建链不可能再各自漂移；质量门用非机密占位 env 跑同一 env 契约。
 3. PR 合并后，`main` 上同一 commit 再次通过 `Quality gate`。
 4. `Deploy production` 先调用 `Deploy origin`，把同一 commit 发布到 Hono origin 主机；origin 健康后才发布 Cloudflare。
 5. 发布后探测应用、Hono `/health` 和营销站；任一失败都会把 production deployment 标记为失败。
 
 G5 十七行映射、合入/CI、直接版本读数与未闭合项见 [`production-release-handoff.md`](production-release-handoff.md)。
 
-当前 `Deploy production` 在 GitHub 上为 `disabled_manually`（workflow id `362937295`），合入 `main` 不会自动发布。启用条件与执行责任见「启用 `Deploy production`」。
+`Deploy production` 已启用：合入 `main` 即自动发布（workflow_run 触发，见 `on:` 配置），2026-12 起每日多次真实发布验证。历史上的「维护暂停」期（2026-10，origin 冻结于 `50663e3a`、工具 SHA 分栏审批）已结束——origin 前向激活完成、自动发布恢复，该时期的两轮工具审批 SHA、N1（HTTP/2 framing error，未复现未关闭）与元数据差异核对记录保留在 `production-release-handoff.md` 与 git 历史中，不再逐条列于此处。公司元数据 `project.release` 的「合入即发布」描述现与实际一致。
 
-**维护暂停（当前状态）**：前端补发已完成（`Frontend recovery` 运行 `39248415340` 成功，不重做）。origin 恢复补修尚未在主机实跑（G4 未验证）。origin 当前运行版本已于 2026-10-21T06:53:26Z 直接读回：`/api/ops/runtime-version` 返回 origin `state=known`、完整 SHA `50663e3a6c89ee9a61a25eddf334a682c445bee1`、`deploymentId=39153379368-1`；web 为同一 SHA、`deploymentId=39248415340-1`；canonical `/health` 为 `status=ok`、`surrealdb=up`。工具修补已合入 `main`（PR #205 合并提交 `5db5e18b`，2026-10-20 22:36:38Z），这次合入没有发布任何东西。在下列事项闭合前，不激活 origin、不启用自动发布，也不把新 `main` 当作生产 origin 的应用 SHA：
-
-- 生产 origin 应用目标固定为 `50663e3a6c89ee9a61a25eddf334a682c445bee1`。
-- 发布工具（`scripts/deploy`、`server/src/deploy` 与 `server/src/db/grant-revocation-*`）的修补以其 PR 头提交为准，合入后以合并提交为准。审批须引用同一个 SHA，并记录在 PR 描述与证据包 `report.md` 中。
-- 工具代码已合入 `main`，两轮审批各绑定一个 SHA：PR #204 合并提交 `03d686728d1b9897583113e7529cd8211f268e85`（受审头 `f9182f4f161ffa8b8c8784ad0e634cbc139587d8`，2026-10-20T20:15:05Z）；PR #205 合并提交 `5db5e18bb4848cb49f100c7ea617731a5830e32a`（受审头 `45fd50b33c74985ae9371dfd1959361dba767ced`，2026-10-20T22:36:38Z，合并树 `5ba27ea8…` 与受审头逐字节一致，相对 base `03d68672` 只改 `server/src/deploy` 下两个测试与 harness 文件，+132/−24）。工具 SHA 只取两轮工具合入：PR #204 合并提交 `03d68672…`、PR #205 合并提交 `5db5e18b…`。此后 PR #206 是文档/测试合并（合并提交 `2e4b8c46aa575d5b7bc2ccd31e2806c2de9e0f59`，2026-10-21T08:10:30Z；QA 退回后另有同类补修 PR），**不是**工具 SHA。不得把任意最新 `main` 当作被批准的工具版本；不把新 `main` 当作生产 origin 的应用 SHA（应用目标仍为 `50663e3a`）。本文档的修订提交只改文档：`git diff --stat 5db5e18b <PR 头> -- scripts server/src/deploy server/src/db` 应为空。
-- 首次前向激活的前置项见「前向钩子（`origin-pre-start.sh`）」（F4）与「主机锁与陈旧锁回收」（F13）。
-- 未验证项：G4（主机实跑前向故障与 scp 失败）未执行，本补修的结论只来自执行级测试，不来自主机结果。`39153839203` 等 `action_required` 派发的历史根因未经 API 证实。
-- **工具 SHA 与后续文档/测试合并 SHA 分栏记录，互不代替**：工具实现为 PR #204 合并 `03d68672`、PR #205 合并 `5db5e18b`；之后仅文档与测试的修复合入时另记其合并 SHA，不能把任意最新 `main` 都写成被批准的工具版本。
-- **N1（GM v30 第 6 项已给出定义，不再索要）**：`N1` = HTTP/2 framing error。来源父任务 3a v88（2026-10-19T12:55:33Z）；v95（2026-10-20T05:45:10Z）记录 9 次 HTTP/2 请求未复现，原因未知、未关闭；v97 明确保留 open。它与 `/health?query` 返回 SPA HTML、以及另一次登录连接超时分开记录，不混称根因。不因少量未复现关闭，也不授权改路由或放宽健康判定。
-- **旧 LCA04_OPS 句柄（GM v30 第 7 项）**：QA 报告到期点 2026-10-20T23:53:47Z，经理 2026-10-21T02:13:05Z 读时已过该点；记为「已过代理报告 TTL、未执行 logout/未核全局 IdP 会话」，不冒充成功登出。`ops_logout` 只 drop 代理侧句柄，不等于全局 IdP 注销。
-- PR #36、#55、#160 保持未合入。#36 头的 `origin-pre-start.sh` 与 main 字节相同，但其 `server/src/content/migrate-legacy-cli.ts` 与 main 不同（见「前向钩子」），不能以「钩子与 CLI 相同」为由合入或关闭。
-
-公司项目元数据与本 runbook 有以下差异，以本 runbook 为准。更正由 GM 通过受控条目完成，工程不改元数据，也不用 owner 或 admin 凭证改写。
-
-- `project.release` 写「合入即发布，不需要其他人批准」，同一元数据的 `notes` 却写「合入即触发发布，须先经上线申请批准」。两处互相矛盾。而且 GitHub 上 `Deploy production` 实际是 `disabled_manually`，合入 `main` 不会自动发布，与「合入即发布」的字面描述不符。维护暂停期间不启用自动发布；恢复自动发布的条件见「启用 `Deploy production`」。
-- `project.rollback` 写「在 Actions 手动运行 Deploy origin」。`Deploy origin` 只能被调用，没有直接派发入口。实际入口是 `Deploy origin (manual)`，并须带 `approval_ref`。
-- `project.rollback` 写「前端重跑该提交的 Deploy production」。`Deploy production` 仍为 `disabled_manually`，前端只能经 `Frontend recovery` 恢复。
 
 ## Cloudflare 生产面
 
@@ -110,7 +93,7 @@ server 的 `sendOpsAlert({ key, severity, title, detail })`（`server/src/ops-al
 
 ## 手动重发
 
-可以从 Actions 手动运行 `Deploy production`（启用之后）。工作流仍会查询目标 commit 的 check runs；该 commit 没有成功的 `Quality gate` 时会拒绝发布。
+可以从 Actions 手动运行 `Deploy production`。工作流仍会查询目标 commit 的 check runs；该 commit 没有成功的 `Quality gate` 时会拒绝发布。
 
 只重发 origin 时用 `Deploy origin (manual)`；只重发前端时用 `Frontend recovery`（见下文）。两者都只能从 `main` 派发，并与 `Deploy production` 共用发布锁。
 
@@ -169,9 +152,9 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 
 启用前需先应用 `surreal-ck-operations` 的 **schema 077**（否则公司库会丢掉发布详情），再按[异地备份手册](surrealdb-offsite-backup.md)的安装方式更新主机 `/usr/local/sbin/sck-ops-alert`。确认部署用户可执行它，且可经现有权限读取 `server.env`（`OPS_ALERT_COMPANY_URL` / `OPS_ALERT_COMPANY_KEY`）和写入发布状态目录；无需给 GitHub runner 增加告警出口。
 
-### 生产外部拨测
+### 生产外部拨测（GitHub runner，兜底路径）
 
-`Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（严格要求 `status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。取舍：D42 后可选能力缺省关闭不是降级，只进入 `/health.config.featuresOff`；剩下的 `degraded` 只可能来自数据面异常或真实配置缺陷，因此外拨恢复「`degraded` 即失败」，避免漏报真实降级；唯一过渡例外同上：D42 前响应形状（无 `featuresOff`）且只有 `ai-decision-model` 单项。
+**主拨测为下文的 Cloudflare 拨测 worker（分钟级）；本节 workflow 保留为 Cloudflare 故障盲区的兜底。** `Production external probe` 每 5 分钟（错开整点）由 GitHub hosted runner 从生产系统外检查公开面：`l.maplayer.top/health`（严格要求 `status=ok`、`surrealdb=up`、`quotaWorker.ok`）、`runtime-version.json` 形状、`www.maplayer.top/` 与 `/zh/` 的 HTML/canonical、应用首页引用的一个真实 `/assets` 资源 200，以及 `wss://data.maplayer.top/rpc` 的 WebSocket 101 握手（只握手、不登录）。单项超时 8 秒；任一检查失败记本轮失败。取舍：D42 后可选能力缺省关闭不是降级，只进入 `/health.config.featuresOff`；剩下的 `degraded` 只可能来自数据面异常或真实配置缺陷，因此外拨恢复「`degraded` 即失败」，避免漏报真实降级；唯一过渡例外同上：D42 前响应形状（无 `featuresOff`）且只有 `ai-decision-model` 单项。
 
 连续失败次数与 incident 开关保存在 Actions cache，顶层并发锁避免并发写状态。连续 2 轮失败才向公司系统发送一条稳定 key 的 `critical`；恢复后发送一条 `info` 恢复通知。`Deploy production` 处于 queued/running 时本轮跳过探测并保留原失败计数；GitHub API 状态不可确认时仍继续拨测。Actions cache 是尽力持久化：丢失后可能依赖公司侧稳定 key 去重，且可能少发一次恢复通知；不会因此把缓存数据当生产事实。
 
@@ -185,9 +168,10 @@ GitHub hosted schedule 在高负载下延迟/丢弃严重（实测间隔 3~12 �
 - **覆盖**：可用性 7 项（app-health / runtime-version / 营销 en+zh / app-asset / SurrealDB WSS 握手 / IdP discovery——登录链断裂与站点宕机同属用户不可达，故提升为可用性检查）；公开契约 11 项每 15 分钟一轮，与 python 版同一移植。claims 模板 sha256 由部署脚本实时计算注入 worker vars。
 - **状态机**：连续 2 轮失败才告警、恢复发恢复通知，incident key 与既有 `production-external-probe:public-surface` / `:public-contract` 完全相同——公司 ops_alert 以 key 去重，worker、GitHub 兜底、主机 timer 三方不会重复建 incident。状态存 Workers KV（namespace `sck-probe-state`）。
 - **调度证据**：`/probe-status` 只读端点暴露最近运行时刻表（`https://sck-production-probe.<account>.workers.dev/probe-status`），用于核对实际调度间隔分布。
+- **告警重传（#652/#656）**：incident/恢复告警对象嵌入单一 state 键（每轮一次读改写，无多键竞态），出口不可达时**每轮原样重传直到成功**——v1 备份窗口停 caddy 期间出口（data.maplayer.top 同经 caddy）不可达，告警依此排队补投；detail 携带 firstFailureAt，deliveryAttempts 与送达时间落 KV 可取证。Workers KV 边缘缓存读有陈旧窗口（~60s），多键读改写队列会互相覆盖丢告警（12-09 12:18 演练实证丢失），这是单键设计的原因。
 - **告警出口**：worker 直连公司 ops_alert `/rpc`（signin RECORD access + `fn::ops_alert_report`），不再经 origin SSH——消除「origin 宕机时告警也发不出」的循环依赖。凭证 `OPS_ALERT_COMPANY_URL` / `OPS_ALERT_COMPANY_KEY`（可选 NS/DB/ACCESS 覆盖）以 `wrangler secret put --name sck-production-probe` 一次性配置，**不进 GitHub、不进仓库**；缺失时拨测照常运行但告警发送失败（`/probe-status` 与 CF 日志可见）。
 - **演练**：`POST /probe-drill`（`Authorization: Bearer <OPS_ALERT_COMPANY_KEY>`）直接发一条 `[演练]` incident + 恢复（独立 key `production-external-probe:alert-path-test:<ts>`），不触碰真实状态机；以写密钥本身做鉴权，不扩大攻击面。
-- **盲区与兜底**：Cloudflare 自身故障时 worker 与被测的 CF 前置面同时不可达——此时由 GitHub Actions 兜底 workflow（保留）与主机 systemd timer 补位：CF 宕机不影响 origin/GitHub，GitHub runner 虽调度不准点但终将运行并走 SSH 路径告警。origin 整机宕机时则只有 worker 能告警（SSH/timer 同死）。两侧盲区不重叠。
+- **盲区与兜底**：Cloudflare 自身故障时 worker 与被测的 CF 前置面同时不可达——此时由 GitHub Actions 兜底 workflow（保留）与主机 systemd timer 补位：CF 宕机不影响 origin/GitHub，GitHub runner 虽调度不准点但终将运行并走 SSH 路径告警。origin 整机宕机时 worker 能发现但**告警也送不出**（出口 data.maplayer.top 同死），告警按重传语义在恢复后补投、时间线不失真。D55（2026-12-09 裁决）：公司 ops_alert 与 route:incident 接收方同在该主机、不独立于 origin，且无「宕机期间实时知情」的对外承诺——第二出口无边际价值，维持方案 A（重传 + GitHub 迟到兜底）；重议条件为公司系统迁出 origin 或出现实时知情承诺（分析见 `.scratch/production-external-probe/second-alert-egress-decision.md`）。
 - **部署**：`.github/workflows/deploy-probe-worker.yml`（push main 且路径匹配时），`scripts/ci/deploy-probe-worker.sh` 幂等创建 KV namespace、注入模板 sha256 并 `wrangler deploy`。与站点部署互不阻塞。CF API token 若缺 KV 写权限，创建 namespace 步骤会失败——需补权限后重跑。
 
 workflow 文件为 `.github/workflows/production-public-surface-probe.yml`。2026-12-07 首次启用时，一个手动 run 在 GitHub Actions 后端永久停在 queued（无法 cancel/delete），挡住同 workflow id 的 schedule；因此后续版本使用新 workflow id/path，不沿用被卡住的 `production-external-probe.yml` 注册。2026-12-07/08 在新 workflow id、有效 cron、禁用/启用重新注册后，schedule 仍未创建任何 run；GitHub hosted workflow 保留为 best-effort 外部路径，生产保底拨测改用下列主机 systemd timer。
@@ -563,9 +547,13 @@ CI 的 `wait` 与写入前的 `verify` 按下表判定。任一项失败都使�
 - 部分失败（例如 web 已发布而 marketing 失败，或发布后检查失败）：不得只重跑失败的作业，重跑会被拒绝。运营在新的 barrier 下重新核定 origin 并发表新评论，以同一 `sha` 整条重新派发。
 - 诊断顺序：`validate` 日志（准入门禁各项）→ `deploy` 日志（停在哪一步：barrier、等待、复核、哪个 `wrangler` 命令、哪项发布后检查）→ `https://l.maplayer.top/runtime-version.json`、`/health`、`https://www.maplayer.top/`、`https://l.maplayer.top/ops/` → Cloudflare Pages 部署记录。
 - 人工回退 Cloudflare Pages 到上一个部署不属于恢复路径。若已人工改动，视为版本未知，随后用新运行把前端对齐到 origin 运行的 SHA。
-- 不得用 `Deploy production` 代替前端恢复：它先发布 origin，且当前处于禁用状态。
+- 不得用 `Deploy production` 代替前端恢复：它先发布 origin（维护暂停期当时处于禁用状态；现已启用，但语义不变——前端恢复不应触发 origin 发布）。
 
-## 启用 `Deploy production`
+## 启用 `Deploy production`（历史程序，已执行完毕）
+
+> **时效提示（2026-12-09）**：`Deploy production` 已启用并处于 `active`，本节为维护暂停期
+> 启用程序的存档记录，供审计追溯；不再描述当前状态。事故恢复按现行链（合入即自动发布 +
+> `Deploy origin (manual)` / `Frontend recovery` 手动入口）执行。
 
 `Deploy production` 保持 `disabled_manually`，直到以下条件全部成立：
 
