@@ -7,7 +7,7 @@ const CJK = /[一-鿿]/;
 
 test.use({ baseURL: undefined });
 
-test("anon-577: 营销站英文页 / 无中文残留", async ({ page, request }) => {
+test("anon-577: 营销站英文页 / 无中文残留", async ({ request }) => {
   const res = await request.get("https://www.maplayer.top/");
   expect(res.status(), "英文 canonical / 应 200").toBe(200);
   const html = await res.text();

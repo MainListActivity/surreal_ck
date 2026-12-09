@@ -4,7 +4,7 @@ import { skipUnlessWrite, test } from "../helpers/session";
 
 test.beforeEach(() => skipUnlessWrite());
 
-test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动更新", async ({ authedPage, browser }) => {
+test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动更新", async ({ authedPage }) => {
   const pageA = authedPage;
   test.setTimeout(240_000);
   await pageA.waitForTimeout(3_000);
@@ -20,11 +20,7 @@ test("07h: 两个 tab 打开同一表格，tab A 编辑后 tab B 经 LIVE 自动
   await pageA.waitForTimeout(4_000);
   const tableUrl = pageA.url();
 
-  // tab B 打开同一 URL
-  const contextB = await browser.newContext();
-  const pageB = await contextB.newPage();
-  // tab B 复用登录态：拷贝 storage 不可行（token 在内存），改为同 context 开新页面
-  await contextB.close();
+  // tab B 打开同一 URL（同 context 新页面，共享登录态）
   const pageB2 = await pageA.context().newPage();
   await pageB2.goto(tableUrl);
   await pageB2.waitForTimeout(4_000);
