@@ -57,6 +57,16 @@
   let error = $state("");
   let notice = $state("");
   let evidenceStatus = $state<{ meeting: string; status: EvidenceStatus }>();
+  let pendingDeletion = $state<{ meeting: string; confirmation: string }>();
+  let dailyPage = $state(0);
+  let daily = $state<{ meeting: string; sealed_at: string }[]>();
+  async function loadDaily(page: number) {
+    daily = await getSurreal().query<{ meeting: string; sealed_at: string }>(
+      "SELECT meeting, sealed_at FROM meeting_evidence_archive WHERE string::starts_with(meeting, 'daily:') ORDER BY sealed_at DESC, meeting ASC LIMIT 21 START $offset",
+      { offset: page * 20 },
+    );
+    dailyPage = page;
+  }
   let evidenceConflict = $state(false);
   let recordsRef = $state<{ persistVotingSettings: () => Promise<void>; syncArchiveAfterClose: () => Promise<void> }>();
   let disposed = false;
@@ -101,6 +111,29 @@
     try { await action(); }
     catch (cause) { error = $meetingCatalog.language === "zh" && cause instanceof Error ? cause.message : copy.actionFailed; }
     finally { busy = false; }
+  }
+
+  async function downloadSealed(id: string) {
+    const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) =>
+      Promise<{ createWritable(): Promise<WritableStream<Uint8Array>> }> }).showSaveFilePicker;
+    if (picker) {
+      const file = await picker.call(window, { suggestedName: "meeting-evidence.tar" }).catch((cause: unknown) => {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        throw cause;
+      });
+      if (!file) return;
+      const stream = (await api.downloadEvidence(id)).body;
+      if (!stream) throw new Error(copy.emptyEvidenceResponse);
+      await stream.pipeTo(await file.createWritable());
+      return;
+    }
+    const blob = await (await api.downloadEvidence(id)).blob();
+    const link = document.createElement("a");
+    const url = URL.createObjectURL(blob);
+    link.href = url;
+    link.download = "meeting-evidence.tar";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   function runEvidence(action: () => Promise<void>) {
@@ -327,6 +360,25 @@
       <button onclick={onback}>{copy.back}</button>
     </div>
   </header>
+  <details>
+    <summary>{copy.dailyRecordings}</summary>
+    <button disabled={busy} onclick={() => void run(() => loadDaily(0))}>{copy.loadDaily}</button>
+    {#if daily}
+      {#if !daily.length}<p>{copy.noDaily}</p>{/if}
+      {#each daily.slice(0, 20) as item (item.meeting)}
+        <p><code>{item.meeting}</code> · {new Date(item.sealed_at).toLocaleString()}
+          <button disabled={busy} onclick={() => void runEvidence(() => downloadSealed(item.meeting))}>{copy.downloadEvidence}</button>
+          <button disabled={busy} onclick={() => void runEvidence(async () => {
+            if (!window.confirm(copy.deleteDailyWarning)) return;
+            await api.deleteEvidence(item.meeting);
+            notice = copy.evidenceDeleted;
+          })}>{copy.deleteEvidence}</button>
+        </p>
+      {/each}
+      <button disabled={busy || !dailyPage} onclick={() => void run(() => loadDaily(dailyPage - 1))}>{copy.dailyPrevious}</button>
+      <button disabled={busy || daily.length <= 20} onclick={() => void run(() => loadDaily(dailyPage + 1))}>{copy.dailyNext}</button>
+    {/if}
+  </details>
   {#if creating || meetings.length === 0}
   <form class="create-form" onsubmit={create}>
     <h3>{copy.createRosterMeeting}</h3>
@@ -560,32 +612,25 @@
         {/if}
         {#if evidenceStatus?.meeting === current.id}
           <p>{copy.trustRoot}<code>{evidenceStatus.status.root}</code></p>
-          <p>{copy.retention}{evidenceStatus.status.retainUntil}</p>
-          {#if evidenceStatus.status.backupReminder}
-            <p role="alert">{copy.backupHint}</p>
-          {/if}
+          <p>{copy.retainWithWorkspace}</p>
           <button disabled={busy} onclick={() => void runEvidence(async () => {
-            const picker = (window as Window & { showSaveFilePicker?: (options: { suggestedName: string }) =>
-              Promise<{ createWritable(): Promise<WritableStream<Uint8Array>> }> }).showSaveFilePicker;
-            if (picker) {
-              const file = await picker.call(window, { suggestedName: "meeting-evidence.tar" }).catch((cause: unknown) => {
-                if (cause instanceof DOMException && cause.name === "AbortError") return;
-                throw cause;
-              });
-              if (!file) return;
-              const stream = (await api.downloadEvidence(current.id)).body;
-              if (!stream) throw new Error(copy.emptyEvidenceResponse);
-              await stream.pipeTo(await file.createWritable());
-              return;
-            }
-            const blob = await (await api.downloadEvidence(current.id)).blob();
-            const link = document.createElement("a");
-            const url = URL.createObjectURL(blob);
-            link.href = url;
-            link.download = "meeting-evidence.tar";
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            await downloadSealed(current.id);
           })}>{copy.downloadEvidence}</button>
+        {/if}
+        <button disabled={busy} onclick={() => void runEvidence(async () => {
+          const { confirmation } = await api.confirmDeletion(current.id);
+          pendingDeletion = { meeting: current.id, confirmation };
+        })}>{copy.deleteEvidence}</button>
+        {#if pendingDeletion?.meeting === current.id}
+          <p role="alert">{copy.deleteFormalWarning} <code>{current.id}</code></p>
+          <button disabled={busy} onclick={() => { pendingDeletion = undefined; }}>{copy.cancelDeletion}</button>
+          <button disabled={busy} onclick={() => void runEvidence(async () => {
+            if (pendingDeletion?.meeting !== current.id) return;
+            await api.deleteEvidence(current.id, pendingDeletion.confirmation);
+            pendingDeletion = undefined;
+            evidenceStatus = undefined;
+            notice = copy.evidenceDeleted;
+          })}>{copy.confirmDeletion}</button>
         {/if}
       {/if}
     {/key}

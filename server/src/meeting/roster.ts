@@ -65,7 +65,7 @@ type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
 type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | "hasRosterRoom" | "rosterCredentials" | "dropRoster"
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
-  & Partial<Pick<PrivateMeetingSfu, "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused">>;
+  & Partial<Pick<PrivateMeetingSfu, "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused">>;
 type Deps = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
   getSession?: (db: string) => Promise<Query>;
@@ -825,6 +825,7 @@ export class RosterMeetingService {
       ended: meeting.status === "closed" ? true : undefined,
       canReadReceipt: meeting.status === "closed" && canReadReceipt ? true : undefined,
       recording: this.evidence && this.open(meeting) ? true : undefined,
+      recordingInterrupted: meeting.room_id && this.media?.isRecordingInterrupted?.(database, meeting.room_id) ? true : undefined,
       voterStanding,
       focus: state === "admitted" && meeting.room_id ? this.media?.rosterFocus(database, meeting.room_id) : undefined,
       transcribing: state === "admitted" && meeting.room_id && this.media?.isTranscribing?.(database, meeting.room_id) ? true : undefined,
@@ -1450,6 +1451,7 @@ export class RosterMeetingService {
       if (meeting.room_id) await media.endRoster(actor.workspace, meeting.room_id);
       const room: MeetingSfuRoom = await media.startRoster(actor, Math.min(media.maxSeats, snapshot.length + 2),
         dateTimeTimestamp(meeting.ends_at) || undefined, this.evidence && {
+          ready: () => this.recording!.ready(),
           append: async (id, kind, at, payload) => {
             await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room.id });
           },

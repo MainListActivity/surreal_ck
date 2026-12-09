@@ -10,7 +10,7 @@ import {
   type RosterMeetingModeration,
 } from "@surreal-ck/shared";
 import { jwtVerify } from "jose";
-import { AccessToken, RoomServiceClient, TrackSource, type EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
+import { AccessToken, RoomServiceClient, TrackSource, EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
 import { HttpError } from "../http-error";
 import type { TrackStartOutcome } from "./evidence-recording";
 import type { TranscribeRouter } from "./transcribe-stream";
@@ -55,6 +55,11 @@ type Room = MeetingSfuRoom & {
   onRosterChange?: RosterRoomChange;
   egressStatus?: Map<string, EgressStatus>;
   recording?: RoomRecording;
+  recordingInterrupted?: boolean;
+  recordingReadyUntil?: number;
+  recordingProbe?: Promise<void>;
+  recordingNotice?: Promise<unknown>;
+  dailyStopping?: boolean;
   recordingWrites: Set<Promise<void>>;
   dailyRecording?: Awaited<ReturnType<DailyRecording>>;
   publishedTracks: Map<string, { at: number; payload: Parameters<RoomRecording["append"]>[3] }>;
@@ -72,10 +77,11 @@ export type TranscriptStreamLease = { actor: SfuActor; roomId: string };
 const TRANSCRIPT_TICKET_MS = 30_000;
 type RecordingPayload = { subject: string; name: string; role: string; track?: string; source?: number } | { track: string };
 export type RoomRecording = {
+  ready?: () => Promise<void>;
   append: (id: string, kind: string, at: number, payload: RecordingPayload) => Promise<void>;
 };
 export type DailyRecording = (workspace: string, room: string, host: string, at: number) =>
-  Promise<RoomRecording & { close(at: number): Promise<void>; canStop(): Promise<boolean>; stop(): Promise<void>; resume(): void }>;
+  Promise<RoomRecording & { jobFailures?(): Promise<{ failed: boolean; notFound: string[] }>; close(at: number): Promise<void>; canStop(): Promise<boolean>; stop(): Promise<void>; resume(): void }>;
 type PublishedTrackSink = (room: string, track: string, audio: boolean, at: number) => Promise<TrackStartOutcome>;
 type ClosedRecording = { recording: RoomRecording; tracks: Set<string>; expiresAt: number };
 type SfuParticipant = MeetingSfuParticipant & {
@@ -91,7 +97,7 @@ type SfuParticipant = MeetingSfuParticipant & {
 };
 
 type Admin = Pick<RoomServiceClient, "createRoom" | "listRooms" | "deleteRoom" | "removeParticipant" | "updateParticipant">
-  & Partial<Pick<RoomServiceClient, "listParticipants">>;
+  & Partial<Pick<RoomServiceClient, "listParticipants" | "updateRoomMetadata">>;
 type Config = { privateUrl: string; signalUrl: string; key: string; secret: string; maxSeats: number };
 export type SignalLease = { roomId: string; identity: string; publisher: boolean; microphoneOnly: boolean; screenOnly?: boolean };
 
@@ -145,6 +151,8 @@ export class PrivateMeetingSfu {
   private queue: Promise<unknown> = Promise.resolve();
   private ready = false;
   private sweeping = false;
+  private reconcilingDaily = false;
+  private lastDailyRoom?: string;
   private ticker?: ReturnType<typeof setInterval>;
   readonly signalUrl: string;
 
@@ -297,20 +305,45 @@ export class PrivateMeetingSfu {
   }
 
   observeRecording(event: WebhookEvent) {
-    const name = event.room?.name;
+    const name = event.room?.name || event.egressInfo?.roomName;
     if (!name?.startsWith(ROOM_PREFIX)) return;
     const id = name.slice(ROOM_PREFIX.length);
     const room = this.rooms.get(id);
+    const status = event.egressInfo?.status;
+    if (room?.recording && (event.event === "room_finished" || (event.event.startsWith("egress_") && status !== undefined &&
+      [EgressStatus.EGRESS_FAILED, EgressStatus.EGRESS_ABORTED, EgressStatus.EGRESS_LIMIT_REACHED].includes(status)))) {
+      return this.interruptRecording(room);
+    }
     if (!room?.recording) {
       const closed = this.closedRecordings.get(id);
       const track = event.track?.sid;
       if (event.event !== "track_unpublished" || !track || !closed?.tracks.has(track) || closed.expiresAt <= this.now()) return;
       return this.recordUnpublished(closed.recording, event, track);
     }
-    if (!room.managed) return this.serial(() => this.recordEvent(room, event));
-    const write = this.recordEvent(room, event).finally(() => { room.recordingWrites.delete(write); });
+    const record = async () => {
+      try { await this.recordEvent(room, event); }
+      catch (error) { await this.interruptRecording(room); throw error; }
+    };
+    if (!room.managed) return this.serial(record);
+    const write = record().finally(() => { room.recordingWrites.delete(write); });
     room.recordingWrites.add(write);
     return write;
+  }
+
+  private publishRecording(room: Room): Promise<unknown> {
+    if (!this.admin.updateRoomMetadata) return Promise.reject(unavailable());
+    const state = room.recordingInterrupted ? "interrupted" : room.recording ? "active" : "stopped";
+    // 同房按状态顺序写，避免较慢的中断通知覆盖随后成功的停止通知。
+    const publish = () => this.upstream(() => this.admin.updateRoomMetadata!(ROOM_PREFIX + room.id, JSON.stringify({ recording: state })));
+    return room.recordingNotice = (room.recordingNotice ?? Promise.resolve()).then(publish, publish);
+  }
+
+  private async interruptRecording(room: Room) {
+    if (!room.recording) return;
+    room.recordingInterrupted = true;
+    room.onRosterChange?.("all");
+    // 即便媒体控制面本身不可达，登录态 HTTP 状态仍反映中断。
+    await this.publishRecording(room).catch(() => undefined);
   }
 
   private async recordEvent(room: Room, event: WebhookEvent) {
@@ -371,6 +404,7 @@ export class PrivateMeetingSfu {
     });
     this.ready = true;
     this.ticker = setInterval(() => {
+      void this.reconcileDailyJobs();
       if (this.sweeping) return;
       this.sweeping = true;
       void this.serial(() => this.sweep())
@@ -429,6 +463,34 @@ export class PrivateMeetingSfu {
         expiresAt: this.now() + WEBHOOK_GRACE_MS });
     }
     room.recording = undefined;
+  }
+
+  /** 每个 5 秒维护节拍最多一个房间，在途最多一个；与客户端人数无关，不占准入/会控队列。 */
+  async reconcileDailyJobs() {
+    if (this.reconcilingDaily) return;
+    const candidates = [...this.rooms.values()].filter((r) => !r.managed && !r.closing && !r.dailyStopping &&
+      !r.recordingInterrupted && r.recording && r.recording === r.dailyRecording && r.dailyRecording.jobFailures && r.publishedTracks.size);
+    if (!candidates.length) return;
+    const room = candidates[(candidates.findIndex((r) => r.id === this.lastDailyRoom) + 1) % candidates.length];
+    const daily = room.dailyRecording!;
+    this.lastDailyRoom = room.id;
+    this.reconcilingDaily = true;
+    try {
+      const { failed, notFound } = await daily.jobFailures!();
+      let missingLiveTrack = false;
+      if (!failed && notFound.length && this.admin.listParticipants) {
+        const current = await this.admin.listParticipants(ROOM_PREFIX + room.id);
+        const missing = new Set(notFound.filter((track) => {
+          const at = room.publishedTracks.get(track)?.at;
+          return at !== undefined && this.now() - at > TICK_MS;
+        }));
+        missingLiveTrack = current.some((person) => person.tracks.some((track) => missing.has(track.sid)));
+      }
+      if ((failed || missingLiveTrack) && this.rooms.get(room.id) === room && !room.closing && !room.dailyStopping &&
+        !room.recordingInterrupted && room.recording === daily) await this.interruptRecording(room);
+    } catch {
+      // 读取作业失败不等于作业终态；实际 API 各有超时，下一个轮次重试。
+    } finally { this.reconcilingDaily = false; }
   }
 
   private async sweep(): Promise<void> {
@@ -537,7 +599,8 @@ export class PrivateMeetingSfu {
   recordingState(actor: SfuActor, roomId: string) {
     const room = this.access(actor, roomId);
     const recording = this.recording(actor, roomId);
-    return { recording, consentRequired: recording && room.managed,
+    return { recording, consentRequired: recording && (room.managed || !room.bySubject.get(actor.subject)?.recordingConsent),
+      ...(room.recordingInterrupted ? { interrupted: true } : {}),
       ...(room.dailyRecording && !recording ? { stopped: true } : {}),
       ...(room.transcribing ? { transcribing: true } : {}) };
   }
@@ -635,16 +698,20 @@ export class PrivateMeetingSfu {
       if (room.dailyRecording && !room.recording) {
         throw new HttpError(409, "meeting-sfu-recording-stopped", "本场录制已停止，不能重新开启；如需再次录制，请创建新会议");
       }
-      if (!this.startDaily || !this.recordTrack || !this.admin.listParticipants) throw unavailable();
+      if (!this.startDaily || !this.recordTrack || !this.admin.listParticipants || !this.admin.updateRoomMetadata) throw unavailable();
+      if (room.dailyRecording) return this.recordingState(actor, roomId);
       const at = this.now();
-      if (!room.dailyRecording) {
-        room.recording = room.dailyRecording = await this.startDaily(room.workspace, room.id, actor.subject, at);
-      }
-      const participants = await this.upstream(() => this.admin.listParticipants!(ROOM_PREFIX + roomId));
-      await Promise.all(participants.flatMap(({ identity, tracks }) => {
-        const person = room.participants.get(identity);
-        return person ? tracks.map((track) => this.recordPublished(room, person, track, at)) : [];
-      }));
+      room.recording = room.dailyRecording = await this.startDaily(room.workspace, room.id, actor.subject, at);
+      try {
+        // 主持人亲自开启。其余人只有已建立的信令连接算作在场，预签的票不算。
+        for (const p of room.participants.values()) p.recordingConsent = p.memberSubject === actor.subject || Boolean(p.closeSignal);
+        await this.publishRecording(room);
+        const participants = await this.upstream(() => this.admin.listParticipants!(ROOM_PREFIX + roomId));
+        await Promise.all(participants.flatMap(({ identity, tracks }) => {
+          const person = room.participants.get(identity);
+          return person ? tracks.map((track) => this.recordPublished(room, person, track, at)) : [];
+        }));
+      } catch (error) { await this.interruptRecording(room); throw error; }
       return this.recordingState(actor, roomId);
     });
   }
@@ -660,16 +727,42 @@ export class PrivateMeetingSfu {
             throw new HttpError(409, "meeting-sfu-recording-starting", "录制轨道正在启动，请稍后重试停止录制");
           }
           await daily.close(this.now());
-          this.closeRecording(room);
         }
+        room.dailyStopping = true;
         try { await this.upstream(() => daily.stop()); }
-        finally { daily.resume(); }
+        catch (error) { await this.interruptRecording(room); throw error; }
+        finally { room.dailyStopping = false; daily.resume(); }
+        this.closeRecording(room);
+        room.recordingInterrupted = false;
+        await this.publishRecording(room);
       }
       return this.recordingState(actor, roomId);
     });
   }
 
-  credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
+  /** 按房间合并探活；网络与磁盘探测绝不占用跨房间串行队列。 */
+  private async probeRecording(room: Room) {
+    const capture = room.recording;
+    if (!capture?.ready || room.recordingInterrupted || (room.recordingReadyUntil ?? 0) > this.now()) return;
+    if (!room.recordingProbe) {
+      const ready = capture.ready;
+      room.recordingProbe = (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([Promise.resolve().then(ready), new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(unavailable()), 2000);
+          })]);
+          if (room.recording === capture) room.recordingReadyUntil = this.now() + 3000;
+        } catch { if (room.recording === capture) await this.interruptRecording(room); }
+        finally { if (timer) clearTimeout(timer); room.recordingProbe = undefined; }
+      })();
+    }
+    await room.recordingProbe;
+  }
+
+  async credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
+    const candidate = this.access(actor, roomId);
+    if (candidate.bySubject.has(actor.subject) || (candidate.managed && canHost(candidate, actor))) await this.probeRecording(candidate);
     return this.serial(async () => {
       const room = this.access(actor, roomId);
       let participant = room.bySubject.get(actor.subject);
@@ -696,7 +789,8 @@ export class PrivateMeetingSfu {
     const leaseExpiresAt = Math.min(actor.expiresAt, room.expiresAt, now + LEASE_MS);
     const ttl = Math.min(JOIN_TOKEN_SECONDS, Math.floor((leaseExpiresAt - now) / 1000));
     if (ttl < 1) throw expired();
-    if (room.managed && room.recording && !participant.recordingConsent) {
+    if (room.managed && room.recordingInterrupted) throw unavailable();
+    if (room.recording && !participant.recordingConsent) {
       if (!consent) throw consentRequired();
       await room.recording.append(`${participant.id}:consent`, "consent", now,
         { subject: actor.subject, name: actor.name, role: participant.role });
@@ -715,6 +809,11 @@ export class PrivateMeetingSfu {
     return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role };
   }
 
+  isRecordingInterrupted(workspace: string, roomId: string): boolean {
+    const room = this.rooms.get(roomId);
+    return room?.workspace === workspace && room.recordingInterrupted === true;
+  }
+
   hasRosterRoom(workspace: string, roomId: string): boolean {
     const room = this.rooms.get(roomId);
     return Boolean(room?.managed && room.workspace === workspace && !room.closing && room.expiresAt > this.now());
@@ -724,7 +823,9 @@ export class PrivateMeetingSfu {
     return this.hasRosterRoom(workspace, roomId) && this.rooms.get(roomId)?.locked === true;
   }
 
-  rosterCredentials(actor: SfuActor, roomId: string, session: string, consent = false): Promise<MeetingSfuCredentials> {
+  async rosterCredentials(actor: SfuActor, roomId: string, session: string, consent = false): Promise<MeetingSfuCredentials> {
+    const candidate = this.access(actor, roomId);
+    if (candidate.managed && consent) await this.probeRecording(candidate);
     return this.serial(async () => {
       const room = this.access(actor, roomId);
       if (!room.managed) throw denied();
@@ -927,6 +1028,7 @@ export class PrivateMeetingSfu {
     const participant = room.participants.get(identity);
     if (!participant || participant.revoked || participant.pendingRemoval || participant.leaseUntil <= this.now()
       || (participant.role === "listener" && publisher)) return;
+    if ((room.managed && room.recordingInterrupted) || (room.recording && !participant.recordingConsent)) return;
     if (room.locked && (participant.externalSession || participant.role === "cohost") && !participant.entered) return;
     return participant;
   }

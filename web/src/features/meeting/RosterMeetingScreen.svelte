@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RecordingIndicator from "./RecordingIndicator.svelte";
+  import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog, meetingFeedback, rosterFieldText, rosterIdentityHintText, rosterIssueText, voterStandingText } from "../../lib/i18n/meeting";
   import JijiSupportWidget from "../../components/JijiSupportWidget.svelte";
   import PublicTurnstile from "../../components/PublicTurnstile.svelte";
@@ -71,6 +73,7 @@
   let syncError = $state("");
   let exit = $state("");
   let busy = $state(false);
+  let recordingInterrupted = $state(false);
   let connected = $state(false);
   let mediaDisconnected = $state(false);
   let consent = $state(false);
@@ -309,6 +312,10 @@
     if (grant.role !== "listener") throw new Error(copy.listenerOnly);
     const current = new Room({ adaptiveStream: true, dynacast: true, reconnectPolicy: { nextRetryDelayInMs: () => null } });
     room = current;
+    recordingInterrupted = false;
+    current.on(RoomEvent.RoomMetadataChanged, (metadata) => {
+      if (current === room && recordingNotice(metadata) === "interrupted") recordingInterrupted = true;
+    });
     for (const event of [RoomEvent.TrackPublished, RoomEvent.TrackUnpublished, RoomEvent.TrackMuted,
       RoomEvent.TrackUnmuted, RoomEvent.TrackSubscribed, RoomEvent.TrackUnsubscribed, RoomEvent.ParticipantConnected,
       RoomEvent.ParticipantDisconnected, RoomEvent.ActiveSpeakersChanged, RoomEvent.Reconnected] as const) {
@@ -522,9 +529,8 @@
         {voterStandingText(session.voterStanding, $meetingCatalog.language, $meetingCatalog.messages.voting)}
       </p>
     {/if}
-    {#if session.recording && connected}
-      <p class="recording" role="status"><span class="dot" aria-hidden="true"></span>{copy.recording}</p>
-    {/if}
+    <RecordingIndicator active={!!session.recording && connected} interrupted={!!session.recording && (!!session.recordingInterrupted || recordingInterrupted)}
+      activeLabel={copy.recording} interruptedLabel={copy.recordingInterrupted} />
     {#if session.transcribing && connected}
       <p class="transcribing" role="status">{copy.transcribing}</p>
       {#if session.transcriptionPaused}
@@ -683,11 +689,9 @@
   .controls { display: flex; flex-wrap: wrap; gap: 0.6rem; }
   .controls :global(button) { min-height: 36px; }
   .controls :global(.leave) { margin-left: auto; }
-  .recording { position: sticky; top: 0.5rem; z-index: 2; display: flex; width: fit-content; align-items: center; gap: 0.5rem; padding: 0.4rem 0.85rem; border-radius: var(--radius-pill); background: #a40018; color: #fff; font-size: var(--fs-sm); font-weight: 650; box-shadow: var(--shadow-md); }
   .mic-level { display: inline-flex; align-self: center; width: 72px; height: 8px; border-radius: var(--radius-pill); background: var(--surface-2); overflow: hidden; }
   .mic-level span { display: block; height: 100%; background: var(--seed, var(--primary)); transition: width 80ms linear; }
   .transcribing { display: flex; width: fit-content; margin: 0; padding: 0.35rem 0.8rem; border-radius: var(--radius-pill); background: var(--seed-soft); color: var(--text-1); font-size: var(--fs-sm); font-weight: 600; }
-  .recording .dot { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--surface-2); animation: pulse 1.6s ease-in-out infinite; }
   .hint { color: var(--text-3); font-size: var(--fs-sm); line-height: 1.55; }
   .statement-box { display: grid; gap: 0.75rem; padding: 1.1rem 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
   .statement-box form > :global(button) { justify-self: start; }
@@ -696,7 +700,7 @@
   .statement-box li p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .statement-meta { display: flex; align-items: center; gap: 0.5rem; color: var(--text-3); font-size: var(--fs-xs); }
   .kind-tag { padding: 0.1rem 0.5rem; border-radius: var(--radius-pill); background: var(--info-bg); color: var(--info); font-weight: 600; }
-  @media (prefers-reduced-motion: reduce) { .pulse, .recording .dot { animation: none; } }
+  @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
   @media (pointer: coarse), (max-width: 640px) {
     .roster-page, .roster-page.narrow { padding-top: 1.25rem; }
     .roster-page :global(button) { min-height: 44px; }
