@@ -212,13 +212,55 @@ def connections_closed(output):
         peer, peer_port = endpoint(fields[3])
         if local_port == 8000 and not peer.is_loopback:
             return False
-        if peer_port == 8000 and re.search(r'\(\("caddy"[,)]', " ".join(fields[4:])):
+        if peer_port == 8000 and re.search(r'\(\("caddy[^"]*"[,)]', " ".join(fields[4:])):
             return False
     return True
 
 
+def caddy_db_sockets(output, db_port=8000):
+    """ss 输出中 caddy 进程持有的、对端为 loopback:db_port 的客户端 socket。
+    只匹配 caddy 进程——hono 与备份自身的 loopback 连接是读路径，绝不能动。"""
+    targets = []
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        try:
+            local, local_port = endpoint(fields[2])
+            peer, peer_port = endpoint(fields[3])
+        except (RuntimeError, ValueError):
+            continue
+        if (peer_port == db_port and peer.is_loopback and local.is_loopback
+                and re.search(r'\(\("caddy[^"]*"[,)]', " ".join(fields[4:]))):
+            targets.append((str(local), local_port))
+    return targets
+
+
+def destroy_caddy_db_connections(db_port=8000):
+    """定向销毁 caddy→127.0.0.1:db_port 的残留 socket（SOCK_DESTROY）。
+
+    为什么必须主动销毁：reload 到围栏配置后，旧配置 transport 的空闲
+    keep-alive 连接与被劫持的 WS 长连不会在确定性时间内关闭（实测 caddy
+    v2.11.3：WS 约 1 秒关闭，空闲池连接 10 秒以上；生产 30 秒未清空）。
+    空闲池连接本身无害（新配置已无该上游，不会再承载请求），但 ss 无法
+    区分它与仍能写库的 WS 残留——一律销毁是唯一不放宽校验的确定性手段。
+    reload 后的新配置永不代理 db_port，这些连接的存在本身即非法，销毁安全。
+    仅匹配 caddy 进程持有的客户端 socket，hono loopback 读连接不受影响。
+    """
+    output = command(SS, "-Hntp", "state", "established",
+                     f"( dport = :{db_port} )").stdout
+    for address, port in caddy_db_sockets(output, db_port):
+        # ss -K 的退出码不可靠（无权限时报 stderr 仍退出 0）；效果由下轮
+        # 扫描验证——verify_connections 的 fail-closed 语义不变。
+        command(SS, "-K", "state", "established",
+                "src", address, "sport", "=", f":{port}",
+                "dst", "127.0.0.1", "dport", "=", f":{db_port}",
+                allowed=(0, 1, 2))
+
+
 def verify_connections():
     for attempt in range(30):
+        destroy_caddy_db_connections()
         output = command(SS, "-Hntp", "state", "established",
                          "( sport = :8000 or dport = :8000 )").stdout
         if connections_closed(output):

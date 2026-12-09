@@ -754,7 +754,7 @@ class LiveCaddySequenceTest(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        upstream = http.server.HTTPServer(("127.0.0.1", upstream_port), Quiet)
+        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", upstream_port), Quiet)
         threading.Thread(target=upstream.serve_forever, daemon=True).start()
 
         normal = self._render(CADDY_SAMPLE, upstream_port, site_port, extra_port)
@@ -832,6 +832,183 @@ class LiveCaddySequenceTest(unittest.TestCase):
                     if time.time() > deadline:
                         self.fail("解围栏后未恢复 200")
                     time.sleep(0.2)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                upstream.shutdown()
+
+class CaddyDbSocketsTest(unittest.TestCase):
+    """caddy_db_sockets 解析与定向：只挑 caddy 进程持有的 loopback 客户端 socket。"""
+
+    SAMPLE = (
+        "0 0 127.0.0.1:45162 127.0.0.1:8000 users:((\"caddy\",pid=100,fd=9))\n"
+        "0 0 127.0.0.1:55162 127.0.0.1:8000 users:((\"bun\",pid=200,fd=9))\n"
+        "0 0 10.0.0.5:8000 1.2.3.4:5000 users:((\"surreal\",pid=300,fd=9))\n"
+    )
+
+    def test_only_caddy_loopback_client_sockets(self):
+        targets = bw.caddy_db_sockets(self.SAMPLE)
+        self.assertEqual(targets, [("127.0.0.1", 45162)])
+
+    def test_destroy_issues_targeted_ss_kill(self):
+        calls = []
+
+        def fake(*args, **kwargs):
+            calls.append(args)
+            if "-K" in args:
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout=self.SAMPLE, stderr="")
+
+        with mock.patch.object(bw, "command", side_effect=fake):
+            bw.destroy_caddy_db_connections()
+        kills = [c for c in calls if "-K" in c]
+        self.assertEqual(len(kills), 1, "每条 caddy 残留恰好一次定向销毁")
+        kill = kills[0]
+        joined = " ".join(str(x) for x in kill)
+        self.assertIn("sport", joined)
+        self.assertIn(":45162", joined)
+        self.assertIn(":8000", joined)
+        # 绝不能以宽口径销毁（不带 sport 精确匹配会误伤 hono）
+        self.assertIn("src", joined)
+
+    def test_destroy_never_touches_non_caddy(self):
+        sample = ("0 0 127.0.0.1:55162 127.0.0.1:8000 users:((\"bun\",pid=200,fd=9))\n")
+        calls = []
+
+        def fake(*args, **kwargs):
+            calls.append(args)
+            return mock.Mock(returncode=0, stdout=sample if "-K" not in args else "", stderr="")
+
+        with mock.patch.object(bw, "command", side_effect=fake):
+            bw.destroy_caddy_db_connections()
+        self.assertFalse([c for c in calls if "-K" in c], "hono 连接绝不能被销毁")
+
+
+@unittest.skipUnless(CADDY_BINARY, "caddy binary not available")
+@unittest.skipUnless(shutil.which("sudo"), "需要 sudo 验证 SOCK_DESTROY")
+class LiveConnectionDrainTest(unittest.TestCase):
+    """真实进程连接排空：WS 长连 + 空闲 keep-alive 经 caddy，
+    reload 围栏配置后 destroy_caddy_db_connections 必须把它们清空，
+    而非 caddy 进程的直连 loopback 连接不受影响。"""
+
+    def test_drain_after_reload(self):
+        import http.server
+        import threading
+        import urllib.request
+
+        upstream_port = _free_port()
+        site_port = _free_port()
+        admin_port = _free_port()
+
+        class Quiet(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def do_GET(self):
+                body = b"upstream-ok"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        upstream = http.server.ThreadingHTTPServer(("127.0.0.1", upstream_port), Quiet)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            header = ("{\n    admin 127.0.0.1:%d\n}\n" % admin_port)
+            normal = header + (
+                f"http://127.0.0.1:{site_port} {{\n"
+                f"    handle {{\n"
+                f"        reverse_proxy 127.0.0.1:{upstream_port}\n"
+                f"    }}\n"
+                f"}}\n"
+            )
+            fenced = header + (
+                f"http://127.0.0.1:{site_port} {{\n"
+                f"    handle {{\n"
+                f"        header Retry-After 120\n"
+                f"        respond \"database backup maintenance window\" 503\n"
+                f"    }}\n"
+                f"}}\n"
+            )
+            config_path = tmpdir / "Caddyfile"
+            config_path.write_text(normal)
+            env = dict(os.environ)
+            env["XDG_DATA_HOME"] = str(tmpdir / "data")
+            env["XDG_CONFIG_HOME"] = str(tmpdir / "config")
+            proc = subprocess.Popen(
+                [CADDY_BINARY, "run", "--config", str(config_path), "--adapter", "caddyfile"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            # ss shim：-K 时经 sudo（CI runner 与生产编排都是 root 语义）
+            shim = tmpdir / "ss-shim"
+            real_ss = shutil.which("ss") or "/usr/bin/ss"
+            shim.write_text(
+                "#!/bin/bash\n"
+                "if [ \"$1\" = \"-K\" ]; then exec sudo -n " + real_ss + " \"$@\"; fi\n"
+                "exec " + real_ss + " \"$@\"\n")
+            shim.chmod(0o755)
+            try:
+                deadline = time.time() + 10
+                while True:
+                    try:
+                        urllib.request.urlopen(f"http://127.0.0.1:{site_port}/", timeout=2)
+                        break
+                    except Exception:
+                        if time.time() > deadline:
+                            raise
+                        time.sleep(0.2)
+                # 空闲 keep-alive 客户端连接（经 caddy）
+                import http.client
+                idle = http.client.HTTPConnection("127.0.0.1", site_port)
+                idle.request("GET", "/")
+                idle.getresponse().read()
+                # 非 caddy 的直连 loopback 客户端（hono 角色替身）
+                direct = http.client.HTTPConnection("127.0.0.1", upstream_port)
+                direct.request("GET", "/")
+                direct.getresponse().read()
+
+                def caddy_conns():
+                    result = subprocess.run(
+                        [real_ss, "-Hntp", "state", "established",
+                         f"( dport = :{upstream_port} )"],
+                        capture_output=True, timeout=10)
+                    return [l for l in result.stdout.decode().splitlines() if "caddy" in l]
+
+                time.sleep(0.5)
+                self.assertTrue(caddy_conns(), "前提：reload 前存在 caddy→上游连接")
+
+                config_path.write_text(fenced)
+                result = subprocess.run(
+                    [CADDY_BINARY, "reload", "--config", str(config_path),
+                     "--adapter", "caddyfile", "--address", f"127.0.0.1:{admin_port}"],
+                    capture_output=True, timeout=30, env=env)
+                self.assertEqual(result.returncode, 0, result.stderr.decode()[-300:])
+
+                # reload 后立刻销毁：连接必须在远短于 30 秒内清空
+                with mock.patch.object(bw, "SS", str(shim)):
+                    deadline = time.time() + 8
+                    remaining = None
+                    while time.time() < deadline:
+                        bw.destroy_caddy_db_connections(db_port=upstream_port)
+                        time.sleep(0.3)
+                        remaining = caddy_conns()
+                        if not remaining:
+                            break
+                    self.assertEqual(remaining, [],
+                                     f"销毁后仍残留 caddy→上游连接: {remaining}")
+
+                # 非 caddy 直连连接不受影响（hono 读路径语义）
+                direct.request("GET", "/")
+                response = direct.getresponse()
+                self.assertEqual(response.status, 200, "非 caddy loopback 连接被误伤")
+                idle.close()
+                direct.close()
             finally:
                 proc.terminate()
                 try:
