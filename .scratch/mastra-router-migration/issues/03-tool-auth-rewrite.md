@@ -59,4 +59,4 @@ Label: needs-triage
 ## 本次逐框复核（main 基线 #591）
 
 - **M03.1**：待 QA 登录态核验：在获准写入的隔离环境用公司 QA 管理员 OIDC 打开 Router、生成并确认 dashboard 草稿；对照该次 run 与 changefeed 的实际写入身份，核对为同一测试用户而非服务身份，保留去标识化回执。#355 的 Router 修复不证明变更归因。不要在生产写接口重跑。
-- **M03.2**：产品/并行改动阻塞：本票 Notes 要求 D1 不改编排行为，且将兜底范围留待决定；已合并 #591 的 Router trackStepOp 仍在记录后抛错，解析失败的 chitchat 测试不等于工具拒绝兜底。需确认只处理明确的 PERMISSIONS 拒绝还是扩大范围，并与 agentic-ai-product 的 Router owner 对齐；不得在降级时换身份或重试写入。
+- **M03.2**：工程改动已实现，待本 PR 合并。吸收关闭的 #593 对权限和超时分开处理的回归思路，不把它当作 main 证据。仅分类 SDK 的 NotAllowed/Auth/NotAllowed 或旧引擎的明确 IAM 拒绝；同一单步计划自动调用无业务工具的 chitchat，不转发拒绝原文、数据连接、已确认数据，不重试原操作。会话过期、上游拒绝、超时仍抛错。已读本仓安装的 @mastra/core 1.36.0 工作流错误文档；本改动仅收口明确权限拒绝，不决定所有 executor 异常的产品策略。

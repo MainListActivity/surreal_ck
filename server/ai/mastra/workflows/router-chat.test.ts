@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { NotAllowedError } from "surrealdb";
 import { Mastra } from "@mastra/core";
 import { InMemoryStore } from "@mastra/core/storage";
 import type { Agent } from "@mastra/core/agent";
@@ -448,4 +449,49 @@ describe("行分析 reasoning-only / 流中断的工作流级回归（def-row-an
 
     expect(done).toEqual([]);
   });
+});
+
+describe("权限拒绝不拖垮 Router（#593 的拒绝/超时对照，单步 plan）", () => {
+  function run(message: string | Error, fallback: SubAgentExecutor) {
+    return runRouterChat({
+      mastra: makeMastra(), text: "打开工作簿", userContext: ctx, surrealSession: fakeSession,
+      executors: makeExecutors({ navigation: async () => { throw typeof message === "string" ? new Error(message) : message; }, chitchat: fallback }),
+      llmCaller: async () => "不应分类", planOverride: [{ category: "navigation", taskText: "打开工作簿" }], streamId: "denied",
+    });
+  }
+
+  test("拒绝触发一次无业务连接的 chitchat，不需要下一步预排 chitchat", async () => {
+    let calls = 0;
+    const result = await run("IAM error: Not enough permissions to perform this action", async (input) => {
+      calls++;
+      expect(input.surrealSession).toBeUndefined();
+      expect(input.openContentSession).toBeUndefined();
+      expect(input.originalRequest).toBeUndefined();
+      expect(input.shared.confirmed).toEqual({});
+      return { text: "当前账号没有该权限", confirmed: {} };
+    });
+    expect(calls).toBe(1);
+    expect(result.status).toBe("success");
+    expect(result.finalText).toContain("没有该权限");
+  });
+
+  test("SDK NotAllowed/Auth 按子类区分：权限不足降级，过期凭证不降级", async () => {
+    let calls = 0;
+    const fallback = async () => { calls++; return { confirmed: {}, text: "没有权限" }; };
+    const denied = (subkind: string) => new NotAllowedError({
+      kind: "NotAllowed", message: "database error",
+      details: { kind: "Auth", details: { kind: subkind, details: { actor: "test", action: "read", resource: "fixture" } } },
+    });
+    expect((await run(denied("NotAllowed"), fallback)).status).toBe("success");
+    await expect(run(denied("TokenExpired"), fallback)).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+
+  for (const message of ["socket timeout after 30s", "IAM error: Session expired", "upstream permission denied"]) {
+    test(`非数据权限错误不降级：${message}`, async () => {
+      let calls = 0;
+      await expect(run(message, async () => { calls++; return { text: "", confirmed: {} }; })).rejects.toThrow();
+      expect(calls).toBe(0);
+    });
+  }
 });
