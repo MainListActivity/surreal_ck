@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { Surreal } from "surrealdb";
+import { CloseBoundedWebSocket } from "../../../test-utils/close-bounded-websocket";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { createBrowserConn } from "../../lib/surreal";
 import { listObserverAudit } from "./observer-api";
@@ -8,7 +9,7 @@ const endpoint = process.env.LOCAL_SURREAL_URL;
 
 test.skipIf(process.env.RUN_LOCAL_SURREALDB_TESTS !== "1" || !endpoint)(
   "管理人读回各类审计的令牌 ID、角色与操作人，支持已有的签发和作废记录", async () => {
-    const db = new Surreal();
+    const db = new Surreal({ websocketImpl: CloseBoundedWebSocket });
     try {
       await db.connect(endpoint!, {
         authentication: {

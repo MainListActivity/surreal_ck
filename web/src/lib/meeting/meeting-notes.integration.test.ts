@@ -3,6 +3,8 @@
 //   RUN_LOCAL_SURREALDB_TESTS=1 bun test src/lib/meeting/meeting-notes.integration.test.ts
 import { afterEach, describe, expect, test } from "bun:test";
 import { Surreal } from "surrealdb";
+import { CloseBoundedWebSocket } from "../../../test-utils/close-bounded-websocket";
+
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
 import { createBrowserConn, type SurrealConn } from "../surreal";
 import {
@@ -20,7 +22,7 @@ const namespace = process.env.LOCAL_SURREAL_NS ?? "main";
 
 async function setup(): Promise<{ host: SurrealConn; other: SurrealConn; root: Surreal }> {
   const database = `meeting_notes_web_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-  const root = new Surreal();
+  const root = new Surreal({ websocketImpl: CloseBoundedWebSocket });
   opened.push(root);
   await root.connect(url, {
     authentication: { username: process.env.LOCAL_SURREAL_ROOT_USER ?? "root", password: process.env.LOCAL_SURREAL_ROOT_PASS ?? "root" },
@@ -47,7 +49,7 @@ async function setup(): Promise<{ host: SurrealConn; other: SurrealConn; root: S
   if (!script) throw new Error("missing 082-meeting-notes.surql");
   await root.query(script.sql).collect();
   const member = async (email: string) => {
-    const db = new Surreal();
+    const db = new Surreal({ websocketImpl: CloseBoundedWebSocket });
     opened.push(db);
     await db.connect(url, { namespace, database });
     await db.signin({ namespace, database, access: "participant", variables: { email, password: "pass" } });
