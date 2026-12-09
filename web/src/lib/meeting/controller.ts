@@ -45,6 +45,8 @@ export type ChatEntry = {
 };
 
 export type MeetingView = {
+  media?: MeetingSnapshot["media"];
+  handoffReady?: boolean;
   phase: MeetingPhase;
   room: MeetingRoom | null;
   localJoin: string | null;
@@ -52,6 +54,7 @@ export type MeetingView = {
   isHost: boolean;
   peers: MeetingPeerView[];
   overflow: number;
+  memberCount?: number;
   chat: ChatEntry[];
   error: string | null;
 };
@@ -66,6 +69,8 @@ export type MeetingControllerDeps = {
   /** 进入任一终态（离会 / 散会 / 被移出 / 失败）时调用，用于立即释放本地设备。 */
   onTerminated?: (phase: MeetingPhase) => void;
   autoTick?: boolean;
+  releaseForHandoff?: () => Promise<void>;
+  acknowledgeHandoff?: (room: string, join: string, generation: number) => Promise<unknown>;
   authorizationLeaseMs?: number;
 };
 
@@ -113,6 +118,8 @@ export class MeetingController {
   #heartbeat: ReturnType<typeof setInterval> | null = null;
   #heartbeatBusy = false;
   #ticking = false;
+  #handoff?: {generation: number; released: Promise<void>; busy: boolean; acknowledged: boolean};
+  #meshActive() { return this.#phase === "live" && (!this.#snapshot?.media || this.#snapshot.media.topology === "mesh"); }
 
   constructor(deps: MeetingControllerDeps) {
     this.#deps = deps;
@@ -125,6 +132,8 @@ export class MeetingController {
     return {
       phase: this.#phase,
       room: snapshot?.room ?? null,
+      media: snapshot?.media,
+      handoffReady: this.#handoff?.acknowledged,
       localJoin: this.#localJoin,
       localMember,
       isHost: snapshot !== null && localMember !== null && snapshot.room.host === localMember,
@@ -136,6 +145,7 @@ export class MeetingController {
         tracks: { ...(peer.edge?.tracks ?? {}) },
       })),
       overflow: this.#overflow,
+      memberCount: snapshot?.members.length,
       chat: [...this.#chat],
       error: this.#error,
     };
@@ -222,7 +232,9 @@ export class MeetingController {
     try {
       if (!this.#deps.authorizationLeaseMs) await this.#refreshSnapshot();
       if (this.#phase !== "live") return;
+      if (!this.#meshActive()) return;
       await this.#ensureIce();
+      if (!this.#meshActive()) return;
       await this.#pollOffers();
       if (this.#phase !== "live") return;
       await this.#pollAnswers();
@@ -254,7 +266,7 @@ export class MeetingController {
         this.#setAuthorizationDeadline(authorizedAt);
         this.#heartbeat = setInterval(() => void this.#checkAuthorization(), 650);
       }
-      this.#ice = await this.#deps.fetchIce().catch(() => null);
+      if (this.#meshActive()) this.#ice = await this.#deps.fetchIce().catch(() => null);
     } catch (error) {
       this.#error = meetingErrorMessage(error);
       this.#terminate("failed");
@@ -305,7 +317,6 @@ export class MeetingController {
   }
 
   #applySnapshot(snapshot: MeetingSnapshot): void {
-    this.#snapshot = snapshot;
     const local = this.#localJoin;
     if (snapshot.room.status !== "open") {
       this.#terminate("ended");
@@ -315,6 +326,31 @@ export class MeetingController {
       this.#terminate("removed");
       return;
     }
+    const previous = this.#snapshot?.media;
+    // 撤销与终态优先；过期的媒体快照不能把已升级的房间退回网状连接。
+    if (previous && (!snapshot.media || snapshot.media.generation < previous.generation ||
+      (previous.topology === "sfu" && snapshot.media.generation === previous.generation && snapshot.media.topology !== "sfu"))) return;
+    this.#snapshot = snapshot;
+    if (!this.#meshActive() && snapshot.media) {
+      for (const peer of this.#peers.values()) { const edge = peer.edge; peer.edge = null; edge?.edge.close(); }
+      this.#peers.clear();
+      this.#overflow = 0;
+      const generation = snapshot.media.generation;
+      if (this.#handoff?.generation !== generation) this.#handoff = { generation, released: this.#deps.releaseForHandoff?.() ?? Promise.resolve(), busy: false, acknowledged: false };
+      const handoff = this.#handoff;
+      // 启录须由主持人的现行成员请求最终确认；访客成为最后一个确认者时不得代启。
+      const hostFinalizes = snapshot.media.topology === "switching" && snapshot.members.some(m => m.join_id === local && m.member === snapshot.room.host);
+      if (!handoff.busy && (!handoff.acknowledged || hostFinalizes) && this.#deps.acknowledgeHandoff) {
+        handoff.busy = true;
+        void handoff.released.then(async () => {
+          if (this.#phase !== "live" || this.#handoff !== handoff) return;
+          await this.#deps.acknowledgeHandoff?.(snapshot.room.id, local, generation);
+          handoff.acknowledged = true; this.#emit();
+        }).catch(() => { /* 后续有效快照重试确认；不恢复旧媒体。 */ }).finally(() => { handoff.busy = false; });
+      }
+      return;
+    }
+    this.#handoff = undefined;
     const others = snapshot.members
       .filter((m) => m.join_id !== local)
       .sort((a, b) => (a.join_id < b.join_id ? -1 : 1));
@@ -409,7 +445,7 @@ export class MeetingController {
     const joinId = this.#localJoin;
     if (!room || !joinId) return;
     for (const peer of this.#peers.values()) {
-      if (!this.#isOfferer(peer) || peer.edge || this.#now() < peer.retryAt) continue;
+      if (!this.#meshActive() || this.#peers.get(peer.joinId) !== peer || !this.#isOfferer(peer) || peer.edge || this.#now() < peer.retryAt) continue;
       const route = this.#nextRoute(peer);
       if (!route) continue;
       const attempt = peer.lastAttempt + 1;
@@ -425,6 +461,7 @@ export class MeetingController {
         entry.nonce = this.#deps.randomId();
         entry.offerHash = await sha256Hex(offer);
         entry.startedAt = this.#now();
+        if (!this.#meshActive() || peer.edge !== entry) return;
         await this.#deps.rpc.postOffer({
           room: room.id,
           joinId,
@@ -457,7 +494,7 @@ export class MeetingController {
       if (!peer || row.recipient_join !== joinId || this.#isOfferer(peer) || row.answer) continue;
       if (row.attempt <= peer.lastAttempt) continue;
       if (row.route === "relay" && (this.#ice?.relay.length ?? 0) === 0) continue;
-      if ((await sha256Hex(row.offer)) !== row.offer_hash) continue;
+      if ((await sha256Hex(row.offer)) !== row.offer_hash || !this.#meshActive() || this.#peers.get(row.sender_join) !== peer) continue;
       peer.edge?.edge.close();
       const entry = this.#newEdge(peer, "answerer", row.route);
       peer.edge = entry;
