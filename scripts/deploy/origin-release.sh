@@ -382,7 +382,7 @@ require_allowance_source_compat() {
 
 is_terminal() {
   case "$1" in
-    healthy|refused|failed|rolled-back|rollback-refused|rollback-failed) return 0 ;;
+    healthy|refused|failed|rolled-back|rollback-refused|rollback-failed|skipped-unchanged) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -1198,6 +1198,38 @@ install_origin_dependencies() {
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，
 # 上传校验、解包、依赖安装与静态门禁已全部完成；每个可能中断的动作前标记已先落盘。
 run_release() {
+  # 运行时产物指纹短路：将部署的 server 运行时产物与当前已激活发布逐字节等价时
+  # 跳过激活——不重启、不写 env、不跑迁移/漂移预检。等价性论证：指纹集合覆盖
+  # server/（运行时与迁移执行器）、shared/（共享类型与全部迁移 SQL）、deployer/、
+  # 锁文件与清单、激活钩子、指纹工具自身及 env 增改内容；集合相同则迁移集合、
+  # 漂移预检与静态门禁的输入、env 合并结果与上次激活完全一致，重跑产出不变。
+  # 对外 runtime-version.json 由 web 构建期 emit、Cloudflare Pages 提供，不依赖
+  # origin 激活，跳过不影响版本核对口径。active-fingerprint 只在 healthy 终态前
+  # 写入：中断、回滚或手工切换后指纹缺失/失配即回退完整激活（宁可多重启不可错跳过）。
+  set_phase fingerprint "comparing runtime artifact fingerprint"
+  local fp_dir="" fp_tool="" new_fp="" active_fp="" active_rel="" current_rel=""
+  fp_dir=$(mktemp -d "${TMPDIR:-/tmp}/origin-fp.XXXXXX" 2>/dev/null) || fp_dir=""
+  if [ -n "$fp_dir" ] && command -v python3 >/dev/null 2>&1; then
+    tar -xzf "$archive" -C "$fp_dir" scripts/deploy/origin-runtime-fingerprint.py 2>/dev/null || true
+    fp_tool="$fp_dir/scripts/deploy/origin-runtime-fingerprint.py"
+    if [ -f "$fp_tool" ]; then
+      new_fp=$(python3 "$fp_tool" --archive "$archive" --env-additions "$env_additions" 2>/dev/null) || new_fp=""
+    fi
+    rm -rf "$fp_dir"
+  fi
+  if [ -f "$state_dir/active-fingerprint" ]; then
+    active_fp=$(awk 'NR==1{print $1}' "$state_dir/active-fingerprint" 2>/dev/null) || active_fp=""
+    active_rel=$(awk 'NR==1{print $2}' "$state_dir/active-fingerprint" 2>/dev/null) || active_rel=""
+  fi
+  current_rel=$(basename "$(readlink -f "$root/current" 2>/dev/null)" 2>/dev/null) || current_rel=""
+  # 服务当前不健康时不跳过：完整激活的重启是恢复手段之一（错跳过的代价远大于多一次重启）。
+  if [ -n "$new_fp" ] && [ -n "$active_fp" ] && [ "$new_fp" = "$active_fp" ] \
+    && [ -n "$active_rel" ] && [ "$active_rel" = "$current_rel" ] && probe_once; then
+    echo "origin skipped: fingerprint unchanged $new_fp"
+    settle skipped-unchanged "origin skipped: fingerprint unchanged $new_fp"
+    exit 0
+  fi
+
   set_phase unpack "unpacking staged archive"
   rm -rf "$release"
   mkdir -p "$release"
@@ -1332,6 +1364,11 @@ run_release() {
     sleep "$bridge_settle_sec"
     stop_bridge
   fi
+  if [ -n "$new_fp" ]; then
+    local fp_tmp="$state_dir/active-fingerprint.tmp.$$"
+    printf '%s %s\n' "$new_fp" "$(basename "$release")" > "$fp_tmp" && mv -f "$fp_tmp" "$state_dir/active-fingerprint"
+  fi
+  echo "origin activated: ${active_fp:-none}→${new_fp:-unknown}"
   cleanup_old_releases
   settle healthy "release $release_id healthy"
   exit 0
