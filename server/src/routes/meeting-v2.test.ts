@@ -97,17 +97,19 @@ async function admitted(f: Fixture) {
 }
 
 function mediaFixture(store = new MemoryMeetingStore()) {
-  let now = Date.now();
+  // SDK 用墙钟签 nbf；验证时使用同一墙钟（加可控偏移），不能冻结在夹具创建的上一秒。
+  let offset = 0;
+  const clock = () => Date.now() + offset;
   const capturedBy: string[] = [];
   const service = new PrivateMeetingSfu({ privateUrl: "http://127.0.0.1:1", signalUrl: "https://media.test", key, secret: key, maxSeats: 4 }, {
     createRoom: async ({ name }) => new Room({ name }), listRooms: async () => [], deleteRoom: async () => {},
     listParticipants: async () => [], removeParticipant: async () => {}, updateParticipant: async () => new ParticipantInfo(),
     updateRoomMetadata: async (name, metadata) => new Room({ name, metadata }),
-  }, () => now, async () => {}, async (_db, _id, actor) => {
+  }, clock, async () => {}, async (_db, _id, actor) => {
     capturedBy.push(actor);
     return { ready: async () => {}, append: async () => {}, close: async () => {}, stop: async () => {}, canStop: async () => true, resume() {} };
   });
-  return { ...fixture(store, () => now, service), sfu: service, store, capturedBy, advance: (ms: number) => { now += ms; } };
+  return { ...fixture(store, clock, service), sfu: service, store, capturedBy, advance: (ms: number) => { offset += ms; } };
 }
 test("Mesh 旧端逐一关轨；仅主持人启动，迟到访客确认后取得限房 SFU 媒体并可立即撤销", async () => {
   const f = mediaFixture();
