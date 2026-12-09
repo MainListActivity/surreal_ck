@@ -13,3 +13,25 @@ CREATE TABLE IF NOT EXISTS rum_vital (
 );
 CREATE INDEX IF NOT EXISTS idx_rum_vital_ts ON rum_vital(ts);
 CREATE INDEX IF NOT EXISTS idx_rum_vital_query ON rum_vital(metric, path, device, ts);
+
+-- 浏览器错误事件：脱敏后按指纹聚合（隐私硬约束同 rum_vital）。
+CREATE TABLE IF NOT EXISTS rum_error (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  fp TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  msg TEXT NOT NULL,
+  frame TEXT,
+  path TEXT NOT NULL,
+  lang TEXT NOT NULL,
+  release TEXT,
+  country TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_rum_error_ts ON rum_error(ts);
+CREATE INDEX IF NOT EXISTS idx_rum_error_fp ON rum_error(fp, ts);
+
+-- 告警去重：同一指纹只告警一次（首次突增）。
+CREATE TABLE IF NOT EXISTS rum_error_alerted (
+  fp TEXT PRIMARY KEY,
+  alerted_at INTEGER NOT NULL
+);

@@ -32,7 +32,9 @@
     "./*": "./src/*",
     "./rum-client": "./src/rum-client.ts",
     "./rum": "./src/rum.ts",
-    "./rum-constants": "./src/rum-constants.ts"
+    "./rum-constants": "./src/rum-constants.ts",
+    "./rum-error": "./src/rum-error.ts",
+    "./rum-error-client": "./src/rum-error-client.ts"
   },
   "dependencies": {
     "age-encryption": "0.3.1",

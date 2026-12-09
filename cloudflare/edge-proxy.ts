@@ -4,6 +4,7 @@ import {
 } from "@surreal-ck/shared/public-entry";
 import { applySecurityHeaders } from "@surreal-ck/shared/security-headers";
 import { expandBeacon, RUM_PATH, rumBeaconSchema } from "@surreal-ck/shared/rum";
+import { RUM_ERROR_PATH, rumErrorBeaconSchema } from "@surreal-ck/shared/rum-error";
 
 type RateLimit = { limit(options: { key: string }): Promise<{ success: boolean }> };
 // 结构化最小类型：避免为单个绑定引入 @cloudflare/workers-types 依赖。
@@ -24,6 +25,11 @@ export interface Env {
   PUBLIC_ENTRY_LIMIT: RateLimit;
   PUBLIC_MEETING_LIMIT: RateLimit;
   RUM_D1?: D1Database;
+  OPS_ALERT_COMPANY_URL?: string;
+  OPS_ALERT_COMPANY_KEY?: string;
+  OPS_ALERT_COMPANY_NS?: string;
+  OPS_ALERT_COMPANY_DB?: string;
+  OPS_ALERT_COMPANY_ACCESS?: string;
 }
 
 function cspReportEndpoint(request: Request): string {
@@ -142,22 +148,181 @@ async function handleRumBeacon(request: Request, env: Env, reportEndpoint: strin
   return new Response(null, { status: 204, headers });
 }
 
+// ---- 浏览器错误上报：端点 + 指纹聚合 + 突增告警 ----
+// 隐私硬约束见 shared/src/rum-error.ts：消息/帧已在客户端脱敏，服务端 strict 校验，
+// 指纹 fp = sha256(kind|msg|frame) 截断——聚合键，不含任何可还原信息。
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function handleRumError(request: Request, env: Env, reportEndpoint: string): Promise<Response> {
+  const headers = new Headers({ "cache-control": "no-store" });
+  applySecurityHeaders(headers, { reportEndpoint });
+  rumCors(request, headers);
+  if (request.method === "OPTIONS") {
+    headers.set("access-control-allow-methods", "POST, OPTIONS");
+    headers.set("access-control-allow-headers", "content-type");
+    headers.set("access-control-max-age", "86400");
+    return new Response(null, { status: 204, headers });
+  }
+  if (request.method !== "POST") {
+    return new Response(null, { status: 405, headers });
+  }
+  if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") {
+    return new Response(null, { status: 204, headers });
+  }
+  if (!env.RUM_D1) {
+    return new Response(null, { status: 204, headers });
+  }
+  let parsed: unknown;
+  try {
+    const text = await request.text();
+    if (text.length > 2048) return new Response(null, { status: 413, headers });
+    parsed = JSON.parse(text);
+  } catch {
+    return new Response(null, { status: 400, headers });
+  }
+  const result = rumErrorBeaconSchema.safeParse(parsed);
+  if (!result.success) {
+    return new Response(null, { status: 422, headers });
+  }
+  const cf = (request as unknown as { cf?: { country?: string } }).cf;
+  const country = typeof cf?.country === "string" ? cf.country.slice(0, 2) : "ZZ";
+  const b = result.data;
+  try {
+    const fp = (await sha256Hex(`${b.k}|${b.msg}|${b.fr ?? ""}`)).slice(0, 24);
+    await env.RUM_D1.prepare(
+      "INSERT INTO rum_error (ts, fp, kind, msg, frame, path, lang, release, country) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(Date.now(), fp, b.k, b.msg, b.fr ?? null, b.p, b.l, b.r ?? null, country).run();
+  } catch {
+    // 存储失败不影响上报方
+  }
+  return new Response(null, { status: 204, headers });
+}
+
+const REPORT_QUERY = "fn::ops_alert_report($source, $key, $severity, $title, $detail, <datetime>$occurred_at)";
+
+async function opsRpc(endpoint: string, headers: Record<string, string>, method: string, params: unknown[]): Promise<unknown> {
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", ...headers },
+    body: JSON.stringify({ id: 1, method, params }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new Error(`${method} HTTP ${response.status}`);
+  const payload = await response.json() as { error?: unknown; result?: unknown };
+  if (payload.error) throw new Error(`${method} 被拒绝`);
+  return payload.result;
+}
+
+/** 公司 ops_alert 直发：与 sck-production-probe 同一模式（凭证 wrangler secret 配置，不进仓库）。 */
+async function sendOpsAlert(env: Env, alert: { key: string; severity: string; title: string; detail: Record<string, unknown> }): Promise<void> {
+  const url = (env.OPS_ALERT_COMPANY_URL ?? "").trim();
+  const key = (env.OPS_ALERT_COMPANY_KEY ?? "").trim();
+  if (!url || !key) throw new Error("missing-company-config");
+  const ns = (env.OPS_ALERT_COMPANY_NS ?? "").trim() || "company";
+  const db = (env.OPS_ALERT_COMPANY_DB ?? "").trim() || "main";
+  const access = (env.OPS_ALERT_COMPANY_ACCESS ?? "").trim() || "ops_alert_writer";
+  const endpoint = `${url.replace(/\/+$/, "")}/rpc`;
+  const signinResult = await opsRpc(endpoint, {}, "signin", [{ NS: ns, DB: db, AC: access, key }]) as
+    string | { access?: string; token?: string };
+  let token: string | undefined;
+  if (typeof signinResult === "string") token = signinResult;
+  else if (signinResult && typeof signinResult === "object") token = signinResult.access ?? signinResult.token;
+  if (!token) throw new Error("signin 未返回令牌");
+  const variables = {
+    source: "surreal-ck-host", key: alert.key, severity: alert.severity,
+    title: alert.title, detail: alert.detail,
+    occurred_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+  };
+  const results = await opsRpc(endpoint, {
+    Authorization: `Bearer ${token}`, "surreal-ns": ns, "surreal-db": db,
+  }, "query", [REPORT_QUERY, variables]) as Array<{ status?: string }>;
+  if (!Array.isArray(results) || results.length !== 1 || results[0]?.status !== "OK") {
+    throw new Error("ops_alert 写入失败");
+  }
+}
+
+/** 错误突增告警：30 分钟窗口内指纹聚合计数超阈值（总量 ≥10 或 chunkload ≥3），
+ * 每指纹只告警一次（rum_error_alerted 去重，不重复建 incident）。 */
+const SPIKE_WINDOW_MS = 30 * 60 * 1000;
+const SPIKE_TOTAL_THRESHOLD = 10;
+const SPIKE_CHUNKLOAD_THRESHOLD = 3;
+
+async function checkErrorSpikes(env: Env): Promise<void> {
+  if (!env.RUM_D1) return;
+  if (!(env.OPS_ALERT_COMPANY_URL ?? "").trim() || !(env.OPS_ALERT_COMPANY_KEY ?? "").trim()) return;
+  const since = Date.now() - SPIKE_WINDOW_MS;
+  const rows = await env.RUM_D1.prepare(
+    `SELECT fp, kind, msg, COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts,
+            GROUP_CONCAT(DISTINCT release) AS releases, GROUP_CONCAT(DISTINCT path) AS paths
+     FROM rum_error WHERE ts > ? GROUP BY fp
+     HAVING n >= ? OR (kind = 'chunkload' AND n >= ?)`,
+  ).bind(since, SPIKE_TOTAL_THRESHOLD, SPIKE_CHUNKLOAD_THRESHOLD).all();
+  for (const row of rows.results as Array<Record<string, unknown>>) {
+    try {
+      const fp = String(row.fp);
+      const inserted = await env.RUM_D1.prepare(
+        "INSERT OR IGNORE INTO rum_error_alerted (fp, alerted_at) VALUES (?, ?)",
+      ).bind(fp, Date.now()).run() as { meta?: { changes?: number } };
+      if (!inserted.meta || inserted.meta.changes !== 1) continue;
+      await sendOpsAlert(env, {
+        key: `rum-error-spike:${fp}`,
+        severity: "critical",
+        title: `浏览器错误突增（${String(row.kind)}）：${String(row.msg).slice(0, 120)}`,
+        detail: {
+          environment: "production",
+          fingerprint: fp,
+          kind: row.kind,
+          count30min: row.n,
+          firstSeenAt: new Date(Number(row.first_ts)).toISOString(),
+          lastSeenAt: new Date(Number(row.last_ts)).toISOString(),
+          releases: row.releases,
+          pageTemplates: row.paths,
+          thresholds: { total: SPIKE_TOTAL_THRESHOLD, chunkload: SPIKE_CHUNKLOAD_THRESHOLD },
+        },
+      });
+    } catch {
+      // 单指纹告警失败不影响其余；下轮 cron 因已落 alerted 不重复——失败即丢失本次，可接受（质量信号非事故链）
+    }
+  }
+}
+
 /** 90 天保留 + 行数上限（超出上限按最旧先删）。每日 cron 触发。 */
 const RUM_RETENTION_MS = 90 * 24 * 3600 * 1000;
 const RUM_MAX_ROWS = 2_000_000;
 
 export default {
-  async scheduled(_event: unknown, env: Env): Promise<void> {
+  async scheduled(event: unknown, env: Env): Promise<void> {
     if (!env.RUM_D1) return;
+    const cron = (event as { cron?: string })?.cron ?? "";
+    if (cron.startsWith("*/15")) {
+      try {
+        await checkErrorSpikes(env);
+      } catch {
+        // 告警失败留待下轮——不得影响线上代理
+      }
+      return;
+    }
     try {
       const cutoff = Date.now() - RUM_RETENTION_MS;
       await env.RUM_D1.prepare("DELETE FROM rum_vital WHERE ts < ?").bind(cutoff).run();
+      await env.RUM_D1.prepare("DELETE FROM rum_error WHERE ts < ?").bind(cutoff).run();
       const countRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_vital").all();
       const n = Number((countRows.results[0] as { n?: number } | undefined)?.n ?? 0);
       if (n > RUM_MAX_ROWS) {
         await env.RUM_D1.prepare(
           "DELETE FROM rum_vital WHERE id IN (SELECT id FROM rum_vital ORDER BY ts ASC LIMIT ?)",
         ).bind(n - RUM_MAX_ROWS).run();
+      }
+      const errRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_error").all();
+      const en = Number((errRows.results[0] as { n?: number } | undefined)?.n ?? 0);
+      if (en > RUM_MAX_ROWS) {
+        await env.RUM_D1.prepare(
+          "DELETE FROM rum_error WHERE id IN (SELECT id FROM rum_error ORDER BY ts ASC LIMIT ?)",
+        ).bind(en - RUM_MAX_ROWS).run();
       }
     } catch {
       // 清理失败留待下次 cron——不得影响线上代理
@@ -180,6 +345,9 @@ export default {
     // 国家码仅取自 cf 对象（不落 IP/UA）；写入 Analytics Engine 后即弃请求体。
     if (incoming.pathname === RUM_PATH) {
       return handleRumBeacon(request, env, reportEndpoint);
+    }
+    if (incoming.pathname === RUM_ERROR_PATH) {
+      return handleRumError(request, env, reportEndpoint);
     }
     const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
     const entry = publicEntry(incoming.pathname);
