@@ -23,6 +23,10 @@ jobs:
     name: Canary deploy + end-to-end D1 write proof
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    # CF secrets 为 production 环境作用域（与 deploy-probe-worker 同模式）——
+    # 裁决要求合入前用同一 token 在非生产路径（canary worker）实证。
+    environment:
+      name: production
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
