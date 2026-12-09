@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+import time
 import unittest
 from pathlib import Path
 import tempfile
@@ -33,7 +34,7 @@ data.maplayer.top {
 class FencedConfigTest(unittest.TestCase):
     def test_fallback_replaced_with_503_retry_after(self):
         result = bw.fenced_config(CADDY_SAMPLE).decode()
-        self.assertIn('respond 503 "database backup maintenance window"', result)
+        self.assertIn('respond "database backup maintenance window" 503', result)
         self.assertIn("header Retry-After 120", result)
         self.assertNotIn("reverse_proxy 127.0.0.1:8000\n", result)
         # hono 路由与其他站点不动
@@ -162,7 +163,7 @@ class FenceUnfenceTest(unittest.TestCase):
         self.command.side_effect = self._command_side_effect()
         state = bw.fence(self.state_dir, flag_file=self.flag)
         self.assertTrue(self.flag.exists())
-        self.assertIn("respond 503", bw.CADDYFILE.read_text())
+        self.assertIn("database backup maintenance window", bw.CADDYFILE.read_text())
         self.assertTrue(state["fenced"])
         self.assertEqual(state["owners"], ["sck-owner-a.service"])
         # 顺序断言：flag 文件在 caddy swap 之前
@@ -186,7 +187,7 @@ class FenceUnfenceTest(unittest.TestCase):
             self.assertTrue(self.flag.exists())
             bw.unfence(self.state_dir)
             self.assertFalse(self.flag.exists())
-            self.assertNotIn("respond 503", bw.CADDYFILE.read_text())
+            self.assertNotIn("database backup maintenance window", bw.CADDYFILE.read_text())
             self.assertIn("reverse_proxy 127.0.0.1:8000", bw.CADDYFILE.read_text())
             self.assertFalse(bw.read_state(self.state_dir).get("fenced"))
 
@@ -227,7 +228,7 @@ class FenceUnfenceTest(unittest.TestCase):
         with mock.patch.object(bw, "FLAG_FILE", self.flag):
             with self.assertRaises(RuntimeError):
                 bw.fence(self.state_dir)
-            self.assertNotIn("respond 503", bw.CADDYFILE.read_text())
+            self.assertNotIn("database backup maintenance window", bw.CADDYFILE.read_text())
 
 
 class UnfenceIsolationTest(unittest.TestCase):
@@ -303,7 +304,7 @@ class UnfenceIsolationTest(unittest.TestCase):
 
         original_atomic_write = bw.atomic_write
         def spy(path, data):
-            if Path(path).name == "Caddyfile" and b"respond 503" in data:
+            if Path(path).name == "Caddyfile" and b"database backup maintenance window" in data:
                 # 此刻 state.json 必须已有 caddy 恢复信息
                 state = bw.read_state(self.state_dir)
                 seen["caddy_recorded"] = bool(state.get("caddy")) and bool(state.get("caddy_backup"))
@@ -460,7 +461,7 @@ class UnfenceIsolationTest(unittest.TestCase):
         state = bw.fence(self.state_dir)
         self.assertTrue(state["fenced"])
         # 重围后磁盘必须又是围栏版本
-        self.assertIn(b"respond 503", bw.CADDYFILE.read_bytes())
+        self.assertIn(b"database backup maintenance window", bw.CADDYFILE.read_bytes())
 
     def test_fenced_true_flag_missing_triggers_refence(self):
         self.command.side_effect = self._side_effect()
@@ -678,8 +679,9 @@ class RealCaddyValidationTest(unittest.TestCase):
     def test_fenced_config_carries_retry_after_header(self):
         # 语义断言：503 响应必须带 Retry-After（caddy adapt 后 header 指令生效）
         fenced = bw.fenced_config(CADDY_SAMPLE).decode()
-        respond_line = next(l for l in fenced.splitlines() if "respond 503" in l)
+        respond_line = next(l for l in fenced.splitlines() if "respond" in l and "maintenance" in l)
         self.assertNotIn("{", respond_line, "respond 不得带子指令块（非法语法）")
+        self.assertTrue(respond_line.strip().endswith("503"), "状态码必须在正文之后（caddy 语法 respond <body> <status>）")
         handle_block = fenced[fenced.index("handle {", fenced.index("data.maplayer.top")):]
         self.assertIn("header Retry-After 120", handle_block)
 
@@ -705,4 +707,136 @@ class AtomicWriteOwnershipTest(unittest.TestCase):
             target = Path(tmp) / "fresh"
             bw.atomic_write(target, b"new")
             self.assertEqual(target.stat().st_mode & 0o7777, 0o600)
+
+def _free_port():
+    import socket
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+    return port
+
+
+@unittest.skipUnless(CADDY_BINARY, "caddy binary not available (CI installs pinned version)")
+class LiveCaddySequenceTest(unittest.TestCase):
+    """真实 caddy 进程加载配置 + 真实请求序列断言 200 → 503+Retry-After → 200。
+
+    事故实证：caddy validate 只验语法不验语义——`respond 503 "body"` 语法合法
+    但语义是状态码 500（dot 隔离环境实测）。只有真实请求能兜住语义级错误。
+    """
+
+    def _render(self, config_bytes, upstream_port, site_port, extra_port):
+        text = config_bytes.decode()
+        # http://  scheme 必需：无 scheme 的站点地址即使 auto_https off 也默认 TLS，
+        # 明文请求会被 400（"Client sent an HTTP request to an HTTPS server"）
+        text = text.replace("l.maplayer.top", f"http://127.0.0.1:{extra_port}")
+        text = text.replace("data.maplayer.top", f"http://127.0.0.1:{site_port}")
+        text = text.replace("127.0.0.1:8080", f"127.0.0.1:{upstream_port}")
+        text = text.replace("127.0.0.1:8000", f"127.0.0.1:{upstream_port}")
+        return text
+
+    def test_200_503_200_sequence(self):
+        import http.server
+        import threading
+        import urllib.request
+
+        upstream_port = _free_port()
+        site_port = _free_port()
+        extra_port = _free_port()
+        admin_port = _free_port()
+
+        class Quiet(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"upstream-ok")
+
+            def log_message(self, *args):
+                pass
+
+        upstream = http.server.HTTPServer(("127.0.0.1", upstream_port), Quiet)
+        threading.Thread(target=upstream.serve_forever, daemon=True).start()
+
+        normal = self._render(CADDY_SAMPLE, upstream_port, site_port, extra_port)
+        fenced = self._render(bw.fenced_config(CADDY_SAMPLE), upstream_port, site_port, extra_port)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmpdir = Path(tmp)
+            config_path = tmpdir / "Caddyfile"
+            # admin API 固定端口 + 关闭自动 HTTPS（IP 站点本就明文，保险起见显式关）
+            header = ("{\n    admin 127.0.0.1:%d\n    auto_https off\n}\n" % admin_port)
+            config_path.write_text(header + normal)
+            env = dict(os.environ)
+            env["XDG_DATA_HOME"] = str(tmpdir / "data")
+            env["XDG_CONFIG_HOME"] = str(tmpdir / "config")
+            proc = subprocess.Popen(
+                [CADDY_BINARY, "run", "--config", str(config_path), "--adapter", "caddyfile"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            try:
+                url = f"http://127.0.0.1:{site_port}/"
+                deadline = time.time() + 10
+                while True:
+                    try:
+                        with urllib.request.urlopen(url, timeout=2) as response:
+                            self.assertEqual(response.status, 200)
+                            self.assertEqual(response.read(), b"upstream-ok")
+                            break
+                    except urllib.error.URLError:
+                        if time.time() > deadline:
+                            raise
+                        time.sleep(0.2)
+
+                def reload_with(text):
+                    config_path.write_text(header + text)
+                    result = subprocess.run(
+                        [CADDY_BINARY, "reload", "--config", str(config_path),
+                         "--adapter", "caddyfile", "--address", f"127.0.0.1:{admin_port}"],
+                        capture_output=True, timeout=30, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr.decode()[-300:])
+
+                # fence 中：503 + Retry-After
+                reload_with(fenced)
+                deadline = time.time() + 10
+                while True:
+                    try:
+                        urllib.request.urlopen(url, timeout=2)
+                        if time.time() > deadline:
+                            self.fail("围栏后仍返回 200")
+                        time.sleep(0.2)
+                        continue
+                    except urllib.error.HTTPError as error:
+                        if error.code == 503:
+                            self.assertEqual(error.headers.get("Retry-After"), "120",
+                                             "503 必须携带 Retry-After: 120")
+                            self.assertIn(b"database backup maintenance window", error.read())
+                            break
+                        if time.time() > deadline:
+                            self.fail(f"围栏后状态码 {error.code} 非 503")
+                        time.sleep(0.2)
+                    except urllib.error.URLError:
+                        if time.time() > deadline:
+                            raise
+                        time.sleep(0.2)
+
+                # unfence 后：恢复 200
+                reload_with(normal)
+                deadline = time.time() + 10
+                while True:
+                    try:
+                        with urllib.request.urlopen(url, timeout=2) as response:
+                            if response.status == 200:
+                                self.assertEqual(response.read(), b"upstream-ok")
+                                break
+                    except (urllib.error.URLError, urllib.error.HTTPError):
+                        pass
+                    if time.time() > deadline:
+                        self.fail("解围栏后未恢复 200")
+                    time.sleep(0.2)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                upstream.shutdown()
 
