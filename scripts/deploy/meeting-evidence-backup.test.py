@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import datetime as dt
+import fcntl
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -10,6 +12,8 @@ import subprocess
 import tarfile
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 CLI = Path(__file__).with_name("meeting-evidence-backup.py")
 SCOPE = "v1/ws/" + "a" * 64
@@ -114,6 +118,29 @@ else: raise AssertionError('no list/delete permission')
         self.backup(ok=False, CORRUPT="1")
         self.backup(ok=False, DURING=str(self.vault / SCOPE / "files/media.bin"))
         self.assertFalse(list(self.custody.glob("*.receipt.json")))
+
+    def test_copy_race_aborts_before_upload_and_parallel_writer_cannot_acquire_destination(self):
+        spec = importlib.util.spec_from_file_location("d50_local_fixture", CLI)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.make_snapshot
+
+        def changing(*args):
+            result = original(*args)
+            self.write(SCOPE + "/audit/delete-intent.json", b"pending" * 20)
+            return result
+
+        with patch.object(module, "make_snapshot", side_effect=changing), patch.object(module, "transfer") as transport:
+            with self.assertRaisesRegex(ValueError, "no upload"):
+                module.backup(SimpleNamespace(remote=REMOTE), self.scratch, self.vault, self.custody, ["fixture"])
+            transport.assert_not_called()
+        fd = os.open(self.custody, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.backup(ok=False)
+            self.assertFalse(list(self.remote.iterdir()))
+        finally:
+            os.close(fd)
 
     def test_links_overlap_and_corrupt_download(self):
         original = self.backup()
