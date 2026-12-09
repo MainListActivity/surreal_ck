@@ -40,9 +40,11 @@ systemctl show -p DropInPaths -p ExecStartPre surreal-ck-meeting-evidence-backup
 systemctl show -p OnFailure surreal-ck-meeting-evidence-backup.service
 ```
 
-在 `backup.env` 中设置非密目标 `MEETING_BACKUP_REMOTE=<现有 remote 别名>:surreal-ck-offsite-backup/meeting-evidence`（将占位符替换为已有别名，不新建桶）。单元通过 `LoadCredential=rclone.conf:/etc/surreal-ck-meeting-evidence-backup/rclone.conf` 读取配置，不把内容放进环境变量或命令行。源配置轮换时由 root 同步更新此副本；只用 stat 核对元数据。独立的 `ops-alert.env` 也通过 LoadCredential 注入，仅允许公司 writer。D51 记录主机告警程序已升级、原文件留存为 `.bak-20261209`；不代表公司已收到本单元的告警。
+在 `backup.env` 中设置非密目标 `MEETING_BACKUP_REMOTE=<现有 remote 别名>:surreal-ck-offsite-backup/meeting-evidence`（将占位符替换为已有别名，不新建桶）。单元通过 `LoadCredential=rclone.conf:/etc/surreal-ck-meeting-evidence-backup/rclone.conf` 读取配置，不把内容放进环境变量或命令行。源配置轮换时由 root 同步更新此副本；只用 stat 核对元数据。独立的 `ops-alert.env` 也通过 LoadCredential 注入，仅允许公司 writer。D51 记录主机告警程序已升级、原文件留存为 `.bak-20261209`；root 已核对本单元首次失败后 OnFailure 投递至 `company/main`，这是告警回执，不是备份回执。
 
 确认单元用户 ubuntu 可只读访问真实存证目录；规范源、回执、scratch 路径互不嵌套，临时盘按完整密文归档预留容量。目录应为执行用户持有的 0700，密文为 0600。目录存在检查不验证独立磁盘，在 D51 主机上这是有意选择；有独立挂载的主机继续使用默认单元。每日 **04:15 UTC**，`Persistent=true`。工具先以 `rclone version` 核对版本，随后以不带 `--size` 的 `rclone rcat` 串流上传唯一对象；回读、restore 和 stage-loss 使用 `rclone cat`。未知长度的 S3 流默认 5 MiB 分片 × 10,000，单归档约 48.8 GiB 上限；接近上限前应在隔离环境以目标归档规模验证更大的分片配置和内存需求，再由 root 应用到本单元的配置副本。不要靠重传绕过限额。运维核对实际字节与摘要，不以列桶、对象存在或客户端成功退出代替。失败格式为 `R2 {upload|readback|restore download} failed: rclone exit=N category={unknown flag|auth|not found|network|s3 protocol|other}`；告警只发公司并指向该单元 journal，不包含原始诊断，勿转发原始 provider stderr 或启用请求调试。
+
+[Cloudflare 官方 rclone 指南](https://developers.cloudflare.com/r2/examples/rclone/)指出 **低于 v1.59 的客户端可能在某些 R2 请求收到 401**。最低版本检查只保证脚本命令兼容，不替代真实 R2 首跑；若已知有效的配置仍在旧客户端报 auth/协议错，保留脱敏证据，先由 root 验证较新的受支持版本，只为本单元通过 PATH drop-in 使用独立、已校验的二进制；不要覆盖数据库备份使用的 rclone、扩大凭据范围或启用 timer。
 
 首次在隔离测试环境验证预期失败能进公司告警队列。生产上先跑一次，再启用计时器：
 
