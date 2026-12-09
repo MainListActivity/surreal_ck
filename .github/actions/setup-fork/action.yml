@@ -1,0 +1,33 @@
+name: Install company SurrealDB fork
+description: >-
+  下载并校验公司 fork CLI（sck-4.0.1-native-quota.1，与生产镜像同一提交），
+  导出 SURREAL_BINARY 与集成测试开关到 GITHUB_ENV。仅用于测试，生产镜像仍须来自晋升回执。
+runs:
+  using: composite
+  steps:
+    - name: Install company SurrealDB fork for integration tests
+      shell: bash
+      run: |
+        set -euo pipefail
+        release="sck-4.0.1-native-quota.1"
+        archive="$RUNNER_TEMP/surreal-native-quota.linux-amd64.tgz"
+        curl --fail --location --silent --show-error \
+          "https://github.com/MainListActivity/surrealdb/releases/download/${release}/surreal-native-quota.linux-amd64.tgz" \
+          --output "$archive"
+        curl --fail --location --silent --show-error \
+          "https://github.com/MainListActivity/surrealdb/releases/download/${release}/surreal-native-quota.linux-amd64.txt" \
+          --output "$archive.txt"
+        test "$(awk 'NR == 1 {print $1}' "$archive.txt")" = "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f"
+        echo "44027466ac7ea219967b52827161d9cbafd042e30d7d7587f147cccedbe74a5f  $archive" | sha256sum --check
+        mkdir -p "$RUNNER_TEMP/surreal-cli"
+        tar -xzf "$archive" -C "$RUNNER_TEMP/surreal-cli"
+        binary="$(find "$RUNNER_TEMP/surreal-cli" -type f -name surreal -print -quit)"
+        test -n "$binary"
+        chmod +x "$binary"
+        "$binary" version
+        echo "SURREAL_BINARY=$binary" >> "$GITHUB_ENV"
+        # 让 test-kit / test-subjects 的集成用例在 CI 真正执行（开关见
+        # RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS 门，否则全部 skip）。
+        echo "RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1" >> "$GITHUB_ENV"
+        # 执行债权台账检索和追问的真实数据库回归。
+        echo "RUN_LOCAL_SURREALDB_ROW_ANALYSIS_TOOLS_TESTS=1" >> "$GITHUB_ENV"
