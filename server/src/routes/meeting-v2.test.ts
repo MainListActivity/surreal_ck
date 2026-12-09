@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
-import { ParticipantInfo, Room } from "@livekit/protocol";
+import { EgressStatus, ParticipantInfo, Room, WebhookEvent } from "@livekit/protocol";
 import { PrivateMeetingSfu } from "../meeting/sfu";
 import { Hono } from "hono";
 import { Surreal } from "surrealdb";
@@ -142,6 +142,12 @@ test("Mesh 旧端逐一关轨；仅主持人启动，迟到访客确认后取得
     expect((await f.host("remove", { id: lateId })).status).toBe(200);
     expect(await f.sfu.authorizeSignal(grant.token)).toBeUndefined();
     expect((await late("media_credentials", true)).status).not.toBe(200);
+    const privateId = (await f.store.read(database, room))!.state.media!.room!;
+    await f.sfu.observeRecording(new WebhookEvent({ event: "egress_ended", egressInfo: {
+      egressId: "EG_fixture", roomName: "ck-meeting-" + privateId, status: EgressStatus.EGRESS_FAILED,
+    } }));
+    const heart = await (await g("snapshot")).json();
+    expect(heart).toMatchObject({ media: { topology: "sfu", interrupted: true } });
     expect(await (await f.member("stop_recording", { generation })).json()).toMatchObject({ topology: "sfu", stopped: true, recording: false });
   } finally { f.sfu.close(); }
 });

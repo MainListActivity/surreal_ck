@@ -194,6 +194,19 @@ export class MeetingV2 {
     return "v2-peer:" + this.digest(scope.room, member + "/" + join);
   }
 
+  #snapshot(scope: Scope, state: MeetingRoomState, local: Participant, now: number, guest: boolean) {
+    const result = snapshot(scope, state, local, now, guest);
+    if (state.media?.topology === "sfu" && state.media.room) {
+      // 在已有的 V2 心跳里读本进程 SFU 状态，不读 Egress API；全房可见 #609/#610 的录制中断通知。
+      try {
+        if (!this.sfu) throw noMedia();
+        const live = this.sfu.recordingState(this.#controller(scope, state), state.media.room);
+        result.media = { ...result.media, recording: live.recording, interrupted: !!live.interrupted, stopped: !!live.stopped };
+      } catch { if (!result.media.stopped) result.media.interrupted = true; }
+    }
+    return result;
+  }
+
   async #syncMedia(scope: Scope) {
     const saved = await this.store.read(scope.database, scope.room);
     if (!saved?.state.media?.room || !this.sfu) return;
@@ -353,7 +366,7 @@ export class MeetingV2 {
       const local = { member, join_id: join, lease: now + memberLease };
       const state: MeetingRoomState = { host: member, expires: now + 2 * hour, ended: false, version: 1, locked: false, meshHistoryTracked: true,
         invite: null, members: [local], invitees: [], guests: {}, signals: {} };
-      if (await this.store.write(database, room, null, state)) return snapshot(scope, state, local, now, false);
+      if (await this.store.write(database, room, null, state)) return this.#snapshot(scope, state, local, now, false);
       throw conflict();
     }
     return this.#change<unknown>(scope, (state, now) => {
@@ -369,12 +382,12 @@ export class MeetingV2 {
         const local = { member, join_id: join, lease: meshLease(state, now) };
         state.members = [...state.members.filter((p) => p.member !== member), local];
         state.version++;
-        return { value: snapshot(scope, state, local, now, false), write: true };
+        return { value: this.#snapshot(scope, state, local, now, false), write: true };
       }
       if (!current || current.join_id !== join) throw denied();
       if (op === "snapshot" || op === "renew") {
         current.lease = meshLease(state, now);
-        return { value: snapshot(scope, state, current, now, false), write: true };
+        return { value: this.#snapshot(scope, state, current, now, false), write: true };
       }
       if (op === "leave") {
         state.members = state.members.filter((p) => p !== current);
@@ -510,12 +523,12 @@ export class MeetingV2 {
         const local = { member, join_id: opaque(), name: guest.name, lease: meshLease(state, now, guest) };
         state.members = [...state.members.filter((p) => p.member !== member), local];
         state.version++;
-        return { value: { connection, snapshot: snapshot(session, state, local, now, true) }, write: true };
+        return { value: { connection, snapshot: this.#snapshot(session, state, local, now, true) }, write: true };
       }
       if (!current || !guest.connection || !equal(guest.connection, this.digest("connection", text(command.connection)))) throw revoked();
       if (op === "snapshot" || op === "renew") {
         current.lease = meshLease(state, now, guest);
-        return { value: snapshot(session, state, current, now, true), write: true };
+        return { value: this.#snapshot(session, state, current, now, true), write: true };
       }
       if (op === "leave") {
         state.members = state.members.filter((p) => p !== current);
