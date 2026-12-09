@@ -11,6 +11,10 @@ on:
         description: "可选：删除 msg 含此标记的测试错误行（只用于清理人为触发的测试错误）"
         required: false
         default: ""
+      custom_select:
+        description: "可选：附加只读 SELECT（仅限 SELECT 开头，如对 rum_error_alerted 取证）"
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -42,3 +46,15 @@ jobs:
           echo "== 清理后剩余含标记行数："
           pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --json \
             --command "SELECT COUNT(*) AS n FROM rum_error WHERE msg LIKE '%' || '$MARKER' || '%'" 2>/dev/null | tail -20
+      - name: Optional custom read-only SELECT
+        if: ${{ inputs.custom_select != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          SQL: ${{ inputs.custom_select }}
+        run: |
+          case "$SQL" in
+            SELECT\ *|select\ *) ;;
+            *) echo "::error::custom_select 只允许 SELECT 查询"; exit 1 ;;
+          esac
+          pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --json --command "$SQL" 2>/dev/null | tail -60
