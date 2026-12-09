@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tarfile
@@ -40,6 +41,27 @@ def remote_digest(command, destination):
             raise RuntimeError("异地读取校验失败")
         return digest.hexdigest()
 
+
+def persist_receipt(directory, remote, name, size, checksum):
+    """Persist a minimal read-only-monitor receipt only after verified remote readback."""
+    if directory.resolve(strict=True) != directory.absolute():
+        raise RuntimeError("回执目录不安全")
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise RuntimeError("回执目录不安全")
+        record = dict(version=1, remote=remote.rstrip("/"), object=name, bytes=size, sha256=checksum)
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".receipt-", mode="w", encoding="utf-8") as out:
+            os.fchmod(out.fileno(), 0o640)
+            json.dump(record, out, separators=(",", ":"))
+            out.flush()
+            os.fsync(out.fileno())
+            os.link(Path(out.name).name, name + ".receipt.json", src_dir_fd=fd, dst_dir_fd=fd,
+                    follow_symlinks=False)
+            os.fsync(fd)
+    finally:
+        os.close(fd)
 
 def archive(bundle, output, certificate):
     plaintext = bundle.parent / "backup.tar.gz"
@@ -88,6 +110,7 @@ def main():
     parser.add_argument("--certificate", required=True, type=Path)
     parser.add_argument("--rclone-config", required=True, type=Path)
     parser.add_argument("--remote", required=True, help="受限异地 rclone remote:bucket/prefix")
+    parser.add_argument("--receipt-dir", type=Path, help="备份上传并完整回读后落盘回执；恢复不允许")
     parser.add_argument("--object")
     parser.add_argument("--sha256")
     parser.add_argument("--key", type=Path)
@@ -108,6 +131,8 @@ def main():
     if args.mode == "backup" and not args.confirm_fenced_source:
         raise RuntimeError("备份要求已有写围栏覆盖全部数据库写入者")
     if args.mode == "restore":
+        if args.receipt_dir is not None:
+            raise RuntimeError("恢复不能写备份回执")
         if not args.confirm_isolated_target or not args.key or not OBJECT.fullmatch(args.object or "") or not DIGEST.fullmatch(args.sha256 or ""):
             raise RuntimeError("恢复需要隔离目标、归档名、独立 SHA256 和解密密钥")
         transfer.private_artifact(args.key)
@@ -126,6 +151,9 @@ def main():
             destination = f"{args.remote.rstrip('/')}/{name}"
             command = ["rclone", "--config", str(args.rclone_config)]
             if args.mode == "backup":
+                if args.receipt_dir is not None and (args.receipt_dir.resolve() == args.scratch.resolve() or
+                                                     args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
+                    raise RuntimeError("回执不得写入备份临时目录")
                 result = transfer.export_bundle(endpoint, auth, bundle)
                 if args.notify_export_complete:
                     # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
@@ -138,6 +166,8 @@ def main():
                 run(*command, "copyto", str(file), destination, "--immutable")
                 if remote_digest(command, destination) != checksum:
                     raise RuntimeError("异地对象校验失败")
+                if args.receipt_dir is not None:
+                    persist_receipt(args.receipt_dir, args.remote, name, file.stat().st_size, checksum)
             else:
                 run(*command, "copyto", destination, str(file))
                 checksum = upgrade.digest(file)

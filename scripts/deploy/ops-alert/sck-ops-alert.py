@@ -4,6 +4,7 @@
 默认出口：公司系统 ops_alert（OPS_ALERT_COMPANY_URL + OPS_ALERT_COMPANY_KEY，经 /rpc 以 RECORD access 登录后调用
 fn::ops_alert_report）；可选第二出口：OPS_ALERT_WEBHOOK_URL（签名同 server/src/ops-alert/ops-alert.ts）。
 均未配置时 no-op（退出码 0）；任一已配置出口失败退出码 1，只写 journal，不输出 URL 与凭证。
+备份巡检 --backup-check KIND CATEGORY 强制只向 company/main 发送固定摘要。
 交付状态备份和生产发布使用 --company-only，只使用公司出口，缺少配置时退出码 1。
 """
 
@@ -36,6 +37,13 @@ TERMINAL_NOTES = {
 UNIT = re.compile(r"[A-Za-z0-9:_.@\\-]+\.(service|timer)")
 UNIT_PROPERTIES = ("Result", "ExecMainStatus", "ExecMainExitTimestamp", "InvocationID")
 TIMEOUT_SECONDS = 10
+
+BACKUP_KINDS = {"surrealdb": "数据库", "meeting": "会议存证", "monitor": "巡检器"}
+BACKUP_CATEGORIES = {
+    "receipt_missing": "缺少回执", "receipt_invalid": "回执无效", "receipt_stale": "回执过期",
+    "object_missing": "缺少对象", "size_mismatch": "大小不符", "digest_mismatch": "摘要不符",
+    "remote_unavailable": "远端不可用", "config_invalid": "配置无效", "monitor_failed": "巡检失败",
+}
 
 
 def read_env(path):
@@ -260,9 +268,16 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--unit")
     target.add_argument("--release", nargs=2, metavar=("RUN_ID", "TARGET_SHA"))
+    target.add_argument("--backup-check", nargs=2, metavar=("KIND", "CATEGORY"),
+                        help="备份巡检的固定分类；只允许 company/main，不使用 webhook 或 journal")
     parser.add_argument("--deploy-state-dir", type=Path, default=Path(DEFAULT_DEPLOY_STATE_DIR))
     parser.add_argument("--company-only", action="store_true", help="仅发送到公司系统，要求公司出口已配置")
     args = parser.parse_args(argv)
+    if args.backup_check:
+        kind, category = args.backup_check
+        if kind not in BACKUP_KINDS or category not in BACKUP_CATEGORIES:
+            print("[ops-alert] 备份巡检分类无效", file=sys.stderr)
+            return 2
     if args.unit is not None and not UNIT.fullmatch(args.unit):
         print("[ops-alert] 单元名无效", file=sys.stderr)
         return 2
@@ -281,6 +296,19 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     except ValueError as error:
         print(f"[ops-alert] {error}", file=sys.stderr)
         return 1
+    if args.backup_check:
+        if not company or (company["ns"], company["db"]) != ("company", "main"):
+            print("[ops-alert] 备份巡检仅允许已配置的 company/main 出口", file=sys.stderr)
+            return 1
+        now = now or datetime.datetime.now(datetime.timezone.utc)
+        # 公司 ops_alert 的 detail 只保留白名单字段；分组信息进入固定 key 和 title。
+        alert = {
+            "key": f"backup-check:{kind}:{category}", "severity": "critical",
+            "title": f"备份巡检：{BACKUP_KINDS[kind]}／{BACKUP_CATEGORIES[category]}",
+            "source": "surreal-ck-host", "detail": {"environment": "production"},
+            "occurred_at": now.isoformat().replace("+00:00", "Z"),
+        }
+        return deliver(alert, company, "", "", now, opener)
     if args.company_only and not company:
         print("[ops-alert] 未配置公司系统告警出口（OPS_ALERT_COMPANY_URL / OPS_ALERT_COMPANY_KEY）", file=sys.stderr)
         return 1

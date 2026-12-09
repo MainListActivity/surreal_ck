@@ -210,6 +210,46 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(calls, ["archive"])
         self.assertEqual(os.stat(marker).st_mode & 0o777, 0o600)
 
+    def test_persistent_receipt_only_after_matching_readback(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        dest = Path(temp.name).resolve()
+        data = b"encrypted fixture"
+        sha = hashlib.sha256(data).hexdigest()
+
+        def synthetic_archive(_bundle, file, _certificate):
+            file.write_bytes(data)
+
+        for readback in ("b" * 64, sha):
+            with (
+                patch.object(sys, "argv", [str(SCRIPT), "backup", *self.args,
+                                           "--confirm-fenced-source", "--receipt-dir", str(dest)]),
+                patch.object(backup.transfer, "check_server"),
+                patch.object(backup.transfer, "export_bundle", return_value={}),
+                patch.object(backup, "credentials", return_value=("fixture", "fixture")),
+                patch.object(backup, "archive", side_effect=synthetic_archive),
+                patch.object(backup, "run"),
+                patch.object(backup, "remote_digest", return_value=readback),
+                redirect_stdout(io.StringIO()),
+            ):
+                if readback != sha:
+                    with self.assertRaisesRegex(RuntimeError, "异地对象校验失败"):
+                        backup.main()
+                    self.assertFalse(list(dest.iterdir()))
+                else:
+                    backup.main()
+
+        (receipt,) = dest.iterdir()
+        self.assertEqual(stat.S_IMODE(receipt.stat().st_mode), 0o640)
+        self.assertEqual(json.loads(receipt.read_text()), dict(
+            version=1, remote="backup:db/fixture", object=receipt.name.removesuffix(".receipt.json"),
+            bytes=len(data), sha256=sha))
+
+    def test_restore_refuses_receipt_output(self):
+        with patch.object(sys, "argv", [str(SCRIPT), "restore", *self.args, "--receipt-dir", "/tmp"]):
+            with self.assertRaisesRegex(RuntimeError, "恢复不能写备份回执"):
+                backup.main()
+
     def test_invalid_backend_is_rejected_by_argument_parser(self):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "backup", *self.args, "--backend", "invalid-engine"],

@@ -1,0 +1,11 @@
+[Unit]
+Description=Weekly offsite backup digest verification
+
+[Timer]
+OnCalendar=Sun *-*-* 06:25:00 UTC
+AccuracySec=1min
+Persistent=true
+Unit=sck-backup-monitor@integrity.service
+
+[Install]
+WantedBy=timers.target

@@ -312,17 +312,9 @@ jobs:
           test "$(pnpm --version)" = "10.32.1"
           pnpm install --frozen-lockfile
 
-      # marketing 构建后处理（subset-pages-postbuild.mjs，#634）用 Playwright 渲染 zh 页面
-      # 做字体归属；与 quality-gate 相同，构建前必须显式安装浏览器，否则部署期构建失败。
-      - name: Install Playwright chromium for marketing postbuild
-        run: cd web && npx playwright install --with-deps chromium
-
-      - name: Install Chromium for marketing font subsetting
-        # subset-pages-postbuild.mjs（#634）用 playwright chromium 渲染 zh 页面归属字符；
-        # 与 quality-gate 浏览器测试同一安装方式。缺这步营销站构建直接失败。
-        run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
-
-      - name: Build production sites
+      # 构建链（含 chromium 安装与 ops 合并）与 Quality gate 共用同一脚本——
+      # 2026-12-09 部署断裂（chromium 一处装一处不装）的根治：两侧不可能再漂移。
+      - name: Build production sites (shared chain with quality gate)
         env:
           SCK_RELEASE_SHA: ${{ env.RELEASE_SHA }}
           SCK_DEPLOYMENT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
@@ -335,16 +327,7 @@ jobs:
           PUBLIC_PADDLE_LIVE_AUTO_PROVISION: ${{ vars.ORIGIN_ENV_PADDLE_LIVE_AUTO_PROVISION }}
           PUBLIC_PADDLE_CLIENT_TOKEN: ${{ vars.PUBLIC_PADDLE_CLIENT_TOKEN }}
           PUBLIC_PADDLE_PRICE_MAP: ${{ vars.PUBLIC_PADDLE_PRICE_MAP }}
-        run: |
-          set -euo pipefail
-          pnpm --filter @surreal-ck/web build
-          pnpm build:marketing
-          # ops 控制台同域子路径发布：产物挂到应用 Pages 项目的 /ops/ 目录，
-          # 与运营 API 同源，不引入跨域面。
-          VITE_OPS_BASE=/ops/ pnpm build:ops
-          mkdir -p web/dist
-          rm -rf web/dist/ops
-          cp -r ops/dist web/dist/ops
+        run: bash scripts/ci/build-production-sites.sh
 
       - name: Deploy Hono edge proxy
         run: pnpm dlx wrangler@4.135.0 deploy

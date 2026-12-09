@@ -1,0 +1,29 @@
+[Unit]
+Description=Check trusted offsite backup receipts (%i)
+Wants=network-online.target
+After=network-online.target
+OnFailure=sck-backup-monitor-alert.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+UMask=0077
+Environment=AWS_EC2_METADATA_DISABLED=true RCLONE_S3_ENV_AUTH=false RCLONE_S3_NO_CHECK_BUCKET=true
+EnvironmentFile=/etc/surreal-ck-backup-monitor/monitor.env
+LoadCredential=rclone.conf:/etc/surreal-ck-backup-monitor/rclone.conf
+LoadCredential=ops-alert.env:/etc/surreal-ck-backup-monitor/ops-alert.env
+CacheDirectory=surreal-ck-backup-monitor/%i
+CacheDirectoryMode=0700
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-backup-monitor %i --db-receipts /var/lib/surrealdb-offsite-backup-receipts --meeting-receipts /var/lib/surreal-ck-meeting-evidence-custody --db-remote ${DB_BACKUP_MONITOR_REMOTE} --meeting-remote ${MEETING_BACKUP_MONITOR_REMOTE} --rclone-config ${CREDENTIALS_DIRECTORY}/rclone.conf --alert-env ${CREDENTIALS_DIRECTORY}/ops-alert.env --scratch /var/cache/surreal-ck-backup-monitor/%i
+SuccessExitStatus=10
+TimeoutStartSec=4h
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/surreal-ck/meeting-evidence -/var/lib/surreal-ck/meeting-egress-spool
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
