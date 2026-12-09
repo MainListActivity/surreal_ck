@@ -18,7 +18,7 @@ D50 的删除承诺：“已删除内容不会从在线存储恢复；离线备�
 
 ## 2. 主机安装（仅 root 在已批准的维护窗口执行）
 
-从已验签/已核准的发布提交安装，不从聊天复制可执行代码。先备好 Python 3.10+、rclone、systemd 和私有临时盘；核实现网 Bun 的存证目录与单元读取目录**相同**。以下命令不含任何凭据值；配置由保管人经密钥管理系统落地，禁止 `cat`、shell tracing 或从整份应用环境文件复制变量。
+从已验签/已核准的发布提交安装，不从聊天复制可执行代码。先备好 Python 3.10+、rclone ≥ 1.53.3（接受 apt 版本后缀）及 systemd 和私有临时盘；核实现网 Bun 的存证目录与单元读取目录**相同**。以下命令不含任何凭据值；配置由保管人经密钥管理系统落地，禁止 `cat`、shell tracing 或从整份应用环境文件复制变量。
 
 ```sh
 # 使用 Bash；以下操作在已核准发布源码树中，以 root 执行
@@ -42,7 +42,7 @@ systemctl show -p OnFailure surreal-ck-meeting-evidence-backup.service
 
 在 `backup.env` 中设置非密目标 `MEETING_BACKUP_REMOTE=<现有 remote 别名>:surreal-ck-offsite-backup/meeting-evidence`（将占位符替换为已有别名，不新建桶）。单元通过 `LoadCredential=rclone.conf:/etc/surreal-ck-meeting-evidence-backup/rclone.conf` 读取配置，不把内容放进环境变量或命令行。源配置轮换时由 root 同步更新此副本；只用 stat 核对元数据。独立的 `ops-alert.env` 也通过 LoadCredential 注入，仅允许公司 writer。D51 记录主机告警程序已升级、原文件留存为 `.bak-20261209`；不代表公司已收到本单元的告警。
 
-确认单元用户 ubuntu 可只读访问真实存证目录；规范源、回执、scratch 路径互不嵌套，临时盘按完整密文归档预留容量。目录应为执行用户持有的 0700，密文为 0600。目录存在检查不验证独立磁盘，在 D51 主机上这是有意选择；有独立挂载的主机继续使用默认单元。每日 **04:15 UTC**，`Persistent=true`。传输工具按单个唯一对象串流上传、完整下载回读；运维核对实际字节与摘要，不以列桶、对象存在或客户端成功退出代替。失败只记录脱敏阶段、错误类别/退出状态，勿转发原始 provider stderr 或启用请求调试。
+确认单元用户 ubuntu 可只读访问真实存证目录；规范源、回执、scratch 路径互不嵌套，临时盘按完整密文归档预留容量。目录应为执行用户持有的 0700，密文为 0600。目录存在检查不验证独立磁盘，在 D51 主机上这是有意选择；有独立挂载的主机继续使用默认单元。每日 **04:15 UTC**，`Persistent=true`。工具先以 `rclone version` 核对版本，随后以不带 `--size` 的 `rclone rcat` 串流上传唯一对象；回读、restore 和 stage-loss 使用 `rclone cat`。未知长度的 S3 流默认 5 MiB 分片 × 10,000，单归档约 48.8 GiB 上限；接近上限前应在隔离环境以目标归档规模验证更大的分片配置和内存需求，再由 root 应用到本单元的配置副本。不要靠重传绕过限额。运维核对实际字节与摘要，不以列桶、对象存在或客户端成功退出代替。失败格式为 `R2 {upload|readback|restore download} failed: rclone exit=N category={unknown flag|auth|not found|network|s3 protocol|other}`；告警只发公司并指向该单元 journal，不包含原始诊断，勿转发原始 provider stderr 或启用请求调试。
 
 首次在隔离测试环境验证预期失败能进公司告警队列。生产上先跑一次，再启用计时器：
 
@@ -54,7 +54,13 @@ systemctl enable --now surreal-ck-meeting-evidence-backup.timer
 systemctl list-timers --all surreal-ck-meeting-evidence-backup.timer
 ```
 
-`active`、计时器有下次执行时间、对象 HEAD 或 rclone 退出 0 都不能代替首份读回证据。不要把本机测试产生的对象记为 R2 成功。验收还需下一次**自动**执行的另一份回执；由公司监控单独检查上次成功回执时间，定时器未运行/从未执行不会自动触发 OnFailure。托管回执与脱敏日志只在受限运维记录流转，不上传公开 CI。成功应有 `object/sha256/receipt`；`sealed` 是本次已封存数量，`unsealed_skipped` 不是已备份。本地受限目录中的 `*.tar.receipt.json` 保存 scope 的加密根，远端 tar 不含独立根文件；远端归档和回执仍可能含范围标识，均非可公开资料。本地 custody 的 `deletion-fences/` 保存**已观察到**的删除栅栏，`*.reserved` 永久保留以防复用对象名，两者都不能当临时文件回收。每日备份不是实时删除日志。失败或源卷变化时保留失败状态，不把没有有效回执的残留对象当成恢复点。
+`active`、计时器有下次执行时间、对象 HEAD 或 rclone 退出 0 都不能代替首份读回证据。不要把本机测试产生的对象记为 R2 成功。验收还需下一次**自动**执行的另一份回执；由公司监控单独检查上次成功回执时间，定时器未运行/从未执行不会自动触发 OnFailure。托管回执与脱敏日志只在受限运维记录流转，不上传公开 CI。成功 journal JSON 应有 `object, sha256, bytes, readback_sha256, readback_bytes, receipt, sealed, unsealed_skipped`。核对 `sha256 == readback_sha256` 及 `bytes == readback_bytes > 0`；在主机上将返回的 receipt 路径对应到本次对象的回执，并从其中只提取对象名编码的 UTC、字节数及 SHA，不复制整份 JSON（含 remote、roots 等）。例如确认路径位于 custody 后运行：
+
+```sh
+jq -e '{utc:(.object | capture("^meeting-evidence-(?<utc>[0-9]{8}T[0-9]{6}Z)-").utc),bytes,sha256}' "$RECEIPT"
+```
+
+`sealed` 是本次已封存数量，`unsealed_skipped` 不是已备份。本地受限目录中的 `*.tar.receipt.json` 保存 scope 的加密根，远端 tar 不含独立根文件；远端归档和回执仍可能含范围标识，均非可公开资料。本地 custody 的 `deletion-fences/` 保存**已观察到**的删除栅栏，`*.reserved` 永久保留以防复用对象名，两者都不能当临时文件回收。每日备份不是实时删除日志。失败或源卷变化时保留失败状态，不把没有有效回执的残留对象当成恢复点。
 
 ### 首次实际 R2 回执（root 填，仓库和替身测试不能代填）
 
