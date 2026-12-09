@@ -1,5 +1,8 @@
 Status: done
-Label: ready-for-agent
+Label: done
+
+> D1-07 收口（2026-12-09 票据对账）：per-run caller session 创建/传递/finally 关闭在 main（`447d670a` execution context seam 及其后续 `5c362cef` 修复，均 main 祖先），start/resume/suspend/错误路径测试在仓；标头 Label 统一为 done。
+
 
 # WP-D1-07 — Router workflow 使用 per-run caller session
 

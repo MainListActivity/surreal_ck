@@ -1,5 +1,8 @@
 Status: done
-Label: ready-for-agent
+Label: done
+
+> WS-03 收口（2026-12-09 票据对账）：基本信息区块前端在 main，调 WS-02 endpoint（workspace-settings-manager 链路与侧栏同步测试在仓）；标头 Label 统一为 done。
+
 Category: feature
 Priority: P1
 

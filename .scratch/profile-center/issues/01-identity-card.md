@@ -1,5 +1,8 @@
 Status: done
-Label: ready-for-agent
+Label: done
+
+> PC-01 收口（2026-12-09 票据对账）：个人设置页身份卡在 main（`a5dd1478` 实现个人设置页面、`dd8ec8e3` 权益门禁加固，均 main 祖先）；标头 Label 统一为 done。
+
 
 # PC-01 — 个人中心身份卡（直连读写 + 侧栏同步）
 

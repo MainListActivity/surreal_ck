@@ -1,5 +1,8 @@
 Status: done
-Label: ready-for-agent
+Label: done
+
+> AI-008 收口（2026-12-09 票据对账）：实现在 main——工具调用审计持久化提交 `a168e2b8`（main 祖先），Mastra storage/audit 接线与验收框已勾；标头 Label 统一为 done。
+
 
 # AI-008 — Mastra 可观测性：存储 + tool call 日志
 
