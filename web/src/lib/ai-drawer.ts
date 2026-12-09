@@ -455,10 +455,18 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       emitChange();
     }
 
-    function scheduleReconnect(fallbackMessage = aiZh.runtimeMessage.interrupted): void {
+    function scheduleReconnect(fallbackMessage = aiZh.runtimeMessage.interrupted, opts?: { restart?: boolean }): void {
       closeSocket();
       if (!recoverChat) {
         stopWithError(fallbackMessage, false);
+        return;
+      }
+      // 1012（service restart）：服务端主动宣告重启，新进程/桥接已就绪——
+      // 立即恢复（加 0-250ms 抖动防齐步），且不消耗退避预算。
+      if (opts?.restart) {
+        state.streamStatus = "reconnecting";
+        cancelRetry = scheduleTimeout(() => void recover(), Math.floor(Math.random() * 250));
+        emitChange();
         return;
       }
       const delay = STREAM_RETRY_DELAYS_MS[attempts];
@@ -548,8 +556,8 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
             handleStreamEvent(event, messageId, allowRequestRetry);
             if (wasReconnecting && event.kind === "ping") emitChange();
           },
-          onClose() {
-            if (isCurrentSocket()) scheduleReconnect();
+          onClose(code) {
+            if (isCurrentSocket()) scheduleReconnect(undefined, code === 1012 ? { restart: true } : undefined);
           },
           onIdleTimeout() {
             if (isCurrentSocket()) scheduleReconnect(STREAM_TIMEOUT_MESSAGE);

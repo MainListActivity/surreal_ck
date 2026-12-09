@@ -23,6 +23,7 @@ import { requireOidc } from "../middleware/oidc";
 import { introspectOidcAccessToken, type OidcTokenActivityChecker } from "../oidc/introspection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { upgradeWebSocket } from "../websocket";
+import { registerStreamClose } from "../stream-restart";
 
 const apiPath = "/api/meeting/sfu";
 const rtcPath = `${MEETING_SFU_SIGNAL_PATH}/rtc`;
@@ -336,9 +337,12 @@ export function createMeetingSfuRoutes({
         speakers.get(index)?.stream.close();
         speakers.delete(index);
       };
+      let unregisterRestart: (() => void) | undefined;
       const shutdown = () => {
         if (closed) return;
         closed = true;
+        unregisterRestart?.();
+        unregisterRestart = undefined;
         if (timer) clearInterval(timer);
         timer = undefined;
         for (const index of [...speakers.keys()]) drop(index);
@@ -346,6 +350,9 @@ export function createMeetingSfuRoutes({
       };
       return {
         onOpen(_event, socket) {
+          unregisterRestart = registerStreamClose((code, reason) => {
+            try { socket.close(code, reason); } catch { /* 已关闭 */ }
+          });
           timer = setInterval(() => {
             if (!service.transcriptStreamOpen(lease)) socket.close(1000, "meeting-transcript-closed");
           }, 5_000);
@@ -470,6 +477,7 @@ export function createMeetingSfuRoutes({
       let socket: WebSocket | undefined;
       let detach: (() => void) | undefined;
       let timer: ReturnType<typeof setTimeout> | undefined;
+      let unregisterSignalRestart: (() => void) | undefined;
       return {
         onOpen(_event, downstream) {
           function close() {
@@ -478,6 +486,12 @@ export function createMeetingSfuRoutes({
             if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
             if (downstream.readyState < WebSocket.CLOSING) downstream.close(1008, "meeting-sfu-closed");
           }
+          unregisterSignalRestart = registerStreamClose((code) => {
+            try {
+              if (socket && socket.readyState < WebSocket.CLOSING) socket.close();
+              if (downstream.readyState < WebSocket.CLOSING) downstream.close(code, "service-restart");
+            } catch { /* 已关闭 */ }
+          });
           detach = sfu?.attachSignal(lease, close);
           if (!detach) return close();
           try {
@@ -510,6 +524,8 @@ export function createMeetingSfuRoutes({
           }
         },
         onClose() {
+          unregisterSignalRestart?.();
+          unregisterSignalRestart = undefined;
           if (timer) clearTimeout(timer);
           detach?.();
           if (socket && socket.readyState < WebSocket.CLOSING) socket.close();

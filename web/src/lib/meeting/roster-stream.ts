@@ -101,14 +101,17 @@ export function connectRosterStream<T extends Snapshot>(
     options.onDenied(cause);
   }
 
-  function retry() {
+  function retry(opts?: { restart?: boolean }) {
     if (stopped) return;
     dropSocket();
     if (!fallingBack) {
       fallingBack = true;
       options.onFallback();
     }
-    const delay = RETRY_DELAYS_MS[Math.min(retries++, RETRY_DELAYS_MS.length - 1)]!;
+    // 1012（service restart / 授权到期）：服务端主动关闭，立即重连换票据，不消耗退避阶梯。
+    const delay = opts?.restart
+      ? Math.floor(Math.random() * 250)
+      : RETRY_DELAYS_MS[Math.min(retries++, RETRY_DELAYS_MS.length - 1)]!;
     retryTimer = timer.setTimeout(() => { void connect(); }, delay);
   }
 
@@ -165,7 +168,7 @@ export function connectRosterStream<T extends Snapshot>(
         if (current !== socket) return;
         const status = ([401, 403, 404] as const).find((status) => ROSTER_STREAM_AUTH_CLOSE[status] === code);
         if (status) denied(new RosterRequestError(status, "名册会议会话已失效"));
-        else retry();
+        else retry(code === 1012 ? { restart: true } : undefined);
       };
     } catch (cause) {
       if (started !== attempt) return;
