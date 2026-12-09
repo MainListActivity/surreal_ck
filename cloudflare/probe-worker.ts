@@ -52,18 +52,6 @@ export interface CheckResult {
   error?: string;
 }
 
-interface AlertSection {
-  consecutiveFailures: number;
-  incidentOpen: boolean;
-  incidentStartedAt: string | null;
-  firstFailureAt: string | null;
-  /** incident 告警对象与送达标记：未送达每轮重发（key 稳定，公司侧去重幂等）——
-   * 正确性不依赖 KV 队列的读改写一致性，告警不会因边缘缓存竞态丢失。 */
-  incidentAlert: AlertBody | null;
-  incidentAlertDelivered: boolean;
-  pendingRecoveryAlert: AlertBody | null;
-}
-
 interface ProbeState {
   version: number;
   consecutiveFailures: number;
