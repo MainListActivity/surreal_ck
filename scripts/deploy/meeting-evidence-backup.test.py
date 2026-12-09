@@ -36,8 +36,16 @@ class TestBackup(unittest.TestCase):
         fake.write_text("""#!/usr/bin/env python3
 from pathlib import Path
 import os, shutil, sys
+if sys.argv[1:] == ['version']:
+    print('rclone v' + os.getenv('FAKE_VERSION', '1.53.3-DEV'))
+    sys.exit(0)
 assert sys.argv[1]=='--config'
+assert len(sys.argv) == 5, 'legacy rclone rejected extra flags'
 action, name = sys.argv[3:5]
+failure = os.getenv('FAIL_' + action.upper())
+if failure:
+    print(failure + ' remote=fixture:private/key SIGNED=unsafe', file=sys.stderr)
+    sys.exit(9)
 path = Path(os.environ['FAKE_R2']) / name.split('/')[-1]
 if action=='rcat':
     with path.open('xb') as out: shutil.copyfileobj(sys.stdin.buffer,out)
@@ -118,6 +126,44 @@ else: raise AssertionError('no list/delete permission')
         self.backup(ok=False, CORRUPT="1")
         self.backup(ok=False, DURING=str(self.vault / SCOPE / "files/media.bin"))
         self.assertFalse(list(self.custody.glob("*.receipt.json")))
+
+    def test_legacy_version_and_full_readback_contract(self):
+        error = self.backup(ok=False, FAKE_VERSION="1.53.2")
+        self.assertIn(b"rclone 1.53.2 unsupported; need >= 1.53.3", error)
+        self.assertFalse(list(self.remote.iterdir()))
+        self.assertFalse(list(self.custody.iterdir()))
+        result = self.backup()
+        record = json.loads(Path(result["receipt"]).read_text())
+        self.assertEqual(result["sha256"], result["readback_sha256"])
+        self.assertEqual(result["readback_sha256"], record["sha256"])
+        self.assertEqual(result["bytes"], result["readback_bytes"])
+        self.assertEqual(result["readback_bytes"], record["bytes"])
+        self.assertEqual(self.restore(result["receipt"])["sha256"], record["sha256"])
+
+    def test_transfer_failures_report_only_exit_and_allowlisted_category(self):
+        cases = [
+            ("FAIL_RCAT", "Fatal error: unknown flag: --size", "upload", "unknown flag"),
+            ("FAIL_RCAT", "AccessDenied: example", "upload", "auth"),
+            ("FAIL_CAT", "dial tcp: i/o timeout", "readback", "network"),
+            ("FAIL_CAT", "NoSuchKey", "readback", "not found"),
+            ("FAIL_RCAT", "InvalidPart", "upload", "s3 protocol"),
+            ("FAIL_RCAT", "unrecognized raw upstream payload", "upload", "other"),
+        ]
+        for env_key, err, phase, label in cases:
+            with self.subTest(label=label):
+                error = self.backup(ok=False, **{env_key: err})
+                self.assertEqual(error.decode(), "meeting evidence backup/restore failed: "
+                                 f"R2 {phase} failed: rclone exit=9 category={label}\n")
+        self.assertFalse(list(self.custody.glob("*.receipt.json")))
+        original = self.backup()
+        for mode in ["restore", "stage-loss"]:
+            base = [mode, "--receipt", original["receipt"], "--staging-parent", self.stage]
+            if mode == "restore":
+                base += ["--current-evidence-dir", self.vault]
+            error = self.call(base, ok=False, FAIL_CAT="AccessDenied")
+            self.assertEqual(error, b"meeting evidence backup/restore failed: "
+                                    b"R2 restore download failed: rclone exit=9 category=auth\n")
+        self.assertFalse(list(self.stage.iterdir()))
 
     def test_copy_race_aborts_before_upload_and_parallel_writer_cannot_acquire_destination(self):
         spec = importlib.util.spec_from_file_location("d50_local_fixture", CLI)

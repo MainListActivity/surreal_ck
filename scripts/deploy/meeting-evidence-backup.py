@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import uuid
 
 REMOTE = re.compile(r"[A-Za-z0-9_-]+:[a-z0-9][a-z0-9.-]*/meeting-evidence")
@@ -143,10 +144,65 @@ def digest_file(path):
     return h.hexdigest()
 
 
-def transfer(cmd, inp=None, out=None):
-    result = subprocess.run(cmd, stdin=inp or subprocess.DEVNULL, stdout=out or subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, check=False)
-    require(result.returncode == 0, "R2 transfer failed")
+# Only these fixed labels can be emitted. Upstream errors can include URLs,
+# remote names, config paths and signed request details; never echo a raw line.
+RCLONE_ERRORS = [
+    ("unknown flag", re.compile(rb"unknown (?:flag|command)|flag provided but not defined", re.I)),
+    ("auth", re.compile(rb"access[ ]?denied|invalidaccesskeyid|signaturedoesnotmatch|expiredtoken|invalidtoken|no valid credential|unauthorized|forbidden|\b(?:401|403)\b", re.I)),
+    ("not found", re.compile(rb"nosuchkey|nosuchbucket|not found|status code: 404", re.I)),
+    ("network", re.compile(rb"timeout|deadline exceeded|no such host|dial tcp|connection (?:refused|reset)|unexpected eof|tls|x509|status code: 5[0-9]{2}", re.I)),
+    ("s3 protocol", re.compile(rb"notimplemented|invalidrequest|invalidpart|entitytoolarge|entitytoosmall|bad digest", re.I)),
+]
+
+
+def check_rclone_version():
+    try:
+        v = subprocess.run(["rclone", "version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL, check=False, timeout=10)
+    except FileNotFoundError:
+        raise ValueError("rclone missing; install rclone >= 1.53.3") from None
+    except subprocess.TimeoutExpired:
+        raise ValueError("rclone version probe timed out") from None
+    require(v.returncode == 0, f"rclone version probe failed: exit={v.returncode}")
+    m = re.match(rb"rclone v([0-9]{1,4})\.([0-9]{1,4})\.([0-9]{1,4})(?=[-+\r\n ]|$)", v.stdout)
+    require(m, "rclone version unrecognized; need >= 1.53.3")
+    version = tuple(map(int, m.groups()))
+    require(version >= (1, 53, 3), f"rclone {'.'.join(map(str, version))} unsupported; need >= 1.53.3")
+
+
+def transfer(cmd, phase, inp=None, out=None, hash_output=False):
+    priority = len(RCLONE_ERRORS)
+    digest = hashlib.sha256() if hash_output else None
+    size = 0
+    with subprocess.Popen(cmd, stdin=inp if inp is not None else subprocess.DEVNULL,
+                          stdout=subprocess.PIPE if hash_output else (out if out is not None else subprocess.DEVNULL),
+                          stderr=subprocess.PIPE) as proc:
+        def classify():
+            nonlocal priority
+            # Keep draining even after a match. Limit memory even on maliciously long lines.
+            for line in iter(lambda: proc.stderr.readline(8192), b""):
+                for i in range(priority):
+                    if RCLONE_ERRORS[i][1].search(line):
+                        priority = i
+                        break
+
+        observer = threading.Thread(target=classify)
+        observer.start()
+        try:
+            if digest is not None:
+                for chunk in iter(lambda: proc.stdout.read(PART), b""):
+                    digest.update(chunk)
+                    size += len(chunk)
+            status = proc.wait()
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            observer.join()
+
+    label = RCLONE_ERRORS[priority][0] if priority < len(RCLONE_ERRORS) else "other"
+    require(status == 0, f"R2 {phase} failed: rclone exit={status} category={label}")
+    if digest is not None:
+        return size, digest.hexdigest()
 
 
 def make_snapshot(root, tarpath, inv):
@@ -168,15 +224,6 @@ def make_snapshot(root, tarpath, inv):
                 tar.addfile(entry, src)
                 require(stamp(os.fstat(src.fileno())) == version, "vault changed while snapshotting")
     return roots
-
-
-def readback(cmd):
-    h = hashlib.sha256()
-    with subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-        for chunk in iter(lambda: proc.stdout.read(PART), b""):
-            h.update(chunk)
-        require(proc.wait() == 0, "remote readback failed")
-    return h.hexdigest()
 
 
 def fsyncdir(path):
@@ -222,19 +269,24 @@ def backup(args, work, root, custody, cmd):
     fsyncdir(custody)
     dest = args.remote + "/" + obj
     with open(tarpath, "rb") as src:
-        transfer([*cmd, "rcat", dest, "--size", str(tarpath.stat().st_size)], inp=src)
-    require(readback([*cmd, "cat", dest]) == sha, "remote ciphertext digest mismatch")
+        # rclone 1.53.x lacks rcat --size. Unknown-length streaming is supported
+        # by the S3 backend; keep local size and full-byte SHA verification.
+        transfer([*cmd, "rcat", dest], "upload", inp=src)
+    size = tarpath.stat().st_size
+    remote_size, remote_sha = transfer([*cmd, "cat", dest], "readback", hash_output=True)
+    require(remote_size == size and remote_sha == sha, "remote ciphertext size or digest mismatch")
     require(inventory(root)[0] == inv, "vault changed during upload; no custody receipt issued")
     deletions = {split(k)[0]: hashlib.sha256(bytes_at(root, k, inv[k])).hexdigest()
                  for k in inv if k.endswith("/" + MARKER)}
-    record = dict(version=1, deletions=deletions, remote=args.remote, object=obj, sha256=sha, bytes=tarpath.stat().st_size, roots=roots,
+    record = dict(version=1, deletions=deletions, remote=args.remote, object=obj, sha256=sha, bytes=size, roots=roots,
                   unsealed_skipped=len(pending))
     target = custody / (obj + ".receipt.json")
     with tempfile.NamedTemporaryFile(dir=custody, prefix=".receipt-", mode="w") as tmp:
         json.dump(record, tmp, separators=(",", ":")); tmp.flush(); os.fsync(tmp.fileno())
         os.link(tmp.name, target)
         fsyncdir(custody)
-    return dict(object=obj, sha256=sha, receipt=str(target), sealed=len(roots), unsealed_skipped=len(pending))
+    return dict(object=obj, sha256=sha, bytes=size, readback_sha256=remote_sha, readback_bytes=remote_size, receipt=str(target),
+                sealed=len(roots), unsealed_skipped=len(pending))
 
 
 def read_record(path, remote):
@@ -288,7 +340,7 @@ def fetch_archive(args, work, cmd):
     data = read_record(args.receipt, args.remote)
     archive = work / "download.tar"
     with archive.open("xb") as out:
-        transfer([*cmd, "cat", args.remote + "/" + data["object"]], out=out)
+        transfer([*cmd, "cat", args.remote + "/" + data["object"]], "restore download", out=out)
     require(archive.stat().st_size == data["bytes"] and digest_file(archive) == data["sha256"], "archive digest mismatch")
     return data, archive
 
@@ -404,6 +456,7 @@ def main():
         private_dirs.append(validate_dir(args.receipt.parent))
     disjoint(*private_dirs)
     require(not any(config.is_relative_to(p) for p in private_dirs), "credentials overlap vault or staging")
+    check_rclone_version()
     with contextlib.ExitStack() as stack:
         lock = stack.enter_context(openat(None, dest, DIRECTORY))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
