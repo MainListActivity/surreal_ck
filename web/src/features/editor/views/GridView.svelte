@@ -884,7 +884,9 @@
      --revo-grid-background:var(--surface-2) 等默认值，同特异性靠后会盖掉我们的覆盖。
      加一层祖先选择器（0,1,1 > 0,0,1）确保纸色 token 稳赢。 */
   :global(.grid-card revo-grid) {
-    --revo-grid-font-family: var(--font-sans);
+    /* revogrid@4.21 不存在 --revo-grid-font-family 变量，主题在 `revo-grid {}` 硬声明
+       Nunito 系字体栈；直接覆盖 font-family 才能让单元格吃到 --font-sans（D49 系统栈） */
+    font-family: var(--font-sans);
     --revo-grid-primary: var(--primary);
     /* 单元格 / 行首号码格 / 表头底色全部锚到纸色 token，避免冷白叠暖米色产生色差 */
     --revo-grid-background: var(--surface);
