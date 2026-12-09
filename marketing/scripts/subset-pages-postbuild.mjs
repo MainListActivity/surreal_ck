@@ -14,8 +14,6 @@ const require = createRequire(import.meta.url);
 const marketingRoot = fileURLToPath(new URL("..", import.meta.url));
 const distRoot = path.join(marketingRoot, "dist", "client");
 
-const CJK_MIN = 0x2e80;
-const CJK_MAX = 0x9fff;
 
 function unicodeRangeForText(text) {
   const codepoints = [...new Set([...text].map((c) => c.codePointAt(0)))].sort((a, b) => a - b);
