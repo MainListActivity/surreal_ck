@@ -70,6 +70,69 @@ class OpsAlertTests(unittest.TestCase):
                                   hostname=lambda: "fixture-host")
             return code, stderr.getvalue()
 
+    def test_backup_check_only_delivers_sanitized_company_incident_for_known_pairs(self):
+        expected_kinds = {"surrealdb", "meeting", "monitor"}
+        expected_categories = {"receipt_missing", "receipt_invalid", "receipt_stale", "object_missing", "size_mismatch",
+                               "digest_mismatch", "remote_unavailable", "config_invalid", "monitor_failed"}
+        self.assertEqual(set(alert.BACKUP_KINDS), expected_kinds)
+        self.assertEqual(set(alert.BACKUP_CATEGORIES), expected_categories)
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "fixture.env"
+            env.write_text(COMPANY_ENV + "OPS_ALERT_WEBHOOK_URL=https://not-for-backups.invalid/\n")
+            for kind in expected_kinds:
+                for category in expected_categories:
+                    with self.subTest(kind=kind, category=category):
+                        opener = RpcOpener({"result": "fixture"}, {"result": [{"status": "OK"}]})
+                        with patch("sys.stderr", new_callable=io.StringIO):
+                            code = alert.main(["--env-file", str(env), "--backup-check", kind, category], now=NOW,
+                                              opener=opener, state_reader=self.fail, hostname=self.fail,
+                                              journal_reader=self.fail)
+                        self.assertEqual(code, 0)
+                        (signin, _), (report, _) = opener.requests
+                        self.assertEqual(report.full_url, "https://company.example/rpc")
+                        self.assertEqual(json.loads(signin.data)["params"][0]["DB"], "main")
+                        self.assertEqual(report.get_header("Surreal-ns"), "company")
+                        query, payload = json.loads(report.data)["params"]
+                        self.assertEqual(query, alert.REPORT_QUERY)
+                        self.assertEqual(payload, {
+                            "source": "surreal-ck-host", "key": f"backup-check:{kind}:{category}",
+                            "severity": "critical", "title": f"备份巡检：{alert.BACKUP_KINDS[kind]}／{alert.BACKUP_CATEGORIES[category]}",
+                            "detail": {"environment": "production"}, "occurred_at": "2026-12-05T00:00:00Z",
+                        })
+
+    def test_backup_check_rpc_rejection_never_falls_back_to_webhook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "fixture.env"
+            env.write_text(COMPANY_ENV + "OPS_ALERT_WEBHOOK_URL=https://not-for-backups.invalid/")
+            opener = RpcOpener({"result": "fixture"}, {"error": {"message": "free-text-marker"}})
+            with patch("sys.stderr", new_callable=io.StringIO) as log:
+                code = alert.main(["--env-file", str(env), "--backup-check", "monitor", "remote_unavailable"],
+                                  now=NOW, opener=opener)
+            self.assertEqual(code, 1)
+            self.assertEqual([r.full_url for r, _ in opener.requests], ["https://company.example/rpc"] * 2)
+            self.assertNotIn("free-text-marker", log.getvalue())
+
+    def test_backup_check_fails_closed_without_exact_destination_or_known_enum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = Path(tmp) / "fixture.env"
+            for config, kind, category, expected in [
+                ("OPS_ALERT_WEBHOOK_URL=https://not-for-backups.invalid/", "monitor", "monitor_failed", 1),
+                (COMPANY_ENV + "OPS_ALERT_COMPANY_NS=other", "meeting", "object_missing", 1),
+                (COMPANY_ENV + "OPS_ALERT_COMPANY_DB=other", "meeting", "object_missing", 1),
+                (COMPANY_ENV, "free-text-marker", "object_missing", 2),
+                (COMPANY_ENV, "meeting", "free-text-marker", 2),
+            ]:
+                with self.subTest(kind=kind, category=category, expected=expected):
+                    env.write_text(config)
+                    opener = RpcOpener()
+                    with patch("sys.stderr", new_callable=io.StringIO) as log:
+                        code = alert.main(["--env-file", str(env), "--company-only", "--backup-check", kind, category],
+                                          now=NOW, opener=opener, state_reader=self.fail, hostname=self.fail,
+                                          journal_reader=self.fail)
+                    self.assertEqual(code, expected)
+                    self.assertEqual(opener.requests, [])
+                    self.assertNotIn("free-text-marker", log.getvalue())
+
     def test_journal_excerpt_masks_secrets_truncates_and_keeps_tail(self):
         payload = "\n".join([
             "first line",
