@@ -1,3 +1,4 @@
+import { pricingParityGate } from "./pricing-parity.mjs";
 import { legalGate } from "./legal-gate.mjs";
 // 构建后静态站点检查：站内链接与锚点不得失效，官网关键入口必须存在。
 import { readdir, readFile } from "node:fs/promises";
@@ -439,7 +440,7 @@ export async function checkSite(root) {
     html.set(route, content);
   }
   const problems = findBrokenLinks(pages, assets).map((item) => `${item.route} → ${item.link}：${item.reason}`);
-  problems.push(...legalGate(html));
+  problems.push(...legalGate(html), ...pricingParityGate(html));
   problems.push(...findPolicyProblems(html, texts, assets));
   for (const rule of REQUIRED) {
     if (!rule.pattern.test(html.get(rule.route) ?? "")) problems.push(`${rule.route} 缺少${rule.label}`);
