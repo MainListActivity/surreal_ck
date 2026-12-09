@@ -2,6 +2,7 @@
 import DocumentLayout from "../layouts/DocumentLayout.astro";
 import { helpFaq, helpPaths, helpTitle, helpTopics, helpUi } from "../i18n/help";
 import { htmlLang, type Locale } from "../i18n/locales";
+import { faqPageNode } from "../seo/jsonld";
 
 interface Props { locale: Locale }
 
@@ -12,7 +13,7 @@ const otherLang = htmlLang(otherLocale);
 const appUrl = import.meta.env.PUBLIC_APP_URL || "https://l.maplayer.top/auth/login";
 ---
 
-<DocumentLayout title={helpTitle[locale]} {locale} alternates={helpPaths} description={t.description}>
+<DocumentLayout title={helpTitle[locale]} {locale} alternates={helpPaths} description={t.description} jsonld={[faqPageNode(locale)]}>
   <p class="intro">{t.intro}</p>
   <div class="actions">
     <a class="button button-primary" href={appUrl}>{t.openWorkspace}</a>

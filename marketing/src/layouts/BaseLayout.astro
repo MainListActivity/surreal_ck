@@ -14,6 +14,8 @@ interface Props {
   description?: string;
   /** 错误页等不应被收录的页面：输出 noindex，不输出 canonical。 */
   noindex?: boolean;
+  /** 本页 JSON-LD 节点（不含 @context，布局统一包裹为 @graph）。 */
+  jsonld?: readonly Record<string, unknown>[];
 }
 
 const {
@@ -22,6 +24,7 @@ const {
   noindex = false,
   title,
   description,
+  jsonld = [],
 } = Astro.props;
 
 const resolvedTitle = title ?? (locale === "zh"
@@ -63,6 +66,9 @@ const alternateOgLocales = locales.filter((item) => item !== locale && alternate
     <link rel="stylesheet" href={marketingFontCssPath} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <title>{resolvedTitle}</title>
+    {jsonld.length > 0 && (
+      <script type="application/ld+json" set:html={JSON.stringify({ "@context": "https://schema.org", "@graph": jsonld })} />
+    )}
   </head>
   <body>
     <slot />

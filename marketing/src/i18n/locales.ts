@@ -37,7 +37,9 @@ export function hreflangLinks(alternates: Alternates): HreflangLink[] {
     const path = alternates[locale];
     if (path) links.push({ hreflang: htmlLang(locale), href: new URL(path, SITE_ORIGIN).href });
   }
-  const fallback = alternates[defaultLocale];
+  // x-default：英文存在时指英文；单语言页（如 /zh/bankruptcy/）指其唯一版本，
+  // 与 sitemap 的 xhtml:link 保持同一口径（CI 会核对一致性）。
+  const fallback = alternates[defaultLocale] ?? alternates[locales.find((locale) => alternates[locale]) ?? defaultLocale];
   if (fallback) links.push({ hreflang: "x-default", href: new URL(fallback, SITE_ORIGIN).href });
   return links;
 }

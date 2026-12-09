@@ -9,6 +9,8 @@ import { ENGLISH_HOME_READY, redirectFor } from "../src/edge/routing.ts";
 import { MARKETING_CSP_REPORT_ONLY_DIRECTIVES } from "../src/edge/security-policy.ts";
 import { SITE_ORIGIN, htmlLang } from "../src/i18n/locales.ts";
 import { PENDING_MARKER } from "../src/legal/operator.ts";
+import { privateCloud, hosted } from "../src/i18n/price-display.ts";
+import { helpFaq } from "../src/i18n/help.ts";
 
 const ATTRIBUTE = /\s(?:href|src)="([^"]*)"/gu;
 const ID = /\sid="([^"]+)"/gu;
@@ -173,6 +175,8 @@ function findHreflangProblems(pages, englishHomeReady) {
     for (const [language, target] of alternates) {
       if (expected.has(language)) continue;
       const other = published.get(target);
+      // x-default 是兜底入口，指向任何语言的已发布页都合法（单语言页指向自身）。
+      if (language === "x-default" && other) continue;
       if (!other || other.lang !== language) {
         problems.push(route + " 的 hreflang=" + language + " 未指向对应语言的站内页面：" + (target ?? "缺少 href"));
       } else if (other.alternates.get(lang) !== href) {
@@ -324,6 +328,148 @@ export function findSitemapProblems(html, texts) {
   return problems;
 }
 
+
+/**
+ * SEO 技术基线断言（构建产物）：
+ * - title / description 唯一且长度在搜索展示范围内；
+ * - 每页 JSON-LD 可解析、@type 齐全，价格与 FAQ 实体必须和页面数据源一致；
+ * - sitemap 带 lastmod 与 xhtml:link 语言互指，且与页内 hreflang 一致；
+ * - img 必须有 alt。
+ */
+
+/** 从 "$6,900" 展示串解析数字，与 src/seo/jsonld.ts 同一口径。 */
+function parseUsd(display) {
+  const match = display.match(/\$([\d,]+(?:\.\d+)?)/u);
+  return match ? Number(match[1].replace(/,/gu, "")) : null;
+}
+
+function jsonldGraphs(content, route, problems) {
+  const graphs = [];
+  for (const match of content.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/gu)) {
+    let parsed;
+    try { parsed = JSON.parse(match[1]); } catch {
+      problems.push(route + " 的 JSON-LD 不是合法 JSON");
+      continue;
+    }
+    if (parsed["@context"] !== "https://schema.org") problems.push(route + " 的 JSON-LD 缺少 @context");
+    const nodes = Array.isArray(parsed["@graph"]) ? parsed["@graph"] : [parsed];
+    graphs.push(...nodes);
+  }
+  return graphs;
+}
+
+export function findSeoProblems(html, texts) {
+  const problems = [];
+  const titles = new Map();
+  const descriptions = new Map();
+  const TITLE_MAX = 60;
+  const DESC_MIN = 25;
+  const DESC_MAX = 165;
+
+  for (const [route, content] of html) {
+    const page = readPage(content);
+    const titleText = page.title?.childNodes?.map((node) => node.value ?? "").join("").trim() ?? "";
+    if (!page.noindex) {
+      if (!titleText) problems.push(route + " 缺少 <title>");
+      else {
+        if (titleText.length > TITLE_MAX) problems.push(`${route} 的 title 过长（${titleText.length} 字符）：${titleText}`);
+        if (titles.has(titleText)) problems.push(`${route} 与 ${titles.get(titleText)} 的 title 重复：${titleText}`);
+        titles.set(titleText, route);
+      }
+      const desc = page.description ?? "";
+      if (desc) {
+        if (desc.length < DESC_MIN) problems.push(`${route} 的 description 过短（${desc.length} 字符）`);
+        if (desc.length > DESC_MAX) problems.push(`${route} 的 description 过长（${desc.length} 字符）`);
+        if (descriptions.has(desc)) problems.push(`${route} 与 ${descriptions.get(desc)} 的 description 重复`);
+        descriptions.set(desc, route);
+      }
+    }
+
+    // img alt：装饰图应显式 alt=""，不得缺失属性。
+    for (const match of content.matchAll(/<img\b[^>]*>/gu)) {
+      if (!/\salt=/u.test(match[0])) problems.push(`${route} 的 <img> 缺少 alt：${match[0].slice(0, 100)}`);
+    }
+
+    // JSON-LD：可索引页必须有结构化数据。
+    const nodes = jsonldGraphs(content, route, problems);
+    const types = new Set(nodes.map((node) => node["@type"]));
+    if (!page.noindex && types.size === 0) {
+      problems.push(route + " 缺少 JSON-LD 结构化数据");
+      continue;
+    }
+    if (types.size > 0 && !types.has("Organization")) problems.push(route + " 的 JSON-LD 缺少 Organization 节点");
+
+    if (route === "/" || route === "/zh/") {
+      for (const required of ["WebSite", "SoftwareApplication"]) {
+        if (!types.has(required)) problems.push(`${route} 的 JSON-LD 缺少 ${required}`);
+      }
+    }
+    if (route.endsWith("/pricing/")) {
+      const product = nodes.find((node) => node["@type"] === "Product");
+      if (!product) problems.push(route + " 的 JSON-LD 缺少 Product");
+      else {
+        const offers = Array.isArray(product.offers) ? product.offers : [];
+        const license = privateCloud.find((row) => row.item === "Software license");
+        const expected = new Map([[parseUsd(license.price.usd), "license"]]);
+        for (const plan of hosted) expected.set(parseUsd(plan.annual.usd), plan.plan);
+        for (const [price, label] of expected) {
+          if (!offers.some((offer) => offer.price === price && offer.priceCurrency === "USD")) {
+            problems.push(`${route} 的 Product offers 缺少与页面一致的 ${label} 价格 ${price} USD`);
+          }
+        }
+      }
+    }
+    if (route.endsWith("/help/")) {
+      const faq = nodes.find((node) => node["@type"] === "FAQPage");
+      if (!faq) problems.push(route + " 的 JSON-LD 缺少 FAQPage");
+      else {
+        const entities = Array.isArray(faq.mainEntity) ? faq.mainEntity : [];
+        if (entities.length !== helpFaq.length) {
+          problems.push(`${route} 的 FAQPage 实体数 ${entities.length} 与 helpFaq ${helpFaq.length} 不一致`);
+        }
+        const lang = route.startsWith("/zh/") ? "zh" : "en";
+        for (const item of helpFaq) {
+          if (!entities.some((entity) => entity.name === item.title[lang]
+            && entity.acceptedAnswer?.text === item.body[lang])) {
+            problems.push(`${route} 的 FAQPage 缺少与页面一致的问题：${item.title[lang]}`);
+          }
+        }
+      }
+    }
+    // 非首页可索引文档页应有 BreadcrumbList。
+    if (!page.noindex && route !== "/" && route !== "/zh/" && types.size > 0 && !types.has("BreadcrumbList")) {
+      problems.push(route + " 的 JSON-LD 缺少 BreadcrumbList");
+    }
+  }
+
+  // sitemap lastmod 与 xhtml:link 互指。
+  const sitemap = texts.get("/sitemap.xml");
+  if (sitemap) {
+    const blocks = [...sitemap.matchAll(/<url>([\s\S]*?)<\/url>/gu)].map((match) => match[1]);
+    if (!sitemap.includes("xmlns:xhtml")) problems.push("sitemap.xml 缺少 xmlns:xhtml 命名空间");
+    for (const block of blocks) {
+      const loc = block.match(/<loc>([^<]+)<\/loc>/u)?.[1] ?? "?";
+      if (!/<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/u.test(block)) problems.push(`sitemap.xml ${loc} 缺少 lastmod`);
+      const links = [...block.matchAll(/hreflang="([^"]+)" href="([^"]+)"/gu)];
+      if (links.length === 0) problems.push(`sitemap.xml ${loc} 缺少 xhtml:link 语言互指`);
+      else {
+        if (!links.some(([, lang]) => lang === "x-default")) problems.push(`sitemap.xml ${loc} 缺少 x-default 互指`);
+        // 互指必须与页内 hreflang 一致。
+        const path = new URL(loc).pathname;
+        const content = html.get(path);
+        if (content) {
+          const pageLinks = new Map([...content.matchAll(/<link rel="alternate" hreflang="([^"]+)" href="([^"]+)"/gu)]
+            .map((match) => [match[1], match[2]]));
+          for (const [, lang, href] of links) {
+            if (pageLinks.get(lang) !== href) problems.push(`sitemap.xml ${loc} 的 ${lang} 互指与页内 hreflang 不一致`);
+          }
+        }
+      }
+    }
+  }
+  return problems;
+}
+
 /**
  * 全站合规与多语言规则。
  * @param {Map<string, string>} html 路由 → HTML
@@ -446,6 +592,7 @@ export async function checkSite(root) {
     if (!rule.pattern.test(html.get(rule.route) ?? "")) problems.push(`${rule.route} 缺少${rule.label}`);
   }
   problems.push(...findSitemapProblems(html, texts));
+  problems.push(...findSeoProblems(html, texts));
   return { pages: pages.size, problems };
 }
 

@@ -36,6 +36,7 @@ import ProductStage from "./ProductStage.astro";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import { homeCopy } from "../i18n/home";
 import { ENGLISH_HOME_READY } from "../edge/routing";
+import { organizationNode, softwareApplicationNode, webSiteNode } from "../seo/jsonld";
 import type { Alternates, Locale } from "../i18n/locales";
 
 interface Props {
@@ -63,7 +64,7 @@ const loginNote = (name: string): string =>
 const year = new Date().getFullYear();
 ---
 
-<BaseLayout locale={locale} alternates={alternates} title={t.meta.title} description={t.meta.description} noindex={locale === "en" && !englishLive}>
+<BaseLayout locale={locale} alternates={alternates} title={t.meta.title} description={t.meta.description} noindex={locale === "en" && !englishLive} jsonld={[organizationNode(), webSiteNode(), softwareApplicationNode(locale)]}>
   <div class="page-shell">
     <header class="site-header">
       <div class="container nav-inner">
