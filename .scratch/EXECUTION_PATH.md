@@ -1,6 +1,6 @@
 # .scratch issue execution path
 
-Updated: 2026-12-08（Devin 收尾审计轮；事实基准 `origin/main` 含 PR #579 `bc2c111b` 及本收口轮 PR）
+Updated: 2026-12-09（票据对账轮；事实基准 `origin/main` 含 PR #618 `076fc9fb`。上一轮：2026-12-08 Devin 收尾审计轮）
 
 This file is the canonical scheduling order for the next agents.
 
@@ -54,7 +54,7 @@ Evidence for these gates is the named tests in items 1–6 of each phase. No gat
 - Open, evidence or operations only (no new code tickets): see "Open items".
 - Ticket text is historical. Several tickets disagree with themselves: a header `Status: done` with a body status line `ready-for-agent` (VER-01, VER-03, VO-01 — fixed 2026-12-08), a header `Label: ready-for-agent` (claims-vertical 01, 02, 05 — fixed 2026-12-08; `legal-content-acquisition` 02..04), or unchecked acceptance boxes (counts in Open items, item 5). Wayfinder 12 also has a `Status: done` header but says its ticket remains `in_progress` in the body (line 125); this update does not resolve that conflict. Treat those as bookkeeping, not as new work. Reconcile them only in a separate change that is authorized to edit the tickets.
 - `.scratch/` folders outside the clusters named in this file were not audited.
-- `TODOS.md` (dated 2026-09-18) is stale. It lists VER/VO as the mainline, MCP 07 as `open`, and wayfinder 09..12 as `in_progress`/`open`. Do not use it for dispatch. Fixing it needs a separate change that is authorized to edit it.
+- `TODOS.md` rewritten 2026-12-09 with owner authorization: stale 2026-09-18 content deleted, now a short pointer to this file plus a current-state summary aligned with it.
 
 ## Phase 1: Virtual employee runtime (complete in code)
 
@@ -102,10 +102,10 @@ Gate status:
 Not implementation work; do not open code tickets for them.
 
 - Native quota production rollout: code tickets SCK-NQ-01..10 are done. The rollout steps (maintenance window, ledger backfill, cohort promotion, 24h/48h observation windows, product cutover, 30-day delayed cleanup) are described in `docs/runbooks/native-quota-release-cutover.md` and `docs/runbooks/native-quota-legacy-migration.md`. Do not run them from this file. Their status is to be confirmed:
-  - `TODOS.md` (dated 2026-09-18) says "production execution not started". It is stale on other points, so treat it as unverified.
+  - `TODOS.md` was rewritten 2026-12-09 as a short pointer to this file; the stale 2026-09-18 content was deleted (retrievable from git history).
   - Unmerged PR #59 (`task/477e239e`, OPEN, not on `main`) records a boss decision dated 2026-09-29 to freeze the three-phase production closure. Production stays as it is, and the data-plane topology must not change. Phase 1 (exact-digest fork takes over the data directory and format migration) conflicts with that, and phases 2 and 3 depend on it. PR #59 is a to-confirm record. It is not a confirmed company decision on `main`.
   - Current production state: unknown from the repo. The owner must confirm whether the PR #59 freeze is in force before any rollout step.
-- `legal-content-mcp` 07: done. `10-codex-e2e.md` records a production run on 2026-09-11 against `https://l.maplayer.top/api/ops/mcp` (DCR, PKCE, scope, refresh, reconnect, and refresh/access revocation; `--fixture --publish --full-lifecycle`, `ok=true`, 0 failures). This update did not re-run it. The same record says the production operator bootstrap config (OIDC subject and content capability) was not yet written at that time. Its current state is unknown. Confirm it before claiming operator-side readiness. `TODOS.md` still says "open"; that is stale.
+- `legal-content-mcp` 07: done. `10-codex-e2e.md` records a production run on 2026-09-11 against `https://l.maplayer.top/api/ops/mcp` (DCR, PKCE, scope, refresh, reconnect, and refresh/access revocation; `--fixture --publish --full-lifecycle`, `ok=true`, 0 failures). This update did not re-run it. The same record says the production operator bootstrap config (OIDC subject and content capability) was not yet written at that time. 2026-12-09 read-only verification: the bootstrap config IS written in production (see the Operations-only remainders entry below for evidence). Value-level correctness optionally confirmable by owner read-only SQL.
 - `legal-data-product-wayfinder` 01..12: decision and scope tickets only. Tickets 01..11 are `## Question` decision tickets. Ticket 12 says the collection program is not implemented, the scheduled task is not enabled, and it is not verified whether specific sites can be continuously fetched (ticket line 121). Its implementation split is `legal-content-acquisition` (see Parallel slices). Real-source licensing, continuous collection, and production source registration are unverified — owner: boss/external authorization for licensing; ops for production registration and any future scheduling. Per ticket 12 and the 2026-12-08 closure: acceptance boxes depending on real-source authorization or scheduled collection were NOT fixture-faked; the engineering evidence is collector correctness on synthetic harnesses plus the real-source pilot record.
 
 ## Open items (evidence, not implementation)
@@ -125,9 +125,10 @@ Not implementation work; do not open code tickets for them.
    | legal-content-mcp 01 / 02 / 03 / 04 | 0 / 0 / 0 / 0 |
 
    shadcn-migration 三个规格偏差框已由 D45（PR #581，2026-12-08）裁决并勾选：02 框 4（含框 1 dropdown-menu 部分）退役改按 panel 形态验收（单测证据 + 登录态冒烟列 QA 阻塞项）；03 框 1 接受 Popover+Command 为终态。
-   Body status line still `ready-for-agent`: none. Header `Label: ready-for-agent`: none in audited clusters (all reconciled 2026-12-08). PRD headers still `ready-for-agent`: none in audited clusters — legal-content-acquisition PRD reconciled to done 2026-12-08. The `legal-content-mcp` PRD header says `Status: open` (not audited this round).
+   Body status line still `ready-for-agent`: none. Header `Label: ready-for-agent`: none in audited clusters (all reconciled 2026-12-08). PRD headers still `ready-for-agent`: none in audited clusters — legal-content-acquisition PRD reconciled to done 2026-12-08.
+   2026-12-09 reconciliation round (docs PR, this round): `agentic-ai-product/08`, `mastra-router-migration/07`, `profile-center/01`, `workspace-settings/02`, `workspace-settings/03`, `workspace-as-db/09` header `Label` reconciled ready-for-agent → done with closeout lines citing main evidence; `legal-content-mcp` PRD header open → done (all 10 issues done/verified); `web-app-i18n/04` ready-for-agent → done (implementation on main via PR #496/#577; production walkthrough remains a QA operations item); `pilot-production-readiness/04` kept open as ready-for-human — implementation complete (#323/#338/#348/#365/#480), sole remainder is QA human browser receipt for the external portal merged into 06. `native-resource-quota-wayfinder/13`, `web-dashboard-migration/01` and `operating-iteration-plan` 01..18 headers verified already consistent done/done. `web-app-i18n/03` remains needs-triage (not in the audited list; untouched).
 5. Native quota production rollout status: to be confirmed. See Operations-only remainders, including the unmerged PR #59 record.
-6. `legal-content-mcp` production operator bootstrap config (OIDC subject and content capability). Its state is unknown since the 2026-09-11 record.
+6. `legal-content-mcp` production operator bootstrap config (OIDC subject and content capability) — RESOLVED 2026-12-09 (read-only evidence): the origin deploy job log of run 48224466425 prints `env: set PLATFORM_OPERATOR_SUBJECTS` / `env: set PLATFORM_OPERATOR_CAPABILITIES` / `env: set PLATFORM_OPERATOR_GRANTOR_SUBJECT` (the same log distinguishes `env: unset` for absent keys), so the bootstrap config IS written in production server.env; values are secrets and were not read. Public surface verified same day: `GET /api/ops/.well-known/oauth-protected-resource` returns 200 with the correct resource/authorization_servers/scopes, and unauthenticated `POST /api/ops/mcp` returns 401 with a WWW-Authenticate challenge. Whether the configured subjects/capabilities match the intended operators can only be confirmed by reading `_system` `platform_operator`/`platform_operator_capability` rows — read-only SQL for the owner if desired: `SELECT subject, status, created_at FROM platform_operator;` and `SELECT * FROM platform_operator_capability;`
 
 Code completion is not production acceptance. Do not report a production result from a ticket's `done` header alone.
 

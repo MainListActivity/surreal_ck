@@ -1,5 +1,8 @@
 Status: done
-Label: ready-for-agent
+Label: done
+
+> WS-02 收口（2026-12-09 票据对账）：PATCH /api/workspaces/:slug 在 main——`server/src/routes/workspaces.ts`、`server/src/workspaces/workspace-settings-manager.ts` 及其单测均在；标头 Label 统一为 done。
+
 Category: feature
 Priority: P1
 
