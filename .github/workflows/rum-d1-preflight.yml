@@ -1,19 +1,19 @@
 name: RUM D1 preflight
 
-# 合入前预检（裁决要求）：RUM 存储/绑定类变更必须在非生产路径实证通过才允许合并——
-# 真实建库、canary worker 真实 deploy 带 D1 绑定、端到端落库验证。
-# 只跑 PR 与手动触发，不阻塞无关 PR。
+# Cloudflare 绑定类变更的合入前实证通道（教训固化：dry-run 不足以证明绑定可上传）——
+# 真实建库、canary worker 真实 deploy 带 D1 绑定、端到端落库验证、清理。
+#
+# 用法：workflow_dispatch 于 main（production 环境分支保护只允许 main），
+# 通过 ref 输入指定待验证分支；workflow 检出该分支的脚本执行。
+# 注意：write 权限用户本就能推送分支修改工作流，本通道不扩大权限面；
+# 但请勿在 ref 中传入未审阅的外部代码。
 
 on:
-  pull_request:
-    paths:
-      - "cloudflare/**"
-      - "scripts/ci/ensure-rum-d1.sh"
-      - "scripts/ci/rum-d1-preflight.sh"
-      - "wrangler.jsonc"
-      - "shared/src/rum*.ts"
-      - ".github/workflows/rum-d1-preflight.yml"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "待验证分支（检出其 scripts/ci/rum-d1-preflight.sh 执行）"
+        required: true
 
 permissions:
   contents: read
@@ -33,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ inputs.ref }}
           persist-credentials: false
 
       - name: Install exact pnpm
