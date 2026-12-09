@@ -4,6 +4,7 @@ import { toIsoDateTimeString } from "../db/surreal-values";
 import { env } from "../env";
 import { HttpError } from "../http-error";
 import { signPayload, verifySignature } from "../secure-token";
+import { sealedSpoolCleanup, type SpoolPurge } from "./evidence-spool";
 import { privateEvidenceDirectory } from "./evidence-filesystem";
 import { EvidenceJobs, type EvidenceJob, type EvidenceJobAbandonCheck } from "./evidence-jobs";
 import { MeetingEvidenceLedger, type EvidenceArtifact, type EvidenceEvent } from "./evidence-ledger";
@@ -16,6 +17,7 @@ const ticketTtl = 60_000;
 const deny = () => new HttpError(403, "meeting-evidence-denied", "无权下载会议存证包");
 const deleted = () => new HttpError(410, "meeting-evidence-deleted", "该会议的存证包已删除");
 const deletion = "audit/delete-intent.json";
+const managedCompletion = "audit/delete-managed-complete.json";
 const completion = "audit/delete-complete.json";
 const conflict = () => new HttpError(409, "meeting-evidence-conflict", "会议存证尚未封存或工作区投影与可信根不一致");
 const digest = (value: string) => evidenceHash(Buffer.from(value)).toString("hex");
@@ -33,6 +35,7 @@ export class MeetingEvidenceArchive {
     private readonly retentionDays: number,
     private readonly dbFor: (workspace: string) => Promise<RosterQuery> = getRosterMeetingSession,
     private readonly now = Date.now,
+    private readonly cleanupSpool?: SpoolPurge,
   ) { this.ledger = new MeetingEvidenceLedger(vault); }
 
   private async withWriter<T>(workspace: string, meeting: string, run: () => Promise<T>) {
@@ -92,7 +95,15 @@ export class MeetingEvidenceArchive {
         if (!(error instanceof SurrealError) || !await this.projection(db, meeting)) throw error;
       }
     }
-    return this.sealedStatus(workspace, meeting);
+    const status = await this.sealedStatus(workspace, meeting);
+    if (this.cleanupSpool && !await this.vault.read(scope, "audit/seal-spool-complete.json")) {
+      const receipt = (operation: string) => evidenceJson({ operation, workspace, meeting, root: status.root,
+        at: new Date(this.now()).toISOString(), subject: "meeting-seal-worker" });
+      await this.vault.create(scope, "audit/seal-spool-intent.json", receipt("seal-spool-intent"));
+      await this.cleanupSpool(workspace, meeting, manifest, await this.ledger.events(scope));
+      await this.vault.create(scope, "audit/seal-spool-complete.json", receipt("seal-spool-complete"));
+    }
+    return status;
   }
 
   private async projection(db: RosterQuery, meeting: string) {
@@ -138,7 +149,7 @@ export class MeetingEvidenceArchive {
 
   async deletionConfirmation(workspace: string, meeting: string, subject: string) {
     const { root } = await this.sealedStatus(workspace, meeting);
-    if (await this.vault.read(scoped(workspace, meeting), completion)) throw deleted();
+    if (await this.vault.read(scoped(workspace, meeting), managedCompletion)) throw deleted();
     const expires = String(this.now() + ticketTtl);
     return { confirmation: expires + "." + signPayload(this.confirmationBinding(workspace, meeting, subject, root, expires), this.signingKey) };
   }
@@ -155,12 +166,17 @@ export class MeetingEvidenceArchive {
       if (!expires || !signature || Number(expires) <= this.now() || !verifySignature(
         this.confirmationBinding(workspace, meeting, subject, root, expires), signature, this.signingKey)) throw deny();
     }
-    if (await this.vault.read(scope, completion)) throw deleted();
+    if (await this.vault.read(scope, managedCompletion)) throw deleted();
     // A failed purge remains revoked and retryable. Both receipts are create-only.
     const receipt = (operation: string) => evidenceJson({ operation, workspace, meeting, root, subject, at: new Date(this.now()).toISOString() });
     await this.vault.create(scope, deletion, receipt("delete-intent"));
     await this.ledger.purgePayloads(scope, root);
+    if (this.cleanupSpool) {
+      const manifest = await this.ledger.verifiedManifest(scope, root);
+      await this.cleanupSpool(workspace, meeting, manifest, await this.ledger.events(scope));
+    }
     await this.vault.create(scope, completion, receipt("delete-complete"));
+    await this.vault.create(scope, managedCompletion, receipt("delete-managed-complete"));
   }
 
   async grant(workspace: string, meeting: string, subject: string) {
@@ -194,5 +210,5 @@ export function configuredMeetingEvidence(): MeetingEvidenceArchive | undefined 
   }
   const master = Buffer.from(key, "hex");
   return new MeetingEvidenceArchive(new EvidenceVault(privateEvidenceDirectory(directory), deriveEvidenceWorkspaceKey(master)),
-    signPayload("meeting-evidence-download-v1", key), retention);
+    signPayload("meeting-evidence-download-v1", key), retention, undefined, undefined, sealedSpoolCleanup(env.MEETING_EGRESS_SPOOL));
 }
