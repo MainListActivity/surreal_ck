@@ -519,6 +519,40 @@ class UnfenceIsolationTest(unittest.TestCase):
                     state = bw.fence(self.state_dir)
                     self.assertTrue(state["fenced"])
 
+    def test_fenced_true_empty_owners_still_enumerates(self):
+        """owners=[] 回归：围栏时无 owner 运行（state.owners 为空），之后有人启动
+        一个 sck-owner-*——空列表不得短路枚举检查，必须检出并 unfence+重围。"""
+        # 初始就无 owner：list-units 返回空
+        state = {"active": {}}
+
+        def side(*args, **kwargs):
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                if state.get("owner_b_exists"):
+                    return mock.Mock(returncode=0, stdout="sck-owner-b.service loaded active running y\n")
+                return mock.Mock(returncode=0, stdout="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
+                state["active"][args[2]] = False
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "start":
+                state["active"][args[2]] = True
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if "is-active" in args:
+                unit = args[-1]
+                return mock.Mock(returncode=0 if state["active"].get(unit, False) else 3, stdout="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        side.state = state
+        self.command.side_effect = side
+        first = bw.fence(self.state_dir)
+        self.assertEqual(first.get("owners", []), [], "前提：围栏时无 owner 运行")
+        # 之后启动 sck-owner-b（出现且活动）
+        state["owner_b_exists"] = True
+        state["active"]["sck-owner-b.service"] = True
+        self.command.reset_mock()
+        result = bw.fence(self.state_dir)
+        self.assertTrue(result["fenced"])
+        self.assertFalse(state["active"]["sck-owner-b.service"],
+                         "owners=[] 短路：围栏后启动的 owner 未被检出停止")
+
     def test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds(self):
         """(c) 备份成功但解围栏失败：退出非零（OnFailure 告警的触发前提）。"""
         import io

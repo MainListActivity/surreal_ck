@@ -313,18 +313,18 @@ def verify_fence_intact(state):
                     violations.append(f"firewall-rule-missing:{Path(binary).name}")
             except RuntimeError:
                 violations.append(f"firewall-check-failed:{Path(binary).name}")
-    if state.get("owners"):
-        # 复核对象是当前全部 sck-owner-* 服务，而非仅 state 记录的那些：
-        # 围栏后新启动的（原先未运行、未入 state）owner 同样是写入者。
-        try:
-            units = owner_units()
-        except (RuntimeError, OSError):
-            violations.append("owner-enumeration-failed")
-        else:
-            for unit in units:
-                result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
-                if result.returncode == 0:
-                    violations.append(f"owner-still-active:{unit}")
+    # 复核对象是当前全部 sck-owner-* 服务，而非仅 state 记录的那些：围栏后新
+    # 启动的（原先未运行、未入 state）owner 同样是写入者。state.owners 为空
+    # （围栏时本无 owner 在跑）也不能跳过——空列表正是误放行入口。
+    try:
+        units = owner_units()
+    except (RuntimeError, OSError):
+        violations.append("owner-enumeration-failed")
+    else:
+        for unit in units:
+            result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
+            if result.returncode == 0:
+                violations.append(f"owner-still-active:{unit}")
     return violations
 
 
