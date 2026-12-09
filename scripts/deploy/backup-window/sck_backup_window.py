@@ -411,11 +411,9 @@ def effective_db_timeouts(dropin_dir=DROPIN_DIR):
     return found
 
 
-def settle_inflight(settle_seconds, closed_at, dropin_dir=DROPIN_DIR):
-    """在途写沉降：从「最后一道写入口确认关闭」（closed_at）起等待 settle_seconds。
-
-    运行时校验主机实际生效超时：settle 必须 ≥ 实际超时 + 余量，
-    否则 fail-closed——读到的不符合预期就不备份，绝不按名义值空等。"""
+def validate_settle_config(settle_seconds, dropin_dir=DROPIN_DIR):
+    """沉降配置的运行时校验：主机实际生效超时必须存在且 settle ≥ 超时+余量。
+    读到的不符合预期就 fail-closed，绝不按名义值空等。"""
     if settle_seconds <= 0:
         return
     timeouts = effective_db_timeouts(dropin_dir)
@@ -425,6 +423,13 @@ def settle_inflight(settle_seconds, closed_at, dropin_dir=DROPIN_DIR):
         raise RuntimeError(
             f"沉降窗口 {settle_seconds}s < 主机实际生效超时 {ceiling}s + 余量 "
             f"{SETTLE_MARGIN_SECONDS}s——在途写可能在导出开始后仍在提交，fail-closed")
+
+
+def settle_inflight(settle_seconds, closed_at, dropin_dir=DROPIN_DIR):
+    """在途写沉降：从「最后一道写入口确认关闭」（closed_at）起等待 settle_seconds。"""
+    if settle_seconds <= 0:
+        return
+    validate_settle_config(settle_seconds, dropin_dir)
     remaining = settle_seconds - (time.monotonic() - closed_at)
     if remaining > 0:
         time.sleep(remaining)
@@ -461,6 +466,9 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
     if any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"))):
         unfence(state_dir)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # 快速失败：沉降无法通过运行时校验（主机未配置超时/超时过大）时，
+    # 不进入围栏——围栏本身有成本，配置错误的机器上不应扰动写入路径。
+    validate_settle_config(settle_seconds)
     undo = {"flag": False, "caddy": False, "firewall": False, "owners": [],
             "flag_file": str(flag_file), "fenced": False}
 
