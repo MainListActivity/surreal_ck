@@ -8,7 +8,10 @@ import { roleCredentials, roleEnvNames } from "../helpers/roles";
 test("ops-quota: /ops/ 配额页只读核验", async ({ browser }) => {
   test.setTimeout(240_000);
   const creds = roleCredentials("ops");
-  if (!creds) test.skip(true, `缺少 ${roleEnvNames("ops")}`);
+  if (!creds) {
+    test.skip(true, `缺少 ${roleEnvNames("ops")}`);
+    return;
+  }
 
   const context = await browser.newContext({ locale: "zh-CN" });
   const page = await context.newPage();
@@ -100,7 +103,10 @@ test("ops-quota-anon: 客户 token 访问 /api/ops/* 被拒（匿名口径）", 
   // 无 token 访问 ops API 必须 401/403——匿名可验，不需任何凭证
   const env = qaEnv();
   const res = await request.get(`${env.baseUrl}/api/ops/quota/preflight`).catch(() => null);
-  if (!res) test.skip(true, "端点不可达");
+  if (!res) {
+    test.skip(true, "端点不可达");
+    return;
+  }
   expect(
     [401, 403, 404].includes(res!.status()),
     `无 token 访问 /api/ops/* 应 401/403（实际 ${res!.status()}）`,

@@ -8,7 +8,10 @@ test("vo04: 办公室页管理员与普通成员动作可见性差异", async ({
   test.setTimeout(240_000);
 
   const admin = await loginRole(browser, "primary");
-  if (!admin) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+  if (!admin) {
+    test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+    return;
+  }
   const member = await loginRole(browser, "member");
   if (!member) {
     await admin!.context.close();

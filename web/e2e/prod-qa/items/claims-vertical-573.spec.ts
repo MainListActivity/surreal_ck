@@ -44,7 +44,10 @@ test("claims-import: 中文表头多 sheet xlsx 导入闭环", async ({ browser 
   skipUnlessWrite();
   test.setTimeout(300_000);
   const creds = roleCredentials("primary");
-  if (!creds) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+  if (!creds) {
+    test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+    return;
+  }
   const cleanup = new QaCleanup();
 
   const session = await loginRole(browser, "primary");
@@ -117,7 +120,10 @@ test("claims-hints: 行分析领域提示（模板与非模板对比）", async 
   skipUnlessWrite();
   test.setTimeout(240_000);
   const session = await loginRole(browser, "primary");
-  if (!session) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+  if (!session) {
+    test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+    return;
+  }
   const page = session!.page;
   await page.waitForTimeout(3_000);
 

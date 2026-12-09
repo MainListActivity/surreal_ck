@@ -38,7 +38,10 @@ test("mcp-oauth-anon: discovery 端点匿名可验", async ({ request }) => {
 test("mcp-oauth-consent: 授权页与 scope 展示（不点授权）", async ({ browser }) => {
   test.setTimeout(180_000);
   const creds = roleCredentials("primary");
-  if (!creds) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+  if (!creds) {
+    test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+    return;
+  }
 
   const env = qaEnv();
   const context = await browser.newContext({ locale: "zh-CN" });

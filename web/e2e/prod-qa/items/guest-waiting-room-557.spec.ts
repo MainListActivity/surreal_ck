@@ -13,7 +13,10 @@ test("557: 访客等候室全链路（主持人放行匿名访客）", async ({ 
   const cleanup = new QaCleanup();
 
   const host = await loginRole(browser, "primary");
-  if (!host) test.skip(true, "缺少 QA_LOGIN_EMAIL/QA_LOGIN_PASSWORD");
+  if (!host) {
+    test.skip(true, "缺少 QA_LOGIN_EMAIL/QA_LOGIN_PASSWORD");
+    return;
+  }
   const hostPage = host!.page;
   await hostPage.waitForTimeout(3_000);
 

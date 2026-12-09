@@ -11,7 +11,10 @@ import { skipUnlessWrite } from "../helpers/session";
 test("ver-vo-office: 办公室页员工运行时状态只读核验", async ({ browser }) => {
   test.setTimeout(180_000);
   const session = await loginRole(browser, "primary");
-  if (!session) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+  if (!session) {
+    test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+    return;
+  }
   const page = session!.page;
   await page.waitForTimeout(3_000);
 
@@ -44,7 +47,10 @@ test("ver-vo-office: 办公室页员工运行时状态只读核验", async ({ br
 test("ver-vo-participant-403: 普通成员侧员工管理动作不可见", async ({ browser }) => {
   test.setTimeout(180_000);
   const member = await loginRole(browser, "member");
-  if (!member) test.skip(true, `缺少 ${roleEnvNames("member")}——participant 边界核验需要第二成员`);
+  if (!member) {
+    test.skip(true, `缺少 ${roleEnvNames("member")}——participant 边界核验需要第二成员`);
+    return;
+  }
   const page = member!.page;
   await page.waitForTimeout(3_000);
 
@@ -66,7 +72,10 @@ test("ver-vo-lifecycle: 员工生命周期动作（写操作，默认关闭）",
   skipUnlessWrite();
   test.setTimeout(300_000);
   const session = await loginRole(browser, "primary");
-  if (!session) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+  if (!session) {
+    test.skip(true, `缺少 ${roleEnvNames("primary")}`);
+    return;
+  }
   const page = session!.page;
   await page.waitForTimeout(3_000);
 
