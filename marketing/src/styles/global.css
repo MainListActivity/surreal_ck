@@ -1,5 +1,5 @@
 :root {
-  --primary: #2f7a4c;
+  --primary: #2c7147;
   --primary-light: #e7f0e4;
   --primary-hover: #266340;
   --brand-strong: #266340;
@@ -10,10 +10,10 @@
   --soft: #ece7db;
   --text-1: #221e17;
   --text-2: #5c5447;
-  --text-3: #9a917f;
+  --text-3: #6e675a;
   --border: #e6dfd0;
   --border-dark: #dad1be;
-  --success: #2f7a4c;
+  --success: #2c7147;
   --success-bg: #e7f0e4;
   --warning: #cc6b3a;
   --warning-bg: #f7e7da;
@@ -22,7 +22,7 @@
   --purple: #8a5a8f;
   --purple-bg: #f0e7f1;
   --seed: #cc6b3a;
-  --seed-strong: #b65b2e;
+  --seed-strong: #9e4e24;
   --seed-soft: #f7e7da;
   --font-serif: "Spectral", "Noto Serif SC Variable", serif;
   --font-sans: "Plus Jakarta Sans Variable", "Noto Sans SC Variable", system-ui, -apple-system, "Segoe UI", sans-serif;

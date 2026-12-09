@@ -148,6 +148,30 @@ jobs:
       - name: Build ops console
         run: pnpm build:ops
 
+      - name: Install Playwright chromium for a11y gate
+        run: cd web && npx playwright install --with-deps chromium
+
+      - name: Run a11y gate on built artifacts
+        run: |
+          set -euo pipefail
+          python3 -m http.server 18881 --directory marketing/dist/client >/tmp/a11y-mkt-server.log 2>&1 &
+          (cd web && node_modules/.bin/vite preview --port 18882 --strictPort --host 127.0.0.1 >/tmp/a11y-web-preview.log 2>&1) &
+          ready=""
+          for i in $(seq 1 30); do
+            if curl -sf -o /dev/null http://127.0.0.1:18881/ && curl -sf -o /dev/null http://127.0.0.1:18882/meeting/guest; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ -z "$ready" ]; then
+            echo "a11y 预览服务未就绪"
+            echo "--- marketing server log ---"; cat /tmp/a11y-mkt-server.log || true
+            echo "--- web preview log ---"; cat /tmp/a11y-web-preview.log || true
+            exit 1
+          fi
+          cd web && GATE_MARKETING_URL=http://127.0.0.1:18881 GATE_WEB_URL=http://127.0.0.1:18882 node_modules/.bin/playwright test --config e2e/prod-qa/a11y-gate.playwright.config.ts
+
       - name: Build deployable server image
         run: docker build --tag surreal-ck:quality .
 

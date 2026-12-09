@@ -5,6 +5,7 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: ".",
   testMatch: /(items|fixture-selftest)\/.*\.spec\.ts/,
+  testIgnore: /items\/a11y-gate\.spec\.ts/,
   timeout: 120_000,
   retries: 0,
   workers: 1,
