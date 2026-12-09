@@ -330,7 +330,10 @@ jobs:
         run: bash scripts/ci/build-production-sites.sh
 
       - name: Deploy Hono edge proxy
-        run: pnpm dlx wrangler@4.135.0 deploy
+        # ensure-rum-d1：幂等创建 D1 + 注入 database_id + 应用 schema（CF token 权限不足会明确报错，见阻塞项）
+        run: |
+          bash scripts/ci/ensure-rum-d1.sh
+          pnpm dlx wrangler@4.135.0 deploy --config wrangler.deploy.jsonc
 
       - name: Deploy application
         env:

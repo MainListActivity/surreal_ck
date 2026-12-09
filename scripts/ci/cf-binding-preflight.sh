@@ -164,8 +164,14 @@ cleanup() {
 trap cleanup EXIT
 
 echo "== step 4: 端到端写入实证"
-write_out="$(curl -s -X POST "$canary_url/rum-write-test" --max-time 20)"
-echo "write-test -> $write_out"
+# workers.dev 路由部署后需数秒传播——首轮 1042 系传播延迟实证，轮询等待
+write_out=""
+for i in 1 2 3 4 5 6; do
+  sleep 5
+  write_out="$(curl -s -X POST "$canary_url/rum-write-test" --max-time 20)"
+  echo "write-test attempt $i -> $write_out"
+  [ "$write_out" = "ok" ] && break
+done
 [ "$write_out" = "ok" ] || { echo "::error::canary D1 写入失败：$write_out"; exit 1; }
 
 found=0
