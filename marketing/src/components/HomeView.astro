@@ -797,7 +797,7 @@ const year = new Date().getFullYear();
 
   .cursor-one { top: 102px; right: -40px; }
   .cursor-two { right: 34px; bottom: -20px; }
-  .cursor-two b { background: #ef7d4f; }
+  .cursor-two b { background: var(--seed-strong); } /* a11y：白字对比度 2.72→5.88（AA），同 #630 token 级修正 */
 
   .hero-stage-shell {
     position: relative;
