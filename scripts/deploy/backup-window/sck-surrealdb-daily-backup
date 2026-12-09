@@ -55,5 +55,5 @@ install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
 
 # 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
 exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \
-  /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" -- \
+  /usr/bin/python3 -I /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" -- \
   /bin/su -s /bin/bash ubuntu -c "/usr/local/sbin/sck-surrealdb-daily-backup --inner"

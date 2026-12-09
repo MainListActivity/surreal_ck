@@ -64,16 +64,16 @@ install -m 0755 -o root -g root scripts/deploy/backup-window/sck-surrealdb-daily
 cp /opt/surreal-ck-backup/surrealdb-offsite-backup.py /opt/surreal-ck-backup/surrealdb-offsite-backup.py.bak-v2
 install -m 0755 -o root -g root scripts/deploy/surrealdb-offsite-backup.py /opt/surreal-ck-backup/surrealdb-offsite-backup.py
 # 2. 验收（不触发真实备份）
-python3 /usr/local/sbin/sck_backup_window.py fence
+/usr/local/sbin/sck_backup_window.py fence
 #   - curl -sk https://data.maplayer.top/ 应返回 503 且带 Retry-After: 120
 #   - curl -s https://l.maplayer.top/api/health 应仍 200（hono 读路径不受影响）
 #   - iptables -C INPUT -p tcp --dport 8000 '!' -i lo -j DROP -m comment --comment surreal-ck-backup-window-8000 应成功
 #   - ls /etc/surreal-ck/maintenance-fence.active 应存在；sck-owner-* 应已停
-python3 /usr/local/sbin/sck_backup_window.py unfence
+/usr/local/sbin/sck_backup_window.py unfence
 #   - 上述各项全部还原；owner 服务恢复；state.json fenced=false
 ```
 
-回滚：`python3 /usr/local/sbin/sck_backup_window.py unfence` 后用
+回滚：`/usr/local/sbin/sck_backup_window.py unfence` 后用
 `surrealdb-offsite-backup.py.bak-v2` 覆盖回 `/opt/surreal-ck-backup/`，并恢复 v1 入口
 （v1 脚本原件应已在安装前另存）；v1 行为不依赖任何 v2 组件。
 

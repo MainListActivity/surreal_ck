@@ -99,16 +99,13 @@ function serveStatic(root) {
   });
 }
 
-async function attributeChars(page, url) {
-  await page.goto(url, { waitUntil: "networkidle" });
+async function attributeSample(page) {
   return page.evaluate(() => {
 
     const serifCjk = new Set();
     const sansCjk = new Set();
     const serifLatin = new Set();
     const sansLatin = new Set();
-    const crit = { serifCjk: new Set(), sansCjk: new Set(), serifLatin: new Set(), sansLatin: new Set() };
-    const viewportH = window.innerHeight;
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
@@ -116,9 +113,6 @@ async function attributeChars(page, url) {
       if (!el) continue;
       const ff = getComputedStyle(el).fontFamily.toLowerCase();
       const isSerif = ff.includes("spectral") || ff.includes("serif sc");
-      // 首屏关键性：元素与初始视口相交（构建期用移动视口渲染，见下方 viewport 设置）
-      const rect = el.getBoundingClientRect();
-      const inViewport = rect.bottom > 0 && rect.top < viewportH && rect.width > 0 && rect.height > 0;
       for (const ch of node.textContent) {
         const cp = ch.codePointAt(0);
         if (cp < 0x20) continue;
@@ -127,10 +121,6 @@ async function attributeChars(page, url) {
         const cjkish = cp >= 0x2e80 || (cp >= 0xff00 && cp <= 0xffef);
         if (isSerif) (cjkish ? serifCjk : serifLatin).add(ch);
         else (cjkish ? sansCjk : sansLatin).add(ch);
-        if (inViewport) {
-          if (isSerif) (cjkish ? crit.serifCjk : crit.serifLatin).add(ch);
-          else (cjkish ? crit.sansCjk : crit.sansLatin).add(ch);
-        }
       }
     }
     return {
@@ -138,12 +128,22 @@ async function attributeChars(page, url) {
       sansCjk: [...sansCjk].join(""),
       serifLatin: [...serifLatin].join(""),
       sansLatin: [...sansLatin].join(""),
-      critSerifCjk: [...crit.serifCjk].join(""),
-      critSansCjk: [...crit.sansCjk].join(""),
-      critSerifLatin: [...crit.serifLatin].join(""),
-      critSansLatin: [...crit.sansLatin].join(""),
     };
   });
+}
+
+async function attributeChars(page, url) {
+  await page.goto(url, { waitUntil: "networkidle" });
+  // 动画渐进内容（产品演示打字/数字滚动等）单帧采不全：4s 内采样 5 次取并集，
+  // 漏采字符会走全站分片回退、整片重复下载——并集把回退流量压到最低。
+  const keys = ["serifCjk", "sansCjk", "serifLatin", "sansLatin"];
+  const merged = Object.fromEntries(keys.map((k) => [k, new Set()]));
+  for (let i = 0; i < 5; i++) {
+    const sample = await attributeSample(page);
+    for (const k of keys) for (const ch of sample[k] ?? "") merged[k].add(ch);
+    if (i < 4) await new Promise((r) => setTimeout(r, 800));
+  }
+  return Object.fromEntries(keys.map((k) => [k, [...merged[k]].join("")]));
 }
 
 export async function subsetPages() {
@@ -160,7 +160,7 @@ export async function subsetPages() {
   const browser = await chromium.launch();
   const summary = [];
   try {
-    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    const page = await browser.newPage();
     for (const rel of htmlPages) {
       const route = `/${rel.replace(/index\.html$/u, "").replace(/\.html$/u, "")}`;
       let attribution;
@@ -185,39 +185,20 @@ export async function subsetPages() {
           return face.ranges.some(([s, e]) => cp >= s && cp <= e);
         }).join("");
         if (!inRange) continue;
-        const critChars = isLatinFace
-          ? (isSerif ? attribution.critSerifLatin : attribution.critSansLatin)
-          : (isSerif ? attribution.critSerifCjk : attribution.critSansCjk);
-        const critSet = new Set([...critChars]);
-        // 实验 C：分片内按首屏关键性再拆 critical/rest 两个文件——
-        // critical 小文件 preload（字形少、完成早），rest 按需加载。
-        // 两文件同 family 不同 unicode-range，浏览器按字符精确选择，视觉不变。
-        const critCharsInShard = [...inRange].filter((ch) => critSet.has(ch)).join("");
-        const restCharsInShard = [...inRange].filter((ch) => !critSet.has(ch)).join("");
-        const shortFamily = face.family.includes("Spectral") ? "Spectral-Page" : face.family.includes("Jakarta") ? "PJS-Page" : isSerif ? "SerSC-Page" : "NSSC-Page";
         const input = await readFile(face.sourcePath);
+        const output = await subsetFont(input, inRange, {
+          targetFormat: "woff2",
+          ...(face.family.includes("Variable") ? { variationAxes: { wght: { min: 400, max: 700 } } } : {}),
+        });
+        const hash = createHash("sha256").update(output).digest("hex").slice(0, 12);
+        const fileName = `${pageId}.${face.sourceName}.${hash}.woff2`;
         const dir = path.join(fontsDir, "pages");
         await mkdir(dir, { recursive: true });
-        const subsets = [];
-        if (critCharsInShard) subsets.push({ chars: critCharsInShard, tag: "crit", critical: true });
-        if (restCharsInShard) subsets.push({ chars: restCharsInShard, tag: "rest", critical: false });
-        if (!restCharsInShard && !critCharsInShard) continue;
-        // 若整片全是 critical 或全是 rest，退化为单文件（沿用原文件名风格）
-        const single = subsets.length === 1;
-        for (const part of subsets) {
-          const output = await subsetFont(input, part.chars, {
-            targetFormat: "woff2",
-            ...(face.family.includes("Variable") ? { variationAxes: { wght: { min: 400, max: 700 } } } : {}),
-          });
-          const hash = createHash("sha256").update(output).digest("hex").slice(0, 12);
-          const fileName = single
-            ? `${pageId}.${face.sourceName}.${hash}.woff2`
-            : `${pageId}.${face.sourceName}.${part.tag}.${hash}.woff2`;
-          await writeFile(path.join(dir, fileName), output);
-          totalOut += output.byteLength;
-          if (part.critical) preload.push(`/fonts/pages/${fileName}`);
-          blocks.push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(part.chars)}}`);
-        }
+        await writeFile(path.join(dir, fileName), output);
+        totalOut += output.byteLength;
+        preload.push(`/fonts/pages/${fileName}`);
+        const shortFamily = face.family.includes("Spectral") ? "Spectral-Page" : face.family.includes("Jakarta") ? "PJS-Page" : isSerif ? "SerSC-Page" : "NSSC-Page";
+        blocks.push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(inRange)}}`);
       }
       if (!blocks.length) continue;
       // var 覆盖：page 子集优先，全站分片兜底未覆盖字符（同一品牌字体，视觉不变）
