@@ -6,6 +6,7 @@ const v = legalVersions.terms;
 const email = filled(operator.email);
 ---
 <DocumentLayout title="Terms of Service" locale="en" alternates={{ en: "/legal/terms/", zh: "/zh/terms/" }} description="Terms of Service for the Jiji Workspace Hosted Service and Private Cloud software license.">
+  <article data-legal-document={'terms'}>
   <p><small>Version {v.version} · Effective {v.effective}</small></p>
 
   <h2>1. Who we are</h2>
@@ -64,4 +65,5 @@ const email = filled(operator.email);
 
   <h2>17. Changes and notices</h2>
   <p>We may update these Terms. For material changes we will give at least 30 days' notice by email or in the Services; changes apply from your next renewal or new order. Notices to us must be sent to <a href={`mailto:${email}`}>{email}</a>. These Terms, together with any order and the documents they reference, are the entire agreement between the parties on their subject matter. If a provision is unenforceable, the rest remains in effect. Neither party may assign these Terms without consent, except to a successor of its business.</p>
+</article>
 </DocumentLayout>
