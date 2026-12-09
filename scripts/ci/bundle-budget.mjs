@@ -69,6 +69,33 @@ if (!xlsxChunk) {
   console.log(`ok xlsx 独立懒加载 chunk 存在: ${xlsxChunk}`);
 }
 
+
+// 营销站入口 chunk 预算（裁决：当前生产实测 +10% 余量）——2026-12-09 zod 膨胀回归（9.9KB→93KB）教训：
+// web 入口预算测不出营销站回归，必须单独门禁。基线：BaseLayout raw 12704B / gz 4836B（生产实测）。
+const mktDist = new URL("../../marketing/dist/client/", import.meta.url).pathname;
+let mktAssets = [];
+try {
+  mktAssets = readdirSync(`${mktDist}_astro`);
+} catch {
+  failures.push("marketing dist/client/_astro 不存在——构建产物异常");
+}
+const mktEntry = mktAssets.find((f) => /^BaseLayout.*\.js$/.test(f));
+if (mktAssets.length && !mktEntry) {
+  failures.push("缺少营销站 BaseLayout 入口 chunk——构建产物异常");
+}
+if (mktEntry) {
+  const buf = readFileSync(`${mktDist}_astro/${mktEntry}`);
+  check("营销站 BaseLayout 入口(raw)", buf.length, 13974);
+  check("营销站 BaseLayout 入口(gzip)", gzipSync(buf).length, 5300);
+  const text = buf.toString("utf8");
+  // zod 等重依赖不得静态进入营销站入口——string literal 指纹在 minify 后存活
+  if (text.includes("unrecognized_keys") && text.includes("invalid_type")) {
+    failures.push("营销站 BaseLayout 入口包含 zod——重依赖静态引入回归（须走零依赖核心模块或动态 import）");
+  } else {
+    console.log("ok 营销站入口无 zod 指纹");
+  }
+}
+
 if (failures.length) {
   console.error("包体预算未通过：");
   for (const f of failures) console.error(`  - ${f}`);
