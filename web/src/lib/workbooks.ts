@@ -245,6 +245,11 @@ export type TemplateForCreate = {
 export type CreateFromTemplateOptions = {
   /** 演示场景默认包含；用户可显式选择空台账。 */
   includeSampleData?: boolean;
+  /**
+   * D57-a：模板与调用方都没给名字时的本地化兜底（按创建时界面语言传入）。
+   * 不传则退回中文存量文案；已有数据不迁移不改写。
+   */
+  untitledName?: string;
 };
 
 const DASHBOARD_VIEW_TYPES = new Set(["kpi", "table", "bar", "line", "pie", "area"]);
@@ -916,7 +921,7 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
     name?: string,
     options: CreateFromTemplateOptions = {},
   ): Promise<WorkbookRow | null> {
-    const finalName = (name?.trim() || template.defaultName?.trim() || workbookCopy.untitled);
+    const finalName = (name?.trim() || template.defaultName?.trim() || options.untitledName?.trim() || workbookCopy.untitled);
     const sheets: TemplateSheetForCreate[] | undefined = options.includeSampleData === false
       ? template.sheets?.map(({ sampleRecords: _sampleRecords, ...sheet }) => sheet)
       : template.sheets;
