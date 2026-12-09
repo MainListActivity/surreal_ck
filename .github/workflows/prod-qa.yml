@@ -1,0 +1,102 @@
+name: Production QA acceptance
+
+on:
+  pull_request:
+    paths:
+      - "web/e2e/prod-qa/**"
+      - ".github/workflows/prod-qa.yml"
+  workflow_dispatch:
+    inputs:
+      item:
+        description: "验收项（anon*=匿名只读；其余需 QA 登录凭证）"
+        type: choice
+        required: true
+        default: "fixture-and-anon"
+        options:
+          - "fixture-and-anon"
+          - "all-readonly"
+          - "all-including-write"
+          - "d45-workspace-switcher"
+          - "record-picker-580"
+          - "live-cross-tab-07h"
+          - "ai-silent-period"
+          - "ai-proposal-cards"
+          - "reconnect-resume-511"
+          - "trial-single-use-550"
+          - "transcription-quota-551"
+      enable_write:
+        description: "显式允许写操作项（QA 工作区内写业务数据/消耗额度）"
+        type: boolean
+        required: true
+        default: false
+      base_url:
+        description: "目标 base URL（默认生产）"
+        type: string
+        required: true
+        default: "https://l.maplayer.top"
+
+permissions:
+  contents: read
+
+jobs:
+  fixture-validation:
+    # 假 IdP fixture：验证脚本逻辑（登录、导航、断言失败报错可读性）。无需任何 secret。
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: cd web && npx playwright install --with-deps chromium
+      - name: Run fixture self-tests
+        run: cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts fixture-selftest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: qa-fixture-results
+          path: web/e2e/prod-qa/test-results/
+          retention-days: 30
+
+  qa-acceptance:
+    needs: fixture-validation
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: cd web && npx playwright install --with-deps chromium
+      - name: Select test files
+        id: select
+        env:
+          ITEM: ${{ inputs.item }}
+        run: |
+          case "$ITEM" in
+            fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
+            *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
+          esac
+      - name: Run QA acceptance
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_ENABLE_WRITE: ${{ inputs.enable_write && '1' || '0' }}
+        run: cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts ${{ steps.select.outputs.files }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: qa-results-${{ inputs.item }}
+          path: |
+            web/e2e/prod-qa/test-results/
+            web/test-results/
+          retention-days: 30
