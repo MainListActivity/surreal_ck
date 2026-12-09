@@ -28,11 +28,11 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] 存证模式会议未勾选知情确认无法进入会场；进入后原生 APP、桌面与手机浏览器均常驻红色录制标识；日常会议未开启录制时绝不产生音视频文件落盘。
-- [ ] 真实跑完一场含「多人签到 + 断线重连 + 屏幕共享 + 举手点名发言 + 发起表决与异议 + 结束会议」的存证会议，成功产出带服务端 UTC 水印的 MP4、清晰音频（及分发言人音轨）、签到 CSV/PDF、举手发言时间线与表决汇总，音画同步且时间轴与数据库事件误差 ≤ 2 秒。
+- [ ] 存证模式会议未勾选知情确认无法进入会场；进入后原生 APP、桌面与手机浏览器均常驻红色录制标识；日常会议未开启录制时绝不产生音视频文件落盘。 **待 QA 登录态核验**：隔离候选各端先拒绝知情（不能入场）、再同意；同时观察已装原生/桌面/手机常驻红标，并由 QA 查未开启录制的日常会议无音视频文件。（[#316](https://github.com/MainListActivity/surreal_ck/pull/316)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)、[#345](https://github.com/MainListActivity/surreal_ck/pull/345)）
+- [ ] 真实跑完一场含「多人签到 + 断线重连 + 屏幕共享 + 举手点名发言 + 发起表决与异议 + 结束会议」的存证会议，成功产出带服务端 UTC 水印的 MP4、清晰音频（及分发言人音轨）、签到 CSV/PDF、举手发言时间线与表决汇总，音画同步且时间轴与数据库事件误差 ≤ 2 秒。 **待 QA 登录态核验**：用同一场隔离会议完成原框全部事件，独立检查 MP4、水印、分轨音频、签到 CSV/PDF、时间线、表决及同步；逐项记录最大误差 ≤2 秒，不拼接跨场样本。（[#316](https://github.com/MainListActivity/surreal_ck/pull/316)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)、[#345](https://github.com/MainListActivity/surreal_ck/pull/345)）
 - [x] 《会议存证清单》覆盖全部产物 SHA-256 与 32 字节 Root SHA-256；人为篡改任意 1 字节视频或表决明细后，离线校验脚本报哈希不匹配；完整 schema 下工作区只读归档记录与只追加事件表拒绝任何角色 `UPDATE/DELETE`（真实 fork 负例验证）。
-- [ ] 录制与存证包在对象存储中为加密态且无公网直链；非本工作区管理员（含外部参会人、同工作区普通成员、其他工作区管理员）请求下载一律返回 `403`。
-- [ ] 30+ 参会人并发下开启轻量轨道直录（Track Egress），记录主机 CPU/内存/磁盘 IO 水线，证明不会引起同期 Hono API 或 SurrealDB 延迟劣化。
+- [ ] 录制与存证包在对象存储中为加密态且无公网直链；非本工作区管理员（含外部参会人、同工作区普通成员、其他工作区管理员）请求下载一律返回 `403`。 **待 QA 登录态核验**：取目标对象存储加密、禁止公网直链的脱敏配置证明；在隔离 QA 环境按外部参会人、本区普通成员、他区管理员三种角色核对下载 403，不接触生产客户资料。（[#316](https://github.com/MainListActivity/surreal_ck/pull/316)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 30+ 参会人并发下开启轻量轨道直录（Track Egress），记录主机 CPU/内存/磁盘 IO 水线，证明不会引起同期 Hono API 或 SurrealDB 延迟劣化。 **待 QA 登录态核验**：隔离同规格 31 席实例开启 Track Egress，从空载到持续并发记录 CPU、RSS、磁盘 IO 及同期 Hono/DB 延迟对照。30 条名册不是 30 路媒体。（[#316](https://github.com/MainListActivity/surreal_ck/pull/316)、[#320](https://github.com/MainListActivity/surreal_ck/pull/320)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 - [x] TSA 摘要存证适配器契约测试通过，断言出站载荷仅含 32 字节根哈希与最小请求元数据，零业务正文或个人身份信息外发（本地测试替身）。
 
 **依赖**：`01`、`07`、`09`、`10`。  

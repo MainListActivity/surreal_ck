@@ -6,6 +6,7 @@ const v = legalVersions.refunds;
 const email = filled(operator.email);
 ---
 <DocumentLayout title="Refund Policy" locale="en" alternates={{ en: "/legal/refunds/" }} description="Refund terms for Jiji Workspace Private Cloud licenses, support plans, consulting, hosted subscriptions, and AI credit packs.">
+  <article data-legal-document={'refunds'}>
   <p><small>Version {v.version} · Effective {v.effective}</small></p>
 
   <p>Online orders are processed by Paddle as Merchant of Record. Approved refunds are issued by Paddle to the original payment method. To request a refund, email <a href={`mailto:${email}`}>{email}</a> with your order number, or contact Paddle through the link in your receipt.</p>
@@ -33,4 +34,5 @@ const email = filled(operator.email);
 
   <h2>Your statutory rights</h2>
   <p>This policy does not limit any refund rights you have under the law of your country.</p>
+</article>
 </DocumentLayout>

@@ -58,7 +58,7 @@ const worker = {
 
     const { region, setCookie } = regionDecision(request, url.searchParams);
     const transformed = new HTMLRewriter()
-      .on("html", { element(element) { element.setAttribute("data-site-region", region); } })
+      .on("html", { element(element) { element.setAttribute("data-site-region", region); element.setAttribute("data-region", region); } })
       .transform(response);
     // 同一 URL 按访客区域输出不同内容，浏览器缓存不能跨访客复用。
     const headers = new Headers(transformed.headers);

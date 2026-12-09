@@ -7,25 +7,9 @@
 import DocumentLayout from "../../layouts/DocumentLayout.astro";
 import PaddleCheckout from "../../components/PaddleCheckout.astro";
 
-interface Price {
-  readonly usd: string;
-  readonly eur?: string;
-  readonly cny: string;
-}
-
-const privateCloud: ReadonlyArray<{ item: string; price: Price; note: string }> = [
-  { item: "Software license", price: { usd: "$6,900", eur: "€6,900", cny: "¥29,800" }, note: "One-time. Unlimited users, one production deployment, automated delivery into your cloud, first 12 months of updates and support included." },
-  { item: "Support & updates", price: { usd: "$1,380 / year", eur: "€1,380 / year", cny: "¥5,980 / year (one-time)" }, note: "Optional, from year two. If you don't renew, your installed software keeps working." },
-  { item: "Onboarding package", price: { usd: "$1,500", eur: "€1,500", cny: "¥6,800" }, note: "Optional, one-time: data migration, template setup and two training sessions." },
-  { item: "Consulting", price: { usd: "$150 / hour", eur: "€150 / hour", cny: "¥800 / hour" }, note: "Prepaid in 10-hour packs." },
-];
-
-const hosted: ReadonlyArray<{ plan: string; annual: Price; monthly: string; minimum: string; features: string }> = [
-  { plan: "Team", annual: { usd: "$39", cny: "¥1,680 / seat / year" }, monthly: "$49", minimum: "3 seats", features: "Workspaces and linked tables, team meetings with live transcription (5 hours per seat per month, pooled), AI assistant (200 AI credits per seat per month, pooled), email support." },
-  { plan: "Business", annual: { usd: "$79", cny: "¥3,280 / seat / year" }, monthly: "$99", minimum: "3 seats", features: "Everything in Team, plus the external collaborator portal, roster-verified meetings and voting, meeting evidence records, 600 AI credits and 15 transcription hours per seat per month, and priority support." },
-];
+import { privateCloud, hosted } from "../../i18n/price-display";
 ---
-<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms.">
+<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms.">
   <p>Run Jiji in your own cloud account with a one-time license.{" "}<span class="hosted">Or let us host it for you with per-seat pricing.</span> <span class="excludes-tax">Prices exclude sales tax and VAT, which our reseller Paddle calculates at checkout.</span><span class="cny">Prices in CNY include tax.</span></p>
   <p class="status">Early access: the web app has an English setting, though some workflows and content still appear in Chinese. Private Cloud automated delivery is in development. We will not charge for anything before it is available to you.</p>
 

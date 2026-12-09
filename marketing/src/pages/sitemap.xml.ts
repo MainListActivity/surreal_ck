@@ -4,7 +4,7 @@ import { helpPaths } from "../i18n/help";
 import { SITE_ORIGIN } from "../i18n/locales";
 
 const englishPages = ["/", helpPaths.en, "/early-access/", "/pricing/", "/legal/terms/", "/legal/privacy/", "/legal/refunds/"];
-const chinesePages = ["/zh/", helpPaths.zh, "/zh/bankruptcy/", "/zh/trial/", "/zh/terms/", "/zh/privacy/"];
+const chinesePages = ["/zh/", helpPaths.zh, "/zh/bankruptcy/", "/zh/pricing/", "/zh/trial/", "/zh/terms/", "/zh/privacy/"];
 
 export const GET: APIRoute = () => {
   const pages = ENGLISH_HOME_READY ? [...englishPages, ...chinesePages] : chinesePages;

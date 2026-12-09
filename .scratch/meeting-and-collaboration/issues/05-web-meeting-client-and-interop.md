@@ -18,11 +18,11 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] 内部成员在 Chrome / Safari 浏览器打开 `l.maplayer.top` 可创建会议并生成会议号，原生协同 APP 输入该会议号可成功入会，反之亦然。
-- [ ] Web 端与原生端之间双向音频、视频、屏幕共享与会中文本消息互通正常，成员列表与离开/结束状态在 3 秒内同步。
-- [ ] 拒绝浏览器摄像头权限时可降级为纯音频入会；离开或主持人结束会议后浏览器媒体占用指示灯立即熄灭。
+- [ ] 内部成员在 Chrome / Safari 浏览器打开 `l.maplayer.top` 可创建会议并生成会议号，原生协同 APP 输入该会议号可成功入会，反之亦然。 **待 QA 登录态核验**：测试工作区中用 Chrome、Safari 分别建会，已安装原生端按会议号入会，再交换建会方并存各端截图。（[#308](https://github.com/MainListActivity/surreal_ck/pull/308)、[#322](https://github.com/MainListActivity/surreal_ck/pull/322)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] Web 端与原生端之间双向音频、视频、屏幕共享与会中文本消息互通正常，成员列表与离开/结束状态在 3 秒内同步。 **待 QA 登录态核验**：Web 与已安装原生分别发送音视频、共享和文字；记录成员变化及离开/结束的各端时间差，须不超过 3 秒。（[#308](https://github.com/MainListActivity/surreal_ck/pull/308)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 拒绝浏览器摄像头权限时可降级为纯音频入会；离开或主持人结束会议后浏览器媒体占用指示灯立即熄灭。 **待 QA 登录态核验**：Chrome 和 Safari 拒绝摄像头后用麦克风加入；分别主动离开和由主持人结束，现场核对设备灯熄灭。（[#308](https://github.com/MainListActivity/surreal_ck/pull/308)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 - [x] 模拟微信内置浏览器 UA 打开会议链接时展示清晰的外部浏览器打开引导，不触发未捕获异常（浏览器能力单测及本地 Chrome 页面）。
-- [ ] 前端组件/状态机测试 + 真实浏览器与原生端联测记录通过并留档。
+- [ ] 前端组件/状态机测试 + 真实浏览器与原生端联测记录通过并留档。 **待 QA 登录态核验**：把候选 SHA 的组件/状态机 CI 与同版 Chrome、Safari、已安装企业原生端联测记录配对；传输夹具不代替客户端。（[#308](https://github.com/MainListActivity/surreal_ck/pull/308)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`01`、`04`。  
 **验证方式**：前端单测 + 桌面 Chrome/Safari 与 macOS 原生 APP 真实联测 + 手机浏览器实测。

@@ -99,7 +99,7 @@ conmon 直写一次，再由 Podman 转发至 systemd 写入一次。模板保�
 
    ```bash
    backup="$dropin.$(date -u +%Y%m%dT%H%M%SZ).bak"
-   changed_at="$(date -Is)"
+   changed_at="$(date -u '+%F %T')"
    test -s "$candidate" &&
    sudo /usr/bin/podman image exists "ghcr.io/mainlistactivity/surrealdb-native-quota@$current_digest" &&
    sudo cp -a -- "$dropin" "$backup" &&
@@ -117,10 +117,10 @@ conmon 直写一次，再由 Podman 转发至 systemd 写入一次。模板保�
    sudo systemctl is-active sck-tikv-pd.service sck-tikv-store.service surrealdb.service
    sudo /usr/bin/podman inspect --format '{{.ImageName}}' surrealdb
    curl -fsS http://127.0.0.1:8000/health
-   curl -fsS http://127.0.0.1:8000/capabilities | jq -e '.storage.backend == "tikv"'
+   curl -fsS http://127.0.0.1:8000/capabilities | python3 -c 'import json, sys; sys.exit(0 if (json.load(sys.stdin).get("storage") or {}).get("backend") == "tikv" else 1)'
    sudo /usr/bin/podman inspect --format '{{range .Config.Env}}{{println .}}{{end}}' surrealdb |
      grep -E '^SURREAL_(TIKV_TLS_(CA|CERT|KEY)_PATH|VM_QUANTUM|EXPORT_BATCH_SIZE|TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE|QUOTA_WRITE_FENCE_DRAIN)='
-   sudo journalctl -u surrealdb.service --since "$changed_at"
+   sudo journalctl --utc -u surrealdb.service --since "$changed_at"
    ```
 
    核对数据库日志只有一份，检查是否出现容器名冲突或退出码 125。健康或运行参数核对失败时，
@@ -141,9 +141,21 @@ conmon 直写一次，再由 Podman 转发至 systemd 写入一次。模板保�
    ```bash
    sudo systemctl show -p StandardOutput -p StandardError -p SyslogIdentifier surrealdb.service
    sudo /usr/bin/podman inspect --format '{{.HostConfig.LogConfig.Type}}' surrealdb
-   sudo journalctl -u surrealdb.service --since "$changed_at" --no-pager -o json |
-     jq -r '[._TRANSPORT, .SYSLOG_IDENTIFIER, .CONTAINER_NAME, .CONTAINER_ID_FULL, .PRIORITY,
-             ((.MESSAGE // "") | rtrimstr("\n"))] | @tsv'
+   sudo journalctl --utc -u surrealdb.service --since "$changed_at" --no-pager -o json |
+     python3 -c '
+import json, sys
+keys = ("_TRANSPORT", "SYSLOG_IDENTIFIER", "CONTAINER_NAME", "CONTAINER_ID_FULL", "PRIORITY")
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    e = json.loads(line)
+    fields = [str(e.get(k) or "") for k in keys]
+    msg = e.get("MESSAGE") or ""
+    if not isinstance(msg, str):
+        msg = json.dumps(msg, ensure_ascii=False)
+    print("\t".join(fields + [msg.rstrip("\n")]))
+'
    ```
 
    有效输出应为 `StandardOutput=null`、`StandardError=journal`、
@@ -163,7 +175,7 @@ conmon 直写一次，再由 Podman 转发至 systemd 写入一次。模板保�
 ```bash
 sudo cp -a -- "$backup" "$dropin.pending" &&
 sudo mv -T -- "$dropin.pending" "$dropin" &&
-changed_at="$(date -Is)" &&
+changed_at="$(date -u '+%F %T')" &&
 sudo systemctl daemon-reload &&
 sudo systemctl restart surrealdb.service
 ```
@@ -198,7 +210,7 @@ sudo systemctl restart surrealdb.service
 
 ```bash
 umask 077
-since="$(date -u --date='1 minute ago' +%FT%TZ)"
+since="$(date -u --date='1 minute ago' '+%F %T')"
 for ((i = 0; i < 60; i++)); do
   if stats="$(sudo /usr/bin/podman stats --no-stream --format '{{printf "%s\t%s" .Name .MemUsage}}' surrealdb)" &&
      [ -n "$stats" ]; then
@@ -212,7 +224,7 @@ for ((i = 0; i < 60; i++)); do
   fi
   sleep 10
 done > surrealdb-stats.tsv
-until="$(date -u +%FT%TZ)"
+until="$(date -u '+%F %T')"
 {
   sudo journalctl --utc --since "$since" --until "$until" --no-pager -o json -u surrealdb.service
   sudo journalctl --utc --since "$since" --until "$until" --no-pager -o json _TRANSPORT=kernel
@@ -228,8 +240,22 @@ RPC 输入使用 12-03 开启的 Caddy `/var/log/caddy/rpc-access.log`（逐行 
 可只导出报告用到的字段，不带请求头和查询串：
 
 ```bash
-sudo jq -c '{ts, duration, status, request: {method: .request.method, uri: (.request.uri // "" | split("?")[0])}}' \
-  /var/log/caddy/rpc-access.log > surrealdb-rpc.jsonl
+sudo python3 -c '
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    line = line.strip()
+    if not line:
+        continue
+    e = json.loads(line)
+    req = e.get("request") or {}
+    out = {
+        "ts": e.get("ts"),
+        "duration": e.get("duration"),
+        "status": e.get("status"),
+        "request": {"method": req.get("method"), "uri": (req.get("uri") or "").split("?")[0]},
+    }
+    print(json.dumps(out, ensure_ascii=False, separators=(",", ":")))
+' /var/log/caddy/rpc-access.log > surrealdb-rpc.jsonl
 ```
 
 若观察窗口涉及轮转，将相关轮转文件解压后一起导出，避免重复记录。不要只截取观察窗口内
