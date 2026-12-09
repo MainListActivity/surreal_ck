@@ -30,3 +30,4 @@ marketing/public/fonts/marketing-fonts.css
 marketing/public/fonts/marketing-fonts.*.css
 marketing/src/generated/font-manifest.ts
 wrangler.probe.generated.jsonc
+.wrangler/
