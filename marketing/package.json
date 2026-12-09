@@ -5,7 +5,7 @@
   "packageManager": "pnpm@10.32.1",
   "scripts": {
     "dev": "node scripts/generate-font-subsets.mjs && astro dev",
-    "build": "node scripts/generate-font-subsets.mjs && astro build && node scripts/prepare-sites.mjs && bun scripts/check-site.mjs",
+    "build": "node scripts/generate-font-subsets.mjs && astro build && node scripts/prepare-sites.mjs && node scripts/subset-pages-postbuild.mjs && bun scripts/check-site.mjs",
     "preview": "astro preview",
     "typecheck": "node scripts/generate-font-subsets.mjs && astro check",
     "check:site": "bun scripts/check-site.mjs",
