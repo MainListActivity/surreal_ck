@@ -23,11 +23,11 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 访问 `/w/:slug/wb/:workbookId` 与 `.../sheet/:sheetId` → 渲染编辑器 + 加载对应 sheet（umbrella 验收 1 完整版）。
-- [ ] console 无任何 electrobun import 报错（umbrella 验收 5）。
-- [ ] 全仓 grep 无 `from "electrobun` / `electrobun/` 残留。
-- [ ] svelte-check 0 错误（umbrella 验收 6）。
-- [ ] 端到端：登录 → 选 workspace → 进工作簿 → 看到表格 → 编辑单元格直达 → 另一 tab LIVE 看到变化，全程无 console error。
+- [x] 访问 `/w/:slug/wb/:workbookId` 与 `.../sheet/:sheetId` → 渲染编辑器 + 加载对应 sheet（umbrella 验收 1 完整版）。 _（route.ts editor 路由 + EditorScreen；`editor-store.test.ts` loadWorkbook 系列；`route.test.ts` 解析断言）_
+- [x] console 无任何 electrobun import 报错（umbrella 验收 5）。 _（`grep -r electrobun web/src` 零命中，报错无来源）_
+- [x] 全仓 grep 无 `from "electrobun` / `electrobun/` 残留。 _（`grep -r electrobun web/src` 零命中）（验收时 origin/main 实测）_
+- [x] svelte-check 0 错误（umbrella 验收 6）。 _（CI typecheck 绿）_
+- [ ] 端到端：登录 → 选 workspace → 进工作簿 → 看到表格 → 编辑单元格直达 → 另一 tab LIVE 看到变化，全程无 console error。 _待 QA 登录态核验：登录 → 选 workspace → 进工作簿看表格 → 编辑单元格 → 另一 tab 确认 LIVE 同步，全程 console 无 error；不得使用个人账号。_
 
 ## Blocked by
 
