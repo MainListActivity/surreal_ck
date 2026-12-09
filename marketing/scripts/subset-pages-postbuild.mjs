@@ -107,6 +107,8 @@ async function attributeChars(page, url) {
     const sansCjk = new Set();
     const serifLatin = new Set();
     const sansLatin = new Set();
+    const crit = { serifCjk: new Set(), sansCjk: new Set(), serifLatin: new Set(), sansLatin: new Set() };
+    const viewportH = window.innerHeight;
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
@@ -114,6 +116,9 @@ async function attributeChars(page, url) {
       if (!el) continue;
       const ff = getComputedStyle(el).fontFamily.toLowerCase();
       const isSerif = ff.includes("spectral") || ff.includes("serif sc");
+      // 首屏关键性：元素与初始视口相交（构建期用移动视口渲染，见下方 viewport 设置）
+      const rect = el.getBoundingClientRect();
+      const inViewport = rect.bottom > 0 && rect.top < viewportH && rect.width > 0 && rect.height > 0;
       for (const ch of node.textContent) {
         const cp = ch.codePointAt(0);
         if (cp < 0x20) continue;
@@ -122,6 +127,10 @@ async function attributeChars(page, url) {
         const cjkish = cp >= 0x2e80 || (cp >= 0xff00 && cp <= 0xffef);
         if (isSerif) (cjkish ? serifCjk : serifLatin).add(ch);
         else (cjkish ? sansCjk : sansLatin).add(ch);
+        if (inViewport) {
+          if (isSerif) (cjkish ? crit.serifCjk : crit.serifLatin).add(ch);
+          else (cjkish ? crit.sansCjk : crit.sansLatin).add(ch);
+        }
       }
     }
     return {
@@ -129,6 +138,10 @@ async function attributeChars(page, url) {
       sansCjk: [...sansCjk].join(""),
       serifLatin: [...serifLatin].join(""),
       sansLatin: [...sansLatin].join(""),
+      critSerifCjk: [...crit.serifCjk].join(""),
+      critSansCjk: [...crit.sansCjk].join(""),
+      critSerifLatin: [...crit.serifLatin].join(""),
+      critSansLatin: [...crit.sansLatin].join(""),
     };
   });
 }
@@ -147,7 +160,7 @@ export async function subsetPages() {
   const browser = await chromium.launch();
   const summary = [];
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
     for (const rel of htmlPages) {
       const route = `/${rel.replace(/index\.html$/u, "").replace(/\.html$/u, "")}`;
       let attribution;
@@ -183,7 +196,13 @@ export async function subsetPages() {
         await mkdir(dir, { recursive: true });
         await writeFile(path.join(dir, fileName), output);
         totalOut += output.byteLength;
-        preload.push(`/fonts/pages/${fileName}`);
+        const critChars = isLatinFace
+          ? (isSerif ? attribution.critSerifLatin : attribution.critSansLatin)
+          : (isSerif ? attribution.critSerifCjk : attribution.critSansCjk);
+        const critSet = new Set([...critChars]);
+        if ([...inRange].some((ch) => critSet.has(ch))) {
+          preload.push(`/fonts/pages/${fileName}`);
+        }
         const shortFamily = face.family.includes("Spectral") ? "Spectral-Page" : face.family.includes("Jakarta") ? "PJS-Page" : isSerif ? "SerSC-Page" : "NSSC-Page";
         blocks.push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(inRange)}}`);
       }
