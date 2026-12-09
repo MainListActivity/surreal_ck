@@ -183,6 +183,9 @@ jobs:
           test "$(pnpm --version)" = "10.32.1"
           pnpm install --frozen-lockfile
 
+      - name: Install company SurrealDB fork
+        uses: ./.github/actions/setup-fork
+
       - name: Verify shard completeness
         run: node scripts/ci/shard-server-tests.mjs --check --of ${{ matrix.of }}
 
@@ -231,6 +234,9 @@ jobs:
           corepack prepare pnpm@10.32.1 --activate
           test "$(pnpm --version)" = "10.32.1"
           pnpm install --frozen-lockfile
+
+      - name: Install company SurrealDB fork
+        uses: ./.github/actions/setup-fork
 
       - name: Test non-server packages
         env:
@@ -414,6 +420,9 @@ jobs:
           corepack prepare pnpm@10.32.1 --activate
           test "$(pnpm --version)" = "10.32.1"
           pnpm install --frozen-lockfile
+
+      - name: Install company SurrealDB fork
+        uses: ./.github/actions/setup-fork
 
       - name: Install Chromium for claims portal regression
         run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
