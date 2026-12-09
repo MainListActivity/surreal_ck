@@ -30,6 +30,8 @@ on:
           - "mcp-oauth"
           - "claims-vertical-573"
           - "ver-vo-579"
+          - "anon-a11y"
+          - "anon-seo-meta"
       enable_write:
         description: "显式允许写操作项（QA 工作区内写业务数据/消耗额度）"
         type: boolean
@@ -85,8 +87,8 @@ jobs:
           ITEM: ${{ inputs.item }}
         run: |
           case "$ITEM" in
-            fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts" >> "$GITHUB_OUTPUT" ;;
-            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac

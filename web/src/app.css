@@ -21,18 +21,18 @@
   /* 文字：三级灰阶，--text-3 在 --surface 上对比度 ≥ 4.5 */
   --text-1: #221e17;
   --text-2: #5c5447;
-  --text-3: #7a7161;
+  --text-3: #6e675a;
 
   /* 描边 */
   --border: #e6dfd0;
   --border-dark: #d6ccb8;
 
   /* 交互主色：低干扰暖绿 */
-  --primary: #2f7a4c;
+  --primary: #2c7147;
   --primary-hover: #266340;
   --primary-light: #e7f0e4;
   --primary-foreground: #ffffff;
-  --brand: #2f7a4c;
+  --brand: #2c7147;
   --brand-strong: #266340;
   --brand-mid: #6db87a;
   --brand-soft: #e7f0e4;
@@ -44,7 +44,7 @@
   --gold: #f5c542;
 
   /* 状态色：*-bg 为浅底，文字色在 --surface 上均满足 AA */
-  --success: #2f7a4c;
+  --success: #2c7147;
   --success-bg: #e7f0e4;
   --warning: #a85a2c;
   --warning-bg: #f7e7da;
@@ -58,7 +58,7 @@
 
   /* 种子 / 陶土暖橙强调色（装饰与插画） */
   --seed: #cc6b3a;
-  --seed-strong: #b65b2e;
+  --seed-strong: #9e4e24;
   --seed-soft: #f7e7da;
 
   /* 字体 */
