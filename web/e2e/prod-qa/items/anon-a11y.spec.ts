@@ -48,12 +48,12 @@ test("anon-a11y: 匿名页面 WCAG 2.1 AA 基线矩阵", async ({ page }, testIn
     const deadline = Date.now() + 25_000;
     let idpReached = false;
     while (Date.now() < deadline) {
-      if (!page.url().startsWith(env.baseUrl) && page.url().includes("o.maplayer.top")) {
+      if (!page.url().startsWith(env.baseUrl) && page.url().includes("o.maplayer.top") || page.url().includes("auth.maplayer.top")) {
         idpReached = true;
         break;
       }
       const frameUrls = page.frames().map((f) => f.url());
-      if (frameUrls.some((u) => u.includes("o.maplayer.top"))) {
+      if (frameUrls.some((u) => u.includes("o.maplayer.top") || u.includes("auth.maplayer.top"))) {
         idpReached = true;
         break;
       }
