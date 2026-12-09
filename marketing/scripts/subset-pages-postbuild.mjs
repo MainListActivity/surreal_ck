@@ -99,8 +99,7 @@ function serveStatic(root) {
   });
 }
 
-async function attributeChars(page, url) {
-  await page.goto(url, { waitUntil: "networkidle" });
+async function attributeSample(page) {
   return page.evaluate(() => {
 
     const serifCjk = new Set();
@@ -146,6 +145,19 @@ async function attributeChars(page, url) {
   });
 }
 
+async function attributeChars(page, url) {
+  await page.goto(url, { waitUntil: "networkidle" });
+  // 动画渐进内容（产品演示打字/数字滚动等）单帧采不全：4s 内采样 5 次取并集。
+  const keys = ["serifCjk", "sansCjk", "serifLatin", "sansLatin", "critSerifCjk", "critSansCjk", "critSerifLatin", "critSansLatin"];
+  const merged = Object.fromEntries(keys.map((k) => [k, new Set()]));
+  for (let i = 0; i < 5; i++) {
+    const sample = await attributeSample(page);
+    for (const k of keys) for (const ch of sample[k] ?? "") merged[k].add(ch);
+    if (i < 4) await new Promise((r) => setTimeout(r, 800));
+  }
+  return Object.fromEntries(keys.map((k) => [k, [...merged[k]].join("")]));
+}
+
 export async function subsetPages() {
   const fontsDir = path.join(distRoot, "fonts");
   const cssEntry = (await readdir(fontsDir)).find((f) => /^marketing-fonts\.[0-9a-f]{12}\.css$/u.test(f));
@@ -165,13 +177,21 @@ export async function subsetPages() {
       const route = `/${rel.replace(/index\.html$/u, "").replace(/\.html$/u, "")}`;
       let attribution;
       try {
+        // 关键性取移动+桌面视口并集：桌面首屏更宽更高，漏判会让桌面用户首屏落到 rest（懒加载）字体。
         attribution = await attributeChars(page, `http://127.0.0.1:${port}${route}`);
+        await page.setViewportSize({ width: 1280, height: 900 });
+        const desktop = await attributeChars(page, `http://127.0.0.1:${port}${route}`);
+        await page.setViewportSize({ width: 390, height: 844 });
+        for (const key of ["critSerifCjk", "critSansCjk", "critSerifLatin", "critSansLatin"]) {
+          attribution[key] += desktop[key];
+        }
       } catch (error) {
         console.warn(`subset-pages: ${rel} 渲染失败，跳过（回退全站分片）: ${String(error).slice(0, 120)}`);
         continue;
       }
       const pageId = rel.replace(/\.html$/u, "").replace(/\/index$/u, "").replaceAll("/", "-") || "zh-root";
-      const blocks = [];
+      const critBlocks = [];
+      const restBlocks = [];
       const preload = [];
       let totalOut = 0;
       for (const face of faces) {
@@ -216,16 +236,19 @@ export async function subsetPages() {
           await writeFile(path.join(dir, fileName), output);
           totalOut += output.byteLength;
           if (part.critical) preload.push(`/fonts/pages/${fileName}`);
-          blocks.push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(part.chars)}}`);
+          (part.critical ? critBlocks : restBlocks).push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(part.chars)}}`);
         }
       }
-      if (!blocks.length) continue;
-      // var 覆盖：page 子集优先，全站分片兜底未覆盖字符（同一品牌字体，视觉不变）
+      if (!critBlocks.length && !restBlocks.length) continue;
+      // 单 css 声明全部 crit+rest 字体：font 文件本身是按需加载的（布局触发），
+      // 折叠下方在 content-visibility 下不布局即不下载——无需懒注入（懒注入会
+      // 触发回退链双重下载，已证伪）。var 覆盖：page 子集优先，全站分片兜底。
+      const blocks = [...critBlocks, ...restBlocks];
       blocks.push(`:root{--font-serif:"Spectral-Page","Spectral","SerSC-Page","Noto Serif SC Variable",serif;--font-sans:"PJS-Page","Plus Jakarta Sans Variable","NSSC-Page","Noto Sans SC Variable",system-ui,-apple-system,"Segoe UI",sans-serif}`);
       const cssText = `${blocks.join("\n")}\n`;
       const cssHash = createHash("sha256").update(cssText).digest("hex").slice(0, 12);
-      const cssName = `page-fonts.${pageId}.${cssHash}.css`;
-      await writeFile(path.join(fontsDir, "pages", cssName), cssText, "utf8");
+      const critCssName = `page-fonts.${pageId}.${cssHash}.css`;
+      await writeFile(path.join(fontsDir, "pages", critCssName), cssText, "utf8");
 
       // 改 HTML：在原字体 css 后插入页面 css 与关键子集 preload
       const htmlPath = path.join(distRoot, rel);
@@ -238,7 +261,7 @@ export async function subsetPages() {
         continue;
       }
       const preloadTags = preload.map((u) => `    <link rel="preload" href="${u}" as="font" type="font/woff2" crossorigin>`).join("\n");
-      const inject = `    <link rel="stylesheet" href="/fonts/pages/${cssName}">\n${preloadTags}\n  `;
+      const inject = `    <link rel="stylesheet" href="/fonts/pages/${critCssName}">\n${preloadTags}\n  `;
       await writeFile(htmlPath, html.slice(0, headEnd) + inject + html.slice(headEnd), "utf8");
       summary.push({ page: rel, files: preload.length, bytes: totalOut });
     }
