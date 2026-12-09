@@ -226,6 +226,7 @@ export async function reconcileWorkspaceIndex(
     let repaired = 0;
     const failedWorkspaces: string[] = [];
 
+    let swept = 0;
     for (const workspace of workspaces) {
       try {
         const indexResult = await client.query(
@@ -245,6 +246,8 @@ export async function reconcileWorkspaceIndex(
         const actions = classifyWorkspaceDrift(indexRows, userRows);
         drift += actions.length;
         repaired += await applyDriftActions(client, workspace, actions);
+        swept += 1;
+        if (swept % 16 === 0) Bun.gc(true); // 首轮全量 sweep 的短命对象按批释放，避免随工作区数叠峰。
       } catch (cause) {
         // 单个 workspace db 不可达不应阻塞整轮校对；记入失败清单，下次心跳重试。
         failedWorkspaces.push(workspace.dbName);

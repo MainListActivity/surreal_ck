@@ -97,6 +97,22 @@ function answerQuery(role: Role, sql: string, params?: Record<string, unknown>):
   }
   if (/SELECT version FROM platform_content_schema_version:current/i.test(q)) return [[{ version: schemaVersion }]];
   if (/FROM content_migration_state:legacy/i.test(q)) return [markerRows];
+  const count = /^SELECT VALUE count\(\) FROM ([a-z_]+) GROUP ALL;$/i.exec(q)?.[1];
+  if (count) {
+    const records = role === "_system" ? (sourceDataset[count] ?? []) : rowsFor(count);
+    return [[records.length]];
+  }
+  if (/^SELECT \* FROM \$ids;$/i.test(q)) {
+    const ids = new Set((params?.ids as unknown[] | undefined)?.map((id) => String(id)));
+    const records = [...targetRows.entries()].flatMap(([, tableRows]) => tableRows.filter((row) => ids.has(String(row.id))));
+    return [records];
+  }
+  if (/^SELECT VALUE id FROM \$ids;$/i.test(q)) {
+    const requested = params?.ids as unknown[] | undefined;
+    const ids = new Set(requested?.map((id) => String(id)));
+    const existing = new Set([...targetRows.entries()].flatMap(([, tableRows]) => tableRows.filter((row) => ids.has(String(row.id))).map((row) => String(row.id))));
+    return [(requested ?? []).filter((id) => existing.has(String(id)))];
+  }
   if (/FROM content_publication_projection/i.test(q)) return [publishedRows];
   if (/FROM content_search_facet/i.test(q)) return [[]];
   const limit = /^SELECT \* FROM \$range LIMIT ([1-9][0-9]*);$/i.exec(q)?.[1];
