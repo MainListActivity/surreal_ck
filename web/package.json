@@ -14,13 +14,13 @@
     "test:shadcn-interaction-browser": "playwright test --config e2e/shadcn-interaction.playwright.config.ts"
   },
   "dependencies": {
-    "age-encryption": "0.3.1",
     "@internationalized/date": "^3.12.2",
     "@lucide/svelte": "^1.17.0",
     "@revolist/revogrid": "4.21.4",
     "@revolist/svelte-datagrid": "^4.21.3",
     "@surreal-ck/server": "workspace:*",
     "@surreal-ck/shared": "workspace:*",
+    "age-encryption": "0.3.1",
     "bits-ui": "^2.18.1",
     "clsx": "^2.1.1",
     "hono": "^4.13.24",
@@ -36,6 +36,7 @@
     "@playwright/test": "1.65.2",
     "@sveltejs/vite-plugin-svelte": "^7.0.0",
     "@tailwindcss/vite": "^4.3.0",
+    "axe-core": "4.10.2",
     "svelte": "^5.60.2",
     "svelte-check": "^4.4.8",
     "tailwind-variants": "^3.2.2",
