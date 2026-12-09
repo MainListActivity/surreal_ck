@@ -13,13 +13,13 @@ const en = fixture("—");
 const zh = fixture("不提供").replaceAll(" / seat / year", " / 席 / 年");
 const gate = (eng: string, cn: string) => pricingParityGate(new Map([["/pricing/", eng], ["/zh/pricing/", cn]]));
 test("同一来源的金额相同即可：译文、币种单位与不提供标记可本地化", () => {
-  expect(gate(en, zh)).toEqual([]);
+  expect(gate(en.replace("</tr>", "<td>3 seats</td></tr>"), zh)).toEqual([]);
 });
 test("阻断单语言价格漂移、双语同步偏离公共数据、缺失行、错位账期和额外金额", () => {
   const altered = zh.replace(privateCloud[0]!.price.usd, "$0.01");
   for (const cn of [altered, zh.replace('data-price-row="Team"', 'data-price-row="Business"'),
     zh.replace(hosted[0]!.monthly, hosted[0]!.annual.usd), zh.replace("不提供", "¥0"), zh.replace("不提供", "0"),
-    zh.replace('class="eur"', 'class="usd"'), zh.replace("<td>", "<td>€0")]) {
+    zh.replace('class="eur"', 'class="usd"'), zh.replace("<td>", "<td>€0"), zh.replace("</tr>", "<td>€0</td></tr>")]) {
     expect(gate(en, cn).some(e => e.startsWith("/zh/pricing/"))).toBe(true);
   }
   expect(gate(en.replace(privateCloud[0]!.price.usd, "$0.01"), altered).some(e => e.startsWith("/pricing/"))).toBe(true);

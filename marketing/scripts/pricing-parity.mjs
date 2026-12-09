@@ -26,6 +26,7 @@ export function pricingParityGate(html) {
         const matches = rows.filter(r => attr(r, "data-price-row") === id);
         if (matches.length !== 1) { fail(`缺少唯一行 ${id}`); continue; }
         const cells = children(matches[0], "td");
+        if (cells.slice(cols.length).some(cell => money(text(cell)).length > 0)) fail(`${id} 的非价格列含额外金额`);
         for (const [index, currencies] of cols.entries()) {
           const cell = cells[index];
           if (!cell) { fail(`${id} 缺少价格列 ${index + 1}`); continue; }
