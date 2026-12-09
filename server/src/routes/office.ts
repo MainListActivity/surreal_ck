@@ -11,6 +11,7 @@ import type {
   OfficeRequestWakeResult,
   OfficeTaskDispatchResult,
 } from "../../ai/office/office-trigger-adapter";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 /**
  * 虚拟办公室 bootstrap endpoint（VO02）。
@@ -171,7 +172,7 @@ export function createOfficeRoutes(input: {
         ? await reconcileOfficeDdl(conn, intent, checkWritable)
         : await decideOfficeDdl(conn, intent, decision, checkWritable));
     } finally {
-      await db.close().catch(() => undefined);
+      await closeSurrealBounded(db);
     }
   });
 

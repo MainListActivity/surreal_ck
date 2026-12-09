@@ -3,6 +3,7 @@ import { getToken, isAuthenticated, parseUserFromToken } from "../auth";
 import { createSurrealClient, type SurrealConn } from "../surreal";
 import { tokenMatchesWorkspaceScope } from "../switch-workspace";
 import { MeetingRpcError } from "./rpc";
+import { closeSurrealBounded } from "../surreal-close";
 
 type QueryConn = Pick<SurrealConn, "query">;
 type MemberConn = Pick<SurrealConn, "query" | "close">;
@@ -44,7 +45,7 @@ export function createMeetingV1Connection(dbName: string, workspaceConn: QueryCo
   async function release(): Promise<void> {
     const previous = pending;
     pending = undefined;
-    if (previous) await previous.conn.then((conn) => conn.close()).catch(() => undefined);
+    if (previous) await previous.conn.then((conn) => closeSurrealBounded(conn)).catch(() => undefined);
   }
 
   function isCurrent(token: string): boolean {

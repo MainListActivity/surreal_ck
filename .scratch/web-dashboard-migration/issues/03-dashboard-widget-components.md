@@ -51,13 +51,20 @@ legacy widget 的 props 是 `{ view: DashboardViewDTO; cache?: DashboardCacheDTO
 
 ## Acceptance criteria
 
-- [ ] 6 个 widget + `DashboardWidgetFrame` + 注册表迁入 `web/src/features/dashboard/`，
+- [x] 〔W03.1〕6 个 widget + `DashboardWidgetFrame` + 注册表迁入 `web/src/features/dashboard/`，
       不再 import 任何 `web/legacy/**` 或已退役 DTO（`DashboardCacheDTO` 等）。
-- [ ] 每种 `DashboardViewType` 在注册表可查得组件；查不到时调用方可拿到 undefined。
-- [ ] widget 用 fake `DashboardNormalizedResult` 渲染正确（KPI 值 / 分类条 / 饼图占比 /
+- [x] 〔W03.2〕每种 `DashboardViewType` 在注册表可查得组件；查不到时调用方可拿到 undefined。
+- [x] 〔W03.3〕widget 用 fake `DashboardNormalizedResult` 渲染正确（KPI 值 / 分类条 / 饼图占比 /
       时间序列 / 表格行），结果缺失或形态不匹配时显示占位不抛错——纯逻辑部分有单测。
-- [ ] `pnpm --filter @surreal-ck/web test` 与 `typecheck` 通过。
+- [x] 〔W03.4〕`pnpm --filter @surreal-ck/web test` 与 `typecheck` 通过。
 
 ## Blocked by
 
 None - can start immediately（D3-01 / D3-02 已 done）。
+
+## 本次逐框复核（main 基线 #591）
+
+- **W03.1**：已验：main #591 基线（组件英文化见 #434）已含 6 个 widget、DashboardWidgetFrame 与 registries/widgets.ts；检查 dashboard 源码无 web/legacy 或 DashboardCacheDTO 引用。
+- **W03.2**：已验：在 main #591 基线，widgets.ts 对 kpi/table/bar/line/pie/area 映射真实组件，Array.find 对未知类型返回 undefined；registries/widgets.test.ts 验证定义表全集及未命中。
+- **W03.3**：已验：main #591 基线的 widgets/model.test.ts 覆盖 KPI、分类、比例、时间、表格和缺失/错形的占位，同目录六个 Svelte widget 消费对应模型。此处是纯模型回归与组件接线证据，不是生产浏览器截图。
+- **W03.4**：已验：main #591（19ab76af）在独立 worktree 运行两条原命令：web test 1306 通过、53 跳过、0 失败；web typecheck 0 错误、5 警告。

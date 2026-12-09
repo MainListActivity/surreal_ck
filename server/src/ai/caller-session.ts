@@ -1,4 +1,5 @@
 import { Surreal } from "surrealdb";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 import { instrumentSurrealQuery } from "../db/query-logging";
 import {
   AiCallerQueryTimeoutError,
@@ -187,7 +188,7 @@ function instrumentSessionDiagnostics(db: Surreal, diag: RunDiagnostics): void {
 /** 超时后尽力关连接：桩会话可能没有 close，原错误仍由超时抛出。 */
 function closeQuietly(db: Surreal): Promise<unknown> | undefined {
   const close = (db as { close?: () => Promise<unknown> }).close;
-  return typeof close === "function" ? close.call(db).catch(() => undefined) : undefined;
+  return typeof close === "function" ? closeSurrealBounded(db) : undefined;
 }
 
 export async function createCallerSession(
@@ -195,7 +196,7 @@ export async function createCallerSession(
   options: CreateCallerSessionOptions = {},
 ): Promise<Surreal> {
   const url = options.surrealUrl ?? (await import("../env")).env.SURREAL_URL;
-  const db = options.newSurreal ? options.newSurreal() : new Surreal();
+  const db = options.newSurreal ? options.newSurreal() : createServerSurreal();
   const diag = options.diagnostics ?? createRunDiagnostics(options.timeouts);
   const connectBound = () => ({
     timeoutMs: diag.effectiveMs(diag.config.connectTimeoutMs),

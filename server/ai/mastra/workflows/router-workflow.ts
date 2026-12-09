@@ -1,3 +1,4 @@
+import { isSurrealPermissionDenied } from "./surreal-permission-denial";
 import { AiReplyPartSchema, type AiReplyPart } from "@surreal-ck/shared/ai-reply";
 import { createStep, createWorkflow } from "@mastra/core/workflows";
 import { summarizeToolCallForAudit } from "./agent-executor";
@@ -760,7 +761,19 @@ export function createRouterWorkflow() {
             stepCalls.push(call);
             (runtime.toolCalls ??= []).push(call);
           },
-        }));
+        })).catch(async (error: unknown): Promise<SubAgentOutput> => {
+          guardAbort();
+          if (!isSurrealPermissionDenied(error) || planItem.category === "chitchat") throw error;
+          // 原 executor 的拒绝已由 trackStepOp 留痕。兜底只解释，不转发原任务、原错误、
+          // 读写连接或已确认业务数据；不重试被拒工具，也不产生 proposal / suspend。
+          const fallback = await trackStepOp(runtime.surrealSession, CATEGORY_TO_AGENT_NAME.chitchat, () =>
+            runtime.executors.chitchat({
+              taskText: "请用对方的语言简短说明：当前账号没有权限完成此操作。不要尝试执行或建议重试。",
+              shared: { userContext: { uiLocale: userContext.uiLocale, route: { screen: "home" }, workbook: null, sheet: null, selectedRow: null, contextHint: "" }, confirmed: {} },
+              signal: ctx.abortSignal,
+            }));
+          return { text: fallback.text, replyParts: [{ code: "answerUnavailable" }], confirmed: {} };
+        });
       // 迟到结果防护：run 已取消时不得再推进 state / suspend / 事件。
       guardAbort();
       const noMatch = emptyCandidateReply(result.suspend);

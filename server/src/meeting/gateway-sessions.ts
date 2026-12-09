@@ -1,4 +1,5 @@
-import { RecordId, Surreal, type AccessRecordAuth } from "surrealdb";
+import { RecordId, type AccessRecordAuth, type Surreal } from "surrealdb";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 
 const maxAge = 7 * 60_000;
 const tokenMargin = 120_000;
@@ -52,7 +53,7 @@ export class MeetingGatewaySessions {
       if (idle) this.retire(...idle);
     }
 
-    const db = new Surreal();
+    const db = createServerSurreal();
     const entry: Connection = {
       db, expires: Infinity, inUse: 0, provision,
       ready: this.connect(db, database, provision).then((expires) => { entry.expires = expires; }),
@@ -64,7 +65,7 @@ export class MeetingGatewaySessions {
   private retire(database: string, entry: Connection) {
     if (this.connections.get(database) !== entry) return;
     this.connections.delete(database);
-    if (!entry.inUse) void entry.db.close().catch(() => undefined);
+    if (!entry.inUse) void closeSurrealBounded(entry.db);
   }
 
   async use<T>(database: string, run: (db: Surreal) => Promise<T>, provision = false): Promise<T> {
@@ -83,7 +84,7 @@ export class MeetingGatewaySessions {
     } finally {
       entry.inUse--;
       if (!entry.inUse) {
-        if (this.connections.get(database) !== entry) void entry.db.close().catch(() => undefined);
+        if (this.connections.get(database) !== entry) void closeSurrealBounded(entry.db);
         else if (!entry.db.isConnected || entry.expires <= Date.now()) this.retire(database, entry);
       }
     }

@@ -463,8 +463,10 @@ function makeMutantFixture(): { dir: string; cli: (mutate: boolean) => string; m
   const dir = mkdtempSync(join(import.meta.dir, ".boundary-mutant-"));
   tempDirs.push(dir);
   mkdirSync(join(dir, "content"), { recursive: true });
+  mkdirSync(join(dir, "db"), { recursive: true });
   writeFileSync(join(dir, "env.ts"), 'export { env } from "../../env";\n');
   writeFileSync(join(dir, "content", "schema.ts"), 'export * from "../../schema";\n');
+  writeFileSync(join(dir, "db", "surreal-close.ts"), 'export * from "../../../db/surreal-close";\n');
   const replace = (source: string, text: string, pairs: Array<[string, string]>) => {
     let out = text;
     for (const [from, to] of pairs) {

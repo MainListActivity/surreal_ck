@@ -1,4 +1,3 @@
-import { Surreal } from "surrealdb";
 import { env } from "../env";
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
@@ -10,6 +9,7 @@ import {
   scanDatabase,
   type DriftScanResult,
 } from "./schema-drift";
+import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
  * 发布前 schema 漂移预检（只读扫描 + 可选安全类幂等修复）。
@@ -34,7 +34,7 @@ function fail(message: string): never {
 const repairSafe = process.argv.includes("--repair-safe");
 const timeout = setTimeout(() => fail("timed out after 25 minutes"), 25 * 60 * 1000);
 
-const db = new Surreal();
+const db = createServerSurreal();
 try {
   await db.connect(env.SURREAL_URL, {
     namespace: env.SURREAL_NS,
@@ -69,7 +69,7 @@ try {
   const concurrency = 4;
   const queue = [...databases];
   async function worker() {
-    const scoped = new Surreal();
+    const scoped = createServerSurreal();
     try {
       await scoped.connect(env.SURREAL_URL, {
         namespace: env.SURREAL_NS,
@@ -96,7 +96,7 @@ try {
         }
       }
     } finally {
-      await scoped.close().catch(() => undefined);
+      await closeSurrealBounded(scoped);
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, databases.length) }, () => worker()));
@@ -207,5 +207,5 @@ try {
   fail(error instanceof Error ? error.message : String(error));
 } finally {
   clearTimeout(timeout);
-  await db.close().catch(() => undefined);
+  await closeSurrealBounded(db);
 }

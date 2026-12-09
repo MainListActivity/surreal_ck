@@ -2,12 +2,12 @@ import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { UPGRADE_PROBE_DIRECTORY, upgradeId, upgradeProbe } from "@surreal-ck/shared/delivery-upgrade";
 import { Hono } from "hono";
-import { Surreal } from "surrealdb";
 import { createCallerSession } from "../ai/caller-session";
 import { env } from "../env";
 import type { AppBindings } from "../hono-types";
 import { requireOidc } from "../middleware/oidc";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 
 export function createUpgradeProbeRoutes(scope: WorkspaceScopeModule) {
   const routes = new Hono<AppBindings>();
@@ -26,13 +26,13 @@ export function createUpgradeProbeRoutes(scope: WorkspaceScopeModule) {
     const current = await scope.getDefaultScope({ subject, email });
     if (current.kind !== "scope" || current.scope.db !== raw.db || current.scope.ac !== "admin") return c.body(null, 403);
     // 用本次 IdP 签发的真人 JWT 建立数据库 admin 会话。只写本地回执。
-    const db = new Surreal();
+    const db = createServerSurreal();
     try {
       await createCallerSession(rawToken, { newSurreal: () => db, logQueries: false });
     } catch {
       return c.body(null, 503);
     } finally {
-      await db.close().catch(() => undefined);
+      await closeSurrealBounded(db);
     }
     const latest = await read();
     if (latest?.id !== id || latest.started !== proof.started || now() >= proof.expires) return c.notFound();

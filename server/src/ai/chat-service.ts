@@ -26,6 +26,7 @@ import type { AiChatService, RunTerminalOutcome } from "../routes/ai-chat";
 import type { RouterPlan } from "../../ai/mastra/workflows/router-classifier";
 import type { OpenContentResearchSession } from "../../ai/mastra/workflows/router-workflow";
 import type { RunBus } from "./run-bus";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 /**
  * 对 `runRouterChat` / Mastra resume 的最小抽象，便于单测打桩：
@@ -158,7 +159,7 @@ function bridgeToBus(bus: RunBus, runId: string) {
 async function closeCallerSession(session: Surreal): Promise<void> {
   const close = (session as unknown as { close?: () => Promise<unknown> | unknown }).close;
   if (typeof close === "function") {
-    await close.call(session);
+    await closeSurrealBounded({ close: async () => { await close.call(session); } });
   }
 }
 

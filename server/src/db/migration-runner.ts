@@ -13,6 +13,7 @@ import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { dateTimeTimestamp } from "./surreal-values";
 import { createRootSessionSource } from "./root-connection";
+import { closeRootSessionBounded } from "./root-session-pool";
 import { materializeWorkspaceMigrationSql, WORKSPACE_WRITE_STATE_MIGRATION_VERSION } from "./workspace-migration-execution";
 import { workspaceWriteStateProjectionSql } from "../workspaces/workspace-write-access";
 
@@ -192,7 +193,7 @@ export async function migrateAllWorkspaces(
     try {
       return await migrateAllWorkspaces(session, options);
     } finally {
-      await session.closeSession().catch(() => undefined);
+      await closeRootSessionBounded(session);
     }
   }
 

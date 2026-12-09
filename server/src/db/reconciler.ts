@@ -1,6 +1,7 @@
 import type { StringRecordId } from "surrealdb";
 import { env } from "../env";
 import { createRootSessionSource } from "./root-connection";
+import { closeRootSessionBounded } from "./root-session-pool";
 import { toStringRecordId } from "./surreal-values";
 
 export type ReconcileClient = {
@@ -276,7 +277,7 @@ export async function reconcileWorkspaceIndex(
       failedWorkspaces,
     };
   } finally {
-    await owned?.closeSession();
+    if (owned) await closeRootSessionBounded(owned);
   }
 }
 

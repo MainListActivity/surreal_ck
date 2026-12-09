@@ -40,6 +40,7 @@ import {
 import type { AiDeliveryProof, ChatStreamEvent, SessionUser, WorkflowSuspendedEvent } from "@surreal-ck/shared";
 import type { RunRecord, RunRegistry } from "../ai/run-registry";
 import { createRolloutGateChecker, type RolloutGateChecker } from "../rollout/gate-check";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 /** 用调用者 OIDC token 在 SurrealDB 上 authenticate 出一条会话（admin / participant access）。失败即抛。 */
 export type CallerSessionFactory = (rawToken: string) => Promise<Surreal>;
@@ -118,13 +119,17 @@ export type AiChatRoutesDeps = {
 async function closeCallerSessionQuietly(session: Surreal): Promise<void> {
   const close = (session as unknown as { close?: () => Promise<unknown> | unknown }).close;
   if (typeof close !== "function") return;
-  try {
-    await close.call(session);
-  } catch (error) {
-    console.warn("[ai-chat] failed to close caller session after startup failure", {
-      message: error instanceof Error ? error.message : String(error),
-    });
-  }
+  await closeSurrealBounded({
+    close: async () => {
+      try {
+        await close.call(session);
+      } catch (error) {
+        console.warn("[ai-chat] failed to close caller session after startup failure", {
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    },
+  });
 }
 
 const resumeDecisionJson = validator("json", (value: { decision?: unknown; suspendKey?: unknown }, c) => {
