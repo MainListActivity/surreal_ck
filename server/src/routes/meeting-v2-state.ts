@@ -1,4 +1,5 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import type { PrivateMeetingSfu, SfuActor } from "../meeting/sfu";
 import { HttpError } from "../http-error";
 
 const hour = 60 * 60_000;
@@ -20,7 +21,12 @@ type Signal = {
   attempt: number; nonce: string; route: "direct" | "relay"; offer: string; offer_hash: string;
   answer: string | null; answer_hash: string | null; expires: number;
 };
+type MediaState = { generation: number; topology: "mesh" | "switching" | "sfu"; room?: string; initiator?: string;
+  pending?: string[]; recording?: boolean; interrupted?: boolean; stopped?: boolean };
 export type MeetingRoomState = {
+  media?: MediaState;
+  meshHistoryTracked?: boolean;
+  meshUnconfirmedExit?: boolean;
   host: string; expires: number; ended: boolean; version: number; locked: boolean;
   invite: { digest: string; code: string | null; expires: number } | null;
   members: Participant[]; invitees: string[]; guests: Record<string, Guest>; signals: Record<string, Signal>;
@@ -53,15 +59,28 @@ function equal(left: string, right: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+function publicMedia(media?: MediaState) {
+  return { topology: media?.topology ?? "mesh", generation: media?.generation ?? 0, recording: !!media?.recording,
+    interrupted: !!media?.interrupted, stopped: !!media?.stopped };
+}
+function requireMesh(state: MeetingRoomState, command: Command) {
+  if (state.media && (state.media.topology !== "mesh" || state.media.generation !== command.generation)) throw conflict();
+}
+const mediaOps = new Set(["media_topology", "media_ack", "media_credentials", "promote_recording", "cancel_promotion", "stop_recording"]);
+const noMedia = () => new HttpError(503, "meeting-sfu-unavailable", "私有会议录制暂不可用");
+type Identity = { subject: string; name: string; expiresAt: number };
 function meshLease(state: MeetingRoomState, now: number, guest?: Guest): number {
-  return Math.min(state.expires, now + (guest ? guestLease : memberLease), guest?.expires ?? state.expires);
+  return Math.min(state.expires, now + (state.media && state.media.topology !== "mesh" ? 45_000 : guest ? guestLease : memberLease), guest?.expires ?? state.expires);
 }
 
 function prune(state: MeetingRoomState, now: number): boolean {
   const previous = state.members.length;
   state.members = state.members.filter((entry) => entry.lease > now);
   const changed = previous !== state.members.length;
-  if (changed) state.version++;
+  if (changed) {
+    if (!state.media || state.media.topology === "mesh") state.meshUnconfirmedExit = true;
+    state.version++;
+  }
   for (const [id, edge] of Object.entries(state.signals)) {
     if (edge.expires <= now || !state.members.some((p) => p.join_id === edge.sender_join)
       || !state.members.some((p) => p.join_id === edge.recipient_join)) delete state.signals[id];
@@ -72,6 +91,7 @@ function prune(state: MeetingRoomState, now: number): boolean {
 function snapshot(scope: Scope, state: MeetingRoomState, local: Participant, now: number, guest: boolean) {
   return {
     workspace: guest ? "meeting" : scope.database,
+    media: publicMedia(state.media),
     room: {
       id: scope.room,
       code: guest ? "GUEST000" : `V2${scope.room.toUpperCase()}`,
@@ -113,6 +133,7 @@ function sdp(command: Command, kind: "offer" | "answer"): { body: string; hash: 
 }
 
 function signal(scope: Scope, state: MeetingRoomState, local: Participant, command: Command, now: number, guest: boolean) {
+  requireMesh(state, command);
   const op = command.op;
   const join = local.join_id;
   if (op === "poll_offers" || op === "poll_answers") {
@@ -151,7 +172,123 @@ function signal(scope: Scope, state: MeetingRoomState, local: Participant, comma
 }
 
 export class MeetingV2 {
-  constructor(private readonly store: MeetingStore, private readonly key: string, private readonly clock = Date.now) {}
+  readonly #queues = new Map<string, Promise<void>>();
+  constructor(private readonly store: MeetingStore, private readonly key: string, private readonly clock = Date.now,
+    private readonly sfu?: PrivateMeetingSfu) {}
+
+  async #serial<T>(scope: Scope, run: () => Promise<T>): Promise<T> {
+    const key = scope.database + "." + scope.room;
+    const pending = (this.#queues.get(key) ?? Promise.resolve()).then(run);
+    const done = pending.then(() => {}, () => {});
+    this.#queues.set(key, done);
+    try { return await pending; } finally { if (this.#queues.get(key) === done) this.#queues.delete(key); }
+  }
+
+  #controller(scope: Scope, state: MeetingRoomState): SfuActor {
+    // 只用于 origin 内部操作私有房；不给任何客户端签发该控制身份的凭证。
+    return { workspace: scope.database, subject: "v2-controller:" + this.digest(scope.database, scope.room),
+      name: "会议控制面", expiresAt: state.expires };
+  }
+
+  #mediaSubject(scope: Scope, member: string, join: string): string {
+    return "v2-peer:" + this.digest(scope.room, member + "/" + join);
+  }
+
+  async #syncMedia(scope: Scope) {
+    const saved = await this.store.read(scope.database, scope.room);
+    if (!saved?.state.media?.room || !this.sfu) return;
+    const state = saved.state, id = state.media!.room!, actor = this.#controller(scope, state);
+    if (state.ended) { await this.sfu.end(actor, id); return; }
+    const current = new Set(state.members.filter((m) => m.lease > this.clock())
+      .map((m) => this.#mediaSubject(scope, m.member, m.join_id)));
+    for (const participant of this.sfu.participants(actor, id)) {
+      if (participant.role !== "host" && !current.has(participant.memberSubject)) {
+        await this.sfu.releasePromoted(actor, id, participant.id);
+      }
+    }
+  }
+
+  async #mediaCommand(scope: Scope, member: string, command: Command, identity?: Identity, guestConnection?: string) {
+    const row = await this.store.read(scope.database, scope.room);
+    if (!row || row.state.ended || row.state.expires <= this.clock()) throw expired();
+    const state = row.state, now = this.clock(), op = command.op;
+    const person = state.members.find((m) => m.member === member && m.lease > now);
+    const guest = member.startsWith("guest:") ? state.guests[member.slice(6)] : undefined;
+    if (!person) throw denied();
+    if (!identity && (!guest || guest.status !== "admitted" || !guest.connection || guest.expires <= now ||
+      !state.invite || state.invite.expires <= now || !equal(guest.connection, this.digest("connection", guestConnection ?? "")))) throw revoked();
+    if (identity && (person.join_id !== command.join_id || identity.expiresAt <= now)) throw denied();
+    const host = !!identity && state.host === member, prior = state.media;
+    const control = this.#controller(scope, state);
+    const persist = async () => {
+      if (!await this.store.write(scope.database, scope.room, row.revision, state)) throw conflict();
+    };
+    person.lease = meshLease(state, now, guest);
+    if (op === "media_topology") {
+      if (prior?.room && prior.topology === "sfu") {
+        if (!this.sfu) throw noMedia();
+        const status = this.sfu.recordingState(control, prior.room);
+        prior.recording = status.recording; prior.interrupted = !!status.interrupted; prior.stopped = !!status.stopped;
+      }
+      await persist(); return publicMedia(prior);
+    }
+    if (!this.sfu) throw noMedia();
+    if (op === "promote_recording") {
+      if (!host) throw denied();
+      if (prior && prior.topology !== "mesh") return publicMedia(prior);
+      // P2P 的已建立连接不能从服务端强制断开。老房没有完备离场历史，超时也不能充当关轨确认。
+      if (!state.meshHistoryTracked || state.meshUnconfirmedExit || state.members.some((m) => m.lease <= now)) {
+        throw new HttpError(409, "meeting-mesh-release-unconfirmed", "有旧客户端或未确认离场的连接；请在新会议中录制");
+      }
+      // 先预留且不签任何媒体票。容量预检失败保持原 Mesh；控制身份独立于实际参会者，不占媒体席。
+      const privateRoom = await this.sfu.createPromoted(control, maxMesh);
+      state.media = { topology: "switching", generation: (prior?.generation ?? 0) + 1, room: privateRoom.id,
+        initiator: identity!.subject, pending: state.members.filter((m) => m.lease > now).map((m) => m.join_id) };
+      state.signals = {}; state.version++;
+      for (const m of state.members) if (m.lease > now) m.lease = meshLease(state, now, m.member.startsWith("guest:") ? state.guests[m.member.slice(6)] : undefined);
+      try { await persist(); } catch (error) { await this.sfu.end(control, privateRoom.id); throw error; }
+      return publicMedia(state.media);
+    }
+    if (!prior?.room || prior.topology === "mesh" || command.generation !== prior.generation) throw conflict();
+    if (op === "cancel_promotion") {
+      if (!host) throw denied();
+      if (prior.topology !== "switching" || this.sfu.recording(control, prior.room)) throw conflict();
+      state.media = { generation: prior.generation + 1, topology: "mesh" }; state.signals = {}; state.version++;
+      // 先 CAS 提交安全回退；若事务冲突，旧的未录制私有房仍在，可以重试。此前从未向切换中房签媒体票。
+      await persist();
+      // end 先标 closing，若上游删除失败，SFU 自带 sweep 重试。已持久化的 Mesh 不依赖清理成功。
+      await this.sfu.end(control, prior.room).catch(() => undefined);
+      return publicMedia(state.media);
+    }
+    if (op === "media_ack") {
+      if (prior.topology === "switching") {
+        prior.pending = (prior.pending ?? []).filter((join) => join !== person.join_id);
+        if (!prior.pending.length && host) {
+          const status = await this.sfu.startDailyRecording(control, prior.room, prior.initiator);
+          prior.topology = "sfu"; prior.recording = status.recording; prior.interrupted = !!status.interrupted;
+          state.version++;
+        }
+      }
+      await persist(); return publicMedia(prior);
+    }
+    if (prior.topology !== "sfu") throw conflict();
+    if (op === "stop_recording") {
+      if (!host) throw denied();
+      const status = await this.sfu.stopDailyRecording(control, prior.room);
+      prior.recording = status.recording; prior.interrupted = !!status.interrupted; prior.stopped = !!status.stopped;
+      await persist(); return publicMedia(prior);
+    }
+    if (op !== "media_credentials") throw denied();
+    const status = this.sfu.recordingState(control, prior.room);
+    if (status.recording && command.consent !== true) throw new HttpError(403, "meeting-recording-consent-required", "请先确认本场正在录制");
+    const subject = this.#mediaSubject(scope, member, person.join_id);
+    const actor = { workspace: scope.database, subject, name: guest?.name ?? identity!.name,
+      expiresAt: Math.min(state.expires, person.lease, guest?.expires ?? identity!.expiresAt) };
+    await persist();
+    await this.sfu.invite(control, prior.room, subject, "speaker");
+    return this.sfu.credentials(actor, prior.room, command.consent === true);
+  }
+
 
   digest(domain: string, value: string): string {
     return createHmac("sha256", this.key).update(JSON.stringify(["meeting-v2", domain, value])).digest("hex");
@@ -185,7 +322,24 @@ export class MeetingV2 {
     throw conflict();
   }
 
-  async memberCommand(database: string, member: string, command: Command): Promise<unknown> {
+  async memberCommand(database: string, member: string, command: Command, identity?: Identity): Promise<unknown> {
+    if (command.op === "capability") return this.#memberCommand(database, member, command);
+    const room = command.op === "create" ? text(command.nonce) : command.op === "join"
+      ? text(command.code).match(/^V2([0-9A-F]{64})$/u)?.[1]?.toLowerCase() ?? "" : text(command.room);
+    if (!hex.test(room)) throw denied();
+    const scope = { database, room };
+    return this.#serial(scope, async () => {
+      if (mediaOps.has(String(command.op))) {
+        if (!identity || this.member(database, identity.subject) !== member) throw denied();
+        return this.#mediaCommand(scope, member, command, identity);
+      }
+      const value = await this.#memberCommand(database, member, command);
+      if (["join", "guest_host", "leave", "end"].includes(String(command.op)) && command.action !== "status") await this.#syncMedia(scope);
+      return value;
+    });
+  }
+
+  async #memberCommand(database: string, member: string, command: Command): Promise<unknown> {
     const op = command.op;
     const room = op === "create" ? text(command.nonce)
       : op === "join" ? text(command.code).match(/^V2([0-9A-F]{64})$/u)?.[1]?.toLowerCase() ?? ""
@@ -197,7 +351,7 @@ export class MeetingV2 {
     if (op === "create") {
       const now = this.clock();
       const local = { member, join_id: join, lease: now + memberLease };
-      const state: MeetingRoomState = { host: member, expires: now + 2 * hour, ended: false, version: 1, locked: false,
+      const state: MeetingRoomState = { host: member, expires: now + 2 * hour, ended: false, version: 1, locked: false, meshHistoryTracked: true,
         invite: null, members: [local], invitees: [], guests: {}, signals: {} };
       if (await this.store.write(database, room, null, state)) return snapshot(scope, state, local, now, false);
       throw conflict();
@@ -211,6 +365,7 @@ export class MeetingV2 {
         if (!host && !state.invitees.includes(member)) throw denied();
         if (state.members.some((p) => p.member !== member && p.join_id === join)) throw conflict();
         if (!current && state.members.length >= maxMesh) throw full();
+        if (current && current.join_id !== join && (!state.media || state.media.topology === "mesh")) state.meshUnconfirmedExit = true;
         const local = { member, join_id: join, lease: meshLease(state, now) };
         state.members = [...state.members.filter((p) => p.member !== member), local];
         state.version++;
@@ -264,6 +419,7 @@ export class MeetingV2 {
       return { value: null, write: true };
     }
     if (action === "rotate" || action === "close") {
+      if ((!state.media || state.media.topology === "mesh") && state.members.some((p) => p.member.startsWith("guest:"))) state.meshUnconfirmedExit = true;
       state.members = state.members.filter((p) => !p.member.startsWith("guest:"));
       state.guests = {};
       prune(state, now);
@@ -289,6 +445,7 @@ export class MeetingV2 {
       guest.status = "admitted";
       guest.expires = state.invite.expires;
     } else if (action === "reject" || action === "remove") {
+      if ((!state.media || state.media.topology === "mesh") && state.members.some((p) => p.member === "guest:" + id)) state.meshUnconfirmedExit = true;
       guest.status = "revoked";
       delete guest.connection;
       state.members = state.members.filter((p) => p.member !== `guest:${id}`);
@@ -327,6 +484,15 @@ export class MeetingV2 {
   async guestCommand(cookie: string, command: Command): Promise<unknown> {
     const session = this.session(cookie);
     if (!session) throw revoked();
+    return this.#serial(session, async () => {
+      if (mediaOps.has(String(command.op))) return this.#mediaCommand(session, "guest:" + session.digest, command, undefined, text(command.connection));
+      const value = await this.#guestCommand(session, command);
+      if (command.op === "connect" || command.op === "leave") await this.#syncMedia(session);
+      return value;
+    });
+  }
+
+  async #guestCommand(session: GuestSession, command: Command): Promise<unknown> {
     const { op } = command;
     return this.#change<unknown>(session, (state, now) => {
       const guest = state.guests[session.digest];
@@ -337,6 +503,7 @@ export class MeetingV2 {
       const member = `guest:${session.digest}`;
       const current = state.members.find((p) => p.member === member);
       if (op === "connect") {
+        if (current && (!state.media || state.media.topology === "mesh")) state.meshUnconfirmedExit = true;
         if (!current && state.members.length >= maxMesh) throw full();
         const connection = opaque();
         guest.connection = this.digest("connection", connection);
@@ -357,6 +524,7 @@ export class MeetingV2 {
         return { value: null, write: true };
       }
       if (op === "ice") {
+        requireMesh(state, command);
         return { value: { opaque: session.digest, expires: guest.expires } };
       }
       return { value: signal(session, state, current, command, now, true), write: pruned || op === "post_offer" || op === "post_answer" };

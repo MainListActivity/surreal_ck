@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
+import { ParticipantInfo, Room } from "@livekit/protocol";
+import { PrivateMeetingSfu } from "../meeting/sfu";
 import { Hono } from "hono";
 import { Surreal } from "surrealdb";
 import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
@@ -28,15 +30,15 @@ class MemoryMeetingStore implements MeetingStore {
   }
 }
 
-function fixture(store: MeetingStore, clock = Date.now) {
-  const service = new MeetingV2(store, key, clock);
+function fixture(store: MeetingStore, clock = Date.now, media?: PrivateMeetingSfu) {
+  const service = new MeetingV2(store, key, clock, media);
   const app = new Hono<AppBindings>().route("/", createMeetingV2Routes({
     service, origin, sourceIp: () => "192.0.2.1", checkActivity: async () => true,
     workspaceScope: { resolveCollaborationScope: async () => ({ kind: "participant", scope: { db: database, ac: "participant" } }) },
     requireUser: () => async (c, next) => {
       const subject = c.req.header("authorization");
       if (!subject) return requireOidc()(c, next);
-      c.set("user", { subject, rawToken: subject, email: "fixture@example.test", raw: { db: database, ac: "participant" } });
+      c.set("user", { subject, rawToken: subject, email: "fixture@example.test", raw: { db: database, ac: "participant", exp: Math.floor(clock() / 1000) + 3600 } });
       await next();
     },
     inviteSubjects: async (_db, recipients) => recipients,
@@ -93,6 +95,90 @@ async function admitted(f: Fixture) {
   expect(connected.snapshot.members.some((member) => member.member.startsWith("guest:"))).toBe(true);
   return { ...connected, id, cookie, token };
 }
+
+function mediaFixture(store = new MemoryMeetingStore()) {
+  let now = Date.now();
+  const capturedBy: string[] = [];
+  const service = new PrivateMeetingSfu({ privateUrl: "http://127.0.0.1:1", signalUrl: "https://media.test", key, secret: key, maxSeats: 4 }, {
+    createRoom: async ({ name }) => new Room({ name }), listRooms: async () => [], deleteRoom: async () => {},
+    listParticipants: async () => [], removeParticipant: async () => {}, updateParticipant: async () => new ParticipantInfo(),
+    updateRoomMetadata: async (name, metadata) => new Room({ name, metadata }),
+  }, () => now, async () => {}, async (_db, _id, actor) => {
+    capturedBy.push(actor);
+    return { ready: async () => {}, append: async () => {}, close: async () => {}, stop: async () => {}, canStop: async () => true, resume() {} };
+  });
+  return { ...fixture(store, () => now, service), sfu: service, store, capturedBy, advance: (ms: number) => { now += ms; } };
+}
+test("Mesh 旧端逐一关轨；仅主持人启动，迟到访客确认后取得限房 SFU 媒体并可立即撤销", async () => {
+  const f = mediaFixture();
+  try {
+    const { connection, cookie, token } = await admitted(f);
+    const g = (op: string, fields: Record<string, unknown> = {}) => f.guest(op, { connection, ...fields }, cookie);
+    expect((await g("promote_recording")).status).toBe(403);
+    const p = await f.member("promote_recording");
+    expect(p.status).toBe(200);
+    const { generation } = await p.json() as { generation: number };
+    expect((await f.member("media_ack", { generation })).status).toBe(200);
+    expect(f.capturedBy).toEqual([]);
+    for (const op of ["ice", "poll_offers", "post_offer"]) expect((await g(op)).status).toBe(409);
+    expect((await g("media_credentials", { generation, consent: true })).status).toBe(409);
+    expect((await g("media_ack", { generation })).status).toBe(200);
+    expect(f.capturedBy).toEqual([]);
+    expect(await (await f.member("media_ack", { generation })).json()).toMatchObject({ topology: "sfu", recording: true });
+    expect(f.capturedBy).toEqual(["host"]);
+    const lateCookie = await open(f, token);
+    expect((await f.guest("media_credentials", { generation, consent: true }, lateCookie)).status).not.toBe(200);
+    const { guests } = await (await f.host("status")).json() as { guests: { id: string; status: string }[] };
+    const lateId = guests.find(({ status }) => status === "waiting")!.id;
+    await f.host("admit", { id: lateId });
+    const joined = await (await f.guest("connect", {}, lateCookie)).json() as { connection: string; snapshot: { media: { recording: boolean } } };
+    expect(joined.snapshot.media.recording).toBe(true);
+    const late = (op: string, consent = false) => f.guest(op, { connection: joined.connection, generation, consent }, lateCookie);
+    expect((await late("media_credentials")).status).toBe(403);
+    const grant = await (await late("media_credentials", true)).json() as { token: string; role: string };
+    expect(grant.role).toBe("speaker");
+    expect(await f.sfu.authorizeSignal(grant.token)).toBeDefined();
+    expect((await late("stop_recording")).status).toBe(403);
+    expect((await f.host("remove", { id: lateId })).status).toBe(200);
+    expect(await f.sfu.authorizeSignal(grant.token)).toBeUndefined();
+    expect((await late("media_credentials", true)).status).not.toBe(200);
+    expect(await (await f.member("stop_recording", { generation })).json()).toMatchObject({ topology: "sfu", stopped: true, recording: false });
+  } finally { f.sfu.close(); }
+});
+test("取消切换 CAS 冲突时不销毁原私有房；可重试取消而不落盘", async () => {
+  class Store extends MemoryMeetingStore {
+    conflict = false;
+    override async write(db: string, id: string, rev: number | null, state: MeetingRoomState) {
+      if (this.conflict) { this.conflict = false; return false; }
+      return super.write(db, id, rev, state);
+    }
+  }
+  const store = new Store(), f = mediaFixture(store);
+  try {
+    await admitted(f);
+    const { generation } = await (await f.member("promote_recording")).json() as { generation: number };
+    store.conflict = true;
+    expect((await f.member("cancel_promotion", { generation })).status).toBe(409);
+    expect(await (await f.member("media_topology")).json()).toMatchObject({ topology: "switching", generation });
+    expect(await (await f.member("cancel_promotion", { generation })).json()).toMatchObject({ topology: "mesh" });
+    expect(f.capturedBy).toEqual([]);
+  } finally { f.sfu.close(); }
+});
+test("不把过期 Mesh 租约当作已断流；取消未启录切换后禁止重用旧代信令", async () => {
+  const f = mediaFixture();
+  try {
+    const { cookie, connection } = await admitted(f);
+    const { generation } = await (await f.member("promote_recording")).json() as { generation: number };
+    const fresh = await (await f.member("cancel_promotion", { generation })).json() as { generation: number; topology: string };
+    expect(fresh.topology).toBe("mesh");
+    expect(fresh.generation).toBeGreaterThan(generation);
+    expect((await f.guest("poll_offers", { connection, generation }, cookie)).status).toBe(409);
+    expect((await f.guest("poll_offers", { connection, generation: fresh.generation }, cookie)).status).toBe(200);
+    f.advance(46000);
+    expect((await f.member("join", { code: "V2" + room.toUpperCase() })).status).toBe(200);
+    expect((await f.member("promote_recording")).status).toBe(409);
+  } finally { f.sfu.close(); }
+});
 
 test("真实 fork：V2 持久化、仅获准信令、代际替换、移出及关闭后的重放", async () => {
   const port = 26_000 + Math.floor(Math.random() * 15_000);
