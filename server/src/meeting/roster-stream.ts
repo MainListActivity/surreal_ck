@@ -7,6 +7,7 @@ import {
 import { z } from "zod";
 import { HttpError } from "../http-error";
 import { generateToken } from "../secure-token";
+import { registerStreamClose } from "../stream-restart";
 
 type Scope = { database: string; meetingId: string };
 type Subscriber = Scope & ({ role: "admin" } | { role: "creditor"; passId: string });
@@ -110,9 +111,13 @@ export function rosterStream({ events, subscriber, authorize, authExpiresAt, sna
   let lastRenewal = -Infinity;
   let renewing = false;
 
+  let unregisterRestart: (() => void) | undefined;
+
   function cleanup() {
     closed = true;
     unsubscribe?.();
+    unregisterRestart?.();
+    unregisterRestart = undefined;
     clearTimeout(refreshTimer);
     clearTimeout(deadlineTimer);
     clearTimeout(authTimer);
@@ -197,6 +202,9 @@ export function rosterStream({ events, subscriber, authorize, authExpiresAt, sna
   return {
     onOpen(_event, ws) {
       socket = ws;
+      unregisterRestart = registerStreamClose((code) => {
+        try { close(code); } catch { /* 已关闭 */ }
+      });
       unsubscribe = events.subscribe(subscriber, schedule);
       if (authExpiresAt !== undefined) {
         // OIDC 自然到期后，客户端通过 HTTPS 用刷新后的授权重新领取流票据。

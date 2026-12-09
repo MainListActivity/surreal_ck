@@ -25,7 +25,8 @@ export type WsTimers = {
 
 export type ConnectWsInput = {
   url: string;
-  params?: Record<string, string>;
+  /** 静态参数，或每次（重）连时求值的动态参数——动态形式让重连带上最新续传游标。 */
+  params?: Record<string, string> | (() => Record<string, string>);
   onMessage: (message: unknown) => void;
   /** 重连次数耗尽后回调，附带最后一次的 close code，让上层决定是否重登 / 提示。 */
   onClose?: (code: number) => void;
@@ -37,6 +38,8 @@ export type ConnectWsInput = {
   maxReconnects?: number;
   socketFactory?: WsSocketFactory;
   timers?: WsTimers;
+  /** 抖动随机源（测试注入固定值复现确定退避）。 */
+  random?: () => number;
 };
 
 export type WsHandle = {
@@ -83,7 +86,9 @@ const browserTimers: WsTimers = {
 export function connectWs(input: ConnectWsInput): WsHandle {
   const factory = input.socketFactory ?? browserSocketFactory;
   const timers = input.timers ?? browserTimers;
-  const target = buildUrl(input.url, input.params);
+  const random = input.random ?? Math.random;
+  const resolveParams = () =>
+    typeof input.params === "function" ? input.params() : input.params;
 
   let socket: WsSocket | null = null;
   let heartbeat: number | null = null;
@@ -118,8 +123,9 @@ export function connectWs(input: ConnectWsInput): WsHandle {
   function isActiveEvent(message: unknown): boolean {
     if (typeof message !== "object" || message === null) return false;
     const event = message as { kind?: unknown; runId?: unknown };
+    const runId = resolveParams()?.runId;
     return ["ping", "progress", "chunk", "done", "error", "suspend"].includes(String(event.kind))
-      && typeof event.runId === "string" && (!input.params?.runId || event.runId === input.params.runId);
+      && typeof event.runId === "string" && (!runId || event.runId === runId);
   }
 
   function armIdleTimer(): void {
@@ -151,7 +157,7 @@ export function connectWs(input: ConnectWsInput): WsHandle {
   }
 
   function open(): void {
-    const sock = factory(target);
+    const sock = factory(buildUrl(input.url, resolveParams()));
     socket = sock;
 
     sock.onopen = () => {
@@ -166,7 +172,13 @@ export function connectWs(input: ConnectWsInput): WsHandle {
       stopIdleTimer();
       if (stopped) return;
       if (reconnects < (input.maxReconnects ?? MAX_RECONNECTS)) {
-        const delay = RECONNECT_BASE_MS * 2 ** reconnects;
+        // 1012（service restart）：服务端主动宣告重启（发布/维护），立即重连——
+        // 发布期间桥接或新进程已就绪，无需退避；加 0-250ms 抖动防重连风暴同步。
+        // 其余异常断开：指数退避 + ±50% 抖动，避免多客户端齐步重连。
+        const base = RECONNECT_BASE_MS * 2 ** reconnects;
+        const delay = code === 1012
+          ? Math.floor(random() * 250)
+          : Math.floor(base * (0.5 + random()));
         reconnects += 1;
         reconnectTimer = timers.setTimeout(open, delay);
       } else {

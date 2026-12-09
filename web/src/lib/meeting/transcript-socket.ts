@@ -86,14 +86,17 @@ export class TranscriptSocket implements TranscriptSink {
         return;
       }
       if (code === 1008) this.options.onerror("rejected");
-      this.schedule();
+      this.schedule(code === 1012);
     };
   }
 
-  private schedule(): void {
+  private schedule(restart = false): void {
     if (this.closed || this.retry) return;
-    const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)]!;
-    this.attempt++;
+    // 1012（service restart）：服务端主动宣告重启，立即重连，不消耗退避阶梯。
+    const delay = restart
+      ? Math.floor(Math.random() * 250)
+      : BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)]!;
+    if (!restart) this.attempt++;
     this.retry = setTimeout(() => {
       this.retry = undefined;
       void this.connect();
