@@ -120,6 +120,7 @@ class FenceUnfenceTest(unittest.TestCase):
             mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", self.flag),
             mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
             mock.patch.object(bw, "time"),
@@ -235,6 +236,7 @@ class UnfenceIsolationTest(unittest.TestCase):
             mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
             mock.patch.object(bw, "FLAG_FILE", self.flag),
             mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
             mock.patch.object(bw, "time"),
@@ -474,6 +476,48 @@ class UnfenceIsolationTest(unittest.TestCase):
         self.assertTrue(state["fenced"])
         # 复核发现 owner 活动 → unfence+重围；终态 owner 必须再次被停
         self.assertFalse(side.state["active"]["sck-owner-a.service"])
+
+    def test_fenced_true_new_owner_started_after_fence_triggers_refence(self):
+        """误放行 1：围栏后启动一个原先未运行、不在 state.owners 的 owner 服务，
+        复核必须按当前全部 sck-owner-* 枚举检出并 unfence+重围。"""
+        side = self._side_effect()
+        self.command.side_effect = side
+        bw.fence(self.state_dir)
+        # 新 owner 服务出现且处于活动：list-units 输出中加入 sck-owner-b
+        original_side = side
+
+        def extended(*args, **kwargs):
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                return mock.Mock(returncode=0, stdout=(
+                    "sck-owner-a.service loaded active running x\n"
+                    "sck-owner-b.service loaded active running y\n"))
+            return original_side(*args, **kwargs)
+        original_side.state["active"]["sck-owner-b.service"] = True
+        extended.state = original_side.state
+        self.command.side_effect = extended
+        self.command.reset_mock()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        # b 在复核时被检出活动 → 触发 unfence+重围，重围时 b 也被 stop
+        self.assertFalse(extended.state["active"]["sck-owner-b.service"],
+                         "围栏后新启动的 owner 未被重新停止")
+
+    def test_fenced_true_caddy_runtime_not_fenced_triggers_refence(self):
+        """误放行 2：磁盘 Caddyfile 保持围栏文本，但运行中 caddy 实为未围栏配置，
+        复核必须经运行态检出并 unfence+重围；运行态不可判定同样 fail-closed。"""
+        self.command.side_effect = self._side_effect()
+        bw.fence(self.state_dir)
+        for runtime, label in ((False, "not-fenced"), (None, "unknown")):
+            with self.subTest(runtime=label):
+                with mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: runtime):
+                    violations = bw.verify_fence_intact(bw.read_state(self.state_dir))
+                    self.assertIn("caddy-runtime-not-fenced" if runtime is False
+                                  else "caddy-runtime-unknown", violations)
+                # 完整路径：unfence+重围后终态围栏
+                with mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: runtime):
+                    self.command.reset_mock()
+                    state = bw.fence(self.state_dir)
+                    self.assertTrue(state["fenced"])
 
     def test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds(self):
         """(c) 备份成功但解围栏失败：退出非零（OnFailure 告警的触发前提）。"""

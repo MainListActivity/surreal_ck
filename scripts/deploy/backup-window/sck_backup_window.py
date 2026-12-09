@@ -32,6 +32,8 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
+import ssl
 import subprocess
 import sys
 import time
@@ -242,6 +244,46 @@ def read_state(state_dir):
         return {}
 
 
+def caddy_runtime_fenced(host=DB_SITE, port=443):
+    """运行中 caddy 是否实际以围栏配置服务 data.maplayer.top。
+
+    磁盘 Caddyfile 只是一面之词——reload 失败、手工篡改或回退配置后运行中的
+    进程可能仍是未围栏版本。这里对 127.0.0.1:443 发起带 SNI 的真实 TLS 请求，
+    端到端验证返回 503 + Retry-After。返回 True/False；无法判定返回 None
+    （调用方按 fail-closed 处理）。证书不校验——此处只关心行为不关心身份。
+    """
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    try:
+        sock = socket.create_connection(("127.0.0.1", port), timeout=5)
+        try:
+            tls = ctx.wrap_socket(sock, server_hostname=host)
+            try:
+                tls.sendall(
+                    f"GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+                response = b""
+                while b"\r\n\r\n" not in response and len(response) < 8192:
+                    chunk = tls.recv(1024)
+                    if not chunk:
+                        break
+                    response += chunk
+            finally:
+                tls.close()
+        except Exception:
+            sock.close()
+            raise
+    except (OSError, ssl.SSLError):
+        return None
+    head = response.split(b"\r\n\r\n", 1)[0].decode("latin-1", "replace")
+    lines = head.split("\r\n")
+    if not lines or " 503" not in lines[0]:
+        return False
+    headers = {line.split(":", 1)[0].strip().lower(): line.split(":", 1)[1].strip()
+               for line in lines[1:] if ":" in line}
+    return "retry-after" in headers
+
+
 def verify_fence_intact(state):
     """fenced=true 状态的逐项复核。返回违规项列表（空=围栏完好）；
     复核本身无法判定时按违规处理（fail-closed）。"""
@@ -257,6 +299,12 @@ def verify_fence_intact(state):
         else:
             if b'respond 503 "database backup maintenance window"' not in content:
                 violations.append("caddyfile-not-fenced")
+            else:
+                runtime = caddy_runtime_fenced()
+                if runtime is False:
+                    violations.append("caddy-runtime-not-fenced")
+                elif runtime is None:
+                    violations.append("caddy-runtime-unknown")
     if state.get("firewall"):
         for binary in FIREWALLS:
             try:
@@ -265,10 +313,18 @@ def verify_fence_intact(state):
                     violations.append(f"firewall-rule-missing:{Path(binary).name}")
             except RuntimeError:
                 violations.append(f"firewall-check-failed:{Path(binary).name}")
-    for unit in state.get("owners", []):
-        result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
-        if result.returncode == 0:
-            violations.append(f"owner-still-active:{unit}")
+    if state.get("owners"):
+        # 复核对象是当前全部 sck-owner-* 服务，而非仅 state 记录的那些：
+        # 围栏后新启动的（原先未运行、未入 state）owner 同样是写入者。
+        try:
+            units = owner_units()
+        except (RuntimeError, OSError):
+            violations.append("owner-enumeration-failed")
+        else:
+            for unit in units:
+                result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
+                if result.returncode == 0:
+                    violations.append(f"owner-still-active:{unit}")
     return violations
 
 
