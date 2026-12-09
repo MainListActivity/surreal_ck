@@ -147,21 +147,25 @@ jobs:
       - name: Test delivery service update helper
         run: python3 -B scripts/deploy/delivery/sck-delivery-update.test.py
 
-      - name: Build web application
-        run: pnpm --filter @surreal-ck/web build
+      # 生产站点构建链与 Deploy production 同一脚本（scripts/ci/build-production-sites.sh），
+      # 含 chromium 安装与 ops /ops/ 合并——命令与环境形态零漂移。质量门用非机密占位值，
+      # 只验证构建链可过；版本指纹用真实 SHA 保持产物可审计。
+      - name: Build production sites (shared chain with deploy)
+        env:
+          SCK_RELEASE_SHA: ${{ github.sha }}
+          SCK_DEPLOYMENT_ID: quality-gate-${{ github.run_id }}
+          PUBLIC_APP_URL: https://l.maplayer.top/auth/login
+          VITE_TURNSTILE_SITEKEY: gate-placeholder
+          PUBLIC_TURNSTILE_SITEKEY: gate-placeholder
+          PUBLIC_PADDLE_ENVIRONMENT: sandbox
+          PUBLIC_PADDLE_LIVE_AUTO_PROVISION: "off"
+          PUBLIC_PADDLE_CLIENT_TOKEN: test_gate_placeholder
+          PUBLIC_PADDLE_PRICE_MAP: "{}"
+        run: bash scripts/ci/build-production-sites.sh
 
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
         run: node scripts/ci/bundle-budget.mjs
-
-      - name: Install Playwright chromium
-        run: cd web && npx playwright install --with-deps chromium
-
-      - name: Build marketing site
-        run: pnpm build:marketing
-
-      - name: Build ops console
-        run: pnpm build:ops
 
       - name: Run a11y gate on built artifacts
         run: |
