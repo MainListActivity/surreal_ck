@@ -12,9 +12,6 @@
     { "name": "PUBLIC_ENTRY_LIMIT", "namespace_id": "27904", "simple": { "limit": 240, "period": 60 } },
     { "name": "PUBLIC_MEETING_LIMIT", "namespace_id": "27905", "simple": { "limit": 2400, "period": 60 } }
   ],
-  "analytics_engine_datasets": [
-    { "binding": "RUM", "dataset": "sck_rum" }
-  ],
   "observability": {
     "enabled": true,
     "logs": { "invocation_logs": false }
