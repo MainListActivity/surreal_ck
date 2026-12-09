@@ -25,6 +25,8 @@
   import { meetingErrorCode, randomMeetingId } from "../../lib/meeting/rpc";
   import type { MeetingSource } from "../../lib/meeting/sdp";
   import { connectGuest, createMeetingV2Rpc, fetchGuestIce, meetingV2Request } from "../../lib/meeting/v2";
+  import DailyRecordingMedia from "./DailyRecordingMedia.svelte";
+  import { dailyMediaApi } from "../../lib/meeting/v2";
   import MediaTrackView from "./MediaTrackView.svelte";
 
   const copy = $derived($meetingCatalog.messages.guestMeetingScreen);
@@ -44,6 +46,7 @@
   let local = $state<Partial<Record<MeetingSource, MediaStreamTrack | null>>>({});
   let view = $state<MeetingView | null>(null);
   let chat = $state("");
+  let activeConnection = $state("");
   let grant: MeetingController | null = null;
   let unwatch: (() => void) | undefined;
   let active = true;
@@ -93,9 +96,12 @@
       const requested = Date.now();
       const { connection, snapshot } = await connectGuest();
       if (!active) return;
+      activeConnection = connection;
       const controller = new MeetingController({
-        rpc: createMeetingV2Rpc("guest", connection),
-        fetchIce: () => fetchGuestIce(connection),
+        releaseForHandoff: () => media.releaseForHandoff(),
+        acknowledgeHandoff: (room, join, gen) => dailyMediaApi("guest", room, join, connection).ack(gen),
+        rpc: createMeetingV2Rpc("guest", connection, () => grant?.view.media?.generation ?? 0),
+        fetchIce: () => fetchGuestIce(connection, grant?.view.media?.generation ?? 0),
         createEdge: (options) => new BrowserMeetingEdge(options),
         localTrack: (source) => media.track(source),
         randomId: randomMeetingId,
@@ -185,6 +191,10 @@
       <Card.Root><p class="state waiting" role="status"><span class="pulse" aria-hidden="true"></span>{copy.waitingForHost}</p></Card.Root>
     {:else if stage === "finished"}
       <Card.Root><p class="state" role="status">{copy.sessionEnded}</p></Card.Root>
+    {:else if view?.media && view.media.topology !== "mesh" && view.room && view.localJoin}
+      {#key activeConnection + ":" + view.media.generation}
+        <DailyRecordingMedia state={view.media} ready={!!view.handoffReady} api={dailyMediaApi("guest", view.room.id, view.localJoin, activeConnection)} host={false} leave={() => grant?.leave()} />
+      {/key}
     {:else}
       <p class="state live" role="status">{copy.joined}</p>
       <div class="actions toolbar">

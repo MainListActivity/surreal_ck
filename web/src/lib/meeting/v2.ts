@@ -36,9 +36,9 @@ export type MeetingV2Capability = { version: string; guestEnabled?: boolean };
 export const meetingV2Capability = (): Promise<MeetingV2Capability> =>
   meetingV2Request<MeetingV2Capability>("member", { op: "capability" }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS));
 
-export function createMeetingV2Rpc(kind: "member" | "guest", connection?: string): MeetingRpc {
+export function createMeetingV2Rpc(kind: "member" | "guest", connection?: string, generation: () => number = () => 0): MeetingRpc {
   const send = <T>(op: string, data: Command = {}) =>
-    meetingV2Request<T>(kind, { ...data, op, connection }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS));
+    meetingV2Request<T>(kind, { ...data, op, connection, ...(["post_offer","post_answer","poll_answers","poll_offers"].includes(op) && generation() ? { generation: generation() } : {}) }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS));
   const bound = <T>(op: string, room: string, join_id: string) => send<T>(op, { room, join_id });
   return {
     capability: async () => (await send<{ version: string }>("capability")).version,
@@ -67,13 +67,26 @@ export async function connectGuest() {
   return meetingV2Request<{ connection: string; snapshot: MeetingSnapshot }>("guest", { op: "connect" });
 }
 
-export async function fetchGuestIce(connection: string) {
+export async function fetchGuestIce(connection: string, generation = 0) {
   try {
     return splitIceServers(await meetingV2Request<MeetingIceServersResponse>(
-      "guest", { op: "ice", connection }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS),
+      "guest", { op: "ice", connection, ...(generation ? { generation } : {}) }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS),
     ));
   } catch (error) {
     if (error instanceof MeetingRpcError && error.code === "unavailable") return NO_MEETING_ICE;
     throw error;
   }
 }
+
+export function dailyMediaApi(kind: "member" | "guest", room: string, join: string, connection?: string) {
+  const command = <T>(op: string, extra: Command = {}) => meetingV2Request<T>(kind,
+    { op, ...(kind === "guest" ? { connection } : { room, join_id: join }), ...extra }, AbortSignal.timeout(MEETING_V2_TIMEOUT_MS));
+  return {
+    ack: (generation: number) => command("media_ack", { generation }),
+    promote: () => command("promote_recording"),
+    cancel: (generation: number) => command("cancel_promotion", { generation }),
+    stop: (generation: number) => command("stop_recording", { generation }),
+    credentials: (generation: number, consent: boolean) => command<import("@surreal-ck/shared/meeting-sfu").MeetingSfuCredentials>("media_credentials", { generation, consent }),
+  };
+}
+export type DailyMediaApi = ReturnType<typeof dailyMediaApi>;
