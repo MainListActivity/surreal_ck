@@ -711,6 +711,35 @@ describe("createFromTemplate — 从业务模板建工作簿（带类型）", ()
     expect(b.name).toBe("未命名事项库");
     expect(created?.templateRef).toBe("workbook_template:case");
   });
+
+  test("D57-a：模板与调用方均无名时按 options.untitledName（创建时界面语言）写入", async () => {
+    const { store, rec } = setup({ workbooks: [...sampleRows] });
+    await store.load();
+
+    await store.createFromTemplate(
+      { id: "workbook_template:case", columns: [{ key: "name", label: "Name", fieldType: "text", required: true }] },
+      undefined,
+      { untitledName: "Untitled workbook" },
+    );
+
+    const txQuery = rec.queries.find((q) => /BEGIN TRANSACTION/i.test(q.sql));
+    const b = txQuery!.bindings as Record<string, unknown>;
+    expect(b.name).toBe("Untitled workbook");
+  });
+
+  test("D57-a：未传 untitledName 时退回中文存量文案（兼容路径，不迁移已有数据）", async () => {
+    const { store, rec } = setup({ workbooks: [...sampleRows] });
+    await store.load();
+
+    await store.createFromTemplate({
+      id: "workbook_template:case",
+      columns: [{ key: "name", label: "名称", fieldType: "text", required: true }],
+    });
+
+    const txQuery = rec.queries.find((q) => /BEGIN TRANSACTION/i.test(q.sql));
+    const b = txQuery!.bindings as Record<string, unknown>;
+    expect(b.name).toBe("未命名工作簿");
+  });
 });
 
 describe("buildCreateWorkbookTransaction — 纯 SurrealQL 构造", () => {

@@ -25,6 +25,7 @@
   import { pinWorkbook, readPinnedWorkbooks } from "../lib/workbook-home";
   import type { WorkbookRow } from "../lib/workbooks";
   import type { RiskNotification } from "../lib/risk-notifications";
+  import { homeCatalog } from "../lib/i18n/home";
 
   // workspace 首页 shell：左侧 SideNav + 右侧按 page 切换内容。
   // 已迁功能（首页 workbook 列表）直接可用；未迁页面（模板/仪表盘/个人设置/
@@ -89,12 +90,14 @@
     onnavigate?.("home");
   }
 
+  const createCopy = $derived($homeCatalog.messages);
+
   async function createBlankAndOpen() {
     if (!canWriteSharedStructure) {
       onnavigate?.("home");
       return;
     }
-    const wb = await workbooksStore.createBlank("未命名工作簿");
+    const wb = await workbooksStore.createBlank(createCopy.untitledWorkbook, createCopy.blankNameColumn);
     if (wb) onopenworkbook?.(wb.id);
     else onnavigate?.("home");
   }
