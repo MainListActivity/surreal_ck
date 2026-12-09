@@ -17,11 +17,11 @@ import { privateCloud, hosted } from "../../i18n/price-display";
 
   <h2>Private Cloud — your own cloud account</h2>
   <p class="badge">In development · <a href="/early-access/">join the early-access list</a></p>
-  <table>
+  <table data-price-table="private">
     <thead><tr><th scope="col">Item</th><th scope="col">Price</th><th scope="col">What it covers</th></tr></thead>
     <tbody>
       {privateCloud.map((row) => (
-        <tr>
+        <tr data-price-row={row.item}>
           <th scope="row">{row.item}</th>
           <td><span class="usd">{row.price.usd}</span><span class="eur">{row.price.eur}</span><span class="cny">{row.price.cny}</span></td>
           <td>{row.note}</td>
@@ -34,11 +34,11 @@ import { privateCloud, hosted } from "../../i18n/price-display";
   <section class="hosted">
     <h2>Hosted — we run it for you</h2>
     <p class="badge">Early access · partial English interface · <a href="/early-access/">request access</a></p>
-    <table>
+    <table data-price-table="hosted">
       <thead><tr><th scope="col">Plan</th><th scope="col">Billed annually</th><th scope="col">Billed monthly</th><th scope="col">Minimum</th><th scope="col">Includes</th></tr></thead>
       <tbody>
         {hosted.map((row) => (
-          <tr>
+          <tr data-price-row={row.plan}>
             <th scope="row">{row.plan}</th>
             <td><span class="usd">{row.annual.usd} / seat / month</span><span class="cny">{row.annual.cny}</span></td>
             <td><span class="usd">{row.monthly} / seat / month</span><span class="cny">—</span></td>

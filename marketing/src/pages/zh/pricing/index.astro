@@ -10,15 +10,15 @@ const localize = (value: string) => value.replace(" / seat / year", " / 席 / �
 <DocumentLayout title="价格" locale="zh" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="了解吉吉 Workspace 私有云软件授权、支持服务与托管套餐的区域价格。">
   <h2>私有云</h2>
   <p>软件一次性授权，不限用户数，部署在你自己的云账户中。首年包含升级与支持，之后可按需续订。</p>
-  <table>
+  <table data-price-table="private">
     <thead><tr><th scope="col">项目</th><th scope="col">价格</th></tr></thead>
-    <tbody>{privateCloud.map(({item, price}) => <tr><th scope="row">{labels[item] ?? item}</th><td><span class="usd">{localize(price.usd)}</span><span class="eur">{price.eur && localize(price.eur)}</span><span class="cny">{localize(price.cny)}</span></td></tr>)}</tbody>
+    <tbody>{privateCloud.map(({item, price}) => <tr data-price-row={item}><th scope="row">{labels[item] ?? item}</th><td><span class="usd">{localize(price.usd)}</span><span class="eur">{price.eur && localize(price.eur)}</span><span class="cny">{localize(price.cny)}</span></td></tr>)}</tbody>
   </table>
   <section class="hosted">
     <h2>托管版</h2>
     <p>由我们托管，按席位计费。各方案的功能与最低席位数见完整方案说明。</p>
-    <table><thead><tr><th scope="col">方案</th><th scope="col">年付</th><th scope="col">月付</th></tr></thead>
-      <tbody>{hosted.map(({plan, annual, monthly}) => <tr><th scope="row">{plan}</th><td><span class="usd">{annual.usd} / 席 / 月</span><span class="cny">{localize(annual.cny)}</span></td><td><span class="usd">{monthly} / 席 / 月</span><span class="cny">不提供</span></td></tr>)}</tbody>
+    <table data-price-table="hosted"><thead><tr><th scope="col">方案</th><th scope="col">年付</th><th scope="col">月付</th></tr></thead>
+      <tbody>{hosted.map(({plan, annual, monthly}) => <tr data-price-row={plan}><th scope="row">{plan}</th><td><span class="usd">{annual.usd} / 席 / 月</span><span class="cny">{localize(annual.cny)}</span></td><td><span class="usd">{monthly} / 席 / 月</span><span class="cny">不提供</span></td></tr>)}</tbody>
     </table>
   </section>
   <p><a href="/pricing/" lang="en" hreflang="en">查看完整方案说明与付款入口（英文）</a></p>
