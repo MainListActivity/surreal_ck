@@ -218,7 +218,7 @@ async function opsRpc(endpoint: string, headers: Record<string, string>, method:
 }
 
 /** 公司 ops_alert 直发：与 sck-production-probe 同一模式（凭证 wrangler secret 配置，不进仓库）。 */
-async function sendOpsAlert(env: Env, alert: { key: string; severity: string; title: string; detail: Record<string, unknown> }): Promise<void> {
+async function sendOpsAlert(env: Env, alert: { key: string; severity: string; title: string; detail: Record<string, unknown>; occurred_at?: string }): Promise<void> {
   const url = (env.OPS_ALERT_COMPANY_URL ?? "").trim();
   const key = (env.OPS_ALERT_COMPANY_KEY ?? "").trim();
   if (!url || !key) throw new Error("missing-company-config");
@@ -235,7 +235,7 @@ async function sendOpsAlert(env: Env, alert: { key: string; severity: string; ti
   const variables = {
     source: "surreal-ck-host", key: alert.key, severity: alert.severity,
     title: alert.title, detail: alert.detail,
-    occurred_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+    occurred_at: alert.occurred_at ?? new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
   };
   const results = await opsRpc(endpoint, {
     Authorization: `Bearer ${token}`, "surreal-ns": ns, "surreal-db": db,
@@ -264,14 +264,24 @@ async function checkErrorSpikes(env: Env): Promise<void> {
   for (const row of rows.results as Array<Record<string, unknown>>) {
     try {
       const fp = String(row.fp);
-      const inserted = await env.RUM_D1.prepare(
-        "INSERT OR IGNORE INTO rum_error_alerted (fp, alerted_at) VALUES (?, ?)",
-      ).bind(fp, Date.now()).run() as { meta?: { changes?: number } };
-      if (!inserted.meta || inserted.meta.changes !== 1) continue;
+      // 未送达重发语义（与拨测 worker 一致）：先登记首试，delivered_at 为 NULL 即每轮原样重发，
+      // key 稳定、公司 ops_alert 按 key 去重——spike 最容易在发布事故时触发，彼时出口也可能不可用。
+      await env.RUM_D1.prepare(
+        "INSERT OR IGNORE INTO rum_error_alert_delivery (fp, first_attempt_at) VALUES (?, ?)",
+      ).bind(fp, Date.now()).run();
+      const state = await env.RUM_D1.prepare(
+        "SELECT first_attempt_at, delivered_at FROM rum_error_alert_delivery WHERE fp = ?",
+      ).bind(fp).first();
+      if (state?.delivered_at != null) continue;
+      const rawMsg = String(row.msg);
+      // 演练标题约定（与拨测 worker 一致）：含演练/DRILL 标记的指纹以 [演练] 开头，
+      // 避免公司侧建出形似真事故的 P0 任务。
+      const drill = /演练|DRILL/i.test(rawMsg);
       await sendOpsAlert(env, {
         key: `rum-error-spike:${fp}`,
         severity: "critical",
-        title: `浏览器错误突增（${String(row.kind)}）：${String(row.msg).slice(0, 120)}`,
+        title: `${drill ? "[演练] " : ""}浏览器错误突增（${String(row.kind)}）：${rawMsg.slice(0, 120)}`,
+        occurred_at: new Date(Number(state?.first_attempt_at ?? Date.now())).toISOString().replace(/\.\d{3}Z$/, "Z"),
         detail: {
           environment: "production",
           fingerprint: fp,
@@ -284,8 +294,11 @@ async function checkErrorSpikes(env: Env): Promise<void> {
           thresholds: { total: SPIKE_TOTAL_THRESHOLD, chunkload: SPIKE_CHUNKLOAD_THRESHOLD },
         },
       });
+      await env.RUM_D1.prepare(
+        "UPDATE rum_error_alert_delivery SET delivered_at = ? WHERE fp = ?",
+      ).bind(Date.now(), fp).run();
     } catch {
-      // 单指纹告警失败不影响其余；下轮 cron 因已落 alerted 不重复——失败即丢失本次，可接受（质量信号非事故链）
+      // 单指纹失败不影响其余；delivered_at 未落则下轮 cron 原样重发
     }
   }
 }
