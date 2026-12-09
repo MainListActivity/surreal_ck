@@ -17,6 +17,7 @@ export type TrackStartOutcome = "track-not-found" | void;
 
 export class MeetingTrackRecording {
   private readonly requests = new Map<string, Promise<TrackStartOutcome>>();
+  private readonly jobsByTrack = new Map<string, string>();
   private readonly requested = new Set<string>();
   private readonly failedStarts = new Set<string>();
   private synthesis = Promise.resolve();
@@ -42,8 +43,9 @@ export class MeetingTrackRecording {
         await mkdir(folder, { recursive: true, mode: 0o2770 });
         await chmod(folder, 0o2770);
         try {
-          await this.egress.startTrackEgress(room,
+          const job = await this.egress.startTrackEgress(room,
             new DirectFileOutput({ filepath: join(folder, `${track}-${at}${audio ? "-audio" : "-video"}`) }), track);
+          if (job.egressId) this.jobsByTrack.set(key, job.egressId);
         } catch (error) {
           if (error instanceof TwirpError && error.status === 404 && error.code === "not_found"
             && trackNotFound(error.message, track)) return "track-not-found";
@@ -72,6 +74,24 @@ export class MeetingTrackRecording {
 
   async canStop(id: string) {
     return !(await this.tracks(`ck-meeting-${id}`)).some(({ status }) => status === EgressStatus.EGRESS_STARTING);
+  }
+
+  /** 仅核对本进程实际启动的作业；另一次录制的失败、已正常结束的轨道均不作现行中断。 */
+  async dailyJobFailures(id: string): Promise<{ failed: boolean; notFound: string[] }> {
+    const room = `ck-meeting-${id}`;
+    if (!roomPattern.test(room)) throw new Error("会议室标识无效");
+    const result = { failed: false, notFound: [] as string[] };
+    for (const job of await this.egress.listEgress({ roomName: room })) {
+      const track = job.request?.case === "track" ? job.request.value.trackId : "";
+      if (!track || job.roomName !== room || !job.egressId || this.jobsByTrack.get(room + "/" + track) !== job.egressId) continue;
+      if (![EgressStatus.EGRESS_FAILED, EgressStatus.EGRESS_ABORTED, EgressStatus.EGRESS_LIMIT_REACHED].includes(job.status)) continue;
+      if (job.status === EgressStatus.EGRESS_FAILED && job.errorCode === 404 && (job.retryCount ?? 0) === 0 &&
+        trackNotFound(job.error, track) && !job.fileResults.some((file) => file.startedAt !== 0n || file.duration !== 0n || file.size !== 0n)) {
+        // 极短发言可能在录制订阅前已结束：只有 SFU 证明同一轨道仍在发布时才在线告警；封存另核对签名时间线。
+        result.notFound.push(track);
+      } else result.failed = true;
+    }
+    return result;
   }
 
   private async tracks(room: string) {
@@ -208,6 +228,7 @@ export class MeetingTrackRecording {
     for (const key of requested) {
       this.requested.delete(key);
       this.failedStarts.delete(key);
+      this.jobsByTrack.delete(key);
       this.requests.delete(key);
     }
     return { files: artifacts, skipped };
