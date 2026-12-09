@@ -88,7 +88,9 @@ export class EvidenceVault {
   async removePayload(scope: EvidenceScope, name: string) {
     if (!/^(?:files\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}|chunks\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}\/\d+)$/u.test(name)
       || !this.objects.remove) throw new Error("会议存证后端不支持删除该产物");
-    await this.objects.remove(objectKey(scope, name));
+    const key = objectKey(scope, name);
+    await this.objects.remove(key);
+    if (await this.objects.read(key) !== null) throw new Error("会议存证产物仍可读，不可确认删除完成");
   }
 
   private async wrappingKey(workspace: string): Promise<Uint8Array> {
