@@ -58,6 +58,11 @@ install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
 install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts
 
 # 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
+# SETTLE_SECONDS 在途写沉降窗口：必须 ≥ 主机 SurrealDB --transaction-timeout + 余量。
+# 连接清零 ≠ 服务端事务结束（生产实证边界）；围栏杜绝新写后，在途写由超时终结。
+# 当前值 45s = 超时 30s（主机 drop-in 配置）+ 15s 余量；改动 drop-in 超时必须同步此处。
+SETTLE_SECONDS=45
 exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \
-  /usr/bin/python3 -I /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" -- \
+  /usr/bin/python3 -I /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" \
+  --settle-seconds "$SETTLE_SECONDS" -- \
   /bin/su -s /bin/bash ubuntu -c "/usr/local/sbin/sck-surrealdb-daily-backup --inner"

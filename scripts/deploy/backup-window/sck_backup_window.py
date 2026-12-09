@@ -382,9 +382,15 @@ def verify_fence_intact(state):
     return violations
 
 
-def fence(state_dir, flag_file=None):
+def fence(state_dir, flag_file=None, settle_seconds=0):
     """建立围栏。写前登记：每一步的恢复信息先落 state.json 再执行，
-    任何时刻崩溃后 `unfence` 都能凭状态完整恢复。任何失败即内部 unfence 回滚。"""
+    任何时刻崩溃后 `unfence` 都能凭状态完整恢复。任何失败即内部 unfence 回滚。
+
+    settle_seconds：连接清零后的在途写沉降窗口。连接清零 ≠ 服务端事务结束
+    （客户端断开后在途写可能继续提交——生产实证边界）；围栏生效后新写无法
+    开始，在途写由 SurrealDB query/transaction-timeout 终结，因此沉降窗口
+    必须 ≥ 主机配置的超时 + 余量。这是有依据的等待，不是固定延迟：
+    窗口从围栏开始时算起，围栏各步骤耗时可抵扣。"""
     if flag_file is None:
         flag_file = FLAG_FILE
     state = read_state(state_dir)
@@ -408,6 +414,7 @@ def fence(state_dir, flag_file=None):
     def checkpoint():
         write_state(state_dir, undo)
 
+    fence_started = time.monotonic()
     try:
         # 1. hono SDK 写围栏最先激活（2 秒拾取窗口），留出拾取与在途写完成时间。
         undo["flag"] = True
@@ -447,6 +454,14 @@ def fence(state_dir, flag_file=None):
 
         # 5. 既有连接清空校验：不清空即围栏失败（fail-closed，不执行备份）。
         verify_connections()
+
+        # 6. 在途写沉降：围栏开始后 settle_seconds 内不得开始导出。
+        #    新写已被围栏杜绝，在途写受主机 query/transaction-timeout 上界约束；
+        #    窗口从围栏开始计时，上述步骤耗时已抵扣一部分。
+        if settle_seconds > 0:
+            remaining = settle_seconds - (time.monotonic() - fence_started)
+            if remaining > 0:
+                time.sleep(remaining)
     except Exception:
         try:
             unfence(state_dir)
@@ -501,7 +516,7 @@ def unfence(state_dir):
     write_state(state_dir, {"fenced": False})
 
 
-def run(state_dir, notify, backup_command):
+def run(state_dir, notify, backup_command, settle_seconds=0):
     """完整编排：flock → fence → 备份进程 → 看到导出完成标记即 unfence →
     等备份结束。输出计时 JSON 回执。
 
@@ -514,7 +529,7 @@ def run(state_dir, notify, backup_command):
     with open(state_dir / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            fence(state_dir)
+            fence(state_dir, settle_seconds=settle_seconds)
             receipt["fence_on"] = round(time.monotonic(), 2)
             notify.unlink(missing_ok=True)
             process = subprocess.Popen(backup_command)
@@ -567,6 +582,9 @@ def main():
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     parser.add_argument("--notify", type=Path,
                         default=Path("/run/surreal-ck-backup-export-complete"))
+    parser.add_argument("--settle-seconds", type=float, default=0,
+                        help="在途写沉降窗口（秒）：必须 ≥ 主机 SurrealDB query/transaction-timeout + 余量；"
+                             "0 禁用（仅 fence/unfence 验收场景）")
     args = parser.parse_args(argv)
     if args.mode == "fence":
         fence(args.state_dir)
@@ -576,7 +594,8 @@ def main():
         return 0
     if not backup_command:
         sys.exit("run 需要 -- 之后的备份命令")
-    return run(args.state_dir, args.notify, backup_command)
+    return run(args.state_dir, args.notify, backup_command,
+               settle_seconds=args.settle_seconds)
 
 
 if __name__ == "__main__":

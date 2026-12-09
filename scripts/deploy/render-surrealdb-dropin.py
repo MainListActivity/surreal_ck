@@ -34,13 +34,17 @@ def validate_address(value: str, label: str, *, ip_only: bool = False) -> None:
 def render(digest: str, storage: str, *, memory: str = DEFAULT_MEMORY, bind: str | None = None,
            env_file: str = DEFAULT_ENV_FILE, data_dir: str | None = None, binary: str | None = None,
            tls_dir: str | None = None, log_dir: str | None = None,
-           write_fence_drain: str = DEFAULT_WRITE_FENCE_DRAIN) -> str:
+           write_fence_drain: str = DEFAULT_WRITE_FENCE_DRAIN,
+           query_timeout: str = "30s", transaction_timeout: str = "30s") -> str:
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         raise ValueError("镜像 digest 必须是 sha256: 加 64 位小写十六进制")
     if not re.fullmatch(r"[1-9][0-9]*m", memory) or int(memory[:-1]) < 6144:
         raise ValueError("内存须使用整数 MiB（m），最低为 6144m")
     if write_fence_drain not in ("true", "false"):
         raise ValueError("--write-fence-drain 仅接受 true 或 false")
+    for label, timeout in (("--query-timeout", query_timeout), ("--transaction-timeout", transaction_timeout)):
+        if timeout != "0" and not re.fullmatch(r"[1-9][0-9]*s", timeout):
+            raise ValueError(f"{label} 需要整数秒（如 30s）或 0（禁用）")
     tikv = storage.startswith("tikv://")
     if bind is None:
         bind = DEFAULT_TIKV_BIND if tikv else DEFAULT_FILE_BIND
@@ -76,6 +80,12 @@ def render(digest: str, storage: str, *, memory: str = DEFAULT_MEMORY, bind: str
             "--env SURREAL_EXPORT_BATCH_SIZE=8",
             "--env SURREAL_TIKV_GRPC_MAX_DECODING_MESSAGE_SIZE=16777216",
         ])
+    # 超时是备份写围栏沉降窗口的上界依据：围栏生效后新写被杜绝，在途写由超时
+    # 终结，超时+余量之外不可能再有提交落地。0 = 禁用（仅限明确无备份围栏场景）。
+    if query_timeout != "0":
+        options.append(f"--env SURREAL_QUERY_TIMEOUT={query_timeout}")
+    if transaction_timeout != "0":
+        options.append(f"--env SURREAL_TRANSACTION_TIMEOUT={transaction_timeout}")
 
     # 文件后端仍由旧版迁移流程使用，沿用其 UID、监听默认值及挂载语义。
     if tikv:
@@ -117,6 +127,10 @@ def main() -> None:
     parser.add_argument("--binary")
     parser.add_argument("--tls-dir", help="TiKV TLS 目录，包含 ca.pem、tls.pem 和 tls.key，只读挂载到 /tls")
     parser.add_argument("--log-dir", help="日志目录，挂载到 /logs")
+    parser.add_argument("--query-timeout", default="30s",
+                        help="单请求语句集最长执行时长（默认 30s，0 禁用）。备份写围栏沉降窗口依据。")
+    parser.add_argument("--transaction-timeout", default="30s",
+                        help="单事务最长执行时长（默认 30s，0 禁用）。备份写围栏沉降窗口依据。")
     parser.add_argument("--write-fence-drain", choices=("true", "false"), default=DEFAULT_WRITE_FENCE_DRAIN,
                         help="默认 true。关闭前须保持排空开启、停止业务写入并完成全库 REBUILD QUOTA。"
                              "完成后显式传 --write-fence-drain false。")

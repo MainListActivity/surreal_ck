@@ -1017,3 +1017,62 @@ class LiveConnectionDrainTest(unittest.TestCase):
                     proc.kill()
                 upstream.shutdown()
 
+class SettleWindowTest(unittest.TestCase):
+    """在途写沉降窗口：fence 开始后 settle_seconds 内不得开始导出；
+    围栏步骤耗时可抵扣，超出部分才等待。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.state_dir = Path(self.tmp.name)
+        self.flag = self.state_dir / "flag"
+        self.patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", self.flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+            mock.patch.object(bw, "time"),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        # monotonic 秒表：真实推进但可控；sleep 无-op 但推进时钟
+        self.clock = [1000.0]
+        bw.time.monotonic = lambda: self.clock[0]
+        bw.time.sleep = lambda seconds: self.clock.__setitem__(0, self.clock[0] + seconds)
+        bw.time.time = lambda: 1700000000
+
+    def tearDown(self):
+        for patcher in reversed(self.patches):
+            patcher.stop()
+        self.tmp.cleanup()
+
+    def test_settle_waits_remaining_window(self):
+        bw.fence(self.state_dir, settle_seconds=45)
+        elapsed = self.clock[0] - 1000.0
+        self.assertGreaterEqual(elapsed, 45,
+                                f"沉降窗口未满 45s 即放行（实际 {elapsed}s）")
+
+    def test_settle_zero_disables(self):
+        bw.fence(self.state_dir, settle_seconds=0)
+        elapsed = self.clock[0] - 1000.0
+        self.assertLess(elapsed, 45)
+
+    def test_fence_steps_count_toward_settle(self):
+        # 围栏步骤若已耗时 40s（monotonic 自然推进的语义），45s 窗口只需再等 5s。
+        # 模拟：每次命令调用推进 10s 系统时钟（caddy/firewall/owner 步骤耗时）
+        original_sleep = bw.time.sleep
+
+        def slow_command(*args, **kwargs):
+            self.clock[0] += 4
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        bw.command.side_effect = slow_command
+        before = self.clock[0]
+        bw.fence(self.state_dir, settle_seconds=45)
+        elapsed = self.clock[0] - before
+        self.assertGreaterEqual(elapsed, 45)
+        # 且不是「45s + 全部步骤耗时」的叠加——窗口从围栏开始时算
+        self.assertLess(elapsed, 90)
+

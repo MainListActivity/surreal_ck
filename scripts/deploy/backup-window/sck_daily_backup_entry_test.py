@@ -150,5 +150,18 @@ class ShebangDirectExecTest(unittest.TestCase):
         self.assertEqual(offenders, [], "env shebang 携带参数（Linux 必炸）：" + "; ".join(offenders))
 
 
+class SettleEntryTest(unittest.TestCase):
+    """入口必须把在途写沉降窗口传给编排器，且值与注释约定一致。"""
+
+    ENTRY = Path(__file__).parent / "sck-surrealdb-daily-backup"
+
+    def test_entry_passes_settle_seconds(self):
+        content = self.ENTRY.read_text()
+        self.assertIn("--settle-seconds", content,
+                      "入口未传在途写沉降窗口——连接清零≠事务结束的边界会误放行")
+        self.assertIn("SETTLE_SECONDS=45", content,
+                      "沉降默认值 45s（超时 30s + 余量 15s）被改动——与 drop-in 约定失配")
+
+
 if __name__ == "__main__":
     unittest.main()
