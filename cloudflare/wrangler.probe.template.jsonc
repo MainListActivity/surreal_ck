@@ -4,9 +4,8 @@
   "main": "cloudflare/probe-worker.ts",
   "compatibility_date": "2025-01-01",
   "workers_dev": true,
-  // 每分钟一轮：要抓 2~3 分钟级中断，拨测间隔须 ≤1 分钟。
-  // 连续两轮失败才告警，最坏检测延迟约 2 分钟 + 告警投递时间。
-  "triggers": { "crons": ["* * * * *"] },
+  // D58：KV 写入额度耗尽事故后 cron 暂停——每分钟 cron 的 KV 写入（2880 次/天）超免费额度。
+  // 状态迁移 D1 完成前不得在模板恢复 crons；任何重部署不得把调度加回。
   "kv_namespaces": [
     { "binding": "PROBE_STATE", "id": "__KV_NAMESPACE_ID__" }
   ],
