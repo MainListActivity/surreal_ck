@@ -59,7 +59,15 @@ systemctl list-timers --all surreal-ck-meeting-evidence-backup.timer
 `active`、计时器有下次执行时间、对象 HEAD 或 rclone 退出 0 都不能代替首份读回证据。不要把本机测试产生的对象记为 R2 成功。验收还需下一次**自动**执行的另一份回执；由公司监控单独检查上次成功回执时间，定时器未运行/从未执行不会自动触发 OnFailure。托管回执与脱敏日志只在受限运维记录流转，不上传公开 CI。成功 journal JSON 应有 `object, sha256, bytes, readback_sha256, readback_bytes, receipt, sealed, unsealed_skipped`。核对 `sha256 == readback_sha256` 及 `bytes == readback_bytes > 0`；在主机上将返回的 receipt 路径对应到本次对象的回执，并从其中只提取对象名编码的 UTC、字节数及 SHA，不复制整份 JSON（含 remote、roots 等）。例如确认路径位于 custody 后运行：
 
 ```sh
-jq -e '{utc:(.object | capture("^meeting-evidence-(?<utc>[0-9]{8}T[0-9]{6}Z)-").utc),bytes,sha256}' "$RECEIPT"
+python3 - "$RECEIPT" <<'PYTHON'
+import json, re, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    receipt = json.load(f)
+match = re.fullmatch(r"meeting-evidence-([0-9]{8}T[0-9]{6}Z)-[a-f0-9]{32}\.tar", receipt["object"])
+if not match:
+    raise SystemExit("invalid receipt object")
+print(json.dumps({"utc": match[1], "bytes": receipt["bytes"], "sha256": receipt["sha256"]}))
+PYTHON
 ```
 
 `sealed` 是本次已封存数量，`unsealed_skipped` 不是已备份。本地受限目录中的 `*.tar.receipt.json` 保存 scope 的加密根，远端 tar 不含独立根文件；远端归档和回执仍可能含范围标识，均非可公开资料。本地 custody 的 `deletion-fences/` 保存**已观察到**的删除栅栏，`*.reserved` 永久保留以防复用对象名，两者都不能当临时文件回收。每日备份不是实时删除日志。失败或源卷变化时保留失败状态，不把没有有效回执的残留对象当成恢复点。
