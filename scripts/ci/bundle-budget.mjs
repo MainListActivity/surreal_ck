@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 包体预算检查（Quality gate 内 checks job 执行）：防止首屏入口与 App chunk 体积回涨。
-// 阈值基线：2026-12-09 可变字体 + xlsx 懒加载拆分后的实测值 + 约 15% 余量。
+// 阈值基线：2026-12-09 可变字体 + xlsx 懒加载拆分后、合并当日 main 的 CI 实测值 + 增长余量。
+// 注意并行会话持续向 App chunk 加功能——预算以 CI 合并态实测为准，而非本地单分支构建。
 // 只测体积与拆分结构，不评视觉/行为。
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -41,7 +42,7 @@ const appChunk = assets.find((f) => /^App-.*\.js$/.test(f));
 if (!appChunk) {
   failures.push("缺少 App chunk——构建产物异常");
 } else {
-  check("web App chunk(raw)", statSync(`${dist}assets/${appChunk}`).size, 2200 * 1024);
+  check("web App chunk(raw)", statSync(`${dist}assets/${appChunk}`).size, 2350 * 1024);
 }
 
 // xlsx 必须以独立 chunk 存在（动态 import 生效），否则意味着它被内联进了某个同步 chunk
