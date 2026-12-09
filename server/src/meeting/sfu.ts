@@ -56,6 +56,8 @@ type Room = MeetingSfuRoom & {
   egressStatus?: Map<string, EgressStatus>;
   recording?: RoomRecording;
   recordingInterrupted?: boolean;
+  recordingReadyUntil?: number;
+  recordingProbe?: Promise<void>;
   recordingWrites: Set<Promise<void>>;
   dailyRecording?: Awaited<ReturnType<DailyRecording>>;
   publishedTracks: Map<string, { at: number; payload: Parameters<RoomRecording["append"]>[3] }>;
@@ -702,7 +704,29 @@ export class PrivateMeetingSfu {
     });
   }
 
-  credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
+  /** 按房间合并探活；网络与磁盘探测绝不占用跨房间串行队列。 */
+  private async probeRecording(room: Room) {
+    const capture = room.recording;
+    if (!capture?.ready || room.recordingInterrupted || (room.recordingReadyUntil ?? 0) > this.now()) return;
+    if (!room.recordingProbe) {
+      const ready = capture.ready;
+      room.recordingProbe = (async () => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([Promise.resolve().then(ready), new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(unavailable()), 2000);
+          })]);
+          if (room.recording === capture) room.recordingReadyUntil = this.now() + 3000;
+        } catch { if (room.recording === capture) await this.interruptRecording(room); }
+        finally { if (timer) clearTimeout(timer); room.recordingProbe = undefined; }
+      })();
+    }
+    await room.recordingProbe;
+  }
+
+  async credentials(actor: SfuActor, roomId: string, consent = false): Promise<MeetingSfuCredentials> {
+    const candidate = this.access(actor, roomId);
+    if (candidate.bySubject.has(actor.subject) || (candidate.managed && canHost(candidate, actor))) await this.probeRecording(candidate);
     return this.serial(async () => {
       const room = this.access(actor, roomId);
       let participant = room.bySubject.get(actor.subject);
@@ -729,10 +753,6 @@ export class PrivateMeetingSfu {
     const leaseExpiresAt = Math.min(actor.expiresAt, room.expiresAt, now + LEASE_MS);
     const ttl = Math.min(JOIN_TOKEN_SECONDS, Math.floor((leaseExpiresAt - now) / 1000));
     if (ttl < 1) throw expired();
-    if (room.recording?.ready && !room.recordingInterrupted) {
-      try { await this.upstream(() => room.recording!.ready!()); }
-      catch { await this.interruptRecording(room); }
-    }
     if (room.managed && room.recordingInterrupted) throw unavailable();
     if (room.recording && !participant.recordingConsent) {
       if (!consent) throw consentRequired();
@@ -767,7 +787,9 @@ export class PrivateMeetingSfu {
     return this.hasRosterRoom(workspace, roomId) && this.rooms.get(roomId)?.locked === true;
   }
 
-  rosterCredentials(actor: SfuActor, roomId: string, session: string, consent = false): Promise<MeetingSfuCredentials> {
+  async rosterCredentials(actor: SfuActor, roomId: string, session: string, consent = false): Promise<MeetingSfuCredentials> {
+    const candidate = this.access(actor, roomId);
+    if (candidate.managed && consent) await this.probeRecording(candidate);
     return this.serial(async () => {
       const room = this.access(actor, roomId);
       if (!room.managed) throw denied();

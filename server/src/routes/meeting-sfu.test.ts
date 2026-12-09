@@ -520,6 +520,31 @@ test("正式录制控制面丢失而无 webhook：签发新媒体前探测并关
   } finally { service.close(); }
 });
 
+test("同房探活合并；慢录制后端不阻塞另一房间，3 秒缓存也不覆盖签名失效事件", async () => {
+  const { service, host, post } = rosterTelemetryFixture(async () => {});
+  const slow = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let probes = 0;
+  try {
+    const formal = await service.startRoster(host, 2, undefined, {
+      ready: () => { probes++; entered.resolve(); return slow.promise; }, append: async () => {},
+    });
+    const other = await service.create(host, 2);
+    const waiting = service.credentials(host, formal.id, true);
+    await entered.promise;
+    const second = service.credentials(host, formal.id, true);
+    expect((await service.credentials(host, other.id)).role).toBe("host");
+    expect(probes).toBe(1);
+    slow.resolve();
+    await Promise.all([waiting, second]);
+    await service.credentials(host, formal.id, true);
+    expect(probes).toBe(1);
+    await post(JSON.stringify({ event: "egress_ended", egressInfo: {
+      roomName: "ck-meeting-" + formal.id, egressId: "EG_late", status: "EGRESS_FAILED" } }));
+    await expect(service.credentials(host, formal.id, true)).rejects.toMatchObject({ status: 503 });
+  } finally { slow.resolve(); service.close(); }
+});
+
 test("名册出席仅来自签名媒体事件，同一参与者 SID 的信令恢复不重复签到", async () => {
   const { service, host, pass, guest, app, webhook, body, post, now, advance } = rosterTelemetryFixture();
   try {

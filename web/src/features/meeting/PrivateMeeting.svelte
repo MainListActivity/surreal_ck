@@ -1,4 +1,5 @@
 <script lang="ts">
+  import RecordingDisclosure from "./RecordingDisclosure.svelte";
   import RecordingIndicator from "./RecordingIndicator.svelte";
   import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog } from "../../lib/i18n/meeting";
@@ -522,13 +523,8 @@
   </header>
   {#if status === "idle"}
     {#if consentRequired && consentRoom !== roomId}
-      <p>{rosterManaged ? copy.recordingDisclosure : copy.dailyRecordingDisclosure}</p>
-      <label><input type="checkbox" onchange={(event) => {
-        if (event.currentTarget.checked) {
-          consentRoom = roomId;
-          void run(() => enter(roomId));
-        }
-      }} /> {copy.recordingConsent}</label>
+      <RecordingDisclosure formal={rosterManaged} ordinaryLabel={copy.dailyRecordingDisclosure} formalLabel={copy.recordingDisclosure}
+        acknowledgement={copy.recordingConsent} onack={() => { consentRoom = roomId; void run(() => enter(roomId)); }} />
     {:else}
     {#if rosterManaged}
       <button class="primary" disabled={busy} onclick={() => void run(() => enter(initialRoom))}>{copy.connectHost}</button>

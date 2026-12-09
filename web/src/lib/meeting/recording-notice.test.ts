@@ -7,7 +7,7 @@ import { recordingNotice } from "./recording-notice";
 Bun.plugin({
   name: "recording-indicator-test",
   setup(build) {
-    build.onLoad({ filter: /\/RecordingIndicator\.svelte$/u }, ({ path }) => ({
+    build.onLoad({ filter: /\/Recording(?:Indicator|Disclosure)\.svelte$/u }, ({ path }) => ({
       contents: compile(readFileSync(path, "utf8"), { generate: "server", filename: path }).js.code, loader: "js",
     }));
   },
@@ -26,4 +26,17 @@ test("实际录制组件：开启常驻提示、中断告警替换正常提示�
   expect(view(true, true)).toContain('role="alert"');
   expect(view(true, true)).not.toContain("本场正在录制");
   expect(view(false, false)).not.toContain("<p");
+});
+
+test("晚入场者先见对应的日常或正式告知，确认框默认不选中", async () => {
+  const { default: component } = await import("../../features/meeting/RecordingDisclosure.svelte");
+  const props = { ordinaryLabel: "本场正在录制", formalLabel: "本场正式存证", acknowledgement: "确认后入会", onack: () => {} };
+  for (const formal of [true, false]) {
+    const { body } = render(component, { props: { ...props, formal } });
+    expect(body).toContain(formal ? props.formalLabel : props.ordinaryLabel);
+    expect(body).not.toContain(formal ? props.ordinaryLabel : props.formalLabel);
+    expect(body).toContain('type="checkbox"');
+    expect(body).not.toContain("checked");
+    expect(body).toContain(props.acknowledgement);
+  }
 });
