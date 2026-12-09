@@ -30,11 +30,20 @@ node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts e2e/
 | #511 断线续读 | `items/reconnect-resume-511.spec.ts` | **是**（AI run + CDP 断网） | 同上 + `QA_ENABLE_WRITE=1` |
 | #550 试用单次消费 | `items/trial-single-use-550.spec.ts` | **是**（一次性消费，不可复跑） | 同上 + `QA_ENABLE_WRITE=1`；QA 账号须未消费过试用 |
 | #551 额度用尽停转写 | `items/transcription-quota-551.spec.ts` | **是** | 同上 + `QA_ENABLE_WRITE=1`；需运营预置接近用尽的配额帧 |
+| #557 访客等候室 | `items/guest-waiting-room-557.spec.ts` | **是**（建会议+准入，结束清理） | 主账号 + 匿名访客 context（无需账号）+ `QA_ENABLE_WRITE=1` |
+| VO04 办公室页 | `items/vo04-office-page.spec.ts` | 否 | 主账号 + `QA_MEMBER_EMAIL`/`QA_MEMBER_PASSWORD` |
+| /ops/ 配额页 | `items/ops-quota-readonly.spec.ts` | 否（严格只读，路由层拦截一切非 GET/HEAD） | `QA_OPS_EMAIL`/`QA_OPS_PASSWORD`；匿名子项无需凭证 |
+| MCP OAuth | `items/mcp-oauth.spec.ts` | 否（只到授权页，不点授权） | discovery 匿名；授权页用主账号 |
+| claims-vertical | `items/claims-vertical-573.spec.ts` | 部分是（xlsx 导入闭环，结束清理；token 核验只读） | 主账号 + `QA_ENABLE_WRITE=1`；`QA_CREDITOR_TOKEN`（可选 secret） |
+| VER/VO | `items/ver-vo-579.spec.ts` | 部分是（生命周期动作；只读核验默认跑） | 主账号 + member；生命周期需 `QA_ENABLE_WRITE=1` 且 QA 工作区已有员工 |
 
 GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容）：
 
-- secret `QA_LOGIN_EMAIL`：专用 QA 账号邮箱
+- secret `QA_LOGIN_EMAIL`：专用 QA 账号邮箱（主角色：主持人/管理员）
 - secret `QA_LOGIN_PASSWORD`：专用 QA 账号密码
+- secret `QA_MEMBER_EMAIL` / `QA_MEMBER_PASSWORD`：第二成员（普通成员，多角色项）
+- secret `QA_OPS_EMAIL` / `QA_OPS_PASSWORD`：运营账号（/ops/ 只读项）
+- secret `QA_CREDITOR_TOKEN`：债权人门户有效 token（可选；缺失则该项 skip）
 - variable `QA_WORKSPACE_SLUG`：专用 QA 工作区 slug（非机密）
 
 ## fixture 自检

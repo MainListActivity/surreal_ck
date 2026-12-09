@@ -157,3 +157,12 @@ test("参会页区分已核定金额、待核定和仅有财产担保，兼容�
     expect(voterStandingText(standing, "zh", meetingZh.voting)).toBe(summaryText);
   }
 });
+
+test("D50：日常和正式会议删除告知采用相同离线上限，不混淆合同期限或下载者副本", () => {
+  for (const key of ["deleteDailyWarning", "deleteFormalWarning"] as const) {
+    expect(meetingZh.rosterMeetingAdmin[key]).toContain("已删除内容不会从在线存储恢复；离线备份中的副本最长保留 35 天后自动失效，期间不会被重新上线。");
+    expect(meetingEn.rosterMeetingAdmin[key]).toContain("Deleted content will not be restored from online storage. Copies in offline backups expire automatically after at most 35 days and will not be brought back online during that time.");
+  }
+  expect(meetingZh.rosterMeetingAdmin.deleteFormalWarning).toContain("请核对会议标识并再次确认");
+  expect(meetingEn.rosterMeetingAdmin.deleteFormalWarning).toContain("Downloaded copies cannot be recalled. Verify the meeting ID and confirm:");
+});
