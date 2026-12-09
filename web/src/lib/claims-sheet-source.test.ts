@@ -12,17 +12,17 @@ const columns = [
   { key: "claims", label: "申报", field_type: "reference" },
 ];
 
-test("引用列不带入名册来源", () => {
+test("引用列不带入名册来源", async () => {
   expect(importableColumns(columns).map(({ key }) => key)).toEqual(["creditor_name", "id_type", "id_number", "contact", "phone"]);
 });
 
-test("台账行转成 CSV 后能被名册解析，并自动建议映射", () => {
+test("台账行转成 CSV 后能被名册解析，并自动建议映射", async () => {
   const csv = sheetRowsToCsv(importableColumns(columns), [
     { creditor_name: "远航供应链有限公司", id_type: "统一社会信用代码", id_number: "91320100MA02YH0001", contact: "王莉", phone: 13800001002 },
     { creditor_name: "盛达, 企业\"咨询\"中心", id_number: "92320100MA05SD0002" },
     { creditor_name: "", id_number: null },
   ]);
-  const rows = parseRosterWorkbook(new TextEncoder().encode(csv));
+  const rows = await parseRosterWorkbook(new TextEncoder().encode(csv));
   expect(rows).toHaveLength(3);
   expect(rows[2]?.[0]).toBe('盛达, 企业"咨询"中心');
   const detection = detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC);
