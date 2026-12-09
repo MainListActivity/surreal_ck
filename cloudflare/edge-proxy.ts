@@ -3,8 +3,13 @@ import {
   ROSTER_VERIFY_PATH, publicEntry, publicRateLimited,
 } from "@surreal-ck/shared/public-entry";
 import { applySecurityHeaders } from "@surreal-ck/shared/security-headers";
+import { expandBeacon, RUM_PATH, rumBeaconSchema } from "@surreal-ck/shared/rum";
 
 type RateLimit = { limit(options: { key: string }): Promise<{ success: boolean }> };
+// 结构化最小类型：避免为单个绑定引入 @cloudflare/workers-types 依赖。
+type AnalyticsEngineDataset = {
+  writeDataPoint(event: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
+};
 
 export interface Env {
   ORIGIN_BASE_URL: string;
@@ -12,6 +17,7 @@ export interface Env {
   TRIAL_REQUEST_ORIGIN?: string;
   PUBLIC_ENTRY_LIMIT: RateLimit;
   PUBLIC_MEETING_LIMIT: RateLimit;
+  RUM?: AnalyticsEngineDataset;
 }
 
 function cspReportEndpoint(request: Request): string {
@@ -70,6 +76,61 @@ function meetingTarget(body: Uint8Array | null, rosterVerify: boolean, fallback:
   }
 }
 
+
+const RUM_ALLOWED_ORIGINS = new Set(["https://www.maplayer.top", "https://l.maplayer.top"]);
+
+function rumCors(request: Request, headers: Headers): void {
+  const origin = request.headers.get("origin");
+  if (origin && RUM_ALLOWED_ORIGINS.has(origin)) {
+    headers.set("access-control-allow-origin", origin);
+    headers.set("vary", "Origin");
+  }
+}
+
+async function handleRumBeacon(request: Request, env: Env, reportEndpoint: string): Promise<Response> {
+  const headers = new Headers({ "cache-control": "no-store" });
+  applySecurityHeaders(headers, { reportEndpoint });
+  rumCors(request, headers);
+  if (request.method === "OPTIONS") {
+    headers.set("access-control-allow-methods", "POST, OPTIONS");
+    headers.set("access-control-allow-headers", "content-type");
+    headers.set("access-control-max-age", "86400");
+    return new Response(null, { status: 204, headers });
+  }
+  if (request.method !== "POST") {
+    return new Response(null, { status: 405, headers });
+  }
+  // DNT/GPC 服务端二次检查（客户端已检查，此处纵深防御）
+  if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") {
+    return new Response(null, { status: 204, headers });
+  }
+  if (!env.RUM) {
+    return new Response(null, { status: 204, headers });
+  }
+  let parsed: unknown;
+  try {
+    const text = await request.text();
+    if (text.length > 2048) return new Response(null, { status: 413, headers });
+    parsed = JSON.parse(text);
+  } catch {
+    return new Response(null, { status: 400, headers });
+  }
+  const result = rumBeaconSchema.safeParse(parsed);
+  if (!result.success) {
+    return new Response(null, { status: 422, headers });
+  }
+  const cf = (request as unknown as { cf?: { country?: string } }).cf;
+  const country = typeof cf?.country === "string" ? cf.country.slice(0, 2) : "ZZ";
+  for (const point of expandBeacon(result.data, country)) {
+    env.RUM.writeDataPoint({
+      blobs: [point.metric, point.path, point.lang, point.device, point.network, point.country],
+      doubles: [point.value],
+      indexes: [point.metric],
+    });
+  }
+  return new Response(null, { status: 204, headers });
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const reportEndpoint = cspReportEndpoint(request);
@@ -80,6 +141,13 @@ export default {
     const incoming = new URL(request.url);
     if (incoming.pathname.startsWith("/api/meeting/sfu/signal/")) {
       return jsonError(404, "meeting-signal-private-ingress", undefined, reportEndpoint);
+    }
+
+    // RUM 性能采集上报：第一方端点，隐私硬约束见 shared/src/rum.ts。
+    // 校验 strict schema（多余字段即拒）；DNT/GPC 服务端二次检查；
+    // 国家码仅取自 cf 对象（不落 IP/UA）；写入 Analytics Engine 后即弃请求体。
+    if (incoming.pathname === RUM_PATH) {
+      return handleRumBeacon(request, env, reportEndpoint);
     }
     const clientIp = request.headers.get("cf-connecting-ip") ?? "unknown";
     const entry = publicEntry(incoming.pathname);

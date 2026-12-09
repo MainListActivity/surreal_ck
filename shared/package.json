@@ -29,12 +29,16 @@
     "./delivery-upload-service": "./src/delivery-upload-service.ts",
     "./delivery-cloud-authorization": "./src/delivery-cloud-authorization.ts",
     "./delivery-cloud-policy": "./src/delivery-cloud-policy.ts",
-    "./*": "./src/*"
+    "./*": "./src/*",
+    "./rum-client": "./src/rum-client.ts",
+    "./rum": "./src/rum.ts",
+    "./rum-constants": "./src/rum-constants.ts"
   },
   "dependencies": {
     "age-encryption": "0.3.1",
     "dayjs": "^1.11.20",
     "surrealdb": "2.2.2",
+    "web-vitals": "^6.2.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -29,6 +29,14 @@ function chunkFailed(error: unknown) {
 }
 
 function mountLogin() {
+  // RUM：登录前首屏性能采集（隐私约束与采样见 shared/rum-client；后续可扩到登录后）。
+  void import("@surreal-ck/shared/rum-client").then(({ initRum }) => {
+    initRum({
+      endpoint: `${window.location.origin}/rum`,
+      pathTemplate: "/auth/login",
+      lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
+    });
+  }).catch(() => undefined);
   void import("./routes/auth/login.svelte").then(({ default: LoginRoute }) => mount(LoginRoute, { target: root }), chunkFailed);
 }
 
