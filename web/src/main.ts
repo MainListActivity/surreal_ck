@@ -5,6 +5,7 @@ import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-rec
 import { setPageLocale } from "./lib/i18n/locale";
 import { resolvePublicLocale } from "./lib/i18n/public-locale";
 import { parseRosterInvitation } from "./lib/meeting/roster";
+import { RUM_PATH } from "@surreal-ck/shared/rum-constants";
 
 const target = document.getElementById("app");
 if (!target) throw new Error("#app not found");
@@ -32,7 +33,7 @@ function mountLogin() {
   // RUM：登录前首屏性能采集（隐私约束与采样见 shared/rum-client；后续可扩到登录后）。
   void import("@surreal-ck/shared/rum-client").then(({ initRum }) => {
     initRum({
-      endpoint: `${window.location.origin}/rum`,
+      endpoint: `${window.location.origin}${RUM_PATH}`,
       pathTemplate: "/auth/login",
       lang: document.documentElement.lang?.startsWith("zh") ? "zh" : "en",
     });
