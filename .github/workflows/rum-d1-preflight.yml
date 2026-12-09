@@ -1,0 +1,46 @@
+name: RUM D1 preflight
+
+# Cloudflare 绑定类变更的合入前实证通道（教训固化：dry-run 不足以证明绑定可上传）——
+# 真实建库、canary worker 真实 deploy 带 D1 绑定、端到端落库验证、清理。
+#
+# 用法：workflow_dispatch 于 main（production 环境分支保护只允许 main），
+# 通过 ref 输入指定待验证分支；workflow 检出该分支的脚本执行。
+# 注意：write 权限用户本就能推送分支修改工作流，本通道不扩大权限面；
+# 但请勿在 ref 中传入未审阅的外部代码。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "待验证分支（检出其 scripts/ci/rum-d1-preflight.sh 执行）"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Canary deploy + end-to-end D1 write proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # CF secrets 为 production 环境作用域（与 deploy-probe-worker 同模式）——
+    # 裁决要求合入前用同一 token 在非生产路径（canary worker）实证。
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Install exact pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+
+      - name: Preflight canary deploy + end-to-end proof
+        run: bash scripts/ci/rum-d1-preflight.sh
