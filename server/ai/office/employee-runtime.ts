@@ -514,6 +514,7 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
         'SELECT db_name FROM workspace WHERE status = "active";',
       );
       let credentials = 0;
+      let swept = 0;
       for (const workspace of workspaces ?? []) {
         const database = typeof workspace.db_name === "string" ? workspace.db_name : "";
         if (!database) continue;
@@ -529,6 +530,8 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
           if (typeof row.subject === "string") subjects.set(keyOf(database, employeeId), row.subject);
           credentials += 1;
         }
+        swept += 1;
+        if (swept % 16 === 0) Bun.gc(true); // 首轮全量 sweep 的短命对象按批释放，避免随工作区数叠峰。
       }
       return { databases: (workspaces ?? []).length, credentials };
     },

@@ -42,6 +42,7 @@ import {
   type NativeQuotaRuntimeHandle,
 } from "./quota/runtime";
 import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
+import { logMemoryProfile, memoryProfileEnabled } from "./memory-profile";
 import { startInvitationConvergence } from "./invitations/invitation-convergence";
 
 type AppLike = {
@@ -233,12 +234,19 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     ?? (envName === "test" ? async () => undefined : initHealthProbe);
   const closeProbe = deps.closeHealthProbe ?? closeHealthProbe;
 
+  logMemoryProfile("startup-begin", true);
+  const memoryProfileTimer = memoryProfileEnabled()
+    ? setInterval(() => logMemoryProfile("runtime"), env.STARTUP_MEMORY_PROFILE_INTERVAL_MS)
+    : undefined;
+  memoryProfileTimer?.unref();
+
   let rootConnectionAttempted = false;
   try {
     await probeNativeQuota();
     rootConnectionAttempted = true;
     await initRoot();
     await verifyNativeQuota();
+    logMemoryProfile("native-quota-gate", true);
   } catch (cause) {
     if (rootConnectionAttempted) {
       try {
@@ -281,6 +289,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   let quotaRuntime: NativeQuotaRuntimeHandle;
   try {
     quotaRuntime = backgroundWorkers ? startQuota() : { stop() {} };
+    logMemoryProfile("quota-runtime-started", true);
   } catch (cause) {
     try {
       await closeRoot();
@@ -305,23 +314,31 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const nativeMeetingGc = envName === "test" || !backgroundWorkers ? undefined : startNativeMeetingGc();
 
   console.info("[server] listening", { host, port, env: envName, backgroundWorkers });
+  logMemoryProfile("listening", true);
 
   const legalRetention = envName !== "test" && !selfHosted && backgroundWorkers ? startLegalRetention() : undefined;
   const licenseReminders = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleLicenseReminders() : undefined;
   const chargebackAlerts = envName !== "test" && !selfHosted && backgroundWorkers ? startPaddleChargebackAlertLoop() : undefined;
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
+  logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
   const citationReconcile = backgroundWorkers ? runCitationReconcile() : undefined;
   // 旧内容逐行比对同理：启动前只检查迁移标记，完整比对由正式进程监听后后台跑。
-  const contentCopyAudit = backgroundWorkers ? runAfterListen("content-copy-audit", verifyContentCopy) : undefined;
+  const contentCopyAudit = backgroundWorkers
+    ? runAfterListen("content-copy-audit", async () => {
+      if (citationReconcile) await citationReconcile.done;
+      await verifyContentCopy();
+    })
+    : undefined;
   const { reconcileLoop, funnelLoop, paddleReconciliation, paddleBillingCountry, testSubjectReaper, employeeReconciler } = handles;
 
   return {
     server,
     async shutdown(signal: string): Promise<void> {
+      if (memoryProfileTimer) clearInterval(memoryProfileTimer);
       console.info("[server] shutting down", { signal });
       // 先停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       await drainServer(server, shutdownDrainMs);
@@ -359,16 +376,18 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     // 启动步骤均幂等；发布桥接时与旧进程并发写同一批记录，事务冲突整步重试。
     await retryAtomicConflict(run);
     if (envName !== "test") console.info("[server] boot step", { step, durationMs: Date.now() - startedAt });
+    logMemoryProfile(`boot:${step}`, true);
   }
 
-  function runCitationReconcile(): { abandon(): void } {
+  function runCitationReconcile(): { abandon(): void; done: Promise<void> } {
     let abandoned = false;
     const startedAt = Date.now();
-    reconcileContentCitations().then(
+    const done = reconcileContentCitations().then(
       (result) => {
         if (envName !== "test") {
           console.info("[platform-content] citation resolutions reconciled", { result, durationMs: Date.now() - startedAt });
         }
+        logMemoryProfile("post:citation-reconcile", true);
       },
       (cause: unknown) => {
         if (abandoned) return;
@@ -377,7 +396,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
         });
       },
     );
-    return { abandon: () => { abandoned = true; } };
+    return { done, abandon: () => { abandoned = true; } };
   }
 
   function runAfterListen(step: string, run: () => Promise<unknown>): { abandon(): void } {
@@ -386,6 +405,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     run().then(
       () => {
         if (envName !== "test") console.info("[server] post-listen step", { step, durationMs: Date.now() - startedAt });
+        logMemoryProfile(`post:${step}`, true);
       },
       (cause: unknown) => {
         if (abandoned) return;
