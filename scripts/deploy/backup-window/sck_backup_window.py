@@ -132,7 +132,7 @@ def fenced_config(original):
     replacement = (
         "handle {\n"
         + indent + "    header Retry-After " + RETRY_AFTER + "\n"
-        + indent + "    respond 503 \"database backup maintenance window\"\n"
+        + indent + "    respond \"database backup maintenance window\" 503\n"
         + indent + "}"
     )
     begin, end = start, items[pairs[block]].end
@@ -309,7 +309,7 @@ def verify_fence_intact(state):
         except OSError:
             violations.append("caddyfile-unreadable")
         else:
-            if b'respond 503 "database backup maintenance window"' not in content:
+            if b'respond "database backup maintenance window" 503' not in content:
                 violations.append("caddyfile-not-fenced")
             else:
                 runtime = caddy_runtime_fenced()
