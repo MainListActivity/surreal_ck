@@ -20,9 +20,9 @@ Status: ready-for-human
 
 - [x] 平台代码、新增 `.surql` schema、API 路径与提示词中零法律/破产硬编码词汇；破产债权人会议预设通过模板包配置注入并通过模板集成测试。
 - [x] admin 批量签发遵循原生配额预检，余额不足或并发冲突时整批回滚不留残余；导出 CSV 具备防公式注入转义，库内仅存令牌哈希。
-- [ ] 外部主体在无账号、无客户端的手机/桌面浏览器中凭专属链接 + 访问码实名入会，展示名锁定为名册真实名称；错误链接/过期/已吊销/错访问码返回不可区分的统一错误并触发限速。
-- [ ] 同一令牌在第二个浏览器登录时触发单活互踢（旧端在 SFU 与信令双侧断开并提示被顶下线）；admin 吊销某主体令牌后，该主体立刻被踢出且无法重入。
-- [ ] 真实公司 SurrealDB fork 集成测试（覆盖批量事务回滚、配额拦截、互踢、吊销、零 DB 越权）+ 真实浏览器实测全部通过。
+- [ ] 外部主体在无账号、无客户端的手机/桌面浏览器中凭专属链接 + 访问码实名入会，展示名锁定为名册真实名称；错误链接/过期/已吊销/错访问码返回不可区分的统一错误并触发限速。 **待 QA 登录态核验**：隔离桌面及真实手机分别通过测试邀请与访问码进入；核对锁名、过期/吊销/错码统一提示，使用隔离测试已有的限速回执。（[#313](https://github.com/MainListActivity/surreal_ck/pull/313)、[#317](https://github.com/MainListActivity/surreal_ck/pull/317)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)、[#365](https://github.com/MainListActivity/surreal_ck/pull/365)）
+- [ ] 同一令牌在第二个浏览器登录时触发单活互踢（旧端在 SFU 与信令双侧断开并提示被顶下线）；admin 吊销某主体令牌后，该主体立刻被踢出且无法重入。 **待 QA 登录态核验**：同一合成身份在两个浏览器先后加入，记录旧端媒体、信令及被替换提示；管理员吊销后记录断流与旧邀请失效。既有 79ms 为吊销断流，不证明全部提示。（[#313](https://github.com/MainListActivity/surreal_ck/pull/313)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [x] 真实公司 SurrealDB fork 集成测试（覆盖批量事务回滚、配额拦截、互踢、吊销、零 DB 越权）+ 真实浏览器实测全部通过。 **已满足（主线证据）**：公司 fork 已覆盖配额、批量回滚、互踢、吊销及数据边界；隔离 Chrome 真实页面与 LiveKit 联测有独立媒体/信令和拒绝回执。不等同物理手机或公网真人挑战。（[#313](https://github.com/MainListActivity/surreal_ck/pull/313)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`01`、`07`（复用 `external-collaborator-portal` 令牌安全契约）。  
 **验证方式**：真实 fork 集成测试 + 模板包测试 + 浏览器多端互踢/吊销实测。

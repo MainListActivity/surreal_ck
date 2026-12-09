@@ -19,10 +19,10 @@ Status: ready-for-human
 
 - [x] 外部名册主体断线重连 2 次后，签到名册仍只统计 1 位出席主体，且完整保留各段在线时间与累计时长；未入会名册主体明确标为缺席（真实 fork、三段媒体事件夹具）。
 - [x] 表决截止时间到达后提交返回 `409`；重复提交同一版本不产生重复计票；并发多主体同时投票无丢票或计数漂移（真实 fork）。
-- [ ] 参会人下载个人回执 PDF 仅包含本人核验身份、议题与提交记录，严禁泄露他人投票或工作区内部备注。
+- [x] 参会人下载个人回执 PDF 仅包含本人核验身份、议题与提交记录，严禁泄露他人投票或工作区内部备注。 **已满足（主线证据）**：本人会话限定其票据；真实 fork 测试覆盖无票、失权拒绝及不同主体回执。PDF 逐字段绘制本人身份、议题、本人选项与说明，不输出管理端表决明细。（[#315](https://github.com/MainListActivity/surreal_ck/pull/315)、[#369](https://github.com/MainListActivity/surreal_ck/pull/369)、[#375](https://github.com/MainListActivity/surreal_ck/pull/375)、[#505](https://github.com/MainListActivity/surreal_ck/pull/505)）
 - [x] 点击回写工作簿前执行原生记录配额预检，超额时拒绝并给出清晰中文提示；正常回写具有幂等性，重复点击不写重复记录。
 - [x] 平台代码与 schema 中零法律/破产硬编码词汇；破产债权人会议的表决项与金额权重映射由模板包配置验证通过。
-- [ ] 真实公司 SurrealDB fork 集成测试 + 浏览器端到端表决与回写实测全部通过。
+- [x] 真实公司 SurrealDB fork 集成测试 + 浏览器端到端表决与回写实测全部通过。 **已满足（主线证据）**：在公司 fork 与真实隔离 Chrome 上，主持发起两项表决、参会人投票并留异议；散会后核对 34 条签到与 4 条统计、2 票及 1 条异议。本框不涵盖后续 D29/D35 变动的生产复核。（[#315](https://github.com/MainListActivity/surreal_ck/pull/315)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`08`、`09`。  
 **验证方式**：真实 fork 事务/并发/配额集成测试 + 模板包测试 + 浏览器端到端实测与 PDF/CSV 抽检。

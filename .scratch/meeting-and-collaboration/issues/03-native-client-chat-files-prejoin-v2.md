@@ -17,11 +17,11 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] 连续多条消息正确合并分组，断网发送失败显示重试按钮且不丢草稿；文件显式接收、拒绝、进度与取消流程在桌面端真实跑通。
-- [ ] 点击「立即开会」或「加入会议」必经会前检查；拒绝摄像头权限后仍可正常仅音频入会且不反复弹权限窗。
-- [ ] 发起屏幕共享时未选源无法开始；共享本窗口/全屏期间不出现画面无限递归嵌套，停止共享后立即释放采集并消除红标。
-- [ ] 会议中点击「返回消息」后音频/共享保持不断，右下角迷你条可一键静音、切回舞台或离开。
-- [ ] 新增 headless 组件与模型测试覆盖全部状态转换，`native-client` 测试集全绿。
+- [ ] 连续多条消息正确合并分组，断网发送失败显示重试按钮且不丢草稿；文件显式接收、拒绝、进度与取消流程在桌面端真实跑通。 **待 QA 登录态核验**：两台候选桌面端发送连续消息、离线发草稿并重试；互发合成文件，分别接收、拒绝、中途取消并录像核对进度。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 点击「立即开会」或「加入会议」必经会前检查；拒绝摄像头权限后仍可正常仅音频入会且不反复弹权限窗。 **待 QA 登录态核验**：分别从建会和入会入口打开预检，拒绝物理摄像头后纯音频接入，退出再入，核对权限窗次数。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 发起屏幕共享时未选源无法开始；共享本窗口/全屏期间不出现画面无限递归嵌套，停止共享后立即释放采集并消除红标。 **待 QA 登录态核验**：不选共享源确认不能开始；分别选择窗口与全屏，观察远端有无递归，停止后核对采集与红标均释放。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 会议中点击「返回消息」后音频/共享保持不断，右下角迷你条可一键静音、切回舞台或离开。 **待 QA 登录态核验**：保持语音及共享时返回消息，远端连续观察媒体；依次验证迷你条静音、回舞台、离场。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 新增 headless 组件与模型测试覆盖全部状态转换，`native-client` 测试集全绿。 **待 QA 登录态核验**：将消息、重试、接收/拒绝/进度/取消、权限拒绝、共享停止与迷你条转换逐个映射到候选版 headless 测试及全套绿灯 CI 回执；既有 129+25 项回归未声明穷尽各状态。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`02`。  
 **验证方式**：Rust 单元测试 + headless UI 测试 + 真实桌面端音视频/文件/共享手测录屏。
