@@ -1,13 +1,14 @@
 ---
 import DocumentLayout from "../../../layouts/DocumentLayout.astro";
 import { privateCloud, hosted } from "../../../i18n/price-display";
+import { pricingProductNode } from "../../../seo/jsonld";
 const labels: Record<string, string> = {
   "Software license": "软件授权", "Support & updates": "支持与更新",
   "Onboarding package": "实施服务包", "Consulting": "咨询服务",
 };
 const localize = (value: string) => value.replace(" / seat / year", " / 席 / 年").replace(" / year (one-time)", " / 年（一次性支付）").replace(" / year", " / 年").replace(" / hour", " / 小时");
 ---
-<DocumentLayout title="价格" locale="zh" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="了解吉吉 Workspace 私有云软件授权、支持服务与托管套餐的区域价格。">
+<DocumentLayout title="价格" locale="zh" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="了解吉吉 Workspace 私有云软件授权、支持服务与托管套餐的区域价格。" jsonld={[pricingProductNode()]}>
   <h2>私有云</h2>
   <p>软件一次性授权，不限用户数，部署在你自己的云账户中。首年包含升级与支持，之后可按需续订。</p>
   <table data-price-table="private">

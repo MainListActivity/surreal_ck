@@ -8,8 +8,9 @@ import DocumentLayout from "../../layouts/DocumentLayout.astro";
 import PaddleCheckout from "../../components/PaddleCheckout.astro";
 
 import { privateCloud, hosted } from "../../i18n/price-display";
+import { pricingProductNode } from "../../seo/jsonld";
 ---
-<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms.">
+<DocumentLayout title="Pricing" locale="en" alternates={{ en: "/pricing/", zh: "/zh/pricing/" }} description="Private Cloud and hosted pricing for Jiji Workspace, including licenses, support, seats, AI credits, and refund terms." jsonld={[pricingProductNode()]}>
   <p>Run Jiji in your own cloud account with a one-time license.{" "}<span class="hosted">Or let us host it for you with per-seat pricing.</span> <span class="excludes-tax">Prices exclude sales tax and VAT, which our reseller Paddle calculates at checkout.</span><span class="cny">Prices in CNY include tax.</span></p>
   <p class="status">Early access: the web app has an English setting, though some workflows and content still appear in Chinese. Private Cloud automated delivery is in development. We will not charge for anything before it is available to you.</p>
 

@@ -18,6 +18,7 @@ import Brand from "../../components/Brand.astro";
 import DesktopDownload from "../../components/DesktopDownload.astro";
 import LoginDialog from "../../components/LoginDialog.astro";
 import BaseLayout from "../../layouts/BaseLayout.astro";
+import { breadcrumbNode, organizationNode, softwareApplicationNode } from "../../seo/jsonld";
 import {
   bankruptcyNavigation,
   capabilityCards,
@@ -46,6 +47,7 @@ const iconByName = {
   alternates={{ zh: "/zh/bankruptcy/" }}
   title="吉吉｜破产管理人与律所的债权对账与法律研究工作台"
   description="面向破产管理人与律所：破产债权表按模板结构化建簿，申报记录逐项核对，AI 法律研究与引用保存留在同一工作台。第一阶段邀请制免费试用。"
+  jsonld={[organizationNode(), softwareApplicationNode("zh"), breadcrumbNode([{ name: "首页", path: "/zh/" }, { name: "破产专题", path: "/zh/bankruptcy/" }])]}
 >
   <div class="page-shell">
     <header class="site-header">
