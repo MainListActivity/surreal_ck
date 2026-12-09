@@ -125,10 +125,29 @@ jobs:
           tar -xzf /tmp/caddy.tgz -C /tmp caddy
           /tmp/caddy version
 
+      - name: Extract fork binary from pinned production image
+        # 在途写边界实证测试必须用生产同版本 fork；镜像 digest 与 compose 冒烟同源
+        #（.env.example 固定注释行），缺失即失败——不允许回退 vanilla。
+        run: |
+          set -euo pipefail
+          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1 || true)"
+          if [ -z "$line" ]; then
+            echo "::error::.env.example 缺少生产 fork receipt digest 记录"
+            exit 1
+          fi
+          image="${line#'# '}"
+          docker pull -q "$image" >/dev/null
+          container="$(docker create "$image")"
+          docker cp "$container:/surreal" /tmp/surreal-fork
+          docker rm "$container" >/dev/null
+          chmod +x /tmp/surreal-fork
+          /tmp/surreal-fork version
+
       - name: Test host maintenance and backup scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           CADDY_BINARY: /tmp/caddy
+          SURREAL_FORK_BINARY: /tmp/surreal-fork
         run: |
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
