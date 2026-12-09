@@ -22,7 +22,7 @@ Status: done
 
 - [ ] `/zh/` 各页面与当前生产中文页面截图对比无差异；旧 URL 301 到 `/zh/`。 **待 QA 登录态核验（实际为人工视觉，不用老板账号）**：#409 只留存首页、破产专题 1440px 比对。请对迁移前各中文页面（首页、破产、试用、隐私、条款）及对应新路由在同一浏览器/视口/字体下双侧截图，记录刻意改版与非预期差异；#409 保留旧子路径 301，英文首页已上线，根路径不是永久 301。
 - [x] 产物中无 `fonts.googleapis.com` / `fonts.gstatic.com`。主干 #409、#484：静态产物门禁禁止两个域名，Quality 构建执行；本次 17 页复验通过。
-- [ ] 中间件在 `wrangler pages dev` 下可用 `cf` 模拟不同国家，`data-region` 正确；手动切换后保持。主干 #409、#427 已有判定与 Cookie；本次实现为真实属性 `data-site-region` 补兼容别名 `data-region`。本地 Wrangler Pages 4.135.0 运行真实构建 Worker，测试夹具只注入请求的 cf.country：US→us、DE→eu、CN→cn；选择 eu 后从 CN 新请求仍为 eu，两属性一致。本改动合并前保持未勾选。
+- [x] 中间件在 `wrangler pages dev` 下可用 `cf` 模拟不同国家，`data-region` 正确；手动切换后保持。主干 #409、#427 已有判定与 Cookie；本次实现为真实属性 `data-site-region` 补兼容别名 `data-region`。本地 Wrangler Pages 4.135.0 运行真实构建 Worker，测试夹具只注入请求的 cf.country：US→us、DE→eu、CN→cn；选择 eu 后从 CN 新请求仍为 eu，两属性一致。实现与验收证据：[PR #600](https://github.com/MainListActivity/surreal_ck/pull/600)，随该 PR 合并到 main 生效；不代表生产已验收。
 - [x] `pnpm --filter @surreal-ck/marketing build`、`typecheck`、`test` 通过；门禁在 CI 中执行。主干 #409、#484，Quality 的 Build marketing site 步骤执行静态门禁。本次改动本地营销 build（17 页）、typecheck（0 错）、test（71/71）通过；不等价于本次远端 Quality 已过。
 
 ## Comments
