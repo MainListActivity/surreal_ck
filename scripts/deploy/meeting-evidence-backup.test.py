@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+import datetime as dt
+import fcntl
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+CLI = Path(__file__).with_name("meeting-evidence-backup.py")
+SCOPE = "v1/ws/" + "a" * 64
+OTHER = "v1/ws/" + "b" * 64
+REMOTE = "fixture:bucket/meeting-evidence"
+
+
+class TestBackup(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.vault, self.remote, self.custody, self.scratch, self.stage, bin_dir = [
+            self.root / k for k in ["vault", "store", "custody", "scratch", "staging", "bin"]]
+        for d in [self.vault, self.remote, self.custody, self.scratch, self.stage, bin_dir]:
+            d.mkdir(mode=0o700)
+        self.config = self.root / "rclone.conf"
+        self.config.touch(mode=0o600)
+        fake = bin_dir / "rclone"
+        fake.write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import os, shutil, sys
+assert sys.argv[1]=='--config'
+action, name = sys.argv[3:5]
+path = Path(os.environ['FAKE_R2']) / name.split('/')[-1]
+if action=='rcat':
+    with path.open('xb') as out: shutil.copyfileobj(sys.stdin.buffer,out)
+    if os.getenv('DURING'): Path(os.environ['DURING']).write_bytes(b'changed-after-put'*10)
+elif action=='cat':
+    if os.getenv('CORRUPT'): sys.stdout.buffer.write(b'corruption')
+    else:
+        with path.open('rb') as inp: shutil.copyfileobj(inp,sys.stdout.buffer)
+else: raise AssertionError('no list/delete permission')
+""")
+        fake.chmod(0o700)
+        self.env = dict(os.environ, FAKE_R2=str(self.remote), PATH=str(bin_dir) + os.pathsep + os.environ["PATH"])
+        for scope in [SCOPE, OTHER]:
+            for name, data in [("root.sha256", b"r" * 120), ("manifest.json", b"m" * 200), ("files/media.bin", b"x" * 4096)]:
+                self.write(scope + "/" + name, data)
+        self.write("v1/ws/" + "c" * 64 + "/files/unsealed.bin", b"u" * 100)
+        self.write("v1/evidence-jobs/finalization/pending/" + "d" * 64, b"job" * 50)
+
+    def write(self, key, data):
+        target = self.vault / key
+        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        target.write_bytes(data)
+        target.chmod(0o600)
+        return target
+
+    def call(self, args, ok=True, **env):
+        p = subprocess.run(["python3", "-B", str(CLI), *map(str, args), "--scratch", str(self.scratch),
+            "--remote", REMOTE, "--rclone-config", str(self.config)], env={**self.env, **env},
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(p.returncode == 0, ok, p.stderr)
+        return json.loads(p.stdout) if ok else p.stderr
+
+    def backup(self, **kwargs):
+        return self.call(["backup", "--evidence-dir", self.vault, "--custody-dir", self.custody], **kwargs)
+
+    def restore(self, receipt, current=None, **kwargs):
+        return self.call(["restore", "--current-evidence-dir", current or self.vault,
+            "--receipt", receipt, "--staging-parent", self.stage], **kwargs)
+
+    def test_current_intent_dominates_old_unpurged_media_and_refuses_stale_authority(self):
+        original = self.backup()
+        self.assertEqual(original["unsealed_skipped"], 1)
+        stale = self.root / "stale"
+        shutil.copytree(self.vault, stale)
+        marker = self.write(SCOPE + "/audit/delete-intent.json", b"i" * 180)
+        new = self.backup()
+        with tarfile.open(self.remote / new["object"]) as tar:
+            self.assertEqual(tar.getmember(SCOPE + "/files/media.bin").size, 0)
+            self.assertNotIn(SCOPE + "/root.sha256", tar.getnames())
+            self.assertFalse(any("unsealed" in n or "evidence-jobs" in n for n in tar.getnames()))
+        self.restore(original["receipt"], stale, ok=False)
+        result = self.restore(original["receipt"])
+        tree = Path(result["stage"]) / "quarantine"
+        self.assertEqual((tree / SCOPE / "files/media.bin").stat().st_size, 0)
+        self.assertEqual((tree / SCOPE / "audit/delete-intent.json").read_bytes(), marker.read_bytes())
+        self.assertEqual((tree / OTHER / "files/media.bin").read_bytes(), b"x" * 4096)
+        self.assertEqual((tree / OTHER / "root.sha256").read_bytes(), b"r" * 120)
+        marker.unlink()
+        self.backup(ok=False)
+        self.assertEqual(len(list(self.remote.iterdir())), 2)
+
+    def test_total_disk_loss_yields_only_blocked_ciphertext_and_masks_previously_witnessed_deletes(self):
+        old = self.backup()
+        self.write(SCOPE + "/audit/delete-intent.json", b"d" * 140)
+        self.backup()
+        shutil.rmtree(self.vault)
+        self.restore(old["receipt"], ok=False)
+        result = self.call(["stage-loss", "--receipt", old["receipt"], "--staging-parent", self.stage])
+        self.assertTrue(result["blocked"])
+        stage = Path(result["stage"])
+        self.assertEqual({p.name for p in stage.iterdir()}, {"BLOCKED-NO-CURRENT-DELETION-AUTHORITY", "BLOCKED-ciphertext.tar"})
+        with tarfile.open(stage / "BLOCKED-ciphertext.tar") as tar:
+            self.assertFalse(any(p.endswith("/root.sha256") for p in tar.getnames()))
+            self.assertEqual(tar.getmember(SCOPE + "/files/media.bin").size, 0)
+            self.assertEqual(tar.extractfile(OTHER + "/files/media.bin").read(), b"x" * 4096)
+
+    def test_readback_and_mutation_leave_no_receipt(self):
+        self.backup(ok=False, CORRUPT="1")
+        self.backup(ok=False, DURING=str(self.vault / SCOPE / "files/media.bin"))
+        self.assertFalse(list(self.custody.glob("*.receipt.json")))
+
+    def test_copy_race_aborts_before_upload_and_parallel_writer_cannot_acquire_destination(self):
+        spec = importlib.util.spec_from_file_location("d50_local_fixture", CLI)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        original = module.make_snapshot
+
+        def changing(*args):
+            result = original(*args)
+            self.write(SCOPE + "/audit/delete-intent.json", b"pending" * 20)
+            return result
+
+        with patch.object(module, "make_snapshot", side_effect=changing), patch.object(module, "transfer") as transport:
+            with self.assertRaisesRegex(ValueError, "no upload"):
+                module.backup(SimpleNamespace(remote=REMOTE), self.scratch, self.vault, self.custody, ["fixture"])
+            transport.assert_not_called()
+        fd = os.open(self.custody, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.backup(ok=False)
+            self.assertFalse(list(self.remote.iterdir()))
+        finally:
+            os.close(fd)
+
+    def test_links_overlap_and_corrupt_download(self):
+        original = self.backup()
+        source = self.vault / OTHER / "files/media.bin"
+        source.unlink()
+        source.symlink_to(self.vault / SCOPE / "files/media.bin")
+        self.backup(ok=False)
+        self.restore(original["receipt"], ok=False)
+        source.unlink()
+        self.write(OTHER + "/files/media.bin", b"x" * 4096)
+        self.restore(original["receipt"], ok=False, CORRUPT="1")
+        self.call(["restore", "--current-evidence-dir", self.vault, "--receipt", original["receipt"],
+            "--staging-parent", self.vault], ok=False)
+        self.assertFalse(list(self.stage.iterdir()))
+
+    def test_expiry_future_and_tar_traversal(self):
+        original = self.backup()
+        receipt = Path(original["receipt"])
+        record = json.loads(receipt.read_bytes())
+        for delta in [-35, 2]:
+            stamp = (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=delta)).strftime("%Y%m%dT%H%M%SZ")
+            altered = {**record, "object": "meeting-evidence-" + stamp + "-" + "a" * 32 + ".tar"}
+            receipt.write_text(json.dumps(altered))
+            self.assertIn(b"35-day", self.restore(receipt, ok=False))
+        tarpath = self.remote / record["object"]
+        with tarfile.open(tarpath, "w") as tar:
+            entry = tarfile.TarInfo(SCOPE + "/files/../../../../unowned")
+            entry.size = 100
+            tar.addfile(entry, io.BytesIO(b"x" * 100))
+        record.update(bytes=tarpath.stat().st_size, sha256=hashlib.sha256(tarpath.read_bytes()).hexdigest())
+        receipt.write_text(json.dumps(record))
+        self.restore(receipt, ok=False)
+        self.assertFalse(list(self.stage.iterdir()))
+        self.assertFalse((self.root / "unowned").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
