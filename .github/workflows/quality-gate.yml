@@ -125,6 +125,7 @@ jobs:
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
+          python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
           python3 scripts/production-probe.test.py
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \

@@ -565,6 +565,63 @@ class AccessBoundary:
         return None
 
 
+REDACTION_SCAN_TOKENS = re.compile(rb"[\\'\"`]")
+
+
+class DataRedactionScan:
+    """流式扫描非 access 导出内容中的脱敏占位符。
+
+    非 access 的 DEFINE 行是 schema 自有位置：密钥/passhash 子句同样是带引号字符串，
+    与字面量无法仅靠词法区分，因此整行严格——任何位置出现占位符都拒绝（fail closed）。
+    数据语句（INSERT/UPSERT/RELATE 等）中字符串字面量是用户内容，原样保留；
+    字面量之外的占位符没有任何合法来源，仍然拒绝。字符串状态跨 chunk 保持，
+    占位符跨 chunk 边界的匹配靠字面量外字节滑动窗口完成。"""
+
+    def __init__(self):
+        self.quote = None
+        self.skip_byte = False
+        self.carry = b""
+
+    def feed_strict(self, chunk):
+        if REDACTED_KEY in self.carry + chunk:
+            raise RuntimeError("redaction placeholder outside permitted access key clauses")
+        self.carry = (self.carry + chunk)[-(len(REDACTED_KEY) - 1):]
+
+    def feed_data(self, chunk):
+        pos = 0
+        end = len(chunk)
+        while pos < end:
+            if self.skip_byte:
+                pos += 1
+                self.skip_byte = False
+                continue
+            match = REDACTION_SCAN_TOKENS.search(chunk, pos)
+            boundary = match.start() if match else end
+            if self.quote is None:
+                segment = self.carry + chunk[pos:boundary]
+                if REDACTED_KEY in segment:
+                    raise RuntimeError("redaction placeholder outside permitted access key clauses")
+                self.carry = segment[-(len(REDACTED_KEY) - 1):]
+                if match is None:
+                    return
+                byte = chunk[match.start()]
+                pos = match.start() + 1
+                if byte != 92:
+                    self.quote = byte
+            else:
+                if match is None:
+                    return
+                byte = chunk[match.start()]
+                if byte == 92:
+                    if match.start() + 1 >= end:
+                        self.skip_byte = True
+                    pos = match.start() + 2
+                else:
+                    if byte == self.quote:
+                        self.quote = None
+                    pos = match.start() + 1
+
+
 def transform_access_statement(original, output, first, directory):
     boundary = AccessBoundary()
     header = b""
@@ -655,7 +712,8 @@ def transform_export(source, destination):
     replacements = 0
     records = []
     start_of_line = True
-    tail = b""
+    strict_schema = False
+    scan = DataRedactionScan()
     with open(source, "rb") as original, private_file(destination) as output:
         while chunk := original.readline(TRANSFER_CHUNK):
             if start_of_line and chunk.lstrip().startswith(b"DEFINE ACCESS "):
@@ -664,12 +722,15 @@ def transform_export(source, destination):
                 if record is not None:
                     records.append(record)
                 start_of_line = chunk.endswith(b"\n")
-                tail = chunk[-(len(REDACTED_KEY) - 1):]
+                strict_schema = False
                 continue
-            if REDACTED_KEY in tail + chunk:
-                raise RuntimeError("redaction placeholder outside permitted access key clauses")
+            if start_of_line:
+                strict_schema = chunk.lstrip().startswith(b"DEFINE ")
+            if strict_schema:
+                scan.feed_strict(chunk)
+            else:
+                scan.feed_data(chunk)
             output.write(chunk)
-            tail = chunk[-(len(REDACTED_KEY) - 1):]
             start_of_line = chunk.endswith(b"\n")
     return {"replacements": replacements, "record_accesses": records}
 

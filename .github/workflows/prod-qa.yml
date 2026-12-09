@@ -30,8 +30,6 @@ on:
           - "mcp-oauth"
           - "claims-vertical-573"
           - "ver-vo-579"
-          - "anon-a11y"
-          - "anon-seo-meta"
       enable_write:
         description: "显式允许写操作项（QA 工作区内写业务数据/消耗额度）"
         type: boolean

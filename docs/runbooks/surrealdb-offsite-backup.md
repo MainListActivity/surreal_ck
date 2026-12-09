@@ -35,6 +35,8 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 
 全部未配置时 no-op；任一出口失败只写 journal（不含 URL 与凭证），不影响备份单元。文件在 `scripts/deploy/ops-alert/`。
 
+告警 `detail` 自 2026-12-09 起携带 `failure_excerpt`：失败单元尾部 journal 的最后 4 行非空行（每行 ≤240 字符、总计 ≤800 字符，常见凭证模式遮蔽为 `[masked]`），用于在 ops_alert 里直接看到失败原因（如转换拒绝的具体行），不必先上主机查 journal。脱敏为尽力而为，单元 stderr 按约定本就不应输出密钥。
+
 在生产主机按下列步骤安装（以 root 执行，不改备份脚本与定时器）：
 
 ```bash
