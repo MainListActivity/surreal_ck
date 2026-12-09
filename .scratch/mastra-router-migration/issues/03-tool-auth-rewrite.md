@@ -35,7 +35,7 @@ Label: needs-triage
   - ⚠️ **未做**：真实 participant vs admin-only 表的 PERMISSIONS 拒绝是 DB 引擎行为，需 live SurrealDB 集成测试；本轮以假 session + 抛错替身覆盖到「session 缺失即抛」「query 抛 PERMISSIONS 即向上抛」。留到有 DB 的集成测试簇。
 - [ ] 〔M03.1〕changefeed 验证：用 admin OIDC 登录，让 Router workflow 跑一遍 dashboard draft → 写入归因到 `$auth = 该 admin user`，不是任何 service。
   - ⚠️ **未做**：需 live SurrealDB + 真实 OIDC token。session 透传管道已就位（`RouterRuntime.surrealSession` → `executeStep` → `agent.stream({ requestContext })` → tool `getSurrealSession`），归因正确性等集成测试验证。
-- [ ] 〔M03.2〕任何 tool 抛 SurrealDB PERMISSIONS 拒绝 → Router workflow 不崩，把错误转给 chitchat agent 兜底。
+- [x] 〔M03.2〕任何 tool 抛 SurrealDB PERMISSIONS 拒绝 → Router workflow 不崩，把错误转给 chitchat agent 兜底。
   - ⚠️ **本轮未做，刻意推迟**（见下 Notes）。本轮只交付「tool 层正确抛错、不吞」；workflow 层的 chitchat 兜底是独立的编排行为改动。
 
 ## 本轮（D1-03）实际交付
@@ -59,4 +59,4 @@ Label: needs-triage
 ## 本次逐框复核（main 基线 #591）
 
 - **M03.1**：待 QA 登录态核验：在获准写入的隔离环境用公司 QA 管理员 OIDC 打开 Router、生成并确认 dashboard 草稿；对照该次 run 与 changefeed 的实际写入身份，核对为同一测试用户而非服务身份，保留去标识化回执。#355 的 Router 修复不证明变更归因。不要在生产写接口重跑。
-- **M03.2**：工程改动已实现，待本 PR 合并。吸收关闭的 #593 对权限和超时分开处理的回归思路，不把它当作 main 证据。仅分类 SDK 的 NotAllowed/Auth/NotAllowed 或旧引擎的明确 IAM 拒绝；同一单步计划自动调用无业务工具的 chitchat，不转发拒绝原文、数据连接、已确认数据，不重试原操作。会话过期、上游拒绝、超时仍抛错。已读本仓安装的 @mastra/core 1.36.0 工作流错误文档；本改动仅收口明确权限拒绝，不决定所有 executor 异常的产品策略。
+- **M03.2**：工程交付 PR #601（以合入 main 为生效条件）。吸收关闭的 #593 对权限和超时分开处理的回归思路，不把它当作 main 证据。仅分类 SDK 的 NotAllowed/Auth/NotAllowed 或旧引擎的明确 IAM 拒绝；同一单步计划自动调用无业务工具的 chitchat，不转发拒绝原文、数据连接、已确认数据，不重试原操作。会话过期、上游拒绝、超时仍抛错。已读本仓安装的 @mastra/core 1.36.0 工作流错误文档；本改动仅收口明确权限拒绝，不决定所有 executor 异常的产品策略。
