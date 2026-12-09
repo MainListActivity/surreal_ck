@@ -15,6 +15,17 @@
 
 连接排空校验：reload 后 `ss` 轮询（30s 上限）确认 8000 上无非 loopback 对端、无残留 caddy→8000 代理连接；hono/备份自身的 loopback 连接合法保留。校验失败即围栏失败、回滚、不执行备份（fail-closed）。
 
+## 在途写沉降（settle）
+
+「连接清零」≠「服务端事务已结束」（生产实证边界）：客户端断开后在途写可能在服务端继续执行。围栏生效杜绝新写之后，在途写的终结上界由 SurrealDB `--query-timeout` / `--transaction-timeout` 给出——因此**主机 drop-in 必须配置超时（默认 30s，渲染器已内置），编排器 `--settle-seconds` 必须 ≥ 超时 + 余量（当前 45 = 30 + 15）**。沉降窗口从围栏开始计时，围栏各步骤耗时可抵扣。fork 二进制实证（sck_inflight_boundary_test.py，CI 从生产同 digest 镜像提取二进制运行）：
+
+- HTTP /sql 与 WS 写：客户端断开后服务端取消执行，不提交（rocksdb 后端）
+- 超时真实终止超时写且不提交（`Query timeout`）
+- 沉降窗口（超时+余量）后状态稳定，不再有新提交落地
+- 导出不受 query/transaction timeout 约束（451MB 导出 4.7s 完成于 3s 超时配置下）——备份与超时配置无冲突
+
+诚实声明：以上语义在 rocksdb 后端实证；生产为 tikv 后端，主机验收须包含同语义复核（主机验收节）。超时对长查询的影响盘点：业务写/读为毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA 维护操作——两者均为操作员值守动作，命中超时即报错可重试。
+
 ## 窗口缩短
 
 身份模型：编排器以 root 运行（围栏需要 caddy/iptables/systemctl）；备份进程经 su 以 ubuntu 运行（与 v1 一致），fork SHA 实时读 capabilities，回执三件套（backup-<UTC>.json + latest.json，ubuntu 0600）写 /var/lib/surreal-ck-backup/receipts/，锁与 v1 同路径。等价性由 sck_daily_backup_entry_test.py 契约固化。
@@ -34,6 +45,7 @@
 
 ## 已知残留风险（诚实声明）
 
-- post-export 复核抓不到 UPDATE-in-place：一致性完全依赖围栏真实性，四层覆盖+连接排空校验是当前无 fork 变更下的最强保证。
+- post-export 复核抓不到 UPDATE-in-place：一致性完全依赖围栏真实性，四层覆盖+连接排空+在途写沉降是当前无 fork 变更下的最强保证。
+- 在途写取消语义实证于 rocksdb 后端；tikv 后端以主机验收为准，若 tikv 断开不取消，超时+沉降仍保证终结上界（设计不依赖取消语义）。
 - 浏览器直连 WSS 的读在窗口内也 503（caddy 无法区分读/写）：已接受的降级，客户端应按 `Retry-After` 退避重连（配合 stream-restart 重连机制）。
 - hono 侧若有绕过 SDK 原型补丁的写路径（直接 HTTP 调库）：grep 审计+测试兜底，目前无此路径。
