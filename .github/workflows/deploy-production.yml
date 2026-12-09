@@ -312,6 +312,16 @@ jobs:
           test "$(pnpm --version)" = "10.32.1"
           pnpm install --frozen-lockfile
 
+      # marketing 构建后处理（subset-pages-postbuild.mjs，#634）用 Playwright 渲染 zh 页面
+      # 做字体归属；与 quality-gate 相同，构建前必须显式安装浏览器，否则部署期构建失败。
+      - name: Install Playwright chromium for marketing postbuild
+        run: cd web && npx playwright install --with-deps chromium
+
+      - name: Install Chromium for marketing font subsetting
+        # subset-pages-postbuild.mjs（#634）用 playwright chromium 渲染 zh 页面归属字符；
+        # 与 quality-gate 浏览器测试同一安装方式。缺这步营销站构建直接失败。
+        run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+
       - name: Build production sites
         env:
           SCK_RELEASE_SHA: ${{ env.RELEASE_SHA }}
