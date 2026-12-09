@@ -42,9 +42,12 @@ export function initRum(options: RumClientOptions): void {
     const record = (metric: RumMetric) => (entry: { value: number }) => {
       values[metric] = entry.value;
     };
-    onLCP(record("LCP"), { reportAllChanges: false });
-    onINP(record("INP"), { reportAllChanges: false });
-    onCLS(record("CLS"), { reportAllChanges: false });
+    // reportAllChanges: true——持续记录中间值。生产实证：web-vitals 对 LCP/CLS/INP
+    // 仅在页面隐藏时才终报，与 flush 的 visibilitychange 监听存在时序竞态，
+    // 导致真实样本只有 FCP/TTFB 而缺 LCP/CLS/INP；持续上报使 flush 任意时刻都有最新值。
+    onLCP(record("LCP"), { reportAllChanges: true });
+    onINP(record("INP"), { reportAllChanges: true });
+    onCLS(record("CLS"), { reportAllChanges: true });
     onFCP(record("FCP"), { reportAllChanges: false });
     onTTFB(record("TTFB"), { reportAllChanges: false });
 
