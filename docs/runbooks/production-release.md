@@ -128,6 +128,8 @@ origin 是 `data.maplayer.top`（`129.146.179.37`）上的 systemd 服务 `surre
 2. **登记并分离执行（主机）**：`scripts/deploy/origin-release-ci.sh` 通过 SSH 调用 `--launch`。launch 只校验参数与上传件，登记状态并取锁，然后以 `nohup` 启动分离的工作进程并立即返回；SSH 断开不影响工作进程。工作进程依次执行：解包到 `releases/<sha7>-ci<run_id>`；回滚前提预检（登记的 `previous` 必须存在，并通过试用与分配来源门禁；纯静态，零服务与 env 变更，不通过即以 `refused` 结束）；安装 server 运行依赖（见下文）；撤销预检（`previous` 不含撤销过滤时，于新发布目录中读取撤销计数，计数非零或不可证明即以 `refused` 结束；零服务与 env 变更）；试用与分配来源门禁（纯静态、无副作用）；备份 `server.env` 到 `~/surreal_ck/backups/env/`；把 GitHub `production` Environment 中的 `ORIGIN_ENV_<NAME>` secret 逐行写成 `<NAME>=<值>`（只增改这些键，值必须单行，日志只打印键名；`UNSET` 哨兵表示删除该键）；功能配置门禁（以合并后的有效 `server.env` 运行 `server/src/config/validate-runtime-env.ts`，只输出功能标识与缺失键名，不输出值；失败即恢复 env 并拒绝，尚未停服或切换）；撤销兼容门禁（见下）；若存在 `scripts/deploy/origin-pre-start.sh` 则停服执行该钩子（`ORIGIN_ENV_FILE` 指向 `server.env`，钩子必须幂等）；原子切换 `current`；重启服务；健康探测。
 3. **收敛（CI 读取主机状态文件）**：CI 每 15 秒用 `--status` 读取状态，最多等 20 分钟。只有 `healthy` 才算成功。`interrupted`（工作进程已消失且未到终态）时 CI 在主机接受 `--recover` 之前每轮请求一次（忙或结果未知时下一轮重试），接受后只等待主机状态，不重复请求。任何终态失败都会让 job 失败。SSH 失败、超时或状态不可读**既不是成功，也不是回滚**：job 以「结果未知」失败，由运维读取主机状态后判定。
 
+**运行时产物指纹跳过（2026-12-09 起）**：工作进程在任何解包、安装与停服之前，先用包内 `scripts/deploy/origin-runtime-fingerprint.py` 计算「将部署的 server 运行时产物指纹」（`server/`、`shared/`、`deployer/`、`patches/`、`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`tsconfig.json`、`skills-lock.json`、激活钩子、指纹工具自身及 env 增改内容；`server/runtime-release.json` 刻意排除——它随每次发布必然不同且不影响运行时行为）。与当前已激活发布的指纹（`deploy-state/active-fingerprint`，只在 `healthy` 终态前写入）相同、记录的 release 与 `current` 一致、且服务当前健康时，**跳过激活**：不解包、不装依赖、不写 env、不跑迁移与漂移预检、不重启服务，终态为 `skipped-unchanged`，日志输出 `origin skipped: fingerprint unchanged <fp>`；正常激活输出 `origin activated: <旧指纹>→<新指纹>`。等价性论证：指纹集合相同则迁移 SQL、漂移预检输入、静态门禁输入与 env 合并结果逐字节相同，重跑产出与上次激活完全一致；对外 `runtime-version.json` 由 web 构建期 emit、Cloudflare Pages 提供，与 origin 激活无关，跳过不影响版本核对口径。任何失配、指纹缺失或计算失败都回退完整激活（宁可多重启，不可错跳过）。env 密钥轮换（`ORIGIN_ENV_*` 增改内容变化）必然改变指纹，仍会完整激活并重启生效。跳过发布时交付服务更新步骤可能打印 `invalid-release` 警告（该 release 未在主机解包）；因 `deployer/` 在指纹集合内，跳过的发布按定义交付内容未变，警告为噪声可忽略。
+
 **主机依赖安装**使用 `bunx pnpm@10.32.1 install --filter=@surreal-ck/server... --fail-if-no-match --frozen-lockfile --prod --ignore-scripts --prefer-offline`。范围包括 server 和它依赖的工作区包，跳过依赖的生命周期脚本。pnpm 优先从发布用户的持久 store 复用包，缺包时从 registry 拉取。`ORIGIN_PNPM_STORE_DIR` 可指定主机缓存目录，相对路径以 `ORIGIN_ROOT` 为基准。
 
 `ORIGIN_INSTALL_TIMEOUT_SEC` 默认 600 秒，覆盖 bunx 启动与整个 pnpm 安装，超时终止进程组并记录 `phase=install` 的失败终态。`--log` 记录发布阶段耗时和 pnpm 进度。`stage=starting-pnpm` 表示当时尚未收到 pnpm 事件。安装摘要记录最近的包、尚在拉取的包以及最近一次请求重试的主机名、包名、次数和错误码，URL 的凭据、查询参数和原始错误正文不写入日志。
@@ -147,6 +149,7 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 | 状态 | 含义 | 处置 |
 | --- | --- | --- |
 | `running` | 工作进程仍在执行 | 等待；超过截止时间时读取 `--status` 与 `--log` |
+| `skipped-unchanged` | 运行时产物指纹与当前激活发布一致，未做任何变更（未重启） | 无需处置；CI 按成功收敛 |
 | `interrupted` | 工作进程已消失且未到终态（例如主机重启或进程被杀） | CI 自动请求 `--recover`（主机接受前每轮重试，接受后只等待）；恢复被拒时由运维处理 |
 | `healthy` | 已切换并通过健康探测 | 成功 |
 | `rolled-back` | 切换或健康失败后已恢复上一个版本并健康 | job 失败；先看日志中的失败原因 |
