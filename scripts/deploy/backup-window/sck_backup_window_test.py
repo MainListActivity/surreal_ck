@@ -338,6 +338,48 @@ class UnfenceIsolationTest(unittest.TestCase):
         self.assertFalse(bw.read_state(self.state_dir).get("caddy"), "成功后状态未清除")
         self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
 
+    def test_residual_state_restored_before_new_fence(self):
+        """上次 fence 中途崩溃留下恢复信息（fenced=False 但 caddy/flag 为真）：
+        下次 fence 必须先恢复原字节再继续，不得用新 undo 覆盖旧恢复信息。"""
+        self.state_dir.mkdir(parents=True)
+        backup_copy = self.state_dir / "Caddyfile.before"
+        backup_copy.write_bytes(CADDY_SAMPLE)
+        bw.CADDYFILE.write_bytes(bw.fenced_config(CADDY_SAMPLE))  # 磁盘已是 503 版本
+        self.flag.write_text("residual")
+        bw.write_state(self.state_dir, {
+            "flag": True, "caddy": True, "caddy_backup": str(backup_copy),
+            "firewall": True, "owners": ["sck-owner-a.service"],
+            "flag_file": str(self.flag), "fenced": False,
+        })
+        self.command.side_effect = self._side_effect()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        # 残留被先恢复：owner 曾被 start（恢复动作），随后又被 stop（新围栏动作）
+        starts = [c for c in self.command.call_args_list if len(c.args) >= 2 and c.args[1] == "start"]
+        stops = [c for c in self.command.call_args_list if len(c.args) >= 2 and c.args[1] == "stop"]
+        self.assertTrue(starts, "残留 owner 未恢复")
+        self.assertTrue(stops, "新围栏未停 owner")
+        # 新围栏完成后 unfence，磁盘必须是原字节（不是残留的 503）
+        bw.unfence(self.state_dir)
+        self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
+
+    def test_residual_state_restore_failure_fail_closed(self):
+        """残留恢复失败：fail-closed 抛错，不建立新围栏。"""
+        self.state_dir.mkdir(parents=True)
+        backup_copy = self.state_dir / "Caddyfile.before"
+        backup_copy.write_bytes(CADDY_SAMPLE)
+        bw.CADDYFILE.write_bytes(bw.fenced_config(CADDY_SAMPLE))
+        bw.write_state(self.state_dir, {
+            "flag": False, "caddy": True, "caddy_backup": str(backup_copy),
+            "firewall": False, "owners": [], "flag_file": str(self.flag), "fenced": False,
+        })
+        # validate 第一次失败（残留恢复失败）
+        self.command.side_effect = self._side_effect(fail_on=((bw.CADDY, "validate"),))
+        with self.assertRaises(RuntimeError):
+            bw.fence(self.state_dir)
+        # 未建立新围栏
+        self.assertIsNot(bw.read_state(self.state_dir).get("fenced"), True)
+
     def test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds(self):
         """(c) 备份成功但解围栏失败：退出非零（OnFailure 告警的触发前提）。"""
         import io
