@@ -544,7 +544,7 @@ const DELIVERY_BUFFER_SIZE = 100;
 /** 状态机内建重传：incident/恢复告警对象存在 state 里，未送达每轮重发。
  * key 稳定、公司 ops_alert 按 key 去重——重复投递不重复建 incident。
  * 正确性不依赖多键读改写一致性（KV 边缘缓存可致竞态丢条目，12-09 演练实证）。 */
-async function deliverPending(env: Env, section: {
+export async function deliverPending(env: Env, section: {
   incidentAlert: AlertBody | null;
   incidentAlertDelivered: boolean;
   pendingRecoveryAlert: AlertBody | null;
