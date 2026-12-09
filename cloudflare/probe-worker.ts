@@ -57,11 +57,13 @@ interface ProbeState {
   consecutiveFailures: number;
   incidentOpen: boolean;
   incidentStartedAt: string | null;
+  firstFailureAt: string | null;
   lastProbeAt: string | null;
   contract: {
     consecutiveFailures: number;
     incidentOpen: boolean;
     incidentStartedAt: string | null;
+    firstFailureAt: string | null;
     lastRunAt: string | null;
   };
 }
@@ -84,8 +86,9 @@ function initialState(): ProbeState {
     consecutiveFailures: 0,
     incidentOpen: false,
     incidentStartedAt: null,
+    firstFailureAt: null,
     lastProbeAt: null,
-    contract: { consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null, lastRunAt: null },
+    contract: { consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null, firstFailureAt: null, lastRunAt: null },
   };
 }
 
@@ -101,6 +104,9 @@ function sanitizeState(raw: unknown): ProbeState {
   if (typeof input.incidentStartedAt === "string" && input.incidentStartedAt) {
     state.incidentStartedAt = input.incidentStartedAt;
   }
+  if (typeof input.firstFailureAt === "string" && input.firstFailureAt) {
+    state.firstFailureAt = input.firstFailureAt;
+  }
   if (typeof input.lastProbeAt === "string" && input.lastProbeAt) state.lastProbeAt = input.lastProbeAt;
   const contract = input.contract as Record<string, unknown> | undefined;
   if (contract && typeof contract === "object") {
@@ -110,6 +116,9 @@ function sanitizeState(raw: unknown): ProbeState {
     if (contract.incidentOpen === true) state.contract.incidentOpen = true;
     if (typeof contract.incidentStartedAt === "string" && contract.incidentStartedAt) {
       state.contract.incidentStartedAt = contract.incidentStartedAt;
+    }
+    if (typeof contract.firstFailureAt === "string" && contract.firstFailureAt) {
+      state.contract.firstFailureAt = contract.firstFailureAt;
     }
     if (typeof contract.lastRunAt === "string" && contract.lastRunAt) state.contract.lastRunAt = contract.lastRunAt;
   }
@@ -381,7 +390,7 @@ interface AlertBody {
 }
 
 function buildIncidentAlert(results: CheckResult[], consecutiveFailures: number, now: Date,
-  key = INCIDENT_KEY, title = "生产公开面外部拨测连续失败（可用性）"): AlertBody {
+  key = INCIDENT_KEY, title = "生产公开面外部拨测连续失败（可用性）", firstFailureAt: string | null = null): AlertBody {
   return {
     key,
     severity: "critical",
@@ -391,6 +400,8 @@ function buildIncidentAlert(results: CheckResult[], consecutiveFailures: number,
       consecutiveFailures,
       failures: results.filter((result) => !result.ok).length,
       threshold: 2,
+      // 告警可能因出口不可达排队延迟送达；首次失败时间让时间线在延迟送达后仍然为真。
+      firstFailureAt: firstFailureAt ?? now.toISOString(),
     },
     source: ALERT_SOURCE,
     occurred_at: now.toISOString().replace(/\.\d{3}Z$/, "Z"),
@@ -469,14 +480,16 @@ export function applyOutcome(state: ProbeState, results: CheckResult[], now: Dat
   const allOk = results.every((result) => result.ok);
   const target = section === "availability" ? state : state.contract;
   if (!allOk) {
+    if (target.consecutiveFailures === 0) target.firstFailureAt = now.toISOString();
     target.consecutiveFailures += 1;
     if (target.consecutiveFailures >= 2 && !target.incidentOpen) {
       target.incidentOpen = true;
       target.incidentStartedAt = now.toISOString();
-      alerts.push(buildIncidentAlert(results, target.consecutiveFailures, now, key, incidentTitle));
+      alerts.push(buildIncidentAlert(results, target.consecutiveFailures, now, key, incidentTitle, target.firstFailureAt));
     }
   } else {
     target.consecutiveFailures = 0;
+    target.firstFailureAt = null;
     if (target.incidentOpen) {
       target.incidentOpen = false;
       alerts.push(buildRecoveryAlert(target.incidentStartedAt ?? now.toISOString(), now, key, recoveryTitle));
@@ -489,6 +502,63 @@ export function applyOutcome(state: ProbeState, results: CheckResult[], now: Dat
 async function readRuns(kv: KVNamespace): Promise<RunRecord[]> {
   const raw = await kv.get(RUNS_KEY, "json");
   return Array.isArray(raw) ? raw as RunRecord[] : [];
+}
+
+interface QueuedAlert {
+  alert: AlertBody;
+  firstAttemptAt: string;
+  attempts: number;
+}
+
+interface DeliveryRecord {
+  key: string;
+  firstAttemptAt: string;
+  deliveredAt: string;
+  attempts: number;
+}
+
+const QUEUE_KEY = "alert-queue";
+const DELIVERIES_KEY = "alert-deliveries";
+const DELIVERY_BUFFER_SIZE = 100;
+
+async function readQueue(kv: KVNamespace): Promise<QueuedAlert[]> {
+  const raw = await kv.get(QUEUE_KEY, "json");
+  return Array.isArray(raw) ? raw as QueuedAlert[] : [];
+}
+
+export async function readDeliveries(kv: KVNamespace): Promise<DeliveryRecord[]> {
+  const raw = await kv.get(DELIVERIES_KEY, "json");
+  return Array.isArray(raw) ? raw as DeliveryRecord[] : [];
+}
+
+/**  flush 告警队列：每条按序尝试，成功移出并记入 deliveries；失败保留待下轮重试。
+ * 幂等性：同一告警对象内容不变（key 稳定），重复投递由公司 ops_alert 以 key 去重，
+ * 不会重复建 incident。出口恢复前产生的中断/恢复告警全部排队，送达时间线以
+ * firstAttemptAt（≈事故首次失败时间）与告警内字段为准。 */
+async function flushAlertQueue(env: Env, kv: KVNamespace): Promise<{ sent: string[]; pending: number }> {
+  const queue = await readQueue(kv);
+  const deliveries = await readDeliveries(kv);
+  const remaining: QueuedAlert[] = [];
+  const sent: string[] = [];
+  for (const entry of queue) {
+    try {
+      await sendCompanyAlert(env, entry.alert);
+      sent.push(entry.alert.key);
+      deliveries.push({
+        key: entry.alert.key,
+        firstAttemptAt: entry.firstAttemptAt,
+        deliveredAt: new Date().toISOString(),
+        attempts: entry.attempts + 1,
+      });
+    } catch {
+      entry.attempts += 1;
+      remaining.push(entry);
+    }
+  }
+  while (deliveries.length > DELIVERY_BUFFER_SIZE) deliveries.shift();
+  await kv.put(QUEUE_KEY, JSON.stringify(remaining));
+  await kv.put(DELIVERIES_KEY, JSON.stringify(deliveries));
+  return { sent, pending: remaining.length };
 }
 
 async function runProbe(env: Env): Promise<void> {
@@ -514,16 +584,15 @@ async function runProbe(env: Env): Promise<void> {
     state.contract.lastRunAt = now.toISOString();
   }
 
-  const alertsSent: string[] = [];
+  // 新告警先入队再统一 flush：出口不可达（备份窗口停 caddy、origin 宕机）时排队重试，
+  // 同一对象重复投递靠公司侧 key 去重，不重复建 incident。
+  const queue = await readQueue(kv);
   for (const alert of alerts) {
-    try {
-      await sendCompanyAlert(env, alert);
-      alertsSent.push(alert.key);
-    } catch {
-      // 告警失败不阻塞下一轮拨测；missing-company-config 时靠 /probe-status 的 alertsPending 暴露。
-      alertsSent.push(`failed:${alert.key}`);
-    }
+    queue.push({ alert, firstAttemptAt: now.toISOString(), attempts: 0 });
   }
+  if (alerts.length) await kv.put(QUEUE_KEY, JSON.stringify(queue));
+  const flush = await flushAlertQueue(env, kv);
+  const alertsSent: string[] = flush.sent;
 
   state.lastProbeAt = now.toISOString();
   await kv.put(STATE_KEY, JSON.stringify(state));
@@ -558,6 +627,8 @@ export default {
           incidentOpen: state.contract.incidentOpen,
           lastRunAt: state.contract.lastRunAt,
         },
+        alertQueuePending: (await readQueue(env.PROBE_STATE)).length,
+        recentDeliveries: (await readDeliveries(env.PROBE_STATE)).slice(-30),
         recentRuns: runs.slice(-120).map((run) => ({
           at: run.at, ok: run.availabilityOk, failures: run.failures, alerts: run.alertsSent.length,
         })),
@@ -576,16 +647,16 @@ export default {
       const drillKey = `production-external-probe:alert-path-test:${compact}`;
       const incident = buildIncidentAlert(results, 2, now, drillKey, "[演练] 生产外部拨测告警链路演练");
       const recovery = buildRecoveryAlert(now.toISOString(), now, drillKey, "[演练] 生产外部拨测告警链路演练恢复");
-      const sent: string[] = [];
+      const queue = await readQueue(env.PROBE_STATE);
       for (const alert of [incident, recovery]) {
-        try {
-          await sendCompanyAlert(env, alert);
-          sent.push(alert.key);
-        } catch (error) {
-          return Response.json({ ok: false, sent, error: error instanceof Error ? error.message : String(error) }, { status: 502 });
-        }
+        queue.push({ alert, firstAttemptAt: now.toISOString(), attempts: 0 });
       }
-      return Response.json({ ok: true, sent });
+      await env.PROBE_STATE.put(QUEUE_KEY, JSON.stringify(queue));
+      const flush = await flushAlertQueue(env, env.PROBE_STATE);
+      if (flush.sent.length < 2) {
+        return Response.json({ ok: false, sent: flush.sent, queued: flush.pending, note: "发送失败已排队，后续每分钟重试" }, { status: 502 });
+      }
+      return Response.json({ ok: true, sent: flush.sent });
     }
     return new Response("not found", { status: 404 });
   },
