@@ -7,5 +7,5 @@
     "outDir": "./dist"
   },
   "include": ["src/**/*.ts", "sql/**/*.ts"],
-  "exclude": ["node_modules", "**/*.test.ts", "src/turnstile-widget.ts", "src/rum-client.ts"]
+  "exclude": ["node_modules", "**/*.test.ts", "src/turnstile-widget.ts", "src/rum-client.ts", "src/rum-error-client.ts"]
 }

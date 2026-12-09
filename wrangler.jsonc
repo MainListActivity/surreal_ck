@@ -13,7 +13,7 @@
     { "name": "PUBLIC_MEETING_LIMIT", "namespace_id": "27905", "simple": { "limit": 2400, "period": 60 } }
   ],
   "triggers": {
-    "crons": ["17 4 * * *"]
+    "crons": ["17 4 * * *", "*/15 * * * *"]
   },
   "observability": {
     "enabled": true,
