@@ -130,6 +130,7 @@ jobs:
           python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
+          bun test cloudflare/probe-worker.test.ts
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer
