@@ -1,0 +1,11 @@
+[Unit]
+Description=Hourly backup receipt freshness
+
+[Timer]
+OnCalendar=*-*-* *:25:00 UTC
+AccuracySec=1min
+Persistent=true
+Unit=sck-backup-monitor@freshness.service
+
+[Install]
+WantedBy=timers.target
