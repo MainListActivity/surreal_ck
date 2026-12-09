@@ -143,5 +143,5 @@ test("claims-hints: 行分析领域提示（模板与非模板对比）", async 
     type: "note",
     description: `领域提示检测结果=${domainHints}（模板/非模板对比需按 QA 工作区模板配置复核）`,
   });
-  await session.context.close();
+  await session!.context.close();
 });
