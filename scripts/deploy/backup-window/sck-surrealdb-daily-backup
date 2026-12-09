@@ -1,0 +1,30 @@
+#!/bin/bash
+# 每日备份入口（v2，不停机写围栏版）。由 surrealdb-offsite-backup.timer 触发。
+# 安装路径：/usr/local/sbin/sck-surrealdb-daily-backup（root:root 0755）。
+#
+# 与 v1 的差异：v1 用 systemctl stop 停掉 caddy/surreal-ck-hono/sck-owner-* 造成
+# 约 2.5 分钟全站停机；v2 由 sck_backup_window.py 建立「写围栏」（hono 写拒绝
+# 503+Retry-After、data.maplayer.top DB 路由 503、公网 8000 iptables DROP、
+# owner 服务停止），caddy/hono 进程不停止，读路径持续服务；导出完成即解除围栏，
+# 加密与 R2 上传在围栏外进行。
+set -euo pipefail
+
+CONFIG=/etc/surreal-ck/backup-window.env
+# shellcheck disable=SC1090
+source "$CONFIG"
+
+: "${BACKUP_ENDPOINT:?}" "${BACKUP_GIT_SHA_FILE:?}" "${BACKUP_CREDENTIALS:?}" \
+  "${BACKUP_SCRATCH:?}" "${BACKUP_CERTIFICATE:?}" "${BACKUP_RCLONE_CONFIG:?}" \
+  "${BACKUP_REMOTE:?}"
+
+NOTIFY=/run/surreal-ck-backup-export-complete
+GIT_SHA="$(cat "$BACKUP_GIT_SHA_FILE")"
+
+exec /usr/bin/flock -n /run/surreal-ck-backup.lock \
+  /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" -- \
+  /usr/bin/python3 -I /opt/surreal-ck-backup/surrealdb-offsite-backup.py backup \
+    --endpoint "$BACKUP_ENDPOINT" --backend tikv --git-sha "$GIT_SHA" \
+    --credentials "$BACKUP_CREDENTIALS" --scratch "$BACKUP_SCRATCH" \
+    --certificate "$BACKUP_CERTIFICATE" --rclone-config "$BACKUP_RCLONE_CONFIG" \
+    --remote "$BACKUP_REMOTE" --confirm-fenced-source \
+    --notify-export-complete "$NOTIFY"

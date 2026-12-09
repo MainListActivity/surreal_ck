@@ -116,6 +116,8 @@ def main():
     parser.add_argument("--key", type=Path)
     parser.add_argument("--allow-access-key-rotation", action="store_true")
     parser.add_argument("--confirm-fenced-source", action="store_true")
+    parser.add_argument("--notify-export-complete", type=Path,
+                        help="导出与一致性复核完成后写入该标记文件；编排器据此提前解除围栏（加密/上传在围栏外继续）")
     parser.add_argument("--confirm-isolated-target", action="store_true")
     args = parser.parse_args()
     started = time.monotonic()
@@ -153,6 +155,12 @@ def main():
                                                      args.receipt_dir.resolve().is_relative_to(args.scratch.resolve())):
                     raise RuntimeError("回执不得写入备份临时目录")
                 result = transfer.export_bundle(endpoint, auth, bundle)
+                if args.notify_export_complete:
+                    # 标记写入必须是原子且不含敏感内容：恢复点一致性由导出后目录复核保证，
+                    # 编排器看到标记即可解除围栏，加密与上传在围栏外完成。
+                    marker = args.notify_export_complete
+                    with upgrade.private_file(marker) as handle:
+                        handle.write(b"export-complete\n")
                 archive(bundle, file, args.certificate)
                 checksum = upgrade.digest(file)
                 run(*command, "copyto", str(file), destination, "--immutable")

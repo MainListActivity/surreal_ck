@@ -1,0 +1,406 @@
+#!/usr/bin/env python3 -I
+"""备份窗口编排：在不停止 caddy/hono 的前提下建立写围栏执行每日备份。
+
+不变量（导出一致性）：备份逻辑导出期间数据库不得有任何写入提交，否则归档是跨表/
+跨库撕裂的混合时点。围栏覆盖全部写入路径：
+
+1. hono 应用写：标记文件 `/etc/surreal-ck/maintenance-fence.active`（先于一切创建）。
+   hono SDK 层写围栏在 2 秒内拾取，写方法/写语句以 MaintenanceFencedError 拒绝
+   （503+Retry-After），读路径原样服务——这是不停机的关键。
+2. 浏览器直连 DB（WSS/HTTP 经 caddy → 127.0.0.1:8000）：caddy 配置把
+   data.maplayer.top 的最终数据库代理替换为 `respond 503`（带 Retry-After），
+   caddy 本身不停——匿名/静态流量零影响。caddy reload 后校验无残留 caddy→8000
+   代理连接；30 秒不清空则围栏失败、备份不执行（fail-closed）。
+3. 直连 8000 的公网写入：IPv4/IPv6 INPUT DROP（comment 固定
+   `surreal-ck-backup-window-8000`），规则同时阻断既有连接的数据包。
+4. sck-owner-* 服务（未经 SDK 写围栏覆盖的写入者）：停止并记录，unfence 时恢复。
+   它们不对公众服务，停止无用户可见影响。
+
+窗口缩短：备份命令以 `--notify-export-complete <标记>` 调用；导出与一致性复核
+完成即写标记，编排器看到标记立即解除围栏——加密与 R2 上传在围栏外继续。
+`run` 输出 JSON 计时回执（fence_on/export_done/unfenced/backup_done 四个单调秒点），
+作为窗口时长前后对比证据。
+
+任何一步失败：fence 失败即回滚已做步骤且不执行备份；run 的 finally 保证 unfence
+被尝试；状态文件使崩溃/重启后的手工 `unfence` 幂等可恢复。
+"""
+
+import argparse
+import fcntl
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from collections import namedtuple
+
+CADDYFILE = Path("/etc/caddy/Caddyfile")
+FIREWALLS = ("/usr/sbin/iptables", "/usr/sbin/ip6tables")
+RULE = ("-p", "tcp", "--dport", "8000", "!", "-i", "lo", "-j", "DROP",
+        "-m", "comment", "--comment", "surreal-ck-backup-window-8000")
+SS = "/usr/bin/ss"
+SYSTEMCTL = "/usr/bin/systemctl"
+CADDY = "/usr/bin/caddy"
+FLAG_FILE = Path("/etc/surreal-ck/maintenance-fence.active")
+RETRY_AFTER = "120"
+DB_SITE = "data.maplayer.top"
+STATE_DIR = Path("/var/lib/surreal-ck/backup-window")
+OWNER_UNIT_GLOB = "sck-owner-*"
+
+Token = namedtuple("Token", "value start end literal")
+
+
+def tokens(source):
+    result = []
+    i = 0
+    while i < len(source):
+        if source[i].isspace():
+            i += 1
+        elif source[i] == "#":
+            end = source.find("\n", i)
+            i = len(source) if end < 0 else end
+        elif source[i] in ('"', "`"):
+            start, quote = i, source[i]
+            i += 1
+            while i < len(source) and source[i] != quote:
+                i += 2 if source[i] == "\\" and quote == '"' else 1
+            if i >= len(source):
+                raise RuntimeError("unterminated Caddyfile string")
+            i += 1
+            result.append(Token(source[start:i], start, i, True))
+        else:
+            start = i
+            while i < len(source) and not source[i].isspace() and source[i] != "#":
+                i += 1
+            value = source[start:i]
+            if value.startswith("<<"):
+                raise RuntimeError("Caddyfile heredoc requires operator review")
+            result.append(Token(value, start, i, False))
+    return result
+
+
+def fenced_config(original):
+    """把 data.maplayer.top 站点最终 handle 中的数据库 reverse_proxy 替换为
+    respond 503（带 Retry-After）。结构不符即拒绝，不猜测配置。"""
+    source = original.decode("utf-8")
+    items = tokens(source)
+    stack, pairs, parents = [], {}, {}
+    for i, token in enumerate(items):
+        parents[i] = stack[-1] if stack else None
+        if not token.literal and token.value == "{":
+            stack.append(i)
+        elif not token.literal and token.value == "}":
+            if not stack:
+                raise RuntimeError("unbalanced Caddyfile")
+            pairs[stack.pop()] = i
+    if stack:
+        raise RuntimeError("unbalanced Caddyfile")
+
+    def header(index):
+        start = source.rfind("\n", 0, items[index].start) + 1
+        return [i for i in range(index) if items[i].start >= start]
+
+    def args(index):
+        return [items[i].value for i in header(index)]
+
+    sites = [i for i in pairs if parents[i] is None and args(i) == [DB_SITE]]
+    if len(sites) != 1:
+        raise RuntimeError(f"expected exactly one explicit {DB_SITE} site")
+    handles = [i for i in pairs if parents[i] == sites[0] and header(i)
+               and items[header(i)[0]].value in ("handle", "handle_path")]
+    fallback = [i for i in handles if args(i) == ["handle"]]
+    if len(fallback) != 1 or fallback[0] != max(handles):
+        raise RuntimeError("expected exactly one final unmatched handle")
+    block = fallback[0]
+    proxies = [i for i, token in enumerate(items)
+               if parents[i] == block and token.value == "reverse_proxy"]
+    if len(proxies) != 1:
+        raise RuntimeError("fallback must contain one direct database reverse_proxy")
+    proxy = proxies[0]
+    if proxy + 1 >= len(items) or items[proxy + 1].value != "127.0.0.1:8000":
+        raise RuntimeError("unexpected fallback upstream")
+    start = items[header(block)[0]].start
+    line = source.rfind("\n", 0, start) + 1
+    indent = source[line:start]
+    if indent.strip():
+        raise RuntimeError("unsupported inline fallback")
+    replacement = (
+        "handle {\n"
+        + indent + "    respond 503 \"database backup maintenance window\" {\n"
+        + indent + "        header Retry-After " + RETRY_AFTER + "\n"
+        + indent + "    }\n"
+        + indent + "}"
+    )
+    begin, end = start, items[pairs[block]].end
+    return (source[:begin] + replacement + source[end:]).encode("utf-8")
+
+
+def command(*args, allowed=(0,)):
+    result = subprocess.run(
+        args, executable=executable(args[0]), capture_output=True, text=True, check=False,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root"}, timeout=60)
+    if result.returncode not in allowed:
+        raise RuntimeError(f"{Path(args[0]).name} failed (exit {result.returncode}): "
+                           f"{result.stderr.strip()[:200]}")
+    return result
+
+
+def executable(path):
+    if not os.path.isfile(path) or not os.access(path, os.X_OK):
+        raise RuntimeError(f"required executable missing: {path}")
+    return path
+
+
+def atomic_write(path, data):
+    temporary = path.with_name(f".{path.name}.{os.getpid()}")
+    with open(temporary, "xb") as stream:
+        stream.write(data)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+
+
+def firewall(enable):
+    for binary in FIREWALLS:
+        if enable:
+            result = command(binary, "--wait", "10", "-C", "INPUT", *RULE, allowed=(0, 1))
+            if result.returncode == 1:
+                command(binary, "--wait", "10", "-I", "INPUT", "1", *RULE)
+        else:
+            for _ in range(100):
+                result = command(binary, "--wait", "10", "-C", "INPUT", *RULE, allowed=(0, 1))
+                if result.returncode == 1:
+                    break
+                command(binary, "--wait", "10", "-D", "INPUT", *RULE)
+            else:
+                raise RuntimeError("too many duplicate backup-window firewall rules")
+
+
+def endpoint(value):
+    address, separator, port = value.rpartition(":")
+    if not separator or not port.isdigit():
+        raise RuntimeError("unrecognized ss endpoint")
+    parsed = ipaddress.ip_address(address.strip("[]").split("%", 1)[0])
+    mapped = getattr(parsed, "ipv4_mapped", None)
+    return mapped or parsed, int(port)
+
+
+def connections_closed(output):
+    """8000 上没有非 loopback 对端，也没有残留 caddy→8000 代理连接。
+    hono 与备份自身的 loopback 连接是读路径，合法保留。"""
+    for line in output.splitlines():
+        fields = line.split()
+        if len(fields) < 4 or not fields[0].isdigit() or not fields[1].isdigit():
+            raise RuntimeError("unrecognized ss output")
+        _, local_port = endpoint(fields[2])
+        peer, peer_port = endpoint(fields[3])
+        if local_port == 8000 and not peer.is_loopback:
+            return False
+        if peer_port == 8000 and re.search(r'\(\("caddy"[,)]', " ".join(fields[4:])):
+            return False
+    return True
+
+
+def verify_connections():
+    for attempt in range(30):
+        output = command(SS, "-Hntp", "state", "established",
+                         "( sport = :8000 or dport = :8000 )").stdout
+        if connections_closed(output):
+            return
+        if attempt < 29:
+            time.sleep(1)
+    raise RuntimeError("database connections remain; backup fence is not verified")
+
+
+def owner_units():
+    """当前加载的 sck-owner-* 服务单元名（模板实例与静态单元都算）。"""
+    result = command(SYSTEMCTL, "list-units", "--all", "--type=service", "--no-legend",
+                     "--no-pager", OWNER_UNIT_GLOB)
+    names = []
+    for line in result.stdout.splitlines():
+        fields = line.split()
+        if fields and re.fullmatch(r"sck-owner-[A-Za-z0-9_.@-]+\.service", fields[0]):
+            names.append(fields[0])
+    return sorted(set(names))
+
+
+def state_path(state_dir):
+    return state_dir / "state.json"
+
+
+def write_state(state_dir, state):
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_write(state_path(state_dir), json.dumps(state).encode())
+
+
+def read_state(state_dir):
+    try:
+        return json.loads(state_path(state_dir).read_bytes())
+    except (OSError, ValueError):
+        return {}
+
+
+def fence(state_dir, flag_file=None):
+    if flag_file is None:
+        flag_file = FLAG_FILE
+    """建立围栏。步骤顺序保证任何写入路径在 export 开始前闭合；
+    任何失败回滚已做步骤。幂等：已围栏时刷新状态并返回。"""
+    state = read_state(state_dir)
+    if state.get("fenced"):
+        return state
+    applied = {"flag": False, "caddy": False, "firewall": False, "owners": [],
+               "flag_file": str(flag_file)}
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        # 1. hono SDK 写围栏最先激活（2 秒拾取窗口），留出拾取与在途写完成时间。
+        atomic_write(flag_file, f"backup-window {int(time.time())}\n".encode())
+        os.chmod(flag_file, 0o600)
+        applied["flag"] = True
+        time.sleep(3)
+
+        # 2. caddy 配置替换 + validate + reload；caddy 进程本身不停。
+        original = CADDYFILE.read_bytes()
+        desired = fenced_config(original)
+        if desired != original:
+            backup_copy = state_dir / "Caddyfile.before"
+            atomic_write(backup_copy, original)
+            atomic_write(CADDYFILE, desired)
+            applied["caddy_backup"] = str(backup_copy)
+            try:
+                command(CADDY, "validate", "--adapter", "caddyfile",
+                        "--config", str(CADDYFILE))
+            except RuntimeError:
+                atomic_write(CADDYFILE, original)
+                raise
+            command(SYSTEMCTL, "reload", "caddy")
+            applied["caddy"] = True
+
+        # 3. 公网直连 8000 DROP（含既有连接数据包）。
+        firewall(True)
+        applied["firewall"] = True
+
+        # 4. 停止 owner 服务并记录（unfence 只恢复本次停掉的）。
+        for unit in owner_units():
+            result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
+            if result.returncode == 0:
+                command(SYSTEMCTL, "stop", unit)
+                applied["owners"].append(unit)
+
+        # 5. 既有连接清空校验：不清空即围栏失败（fail-closed，不执行备份）。
+        verify_connections()
+    except Exception:
+        _unfence_applied(applied)
+        raise
+    applied["fenced"] = True
+    write_state(state_dir, applied)
+    return applied
+
+
+def _unfence_applied(applied):
+    errors = []
+    for unit in reversed(applied.get("owners", [])):
+        try:
+            command(SYSTEMCTL, "start", unit)
+        except RuntimeError as error:
+            errors.append(f"start {unit}: {error}")
+    if applied.get("firewall"):
+        try:
+            firewall(False)
+        except RuntimeError as error:
+            errors.append(f"firewall: {error}")
+    if applied.get("caddy"):
+        try:
+            backup_copy = Path(applied.get("caddy_backup", str(STATE_DIR / "Caddyfile.before")))
+            if backup_copy.exists():
+                atomic_write(CADDYFILE, backup_copy.read_bytes())
+                command(CADDY, "validate", "--adapter", "caddyfile", "--config", str(CADDYFILE))
+                command(SYSTEMCTL, "reload", "caddy")
+        except RuntimeError as error:
+            errors.append(f"caddy restore: {error}")
+    if applied.get("flag"):
+        try:
+            Path(applied.get("flag_file", str(FLAG_FILE))).unlink(missing_ok=True)
+        except OSError as error:
+            errors.append(f"flag remove: {error}")
+    if errors:
+        raise RuntimeError("unfence incomplete: " + "; ".join(errors))
+
+
+def unfence(state_dir):
+    """解除围栏。幂等：无状态或未完成围栏均为 no-op 成功。"""
+    state = read_state(state_dir)
+    if not state.get("fenced"):
+        write_state(state_dir, {"fenced": False})
+        return
+    _unfence_applied(state)
+    write_state(state_dir, {"fenced": False})
+
+
+def run(state_dir, notify, backup_command):
+    """完整编排：flock → fence → 备份进程 → 看到导出完成标记即 unfence →
+    等备份结束。输出四段计时 JSON 回执。退出码随备份命令。"""
+    state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    receipt = {}
+    backup_rc = 1
+    unfenced = False
+    with open(state_dir / "lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fence(state_dir)
+            receipt["fence_on"] = round(time.monotonic(), 2)
+            notify.unlink(missing_ok=True)
+            process = subprocess.Popen(backup_command)
+            while process.poll() is None:
+                if notify.exists() and not unfenced:
+                    receipt["export_done"] = round(time.monotonic(), 2)
+                    unfence(state_dir)
+                    unfenced = True
+                    receipt["unfenced"] = round(time.monotonic(), 2)
+                time.sleep(2)
+            backup_rc = process.returncode
+            receipt["backup_done"] = round(time.monotonic(), 2)
+        finally:
+            if not unfenced:
+                try:
+                    unfence(state_dir)
+                except Exception as error:  # noqa: BLE001 — 恢复失败必须可见但不能再遮罩备份结果
+                    print(f"unfence failed: {error}", file=sys.stderr)
+    receipt["backup_rc"] = backup_rc
+    print(json.dumps(receipt, sort_keys=True))
+    return backup_rc
+
+
+def main():
+    # REMAINDER 与可选参数混排有 argparse 已知的贪婪问题，直接在 '--' 处手工切分。
+    argv = sys.argv[1:]
+    backup_command = []
+    if "--" in argv:
+        split = argv.index("--")
+        backup_command = argv[split + 1:]
+        argv = argv[:split]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("fence", "unfence", "run"))
+    parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
+    parser.add_argument("--notify", type=Path,
+                        default=Path("/run/surreal-ck-backup-export-complete"))
+    args = parser.parse_args(argv)
+    if args.mode == "fence":
+        fence(args.state_dir)
+        return 0
+    if args.mode == "unfence":
+        unfence(args.state_dir)
+        return 0
+    if not backup_command:
+        sys.exit("run 需要 -- 之后的备份命令")
+    return run(args.state_dir, args.notify, backup_command)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except RuntimeError as error:
+        sys.exit(str(error))
+    except (OSError, KeyError, ValueError, subprocess.SubprocessError):
+        sys.exit("备份窗口编排失败；核查主机状态与配置")
