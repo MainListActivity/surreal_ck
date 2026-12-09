@@ -2,7 +2,8 @@
 // 口径：critical 必须为 0；serious 不得超过 a11y-baseline.json 中登记的页面级豁免（初始为空 = 0）。
 // 不依赖生产：GATE_MARKETING_URL 指向本地静态服务，GATE_WEB_URL 指向 vite preview。
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import { scanPage, type AxePageResult } from "../helpers/axe";
 
@@ -15,7 +16,7 @@ interface Baseline {
 
 function loadBaseline(): Baseline {
   try {
-    return JSON.parse(readFileSync(join(__dirname, "../a11y-baseline.json"), "utf8"));
+    return JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../a11y-baseline.json"), "utf8"));
   } catch {
     return {};
   }
