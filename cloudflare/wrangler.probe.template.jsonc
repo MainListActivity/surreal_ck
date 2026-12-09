@@ -1,0 +1,21 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sck-production-probe",
+  "main": "cloudflare/probe-worker.ts",
+  "compatibility_date": "2025-01-01",
+  "workers_dev": true,
+  // 每分钟一轮：要抓 2~3 分钟级中断，拨测间隔须 ≤1 分钟。
+  // 连续两轮失败才告警，最坏检测延迟约 2 分钟 + 告警投递时间。
+  "triggers": { "crons": ["* * * * *"] },
+  "kv_namespaces": [
+    { "binding": "PROBE_STATE", "id": "__KV_NAMESPACE_ID__" }
+  ],
+  "vars": {
+    "CLAIMS_TEMPLATE_SHA256_CREDITOR_ROSTER": "__SHA256_CREDITOR_ROSTER__",
+    "CLAIMS_TEMPLATE_SHA256_ENTERPRISE_LEDGER": "__SHA256_ENTERPRISE_LEDGER__"
+  },
+  "observability": {
+    "enabled": true,
+    "logs": { "invocation_logs": false }
+  }
+}

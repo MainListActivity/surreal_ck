@@ -178,6 +178,18 @@ origin 收敛为 `healthy` 后，CI 尝试为同机交付服务更新 release。
 告警不直连公司库：`OPS_ALERT_COMPANY_URL` 是 origin 主机侧内网/回环地址，GitHub runner 不应也无法直连。拨测只在需要发送 incident/恢复/演练时，复用 production environment 现有的 `ORIGIN_SSH_KEY`（或 `SSH_KEY`）与 `ORIGIN_HOST` / `ORIGIN_USER` / `ORIGIN_KNOWN_HOSTS`，经 #524 同一条受控 SSH 路径在 origin 上调用已安装的 `/usr/local/sbin/sck-ops-alert`；公司 URL 与写入密钥只留在主机 `server.env`，不会进入 GitHub runner。workflow 使用后删除 runner 上的临时 SSH key。公司 `ops_alert` schema 目前只允许 `surreal-ck-server` / `surreal-ck-host` 两个 source，拨测因此按实际发送身份使用 `surreal-ck-host`；detail 只放公司白名单内的 `environment` / `consecutiveFailures` / `failures` / `threshold`，run URL、目标列表与逐检查错误留在 Actions 日志，避免被公司侧脱敏器静默丢弃。不新增 webhook，不发送给个人，也不需要新增仓库 secret。选择 GitHub Actions 是因为它独立于生产 Cloudflare/origin、无需引入第三方监控账号；取舍是 schedule 不保证准点且不是多地域拨测，因此只用连续两轮结果告警，不把单轮抖动当事故。
 
 
+### Cloudflare 拨测 worker（主拨测，2026-12-09 起）
+
+GitHub hosted schedule 在高负载下延迟/丢弃严重（实测间隔 3~12 小时），不能当分钟级拨测用。主拨测因此迁到 **Cloudflare Worker Cron Trigger**（`sck-production-probe`，`cloudflare/probe-worker.ts`）：每分钟一轮，独立于 origin 主机与 GitHub 控制面。
+
+- **覆盖**：可用性 7 项（app-health / runtime-version / 营销 en+zh / app-asset / SurrealDB WSS 握手 / IdP discovery——登录链断裂与站点宕机同属用户不可达，故提升为可用性检查）；公开契约 11 项每 15 分钟一轮，与 python 版同一移植。claims 模板 sha256 由部署脚本实时计算注入 worker vars。
+- **状态机**：连续 2 轮失败才告警、恢复发恢复通知，incident key 与既有 `production-external-probe:public-surface` / `:public-contract` 完全相同——公司 ops_alert 以 key 去重，worker、GitHub 兜底、主机 timer 三方不会重复建 incident。状态存 Workers KV（namespace `sck-probe-state`）。
+- **调度证据**：`/probe-status` 只读端点暴露最近运行时刻表（`https://sck-production-probe.<account>.workers.dev/probe-status`），用于核对实际调度间隔分布。
+- **告警出口**：worker 直连公司 ops_alert `/rpc`（signin RECORD access + `fn::ops_alert_report`），不再经 origin SSH——消除「origin 宕机时告警也发不出」的循环依赖。凭证 `OPS_ALERT_COMPANY_URL` / `OPS_ALERT_COMPANY_KEY`（可选 NS/DB/ACCESS 覆盖）以 `wrangler secret put --name sck-production-probe` 一次性配置，**不进 GitHub、不进仓库**；缺失时拨测照常运行但告警发送失败（`/probe-status` 与 CF 日志可见）。
+- **演练**：`POST /probe-drill`（`Authorization: Bearer <OPS_ALERT_COMPANY_KEY>`）直接发一条 `[演练]` incident + 恢复（独立 key `production-external-probe:alert-path-test:<ts>`），不触碰真实状态机；以写密钥本身做鉴权，不扩大攻击面。
+- **盲区与兜底**：Cloudflare 自身故障时 worker 与被测的 CF 前置面同时不可达——此时由 GitHub Actions 兜底 workflow（保留）与主机 systemd timer 补位：CF 宕机不影响 origin/GitHub，GitHub runner 虽调度不准点但终将运行并走 SSH 路径告警。origin 整机宕机时则只有 worker 能告警（SSH/timer 同死）。两侧盲区不重叠。
+- **部署**：`.github/workflows/deploy-probe-worker.yml`（push main 且路径匹配时），`scripts/ci/deploy-probe-worker.sh` 幂等创建 KV namespace、注入模板 sha256 并 `wrangler deploy`。与站点部署互不阻塞。CF API token 若缺 KV 写权限，创建 namespace 步骤会失败——需补权限后重跑。
+
 workflow 文件为 `.github/workflows/production-public-surface-probe.yml`。2026-12-07 首次启用时，一个手动 run 在 GitHub Actions 后端永久停在 queued（无法 cancel/delete），挡住同 workflow id 的 schedule；因此后续版本使用新 workflow id/path，不沿用被卡住的 `production-external-probe.yml` 注册。2026-12-07/08 在新 workflow id、有效 cron、禁用/启用重新注册后，schedule 仍未创建任何 run；GitHub hosted workflow 保留为 best-effort 外部路径，生产保底拨测改用下列主机 systemd timer。
 
 ### 主机 systemd 拨测 timer（保底）
