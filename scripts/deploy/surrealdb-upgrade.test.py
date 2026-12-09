@@ -58,13 +58,14 @@ class SafetyTests(unittest.TestCase):
                     upgrade.transform_export(original, transformed)
 
     def test_transform_rejects_placeholders_outside_permitted_positions(self):
-        values = (b"INSERT INTO data { text: '[REDACTED]' };\n",
-                  b"-- [REDACTED]\n",
+        values = (b"-- [REDACTED]\n",
                   b"DEFINE ACCESS x ON DATABASE TYPE JWT ALGORITHM HS512 KEY '[REDACTED]';\n",
                   b"DEFINE ACCESS x ON DATABASE TYPE RECORD COMMENT '[REDACTED]';\n",
                   b"DEFINE ACCESS x ON DATABASE TYPE RECORD SIGNIN { RETURN 'WITH ISSUER KEY \\\'[REDACTED]\\\''; };\n",
                   b"DEFINE ACCESS x ON DATABASE TYPE RECORD SIGNIN { LET $x = WITH ISSUER KEY '[REDACTED]'; };\n",
-                  b"DEFINE ACCESS x ON DATABASE TYPE RECORD; INSERT INTO data { v: '[REDACTED]' };\n",
+                  b"DEFINE USER u ON ROOT PASSHASH '[REDACTED]' COMMENT '';\n",
+                  b"DEFINE TABLE t SCHEMAFULL COMMENT '[REDACTED]';\n",
+                  b"INSERT INTO data { v: " + b"x" * (upgrade.TRANSFER_CHUNK - 60) + b"[REDACTED]' };\n",
                   b"x" * (upgrade.TRANSFER_CHUNK - 4) + b"[REDACTED]\n")
         for content in values:
             with self.subTest(prefix=content[:60]), tempfile.TemporaryDirectory() as directory, patch.object(upgrade.os, "fchown"):
@@ -73,6 +74,47 @@ class SafetyTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     upgrade.transform_export(original, Path(directory) / "result")
                 self.assertEqual(original.read_bytes(), content)
+
+    def test_transform_preserves_placeholder_inside_data_string_literals(self):
+        values = (b"INSERT INTO data { text: '[REDACTED]' };\n",
+                  b'INSERT INTO data { text: "[REDACTED]" };\n',
+                  b"UPSERT data SET a = 'prefix [REDACTED] suffix', b = 'other';\n",
+                  b"INSERT INTO data { text: 'escaped \\\'quote\\\' and [REDACTED]' };\n",
+                  b"INSERT INTO data { text: 'it ends at chunk boundary [REDACTED]' };\n",
+                  b"-- ordinary export comment\nINSERT INTO data { v: '[REDACTED]' };\n",
+                  b"RELATE a->b->c SET note = '[REDACTED]';\n")
+        # 不变式：surreal 导出规范格式每行一条语句，DEFINE 永远出现在行首（access 变换本身已依赖此前提），
+        # 因此「数据行行首模式 + DEFINE 行整行严格」覆盖了 surreal 可能产生脱敏占位符的全部结构位置。
+        for content in values:
+            with self.subTest(prefix=content[:60]), tempfile.TemporaryDirectory() as directory, patch.object(upgrade.os, "fchown"):
+                original, result = Path(directory) / "source", Path(directory) / "result"
+                original.write_bytes(content)
+                self.assertEqual(upgrade.transform_export(original, result), {"replacements": 0, "record_accesses": []})
+                self.assertEqual(result.read_bytes(), content)
+                self.assertEqual(original.read_bytes(), content)
+
+    def test_transform_preserves_placeholder_in_literal_across_chunk_splits(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.os, "fchown"), \
+                patch.object(upgrade, "TRANSFER_CHUNK", 64):
+            original, result = Path(directory) / "source", Path(directory) / "result"
+            prefix = b"INSERT INTO data { text: '" + b"y" * 58
+            content = prefix + b"[REDACTED] tail', other: '[REDACTED]' };\n"
+            original.write_bytes(content)
+            self.assertEqual(upgrade.transform_export(original, result), {"replacements": 0, "record_accesses": []})
+            self.assertEqual(result.read_bytes(), content)
+
+    def test_transform_still_rewrites_access_keys_when_data_contains_placeholder(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.os, "fchown"):
+            original, result = Path(directory) / "source", Path(directory) / "result"
+            record = (b"DEFINE ACCESS employee ON DATABASE TYPE RECORD SIGNIN { RETURN user:bot; } "
+                      b"WITH JWT ALGORITHM HS512 KEY '[REDACTED]' DURATION FOR TOKEN 1h;\n")
+            data = b"INSERT INTO provider_health { last_error: 'fetching an ID token: [REDACTED] token proxy is temporarily unavailable' };\n"
+            content = record + data
+            original.write_bytes(content)
+            self.assertEqual(upgrade.transform_export(original, result)["replacements"], 1)
+            output = result.read_bytes()
+            self.assertEqual(output.count(b"[REDACTED]"), 1)
+            self.assertIn(data, output)
 
     def test_transform_streams_large_non_access_lines_and_keeps_explicit_keys(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(upgrade.os, "fchown"):
