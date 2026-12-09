@@ -1,4 +1,4 @@
-import { StringRecordId } from "surrealdb";
+import { BoundExcluded, RecordId, RecordIdRange, StringRecordId } from "surrealdb";
 import type { ContentCitation, SearchContentItem } from "@surreal-ck/shared/platform-content";
 import { toStringRecordId } from "../db/surreal-values";
 
@@ -216,21 +216,48 @@ export function applyCitationResolutionOverlays<T extends SearchContentItem>(
   });
 }
 
-function parseLegislation(rowsInput: readonly Row[]): LegislationVersionReference[] {
+
+async function* scanRowPages(
+  db: Queryable,
+  table: string,
+  selectSql: string,
+  pageSize: number,
+  whereSql = "",
+): AsyncGenerator<Row[]> {
+  let range = new RecordIdRange(table, undefined, undefined);
+  for (;;) {
+    const page = rows(await db.query(`${selectSql} FROM $range ${whereSql} LIMIT ${pageSize};`, { range }));
+    yield page;
+    if (page.length < pageSize) return;
+    const last = page.at(-1)?.id;
+    if (!(last instanceof RecordId) || last.table.name !== table) {
+      throw new Error(`invalid pagination cursor for ${table}`);
+    }
+    const next = new RecordIdRange(table, new BoundExcluded(last.id), undefined);
+    if (next.equals(range)) throw new Error(`pagination did not advance for ${table}`);
+    range = next;
+  }
+}
+
+/** 平面投影行：不 FETCH document_version 整行，避免把裁判文书正文体随每条引用物化进内存。 */
+function parseCitationProjectionRows(rowsInput: readonly Row[]): CitationReference[] {
   return rowsInput.flatMap((row) => {
-    const id = recordId(row.id, "content_version");
-    const item = object(row.item);
-    const itemId = text(item?.public_id);
-    const versionId = text(row.public_id);
-    const title = text(row.title);
-    if (!id || !itemId || !versionId || !title) return [];
+    const id = recordId(row.id, "content_citation");
+    const documentVersionId = recordId(row.doc_version_id, "content_version");
+    const itemCurrentVersion = recordId(row.item_current_version, "content_version");
+    const relationKind = row.relation_kind;
+    const isCurrent = itemCurrentVersion?.toString() === documentVersionId?.toString();
+    if (!id || !isCurrent || row.item_publication_status !== "published"
+      || (relationKind !== "explicit_citation" && relationKind !== "inferred_relation")) return [];
+    const localCitationKey = text(row.local_citation_key);
+    if (!localCitationKey) return [];
     return [{
       recordId: id,
-      itemId,
-      versionId,
-      title,
-      versionResolution: text(row.version_resolution),
-      effectiveOn: text(row.effective_on),
+      localCitationKey,
+      relationKind,
+      rawLawName: text(row.raw_law_name),
+      rawArticleLabel: text(row.raw_article_label),
+      decidedOn: text(row.decided_on),
     }];
   });
 }
@@ -241,29 +268,6 @@ function parseArticles(rowsInput: readonly Row[]): LegalArticleReference[] {
     const versionRecordId = recordId(row.regulation_version, "content_version");
     const label = text(row.label);
     return id && versionRecordId && label ? [{ recordId: id, versionRecordId, label }] : [];
-  });
-}
-
-function parseCitations(rowsInput: readonly Row[]): CitationReference[] {
-  return rowsInput.flatMap((row) => {
-    const id = recordId(row.id, "content_citation");
-    const documentVersion = object(row.document_version);
-    const item = object(documentVersion?.item);
-    const payload = object(documentVersion?.content_kind_payload);
-    const judgment = object(payload?.judgment);
-    const relationKind = row.relation_kind;
-    const isCurrent = recordId(item?.current_version, "content_version")?.toString() === recordId(documentVersion?.id, "content_version")?.toString();
-    if (!id || !isCurrent || item?.publication_status !== "published" || (relationKind !== "explicit_citation" && relationKind !== "inferred_relation")) return [];
-    const localCitationKey = text(row.local_citation_key);
-    if (!localCitationKey) return [];
-    return [{
-      recordId: id,
-      localCitationKey,
-      relationKind,
-      rawLawName: text(row.raw_law_name),
-      rawArticleLabel: text(row.raw_article_label),
-      decidedOn: text(judgment?.decidedOn),
-    }];
   });
 }
 
@@ -346,24 +350,78 @@ async function persistPlans(
   return { verified, proposed, ambiguous, unchanged };
 }
 
+/**
+ * 全量 reconcile 的正确性前提：解析结果由引用 × 法规版本 × 条号共同决定，任何一侧新增都可能改变既有引用的结论，
+ * 因此不能只做增量。内存上界靠流式：法规/条号/最新修订按页收敛为 slim 索引，引用按页扫描、逐页规划并持久化，
+ * 任一时刻只持有一页引用行；投影只取必要嵌套字段，不 FETCH document_version 正文。
+ */
 export async function reconcileCitationResolutions(
   db: Queryable,
   actorSubject = "system:citation-resolver",
 ): Promise<CitationResolutionReconcileResult> {
-  const legislation = parseLegislation(rows(await db.query(`SELECT id, public_id, title,
+  const legislationRows: Row[] = [];
+  for await (const page of scanRowPages(db, "content_version", `SELECT id, public_id, title,
     content_kind_payload.legislation.versionResolution AS version_resolution,
     content_kind_payload.legislation.effectiveOn AS effective_on,
-    item
-    FROM content_version
-    WHERE item.kind = "legislation" AND item.publication_status = "published"
-    FETCH item;`)));
-  const articles = parseArticles(rows(await db.query("SELECT id, regulation_version, label FROM legal_article_version;")));
-  const citations = parseCitations(rows(await db.query(`SELECT id, document_version, local_citation_key, relation_kind, raw_law_name, raw_article_label
-    FROM content_citation FETCH document_version, document_version.item;`)));
-  const latest = latestResolutionByCitation(rows(await db.query("SELECT citation, revision, status, candidates FROM citation_resolution ORDER BY revision DESC;")));
-  const plans = planCitationResolutions({ citations, legislation, articles });
-  const persisted = await persistPlans(db, plans, latest, actorSubject);
-  return { scanned: citations.length, ...persisted };
+    item.public_id AS item_public_id`, 256,
+    `WHERE item.kind = "legislation" AND item.publication_status = "published"`)) {
+    legislationRows.push(...page);
+  }
+  const legislation = parseLegislation(legislationRows);
+
+  const articleRows: Row[] = [];
+  for await (const page of scanRowPages(db, "legal_article_version", "SELECT id, regulation_version, label", 512)) {
+    articleRows.push(...page);
+  }
+  const articles = parseArticles(articleRows);
+
+  const latest = new Map<string, Readonly<{ status: ContentCitation["resolution"]; candidates: CitationResolutionCandidate[]; revision: number }>>();
+  for await (const page of scanRowPages(db, "citation_resolution", "SELECT id, citation, revision, status, candidates", 512)) {
+    for (const [citation, value] of latestResolutionByCitation(page)) {
+      const current = latest.get(citation);
+      if (!current || current.revision < value.revision) latest.set(citation, value);
+    }
+  }
+
+  let scanned = 0;
+  let verified = 0;
+  let proposed = 0;
+  let ambiguous = 0;
+  let unchanged = 0;
+  for await (const page of scanRowPages(db, "content_citation", `SELECT id, local_citation_key, relation_kind, raw_law_name, raw_article_label,
+    document_version.id AS doc_version_id,
+    document_version.content_kind_payload.judgment.decidedOn AS decided_on,
+    document_version.item.publication_status AS item_publication_status,
+    document_version.item.current_version AS item_current_version`, 256)) {
+    const citations = parseCitationProjectionRows(page);
+    scanned += citations.length;
+    if (citations.length === 0) continue;
+    const plans = planCitationResolutions({ citations, legislation, articles });
+    const persisted = await persistPlans(db, plans, latest, actorSubject);
+    verified += persisted.verified;
+    proposed += persisted.proposed;
+    ambiguous += persisted.ambiguous;
+    unchanged += persisted.unchanged;
+  }
+  return { scanned, verified, proposed, ambiguous, unchanged };
+}
+
+function parseLegislation(rowsInput: readonly Row[]): LegislationVersionReference[] {
+  return rowsInput.flatMap((row) => {
+    const id = recordId(row.id, "content_version");
+    const itemId = text(row.item_public_id);
+    const versionId = text(row.public_id);
+    const title = text(row.title);
+    if (!id || !itemId || !versionId || !title) return [];
+    return [{
+      recordId: id,
+      itemId,
+      versionId,
+      title,
+      versionResolution: text(row.version_resolution),
+      effectiveOn: text(row.effective_on),
+    }];
+  });
 }
 
 export async function loadCitationResolutionOverlays(
