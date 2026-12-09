@@ -11,11 +11,19 @@ import { SITE_ORIGIN, type Locale } from "../i18n/locales";
 
 type JsonObject = Record<string, unknown>;
 
-/** 从 "$6,900" / "$39" 这类展示字符串解析数字；解析不了就抛错——构建门禁会拦下。 */
+/** 从 "$6,900" / "¥29,800" 这类展示字符串解析数字与币种；解析不了就抛错——构建门禁会拦下。 */
+function parsePrice(display: string): { amount: number; currency: "USD" | "CNY" } | null {
+  const usd = display.match(/\$([\d,]+(?:\.\d+)?)/u);
+  if (usd) return { amount: Number(usd[1].replace(/,/gu, "")), currency: "USD" };
+  const cny = display.match(/¥([\d,]+(?:\.\d+)?)/u);
+  if (cny) return { amount: Number(cny[1].replace(/,/gu, "")), currency: "CNY" };
+  return null;
+}
+
 function parseUsd(display: string): number {
-  const match = display.match(/\$([\d,]+(?:\.\d+)?)/u);
-  if (!match) throw new Error(`无法解析 USD 价格: ${display}`);
-  return Number(match[1].replace(/,/gu, ""));
+  const parsed = parsePrice(display);
+  if (!parsed || parsed.currency !== "USD") throw new Error(`无法解析 USD 价格: ${display}`);
+  return parsed.amount;
 }
 
 export function organizationNode(): JsonObject {
@@ -80,6 +88,32 @@ export function pricingProductNode(): JsonObject {
       url: `${SITE_ORIGIN}/pricing/`,
       availability: "https://schema.org/InStock",
     });
+  }
+  // 中国区含税价与 USD 并列展示（schema.org 支持同商品多币种 Offer）。
+  // 数字同样解析自展示串；单位与页面文案一致——CNY 托管价为「每席每年」，与 USD「每席每月」不是同一计费单位。
+  const licenseCny = parsePrice(license.price.cny);
+  if (licenseCny) {
+    offers.push({
+      "@type": "Offer",
+      name: "Private Cloud software license (China, tax included)",
+      price: licenseCny.amount,
+      priceCurrency: "CNY",
+      url: `${SITE_ORIGIN}/pricing/`,
+      availability: "https://schema.org/PreOrder",
+    });
+  }
+  for (const plan of hosted) {
+    const cny = parsePrice(plan.annual.cny);
+    if (cny) {
+      offers.push({
+        "@type": "Offer",
+        name: `Hosted ${plan.plan} plan (per seat per year, China, tax included)`,
+        price: cny.amount,
+        priceCurrency: "CNY",
+        url: `${SITE_ORIGIN}/pricing/`,
+        availability: "https://schema.org/InStock",
+      });
+    }
   }
   return {
     "@type": "Product",
