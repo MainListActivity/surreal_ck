@@ -1,0 +1,42 @@
+name: RUM error report
+
+on:
+  workflow_dispatch:
+    inputs:
+      top:
+        description: "Top N 指纹数（默认 20）"
+        required: false
+        default: "20"
+      cleanup_marker:
+        description: "可选：删除 msg 含此标记的测试错误行（只用于清理人为触发的测试错误）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - name: Top N error fingerprints (24h)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/ci/rum-error-report.mjs "${{ inputs.top }}"
+      - name: Optional cleanup of test errors
+        if: ${{ inputs.cleanup_marker != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          MARKER: ${{ inputs.cleanup_marker }}
+        run: |
+          echo "== 清理 msg 含 '$MARKER' 的测试错误行"
+          pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --yes \
+            --command "DELETE FROM rum_error WHERE msg LIKE '%' || '$MARKER' || '%'" 2>&1 | tail -5
+          echo "== 清理后剩余含标记行数："
+          pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --json \
+            --command "SELECT COUNT(*) AS n FROM rum_error WHERE msg LIKE '%' || '$MARKER' || '%'" 2>/dev/null | tail -20
