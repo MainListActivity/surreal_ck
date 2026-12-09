@@ -70,6 +70,47 @@ class OpsAlertTests(unittest.TestCase):
                                   hostname=lambda: "fixture-host")
             return code, stderr.getvalue()
 
+    def test_journal_excerpt_masks_secrets_truncates_and_keeps_tail(self):
+        payload = "\n".join([
+            "first line",
+            "filler one",
+            "filler two",
+            "sck-surrealdb-daily-backup: redaction placeholder outside permitted access key clauses",
+            "export OPS_ALERT_COMPANY_KEY=supersecretvalue123",
+            "Authorization: Bearer abc.def.ghi in header",
+            "",
+        ])
+        def fake_run(command, **kwargs):
+            class Result:
+                stdout = payload
+            return Result()
+        with patch.object(alert.subprocess, "run", side_effect=fake_run):
+            excerpt = alert.journal_excerpt(UNIT)
+        self.assertIn("redaction placeholder outside permitted access key clauses", excerpt)
+        self.assertNotIn("supersecretvalue123", excerpt)
+        self.assertNotIn("abc.def.ghi", excerpt)
+        self.assertIn("[masked]", excerpt)
+        self.assertNotIn("first line", excerpt)
+        self.assertLessEqual(len(excerpt), alert.EXCERPT_TOTAL_LIMIT)
+
+    def test_journal_excerpt_failure_returns_empty(self):
+        with patch.object(alert.subprocess, "run", side_effect=OSError("no journal")):
+            self.assertEqual(alert.journal_excerpt(UNIT), "")
+
+    def test_failed_unit_detail_carries_failure_excerpt(self):
+        opener = Opener()
+        with tempfile.TemporaryDirectory() as directory:
+            env_file = Path(directory) / "server.env"
+            env_file.write_text("OPS_ALERT_WEBHOOK_URL=https://alerts.example/hook\n")
+            code = alert.main(["--env-file", str(env_file), "--unit", UNIT], now=NOW, opener=opener,
+                              state_reader=lambda unit: {"Result": "exit-code", "ExecMainStatus": "1"},
+                              hostname=lambda: "fixture-host",
+                              journal_reader=lambda unit: "boom: transform exploded")
+        self.assertEqual(code, 0)
+        [(request, _)] = opener.requests
+        detail = json.loads(request.data.decode())["detail"]
+        self.assertEqual(detail["failure_excerpt"], "boom: transform exploded")
+
     def test_signature_matches_server_vector(self):
         self.assertEqual(
             alert.sign("fixture-ops-alert-secret", 1796428800, '{"key":"fixture"}'),
