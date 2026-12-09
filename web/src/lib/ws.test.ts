@@ -98,6 +98,7 @@ function setup(overrides: {
     onIdleTimeout: overrides.onIdleTimeout,
     socketFactory: factory,
     timers: clock,
+    random: () => 0.5,
   });
 
   return { handle, clock, messages, closes };
@@ -243,4 +244,48 @@ test("反复成功建连也不刷新五次重连预算；旧 socket 关闭不影
   expect(FakeSocket.instances).toHaveLength(2);
   for (let i = 1; i < 6; i++) { FakeSocket.instances.at(-1)!.open(); FakeSocket.instances.at(-1)!.serverClose(); h.clock.advance(32_000); }
   expect(FakeSocket.instances).toHaveLength(6); expect(h.closes).toEqual([1006]);
+});
+
+describe("WS 客户端 · service restart (1012)", () => {
+  test("1012 关闭触发立即重连（亚秒级抖动内），不等指数退避", () => {
+    const { clock } = setup();
+    const first = FakeSocket.instances[0];
+    first.open();
+    first.serverClose(1012);
+    // 抖动窗口 0-250ms：250ms 内必重连（指数退避第一档是 1000ms+，若走退避则不可能这么快）。
+    expect(FakeSocket.instances).toHaveLength(1);
+    clock.advance(250);
+    expect(FakeSocket.instances.length).toBe(2);
+  });
+
+  test("1006 异常断开仍走指数退避（1012 快路径不影响普通故障）", () => {
+    const { clock } = setup();
+    const first = FakeSocket.instances[0];
+    first.open();
+    first.serverClose(1006);
+    clock.advance(250);
+    expect(FakeSocket.instances).toHaveLength(1); // 快路径未误触发
+    clock.advance(1000); // random=0.5 → delay=1000ms 整
+    expect(FakeSocket.instances.length).toBe(2);
+  });
+
+  test("动态 params 函数在每次重连时重新求值（游标续传不带陈旧值）", () => {
+    let cursor = "0";
+    FakeSocket.instances = [];
+    const clock = fakeClock();
+    const factory: WsSocketFactory = (url) => new FakeSocket(url);
+    connectWs({
+      url: "ws://api.test/api/chat/stream",
+      params: () => ({ runId: "r1", after: cursor }),
+      onMessage: () => {},
+      socketFactory: factory,
+      timers: clock,
+      random: () => 0.5,
+    });
+    expect(FakeSocket.instances[0].url).toContain("after=0");
+    cursor = "42";
+    FakeSocket.instances[0].serverClose(1006);
+    clock.advance(1000);
+    expect(FakeSocket.instances[1].url).toContain("after=42");
+  });
 });

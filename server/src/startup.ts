@@ -5,6 +5,7 @@ import { startPaddleChargebackAlertLoop } from "./billing/paddle-chargeback";
 import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
+import { closeStreamsForRestart } from "./stream-restart";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema } from "./db/system-schema";
 import { ensurePlatformContentSchema } from "./content/schema";
@@ -340,7 +341,11 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
     async shutdown(signal: string): Promise<void> {
       if (memoryProfileTimer) clearInterval(memoryProfileTimer);
       console.info("[server] shutting down", { signal });
-      // 先停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
+      // 先以 1012 主动关闭存活流式连接：客户端立即重连（发布期间落到桥接），
+      // 而不是挂到 drain 超时后被强制断开。帧带游标可续传，关闭无损。
+      const closedStreams = closeStreamsForRestart();
+      if (closedStreams > 0) console.info("[server] streams closed for restart", { count: closedStreams });
+      // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       await drainServer(server, shutdownDrainMs);
       trialJobWorker?.stop();
       provisioningConvergence?.stop();
