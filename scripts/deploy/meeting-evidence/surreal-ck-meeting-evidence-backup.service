@@ -9,6 +9,7 @@ OnFailure=surreal-ck-meeting-evidence-backup-alert.service
 Type=oneshot
 User=ubuntu
 Group=ubuntu
+Environment=AWS_EC2_METADATA_DISABLED=true RCLONE_S3_ENV_AUTH=false RCLONE_S3_NO_CHECK_BUCKET=true
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
 Environment=HOME=/var/cache/surreal-ck-meeting-evidence-backup
 EnvironmentFile=/etc/surreal-ck-meeting-evidence-backup/backup.env
