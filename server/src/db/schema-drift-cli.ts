@@ -1,4 +1,7 @@
 import { env } from "../env";
+import { installSurrealWriteFence } from "./maintenance-fence";
+
+installSurrealWriteFence();
 import { readdir, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
