@@ -1,0 +1,31 @@
+[Unit]
+Description=Back up sealed encrypted meeting evidence to the dedicated R2 prefix
+Wants=network-online.target
+After=network-online.target local-fs.target
+RequiresMountsFor=/var/lib/surreal-ck/meeting-evidence
+OnFailure=surreal-ck-meeting-evidence-backup-alert.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+Group=ubuntu
+Environment=PATH=/usr/local/bin:/usr/bin:/bin
+Environment=HOME=/var/cache/surreal-ck-meeting-evidence-backup
+EnvironmentFile=/etc/surreal-ck-meeting-evidence-backup/backup.env
+LoadCredential=rclone.conf:/etc/surreal-ck-meeting-evidence-backup/rclone.conf
+CacheDirectory=surreal-ck-meeting-evidence-backup
+CacheDirectoryMode=0700
+ExecStartPre=/usr/bin/mountpoint -q /var/lib/surreal-ck-meeting-evidence-custody
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-meeting-evidence-backup backup --evidence-dir /var/lib/surreal-ck/meeting-evidence --custody-dir /var/lib/surreal-ck-meeting-evidence-custody --scratch /var/cache/surreal-ck-meeting-evidence-backup --remote ${MEETING_BACKUP_REMOTE} --rclone-config ${CREDENTIALS_DIRECTORY}/rclone.conf
+TimeoutStartSec=2h
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadOnlyPaths=/var/lib/surreal-ck/meeting-evidence
+ReadWritePaths=/var/lib/surreal-ck-meeting-evidence-custody
+InaccessiblePaths=-/var/lib/surreal-ck/meeting-egress-spool
+PrivateTmp=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+LimitCORE=0

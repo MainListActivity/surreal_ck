@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily encrypted offsite backup of Surreal CK meeting evidence
+
+[Timer]
+OnCalendar=*-*-* 04:15:00 UTC
+Persistent=true
+Unit=surreal-ck-meeting-evidence-backup.service
+
+[Install]
+WantedBy=timers.target
