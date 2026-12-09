@@ -48,7 +48,11 @@ class FakeMigrationClient {
   async query(sql: string, params?: Record<string, unknown>): Promise<unknown[]> {
     this.queryCalls.push({ sql, params });
 
-    if (sql.includes("SELECT") && sql.includes("FROM workspace")) {
+    if (sql === "SELECT VALUE count() FROM workspace GROUP ALL;") {
+      return [[this.workspaces.length]];
+    }
+
+    if (sql.includes("SELECT") && (sql.includes("FROM workspace") || sql.includes("FROM $range"))) {
       return [
         this.workspaces.map((workspace) => ({
           id: workspace.id,
@@ -70,6 +74,24 @@ class FakeMigrationClient {
       return [{ databases: Object.fromEntries(this.workspaces
         .filter(({ dbName }) => !this.removedDatabases.has(dbName))
         .map(({ dbName }) => [dbName, `DEFINE DATABASE ${dbName}`])) }];
+    }
+
+    if (sql.includes("schema_version:current") && sql.includes("workspace_embedding_profile:default") && sql.includes("INFO FOR TABLE research_session")) {
+      if (this.resourceProbeError && this.currentDatabase === this.failOnDb) {
+        throw new Error(this.resourceProbeError);
+      }
+      if (this.missingResourceLibrary.has(this.currentDatabase)) {
+        throw new Error("The table 'workspace_embedding_profile' does not exist");
+      }
+      const workspace = this.workspaces.find((entry) => entry.dbName === this.currentDatabase);
+      const defaultExpression = this.legacyResourceIdentity.has(this.currentDatabase)
+        ? "$auth"
+        : "fn::current_user()";
+      return [
+        [{ version: workspace?.schemaVersion ?? 0 }],
+        null,
+        { fields: { created_by: `DEFINE FIELD created_by ON research_session TYPE record<user> DEFAULT ${defaultExpression}` } },
+      ];
     }
 
     if (sql.includes("SELECT") && sql.includes("schema_version:current")) {

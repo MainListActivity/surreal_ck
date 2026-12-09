@@ -25,6 +25,9 @@ const EnvSchema = z.object({
   // 发布桥接进程以 off 启动：只服务 HTTP，不跑后台循环，避免与正式进程并发执行（见 production-release runbook）。
   SERVER_BACKGROUND_WORKERS: z.enum(["on", "off"]).default("on"),
   SERVER_SHUTDOWN_DRAIN_MS: z.coerce.number().int().positive().default(10000),
+  /** 启动内存 profiling：仅基准/排障显式开启；默认完全关闭。 */
+  STARTUP_MEMORY_PROFILE: z.enum(["0", "1"]).default("0"),
+  STARTUP_MEMORY_PROFILE_INTERVAL_MS: z.coerce.number().int().positive().max(60_000).default(250),
 
   EDGE_PROXY_SECRET: z.string().optional(),
   TURNSTILE_SECRET: z.string().optional(),

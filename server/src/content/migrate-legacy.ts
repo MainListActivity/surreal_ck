@@ -107,6 +107,65 @@ async function allRows(db: Queryable, table: string): Promise<Row[]> {
   }
 }
 
+async function countRows(db: Queryable, table: string): Promise<number> {
+  const result = await db.query(`SELECT VALUE count() FROM ${table} GROUP ALL;`);
+  if (!Array.isArray(result) || !Array.isArray(result[0]) || result[0].length > 1) {
+    throw new Error(`cannot count content records in ${table}`);
+  }
+  const count: unknown = result[0].length === 0 ? 0 : result[0][0];
+  if (!((typeof count === "number" && Number.isSafeInteger(count)) || typeof count === "bigint") || count < 0) {
+    throw new Error(`invalid content record count in ${table}`);
+  }
+  const numeric = Number(count);
+  if (!Number.isSafeInteger(numeric)) throw new Error(`invalid content record count in ${table}`);
+  return numeric;
+}
+
+async function* scanRowPages(db: Queryable, table: string, pageSize = 16): AsyncGenerator<Row[]> {
+  let range = new RecordIdRange(table, undefined, undefined);
+  for (;;) {
+    const page = rows(await db.query(`SELECT * FROM $range LIMIT ${pageSize};`, { range }));
+    yield page;
+    if (page.length < pageSize) return;
+    const last = page.at(-1)?.id;
+    if (!(last instanceof RecordId) || last.table.name !== table) {
+      throw new Error(`invalid pagination cursor for ${table}`);
+    }
+    const next = new RecordIdRange(table, new BoundExcluded(last.id), undefined);
+    if (next.equals(range)) throw new Error(`pagination did not advance for ${table}`);
+    range = next;
+  }
+}
+
+async function fetchRowsById(db: Queryable, ids: readonly StringRecordId[]): Promise<Map<string, Row>> {
+  if (ids.length === 0) return new Map();
+  const fetched = rows(await db.query("SELECT * FROM $ids;", { ids }));
+  return new Map(fetched.map((row) => [String(row.id), row]));
+}
+
+const CONTENT_TABLE_NAMES = new Set<string>(CONTENT_MIGRATION_TABLES);
+
+async function verifyReferenceBatch(
+  target: Queryable,
+  references: ReadonlyArray<{ from: string; field: string; to: string }>,
+): Promise<void> {
+  if (references.length === 0) return;
+  const contentReferences = references.filter((reference) => CONTENT_TABLE_NAMES.has(reference.to.split(":", 1)[0] ?? ""));
+  const ids = [...new Map(contentReferences.flatMap((reference) => {
+    try {
+      return [[reference.to, new StringRecordId(reference.to)] as const];
+    } catch {
+      return [];
+    }
+  })).values()];
+  const existing = new Set(rows(await target.query("SELECT VALUE id FROM $ids;", { ids })).map((id) => String(id)));
+  for (const reference of references) {
+    if (!CONTENT_TABLE_NAMES.has(reference.to.split(":", 1)[0] ?? "") || !existing.has(reference.to)) {
+      throw new Error(`broken migrated reference ${reference.from}.${reference.field} -> ${reference.to}`);
+    }
+  }
+}
+
 /** Startup permits new target-only writes but still verifies every frozen legacy row. */
 export async function verifyLegacyContentCopy(
   source: Queryable,
@@ -114,43 +173,49 @@ export async function verifyLegacyContentCopy(
   allowAdditionalTargetRows = false,
 ): Promise<ContentMigrationSummary> {
   const summary = {} as ContentMigrationSummary;
-  const references: Array<{ from: string; field: string; to: string }> = [];
-  const targetIds = new Set<string>();
+  const referenceBatchSize = 128;
   for (const table of CONTENT_MIGRATION_TABLES) {
-    const sourceRows = await allRows(source, table);
-    const targetRows = await allRows(target, table);
-    if ((!allowAdditionalTargetRows && targetRows.length !== sourceRows.length)
-      || (allowAdditionalTargetRows && targetRows.length < sourceRows.length)) {
-      throw new Error(`content migration count mismatch in ${table}: ${sourceRows.length} != ${targetRows.length}`);
+    const sourceCount = await countRows(source, table);
+    const targetCount = await countRows(target, table);
+    if ((!allowAdditionalTargetRows && targetCount !== sourceCount)
+      || (allowAdditionalTargetRows && targetCount < sourceCount)) {
+      throw new Error(`content migration count mismatch in ${table}: ${sourceCount} != ${targetCount}`);
     }
-    const targetById = new Map(targetRows.map((row) => [String(row.id), row]));
-    for (const targetRow of targetRows) targetIds.add(String(targetRow.id));
-    for (const sourceRow of sourceRows) {
-      const id = String(sourceRow.id);
-      const targetRow = targetById.get(id);
-      if (!targetRow) throw new Error(`missing migrated record in ${table}/${id}`);
-      assertSame(sourceRow, targetRow, table);
-      for (const field of CONTENT_REFERENCE_FIELDS[table]) {
-        const value = sourceRow[field];
-        if (value !== null && value !== undefined) {
-          references.push({ from: id, field, to: String(value) });
+
+    const references: Array<{ from: string; field: string; to: string }> = [];
+    let verifiedRows = 0;
+    for await (const sourcePage of scanRowPages(source, table)) {
+      const ids = sourcePage.map((row) => {
+        const id = String(row.id);
+        try {
+          return new StringRecordId(id);
+        } catch {
+          throw new Error(`invalid content record ID: ${id}`);
+        }
+      });
+      const targetById = await fetchRowsById(target, ids);
+      for (const sourceRow of sourcePage) {
+        const id = String(sourceRow.id);
+        const targetRow = targetById.get(id);
+        if (!targetRow) throw new Error(`missing migrated record in ${table}/${id}`);
+        assertSame(sourceRow, targetRow, table);
+        for (const field of CONTENT_REFERENCE_FIELDS[table]) {
+          const value = sourceRow[field];
+          if (value !== null && value !== undefined) {
+            references.push({ from: id, field, to: String(value) });
+          }
         }
       }
-    }
-    if (!allowAdditionalTargetRows) {
-      const sourceIds = new Set(sourceRows.map((row) => String(row.id)));
-      for (const targetRow of targetRows) {
-        if (!sourceIds.has(String(targetRow.id))) {
-          throw new Error(`unexpected target record in ${table}/${String(targetRow.id)}`);
-        }
+      if (references.length >= referenceBatchSize) {
+        await verifyReferenceBatch(target, references.splice(0, references.length));
       }
+      verifiedRows += sourcePage.length;
     }
-    summary[table] = sourceRows.length;
-  }
-  for (const reference of references) {
-    if (!targetIds.has(reference.to)) {
-      throw new Error(`broken migrated reference ${reference.from}.${reference.field} -> ${reference.to}`);
+    await verifyReferenceBatch(target, references);
+    if (verifiedRows !== sourceCount) {
+      throw new Error(`content migration count mismatch in ${table}: ${verifiedRows} != ${targetCount}`);
     }
+    summary[table] = sourceCount;
   }
   return summary;
 }

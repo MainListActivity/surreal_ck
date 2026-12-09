@@ -8,7 +8,7 @@ import {
   type WorkspaceQuotaMigrationState,
 } from "@surreal-ck/shared/workspace-migration-manifest";
 import { NATIVE_QUOTA_EXPECTED_CONTRACT } from "@surreal-ck/shared/native-quota";
-import { NotFoundError } from "surrealdb";
+import { BoundExcluded, NotFoundError, RecordId, RecordIdRange } from "surrealdb";
 import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { dateTimeTimestamp } from "./surreal-values";
@@ -75,6 +75,39 @@ function readWorkspaceRows(result: unknown): WorkspaceMigrationRow[] {
   return rows as WorkspaceMigrationRow[];
 }
 
+async function countWorkspaceRows(db: MigrationClient): Promise<number> {
+  const result = await db.query("SELECT VALUE count() FROM workspace GROUP ALL;");
+  const rows = Array.isArray(result) ? result[0] : undefined;
+  if (!Array.isArray(rows) || rows.length > 1) throw new Error("cannot count workspace rows");
+  const count: unknown = rows.length === 0 ? 0 : rows[0];
+  if (!((typeof count === "number" && Number.isSafeInteger(count)) || typeof count === "bigint") || count < 0) {
+    throw new Error("invalid workspace row count");
+  }
+  const numeric = Number(count);
+  if (!Number.isSafeInteger(numeric)) throw new Error("invalid workspace row count");
+  return numeric;
+}
+
+async function* scanWorkspaceRows(db: MigrationClient, pageSize = 16): AsyncGenerator<WorkspaceMigrationRow[]> {
+  let range = new RecordIdRange("workspace", undefined, undefined);
+  for (;;) {
+    const page = readWorkspaceRows(await db.query(
+      `SELECT id, db_name, status, hosted_purge_started_at, test_origin, quota_migration_state, legacy_cleanup_after
+        FROM $range LIMIT ${pageSize};`,
+      { range },
+    ));
+    yield page;
+    if (page.length < pageSize) return;
+    const last = page.at(-1)?.id;
+    if (!(last instanceof RecordId) || last.table.name !== "workspace") {
+      throw new Error("invalid pagination cursor for workspace");
+    }
+    const next = new RecordIdRange("workspace", new BoundExcluded(last.id), undefined);
+    if (next.equals(range)) throw new Error("pagination did not advance for workspace");
+    range = next;
+  }
+}
+
 function readQuotaMigrationState(value: unknown): WorkspaceQuotaMigrationState {
   if (
     value === "not_started"
@@ -132,25 +165,56 @@ async function repairResourceLibrarySchemaDrift(
   db: MigrationClient,
   scripts: readonly WorkspaceTemplateScript[],
   currentVersion: number,
+  resourceTableMissing: boolean,
 ): Promise<boolean> {
-  if (currentVersion < RESOURCE_LIBRARY_MIGRATION_VERSION) return false;
+  if (currentVersion < RESOURCE_LIBRARY_MIGRATION_VERSION || !resourceTableMissing) return false;
 
+  const resourceLibrary = scripts.find(
+    (script) => script.version === RESOURCE_LIBRARY_MIGRATION_VERSION,
+  );
+  if (!resourceLibrary) {
+    throw new Error("resource library repair migration is unavailable");
+  }
+  await replayResourceLibraryMigration(db, resourceLibrary, currentVersion);
+  return true;
+}
+
+type StartupMigrationProbe = {
+  version: number;
+  probed: boolean;
+  resourceTableMissing: boolean;
+  resourceIdentityDefinition: string | null;
+};
+
+function readCombinedVersion(result: unknown): number {
+  const statements = Array.isArray(result) ? result : [];
+  return readVersionResult([statements[0]]);
+}
+
+async function readStartupMigrationProbe(db: MigrationClient): Promise<StartupMigrationProbe> {
   try {
-    await db.query(RESOURCE_LIBRARY_PROBE);
-    return false;
+    const result = await db.query(`SELECT version FROM schema_version:current;
+${RESOURCE_LIBRARY_PROBE}
+${RESOURCE_LIBRARY_IDENTITY_PROBE}`);
+    const statements = Array.isArray(result) ? result : [];
+    return {
+      version: readCombinedVersion(result),
+      probed: true,
+      resourceTableMissing: false,
+      resourceIdentityDefinition: readInfoFieldDefinition([statements[2]], "created_by"),
+    };
   } catch (cause) {
     const message = cause instanceof Error ? cause.message : String(cause);
-    if (!message.includes(RESOURCE_LIBRARY_TABLE) || !message.includes("does not exist")) {
-      throw cause;
+    const version = message.includes("schema_version") && message.includes("does not exist")
+      ? 0
+      : await readCurrentVersion(db);
+    if (version < RESOURCE_LIBRARY_MIGRATION_VERSION) {
+      return { version, probed: false, resourceTableMissing: false, resourceIdentityDefinition: null };
     }
-    const resourceLibrary = scripts.find(
-      (script) => script.version === RESOURCE_LIBRARY_MIGRATION_VERSION,
-    );
-    if (!resourceLibrary) {
-      throw new Error("resource library repair migration is unavailable");
+    if (message.includes(RESOURCE_LIBRARY_TABLE) && message.includes("does not exist")) {
+      return { version, probed: false, resourceTableMissing: true, resourceIdentityDefinition: null };
     }
-    await replayResourceLibraryMigration(db, resourceLibrary, currentVersion);
-    return true;
+    throw cause;
   }
 }
 
@@ -165,12 +229,15 @@ async function repairResourceLibraryIdentity(
   db: MigrationClient,
   scripts: readonly WorkspaceTemplateScript[],
   effectiveVersion: number,
+  probedDefinition?: string | null,
 ): Promise<boolean> {
   if (effectiveVersion < CURRENT_USER_FUNCTION_MIGRATION_VERSION) return false;
-  const definition = readInfoFieldDefinition(
-    await db.query(RESOURCE_LIBRARY_IDENTITY_PROBE),
-    "created_by",
-  );
+  const definition = probedDefinition !== undefined
+    ? probedDefinition
+    : readInfoFieldDefinition(
+      await db.query(RESOURCE_LIBRARY_IDENTITY_PROBE),
+      "created_by",
+    );
   if (definition?.includes("fn::current_user()")) return false;
 
   const identityRepair = scripts.find(
@@ -211,154 +278,159 @@ export async function migrateAllWorkspaces(
   const nowMs = (options.now ?? new Date()).getTime();
 
   await db.use({ namespace, database: SYSTEM_DATABASE });
-  const workspaceRows = readWorkspaceRows(
-    await db.query(
-      "SELECT id, db_name, status, hosted_purge_started_at, test_origin, quota_migration_state, legacy_cleanup_after FROM workspace;",
-    ),
-  );
-
-  if (workspaceRows.length === 0) {
+  const totalWorkspaces = await countWorkspaceRows(db);
+  if (totalWorkspaces === 0) {
     return { total: 0, migrated: [] };
   }
 
   const scripts = await loadScripts();
   const migrated: WorkspaceMigrationOutcome[] = [];
 
-  for (const row of workspaceRows) {
-    const dbName = typeof row.db_name === "string" ? row.db_name : null;
-    if (!dbName) continue;
+  for await (const workspacePage of scanWorkspaceRows(db)) {
+    for (const row of workspacePage) {
+      const dbName = typeof row.db_name === "string" ? row.db_name : null;
+      if (!dbName) continue;
 
-    // 开通 saga 会自行将模板迁移到最新可用版本后再激活；清理流程先标记再删库。
-    if (row.status === "provisioning" || row.status === "provisioning_error"
-      || row.hosted_purge_started_at != null || row.test_origin === "test-teardown") {
-      console.info("[migration]", `${dbName}: skipped workspace provisioning or purge`);
-      continue;
-    }
-
-    try {
-      await db.use({ namespace, database: dbName });
-      const fromVersion = await readCurrentVersion(db);
-      const repairedResourceLibrary = await repairResourceLibrarySchemaDrift(
-        db,
-        scripts,
-        fromVersion,
-      );
-      if (repairedResourceLibrary) {
-        console.info("[migration]", `${dbName}: repaired missing resource library schema`);
-      }
-      const pending = scripts.filter((script) => script.version > fromVersion);
-      const selection = selectContinuousEligibleMigrations(pending, {
-        engineCapabilities,
-        quotaMigrationState: readQuotaMigrationState(row.quota_migration_state),
-        legacyCleanupEligible:
-          dateTimeTimestamp(row.legacy_cleanup_after) > 0
-          && dateTimeTimestamp(row.legacy_cleanup_after) <= nowMs,
-      });
-
-      for (const script of selection.eligible) {
-        await db.query(await materializeWorkspaceMigrationSql(db, script));
-        if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
-          await db.use({ namespace, database: SYSTEM_DATABASE });
-          await db.query(`BEGIN TRANSACTION;
-            ${workspaceWriteStateProjectionSql("(SELECT VALUE id FROM ONLY workspace WHERE db_name = $database LIMIT 1)")}
-            COMMIT TRANSACTION;`, { database: dbName });
-          await db.use({ namespace, database: dbName });
-        }
-        await db.query(
-          "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
-          { version: script.version },
-        );
-
-        // After successful legacy cleanup, advance control-plane state.
-        if (script.version === LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION) {
-          await db.use({ namespace, database: SYSTEM_DATABASE });
-          await db.query(
-            `
-              UPDATE $workspace SET
-                quota_migration_state = "cleanup_done",
-                last_migration_version = $version,
-                last_migration_error = NONE,
-                last_migration_at = time::now(),
-                updated_at = time::now();
-            `,
-            { workspace: row.id, version: script.version },
-          );
-          await db.use({ namespace, database: dbName });
-        }
+      // 开通 saga 会自行将模板迁移到最新可用版本后再激活；清理流程先标记再删库。
+      if (row.status === "provisioning" || row.status === "provisioning_error"
+        || row.hosted_purge_started_at != null || row.test_origin === "test-teardown") {
+        console.info("[migration]", `${dbName}: skipped workspace provisioning or purge`);
+        continue;
       }
 
-      const toVersion = selection.eligible.at(-1)?.version ?? fromVersion;
-      const repairedResourceIdentity = await repairResourceLibraryIdentity(
-        db,
-        scripts,
-        toVersion,
-      );
-      if (repairedResourceIdentity) {
-        console.info("[migration]", `${dbName}: repaired resource library user attribution`);
-      }
-      await db.use({ namespace, database: SYSTEM_DATABASE });
-      await db.query(
-        `
-          UPDATE $workspace SET
-            last_migration_version = $version,
-            last_migration_error = NONE,
-            last_migration_at = time::now(),
-            updated_at = time::now();
-        `,
-        {
-          workspace: row.id,
-          version: selection.eligible.length > 0 ? toVersion : fromVersion,
-        },
-      );
-
-      if (selection.eligible.length > 0 || selection.blocked) {
-        migrated.push({
-          dbName,
-          fromVersion,
-          toVersion: selection.eligible.length > 0 ? toVersion : fromVersion,
-          blockedVersion: selection.blocked?.version,
-          blockedReason: selection.blocked?.eligibility.reason,
-        });
-        if (selection.eligible.length > 0) {
-          console.info("[migration]", `${dbName}: ${fromVersion} → ${toVersion}`);
-        }
-        if (selection.blocked) {
-          console.info(
-            "[migration]",
-            `${dbName}: blocked at v${selection.blocked.version} (${selection.blocked.eligibility.reason}); version not advanced past gate`,
-          );
-        }
-      }
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause);
       try {
-        await db.use({ namespace, database: SYSTEM_DATABASE });
-        const removal = await readWorkspaceRemoval(db, row.id, dbName).catch(() => undefined);
-        if (removal) {
-          console.info("[migration]", `${dbName}: skipped migration (${removal})`);
-          continue;
+        await db.use({ namespace, database: dbName });
+        const startupProbe = await readStartupMigrationProbe(db);
+        const fromVersion = startupProbe.version;
+        const repairedResourceLibrary = await repairResourceLibrarySchemaDrift(
+          db,
+          scripts,
+          fromVersion,
+          startupProbe.resourceTableMissing,
+        );
+        if (repairedResourceLibrary) {
+          console.info("[migration]", `${dbName}: repaired missing resource library schema`);
         }
+        const pending = scripts.filter((script) => script.version > fromVersion);
+        const selection = selectContinuousEligibleMigrations(pending, {
+          engineCapabilities,
+          quotaMigrationState: readQuotaMigrationState(row.quota_migration_state),
+          legacyCleanupEligible:
+            dateTimeTimestamp(row.legacy_cleanup_after) > 0
+            && dateTimeTimestamp(row.legacy_cleanup_after) <= nowMs,
+        });
+
+        for (const script of selection.eligible) {
+          await db.query(await materializeWorkspaceMigrationSql(db, script));
+          if (script.version === WORKSPACE_WRITE_STATE_MIGRATION_VERSION) {
+            await db.use({ namespace, database: SYSTEM_DATABASE });
+            await db.query(`BEGIN TRANSACTION;
+              ${workspaceWriteStateProjectionSql("(SELECT VALUE id FROM ONLY workspace WHERE db_name = $database LIMIT 1)")}
+              COMMIT TRANSACTION;`, { database: dbName });
+            await db.use({ namespace, database: dbName });
+          }
+          await db.query(
+            "UPSERT schema_version:current CONTENT { version: $version, applied_at: time::now() };",
+            { version: script.version },
+          );
+
+          // After successful legacy cleanup, advance control-plane state.
+          if (script.version === LEGACY_QUOTA_CLEANUP_MIGRATION_VERSION) {
+            await db.use({ namespace, database: SYSTEM_DATABASE });
+            await db.query(
+              `
+                UPDATE $workspace SET
+                  quota_migration_state = "cleanup_done",
+                  last_migration_version = $version,
+                  last_migration_error = NONE,
+                  last_migration_at = time::now(),
+                  updated_at = time::now();
+              `,
+              { workspace: row.id, version: script.version },
+            );
+            await db.use({ namespace, database: dbName });
+          }
+        }
+
+        const toVersion = selection.eligible.at(-1)?.version ?? fromVersion;
+        const reuseStartupIdentityProbe = selection.eligible.length === 0
+          && !repairedResourceLibrary
+          && startupProbe.probed;
+        const repairedResourceIdentity = await repairResourceLibraryIdentity(
+          db,
+          scripts,
+          toVersion,
+          reuseStartupIdentityProbe ? startupProbe.resourceIdentityDefinition : undefined,
+        );
+        if (repairedResourceIdentity) {
+          console.info("[migration]", `${dbName}: repaired resource library user attribution`);
+        }
+        await db.use({ namespace, database: SYSTEM_DATABASE });
         await db.query(
           `
             UPDATE $workspace SET
-              last_migration_error = $error,
+              last_migration_version = $version,
+              last_migration_error = NONE,
               last_migration_at = time::now(),
               updated_at = time::now();
           `,
-          { workspace: row.id, error: message },
+          {
+            workspace: row.id,
+            version: selection.eligible.length > 0 ? toVersion : fromVersion,
+          },
         );
-      } catch {
-        // ignore secondary writeback failure
-      }
 
-      const progress = `${migrated.length}/${workspaceRows.length}`;
-      console.error("[migration]", `${dbName} failed after ${progress} migrated; aborting startup`);
-      throw new Error(
-        `workspace migration failed on ${dbName} (${progress} migrated before failure)`,
-        { cause },
-      );
+        if (selection.eligible.length > 0 || selection.blocked) {
+          migrated.push({
+            dbName,
+            fromVersion,
+            toVersion: selection.eligible.length > 0 ? toVersion : fromVersion,
+            blockedVersion: selection.blocked?.version,
+            blockedReason: selection.blocked?.eligibility.reason,
+          });
+          if (selection.eligible.length > 0) {
+            console.info("[migration]", `${dbName}: ${fromVersion} → ${toVersion}`);
+          }
+          if (selection.blocked) {
+            console.info(
+              "[migration]",
+              `${dbName}: blocked at v${selection.blocked.version} (${selection.blocked.eligibility.reason}); version not advanced past gate`,
+            );
+          }
+        }
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        try {
+          await db.use({ namespace, database: SYSTEM_DATABASE });
+          const removal = await readWorkspaceRemoval(db, row.id, dbName).catch(() => undefined);
+          if (removal) {
+            console.info("[migration]", `${dbName}: skipped migration (${removal})`);
+            continue;
+          }
+          await db.query(
+            `
+              UPDATE $workspace SET
+                last_migration_error = $error,
+                last_migration_at = time::now(),
+                updated_at = time::now();
+            `,
+            { workspace: row.id, error: message },
+          );
+        } catch {
+          // ignore secondary writeback failure
+        }
+
+        const progress = `${migrated.length}/${totalWorkspaces}`;
+        console.error("[migration]", `${dbName} failed after ${progress} migrated; aborting startup`);
+        throw new Error(
+          `workspace migration failed on ${dbName} (${progress} migrated before failure)`,
+          { cause },
+        );
+      }
     }
+    // 大批短命迁移响应对象不等到下次分配压力才回收；按页收束启动峰值。
+    Bun.gc(true);
   }
 
-  return { total: workspaceRows.length, migrated };
+  return { total: totalWorkspaces, migrated };
 }

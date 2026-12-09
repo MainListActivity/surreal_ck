@@ -60,6 +60,9 @@ function copyDb(content: Record<string, unknown>, revision: bigint) {
         params.range.table.name === "content_version") {
         return [[{ id: "content_version:fixture", revision, content_kind_payload: content }]];
       }
+      if (sql === "SELECT * FROM $ids;") {
+        return [[{ id: "content_version:fixture", revision, content_kind_payload: content }]];
+      }
       if (sql.includes("content_migration_state")) return [[{ source_database: "_system" }]];
       return [[]];
     },
@@ -81,7 +84,7 @@ describe("legacy content startup verification", () => {
   });
 
   test("advances a bounded range using the typed last key and verifies later pages", async () => {
-    const records = Array.from({ length: 10 }, (_, i) => ({
+    const records = Array.from({ length: 20 }, (_, i) => ({
       id: new RecordId("ingestion_batch", i),
       receipt: `row-${i}`,
     }));
@@ -89,20 +92,25 @@ describe("legacy content startup verification", () => {
       return {
         async query(sql: string, params?: Record<string, unknown>): Promise<unknown> {
           if (sql === "INFO FOR DB;") return [{ tables: { ingestion_batch: "" } }];
-          if (sql === "SELECT VALUE count() FROM ingestion_batch GROUP ALL;") return [[10n]];
+          if (sql === "SELECT VALUE count() FROM ingestion_batch GROUP ALL;") return [[20n]];
+          if (sql.startsWith("SELECT VALUE count() FROM ")) return [[]];
           if (sql.includes("content_migration_state")) return [[{ source_database: "_system" }]];
-          expect(sql).toBe("SELECT * FROM $range LIMIT 8;");
+          if (sql === "SELECT * FROM $ids;") {
+            const ids = new Set((params?.ids as unknown[] | undefined)?.map((id) => String(id)));
+            return [contents.filter((row) => ids.has(String(row.id)))];
+          }
+          expect(sql).toBe("SELECT * FROM $range LIMIT 16;");
           const range = params?.range;
           expect(range).toBeInstanceOf(RecordIdRange);
           if (!(range instanceof RecordIdRange) || range.table.name !== "ingestion_batch") return [[]];
-          if (!range.begin) return [contents.slice(0, 8)];
-          expect(range.begin).toEqual(new BoundExcluded(7));
-          return [contents.slice(8)];
+          if (!range.begin) return [contents.slice(0, 16)];
+          expect(range.begin).toEqual(new BoundExcluded(15));
+          return [contents.slice(16)];
         },
       };
     }
     await expect(assertLegacyContentMigrated(db(records), db(records))).resolves.toBeUndefined();
-    const changed = records.map((row, i) => i === 9 ? { ...row, receipt: "changed" } : row);
+    const changed = records.map((row, i) => i === 19 ? { ...row, receipt: "changed" } : row);
     await expect(assertLegacyContentMigrated(db(records), db(changed)))
       .rejects.toThrow("content migration mismatch");
   });
@@ -110,11 +118,16 @@ describe("legacy content startup verification", () => {
   test("deepVerify false skips row comparison only when the marker is verified", async () => {
     const reads: string[] = [];
     function db(marker: Record<string, unknown>) {
+      const row = { id: new RecordId("ingestion_batch", 1), receipt: "row-1" };
       return {
-        async query(sql: string): Promise<unknown> {
+        async query(sql: string, params?: Record<string, unknown>): Promise<unknown> {
           if (sql === "INFO FOR DB;") return [{ tables: { ingestion_batch: "" } }];
-          if (sql === "SELECT VALUE count() FROM ingestion_batch GROUP ALL;") return [[10n]];
+          if (sql === "SELECT VALUE count() FROM ingestion_batch GROUP ALL;") return [[1n]];
+          if (sql.startsWith("SELECT VALUE count() FROM ")) return [[]];
           if (sql.includes("content_migration_state")) return [[marker]];
+          if (sql === "SELECT * FROM $range LIMIT 16;"
+            && params?.range instanceof RecordIdRange && params.range.table.name === "ingestion_batch") return [[row]];
+          if (sql === "SELECT * FROM $ids;") return [[row]];
           reads.push(sql);
           return [[]];
         },

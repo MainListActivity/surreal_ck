@@ -71,6 +71,7 @@ export async function sweepNativeMeetingWorkspaces(
     WHERE status IN ['active', 'archived'] AND !fn::hosted_workspace_write_state(id).read_only;`);
   const databases = Array.isArray(result) ? result[0] : undefined;
   if (!Array.isArray(databases)) return;
+  let swept = 0;
   for (const database of databases) {
     if (!shouldContinue()) return;
     if (typeof database !== "string") continue;
@@ -81,6 +82,8 @@ export async function sweepNativeMeetingWorkspaces(
     } catch {
       onError(database);
     }
+    swept += 1;
+    if (swept % 16 === 0) Bun.gc(true); // 首轮全量 sweep 的短命对象按批释放，避免随工作区数叠峰。
   }
 }
 
