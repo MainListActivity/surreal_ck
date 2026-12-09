@@ -13,6 +13,7 @@ import { introspectOidcAccessToken } from "../oidc/introspection";
 import { createCallerSession } from "../ai/caller-session";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { commandObject, invalidInvite, MeetingV2 } from "./meeting-v2-state";
+import type { PrivateMeetingSfu } from "../meeting/sfu";
 import { SurrealMeetingStore } from "./meeting-v2-store";
 import { closeSurrealBounded } from "../db/surreal-close";
 
@@ -59,6 +60,7 @@ type Options = {
   requireUser?: () => MiddlewareHandler<AppBindings>;
   protection?: typeof publicProtection;
   service?: MeetingV2;
+  sfu?: PrivateMeetingSfu;
   origin?: string;
   trustedProxy?: boolean;
   sourceIp?: (c: Context<AppBindings>) => string;
@@ -115,7 +117,7 @@ export function createMeetingV2Routes(options: Options) {
   const routes = new Hono<AppBindings>();
   const key = env.PLATFORM_SECRET_KEY;
   const protection = options.protection ?? publicProtection;
-  const service = options.service ?? (key ? new MeetingV2(new SurrealMeetingStore(key), key) : null);
+  const service = options.service ?? (key ? new MeetingV2(new SurrealMeetingStore(key), key, Date.now, options.sfu) : null);
   const origin = options.origin ?? env.MEETING_GUEST_ORIGIN;
   const proxy = options.trustedProxy ?? env.MEETING_GUEST_TRUST_PROXY === "1";
   const requireUser = options.requireUser ?? requireOidc;
@@ -135,7 +137,7 @@ export function createMeetingV2Routes(options: Options) {
     const scope = await options.workspaceScope.resolveCollaborationScope({ subject: c.var.user.subject, dbName: db });
     if (scope.kind !== "participant" || scope.scope.db !== db) throw forbidden();
     const command = await body(c);
-    if (command.op === "guest_host" || command.op === "create") {
+    if (["guest_host", "create", "promote_recording", "cancel_promotion", "stop_recording", "media_credentials", "media_ack"].includes(String(command.op))) {
       if (!origin) throw unavailable();
       if (!(await checkActivity(c.var.user.rawToken))) throw new HttpError(401, "oidc-revoked", "会议主持人身份已失效");
     }
@@ -145,7 +147,11 @@ export function createMeetingV2Routes(options: Options) {
       const subjects = await (options.inviteSubjects ?? inviteSubjects)(c.var.user.rawToken, values.map(String));
       command.recipients = subjects.map((subject) => service.member(db, subject));
     }
-    const result = await service.memberCommand(db, service.member(db, c.var.user.subject), command);
+    const expiry = c.var.user.raw.exp;
+    const result = await service.memberCommand(db, service.member(db, c.var.user.subject), command, {
+      subject: c.var.user.subject, name: typeof c.var.user.raw.name === "string" ? c.var.user.raw.name : "参会成员",
+      expiresAt: typeof expiry === "number" ? expiry * 1000 : 0,
+    });
     return c.json(command.op === "capability" ? { ...(result as object), guestEnabled: Boolean(origin) } : result);
   });
 

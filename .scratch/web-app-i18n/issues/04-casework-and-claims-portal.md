@@ -1,4 +1,8 @@
-Status: ready-for-agent
+Status: done
+Label: done
+
+> 收口（2026-12-09 票据对账）：实现在 main——PR #496（phase4 casework 合并）与 PR #577（phase5 案件执行/内容库/交付，合并提交 `e57c35f4`）。main 证据：`shared/sql/workspace-template/093-casework-display-metadata.surql`、`shared/sql/system/075-product-display-names.surql`、`bankruptcy-claims.surql` 英文显示名、CaseWorkbenchScreen/TemplatesScreen/ClaimsPortalScreen i18n 接线、#480 免登录英文浏览器回归。2026-12-06 离线验收记录在下文 Comments。剩余：生产英文界面走查复验为 QA 运营事项（不动票据状态，跟踪于 EXECUTION_PATH 运营余项）。
+
 
 # 04 · 案件办理、模板创建与债权人门户
 

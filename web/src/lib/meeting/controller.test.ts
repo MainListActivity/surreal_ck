@@ -359,3 +359,22 @@ describe("Web 会议状态机（V1 网状房间）", () => {
     expect(h.controller.view.error).toContain("会议不存在");
   });
 });
+
+test("Mesh→switching：关闭旧边、等设备释放才确认；保持房间租约；取消后重建 Mesh", async () => {
+  const base = harness(); base.setMembers([ME, HIGH]);
+  const read = base.rpc.snapshot;
+  let state: NonNullable<MeetingSnapshot["media"]> = { topology: "mesh", generation: 0, recording: false, interrupted: false, stopped: false };
+  base.rpc.snapshot = async (room, join) => ({ ...await read(room, join), media: state });
+  const edges: FakeEdge[] = []; const acks: number[] = []; let release!: () => void;
+  const c = new MeetingController({ rpc: base.rpc, fetchIce: async () => ({ direct:[], relay:[], expiresAtMs:1e15 }),
+    createEdge: o => { const e = new FakeEdge(o); edges.push(e); return e; }, localTrack: () => null, randomId: () => ME, autoTick:false,
+    releaseForHandoff: () => new Promise(r => { release = r; }), acknowledgeHandoff: async (_, __, gen) => { acks.push(gen); } });
+  await c.create(); await c.tick(); expect(edges.length).toBe(1);
+  state = { ...state, topology: "switching", generation: 1 };
+  await c.tick(); expect(edges[0]!.closed).toBe(true); expect(acks).toEqual([]); expect(base.rpc.left).toBe(false);
+  release(); await Promise.resolve(); await c.tick(); expect(acks[0]).toBe(1); expect(edges.length).toBe(1);
+  await new Promise(r => setTimeout(r, 0)); await c.tick(); expect(acks.length).toBeGreaterThan(1);
+  state = { ...state, topology: "mesh", generation: 2 };
+  await c.tick(); expect(edges.length).toBe(2); expect(base.rpc.left).toBe(false);
+  await c.leave(); expect(base.rpc.left).toBe(true);
+});

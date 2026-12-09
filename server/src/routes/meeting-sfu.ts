@@ -93,9 +93,9 @@ function resolveConfig(config: Config) {
 }
 
 export function createPrivateMeetingSfu(config: Config = env, recordTrack?: ConstructorParameters<typeof PrivateMeetingSfu>[3],
-  startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4]): PrivateMeetingSfu | undefined {
+  startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4], readyForPromotion?: () => Promise<void>): PrivateMeetingSfu | undefined {
   const resolved = resolveConfig(config);
-  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily);
+  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily, readyForPromotion);
   sfu?.setTranscribeRouter(meetingTranscribeRouterFromEnv());
   return sfu;
 }

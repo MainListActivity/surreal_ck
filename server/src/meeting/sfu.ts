@@ -52,6 +52,7 @@ type Room = MeetingSfuRoom & {
   host: string;
   closing: boolean;
   managed: boolean;
+  bridged?: boolean;
   onRosterChange?: RosterRoomChange;
   egressStatus?: Map<string, EgressStatus>;
   recording?: RoomRecording;
@@ -162,6 +163,7 @@ export class PrivateMeetingSfu {
     private readonly now = Date.now,
     private readonly recordTrack?: PublishedTrackSink,
     private readonly startDaily?: DailyRecording,
+    private readonly readyForPromotion?: () => Promise<void>,
   ) {
     this.signalUrl = new URL(MEETING_SFU_SIGNAL_PATH, config.signalUrl).toString();
     this.admin = admin ?? new RoomServiceClient(config.privateUrl, config.key, config.secret, { requestTimeout: 3 });
@@ -522,13 +524,30 @@ export class PrivateMeetingSfu {
     return this.createRoom(actor, seats, false);
   }
 
+  /** 控制身份不占媒体席、不领媒体票。成员与匿名访客都按 V2 在场代际映射单独的媒体身份。 */
+  async createPromoted(actor: SfuActor, seats: number) {
+    if (!this.startDaily || !this.recordTrack || !this.admin.listParticipants || !this.admin.updateRoomMetadata) throw unavailable();
+    if (this.readyForPromotion) await this.upstream(this.readyForPromotion);
+    return this.createRoom(actor, seats, false, actor.expiresAt, undefined, undefined, true);
+  }
+
+  releasePromoted(actor: SfuActor, roomId: string, identity: string) {
+    return this.serial(async () => {
+      const room = this.access(actor, roomId, true), person = room.participants.get(identity);
+      if (!room.bridged || !person || person.role === "host") throw denied();
+      person.revoked = true; person.leaseUntil = 0;
+      await this.dropParticipant(room, person);
+      room.bySubject.delete(person.memberSubject); room.participants.delete(person.id);
+    });
+  }
+
   startRoster(actor: SfuActor, seats: number, endsAt?: number, recording?: RoomRecording, onChange?: RosterRoomChange) {
     if (recording && !this.recordTrack) throw unavailable();
     return this.createRoom(actor, seats, true, endsAt, recording, onChange);
   }
 
   private createRoom(actor: SfuActor, seats: number, managed: boolean, endsAt = Infinity, recording?: RoomRecording,
-    onRosterChange?: RosterRoomChange) {
+    onRosterChange?: RosterRoomChange, bridged = false) {
     return this.serial(async () => {
       await this.initialize();
       if (Math.min(actor.expiresAt, endsAt) <= this.now()) throw expired();
@@ -538,10 +557,10 @@ export class PrivateMeetingSfu {
       const id = randomUUID();
       const room: Room = {
         id, seats, topology: "sfu", workspace: actor.workspace, host: actor.subject,
-        expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, onRosterChange, locked: false, focus: "auto",
+        expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, bridged, onRosterChange, locked: false, focus: "auto",
         nextHand: 0, participants: new Map(), bySubject: new Map(), recording, recordingWrites: new Set(), publishedTracks: new Map(),
       };
-      this.addParticipant(room, actor.subject, actor.name, "host");
+      if (!bridged) this.addParticipant(room, actor.subject, actor.name, "host");
       // 先保留容量；若上游创建请求超时，后台删除可能已创建的房间后才释放。
       this.rooms.set(id, room);
       try {
@@ -592,7 +611,7 @@ export class PrivateMeetingSfu {
 
   recording(actor: SfuActor, roomId: string): boolean {
     const room = this.access(actor, roomId);
-    if (!room.bySubject.has(actor.subject) && !(room.managed && canHost(room, actor))) throw denied();
+    if (!room.bySubject.has(actor.subject) && !((room.managed || room.bridged) && canHost(room, actor))) throw denied();
     return Boolean(room.recording);
   }
 
@@ -691,7 +710,7 @@ export class PrivateMeetingSfu {
     if (name && text && room?.transcript) room.transcript.append(name, text, this.now(), speaker);
   }
 
-  startDailyRecording(actor: SfuActor, roomId: string) {
+  startDailyRecording(actor: SfuActor, roomId: string, evidenceActor = actor.subject) {
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
       if (room.managed) throw denied();
@@ -701,7 +720,7 @@ export class PrivateMeetingSfu {
       if (!this.startDaily || !this.recordTrack || !this.admin.listParticipants || !this.admin.updateRoomMetadata) throw unavailable();
       if (room.dailyRecording) return this.recordingState(actor, roomId);
       const at = this.now();
-      room.recording = room.dailyRecording = await this.startDaily(room.workspace, room.id, actor.subject, at);
+      room.recording = room.dailyRecording = await this.startDaily(room.workspace, room.id, evidenceActor, at);
       try {
         // 主持人亲自开启。其余人只有已建立的信令连接算作在场，预签的票不算。
         for (const p of room.participants.values()) p.recordingConsent = p.memberSubject === actor.subject || Boolean(p.closeSignal);

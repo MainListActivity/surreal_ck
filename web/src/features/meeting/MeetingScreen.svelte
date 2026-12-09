@@ -16,6 +16,8 @@
     Video,
     VideoOff,
   } from "@lucide/svelte";
+  import DailyRecordingMedia from "./DailyRecordingMedia.svelte";
+  import { dailyMediaApi } from "../../lib/meeting/v2";
   import MediaTrackView from "./MediaTrackView.svelte";
   import type PrivateMeetingView from "./PrivateMeeting.svelte";
   import { LEGACY_MEETING_MESH_LIMIT } from "@surreal-ck/shared/meeting-sfu";
@@ -276,8 +278,9 @@
     lobbyError = null;
     const v2 = pending.kind === "create" ? pending.external : isV2MeetingCode(pending.code.trim().toUpperCase());
     const next = new MeetingController({
-      rpc: v2 ? createMeetingV2Rpc("member") : rpc,
+      rpc: v2 ? createMeetingV2Rpc("member", undefined, () => controller?.view.media?.generation ?? 0) : rpc,
       fetchIce: fetchMeetingIce,
+      ...(v2 ? { releaseForHandoff: () => media.releaseForHandoff(), acknowledgeHandoff: (room: string, join: string, gen: number) => dailyMediaApi("member", room, join).ack(gen) } : {}),
       createEdge: (options) => new BrowserMeetingEdge(options),
       localTrack: (source) => media.track(source),
       randomId: randomMeetingId,
@@ -303,6 +306,14 @@
     } finally {
       busy = false;
     }
+  }
+
+  async function promoteRecording() {
+    if (busy || !view?.room || !view.localJoin || !view.isHost || !confirm($meetingCatalog.messages.privateMeeting.confirmStartRecording)) return;
+    busy = true;
+    try { await dailyMediaApi("member", view.room.id, view.localJoin).promote(); await controller?.tick(); }
+    catch (e) { inviteNotice = feedbackCopy.rpc[meetingErrorCode(e)]; }
+    finally { busy = false; }
   }
 
   async function leave(): Promise<void> {
@@ -522,10 +533,16 @@
       <div class="room-bar">
         <span class="code" data-testid="meeting-code">{copy.meetingCode} {view.room?.code}</span>
         <button class="icon" onclick={copyCode} aria-label={copy.copyMeetingCode}><Copy size={14} />{copied ? copy.copied : copy.copyCode}</button>
-        <span class="count"><Users size={14} />{peers.length + 1} {copy.participantSuffix}</span>
+        <span class="count"><Users size={14} />{view.memberCount ?? peers.length + 1} {copy.participantSuffix}</span>
         {#if view.overflow > 0}<span class="warn">{copy.overflowPrefix} {view.overflow} {copy.overflowSuffix}</span>{/if}
         {#if view.error}<span class="error">{meetingFeedback(view.error, meetingZh.feedback.rpc, feedbackCopy.rpc)}</span>{/if}
       </div>
+      {#if view.media && view.media.topology !== "mesh" && view.room && view.localJoin}
+        {#key view.room.id + ":" + view.media.generation}
+          <DailyRecordingMedia state={view.media} ready={!!view.handoffReady} api={dailyMediaApi("member", view.room.id, view.localJoin)} host={view.isHost} {leave} end={endMeeting} />
+        {/key}
+        {#if view.isHost}<GuestHostPanel room={view.room.id} join={view.localJoin} />{/if}
+      {:else}
       <div class="stage-grid" class:solo={peers.length === 0}>
         <div class="tile self">
           {#if local.screen}
@@ -578,6 +595,7 @@
           {/if}
           {#if inviteNotice}<p class="muted">{inviteNotice}</p>{/if}
           {#if view.room && view.localJoin && isV2MeetingCode(view.room.code)}
+            {#if view.media?.topology === "mesh"}<button data-testid="daily-promote-recording" disabled={busy} onclick={promoteRecording}>{$meetingCatalog.messages.privateMeeting.startRecording}</button>{/if}
             <GuestHostPanel room={view.room.id} join={view.localJoin} />
           {/if}
         {/if}
@@ -616,6 +634,7 @@
             {#if error}<span>{source === "microphone" ? copy.microphone : source === "camera" ? copy.camera : copy.screenSharing}：{feedbackCopy.device[error]}</span>{/if}
           {/each}
         </p>
+      {/if}
       {/if}
     </div>
   {:else if stage === "finished"}

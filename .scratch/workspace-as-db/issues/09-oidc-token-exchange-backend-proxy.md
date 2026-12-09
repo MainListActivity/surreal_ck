@@ -1,5 +1,8 @@
 Status: done
-Label: ready-for-agent
+Label: done
+
+> WP-C-09 收口（2026-12-09 票据对账）：OIDC token exchange 后端代理在 main——`server/src/routes/auth.ts` 与 `auth.test.ts` 在仓（含 #256 上游超时加固、#358 加固批次）；标头 Label 统一为 done。
+
 
 # WP-C-09 — OIDC token exchange 改走后端 confidential proxy
 

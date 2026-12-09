@@ -81,3 +81,17 @@ test("开麦失败提示按原因区分：没有设备不再提示检查权限",
   expect(deviceErrorText(failure("NotReadableError"), "摄像头")).toContain("被其他应用占用");
   expect(deviceErrorText(new Error("publish denied"), "屏幕共享")).toContain("主持人是否已允许");
 });
+
+test("交接确认等候未完成的设备权限请求，后来获得的轨道立即停止", async () => {
+  let resolve!: (s: MediaStream) => void;
+  const media = new LocalMedia({ getUserMedia: () => new Promise(r => { resolve = r; }) });
+  const start = media.start("camera");
+  let ready = false;
+  const release = media.releaseForHandoff().then(() => { ready = true; });
+  await Promise.resolve();
+  expect(ready).toBe(false);
+  const late = new FakeTrack("video");
+  resolve(stream(late)); await Promise.all([start, release]);
+  expect(late.readyState).toBe("ended");
+  expect(media.has("camera")).toBe(false);
+});
