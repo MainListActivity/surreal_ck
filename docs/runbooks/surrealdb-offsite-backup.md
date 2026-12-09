@@ -49,32 +49,33 @@ reload 后轮询 `ss`（30 秒上限）确认 8000 上无非 loopback 对端、�
 
 ### 主机安装（root，一次性）
 
+v2 入口保持 v1 语义：备份进程以 ubuntu 运行（su，编排器 root）、fork SHA 每次从
+capabilities 实时读取、回执三件套（`backup-<UTC>.json` + `latest.json`，ubuntu 0600，
+stdout 回执原文）写入 `/var/lib/surreal-ck-backup/receipts/`、锁沿用
+`/run/lock/surrealdb-offsite-backup.lock`、notify 标记在 root 创建的
+`/run/surreal-ck-backup/`（0700 ubuntu）。四条语义由
+`scripts/deploy/backup-window/sck_daily_backup_entry_test.py` 契约定死，CI 覆盖。
+单元 `surrealdb-offsite-backup.service` 不需要改动（ExecStart 路径不变）。
+
 ```bash
-# 0. 前置：surrealdb-offsite-backup.py / surrealdb-upgrade.py 已按上文安装到 /opt/surreal-ck-backup/ 且与 main 一致。
-# 1. 编排器与每日入口
+# 1. 三个文件（sha256 以合并后 main 为准，安装后核对）
 install -m 0755 -o root -g root scripts/deploy/backup-window/sck_backup_window.py /usr/local/sbin/sck_backup_window.py
 install -m 0755 -o root -g root scripts/deploy/backup-window/sck-surrealdb-daily-backup /usr/local/sbin/sck-surrealdb-daily-backup
-# 2. 配置：按实际路径填写（模板在 backup-window.env.example）；凭据文件本身不改动。
-install -m 0600 -o root -g root scripts/deploy/backup-window/backup-window.env.example /etc/surreal-ck/backup-window.env
-vi /etc/surreal-ck/backup-window.env   # 填入真实路径；BACKUP_GIT_SHA_FILE 指向含当前兼容 fork 提交 SHA 的文件
-echo '<当前兼容 fork 提交 SHA>' > /etc/surreal-ck/backup-fork-sha && chmod 600 /etc/surreal-ck/backup-fork-sha
-# 3. 状态目录与 scratch
-install -d -m 0700 -o root -g root /var/lib/surreal-ck/backup-window
-# 4. hono 写围栏标记路径默认 /etc/surreal-ck/maintenance-fence.active，无需进 server.env（默认值即此路径）。
-install -d -m 0755 -o root -g root /etc/surreal-ck
-# 5. 验收（不触发真实备份）
-python3 /usr/local/sbin/sck_backup_window.py fence    # 建立围栏
-#   - curl -sk https://data.maplayer.top/health 应返回 503 且带 Retry-After: 120
+cp /opt/surreal-ck-backup/surrealdb-offsite-backup.py /opt/surreal-ck-backup/surrealdb-offsite-backup.py.bak-v2
+install -m 0755 -o root -g root scripts/deploy/surrealdb-offsite-backup.py /opt/surreal-ck-backup/surrealdb-offsite-backup.py
+# 2. 验收（不触发真实备份）
+python3 /usr/local/sbin/sck_backup_window.py fence
+#   - curl -sk https://data.maplayer.top/ 应返回 503 且带 Retry-After: 120
 #   - curl -s https://l.maplayer.top/api/health 应仍 200（hono 读路径不受影响）
 #   - iptables -C INPUT -p tcp --dport 8000 '!' -i lo -j DROP -m comment --comment surreal-ck-backup-window-8000 应成功
-#   - ls /etc/surreal-ck/maintenance-fence.active 应存在
-python3 /usr/local/sbin/sck_backup_window.py unfence  # 解除围栏
-#   - 上述四项全部还原；state.json fenced=false
-# 6. 定时器单元不变（surrealdb-offsite-backup.timer 仍 19:45 UTC 触发同名 service，
-#    service 的 ExecStart 若指向 v1 内联命令，改为 /usr/local/sbin/sck-surrealdb-daily-backup）。
+#   - ls /etc/surreal-ck/maintenance-fence.active 应存在；sck-owner-* 应已停
+python3 /usr/local/sbin/sck_backup_window.py unfence
+#   - 上述各项全部还原；owner 服务恢复；state.json fenced=false
 ```
 
-回滚：先 `python3 /usr/local/sbin/sck_backup_window.py unfence` 确保无残留围栏；把 `surrealdb-offsite-backup.service` 的 ExecStart 指回 v1 脚本（或先前备份），`systemctl daemon-reload`。删除 `/usr/local/sbin/sck_backup_window.py` 与 `/etc/surreal-ck/backup-window.env`。v1 行为（停 caddy/hono）不依赖任何 v2 组件。
+回滚：`python3 /usr/local/sbin/sck_backup_window.py unfence` 后用
+`surrealdb-offsite-backup.py.bak-v2` 覆盖回 `/opt/surreal-ck-backup/`，并恢复 v1 入口
+（v1 脚本原件应已在安装前另存）；v1 行为不依赖任何 v2 组件。
 
 ### 手动触发测量窗口（验收拨测用）
 

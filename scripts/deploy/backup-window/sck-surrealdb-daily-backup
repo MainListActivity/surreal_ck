@@ -2,29 +2,58 @@
 # 每日备份入口（v2，不停机写围栏版）。由 surrealdb-offsite-backup.timer 触发。
 # 安装路径：/usr/local/sbin/sck-surrealdb-daily-backup（root:root 0755）。
 #
-# 与 v1 的差异：v1 用 systemctl stop 停掉 caddy/surreal-ck-hono/sck-owner-* 造成
-# 约 2.5 分钟全站停机；v2 由 sck_backup_window.py 建立「写围栏」（hono 写拒绝
-# 503+Retry-After、data.maplayer.top DB 路由 503、公网 8000 iptables DROP、
-# owner 服务停止），caddy/hono 进程不停止，读路径持续服务；导出完成即解除围栏，
-# 加密与 R2 上传在围栏外进行。
+# 身份模型：本脚本以 root 启动（systemd 单元），负责建立 ubuntu 可写的运行目录后，
+# 调用编排器 sck_backup_window.py（root，围栏需要 caddy/iptables/systemctl 权限）；
+# 备份进程本身经 su 以 ubuntu 运行（与 v1 一致）——凭证/私有文件属主检查与
+# scratch 产物属主均不受影响。回执三件套（backup-<UTC>.json + latest.json，
+# ubuntu 0600）由 ubuntu 侧在本脚本 --inner 分支写入，与 v1 完全相同。
+#
+# --inner 分支不应被直接调用；它由 root 侧经 su 以 ubuntu 身份执行。
 set -euo pipefail
 
-CONFIG=/etc/surreal-ck/backup-window.env
-# shellcheck disable=SC1090
-source "$CONFIG"
+RUN_DIR=/run/surreal-ck-backup
+NOTIFY="$RUN_DIR/export-complete"
+RECEIPTS=/var/lib/surreal-ck-backup/receipts
+ENDPOINT=http://127.0.0.1:8000
 
-: "${BACKUP_ENDPOINT:?}" "${BACKUP_GIT_SHA_FILE:?}" "${BACKUP_CREDENTIALS:?}" \
-  "${BACKUP_SCRATCH:?}" "${BACKUP_CERTIFICATE:?}" "${BACKUP_RCLONE_CONFIG:?}" \
-  "${BACKUP_REMOTE:?}"
+if [ "${1:-}" = "--inner" ]; then
+  # ---- ubuntu 侧：实时 SHA → 备份 → 回执（与 v1 语义逐条对应）----
+  # fork SHA 实时读取（v1 教训：静态 pin 在 fork 升级后静默过期，备份连续失败 5 天）。
+  GIT_SHA="$(curl -fsS "$ENDPOINT/capabilities" \
+    | python3 -c 'import sys, json; print(json.load(sys.stdin)["build"]["git_sha"])')"
 
-NOTIFY=/run/surreal-ck-backup-export-complete
-GIT_SHA="$(cat "$BACKUP_GIT_SHA_FILE")"
+  STDOUT_JSON="$RUN_DIR/backup-stdout.json"
+  rm -f "$STDOUT_JSON"
 
-exec /usr/bin/flock -n /run/surreal-ck-backup.lock \
-  /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" -- \
   /usr/bin/python3 -I /opt/surreal-ck-backup/surrealdb-offsite-backup.py backup \
-    --endpoint "$BACKUP_ENDPOINT" --backend tikv --git-sha "$GIT_SHA" \
-    --credentials "$BACKUP_CREDENTIALS" --scratch "$BACKUP_SCRATCH" \
-    --certificate "$BACKUP_CERTIFICATE" --rclone-config "$BACKUP_RCLONE_CONFIG" \
-    --remote "$BACKUP_REMOTE" --confirm-fenced-source \
-    --notify-export-complete "$NOTIFY"
+    --endpoint "$ENDPOINT" --backend tikv --git-sha "$GIT_SHA" \
+    --credentials /etc/surreal-ck-backup/root-credentials.json \
+    --scratch /var/lib/surreal-ck-backup/scratch \
+    --certificate /etc/surreal-ck-backup/offsite-backup-cert.pem \
+    --rclone-config /etc/surreal-ck-backup/rclone-rw.conf \
+    --remote offsite:surreal-ck-offsite-backup/surrealdb \
+    --confirm-fenced-source \
+    --notify-export-complete "$NOTIFY" | tee "$STDOUT_JSON"
+
+  # 回执三件套：backup-<UTC时间戳>.json + latest.json，内容为备份脚本 stdout
+  # 的回执 JSON，ubuntu 0600（与 v1 相同；监控作业读此目录）。
+  TS="$(date -u +%Y%m%dT%H%M%SZ)"
+  TMP="$RECEIPTS/.backup-$TS.json.$$"
+  cp "$STDOUT_JSON" "$TMP"
+  chmod 0600 "$TMP"
+  mv "$TMP" "$RECEIPTS/backup-$TS.json"
+  TMPL="$RECEIPTS/.latest.json.$$"
+  cp "$STDOUT_JSON" "$TMPL"
+  chmod 0600 "$TMPL"
+  mv "$TMPL" "$RECEIPTS/latest.json"
+  exit 0
+fi
+
+# ---- root 侧：运行目录（ubuntu 0700）→ 编排器（root）→ 备份（su ubuntu）----
+# notify 标记由 ubuntu 备份进程写、root 编排器读，必须落在 ubuntu 可写的专用目录。
+install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
+
+# 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
+exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \
+  /usr/local/sbin/sck_backup_window.py run --notify "$NOTIFY" -- \
+  /bin/su -s /bin/bash ubuntu -c "/usr/local/sbin/sck-surrealdb-daily-backup --inner"
