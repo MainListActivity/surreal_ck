@@ -63,7 +63,7 @@
 
   /* 字体 */
   --font-serif: "Spectral", "Noto Serif SC", serif;
-  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-sans: "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Liberation Mono", monospace;
 
   /* 字号阶梯：正文 14，辅助 12，最小不低于 11 */
