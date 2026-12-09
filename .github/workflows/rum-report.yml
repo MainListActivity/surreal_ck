@@ -1,0 +1,30 @@
+name: RUM report
+
+on:
+  workflow_dispatch:
+    inputs:
+      hours:
+        description: "回看小时数（默认 24）"
+        required: false
+        default: "24"
+
+# 只读查询入口的生产执行路径：复用 CI 已有 CLOUDFLARE_* secrets，
+# 不经任何人手抄凭证；输出在 workflow 日志与 artifact。
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Query RUM p75
+        env:
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/rum-report.mjs --hours "${{ inputs.hours || '24' }}" | tee rum-report.txt
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: rum-report
+          path: rum-report.txt
+          retention-days: 30

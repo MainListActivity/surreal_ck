@@ -39,7 +39,7 @@ const alternateOgLocales = locales.filter((item) => item !== locale && alternate
 ---
 
 <!doctype html>
-<html lang={htmlLang(locale)}>
+<html lang={htmlLang(locale)} data-rum-template={Astro.url.pathname}>
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -67,6 +67,9 @@ const alternateOgLocales = locales.filter((item) => item !== locale && alternate
   <body>
     <slot />
     <JijiSupport locale={locale} />
+    <script>
+      import "../scripts/rum";
+    </script>
   </body>
 </html>
 
