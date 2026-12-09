@@ -2,6 +2,9 @@
 """备份窗口编排单元测试（CI 主机无 root/caddy/systemd，全部走注入替身）。"""
 
 import json
+import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 import tempfile
@@ -9,11 +12,14 @@ from unittest import mock
 
 import sck_backup_window as bw
 
+CADDY_BINARY = os.environ.get("CADDY_BINARY") or shutil.which("caddy")
+
 CADDY_SAMPLE = b"""# comment
 l.maplayer.top {
     reverse_proxy 127.0.0.1:8080
 }
 data.maplayer.top {
+    @hono_secret header X-Internal-Probe yes
     handle @hono_secret {
         reverse_proxy 127.0.0.1:8080
     }
@@ -643,3 +649,60 @@ class RunTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+@unittest.skipUnless(CADDY_BINARY, "caddy binary not available (CI installs pinned version)")
+class RealCaddyValidationTest(unittest.TestCase):
+    """真实 caddy 二进制校验：fenced_config 产物必须通过 `caddy validate`。
+    生产事故实证：respond 块内嵌 header 子指令是非法 caddyfile 语法，
+    注入替身的 CI 与夹具都检不出，只有真实二进制能兜底。"""
+
+    def validate(self, config_bytes):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "Caddyfile"
+            target.write_bytes(config_bytes)
+            result = subprocess.run(
+                [CADDY_BINARY, "validate", "--config", str(target), "--adapter", "caddyfile"],
+                capture_output=True, timeout=30)
+            return result
+
+    def test_fenced_config_passes_real_caddy_validate(self):
+        result = self.validate(bw.fenced_config(CADDY_SAMPLE))
+        self.assertEqual(result.returncode, 0,
+                         f"caddy validate 拒绝围栏配置: {result.stderr.decode()[-400:]}")
+
+    def test_original_sample_passes_real_caddy_validate(self):
+        result = self.validate(CADDY_SAMPLE)
+        self.assertEqual(result.returncode, 0,
+                         f"夹具本身不合法，测试无意义: {result.stderr.decode()[-400:]}")
+
+    def test_fenced_config_carries_retry_after_header(self):
+        # 语义断言：503 响应必须带 Retry-After（caddy adapt 后 header 指令生效）
+        fenced = bw.fenced_config(CADDY_SAMPLE).decode()
+        respond_line = next(l for l in fenced.splitlines() if "respond 503" in l)
+        self.assertNotIn("{", respond_line, "respond 不得带子指令块（非法语法）")
+        handle_block = fenced[fenced.index("handle {", fenced.index("data.maplayer.top")):]
+        self.assertIn("header Retry-After 120", handle_block)
+
+
+class AtomicWriteOwnershipTest(unittest.TestCase):
+    """atomic_write 必须保留目标文件的 uid/gid/mode——/etc/caddy/Caddyfile 是
+    root:caddy 0640，丢属主后 caddy 用户读不到配置，下次 reload 即全站宕机。"""
+
+    def test_existing_file_mode_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "Caddyfile"
+            target.write_bytes(b"original")
+            os.chmod(target, 0o640)
+            bw.atomic_write(target, b"replaced")
+            self.assertEqual(target.read_bytes(), b"replaced")
+            self.assertEqual(target.stat().st_mode & 0o7777, 0o640,
+                             "mode 0640 未保留")
+            self.assertEqual(target.stat().st_uid, os.geteuid())
+            self.assertEqual(target.stat().st_gid, os.getegid())
+
+    def test_new_file_defaults_0600(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "fresh"
+            bw.atomic_write(target, b"new")
+            self.assertEqual(target.stat().st_mode & 0o7777, 0o600)
+

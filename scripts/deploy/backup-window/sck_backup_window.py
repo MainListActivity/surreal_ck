@@ -131,9 +131,8 @@ def fenced_config(original):
         raise RuntimeError("unsupported inline fallback")
     replacement = (
         "handle {\n"
-        + indent + "    respond 503 \"database backup maintenance window\" {\n"
-        + indent + "        header Retry-After " + RETRY_AFTER + "\n"
-        + indent + "    }\n"
+        + indent + "    header Retry-After " + RETRY_AFTER + "\n"
+        + indent + "    respond 503 \"database backup maintenance window\"\n"
         + indent + "}"
     )
     begin, end = start, items[pairs[block]].end
@@ -157,10 +156,23 @@ def executable(path):
 
 
 def atomic_write(path, data):
+    """原子替换。目标已存在时保留其 uid/gid/mode——/etc/caddy/Caddyfile 属主
+    root:caddy 0640，丢属主会让 caddy 用户读不到配置、下次 reload 全站宕机。"""
     temporary = path.with_name(f".{path.name}.{os.getpid()}")
     with open(temporary, "xb") as stream:
         stream.write(data)
-    os.chmod(temporary, 0o600)
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        os.chmod(temporary, 0o600)
+    else:
+        os.chmod(temporary, stat.st_mode & 0o7777)
+        try:
+            os.chown(temporary, stat.st_uid, stat.st_gid)
+        except PermissionError:
+            # 非 root 运行时改不了属主；同 uid 写入场景属主天然正确
+            if stat.st_uid != os.geteuid():
+                raise
     os.replace(temporary, path)
 
 

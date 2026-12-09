@@ -116,9 +116,17 @@ jobs:
         with:
           python-version: "3.10"
 
+      - name: Install pinned Caddy for backup-window config validation
+        # 版本必须与生产主机 `caddy version` 一致；变更主机版本时同步更新。
+        run: |
+          curl -sfL -o /tmp/caddy.tgz "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_amd64.tar.gz"
+          tar -xzf /tmp/caddy.tgz -C /tmp caddy
+          /tmp/caddy version
+
       - name: Test host maintenance and backup scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"
+          CADDY_BINARY: /tmp/caddy
         run: |
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
