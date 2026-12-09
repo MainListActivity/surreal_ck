@@ -10,6 +10,7 @@ export type EvidenceJson = null | boolean | number | string | readonly EvidenceJ
 export interface EvidenceObjects {
   read(key: string): Promise<Uint8Array | null>;
   create(key: string, content: Uint8Array): Promise<boolean>;
+  remove?(key: string): Promise<void>;
   list?(key: string): Promise<string[]>;
 }
 
@@ -81,6 +82,13 @@ export class EvidenceVault {
   list(scope: EvidenceScope, directory: string) {
     if (!this.objects.list) throw new Error("会议存证后端不支持任务枚举");
     return this.objects.list(objectKey(scope, directory));
+  }
+
+  // Never accept a general vault path for deletion. The ledger supplies only sealed package payloads.
+  async removePayload(scope: EvidenceScope, name: string) {
+    if (!/^(?:files\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}|chunks\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}\/\d+)$/u.test(name)
+      || !this.objects.remove) throw new Error("会议存证后端不支持删除该产物");
+    await this.objects.remove(objectKey(scope, name));
   }
 
   private async wrappingKey(workspace: string): Promise<Uint8Array> {

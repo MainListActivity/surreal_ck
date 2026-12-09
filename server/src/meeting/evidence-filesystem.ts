@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { accessSync, constants, mkdirSync, realpathSync, statSync } from "node:fs";
-import { link, mkdir, open, readdir, readFile, unlink } from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { EvidenceObjects } from "./evidence-vault";
 
@@ -30,12 +30,28 @@ export function privateEvidenceDirectory(path: string): EvidenceObjects {
     return join(root, key);
   }
   return {
+    async remove(key) {
+      const target = locate(key);
+      try {
+        if (await realpath(dirname(target)) !== dirname(target)) throw new Error("会议存证目录路径无效");
+        // Zero bytes cannot be a valid encrypted vault object. Keep its create-only
+        // name occupied so that even a stale writer in another process cannot restore it.
+        const temporary = join(dirname(target), `.${randomUUID()}.purge`);
+        const file = await open(temporary, "wx", 0o600);
+        try {
+          try { await file.sync(); } finally { await file.close(); }
+          await rename(temporary, target);
+        } finally { await unlink(temporary).catch(error => { if (!hasCode(error, "ENOENT")) throw error; }); }
+        const directory = await open(dirname(target));
+        try { await directory.sync(); } finally { await directory.close(); }
+      } catch (error) { if (!hasCode(error, "ENOENT")) throw error; }
+    },
     async list(key) {
       try { return (await readdir(locate(key), { withFileTypes: true })).filter((entry) => entry.isFile()).map(({ name }) => name); }
       catch (error) { if (hasCode(error, "ENOENT")) return []; throw error; }
     },
     async read(key) {
-      try { return await readFile(locate(key)); }
+      try { const bytes = await readFile(locate(key)); return !bytes.length && /^v1\/[^/]+\/[^/]+\/(?:files|chunks)\//u.test(key) ? null : bytes; }
       catch (error) { if (hasCode(error, "ENOENT")) return null; throw error; }
     },
     async create(key, bytes) {

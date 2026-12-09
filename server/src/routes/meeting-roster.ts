@@ -387,6 +387,13 @@ export function createMeetingRosterRoutes(options: Options) {
     await service.queueEvidence(database(c), param(c, "meeting"));
     return c.body(null, 202);
   });
+  app.post(evidencePath + "/delete-confirmation", async (c) =>
+    c.json(await evidence().deletionConfirmation(database(c), param(c, "meeting"), c.var.user.subject)));
+  app.post(evidencePath + "/delete", async (c) => {
+    const { confirmation } = await input(c, z.strictObject({ confirmation: z.string().max(128).optional() }), 512);
+    await evidence().deleteSealed(database(c), param(c, "meeting"), c.var.user.subject, confirmation);
+    return c.body(null, 204);
+  });
   app.post(evidencePath + "/grant", async (c) => {
     const meeting = param(c, "meeting");
     const { token, ...grant } = await evidence().grant(database(c), meeting, c.var.user.subject);

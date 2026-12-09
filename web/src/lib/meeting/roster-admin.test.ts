@@ -138,3 +138,17 @@ test("存证下载拒绝其它工作区的票据链接", async () => {
   const api = createRosterAdminApi("fixture", async () => "fixture-token", fetcher);
   await expect(api.downloadEvidence("roster_meeting:⟨2fixture⟩")).rejects.toThrow("会议存证下载链接无效");
 });
+
+test("正式会议删除先请求确认凭证，再把凭证仅交回同一会议", async () => {
+  const calls: string[] = [];
+  const api = createRosterAdminApi("fixture", async () => "fixture", Object.assign(async (url: string | URL | Request, init?: RequestInit) => {
+    calls.push(String(url));
+    if (calls.length === 1) return Response.json({ confirmation: "fixture-confirmation" });
+    expect(JSON.parse(String(init?.body))).toEqual({ confirmation: "fixture-confirmation" });
+    return new Response(null, { status: 204 });
+  }, { preconnect: () => {} }));
+  const id = "roster_meeting:example";
+  await api.deleteEvidence(id, (await api.confirmDeletion(id)).confirmation);
+  expect(calls).toEqual(["delete-confirmation", "delete"].map((operation) =>
+    "/api/workspaces/fixture/roster-meetings/roster_meeting%3Aexample/evidence/" + operation));
+});
