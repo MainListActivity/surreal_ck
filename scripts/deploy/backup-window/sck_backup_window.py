@@ -373,25 +373,28 @@ def run(state_dir, notify, backup_command):
 
 
 def main():
+    # REMAINDER 与可选参数混排有 argparse 已知的贪婪问题，直接在 '--' 处手工切分。
+    argv = sys.argv[1:]
+    backup_command = []
+    if "--" in argv:
+        split = argv.index("--")
+        backup_command = argv[split + 1:]
+        argv = argv[:split]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("fence", "unfence", "run"))
     parser.add_argument("--state-dir", type=Path, default=STATE_DIR)
     parser.add_argument("--notify", type=Path,
                         default=Path("/run/surreal-ck-backup-export-complete"))
-    parser.add_argument("remainder", nargs=argparse.REMAINDER)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.mode == "fence":
         fence(args.state_dir)
         return 0
     if args.mode == "unfence":
         unfence(args.state_dir)
         return 0
-    command_line = args.remainder
-    if command_line and command_line[0] == "--":
-        command_line = command_line[1:]
-    if not command_line:
+    if not backup_command:
         sys.exit("run 需要 -- 之后的备份命令")
-    return run(args.state_dir, args.notify, command_line)
+    return run(args.state_dir, args.notify, backup_command)
 
 
 if __name__ == "__main__":
