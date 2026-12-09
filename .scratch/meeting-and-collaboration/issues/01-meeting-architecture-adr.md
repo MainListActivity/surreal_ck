@@ -22,7 +22,7 @@ Status: ready-for-human
 - [x] ADR 明确列出两类外部参会者（日常访客 vs 名册主体）的认证链路、令牌生命周期、单活互踢/吊销机制、枚举防护与限速常量。
 - [x] ADR 明确说明私有 SFU 选型依据、部署位置（遵循单一控制面与最小服务面原则）、带宽/并发上限估算与回退方案。
 - [x] ADR 明确列出现有 `069-native-meeting.surql` 的兼容与增量迁移策略，且经审查确认不包含任何法律/破产硬编码模型名。
-- [ ] 经独立复核（产品 + 工程/安全视角）确认无权责模糊或与 `frontend-direct-connect` / `workspace-as-database` ADR 冲突。
+- [ ] 经独立复核（产品 + 工程/安全视角）确认无权责模糊或与 `frontend-direct-connect` / `workspace-as-database` ADR 冲突。 **待产品独立签核（阻塞）**：工程边界已复核。请产品与独立工程/安全复核 ADR §6，书面确认日常录制启用条件、正式会议告知及留存策略、原生名册入口范围；尚无完整联合签核。（[#341](https://github.com/MainListActivity/surreal_ck/pull/341)、[#343](https://github.com/MainListActivity/surreal_ck/pull/343)）
 
 **依赖**：无（可立即开工）。  
 **验证方式**：文档契约审查 + 领域术语一致性核对（对照 `CONTEXT.md` 与 `docs/adr/`）。

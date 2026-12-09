@@ -17,11 +17,11 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] 启动未登录客户端直接进入「登录与选择工作区」引导屏；完成 OIDC 回调后正确展示当前工作区与四模块导航。
-- [ ] 全应用界面扫描（含空会话、未开会、离线态）不再出现工程测试/说明性文案及常驻首屏的“断开并停止媒体”按钮。
-- [ ] 会议中标题栏右侧显示红色媒体占用胶囊，点击可单独关闭设备或一键停止全部媒体；断网时显示重连/离线胶囊，正常态不占位。
-- [ ] 开发者诊断默认折叠在设置底部，不影响普通设置的清晰分层；保留既有指纹核对、更新门禁与隐私告警行为不回归。
-- [ ] `native-client` 单元测试、headless UI 测试与 `cargo check`/`clippy` 在目标平台全部通过，并附关键页面真实截图或录屏证据。
+- [ ] 启动未登录客户端直接进入「登录与选择工作区」引导屏；完成 OIDC 回调后正确展示当前工作区与四模块导航。 **待 QA 登录态核验**：在带企业身份配置的候选包上清空登录态，用 QA 成员完成 OIDC，核对工作区名与四个入口并截图。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)、[#377](https://github.com/MainListActivity/surreal_ck/pull/377)）
+- [ ] 全应用界面扫描（含空会话、未开会、离线态）不再出现工程测试/说明性文案及常驻首屏的“断开并停止媒体”按钮。 **待 QA 登录态核验**：遍历空会话、未开会、离线及设置页面；留连续截图，核对工程文案和首页常驻停止媒体按钮均不存在。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)、[#377](https://github.com/MainListActivity/surreal_ck/pull/377)）
+- [ ] 会议中标题栏右侧显示红色媒体占用胶囊，点击可单独关闭设备或一键停止全部媒体；断网时显示重连/离线胶囊，正常态不占位。 **待 QA 登录态核验**：开启多设备，逐项关闭，再一键停止并核对权限灯；断开再恢复测试网络，录下胶囊出现和消失。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 开发者诊断默认折叠在设置底部，不影响普通设置的清晰分层；保留既有指纹核对、更新门禁与隐私告警行为不回归。 **待 QA 登录态核验**：从默认设置打开底部诊断，用候选包核对指纹、更新门禁及离场隐私提示，再核对普通设置布局。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] `native-client` 单元测试、headless UI 测试与 `cargo check`/`clippy` 在目标平台全部通过，并附关键页面真实截图或录屏证据。 **待 QA 登录态核验**：关联候选 SHA 的各目标平台 CI 单测、headless、check、clippy 结果和真实截图。预览包启动与通过的单端 headless 不等于全平台验收；不在 Mac 执行构建。（[#319](https://github.com/MainListActivity/surreal_ck/pull/319)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：无（基于 `docs/design/collaboration-client-v2/README.md`，可立即开工）。  
 **验证方式**：Rust 单元测试 + headless UI 回归 + macOS 桌面构建实测截图。
