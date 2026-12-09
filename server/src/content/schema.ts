@@ -1,6 +1,7 @@
 import { loadPlatformContentScripts, type PlatformContentSchemaScript } from "@surreal-ck/shared/platform-content-schema";
 import { env } from "../env";
 import { getRootConnection } from "../db/root-connection";
+import { closeRootSessionBounded } from "../db/root-session-pool";
 import { StringRecordId } from "surrealdb";
 import { toSurrealNone } from "../db/surreal-values";
 
@@ -108,6 +109,6 @@ export async function ensurePlatformContentSchema(
     }
     return { fromVersion, toVersion: scripts.at(-1)?.version ?? fromVersion, appliedVersions };
   } finally {
-    await ownedSession?.closeSession();
+    if (ownedSession) await closeRootSessionBounded(ownedSession);
   }
 }

@@ -2,7 +2,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
-import { Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
+import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
  * LCA13 发布门禁排空探针：为 origin-release.sh 的 REVOCATION_GATE_DRAIN_SEC
@@ -46,7 +47,7 @@ function fail(message: string): never {
 }
 
 async function signin(endpoint: string): Promise<Surreal> {
-  const db = new Surreal();
+  const db = createServerSurreal();
   await db.connect(`${endpoint}/rpc`, {
     namespace: "main",
     authentication: { username: "root", password: "root" },
@@ -151,7 +152,7 @@ try {
   }
   const acked = await countRows(reader);
   if (acked !== 5) fail(`acked baseline: expected 5 rows, got ${acked}`);
-  await baseline.close().catch(() => undefined);
+  await closeSurrealBounded(baseline);
 
   // B) in-flight 写：拉起写进程，它把 sleep+CREATE 送达引擎后硬退出
   //    （不响应、不 close 帧）。写进程退出时刻即 systemctl stop 完成时刻；
@@ -234,7 +235,7 @@ try {
   // C) 冻结后的写：死亡进程不再有写入通道——用一条已关闭连接模拟，SDK
   //    直接报错，行数不得增长。
   const frozen = await signin(endpoint);
-  await frozen.close();
+  await closeSurrealBounded(frozen);
   const beforePostClose = await countRows(reader);
   const postCloseError = await frozen
     .query("CREATE drain_probe SET seq=999, phase='postclose';")
@@ -255,7 +256,7 @@ try {
       `rows_stable=${afterPostClose}`,
   );
 
-  await reader.close();
+  await closeSurrealBounded(reader);
   console.log(
     `drain-probe: PASS (binary=${surrealBinary}, drain=${DRAIN_SEC}s, ` +
       `inflight_landed=${landed}/${dispatchedSeqs.length}, ` +

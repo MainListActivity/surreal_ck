@@ -11,6 +11,7 @@ import { ObserverAccess, ObserverLockoutError, observerDenied } from "../observe
 import { publishObserverSnapshot } from "../observer-portal/publication";
 import { publicClientIp } from "../public-entry/protection";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 const publicPath = "/api/observer-portal/:slug";
 const adminPath = "/api/workspaces/:slug/observer-portal";
@@ -88,7 +89,7 @@ export function createObserverPortalRoutes(options: {
     try {
       return await run(session);
     } finally {
-      await session.close().catch(() => undefined);
+      await closeSurrealBounded(session);
     }
   }
 

@@ -23,6 +23,7 @@ import type { SfuActor } from "../meeting/sfu";
 import { requireOidc } from "../middleware/oidc";
 import { upgradeWebSocket } from "../websocket";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 const adminPath = "/api/workspaces/:slug/roster-meetings";
 const publicPath = "/api/meeting/roster";
@@ -211,7 +212,7 @@ export function createMeetingRosterRoutes(options: Options) {
     try {
       return await run(db);
     } finally {
-      await db.close().catch(() => undefined);
+      await closeSurrealBounded(db);
     }
   };
   const hostActor = (c: Context<AppBindings>) => {

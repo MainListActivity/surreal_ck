@@ -140,6 +140,23 @@ describe("SurrealDB 浏览器直连客户端", () => {
     expect(second.useCalls).toEqual([{ namespace: "main", database: "ws_999" }]);
   });
 
+  test("旧连接 close 悬挂时切换 workspace 有界，不再卡死", async () => {
+    const first = fakeSurreal({
+      close: () => new Promise<never>(() => {}),
+    });
+    const second = fakeSurreal();
+    const conns = [first.conn, second.conn];
+    const client = createSurrealClient({ factory: () => conns.shift()! });
+
+    await client.connectSurreal(input);
+    const started = performance.now();
+    const next = await client.connectSurreal({ ...input, dbName: "ws_999" });
+
+    expect(next.status).toBe("connected");
+    expect(client.getSurreal()).toBe(next);
+    expect(performance.now() - started).toBeLessThan(1_800);
+  });
+
   test("url 为空（VITE_SURREAL_URL 缺失）时抛可诊断错误且不调 factory", async () => {
     let factoryCalled = false;
     const client = createSurrealClient({

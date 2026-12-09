@@ -1,6 +1,7 @@
 import { env } from "../env";
 import { aggregateFunnelCounts, type FunnelAggregationClient } from "./aggregator";
 import { createRootSessionSource } from "../db/root-connection";
+import { closeRootSessionBounded } from "../db/root-session-pool";
 
 export type FunnelLoopHandle = {
   stop(): void;
@@ -25,7 +26,7 @@ export function startFunnelLoop(options: StartFunnelLoopOptions = {}): FunnelLoo
     try {
       return await aggregateFunnelCounts(session, { hashKey: env.FUNNEL_HASH_KEY ?? "" });
     } finally {
-      await session.closeSession();
+      await closeRootSessionBounded(session);
     }
   });
   const setIntervalFn: (handler: () => void, ms: number) => unknown =

@@ -13,6 +13,7 @@ import type { AppBindings } from "../hono-types";
 import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 const memberPath = "/api/workspaces/:slug/creditor-announcements";
 const publicPath = "/api/public/announcements/:slug";
@@ -79,7 +80,7 @@ export function createCreditorAnnouncementRoutes(options: Options) {
     try {
       return await run(session);
     } finally {
-      await session.close().catch(() => undefined);
+      await closeSurrealBounded(session);
     }
   }
 

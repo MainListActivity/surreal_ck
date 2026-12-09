@@ -23,6 +23,7 @@ import { createWorkspaceScopeModule } from "../workspaces/workspace-scope";
 import type { SubmissionDraftInput } from "../claims-portal/validation";
 import { renderClaimRecordPdf } from "../claims-portal/record-pdf";
 import { MAX_ATTACHMENT_BYTES, OPEN_FAILURE_MESSAGE } from "../claims-portal/constants";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 export type ClaimsPortalRouteOptions = {
   protection?: typeof publicProtection;
@@ -359,7 +360,7 @@ export function createClaimsPortalRoutes(
       return c.json(await ensureClaimsWorkbook({ query: (sql, vars) => caller.query(sql, vars).collect() },
         workspaceDb, options.systemWorkbookSession));
     } finally {
-      await caller.close().catch(() => undefined);
+      await closeSurrealBounded(caller);
     }
   });
 

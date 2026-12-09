@@ -6,7 +6,8 @@
  * 读取当前获授权语料。窗口绑定调用者身份与权益修订，超出租约即失效（fail closed）。
  * 打开失败一律解释为 unavailable，不向上抛原始错误（不泄漏投影/IdP 细节）。
  */
-import { Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 import type { ContentReaderError, SessionUser } from "@surreal-ck/shared";
 import { env } from "../env";
 import { createContentSearchExchangeHandler } from "../content/search-exchange";
@@ -34,7 +35,7 @@ export type ContentResearchSessionFactory = (caller: SessionUser) => Promise<Con
 
 export type ContentResearchSessionFactoryDeps = {
   searchExchange?: ReturnType<typeof createContentSearchExchangeHandler>;
-  /** 测试注入：替代真实 Surreal 会话（默认 new Surreal()）。 */
+  /** 测试注入：替代真实 Surreal 会话（默认 createServerSurreal()）。 */
   openSession?: () => Pick<Surreal, "connect" | "authenticate" | "close" | "query">;
 };
 
@@ -42,7 +43,7 @@ export function createContentResearchSessionFactory(
   deps: ContentResearchSessionFactoryDeps = {},
 ): ContentResearchSessionFactory {
   const searchExchange = deps.searchExchange ?? createContentSearchExchangeHandler();
-  const openSession = deps.openSession ?? (() => new Surreal());
+  const openSession = deps.openSession ?? createServerSurreal;
   return async (caller: SessionUser): Promise<ContentResearchWindow> => {
     let exchange: Awaited<ReturnType<typeof searchExchange>>;
     try {
@@ -83,9 +84,6 @@ export function createContentResearchSessionFactory(
 }
 
 async function closeQuietly(session: { close?: () => Promise<unknown> }): Promise<void> {
-  try {
-    await session.close?.();
-  } catch {
-    // 关闭失败不影响窗口语义：租约到期自然失效。
-  }
+  const close = session.close;
+  if (close) await closeSurrealBounded({ close: () => close.call(session) });
 }

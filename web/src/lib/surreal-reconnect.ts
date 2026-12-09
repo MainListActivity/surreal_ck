@@ -1,6 +1,7 @@
 import { AuthenticationError, NotAllowedError } from "surrealdb";
 import type { ConnectionStatus, LiveMessage, LiveTableOptions, SurrealConn, SurrealConnectInput } from "./surreal";
 import { assertWorkspaceConnectionWritable, inheritWorkspaceWriteState, setWorkspaceWriteLocked } from "./surreal";
+import { closeSurrealBounded } from "./surreal-close";
 
 const MAX_DELAY = 60_000;
 const LIVE_SPACING = 100;
@@ -106,7 +107,7 @@ export function createWorkspaceConnection(
 
   function retire(attempt: Transport): Promise<true> {
     attempt.off();
-    attempt.closing ??= attempt.conn.close().catch(() => true);
+    attempt.closing ??= closeSurrealBounded(attempt.conn).then(() => true as const);
     return attempt.closing;
   }
 
@@ -159,7 +160,7 @@ export function createWorkspaceConnection(
       return;
     } finally {
       if (!stillDialing()) {
-        if (attempt.closing) void attempt.closing.then(() => attempt.conn.close()).catch(() => undefined);
+        if (attempt.closing) void attempt.closing.then(() => closeSurrealBounded(attempt.conn)).catch(() => undefined);
         else void retire(attempt);
       }
     }
