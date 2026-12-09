@@ -17,10 +17,6 @@ const distRoot = path.join(marketingRoot, "dist", "client");
 const CJK_MIN = 0x2e80;
 const CJK_MAX = 0x9fff;
 
-function isCjk(codepoint) {
-  return codepoint >= CJK_MIN && codepoint <= CJK_MAX;
-}
-
 function unicodeRangeForText(text) {
   const codepoints = [...new Set([...text].map((c) => c.codePointAt(0)))].sort((a, b) => a - b);
   const parts = [];
@@ -108,7 +104,7 @@ function serveStatic(root) {
 async function attributeChars(page, url) {
   await page.goto(url, { waitUntil: "networkidle" });
   return page.evaluate(() => {
-    const out = { serif: "", sans: "" };
+
     const serifCjk = new Set();
     const sansCjk = new Set();
     const serifLatin = new Set();
