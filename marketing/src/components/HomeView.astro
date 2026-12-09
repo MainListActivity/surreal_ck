@@ -797,7 +797,7 @@ const year = new Date().getFullYear();
 
   .cursor-one { top: 102px; right: -40px; }
   .cursor-two { right: 34px; bottom: -20px; }
-  .cursor-two b { background: #ef7d4f; }
+  .cursor-two b { background: var(--seed-strong); } /* a11y：白字对比度 2.72→5.88（AA），同 #630 token 级修正 */
 
   .hero-stage-shell {
     position: relative;
@@ -1497,19 +1497,19 @@ const year = new Date().getFullYear();
     @keyframes intro-stage-in { from { opacity: 0; transform: translateY(90px) rotateX(8deg); } }
 
     .site-header { animation: intro-header-in .7s cubic-bezier(.215,.61,.355,1) backwards; }
-    .hero-badge { animation: intro-fade-rise-18 .55s cubic-bezier(.215,.61,.355,1) .45s backwards; }
-    .hero-line:nth-child(1) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .75s backwards; }
-    .hero-line:nth-child(2) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .86s backwards; }
-    .hero-line:nth-child(3) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .97s backwards; }
-    .hero-lead { animation: intro-lead-in .7s cubic-bezier(.215,.61,.355,1) 1.37s backwards; }
-    .hero-actions { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) 1.62s backwards; }
-    .hero-notes { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) 1.71s backwards; }
-    .hero-notice { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) 1.8s backwards; }
-    .hero-signal { animation: intro-signal-in .95s cubic-bezier(.215,.61,.355,1) 1.5s backwards; }
-    .signal-chart i { animation: intro-bar-in .7s cubic-bezier(.25,.46,.45,.94) calc(1.9s + var(--i, 0) * .025s) backwards; }
-    .cursor-one { animation: intro-cursor-in .45s cubic-bezier(.215,.61,.355,1) 2.675s backwards; }
-    .cursor-two { animation: intro-cursor-in .45s cubic-bezier(.215,.61,.355,1) 2.795s backwards; }
-    .hero-stage-shell { animation: intro-stage-in 1.05s cubic-bezier(.215,.61,.355,1) 2.845s backwards; }
+    .hero-badge { animation: intro-fade-rise-18 .55s cubic-bezier(.215,.61,.355,1) .164s backwards; }
+    .hero-line:nth-child(1) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .274s backwards; }
+    .hero-line:nth-child(2) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .314s backwards; }
+    .hero-line:nth-child(3) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .354s backwards; }
+    .hero-lead { animation: intro-lead-in .7s cubic-bezier(.215,.61,.355,1) .5s backwards; }
+    .hero-actions { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) .591s backwards; }
+    .hero-notes { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) .624s backwards; }
+    .hero-notice { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) .657s backwards; }
+    .hero-signal { animation: intro-signal-in .95s cubic-bezier(.215,.61,.355,1) .547s backwards; }
+    .signal-chart i { animation: intro-bar-in .7s cubic-bezier(.25,.46,.45,.94) calc(.693s + var(--i, 0) * .009s) backwards; }
+    .cursor-one { animation: intro-cursor-in .45s cubic-bezier(.215,.61,.355,1) .976s backwards; }
+    .cursor-two { animation: intro-cursor-in .45s cubic-bezier(.215,.61,.355,1) 1.02s backwards; }
+    .hero-stage-shell { animation: intro-stage-in 1.05s cubic-bezier(.215,.61,.355,1) 1.038s backwards; }
   }
 
 
