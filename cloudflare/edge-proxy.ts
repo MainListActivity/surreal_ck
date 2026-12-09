@@ -7,8 +7,14 @@ import { expandBeacon, RUM_PATH, rumBeaconSchema } from "@surreal-ck/shared/rum"
 
 type RateLimit = { limit(options: { key: string }): Promise<{ success: boolean }> };
 // 结构化最小类型：避免为单个绑定引入 @cloudflare/workers-types 依赖。
-type AnalyticsEngineDataset = {
-  writeDataPoint(event: { blobs?: string[]; doubles?: number[]; indexes?: string[] }): void;
+type D1PreparedStatement = {
+  bind(...values: unknown[]): D1PreparedStatement;
+  run(): Promise<unknown>;
+  all(): Promise<{ results: unknown[] }>;
+};
+type D1Database = {
+  prepare(sql: string): D1PreparedStatement;
+  batch(statements: D1PreparedStatement[]): Promise<unknown>;
 };
 
 export interface Env {
@@ -17,7 +23,7 @@ export interface Env {
   TRIAL_REQUEST_ORIGIN?: string;
   PUBLIC_ENTRY_LIMIT: RateLimit;
   PUBLIC_MEETING_LIMIT: RateLimit;
-  RUM?: AnalyticsEngineDataset;
+  RUM_D1?: D1Database;
 }
 
 function cspReportEndpoint(request: Request): string {
@@ -104,7 +110,7 @@ async function handleRumBeacon(request: Request, env: Env, reportEndpoint: strin
   if (request.headers.get("dnt") === "1" || request.headers.get("sec-gpc") === "1") {
     return new Response(null, { status: 204, headers });
   }
-  if (!env.RUM) {
+  if (!env.RUM_D1) {
     return new Response(null, { status: 204, headers });
   }
   let parsed: unknown;
@@ -121,17 +127,43 @@ async function handleRumBeacon(request: Request, env: Env, reportEndpoint: strin
   }
   const cf = (request as unknown as { cf?: { country?: string } }).cf;
   const country = typeof cf?.country === "string" ? cf.country.slice(0, 2) : "ZZ";
-  for (const point of expandBeacon(result.data, country)) {
-    env.RUM.writeDataPoint({
-      blobs: [point.metric, point.path, point.lang, point.device, point.network, point.country],
-      doubles: [point.value],
-      indexes: [point.metric],
-    });
+  const ts = Date.now();
+  const rows = expandBeacon(result.data, country);
+  try {
+    const stmt = env.RUM_D1.prepare(
+      "INSERT INTO rum_vital (ts, metric, value, path, lang, device, network, country) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    );
+    await env.RUM_D1.batch(
+      rows.map((point) => stmt.bind(ts, point.metric, point.value, point.path, point.lang, point.device, point.network, point.country)),
+    );
+  } catch {
+    // 存储失败不影响上报方——采集永远不得反噬页面
   }
   return new Response(null, { status: 204, headers });
 }
 
+/** 90 天保留 + 行数上限（超出上限按最旧先删）。每日 cron 触发。 */
+const RUM_RETENTION_MS = 90 * 24 * 3600 * 1000;
+const RUM_MAX_ROWS = 2_000_000;
+
 export default {
+  async scheduled(_event: unknown, env: Env): Promise<void> {
+    if (!env.RUM_D1) return;
+    try {
+      const cutoff = Date.now() - RUM_RETENTION_MS;
+      await env.RUM_D1.prepare("DELETE FROM rum_vital WHERE ts < ?").bind(cutoff).run();
+      const countRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_vital").all();
+      const n = Number((countRows.results[0] as { n?: number } | undefined)?.n ?? 0);
+      if (n > RUM_MAX_ROWS) {
+        await env.RUM_D1.prepare(
+          "DELETE FROM rum_vital WHERE id IN (SELECT id FROM rum_vital ORDER BY ts ASC LIMIT ?)",
+        ).bind(n - RUM_MAX_ROWS).run();
+      }
+    } catch {
+      // 清理失败留待下次 cron——不得影响线上代理
+    }
+  },
+
   async fetch(request: Request, env: Env): Promise<Response> {
     const reportEndpoint = cspReportEndpoint(request);
     if (!env.ORIGIN_BASE_URL || !env.EDGE_PROXY_SECRET) {

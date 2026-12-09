@@ -1,4 +1,4 @@
-// RUM 数据只读查询入口：输出按 页面×设备 的 p75 表。
+// RUM 数据只读查询入口：输出按 页面×设备 的 p75 表（D1 存储版）。
 // 用法：CF_ACCOUNT_ID=... CF_API_TOKEN=... node scripts/rum-report.mjs [--hours 24]
 // 凭证不存仓库——本地运行时从环境变量读；生产执行路径是 .github/workflows/rum-report.yml
 // （复用 CI 已有 CLOUDFLARE_* secrets，不经任何人手抄）。
@@ -13,54 +13,75 @@ if (!accountId || !apiToken) {
   process.exit(2);
 }
 
-const query = `
-  SELECT
-    blob2 AS path,
-    blob4 AS device,
-    blob1 AS metric,
-    count() AS samples,
-    quantile(0.75)(double1) AS p75,
-    quantile(0.5)(double1) AS p50
-  FROM sck_rum
-  WHERE timestamp > NOW() - INTERVAL '${Math.max(1, Math.min(720, hours))}' HOUR
-  GROUP BY path, device, metric
-  ORDER BY path, device, metric
-  FORMAT JSON
-`;
+const api = `https://api.cloudflare.com/client/v4/accounts/${accountId}`;
+const headers = { authorization: `Bearer ${apiToken}`, "content-type": "application/json" };
 
-const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`, {
-  method: "POST",
-  headers: { authorization: `Bearer ${apiToken}`, "content-type": "text/plain" },
-  body: query,
-});
-if (!res.ok) {
-  console.error(`查询失败: ${res.status} ${await res.text()}`);
+async function cf(path, options = {}) {
+  const res = await fetch(`${api}${path}`, { headers, ...options });
+  const body = await res.json().catch(() => null);
+  if (!res.ok || body?.success === false) {
+    const msg = body?.errors?.map((e) => e.message).join("; ") || res.status;
+    throw new Error(`CF API ${path}: ${msg}`);
+  }
+  return body?.result;
+}
+
+// 按名称发现数据库（uuid 不入库不入仓，运行时解析）
+const dbs = await cf(`/d1/database?per_page=100`);
+const db = (dbs || []).find((d) => d.name === "sck-rum");
+if (!db) {
+  console.error("未找到 D1 数据库 sck-rum——RUM 存储未上线或 token 无权限");
   process.exit(1);
 }
-const rows = await res.json();
 
-// rows: newline-delimited JSON objects（AE SQL FORMAT JSON）
-const parsed = (typeof rows === "string" ? rows : JSON.stringify(rows))
-  .split("\n")
-  .filter((line) => line.trim().startsWith("{"))
-  .map((line) => JSON.parse(line));
+const sinceMs = Date.now() - Math.max(1, Math.min(720, hours)) * 3600 * 1000;
+// 只拉聚合需要的列；p75/p50 在客户端计算（D1 无原生 quantile）
+const result = await cf(`/d1/database/${db.uuid}/query`, {
+  method: "POST",
+  body: JSON.stringify({
+    sql: "SELECT metric, path, device, value FROM rum_vital WHERE ts > ?1",
+    params: [sinceMs],
+  }),
+});
+const rows = result?.[0]?.results ?? [];
 
-if (!parsed.length) {
+if (!rows.length) {
   console.log(`最近 ${hours}h 无样本（新上线或采样率/流量低——如实说明即可）`);
   process.exit(0);
 }
 
-const key = (r) => `${r.path} ${r.device}`;
-const pages = [...new Set(parsed.map(key))];
-const metrics = ["LCP", "INP", "CLS", "FCP", "TTFB"];
-console.log(`RUM p75（最近 ${hours}h，样本量 n）\n`);
-console.log(["page/device".padEnd(28), ...metrics.map((m) => m.padStart(10))].join(""));
-for (const page of pages.sort()) {
-  const cells = metrics.map((m) => {
-    const row = parsed.find((r) => key(r) === page && r.metric === m);
-    if (!row) return "-".padStart(10);
-    const unit = m === "CLS" ? row.p75.toFixed(3) : Math.round(row.p75) + "ms";
-    return `${unit}/${row.samples}`.padStart(10);
-  });
-  console.log([page.padEnd(28), ...cells].join(""));
+function quantile(sorted, q) {
+  if (!sorted.length) return undefined;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  const next = sorted[base + 1];
+  return next === undefined ? sorted[base] : sorted[base] + rest * (next - sorted[base]);
 }
+
+// 聚合：page×device×metric -> sorted values
+const groups = new Map();
+for (const row of rows) {
+  const key = `${row.path} ${row.device} ${row.metric}`;
+  if (!groups.has(key)) groups.set(key, []);
+  groups.get(key).push(Number(row.value));
+}
+for (const values of groups.values()) values.sort((a, b) => a - b);
+
+const metrics = ["LCP", "INP", "CLS", "FCP", "TTFB"];
+const pageKeys = [...new Set(rows.map((r) => `${r.path} ${r.device}`))].sort();
+const get = (page, metric) => groups.get(`${page} ${metric}`);
+
+console.log(`RUM p75（最近 ${hours}h，格式：p75/n）\n`);
+console.log(["page/device".padEnd(30), ...metrics.map((m) => m.padStart(14))].join(""));
+for (const page of pageKeys) {
+  const cells = metrics.map((m) => {
+    const values = get(page, m);
+    if (!values?.length) return "-".padStart(14);
+    const p75 = quantile(values, 0.75);
+    const text = `${m === "CLS" ? p75.toFixed(3) : Math.round(p75)}/${values.length}`;
+    return text.padStart(14);
+  });
+  console.log(page.padEnd(30) + cells.join(""));
+}
+console.log(`\n总样本行数（按 metric 展开）: ${rows.length}；数据库: sck-rum (${db.uuid})`);
