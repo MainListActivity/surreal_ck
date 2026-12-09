@@ -77,6 +77,17 @@ install -m 0755 -o root -g root scripts/deploy/surrealdb-offsite-backup.py /opt/
 `surrealdb-offsite-backup.py.bak-v2` 覆盖回 `/opt/surreal-ck-backup/`，并恢复 v1 入口
 （v1 脚本原件应已在安装前另存）；v1 行为不依赖任何 v2 组件。
 
+### 故障语义保证（写前登记 + 解围栏失败告警）
+
+- **写前登记**：每一步恢复信息（flag、caddy 原字节备份路径、防火墙、owner 清单）先落 `state.json` 再执行；caddy 磁盘一旦替换，回滚必须恢复原字节——无论 validate/reload 成败。任何时刻崩溃后 `unfence` 凭状态完整恢复，且幂等可重复。
+- **解围栏失败非零退出**：备份成功但解围栏失败时入口退出非零（备份已非零则透传），触发 `OnFailure=` 告警链——写围栏残留是事故状态，不允许静默。回执含 `unfence_ok` / `unfence_error` / `early_unfence_error`（首次失败会由 finally 重试）。
+- 隔离验收在 CI：`test_a_reload_failure_restores_disk_config_bytes`、`test_b_interrupted_fence_repeated_unfence_recovers_idempotent`、`test_b2_partial_unfence_failure_keeps_state_for_retry`、`test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds`。
+
+### 首跑验收（两项缺一不可）
+
+1. **服务恢复**：围栏解除后 API 写入恢复正常（登录态写一个测试行或直接观察拨测写探针从 503 恢复）、`data.maplayer.top` WSS 握手恢复 101、`/api/health` 全程 200。
+2. **R2 回执落盘**：`/var/lib/surrealdb-offsite-backup-receipts/` 出现新的 `surrealdb-…cms.receipt.json`（0640 ubuntu），内容 sha256 与 R2 对象一致；同时 `/var/lib/surreal-ck-backup/receipts/` 的 `backup-<UTC>.json` + `latest.json` 更新。两者不能互相代替。
+
 ### 手动触发测量窗口（验收拨测用）
 
 安装完成后可手动触发一次真实备份供窗口测量：

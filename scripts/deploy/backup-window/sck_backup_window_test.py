@@ -211,6 +211,169 @@ class FenceUnfenceTest(unittest.TestCase):
             self.assertNotIn("respond 503", bw.CADDYFILE.read_text())
 
 
+class UnfenceIsolationTest(unittest.TestCase):
+    """dot 隔离验收三项 + 写前登记崩溃恢复。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_dir = Path(self.tmp.name) / "state"
+        self.flag = Path(self.tmp.name) / "fence.active"
+        self.patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", self.flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+            mock.patch.object(bw, "time"),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bw.time.time.return_value = 1000
+        bw.time.monotonic.return_value = 5.0
+        bw.time.sleep = lambda *_: None
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        self.command = bw.command
+
+    def _side_effect(self, fail_on=(), fail_after_owner_stop=False):
+        state = {"owner_stopped": False}
+        remaining = list(fail_on)
+
+        def side(*args, **kwargs):
+            key = tuple(str(a) for a in args[:2])
+            hit = None
+            for item in remaining:
+                if key == tuple(str(x) for x in item):
+                    hit = item
+                    break
+            if hit is not None:
+                remaining.remove(hit)  # 只失败第一次：回滚/重试路径必须能成功
+                raise RuntimeError(f"mock failure on {args[:2]}")
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                return mock.Mock(returncode=0, stdout="sck-owner-a.service loaded active running x\n")
+            if len(args) >= 2 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
+                state["owner_stopped"] = True
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if "is-active" in args:
+                return mock.Mock(returncode=0, stdout="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        return side
+
+    def test_a_reload_failure_restores_disk_config_bytes(self):
+        """(a) reload 失败后磁盘配置必须恢复为原字节——不得把 503 留在磁盘。"""
+        self.command.side_effect = self._side_effect(fail_on=((bw.SYSTEMCTL, "reload"),))
+        with self.assertRaises(RuntimeError):
+            bw.fence(self.state_dir)
+        self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
+        self.assertFalse(self.flag.exists())
+        # 状态已清除（回滚成功），重复 unfence 为 no-op
+        bw.unfence(self.state_dir)
+        self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
+
+    def test_write_ahead_state_recorded_before_caddy_write(self):
+        """写前登记：caddy 磁盘替换前 state.json 已含恢复信息。"""
+        seen = {}
+
+        original_atomic_write = bw.atomic_write
+        def spy(path, data):
+            if Path(path).name == "Caddyfile" and b"respond 503" in data:
+                # 此刻 state.json 必须已有 caddy 恢复信息
+                state = bw.read_state(self.state_dir)
+                seen["caddy_recorded"] = bool(state.get("caddy")) and bool(state.get("caddy_backup"))
+                seen["backup_exists"] = (self.state_dir / "Caddyfile.before").exists()
+            return original_atomic_write(path, data)
+
+        self.command.side_effect = self._side_effect()
+        with mock.patch.object(bw, "atomic_write", side_effect=spy) as spy_mock:
+            spy_mock.side_effect = spy
+            bw.fence(self.state_dir)
+        self.assertTrue(seen.get("caddy_recorded"), "磁盘替换前 state.json 未登记 caddy 恢复信息")
+        self.assertTrue(seen.get("backup_exists"), "磁盘替换前原字节备份不存在")
+
+    def test_b_interrupted_fence_repeated_unfence_recovers_idempotent(self):
+        """(b) 模拟崩溃残留（flag+503 配置+状态文件），重复 unfence 完整恢复且幂等。"""
+        # 手工构造「fence 进行到一半崩溃」的现场
+        self.state_dir.mkdir(parents=True)
+        backup_copy = self.state_dir / "Caddyfile.before"
+        backup_copy.write_bytes(CADDY_SAMPLE)
+        bw.CADDYFILE.write_bytes(bw.fenced_config(CADDY_SAMPLE))
+        self.flag.write_text("backup-window 1000\n")
+        bw.write_state(self.state_dir, {
+            "flag": True, "caddy": True, "caddy_backup": str(backup_copy),
+            "firewall": True, "owners": ["sck-owner-a.service"],
+            "flag_file": str(self.flag), "fenced": False,
+        })
+        self.command.side_effect = self._side_effect()
+        bw.unfence(self.state_dir)
+        self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
+        self.assertFalse(self.flag.exists())
+        starts = [c for c in self.command.call_args_list if len(c.args) >= 2 and c.args[0] == bw.SYSTEMCTL and c.args[1] == "start"]
+        self.assertTrue(any("sck-owner-a.service" in c.args for c in starts))
+        # 第二次 unfence：no-op 成功
+        self.command.reset_mock()
+        bw.unfence(self.state_dir)
+        self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
+
+    def test_b2_partial_unfence_failure_keeps_state_for_retry(self):
+        """部分恢复失败保留状态：重试能续作。"""
+        self.state_dir.mkdir(parents=True)
+        backup_copy = self.state_dir / "Caddyfile.before"
+        backup_copy.write_bytes(CADDY_SAMPLE)
+        bw.CADDYFILE.write_bytes(bw.fenced_config(CADDY_SAMPLE))
+        self.flag.write_text("x")
+        bw.write_state(self.state_dir, {
+            "flag": True, "caddy": True, "caddy_backup": str(backup_copy),
+            "firewall": False, "owners": [], "flag_file": str(self.flag), "fenced": True,
+        })
+        # 第一次：caddy validate 失败 → 状态保留
+        self.command.side_effect = self._side_effect(fail_on=((bw.CADDY, "validate"),))
+        with self.assertRaises(RuntimeError):
+            bw.unfence(self.state_dir)
+        state = bw.read_state(self.state_dir)
+        self.assertTrue(state.get("caddy"), "失败后状态被错误清除")
+        # 第二次：恢复成功 → 状态清除
+        self.command.side_effect = self._side_effect()
+        bw.unfence(self.state_dir)
+        self.assertFalse(bw.read_state(self.state_dir).get("caddy"), "成功后状态未清除")
+        self.assertEqual(bw.CADDYFILE.read_bytes(), CADDY_SAMPLE)
+
+    def test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds(self):
+        """(c) 备份成功但解围栏失败：退出非零（OnFailure 告警的触发前提）。"""
+        import io
+        import contextlib
+        notify = Path(self.tmp.name) / "notify"
+        script = Path(self.tmp.name) / "ok-backup.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        err = io.StringIO()
+        with mock.patch.object(bw, "fence"), \
+             mock.patch.object(bw, "unfence", side_effect=RuntimeError("caddy restore: dead")), \
+             mock.patch.object(bw.time, "sleep", lambda *_: None), \
+             contextlib.redirect_stderr(err):
+            rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)])
+        self.assertNotEqual(rc, 0, "解围栏失败时入口退出 0，OnFailure 告警不会触发")
+        self.assertIn("unfence failed", err.getvalue())
+
+    def test_c2_receipt_records_unfence_result(self):
+        """回执记录 unfence 结果：成功/失败均可见。"""
+        import io
+        import contextlib
+        notify = Path(self.tmp.name) / "notify"
+        script = Path(self.tmp.name) / "ok-backup.sh"
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        out = io.StringIO()
+        with mock.patch.object(bw, "fence"), \
+             mock.patch.object(bw, "unfence", side_effect=RuntimeError("boom")), \
+             mock.patch.object(bw.time, "sleep", lambda *_: None), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            bw.run(self.state_dir, notify, ["/bin/sh", str(script)])
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertFalse(receipt["unfence_ok"])
+        self.assertIn("unfence_error", receipt)
+
+
 class RunTest(unittest.TestCase):
     def test_run_unfences_on_notify_and_propagates_rc(self):
         with tempfile.TemporaryDirectory() as tmp:

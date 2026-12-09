@@ -243,62 +243,73 @@ def read_state(state_dir):
 
 
 def fence(state_dir, flag_file=None):
+    """建立围栏。写前登记：每一步的恢复信息先落 state.json 再执行，
+    任何时刻崩溃后 `unfence` 都能凭状态完整恢复。任何失败即内部 unfence 回滚。"""
     if flag_file is None:
         flag_file = FLAG_FILE
-    """建立围栏。步骤顺序保证任何写入路径在 export 开始前闭合；
-    任何失败回滚已做步骤。幂等：已围栏时刷新状态并返回。"""
     state = read_state(state_dir)
-    if state.get("fenced"):
+    if state.get("fenced") is True:
         return state
-    applied = {"flag": False, "caddy": False, "firewall": False, "owners": [],
-               "flag_file": str(flag_file)}
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    undo = {"flag": False, "caddy": False, "firewall": False, "owners": [],
+            "flag_file": str(flag_file), "fenced": False}
+
+    def checkpoint():
+        write_state(state_dir, undo)
+
     try:
         # 1. hono SDK 写围栏最先激活（2 秒拾取窗口），留出拾取与在途写完成时间。
+        undo["flag"] = True
+        checkpoint()
         atomic_write(flag_file, f"backup-window {int(time.time())}\n".encode())
         os.chmod(flag_file, 0o600)
-        applied["flag"] = True
         time.sleep(3)
 
         # 2. caddy 配置替换 + validate + reload；caddy 进程本身不停。
+        #    磁盘替换前先登记原字节备份路径：此后无论 validate/reload 成败，
+        #    回滚都必须恢复原字节，不得把 503 配置留在磁盘上。
         original = CADDYFILE.read_bytes()
         desired = fenced_config(original)
         if desired != original:
             backup_copy = state_dir / "Caddyfile.before"
             atomic_write(backup_copy, original)
+            undo["caddy"] = True
+            undo["caddy_backup"] = str(backup_copy)
+            checkpoint()
             atomic_write(CADDYFILE, desired)
-            applied["caddy_backup"] = str(backup_copy)
-            try:
-                command(CADDY, "validate", "--adapter", "caddyfile",
-                        "--config", str(CADDYFILE))
-            except RuntimeError:
-                atomic_write(CADDYFILE, original)
-                raise
+            command(CADDY, "validate", "--adapter", "caddyfile",
+                    "--config", str(CADDYFILE))
             command(SYSTEMCTL, "reload", "caddy")
-            applied["caddy"] = True
 
         # 3. 公网直连 8000 DROP（含既有连接数据包）。
+        undo["firewall"] = True
+        checkpoint()
         firewall(True)
-        applied["firewall"] = True
 
-        # 4. 停止 owner 服务并记录（unfence 只恢复本次停掉的）。
+        # 4. 停止 owner 服务并逐个登记（登记先于停止，崩溃后可恢复）。
         for unit in owner_units():
             result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
             if result.returncode == 0:
+                undo["owners"].append(unit)
+                checkpoint()
                 command(SYSTEMCTL, "stop", unit)
-                applied["owners"].append(unit)
 
         # 5. 既有连接清空校验：不清空即围栏失败（fail-closed，不执行备份）。
         verify_connections()
     except Exception:
-        _unfence_applied(applied)
+        try:
+            unfence(state_dir)
+        except Exception:
+            pass  # 原异常优先；恢复失败已由状态文件兜底，可手工 unfence 重试
         raise
-    applied["fenced"] = True
-    write_state(state_dir, applied)
-    return applied
+    undo["fenced"] = True
+    checkpoint()
+    return undo
 
 
 def _unfence_applied(applied):
+    """按状态逆序恢复。幂等：每步对「已恢复/未执行」均安全重复。
+    任何一步失败保留状态（由调用方决定不写清除态），重复 unfence 可续作。"""
     errors = []
     for unit in reversed(applied.get("owners", [])):
         try:
@@ -317,7 +328,7 @@ def _unfence_applied(applied):
                 atomic_write(CADDYFILE, backup_copy.read_bytes())
                 command(CADDY, "validate", "--adapter", "caddyfile", "--config", str(CADDYFILE))
                 command(SYSTEMCTL, "reload", "caddy")
-        except RuntimeError as error:
+        except (RuntimeError, OSError) as error:
             errors.append(f"caddy restore: {error}")
     if applied.get("flag"):
         try:
@@ -329,9 +340,10 @@ def _unfence_applied(applied):
 
 
 def unfence(state_dir):
-    """解除围栏。幂等：无状态或未完成围栏均为 no-op 成功。"""
+    """解除围栏。幂等：无任何恢复信息为 no-op 成功；部分失败保留状态，
+    重复调用续作剩余步骤，全部成功才写清除态。"""
     state = read_state(state_dir)
-    if not state.get("fenced"):
+    if not any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"))):
         write_state(state_dir, {"fenced": False})
         return
     _unfence_applied(state)
@@ -340,7 +352,10 @@ def unfence(state_dir):
 
 def run(state_dir, notify, backup_command):
     """完整编排：flock → fence → 备份进程 → 看到导出完成标记即 unfence →
-    等备份结束。输出四段计时 JSON 回执。退出码随备份命令。"""
+    等备份结束。输出计时 JSON 回执。
+
+    退出码：解围栏失败永远非零（备份成功也一样）——写围栏残留是必须告警的
+    事故状态，OnFailure 链路的触发前提就是入口非零。"""
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     receipt = {}
     backup_rc = 1
@@ -355,20 +370,36 @@ def run(state_dir, notify, backup_command):
             while process.poll() is None:
                 if notify.exists() and not unfenced:
                     receipt["export_done"] = round(time.monotonic(), 2)
-                    unfence(state_dir)
-                    unfenced = True
-                    receipt["unfenced"] = round(time.monotonic(), 2)
+                    try:
+                        unfence(state_dir)
+                    except Exception as error:  # noqa: BLE001 — 首次解围栏失败由 finally 重试
+                        print(f"early unfence failed, will retry: {error}", file=sys.stderr)
+                        receipt["early_unfence_error"] = str(error)[:200]
+                    else:
+                        unfenced = True
+                        receipt["unfenced"] = round(time.monotonic(), 2)
                 time.sleep(2)
             backup_rc = process.returncode
             receipt["backup_done"] = round(time.monotonic(), 2)
+            # 备份进程在两次轮询之间结束时，导出标记可能刚落盘：
+            # 补记 export_done（下界近似），finally 仍会完成解围栏。
+            if notify.exists() and "export_done" not in receipt:
+                receipt["export_done"] = receipt["backup_done"]
         finally:
             if not unfenced:
                 try:
                     unfence(state_dir)
-                except Exception as error:  # noqa: BLE001 — 恢复失败必须可见但不能再遮罩备份结果
+                except Exception as error:  # noqa: BLE001 — 必须可见且驱动非零退出
                     print(f"unfence failed: {error}", file=sys.stderr)
+                    receipt["unfence_error"] = str(error)[:200]
+                else:
+                    unfenced = True
+                    receipt.setdefault("unfenced", round(time.monotonic(), 2))
     receipt["backup_rc"] = backup_rc
+    receipt["unfence_ok"] = unfenced
     print(json.dumps(receipt, sort_keys=True))
+    if not unfenced:
+        return backup_rc if backup_rc != 0 else 2
     return backup_rc
 
 
