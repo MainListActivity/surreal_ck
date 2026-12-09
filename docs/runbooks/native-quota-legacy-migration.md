@@ -228,3 +228,4 @@ pnpm quota:migration cleanup-ready --run nq-cutover-2026-07
 
 随后普通 capability-aware workspace migration runner 才能执行 v21，删除旧
 events/tables。清理后只能 forward-fix 或恢复完整 snapshot。
+<!-- 发布拨测触发用无害改动：零行为影响 -->
