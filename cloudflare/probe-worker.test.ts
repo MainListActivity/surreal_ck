@@ -15,8 +15,9 @@ function state() {
     consecutiveFailures: 0,
     incidentOpen: false,
     incidentStartedAt: null as string | null,
+    firstFailureAt: null as string | null,
     lastProbeAt: null,
-    contract: { consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null as string | null, lastRunAt: null as string | null },
+    contract: { consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null as string | null, firstFailureAt: null as string | null, lastRunAt: null as string | null },
   };
 }
 
@@ -84,5 +85,18 @@ describe("applyOutcome 状态机", () => {
     let r = applyOutcome(s, results(false), now);
     r = applyOutcome(r.state, results(false), now);
     expect(r.alerts[0].occurred_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  });
+
+  test("incident detail 带 firstFailureAt（首次失败时间）", () => {
+    const s = state();
+    const t1 = new Date("2026-12-09T19:45:00Z");
+    const t2 = new Date("2026-12-09T19:46:00Z");
+    let r = applyOutcome(s, results(false), t1);
+    expect(r.state.firstFailureAt).toBe(t1.toISOString());
+    r = applyOutcome(r.state, results(false), t2);
+    expect(r.alerts[0].detail.firstFailureAt).toBe(t1.toISOString());
+    // 恢复后清零
+    const rec = applyOutcome(r.state, results(true), t2);
+    expect(rec.state.firstFailureAt).toBeNull();
   });
 });
