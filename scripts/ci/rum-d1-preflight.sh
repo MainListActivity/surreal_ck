@@ -39,6 +39,16 @@ if [ -z "$canary_url" ]; then
 fi
 echo "== canary live: $canary_url"
 
+# 任何后续失败也要尽力清理 canary，不留残留 worker
+cleanup_canary() {
+  code="$(curl -s -o /dev/null -w '%{http_code}' -X DELETE \
+    -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+    "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/scripts/$CANARY" \
+    --max-time 20 2>/dev/null || echo 000)"
+  echo "trap cleanup: delete canary -> $code"
+}
+trap cleanup_canary EXIT
+
 echo "== step 3: POST 测试 beacon 并验证落库"
 http_code="$(curl -s -o /tmp/rum-preflight-resp.txt -w '%{http_code}' -X POST "$canary_url/rum" \
   -H 'content-type: text/plain' \
