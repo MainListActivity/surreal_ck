@@ -1,4 +1,6 @@
 <script lang="ts">
+  import RecordingIndicator from "./RecordingIndicator.svelte";
+  import { recordingNotice } from "../../lib/meeting/recording-notice";
   import { meetingCatalog } from "../../lib/i18n/meeting";
   import { onDestroy, onMount } from "svelte";
   import {
@@ -36,6 +38,7 @@
   let roomId = $state("");
   let consentRoom = $state("");
   let recording = $state(false);
+  let recordingInterrupted = $state(false);
   let recordingStopped = $state(false);
   let consentRequired = $state(false);
   let role = $state<MeetingSfuRole>("listener");
@@ -293,13 +296,30 @@
       roomId = id;
       return;
     }
-    const grant = await meetingSfuApi.credentials(id, consentRequired);
+    const grant = await meetingSfuApi.credentials(id, consentRequired && consentRoom === id).catch((cause: unknown) => {
+      if (cause instanceof SfuRequestError && cause.code === "meeting-recording-consent-required") {
+        if (!destroyed && attempt === connectionAttempt) { consentRequired = true; roomId = id; }
+        return undefined;
+      }
+      throw cause;
+    });
+    if (!grant) return;
     if (destroyed || attempt !== connectionAttempt) return;
     const current = new Room({ adaptiveStream: true, dynacast: true });
     room = current;
     roomId = id;
     applyLease(grant);
+    const receiveNotice = (metadata: string | undefined) => {
+      if (current !== room) return;
+      const notice = recordingNotice(metadata);
+      if (!notice) return;
+      recordingRevision++;
+      recordingInterrupted = notice === "interrupted";
+      recordingStopped = notice === "stopped";
+      recording = !recordingStopped;
+    };
     current
+      .on(RoomEvent.RoomMetadataChanged, receiveNotice)
       .on(RoomEvent.TrackPublished, () => reconcile(current))
       .on(RoomEvent.TrackUnpublished, () => reconcile(current))
       .on(RoomEvent.TrackMuted, () => reconcile(current))
@@ -357,10 +377,11 @@
     }
     if (room !== current) return;
     status = "connected";
+    receiveNotice(current.metadata);
     reconcile(current);
     refreshTimer = setInterval(() => { void refreshLease(); }, 30_000);
     startTranscriptPoller(current, id);
-    if (!rosterManaged && !state.consentRequired && !recordingStopped) {
+    if (!recordingStopped) {
       recordingPoller = createAdaptivePoller({
         getIntervalMs: () => status === "connected" && !recordingStopped ? 15_000 : null,
         refresh: async () => {
@@ -384,6 +405,7 @@
 
   function applyRecording(state: MeetingRecordingState) {
     recording = state.recording;
+    recordingInterrupted = state.interrupted === true;
     if (state.transcribing !== undefined) transcribing = state.transcribing;
     recordingStopped = state.stopped === true;
     consentRequired = state.consentRequired;
@@ -500,7 +522,7 @@
   </header>
   {#if status === "idle"}
     {#if consentRequired && consentRoom !== roomId}
-      <p>{copy.recordingDisclosure}</p>
+      <p>{rosterManaged ? copy.recordingDisclosure : copy.dailyRecordingDisclosure}</p>
       <label><input type="checkbox" onchange={(event) => {
         if (event.currentTarget.checked) {
           consentRoom = roomId;
@@ -529,7 +551,7 @@
     {/if}
     {/if}
   {:else}
-    {#if recording}<p class="recording" role="status">{copy.recording}</p>{/if}
+    <RecordingIndicator active={recording} interrupted={recordingInterrupted} activeLabel={copy.recording} interruptedLabel={copy.recordingInterrupted} />
     {#if transcribing}<p class="transcribing" role="status">{copy.transcribing}</p>{/if}
     <p aria-live="polite">{status === "reconnecting" ? copy.reconnecting : copy.connected}{role === "listener" ? copy.listenOnlySuffix : role === "cohost" ? copy.cohostSuffix : ""}</p>
     <div class="media">
@@ -542,7 +564,7 @@
       {/each}
     </div>
     <div class="controls">
-      {#if role === "host" && !consentRequired}
+      {#if role === "host" && !rosterManaged}
         {#if recording}
           <button disabled={busy} onclick={() => {
             if (window.confirm(copy.confirmStopRecording)) void run(() => changeRecording(false));
@@ -690,7 +712,6 @@
 </div>
 
 <style>
-  .recording { position: sticky; top: 0.5rem; z-index: 2; display: flex; width: fit-content; align-items: center; gap: 0.5rem; margin: 0; padding: 0.4rem 0.85rem; border-radius: var(--radius-pill); background: #a40018; color: #fff; font-size: var(--fs-sm); font-weight: 650; box-shadow: var(--shadow-md); }
   .private-meeting { display: grid; gap: 1rem; padding: 1.25rem; border: 1px solid var(--border); border-radius: var(--radius-card); background: var(--surface-2); box-shadow: var(--shadow-xs); }
   .private-meeting > :global(*) { min-width: 0; }
   header, form, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem; }

@@ -11,6 +11,7 @@ export function dailyRecording(evidence: MeetingEvidenceArchive, recording: Meet
     const meeting = `daily:${room}`;
     await evidence.append(workspace, meeting, { id: room, kind: "recording-started", at, payload: { actor, room } });
     return {
+      ready: () => recording.ready(),
       append: (id, kind, timestamp, payload) => evidence.append(workspace, meeting,
         { id, kind, at: new Date(timestamp).toISOString(), payload }),
       async close(time) {

@@ -148,12 +148,14 @@ test("checks the live lease again when a preauthorized upgrade races a demotion 
 function rosterTelemetryFixture(recordTrack?: ConstructorParameters<typeof PrivateMeetingSfu>[3],
   startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4]) {
   let now = Date.now();
+  const notices: string[] = [];
   const participants: ParticipantInfo[] = [];
   const service = new PrivateMeetingSfu(
     { privateUrl: privateAddress, signalUrl: signalAddress, key, secret, maxSeats: 4 },
     {
       createRoom: async ({ name }) => new Room({ name }),
       listRooms: async () => [],
+      updateRoomMetadata: async (name, metadata) => { notices.push(metadata); return new Room({ name, metadata }); },
       listParticipants: async () => participants,
       deleteRoom: async () => {},
       removeParticipant: async () => {},
@@ -178,7 +180,7 @@ function rosterTelemetryFixture(recordTrack?: ConstructorParameters<typeof Priva
   };
   const body = (event: string, roomId: string, identity: string, sid: string, at = Math.floor(now / 1000) * 1000) =>
     JSON.stringify({ event, room: { name: `ck-meeting-${roomId}` }, participant: { identity, sid }, createdAt: String(at / 1000) });
-  return { service, host, pass, guest, app, webhook, body, post, participants, now: () => now, advance: () => { now += 1000; } };
+  return { service, host, pass, guest, app, webhook, body, post, participants, notices, now: () => now, advance: () => { now += 1000; } };
 }
 
 test("普通大会只允许创建者主持，名册大会允许同工作区的现任管理员进入主持席", async () => {
@@ -420,6 +422,7 @@ test("仅主持人可开启及停止日常录制；停止后排队封存且不�
     const room = await service.create(host, 2);
     const guest = { ...host, subject: "invitee" };
     await service.invite(host, room.id, guest.subject, "speaker");
+    const unused = await service.credentials(guest, room.id);
     const grant = await service.credentials(host, room.id);
     const identity = decodeJwt(grant.token).sub!;
     participants.push(new ParticipantInfo({ identity, tracks: [{ sid: "TR_existing", type: TrackType.AUDIO }] }));
@@ -430,12 +433,16 @@ test("仅主持人可开启及停止日常录制；停止后排队封存且不�
     expect((await request("POST", guest.subject)).status).toBe(403);
     expect(started).toEqual([]);
     expect(await (await request("POST", host.subject)).json()).toEqual({ recording: true, consentRequired: false });
-    await service.credentials(guest, room.id);
+    expect(await service.authorizeSignal(unused.token)).toBeUndefined();
+    await expect(service.credentials(guest, room.id)).rejects.toMatchObject({ status: 403 });
+    await expect(service.startDailyRecording({ ...guest, workspaceAdmin: true }, room.id)).rejects.toMatchObject({ status: 403 });
+    expect((await service.credentials(guest, room.id, true)).token).toBeString();
+
     expect((await post(JSON.stringify({
       ...JSON.parse(body("track_published", room.id, identity, "PA_test")), track: { sid: "TR_new", type: "VIDEO", source: "SCREEN_SHARE" },
     }))).status).toBe(204);
     expect(started).toEqual(["TR_existing", "TR_new"]);
-    expect(events).toEqual(["TR_existing:published", "TR_new:published"]);
+    expect(events).toEqual(["TR_existing:published", expect.stringMatching(/:consent$/u), "TR_new:published"]);
     expect((await request("DELETE", guest.subject)).status).toBe(403);
     expect((await request("DELETE", host.subject)).status).toBe(409);
     expect(closed).toEqual([]);
@@ -450,7 +457,7 @@ test("仅主持人可开启及停止日常录制；停止后排队封存且不�
       ...JSON.parse(body("track_published", room.id, identity, "PA_test")), track: { sid: "TR_after", type: "VIDEO", source: "SCREEN_SHARE" },
     }))).status).toBe(204);
     expect(started).toEqual(["TR_existing", "TR_new"]);
-    expect(events).toEqual(["TR_existing:published", "TR_new:published"]);
+    expect(events).toEqual(["TR_existing:published", expect.stringMatching(/:consent$/u), "TR_new:published"]);
     await service.end(host, room.id);
     expect(closed).toEqual([stopAt]);
     expect(stopped).toBe(1);
@@ -462,6 +469,54 @@ test("仅主持人可开启及停止日常录制；停止后排队封存且不�
     await service.end(host, another.id);
     expect(closed).toEqual([stopAt, now()]);
     expect(woken).toBe(2);
+  } finally { service.close(); }
+});
+
+test("日常录制开启与停止广播状态；初始采集失败公开中断，正式采集失效冻结媒体授权", async () => {
+  let fail = false;
+  const { service, host, notices, participants, post } = rosterTelemetryFixture(async () => {
+    if (fail) throw new Error("fixture: capture unavailable");
+  }, async () => ({ append: async () => {}, close: async () => {}, canStop: async () => true,
+    stop: async () => {}, resume: () => {} }));
+  try {
+    const first = await service.create(host, 2);
+    const present = { ...host, subject: "connected-member", workspaceAdmin: false };
+    await service.invite(host, first.id, present.subject, "speaker");
+    const activeLease = await service.authorizeSignal((await service.credentials(present, first.id)).token);
+    expect(service.attachSignal(activeLease!, () => {})).toBeFunction();
+    await service.startDailyRecording(host, first.id);
+    expect(service.recordingState(present, first.id)).toEqual({ recording: true, consentRequired: false });
+    expect((await service.credentials(present, first.id)).role).toBe("speaker");
+    await service.stopDailyRecording(host, first.id);
+    expect(notices.map((raw) => JSON.parse(raw).recording)).toEqual(["active", "stopped"]);
+    await service.end(host, first.id);
+    const second = await service.create(host, 2);
+    const grant = await service.credentials(host, second.id);
+    participants.push(new ParticipantInfo({ identity: decodeJwt(grant.token).sub!, tracks: [{ sid: "TR_sample", type: TrackType.AUDIO }] }));
+    fail = true;
+    await expect(service.startDailyRecording(host, second.id)).rejects.toThrow();
+    expect(service.recordingState(host, second.id)).toMatchObject({ interrupted: true });
+    expect(JSON.parse(notices.at(-1)!).recording).toBe("interrupted");
+    await service.end(host, second.id);
+    const formal = await service.startRoster(host, 2, undefined, { append: async () => {} });
+    const before = await service.credentials(host, formal.id, true);
+    expect(await service.authorizeSignal(before.token)).toBeDefined();
+    expect((await post(JSON.stringify({ event: "egress_ended", egressInfo: {
+      roomName: "ck-meeting-" + formal.id, egressId: "EG_fixture", status: "EGRESS_FAILED" } }))).status).toBe(204);
+    expect(await service.authorizeSignal(before.token)).toBeUndefined();
+    await expect(service.credentials(host, formal.id, true)).rejects.toMatchObject({ status: 503 });
+  } finally { service.close(); }
+});
+
+test("正式录制控制面丢失而无 webhook：签发新媒体前探测并关闭准入，状态通知不依赖新轨道", async () => {
+  const { service, host, notices } = rosterTelemetryFixture(async () => {});
+  try {
+    const room = await service.startRoster(host, 2, undefined, {
+      ready: async () => { throw new Error("fixture: recorder offline"); }, append: async () => {},
+    });
+    await expect(service.credentials(host, room.id, true)).rejects.toMatchObject({ status: 503 });
+    expect(service.isRecordingInterrupted(host.workspace, room.id)).toBe(true);
+    expect(JSON.parse(notices.at(-1)!).recording).toBe("interrupted");
   } finally { service.close(); }
 });
 
