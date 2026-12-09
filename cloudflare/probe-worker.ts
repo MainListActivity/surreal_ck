@@ -256,7 +256,7 @@ function checkWss(url: string): Promise<CheckResult> {
   });
 }
 
-function runAvailabilityChecks(): Promise<CheckResult[]> {
+export function runAvailabilityChecks(): Promise<CheckResult[]> {
   return Promise.all([
     checkJsonEndpoint("app-health", `${APP_BASE}/health`, validateHealthPayload),
     checkJsonEndpoint("runtime-version", `${APP_BASE}/runtime-version.json`, validateRuntimePayload),
@@ -286,7 +286,7 @@ async function expectStatus(url: string, expected: number[], label: string): Pro
   return response;
 }
 
-function runContractChecks(env: Env): Promise<CheckResult[]> {
+export function runContractChecks(env: Env): Promise<CheckResult[]> {
   const appBase = APP_BASE;
   const checks: Promise<CheckResult>[] = [
     contractCheck("contract-ops-mcp-auth", async () => {
