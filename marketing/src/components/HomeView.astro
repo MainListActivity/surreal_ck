@@ -1512,21 +1512,6 @@ const year = new Date().getFullYear();
     .hero-stage-shell { animation: intro-stage-in 1.05s cubic-bezier(.215,.61,.355,1) 2.845s backwards; }
   }
 
-  /* content-visibility：折叠下方 section 跳过初始布局——除渲染提速外，
-     字体加载是布局触发，未布局文本的字体（rest/回退分片）自然不会下载；
-     滚动接近时浏览器正常布局加载。contain-intrinsic-size: auto 记录实际高度，
-     避免滚动条跳动；find-in-page/锚点由浏览器强制渲染，行为不变。 */
-  .premise,
-  .capabilities,
-  .showcase,
-  .templates,
-  .workflow,
-  .security,
-  .private-cloud,
-  .final-cta {
-    content-visibility: auto;
-    contain-intrinsic-size: auto 860px;
-  }
 
 </style>
 
