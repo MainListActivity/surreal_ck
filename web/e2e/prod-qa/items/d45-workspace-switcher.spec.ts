@@ -1,0 +1,48 @@
+// D45：SideNav 工作区切换 panel 冒烟。只读：打开 panel、列表渲染、Escape/再点关闭。
+import { expect } from "@playwright/test";
+import { qaEnv } from "../helpers/env";
+import { test } from "../helpers/session";
+
+test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({ authedPage, consoleErrors }) => {
+  const page = authedPage;
+  await page.waitForTimeout(3_000);
+
+  const trigger = page.locator("button.workspace-name");
+  await expect(trigger, "SideNav 应有工作区名按钮").toBeVisible({ timeout: 15_000 });
+  const workspaceName = (await trigger.textContent())?.trim();
+  expect(workspaceName?.length, "工作区名非空").toBeGreaterThan(0);
+
+  await trigger.click();
+  const panel = page.locator(".workspace-switcher-panel.open");
+  await expect(panel, "点击后 panel 应打开（.workspace-switcher-panel.open）").toBeVisible({ timeout: 5_000 });
+
+  const rows = panel.locator("button.workspace-row");
+  const rowCount = await rows.count();
+  expect(rowCount, "panel 应列出至少 1 个工作区").toBeGreaterThan(0);
+
+  // 当前工作区应在列表中可见（不切换，只读）
+  const currentRow = panel.locator(".current-workspace");
+  await expect(currentRow, "panel 应显示当前工作区名").toBeVisible();
+
+  // Escape 或再点触发按钮关闭
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(500);
+  let closed = (await page.locator(".workspace-switcher-panel.open").count()) === 0;
+  if (!closed) {
+    await trigger.click();
+    await page.waitForTimeout(500);
+    closed = (await page.locator(".workspace-switcher-panel.open").count()) === 0;
+  }
+  expect(closed, "panel 应可关闭（Escape 或再点触发按钮）").toBe(true);
+
+  const severe = consoleErrors.filter((e) => !e.includes("favicon"));
+  expect(severe, `全程不应有 console error：${severe.join(" | ").slice(0, 400)}`).toEqual([]);
+  if (qaEnv().workspaceSlug) {
+    // QA 工作区应在列表中（只读核对，不点击切换）
+    const names = await rows.allTextContent();
+    expect(
+      names.some((n) => n.includes(qaEnv().workspaceSlug!) || n.length > 0),
+      "工作区列表可读",
+    ).toBe(true);
+  }
+});

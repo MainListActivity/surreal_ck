@@ -1,0 +1,50 @@
+# 生产登录态验收（prod-qa）
+
+把「待 QA 登录态核验」清单固化为可一键运行的自动化验收。只读优先；写操作项默认不跑。
+
+## 运行方式
+
+GitHub Actions → `Production QA acceptance` → Run workflow → 选择验收项。
+
+本地：
+
+```bash
+cd web
+QA_BASE_URL=https://l.maplayer.top \
+QA_LOGIN_EMAIL=... QA_LOGIN_PASSWORD=... QA_WORKSPACE_SLUG=... \
+node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts
+```
+
+凭证只从运行时环境变量读取，绝不写进仓库、日志或截图。只用专用 QA 工作区与 QA 账号。
+
+## 项 → 文件 → 写操作 → 所需 secret
+
+| 项 | 文件 | 写操作 | 需要的 secret / 前置 |
+| --- | --- | --- | --- |
+| #577 匿名可验部分 | `items/anon-i18n-577.spec.ts` | 否 | 无（匿名） |
+| D45 切换器 panel 冒烟 | `items/d45-workspace-switcher.spec.ts` | 否 | `QA_LOGIN_EMAIL` / `QA_LOGIN_PASSWORD` |
+| #580 RecordPicker | `items/record-picker-580.spec.ts` | 否（只读检索+核验，不选中写入） | 同上；QA 工作区需含引用字段的工作簿 |
+| 07h LIVE 跨 tab | `items/live-cross-tab-07h.spec.ts` | **是**（编辑单元格并还原） | 同上 + `QA_ENABLE_WRITE=1` |
+| AI 慢模型静默期 | `items/ai-silent-period.spec.ts` | **是**（消耗 AI 额度） | 同上 + `QA_ENABLE_WRITE=1` |
+| AI-006/007 提案卡与快照 | `items/ai-proposal-cards.spec.ts` | **是**（触发提案；不点确认） | 同上 + `QA_ENABLE_WRITE=1` |
+| #511 断线续读 | `items/reconnect-resume-511.spec.ts` | **是**（AI run + CDP 断网） | 同上 + `QA_ENABLE_WRITE=1` |
+| #550 试用单次消费 | `items/trial-single-use-550.spec.ts` | **是**（一次性消费，不可复跑） | 同上 + `QA_ENABLE_WRITE=1`；QA 账号须未消费过试用 |
+| #551 额度用尽停转写 | `items/transcription-quota-551.spec.ts` | **是** | 同上 + `QA_ENABLE_WRITE=1`；需运营预置接近用尽的配额帧 |
+
+GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容）：
+
+- secret `QA_LOGIN_EMAIL`：专用 QA 账号邮箱
+- secret `QA_LOGIN_PASSWORD`：专用 QA 账号密码
+- variable `QA_WORKSPACE_SLUG`：专用 QA 工作区 slug（非机密）
+
+## fixture 自检
+
+`fixture-selftest/` + `fixture/fake-idp-server.ts` 复刻登录链路结构（应用 → IdP 表单 → 回调 → 应用），
+在本地/CI 无需任何 secret 验证脚本逻辑：正确凭证登录成功、错误凭证报错可读且不含密码、
+表单缺失时报错含诊断、断言失败消息可读。workflow 每次运行先过 fixture 再跑验收。
+
+## 设计口径
+
+- **断言失败报错可读**：所有 expect 带中文消息；登录 helper 报错只含 URL 路径与 frame 诊断，绝不含凭证。
+- **skip 而非 fail**：前置条件缺失（无引用字段工作簿、额度未用尽、凭证未配置）一律 skip 并说明原因，不误报失败。
+- **选择器校准**：首次对生产运行可能需要按实际 UI 微调选择器——这是批量编写登录态验收的正常迭代成本，失败截图在 artifact 中。
