@@ -332,6 +332,34 @@ describe("AI 抽屉会话", () => {
     expect(h.resumes).toHaveLength(0);
   });
 
+  test("close 1012（service restart）立即恢复且不退避：亚秒抖动内重连，不消耗重试阶梯", async () => {
+    const recoveries: string[] = [];
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries.push(runId);
+      return { runId, streamUrl: "/stream", streamToken: "new-token" };
+    } });
+    const sending = h.session.sendMessage("读取当前记录", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "initial-token" });
+    await sending;
+
+    h.disconnect(1012);
+
+    expect(h.session.snapshot()).toMatchObject({ sending: true, streamStatus: "reconnecting" });
+    // 恢复定时器必须在亚秒抖动窗口（0-250ms）内——退避阶梯第一档是 1000ms，若走阶梯测试即失败。
+    const delays = [...h.timeouts.values()];
+    expect(delays).toHaveLength(1);
+    expect(delays[0]).toBeLessThan(250);
+    const fired = [...h.timeouts.entries()][0];
+    h.timeouts.clear();
+    await fired[0]();
+    expect(recoveries).toEqual(["run-1"]);
+
+    // 快进第二次断开是普通 1006：退避阶梯从第一档 1000ms 起——1012 未消耗预算。
+    h.emit({ kind: "chunk", runId: "run-1", sequence: 1, text: "续" }, 1);
+    h.disconnect(1006, 1);
+    expect([...h.timeouts.values()]).toEqual([1_000]);
+  });
+
   test("旧服务端重放无序号的增量时保留已经显示的前缀", async () => {
     const h = harness({ recoverChat: async (runId) => ({ runId, streamUrl: "/stream", streamToken: "reconnected" }) });
     const sending = h.session.sendMessage("查看回复", context());

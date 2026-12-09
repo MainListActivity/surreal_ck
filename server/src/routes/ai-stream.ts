@@ -4,6 +4,7 @@ import type { AppBindings } from "../hono-types";
 import type { RunBus } from "../ai/run-bus";
 import type { RunRegistry } from "../ai/run-registry";
 import { upgradeWebSocket } from "../websocket";
+import { registerStreamClose } from "../stream-restart";
 
 /** WS 写出 / 关闭抽象，便于把握手 + 转发逻辑与 Bun WSContext 解耦做单测。 */
 export type StreamSink = {
@@ -94,6 +95,7 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
       let disconnected = false;
       let attached: AttachStreamResult | undefined;
       let heartbeat: ReturnType<typeof setInterval> | undefined;
+      let unregisterRestart: (() => void) | undefined;
 
       return {
         async onOpen(_evt, ws) {
@@ -118,10 +120,14 @@ export function createAiStreamRoutes(deps: AiStreamRoutesDeps) {
           heartbeat = setInterval(() => {
             ws.send(JSON.stringify({ kind: "ping", runId } satisfies ChatStreamEvent));
           }, HEARTBEAT_MS);
+          unregisterRestart = registerStreamClose((code, reason) => {
+            try { ws.close(code, reason); } catch { /* 已关闭 */ }
+          });
         },
         onClose() {
           disconnected = true;
           if (heartbeat) clearInterval(heartbeat);
+          unregisterRestart?.();
           if (attached?.ok) attached.detach();
         },
       };
