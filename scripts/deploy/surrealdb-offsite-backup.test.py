@@ -186,6 +186,30 @@ class CommandTests(unittest.TestCase):
                     self.assertEqual(receipt["backend"], expected)
                     self.assertEqual(receipt["mode"], mode)
 
+    def test_notify_export_complete_written_after_export_before_archive(self):
+        scratch = Path(self.args[self.args.index("--scratch") + 1])
+        marker = scratch / "export-complete"
+        calls = []
+        output = io.StringIO()
+        with (
+            patch.object(sys, "argv", [str(SCRIPT), "backup", *self.args,
+                                       "--confirm-fenced-source",
+                                       "--notify-export-complete", str(marker)]),
+            patch.object(backup.transfer, "check_server"),
+            patch.object(backup.transfer, "export_bundle", return_value={"databases": 1}),
+            patch.object(backup, "credentials", return_value=("fixture", "fixture")),
+            patch.object(backup, "archive", side_effect=lambda *a: calls.append("archive")),
+            patch.object(backup, "run"),
+            patch.object(backup.upgrade, "digest", return_value="c" * 64),
+            patch.object(backup, "remote_digest", return_value="c" * 64),
+            redirect_stdout(output),
+        ):
+            backup.main()
+        self.assertTrue(marker.exists())
+        self.assertEqual(marker.read_text(), "export-complete\n")
+        self.assertEqual(calls, ["archive"])
+        self.assertEqual(os.stat(marker).st_mode & 0o777, 0o600)
+
     def test_invalid_backend_is_rejected_by_argument_parser(self):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "backup", *self.args, "--backend", "invalid-engine"],

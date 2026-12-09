@@ -26,6 +26,8 @@ const EnvSchema = z.object({
   SERVER_BACKGROUND_WORKERS: z.enum(["on", "off"]).default("on"),
   // 关停排空上限：先停监听并等待在途请求，超时强制断开（origin 指纹跳过后该值只在完整激活的重启中生效）。
   SERVER_SHUTDOWN_DRAIN_MS: z.coerce.number().int().positive().default(10000),
+  // 备份窗口维护写围栏标记文件（root 所有；存在即激活写围栏，hono 不停机）。
+  SURREAL_MAINTENANCE_FENCE_FILE: z.string().default("/etc/surreal-ck/maintenance-fence.active"),
   /** 启动内存 profiling：仅基准/排障显式开启；默认完全关闭。 */
   STARTUP_MEMORY_PROFILE: z.enum(["0", "1"]).default("0"),
   STARTUP_MEMORY_PROFILE_INTERVAL_MS: z.coerce.number().int().positive().max(60_000).default(250),

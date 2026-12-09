@@ -9,7 +9,7 @@
 1. 在独立故障域创建私有对象存储，启用服务端版本/留存策略。按前缀设置 35 天保留，覆盖最近 7 天每日点及四周以上恢复点。备份使用仅允许该前缀写入和回读的凭证，恢复使用独立只读凭证。关闭公开访问。
 2. 在独立恢复环境生成专用 RSA 3072 位或更强的密钥和 X.509 证书。保留证书指纹及轮换记录。生产只持有公钥证书，私钥存入独立密码库，恢复时才经批准暂时取出。证书轮换后，旧私钥至少留到关联归档全部过期。
 3. 在已有受限运维执行环境准备 OpenSSL、rclone、Python 3.10+ 和同版公司 fork。scratch 使用 0700，放在加密磁盘上，预留可容纳数据库逻辑导出、转换副本与归档的空间。数据库凭证用 0600 JSON 文件（`user`、`password`）；rclone 配置用 0600。路径由执行用户独占。
-4. 复用现有运维定时框架，每日协调快照窗口。应用、后台作业、数据库 HTTP 与存量 WSS 的写入均须被围栏覆盖，数据库读取继续可用。写围栏按 [切换手册](native-quota-release-cutover.md) 验证，确认后才传 `--confirm-fenced-source`。定时框架负责锁、聚合超时与恢复围栏，退出失败进入运维告警。未登记或未获生产维护窗口时，先在隔离环境执行。对有持续写入需求的部署，需另行认证在线一致快照能力。
+4. 复用现有运维定时框架，每日协调快照窗口。应用、后台作业、数据库 HTTP 与存量 WSS 的写入均须被围栏覆盖，数据库读取继续可用。写围栏机制见下文「写围栏 v2」；编排器验证围栏成立后才执行备份，`--confirm-fenced-source` 仍需显式传入。定时框架负责锁、聚合超时与恢复围栏，退出失败进入运维告警。未登记或未获生产维护窗口时，先在隔离环境执行。对有持续写入需求的部署，需另行认证在线一致快照能力。
 5. 在窗口执行下列命令。把成功 JSON 放入独立受限回执存储。失败退出码非零，或者上一个核验成功的回执距现在超过 24 小时，均通过现有健康检查告警。脚本会回读异地对象并比较 SHA-256。禁止将 scratch、凭证或 SQL 日志加入上传清单。
 
 生产 TiKV 实例使用 `--backend tikv`。脚本核对 `/capabilities` 报告的后端、认证状态和运行实例 Git SHA。回执中的 `backend` 与 `fork_sha` 记录本次操作连接的实例。省略 `--backend` 时按 RocksDB 校验。
@@ -25,6 +25,67 @@ python3 scripts/deploy/surrealdb-offsite-backup.py backup \
 导出复用受控逻辑搬迁器。导出前采集完整的库目录、记录数和可信配额账本，逐表检查按库批量请求。目录采集和逻辑导出各最多并发 4 个库。导出后重查命名空间、库及表目录和可信配额账本，记录数在恢复时与导出前清单核对。整个窗口需要有效的写围栏，目录和配额校验只覆盖可观察的变化。遇到无法恢复的 root 或 namespace 定义、不可重建的配额状态时停止，本次执行不记成功。定义中被导出机制隐藏的 access 签名密钥需要保管原密钥或制定重签会话计划。
 
 新归档先用一级 gzip 压缩，再用 CMS AES-256-GCM 加密。恢复支持压缩归档及旧的未压缩归档，回执 SHA-256 仍校验密文对象。
+
+## 写围栏 v2（不停机，2026-12-09 起）
+
+v1 在备份窗口用 `systemctl stop` 停掉 caddy、surreal-ck-hono 与 sck-owner-*，全站约 2.5 分钟不可达（12-07 实测 19:45:00–19:47:27）。v2 改为**只栅栏写路径**：caddy 与 hono 进程不停止，读取持续服务，写请求得到明确的 `503 + Retry-After` 可重试响应。组件与测试在 `scripts/deploy/backup-window/`，hono 侧写围栏在 `server/src/db/maintenance-fence.ts`。
+
+### 栅栏要保护的不变量
+
+备份一致性要求：从逻辑导出开始到导出后一致性复核完成，数据库不得有任何写入提交。导出是逐库 HTTP `/export` 的逻辑快照，期间任何写入提交都会让归档成为跨表/跨库撕裂的混合时点——部分表反映时点 A、部分表反映时点 B、配额账本与数据各执一词，恢复后状态不可预期。post-export 复核（目录+配额账本对比）只能抓住可观察的变化：UPDATE-in-place 不产生目录或计数痕迹。因此一致性**完全依赖写围栏的真实性**，围栏必须覆盖全部写入路径，宁多勿少。
+
+### 四层围栏（写全闭、读不断）
+
+1. **hono SDK 写围栏**：标记文件 `/etc/surreal-ck/maintenance-fence.active`（root 0600）存在即激活。hono 进程内 SurrealDB SDK 的写方法（create/insert/update/upsert/delete/relate/run/gql/transaction）与含写关键字的 query 同步抛 `MaintenanceFencedError`；错误中间件统一映射 `503 + Retry-After: 120`、code `maintenance-write-fenced`，不计入 unhandled error。读查询原样通过；`fn::` 自定义函数一律按写处理（fail-closed，函数体可写）。schema-drift-cli 等主机 CLI 同样安装补丁，围栏期间的发布迁移写入会被拒绝、启动 fail-safe。
+2. **caddy 配置手术**：`data.maplayer.top` 最终 fallback 的 `reverse_proxy 127.0.0.1:8000` 替换为 `respond 503`（带 `Retry-After: 120`），`caddy validate` 通过才 reload；caddy 进程不停，匿名页面、静态站、hono API（`/api/*`）全程不受影响。
+3. **iptables/ip6tables**：非 lo TCP 8000 INPUT DROP（comment `surreal-ck-backup-window-8000`），公网直连数据库的新旧连接全部切断。
+4. **owner 服务停止**：`sck-owner-*` 不经 hono SDK 围栏，停止并记录，unfence 时恢复；不对公众服务，无用户可见影响。
+
+reload 后轮询 `ss`（30 秒上限）确认 8000 上无非 loopback 对端、无残留 caddy→8000 代理连接才视为围栏成立；hono 与备份自身的 loopback 连接合法保留。校验失败即回滚已做步骤、不执行备份（fail-closed）。
+
+### 窗口缩短
+
+`surrealdb-offsite-backup.py backup` 新增 `--notify-export-complete <路径>`：导出与一致性复核完成即写标记（0600），编排器 `sck_backup_window.py run` 看到标记立即解除围栏——CMS 加密与 R2 上传在围栏外继续。`run` 退出时输出一行 JSON 计时回执（`fence_on`/`export_done`/`unfenced`/`backup_done` 单调秒 + `backup_rc`），`unfenced - fence_on` 即用户可见写围栏时长，与 v1 的约 147s 全站停机对比。
+
+### 主机安装（root，一次性）
+
+```bash
+# 0. 前置：surrealdb-offsite-backup.py / surrealdb-upgrade.py 已按上文安装到 /opt/surreal-ck-backup/ 且与 main 一致。
+# 1. 编排器与每日入口
+install -m 0755 -o root -g root scripts/deploy/backup-window/sck_backup_window.py /usr/local/sbin/sck_backup_window.py
+install -m 0755 -o root -g root scripts/deploy/backup-window/sck-surrealdb-daily-backup /usr/local/sbin/sck-surrealdb-daily-backup
+# 2. 配置：按实际路径填写（模板在 backup-window.env.example）；凭据文件本身不改动。
+install -m 0600 -o root -g root scripts/deploy/backup-window/backup-window.env.example /etc/surreal-ck/backup-window.env
+vi /etc/surreal-ck/backup-window.env   # 填入真实路径；BACKUP_GIT_SHA_FILE 指向含当前兼容 fork 提交 SHA 的文件
+echo '<当前兼容 fork 提交 SHA>' > /etc/surreal-ck/backup-fork-sha && chmod 600 /etc/surreal-ck/backup-fork-sha
+# 3. 状态目录与 scratch
+install -d -m 0700 -o root -g root /var/lib/surreal-ck/backup-window
+# 4. hono 写围栏标记路径默认 /etc/surreal-ck/maintenance-fence.active，无需进 server.env（默认值即此路径）。
+install -d -m 0755 -o root -g root /etc/surreal-ck
+# 5. 验收（不触发真实备份）
+python3 /usr/local/sbin/sck_backup_window.py fence    # 建立围栏
+#   - curl -sk https://data.maplayer.top/health 应返回 503 且带 Retry-After: 120
+#   - curl -s https://l.maplayer.top/api/health 应仍 200（hono 读路径不受影响）
+#   - iptables -C INPUT -p tcp --dport 8000 '!' -i lo -j DROP -m comment --comment surreal-ck-backup-window-8000 应成功
+#   - ls /etc/surreal-ck/maintenance-fence.active 应存在
+python3 /usr/local/sbin/sck_backup_window.py unfence  # 解除围栏
+#   - 上述四项全部还原；state.json fenced=false
+# 6. 定时器单元不变（surrealdb-offsite-backup.timer 仍 19:45 UTC 触发同名 service，
+#    service 的 ExecStart 若指向 v1 内联命令，改为 /usr/local/sbin/sck-surrealdb-daily-backup）。
+```
+
+回滚：先 `python3 /usr/local/sbin/sck_backup_window.py unfence` 确保无残留围栏；把 `surrealdb-offsite-backup.service` 的 ExecStart 指回 v1 脚本（或先前备份），`systemctl daemon-reload`。删除 `/usr/local/sbin/sck_backup_window.py` 与 `/etc/surreal-ck/backup-window.env`。v1 行为（停 caddy/hono）不依赖任何 v2 组件。
+
+### 手动触发测量窗口（验收拨测用）
+
+安装完成后可手动触发一次真实备份供窗口测量：
+
+```bash
+systemctl start surrealdb-offsite-backup.service
+journalctl -u surrealdb-offsite-backup.service -f   # 末行 JSON 计时回执即窗口证据
+```
+
+拨测方在窗口期每 200ms 采样 `/api/health`、runtime-version 与 WSS 握手，预期：匿名页面/静态站/hono 读取零失败；data.maplayer.top 返回 503+Retry-After 而非连接拒绝。
 
 ## 失败通知
 
