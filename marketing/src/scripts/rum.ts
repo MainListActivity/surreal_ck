@@ -2,7 +2,7 @@
 import { initRum } from "@surreal-ck/shared/rum-client";
 import { initRumError } from "@surreal-ck/shared/rum-error-client";
 import { RUM_PATH } from "@surreal-ck/shared/rum-constants";
-import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-error";
+import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 
 const template = document.documentElement.dataset.rumTemplate;
 const lang = document.documentElement.lang?.startsWith("zh") ? "zh" : "en";

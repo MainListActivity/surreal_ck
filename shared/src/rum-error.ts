@@ -4,7 +4,7 @@
 // zod strict 保证多余字段在服务端被拒绝，CI 测试锁定字段全集。
 import { z } from "zod";
 
-export const RUM_ERROR_PATH = "/api/rum/error";
+export { RUM_ERROR_PATH } from "./rum-constants.js";
 export const RUM_ERROR_VERSION = 1 as const;
 
 export const RUM_ERROR_KINDS = ["error", "unhandledrejection", "resource", "chunkload"] as const;
