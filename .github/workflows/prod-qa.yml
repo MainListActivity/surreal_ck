@@ -14,6 +14,8 @@ on:
         default: "fixture-and-anon"
         options:
           - "fixture-and-anon"
+          - "anon-a11y"
+          - "anon-seo-meta"
           - "all-readonly"
           - "all-including-write"
           - "d45-workspace-switcher"
