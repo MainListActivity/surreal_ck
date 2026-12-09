@@ -14,6 +14,7 @@
     },
     "./platform-content-schema": "./sql/platform-content/index.ts",
     "./ops-legal-billing": "./src/ops-legal-billing.ts",
+    "./router-workflow.types": "./src/router-workflow.types.ts",
     "./public-entry": "./src/public-entry.ts",
     "./billing-date": "./src/billing-date.ts",
     "./self-host-license": "./src/self-host-license.ts",

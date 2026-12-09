@@ -23,7 +23,7 @@ Status: ready-for-agent
 - [x] 生产配置未注入 Turnstile secret 时拒绝按“绕过校验”放行（fail-closed 单测覆盖）。
 - [x] 高频请求触发限流返回 `429` 且不消耗业务表配额或生成垃圾记录；无效令牌与错访问码响应形态保持不可区分。
 - [x] 生产试用页渲染 Turnstile。试用 API 拒绝缺失及伪造令牌与非法 Origin，门户开会话接口拒绝缺失令牌。
-- [ ] 前端外部门户与表单完成真实浏览器端到端核验（官网试用表单已于 2026-11-28T06:38:43Z 由真人浏览器通过生产 Turnstile 完成提交、落库隔离校验与清理，回执 `7db09d49a4a7f226cbb1925b0daf1049cc4e553bb648ca7ef7705f73ecf24a07`；外部门户浏览器实测并入 `06` 生产 QA 结案）。
+- [ ] 〔P04.1〕前端外部门户与表单完成真实浏览器端到端核验（官网试用表单已于 2026-11-28T06:38:43Z 由真人浏览器通过生产 Turnstile 完成提交、落库隔离校验与清理，回执 `7db09d49a4a7f226cbb1925b0daf1049cc4e553bb648ca7ef7705f73ecf24a07`；外部门户浏览器实测并入 `06` 生产 QA 结案）。
 - [x] 债权人门户隔离 Playwright 回归已接入必过的 Quality gate，保留截图与 trace。
 - [x] 外部名册核验客户端策略定稿：2026-11-28 UTC 老板确认首期试点外部名册核验统一走 Web 浏览器端（`web/src/lib/meeting/roster.ts` 已支持 Turnstile），旧版 Rust 原生名册客户端不再承担首期外部名册核验，后续原生衔接移交主线 1 M-08。
 
@@ -57,3 +57,7 @@ SURREAL_BINARY=/path/to/company-fork/surreal pnpm --filter @surreal-ck/web test:
 
 - #323 已在 `cloudflare/edge-proxy.ts` 和 `server/src/public-entry/protection.ts` 接入双层限流及源站校验。#338 留存试用表单真人回执，#348 和 #365 补充门户、名册修复以及夹具和本地浏览器验证。
 - 剩余验收在 `web/src/screens/ClaimsPortalScreen.svelte` 的打开和写入两段校验。需要归档通过真实组件完成填报或补正、重放无二次写入以及合成数据清理的独立浏览器回执，生产验收仍并入 06。可先用隔离 Hono、公司 fork 和 Turnstile 测试夹具补可重复运行的浏览器回归。
+
+## 本次逐框复核（main 基线 #591）
+
+- **P04.1**：待 QA 登录态核验：先查 QA 归档；#338 是官网表单回执，#480 是隔离 CI 浏览器回归。门户真人持合成凭条完成验证、打开及补正、核对清理；仅接受已授权 QA 提供的生产回执，本轮不调用生产写端点。

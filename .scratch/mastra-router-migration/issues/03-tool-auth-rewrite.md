@@ -33,9 +33,9 @@ Label: needs-triage
 - [x] 单测覆盖：navigation `searchWorkbook` 用调用者 session SELECT workbook 表（之前用 root，现在走注入 session）。
   - `navigation-tools-session.test.ts`：唯一匹配 → open-workbook；多匹配 → ambiguous；缺 session → 抛错（不退回 root）。
   - ⚠️ **未做**：真实 participant vs admin-only 表的 PERMISSIONS 拒绝是 DB 引擎行为，需 live SurrealDB 集成测试；本轮以假 session + 抛错替身覆盖到「session 缺失即抛」「query 抛 PERMISSIONS 即向上抛」。留到有 DB 的集成测试簇。
-- [ ] changefeed 验证：用 admin OIDC 登录，让 Router workflow 跑一遍 dashboard draft → 写入归因到 `$auth = 该 admin user`，不是任何 service。
+- [ ] 〔M03.1〕changefeed 验证：用 admin OIDC 登录，让 Router workflow 跑一遍 dashboard draft → 写入归因到 `$auth = 该 admin user`，不是任何 service。
   - ⚠️ **未做**：需 live SurrealDB + 真实 OIDC token。session 透传管道已就位（`RouterRuntime.surrealSession` → `executeStep` → `agent.stream({ requestContext })` → tool `getSurrealSession`），归因正确性等集成测试验证。
-- [ ] 任何 tool 抛 SurrealDB PERMISSIONS 拒绝 → Router workflow 不崩，把错误转给 chitchat agent 兜底。
+- [ ] 〔M03.2〕任何 tool 抛 SurrealDB PERMISSIONS 拒绝 → Router workflow 不崩，把错误转给 chitchat agent 兜底。
   - ⚠️ **本轮未做，刻意推迟**（见下 Notes）。本轮只交付「tool 层正确抛错、不吞」；workflow 层的 chitchat 兜底是独立的编排行为改动。
 
 ## 本轮（D1-03）实际交付
@@ -55,3 +55,8 @@ Label: needs-triage
 - 测试时要覆盖 admin 与 participant 两种 session 类型，防止某些 tool 默认假设 admin。
 - **验收 #4（chitchat 兜底）刻意推迟**：今天 tool 抛错 → executor 抛 → `executeStep` 抛 → run failed → `runRouterChat` 抛（即 workflow 会"崩"）。要做到"不崩、转 chitchat"需在 `executeStep` 捕获 executor 异常并降级走 `runtime.executors.chitchat`——这是 Router workflow **dispatch 编排的行为改动**，与本 issue 的"鉴权重写"是不同关注点，且 D1 PRD 要求"不改变 Router workflow 业务行为"。**后续单独 issue 处理**（建议：决定 catch 范围是仅 PERMISSIONS 类还是所有 executor 异常；catch 时务必把原始错误记 progress/log，不静默吞）。
 - 同理 #2「真实 PERMISSIONS 拒绝」、#3「changefeed 归因」依赖 live SurrealDB，留到集成测试簇；本轮的单测是替身版本，session 透传管道与抛错语义已就位。
+
+## 本次逐框复核（main 基线 #591）
+
+- **M03.1**：待 QA 登录态核验：在获准写入的隔离环境用公司 QA 管理员 OIDC 打开 Router、生成并确认 dashboard 草稿；对照该次 run 与 changefeed 的实际写入身份，核对为同一测试用户而非服务身份，保留去标识化回执。#355 的 Router 修复不证明变更归因。不要在生产写接口重跑。
+- **M03.2**：产品/并行改动阻塞：本票 Notes 要求 D1 不改编排行为，且将兜底范围留待决定；已合并 #591 的 Router trackStepOp 仍在记录后抛错，解析失败的 chitchat 测试不等于工具拒绝兜底。需确认只处理明确的 PERMISSIONS 拒绝还是扩大范围，并与 agentic-ai-product 的 Router owner 对齐；不得在降级时换身份或重试写入。
