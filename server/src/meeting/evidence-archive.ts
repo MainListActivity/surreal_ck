@@ -14,6 +14,9 @@ import { rows } from "./roster-votes";
 const day = 86_400_000;
 const ticketTtl = 60_000;
 const deny = () => new HttpError(403, "meeting-evidence-denied", "无权下载会议存证包");
+const deleted = () => new HttpError(410, "meeting-evidence-deleted", "该会议的存证包已删除");
+const deletion = "audit/delete-intent.json";
+const completion = "audit/delete-complete.json";
 const conflict = () => new HttpError(409, "meeting-evidence-conflict", "会议存证尚未封存或工作区投影与可信根不一致");
 const digest = (value: string) => evidenceHash(Buffer.from(value)).toString("hex");
 const scoped = (workspace: string, meeting: string) => ({ workspace, meeting: digest(meeting) });
@@ -21,6 +24,7 @@ const projectionId = (meeting: string) => new RecordId("meeting_evidence_archive
 type Projection = { meeting: string; root_sha256: Uint8Array | ArrayBuffer; sealed_at: DateTime; retain_until: DateTime };
 
 export class MeetingEvidenceArchive {
+  private readonly writers = new Map<string, Promise<void>>();
   private readonly ledger: MeetingEvidenceLedger;
 
   constructor(
@@ -30,6 +34,15 @@ export class MeetingEvidenceArchive {
     private readonly dbFor: (workspace: string) => Promise<RosterQuery> = getRosterMeetingSession,
     private readonly now = Date.now,
   ) { this.ledger = new MeetingEvidenceLedger(vault); }
+
+  private async withWriter<T>(workspace: string, meeting: string, run: () => Promise<T>) {
+    const key = JSON.stringify([workspace, meeting]);
+    const result = (this.writers.get(key) ?? Promise.resolve()).then(run);
+    const tail = result.then(() => {}, () => {});
+    this.writers.set(key, tail);
+    try { return await result; }
+    finally { if (this.writers.get(key) === tail) this.writers.delete(key); }
+  }
 
   append(workspace: string, meeting: string, event: EvidenceEvent) {
     // 取消发布可能在散会后到达，已封存的账本无需再收录该通知。
@@ -45,13 +58,22 @@ export class MeetingEvidenceArchive {
   }
 
   async seal(workspace: string, meeting: string, at: string, metadata: EvidenceJson, artifacts: ReadonlyMap<string, EvidenceArtifact>) {
-    const scope = scoped(workspace, meeting);
-    const retainUntil = new Date(Date.parse(at) + this.retentionDays * day).toISOString();
-    await this.ledger.seal(scope, at, { meeting, sealedAt: at, retainUntil, meetingMetadata: metadata }, artifacts);
-    return this.publish(workspace, meeting);
+    return this.withWriter(workspace, meeting, async () => {
+      const scope = scoped(workspace, meeting);
+      if (await this.vault.read(scope, deletion)) throw deleted();
+      if (await this.hasRoot(workspace, meeting)) return this.publishExisting(workspace, meeting);
+      const retainUntil = new Date(Date.parse(at) + this.retentionDays * day).toISOString();
+      await this.ledger.seal(scope, at, { meeting, sealedAt: at, retainUntil, meetingMetadata: metadata }, artifacts);
+      return this.publishExisting(workspace, meeting);
+    });
   }
 
   async publish(workspace: string, meeting: string) {
+    if (await this.vault.read(scoped(workspace, meeting), deletion)) return;
+    await this.publishExisting(workspace, meeting);
+  }
+
+  private async publishExisting(workspace: string, meeting: string) {
     const scope = scoped(workspace, meeting);
     const root = await this.vault.read(scope, "root.sha256");
     if (!root) throw conflict();
@@ -70,7 +92,7 @@ export class MeetingEvidenceArchive {
         if (!(error instanceof SurrealError) || !await this.projection(db, meeting)) throw error;
       }
     }
-    return this.status(workspace, meeting);
+    return this.sealedStatus(workspace, meeting);
   }
 
   private async projection(db: RosterQuery, meeting: string) {
@@ -78,6 +100,11 @@ export class MeetingEvidenceArchive {
   }
 
   async status(workspace: string, meeting: string) {
+    if (await this.vault.read(scoped(workspace, meeting), deletion)) throw deleted();
+    return this.sealedStatus(workspace, meeting);
+  }
+
+  private async sealedStatus(workspace: string, meeting: string) {
     const scope = scoped(workspace, meeting);
     const trusted = await this.vault.read(scope, "root.sha256");
     if (!trusted) throw conflict();
@@ -105,6 +132,37 @@ export class MeetingEvidenceArchive {
     }));
   }
 
+  private confirmationBinding(workspace: string, meeting: string, subject: string, root: string, expires: string) {
+    return JSON.stringify(["delete-sealed-evidence-v1", workspace, meeting, subject, root, expires]);
+  }
+
+  async deletionConfirmation(workspace: string, meeting: string, subject: string) {
+    const { root } = await this.sealedStatus(workspace, meeting);
+    if (await this.vault.read(scoped(workspace, meeting), completion)) throw deleted();
+    const expires = String(this.now() + ticketTtl);
+    return { confirmation: expires + "." + signPayload(this.confirmationBinding(workspace, meeting, subject, root, expires), this.signingKey) };
+  }
+
+  deleteSealed(workspace: string, meeting: string, subject: string, confirmation?: string) {
+    return this.withWriter(workspace, meeting, () => this.purgeSealed(workspace, meeting, subject, confirmation));
+  }
+
+  private async purgeSealed(workspace: string, meeting: string, subject: string, confirmation?: string) {
+    const scope = scoped(workspace, meeting);
+    const { root } = await this.sealedStatus(workspace, meeting);
+    if (!meeting.startsWith("daily:")) {
+      const [, expires, signature] = /^(\d{13})\.([A-Za-z0-9_-]{43})$/u.exec(confirmation ?? "") ?? [];
+      if (!expires || !signature || Number(expires) <= this.now() || !verifySignature(
+        this.confirmationBinding(workspace, meeting, subject, root, expires), signature, this.signingKey)) throw deny();
+    }
+    if (await this.vault.read(scope, completion)) throw deleted();
+    // A failed purge remains revoked and retryable. Both receipts are create-only.
+    const receipt = (operation: string) => evidenceJson({ operation, workspace, meeting, root, subject, at: new Date(this.now()).toISOString() });
+    await this.vault.create(scope, deletion, receipt("delete-intent"));
+    await this.ledger.purgePayloads(scope, root);
+    await this.vault.create(scope, completion, receipt("delete-complete"));
+  }
+
   async grant(workspace: string, meeting: string, subject: string) {
     const status = await this.status(workspace, meeting);
     const nonce = randomUUID();
@@ -123,6 +181,7 @@ export class MeetingEvidenceArchive {
     const status = await this.status(workspace, meeting);
     const blob = await this.ledger.exportPackage(scoped(workspace, meeting), status.root);
     if (!await this.audit(workspace, meeting, nonce, subject, "download")) throw deny();
+    if (await this.vault.read(scoped(workspace, meeting), deletion)) throw deleted();
     return blob;
   }
 }

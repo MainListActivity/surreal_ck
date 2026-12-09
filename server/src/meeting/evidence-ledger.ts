@@ -169,6 +169,15 @@ export class MeetingEvidenceLedger {
     return decoded;
   }
 
+  async purgePayloads(scope: EvidenceScope, root: string) {
+    const manifest = await this.verifiedManifest(scope, root);
+    for (const item of manifest.files) {
+      const key = fileKey(item.path);
+      if (item.parts === undefined) await this.vault.removePayload(scope, key);
+      else for (let n = 0; n < item.parts; n++) await this.vault.removePayload(scope, partKey(item.path, n));
+    }
+  }
+
   async readVerifiedArtifact(scope: EvidenceScope, item: EvidenceItem): Promise<Buffer> {
     const chunks: Buffer[] = [];
     for await (const chunk of this.artifactChunks(scope, item)) chunks.push(chunk);
