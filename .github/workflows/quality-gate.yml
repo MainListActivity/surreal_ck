@@ -128,6 +128,7 @@ jobs:
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
           python3 scripts/production-probe.test.py
+          bun test cloudflare/probe-worker.test.ts
           systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
             scripts/deploy/delivery/surreal-ck-delivery-backup.timer
