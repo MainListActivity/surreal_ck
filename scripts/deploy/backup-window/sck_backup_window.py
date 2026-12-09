@@ -250,6 +250,11 @@ def fence(state_dir, flag_file=None):
     state = read_state(state_dir)
     if state.get("fenced") is True:
         return state
+    # 残留恢复信息（上次 fence 中途崩溃且未手工 unfence）必须先恢复干净：
+    # 直接继续会用新 undo 覆盖旧恢复信息，caddy 原字节等内容将永久丢失。
+    # 恢复失败即 fail-closed——不在状态不明的机器上执行备份。
+    if any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"))):
+        unfence(state_dir)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     undo = {"flag": False, "caddy": False, "firewall": False, "owners": [],
             "flag_file": str(flag_file), "fenced": False}
