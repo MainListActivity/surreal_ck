@@ -4,7 +4,16 @@
  * 成功行写入 SCHEMAFULL 表；失败行带 Excel 行号拒绝（表头为第 1 行，首条数据为第 2 行）。
  * 部分成功：合法行写入，非法行不写入。
  */
-import * as XLSX from "xlsx";
+import type * as XLSX from "xlsx";
+
+// xlsx 库（约 375KiB）按需加载：只在用户真正解析/构建 Excel 时下载，
+// 避免静态打进 App 首包。type 用法在编译期擦除，不触发加载。
+type XlsxModule = typeof import("xlsx");
+let xlsxModulePromise: Promise<XlsxModule> | null = null;
+function loadXlsx(): Promise<XlsxModule> {
+  xlsxModulePromise ??= import("xlsx");
+  return xlsxModulePromise;
+}
 import type { RecordIdString } from "@surreal-ck/shared/dto";
 import { LEDGER_COLUMN_DEFS, ROSTER_COLUMN_DEFS } from "@surreal-ck/shared/workbook-system-specs";
 import { authFetch } from "./api";
@@ -221,13 +230,14 @@ function parseCsvSheetRows(bytes: Uint8Array): string[][] {
     .filter((row) => row.some((cell) => cell.length > 0));
 }
 
-function sheetRows(data: ArrayBuffer | Uint8Array, expectedSheetName: string): string[][] {
+async function sheetRows(data: ArrayBuffer | Uint8Array, expectedSheetName: string): Promise<string[][]> {
   const bytes = toBytes(data);
   if (!isBinarySpreadsheet(bytes)) {
     return parseCsvSheetRows(bytes);
   }
 
   assertSpreadsheetImportSize(bytes.byteLength);
+  const XLSX = await loadXlsx();
   const workbook = XLSX.read(bytes, { type: "array", cellDates: true, cellText: true });
   const sheetName = workbook.SheetNames.find((name) => name === expectedSheetName)
     ?? workbook.SheetNames[0];
@@ -569,11 +579,11 @@ export function validateLedgerRows(
   return { accepted, rejected };
 }
 
-export function parseRosterWorkbook(data: ArrayBuffer | Uint8Array): string[][] {
+export function parseRosterWorkbook(data: ArrayBuffer | Uint8Array): Promise<string[][]> {
   return sheetRows(data, "名册");
 }
 
-export function parseLedgerWorkbook(data: ArrayBuffer | Uint8Array): string[][] {
+export function parseLedgerWorkbook(data: ArrayBuffer | Uint8Array): Promise<string[][]> {
   return sheetRows(data, "账面");
 }
 
@@ -605,7 +615,7 @@ export async function importCreditorRoster(
   data: ArrayBuffer | Uint8Array,
   options: { ensureWorkbook: () => Promise<ClaimsWorkbookRefs>; mapping?: ClaimsFieldMapping },
 ): Promise<ClaimsImportWriteResult> {
-  const rows = parseRosterWorkbook(data);
+  const rows = await parseRosterWorkbook(data);
   const existing = await loadExistingIdentityCodes(conn);
   const validated = validateRosterRows(rows, existing, options.mapping);
 
@@ -637,7 +647,7 @@ export async function importEnterpriseLedger(
   data: ArrayBuffer | Uint8Array,
   options: { ensureWorkbook: () => Promise<ClaimsWorkbookRefs>; mapping?: ClaimsFieldMapping },
 ): Promise<ClaimsImportWriteResult> {
-  const rows = parseLedgerWorkbook(data);
+  const rows = await parseLedgerWorkbook(data);
   const rosterCodes = await loadExistingIdentityCodes(conn);
   const validated = validateLedgerRows(rows, rosterCodes, options.mapping);
 
@@ -677,7 +687,8 @@ export function formatClaimsImportSummary(result: Pick<ClaimsImportWriteResult, 
   return `成功 ${result.importedCount} 行，拒绝 ${result.rejected.length} 行。${samples}${more ? `；${more}` : ""}`;
 }
 
-export function buildRosterXlsx(rows: Array<Array<string | number>>): ArrayBuffer {
+export async function buildRosterXlsx(rows: Array<Array<string | number>>): Promise<ArrayBuffer> {
+  const XLSX = await loadXlsx();
   const sheet = XLSX.utils.aoa_to_sheet([
     [...ROSTER_EXPECTED_HEADERS],
     ...rows,
@@ -687,7 +698,8 @@ export function buildRosterXlsx(rows: Array<Array<string | number>>): ArrayBuffe
   return XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
 }
 
-export function buildLedgerXlsx(rows: Array<Array<string | number>>): ArrayBuffer {
+export async function buildLedgerXlsx(rows: Array<Array<string | number>>): Promise<ArrayBuffer> {
+  const XLSX = await loadXlsx();
   const sheet = XLSX.utils.aoa_to_sheet([
     [...LEDGER_EXPECTED_HEADERS],
     ...rows,
