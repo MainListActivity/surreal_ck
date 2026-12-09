@@ -312,6 +312,10 @@ jobs:
           test "$(pnpm --version)" = "10.32.1"
           pnpm install --frozen-lockfile
 
+      - name: Install Playwright chromium
+        # 营销站构建链的 subset-pages-postbuild 用 chromium 渲染页面做按页字符归属。
+        run: cd web && npx playwright install --with-deps chromium
+
       - name: Build production sites
         env:
           SCK_RELEASE_SHA: ${{ env.RELEASE_SHA }}
