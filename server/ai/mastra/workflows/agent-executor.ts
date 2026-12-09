@@ -1,3 +1,4 @@
+import { isDeniedMastraToolError, RouterToolPermissionDenied } from "./surreal-permission-denial";
 import type { AiReplyNotice } from "@surreal-ck/shared/ai-reply";
 import { internalScope } from "../../../src/internal-ai/context";
 import type { Agent } from "@mastra/core/agent";
@@ -281,12 +282,15 @@ export function makeAgentExecutor(agent: Agent, options: AgentExecutorOptions = 
             }
             continue;
           }
-          if (diag && (part.type === "tool-result" || part.type === "tool-error")) {
+          if (part.type === "tool-result" || part.type === "tool-error") {
             const payload = part.payload as { toolCallId?: unknown; error?: unknown };
             const op = typeof payload.toolCallId === "string" ? inFlightToolOps.get(payload.toolCallId) : undefined;
-            if (op) {
+            if (op && diag) {
               diag.end(op, part.type === "tool-result" ? "ok" : "failed", payload.error);
               inFlightToolOps.delete(payload.toolCallId as string);
+            }
+            if (part.type === "tool-error" && isDeniedMastraToolError(payload.error)) {
+              throw new RouterToolPermissionDenied();
             }
             continue;
           }

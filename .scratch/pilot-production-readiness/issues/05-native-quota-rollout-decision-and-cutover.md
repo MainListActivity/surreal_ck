@@ -18,7 +18,7 @@ Status: needs-info
 ## 独立验收标准
 
 - [x] 留存老板对 PR `#59` 冻结状态的明确书面裁决（2026-11-28 UTC 老板明确书面解冻授权，按 Runbook 从 `synthetic_internal` 启动灰度切流并严格保留 24h/48h 观察窗）。
-- [ ] （解冻路径）完成账本回填与全部 cohort 晋级，附每阶段真实运行日志、零异常回滚记录及 48h 观察窗结论（`synthetic_internal` 31/31 已通过 32.5h+ 零报错观察窗；**`one_percent`（1/16 `standard`：`sck-g2-r3-1791227485` / `ws_229157feb021`）已于 `2026-11-29T12:31:41.486Z` 完成切流并进入强制 24h 观察窗至 `2026-11-30T12:31:41.486Z`**，余下 15 个 `standard` 工作区待观察窗结束后按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 推进）。
+- [ ] 〔P05.1〕（解冻路径）完成账本回填与全部 cohort 晋级，附每阶段真实运行日志、零异常回滚记录及 48h 观察窗结论（`synthetic_internal` 31/31 已通过 32.5h+ 零报错观察窗；**`one_percent`（1/16 `standard`：`sck-g2-r3-1791227485` / `ws_229157feb021`）已于 `2026-11-29T12:31:41.486Z` 完成切流并进入强制 24h 观察窗至 `2026-11-30T12:31:41.486Z`**，余下 15 个 `standard` 工作区待观察窗结束后按 `ten_percent`（48h）→ `fifty_percent`（48h）→ `remainder` 推进）。
 - [x] 生产测试工作区实测证实数据库原生配额策略生效（`synthetic_internal` 31/31 与 `_system` 均通过 `REBUILD QUOTA`、`DEFINE QUOTA`、`INFO FOR QUOTA` 回读及独立物理扫描零差异校验，既有数据完整保留）。
 - [x] `TODOS.md` 与 `docs/runbooks/pilot-production-acceptance.md` 同步更新为实测状态，不再存在“生产状态未知”的矛盾表述。
 
@@ -56,3 +56,7 @@ Status: needs-info
 
 - #357 已归档 `one_percent` 切流，11-28 的解冻决定已有记录。仓库现有验收记录截至 `one_percent`，后续批次及观察窗结论尚待归档。
 - 待持权运维按 `docs/runbooks/native-quota-release-cutover.md` 提供最新观察、逐表对账及回退证据，供老板确认继续晋级的批次与窗口，或决定暂留现阶段。保留 `ten_percent`、`fifty_percent` 和 `remainder` 各自的晋级回执及 Plus / Pro / Max 业务复验。
+
+## 本次逐框复核（main 基线 #591）
+
+- **P05.1**：运维证据阻塞：#357 仅证实 one_percent，#569 补运维动作不等于后续晋级。请持权运维交付 ten_percent / fifty_percent / remainder 的实测阶段记录、观察窗起止、指标、对账和回退记录；不越权触发生产晋级。
