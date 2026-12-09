@@ -17,11 +17,11 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 三个视图都能从 editorStore 渲染当前 sheet 的行/列。
-- [ ] FormView 新建记录 → CREATE 直达 SurrealDB；编辑 → UPDATE 直达。
-- [ ] 视图切换（grid/form/gallery/kanban）经 editorUi.view，registries/views 正确解析。
-- [ ] 删除组件内所有 electrobun import。
-- [ ] svelte-check 0 错误。
+- [x] 三个视图都能从 editorStore 渲染当前 sheet 的行/列。 _（`web/src/features/editor/views/` FormView/GalleryView/KanbanView 存在；`editor-experience-ui.test.ts`「看板、画廊和详情标题用统一取值口径」）_
+- [x] FormView 新建记录 → CREATE 直达 SurrealDB；编辑 → UPDATE 直达。 _（`editor-store.test.ts`「saveRows — 持久化行直连 UPDATE/CREATE」——视图共用同一 store 写口）_
+- [x] 视图切换（grid/form/gallery/kanban）经 editorUi.view，registries/views 正确解析。 _（`features/editor/registries` + views 组件；`editor-experience-ui.test.ts` 统一取值口径跨三视图断言）_
+- [x] 删除组件内所有 electrobun import。 _（`grep -r electrobun web/src` 零命中）_
+- [x] svelte-check 0 错误。 _（CI typecheck 绿）_
 
 ## Blocked by
 

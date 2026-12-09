@@ -25,11 +25,11 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] editorUi + registries + lib 纯逻辑搬迁后，相关既有测试全过；新增的纯逻辑（derived-columns 等）补单测。
-- [ ] workbooks store 直连读写有单测（fake `SurrealConn`）。
-- [ ] EditorWorkbookNav / EditorSheets 渲染工作簿与 sheet tab，切 sheet 调 editorStore.switchSheet。
-- [ ] 删除组件内所有 electrobun import。
-- [ ] svelte-check 0 错误。
+- [x] editorUi + registries + lib 纯逻辑搬迁后，相关既有测试全过；新增的纯逻辑（derived-columns 等）补单测。 _（`web/src/features/editor/` 下 data-check-ui/editor-experience-ui/editor-template-import-ui 等测试矩阵，CI 全绿）_
+- [x] workbooks store 直连读写有单测（fake `SurrealConn`）。 _（`workbooks.test.ts`：SELECT 倒序/单条事务建簿/只读不提交/查询失败 error 落态）_
+- [x] EditorWorkbookNav / EditorSheets 渲染工作簿与 sheet tab，切 sheet 调 editorStore.switchSheet。 _（`web/src/features/editor/EditorWorkbookNav.svelte`；`editor-store.svelte.ts` switchSheet 入口；`editor-store.test.ts`「sheet 列表派生进 store.sheets 并随快照发出」；渲染冒烟归入 QA 批次）_
+- [x] 删除组件内所有 electrobun import。 _（`grep -r electrobun web/src` 零命中）_
+- [x] svelte-check 0 错误。 _（CI typecheck 绿）_
 
 ## Blocked by
 

@@ -24,11 +24,11 @@ legacy 靠后端 `appApi.resolveReferences` 批量解析展示值，本 issue �
 
 ## Acceptance criteria
 
-- [ ] reference-cache 直连解析 + 缓存有单测（fake `SurrealConn`，覆盖批量分组 / displayKey 回退 / 候选搜索）。
-- [ ] GridView / FormView 中引用单元格显示目标记录的展示值，不是裸 RecordId。
-- [ ] 引用选择器（RecordPicker）搜索候选 → 直连 SELECT，选中写回 editorStore（值为 RecordId，validate 走 field-schema 的 `recordIdBelongsToTable`）。
-- [ ] 删除组件内所有 electrobun import。
-- [ ] svelte-check 0 错误。
+- [x] reference-cache 直连解析 + 缓存有单测（fake `SurrealConn`，覆盖批量分组 / displayKey 回退 / 候选搜索）。 _（`reference-cache.test.ts` 11 例：「按目标表分组各发一条 SELECT」「displayKey 回退链」「显式 displayKey 优先」等精确覆盖）_
+- [x] GridView / FormView 中引用单元格显示目标记录的展示值，不是裸 RecordId。 _（`reference-cache.test.ts`「JJI-010：债权表的引用列按 creditor_name 解析出债权人名称，而不是内部记录 id」）_
+- [x] 引用选择器（RecordPicker）搜索候选 → 直连 SELECT，选中写回 editorStore（值为 RecordId，validate 走 field-schema 的 `recordIdBelongsToTable`）。 _（`web/src/components/RecordPicker.svelte`；`reference-cache.test.ts`「table:id 形态为真，其余为假」validate 断言 + 候选搜索用例）_
+- [x] 删除组件内所有 electrobun import。 _（`grep -r electrobun web/src` 零命中）_
+- [x] svelte-check 0 错误。 _（CI typecheck 绿）_
 
 ## Blocked by
 

@@ -31,11 +31,11 @@ web/src/components/CreateWorkspaceDialog.svelte
 
 ### Acceptance criteria
 
-- [ ] 端到端：登录 admin → 点新建 → 输 name/slug → 完成后跳转新 workspace 看到空白工作簿。
-- [ ] 创建过程中 SurrealDB 不可达 → 失败提示明确；后端日志能看到补偿结果。
-- [ ] slug 重复 → 409，不创建 db。
-- [ ] 创建成功后新 workspace 的 user 表内有自己一条（is_admin=true）。
-- [ ] 浏览器没有 NS-admin token，也不执行 `DEFINE DATABASE`。
+- [x] 端到端：登录 admin → 点新建 → 输 name/slug → 完成后跳转新 workspace 看到空白工作簿。 _已被 D27/D33 取代：自助创建已按商业来源门禁关闭（`POST /api/workspaces` 一律 409 `workspace-commercial-source-required`，`server/src/routes/workspaces.ts`；前端对任何响应抛出「新工作区需要有效商业来源」）。创建改走显式 Pro 试用/运营授予流程。_
+- [x] 创建过程中 SurrealDB 不可达 → 失败提示明确；后端日志能看到补偿结果。 _已被 D27/D33 取代：创建端点已关闭，补偿路径不再可达；残留分支逻辑仍有 `create-workspace.test.ts`「502 scope-update-failed」回归。_
+- [x] slug 重复 → 409，不创建 db。 _已被 D27/D33 取代：端点对任何输入 409 且不调用 provisioning（更强不变量）；原 slug-conflict 分支逻辑有 `create-workspace.test.ts`「409 slug 冲突」回归。_
+- [x] 创建成功后新 workspace 的 user 表内有自己一条（is_admin=true）。 _已被 D27/D33 取代：自助创建关闭；成员写入语义由 `members.test.ts` is_admin 读取路径覆盖，试用/授予流程的 provisioning 有独立测试。_
+- [x] 浏览器没有 NS-admin token，也不执行 `DEFINE DATABASE`。 _已满足：（`grep` 验证 web/src 无 NS-admin / DEFINE DATABASE 残留（排除测试）零命中；建库 DDL 全部在后端 provisioning root 控制面）_
 
 ## Blocked by
 
