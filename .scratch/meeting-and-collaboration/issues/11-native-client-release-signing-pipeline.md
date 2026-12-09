@@ -17,10 +17,10 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] CI 成功产出经 Apple Developer ID 签名并公证通过的 macOS DMG 与带完整运行时的 Windows 安装包，附各制品 SHA-256 清单。
-- [ ] 生产更新信任根与 feed 生效：干净设备安装版本 `N` 后，发布版本 `N+1` 可正常检测到更新、校验签名并重启切换到 `N+1`；篡改签名或无信任根时 fail-closed 拒绝更新。
+- [ ] CI 成功产出经 Apple Developer ID 签名并公证通过的 macOS DMG 与带完整运行时的 Windows 安装包，附各制品 SHA-256 清单。 **待公司发布制品（阻塞）**：仅有 ad-hoc 预览；需发布团队给出 Developer ID 已签并公证/stapled 的 DMG、含获准运行时的 Windows 安装包及逐件 SHA-256。不要提供密钥或使用个人账号。（[#341](https://github.com/MainListActivity/surreal_ck/pull/341)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 生产更新信任根与 feed 生效：干净设备安装版本 `N` 后，发布版本 `N+1` 可正常检测到更新、校验签名并重启切换到 `N+1`；篡改签名或无信任根时 fail-closed 拒绝更新。 **待公司发布制品（阻塞）**：待公司签名渠道提供可公开验证的 N/N+1 制品和生产 feed 回执，QA 在干净设备验证更新、签名、重启版本，另在隔离渠道检查拒绝路径。（[#341](https://github.com/MainListActivity/surreal_ck/pull/341)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 - [x] Windows/macOS 原生候选接收通过 CI，包括中断时的提交边界、中断后新传输、symlink 负例及生产禁用回归。生产启用另验。
-- [ ] 在干净用户机器上完成真实安装、登录、进会、更新全流程并留存脱敏验收记录。
+- [ ] 在干净用户机器上完成真实安装、登录、进会、更新全流程并留存脱敏验收记录。 **待 QA 登录态核验**：上述已签制品就绪后，干净 macOS/Windows 用公司 QA 身份安装、OIDC 登录、入会并升级，归档版本、设备代号、截图与 SHA。（[#341](https://github.com/MainListActivity/surreal_ck/pull/341)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`02`、`03`、`04`（人工凭据准备可提前并行）。  
 **验证方式**：原生 GitHub Actions 构建回执 + Apple Notarization 回执 + 干净设备真机实测。

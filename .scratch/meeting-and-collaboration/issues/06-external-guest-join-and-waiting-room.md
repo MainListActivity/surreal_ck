@@ -17,11 +17,11 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] 会议默认不开放外部访客；主持人开启后生成的访客链接在无账号、无客户端的隐私浏览器中可打开并进入等候室。
+- [x] 会议默认不开放外部访客；主持人开启后生成的访客链接在无账号、无客户端的隐私浏览器中可打开并进入等候室。 **已满足（主线证据）**：公司 fork 已验证默认禁用；隔离真实 Web 主持创建允许访客的会议，无账号 Chrome 隐私上下文用访问码进入等候室、未建立媒体连接。实机公网挑战不在此单框的覆盖结论中。（[#309](https://github.com/MainListActivity/surreal_ck/pull/309)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 - [x] 访客在等候室等待期间，服务端绝不下发房间成员信息、会中聊天、SDP 或 ICE/SFU 媒体凭据（状态只返回等候，连接、信令及媒体授权请求被拒）。
-- [ ] 主持人放行后，访客在浏览器中与原生 APP/Web 内部成员双向音视频和屏幕共享正常；主持人点击「移出并禁重入」或「结束全体会议」后，访客端 3 秒内断流且旧会话 cookie/token 重放返回 `401/403`。
-- [ ] 访客尝试调用任何工作区 API 或使用访客 token 连接 SurrealDB 均被拒绝；无效/过期/错码响应不可区分，触发限速返回 `429`。
-- [ ] 后端权限与状态机集成测试（含真实 fork）+ 隐私浏览器端到端实测通过。
+- [ ] 主持人放行后，访客在浏览器中与原生 APP/Web 内部成员双向音视频和屏幕共享正常；主持人点击「移出并禁重入」或「结束全体会议」后，访客端 3 秒内断流且旧会话 cookie/token 重放返回 `401/403`。 **待 QA 登录态核验**：隔离环境 Chrome 主持移出至访客断流为 493ms；补已安装原生与内部 Web 双向媒体、共享及两种结束路径，各自记录 3 秒内断流与旧会话失效。（[#309](https://github.com/MainListActivity/surreal_ck/pull/309)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [x] 访客尝试调用任何工作区 API 或使用访客 token 连接 SurrealDB 均被拒绝；无效/过期/错码响应不可区分，触发限速返回 `429`。 **已满足（主线证据）**：公司 fork 记录访客会话不能登录工作区 DB 或进入成员接口；路由契约覆盖统一公开错误与限速 429。此为受测权限边界，不是对每个未来 API 的保证。（[#309](https://github.com/MainListActivity/surreal_ck/pull/309)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [x] 后端权限与状态机集成测试（含真实 fork）+ 隐私浏览器端到端实测通过。 **已满足（主线证据）**：公司 fork 权限/状态机与无账号隐私 Chrome 等候、准入、媒体、移出及旧会话失效均有回执；这是隔离环境 E2E，Siteverify 使用测试适配，非公网人机校验。（[#309](https://github.com/MainListActivity/surreal_ck/pull/309)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`01`、`04`、`05`。  
 **验证方式**：真实 fork 集成测试（正反例）+ 隐私浏览器（无登录态）与原生 APP 跨端实测。

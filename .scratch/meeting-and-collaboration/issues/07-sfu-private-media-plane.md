@@ -17,11 +17,11 @@ Status: ready-for-human
 
 ## 独立验收标准
 
-- [ ] 私有 SFU 启动后，管理端口仅对本机/内网可达；客户端无法绕过 Bun origin 自签令牌加入任意房间（负例测试覆盖）。
+- [ ] 私有 SFU 启动后，管理端口仅对本机/内网可达；客户端无法绕过 Bun origin 自签令牌加入任意房间（负例测试覆盖）。 **待 QA 登录态核验**：隔离签发边界有测试。由有权限的候选运维出具管理端口监听/防火墙审阅回执，确认仅本机或内网可达；勿扫描生产。（[#310](https://github.com/MainListActivity/surreal_ck/pull/310)、[#320](https://github.com/MainListActivity/surreal_ck/pull/320)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 - [x] 只听角色（listener）令牌在 SFU 侧强制禁止发布音频/视频/共享轨道，即使客户端直接请求发布亦被隔离实例上的真实 LiveKit 拒绝。
-- [ ] 服务端执行踢人或结束房间后，被踢端在 SFU 媒体平面立即断流，不可凭旧 token 重连。
-- [ ] 模拟 30+ 并发参会连接（1 路主持人音视频 + 1 路屏幕共享 + 29+ 路订阅接收）持续 15 分钟压测，记录主机 CPU、内存、带宽占用及丢包/恢复表现，证明不影响同期 Hono API 健康。
-- [ ] 手机端浏览器支持一键切换纯音频省流模式，切网（Wi-Fi ↔ 4G）后自动重连且无需重新核验身份。
+- [ ] 服务端执行踢人或结束房间后，被踢端在 SFU 媒体平面立即断流，不可凭旧 token 重连。 **待 QA 登录态核验**：在隔离 QA 房间分别移出与散会；比对服务端时间、SFU 离场事件、端上媒体停止，并从既有授权测试取旧凭据拒绝回执。（[#310](https://github.com/MainListActivity/surreal_ck/pull/310)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 模拟 30+ 并发参会连接（1 路主持人音视频 + 1 路屏幕共享 + 29+ 路订阅接收）持续 15 分钟压测，记录主机 CPU、内存、带宽占用及丢包/恢复表现，证明不影响同期 Hono API 健康。 **待 QA 登录态核验**：仅在专用目标规格实例按 meeting-sfu 手册配置 31 席；基线与 15 分钟负载并列记录 CPU、RSS、带宽、丢包、恢复和同期 Hono 延迟。生产单房 15 席，不能放宽。（[#310](https://github.com/MainListActivity/surreal_ck/pull/310)、[#320](https://github.com/MainListActivity/surreal_ck/pull/320)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 手机端浏览器支持一键切换纯音频省流模式，切网（Wi-Fi ↔ 4G）后自动重连且无需重新核验身份。 **待 QA 登录态核验**：真实手机进入隔离会议、一键切纯音频，Wi-Fi 切蜂窝再切回，记录媒体恢复和无二次核验。（[#310](https://github.com/MainListActivity/surreal_ck/pull/310)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`01`、`04`、`05`。  
 **验证方式**：SFU 权限负例测试 + 自动化并发模拟压测报告 + 真实手机浏览器切网实测。

@@ -18,9 +18,9 @@ Status: ready-for-human
 ## 独立验收标准
 
 - [x] 未登录或会话已吊销的调用请求被 `401/403` 拒绝；合法会话拿到带有限过期时间的临时 `username`/`credential` 及 ICE 服务器列表（Bun 接口自动化）。
-- [ ] TURN 服务拒绝过期凭据与错误签名凭据，且配置禁止中继到私网/回环地址（SSRF 防护）。
-- [ ] 普通用户不填写任何网络参数即可在跨网络（如公司 Wi-Fi ↔ 手机 4G/5G 热点）稳定建立双人与三人音视频及屏幕共享。
-- [ ] 按 `docs/runbooks/native-meeting-evidence.md` 归档完整脱敏验收记录（区分直连与 relay 选中路径，含真实设备/网络代号，不含敏感地址与凭据）。
+- [ ] TURN 服务拒绝过期凭据与错误签名凭据，且配置禁止中继到私网/回环地址（SSRF 防护）。 **待 QA 登录态核验**：隔离 coturn 已验证过期和错签；由授权 QA 对照目标环境脱敏的对端限制配置与既有负例回执，核实回环/私网限制及显式例外。不探测生产内网。（[#305](https://github.com/MainListActivity/surreal_ck/pull/305)、[#307](https://github.com/MainListActivity/surreal_ck/pull/307)、[#318](https://github.com/MainListActivity/surreal_ck/pull/318)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 普通用户不填写任何网络参数即可在跨网络（如公司 Wi-Fi ↔ 手机 4G/5G 热点）稳定建立双人与三人音视频及屏幕共享。 **待 QA 登录态核验**：三个 QA 身份在两个独立网络先双人再三人开会，无手工填参；逐条记录音视频、共享和选中路径。（[#306](https://github.com/MainListActivity/surreal_ck/pull/306)、[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
+- [ ] 按 `docs/runbooks/native-meeting-evidence.md` 归档完整脱敏验收记录（区分直连与 relay 选中路径，含真实设备/网络代号，不含敏感地址与凭据）。 **待 QA 登录态核验**：沿用 native-meeting-evidence 模板，归档上项各边的直连或 relay、媒体包增量、设备与网络代号，勿存地址和凭据。（[#344](https://github.com/MainListActivity/surreal_ck/pull/344)）
 
 **依赖**：`01`。  
 **验证方式**：后端签发与安全负例单测 + coturn 过期凭据负例 + 真实跨网络三端实测证据。
