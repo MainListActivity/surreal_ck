@@ -27,6 +27,10 @@ export interface AxePageResult {
 
 export async function scanPage(page: Page, label: string): Promise<AxePageResult> {
   try {
+    // 入场动画中途的半透明状态会让 axe 的合成对比度计算抖动（扫到动画哪一帧取决于时序）——
+    // 以 reduced-motion 扫描：动画整组不启用，元素直接终态，结果确定性且颜色口径不变。
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.waitForTimeout(300);
     await page.addScriptTag({ content: axeSource });
     const result = await page.evaluate(async () => {
       const axe = (window as unknown as { axe: { run: (opts: object) => Promise<{ violations: unknown[]; incomplete: unknown[] }> } }).axe;
