@@ -3,11 +3,25 @@ import type { ErrorHandler } from "hono";
 import type { ApiError } from "@surreal-ck/shared";
 import { HttpError } from "../http-error";
 import type { AppBindings } from "../hono-types";
+import {
+  MAINTENANCE_RETRY_AFTER_SEC,
+  MAINTENANCE_WRITE_FENCED_CODE,
+  MaintenanceFencedError,
+} from "../db/maintenance-fence";
 
 const CLIENT_ERROR_DEDUPE_MS = 60_000;
 const clientErrorLogWindow = new Map<string, number>();
 
 export const handleError: ErrorHandler<AppBindings> = (err, c) => {
+  // 备份窗口维护写围栏：任何写路径触发的围栏拒绝统一映射为明确的可重试响应，
+  // 不计入 unhandled error（它是预期运维状态，不是缺陷）。
+  if (err instanceof MaintenanceFencedError) {
+    c.header("Retry-After", String(MAINTENANCE_RETRY_AFTER_SEC));
+    return c.json(
+      { error: { code: MAINTENANCE_WRITE_FENCED_CODE, message: err.message } },
+      503,
+    );
+  }
   const isHttpError = err instanceof HttpError;
   const status = isHttpError ? err.status : 500;
   const code = isHttpError ? err.code : "internal";

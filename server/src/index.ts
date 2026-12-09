@@ -1,4 +1,7 @@
+import { installSurrealWriteFence } from "./db/maintenance-fence";
 import { startServer } from "./startup";
+
+installSurrealWriteFence();
 
 const running = await startServer();
 
