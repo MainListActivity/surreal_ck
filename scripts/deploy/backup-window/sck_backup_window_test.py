@@ -679,8 +679,9 @@ class RealCaddyValidationTest(unittest.TestCase):
     def test_fenced_config_carries_retry_after_header(self):
         # 语义断言：503 响应必须带 Retry-After（caddy adapt 后 header 指令生效）
         fenced = bw.fenced_config(CADDY_SAMPLE).decode()
-        respond_line = next(l for l in fenced.splitlines() if "respond 503" in l)
+        respond_line = next(l for l in fenced.splitlines() if "respond" in l and "maintenance" in l)
         self.assertNotIn("{", respond_line, "respond 不得带子指令块（非法语法）")
+        self.assertTrue(respond_line.strip().endswith("503"), "状态码必须在正文之后（caddy 语法 respond <body> <status>）")
         handle_block = fenced[fenced.index("handle {", fenced.index("data.maplayer.top")):]
         self.assertIn("header Retry-After 120", handle_block)
 
