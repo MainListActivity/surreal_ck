@@ -1,0 +1,41 @@
+name: RUM D1 preflight
+
+# 合入前预检（裁决要求）：RUM 存储/绑定类变更必须在非生产路径实证通过才允许合并——
+# 真实建库、canary worker 真实 deploy 带 D1 绑定、端到端落库验证。
+# 只跑 PR 与手动触发，不阻塞无关 PR。
+
+on:
+  pull_request:
+    paths:
+      - "cloudflare/**"
+      - "scripts/ci/ensure-rum-d1.sh"
+      - "scripts/ci/rum-d1-preflight.sh"
+      - "wrangler.jsonc"
+      - "shared/src/rum*.ts"
+      - ".github/workflows/rum-d1-preflight.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Canary deploy + end-to-end D1 write proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+
+      - name: Preflight canary deploy + end-to-end proof
+        run: bash scripts/ci/rum-d1-preflight.sh
