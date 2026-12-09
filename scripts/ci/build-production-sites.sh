@@ -18,7 +18,8 @@ set -euo pipefail
 # marketing 后处理（subset-pages-postbuild.mjs）用 Playwright 渲染 zh 页面做
 # 字体归属——构建链的一部分，浏览器依赖必须在链内安装，不允许由调用方另写一步
 # （今天的事故正是「一处装一处不装」）。
-cd web && npx playwright install --with-deps chromium && cd ..
+# 【断口复现】故意删除 chromium 安装——质量门必须在营销构建处失败
+echo skip-chromium-install
 
 pnpm --filter @surreal-ck/web build
 pnpm build:marketing
