@@ -11,7 +11,7 @@
 
 ## 准备输入和身份（仅 root 在批准的主机操作）
 
-- 确认数据库备份生产者的**实际**成功回执位置。仓内 `surrealdb-offsite-backup.py` 在上传并回读成功后向 stdout 输出 JSON，本身不保证将它持久化到任何默认目录。它在恢复成功时也输出 JSON，故只采信 `status=ok, mode=backup`。如果本机没有受控回执采集，必须先接好真实备份生产者；绝不拿 R2 列表、restore 输出、手写时间戳或另一份今天的文件伪造通过。
+- 旧数据库备份只在 stdout 打成功 JSON，连恢复也会打印成功；巡检不读 journal 当回执。本版生产者新增 `--receipt-dir`，仅 backup 在上传及完整回读匹配后原子落盘。先给真实生产者配置持久目录，并等待生成首份新格式回执；绝不从 R2 列表、restore 输出或手写时间戳补造。
 - 会议存证读取真实 custody 回执（D51 默认根盘 `/var/lib/surreal-ck-meeting-evidence-custody`）。不使用待封存数据、删除栅栏、保留名或裸归档作为成功信号；不把完整回执、内部路径、scope 或 roots 发进告警。
 - root 为监控准备**单独的只读** rclone 配置，只允许读取这两路指定前缀所需操作。监控不沿用 D51 备份单元的共享读写凭据；没有只读授权时不要按可验收处理。公司告警凭据应只指向批准的公司出口，禁止老板/个人通道。源配置文件 root:root 0600、父目录 0700，使用 systemd `LoadCredential`；不把内容放在命令行、unit、journal、shell history 或仓库。不输出配置，不复制备份生产者的 DB 管理身份、解密密钥或会议签名材料。
 - 监控以 ubuntu 运行以便读取既有 0700 回执目录。单元只读挂载宿主文件系统，仅给本次检查的私有 scratch 写权限。不要放宽回执目录的权限或把文件改成全机可读来排错。
@@ -28,6 +28,10 @@ install -d -o "${DB_BACKUP_USER:?须先核对生产备份运行用户}" -g ubunt
 install -d -o root -g root -m 0700 /etc/surreal-ck-backup-monitor
 install -o root -g root -m 0600 "${READONLY_MONITOR_RCLONE_CONFIG:?}" /etc/surreal-ck-backup-monitor/rclone.conf
 install -o root -g root -m 0600 "${COMPANY_ONLY_ALERT_CONFIG:?}" /etc/surreal-ck-backup-monitor/ops-alert.env
+# 这必须是真实现网脚本的已核准绝对路径，不是猜测或新的备份入口。
+test -f "${DB_BACKUP_SCRIPT:?请核实真实数据库备份程序路径}"
+test ! -L "$DB_BACKUP_SCRIPT"
+install -m 0755 scripts/deploy/surrealdb-offsite-backup.py "$DB_BACKUP_SCRIPT"
 install -m 0755 scripts/deploy/backup-monitor.py /usr/local/sbin/sck-backup-monitor
 install -m 0755 scripts/deploy/ops-alert/sck-ops-alert.py /usr/local/sbin/sck-ops-alert
 install -m 0644 scripts/deploy/backup-monitor/*.service scripts/deploy/backup-monitor/*.timer /etc/systemd/system/
@@ -41,7 +45,7 @@ install -m 0644 scripts/deploy/backup-monitor/*.service scripts/deploy/backup-mo
    MEETING_BACKUP_MONITOR_REMOTE=monitor-ro:surreal-ck-offsite-backup/meeting-evidence
    ```
 
-   只读身份须能在指定前缀中按确切名称列出对象并获取它（List/Get/Head），无需桶写权限。新鲜度用受限的 `lsjson` 精确匹配回执指向的对象，不下载；每周校验再用 `rclone cat` 读完整密文比对 SHA。若恢复/备份两次执行并行，监控使用独立缓存目录，不影响生产者。
+   只读身份须能在指定前缀中按确切名称列出对象并获取它（List/Get/Head），无需桶写权限。没有按前缀授权的已批准机制时，可使用仅该私有桶的 Object Read Only（桶内其他前缀也只读；接受此范围由 root 决定）；禁止授予删除、上传或桶级管理权限。旧版 rclone 在读取对象时除 HEAD/GET 也会列该前缀，单放行 GET 会造成假失败。新鲜度用受限的 `lsjson` 精确匹配回执指向的对象，不下载；每周校验再用 `rclone cat` 读完整密文比对 SHA。若恢复/备份两次执行并行，监控使用独立缓存目录，不影响生产者。
 3. 重新载入并手动跑**两种**检查。先不 enable timer；命令返回正常也可能仅代表失败已上报，仍须核对四条成功行及退出状态。
 
 ```sh
