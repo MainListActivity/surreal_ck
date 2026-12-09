@@ -134,8 +134,8 @@
         return;
       }
       const headers = kind === "roster"
-        ? parseRosterWorkbook(data)[0] ?? []
-        : parseLedgerWorkbook(data)[0] ?? [];
+        ? (await parseRosterWorkbook(data))[0] ?? []
+        : (await parseLedgerWorkbook(data))[0] ?? [];
       if (!headers.length || headers.every((cell) => !cell.trim())) {
         error = importCopy.noHeaders;
         return;

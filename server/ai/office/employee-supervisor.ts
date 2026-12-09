@@ -96,6 +96,7 @@ export function createEmployeeRuntimeSupervisor(deps: {
           log("list-employees-failed", { database, message: progress.lastError });
         }
         progress.workspacesDone += 1;
+        if (progress.workspacesDone % 16 === 0) Bun.gc(true); // 首轮枚举的短命对象按批释放，避免随工作区数叠峰。
       }
       progress.employeesTotal = jobs.length;
 

@@ -391,3 +391,14 @@ test("Bun 升级前检查 Origin、票据角色与有效期、管理员工作区
     server.stop(true);
   }
 });
+
+test("普通与正式会议的删除及再次确认均要求同工作区现任管理员", async () => {
+  const app = fixture(pepper);
+  for (const id of ["daily:r", "roster_meeting:a"]) {
+    for (const operation of ["delete", "delete-confirmation"]) {
+      for (const extra of [{}, { authorization: "Bearer fixture", workspace: "ws_other" }, { authorization: "Bearer fixture", access: "participant" }] as HeadersInit[]) {
+        expect((await app.request(path + "/" + id + "/evidence/" + operation, { method: "POST", headers: extra })).status).toBe(403);
+      }
+    }
+  }
+});

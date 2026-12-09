@@ -137,6 +137,10 @@ jobs:
       - name: Build web application
         run: pnpm --filter @surreal-ck/web build
 
+      - name: Check bundle budget
+        # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
+        run: node scripts/ci/bundle-budget.mjs
+
       - name: Build marketing site
         run: pnpm build:marketing
 

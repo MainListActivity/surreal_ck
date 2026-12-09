@@ -350,26 +350,18 @@ export async function reconcileCitationResolutions(
   db: Queryable,
   actorSubject = "system:citation-resolver",
 ): Promise<CitationResolutionReconcileResult> {
-  const [legislationResult, articleResult, citationResult, resolutionResult] = await Promise.all([
-    db.query(`SELECT id, public_id, title,
-      content_kind_payload.legislation.versionResolution AS version_resolution,
-      content_kind_payload.legislation.effectiveOn AS effective_on,
-      item
-      FROM content_version
-      WHERE item.kind = "legislation" AND item.publication_status = "published"
-      FETCH item;`),
-    db.query("SELECT id, regulation_version, label FROM legal_article_version;"),
-    db.query(`SELECT id, document_version, local_citation_key, relation_kind, raw_law_name, raw_article_label
-      FROM content_citation FETCH document_version, document_version.item;`),
-    db.query("SELECT citation, revision, status, candidates FROM citation_resolution ORDER BY revision DESC;"),
-  ]);
-  const citations = parseCitations(rows(citationResult));
-  const latest = latestResolutionByCitation(rows(resolutionResult));
-  const plans = planCitationResolutions({
-    citations,
-    legislation: parseLegislation(rows(legislationResult)),
-    articles: parseArticles(rows(articleResult)),
-  });
+  const legislation = parseLegislation(rows(await db.query(`SELECT id, public_id, title,
+    content_kind_payload.legislation.versionResolution AS version_resolution,
+    content_kind_payload.legislation.effectiveOn AS effective_on,
+    item
+    FROM content_version
+    WHERE item.kind = "legislation" AND item.publication_status = "published"
+    FETCH item;`)));
+  const articles = parseArticles(rows(await db.query("SELECT id, regulation_version, label FROM legal_article_version;")));
+  const citations = parseCitations(rows(await db.query(`SELECT id, document_version, local_citation_key, relation_kind, raw_law_name, raw_article_label
+    FROM content_citation FETCH document_version, document_version.item;`)));
+  const latest = latestResolutionByCitation(rows(await db.query("SELECT citation, revision, status, candidates FROM citation_resolution ORDER BY revision DESC;")));
+  const plans = planCitationResolutions({ citations, legislation, articles });
   const persisted = await persistPlans(db, plans, latest, actorSubject);
   return { scanned: citations.length, ...persisted };
 }

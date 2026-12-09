@@ -38,7 +38,7 @@ function ledgerRows(extra: Array<Array<string | number>> = []): string[][] {
 }
 
 describe("claims excel 逐行校验", () => {
-  test("企业缺对接联系人：拒绝并给出行号；合法行仍接受（部分成功）", () => {
+  test("企业缺对接联系人：拒绝并给出行号；合法行仍接受（部分成功）", async () => {
     const result = validateRosterRows(rosterRows([
       ["企业", "缺联系人公司", "91320100MA01HC002Y", "", "13900000000"],
     ]));
@@ -51,7 +51,7 @@ describe("claims excel 逐行校验", () => {
     ]);
   });
 
-  test("个人行不要求对接联系人", () => {
+  test("个人行不要求对接联系人", async () => {
     const result = validateRosterRows([
       ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
       ["个人", "王某", "320102199001010011", "", ""],
@@ -61,7 +61,7 @@ describe("claims excel 逐行校验", () => {
     expect(result.accepted[0]!.record.contact_name).toBeNull();
   });
 
-  test("识别码空或文件内重复：拒绝并给出行号", () => {
+  test("识别码空或文件内重复：拒绝并给出行号", async () => {
     const result = validateRosterRows([
       ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
       ["企业", "甲", "", "张", "1"],
@@ -75,7 +75,7 @@ describe("claims excel 逐行校验", () => {
     ]);
   });
 
-  test("识别码与库内已有冲突：拒绝并给出行号", () => {
+  test("识别码与库内已有冲突：拒绝并给出行号", async () => {
     const result = validateRosterRows(rosterRows(), new Set(["91320100MA01HC001X"]));
     expect(result.accepted.map((row) => row.record.identity_code)).toEqual(["320102198805120018"]);
     expect(result.rejected).toEqual([
@@ -83,7 +83,7 @@ describe("claims excel 逐行校验", () => {
     ]);
   });
 
-  test("账面识别码不在名册：拒绝并给出行号", () => {
+  test("账面识别码不在名册：拒绝并给出行号", async () => {
     const result = validateLedgerRows(ledgerRows([
       ["UNKNOWN-CODE", "1", "0", "", ""],
       ["91320100MA01HC001X", "-1", "0", "", ""],
@@ -98,7 +98,7 @@ describe("claims excel 逐行校验", () => {
     ]);
   });
 
-  test("至少各一行成功：名册企业+个人，账面一条", () => {
+  test("至少各一行成功：名册企业+个人，账面一条", async () => {
     const roster = validateRosterRows(rosterRows());
     expect(roster.rejected).toEqual([]);
     expect(roster.accepted).toHaveLength(2);
@@ -109,7 +109,7 @@ describe("claims excel 逐行校验", () => {
     expect(ledger.accepted).toHaveLength(1);
   });
 
-  test("200 行名册导入校验跑通", () => {
+  test("200 行名册导入校验跑通", async () => {
     const dataRows: Array<Array<string | number>> = [];
     for (let i = 0; i < 200; i += 1) {
       const isEnterprise = i % 2 === 0;
@@ -129,30 +129,30 @@ describe("claims excel 逐行校验", () => {
     expect(result.accepted).toHaveLength(200);
   });
 
-  test("xlsx 解析保留工作表名与表头，行号从 2 起", () => {
-    const rosterBuffer = buildRosterXlsx([
+  test("xlsx 解析保留工作表名与表头，行号从 2 起", async () => {
+    const rosterBuffer = await buildRosterXlsx([
       ["企业", "示例公司", "CODE-A", "张三", "1"],
     ]);
-    const rosterParsed = parseRosterWorkbook(rosterBuffer);
+    const rosterParsed = await parseRosterWorkbook(rosterBuffer);
     expect(rosterParsed[0]).toEqual(["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"]);
     expect(validateRosterRows(rosterParsed).accepted[0]!.rowNumber).toBe(2);
 
-    const ledgerBuffer = buildLedgerXlsx([
+    const ledgerBuffer = await buildLedgerXlsx([
       ["CODE-A", 10, 1, "c", "n"],
     ]);
-    const ledgerParsed = parseLedgerWorkbook(ledgerBuffer);
+    const ledgerParsed = await parseLedgerWorkbook(ledgerBuffer);
     expect(ledgerParsed[0]?.[0]).toBe("唯一识别码");
     expect(validateLedgerRows(ledgerParsed, new Set(["CODE-A"])).accepted[0]!.rowNumber).toBe(2);
   });
 
-  test("债权名册/账面二进制 Excel 超过 10 MiB 时在解析前拒绝", () => {
+  test("债权名册/账面二进制 Excel 超过 10 MiB 时在解析前拒绝", async () => {
     const oversized = new Uint8Array(SPREADSHEET_IMPORT_MAX_BYTES + 1);
     oversized.set([0x50, 0x4b, 0x03, 0x04]);
-    expect(() => parseRosterWorkbook(oversized)).toThrow("超过 10.0 MiB 导入上限");
-    expect(() => parseLedgerWorkbook(oversized)).toThrow("超过 10.0 MiB 导入上限");
+    await expect(parseRosterWorkbook(oversized)).rejects.toThrow("超过 10.0 MiB 导入上限");
+    await expect(parseLedgerWorkbook(oversized)).rejects.toThrow("超过 10.0 MiB 导入上限");
   });
 
-  test("摘要文案包含行号", () => {
+  test("摘要文案包含行号", async () => {
     const summary = formatClaimsImportSummary({
       importedCount: 1,
       rejected: [{ rowNumber: 4, field: "contact_name", reason: "企业行必须填写对接联系人" }],
@@ -163,7 +163,7 @@ describe("claims excel 逐行校验", () => {
 });
 
 describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
-  test("官方表头逐列一致时判定为精确匹配", () => {
+  test("官方表头逐列一致时判定为精确匹配", async () => {
     const detection = detectClaimsFieldMapping(
       ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
       ROSTER_FIELD_SPEC,
@@ -176,7 +176,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     });
   });
 
-  test("常见同义表头给出建议映射，并标出无法判定的列", () => {
+  test("常见同义表头给出建议映射，并标出无法判定的列", async () => {
     const detection = detectClaimsFieldMapping(
       ["类型", "债权人名称", "识别码", "联系人", "电话", "备注"],
       ROSTER_FIELD_SPEC,
@@ -189,13 +189,13 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     expect(detection.unmapped).toEqual([{ index: 5, header: "备注" }]);
   });
 
-  test("缺少必填列时如实报告，不做猜测", () => {
+  test("缺少必填列时如实报告，不做猜测", async () => {
     const detection = detectClaimsFieldMapping(["类型", "备注"], ROSTER_FIELD_SPEC);
     expect(detection.missing).toEqual(["name", "identity_code"]);
     expect(detection.columns.subject_type).toBe(0);
   });
 
-  test("严格校验仍然拒绝别名表头，并说明官方要求与映射入口", () => {
+  test("严格校验仍然拒绝别名表头，并说明官方要求与映射入口", async () => {
     const result = validateRosterRows([
       ["类型", "债权人名称", "识别码", "联系人", "电话"],
       ["企业", "华辰建设有限公司", "91320100MA01HC001X", "张明", "13800000000"],
@@ -207,7 +207,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     expect(result.rejected[0]?.reason).toContain("列映射");
   });
 
-  test("人工确认映射后按官方字段校验并接受数据行", () => {
+  test("人工确认映射后按官方字段校验并接受数据行", async () => {
     const detection = detectClaimsFieldMapping(
       ["类型", "债权人名称", "识别码", "联系人", "电话"],
       ROSTER_FIELD_SPEC,
@@ -227,7 +227,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     ]);
   });
 
-  test("映射缺少必填字段时拒绝整份文件", () => {
+  test("映射缺少必填字段时拒绝整份文件", async () => {
     const result = validateRosterRows([
       ["类型", "债权人名称", "识别码"],
       ["企业", "华辰建设有限公司", "91320100MA01HC001X"],
@@ -236,7 +236,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     expect(result.rejected[0]?.reason).toContain("唯一识别码");
   });
 
-  test("账面别名映射同样可用，值校验不放宽", () => {
+  test("账面别名映射同样可用，值校验不放宽", async () => {
     const detection = detectClaimsFieldMapping(
       ["识别码", "本金金额", "利息", "合同编号", "备注说明"],
       LEDGER_FIELD_SPEC,
@@ -255,7 +255,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     ]);
   });
 
-  test("字段要求说明标出必填项", () => {
+  test("字段要求说明标出必填项", async () => {
     const text = describeClaimsFieldSpec(ROSTER_FIELD_SPEC);
     expect(text).toContain("主体类型 /");
     expect(text).toContain("唯一识别码（必填）");
@@ -263,7 +263,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
     expect(describeClaimsFieldSpec(LEDGER_FIELD_SPEC)).toContain("本金（必填）");
   });
 
-  test("CSV 未映射主体类型时按识别码和名称推断，识别码按文本保留", () => {
+  test("CSV 未映射主体类型时按识别码和名称推断，识别码按文本保留", async () => {
     const bytes = new TextEncoder().encode([
       "\uFEFF债权人名称,识别码,联系人",
       "华辰,91320100MA01HC001X,张明",
@@ -273,7 +273,7 @@ describe("claims excel 列映射与官方字段要求（JJI-018）", () => {
       "王某,110102198805120018,",
       "赵某,000125,",
     ].join("\r\n"));
-    const rows = parseRosterWorkbook(bytes);
+    const rows = await parseRosterWorkbook(bytes);
     const detection = detectClaimsFieldMapping(rows[0], ROSTER_FIELD_SPEC);
     expect(detection.missing).toEqual([]);
     const confirmed = validateRosterRows(rows, new Set(), { columns: detection.columns });
@@ -343,7 +343,7 @@ describe("claims excel 写入（假连接）", () => {
 
   test("导入名册写入合法行并确保工作簿 sheet 指向 SCHEMAFULL 表", async () => {
     const fake = createFakeConn();
-    const buffer = buildRosterXlsx([
+    const buffer = await buildRosterXlsx([
       ["企业", "华辰", "CODE-OK", "张明", "138"],
       ["企业", "坏行", "CODE-BAD", "", "139"],
       ["个人", "李某", "CODE-P", "", ""],
@@ -365,7 +365,7 @@ describe("claims excel 写入（假连接）", () => {
 
   test("按人工确认的映射导入别名表头的名册", async () => {
     const fake = createFakeConn();
-    const buffer = buildRosterXlsx([
+    const buffer = await buildRosterXlsx([
       ["企业", "华辰", "CODE-OK", "张明", "138"],
     ]);
     const detection = detectClaimsFieldMapping(
@@ -391,7 +391,7 @@ describe("claims excel 写入（假连接）", () => {
       { id: "sheet:roster", workbook: "workbook:claims", table_name: "creditor_roster" },
       { id: "sheet:ledger", workbook: "workbook:claims", table_name: "enterprise_ledger" },
     );
-    const buffer = buildLedgerXlsx([
+    const buffer = await buildLedgerXlsx([
       ["CODE-OK", 100, 1, "c1", ""],
       ["MISSING", 50, 0, "", ""],
     ]);
@@ -405,7 +405,7 @@ describe("claims excel 写入（假连接）", () => {
 });
 
 describe("身份识别码高精度导入与有损拦截（JJI-NEW-002）", () => {
-  test("UTF-8 无 BOM 与带 BOM CSV 完整保留 18 位身份证及前导零，不发生浮点舍入", () => {
+  test("UTF-8 无 BOM 与带 BOM CSV 完整保留 18 位身份证及前导零，不发生浮点舍入", async () => {
     const csvNoBom = [
       "主体类型,名称,唯一识别码,对接联系人,联系方式",
       "个人,陈志远,320102198504120319,,13800001111",
@@ -414,7 +414,7 @@ describe("身份识别码高精度导入与有损拦截（JJI-NEW-002）", () =>
 
     for (const payload of [csvNoBom, `\uFEFF${csvNoBom}`]) {
       const bytes = new TextEncoder().encode(payload);
-      const parsed = parseRosterWorkbook(bytes);
+      const parsed = await parseRosterWorkbook(bytes);
       expect(parsed[0]).toEqual(["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"]);
       const validated = validateRosterRows(parsed);
       expect(validated.rejected).toEqual([]);
@@ -428,13 +428,13 @@ describe("身份识别码高精度导入与有损拦截（JJI-NEW-002）", () =>
       "唯一识别码,本金,账面利息,合同引用,备注",
       "320102198504120319,18000,0,HT-01,无损",
     ].join("\n"));
-    const ledgerParsed = parseLedgerWorkbook(ledgerCsv);
+    const ledgerParsed = await parseLedgerWorkbook(ledgerCsv);
     const ledgerValidated = validateLedgerRows(ledgerParsed, new Set(["320102198504120319"]));
     expect(ledgerValidated.rejected).toEqual([]);
     expect(ledgerValidated.accepted[0]!.record.identity_code).toBe("320102198504120319");
   });
 
-  test("XLSX 文本格 18 位识别码无损保留；数值格超安全整数或科学计数法在校验时显式拒绝", () => {
+  test("XLSX 文本格 18 位识别码无损保留；数值格超安全整数或科学计数法在校验时显式拒绝", async () => {
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.aoa_to_sheet([
       ["主体类型", "名称", "唯一识别码", "对接联系人", "联系方式"],
@@ -447,7 +447,7 @@ describe("身份识别码高精度导入与有损拦截（JJI-NEW-002）", () =>
     XLSX.utils.book_append_sheet(wb, ws, "名册");
     const buffer = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
 
-    const parsed = parseRosterWorkbook(buffer);
+    const parsed = await parseRosterWorkbook(buffer);
     const validated = validateRosterRows(parsed);
     expect(validated.accepted.map((row) => row.record.identity_code)).toEqual(["320102198504120319"]);
     expect(validated.rejected).toEqual([
