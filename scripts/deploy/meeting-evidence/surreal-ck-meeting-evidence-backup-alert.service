@@ -1,0 +1,18 @@
+[Unit]
+Description=Report failed Surreal CK evidence backup to company ops_alert
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=ops-alert.env:/etc/surreal-ck-meeting-evidence-backup/ops-alert.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-ops-alert --env-file ${CREDENTIALS_DIRECTORY}/ops-alert.env --unit surreal-ck-meeting-evidence-backup.service --company-only
+TimeoutStartSec=30s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+InaccessiblePaths=-/var/lib/surreal-ck/meeting-evidence -/var/lib/surreal-ck-meeting-evidence-custody
+PrivateTmp=yes
+PrivateDevices=yes
+LimitCORE=0

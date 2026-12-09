@@ -74,12 +74,46 @@ def unit_state(unit):
     return state
 
 
-def build_alert(unit, state, host, now):
+SECRETISH = re.compile(r"(?i)(bearer\s+\S+|(?:key|token|secret|password|passhash)\s*[=:]\s*\S+)")
+EXCERPT_LINE_LIMIT = 240
+EXCERPT_TOTAL_LIMIT = 800
+
+
+def journal_excerpt(unit, lines=60):
+    """读取失败单元尾部 journal 并脱敏截断，用于告警 detail 的失败原因。
+
+    只读操作；失败（无权限/无 journal）返回空串，不影响告警本身。
+    脱敏为尽力而为：告警脚本读取的单元 stderr 按约定不含密钥，
+    这里再兜底遮蔽常见凭证模式并限长。"""
+    try:
+        output = subprocess.run(
+            ["journalctl", "-u", unit, "-n", str(lines), "--no-pager", "-o", "cat"],
+            check=True, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    picked = []
+    for line in reversed(output.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        line = SECRETISH.sub("[masked]", line)[:EXCERPT_LINE_LIMIT]
+        picked.append(line)
+        if len(picked) >= 4:
+            break
+    excerpt = "\n".join(reversed(picked))
+    return excerpt[:EXCERPT_TOTAL_LIMIT]
+
+
+def build_alert(unit, state, host, now, excerpt=""):
+    detail = {"host": host, "unit": unit, **state, "journal": f"journalctl -u {unit} -n 200"}
+    if excerpt:
+        detail["failure_excerpt"] = excerpt
     return {
         "key": f"host:{host}:systemd-failure:{unit}"[:200],
         "severity": "critical",
         "title": f"主机任务失败：{unit}"[:200],
-        "detail": {"host": host, "unit": unit, **state, "journal": f"journalctl -u {unit} -n 200"},
+        "detail": detail,
         "source": "surreal-ck-host",
         "occurred_at": now.isoformat().replace("+00:00", "Z"),
     }
@@ -220,7 +254,7 @@ def deploy_alert(run_id, sha, state_dir, company, now, opener):
         return 1
 
 
-def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=socket.gethostname):
+def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=socket.gethostname, journal_reader=journal_excerpt):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--env-file", default=DEFAULT_ENV_FILE)
     target = parser.add_mutually_exclusive_group(required=True)
@@ -260,7 +294,7 @@ def main(argv=None, now=None, opener=None, state_reader=unit_state, hostname=soc
     now = now or datetime.datetime.now(datetime.timezone.utc)
     if args.release:
         return deploy_alert(run_id, sha, args.deploy_state_dir, company, now, opener)
-    alert = build_alert(args.unit, state_reader(args.unit), hostname(), now)
+    alert = build_alert(args.unit, state_reader(args.unit), hostname(), now, excerpt=journal_reader(args.unit))
     return deliver(alert, company, url, env.get("OPS_ALERT_WEBHOOK_SECRET", "").strip(), now, opener)
 
 

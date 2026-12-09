@@ -4,6 +4,23 @@ import { createServer, type Server } from "node:http";
 // 提交 → /auth/callback → 应用首页）。凭证为固定 fixture 值，仅用于验证脚本逻辑。
 export const FIXTURE_EMAIL = "qa@fixture.test";
 export const FIXTURE_PASSWORD = "fixture-pass-123";
+export const FIXTURE_MEMBER_EMAIL = "qa-member@fixture.test";
+export const FIXTURE_MEMBER_PASSWORD = "fixture-member-pass-456";
+
+const VALID_USERS: Record<string, string> = {
+  [FIXTURE_EMAIL]: FIXTURE_PASSWORD,
+  [FIXTURE_MEMBER_EMAIL]: FIXTURE_MEMBER_PASSWORD,
+};
+
+// fixture 资源注册表：验证清理逻辑用（创建/删除计数）
+export const fixtureResources = {
+  created: [] as string[],
+  deleted: [] as string[],
+  reset() {
+    this.created = [];
+    this.deleted = [];
+  },
+};
 
 function page(body: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`;
@@ -38,7 +55,7 @@ export function startFixtureServer(port: number): Promise<Server> {
       });
       req.on("end", () => {
         const params = new URLSearchParams(body);
-        if (params.get("email") === FIXTURE_EMAIL && params.get("password") === FIXTURE_PASSWORD) {
+        if (VALID_USERS[params.get("email") ?? ""] === params.get("password")) {
           res.writeHead(302, { location: "/auth/callback?code=fixture" });
           res.end();
         } else {
@@ -60,6 +77,26 @@ export function startFixtureServer(port: number): Promise<Server> {
     if (url.pathname === "/auth/callback") {
       res.writeHead(200, { "content-type": "text/html" });
       res.end(page(`<script>setTimeout(()=>{location.href="/"},150)</script><p>completing…</p>`));
+      return;
+    }
+    if (url.pathname === "/api/resource" && req.method === "POST") {
+      let body = "";
+      req.on("data", (chunk) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        const id = `res-${Date.now()}-${fixtureResources.created.length}`;
+        fixtureResources.created.push(id);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id }));
+      });
+      return;
+    }
+    if (url.pathname.startsWith("/api/resource/") && req.method === "DELETE") {
+      const id = url.pathname.split("/").pop() ?? "";
+      fixtureResources.deleted.push(id);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
     if (url.pathname === "/") {
