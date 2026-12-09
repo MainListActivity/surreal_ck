@@ -131,7 +131,7 @@ const year = new Date().getFullYear();
               </div>
               <div class="signal-chart" aria-hidden="true">
                 {Array.from({ length: 18 }, (_, index) => (
-                  <i style={`--signal-height: ${24 + ((index * 17) % 58)}%`}></i>
+                  <i style={`--signal-height: ${24 + ((index * 17) % 58)}%; --i: ${index}`}></i>
                 ))}
               </div>
               <div class="signal-foot">
@@ -1482,6 +1482,36 @@ const year = new Date().getFullYear();
   @media (max-width: 900px) {
     .private-cloud-grid { grid-template-columns: 1fr; gap: 36px; }
   }
+  /* D53 入场动画：CSS 首绘即启动。时序/幅度/先后与原 gsap timeline 完全一致；
+     缓动 power3.out/power2.out 用标准等价 cubic-bezier 近似。
+     animation-fill-mode: backwards 让延迟期间保持起始帧；结束后回到自然态，
+     不阻挡 hero-stage-shell 上 gsap scrub 的后续 transform 控制。 */
+  @media (prefers-reduced-motion: no-preference) {
+    @keyframes intro-header-in { from { transform: translateY(-100%); } }
+    @keyframes intro-fade-rise-18 { from { opacity: 0; transform: translateY(18px); } }
+    @keyframes intro-line-in { from { transform: translateY(112%) rotate(2deg); } }
+    @keyframes intro-lead-in { from { opacity: 0; transform: translateY(24px); } }
+    @keyframes intro-signal-in { from { opacity: 0; transform: translateX(46px) rotateY(-7deg); } }
+    @keyframes intro-bar-in { from { transform: scaleY(0); } }
+    @keyframes intro-cursor-in { from { opacity: 0; transform: scale(.75); } }
+    @keyframes intro-stage-in { from { opacity: 0; transform: translateY(90px) rotateX(8deg); } }
+
+    .site-header { animation: intro-header-in .7s cubic-bezier(.215,.61,.355,1) backwards; }
+    .hero-badge { animation: intro-fade-rise-18 .55s cubic-bezier(.215,.61,.355,1) .45s backwards; }
+    .hero-line:nth-child(1) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .75s backwards; }
+    .hero-line:nth-child(2) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .86s backwards; }
+    .hero-line:nth-child(3) > span { animation: intro-line-in .9s cubic-bezier(.215,.61,.355,1) .97s backwards; }
+    .hero-lead { animation: intro-lead-in .7s cubic-bezier(.215,.61,.355,1) 1.37s backwards; }
+    .hero-actions { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) 1.62s backwards; }
+    .hero-notes { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) 1.71s backwards; }
+    .hero-notice { animation: intro-fade-rise-18 .6s cubic-bezier(.215,.61,.355,1) 1.8s backwards; }
+    .hero-signal { animation: intro-signal-in .95s cubic-bezier(.215,.61,.355,1) 1.5s backwards; }
+    .signal-chart i { animation: intro-bar-in .7s cubic-bezier(.25,.46,.45,.94) calc(1.9s + var(--i, 0) * .025s) backwards; }
+    .cursor-one { animation: intro-cursor-in .45s cubic-bezier(.215,.61,.355,1) 2.675s backwards; }
+    .cursor-two { animation: intro-cursor-in .45s cubic-bezier(.215,.61,.355,1) 2.795s backwards; }
+    .hero-stage-shell { animation: intro-stage-in 1.05s cubic-bezier(.215,.61,.355,1) 2.845s backwards; }
+  }
+
 </style>
 
 <script>
@@ -1501,21 +1531,8 @@ const year = new Date().getFullYear();
   window.addEventListener("scroll", syncHeader, { passive: true });
 
   if (!reducedMotion) {
-    const intro = gsap.timeline({ defaults: { ease: "power3.out" } });
-    const heroLines = gsap.utils.toArray<HTMLElement>(".hero-line > span");
-    const signalBars = gsap.utils.toArray<HTMLElement>(".signal-chart i");
-
-    intro
-      .from(".site-header", { yPercent: -100, duration: .7 })
-      .from(".hero-badge", { y: 18, autoAlpha: 0, duration: .55 }, "-=.25")
-      .from(heroLines, { yPercent: 112, rotate: 2, duration: .9, stagger: .11 }, "-=.25")
-      .from(".hero-lead", { y: 24, autoAlpha: 0, duration: .7 }, "-=.5")
-      .from(".hero-actions, .hero-notes, .hero-notice", { y: 18, autoAlpha: 0, duration: .6, stagger: .09 }, "-=.45")
-      .from(".hero-signal", { x: 46, rotateY: -7, autoAlpha: 0, duration: .95 }, "-=.9")
-      .from(signalBars, { scaleY: 0, duration: .7, stagger: .025, ease: "power2.out" }, "-=.55")
-      .from(".signal-cursor", { scale: .75, autoAlpha: 0, duration: .45, stagger: .12 }, "-=.35")
-      .from(".hero-stage-shell", { y: 90, rotateX: 8, autoAlpha: 0, duration: 1.05 }, "-=.4");
-
+    // D53：首屏入场序列已由 CSS 在首次绘制即启动（见下方 <style> 的 intro keyframes），
+    // 此处只保留环境动画与滚动动画。
     gsap.to(".glow-one", {
       xPercent: -12,
       yPercent: 8,
