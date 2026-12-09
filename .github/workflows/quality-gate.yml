@@ -117,9 +117,11 @@ jobs:
           python-version: "3.10"
 
       - name: Install pinned Caddy for backup-window config validation
-        # 版本必须与生产主机 `caddy version` 一致；变更主机版本时同步更新。
+        # 版本必须与生产主机 `caddy version` 一致（主机 2026-12-09 读数 v2.11.3）；
+        # 变更主机版本时同步更新版本号与 sha256。sha256 固定校验防供应链替换。
         run: |
-          curl -sfL -o /tmp/caddy.tgz "https://github.com/caddyserver/caddy/releases/download/v2.9.1/caddy_2.9.1_linux_amd64.tar.gz"
+          curl -sfL -o /tmp/caddy.tgz "https://github.com/caddyserver/caddy/releases/download/v2.11.3/caddy_2.11.3_linux_amd64.tar.gz"
+          echo "3894577b14657feab3624d782f64175050211e52a228a6f57b4f24f4b0d970f3  /tmp/caddy.tgz" | sha256sum -c -
           tar -xzf /tmp/caddy.tgz -C /tmp caddy
           /tmp/caddy version
 
