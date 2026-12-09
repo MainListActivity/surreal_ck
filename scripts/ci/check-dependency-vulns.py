@@ -4,8 +4,8 @@
 格式沿用 osv-scanner.toml 的 [[IgnoredVulns]] id/effectiveUntil/reason。"""
 import datetime
 import json
+import re
 import sys
-import tomllib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -13,21 +13,20 @@ from cvss31 import base_score
 
 
 def load_exemptions(config_path: Path) -> dict[str, str]:
+    """解析 osv-scanner.toml 的 [[IgnoredVulns]] 段（CI python<3.11 无 tomllib，
+    该文件格式受控为扁平键值，微型解析足够）。"""
     if not config_path.exists():
         return {}
-    data = tomllib.loads(config_path.read_text(encoding="utf-8"))
     today = datetime.date.today()
     active = {}
-    for entry in data.get("IgnoredVulns", []):
-        until = entry.get("effectiveUntil")
-        vid = entry.get("id", "")
-        if not vid:
+    for block in re.split(r"\[\[IgnoredVulns\]\]", config_path.read_text(encoding="utf-8"))[1:]:
+        vid_m = re.search(r'^id\s*=\s*"([^"]+)"', block, re.M)
+        if not vid_m:
             continue
-        if until is not None:
-            expiry = until if isinstance(until, datetime.date) else datetime.date.fromisoformat(str(until))
-            if expiry < today:
-                continue
-        active[vid] = entry.get("reason", "")
+        until_m = re.search(r"^effectiveUntil\s*=\s*(\d{4}-\d{2}-\d{2})", block, re.M)
+        if until_m and datetime.date.fromisoformat(until_m.group(1)) < today:
+            continue
+        active[vid_m.group(1)] = ""
     return active
 
 
