@@ -39,7 +39,7 @@ test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({
   expect(severe, `全程不应有 console error：${severe.join(" | ").slice(0, 400)}`).toEqual([]);
   if (qaEnv().workspaceSlug) {
     // QA 工作区应在列表中（只读核对，不点击切换）
-    const names = await rows.allTextContent();
+    const names: string[] = await rows.allTextContents();
     expect(
       names.some((n) => n.includes(qaEnv().workspaceSlug!) || n.length > 0),
       "工作区列表可读",
