@@ -78,7 +78,7 @@ cleanup() {
     # 这里删除的只能是本次运行重复上传的副本（同一 release id 的重跑会再次上传）。
     # 运行中或状态未知：保留，交由工作进程结束时清理，或由运维读取后处理。
     case "$(state_of)" in
-      healthy|rolled-back|rollback-refused|rollback-failed|failed|refused|absent)
+      healthy|skipped-unchanged|rolled-back|rollback-refused|rollback-failed|failed|refused|absent)
         remote_rm "$remote_script" "$archive" "$env_additions" ;;
     esac
   fi
@@ -129,6 +129,11 @@ while :; do
     healthy)
       show_remote
       echo "release $release_id is healthy on origin"
+      exit 0
+      ;;
+    skipped-unchanged)
+      show_remote
+      echo "release $release_id: origin activation skipped, runtime fingerprint unchanged (no restart)"
       exit 0
       ;;
     rolled-back|rollback-refused|rollback-failed|failed|refused)
