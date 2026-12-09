@@ -497,7 +497,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     evidenceAbandonReason(workspaceDatabaseExists),
   );
   const meetingSfu = createPrivateMeetingSfu(env, recording?.start.bind(recording),
-    meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined);
+    meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined, recording?.ready.bind(recording));
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
     assertWorkspaceWritable,
     requireEvidence: env.NODE_ENV === "production" });
@@ -540,7 +540,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser, evidence: meetingEvidence,
       service: roster, workspaceScope,
     }))
-    .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser }))
+    .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser, sfu: meetingSfu }))
     .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser, assertWorkspaceWritable }))
     .route("/", createInternalAiIdentityRoutes({ db: async () => getRootDatabaseSession("_system"), requireUser: options.requireUser?.() }))
     .route("/", createContentReaderRoutes({

@@ -29,6 +29,8 @@ export type LocalMediaListener = (source: MeetingSource, track: MediaStreamTrack
 
 export class LocalMedia {
   #devices: MediaDevicesLike;
+  #generation = 0;
+  #pending = new Set<Promise<DeviceError | null>>();
   #tracks = new Map<MeetingSource, MediaStreamTrack>();
   #listeners = new Set<LocalMediaListener>();
 
@@ -50,7 +52,14 @@ export class LocalMedia {
   }
 
   /** 打开单个源；失败返回分类错误，不影响其他源（摄像头拒绝仍可纯音频入会）。 */
-  async start(source: MeetingSource): Promise<DeviceError | null> {
+  start(source: MeetingSource): Promise<DeviceError | null> {
+    const pending = this.#start(source, this.#generation);
+    this.#pending.add(pending);
+    void pending.then(() => this.#pending.delete(pending), () => this.#pending.delete(pending));
+    return pending;
+  }
+
+  async #start(source: MeetingSource, generation: number): Promise<DeviceError | null> {
     if (this.#tracks.has(source)) return null;
     let stream: MediaStream;
     try {
@@ -71,6 +80,7 @@ export class LocalMedia {
     } catch (error) {
       return classifyDeviceError(error);
     }
+    if (generation !== this.#generation) { for (const track of stream.getTracks()) track.stop(); return null; }
     const [track, ...extra] = source === "microphone" ? stream.getAudioTracks() : stream.getVideoTracks();
     for (const other of [...extra, ...stream.getTracks().filter((t) => t !== track)]) other.stop();
     if (!track) return "not-found";
@@ -92,7 +102,13 @@ export class LocalMedia {
     this.#emit(source, null);
   }
 
+  async releaseForHandoff(): Promise<void> {
+    this.stopAll();
+    await Promise.allSettled([...this.#pending]);
+  }
+
   stopAll(): void {
+    this.#generation++;
     for (const source of [...this.#tracks.keys()]) this.stop(source);
   }
 

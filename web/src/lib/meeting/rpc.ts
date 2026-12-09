@@ -22,7 +22,10 @@ export type MeetingMember = {
   lease_expires_unix: number;
 };
 
+export type DailyMediaTopology = { topology: "mesh" | "switching" | "sfu"; generation: number; recording: boolean; interrupted: boolean; stopped: boolean };
+
 export type MeetingSnapshot = {
+  media?: DailyMediaTopology;
   workspace: string;
   room: MeetingRoom;
   local_join: string | null;
