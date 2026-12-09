@@ -93,6 +93,14 @@ class EntryEquivalenceTest(unittest.TestCase):
         # env 模板机制已废弃
         self.assertNotIn("backup-window.env", self.src)
 
+    def test_receipt_dir_passed_and_provisioned(self):
+        # dot #646 巡检回执：--receipt-dir 必须传入且路径正确；两套回执并存
+        self.assertIn("--receipt-dir /var/lib/surrealdb-offsite-backup-receipts", self.src)
+        # 原有 v1 回执三件套不得被替代
+        self.assertIn("RECEIPTS=/var/lib/surreal-ck-backup/receipts", self.src)
+        # root 侧按 runbook 属主/权限幂等创建（ubuntu:ubuntu 2750）
+        self.assertIn("install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts", self.src)
+
     def test_notify_flag_passed_to_backup(self):
         self.assertIn('--notify-export-complete "$NOTIFY"', self.src)
 

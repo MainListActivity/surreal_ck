@@ -33,6 +33,7 @@ if [ "${1:-}" = "--inner" ]; then
     --rclone-config /etc/surreal-ck-backup/rclone-rw.conf \
     --remote offsite:surreal-ck-offsite-backup/surrealdb \
     --confirm-fenced-source \
+    --receipt-dir /var/lib/surrealdb-offsite-backup-receipts \
     --notify-export-complete "$NOTIFY" | tee "$STDOUT_JSON"
 
   # 回执三件套：backup-<UTC时间戳>.json + latest.json，内容为备份脚本 stdout
@@ -52,6 +53,9 @@ fi
 # ---- root 侧：运行目录（ubuntu 0700）→ 编排器（root）→ 备份（su ubuntu）----
 # notify 标记由 ubuntu 备份进程写、root 编排器读，必须落在 ubuntu 可写的专用目录。
 install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
+# 巡检回执目录（backup-monitor.md 步骤 1 的属主/权限：ubuntu:ubuntu 2750，幂等创建）。
+# 备份进程以 ubuntu 运行并在其中写 0640 回执；root 侧只做幂等安装，失败即入口失败（fail-closed）。
+install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts
 
 # 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
 exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \
