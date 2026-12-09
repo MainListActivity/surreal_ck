@@ -58,6 +58,8 @@ type Room = MeetingSfuRoom & {
   recordingInterrupted?: boolean;
   recordingReadyUntil?: number;
   recordingProbe?: Promise<void>;
+  recordingNotice?: Promise<unknown>;
+  dailyStopping?: boolean;
   recordingWrites: Set<Promise<void>>;
   dailyRecording?: Awaited<ReturnType<DailyRecording>>;
   publishedTracks: Map<string, { at: number; payload: Parameters<RoomRecording["append"]>[3] }>;
@@ -79,7 +81,7 @@ export type RoomRecording = {
   append: (id: string, kind: string, at: number, payload: RecordingPayload) => Promise<void>;
 };
 export type DailyRecording = (workspace: string, room: string, host: string, at: number) =>
-  Promise<RoomRecording & { close(at: number): Promise<void>; canStop(): Promise<boolean>; stop(): Promise<void>; resume(): void }>;
+  Promise<RoomRecording & { jobFailures?(): Promise<{ failed: boolean; notFound: string[] }>; close(at: number): Promise<void>; canStop(): Promise<boolean>; stop(): Promise<void>; resume(): void }>;
 type PublishedTrackSink = (room: string, track: string, audio: boolean, at: number) => Promise<TrackStartOutcome>;
 type ClosedRecording = { recording: RoomRecording; tracks: Set<string>; expiresAt: number };
 type SfuParticipant = MeetingSfuParticipant & {
@@ -149,6 +151,8 @@ export class PrivateMeetingSfu {
   private queue: Promise<unknown> = Promise.resolve();
   private ready = false;
   private sweeping = false;
+  private reconcilingDaily = false;
+  private lastDailyRoom?: string;
   private ticker?: ReturnType<typeof setInterval>;
   readonly signalUrl: string;
 
@@ -329,7 +333,9 @@ export class PrivateMeetingSfu {
   private publishRecording(room: Room): Promise<unknown> {
     if (!this.admin.updateRoomMetadata) return Promise.reject(unavailable());
     const state = room.recordingInterrupted ? "interrupted" : room.recording ? "active" : "stopped";
-    return this.upstream(() => this.admin.updateRoomMetadata!(ROOM_PREFIX + room.id, JSON.stringify({ recording: state })));
+    // 同房按状态顺序写，避免较慢的中断通知覆盖随后成功的停止通知。
+    const publish = () => this.upstream(() => this.admin.updateRoomMetadata!(ROOM_PREFIX + room.id, JSON.stringify({ recording: state })));
+    return room.recordingNotice = (room.recordingNotice ?? Promise.resolve()).then(publish, publish);
   }
 
   private async interruptRecording(room: Room) {
@@ -398,6 +404,7 @@ export class PrivateMeetingSfu {
     });
     this.ready = true;
     this.ticker = setInterval(() => {
+      void this.reconcileDailyJobs();
       if (this.sweeping) return;
       this.sweeping = true;
       void this.serial(() => this.sweep())
@@ -456,6 +463,34 @@ export class PrivateMeetingSfu {
         expiresAt: this.now() + WEBHOOK_GRACE_MS });
     }
     room.recording = undefined;
+  }
+
+  /** 每个 5 秒维护节拍最多一个房间，在途最多一个；与客户端人数无关，不占准入/会控队列。 */
+  async reconcileDailyJobs() {
+    if (this.reconcilingDaily) return;
+    const candidates = [...this.rooms.values()].filter((r) => !r.managed && !r.closing && !r.dailyStopping &&
+      !r.recordingInterrupted && r.recording && r.recording === r.dailyRecording && r.dailyRecording.jobFailures && r.publishedTracks.size);
+    if (!candidates.length) return;
+    const room = candidates[(candidates.findIndex((r) => r.id === this.lastDailyRoom) + 1) % candidates.length];
+    const daily = room.dailyRecording!;
+    this.lastDailyRoom = room.id;
+    this.reconcilingDaily = true;
+    try {
+      const { failed, notFound } = await daily.jobFailures!();
+      let missingLiveTrack = false;
+      if (!failed && notFound.length && this.admin.listParticipants) {
+        const current = await this.admin.listParticipants(ROOM_PREFIX + room.id);
+        const missing = new Set(notFound.filter((track) => {
+          const at = room.publishedTracks.get(track)?.at;
+          return at !== undefined && this.now() - at > TICK_MS;
+        }));
+        missingLiveTrack = current.some((person) => person.tracks.some((track) => missing.has(track.sid)));
+      }
+      if ((failed || missingLiveTrack) && this.rooms.get(room.id) === room && !room.closing && !room.dailyStopping &&
+        !room.recordingInterrupted && room.recording === daily) await this.interruptRecording(room);
+    } catch {
+      // 读取作业失败不等于作业终态；实际 API 各有超时，下一个轮次重试。
+    } finally { this.reconcilingDaily = false; }
   }
 
   private async sweep(): Promise<void> {
@@ -693,9 +728,10 @@ export class PrivateMeetingSfu {
           }
           await daily.close(this.now());
         }
+        room.dailyStopping = true;
         try { await this.upstream(() => daily.stop()); }
         catch (error) { await this.interruptRecording(room); throw error; }
-        finally { daily.resume(); }
+        finally { room.dailyStopping = false; daily.resume(); }
         this.closeRecording(room);
         room.recordingInterrupted = false;
         await this.publishRecording(room);

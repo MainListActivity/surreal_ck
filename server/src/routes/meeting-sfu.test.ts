@@ -517,6 +517,55 @@ test("日常录制开启与停止广播状态；初始采集失败公开中断�
   } finally { service.close(); }
 });
 
+test("无后续入场或 webhook：维护时钟发现真实已起录轨道的失败并向在场者广播一次", async () => {
+  let probes = 0;
+  const { service, host, notices, participants } = rosterTelemetryFixture(async () => {}, async () => ({
+    jobFailures: async () => { probes++; return { failed: true, notFound: [] }; },
+    append: async () => {}, close: async () => {}, canStop: async () => true,
+    stop: async () => {}, resume: () => {},
+  }));
+  try {
+    const room = await service.create(host, 2);
+    const grant = await service.credentials(host, room.id);
+    participants.push(new ParticipantInfo({ identity: decodeJwt(grant.token).sub!, tracks: [{ sid: "TR_active", type: TrackType.AUDIO }] }));
+    await service.startDailyRecording(host, room.id);
+    // 不产生任何服务端请求；只观察房间元数据广播接收器。
+    const until = Date.now() + 8000;
+    while (notices.length < 2 && Date.now() < until) await Bun.sleep(40);
+    expect(notices.map((s) => JSON.parse(s).recording)).toEqual(["active", "interrupted"]);
+    expect(service.recordingState(host, room.id).interrupted).toBe(true);
+    await service.reconcileDailyJobs();
+    expect(probes).toBe(1);
+  } finally { service.close(); }
+}, 10_000);
+
+test("慢作业读回不阻塞会控、不重复在途检查；短轨已离开及停止后的迟到失败均不告警", async () => {
+  const pending = Promise.withResolvers<{ failed: boolean; notFound: string[] }>();
+  let pendingRead = false, probes = 0;
+  const { service, host, notices, participants, advance } = rosterTelemetryFixture(async () => {}, async () => ({
+    jobFailures: async () => { probes++; return pendingRead ? pending.promise : { failed: false, notFound: ["TR_short"] }; },
+    append: async () => {}, close: async () => {}, canStop: async () => true, stop: async () => {}, resume: () => {},
+  }));
+  try {
+    const room = await service.create(host, 2);
+    const grant = await service.credentials(host, room.id);
+    participants.push(new ParticipantInfo({ identity: decodeJwt(grant.token).sub!, tracks: [{ sid: "TR_short", type: TrackType.AUDIO }] }));
+    await service.startDailyRecording(host, room.id);
+    participants[0].tracks = [];
+    for (let i = 0; i < 6; i++) advance();
+    await service.reconcileDailyJobs();
+    expect(service.recordingState(host, room.id).interrupted).toBeUndefined();
+    pendingRead = true;
+    const waiting = service.reconcileDailyJobs();
+    await service.reconcileDailyJobs();
+    expect(probes).toBe(2);
+    await service.stopDailyRecording(host, room.id);
+    pending.resolve({ failed: true, notFound: [] });
+    await waiting;
+    expect(notices.map((s) => JSON.parse(s).recording)).toEqual(["active", "stopped"]);
+  } finally { pending.resolve({ failed: false, notFound: [] }); service.close(); }
+});
+
 test("正式录制控制面丢失而无 webhook：签发新媒体前探测并关闭准入，状态通知不依赖新轨道", async () => {
   const { service, host, notices } = rosterTelemetryFixture(async () => {});
   try {
