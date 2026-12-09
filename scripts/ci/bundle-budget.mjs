@@ -45,6 +45,22 @@ if (!appChunk) {
   check("web App chunk(raw)", statSync(`${dist}assets/${appChunk}`).size, 2350 * 1024);
 }
 
+// D49 字体预算：首屏不得引用完整 CJK webfont（Noto Sans SC 已从字体栈移除，正文/表格走系统字体）；
+// Serif SC 只保留给标题/品牌位；css2 必须用可变字重轴语法（避免静态实例重复声明）
+const fontCssMatch = html.match(/css2\?family=([^"]+)/);
+if (!fontCssMatch) {
+  failures.push("index.html 缺少字体 css2 引用——字体加载结构异常");
+} else {
+  const query = decodeURIComponent(fontCssMatch[1]);
+  if (query.includes("Noto+Sans+SC") || query.includes("Noto Sans SC")) {
+    failures.push("首屏 css2 仍引用 Noto Sans SC——违反 D49（正文 CJK 应走系统字体栈）");
+  }
+  if (!/wght@\d+\.\.\d+/.test(query)) {
+    failures.push("首屏 css2 未使用可变字重轴语法（wght@xx..yy）");
+  }
+  console.log("ok 首屏 css2 无 Noto Sans SC 且为可变字重语法");
+}
+
 // xlsx 必须以独立 chunk 存在（动态 import 生效），否则意味着它被内联进了某个同步 chunk
 const xlsxChunk = assets.find((f) => /^xlsx-.*\.js$/.test(f) && !f.includes("worker"));
 if (!xlsxChunk) {
