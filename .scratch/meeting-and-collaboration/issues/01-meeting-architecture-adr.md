@@ -1,4 +1,4 @@
-Status: ready-for-human
+Status: done
 
 # 01 · 全场景会议架构与外部参会安全 ADR
 
@@ -22,14 +22,14 @@ Status: ready-for-human
 - [x] ADR 明确列出两类外部参会者（日常访客 vs 名册主体）的认证链路、令牌生命周期、单活互踢/吊销机制、枚举防护与限速常量。
 - [x] ADR 明确说明私有 SFU 选型依据、部署位置（遵循单一控制面与最小服务面原则）、带宽/并发上限估算与回退方案。
 - [x] ADR 明确列出现有 `069-native-meeting.surql` 的兼容与增量迁移策略，且经审查确认不包含任何法律/破产硬编码模型名。
-- [ ] 经独立复核（产品 + 工程/安全视角）确认无权责模糊或与 `frontend-direct-connect` / `workspace-as-database` ADR 冲突。 **待产品独立签核（阻塞）**：工程边界已复核。请产品与独立工程/安全复核 ADR §6，书面确认日常录制启用条件、正式会议告知及留存策略、原生名册入口范围；尚无完整联合签核。（[#341](https://github.com/MainListActivity/surreal_ck/pull/341)、[#343](https://github.com/MainListActivity/surreal_ck/pull/343)）
+- [x] 经独立复核（产品 + 工程/安全视角）确认无权责模糊或与 `frontend-direct-connect` / `workspace-as-database` ADR 冲突。下方 11-28 独立工程/安全复核及偏差闭环（[#341](https://github.com/MainListActivity/surreal_ck/pull/341)、[#343](https://github.com/MainListActivity/surreal_ck/pull/343)）覆盖直连、工作区隔离、媒体与存证信任边界。产品对录制、告知、留存与名册入口的剩余取舍已由 D47/D48 签核（[#605](https://github.com/MainListActivity/surreal_ck/pull/605)）。此框只验架构契约，不是新实现的安全审计、生产配置证明或真机验收。
 
 **依赖**：无（可立即开工）。  
 **验证方式**：文档契约审查 + 领域术语一致性核对（对照 `CONTEXT.md` 与 `docs/adr/`）。
 
 ## Comments
 
-- [架构与存证 ADR](../../../docs/adr/meeting-architecture-and-evidence.md)已起草并核对现有会议 schema、成员直连及工作区隔离契约。独立产品与工程/安全复核尚未完成，不记为 `done`。
+- [架构与存证 ADR](../../../docs/adr/meeting-architecture-and-evidence.md)已起草并核对现有会议 schema、成员直连及工作区隔离契约。起草时尚未完成联合复核；后续两部分证据见下文及上方验收框。
 
 ### 2026-11-28 独立工程与安全复核
 
@@ -59,4 +59,4 @@ Status: ready-for-human
 
 `pnpm lint` 零错误、零警告。`pnpm typecheck` 通过，Svelte 报告既有 12 条警告。会议套件首轮有一项既有 LiveKit 信令用例收到 503，完整重跑时 49 项均通过。
 
-联合验收保留 `ready-for-human`。录制和协议上线条件见 ADR §6。待产品负责人确认日常录制启用条件、正式会议告知及留存策略，以及原生名册入口的上线范围。
+2026-12-09 产品补签：D47 决定日常/正式两种录制模式、告知与留存；D48 决定首期名册只走 Web。详见 [ADR §6](../../../docs/adr/meeting-architecture-and-evidence.md#6-现行实现与上线条件)。M-01 文档复核结案；不得借此将 M-13 登录态、运维与真机项目勾选。
