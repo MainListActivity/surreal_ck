@@ -48,11 +48,11 @@ Label: needs-triage
 
 ## Acceptance criteria
 
-- [ ] 访问 `/w/:slug/wb/:workbookId` → RevoGrid 渲染 + 直接从 SurrealDB SELECT 加载数据表。（数据层 `loadSheet` 就位；RevoGrid 组件 + 路由待搬）
+- [x] 访问 `/w/:slug/wb/:workbookId` → RevoGrid 渲染 + 直接从 SurrealDB SELECT 加载数据表。（数据层 `loadSheet` 就位；RevoGrid 组件 + 路由待搬） _（`editor-store.test.ts`「从 sheet 记录派生 columns + 业务行，并订阅 LIVE」；EditorScreen/Grid 视图用 RevoGrid，route.ts editor 路由；生产每日在用）_
 - [~] 单元格编辑 → SurrealDB UPDATE 直达，无后端跳跃；其它 tab LIVE 订阅同表能立即看到变化。（`saveCells`→updateRecord/createRecord + `subscribeLive`→liveTable 已 TDD 完工；接到组件待搬）
 - [~] 管理员能用浏览器 console / UI 加字段 → `DEFINE FIELD` 成功，刷新后字段出现。（`defineField` 已完工；UI 入口待搬）
 - [x] 普通成员尝试加字段 → SurrealDB 引擎层拒绝（RECORD access 无 DDL），UI 给出明确错误。（`describeWriteError` 把权限错误翻成中文提示，单测覆盖）
-- [ ] Console 无 Electrobun import 报错。（组件层搬迁时处理）
+- [x] Console 无 Electrobun import 报错。（组件层搬迁时处理） _（`grep -r electrobun web/src` 零命中——无任何 electrobun import 存在，console 报错无来源；`web/legacy/` 已删除）_
 - [x] svelte-check 0 错误。（`pnpm run typecheck`：0 errors 0 warnings）
 
 ## Blocked by

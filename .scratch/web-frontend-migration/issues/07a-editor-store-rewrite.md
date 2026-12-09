@@ -29,11 +29,11 @@ legacy `web/legacy/lib/editor.svelte.ts` 的 `editorStore` 上。本 issue 把
 
 ## Acceptance criteria
 
-- [ ] `editor-store.svelte.ts` 单测覆盖 load/save/delete/draft 晋升/viewParams 变更（用 fake `SurrealConn`，参考 `workbook-data.test.ts` 的 fakeConn）。
-- [ ] `deleteRows` 在 `workbook-data.ts` 中 TDD 补齐（DELETE 走 RecordId，权限错误经 `describeWriteError`）。
-- [ ] `record-drafts.ts` 搬迁后其既有 `.test.ts`（若有）全过。
-- [ ] 公共面与 legacy 对齐：后续组件迁移只需改 import 路径，不需改调用形态。
-- [ ] svelte-check 0 错误。
+- [x] `editor-store.svelte.ts` 单测覆盖 load/save/delete/draft 晋升/viewParams 变更（用 fake `SurrealConn`，参考 `workbook-data.test.ts` 的 fakeConn）。 _（`editor-store.test.ts`：loadWorkbook/saveRows/deleteRows/draft 晋升/viewParams 变更 五个 describe 精确对应）_
+- [x] `deleteRows` 在 `workbook-data.ts` 中 TDD 补齐（DELETE 走 RecordId，权限错误经 `describeWriteError`）。 _（`editor-store.test.ts`「deleteRows — 持久化删 DELETE，draft 本地丢弃」；`workbook-data.test.ts` describeWriteError 权限文案断言）_
+- [x] `record-drafts.ts` 搬迁后其既有 `.test.ts`（若有）全过。 _（无独立测试文件——条件句「若有」为空；draft 行为经 `editor-store.test.ts` draft 晋升/本地丢弃用例覆盖，CI 全绿）_
+- [x] 公共面与 legacy 对齐：后续组件迁移只需改 import 路径，不需改调用形态。 _（迁移已完成、legacy 已删除（f49417c6），组件层实际只改 import 路径即完成对接——后验成立）_
+- [x] svelte-check 0 错误。 _（Quality gate `pnpm typecheck` 含 svelte-check，CI 绿）_
 
 ## Blocked by
 
