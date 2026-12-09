@@ -5,10 +5,10 @@
   "compatibility_date": "2025-01-01",
   "workers_dev": true,
   // 每分钟一轮：要抓 2~3 分钟级中断，拨测间隔须 ≤1 分钟。
-  // 连续两轮失败才告警，最坏检测延迟约 2 分钟 + 告警投递时间。（D58：KV 零写入后恢复调度）
+  // 连续两轮失败才告警，最坏检测延迟约 2 分钟 + 告警投递时间。
+  // D58：状态/历史已迁 D1（probe_state/probe_runs，与 RUM 同库不同表）——KV 写入降为 0，
+  // 每分钟 cron 只产生约 1440 行/天 D1 写入（免费额度 10 万行/天的 1.4%），调度随之恢复。
   "triggers": { "crons": ["* * * * *"] },
-  // D58 起状态/历史存 D1（probe_state/probe_runs 表，与 RUM 同库不同表）——KV 写入降为 0；
-  // 每分钟 cron 只产生约 1440 行/天 D1 写入（免费额度 10 万行/天的 1.4%）。
   "d1_databases": [
     { "binding": "PROBE_D1", "database_name": "sck-rum", "database_id": "__D1_DATABASE_ID__" }
   ],
