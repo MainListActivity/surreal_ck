@@ -1,4 +1,6 @@
-Status: ready-for-agent
+Status: done
+
+> 2026-12-09 四簇审计收口：01–14 全部 done，验收框经 #586 逐框复核（61 已满足引 main 证据 / 9 待老板决定 / 9 待 QA 登录态核验），无工程缺口；标头 ready-for-agent 为错位，本轮统一收口。
 
 # 法律内容访问权、订阅生效与授权 AI 研究
 
