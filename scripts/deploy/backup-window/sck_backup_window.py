@@ -242,6 +242,36 @@ def read_state(state_dir):
         return {}
 
 
+def verify_fence_intact(state):
+    """fenced=true 状态的逐项复核。返回违规项列表（空=围栏完好）；
+    复核本身无法判定时按违规处理（fail-closed）。"""
+    violations = []
+    flag = Path(state.get("flag_file", str(FLAG_FILE)))
+    if state.get("flag") and not flag.exists():
+        violations.append("flag-file-missing")
+    if state.get("caddy"):
+        try:
+            content = CADDYFILE.read_bytes()
+        except OSError:
+            violations.append("caddyfile-unreadable")
+        else:
+            if b'respond 503 "database backup maintenance window"' not in content:
+                violations.append("caddyfile-not-fenced")
+    if state.get("firewall"):
+        for binary in FIREWALLS:
+            try:
+                result = command(binary, "--wait", "10", "-C", "INPUT", *RULE, allowed=(0, 1))
+                if result.returncode != 0:
+                    violations.append(f"firewall-rule-missing:{Path(binary).name}")
+            except RuntimeError:
+                violations.append(f"firewall-check-failed:{Path(binary).name}")
+    for unit in state.get("owners", []):
+        result = command(SYSTEMCTL, "is-active", "--quiet", unit, allowed=(0, 1, 3, 4))
+        if result.returncode == 0:
+            violations.append(f"owner-still-active:{unit}")
+    return violations
+
+
 def fence(state_dir, flag_file=None):
     """建立围栏。写前登记：每一步的恢复信息先落 state.json 再执行，
     任何时刻崩溃后 `unfence` 都能凭状态完整恢复。任何失败即内部 unfence 回滚。"""
@@ -249,7 +279,13 @@ def fence(state_dir, flag_file=None):
         flag_file = FLAG_FILE
     state = read_state(state_dir)
     if state.get("fenced") is True:
-        return state
+        # 状态文件只是一面之词：主机重启后 iptables 规则消失、caddy 被手工改动、
+        # owner 服务被拉起等都会让「以为已围栏」变成假象。逐项复核，任一不符
+        # 先 unfence 再重新建立；恢复失败 fail-closed，不在状态不明的机器上备份。
+        violations = verify_fence_intact(state)
+        if not violations:
+            return state
+        unfence(state_dir)
     # 残留恢复信息（上次 fence 中途崩溃且未手工 unfence）必须先恢复干净：
     # 直接继续会用新 undo 覆盖旧恢复信息，caddy 原字节等内容将永久丢失。
     # 恢复失败即 fail-closed——不在状态不明的机器上执行备份。

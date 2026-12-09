@@ -134,9 +134,18 @@ class FenceUnfenceTest(unittest.TestCase):
         self.command = bw.command
 
     def _command_side_effect(self):
+        active = {"sck-owner-a.service": True}
+
         def side(*args, **kwargs):
-            if args[:2] == ("is-active", "--quiet") or (len(args) >= 3 and args[0] == bw.SYSTEMCTL and "is-active" in args):
-                return mock.Mock(returncode=0, stdout="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
+                active[args[2]] = False
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "start":
+                active[args[2]] = True
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and "is-active" in args:
+                unit = args[-1]
+                return mock.Mock(returncode=0 if active.get(unit, True) else 3, stdout="")
             if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
                 return mock.Mock(returncode=0, stdout="sck-owner-a.service loaded active running x\n")
             return mock.Mock(returncode=0, stdout="", stderr="")
@@ -155,9 +164,12 @@ class FenceUnfenceTest(unittest.TestCase):
     def test_fence_idempotent(self):
         self.command.side_effect = self._command_side_effect()
         bw.fence(self.state_dir, flag_file=self.flag)
-        count = self.command.call_count
+        self.command.reset_mock()
         bw.fence(self.state_dir, flag_file=self.flag)
-        self.assertEqual(self.command.call_count, count)
+        # 复核只允许只读检查（-C / is-active / list-units / validate），不得有变更动作
+        mutating = [c for c in self.command.call_args_list
+                    if len(c.args) >= 2 and c.args[1] in ("reload", "stop", "start", "-I", "-D")]
+        self.assertEqual(mutating, [], f"重复 fence 产生了变更动作: {mutating}")
 
     def test_unfence_restores_everything(self):
         self.command.side_effect = self._command_side_effect()
@@ -237,7 +249,7 @@ class UnfenceIsolationTest(unittest.TestCase):
         self.command = bw.command
 
     def _side_effect(self, fail_on=(), fail_after_owner_stop=False):
-        state = {"owner_stopped": False}
+        state = {"owner_stopped": False, "active": {"sck-owner-a.service": True}}
         remaining = list(fail_on)
 
         def side(*args, **kwargs):
@@ -252,12 +264,18 @@ class UnfenceIsolationTest(unittest.TestCase):
                 raise RuntimeError(f"mock failure on {args[:2]}")
             if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
                 return mock.Mock(returncode=0, stdout="sck-owner-a.service loaded active running x\n")
-            if len(args) >= 2 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
                 state["owner_stopped"] = True
+                state["active"][args[2]] = False
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "start":
+                state["active"][args[2]] = True
                 return mock.Mock(returncode=0, stdout="", stderr="")
             if "is-active" in args:
-                return mock.Mock(returncode=0, stdout="")
+                unit = args[-1]
+                return mock.Mock(returncode=0 if state["active"].get(unit, True) else 3, stdout="")
             return mock.Mock(returncode=0, stdout="", stderr="")
+        side.state = state
         return side
 
     def test_a_reload_failure_restores_disk_config_bytes(self):
@@ -379,6 +397,83 @@ class UnfenceIsolationTest(unittest.TestCase):
             bw.fence(self.state_dir)
         # 未建立新围栏
         self.assertIsNot(bw.read_state(self.state_dir).get("fenced"), True)
+
+    def test_fenced_true_intact_returns_without_refence(self):
+        """fenced=true 且围栏完好：直接沿用，无 unfence/重围动作。"""
+        self.command.side_effect = self._side_effect()
+        bw.fence(self.state_dir)
+        self.command.reset_mock()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        restoring = [c for c in self.command.call_args_list
+                     if len(c.args) >= 2 and c.args[1] in ("reload", "stop", "start")]
+        self.assertEqual(restoring, [])
+
+    def test_fenced_true_firewall_rule_missing_triggers_refence(self):
+        """fenced=true 但防火墙规则已消失（如主机重启）：先 unfence 再重围。"""
+        self.command.side_effect = self._side_effect()
+        bw.fence(self.state_dir)
+        # 模拟规则丢失：-C 检查返回 1
+        original_firewall = bw.firewall
+
+        def degraded(*args, **kwargs):
+            if len(args) >= 3 and args[1] == "--wait" and "-C" in args:
+                return mock.Mock(returncode=1, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        # firewall 本身被 patch；改为在 command 层模拟 -C 失败
+        def side(*args, **kwargs):
+            if "-C" in args and "INPUT" in args:
+                return mock.Mock(returncode=1, stdout="", stderr="")
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                return mock.Mock(returncode=0, stdout="sck-owner-a.service loaded active running x\n")
+            if "is-active" in args:
+                return mock.Mock(returncode=3, stdout="")  # owner 已停（复核通过项）
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        self.command.side_effect = side
+        self.command.reset_mock()
+        bw.firewall.reset_mock()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        # 发生了 unfence（start owner）+ 重围（防火墙重新加规则）
+        starts = [c for c in self.command.call_args_list if len(c.args) >= 2 and c.args[1] == "start"]
+        self.assertTrue(starts, "规则缺失未触发 unfence")
+        # firewall 为模块级 mock：验证 unfence 删规则 + 重围加规则都被调用
+        fw_calls = [c.args[0] for c in bw.firewall.call_args_list]
+        self.assertIn(False, fw_calls, "规则缺失未触发 unfence 删规则")
+        self.assertIn(True, fw_calls, "规则缺失未重新加防火墙规则")
+
+    def test_fenced_true_caddyfile_reverted_triggers_refence(self):
+        """fenced=true 但磁盘 Caddyfile 已被改回非围栏版本：先 unfence 再重围。"""
+        self.command.side_effect = self._side_effect()
+        bw.fence(self.state_dir)
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)  # 磁盘被改回
+        self.command.side_effect = self._side_effect()
+        self.command.reset_mock()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        # 重围后磁盘必须又是围栏版本
+        self.assertIn(b"respond 503", bw.CADDYFILE.read_bytes())
+
+    def test_fenced_true_flag_missing_triggers_refence(self):
+        self.command.side_effect = self._side_effect()
+        bw.fence(self.state_dir)
+        self.flag.unlink()
+        self.command.reset_mock()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        self.assertTrue(self.flag.exists(), "重围后标记文件未重建")
+
+    def test_fenced_true_owner_restarted_triggers_refence(self):
+        side = self._side_effect()
+        self.command.side_effect = side
+        bw.fence(self.state_dir)
+        # owner 被外部拉起（等价于有人在主机上 systemctl start）
+        side.state["active"]["sck-owner-a.service"] = True
+        self.command.reset_mock()
+        state = bw.fence(self.state_dir)
+        self.assertTrue(state["fenced"])
+        # 复核发现 owner 活动 → unfence+重围；终态 owner 必须再次被停
+        self.assertFalse(side.state["active"]["sck-owner-a.service"])
 
     def test_c_unfence_failure_exits_nonzero_even_when_backup_succeeds(self):
         """(c) 备份成功但解围栏失败：退出非零（OnFailure 告警的触发前提）。"""
