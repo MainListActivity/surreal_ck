@@ -429,6 +429,15 @@ test("仅主持人可开启及停止日常录制；停止后排队封存且不�
     const endpoint = `/api/meeting/sfu/rooms/${room.id}/recording`;
     const request = (method: string, subject: string) => app.request(endpoint,
       { method, headers: { Authorization: `${subject}|workspace1` } });
+    // 匿名请求走真实 requireOidc 的缺凭证分支；其余角色用合成 workspace 身份。
+    const anonymous = createMeetingSfuRoutes({ config, service }).onError(handleError);
+    for (const method of ["POST", "DELETE"]) {
+      for (const headers of [undefined, { Cookie: "__Secure-meeting-v2=fixture" }]) {
+        expect((await anonymous.request(endpoint, { method, headers })).status).toBe(401);
+      }
+      expect((await app.request(endpoint, { method, headers: { Authorization: host.subject + "|elsewhere" } })).status).toBe(403);
+      expect((await request(method, "roster-admin2")).status).toBe(403);
+    }
     expect(await (await request("GET", guest.subject)).json()).toEqual({ recording: false, consentRequired: false });
     expect((await request("POST", guest.subject)).status).toBe(403);
     expect(started).toEqual([]);
