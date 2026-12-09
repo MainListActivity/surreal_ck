@@ -118,7 +118,7 @@ test("claims-hints: 行分析领域提示（模板与非模板对比）", async 
   test.setTimeout(240_000);
   const session = await loginRole(browser, "primary");
   if (!session) test.skip(true, `缺少 ${roleEnvNames("primary")}`);
-  const page = session.page;
+  const page = session!.page;
   await page.waitForTimeout(3_000);
 
   // 行分析是 AI 能力：找到行分析入口（行右键菜单或工具栏）
