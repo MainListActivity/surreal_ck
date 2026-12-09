@@ -45,6 +45,8 @@ export async function runDeliveryLoop(options: {
     const timer = setTimeout(done, ms);
     options.stop.addEventListener("abort", done, { once: true });
   }));
+  let lastErrored = false;
+  let lastErrorLogAt = 0;
   while (!options.stop.aborted) {
     if (!sweep && Date.now() >= nextSweep) {
       nextSweep = Date.now() + 60_000;
@@ -57,6 +59,8 @@ export async function runDeliveryLoop(options: {
         claimed = true;
         idleMs = pollMs;
       });
+      lastErrored = false;
+      lastErrorLogAt = 0;
       if (advanced) {
         idleMs = pollMs;
         continue;
@@ -66,7 +70,20 @@ export async function runDeliveryLoop(options: {
         idleMs = Math.min(maxPollMs, idleMs * 2);
       }
     } catch {
-      if (!options.abortStage.aborted) options.onStageError();
+      if (!options.abortStage.aborted) {
+        // 连续失败（如备份围栏/控制面 outage）：首次错误保持快轮询以捕捉瞬时抖动，
+        // 其后按 idle 同样节奏退避；错误日志 60 秒窗口合并，避免每秒刷屏淹没真实告警。
+        const now = Date.now();
+        if (lastErrorLogAt === 0 || now - lastErrorLogAt >= 60_000) {
+          lastErrorLogAt = now;
+          options.onStageError();
+        }
+        if (lastErrored) {
+          delayMs = idleMs;
+          idleMs = Math.min(maxPollMs, idleMs * 2);
+        }
+        lastErrored = true;
+      }
     }
     const min = Math.max(pollMs, delayMs * 0.8);
     const max = Math.min(maxPollMs, delayMs * 1.2);

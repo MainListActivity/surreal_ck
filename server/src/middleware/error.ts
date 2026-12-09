@@ -4,6 +4,9 @@ import type { ApiError } from "@surreal-ck/shared";
 import { HttpError } from "../http-error";
 import type { AppBindings } from "../hono-types";
 
+const CLIENT_ERROR_DEDUPE_MS = 60_000;
+const clientErrorLogWindow = new Map<string, number>();
+
 export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   const isHttpError = err instanceof HttpError;
   const status = isHttpError ? err.status : 500;
@@ -14,10 +17,25 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
     : entry?.area === "claims" ? "操作暂未完成，请稍后重试" : "Internal server error";
 
   const rosterVerify = c.req.path === ROSTER_VERIFY_PATH;
-  if (!rosterVerify || code !== ROSTER_VERIFY_DENIED.code) {
+  const path = c.req.path.replace(/^\/api\/claims-portal\/([^/]+)\/[^/]+/u, "/api/claims-portal/$1/[redacted]");
+  if (status < 500) {
+    // 预期内 4xx（缺 token、凭证无效、限流等）是客户端/扫描器噪声而非运行缺陷：
+    // 降级为 warn 单行、不带堆栈，并按 method+path+status+code 60 秒窗口合并，保留总量可观测性。
+    const key = `${c.req.method} ${path} ${status} ${code}`;
+    const now = Date.now();
+    if (now - (clientErrorLogWindow.get(key) ?? 0) >= CLIENT_ERROR_DEDUPE_MS) {
+      clientErrorLogWindow.set(key, now);
+      console.warn("[http] client error", { method: c.req.method, path, status, code });
+      if (clientErrorLogWindow.size > 500) {
+        for (const [entry, at] of clientErrorLogWindow) {
+          if (now - at >= CLIENT_ERROR_DEDUPE_MS) clientErrorLogWindow.delete(entry);
+        }
+      }
+    }
+  } else if (!rosterVerify || code !== ROSTER_VERIFY_DENIED.code) {
     console.error("[http] unhandled error", {
       method: c.req.method,
-      path: c.req.path.replace(/^\/api\/claims-portal\/([^/]+)\/[^/]+/u, "/api/claims-portal/$1/[redacted]"),
+      path,
       status,
       code,
       // 数据库或上游错误的文本可能包含核验请求涉及的数据。

@@ -54,6 +54,31 @@ test("空领取指数退避并限制抖动，领取到订单即重置，推进�
   });
 });
 
+test("连续 stage 错误指数退避并在 60 秒窗口内合并错误日志", async () => {
+  const stop = new AbortController();
+  const delays: number[] = [];
+  let errors = 0;
+  await runDeliveryLoop({
+    runStage: async () => { throw new Error("fixture control plane unreachable"); },
+    sweep: async () => {},
+    stop: stop.signal,
+    abortStage: stop.signal,
+    onStageError: () => { errors++; },
+    onSweepError: () => {},
+    wait: async ms => {
+      delays.push(ms);
+      if (delays.length >= 7) stop.abort();
+    },
+  });
+  // 围栏/控制面 outage 期间连续失败：日志 60 秒窗口合并，测试中时间未推进故只记首次。
+  expect(errors).toBe(1);
+  // 首次错误保持快轮询（可能是瞬时抖动），其后连续错误按 idle 退避翻倍。
+  expect(delays[0]!).toBeLessThan(3_000);
+  expect(delays[1]!).toBeLessThan(3_000);
+  expect(delays[3]!).toBeGreaterThan(delays[1]!);
+  expect(delays[5]!).toBeGreaterThan(delays[3]!);
+});
+
 test("上传校验来源、过期及一次性票据，拒绝超长流和明文", async () => {
   const root = await mkdtemp(join(tmpdir(), "delivery-upload-"));
   try {
