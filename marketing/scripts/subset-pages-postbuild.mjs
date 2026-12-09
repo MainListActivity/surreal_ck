@@ -185,26 +185,39 @@ export async function subsetPages() {
           return face.ranges.some(([s, e]) => cp >= s && cp <= e);
         }).join("");
         if (!inRange) continue;
-        const input = await readFile(face.sourcePath);
-        const output = await subsetFont(input, inRange, {
-          targetFormat: "woff2",
-          ...(face.family.includes("Variable") ? { variationAxes: { wght: { min: 400, max: 700 } } } : {}),
-        });
-        const hash = createHash("sha256").update(output).digest("hex").slice(0, 12);
-        const fileName = `${pageId}.${face.sourceName}.${hash}.woff2`;
-        const dir = path.join(fontsDir, "pages");
-        await mkdir(dir, { recursive: true });
-        await writeFile(path.join(dir, fileName), output);
-        totalOut += output.byteLength;
         const critChars = isLatinFace
           ? (isSerif ? attribution.critSerifLatin : attribution.critSansLatin)
           : (isSerif ? attribution.critSerifCjk : attribution.critSansCjk);
         const critSet = new Set([...critChars]);
-        if ([...inRange].some((ch) => critSet.has(ch))) {
-          preload.push(`/fonts/pages/${fileName}`);
-        }
+        // 实验 C：分片内按首屏关键性再拆 critical/rest 两个文件——
+        // critical 小文件 preload（字形少、完成早），rest 按需加载。
+        // 两文件同 family 不同 unicode-range，浏览器按字符精确选择，视觉不变。
+        const critCharsInShard = [...inRange].filter((ch) => critSet.has(ch)).join("");
+        const restCharsInShard = [...inRange].filter((ch) => !critSet.has(ch)).join("");
         const shortFamily = face.family.includes("Spectral") ? "Spectral-Page" : face.family.includes("Jakarta") ? "PJS-Page" : isSerif ? "SerSC-Page" : "NSSC-Page";
-        blocks.push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(inRange)}}`);
+        const input = await readFile(face.sourcePath);
+        const dir = path.join(fontsDir, "pages");
+        await mkdir(dir, { recursive: true });
+        const subsets = [];
+        if (critCharsInShard) subsets.push({ chars: critCharsInShard, tag: "crit", critical: true });
+        if (restCharsInShard) subsets.push({ chars: restCharsInShard, tag: "rest", critical: false });
+        if (!restCharsInShard && !critCharsInShard) continue;
+        // 若整片全是 critical 或全是 rest，退化为单文件（沿用原文件名风格）
+        const single = subsets.length === 1;
+        for (const part of subsets) {
+          const output = await subsetFont(input, part.chars, {
+            targetFormat: "woff2",
+            ...(face.family.includes("Variable") ? { variationAxes: { wght: { min: 400, max: 700 } } } : {}),
+          });
+          const hash = createHash("sha256").update(output).digest("hex").slice(0, 12);
+          const fileName = single
+            ? `${pageId}.${face.sourceName}.${hash}.woff2`
+            : `${pageId}.${face.sourceName}.${part.tag}.${hash}.woff2`;
+          await writeFile(path.join(dir, fileName), output);
+          totalOut += output.byteLength;
+          if (part.critical) preload.push(`/fonts/pages/${fileName}`);
+          blocks.push(`@font-face{font-family:'${shortFamily}';font-style:${face.style};font-display:swap;font-weight:${face.family.includes("Variable") ? "400 700" : (face.weight ?? "400")};src:url(/fonts/pages/${fileName}) format('${face.format}');unicode-range:${unicodeRangeForText(part.chars)}}`);
+        }
       }
       if (!blocks.length) continue;
       // var 覆盖：page 子集优先，全站分片兜底未覆盖字符（同一品牌字体，视觉不变）
