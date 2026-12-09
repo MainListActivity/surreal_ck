@@ -1,5 +1,7 @@
-Status: ready-for-agent
-Label: ready-for-agent
+Status: done
+Label: done
+
+> 2026-12-09 四簇审计收口：01–13 全部 done，实现已随 PR #26（合并提交 `013023ca`，main 祖先）进入 main（server/web/shared/ops 全链）；标头 ready-for-agent 为错位，本轮统一收口。
 
 # 律师团队数据完善与运营闭环
 
