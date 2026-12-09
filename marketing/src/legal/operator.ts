@@ -32,7 +32,7 @@ export function filled(value: string | null): string {
 
 /** 法律文本版本：结账与交付授权时记录版本号与生效日期。 */
 export const legalVersions = {
-  terms: { version: "2026-12-03", effective: "December 3, 2026" },
-  privacy: { version: "2026-12-03", effective: "December 3, 2026" },
-  refunds: { version: "2026-12-03", effective: "December 3, 2026" },
+  terms: { sha256: "e37960e2cb1da456e91e24596a4d84a70167f4d8fadc2b418b45b66bf2ef0391", version: "2026-12-03", effective: "December 3, 2026" },
+  privacy: { sha256: "6dee89d4d2f2508de25d2806beb7c507bd94b840a2947ef6a6b9d5b4caeb2ec7", version: "2026-12-03", effective: "December 3, 2026" },
+  refunds: { sha256: "46029762677c00663a4140ae8dc5be36c7dd6171c08eba8beaf6b3711f2e9ee3", version: "2026-12-03", effective: "December 3, 2026" },
 } as const;
