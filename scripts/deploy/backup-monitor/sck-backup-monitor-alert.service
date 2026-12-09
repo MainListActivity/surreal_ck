@@ -1,0 +1,19 @@
+[Unit]
+Description=Report a backup monitor execution or notification failure to company ops
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=ops-alert.env:/etc/surreal-ck-backup-monitor/ops-alert.env
+ExecStart=/usr/bin/python3 /usr/local/sbin/sck-ops-alert --env-file ${CREDENTIALS_DIRECTORY}/ops-alert.env --company-only --backup-check monitor monitor_failed
+TimeoutStartSec=30s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+LimitCORE=0
