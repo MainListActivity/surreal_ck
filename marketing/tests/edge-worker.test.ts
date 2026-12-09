@@ -45,7 +45,7 @@ describe("请求区域", () => {
       headers: { cookie: `mp_region=${region === "eu" ? "cn" : "eu"}` },
     }), { cf: { country: region === "us" ? "DE" : "US" } });
     const response = await worker.fetch(override, { ASSETS: assets });
-    expect(await response.text()).toContain(`<html data-site-region="${region}">`);
+    expect(await response.text()).toContain(`<html data-site-region="${region}" data-region="${region}">`);
     expect(response.headers.getSetCookie()).toEqual([
       `mp_region=${region}; Path=/; Max-Age=31536000; SameSite=Lax; Secure; HttpOnly`,
     ]);
@@ -55,11 +55,11 @@ describe("请求区域", () => {
     const url = "https://www.maplayer.top/pricing/?region=EU";
     const override = Object.assign(new Request(url, { headers: { cookie: "mp_region=cn" } }), { cf: { country: "DE" } });
     const cookieResponse = await worker.fetch(override, { ASSETS: assets });
-    expect(await cookieResponse.text()).toContain('<html data-site-region="cn">');
+    expect(await cookieResponse.text()).toContain('<html data-site-region="cn" data-region="cn">');
     expect(cookieResponse.headers.getSetCookie()).toEqual([]);
 
     const geoResponse = await worker.fetch(Object.assign(new Request(url), { cf: { country: "DE" } }), { ASSETS: assets });
-    expect(await geoResponse.text()).toContain('<html data-site-region="eu">');
+    expect(await geoResponse.text()).toContain('<html data-site-region="eu" data-region="eu">');
     expect(geoResponse.headers.getSetCookie()).toEqual([]);
   });
 
@@ -79,7 +79,7 @@ describe("请求区域", () => {
     expect(redirect.headers.get("location")).toBe("https://www.maplayer.top/zh/?region=eu&utm_source=test");
 
     const landing = await worker.fetch(new Request(redirect.headers.get("location")!), { ASSETS: assets });
-    expect(await landing.text()).toContain('<html data-site-region="eu">');
+    expect(await landing.text()).toContain('<html data-site-region="eu" data-region="eu">');
     expect(landing.headers.getSetCookie()[0]).toStartWith("mp_region=eu;");
   });
 });

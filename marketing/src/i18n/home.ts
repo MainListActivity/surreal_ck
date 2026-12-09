@@ -298,6 +298,7 @@ const zh = {
     legalLinks: [
       { label: "隐私政策", href: "/zh/privacy/" },
       { label: "用户协议", href: "/zh/terms/" },
+      { label: "价格", href: "/zh/pricing/" },
     ],
     enter: "进入工作空间",
     copyright: "吉吉 Workspace",
