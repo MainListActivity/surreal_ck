@@ -1,4 +1,5 @@
-import { StringRecordId, Surreal, type ReconnectOptions } from "surrealdb";
+import { StringRecordId, type ReconnectOptions, type Surreal } from "surrealdb";
+import { createServerSurreal } from "../../src/db/surreal-close";
 import { withBoundedRetry, type RetryContext } from "./employee-gates";
 import type {
   SessionManagerStats,
@@ -41,7 +42,7 @@ type Queryable = {
 export type EmployeeRuntimeDeps = {
   surrealUrl: string;
   namespace: string;
-  /** 测试注入连接工厂；默认 new Surreal()。 */
+  /** 测试注入连接工厂；默认 createServerSurreal()。 */
   connect?: () => Surreal;
   /** 固定探测超时；生产默认 1500ms。 */
   probeTimeoutMs?: number;
@@ -352,7 +353,7 @@ export function createEmployeeRuntime(deps: EmployeeRuntimeDeps): EmployeeRuntim
     if (!allowed(key, epoch)) throw new Error(stopped ? "employee-runtime-stopped" : "employee-session-blocked");
     await closeSession(key);
     if (!allowed(key, epoch)) throw new Error("employee-session-blocked");
-    const db = deps.connect ? deps.connect() : new Surreal();
+    const db = deps.connect ? deps.connect() : createServerSurreal();
     const owned = connections.get(key) ?? new Set<Surreal>();
     owned.add(db);
     connections.set(key, owned);

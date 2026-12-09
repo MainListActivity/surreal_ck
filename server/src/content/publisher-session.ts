@@ -1,4 +1,5 @@
-import { Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 import { env } from "../env";
 import { getRootDatabaseSession } from "../db/root-connection";
 
@@ -25,7 +26,7 @@ export async function initContentPublisherSession(): Promise<void> {
   if (!secret) throw new Error("CONTENT_PUBLISHER_SECRET is required for isolated content publishing");
   const root = await getRootDatabaseSession(env.CONTENT_DATABASE);
   await provisionContentPublisher(root, secret);
-  const db = new Surreal();
+  const db = createServerSurreal();
   try {
     await db.connect(env.SURREAL_URL, { namespace: env.SURREAL_NS, database: env.CONTENT_DATABASE, reconnect: { attempts: 5, retryDelayMax: 60_000 } });
     await db.signin({
@@ -37,7 +38,7 @@ export async function initContentPublisherSession(): Promise<void> {
     publisher = db;
     signedInAt = Date.now();
   } catch (error) {
-    await db.close();
+    await closeSurrealBounded(db);
     throw error;
   }
 }
@@ -71,5 +72,5 @@ export async function closeContentPublisherSession(): Promise<void> {
   const db = publisher;
   publisher = null;
   signedInAt = 0;
-  if (db) await db.close();
+  if (db) await closeSurrealBounded(db);
 }

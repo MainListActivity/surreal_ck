@@ -21,9 +21,13 @@ export class RootSessionOpenTimeout extends Error {
   }
 }
 
+export function closeRootSessionBounded(session: RootDatabaseSession, timeoutMs = DEFAULT_CLOSE_TIMEOUT_MS): Promise<void> {
+  return withDeadline(timeoutMs,
+    new Error("root database session closing timed out"), () => session.closeSession()).then(() => undefined, () => undefined);
+}
+
 function closeSession(session: RootDatabaseSession, options: SessionTimeouts) {
-  return withDeadline(options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS,
-    new Error("root database session closing timed out"), () => session.closeSession()).catch(() => undefined);
+  return closeRootSessionBounded(session, options.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS);
 }
 
 function openSession<TSession extends RootDatabaseSession>(

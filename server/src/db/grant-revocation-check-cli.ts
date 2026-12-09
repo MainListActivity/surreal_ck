@@ -1,6 +1,6 @@
-import { Surreal } from "surrealdb";
 import { env } from "../env";
 import { GRANT_REVOCATION_TABLE, parseRevocationCount, revocationTableDefined } from "./grant-revocation-count";
+import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
  * 发布门禁受控检查（LCA13）：`_system.content_grant_revocation` 是否存在撤销行。
@@ -20,7 +20,7 @@ function fail(message: string): never {
 
 const timeout = setTimeout(() => fail("timed out after 10s"), 10_000);
 
-const db = new Surreal();
+const db = createServerSurreal();
 try {
   await db.connect(env.SURREAL_URL, {
     namespace: env.SURREAL_NS,
@@ -41,5 +41,5 @@ try {
   fail(error instanceof Error ? error.message : String(error));
 } finally {
   clearTimeout(timeout);
-  await db.close().catch(() => undefined);
+  await closeSurrealBounded(db);
 }

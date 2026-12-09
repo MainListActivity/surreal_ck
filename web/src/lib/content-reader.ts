@@ -7,6 +7,7 @@ import {
   type ContentReaderFailure,
 } from "@surreal-ck/shared";
 import { StringRecordId } from "surrealdb";
+import { closeSurrealBounded } from "./surreal-close";
 
 export type ContentPage = {
   versionId: string;
@@ -109,7 +110,7 @@ export function createContentReader(deps: ContentReaderDependencies) {
     generation++;
     const previous = connection;
     connection = null;
-    if (previous) await previous.close().catch(() => undefined);
+    if (previous) await closeSurrealBounded(previous);
   }
 
   return {
@@ -178,7 +179,7 @@ export function createContentReader(deps: ContentReaderDependencies) {
       } catch {
         return { ok: false, reason: "content_unavailable" };
       } finally {
-        if (connection !== next) await next.close().catch(() => undefined);
+        if (connection !== next) await closeSurrealBounded(next);
       }
     },
   };

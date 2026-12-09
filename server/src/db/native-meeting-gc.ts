@@ -1,5 +1,6 @@
 import { env } from "../env";
 import { createRootSessionSource } from "./root-connection";
+import { closeRootSessionBounded } from "./root-session-pool";
 
 type SweepSession = {
   use(scope: { namespace: string; database: string }): Promise<unknown>;
@@ -96,7 +97,7 @@ export function startNativeMeetingGc(): { stop(): Promise<void> } {
           console.warn("[native-meeting-gc] workspace sweep failed; will retry", { database });
         }, () => !stopped);
       } finally {
-        await session.closeSession();
+        await closeRootSessionBounded(session);
       }
     })().catch(() => {
       console.warn("[native-meeting-gc] sweep failed; will retry");

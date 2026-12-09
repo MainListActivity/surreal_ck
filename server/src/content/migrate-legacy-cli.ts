@@ -1,13 +1,13 @@
-import { Surreal } from "surrealdb";
 import { env } from "../env";
 import { ensurePlatformContentSchema } from "./schema";
 import { migrateLegacyPlatformContentIfNeeded } from "./migrate-legacy";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 
 if (!process.argv.includes("--writes-frozen")) {
   throw new Error("stop all old content writers, then pass --writes-frozen");
 }
-const root = new Surreal();
-const source = new Surreal();
+const root = createServerSurreal();
+const source = createServerSurreal();
 try {
   const authentication = { username: env.SURREAL_ROOT_USER, password: env.SURREAL_ROOT_PASS };
   await root.connect(env.SURREAL_URL, {
@@ -24,5 +24,5 @@ try {
     console.info("[platform-content] migration verified", summary);
   }
 } finally {
-  await Promise.all([root.close(), source.close()]);
+  await Promise.all([closeSurrealBounded(root), closeSurrealBounded(source)]);
 }

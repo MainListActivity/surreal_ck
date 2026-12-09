@@ -3,6 +3,7 @@ import { env } from "../env";
 import { retryAtomicConflict } from "./atomic-conflict-retry";
 import { instrumentSurrealQuery } from "./query-logging";
 import { createRootSessionPool, withScopedRootSessions } from "./root-session-pool";
+import { closeSurrealBounded, createServerSurreal } from "./surreal-close";
 
 /**
  * root 连接状态机（生产 /health 假阴性卡死修复）。
@@ -24,7 +25,7 @@ import { createRootSessionPool, withScopedRootSessions } from "./root-session-po
 export type RootConnectionState = "disconnected" | "connecting" | "connected";
 
 export type RootConnectionManagerOptions = {
-  /** 连接工厂（测试注入假连接；生产为 () => new Surreal()）。 */
+  /** 连接工厂（测试注入假连接；生产为 createServerSurreal）。 */
   createSurreal?: () => Surreal;
   /** 日志/查询埋点标签（业务连接为 root，/health 专用探测连接为 health-probe）。 */
   label?: string;
@@ -176,7 +177,7 @@ export class RootConnectionManager {
   private closing = false;
 
   constructor(options: RootConnectionManagerOptions = {}) {
-    this.createSurreal = options.createSurreal ?? (() => new Surreal());
+    this.createSurreal = options.createSurreal ?? createServerSurreal;
     this.label = options.label ?? "root";
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.minReconnectIntervalMs =
@@ -304,7 +305,7 @@ export class RootConnectionManager {
     // SDK 的 closeSession 会派发 detach RPC；必须先结束会话，再关底层 socket。
     // 并行关闭会让已派发的 detach 永远等不到响应，卡住整个 shutdown。
     await this.pool.closeAll();
-    await db?.close();
+    if (db) await closeSurrealBounded(db);
     await pending;
   }
 
@@ -369,19 +370,12 @@ export class RootConnectionManager {
       this.markDisconnected(`ops exercise disconnect, resume in ${hold}ms`);
     }
 
-    let closeBound: ReturnType<typeof setTimeout> | undefined;
     try {
       // close() 理论上有界；挂起也不能让演练端点无界等待——超时也按已断开处理。
-      await Promise.race([
-        current.close(),
-        new Promise((resolve) => {
-          closeBound = setTimeout(resolve, 2_000);
-        }),
-      ]);
+      await closeSurrealBounded(current, 2_000);
     } catch {
       // close 失败不阻塞演练：连接对象被丢弃，重连换新实例。
     } finally {
-      clearTimeout(closeBound);
       if (this.connection === current) {
         this.markDisconnected(`ops exercise disconnect, resume in ${hold}ms`);
       }
@@ -459,11 +453,7 @@ export class RootConnectionManager {
     const invalidated = () =>
       abort.signal.aborted || this.closing || this.lifecycle !== lifecycle;
     const closeCandidate = async () => {
-      try {
-        await db.close();
-      } catch {
-        // 已失效候选的清理不能改变当前连接或重试结果。
-      }
+      await closeSurrealBounded(db);
     };
     let onAbort = () => {};
     const cancelled = new Promise<never>((_, reject) => {
@@ -522,11 +512,7 @@ export class RootConnectionManager {
 
       await this.pool.closeAll();
       if (previousConnection && previousConnection !== db) {
-        try {
-          await previousConnection.close();
-        } catch {
-          // Ignore cleanup errors for a stale connection after reconnect.
-        }
+        await closeSurrealBounded(previousConnection);
       }
       return !this.closing && this.lifecycle === lifecycle && this.connection === db;
     } catch (error) {
