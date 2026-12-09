@@ -1,0 +1,49 @@
+name: CF binding preflight
+
+# Cloudflare 绑定类变更的合入前实证通道（教训固化：dry-run 不足以证明绑定可上传）。
+#
+# 安全边界（裁决要求，详见 scripts/ci/cf-binding-preflight.sh 头注）：
+#   - 只 checkout main（默认行为），只执行 main 上已审查的固定脚本与内嵌 canary 源码
+#   - 候选分支 wrangler.jsonc 仅作数据读取 + JSON 白名单校验，绝不执行候选任何代码
+#   - 不安装任何依赖（wrangler 经 pnpm dlx 固定版本，与 deploy-production 一致）
+#
+# 用法：workflow_dispatch，可选 ref 输入指定候选分支做配置数据校验。
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "候选分支（仅读取其 wrangler.jsonc 作数据校验，留空则跳过）"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Canary deploy + end-to-end D1 write proof
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # CF secrets 为 production 环境作用域（与 deploy-probe-worker 同模式）；
+    # 本工作流只在 main 上运行，满足环境分支保护。
+    environment:
+      name: production
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      # 显式 checkout main 且不引用 inputs.ref——执行面与候选输入完全隔离
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+
+      - name: Preflight canary deploy + end-to-end proof
+        run: bash scripts/ci/cf-binding-preflight.sh "${{ inputs.ref }}"
