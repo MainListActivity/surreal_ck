@@ -65,10 +65,11 @@ if (operation === "seed") {
   console.log(JSON.stringify({ root, tarBytes: Bun.file(output).size }));
 } else if (operation === "export") {
   if (!output) throw new Error("Fixture tar output required");
+  const grant = await archive.grant(scope.workspace, closeAt.meeting, "fixture-admin");
+  const stream = await archive.download(scope.workspace, closeAt.meeting, "fixture-admin", grant.token);
   const writer = Bun.file(output).writer();
   try {
-    const grant = await archive.grant(scope.workspace, closeAt.meeting, "fixture-admin");
-    for await (const chunk of await archive.download(scope.workspace, closeAt.meeting, "fixture-admin", grant.token)) writer.write(chunk);
+    for await (const chunk of stream) writer.write(chunk);
   } finally { await writer.end(); }
   console.log(JSON.stringify({ root: trustedRoot, tarBytes: Bun.file(output).size }));
 } else if (operation === "delete") {

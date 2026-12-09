@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real, local D50 acceptance. Never uses production directories, accounts or credentials."""
 import argparse
+import datetime as dt
 import hashlib
 import json
 import os
@@ -105,9 +106,12 @@ def exercise(args, scratch):
     if args.prepare_only:
         return
     remote = "qa:bucket/meeting-evidence"
-    receipt = as_json(run([sys.executable, SCRIPT, "backup", "--evidence-dir", paths["current"],
-                          "--remote", remote, "--rclone-config", config, "--custody-dir", paths["custody"],
-                          "--scratch", paths["work"]]))
+    def backup(current=paths["current"], ok=True):
+        return run([sys.executable, SCRIPT, "backup", "--evidence-dir", current,
+                    "--remote", remote, "--rclone-config", config, "--custody-dir", paths["custody"],
+                    "--scratch", paths["work"]], ok=ok)
+
+    receipt = as_json(backup())
     recorded = Path(receipt["receipt"])
     if not recorded.is_relative_to(paths["custody"]) or not recorded.is_file():
         raise RuntimeError("No independent-custody receipt")
@@ -122,9 +126,14 @@ def exercise(args, scratch):
     report("backup_real_rclone_alias_and_independent_receipt", snapshot_sha256=receipt["sha256"], bytes=snapshot.stat().st_size,
            encrypted_source_objects=len(exact_source), receipt_sha256=sha(recorded))
 
-    def restore(current=paths["current"], ok=True):
+    def restore(current=paths["current"], ok=True, custody_receipt=recorded):
         return run([sys.executable, SCRIPT, "restore", "--remote", remote, "--rclone-config", config,
-                    "--receipt", recorded, "--current-evidence-dir", current, "--staging-parent", paths["restore"],
+                    "--receipt", custody_receipt, "--current-evidence-dir", current, "--staging-parent", paths["restore"],
+                    "--scratch", paths["work"]], ok=ok)
+
+    def stage_loss(custody_receipt=recorded, ok=True):
+        return run([sys.executable, SCRIPT, "stage-loss", "--remote", remote, "--rclone-config", config,
+                    "--receipt", custody_receipt, "--staging-parent", paths["restore"],
                     "--scratch", paths["work"]], ok=ok)
 
     restored = as_json(restore())
@@ -164,6 +173,8 @@ def exercise(args, scratch):
     report("negative_proofs_rejected", wrong_workspace_key=True, wrong_trusted_root_exit=wrong.returncode,
            tampered_extracted_artifact_exit=tamper.returncode, tampered_remote_snapshot_exit=tampered_snapshot.returncode)
 
+    stale_source = scratch / "pre-delete-authority"
+    shutil.copytree(paths["current"], stale_source)
     deleted = as_json(fixture("delete", paths["current"]))
     live_tombstoned = inventory(paths["current"])
     later = as_json(restore())
@@ -196,6 +207,70 @@ def exercise(args, scratch):
     invalid = restore(untrusted, ok=False)
     report("missing_or_altered_current_authority_cannot_restore_media", missing_exit=missing.returncode,
            altered_receipt_bound_root_exit=invalid.returncode)
+
+    first_scope_name = str(first_scope.relative_to(late_stage))
+    observed_delete = as_json(backup())
+    old_record = json.loads(recorded.read_text())
+    later_record = json.loads(Path(observed_delete["receipt"]).read_text())
+    fence = paths["custody"] / "deletion-fences" / (first_scope_name + ".sha256")
+    if old_record["deletions"] or later_record["deletions"] != {first_scope_name: fence.read_text()}:
+        raise RuntimeError("The second backup did not independently witness the new deletion")
+    if fence.read_text() != live_tombstoned[first_scope_name + "/audit/delete-intent.json"]:
+        raise RuntimeError("Custody fence is not bound to the genuine encrypted delete intent")
+    stale_restore = restore(stale_source, ok=False)
+    stale_backup = backup(stale_source, ok=False)
+    for result in (stale_restore, stale_backup):
+        if "contradicts durable deletion fence" not in result.stderr:
+            raise RuntimeError("Pre-delete source did not fail at the monotonic deletion fence")
+    if inventory(paths["current"]) != live_tombstoned or fence.read_text() != later_record["deletions"][first_scope_name]:
+        raise RuntimeError("Rollback attempt changed the permanent custody fence or current source")
+    report("independent_custody_rejects_stale_source", later_snapshot_sha256=observed_delete["sha256"],
+           stale_restore_exit=stale_restore.returncode, stale_backup_exit=stale_backup.returncode,
+           custody_fences=len(later_record["deletions"]))
+    # Dispose of every source-vault copy before testing the whole-volume-loss mode.
+    for prior in (paths["current"], stale_source, seed_export_dir, untrusted):
+        shutil.rmtree(prior)
+    loss = as_json(stage_loss())
+    loss_path = Path(loss["stage"])
+    blocked_tar = loss_path / "BLOCKED-ciphertext.tar"
+    if (not loss_path.is_relative_to(paths["restore"]) or not loss["blocked"]
+            or loss["known_deleted_scopes"] != 1
+            or {p.name for p in loss_path.iterdir()} !=
+               {"BLOCKED-ciphertext.tar", "BLOCKED-NO-CURRENT-DELETION-AUTHORITY"}):
+        raise RuntimeError("Whole-volume-loss path returned a mountable vault or failed to block")
+    neighbor_manifest = json.loads((neighbor_pkg / "manifest.json").read_text())
+    b_prefix = f"v1/{neighbor_manifest['workspace']}/{neighbor_manifest['meeting']}/"
+    a_prefix = first_scope_name + "/"
+    is_payload = lambda name, prefix: name.startswith((prefix + "files/", prefix + "chunks/"))
+    with tarfile.open(snapshot) as original, tarfile.open(blocked_tar) as blocked:
+        before = {m.name: (m.size, hashlib.sha256(original.extractfile(m).read()).hexdigest()) for m in original}
+        after = {m.name: (m.size, hashlib.sha256(blocked.extractfile(m).read()).hexdigest()) for m in blocked}
+    if before.keys() != after.keys() or any(x.endswith("/root.sha256") for x in after):
+        raise RuntimeError("Blocked output leaks trusted roots or has missing/unexpected paths")
+    masked = sum(is_payload(name, a_prefix) and before[name][0] > 0 and value[0] == 0
+                 for name, value in after.items())
+    if (not masked or masked != len(first_payloads)
+            or any(value[0] != 0 for name, value in after.items() if is_payload(name, a_prefix))
+            or any(value != before[name] for name, value in after.items() if not is_payload(name, a_prefix))
+            or not any(value[0] > 0 for name, value in after.items() if is_payload(name, b_prefix))):
+        raise RuntimeError("Loss staging revived a deleted payload or modified another room's ciphertext")
+    failed_export = fixture("export", loss_path, scratch / "blocked-must-not-download.tar",
+                            package=neighbor_pkg, root=neighbor_info["root"], ok=False)
+    if (scratch / "blocked-must-not-download.tar").exists():
+        raise RuntimeError("Loss mode produced a downloadable package")
+    report("whole_volume_loss_emits_only_blocked_ciphertext", stage_tar_sha256=sha(blocked_tar),
+           deleted_scopes=loss["known_deleted_scopes"], deleted_payloads_zeroed=masked,
+           unchanged_neighbor_ciphertext=True, trusted_root_files=0, restored_live_vault=False,
+           download_exit=failed_export.returncode)
+
+    expired_stamp = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=36)).strftime("%Y%m%dT%H%M%SZ")
+    expired = dict(old_record, object=f"meeting-evidence-{expired_stamp}-{'a' * 32}.tar")
+    expired_receipt = paths["custody"] / (expired["object"] + ".receipt.json")
+    expired_receipt.write_text(json.dumps(expired))
+    expired_result = stage_loss(expired_receipt, ok=False)
+    if "outside 35-day restore window" not in expired_result.stderr:
+        raise RuntimeError("Aged backup did not fail at the 35-day window")
+    report("expired_snapshot_cannot_stage", snapshot_age_days=36, exit=expired_result.returncode)
 
 
 if __name__ == "__main__":
