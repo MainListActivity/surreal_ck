@@ -317,6 +317,11 @@ jobs:
       - name: Install Playwright chromium for marketing postbuild
         run: cd web && npx playwright install --with-deps chromium
 
+      - name: Install Chromium for marketing font subsetting
+        # subset-pages-postbuild.mjs（#634）用 playwright chromium 渲染 zh 页面归属字符；
+        # 与 quality-gate 浏览器测试同一安装方式。缺这步营销站构建直接失败。
+        run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
+
       - name: Build production sites
         env:
           SCK_RELEASE_SHA: ${{ env.RELEASE_SHA }}
