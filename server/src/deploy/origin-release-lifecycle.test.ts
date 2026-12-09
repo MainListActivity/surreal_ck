@@ -16,7 +16,7 @@ const APPROVAL = "approval/ref-1";
 const DEPLOY = "deploy-1";
 const BEFORE = "REVIEW_FIXTURE=before\nBASE_KEY=keep\n";
 const ADDITIONS = "REVIEW_FIXTURE=after-value-7f3\nNEW_K=new-value-9c1\n";
-const TERMINAL = ["healthy", "refused", "failed", "rolled-back", "rollback-refused", "rollback-failed"];
+const TERMINAL = ["healthy", "refused", "failed", "rolled-back", "rollback-refused", "rollback-failed", "skipped-unchanged"];
 const POLL_TIMEOUT_MS = 20_000;
 const TEST_TIMEOUT_MS = 40_000;
 
@@ -176,7 +176,7 @@ function parseKv(text: string): Record<string, string> {
   return out;
 }
 
-type StageOpts = { target?: TrialCompat; filtered?: boolean; envBody?: string; archiveBody?: string };
+type StageOpts = { target?: TrialCompat; filtered?: boolean; envBody?: string; archiveBody?: string; extraFiles?: Record<string, string> };
 
 // 生成发布包（tar.gz）与 env 增改文件，放入暂存目录（与 CI 上传位置一致）。
 function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
@@ -189,7 +189,17 @@ function stageRelease(h: Harness, id: string, opts: StageOpts = {}) {
     writeTrialTree(payload, opts.target ?? "explicit");
     writeStore(payload, opts.filtered !== false);
     writeChecker(payload);
-    const proc = Bun.spawnSync(["tar", "-czf", archive, "-C", payload, "server", "shared"]);
+    for (const [rel, body] of Object.entries(opts.extraFiles ?? {})) {
+      const targetPath = join(payload, rel);
+      mkdirSync(join(targetPath, ".."), { recursive: true });
+      writeFileSync(targetPath, body);
+    }
+    // 真实发布包含指纹工具自身（origin-release.sh 先从包内将其取出）；fixture 缺它时
+    // 指纹计算回退为完整激活，无法覆盖跳过路径。
+    const fpToolTarget = join(payload, "scripts", "deploy", "origin-runtime-fingerprint.py");
+    mkdirSync(join(fpToolTarget, ".."), { recursive: true });
+    copyFileSync(join(import.meta.dir, "../../../scripts/deploy/origin-runtime-fingerprint.py"), fpToolTarget);
+    const proc = Bun.spawnSync(["tar", "-czf", archive, "-C", payload, "server", "shared", "scripts"]);
     if (proc.exitCode !== 0) throw new Error("fixture tar failed");
   }
   writeFileSync(envPath, opts.envBody ?? ADDITIONS);
@@ -695,6 +705,84 @@ describe("origin-release 生命周期（脚本级）", () => {
       await waitTerminal(h, id);
       expect(statSync(h.stateDir).mode & 0o777).toBe(0o700);
       expect(statSync(join(h.stateDir, `${id}.log`)).mode & 0o777).toBe(0o600);
+    });
+  });
+
+  describe("运行时产物指纹跳过", () => {
+    t("相同运行时产物 → skipped-unchanged：不重启、不切换、不写 env，日志输出 skipped 行", async () => {
+      const h = makeHarness();
+      stageRelease(h, "rel-fp-a", { target: "explicit", filtered: true });
+      expect(launch(h, "rel-fp-a").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-a")).state).toBe("healthy");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(1);
+      const envAfterFirst = readText(h.envFile);
+
+      stageRelease(h, "rel-fp-b", { target: "explicit", filtered: true });
+      expect(launch(h, "rel-fp-b").exitCode).toBe(0);
+      const s = await waitTerminal(h, "rel-fp-b");
+      expect(s.state).toBe("skipped-unchanged");
+      expect(currentBasename(h)).toBe("rel-fp-a");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(1);
+      expect(countPrefix(gateCalls(h), "bunx:")).toBe(1);
+      expect(readText(h.envFile)).toBe(envAfterFirst);
+      const log = run(h, ["--log", "rel-fp-b"]).stdout;
+      expect(log).toContain("origin skipped: fingerprint unchanged");
+    });
+
+    t("server 文件变化 → 完整激活并输出 activated 行", async () => {
+      const h = makeHarness();
+      stageRelease(h, "rel-fp-c", { target: "explicit", filtered: true });
+      expect(launch(h, "rel-fp-c").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-c")).state).toBe("healthy");
+
+      stageRelease(h, "rel-fp-d", {
+        target: "explicit",
+        filtered: true,
+        extraFiles: { "server/src/routes/extra.ts": "// runtime change\n" },
+      });
+      expect(launch(h, "rel-fp-d").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-d")).state).toBe("healthy");
+      expect(currentBasename(h)).toBe("rel-fp-d");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(2);
+      const log = run(h, ["--log", "rel-fp-d"]).stdout;
+      expect(log).toContain("origin activated:");
+      expect(log).not.toContain("origin skipped");
+    });
+
+    t("runtime-release.json 不影响指纹：仅元信息不同仍跳过", async () => {
+      const h = makeHarness();
+      stageRelease(h, "rel-fp-e", {
+        target: "explicit",
+        filtered: true,
+        extraFiles: { "server/runtime-release.json": '{"sha":"aaa","deploymentId":"1"}\n' },
+      });
+      expect(launch(h, "rel-fp-e").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-e")).state).toBe("healthy");
+
+      stageRelease(h, "rel-fp-f", {
+        target: "explicit",
+        filtered: true,
+        extraFiles: { "server/runtime-release.json": '{"sha":"bbb","deploymentId":"2"}\n' },
+      });
+      expect(launch(h, "rel-fp-f").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-f")).state).toBe("skipped-unchanged");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(1);
+    });
+
+    t("env 增改不同 → 指纹失配，完整激活", async () => {
+      const h = makeHarness();
+      stageRelease(h, "rel-fp-g", { target: "explicit", filtered: true });
+      expect(launch(h, "rel-fp-g").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-g")).state).toBe("healthy");
+
+      stageRelease(h, "rel-fp-h", {
+        target: "explicit",
+        filtered: true,
+        envBody: "REVIEW_FIXTURE=rotated-value-zz9\nNEW_K=new-value-9c1\n",
+      });
+      expect(launch(h, "rel-fp-h").exitCode).toBe(0);
+      expect((await waitTerminal(h, "rel-fp-h")).state).toBe("healthy");
+      expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(2);
     });
   });
 });
