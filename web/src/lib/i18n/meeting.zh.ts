@@ -26,7 +26,7 @@ export const meetingZh = {
     share: (group: string, value: number) => `${group} ${value} 元`,
   },
   feedback: {
-    verification: { retry: "重试", unavailable: "安全验证暂未配置。" } as { error?: string; retry: string; unavailable: string },
+    verification: { error: "安全验证失败，请重试。", retry: "重试", unavailable: "安全验证暂未配置。" },
     browser: { wechat: "微信", dingtalk: "钉钉", feishu: "飞书", qq: "QQ", weibo: "微博", alipay: "支付宝", webview: "应用内置浏览器" },
     openSystemBrowser: "点击右上角在系统浏览器打开",
     https: "会议需要 HTTPS 安全连接",

@@ -72,6 +72,11 @@ function mountApp() {
 
 async function mountDefaultRoute() {
   const pathname = window.location.pathname;
+  if (pathname === "/auth/login" || pathname === "/auth/callback") {
+    // 登录前界面按浏览器语言/显式 lang 参数解析（此前只有会议公开路径解析，
+    // 英文浏览器首访会被带进中文 IdP 登录页）。登录后的语言偏好逻辑不受影响。
+    setPageLocale(resolvePublicLocale(window.location.search, navigator.languages, document.cookie));
+  }
   if (pathname === "/auth/login") {
     mountLogin();
     return;
