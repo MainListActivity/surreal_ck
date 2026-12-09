@@ -17,11 +17,68 @@ defaults:
 
 permissions: {}
 
+# 并行化结构（2026-12-09，墙钟 17.7min → 目标 <7min）：
+#   单 job 串行 → 6 个并行 job + 聚合 job。覆盖不降级：同一批命令，只改编排。
+#   - checks：lint + typecheck + python 维护测试 + 全部 build（含 docker 镜像）
+#   - server-test（matrix 4 片）：server 单测按 scripts/ci/shard-server-tests.mjs 分片，
+#     353 个测试文件不重不漏（每片跑前自校验）；ffmpeg 依赖文件亲和片 1
+#   - web-test：web/shared/ops/marketing 单测
+#   - fork-integration：公司 fork 安装 + surql validate + 真库集成测试 + CLAIMSE2E
+#   - browser-tests：Chromium 三套件（claims portal / office runtime / shadcn）+ 制品
+#   - quality（聚合）：required check 名「Quality gate」由本 job 产出，if: always()
+#     检查所有上游结果——任何 failure/cancelled 都判失败，skipped 仅容忍于
+#     docs-only 快速路径（见 pre 的注解）。
+# 文档快速路径：pull_request 且 diff 全部命中 .scratch/、docs/、根级 *.md 时，
+#   重 job 整体 skipped。main push 与 workflow_dispatch 永远全量——即便快速路径
+#   误判，main 会在几分钟内以全量兜底暴露。风险评估见本 PR 描述。
+
 jobs:
-  quality:
-    name: Quality gate
+  pre:
+    name: Classify changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Classify diff
+        id: classify
+        run: |
+          set -euo pipefail
+          docs_only=false
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base="${{ github.event.pull_request.base.sha }}"
+            # 允许清单：.scratch/ 与 docs/ 全部、根级 *.md。任一文件越界即全量。
+            if git diff --name-only "$base"...HEAD | grep -qvE '^(\.scratch/|docs/|[^/]+\.md$)'; then
+              docs_only=false
+            elif [ -z "$(git diff --name-only "$base"...HEAD)" ]; then
+              docs_only=false
+            else
+              docs_only=true
+            fi
+            echo "diff files:"
+            git diff --name-only "$base"...HEAD | head -30
+          fi
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          echo "docs_only=$docs_only"
+
+  checks:
+    name: Lint, typecheck and builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: pre
+    if: needs.pre.outputs.docs_only != 'true'
     permissions:
       contents: read
     steps:
@@ -53,6 +110,170 @@ jobs:
 
       - name: Typecheck
         run: pnpm typecheck
+
+      - name: Install Python 3.10 for production maintenance tests
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.10"
+
+      - name: Test host maintenance and backup scripts
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python3 scripts/deploy/render-surrealdb-dropin.test.py
+          python3 scripts/deploy/surrealdb-upgrade.test.py
+          python3 scripts/deploy/surrealdb-tikv-transfer.test.py
+          python3 scripts/deploy/surrealdb-offsite-backup.test.py
+          python3 scripts/deploy/delivery-state-backup.test.py
+          python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
+          python3 scripts/production-probe.test.py
+          systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
+            scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
+            scripts/deploy/delivery/surreal-ck-delivery-backup.timer
+
+      - name: Test delivery service update helper
+        run: python3 -B scripts/deploy/delivery/sck-delivery-update.test.py
+
+      - name: Build web application
+        run: pnpm --filter @surreal-ck/web build
+
+      - name: Build marketing site
+        run: pnpm build:marketing
+
+      - name: Build ops console
+        run: pnpm build:ops
+
+      - name: Build deployable server image
+        run: docker build --tag surreal-ck:quality .
+
+  server-test:
+    name: Server unit tests (shard ${{ matrix.shard }}/${{ matrix.of }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: pre
+    if: needs.pre.outputs.docs_only != 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+        of: [4]
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact pnpm and frozen dependencies
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
+
+      - name: Verify shard completeness
+        run: node scripts/ci/shard-server-tests.mjs --check --of ${{ matrix.of }}
+
+      - name: 安装存证回归使用的 FFmpeg（仅片 1：ffmpeg 依赖文件按亲和规则全部落在片 1）
+        if: matrix.shard == 1
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Test server shard
+        env:
+          RUN_DELIVERY_DRY_RUN: "1"
+        run: |
+          set -euo pipefail
+          cd server
+          files="$(node ../scripts/ci/shard-server-tests.mjs --shard ${{ matrix.shard }} --of ${{ matrix.of }})"
+          # 与 package.json test 脚本同一 preload 约定；文件清单由分片器给出（覆盖等价性由上面的 --check 保证）。
+          bun test $files --preload ./test/setup-env.ts
+
+  web-test:
+    name: Web, shared, ops and marketing unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: pre
+    if: needs.pre.outputs.docs_only != 'true'
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact pnpm and frozen dependencies
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
+
+      - name: Test non-server packages
+        env:
+          RUN_DELIVERY_DRY_RUN: "1"
+        run: |
+          set -euo pipefail
+          pnpm --filter @surreal-ck/web test
+          pnpm --filter @surreal-ck/shared test
+          pnpm --filter @surreal-ck/ops test
+          pnpm --filter @surreal-ck/marketing test
+          pnpm --filter deployer test
+
+  fork-integration:
+    name: Company fork integration tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: pre
+    if: needs.pre.outputs.docs_only != 'true'
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact pnpm and frozen dependencies
+        run: |
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
 
       - name: Install company SurrealDB fork for integration tests
         run: |
@@ -96,46 +317,6 @@ jobs:
           name: CLAIMSE2E
           path: ${{ runner.temp }}/CLAIMSE2E.json
           if-no-files-found: error
-
-      - name: 安装存证回归使用的 FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
-
-      - name: Test
-        env:
-          RUN_DELIVERY_DRY_RUN: "1"
-        run: pnpm test
-
-      - name: Install Chromium for claims portal regression
-        run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
-
-      - name: Test claims portal in Chromium
-        id: claims-browser
-        run: pnpm --filter @surreal-ck/web test:claims-portal-browser
-
-      - name: Test office runtime in Chromium
-        id: office-runtime-browser
-        run: pnpm --filter @surreal-ck/web test:office-runtime-browser
-
-      # SHADCN 验收证据链：bits-ui 交互行为（浮层/键盘/Escape/焦点陷阱/scroll-lock）纳入质量门，防止证据腐朽。
-      - name: Test shadcn interactions in Chromium
-        id: shadcn-interaction-browser
-        run: pnpm --filter @surreal-ck/web test:shadcn-interaction-browser
-
-      - name: Upload office runtime traces
-        if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: office-runtime-browser
-          path: web/test-results/office-runtime/
-          retention-days: 14
-
-      - name: Upload claims portal screenshots and traces
-        if: ${{ !cancelled() && (steps.claims-browser.outcome == 'success' || steps.claims-browser.outcome == 'failure') }}
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: claims-portal-browser
-          path: web/test-results/claims-portal/
-          retention-days: 14
 
       - name: Test bankruptcy lifecycle, distribution, Paddle Billing and legal operations against the company fork
         env:
@@ -202,37 +383,120 @@ jobs:
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
 
-      - name: Install Python 3.10 for production maintenance tests
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+  browser-tests:
+    name: Chromium browser tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    needs: pre
+    if: needs.pre.outputs.docs_only != 'true'
+    permissions:
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
         with:
-          python-version: "3.10"
+          egress-policy: audit
 
-      - name: Test host maintenance and backup scripts
-        env:
-          PYTHONDONTWRITEBYTECODE: "1"
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Install exact Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.11
+
+      - name: Install exact pnpm and frozen dependencies
         run: |
-          python3 scripts/deploy/render-surrealdb-dropin.test.py
-          python3 scripts/deploy/surrealdb-upgrade.test.py
-          python3 scripts/deploy/surrealdb-tikv-transfer.test.py
-          python3 scripts/deploy/surrealdb-offsite-backup.test.py
-          python3 scripts/deploy/delivery-state-backup.test.py
-          python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
-          python3 scripts/production-probe.test.py
-          systemd-analyze verify scripts/deploy/delivery/surreal-ck-delivery-backup.service \
-            scripts/deploy/delivery/surreal-ck-delivery-backup-alert.service \
-            scripts/deploy/delivery/surreal-ck-delivery-backup.timer
+          set -euo pipefail
+          corepack enable
+          corepack prepare pnpm@10.32.1 --activate
+          test "$(pnpm --version)" = "10.32.1"
+          pnpm install --frozen-lockfile
 
-      - name: Test delivery service update helper
-        run: python3 -B scripts/deploy/delivery/sck-delivery-update.test.py
+      - name: Install Chromium for claims portal regression
+        run: pnpm --filter @surreal-ck/web exec playwright install --with-deps --only-shell chromium
 
-      - name: Build web application
-        run: pnpm --filter @surreal-ck/web build
+      - name: Test claims portal in Chromium
+        id: claims-browser
+        run: pnpm --filter @surreal-ck/web test:claims-portal-browser
 
-      - name: Build marketing site
-        run: pnpm build:marketing
+      - name: Test office runtime in Chromium
+        id: office-runtime-browser
+        run: pnpm --filter @surreal-ck/web test:office-runtime-browser
 
-      - name: Build ops console
-        run: pnpm build:ops
+      # SHADCN 验收证据链：bits-ui 交互行为（浮层/键盘/Escape/焦点陷阱/scroll-lock）纳入质量门，防止证据腐朽。
+      - name: Test shadcn interactions in Chromium
+        id: shadcn-interaction-browser
+        run: pnpm --filter @surreal-ck/web test:shadcn-interaction-browser
 
-      - name: Build deployable server image
-        run: docker build --tag surreal-ck:quality .
+      - name: Upload office runtime traces
+        if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: office-runtime-browser
+          path: web/test-results/office-runtime/
+          retention-days: 14
+
+      - name: Upload claims portal screenshots and traces
+        if: ${{ !cancelled() && (steps.claims-browser.outcome == 'success' || steps.claims-browser.outcome == 'failure') }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: claims-portal-browser
+          path: web/test-results/claims-portal/
+          retention-days: 14
+
+  quality:
+    # 分支保护 required check 名。本 job 是唯一以「Quality gate」为名的 check，
+    # if: always() 保证上游失败时它仍然运行并把失败传播出去（否则 skipped 会吊死 PR）。
+    name: Quality gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    needs: [pre, checks, server-test, web-test, fork-integration, browser-tests]
+    if: always()
+    permissions:
+      contents: read
+    steps:
+      - name: Verify all upstream jobs
+        run: |
+          set -euo pipefail
+          failed=0
+          for pair in \
+            "pre:${{ needs.pre.result }}" \
+            "checks:${{ needs.checks.result }}" \
+            "server-test:${{ needs.server-test.result }}" \
+            "web-test:${{ needs.web-test.result }}" \
+            "fork-integration:${{ needs.fork-integration.result }}" \
+            "browser-tests:${{ needs.browser-tests.result }}"; do
+            name="${pair%%:*}"
+            result="${pair##*:}"
+            echo "$name: $result"
+            case "$result" in
+              success) ;;
+              skipped)
+                # skipped 仅合法于 docs-only 快速路径：此时 pre 必须成功且所有重 job 全部一致 skipped。
+                if [ "${{ needs.pre.result }}" != "success" ]; then
+                  echo "::error::$name skipped 但 pre 未成功——非 docs-only 路径的异常跳过"
+                  failed=1
+                fi
+                ;;
+              *)
+                echo "::error::$name 结果异常: $result"
+                failed=1
+                ;;
+            esac
+          done
+          # docs-only 快速路径的一致性断言：要么全部重 job skipped，要么一个都不许 skipped。
+          if [ "${{ needs.pre.result }}" = "success" ]; then
+            skipped_count=0
+            for result in "${{ needs.checks.result }}" "${{ needs.server-test.result }}" "${{ needs.web-test.result }}" "${{ needs.fork-integration.result }}" "${{ needs.browser-tests.result }}"; do
+              [ "$result" = "skipped" ] && skipped_count=$((skipped_count + 1))
+            done
+            if [ "$skipped_count" -gt 0 ] && [ "$skipped_count" -lt 5 ]; then
+              echo "::error::部分 job skipped（$skipped_count/5）——docs-only 快速路径必须一致跳过"
+              failed=1
+            fi
+          fi
+          [ "$failed" -eq 0 ] || exit 1
+          echo "Quality gate: all upstream jobs passed"
