@@ -1,4 +1,4 @@
-#!/usr/bin/env python3 -I
+#!/usr/bin/python3 -I
 """计算 origin server 运行时产物内容指纹。
 
 用法：origin-runtime-fingerprint.py --archive <release.tar.gz> [--env-additions <path>]
