@@ -14,6 +14,7 @@ import { HttpError } from "../http-error";
 import { requireOidc } from "../middleware/oidc";
 import type { CallerSessionFactory } from "./ai-chat";
 import { runResearchSave, type EmbeddingProvider } from "../resources/research-save";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 export type ResourceRoutesDeps = {
   /** 用调用者 OIDC token authenticate 出 SurrealDB workspace 会话；保存写入全部走它。 */
@@ -53,7 +54,7 @@ export function createResourceRoutes(deps: ResourceRoutesDeps) {
           await stream.writeSSE({ event: event.kind, data: JSON.stringify(event) });
         }
       } finally {
-        await session.close().catch(() => {});
+        await closeSurrealBounded(session);
       }
     });
   });

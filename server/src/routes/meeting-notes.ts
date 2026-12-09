@@ -14,6 +14,7 @@ import { generateMinutes, MAX_NAMES, MinutesError, type MeetingMinutes, type Min
 import { parseServiceAccount, serviceAccountToken } from "../meeting/transcribe-providers";
 import { requireOidc } from "../middleware/oidc";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 export type NotesSession = Pick<Surreal, "query" | "close">;
 export type MinutesGenerator = { model: string; generate: (input: MinutesInput) => Promise<MeetingMinutes> };
@@ -135,7 +136,7 @@ export function createMeetingNotesRoutes(options: Options) {
       };
       await session.query("UPDATE $note SET minutes_status = 'generating', minutes_error = NONE", { note }).collect();
     } catch (error) {
-      await session.close().catch(() => undefined);
+      await closeSurrealBounded(session);
       throw error;
     }
 
@@ -156,7 +157,7 @@ export function createMeetingNotesRoutes(options: Options) {
         ).catch(() => undefined);
       } finally {
         running.delete(key);
-        await session.close().catch(() => undefined);
+        await closeSurrealBounded(session);
       }
     })();
     options.onJob?.(job);

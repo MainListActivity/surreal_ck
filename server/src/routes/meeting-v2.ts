@@ -14,6 +14,7 @@ import { createCallerSession } from "../ai/caller-session";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 import { commandObject, invalidInvite, MeetingV2 } from "./meeting-v2-state";
 import { SurrealMeetingStore } from "./meeting-v2-store";
+import { closeSurrealBounded } from "../db/surreal-close";
 
 const path = "/api/meeting/v2";
 const cookie = "__Secure-meeting-v2";
@@ -75,7 +76,7 @@ async function inviteSubjects(token: string, recipients: string[]): Promise<stri
     ).collect();
     return subjects;
   } finally {
-    await db.close();
+    await closeSurrealBounded(db);
   }
 }
 

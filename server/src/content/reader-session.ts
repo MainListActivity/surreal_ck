@@ -1,4 +1,5 @@
-import { Surreal } from "surrealdb";
+import type { Surreal } from "surrealdb";
+import { closeSurrealBounded, createServerSurreal } from "../db/surreal-close";
 import { env } from "../env";
 import { getRootDatabaseSession } from "../db/root-connection";
 
@@ -18,13 +19,13 @@ export async function initContentProjectionSession(): Promise<void> {
     INSERT INTO content_projection_credential { id: content_projection_credential:server, secret_hash: crypto::argon2::generate($pass) }
       ON DUPLICATE KEY UPDATE secret_hash = crypto::argon2::generate($pass);
   `, { pass });
-  const db = new Surreal();
+  const db = createServerSurreal();
   try {
     await db.connect(env.SURREAL_URL, { namespace: env.SURREAL_NS, database: env.CONTENT_DATABASE, reconnect: { attempts: 5, retryDelayMax: 60_000 } });
     await db.signin({ namespace: env.SURREAL_NS, database: env.CONTENT_DATABASE, access: "content_projection_sync", variables: { pass } });
     session = db; secret = pass; signedAt = Date.now();
   } catch {
-    await db.close();
+    await closeSurrealBounded(db);
     throw new Error("content projection initialization failed");
   }
 }
@@ -43,5 +44,5 @@ export async function getContentProjectionSession(): Promise<ContentProjectionCl
 
 export async function closeContentProjectionSession(): Promise<void> {
   const db = session; session = null; secret = null;
-  await db?.close();
+  if (db) await closeSurrealBounded(db);
 }

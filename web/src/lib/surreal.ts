@@ -6,6 +6,7 @@ import {
 } from "@surreal-ck/shared/surreal-query-log";
 import { StringRecordId, Surreal, Table } from "surrealdb";
 import { createWorkspaceConnection, type ReconnectEnvironment } from "./surreal-reconnect";
+import { closeSurrealBounded } from "./surreal-close";
 
 export type ConnectionStatus =
   | "disconnected"
@@ -343,7 +344,7 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
   function retire(): Promise<void> {
     const previous = opening ?? db;
     opening = db = null;
-    if (previous) closing = previous.close().then(() => undefined);
+    if (previous) closing = closeSurrealBounded(previous);
     return closing;
   }
 
@@ -375,7 +376,7 @@ export function createSurrealClient(options: SurrealClientOptions = {}): Surreal
         await workspace.open();
         if (revision !== generation) throw superseded();
       } catch (error) {
-        await workspace.conn.close();
+        await closeSurrealBounded(workspace.conn);
         if (opening === workspace.conn) opening = null;
         throw error;
       }

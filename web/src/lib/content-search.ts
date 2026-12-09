@@ -1,6 +1,7 @@
 import { StringRecordId } from "surrealdb";
 import { CONTENT_SEARCH_COUNT_QUERY, CONTENT_SEARCH_QUERY, type ContentReaderFailure, type ContentSearchExchangeSuccess } from "@surreal-ck/shared";
 import { apiUrl } from "./api";
+import { closeSurrealBounded } from "./surreal-close";
 
 export type LegalSearchFilters = {
   keyword: string;
@@ -84,7 +85,7 @@ export function createContentSearch(deps: {
     generation++;
     const previous = db;
     db = null;
-    if (previous) await previous.close().catch(() => undefined);
+    if (previous) await closeSurrealBounded(previous);
   }
   return {
     close,
@@ -116,7 +117,7 @@ export function createContentSearch(deps: {
         deadline = expires;
         return "ready";
       } catch { return "unavailable"; }
-      finally { if (db !== next) await next.close().catch(() => undefined); }
+      finally { if (db !== next) await closeSurrealBounded(next); }
     },
     async search(filters: LegalSearchFilters, cursor: string | null = null): Promise<LegalSearchPage> {
       if (!db || deps.workspaceDb() !== workspaceDb || deps.nowSeconds() >= deadline) {
