@@ -19,6 +19,9 @@ import { websocket } from "../src/websocket";
 
 const baseline = process.argv.includes("--mesh-baseline");
 const audioOnly = process.argv.includes("--audio-only");
+const lateAdmission = process.argv.includes("--late-admission");
+const guestName = lateAdmission ? "晚入访客北辰" : "访客晨星";
+const testTone = lateAdmission ? 887 : 733;
 const origin = "http://localhost:27991";
 const localApi = "http://127.0.0.1:27990";
 const endpoint = "http://127.0.0.1:27880";
@@ -103,8 +106,8 @@ app.route("/", createMeetingSfuRoutes({
 }));
 const http = Bun.serve({ hostname: "127.0.0.1", port: 27990, fetch: app.fetch, websocket });
 const directory = await mkdtemp(join(tmpdir(), "astra1-chrome-"));
-let browser: ReturnType<typeof Bun.spawn> | undefined;
-let debug: WebSocket | undefined;
+const browsers: ReturnType<typeof Bun.spawn>[] = [];
+const debuggers: WebSocket[] = [];
 let hostKeepalive: ReturnType<typeof setInterval> | undefined;
 async function route(kind: string, op: string, data: Record<string, unknown> = {}, cookie?: string) {
   const member = kind === "member";
@@ -115,20 +118,16 @@ async function route(kind: string, op: string, data: Record<string, unknown> = {
   });
   return { status: response.status, body: await response.json(), cookie: response.headers.get("set-cookie")?.split(";")[0] };
 }
-async function main() {
-  const made = await route("member", "create", { nonce: room });
-  check(made.status === 200, "host creation failed");
-  // Bringing up a fresh dev browser can outlast the initial Mesh lease.
-  hostKeepalive = setInterval(() => { void route("member", "renew").catch(() => undefined); }, 1500);
-  const issued = await route("member", "guest_host", { action: "rotate", code: "012345" });
-  check(issued.status === 200, "host guest-link issue failed");
-  browser = Bun.spawn([chrome, "--headless", "--disable-background-networking", "--disable-background-timer-throttling",
+async function openGuest(profile: string, token: string, name: string, tone: number, colors = ["#ee00dd", "#22ee00"]) {
+  const browser = Bun.spawn([chrome, "--headless", "--disable-background-networking", "--disable-background-timer-throttling",
     "--autoplay-policy=no-user-gesture-required", "--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream",
-    "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${directory}`, "about:blank"],
+    "--remote-debugging-port=0", "--no-first-run", "--no-default-browser-check", `--user-data-dir=${profile}`, "about:blank"],
   { stdout: "ignore", stderr: "ignore" });
-  const port = await waitFor("Chrome DevTools did not start", async () => Number((await Bun.file(join(directory, "DevToolsActivePort")).text().catch(() => "")).split("\n")[0]));
+  browsers.push(browser);
+  const port = await waitFor("Chrome DevTools did not start", async () => Number((await Bun.file(join(profile, "DevToolsActivePort")).text().catch(() => "")).split("\n")[0]));
   const info = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as { type: string; webSocketDebuggerUrl: string }[];
-  const ws = debug = new WebSocket(info.find((item) => item.type === "page")!.webSocketDebuggerUrl);
+  const ws = new WebSocket(info.find((item) => item.type === "page")!.webSocketDebuggerUrl);
+  debuggers.push(ws);
   await new Promise<void>((resolve, reject) => { ws.onopen = () => resolve(); ws.onerror = reject; });
   let next = 0;
   const cdp = <T>(method: string, params: Record<string, unknown>) => new Promise<T>((resolve, reject) => {
@@ -160,7 +159,7 @@ async function main() {
     window.fetch = (input, init) => {
       if (typeof input === "string" && input.startsWith("/api/meeting/v2/") && init?.body) {
         const fields = JSON.parse(String(init.body));
-        window.fixtureRequest.push({kind:input.split("/").at(-1), op:fields.op, consent:fields.consent, at:Date.now()});
+        window.fixtureRequest.push({kind:input.split("/").at(-1), op:fields.op, consent:fields.consent, deliberateNegative:init.headers?.["x-fixture-negative"]==="1", at:Date.now()});
         if (input.endsWith("/member")) init = {...init,headers:{...init.headers,Authorization:"Bearer fixture-host"}};
       }
       const pending = originalFetch(input,init);
@@ -180,16 +179,16 @@ async function main() {
     };
     navigator.mediaDevices.getUserMedia = async (options) => {
       window.fixtureCapture.push({audio:!!options.audio,video:!!options.video,at:Date.now()});
-      if (options.audio) return window.fixtureAudio(733);
+      if (options.audio) return window.fixtureAudio(${tone});
       const canvas = document.createElement("canvas"); canvas.width=320; canvas.height=180;
       const ctx = canvas.getContext("2d");
       let frame = 0;
-      setInterval(() => { ctx.fillStyle=frame++%2 ? "#ee00dd" : "#22ee00"; ctx.fillRect(0,0,320,180); }, 100);
+      setInterval(() => { ctx.fillStyle=frame++%2 ? ${JSON.stringify(colors[0])} : ${JSON.stringify(colors[1])}; ctx.fillRect(0,0,320,180); }, 100);
       return canvas.captureStream(15);
     };
   })()`;
   await cdp("Page.addScriptToEvaluateOnNewDocument", { source: init });
-  const guestUrl = `${origin}/meeting/guest?lang=zh-CN#${issued.body.token}`;
+  const guestUrl = `${origin}/meeting/guest?lang=zh-CN#${token}`;
   for (let trial = 0; ; trial++) {
     await cdp("Page.navigate", { url: guestUrl });
     try {
@@ -201,11 +200,21 @@ async function main() {
     }
   }
   if (!await evaluate<boolean>('typeof window.fixtureAudio === "function"')) await evaluate(init);
-  await evaluate(`(() => { const f = document.querySelector("form"); const values=["访客晨星","012345"];
+  await evaluate(`(() => { const f = document.querySelector("form"); const values=[${JSON.stringify(name)},"012345"];
     [...f.querySelectorAll("input")].slice(0,2).forEach((el,i) => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,values[i]);
       el.dispatchEvent(new Event("input",{bubbles:true}));
     }); f.querySelector("button[type=submit]").click(); })()`);
+  return evaluate;
+}
+async function main() {
+  const made = await route("member", "create", { nonce: room });
+  check(made.status === 200, "host creation failed");
+  // Bringing up a fresh dev browser can outlast the initial Mesh lease.
+  hostKeepalive = setInterval(() => { void route("member", "renew").catch(() => undefined); }, 1500);
+  const issued = await route("member", "guest_host", { action: "rotate", code: "012345" });
+  check(issued.status === 200, "host guest-link issue failed");
+  let evaluate = await openGuest(join(directory, "early"), issued.body.token, "访客晨星", 733);
   const pending = await waitFor("no pending guest", async () => (await route("member", "guest_host", { action: "status" })).body.guests?.[0]);
   const approved = await route("member", "guest_host", { action: "admit", id: pending.id });
   check(approved.status === 200, "admission failed");
@@ -231,7 +240,7 @@ async function main() {
   await waitFor("recording notice did not appear", () => evaluate<boolean>('!!document.querySelector("[data-testid=daily-recording-consent]:not(:disabled)")'));
   const notice = await evaluate<{ text: string; credentials: number; capture: number; allMeshClosed: boolean }>(`({
     text:document.querySelector("[data-testid=daily-recording-media]").innerText,
-    credentials:fixtureRequest.filter(x=>x.op==="media_credentials").length,
+    credentials:fixtureRequest.filter(x=>x.op==="media_credentials"&&!x.deliberateNegative).length,
     capture:fixtureCapture.length,allMeshClosed:fixturePeers.every(p=>p.connectionState==="closed")})`);
   check(notice.text.includes("本场正在录制") && notice.credentials === 0 && notice.capture === 0 && notice.allMeshClosed, "privacy ordering failed " + JSON.stringify(notice));
   proof("guest_notice_before_credentials_or_capture_and_mesh_closed", notice);
@@ -252,17 +261,50 @@ async function main() {
   const oldIce = await evaluate<number>(`(async () => (await fetch("/api/meeting/v2/guest",{method:"POST",headers:{"Content-Type":"application/json","x-fixture-negative":"1"},body:JSON.stringify({op:"ice",connection:window.fixtureJoin})})).status)()`);
   check(oldIce === 409, "old Mesh ICE remained authorized");
   proof("old_mesh_ice_denied", { http: oldIce });
+  if (lateAdmission) {
+    evaluate = await openGuest(join(directory, "late"), issued.body.token, guestName, testTone, ["#eeaa00", "#0055ee"]);
+    const late = await waitFor("late guest did not enter the waiting room", async () => {
+      const status = await route("member", "guest_host", { action: "status" });
+      return status.body.guests?.find((g: { id: string }) => g.id !== pending.id);
+    });
+    await waitFor("late guest UI did not enter waiting", () => evaluate<boolean>('!!document.querySelector(".state.waiting")'));
+    const waiting = await evaluate<{ creds: number; capture: number; peers: number; denial: number }>(`(async () => {
+      const result = {creds:fixtureRequest.filter(x=>x.op==="media_credentials"&&!x.deliberateNegative).length,capture:fixtureCapture.length,peers:fixturePeers.length};
+      const r=await fetch("/api/meeting/v2/guest",{method:"POST",headers:{"Content-Type":"application/json","x-fixture-negative":"1"},body:JSON.stringify({op:"media_credentials",generation:${JSON.stringify(generation)},consent:true})});
+      return {...result,denial:r.status};
+    })()`);
+    check(waiting.creds === 0 && waiting.capture === 0 && waiting.peers === 0 && waiting.denial === 403, "late waiting guest minted media or credentials");
+    proof("late_guest_waiting_has_no_media_and_cannot_request_credentials", waiting);
+    const admit = await route("member", "guest_host", { action: "admit", id: late.id });
+    check(admit.status === 200, "late guest could not be admitted");
+    await waitFor("late guest recording notice did not appear", () => evaluate<boolean>('!!document.querySelector("[data-testid=daily-recording-consent]:not(:disabled)")'));
+    const beforeConsent = await evaluate<{ text: string; credentials: number; capture: number; peers: number; connected: boolean }>(`({
+      text:document.querySelector("[data-testid=daily-recording-media]").innerText,
+      credentials:fixtureRequest.filter(x=>x.op==="media_credentials"&&!x.deliberateNegative).length,capture:fixtureCapture.length,
+      peers:fixturePeers.length,connected:typeof fixtureJoin==="string"})`);
+    check(beforeConsent.text.includes("本场正在录制") && beforeConsent.credentials === 0 && beforeConsent.capture === 0 &&
+      beforeConsent.peers === 0 && beforeConsent.connected, "late guest had a media action before notice");
+    proof("late_admitted_guest_notice_before_implicit_credentials_or_capture", beforeConsent);
+    const noConsent = await evaluate<{ status: number; code: string }>(`(async () => {
+      const r=await fetch("/api/meeting/v2/guest",{method:"POST",headers:{"Content-Type":"application/json","x-fixture-negative":"1"},body:JSON.stringify({op:"media_credentials",generation:${JSON.stringify(generation)},connection:fixtureJoin})});
+      return {status:r.status,code:(await r.json()).error?.code};
+    })()`);
+    check(noConsent.status === 403 && noConsent.code === "meeting-recording-consent-required", "late admitted guest without notice consent was not denied");
+    const topology = await route("member", "media_topology");
+    check(topology.body.topology === "sfu" && topology.body.recording === true && topology.body.generation === generation, "late admission changed recording generation");
+    proof("late_admitted_guest_without_consent_denied_same_sfu_generation", { ...noConsent, generation });
+  }
   await evaluate('document.querySelector("[data-testid=daily-recording-consent]").click()');
   await waitFor("guest SFU never connected", () => evaluate<boolean>('!!document.querySelector("[data-testid=daily-sfu-connected]")'), 30_000);
   await evaluate(`[...document.querySelectorAll("[data-testid=daily-recording-media] button")].find((b)=>/开启麦克风|打开麦克风|unmute/i.test(b.textContent)).click()`);
   await waitFor("synthetic guest mic capture did not start", () => evaluate<boolean>("fixtureCapture.some(x=>x.audio)"));
   const track = await waitFor("signed LiveKit webhook did not attribute guest track", () => events.find((e) =>
-    e.kind === "track-published" && e.payload.name === "访客晨星" && e.payload.source === 2), 30_000);
+    e.kind === "track-published" && e.payload.name === guestName && e.payload.source === 2), 30_000);
   let video;
   if (!audioOnly) {
     await waitFor("camera button still busy", () => evaluate<boolean>(`(() => {const button=[...document.querySelectorAll("[data-testid=daily-recording-media] button")].find((b)=>/开启摄像头|打开摄像头|camera on/i.test(b.textContent) && !b.disabled); if(button) button.click(); return fixtureCapture.some(x=>x.video)||!!button;})()`));
     video = await waitFor("signed LiveKit webhook did not attribute guest video track", () => events.find((e) =>
-      e.kind === "track-published" && e.payload.name === "访客晨星" && e.payload.source === 1), 30_000);
+      e.kind === "track-published" && e.payload.name === guestName && e.payload.source === 1), 30_000);
   }
   const sfuRoom = await waitFor("SFU room not present", async () => {
     for (const r of await lk.listRooms()) {
@@ -298,13 +340,13 @@ async function main() {
   let sine = 0, cosine = 0;
   for (let index = 0; index < pcm.length; index++) {
     frequencyEnergy += pcm[index]! ** 2;
-    sine += pcm[index]! * Math.sin(2 * Math.PI * 733 * index / 16000);
-    cosine += pcm[index]! * Math.cos(2 * Math.PI * 733 * index / 16000);
+    sine += pcm[index]! * Math.sin(2 * Math.PI * testTone * index / 16000);
+    cosine += pcm[index]! * Math.cos(2 * Math.PI * testTone * index / 16000);
   }
   const correlation = 2 * (sine ** 2 + cosine ** 2) / (frequencyEnergy * pcm.length);
-  check(pcm.length >= 16000 && correlation > 0.45, "decoded audio did not contain fixture guest 733 Hz tone");
+  check(pcm.length >= 16000 && correlation > 0.45, "decoded audio did not contain expected fixture tone");
   proof("guest_recorded_track_decoded_and_named", { guest: track.payload.name, track: track.payload.track,
-    egress: complete.egressId, size: (await stat(artifact)).size, pcmSamples: pcm.length, frequencyEnergy: correlation,
+    egress: complete.egressId, size: (await stat(artifact)).size, pcmSamples: pcm.length, frequencyEnergy: correlation, hz: testTone,
     sha256: await Bun.file(artifact).arrayBuffer().then((bytes) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")),
     probe: JSON.parse(ffprobe.stdout.toString()) });
   if (video && videoComplete) {
@@ -317,12 +359,12 @@ async function main() {
     let lime = 0, magenta = 0;
     for (let i = 0; i < pixel.stdout.length; i += 3) {
       const [r,g,b] = [pixel.stdout[i]!,pixel.stdout[i+1]!,pixel.stdout[i+2]!];
-      if (g > 150 && r < 110 && b < 100) lime++;
-      if (r > 120 && g < 110 && b > 120) magenta++;
+      if (lateAdmission ? (r > 140 && g > 85 && b < 110) : (g > 150 && r < 110 && b < 100)) lime++;
+      if (lateAdmission ? (r < 100 && g < 135 && b > 130) : (r > 120 && g < 110 && b > 120)) magenta++;
     }
     check(lime > 0 && magenta > 0, "decoded video did not contain both synthetic colors");
     proof("guest_recorded_video_decoded_and_named", { guest: video.payload.name, track: video.payload.track, egress: videoComplete.egressId,
-      size: (await stat(videoPath)).size, limeFrames: lime, magentaFrames: magenta,
+      size: (await stat(videoPath)).size, colorAFrames: lime, colorBFrames: magenta, colors: lateAdmission ? ["amber", "blue"] : ["lime", "magenta"],
       sha256: await Bun.file(videoPath).arrayBuffer().then((bytes) => new Bun.CryptoHasher("sha256").update(bytes).digest("hex")),
       probe: JSON.parse(probe.stdout.toString()) });
   }
@@ -331,9 +373,9 @@ try {
   await main();
 } finally {
   clearInterval(hostKeepalive);
-  debug?.close();
-  browser?.kill();
-  if (browser) await browser.exited;
+  for (const socket of debuggers) socket.close();
+  for (const process of browsers) process.kill();
+  await Promise.all(browsers.map((process) => process.exited));
   await route("member", "end").catch(() => undefined);
   sfu.close();
   http.stop(true);
