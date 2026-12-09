@@ -1,5 +1,8 @@
-Status: open
-Label: ready-for-agent
+Status: done
+Label: done
+
+> 收口（2026-12-09 票据对账）：路线图 SCK-LCM-01..10 全部 done/verified，五工具 OAuth MCP、独立 ops 端与本地采集运行方案均在 main。生产运营 bootstrap 配置现状见 10 号票与 EXECUTION_PATH Operations-only remainders（运营事项，非工程缺口）。
+
 
 # 平台法律内容 MCP 与独立运营端实施规格
 
