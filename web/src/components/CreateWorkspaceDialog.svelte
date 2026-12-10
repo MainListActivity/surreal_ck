@@ -243,7 +243,10 @@
     <form onsubmit={submit}>
       {#if !jobId && !submitting && !pendingEnter}
         {#if loading}<p role="status">{copy.checkingEligibility}</p>
-        {:else if accounts.length === 0}<p>{copy.notEligible}</p>
+        {:else if accounts.length === 0}
+          <p>{copy.notEligible}</p>
+          <p>{copy.trialExitHint} <a href={language === "zh" ? "https://www.maplayer.top/zh/trial/" : "https://www.maplayer.top/early-access/"} target="_blank" rel="noreferrer">{copy.trialExitLinkLabel}</a></p>
+          <p>{copy.inviteHint}</p>
         {:else}
           <label class="field"><span>{copy.billingAccount}</span><select bind:value={accountKey} onchange={() => void loadPreview()} disabled={requestLocked}>
             {#each accounts as account}<option value={account.key}>{account.name}</option>{/each}
