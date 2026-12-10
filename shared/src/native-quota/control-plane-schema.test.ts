@@ -133,6 +133,8 @@ describe("_system native quota control-plane schema", () => {
       76,
       // 077：ops_invitation 试用就绪标记（test-kit 零工作区有资格主体）。
       77,
+      // 078：test_subject/workspace purge 认领栅栏（续期与 TTL 清理互斥）。
+      78,
     ];
     expect(versions).toEqual(expected);
   });

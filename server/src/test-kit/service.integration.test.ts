@@ -643,14 +643,15 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await kit().provision(AGENT, provisionArgs("backfillfail"));
     await kit().purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" });
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
-    await expect(failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" })).rejects.toThrow("idp");
+    await expect(failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" })).rejects.toThrow("禁用失败");
   });
 
   localTest("续期与 TTL 清理互斥：清理先认领则续期明确拒绝；续期先成功则 reaper 候选作废", async () => {
     // 情形一：reaper 认领在前 → renew 拒绝 purge_in_progress
     await kit().provision(AGENT, provisionArgs("racea"));
     await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d, purge_claimed_until = time::now() + 10m WHERE subject = "sub-racea";`);
-    await expect(kit().renew(AGENT, { subject: "sub-racea" })).rejects.toThrow("purge_in_progress");
+    const renewErr = await kit().renew(AGENT, { subject: "sub-racea" }).then(() => null, (e) => e);
+    expect((renewErr as { code?: string })?.code).toBe("purge_in_progress");
 
     // 情形二：到期主体成功续期 → reaper 认领条件匹配不到，库与主体都保留
     await kit().provision(AGENT, provisionArgs("raceb"));
