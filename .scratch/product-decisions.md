@@ -322,3 +322,12 @@
   - A. Cloudflare Workers Paid（每月 5 美元，含 3,000 封/月，超出 0.35 美元/千封）：同一 Cloudflare 账户、Worker 原生绑定、无需新供应商账号、域名已在 Cloudflare。Free 计划只能发给预先验证过的收件地址，不能用于用户。
   - B. 第三方事务邮件（如 Resend/Postmark/SES）：多数有免费额度，但需以老板身份注册新供应商账户与 API 凭据。
   - 我的建议：A——不新增供应商与凭据面，且 Workers Paid 同时解除其他 Workers 免费层限制。
+
+## D64 · ChatGPT dot 接入公司系统成为受调度的云端执行者（2026-12-10）
+
+- 背景：老板要求 dot 经公司工具套件 MCP 自助完成发布与线上验证。现状：公司 MCP 主体只登记了老板账号且 providers=["devin-cloud"]，公司系统没有代表 dot 的员工/provider，dot 无法持有任务租约。dot 出了最小方案（新 provider chatgpt-dot + 专属员工、默认关闭、单并发、显式路由、task_accept 绑定同轮 delivery/fence、复用 Devin 通道的开闸/预算/审计/收尾但不复用其页面与凭证、与 Devin 双向不可见、回退先停派单再停主体）。
+- 决定：**批准最小方案作为第一期**，并附加：
+  - 身份：dot 使用公司租户里**专属的机器账户**完成 OAuth（不是老板个人账户），新 sub 核实后再登记；登记命令 `mcp.principal.set` 只针对新 sub、只含 `chatgpt-dot`，绝不覆盖老板现有那条（按 sub 整条替换）。该命令属老板高风险命令，由老板执行。
+  - 第一期只开放 `ops_origin_backup_summary`，验收必须证明：dot 看不到 Devin 任务、Devin 看不到 dot 任务；未接单不能取证；旧轮不能交卷；重试不重复收尾。
+  - 第二期（第一期验收后另行批准）：按需扩到与 devin-cloud 相同的只读 company_ops 白名单，以及 surreal_ck 发布后的线上验证类任务；任何写/发布/审批权限仍不给。
+- 机器账户的开户方式（ma_hono company 租户管理面）由 dot 在方案里写清，由我执行；不得使用任何个人账号。
