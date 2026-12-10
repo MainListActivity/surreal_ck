@@ -33,6 +33,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import ssl
 import subprocess
@@ -858,6 +859,15 @@ def _drain_backup_stdout(process, captured):
             captured.append(values)
 
 
+def _terminate_process_group(process, sig=signal.SIGTERM):
+    """终止备份进程的整个进程组（Popen start_new_session 使其自成一组）。
+    进程已退出时静默——竞态无害，效果由随后的 wait 确认。"""
+    try:
+        os.killpg(os.getpgid(process.pid), sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
     """完整编排：flock → fence → 备份进程 → 看到导出完成标记即 unfence →
     等备份结束。输出计时 JSON 回执。
@@ -893,7 +903,11 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
             fence(state_dir, settle_seconds=settle_seconds, quiesce=quiesce)
             receipt["fence_on"] = round(time.monotonic(), 2)
             notify.unlink(missing_ok=True)
-            process = subprocess.Popen(backup_command, stdout=subprocess.PIPE, text=True)
+            # start_new_session：备份命令通常是壳脚本，终止必须覆盖整个进程组——
+            # 只杀直接子进程时，孙进程（如 sleep、导出器）被孤儿化并继承 stdout
+            # 管道，回执读取线程会一直阻塞到孙进程自然结束，失效终止形同虚设。
+            process = subprocess.Popen(backup_command, stdout=subprocess.PIPE, text=True,
+                                       start_new_session=True)
             reader = threading.Thread(target=_drain_backup_stdout, args=(process, captured),
                                       daemon=True)
             reader.start()
@@ -918,14 +932,14 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
                         receipt["barrier_lapsed"] = round(time.monotonic(), 2)
                         print("屏障失效：canary 写在导出窗口内落地，终止备份进程",
                               file=sys.stderr)
-                        process.terminate()
+                        _terminate_process_group(process)
                     elif verdict == "unknown":
                         probe_unknown += 1
                 time.sleep(2)
             try:
                 backup_rc = process.wait(timeout=30)
             except subprocess.TimeoutExpired:
-                process.kill()
+                _terminate_process_group(process, sig=signal.SIGKILL)
                 backup_rc = process.wait()
             reader.join(timeout=10)
             receipt["backup_done"] = round(time.monotonic(), 2)
