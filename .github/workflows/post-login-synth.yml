@@ -187,7 +187,12 @@ jobs:
             echo "[演练] drill_fail 模式：不跑流程，直接记一轮失败走真实状态机"
             python3 scripts/synth/post-login-monitor.py --drill-fail
           else
-            python3 scripts/synth/post-login-monitor.py
+            # 公开仓库日志面：驱动/playwright 输出先落盘、清洗凭证片段后再进日志。
+            python3 scripts/synth/post-login-monitor.py > /tmp/synth-out.txt 2>&1
+            rc=$?
+            python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/synth-out.txt
+            cat /tmp/synth-out.txt
+            exit $rc
           fi
 
       # 状态写专用分支：先确保分支存在，再 PUT contents（带 sha 则更新）。失败必须显眼——

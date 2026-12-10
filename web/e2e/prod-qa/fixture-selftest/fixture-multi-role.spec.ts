@@ -16,6 +16,7 @@ const PORT = 18_792;
 
 test.beforeAll(async () => {
   process.env.QA_BASE_URL = `http://127.0.0.1:${PORT}`;
+  process.env.QA_FIXTURE = "1";
   process.env.QA_LOGIN_EMAIL = FIXTURE_EMAIL;
   process.env.QA_LOGIN_PASSWORD = FIXTURE_PASSWORD;
   process.env.QA_MEMBER_EMAIL = FIXTURE_MEMBER_EMAIL;
