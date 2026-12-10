@@ -487,6 +487,81 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         cluster.sql("CREATE w:after_positive SET v = 1;")
         self.assertIn("w:after_positive", cluster.rows(), "解围栏后写未恢复")
 
+    def test_token_discontinuity_invalidates_real_fork(self):
+        """真实 fork+TiKV 负例（dot 复核 #718 epoch 条款的端到端证据）：
+        导出窗口内屏障被解除并即刻重新激活——canary 抽测大概率落不进
+        毫秒级间隙、持续被拒，但 epoch 必换（每次激活单调递增），
+        结束端核验令牌不等——归档作废、非零返回。这正是抽测写入
+        抓不到、只有令牌连续性抓得到的失效形状。"""
+        import contextlib
+        import io
+        import threading
+        from unittest import mock
+
+        import sck_backup_window as bw
+        from sck_backup_window_test import CADDY_SAMPLE
+
+        cluster = self.start_cluster()
+        endpoint = f"http://127.0.0.1:{cluster.sql_port}"
+        probe = cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+        ok = (isinstance(probe, list) and probe
+              and isinstance(probe[0], dict) and probe[0].get("status") == "OK")
+        if not ok:
+            self.skipTest(f"fork 尚无 quiesce 原语: {json.dumps(probe)[:120]}")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        creds = Path(tmp.name) / "creds.json"
+        creds.write_text(json.dumps({"user": "root", "password": "root"}))
+        state_dir = Path(tmp.name) / "state"
+        flag = Path(tmp.name) / "fence.active"
+        notify = Path(tmp.name) / "notify"
+        script = Path(tmp.name) / "slow-backup.sh"
+        receipt_json = json.dumps({"status": "ok", "mode": "backup", "object": "t.cms",
+                                   "sha256": "c" * 64})
+        script.write_text(
+            "#!/bin/sh\n"
+            "sleep 6\n"
+            f"touch {notify}\n"
+            f"echo '{receipt_json}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+
+        # 破坏者：2 秒后解除并立即重新激活屏障——一次调用内完成，间隙毫秒级。
+        def saboteur():
+            # 必须在 fence 激活完成之后开火（线程先于 run 启动，激活发生在
+            # run 内前两秒）；落在导出中段、两次探测（2s cadence）之间——
+            # 毫秒级解除+重激活间隙撞上探测的概率压到最低。
+            time.sleep(3.5)
+            cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+            cluster.sql("ALTER SYSTEM QUIESCE WRITES TIMEOUT 10s LEASE 60s;", db=False)
+        threading.Thread(target=saboteur, daemon=True).start()
+
+        quiesce = {"endpoint": endpoint, "credentials": creds, "timeout": 10, "lease": 60}
+        patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(state_dir, notify, ["/bin/sh", str(script)], quiesce=quiesce)
+        self.assertNotEqual(rc, 0, f"epoch 不连续的归档不得判成功: {out.getvalue()[-300:]}")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertTrue(any("epoch" in p for p in receipt.get("invalidated", [])),
+                        f"作废原因必须含 epoch 不连续: {receipt}")
+        self.assertNotEqual(receipt.get("quiesce_token_start"),
+                            receipt.get("quiesce_token_end"),
+                            f"开始与结束令牌应不同: {receipt}")
+
     def test_running_db_timeouts_reads_live_process(self):
         """端到端：running_db_timeouts 必须从真实 /proc 读到本集群 fork 进程的
         生效超时（命令行形式）——不是磁盘文本、不是 fixture。"""
