@@ -198,8 +198,14 @@ def scrub_artifacts(web_dir: Path) -> None:
     """
     import zipfile
 
-    email = os.environ.get("QA_LOGIN_EMAIL", "")
-    password = os.environ.get("QA_LOGIN_PASSWORD", "")
+    # 扫描所有 QA 凭证类环境变量（synth 用 LOGIN，prod-qa 还有 MEMBER/OPS 等角色）
+    creds: dict[str, str] = {}
+    for key, value in os.environ.items():
+        if key.startswith("QA_") and (key.endswith("_EMAIL") or key.endswith("_PASSWORD")) and value:
+            creds[key] = value
+    email = creds.get("QA_LOGIN_EMAIL", "")
+    password = creds.get("QA_LOGIN_PASSWORD", "")
+    extra_values = [v for k, v in creds.items() if k not in ("QA_LOGIN_EMAIL", "QA_LOGIN_PASSWORD")]
     # 逐字符输入时 trace 的 locator 解析日志会记录 input 的渐进 value（前缀链）——
     # 只替换完整串不够。对所有候选串生成 len>=4 的全部前缀：任何连续明文片段
     # 达到 4 字符即被抹除，前缀链在机制上不可能存活。同时覆盖 HTML/URL 编码变体。
@@ -207,9 +213,17 @@ def scrub_artifacts(web_dir: Path) -> None:
     from urllib.parse import quote as url_quote
 
     bases = []
-    for value in (email, password, email.split("@")[0] if "@" in email else "", email.split("+")[0] if "+" in email else ""):
+    for value in (email, password, *extra_values, email.split("@")[0] if "@" in email else "", email.split("+")[0] if "+" in email else ""):
         if len(value) >= 4 and value not in bases:
             bases.append(value)
+    for key, value in creds.items():
+        if key.endswith("_EMAIL") and "@" in value:
+            local = value.split("@")[0]
+            if len(local) >= 4 and local not in bases:
+                bases.append(local)
+            pre = local.split("+")[0]
+            if len(pre) >= 4 and pre not in bases:
+                bases.append(pre)
     if not bases:
         return
     needles: list[bytes] = []
@@ -278,11 +292,15 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--validate-alert-path", action="store_true", help="立即发送一次 [演练] 告警验证链路，不触碰状态机")
     parser.add_argument("--mark-not-enabled", action="store_true", help="凭据未配置时记未启用天数并按需告警")
+    parser.add_argument("--scrub-only", action="store_true", help="只对 test-results 做凭证清洗后退出（prod-qa 等外部调用）")
     args = parser.parse_args()
     if args.validate_alert_path:
         return validate_alert_path()
     if args.mark_not_enabled:
         return mark_not_enabled()
+    if args.scrub_only:
+        scrub_artifacts(Path("web"))
+        return 0
 
     web_dir = Path("web")
     if not (web_dir / "node_modules").exists():
