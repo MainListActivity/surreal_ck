@@ -672,7 +672,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-expiring"; UPDATE workspace SET test_expires_at = time::now() - 1d WHERE slug = "kit-expiring";`);
     // 先删 workspace 行但保留开通行，模拟开通行没被 workspace_db 引用删掉的情形
     const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, log: () => {} });
+    await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {} });
     expect(await subjectRow("sub-expiring")).toBeUndefined();
     await kit().list(AGENT);
     expect(await subjectRow("sub-expiring")).toBeUndefined();
@@ -684,7 +684,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await db!.query(`CREATE workspace CONTENT { slug: "kit-quiet-late", name: "late", db_name: "ws_kit_quiet_late", owner_subject: "sub-quiet", status: "active" }; DEFINE DATABASE ws_kit_quiet_late;`);
     await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-quiet";`);
     const { runTestSubjectReaper } = await import("../test-subjects/reaper");
-    await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, log: () => {} });
+    await runTestSubjectReaper({ systemDb: queryClient(), dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); }, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {} });
     expect(await databases()).not.toContain("ws_kit_quiet_late");
     expect(await q(`SELECT * FROM workspace WHERE slug = "kit-quiet-late";`)).toEqual([]);
   });
