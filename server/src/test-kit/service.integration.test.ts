@@ -64,6 +64,10 @@ const fakeIdp = {
     return { user, created: true, activationUrl: `https://auth.example/activate/${user.id}` };
   },
   async findUserByEmail(email: string) { return idpUsers.get(email.toLowerCase()) ?? null; },
+  async disableUser(userId: string) {
+    // 与 HttpIdpAdminClient.disableUser 语义一致：查无此人幂等成功（开户中断无物可禁）
+    for (const u of idpUsers.values()) if (u.id === userId) { u.status = "disabled"; return; }
+  },
   async cancelProvision(token: string) {
     const email = cancellationProofs.get(token);
     if (email) idpUsers.delete(email);
@@ -140,7 +144,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
     reaperDeps: async () => ({
       systemDb: queryClient(),
       dropDatabase: async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
-      cancelIdpProvision: fakeIdp.cancelProvision,
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
       log: () => {},
     }),
     emailPattern: "kit[+][a-z0-9-]+@example[.]com",
@@ -278,7 +282,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await runFailedTestKitInvitationReaper({
       systemDb: queryClient(),
       dropDatabase: async () => { throw new Error("fixture cleanup must not run"); },
-      cancelIdpProvision: fakeIdp.cancelProvision,
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
       now: () => new Date(Date.now() + clockOffset),
     });
     expect(await kit().status(AGENT, { email: "kit+late@example.com" })).toMatchObject({ status: "processing", activationUrl: null });
@@ -307,7 +311,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "processing", activationUrl: null });
     await runFailedTestKitInvitationReaper({
       systemDb: queryClient(), dropDatabase: async () => { throw new Error("no workspace to remove"); },
-      cancelIdpProvision: fakeIdp.cancelProvision, now: () => new Date(Date.now() + DAY), log: () => {},
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), now: () => new Date(Date.now() + DAY), log: () => {},
     });
     expect(await fakeIdp.findUserByEmail(email)).toBeNull();
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "failed", activationUrl: null });
@@ -318,7 +322,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const reaper = () => runFailedTestKitInvitationReaper({
       systemDb: queryClient(),
       dropDatabase: async () => { throw new Error("legacy database must not be removed"); },
-      cancelIdpProvision: fakeIdp.cancelProvision, log: () => {},
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {},
     });
     for (const name of ["legacy-processing", "legacy-interrupted", "legacy-idp-503", "legacy-slug-race", "legacy-expired"]) {
       const actor = name === "legacy-processing" || name === "legacy-interrupted"
@@ -562,7 +566,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const deps = {
       systemDb: queryClient(),
       dropDatabase: async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
-      cancelIdpProvision: fakeIdp.cancelProvision,
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
       log: () => {},
     };
     await runFailedTestKitInvitationReaper({ ...deps, dropDatabase: async () => { throw new Error("fixture unavailable"); } });
