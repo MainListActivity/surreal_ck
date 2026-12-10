@@ -52,7 +52,7 @@ jobs:
       ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
       ORIGIN_USER: ${{ vars.ORIGIN_USER }}
     permissions:
-      actions: read
+      actions: write
       contents: read
     steps:
       - name: Harden the runner
@@ -157,9 +157,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .synth-state
-          key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            post-login-synth-state-
+          key: post-login-synth-state-v1
 
       - name: Track not-enabled state
         if: ${{ steps.creds.outputs.ready == '0' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
@@ -181,12 +179,20 @@ jobs:
             python3 scripts/synth/post-login-monitor.py
           fi
 
+      # cache 不可变且唯一键 reserve 间歇失败（run 48585652989 实证）——固定 key + 先删后存，
+      # 状态跨轮保存必须确定性成立，否则连续失败计数无法累计。
+      - name: Clear previous synth state cache
+        if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/actions/caches?key=post-login-synth-state-v1" || echo "无旧缓存或删除失败——继续"
+
       - name: Save synth state
         if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .synth-state
-          key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
+          key: post-login-synth-state-v1
 
       # 白名单 staging + 清洗 + 脱敏验证：验证不过（或未运行）则上传步骤被闸口拦下——
       # 脱敏失败=零上传，不是 always() 裸传。SCRUB_DRILL_INJECT 为演练注入。
