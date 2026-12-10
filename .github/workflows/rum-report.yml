@@ -4,12 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       hours:
-        description: "回看小时数（默认 24）"
+        description: "最近一个完整 UTC 日（固定 24 小时）"
         required: false
+        type: choice
+        options: ["24"]
         default: "24"
 
 # 只读查询入口的生产执行路径：复用 CI 已有 CLOUDFLARE_* secrets，
-# 不经任何人手抄凭证；输出在 workflow 日志与 artifact。
+# 不经任何人手抄凭证；仅输出经小样本抑制的公开摘要；不上传 artifact。
 permissions:
   contents: read
 

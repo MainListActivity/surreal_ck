@@ -14,7 +14,7 @@ on:
         type: boolean
         default: false
 
-# 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写导致重复 incident 或丢失恢复。
+# 仅状态机白名单标量保存在 Actions cache；非状态文件不进入缓存；同一时刻只允许一轮，避免并发读写导致重复 incident 或丢失恢复。
 concurrency:
   group: production-external-probe-public-surface
   cancel-in-progress: false
@@ -84,23 +84,43 @@ jobs:
       - name: Restore probe state
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .probe-state
-          key: production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe-public-v2/state.json
+          key: production-external-probe-gates-v2-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            production-external-probe-state-
+            production-external-probe-gates-v2-
+
+      - name: Initialize private probe state
+        run: |
+          set -euo pipefail
+          mkdir -p .probe-state
+          if [ -f "$RUNNER_TEMP/probe-public-v2/state.json" ]; then
+            python3 scripts/ci/public-monitor-state.py probe "$RUNNER_TEMP/probe-public-v2/state.json" > .probe-state/state.json
+          fi
 
       - name: Probe production
+        id: probe
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PROBE_VALIDATE_ALERT_PATH: ${{ inputs.validate_alert_path == true || github.event.inputs.validate_alert_path == 'true' }}
         run: python3 scripts/production-probe.py
 
+      - name: Project public gate state
+        id: gate_state
+        if: ${{ !cancelled() && (success() || failure()) && steps.probe.outcome != 'skipped' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/probe-public-v2"
+          temp="$(mktemp "$RUNNER_TEMP/probe-public-v2/staged.XXXXXX")"
+          trap 'rm -f "$temp"' EXIT
+          python3 scripts/ci/public-monitor-state.py probe .probe-state/state.json > "$temp"
+          mv -fT "$temp" "$RUNNER_TEMP/probe-public-v2/state.json"
+
       - name: Save probe state
-        if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
+        if: ${{ !cancelled() && steps.gate_state.outcome == 'success' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: .probe-state
-          key: production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/probe-public-v2/state.json
+          key: production-external-probe-gates-v2-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Remove SSH key
         if: always()

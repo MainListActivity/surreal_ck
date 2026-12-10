@@ -3,6 +3,7 @@
 // 错误消息与 stack 在客户端脱敏后才允许上报（scrubErrorText），
 // zod strict 保证多余字段在服务端被拒绝，CI 测试锁定字段全集。
 import { z } from "zod";
+import { RUM_LANGS, RUM_ROUTE_TEMPLATES } from "./rum-constants.js";
 
 export { RUM_ERROR_PATH } from "./rum-constants.js";
 export {
@@ -21,8 +22,8 @@ export const rumErrorBeaconSchema = z
     k: z.enum(RUM_ERROR_KINDS),
     msg: z.string().min(1).max(300), // 已脱敏的规范化消息
     fr: z.string().max(200).optional(), // 顶部帧 文件名:行:列（不含查询串与凭证）
-    p: z.string().min(1).max(120), // 页面路径模板
-    l: z.string().min(2).max(8),
+    p: z.enum(RUM_ROUTE_TEMPLATES), // 页面路径模板
+    l: z.enum(RUM_LANGS),
     r: z.string().max(40).optional(), // release sha（best-effort，首事件可能缺失）
   })
   .strict();

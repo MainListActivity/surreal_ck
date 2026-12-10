@@ -136,10 +136,7 @@ jobs:
         if: steps.media-lock.outputs.run_id
         shell: bash
         run: python scripts/native-client/release-media-input.py configure '${{ matrix.target }}-${{ matrix.media_arch }}'
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          workspaces: native-client
-          key: native-${{ matrix.os }}-${{ matrix.target }}
+      # 发布构建含签名/认证步骤，不持久化 runner 的 Cargo 或 target 目录。
       - name: Select OpenSSL 3 for Ed25519 policy checks on macOS
         if: runner.os == 'macOS'
         shell: bash
