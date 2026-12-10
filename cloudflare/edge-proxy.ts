@@ -394,10 +394,13 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
         "SELECT first_attempt_at, delivered_at FROM api_perf_alert_delivery WHERE fp = ?",
       ).bind(fp).first();
       if (state?.delivered_at != null) continue;
+      // 演练标题约定（与 spike/拨测一致）：release 含 drill/演练 标记时以 [演练] 开头，
+      // 避免公司侧建出形似真事故的 P0 任务。
+      const drill = /演练|drill/i.test(reg.release);
       await sendOpsAlert(env, {
         key: `api-perf-regression:${reg.kind}:${reg.route}`,
         severity: "critical",
-        title: `API 发布后回归（${reg.kind === "p95" ? "p95 延迟" : "5xx 率"}）：${reg.route} release ${reg.release.slice(0, 8)}`,
+        title: `${drill ? "[演练] " : ""}API 发布后回归（${reg.kind === "p95" ? "p95 延迟" : "5xx 率"}）：${reg.route} release ${reg.release.slice(0, 8)}`,
         occurred_at: new Date(Number(state?.first_attempt_at ?? Date.now())).toISOString().replace(/\.\d{3}Z$/, "Z"),
         detail: {
           environment: "production",
