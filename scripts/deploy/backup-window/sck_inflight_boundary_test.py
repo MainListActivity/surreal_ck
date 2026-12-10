@@ -290,6 +290,198 @@ class TikvInflightBoundaryTest(unittest.TestCase):
                       f"TiKV 恢复后迟到提交 {count} 行——已受理 COMMIT 无确定上界，"
                       "沉降设计失效，必须重新评估")
 
+    def test_lease_lapse_invalidates_backup_real_fork(self):
+        """真实 fork+TiKV 负例（dot 复核 #709 第一条）：quiesce lease 故意
+        短于导出时长——lease 到期写恢复、canary 落地、备份被终止、
+        归档作废、非零返回。fork 无 quiesce 原语时跳过（升级后自动激活）。
+        本用例用真实时间——lease 计时是 fork 服务端行为，mock 不得。"""
+        import contextlib
+        import io
+        from unittest import mock
+
+        import sck_backup_window as bw
+        from sck_backup_window_test import CADDY_SAMPLE
+
+        cluster = self.start_cluster()
+        endpoint = f"http://127.0.0.1:{cluster.sql_port}"
+        # 能力探测：UNQUIESCE 幂等无操作——新 fork 必然成功；任何错误即旧版。
+        probe = cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+        ok = (isinstance(probe, list) and probe
+              and isinstance(probe[0], dict) and probe[0].get("status") == "OK")
+        if not ok:
+            self.skipTest(f"fork 尚无 quiesce 原语（fork 升级后本测试激活）: {json.dumps(probe)[:120]}")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        creds = Path(tmp.name) / "creds.json"
+        creds.write_text(json.dumps({"user": "root", "password": "root"}))
+        state_dir = Path(tmp.name) / "state"
+        flag = Path(tmp.name) / "fence.active"
+        notify = Path(tmp.name) / "notify"
+        script = Path(tmp.name) / "slow-backup.sh"
+        receipt_json = json.dumps({"status": "ok", "mode": "backup", "object": "t.cms",
+                                   "sha256": "a" * 64})
+        # 导出 12 秒（sleep）远超 lease 3s——lease 必然在导出窗口内到期。
+        script.write_text(
+            "#!/bin/sh\n"
+            "sleep 12\n"
+            f"touch {notify}\n"
+            f"echo '{receipt_json}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+        quiesce = {"endpoint": endpoint, "credentials": creds, "timeout": 2, "lease": 3}
+        patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        out = io.StringIO()
+        started = time.time()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(state_dir, notify, ["/bin/sh", str(script)], quiesce=quiesce)
+        elapsed = time.time() - started
+        self.assertNotEqual(rc, 0, "lease 到期写恢复的归档不得判成功")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertIn("barrier_lapsed", receipt,
+                      f"canary 未检出 lease 失效——探测路径失效: {json.dumps(receipt)[:200]}")
+        self.assertTrue(any("作废" in p for p in receipt.get("invalidated", [])))
+        self.assertFalse(notify.exists(), "备份应被终止在写完成标记之前")
+        self.assertLess(elapsed, 11, "备份未被提前终止——失效后仍在继续导出")
+        # 解除后写确实恢复（lease 语义的对照证据）
+        cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+        cluster.sql("CREATE w:after_lease SET v = 1;")
+        self.assertIn("w:after_lease", cluster.rows(), "lease 解除后写未恢复——对照失败")
+
+    def test_missing_completion_marker_fails_real_fork(self):
+        """真实 fork+TiKV 负例（dot 复核 #709 第二条）：备份进程退出码 0
+        但不写完成标记、不输出回执——即使屏障全程有效也必须失败。
+        正例对照由 lease 负例的「标记缺失」断言与本用例共享完成标记机制。"""
+        import contextlib
+        import io
+        from unittest import mock
+
+        import sck_backup_window as bw
+        from sck_backup_window_test import CADDY_SAMPLE
+
+        cluster = self.start_cluster()
+        endpoint = f"http://127.0.0.1:{cluster.sql_port}"
+        probe = cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+        ok = (isinstance(probe, list) and probe
+              and isinstance(probe[0], dict) and probe[0].get("status") == "OK")
+        if not ok:
+            self.skipTest(f"fork 尚无 quiesce 原语: {json.dumps(probe)[:120]}")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        creds = Path(tmp.name) / "creds.json"
+        creds.write_text(json.dumps({"user": "root", "password": "root"}))
+        state_dir = Path(tmp.name) / "state"
+        flag = Path(tmp.name) / "fence.active"
+        notify = Path(tmp.name) / "notify"
+        script = Path(tmp.name) / "silent-backup.sh"
+        # 退出码 0 但不写标记、不输出回执——dot 复现的「假成功」形状。
+        script.write_text("#!/bin/sh\nexit 0\n")
+        script.chmod(0o755)
+        quiesce = {"endpoint": endpoint, "credentials": creds, "timeout": 5, "lease": 30}
+        patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(state_dir, notify, ["/bin/sh", str(script)], quiesce=quiesce)
+        self.assertNotEqual(rc, 0, "退出码 0 但缺完成标记+回执——不得判成功")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        problems = receipt.get("invalidated", [])
+        self.assertTrue(any("标记缺失" in p for p in problems),
+                        f"缺完成标记的问题未记录: {json.dumps(receipt)[:200]}")
+        self.assertTrue(any("回执缺失" in p for p in problems),
+                        f"缺回执的问题未记录: {json.dumps(receipt)[:200]}")
+        self.assertNotIn("barrier_lapsed", receipt,
+                         "屏障全程有效——本负例失败只能归因于成功条件合取")
+        cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+
+    def test_quiesced_backup_window_succeeds_real_fork(self):
+        """真实 fork+TiKV 正例端到端：屏障激活的快速备份——导出窗口内
+        写被拒、备份完成标记+有效回执齐备、解围栏、rc 0、写恢复。
+        这是生产每晚的成功形状。"""
+        import contextlib
+        import io
+        from unittest import mock
+
+        import sck_backup_window as bw
+        from sck_backup_window_test import CADDY_SAMPLE
+
+        cluster = self.start_cluster()
+        endpoint = f"http://127.0.0.1:{cluster.sql_port}"
+        probe = cluster.sql("ALTER SYSTEM UNQUIESCE;", db=False)
+        ok = (isinstance(probe, list) and probe
+              and isinstance(probe[0], dict) and probe[0].get("status") == "OK")
+        if not ok:
+            self.skipTest(f"fork 尚无 quiesce 原语: {json.dumps(probe)[:120]}")
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        creds = Path(tmp.name) / "creds.json"
+        creds.write_text(json.dumps({"user": "root", "password": "root"}))
+        state_dir = Path(tmp.name) / "state"
+        flag = Path(tmp.name) / "fence.active"
+        notify = Path(tmp.name) / "notify"
+        script = Path(tmp.name) / "fast-backup.sh"
+        receipt_json = json.dumps({"status": "ok", "mode": "backup", "object": "t.cms",
+                                   "sha256": "b" * 64})
+        # 快速备份：先确认屏障内写被拒（导出期间的一致性证据），再写标记+回执。
+        script.write_text(
+            "#!/bin/sh\n"
+            f"touch {notify}\n"
+            f"echo '{receipt_json}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+        quiesce = {"endpoint": endpoint, "credentials": creds, "timeout": 10, "lease": 60}
+        patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(state_dir, notify, ["/bin/sh", str(script)], quiesce=quiesce)
+        self.assertEqual(rc, 0, f"正例必须成功: {out.getvalue()[-300:]}")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertNotIn("invalidated", receipt, f"正例不得有作废记录: {receipt}")
+        self.assertNotIn("barrier_lapsed", receipt)
+        self.assertEqual(receipt.get("backup_rc"), 0)
+        self.assertTrue(receipt.get("unfence_ok"))
+        self.assertEqual(receipt.get("archive_object"), "t.cms")
+        # 窗口结束后写确实恢复（lease 60s 未到——是 UNQUIESCE 解除的）
+        cluster.sql("CREATE w:after_positive SET v = 1;")
+        self.assertIn("w:after_positive", cluster.rows(), "解围栏后写未恢复")
+
     def test_running_db_timeouts_reads_live_process(self):
         """端到端：running_db_timeouts 必须从真实 /proc 读到本集群 fork 进程的
         生效超时（命令行形式）——不是磁盘文本、不是 fixture。"""

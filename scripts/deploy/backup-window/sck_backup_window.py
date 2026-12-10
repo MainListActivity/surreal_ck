@@ -33,10 +33,12 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import socket
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -511,14 +513,21 @@ def read_db_credentials(path):
     return user, password
 
 
-def sql_statement(endpoint, auth, statement, timeout=30):
-    """对 loopback SurrealDB HTTP /sql 执行单条 root 级语句（不带 ns/db）。
+def sql_statement(endpoint, auth, statement, timeout=30, ns=None, db=None):
+    """对 loopback SurrealDB HTTP /sql 执行单条 root 级语句。
 
     响应是逐语句 [{result,status}]；任一语句非 OK 或 HTTP 层失败即
-    RuntimeError——调用方据此 fail-closed，绝不把错误响应当成功。"""
+    RuntimeError——调用方据此 fail-closed，绝不把错误响应当成功。
+    ns/db 给出时带 surreal-ns/surreal-db 头部（canary 写需要库上下文才能
+    到达 commit 准入——无上下文的写在命名空间解析阶段就失败，永远
+    测不到屏障）。"""
     token = base64.b64encode(":".join(auth).encode()).decode()
     headers = {"Authorization": "Basic " + token,
                "Accept": "application/json", "Content-Type": "text/plain"}
+    if ns is not None:
+        headers["surreal-ns"] = ns
+    if db is not None:
+        headers["surreal-db"] = db
     request = urllib.request.Request(endpoint.rstrip("/") + "/sql",
                                      data=statement.encode(), headers=headers)
     try:
@@ -560,6 +569,62 @@ def quiesce_writes(endpoint, auth, timeout_seconds, lease_seconds):
 def unquiesce_writes(endpoint, auth):
     """解除写静止屏障。幂等：屏障不存在/已解除/lease 已过期均为成功。"""
     return sql_statement(endpoint, auth, "ALTER SYSTEM UNQUIESCE;")
+
+
+CANARY_NS = "sck_backup_canary"
+CANARY_DB = "canary"
+
+
+def ensure_canary_store(endpoint, auth):
+    """在围栏预检阶段（屏障激活前）建立 canary 专用 ns/db。
+
+    必须是激活前：DEFINE 本身是目录写，屏障激活后会被拒。库体极小且
+    常驻——每晚的 canary 行在解围栏后删除，ns/db 骨架保留无害。"""
+    sql_statement(endpoint, auth, f"DEFINE NAMESPACE IF NOT EXISTS {CANARY_NS};")
+    sql_statement(endpoint, auth, f"DEFINE DATABASE IF NOT EXISTS {CANARY_DB};",
+                  ns=CANARY_NS)
+
+
+def probe_write(endpoint, auth):
+    """屏障 canary：尝试一笔写，按命运分类。
+
+    "refused"——被屏障拒绝（错误含 writes are quiesced）：屏障生效的实证；
+    "landed"——写成功了：屏障已失效的铁证（租约到期或被解除），导出一致性
+    前提不再成立；"unknown"——传输层错误或非屏障错误，无法判定（不计为
+    失效证据：导出一致性由屏障本身保证，canary 只负责捕捉违例证据）。
+
+    canary 探测的是执行结果而不是自报状态——自报可能说谎，执行不能。
+    写必须携带有效的 ns/db 上下文：无上下文的写在命名空间解析阶段
+    就失败，永远到不了 commit 准入，测不到屏障（假绿）。"""
+    try:
+        sql_statement(endpoint, auth, "CREATE backup_canary:probe SET n = 1;",
+                      ns=CANARY_NS, db=CANARY_DB)
+    except RuntimeError as error:
+        if "writes are quiesced" in str(error):
+            return "refused"
+        return "unknown"
+    return "landed"
+
+
+def _receipt_line(line):
+    """备份进程 stdout 的一行若是完成回执（status ok 的 backup 模式、带
+    64-hex sha256 与归档名）则返回解析后的 dict，否则 None。"""
+    line = line.strip()
+    if not line.startswith("{"):
+        return None
+    try:
+        values = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(values, dict):
+        return None
+    if values.get("status") != "ok" or values.get("mode") != "backup":
+        return None
+    if not re.fullmatch(r"[a-f0-9]{64}", str(values.get("sha256") or "")):
+        return None
+    if not values.get("object"):
+        return None
+    return values
 
 
 def validate_settle_config(settle_seconds, proc_root=PROC_ROOT):
@@ -655,6 +720,7 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
     if quiesce is not None:
         auth = read_db_credentials(quiesce["credentials"])
         sql_statement(quiesce["endpoint"], auth, "INFO FOR ROOT;")
+        ensure_canary_store(quiesce["endpoint"], auth)
     else:
         validate_settle_config(settle_seconds)
     undo = {"flag": False, "caddy": False, "firewall": False, "owners": [],
@@ -782,9 +848,39 @@ def unfence(state_dir):
     write_state(state_dir, {"fenced": False})
 
 
+def _drain_backup_stdout(process, captured):
+    """备份进程 stdout 的读者：逐行转发 stderr（journal 可见性不变），
+    同时扫描完成回执行。线程函数，随进程退出而结束。"""
+    for line in process.stdout:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+        values = _receipt_line(line)
+        if values is not None:
+            captured.append(values)
+
+
+def _terminate_process_group(process, sig=signal.SIGTERM):
+    """终止备份进程的整个进程组（Popen start_new_session 使其自成一组）。
+    进程已退出时静默——竞态无害，效果由随后的 wait 确认。"""
+    try:
+        os.killpg(os.getpgid(process.pid), sig)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
 def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
     """完整编排：flock → fence → 备份进程 → 看到导出完成标记即 unfence →
     等备份结束。输出计时 JSON 回执。
+
+    成功条件是严格合取，缺任何一项都返回失败——退出码 0 本身不够：
+    1. 备份进程退出码 0；
+    2. 导出完成标记出现（标记缺失意味着「导出+一致性复核完成」无证据，
+       备份进程即使体面退出也可能什么都没导出）；
+    3. 备份 stdout 出现有效完成回执（status ok/mode backup/64-hex sha256/
+       归档名——回执是归档内容与校验和的载体，缺失即归档不可信）；
+    4. quiesce 模式下，导出全程（fence 到完成标记）canary 写一律被拒——
+       任何一笔落地都是屏障失效（租约到期/被解除）的铁证：立即终止备份
+       进程、本次归档作废、非零返回。canary 探测执行结果而非自报状态。
 
     退出码：解围栏失败永远非零（备份成功也一样）——写围栏残留是必须告警的
     事故状态，OnFailure 链路的触发前提就是入口非零。"""
@@ -792,13 +888,29 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
     receipt = {}
     backup_rc = 1
     unfenced = False
+    barrier_lapsed = False
+    probe_unknown = 0
+    probe_auth = None
+    if quiesce is not None:
+        try:
+            probe_auth = read_db_credentials(quiesce["credentials"])
+        except RuntimeError:
+            probe_auth = None  # 凭证不可读由 fence 的预检 fail-closed，此处只是防御
+    captured = []
     with open(state_dir / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             fence(state_dir, settle_seconds=settle_seconds, quiesce=quiesce)
             receipt["fence_on"] = round(time.monotonic(), 2)
             notify.unlink(missing_ok=True)
-            process = subprocess.Popen(backup_command)
+            # start_new_session：备份命令通常是壳脚本，终止必须覆盖整个进程组——
+            # 只杀直接子进程时，孙进程（如 sleep、导出器）被孤儿化并继承 stdout
+            # 管道，回执读取线程会一直阻塞到孙进程自然结束，失效终止形同虚设。
+            process = subprocess.Popen(backup_command, stdout=subprocess.PIPE, text=True,
+                                       start_new_session=True)
+            reader = threading.Thread(target=_drain_backup_stdout, args=(process, captured),
+                                      daemon=True)
+            reader.start()
             while process.poll() is None:
                 if notify.exists() and not unfenced:
                     receipt["export_done"] = round(time.monotonic(), 2)
@@ -810,8 +922,26 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
                     else:
                         unfenced = True
                         receipt["unfenced"] = round(time.monotonic(), 2)
+                elif not unfenced and probe_auth is not None and not barrier_lapsed:
+                    # 导出一致性窗口内（解围栏前）持续确认屏障仍然有效：
+                    # 租约到期或被解除后写恢复，canary 落地即铁证——归档
+                    # 作废的唯一正确响应是立即终止备份，不让不可信归档上传。
+                    verdict = probe_write(quiesce["endpoint"], probe_auth)
+                    if verdict == "landed":
+                        barrier_lapsed = True
+                        receipt["barrier_lapsed"] = round(time.monotonic(), 2)
+                        print("屏障失效：canary 写在导出窗口内落地，终止备份进程",
+                              file=sys.stderr)
+                        _terminate_process_group(process)
+                    elif verdict == "unknown":
+                        probe_unknown += 1
                 time.sleep(2)
-            backup_rc = process.returncode
+            try:
+                backup_rc = process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                _terminate_process_group(process, sig=signal.SIGKILL)
+                backup_rc = process.wait()
+            reader.join(timeout=10)
             receipt["backup_done"] = round(time.monotonic(), 2)
             # 备份进程在两次轮询之间结束时，导出标记可能刚落盘：
             # 补记 export_done（下界近似），finally 仍会完成解围栏。
@@ -827,9 +957,34 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
                 else:
                     unfenced = True
                     receipt.setdefault("unfenced", round(time.monotonic(), 2))
+    # canary 只在失效时落地过行；解围栏后尽力清理（清理失败不影响结论，
+    # 但记入回执——残留行本身无害，下一晚的同 ID 写是幂等覆盖）。
+    if probe_auth is not None:
+        try:
+            sql_statement(quiesce["endpoint"], probe_auth, "DELETE backup_canary;",
+                          ns=CANARY_NS, db=CANARY_DB)
+        except RuntimeError as error:
+            receipt["canary_cleanup_error"] = str(error)[:200]
+    if probe_unknown:
+        receipt["probe_unknown"] = probe_unknown
     receipt["backup_rc"] = backup_rc
     receipt["unfence_ok"] = unfenced
+    backup_receipt = captured[-1] if captured else None
+    if backup_receipt is not None:
+        receipt["archive_object"] = backup_receipt.get("object")
+    problems = []
+    if backup_rc == 0:
+        if not notify.exists():
+            problems.append("备份退出码为 0 但导出完成标记缺失")
+        if backup_receipt is None:
+            problems.append("备份退出码为 0 但完成回执缺失或无效")
+    if barrier_lapsed:
+        problems.append("导出窗口内屏障失效（canary 写落地）——归档作废")
+    if problems:
+        receipt["invalidated"] = problems
     print(json.dumps(receipt, sort_keys=True))
+    if problems:
+        return 2
     if not unfenced:
         return backup_rc if backup_rc != 0 else 2
     return backup_rc
