@@ -17,7 +17,7 @@ function readOriginRelease() {
   }
 }
 // Capture the artifact at process startup, not from a mutable environment or current symlink.
-const originRelease = readOriginRelease();
+export const originRelease = readOriginRelease();
 
 export async function readRuntimeVersion(fetchWeb: typeof fetch = fetch, origin = originRelease) {
   let web = parseRuntimeRelease(null);

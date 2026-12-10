@@ -12,6 +12,7 @@ type D1PreparedStatement = {
   bind(...values: unknown[]): D1PreparedStatement;
   run(): Promise<unknown>;
   all(): Promise<{ results: unknown[] }>;
+  first(): Promise<Record<string, unknown> | null>;
 };
 type D1Database = {
   prepare(sql: string): D1PreparedStatement;
@@ -251,6 +252,172 @@ const SPIKE_WINDOW_MS = 30 * 60 * 1000;
 const SPIKE_TOTAL_THRESHOLD = 10;
 const SPIKE_CHUNKLOAD_THRESHOLD = 3;
 
+
+// ---- 按路由 API 延迟/错误率采集（发布回归监控）----
+// 隐私与成本约束：只记路由模板（hono 注册模式，非具体 URL）、方法、状态码、TTFB 延迟、release sha；
+// 不记 query/body/用户/工作区标识/IP。每个代理请求一行 D1 写入——写入频率已在 PR 声明。
+const API_METRICS_RETENTION_MS = 7 * 24 * 3600 * 1000;
+const API_PERF_REGRESSION_RATIO = 2;
+const API_PERF_REGRESSION_FLOOR_MS = 500;
+const API_PERF_5XX_RATE_THRESHOLD = 0.05;
+const API_PERF_MIN_SAMPLES = 5;
+const API_PERF_5XX_MIN_SAMPLES = 10;
+
+interface ApiMetricSample {
+  route: string;
+  method: string;
+  status: number;
+  latencyMs: number;
+  release: string;
+}
+
+function stripObservabilityHeaders(response: Response): { route: string | null; release: string | null; clean: Response } {
+  const route = response.headers.get("x-sck-route-template");
+  const release = response.headers.get("x-sck-release");
+  if (!route && !release) return { route: null, release: null, clean: response };
+  const headers = new Headers(response.headers);
+  headers.delete("x-sck-route-template");
+  headers.delete("x-sck-release");
+  return {
+    route,
+    release,
+    clean: new Response(response.body, { status: response.status, statusText: response.statusText, headers }),
+  };
+}
+
+function recordApiMetric(env: Env, ctx: { waitUntil(promise: Promise<unknown>): void } | undefined, sample: ApiMetricSample): void {
+  if (!env.RUM_D1 || !ctx) return;
+  ctx.waitUntil(
+    env.RUM_D1.prepare(
+      "INSERT INTO api_metrics (ts, route, method, status, latency_ms, release) VALUES (?, ?, ?, ?, ?, ?)",
+    ).bind(Date.now(), sample.route, sample.method, sample.status, sample.latencyMs, sample.release).run()
+      .catch(() => undefined),
+  );
+}
+
+function percentile(sorted: number[], p: number): number {
+  if (!sorted.length) return 0;
+  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
+  return sorted[Math.max(0, idx)] ?? 0;
+}
+
+interface RouteStats {
+  count: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  rate5xx: number;
+}
+
+function summarizeRows(rows: Array<{ latency_ms: number; status: number }>): RouteStats {
+  const lat = rows.map(r => r.latency_ms).sort((a, b) => a - b);
+  const fives = rows.filter(r => r.status >= 500 && r.status < 600).length;
+  return {
+    count: rows.length,
+    p50: percentile(lat, 50),
+    p95: percentile(lat, 95),
+    p99: percentile(lat, 99),
+    rate5xx: rows.length ? fives / rows.length : 0,
+  };
+}
+
+interface PerfRegression {
+  route: string;
+  kind: "p95" | "5xx";
+  release: string;
+  baseline: RouteStats;
+  current: RouteStats;
+}
+
+// 纯函数便于单测：newest release 的近窗口行 vs 同路由基线行，判定 p95/5xx 回归。
+export function detectApiPerfRegression(
+  rows: Array<{ route: string; status: number; latency_ms: number; release: string }>,
+  baselineRows: Array<{ route: string; status: number; latency_ms: number; release: string }>,
+  newestRelease: string,
+): PerfRegression[] {
+  const out: PerfRegression[] = [];
+  const byRoute = new Map<string, Array<{ status: number; latency_ms: number }>>();
+  for (const r of rows) {
+    if (r.release !== newestRelease) continue;
+    const list = byRoute.get(r.route) ?? [];
+    list.push({ status: r.status, latency_ms: r.latency_ms });
+    byRoute.set(r.route, list);
+  }
+  const baseByRoute = new Map<string, Array<{ status: number; latency_ms: number }>>();
+  for (const r of baselineRows) {
+    if (r.release === newestRelease) continue;
+    const list = baseByRoute.get(r.route) ?? [];
+    list.push({ status: r.status, latency_ms: r.latency_ms });
+    baseByRoute.set(r.route, list);
+  }
+  for (const [route, cur] of byRoute) {
+    const current = summarizeRows(cur);
+    const base = summarizeRows(baseByRoute.get(route) ?? []);
+    if (current.count >= API_PERF_MIN_SAMPLES && base.count >= API_PERF_MIN_SAMPLES
+      && current.p95 > API_PERF_REGRESSION_FLOOR_MS && current.p95 > API_PERF_REGRESSION_RATIO * Math.max(1, base.p95)) {
+      out.push({ route, kind: "p95", release: newestRelease, baseline: base, current });
+    }
+    if (current.count >= API_PERF_5XX_MIN_SAMPLES && current.rate5xx > API_PERF_5XX_RATE_THRESHOLD
+      && current.rate5xx > Math.max(base.rate5xx * 2, 0.02)) {
+      out.push({ route, kind: "5xx", release: newestRelease, baseline: base, current });
+    }
+  }
+  return out;
+}
+
+async function checkApiPerfRegression(env: Env): Promise<void> {
+  if (!env.RUM_D1) return;
+  if (!(env.OPS_ALERT_COMPANY_URL ?? "").trim() || !(env.OPS_ALERT_COMPANY_KEY ?? "").trim()) return;
+  const now = Date.now();
+  // 最新 release 的首次出现必须落在近 30 分钟内——即「发布后 30 分钟窗口」语义；
+  // 否则本次 cron 不评估（发布已超过窗口期，回归监控让位于 spike 告警）。
+  const relRows = await env.RUM_D1.prepare(
+    "SELECT release, MIN(ts) AS first_ts FROM api_metrics GROUP BY release ORDER BY first_ts DESC LIMIT 1",
+  ).all() as { results: Array<{ release: string; first_ts: number }> };
+  const newest = relRows.results[0];
+  if (!newest || Number(newest.first_ts) < now - 30 * 60 * 1000) return;
+  const recent = await env.RUM_D1.prepare(
+    "SELECT route, status, latency_ms, release FROM api_metrics WHERE ts > ?",
+  ).bind(now - 30 * 60 * 1000).all() as { results: Array<{ route: string; status: number; latency_ms: number; release: string }> };
+  const baseline = await env.RUM_D1.prepare(
+    "SELECT route, status, latency_ms, release FROM api_metrics WHERE ts > ? AND ts < ?",
+  ).bind(Number(newest.first_ts) - 7 * 24 * 3600 * 1000, Number(newest.first_ts)).all() as { results: Array<{ route: string; status: number; latency_ms: number; release: string }> };
+  const regressions = detectApiPerfRegression(recent.results, baseline.results, newest.release);
+  for (const reg of regressions) {
+    // 重发语义与 spike 告警一致：first_attempt 登记后 delivered_at 为 NULL 即每轮原样重发，key 稳定幂等。
+    const fp = `api-perf:${reg.kind}:${reg.route}:${reg.release}`;
+    try {
+      await env.RUM_D1.prepare(
+        "INSERT OR IGNORE INTO api_perf_alert_delivery (fp, first_attempt_at) VALUES (?, ?)",
+      ).bind(fp, Date.now()).run();
+      const state = await env.RUM_D1.prepare(
+        "SELECT first_attempt_at, delivered_at FROM api_perf_alert_delivery WHERE fp = ?",
+      ).bind(fp).first();
+      if (state?.delivered_at != null) continue;
+      await sendOpsAlert(env, {
+        key: `api-perf-regression:${reg.kind}:${reg.route}`,
+        severity: "critical",
+        title: `API 发布后回归（${reg.kind === "p95" ? "p95 延迟" : "5xx 率"}）：${reg.route} release ${reg.release.slice(0, 8)}`,
+        occurred_at: new Date(Number(state?.first_attempt_at ?? Date.now())).toISOString().replace(/\.\d{3}Z$/, "Z"),
+        detail: {
+          environment: "production",
+          release: reg.release,
+          route: reg.route,
+          kind: reg.kind,
+          baseline: reg.baseline,
+          current: reg.current,
+          thresholds: { ratio: API_PERF_REGRESSION_RATIO, floorMs: API_PERF_REGRESSION_FLOOR_MS, rate5xx: API_PERF_5XX_RATE_THRESHOLD },
+        },
+      });
+      await env.RUM_D1.prepare(
+        "UPDATE api_perf_alert_delivery SET delivered_at = ? WHERE fp = ?",
+      ).bind(Date.now(), fp).run();
+    } catch {
+      // 单路由失败不影响其余；delivered_at 未落则下轮重发
+    }
+  }
+}
+
 async function checkErrorSpikes(env: Env): Promise<void> {
   if (!env.RUM_D1) return;
   if (!(env.OPS_ALERT_COMPANY_URL ?? "").trim() || !(env.OPS_ALERT_COMPANY_KEY ?? "").trim()) return;
@@ -317,12 +484,18 @@ export default {
       } catch {
         // 告警失败留待下轮——不得影响线上代理
       }
+      try {
+        await checkApiPerfRegression(env);
+      } catch {
+        // 同上：回归检测失败下轮重试
+      }
       return;
     }
     try {
       const cutoff = Date.now() - RUM_RETENTION_MS;
       await env.RUM_D1.prepare("DELETE FROM rum_vital WHERE ts < ?").bind(cutoff).run();
       await env.RUM_D1.prepare("DELETE FROM rum_error WHERE ts < ?").bind(cutoff).run();
+      await env.RUM_D1.prepare("DELETE FROM api_metrics WHERE ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
       const countRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_vital").all();
       const n = Number((countRows.results[0] as { n?: number } | undefined)?.n ?? 0);
       if (n > RUM_MAX_ROWS) {
@@ -342,7 +515,7 @@ export default {
     }
   },
 
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: { waitUntil(promise: Promise<unknown>): void }): Promise<Response> {
     const reportEndpoint = cspReportEndpoint(request);
     if (!env.ORIGIN_BASE_URL || !env.EDGE_PROXY_SECRET) {
       return jsonError(500, "edge-proxy-not-configured", undefined, reportEndpoint);
@@ -424,7 +597,8 @@ export default {
     try {
       // Keep Upgrade intact: Cloudflare Workers can pass the WebSocket handshake
       // through to the Bun/Hono origin using the ordinary fetch API.
-      return await fetch(
+      const startedAt = Date.now();
+      const proxied = await fetch(
         new Request(origin, {
           method: request.method,
           headers,
@@ -432,6 +606,19 @@ export default {
           redirect: "manual",
         }),
       );
+      // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
+      if (proxied.status !== 101) {
+        const { route, release, clean } = stripObservabilityHeaders(proxied);
+        recordApiMetric(env, ctx, {
+          route: route ?? "unknown",
+          method: request.method,
+          status: proxied.status,
+          latencyMs: Date.now() - startedAt,
+          release: release ?? "unknown",
+        });
+        return clean;
+      }
+      return proxied;
     } catch {
       return rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
     }
