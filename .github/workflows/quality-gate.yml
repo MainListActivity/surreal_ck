@@ -215,9 +215,22 @@ jobs:
           PUBLIC_PADDLE_PRICE_MAP: "{}"
         run: bash scripts/ci/build-production-sites.sh
 
+      # D59：登录前首屏/登录后壳共享同一产物，HTML/CSS/JS/SVG 中不得出现第三方字体域名
+      - name: Check no third-party font references in build output
+        run: node web/scripts/check-no-thirdparty-fonts.mjs web/dist
+
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
         run: node scripts/ci/bundle-budget.mjs
+
+      - name: KV write frequency declaration check
+        # D58：worker 代码新增 .put( 必须声明写入频率（KV 额度全账户共享，曾被打爆连累 IdP）
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: bash scripts/ci/check-kv-writes.sh
 
       - name: Run a11y gate on built artifacts
         run: |

@@ -6,17 +6,30 @@
  * 状态机语义与 python 版一致：连续两轮失败才告警、恢复发恢复通知、incident key 相同——
  * 公司 ops_alert 以 key 去重，本 worker 与 GitHub Actions 兜底拨测不会重复建 incident。
  *
- * 状态存 Workers KV（probe 环行缓冲另存一键，供 /probe-status 只读观测端点暴露调度证据）。
+ * D58 起状态与运行历史存 D1（强一致，顺带解决 KV 边缘缓存导致的 deliveryAttempts 低估）：
+ *   - probe_state 单行 JSON 状态机——只在语义变化时写（健康轮零写入）
+ *   - probe_runs 每轮一行（1440 行/天，D1 免费写额度 10 万行/天，占比 1.4%），48h 截尾
+ * KV 写入降为 0——KV 免费额度 1000 次/天曾被本 worker 单独打爆（2880 次/天，D58）。
  */
 
 // 结构化最小声明，避免引入 @cloudflare/workers-types 依赖；wrangler 部署不做类型检查。
-interface KVNamespace {
-  get(key: string, type?: "json"): Promise<unknown>;
-  put(key: string, value: string): Promise<void>;
+interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  first(): Promise<Record<string, unknown> | null>;
+  all(): Promise<{ results: Array<Record<string, unknown>> }>;
+  run(): Promise<{ meta?: { changes?: number } }>;
+}
+interface D1Database {
+  prepare(sql: string): D1PreparedStatement;
+  batch(statements: D1PreparedStatement[]): Promise<unknown>;
 }
 
 export interface Env {
-  PROBE_STATE: KVNamespace;
+  PROBE_D1: D1Database;
+  // 全账户 KV 写入预算巡检（D58 要求 3）：只读 analytics token，人工 secret put；
+  // 未配置时巡检跳过并在 /probe-status 标注，不影响拨测主链路。
+  CF_ACCOUNT_ID?: string;
+  CF_ANALYTICS_TOKEN?: string;
   OPS_ALERT_COMPANY_URL?: string;
   OPS_ALERT_COMPANY_KEY?: string;
   OPS_ALERT_COMPANY_NS?: string;
@@ -35,9 +48,7 @@ const ALERT_SOURCE = "surreal-ck-host";
 const INCIDENT_KEY = "production-external-probe:public-surface";
 const CONTRACT_INCIDENT_KEY = "production-external-probe:public-contract";
 const CONTRACT_INTERVAL_MS = 15 * 60 * 1000;
-const STATE_KEY = "probe-state";
-const RUNS_KEY = "probe-runs";
-const RUN_BUFFER_SIZE = 400;
+const RUN_RETENTION_MS = 48 * 3600 * 1000;
 const MAX_BODY_BYTES = 512 * 1024;
 const HTTP_TIMEOUT_MS = 8000;
 const WSS_TIMEOUT_MS = 8000;
@@ -61,8 +72,8 @@ interface ProbeState {
   incidentAlert: AlertBody | null;
   incidentAlertDelivered: boolean;
   pendingRecoveryAlert: AlertBody | null;
-  lastProbeAt: string | null;
   deliveries: DeliveryRecord[];
+  kvBudget?: KvBudgetState;
   contract: {
     consecutiveFailures: number;
     incidentOpen: boolean;
@@ -75,13 +86,6 @@ interface ProbeState {
   };
 }
 
-interface RunRecord {
-  at: string;
-  availabilityOk: boolean;
-  failures: number;
-  contractRun: boolean;
-  alertsSent: string[];
-}
 
 function truncate(text: string, limit = 300): string {
   return text.length <= limit ? text : `${text.slice(0, limit - 1)}…`;
@@ -97,7 +101,6 @@ function initialState(): ProbeState {
     incidentAlert: null,
     incidentAlertDelivered: false,
     pendingRecoveryAlert: null,
-    lastProbeAt: null,
     deliveries: [],
     contract: {
       consecutiveFailures: 0, incidentOpen: false, incidentStartedAt: null, firstFailureAt: null, lastRunAt: null,
@@ -127,7 +130,7 @@ function sanitizeState(raw: unknown): ProbeState {
     state.pendingRecoveryAlert = input.pendingRecoveryAlert as AlertBody;
   }
   if (Array.isArray(input.deliveries)) state.deliveries = input.deliveries as DeliveryRecord[];
-  if (typeof input.lastProbeAt === "string" && input.lastProbeAt) state.lastProbeAt = input.lastProbeAt;
+  if (input.kvBudget && typeof input.kvBudget === "object") state.kvBudget = input.kvBudget as KvBudgetState;
   const contract = input.contract as Record<string, unknown> | undefined;
   if (contract && typeof contract === "object") {
     if (typeof contract.consecutiveFailures === "number" && contract.consecutiveFailures >= 0) {
@@ -527,11 +530,6 @@ export function applyOutcome(state: ProbeState, results: CheckResult[], now: Dat
   return { state, alerts };
 }
 
-async function readRuns(kv: KVNamespace): Promise<RunRecord[]> {
-  const raw = await kv.get(RUNS_KEY, "json");
-  return Array.isArray(raw) ? raw as RunRecord[] : [];
-}
-
 interface DeliveryRecord {
   key: string;
   firstAttemptAt: string;
@@ -578,11 +576,119 @@ export async function deliverPending(env: Env, section: {
   return sent;
 }
 
+interface KvBudgetState {
+  lastCheckDate: string;
+  writes: number;
+  byNamespace?: Record<string, number>;
+  ok: boolean;
+  error?: string;
+  alerted?: boolean;
+}
+
+/** 单行状态读写：D1 强一致，读改写无竞态；只在语义变化时写（健康轮零状态写）。 */
+async function readState(env: Env): Promise<{ state: ProbeState; storedJson: string | null }> {
+  const row = await env.PROBE_D1.prepare("SELECT json FROM probe_state WHERE id = 1").first();
+  const storedJson = typeof row?.json === "string" ? row.json : null;
+  let parsed: unknown = null;
+  if (storedJson) {
+    try { parsed = JSON.parse(storedJson); } catch { parsed = null; }
+  }
+  return { state: sanitizeState(parsed), storedJson };
+}
+
+const KV_BUDGET_DAILY_LIMIT = 1000;
+const KV_BUDGET_ALERT_RATIO = 0.5;
+const KV_BUDGET_KEY = "production-external-probe:kv-write-budget";
+
+/** 全账户 KV 写入预算巡检（D58 要求 3）：每日一次（UTC 04 点后首轮）经 Cloudflare GraphQL
+ * Analytics 拉取当日累计 KV 写入，超过日额度 50% 经公司 ops_alert 告警。
+ * 送达失败时每轮重发直到成功（key 稳定幂等，与 incident 告警同语义）。
+ * token 未配置时跳过并在 /probe-status 标注——预算巡检不阻塞拨测主链路。 */
+async function checkKvWriteBudget(env: Env, state: ProbeState, now: Date): Promise<void> {
+  const today = now.toISOString().slice(0, 10);
+  if (now.getUTCHours() >= 4 && state.kvBudget?.lastCheckDate !== today) {
+    const budget = await queryKvWrites(env, today, now);
+    state.kvBudget = budget;
+  }
+  const current = state.kvBudget;
+  if (!current?.ok || current.alerted) return;
+  if (current.writes <= KV_BUDGET_DAILY_LIMIT * KV_BUDGET_ALERT_RATIO) return;
+  const alert: AlertBody = {
+    key: KV_BUDGET_KEY,
+    severity: "critical",
+    title: `Cloudflare 账户 KV 写入达日额度 ${Math.round(current.writes / KV_BUDGET_DAILY_LIMIT * 100)}%（D58 预算线 50%）`,
+    detail: {
+      environment: "production",
+      date: current.lastCheckDate,
+      writes: current.writes,
+      dailyLimit: KV_BUDGET_DAILY_LIMIT,
+      byNamespace: current.byNamespace,
+    },
+    source: ALERT_SOURCE,
+    occurred_at: now.toISOString().replace(/\.\d{3}Z$/, "Z"),
+  };
+  try {
+    await sendCompanyAlert(env, alert);
+    state.kvBudget = { ...current, alerted: true };
+  } catch {
+    // 出口失败：alerted 保持 false，下一轮 cron 原样重发（key 稳定、公司侧幂等去重）
+  }
+}
+
+async function queryKvWrites(env: Env, today: string, now: Date): Promise<KvBudgetState> {
+  const budget: KvBudgetState = { lastCheckDate: today, writes: -1, ok: false };
+  const token = (env.CF_ANALYTICS_TOKEN ?? "").trim();
+  const account = (env.CF_ACCOUNT_ID ?? "").trim();
+  if (!token || !account) {
+    budget.error = "CF_ANALYTICS_TOKEN/CF_ACCOUNT_ID 未配置";
+    return budget;
+  }
+  try {
+    const since = `${today}T00:00:00Z`;
+    const until = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const query = `query ($tag: String!, $since: Time!, $until: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $tag }) {
+          kvOperationsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+            dimensions { actionType namespaceId }
+            sum { operations }
+          }
+        }
+      }
+    }`;
+    const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ query, variables: { tag: account, since, until } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await response.json() as {
+      data?: { viewer?: { accounts?: Array<{ kvOperationsAdaptiveGroups?: Array<{ dimensions?: { actionType?: string; namespaceId?: string }; sum?: { operations?: number } }> }> } };
+      errors?: Array<{ message?: string }>;
+    };
+    if (payload.errors?.length) throw new Error(`graphql: ${payload.errors[0]?.message ?? "error"}`);
+    const groups = payload.data?.viewer?.accounts?.[0]?.kvOperationsAdaptiveGroups ?? [];
+    let writes = 0;
+    const byNamespace: Record<string, number> = {};
+    for (const group of groups) {
+      if (group.dimensions?.actionType !== "write") continue;
+      const n = group.sum?.operations ?? 0;
+      writes += n;
+      const ns = group.dimensions?.namespaceId ?? "unknown";
+      byNamespace[ns] = (byNamespace[ns] ?? 0) + n;
+    }
+    budget.writes = writes;
+    budget.byNamespace = byNamespace;
+    budget.ok = true;
+  } catch (error) {
+    budget.error = truncate(error instanceof Error ? error.message : String(error), 120);
+  }
+  return budget;
+}
+
 async function runProbe(env: Env): Promise<void> {
-  const kv = env.PROBE_STATE;
   const now = new Date();
-  const stored = await kv.get(STATE_KEY, "json");
-  const state = sanitizeState(stored);
+  const { state, storedJson } = await readState(env);
 
   const availability = await runAvailabilityChecks();
 
@@ -602,26 +708,35 @@ async function runProbe(env: Env): Promise<void> {
   }
 
   // 出口不可达（备份窗口停 caddy、origin 宕机）时送达失败，告警对象留在 state 里
-  // 每轮重发直到成功——不以 KV 多键队列为正确性依赖。
+  // 每轮重发直到成功——D1 强一致保证 deliveryAttempts 计数准确。
   const alertsSent: string[] = [
     ...await deliverPending(env, state, state.deliveries),
     ...await deliverPending(env, state.contract, state.deliveries),
   ];
   void alerts;
 
-  state.lastProbeAt = now.toISOString();
-  await kv.put(STATE_KEY, JSON.stringify(state));
+  await checkKvWriteBudget(env, state, now);
 
-  const runs = await readRuns(kv);
-  runs.push({
-    at: now.toISOString(),
-    availabilityOk: availability.every((result) => result.ok),
-    failures: availability.filter((result) => !result.ok).length,
-    contractRun,
-    alertsSent,
-  });
-  while (runs.length > RUN_BUFFER_SIZE) runs.shift();
-  await kv.put(RUNS_KEY, JSON.stringify(runs));
+  // 批量写入：运行行（每轮一条）+ 状态（仅变化时）+ 48h 截尾——单 round trip。
+  const statements = [
+    env.PROBE_D1.prepare(
+      "INSERT INTO probe_runs (ts, ok, failures, contract_run, alerts_sent) VALUES (?, ?, ?, ?, ?)",
+    ).bind(
+      now.getTime(),
+      availability.every((result) => result.ok) ? 1 : 0,
+      availability.filter((result) => !result.ok).length,
+      contractRun ? 1 : 0,
+      JSON.stringify(alertsSent),
+    ),
+    env.PROBE_D1.prepare("DELETE FROM probe_runs WHERE ts < ?").bind(now.getTime() - RUN_RETENTION_MS),
+  ];
+  const newJson = JSON.stringify(state);
+  if (newJson !== storedJson) {
+    statements.push(env.PROBE_D1.prepare(
+      "INSERT INTO probe_state (id, json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
+    ).bind(newJson, now.getTime()));
+  }
+  await env.PROBE_D1.batch(statements);
 }
 
 export default {
@@ -631,10 +746,19 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === "/probe-status") {
-      const state = sanitizeState(await env.PROBE_STATE.get(STATE_KEY, "json"));
-      const runs = await readRuns(env.PROBE_STATE);
+      const { state } = await readState(env);
+      const runsRows = await env.PROBE_D1.prepare(
+        "SELECT ts, ok, failures, contract_run, alerts_sent FROM probe_runs ORDER BY ts DESC LIMIT 120",
+      ).all();
+      const recentRuns = runsRows.results.map((row) => ({
+        at: new Date(Number(row.ts)).toISOString(),
+        ok: row.ok === 1,
+        failures: row.failures,
+        alerts: (JSON.parse(String(row.alerts_sent ?? "[]")) as unknown[]).length,
+      })).reverse();
       return Response.json({
-        lastProbeAt: state.lastProbeAt,
+        backend: "d1",
+        lastProbeAt: recentRuns.length ? recentRuns[recentRuns.length - 1].at : null,
         consecutiveFailures: state.consecutiveFailures,
         incidentOpen: state.incidentOpen,
         contract: {
@@ -645,10 +769,9 @@ export default {
         incidentAlertPending: Boolean(state.incidentAlert && !state.incidentAlertDelivered),
         recoveryAlertPending: Boolean(state.pendingRecoveryAlert),
         contractAlertPending: Boolean((state.contract.incidentAlert && !state.contract.incidentAlertDelivered) || state.contract.pendingRecoveryAlert),
+        kvBudget: state.kvBudget ?? null,
         recentDeliveries: state.deliveries.slice(-30),
-        recentRuns: runs.slice(-120).map((run) => ({
-          at: run.at, ok: run.availabilityOk, failures: run.failures, alerts: run.alertsSent.length,
-        })),
+        recentRuns,
       }, { headers: { "cache-control": "no-store" } });
     }
     if (url.pathname === "/probe-drill" && request.method === "POST") {
