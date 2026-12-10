@@ -79,26 +79,6 @@ function firstArray(result: unknown): Record<string, unknown>[] {
 }
 
 /**
- * 引用表可能从未被定义（如 quota_lifecycle_intent 没有任何 schema 定义）；
- * 该 fork 对不存在的表执行 DELETE 会报错，而 REMOVE DATABASE 已先执行，
- * 报错会让 workspace 行永远悬挂。表不存在即无可删行，只吞这一种错误。
- */
-async function deleteIfTableExists(
-  db: Queryable,
-  table: string,
-  sql: string,
-  params: Record<string, unknown>,
-): Promise<void> {
-  try {
-    await db.query(sql, params);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (message.includes(`'${table}'`) && message.includes("does not exist")) return;
-    throw error;
-  }
-}
-
-/**
  * 删除一个测试 workspace：安全栅栏 → REMOVE DATABASE → 清理 _system 引用行 → 删 workspace 行。
  * 若 workspace 存在任何「不在未到期 test_subject」的成员，跳过并告警。
  */
@@ -167,26 +147,45 @@ export async function purgeTestWorkspace(
   return "purged";
 }
 
+// 从未定义 schema 的可选旧表：缺失属预期，探测门控后直接跳过（不对服务端发出会报错的 DELETE）。
+const OPTIONAL_REFERENCE_TABLES: ReadonlySet<string> = new Set(["quota_lifecycle_intent"]);
+
 export async function teardownWorkspace(
-  deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase">,
+  deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase" | "log">,
   wid: StringRecordId,
   dbName: string,
 ): Promise<void> {
+  const log = deps.log ?? defaultLog;
   await deps.dropDatabase(dbName);
+  // 先探测目录：缺失的可选表根本不发 DELETE（服务端报错会产生噪声日志）；
+  // 缺失的必要表是控制面异常，不静默——告警后跳过（对不存在的表 DELETE 没有意义）。
+  const catalogResult = await deps.systemDb.query(`RETURN (INFO FOR DB).tables;`);
+  const catalogTables = (Array.isArray(catalogResult) ? catalogResult[0] : undefined) as Record<string, unknown> | undefined;
+  const existingTables = new Set(Object.keys(catalogTables ?? {}));
   for (const [table, field] of WORKSPACE_REFERENCES) {
+    if (!existingTables.has(table)) {
+      if (!OPTIONAL_REFERENCE_TABLES.has(table)) {
+        log("workspace.reference_table_missing", { table, db_name: dbName });
+      }
+      continue;
+    }
     if (table === "quota_lifecycle_intent") {
-      await deleteIfTableExists(
-        deps.systemDb,
-        table,
+      await deps.systemDb.query(
         `DELETE ${table} WHERE workspace = $wid OR workspaces CONTAINS $wid;`,
         { wid },
       );
       continue;
     }
-    await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $wid;`, { wid });
+    await deps.systemDb.query(`DELETE ${table} WHERE ${field} = $wid;`, { wid });
   }
   for (const [table, field] of DB_NAME_REFERENCES) {
-    await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $dbName;`, { dbName });
+    if (!existingTables.has(table)) {
+      if (!OPTIONAL_REFERENCE_TABLES.has(table)) {
+        log("workspace.reference_table_missing", { table, db_name: dbName });
+      }
+      continue;
+    }
+    await deps.systemDb.query(`DELETE ${table} WHERE ${field} = $dbName;`, { dbName });
   }
   await deps.systemDb.query(`DELETE workspace WHERE id = $wid;`, { wid });
 }

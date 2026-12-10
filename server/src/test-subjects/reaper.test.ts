@@ -2,6 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 import type { Queryable } from "./store";
 
+// 目录探测应答：覆盖全部引用表但故意不含可选旧表 quota_lifecycle_intent（验证门控跳过）。
+const CATALOG_TABLES = Object.fromEntries([
+  "user_workspace_index", "quota_subscription_item", "quota_override_revision",
+  "workspace_quota_override", "resource_entitlement", "quota_policy_projection",
+  "entitlement_operation", "quota_materialization_operation", "workspace_quota_runtime",
+  "quota_operator_intent", "quota_audit_event", "quota_alert_state", "quota_notification_outbox",
+  "quota_migration_assignment", "quota_migration_inventory", "quota_migration_signal",
+  "quota_migration_workspace_operation", "quota_operator_intent_state", "workspace_activation_summary",
+  "workspace_activation_summary_audit", "content_grant", "workspace_product_entitlement",
+  "product_entitlement_audit", "workspace",
+].map((name) => [name, `DEFINE TABLE ${name}`]));
+
 /** 记录查询并返回预置行的假 _system 会话。 */
 function fakeSystemDb(rules: { sql: string; rows?: Record<string, unknown>[] }[]) {
   const deletes: string[] = [];
@@ -11,6 +23,7 @@ function fakeSystemDb(rules: { sql: string; rows?: Record<string, unknown>[] }[]
         deletes.push(sql.replace(/\s+/g, " ").slice(0, 80));
         return [[]];
       }
+      if (sql.includes("INFO FOR DB")) return [CATALOG_TABLES];
       for (const rule of rules) {
         if (sql.includes(rule.sql)) return [rule.rows ?? []];
       }
@@ -47,6 +60,8 @@ describe("runTestSubjectReaper", () => {
     expect(deletes.some((d) => d.includes("user_workspace_index"))).toBe(true);
     expect(deletes.some((d) => d.includes("quota_policy_projection"))).toBe(true);
     expect(deletes.some((d) => d.includes("DELETE workspace WHERE id"))).toBe(true);
+    // 可选旧表 quota_lifecycle_intent 不在目录中：门控后不应对其发出 DELETE
+    expect(deletes.some((d) => d.includes("quota_lifecycle_intent"))).toBe(false);
   });
 
   test("workspace 含非测试成员时跳过且不删库", async () => {
