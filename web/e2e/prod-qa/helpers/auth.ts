@@ -23,6 +23,18 @@ const SUBMIT_SELECTORS = [
   'button:has-text("继续")',
 ];
 
+// 凭证逐键输入而非 fill()：trace 的 action 元数据会记录 fill 的完整 value，
+// 逐键输入让完整邮箱/密码字符串不以连续形式出现在 trace 任何文本字段里
+//（配合 playwright.config.ts 关闭 trace snapshots——DOM 快照会序列化 input 当前值）。
+async function fillSecret(locator: import("@playwright/test").Locator, value: string): Promise<void> {
+  await locator.click();
+  // 逐字符独立调用：pressSequentially 整串会被 trace 作为单个 type action 的 text 参数完整记录。
+  // 逐字符后 trace 里只有单字符 action，完整凭证不以连续形式存在。
+  for (const char of value) {
+    await locator.pressSequentially(char);
+  }
+}
+
 async function findLoginFrame(page: Page): Promise<{ frame: Frame; emailSelector: string } | null> {
   for (const frame of page.frames()) {
     for (const sel of EMAIL_SELECTORS) {
@@ -71,12 +83,12 @@ export async function loginWithPassword(
   }
 
   const { frame } = target;
-  await frame.locator(target.emailSelector).first().fill(email);
+  await fillSecret(frame.locator(target.emailSelector).first(), email);
 
   let passwordFilled = false;
   for (const sel of PASSWORD_SELECTORS) {
     if ((await frame.locator(sel).count()) > 0) {
-      await frame.locator(sel).first().fill(password);
+      await fillSecret(frame.locator(sel).first(), password);
       passwordFilled = true;
       break;
     }
@@ -89,7 +101,7 @@ export async function loginWithPassword(
       for (const sel of PASSWORD_SELECTORS) {
         try {
           if ((await frame.locator(sel).count()) > 0) {
-            await frame.locator(sel).first().fill(password);
+            await fillSecret(frame.locator(sel).first(), password);
             passwordFilled = true;
             break;
           }
