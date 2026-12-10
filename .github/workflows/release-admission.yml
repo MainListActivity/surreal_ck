@@ -30,9 +30,9 @@ jobs:
             "workflow_dispatch:$manual") ;; # 包括经批准回滚到 main 的祖先；后续仍须核对精确 SHA 的质量门。
             "workflow_dispatch:$prod") [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]] ;;
             "workflow_run:$prod")
-              jq -e --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              jq -e --arg repo "$GITHUB_REPOSITORY" '
                 .workflow_run | .event == "push" and .head_branch == "main" and
-                .head_repository.full_name == $repo and .head_sha == $sha and
+                .head_repository.full_name == $repo and (.head_sha | test("^[0-9a-f]{40}$")) and
                 .path == ".github/workflows/quality-gate.yml" and .conclusion == "success"
               ' "$GITHUB_EVENT_PATH" >/dev/null ;;
             *) exit 1 ;;
@@ -51,6 +51,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            trigger="$(jq -er '.workflow_run.head_sha | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")"
+            if [[ "$trigger" != "$RELEASE_SHA" ]]; then
+              relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$trigger...$RELEASE_SHA" --jq .status)"
+              [[ "$relation" == ahead ]]
+            fi
+          fi
           bash scripts/deploy/release-target-gate.sh
           # 不以同名 check 代替固定 workflow；只认同仓 main push、同一 SHA 的最新运行。
           gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/quality-gate.yml/runs?branch=main&event=push&head_sha=${RELEASE_SHA}&per_page=1" |

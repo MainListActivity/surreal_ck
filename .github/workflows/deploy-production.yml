@@ -22,7 +22,54 @@ defaults:
 permissions: {}
 
 jobs:
+  resolve-release:
+    name: Resolve one certified release SHA (no production environment)
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      release_sha: ${{ steps.resolve.outputs.release_sha }}
+    steps:
+      - name: Resolve the release commit (catch-up to certified main head)
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRIGGER_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TRIGGER_SHA" =~ ^[0-9a-f]{40}$ ]]
+          selected="$TRIGGER_SHA"
+          # Manually dispatched main binds to the exact dispatch SHA. For
+          # catch-up, pick a newer main head only if this exact trusted
+          # workflow has certified it and it covers the triggering push.
+          if [[ "$EVENT_NAME" == workflow_run ]]; then
+            candidate="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+            [[ "$candidate" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$candidate" != "$TRIGGER_SHA" ]] &&
+              [[ "$(gh api "repos/$GITHUB_REPOSITORY/compare/$TRIGGER_SHA...$candidate" --jq .status)" == ahead ]] &&
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/quality-gate.yml/runs?branch=main&event=push&head_sha=$candidate&per_page=1" |
+                jq -e --arg sha "$candidate" --arg repo "$GITHUB_REPOSITORY" '
+                  .workflow_runs[0] | .head_sha == $sha and .head_repository.full_name == $repo and
+                  .event == "push" and .head_branch == "main" and .status == "completed" and
+                  .path == ".github/workflows/quality-gate.yml" and .conclusion == "success"
+                ' >/dev/null; then
+              selected="$candidate"
+            fi
+          fi
+          printf 'release_sha=%s\n' "$selected" >> "$GITHUB_OUTPUT"
+          printf 'stage=release_resolution sha=%s\n' "$selected"
+
   release-admission:
+    needs: resolve-release
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.event == 'push' &&
@@ -36,10 +83,10 @@ jobs:
       contents: read
     uses: ./.github/workflows/release-admission.yml
     with:
-      sha: ${{ github.event.workflow_run.head_sha || github.sha }}
+      sha: ${{ needs.resolve-release.outputs.release_sha }}
 
   server-config-contract:
-    needs: release-admission
+    needs: [resolve-release, release-admission]
     name: Validate server release env contract
     # 来源门禁必须在首个接触生产 secret 的 job 上：只接受同仓 main 的成功 push（或手动派发），
     # 不能依赖后续 job 的 if——workflow_run 会在 fork PR（分支名同为 main）完成后同样触发。
@@ -58,7 +105,7 @@ jobs:
       - name: Checkout the CI-approved commit for config contract
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ needs.resolve-release.outputs.release_sha }}
           sparse-checkout: server/src/config
           persist-credentials: false
 
@@ -110,7 +157,9 @@ jobs:
     timeout-minutes: 5
     environment:
       name: production
-    permissions: {}
+    permissions:
+      checks: read
+      contents: read
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -227,7 +276,7 @@ jobs:
 
   origin:
     name: Hono origin
-    needs: precheck
+    needs: [resolve-release, precheck]
     if: >-
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.event == 'push' &&
@@ -240,14 +289,14 @@ jobs:
       contents: read
     uses: ./.github/workflows/deploy-origin.yml
     with:
-      sha: ${{ github.event.workflow_run.head_sha || github.sha }}
+      sha: ${{ needs.resolve-release.outputs.release_sha }}
       approval_ref: ${{ format('deploy-production-{0}', github.run_id) }}
       alert_on_failure: true
     secrets: inherit
 
   deploy:
     name: Cloudflare production
-    needs: origin
+    needs: [resolve-release, origin]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment:
@@ -258,7 +307,7 @@ jobs:
       checks: read
       contents: read
     env:
-      RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      RELEASE_SHA: ${{ needs.resolve-release.outputs.release_sha }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}

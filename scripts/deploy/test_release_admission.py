@@ -20,7 +20,7 @@ EVENT = dict(event="push", head_branch="main", head_repository={"full_name": REP
 
 
 class Admission(unittest.TestCase):
-    def invoke(self, env=None, event=None, quality=None, *, target=False):
+    def invoke(self, env=None, event=None, quality=None, *, target=False, relation="identical"):
         with tempfile.TemporaryDirectory() as t:
             tmp = Path(t)
             payload = tmp / "event"
@@ -28,7 +28,7 @@ class Admission(unittest.TestCase):
             gh = tmp / "gh"
             gh.write_text("""#!/bin/sh
 case "$2" in
-  */compare/*) printf identical;;
+  */compare/*) case "$2" in */compare/main...*) printf identical;; *) printf "%s" "$RELATION";; esac;;
   */check-runs) printf true;;
   */actions/workflows/quality-gate.yml/runs?*) printf '%s' "$FIXTURE";;
   *) exit 1;;
@@ -38,7 +38,7 @@ esac
             variables = dict(PATH=t + ":" + os.defpath, GITHUB_REF="refs/heads/main",
                              GITHUB_WORKFLOW_REF=PROD, GITHUB_EVENT_NAME="workflow_run", GITHUB_EVENT_PATH=str(payload),
                              GITHUB_REPOSITORY=REPO, GITHUB_SHA=SHA, RELEASE_SHA=SHA,
-                             FIXTURE=json.dumps({"workflow_runs": [EVENT | (quality or {})]}))
+                             FIXTURE=json.dumps({"workflow_runs": [EVENT | (quality or {})]}), RELATION=relation)
             return subprocess.run(["bash", "-c", RUNS[int(target)]], cwd=ROOT, env=variables | (env or {}),
                                   capture_output=True, check=False).returncode
 
@@ -57,12 +57,14 @@ esac
             with self.subTest(changes=changes):
                 self.assertNotEqual(self.invoke(changes), 0)
         for changes in [{"event":"pull_request"}, {"head_branch":"feature"}, {"head_repository":{"full_name":"fork/repo"}},
-                        {"head_sha":"b"*40}, {"conclusion":"failure"}, {"path":".github/workflows/other.yml"}]:
+                        {"head_sha":"invalid"}, {"conclusion":"failure"}, {"path":".github/workflows/other.yml"}]:
             with self.subTest(changes=changes):
                 self.assertNotEqual(self.invoke(event=changes), 0)
 
     def test_exact_quality(self):
         self.assertEqual(self.invoke(target=True), 0)
+        self.assertNotEqual(self.invoke(event={"head_sha": "b" * 40}, target=True, relation="diverged"), 0)
+        self.assertEqual(self.invoke(event={"head_sha": "b" * 40}, target=True, relation="ahead"), 0)
         for changes in [{"status":"in_progress"}, {"conclusion":"skipped"}, {"head_sha":"b"*40},
                         {"head_repository":{"full_name":"fork/repo"}},{"path":".github/workflows/other.yml"},
                         {"event":"pull_request"},{"head_branch":"feature"}]:
@@ -75,8 +77,13 @@ esac
         for name,job in [("deploy-production","server-config-contract"),("deploy-origin","origin")]:
             wf = (WF / (name + ".yml")).read_text()
             section = wf.split("\n  " + job + ":\n")[1].split("\n\n")[0]
-            self.assertIn("needs: release-admission", section)
+            self.assertRegex(section, r"needs: [^\n]*release-admission")
             self.assertIn("uses: ./.github/workflows/release-admission.yml", wf)
+        prod = (WF / "deploy-production.yml").read_text()
+        resolve = prod.split("\n  resolve-release:\n")[1].split("\n  release-admission:")[0]
+        self.assertNotIn("environment:", resolve)
+        self.assertNotIn("secrets.", resolve)
+        self.assertEqual(prod.count("needs.resolve-release.outputs.release_sha"), 4)
 
 
 if __name__ == "__main__":
