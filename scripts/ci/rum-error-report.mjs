@@ -17,8 +17,11 @@ try {
     maxBuffer: 16 * 1024 * 1024,
     env: process.env,
   });
-} catch {
+} catch (err) {
   console.error("wrangler d1 execute 失败（需要 CLOUDFLARE_API_TOKEN/CLOUDFLARE_ACCOUNT_ID 且 token 有 D1 读权限）");
+  // 底层原因必须原文可见：token 失效、D1 API 抖动、schema 漂移的诊断路径完全不同。
+  const detail = [err?.stdout, err?.stderr, err?.message].filter(Boolean).join("\n").trim();
+  if (detail) console.error(detail.slice(0, 4000));
   process.exit(1);
 }
 let rows = [];

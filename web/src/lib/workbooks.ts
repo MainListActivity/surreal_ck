@@ -14,6 +14,7 @@ import {
 import type { QuotaApiWorkspaceView } from "@surreal-ck/shared/native-quota";
 import { buildRecordQuotaGuardSurql } from "@surreal-ck/shared/resource-quota";
 import { ENTITY_TABLE_MEMBER_PERMISSIONS } from "@surreal-ck/shared/entity-table-permissions";
+import { CallTerminatedError } from "surrealdb";
 import type {
   DashboardBuilderSpec,
   GridColumnDef,
@@ -649,7 +650,12 @@ export function createWorkbooksStore(deps: WorkbooksDeps) {
         .query<Record<string, unknown>>("SELECT * FROM workbook ORDER BY updated_at DESC");
       state.workbooks = records.map(recordToWorkbook);
     } catch (err) {
-      console.error(workbookCopy.listFailed, err);
+      // 连接终止发生在页面卸载/重连交错中（未登录首访跳转登录页是常态路径）：
+      // 在途查询随连接关闭而终止不是加载失败，不进 console 噪声；错误态照常落，
+      // 真在会话中途断连时界面仍如实呈现。
+      if (!(err instanceof CallTerminatedError)) {
+        console.error(workbookCopy.listFailed, err);
+      }
       state.error = describeLoadError(err);
     } finally {
       state.loading = false;
