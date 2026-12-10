@@ -196,6 +196,10 @@ jobs:
           PUBLIC_PADDLE_PRICE_MAP: "{}"
         run: bash scripts/ci/build-production-sites.sh
 
+      # D59：登录前首屏/登录后壳共享同一产物，HTML/CSS/JS/SVG 中不得出现第三方字体域名
+      - name: Check no third-party font references in build output
+        run: node web/scripts/check-no-thirdparty-fonts.mjs web/dist
+
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
         run: node scripts/ci/bundle-budget.mjs
