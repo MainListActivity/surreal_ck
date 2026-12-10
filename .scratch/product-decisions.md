@@ -296,3 +296,10 @@
   - 发布按 native-quota-release-cutover runbook 走，切换由我在主机执行；切换前后核对 receipt 的 storage_backend 与 /capabilities。
   - 在 fork 原语上线并经 dot 复核前，v2 不首跑；v1 每晚停机备份继续。
 - 验收：生产首次 v2 运行全程 /health 与匿名读 200、写返回 503+Retry-After、导出前屏障回执、导出后一致性校验通过、恢复演练（在隔离环境用该归档恢复并比对行数/校验和）。
+
+## D61 · 登录前页面两处对比度不达标的处理（2026-12-10）
+
+- 背景：cce 的 accessibility-audit-validation.md（#705 已在生产，ma_hono#47/#48/#49）。全量测量 260 个自动工具无法判定的节点，两处真实不达标：固定导航链接在滚到浅色区时最不利 4.41:1；hero 区 8px 序号字幕（stage-caption）4.21:1。证据截图已核对（nav-scrolled-annotated.png 等）。
+- 决定 A：选 A1——导航链接文字不透明度 0.72→0.85，使最不利场景 ≥4.5:1；不改头部背景、不改品牌主色。
+- 决定 B：选 B1——把 stage-caption 用的次要文字色 token 调亮到 ≥4.5:1；不豁免（8px 小字本来就更需要对比度）。
+- 两者都只动次要文字的明度，不动品牌主色与文案；修复后 a11y 门禁把这两处纳入零容忍，截图对比只允许这两处差异。
