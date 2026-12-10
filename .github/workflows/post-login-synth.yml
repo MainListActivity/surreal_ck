@@ -163,12 +163,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           mkdir -p .synth-state
-          if gh api "repos/${{ github.repository }}/contents/synth-state.json?ref=synth-state" --jq .content 2>/dev/null | base64 -d > .synth-state/state.json 2>/dev/null && [ -s .synth-state/state.json ]; then
-            echo "状态已恢复：$(head -c 200 .synth-state/state.json)"
-          else
-            rm -f .synth-state/state.json
-            echo "无既有状态——首轮"
-          fi
+          ok=0
+          for pair in "synth-state.json:state.json" "synth-state-drill.json:state-drill.json"; do
+            remote="${pair%%:*}"; local="${pair##*:}"
+            if gh api "repos/${{ github.repository }}/contents/$remote?ref=synth-state" --jq .content 2>/dev/null | base64 -d > ".synth-state/$local" 2>/dev/null && [ -s ".synth-state/$local" ]; then
+              echo "$local 已恢复"
+              ok=1
+            else
+              rm -f ".synth-state/$local"
+            fi
+          done
+          [ "$ok" = "0" ] && echo "无既有状态——首轮" || true
 
       - name: Track not-enabled state
         if: ${{ steps.creds.outputs.ready == '0' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
@@ -184,12 +189,14 @@ jobs:
           SYNTH_TRIGGER: ${{ github.event_name }}
         run: |
           if [ "${{ inputs.drill_fail == true || github.event.inputs.drill_fail == 'true' }}" = "true" ]; then
-            echo "[演练] drill_fail 模式：不跑流程，直接记一轮失败走真实状态机"
-            python3 scripts/synth/post-login-monitor.py --drill-fail
+            echo "[演练] drill_fail 模式：不跑流程，记一轮失败走同一状态机代码路径（隔离的 drill 状态文件）"
+            SYNTH_STATE_NAME=state-drill.json python3 scripts/synth/post-login-monitor.py --drill-fail
           else
             # 公开仓库日志面：驱动/playwright 输出先落盘、清洗凭证片段后再进日志。
+            set +e
             python3 scripts/synth/post-login-monitor.py > /tmp/synth-out.txt 2>&1
             rc=$?
+            set -e
             python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/synth-out.txt
             cat /tmp/synth-out.txt
             exit $rc
@@ -202,23 +209,34 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ ! -f .synth-state/state.json ]; then
+          REPO="${{ github.repository }}"
+          if ! ls .synth-state/*.json >/dev/null 2>&1; then
             echo "无状态文件——跳过保存"
             exit 0
           fi
-          REPO="${{ github.repository }}"
           if ! gh api "repos/$REPO/git/refs/heads/synth-state" --silent 2>/dev/null; then
             MSHA=$(gh api "repos/$REPO/git/refs/heads/main" --jq .object.sha)
             gh api -X POST "repos/$REPO/git/refs" -f ref=refs/heads/synth-state -f sha="$MSHA" --silent
             echo "synth-state 分支已创建"
           fi
-          B64=$(base64 -w0 .synth-state/state.json)
-          SHA=$(gh api "repos/$REPO/contents/synth-state.json?ref=synth-state" --jq .sha 2>/dev/null || true)
-          if [ -n "$SHA" ]; then
-            gh api -X PUT "repos/$REPO/contents/synth-state.json" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state -f sha="$SHA" --silent
+          fail=0
+          for pair in "state.json:synth-state.json" "state-drill.json:synth-state-drill.json"; do
+            local="${pair%%:*}"; remote="${pair##*:}"
+            [ -f ".synth-state/$local" ] || continue
+            B64=$(base64 -w0 ".synth-state/$local")
+            SHA=$(gh api "repos/$REPO/contents/$remote?ref=synth-state" --jq .sha 2>/dev/null || true)
+            if [ -n "$SHA" ]; then
+              gh api -X PUT "repos/$REPO/contents/$remote" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state -f sha="$SHA" --silent || fail=1
+            else
+              gh api -X PUT "repos/$REPO/contents/$remote" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state --silent || fail=1
+            fi
+          done
+          if [ "$fail" = "0" ]; then
+            echo "状态已写入 synth-state 分支"
           else
-            gh api -X PUT "repos/$REPO/contents/synth-state.json" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state --silent
-          fi && echo "状态已写入 synth-state 分支" || { echo "::error::状态写入失败——连续失败计数将无法跨轮累计"; exit 1; }
+            echo "::error::状态写入失败——连续失败计数将无法跨轮累计"
+            exit 1
+          fi
 
       # 白名单 staging + 清洗 + 脱敏验证：验证不过（或未运行）则上传步骤被闸口拦下——
       # 脱敏失败=零上传，不是 always() 裸传。SCRUB_DRILL_INJECT 为演练注入。
