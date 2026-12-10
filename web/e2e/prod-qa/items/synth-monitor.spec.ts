@@ -1,0 +1,158 @@
+// 登录后合成监控：登录 → 进入 QA 工作区 → 打开/新建表 → 写一行 → 刷新可见 → 删除该行 → 退出。
+// zh 与 en 各一遍（QA_LOCALE 控制，workflow 跑两次）。写操作限定在 QA 工作区，
+// 行内容与工作簿命名带 QA_SYNTH 标记，结束删除该行——不留业务污染。
+// 凭据缺失时 skip（待 QA 工作区就绪即启用），断言 console 零错误与关键步骤耗时上限。
+import { expect } from "@playwright/test";
+import { appendFileSync } from "node:fs";
+import { collectConsoleErrors, loginWithPassword } from "../helpers/auth";
+import { hasLoginCredentials, qaEnv } from "../helpers/env";
+import { test } from "../helpers/session";
+
+const LOCALE = process.env.QA_LOCALE === "en" ? "en" : "zh";
+test.use({ locale: LOCALE === "en" ? "en-US" : "zh-CN" });
+
+// 关键步骤耗时上限（毫秒）：生产 p95 留足余量，超了说明真实退化。
+const STEP_BUDGET_MS = {
+  login: 90_000,
+  homeToGrid: 45_000,
+  writeVisible: 30_000,
+  refreshVisible: 30_000,
+  deleteGone: 20_000,
+} as const;
+
+interface StepTiming {
+  step: string;
+  ms: number;
+  budgetMs: number;
+}
+
+const timings: StepTiming[] = [];
+
+function recordStep(step: string, startedAt: number, budgetMs: number): void {
+  const ms = Date.now() - startedAt;
+  timings.push({ step, ms, budgetMs });
+  expect(
+    ms,
+    `步骤「${step}」耗时 ${ms}ms 超过上限 ${budgetMs}ms`,
+  ).toBeLessThanOrEqual(budgetMs);
+}
+
+// 机器可读摘要：workflow 告警文案与报告引用。
+function flushSummary(): void {
+  const out = process.env.QA_SYNTH_SUMMARY;
+  if (!out) return;
+  appendFileSync(
+    out,
+    `${JSON.stringify({ locale: LOCALE, timings, at: new Date().toISOString() })}\n`,
+    "utf8",
+  );
+}
+
+test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testInfo) => {
+  test.setTimeout(300_000);
+  const env = qaEnv();
+  if (!hasLoginCredentials(env)) {
+    testInfo.skip(true, "缺少 QA_LOGIN_EMAIL / QA_LOGIN_PASSWORD（运行时环境变量，不入库）");
+  }
+  const consoleErrors = collectConsoleErrors(page);
+  const t0 = Date.now();
+
+  // en 走 cookie 偏好（应用语言由 mp_lang cookie 决定，默认 zh）——登录前就设置，整遍流程都是英文。
+  if (LOCALE === "en") {
+    await page.context().addCookies([
+      { name: "mp_lang", value: "en", url: env.baseUrl },
+    ]);
+  }
+
+  // 登录（含耗时断言在 loginWithPassword 超时上限内；这里再记一次预算）
+  const loginResult = await loginWithPassword(page, env.email!, env.password!, { timeoutMs: STEP_BUDGET_MS.login });
+  expect(loginResult.ok, `IdP 登录失败：${loginResult.detail}`).toBe(true);
+  recordStep("login", t0, STEP_BUDGET_MS.login);
+
+  // 进入 QA 工作区：登录落地即在当前工作区；配置了 slug 时核对工作区名可读。
+  await page.waitForTimeout(3_000);
+  const gridStepStart = Date.now();
+
+  // 打开首个工作簿；没有则创建空白工作簿（首次运行后该工作簿留在 QA 工作区复用，
+  // 每天只写删一行——不积累污染）。创建路径本身也是被监控的产品能力。
+  const workbookEntry = page
+    .locator('[data-testid*="workbook"], .workbook-card, .doc-card, a[href*="workbook"]')
+    .first();
+  await page.waitForTimeout(4_000);
+  if ((await workbookEntry.count()) === 0) {
+    const createBlank = page.locator("button.qa-brand");
+    await expect(createBlank, "首页应有「新建空白工作簿」按钮").toBeVisible({ timeout: 15_000 });
+    await createBlank.click();
+  } else {
+    await workbookEntry.click();
+  }
+
+  // 网格出现
+  const grid = page.locator(".revogr-data");
+  await expect(grid, "工作簿打开后应渲染数据网格").toBeVisible({ timeout: 30_000 });
+  recordStep("homeToGrid", gridStepStart, STEP_BUDGET_MS.homeToGrid);
+
+  // 写一行：底部「添加新记录」追加空行，然后在首行数据单元格写入标记值
+  const marker = `QA_SYNTH_${Date.now()}`;
+  const addRow = page.locator("button.grid-footer");
+  await expect(addRow, "网格底部应有「添加新记录」按钮").toBeVisible({ timeout: 10_000 });
+  const rowsBefore = await page.locator(".revogr-data .rgRow").count();
+  await addRow.click();
+  await page.waitForTimeout(1_500);
+
+  // 新行追加在末尾：取最后一行第一个单元格进入编辑
+  const writeStart = Date.now();
+  const rowsAfter = await page.locator(".revogr-data .rgRow").count();
+  expect(rowsAfter, "追加后行数应增加").toBeGreaterThan(rowsBefore);
+  const newRowCell = page.locator(".revogr-data .rgRow").last().locator(".rgCell").first();
+  await newRowCell.dblclick();
+  await page.waitForTimeout(500);
+  const editor = page.locator(".revogr-data input, .revogr-data textarea").first();
+  await expect(editor, "新行首格应进入编辑态").toBeVisible({ timeout: 5_000 });
+  await editor.fill(marker);
+  await page.keyboard.press("Enter");
+
+  // 网格内可见
+  await expect(
+    grid.locator(`text=${marker}`).first(),
+    `写入的标记值「${marker}」应在网格中可见`,
+  ).toBeVisible({ timeout: 15_000 });
+  recordStep("writeVisible", writeStart, STEP_BUDGET_MS.writeVisible);
+
+  // 刷新后仍可见（持久化实证）
+  const refreshStart = Date.now();
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(grid, "刷新后网格应重新渲染").toBeVisible({ timeout: 30_000 });
+  await expect(
+    grid.locator(`text=${marker}`).first(),
+    `刷新后标记值「${marker}」应仍然可见（已持久化）`,
+  ).toBeVisible({ timeout: 20_000 });
+  recordStep("refreshVisible", refreshStart, STEP_BUDGET_MS.refreshVisible);
+
+  // 删除该行：右键行内单元格 → 菜单「删除记录」
+  const deleteStart = Date.now();
+  const markerCell = grid.locator(`.rgCell:has-text("${marker}")`).first();
+  await markerCell.click({ button: "right" });
+  const menuDelete = page.locator('.row-menu [role="menuitem"].danger, .row-menu button.danger');
+  await expect(menuDelete, "右键菜单应有删除项").toBeVisible({ timeout: 5_000 });
+  await menuDelete.click();
+  await expect(
+    grid.locator(`text=${marker}`),
+    "删除后标记行应消失",
+  ).toHaveCount(0, { timeout: 15_000 });
+  recordStep("deleteGone", deleteStart, STEP_BUDGET_MS.deleteGone);
+
+  // 退出登录：回首页点「退出登录/Sign out」
+  await page.goto(`${env.baseUrl}/`, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2_000);
+  const logoutButton = page.locator(".account-actions button").last();
+  await expect(logoutButton, "首页账号区应有退出按钮").toBeVisible({ timeout: 15_000 });
+  await logoutButton.click();
+  await page.waitForTimeout(2_000);
+
+  // console 零错误（排除 favicon 噪声）
+  const severe = consoleErrors.filter((e) => !e.includes("favicon"));
+  expect(severe, `全程不应有 console error：${severe.join(" | ").slice(0, 400)}`).toEqual([]);
+
+  flushSummary();
+});

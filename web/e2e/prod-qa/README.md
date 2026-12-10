@@ -36,6 +36,7 @@ node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts e2e/
 | MCP OAuth | `items/mcp-oauth.spec.ts` | 否（只到授权页，不点授权） | discovery 匿名；授权页用主账号 |
 | claims-vertical | `items/claims-vertical-573.spec.ts` | 部分是（xlsx 导入闭环，结束清理；token 核验只读） | 主账号 + `QA_ENABLE_WRITE=1`；`QA_CREDITOR_TOKEN`（可选 secret） |
 | VER/VO | `items/ver-vo-579.spec.ts` | 部分是（生命周期动作；只读核验默认跑） | 主账号 + member；生命周期需 `QA_ENABLE_WRITE=1` 且 QA 工作区已有员工 |
+| 登录后合成监控 | `items/synth-monitor.spec.ts` | **是**（QA 工作区内写一行随即删除） | 主账号 + `QA_ENABLE_WRITE=1`；由 `Post-login synthetic monitor` workflow 每日+发布后自动跑（zh/en 各一遍，UA 带 SckSynth/1 标记） |
 
 GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容）：
 
@@ -45,6 +46,15 @@ GitHub 配置（仓库管理员创建，本自动化不创建、不读取内容�
 - secret `QA_OPS_EMAIL` / `QA_OPS_PASSWORD`：运营账号（/ops/ 只读项）
 - secret `QA_CREDITOR_TOKEN`：债权人门户有效 token（可选；缺失则该项 skip）
 - variable `QA_WORKSPACE_SLUG`：专用 QA 工作区 slug（非机密）
+
+## 合成监控调度与告警
+
+`Post-login synthetic monitor` workflow：每日 cron + `Deploy production` 成功后各跑一遍 zh/en 全链路
+（登录 → 工作区 → 打开表 → 写一行 → 刷新可见 → 删除 → 退出）。连续 2 次失败经公司 ops_alert 告警
+（severity warning → 一般任务，非 P0；发布后触发用「发布回归」标题；投递失败下轮重发）。
+凭据未配置时 skip 不记失败——QA 工作区就绪、secret 配置后自动启用。演练：`workflow_dispatch`
+勾选 `validate_alert_path` 发送 [演练] 标题告警验证链路。合成流量 UA 含 `SckSynth/1`：
+edge 给 rum_vital/rum_error 行打 `syn=1`（读出默认排除），API 分钟聚合不收录。
 
 ## fixture 自检
 

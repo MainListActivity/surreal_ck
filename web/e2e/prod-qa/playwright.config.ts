@@ -12,6 +12,8 @@ export default defineConfig({
   reporter: process.env.CI ? [["github"], ["html", { open: "never" }], ["list"]] : [["list"]],
   use: {
     baseURL: process.env.QA_BASE_URL ?? "https://l.maplayer.top",
+    // 合成监控运行时以固定 UA 标记流量（edge 据此在 RUM 打 syn=1 并排除出 API 指标）。
+    ...(process.env.QA_SYNTH_UA ? { userAgent: process.env.QA_SYNTH_UA } : {}),
     browserName: "chromium",
     locale: "zh-CN",
     screenshot: "only-on-failure",

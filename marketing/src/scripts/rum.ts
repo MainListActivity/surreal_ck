@@ -4,6 +4,33 @@ import { initRumError } from "@surreal-ck/shared/rum-error-client";
 import { RUM_PATH } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 
+// 与应用同一契约：构建期 emit 的 runtime-version.json，惰性拉取一次（best-effort，失败不影响采集）。
+let cachedSha: string | undefined;
+let shaInflight: Promise<string> | undefined;
+function loadReleaseSha(fetchImpl: typeof fetch = fetch): Promise<string> {
+  if (cachedSha !== undefined) return Promise.resolve(cachedSha);
+  if (!shaInflight) {
+    shaInflight = (async () => {
+      try {
+        const response = await fetchImpl("/runtime-version.json", { signal: AbortSignal.timeout(2500) });
+        if (!response.ok) return "";
+        const body = await response.json() as { sha?: unknown };
+        if (typeof body?.sha === "string" && /^[a-f\d]{40}$/iu.test(body.sha)) {
+          cachedSha = body.sha.slice(0, 12);
+          return cachedSha;
+        }
+        return "";
+      } catch {
+        return "";
+      } finally {
+        shaInflight = undefined;
+      }
+    })();
+  }
+  return shaInflight;
+}
+void loadReleaseSha();
+
 const template = document.documentElement.dataset.rumTemplate;
 const lang = document.documentElement.lang?.startsWith("zh") ? "zh" : "en";
 if (template) {
@@ -11,6 +38,7 @@ if (template) {
     endpoint: `https://l.maplayer.top${RUM_ERROR_PATH}`,
     pathTemplate: template,
     lang,
+    releaseSha: () => cachedSha,
   });
   initRum({
     endpoint: `https://l.maplayer.top${RUM_PATH}`,

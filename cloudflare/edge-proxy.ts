@@ -137,16 +137,25 @@ async function handleRumBeacon(request: Request, env: Env, reportEndpoint: strin
   const ts = Date.now();
   const rows = expandBeacon(result.data, country);
   try {
+    const syn = isSyntheticTraffic(request) ? 1 : 0;
     const stmt = env.RUM_D1.prepare(
-      "INSERT INTO rum_vital (ts, metric, value, path, lang, device, network, country) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO rum_vital (ts, metric, value, path, lang, device, network, country, syn) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     );
     await env.RUM_D1.batch(
-      rows.map((point) => stmt.bind(ts, point.metric, point.value, point.path, point.lang, point.device, point.network, point.country)),
+      rows.map((point) => stmt.bind(ts, point.metric, point.value, point.path, point.lang, point.device, point.network, point.country, syn)),
     );
   } catch {
     // 存储失败不影响上报方——采集永远不得反噬页面
   }
   return new Response(null, { status: 204, headers });
+}
+
+// 合成监控流量识别：Playwright 合成拨测用固定 UA 标记（SckSynth/<n>）。
+// rum_vital / rum_error 行带 syn=1，读出默认排除；API 分钟聚合直接不收录
+//（合成流量不应进入延迟/错误率 SLO 信号）。
+const SYNTH_UA_PATTERN = /SckSynth\/\d/;
+function isSyntheticTraffic(request: Request): boolean {
+  return SYNTH_UA_PATTERN.test(request.headers.get("user-agent") ?? "");
 }
 
 // ---- 浏览器错误上报：端点 + 指纹聚合 + 突增告警 ----
@@ -195,8 +204,8 @@ async function handleRumError(request: Request, env: Env, reportEndpoint: string
   try {
     const fp = (await sha256Hex(`${b.k}|${b.msg}|${b.fr ?? ""}`)).slice(0, 24);
     await env.RUM_D1.prepare(
-      "INSERT INTO rum_error (ts, fp, kind, msg, frame, path, lang, release, country) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    ).bind(Date.now(), fp, b.k, b.msg, b.fr ?? null, b.p, b.l, b.r ?? null, country).run();
+      "INSERT INTO rum_error (ts, fp, kind, msg, frame, path, lang, release, country, syn) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    ).bind(Date.now(), fp, b.k, b.msg, b.fr ?? null, b.p, b.l, b.r ?? null, country, isSyntheticTraffic(request) ? 1 : 0).run();
   } catch {
     // 存储失败不影响上报方
   }
@@ -715,7 +724,7 @@ export default {
       // WebSocket 升级响应不属于 API 延迟语义，跳过采集也绝不重构其响应体。
       if (proxied.status !== 101) {
         const { route, release, clean } = stripObservabilityHeaders(proxied);
-        recordApiMetric(env, ctx, {
+        if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
           route: route ?? "unknown",
           method: request.method,
           status: proxied.status,
@@ -729,7 +738,7 @@ export default {
       // origin 连接级失败（拒绝/重置/超时）：无响应头可用，路由模板拿不到归
       // /*unreachable——宕机时 5xx 率与延迟在回归监控中可见（否则发布把 origin
       // 打挂时监控恰好失明）。
-      recordApiMetric(env, ctx, {
+      if (!isSyntheticTraffic(request)) recordApiMetric(env, ctx, {
         route: "/*unreachable",
         method: request.method,
         status: 502,
