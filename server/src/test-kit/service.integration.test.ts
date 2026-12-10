@@ -282,7 +282,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     await runFailedTestKitInvitationReaper({
       systemDb: queryClient(),
       dropDatabase: async () => { throw new Error("fixture cleanup must not run"); },
-      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
       now: () => new Date(Date.now() + clockOffset),
     });
     expect(await kit().status(AGENT, { email: "kit+late@example.com" })).toMatchObject({ status: "processing", activationUrl: null });
@@ -311,7 +311,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "processing", activationUrl: null });
     await runFailedTestKitInvitationReaper({
       systemDb: queryClient(), dropDatabase: async () => { throw new Error("no workspace to remove"); },
-      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), now: () => new Date(Date.now() + DAY), log: () => {},
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp), now: () => new Date(Date.now() + DAY), log: () => {},
     });
     expect(await fakeIdp.findUserByEmail(email)).toBeNull();
     expect(await kit().status(AGENT, { email })).toMatchObject({ status: "failed", activationUrl: null });
@@ -322,7 +322,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const reaper = () => runFailedTestKitInvitationReaper({
       systemDb: queryClient(),
       dropDatabase: async () => { throw new Error("legacy database must not be removed"); },
-      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {},
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp), log: () => {},
     });
     for (const name of ["legacy-processing", "legacy-interrupted", "legacy-idp-503", "legacy-slug-race", "legacy-expired"]) {
       const actor = name === "legacy-processing" || name === "legacy-interrupted"
@@ -566,7 +566,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     const deps = {
       systemDb: queryClient(),
       dropDatabase: async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
-      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
       log: () => {},
     };
     await runFailedTestKitInvitationReaper({ ...deps, dropDatabase: async () => { throw new Error("fixture unavailable"); } });
