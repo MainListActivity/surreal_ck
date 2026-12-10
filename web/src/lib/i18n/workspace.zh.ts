@@ -21,7 +21,7 @@ export const workspaceZh = {
   accountError: "无法更改登录状态，请重试。",
   trialTitle: "开始七日 Pro 试用",
   checkingEligibility: "正在核对试用资格…",
-  notEligible: "你的账号还没有可用的工作区。",
+  notEligible: "你的账号当前没有可用的试用资格。",
   // 2A 出口指引：资格说明之外给出真实可达渠道（应用内吉吉客服 + 官网试用申请表）
   trialExitHint: "开始试用需要试用资格；你也可以被邀请加入已有的工作区。如有疑问，可以通过右下角「吉吉客服」联系研发团队。",
   trialExitLinkLabel: "前往官网申请试用",
