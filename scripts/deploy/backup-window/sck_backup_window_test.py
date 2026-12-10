@@ -1302,7 +1302,7 @@ class QuiesceClientTest(unittest.TestCase):
         self.assertEqual(len(self.sql.requests), 1)
         req = self.sql.requests[0]
         self.assertEqual(req["path"], "/sql")
-        self.assertEqual(req["body"], "SYSTEM QUIESCE WRITES TIMEOUT 60s LEASE 900s;")
+        self.assertEqual(req["body"], "ALTER SYSTEM QUIESCE WRITES TIMEOUT 60s LEASE 900s;")
         import base64
         self.assertEqual(req["auth"], "Basic " + base64.b64encode(b"root:secret").decode())
         # root 级语句不得带 ns/db 头
@@ -1311,7 +1311,7 @@ class QuiesceClientTest(unittest.TestCase):
 
     def test_unquiesce_statement(self):
         bw.unquiesce_writes(self.sql.endpoint, ("root", "secret"))
-        self.assertEqual(self.sql.requests[0]["body"], "SYSTEM UNQUIESCE WRITES;")
+        self.assertEqual(self.sql.requests[0]["body"], "ALTER SYSTEM UNQUIESCE;")
 
     def test_sql_error_status_raises(self):
         self.sql.responder = lambda body: (200, json.dumps(
@@ -1380,10 +1380,10 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         return [r for r in self.sql.requests if "QUIESCE" in r["body"]]
 
     def activations(self):
-        return [r for r in self.sql.requests if r["body"].startswith("SYSTEM QUIESCE")]
+        return [r for r in self.sql.requests if r["body"].startswith("ALTER SYSTEM QUIESCE")]
 
     def releases(self):
-        return [r for r in self.sql.requests if r["body"].startswith("SYSTEM UNQUIESCE")]
+        return [r for r in self.sql.requests if r["body"].startswith("ALTER SYSTEM UNQUIESCE")]
 
     def test_fence_activates_quiesce_and_skips_settle(self):
         with mock.patch.object(bw, "validate_settle_config") as validate, \
@@ -1413,7 +1413,7 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         original = self.sql.responder
 
         def responder(body):
-            if body.startswith("SYSTEM QUIESCE"):
+            if body.startswith("ALTER SYSTEM QUIESCE"):
                 return (200, json.dumps([{"status": "ERR", "detail": "parse error"}]).encode())
             return original(body)
         self.sql.responder = responder
@@ -1437,7 +1437,7 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         original = self.sql.responder
 
         def responder(body):
-            if body.startswith("SYSTEM UNQUIESCE"):
+            if body.startswith("ALTER SYSTEM UNQUIESCE"):
                 events.append("unquiesce")
             return original(body)
         self.sql.responder = responder
@@ -1456,7 +1456,7 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         original = self.sql.responder
 
         def responder(body):
-            if body.startswith("SYSTEM UNQUIESCE"):
+            if body.startswith("ALTER SYSTEM UNQUIESCE"):
                 return (200, json.dumps([{"status": "ERR", "detail": "boom"}]).encode())
             return original(body)
         bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)

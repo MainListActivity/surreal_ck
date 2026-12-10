@@ -551,7 +551,7 @@ def quiesce_writes(endpoint, auth, timeout_seconds, lease_seconds):
     服务端屏障 TIMEOUT 到期未归零即 fail-closed（屏障保持激活、写仍被拒），
     因此 HTTP 客户端超时必须大于服务端 TIMEOUT——否则客户端先放弃会把
     「屏障仍在等」误读为失败。"""
-    statement = (f"SYSTEM QUIESCE WRITES TIMEOUT {_duration(timeout_seconds)} "
+    statement = (f"ALTER SYSTEM QUIESCE WRITES TIMEOUT {_duration(timeout_seconds)} "
                  f"LEASE {_duration(lease_seconds)};")
     return sql_statement(endpoint, auth, statement,
                          timeout=timeout_seconds + QUIESCE_HTTP_MARGIN)
@@ -559,7 +559,7 @@ def quiesce_writes(endpoint, auth, timeout_seconds, lease_seconds):
 
 def unquiesce_writes(endpoint, auth):
     """解除写静止屏障。幂等：屏障不存在/已解除/lease 已过期均为成功。"""
-    return sql_statement(endpoint, auth, "SYSTEM UNQUIESCE WRITES;")
+    return sql_statement(endpoint, auth, "ALTER SYSTEM UNQUIESCE;")
 
 
 def validate_settle_config(settle_seconds, proc_root=PROC_ROOT):
@@ -615,7 +615,7 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
     为准（磁盘文本只是一面之词），运行时核验，读不到或不符即 fail-closed。
 
     quiesce：dict(endpoint/credentials/timeout/lease) 时改用数据库写静止
-    屏障（SYSTEM QUIESCE WRITES）——事件驱动等待真实归零，取代固定沉降
+    屏障（ALTER SYSTEM QUIESCE WRITES）——事件驱动等待真实归零，取代固定沉降
     窗口；tikv WRITE_COMMIT_BOUND(50s)+ABANDONED_COMMIT_SETTLE(30s) 已证伪
     固定窗口算术，屏障是唯一正确路径。"""
     if flag_file is None:
@@ -853,7 +853,7 @@ def main():
                              "0 禁用（仅 fence/unfence 验收场景）")
     parser.add_argument("--quiesce-credentials", type=Path,
                         help='root 凭证 JSON（{"user","password"}）。给出即启用数据库写静止屏障'
-                             "（SYSTEM QUIESCE WRITES），取代固定沉降窗口；fork 无此原语时"
+                             "（ALTER SYSTEM QUIESCE WRITES），取代固定沉降窗口；fork 无此原语时"
                              "围栏必然失败回滚——fail-closed")
     parser.add_argument("--quiesce-endpoint", default=DEFAULT_QUIESCE_ENDPOINT,
                         help="loopback SQL 端点（默认 %(default)s）")
