@@ -123,4 +123,46 @@ describe("runTestSubjectReaper", () => {
     const result = await runTestSubjectReaper(deps(db, [], "2026-01-01T00:00:00Z"));
     expect(result.workspacesPurged + result.subjectsPurged).toBe(0);
   });
+
+  test("test-kit 主体：purge 先禁用 IdP 用户再清数据；禁用失败则什么都不删", async () => {
+    const calls: string[] = [];
+    const { db, deletes } = fakeSystemDb([
+      { sql: "test_expires_at != NONE", rows: [] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
+    ]);
+    const d = deps(db, []);
+    d.disableIdpUser = async (userId) => { calls.push(`disable:${userId}`); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.subjectsPurged).toBe(1);
+    expect(calls).toEqual(["disable:s_kit"]);
+    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+
+    // 禁用抛错：fail closed——任何删除都不发生，下轮 reaper 重试
+    const failingFixture = fakeSystemDb([
+      { sql: "test_expires_at != NONE", rows: [] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+    ]);
+    const failing = deps(failingFixture.db, []);
+    failing.disableIdpUser = async () => { throw new Error("idp 403"); };
+    // reaper 逐主体捕获错误（下轮重试）：断言该主体没清成、任何删除都未发生
+    const failResult = await runTestSubjectReaper(failing);
+    expect(failResult.subjectsPurged).toBe(0);
+    expect(failingFixture.deletes.some((x) => x.includes("DELETE test_subject"))).toBe(false);
+    expect(failingFixture.deletes.length).toBe(0);
+  });
+
+  test("test-kit 主体未配置 disableIdpUser 时 fail closed", async () => {
+    const fixture = fakeSystemDb([
+      { sql: "test_expires_at != NONE", rows: [] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+    ]);
+    const result = await runTestSubjectReaper(deps(fixture.db, []));
+    expect(result.subjectsPurged).toBe(0);
+    expect(fixture.deletes.length).toBe(0);
+  });
+
 });
