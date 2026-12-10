@@ -113,6 +113,8 @@ def run_playwright(locale: str, web_dir: Path) -> tuple[bool, str]:
         [
             "node_modules/.bin/playwright", "test",
             "--config", "e2e/prod-qa/playwright.config.ts",
+            # playwright 每次启动清空 outputDir——按 locale 分目录，否则 zh 的截图被 en 覆盖
+            f"--output=test-results/prod-qa-{locale}",
             "e2e/prod-qa/items/synth-monitor.spec.ts",
         ],
         cwd=web_dir,
