@@ -62,6 +62,21 @@ fork 执行器架构事实（仍然成立）：
 
 `--notify-export-complete`：导出+一致性复核完成即写标记文件（/run/surreal-ck-backup/，0700 ubuntu，root 入口创建），编排器看到标记立即解除围栏——**加密与 R2 上传（占原窗口大半时长）在围栏外进行**。预期围栏时长从约 150s 降至导出耗时（10–30s 量级，实测以回执为准）。
 
+## 数据库写静止屏障（ALTER SYSTEM QUIESCE WRITES）
+
+在途写终结由 fork 的写静止屏障事件驱动保证：激活即拒一切新写 commit（含 hono loopback——数据库层是唯一真理点），并等在途写（含被放弃 COMMIT 的 30s 追踪保持）归零才返回。固定沉降窗口算术已被 tikv WRITE_COMMIT_BOUND(50s)+ABANDONED_COMMIT_SETTLE(30s) 证伪（最坏可见性 T_close+110s），不再使用。屏障 TIMEOUT 到期未归零即 fail-closed（屏障保持激活、备份不执行）；LEASE 到期自动解除——编排器崩溃不会永久拒写。
+
+**屏障有效期持续核验（canary）**：取得屏障 ≠ 屏障一直有效——LEASE 到期或被解除后写恢复。编排器在导出全程（围栏建立到完成标记出现）每 2s 探测一笔 canary 写（专用 `sck_backup_canary` 库，预检阶段在屏障激活前建立；探测执行结果而非自报状态）：任何一笔落地即屏障失效铁证——立即终止备份进程、本次归档作废、非零返回。canary 传输错误不计为失效证据（一致性由屏障本身保证，canary 只捕捉违例）；解围栏后清理 canary 行。
+
+## 成功条件的严格合取
+
+备份进程退出码 0 本身不构成成功。`run` 仅在以下全部满足时返回 0，缺任何一项返回非零（receipt `invalidated` 字段说明）：
+
+1. 备份进程退出码 0；
+2. 导出完成标记出现（缺失即「导出+一致性复核完成」无证据）；
+3. 备份 stdout 出现有效完成回执（status ok / mode backup / 64-hex sha256 / 归档名——回执是归档校验和的载体，缺失即归档不可信）；
+4. quiesce 模式下导出全程 canary 写无一落地。
+
 ## 计时回执
 
 `run` 输出一行 JSON：`fence_on`/`export_done`/`unfenced`/`backup_done`（单调秒）+ `backup_rc`。`unfenced - fence_on` 即用户可见写围栏时长，用于前后对比。
@@ -76,6 +91,6 @@ fork 执行器架构事实（仍然成立）：
 ## 已知残留风险（诚实声明）
 
 - post-export 复核抓不到 UPDATE-in-place：一致性完全依赖围栏真实性，四层覆盖+连接排空+在途写沉降是当前无 fork 变更下的最强保证。
-- 在途写取消/超时/退化语义已实证于生产同版 fork + TiKV 后端；commit-accepted 精确瞬间断开的窄竞态难以构造，由超时+余量双层覆盖（见上）。
+- 在途写终结已改由数据库写静止屏障事件驱动保证（见上节）；屏障本身的正确性由 fork 契约测试覆盖（压测零迟到提交/超时 fail-closed/解除幂等/非 root 拒绝），canary 覆盖屏障有效期。
 - 浏览器直连 WSS 的读在窗口内也 503（caddy 无法区分读/写）：已接受的降级，客户端应按 `Retry-After` 退避重连（配合 stream-restart 重连机制）。
 - hono 侧若有绕过 SDK 原型补丁的写路径（直接 HTTP 调库）：grep 审计+测试兜底，目前无此路径。

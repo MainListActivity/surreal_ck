@@ -11,6 +11,12 @@ from pathlib import Path
 import tempfile
 from unittest import mock
 
+# 有效完成回执样例：fake 备份脚本 echo 此行使编排器成功条件可满足。
+RECEIPT_JSON = json.dumps({"status": "ok", "mode": "backup", "object": "test.cms",
+                           "sha256": "a" * 64, "backend": "tikv", "fork_sha": "b" * 40,
+                           "seconds": 1})
+
+
 import sck_backup_window as bw
 
 CADDY_BINARY = os.environ.get("CADDY_BINARY") or shutil.which("caddy")
@@ -637,20 +643,53 @@ class RunTest(unittest.TestCase):
             unfence_mock.assert_called_once()
 
     def test_run_unfences_in_finally_when_backup_never_notifies(self):
+        """负例：退出码 0 但完成标记与回执全缺——必须失败（dot 复核 #709 第二条）。"""
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"
             notify = Path(tmp) / "notify"
             script = Path(tmp) / "fake-backup.sh"
             script.write_text("#!/bin/sh\nexit 0\n")
             script.chmod(0o755)
-            with mock.patch.object(bw, "fence") as fence_mock, \
+            import io
+            import contextlib
+            out = io.StringIO()
+            with mock.patch.object(bw, "fence"), \
                  mock.patch.object(bw, "unfence") as unfence_mock, \
-                 mock.patch.object(bw.time, "sleep", lambda *_: None):
+                 mock.patch.object(bw.time, "sleep", lambda *_: None), \
+                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = bw.run(state_dir, notify, ["/bin/sh", str(script)])
+            self.assertNotEqual(rc, 0, "标记与回执全缺时退出码 0 的备份不得判成功")
+            unfence_mock.assert_called_once()
+            receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+            self.assertTrue(any("标记" in p for p in receipt["invalidated"]))
+            self.assertTrue(any("回执" in p for p in receipt["invalidated"]))
+
+    def test_run_success_requires_marker_and_receipt(self):
+        """正例：退出码 0 + 完成标记 + 有效回执三要件齐备才成功。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            notify = Path(tmp) / "notify"
+            script = Path(tmp) / "fake-backup.sh"
+            script.write_text(
+                "#!/bin/sh\n"
+                f"touch {notify}\n"
+                f"echo '{RECEIPT_JSON}'\n"
+                "exit 0\n")
+            script.chmod(0o755)
+            import io
+            import contextlib
+            out = io.StringIO()
+            with mock.patch.object(bw, "fence"), mock.patch.object(bw, "unfence"), \
+                 mock.patch.object(bw.time, "sleep", lambda *_: None), \
+                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 rc = bw.run(state_dir, notify, ["/bin/sh", str(script)])
             self.assertEqual(rc, 0)
-            unfence_mock.assert_called_once()
+            receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+            self.assertEqual(receipt.get("archive_object"), "test.cms")
+            self.assertNotIn("invalidated", receipt)
 
-    def test_receipt_shape(self):
+    def test_run_missing_receipt_invalidates(self):
+        """负例：标记在但回执缺失——仍失败。"""
         with tempfile.TemporaryDirectory() as tmp:
             state_dir = Path(tmp) / "state"
             notify = Path(tmp) / "notify"
@@ -662,7 +701,43 @@ class RunTest(unittest.TestCase):
             out = io.StringIO()
             with mock.patch.object(bw, "fence"), mock.patch.object(bw, "unfence"), \
                  mock.patch.object(bw.time, "sleep", lambda *_: None), \
-                 contextlib.redirect_stdout(out):
+                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                rc = bw.run(state_dir, notify, ["/bin/sh", str(script)])
+            self.assertEqual(rc, 2)
+            receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+            self.assertTrue(any("回执" in p for p in receipt["invalidated"]))
+
+    def test_run_bad_receipt_shape_invalidates(self):
+        """负例：stdout 有 JSON 行但 sha256 非 64-hex——不是有效回执。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            notify = Path(tmp) / "notify"
+            script = Path(tmp) / "fake-backup.sh"
+            bad = json.dumps({"status": "ok", "mode": "backup", "object": "x.cms", "sha256": "xyz"})
+            script.write_text(f"#!/bin/sh\ntouch {notify}\necho '{bad}'\nexit 0\n")
+            script.chmod(0o755)
+            with mock.patch.object(bw, "fence"), mock.patch.object(bw, "unfence"), \
+                 mock.patch.object(bw.time, "sleep", lambda *_: None):
+                rc = bw.run(state_dir, notify, ["/bin/sh", str(script)])
+            self.assertEqual(rc, 2)
+
+    def test_receipt_shape(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state_dir = Path(tmp) / "state"
+            notify = Path(tmp) / "notify"
+            script = Path(tmp) / "fake-backup.sh"
+            script.write_text(
+                "#!/bin/sh\n"
+                f"touch {notify}\n"
+                f"echo '{RECEIPT_JSON}'\n"
+                "exit 0\n")
+            script.chmod(0o755)
+            import io
+            import contextlib
+            out = io.StringIO()
+            with mock.patch.object(bw, "fence"), mock.patch.object(bw, "unfence"), \
+                 mock.patch.object(bw.time, "sleep", lambda *_: None), \
+                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 bw.run(state_dir, notify, ["/bin/sh", str(script)])
             receipt = json.loads(out.getvalue().strip().splitlines()[-1])
             for key in ("fence_on", "export_done", "unfenced", "backup_done", "backup_rc"):
@@ -1375,6 +1450,18 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
         self.quiesce = {"endpoint": self.sql.endpoint, "credentials": self.creds,
                         "timeout": 60, "lease": 900}
+        # 默认 canary 一律被拒（屏障生效）——屏障失效负例单独编程 responder。
+        default = self.sql.responder
+
+        def canary_refusing(body):
+            # 只拒 CREATE（屏障语义）；DELETE 清理在解围栏后本就该成功。
+            if "CREATE backup_canary" in body:
+                return (200, json.dumps(
+                    [{"status": "ERR",
+                      "result": "writes are quiesced for maintenance; retry after the quiescence is released"}]
+                ).encode())
+            return default(body)
+        self.sql.responder = canary_refusing
 
     def quiesce_calls(self):
         return [r for r in self.sql.requests if "QUIESCE" in r["body"]]
@@ -1475,8 +1562,123 @@ class QuiesceOrchestrationTest(unittest.TestCase):
 
     def test_run_passes_quiesce_through(self):
         notify = Path(self.tmp.name) / "notify"
-        backup = ["/bin/sh", "-c", "true"]
+        backup = ["/bin/sh", "-c", f"touch {notify}; echo '{RECEIPT_JSON}'"]
         rc = bw.run(self.state_dir, notify, backup, quiesce=self.quiesce)
         self.assertEqual(rc, 0)
         self.assertEqual(len(self.activations()), 1)
         self.assertEqual(len(self.releases()), 1)
+
+    def test_canary_lapse_terminates_backup_and_invalidates(self):
+        """负例（dot 复核 #709 第一条）：导出窗口内 canary 写落地＝屏障失效
+        （租约到期/被解除）——备份进程必须被终止、归档作废、非零返回，
+        即使备份进程最终本可以退出码 0 完成。"""
+        # canary 前几次被拒（屏障生效），第三次起落地（模拟租约到期写恢复）。
+        default = self.sql.responder
+        calls = {"n": 0}
+
+        def lapsing(body):
+            if "CREATE backup_canary" in body:
+                calls["n"] += 1
+                if calls["n"] <= 2:
+                    return (200, json.dumps(
+                        [{"status": "ERR", "result": "writes are quiesced for maintenance"}]
+                    ).encode())
+                # 落地：写成功了——屏障已失效
+                return (200, json.dumps([{"status": "OK", "result": []}]).encode())
+            return default(body)
+        self.sql.responder = lapsing
+
+        notify = Path(self.tmp.name) / "notify"
+        # 备份替身：导出慢（真实 5 秒）才写标记与回执——canary 失效必然先到。
+        script = Path(self.tmp.name) / "slow-backup.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "sleep 5\n"
+            f"touch {notify}\n"
+            f"echo '{RECEIPT_JSON}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)], quiesce=self.quiesce)
+        self.assertNotEqual(rc, 0, "屏障失效的归档不得判成功")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertIn("barrier_lapsed", receipt)
+        self.assertTrue(any("作废" in p for p in receipt.get("invalidated", [])))
+        self.assertFalse(notify.exists(), "备份应被终止在写完成标记之前")
+
+    def test_canary_refused_while_barrier_holds(self):
+        """正例对照：屏障全程生效时 canary 探测不影响成功判定。"""
+        notify = Path(self.tmp.name) / "notify"
+        script = Path(self.tmp.name) / "ok-backup.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "sleep 1\n"
+            f"touch {notify}\n"
+            f"echo '{RECEIPT_JSON}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)], quiesce=self.quiesce)
+        self.assertEqual(rc, 0)
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertNotIn("barrier_lapsed", receipt)
+        # canary 确实探过（不是没跑就判绿）
+        probes = [r for r in self.sql.requests if "backup_canary" in r["body"]
+                  and "CREATE" in r["body"]]
+        self.assertTrue(probes, "canary 探测未执行——正例可能是假绿")
+        # 解围栏后清理 canary 残留行
+        cleanups = [r for r in self.sql.requests if "DELETE backup_canary" in r["body"]]
+        self.assertTrue(cleanups, "canary 清理未执行")
+
+    def test_probe_transport_error_is_not_lapse_evidence(self):
+        """canary 传输错误（unknown）不计为失效证据：一致性由屏障本身保证，
+        canary 只捕捉违例铁证。"""
+        default = self.sql.responder
+
+        def flaky(body):
+            if "CREATE backup_canary" in body:
+                return (503, b"upstream reset")
+            return default(body)
+        self.sql.responder = flaky
+        notify = Path(self.tmp.name) / "notify"
+        script = Path(self.tmp.name) / "ok-backup.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            f"touch {notify}\n"
+            f"echo '{RECEIPT_JSON}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+        rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)], quiesce=self.quiesce)
+        # 503 → sql_statement 抛 RuntimeError 且不含 writes are quiesced → unknown
+        # → 不作废；标记+回执齐备即成功
+        self.assertEqual(rc, 0)
+
+
+class ReceiptLineTest(unittest.TestCase):
+    def test_valid_receipt_accepted(self):
+        values = bw._receipt_line(RECEIPT_JSON)
+        self.assertIsNotNone(values)
+        self.assertEqual(values["object"], "test.cms")
+
+    def test_non_json_rejected(self):
+        self.assertIsNone(bw._receipt_line("hello"))
+        self.assertIsNone(bw._receipt_line(""))
+
+    def test_wrong_mode_rejected(self):
+        bad = json.dumps({"status": "ok", "mode": "restore", "object": "x",
+                          "sha256": "a" * 64})
+        self.assertIsNone(bw._receipt_line(bad))
+
+    def test_bad_sha_rejected(self):
+        bad = json.dumps({"status": "ok", "mode": "backup", "object": "x", "sha256": "zz"})
+        self.assertIsNone(bw._receipt_line(bad))
+
+    def test_noise_lines_around_receipt_ignored(self):
+        self.assertIsNone(bw._receipt_line('  {"status": "ok"} trailing'))
+        self.assertIsNone(bw._receipt_line('{"status": "error", "mode": "backup"}'))
