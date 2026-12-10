@@ -71,7 +71,7 @@ class TikvCluster:
             f"--advertise-addr=127.0.0.1:{self.tikv_port}",
             f"--data-dir={root}/tikv",
         ], "tikv")
-        time.sleep(4)  # store 注册 PD 需要几秒
+        self._wait_store()  # store 未注册就启动 fork 会让首批写入失败（CI 抖动）
         self._start([
             FORK_BINARY, "start", "--user", "root", "--pass", "root",
             "--bind", f"127.0.0.1:{self.sql_port}", "--no-defaults", "--allow-all",
@@ -83,6 +83,20 @@ class TikvCluster:
         log = open(Path(self.dir.name) / f"{name}.log", "w")
         self.logs.append(log)
         self.procs.append(subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT))
+
+    def _wait_store(self, deadline=25):
+        end = time.time() + deadline
+        url = f"http://127.0.0.1:{self.pd_port}/pd/api/v1/stores"
+        while time.time() < end:
+            try:
+                with urllib.request.urlopen(url, timeout=2) as response:
+                    data = json.loads(response.read())
+                if data.get("count", 0) >= 1:
+                    return
+            except Exception:
+                pass
+            time.sleep(0.5)
+        raise RuntimeError("tikv store 未在期限内注册 PD")
 
     def _wait_http(self, url, deadline):
         end = time.time() + deadline
