@@ -50,7 +50,10 @@ function flushSummary(): void {
 
 async function shot(page: import("@playwright/test").Page, testInfo: import("@playwright/test").TestInfo, name: string): Promise<void> {
   // 成功路径也留截图：artifact 审查要求中文可读的关键步骤证据。
-  await testInfo.attach(name, { body: await page.screenshot({ fullPage: false }), contentType: "image/png" });
+  // outputPath 落进 test-results（artifact 打包路径），并 attach 进报告。
+  const target = testInfo.outputPath(name);
+  await page.screenshot({ path: target, fullPage: false });
+  await testInfo.attach(name, { path: target, contentType: "image/png" });
 }
 
 test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testInfo) => {
