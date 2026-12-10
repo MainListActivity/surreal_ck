@@ -39,3 +39,8 @@ describe("createOpsInvitationSchema", () => {
     expect(() => createOpsInvitationSchema.parse({ ...base, planKey: "trial v2" })).toThrow();
   });
 });
+
+test("trialReady 模式免 workspace 链路字段", () => {
+  const parsed = createOpsInvitationSchema.parse({ ...base, trialReady: true });
+  expect(parsed.trialReady).toBe(true);
+});

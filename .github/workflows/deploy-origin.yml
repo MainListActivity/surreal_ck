@@ -29,7 +29,18 @@ defaults:
 permissions: {}
 
 jobs:
+  release-admission:
+    name: Verify release source and target (no production environment)
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    uses: ./.github/workflows/release-admission.yml
+    with:
+      sha: ${{ inputs.sha }}
+
   origin:
+    needs: release-admission
     name: Hono origin (systemd)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -69,11 +80,11 @@ jobs:
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
           chmod 600 ~/.ssh/origin
-          if ! fingerprint="$(ssh-keygen -y -P '' -f ~/.ssh/origin 2>/dev/null | ssh-keygen -lf - 2>/dev/null)"; then
+          if ! ssh-keygen -y -P '' -f ~/.ssh/origin >/dev/null 2>&1; then
             echo "::error::SSH_KEY is not an unencrypted OpenSSH/PEM private key"
             exit 1
           fi
-          echo "deploy key: $fingerprint"
+          echo "stage=origin_ssh status=ok"
           printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
           cat > ~/.ssh/config <<CFG
           Host origin
@@ -91,11 +102,6 @@ jobs:
         with:
           sparse-checkout: scripts/deploy
           persist-credentials: false
-
-      - name: Verify the release target (main ancestor and Quality gate)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/deploy/release-target-gate.sh
 
       - name: Checkout the CI-approved commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -148,7 +154,7 @@ jobs:
               exit 1
               ;;
           esac
-          echo "env keys: $(cut -d= -f1 env.additions | tr '\n' ' ')"
+          echo "stage=origin_bundle status=prepared"
           # Non-secret, release-local metadata rolls back with the artifact, never server.env.
           mkdir -p runtime-metadata/server
           jq -n --arg sha "$RELEASE_SHA" --arg deploymentId "$DEPLOYMENT_ID" \
@@ -172,10 +178,17 @@ jobs:
             fi
           }
           trap cleanup_staged EXIT
-          scp -q env.additions "origin:/tmp/surreal_ck-env-${RELEASE_ID}"
+          stage_upload() {
+            if ! scp -q "$1" "$2" >/dev/null 2>&1; then
+              echo "::error::stage=origin_upload status=failed"
+              return 1
+            fi
+          }
+          stage_upload env.additions "origin:/tmp/surreal_ck-env-${RELEASE_ID}"
           rm -f env.additions
-          scp -q release.tar.gz "origin:/tmp/surreal_ck-${RELEASE_ID}.tar.gz"
-          scp -q scripts/deploy/origin-release.sh "origin:/tmp/origin-release-${RELEASE_ID}.sh"
+          stage_upload release.tar.gz "origin:/tmp/surreal_ck-${RELEASE_ID}.tar.gz"
+          stage_upload scripts/deploy/origin-release.sh "origin:/tmp/origin-release-${RELEASE_ID}.sh"
+          echo "stage=origin_upload status=ok"
 
       - name: Activate release on origin (detached worker, bounded watch)
         run: |

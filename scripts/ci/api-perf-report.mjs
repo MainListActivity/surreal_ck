@@ -79,12 +79,13 @@ if (compareRaw) {
   console.log("| 路由 | n | 精确 p50/p95/p99 | 直方图 p50/p95/p99 |");
   console.log("| --- | --- | --- | --- |");
   const routes = [...new Set(rows.map(r => r.route))].sort();
+  let groupId=0;
   for (const route of routes) {
     const lat = rows.filter(r => r.route === route).map(r => Number(r.latency_ms));
     const sorted = [...lat].sort((a, b) => a - b);
     const buckets = Array.from({ length: 11 }, () => 0);
     for (const l of lat) buckets[bucketOf(l)] += 1;
-    console.log(`| ${route} | ${lat.length} | ${exactP(sorted, 50)}/${exactP(sorted, 95)}/${exactP(sorted, 99)} | ${histoP(buckets, lat.length, 50)}/${histoP(buckets, lat.length, 95)}/${histoP(buckets, lat.length, 99)} |`);
+    console.log(`| group_${++groupId} | ${lat.length} | ${exactP(sorted, 50)}/${exactP(sorted, 95)}/${exactP(sorted, 99)} | ${histoP(buckets, lat.length, 50)}/${histoP(buckets, lat.length, 95)}/${histoP(buckets, lat.length, 99)} |`);
   }
   console.log("\n注：直方图口径取桶上界（保守高估），对同一批行的 p95/p99 应与精确口径相同或略高一档——证明聚合改造不改变回归判定语义。");
   process.exit(0);
@@ -97,6 +98,7 @@ if (!release) {
   release = rows[0]?.release;
   if (!release) { console.log("api_metrics_minute 暂无数据。"); process.exit(0); }
 }
+if (!/^[a-f0-9]{7,40}$/.test(release)) {console.error("status=invalid_release");process.exit(1)}
 const firstRows = query(`SELECT MIN(minute_ts) AS first_ts FROM api_metrics_minute WHERE release = '${release.replace(/'/g, "")}'`);
 const firstTs = Number(firstRows[0]?.first_ts ?? 0);
 if (!firstTs) { console.log(`release ${release} 在 api_metrics_minute 中无数据（保留期 7 天）。`); process.exit(0); }
@@ -111,10 +113,11 @@ console.log(`release: ${release}  发布时刻（采集首次出现）: ${new Da
 console.log(`窗口: 前 1h = ${new Date(firstTs - H).toISOString()} → ${new Date(firstTs).toISOString()}；后 1h = ${new Date(firstTs).toISOString()} → ${new Date(firstTs + H).toISOString()}\n`);
 console.log("| 路由 | 前 n | 前 p50/p95/p99 ms | 前 5xx | 前 4xx/5xx 数 | 后 n | 后 p50/p95/p99 ms | 后 5xx | 后 4xx/5xx 数 |");
 console.log("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+let groupId=0;
 for (const route of [...routes].sort()) {
   const b = summarizeAgg(beforeRows.filter(r => r.route === route));
   const a = summarizeAgg(afterRows.filter(r => r.route === route));
   const pct = x => `${(x * 100).toFixed(1)}%`;
-  console.log(`| ${route} | ${b.count} | ${b.p50}/${b.p95}/${b.p99} | ${pct(b.rate5xx)} | ${b.err4xx}/${b.err5xx} | ${a.count} | ${a.p50}/${a.p95}/${a.p99} | ${pct(a.rate5xx)} | ${a.err4xx}/${a.err5xx} |`);
+  console.log(`| group_${++groupId} | ${b.count} | ${b.p50}/${b.p95}/${b.p99} | ${pct(b.rate5xx)} | ${b.err4xx}/${b.err5xx} | ${a.count} | ${a.p50}/${a.p95}/${a.p99} | ${pct(a.rate5xx)} | ${a.err4xx}/${a.err5xx} |`);
 }
 if (!routes.size) console.log("| (两窗口均无流量) | | | | | | | | |");

@@ -17,6 +17,10 @@ export const createOpsInvitationSchema = z.object({
     .string()
     .regex(/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/u)
     .max(40),
+  /** 试用就绪模式：只建 IdP 用户与激活链接，不建工作区/权益/额度——用户激活后处于
+   *  「有资格、零工作区」状态，可走真实 CreateWorkspaceDialog 流程（前端开通进度实测用）。
+   *  试用资格授予由调用方在完成后补充（test-kit 负责计费账户与 eligibility）。 */
+  trialReady: z.boolean().optional(),
   workspaceName: z.string().trim().min(1).max(80).optional(),
   /** 既有商业套餐键（manual 分配，不产生付费事实）；默认 pro。pro（2/6/4）装不下
    *  bankruptcy-claims 模板；需要试用模板容量时显式传 planKey="trial" 并配

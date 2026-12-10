@@ -23,6 +23,7 @@ import { TEST_KIT_KEY_PREFIX, TEST_KIT_STALE_MS, testKitInviteKey } from "./prov
 import { InviteError } from "../invitations/invite-service";
 import type { MemberManager } from "../workspaces/member-manager";
 import { findTestSubject, isExpired, type Queryable } from "../test-subjects/store";
+import { setTrialEligibility } from "../workspaces/pro-trial-store";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -71,6 +72,8 @@ type InviteRow = {
   idpUserId: string | null;
   purged: boolean;
   managed: boolean;
+  /** 试用就绪开通（无工作区）：完成后须确保个人计费账户 + 试用资格。 */
+  trialReady: boolean;
   /** 已按失败/中断收养：对外终态恒为 failed，之后哪怕后台执行完成也不改口。 */
   adopted: boolean;
 };
@@ -95,7 +98,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -109,6 +112,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
     managed: row.test_kit_managed === true,
+    trialReady: row.trial_ready === true,
     adopted: dateTimeTimestamp(row.test_kit_adopted_at) > 0,
   };
 }
@@ -169,6 +173,7 @@ export class TestKitService {
       return this.report(actor, db, existing);
     }
 
+    const trialReady = args.trialReady === true;
     const displayName = str(args, "displayName")!;
     const workspaceSlug = str(args, "workspaceSlug")!;
     const workspaceName = str(args, "workspaceName", false) ?? displayName;
@@ -200,6 +205,7 @@ export class TestKitService {
       displayName,
       workspaceSlug,
       workspaceName,
+      ...(trialReady ? { trialReady: true } : {}),
       planKey: "trial",
       quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
       aiAllowance: {
@@ -315,6 +321,26 @@ export class TestKitService {
       throw new TestKitError("member-seat-limit-reached", `当前有 ${result.memberCount} 位成员，付费席位上限为 ${result.seatLimit}。`);
     }
     return { workspaceSlug, email, role: isAdmin ? "admin" : "participant", added: true, next: "被加入者首次登录后自动绑定" };
+  }
+
+  async renew(actor: TestKitActor, args: Record<string, unknown>) {
+    this.authorize(actor);
+    const subject = str(args, "subject")!;
+    const db = this.systemDb();
+    const mine = TestKitService.originFor(actor.subject);
+    const row = rows(await db.query(
+      `SELECT subject, expires_at, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
+      { subject },
+    ))[0];
+    if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
+    if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
+    const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
+    await db.query(
+      `UPDATE test_subject SET expires_at = $next WHERE subject = $subject;
+       UPDATE workspace SET test_expires_at = $next WHERE owner_subject = $subject AND test_expires_at != NONE;`,
+      { subject, next },
+    );
+    return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
   }
 
   async purge(actor: TestKitActor, args: Record<string, unknown>) {
@@ -463,10 +489,32 @@ export class TestKitService {
     };
   }
 
+  /** 试用就绪主体：确保个人计费账户存在并授予试用资格（与 paddle-checkout 同形，幂等）。 */
+  private async ensureTrialEligibility(db: Queryable, userId: string, email: string) {
+    await db.query(`
+      BEGIN;
+      LET $account = (INSERT INTO billing_account {
+        account_key: "personal:" + $subject, name: $email, kind: "personal", status: "active",
+      } ON DUPLICATE KEY UPDATE account_key = account_key RETURN AFTER)[0];
+      INSERT INTO billing_account_member {
+        billing_account: $account.id, subject: $subject, role: "owner", status: "active",
+      } ON DUPLICATE KEY UPDATE role = role RETURN NONE;
+      COMMIT;
+    `, { subject: userId, email });
+    await setTrialEligibility(db, {
+      accountKey: `personal:${userId}`, enabled: true,
+      reason: "test-kit 试用就绪主体", subject: "test-kit",
+    });
+  }
+
   /** 把一次开通结果落成测试主体登记；任何结算错误都不吞掉已到手的一次性激活链接。 */
   private async settle(actor: TestKitActor, db: Queryable, row: InviteRow, result: InviteResult, activationUrl: string | null) {
     try {
-      return await this.settleInner(actor, db, row, result, activationUrl);
+      const settled = await this.settleInner(actor, db, row, result, activationUrl);
+      if (row.trialReady && settled.status === "completed" && result.user?.id) {
+        await this.ensureTrialEligibility(db, result.user.id, row.email);
+      }
+      return settled;
     } catch (error) {
       if (!activationUrl) throw error;
       return this.fallback(result, activationUrl);

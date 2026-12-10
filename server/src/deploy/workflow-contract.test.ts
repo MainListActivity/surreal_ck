@@ -217,7 +217,7 @@ describe("deploy-origin.yml（workflow_call 发布核心）", () => {
     const upload = stepsOf(doc).find(([, , step]) => String(step.name).startsWith("Upload release bundle"));
     const run = String(upload![2].run ?? "");
     expect(run).toContain("trap cleanup_staged EXIT");
-    expect(run.indexOf("trap cleanup_staged EXIT")).toBeLessThan(run.indexOf("scp -q env.additions"));
+    expect(run.indexOf("trap cleanup_staged EXIT")).toBeLessThan(run.indexOf("stage_upload env.additions"));
     expect(run).toContain("rm -f /tmp/surreal_ck-env-");
   });
 
