@@ -165,6 +165,28 @@ export class HttpIdpAdminClient {
     };
   }
 
+  /**
+   * 禁用用户（PATCH .../users/:userId {status:"disabled"}）：refresh 路径查账号状态，
+   * 禁用后立即拒绝；已签发 access token 最长存活一个 TTL（1h）后自然过期。
+   * 404 幂等视为已不存在（开户中断/已被删除的账号无物可禁）。其他失败抛错——
+   * purge 链据此判失败并重试，不静默放过仍然可登录的主体。
+   */
+  async disableUser(userId: string): Promise<void> {
+    const tenantId = await this.resolveTenantId();
+    const res = await this.admin(`/admin/tenants/${tenantId}/users/${encodeURIComponent(userId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ status: "disabled" }),
+    });
+    if (res.status === 404) return;
+    if (!res.ok) {
+      throw new IdpAdminError(
+        "idp-admin-disable-failed",
+        `IdP 禁用用户失败（${res.status}）——若为 403，服务主体缺 user.write scope，需管理员授权后重试`,
+        res.status,
+      );
+    }
+  }
+
   async cancelProvision(cancellationToken: string): Promise<void> {
     const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
     const tenantId = await this.resolveTenantId(signal);
@@ -256,6 +278,15 @@ export function createIdpProvisionCancellation(source: IdpAdminClientSource) {
     const idp = await source();
     if (!idp) throw new Error("IdP provision token 未配置");
     await idp.cancelProvision(cancellationToken);
+  };
+}
+
+/** 由客户端来源装配禁用器；token 缺失时抛错（调用方 purge 链 fail closed）。 */
+export function createIdpDisableUser(source: IdpAdminClientSource) {
+  return async (userId: string): Promise<void> => {
+    const idp = await source();
+    if (!idp) throw new Error("IdP provision token 未配置");
+    await idp.disableUser(userId);
   };
 }
 

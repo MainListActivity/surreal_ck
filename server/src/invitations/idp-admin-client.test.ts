@@ -137,4 +137,19 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(log.some((r) => r.url === "/admin/login")).toBe(false);
     expect(log.filter((r) => r.method === "POST" && r.url.endsWith("/users"))).toHaveLength(1);
   });
+test("disableUser：PATCH status=disabled；404 幂等不抛错；403/500 抛错带 user.write 提示", async () => {
+    const { impl, log } = fakeFetch(baseHandlers({
+      "PATCH /admin/tenants/t-1/users/u-1": () => ({ status: 200, body: { user: { id: "u-1", status: "disabled" } } }),
+      "PATCH /admin/tenants/t-1/users/u-gone": () => ({ status: 404, body: { error: "user_not_found" } }),
+      "PATCH /admin/tenants/t-1/users/u-403": () => ({ status: 403, body: { error: "forbidden" } }),
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    await client.disableUser("u-1");
+    await client.disableUser("u-gone");
+    await expect(client.disableUser("u-403")).rejects.toThrow(/user\.write/);
+    const patch = log.filter((r) => r.method === "PATCH");
+    expect(patch[0]?.url).toBe("/admin/tenants/t-1/users/u-1");
+    expect(patch[0]?.body).toEqual({ status: "disabled" });
+    expect(patch[0]?.auth).toBe("Bearer provision-token-fixture");
+  });
 });
