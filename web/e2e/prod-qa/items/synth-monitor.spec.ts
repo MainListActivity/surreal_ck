@@ -146,10 +146,9 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   await page.goto(`${env.baseUrl}/`, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(2_000);
   const logoutButton = page.locator(".account-actions button").last();
-  if ((await logoutButton.count()) > 0) {
-    await logoutButton.click();
-    await page.waitForTimeout(2_000);
-  }
+  await expect(logoutButton, "首页账号区应有退出按钮").toBeVisible({ timeout: 15_000 });
+  await logoutButton.click();
+  await page.waitForTimeout(2_000);
 
   // console 零错误（排除 favicon 噪声）
   const severe = consoleErrors.filter((e) => !e.includes("favicon"));
