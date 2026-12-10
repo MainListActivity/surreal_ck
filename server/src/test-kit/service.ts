@@ -383,6 +383,11 @@ export class TestKitService {
       );
     }
     const deps = await this.deps.reaperDeps();
+    // 轮换语义的安全顺序：先禁用 IdP 用户，再删任何资源。purgeTestSubject 内部同样先禁用，
+    // 但本函数的 workspace 删除循环在它之前——若不在此先禁用，禁用失败（如服务主体缺
+    // user.write 的 403）时资源已删、账号却仍能登录，泄露主体悬在空中（2026-12-10 生产实证）。
+    // 禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，purgeTestSubject 的二次调用无追加影响。
+    if (deps.disableIdpUser) await deps.disableIdpUser(subject);
     // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
     const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
     let workspacesPurged = 0;
