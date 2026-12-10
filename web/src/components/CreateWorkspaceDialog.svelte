@@ -245,7 +245,7 @@
         {#if loading}<p role="status">{copy.checkingEligibility}</p>
         {:else if accounts.length === 0}
           <p>{copy.notEligible}</p>
-          <p>{copy.trialExitHint} <a href={language === "zh" ? "https://www.maplayer.top/zh/trial/" : "https://www.maplayer.top/early-access/"} target="_blank" rel="noreferrer">{copy.trialExitLinkLabel}</a></p>
+          <p>{copy.trialExitHint}</p>
           <p>{copy.inviteHint}</p>
         {:else}
           <label class="field"><span>{copy.billingAccount}</span><select bind:value={accountKey} onchange={() => void loadPreview()} disabled={requestLocked}>
@@ -312,7 +312,16 @@
         <button type="button" class="cancel" disabled={submitting && !jobId} onclick={() => onclose?.()}>
           {jobId || submitting || pendingEnter ? copy.close : copy.cancel}
         </button>
-        {#if !ineligible}
+        {#if ineligible}
+        <a
+          class="confirm exit-action"
+          href={language === "zh" ? "https://www.maplayer.top/zh/trial/" : "https://www.maplayer.top/early-access/"}
+          target="_blank"
+          rel="noreferrer"
+        >
+          {copy.trialExitLinkLabel}
+        </a>
+        {:else}
         <button type="submit" class="confirm" disabled={!canSubmit}>
           {submitting ? copy.starting : jobId ? copy.provisioning.resume : copy.start}
         </button>
@@ -375,12 +384,20 @@
     justify-content: flex-end;
     gap: 0.5rem;
   }
-  .actions button {
+  .actions button,
+  .actions .exit-action {
     border-radius: 6px;
     padding: 0.5rem 0.9rem;
     font: inherit;
     font-weight: 650;
     cursor: pointer;
+  }
+  .actions .exit-action {
+    display: inline-block;
+    text-decoration: none;
+    font-size: 0.9rem;
+    line-height: 1.45;
+    box-sizing: border-box;
   }
   .actions button:disabled {
     cursor: not-allowed;

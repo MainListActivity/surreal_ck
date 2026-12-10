@@ -64,3 +64,23 @@ CREATE TABLE IF NOT EXISTS api_perf_alert_delivery (
   first_attempt_at INTEGER NOT NULL,
   delivered_at INTEGER
 );
+
+-- 按分钟×路由×release 聚合的 API 指标（D58 少写改造：写入上限与流量无关，
+-- 每 isolate 每分钟每路由至多一行 upsert；替代按请求写行的 api_metrics）。
+-- 延迟分布用固定边界直方图（b0..b10 对应 ≤10/25/50/100/250/500/1000/2500/5000/10000/>10000ms），
+-- 状态分布保留 count/err4xx/err5xx 三档（其余=正常与 3xx）。
+CREATE TABLE IF NOT EXISTS api_metrics_minute (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  minute_ts INTEGER NOT NULL,
+  route TEXT NOT NULL,
+  release TEXT NOT NULL,
+  count INTEGER NOT NULL,
+  err4xx INTEGER NOT NULL,
+  err5xx INTEGER NOT NULL,
+  b0 INTEGER NOT NULL, b1 INTEGER NOT NULL, b2 INTEGER NOT NULL, b3 INTEGER NOT NULL,
+  b4 INTEGER NOT NULL, b5 INTEGER NOT NULL, b6 INTEGER NOT NULL, b7 INTEGER NOT NULL,
+  b8 INTEGER NOT NULL, b9 INTEGER NOT NULL, b10 INTEGER NOT NULL,
+  UNIQUE (minute_ts, route, release)
+);
+CREATE INDEX IF NOT EXISTS idx_api_metrics_minute_ts ON api_metrics_minute(minute_ts);
+CREATE INDEX IF NOT EXISTS idx_api_metrics_minute_release_ts ON api_metrics_minute(release, minute_ts);

@@ -285,20 +285,87 @@ function stripObservabilityHeaders(response: Response): { route: string | null; 
   };
 }
 
+// ---- isolate 内存分钟聚合（D58 少写改造）----
+// 写入与流量解耦：每 isolate 每分钟×路由×release 至多一行 upsert；
+// 上限 ≈ 活跃路由数 × 1440 行/天（与请求量无关）。尾部分钟在下一次请求或
+// buffer 超阈时 flush；isolate 被逐出时未 flush 的尾分钟丢失——指标非账单，可接受，
+// 丢失只让计数偏低、不会让延迟分布失真（分桶比例仍代表已观测流量）。
+const LATENCY_BOUNDS_MS = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000];
+const METRIC_BUFFER_FLUSH_KEYS = 40;
+
+interface MinuteAgg {
+  minuteTs: number;
+  route: string;
+  release: string;
+  count: number;
+  err4xx: number;
+  err5xx: number;
+  buckets: number[];
+}
+
+// module 级：同一 isolate 内跨请求存活。
+const metricBuffer = new Map<string, MinuteAgg>();
+
+function bucketIndex(latencyMs: number): number {
+  for (let i = 0; i < LATENCY_BOUNDS_MS.length; i++) {
+    if (latencyMs <= (LATENCY_BOUNDS_MS[i] as number)) return i;
+  }
+  return LATENCY_BOUNDS_MS.length;
+}
+
+function flushUpsertStatements(env: Env, rows: MinuteAgg[]) {
+  return rows.map((row) => {
+    const vals: unknown[] = [row.minuteTs, row.route, row.release, row.count, row.err4xx, row.err5xx, ...row.buckets];
+    return env.RUM_D1!.prepare(
+      `INSERT INTO api_metrics_minute (minute_ts, route, release, count, err4xx, err5xx, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (minute_ts, route, release) DO UPDATE SET
+         count = count + excluded.count, err4xx = err4xx + excluded.err4xx, err5xx = err5xx + excluded.err5xx,
+         b0 = b0 + excluded.b0, b1 = b1 + excluded.b1, b2 = b2 + excluded.b2, b3 = b3 + excluded.b3,
+         b4 = b4 + excluded.b4, b5 = b5 + excluded.b5, b6 = b6 + excluded.b6, b7 = b7 + excluded.b7,
+         b8 = b8 + excluded.b8, b9 = b9 + excluded.b9, b10 = b10 + excluded.b10`,
+    ).bind(...vals);
+  });
+}
+
 function recordApiMetric(env: Env, ctx: { waitUntil(promise: Promise<unknown>): void } | undefined, sample: ApiMetricSample): void {
   if (!env.RUM_D1 || !ctx) return;
+  const nowMinute = Math.floor(Date.now() / 60000) * 60000;
+  const key = `${nowMinute}|${sample.route}|${sample.release}`;
+  let agg = metricBuffer.get(key);
+  if (!agg) {
+    agg = {
+      minuteTs: nowMinute, route: sample.route, release: sample.release,
+      count: 0, err4xx: 0, err5xx: 0, buckets: Array.from({ length: LATENCY_BOUNDS_MS.length + 1 }, () => 0),
+    };
+    metricBuffer.set(key, agg);
+  }
+  agg.count += 1;
+  if (sample.status >= 400 && sample.status < 500) agg.err4xx += 1;
+  if (sample.status >= 500 && sample.status < 600) agg.err5xx += 1;
+  agg.buckets[bucketIndex(sample.latencyMs)] = (agg.buckets[bucketIndex(sample.latencyMs)] ?? 0) + 1;
+
+  // flush：已结束的分钟 + buffer 压力阈值。D1 batch 单 round trip。
+  const completed = [...metricBuffer.entries()].filter(([, row]) => row.minuteTs < nowMinute);
+  const overPressure = metricBuffer.size > METRIC_BUFFER_FLUSH_KEYS ? [...metricBuffer.entries()] : [];
+  const toFlush = new Map([...completed, ...overPressure]);
+  if (!toFlush.size) return;
+  const rows = [...toFlush.values()];
+  for (const [k] of toFlush) metricBuffer.delete(k);
   ctx.waitUntil(
-    env.RUM_D1.prepare(
-      "INSERT INTO api_metrics (ts, route, method, status, latency_ms, release) VALUES (?, ?, ?, ?, ?, ?)",
-    ).bind(Date.now(), sample.route, sample.method, sample.status, sample.latencyMs, sample.release).run()
-      .catch(() => undefined),
+    env.RUM_D1.batch(flushUpsertStatements(env, rows)).catch(() => {
+      // flush 失败：行已出 buffer，丢失可接受（计数偏低的既有取舍，与逐出一致）。
+    }),
   );
 }
 
-function percentile(sorted: number[], p: number): number {
-  if (!sorted.length) return 0;
-  const idx = Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1);
-  return sorted[Math.max(0, idx)] ?? 0;
+interface AggRow {
+  route: string;
+  release: string;
+  count: number;
+  err4xx: number;
+  err5xx: number;
+  buckets: number[];
 }
 
 interface RouteStats {
@@ -309,15 +376,31 @@ interface RouteStats {
   rate5xx: number;
 }
 
-function summarizeRows(rows: Array<{ latency_ms: number; status: number }>): RouteStats {
-  const lat = rows.map(r => r.latency_ms).sort((a, b) => a - b);
-  const fives = rows.filter(r => r.status >= 500 && r.status < 600).length;
+// 直方图分位估计：累计计数首个达到 p% 的桶，取桶上界（保守高估，误差不超过桶宽）。
+export function histogramPercentile(buckets: number[], total: number, p: number): number {
+  if (!total) return 0;
+  const target = Math.ceil((p / 100) * total);
+  let cum = 0;
+  for (let i = 0; i < buckets.length; i++) {
+    cum += buckets[i] ?? 0;
+    if (cum >= target) {
+      return i < LATENCY_BOUNDS_MS.length ? (LATENCY_BOUNDS_MS[i] as number) : (LATENCY_BOUNDS_MS[LATENCY_BOUNDS_MS.length - 1] as number) * 2;
+    }
+  }
+  return (LATENCY_BOUNDS_MS[LATENCY_BOUNDS_MS.length - 1] as number) * 2;
+}
+
+function summarizeAggRows(rows: AggRow[]): RouteStats {
+  const total = rows.reduce((n, r) => n + r.count, 0);
+  const fives = rows.reduce((n, r) => n + r.err5xx, 0);
+  const merged = Array.from({ length: LATENCY_BOUNDS_MS.length + 1 }, () => 0);
+  for (const r of rows) r.buckets.forEach((n, i) => { merged[i] = (merged[i] ?? 0) + n; });
   return {
-    count: rows.length,
-    p50: percentile(lat, 50),
-    p95: percentile(lat, 95),
-    p99: percentile(lat, 99),
-    rate5xx: rows.length ? fives / rows.length : 0,
+    count: total,
+    p50: histogramPercentile(merged, total, 50),
+    p95: histogramPercentile(merged, total, 95),
+    p99: histogramPercentile(merged, total, 99),
+    rate5xx: total ? fives / total : 0,
   };
 }
 
@@ -329,30 +412,30 @@ interface PerfRegression {
   current: RouteStats;
 }
 
-// 纯函数便于单测：newest release 的近窗口行 vs 同路由基线行，判定 p95/5xx 回归。
+// 纯函数便于单测：newest release 的近窗口聚合行 vs 同路由基线聚合行，判定 p95/5xx 回归。
 export function detectApiPerfRegression(
-  rows: Array<{ route: string; status: number; latency_ms: number; release: string }>,
-  baselineRows: Array<{ route: string; status: number; latency_ms: number; release: string }>,
+  rows: AggRow[],
+  baselineRows: AggRow[],
   newestRelease: string,
 ): PerfRegression[] {
   const out: PerfRegression[] = [];
-  const byRoute = new Map<string, Array<{ status: number; latency_ms: number }>>();
+  const byRoute = new Map<string, AggRow[]>();
   for (const r of rows) {
     if (r.release !== newestRelease) continue;
     const list = byRoute.get(r.route) ?? [];
-    list.push({ status: r.status, latency_ms: r.latency_ms });
+    list.push(r);
     byRoute.set(r.route, list);
   }
-  const baseByRoute = new Map<string, Array<{ status: number; latency_ms: number }>>();
+  const baseByRoute = new Map<string, AggRow[]>();
   for (const r of baselineRows) {
     if (r.release === newestRelease) continue;
     const list = baseByRoute.get(r.route) ?? [];
-    list.push({ status: r.status, latency_ms: r.latency_ms });
+    list.push(r);
     baseByRoute.set(r.route, list);
   }
   for (const [route, cur] of byRoute) {
-    const current = summarizeRows(cur);
-    const base = summarizeRows(baseByRoute.get(route) ?? []);
+    const current = summarizeAggRows(cur);
+    const base = summarizeAggRows(baseByRoute.get(route) ?? []);
     if (current.count >= API_PERF_MIN_SAMPLES && base.count >= API_PERF_MIN_SAMPLES
       && current.p95 > API_PERF_REGRESSION_FLOOR_MS && current.p95 > API_PERF_REGRESSION_RATIO * Math.max(1, base.p95)) {
       out.push({ route, kind: "p95", release: newestRelease, baseline: base, current });
@@ -365,6 +448,17 @@ export function detectApiPerfRegression(
   return out;
 }
 
+function decodeAggRows(results: Array<Record<string, unknown>>): AggRow[] {
+  return results.map((r) => ({
+    route: String(r.route),
+    release: String(r.release),
+    count: Number(r.count ?? 0),
+    err4xx: Number(r.err4xx ?? 0),
+    err5xx: Number(r.err5xx ?? 0),
+    buckets: Array.from({ length: 11 }, (_, i) => Number(r[`b${i}`] ?? 0)),
+  }));
+}
+
 async function checkApiPerfRegression(env: Env): Promise<void> {
   if (!env.RUM_D1) return;
   if (!(env.OPS_ALERT_COMPANY_URL ?? "").trim() || !(env.OPS_ALERT_COMPANY_KEY ?? "").trim()) return;
@@ -372,22 +466,23 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
   // 最新 release 的首次出现必须落在近 30 分钟内——即「发布后 30 分钟窗口」语义；
   // 否则本次 cron 不评估（发布已超过窗口期，回归监控让位于 spike 告警）。
   const relRows = await env.RUM_D1.prepare(
-    "SELECT release, MIN(ts) AS first_ts FROM api_metrics GROUP BY release ORDER BY first_ts DESC LIMIT 1",
+    "SELECT release, MIN(minute_ts) AS first_ts FROM api_metrics_minute GROUP BY release ORDER BY first_ts DESC LIMIT 1",
   ).all() as { results: Array<{ release: string; first_ts: number }> };
   const newest = relRows.results[0];
   if (!newest || Number(newest.first_ts) < now - 30 * 60 * 1000) return;
+  const cols = "route, release, count, err4xx, err5xx, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10";
   const recent = await env.RUM_D1.prepare(
-    "SELECT route, status, latency_ms, release FROM api_metrics WHERE ts > ?",
-  ).bind(now - 30 * 60 * 1000).all() as { results: Array<{ route: string; status: number; latency_ms: number; release: string }> };
+    `SELECT ${cols} FROM api_metrics_minute WHERE minute_ts > ?`,
+  ).bind(now - 30 * 60 * 1000).all() as { results: Array<Record<string, unknown>> };
   const baseline = await env.RUM_D1.prepare(
-    "SELECT route, status, latency_ms, release FROM api_metrics WHERE ts > ? AND ts < ?",
-  ).bind(Number(newest.first_ts) - 7 * 24 * 3600 * 1000, Number(newest.first_ts)).all() as { results: Array<{ route: string; status: number; latency_ms: number; release: string }> };
+    `SELECT ${cols} FROM api_metrics_minute WHERE minute_ts > ? AND minute_ts < ?`,
+  ).bind(Number(newest.first_ts) - 7 * 24 * 3600 * 1000, Number(newest.first_ts)).all() as { results: Array<Record<string, unknown>> };
   // 探活/轮询路由（c5a6 访问日志抑制的同一集合）不纳入回归监控——流量以拨测为主，
   // 既不是真实用户负载也会让告警噪声化；采集行保留供读出。
   const probeRoute = (r: string) => r === "/health" || r === "/api/ops/runtime-version" || r.startsWith("/internal/delivery/");
   const regressions = detectApiPerfRegression(
-    recent.results.filter(r => !probeRoute(r.route)),
-    baseline.results.filter(r => !probeRoute(r.route)),
+    decodeAggRows(recent.results).filter(r => !probeRoute(r.route)),
+    decodeAggRows(baseline.results).filter(r => !probeRoute(r.route)),
     newest.release,
   );
   for (const reg of regressions) {
@@ -506,6 +601,7 @@ export default {
       await env.RUM_D1.prepare("DELETE FROM rum_vital WHERE ts < ?").bind(cutoff).run();
       await env.RUM_D1.prepare("DELETE FROM rum_error WHERE ts < ?").bind(cutoff).run();
       await env.RUM_D1.prepare("DELETE FROM api_metrics WHERE ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
+      await env.RUM_D1.prepare("DELETE FROM api_metrics_minute WHERE minute_ts < ?").bind(Date.now() - API_METRICS_RETENTION_MS).run();
       const countRows = await env.RUM_D1.prepare("SELECT COUNT(*) AS n FROM rum_vital").all();
       const n = Number((countRows.results[0] as { n?: number } | undefined)?.n ?? 0);
       if (n > RUM_MAX_ROWS) {
