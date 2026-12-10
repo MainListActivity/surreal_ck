@@ -84,13 +84,13 @@ const iconByName = {
             <a class="button button-primary" href="/zh/trial/">申请机构试用 <ArrowRight size={15} /></a>
             <a class="button button-secondary" href="#capabilities">看看能做什么</a>
           </div>
-          <div class="hero-notes" aria-label="产品特点">
+          <div class="hero-notes">
             <span><Check size={13} /> 模板一键建簿，含或不含样例数据</span>
             <span><Check size={13} /> Excel 申报记录批量导入</span>
             <span><Check size={13} /> AI 提案经人工确认才写回</span>
           </div>
 
-          <div class="stage-wrap" aria-label="债权申报工作表示意（数据为演示样例）">
+          <div class="stage-wrap" role="img" aria-label="债权申报工作表示意（数据为演示样例）">
             <div class="stage-shadow" aria-hidden="true"></div>
             <div class="stage">
               <div class="window-bar">
@@ -152,7 +152,7 @@ const iconByName = {
                   <p>{item.eyebrow}</p>
                   <h3>{item.title}</h3>
                   <span>{item.description}</span>
-                  <div class="card-index">0{index + 1}</div>
+                  <div class="card-index" aria-hidden="true">0{index + 1}</div>
                 </article>
               );
             })}

@@ -12,7 +12,7 @@ const { locale, inverted = false } = Astro.props;
 const { name } = chromeCopy[locale].brand;
 ---
 
-<span class:list={["brand", { inverted }]} aria-label={name}>
+<span class:list={["brand", { inverted }]}>
   <span class="brand-mark" aria-hidden="true"><JijiLogo variant="wall" size={38} /></span>
   <span class="brand-words">
     <strong>{name}</strong>

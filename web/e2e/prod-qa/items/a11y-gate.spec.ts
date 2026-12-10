@@ -31,6 +31,12 @@ const MARKETING_PAGES: { label: string; path: string }[] = [
   { label: "mkt-en-privacy", path: "/legal/privacy/" },
   { label: "mkt-zh-terms", path: "/zh/terms/" },
   { label: "mkt-zh-privacy", path: "/zh/privacy/" },
+  { label: "mkt-en-help", path: "/help/" },
+  { label: "mkt-zh-help", path: "/zh/help/" },
+  { label: "mkt-en-early", path: "/early-access/" },
+  { label: "mkt-zh-trial", path: "/zh/trial/" },
+  { label: "mkt-zh-bankruptcy", path: "/zh/bankruptcy/" },
+  { label: "mkt-en-refunds", path: "/legal/refunds/" },
 ];
 
 const WEB_PAGES: { label: string; path: string }[] = [
