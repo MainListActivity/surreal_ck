@@ -84,7 +84,18 @@ class TikvCluster:
         self.logs.append(log)
         self.procs.append(subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT))
 
-    def _wait_store(self, deadline=25):
+    def _dump_logs(self):
+        chunks = []
+        for name in ("pd", "tikv", "surreal"):
+            log = Path(self.dir.name) / f"{name}.log"
+            if log.exists():
+                try:
+                    chunks.append(f"--- {name}.log tail ---\n" + log.read_text(errors="replace")[-1500:])
+                except OSError:
+                    pass
+        return "\n".join(chunks)
+
+    def _wait_store(self, deadline=60):
         end = time.time() + deadline
         url = f"http://127.0.0.1:{self.pd_port}/pd/api/v1/stores"
         while time.time() < end:
@@ -96,7 +107,7 @@ class TikvCluster:
             except Exception:
                 pass
             time.sleep(0.5)
-        raise RuntimeError("tikv store 未在期限内注册 PD")
+        raise RuntimeError("tikv store 未在期限内注册 PD\n" + self._dump_logs())
 
     def _wait_http(self, url, deadline):
         end = time.time() + deadline
