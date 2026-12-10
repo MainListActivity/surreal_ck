@@ -1,0 +1,8 @@
+{
+  "consecutiveFailures": 1,
+  "incidentOpen": false,
+  "incidentDelivered": false,
+  "incidentStartedAt": null,
+  "consecutiveNotEnabled": 0,
+  "notEnabledAlerted": false
+}
