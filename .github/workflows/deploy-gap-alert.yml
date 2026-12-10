@@ -83,7 +83,6 @@ jobs:
               run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null)" || continue
               conclusion="$(jq -r .conclusion <<< "$run_info")"
               created="$(jq -r .created_at <<< "$run_info")"
-              head_sha="$(jq -r .head_sha <<< "$run_info")"
               [ "$conclusion" = "success" ] || continue
               [[ "$created" > "$GATE_AT" ]] || continue
               jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" 2>/dev/null)" || {
@@ -91,12 +90,24 @@ jobs:
               origin_ok="$(jq -r '[.jobs[] | select((.name | startswith("Hono origin")) and .conclusion == "success")] | length' <<< "$jobs")"
               cf_ok="$(jq -r '[.jobs[] | select(.name == "Cloudflare production" and .conclusion == "success")] | length' <<< "$jobs")"
               [ "$origin_ok" = "1" ] && [ "$cf_ok" = "1" ] || continue
-              compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GATE_SHA...$head_sha" 2>/dev/null)" || {
+              # 覆盖判定用与同一 run 绑定的发布回执（deploy job 成功才上传），
+              # 不用外层 head_sha——catch-up 选定 sha 与外层 sha 可不同（#756）。
+              artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" 2>/dev/null)" || {
+                result="unknown"; note="artifacts API undecidable"; break; }
+              artifact_id="$(jq -r '[.artifacts[] | select(.name == "release-receipt" and (.expired | not))][0].id // empty' <<< "$artifacts")"
+              [ -n "$artifact_id" ] || continue
+              rm -f /tmp/receipt.zip /tmp/receipt.json
+              curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
+                "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" \
+                -o /tmp/receipt.zip && unzip -o -q /tmp/receipt.zip -d /tmp/receipt-dir 2>/dev/null || continue
+              deployed_sha="$(jq -r .sha /tmp/receipt-dir/release-receipt.json 2>/dev/null)"
+              case "$deployed_sha" in "" | null | *[!0-9a-f]*) continue ;; esac
+              compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GATE_SHA...$deployed_sha" 2>/dev/null)" || {
                 result="unknown"; note="compare API undecidable"; break; }
               merge_base="$(jq -r .merge_base_commit.sha <<< "$compare")"
               status="$(jq -r .status <<< "$compare")"
               if [ "$merge_base" = "$GATE_SHA" ] || [ "$status" = "identical" ] || [ "$status" = "ahead" ]; then
-                result="true"; note="caught up by deploy run $run_id ($head_sha)"; break
+                result="true"; note="caught up by deploy run $run_id (receipt sha $deployed_sha)"; break
               fi
             done < <(jq -r '.workflow_runs[].id' <<< "$runs_json")
             [ "$result" = "true" ] && break
