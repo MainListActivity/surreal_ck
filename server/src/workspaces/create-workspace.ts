@@ -112,6 +112,9 @@ export type CreateWorkspaceCreatorOptions = {
   nativeQuotaClient?: NativeQuotaClient;
   engineCapabilities?: readonly string[];
   controlPlane?: ProvisioningControlPlane;
+  /** 测试接缝：默认构造的配额 client 在每次裸发尝试内核验归属之后、发送之前调用。
+   *  用于故障注入验证「冲突重试不越过归属核验」；生产调用方不传。 */
+  quotaStatementProbe?: (sql: string) => Promise<void>;
   deliverTrial?: (input: { workspaceId: string; dbName: string; subject: string; trial: NonNullable<ExplicitResourceSource["trial"]>; budget: ProvisioningBudget; assertOwned: () => Promise<void>; writeSystem?: ProvisioningSystemWrite; writeWorkspace?: ProvisioningSystemWrite; writeContent?: ProvisioningSystemWrite }) => Promise<void>;
   createBudget?: () => ProvisioningBudget;
 };
@@ -1085,6 +1088,7 @@ export function createWorkspaceCreator(
             loadPackScripts: () => budget.run(loadPackScripts),
             idpTokenScopeAdapter,
             nativeQuotaClient: options.nativeQuotaClient,
+            quotaStatementProbe: options.quotaStatementProbe,
             engineCapabilities,
             controlPlane: options.controlPlane,
             deliverTrial: options.deliverTrial,
@@ -1154,6 +1158,7 @@ type TryCreateWorkspaceInput = {
   nativeQuotaClient?: NativeQuotaClient;
   engineCapabilities: readonly string[];
   controlPlane?: ProvisioningControlPlane;
+  quotaStatementProbe?: (sql: string) => Promise<void>;
   deliverTrial?: CreateWorkspaceCreatorOptions["deliverTrial"];
   ownership: ProvisioningExecution;
   budget: ProvisioningBudget;
@@ -1176,6 +1181,7 @@ async function tryCreateWorkspace({
   nativeQuotaClient,
   engineCapabilities,
   controlPlane: injectedControlPlane,
+  quotaStatementProbe,
   deliverTrial,
   ownership,
   budget,
@@ -1202,16 +1208,22 @@ async function tryCreateWorkspace({
         params?: Record<string, unknown>,
       ): Promise<T> {
         const workspace = reservation.workspace;
-        if (workspace && !injectedControlPlane) {
-          // fork 写栅栏排空模式（SURREAL_QUOTA_WRITE_FENCE_DRAIN，生产开启）拒绝写事务内的
-          // 配额策略变更与 REBUILD——所有权核验与配额语句无法同事务原子化。拆成两步：
-          // 先在写事务内核验围栏与物理归属（不含配额语句），再裸发配额语句。DEFINE/REBUILD
-          // 幂等，且 fork 在排空模式下对顶层配额语句自带独立栅栏与排空；saga 在每次调用后
-          // 重新 assertOwned 并读回 digest/generation 核对，覆盖两步之间的让渡窗口。
-          // INFO 同为裸发：保持「每次配额调用前重新核验归属」的既有节奏且形状一致。
-          await assertProvisioningOwnership(systemDb, workspace, ownership);
-        }
-        return runProvisioningTransaction(systemDb, sql, params) as Promise<T>;
+        // fork 写栅栏排空模式（SURREAL_QUOTA_WRITE_FENCE_DRAIN，生产开启）拒绝写事务内的
+        // 配额策略变更与 REBUILD——所有权核验与配额语句无法同事务原子化。拆成两步：
+        // 先在写事务内核验围栏与物理归属（不含配额语句），再裸发配额语句。DEFINE/REBUILD
+        // 幂等，且 fork 在排空模式下对顶层配额语句自带独立栅栏与排空；saga 在每次调用后
+        // 重新 assertOwned 并读回 digest/generation 核对，覆盖两步之间的让渡窗口。
+        // INFO 同为裸发：保持「每次配额调用前重新核验归属」的既有节奏且形状一致。
+        // 核验必须在每次重试尝试内重新执行：租约可能在两次尝试之间让渡，越过核验的
+        // 重试会为已换主的物理库抢先定义策略。核验本身把许可绑定到物理库 id 与当前执行轮。
+        return retryAtomicConflict(async () => {
+          if (workspace && !injectedControlPlane) {
+            await assertProvisioningOwnership(systemDb, workspace, ownership);
+          }
+          await quotaStatementProbe?.(sql);
+          return systemDb.query(sql, params) as Promise<T>;
+        }, undefined, undefined,
+          Math.min(PROVISIONING_QUERY_TIMEOUT_MS, systemDb.budget?.remaining() ?? Infinity)) as Promise<T>;
       },
     });
   const native: NativeQuotaClient = {

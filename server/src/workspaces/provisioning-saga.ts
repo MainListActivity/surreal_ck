@@ -400,12 +400,24 @@ export async function runProvisioningQuotaSaga(
       : undefined;
     if (!info.policy) {
       await options.assertOwned?.(workspace);
-      await native.applyPolicy({
+      const applied = await native.applyPolicy({
         database: workspace.dbName,
         rules: compiled.projection.rules,
       });
       await options.assertOwned?.(workspace);
       info = await native.info(workspace.dbName);
+      // 读回的最新变更必须是本次写入自己：operation_id 或 generation 不符说明写入与
+      // 读回之间有并发写介入（换轮后旧轮迟到写入的典型形态）。抛出后由续跑收敛——
+      // INFO-first 幂等会在重投时按 digest 决定跳过或拒绝，不会重复定义。
+      const appliedGeneration = applied.after.generation;
+      if (
+        info.latest_change?.operation_id !== applied.operation_id
+        || (appliedGeneration != null
+          && info.policy?.generation !== undefined
+          && BigInt(info.policy.generation) !== BigInt(appliedGeneration))
+      ) {
+        throw new Error("native quota policy write interleaved with a concurrent writer");
+      }
     } else if (initialDigest !== compiled.projection.canonical_digest) {
       throw new Error(
         "existing native quota policy does not match the provisioning projection",
