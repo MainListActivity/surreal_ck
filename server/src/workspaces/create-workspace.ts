@@ -1225,6 +1225,7 @@ async function tryCreateWorkspace({
     trialNow = value;
   }
   reportProgress({ stage: "quota" });
+  const sagaStarted = performance.now();
   const sagaResult = await runProvisioningQuotaSaga(controlPlane, native, {
     subject: input.subject,
     email: input.email,
@@ -1269,6 +1270,10 @@ async function tryCreateWorkspace({
   const workspace = sagaResult.workspace;
   const provisionedDbName = workspace.dbName;
   const trial = input.resourceSource.trial;
+  console.info("[provisioning] saga completed", {
+    slug: input.slug, dbName: provisionedDbName, resumed: sagaResult.resumed,
+    elapsedMs: Math.round(performance.now() - sagaStarted),
+  });
 
   let templateVersion = 0;
   const templateStarted = performance.now();
@@ -1291,8 +1296,14 @@ async function tryCreateWorkspace({
       legacyCleanupEligible: true,
     });
 
-    if (trial && sagaResult.resumed) {
-      const checkpoint = firstRow(await workspaceDb.query(READ_TEMPLATE_CHECKPOINT));
+    if (sagaResult.resumed) {
+      // 恢复点可能早于 001（schema_version 表由首个迁移创建）——表不存在即视为尚未应用任何模板。
+      const checkpoint = await workspaceDb.query(READ_TEMPLATE_CHECKPOINT)
+        .then(rows => firstRow(rows))
+        .catch((cause: unknown) => {
+          if (cause instanceof Error && cause.message.includes("schema_version' does not exist")) return undefined;
+          throw cause;
+        });
       if (typeof checkpoint?.version === "number") templateVersion = checkpoint.version;
     }
 
@@ -1318,7 +1329,7 @@ async function tryCreateWorkspace({
     };
 
     const pending = selection.eligible.filter(script => script.version > templateVersion);
-    const canBatch = (script: WorkspaceTemplateScript) => trial !== undefined && canRunAtomically(script);
+    const canBatch = (script: WorkspaceTemplateScript) => canRunAtomically(script);
     const planBatch = (script: WorkspaceTemplateScript, i: number) => {
       let ddlStatements = canBatch(script) ? countTemplateDdl(script.sql) : undefined;
       const batch = [script];
@@ -1488,8 +1499,8 @@ async function tryCreateWorkspace({
       dbName: provisionedDbName,
     };
   } finally {
-    if (trial) console.info("[pro-trial] template phase ended", {
-      claim: trial.claimId, dbName: provisionedDbName, templateVersion, elapsedMs: Math.round(performance.now() - templateStarted),
+    console.info("[provisioning] template phase ended", {
+      claim: trial?.claimId, dbName: provisionedDbName, templateVersion, elapsedMs: Math.round(performance.now() - templateStarted),
     });
   }
 
