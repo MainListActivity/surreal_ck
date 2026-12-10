@@ -117,14 +117,14 @@ jobs:
           echo "::warning::SYNTHETIC MONITOR NOT ENABLED——凭据未配置，监控未运行"
 
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
         with:
           node-version: "22"
           cache: pnpm
       - name: Install dependencies and chromium
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
         run: |
           pnpm install --frozen-lockfile
           cd web && npx playwright install --with-deps chromium
@@ -164,7 +164,7 @@ jobs:
         run: python3 scripts/synth/post-login-monitor.py --mark-not-enabled
 
       - name: Run synthetic monitor
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' || inputs.drill_fail == true || github.event.inputs.drill_fail == 'true' }}
         env:
           QA_BASE_URL: https://l.maplayer.top
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
