@@ -1609,6 +1609,40 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         self.assertTrue(any("作废" in p for p in receipt.get("invalidated", [])))
         self.assertFalse(notify.exists(), "备份应被终止在写完成标记之前")
 
+    def test_canary_unknown_invalidates_fail_closed(self):
+        """负例（dot 复核 #718）：探测结果为 unknown（无法判定）不等于
+        屏障仍然有效——只有「明确被拒」才算通过。unknown 必须使备份
+        进程被终止、归档作废、非零返回。"""
+        default = self.sql.responder
+
+        def flaky(body):
+            if "CREATE backup_canary" in body:
+                # 传输层/非屏障错误：无法判定屏障状态
+                return (500, b"connection reset")
+            return default(body)
+        self.sql.responder = flaky
+
+        notify = Path(self.tmp.name) / "notify"
+        script = Path(self.tmp.name) / "slow-backup.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            "sleep 5\n"
+            f"touch {notify}\n"
+            f"echo '{RECEIPT_JSON}'\n"
+            "exit 0\n")
+        script.chmod(0o755)
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)], quiesce=self.quiesce)
+        self.assertNotEqual(rc, 0, "探测无法判定屏障状态时归档不得判成功")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertIn("barrier_lapsed", receipt)
+        self.assertEqual(receipt.get("barrier_lapse_verdict"), "unknown")
+        self.assertTrue(any("作废" in p for p in receipt.get("invalidated", [])))
+        self.assertFalse(notify.exists(), "备份应被终止在写完成标记之前")
+
     def test_canary_refused_while_barrier_holds(self):
         """正例对照：屏障全程生效时 canary 探测不影响成功判定。"""
         notify = Path(self.tmp.name) / "notify"
@@ -1636,31 +1670,6 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         cleanups = [r for r in self.sql.requests if "DELETE backup_canary" in r["body"]]
         self.assertTrue(cleanups, "canary 清理未执行")
 
-    def test_probe_transport_error_is_not_lapse_evidence(self):
-        """canary 传输错误（unknown）不计为失效证据：一致性由屏障本身保证，
-        canary 只捕捉违例铁证。"""
-        default = self.sql.responder
-
-        def flaky(body):
-            if "CREATE backup_canary" in body:
-                return (503, b"upstream reset")
-            return default(body)
-        self.sql.responder = flaky
-        notify = Path(self.tmp.name) / "notify"
-        script = Path(self.tmp.name) / "ok-backup.sh"
-        script.write_text(
-            "#!/bin/sh\n"
-            f"touch {notify}\n"
-            f"echo '{RECEIPT_JSON}'\n"
-            "exit 0\n")
-        script.chmod(0o755)
-        rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)], quiesce=self.quiesce)
-        # 503 → sql_statement 抛 RuntimeError 且不含 writes are quiesced → unknown
-        # → 不作废；标记+回执齐备即成功
-        self.assertEqual(rc, 0)
-
-
-class ReceiptLineTest(unittest.TestCase):
     def test_valid_receipt_accepted(self):
         values = bw._receipt_line(RECEIPT_JSON)
         self.assertIsNotNone(values)
