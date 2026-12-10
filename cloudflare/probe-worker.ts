@@ -607,7 +607,7 @@ const KV_BUDGET_KEY = "production-external-probe:kv-write-budget";
  * token 未配置时跳过并在 /probe-status 标注——预算巡检不阻塞拨测主链路。 */
 async function checkKvWriteBudget(env: Env, state: ProbeState, now: Date): Promise<void> {
   const today = now.toISOString().slice(0, 10);
-  if (now.getUTCHours() >= 4 && state.kvBudget?.lastCheckDate !== today) {
+if (now.getUTCHours() >= 4 && (state.kvBudget?.lastCheckDate !== today || state.kvBudget?.ok === false)) {
     // 失败重试：只在成功时记 lastCheckDate；失败时每小时最多重试一次，
     // 避免一次 schema/网络故障让预算巡检整天失明（实证：graphql schema 猜错曾静默一天）。
     const lastAttempt = state.kvBudget?.lastAttemptAt ?? 0;
