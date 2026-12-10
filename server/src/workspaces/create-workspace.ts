@@ -144,6 +144,15 @@ function countTemplateDdl(sql: string): number {
   return [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length;
 }
 
+// 绿地开通把索引构建改为 CONCURRENTLY：fork 对阻塞式 DEFINE INDEX 在语句提交后等待构建
+// 完成（TiKV+drain 生产实测每个 ~250-400ms，构建须等写栅栏排空），而 CONCURRENTLY 目录
+// 变更立即生效、构建转入后台。绿地库在索引定义后的写入经写路径自索引（唯一约束即时生效），
+// 后台回填对空表平凡；既有的写屏障机制保证构建与在途写入的一致。存量库升级路径不经此处。
+export function withConcurrentIndexBuilds(sql: string): string {
+  return sql.replace(/(DEFINE\s+INDEX\b[\s\S]*?)(;)/gi, (match, head: string, semi: string) =>
+    /CONCURRENTLY\s*$/i.test(head.trimEnd()) ? match : `${head} CONCURRENTLY${semi}`);
+}
+
 export async function runProvisioningTransaction(
   db: CreateWorkspaceClient,
   sql: string,
@@ -1287,7 +1296,10 @@ async function tryCreateWorkspace({
         return injectedControlPlane ? session.query(sql, params) : writeWorkspace(session, sql, params ?? {});
       },
     };
-    const scripts = await loadScripts();
+    const scripts = (await loadScripts()).map(script => ({
+      ...script,
+      sql: withConcurrentIndexBuilds(script.sql),
+    }));
     const selection = selectContinuousEligibleMigrations(scripts, {
       engineCapabilities,
       quotaMigrationState: workspace.quotaMigrationState,

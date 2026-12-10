@@ -9,7 +9,7 @@ import { AtomicConflictTimeout } from "../db/atomic-conflict-retry";
 import { SurrealNativeQuotaClient } from "../db/native-quota/client";
 import { seedQuotaPlans } from "../db/quota-plan-seed";
 import { env } from "../env";
-import { createWorkspaceCreator } from "./create-workspace";
+import { createWorkspaceCreator, withConcurrentIndexBuilds } from "./create-workspace";
 import { runTrialDeliveryStage } from "./pro-trial-delivery-stage";
 import { SurrealTrialJobStore } from "./pro-trial-job-store";
 import { ProTrialJobs } from "./pro-trial-jobs";
@@ -391,7 +391,7 @@ localTest("限额分批与逐版本安装等价：超时后仅降级未提交批
             if (sql.includes("UPSERT schema_version:current") && typeof bindings?.previousVersion !== "number" && typeof bindings?.version === "number") {
               singleCheckpoints.push(bindings.version);
             }
-            if (fault && scenario === "uncommitted" && !lateSubmitted && scripts[1] && sql.includes(scripts[1].sql)) {
+            if (fault && scenario === "uncommitted" && !lateSubmitted && scripts[1] && sql.includes(withConcurrentIndexBuilds(scripts[1].sql))) {
               lateSubmitted = true;
               try {
                 await workspace.query(fault.sql, fault.bindings);
