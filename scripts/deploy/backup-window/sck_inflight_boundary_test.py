@@ -19,6 +19,7 @@ import base64
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import signal
 import socket
@@ -27,6 +28,23 @@ import tempfile
 import time
 import unittest
 import urllib.request
+
+# TiKV 启动自检要求 fd 上限 ≥ 123880（它把软上限提到硬上限后检查）。
+# CI runner 硬上限 65536 且不可提权，须由 CI 用 sudo 单独运行本模块（root 可提硬上限）。
+FD_REQUIREMENT = 123880
+FD_TARGET = 524288
+
+
+def ensure_fd_limit():
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard >= FD_REQUIREMENT:
+        return
+    if os.geteuid() == 0:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (FD_TARGET, FD_TARGET))
+        return
+    raise unittest.SkipTest(
+        f"fd 硬上限 {hard} < {FD_REQUIREMENT} 且非 root——CI 经 sudo 入口运行本模块"
+    )
 
 FORK_BINARY = os.environ.get("SURREAL_FORK_BINARY") or shutil.which("surreal-prod")
 PD_BINARY = os.environ.get("PD_BINARY") or shutil.which("pd-server")
@@ -50,6 +68,7 @@ class TikvCluster:
     """单节点 PD+TiKV+生产版 fork，测试自举生命周期。"""
 
     def __init__(self, fork_args=()):
+        ensure_fd_limit()
         self.dir = tempfile.TemporaryDirectory()
         root = Path(self.dir.name)
         self.pd_port = free_port()
