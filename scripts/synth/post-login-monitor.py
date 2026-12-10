@@ -489,6 +489,7 @@ def main() -> int:
     parser.add_argument("--scrub-only", action="store_true", help="只对 test-results 做凭证清洗后退出（prod-qa 等外部调用）")
     parser.add_argument("--stage-verify", metavar="DEST", help="白名单 staging + 清洗 + 脱敏验证，验证失败返回非零")
     parser.add_argument("--drill-fail", action="store_true", help="[演练] 不跑流程直接记一轮失败走真实状态机——验证跨轮状态保存与连续失败告警")
+    parser.add_argument("--scrub-log", metavar="FILE", help="清洗单个日志文件（就地字节替换，公开仓库日志不外泄凭证）")
     args = parser.parse_args()
     if args.validate_alert_path:
         return validate_alert_path()
@@ -496,6 +497,20 @@ def main() -> int:
         return mark_not_enabled()
     if args.scrub_only:
         scrub_artifacts(Path("web"))
+        return 0
+    if args.scrub_log:
+        target = Path(args.scrub_log)
+        if not target.exists():
+            print(f"[scrub-log] {target} 不存在——无需清洗")
+            return 0
+        needles = build_needles(collect_cred_bases())
+        raw = target.read_bytes()
+        new = raw
+        for needle in needles:
+            new = new.replace(needle, b"***")
+        if new != raw:
+            target.write_bytes(new)
+            print("[scrub-log] 日志含凭证片段已抹除")
         return 0
     if args.stage_verify:
         return stage_verify_artifacts(Path("web"), Path(args.stage_verify))

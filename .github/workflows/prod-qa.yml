@@ -37,6 +37,11 @@ on:
         type: boolean
         required: true
         default: false
+      scrub_fail_drill:
+        description: "[演练] 脱敏验证故意失败——证明零上传闸口"
+        type: boolean
+        required: true
+        default: false
       base_url:
         description: "目标 base URL（默认生产）"
         type: string
@@ -104,7 +109,15 @@ jobs:
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
           QA_CREDITOR_TOKEN: ${{ secrets.QA_CREDITOR_TOKEN }}
           QA_ENABLE_WRITE: ${{ inputs.enable_write && '1' || '0' }}
-        run: cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts ${{ steps.select.outputs.files }}
+        run: |
+          # 公开仓库：Actions 日志对任何人可读——playwright 输出（错误上下文、locator 解析
+          # 日志可能含渐进输入值）必须先清洗再进日志，artifact 清洗盖不住日志面。
+          cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts ${{ steps.select.outputs.files }} > /tmp/pw-out.txt 2>&1
+          rc=$?
+          cd "$GITHUB_WORKSPACE"
+          python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/pw-out.txt
+          cat /tmp/pw-out.txt
+          exit $rc
       # 上传前清洗凭证原文：error-context 快照会序列化 input 当前值，trace 解析日志
       # 记录渐进输入值——与合成监控同一泄露面，同一清洗实现（len>=4 前缀全覆盖）。
       - name: Scrub credentials from artifacts
@@ -117,6 +130,7 @@ jobs:
           QA_MEMBER_PASSWORD: ${{ secrets.QA_MEMBER_PASSWORD }}
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
+          SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true) && '1' || '0' }}
         run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
       # 脱敏验证不过=零上传（steps.scrub.outcome 非 success 即闸下）；只传白名单 staging。
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
