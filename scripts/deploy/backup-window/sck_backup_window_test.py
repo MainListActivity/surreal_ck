@@ -1333,7 +1333,12 @@ class FakeSqlServer:
         import http.server
         import threading
         self.requests = []
-        self.responder = lambda body: (200, json.dumps([{"status": "OK", "result": []}]).encode())
+        def default_responder(body):
+            # 屏障激活返回整数 epoch 令牌（fork 语义）；其余语句空数组。
+            if body.startswith("ALTER SYSTEM QUIESCE"):
+                return (200, json.dumps([{"status": "OK", "result": 7}]).encode())
+            return (200, json.dumps([{"status": "OK", "result": []}]).encode())
+        self.responder = default_responder
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -1565,7 +1570,9 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         backup = ["/bin/sh", "-c", f"touch {notify}; echo '{RECEIPT_JSON}'"]
         rc = bw.run(self.state_dir, notify, backup, quiesce=self.quiesce)
         self.assertEqual(rc, 0)
-        self.assertEqual(len(self.activations()), 1)
+        # 两次激活语句：fence 一次 + 导出结束端 epoch 核验重发一次
+        #（屏障仍激活时幂等返回同一令牌——连续性判据）。
+        self.assertEqual(len(self.activations()), 2)
         self.assertEqual(len(self.releases()), 1)
 
     def test_canary_lapse_terminates_backup_and_invalidates(self):
@@ -1642,6 +1649,36 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         self.assertEqual(receipt.get("barrier_lapse_verdict"), "unknown")
         self.assertTrue(any("作废" in p for p in receipt.get("invalidated", [])))
         self.assertFalse(notify.exists(), "备份应被终止在写完成标记之前")
+
+    def test_token_discontinuity_invalidates_archive(self):
+        """负例（dot 复核 #718 第二条）：导出开始与结束的屏障 epoch 不等
+        （模拟屏障被解除后重新激活或 lease 过期后重激活）——连续性未证实，
+        即使备份退出码 0、标记与回执齐备，归档也必须作废、非零返回。"""
+        default = self.sql.responder
+        calls = {"n": 0}
+
+        def discontinuous(body):
+            if body.startswith("ALTER SYSTEM QUIESCE"):
+                calls["n"] += 1
+                # 第一次（fence 激活）返回令牌 7；第二次（结束端核验）返回 8：
+                # 中间屏障断过——epoch 单调递增，同一屏障不可能换令牌。
+                token = 7 if calls["n"] == 1 else 8
+                return (200, json.dumps([{"status": "OK", "result": token}]).encode())
+            return default(body)
+        self.sql.responder = discontinuous
+
+        notify = Path(self.tmp.name) / "notify"
+        backup = ["/bin/sh", "-c", f"touch {notify}; echo '{RECEIPT_JSON}'"]
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(self.state_dir, notify, backup, quiesce=self.quiesce)
+        self.assertNotEqual(rc, 0, "epoch 不连续的归档不得判成功")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertEqual(receipt.get("quiesce_token_start"), 7)
+        self.assertEqual(receipt.get("quiesce_token_end"), 8)
+        self.assertTrue(any("epoch" in p for p in receipt.get("invalidated", [])))
 
     def test_canary_refused_while_barrier_holds(self):
         """正例对照：屏障全程生效时 canary 探测不影响成功判定。"""
