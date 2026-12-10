@@ -193,7 +193,7 @@ import { InviteService } from "./invitations/invite-service";
 import { SurrealInviteAuditStore } from "./invitations/invite-store";
 import {
   createIdpAdminClientSource,
-  createIdpProvisionCancellation,
+  createIdpDisableUser, createIdpProvisionCancellation,
   createProvisionTokenSource,
   type ProvisionTokenSource,
 } from "./invitations/idp-admin-client";
@@ -677,6 +677,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
           },
           dropDatabase: removeRootWorkspaceDatabase,
           cancelIdpProvision: createIdpProvisionCancellation(idpAdminSource),
+          disableIdpUser: createIdpDisableUser(idpAdminSource),
           now: () => new Date(),
         }),
         emailPattern: env.TEST_KIT_EMAIL_PATTERN,

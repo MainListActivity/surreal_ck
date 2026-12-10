@@ -60,6 +60,8 @@ export interface TestSubjectReaperDeps {
   /** 删除一个 database 的客户端（root 平台维护身份）。 */
   dropDatabase: (dbName: string) => Promise<void>;
   cancelIdpProvision?: (cancellationToken: string) => Promise<void>;
+  /** 禁用 IdP 用户（test-kit 主体 purge 时调用）；缺省视为未配置——purge 对 test-kit 账号 fail closed。 */
+  disableIdpUser?: (userId: string) => Promise<void>;
   now?: () => Date;
   log?: Log;
 }
@@ -203,6 +205,11 @@ export async function purgeTestSubject(
     { subject },
   ))[0] as unknown;
   if (typeof kitOrigin === "string" && kitOrigin.startsWith("test-kit:")) {
+    // 先禁用 IdP 用户再清数据：purge 的轮换语义是「该主体不再能登录」——只删 workspace
+    // 时密码仍然有效（生产实证 2026-12-10：已 purge 账号登录成功、落在无工作区首页）。
+    // 禁用失败即中止（重试语义），不放任仍可登录的主体。
+    if (!deps.disableIdpUser) throw new Error("test-kit 主体 purge 需要 disableIdpUser（IdP 管理端未配置）");
+    await deps.disableIdpUser(subject);
     const owned = firstArray(await deps.systemDb.query(
       `SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`,
       { subject },

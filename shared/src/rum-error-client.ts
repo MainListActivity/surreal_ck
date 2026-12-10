@@ -3,12 +3,13 @@
 // - 尊重 DNT / GPC；- 采样可配；- 单会话（页面级）限流：总量上限 + 同指纹上限；
 // - 消息与帧先经 scrubErrorText/topFrame 脱敏才允许离开浏览器；
 // - 不设 cookie、不带标识、不做跨页关联；任何自身异常不得外溢。
+import type { RumRouteTemplate } from "./rum-constants.js";
 import { RUM_ERROR_VERSION, scrubErrorText, topFrame } from "./rum-error-core.js";
 import type { RumErrorKind } from "./rum-error-core.js";
 
 export interface RumErrorClientOptions {
   endpoint: string;
-  pathTemplate: string;
+  pathTemplate: RumRouteTemplate;
   lang: string;
   releaseSha?: () => string | undefined;
   sampleRate?: number;
@@ -50,8 +51,8 @@ export function initRumError(options: RumErrorClientOptions): void {
           v: RUM_ERROR_VERSION,
           k: kind,
           msg,
-          p: options.pathTemplate.slice(0, 120),
-          l: options.lang.slice(0, 8),
+          p: options.pathTemplate,
+          l: options.lang === "zh" ? "zh" : "en",
         };
         if (fr) payload.fr = fr;
         const sha = options.releaseSha?.();

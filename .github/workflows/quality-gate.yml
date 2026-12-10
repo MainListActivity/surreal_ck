@@ -168,12 +168,13 @@ jobs:
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
           python3 scripts/deploy/test_release_admission.py
-          node --test scripts/ci/manual-report-input.test.mjs
+          node --test scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
+          python3 scripts/deploy/gap-alert/evaluate_run_test.py
           python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
           # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，
           # 故在途写边界模块单独以 sudo 运行（root 可提硬上限；非 root 运行时该模块自动 skip）。

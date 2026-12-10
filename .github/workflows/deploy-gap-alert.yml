@@ -57,20 +57,21 @@ jobs:
         with:
           egress-policy: audit
 
+      - name: Checkout the evaluator
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          sparse-checkout: scripts/deploy/gap-alert
+          persist-credentials: false
+
       - name: Watch for a real catch-up deploy
         id: watch
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # 补发判定（三点全部成立才算，任一不满足继续观察）：
-          # 1) deploy-production 的该次运行成功且 Hono origin、Cloudflare production
-          #    两个 job 都实际 success（skipped 不算）；
-          # 2) 该运行部署的 sha 覆盖目标 sha（merge-base 包含 GATE_SHA）——
-          #    覆盖意味着部署经过了同一条凭据校验链（server-config-contract →
-          #    precheck → origin），无绕开 #750 来源门禁的入口；
-          # 3) 运行完成晚于门禁失败时间。
-          # API 不可判与未补发分别记录：caught_up = true|false|unknown。
+          # 补发判定：对每次成功的 deploy 运行取与同一 run 绑定的发布回执
+          # （evaluate-run.sh 校验回执 run 绑定、40 位 sha、completed_at 覆盖时间、
+          # 精确 systemd 激活作业——契约见脚本头注释），再做 compare 覆盖。
           deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
           result="false"
           note="no successful covering deploy within ${WAIT_MINUTES}m"
@@ -82,26 +83,21 @@ jobs:
               [ -n "$run_id" ] || continue
               run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null)" || continue
               conclusion="$(jq -r .conclusion <<< "$run_info")"
-              created="$(jq -r .created_at <<< "$run_info")"
               [ "$conclusion" = "success" ] || continue
-              [[ "$created" > "$GATE_AT" ]] || continue
               jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" 2>/dev/null)" || {
                 result="unknown"; note="jobs API undecidable"; break; }
-              origin_ok="$(jq -r '[.jobs[] | select((.name | startswith("Hono origin")) and .conclusion == "success")] | length' <<< "$jobs")"
-              cf_ok="$(jq -r '[.jobs[] | select(.name == "Cloudflare production" and .conclusion == "success")] | length' <<< "$jobs")"
-              [ "$origin_ok" = "1" ] && [ "$cf_ok" = "1" ] || continue
-              # 覆盖判定用与同一 run 绑定的发布回执（deploy job 成功才上传），
-              # 不用外层 head_sha——catch-up 选定 sha 与外层 sha 可不同（#756）。
               artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" 2>/dev/null)" || {
                 result="unknown"; note="artifacts API undecidable"; break; }
               artifact_id="$(jq -r '[.artifacts[] | select(.name == "release-receipt" and (.expired | not))][0].id // empty' <<< "$artifacts")"
               [ -n "$artifact_id" ] || continue
-              rm -f /tmp/receipt.zip /tmp/receipt.json
+              rm -rf /tmp/receipt.zip /tmp/receipt-dir
               curl -sfL -H "Authorization: Bearer $GH_TOKEN" \
                 "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact_id/zip" \
                 -o /tmp/receipt.zip && unzip -o -q /tmp/receipt.zip -d /tmp/receipt-dir 2>/dev/null || continue
-              deployed_sha="$(jq -r .sha /tmp/receipt-dir/release-receipt.json 2>/dev/null)"
-              case "$deployed_sha" in "" | null | *[!0-9a-f]*) continue ;; esac
+              echo "$jobs" > /tmp/eval-jobs.json
+              deployed_sha="$(bash scripts/deploy/gap-alert/evaluate-run.sh \
+                /tmp/eval-jobs.json /tmp/receipt-dir/release-receipt.json \
+                "$run_id" "$GATE_SHA" "$GATE_AT")" || continue
               compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GATE_SHA...$deployed_sha" 2>/dev/null)" || {
                 result="unknown"; note="compare API undecidable"; break; }
               merge_base="$(jq -r .merge_base_commit.sha <<< "$compare")"
@@ -164,7 +160,14 @@ jobs:
             reason="观察窗口内无补发部署"
           fi
           message="main 质量门失败/取消后 ${reason}：origin 静默漏发（gate run $GATE_RUN, sha $GATE_SHA）。需要人工跟进：修复门禁或手动触发 deploy-production。"
-          if ssh origin "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$GATE_SHA' '$message'" 2>/dev/null; then
+          echo "::warning::$message"
+          # sck-ops-alert --release 只收 RUN_ID TARGET_SHA 两参（sha 必须 40 位全量），
+          # 告警正文由主机侧按发布状态组装；漏发场景无终态，按 job_failed 语义送达。
+          if ! [[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GATE_SHA 不是 40 位全量 sha，无法构造发布告警"
+            exit 1
+          fi
+          if ssh origin "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$GATE_SHA'"; then
             echo "notify_result=sent" >> "$GITHUB_OUTPUT"
             echo "ops alert sent"
           else

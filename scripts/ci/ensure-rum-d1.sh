@@ -7,6 +7,7 @@
 # 应用与 origin 照常发布；以 ::warning:: 注解形式发出明确告警。
 # 注意：不用 set -e（函数经 if 调用时 -e 静默失效），每个关键步骤显式检查。
 set -uo pipefail
+umask 077
 
 DB_NAME="sck-rum"
 WRANGLER="pnpm dlx wrangler@4.135.0"
@@ -15,7 +16,7 @@ CONFIG_OUT="wrangler.deploy.jsonc"
 
 fallback() {
   echo "::warning::RUM D1 自举失败（$1）——本次部署不带 RUM_D1 绑定，/rum 端点降级为 204 丢弃；应用与 origin 发布不受影响。请检查 CF token 的 D1 权限。"
-  cp "$CONFIG_IN" "$CONFIG_OUT"
+  cp "$CONFIG_IN" "$CONFIG_OUT" || exit 1
   echo "== fallback config (no RUM_D1 binding) -> $CONFIG_OUT"
   exit 0
 }
@@ -34,18 +35,17 @@ list_ids() {
 
 DB_ID="$(list_ids || true)"
 if [ -z "$DB_ID" ]; then
-  echo "== creating D1 database $DB_NAME"
-  create_out="$($WRANGLER d1 create "$DB_NAME" 2>&1)" || fallback "wrangler d1 create：$create_out"
-  echo "$create_out"
+  echo "stage=rum_d1_create status=started"
+  create_out="$($WRANGLER d1 create "$DB_NAME" 2>&1)" || fallback "create_failed"
   DB_ID="$(echo "$create_out" | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' | head -1)"
   if [ -z "$DB_ID" ]; then
     DB_ID="$(list_ids || true)"
   fi
 fi
-if [ -z "$DB_ID" ]; then
-  fallback "无法确定 $DB_NAME 的 database_id（d1 list/create 均不可用，token 可能缺 D1 权限）"
+if ! [[ "$DB_ID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]]; then
+  fallback "database_id_invalid"
 fi
-echo "== D1 $DB_NAME id=$DB_ID"
+echo "stage=rum_d1_discovery status=ok"
 
 # 生成注入 database_id 的部署配置（不改动仓库里的 wrangler.jsonc）
 if ! node -e "
@@ -64,20 +64,22 @@ fi
 echo "== config injected -> $CONFIG_OUT"
 
 # 幂等应用 schema
-schema_out="$($WRANGLER d1 execute "$DB_NAME" --remote --file cloudflare/rum-schema.sql --config "$CONFIG_OUT" --yes 2>&1)" || fallback "schema apply：$(echo "$schema_out" | tail -3)"
-echo "$schema_out" | tail -2
+$WRANGLER d1 execute "$DB_NAME" --remote --file cloudflare/rum-schema.sql --config "$CONFIG_OUT" --yes >/dev/null 2>&1 || fallback "schema_apply_failed"
 echo "== schema applied"
 
 # 增量列迁移（SQLite 无 ADD COLUMN IF NOT EXISTS）：缺列才 ALTER，duplicate 之外的真错误仍失败。
 for pair in "rum_vital syn" "rum_error syn"; do
   tbl="${pair% *}"; col="${pair#* }"
   cols_json="$($WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes --json     --command "PRAGMA table_info($tbl)" 2>/dev/null)" || fallback "pragma $tbl 查询失败"
-  if ! echo "$cols_json" | node -e "
-    const rows = JSON.parse(require('fs').readFileSync(0,'utf8'));
-    const list = Array.isArray(rows) ? rows.flatMap(r => r.results ?? []) : [];
-    process.exit(list.some(c => c.name === '$col') ? 0 : 1);
-  "; then
-    alter_out="$($WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes       --command "ALTER TABLE $tbl ADD COLUMN $col INTEGER NOT NULL DEFAULT 0" 2>&1)" || fallback "ALTER $tbl.$col：$(echo "$alter_out" | tail -2)"
+  has_col="$(printf '%s' "$cols_json" | node -e "
+    const rows = JSON.parse(require('fs').readFileSync(0, 'utf8'));
+    if (!Array.isArray(rows) || rows.length !== 1 ||
+        rows[0].success !== true || !Array.isArray(rows[0].results) ||
+        rows[0].results.length === 0 || rows[0].results.some(c => typeof c?.name !== 'string')) process.exit(2);
+    process.stdout.write(rows[0].results.some(c => c.name === '$col') ? 'yes' : 'no');
+  " 2>/dev/null)" || fallback "schema_inspection_failed"
+  if [ "$has_col" = no ]; then
+    $WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes --command "ALTER TABLE $tbl ADD COLUMN $col INTEGER NOT NULL DEFAULT 0" >/dev/null 2>&1 || fallback "schema_alter_failed"
     echo "== migrated $tbl.$col"
   fi
 done

@@ -24,7 +24,7 @@ import { startNativeMeetingGc } from "./db/native-meeting-gc";
 import { startLegalRetention } from "./db/legal-retention";
 import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
-import { createIdpAdminClientFromEnv, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
+import { createIdpAdminClientFromEnv, createIdpDisableUser, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
 import { startFunnelLoop, type FunnelLoopHandle } from "./funnel/loop";
 import {
@@ -200,6 +200,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
                 },
               },
               dropDatabase: removeRootWorkspaceDatabase,
+              disableIdpUser: createIdpDisableUser(createIdpAdminClientFromEnv({
+                secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
+              })),
               cancelIdpProvision,
             });
           } catch (cause) {

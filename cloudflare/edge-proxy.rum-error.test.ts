@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import worker from "./edge-proxy";
+import { toRumRouteTemplate, webRumRouteTemplate, RUM_ROUTE_TEMPLATES } from "@surreal-ck/shared/rum-constants";
 
 // 假 D1：捕获写入，验证端点端到端行为（strict 校验、指纹、隐私字段）。
 function fakeD1() {
@@ -19,7 +20,7 @@ function fakeD1() {
         },
       };
     },
-    batch: async () => undefined,
+    batch: async (statements: { run: () => Promise<unknown> }[]) => Promise.all(statements.map((stmt) => stmt.run())),
   };
 }
 
@@ -67,8 +68,9 @@ describe("edge /api/rum/error", () => {
   test("多余字段 422、非法 kind 422、超大 413、坏 JSON 400", async () => {
     const d1 = fakeD1();
     const env = envBase(d1) as never;
-    expect((await worker.fetch(post({ v: 1, k: "error", msg: "x", p: "/a", l: "zh", user: "evil" }), env)).status).toBe(422);
-    expect((await worker.fetch(post({ v: 1, k: "nope", msg: "x", p: "/a", l: "zh" }), env)).status).toBe(422);
+    expect((await worker.fetch(post({ v: 1, k: "error", msg: "x", p: "/app", l: "zh", user: "evil" }), env)).status).toBe(422);
+    expect((await worker.fetch(post({ v: 1, k: "nope", msg: "x", p: "/app", l: "zh" }), env)).status).toBe(422);
+    expect((await worker.fetch(post({ v: 1, k: "error", msg: "", p: "/app", l: "zh" }), env)).status).toBe(422);
     expect((await worker.fetch(post("x".repeat(3000)), env)).status).toBe(413);
     expect((await worker.fetch(post("not-json"), env)).status).toBe(400);
     expect(d1.inserts.length).toBe(0);
@@ -77,7 +79,7 @@ describe("edge /api/rum/error", () => {
   test("DNT/GPC 与无 D1 绑定时静默 204 丢弃", async () => {
     const d1 = fakeD1();
     const env = envBase(d1) as never;
-    const beacon = { v: 1, k: "error", msg: "x", p: "/a", l: "zh" };
+    const beacon = { v: 1, k: "error", msg: "x", p: "/app", l: "zh" };
     expect((await worker.fetch(post(beacon, { dnt: "1" }), env)).status).toBe(204);
     expect((await worker.fetch(post(beacon, { "sec-gpc": "1" }), env)).status).toBe(204);
     const noD1 = { ...envBase(d1), RUM_D1: undefined } as never;
@@ -98,8 +100,42 @@ describe("edge /api/rum/error", () => {
     const d1 = fakeD1();
     const env = envBase(d1) as never;
     // 客户端已脱敏的文本（含 [email] 占位）原样入库；服务端不做还原也不做二次 scrub
-    await worker.fetch(post({ v: 1, k: "error", msg: "user [email] failed", p: "/a", l: "zh" }), env);
+    await worker.fetch(post({ v: 1, k: "error", msg: "user [email] failed", p: "/app", l: "zh" }), env);
     const row = d1.inserts[0] as unknown[];
     expect(row[4]).toBe("user [email] failed");
+  });
+});
+
+describe("RUM 路径枚举的采集边界", () => {
+  test("客户端只产生模板；未知认证路由、错拼、查询串与 404 均归入同一桶", () => {
+    expect(webRumRouteTemplate("/auth/callback")).toBe("/auth/callback");
+    expect(webRumRouteTemplate("/w/fake-workspace/wb/fake-book/sheet/fake-sheet")).toBe("/w/:slug/wb/:workbookId/sheet/:sheetId");
+    expect(webRumRouteTemplate("/claims/fake-workspace/fake-token")).toBe("/claims/:slug/:token");
+    for (const path of ["/auth/fake-account", "/meeting/not-a-route", "/ops-private", "/auth/login?code=fake", "/404.html", "__proto__"]) {
+      expect(webRumRouteTemplate(path)).toBe("/*other");
+    }
+    expect(toRumRouteTemplate("/zh/pricing")).toBe("/zh/pricing/");
+    for (const route of RUM_ROUTE_TEMPLATES) expect(toRumRouteTemplate(route)).toBe(route);
+  });
+  test("真实 Worker 两个端点：绕过客户端的原始路径被 schema 拒绝且不写库；已归一的请求只写桶名", async () => {
+    const d1 = fakeD1();
+    const env = envBase(d1) as never;
+    const raw = "/auth/fake-test-identifier";
+    for (const [endpoint, fields] of [
+      ["/api/rum", { t: "mobile", n: "4g", m: { LCP: 42 } }],
+      ["/api/rum/error", { k: "error", msg: "synthetic" }],
+    ] as const) {
+      const send = (p: string, l: string) => worker.fetch(new Request("https://example.invalid" + endpoint, {
+        method: "POST", body: JSON.stringify({ v: 1, p, l, ...fields }),
+      }), env);
+      const before = d1.inserts.length;
+      expect((await send(raw, "zh")).status).toBe(422);
+      expect((await send("/auth/login", "fake")).status).toBe(422);
+      expect(d1.inserts.length).toBe(before);
+      expect((await send(toRumRouteTemplate(raw), "en")).status).toBe(204);
+      expect(d1.inserts.length).toBe(before + 1);
+      expect(d1.inserts[before]).toContain("/*other");
+      expect(JSON.stringify(d1.inserts[before])).not.toContain("fake-test-identifier");
+    }
   });
 });
