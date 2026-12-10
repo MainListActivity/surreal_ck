@@ -52,13 +52,18 @@ state_of() {
   out=$(origin_run --status "$release_id" 2>/dev/null) || return 0
   line=$(printf '%s\n' "$out" | grep -m1 '^state=' || true)
   line=${line#state=}
-  printf '%s' "${line%% *}"
+  case "${line%% *}" in
+    healthy|skipped-unchanged|rolled-back|rollback-refused|rollback-failed|failed|refused|running|interrupted|absent)
+      printf '%s' "${line%% *}" ;;
+  esac
 }
 
-# 终态或截止时输出远端状态与日志末尾，便于在 CI 日志中判读。
+# 不转发状态文件/工作进程日志。主机先投影，runner 再逐行核验完整格式。
 show_remote() {
-  origin_run --status "$release_id" 2>/dev/null || echo "status unavailable: origin not reachable"
-  origin_run --log "$release_id" 2>/dev/null | tail -n 60 || true
+  printf 'state=%s\n' "${st:-unreadable}"
+  origin_run --public-log "$release_id" 2>/dev/null |
+    LC_ALL=C grep -Ex 'drift-preflight: scanned databases=[0-9]{1,9} tables=[0-9]{1,9} drifted=[0-9]{1,9} auto-repairable=[0-9]{1,9} human=[0-9]{1,9} errors=[0-9]{1,9}' |
+    tail -n 1 || true
 }
 
 remote_rm() {
@@ -89,15 +94,14 @@ trap cleanup EXIT
 launch_request() {
   local rc=0 out other
   out=$(origin_run --launch "$release_id" "$archive" "$env_additions" "$sha" "$approval_ref" "$deployment_id" 2>&1) || rc=$?
-  printf '%s\n' "$out"
   case "$rc" in
     0) echo "activation registered on origin for $release_id" ;;
-    2) fail "origin rejected the activation request for $release_id (validation); see the message above" ;;
+    2) fail "origin rejected the activation request for $release_id (validation)" ;;
     75) echo "origin is busy with another activation; waiting" ;;
     76)
       other=$(printf '%s\n' "$out" | grep -m1 '^interrupted=' | cut -d= -f2- || true)
       if [ -n "$other" ] && [ "$other" != "$release_id" ]; then
-        fail "origin has an interrupted activation $other; ops must run --recover $other before $release_id can start"
+        fail "origin has another interrupted activation; operator recovery required"
       fi
       echo "activation $release_id is interrupted; recovery is requested on the next poll" ;;
     *) echo "launch outcome unknown (rc=$rc); reading the host state on the next poll" ;;
@@ -105,9 +109,8 @@ launch_request() {
 }
 
 recover_request() {
-  local rc=0 out
-  out=$(origin_run --recover "$release_id" 2>&1) || rc=$?
-  printf '%s\n' "$out"
+  local rc=0
+  origin_run --recover "$release_id" >/dev/null 2>&1 || rc=$?
   case "$rc" in
     0) recover_accepted=1; echo "recovery requested on origin for $release_id" ;;
     75) echo "origin is busy; waiting" ;;

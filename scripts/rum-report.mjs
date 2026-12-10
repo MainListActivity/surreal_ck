@@ -6,6 +6,7 @@ const args = process.argv.slice(2);
 const hoursIdx = args.indexOf("--hours");
 const hours = hoursIdx >= 0 ? Number(args[hoursIdx + 1]) : 24;
 
+if (!Number.isSafeInteger(hours) || hours < 1 || hours > 720) {console.error("status=invalid_input");process.exit(2)}
 const accountId = process.env.CF_ACCOUNT_ID || process.env.CLOUDFLARE_ACCOUNT_ID;
 const apiToken = process.env.CF_API_TOKEN || process.env.CLOUDFLARE_API_TOKEN;
 if (!accountId || !apiToken) {
@@ -43,7 +44,13 @@ const result = await cf(`/d1/database/${db.uuid}/query`, {
     params: [sinceMs],
   }),
 });
-const rows = result?.[0]?.results ?? [];
+const rows = result?.[0]?.results;
+if (result?.[0]?.success !== true || !Array.isArray(rows) || !rows.every(r =>
+    typeof r.path === "string" && typeof r.device === "string" &&
+    ["LCP","INP","CLS","FCP","TTFB"].includes(r.metric) &&
+    typeof r.value === "number" && Number.isFinite(r.value) && r.value >= 0)) {
+  console.error("status=invalid_result"); process.exit(1);
+}
 
 if (!rows.length) {
   console.log(`最近 ${hours}h 无样本（新上线或采样率/流量低——如实说明即可）`);
@@ -74,6 +81,7 @@ const get = (page, metric) => groups.get(`${page} ${metric}`);
 
 console.log(`RUM p75（最近 ${hours}h，格式：p75/n）\n`);
 console.log(["page/device".padEnd(30), ...metrics.map((m) => m.padStart(14))].join(""));
+let groupId=0;
 for (const page of pageKeys) {
   const cells = metrics.map((m) => {
     const values = get(page, m);
@@ -82,6 +90,6 @@ for (const page of pageKeys) {
     const text = `${m === "CLS" ? p75.toFixed(3) : Math.round(p75)}/${values.length}`;
     return text.padStart(14);
   });
-  console.log(page.padEnd(30) + cells.join(""));
+  console.log(("group_" + (++groupId)).padEnd(30) + cells.join(""));
 }
-console.log(`\n总样本行数（按 metric 展开）: ${rows.length}；数据库: sck-rum (${db.uuid})`);
+console.log(`\n总样本行数（按 metric 展开）: ${rows.length}`);
