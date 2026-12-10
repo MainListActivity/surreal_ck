@@ -87,9 +87,11 @@ jobs:
               [[ "$created" > "$GATE_AT" ]] || continue
               jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" 2>/dev/null)" || {
                 result="unknown"; note="jobs API undecidable"; break; }
-              origin_ok="$(jq -r '[.jobs[] | select((.name | startswith("Hono origin")) and .conclusion == "success")] | length' <<< "$jobs")"
+              # 矩阵/可复用链展开为 "Hono origin / Hono origin (systemd)" 与 verify 子作业，
+              # startswith 会同时命中两者使计数失真；只认 systemd 部署作业本身。
+              origin_ok="$(jq -r '[.jobs[] | select((.name | test("Hono origin \\(systemd\\)")) and .conclusion == "success")] | length' <<< "$jobs")"
               cf_ok="$(jq -r '[.jobs[] | select(.name == "Cloudflare production" and .conclusion == "success")] | length' <<< "$jobs")"
-              [ "$origin_ok" = "1" ] && [ "$cf_ok" = "1" ] || continue
+              [ "$origin_ok" -ge 1 ] && [ "$cf_ok" = "1" ] || continue
               # 覆盖判定用与同一 run 绑定的发布回执（deploy job 成功才上传），
               # 不用外层 head_sha——catch-up 选定 sha 与外层 sha 可不同（#756）。
               artifacts="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" 2>/dev/null)" || {
