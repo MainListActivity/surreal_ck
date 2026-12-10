@@ -48,6 +48,11 @@ function flushSummary(): void {
   );
 }
 
+async function shot(page: import("@playwright/test").Page, testInfo: import("@playwright/test").TestInfo, name: string): Promise<void> {
+  // 成功路径也留截图：artifact 审查要求中文可读的关键步骤证据。
+  await testInfo.attach(name, { body: await page.screenshot({ fullPage: false }), contentType: "image/png" });
+}
+
 test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testInfo) => {
   test.setTimeout(300_000);
   const env = qaEnv();
@@ -94,6 +99,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   const addRow = page.locator("button.grid-footer");
   await expect(addRow, "工作簿打开后应渲染网格（底部「添加新记录」按钮可见）").toBeVisible({ timeout: 30_000 });
   recordStep("homeToGrid", gridStepStart, STEP_BUDGET_MS.homeToGrid);
+  await shot(page, testInfo, `01-grid-opened-${LOCALE}.png`);
 
   // 写一行：底部「添加新记录」追加空行，然后在首行数据单元格写入标记值
   const marker = `QA_SYNTH_${Date.now()}`;
@@ -122,6 +128,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     `写入的标记值「${marker}」应在网格中可见`,
   ).toBeVisible({ timeout: 15_000 });
   recordStep("writeVisible", writeStart, STEP_BUDGET_MS.writeVisible);
+  await shot(page, testInfo, `02-row-written-${LOCALE}.png`);
 
   // 刷新后仍可见（持久化实证）
   const refreshStart = Date.now();
@@ -132,6 +139,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     `刷新后标记值「${marker}」应仍然可见（已持久化）`,
   ).toBeVisible({ timeout: 20_000 });
   recordStep("refreshVisible", refreshStart, STEP_BUDGET_MS.refreshVisible);
+  await shot(page, testInfo, `03-after-refresh-${LOCALE}.png`);
 
   // 删除该行：右键行内单元格 → 菜单「删除记录」
   const deleteStart = Date.now();
@@ -145,6 +153,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     "删除后标记行应消失",
   ).toHaveCount(0, { timeout: 15_000 });
   recordStep("deleteGone", deleteStart, STEP_BUDGET_MS.deleteGone);
+  await shot(page, testInfo, `04-row-deleted-${LOCALE}.png`);
 
   // 噪声过滤：favicon；以及实时连接终止竞争（logout/导航/in-flight 请求撞断线，
   // 自动化高频操作比真人更容易触发；断线续读本身由 reconnect-resume 验收项覆盖）。
