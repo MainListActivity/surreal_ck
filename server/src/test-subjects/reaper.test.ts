@@ -106,6 +106,7 @@ describe("runTestSubjectReaper", () => {
     const { db, deletes } = fakeSystemDb([
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_old" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_old" }] },
     ]);
     const result = await runTestSubjectReaper(deps(db, []));
     expect(result.subjectsPurged).toBe(1);
@@ -129,6 +130,7 @@ describe("runTestSubjectReaper", () => {
     const { db, deletes } = fakeSystemDb([
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_kit" }] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
       { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
@@ -143,6 +145,7 @@ describe("runTestSubjectReaper", () => {
     const failingFixture = fakeSystemDb([
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_kit" }] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
     ]);
     const failing = deps(failingFixture.db, []);
@@ -158,6 +161,7 @@ describe("runTestSubjectReaper", () => {
     const fixture = fakeSystemDb([
       { sql: "test_expires_at != NONE", rows: [] },
       { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_kit" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s_kit" }] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
     ]);
     const result = await runTestSubjectReaper(deps(fixture.db, []));

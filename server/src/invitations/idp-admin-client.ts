@@ -172,12 +172,24 @@ export class HttpIdpAdminClient {
    * purge 链据此判失败并重试，不静默放过仍然可登录的主体。
    */
   async disableUser(userId: string): Promise<void> {
-    const tenantId = await this.resolveTenantId();
+    const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    const tenantId = await this.resolveTenantId(signal);
     const res = await this.admin(`/admin/tenants/${tenantId}/users/${encodeURIComponent(userId)}`, {
       method: "PATCH",
+      signal,
       body: JSON.stringify({ status: "disabled" }),
     });
-    if (res.status === 404) return;
+    if (res.status === 404) {
+      // 只把明确的 user_not_found 视作「已不存在、无物可禁」；租户级 404（tenant_not_found）
+      // 或无法解析的 404 说明路由/租户解析出错，禁用其实没生效——必须抛错而不是吞掉。
+      const body = await res.json().catch(() => null) as { error?: unknown } | null;
+      if (body?.error === "user_not_found") return;
+      throw new IdpAdminError(
+        "idp-admin-disable-failed",
+        `IdP 禁用用户返回非预期 404（${typeof body?.error === "string" ? body.error : "无错误码"}）——不按已禁用处理`,
+        res.status,
+      );
+    }
     if (!res.ok) {
       throw new IdpAdminError(
         "idp-admin-disable-failed",
