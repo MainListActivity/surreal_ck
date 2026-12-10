@@ -429,10 +429,19 @@ class UnfenceIsolationTest(unittest.TestCase):
             if len(args) >= 3 and args[1] == "--wait" and "-C" in args:
                 return mock.Mock(returncode=1, stdout="", stderr="")
             return mock.Mock(returncode=0, stdout="", stderr="")
-        # firewall 本身被 patch；改为在 command 层模拟 -C 失败
+        # firewall 本身被 patch；改为在 command 层模拟 -C 失败。
+        # 状态化：firewall(True) 重新加规则后 -C 恢复——否则沉降后复核
+        #（正确地）fail-closed，测试不了重围成功的路径。
+        fw_state = {"missing": True}
+
+        def firewall_side_effect(enable):
+            fw_state["missing"] = not enable
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        bw.firewall.side_effect = firewall_side_effect
+
         def side(*args, **kwargs):
             if "-C" in args and "INPUT" in args:
-                return mock.Mock(returncode=1, stdout="", stderr="")
+                return mock.Mock(returncode=1 if fw_state["missing"] else 0, stdout="", stderr="")
             if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
                 return mock.Mock(returncode=0, stdout="sck-owner-a.service loaded active running x\n")
             if "is-active" in args:
@@ -520,8 +529,22 @@ class UnfenceIsolationTest(unittest.TestCase):
                     violations = bw.verify_fence_intact(bw.read_state(self.state_dir))
                     self.assertIn("caddy-runtime-not-fenced" if runtime is False
                                   else "caddy-runtime-unknown", violations)
-                # 完整路径：unfence+重围后终态围栏
-                with mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: runtime):
+                # 完整路径：unfence+重围后终态围栏。运行态状态化模拟：
+                # reload 后恢复为已围栏（持续 degrade 的正确结果就是 fail-closed，
+                # 那由 dedicated 用例覆盖，这里测重围成功路径）。
+                runtime_state = {"value": runtime}
+
+                def runtime_probe(*a, **k):
+                    return runtime_state["value"]
+
+                def recovering_side(*args, **kwargs):
+                    if len(args) >= 2 and args[1] == "reload":
+                        runtime_state["value"] = True
+                    return original_side_effect(*args, **kwargs)
+
+                original_side_effect = self._side_effect()
+                self.command.side_effect = recovering_side
+                with mock.patch.object(bw, "caddy_runtime_fenced", runtime_probe):
                     self.command.reset_mock()
                     state = bw.fence(self.state_dir)
                     self.assertTrue(state["fenced"])
@@ -1098,6 +1121,39 @@ class SettleWindowTest(unittest.TestCase):
         bw.effective_db_timeouts.side_effect = RuntimeError("未配置超时")
         with self.assertRaises(RuntimeError):
             bw.fence(self.state_dir, settle_seconds=45)
+
+    def test_violation_during_settle_fail_closed(self):
+        # 沉降等待期间 owner 被外部拉起：导出前复核必须检出并 fail-closed。
+        active = {"sck-owner-a.service": True}
+
+        def stateful_command(*args, **kwargs):
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                running = [u for u, a in active.items() if a]
+                lines = "".join(f"{u} loaded active running x\n" for u in running)
+                return mock.Mock(returncode=0, stdout=lines)
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
+                active[args[2]] = False
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "start":
+                active[args[2]] = True
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 4 and args[0] == bw.SYSTEMCTL and args[1] == "is-active":
+                return mock.Mock(returncode=0 if active.get(args[3]) else 3, stdout="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        bw.command.side_effect = stateful_command
+
+        original_sleep = bw.time.sleep
+
+        def malicious_sleep(seconds):
+            # 沉降长睡期间，外部把 owner 拉起来
+            if seconds >= 15:
+                active["sck-owner-a.service"] = True
+            original_sleep(seconds)
+        bw.time.sleep = malicious_sleep
+
+        with self.assertRaises(RuntimeError) as ctx:
+            bw.fence(self.state_dir, settle_seconds=45)
+        self.assertIn("沉降期间围栏被破坏", str(ctx.exception))
 
     def test_settle_below_timeout_plus_margin_fail_closed(self):
         # 主机超时 30s + 余量 15s = 最小 45s；settle 40s 必须拒绝

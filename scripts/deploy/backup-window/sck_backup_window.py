@@ -455,9 +455,14 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
         violations = verify_fence_intact(state)
         if not violations:
             # 复用路径：围栏此刻完整在位，但无法证明它已持续多久——保守起见不
-            # 豁免沉降，从复核通过这一刻起全程等待。围栏非本次建立，沉降失败
-            # 只 fail-closed 不拆解。
+            # 豁免沉降，从复核通过这一刻起全程等待。沉降期间围栏可能被破坏
+            #（owner 被拉起、发布 reload caddy 等），等待后必须复核——
+            # 被破坏即 fail-closed；围栏非本次建立，不拆解。
             settle_inflight(settle_seconds, time.monotonic())
+            violations = verify_fence_intact(state)
+            if violations:
+                raise RuntimeError(
+                    f"沉降期间围栏被破坏（{violations}）——fail-closed 不备份")
             return state
         unfence(state_dir)
     # 残留恢复信息（上次 fence 中途崩溃且未手工 unfence）必须先恢复干净：
@@ -518,6 +523,13 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
 
         # 6. 在途写沉降：从写入口确认关闭起完整等待 settle_seconds。
         settle_inflight(settle_seconds, closed_at)
+
+        # 7. 沉降后复核：等待期间围栏可能被破坏（owner 被拉起、发布 reload
+        #    caddy、flag 被移除等），导出前必须确认围栏仍完整。
+        violations = verify_fence_intact(undo)
+        if violations:
+            raise RuntimeError(
+                f"沉降期间围栏被破坏（{violations}）——fail-closed 不备份")
     except Exception:
         try:
             unfence(state_dir)
