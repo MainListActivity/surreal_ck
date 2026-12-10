@@ -9,6 +9,9 @@
 # ubuntu 0600）由 ubuntu 侧在本脚本 --inner 分支写入，与 v1 完全相同。
 #
 # --inner 分支不应被直接调用；它由 root 侧经 su 以 ubuntu 身份执行。
+# 归档发布门：offsite 备份在写出导出完成标记后必须等到 "$NOTIFY.approved"
+#（root 编排器核验首尾屏障令牌相等且全程 canary 严格拒绝后才写入）才上传——
+# 无放行即无正式对象、无成功回执。
 set -euo pipefail
 
 RUN_DIR=/run/surreal-ck-backup
@@ -34,7 +37,7 @@ if [ "${1:-}" = "--inner" ]; then
     --remote offsite:surreal-ck-offsite-backup/surrealdb \
     --confirm-fenced-source \
     --receipt-dir /var/lib/surrealdb-offsite-backup-receipts \
-    --notify-export-complete "$NOTIFY" | tee "$STDOUT_JSON"
+    --notify-export-complete "$NOTIFY" --require-approval "$NOTIFY.approved" | tee "$STDOUT_JSON"
 
   # 回执三件套：backup-<UTC时间戳>.json + latest.json，内容为备份脚本 stdout
   # 的回执 JSON，ubuntu 0600（与 v1 相同；监控作业读此目录）。

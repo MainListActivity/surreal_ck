@@ -98,6 +98,18 @@ def credentials(path):
     return user, password
 
 
+def wait_for_approval(approval, timeout):
+    """父进程验收门：轮询等待放行文件出现，超时即抛（归档不上传、不落回执）。
+    放行文件由编排器在首尾屏障令牌相等且全程 canary 严格拒绝后写入——
+    本函数外的任何证据都不能替代它。"""
+    deadline = time.monotonic() + timeout
+    while not approval.exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(
+                f"父进程放行超时（{timeout}s 未见 {approval}）——归档不上传")
+        time.sleep(1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("backup", "restore"))
@@ -118,6 +130,11 @@ def main():
     parser.add_argument("--confirm-fenced-source", action="store_true")
     parser.add_argument("--notify-export-complete", type=Path,
                         help="导出与一致性复核完成后写入该标记文件；编排器据此提前解除围栏（加密/上传在围栏外继续）")
+    parser.add_argument("--require-approval", type=Path,
+                        help="归档发布必须等待的父进程放行文件：标记写入后轮询等待该文件出现，"
+                             "超时/缺席即非零退出——未获放行的归档不上传、不落回执、不打印成功回执")
+    parser.add_argument("--approval-timeout", type=float, default=120,
+                        help="等待放行的最长秒数（默认 %(default)s）")
     parser.add_argument("--confirm-isolated-target", action="store_true")
     args = parser.parse_args()
     started = time.monotonic()
@@ -161,6 +178,11 @@ def main():
                     marker = args.notify_export_complete
                     with upgrade.private_file(marker) as handle:
                         handle.write(b"export-complete\n")
+                if args.require_approval is not None:
+                    # 父进程验收门：归档一致性证据（首尾令牌相等 + 全程 canary 严格拒绝）
+                    # 由编排器核验后才写放行文件。本进程写完标记后不得自行发布——
+                    # 无放行即无上传、无回执：证据链未闭合的归档永远不到异地。
+                    wait_for_approval(args.require_approval, args.approval_timeout)
                 archive(bundle, file, args.certificate)
                 checksum = upgrade.digest(file)
                 run(*command, "copyto", str(file), destination, "--immutable")

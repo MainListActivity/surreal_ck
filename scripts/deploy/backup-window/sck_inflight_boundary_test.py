@@ -447,10 +447,15 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         script = Path(tmp.name) / "fast-backup.sh"
         receipt_json = json.dumps({"status": "ok", "mode": "backup", "object": "t.cms",
                                    "sha256": "b" * 64})
-        # 快速备份：先确认屏障内写被拒（导出期间的一致性证据），再写标记+回执。
+        # 生产形状：写标记后等父进程放行文件（放行握手），放行才产出
+        # 上传动作与回执——正例证明核验通过时链路走通。
+        approval = Path(str(notify) + ".approved")
         script.write_text(
             "#!/bin/sh\n"
             f"touch {notify}\n"
+            "n=0\n"
+            f"while [ ! -f {approval} ] && [ $n -lt 60 ]; do sleep 0.5; n=$((n+1)); done\n"
+            f"[ -f {approval} ] || exit 9\n"
             f"echo '{receipt_json}'\n"
             "exit 0\n")
         script.chmod(0o755)
@@ -483,6 +488,11 @@ class TikvInflightBoundaryTest(unittest.TestCase):
                               f"激活未捕获 epoch 令牌: {receipt}")
         self.assertEqual(receipt.get("quiesce_token_start"), receipt.get("quiesce_token_end"),
                          f"epoch 不连续: {receipt}")
+        # 父进程显式放行——回执含放行时间戳，子进程在放行后才完成
+        self.assertIsInstance(receipt.get("approved"), (int, float),
+                              f"回执缺父进程放行时间戳: {receipt}")
+        self.assertGreaterEqual(receipt["approved"], receipt["export_done"],
+                                "放行不得早于导出完成")
         # 窗口结束后写确实恢复（lease 60s 未到——是 UNQUIESCE 解除的）
         cluster.sql("CREATE w:after_positive SET v = 1;")
         self.assertIn("w:after_positive", cluster.rows(), "解围栏后写未恢复")
@@ -519,10 +529,16 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         script = Path(tmp.name) / "slow-backup.sh"
         receipt_json = json.dumps({"status": "ok", "mode": "backup", "object": "t.cms",
                                    "sha256": "c" * 64})
+        approval = Path(str(notify) + ".approved")
         script.write_text(
             "#!/bin/sh\n"
             "sleep 6\n"
             f"touch {notify}\n"
+            # 生产形状：等放行。核验不通过时父进程不放行并终止本进程组——
+            # 回执与上传动作永远不发生。
+            "n=0\n"
+            f"while [ ! -f {approval} ] && [ $n -lt 60 ]; do sleep 0.5; n=$((n+1)); done\n"
+            f"[ -f {approval} ] || exit 9\n"
             f"echo '{receipt_json}'\n"
             "exit 0\n")
         script.chmod(0o755)
@@ -561,6 +577,12 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         self.assertNotEqual(receipt.get("quiesce_token_start"),
                             receipt.get("quiesce_token_end"),
                             f"开始与结束令牌应不同: {receipt}")
+        # 放行门负例：epoch 不连续时放行文件绝不写入；子等放行中被终止，
+        # stdout 无成功回执（巡检无可采信凭证）
+        self.assertFalse(Path(str(notify) + ".approved").exists(),
+                         "epoch 不连续时放行文件不得存在")
+        self.assertNotIn("archive_object", receipt,
+                         f"子等放行中被终止，不得产出可采信的成功回执: {receipt}")
 
     def test_running_db_timeouts_reads_live_process(self):
         """端到端：running_db_timeouts 必须从真实 /proc 读到本集群 fork 进程的
