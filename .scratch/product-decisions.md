@@ -284,3 +284,15 @@
 - D-x：应用本体同样**去掉 Google Fonts**，理由同 D57 D-c（第三方请求泄露访客、中国大陆不可达拖慢首屏）；按 D49 正文/表格用系统字体栈，品牌位如需品牌字形则自托管子集，不加 preload。
 - D-y：IdP 品牌字形子集 82KiB **认可**，换取品牌字形一致；要求子集只覆盖品牌名与登录页固定文案用字，并在构建中有体积上限断言（当前值 +10%）。
 - 验收：应用登录前首屏与登录后壳生产实测无第三方字体请求；截图差异只在字体区域；LCP/传输前后对比不回退。
+
+## D60 · 不停机备份需要 fork 写屏障原语（2026-12-10）
+
+- 背景：c5a6 的 backup-window-report.md（#704，ad596adb）。四层写围栏（hono SDK 写围栏 / caddy 503 / iptables / owner 停止）已修到 dot 第三轮复核指出的问题；但自查确认：TiKV 后端已受理的 COMMIT 最坏可见性为 T_close+110s，固定等待时长的算术无法证明「导出前无在途写」，只有数据库侧事件驱动屏障能证明。
+- 决定：**启动 fork 改动**，在 SurrealDB fork 暴露 `SYSTEM QUIESCE WRITES`（拒绝新写 + 等待活动写事务与被放弃 COMMIT 追踪归零后返回，带超时与解除命令），复用已有 LiveWrites/epoch 围栏/被放弃 commit 追踪机制。
+- 理由：每晚 19:45 UTC 的约 150 秒全站停机正落在美西上午 11:45、美东下午 2:45 的工作时段，对海外客户是实打实的可用性缺口；而一致性不能靠「多等一会儿」赌。
+- 约束：
+  - 由 c5a6 开子会话在 fork 仓库实施，构建只在 CI/Devin 云机器上跑，本机不构建 Rust；candidate 必须 `backend=tikv`（见 12-04 教训）。
+  - fork PR 必须有：并发写压测下屏障返回后零提交的证据（含 TiKV 慢 COMMIT 注入）、屏障超时 fail-closed、解除命令幂等、对读路径零影响。
+  - 发布按 native-quota-release-cutover runbook 走，切换由我在主机执行；切换前后核对 receipt 的 storage_backend 与 /capabilities。
+  - 在 fork 原语上线并经 dot 复核前，v2 不首跑；v1 每晚停机备份继续。
+- 验收：生产首次 v2 运行全程 /health 与匿名读 200、写返回 503+Retry-After、导出前屏障回执、导出后一致性校验通过、恢复演练（在隔离环境用该归档恢复并比对行数/校验和）。
