@@ -189,6 +189,52 @@ describe("SurrealInviteAuditStore.complete against local SurrealDB", () => {
     expect(buckets.some((value) => value === undefined || value === null)).toBe(true);
   }, 30_000);
 
+  localTest("trialReady outcome：无工作区/额度写为 NONE 而非 NULL，行可完成且可解析", async () => {
+    // 回归：JS null 绑定进 SurrealQL 是 NULL（≠ NONE），trialReady 路径曾因此在生产
+    // 写失败——option<> 字段不接受 NULL，$aiKind = NONE 判空也被绕过。
+    const audit = store();
+    const recordId = "ops_invitation:trial_ready";
+    const key = "invite-trial-ready";
+    const execution = { id: "test-execution", deadline: new Date(Date.now() + 60_000) };
+    expect(await audit.claim({
+      execution,
+      recordId,
+      idempotencyKey: key,
+      operatorSubject: "op",
+      authorizedCapability: "invitation.create",
+      email: "trialready@example.invalid",
+      displayName: "TrialReady",
+      workspaceSlug: "invite-trialready",
+      workspaceName: "Invite trialready",
+      planKey: "trial",
+      reason: "trialReady fixture",
+      requestDigest: "digest-trialready",
+    })).toEqual({ kind: "claimed" });
+    const trialOutcome: InviteOutcome = {
+      idpUserId: "user-tr",
+      idpUserStatus: "invited",
+      userOutcome: "created",
+      trialReady: true,
+      aiAllowance: null,
+      deliveryChannel: "activation_url",
+      activationUrlIssued: true,
+    };
+    await audit.complete(recordId, trialOutcome, execution);
+    const row = await audit.byKey(key);
+    expect(row?.status).toBe("completed");
+    expect(row?.outcome?.trialReady).toBe(true);
+    expect(row?.outcome?.aiAllowance).toBeNull();
+    expect(row?.outcome?.workspaceDb).toBeUndefined();
+    const raw = await db!.query<Array<Array<Record<string, unknown>>>>(
+      "SELECT workspace_db, product_revision, ai_allowance FROM ops_invitation WHERE idempotency_key = $key;",
+      { key },
+    );
+    const fields = (raw[0] ?? [])[0] ?? {};
+    expect(fields.workspace_db).toBeUndefined();
+    expect(fields.product_revision).toBeUndefined();
+    expect(fields.ai_allowance).toBeUndefined();
+  }, 30_000);
+
   localTest("邀请未到截止时间不可接管，交接后旧代次不能回写", async () => {
     const audit = store();
     const recordId = "ops_invitation:handoff";
