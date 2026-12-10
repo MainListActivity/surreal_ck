@@ -164,7 +164,14 @@ jobs:
             reason="观察窗口内无补发部署"
           fi
           message="main 质量门失败/取消后 ${reason}：origin 静默漏发（gate run $GATE_RUN, sha $GATE_SHA）。需要人工跟进：修复门禁或手动触发 deploy-production。"
-          if ssh origin "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$GATE_SHA' '$message'" 2>/dev/null; then
+          echo "::warning::$message"
+          # sck-ops-alert --release 只收 RUN_ID TARGET_SHA 两参（sha 必须 40 位全量），
+          # 告警正文由主机侧按发布状态组装；漏发场景无终态，按 job_failed 语义送达。
+          if ! [[ "$GATE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GATE_SHA 不是 40 位全量 sha，无法构造发布告警"
+            exit 1
+          fi
+          if ssh origin "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$GATE_SHA'"; then
             echo "notify_result=sent" >> "$GITHUB_OUTPUT"
             echo "ops alert sent"
           else
