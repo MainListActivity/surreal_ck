@@ -1,0 +1,162 @@
+name: Deploy gap alert
+
+# 部署链静默漏发哨兵：main 的 Quality gate 失败/被取消时，deploy-production 的
+# origin/Cloudflare 作业按门禁结论跳过——若无人跟进，main head 永远不到生产且无告警。
+# 本 workflow 在门禁失败/取消后等待 N 分钟；只有「Hono origin 与 Cloudflare production
+# 两个 job 实际 success、且其 sha 覆盖目标 sha」才算补发——否则经受控 SSH →
+# origin sck-ops-alert 发出公司 ops_alert（一般任务）。
+# 轮询步骤的 exit 只结束本步骤，不阻止后续步骤——SSH 与通知必须由显式输出门控。
+
+on:
+  workflow_run:
+    workflows: [Quality gate]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      gate_sha:
+        description: 演练用：目标（漏发）sha
+        required: true
+      gate_run:
+        description: 演练用：失败的 gate run id
+        required: false
+        default: drill
+      gate_at:
+        description: 演练用：门禁完成时间（ISO）；补发须晚于它
+        required: true
+      wait_minutes:
+        description: 演练用：观察窗口分钟数
+        required: false
+        default: "1"
+
+permissions: {}
+
+jobs:
+  watch:
+    name: Alert when main head stays undeployed
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion != 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: production
+    permissions:
+      actions: read
+    env:
+      GATE_SHA: ${{ github.event.workflow_run.head_sha || inputs.gate_sha }}
+      GATE_RUN: ${{ github.event.workflow_run.id || inputs.gate_run }}
+      GATE_AT: ${{ github.event.workflow_run.created_at || inputs.gate_at }}
+      WAIT_MINUTES: ${{ inputs.wait_minutes || '20' }}
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Watch for a real catch-up deploy
+        id: watch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          # 补发判定（三点全部成立才算，任一不满足继续观察）：
+          # 1) deploy-production 的该次运行成功且 Hono origin、Cloudflare production
+          #    两个 job 都实际 success（skipped 不算）；
+          # 2) 该运行部署的 sha 覆盖目标 sha（merge-base 包含 GATE_SHA）——
+          #    覆盖意味着部署经过了同一条凭据校验链（server-config-contract →
+          #    precheck → origin），无绕开 #750 来源门禁的入口；
+          # 3) 运行完成晚于门禁失败时间。
+          # API 不可判与未补发分别记录：caught_up = true|false|unknown。
+          deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+          result="false"
+          note="no successful covering deploy within ${WAIT_MINUTES}m"
+          while (( $(date +%s) < deadline )); do
+            sleep 60
+            runs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-production.yml/runs?per_page=5" 2>/dev/null)" || {
+              result="unknown"; note="deploy runs API undecidable"; break; }
+            while IFS= read -r run_id; do
+              [ -n "$run_id" ] || continue
+              run_info="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>/dev/null)" || continue
+              conclusion="$(jq -r .conclusion <<< "$run_info")"
+              created="$(jq -r .created_at <<< "$run_info")"
+              head_sha="$(jq -r .head_sha <<< "$run_info")"
+              [ "$conclusion" = "success" ] || continue
+              [[ "$created" > "$GATE_AT" ]] || continue
+              jobs="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/jobs?per_page=20" 2>/dev/null)" || {
+                result="unknown"; note="jobs API undecidable"; break; }
+              origin_ok="$(jq -r '[.jobs[] | select(.name == "Hono origin" and .conclusion == "success")] | length' <<< "$jobs")"
+              cf_ok="$(jq -r '[.jobs[] | select(.name == "Cloudflare production" and .conclusion == "success")] | length' <<< "$jobs")"
+              [ "$origin_ok" = "1" ] && [ "$cf_ok" = "1" ] || continue
+              compare="$(gh api "repos/$GITHUB_REPOSITORY/compare/$GATE_SHA...$head_sha" 2>/dev/null)" || {
+                result="unknown"; note="compare API undecidable"; break; }
+              merge_base="$(jq -r .merge_base_commit.sha <<< "$compare")"
+              status="$(jq -r .status <<< "$compare")"
+              if [ "$merge_base" = "$GATE_SHA" ] || [ "$status" = "identical" ] || [ "$status" = "ahead" ]; then
+                result="true"; note="caught up by deploy run $run_id ($head_sha)"; break
+              fi
+            done < <(jq -r '.workflow_runs[].id' <<< "$runs_json")
+            [ "$result" = "true" ] && break
+            [ "$result" = "unknown" ] && break
+          done
+          echo "caught_up=$result" >> "$GITHUB_OUTPUT"
+          echo "note=$note" >> "$GITHUB_OUTPUT"
+          echo "watch result: $result — $note"
+
+      - name: Record the decision
+        run: |
+          echo "caught_up=${{ steps.watch.outputs.caught_up }} — ${{ steps.watch.outputs.note }}"
+          # API 不可判（unknown）与确实未补发（false）分开记录；两者都告警，
+          # 但告警文案区分原因。
+
+      - name: Configure SSH
+        if: steps.watch.outputs.caught_up != 'true'
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          for name in SSH_KEY ORIGIN_KNOWN_HOSTS ORIGIN_HOST ORIGIN_USER; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::$name is not configured in the production environment"
+              exit 1
+            fi
+          done
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+
+      - name: Send ops alert for the deploy gap
+        if: steps.watch.outputs.caught_up != 'true'
+        id: notify
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.watch.outputs.caught_up }}" = "unknown" ]; then
+            reason="补发状态 API 不可判（按未补发处理）"
+          else
+            reason="观察窗口内无补发部署"
+          fi
+          message="main 质量门失败/取消后 ${reason}：origin 静默漏发（gate run $GATE_RUN, sha $GATE_SHA）。需要人工跟进：修复门禁或手动触发 deploy-production。"
+          if ssh origin "/usr/local/sbin/sck-ops-alert --company-only --release '$GITHUB_RUN_ID' '$GATE_SHA' '$message'" 2>/dev/null; then
+            echo "notify_result=sent" >> "$GITHUB_OUTPUT"
+            echo "ops alert sent"
+          else
+            # 通知失败与未补发分开记录：通知失败本身也是事故。
+            echo "notify_result=failed" >> "$GITHUB_OUTPUT"
+            echo "::error::ops alert could not be sent over SSH; deploy gap anyway: $message"
+            exit 1
+          fi
