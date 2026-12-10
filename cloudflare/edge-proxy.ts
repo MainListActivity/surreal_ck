@@ -700,10 +700,10 @@ export default {
     }
     const body = readBody ? meetingBody : request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
 
+    const startedAt = Date.now();
     try {
       // Keep Upgrade intact: Cloudflare Workers can pass the WebSocket handshake
       // through to the Bun/Hono origin using the ordinary fetch API.
-      const startedAt = Date.now();
       const proxied = await fetch(
         new Request(origin, {
           method: request.method,
@@ -726,6 +726,16 @@ export default {
       }
       return proxied;
     } catch {
+      // origin 连接级失败（拒绝/重置/超时）：无响应头可用，路由模板拿不到归
+      // /*unreachable——宕机时 5xx 率与延迟在回归监控中可见（否则发布把 origin
+      // 打挂时监控恰好失明）。
+      recordApiMetric(env, ctx, {
+        route: "/*unreachable",
+        method: request.method,
+        status: 502,
+        latencyMs: Date.now() - startedAt,
+        release: "unknown",
+      });
       return rateResponse(jsonError(502, "hono-origin-unreachable", undefined, reportEndpoint));
     }
   },
