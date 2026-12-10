@@ -33,7 +33,9 @@ production_probe = _ilu.module_from_spec(_spec)
 sys.modules[_spec.name] = production_probe  # dataclass 装饰器按模块名回查 sys.modules
 _spec.loader.exec_module(production_probe)  # type: ignore[union-attr]
 
-ALERT_SOURCE = "surreal-ck-synth"
+# 公司 schema 075 限定 source ∈ {surreal-ck-server, surreal-ck-host}；投递通道与拨测同为
+# origin 主机，用同一 source、以 key 区分事件类别（与公开面拨测同一先例）。
+ALERT_SOURCE = "surreal-ck-host"
 INCIDENT_KEY = "post-login-synth:monitor"
 STATE_DIR = Path(".synth-state")
 STATE_FILE = STATE_DIR / "state.json"
