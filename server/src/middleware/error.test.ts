@@ -28,11 +28,14 @@ test("预期 4xx HttpError 降级为 warn 单行、不带堆栈", async () => {
   expect(response.status).toBe(401);
   expect(error).not.toHaveBeenCalled();
   expect(warn).toHaveBeenCalledTimes(1);
-  const [label, record] = warn.mock.calls[0] as [string, Record<string, unknown>];
-  expect(label).toBe("[http] client error");
+  const [line] = warn.mock.calls[0] as [string];
+  expect(line).toMatch(/^\[http\] client error \{/u);
+  const record = JSON.parse(line.slice("[http] client error ".length)) as Record<string, unknown>;
   expect(record.status).toBe(401);
   expect(record.code).toBe("oidc-missing");
   expect(record.stack).toBeUndefined();
+  // 单行：JSON 内不得出现未转义的物理换行
+  expect(line).not.toContain("\n");
 });
 
 test("相同 4xx 在 60 秒窗口内去重合并", async () => {
@@ -43,6 +46,24 @@ test("相同 4xx 在 60 秒窗口内去重合并", async () => {
     await app.request("/api/ops/dedupe");
   }
   expect(warn).toHaveBeenCalledTimes(1);
+});
+
+test("窗口内重复 4xx 合并计数：下一条日志带 suppressed", async () => {
+  const warn = spyConsole("warn");
+  spyConsole("error");
+  const app = appThrowing(new HttpError(401, "oidc-missing", "Missing bearer token"), "/api/ops/counted");
+  for (let index = 0; index < 3; index += 1) {
+    await app.request("/api/ops/counted");
+  }
+  expect(warn).toHaveBeenCalledTimes(1);
+  // 窗口过期后再次发生：日志行携带此前合并的 suppressed 计数
+  const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 61_000);
+  spies.push(clock);
+  await app.request("/api/ops/counted");
+  expect(warn).toHaveBeenCalledTimes(2);
+  const [line] = warn.mock.calls[1] as [string];
+  const record = JSON.parse(line.slice("[http] client error ".length)) as Record<string, unknown>;
+  expect(record.suppressed).toBe(2);
 });
 
 test("不同 code 的 4xx 不被错误合并", async () => {
@@ -63,7 +84,10 @@ test("5xx 与非 HttpError 仍按 error 级别记录堆栈", async () => {
   const response = await app.request("/api/ops/boom");
   expect(response.status).toBe(500);
   expect(error).toHaveBeenCalledTimes(1);
-  const [, record] = error.mock.calls[0] as [string, Record<string, unknown>];
+  const [line] = error.mock.calls[0] as [string];
+  expect(line).toMatch(/^\[http\] unhandled error \{/u);
+  expect(line).not.toContain("\n");
+  const record = JSON.parse(line.slice("[http] unhandled error ".length)) as Record<string, unknown>;
   expect(record.stack).toContain("database exploded");
   expect(warn).not.toHaveBeenCalled();
 });

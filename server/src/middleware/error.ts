@@ -10,7 +10,7 @@ import {
 } from "../db/maintenance-fence";
 
 const CLIENT_ERROR_DEDUPE_MS = 60_000;
-const clientErrorLogWindow = new Map<string, number>();
+const clientErrorLogWindow = new Map<string, { at: number; suppressed: number }>();
 
 export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   // 备份窗口维护写围栏：任何写路径触发的围栏拒绝统一映射为明确的可重试响应，
@@ -34,27 +34,34 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
   const path = c.req.path.replace(/^\/api\/claims-portal\/([^/]+)\/[^/]+/u, "/api/claims-portal/$1/[redacted]");
   if (status < 500) {
     // 预期内 4xx（缺 token、凭证无效、限流等）是客户端/扫描器噪声而非运行缺陷：
-    // 降级为 warn 单行、不带堆栈，并按 method+path+status+code 60 秒窗口合并，保留总量可观测性。
+    // 降级为 warn 单行、不带堆栈，并按 method+path+status+code 60 秒窗口合并计数——
+    // 窗口内的重复发生并入下一行的 suppressed 计数，不逐条刷屏，总量可观测性保留。
     const key = `${c.req.method} ${path} ${status} ${code}`;
     const now = Date.now();
-    if (now - (clientErrorLogWindow.get(key) ?? 0) >= CLIENT_ERROR_DEDUPE_MS) {
-      clientErrorLogWindow.set(key, now);
-      console.warn("[http] client error", { method: c.req.method, path, status, code });
+    const entry0 = clientErrorLogWindow.get(key) ?? { at: 0, suppressed: 0 };
+    if (now - entry0.at >= CLIENT_ERROR_DEDUPE_MS) {
+      clientErrorLogWindow.set(key, { at: now, suppressed: 0 });
+      console.warn(`[http] client error ${JSON.stringify({
+        method: c.req.method, path, status, code,
+        ...(entry0.suppressed > 0 ? { suppressed: entry0.suppressed } : {}),
+      })}`);
       if (clientErrorLogWindow.size > 500) {
-        for (const [entry, at] of clientErrorLogWindow) {
-          if (now - at >= CLIENT_ERROR_DEDUPE_MS) clientErrorLogWindow.delete(entry);
+        for (const [k, v] of clientErrorLogWindow) {
+          if (now - v.at >= CLIENT_ERROR_DEDUPE_MS) clientErrorLogWindow.delete(k);
         }
       }
+    } else {
+      clientErrorLogWindow.set(key, { at: entry0.at, suppressed: entry0.suppressed + 1 });
     }
   } else if (!rosterVerify || code !== ROSTER_VERIFY_DENIED.code) {
-    console.error("[http] unhandled error", {
+    console.error(`[http] unhandled error ${JSON.stringify({
       method: c.req.method,
       path,
       status,
       code,
       // 数据库或上游错误的文本可能包含核验请求涉及的数据。
       stack: !observer && !rosterVerify && entry?.area !== "claims" && err instanceof Error ? err.stack : undefined,
-    });
+    })}`);
   }
 
   if (status === 429 && entry) return publicRateLimited();
