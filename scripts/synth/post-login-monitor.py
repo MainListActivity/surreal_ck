@@ -40,7 +40,8 @@ INCIDENT_KEY = "post-login-synth:monitor"
 NOT_ENABLED_KEY = "post-login-synth:not-enabled"
 NOT_ENABLED_THRESHOLD = 2  # 连续 2 个调度日未启用即告警（监控没跑不能静默）
 STATE_DIR = Path(".synth-state")
-STATE_FILE = STATE_DIR / "state.json"
+# 演练与真实状态隔离（dot 复核）：drill_fail 走 state-drill.json——演练计数不污染真实 incident。
+STATE_FILE = STATE_DIR / os.environ.get("SYNTH_STATE_NAME", "state.json")
 SUMMARY_FILE = "synth-summary.jsonl"
 THRESHOLD = 2
 
