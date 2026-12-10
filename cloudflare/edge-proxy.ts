@@ -382,7 +382,14 @@ async function checkApiPerfRegression(env: Env): Promise<void> {
   const baseline = await env.RUM_D1.prepare(
     "SELECT route, status, latency_ms, release FROM api_metrics WHERE ts > ? AND ts < ?",
   ).bind(Number(newest.first_ts) - 7 * 24 * 3600 * 1000, Number(newest.first_ts)).all() as { results: Array<{ route: string; status: number; latency_ms: number; release: string }> };
-  const regressions = detectApiPerfRegression(recent.results, baseline.results, newest.release);
+  // 探活/轮询路由（c5a6 访问日志抑制的同一集合）不纳入回归监控——流量以拨测为主，
+  // 既不是真实用户负载也会让告警噪声化；采集行保留供读出。
+  const probeRoute = (r: string) => r === "/health" || r === "/api/ops/runtime-version" || r.startsWith("/internal/delivery/");
+  const regressions = detectApiPerfRegression(
+    recent.results.filter(r => !probeRoute(r.route)),
+    baseline.results.filter(r => !probeRoute(r.route)),
+    newest.release,
+  );
   for (const reg of regressions) {
     // 重发语义与 spike 告警一致：first_attempt 登记后 delivered_at 为 NULL 即每轮原样重发，key 稳定幂等。
     const fp = `api-perf:${reg.kind}:${reg.route}:${reg.release}`;
