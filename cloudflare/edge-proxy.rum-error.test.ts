@@ -42,6 +42,17 @@ function post(body: unknown, headers: Record<string, string> = {}): Request {
 }
 
 describe("edge /api/rum/error", () => {
+  test("合成流量 UA 标记：syn=1 入库，普通 UA syn=0", async () => {
+    const d1 = fakeD1();
+    const env = envBase(d1) as never;
+    const body = { v: 1, k: "error", msg: "boom", p: "/app", l: "zh" };
+    await worker.fetch(post(body, { "user-agent": "Mozilla/5.0 SckSynth/1" }), env);
+    await worker.fetch(post(body, { "user-agent": "Mozilla/5.0" }), env);
+    expect(d1.inserts.length).toBe(2);
+    expect((d1.inserts[0] as unknown[]).at(-1)).toBe(1);
+    expect((d1.inserts[1] as unknown[]).at(-1)).toBe(0);
+  });
+
   test("合法 beacon 入库：指纹为 24 位 hex，无标识字段", async () => {
     const d1 = fakeD1();
     const res = await worker.fetch(post({ v: 1, k: "error", msg: "boom", p: "/app", l: "zh", fr: "assets/a.js:1:2", r: "abc1234" }), envBase(d1) as never);

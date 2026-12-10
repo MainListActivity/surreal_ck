@@ -1,0 +1,170 @@
+name: Post-login synthetic monitor
+
+run-name: "Synth monitor ${{ github.run_number }} (${{ github.event_name }})"
+
+on:
+  schedule:
+    # 每日一次（UTC 01:17，错开整点与其他巡检）。
+    - cron: "17 1 * * *"
+  workflow_run:
+    workflows: ["Deploy production"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      validate_alert_path:
+        description: "发送一次 [演练] 标题告警验证 ops_alert 链路（不跑合成流程、不触碰状态机）"
+        required: false
+        type: boolean
+        default: false
+
+# 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写状态。
+concurrency:
+  group: post-login-synth-monitor
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  synth:
+    name: Post-login synthetic flow (zh/en)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Deploy production 失败/取消不触发回归巡检。
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    environment:
+      name: production
+    env:
+      ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
+      ORIGIN_USER: ${{ vars.ORIGIN_USER }}
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Harden the runner
+        uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
+        with:
+          egress-policy: audit
+
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Validate alert path (drill)
+        if: ${{ inputs.validate_alert_path == true || github.event.inputs.validate_alert_path == 'true' }}
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+          python3 scripts/synth/post-login-monitor.py --validate-alert-path
+
+      - name: Check QA credentials configured
+        if: ${{ inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
+        id: creds
+        env:
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+        run: |
+          if [ -n "$QA_LOGIN_EMAIL" ] && [ -n "$QA_LOGIN_PASSWORD" ] && [ -n "$QA_WORKSPACE_SLUG" ]; then
+            echo "ready=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=0" >> "$GITHUB_OUTPUT"
+            echo "::notice::合成监控未启用：QA_LOGIN_EMAIL/QA_LOGIN_PASSWORD(secret) 或 QA_WORKSPACE_SLUG(variable) 未配置——跳过，不记失败"
+          fi
+
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+        if: ${{ steps.creds.outputs.ready == '1' }}
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        if: ${{ steps.creds.outputs.ready == '1' }}
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: Install dependencies and chromium
+        if: ${{ steps.creds.outputs.ready == '1' }}
+        run: |
+          pnpm install --frozen-lockfile
+          cd web && npx playwright install --with-deps chromium
+
+      - name: Configure SSH
+        if: ${{ steps.creds.outputs.ready == '1' }}
+        env:
+          SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
+          ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
+          chmod 600 ~/.ssh/origin
+          printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<CFG
+          Host origin
+            HostName $ORIGIN_HOST
+            User $ORIGIN_USER
+            IdentityFile ~/.ssh/origin
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            PubkeyAcceptedAlgorithms +ssh-rsa
+            ServerAliveInterval 15
+          CFG
+
+      - name: Restore synth state
+        if: ${{ steps.creds.outputs.ready == '1' }}
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .synth-state
+          key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            post-login-synth-state-
+
+      - name: Run synthetic monitor
+        if: ${{ steps.creds.outputs.ready == '1' }}
+        env:
+          QA_BASE_URL: https://l.maplayer.top
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          SYNTH_TRIGGER: ${{ github.event_name }}
+        run: python3 scripts/synth/post-login-monitor.py
+
+      - name: Save synth state
+        if: ${{ always() && steps.creds.outputs.ready == '1' }}
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: .synth-state
+          key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Upload artifacts
+        if: ${{ always() && steps.creds.outputs.ready == '1' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: synth-results-${{ github.event_name }}-${{ github.run_id }}
+          path: |
+            web/e2e/prod-qa/test-results/
+            web/test-results/
+            synth-summary.jsonl
+          retention-days: 30
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/origin
