@@ -1249,3 +1249,234 @@ class RunningDbTimeoutsTest(unittest.TestCase):
                 "SURREAL_QUERY_TIMEOUT": "30s", "SURREAL_TRANSACTION_TIMEOUT": "30s"}),
         })
         self.assertEqual(bw.running_db_timeouts(root), {"QUERY": 30, "TRANSACTION": 30})
+
+
+class FakeSqlServer:
+    """loopback 假 SQL 端点：记录请求方法与正文，按编程响应。"""
+
+    def __init__(self):
+        import http.server
+        import threading
+        self.requests = []
+        self.responder = lambda body: (200, json.dumps([{"status": "OK", "result": []}]).encode())
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                outer.requests.append({"path": self.path, "body": body.decode(),
+                                       "auth": self.headers.get("Authorization"),
+                                       "ns": self.headers.get("surreal-ns"),
+                                       "db": self.headers.get("surreal-db")})
+                status, payload = outer.responder(body.decode())
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.endpoint = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+
+class QuiesceClientTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.sql = FakeSqlServer()
+        self.addCleanup(self.sql.close)
+        self.creds = Path(self.tmp.name) / "creds.json"
+        self.creds.write_text(json.dumps({"user": "root", "password": "secret"}))
+
+    def test_quiesce_statement_syntax_and_auth(self):
+        bw.quiesce_writes(self.sql.endpoint, ("root", "secret"), 60, 900)
+        self.assertEqual(len(self.sql.requests), 1)
+        req = self.sql.requests[0]
+        self.assertEqual(req["path"], "/sql")
+        self.assertEqual(req["body"], "ALTER SYSTEM QUIESCE WRITES TIMEOUT 60s LEASE 900s;")
+        import base64
+        self.assertEqual(req["auth"], "Basic " + base64.b64encode(b"root:secret").decode())
+        # root 级语句不得带 ns/db 头
+        self.assertIsNone(req["ns"])
+        self.assertIsNone(req["db"])
+
+    def test_unquiesce_statement(self):
+        bw.unquiesce_writes(self.sql.endpoint, ("root", "secret"))
+        self.assertEqual(self.sql.requests[0]["body"], "ALTER SYSTEM UNQUIESCE;")
+
+    def test_sql_error_status_raises(self):
+        self.sql.responder = lambda body: (200, json.dumps(
+            [{"status": "ERR", "detail": "unexpected token"}]).encode())
+        with self.assertRaisesRegex(RuntimeError, "未成功"):
+            bw.quiesce_writes(self.sql.endpoint, ("root", "secret"), 60, 900)
+
+    def test_http_error_raises(self):
+        self.sql.responder = lambda body: (401, b"bad credentials")
+        with self.assertRaisesRegex(RuntimeError, "HTTP 401"):
+            bw.quiesce_writes(self.sql.endpoint, ("root", "secret"), 60, 900)
+
+    def test_connection_refused_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "连接失败"):
+            bw.quiesce_writes("http://127.0.0.1:9", ("root", "secret"), 60, 900)
+
+    def test_non_json_raises(self):
+        self.sql.responder = lambda body: (200, b"garbage")
+        with self.assertRaisesRegex(RuntimeError, "非 JSON"):
+            bw.unquiesce_writes(self.sql.endpoint, ("root", "secret"))
+
+    def test_credentials_unreadable_raises(self):
+        with self.assertRaisesRegex(RuntimeError, "凭证不可读"):
+            bw.read_db_credentials(Path(self.tmp.name) / "missing.json")
+
+    def test_credentials_missing_fields_raises(self):
+        bad = Path(self.tmp.name) / "bad.json"
+        bad.write_text(json.dumps({"user": "root"}))
+        with self.assertRaisesRegex(RuntimeError, "凭证"):
+            bw.read_db_credentials(bad)
+
+
+class QuiesceOrchestrationTest(unittest.TestCase):
+    """编排集成：quiesce 模式取代沉降、状态登记、unfence 解除顺序与失败上报。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state_dir = Path(self.tmp.name) / "state"
+        self.flag = Path(self.tmp.name) / "fence.active"
+        self.sql = FakeSqlServer()
+        self.addCleanup(self.sql.close)
+        self.creds = Path(self.tmp.name) / "creds.json"
+        self.creds.write_text(json.dumps({"user": "root", "password": "secret"}))
+        self.patches = [
+            mock.patch.object(bw, "CADDYFILE", Path(self.tmp.name) / "Caddyfile"),
+            mock.patch.object(bw, "FLAG_FILE", self.flag),
+            mock.patch.object(bw, "verify_connections", lambda: None),
+            mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: True),
+            mock.patch.object(bw, "firewall"),
+            mock.patch.object(bw, "command"),
+            mock.patch.object(bw, "time"),
+        ]
+        for patcher in self.patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        bw.time.time.return_value = 1000
+        bw.time.monotonic.return_value = 5.0
+        bw.time.sleep = lambda *_: None
+        bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
+        bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
+        self.quiesce = {"endpoint": self.sql.endpoint, "credentials": self.creds,
+                        "timeout": 60, "lease": 900}
+
+    def quiesce_calls(self):
+        return [r for r in self.sql.requests if "QUIESCE" in r["body"]]
+
+    def activations(self):
+        return [r for r in self.sql.requests if r["body"].startswith("ALTER SYSTEM QUIESCE")]
+
+    def releases(self):
+        return [r for r in self.sql.requests if r["body"].startswith("ALTER SYSTEM UNQUIESCE")]
+
+    def test_fence_activates_quiesce_and_skips_settle(self):
+        with mock.patch.object(bw, "validate_settle_config") as validate, \
+             mock.patch.object(bw, "settle_inflight") as settle:
+            state = bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        validate.assert_not_called()
+        settle.assert_not_called()
+        self.assertEqual(len(self.activations()), 1)
+        self.assertTrue(state["quiesced"])
+        # state 只存凭证路径——密码绝不落盘
+        state_bytes = (self.state_dir / "state.json").read_bytes()
+        self.assertNotIn(b"secret", state_bytes)
+        self.assertIn(str(self.creds).encode(), state_bytes)
+
+    def test_preflight_info_for_root_first(self):
+        bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        self.assertEqual(self.sql.requests[0]["body"], "INFO FOR ROOT;")
+
+    def test_preflight_failure_no_side_effects(self):
+        self.sql.responder = lambda body: (503, b"down")
+        with self.assertRaises(RuntimeError):
+            bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        self.assertFalse(self.flag.exists(), "预检失败不得建立任何围栏副作用")
+        self.assertNotIn("maintenance", bw.CADDYFILE.read_text())
+
+    def test_quiesce_activation_failure_rolls_back(self):
+        original = self.sql.responder
+
+        def responder(body):
+            if body.startswith("ALTER SYSTEM QUIESCE"):
+                return (200, json.dumps([{"status": "ERR", "detail": "parse error"}]).encode())
+            return original(body)
+        self.sql.responder = responder
+        with self.assertRaisesRegex(RuntimeError, "未成功"):
+            bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        # 回滚：flag 移除、caddy 原字节恢复、防火墙关闭
+        self.assertFalse(self.flag.exists())
+        self.assertNotIn("maintenance", bw.CADDYFILE.read_text())
+        self.assertEqual(bw.read_state(self.state_dir).get("fenced"), False)
+
+    def test_unquiesce_runs_before_owner_start(self):
+        events = []
+
+        def command_side(*args, **kwargs):
+            if len(args) >= 2 and args[0] == bw.SYSTEMCTL and args[1] == "start":
+                events.append("owner-start")
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        bw.command.side_effect = command_side
+        original = self.sql.responder
+
+        def responder(body):
+            if body.startswith("ALTER SYSTEM UNQUIESCE"):
+                events.append("unquiesce")
+            return original(body)
+        self.sql.responder = responder
+        bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        events.clear()
+        # fence 过程停止过一个 owner（list-units 为空则无）——直接手工登记一个
+        state = bw.read_state(self.state_dir)
+        state["owners"] = ["sck-owner-x.service"]
+        bw.write_state(self.state_dir, state)
+        bw.unfence(self.state_dir)
+        self.assertIn("unquiesce", events)
+        self.assertIn("owner-start", events)
+        self.assertLess(events.index("unquiesce"), events.index("owner-start"))
+
+    def test_unquiesce_failure_still_restores_network(self):
+        original = self.sql.responder
+
+        def responder(body):
+            if body.startswith("ALTER SYSTEM UNQUIESCE"):
+                return (200, json.dumps([{"status": "ERR", "detail": "boom"}]).encode())
+            return original(body)
+        bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        self.sql.responder = responder
+        with self.assertRaisesRegex(RuntimeError, "unquiesce"):
+            bw.unfence(self.state_dir)
+        # 网络侧仍恢复：caddy 原字节、flag 移除
+        self.assertFalse(self.flag.exists())
+        self.assertNotIn("maintenance", bw.CADDYFILE.read_text())
+
+    def test_unfence_idempotent_after_quiesce(self):
+        bw.fence(self.state_dir, flag_file=self.flag, quiesce=self.quiesce)
+        bw.unfence(self.state_dir)
+        bw.unfence(self.state_dir)  # 第二次为 no-op 成功
+        self.assertEqual(bw.read_state(self.state_dir).get("fenced"), False)
+
+    def test_run_passes_quiesce_through(self):
+        notify = Path(self.tmp.name) / "notify"
+        backup = ["/bin/sh", "-c", "true"]
+        rc = bw.run(self.state_dir, notify, backup, quiesce=self.quiesce)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(self.activations()), 1)
+        self.assertEqual(len(self.releases()), 1)

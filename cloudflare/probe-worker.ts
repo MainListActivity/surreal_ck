@@ -578,6 +578,7 @@ export async function deliverPending(env: Env, section: {
 
 interface KvBudgetState {
   lastCheckDate: string;
+  lastAttemptAt?: number;
   writes: number;
   byNamespace?: Record<string, number>;
   ok: boolean;
@@ -606,9 +607,16 @@ const KV_BUDGET_KEY = "production-external-probe:kv-write-budget";
  * token 未配置时跳过并在 /probe-status 标注——预算巡检不阻塞拨测主链路。 */
 async function checkKvWriteBudget(env: Env, state: ProbeState, now: Date): Promise<void> {
   const today = now.toISOString().slice(0, 10);
-  if (now.getUTCHours() >= 4 && (state.kvBudget?.lastCheckDate !== today || state.kvBudget?.ok === false)) {
-    const budget = await queryKvWrites(env, today, now);
-    state.kvBudget = budget;
+if (now.getUTCHours() >= 4 && (state.kvBudget?.lastCheckDate !== today || state.kvBudget?.ok === false)) {
+    // 失败重试：只在成功时记 lastCheckDate；失败时每小时最多重试一次，
+    // 避免一次 schema/网络故障让预算巡检整天失明（实证：graphql schema 猜错曾静默一天）。
+    const lastAttempt = state.kvBudget?.lastAttemptAt ?? 0;
+    if (now.getTime() - lastAttempt >= 3600 * 1000) {
+      const budget = await queryKvWrites(env, today, now);
+      budget.lastAttemptAt = now.getTime();
+      if (!budget.ok) budget.lastCheckDate = state.kvBudget?.lastCheckDate ?? "";
+      state.kvBudget = budget;
+    }
   }
   const current = state.kvBudget;
   if (!current?.ok || current.alerted) return;
@@ -650,8 +658,8 @@ async function queryKvWrites(env: Env, today: string, now: Date): Promise<KvBudg
       viewer {
         accounts(filter: { accountTag: $tag }) {
           kvOperationsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+            count
             dimensions { actionType namespaceId }
-            sum { operations }
           }
         }
       }
@@ -663,7 +671,7 @@ async function queryKvWrites(env: Env, today: string, now: Date): Promise<KvBudg
       signal: AbortSignal.timeout(10_000),
     });
     const payload = await response.json() as {
-      data?: { viewer?: { accounts?: Array<{ kvOperationsAdaptiveGroups?: Array<{ dimensions?: { actionType?: string; namespaceId?: string }; sum?: { operations?: number } }> }> } };
+      data?: { viewer?: { accounts?: Array<{ kvOperationsAdaptiveGroups?: Array<{ count?: number; dimensions?: { actionType?: string; namespaceId?: string } }> }> } };
       errors?: Array<{ message?: string }>;
     };
     if (payload.errors?.length) throw new Error(`graphql: ${payload.errors[0]?.message ?? "error"}`);
@@ -672,7 +680,7 @@ async function queryKvWrites(env: Env, today: string, now: Date): Promise<KvBudg
     const byNamespace: Record<string, number> = {};
     for (const group of groups) {
       if (group.dimensions?.actionType !== "write") continue;
-      const n = group.sum?.operations ?? 0;
+      const n = typeof group.count === "number" ? group.count : 0;
       writes += n;
       const ns = group.dimensions?.namespaceId ?? "unknown";
       byNamespace[ns] = (byNamespace[ns] ?? 0) + n;

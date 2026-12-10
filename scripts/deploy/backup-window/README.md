@@ -34,7 +34,18 @@ fork 实证（sck_inflight_boundary_test.py，**生产同版 fork .4+sha.da48181
 
 **正确机制 fork 已内置**：完整的写屏障子系统（`core/src/kvs/write_barrier.rs`，为索引构建设计）——`LiveWrites` 按 epoch 计数全部在途写（开启计入、commit/cancel 返回计出），**被放弃的 commit 也在计数中保持 30s**（hold_commit）；epoch 围栏可在 commit 时拒止新写。这正是「已受理 COMMIT 有确定上界且可观测」的现成答案，但当前仅供索引构建内部使用，无用户面暴露。
 
-**放行前提**：fork 暴露写静默原语（`SYSTEM QUIESCE WRITES`）后，备份编排改为事件驱动屏障等待，固定 settle 退役为第一重减损。完整方案（改什么/风险/验证）见 [fork-write-quiescence-proposal.md](fork-write-quiescence-proposal.md)。在此之前 v2 首跑暂停，v1 每晚停机备份一致性无回退。
+**放行前提**：fork 暴露写静止原语（`SYSTEM QUIESCE WRITES`）后，备份编排改为事件驱动屏障等待，固定 settle 退役。完整方案（改什么/风险/验证）见 [fork-write-quiescence-proposal.md](fork-write-quiescence-proposal.md)。在此之前 v2 首跑暂停，v1 每晚停机备份一致性无回退。
+
+## 写静止屏障编排（quiesce 模式）
+
+入口传 `--quiesce-credentials` 即启用（当前入口默认启用）：连接清零后编排器经 loopback HTTP `/sql` 以 root 执行 `SYSTEM QUIESCE WRITES TIMEOUT 60s LEASE 900s`——屏障激活即拒一切新写 commit（含 hono loopback，数据库层是唯一真理点），等在途写（含被放弃 COMMIT 的追踪保持）归零后才返回，导出一致性由此事件驱动成立。要点：
+
+- **fail-closed 全程**：fork 无此原语（语法错误）、凭证不可读、数据库不可达、屏障 TIMEOUT 到期未归零——任一失败围栏回滚、备份不执行。TIMEOUT 到期屏障保持激活（写仍被拒），绝不静默放开。
+- **LEASE 自动过期**（900s）：编排器崩溃不会永久拒写；`SYSTEM UNQUIESCE WRITES` 幂等解除，unfence 时在 owner 启动与网络恢复之前执行。解除失败不阻断网络恢复（lease 兜底）但 unfence 非零退出驱动告警。
+- **凭证不落地**：state.json 只存凭证文件路径，密码绝不写盘。
+- **预检在围栏建立之前**：凭证可读性 + `INFO FOR ROOT` 连通性预检失败即快速失败，无围栏副作用。
+- HTTP 客户端超时 = 屏障 TIMEOUT + 15s 余量——服务端计时才算数，客户端不得先放弃。
+- quiesce 模式下固定沉降（`--settle-seconds`）不参与；无 quiesce 时 settle 路径保留为降级但不再用于首跑。
 
 fork 执行器架构事实（仍然成立）：
 

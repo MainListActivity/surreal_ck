@@ -97,3 +97,59 @@ test("a11y-gate: 构建产物 critical=0 且 serious 不回涨", async ({ page }
   }
   expect(failures, `a11y 门禁失败：\n${failures.join("\n")}`).toEqual([]);
 });
+
+// 次要文字对比度零容忍（修复后登记）：axe 对固定头/渐变场景只能判 incomplete，
+// 这里用合成色实测最不利场景比值，防止回涨。
+// - 导航链接/登录：fixed 头 rgba(8,27,20,0.72) 滚到浅色区（body rgb(239,235,226)）合成最不利背景 rgb(73,85,78)
+// - stage-caption：深绿 hero rgb(8,27,20) 上的小字
+test("a11y-gate: 次要文字对比度最不利场景不低于 4.5", async ({ page }) => {
+  test.setTimeout(120_000);
+  function luminance([r, g, b]: number[]) {
+    const f = (v: number) => {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  }
+  function ratio(a: number[], b: number[]) {
+    const x = luminance(a);
+    const y = luminance(b);
+    return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+  }
+  const failures: string[] = [];
+  for (const path of ["/", "/zh/"]) {
+    const res = await page.goto(`${MARKETING_BASE}${path}`, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => null);
+    if (!res || !res.ok()) {
+      await page.goto(`${MARKETING_BASE}${path}index.html`, { waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => null);
+    }
+    await page.waitForTimeout(1_000);
+    const probes = await page.evaluate(() => {
+      function pc(s: string): number[] | null {
+        const m = /rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s/]+([\d.]+))?/.exec(s || "");
+        return m ? [+m[1], +m[2], +m[3], m[4] === undefined ? 1 : +m[4]] : null;
+      }
+      const navLink = document.querySelector<HTMLElement>(".desktop-nav a, .login-link");
+      const caption = document.querySelector<HTMLElement>(".stage-caption");
+      return {
+        nav: navLink ? pc(getComputedStyle(navLink).color) : null,
+        caption: caption ? pc(getComputedStyle(caption).color) : null,
+      };
+    });
+    // 最不利合成：fixed 头滚到浅色区 rgb(73,85,78)
+    if (probes.nav) {
+      const [fr, fg, fb, fa] = probes.nav;
+      const bg = [73, 85, 78];
+      const eff = [0, 1, 2].map((i) => Math.round(fa * [fr, fg, fb][i] + (1 - fa) * bg[i]));
+      const r = ratio(eff, bg);
+      if (r < 4.5) failures.push(`${path} 导航链接最不利对比度 ${r.toFixed(2)}:1 < 4.5`);
+    }
+    if (probes.caption) {
+      const [fr, fg, fb, fa] = probes.caption;
+      const bg = [8, 27, 20];
+      const eff = [0, 1, 2].map((i) => Math.round(fa * [fr, fg, fb][i] + (1 - fa) * bg[i]));
+      const r = ratio(eff, bg);
+      if (r < 4.5) failures.push(`${path} stage-caption 对比度 ${r.toFixed(2)}:1 < 4.5`);
+    }
+  }
+  expect(failures, `次要文字对比度门禁失败：\n${failures.join("\n")}`).toEqual([]);
+});

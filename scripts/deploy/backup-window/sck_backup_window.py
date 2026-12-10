@@ -26,6 +26,7 @@
 """
 
 import argparse
+import base64
 import fcntl
 import ipaddress
 import json
@@ -37,6 +38,8 @@ import ssl
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections import namedtuple
 
 CADDYFILE = Path("/etc/caddy/Caddyfile")
@@ -492,6 +495,73 @@ def running_db_timeouts(proc_root=PROC_ROOT):
     return first
 
 
+DEFAULT_QUIESCE_ENDPOINT = "http://127.0.0.1:8000"
+QUIESCE_HTTP_MARGIN = 15  # HTTP 客户端超时 = 屏障 TIMEOUT + 此余量（服务端计时才算数）
+
+
+def read_db_credentials(path):
+    """读 root 凭证 JSON（与异地备份同一格式 {"user","password"}）。"""
+    try:
+        values = json.loads(Path(path).read_text())
+        user, password = values["user"], values["password"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RuntimeError(f"数据库凭证不可读（{path}）：{error}") from error
+    if not isinstance(user, str) or not user or not isinstance(password, str) or not password:
+        raise RuntimeError(f"数据库凭证缺失 user/password（{path}）")
+    return user, password
+
+
+def sql_statement(endpoint, auth, statement, timeout=30):
+    """对 loopback SurrealDB HTTP /sql 执行单条 root 级语句（不带 ns/db）。
+
+    响应是逐语句 [{result,status}]；任一语句非 OK 或 HTTP 层失败即
+    RuntimeError——调用方据此 fail-closed，绝不把错误响应当成功。"""
+    token = base64.b64encode(":".join(auth).encode()).decode()
+    headers = {"Authorization": "Basic " + token,
+               "Accept": "application/json", "Content-Type": "text/plain"}
+    request = urllib.request.Request(endpoint.rstrip("/") + "/sql",
+                                     data=statement.encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            body = response.read()
+    except urllib.error.HTTPError as error:
+        detail = error.read()[:200]
+        raise RuntimeError(f"SQL HTTP {error.code}: {detail!r}") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise RuntimeError(f"SQL 连接失败（{endpoint}）：{error}") from error
+    try:
+        entries = json.loads(body)
+    except ValueError as error:
+        raise RuntimeError(f"SQL 响应非 JSON：{body[:200]!r}") from error
+    if not isinstance(entries, list) or not entries:
+        raise RuntimeError(f"SQL 响应为空或非数组：{body[:200]!r}")
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("status") != "OK":
+            raise RuntimeError(f"SQL 语句未成功：{json.dumps(entry)[:200]}")
+    return entries[0].get("result")
+
+
+def _duration(seconds):
+    return f"{int(seconds + 0.5)}s"
+
+
+def quiesce_writes(endpoint, auth, timeout_seconds, lease_seconds):
+    """激活写静止屏障：拒新写 + 等在途写（含被放弃 COMMIT 追踪）归零后才返回。
+
+    服务端屏障 TIMEOUT 到期未归零即 fail-closed（屏障保持激活、写仍被拒），
+    因此 HTTP 客户端超时必须大于服务端 TIMEOUT——否则客户端先放弃会把
+    「屏障仍在等」误读为失败。"""
+    statement = (f"ALTER SYSTEM QUIESCE WRITES TIMEOUT {_duration(timeout_seconds)} "
+                 f"LEASE {_duration(lease_seconds)};")
+    return sql_statement(endpoint, auth, statement,
+                         timeout=timeout_seconds + QUIESCE_HTTP_MARGIN)
+
+
+def unquiesce_writes(endpoint, auth):
+    """解除写静止屏障。幂等：屏障不存在/已解除/lease 已过期均为成功。"""
+    return sql_statement(endpoint, auth, "ALTER SYSTEM UNQUIESCE;")
+
+
 def validate_settle_config(settle_seconds, proc_root=PROC_ROOT):
     """沉降配置的运行时校验：运行进程实际生效超时必须存在且 settle ≥ 超时+余量。
     读到的不符合预期就 fail-closed，绝不按名义值空等。"""
@@ -516,7 +586,24 @@ def settle_inflight(settle_seconds, closed_at, proc_root=PROC_ROOT):
         time.sleep(remaining)
 
 
-def fence(state_dir, flag_file=None, settle_seconds=0):
+def _activate_quiesce(undo, quiesce, checkpoint):
+    """连接清零后激活数据库写静止屏障（事件驱动，取代固定沉降窗口）。
+
+    屏障激活后一切新写在 commit 被拒（含 hono loopback——数据库层屏障是
+    唯一真理点），并等在途写（含被放弃 COMMIT 的 30s 追踪）归零才返回；
+    返回成功即导出一致性前提成立。失败（含 fork 无此原语的语法错误）即
+    抛出——fence 回滚、备份不执行。成功后立即登记 state（含凭证路径——
+    不是凭证本身——供崩溃恢复后的 unfence 解除）；登记前崩溃由 lease
+    自动过期兜底。"""
+    auth = read_db_credentials(quiesce["credentials"])
+    quiesce_writes(quiesce["endpoint"], auth, quiesce["timeout"], quiesce["lease"])
+    undo["quiesced"] = True
+    undo["quiesce_endpoint"] = quiesce["endpoint"]
+    undo["quiesce_credentials"] = str(quiesce["credentials"])
+    checkpoint()
+
+
+def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
     """建立围栏。写前登记：每一步的恢复信息先落 state.json 再执行，
     任何时刻崩溃后 `unfence` 都能凭状态完整恢复。任何失败即内部 unfence 回滚。
 
@@ -525,7 +612,12 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
     写入口确认关闭」（连接排空校验通过时刻）起算——在那一刻全部写入路径
     都已关闭，任何在途写只能是在此之前开始的，其终结上界为主机超时；
     因此窗口必须 ≥ 实际生效超时 + 余量——生效值以运行进程的 environ/cmdline
-    为准（磁盘文本只是一面之词），运行时核验，读不到或不符即 fail-closed。"""
+    为准（磁盘文本只是一面之词），运行时核验，读不到或不符即 fail-closed。
+
+    quiesce：dict(endpoint/credentials/timeout/lease) 时改用数据库写静止
+    屏障（ALTER SYSTEM QUIESCE WRITES）——事件驱动等待真实归零，取代固定沉降
+    窗口；tikv WRITE_COMMIT_BOUND(50s)+ABANDONED_COMMIT_SETTLE(30s) 已证伪
+    固定窗口算术，屏障是唯一正确路径。"""
     if flag_file is None:
         flag_file = FLAG_FILE
     state = read_state(state_dir)
@@ -539,7 +631,11 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
             # 豁免沉降，从复核通过这一刻起全程等待。沉降期间围栏可能被破坏
             #（owner 被拉起、发布 reload caddy 等），等待后必须复核——
             # 被破坏即 fail-closed；围栏非本次建立，不拆解。
-            settle_inflight(settle_seconds, time.monotonic())
+            if quiesce is not None:
+                auth = read_db_credentials(quiesce["credentials"])
+                quiesce_writes(quiesce["endpoint"], auth, quiesce["timeout"], quiesce["lease"])
+            else:
+                settle_inflight(settle_seconds, time.monotonic())
             violations = verify_fence_intact(state)
             if violations:
                 raise RuntimeError(
@@ -549,12 +645,18 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
     # 残留恢复信息（上次 fence 中途崩溃且未手工 unfence）必须先恢复干净：
     # 直接继续会用新 undo 覆盖旧恢复信息，caddy 原字节等内容将永久丢失。
     # 恢复失败即 fail-closed——不在状态不明的机器上执行备份。
-    if any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"))):
+    if any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"),
+            state.get("quiesced"))):
         unfence(state_dir)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
     # 快速失败：沉降无法通过运行时校验（主机未配置超时/超时过大）时，
     # 不进入围栏——围栏本身有成本，配置错误的机器上不应扰动写入路径。
-    validate_settle_config(settle_seconds)
+    # quiesce 模式：凭证不可读/数据库不可达同样快速失败在围栏建立之前。
+    if quiesce is not None:
+        auth = read_db_credentials(quiesce["credentials"])
+        sql_statement(quiesce["endpoint"], auth, "INFO FOR ROOT;")
+    else:
+        validate_settle_config(settle_seconds)
     undo = {"flag": False, "caddy": False, "firewall": False, "owners": [],
             "flag_file": str(flag_file), "fenced": False}
 
@@ -602,8 +704,13 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
         verify_connections()
         closed_at = time.monotonic()  # 最后一道写入口确认关闭时刻
 
-        # 6. 在途写沉降：从写入口确认关闭起完整等待 settle_seconds。
-        settle_inflight(settle_seconds, closed_at)
+        # 6. 在途写终结：quiesce 模式激活数据库写静止屏障（事件驱动等待
+        #    真实归零，屏障激活即拒一切新写 commit——含 hono loopback）；
+        #    否则从写入口确认关闭起完整等待 settle_seconds 固定窗口。
+        if quiesce is not None:
+            _activate_quiesce(undo, quiesce, checkpoint)
+        else:
+            settle_inflight(settle_seconds, closed_at)
 
         # 7. 沉降后复核：等待期间围栏可能被破坏（owner 被拉起、发布 reload
         #    caddy、flag 被移除等），导出前必须确认围栏仍完整。
@@ -626,6 +733,15 @@ def _unfence_applied(applied):
     """按状态逆序恢复。幂等：每步对「已恢复/未执行」均安全重复。
     任何一步失败保留状态（由调用方决定不写清除态），重复 unfence 可续作。"""
     errors = []
+    # 写静止屏障最先解除：owner 启动与网络恢复后写路径必须真正可用。
+    # 解除失败不阻断网络恢复——lease 自动过期是兜底，但错误必须上报
+    #（unfence 非零退出驱动 OnFailure 告警）。
+    if applied.get("quiesced"):
+        try:
+            auth = read_db_credentials(applied["quiesce_credentials"])
+            unquiesce_writes(applied.get("quiesce_endpoint", DEFAULT_QUIESCE_ENDPOINT), auth)
+        except (RuntimeError, KeyError) as error:
+            errors.append(f"unquiesce: {error}")
     for unit in reversed(applied.get("owners", [])):
         try:
             command(SYSTEMCTL, "start", unit)
@@ -658,14 +774,15 @@ def unfence(state_dir):
     """解除围栏。幂等：无任何恢复信息为 no-op 成功；部分失败保留状态，
     重复调用续作剩余步骤，全部成功才写清除态。"""
     state = read_state(state_dir)
-    if not any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"))):
+    if not any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"),
+            state.get("quiesced"))):
         write_state(state_dir, {"fenced": False})
         return
     _unfence_applied(state)
     write_state(state_dir, {"fenced": False})
 
 
-def run(state_dir, notify, backup_command, settle_seconds=0):
+def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
     """完整编排：flock → fence → 备份进程 → 看到导出完成标记即 unfence →
     等备份结束。输出计时 JSON 回执。
 
@@ -678,7 +795,7 @@ def run(state_dir, notify, backup_command, settle_seconds=0):
     with open(state_dir / "lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
-            fence(state_dir, settle_seconds=settle_seconds)
+            fence(state_dir, settle_seconds=settle_seconds, quiesce=quiesce)
             receipt["fence_on"] = round(time.monotonic(), 2)
             notify.unlink(missing_ok=True)
             process = subprocess.Popen(backup_command)
@@ -734,9 +851,25 @@ def main():
     parser.add_argument("--settle-seconds", type=float, default=0,
                         help="在途写沉降窗口（秒）：必须 ≥ 主机 SurrealDB query/transaction-timeout + 余量；"
                              "0 禁用（仅 fence/unfence 验收场景）")
+    parser.add_argument("--quiesce-credentials", type=Path,
+                        help='root 凭证 JSON（{"user","password"}）。给出即启用数据库写静止屏障'
+                             "（ALTER SYSTEM QUIESCE WRITES），取代固定沉降窗口；fork 无此原语时"
+                             "围栏必然失败回滚——fail-closed")
+    parser.add_argument("--quiesce-endpoint", default=DEFAULT_QUIESCE_ENDPOINT,
+                        help="loopback SQL 端点（默认 %(default)s）")
+    parser.add_argument("--quiesce-timeout", type=float, default=60,
+                        help="屏障等待在途写归零的服务端超时（秒）；超时屏障保持激活、写仍被拒")
+    parser.add_argument("--quiesce-lease", type=float, default=900,
+                        help="屏障租约（秒）：到期自动解除，防编排器崩溃后永久拒写")
     args = parser.parse_args(argv)
+    quiesce = None
+    if args.quiesce_credentials is not None:
+        quiesce = {"endpoint": args.quiesce_endpoint,
+                   "credentials": args.quiesce_credentials,
+                   "timeout": args.quiesce_timeout,
+                   "lease": args.quiesce_lease}
     if args.mode == "fence":
-        fence(args.state_dir)
+        fence(args.state_dir, quiesce=quiesce)
         return 0
     if args.mode == "unfence":
         unfence(args.state_dir)
@@ -744,7 +877,7 @@ def main():
     if not backup_command:
         sys.exit("run 需要 -- 之后的备份命令")
     return run(args.state_dir, args.notify, backup_command,
-               settle_seconds=args.settle_seconds)
+               settle_seconds=args.settle_seconds, quiesce=quiesce)
 
 
 if __name__ == "__main__":

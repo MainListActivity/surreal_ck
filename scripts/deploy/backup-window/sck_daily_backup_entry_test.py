@@ -150,17 +150,25 @@ class ShebangDirectExecTest(unittest.TestCase):
         self.assertEqual(offenders, [], "env shebang 携带参数（Linux 必炸）：" + "; ".join(offenders))
 
 
-class SettleEntryTest(unittest.TestCase):
-    """入口必须把在途写沉降窗口传给编排器，且值与注释约定一致。"""
+class QuiesceEntryTest(unittest.TestCase):
+    """入口必须把数据库写静止屏障参数传给编排器——事件驱动的在途写终结
+    取代固定沉降窗口（算术已被 tikv 常量证伪）。"""
 
     ENTRY = Path(__file__).parent / "sck-surrealdb-daily-backup"
 
-    def test_entry_passes_settle_seconds(self):
+    def test_entry_passes_quiesce(self):
         content = self.ENTRY.read_text()
-        self.assertIn("--settle-seconds", content,
-                      "入口未传在途写沉降窗口——连接清零≠事务结束的边界会误放行")
-        self.assertIn("SETTLE_SECONDS=45", content,
-                      "沉降默认值 45s（超时 30s + 余量 15s）被改动——与 drop-in 约定失配")
+        self.assertIn("--quiesce-credentials /etc/surreal-ck-backup/root-credentials.json", content,
+                      "入口未传 quiesce root 凭证——写静止屏障不会激活，在途写无终结保证")
+        self.assertIn("--quiesce-timeout 60", content, "屏障超时默认值缺失/被改")
+        self.assertIn("--quiesce-lease 900", content, "屏障租约默认值缺失/被改")
+
+    def test_entry_no_longer_uses_fixed_settle(self):
+        content = self.ENTRY.read_text()
+        exec_lines = [line for line in content.splitlines() if line.strip().startswith("exec ")
+                      or "--settle-seconds" in line]
+        self.assertNotIn("--settle-seconds", "\n".join(exec_lines),
+                         "固定沉降算术已证伪，入口不得再传 settle 窗口")
 
 
 if __name__ == "__main__":
