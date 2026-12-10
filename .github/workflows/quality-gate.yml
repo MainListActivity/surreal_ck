@@ -362,7 +362,7 @@ jobs:
   fork-integration:
     name: Company fork integration tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     needs: pre
     if: needs.pre.outputs.docs_only != 'true'
     permissions:
@@ -498,6 +498,40 @@ jobs:
             ./src/lib/claims-reconcile.integration.test.ts ./src/lib/claims-multidim-sync.integration.test.ts \
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
+
+      - name: TiKV+drain 开通回归（排水配置与生产一致）
+        # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
+        # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
+        # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
+        # receipt（与 checks 作业同源）；drain 取值在夹具脚本内与 render-surrealdb-dropin
+        # 的生产默认同源读取，配置漂移在结构上不可能发生。
+        run: |
+          set -euo pipefail
+          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1)"
+          test -n "$line"
+          image="${line#'# '}"
+          docker pull -q "$image" >/dev/null
+          container="$(docker create "$image")"
+          docker cp "$container:/surreal" /tmp/surreal-fork-tikv
+          docker rm "$container" >/dev/null
+          chmod +x /tmp/surreal-fork-tikv
+          /tmp/surreal-fork-tikv version
+          curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+          tar -xzf /tmp/pd.tgz -C /tmp pd-server
+          curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          chmod +x scripts/ci/tikv-drain-fixture.sh
+          export PD_BINARY=/tmp/pd-server TIKV_BINARY=/tmp/tikv-server FORK_BINARY=/tmp/surreal-fork-tikv
+          cd server
+          # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
+          ../scripts/ci/tikv-drain-fixture.sh -- env \
+            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 \
+            bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
+          ../scripts/ci/tikv-drain-fixture.sh -- env \
+            RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
+            bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
 
   browser-tests:
     name: Chromium browser tests

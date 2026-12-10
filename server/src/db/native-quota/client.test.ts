@@ -159,19 +159,14 @@ describe("SurrealNativeQuotaClient", () => {
     ]);
   });
 
-  test("reasserts the same generation and removes every legacy event atomically", async () => {
+  test("reasserts the same generation bare then removes every legacy event in a transaction", async () => {
     const queries: string[] = [];
     const client = new SurrealNativeQuotaClient({
       async query(sql) {
         queries.push(sql);
         if (sql.startsWith("RETURN")) return [true];
-        return [
-          [],
-          [policyResult("ws_demo", 2)],
-          [],
-          [],
-          [],
-        ];
+        if (sql.startsWith("DEFINE QUOTA")) return [policyResult("ws_demo", 2)];
+        return [[]];
       },
     });
     const rules = [{
@@ -195,17 +190,21 @@ describe("SurrealNativeQuotaClient", () => {
       legacyEventTables: ["sheet", "ent_case", "ent_case"],
     })).resolves.toMatchObject({ operation: "alter_quota" });
 
-    expect(queries.at(-1)).toContain("BEGIN TRANSACTION;");
-    expect(queries.at(-1)).toContain(
-      "DEFINE QUOTA OVERWRITE ON DATABASE ws_demo EXPECT GENERATION 1",
-    );
-    expect(queries.at(-1)).toContain(
+    // fork 写栅栏排空模式拒绝写事务内的配额策略变更：策略裸发在前（幂等），
+    // legacy 事件拆除写事务在后——两者不得出现在同一笔事务里。
+    const policy = queries.at(-2)!;
+    expect(policy).toMatch(/^DEFINE QUOTA OVERWRITE ON DATABASE ws_demo EXPECT GENERATION 1 /u);
+    expect(policy).not.toContain("BEGIN TRANSACTION");
+    const removals = queries.at(-1)!;
+    expect(removals).toContain("BEGIN TRANSACTION;");
+    expect(removals).not.toContain("DEFINE QUOTA");
+    expect(removals).toContain(
       "REMOVE EVENT IF EXISTS resource_quota_guard ON TABLE `ent_case`;",
     );
-    expect(queries.at(-1)).toContain(
+    expect(removals).toContain(
       "REMOVE EVENT IF EXISTS resource_quota_guard ON TABLE `sheet`;",
     );
-    expect(queries.at(-1)).toMatch(/COMMIT TRANSACTION;$/u);
+    expect(removals).toMatch(/COMMIT TRANSACTION;$/u);
   });
 
   test("rejects unsafe legacy event identifiers before the cutover transaction", async () => {
