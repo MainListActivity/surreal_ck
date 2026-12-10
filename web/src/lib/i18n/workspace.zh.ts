@@ -22,6 +22,10 @@ export const workspaceZh = {
   trialTitle: "显式开始七日 Pro 试用",
   checkingEligibility: "正在核对试用资格…",
   notEligible: "仅有资格的计费账户管理员可以启动试用。请联系计费管理员或你的邀请人；普通创建不会启动倒计时。",
+  // 2A 出口指引：资格说明之外给出真实可达渠道（应用内吉吉客服 + 官网试用申请表）
+  trialExitHint: "需要试用资格，或被邀请加入现有工作区。你可以通过右下角「吉吉客服」直接联系研发团队申请，也可以在官网提交试用申请。",
+  trialExitLinkLabel: "前往官网试用申请页",
+  inviteHint: "如果你是受邀加入，请使用邀请人发给你的链接进入对应工作区。",
   billingAccount: "计费账户",
   restoredRequest: "正在恢复原启动请求，计费账户、名称与标识保持原值。",
   trialScope: "试用范围确认",
