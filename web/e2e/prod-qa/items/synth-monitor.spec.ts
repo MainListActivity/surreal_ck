@@ -65,6 +65,46 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   const consoleErrors = collectConsoleErrors(page);
   const t0 = Date.now();
 
+  // 截图打码账号邮箱：artifact 对仓库协作者可见。init script 在每次导航后重建
+  // MutationObserver，把文本节点里的邮箱与 @ 前本地部分（含个人身份前缀）替换为打码占位——
+  // 成功截图与失败自动截图都不含邮箱明文。input 的 value 不是文本节点，不影响登录输入。
+  const emailSecret = env.email!;
+  const emailLocal = emailSecret.split("@")[0]!;
+  // 反转传入、浏览器端复原：addInitScript 的参数会序列化进 trace 元数据，
+  // 明文传入等于把邮箱写进 trace。反转后全文不以连续形式出现。
+  const reversed = (s: string) => [...s].reverse().join("");
+  await page.context().addInitScript(
+    ({ fullRev, localRev }: { fullRev: string; localRev: string }) => {
+      const unreverse = (s: string) => [...s].reverse().join("");
+      const full = unreverse(fullRev);
+      const local = unreverse(localRev);
+      const MASK = "qa-synth·已打码";
+      const scrub = (root: Node) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes: Text[] = [];
+        let n = walker.nextNode();
+        while (n) {
+          nodes.push(n as Text);
+          n = walker.nextNode();
+        }
+        for (const t of nodes) {
+          if (t.data.includes(full) || t.data.includes(local)) {
+            t.data = t.data.split(full).join(MASK).split(local).join(MASK);
+          }
+        }
+      };
+      const install = () => {
+        scrub(document.documentElement);
+        new MutationObserver((muts) => {
+          for (const m of muts) for (const node of Array.from(m.addedNodes)) scrub(node);
+        }).observe(document.documentElement, { childList: true, subtree: true });
+      };
+      if (document.documentElement) install();
+      else document.addEventListener("DOMContentLoaded", install, { once: true });
+    },
+    { fullRev: reversed(emailSecret), localRev: reversed(emailLocal) },
+  );
+
   // en 走 cookie 偏好（应用语言由 mp_lang cookie 决定，默认 zh）——登录前就设置，整遍流程都是英文。
   if (LOCALE === "en") {
     await page.context().addCookies([

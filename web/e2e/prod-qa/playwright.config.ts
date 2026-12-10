@@ -17,7 +17,9 @@ export default defineConfig({
     browserName: "chromium",
     locale: "zh-CN",
     screenshot: "only-on-failure",
-    trace: "retain-on-failure",
+    // trace 关闭 DOM 快照：快照会把 input 当前值（含登录密码）序列化进 trace 文本。
+    // 失败排查仍有截图、action 日志与 console；凭证逐键输入见 helpers/auth.ts fillSecret。
+    trace: { mode: "retain-on-failure", snapshots: false, screenshots: true },
     video: "off",
   },
   outputDir: "test-results/prod-qa",
