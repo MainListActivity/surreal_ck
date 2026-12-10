@@ -143,8 +143,10 @@ function replayResult(row: InviteAuditRow): InviteResult {
     status: row.status,
     replayed: true,
     user: o ? { id: o.idpUserId, email: row.email, status: o.idpUserStatus, outcome: o.userOutcome } : null,
-    workspace: o ? { slug: row.workspaceSlug, dbName: o.workspaceDb, outcome: o.workspaceOutcome } : null,
-    entitlement: o
+    workspace: o?.workspaceDb && o.workspaceOutcome
+      ? { slug: row.workspaceSlug ?? "", dbName: o.workspaceDb, outcome: o.workspaceOutcome }
+      : null,
+    entitlement: o?.productRevision
       ? { planKey: row.planKey, productPlanRevisionId: o.productRevision, billingAccountKey: `personal:${o.idpUserId}` }
       : null,
     aiAllowance: o?.aiAllowance ?? null,
@@ -367,6 +369,38 @@ export class InviteService {
     } else {
       // 续跑/复用：IdP 不重复签发，读回上环已签发暂存的链接。
       activationUrl = await budget.run(() => this.deps.store.storedActivationUrl(recordId).catch(() => null));
+    }
+
+    // trialReady：不建工作区/权益/额度——只交付「已激活可登录、零工作区」的用户，
+    // 试用资格授予由调用方补足（test-kit 在完成后写计费账户与 eligibility）。
+    if (input.trialReady) {
+      const outcome: InviteOutcome = {
+        idpUserId: user.id,
+        idpUserStatus: user.status,
+        userOutcome: ensured.created ? "created" : "reused",
+        trialReady: true,
+        aiAllowance: null,
+        deliveryChannel: activationUrl ? "activation_url" : "none",
+        activationUrlIssued: activationUrl !== null,
+      };
+      await budget.run(signal => this.deps.store.complete(recordId, outcome, execution, signal));
+      return {
+        idempotencyKey: input.idempotencyKey,
+        status: "completed",
+        replayed: false,
+        user: { id: user.id, email: user.email, status: user.status, outcome: outcome.userOutcome },
+        workspace: null,
+        entitlement: null,
+        aiAllowance: null,
+        delivery: {
+          channel: activationUrl ? "activation_url" : "none",
+          activationUrl,
+          pendingCollect: false,
+          note: activationUrl
+            ? "激活链接已随本响应一次性下发（转交用户激活；不再次返回）"
+            : "用户已存在（幂等复用），不重复签发激活链接",
+        },
+      };
     }
 
     // 2) workspace bootstrap：manual 商业套餐分配（非售假——不产生付费事实），
