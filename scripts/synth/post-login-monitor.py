@@ -37,6 +37,9 @@ _spec.loader.exec_module(production_probe)  # type: ignore[union-attr]
 # origin 主机，用同一 source、以 key 区分事件类别（与公开面拨测同一先例）。
 ALERT_SOURCE = "surreal-ck-host"
 INCIDENT_KEY = "post-login-synth:monitor"
+# 演练与真实告警分 key（dot/老板复核）：演练 incident 不得吸收真实告警——
+# 共用 key 时真实故障会被合并进标题 [演练] 的任务，值班者会当演练忽略。
+DRILL_INCIDENT_KEY = "post-login-synth:drill"
 NOT_ENABLED_KEY = "post-login-synth:not-enabled"
 NOT_ENABLED_THRESHOLD = 2  # 连续 2 个调度日未启用即告警（监控没跑不能静默）
 STATE_DIR = Path(".synth-state")
@@ -77,9 +80,9 @@ def send_alert(alert: dict) -> None:
     production_probe.send_company_ops_alert(alert, {}, local=False)
 
 
-def build_alert(state: dict, *, title: str) -> dict:
+def build_alert(state: dict, *, title: str, key: str = INCIDENT_KEY) -> dict:
     return {
-        "key": INCIDENT_KEY,
+        "key": key,
         "severity": "warning",
         "title": title,
         "detail": {
@@ -444,13 +447,13 @@ def scrub_artifacts(web_dir: Path) -> None:
 
 
 def validate_alert_path() -> int:
-    alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}")
+    alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
     try:
         send_alert(alert)
     except Exception as error:
         print(f"::error::演练告警投递失败：{type(error).__name__} {error}")
         return 1
-    print(f"[演练] 告警已投递：key={INCIDENT_KEY} source={ALERT_SOURCE} at={alert['occurred_at']}")
+    print(f"[演练] 告警已投递：key={DRILL_INCIDENT_KEY} source={ALERT_SOURCE} at={alert['occurred_at']}")
     return 0
 
 
@@ -469,11 +472,11 @@ def drill_failure_round() -> int:
             state["incidentStartedAt"] = iso_now()
             state["incidentDelivered"] = False
         if not state["incidentDelivered"]:
-            alert = build_alert(state, title=f"[演练] {failure_title()}")
+            alert = build_alert(state, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
             try:
                 send_alert(alert)
                 state["incidentDelivered"] = True
-                print(f"[演练] 告警已投递：key={INCIDENT_KEY} title={alert['title']}")
+                print(f"[演练] 告警已投递：key={DRILL_INCIDENT_KEY} title={alert['title']}")
             except Exception as error:
                 print(f"::error::[演练] 告警投递失败（下轮重发）：{type(error).__name__} {error}")
     else:

@@ -37,9 +37,9 @@ async function fillSecret(locator: import("@playwright/test").Locator, value: st
 
 // 凭证只填进可信 origin：公开仓库的 QA 凭证若被重定向/嵌入到攻击者控制的页面即泄露。
 // 填任何凭证前校验宿主页与目标 frame 的 origin——必须是 https 且在可信主机白名单内，
-// 未知即停（含 iframe 与跳转后形态）。可信主机：应用 l.maplayer.top、IdP o.maplayer.top；
+// 未知即停（含 iframe 与跳转后形态）。可信主机：应用 l.maplayer.top、IdP o.maplayer.top、登录 UI auth.maplayer.top；
 // QA_FIXTURE 本地假 IdP（127.0.0.1/localhost）仅在 fixture 模式放行。
-const TRUSTED_HOSTS = new Set(["l.maplayer.top", "o.maplayer.top", "www.maplayer.top"]);
+const TRUSTED_HOSTS = new Set(["l.maplayer.top", "o.maplayer.top", "www.maplayer.top", "auth.maplayer.top"]);
 
 function isTrustedUrl(rawUrl: string, allowFixture: boolean): boolean {
   try {
