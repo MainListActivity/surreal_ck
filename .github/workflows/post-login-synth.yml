@@ -17,6 +17,16 @@ on:
         required: false
         type: boolean
         default: false
+      drill_fail:
+        description: "[演练] 记一轮失败走真实状态机——连续两次 dispatch 验证跨轮状态保存与连续失败告警"
+        required: false
+        type: boolean
+        default: false
+      scrub_fail_drill:
+        description: "[演练] 注入未脱敏 canary——脱敏验证必须失败且 artifact 零上传"
+        required: false
+        type: boolean
+        default: false
 
 # 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写状态。
 concurrency:
@@ -163,7 +173,13 @@ jobs:
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
           SYNTH_TRIGGER: ${{ github.event_name }}
-        run: python3 scripts/synth/post-login-monitor.py
+        run: |
+          if [ "${{ inputs.drill_fail == true || github.event.inputs.drill_fail == 'true' }}" = "true" ]; then
+            echo "[演练] drill_fail 模式：不跑流程，直接记一轮失败走真实状态机"
+            python3 scripts/synth/post-login-monitor.py --drill-fail
+          else
+            python3 scripts/synth/post-login-monitor.py
+          fi
 
       - name: Save synth state
         if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
@@ -172,15 +188,23 @@ jobs:
           path: .synth-state
           key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
 
-      - name: Upload artifacts
+      # 白名单 staging + 清洗 + 脱敏验证：验证不过（或未运行）则上传步骤被闸口拦下——
+      # 脱敏失败=零上传，不是 always() 裸传。SCRUB_DRILL_INJECT 为演练注入。
+      - name: Stage and verify artifacts
+        id: scrub
         if: ${{ always() && steps.creds.outputs.ready == '1' }}
+        env:
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true || github.event.inputs.scrub_fail_drill == 'true') && '1' || '0' }}
+        run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
+
+      - name: Upload artifacts
+        if: ${{ always() && steps.creds.outputs.ready == '1' && steps.scrub.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: synth-results-${{ github.event_name }}-${{ github.run_id }}
-          path: |
-            web/e2e/prod-qa/test-results/
-            web/test-results/
-            synth-summary.jsonl
+          path: artifact-staging/
           # 最短保留期：trace/截图虽经打码与快照关闭处理，仍最小化暴露窗口。
           retention-days: 1
 
