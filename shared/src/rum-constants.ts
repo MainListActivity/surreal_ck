@@ -7,7 +7,7 @@ export const RUM_ERROR_PATH = "/api/rum/error";
 // 新页面未登记时宁可合并到 /*other，绝不回传 pathname 或它的子串。
 import routes from "./rum-route-templates.json";
 export type RumRouteTemplate = keyof typeof routes;
-export const RUM_ROUTE_TEMPLATES = Object.keys(routes) as RumRouteTemplate[];
+export const RUM_ROUTE_TEMPLATES = /* @__PURE__ */ Object.keys(routes) as RumRouteTemplate[];
 export const RUM_LANGS = ["zh", "en"] as const;
 
 export function toRumRouteTemplate(input: string): RumRouteTemplate {
