@@ -70,7 +70,11 @@ test("mcp-oauth-consent: 授权页与 scope 展示（不点授权）", async ({ 
     code_challenge_method: "S256",
     resource: `${env.baseUrl}/api/ops/mcp`,
   });
-  await page.goto(`${issuer}/connect/authorize?${params}`, { waitUntil: "domcontentloaded" });
+  // 授权端点从 IdP metadata 发现（不硬编码路径——ma_hono 是 /authorize 而非 /connect/authorize）
+  const asMetaRes = await page.request.get(`${issuer}/.well-known/oauth-authorization-server`);
+  const asMeta = await asMetaRes.json();
+  const authorizeEndpoint = String(asMeta.authorization_endpoint ?? `${issuer}/authorize`);
+  await page.goto(`${authorizeEndpoint}?${params}`, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(5_000);
 
   const bodyText = (await page.locator("body").textContent()) ?? "";
