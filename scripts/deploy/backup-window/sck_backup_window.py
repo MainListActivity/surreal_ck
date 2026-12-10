@@ -579,9 +579,9 @@ def ensure_canary_store(endpoint, auth):
 
     必须是激活前：DEFINE 本身是目录写，屏障激活后会被拒。库体极小且
     常驻——每晚的 canary 行在解围栏后删除，ns/db 骨架保留无害。"""
-    sql_statement(endpoint, auth,
-                  f"DEFINE NAMESPACE IF NOT EXISTS {CANARY_NS}; "
-                  f"DEFINE DATABASE IF NOT EXISTS {CANARY_DB};")
+    sql_statement(endpoint, auth, f"DEFINE NAMESPACE IF NOT EXISTS {CANARY_NS};")
+    sql_statement(endpoint, auth, f"DEFINE DATABASE IF NOT EXISTS {CANARY_DB};",
+                  ns=CANARY_NS)
 
 
 def probe_write(endpoint, auth):
