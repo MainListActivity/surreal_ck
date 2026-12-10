@@ -5,7 +5,7 @@
 // 用法：CLOUDFLARE_API_TOKEN/ACCOUNT_ID 环境下 `node scripts/ci/api-perf-drill.mjs`
 import { execFileSync } from "node:child_process";
 
-function query(sql, label) {
+function query(sql) {
   const out = execFileSync("pnpm", ["dlx", "wrangler@4.135.0", "d1", "execute", "sck-rum", "--json", "--remote", "--command", sql], {
     encoding: "utf8", maxBuffer: 16 * 1024 * 1024, env: process.env,
   });
@@ -27,7 +27,7 @@ for (let i = 0; i < 8; i++) {
   inserts.push(`(${now - 2 * 60 * 1000 + i * 1000}, '${route}', 'GET', 200, 800, '${drillRelease}')`);
 }
 const insertSql = `INSERT INTO api_metrics (ts, route, method, status, latency_ms, release) VALUES ${inserts.join(", ")}`;
-query(insertSql, "insert");
+query(insertSql);
 console.log(`[演练] 合成行已注入：drill release=${drillRelease} route=${route}`);
 console.log(`[演练] 等待 edge cron（:00/:15/:30/:45）检出回归并告警，最长 20 分钟…`);
 
@@ -43,7 +43,7 @@ while (Date.now() < deadline) {
 }
 
 // 清理：合成行一律删除；delivery 行保留作演练证据（fp 含 drill 标记，不会与真实告警碰撞）。
-query(`DELETE FROM api_metrics WHERE release IN ('${drillRelease}', '${baselineRelease}')`, "cleanup");
+query(`DELETE FROM api_metrics WHERE release IN ('${drillRelease}', '${baselineRelease}')`);
 console.log("[演练] 合成 api_metrics 行已清理");
 
 if (!delivered) {
