@@ -22,6 +22,7 @@ permissions:
 
 jobs:
   preflight:
+    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch'
     name: Canary deploy + end-to-end D1 write proof
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -30,15 +31,15 @@ jobs:
     environment:
       name: production
     env:
-      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      CANDIDATE_REF: ${{ inputs.ref }}
     steps:
       # 显式 checkout main 且不引用 inputs.ref——执行面与候选输入完全隔离
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
-
+      - name: Validate dispatch inputs offline
+        run: node scripts/ci/manual-report-input.mjs preflight "$CANDIDATE_REF"
       - name: Install exact pnpm
         run: |
           corepack enable
@@ -46,4 +47,12 @@ jobs:
           test "$(pnpm --version)" = "10.32.1"
 
       - name: Preflight canary deploy + end-to-end proof
-        run: bash scripts/ci/cf-binding-preflight.sh "${{ inputs.ref }}"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! (set -e; bash scripts/ci/cf-binding-preflight.sh "$CANDIDATE_REF") >/dev/null 2>&1; then
+            echo "stage=binding_preflight status=failed"; exit 1
+          fi
+          echo "stage=binding_preflight status=ok"

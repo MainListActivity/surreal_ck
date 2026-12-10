@@ -1403,7 +1403,22 @@ async function tryCreateWorkspace({
   const queueStarted = performance.now();
   // 排队等待计入排队前预算（saga 起算的总开销有界），且随预算超时确定性取消：
   // budget.run 的 withDeadline 中止 signal → 等待者移出 FIFO、永不拿槽也永不写入。
-  const templateSlot = await budget.run(signal => acquireTemplatePhaseSlot({ signal }));
+  // 窄边界：槽已让渡给本等待者、但 budget.run 竞态后的二次 remaining() 检查恰好
+  // 过期抛错——句柄无法交付给调用方，若不归还槽位则门永久堵塞。闭包捕获句柄，
+  // 抛错路径确定性归还。
+  let undeliveredSlot: { release: () => void } | undefined;
+  let templateSlot: { release: () => void; waited: boolean };
+  try {
+    templateSlot = await budget.run(async signal => {
+      const handle = await acquireTemplatePhaseSlot({ signal });
+      undeliveredSlot = handle;
+      return handle;
+    });
+    undeliveredSlot = undefined;
+  } catch (error) {
+    undeliveredSlot?.release();
+    throw error;
+  }
   const queueWaitMs = Math.round(performance.now() - queueStarted);
   if (templateSlot.waited) {
     console.info("[provisioning] template slot acquired after queue", {

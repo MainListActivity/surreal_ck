@@ -14,6 +14,7 @@ import {
   type CreateWorkspaceSessionFactory,
   withSelectiveConcurrentIndexBuilds,
 } from "./create-workspace";
+import { ProvisioningBudget } from "./provisioning-budget";
 import type { IdpTokenScopeAdapter } from "./idp-scope-adapter";
 import type { SurrealTokenScope } from "./workspace-scope";
 import type { NativeQuotaClient } from "../db/native-quota/client";
@@ -798,5 +799,50 @@ describe("createTemplatePhaseGate 取消语义", () => {
     const handle = await second;
     expect(handle.waited).toBe(true);
     handle.release();
+  });
+});
+
+describe("模板槽位窄边界：预算二次检查过期时槽位确定性归还", () => {
+  const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+  test("刚拿到槽但预算封装二次检查过期：槽归还、下一位能继续", async () => {
+    // 与 create-workspace.ts 调用点同一模式：闭包捕获未交付句柄，抛错路径归还。
+    // 假时钟控制预算读取；真实计时器 300s 在测试期间不会触发——只有二次
+    // remaining() 检查会过期，确定性复现窄边界。
+    const acquire = createTemplatePhaseGate(1);
+    const first = await acquire();
+    let now = 0;
+    const budget = new ProvisioningBudget(() => now);
+
+    let undeliveredSlot: { release: () => void } | undefined;
+    let outcome: "delivered" | "thrown" | undefined;
+    const attempt = (async () => {
+      try {
+        await budget.run(async signal => {
+          const handle = await acquire({ signal });
+          undeliveredSlot = handle;
+          return handle;
+        });
+        undeliveredSlot = undefined;
+        outcome = "delivered";
+      } catch {
+        undeliveredSlot?.release();
+        outcome = "thrown";
+      }
+    })();
+    await tick();
+    // 等待者已入队。时钟推过预算 deadline，再释放槽——唤醒后竞态无输家
+    // （真实计时器未火），但二次 remaining() 必过期。
+    now += 400_000;
+    first.release();
+    await attempt;
+    expect(outcome).toBe("thrown");
+    // 槽一定归还：新调用者立即拿槽（若泄漏此处永久等待、测试超时失败）。
+    const raced = await Promise.race([
+      acquire().then(handle => ({ kind: "acquired" as const, handle })),
+      new Promise<{ kind: "timeout" }>(resolve => setTimeout(() => resolve({ kind: "timeout" }), 2000)),
+    ]);
+    expect(raced.kind).toBe("acquired");
+    if (raced.kind === "acquired") raced.handle.release();
   });
 });

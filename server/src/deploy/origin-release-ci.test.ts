@@ -56,7 +56,7 @@ case "$1" in
     if [ -f "$CTL/launch.out" ]; then cat "$CTL/launch.out"; fi
     exit "$rc" ;;
   --recover) rc=$(pick recover 0); exit "$rc" ;;
-  --log) if [ -f "$CTL/log.out" ]; then cat "$CTL/log.out"; else echo "stub log line for $2"; fi ;;
+  --public-log) if [ -f "$CTL/log.out" ]; then cat "$CTL/log.out"; else echo "stub log line for $2"; fi ;;
   *) exit 64 ;;
 esac
 `;
@@ -213,10 +213,10 @@ describe("origin-release-ci.sh 收敛", () => {
       expect(count(h, "--recover")).toBe(1);
       expect(count(h, "--launch")).toBe(0);
       // F8：拒绝前的回读（状态与日志）必须先于 exit 1 的错误输出，且不因此改变退出码。
-      expect(count(h, "--log")).toBe(1);
+      expect(count(h, "--public-log")).toBe(1);
       expect(r.out.indexOf("state=interrupted")).toBeGreaterThanOrEqual(0);
       expect(r.out.indexOf("state=interrupted")).toBeLessThan(r.out.indexOf("origin refused recovery"));
-      expect(r.out.indexOf("stub log line")).toBeLessThan(r.out.indexOf("origin refused recovery"));
+      expect(r.out).not.toContain("stub log line");
     });
   }
 
@@ -229,16 +229,18 @@ describe("origin-release-ci.sh 收敛", () => {
     expect(count(h, "--recover")).toBe(0);
   });
 
-  test("install 超时在 CI 输出包重试与阶段耗时，并按失败终态退出", async () => {
+  test("install 失败仅输出允许的计数，不回显主机原文", async () => {
     const summary = "origin install: summary stage=importing_started elapsed_ms=600000 pending=fixture@1.2.3 last_retry=host=registry.example.test package=fixture attempt=2 code=ETIMEDOUT";
-    const timing = "timing: phase=install elapsed_sec=600";
+    const timing = "drift-preflight: scanned databases=2 tables=3 drifted=1 auto-repairable=0 human=1 errors=0";
     const h = makeHarness({
       status: ["state=failed phase=install note=dependency install timed out after 600s; no service change"],
-      logOut: `earlier log line\n${"install progress\n".repeat(70)}${summary}\n${timing}\n`,
+      logOut: `earlier log line\n${"install progress\n".repeat(70)}${summary}\n${timing} private-fixture\n${timing}\n`,
     });
     const r = await runCi(h, validArgs(h));
     expect(r.code).toBe(1);
-    expect(r.out).toContain(summary);
+    expect(r.out).not.toContain(summary);
+    expect(r.out).not.toContain("private-fixture");
+    expect(r.out).not.toContain("note=");
     expect(r.out).toContain(timing);
     expect(r.out).toContain("ended in state 'failed'");
     expect(r.out).not.toContain("earlier log line");
@@ -268,7 +270,7 @@ describe("origin-release-ci.sh 收敛", () => {
     });
     const r = await runCi(h, validArgs(h));
     expect(r.code).toBe(1);
-    expect(r.out).toContain("interrupted activation other-release");
+    expect(r.out).toContain("another interrupted activation");
     expect(count(h, "--recover")).toBe(0);
   });
 
