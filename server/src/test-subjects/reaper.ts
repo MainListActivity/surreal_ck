@@ -167,13 +167,33 @@ export async function purgeTestWorkspace(
   return "purged";
 }
 
+/**
+ * _system 现有表名一次性探测：fork 对不存在的表执行 DELETE 会在服务端日志报错
+ * （如 quota_lifecycle_intent 从未有 schema 定义），清理逻辑虽吞错但日志噪声
+ * 淹没真实信号。探测失败时回退逐表删除+吞错路径，安全方向不变。
+ */
+async function existingSystemTables(db: Queryable): Promise<Set<string> | null> {
+  try {
+    const result = await db.query("INFO FOR DB;");
+    const first = Array.isArray(result) ? result[0] : null;
+    const tables = first && typeof first === "object" ? (first as Record<string, unknown>).tables : null;
+    if (tables && typeof tables === "object") return new Set(Object.keys(tables));
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function teardownWorkspace(
   deps: Pick<TestSubjectReaperDeps, "systemDb" | "dropDatabase">,
   wid: StringRecordId,
   dbName: string,
 ): Promise<void> {
   await deps.dropDatabase(dbName);
+  const existing = await existingSystemTables(deps.systemDb);
+  const present = (table: string): boolean => existing === null || existing.has(table);
   for (const [table, field] of WORKSPACE_REFERENCES) {
+    if (!present(table)) continue;
     if (table === "quota_lifecycle_intent") {
       await deleteIfTableExists(
         deps.systemDb,
@@ -186,6 +206,7 @@ export async function teardownWorkspace(
     await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $wid;`, { wid });
   }
   for (const [table, field] of DB_NAME_REFERENCES) {
+    if (!present(table)) continue;
     await deleteIfTableExists(deps.systemDb, table, `DELETE ${table} WHERE ${field} = $dbName;`, { dbName });
   }
   await deps.systemDb.query(`DELETE workspace WHERE id = $wid;`, { wid });
