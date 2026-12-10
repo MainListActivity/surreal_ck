@@ -122,7 +122,7 @@ jobs:
         if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
         with:
           node-version: "22"
-          cache: pnpm
+          package-manager-cache: false
       - name: Install dependencies and chromium
         if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
         run: |
@@ -209,6 +209,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           REPO="${{ github.repository }}"
           if ! ls .synth-state/*.json >/dev/null 2>&1; then
             echo "无状态文件——跳过保存"
@@ -223,7 +224,7 @@ jobs:
           for pair in "state.json:synth-state.json" "state-drill.json:synth-state-drill.json"; do
             local="${pair%%:*}"; remote="${pair##*:}"
             [ -f ".synth-state/$local" ] || continue
-            B64=$(base64 -w0 ".synth-state/$local")
+            B64=$(python3 scripts/ci/public-monitor-state.py synth ".synth-state/$local" | base64 -w0)
             SHA=$(gh api "repos/$REPO/contents/$remote?ref=synth-state" --jq .sha 2>/dev/null || true)
             if [ -n "$SHA" ]; then
               gh api -X PUT "repos/$REPO/contents/$remote" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state -f sha="$SHA" --silent || fail=1

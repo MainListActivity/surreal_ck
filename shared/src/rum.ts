@@ -3,6 +3,7 @@
 // 不存 IP、不存 UA 原文、不存任何用户/工作区标识、不做跨页会话关联。
 // zod strict 模式保证任何多余字段在服务端被拒绝；CI 测试锁定字段清单。
 import { z } from "zod";
+import { RUM_LANGS, RUM_ROUTE_TEMPLATES } from "./rum-constants.js";
 
 export { RUM_PATH, RUM_DEFAULT_SAMPLE_RATE } from "./rum-constants.js";
 export const RUM_VERSION = 1 as const;
@@ -19,8 +20,8 @@ const metricValue = z.number().min(0).max(600_000);
 export const rumBeaconSchema = z
   .object({
     v: z.literal(RUM_VERSION),
-    p: z.string().min(1).max(120), // 页面路径模板（静态路由形态，不含任何标识参数）
-    l: z.string().min(2).max(8), // 语言码（zh/en）
+    p: z.enum(RUM_ROUTE_TEMPLATES), // 页面路径模板（静态路由形态，不含任何标识参数）
+    l: z.enum(RUM_LANGS), // 语言码（zh/en）
     t: z.enum(RUM_DEVICES),
     n: z.enum(RUM_NETWORKS),
     m: z

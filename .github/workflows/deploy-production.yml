@@ -408,8 +408,14 @@ jobs:
       - name: Deploy Hono edge proxy
         # ensure-rum-d1：幂等创建 D1 + 注入 database_id + 应用 schema（CF token 权限不足会明确报错，见阻塞项）
         run: |
+          trap 'rm -f wrangler.deploy.jsonc' EXIT
           bash scripts/ci/ensure-rum-d1.sh
-          pnpm dlx wrangler@4.135.0 deploy --config wrangler.deploy.jsonc
+          # Wrangler can disclose resource IDs and provider error bodies on either path.
+          if pnpm dlx wrangler@4.135.0 deploy --config wrangler.deploy.jsonc >/dev/null 2>&1; then
+            echo 'stage=hono_edge_deploy status=ok'
+          else
+            echo '::error::stage=hono_edge_deploy status=failed'; exit 1
+          fi
 
       - name: Deploy application
         env:

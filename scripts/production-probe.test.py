@@ -86,6 +86,39 @@ class ValidationTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_public_projection_ignores_diagnostics_and_adjacent_files(self):
+        stub = "SYNTHETIC_PRIVATE_MARKER"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            (path.parent / "trace.zip").write_text(stub)
+            (path.parent / "fake-credential").write_text(stub)
+            base = {"consecutiveFailures": 17, "incidentOpen": True, "incidentStartedAt": "2026-12-10T07:15:12Z"}
+            for kind, extra in (("probe", {"version": 1, "contract": {**base, "lastRunAt": None, "debug": stub}}),
+                                ("synth", {"incidentDelivered": False, "consecutiveNotEnabled": 9, "notEnabledAlerted": False})):
+                source = {**base, **extra, "diagnostic": stub}
+                path.write_text(json.dumps(source))
+                cmd = [sys.executable, str(HERE / "ci/public-monitor-state.py"), kind, str(path)]
+                run = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0)
+                result = json.loads(run.stdout)
+                self.assertEqual(result.keys(), (base | extra).keys())
+                self.assertEqual(result["consecutiveFailures"], 2)
+                self.assertNotIn(stub, run.stdout + run.stderr)
+                if kind == "probe":
+                    self.assertEqual(result["contract"].keys(), {*base, "lastRunAt"})
+                for field, bad in (("incidentStartedAt", stub), ("incidentStartedAt", "2026-02-31T00:00:00Z"),
+                                   ("consecutiveFailures", True), ("incidentOpen", stub)):
+                    path.write_text(json.dumps({**source, field: bad}))
+                    rejected = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+                    self.assertEqual(rejected.stderr.strip(), "monitor_state=invalid")
+            alias = path.parent / "link.json"
+            alias.symlink_to(path)
+            failed = subprocess.run([*cmd[:-1], str(alias)], capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(failed.stdout, "")
+
     def test_state_roundtrip_and_invalid_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"

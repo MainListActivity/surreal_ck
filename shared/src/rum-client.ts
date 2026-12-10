@@ -5,12 +5,12 @@
 // - 不设 cookie、不读 UA 原文入库、不携带任何用户/工作区标识
 // - payload 字段以 shared/rum.ts 的 RUM_ALLOWED_PAYLOAD_KEYS 为全集
 import { onCLS, onFCP, onINP, onLCP, onTTFB } from "web-vitals";
-import { RUM_DEFAULT_SAMPLE_RATE } from "./rum-constants.js";
+import { RUM_DEFAULT_SAMPLE_RATE, type RumRouteTemplate } from "./rum-constants.js";
 import type { RumBeacon, RumMetric } from "./rum.js";
 
 export interface RumClientOptions {
   endpoint: string;
-  pathTemplate: string;
+  pathTemplate: RumRouteTemplate;
   lang: string;
   sampleRate?: number;
 }
@@ -63,8 +63,8 @@ export function initRum(options: RumClientOptions): void {
       if (Object.keys(m).length === 0) return;
       const payload: RumBeacon = {
         v: 1,
-        p: options.pathTemplate.slice(0, 120),
-        l: options.lang.slice(0, 8),
+        p: options.pathTemplate,
+        l: options.lang === "zh" ? "zh" : "en",
         t: deviceType(),
         n: networkType(),
         m,

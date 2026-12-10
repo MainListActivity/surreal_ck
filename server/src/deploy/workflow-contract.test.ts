@@ -999,11 +999,11 @@ describe("production-public-surface-probe.yml（生产外部拨测）", () => {
     const steps = job.steps as Step[];
     const restore = steps.find((step) => String(step.uses ?? "").startsWith("actions/cache/restore@"));
     const save = steps.find((step) => String(step.uses ?? "").startsWith("actions/cache/save@"));
-    expect(restore?.with?.path).toBe(".probe-state");
-    expect(save?.with?.path).toBe(".probe-state");
-    expect(restore?.with?.key).toBe("production-external-probe-state-${{ github.run_id }}-${{ github.run_attempt }}");
+    expect(restore?.with?.path).toBe("${{ runner.temp }}/probe-public-v2/state.json");
+    expect(save?.with?.path).toBe("${{ runner.temp }}/probe-public-v2/state.json");
+    expect(restore?.with?.key).toBe("production-external-probe-gates-v2-${{ github.run_id }}-${{ github.run_attempt }}");
     expect(save?.with?.key).toBe(restore?.with?.key);
-    expect(restore?.with?.["restore-keys"]).toContain("production-external-probe-state-");
+    expect(restore?.with?.["restore-keys"]).toContain("production-external-probe-gates-v2-");
     expect(save?.if).toContain("inputs.validate_alert_path != true");
     expect(save?.if).toContain("github.event.inputs.validate_alert_path != 'true'");
   });
