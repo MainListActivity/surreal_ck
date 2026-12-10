@@ -7,54 +7,29 @@ on:
         description: "Top N 指纹数（默认 20）"
         required: false
         default: "20"
-      cleanup_marker:
-        description: "可选：删除 msg 含此标记的测试错误行（只用于清理人为触发的测试错误）"
-        required: false
-        default: ""
-      custom_select:
-        description: "可选：附加只读 SELECT（仅限 SELECT 开头，如对 rum_error_alerted 取证）"
-        required: false
-        default: ""
-
 permissions:
   contents: read
 
 jobs:
   report:
+    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     environment:
       name: production
     timeout-minutes: 10
+    env:
+      REPORT_TOP: ${{ inputs.top }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate dispatch inputs offline
+        run: node scripts/ci/manual-report-input.mjs errors "$REPORT_TOP"
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - name: Top N error fingerprints (24h)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node scripts/ci/rum-error-report.mjs "${{ inputs.top }}"
-      - name: Optional cleanup of test errors
-        if: ${{ inputs.cleanup_marker != '' }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          MARKER: ${{ inputs.cleanup_marker }}
         run: |
-          echo "== 清理 msg 含 '$MARKER' 的测试错误行"
-          pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --yes \
-            --command "DELETE FROM rum_error WHERE msg LIKE '%' || '$MARKER' || '%'" 2>&1 | tail -5
-          echo "== 清理后剩余含标记行数："
-          pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --json \
-            --command "SELECT COUNT(*) AS n FROM rum_error WHERE msg LIKE '%' || '$MARKER' || '%'" 2>/dev/null | tail -20
-      - name: Optional custom read-only SELECT
-        if: ${{ inputs.custom_select != '' }}
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-          SQL: ${{ inputs.custom_select }}
-        run: |
-          case "$SQL" in
-            SELECT\ *|select\ *) ;;
-            *) echo "::error::custom_select 只允许 SELECT 查询"; exit 1 ;;
-          esac
-          pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --json --command "$SQL" 2>/dev/null | tail -60
+          node scripts/ci/rum-error-report.mjs "$REPORT_TOP"

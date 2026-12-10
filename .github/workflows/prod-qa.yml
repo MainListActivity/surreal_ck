@@ -112,8 +112,10 @@ jobs:
         run: |
           # 公开仓库：Actions 日志对任何人可读——playwright 输出（错误上下文、locator 解析
           # 日志可能含渐进输入值）必须先清洗再进日志，artifact 清洗盖不住日志面。
+          set +e
           cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts ${{ steps.select.outputs.files }} > /tmp/pw-out.txt 2>&1
           rc=$?
+          set -e
           cd "$GITHUB_WORKSPACE"
           python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/pw-out.txt
           cat /tmp/pw-out.txt
