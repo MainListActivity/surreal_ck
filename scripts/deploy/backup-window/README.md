@@ -28,7 +28,18 @@ fork 实证（sck_inflight_boundary_test.py，**生产同版 fork .4+sha.da48181
 - 提交延迟量级：千行批量提交秒级以内（余量 15s 覆盖一个数量级以上）
 - 导出不受 query/transaction timeout 约束（451MB 导出 4.7s 完成于 3s 超时配置下，rocksdb 实证）——备份与超时配置无冲突
 
-诚实声明：退化实验的 SIGSTOP 场景覆盖 stall 类退化；commit-accepted 精确瞬间的断开是难以构造的窄竞态，设计上由「超时上界 + 15s 余量（实测提交延迟一个数量级余量）」双层覆盖。超时对长查询的影响盘点：业务写/读为毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA 维护操作——两者均为操作员值守动作，命中超时即报错可重试。
+### 上界算术（fork 源码级，da48181e 实证阅读）
+
+fork 执行器架构决定了在途写的确定上界链：
+
+1. **语句计算**严格包裹在 transaction-timeout 预算内（`common::time::timeout(left, execute)`），超时即 `txn.cancel()` 回滚——计算阶段无上界情形不存在
+2. **普通写**（无 after-commit 等待）的 commit 在查询 future 内联执行；客户端断开 → future 丢弃 → 事务取消（分阶段断开实证：92% 进度点断开仍不提交）
+3. **带 after-commit 等待的写**（索引构建等）commit 在 detached task 运行——客户端断开**不撤回**（这正是 dot 生产复现的机制），但仍受两层约束：tikv client `request_timeout_secs`（默认 10s）限定 commit RPC 时长；不确定态事务由 TiKV 锁 TTL 机制最终解决（TTL 过期回滚不可见）
+4. **未配置超时时 `after_commit_bound` 返回 None——commit 无期限**。这从源码证明了「主机必须配置超时」不是加固而是前提
+
+余量算术：写开始 T0 < T_close（写入口关闭）；commit 最晚在 T0+30s（超时）开始，RPC 最长 10s → 可见性上界 T0+40s < T_close+40s。settle 45s = 30 + 15，其中 15s 余量 = 10s（tikv request timeout）+ 5s 缓冲。**若主机调大 tikv request timeout 或 query/transaction timeout，settle 必须同步重算**（运行时校验只核对 fork 超时，tikv request timeout 为默认 10s 是算术前提）。
+
+诚实声明：退化实验的 SIGSTOP 场景覆盖 stall 类退化（无迟到提交实证）；RPC 层重试是否叠加超出 request timeout 未实证，由 5s 缓冲与 TiKV TTL 回滚机制兜底。超时对长查询的影响盘点：业务写/读为毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA 维护操作——两者均为操作员值守动作，命中超时即报错可重试。导出不受超时约束另有一重源码证据：`Datastore::export` 是 kvs 层流式扫描，不经执行器（超时强制执行点在执行器），与两后端实证一致。
 
 ## 窗口缩短
 
