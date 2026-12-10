@@ -28,7 +28,7 @@ on:
         type: boolean
         default: false
 
-# 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写状态。
+# 状态保存在仓库 variable SYNTH_STATE；同一时刻只允许一轮，避免并发读写状态。
 concurrency:
   group: post-login-synth-monitor
   cancel-in-progress: false
@@ -152,12 +152,22 @@ jobs:
             ServerAliveInterval 15
           CFG
 
+      # 状态存仓库 variable SYNTH_STATE（base64 的 state.json，无 secret）：actions/cache 的
+      # runtime token 对 workflow_run 触发的运行没有写权限（run 48601036967 实证
+      # "cache write denied: token has no writable scopes"），而 variable API 只依赖
+      # actions: write 权限，对 schedule/dispatch/workflow_run 全部触发类型确定性成立。
       - name: Restore synth state
         if: ${{ inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .synth-state
-          key: post-login-synth-state-v1
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .synth-state
+          if gh api "repos/${{ github.repository }}/actions/variables/SYNTH_STATE" --jq .value 2>/dev/null | base64 -d > .synth-state/state.json 2>/dev/null && [ -s .synth-state/state.json ]; then
+            echo "状态已恢复：$(cat .synth-state/state.json | head -c 200)"
+          else
+            rm -f .synth-state/state.json
+            echo "无既有状态——首轮"
+          fi
 
       - name: Track not-enabled state
         if: ${{ steps.creds.outputs.ready == '0' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
@@ -179,20 +189,25 @@ jobs:
             python3 scripts/synth/post-login-monitor.py
           fi
 
-      # cache 不可变且唯一键 reserve 间歇失败（run 48585652989 实证）——固定 key + 先删后存，
-      # 状态跨轮保存必须确定性成立，否则连续失败计数无法累计。
-      - name: Clear previous synth state cache
+      # 状态写仓库 variable：PATCH 不存在则 POST 创建。失败必须显眼——状态不落地=连续失败计数失效。
+      - name: Save synth state
         if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh api -X DELETE "repos/${{ github.repository }}/actions/caches?key=post-login-synth-state-v1" || echo "无旧缓存或删除失败——继续"
-
-      - name: Save synth state
-        if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .synth-state
-          key: post-login-synth-state-v1
+        run: |
+          if [ ! -f .synth-state/state.json ]; then
+            echo "无状态文件——跳过保存"
+            exit 0
+          fi
+          B64=$(base64 -w0 .synth-state/state.json)
+          if gh api -X PATCH "repos/${{ github.repository }}/actions/variables/SYNTH_STATE" -f value="$B64" --silent 2>/dev/null; then
+            echo "状态已写入 variable（更新）"
+          elif gh api -X POST "repos/${{ github.repository }}/actions/variables" -f name=SYNTH_STATE -f value="$B64" --silent; then
+            echo "状态已写入 variable（新建）"
+          else
+            echo "::error::状态写入 variable 失败——连续失败计数将无法跨轮累计"
+            exit 1
+          fi
 
       # 白名单 staging + 清洗 + 脱敏验证：验证不过（或未运行）则上传步骤被闸口拦下——
       # 脱敏失败=零上传，不是 always() 裸传。SCRUB_DRILL_INJECT 为演练注入。
