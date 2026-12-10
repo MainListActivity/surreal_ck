@@ -126,7 +126,7 @@ function inviteService(opts: Partial<Pick<ConstructorParameters<typeof InviteSer
   });
 }
 
-function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient()) {
+function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: TestKitDeps["getSystemDb"] = async () => queryClient(), disableIdpUser: ((userId: string) => Promise<void>) | undefined) {
   return new TestKitService({
     invites,
     members: {
@@ -144,7 +144,7 @@ function kit(invites: TestKitDeps["invites"] = inviteService(), getSystemDb: Tes
     reaperDeps: async () => ({
       systemDb: queryClient(),
       dropDatabase: async (name: string) => { await db!.query(`REMOVE DATABASE IF EXISTS ${name};`); },
-      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      cancelIdpProvision: fakeIdp.cancelProvision, disableIdpUser: disableIdpUser ?? fakeIdp.disableUser.bind(fakeIdp),
       log: () => {},
     }),
     emailPattern: "kit[+][a-z0-9-]+@example[.]com",
@@ -605,6 +605,23 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await databases()).toContain("ws_signal_test_a");
     expect(await databases()).not.toContain("ws_kit_b");
     expect(await q(`SELECT * FROM user_workspace_index WHERE workspace = workspace:a AND subject = NONE;`)).toEqual([]);
+  });
+
+  localTest("禁用 IdP 失败时 purge 中止且不删任何资源——轮换不留「仍能登录」的泄露主体", async () => {
+    await kit().provision(AGENT, provisionArgs("nowrite"));
+    expect(await databases()).toContain("ws_kit_nowrite");
+    // 模拟生产 2026-12-10 实证：provision 服务主体缺 user.write scope，PATCH 禁用 403
+    const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
+    await expect(failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" })).rejects.toThrow("403");
+    // 安全顺序：禁用失败时 workspace 库、workspace 行、主体行全部原样保留，授权后重试可续
+    expect(await databases()).toContain("ws_kit_nowrite");
+    expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0]).toBe("kit-nowrite");
+    expect(await subjectRow("sub-nowrite")).not.toBeNull();
+    // 授权到位后重试：禁用生效 + 资源清掉，双断言成立
+    const out = await kit().purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" });
+    expect(out).toMatchObject({ workspacesPurged: 1 });
+    expect((await fakeIdp.findUserByEmail("kit+nowrite@example.com"))?.status).toBe("disabled");
+    expect(await databases()).not.toContain("ws_kit_nowrite");
   });
 
   localTest("清理：名下不可变控制面行随库一起删除，UPDATE 仍禁；重复 purge 返回幂等结果", async () => {
