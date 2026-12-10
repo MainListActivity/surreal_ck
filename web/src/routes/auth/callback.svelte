@@ -90,7 +90,7 @@
     padding: 2rem;
     background: #efebe2;
     color: #221e17;
-    font-family: "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
   }
 
   .auth-page.embedded {
@@ -160,7 +160,7 @@
 
   h1 {
     margin: 0;
-    font-family: "Spectral", "Noto Serif SC", serif;
+    font-family: Georgia, "Songti SC", "SimSun", "Noto Serif CJK SC", serif;
     font-size: 1.35rem;
     font-weight: 600;
     line-height: 1.35;

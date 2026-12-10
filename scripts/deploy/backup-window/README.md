@@ -17,14 +17,29 @@
 
 ## 在途写沉降（settle）
 
-「连接清零」≠「服务端事务已结束」（生产实证边界）：客户端断开后在途写可能在服务端继续执行。围栏生效杜绝新写之后，在途写的终结上界由 SurrealDB `--query-timeout` / `--transaction-timeout` 给出——因此**主机 drop-in 必须配置超时（默认 30s，渲染器已内置），编排器 `--settle-seconds` 必须 ≥ 超时 + 余量（当前 45 = 30 + 15）**。沉降窗口从围栏开始计时，围栏各步骤耗时可抵扣。fork 二进制实证（sck_inflight_boundary_test.py，CI 从生产同 digest 镜像提取二进制运行）：
+「连接清零」≠「服务端事务已结束」（生产实证边界）：客户端断开后在途写可能在服务端继续执行。围栏生效杜绝新写之后，在途写的终结上界由 SurrealDB `--query-timeout` / `--transaction-timeout` 给出——因此**主机 drop-in 必须配置超时（默认 30s，渲染器已内置），编排器 `--settle-seconds` 必须 ≥ 超时 + 余量（当前 45 = 30 + 15）**。计时从「最后一道写入口确认关闭」（连接排空校验通过时刻）起算，**围栏步骤耗时不抵扣**；fenced=true 复用路径同样从复核通过起全程等待。运行时解析主机 drop-in 实际生效超时值校验（`effective_db_timeouts`）：读不到、缺失、为 0 或 settle 不足即 fail-closed 不备份。
 
-- HTTP /sql 与 WS 写：客户端断开后服务端取消执行，不提交（rocksdb 后端）
-- 超时真实终止超时写且不提交（`Query timeout`）
+fork 实证（sck_inflight_boundary_test.py，**生产同版 fork .4+sha.da48181e + TiKV 后端**，CI 从生产 digest 镜像提取二进制、sha256 固定校验 PD/TiKV 二进制自举单节点集群）：
+
+- HTTP /sql 与 WS 写：客户端断开后服务端取消执行，不提交（TiKV 后端）
+- 超时真实终止超时写且不提交（504 Query timeout，精确 3.0s）
 - 沉降窗口（超时+余量）后状态稳定，不再有新提交落地
-- 导出不受 query/transaction timeout 约束（451MB 导出 4.7s 完成于 3s 超时配置下）——备份与超时配置无冲突
+- **退化场景**：TiKV SIGSTOP stall 8s 期间发起写→客户端断开→TiKV 恢复后无迟到提交——「已受理 COMMIT 是否有确定上界」的直接证据：单节点健康/退化 TiKV 上均未观察到撤回失效
+- 提交延迟量级：千行批量提交秒级以内（余量 15s 覆盖一个数量级以上）
+- 导出不受 query/transaction timeout 约束（451MB 导出 4.7s 完成于 3s 超时配置下，rocksdb 实证）——备份与超时配置无冲突
 
-诚实声明：以上语义在 rocksdb 后端实证；生产为 tikv 后端，主机验收须包含同语义复核（主机验收节）。超时对长查询的影响盘点：业务写/读为毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA 维护操作——两者均为操作员值守动作，命中超时即报错可重试。
+### 上界算术（fork 源码级，da48181e 实证阅读）
+
+fork 执行器架构决定了在途写的确定上界链：
+
+1. **语句计算**严格包裹在 transaction-timeout 预算内（`common::time::timeout(left, execute)`），超时即 `txn.cancel()` 回滚——计算阶段无上界情形不存在
+2. **普通写**（无 after-commit 等待）的 commit 在查询 future 内联执行；客户端断开 → future 丢弃 → 事务取消（分阶段断开实证：92% 进度点断开仍不提交）
+3. **带 after-commit 等待的写**（索引构建等）commit 在 detached task 运行——客户端断开**不撤回**（这正是 dot 生产复现的机制），但仍受两层约束：tikv client `request_timeout_secs`（默认 10s）限定 commit RPC 时长；不确定态事务由 TiKV 锁 TTL 机制最终解决（TTL 过期回滚不可见）
+4. **未配置超时时 `after_commit_bound` 返回 None——commit 无期限**。这从源码证明了「主机必须配置超时」不是加固而是前提
+
+余量算术：写开始 T0 < T_close（写入口关闭）；commit 最晚在 T0+30s（超时）开始，RPC 最长 10s → 可见性上界 T0+40s < T_close+40s。settle 45s = 30 + 15，其中 15s 余量 = 10s（tikv request timeout）+ 5s 缓冲。**若主机调大 tikv request timeout 或 query/transaction timeout，settle 必须同步重算**（运行时校验只核对 fork 超时，tikv request timeout 为默认 10s 是算术前提）。
+
+诚实声明：退化实验的 SIGSTOP 场景覆盖 stall 类退化（无迟到提交实证）；RPC 层重试是否叠加超出 request timeout 未实证，由 5s 缓冲与 TiKV TTL 回滚机制兜底。超时对长查询的影响盘点：业务写/读为毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA 维护操作——两者均为操作员值守动作，命中超时即报错可重试。导出不受超时约束另有一重源码证据：`Datastore::export` 是 kvs 层流式扫描，不经执行器（超时强制执行点在执行器），与两后端实证一致。
 
 ## 窗口缩短
 
@@ -46,6 +61,6 @@
 ## 已知残留风险（诚实声明）
 
 - post-export 复核抓不到 UPDATE-in-place：一致性完全依赖围栏真实性，四层覆盖+连接排空+在途写沉降是当前无 fork 变更下的最强保证。
-- 在途写取消语义实证于 rocksdb 后端；tikv 后端以主机验收为准，若 tikv 断开不取消，超时+沉降仍保证终结上界（设计不依赖取消语义）。
+- 在途写取消/超时/退化语义已实证于生产同版 fork + TiKV 后端；commit-accepted 精确瞬间断开的窄竞态难以构造，由超时+余量双层覆盖（见上）。
 - 浏览器直连 WSS 的读在窗口内也 503（caddy 无法区分读/写）：已接受的降级，客户端应按 `Retry-After` 退避重连（配合 stream-restart 重连机制）。
 - hono 侧若有绕过 SDK 原型补丁的写路径（直接 HTTP 调库）：grep 审计+测试兜底，目前无此路径。

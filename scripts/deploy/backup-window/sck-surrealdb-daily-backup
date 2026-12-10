@@ -58,8 +58,10 @@ install -d -m 0700 -o ubuntu -g ubuntu "$RUN_DIR"
 install -d -m 2750 -o ubuntu -g ubuntu /var/lib/surrealdb-offsite-backup-receipts
 
 # 锁与 v1 同路径：防止 v1/v2 或两次运行并行。
-# SETTLE_SECONDS 在途写沉降窗口：必须 ≥ 主机 SurrealDB --transaction-timeout + 余量。
+# SETTLE_SECONDS 在途写沉降窗口：必须 ≥ 主机 SurrealDB 实际生效超时 + 余量。
 # 连接清零 ≠ 服务端事务结束（生产实证边界）；围栏杜绝新写后，在途写由超时终结。
+# 计时从「最后一道写入口确认关闭」（连接排空校验通过）起算，步骤耗时不抵扣；
+# 编排器运行时解析 drop-in 实际超时值校验，读不到/不符即 fail-closed。
 # 当前值 45s = 超时 30s（主机 drop-in 配置）+ 15s 余量；改动 drop-in 超时必须同步此处。
 SETTLE_SECONDS=45
 exec /usr/bin/flock -n /run/lock/surrealdb-offsite-backup.lock \

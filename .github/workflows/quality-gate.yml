@@ -126,8 +126,8 @@ jobs:
           /tmp/caddy version
 
       - name: Extract fork binary from pinned production image
-        # 在途写边界实证测试必须用生产同版本 fork；镜像 digest 与 compose 冒烟同源
-        #（.env.example 固定注释行），缺失即失败——不允许回退 vanilla。
+        # 在途写边界实证必须用生产同版本 fork（.4+sha.da48181e）；镜像 digest 与
+        # compose 冒烟同源（.env.example 固定注释行），缺失即失败——不允许回退旧版。
         run: |
           set -euo pipefail
           line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1 || true)"
@@ -143,11 +143,27 @@ jobs:
           chmod +x /tmp/surreal-fork
           /tmp/surreal-fork version
 
+      - name: Install pinned PD and TiKV binaries
+        # 在途写边界实证的生产证据等级要求 TiKV 后端（生产为 TiKV，rocksdb 不算数）。
+        # 单节点 PD+TiKV 由测试自举；二进制 sha256 固定校验防供应链替换。
+        run: |
+          set -euo pipefail
+          curl -sfL -o /tmp/pd.tgz "https://tiup-mirrors.pingcap.com/pd-v8.5.0-linux-amd64.tar.gz"
+          echo "40069970172f0aa14e655a2d5af09aae79c0688fedc47abdae84d7fd9ec34903  /tmp/pd.tgz" | sha256sum -c -
+          tar -xzf /tmp/pd.tgz -C /tmp pd-server
+          curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
+          echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
+          tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
+          /tmp/pd-server --version | head -1
+          /tmp/tikv-server --version | head -1
+
       - name: Test host maintenance and backup scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           CADDY_BINARY: /tmp/caddy
           SURREAL_FORK_BINARY: /tmp/surreal-fork
+          PD_BINARY: /tmp/pd-server
+          TIKV_BINARY: /tmp/tikv-server
         run: |
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
@@ -157,6 +173,9 @@ jobs:
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
           python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
+          # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，
+          # 故在途写边界模块单独以 sudo 运行（root 可提硬上限；非 root 运行时该模块自动 skip）。
+          sudo -E python3 -B scripts/deploy/backup-window/sck_inflight_boundary_test.py
           python3 -m unittest discover -s scripts/deploy/maintenance-fence -p "test_fence.py" -v
           python3 scripts/production-probe.test.py
           bun test cloudflare/probe-worker.test.ts cloudflare/edge-proxy.rum-error.test.ts
@@ -195,6 +214,10 @@ jobs:
           PUBLIC_PADDLE_CLIENT_TOKEN: test_gate_placeholder
           PUBLIC_PADDLE_PRICE_MAP: "{}"
         run: bash scripts/ci/build-production-sites.sh
+
+      # D59：登录前首屏/登录后壳共享同一产物，HTML/CSS/JS/SVG 中不得出现第三方字体域名
+      - name: Check no third-party font references in build output
+        run: node web/scripts/check-no-thirdparty-fonts.mjs web/dist
 
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径

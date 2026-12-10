@@ -429,10 +429,19 @@ class UnfenceIsolationTest(unittest.TestCase):
             if len(args) >= 3 and args[1] == "--wait" and "-C" in args:
                 return mock.Mock(returncode=1, stdout="", stderr="")
             return mock.Mock(returncode=0, stdout="", stderr="")
-        # firewall 本身被 patch；改为在 command 层模拟 -C 失败
+        # firewall 本身被 patch；改为在 command 层模拟 -C 失败。
+        # 状态化：firewall(True) 重新加规则后 -C 恢复——否则沉降后复核
+        #（正确地）fail-closed，测试不了重围成功的路径。
+        fw_state = {"missing": True}
+
+        def firewall_side_effect(enable):
+            fw_state["missing"] = not enable
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        bw.firewall.side_effect = firewall_side_effect
+
         def side(*args, **kwargs):
             if "-C" in args and "INPUT" in args:
-                return mock.Mock(returncode=1, stdout="", stderr="")
+                return mock.Mock(returncode=1 if fw_state["missing"] else 0, stdout="", stderr="")
             if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
                 return mock.Mock(returncode=0, stdout="sck-owner-a.service loaded active running x\n")
             if "is-active" in args:
@@ -520,8 +529,22 @@ class UnfenceIsolationTest(unittest.TestCase):
                     violations = bw.verify_fence_intact(bw.read_state(self.state_dir))
                     self.assertIn("caddy-runtime-not-fenced" if runtime is False
                                   else "caddy-runtime-unknown", violations)
-                # 完整路径：unfence+重围后终态围栏
-                with mock.patch.object(bw, "caddy_runtime_fenced", lambda *a, **k: runtime):
+                # 完整路径：unfence+重围后终态围栏。运行态状态化模拟：
+                # reload 后恢复为已围栏（持续 degrade 的正确结果就是 fail-closed，
+                # 那由 dedicated 用例覆盖，这里测重围成功路径）。
+                runtime_state = {"value": runtime}
+
+                def runtime_probe(*a, **k):
+                    return runtime_state["value"]
+
+                def recovering_side(*args, **kwargs):
+                    if len(args) >= 2 and args[1] == "reload":
+                        runtime_state["value"] = True
+                    return original_side_effect(*args, **kwargs)
+
+                original_side_effect = self._side_effect()
+                self.command.side_effect = recovering_side
+                with mock.patch.object(bw, "caddy_runtime_fenced", runtime_probe):
                     self.command.reset_mock()
                     state = bw.fence(self.state_dir)
                     self.assertTrue(state["fenced"])
@@ -1018,8 +1041,9 @@ class LiveConnectionDrainTest(unittest.TestCase):
                 upstream.shutdown()
 
 class SettleWindowTest(unittest.TestCase):
-    """在途写沉降窗口：fence 开始后 settle_seconds 内不得开始导出；
-    围栏步骤耗时可抵扣，超出部分才等待。"""
+    """在途写沉降窗口：从「最后一道写入口确认关闭」（连接排空校验通过）起
+    完整等待 settle_seconds；围栏步骤耗时不抵扣。运行时校验主机实际生效
+    超时，读不到/不符即 fail-closed。"""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1033,12 +1057,13 @@ class SettleWindowTest(unittest.TestCase):
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
             mock.patch.object(bw, "time"),
+            mock.patch.object(bw, "effective_db_timeouts",
+                              mock.Mock(return_value={"QUERY": 30, "TRANSACTION": 30})),
         ]
         for patcher in self.patches:
             patcher.start()
         bw.CADDYFILE.write_bytes(CADDY_SAMPLE)
         bw.command.return_value = mock.Mock(returncode=0, stdout="", stderr="")
-        # monotonic 秒表：真实推进但可控；sleep 无-op 但推进时钟
         self.clock = [1000.0]
         bw.time.monotonic = lambda: self.clock[0]
         bw.time.sleep = lambda seconds: self.clock.__setitem__(0, self.clock[0] + seconds)
@@ -1049,30 +1074,128 @@ class SettleWindowTest(unittest.TestCase):
             patcher.stop()
         self.tmp.cleanup()
 
-    def test_settle_waits_remaining_window(self):
+    def test_settle_waits_full_window_after_close(self):
         bw.fence(self.state_dir, settle_seconds=45)
         elapsed = self.clock[0] - 1000.0
-        self.assertGreaterEqual(elapsed, 45,
-                                f"沉降窗口未满 45s 即放行（实际 {elapsed}s）")
+        # 围栏步骤自身消耗 clock（flag sleep(3) 等），但沉降不抵扣步骤耗时：
+        # 排空校验通过后必须再完整等 45s。
+        self.assertGreaterEqual(elapsed, 45 + 3,
+                                f"沉降未从写入口关闭后完整计时（实际 {elapsed}s）")
 
     def test_settle_zero_disables(self):
         bw.fence(self.state_dir, settle_seconds=0)
         elapsed = self.clock[0] - 1000.0
         self.assertLess(elapsed, 45)
 
-    def test_fence_steps_count_toward_settle(self):
-        # 围栏步骤若已耗时 40s（monotonic 自然推进的语义），45s 窗口只需再等 5s。
-        # 模拟：每次命令调用推进 10s 系统时钟（caddy/firewall/owner 步骤耗时）
-        original_sleep = bw.time.sleep
-
+    def test_steps_do_not_count_toward_settle(self):
+        # 围栏步骤耗时 40s（模拟慢主机）：排空在第 40s 完成，导出不得在 45s 启动——
+        # 必须从第 40s 起再完整等 45s。
         def slow_command(*args, **kwargs):
             self.clock[0] += 4
             return mock.Mock(returncode=0, stdout="", stderr="")
         bw.command.side_effect = slow_command
+        closed_marker = [None]
+        original_verify = bw.verify_connections
+        bw.verify_connections = lambda: closed_marker.__setitem__(0, self.clock[0])
+        try:
+            bw.fence(self.state_dir, settle_seconds=45)
+        finally:
+            bw.verify_connections = original_verify
+        close_time = closed_marker[0]
+        end_time = self.clock[0]
+        self.assertIsNotNone(close_time)
+        after_close = end_time - close_time
+        self.assertGreaterEqual(after_close, 45,
+                                f"写入口关闭后只等了 {after_close}s（< 45s）——dot 复现的误放行")
+
+    def test_reuse_path_waits_full_settle(self):
+        # fenced=true 复用路径：此前完全不等待（dot 复现 (b)），
+        # 现在必须从复核通过起全程等待。
+        bw.write_state(self.state_dir, {"fenced": True, "owners": []})
         before = self.clock[0]
         bw.fence(self.state_dir, settle_seconds=45)
-        elapsed = self.clock[0] - before
-        self.assertGreaterEqual(elapsed, 45)
-        # 且不是「45s + 全部步骤耗时」的叠加——窗口从围栏开始时算
-        self.assertLess(elapsed, 90)
+        self.assertGreaterEqual(self.clock[0] - before, 45,
+                                "fenced=true 复用路径未全程沉降")
 
+    def test_timeout_mismatch_fail_closed(self):
+        bw.effective_db_timeouts.side_effect = RuntimeError("未配置超时")
+        with self.assertRaises(RuntimeError):
+            bw.fence(self.state_dir, settle_seconds=45)
+
+    def test_violation_during_settle_fail_closed(self):
+        # 沉降等待期间 owner 被外部拉起：导出前复核必须检出并 fail-closed。
+        active = {"sck-owner-a.service": True}
+
+        def stateful_command(*args, **kwargs):
+            if len(args) > 2 and args[0] == bw.SYSTEMCTL and args[1] == "list-units":
+                running = [u for u, a in active.items() if a]
+                lines = "".join(f"{u} loaded active running x\n" for u in running)
+                return mock.Mock(returncode=0, stdout=lines)
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "stop":
+                active[args[2]] = False
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 3 and args[0] == bw.SYSTEMCTL and args[1] == "start":
+                active[args[2]] = True
+                return mock.Mock(returncode=0, stdout="", stderr="")
+            if len(args) >= 4 and args[0] == bw.SYSTEMCTL and args[1] == "is-active":
+                return mock.Mock(returncode=0 if active.get(args[3]) else 3, stdout="")
+            return mock.Mock(returncode=0, stdout="", stderr="")
+        bw.command.side_effect = stateful_command
+
+        original_sleep = bw.time.sleep
+
+        def malicious_sleep(seconds):
+            # 沉降长睡期间，外部把 owner 拉起来
+            if seconds >= 15:
+                active["sck-owner-a.service"] = True
+            original_sleep(seconds)
+        bw.time.sleep = malicious_sleep
+
+        with self.assertRaises(RuntimeError) as ctx:
+            bw.fence(self.state_dir, settle_seconds=45)
+        self.assertIn("沉降期间围栏被破坏", str(ctx.exception))
+
+    def test_settle_below_timeout_plus_margin_fail_closed(self):
+        # 主机超时 30s + 余量 15s = 最小 45s；settle 40s 必须拒绝
+        with self.assertRaises(RuntimeError) as ctx:
+            bw.fence(self.state_dir, settle_seconds=40)
+        self.assertIn("fail-closed", str(ctx.exception))
+
+
+class EffectiveDbTimeoutsTest(unittest.TestCase):
+    """主机 drop-in 实际生效超时解析：读不到/缺失/禁用即 fail-closed。"""
+
+    def write_dropin(self, content):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        directory = Path(tmp.name)
+        (directory / "99-test.conf").write_text(content)
+        return directory
+
+    def test_parses_both_timeouts(self):
+        directory = self.write_dropin(
+            "ExecStart=/usr/bin/podman run --env SURREAL_QUERY_TIMEOUT=30s \
+"
+            "    --env SURREAL_TRANSACTION_TIMEOUT=45s \
+")
+        self.assertEqual(bw.effective_db_timeouts(directory), {"QUERY": 30, "TRANSACTION": 45})
+
+    def test_missing_dir_fails(self):
+        with self.assertRaises(RuntimeError):
+            bw.effective_db_timeouts(Path("/nonexistent-dropin-dir"))
+
+    def test_missing_timeout_fails(self):
+        directory = self.write_dropin("ExecStart=/usr/bin/podman run --env SURREAL_QUERY_TIMEOUT=30s\n")
+        with self.assertRaises(RuntimeError):
+            bw.effective_db_timeouts(directory)
+
+    def test_zero_timeout_fails(self):
+        directory = self.write_dropin(
+            "--env SURREAL_QUERY_TIMEOUT=0s --env SURREAL_TRANSACTION_TIMEOUT=30s\n")
+        with self.assertRaises(RuntimeError):
+            bw.effective_db_timeouts(directory)
+
+    def test_unconfigured_fails(self):
+        directory = self.write_dropin("ExecStart=/usr/bin/podman run surrealdb\n")
+        with self.assertRaises(RuntimeError):
+            bw.effective_db_timeouts(directory)

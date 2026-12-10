@@ -16,5 +16,5 @@
   <path d="M42 55C49 57 54 53 52 47" stroke="#F5C542" stroke-width="4.4" stroke-linecap="round"/>
   <path d="M42 55C49 57 54 53 52 47" stroke="#161513" stroke-width="3" stroke-linecap="round"/>
   <text x="74" y="37" fill="#F6F1E7" font-family="Noto Sans SC, sans-serif" font-size="25" font-weight="700" letter-spacing="3">吉吉</text>
-  <text x="75" y="51" fill="#A8A398" font-family="Plus Jakarta Sans, sans-serif" font-size="7" font-weight="600" letter-spacing="2">WORKSPACE</text>
+  <text x="75" y="51" fill="#A8A398" font-family="system-ui, sans-serif" font-size="7" font-weight="600" letter-spacing="2">WORKSPACE</text>
 </svg>
