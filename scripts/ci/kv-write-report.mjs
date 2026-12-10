@@ -39,35 +39,44 @@ console.log("按 namespace 拆分:");
 for (const [ns, n] of Object.entries(byNs).sort((a, b) => b[1] - a[1])) console.log(`  ${ns}: ${n}`);
 if (!Object.keys(byNs).length) console.log("  (无写入)");
 
-// D1 写入（schema 迭代中——错误原文输出）
-const d1Query = `query ($tag: String!, $since: Time!, $until: Time!) {
-  viewer { accounts(filter: { accountTag: $tag }) {
-    d1AnalyticsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
-      dimensions { databaseId }
-      sum { writeQueries, rowsWritten }
+// D1 写入：多候选 schema 探测——一次运行收集所有候选的结果/错误，加速迭代。
+async function gql(query, variables) {
+  const res = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify({ query, variables }),
+  });
+  return res.json();
+}
+const since = `${today}T00:00:00Z`;
+const until = new Date().toISOString();
+const vars = { tag: account, since, until };
+const candidates = [
+  ["sum.writeQueries/rowsWritten", `query ($tag: String!, $since: Time!, $until: Time!) {
+    viewer { accounts(filter: { accountTag: $tag }) {
+      d1AnalyticsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+        dimensions { databaseId }
+        sum { writeQueries rowsWritten }
+      } } } }`],
+  ["count-only", `query ($tag: String!, $since: Time!, $until: Time!) {
+    viewer { accounts(filter: { accountTag: $tag }) {
+      d1AnalyticsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+        count
+        dimensions { databaseId actionType }
+      } } } }`],
+  ["introspect-sum-type", `{ __type(name: "D1AnalyticsAdaptiveGroupsSum") { fields { name } } }`],
+  ["introspect-dims-type", `{ __type(name: "D1AnalyticsAdaptiveGroupsDimensions") { fields { name } } }`],
+];
+console.log("\nD1 写入（多候选 schema 探测）:");
+for (const [label, q] of candidates) {
+  try {
+    const payload = await gql(q, vars);
+    if (payload.errors?.length) {
+      console.log(`  [${label}] error: ${payload.errors[0]?.message?.slice(0, 200)}`);
+    } else {
+      console.log(`  [${label}] ok: ${JSON.stringify(payload.data).slice(0, 600)}`);
     }
-  } }
-}`;
-const d1Res = await fetch("https://api.cloudflare.com/client/v4/graphql", {
-  method: "POST",
-  headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-  body: JSON.stringify({ query: d1Query, variables: { tag: account, since: `${today}T00:00:00Z`, until: new Date().toISOString() } }),
-});
-const d1Payload = await d1Res.json();
-console.log("\nD1 写入:");
-if (d1Payload.errors?.length) {
-  console.log("graphql errors（原文，schema 迭代依据）:");
-  console.log(JSON.stringify(d1Payload.errors, null, 2).slice(0, 1500));
-} else {
-  const groups = d1Payload.data?.viewer?.accounts?.[0]?.d1AnalyticsAdaptiveGroups ?? [];
-  let d1total = 0;
-  const byDb = {};
-  for (const g of groups) {
-    const n = g.sum?.writeQueries ?? 0;
-    d1total += n;
-    byDb[g.dimensions?.databaseId ?? "unknown"] = (byDb[g.dimensions?.databaseId ?? "unknown"] ?? 0) + n;
+  } catch (e) {
+    console.log(`  [${label}] fetch error: ${String(e).slice(0, 120)}`);
   }
-  console.log(`当日 writeQueries 总计: ${d1total}`);
-  for (const [db, n] of Object.entries(byDb).sort((a, b) => b[1] - a[1])) console.log(`  ${db}: ${n}`);
-  if (!Object.keys(byDb).length) console.log("  (无写入)");
 }
