@@ -383,53 +383,134 @@ def verify_fence_intact(state):
 
 
 DROPIN_DIR = Path("/etc/systemd/system/surrealdb.service.d")
+PROC_ROOT = Path("/proc")
 SETTLE_MARGIN_SECONDS = 15
 
+_TIMEOUT_FLAG = re.compile(r"^--(query|transaction)-timeout[= ]?(.+)?$")
+_TIMEOUT_VALUE = re.compile(r"^([0-9]+)(s|m|h)?$")
 
-def effective_db_timeouts(dropin_dir=DROPIN_DIR):
-    """从主机 surrealdb drop-in 解析实际生效的 query/transaction 超时（秒）。
 
-    读不到、缺失或为 0（禁用）即抛错：无超时配置意味着在途写没有终结上界，
-    沉降窗口失去依据，必须 fail-closed 而不是按名义值空等。"""
-    pattern = re.compile(r"SURREAL_(QUERY|TRANSACTION)_TIMEOUT=([0-9]+)s")
-    found = {}
-    if dropin_dir.is_dir():
-        for conf in sorted(dropin_dir.glob("*.conf")):
-            try:
-                text = conf.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            for kind, seconds in pattern.findall(text):
-                found[kind] = int(seconds)
-    missing = {"QUERY", "TRANSACTION"} - set(found)
-    if missing:
-        raise RuntimeError(
-            f"主机 drop-in 未配置生效的 {sorted(missing)} 超时——在途写无终结上界，"
-            "拒绝在沉降窗口无依据的情况下备份")
-    if 0 in found.values():
-        raise RuntimeError("主机超时配置为 0（禁用）——在途写无终结上界，fail-closed")
+def _parse_timeout_seconds(raw):
+    match = _TIMEOUT_VALUE.match(raw.strip())
+    if not match:
+        return None
+    value = int(match.group(1))
+    unit = match.group(2) or "s"
+    if unit == "m":
+        value *= 60
+    elif unit == "h":
+        value *= 3600
+    return value
+
+
+def _read_proc_file(pid_dir, name):
+    try:
+        return (pid_dir / name).read_bytes()
+    except OSError:
+        return None
+
+
+def find_db_processes(proc_root=PROC_ROOT):
+    """扫描 procfs 找出运行中的 SurrealDB server 进程（argv 含 start 令牌）。
+
+    返回 [(pid, argv, environ_bytes)]。容器内进程在主机 procfs 同样可见，
+    environ 即 docker 注入后的实际生效环境。"""
+    found = []
+    try:
+        entries = list(proc_root.iterdir())
+    except OSError:
+        return found
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        if entry.name == str(os.getpid()):
+            continue
+        cmdline = _read_proc_file(entry, "cmdline")
+        if not cmdline:
+            continue
+        argv = [part.decode(errors="replace") for part in cmdline.split(b"\0") if part]
+        if len(argv) < 2 or "start" not in argv[1:]:
+            continue
+        if "surreal" not in Path(argv[0]).name:
+            continue
+        environ = _read_proc_file(entry, "environ") or b""
+        found.append((int(entry.name), argv, environ))
     return found
 
 
-def validate_settle_config(settle_seconds, dropin_dir=DROPIN_DIR):
-    """沉降配置的运行时校验：主机实际生效超时必须存在且 settle ≥ 超时+余量。
+def running_db_timeouts(proc_root=PROC_ROOT):
+    """运行中 SurrealDB 进程实际生效的 query/transaction 超时（秒）。
+
+    磁盘 drop-in 文本只是一面之词：可能只写在注释里、被 UnsetEnvironment
+    清掉、或被命令行覆盖（dot 复核 #699 复现的误判）。真正约束在途写的是
+    运行进程的生效配置——读 /proc/<pid>/environ 与 cmdline，命令行优先于
+    环境变量。进程不存在、读不到、缺失、为 0（禁用）或多个进程配置不一致
+    即抛错 fail-closed。"""
+    procs = find_db_processes(proc_root)
+    if not procs:
+        raise RuntimeError(
+            "找不到运行中的 SurrealDB server 进程——无法核验生效超时，fail-closed")
+    results = []
+    for pid, argv, environ in procs:
+        env_text = environ.decode(errors="replace")
+        timeouts = {}
+        for line in env_text.split("\0"):
+            for kind in ("QUERY", "TRANSACTION"):
+                prefix = f"SURREAL_{kind}_TIMEOUT="
+                if line.startswith(prefix):
+                    parsed = _parse_timeout_seconds(line[len(prefix):])
+                    if parsed is not None:
+                        timeouts[kind] = parsed
+        index = 0
+        while index < len(argv):
+            flag = _TIMEOUT_FLAG.match(argv[index])
+            if flag:
+                kind = flag.group(1).upper()
+                if flag.group(2):
+                    raw = flag.group(2)
+                elif index + 1 < len(argv):
+                    raw = argv[index + 1]
+                else:
+                    raw = ""
+                parsed = _parse_timeout_seconds(raw)
+                if parsed is not None:
+                    timeouts[kind] = parsed  # 命令行优先于环境变量
+            index += 1
+        results.append((pid, timeouts))
+    first = results[0][1]
+    for pid, timeouts in results[1:]:
+        if timeouts != first:
+            raise RuntimeError(
+                f"多个 SurrealDB server 进程且生效超时不一致（{results}）——fail-closed")
+    missing = {"QUERY", "TRANSACTION"} - set(first)
+    if missing:
+        raise RuntimeError(
+            f"运行中 SurrealDB 进程（pid {results[0][0]}）未生效 {sorted(missing)} 超时"
+            "——在途写无终结上界，拒绝在沉降窗口无依据的情况下备份")
+    if 0 in first.values():
+        raise RuntimeError("运行进程超时配置为 0（禁用）——在途写无终结上界，fail-closed")
+    return first
+
+
+def validate_settle_config(settle_seconds, proc_root=PROC_ROOT):
+    """沉降配置的运行时校验：运行进程实际生效超时必须存在且 settle ≥ 超时+余量。
     读到的不符合预期就 fail-closed，绝不按名义值空等。"""
     if settle_seconds <= 0:
         return
-    timeouts = effective_db_timeouts(dropin_dir)
+    timeouts = running_db_timeouts(proc_root)
     ceiling = max(timeouts.values())
     required = ceiling + SETTLE_MARGIN_SECONDS
     if settle_seconds < required:
         raise RuntimeError(
-            f"沉降窗口 {settle_seconds}s < 主机实际生效超时 {ceiling}s + 余量 "
+            f"沉降窗口 {settle_seconds}s < 运行进程实际生效超时 {ceiling}s + 余量 "
             f"{SETTLE_MARGIN_SECONDS}s——在途写可能在导出开始后仍在提交，fail-closed")
 
 
-def settle_inflight(settle_seconds, closed_at, dropin_dir=DROPIN_DIR):
+def settle_inflight(settle_seconds, closed_at, proc_root=PROC_ROOT):
     """在途写沉降：从「最后一道写入口确认关闭」（closed_at）起等待 settle_seconds。"""
     if settle_seconds <= 0:
         return
-    validate_settle_config(settle_seconds, dropin_dir)
+    validate_settle_config(settle_seconds, proc_root)
     remaining = settle_seconds - (time.monotonic() - closed_at)
     if remaining > 0:
         time.sleep(remaining)
@@ -443,8 +524,8 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
     （客户端断开后在途写可能继续提交——生产实证边界）。计时从「最后一道
     写入口确认关闭」（连接排空校验通过时刻）起算——在那一刻全部写入路径
     都已关闭，任何在途写只能是在此之前开始的，其终结上界为主机超时；
-    因此窗口必须 ≥ 主机实际生效超时 + 余量，运行时解析 drop-in 校验，
-    读不到或不符即 fail-closed。"""
+    因此窗口必须 ≥ 实际生效超时 + 余量——生效值以运行进程的 environ/cmdline
+    为准（磁盘文本只是一面之词），运行时核验，读不到或不符即 fail-closed。"""
     if flag_file is None:
         flag_file = FLAG_FILE
     state = read_state(state_dir)

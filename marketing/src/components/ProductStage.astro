@@ -12,7 +12,7 @@ const { locale } = Astro.props;
 const t = chromeCopy[locale].stage;
 ---
 
-<div class="stage-wrap" aria-label={t.label}>
+<div class="stage-wrap" role="img" aria-label={t.label}>
   <div class="stage-shadow" aria-hidden="true"></div>
   <div class="stage">
     <div class="window-bar">

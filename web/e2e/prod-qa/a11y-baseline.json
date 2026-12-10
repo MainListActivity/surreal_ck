@@ -6,5 +6,9 @@
   "mkt-zh-home": {
     "serious": 1,
     "note": "同 mkt-en-home：.card-index 装饰性水印，生产实测确定存在。"
+  },
+  "mkt-zh-bankruptcy": {
+    "serious": 1,
+    "note": "同 mkt-en-home：.card-index 装饰性水印（D56 D-3 豁免，已补 aria-hidden=true）。"
   }
 }
