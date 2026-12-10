@@ -35,6 +35,36 @@ async function fillSecret(locator: import("@playwright/test").Locator, value: st
   }
 }
 
+// 凭证只填进可信 origin：公开仓库的 QA 凭证若被重定向/嵌入到攻击者控制的页面即泄露。
+// 填任何凭证前校验宿主页与目标 frame 的 origin——必须是 https 且在可信主机白名单内，
+// 未知即停（含 iframe 与跳转后形态）。可信主机：应用 l.maplayer.top、IdP o.maplayer.top；
+// QA_FIXTURE 本地假 IdP（127.0.0.1/localhost）仅在 fixture 模式放行。
+const TRUSTED_HOSTS = new Set(["l.maplayer.top", "o.maplayer.top", "www.maplayer.top"]);
+
+function isTrustedUrl(rawUrl: string, allowFixture: boolean): boolean {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "https:") {
+      return allowFixture && url.protocol === "http:" && (url.hostname === "127.0.0.1" || url.hostname === "localhost");
+    }
+    return TRUSTED_HOSTS.has(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedCredentialTarget(page: Page, frame: Frame): void {
+  const allowFixture = process.env.QA_FIXTURE === "1";
+  const pageUrl = page.url();
+  const frameUrl = frame.url();
+  if (!isTrustedUrl(pageUrl, allowFixture)) {
+    throw new Error(`凭证填写目标不可信：宿主页 origin 不在白名单（${pageUrl.split("?")[0]}）——停止，不填凭证`);
+  }
+  if (!isTrustedUrl(frameUrl, allowFixture)) {
+    throw new Error(`凭证填写目标不可信：登录框 frame origin 不在白名单（${frameUrl.split("?")[0]}）——停止，不填凭证`);
+  }
+}
+
 async function findLoginFrame(page: Page): Promise<{ frame: Frame; emailSelector: string } | null> {
   for (const frame of page.frames()) {
     for (const sel of EMAIL_SELECTORS) {
@@ -83,11 +113,13 @@ export async function loginWithPassword(
   }
 
   const { frame } = target;
+  assertTrustedCredentialTarget(page, frame);
   await fillSecret(frame.locator(target.emailSelector).first(), email);
 
   let passwordFilled = false;
   for (const sel of PASSWORD_SELECTORS) {
     if ((await frame.locator(sel).count()) > 0) {
+      assertTrustedCredentialTarget(page, frame);
       await fillSecret(frame.locator(sel).first(), password);
       passwordFilled = true;
       break;
@@ -101,6 +133,7 @@ export async function loginWithPassword(
       for (const sel of PASSWORD_SELECTORS) {
         try {
           if ((await frame.locator(sel).count()) > 0) {
+            assertTrustedCredentialTarget(page, frame);
             await fillSecret(frame.locator(sel).first(), password);
             passwordFilled = true;
             break;
