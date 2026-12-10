@@ -28,18 +28,22 @@ fork 实证（sck_inflight_boundary_test.py，**生产同版 fork .4+sha.da48181
 - 提交延迟量级：千行批量提交秒级以内（余量 15s 覆盖一个数量级以上）
 - 导出不受 query/transaction timeout 约束（451MB 导出 4.7s 完成于 3s 超时配置下，rocksdb 实证）——备份与超时配置无冲突
 
-### 上界算术（fork 源码级，da48181e 实证阅读）
+### 上界算术（2026-12-10 修正——原算术作废，v2 以 fork 屏障原语为放行前提）
 
-fork 执行器架构决定了在途写的确定上界链：
+**修正声明**：此前版本的算术（commit RPC 受 tikv client `request_timeout_secs` 10s 限定，settle 45 = 30+15）**经进一步源码阅读证伪**——tikv 后端自带 `WRITE_COMMIT_BOUND = 50s`（`kvs-tikv/src/lib.rs`：跨 region 两阶段提交的上界，RPC 层会重试，fork 级上界才是有效约束），且被放弃的 commit 由 fork 按 `ABANDONED_COMMIT_SETTLE = 30s` 继续追踪。最坏可见性时刻 = T_close + 事务超时 30s + 50s + 30s = **T_close + 110s**，固定 settle 窗口在数学上无法闭环。
 
-1. **语句计算**严格包裹在 transaction-timeout 预算内（`common::time::timeout(left, execute)`），超时即 `txn.cancel()` 回滚——计算阶段无上界情形不存在
-2. **普通写**（无 after-commit 等待）的 commit 在查询 future 内联执行；客户端断开 → future 丢弃 → 事务取消（分阶段断开实证：92% 进度点断开仍不提交）
-3. **带 after-commit 等待的写**（索引构建等）commit 在 detached task 运行——客户端断开**不撤回**（这正是 dot 生产复现的机制），但仍受两层约束：tikv client `request_timeout_secs`（默认 10s）限定 commit RPC 时长；不确定态事务由 TiKV 锁 TTL 机制最终解决（TTL 过期回滚不可见）
-4. **未配置超时时 `after_commit_bound` 返回 None——commit 无期限**。这从源码证明了「主机必须配置超时」不是加固而是前提
+**正确机制 fork 已内置**：完整的写屏障子系统（`core/src/kvs/write_barrier.rs`，为索引构建设计）——`LiveWrites` 按 epoch 计数全部在途写（开启计入、commit/cancel 返回计出），**被放弃的 commit 也在计数中保持 30s**（hold_commit）；epoch 围栏可在 commit 时拒止新写。这正是「已受理 COMMIT 有确定上界且可观测」的现成答案，但当前仅供索引构建内部使用，无用户面暴露。
 
-余量算术：写开始 T0 < T_close（写入口关闭）；commit 最晚在 T0+30s（超时）开始，RPC 最长 10s → 可见性上界 T0+40s < T_close+40s。settle 45s = 30 + 15，其中 15s 余量 = 10s（tikv request timeout）+ 5s 缓冲。**若主机调大 tikv request timeout 或 query/transaction timeout，settle 必须同步重算**（运行时校验只核对 fork 超时，tikv request timeout 为默认 10s 是算术前提）。
+**放行前提**：fork 暴露写静默原语（`SYSTEM QUIESCE WRITES`）后，备份编排改为事件驱动屏障等待，固定 settle 退役为第一重减损。完整方案（改什么/风险/验证）见 [fork-write-quiescence-proposal.md](fork-write-quiescence-proposal.md)。在此之前 v2 首跑暂停，v1 每晚停机备份一致性无回退。
 
-诚实声明：退化实验的 SIGSTOP 场景覆盖 stall 类退化（无迟到提交实证）；RPC 层重试是否叠加超出 request timeout 未实证，由 5s 缓冲与 TiKV TTL 回滚机制兜底。超时对长查询的影响盘点：业务写/读为毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA 维护操作——两者均为操作员值守动作，命中超时即报错可重试。导出不受超时约束另有一重源码证据：`Datastore::export` 是 kvs 层流式扫描，不经执行器（超时强制执行点在执行器），与两后端实证一致。
+fork 执行器架构事实（仍然成立）：
+
+1. **语句计算**严格包裹在 transaction-timeout 预算内（`common::time::timeout(left, execute)`），超时即 `txn.cancel()` 回滚
+2. **普通写**的 commit 在查询 future 内联执行；客户端断开 → future 丢弃 → 事务取消（TiKV 实证：HTTP/WS 断开均不提交，WS 实证含握手完成证据）
+3. **带 after-commit 等待的写** commit 在 detached task 运行——客户端断开**不撤回**（dot 生产复现的机制），结局判定受 `WRITE_COMMIT_BOUND` 约束，被放弃后由 `LiveWrites.hold_commit` 继续追踪 30s
+4. **未配置超时时 `after_commit_bound` 返回 None——commit 无期限**：主机配置超时仍是前提（运行进程核验，非磁盘文本）
+
+超时影响盘点：业务写/读毫秒级；AI 工具调用为多次小查询编排；唯二受影响候选是 migration 单事务与 REBUILD QUOTA——操作员值守可重试。导出不受超时约束：`Datastore::export` 是 kvs 层流式扫描不经执行器，与两后端实证一致。
 
 ## 窗口缩短
 
