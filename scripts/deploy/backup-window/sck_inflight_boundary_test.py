@@ -478,6 +478,11 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         self.assertEqual(receipt.get("backup_rc"), 0)
         self.assertTrue(receipt.get("unfence_ok"))
         self.assertEqual(receipt.get("archive_object"), "t.cms")
+        # epoch 双端核验：开始与结束令牌都在且相等——真实 fork 的令牌语义实证
+        self.assertIsInstance(receipt.get("quiesce_token_start"), int,
+                              f"激活未捕获 epoch 令牌: {receipt}")
+        self.assertEqual(receipt.get("quiesce_token_start"), receipt.get("quiesce_token_end"),
+                         f"epoch 不连续: {receipt}")
         # 窗口结束后写确实恢复（lease 60s 未到——是 UNQUIESCE 解除的）
         cluster.sql("CREATE w:after_positive SET v = 1;")
         self.assertIn("w:after_positive", cluster.rows(), "解围栏后写未恢复")

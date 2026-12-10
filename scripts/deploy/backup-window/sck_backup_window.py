@@ -582,13 +582,19 @@ CANARY_DB = "canary"
 
 
 def ensure_canary_store(endpoint, auth):
-    """在围栏预检阶段（屏障激活前）建立 canary 专用 ns/db。
+    """在围栏预检阶段（屏障激活前）建立 canary 专用 ns/db 并写一行预热。
 
     必须是激活前：DEFINE 本身是目录写，屏障激活后会被拒。库体极小且
-    常驻——每晚的 canary 行在解围栏后删除，ns/db 骨架保留无害。"""
+    常驻——每晚的 canary 行在解围栏后删除，ns/db 骨架保留无害。
+    预热行的理由：数据库内首次写的 quota 引导路径不停留在 lease 内应答
+    （fork 实证边缘）——canary 探测若恰好是该库史上首写，会挂起整个
+    导出窗口而非快速被拒。预检时写一行（随后每晚的 DELETE 不清库骨架），
+    首次探测起即为已开业库的写，享受快速拒绝语义。"""
     sql_statement(endpoint, auth, f"DEFINE NAMESPACE IF NOT EXISTS {CANARY_NS};")
     sql_statement(endpoint, auth, f"DEFINE DATABASE IF NOT EXISTS {CANARY_DB};",
                   ns=CANARY_NS)
+    sql_statement(endpoint, auth, "UPSERT backup_canary:warmup SET n = 0;",
+                  ns=CANARY_NS, db=CANARY_DB)
 
 
 def probe_write(endpoint, auth):
