@@ -387,6 +387,29 @@ is_terminal() {
   esac
 }
 
+# 只替换这个 release 的状态文件；路径位于部署用户独占的 0700 目录。
+# mktemp 初始 0600，内容完整后才发布。不要依赖调用方 umask 或旧 inode 的权限。
+publish_state_file() (
+  local dest=$1 tmp
+  tmp=$(mktemp "${dest}.tmp.XXXXXXXX") || exit 1
+  trap 'rm -f -- "$tmp"' EXIT
+  command cat > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$dest" || exit 1
+  # 核对最终路径，不把日志、路径或文件内容带入错误输出。
+  python3 -c '
+import os, stat, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+with os.fdopen(fd, "rb") as f:
+    st = os.fstat(f.fileno())
+    if not (stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode) == 0o644
+            and st.st_uid == os.geteuid() and st.st_nlink == 1):
+        sys.exit(1)
+    if len(sys.argv) == 3:
+        expected = b"sha=" + sys.argv[2].encode("ascii")
+        if [line.rstrip(b"\n") for line in f if line.startswith(b"sha=")] != [expected]:
+            sys.exit(1)
+' "$@" 2>/dev/null || { echo "origin release-state verification failed" >&2; exit 1; }
+)
+
 # 原子替换状态文件。只写状态、阶段、路径、批准号、进程号、时间与阶段标记，不写 env 值。
 write_state() {
   state=$1
@@ -395,7 +418,6 @@ write_state() {
   updated_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   echo "state: $state phase=$phase $note" >&2
   [ -n "$state_file" ] || return 0
-  local tmp="$state_file.tmp.$$"
   {
     echo "state=$state"
     echo "release_id=$release_id"
@@ -415,8 +437,10 @@ write_state() {
     echo "log=$log_file"
     echo "note=$note"
     echo "alert_note=$alert_note"
-  } > "$tmp"
-  mv -f "$tmp" "$state_file"
+  } | publish_state_file "$state_file" "$sha" || return 1
+  if is_terminal "$state" && [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+    printf 'origin release-state verified: mode=0644 sha=%s\n' "$sha" >&2
+  fi
 }
 
 finish_phase_timing() {
@@ -670,10 +694,9 @@ kill_tree() {
 # 把某激活的状态文件原子改成终态 failed：只重写 state/updated_at/note 三行，其余行原样保留；
 # 不动 current、env、服务。
 mark_failed_state() {
-  local id=$1 msg=$2 f tmp now
+  local id=$1 msg=$2 f now
   f="$state_dir/$id.state"
   [ -f "$f" ] || return 0
-  tmp="$f.tmp.$$"
   now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   while IFS= read -r line; do
     case "$line" in
@@ -682,7 +705,7 @@ mark_failed_state() {
       note=*) echo "note=$msg" ;;
       *) echo "$line" ;;
     esac
-  done < "$f" > "$tmp" && mv -f "$tmp" "$f"
+  done < "$f" | publish_state_file "$f"
 }
 
 # reclaim_stuck_activation <other-id> <lock-owner-pid> <new-release-id>：

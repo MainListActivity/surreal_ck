@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { HEALTH_CLOCK_STUB, type TrialCompat, workerExited, writeTrialTree } from "./origin-release-fixtures";
@@ -421,6 +421,7 @@ describe("origin-release 生命周期（脚本级）", () => {
   describe("正向发布与幂等", () => {
     t("正向发布（显式 + 过滤目标）：登记运行、健康收敛、切换与 env 增改生效、暂存件清理", async () => {
       const h = makeHarness();
+      appendFileSync(h.prelude, "\numask 000\n");
       const id = "rel-ci-ok";
       const staged = stageRelease(h, id, { target: "explicit", filtered: true });
       const r = launch(h, id);
@@ -429,6 +430,7 @@ describe("origin-release 生命周期（脚本级）", () => {
 
       const s = await waitTerminal(h, id);
       expect(s.state).toBe("healthy");
+      expect(statSync(join(h.stateDir, `${id}.state`)).mode & 0o7777).toBe(0o644);
       expect(currentBasename(h)).toBe(id);
 
       const env = readText(h.envFile);
@@ -444,6 +446,7 @@ describe("origin-release 生命周期（脚本级）", () => {
       expect(countPrefix(calls, "systemctl:stop")).toBe(0);
 
       const log = run(h, ["--log", id]).stdout;
+      expect(log).toContain(`origin release-state verified: mode=0644 sha=${SHA}`);
       expect(log).toContain("env: set REVIEW_FIXTURE");
       expect(log).toContain("env: set NEW_K");
       expect(log).not.toContain("after-value-7f3");
@@ -541,12 +544,21 @@ describe("origin-release 生命周期（脚本级）", () => {
         switched: "0",
         worker_pid: String(await deadPid()),
       });
+      const oldState = join(h.stateDir, `${id}.state`);
+      chmodSync(oldState, 0o664);
+      const untouched = join(h.stateDir, "other-history.state");
+      writeFileSync(untouched, "unchanged");
+      chmodSync(untouched, 0o664);
+      appendFileSync(h.prelude, "\numask 000\n");
       expect(status(h, id).state).toBe("interrupted");
       const r = run(h, ["--recover", id]);
       expect(r.exitCode).toBe(0);
       expect(r.stdout).toContain(`recovery-started=${id}`);
       const s = await waitTerminal(h, id);
       expect(s.state).toBe("failed");
+      expect(statSync(oldState).mode & 0o7777).toBe(0o644);
+      expect(statSync(untouched).mode & 0o7777).toBe(0o664);
+      expect(readText(untouched)).toBe("unchanged");
       expect(s.note).toContain("nothing rolled back");
       expect(hostCalls(h)).toEqual([]);
       expect(existsSync(staged.archive)).toBe(false);
