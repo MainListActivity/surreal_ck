@@ -35,6 +35,16 @@
     onAction={() => (dialogOpen = true)}
   >
     <AccountActions />
+    {#if canCreate}
+      <!-- 2A：canCreate 是部署级开关，不代表逐用户试用资格；给自助注册用户明确出口 -->
+      <p class="exit-hint">
+        {copy.trialExitHint}
+        <a href={$workspaceCatalog.language === "zh" ? "https://www.maplayer.top/zh/trial/" : "https://www.maplayer.top/early-access/"} target="_blank" rel="noreferrer">{copy.trialExitLinkLabel}</a>
+      </p>
+      <p class="exit-hint">{copy.inviteHint}</p>
+    {:else}
+      <p class="exit-hint">{copy.inviteHint}</p>
+    {/if}
   </EmptyState>
 
   {#if dialogOpen}
@@ -59,5 +69,19 @@
   .language {
     position: absolute;
     inset: 16px 16px auto auto;
+  }
+
+  .exit-hint {
+    max-width: 26rem;
+    margin-top: 0.75rem;
+    font-size: 0.8rem;
+    line-height: 1.5;
+    color: var(--text-2, #667085);
+    text-align: center;
+  }
+
+  .exit-hint a {
+    color: inherit;
+    text-decoration: underline;
   }
 </style>
