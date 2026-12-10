@@ -147,14 +147,68 @@ function countTemplateDdl(sql: string): number {
   return [...sql.matchAll(/^\s*(?:DEFINE|ALTER|REMOVE|REBUILD)\b/gim)].length;
 }
 
-// 绿地开通把索引构建改为 CONCURRENTLY：fork 对阻塞式 DEFINE INDEX 在语句提交后等待构建
-// 完成（TiKV+drain 生产实测每个 ~250-400ms，构建须等写栅栏排空），而 CONCURRENTLY 目录
-// 变更立即生效、构建转入后台。绿地库在索引定义后的写入经写路径自索引（唯一约束即时生效），
-// 后台回填对空表平凡；既有的写屏障机制保证构建与在途写入的一致。存量库升级路径不经此处。
+// 绿地开通把「已有数据表」的索引构建改为 CONCURRENTLY：fork 对阻塞式 DEFINE INDEX 在语句
+// 提交后等待构建完成，表内有种子写入时须扫描回填（TiKV+drain 生产实测每个 ~250-400ms），
+// CONCURRENTLY 目录变更立即生效、构建转入后台，写路径自索引保证一致。空表索引保持阻塞：
+// 空表构建不必回填，阻塞成本远低于有数据表，且不为后台构建队列添压——并发开通时
+// 后台构建积压是写事务冲突与开通失败的主要来源。判定规则：目标表在本迁移或更早迁移中
+// 出现过写入（CREATE/INSERT/UPSERT/UPDATE/RELATE）即视为有数据，保守偏向 CONCURRENTLY。
+const DEFINE_INDEX_STATEMENT_RE = /(DEFINE\s+INDEX\b[\s\S]*?)(;)/gi;
+const INDEX_TABLE_RE = /ON\s+(?:TABLE\s+)?([A-Za-z_][\w]*)/i;
+const SEED_WRITE_RE = /\b(?:CREATE|INSERT\s+INTO|UPSERT|UPDATE|RELATE)\s+(?:ONLY\s+)?([A-Za-z_][\w]*)/gi;
+
 export function withConcurrentIndexBuilds(sql: string): string {
-  return sql.replace(/(DEFINE\s+INDEX\b[\s\S]*?)(;)/gi, (match, head: string, semi: string) =>
+  return sql.replace(DEFINE_INDEX_STATEMENT_RE, (match, head: string, semi: string) =>
     /CONCURRENTLY\s*$/i.test(head.trimEnd()) ? match : `${head} CONCURRENTLY${semi}`);
 }
+
+export function withSelectiveConcurrentIndexBuilds<T extends { sql: string }>(scripts: readonly T[]): T[] {
+  const seededTables = new Set<string>();
+  return scripts.map(script => {
+    // 先扫描本脚本的写入再转换：同脚本内先写种子后建索引时，定义点表内已有数据。
+    for (const write of script.sql.matchAll(SEED_WRITE_RE)) seededTables.add(write[1]!);
+    const sql = script.sql.replace(DEFINE_INDEX_STATEMENT_RE, (match, head: string, semi: string) => {
+      const table = INDEX_TABLE_RE.exec(head)?.[1];
+      if (!table || !seededTables.has(table)) return match;
+      return /CONCURRENTLY\s*$/i.test(head.trimEnd()) ? match : `${head} CONCURRENTLY${semi}`;
+    });
+    return { ...script, sql };
+  });
+}
+
+// 模板阶段的进程内并发门：同时进行模板应用的开通不超过 MAX_CONCURRENT_TEMPLATE_PHASES 个，
+// 其余在 FIFO 队列等待。生产为单 origin 进程，进程内门即是全量覆盖；并发开通时
+// 后台索引构建与批量提交互相挤压是写事务冲突与开通失败的主要来源，限量直接削峰。
+const MAX_CONCURRENT_TEMPLATE_PHASES = 2;
+
+function createTemplatePhaseGate(maxConcurrent: number) {
+  let active = 0;
+  const waiters: Array<() => void> = [];
+  return async function acquire(): Promise<{ release: () => void; waited: boolean }> {
+    let waited = false;
+    if (active >= maxConcurrent) {
+      waited = true;
+      // 槽位由释放方直接让渡给队首等待者（不再经过 active 计数），避免让渡与
+      // 新调用者竞争导致并发数超限。
+      await new Promise<void>(resolve => waiters.push(resolve));
+    } else {
+      active += 1;
+    }
+    let released = false;
+    return {
+      waited,
+      release: () => {
+        if (released) return;
+        released = true;
+        const next = waiters.shift();
+        if (next) next();
+        else active -= 1;
+      },
+    };
+  };
+}
+
+const acquireTemplatePhaseSlot = createTemplatePhaseGate(MAX_CONCURRENT_TEMPLATE_PHASES);
 
 export async function runProvisioningTransaction(
   db: CreateWorkspaceClient,
@@ -1297,6 +1351,15 @@ async function tryCreateWorkspace({
   });
 
   let templateVersion = 0;
+  reportProgress({ stage: "queued" });
+  const templateSlot = await acquireTemplatePhaseSlot();
+  if (templateSlot.waited) {
+    console.info("[provisioning] template slot acquired after queue", {
+      claim: trial?.claimId, dbName: provisionedDbName,
+    });
+  }
+  // 排队时间不计入重试/超时预算：预算从实际进入模板阶段起算。
+  budget.resetDeadline();
   const templateStarted = performance.now();
   try {
     await assertOwned(workspace);
@@ -1308,10 +1371,7 @@ async function tryCreateWorkspace({
         return injectedControlPlane ? session.query(sql, params) : writeWorkspace(session, sql, params ?? {});
       },
     };
-    const scripts = (await loadScripts()).map(script => ({
-      ...script,
-      sql: withConcurrentIndexBuilds(script.sql),
-    }));
+    const scripts = withSelectiveConcurrentIndexBuilds(await loadScripts());
     const selection = selectContinuousEligibleMigrations(scripts, {
       engineCapabilities,
       quotaMigrationState: workspace.quotaMigrationState,
@@ -1523,6 +1583,7 @@ async function tryCreateWorkspace({
       dbName: provisionedDbName,
     };
   } finally {
+    templateSlot.release();
     console.info("[provisioning] template phase ended", {
       claim: trial?.claimId, dbName: provisionedDbName, templateVersion, elapsedMs: Math.round(performance.now() - templateStarted),
     });

@@ -11,6 +11,7 @@ import {
   runProvisioningTransaction,
   type CreateWorkspaceClient,
   type CreateWorkspaceSessionFactory,
+  withSelectiveConcurrentIndexBuilds,
 } from "./create-workspace";
 import type { IdpTokenScopeAdapter } from "./idp-scope-adapter";
 import type { SurrealTokenScope } from "./workspace-scope";
@@ -696,5 +697,31 @@ describe("createWorkspace lifecycle", () => {
     const result = await creator.createWorkspace(baseInput());
     expect(result.kind).toBe("provisioning_error");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("withSelectiveConcurrentIndexBuilds", () => {
+  test("空表索引保持阻塞，种子写入表的索引转 CONCURRENTLY", () => {
+    const scripts = [
+      { sql: "DEFINE TABLE empty_t SCHEMAFULL; DEFINE INDEX x1 ON TABLE empty_t FIELDS f1;" },
+      { sql: "CREATE seeded_t CONTENT { a: 1 }; DEFINE INDEX x2 ON TABLE seeded_t FIELDS a;" },
+      { sql: "DEFINE INDEX x3 ON seeded_t FIELDS a; DEFINE INDEX x4 ON TABLE empty_t FIELDS f1;" },
+    ];
+    const out = withSelectiveConcurrentIndexBuilds(scripts);
+    expect(out[0]!.sql).not.toContain("CONCURRENTLY");
+    // 同脚本先写种子后建索引：定义点表内已有数据
+    expect(out[1]!.sql).toContain("x2 ON TABLE seeded_t FIELDS a CONCURRENTLY");
+    // 跨脚本：earlier 迁移写入的表后续索引也转换
+    expect(out[2]!.sql).toContain("x3 ON seeded_t FIELDS a CONCURRENTLY");
+    expect(out[2]!.sql).not.toContain("x4 ON TABLE empty_t FIELDS f1 CONCURRENTLY");
+  });
+
+  test("已带 CONCURRENTLY 的语句不重复追加", () => {
+    const scripts = [
+      { sql: "CREATE t SET a = 1;" },
+      { sql: "DEFINE INDEX x1 ON t FIELDS a CONCURRENTLY;" },
+    ];
+    const out = withSelectiveConcurrentIndexBuilds(scripts);
+    expect(out[1]!.sql.match(/CONCURRENTLY/g)).toHaveLength(1);
   });
 });
