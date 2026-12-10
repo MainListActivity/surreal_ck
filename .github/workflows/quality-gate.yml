@@ -165,6 +165,8 @@ jobs:
           PD_BINARY: /tmp/pd-server
           TIKV_BINARY: /tmp/tikv-server
         run: |
+          # TiKV 启动自检要求 fd 软上限 ≥ 123880（CI 默认 65536 会 FATAL 退出）。
+          ulimit -n 524288 || ulimit -n 200000 || true
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
