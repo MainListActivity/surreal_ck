@@ -1057,7 +1057,7 @@ class SettleWindowTest(unittest.TestCase):
             mock.patch.object(bw, "firewall"),
             mock.patch.object(bw, "command"),
             mock.patch.object(bw, "time"),
-            mock.patch.object(bw, "effective_db_timeouts",
+            mock.patch.object(bw, "running_db_timeouts",
                               mock.Mock(return_value={"QUERY": 30, "TRANSACTION": 30})),
         ]
         for patcher in self.patches:
@@ -1118,7 +1118,7 @@ class SettleWindowTest(unittest.TestCase):
                                 "fenced=true 复用路径未全程沉降")
 
     def test_timeout_mismatch_fail_closed(self):
-        bw.effective_db_timeouts.side_effect = RuntimeError("未配置超时")
+        bw.running_db_timeouts.side_effect = RuntimeError("未配置超时")
         with self.assertRaises(RuntimeError):
             bw.fence(self.state_dir, settle_seconds=45)
 
@@ -1162,40 +1162,90 @@ class SettleWindowTest(unittest.TestCase):
         self.assertIn("fail-closed", str(ctx.exception))
 
 
-class EffectiveDbTimeoutsTest(unittest.TestCase):
-    """主机 drop-in 实际生效超时解析：读不到/缺失/禁用即 fail-closed。"""
+class RunningDbTimeoutsTest(unittest.TestCase):
+    """运行进程生效超时核验：读 /proc/<pid>/environ+cmdline（磁盘文本不作数）。
+    进程不存在/读不到/缺失/禁用/多进程不一致即 fail-closed。"""
 
-    def write_dropin(self, content):
+    def make_procfs(self, entries):
+        """entries: {pid: (argv_list, env_dict)}——构造假 procfs。"""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        directory = Path(tmp.name)
-        (directory / "99-test.conf").write_text(content)
-        return directory
+        root = Path(tmp.name)
+        for pid, (argv, env) in entries.items():
+            pid_dir = root / str(pid)
+            pid_dir.mkdir()
+            (pid_dir / "cmdline").write_bytes(b"\0".join(a.encode() for a in argv) + b"\0")
+            (pid_dir / "environ").write_bytes(
+                b"\0".join(f"{k}={v}".encode() for k, v in env.items()) + b"\0")
+        return root
 
-    def test_parses_both_timeouts(self):
-        directory = self.write_dropin(
-            "ExecStart=/usr/bin/podman run --env SURREAL_QUERY_TIMEOUT=30s \
-"
-            "    --env SURREAL_TRANSACTION_TIMEOUT=45s \
-")
-        self.assertEqual(bw.effective_db_timeouts(directory), {"QUERY": 30, "TRANSACTION": 45})
+    def server_argv(self, *extra):
+        return ["/surreal", "start", "--user", "root", "--bind", "127.0.0.1:8000", *extra]
 
-    def test_missing_dir_fails(self):
+    def test_parses_environ_timeouts(self):
+        root = self.make_procfs({1234: (self.server_argv(), {
+            "SURREAL_QUERY_TIMEOUT": "30s", "SURREAL_TRANSACTION_TIMEOUT": "45s"})})
+        self.assertEqual(bw.running_db_timeouts(root), {"QUERY": 30, "TRANSACTION": 45})
+
+    def test_cli_flag_overrides_environ(self):
+        root = self.make_procfs({1234: (self.server_argv("--query-timeout", "10s"), {
+            "SURREAL_QUERY_TIMEOUT": "30s", "SURREAL_TRANSACTION_TIMEOUT": "30s"})})
+        self.assertEqual(bw.running_db_timeouts(root), {"QUERY": 10, "TRANSACTION": 30})
+
+    def test_cli_flag_equals_form(self):
+        root = self.make_procfs({1234: (
+            self.server_argv("--query-timeout=20s", "--transaction-timeout=25s"), {})})
+        self.assertEqual(bw.running_db_timeouts(root), {"QUERY": 20, "TRANSACTION": 25})
+
+    def test_minutes_unit_parsed(self):
+        root = self.make_procfs({1234: (self.server_argv(), {
+            "SURREAL_QUERY_TIMEOUT": "1m", "SURREAL_TRANSACTION_TIMEOUT": "30s"})})
+        self.assertEqual(bw.running_db_timeouts(root), {"QUERY": 60, "TRANSACTION": 30})
+
+    def test_commented_or_unset_disk_text_irrelevant(self):
+        # dot 复现：磁盘注释/UnsetEnvironment 不影响——读的是进程 environ。
+        # 进程 environ 没有超时 = 未生效 = fail-closed，无论磁盘写什么。
+        root = self.make_procfs({1234: (self.server_argv(), {"PATH": "/usr/bin"})})
         with self.assertRaises(RuntimeError):
-            bw.effective_db_timeouts(Path("/nonexistent-dropin-dir"))
+            bw.running_db_timeouts(root)
 
-    def test_missing_timeout_fails(self):
-        directory = self.write_dropin("ExecStart=/usr/bin/podman run --env SURREAL_QUERY_TIMEOUT=30s\n")
+    def test_no_process_fails(self):
+        root = self.make_procfs({1234: (["/usr/bin/python3", "app.py"], {})})
         with self.assertRaises(RuntimeError):
-            bw.effective_db_timeouts(directory)
+            bw.running_db_timeouts(root)
+
+    def test_non_start_surreal_not_matched(self):
+        # surreal export / sql 等子命令不是 server 进程
+        root = self.make_procfs({1234: (["/surreal", "export", "x"], {})})
+        with self.assertRaises(RuntimeError):
+            bw.running_db_timeouts(root)
+
+    def test_missing_one_timeout_fails(self):
+        root = self.make_procfs({1234: (self.server_argv(), {"SURREAL_QUERY_TIMEOUT": "30s"})})
+        with self.assertRaises(RuntimeError):
+            bw.running_db_timeouts(root)
 
     def test_zero_timeout_fails(self):
-        directory = self.write_dropin(
-            "--env SURREAL_QUERY_TIMEOUT=0s --env SURREAL_TRANSACTION_TIMEOUT=30s\n")
+        root = self.make_procfs({1234: (self.server_argv(), {
+            "SURREAL_QUERY_TIMEOUT": "0s", "SURREAL_TRANSACTION_TIMEOUT": "30s"})})
         with self.assertRaises(RuntimeError):
-            bw.effective_db_timeouts(directory)
+            bw.running_db_timeouts(root)
 
-    def test_unconfigured_fails(self):
-        directory = self.write_dropin("ExecStart=/usr/bin/podman run surrealdb\n")
+    def test_multiple_processes_disagree_fails(self):
+        root = self.make_procfs({
+            1234: (self.server_argv(), {
+                "SURREAL_QUERY_TIMEOUT": "30s", "SURREAL_TRANSACTION_TIMEOUT": "30s"}),
+            1235: (self.server_argv(), {
+                "SURREAL_QUERY_TIMEOUT": "60s", "SURREAL_TRANSACTION_TIMEOUT": "30s"}),
+        })
         with self.assertRaises(RuntimeError):
-            bw.effective_db_timeouts(directory)
+            bw.running_db_timeouts(root)
+
+    def test_multiple_processes_agree_ok(self):
+        root = self.make_procfs({
+            1234: (self.server_argv(), {
+                "SURREAL_QUERY_TIMEOUT": "30s", "SURREAL_TRANSACTION_TIMEOUT": "30s"}),
+            1235: (self.server_argv(), {
+                "SURREAL_QUERY_TIMEOUT": "30s", "SURREAL_TRANSACTION_TIMEOUT": "30s"}),
+        })
+        self.assertEqual(bw.running_db_timeouts(root), {"QUERY": 30, "TRANSACTION": 30})

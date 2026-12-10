@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type { Page } from "@playwright/test";
 
-// axe-core WCAG 2.1 AA 扫描。注入浏览器上下文执行，结果按规则聚合。
+// axe-core WCAG 2.2 AA 扫描（含 2.0/2.1 全部 AA 规则）。注入浏览器上下文执行，结果按规则聚合。
 const require = createRequire(import.meta.url);
 const axeSource = readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
 
@@ -35,7 +35,7 @@ export async function scanPage(page: Page, label: string): Promise<AxePageResult
     const result = await page.evaluate(async () => {
       const axe = (window as unknown as { axe: { run: (opts: object) => Promise<{ violations: unknown[]; incomplete: unknown[] }> } }).axe;
       return axe.run({
-        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"] },
+        runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
         resultTypes: ["violations", "incomplete"],
       });
     });

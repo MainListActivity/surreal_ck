@@ -115,7 +115,7 @@ const year = new Date().getFullYear();
                   : <a class="button button-primary" href={t.hero.primary.href}>{t.hero.primary.label} <ArrowRight size={15} /></a>}
                 <a class="button button-secondary" href="#capabilities">{t.hero.secondary} <ArrowDown size={14} /></a>
               </div>
-              <div class="hero-notes" aria-label={t.hero.notesLabel}>
+              <div class="hero-notes">
                 {t.hero.notes.map((note) => <span><Check size={13} /> {note}</span>)}
               </div>
               {t.hero.notice && <p class="hero-notice">{t.hero.notice}</p>}
@@ -182,7 +182,7 @@ const year = new Date().getFullYear();
                   <p>{item.eyebrow}</p>
                   <h3>{item.title}</h3>
                   <span>{item.description}</span>
-                  <div class="card-index">0{index + 1}</div>
+                  <div class="card-index" aria-hidden="true">0{index + 1}</div>
                 </article>
               );
             })}
@@ -204,7 +204,7 @@ const year = new Date().getFullYear();
                 <h3>{t.showcase.views.titleLines[0]}<br />{t.showcase.views.titleLines[1]}</h3>
                 <p>{t.showcase.views.body}</p>
               </div>
-              <div class="kanban-demo" aria-label={t.showcase.views.demoLabel}>
+              <div class="kanban-demo" role="img" aria-label={t.showcase.views.demoLabel}>
                 <div class="kanban-top"><strong>{t.showcase.views.boardTitle}</strong><span><Table2 size={11} /> {t.showcase.views.grid}</span><span class="active"><Rows3 size={11} /> {t.showcase.views.kanban}</span></div>
                 <div class="kanban-columns">
                   {t.showcase.views.columns.map((column) => (
@@ -231,7 +231,7 @@ const year = new Date().getFullYear();
                 <h3>{t.showcase.dashboard.title}</h3>
                 <p>{t.showcase.dashboard.body}</p>
               </div>
-              <div class="chart-demo" aria-label={t.showcase.dashboard.demoLabel}>
+              <div class="chart-demo" role="img" aria-label={t.showcase.dashboard.demoLabel}>
                 <header><span><small>{t.showcase.dashboard.metricLabel}</small><strong>{t.showcase.dashboard.metric}</strong></span><em>{t.showcase.dashboard.delta}</em></header>
                 <div class="chart-body">
                   <div class="y-axis">{t.showcase.dashboard.axis.map((label) => <span>{label}</span>)}</div>
@@ -324,7 +324,7 @@ const year = new Date().getFullYear();
               {t.security.points.map((point) => <span><ShieldCheck size={16} /> {point}</span>)}
             </div>
           </div>
-          <div class="security-visual" aria-label={t.security.visualLabel}>
+          <div class="security-visual" role="img" aria-label={t.security.visualLabel}>
             <div class="security-core"><ShieldCheck size={28} /><strong>{t.security.databaseLabel}</strong><small>{t.security.core}</small></div>
             <div class="role role-admin"><span>{t.security.roles[0].mark}</span><p><strong>{t.security.roles[0].title}</strong><small>{t.security.roles[0].sub}</small></p><i></i></div>
             <div class="role role-member"><span>{t.security.roles[1].mark}</span><p><strong>{t.security.roles[1].title}</strong><small>{t.security.roles[1].sub}</small></p><i></i></div>
