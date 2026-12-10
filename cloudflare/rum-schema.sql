@@ -9,7 +9,8 @@ CREATE TABLE IF NOT EXISTS rum_vital (
   lang TEXT NOT NULL,
   device TEXT NOT NULL,
   network TEXT NOT NULL,
-  country TEXT NOT NULL
+  country TEXT NOT NULL,
+  syn INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rum_vital_ts ON rum_vital(ts);
 CREATE INDEX IF NOT EXISTS idx_rum_vital_query ON rum_vital(metric, path, device, ts);
@@ -25,7 +26,8 @@ CREATE TABLE IF NOT EXISTS rum_error (
   path TEXT NOT NULL,
   lang TEXT NOT NULL,
   release TEXT,
-  country TEXT NOT NULL
+  country TEXT NOT NULL,
+  syn INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_rum_error_ts ON rum_error(ts);
 CREATE INDEX IF NOT EXISTS idx_rum_error_fp ON rum_error(fp, ts);

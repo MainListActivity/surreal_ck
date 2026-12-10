@@ -39,7 +39,7 @@ const sinceMs = Date.now() - Math.max(1, Math.min(720, hours)) * 3600 * 1000;
 const result = await cf(`/d1/database/${db.uuid}/query`, {
   method: "POST",
   body: JSON.stringify({
-    sql: "SELECT metric, path, device, value FROM rum_vital WHERE ts > ?1",
+    sql: "SELECT metric, path, device, value FROM rum_vital WHERE ts > ?1 AND syn = 0",
     params: [sinceMs],
   }),
 });

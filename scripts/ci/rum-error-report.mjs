@@ -8,7 +8,7 @@ const topN = Number(process.argv[2] ?? 20);
 const since = Date.now() - 24 * 3600 * 1000;
 const sql = `SELECT fp, kind, msg, COUNT(*) AS n, MIN(ts) AS first_ts, MAX(ts) AS last_ts,
   GROUP_CONCAT(DISTINCT release) AS releases, GROUP_CONCAT(DISTINCT path) AS paths
-  FROM rum_error WHERE ts > ${since} GROUP BY fp ORDER BY n DESC LIMIT ${topN}`;
+  FROM rum_error WHERE ts > ${since} AND syn = 0 GROUP BY fp ORDER BY n DESC LIMIT ${topN}`;
 
 let out;
 try {

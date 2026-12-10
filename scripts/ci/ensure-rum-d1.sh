@@ -67,5 +67,19 @@ echo "== config injected -> $CONFIG_OUT"
 schema_out="$($WRANGLER d1 execute "$DB_NAME" --remote --file cloudflare/rum-schema.sql --config "$CONFIG_OUT" --yes 2>&1)" || fallback "schema apply：$(echo "$schema_out" | tail -3)"
 echo "$schema_out" | tail -2
 echo "== schema applied"
+
+# 增量列迁移（SQLite 无 ADD COLUMN IF NOT EXISTS）：缺列才 ALTER，duplicate 之外的真错误仍失败。
+for pair in "rum_vital syn" "rum_error syn"; do
+  tbl="${pair% *}"; col="${pair#* }"
+  cols_json="$($WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes --json     --command "PRAGMA table_info($tbl)" 2>/dev/null)" || fallback "pragma $tbl 查询失败"
+  if ! echo "$cols_json" | node -e "
+    const rows = JSON.parse(require('fs').readFileSync(0,'utf8'));
+    const list = Array.isArray(rows) ? rows.flatMap(r => r.results ?? []) : [];
+    process.exit(list.some(c => c.name === '$col') ? 0 : 1);
+  "; then
+    alter_out="$($WRANGLER d1 execute "$DB_NAME" --remote --config "$CONFIG_OUT" --yes       --command "ALTER TABLE $tbl ADD COLUMN $col INTEGER NOT NULL DEFAULT 0" 2>&1)" || fallback "ALTER $tbl.$col：$(echo "$alter_out" | tail -2)"
+    echo "== migrated $tbl.$col"
+  fi
+done
 echo "== RUM D1 bootstrap ok"
 exit 0

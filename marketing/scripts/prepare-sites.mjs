@@ -35,8 +35,20 @@ execFileSync(
   { stdio: "inherit" },
 );
 
+// 与 web 构建同形：CI 注入 SCK_RELEASE_SHA/SCK_DEPLOYMENT_ID，本地构建为 null——
+// 营销站 RUM 错误按 release 归因（与应用的 runtime-version.json 同一契约）。
+const sha = process.env.SCK_RELEASE_SHA;
+const deploymentId = process.env.SCK_DEPLOYMENT_ID;
+await writeFile(
+  new URL("runtime-version.json", client),
+  `${JSON.stringify(sha && /^[a-f0-9]{40}$/.test(sha) && deploymentId && /^[0-9]+-[0-9]+$/.test(deploymentId)
+    ? { sha, deploymentId } : { sha: null, deploymentId: null })}
+`,
+  "utf8",
+);
+
 await writeFile(
   new URL("_routes.json", client),
-  `${JSON.stringify({ version: 1, include: ["/*"], exclude: ["/_astro/*", "/fonts/*", "/favicon.svg", "/og.png"] }, null, 2)}\n`,
+  `${JSON.stringify({ version: 1, include: ["/*"], exclude: ["/_astro/*", "/fonts/*", "/favicon.svg", "/og.png", "/runtime-version.json"] }, null, 2)}\n`,
   "utf8",
 );
