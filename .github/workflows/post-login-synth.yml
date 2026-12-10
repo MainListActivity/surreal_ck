@@ -188,8 +188,10 @@ jobs:
             python3 scripts/synth/post-login-monitor.py --drill-fail
           else
             # 公开仓库日志面：驱动/playwright 输出先落盘、清洗凭证片段后再进日志。
+            set +e
             python3 scripts/synth/post-login-monitor.py > /tmp/synth-out.txt 2>&1
             rc=$?
+            set -e
             python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/synth-out.txt
             cat /tmp/synth-out.txt
             exit $rc
