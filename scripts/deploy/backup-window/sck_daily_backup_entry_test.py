@@ -103,6 +103,9 @@ class EntryEquivalenceTest(unittest.TestCase):
 
     def test_notify_flag_passed_to_backup(self):
         self.assertIn('--notify-export-complete "$NOTIFY"', self.src)
+        # 归档发布门——offsite 备份必须携带放行要求，未获父进程
+        # 显式放行的归档不上传、不落回执
+        self.assertIn('--require-approval "$NOTIFY.approved"', self.src)
 
 
 class ShebangDirectExecTest(unittest.TestCase):

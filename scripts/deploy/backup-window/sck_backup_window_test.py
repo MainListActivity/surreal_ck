@@ -1679,6 +1679,102 @@ class QuiesceOrchestrationTest(unittest.TestCase):
         self.assertEqual(receipt.get("quiesce_token_start"), 7)
         self.assertEqual(receipt.get("quiesce_token_end"), 8)
         self.assertTrue(any("epoch" in p for p in receipt.get("invalidated", [])))
+        # 放行门：epoch 不连续时放行文件绝不写入——无放行即无上传、无正式回执
+        self.assertFalse(Path(str(notify) + ".approved").exists(),
+                         "epoch 不连续时放行文件不得存在")
+        self.assertNotIn("approved", receipt, "epoch 不连续时回执不得含放行时间戳")
+
+    def test_credential_failure_fails_closed_before_fence(self):
+        """负例：凭证首读失败而 fence 重读成功的分歧路径不复存在——
+        单读共享：凭证不可读即验证能力缺失，fail-closed，连围栏都不建立
+        （firewall/caddy 不得被调用），非零返回。"""
+        from unittest import mock
+        notify = Path(self.tmp.name) / "notify"
+        backup = ["/bin/sh", "-c", f"touch {notify}; echo '{RECEIPT_JSON}'"]
+        quiesce = dict(self.quiesce)
+        quiesce["credentials"] = Path(self.tmp.name) / "nonexistent-credentials.json"
+        import io
+        import contextlib
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            with mock.patch.object(bw, "firewall") as fw, mock.patch.object(bw, "command") as cmd:
+                rc = bw.run(self.state_dir, notify, backup, quiesce=quiesce)
+        self.assertEqual(rc, 2, "凭证不可读必须 fail-closed 返回 2")
+        self.assertFalse(fw.called, "凭证不可读时防火墙不得被动用——围栏不应建立")
+        self.assertFalse(cmd.called, "凭证不可读时 caddy 不得被动用——围栏不应建立")
+        receipt = json.loads(out.getvalue().strip().splitlines()[-1])
+        self.assertIn("credential_error", receipt)
+        self.assertNotIn("fence_on", receipt, "凭证失败时不得进入围栏")
+
+    def test_approval_handshake_positive_and_refusal_negative(self):
+        """放行握手的两面：
+        正例：子进程写标记后等放行文件，父进程核验通过写入放行，子进程才
+        产出回执——发布顺序是父进程显式许可之后。
+        负例：核验不通过（epoch 不连续）时放行永不写入，等放行的子进程
+        被终止，上传动作（此处以标记后的 upload 文件模拟）永不发生。"""
+        default = self.sql.responder
+        import io
+        import contextlib
+        import tempfile
+
+        # ---- 正例：子等放行，父核验后放行，流程走通 ----
+        tmp2 = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp2.cleanup)
+        notify = Path(tmp2.name) / "notify"
+        approval = Path(str(notify) + ".approved")
+        uploaded = Path(tmp2.name) / "uploaded"
+        script = Path(tmp2.name) / "child.sh"
+        script.write_text(
+            "#!/bin/sh\n"
+            f"touch {notify}\n"
+            # 模拟 offsite-backup 的放行等待：最多 20s
+            "n=0\n"
+            f"while [ ! -f {approval} ] && [ $n -lt 40 ]; do sleep 0.5; n=$((n+1)); done\n"
+            f"[ -f {approval} ] || exit 9\n"
+            f"touch {uploaded}\n"
+            f"echo '{RECEIPT_JSON}'\n")
+        script.chmod(0o755)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(self.state_dir, notify, ["/bin/sh", str(script)], quiesce=self.quiesce)
+        self.assertEqual(rc, 0, f"放行握手正例应成功: {out.getvalue()[-200:]}")
+        self.assertTrue(uploaded.exists(), "放行后子进程应完成上传动作")
+
+        # ---- 负例：epoch 不连续，放行永不写入，子等放行中被终止 ----
+        tmp3 = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp3.cleanup)
+        calls = {"n": 0}
+
+        def discontinuous(body):
+            if body.startswith("ALTER SYSTEM QUIESCE"):
+                calls["n"] += 1
+                token = 7 if calls["n"] == 1 else 8
+                return (200, json.dumps([{"status": "OK", "result": token}]).encode())
+            return default(body)
+        self.sql.responder = discontinuous
+
+        state_dir2 = Path(tmp3.name) / "state"
+        notify2 = Path(tmp3.name) / "notify"
+        approval2 = Path(str(notify2) + ".approved")
+        uploaded2 = Path(tmp3.name) / "uploaded"
+        script2 = Path(tmp3.name) / "child.sh"
+        script2.write_text(
+            "#!/bin/sh\n"
+            f"touch {notify2}\n"
+            "n=0\n"
+            f"while [ ! -f {approval2} ] && [ $n -lt 40 ]; do sleep 0.5; n=$((n+1)); done\n"
+            f"[ -f {approval2} ] || exit 9\n"
+            f"touch {uploaded2}\n"
+            f"echo '{RECEIPT_JSON}'\n")
+        script2.chmod(0o755)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = bw.run(state_dir2, notify2, ["/bin/sh", str(script2)], quiesce=self.quiesce)
+        self.assertNotEqual(rc, 0, "epoch 不连续必须非零返回")
+        self.assertFalse(approval2.exists(), "负例中放行文件不得存在")
+        self.assertFalse(uploaded2.exists(),
+                         "无放行则上传动作不得发生——不存在正式对象的直接证据")
+        self.sql.responder = default
 
     def test_canary_refused_while_barrier_holds(self):
         """正例对照：屏障全程生效时 canary 探测不影响成功判定。"""
