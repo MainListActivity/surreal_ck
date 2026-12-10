@@ -7,10 +7,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  createTemplatePhaseGate,
   createWorkspaceCreator,
   runProvisioningTransaction,
   type CreateWorkspaceClient,
   type CreateWorkspaceSessionFactory,
+  withSelectiveConcurrentIndexBuilds,
 } from "./create-workspace";
 import type { IdpTokenScopeAdapter } from "./idp-scope-adapter";
 import type { SurrealTokenScope } from "./workspace-scope";
@@ -696,5 +698,105 @@ describe("createWorkspace lifecycle", () => {
     const result = await creator.createWorkspace(baseInput());
     expect(result.kind).toBe("provisioning_error");
     expect(calls).toEqual([]);
+  });
+});
+
+describe("withSelectiveConcurrentIndexBuilds", () => {
+  test("空表索引保持阻塞，种子写入表的索引转 CONCURRENTLY", () => {
+    const scripts = [
+      { sql: "DEFINE TABLE empty_t SCHEMAFULL; DEFINE INDEX x1 ON TABLE empty_t FIELDS f1;" },
+      { sql: "CREATE seeded_t CONTENT { a: 1 }; DEFINE INDEX x2 ON TABLE seeded_t FIELDS a;" },
+      { sql: "DEFINE INDEX x3 ON seeded_t FIELDS a; DEFINE INDEX x4 ON TABLE empty_t FIELDS f1;" },
+    ];
+    const out = withSelectiveConcurrentIndexBuilds(scripts);
+    expect(out[0]!.sql).not.toContain("CONCURRENTLY");
+    // 同脚本先写种子后建索引：定义点表内已有数据
+    expect(out[1]!.sql).toContain("x2 ON TABLE seeded_t FIELDS a CONCURRENTLY");
+    // 跨脚本：earlier 迁移写入的表后续索引也转换
+    expect(out[2]!.sql).toContain("x3 ON seeded_t FIELDS a CONCURRENTLY");
+    expect(out[2]!.sql).not.toContain("x4 ON TABLE empty_t FIELDS f1 CONCURRENTLY");
+  });
+
+  test("已带 CONCURRENTLY 的语句不重复追加", () => {
+    const scripts = [
+      { sql: "CREATE t SET a = 1;" },
+      { sql: "DEFINE INDEX x1 ON t FIELDS a CONCURRENTLY;" },
+    ];
+    const out = withSelectiveConcurrentIndexBuilds(scripts);
+    expect(out[1]!.sql.match(/CONCURRENTLY/g)).toHaveLength(1);
+  });
+});
+
+describe("createTemplatePhaseGate 取消语义", () => {
+  const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+  test("超时的等待者被移出队列：永不拿槽，槽位让渡给下一个等待者", async () => {
+    const acquire = createTemplatePhaseGate(1);
+    const first = await acquire();
+
+    const aborted = new AbortController();
+    const waiting = new AbortController();
+    // B 先入队，C 后入队。
+    const bOutcome = acquire({ signal: aborted.signal }).then(
+      () => "acquired",
+      () => "rejected",
+    );
+    const cOutcome = acquire({ signal: waiting.signal }).then(
+      handle => { handle.release(); return "acquired"; },
+      () => "rejected",
+    );
+    await tick();
+    // B 在队列中超时——必须在 C 之前、且永远拿不到槽。
+    aborted.abort(new Error("budget timeout"));
+    expect(await bOutcome).toBe("rejected");
+    // 释放唯一槽位：C 获得，B 已被移出队列不参与让渡。
+    first.release();
+    expect(await cOutcome).toBe("acquired");
+  });
+
+  test("已中止的 signal 直接抛出：不入队、不占槽", async () => {
+    const acquire = createTemplatePhaseGate(1);
+    const first = await acquire();
+    const controller = new AbortController();
+    controller.abort(new Error("already dead"));
+    await expect(acquire({ signal: controller.signal })).rejects.toThrow("already dead");
+    // 队列无残留：后续等待者正常拿槽。
+    const second = acquire();
+    first.release();
+    const handle = await second;
+    expect(handle.waited).toBe(true);
+    handle.release();
+  });
+
+  test("唤醒后立刻中止的竞态：拿槽即让渡，不带着失效上下文进入写入", async () => {
+    const acquire = createTemplatePhaseGate(1);
+    const first = await acquire();
+    const controller = new AbortController();
+    let acquired = false;
+    const pending = acquire({ signal: controller.signal }).then(
+      () => { acquired = true; },
+      () => { acquired = false; },
+    );
+    await tick();
+    // 同一拍内先释放（唤醒等待者）再中止——等待者拿槽后复查发现已中止，
+    // 必须立刻让渡槽位并抛出，而不是进入模板写入。
+    first.release();
+    controller.abort(new Error("timeout after wake"));
+    await pending;
+    expect(acquired).toBe(false);
+    // 槽位未丢失：新调用者可以立即拿到。
+    const fresh = await acquire();
+    expect(fresh.waited).toBe(false);
+    fresh.release();
+  });
+
+  test("无 signal 的等待者行为不变：FIFO 让渡", async () => {
+    const acquire = createTemplatePhaseGate(1);
+    const first = await acquire();
+    const second = acquire();
+    first.release();
+    const handle = await second;
+    expect(handle.waited).toBe(true);
+    handle.release();
   });
 });
