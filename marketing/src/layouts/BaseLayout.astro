@@ -71,6 +71,7 @@ const jsonldJson = jsonld.length > 0 ? JSON.stringify({ "@context": "https://sch
     {jsonldJson !== null && <script type="application/ld+json" set:html={jsonldJson}></script>}
   </head>
   <body>
+    <a class="skip-link" href="#top">{locale === "zh" ? "跳到主要内容" : "Skip to main content"}</a>
     <slot />
     <JijiSupport locale={locale} />
     <script>
@@ -90,3 +91,22 @@ const jsonldJson = jsonld.length > 0 ? JSON.stringify({ "@context": "https://sch
     if (target.closest("nav a")) details.open = false;
   });
 </script>
+
+<style>
+  .skip-link {
+    position: absolute;
+    left: -9999px;
+    top: 0;
+    z-index: 100;
+    padding: 10px 18px;
+    background: var(--text-1, #161513);
+    color: #f8f4e9;
+    font-size: 14px;
+    text-decoration: none;
+    border-radius: 0 0 8px 0;
+  }
+  .skip-link:focus-visible {
+    left: 0;
+    outline: 2px solid #f5c542;
+  }
+</style>
