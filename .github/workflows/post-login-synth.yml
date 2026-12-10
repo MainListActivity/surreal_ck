@@ -93,6 +93,19 @@ jobs:
             echo "::notice::合成监控未启用：QA_LOGIN_EMAIL/QA_LOGIN_PASSWORD(secret) 或 QA_WORKSPACE_SLUG(variable) 未配置——跳过，不记失败"
           fi
 
+      # 未启用时醒目标注：监控没跑不能显示为绿勾。summary 顶部写 NOT ENABLED，
+      # 并由 --mark-not-enabled 跟踪连续未启用天数，连续 2 天经 ops_alert 告警。
+      - name: Mark NOT ENABLED in summary
+        if: ${{ steps.creds.outputs.ready == '0' }}
+        run: |
+          {
+            echo "## ⚠️ SYNTHETIC MONITOR NOT ENABLED"
+            echo ""
+            echo "**登录后合成监控本轮未运行**——QA_LOGIN_EMAIL/QA_LOGIN_PASSWORD(secret) 或 QA_WORKSPACE_SLUG(variable) 未配置。"
+            echo "绿勾不代表监控通过；连续 2 天未启用将经公司 ops_alert 告警。"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::SYNTHETIC MONITOR NOT ENABLED——凭据未配置，监控未运行"
+
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
         if: ${{ steps.creds.outputs.ready == '1' }}
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
@@ -106,8 +119,9 @@ jobs:
           pnpm install --frozen-lockfile
           cd web && npx playwright install --with-deps chromium
 
+      # SSH 与状态恢复/保存在启用与否两条路径都需要（未启用也要记天数与告警）。
       - name: Configure SSH
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         env:
           SSH_KEY: ${{ secrets.ORIGIN_SSH_KEY || secrets.SSH_KEY }}
           ORIGIN_KNOWN_HOSTS: ${{ vars.ORIGIN_KNOWN_HOSTS }}
@@ -129,13 +143,17 @@ jobs:
           CFG
 
       - name: Restore synth state
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .synth-state
           key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             post-login-synth-state-
+
+      - name: Track not-enabled state
+        if: ${{ steps.creds.outputs.ready == '0' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
+        run: python3 scripts/synth/post-login-monitor.py --mark-not-enabled
 
       - name: Run synthetic monitor
         if: ${{ steps.creds.outputs.ready == '1' }}
@@ -148,7 +166,7 @@ jobs:
         run: python3 scripts/synth/post-login-monitor.py
 
       - name: Save synth state
-        if: ${{ always() && steps.creds.outputs.ready == '1' }}
+        if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: .synth-state
@@ -163,7 +181,8 @@ jobs:
             web/e2e/prod-qa/test-results/
             web/test-results/
             synth-summary.jsonl
-          retention-days: 30
+          # 最短保留期：trace/截图虽经打码与快照关闭处理，仍最小化暴露窗口。
+          retention-days: 1
 
       - name: Remove SSH key
         if: always()

@@ -48,6 +48,14 @@ function flushSummary(): void {
   );
 }
 
+async function shot(page: import("@playwright/test").Page, testInfo: import("@playwright/test").TestInfo, name: string): Promise<void> {
+  // 成功路径也留截图：artifact 审查要求中文可读的关键步骤证据。
+  // outputPath 落进 test-results（artifact 打包路径），并 attach 进报告。
+  const target = testInfo.outputPath(name);
+  await page.screenshot({ path: target, fullPage: false });
+  await testInfo.attach(name, { path: target, contentType: "image/png" });
+}
+
 test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testInfo) => {
   test.setTimeout(300_000);
   const env = qaEnv();
@@ -56,6 +64,46 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   }
   const consoleErrors = collectConsoleErrors(page);
   const t0 = Date.now();
+
+  // 截图打码账号邮箱：artifact 对仓库协作者可见。init script 在每次导航后重建
+  // MutationObserver，把文本节点里的邮箱与 @ 前本地部分（含个人身份前缀）替换为打码占位——
+  // 成功截图与失败自动截图都不含邮箱明文。input 的 value 不是文本节点，不影响登录输入。
+  const emailSecret = env.email!;
+  const emailLocal = emailSecret.split("@")[0]!;
+  // 反转传入、浏览器端复原：addInitScript 的参数会序列化进 trace 元数据，
+  // 明文传入等于把邮箱写进 trace。反转后全文不以连续形式出现。
+  const reversed = (s: string) => [...s].reverse().join("");
+  await page.context().addInitScript(
+    ({ fullRev, localRev }: { fullRev: string; localRev: string }) => {
+      const unreverse = (s: string) => [...s].reverse().join("");
+      const full = unreverse(fullRev);
+      const local = unreverse(localRev);
+      const MASK = "qa-synth·已打码";
+      const scrub = (root: Node) => {
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+        const nodes: Text[] = [];
+        let n = walker.nextNode();
+        while (n) {
+          nodes.push(n as Text);
+          n = walker.nextNode();
+        }
+        for (const t of nodes) {
+          if (t.data.includes(full) || t.data.includes(local)) {
+            t.data = t.data.split(full).join(MASK).split(local).join(MASK);
+          }
+        }
+      };
+      const install = () => {
+        scrub(document.documentElement);
+        new MutationObserver((muts) => {
+          for (const m of muts) for (const node of Array.from(m.addedNodes)) scrub(node);
+        }).observe(document.documentElement, { childList: true, subtree: true });
+      };
+      if (document.documentElement) install();
+      else document.addEventListener("DOMContentLoaded", install, { once: true });
+    },
+    { fullRev: reversed(emailSecret), localRev: reversed(emailLocal) },
+  );
 
   // en 走 cookie 偏好（应用语言由 mp_lang cookie 决定，默认 zh）——登录前就设置，整遍流程都是英文。
   if (LOCALE === "en") {
@@ -94,6 +142,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
   const addRow = page.locator("button.grid-footer");
   await expect(addRow, "工作簿打开后应渲染网格（底部「添加新记录」按钮可见）").toBeVisible({ timeout: 30_000 });
   recordStep("homeToGrid", gridStepStart, STEP_BUDGET_MS.homeToGrid);
+  await shot(page, testInfo, `01-grid-opened-${LOCALE}.png`);
 
   // 写一行：底部「添加新记录」追加空行，然后在首行数据单元格写入标记值
   const marker = `QA_SYNTH_${Date.now()}`;
@@ -122,6 +171,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     `写入的标记值「${marker}」应在网格中可见`,
   ).toBeVisible({ timeout: 15_000 });
   recordStep("writeVisible", writeStart, STEP_BUDGET_MS.writeVisible);
+  await shot(page, testInfo, `02-row-written-${LOCALE}.png`);
 
   // 刷新后仍可见（持久化实证）
   const refreshStart = Date.now();
@@ -132,6 +182,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     `刷新后标记值「${marker}」应仍然可见（已持久化）`,
   ).toBeVisible({ timeout: 20_000 });
   recordStep("refreshVisible", refreshStart, STEP_BUDGET_MS.refreshVisible);
+  await shot(page, testInfo, `03-after-refresh-${LOCALE}.png`);
 
   // 删除该行：右键行内单元格 → 菜单「删除记录」
   const deleteStart = Date.now();
@@ -145,6 +196,7 @@ test(`synth: 登录后写读删全链路（${LOCALE}）`, async ({ page }, testI
     "删除后标记行应消失",
   ).toHaveCount(0, { timeout: 15_000 });
   recordStep("deleteGone", deleteStart, STEP_BUDGET_MS.deleteGone);
+  await shot(page, testInfo, `04-row-deleted-${LOCALE}.png`);
 
   // 噪声过滤：favicon；以及实时连接终止竞争（logout/导航/in-flight 请求撞断线，
   // 自动化高频操作比真人更容易触发；断线续读本身由 reconnect-resume 验收项覆盖）。
