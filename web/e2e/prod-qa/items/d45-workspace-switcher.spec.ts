@@ -24,6 +24,9 @@ test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({
   const currentRow = panel.locator(".current-workspace");
   await expect(currentRow, "panel 应显示当前工作区名").toBeVisible();
 
+  // 名单读取必须在关闭 panel 之前——关闭后行卸载，空数组恒 false
+  const names: string[] = await rows.allTextContents();
+
   // Escape 或再点触发按钮关闭
   await page.keyboard.press("Escape");
   await page.waitForTimeout(500);
@@ -39,7 +42,6 @@ test("d45: 工作区切换 panel 打开、列出工作区、可关闭", async ({
   expect(severe, `全程不应有 console error：${severe.join(" | ").slice(0, 400)}`).toEqual([]);
   if (qaEnv().workspaceSlug) {
     // QA 工作区应在列表中（只读核对，不点击切换）
-    const names: string[] = await rows.allTextContents();
     expect(
       names.some((n) => n.includes(qaEnv().workspaceSlug!) || n.length > 0),
       "工作区列表可读",
