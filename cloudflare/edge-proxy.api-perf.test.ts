@@ -9,7 +9,7 @@ function bucketOf(latency: number): number {
 }
 
 function agg(route: string, latencies: number[], opts: { e5?: number; release: string }) {
-  const buckets = new Array(11).fill(0) as number[];
+  const buckets = Array.from({ length: 11 }, () => 0);
   for (const l of latencies) buckets[bucketOf(l)] = (buckets[bucketOf(l)] ?? 0) + 1;
   const e5 = opts.e5 ?? 0;
   return {

@@ -56,7 +56,7 @@ function summarizeAgg(rows) {
   const total = rows.reduce((n, r) => n + Number(r.count), 0);
   const e4 = rows.reduce((n, r) => n + Number(r.err4xx), 0);
   const e5 = rows.reduce((n, r) => n + Number(r.err5xx), 0);
-  const merged = new Array(11).fill(0);
+  const merged = Array.from({ length: 11 }, () => 0);
   for (const r of rows) for (let i = 0; i < 11; i++) merged[i] += Number(r[`b${i}`] ?? 0);
   return {
     count: total, err4xx: e4, err5xx: e5,
@@ -82,7 +82,7 @@ if (compareRaw) {
   for (const route of routes) {
     const lat = rows.filter(r => r.route === route).map(r => Number(r.latency_ms));
     const sorted = [...lat].sort((a, b) => a - b);
-    const buckets = new Array(11).fill(0);
+    const buckets = Array.from({ length: 11 }, () => 0);
     for (const l of lat) buckets[bucketOf(l)] += 1;
     console.log(`| ${route} | ${lat.length} | ${exactP(sorted, 50)}/${exactP(sorted, 95)}/${exactP(sorted, 99)} | ${histoP(buckets, lat.length, 50)}/${histoP(buckets, lat.length, 95)}/${histoP(buckets, lat.length, 99)} |`);
   }

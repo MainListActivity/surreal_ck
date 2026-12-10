@@ -336,7 +336,7 @@ function recordApiMetric(env: Env, ctx: { waitUntil(promise: Promise<unknown>): 
   if (!agg) {
     agg = {
       minuteTs: nowMinute, route: sample.route, release: sample.release,
-      count: 0, err4xx: 0, err5xx: 0, buckets: new Array(LATENCY_BOUNDS_MS.length + 1).fill(0) as number[],
+      count: 0, err4xx: 0, err5xx: 0, buckets: Array.from({ length: LATENCY_BOUNDS_MS.length + 1 }, () => 0),
     };
     metricBuffer.set(key, agg);
   }
@@ -393,7 +393,7 @@ export function histogramPercentile(buckets: number[], total: number, p: number)
 function summarizeAggRows(rows: AggRow[]): RouteStats {
   const total = rows.reduce((n, r) => n + r.count, 0);
   const fives = rows.reduce((n, r) => n + r.err5xx, 0);
-  const merged = new Array(LATENCY_BOUNDS_MS.length + 1).fill(0) as number[];
+  const merged = Array.from({ length: LATENCY_BOUNDS_MS.length + 1 }, () => 0);
   for (const r of rows) r.buckets.forEach((n, i) => { merged[i] = (merged[i] ?? 0) + n; });
   return {
     count: total,
