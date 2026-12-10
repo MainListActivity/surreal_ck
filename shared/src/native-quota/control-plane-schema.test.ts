@@ -131,6 +131,8 @@ describe("_system native quota control-plane schema", () => {
       // 075：方案与内容集合可选英文显示名。
       75,
       76,
+      // 077：ops_invitation 试用就绪标记（test-kit 零工作区有资格主体）。
+      77,
     ];
     expect(versions).toEqual(expected);
   });
