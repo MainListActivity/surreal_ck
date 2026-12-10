@@ -17,16 +17,17 @@ const now = Date.now();
 const drillRelease = `drillrelease${now.toString(36)}`.slice(0, 40);
 const baselineRelease = `drillbaseline${now.toString(36)}`.slice(0, 40);
 const route = "/api/drill/perf-check";
-const inserts = [];
-// 基线：45 分钟前，8 行 100ms/200——落在 [first_ts-7d, first_ts) 窗口内。
-for (let i = 0; i < 8; i++) {
-  inserts.push(`(${now - 45 * 60 * 1000 + i * 1000}, '${route}', 'GET', 200, 100, '${baselineRelease}')`);
+// 聚合同径：分钟×路由×release 一行，count/err4xx/err5xx + b0..b10 直方图。
+// 100ms → b3(≤100)；800ms → b6(≤1000)。b3=8 行 / b6=8 行。
+function minuteOf(ts) { return Math.floor(ts / 60000) * 60000; }
+function row(minuteTs, release, count, b3, b6) {
+  const buckets = [0, 0, 0, b3, 0, 0, b6, 0, 0, 0, 0];
+  return `(${minuteTs}, '${route}', '${release}', ${count}, 0, 0, ${buckets.join(", ")})`;
 }
-// 回归：2 分钟前起，8 行 800ms/200——drill release 的 first_ts 在近 30 分钟内。
-for (let i = 0; i < 8; i++) {
-  inserts.push(`(${now - 2 * 60 * 1000 + i * 1000}, '${route}', 'GET', 200, 800, '${drillRelease}')`);
-}
-const insertSql = `INSERT INTO api_metrics (ts, route, method, status, latency_ms, release) VALUES ${inserts.join(", ")}`;
+// 基线：45 分钟前的分钟行（落在 [first_ts-7d, first_ts) 窗口内）；回归：2 分钟前（first_ts 在近 30 分钟内）。
+const insertSql = `INSERT INTO api_metrics_minute (minute_ts, route, release, count, err4xx, err5xx, b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) VALUES
+  ${row(minuteOf(now - 45 * 60 * 1000), baselineRelease, 8, 8, 0)},
+  ${row(minuteOf(now - 2 * 60 * 1000), drillRelease, 8, 0, 8)}`;
 query(insertSql);
 console.log(`[演练] 合成行已注入：drill release=${drillRelease} route=${route}`);
 console.log(`[演练] 等待 edge cron（:00/:15/:30/:45）检出回归并告警，最长 20 分钟…`);
@@ -43,7 +44,7 @@ while (Date.now() < deadline) {
 }
 
 // 清理：合成行一律删除；delivery 行保留作演练证据（fp 含 drill 标记，不会与真实告警碰撞）。
-query(`DELETE FROM api_metrics WHERE release IN ('${drillRelease}', '${baselineRelease}')`);
+query(`DELETE FROM api_metrics_minute WHERE release IN ('${drillRelease}', '${baselineRelease}')`);
 console.log("[演练] 合成 api_metrics 行已清理");
 
 if (!delivered) {
