@@ -382,15 +382,69 @@ def verify_fence_intact(state):
     return violations
 
 
+DROPIN_DIR = Path("/etc/systemd/system/surrealdb.service.d")
+SETTLE_MARGIN_SECONDS = 15
+
+
+def effective_db_timeouts(dropin_dir=DROPIN_DIR):
+    """从主机 surrealdb drop-in 解析实际生效的 query/transaction 超时（秒）。
+
+    读不到、缺失或为 0（禁用）即抛错：无超时配置意味着在途写没有终结上界，
+    沉降窗口失去依据，必须 fail-closed 而不是按名义值空等。"""
+    pattern = re.compile(r"SURREAL_(QUERY|TRANSACTION)_TIMEOUT=([0-9]+)s")
+    found = {}
+    if dropin_dir.is_dir():
+        for conf in sorted(dropin_dir.glob("*.conf")):
+            try:
+                text = conf.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            for kind, seconds in pattern.findall(text):
+                found[kind] = int(seconds)
+    missing = {"QUERY", "TRANSACTION"} - set(found)
+    if missing:
+        raise RuntimeError(
+            f"主机 drop-in 未配置生效的 {sorted(missing)} 超时——在途写无终结上界，"
+            "拒绝在沉降窗口无依据的情况下备份")
+    if 0 in found.values():
+        raise RuntimeError("主机超时配置为 0（禁用）——在途写无终结上界，fail-closed")
+    return found
+
+
+def validate_settle_config(settle_seconds, dropin_dir=DROPIN_DIR):
+    """沉降配置的运行时校验：主机实际生效超时必须存在且 settle ≥ 超时+余量。
+    读到的不符合预期就 fail-closed，绝不按名义值空等。"""
+    if settle_seconds <= 0:
+        return
+    timeouts = effective_db_timeouts(dropin_dir)
+    ceiling = max(timeouts.values())
+    required = ceiling + SETTLE_MARGIN_SECONDS
+    if settle_seconds < required:
+        raise RuntimeError(
+            f"沉降窗口 {settle_seconds}s < 主机实际生效超时 {ceiling}s + 余量 "
+            f"{SETTLE_MARGIN_SECONDS}s——在途写可能在导出开始后仍在提交，fail-closed")
+
+
+def settle_inflight(settle_seconds, closed_at, dropin_dir=DROPIN_DIR):
+    """在途写沉降：从「最后一道写入口确认关闭」（closed_at）起等待 settle_seconds。"""
+    if settle_seconds <= 0:
+        return
+    validate_settle_config(settle_seconds, dropin_dir)
+    remaining = settle_seconds - (time.monotonic() - closed_at)
+    if remaining > 0:
+        time.sleep(remaining)
+
+
 def fence(state_dir, flag_file=None, settle_seconds=0):
     """建立围栏。写前登记：每一步的恢复信息先落 state.json 再执行，
     任何时刻崩溃后 `unfence` 都能凭状态完整恢复。任何失败即内部 unfence 回滚。
 
     settle_seconds：连接清零后的在途写沉降窗口。连接清零 ≠ 服务端事务结束
-    （客户端断开后在途写可能继续提交——生产实证边界）；围栏生效后新写无法
-    开始，在途写由 SurrealDB query/transaction-timeout 终结，因此沉降窗口
-    必须 ≥ 主机配置的超时 + 余量。这是有依据的等待，不是固定延迟：
-    窗口从围栏开始时算起，围栏各步骤耗时可抵扣。"""
+    （客户端断开后在途写可能继续提交——生产实证边界）。计时从「最后一道
+    写入口确认关闭」（连接排空校验通过时刻）起算——在那一刻全部写入路径
+    都已关闭，任何在途写只能是在此之前开始的，其终结上界为主机超时；
+    因此窗口必须 ≥ 主机实际生效超时 + 余量，运行时解析 drop-in 校验，
+    读不到或不符即 fail-closed。"""
     if flag_file is None:
         flag_file = FLAG_FILE
     state = read_state(state_dir)
@@ -400,6 +454,15 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
         # 先 unfence 再重新建立；恢复失败 fail-closed，不在状态不明的机器上备份。
         violations = verify_fence_intact(state)
         if not violations:
+            # 复用路径：围栏此刻完整在位，但无法证明它已持续多久——保守起见不
+            # 豁免沉降，从复核通过这一刻起全程等待。沉降期间围栏可能被破坏
+            #（owner 被拉起、发布 reload caddy 等），等待后必须复核——
+            # 被破坏即 fail-closed；围栏非本次建立，不拆解。
+            settle_inflight(settle_seconds, time.monotonic())
+            violations = verify_fence_intact(state)
+            if violations:
+                raise RuntimeError(
+                    f"沉降期间围栏被破坏（{violations}）——fail-closed 不备份")
             return state
         unfence(state_dir)
     # 残留恢复信息（上次 fence 中途崩溃且未手工 unfence）必须先恢复干净：
@@ -408,13 +471,15 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
     if any((state.get("flag"), state.get("caddy"), state.get("firewall"), state.get("owners"))):
         unfence(state_dir)
     state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    # 快速失败：沉降无法通过运行时校验（主机未配置超时/超时过大）时，
+    # 不进入围栏——围栏本身有成本，配置错误的机器上不应扰动写入路径。
+    validate_settle_config(settle_seconds)
     undo = {"flag": False, "caddy": False, "firewall": False, "owners": [],
             "flag_file": str(flag_file), "fenced": False}
 
     def checkpoint():
         write_state(state_dir, undo)
 
-    fence_started = time.monotonic()
     try:
         # 1. hono SDK 写围栏最先激活（2 秒拾取窗口），留出拾取与在途写完成时间。
         undo["flag"] = True
@@ -454,14 +519,17 @@ def fence(state_dir, flag_file=None, settle_seconds=0):
 
         # 5. 既有连接清空校验：不清空即围栏失败（fail-closed，不执行备份）。
         verify_connections()
+        closed_at = time.monotonic()  # 最后一道写入口确认关闭时刻
 
-        # 6. 在途写沉降：围栏开始后 settle_seconds 内不得开始导出。
-        #    新写已被围栏杜绝，在途写受主机 query/transaction-timeout 上界约束；
-        #    窗口从围栏开始计时，上述步骤耗时已抵扣一部分。
-        if settle_seconds > 0:
-            remaining = settle_seconds - (time.monotonic() - fence_started)
-            if remaining > 0:
-                time.sleep(remaining)
+        # 6. 在途写沉降：从写入口确认关闭起完整等待 settle_seconds。
+        settle_inflight(settle_seconds, closed_at)
+
+        # 7. 沉降后复核：等待期间围栏可能被破坏（owner 被拉起、发布 reload
+        #    caddy、flag 被移除等），导出前必须确认围栏仍完整。
+        violations = verify_fence_intact(undo)
+        if violations:
+            raise RuntimeError(
+                f"沉降期间围栏被破坏（{violations}）——fail-closed 不备份")
     except Exception:
         try:
             unfence(state_dir)
