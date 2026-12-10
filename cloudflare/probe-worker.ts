@@ -74,6 +74,7 @@ interface ProbeState {
   pendingRecoveryAlert: AlertBody | null;
   deliveries: DeliveryRecord[];
   kvBudget?: KvBudgetState;
+  d1Budget?: KvBudgetState;
   contract: {
     consecutiveFailures: number;
     incidentOpen: boolean;
@@ -131,6 +132,7 @@ function sanitizeState(raw: unknown): ProbeState {
   }
   if (Array.isArray(input.deliveries)) state.deliveries = input.deliveries as DeliveryRecord[];
   if (input.kvBudget && typeof input.kvBudget === "object") state.kvBudget = input.kvBudget as KvBudgetState;
+  if (input.d1Budget && typeof input.d1Budget === "object") state.d1Budget = input.d1Budget as KvBudgetState;
   const contract = input.contract as Record<string, unknown> | undefined;
   if (contract && typeof contract === "object") {
     if (typeof contract.consecutiveFailures === "number" && contract.consecutiveFailures >= 0) {
@@ -694,6 +696,98 @@ async function queryKvWrites(env: Env, today: string, now: Date): Promise<KvBudg
   return budget;
 }
 
+const D1_BUDGET_DAILY_LIMIT = 100_000;
+const D1_BUDGET_KEY = "production-external-probe:d1-write-budget";
+
+/** 全账户 D1 日写入量巡检（聚合改造要求）：每日 UTC 04 点后首轮拉取当日 rowsWritten
+ * 总和（跨全部数据库），超过免费额度 10 万行/天 的 50% 经公司 ops_alert 告警。
+ * 与 KV 巡检同 token、同重试与重发语义；token 未配置时跳过并标注。 */
+async function checkD1WriteBudget(env: Env, state: ProbeState, now: Date): Promise<void> {
+  const today = now.toISOString().slice(0, 10);
+  if (now.getUTCHours() >= 4 && (state.d1Budget?.lastCheckDate !== today || state.d1Budget?.ok === false)) {
+    const lastAttempt = state.d1Budget?.lastAttemptAt ?? 0;
+    if (now.getTime() - lastAttempt >= 3600 * 1000) {
+      const budget = await queryD1Writes(env, today, now);
+      budget.lastAttemptAt = now.getTime();
+      if (!budget.ok) budget.lastCheckDate = state.d1Budget?.lastCheckDate ?? "";
+      state.d1Budget = budget;
+    }
+  }
+  const current = state.d1Budget;
+  if (!current?.ok || current.alerted) return;
+  if (current.writes <= D1_BUDGET_DAILY_LIMIT * KV_BUDGET_ALERT_RATIO) return;
+  const alert: AlertBody = {
+    key: D1_BUDGET_KEY,
+    severity: "critical",
+    title: `Cloudflare 账户 D1 写入达日额度 ${Math.round(current.writes / D1_BUDGET_DAILY_LIMIT * 100)}%（免费额度 10 万行/天 的 50% 预算线）`,
+    detail: {
+      environment: "production",
+      date: current.lastCheckDate,
+      rowsWritten: current.writes,
+      dailyLimit: D1_BUDGET_DAILY_LIMIT,
+      byDatabase: current.byNamespace,
+    },
+    source: ALERT_SOURCE,
+    occurred_at: now.toISOString().replace(/\.\d{3}Z$/, "Z"),
+  };
+  try {
+    await sendCompanyAlert(env, alert);
+    state.d1Budget = { ...current, alerted: true };
+  } catch {
+    // 出口失败：alerted 保持 false，下一轮 cron 原样重发（key 稳定、公司侧幂等去重）
+  }
+}
+
+async function queryD1Writes(env: Env, today: string, now: Date): Promise<KvBudgetState> {
+  const budget: KvBudgetState = { lastCheckDate: today, writes: -1, ok: false };
+  const token = (env.CF_ANALYTICS_TOKEN ?? "").trim();
+  const account = (env.CF_ACCOUNT_ID ?? "").trim();
+  if (!token || !account) {
+    budget.error = "CF_ANALYTICS_TOKEN/CF_ACCOUNT_ID 未配置";
+    return budget;
+  }
+  try {
+    const since = `${today}T00:00:00Z`;
+    const until = now.toISOString().replace(/\.\d{3}Z$/, "Z");
+    const query = `query ($tag: String!, $since: Time!, $until: Time!) {
+      viewer {
+        accounts(filter: { accountTag: $tag }) {
+          d1AnalyticsAdaptiveGroups(limit: 1000, filter: { datetime_geq: $since, datetime_lt: $until }) {
+            dimensions { databaseId }
+            sum { writeQueries rowsWritten }
+          }
+        }
+      }
+    }`;
+    const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ query, variables: { tag: account, since, until } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const payload = await response.json() as {
+      data?: { viewer?: { accounts?: Array<{ d1AnalyticsAdaptiveGroups?: Array<{ dimensions?: { databaseId?: string }; sum?: { rowsWritten?: number; writeQueries?: number } }> }> } };
+      errors?: Array<{ message?: string }>;
+    };
+    if (payload.errors?.length) throw new Error(`graphql: ${payload.errors[0]?.message ?? "error"}`);
+    const groups = payload.data?.viewer?.accounts?.[0]?.d1AnalyticsAdaptiveGroups ?? [];
+    let writes = 0;
+    const byDatabase: Record<string, number> = {};
+    for (const group of groups) {
+      const n = typeof group.sum?.rowsWritten === "number" ? group.sum.rowsWritten : 0;
+      writes += n;
+      const db = group.dimensions?.databaseId ?? "unknown";
+      byDatabase[db] = (byDatabase[db] ?? 0) + n;
+    }
+    budget.writes = writes;
+    budget.byNamespace = byDatabase;
+    budget.ok = true;
+  } catch (error) {
+    budget.error = truncate(error instanceof Error ? error.message : String(error), 120);
+  }
+  return budget;
+}
+
 async function runProbe(env: Env): Promise<void> {
   const now = new Date();
   const { state, storedJson } = await readState(env);
@@ -724,6 +818,7 @@ async function runProbe(env: Env): Promise<void> {
   void alerts;
 
   await checkKvWriteBudget(env, state, now);
+  await checkD1WriteBudget(env, state, now);
 
   // 批量写入：运行行（每轮一条）+ 状态（仅变化时）+ 48h 截尾——单 round trip。
   const statements = [
@@ -778,6 +873,7 @@ export default {
         recoveryAlertPending: Boolean(state.pendingRecoveryAlert),
         contractAlertPending: Boolean((state.contract.incidentAlert && !state.contract.incidentAlertDelivered) || state.contract.pendingRecoveryAlert),
         kvBudget: state.kvBudget ?? null,
+        d1Budget: state.d1Budget ?? null,
         recentDeliveries: state.deliveries.slice(-30),
         recentRuns,
       }, { headers: { "cache-control": "no-store" } });
