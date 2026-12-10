@@ -1,8 +1,8 @@
 {
-  "consecutiveFailures": 1,
-  "incidentOpen": false,
-  "incidentDelivered": false,
-  "incidentStartedAt": null,
+  "consecutiveFailures": 2,
+  "incidentOpen": true,
+  "incidentDelivered": true,
+  "incidentStartedAt": "2026-12-10T18:57:10Z",
   "consecutiveNotEnabled": 0,
   "notEnabledAlerted": false
 }
