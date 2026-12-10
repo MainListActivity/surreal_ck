@@ -8,43 +8,42 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../.."
 
-TITLE="sck-probe-state"
-API="https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/storage/kv/namespaces"
-
-echo "== 确保 KV namespace ${TITLE} 存在"
-existing=$(curl -sfS -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-  "${API}?per_page=100" | python3 -c "
-import json, sys
-payload = json.load(sys.stdin)
-if not payload.get('success'):
-    raise SystemExit('CF API 列出 KV namespaces 失败')
-for item in payload.get('result') or []:
-    if item.get('title') == '${TITLE}':
-        print(item['id'])
-" || true)
-
-if [ -n "${existing}" ]; then
-  kv_id="${existing}"
-  echo "KV namespace 已存在：${kv_id}"
-else
-  kv_id=$(curl -sfS -X POST -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
-    -H "Content-Type: application/json" \
-    -d "{\"title\": \"${TITLE}\"}" "${API}" | python3 -c "
-import json, sys
-payload = json.load(sys.stdin)
-if not payload.get('success'):
-    raise SystemExit('CF API 创建 KV namespace 失败：' + json.dumps(payload.get('errors')))
-print(payload['result']['id'])
-")
-  echo "KV namespace 已创建：${kv_id}"
+echo "== 解析 D1 数据库 sck-rum 的 database_id"
+DB_ID="$(pnpm dlx wrangler@4.135.0 d1 list --json 2>/dev/null | node -e "
+  let data = '';
+  process.stdin.on('data', (c) => data += c).on('end', () => {
+    try {
+      const rows = JSON.parse(data);
+      for (const row of rows) if (row.name === 'sck-rum') console.log(row.uuid);
+    } catch { /* ignore */ }
+  });
+" || true)"
+if [ -z "${DB_ID}" ]; then
+  echo "::error::无法解析 sck-rum 的 database_id——RUM D1 由站点发布链 ensure-rum-d1.sh 自举，请先完成一次 Deploy production"
+  exit 1
 fi
+echo "D1 sck-rum id=${DB_ID}"
+
+echo "== 应用拨测 schema（幂等）"
+tmpconfig_probe="$(mktemp)"
+cat > "${tmpconfig_probe}" <<EOC
+{
+  "name": "sck-production-probe",
+  "d1_databases": [
+    { "binding": "PROBE_D1", "database_name": "sck-rum", "database_id": "${DB_ID}" }
+  ]
+}
+EOC
+pnpm dlx wrangler@4.135.0 d1 execute sck-rum --remote --file cloudflare/probe-schema.sql --config "${tmpconfig_probe}" --yes 2>&1 | tail -2
+rm -f "${tmpconfig_probe}"
 
 echo "== 计算 claims 模板 sha256 并渲染配置"
 sha_roster=$(sha256sum web/public/claims-reconciliation/creditor-roster.xlsx | cut -d' ' -f1)
 sha_ledger=$(sha256sum web/public/claims-reconciliation/enterprise-ledger.xlsx | cut -d' ' -f1)
 config="wrangler.probe.generated.jsonc"
 trap 'rm -f "${config}"' EXIT
-sed -e "s/__KV_NAMESPACE_ID__/${kv_id}/" \
+sed -e "s/__D1_DATABASE_ID__/${DB_ID}/" \
+    -e "s/__CF_ACCOUNT_ID__/${CLOUDFLARE_ACCOUNT_ID}/" \
     -e "s/__SHA256_CREDITOR_ROSTER__/${sha_roster}/" \
     -e "s/__SHA256_ENTERPRISE_LEDGER__/${sha_ledger}/" \
     cloudflare/wrangler.probe.template.jsonc > "${config}"

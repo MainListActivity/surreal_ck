@@ -76,7 +76,7 @@
         sheets: sheets.length ? sheets : undefined,
         columns: sheets.length ? undefined : columns,
         defaultDashboard: template.defaultDashboard,
-      }, undefined, { includeSampleData });
+      }, undefined, { includeSampleData, untitledName: $homeCatalog.messages.untitledWorkbook });
       if (wb) onopen?.(wb.id);
       else createIssue = { storeMessage: workbooksStore.error ?? undefined };
     } catch (err) {

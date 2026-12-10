@@ -125,10 +125,29 @@ jobs:
           tar -xzf /tmp/caddy.tgz -C /tmp caddy
           /tmp/caddy version
 
+      - name: Extract fork binary from pinned production image
+        # 在途写边界实证测试必须用生产同版本 fork；镜像 digest 与 compose 冒烟同源
+        #（.env.example 固定注释行），缺失即失败——不允许回退 vanilla。
+        run: |
+          set -euo pipefail
+          line="$(grep -E '^# ghcr\.io/mainlistactivity/surrealdb-native-quota@sha256:[0-9a-f]{64}$' .env.example | head -1 || true)"
+          if [ -z "$line" ]; then
+            echo "::error::.env.example 缺少生产 fork receipt digest 记录"
+            exit 1
+          fi
+          image="${line#'# '}"
+          docker pull -q "$image" >/dev/null
+          container="$(docker create "$image")"
+          docker cp "$container:/surreal" /tmp/surreal-fork
+          docker rm "$container" >/dev/null
+          chmod +x /tmp/surreal-fork
+          /tmp/surreal-fork version
+
       - name: Test host maintenance and backup scripts
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           CADDY_BINARY: /tmp/caddy
+          SURREAL_FORK_BINARY: /tmp/surreal-fork
         run: |
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
@@ -184,6 +203,15 @@ jobs:
       - name: Check bundle budget
         # 首屏入口/App chunk/xlsx 拆分预算；随 checks job 并行执行，不占关键路径
         run: node scripts/ci/bundle-budget.mjs
+
+      - name: KV write frequency declaration check
+        # D58：worker 代码新增 .put( 必须声明写入频率（KV 额度全账户共享，曾被打爆连累 IdP）
+        if: github.event_name == 'pull_request'
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: bash scripts/ci/check-kv-writes.sh
 
       - name: Run a11y gate on built artifacts
         run: |

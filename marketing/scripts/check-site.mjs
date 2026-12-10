@@ -337,9 +337,13 @@ export function findSitemapProblems(html, texts) {
  * - img 必须有 alt。
  */
 
-/** 从 "$6,900" 展示串解析数字，与 src/seo/jsonld.ts 同一口径。 */
+/** 从 "$6,900" / "¥29,800" 展示串解析数字，与 src/seo/jsonld.ts 同一口径。 */
 function parseUsd(display) {
   const match = display.match(/\$([\d,]+(?:\.\d+)?)/u);
+  return match ? Number(match[1].replace(/,/gu, "")) : null;
+}
+function parseCny(display) {
+  const match = display.match(/¥([\d,]+(?:\.\d+)?)/u);
   return match ? Number(match[1].replace(/,/gu, "")) : null;
 }
 
@@ -415,6 +419,14 @@ export function findSeoProblems(html, texts) {
         for (const [price, label] of expected) {
           if (!offers.some((offer) => offer.price === price && offer.priceCurrency === "USD")) {
             problems.push(`${route} 的 Product offers 缺少与页面一致的 ${label} 价格 ${price} USD`);
+          }
+        }
+        const expectedCny = new Map([[parseCny(license.price.cny), "license CNY"]]);
+        for (const plan of hosted) expectedCny.set(parseCny(plan.annual.cny), plan.plan + " CNY");
+        for (const [price, label] of expectedCny) {
+          if (price == null) continue;
+          if (!offers.some((offer) => offer.price === price && offer.priceCurrency === "CNY")) {
+            problems.push(`${route} 的 Product offers 缺少与页面一致的 ${label} 价格 ${price} CNY`);
           }
         }
       }
