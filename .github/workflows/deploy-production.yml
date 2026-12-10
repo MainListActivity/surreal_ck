@@ -22,12 +22,29 @@ defaults:
 permissions: {}
 
 jobs:
+  release-admission:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.conclusion == 'success')
+    name: Verify release source and target (no production environment)
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    uses: ./.github/workflows/release-admission.yml
+    with:
+      sha: ${{ github.event.workflow_run.head_sha || github.sha }}
+
   server-config-contract:
+    needs: release-admission
     name: Validate server release env contract
     # 来源门禁必须在首个接触生产 secret 的 job 上：只接受同仓 main 的成功 push（或手动派发），
     # 不能依赖后续 job 的 if——workflow_run 会在 fork PR（分支名同为 main）完成后同样触发。
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -212,12 +229,13 @@ jobs:
     name: Hono origin
     needs: precheck
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'main' &&
        github.event.workflow_run.head_repository.full_name == github.repository &&
        github.event.workflow_run.conclusion == 'success')
     permissions:
+      actions: read
       checks: read
       contents: read
     uses: ./.github/workflows/deploy-origin.yml
