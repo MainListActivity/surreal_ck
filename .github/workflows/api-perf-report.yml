@@ -1,0 +1,38 @@
+name: API perf report
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "release sha（缺省取 api_metrics 中最新 release）"
+        required: false
+        default: ""
+      drill:
+        description: "演练：注入合成回归行并验证告警链闭环（标题带 [演练]，事后清理）"
+        required: false
+        default: "false"
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
+      - name: Route x release comparison (1h before vs after)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/ci/api-perf-report.mjs "${{ inputs.release }}"
+      - name: Drill alert chain (synthetic regression, cleanup after)
+        if: ${{ inputs.drill == 'true' }}
+        timeout-minutes: 25
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node scripts/ci/api-perf-drill.mjs

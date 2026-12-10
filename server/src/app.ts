@@ -27,6 +27,7 @@ import { Hono } from "hono";
 import { handleError } from "./middleware/error";
 import { requestLogger } from "./middleware/logger";
 import { securityHeaders } from "./middleware/security-headers";
+import { edgeObservabilityHeaders } from "./middleware/edge-observability";
 import { healthRoutes } from "./routes/health";
 import { createAiChatRoutes, type AiChatService, type CallerSessionFactory } from "./routes/ai-chat";
 import { createAiStreamRoutes } from "./routes/ai-stream";
@@ -509,6 +510,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   }
   base.use("*", requestLogger);
   base.use("*", securityHeaders);
+  base.use("*", edgeObservabilityHeaders);
   base.use(TRIAL_PATH, trialRequestCors());
   base.use("*", publicProtection.traffic);
   base.onError(handleError);

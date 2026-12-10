@@ -43,3 +43,24 @@ CREATE TABLE IF NOT EXISTS rum_error_alert_delivery (
   first_attempt_at INTEGER NOT NULL,
   delivered_at INTEGER
 );
+
+-- 按路由 API 延迟/错误率采集（发布回归监控）：每代理请求一行，7 天滚动截尾。
+-- 只存路由模板（hono 注册模式）不存具体 URL；无 query/body/用户/工作区/IP。
+CREATE TABLE IF NOT EXISTS api_metrics (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  route TEXT NOT NULL,
+  method TEXT NOT NULL,
+  status INTEGER NOT NULL,
+  latency_ms INTEGER NOT NULL,
+  release TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_api_metrics_ts ON api_metrics(ts);
+CREATE INDEX IF NOT EXISTS idx_api_metrics_release_ts ON api_metrics(release, ts);
+
+-- API 回归告警重发跟踪（与 rum_error_alert_delivery 同语义）。
+CREATE TABLE IF NOT EXISTS api_perf_alert_delivery (
+  fp TEXT PRIMARY KEY,
+  first_attempt_at INTEGER NOT NULL,
+  delivered_at INTEGER
+);
