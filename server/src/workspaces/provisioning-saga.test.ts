@@ -328,6 +328,89 @@ describe("runProvisioningQuotaSaga", () => {
     expect(applyCalls).toBe(0);
   });
 
+  test("apply 后读回 operation_id 不符判定为并发写交织，不收尾", async () => {
+    let applied = false;
+    const interleaved: NativeQuotaClient = {
+      ...nativeMatching(),
+      async info(database) {
+        const base = await nativeMatching().info(database);
+        if (!applied) return { ...base, policy: null, latest_change: null } as any;
+        // 写入后读回：策略在，但最新变更属于别的写入者
+        return { ...base, latest_change: { action: "define_quota", actor: "other", changed_at: "2026-07-26T00:00:00.000Z", generation: 1, operation_id: "foreign-op" } } as any;
+      },
+      async applyPolicy() {
+        applied = true;
+        return nativeMatching().applyPolicy();
+      },
+    };
+    const result = await runProvisioningQuotaSaga(
+      controlPlane(),
+      interleaved,
+      { subject: "user-1", email: "a@b.c", name: "Test", slug: "test", dbName: "ws_test",
+        resourceSource: { planKey: "trial", sourceKind: "trial" } },
+      { now: new DateTime("2026-07-26T00:00:00.000Z") },
+    );
+    expect(result.kind).toBe("provisioning_error");
+    if (result.kind === "provisioning_error") {
+      expect(result.code).not.toBe("workspace-policy-readback-failed");
+    }
+  });
+
+  test("apply 后读回 generation 不符判定为并发写交织，不收尾", async () => {
+    let applied = false;
+    const interleaved: NativeQuotaClient = {
+      ...nativeMatching(),
+      async info(database) {
+        const base = await nativeMatching().info(database);
+        if (!applied) return { ...base, policy: null, latest_change: null } as any;
+        return {
+          ...base,
+          latest_change: { action: "define_quota", actor: "root", changed_at: "2026-07-26T00:00:00.000Z", generation: 2, operation_id: "op" },
+          policy: { generation: 2, rules: base.policy!.rules },
+        } as any;
+      },
+      async applyPolicy() {
+        applied = true;
+        return nativeMatching().applyPolicy();
+      },
+    };
+    const result = await runProvisioningQuotaSaga(
+      controlPlane(),
+      interleaved,
+      { subject: "user-1", email: "a@b.c", name: "Test", slug: "test", dbName: "ws_test",
+        resourceSource: { planKey: "trial", sourceKind: "trial" } },
+      { now: new DateTime("2026-07-26T00:00:00.000Z") },
+    );
+    expect(result.kind).toBe("provisioning_error");
+  });
+
+  test("apply 后读回与本写一致正常收尾", async () => {
+    let applied = false;
+    const consistent: NativeQuotaClient = {
+      ...nativeMatching(),
+      async info(database) {
+        const base = await nativeMatching().info(database);
+        if (!applied) return { ...base, policy: null, latest_change: null } as any;
+        return {
+          ...base,
+          latest_change: { action: "define_quota", actor: "root", changed_at: "2026-07-26T00:00:00.000Z", generation: 1, operation_id: "op" },
+        } as any;
+      },
+      async applyPolicy() {
+        applied = true;
+        return nativeMatching().applyPolicy();
+      },
+    };
+    const result = await runProvisioningQuotaSaga(
+      controlPlane(),
+      consistent,
+      { subject: "user-1", email: "a@b.c", name: "Test", slug: "test", dbName: "ws_test",
+        resourceSource: { planKey: "trial", sourceKind: "trial" } },
+      { now: new DateTime("2026-07-26T00:00:00.000Z") },
+    );
+    expect(result.kind).toBe("ready_for_template");
+  });
+
   test("readback mismatch stays provisioning_error and never ready_for_template", async () => {
     const badNative: NativeQuotaClient = {
       ...nativeMatching(),

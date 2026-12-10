@@ -243,6 +243,31 @@ describe("workspace provisioning against local SurrealDB", () => {
     expect(catalog.tables).not.toHaveProperty("stale_execution_probe");
   });
 
+  localTest("配额裸发的冲突重试重新核验归属：让渡后的重试不再发送", async () => {
+    const system = await getDbSession("_system");
+    const input = manual("quota-retry-recheck");
+    const dbName = "ws_quota_retry_recheck";
+    let probeCalls = 0;
+    const creator = createWorkspaceCreator({ ...creatorOptions, generateId: () => dbName.slice(3),
+      quotaStatementProbe: async () => {
+        probeCalls += 1;
+        if (probeCalls === 1) {
+          // 首轮尝试核验通过后换轮：租约易主，随后制造一次可重试冲突。
+          // 未修复的实现会在重试时越过核验直接裸发；修复后重试在核验阶段即被拒绝。
+          await system.query(`UPDATE workspace SET provisioning_execution = "foreign-execution" WHERE slug = $slug;`, { slug: input.slug });
+          throw conflict();
+        }
+      },
+    });
+    const outcome = await creator.createWorkspace(input);
+    expect(outcome.kind).not.toBe("created");
+    // 第二次尝试在归属核验阶段即失败，probe 不会再次执行（核验在 probe 之前）。
+    expect(probeCalls).toBe(1);
+    // 两次尝试均未裸发：物理库上不得出现任何配额策略。
+    const [quotaInfo] = await system.query<[{ policy: unknown }]>(`INFO FOR QUOTA ON DATABASE ${dbName} STRUCTURE;`);
+    expect(quotaInfo?.policy ?? null).toBeNull();
+  });
+
   localTest("物理库在预留之后已存在时不接管、不删库并保留预留", async () => {
     const system = await getDbSession("_system");
     const input = manual("preexisting-after-reservation");
