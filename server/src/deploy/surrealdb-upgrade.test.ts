@@ -20,6 +20,7 @@ test("当前制品的未认证 SurrealKV 在任何生产 SSH 前拒绝 upgrade",
   const directory = await mkdtemp(join(tmpdir(), "surreal-preflight-"));
   try {
     const result = Bun.spawnSync(["bash", "-c", `
+      printf '%s' '{"inputs":{"target_image":""}}' > dispatch.json; export GITHUB_EVENT_PATH=$PWD/dispatch.json
       docker() { return 0; }
       curl() { if [[ "$*" == *capabilities* ]]; then printf '%s' "$CAPABILITY_FIXTURE"; fi; }
       ssh() { printf 'SSH_REACHED'; }
@@ -49,6 +50,7 @@ test("runner 预检硬限制内存，退出确认与 OOM 检查先于 SSH", asyn
       const log = join(directory, `${scenario}.log`);
       const result = Bun.spawnSync(["bash", "-c", `
         set -e
+        printf '%s' '{"inputs":{"target_image":"fixture@sha256:fixture"}}' > dispatch.json; export GITHUB_EVENT_PATH=$PWD/dispatch.json
         docker() {
           printf 'docker %s\\n' "$*" >> "$CALL_LOG"
           if [ "$1" = inspect ]; then printf '%s' "$CONTAINER_STATE"; fi

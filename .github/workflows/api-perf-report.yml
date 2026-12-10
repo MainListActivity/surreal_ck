@@ -21,27 +21,39 @@ permissions:
 
 jobs:
   report:
+    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     environment:
       name: production
     timeout-minutes: 10
+    env:
+      REPORT_RELEASE: ${{ inputs.release }}
+      COMPARE_RAW: ${{ inputs.compare_raw }}
+      DRILL: ${{ inputs.drill }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate dispatch inputs offline
+        run: node scripts/ci/manual-report-input.mjs perf "$REPORT_RELEASE" "$COMPARE_RAW" "$DRILL"
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
       - name: Route x release comparison (1h before vs after)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if [ "${{ inputs.compare_raw }}" = "true" ]; then
-            node scripts/ci/api-perf-report.mjs --compare-raw
-          else
-            node scripts/ci/api-perf-report.mjs "${{ inputs.release }}"
+          if ! (set -e; if [[ "$COMPARE_RAW" == true ]]; then node scripts/ci/api-perf-report.mjs --compare-raw; else node scripts/ci/api-perf-report.mjs "$REPORT_RELEASE"; fi) >"$RUNNER_TEMP/report.txt" 2>/dev/null; then
+            echo "stage=perf_report status=failed"; exit 1
           fi
+          echo "stage=perf_report status=ok"
+          cat "$RUNNER_TEMP/report.txt"
       - name: Drill alert chain (synthetic regression, cleanup after)
         if: ${{ inputs.drill == 'true' }}
         timeout-minutes: 25
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: node scripts/ci/api-perf-drill.mjs
+        run: |
+          if ! node scripts/ci/api-perf-drill.mjs >/dev/null 2>&1; then echo "stage=drill status=failed"; exit 1; fi
+          echo "stage=drill status=ok"

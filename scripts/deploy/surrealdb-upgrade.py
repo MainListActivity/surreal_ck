@@ -999,6 +999,31 @@ def upgrade_locked(args, candidate):
         raise RuntimeError(f"upgrade failed; maintenance fence retained={fenced}{reason}; inspect host backup {backup}") from None
 
 
+def public_report(mode, result):
+    """公开边界：从枚举重新构造，不转发主机字段、异常或字符串原文。"""
+    state = "inspected" if mode == "check" else result["state"]
+    allowed = ("inspected",) if mode == "check" else ("already_target", "database_ready_origin_stopped", "healthy")
+    if state not in allowed:
+        raise ValueError("unrecognized maintenance state")
+    inspected = result if mode == "check" else result["inspection"]
+    version = inspected["version"]
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}-native-quota\.[0-9]{1,3}", version):
+        raise ValueError("unrecognized maintenance version")
+    return {"stage": mode, "status": state, "version": version}
+
+
+def project_wire(mode, wire):
+    """runner 单独验证主机协议，再构造 summary/artifact。"""
+    if set(wire) != {"stage", "status", "version"} or wire["stage"] != mode:
+        raise ValueError("invalid maintenance receipt")
+    inspected = {"version": wire["version"]}
+    result = inspected if mode == "check" else {"state": wire["status"], "inspection": inspected}
+    public = public_report(mode, result)
+    if public != wire:
+        raise ValueError("invalid maintenance receipt")
+    return public
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["check", "upgrade"])
@@ -1012,15 +1037,21 @@ def main():
     parser.add_argument("--confirmation", default="")
     args = parser.parse_args()
     os.umask(0o077)
-    if args.mode == "check":
-        print(json.dumps(inspect()[0], indent=2))
-    else:
-        print(json.dumps(upgrade(args), indent=2))
+    result = inspect()[0] if args.mode == "check" else upgrade(args)
+    print(json.dumps(public_report(args.mode, result)))
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except Exception as error:
-        print(f"SurrealDB maintenance refused/failed: {type(error).__name__}: {error}", file=sys.stderr)
+        if sys.argv[1:2] == ["public-receipt"]:
+            if sys.argv[2:] not in (["check"], ["upgrade"]):
+                raise ValueError("bad stage")
+            wire = sys.stdin.buffer.read(4097)
+            if len(wire) > 4096:
+                raise ValueError("oversize receipt")
+            print(json.dumps(project_wire(sys.argv[2], json.loads(wire))))
+        else:
+            main()
+    except Exception:
+        print("stage=maintenance status=failed", file=sys.stderr)
         sys.exit(1)

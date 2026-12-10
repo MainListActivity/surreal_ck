@@ -1316,7 +1316,13 @@ run_release() {
   if [ -f "$release/server/src/db/schema-drift-cli.ts" ]; then
     set_phase drift-preflight "schema drift preflight before migrations"
     local drift_rc=0
-    (cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/db/schema-drift-cli.ts --repair-safe) || drift_rc=$?
+    if [ "$log_file" = "(foreground)" ]; then
+      (cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/db/schema-drift-cli.ts --repair-safe) || drift_rc=$?
+    else
+      # 原文只留在主机；计数必须来自本次检查器，不能从不相干的 worker 输出中提取。
+      (umask 077; cd "$release/server" && "$bun_bin" run --env-file="$env_file" src/db/schema-drift-cli.ts --repair-safe > "${log_file}.drift" 2>&1) || drift_rc=$?
+      [ ! -f "${log_file}.drift" ] || cat "${log_file}.drift"
+    fi
     if [ "$drift_rc" -ne 0 ]; then
       if [ "$env_dirty" = 1 ]; then
         phase=env-restore
@@ -1631,6 +1637,13 @@ EOF
 case "${1:-}" in
   --launch) shift; launch_main "$@" ;;
   --status) shift; status_main "${1:-}" ;;
+  --public-log)
+    shift
+    check_release_id "${1:-}"
+    load_state "$1"
+    if [ -f "${log_file}.drift" ]; then
+      LC_ALL=C grep -Ex 'drift-preflight: scanned databases=[0-9]{1,9} tables=[0-9]{1,9} drifted=[0-9]{1,9} auto-repairable=[0-9]{1,9} human=[0-9]{1,9} errors=[0-9]{1,9}' "${log_file}.drift" | tail -n 1 || true
+    fi ;;
   --log) shift; log_main "${1:-}" ;;
   --recover) shift; recover_main "${1:-}" ;;
   --worker) shift; worker_main "$@" ;;

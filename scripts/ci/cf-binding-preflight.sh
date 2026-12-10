@@ -19,7 +19,11 @@ CANDIDATE_REF="${1:-}"
 
 echo "== step 1: 候选 wrangler 配置数据校验（不执行其任何代码）"
 if [ -n "$CANDIDATE_REF" ]; then
-  gh api "repos/$GITHUB_REPOSITORY/contents/wrangler.jsonc?ref=$CANDIDATE_REF" --jq '.content' 2>/dev/null | base64 -d > /tmp/candidate-wrangler.jsonc || {
+  node scripts/ci/manual-report-input.mjs preflight "$CANDIDATE_REF"
+  encoded="$(node -e 'process.stdout.write(encodeURIComponent(process.argv[1]))' "$CANDIDATE_REF")"
+  candidate_sha="$(gh api "repos/$GITHUB_REPOSITORY/commits/$encoded" --jq '.sha' 2>/dev/null)" || { echo "::error::candidate_resolution_failed"; exit 1; }
+  [[ "$candidate_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::invalid_candidate_sha"; exit 1; }
+  gh api "repos/$GITHUB_REPOSITORY/contents/wrangler.jsonc?ref=$candidate_sha" --jq '.content' 2>/dev/null | base64 -d > /tmp/candidate-wrangler.jsonc || {
     echo "::error::无法读取候选 ref $CANDIDATE_REF 的 wrangler.jsonc"
     exit 1
   }
