@@ -1194,15 +1194,13 @@ async function tryCreateWorkspace({
       ): Promise<T> {
         const workspace = reservation.workspace;
         if (workspace && !injectedControlPlane) {
-          const result = await runProvisioningTransaction(systemDb, `
-            BEGIN TRANSACTION;
-            ${WORKSPACE_FENCE}
-            ${PHYSICAL_OWNERSHIP}
-            IF !$ownsPhysical { THROW "workspace-provisioning-database-unverified"; };
-            ${sql}
-            COMMIT TRANSACTION;
-          `, { ...params, ...fenceParams(ownership), workspace: workspace.id });
-          return [transactionRow(result)] as T;
+          // fork 写栅栏排空模式（SURREAL_QUOTA_WRITE_FENCE_DRAIN，生产开启）拒绝写事务内的
+          // 配额策略变更与 REBUILD——所有权核验与配额语句无法同事务原子化。拆成两步：
+          // 先在写事务内核验围栏与物理归属（不含配额语句），再裸发配额语句。DEFINE/REBUILD
+          // 幂等，且 fork 在排空模式下对顶层配额语句自带独立栅栏与排空；saga 在每次调用后
+          // 重新 assertOwned 并读回 digest/generation 核对，覆盖两步之间的让渡窗口。
+          // INFO 同为裸发：保持「每次配额调用前重新核验归属」的既有节奏且形状一致。
+          await assertProvisioningOwnership(systemDb, workspace, ownership);
         }
         return runProvisioningTransaction(systemDb, sql, params) as Promise<T>;
       },

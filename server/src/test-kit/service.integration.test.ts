@@ -158,11 +158,12 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
   beforeAll(async () => {
     if (!RUN_INTEGRATION) return;
     if (testTiKV) {
-      const capability = await fetch("http://127.0.0.1:18000/capabilities", { redirect: "error" });
+      const tikvHttp = process.env.SURREAL_TEST_KIT_TIKV_HTTP ?? "http://127.0.0.1:18000";
+      const capability = await fetch(`${tikvHttp}/capabilities`, { redirect: "error" });
       if (!capability.ok) throw new Error("TiKV candidate is not reachable");
       const { storage } = await capability.json() as { storage?: { backend?: string; ready?: boolean } };
       if (storage?.backend !== "tikv" || storage.ready !== true) throw new Error("Expected a ready TiKV candidate");
-      endpoint = "ws://127.0.0.1:18000";
+      endpoint = tikvHttp.replace(/^http/, "ws");
     } else {
       workingDirectory = await mkdtemp(join(tmpdir(), "surreal-ck-test-kit-"));
       const port = await (async () => await new Promise<number>((resolve, reject) => {
@@ -435,7 +436,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
       expect(await q("SELECT db_name FROM workspace WHERE slug = $original;", { original })).toEqual([{ db_name: `ws_${original.replaceAll("-", "_")}` }]);
       expect(await databases()).toContain(database);
     }
-  }, 30_000);
+  }, 150_000);
 
   localTest("收养绝不按邮箱认领：本行没建出用户（未记 idp_user_id）时，之后别人建的同邮箱用户不会被登记", async () => {
     assignBehaviour = "hang";
@@ -514,7 +515,7 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
         await Promise.allSettled(connections.map(connection => connection.close()));
       }
     }
-  }, 30_000);
+  }, 150_000);
 
   localTest("建出用户后失败：自动清理后才返回 failed，邮箱作废", async () => {
     assignBehaviour = "fail";

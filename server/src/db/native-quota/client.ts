@@ -56,26 +56,6 @@ function firstStatementResult(result: unknown): unknown {
   return result[0];
 }
 
-function operationResult(result: unknown): unknown {
-  const values = Array.isArray(result) ? result : [result];
-  const queue = [...values];
-  while (queue.length > 0) {
-    const value = queue.shift();
-    if (Array.isArray(value)) {
-      queue.push(...value);
-      continue;
-    }
-    if (
-      typeof value === "object"
-      && value !== null
-      && "operation" in value
-    ) {
-      return value;
-    }
-  }
-  throw new Error("Native quota transaction returned no operation result");
-}
-
 function unsignedLiteral(
   value: number | bigint,
   field: "generation" | "limit",
@@ -231,14 +211,20 @@ export class SurrealNativeQuotaClient implements NativeQuotaClient {
         escapeIdentifier(table)
       };`
     ).join("\n");
-    const result = await this.db.query(
-      `BEGIN TRANSACTION;
-${policy};
+    // fork 写栅栏排空模式拒绝写事务内的配额策略变更：先裸发策略（EXPECT GENERATION
+    // 守卫使重放幂等），再进写事务拆 legacy 事件。顺序保证安全方向——事件未拆完时
+    // 新旧机制并存（重复守护、可重试收敛），不会出现两者皆无的执法空窗。
+    const policyResult = await this.db.query(`${policy};`);
+    const operation = NativeQuotaOperationResultSchema.parse(
+      jsonify(firstStatementResult(policyResult)),
+    );
+    if (tables.length > 0) {
+      await this.db.query(
+        `BEGIN TRANSACTION;
 ${removals}
 COMMIT TRANSACTION;`,
-    );
-    return NativeQuotaOperationResultSchema.parse(
-      operationResult(jsonify(result)),
-    );
+      );
+    }
+    return operation;
   }
 }
