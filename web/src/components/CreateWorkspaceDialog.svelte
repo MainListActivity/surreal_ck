@@ -126,6 +126,9 @@
     if (!slugTouched) slug = slugify(name);
   });
 
+  // 无计费账户（自助注册新用户）时试用根本不可达：隐藏表单与提交按钮，只留说明与关闭，
+  // 避免「表单可填但提交永久禁用且无解释」的死路。
+  const ineligible = $derived(!loading && accounts.length === 0 && jobId === null);
   const canSubmit = $derived(!submitting && (jobId !== null ||
     (name.trim().length > 0 && slug.length > 0 && preview !== null && confirmed && !loading)));
 
@@ -262,6 +265,7 @@
           <label><input type="checkbox" bind:checked={confirmed} disabled={submitting} />{copy.confirmScope}</label>
         </div>
       {/if}
+      {#if !ineligible}
       <label class="field">
         <span>{copy.name}</span>
         <input
@@ -288,6 +292,7 @@
         />
         <small>{copy.slugHint}</small>
       </label>
+      {/if}
 
       {#if progressText}
         <p role="status">{progressText}</p>
@@ -304,9 +309,11 @@
         <button type="button" class="cancel" disabled={submitting && !jobId} onclick={() => onclose?.()}>
           {jobId || submitting || pendingEnter ? copy.close : copy.cancel}
         </button>
+        {#if !ineligible}
         <button type="submit" class="confirm" disabled={!canSubmit}>
           {submitting ? copy.starting : jobId ? copy.provisioning.resume : copy.start}
         </button>
+        {/if}
       </div>
     </form>
   </Dialog.Content>
