@@ -24,6 +24,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -252,16 +253,22 @@ class TikvInflightBoundaryTest(unittest.TestCase):
 
     def test_ws_disconnect_cancels_write(self):
         cluster = self.start_cluster()
-        script = Path(cluster.dir.name) / "wswrite.py"
-        script.write_text(WS_CLIENT)
-        proc = subprocess.Popen(["python3", str(script), str(cluster.sql_port)],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(2.2)
-        proc.kill()
-        proc.wait()
-        time.sleep(6)
+        client = WsWriteClient(cluster)
+        client.await_write_started()  # 无此断言「断开无提交」是空证据（假绿）
+        client.kill()
+        time.sleep(6)  # 写若不受断开影响将在 5s 时提交
         self.assertNotIn("w:ws1", cluster.rows(),
                          "TiKV：WS 客户端断开后写仍提交——取消语义失效")
+
+    def test_broken_ws_subprocess_fails_red(self):
+        """meta 自检（dot 复核 #699 假绿回归）：故意坏掉的子进程必须让
+        await_write_started 抛错——若该机制失效，WS 用例永远空证据放行。"""
+        cluster = self.start_cluster()
+        broken = "this is not valid python syntax!!!\n"
+        client = WsWriteClient(cluster, script_text=broken)
+        with self.assertRaises(AssertionError):
+            client.await_write_started(deadline=5)
+        client.proc.wait()
 
     def test_tikv_stall_no_late_commit_after_disconnect(self):
         """退化场景（问题 3 直接证据）：TiKV stall 期间发起写→客户端断开→
@@ -283,6 +290,15 @@ class TikvInflightBoundaryTest(unittest.TestCase):
                       f"TiKV 恢复后迟到提交 {count} 行——已受理 COMMIT 无确定上界，"
                       "沉降设计失效，必须重新评估")
 
+    def test_running_db_timeouts_reads_live_process(self):
+        """端到端：running_db_timeouts 必须从真实 /proc 读到本集群 fork 进程的
+        生效超时（命令行形式）——不是磁盘文本、不是 fixture。"""
+        import sck_backup_window as bw
+        cluster = self.start_cluster(("--query-timeout", "3s", "--transaction-timeout", "4s"))
+        timeouts = bw.running_db_timeouts()
+        self.assertEqual(timeouts, {"QUERY": 3, "TRANSACTION": 4},
+                         "未从运行进程读到实际生效超时——主机核验路径失效")
+
     def test_commit_latency_magnitude(self):
         """提交延迟量级：余量 15s 的覆盖依据。单节点健康 TiKV 上
         千行级批量提交须在秒级以内（宽限断言，值只作记录）。"""
@@ -297,18 +313,49 @@ class TikvInflightBoundaryTest(unittest.TestCase):
         print(f"[commit-latency] 1000 rows: {elapsed:.2f}s")
 
 
-WS_CLIENT = """
+# 注意：必须是 raw 字符串——非 raw 时 \r\n 会成为真实换行写进子进程脚本，
+# f-string 在物理行内被截断 = 语法错误，子进程握手前即退出，测试假绿
+# （dot 复核 #699 复现确认）。meta 用例 test_broken_ws_subprocess_fails_red 防回归。
+WS_CLIENT = r"""
 import base64, json, os, socket, struct, sys, time
 
 port = int(sys.argv[1])
+ready_path = sys.argv[2]
 key = base64.b64encode(os.urandom(16)).decode()
 sock = socket.create_connection(("127.0.0.1", port), timeout=5)
 sock.sendall((f"GET /rpc HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
               f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
               f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+
 buf = b""
 while b"\r\n\r\n" not in buf:
-    buf += sock.recv(1024)
+    chunk = sock.recv(4096)
+    if not chunk:
+        raise SystemExit("握手 eof")
+    buf += chunk
+head, _, rest = buf.partition(b"\r\n\r\n")
+status_line = head.split(b"\r\n", 1)[0]
+if b"101" not in status_line:
+    raise SystemExit("握手被拒: " + status_line.decode(errors="replace"))
+
+def recv_exact(n):
+    global rest
+    while len(rest) < n:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise SystemExit("帧读取 eof")
+        rest += chunk
+    data, rest = rest[:n], rest[n:]
+    return data
+
+def recv_frame():
+    hdr = recv_exact(2)
+    length = hdr[1] & 0x7F
+    if length == 126:
+        length = struct.unpack(">H", recv_exact(2))[0]
+    elif length == 127:
+        length = struct.unpack(">Q", recv_exact(8))[0]
+    return recv_exact(length)
 
 def send(payload):
     data = payload.encode()
@@ -327,13 +374,54 @@ def send(payload):
     masked = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
     sock.sendall(bytes(header) + masked)
 
-send(json.dumps({"id": 1, "method": "signin", "params": {"user": "root", "pass": "root"}}))
-time.sleep(0.4)
-send(json.dumps({"id": 2, "method": "use", "params": {"ns": "ns", "db": "db"}}))
-time.sleep(0.4)
+def rpc(rid, method, params):
+    send(json.dumps({"id": rid, "method": method, "params": params}))
+    body = recv_frame()
+    if b'"error"' in body:
+        raise SystemExit(f"{method} 被拒: {body[:120]!r}")
+
+rpc(1, "signin", [{"user": "root", "pass": "root"}])
+rpc(2, "use", ["ns", "db"])
 send(json.dumps({"id": 3, "method": "query", "params": ["CREATE w:ws1 SET v = sleep(5s);"]}))
+# 写已在服务端执行中——此刻起父测试可以断开连接
+with open(ready_path, "w") as handle:
+    handle.write("write-sent")
 time.sleep(30)
 """
+
+
+class WsWriteClient:
+    """WS 写子进程句柄：握手+认证+发起写的完成证据是 ready 文件。
+
+    断言责任在父测试：ready 文件出现才证明写真的在服务端执行中，
+    否则「断开后无提交」是空证据（假绿）。"""
+
+    def __init__(self, cluster, script_text=WS_CLIENT):
+        script = Path(cluster.dir.name) / "wswrite.py"
+        script.write_text(script_text)
+        self.ready = Path(cluster.dir.name) / "ws-ready"
+        self.proc = subprocess.Popen(
+            [sys.executable, str(script), str(cluster.sql_port), str(self.ready)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def await_write_started(self, deadline=8):
+        end = time.time() + deadline
+        while time.time() < end:
+            if self.ready.exists():
+                return
+            rc = self.proc.poll()
+            if rc is not None:
+                stderr = self.proc.stderr.read().decode(errors="replace")[-300:]
+                raise AssertionError(
+                    f"WS 子进程在发起写之前退出 rc={rc}——客户端失效，测试无意义: {stderr}")
+            time.sleep(0.1)
+        self.proc.kill()
+        stderr = self.proc.stderr.read().decode(errors="replace")[-300:]
+        raise AssertionError(f"WS 子进程未在 {deadline}s 内完成握手+发起写: {stderr}")
+
+    def kill(self):
+        self.proc.kill()
+        self.proc.wait()
 
 
 if __name__ == "__main__":
