@@ -482,21 +482,68 @@ describe("origin-release 生命周期（脚本级）", () => {
   });
 
   describe("忙与陈旧锁", () => {
-    t("锁被存活进程持有 → exit 75，不生成新状态、无 systemctl", () => {
-      const h = makeHarness();
-      // 持有者进程需带 worker cmdline（--worker + release id）：cmdline 不符的存活 pid
-      // 按 pid 复用处理（视为持有者已死），不再是 busy。
-      const holder = Bun.spawn(["bash", "-c", 'exec -a "bash origin-release.sh --worker other-running" sleep 30']);
-      h.procs.push(holder);
-      writeLock(h, holder.pid, "other-running");
-      const id = "rel-ci-busy";
-      stageRelease(h, id);
-      const r = launch(h, id);
-      expect(r.exitCode).toBe(75);
-      expect(r.stderr).toContain("busy");
-      expect(existsSync(join(h.stateDir, `${id}.state`))).toBe(false);
-      expect(countPrefix(gateCalls(h), "systemctl:")).toBe(0);
-    });
+    for (const role of ["worker", "foreground", "unobservable", "unrelated-wrapper"] as const) {
+      t(`锁由就绪的 ${role} 持有 → exit 75，零新登记和主机变更`, async () => {
+        const h = makeHarness();
+        const other = "other-running", ready = join(h.dir,"owner.ready");
+        const script = join(h.dir,"owner-pause.sh");
+        // The actual bash argv stays present throughout the assertion. A marker
+        // from inside that process replaces the old asynchronous exec-a assumption.
+        writeFileSync(script, 'printf "%s" "$$" > "$READY"; while [ -f "$READY" ]; do sleep 0.05; done; exit 0\n');
+        const argv = role === "unrelated-wrapper" ? ["bash","-c","exit 0",SCRIPT_PATH,"--worker",other]
+          : ["bash",SCRIPT_PATH,...(role === "worker" ? ["--worker",other,"launch","1"] : [other,"fixture-archive"])];
+        const holder = Bun.spawn(argv, {
+          env:{...process.env,BASH_ENV:script,READY:ready},stdout:"ignore",stderr:"ignore",
+        });
+        h.procs.push(holder);
+        await waitUntil(() => existsSync(ready) && readText(ready) === String(holder.pid), "holder readiness");
+        writeLock(h, holder.pid, other);
+        writeStateFile(h,other,{worker_pid:String(holder.pid),updated_at:role === "unrelated-wrapper" ? "2020-01-01T00:00:00Z" : new Date().toISOString()});
+        if (role === "unobservable") appendFileSync(h.prelude, "\nps() { return 1; }\nkill() { return 1; }\n");
+        else if (role !== "unrelated-wrapper") expect(status(h,other).state).toBe("running");
+        const id = "rel-ci-busy";
+        stageRelease(h,id);
+        const r = launch(h,id);
+        expect(r.exitCode).toBe(75);
+        expect(r.stderr).toContain("busy");
+        expect(existsSync(join(h.stateDir,`${id}.state`))).toBe(false);
+        expect(readText(join(h.lockDir,"pid")).trim()).toBe(String(holder.pid));
+        expect(readText(h.envFile)).toBe(BEFORE);
+        expect(currentBasename(h)).toBe("rel-old");
+        expect(gateCalls(h).filter(x => /systemctl:(?:start|stop|restart) /u.test(x))).toEqual([]);
+      });
+    }
+
+    for (const lostAt of ["env-write", "switch"] as const) {
+      t(`工作进程在 ${lostAt} 丢锁只能退出，不能追写新 owner 的 env/current 或走回滚`, () => {
+        const h = makeHarness();
+        const id = "rel-ci-lost-lock";
+        const { archive, envPath } = stageRelease(h, id);
+        // Forward-only fault injection in a private fake host. The existing fixture
+        // records state atomically; change ownership after its exact phase marker.
+        appendFileSync(h.prelude, `
+mv() {
+  command mv "$@" || return $?
+  if [[ \${!#} == "$ORIGIN_ROOT/deploy-state/$T_ID.state" ]] &&
+     grep -Fxq "phase=$T_PHASE" "\${!#}" && [ ! -f "$T_ONCE" ]; then
+    : > "$T_ONCE"
+    if [ "$T_PHASE" = env-write ]; then echo 1 > "$ORIGIN_ROOT/deploy-state/lock/pid"
+    else echo successor > "$ORIGIN_ROOT/deploy-state/lock/release"; fi
+    echo successor-env > "$ORIGIN_ENV_FILE"
+  fi
+}
+`);
+        const marker = join(h.dir, "fault-injected");
+        const r = run(h, [id, archive, envPath], {T_ID:id,T_PHASE:lostAt,T_ONCE:marker});
+        expect(existsSync(marker)).toBe(true);
+        expect(r.exitCode).toBe(75);
+        expect(r.stderr).toContain("ownership lost");
+        expect(currentBasename(h)).toBe("rel-old");
+        expect(readText(h.envFile)).toBe("successor-env\n");
+        expect(existsSync(h.lockDir)).toBe(true);
+        expect(gateCalls(h).filter(x => /systemctl:(?:start|stop|restart) /u.test(x))).toEqual([]);
+      });
+    }
 
     t("陈旧锁（持有者已死且无状态文件）→ 回收并登记，exit 0", async () => {
       const h = makeHarness();
