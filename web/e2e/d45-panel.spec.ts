@@ -20,10 +20,17 @@ test("full document: verified entry before mount, delayed list cannot close pane
     await expect(page.locator(".workspace-switcher-panel")).not.toHaveClass(/open/);
     await page.getByRole("button",{name:"toggle panel"}).click();
     await expect(current).toHaveText(/ALPHA/);
+    const connection = page.locator(".workspace-switcher-panel .conn");
     await pulse("fixture-reconnecting");
-    await expect(current).toHaveCount(0);
-    await pulse("fixture-connected");
+    await expect(connection).toHaveAttribute("data-state","closing");
     await expect(current).toHaveText(/ALPHA/);
+    await pulse("fixture-connected");
+    await expect(connection).toHaveAttribute("data-state","open");
+    await expect(current).toHaveText(/ALPHA/);
+    await pulse("fixture-reconnecting");
+    await pulse("fixture-disconnected");
+    await expect(connection).toHaveAttribute("data-state","closed");
+    await expect(current).toHaveCount(0);
     // A new route causes real App connecting -> unmount -> ready -> remount.
     const first = await page.locator(".workspace-switcher-panel").elementHandle();
     await page.evaluate(() => { history.pushState({}, "", "/w/beta"); window.dispatchEvent(new PopStateEvent("popstate")); });

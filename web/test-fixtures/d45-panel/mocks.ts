@@ -22,7 +22,7 @@ function socket(rawToken:string) {
     subscribe:(name:string, cb:EventListener) => { events.addEventListener(name, cb); return () => events.removeEventListener(name, cb); },
     query:async () => [{hosted:false}], liveTable:async () => () => {},
   };
-  for (const event of ["reconnecting", "connected"]) window.addEventListener("fixture-"+event, () => {
+  for (const event of ["reconnecting", "connected", "disconnected"]) window.addEventListener("fixture-"+event, () => {
     conn.status = event;
     events.dispatchEvent(new Event(event));
   });

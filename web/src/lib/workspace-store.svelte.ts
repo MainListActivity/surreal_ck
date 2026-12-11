@@ -53,12 +53,16 @@ const state = createWorkspaceState({
 let entryEpoch = 0;
 let entered = $state.raw<{ conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null>(null);
 
-/** Presentation only: a current, authenticated connection, never the newest issued ticket/list snapshot. */
+/** Display the last authenticated workspace while its same proxy retries. Never an authorization/no-op check. */
 export function getEnteredWorkspace(): CurrentWorkspace | null {
   const ws = getCurrentWorkspace();
-  if (!entered || !ws?.slug || ws.slug !== entered.slug || ws.dbName !== entered.dbName
-    || getConnectionState() !== "open") return null;
-  try { return getSurreal() === entered.conn && entered.conn.status === "connected" ? ws : null; }
+  if (!entered || !ws?.slug || ws.slug !== entered.slug || ws.dbName !== entered.dbName) return null;
+  const state = getConnectionState();
+  try {
+    if (getSurreal() !== entered.conn) return null;
+    const status = entered.conn.status;
+    return (state === "open" && status === "connected") || (state === "closing" && status === "reconnecting") ? ws : null;
+  }
   catch { return null; }
 }
 export function isEnteredWorkspace(target: {slug: string; dbName: string}, token: string): boolean {
