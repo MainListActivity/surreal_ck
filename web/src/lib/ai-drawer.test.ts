@@ -1629,11 +1629,11 @@ describe("回答中断恢复（dot #798 复核返工：未知只许核对、终�
     h.session.dispose();
   });
 
-  test("原轮确定终结（chat-run-interrupted）：重生成入口出现；重生成新幂等键、同提问、半截保留", async () => {
+  test("服务端证明可安全重跑（chat-run-rerun-safe）：重生成入口出现；重生成新幂等键、同提问、半截保留", async () => {
     let call = 0;
     const h = harness({
       recoverChat: async () => {
-        throw Object.assign(new Error("run interrupted"), { status: 410, code: "chat-run-interrupted" });
+        throw Object.assign(new Error("run terminated, no in-flight write"), { status: 409, code: "chat-run-rerun-safe" });
       },
       startChat: async () => {
         call += 1;
@@ -1669,7 +1669,7 @@ describe("回答中断恢复（dot #798 复核返工：未知只许核对、终�
   test("入口不匹配或进行中：regenerateMessage 拒动（不双发）", async () => {
     let call = 0;
     const h = harness({
-      recoverChat: async () => { throw Object.assign(new Error("x"), { status: 410, code: "chat-run-interrupted" }); },
+      recoverChat: async () => { throw Object.assign(new Error("x"), { status: 409, code: "chat-run-rerun-safe" }); },
       startChat: async () => { call += 1; return { runId: `run-${call}`, streamUrl: "/s", streamToken: "t" }; },
     });
     const sending = h.session.sendMessage("问题", context());
@@ -1683,4 +1683,67 @@ describe("回答中断恢复（dot #798 复核返工：未知只许核对、终�
     expect(h.starts).toHaveLength(1);
     h.session.dispose();
   });
+
+  test("真实挂起 409（chat-run-not-running 歧义）：永不出现重生成入口；恢复后零新轮零额外预留", async () => {
+    let recoveries = 0;
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries += 1;
+      // 退避梯 4 次自动核对全是歧义 409（结果未知，非终态）；第 5 次（手动核对）原轮恢复
+      if (recoveries <= 4) throw Object.assign(new Error("outcome unknown"), { status: 409, code: "chat-run-not-running" });
+      return { runId, streamUrl: "/stream", streamToken: "recovered" };
+    } });
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "半截", sequence: 1 });
+    h.timeout();
+    // 退避梯全跑完：4 次自动核对全是歧义 409——永不进终态、重生成入口永不出现
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      await h.fireTimeout(delay);
+      expect(h.session.snapshot().regenerateMessageId).toBeNull();
+    }
+    // 核对次数 >= 4（梯子每级都真的去核对原轮）
+    expect(recoveries).toBeGreaterThanOrEqual(4);
+    // 耗尽后仍可手动核对（保留原入口）；原 run 恢复——零新 startChat（账本零额外预留）
+    const recovering = h.session.retryStream();
+    await recovering;
+    expect(h.starts).toHaveLength(1);
+    // 重挂的流上续传增量——流状态落回正常，全程零新 startChat
+    h.emit({ kind: "chunk", runId: "run-1", text: "续传的后半段", sequence: 2 }, 1);
+    expect(h.session.snapshot().streamStatus).toBeNull();
+    expect(h.session.snapshot().regenerateMessageId).toBeNull();
+    h.session.dispose();
+  });
+
+  test("已确认写后丢回包：核对原轮返回 writeCommitted 确认卡——零新轮、不并提同一业务动作", async () => {
+    const suspended = {
+      kind: "await-write-confirm",
+      runId: "run-1",
+      suspendKey: "execute-one#0",
+      writeCommitted: true,
+      intent: { type: "row-patch-proposal", sheetId: "sheet:items", recordId: "ent_items:one", proposals: [] },
+    };
+    let recoveries = 0;
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries += 1;
+      if (recoveries <= 2) throw Object.assign(new Error("offline"), { status: 503 });
+      // 服务端：写已提交（栅栏 consumed），回的是待续跑确认卡——不是终态、不可重生成
+      return { runId, streamUrl: "", streamToken: "", suspended } as never;
+    } });
+    const sending = h.session.sendMessage("把金额改成 250", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.timeout();
+    await h.fireTimeout(1_000);
+    await h.fireTimeout(2_000);
+    await h.fireTimeout(4_000);
+    // 核对原轮命中确认卡：恢复的是原业务动作的证据链入口
+    expect(h.starts).toHaveLength(1);
+    expect(h.session.snapshot().regenerateMessageId).toBeNull();
+    // 确认卡回到 pendingIntents（重渲染等待中的卡），不是新一轮提案
+    const intents = h.session.snapshot().pendingIntents;
+    expect(intents.some((i) => (i as { suspendKey?: string }).suspendKey === "execute-one#0")).toBe(true);
+    h.session.dispose();
+  });
 });
+

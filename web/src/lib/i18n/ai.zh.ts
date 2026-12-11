@@ -282,6 +282,7 @@ export const aiZh = {
     runInterrupted: "该研究已中断且没有可恢复结果。请发起新研究。",
     runNotRunning: "该研究已暂停或中断。请回到原操作卡继续，或发起新研究。",
     runEnded: "该研究已结束且没有可恢复结果。请发起新研究。",
+    rerunSafe: "原研究已终结且确认无在途写入——可点「重新生成」重发原提问（会另计额度）。",
     generationInterrupted: "AI 生成中断：本次未产出完整结果，请重试。",
     previousRun: "发现上次研究的运行记录，可恢复结果或查看当前状态。",
     fenceConsumed: "这项确认已被处理，本次没有写入任何数据。",

@@ -786,6 +786,73 @@ describe("POST /api/chat/runs/:runId/recover", () => {
     expect(usageCalls).toEqual([]);
   });
 
+  test("快照终态 failed 且无任何 consumed 写栅栏：409 chat-run-rerun-safe——服务端证明可安全重跑", async () => {
+    const { session } = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-rerun-safe");
+    // 核对动作本身零预留零启动
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+  });
+
+  test("快照终态 failed 但存在 consumed 写栅栏（写已提交）：409 歧义码——绝不放行重生成", async () => {
+    const base = recoverSession({
+      deliveryStatus: "failed",
+      workflowRow: { status: "failed", state: { context: {} } },
+    });
+    const inner = base.session;
+    const session = {
+      close: inner.close,
+      async query(sql: string, params?: Record<string, unknown>) {
+        if (sql.includes("FROM chat_write_fence")) return [[{ status: "consumed" }]];
+        return inner.query(sql, params);
+      },
+    } as unknown as Surreal;
+    const app = makeApp({ deliveries, sessionFactory: async () => session });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    // 结果未知档：不是 rerun-safe——写已提交，新轮会并提同一业务动作
+    expect(body.error.code).toBe("chat-run-not-running");
+  });
+
+  test("真实挂起：交付行 suspended 但决策快照缺失——409 歧义码，零预留零新轮", async () => {
+    const { session } = recoverSession({ deliveryStatus: "suspended", workflowRow: null });
+    const service = stubService();
+    const usageCalls: string[] = [];
+    const app = makeApp({
+      deliveries, service, sessionFactory: async () => session,
+      allowance: {
+        async reserve() { usageCalls.push("reserve"); return { metered: true }; },
+        async resume() { usageCalls.push("resume"); return { metered: true }; },
+        async finishByRun() { usageCalls.push("finish"); },
+      },
+    });
+    const res = await app.request("/api/chat/runs/run-1/recover", { method: "POST" });
+    expect(res.status).toBe(409);
+    const body = await res.json() as { error: { code: string } };
+    expect(body.error.code).toBe("chat-run-not-running");
+    expect(body.error.code).not.toBe("chat-run-rerun-safe");
+    expect(usageCalls).toEqual([]);
+    expect(service.startCalls).toEqual([]);
+    expect(service.resumeCalls).toEqual([]);
+  });
+
   test("suspended run：返回持久化 suspendPayload，前端据此重渲染确认卡（不连 stream、不消费决策）", async () => {
     const { session } = recoverSession({
       deliveryStatus: "suspended",

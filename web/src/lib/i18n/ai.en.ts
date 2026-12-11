@@ -284,6 +284,7 @@ export const aiEn: AiMessages = {
     runInterrupted: "Research was interrupted and there is no result to recover. Start new research.",
     runNotRunning: "Research paused or stopped. Continue from the original card or start new research.",
     runEnded: "Research ended without a recoverable result. Start new research.",
+    rerunSafe: "The original run is terminated with no in-flight writes — use Regenerate to resend the question (billed again).",
     generationInterrupted: "AI generation was interrupted before the result was complete. Try again.",
     previousRun: "A previous research run was found. Recover its result or check its status.",
     fenceConsumed: "This confirmation has already been processed. No data was written.",

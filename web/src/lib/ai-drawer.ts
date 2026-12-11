@@ -178,8 +178,9 @@ const STREAM_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 const STREAM_RECOVERY_TIMEOUT_MS = 10_000;
 const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
 
-// 服务端明确宣告 run 已终结——结果确定不会再来、没有的在途写，重生成不会与旧轮并发扣额度。
-const TERMINAL_DEAD_RUN_CODES = new Set(["chat-run-interrupted", "chat-run-not-running", "chat-run-ended"]);
+// 服务端明确证明 run 终结且无在途业务写，重生成不会与旧轮并发扣额度/并提业务动作。
+// chat-run-not-running 不在其中：那是结果未知的歧义 409（旧轮可能仍挂起/写已提交），只许核对原轮。
+const TERMINAL_DEAD_RUN_CODES = new Set(["chat-run-interrupted", "chat-run-ended", "chat-run-rerun-safe"]);
 
 type RetryableRequest = {
   message: string;
@@ -254,6 +255,7 @@ function aiErrorMessage(error: unknown): string {
   if (code === "chat-run-interrupted") return aiZh.runtimeMessage.runInterrupted;
   if (code === "chat-run-not-running") return aiZh.runtimeMessage.runNotRunning;
   if (code === "chat-run-ended") return aiZh.runtimeMessage.runEnded;
+  if (code === "chat-run-rerun-safe") return aiZh.runtimeMessage.rerunSafe;
   if (code === "stream-timeout") return STREAM_TIMEOUT_MESSAGE;
   if (/forbidden|unauthori[sz]ed|permission|signin-failed|access denied/u.test(searchable)) {
     return aiZh.runtimeMessage.forbidden;
@@ -464,8 +466,10 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
         state.streamStatus = "retryable";
       }
       if (code && TERMINAL_DEAD_RUN_CODES.has(code)) {
-        // 原轮确定终结：重生成安全（旧轮不可能再成功/再扣额度），但仍须用户亲手点。
-        state.regenerateMessageId = userMessageIdForAssistant(messageId);
+        // 原轮确定终结且服务端证明无在途写：重生成安全，但仍须用户亲手点。
+        // 原请求不在册（刷新后未恢复）则不给入口——重生成需要原提问原文。
+        const uid = userMessageIdForAssistant(messageId);
+        state.regenerateMessageId = uid && retryableRequests.has(uid) ? uid : null;
         retryableStream = null;
         if (state.streamStatus === "retryable") state.streamStatus = null;
       }
@@ -509,9 +513,14 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       } catch (error) {
         if (activeStream !== stream) return;
         const status = httpStatus(error);
-        if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        const code = errorCode(error);
+        // 歧义 409（chat-run-not-running）：结果未知——旧轮可能仍挂起或写已提交，
+        // 与网络抖动同等处理：继续核对原轮，绝不进终态放行重生成（dot 复审 #798）。
+        if (code === "chat-run-not-running") {
+          scheduleReconnect();
+        } else if (status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429) {
           recordAuthorizationChange(messageId, error);
-          stopWithError(aiErrorMessage(error), status === 401 || status === 403, errorCode(error));
+          stopWithError(aiErrorMessage(error), status === 401 || status === 403, code);
         } else {
           scheduleReconnect();
         }

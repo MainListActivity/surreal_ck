@@ -351,7 +351,8 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     Promise<{ runId: string; streamUrl: string; streamToken: string; result?: Extract<ChatStreamEvent, { kind: "done" }>; suspended?: WorkflowSuspendedEvent }> {
     let row = await deps.deliveries!.read(session, runId);
     // 交付行可能落后于挂起快照或续跑窗口，即使当前进程仍缓存着旧段。
-    const decision = row.status === "running" || row.status === "suspended"
+    // failed/cancelled 也要取快照：安全重跑的证明依赖终态快照（dot 复审 #798）。
+    const decision = row.status !== "complete"
       ? await loadSuspendedRunDecision(session, runId)
       : undefined;
     // 只有持久化的执行失败才可归还预留。success 快照仍可能在保存最终回复。
@@ -391,7 +392,22 @@ export function createAiChatRoutes(deps: AiChatRoutesDeps) {
     if (decision?.status === "running" || decision?.resumeFence || row.status === "running") {
       return reattachRun(session, runId, user, { resumeFence: decision?.resumeFence });
     }
-    throw new HttpError(409, "chat-run-not-running", row.status === "suspended" ? "研究已暂停，请提交原决策继续" : "该运行已中断且未交付结果，请重新提交研究");
+    // 终态分支分两档（dot 复审 #798）：
+    // - 可证明安全重跑：workflow_run 快照存在且为 failed/cancelled 终态，
+    //   且全 run 无任何 consumed 写栅栏（无已提交业务写）——新轮不会并提同一业务动作；
+    // - 其余一切（快照缺失/成功态/存在已消费栅栏/行仍 running 但无据可查）都是
+    //   结果未知：只许核对原轮，绝不放行重生成。
+    if (decision && ["failed", "cancelled", "canceled"].includes(decision.status)) {
+      const consumedFence = await session.query<[Array<{ status?: unknown }>]>(
+        `SELECT status FROM chat_write_fence WHERE run_id = $runId
+          AND owner_user = fn::current_user() AND status = "consumed" LIMIT 1;`,
+        { runId },
+      ).then((r) => r?.[0]?.[0]).catch(() => undefined);
+      if (!consumedFence) {
+        throw new HttpError(409, "chat-run-rerun-safe", "该运行已终结且确认无在途业务写入，可安全重新生成");
+      }
+    }
+    throw new HttpError(409, "chat-run-not-running", row.status === "suspended" ? "研究已暂停，请提交原决策继续" : "运行结果未知——请继续核对原运行，确认终结前不会重复扣费");
   }
 
   async function resumeRun(input: {
