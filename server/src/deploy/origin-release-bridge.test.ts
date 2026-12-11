@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   BEFORE,
@@ -18,6 +18,7 @@ import {
   serviceState,
   stageRelease,
   waitTerminal,
+  waitUntil,
 } from "./origin-release-harness";
 
 /** 零停机桥接：重启正式 unit 前在旁路端口拉起新发布，正式进程健康后再停桥接。 */
@@ -61,6 +62,33 @@ describe("origin-release 零停机桥接", () => {
     expect(lastIndexOfPrefix(calls, `systemctl:stop ${SERVICE}-bridge`)).toBeGreaterThan(restart);
     expect(serviceState(h)).toBe("active");
     expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+  });
+
+  t("同一 release 的 PID 在桥接收尾前易主：保留锁与桥接恢复标记，不碰接手者的现场", async () => {
+    const h = makeHarness();
+    const id = "rel-bridge-lost-owner";
+    stageRelease(h, id, { target: "explicit", filtered: true });
+    // Intercept only the final bridge-settle wait on this private host.
+    appendFileSync(h.prelude, `
+eval "$(declare -f sleep | sed '1s/sleep/original_sleep/')"
+sleep() {
+  if [ "$1" = "17" ]; then
+    echo 2147483647 > "$ORIGIN_ROOT/deploy-state/lock/pid"
+    printf successor > "$ORIGIN_ENV_FILE"
+    return 0
+  fi
+  original_sleep "$@"
+}
+`);
+    expect(launch(h, id, { extraEnv: { ...BRIDGE, ORIGIN_BRIDGE_SETTLE_SEC: "17" } }).exitCode).toBe(0);
+    await waitUntil(() => readText(join(h.stateDir, id + ".log")).includes("ownership lost"), "old worker fenced");
+    expect(readText(join(h.lockDir, "release")).trim()).toBe(id);
+    expect(readText(join(h.lockDir, "pid")).trim()).toBe("2147483647");
+    expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(true);
+    expect(readText(h.envFile)).toBe("successor");
+    expect(currentBasename(h)).toBe(id);
+    // Only the clean-start stop, before any bridge process is launched.
+    expect(countPrefix(gateCalls(h), `systemctl:stop ${SERVICE}-bridge`)).toBe(1);
   });
 
   t("预检确认内容迁移无需冻结 → 跳过停服与钩子，走桥接", async () => {

@@ -527,7 +527,7 @@ mv() {
   if [[ \${!#} == "$ORIGIN_ROOT/deploy-state/$T_ID.state" ]] &&
      grep -Fxq "phase=$T_PHASE" "\${!#}" && [ ! -f "$T_ONCE" ]; then
     : > "$T_ONCE"
-    if [ "$T_PHASE" = env-write ]; then echo 1 > "$ORIGIN_ROOT/deploy-state/lock/pid"
+    if [ "$T_PHASE" = env-write ]; then echo 2147483647 > "$ORIGIN_ROOT/deploy-state/lock/pid"
     else echo successor > "$ORIGIN_ROOT/deploy-state/lock/release"; fi
     echo successor-env > "$ORIGIN_ENV_FILE"
   fi
@@ -544,6 +544,25 @@ mv() {
         expect(gateCalls(h).filter(x => /systemctl:(?:start|stop|restart) /u.test(x))).toEqual([]);
       });
     }
+
+    t("回收时 pid 原子换名失败：75，不触碰服务，释放已持有的 reclaim 互斥", async () => {
+      const h = makeHarness();
+      writeLock(h, await deadPid(), "stale-old");
+      const id = "rel-ci-lock-publish-failure";
+      stageRelease(h, id);
+      appendFileSync(h.prelude, `
+mv() {
+  if [[ \${!#} == "$ORIGIN_ROOT/deploy-state/lock/pid" ]]; then return 1; fi
+  command mv "$@"
+}
+`);
+      expect(launch(h, id).exitCode).toBe(75);
+      expect(existsSync(join(h.stateDir, "lock.reclaim"))).toBe(false);
+      expect(existsSync(join(h.stateDir, id + ".state"))).toBe(false);
+      expect(currentBasename(h)).toBe("rel-old");
+      expect(readText(h.envFile)).toBe(BEFORE);
+      expect(hostCalls(h)).toEqual([]);
+    });
 
     t("陈旧锁（持有者已死且无状态文件）→ 回收并登记，exit 0", async () => {
       const h = makeHarness();
@@ -660,6 +679,10 @@ mv() {
 
       const mid = status(h, id);
       expect(mid.state).toBe("running");
+      expect(readText(join(h.lockDir, "pid")).trim()).toBe(mid.worker_pid!);
+      expect(readText(join(h.lockDir, "release")).trim()).toBe(id);
+      // A detached recover worker must also consume the persisted bridge marker.
+      writeFileSync(join(h.stateDir, "bridge.active"), "");
       process.kill(Number(mid.worker_pid), "SIGKILL");
 
       await waitUntil(() => status(h, id).state === "interrupted", "interrupted state");
@@ -671,6 +694,9 @@ mv() {
       const rec = run(h, ["--recover", id]);
       expect(rec.exitCode).toBe(0);
       const s = await waitTerminal(h, id);
+      expect(s.worker_pid).not.toBe(mid.worker_pid);
+      expect(existsSync(join(h.stateDir, "bridge.active"))).toBe(false);
+      expect(gateCalls(h).some((c) => /systemctl:stop .+-bridge$/.test(c))).toBe(true);
       expect(s.state).toBe("rolled-back");
       expect(currentBasename(h)).toBe("rel-old");
       expect(readText(h.envFile)).toBe(BEFORE);

@@ -610,7 +610,8 @@ print_status() {
 }
 
 set_lock_owner() {
-  printf '%s\n' "$1" > "$lock_dir/pid"
+  local tmp="$lock_dir/.pid.$$"
+  printf '%s\n' "$1" > "$tmp" && mv -fT -- "$tmp" "$lock_dir/pid"
 }
 
 # Fence live changes; ownership loss is not an ordinary deploy error: never enter
@@ -632,13 +633,10 @@ release_lock() {
   fi
 }
 
-# 交接：锁仍属于本激活时，把持有者换成工作进程 pid（launch 与工作进程写同一个值，先到先写均可）。
+# Only the launcher transfers the lock. The detached child never writes pid.
 adopt_worker_pid() {
-  local rel
-  rel=$(cat "$lock_dir/release" 2>/dev/null || true)
-  if [ "$rel" = "$release_id" ]; then
-    set_lock_owner "$1" 2>/dev/null || true
-  fi
+  require_owned_lock
+  set_lock_owner "$1" || exit 75
 }
 
 # acquire_lock <release-id> <owner-pid> [reclaim-id]：mkdir 互斥。
@@ -651,8 +649,8 @@ acquire_lock() {
   mkdir -p "$state_dir"
   chmod 700 "$state_dir"
   if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$1" > "$lock_dir/release"
-    set_lock_owner "$2"
+    printf '%s\n' "$1" > "$lock_dir/release" || return 75
+    set_lock_owner "$2" || return 75
     return 0
   fi
   if ! mkdir "$reclaim" 2>/dev/null; then
@@ -667,11 +665,13 @@ acquire_lock() {
     fi
     return 75
   fi
-  printf '%s\n' "$$" > "$reclaim/pid"
+  printf '%s\n' "$$" > "$reclaim/pid" || return 75
   # 互斥内重新核验：锁可能已被释放（此时直接取得）或已被他人重建。
   if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$1" > "$lock_dir/release"
-    set_lock_owner "$2"
+    if ! printf '%s\n' "$1" > "$lock_dir/release" || ! set_lock_owner "$2"; then
+      release_reclaim
+      return 75
+    fi
     release_reclaim
     return 0
   fi
@@ -711,8 +711,10 @@ acquire_lock() {
     rm -rf "$quarantine"
   fi
   if mkdir "$lock_dir" 2>/dev/null; then
-    printf '%s\n' "$1" > "$lock_dir/release"
-    set_lock_owner "$2"
+    if ! printf '%s\n' "$1" > "$lock_dir/release" || ! set_lock_owner "$2"; then
+      release_reclaim
+      return 75
+    fi
     release_reclaim
     return 0
   fi
@@ -901,11 +903,15 @@ dump_bridge_log() {
 
 stop_bridge() {
   [ "${bridge_up:-0}" = 1 ] || return 0
-  bridge_up=0
-  rm -f "$state_dir/bridge.active"
-  echo "bridge: stopping $bridge_unit"
   require_owned_lock
-  sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1 || echo "bridge: WARN failed to stop $bridge_unit" >&2
+  echo "bridge: stopping $bridge_unit"
+  if sudo -n systemctl stop "$bridge_unit" >/dev/null 2>&1; then
+    require_owned_lock
+    rm -f "$state_dir/bridge.active"
+    bridge_up=0
+  else
+    echo "bridge: WARN failed to stop $bridge_unit; retaining marker" >&2
+  fi
 }
 
 # 发布钩子只读预检：预检脚本存在且在 stdout 输出 pre-start: not-needed 才视为无需冻结写入；其余一律走停服执行。
@@ -1691,17 +1697,17 @@ worker_main() {
   if is_terminal "$state"; then
     exit 0
   fi
-  owner=$(cat "$lock_dir/pid" 2>/dev/null || true)
-  rel=$(cat "$lock_dir/release" 2>/dev/null || true)
-  if [ "$rel" != "$id" ]; then
-    echo "worker: lock is not held for $id; not starting" >&2
-    exit 1
-  fi
-  if [ -n "$owner" ] && [ "$owner" != "$$" ] && [ "$owner" != "$launcher" ] && pid_may_exist "$owner"; then
-    echo "worker: another activation owns the lock (pid $owner); not starting" >&2
-    exit 75
-  fi
-  set_lock_owner "$$"
+  # No takeover in the child: a dead launcher before handoff leaves the
+  # original interrupted registration for explicit --recover. Bound waiting.
+  local attempt
+  for ((attempt=0; attempt<100; attempt++)); do
+    IFS= read -r rel < "$lock_dir/release" && [ "$rel" = "$id" ] || exit 75
+    IFS= read -r owner < "$lock_dir/pid" || exit 75
+    [ "$owner" != "$$" ] || break
+    [ -n "$launcher" ] && [ "$owner" = "$launcher" ] || exit 75
+    command sleep 0.05
+  done
+  require_owned_lock
   worker_pid=$$
   write_state running "worker started ($mode)"
   install_traps
