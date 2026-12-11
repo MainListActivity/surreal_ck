@@ -655,3 +655,26 @@ describe("OIDC upstream timeout and failure classification", () => {
     }
   });
 });
+
+test("web token exchange diagnostics project only a bounded reason and available rejection status", async () => {
+  for (const [reason, status, fail] of [
+    ["upstream_status", 429, () => new Response("synthetic-sensitive", {status:429})],
+    ["invalid_json", 200, () => new Response("synthetic-sensitive")],
+    ["invalid_json", 200, () => Response.json(null)],
+    ["network", null, () => {throw new Error("synthetic-sensitive");}],
+    ["timeout", null, () => {throw new DOMException("synthetic-sensitive","TimeoutError");}],
+  ] as const) {
+    const logs: unknown[][] = [];
+    console.error = (...args) => { logs.push(args); };
+    const app = createApp({oidcTokenExchange:{
+      clientId:"synthetic-client",clientSecret:"synthetic-sensitive",tokenEndpoint:"https://example.test/synthetic-sensitive",
+      fetch:async()=>fail(),
+    }});
+    const res=await app.request("/api/auth/token",{method:"POST",body:"code=synthetic-sensitive"});
+    expect(res.status).toBe(502);
+    expect((await res.json()).error.details).toEqual({reason,...(reason==="upstream_status"?{upstreamStatus:status}:{})});
+    expect(logs).toEqual([[`[http] unhandled error ${JSON.stringify({
+      method: "POST", path: "/api/auth/token", status: 502, code: "oidc-token-exchange-failed", reason, upstreamStatus: status,
+    })}`]]);
+  }
+});
