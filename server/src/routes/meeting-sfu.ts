@@ -296,6 +296,10 @@ export function createMeetingSfuRoutes({
         const raw = await c.req.text();
         const event = await webhook.receive(raw, auth).catch(() => undefined);
         if (!event) return c.body(null, 403);
+        // 桥接副本对所有事件一律 503（可重投）：名册出席与录制存证都是控制性结果，
+        // 只读副本的内存态不完整，落库即污染权威时间线。LiveKit 对非 2xx 重投，
+        // 事件由存活进程（或切换完成后的新主）在状态完整时处理，不丢不错。
+        if (sfu.isReadonly) return c.body(null, 503);
         sfu.observeRosterRoom(event);
         const roomId = sfu.observeLiveKitPresence(event);
         if (roomId && !await sfu.flushRosterEvents(roomId)) return c.body(null, 503);

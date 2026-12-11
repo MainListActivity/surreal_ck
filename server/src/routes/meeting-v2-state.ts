@@ -362,6 +362,12 @@ export class MeetingV2 {
     const room = command.op === "create" ? text(command.nonce) : command.op === "join"
       ? text(command.code).match(/^V2([0-9A-F]{64})$/u)?.[1]?.toLowerCase() ?? "" : text(command.room);
     if (!hex.test(room)) throw denied();
+    // 桥接期（发布切换只读副本）在命令分派处拦控制写：结束与访客主持动作（准入/撤销）
+    // 的确认依赖媒体收敛，只读副本执行会落库一半——在任何副作用前 503 让前端重试。
+    // 心跳（renew/snapshot/信令）、进出与邀请不涉及对他人媒体态的确认，照常服务。
+    if ((command.op === "end" || command.op === "guest_host") && command.action !== "status" && this.sfu?.isReadonly) {
+      throw new HttpError(503, "meeting-sfu-readonly", "服务正在发布切换，请稍后重试");
+    }
     const scope = { database, room };
     return this.#serial(scope, async () => {
       if (mediaOps.has(String(command.op))) {
