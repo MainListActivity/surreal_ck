@@ -85,8 +85,8 @@ test("桥接只读：变更类操作一律 503，信令与续租可服务", asyn
   await expect(bridge.invite(host, room.id, "anyone", "speaker")).rejects.toMatchObject({ status: 403 });
 
   // 名册房的撤权/结束在桥接期同样 503：assertMutable 在查房之前触发，与房间是否存在无关。
-  await expect(bridge.dropRoster(host.workspace, room.id, "someone")).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
-  await expect(bridge.endRoster(host.workspace, room.id)).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
+  await expect((async () => bridge.dropRoster(host.workspace, room.id, "someone"))()).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
+  await expect((async () => bridge.endRoster(host.workspace, room.id))()).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
   bridge.close();
 });
 
