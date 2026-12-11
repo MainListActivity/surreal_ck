@@ -316,6 +316,9 @@ export function createWorkspaceConnection(
 
   const workspaceConnection: SurrealConn = {
     get status() { return status; },
+    isAuthenticatedWith(token) {
+      return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && activeToken === token;
+    },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
     async authenticate(token) {
@@ -328,7 +331,10 @@ export function createWorkspaceConnection(
         throw scopeViolationError(violation, scope);
       }
       // activeToken 只在引擎认证成功后更新——未验证通过的票不进快照。
-      const result = await transport().authenticate(token);
+      const pinned = current;
+      if (!pinned) throw unavailable();
+      const result = await pinned.conn.authenticate(token);
+      if (closed || current !== pinned || pinned.conn.status !== "connected") throw cancelled();
       activeToken = token;
       return result;
     },

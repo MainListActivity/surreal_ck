@@ -65,6 +65,8 @@ export type SurrealConn = SurrealWriter & {
   readonly status: ConnectionStatus;
   connect(url: string, opts?: unknown): Promise<true>;
   authenticate(token: string): Promise<unknown>;
+  /** Equality only: never expose the accepted credential. */
+  isAuthenticatedWith?(token: string): boolean;
   use(what?: { namespace?: string; database?: string }): Promise<unknown>;
   close(): Promise<true>;
   subscribe(event: string, listener: (...payload: unknown[]) => void): () => void;

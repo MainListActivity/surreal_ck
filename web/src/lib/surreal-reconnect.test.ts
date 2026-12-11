@@ -195,10 +195,17 @@ test("authenticate 轮换 token 后，断线重拨使用新 token 而非初始 r
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
   expect(f.authTokens).toEqual([scopedToken()]);
-  await conn.authenticate(scopedToken());
+  const next = fakeJwt({ sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"rotated" });
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  await conn.authenticate(next);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   f.sockets[0].cut();
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
   await f.clock.advance(1_000);
-  expect(f.authTokens.filter((t) => t === scopedToken()).length).toBeGreaterThanOrEqual(2);
+  expect(f.authTokens).toEqual([config.rawToken, next, next]);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
   await f.client.closeSurreal();
 });
 
@@ -391,4 +398,19 @@ test("连接级防线：票缺 ns 或 ns 不符同样拒绝", async () => {
     ...config, rawToken: fakeJwt({ sub: "user-1", ns: "other-ns", db: "workspace", ac: "admin" }),
   })).rejects.toThrow(/ns 与连接目标/);
   expect(f.authTokens).toEqual([]);
+});
+
+test("retired socket ACK cannot declare a different credential active on the replacement", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const next = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"late"});
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const attempt = conn.authenticate(next).then(() => "accepted", () => "rejected");
+  await settle(); f.sockets[0]!.cut(); f.setAuthenticate(async () => {});
+  await f.clock.advance(1_000); ack.resolve();
+  expect(await attempt).toBe("rejected");
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  await conn.close();
 });
