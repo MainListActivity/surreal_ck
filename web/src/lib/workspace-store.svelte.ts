@@ -1,3 +1,4 @@
+import { loginLoop } from "./login-loop";
 import { getUserClaims } from "./auth";
 import { loadCurrentUser } from "./profile-data";
 import { connectSurreal, getSurreal } from "./surreal";
@@ -40,6 +41,7 @@ const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
   connect: connectSurreal,
+  onAuthenticatedEntry: loginLoop.workspaceEntered,
   loadCurrentUser,
   onChange(snapshot) {
     reactive.currentUser = snapshot.currentUser;
