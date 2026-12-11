@@ -41,6 +41,54 @@ INCIDENT_KEY = "post-login-synth:monitor"
 # 共用 key 时真实故障会被合并进标题 [演练] 的任务，值班者会当演练忽略。
 DRILL_INCIDENT_KEY = "post-login-synth:drill"
 NOT_ENABLED_KEY = "post-login-synth:not-enabled"
+ACCOUNT_EXPIRY_KEY = "post-login-synth:account-expiry"
+ACCOUNT_EXPIRY_THRESHOLD_DAYS = 10  # 账号剩余不足该天数即告警（老板裁决：手动续期+巡检报警，不建 Devin 自动任务）
+
+# origin 侧到期探针（ssh stdin python3）：sudo 读 fork 凭证查 _system.test_subject，
+# 只回传 email/expires_at——凭证不出 origin。email 字符集先在 driver 侧校验，SQL 无注入面。
+REMOTE_EXPIRY_PROBE = r"""
+import json, subprocess, urllib.request, base64, sys
+
+email = "__EMAIL__"
+def fail(msg):
+    print(json.dumps({"ok": False, "error": msg}))
+    sys.exit(0)
+
+try:
+    out = subprocess.run(["sudo", "-n", "cat", "/etc/surrealdb/surrealdb.env"], capture_output=True, text=True, timeout=15)
+    if out.returncode != 0:
+        fail("sudo-read-env-denied")
+    env = {}
+    for line in out.stdout.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip()
+    user = env.get("SURREAL_USER")
+    pw = env.get("SURREAL_PASS")
+    if not user or not pw:
+        fail("env-missing-creds")
+    sql = 'SELECT email, expires_at FROM test_subject WHERE email = "' + email + '";'
+    req = urllib.request.Request(
+        "http://127.0.0.1:8000/sql",
+        data=sql.encode("utf-8"),
+        headers={
+            "surreal-ns": "main",
+            "surreal-db": "_system",
+            "Content-Type": "text/plain",
+            "Authorization": "Basic " + base64.b64encode((user + ":" + pw).encode()).decode(),
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    rows = payload[0].get("result") or []
+    if not rows:
+        fail("subject-not-found")
+    print(json.dumps({"ok": True, "email": rows[0].get("email"), "expires_at": rows[0].get("expires_at")}))
+except Exception as error:
+    fail(type(error).__name__)
+"""
+
 NOT_ENABLED_THRESHOLD = 2  # 连续 2 个调度日未启用即告警（监控没跑不能静默）
 STATE_DIR = Path(".synth-state")
 # 演练与真实状态隔离（dot 复核）：drill_fail 走 state-drill.json——演练计数不污染真实 incident。
@@ -60,7 +108,7 @@ def load_state() -> dict:
     try:
         raw = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return {"consecutiveFailures": 0, "incidentOpen": False, "incidentDelivered": False, "incidentStartedAt": None, "consecutiveNotEnabled": 0, "notEnabledAlerted": False}
+        return {"consecutiveFailures": 0, "incidentOpen": False, "incidentDelivered": False, "incidentStartedAt": None, "consecutiveNotEnabled": 0, "notEnabledAlerted": False, "accountExpiryAlertedFor": None}
     return {
         "consecutiveFailures": int(raw.get("consecutiveFailures") or 0),
         "incidentOpen": raw.get("incidentOpen") is True,
@@ -68,6 +116,7 @@ def load_state() -> dict:
         "incidentStartedAt": raw.get("incidentStartedAt") if isinstance(raw.get("incidentStartedAt"), str) else None,
         "consecutiveNotEnabled": int(raw.get("consecutiveNotEnabled") or 0),
         "notEnabledAlerted": raw.get("notEnabledAlerted") is True,
+        "accountExpiryAlertedFor": raw.get("accountExpiryAlertedFor") if isinstance(raw.get("accountExpiryAlertedFor"), str) else None,
     }
 
 
@@ -446,6 +495,91 @@ def scrub_artifacts(web_dir: Path) -> None:
     print(f"[synth] artifact 凭证清洗完成：{scrubbed} 个文件含凭证原文已抹除")
 
 
+def probe_account_expiry(email: str) -> tuple[str | None, str | None]:
+    """经 SSH 在 origin 查 test_subject 到期时刻。返回 (expires_at_iso, error)——error 非空即失败。"""
+    import re as _re
+    if not _re.fullmatch(r"[A-Za-z0-9@._+\-]+", email):
+        return None, "email-charset-rejected"
+    script = REMOTE_EXPIRY_PROBE.replace("__EMAIL__", email)
+    try:
+        completed = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "origin", "python3", "-"],
+            input=script,
+            capture_output=True,
+            text=True,
+            timeout=70,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        return None, f"ssh-{type(error).__name__}"
+    if completed.returncode != 0:
+        return None, f"ssh-exit-{completed.returncode}"
+    line = (completed.stdout or "").strip().splitlines()
+    if not line:
+        return None, "empty-probe-output"
+    try:
+        payload = json.loads(line[-1])
+    except json.JSONDecodeError:
+        return None, "bad-probe-json"
+    if not payload.get("ok"):
+        return None, str(payload.get("error") or "probe-failed")
+    expires = payload.get("expires_at")
+    return (str(expires) if isinstance(expires, str) else None), None
+
+
+def check_account_expiry(state: dict) -> None:
+    """账号到期预警：剩余不足阈值写 ops_alert（独立 key），续期顺延后发恢复并重置。
+    失败只警告不阻断监控主流程——读不到到期时间不等于账号没问题，但也不该误报。"""
+    email = os.environ.get("QA_LOGIN_EMAIL", "")
+    if not email:
+        return
+    expires_at, error = probe_account_expiry(email)
+    if error or not expires_at:
+        print(f"::warning::账号到期探针失败（不影响本轮监控）：{error or 'no-expiry-returned'}")
+        return
+    try:
+        expiry_dt = dt.datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+    except ValueError:
+        print(f"::warning::账号到期时间无法解析：{expires_at[:60]}")
+        return
+    remaining_days = (expiry_dt - dt.datetime.now(dt.timezone.utc)).total_seconds() / 86400
+    print(f"[synth] 监控账号到期 {expires_at}（剩余 {remaining_days:.1f} 天）")
+    alerted_for = state.get("accountExpiryAlertedFor")
+    if remaining_days < ACCOUNT_EXPIRY_THRESHOLD_DAYS:
+        if alerted_for == expires_at:
+            return  # 同一到期时刻已报过，不重复开单
+        alert = build_alert(
+            state,
+            title="合成监控账号即将到期",
+            key=ACCOUNT_EXPIRY_KEY,
+        )
+        alert["detail"].update({
+            "account": email.split("@")[0] + "@***",
+            "expiresAt": expires_at,
+            "remainingDays": round(remaining_days, 1),
+            "thresholdDays": ACCOUNT_EXPIRY_THRESHOLD_DAYS,
+            "action": "用 ck-test-kit test_kit_renew 续期 subject（30 天/次，可反复）",
+        })
+        try:
+            send_alert(alert)
+            state["accountExpiryAlertedFor"] = expires_at
+            save_state(state)
+            print(f"[synth] 账号到期告警已投递：key={ACCOUNT_EXPIRY_KEY}")
+        except Exception as send_error:
+            print(f"::error::账号到期告警投递失败（下轮重试）：{type(send_error).__name__}")
+    elif alerted_for is not None and alerted_for != expires_at:
+        # 到期时刻顺延——上次预警的窗口已解除，发恢复并重置。
+        recovery = build_alert(state, title="合成监控账号即将到期——已恢复", key=ACCOUNT_EXPIRY_KEY)
+        recovery["detail"].update({"expiresAt": expires_at, "remainingDays": round(remaining_days, 1)})
+        try:
+            send_alert(recovery)
+            print("[synth] 账号到期恢复通知已投递")
+        except Exception as send_error:
+            print(f"::warning::账号到期恢复通知投递失败：{type(send_error).__name__}")
+        state["accountExpiryAlertedFor"] = None
+        save_state(state)
+
+
 def validate_alert_path() -> int:
     alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
     try:
@@ -520,6 +654,10 @@ def main() -> int:
         return stage_verify_artifacts(Path("web"), Path(args.stage_verify))
     if args.drill_fail:
         return drill_failure_round()
+
+    # 账号到期预警独立于监控成败运行（ drill/未启用路径不覆盖——它们不是真实监控轮）。
+    state_for_expiry = load_state()
+    check_account_expiry(state_for_expiry)
 
     web_dir = Path("web")
     if not (web_dir / "node_modules").exists():
