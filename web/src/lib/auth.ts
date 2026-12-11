@@ -26,7 +26,8 @@ type AuthClientOptions = {
 /** 续期原子重签器：ok 才准落会话；failed 旧票不变。 */
 export type RenewalRescopeResult =
   | { kind: "ok"; accessToken: string; expiresIn: number | null }
-  | { kind: "failed" };
+  | { kind: "failed" }
+  | { kind: "rejected" };
 export type RenewalRescoper = (candidateToken: string) => Promise<RenewalRescopeResult>;
 let renewalRescoper: RenewalRescoper | null = null;
 export function configureRenewalRescoper(rescoper: RenewalRescoper): void {

@@ -96,6 +96,8 @@ let rescopeGeneration = 0;
 let rescopeInflight: Promise<void> | null = null;
 let rescopeBackoffUntil = 0;
 const RESCOPE_BACKOFF_MS = 30_000;
+// 确定性拒绝（撤权/撤 IdP 登记即总闸）长退避 30 分钟——不每分钟敲 IdP。
+const RESCOPE_REJECT_BACKOFF_MS = 30 * 60_000;
 
 /** 切工作区/登出时作废在途重签回调。 */
 export function invalidateRenewalRescope(): void {
@@ -112,8 +114,9 @@ if (RENEWAL_RESCOPE_ENABLED) {
 
     // 单飞：在途未结即复用失败语义（下周期再来）；退避窗口内直接失败。
     if (rescopeInflight || Date.now() < rescopeBackoffUntil) return { kind: "failed" };
+    // reject 与 failed 的退避时长在收尾处分档。
 
-    let result: { kind: "ok"; accessToken: string; expiresIn: number | null } | { kind: "failed" } = { kind: "failed" };
+    let result: { kind: "ok"; accessToken: string; expiresIn: number | null } | { kind: "failed" } | { kind: "rejected" } = { kind: "failed" };
     const run = (async () => {
       const viteEnv = (import.meta as ImportMeta & { env?: { VITE_API_BASE_URL?: string } }).env;
       const configured = viteEnv?.VITE_API_BASE_URL?.trim();
@@ -150,7 +153,10 @@ if (RENEWAL_RESCOPE_ENABLED) {
     } finally {
       if (rescopeInflight === run) rescopeInflight = null;
     }
-    if (result.kind === "failed") {
+    const finalKind: string = result.kind;
+    if (finalKind === "rejected") {
+      rescopeBackoffUntil = Date.now() + RESCOPE_REJECT_BACKOFF_MS;
+    } else if (finalKind === "failed") {
       rescopeBackoffUntil = Date.now() + RESCOPE_BACKOFF_MS;
     }
     return result;

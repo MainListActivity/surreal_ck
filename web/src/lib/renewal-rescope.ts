@@ -28,7 +28,9 @@ export type AtomicRescopeInput = {
 
 export type AtomicRescopeResult =
   | { kind: "ok"; accessToken: string; expiresIn: number | null }
-  | { kind: "failed" };
+  // rejected = 服务端明确拒绝（4xx）或票声明/引擎认证不过——确定态，长退避，不反复敲 IdP。
+  | { kind: "failed" }
+  | { kind: "rejected" };
 
 function decodePayload(token: string): Record<string, unknown> | null {
   const part = token.split(".")[1];
@@ -78,7 +80,8 @@ export async function atomicRescopeRenewal(input: AtomicRescopeInput): Promise<A
   } catch {
     return { kind: "failed" };
   }
-  if (!response.ok) return { kind: "failed" };
+  // 4xx 是服务端确定性拒绝（撤权/撤登记/非成员）——与 5xx/网络抖动分开。
+  if (!response.ok) return { kind: response.status >= 400 && response.status < 500 ? "rejected" : "failed" };
 
   let body: { accessToken?: unknown; expiresIn?: unknown };
   try {
@@ -94,7 +97,7 @@ export async function atomicRescopeRenewal(input: AtomicRescopeInput): Promise<A
     namespace: input.expectedNamespace,
     dbName: input.lockedDbName,
   })) {
-    return { kind: "failed" };
+    return { kind: "rejected" };
   }
 
   // 在当前连接上 authenticate：引擎层面证明票可用后才算成功。

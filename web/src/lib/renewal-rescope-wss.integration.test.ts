@@ -305,7 +305,7 @@ test("负例：无成员资格的 ws_b 重签失败——候选票不进连接",
     apiBase,
     authenticateOnConnection: async (token) => conn.authenticate(token),
   });
-  expect(result.kind).toBe("failed");
+  expect(result.kind).toBe("rejected");
   await conn.close();
 }, 30_000);
 
