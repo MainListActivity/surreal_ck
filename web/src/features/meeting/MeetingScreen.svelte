@@ -296,7 +296,7 @@
       const payload: MeetingPresencePayload = {
         code: view.room.code,
         host: view.isHost === true,
-        title: view.room.title ?? "",
+        title: "",
       };
       saveDraft({
         kind: "meeting-presence",
