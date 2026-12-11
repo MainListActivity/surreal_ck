@@ -1,3 +1,4 @@
+import { memoryAttachmentQueries } from "../../test/claims-intent-memory";
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
@@ -39,8 +40,11 @@ type Store = {
 };
 
 function createMemoryDb(store: Store): ClaimsQueryable {
+  const intentQuery = memoryAttachmentQueries(store);
   return {
     async query(sql: string, vars: Record<string, unknown> = {}) {
+      const attachmentResult = intentQuery(sql, vars);
+      if (attachmentResult) return attachmentResult;
       const idStr = vars.id != null ? String(vars.id) : "";
       const rosterStr = vars.roster != null ? String(vars.roster) : "";
       const submissionStr = vars.submission != null ? String(vars.submission) : "";

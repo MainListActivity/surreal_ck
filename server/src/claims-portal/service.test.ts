@@ -1,3 +1,4 @@
+import { memoryAttachmentQueries } from "../../test/claims-intent-memory";
 import { describe, expect, test } from "bun:test";
 import { DateTime, QueryError } from "surrealdb";
 import { HttpError } from "../http-error";
@@ -21,8 +22,11 @@ type Store = {
 };
 
 function createMemoryDb(store: Store): ClaimsQueryable {
+  const intentQuery = memoryAttachmentQueries(store);
   return {
     async query(sql: string, vars: Record<string, unknown> = {}) {
+      const attachmentResult = intentQuery(sql, vars);
+      if (attachmentResult) return attachmentResult;
       if (sql.includes("FROM $id") && sql.includes("identity_code") && !sql.includes("claim_access_token")) {
         const id = String(vars.id);
         if (id === store.roster.id || id === `creditor_roster:${store.roster.id}`) {
