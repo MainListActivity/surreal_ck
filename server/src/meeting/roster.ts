@@ -25,7 +25,7 @@ import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { RosterMeetingEvents } from "./roster-stream";
 import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance } from "./roster-votes";
-import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
+import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RoomRecording, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 const PASS_TABLE = "roster_meeting_pass";
 const MEETING_TABLE = "roster_meeting";
@@ -65,7 +65,8 @@ type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
 type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | "hasRosterRoom" | "rosterCredentials" | "dropRoster"
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
-  & Partial<Pick<PrivateMeetingSfu, "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused">>;
+  & Partial<Pick<PrivateMeetingSfu, "isReadonly" | "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused"
+  | "adoptedManagedRooms" | "attachRoster" | "whenReady">>;
 type Deps = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
   getSession?: (db: string) => Promise<Query>;
@@ -1347,6 +1348,9 @@ export class RosterMeetingService {
     return pass;
   }
 
+  /** 桥接只读状态（路由层统一闸用）：发布切换期媒体控制写一律 503 可重试。 */
+  get mediaReadonly(): boolean { return this.media?.isReadonly === true; }
+
   async revoke(database: string, meetingId: string, passId: string, actor: string) {
     this.assertEnabled();
     return this.withWorkspace(database, async () => {
@@ -1455,7 +1459,7 @@ export class RosterMeetingService {
           append: async (id, kind, at, payload) => {
             await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room.id });
           },
-        }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience));
+        }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience), String(meeting.id));
       try {
         await this.appendEvidence(actor.workspace, String(meeting.id), room.id, "recording-started", this.now(),
           { actor: actor.subject, room: room.id, previousRoom: meeting.room_id ?? null, expiresAt: room.expiresAt });
@@ -1471,6 +1475,68 @@ export class RosterMeetingService {
       this.events.publish(actor.workspace, String(meeting.id), "all");
       return room;
     });
+  }
+
+  /**
+   * 发布重启后的媒体接线恢复：SFU 收养的存活管理房按会议重接存证与变更通知，
+   * 会议已关闭或房主不匹配则散房。重接线窗口内媒体准入由 SFU 侧 503 挡回，客户端退避重试。
+   */
+  async recoverMedia(): Promise<void> {
+    const media = this.media;
+    if (!media?.adoptedManagedRooms || !media.attachRoster) return;
+    await media.whenReady?.().catch(() => undefined);
+    // 查询失败（库不可达等）的房间留在重试集合：既不放行也不散房。
+    // 至多重试 30 分钟——覆盖发布窗口内的库抖动；超时后房间保持 503（安全终态，
+    // 授权存疑时永不错误放行），由下一次进程重启或会议自然到期收尾。
+    const deadline = this.now() + 30 * 60_000;
+    const pending = new Map(media.adoptedManagedRooms().map((room) => [`${room.workspace}/${room.roomId}`, room]));
+    while (pending.size && this.now() < deadline) {
+      let progressed = false;
+      for (const [key, { workspace, roomId, meetingId }] of [...pending]) {
+      try {
+        const db = await this.getSession(workspace);
+        // 查询失败 ≠ 会议不存在：失败时既不放行也不散房，保持 needsRewire 等下个节拍重试。
+        // 只有确实查到「会议不存在/已关闭/房间易主」才结束媒体房。
+        let meeting: Meeting | undefined;
+        try {
+          meeting = await this.requireMeeting(db, meetingId);
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404) {
+            await media.endRoster(workspace, roomId);
+            pending.delete(key);
+            progressed = true;
+            continue;
+          }
+          throw error;
+        }
+        if (!this.open(meeting) || String(meeting.room_id) !== roomId) {
+          await media.endRoster(workspace, roomId);
+          pending.delete(key);
+          progressed = true;
+          continue;
+        }
+        const recording = this.evidence && {
+          ready: () => this.recording!.ready(),
+          append: async (id: string, kind: string, at: number, payload: Parameters<RoomRecording["append"]>[3]) => {
+            await this.appendEvidence(workspace, meetingId, id, kind, at, { ...payload, room: roomId });
+          },
+        };
+        media.attachRoster(workspace, roomId, recording || undefined, (audience) => this.events.publish(workspace, meetingId, audience));
+        pending.delete(key);
+        progressed = true;
+      } catch (error) {
+        console.error("[meeting-roster] 媒体接线恢复失败", {
+          workspace, roomId, errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
+      }
+      if (!pending.size) break;
+      // 全部失败才睡眠；有进展立即下一轮，避免库恢复后的无谓等待。
+      if (!progressed) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 10_000); timer.unref?.(); });
+    }
+    if (pending.size) {
+      console.error("[meeting-roster] 媒体接线恢复超时，房间保持准入 503", { rooms: [...pending.keys()] });
+    }
   }
 
   async end(actor: Actor, meetingId: string) {

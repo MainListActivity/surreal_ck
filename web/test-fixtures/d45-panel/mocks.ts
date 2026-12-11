@@ -4,6 +4,8 @@ const rows = ["alpha", "beta"].map(slug => ({slug, name: slug.toUpperCase(), dbN
 const ticket = (slug:string) => "fixture."+btoa(JSON.stringify({db:"ws_"+slug, ac:"admin", RL:["Owner"]}))+".fixture";
 let token = ticket("alpha");
 export const isAuthenticated = () => true, requireAuthenticatedRoute = () => true, logout = async () => {};
+// This fixture never renews tickets; production provider gates are covered by the renewal tests.
+export const configureRenewalCapture = () => {}, invalidateRenewal = () => {};
 export const refresh = async () => token, getToken = () => token;
 export const storeAccessToken = (value:string) => token = value;
 export const getUserClaims = async () => ({}), loadCurrentUser = async () => null;

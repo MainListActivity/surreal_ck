@@ -414,3 +414,72 @@ test("retired socket ACK cannot declare a different credential active on the rep
   expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
   await conn.close();
 });
+
+test("late renewal ACK from retired physical socket never updates replacement snapshot", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const candidate = fakeJwt({ sub: "user-1", ns: "main", db: "workspace", ac: "admin", RL: ["Owner"], jti: "renewed" });
+  const request = pin.authenticate(candidate, () => true).catch(() => "stale");
+  await settle();
+  expect(f.authTokens.at(-1)).toBe(candidate);
+  f.sockets[0]!.cut();
+  f.setAuthenticate(async () => {});
+  await f.clock.advance(10_000);
+  ack.resolve();
+  expect(await request).toBe("stale");
+  expect(pin.current()).toBe(false);
+  f.sockets[1]!.cut();
+  await f.clock.advance(10_000);
+  expect(f.authTokens.slice(2)).toEqual([config.rawToken, config.rawToken]);
+  await conn.close();
+});
+
+test("pinned transport applies its own scope guard before engine authentication", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  await expect(conn.pinRenewal!().authenticate(scopedToken("other"), () => true)).rejects.toThrow(/scope/);
+  expect(f.authTokens).toEqual([config.rawToken]);
+  await conn.close();
+});
+
+test("same-workspace no-op is unavailable until pinned authentication is committed", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const next = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"staged"});
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  f.setAuthenticate(() => ack.promise);
+  const pending = pin.authenticate(next, () => true);
+  await settle();
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  ack.resolve(); await pending;
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(false);
+  pin.finish(true);
+  expect(conn.isAuthenticatedWith?.(next)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  await conn.close();
+});
+
+test("invalidation during ACK cannot prove old ticket or install candidate; reconnect uses last committed ticket", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const pin = conn.pinRenewal!();
+  const ack = Promise.withResolvers<void>();
+  const candidate = fakeJwt({sub:"user-1", ns:"main", db:"workspace", ac:"admin", RL:["Owner"], jti:"abandoned"});
+  let valid = true;
+  f.setAuthenticate(() => ack.promise);
+  const pending = pin.authenticate(candidate, () => valid).then(() => "accepted", () => "stale");
+  await settle(); valid = false;
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(false);
+  f.setAuthenticate(async () => {}); ack.resolve();
+  expect(await pending).toBe("stale");
+  pin.finish(false);
+  await f.clock.advance(10_000);
+  expect(conn.isAuthenticatedWith?.(config.rawToken)).toBe(true);
+  expect(conn.isAuthenticatedWith?.(candidate)).toBe(false);
+  await conn.close();
+});

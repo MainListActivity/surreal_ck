@@ -33,6 +33,7 @@ function browserEnvironment(): ReconnectEnvironment {
 type Transport = {
   conn: SurrealConn;
   off: () => void;
+  renewalPending?: boolean;
   closing?: Promise<true>;
 };
 
@@ -317,10 +318,42 @@ export function createWorkspaceConnection(
   const workspaceConnection: SurrealConn = {
     get status() { return status; },
     isAuthenticatedWith(token) {
-      return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && activeToken === token;
+      return !closed && !terminal && status === "connected" && current?.conn.status === "connected" && !current.renewalPending && activeToken === token;
     },
     async connect() { throw new Error("Use connectSurreal to connect a workspace"); },
     async use(what) { return transport().use(what); },
+    pinRenewal() {
+      const pinned = current;
+      let staged: string | undefined;
+      const live = () => !!pinned && !closed && !terminal && current === pinned;
+      return {
+        current: live,
+        finish(commit) {
+          if (staged !== undefined && pinned && live()) {
+            pinned.renewalPending = false;
+            if (commit) activeToken = staged;
+            else loseConnection(pinned);
+          }
+          staged = undefined;
+        },
+        async authenticate(token, valid) {
+          if (!pinned || pinned.renewalPending || !live() || !valid()) throw cancelled();
+          const violation = tokenScopeViolation(token, scope);
+          if (violation) throw scopeViolationError(violation, scope);
+          // During engine authentication and until commit, neither ticket is proof of a safe no-op.
+          pinned.renewalPending = true;
+          try {
+            await pinned.conn.authenticate(token);
+            if (!live() || !valid()) throw cancelled();
+            staged = token;
+          } catch (error) {
+            // An interrupted ACK leaves the engine session unknown. Only retire this transport.
+            loseConnection(pinned);
+            throw error;
+          }
+        },
+      };
+    },
     async authenticate(token) {
       // 先验后换：scope 不符的票不更新快照、不发给引擎。
       const violation = tokenScopeViolation(token, scope);

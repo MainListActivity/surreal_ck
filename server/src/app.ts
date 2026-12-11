@@ -56,6 +56,8 @@ import { configuredMeetingEvidence } from "./meeting/evidence-archive";
 import { configuredTrackRecording } from "./meeting/evidence-recording";
 import { RosterMeetingService } from "./meeting/roster";
 import { createMeetingV2Routes } from "./routes/meeting-v2";
+import type { MeetingV2 } from "./routes/meeting-v2-state";
+import type { PrivateMeetingSfu } from "./meeting/sfu";
 import { createMeetingNotesRoutes } from "./routes/meeting-notes";
 import { createWorkspaceRoutes } from "./routes/workspaces";
 import { createWorkspaceBillingRoutes } from "./routes/workspace-billing";
@@ -209,6 +211,7 @@ export type AppOptions = {
   memberManager?: MemberManager;
   oidcTokenExchange?: OidcTokenExchangeOptions;
   oidcOpsBrowserProxy?: OidcOpsBrowserProxyOptions;
+  renewal?: Parameters<typeof createSessionRoutes>[3];
   requireUser?: () => MiddlewareHandler<AppBindings>;
   /** Mastra router workflow 启动 / 续跑服务。未注入时 /api/chat 返回 501（AI 装配在后续簇接线）。 */
   aiChatService?: AiChatService;
@@ -279,6 +282,12 @@ export type AppOptions = {
   /** G2：运营代办开通服务；默认生产装配（IdP provision token client + workspace creator + 权益/额度）。 */
   inviteService?: InviteService;
   testKitService?: TestKitService;
+  /** 会议 SFU 服务；测试注入只读副本以覆盖桥接闸，默认生产装配。 */
+  meetingSfu?: PrivateMeetingSfu;
+  /** 会议 V2 服务；测试注入内存 store 实例，默认生产 Surreal store。 */
+  meetingV2Service?: MeetingV2;
+  /** 会议 V2 主持人令牌活性检查；测试注入替身，默认 IdP introspection。 */
+  meetingV2CheckActivity?: (token: string) => Promise<boolean>;
   /** G2-rot：平台密封密钥仓；默认由 PLATFORM_SECRET_KEY 装配（缺省即 null，轮换端点 503、token 源回退 env）。 */
   platformSecretStore?: PlatformSecretStore | null;
   /** G2-rot：provision token 懒解析源；默认密封仓优先、IDP_PROVISION_TOKEN 兜底。 */
@@ -497,11 +506,15 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
     (job) => job.kind === "daily" ? finalizeDaily(meetingEvidence, recording, job) : roster.finalizeEvidence(job),
     evidenceAbandonReason(workspaceDatabaseExists),
   );
-  const meetingSfu = createPrivateMeetingSfu(env, recording?.start.bind(recording),
+  const meetingSfu = options.meetingSfu ?? createPrivateMeetingSfu(env, recording?.start.bind(recording),
     meetingEvidence && recording && evidenceJobs ? dailyRecording(meetingEvidence, recording, evidenceJobs) : undefined, recording?.ready.bind(recording));
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
     assertWorkspaceWritable,
     requireEvidence: env.NODE_ENV === "production" });
+  // 发布重启后恢复名册会议的媒体接线（存证/变更通知）；SFU 侧收养完成后逐房重接。
+  void roster.recoverMedia().catch((error: unknown) => {
+    console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
+  });
   evidenceJobs?.start();
   if (env.DEPLOYMENT_MODE === "self-host") {
     for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {
@@ -528,7 +541,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
     ))
     .route("/", createInternalIdpRoutes(workspaceScope))
-    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser))
+    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser, options.renewal))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
       assertWorkspaceWritable,
@@ -542,7 +555,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       requireUser: options.requireUser, evidence: meetingEvidence,
       service: roster, workspaceScope,
     }))
-    .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser, sfu: meetingSfu }))
+    .route("/", createMeetingV2Routes({ workspaceScope, requireUser: options.requireUser, sfu: meetingSfu, service: options.meetingV2Service, checkActivity: options.meetingV2CheckActivity }))
     .route("/", createMeetingNotesRoutes({ workspaceScope, requireUser: options.requireUser, assertWorkspaceWritable }))
     .route("/", createInternalAiIdentityRoutes({ db: async () => getRootDatabaseSession("_system"), requireUser: options.requireUser?.() }))
     .route("/", createContentReaderRoutes({
