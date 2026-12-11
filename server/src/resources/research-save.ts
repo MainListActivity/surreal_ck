@@ -143,6 +143,40 @@ export async function* runResearchSave(
   const { sessionId, draft } = validation.request;
   const saveId = validation.request.saveId;
 
+  // 幂等键材与请求摘要在 embedding 之前计算——已提交结果的判定必须先于一切外部依赖。
+  const saveKeyMaterial = saveId ? `save:${deps.callerSubject}:${sessionId}:${saveId}` : null;
+  const resourceId = saveKeyMaterial
+    ? new RecordId("resource_item", `u_${createHash("sha256").update(saveKeyMaterial, "utf8").digest("hex")}`)
+    : new RecordId("resource_item", randomUUID());
+  const saveDigest = saveId
+    ? createHash("sha256").update(canonicalJson({ sessionId, subject: deps.callerSubject, draft }), "utf8").digest("hex")
+    : null;
+
+  // 已提交结果优先（dot 复审 #797）：行在库且摘要相同即证明首轮事务已提交——
+  // 直接回原资源，不调 embedding provider、不要求会话仍 open；
+  // 摘要不符在调 provider 前拒绝（绝不静默覆盖、也不浪费一次计费生成）。
+  if (saveId && saveDigest) {
+    let existingRow: { save_digest?: string | null } | null = null;
+    try {
+      const rows = await deps.session.query<[{ save_digest?: string | null } | null]>(
+        "SELECT save_digest FROM ONLY $resource_id;",
+        { resource_id: resourceId },
+      );
+      existingRow = rows?.[0] ?? null;
+    } catch {
+      // 读不到按无已提交结果处理——正常路径的事务内判定仍是权威兜底。
+    }
+    if (existingRow) {
+      if (existingRow.save_digest === saveDigest) {
+        yield { kind: "embedding", status: "reused" };
+        yield { kind: "done", resourceId: resourceId.toString(), embeddingStatus: "reused" };
+        return;
+      }
+      yield { kind: "error", stage: "persisting", message: "同一保存键的内容已变化：请重新编辑后再保存（原内容不会被覆盖）" };
+      return;
+    }
+  }
+
   // ── embedding 阶段：有 profile 才生成；没有 profile = 语义索引未配置，保存仍可继续 ──
   let profile: EmbeddingProfile | null;
   try {
@@ -183,13 +217,6 @@ export async function* runResearchSave(
   // 绝不因「已落库但确认未送达」产生重复资源。无键旧客户端行为不变（随机 id）。
   // 键绑主体+会话（dot 复核 #797③）：跨用户/跨会话同 saveId 不碰撞；
   // 请求摘要随行落库，同键异内容在事务内拒绝——绝不静默覆盖别人的已保存内容。
-  const saveKeyMaterial = saveId ? `save:${deps.callerSubject}:${sessionId}:${saveId}` : null;
-  const resourceId = saveKeyMaterial
-    ? new RecordId("resource_item", `u_${createHash("sha256").update(saveKeyMaterial, "utf8").digest("hex")}`)
-    : new RecordId("resource_item", randomUUID());
-  const saveDigest = saveId
-    ? createHash("sha256").update(canonicalJson({ sessionId, subject: deps.callerSubject, draft }), "utf8").digest("hex")
-    : null;
   const embeddingText = buildResourceEmbeddingText(draft);
 
   const statements = [

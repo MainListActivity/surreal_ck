@@ -147,3 +147,54 @@ test("无 saveId 旧路径：两次保存两行（行为不变）", async () => 
     server.proc.kill();
   }
 }, 30_000);
+
+test("已提交后 provider 故障+会话结束：同内容重放仍回原资源（摘要比对先行，dot 复审）", async () => {
+  const { db, server } = await bootWorkspace("ws_idem_replay");
+  try {
+    // 有 profile 的场景才能真正证明「不调 provider」——首轮用一个可用 provider 落库
+    await db.query(`CREATE workspace_embedding_profile:default SET provider='test', model='m1', dimensions=3, version='v1';`).collect();
+    let calls = 0;
+    const okProvider = { embed: async () => { calls += 1; return [0.1, 0.2, 0.3]; } };
+    const saveId = "editSession-replay1";
+    const first = await drain(runResearchSave({ session: db, callerSubject: "user-tester", embeddingProvider: okProvider }, draftRequest(saveId)) as never);
+    expect(first.at(-1)?.kind).toBe("done");
+    const resourceId = first.at(-1)?.resourceId;
+    expect(calls).toBe(1);
+
+    // 会话结束 + provider 故障——两个外部依赖同时不可用
+    await db.query(`UPDATE research_session:rs1 SET status='completed';`).collect();
+    const badProvider = { embed: async () => { calls += 1; throw new Error("provider down"); } };
+    const replay = await drain(runResearchSave({ session: db, callerSubject: "user-tester", embeddingProvider: badProvider }, draftRequest(saveId)) as never);
+    // 重放仍回原资源：done 且同 id，provider 未被调用
+    expect(replay.at(-1)?.kind).toBe("done");
+    expect(replay.at(-1)?.resourceId).toBe(resourceId);
+    expect(replay.at(-1)).toMatchObject({ embeddingStatus: "reused" });
+    expect(calls).toBe(1);
+  } finally {
+    server.proc.kill();
+  }
+});
+
+test("异内容重放在 provider 调用前拒绝（不浪费计费生成）", async () => {
+  const { db, server } = await bootWorkspace("ws_idem_conflict");
+  try {
+    await db.query(`CREATE workspace_embedding_profile:default SET provider='test', model='m1', dimensions=3, version='v1';`).collect();
+    let calls = 0;
+    const counting = { embed: async () => { calls += 1; return [0.1, 0.2, 0.3]; } };
+    const saveId = "editSession-conflict1";
+    const first = await drain(runResearchSave({ session: db, callerSubject: "user-tester", embeddingProvider: counting }, draftRequest(saveId)) as never);
+    expect(first.at(-1)?.kind).toBe("done");
+    expect(calls).toBe(1);
+    // 同键异内容：error 且 provider 计数不变（拒绝先于生成）
+    const changed = draftRequest(saveId);
+    changed.draft.summary = "改动后的内容";
+    const second = await drain(runResearchSave({ session: db, callerSubject: "user-tester", embeddingProvider: counting }, changed) as never);
+    expect(second.at(-1)?.kind).toBe("error");
+    expect(calls).toBe(1);
+    // 原内容不被覆盖
+    const rows = await db.query<[Array<{ summary: string }>]>("SELECT summary FROM resource_item;").collect();
+    expect(rows[0].map((r) => r.summary)).toEqual(["摘要v1"]);
+  } finally {
+    server.proc.kill();
+  }
+});

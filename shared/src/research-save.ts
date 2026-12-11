@@ -115,18 +115,18 @@ export type ResearchSaveStage = "validating" | "embedding" | "persisting" | "ses
 
 export type ResearchSaveEvent =
   | { kind: "validating" }
-  | { kind: "embedding"; status: "generating" | "disabled" }
+  | { kind: "embedding"; status: "generating" | "disabled" | "reused" }
   | { kind: "persisting" }
   | { kind: "session-updated"; sessionId: string; resourceId: string }
-  | { kind: "done"; resourceId: string; embeddingStatus: "indexed" | "disabled" }
+  | { kind: "done"; resourceId: string; embeddingStatus: "indexed" | "disabled" | "reused" }
   | { kind: "error"; stage: ResearchSaveStage; message: string };
 
 const ResearchSaveEventSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("validating") }),
-  z.object({ kind: z.literal("embedding"), status: z.enum(["generating", "disabled"]) }),
+  z.object({ kind: z.literal("embedding"), status: z.enum(["generating", "disabled", "reused"]) }),
   z.object({ kind: z.literal("persisting") }),
   z.object({ kind: z.literal("session-updated"), sessionId: z.string(), resourceId: z.string() }),
-  z.object({ kind: z.literal("done"), resourceId: z.string(), embeddingStatus: z.enum(["indexed", "disabled"]) }),
+  z.object({ kind: z.literal("done"), resourceId: z.string(), embeddingStatus: z.enum(["indexed", "disabled", "reused"]) }),
   z.object({
     kind: z.literal("error"),
     stage: z.enum(["validating", "embedding", "persisting", "session-updated"]),
