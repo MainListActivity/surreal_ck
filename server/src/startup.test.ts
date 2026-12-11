@@ -273,6 +273,29 @@ describe("server startup", () => {
     expect(calls).toEqual(["server:stop", "server:stop-force", "root:close"]);
   });
 
+  test("a rejected forced HTTP stop still attempts ordered cleanup and cannot report success", async () => {
+    const calls: string[] = [];
+    const running = await startServer({
+      ...minimalDeps(), shutdownDrainMs: 5,
+      serve: () => ({ stop: (force) => force ? Promise.reject(new Error("fixture")) : new Promise<void>(() => {}) }),
+      closeRootConnection: async () => { calls.push("closed"); },
+    });
+    await expect(running.shutdown("SIGTERM", (s) => calls.push(s))).rejects.toThrow("Forced HTTP shutdown failed");
+    expect(calls.indexOf("root")).toBeGreaterThan(calls.indexOf("workers"));
+    expect(calls.slice(-2)).toEqual(["closed","http-force"]);
+  });
+
+  test("a graceful HTTP stop that rejects after the drain deadline is still a shutdown failure", async () => {
+    let rejectGrace: (error: Error) => void = () => {};
+    const originalStop = new Promise<void>((_, reject) => { rejectGrace = reject; });
+    const running = await startServer({
+      ...minimalDeps(), shutdownDrainMs: 5,
+      serve: () => ({ stop: (force) => force ? Promise.resolve() : originalStop }),
+      closeRootConnection: async () => { rejectGrace(new Error("fixture")); },
+    });
+    await expect(running.shutdown("SIGTERM")).rejects.toThrow("Forced HTTP shutdown failed");
+  });
+
   test("backgroundWorkers=false（发布桥接进程）只服务 HTTP，不启动任何后台循环", async () => {
     const calls: string[] = [];
     const running = await startServer({
