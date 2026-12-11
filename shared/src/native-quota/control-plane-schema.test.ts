@@ -135,6 +135,9 @@ describe("_system native quota control-plane schema", () => {
       77,
       // 078：test_subject/workspace purge 认领栅栏（续期与 TTL 清理互斥）。
       78,
+      // 079：test_subject purge_in_progress 持久标记（手动 purge 与续期互斥，
+      // 老板终裁零破坏 TTL）；078 租约字段随自动清理裁撤一并 REMOVE。
+      79,
     ];
     expect(versions).toEqual(expected);
   });
