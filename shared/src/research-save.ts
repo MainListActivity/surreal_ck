@@ -86,6 +86,9 @@ const ResearchResourceDraftSchema = z
 export const ResearchSaveRequestSchema = z.object({
   sessionId: z.string().trim().min(1, "sessionId 不能为空"),
   draft: ResearchResourceDraftSchema,
+  // 幂等键（2026-12-11 老板批准方案）：同一编辑会话的重试同键——服务端按它
+  // 推导确定性资源 id，重复到达不产生第二行。改内容换键由前端保证。
+  saveId: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9_-]+$/, "saveId 字符集受限").optional(),
 });
 
 export type ResearchResourceDraft = z.infer<typeof ResearchResourceDraftSchema>;

@@ -16,6 +16,8 @@ export type ResearchSaveClientOptions = {
 export type ResearchSaveClient = {
   /** 发起一次保存动作；事件按服务端顺序回调，流结束后 resolve。HTTP 失败直接抛错。 */
   save(request: unknown, onEvent: (event: ResearchSaveEvent) => void): Promise<void>;
+  /** 断线查回：只回存在性与资源 id（服务端限定只能查自己的）。HTTP 失败抛错。 */
+  saveStatus(saveId: string): Promise<{ exists: boolean; resourceId?: string }>;
 };
 
 function parseSseBlock(block: string): ResearchSaveEvent | null {
@@ -73,6 +75,21 @@ export function createResearchSaveClient(options: ResearchSaveClientOptions = {}
         flush(decoder.decode(value, { stream: true }));
       }
       flush(decoder.decode());
+    },
+
+    async saveStatus(saveId) {
+      const headers: Record<string, string> = {};
+      const token = getToken();
+      if (token) headers.authorization = `Bearer ${token}`;
+      const response = await fetchImpl(`${baseUrl}/api/resources/research/save-status?saveId=${encodeURIComponent(saveId)}`, {
+        method: "GET",
+        headers,
+      });
+      if (!response.ok) {
+        throw new Error(`保存状态核对失败（${response.status}）`);
+      }
+      const body = (await response.json()) as { exists?: boolean; resourceId?: string };
+      return { exists: body.exists === true, resourceId: typeof body.resourceId === "string" ? body.resourceId : undefined };
     },
   };
 }

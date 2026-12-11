@@ -74,3 +74,30 @@ describe("createResearchSaveClient", () => {
     expect(events.map((event) => event.kind)).toEqual(["done"]);
   });
 });
+
+describe("saveStatus 断线查回", () => {
+  test("GET 带 Bearer token、saveId 编码进 query；解析存在性与资源 id", async () => {
+    let capturedUrl = "";
+    let capturedAuth = "";
+    const client = createResearchSaveClient({
+      getToken: () => "token-9",
+      fetchImpl: async (url, init) => {
+        capturedUrl = String(url);
+        capturedAuth = (init?.headers as Record<string, string>)?.authorization ?? "";
+        return new Response(JSON.stringify({ exists: true, resourceId: "resource_item:u_abc" }), { status: 200 });
+      },
+    });
+    const status = await client.saveStatus("editSession-abc_123");
+    expect(capturedUrl).toContain("/api/resources/research/save-status?saveId=editSession-abc_123");
+    expect(capturedAuth).toBe("Bearer token-9");
+    expect(status).toEqual({ exists: true, resourceId: "resource_item:u_abc" });
+  });
+
+  test("HTTP 失败抛错（核对查询失败由调用方退避处理）", async () => {
+    const client = createResearchSaveClient({
+      getToken: () => "token-9",
+      fetchImpl: async () => new Response("err", { status: 503 }),
+    });
+    await expect(client.saveStatus("editSession-x")).rejects.toThrow("503");
+  });
+});

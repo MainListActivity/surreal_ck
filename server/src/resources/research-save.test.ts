@@ -85,7 +85,11 @@ describe("runResearchSave", () => {
     expect(calls).toHaveLength(2);
     const tx = calls[1];
     expect(tx.sql).toContain("BEGIN TRANSACTION");
-    expect(tx.sql).toContain("CREATE ONLY $resource_id CONTENT $resource_content");
+    // 幂等写入（2026-12-11 批准方案）：INSERT ON DUPLICATE 原地更新取代 CREATE ONLY——
+    // 重试/重放不产生第二行；created_resources 用 array::union 去重。
+    expect(tx.sql).toContain("INSERT INTO resource_item $resource_insert ON DUPLICATE KEY UPDATE");
+    expect(tx.sql).toContain("array::union(created_resources, [$resource_id])");
+    expect(tx.sql).not.toContain("CREATE ONLY $resource_id");
     expect(tx.sql).toContain("INSERT INTO resource_embedding");
     expect(tx.sql).toContain("ON DUPLICATE KEY UPDATE");
     expect(tx.sql).toContain("UPDATE ONLY $session_id");

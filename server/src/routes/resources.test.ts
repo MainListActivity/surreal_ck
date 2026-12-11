@@ -159,13 +159,50 @@ describe("POST /api/resources/research/save", () => {
     expect(res.status).toBe(403);
   });
 
+  test("save-status：本人命中返回存在性与资源 id，非本人视同不存在", async () => {
+    const mk = (rows: unknown) => {
+      const s = {
+        async query() { return rows; },
+        async close() {},
+      } as unknown as Surreal;
+      return s;
+    };
+    const build = (session: Surreal) => {
+      const app = new Hono<AppBindings>();
+      app.onError(handleError);
+      app.route("/", createResourceRoutes({ createCallerSession: async () => session, requireUser: () => useUser() }));
+      return app;
+    };
+    const rid = "resource_item:u_" + "a".repeat(64);
+    // 本人
+    const own = build(mk([[{ id: rid, creator_subject: "user-123" }]]));
+    const resOwn = await own.request("/api/resources/research/save-status?saveId=editSession-abc123");
+    expect(resOwn.status).toBe(200);
+    const bodyOwn = (await resOwn.json()) as { exists: boolean; resourceId?: string };
+    expect(bodyOwn.exists).toBe(true);
+    expect(bodyOwn.resourceId).toBe(rid);
+    // 只回存在性与 id——不泄露内容字段
+    expect(Object.keys(bodyOwn).sort()).toEqual(["exists", "resourceId"]);
+    // 非本人：视同不存在（不泄露他人资源存在性）
+    const other = build(mk([[{ id: rid, creator_subject: "user-999" }]]));
+    const resOther = await other.request("/api/resources/research/save-status?saveId=editSession-abc123");
+    expect(((await resOther.json()) as { exists: boolean }).exists).toBe(false);
+    // 无行
+    const none = build(mk([[]]));
+    expect(((await (await none.request("/api/resources/research/save-status?saveId=editSession-abc123")).json()) as { exists: boolean }).exists).toBe(false);
+    // 非法 saveId 400
+    const bad = await own.request("/api/resources/research/save-status?saveId=短");
+    expect(bad.status).toBe(400);
+  });
+
   test("路由注册表只有这一个资源 endpoint：没有通用 CRUD / enqueue / retry / reindex", () => {
     const routes = createResourceRoutes({
       createCallerSession: async () => fakeSession().session,
     }).routes.filter((route) => route.method !== "ALL");
 
     // 中间件与 handler 在 .routes 各占一条，按 method+path 去重后只允许这一个入口
-    const unique = [...new Set(routes.map((route) => `${route.method} ${route.path}`))];
-    expect(unique).toEqual(["POST /api/resources/research/save"]);
+    const unique = [...new Set(routes.map((route) => `${route.method} ${route.path}`))].sort();
+    // 幂等保存方案（2026-12-11 老板批准）新增只读查回端点——仍无通用 CRUD/enqueue/retry/reindex。
+    expect(unique).toEqual(["GET /api/resources/research/save-status", "POST /api/resources/research/save"]);
   });
 });

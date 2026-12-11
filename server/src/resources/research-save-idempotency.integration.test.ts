@@ -1,0 +1,114 @@
+/**
+ * 幂等保存集成回归（真实 SurrealDB fork，2026-12-11 老板批准方案）：
+ * 同 saveId 重放行数=1、内容原地更新、created_resources 无重复；
+ * 无键旧路径行为不变（两次两行）。
+ */
+import { afterAll, expect, test } from "bun:test";
+import { homedir } from "node:os";
+import { Surreal } from "surrealdb";
+import { loadTemplateScripts } from "@surreal-ck/shared/workspace-template";
+import { runResearchSave } from "./research-save";
+
+async function spawnSurreal() {
+  const port = 19000 + Math.floor(Math.random() * 10000);
+  const password = crypto.randomUUID();
+  const binary = process.env.SURREAL_BINARY ?? `${homedir()}/.surrealdb/surreal`;
+  const proc = Bun.spawn(
+    [binary, "start", "--allow-all", "--bind", `127.0.0.1:${port}`, "--user", "t", "--pass", password, "memory"],
+    { stdout: "ignore", stderr: "ignore" },
+  );
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((await fetch(`http://127.0.0.1:${port}/health`)).ok) return { url: `ws://127.0.0.1:${port}/rpc`, password, proc };
+    } catch { /* wait */ }
+    await Bun.sleep(50);
+  }
+  proc.kill();
+  throw new Error("local surrealdb failed to start");
+}
+
+const opened: Surreal[] = [];
+afterAll(async () => {
+  await Promise.allSettled(opened.splice(0).map((db) => db.close()));
+});
+
+async function bootWorkspace(database: string) {
+  const server = await spawnSurreal();
+  const db = new Surreal();
+  opened.push(db);
+  await db.connect(server.url);
+  await db.signin({ username: "t", password: server.password });
+  await db.query(`DEFINE NAMESPACE IF NOT EXISTS test; USE NS test; DEFINE DATABASE IF NOT EXISTS ${database};`);
+  await db.use({ namespace: "test", database });
+  const scripts = await loadTemplateScripts({ oidcJwksUrl: "http://127.0.0.1:65535/jwks" });
+  for (const script of scripts) await db.query(script.sql).collect();
+  await db.query(`CREATE user:tester SET subject='user-tester', email='t@example.test', kind='human', is_admin=true;`).collect();
+  // harness 用 root 直连（非 record 用户），fn::current_user()=NONE——仅测试库放宽默认值，
+  // 幂等语义本身与 PERMISSIONS/归因无关，生产写路径仍走调用者会话。
+  await db.query(`DEFINE FIELD OVERWRITE created_by ON TABLE resource_item TYPE option<record<user>> DEFAULT fn::current_user();`).collect();
+  await db.query(`CREATE research_session:rs1 SET status='open', query='q', context={}, resource_type='generic_note', created_resources=[], created_by=user:tester;`).collect();
+  return { db, server };
+}
+
+function draftRequest(saveId?: string) {
+  return {
+    sessionId: "research_session:rs1",
+    draft: {
+      resourceType: "generic_note",
+      title: "幂等测试",
+      summary: "摘要v1",
+      evidence: [{ text: "证据一", capturedAt: "2026-12-11T00:00:00Z", order: 0 }],
+      tags: [],
+    },
+    ...(saveId ? { saveId } : {}),
+  };
+}
+
+async function drain(gen: AsyncGenerator<{ kind: string; resourceId?: string }>) {
+  const events: Array<{ kind: string; resourceId?: string }> = [];
+  for await (const event of gen) events.push(event);
+  return events;
+}
+
+test("同 saveId 重放：行数=1、内容原地更新、created_resources 无重复", async () => {
+  const { db, server } = await bootWorkspace("ws_idem_a");
+  try {
+    const saveId = "editSession-abc123";
+    const first = await drain(runResearchSave({ session: db }, draftRequest(saveId)) as never);
+    if (first.at(-1)?.kind !== "done") console.log("FIRST-ERR", JSON.stringify(first.at(-1)));
+    expect(first.at(-1)?.kind).toBe("done");
+    const resourceId = first.at(-1)?.resourceId;
+    expect(resourceId).toBeTruthy();
+
+    // 重放（内容略改——同一键应是原地更新而非第二行）
+    const replay = draftRequest(saveId);
+    replay.draft.summary = "摘要v2-重试更新";
+    const second = await drain(runResearchSave({ session: db }, replay) as never);
+    expect(second.at(-1)?.kind).toBe("done");
+    expect(second.at(-1)?.resourceId).toBe(resourceId);
+
+    const rows = await db.query("SELECT id, summary FROM resource_item;").collect() as never as Array<Array<{ summary: string }>>;
+    expect(rows[0].length).toBe(1);
+    expect(rows[0][0].summary).toBe("摘要v2-重试更新");
+
+    const sessions = await db.query("SELECT created_resources FROM research_session:rs1;").collect() as never as Array<Array<{ created_resources: unknown[] }>>;
+    expect(sessions[0][0].created_resources.length).toBe(1);
+  } finally {
+    server.proc.kill();
+  }
+}, 30_000);
+
+test("无 saveId 旧路径：两次保存两行（行为不变）", async () => {
+  const { db, server } = await bootWorkspace("ws_idem_b");
+  try {
+    const first = await drain(runResearchSave({ session: db }, draftRequest()) as never);
+    const second = await drain(runResearchSave({ session: db }, draftRequest()) as never);
+    expect(first.at(-1)?.kind).toBe("done");
+    expect(second.at(-1)?.kind).toBe("done");
+    expect(first.at(-1)?.resourceId).not.toBe(second.at(-1)?.resourceId);
+    const rows = await db.query("SELECT id FROM resource_item;").collect() as never as Array<Array<unknown>>;
+    expect(rows[0].length).toBe(2);
+  } finally {
+    server.proc.kill();
+  }
+}, 30_000);

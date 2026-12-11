@@ -28,7 +28,41 @@ export type ResourceRoutesDeps = {
 export function createResourceRoutes(deps: ResourceRoutesDeps) {
   const requireUser = deps.requireUser ?? requireOidc;
 
-  return new Hono<AppBindings>().post("/api/resources/research/save", requireUser(), async (c) => {
+  return new Hono<AppBindings>()
+    .get("/api/resources/research/save-status", requireUser(), async (c) => {
+      // 断线查回（2026-12-11 老板批准方案）：只回存在性与资源 id，不回内容；
+      // 只能查自己的——行 created_by 必须解析到调用者 subject，否则视同不存在。
+      const saveId = (c.req.query("saveId") ?? "").trim();
+      if (!/^[A-Za-z0-9_-]{8,128}$/.test(saveId)) {
+        throw new HttpError(400, "save-status-save-id-invalid", "saveId 格式不合法");
+      }
+      c.header("Cache-Control", "no-store");
+      let session;
+      try {
+        session = await deps.createCallerSession(c.var.user.rawToken);
+      } catch (error) {
+        throw new HttpError(403, "research-save-signin-failed", "Failed to sign in to workspace with caller token", {
+          cause: error instanceof Error ? error.message : String(error),
+        });
+      }
+      try {
+        const { createHash } = await import("node:crypto");
+        const rid = `resource_item:u_${createHash("sha256").update(`save:${saveId}`, "utf8").digest("hex")}`;
+        const rows = await session.query<Array<Array<{ id: unknown; creator_subject?: string }>>>(
+          "SELECT id, created_by.subject AS creator_subject FROM ONLY $rid;",
+          { rid: new (await import("surrealdb")).StringRecordId(rid) },
+        );
+        const row = rows?.[0]?.[0];
+        // 只能查自己的：归因不符视同不存在（不泄露他人资源存在性）。
+        if (!row || row.creator_subject !== c.var.user.subject) {
+          return c.json({ exists: false });
+        }
+        return c.json({ exists: true, resourceId: String(row.id) });
+      } finally {
+        await closeSurrealBounded(session);
+      }
+    })
+    .post("/api/resources/research/save", requireUser(), async (c) => {
     const database = c.var.user.raw.db;
     const checkWritable = typeof database === "string" && deps.assertWorkspaceWritable
       ? () => deps.assertWorkspaceWritable!(database)

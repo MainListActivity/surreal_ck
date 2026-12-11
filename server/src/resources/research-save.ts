@@ -127,6 +127,7 @@ export async function* runResearchSave(
     return;
   }
   const { sessionId, draft } = validation.request;
+  const saveId = validation.request.saveId;
 
   // ── embedding 阶段：有 profile 才生成；没有 profile = 语义索引未配置，保存仍可继续 ──
   let profile: EmbeddingProfile | null;
@@ -164,15 +165,28 @@ export async function* runResearchSave(
 
   // ── persisting：单事务写 resource_item（+ resource_embedding）+ research_session ──
   yield { kind: "persisting" };
-  const resourceId = new RecordId("resource_item", randomUUID());
+  // 幂等键→确定性行 id：重试/重放落到同一行（INSERT ON DUPLICATE 原地更新），
+  // 绝不因「已落库但确认未送达」产生重复资源。无键旧客户端行为不变（随机 id）。
+  const resourceId = saveId
+    ? new RecordId("resource_item", `u_${createHash("sha256").update(`save:${saveId}`, "utf8").digest("hex")}`)
+    : new RecordId("resource_item", randomUUID());
   const embeddingText = buildResourceEmbeddingText(draft);
 
   const statements = [
     "BEGIN TRANSACTION;",
     // session 必须存在且 open；否则整个事务回滚，不留半个资源。
-    "LET $updated = UPDATE ONLY $session_id SET created_resources += $resource_id WHERE status = 'open';",
+    // array::union 去重——幂等重试同 resource_id 不会在数组里出现两次。
+    "LET $updated = UPDATE ONLY $session_id SET created_resources = array::union(created_resources, [$resource_id]) WHERE status = 'open';",
     `IF $updated = NONE { THROW "${SESSION_NOT_OPEN}" };`,
-    "CREATE ONLY $resource_id CONTENT $resource_content;",
+    // INSERT ON DUPLICATE：幂等重试原地更新同一行，而非 CREATE ONLY 冲突报错或重复建行。
+    "INSERT INTO resource_item $resource_insert ON DUPLICATE KEY UPDATE " +
+      "resource_type = $resource_content.resource_type, title = $resource_content.title, " +
+      "summary = $resource_content.summary, source_url = $resource_content.source_url, " +
+      "source_title = $resource_content.source_title, evidence = $resource_content.evidence, " +
+      "tags = $resource_content.tags, structured_payload = $resource_content.structured_payload, " +
+      "quality = $resource_content.quality, confidence = $resource_content.confidence, " +
+      "source_trust = $resource_content.source_trust, content_hash = $resource_content.content_hash, " +
+      "evidence_hash = $resource_content.evidence_hash, source_hash = $resource_content.source_hash;",
   ];
   const binds: Record<string, unknown> = {
     session_id: new StringRecordId(sessionId),
@@ -192,6 +206,7 @@ export async function* runResearchSave(
       ...duplicateHashes(draft),
     },
   };
+  binds.resource_insert = [{ id: resourceId, ...(binds.resource_content as Record<string, unknown>) }];
 
   if (profile && vector) {
     statements.push(
