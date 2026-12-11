@@ -125,6 +125,11 @@ export type AiDrawerState = {
   /** 最近一次可安全重发的读取请求所对应的用户消息。 */
   retryableMessageId: string | null;
   streamStatus: "reconnecting" | "retryable" | null;
+  /**
+   * 重新生成入口（用户消息 id）。只在原轮结果确定终结时出现（dot 复核 #798）：
+   * 断网/503 只说明结果没取到——旧轮可能已成功，此时只许续读核对，不显示重生成。
+   */
+  regenerateMessageId: string | null;
 };
 
 export type AiDrawerSessionOptions = {
@@ -161,8 +166,8 @@ export type AiDrawerSession = {
   /** 在原用户消息下重发同一读取请求，不复制用户消息。 */
   retryMessage(messageId: string): Promise<void>;
   retryStream(): Promise<void>;
-  /** 中断后一键重新生成：重发同一提问为新消息，半截回答保留不覆盖。 */
-  regenerateMessage(): Promise<void>;
+  /** 原轮确定终结后的一键重新生成：新幂等键重发为新消息，半截回答保留不覆盖。 */
+  regenerateMessage(messageId: string): Promise<void>;
   syncWorkspace(workspaceSlug: string | null | undefined): void;
   dispose(): void;
 };
@@ -172,6 +177,9 @@ const STREAM_TIMEOUT_MESSAGE = aiZh.runtimeMessage.timeout;
 const STREAM_RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000];
 const STREAM_RECOVERY_TIMEOUT_MS = 10_000;
 const AI_USER_MESSAGES = new Set<string>([...Object.values(aiZh.runtimeMessage), aiZh.sendProblem]);
+
+// 服务端明确宣告 run 已终结——结果确定不会再来、没有的在途写，重生成不会与旧轮并发扣额度。
+const TERMINAL_DEAD_RUN_CODES = new Set(["chat-run-interrupted", "chat-run-not-running", "chat-run-ended"]);
 
 type RetryableRequest = {
   message: string;
@@ -288,6 +296,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     workspaceSlug: null,
     retryableMessageId: null,
     streamStatus: null,
+    regenerateMessageId: null,
   };
 
   function cloneState(): AiDrawerState {
@@ -453,6 +462,12 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
       if (canRetry) {
         retryableStream = continuation;
         state.streamStatus = "retryable";
+      }
+      if (code && TERMINAL_DEAD_RUN_CODES.has(code)) {
+        // 原轮确定终结：重生成安全（旧轮不可能再成功/再扣额度），但仍须用户亲手点。
+        state.regenerateMessageId = userMessageIdForAssistant(messageId);
+        retryableStream = null;
+        if (state.streamStatus === "retryable") state.streamStatus = null;
       }
       emitChange();
     }
@@ -1045,25 +1060,19 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   }
 
   /**
-   * 一键重新生成（批准方案）：跳过续读，同一提问同一上下文快照重发为新 run——
+   * 一键重新生成（dot 复核 #798）：仅原轮确定终结后可用——摘 continuation 强制新 run，
+   * 换新幂等键（重新生成是新一轮计费，不复用已终结 run 的键）；
    * 半截回答由 retryMessage 的保留逻辑原样留在消息列表，新回答追加为新消息。
    */
-  async function regenerateMessage(): Promise<void> {
-    if (!retryableStream || state.activeRun || !canSendMessage()) return;
-    const userMessageId = userMessageIdForAssistant(retryableStream.messageId);
-    if (!userMessageId) return;
-    const request = retryableRequests.get(userMessageId);
+  async function regenerateMessage(messageId: string): Promise<void> {
+    if (state.regenerateMessageId !== messageId || state.activeRun || !canSendMessage()) return;
+    const request = retryableRequests.get(messageId);
     if (!request) return;
-    // 摘掉 continuation——retryMessage 见到 continuation 会走续读，重新生成必须新 run
-    const continuation = request.continuation;
     request.continuation = undefined;
     request.runId = undefined;
-    retryableStream = null;
-    state.streamStatus = null;
-    void continuation;
-    // 重新生成是用户主动的新一轮生成——换幂等键，避免服务端按旧键复用已中断的 run。
     request.idempotencyKey = createId();
-    await retryMessage(userMessageId);
+    state.regenerateMessageId = null;
+    await retryMessage(messageId);
   }
 
   function invalidateWorkspaceWork(): void {
@@ -1079,6 +1088,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     state.progressHint = null;
     state.pendingIntents = state.pendingIntents.map((intent) => ({ ...intent, dismissed: true }));
     state.retryableMessageId = null;
+    state.regenerateMessageId = null;
   }
 
   function syncWorkspace(workspaceSlug: string | null | undefined): void {

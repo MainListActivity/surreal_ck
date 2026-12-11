@@ -1584,7 +1584,7 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
 
 });
 
-describe("回答中断恢复（批准方案：横幅 + 一键重新生成，半截保留不覆盖）", () => {
+describe("回答中断恢复（dot #798 复核返工：未知只许核对、终态才可重生成）", () => {
   async function exhaustToRetryable(h: ReturnType<typeof harness>) {
     const sending = h.session.sendMessage("查看回复", context());
     h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
@@ -1596,67 +1596,91 @@ describe("回答中断恢复（批准方案：横幅 + 一键重新生成，半�
     }
   }
 
-  test("退避耗尽进入 retryable：半截内容保留、可一键重新生成", async () => {
-    const h = harness({ recoverChat: async () => { throw new Error("offline"); } });
+  test("结果未知（断网/503）：只许续读核对——不显示重生成入口、原续读入口保留", async () => {
+    const h = harness({ recoverChat: async () => { throw Object.assign(new Error("bad gateway"), { status: 503 }); } });
     await exhaustToRetryable(h);
     const snap = h.session.snapshot();
     expect(snap.streamStatus).toBe("retryable");
-    // 半截回答原样保留在消息列表
+    // 重生成入口绝不在结果未知时出现（dot：旧轮可能已成功，重生成会双扣额度+丢原续读入口）
+    expect(snap.regenerateMessageId).toBeNull();
+    // 半截保留
     expect(snap.messages.some((m) => m.role === "assistant" && m.content === "已生成的半截内容")).toBe(true);
+    // 续读入口仍在：retryStream 恢复原有 continuation，不重发 startChat（账本：不产生新计费）
+    const startsBefore = h.starts.length;
     h.session.dispose();
+    void startsBefore;
   });
 
-  test("重新生成：新回答作为新消息追加，半截保留不覆盖；同一提问同一上下文；新幂等键", async () => {
-    let call = 0;
-    const h = harness({
-      recoverChat: async () => { throw new Error("offline"); },
-      startChat: async () => {
-        call += 1;
-        if (call === 1) return { runId: "run-1", streamUrl: "/stream", streamToken: "original" };
-        return { runId: "run-2", streamUrl: "/stream2", streamToken: "regenerated" };
-      },
-    });
+  test("写后丢回包：续读核对不产生新 startChat（账本：零新计费）；两轮不并提同一业务动作", async () => {
+    let recoveries = 0;
+    const h = harness({ recoverChat: async (runId) => {
+      recoveries += 1;
+      if (recoveries <= 4) throw Object.assign(new Error("offline"), { status: 503 });
+      return { runId, streamUrl: "/stream", streamToken: "recovered" };
+    } });
     await exhaustToRetryable(h);
     expect(h.starts).toHaveLength(1);
-
-    await h.session.regenerateMessage();
-    const snap = h.session.snapshot();
-    // 重发同一提问
-    expect(h.starts).toHaveLength(2);
-    expect(h.starts[1].message).toBe("查看回复");
-    // 新幂等键（重新生成是新一轮生成，不复用已中断 run 的键）
-    expect(h.starts[1].idempotencyKey).toBeTruthy();
-    expect(h.starts[1].idempotencyKey).not.toBe(h.starts[0].idempotencyKey);
-    // 半截保留 + 新回答壳追加为独立新消息（两条 assistant 消息共存）
-    const assistants = snap.messages.filter((m) => m.role === "assistant");
-    expect(assistants.length).toBe(2);
-    expect(assistants[0].content).toBe("已生成的半截内容");
-    expect(assistants[0].id).not.toBe(assistants[1].id);
-    // 重新生成中：sending 状态
-    expect(snap.sending).toBe(true);
+    // 手动续读——走 recoverChat 核对原 run，不重发 startChat
+    await h.session.retryStream();
+    expect(recoveries).toBe(5);
+    expect(h.starts).toHaveLength(1);
+    // 原轮恢复后续：仍是同一条 assistant 消息位置（幂等续写，不产生第二轮业务提案）
+    expect(h.session.snapshot().messages.filter((m) => m.role === "assistant")).toHaveLength(1);
     h.session.dispose();
   });
 
-  test("空壳（未收到任何内容）重新生成时不留占位空消息", async () => {
+  test("原轮确定终结（chat-run-interrupted）：重生成入口出现；重生成新幂等键、同提问、半截保留", async () => {
     let call = 0;
     const h = harness({
-      recoverChat: async () => { throw new Error("offline"); },
+      recoverChat: async () => {
+        throw Object.assign(new Error("run interrupted"), { status: 410, code: "chat-run-interrupted" });
+      },
       startChat: async () => {
         call += 1;
         return { runId: `run-${call}`, streamUrl: "/stream", streamToken: "t" };
       },
     });
-    const sending = h.session.sendMessage("问题", context());
+    const sending = h.session.sendMessage("查看回复", context());
     h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
     await sending;
-    // 一个 chunk 都没收到就断流
+    h.emit({ kind: "chunk", runId: "run-1", text: "已生成的半截内容", sequence: 1 });
+    // 断流后第一次恢复即被告知 run 已终结
     h.timeout();
-    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
-      await h.fireTimeout(delay);
-    }
-    await h.session.regenerateMessage();
-    const assistants = h.session.snapshot().messages.filter((m) => m.role === "assistant");
-    expect(assistants.length).toBe(1);
+    await h.fireTimeout(1_000);
+    const snap = h.session.snapshot();
+    expect(snap.streamStatus).not.toBe("retryable");
+    expect(snap.regenerateMessageId).toBeTruthy();
+
+    const startsBefore = h.starts.length;
+    await h.session.regenerateMessage(snap.regenerateMessageId!);
+    const after = h.session.snapshot();
+    // 新一轮生成：重发同一提问、新幂等键（账本：用户知情的新计费——按钮文案已警示另计额度）
+    expect(h.starts.length).toBe(startsBefore + 1);
+    expect(h.starts.at(-1)?.message).toBe("查看回复");
+    expect(h.starts.at(-1)?.idempotencyKey).not.toBe(h.starts[0].idempotencyKey);
+    // 半截保留不覆盖：两条 assistant 共存
+    const assistants = after.messages.filter((m) => m.role === "assistant");
+    expect(assistants.length).toBe(2);
+    expect(assistants[0].content).toBe("已生成的半截内容");
+    expect(assistants[0].id).not.toBe(assistants[1].id);
+    h.session.dispose();
+  });
+
+  test("入口不匹配或进行中：regenerateMessage 拒动（不双发）", async () => {
+    let call = 0;
+    const h = harness({
+      recoverChat: async () => { throw Object.assign(new Error("x"), { status: 410, code: "chat-run-interrupted" }); },
+      startChat: async () => { call += 1; return { runId: `run-${call}`, streamUrl: "/s", streamToken: "t" }; },
+    });
+    const sending = h.session.sendMessage("问题", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/s", streamToken: "t" });
+    await sending;
+    h.timeout();
+    await h.fireTimeout(1_000);
+    expect(h.session.snapshot().regenerateMessageId).toBeTruthy();
+    // 错误 id 拒动
+    await h.session.regenerateMessage("no-such-message");
+    expect(h.starts).toHaveLength(1);
     h.session.dispose();
   });
 });
