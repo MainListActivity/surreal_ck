@@ -161,6 +161,8 @@ export type AiDrawerSession = {
   /** 在原用户消息下重发同一读取请求，不复制用户消息。 */
   retryMessage(messageId: string): Promise<void>;
   retryStream(): Promise<void>;
+  /** 中断后一键重新生成：重发同一提问为新消息，半截回答保留不覆盖。 */
+  regenerateMessage(): Promise<void>;
   syncWorkspace(workspaceSlug: string | null | undefined): void;
   dispose(): void;
 };
@@ -999,7 +1001,15 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     };
     const previousAssistantMessageId = request.assistantMessageId;
     request.assistantMessageId = assistantMessage.id;
-    state.messages = [...state.messages.filter((item) => item.id !== previousAssistantMessageId), assistantMessage];
+    // 批准方案（2026-12-11）：重新生成不覆盖——有内容的半截回答原样保留可追溯，
+    // 新回答作为新消息追加；只有从未收到内容的空壳才移除，避免空消息占位。
+    const previousHadContent = state.messages.some(
+      (item) => item.id === previousAssistantMessageId && item.content.trim().length > 0,
+    );
+    state.messages = [
+      ...state.messages.filter((item) => item.id !== previousAssistantMessageId || previousHadContent),
+      assistantMessage,
+    ];
     state.sending = true;
     state.sendError = null;
     state.retryableMessageId = null;
@@ -1032,6 +1042,28 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
   async function retryStream(): Promise<void> {
     if (!retryableStream || !canSendMessage()) return;
     await connectContinuation(retryableStream);
+  }
+
+  /**
+   * 一键重新生成（批准方案）：跳过续读，同一提问同一上下文快照重发为新 run——
+   * 半截回答由 retryMessage 的保留逻辑原样留在消息列表，新回答追加为新消息。
+   */
+  async function regenerateMessage(): Promise<void> {
+    if (!retryableStream || state.activeRun || !canSendMessage()) return;
+    const userMessageId = userMessageIdForAssistant(retryableStream.messageId);
+    if (!userMessageId) return;
+    const request = retryableRequests.get(userMessageId);
+    if (!request) return;
+    // 摘掉 continuation——retryMessage 见到 continuation 会走续读，重新生成必须新 run
+    const continuation = request.continuation;
+    request.continuation = undefined;
+    request.runId = undefined;
+    retryableStream = null;
+    state.streamStatus = null;
+    void continuation;
+    // 重新生成是用户主动的新一轮生成——换幂等键，避免服务端按旧键复用已中断的 run。
+    request.idempotencyKey = createId();
+    await retryMessage(userMessageId);
   }
 
   function invalidateWorkspaceWork(): void {
@@ -1092,6 +1124,7 @@ export function createAiDrawerSession(options: AiDrawerSessionOptions): AiDrawer
     finishResearch,
     retryMessage,
     retryStream,
+    regenerateMessage,
     syncWorkspace,
     dispose() {
       disposed = true;

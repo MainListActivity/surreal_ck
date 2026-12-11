@@ -577,10 +577,16 @@
 
     {#if drawerState.sendError}
       <div class="send-error-row">
+        {#if drawerState.streamStatus === "retryable"}
+          <p class="send-error interrupt-banner" role="alert">{copy.answerInterrupted}</p>
+        {/if}
         <p class="send-error header-error" role="alert">{aiRuntimeMessage(drawerState.sendError, copy, copy.sendProblem)}</p>
         {#if drawerState.streamStatus === "retryable"}
           <button type="button" class="retry-message" disabled={drawerState.sending} onclick={() => void session.retryStream()}>
             {copy.retryStream}
+          </button>
+          <button type="button" class="retry-message" disabled={drawerState.sending} onclick={() => void session.regenerateMessage()}>
+            {copy.regenerate}
           </button>
         {:else if drawerState.retryableMessageId}
           <button
@@ -1288,6 +1294,16 @@
     margin: 0;
     color: var(--error);
     font-size: 12px;
+  }
+
+  .interrupt-banner {
+    width: 100%;
+    margin: 0;
+    padding: 4px 8px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--warning, #b45309) 12%, transparent);
+    color: var(--warning, #b45309);
+    font-weight: 600;
   }
 
   .send-error-row {

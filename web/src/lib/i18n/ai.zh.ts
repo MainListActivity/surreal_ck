@@ -37,6 +37,8 @@ export const aiZh = {
   chart: "图表",
   recover: "恢复 / 重试",
   retryStream: "重试续读",
+  regenerate: "重新生成",
+  answerInterrupted: "回答中断——已生成部分保留在上方，可续读或重新生成。",
   reconnectingStream: "正在恢复原回复…",
   empty: "有事就问问吉吉",
   citations: "引用",

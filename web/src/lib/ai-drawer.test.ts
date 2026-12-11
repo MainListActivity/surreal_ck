@@ -1583,3 +1583,80 @@ describe("PG-1：同 run 第二次 suspend 与受栅栏确认写", () => {
   });
 
 });
+
+describe("回答中断恢复（批准方案：横幅 + 一键重新生成，半截保留不覆盖）", () => {
+  async function exhaustToRetryable(h: ReturnType<typeof harness>) {
+    const sending = h.session.sendMessage("查看回复", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    h.emit({ kind: "chunk", runId: "run-1", text: "已生成的半截内容", sequence: 1 });
+    h.timeout();
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      await h.fireTimeout(delay);
+    }
+  }
+
+  test("退避耗尽进入 retryable：半截内容保留、可一键重新生成", async () => {
+    const h = harness({ recoverChat: async () => { throw new Error("offline"); } });
+    await exhaustToRetryable(h);
+    const snap = h.session.snapshot();
+    expect(snap.streamStatus).toBe("retryable");
+    // 半截回答原样保留在消息列表
+    expect(snap.messages.some((m) => m.role === "assistant" && m.content === "已生成的半截内容")).toBe(true);
+    h.session.dispose();
+  });
+
+  test("重新生成：新回答作为新消息追加，半截保留不覆盖；同一提问同一上下文；新幂等键", async () => {
+    let call = 0;
+    const h = harness({
+      recoverChat: async () => { throw new Error("offline"); },
+      startChat: async (input) => {
+        call += 1;
+        if (call === 1) return { runId: "run-1", streamUrl: "/stream", streamToken: "original" };
+        return { runId: "run-2", streamUrl: "/stream2", streamToken: "regenerated" };
+      },
+    });
+    await exhaustToRetryable(h);
+    expect(h.starts).toHaveLength(1);
+
+    await h.session.regenerateMessage();
+    const snap = h.session.snapshot();
+    // 重发同一提问
+    expect(h.starts).toHaveLength(2);
+    expect(h.starts[1].message).toBe("查看回复");
+    // 新幂等键（重新生成是新一轮生成，不复用已中断 run 的键）
+    expect(h.starts[1].idempotencyKey).toBeTruthy();
+    expect(h.starts[1].idempotencyKey).not.toBe(h.starts[0].idempotencyKey);
+    // 半截保留 + 新回答壳追加为独立新消息（两条 assistant 消息共存）
+    const assistants = snap.messages.filter((m) => m.role === "assistant");
+    expect(assistants.length).toBe(2);
+    expect(assistants[0].content).toBe("已生成的半截内容");
+    expect(assistants[0].id).not.toBe(assistants[1].id);
+    // 重新生成中：sending 状态
+    expect(snap.sending).toBe(true);
+    h.session.dispose();
+  });
+
+  test("空壳（未收到任何内容）重新生成时不留占位空消息", async () => {
+    let call = 0;
+    const h = harness({
+      recoverChat: async () => { throw new Error("offline"); },
+      startChat: async () => {
+        call += 1;
+        return { runId: `run-${call}`, streamUrl: "/stream", streamToken: "t" };
+      },
+    });
+    const sending = h.session.sendMessage("问题", context());
+    h.start.resolve({ runId: "run-1", streamUrl: "/stream", streamToken: "original" });
+    await sending;
+    // 一个 chunk 都没收到就断流
+    h.timeout();
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      await h.fireTimeout(delay);
+    }
+    await h.session.regenerateMessage();
+    const assistants = h.session.snapshot().messages.filter((m) => m.role === "assistant");
+    expect(assistants.length).toBe(1);
+    h.session.dispose();
+  });
+});

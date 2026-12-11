@@ -39,6 +39,8 @@ export const aiEn: AiMessages = {
   chart: "Chart",
   recover: "Recover / Retry",
   retryStream: "Retry receiving reply",
+  regenerate: "Regenerate",
+  answerInterrupted: "Answer interrupted — the partial answer is kept above. Resume it or regenerate.",
   reconnectingStream: "Reconnecting to your reply…",
   empty: "How can Jiji help?",
   citations: "Citations",
