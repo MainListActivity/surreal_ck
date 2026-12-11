@@ -502,7 +502,12 @@ jobs:
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
 
-      - name: TiKV+drain 开通回归（排水配置与生产一致）
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
         # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
         # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
         # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
@@ -535,6 +540,9 @@ jobs:
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
+
+          node --test ../scripts/qa/wss-expiry.test.mjs
+          WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
 
   browser-tests:
     name: Chromium browser tests

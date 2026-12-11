@@ -97,14 +97,26 @@ if [ "$store_up" != true ]; then
   exit 1
 fi
 
-SURREAL_QUOTA_WRITE_FENCE_DRAIN="$drain" "$FORK_BINARY" start --no-banner --log none \
+scheme=http
+curl_tls=()
+fork_tls=()
+if [ "${WSS_EXPIRY_TLS:-0}" = 1 ]; then
+  # 测试 CA 只活在本夹具，保持 TLS 验证，不使用 -k。
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+    -addext subjectAltName=IP:127.0.0.1 -keyout "$root/key" -out "$root/cert" >/dev/null 2>&1
+  scheme=https
+  curl_tls=(--cacert "$root/cert")
+  fork_tls=(--web-crt "$root/cert" --web-key "$root/key")
+  export NODE_EXTRA_CA_CERTS="$root/cert"
+fi
+SURREAL_QUOTA_WRITE_FENCE_DRAIN="$drain" "$FORK_BINARY" start --no-banner --log none "${fork_tls[@]}" \
   --user root --pass root --bind "127.0.0.1:${SQL_PORT}" --allow-all \
   "tikv://127.0.0.1:2379" >"$root/fork.log" 2>&1 &
 fork_pid=$!
 
 ready=false
 for _ in $(seq 1 60); do
-  if curl -fsS --max-time 2 "http://127.0.0.1:${SQL_PORT}/health" >/dev/null 2>&1; then
+  if curl -fsS "${curl_tls[@]}" --max-time 2 "$scheme://127.0.0.1:${SQL_PORT}/health" >/dev/null 2>&1; then
     ready=true
     break
   fi
@@ -115,11 +127,11 @@ if [ "$ready" != true ]; then
   tail -20 "$root/fork.log" >&2 || true
   exit 1
 fi
-echo "tikv-drain-fixture ready at ws://127.0.0.1:${SQL_PORT}/rpc"
+echo "tikv-drain-fixture ready"
 
 set +e
-SURREAL_PROVISIONING_TIKV_HTTP="http://127.0.0.1:${SQL_PORT}" \
-SURREAL_TEST_KIT_TIKV_HTTP="http://127.0.0.1:${SQL_PORT}" \
+SURREAL_PROVISIONING_TIKV_HTTP="$scheme://127.0.0.1:${SQL_PORT}" \
+SURREAL_TEST_KIT_TIKV_HTTP="$scheme://127.0.0.1:${SQL_PORT}" \
   "$@"
 status=$?
 if [ "$status" != 0 ]; then

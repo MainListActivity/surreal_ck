@@ -13,6 +13,7 @@ on:
         required: true
         default: "fixture-and-anon"
         options:
+          - "wss-ticket-expiry"
           - "fixture-and-anon"
           - "anon-a11y"
           - "anon-seo-meta"
@@ -53,6 +54,7 @@ permissions:
 
 jobs:
   fixture-validation:
+    if: github.event_name != 'workflow_dispatch' || inputs.item != 'wss-ticket-expiry'
     # 假 IdP fixture：验证脚本逻辑（登录、导航、断言失败报错可读性）。无需任何 secret。
     runs-on: ubuntu-latest
     steps:
@@ -75,7 +77,7 @@ jobs:
 
   qa-acceptance:
     needs: fixture-validation
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.item != 'wss-ticket-expiry'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -141,3 +143,54 @@ jobs:
           name: qa-results-${{ inputs.item }}
           path: artifact-staging/
           retention-days: 30
+
+  # 独立入口：不加入 all-*，不接公共 QA 凭证、reporter、trace 或 artifact。
+  wss-expiry-arm:
+    if: github.event_name == 'workflow_dispatch' && inputs.item == 'wss-ticket-expiry'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Refuse before secrets unless main and synthetic writes explicitly selected
+        env:
+          ALLOW: ${{ inputs.enable_write }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main && test "$ALLOW" = true || { echo 'wss-expiry status=blocked category=not_armed'; exit 1; }
+
+  wss-expiry-disable-ack:
+    needs: wss-expiry-arm
+    runs-on: ubuntu-latest
+    environment: wss-expiry-disable-ack
+    permissions: {}
+    steps:
+      - run: echo 'Manual checkpoint; only the matching run-bound review counts.'
+
+  wss-expiry-observe:
+    needs: wss-expiry-arm
+    runs-on: ubuntu-latest
+    timeout-minutes: 68
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Measure the original WSS connection without reauthentication
+        env:
+          QA_ENABLE_WRITE: ${{ inputs.enable_write }}
+          QA_APPROVALS_TOKEN: ${{ github.token }}
+          QA_EXPIRY_WEB_CLIENT_ID: ${{ vars.VITE_OIDC_CLIENT_ID }}
+          QA_EXPIRY_AUDIENCE: ${{ vars.VITE_OIDC_AUDIENCE }}
+          QA_EXPIRY_NS: ${{ vars.QA_EXPIRY_NS }}
+          QA_EXPIRY_DB: ${{ vars.QA_EXPIRY_DB }}
+          QA_EXPIRY_SUBJECT: ${{ vars.QA_EXPIRY_SUBJECT }}
+          QA_EXPIRY_WITNESS: ${{ vars.QA_EXPIRY_WITNESS }}
+          QA_EXPIRY_REVIEWER_ID: ${{ vars.QA_EXPIRY_REVIEWER_ID }}
+          QA_EXPIRY_SUBJECT_TICKET: ${{ secrets.QA_EXPIRY_SUBJECT_TICKET }}
+          QA_EXPIRY_WITNESS_TICKET: ${{ secrets.QA_EXPIRY_WITNESS_TICKET }}
+        run: node scripts/qa/wss-expiry-production.mjs
