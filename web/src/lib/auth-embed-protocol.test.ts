@@ -33,3 +33,9 @@ describe("sanitizeReturnTo", () => {
     expect(sanitizeReturnTo("/auth/logout-all")).toBe("/auth/logout-all");
   });
 });
+
+test("reject normalized external and auth-loop destinations", () => {
+  for (const value of ["/\\example.invalid", "/..//example.invalid", "/ok/../auth/login", "/\t/example.invalid"]) {
+    expect(sanitizeReturnTo(value)).toBe("/");
+  }
+});

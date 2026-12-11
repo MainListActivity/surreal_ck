@@ -26,6 +26,8 @@ export const shellEn = {
   accountSwitchFrame: "Sign in to another Jiji account",
   privateWindow: "Sign in using a private window",
   privateWindowHint: "Open this link in a new private window to sign in to another account.",
+  loginPaused: "Trouble signing in",
+  loginPausedSwitch: "Switch account",
   loginFailed: "Sign-in failed",
   loginError: "Could not sign in. Please try again.",
   retry: "Try again",

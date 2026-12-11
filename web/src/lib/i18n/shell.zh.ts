@@ -26,6 +26,8 @@ export const shellZh = {
   accountSwitchFrame: "登录另一个吉吉账号",
   privateWindow: "使用无痕窗口登录",
   privateWindowHint: "在新的无痕窗口打开此链接，登录另一个账号。",
+  loginPaused: "登录遇到问题",
+  loginPausedSwitch: "换账号",
   loginFailed: "登录失败",
   loginError: "无法登录，请重试。",
   retry: "重试",

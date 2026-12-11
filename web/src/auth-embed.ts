@@ -1,4 +1,5 @@
 import { isAuthenticated, login } from "./lib/auth";
+import { runLoginAttempt } from "./lib/login-loop";
 import { shellCatalog } from "./lib/i18n/shell";
 import {
   isFramed,
@@ -30,7 +31,9 @@ async function main(): Promise<void> {
   }
 
   try {
-    await login(returnTo);
+    if (!(await runLoginAttempt(true, () => login(returnTo)))) {
+      window.location.replace("/auth/login?returnTo=" + encodeURIComponent(returnTo));
+    }
   } catch (error) {
     postAuthEmbedMessage({
       source: "maplayer-auth",
