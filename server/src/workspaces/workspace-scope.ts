@@ -82,11 +82,21 @@ type LiveScopeResult =
 /** `_system.system_admin` 表是否已有任意行决定 `canCreate`；有行即允许创建 workspace。 */
 export type ListWorkspacesResult = ListWorkspacesResponse;
 
+export type RenewalScopeResult =
+  | { kind: "active"; scope: SurrealTokenScope }
+  | { kind: "forbidden" }
+  | { kind: "member-missing" };
+
 export interface WorkspaceScopeModule {
   getDefaultScope(input: DefaultScopeInput): Promise<DefaultScopeResult>;
   listWorkspaces(input: { subject: string; email?: string }): Promise<ListWorkspacesResult>;
   switchWorkspace(input: SwitchWorkspaceInput): Promise<SwitchWorkspaceResult>;
   resolveCollaborationScope(input: CollaborationScopeInput): Promise<CollaborationScopeResult>;
+  /**
+   * 静默续期专用只读重签：保留成员真实角色（admin 不降级），
+   * 不写 membership / last_selected_at——默认工作区排序不受续期影响。
+   */
+  resolveRenewalScope(input: CollaborationScopeInput & { dbName: string }): Promise<RenewalScopeResult>;
   hasCurrentAdminScope(input: CollaborationScopeInput & { dbName: string }): Promise<boolean>;
 }
 
@@ -558,6 +568,11 @@ export function createWorkspaceScopeModule(input?: Queryable | WorkspaceScopeMod
       const result = await resolveLiveScope(input, false);
       if (result.kind !== "active") return result;
       return { kind: "participant", scope: { db: result.scope.db, ac: "participant" } };
+    },
+
+    async resolveRenewalScope(input) {
+      // resolveLiveScope(_, false) 只读（纯 SELECT）且 scope 取成员真实角色。
+      return await resolveLiveScope(input, false);
     },
 
     async hasCurrentAdminScope(input) {

@@ -699,3 +699,38 @@ describe("WorkspaceScopeModule.resolveCollaborationScope", () => {
     expect(result).toEqual({ kind: "switched", scope: { db: "ws_abc", ac: "admin" } });
   });
 });
+
+
+describe("resolveRenewalScope（静默续期只读重签）", () => {
+  test("保留成员真实角色且全程零写入（无 UPDATE/INSERT/CREATE）", async () => {
+    const db = new FakeDb();
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE } }];
+    db.workspaceUserRows["ws_abc"] = [{ id: "user:1", subject: "synthetic", kind: "human", is_admin: true }];
+    const module = createWorkspaceScopeModule(db);
+    const result = await module.resolveRenewalScope({ subject: "synthetic", dbName: "ws_abc" });
+    expect(result).toEqual({ kind: "active", scope: { db: "ws_abc", ac: "admin" } });
+    const writes = db.queries.filter(({ sql }) => /UPDATE|INSERT|CREATE|DELETE|UPSERT/i.test(sql));
+    expect(writes).toEqual([]);
+  });
+
+  test("participant 成员保持 participant 不升级", async () => {
+    const db = new FakeDb();
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "participant",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE } }];
+    db.workspaceUserRows["ws_abc"] = [{ id: "user:1", subject: "synthetic", kind: "human", is_admin: false }];
+    const module = createWorkspaceScopeModule(db);
+    const result = await module.resolveRenewalScope({ subject: "synthetic", dbName: "ws_abc" });
+    expect(result).toEqual({ kind: "active", scope: { db: "ws_abc", ac: "participant" } });
+  });
+
+  test("异库/保留库目标立即 forbidden 且不触及目标库", async () => {
+    const db = new FakeDb();
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE } }];
+    const module = createWorkspaceScopeModule(db);
+    for (const dbName of ["ws_other", "_system", "platform_content"]) {
+      expect(await module.resolveRenewalScope({ subject: "synthetic", dbName })).toEqual({ kind: "forbidden" });
+    }
+  });
+});

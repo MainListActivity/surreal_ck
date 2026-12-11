@@ -19,7 +19,19 @@ type AuthClientOptions = {
   /** 静默续期执行器（默认生产手写 iframe 实现；测试注入替身）。
    * 强制 iframe 一条路——不经 SDK refresh 分支。 */
   silentRenew?: (expectedSubject: string) => Promise<SilentRenewalOutcome>;
+  /** 注入续期重签器（测试隔离）；缺省回退模块级 configureRenewalRescoper 注册。 */
+  renewalRescoper?: RenewalRescoper;
 };
+
+/** 续期原子重签器：ok 才准落会话；failed 旧票不变。 */
+export type RenewalRescopeResult =
+  | { kind: "ok"; accessToken: string; expiresIn: number | null }
+  | { kind: "failed" };
+export type RenewalRescoper = (candidateToken: string) => Promise<RenewalRescopeResult>;
+let renewalRescoper: RenewalRescoper | null = null;
+export function configureRenewalRescoper(rescoper: RenewalRescoper): void {
+  renewalRescoper = rescoper;
+}
 
 export type AuthClient = {
   getToken(): string | null;
@@ -341,6 +353,7 @@ function persistAccessToken(
 }
 
 export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
+  const resolveRescoper = (): RenewalRescoper | null => options.renewalRescoper ?? renewalRescoper;
   const storage = options.storage ?? browserStorage();
   const now = options.now ?? (() => new Date());
   const userManager = options.userManager ?? createBrowserUserManager();
@@ -468,8 +481,25 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
 
       if (outcome.kind === "renewed") {
-        // iss+sub+nonce 核验已在 silent-renew 模块内完成——写会话即安全。
-        return persistAccessToken(storage, outcome.accessToken, now, outcome.expiresIn);
+        // 候选票隔离：续期票携带的是 IdP 固定 scope（非当前工作区），绝不直接落会话。
+        // 必须经重签器换成当前工作区票、当前连接 authenticate 成功后才落地；
+        // 一切失败旧票不变，余期内下周期重试，耗尽才退场。
+        const rescoper = resolveRescoper();
+        if (rescoper) {
+          let rescope: RenewalRescopeResult;
+          try {
+            rescope = await rescoper(outcome.accessToken);
+          } catch {
+            rescope = { kind: "failed" };
+          }
+          if (rescope.kind === "ok") {
+            return persistAccessToken(storage, rescope.accessToken, now, rescope.expiresIn);
+          }
+        }
+        if (expiresAt - now().getTime() > 0) {
+          return token;
+        }
+        return await abandonToLogin();
       }
       if (outcome.kind === "login_required") {
         // IdP 明确要求交互，或身份换人/缺失——交互登录（先保内容）。

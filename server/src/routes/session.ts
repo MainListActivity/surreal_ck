@@ -159,5 +159,62 @@ export function createSessionRoutes(
         accessToken: scopeToken.accessToken,
         expiresIn: scopeToken.expiresIn,
       });
+    })
+
+    // 静默续期专用只读重签：保角色、零写入（不写 last_selected_at/membership），
+    // 签发前服务端先核对票据声明——客户端仍须独立复验后才准落地。
+    .post("/api/session/renew-scope", requireUser(), async (c) => {
+      const body = await c.req.json().catch(() => null);
+      // 重签是服务端推导的查找，不接受浏览器给的任何签发参数（#789 合并后收敛到同一 helper）。
+      if (body && typeof body === "object" && !Array.isArray(body)
+          && ["RL", "rl", "roles", "db", "ns", "claims", "ac"].some((key) => key in (body as Record<string, unknown>))) {
+        throw new HttpError(400, "workspace-scope-override-invalid", "Workspace scope is server-assigned");
+      }
+      const dbName = body && typeof body === "object" && typeof (body as { dbName?: unknown }).dbName === "string"
+        ? (body as { dbName: string }).dbName.trim() : "";
+      if (!dbName) throw new HttpError(400, "renew-scope-target-required", "dbName is required");
+
+      const user = c.var.user;
+      const currentExp = user.raw.exp;
+      if (typeof currentExp !== "number" || !Number.isFinite(currentExp)) {
+        throw new HttpError(401, "oidc-claim-invalid", "Bearer token claims are invalid");
+      }
+
+      const result = await workspaceScope.resolveRenewalScope({ subject: user.subject, dbName });
+      if (result.kind === "forbidden") {
+        throw new HttpError(403, "workspace-forbidden", "Workspace is not accessible");
+      }
+      if (result.kind === "member-missing") {
+        throw new HttpError(409, "renewal-member-missing", "No active human member record for this subject");
+      }
+
+      let scopeToken;
+      try {
+        scopeToken = await idpTokenScopeAdapter.updateUserScope({
+          subjectToken: user.rawToken,
+          scope: result.scope,
+        });
+      } catch (error) {
+        throw scopeExchangeHttpError(error);
+      }
+
+      const issued = readIssuedClaims(scopeToken.accessToken);
+      if (
+        !issued
+        || issued.sub !== user.subject
+        || issued.db !== result.scope.db
+        || issued.ac !== result.scope.ac
+        || typeof issued.exp !== "number"
+        || issued.exp > currentExp
+      ) {
+        console.error("[session] idp renewal scope token rejected", { scope: result.scope });
+        throw new HttpError(502, "idp-scope-exchange-failed", "IdP token scope exchange failed");
+      }
+
+      return c.json({
+        ok: true,
+        accessToken: scopeToken.accessToken,
+        expiresIn: scopeToken.expiresIn,
+      });
     });
 }

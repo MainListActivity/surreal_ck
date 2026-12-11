@@ -261,7 +261,7 @@ describe("OIDC SPA auth client", () => {
     });
   });
 
-  test("token 距过期不足 5 分钟时 silent refresh 并原地更新 session", async () => {
+  test("token 距过期不足 5 分钟时 silent refresh——重签器 ok 后落重签票并原地更新 session", async () => {
     const storage = memoryStorage({
       "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
@@ -271,20 +271,93 @@ describe("OIDC SPA auth client", () => {
       storage,
       now: () => new Date("2026-05-28T00:00:00Z"),
       silentRenew: async (expectedSubject) => {
-        // 原身份 sub 从当前 access token 解出并传入续期执行器
         expect(expectedSubject).toBe("user-abc");
         silentCalled = true;
-        return { kind: "renewed", accessToken: "refreshed-access-token", expiresIn: 3600, idToken: null };
+        return { kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null };
+      },
+      renewalRescoper: async (candidate) => {
+        expect(candidate).toBe("raw-candidate");
+        return { kind: "ok", accessToken: "rescoped-workspace-token", expiresIn: 3500 };
       },
     });
 
-    await expect(auth.refresh()).resolves.toBe("refreshed-access-token");
+    await expect(auth.refresh()).resolves.toBe("rescoped-workspace-token");
 
     expect(silentCalled).toBe(true);
-    expect(storage.getItem("oidc.access_token")).toBe("refreshed-access-token");
+    expect(storage.getItem("oidc.access_token")).toBe("rescoped-workspace-token");
     expect(Number(storage.getItem("oidc.exp"))).toBeGreaterThan(Date.parse("2026-05-28T00:00:00Z") / 1000);
     expect(storage.getItem("oidc.id_token")).toBeNull();
     expect(storage.getItem("oidc.claims")).toBeNull();
+  });
+
+  test("候选票隔离：未注册重签器时原始续期票绝不落会话，旧票余期内继续用", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      // 显式 undefined——模块级注册器对此测试不可见即未注册路径
+      renewalRescoper: null as never,
+    });
+
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+  });
+
+  test("重签 failed：新票不落盘不跳转，旧票余期内返回旧票", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      renewalRescoper: async () => ({ kind: "failed" }),
+      navigate: (url) => navigations.push(url),
+    });
+
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+    expect(navigations).toEqual([]);
+  });
+
+  test("重签抛异常等同 failed", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
+    });
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:00:00Z"),
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      renewalRescoper: async () => { throw new Error("network"); },
+    });
+
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
+  });
+
+  test("重签失败且旧票已耗尽：安全退场到登录", async () => {
+    const storage = memoryStorage({
+      "oidc.access_token": ACCESS_WITH_SUB,
+      "oidc.exp": String(Date.parse("2026-05-28T00:01:00Z") / 1000),
+    });
+    const navigations: string[] = [];
+    const auth = createAuthClient({
+      storage,
+      now: () => new Date("2026-05-28T00:04:30Z"),
+      silentRenew: async () => ({ kind: "renewed", accessToken: "raw-candidate", expiresIn: 3600, idToken: null }),
+      renewalRescoper: async () => ({ kind: "failed" }),
+      navigate: (url) => navigations.push(url),
+    });
+
+    await auth.refresh().catch(() => null);
+    expect(storage.getItem("oidc.access_token")).not.toBe("raw-candidate");
   });
 
   test("IdP 明确要求登录（login_required）时清空 session 并跳到 login", async () => {

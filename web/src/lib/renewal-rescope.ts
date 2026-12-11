@@ -1,0 +1,112 @@
+/**
+ * 静默续期原子重签（P0 工作区 scope 丢失修复）。
+ *
+ * 链路与顺序（缺一即失败、旧票不变）：
+ *   锁定本标签目标库（调用方在续期发起时捕获，不是拿到候选票后才读）
+ *   → 只读端点 /api/session/renew-scope 重签（不写 last_selected_at/membership）
+ *   → 核对 sub/ns/db/ac/exp
+ *   → 当前连接 authenticate 成功（引擎层面证明票可用）
+ *   → 才返回 ok 由调用方提交全局会话
+ *
+ * 任何一步失败：候选票丢弃、旧票余期内继续用，不落地、不跳转。
+ */
+
+export type AtomicRescopeInput = {
+  /** 续期换回的候选票（隔离——验证通过前绝不进会话存储）。 */
+  candidateToken: string;
+  /** 续期发起时锁定的目标库（本标签当前工作区）。 */
+  lockedDbName: string;
+  /** 连接目标命名空间。 */
+  expectedNamespace: string;
+  /** 当前用户 sub——重签票必须同属一人。 */
+  expectedSubject: string;
+  apiBase: string;
+  /** 在当前连接上 authenticate（成功才证明票能用于本连接）。 */
+  authenticateOnConnection: (token: string) => Promise<unknown>;
+  fetchFn?: typeof fetch;
+};
+
+export type AtomicRescopeResult =
+  | { kind: "ok"; accessToken: string; expiresIn: number | null }
+  | { kind: "failed" };
+
+function decodePayload(token: string): Record<string, unknown> | null {
+  const part = token.split(".")[1];
+  if (!part) return null;
+  try {
+    const base64 = part.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const binary = globalThis.atob(padded);
+    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const decoded = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+    return decoded && typeof decoded === "object" ? (decoded as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 候选票声明核对：sub/ns/db/ac/exp 全符才准进引擎。 */
+export function validateRescopedClaims(
+  token: string,
+  expected: { subject: string; namespace: string; dbName: string },
+): boolean {
+  const claims = decodePayload(token);
+  if (!claims) return false;
+  if (claims.sub !== expected.subject) return false;
+  if (claims.ns !== expected.namespace) return false;
+  if (claims.db !== expected.dbName) return false;
+  if (claims.ac !== "admin" && claims.ac !== "participant") return false;
+  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return false;
+  if (claims.exp * 1000 <= Date.now()) return false;
+  return true;
+}
+
+export async function atomicRescopeRenewal(input: AtomicRescopeInput): Promise<AtomicRescopeResult> {
+  const fetcher = input.fetchFn ?? fetch;
+  let response: Response;
+  try {
+    response = await fetcher(`${input.apiBase}/api/session/renew-scope`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${input.candidateToken}`,
+      },
+      body: JSON.stringify({ dbName: input.lockedDbName }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch {
+    return { kind: "failed" };
+  }
+  if (!response.ok) return { kind: "failed" };
+
+  let body: { accessToken?: unknown; expiresIn?: unknown };
+  try {
+    body = await response.json() as typeof body;
+  } catch {
+    return { kind: "failed" };
+  }
+  if (typeof body.accessToken !== "string" || body.accessToken.length === 0) return { kind: "failed" };
+
+  // 声明核对：任何不符即弃票——不送引擎、不落会话。
+  if (!validateRescopedClaims(body.accessToken, {
+    subject: input.expectedSubject,
+    namespace: input.expectedNamespace,
+    dbName: input.lockedDbName,
+  })) {
+    return { kind: "failed" };
+  }
+
+  // 在当前连接上 authenticate：引擎层面证明票可用后才算成功。
+  try {
+    await input.authenticateOnConnection(body.accessToken);
+  } catch {
+    return { kind: "failed" };
+  }
+
+  return {
+    kind: "ok",
+    accessToken: body.accessToken,
+    expiresIn: typeof body.expiresIn === "number" && Number.isFinite(body.expiresIn) ? body.expiresIn : null,
+  };
+}
