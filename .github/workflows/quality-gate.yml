@@ -154,8 +154,8 @@ jobs:
           curl -sfL -o /tmp/tikv.tgz "https://tiup-mirrors.pingcap.com/tikv-v8.5.0-linux-amd64.tar.gz"
           echo "bc1266b5a5a82dea39c75f93f84b2d5118b73ad5a82a3f43a370e9f4264257eb  /tmp/tikv.tgz" | sha256sum -c -
           tar -xzf /tmp/tikv.tgz -C /tmp tikv-server
-          /tmp/pd-server --version | head -1
-          /tmp/tikv-server --version | head -1
+          /tmp/pd-server --version | sed -n '1p'
+          /tmp/tikv-server --version | sed -n '1p'
 
       - name: Test host maintenance and backup scripts
         env:
