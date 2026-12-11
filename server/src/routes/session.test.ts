@@ -143,6 +143,26 @@ describe("session workspace list", () => {
 });
 
 describe("session workspace switch", () => {
+  test("rejects signing overrides before membership lookup or exchange", async () => {
+    let called = 0;
+    const scope = createWorkspaceScopeStub({ workspaces: [], canCreate: false });
+    scope.switchWorkspace = scope.resolveCollaborationScope = async () => { called++; return { kind: "forbidden" }; };
+    const app = createApp({
+      requireUser: () => useTestUser, workspaceScope: scope,
+      idpTokenScopeAdapter: { async updateUserScope() { called++; throw new Error("unexpected exchange"); } },
+    });
+    for (const route of ["switch-workspace", "collaboration-scope"]) {
+      for (const extra of [{ ac: "admin" }, { RL: ["Owner"] }, { claims: { db: "_system" } }]) {
+        const response = await app.fetch(new Request(`http://localhost/api/session/${route}`, {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ workspaceSlug: "synthetic", ...extra }),
+        }));
+        expect(response.status).toBe(400);
+      }
+    }
+    expect(called).toBe(0);
+  });
+
   test("switches to an accessible workspace and asks IdP to update the token scope", async () => {
     let switchInput: unknown;
     const adapterCalls: Array<{ subjectToken: string; scope: SurrealTokenScope }> = [];
