@@ -30,6 +30,9 @@ function createWorkspaceScopeStub(workspaces: Awaited<ReturnType<WorkspaceScopeM
     async resolveCollaborationScope() {
       return { kind: "forbidden" };
     },
+    async resolveRenewalScope() {
+      return { kind: "forbidden" };
+    },
     async switchWorkspace() {
       return { kind: "forbidden" };
     },
@@ -126,6 +129,9 @@ describe("session workspace list", () => {
         async resolveCollaborationScope() {
           return { kind: "forbidden" };
         },
+        async resolveRenewalScope() {
+          return { kind: "forbidden" };
+        },
         async switchWorkspace() {
           return { kind: "forbidden" };
         },
@@ -186,6 +192,9 @@ describe("session workspace switch", () => {
         async resolveCollaborationScope() {
           return { kind: "forbidden" };
         },
+        async resolveRenewalScope() {
+          return { kind: "forbidden" };
+        },
         async switchWorkspace(input) {
           switchInput = input;
           return { kind: "switched", scope: { db: "ws_recent", ac: "admin" } };
@@ -238,6 +247,9 @@ describe("session workspace switch", () => {
         async resolveCollaborationScope() {
           return { kind: "forbidden" };
         },
+        async resolveRenewalScope() {
+          return { kind: "forbidden" };
+        },
         async switchWorkspace() {
           return { kind: "forbidden" };
         },
@@ -278,6 +290,9 @@ describe("session workspace switch", () => {
         },
         async hasCurrentAdminScope() { return false; },
         async resolveCollaborationScope() {
+          return { kind: "forbidden" };
+        },
+        async resolveRenewalScope() {
           return { kind: "forbidden" };
         },
         async switchWorkspace() {
@@ -618,4 +633,165 @@ describe("session collaboration scope", () => {
     ]);
     expect(harness.resolveCalls).toEqual([]);
   });
+});
+
+
+const renewUser: MiddlewareHandler<AppBindings> = async (c, next) => {
+  c.set("user", { ...testUser, raw: { iss: "test-issuer", exp: Math.floor(Date.now() / 1000) + 3600 } });
+  await next();
+};
+
+const renewJwt = (claims: Record<string, unknown>): string => {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${encode({ alg: "RS256" })}.${encode(claims)}.sig`;
+};
+
+const validRenewedToken = (db: string, ac: string) => renewJwt({
+  sub: "user-123", iss: "test-issuer", ns: "main", RL: [ac === "admin" ? "Owner" : "Editor"], db, ac, exp: Math.floor(Date.now() / 1000) + 3500,
+});
+
+function renewScopeApp(result: unknown, adapter?: IdpTokenScopeAdapter) {
+  return createApp({
+    renewal: { enabled: async () => true, verify: async token => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) },
+    requireUser: () => renewUser,
+    idpTokenScopeAdapter: adapter ?? {
+      async updateUserScope() {
+        return { accessToken: validRenewedToken("ws_target", "admin"), expiresIn: 3500 };
+      },
+    },
+    workspaceScope: {
+      async getDefaultScope() { return { kind: "login-denied", reason: "no-workspace" }; },
+      async listWorkspaces() { return { workspaces: [], canCreate: false }; },
+      async hasCurrentAdminScope() { return false; },
+      async resolveCollaborationScope() { return { kind: "forbidden" }; },
+      async resolveRenewalScope() { return result as never; },
+      async switchWorkspace() { return { kind: "forbidden" }; },
+    },
+  });
+}
+
+const postRenew = (app: ReturnType<typeof createApp>, body: unknown) => app.fetch(new Request("http://localhost/api/session/renew-scope", {
+  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+}));
+
+describe("session renew-scope（静默续期只读重签）", () => {
+  test("成功：保留成员真实 admin 角色签发并返回票", async () => {
+    const app = renewScopeApp({ kind: "active", scope: { db: "ws_target", ac: "admin" } });
+    const response = await postRenew(app, { dbName: "ws_target" });
+    expect(response.status).toBe(200);
+    const json = await response.json() as { ok: boolean; accessToken: string };
+    expect(json.ok).toBe(true);
+    expect(json.accessToken).toContain(".");
+  });
+
+  test("participant 成员不升级为 admin", async () => {
+    const app = createApp({
+      renewal: { enabled: async () => true, verify: async token => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) },
+    requireUser: () => renewUser,
+      idpTokenScopeAdapter: {
+        async updateUserScope() {
+          return { accessToken: validRenewedToken("ws_target", "participant"), expiresIn: 3500 };
+        },
+      },
+      workspaceScope: {
+        async getDefaultScope() { return { kind: "login-denied", reason: "no-workspace" }; },
+        async listWorkspaces() { return { workspaces: [], canCreate: false }; },
+        async hasCurrentAdminScope() { return false; },
+        async resolveCollaborationScope() { return { kind: "forbidden" }; },
+        async resolveRenewalScope() { return { kind: "active", scope: { db: "ws_target", ac: "participant" } }; },
+        async switchWorkspace() { return { kind: "forbidden" }; },
+      },
+    });
+    const response = await postRenew(app, { dbName: "ws_target" });
+    expect(response.status).toBe(200);
+  });
+
+  test("签发参数覆盖在任何查找前被拒（ac/RL/db/claims）", async () => {
+    let called = 0;
+    const app = createApp({
+      renewal: { enabled: async () => true, verify: async token => JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) },
+    requireUser: () => renewUser,
+      idpTokenScopeAdapter: { async updateUserScope() { called++; throw new Error("unexpected"); } },
+      workspaceScope: {
+        async getDefaultScope() { return { kind: "login-denied", reason: "no-workspace" }; },
+        async listWorkspaces() { return { workspaces: [], canCreate: false }; },
+        async hasCurrentAdminScope() { return false; },
+        async resolveCollaborationScope() { return { kind: "forbidden" }; },
+        async resolveRenewalScope() { called++; return { kind: "forbidden" }; },
+        async switchWorkspace() { return { kind: "forbidden" }; },
+      },
+    });
+    for (const extra of [{ ac: "admin" }, { RL: ["Owner"] }, { claims: { db: "x" } }, { db: "ws_x" }, { ns: "main" }]) {
+      const response = await postRenew(app, { dbName: "ws_target", ...extra });
+      expect(response.status).toBe(400);
+    }
+    expect(called).toBe(0);
+  });
+
+  test("缺 dbName 400", async () => {
+    const app = renewScopeApp({ kind: "forbidden" });
+    expect((await postRenew(app, {})).status).toBe(400);
+  });
+
+  test("forbidden → 403 workspace-forbidden；member-missing → 409", async () => {
+    expect((await postRenew(renewScopeApp({ kind: "forbidden" }), { dbName: "ws_x" })).status).toBe(403);
+    expect((await postRenew(renewScopeApp({ kind: "member-missing" }), { dbName: "ws_x" })).status).toBe(409);
+  });
+
+  test("签发票声明与 scope 不符（sub/db/ac 错位或 exp 倒退）→ 502 不下发", async () => {
+    const bad = renewJwt({ sub: "user-123", db: "ws_other", ac: "admin", exp: Math.floor(Date.now() / 1000) + 3500 });
+    const app = renewScopeApp({ kind: "active", scope: { db: "ws_target", ac: "admin" } }, {
+      async updateUserScope() { return { accessToken: bad, expiresIn: 3500 }; },
+    });
+    expect((await postRenew(app, { dbName: "ws_target" })).status).toBe(502);
+  });
+
+  test("IdP 兑换失败 → 映射错误不下发", async () => {
+    const app = renewScopeApp({ kind: "active", scope: { db: "ws_target", ac: "admin" } }, {
+      async updateUserScope() { throw new OidcUpstreamError({ reason: "upstream_status", upstreamStatus: 500 }); },
+    });
+    const response = await postRenew(app, { dbName: "ws_target" });
+    expect(response.status).toBeGreaterThanOrEqual(500);
+  });
+});
+
+test("续期开关实时往返、no-store；关闭时不触发鉴权", async () => {
+  let on = false;
+  let auth = 0;
+  const app = createApp({ renewal: { enabled: async () => on }, requireUser: () => async (c) => {
+    auth++; return c.json({error:"synthetic"}, 401);
+  }});
+  for (const value of [false,true,false]) {
+    on = value;
+    const res = await app.fetch(new Request("http://localhost/api/session/renewal-config"));
+    expect(await res.json()).toEqual({enabled:value});
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect((await postRenew(app, {dbName:"ws_target"})).status).toBe(value ? 401 : 403);
+  }
+  expect(auth).toBe(1);
+});
+
+test("续期：限频、超时、上游故障与拒绝可区分", async () => {
+  for (const [detail, expected] of [
+    [{reason:"upstream_status",upstreamStatus:429},429], [{reason:"timeout"},504],
+    [{reason:"network"},503], [{reason:"upstream_status",upstreamStatus:503},503],
+    [{reason:"upstream_status",upstreamStatus:403},403],
+  ] as const) {
+    const app = renewScopeApp({kind:"active",scope:{db:"ws_target",ac:"participant"}}, {
+      async updateUserScope() { throw new OidcUpstreamError(detail); },
+    });
+    expect((await postRenew(app,{dbName:"ws_target"})).status).toBe(expected);
+  }
+});
+
+test("续期：IdP 扩大角色、串 issuer/namespace 或返回过期票，零票交付", async () => {
+  const valid = { sub:"user-123", iss:"test-issuer", ns:"main", db:"ws_target", ac:"participant", RL:["Editor"], exp:Math.floor(Date.now()/1000)+300 };
+  for (const claims of [{RL:["Editor","Owner"]},{RL:["Owner"]},{iss:"other"},{ns:"other"},{exp:0}]) {
+    const app = renewScopeApp({kind:"active",scope:{db:"ws_target",ac:"participant"}}, {
+      async updateUserScope() { return {accessToken:renewJwt({...valid,...claims}),expiresIn:300}; },
+    });
+    const result = await postRenew(app,{dbName:"ws_target"});
+    expect(result.status).toBe(502);
+    expect(await result.json()).not.toHaveProperty("accessToken");
+  }
 });
