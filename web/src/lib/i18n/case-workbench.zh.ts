@@ -1,6 +1,12 @@
 import { BANKRUPTCY_DEADLINE_STATUS_LABELS, type BankruptcyDeadline } from "@surreal-ck/shared/bankruptcy-deadlines";
 
 export const caseWorkbenchZh = {
+  moreClaimFiles: "继续加载",
+  claimFiles: "下载申报附件原件",
+  claimFilesHint: "工作簿 CSV 不包含附件。可逐份下载；无法下载或需要批量交付时，请联系运营协助导出。",
+  loadClaimFiles: "加载附件清单",
+  noClaimFiles: "暂无已登记附件。",
+  claimFilesFailed: "未能取得附件。请重试或联系运营协助导出。",
   convertConciliation: "登记法院《终止和解并宣告破产裁定书》并转为破产清算",
   convertReorganization: "登记法院《终止重整并宣告破产裁定书》并转为破产清算",
   conversionFailed: "转清算未完成，请刷新案件主档并核对法院裁定",
