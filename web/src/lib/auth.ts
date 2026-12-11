@@ -1,6 +1,7 @@
 import { OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
 import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
 import { get } from "svelte/store";
+import { silentRenewal, type SilentRenewalOutcome } from "./silent-renew";
 import { locale, localeTag } from "./i18n/locale";
 
 export type AuthSession = {
@@ -15,6 +16,9 @@ type AuthClientOptions = {
   oidcClient?: Pick<OidcClient, "createSigninRequest">;
   currentPath?: () => string;
   navigate?: (url: string) => void;
+  /** 静默续期执行器（默认生产手写 iframe 实现；测试注入替身）。
+   * 强制 iframe 一条路——不经 SDK refresh 分支。 */
+  silentRenew?: (expectedSubject: string) => Promise<SilentRenewalOutcome>;
 };
 
 export type AuthClient = {
@@ -61,6 +65,27 @@ const LEGACY_CLAIMS_KEY = "oidc.claims";
 const SIGNED_OUT_URL = "/auth/login?signedOut=1";
 const SWITCH_ACCOUNT_URL = "/auth/login?switchAccount=1";
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
+
+/** 生产默认静默续期执行器：手写 iframe 严格绑定实现（lib/silent-renew.ts）。 */
+function createBrowserSilentRenew(): ((expectedSubject: string) => Promise<SilentRenewalOutcome>) | undefined {
+  if (typeof window === "undefined") return undefined;
+  const env = viteEnv();
+  const issuer = env.VITE_OIDC_ISSUER?.replace(/\/+$/, "");
+  const clientId = env.VITE_OIDC_CLIENT_ID;
+  const audience = env.VITE_OIDC_AUDIENCE;
+  if (!issuer || !clientId || !audience) return undefined;
+  const origin = browserOrigin();
+  const tokenEndpoint = `${apiBaseUrl(env, origin)}/api/auth/token`;
+  return async (expectedSubject: string) => await silentRenewal({
+    issuer,
+    clientId,
+    audience,
+    redirectUri: `${origin}/silent-callback.html`,
+    tokenEndpoint,
+    expectedSubject,
+    uiLocales: localeTag(get(locale)),
+  });
+}
 const OIDC_REQUEST_TIMEOUT_SECONDS = 15;
 
 type ViteEnv = Partial<{
@@ -419,43 +444,43 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
         return null;
       };
 
-      if (!userManager?.signinSilent) {
+      // 强制 iframe 手写链路（dot 复核）：不经 SDK signinSilent——SDK 3.5 对窗口
+      // 与 state 是「其一匹配」，且可能被旧 refresh 分支接管。原身份 sub 取自当前
+      // access token 本身（应用里有旧 access token 即可锁定原身份，无需 OIDC User）。
+      const renew = options.silentRenew ?? createBrowserSilentRenew();
+      if (!renew) {
+        return await abandonToLogin();
+      }
+      const expectedSubject = decodeJwtPayload(token)?.sub;
+      if (typeof expectedSubject !== "string" || expectedSubject.length === 0) {
         return await abandonToLogin();
       }
 
-      // 失败分级（P0，2026-12-11）：只有 IdP 明确要求重新登录才跳转——
-      // 网络抖动/iframe 超时在旧票余期内交给下一分钟的重试周期，不清会话不跳转。
-      const isLoginRequired = (error: unknown): boolean => {
-        // oidc-client-ts ErrorResponse：IdP 经错误重定向明确拒绝（协议语义=必须交互）
-        const code = (error as { error?: unknown })?.error;
-        return typeof code === "string"
-          && ["login_required", "interaction_required", "consent_required", "account_selection_required"].includes(code);
-      };
-
+      let outcome: SilentRenewalOutcome;
       try {
-        const user = await userManager.signinSilent({ ui_locales: localeTag(get(locale)) });
-        if (sessionEnding) {
-          // SDK 可能在刷新完成时再次保存旧用户。
-          await removeOidcUser();
-          return null;
-        }
-        const accessToken = user ? persistUser(storage, user, now) : null;
-        if (accessToken) return accessToken;
+        outcome = await renew(expectedSubject);
+      } catch {
+        outcome = { kind: "transient", reason: "silent_renew_exception" };
+      }
+      if (sessionEnding) {
+        await removeOidcUser();
+        return null;
+      }
 
-        // signinSilent 解出 null = 静默通道拿不到会话——按 IdP 要求登录处理。
-        return await abandonToLogin();
-      } catch (error) {
-        if (sessionEnding) return null;
-        if (isLoginRequired(error)) {
-          return await abandonToLogin();
-        }
-        // 网络类失败（超时/断连/5xx）：旧票余期内继续有效——返回旧票，
-        // 下一分钟 refreshTimer 周期自然重试；只有旧票已耗尽才退场。
-        if (expiresAt - now().getTime() > 0) {
-          return token;
-        }
+      if (outcome.kind === "renewed") {
+        // iss+sub+nonce 核验已在 silent-renew 模块内完成——写会话即安全。
+        return persistAccessToken(storage, outcome.accessToken, now, outcome.expiresIn);
+      }
+      if (outcome.kind === "login_required") {
+        // IdP 明确要求交互，或身份换人/缺失——交互登录（先保内容）。
         return await abandonToLogin();
       }
+      // 网络类失败（超时/断连/5xx）：旧票余期内继续有效——返回旧票，
+      // 下一分钟 refreshTimer 周期自然重试；只有旧票已耗尽才退场。
+      if (expiresAt - now().getTime() > 0) {
+        return token;
+      }
+      return await abandonToLogin();
     },
     storeAccessToken(accessToken, expiresIn) {
       if (sessionEnding) return null;

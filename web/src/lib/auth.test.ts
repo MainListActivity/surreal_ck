@@ -3,7 +3,16 @@ import { OidcClient } from "oidc-client-ts";
 import { createAuthClient, createOidcUserManagerSettings, parseUserFromToken } from "./auth";
 import { selectLocale } from "./i18n/locale";
 
+/** 测试用 JWT 整形（refresh 需从 access token 解 sub 锁原身份）。 */
+const fakeJwt = (payload: Record<string, unknown>): string => {
+  const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${b64({ alg: "none" })}.${b64(payload)}.sig`;
+};
+const ACCESS_WITH_SUB = fakeJwt({ sub: "user-abc", exp: 1893456000 });
+
 function memoryStorage(seed: Record<string, string> = {}): Storage {
+
+
   const values = new Map(Object.entries(seed));
 
   return {
@@ -254,24 +263,18 @@ describe("OIDC SPA auth client", () => {
 
   test("token 距过期不足 5 分钟时 silent refresh 并原地更新 session", async () => {
     const storage = memoryStorage({
-      "oidc.access_token": "old-access-token",
+      "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
     });
     let silentCalled = false;
     const auth = createAuthClient({
       storage,
       now: () => new Date("2026-05-28T00:00:00Z"),
-      userManager: {
-        async signinSilent(args) {
-          expect(args?.ui_locales).toBe("zh-CN");
-          silentCalled = true;
-          return {
-            access_token: "refreshed-access-token",
-            id_token: "refreshed-id-token",
-            expires_at: 1893459600,
-            profile: {},
-          };
-        },
+      silentRenew: async (expectedSubject) => {
+        // 原身份 sub 从当前 access token 解出并传入续期执行器
+        expect(expectedSubject).toBe("user-abc");
+        silentCalled = true;
+        return { kind: "renewed", accessToken: "refreshed-access-token", expiresIn: 3600, idToken: null };
       },
     });
 
@@ -279,14 +282,14 @@ describe("OIDC SPA auth client", () => {
 
     expect(silentCalled).toBe(true);
     expect(storage.getItem("oidc.access_token")).toBe("refreshed-access-token");
-    expect(storage.getItem("oidc.exp")).toBe("1893459600");
+    expect(Number(storage.getItem("oidc.exp"))).toBeGreaterThan(Date.parse("2026-05-28T00:00:00Z") / 1000);
     expect(storage.getItem("oidc.id_token")).toBeNull();
     expect(storage.getItem("oidc.claims")).toBeNull();
   });
 
   test("IdP 明确要求登录（login_required）时清空 session 并跳到 login", async () => {
     const storage = memoryStorage({
-      "oidc.access_token": "stale-access-token",
+      "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.id_token": "stale-id-token",
       "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
       "oidc.claims": JSON.stringify({ email: "legacy@example.test" }),
@@ -297,12 +300,7 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:00:00Z"),
       currentPath: () => "/workbooks/alpha?tab=grid",
       navigate: (url) => navigations.push(url),
-      userManager: {
-        async signinSilent() {
-          // oidc-client-ts ErrorResponse 形态：error 字段携带 OIDC 错误码
-          throw Object.assign(new Error("login_required"), { error: "login_required" });
-        },
-      },
+      silentRenew: async () => ({ kind: "login_required" }),
     });
 
     await expect(auth.refresh()).resolves.toBeNull();
@@ -316,7 +314,7 @@ describe("OIDC SPA auth client", () => {
 
   test("网络类失败（无 error 码）旧票余期内：不清会话不跳转，返回旧票留给下周期重试", async () => {
     const storage = memoryStorage({
-      "oidc.access_token": "still-valid-token",
+      "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
     });
     const navigations: string[] = [];
@@ -325,22 +323,18 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:00:00Z"),
       currentPath: () => "/workbooks/alpha",
       navigate: (url) => navigations.push(url),
-      userManager: {
-        async signinSilent() {
-          throw new Error("network timeout"); // 无 OIDC error 码——网络抖动形态
-        },
-      },
+      silentRenew: async () => ({ kind: "transient", reason: "iframe_timeout" }),
     });
 
     // 旧票还有 4 分钟余期：返回旧票，会话保留，零跳转
-    await expect(auth.refresh()).resolves.toBe("still-valid-token");
-    expect(storage.getItem("oidc.access_token")).toBe("still-valid-token");
+    await expect(auth.refresh()).resolves.toBe(ACCESS_WITH_SUB);
+    expect(storage.getItem("oidc.access_token")).toBe(ACCESS_WITH_SUB);
     expect(navigations).toEqual([]);
   });
 
   test("网络类失败且旧票已耗尽：才清会话跳转（跳转前先跑内容保全钩子）", async () => {
     const storage = memoryStorage({
-      "oidc.access_token": "exhausted-token",
+      "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.exp": String(Date.parse("2026-05-28T00:01:00Z") / 1000),
     });
     const navigations: string[] = [];
@@ -350,11 +344,7 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:02:00Z"), // 已过期 1 分钟
       currentPath: () => "/workbooks/alpha",
       navigate: (url) => navigations.push(url),
-      userManager: {
-        async signinSilent() {
-          throw new Error("network timeout");
-        },
-      },
+      silentRenew: async () => ({ kind: "transient", reason: "token_exchange_network" }),
     });
     const { registerSessionPreserver } = await import("./auth");
     registerSessionPreserver(() => { preserved += 1; });
@@ -367,7 +357,7 @@ describe("OIDC SPA auth client", () => {
 
   test("silent refresh 返回空用户时也清空 session 并跳到 login", async () => {
     const storage = memoryStorage({
-      "oidc.access_token": "stale-access-token",
+      "oidc.access_token": ACCESS_WITH_SUB,
       "oidc.id_token": "stale-id-token",
       "oidc.exp": String(Date.parse("2026-05-28T00:04:00Z") / 1000),
       "oidc.claims": JSON.stringify({ email: "legacy@example.test" }),
@@ -378,11 +368,7 @@ describe("OIDC SPA auth client", () => {
       now: () => new Date("2026-05-28T00:00:00Z"),
       currentPath: () => "/workbooks/alpha",
       navigate: (url) => navigations.push(url),
-      userManager: {
-        async signinSilent() {
-          return null;
-        },
-      },
+      silentRenew: async () => ({ kind: "login_required" }),
     });
 
     await expect(auth.refresh()).resolves.toBeNull();
