@@ -352,6 +352,9 @@ export class InviteService {
         email: input.email,
         displayName: input.displayName,
         ...(cancellationToken ? { cancellationToken } : {}),
+        // test-kit 主体开户即打测试标记——ma_hono 受限停用（创建来源+测试标记
+        // +邮箱规则三重）据此辨认本主体创建的测试账号；非 test-kit 开通不带。
+        ...(cancellationToken ? { testOrigin: `test-kit:${actor.subject}` } : {}),
       });
     });
     const user = ensured.user;

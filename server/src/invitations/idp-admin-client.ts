@@ -120,7 +120,7 @@ export class HttpIdpAdminClient {
     return null;
   }
 
-  async ensureUser(input: { email: string; displayName: string; cancellationToken?: string; signal?: AbortSignal }): Promise<EnsureUserResult> {
+  async ensureUser(input: { email: string; displayName: string; cancellationToken?: string; testOrigin?: string; signal?: AbortSignal }): Promise<EnsureUserResult> {
     // 只有携带凭证的请求才能在响应丢失后安全撤销。
     const timeout = input.cancellationToken ? AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS) : undefined;
     const signal = timeout && input.signal ? AbortSignal.any([timeout, input.signal]) : timeout ?? input.signal;
@@ -134,6 +134,9 @@ export class HttpIdpAdminClient {
         cancellation_token_hash: input.cancellationToken
           ? createHash("sha256").update(input.cancellationToken).digest("base64url")
           : undefined,
+        // 测试标记：ma_hono 受限停用三重校验之一（创建来源+测试标记+邮箱规则）。
+        // 只在开户时写入、之后不可改；旧版 IdP 忽略未知字段，向后兼容。
+        test_origin: input.testOrigin,
       }),
     });
     const body = await res.json().catch(() => null) as
