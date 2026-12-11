@@ -55,14 +55,14 @@ class ExpiryProbeStateTests(unittest.TestCase):
     def test_unknown_accumulates_and_alerts_at_threshold(self):
         state = fresh_state()
         for round_no in range(1, mon.EXPIRY_UNKNOWN_ALERT_THRESHOLD):
-            send = self.run_check(state, (None, "unknown-no-record"))
+            send = self.run_check(state, (None, "no-record"))
             self.assertEqual(send.call_count, 0, f"第 {round_no} 轮不应告警")
             self.assertEqual(state["expiryProbeConsecutiveUnknown"], round_no)
-        send = self.run_check(state, (None, "unknown-query-failed"))
+        send = self.run_check(state, (None, "query-failed"))
         self.assertEqual(send.call_count, 1)
         alert = send.call_args.args[0]
         self.assertEqual(alert["key"], mon.EXPIRY_PROBE_UNKNOWN_KEY)
-        self.assertEqual(alert["detail"]["lastReason"], "unknown-query-failed")
+        self.assertEqual(alert["detail"]["lastReason"], "query-failed")
         self.assertNotIn("qa-x@qa.maplayer.top", str(alert))
         self.assertTrue(state["expiryProbeUnknownAlerted"])
 
@@ -70,6 +70,32 @@ class ExpiryProbeStateTests(unittest.TestCase):
         state = fresh_state()
         self.run_check(state, ("not-a-date", None))
         self.assertEqual(state["expiryProbeConsecutiveUnknown"], 1)
+
+    def test_naive_datetime_counts_as_unknown(self):
+        # dot 口径：无时区时间归 unknown——naive 与 aware 相减会崩，必须前置拦截。
+        state = fresh_state()
+        self.run_check(state, ("2027-01-10T09:26:20.000", None))
+        self.assertEqual(state["expiryProbeConsecutiveUnknown"], 1)
+
+    def test_non_enum_reason_collapses_before_public_log(self):
+        # dot 口径：reason 映射固定枚举后才进公开日志——异常原文不得流入告警。
+        state = fresh_state()
+        state["expiryProbeConsecutiveUnknown"] = mon.EXPIRY_UNKNOWN_ALERT_THRESHOLD - 1
+        evil = "query-failed'; DROP TABLE user; -- real-secret-detail"
+        send = self.run_check(state, (None, evil))
+        alert = send.call_args.args[0]
+        self.assertEqual(alert["detail"]["lastReason"], "non-enum-reason")
+        self.assertNotIn("DROP", str(alert))
+        self.assertNotIn("secret", str(alert))
+
+    def test_helper_reasons_all_in_enum(self):
+        # helper 输出契约：所有 unknown() 类别词必须在监控侧固定枚举内。
+        import re
+        helper_src = Path("scripts/deploy/synth-monitor/sck-test-subject-expiry").read_text(encoding="utf-8")
+        reasons = set(re.findall(r'unknown\("([a-z-]+)"\)', helper_src))
+        self.assertTrue(reasons, "helper 应有 unknown 类别词")
+        self.assertEqual(reasons - mon.EXPIRY_PROBE_REASON_ENUM, set(),
+                         f"helper 类别词溢出枚举: {reasons - mon.EXPIRY_PROBE_REASON_ENUM}")
 
     def test_probe_recovery_clears_and_notifies(self):
         state = fresh_state()

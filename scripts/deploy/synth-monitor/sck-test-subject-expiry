@@ -72,12 +72,28 @@ def main() -> None:
         rows = payload[0].get("result") or []
     except (IndexError, AttributeError, TypeError):
         unknown("bad-payload")
+    if not isinstance(rows, list):
+        unknown("bad-payload")
     if len(rows) == 0:
         unknown("no-record")
     if len(rows) > 1:
         unknown("multiple-records")
-    expires = rows[0].get("expires_at")
-    if not isinstance(expires, str) or len(expires) < 10 or len(expires) > 40:
+    # dot 口径：返回非对象（行不是 dict）归 unknown，不得 .get 崩溃泄漏细节。
+    row = rows[0]
+    if not isinstance(row, dict):
+        unknown("bad-payload")
+    expires = row.get("expires_at")
+    # dot 口径：无时区时间归 unknown——naive 时间无法安全比较，一律拒。
+    # 形状必须是 ISO8601 且带 Z 或 ±hh:mm 时区，且可解析。
+    if (
+        not isinstance(expires, str)
+        or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})", expires)
+    ):
+        unknown("bad-date")
+    try:
+        import datetime as _dt
+        _dt.datetime.fromisoformat(expires.replace("Z", "+00:00"))
+    except ValueError:
         unknown("bad-date")
     print(json.dumps({"status": "unique", "expires_at": expires}))
 

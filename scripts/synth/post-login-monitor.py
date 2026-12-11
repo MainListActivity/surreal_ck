@@ -51,6 +51,20 @@ EXPIRY_HELPER_PATH = "/usr/local/sbin/sck-test-subject-expiry"
 EXPIRY_PROBE_UNKNOWN_KEY = "post-login-synth:expiry-probe-unknown"
 EXPIRY_UNKNOWN_ALERT_THRESHOLD = 3  # 连续 unknown 达到该次数即告警（dot：查询失败/无记录/多记录/超时/坏日期都归 unknown）
 
+# dot 口径：reason 必须映射到固定枚举后才进公开日志——探针输出经 ssh/stdout 传输，
+# 不可信原文直接进告警与 CI 日志。枚举外一律塌缩为 non-enum-reason。
+EXPIRY_PROBE_REASON_ENUM = frozenset({
+    "bad-input", "env-unreadable", "env-missing", "query-failed", "bad-payload",
+    "no-record", "multiple-records", "bad-date", "not-unique",
+    "email-charset-rejected", "ssh-error", "helper-exit-nonzero",
+    "empty-probe-output", "bad-probe-json",
+})
+
+
+def enum_reason(raw: str) -> str:
+    """reason 映射固定枚举——枚举外（含未知前缀串）塌缩为 non-enum-reason。"""
+    return raw if raw in EXPIRY_PROBE_REASON_ENUM else "non-enum-reason"
+
 NOT_ENABLED_THRESHOLD = 2  # 连续 2 个调度日未启用即告警（监控没跑不能静默）
 STATE_DIR = Path(".synth-state")
 # 演练与真实状态隔离（dot 复核）：drill_fail 走 state-drill.json——演练计数不污染真实 incident。
@@ -477,7 +491,7 @@ def probe_account_expiry(email: str) -> tuple[str | None, str | None]:
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as error:
-        return None, f"ssh-{type(error).__name__}"
+        return None, "ssh-error"
     if completed.returncode != 0:
         return None, "helper-exit-nonzero"
     line = (completed.stdout or "").strip().splitlines()
@@ -491,7 +505,7 @@ def probe_account_expiry(email: str) -> tuple[str | None, str | None]:
         # unknown 的 reason 是类别词（no-record/multiple-records/query-failed/timeout/bad-env），
         # 不含 email、不含行内容——可安全进日志。
         reason = payload.get("reason") if isinstance(payload.get("reason"), str) else "not-unique"
-        return None, f"unknown-{reason}"
+        return None, enum_reason(reason)
     expires = payload.get("expires_at")
     if not isinstance(expires, str) or not expires:
         return None, "unknown-bad-date"
@@ -509,12 +523,14 @@ def check_account_expiry(state: dict) -> None:
     if not error and expires_at:
         try:
             expiry_dt = dt.datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+            if expiry_dt.tzinfo is None:
+                bad_date = True  # dot 口径：无时区时间归 unknown——naive 与 aware 比较会崩。
         except ValueError:
             bad_date = True
     if error or not expires_at or bad_date:
         # dot 口径：查询失败、无记录、多记录、超时、坏日期全部归 unknown，
         # 连续 unknown 达到阈值必须告警——探针静默坏掉等于账号到期无人知晓。
-        reason = error or "bad-date"
+        reason = enum_reason(error or "bad-date")
         consecutive = int(state.get("expiryProbeConsecutiveUnknown") or 0) + 1
         state["expiryProbeConsecutiveUnknown"] = consecutive
         save_state(state)
