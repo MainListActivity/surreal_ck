@@ -51,7 +51,16 @@ const state = createWorkspaceState({
 // A switch response only proves ticket issuance. Bind readiness to the actual
 // proxy, target, ticket and completed entry (including its initial write-state check).
 let entryEpoch = 0;
-let entered: { conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null = null;
+let entered = $state.raw<{ conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null>(null);
+
+/** Presentation only: a current, authenticated connection, never the newest issued ticket/list snapshot. */
+export function getEnteredWorkspace(): CurrentWorkspace | null {
+  const ws = getCurrentWorkspace();
+  if (!entered || !ws?.slug || ws.slug !== entered.slug || ws.dbName !== entered.dbName
+    || getConnectionState() !== "open") return null;
+  try { return getSurreal() === entered.conn && entered.conn.status === "connected" ? ws : null; }
+  catch { return null; }
+}
 export function isEnteredWorkspace(target: {slug: string; dbName: string}, token: string): boolean {
   if (!entered || entered.slug !== target.slug || entered.dbName !== target.dbName
     || reactive.currentWorkspace?.slug !== target.slug || reactive.currentWorkspace.dbName !== target.dbName
