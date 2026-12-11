@@ -13,7 +13,7 @@ import { jwtVerify } from "jose";
 import { AccessToken, RoomServiceClient, TrackSource, EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
 import { HttpError } from "../http-error";
 import type { TrackStartOutcome } from "./evidence-recording";
-import type { PersistedSfuRoom, SfuStateStore } from "./sfu-persistence";
+import type { PersistedSfuParticipant, PersistedSfuRoom, SfuStateStore } from "./sfu-persistence";
 import type { TranscribeRouter } from "./transcribe-stream";
 import { RoomTranscript } from "./transcription";
 import { sendOpsAlert } from "../ops-alert/ops-alert";
@@ -76,8 +76,10 @@ type Room = MeetingSfuRoom & {
   focus: RosterMeetingFocus;
   /** bridged 房的控制者身份：建房时绑定创建者，重启收养后由数据库会议记录验证重建。仅内存，不落盘。 */
   controller?: string;
-  /** 收养房的成员册已按上游 LiveKit 当前在场链重建：权威核对完成前准入一律 503 可重试。 */
+  /** 收养房的成员册已按快照证据重建：重建完成前准入一律 503 可重试。 */
   membershipRecovered?: boolean;
+  /** 收养房的参与者授权证据（来自快照）：恢复即权威，但仅限独立房——名册/bridged 房以数据库与 v2 链为权威。 */
+  membershipEvidence?: PersistedSfuParticipant[];
   nextHand: number;
   participants: Map<string, SfuParticipant>;
   bySubject: Map<string, SfuParticipant>;
@@ -126,25 +128,10 @@ function canHost(room: Room, actor: SfuActor): boolean {
   // bridged 房的控制身份绑定到具体房间：精确匹配建房时记录或经数据库会议记录
   // 验证后缓存的控制者身份——不按前缀判，A 房的控制面身份在 B 房无效。
   if (room.bridged) return room.controller !== undefined && actor.subject === room.controller;
-  // 收养独立房的 host 授权按重建后的成员册判：成员册只由上游 LiveKit 当前在场
-  // 链（metadata  host 标记）重建，不采信快照身份——在场即权威，缺席即不误放。
+  // 独立房的 host 权威来自持久化的建房者身份（room.host 本身是落盘证据），
+  // 成员册证据灭失时控制面仍可恢复治理（重邀成员）；成员册内的 host 角色为补充路径。
   if (room.bySubject.get(actor.subject)?.role === "host") return true;
-  // 独立房（非 v2 链）未重建前无库内记录可判：只有本次连续运行期内存中建的房按创建时身份判。
-  return room.adopted !== true && room.host === actor.subject;
-}
-
-/** 成员的上游身份自描述编码：subject 可从身份反解，重启后按上游在场链重建成员册时还原归属。 */
-const MEMBER_IDENTITY_PREFIX = "mem_";
-
-function memberIdentity(subject: string): string {
-  return `${MEMBER_IDENTITY_PREFIX}${subject}_${randomUUID().slice(0, 8)}`;
-}
-
-export function memberSubjectOf(identity: string): string | undefined {
-  if (!identity.startsWith(MEMBER_IDENTITY_PREFIX)) return undefined;
-  const rest = identity.slice(MEMBER_IDENTITY_PREFIX.length);
-  const sep = rest.lastIndexOf("_");
-  return sep > 0 ? rest.slice(0, sep) : undefined;
+  return room.host === actor.subject;
 }
 
 function permissions(role: MeetingSfuRole) {
@@ -233,6 +220,10 @@ export class PrivateMeetingSfu {
       ...(room.recording ? { recording: true } : {}),
       ...(room.recordingInterrupted ? { recordingInterrupted: true } : {}),
       ...(room.dailyRecording && !room.recording ? { recordingStopped: true } : {}),
+      participants: [...room.participants.values()].filter((m) => !m.externalSession).map((m) => ({
+        id: m.id, subject: m.memberSubject, name: m.name, role: m.role, revoked: m.revoked, leaseUntil: m.leaseUntil,
+        ...(m.recordingConsent ? { recordingConsent: true } : {}),
+      })),
     }));
     const presence = [...this.rosterPresence.entries()].filter(([, p]) => p.retiredAt === undefined).map(([identity, p]) => ({
       identity,
@@ -623,6 +614,7 @@ export class PrivateMeetingSfu {
       adopted: true,
       participants: new Map(),
       bySubject: new Map(),
+      membershipEvidence: record.participants ?? [],
       recordingWrites: new Set(),
       publishedTracks: new Map(),
       transcribing: record.transcribing,
@@ -647,34 +639,33 @@ export class PrivateMeetingSfu {
   private membershipRecovery = new Map<string, Promise<boolean>>();
 
   /**
-   * 收养房成员册重建：权威是上游 LiveKit 当前在场链（重启后唯一知道谁真的还在会里的来源），
-   * 快照不落参与者、库内无私有房记录。在场即续会成员——重启前被踢/离场者已不在上游，自然排除；
-   * 角色按上游 metadata（host/cohost 标记）与发布权限还原；subject 从自描述身份反解，
-   * 旧格式（随机 id）身份反解不了只降级为该成员的 API 判定缺失，媒体重连不受影响。
-   * 录制中的房间续会成员视为已同意本场录制：同意的是同一场会议的录制，重启不更换会议；
-   * 重启后新入会者仍走完整 consent 链，不在此宽免。
+   * 收养独立房成员册重建：证据即权威。快照参与者证据由服务端落盘，
+   * 成员资格/角色/租约/录制同意全部按其重建；上游 LiveKit 在场只是活性事实，
+   * 既不背书授权也不参与判定——媒体连接还在不等于授权仍有效。
+   * 缺证据不补权（含旧格式快照无参与者链：成员须由主持人重邀后重新取票入场）；
+   * 撤权证据是单向闸，撤权落盘即刻（kick 同步快照），在场也不复权。
+   * 租约原样恢复：崩溃时仍活的租约照常被重连命中，已死亡的保持死亡——
+   * 重启本身绝不改变任何成员的授权存续；死亡成员经重新取票（credentials 重发租约）入场。
    */
-  private async recoverMembership(room: Room): Promise<boolean> {
+  private async recoverMembership(room: Room, evidence: PersistedSfuParticipant[] = []): Promise<boolean> {
     const pending = this.membershipRecovery.get(room.id);
     if (pending) return pending;
     const task = (async () => {
-      if (!this.admin.listParticipants) return false;
-      const list = await this.upstream(() => this.admin.listParticipants!(ROOM_PREFIX + room.id)).catch(() => undefined);
-      if (!list) return false;
-      const now = this.now();
-      for (const person of list) {
-        if (!person.identity || room.participants.has(person.identity)) continue;
-        const subject = memberSubjectOf(person.identity);
-        const role: MeetingSfuRole = person.metadata === "host" ? "host"
-          : person.metadata === "cohost" ? "cohost"
-          : person.permission?.canPublish === false ? "listener" : "speaker";
+      // 证据即权威：成员资格/角色/租约/录制同意全部来自服务端落盘快照，
+      // 上游在场只是活性事实，绝不背书授权。缺证据不补权，撤权证据单向闸。
+      for (const claim of evidence) {
+        if (claim.revoked || room.participants.has(claim.id)) continue;
+        // 租约随证据原样恢复：崩溃时仍活的租约（2 分钟窗远大于重启秒级耗时）照常通过重连，
+        // 已死亡的租约保持死亡——重启本身绝不改变任何成员的授权存续。
+        const leaseUntil = Math.min(claim.leaseUntil ?? 0, room.expiresAt);
         const participant: SfuParticipant = {
-          id: person.identity, memberSubject: subject ?? "", name: person.name || "参会人", role,
-          revoked: false, leaseUntil: Math.min(room.expiresAt, now + LEASE_MS), pendingRemoval: false,
-          ...(room.recording ? { recordingConsent: true } : {}),
+          id: claim.id, memberSubject: claim.subject, name: claim.name || "参会人",
+          role: claim.role as MeetingSfuRole,
+          revoked: false, leaseUntil, pendingRemoval: false,
+          ...(room.recording && claim.recordingConsent ? { recordingConsent: true } : {}),
         };
         room.participants.set(participant.id, participant);
-        if (subject) room.bySubject.set(subject, participant);
+        if (claim.subject) room.bySubject.set(claim.subject, participant);
       }
       room.membershipRecovered = true;
       return true;
@@ -691,7 +682,7 @@ export class PrivateMeetingSfu {
    * 仅限独立房：名册/bridged 房以数据库与 v2 链为权威，上游在场不足以背书成员资格。 */
   private membershipPending(room: Room): boolean {
     if (room.adopted !== true || room.managed || room.bridged || room.membershipRecovered === true) return false;
-    void this.recoverMembership(room).catch(() => undefined);
+    void this.recoverMembership(room, room.membershipEvidence ?? []).catch(() => undefined);
     return true;
   }
 
@@ -890,6 +881,7 @@ export class PrivateMeetingSfu {
       person.revoked = true; person.leaseUntil = 0;
       await this.dropParticipant(room, person);
       room.bySubject.delete(person.memberSubject); room.participants.delete(person.id);
+      this.snapshot();
     });
   }
 
@@ -935,7 +927,7 @@ export class PrivateMeetingSfu {
   private addParticipant(room: Room, subject: string, name: string, role: MeetingSfuRole): SfuParticipant {
     if (room.participants.size >= room.seats) throw full();
     const participant = {
-      id: memberIdentity(subject), memberSubject: subject, name, role, revoked: false, leaseUntil: 0, pendingRemoval: false,
+      id: randomUUID(), memberSubject: subject, name, role, revoked: false, leaseUntil: 0, pendingRemoval: false,
     };
     room.bySubject.set(subject, participant);
     room.participants.set(participant.id, participant);
@@ -1342,6 +1334,7 @@ export class PrivateMeetingSfu {
     target.revoked = true;
     target.leaseUntil = 0;
     await this.upstream(() => this.dropParticipant(room, target));
+    this.snapshot();
     this.retireRoster(target.id, this.now());
     room.bySubject.delete(target.memberSubject);
     room.participants.delete(target.id);
@@ -1375,6 +1368,8 @@ export class PrivateMeetingSfu {
       target.revoked = true;
       target.leaseUntil = 0;
       await this.upstream(() => this.dropParticipant(room, target));
+      // 撤权是单向闸证据：必须即刻落盘——否则重启后证据缺失，在场的被撤权者会被误复权。
+      this.snapshot();
     });
   }
 
@@ -1431,6 +1426,8 @@ export class PrivateMeetingSfu {
       const target = this.rooms.get(roomId);
       // 收养房成员册未重建：权威未明——503 退避，后台重建；在场成员下一轮即被 lease 命中。
       if (target && this.membershipPending(target)) return "unavailable";
+      // 名册房重接线完成前同样是可恢复的未就绪：退避而非终结重连。
+      if (target?.needsRewire) return "unavailable";
       const participant = target?.participants.get(payload.sub);
       const lease: SignalLease = {
         roomId,
