@@ -1,3 +1,4 @@
+import { drainServer } from "./http-shutdown";
 import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
 import { env } from "./env";
@@ -380,7 +381,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       if (closedStreams > 0) console.info("[server] streams closed for restart", { count: closedStreams });
       // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
       stage("http-drain");
-      const httpStopped = await drainServer(server, Math.min(shutdownDrainMs, 10_000), stage);
+      const finishHttp = await drainServer(server, Math.min(shutdownDrainMs, 10_000), stage);
       stage("workers");
       trialJobWorker?.stop();
       attachmentReconciliation?.stop();
@@ -423,7 +424,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       await closeProbe();
       stage("root");
       await closeRoot();
-      if (!httpStopped) { stage("http-force"); throw new Error("Forced HTTP shutdown did not settle"); }
+      finishHttp?.();
     },
   };
 
@@ -531,19 +532,3 @@ type BackgroundWorkerHandles = {
   testSubjectReaper?: { stop(): void };
   employeeReconciler?: EmployeeReconcilerHandle;
 };
-
-async function drainServer(server: ServerHandle, drainMs: number, stage: (name: ShutdownStage) => void): Promise<boolean> {
-  async function stopped(force: boolean, ms: number) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        Promise.resolve(force ? server.stop(true) : server.stop()).then(() => true),
-        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); }),
-      ]);
-    } finally { clearTimeout(timer); }
-  }
-  if (await stopped(false, drainMs)) return true;
-  console.warn("[server] in-flight requests still open after drain window; closing them", { drainMs });
-  stage("http-force");
-  return stopped(true, 1_000).catch(() => false);
-}
