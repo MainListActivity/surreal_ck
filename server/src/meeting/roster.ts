@@ -1482,12 +1482,34 @@ export class RosterMeetingService {
     const media = this.media;
     if (!media?.adoptedManagedRooms || !media.attachRoster) return;
     await media.whenReady?.().catch(() => undefined);
-    for (const { workspace, roomId, meetingId } of media.adoptedManagedRooms()) {
+    // 查询失败（库不可达等）的房间留在重试集合：既不放行也不散房。
+    // 至多重试 30 分钟——覆盖发布窗口内的库抖动；超时后房间保持 503（安全终态，
+    // 授权存疑时永不错误放行），由下一次进程重启或会议自然到期收尾。
+    const deadline = this.now() + 30 * 60_000;
+    const pending = new Map(media.adoptedManagedRooms().map((room) => [`${room.workspace}/${room.roomId}`, room]));
+    while (pending.size && this.now() < deadline) {
+      let progressed = false;
+      for (const [key, { workspace, roomId, meetingId }] of [...pending]) {
       try {
         const db = await this.getSession(workspace);
-        const meeting = await this.requireMeeting(db, meetingId).catch(() => undefined);
-        if (!meeting || !this.open(meeting) || String(meeting.room_id) !== roomId) {
+        // 查询失败 ≠ 会议不存在：失败时既不放行也不散房，保持 needsRewire 等下个节拍重试。
+        // 只有确实查到「会议不存在/已关闭/房间易主」才结束媒体房。
+        let meeting: Meeting | undefined;
+        try {
+          meeting = await this.requireMeeting(db, meetingId);
+        } catch (error) {
+          if (error instanceof HttpError && error.status === 404) {
+            await media.endRoster(workspace, roomId);
+            pending.delete(key);
+            progressed = true;
+            continue;
+          }
+          throw error;
+        }
+        if (!this.open(meeting) || String(meeting.room_id) !== roomId) {
           await media.endRoster(workspace, roomId);
+          pending.delete(key);
+          progressed = true;
           continue;
         }
         const recording = this.evidence && {
@@ -1497,11 +1519,20 @@ export class RosterMeetingService {
           },
         };
         media.attachRoster(workspace, roomId, recording || undefined, (audience) => this.events.publish(workspace, meetingId, audience));
+        pending.delete(key);
+        progressed = true;
       } catch (error) {
         console.error("[meeting-roster] 媒体接线恢复失败", {
           workspace, roomId, errorName: error instanceof Error ? error.name : typeof error,
         });
       }
+      }
+      if (!pending.size) break;
+      // 全部失败才睡眠；有进展立即下一轮，避免库恢复后的无谓等待。
+      if (!progressed) await new Promise<void>((resolve) => { const timer = setTimeout(resolve, 10_000); timer.unref?.(); });
+    }
+    if (pending.size) {
+      console.error("[meeting-roster] 媒体接线恢复超时，房间保持准入 503", { rooms: [...pending.keys()] });
     }
   }
 

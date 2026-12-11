@@ -170,6 +170,16 @@
     if (rejoinControl) rejoinControl.cancelled = true;
   }
 
+  /**
+   * 重进终态（截止或终态错误）：停掉所有定时器与轮询入口——重进退避链、名册轮询、
+   * 名册流。页面保留断开提示与手动重连按钮，手动重连是用户重新发起，不属于后台活动。
+   */
+  function terminateRejoin() {
+    cancelRejoin();
+    poller?.stop();
+    stream?.stop();
+  }
+
   function autoRejoinMedia() {
     if (!rejoinControl || rejoinControl.cancelled || Date.now() >= rejoinControl.deadline) {
       rejoinControl = { cancelled: false, deadline: Date.now() + 240_000 };
@@ -181,7 +191,10 @@
         await new Promise((resolve) => { setTimeout(resolve, delay); });
         if (control.cancelled || stopped || exit || !mediaDisconnected || room) return;
         if (session?.state !== "admitted" || session.ended || needsConsent) return;
-        if (Date.now() >= control.deadline) return;
+        if (Date.now() >= control.deadline) {
+          terminateRejoin();
+          return;
+        }
         allowJoin = true;
         await syncMedia();
         if (!mediaDisconnected || room) return;
@@ -410,11 +423,11 @@
         if (room !== current) return;
         if (isTerminalPollingError(cause) || Date.now() >= leaseUntil) handleMediaDisconnect();
         else scheduleMedia(Math.min(10_000, leaseUntil - Date.now()));
-        if (isTerminalPollingError(cause)) cancelRejoin();
+        if (isTerminalPollingError(cause)) terminateRejoin();
       } else if (allowJoin) {
         if (isTerminalPollingError(cause)) {
           handleMediaDisconnect();
-          cancelRejoin();
+          terminateRejoin();
         }
         else {
           error = rosterIssueText(cause, copy.waitingForMedia, $meetingCatalog.language, feedbackCopy);

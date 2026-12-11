@@ -157,7 +157,6 @@ export class PrivateMeetingSfu {
   private readonly admin: Admin;
   private readonly verifyKey: Uint8Array;
   private queue: Promise<unknown> = Promise.resolve();
-  private lastSnapshotSerialized?: string;
   private ready = false;
   private sweeping = false;
   private reconcilingDaily = false;
@@ -201,22 +200,6 @@ export class PrivateMeetingSfu {
       ...(room.recording ? { recording: true } : {}),
       ...(room.recordingInterrupted ? { recordingInterrupted: true } : {}),
       ...(room.dailyRecording && !room.recording ? { recordingStopped: true } : {}),
-      // 撤权与待移除状态如实落盘：它们是安全敏感状态，重启后必须原样恢复，
-      // 不得因快照过滤或重建默认值而复活。
-      participants: [...room.participants.values()].map((p) => ({
-        id: p.id,
-        memberSubject: p.memberSubject,
-        name: p.name,
-        role: p.role,
-        leaseUntil: p.leaseUntil,
-        ...(p.externalSession ? { externalSession: p.externalSession } : {}),
-        ...(p.recordingConsent ? { recordingConsent: true } : {}),
-        ...(p.entered ? { entered: true } : {}),
-        ...(p.revoked ? { revoked: true } : {}),
-        ...(p.pendingRemoval ? { pendingRemoval: true } : {}),
-        ...(p.raisedAt !== undefined ? { raisedAt: p.raisedAt } : {}),
-        ...(p.handOrder !== undefined ? { handOrder: p.handOrder } : {}),
-      })),
     }));
     const presence = [...this.rosterPresence.entries()].filter(([, p]) => p.retiredAt === undefined).map(([identity, p]) => ({
       identity,
@@ -226,11 +209,8 @@ export class PrivateMeetingSfu {
       seen: [...p.seen],
       ...(p.active ? { active: p.active } : {}),
     }));
-    // 内容无变化不重写：清扫节拍每 5 秒经过这里，快照相同则跳过落盘。
-    const serialized = JSON.stringify({ version: 1, rooms, presence });
-    if (serialized === this.lastSnapshotSerialized) return;
-    this.lastSnapshotSerialized = serialized;
-    this.persistence.schedule(JSON.parse(serialized));
+    // 去重由存储层按「已落盘内容」判断：写失败不算写过，相同内容下次仍会写。
+    this.persistence.schedule(JSON.stringify({ version: 1, rooms, presence }));
   }
 
   setRosterEventSink(sink: RosterEventSink): void {
@@ -592,34 +572,13 @@ export class PrivateMeetingSfu {
       room.transcript = new RoomTranscript();
       room.transcript.seedSeq(record.transcriptSeq);
     }
-    for (const p of record.participants) {
-      // 租约已到期的不复活：它们本应被清扫移除，收养不赋予新的存活。
-      if (p.leaseUntil <= now) continue;
-      // 移除在途的按原意图完成：上游还在就补移除，绝不按未移除恢复。
-      if (p.pendingRemoval) {
-        void this.ignoreNotFound(() => this.admin.removeParticipant(ROOM_PREFIX + record.id, p.id)).catch(() => undefined);
-        continue;
-      }
-      const participant: SfuParticipant = {
-        id: p.id,
-        memberSubject: p.memberSubject,
-        name: p.name,
-        role: p.role,
-        revoked: p.revoked ?? false,
-        leaseUntil: p.leaseUntil,
-        pendingRemoval: false,
-        ...(p.externalSession ? { externalSession: p.externalSession } : {}),
-        ...(p.recordingConsent ? { recordingConsent: true } : {}),
-        ...(p.entered ? { entered: true } : {}),
-        ...(p.raisedAt !== undefined ? { raisedAt: p.raisedAt } : {}),
-        ...(p.handOrder !== undefined ? { handOrder: p.handOrder } : {}),
-      };
-      room.participants.set(participant.id, participant);
-      room.bySubject.set(participant.memberSubject, participant);
-    }
     if (!record.managed && record.recording && !record.recordingStopped && this.startDaily) {
       room.recording = room.dailyRecording = await this.startDaily(record.workspace, record.id, record.host, this.now(), true);
     }
+    // 参与者不落盘也不复活：授权真相在数据库与 LiveKit。重进按权威实时判定——
+    // 私有会经 v2 media_credentials 链（members/guests 在库）invite 重建、名册会经
+    // roster.ts pass 校验后 rosterCredentials 重建、主持人凭库内身份经 canHost 重建；
+    // 判不了的上游环节自然 503 可重试。内存项只承载本次连续运行期的即时态。
     this.rooms.set(room.id, room);
   }
 
@@ -763,18 +722,29 @@ export class PrivateMeetingSfu {
 
   get maxSeats(): number { return this.config.maxSeats; }
 
+  /**
+   * 桥接进程（发布切换期只读副本）拒绝一切控制面变更：踢人、撤权、结束、录制启停、
+   * 建房与邀请一律 503 让前端退避重试——确认了就丢的状态绝不确认。信令与续租可服务。
+   */
+  private assertMutable(): void {
+    if (this.persistence?.isReadonly) throw new HttpError(503, "meeting-sfu-readonly", "服务正在发布切换，请稍后重试");
+  }
+
   create(actor: SfuActor, seats: number) {
+    this.assertMutable();
     return this.createRoom(actor, seats, false);
   }
 
   /** 控制身份不占媒体席、不领媒体票。成员与匿名访客都按 V2 在场代际映射单独的媒体身份。 */
   async createPromoted(actor: SfuActor, seats: number) {
+    this.assertMutable();
     if (!this.startDaily || !this.recordTrack || !this.admin.listParticipants || !this.admin.updateRoomMetadata) throw unavailable();
     if (this.readyForPromotion) await this.upstream(this.readyForPromotion);
     return this.createRoom(actor, seats, false, actor.expiresAt, undefined, undefined, true);
   }
 
   releasePromoted(actor: SfuActor, roomId: string, identity: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.access(actor, roomId, true), person = room.participants.get(identity);
       if (!room.bridged || !person || person.role === "host") throw denied();
@@ -785,6 +755,7 @@ export class PrivateMeetingSfu {
   }
 
   startRoster(actor: SfuActor, seats: number, endsAt?: number, recording?: RoomRecording, onChange?: RosterRoomChange, meetingId?: string) {
+    this.assertMutable();
     if (recording && !this.recordTrack) throw unavailable();
     return this.createRoom(actor, seats, true, endsAt, recording, onChange, false, meetingId);
   }
@@ -843,6 +814,8 @@ export class PrivateMeetingSfu {
   }
 
   invite(actor: SfuActor, roomId: string, subject: string, role: Exclude<MeetingSfuRole, "host">) {
+    // 桥接期可用：会员资格由上游（v2 库内状态）判定，此处只是内存簿记，
+    // 重试即可重建，不确认任何会丢的持久状态。
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
       if (room.managed !== (role === "cohost") || (room.managed && subject.startsWith(ROSTER_SUBJECT_PREFIX))) throw denied();
@@ -874,6 +847,7 @@ export class PrivateMeetingSfu {
 
   /** 主持人开关 AI 实时转写；名册会议同步通知债权人端显示提示。 */
   setTranscribing(actor: SfuActor, roomId: string, on: boolean) {
+    this.assertMutable();
     const room = this.access(actor, roomId, true);
     if (on && !this.transcriptionAvailable) throw unavailable();
     if (Boolean(room.transcribing) !== on) {
@@ -962,6 +936,7 @@ export class PrivateMeetingSfu {
   }
 
   startDailyRecording(actor: SfuActor, roomId: string, evidenceActor = actor.subject) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
       if (room.managed) throw denied();
@@ -987,6 +962,7 @@ export class PrivateMeetingSfu {
   }
 
   stopDailyRecording(actor: SfuActor, roomId: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
       if (room.managed) throw denied();
@@ -1113,8 +1089,17 @@ export class PrivateMeetingSfu {
         participant.externalSession = session;
         if (actor.subject.startsWith(`${ROSTER_SUBJECT_PREFIX}roster_meeting_pass:`)
           && actor.subject.length > `${ROSTER_SUBJECT_PREFIX}roster_meeting_pass:`.length) {
-          this.rosterPresence.set(participant.id, {
-            workspace: room.workspace, roomId: room.id, pass: actor.subject.slice(ROSTER_SUBJECT_PREFIX.length), seen: new Set(),
+          const pass = actor.subject.slice(ROSTER_SUBJECT_PREFIX.length);
+          // 身份在重启重建后更换：按 pass 迁移既有在场链——seen 与活动连接随人走，
+          // 旧 sid 的迟到 left 能被正确吸收为同一人的断连补记，而不是孤儿事件。
+          let inherited: Presence | undefined;
+          let inheritedKey: string | undefined;
+          for (const [key, presence] of this.rosterPresence) {
+            if (presence.pass === pass && presence.roomId === room.id) { inherited = presence; inheritedKey = key; break; }
+          }
+          if (inheritedKey !== undefined && inheritedKey !== participant.id) this.rosterPresence.delete(inheritedKey);
+          this.rosterPresence.set(participant.id, inherited ?? {
+            workspace: room.workspace, roomId: room.id, pass, seen: new Set(),
           });
         }
       }
@@ -1158,6 +1143,7 @@ export class PrivateMeetingSfu {
   }
 
   moderateRoster(actor: SfuActor, roomId: string, command: RosterMeetingCommand) {
+    this.assertMutable();
     return this.serial(async () => {
       this.assertRosterHost(actor, roomId);
       const room = this.rooms.get(roomId)!;
@@ -1227,6 +1213,7 @@ export class PrivateMeetingSfu {
   }
 
   kick(actor: SfuActor, roomId: string, identity: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
       if (room.managed) throw denied();
@@ -1239,6 +1226,7 @@ export class PrivateMeetingSfu {
   }
 
   stopPublishing(actor: SfuActor, roomId: string, identity: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.access(actor, roomId, true);
       if (room.managed) throw denied();
@@ -1259,6 +1247,7 @@ export class PrivateMeetingSfu {
   }
 
   end(actor: SfuActor, roomId: string) {
+    this.assertMutable();
     return this.serial(async () => {
       const room = this.rooms.get(roomId);
       if (room?.managed) throw denied();

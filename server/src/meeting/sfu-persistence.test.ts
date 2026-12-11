@@ -42,6 +42,36 @@ afterEach(async () => {
   while (dirs.length) await rm(dirs.pop()!, { recursive: true, force: true });
 });
 
+test("桥接只读：变更类操作一律 503，信令与续租可服务", async () => {
+  const dir = await stateDir();
+  const store = new SfuStateStore(dir);
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const writable = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  const host = actor();
+  const room = await writable.create(host, 4);
+  await writable.credentials(host, room.id);
+  await store.flush();
+  writable.close();
+
+  // 桥接进程：同一目录只读收养，模拟发布切换期的短暂并存副本。
+  const bridge = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined,
+    new SfuStateStore(dir, true));
+  await bridge.whenReady();
+  for (const mutate of [
+    () => bridge.create(host, 4),
+    () => bridge.kick(host, room.id, host.subject),
+    () => bridge.end(host, room.id),
+  ]) {
+    await expect((async () => mutate())()).rejects.toMatchObject({ status: 503, code: "meeting-sfu-readonly" });
+  }
+  // 重进重建链在桥接期可服务：invite 是上游库内判定后的内存簿记，凭证与信令不断。
+  await bridge.invite(host, room.id, host.subject, "speaker");
+  const renewed = await bridge.credentials(host, room.id);
+  expect(renewed.url).toBeTruthy();
+  expect(await bridge.authorizeSignal(renewed.token)).toBeDefined();
+  bridge.close();
+});
+
 test("散会必删：最后一个房间关闭后快照文件不存在，无控制面状态残留", async () => {
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
@@ -68,7 +98,7 @@ test("权限纠正：宽权限的既有目录与快照在写入后收紧为 0700
   expect((await stat(join(dir, "sfu-state.json"))).mode & 0o777).toBe(0o600);
 });
 
-test("重启收养：房间、参与者、租约与准入全部恢复，authorizeSignal 可签发", async () => {
+test("重启收养：房壳恢复、参与者不复活，权威链重建后信令可签发", async () => {
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
@@ -81,15 +111,17 @@ test("重启收养：房间、参与者、租约与准入全部恢复，authoriz
   await store.flush();
   first.close();
 
-  // 模拟进程重启：上游房间仍在（departureTimeout 内），新实例按快照收养。
+  // 模拟进程重启：上游房间仍在（departureTimeout 内），新实例按快照收养房壳。
   const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   await second.whenReady();
+  // 旧票不复活：内存租约不随快照恢复，重进必须重新取票。
+  expect(await second.authorizeSignal(grant.token)).toBeUndefined();
+  // 权威链重建（库内判定 → invite）后重新取票，信令可签发。
+  await second.invite(host, room.id, "speaker", "speaker");
   const renewed = await second.credentials(guest, room.id);
   expect(renewed.role).toBe("speaker");
   const lease = await second.authorizeSignal(renewed.token);
   expect(lease).toMatchObject({ roomId: room.id, publisher: true });
-  // 旧票在租约有效期内同样可恢复信令。
-  expect(await second.authorizeSignal(grant.token)).toBeDefined();
   expect(upstream.deleted).toEqual([]);
   second.close();
 });
@@ -184,7 +216,7 @@ test("损坏快照：拒绝删除上游存活房间，且不阻塞新会议创�
 
 
 
-test("撤权参与者如实落盘并在收养后保持撤权，不可凭旧票重连", async () => {
+test("参与者不落盘：收养空壳，重进须按权威链重建内存项", async () => {
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
@@ -193,79 +225,124 @@ test("撤权参与者如实落盘并在收养后保持撤权，不可凭旧票�
   const room = await first.create(host, 4);
   await first.invite(host, room.id, "speaker", "speaker");
   const guest = actor({ subject: "speaker" });
-  const grant = await first.credentials(guest, room.id);
-  // 撤权（与 releasePromoted 相同的内存语义：revoked + 租约归零）。
-  const internal = first as unknown as { rooms: Map<string, { participants: Map<string, { revoked: boolean; leaseUntil: number }> }> };
-  const victim = [...internal.rooms.get(room.id)!.participants.values()].find((p) => (p as unknown as { memberSubject: string }).memberSubject === "speaker");
-  victim!.revoked = true;
-  victim!.leaseUntil = 0;
-  // 触发一次串行变更让快照写穿。
-  await first.credentials(host, room.id);
+  await first.credentials(guest, room.id);
   await store.flush();
   first.close();
 
-  const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
-  await second.whenReady();
-  // 旧票在形式上仍有效，但 revoked 状态随快照恢复，信令拒签。
-  expect(await second.authorizeSignal(grant.token)).toBeUndefined();
-  // 以同身份重新取凭证同样被拒（mintCredentials 查 revoked）。
-  await expect(second.credentials(guest, room.id)).rejects.toMatchObject({ status: 403 });
-  second.close();
-});
-
-test("租约已到期的参与者收养时不复活", async () => {
-  const dir = await stateDir();
-  const store = new SfuStateStore(dir);
-  const upstream: Upstream = { rooms: [], deleted: [] };
-  const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
-  const host = actor();
-  const room = await first.create(host, 4);
-  await first.invite(host, room.id, "speaker", "speaker");
-  const guest = actor({ subject: "speaker" });
-  const grant = await first.credentials(guest, room.id);
-  // host 同样在会（租约未过期），作为对照验证过期只影响该参与者。
-  await first.credentials(host, room.id);
-  await store.flush();
-  first.close();
-
-  // 停机时间超过租约：把 guest 租约改到过去（等价语义）。
+  // 快照不含任何参与者/授权字段：角色、撤权、租约的真相只在数据库与 LiveKit。
   const loaded = await store.load();
   if (loaded.kind !== "ok") throw new Error("expected ok");
-  const snapshot = loaded.snapshot;
-  for (const participant of snapshot.rooms[0]!.participants) {
-    if (participant.memberSubject === "speaker") participant.leaseUntil = Date.now() - 1000;
-  }
-  const { writeFile } = await import("node:fs/promises");
-  await writeFile(join(dir, "sfu-state.json"), JSON.stringify(snapshot));
+  const raw = JSON.parse(JSON.stringify(loaded.snapshot.rooms[0]));
+  expect(raw.participants).toBeUndefined();
+  expect(JSON.stringify(raw)).not.toContain("revoked");
+  expect(JSON.stringify(raw)).not.toContain("leaseUntil");
+  expect(JSON.stringify(raw)).not.toContain("role");
 
   const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   await second.whenReady();
-  // 过期租约不复活：旧票拒签。
-  expect(await second.authorizeSignal(grant.token)).toBeUndefined();
-  // 但房间与 host 的未过期租约照常恢复——过期只影响该参与者。
+  // 内存项未重建前：speaker 直取凭证被拒——权威链（v2 media_credentials 会先 invite）尚未背书。
+  await expect(second.credentials(guest, room.id)).rejects.toMatchObject({ status: 403 });
+  // 权威链重建（invite 即 v2 侧库内判定通过后的动作）后可取凭证并过信令。
+  await second.invite(host, room.id, "speaker", "speaker");
+  const renewed = await second.credentials(guest, room.id);
+  expect(await second.authorizeSignal(renewed.token)).toBeDefined();
+  // 主持人同样经 v2 链 invite 重建（生产私有会无内存 host 席，控制操作走控制身份）。
+  await second.invite(host, room.id, host.subject, "speaker");
   const hostGrant = await second.credentials(host, room.id);
   expect(await second.authorizeSignal(hostGrant.token)).toBeDefined();
   second.close();
 });
 
-test("名册管理房重接线前 authorizeSignal 拒签，attachRoster 后恢复", async () => {
+test("快照结构完整校验：字段畸形即按没有处理且拒绝删房", async () => {
+  for (const mutate of [
+    (snap: Record<string, unknown>) => { (snap.rooms as Record<string, unknown>[])[0]!.seats = "4"; },
+    (snap: Record<string, unknown>) => { delete ((snap.rooms as Record<string, unknown>[])[0]!).expiresAt; },
+    (snap: Record<string, unknown>) => { snap.presence = [{}]; },
+    (snap: Record<string, unknown>) => { snap.version = 2; },
+  ]) {
+    const dir = await stateDir();
+    const store = new SfuStateStore(dir);
+    const upstream: Upstream = { rooms: [], deleted: [] };
+    const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+    await first.create(actor(), 2);
+    await store.flush();
+    first.close();
+    const loaded = await store.load();
+    if (loaded.kind !== "ok") throw new Error("expected ok");
+    const snap = JSON.parse(JSON.stringify(loaded.snapshot)) as Record<string, unknown>;
+    mutate(snap);
+    const { writeFile } = await import("node:fs/promises");
+    await writeFile(join(dir, "sfu-state.json"), JSON.stringify(snap));
+
+    const live: Upstream = { rooms: ["ck-meeting-live-room"], deleted: [] };
+    const second = new PrivateMeetingSfu(config, adminFor(live), Date.now, undefined, undefined, undefined, store);
+    await second.whenReady();
+    // 结构畸形 = 损坏 = 未知：绝不因未知删房。
+    expect(live.deleted).toEqual([]);
+    second.close();
+  }
+});
+
+test("启动即清残余 tmp，写失败不被去重吞掉", async () => {
+  const dir = await stateDir();
+  const { writeFile, readFile, stat } = await import("node:fs/promises");
+  const file = join(dir, "sfu-state.json");
+  // 伪造残余 tmp 与一个合法快照。
+  const store0 = new SfuStateStore(dir);
+  const up0: Upstream = { rooms: [], deleted: [] };
+  const seed = new PrivateMeetingSfu(config, adminFor(up0), Date.now, undefined, undefined, undefined, store0);
+  await seed.create(actor(), 2);
+  await store0.flush();
+  seed.close();
+  await writeFile(`${file}.tmp`, '{"partial":');
+  // 新实例 load 即清 tmp。
+  const store = new SfuStateStore(dir);
+  await store.load();
+  await expect(stat(`${file}.tmp`)).rejects.toThrow();
+
+  // 写失败不被去重吞掉：篡改为只读目录制造写失败，相同内容恢复可写后必须再写。
+  const upstream: Upstream = { rooms: [], deleted: [] };
+  const service = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
+  await service.whenReady();
+  const before = await readFile(file, "utf8");
+  // 直接驱动 schedule 同一内容两次：中间制造一次失败。
+  const target = JSON.parse(before) as { rooms: unknown[] };
+  target.rooms.push({ id: "phantom", workspace: "w", host: "h", seats: 1, expiresAt: Date.now() + 1000, managed: false, locked: false, nextHand: 1 });
+  const serialized = JSON.stringify(target);
+  const { rm, mkdir, rmdir } = await import("node:fs/promises");
+  await rm(file);
+  // 失败注入：把 tmp 路径做成目录——writeFile 必败，且不受权限纠正影响。
+  await mkdir(`${file}.tmp`);
+  store.schedule(serialized);
+  await store.flush();
+  // 写入确实失败：目标文件不存在（tmp 是目录，writeFile 必败）。
+  await expect(readFile(file, "utf8")).rejects.toThrow();
+  await rmdir(`${file}.tmp`);
+  // 同样的内容再次 schedule 必须真的再写：失败那次不算写过（去重只认已落盘内容）。
+  store.schedule(serialized);
+  await store.flush();
+  expect(await readFile(file, "utf8")).toBe(serialized);
+  service.close();
+});
+
+test("名册管理房重接线前 authorizeSignal 拒签，重建内存项并重接线后恢复", async () => {
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
   const first = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   const host = actor({ subject: "roster-host", workspaceAdmin: true });
   const room = await first.startRoster(host, 2, undefined, undefined, undefined, "meeting-1");
-  // 名册主持是工作区成员，经成员凭证路径入会（rosterCredentials 是外部会话通道）。
-  const grant = await first.credentials(host, room.id);
+  await first.credentials(host, room.id);
   await store.flush();
   first.close();
 
   const second = new PrivateMeetingSfu(config, adminFor(upstream), Date.now, undefined, undefined, undefined, store);
   await second.whenReady();
-  // 重接线前：即使票在有效期内，信令也拒签。
-  expect(await second.authorizeSignal(grant.token)).toBeUndefined();
-  // 重接线后恢复。
+  // 重接线前准入 503 可重试（needsRewire），绝不误答 403 也不放行。
+  await expect(second.credentials(host, room.id)).rejects.toMatchObject({ status: 503 });
+  // 重接线后主持人凭库内身份（workspaceAdmin）重建内存项，信令恢复。
   expect(second.attachRoster(host.workspace, room.id, undefined, () => {})).toBe(true);
-  expect(await second.authorizeSignal(grant.token)).toBeDefined();
+  const renewed = await second.credentials(host, room.id);
+  expect(await second.authorizeSignal(renewed.token)).toBeDefined();
   second.close();
 });
