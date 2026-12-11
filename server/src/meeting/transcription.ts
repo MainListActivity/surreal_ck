@@ -33,6 +33,12 @@ export class RoomTranscript {
   private readonly live = new Map<string, TranscriptLive>();
   private seq = 0;
 
+  /** 重启收养的房间不恢复文字本体（不落盘契约），但顺序号接续——
+   * 否则在会各方已持有的前段与重启后新段序号重叠，增量同步会错乱。 */
+  seedSeq(seq: number): void {
+    this.seq = Math.max(this.seq, seq);
+  }
+
   /** speakerId 为参会人 identity，供主持人端持久化「谁说了什么」。 */
   append(speaker: string, text: string, at: number, speakerId?: string): TranscriptSegment {
     const segment: TranscriptSegment = { seq: ++this.seq, speaker, text, at, ...(speakerId ? { speakerId } : {}) };
