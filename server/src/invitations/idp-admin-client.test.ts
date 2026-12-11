@@ -137,8 +137,19 @@ describe("G2 HttpIdpAdminClient (provision token)", () => {
     expect(log.some((r) => r.url === "/admin/login")).toBe(false);
     expect(log.filter((r) => r.method === "POST" && r.url.endsWith("/users"))).toHaveLength(1);
   });
-test("disableUser：PATCH status=disabled；404 幂等不抛错；403/500 抛错带 user.write 提示", async () => {
+test("disableUser：先 user.read 核对——已禁用幂等成功不发 PATCH；active 才 PATCH；404 幂等不抛错", async () => {
     const { impl, log } = fakeFetch(baseHandlers({
+      "GET /admin/tenants/t-1/users": () => ({
+        status: 200,
+        body: { users: [
+          { id: "u-1", email: "a@example.com", display_name: "甲", status: "active" },
+          { id: "u-disabled", email: "b@example.com", display_name: "乙", status: "disabled" },
+          { id: "u-gone", email: "c@example.com", display_name: "丙", status: "active" },
+          { id: "u-403", email: "d@example.com", display_name: "丁", status: "active" },
+          { id: "u-tenant404", email: "e@example.com", display_name: "戊", status: "active" },
+          { id: "u-opaque404", email: "f@example.com", display_name: "己", status: "active" },
+        ] },
+      }),
       "PATCH /admin/tenants/t-1/users/u-1": () => ({ status: 200, body: { user: { id: "u-1", status: "disabled" } } }),
       "PATCH /admin/tenants/t-1/users/u-gone": () => ({ status: 404, body: { error: "user_not_found" } }),
       "PATCH /admin/tenants/t-1/users/u-403": () => ({ status: 403, body: { error: "forbidden" } }),
@@ -147,13 +158,41 @@ test("disableUser：PATCH status=disabled；404 幂等不抛错；403/500 抛错
     }));
     const client = new HttpIdpAdminClient(CONFIG, impl);
     await client.disableUser("u-1");
+    // 已禁用：幂等成功且完全不发 PATCH——无 user.write 也能收敛半态主体。
+    const before = log.filter((r) => r.method === "PATCH").length;
+    await client.disableUser("u-disabled");
+    expect(log.filter((r) => r.method === "PATCH").length).toBe(before);
     await client.disableUser("u-gone");
-    await expect(client.disableUser("u-403")).rejects.toThrow(/user\.write/);
+    await expect(client.disableUser("u-403")).rejects.toThrow(/禁用用户失败（403）/);
     await expect(client.disableUser("u-tenant404")).rejects.toThrow(/非预期 404/);
     await expect(client.disableUser("u-opaque404")).rejects.toThrow(/非预期 404/);
     const patch = log.filter((r) => r.method === "PATCH");
     expect(patch[0]?.url).toBe("/admin/tenants/t-1/users/u-1");
     expect(patch[0]?.body).toEqual({ status: "disabled" });
     expect(patch[0]?.auth).toBe("Bearer provision-token-fixture");
+    // PATCH 只发给真正 active 的账号（u-1/u-gone/u-403/u-tenant404/u-opaque404），已禁用的不发。
+    expect(patch.map((r) => r.url).filter((u) => u.endsWith("u-disabled"))).toHaveLength(0);
+  });
+
+  test("disableUser 预核对拒绝：查不到、列表查询失败、状态不明一律抛错且不发 PATCH", async () => {
+    const { impl, log } = fakeFetch(baseHandlers({
+      "GET /admin/tenants/t-1/users": () => ({
+        status: 200,
+        body: { users: [
+          { id: "u-weird", email: "w@example.com", display_name: "怪", status: "archived" },
+        ] },
+      }),
+    }));
+    const client = new HttpIdpAdminClient(CONFIG, impl);
+    await expect(client.disableUser("u-absent")).rejects.toThrow(/查不到/);
+    await expect(client.disableUser("u-weird")).rejects.toThrow(/状态不明/);
+    expect(log.filter((r) => r.method === "PATCH")).toHaveLength(0);
+
+    const { impl: implDown, log: logDown } = fakeFetch(baseHandlers({
+      "GET /admin/tenants/t-1/users": () => ({ status: 503, body: { error: "down" } }),
+    }));
+    const clientDown = new HttpIdpAdminClient(CONFIG, implDown);
+    await expect(clientDown.disableUser("u-1")).rejects.toThrow(/用户列表不可用/);
+    expect(logDown.filter((r) => r.method === "PATCH")).toHaveLength(0);
   });
 });

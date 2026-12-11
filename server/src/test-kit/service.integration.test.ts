@@ -678,6 +678,52 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await databases()).toContain("ws_kit_racea");
   });
 
+  localTest("共享栅栏同步点：清理持栅栏禁用中途续期必须拒绝；续期先提交则清理候选作废且不禁用", async () => {
+    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
+    // 顺序二同步点：reaper 已认领共享栅栏、禁用回调触发、库还没删——此刻续期必须被拒绝。
+    await kit().provision(AGENT, provisionArgs("syncx"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-syncx";`);
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-syncx";`);
+    let renewCodeAtSyncPoint: string | null = null;
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: async (userId) => {
+        // 同步点：sub-syncx 的栅栏已持有（其禁用回调内、删除未发生）——此刻续期必须被拒绝。
+        // 只在该主体的回调里试续期：其它残留主体的回调不代表 syncx 的栅栏状态。
+        if (userId === "sub-syncx") {
+          const err = await kit().renew(AGENT, { subject: "sub-syncx" }).then(() => null, (e) => e);
+          renewCodeAtSyncPoint = err ? String((err as { code?: string })?.code ?? err) : "NO_ERROR";
+        }
+        await fakeIdp.disableUser(userId);
+      },
+      log: () => {},
+    });
+    expect(renewCodeAtSyncPoint).toBe("purge_in_progress");
+    // 清理继续前进：库已删、IdP 已禁用
+    expect(await databases()).not.toContain("ws_kit_syncx");
+    expect((await fakeIdp.findUserByEmail("kit+syncx@example.com"))?.status).toBe("disabled");
+
+    // 顺序一：续期先提交（持租约延展后释放）→ reaper 重核到期发现已展期，
+    // 候选作废——库保留且禁用从未发生（账号仍可登录）。
+    await kit().provision(AGENT, provisionArgs("syncy"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-syncy";`);
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-syncy";`);
+    const out = await kit().renew(AGENT, { subject: "sub-syncy" });
+    expect(out).toMatchObject({ subject: "sub-syncy" });
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      log: () => {},
+    });
+    expect(await databases()).toContain("ws_kit_syncy");
+    expect((await fakeIdp.findUserByEmail("kit+syncy@example.com"))?.status).toBe("active");
+    // 续期租约精确释放：续期后栅栏不再持有，立即可再次续期（不因自己的租约被拒）
+    const again = await kit().renew(AGENT, { subject: "sub-syncy" });
+    expect(again).toMatchObject({ subject: "sub-syncy" });
+  });
+
   localTest("清理：名下不可变控制面行随库一起删除，UPDATE 仍禁；重复 purge 返回幂等结果", async () => {
     await kit().provision(AGENT, provisionArgs("immut"));
     await db!.query(`

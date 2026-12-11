@@ -436,29 +436,109 @@ export async function runTestSubjectReaper(
     { now: nowParam },
   )) as unknown as ExpiredWorkspaceRow[];
 
+  // 续期以主体为单位延展名下全部库，清理也必须以主体为单位互斥——按属主分组。
+  const byOwner = new Map<string, ExpiredWorkspaceRow[]>();
   for (const workspace of expiredWorkspaces) {
+    const list = byOwner.get(workspace.owner_subject) ?? [];
+    list.push(workspace);
+    byOwner.set(workspace.owner_subject, list);
+  }
+
+  for (const [owner, ownerWorkspaces] of byOwner) {
     try {
-      // 持久认领栅栏（dot 复核阻断项）：选中与删除之间隔了网络往返，期间续期可能已成功。
-      // 认领是单语句原子条件更新——同时重核到期时间：续期先成功则此处更新不到行、候选作废；
-      // 此处先认领则续期侧的条件更新匹配不到行、明确拒绝。单纯删除前再读一次时间仍有竞态。
-      const claimed = firstArray(await deps.systemDb.query(
-        `UPDATE workspace SET purge_claimed_until = time::now() + 10m
-         WHERE id = $id AND test_expires_at != NONE AND test_expires_at <= $now
-           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-        { id: workspace.id, now: nowParam },
-      ));
-      if (claimed.length === 0) {
-        workspacesSkipped += 1;
+      const ownerRegistered = firstArray(await deps.systemDb.query(
+        `SELECT VALUE subject FROM test_subject WHERE subject = $owner LIMIT 1;`,
+        { owner },
+      )).length > 0;
+
+      if (ownerRegistered) {
+        // 共用一把持久认领栅栏（dot 复核阻断项）：workspace 清理与主体续期共用
+        // test_subject.purge_claimed_until。认领是单语句原子条件更新——
+        // 续期先提交则此处认不到（或认到后重核到期发现已展期）、候选作废；
+        // 此处先认领则续期侧匹配不到行、明确拒绝 purge_in_progress。
+        const claimed = firstArray(await deps.systemDb.query(
+          `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
+           WHERE subject = $owner AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
+          { owner },
+        ));
+        if (claimed.length === 0) {
+          workspacesSkipped += ownerWorkspaces.length;
+          continue;
+        }
+        // 栅栏已持：续期无法插入，此后的普通读不存时序竞态。重核到期——
+        // 续期若已在认领前提交，test_expires_at 已展期，本组候选作废。
+        const stillExpired = firstArray(await deps.systemDb.query(
+          `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace
+           WHERE owner_subject = $owner AND test_expires_at != NONE AND test_expires_at <= $now;`,
+          { owner, now: nowParam },
+        )) as unknown as ExpiredWorkspaceRow[];
+        if (stillExpired.length === 0) continue;
+        // dot 阻断项：TTL 路径先禁用 IdP 再删任何库——否则数据已删、账号还开着。
+        // 禁用失败则整组不前进（fail closed）；认领租约自然过期后下轮重试，禁用幂等。
+        if (!deps.disableIdpUser) {
+          workspacesSkipped += stillExpired.length;
+          log("workspace.idp_disable_unconfigured", { owner, workspaces: stillExpired.length });
+          continue;
+        }
+        try {
+          await deps.disableIdpUser(owner);
+        } catch (error) {
+          workspacesSkipped += stillExpired.length;
+          log("workspace.idp_disable_failed", {
+            owner,
+            workspaces: stillExpired.length,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
+        for (const workspace of stillExpired) {
+          try {
+            const outcome = await purgeTestWorkspace(deps, workspace.id);
+            if (outcome === "purged") workspacesPurged += 1;
+            else workspacesSkipped += 1;
+          } catch (error) {
+            workspacesSkipped += 1;
+            log("workspace.purge_failed", {
+              slug: workspace.slug,
+              db_name: workspace.db_name,
+              message: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         continue;
       }
-      const outcome = await purgeTestWorkspace(deps, workspace.id);
-      if (outcome === "purged") workspacesPurged += 1;
-      else workspacesSkipped += 1;
+
+      // 属主无 test_subject 行（非登记测试账号）：续期不可能指向它，无互斥需求——
+      // 沿用 per-workspace 认领栅栏（防并发 reaper 实例重复拆除）。
+      for (const workspace of ownerWorkspaces) {
+        try {
+          const claimed = firstArray(await deps.systemDb.query(
+            `UPDATE workspace SET purge_claimed_until = time::now() + 10m
+             WHERE id = $id AND test_expires_at != NONE AND test_expires_at <= $now
+               AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
+            { id: workspace.id, now: nowParam },
+          ));
+          if (claimed.length === 0) {
+            workspacesSkipped += 1;
+            continue;
+          }
+          const outcome = await purgeTestWorkspace(deps, workspace.id);
+          if (outcome === "purged") workspacesPurged += 1;
+          else workspacesSkipped += 1;
+        } catch (error) {
+          workspacesSkipped += 1;
+          log("workspace.purge_failed", {
+            slug: workspace.slug,
+            db_name: workspace.db_name,
+            message: error instanceof Error ? error.message : String(error),
+          });
+        }
+      }
     } catch (error) {
-      workspacesSkipped += 1;
+      workspacesSkipped += ownerWorkspaces.length;
       log("workspace.purge_failed", {
-        slug: workspace.slug,
-        db_name: workspace.db_name,
+        owner,
+        workspaces: ownerWorkspaces.length,
         message: error instanceof Error ? error.message : String(error),
       });
     }

@@ -116,6 +116,91 @@ describe("runTestSubjectReaper", () => {
     expect(deletes.some((d) => d.includes("content"))).toBe(false); // 内容不删
   });
 
+  test("登记主体属主：先禁用 IdP 再删库（共享栅栏路径），调用顺序可证", async () => {
+    const order: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
+      { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT subject, email FROM user_workspace_index WHERE workspace", rows: [{ subject: "s1" }] },
+      { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }] },
+      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" }] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { order.push(`disable:${userId}`); };
+    const origDrop = d.dropDatabase;
+    d.dropDatabase = async (n) => { order.push(`drop:${n}`); await origDrop(n); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.workspacesPurged).toBe(1);
+    expect(order).toEqual(["disable:s1", "drop:db_exp"]);
+  });
+
+  test("登记主体属主：禁用失败则整组不删任何库（fail closed）", async () => {
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
+      { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async () => { throw new Error("IdP 禁用用户失败（403）"); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.workspacesPurged).toBe(0);
+    expect(result.workspacesSkipped).toBe(1);
+    expect(dropped).toEqual([]);
+  });
+
+  test("登记主体属主：认领后重核发现已展期（续期先提交）→ 候选作废，不禁用不删库", async () => {
+    const calls: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
+      // 重核查询返回空：续期已把 test_expires_at 展到未来
+      { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { calls.push(userId); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.workspacesPurged).toBe(0);
+    expect(calls).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("登记主体属主：认领不到（清理/续期持栅栏中）→ 跳过且不禁用", async () => {
+    const calls: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT VALUE subject FROM test_subject WHERE subject", rows: [{ subject: "s1" }] },
+      { sql: "UPDATE test_subject SET purge_claimed_until", rows: [] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { calls.push(userId); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.workspacesPurged).toBe(0);
+    expect(result.workspacesSkipped).toBe(1);
+    expect(calls).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
   test("注入时钟：未到 expires_at 的 workspace 不进入本轮", async () => {
     const { db } = fakeSystemDb([
       { sql: "test_expires_at != NONE", rows: [] },

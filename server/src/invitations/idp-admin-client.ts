@@ -166,14 +166,42 @@ export class HttpIdpAdminClient {
   }
 
   /**
-   * 禁用用户（PATCH .../users/:userId {status:"disabled"}）：refresh 路径查账号状态，
+   * 禁用用户：先 user.read 列表按 id 核对——已 disabled 幂等成功（无需写权）；
+   * active/provisioned 才 PATCH {status:"disabled"}。refresh 路径查账号状态，
    * 禁用后立即拒绝；已签发 access token 最长存活一个 TTL（1h）后自然过期。
-   * 404 幂等视为已不存在（开户中断/已被删除的账号无物可禁）。其他失败抛错——
-   * purge 链据此判失败并重试，不静默放过仍然可登录的主体。
+   * PATCH 404 user_not_found 幂等视为已不存在（核对与写入之间的删除竞态）。
+   * 其他失败抛错——purge 链据此判失败并重试，不静默放过仍然可登录的主体。
    */
   async disableUser(userId: string): Promise<void> {
     const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
     const tenantId = await this.resolveTenantId(signal);
+    // 先用已有的 user.read 按 id 精确核对（老板裁决：production provision 主体不授予
+    // user.write——它无租户与用户范围，等于能停用任意租户任意用户）。
+    // 同租户同 id 且已是 disabled → 幂等成功，不发 PATCH、不需要写权；
+    // 查不到、查询失败、状态不明一律拒绝——purge 链 fail closed，不前进。
+    const listRes = await this.admin(`/admin/tenants/${tenantId}/users`, { signal });
+    const listBody = await listRes.json().catch(() => null) as { users?: unknown[] } | null;
+    if (!listRes.ok || !Array.isArray(listBody?.users)) {
+      throw new IdpAdminError(
+        "idp-admin-disable-precheck-failed",
+        `IdP 禁用前核对失败：用户列表不可用（${listRes.status}）——不按已禁用处理`,
+        listRes.status,
+      );
+    }
+    const existing = listBody.users.map(asUser).find((u) => u !== null && u.id === userId);
+    if (!existing) {
+      throw new IdpAdminError(
+        "idp-admin-disable-precheck-failed",
+        `IdP 禁用前核对失败：同租户按 id 查不到 ${userId}——不按已禁用处理`,
+      );
+    }
+    if (existing.status === "disabled") return;
+    if (existing.status !== "active" && existing.status !== "provisioned") {
+      throw new IdpAdminError(
+        "idp-admin-disable-precheck-failed",
+        `IdP 禁用前核对失败：用户 ${userId} 状态不明（${existing.status}）——不按已禁用处理`,
+      );
+    }
     const res = await this.admin(`/admin/tenants/${tenantId}/users/${encodeURIComponent(userId)}`, {
       method: "PATCH",
       signal,

@@ -349,25 +349,39 @@ export class TestKitService {
     if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
     if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
     const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
-    // 与 TTL 清理的持久认领互斥（dot 复核阻断项）：续期是单语句原子条件更新——
-    // reaper 已认领（purge_claimed_until 未过期）则更新不到行，明确拒绝；
-    // 续期先成功则 reaper 的认领条件（expires_at <= now）匹配不到，候选作废。
-    // workspace 侧同栅栏：已被认领的库不延期（它即将被清），但主体能续上——
-    // 此时主体存续而个别库被清属可预期降级，拒绝语义由主体行把关。
-    const updated = rows(await db.query(
-      `UPDATE test_subject SET expires_at = $next
+    // 与 TTL 清理共用一把持久认领栅栏（dot 复核阻断项）：workspace 清理与主体清理
+    // 都经 test_subject.purge_claimed_until 互斥。续期先原子认领（2 分钟租约，
+    // 客户端时间戳供精确释放）——清理已认领则更新不到行、明确拒绝；
+    // 续期持租约期间任何清理认不到栅栏。持租约后一次性延展主体与名下全部
+    // workspace——不再存在「主体续上但个别库仍被清」的半态。
+    // 完成后按精确租约值释放：即使租约已自然过期且清理在此期间另行认领，
+    // 精确等值条件也不会误清别人的栅栏。
+    const lease = new Date(this.now().getTime() + 2 * 60_000);
+    const claimed = rows(await db.query(
+      `UPDATE test_subject SET purge_claimed_until = $lease
        WHERE subject = $subject AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
-      { subject, next },
+      { subject, lease },
     ));
-    if (updated.length === 0) {
+    if (claimed.length === 0) {
       throw new TestKitError("purge_in_progress", "TTL 清理已认领该主体，续期被拒绝；若非预期请核查主体状态", true);
     }
-    await db.query(
-      `UPDATE workspace SET test_expires_at = $next
-       WHERE owner_subject = $subject AND test_expires_at != NONE
-         AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now());`,
-      { subject, next },
-    );
+    try {
+      await db.query(
+        `UPDATE test_subject SET expires_at = $next WHERE subject = $subject;`,
+        { subject, next },
+      );
+      await db.query(
+        `UPDATE workspace SET test_expires_at = $next
+         WHERE owner_subject = $subject AND test_expires_at != NONE;`,
+        { subject, next },
+      );
+    } finally {
+      await db.query(
+        `UPDATE test_subject SET purge_claimed_until = NONE
+         WHERE subject = $subject AND purge_claimed_until = $lease;`,
+        { subject, lease },
+      ).catch(() => {});
+    }
     return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
   }
 
