@@ -8,6 +8,14 @@ import { OidcUpstreamError } from "../oidc/upstream-fetch";
 import type { IdpTokenScopeAdapter } from "../workspaces/idp-scope-adapter";
 import type { WorkspaceScopeModule } from "../workspaces/workspace-scope";
 
+// Workspace selection is a lookup, never a browser-provided signing policy.
+function hasSigningOverrides(body: unknown, allowParticipant: boolean): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const params = body as Record<string, unknown>;
+  return ["RL", "rl", "roles", "db", "ns", "claims"].some((key) => key in params)
+    || ("ac" in params && !(allowParticipant && params.ac === "participant"));
+}
+
 function readWorkspaceTarget(body: unknown): { workspaceSlug?: string; dbName?: string } {
   const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
   const workspaceSlug = typeof record.workspaceSlug === "string" ? record.workspaceSlug.trim() : undefined;
@@ -54,6 +62,7 @@ export function createSessionRoutes(
     })
     .post("/api/session/switch-workspace", requireUser(), async (c) => {
       const body = await c.req.json().catch(() => null);
+      if (hasSigningOverrides(body, false)) throw new HttpError(400, "workspace-scope-override-invalid", "Workspace scope is server-assigned");
       const workspaceSlug = typeof body?.workspaceSlug === "string" ? body.workspaceSlug.trim() : undefined;
       const dbName = typeof body?.dbName === "string" ? body.dbName.trim() : undefined;
 
@@ -97,7 +106,7 @@ export function createSessionRoutes(
     // 也不改变 switch-workspace 对管理员仍签 admin 的默认行为。
     .post("/api/session/collaboration-scope", requireUser(), async (c) => {
       const body = await c.req.json().catch(() => null);
-      if (body && typeof body === "object" && "ac" in body && (body as { ac?: unknown }).ac !== "participant") {
+      if (hasSigningOverrides(body, true)) {
         throw new HttpError(400, "collaboration-scope-access-invalid", "Only participant collaboration scope is available");
       }
       const target = readWorkspaceTarget(body);

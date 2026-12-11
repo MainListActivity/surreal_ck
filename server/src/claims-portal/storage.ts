@@ -2,6 +2,7 @@ import { statfs } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { S3Client } from "bun";
 import { HttpError } from "../http-error";
+import { MAX_ATTACHMENT_BYTES } from "./constants";
 import type { ClaimsAttachmentConfig } from "./config";
 
 /** 上传暂存盘最低可用空间（64 MiB）。 */
@@ -55,6 +56,7 @@ async function putAttachment(
   const response = await fetch(url, {
     method: "PUT",
     redirect: "error",
+    signal: AbortSignal.timeout(60_000),
     headers: { ...headers, "Content-Type": input.contentType },
     body: input.bytes,
   }).catch(() => { throw mapAttachmentStorageUploadError(null); });
@@ -64,6 +66,39 @@ async function putAttachment(
       ? ""
       : await response.text().catch(() => "");
     throw mapAttachmentStorageUploadError(response.status, detail);
+  }
+}
+
+async function readObject(url: string, headers?: Record<string, string>): Promise<GetObjectResult> {
+  const unavailable = () => new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");
+  try {
+    const response = await fetch(url, { method: "GET", headers, redirect: "error", signal: AbortSignal.timeout(30_000) });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 404) throw new HttpError(404, "attachment-object-missing", "附件文件已无法读取，请联系案件管理人");
+      throw unavailable();
+    }
+    if (!response.body || Number(response.headers.get("content-length") ?? 0) > MAX_ATTACHMENT_BYTES) {
+      await response.body?.cancel();
+      throw unavailable();
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const part = await reader.read();
+        if (part.done) break;
+        size += part.value.byteLength;
+        if (size > MAX_ATTACHMENT_BYTES) { await reader.cancel(); throw unavailable(); }
+        chunks.push(part.value);
+      }
+    } finally { reader.releaseLock(); }
+    return { body: Buffer.concat(chunks, size), contentLength: size,
+      contentType: response.headers.get("content-type") ?? "application/octet-stream" };
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw unavailable();
   }
 }
 
@@ -117,21 +152,7 @@ export function createCloudflareApiAttachmentStorage(
 
   async function getObject(key: string): Promise<GetObjectResult> {
     const url = `${base}/${encodeObjectKeyPath(key)}`;
-    const response = await fetch(url, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${config.secretAccessKey}` },
-    }).catch(() => {
-      throw new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");
-    });
-    if (response.status === 404) {
-      throw new HttpError(404, "attachment-object-missing", "附件文件已无法读取，请联系案件管理人");
-    }
-    if (!response.ok) {
-      throw new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");
-    }
-    const body = new Uint8Array(await response.arrayBuffer());
-    const contentType = response.headers.get("content-type") || "application/octet-stream";
-    return { body, contentType, contentLength: body.byteLength };
+    return readObject(url, { Authorization: `Bearer ${config.secretAccessKey}` });
   }
 
   return { putObject, getObject };
@@ -159,18 +180,7 @@ export function createS3AttachmentStorage(config: ClaimsAttachmentConfig): Claim
 
   async function getObject(key: string): Promise<GetObjectResult> {
     try {
-      const file = client.file(key);
-      const exists = await file.exists();
-      if (!exists) {
-        throw new HttpError(404, "attachment-object-missing", "附件文件已无法读取，请联系案件管理人");
-      }
-      const body = new Uint8Array(await file.arrayBuffer());
-      const stat = await file.stat().catch(() => null);
-      const contentType =
-        (stat && typeof stat.type === "string" && stat.type.length > 0)
-          ? stat.type
-          : "application/octet-stream";
-      return { body, contentType, contentLength: body.byteLength };
+      return await readObject(client.presign(key, { method: "GET", expiresIn: 120 }));
     } catch (error) {
       if (error instanceof HttpError) throw error;
       throw new HttpError(502, "attachment-download-failed", "附件下载失败，请稍后重试");

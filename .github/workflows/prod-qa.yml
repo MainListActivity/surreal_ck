@@ -20,6 +20,7 @@ on:
           - "all-readonly"
           - "all-including-write"
           - "d45-workspace-switcher"
+          - "d45-workspace-roundtrip"
           - "record-picker-580"
           - "live-cross-tab-07h"
           - "ai-silent-period"
@@ -95,16 +96,31 @@ jobs:
         run: |
           case "$ITEM" in
             fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts" >> "$GITHUB_OUTPUT" ;;
-            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts e2e/prod-qa/items/anon-silent-callback-leak.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac
+      - name: Require explicit D45 production selection
+        if: inputs.item == 'd45-workspace-roundtrip'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+          QA_ENABLE_WRITE: ${{ inputs.enable_write }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_D45_SECOND_SLUG: ${{ vars.QA_D45_SECOND_SLUG }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main && test "$QA_ENABLE_WRITE" = true || { echo 'D45_BLOCKED_NOT_ARMED'; exit 1; }
+          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'D45_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
+          test -n "$QA_WORKSPACE_SLUG" && test "$QA_WORKSPACE_SLUG" != "$QA_D45_SECOND_SLUG" &&
+            [[ "$QA_D45_SECOND_SLUG" =~ ^(qa|kit)-d45-[a-z0-9-]{1,40}$ ]] || { echo 'D45_BLOCKED_CONFIGURE_TWO_QA_WORKSPACES'; exit 1; }
       - name: Run QA acceptance
         env:
+          ITEM: ${{ inputs.item }}
           QA_BASE_URL: ${{ inputs.base_url }}
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_D45_SECOND_SLUG: ${{ inputs.item == 'd45-workspace-roundtrip' && vars.QA_D45_SECOND_SLUG || '' }}
+          QA_D45_EXPLICIT: ${{ github.ref == 'refs/heads/main' && inputs.item == 'd45-workspace-roundtrip' && '1' || '0' }}
           QA_MEMBER_EMAIL: ${{ secrets.QA_MEMBER_EMAIL }}
           QA_MEMBER_PASSWORD: ${{ secrets.QA_MEMBER_PASSWORD }}
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
@@ -119,6 +135,17 @@ jobs:
           rc=$?
           set -e
           cd "$GITHUB_WORKSPACE"
+          if test "$ITEM" = d45-workspace-roundtrip; then
+            if test "$rc" -eq 0 && grep -Eq '^[[:space:]]*1 passed' /tmp/pw-out.txt; then
+              echo 'D45_ROUNDTRIP_PASSED'
+              exit 0
+            fi
+            # Stage diagnostics are entire standalone stdout records. Never print matched log lines or arbitrary suffixes.
+            grep -xE 'D45_((START|OUTBOUND|RETURN|FALLBACK)_(CLICK_FAILED|TOKEN_TIMEOUT|TOKEN_REJECTED|ROUTE_FAILED|ROUTE_CONNECTION_(OPEN|CLOSING|CLOSED|UNKNOWN)|PANEL_OPEN_FAILED|PANEL_SELECTED_FAILED|PANEL_CLOSE_FAILED|CONNECTION_CLOSED|CONNECTION_CLOSING|CONNECTION_UNKNOWN)|FALLBACK_VERIFIED)' /tmp/pw-out.txt || true
+            grep -oE 'D45_(BLOCKED_NO_QA_ACCOUNT|BLOCKED_CONFIGURE_TWO_QA_WORKSPACES|BLOCKED_SECOND_NOT_SYNTHETIC|BLOCKED_START_OUTSIDE_QA_PAIR|BLOCKED_QA_SECOND_MEMBERSHIP_OR_PAIR_MISSING|BLOCKED_AMBIGUOUS_QA_FIXTURE|SWITCH_REJECTED|FAILED_RETURN_TO_ORIGINAL_UNCONFIRMED|BROWSER_ASSERTION_FAILED)' /tmp/pw-out.txt | sort -u || true
+            echo 'D45_ROUNDTRIP_NOT_VERIFIED'
+            exit 1
+          fi
           python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/pw-out.txt
           cat /tmp/pw-out.txt
           exit $rc
@@ -126,7 +153,7 @@ jobs:
       # 记录渐进输入值——与合成监控同一泄露面，同一清洗实现（len>=4 前缀全覆盖）。
       - name: Scrub credentials from artifacts
         id: scrub
-        if: always()
+        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' }}
         env:
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
@@ -138,7 +165,7 @@ jobs:
         run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
       # 脱敏验证不过=零上传（steps.scrub.outcome 非 success 即闸下）；只传白名单 staging。
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ always() && steps.scrub.outcome == 'success' }}
+        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' && steps.scrub.outcome == 'success' }}
         with:
           name: qa-results-${{ inputs.item }}
           path: artifact-staging/

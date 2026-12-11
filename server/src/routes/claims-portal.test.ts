@@ -1,3 +1,4 @@
+import { memoryAttachmentQueries } from "../../test/claims-intent-memory";
 import { describe, expect, mock, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import type { MiddlewareHandler } from "hono";
@@ -39,8 +40,11 @@ type Store = {
 };
 
 function createMemoryDb(store: Store): ClaimsQueryable {
+  const intentQuery = memoryAttachmentQueries(store);
   return {
     async query(sql: string, vars: Record<string, unknown> = {}) {
+      const attachmentResult = intentQuery(sql, vars);
+      if (attachmentResult) return attachmentResult;
       const idStr = vars.id != null ? String(vars.id) : "";
       const rosterStr = vars.roster != null ? String(vars.roster) : "";
       const submissionStr = vars.submission != null ? String(vars.submission) : "";
@@ -229,6 +233,7 @@ function makeApp(options?: {
   attachmentConfigured?: boolean;
   checkDiskSpace?: () => Promise<number>;
   putObjectError?: HttpError;
+  assertWorkspaceWritable?: (database: string) => Promise<void>;
   user?: typeof testUser;
   now?: () => number;
   protection?: ReturnType<typeof createPublicProtection>;
@@ -270,6 +275,7 @@ function makeApp(options?: {
       service,
       protection: options?.protection,
       requireUser: () => useUser(options?.user ?? testUser),
+      assertWorkspaceWritable: options?.assertWorkspaceWritable,
     }),
   );
   return { app, store, service, memoryStorage };
@@ -554,6 +560,16 @@ describe("claims-portal routes", () => {
     expect(res.status).toBe(403);
   });
 
+  test.each([
+    { db: "ws_case_a", ac: "participant" },
+    { db: "ws_other", ac: "admin" },
+  ])("附件 GET 拒绝非本库管理票 %j", async (raw) => {
+    const { app } = makeApp({ attachmentConfigured: true, user: { ...testUser, raw } });
+    const res = await app.request("/api/workspaces/case-a/claims-portal/attachments/claim_attachment:a1/download");
+    expect(res.status).toBe(403);
+    expect((await res.json()).error.code).toBe("claims-portal-scope-mismatch");
+  });
+
   test("管理人下载缺附件配置 → 501", async () => {
     const { app } = makeApp({ attachmentConfigured: false });
     const res = await app.request(
@@ -564,7 +580,11 @@ describe("claims-portal routes", () => {
   });
 
   test("上传和查询不公开存储键或案件库名；管理人仍可按 ID 下载", async () => {
-    const { app, memoryStorage, store } = makeApp({ attachmentConfigured: true });
+    let readOnly = false;
+    const { app, memoryStorage, store } = makeApp({
+      attachmentConfigured: true,
+      assertWorkspaceWritable: async () => { if (readOnly) throw new HttpError(403, "read-only", "read-only"); },
+    });
     const mint = await app.request("/api/workspaces/case-a/claims-portal/tokens", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -620,6 +640,7 @@ describe("claims-portal routes", () => {
     expect(JSON.stringify(listedBody)).not.toContain("ws_case_a");
     expect(JSON.stringify(listedBody)).not.toContain(submission.manager_note as string);
 
+    readOnly = true; // 模拟托管只读窗口；下载必须无需恢复写权限。
     const download = await app.request(
       `/api/workspaces/case-a/claims-portal/attachments/${uploaded.attachment.id}/download`,
     );
