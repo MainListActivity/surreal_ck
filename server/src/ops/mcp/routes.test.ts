@@ -401,7 +401,7 @@ describe("platform content MCP", () => {
       expect(allowed.status).toBe(200);
       const payload = await allowed.json() as { result: { tools: { name: string }[] } };
       expect(payload.result.tools.map(({ name }) => name).sort()).toEqual([
-        "test_kit_add_member", "test_kit_list", "test_kit_provision", "test_kit_purge", "test_kit_purge_abort", "test_kit_renew", "test_kit_rules", "test_kit_status",
+        "test_kit_add_member", "test_kit_list", "test_kit_provision", "test_kit_purge", "test_kit_renew", "test_kit_rules", "test_kit_status",
       ]);
       const restrictedCall = await call(scoped, {
         jsonrpc: "2.0", id: 42, method: "tools/call", params: { name: "publish_batch", arguments: {} },

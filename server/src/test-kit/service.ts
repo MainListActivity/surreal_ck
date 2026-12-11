@@ -132,10 +132,6 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
   };
 }
 
-/** 轮次心跳停滞阈值：删除单库是秒级操作，120s 无心跳即视为执行进程已死（停滞轮次）。
- * 活进程每个删除步骤都推进心跳，不会被误判。 */
-export const PURGE_ROUND_STALE_MS = 120_000;
-
 export class TestKitService {
   private readonly now: () => Date;
   private readonly maxActive: number;
@@ -406,33 +402,15 @@ export class TestKitService {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
     const deps = await this.deps.reaperDeps();
-    // 数据库轮次认领（dot 复核 2026-12-11）：标记、轮次、快照在一个事务里原子落地——
-    // 认领条件 purge_round = NONE 或心跳已停滞：同一主体同时只有一个活跃轮次，
-    // 重叠清理在认领处即拒（不可能出现「先结束的清掉另一次的标记」）。
-    // 快照只在首次打标写入（purge_in_progress != true 守卫）：重试不得用后补的残缺
-    // 快照覆盖首份，否则中止判定会把「已删一半」误认为「未开始」。
-    const round = crypto.randomUUID();
-    const staleBefore = new Date(this.now().getTime() - PURGE_ROUND_STALE_MS);
-    try {
-      await db.query(
-        `BEGIN TRANSACTION;
-         LET $claim = (UPDATE test_subject SET purge_round = $round, purge_round_heartbeat = time::now()
-           WHERE subject = $subject AND (purge_round = NONE OR purge_round_heartbeat < $stale));
-         IF array::len($claim) = 0 THEN THROW "purge_round_active" END;
-         UPDATE test_subject SET purge_in_progress = true,
-           purge_workspace_snapshot = (SELECT VALUE db_name FROM workspace WHERE owner_subject = $subject)
-         WHERE subject = $subject AND purge_in_progress != true;
-         COMMIT TRANSACTION;`,
-        { subject, round, stale: staleBefore },
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("purge_round_active")) {
-        throw new TestKitError("purge_round_active", "该主体的清理正在另一轮次执行中；执行停止后（心跳停滞）重试即为继续清理", true);
-      }
-      throw error;
-    }
-    try {
+    // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
+    // 不自动过期、失败保留、重试幂等；续期事务见到即拒。老板裁决：清理一旦开始只能
+    // 继续直到完成，没有中止动作，卡住就重调本方法（幂等）。purge 成功会删除主体行，
+    // 标记随行消亡。
+    await db.query(
+      `UPDATE test_subject SET purge_in_progress = true WHERE subject = $subject;`,
+      { subject },
+    );
+    {
       // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
       // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
       // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
@@ -453,126 +431,12 @@ export class TestKitService {
       for (const ref of workspaces) {
         if ((await purgeTestWorkspace(deps, String(ref))) === "purged") workspacesPurged += 1;
         else workspacesSkipped += 1;
-        // 心跳随删除步骤推进：停滞判定只看心跳，活进程不会被中止误判。
-        await db.query(
-          `UPDATE test_subject SET purge_round_heartbeat = time::now() WHERE subject = $subject AND purge_round = $round;`,
-          { subject, round },
-        );
       }
       await purgeTestSubject(deps, subject);
-      // 主体行删除即轮次终结——purge_round/purge_in_progress 随行消亡。
+      // 主体行删除即终结——purge_in_progress 标记随行消亡。
       return { subject, workspacesPurged, workspacesSkipped };
-    } catch (error) {
-      // 失败轮次不停留「活跃」：立即停滞化心跳，后续重试/中止不必等 120s。
-      // 不清标、不清快照——失败保留可重试（老板终裁）。
-      await db.query(
-        `UPDATE test_subject SET purge_round_heartbeat = time::now() - 1h WHERE subject = $subject AND purge_round = $round;`,
-        { subject, round },
-      ).catch(() => {});
-      throw error;
     }
   }
-
-  /**
-   * 中止清理（dot 复核 2026-12-11）：「清理中」标记卡住时的两个明确动作之一——
-   * 另一个是继续清理（test_kit_purge 重试，幂等）。中止不是无条件清标：
-   * 必须用打标瞬间的库快照对照当前 workspace 行与物理库目录（INFO FOR NS），
-   * 确认删除尚未开始（全部行在、全部库在）才允许清标；任一缺失即进度不可逆/不确定，
-   * 禁止清标，只能继续清理到底。
-   */
-  async abortPurge(actor: TestKitActor, args: Record<string, unknown>) {
-    this.authorize(actor);
-    const subject = str(args, "subject")!;
-    const db = this.systemDb();
-    const row = await findTestSubject(db, subject);
-    if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号（已 purge 完成的无需中止）");
-    if (row.origin !== TestKitService.originFor(actor.subject)) {
-      throw new TestKitError("not_owned", "只能中止本 agent 开的测试账号的清理");
-    }
-    const marked = rows(await db.query(
-      `SELECT purge_in_progress, purge_workspace_snapshot, purge_round, purge_round_heartbeat FROM test_subject WHERE subject = $subject LIMIT 1;`,
-      { subject },
-    ))[0];
-    if (marked?.purge_in_progress !== true) {
-      return { subject, aborted: false, note: "该主体不在清理中，无需中止" };
-    }
-    // dot 复核：只允许对已停止的失败轮次原子中止。判定依据是数据库轮次心跳——
-    // 活进程每个删除步骤推进心跳，心跳新鲜即轮次仍在执行，直接拒绝；
-    // 心跳停滞（进程已死/失败轮次已停滞化）才可进入后续进度核查与原子清标。
-    const round = typeof marked.purge_round === "string" ? marked.purge_round : null;
-    const heartbeat = marked.purge_round_heartbeat ? new Date(String(marked.purge_round_heartbeat)).getTime() : 0;
-    if (round !== null && heartbeat > this.now().getTime() - PURGE_ROUND_STALE_MS) {
-      throw new TestKitError("abort_in_progress", "该主体的清理轮次仍在执行中（心跳新鲜），不能中止；轮次停止后才可中止", true);
-    }
-    const snapshot = Array.isArray(marked.purge_workspace_snapshot)
-      ? marked.purge_workspace_snapshot.map((entry) => String(entry))
-      : null;
-    if (!snapshot) {
-      // 没有快照 = 打标发生在快照机制上线前或写入不完整——正是「进度不确定」，
-      // dot 约束下禁止直接清标。
-      throw new TestKitError("abort_unsafe",
-        "无删库快照，无法确定清理进度，禁止直接清标；请用 test_kit_purge 继续清理（幂等）", true);
-    }
-    const presentRows = rows(await db.query(
-      `SELECT db_name, status FROM workspace WHERE owner_subject = $subject;`,
-      { subject },
-    ));
-    const presentByDb = new Map(presentRows.map((entry) => [String(entry.db_name), String(entry.status ?? "")]));
-    const missingRows = snapshot.filter((dbName) => !presentByDb.has(dbName));
-    // 物理库目录：INFO FOR NS 是真实 catalog，不靠行状态推断。
-    const catalogRaw = await db.query(`INFO FOR NS;`);
-    const catalog = (Array.isArray(catalogRaw) ? catalogRaw[0] : null) as { databases?: Record<string, unknown> } | null;
-    if (!catalog?.databases || typeof catalog.databases !== "object") {
-      throw new TestKitError("abort_unsafe", "物理库目录不可用，无法确定清理进度，禁止清标", true);
-    }
-    const existingDbs = new Set(Object.keys(catalog.databases));
-    // 行在但库不在：除非行仍处于开通中（库本来就还没建），否则是已发生的不可逆删除。
-    const missingDbs = snapshot.filter((dbName) => {
-      if (existingDbs.has(dbName)) return false;
-      const status = presentByDb.get(dbName);
-      return status !== "provisioning" && status !== "provisioning_error";
-    });
-    if (missingRows.length > 0 || missingDbs.length > 0) {
-      throw new TestKitError("abort_unsafe",
-        `清理已进入不可逆阶段（${missingRows.length} 个库行已删、${missingDbs.length} 个物理库已删），禁止清标；`
-        + "请用 test_kit_purge 继续清理到底（幂等）", true);
-    }
-    // 零进度确认后的原子清标（dot 复核）：单条 UPDATE 携带轮次条件——
-    // 若此刻另一轮次已接管（round 变了）或心跳被推进（轮次复活），条件不匹配零写入，
-    // 绝不出现「中止清掉运行中轮次的标记」。轮次为 NONE（认领前崩溃的残态）时以 NONE 匹配。
-    // NONE 不参与等值比较（SurrealQL 语义），轮次缺失与存在分两条语句形状。
-    const clearSql = round === null
-      ? `UPDATE test_subject SET purge_in_progress = NONE, purge_workspace_snapshot = NONE,
-           purge_round = NONE, purge_round_heartbeat = NONE
-         WHERE subject = $subject AND purge_in_progress = true
-           AND purge_round IS NONE AND purge_round_heartbeat IS NONE
-         RETURN AFTER;`
-      : `UPDATE test_subject SET purge_in_progress = NONE, purge_workspace_snapshot = NONE,
-           purge_round = NONE, purge_round_heartbeat = NONE
-         WHERE subject = $subject AND purge_in_progress = true
-           AND purge_round = $round AND purge_round_heartbeat = $heartbeat
-         RETURN AFTER;`;
-    const cleared = rows(await db.query(
-      clearSql,
-      {
-        subject,
-        round,
-        heartbeat: marked.purge_round_heartbeat ?? null,
-      },
-    ));
-    if (cleared.length === 0) {
-      throw new TestKitError("abort_in_progress", "轮次状态在核查期间变化（可能有新轮次接管），中止未生效；请重新评估", true);
-    }
-    return {
-      subject,
-      aborted: true,
-      note: "已中止：删除尚未开始，标记已清除，续期恢复可用。"
-        + "注意：若 purge 已执行过 IdP 禁用，账号停用不可经 test-kit 恢复（受限停用是单向的）；"
-        + "该账号无法再登录，但登记与数据完整保留",
-    };
-  }
-
-  // ---- internals ----
 
   private authorize(actor: TestKitActor): void {
     if (!actor.capabilities.includes("test.provision")) {
