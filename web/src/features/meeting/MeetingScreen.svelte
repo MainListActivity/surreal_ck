@@ -1,7 +1,7 @@
 <script lang="ts">
   import { meetingCatalog, meetingFeedback } from "../../lib/i18n/meeting";
   import { currentDraftNamespace, loadDrafts } from "../../lib/session-draft";
-  import { clearMeetingPresenceDrafts as clearPresenceDrafts, saveMeetingPresence } from "../../lib/meeting-presence-draft";
+  import { clearMeetingPresenceDrafts as clearPresenceDrafts, resolvePresencePin, saveMeetingPresence } from "../../lib/meeting-presence-draft";
   import { meetingZh } from "../../lib/i18n/meeting.zh";
   import { onDestroy, onMount } from "svelte";
   import {
@@ -300,28 +300,36 @@
         host: view.isHost === true,
         title: "",
       };
-      if (!presenceNamespace) presenceNamespace = currentDraftNamespace();
+      // 钉子失效（离会已清/切库/换号）即按当下空间重钉——同组件二次入会必须能保存新席位（dot②）。
+      presenceNamespace = resolvePresencePin(presenceNamespace);
       saveMeetingPresence(presenceNamespace, payload, window.location.pathname + window.location.search);
     } else if ((stage === "lobby" || stage === "finished") && wasInRoomThisSession) {
       // 只在「本会话曾在会、随后退出或终止」时清除——大厅本身是恢复入口的
       // 落点，进大厅就清会把上一会话的席位草稿在恢复前销毁。
       wasInRoomThisSession = false;
       clearMeetingPresenceDrafts();
+      presenceNamespace = null; // 离会清钉（dot②）
     }
   });
+
+  // 恢复/忽略的对象是「当前空间」里的上一会话遗留（大厅尚未钉钉子），
+  // 必须按当前空间真删——只藏卡不删草稿即泄漏（dot③）。
+  function clearRestorablePresence(): void {
+    clearPresenceDrafts(currentDraftNamespace());
+  }
 
   function restoreMeetingPresence(): void {
     const entry = loadDrafts("meeting-presence")[0];
     const payload = entry?.value as MeetingPresencePayload | undefined;
     if (!payload?.code) return;
-    clearMeetingPresenceDrafts();
+    clearRestorablePresence();
     joinCode = payload.code;
     meetingRestore = null;
     openPrejoin({ kind: "join", code: payload.code });
   }
 
   function discardMeetingPresence(): void {
-    clearMeetingPresenceDrafts();
+    clearRestorablePresence();
     meetingRestore = null;
   }
 

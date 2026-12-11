@@ -36,15 +36,17 @@ function buildRuneModule(rel: string, out: string) {
 const HARNESS = `
 <script>
   import { watchFormDrafts } from "./.build-form-capture.mjs";
-  let { sheetId, restored } = $props();
+  let { sheetId } = $props();
   let draft = $state({});
+  let restoredState = $state(false);
   watchFormDrafts({
     sheetId: () => sheetId,
     values: () => draft,
-    restored: () => restored,
+    restored: () => restoredState,
     pagePath: () => "/forms",
   });
   export function type_(key, value) { draft = { ...draft, [key]: value }; }
+  export function setRestored(v) { restoredState = v; }
 </script>
 `;
 
@@ -68,31 +70,30 @@ beforeEach(() => {
   window.sessionStorage.clear();
 });
 
-test("真实挂载：恢复未完成时空表单不销毁存量草稿；恢复落地后输入确实写草稿（dot①）", async () => {
+test("真实挂载·同一实例：恢复未落地不动作、同实例翻牌后输入确实捕获（dot①）", async () => {
   const { configureSessionDrafts, saveDraft, loadDrafts } = await import("../../../lib/session-draft");
   configureSessionDrafts("user-a", "ws_a");
-  // 上一会话留下的草稿
   saveDraft({ kind: "form-field", key: "sheet/sheet-1", label: "l", value: { sheetId: "sheet-1", values: { title: "旧" } }, pagePath: "/forms" });
 
-  // 恢复未完成（restored=false）挂载——捕获 effect 首跑提前返回
-  const { component, flushSync } = await mountHarness({ sheetId: "sheet-1", restored: false });
+  // 同一实例全程：restored=false 挂载 → 输入不写 → 翻牌 → 再输入必写
+  const { component, flushSync } = await mountHarness({ sheetId: "sheet-1" });
   await flush();
-  // 存量草稿必须还在——空表单的 removeDraft 不得抢跑
-  expect(loadDrafts("form-field").length).toBe(1);
+  expect(loadDrafts("form-field").length).toBe(1); // 存量草稿不销毁
 
-  // 恢复未完成期间输入也不写
   component.type_("title", "x");
   flushSync();
   await flush();
-  expect(loadDrafts("form-field")[0]?.value).toMatchObject({ values: { title: "旧" } });
+  expect(loadDrafts("form-field")[0]?.value).toMatchObject({ values: { title: "旧" } }); // 恢复前输入不写
 
-  // 恢复落地（$state 翻牌）——effect 必须因响应式订阅重跑；随后输入立即被捕获
-  const { component: live, flushSync: flush2 } = await mountHarness({ sheetId: "sheet-1", restored: true });
-  live.type_("title", "新输入");
-  flush2();
+  // 关键回归：同一挂载实例内翻牌——若标志非响应式，此后输入永远不被捕获
+  component.setRestored(true);
+  flushSync();
   await flush();
-  const entries = loadDrafts("form-field");
-  const hit = entries.find((e) => (e.value as { values?: Record<string, unknown> }).values?.title === "新输入");
+  component.type_("title", "翻牌后输入");
+  flushSync();
+  await flush();
+  const hit = loadDrafts("form-field").find((e) =>
+    (e.value as { values?: Record<string, unknown> }).values?.title === "翻牌后输入");
   expect(hit).toBeTruthy();
-  expect((hit!.value as { values: Record<string, unknown> }).values.title).toBe("新输入");
 });
+

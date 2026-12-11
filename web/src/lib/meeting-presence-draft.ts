@@ -37,3 +37,14 @@ export function clearMeetingPresenceDrafts(pinned: string | null): void {
     removeDraft("meeting-presence", entry.key, pinned);
   }
 }
+
+/** 入会时的钉子决议：旧钉仍有效沿用；失效（离会已清/切库/换号）则重钉当前空间。
+ * 返回 null 表示当前无命名空间（未配置）——不保存。 */
+export function resolvePresencePin(pinned: string | null): string | null {
+  return presencePinnedNamespace(pinned) ?? currentDraftNamespace();
+}
+
+/** 离会清钉——同组件二次入会必须按当时空间重新钉住（dot 口径②）。 */
+export function resetPresencePin(): null {
+  return null;
+}
