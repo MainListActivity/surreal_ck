@@ -1,3 +1,5 @@
+import { drainServer } from "./http-shutdown";
+import { employeeDrainBudget, type ShutdownStage } from "./process-shutdown";
 import { createApp } from "./app";
 import { env } from "./env";
 import { startPaddleBillingCountryBackfill } from "./billing/paddle-billing-country";
@@ -6,6 +8,7 @@ import { startPaddleReconciliationLoop } from "./billing/paddle-reconciliation";
 import { startPaddleLicenseReminders } from "./delivery/license-reminders";
 import { closeRootConnection, getRootDatabaseSession, initRootConnection, removeRootWorkspaceDatabase, withRootDatabaseSessions } from "./db/root-connection";
 import { closeStreamsForRestart } from "./stream-restart";
+import { flushSharedHttpLog } from "./middleware/logger";
 import { closeHealthProbe, initHealthProbe } from "./db/health-probe";
 import { ensureSystemSchema } from "./db/system-schema";
 import { ensurePlatformContentSchema } from "./content/schema";
@@ -24,7 +27,8 @@ import { startNativeMeetingGc } from "./db/native-meeting-gc";
 import { startLegalRetention } from "./db/legal-retention";
 import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
-import { createIdpAdminClientFromEnv, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
+import { runMonitorSubjectRenewal } from "./test-kit/monitor-renewal";
+import { createIdpAdminClientFromEnv, createIdpDisableUser, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
 import { startFunnelLoop, type FunnelLoopHandle } from "./funnel/loop";
 import {
@@ -42,6 +46,7 @@ import {
   startNativeQuotaRuntime,
   type NativeQuotaRuntimeHandle,
 } from "./quota/runtime";
+import { startAttachmentReconciliation } from "./claims-portal/attachment-reconciliation";
 import { startProvisioningConvergence } from "./workspaces/provisioning-convergence";
 import { logMemoryProfile, memoryProfileEnabled } from "./memory-profile";
 import { startInvitationConvergence } from "./invitations/invitation-convergence";
@@ -108,7 +113,7 @@ export type StartServerDeps = {
 
 export type RunningServer = {
   server: ServerHandle;
-  shutdown(signal: string): Promise<void>;
+  shutdown(signal: string, stage?: (name: ShutdownStage) => void): Promise<void>;
 };
 
 export async function startServer(deps: StartServerDeps = {}): Promise<RunningServer> {
@@ -200,6 +205,9 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
                 },
               },
               dropDatabase: removeRootWorkspaceDatabase,
+              disableIdpUser: createIdpDisableUser(createIdpAdminClientFromEnv({
+                secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
+              })),
               cancelIdpProvision,
             });
           } catch (cause) {
@@ -215,15 +223,38 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
           cleaning = true;
           try { await tick(runFailedTestKitInvitationReaper); } finally { cleaning = false; }
         };
+        // 登记监控主体确定性续期（老板裁决：服务端续期，不依赖任何人或 AI）——
+        // 距到期不足 15 天自动续 30 天，失败走公司 ops_alert。每小时一轮。
+        const monitorSubjects = env.TEST_KIT_MONITOR_SUBJECTS ?? [];
+        const renewTick = async () => {
+          if (monitorSubjects.length === 0) return;
+          try {
+            await runMonitorSubjectRenewal({
+              systemDb: {
+                async query(sql, params) {
+                  return (await getRootDatabaseSession("_system")).query(sql, params);
+                },
+              },
+              subjects: monitorSubjects,
+            });
+          } catch (cause) {
+            console.error("[monitor-renewal] tick failed; retry next tick", {
+              message: cause instanceof Error ? cause.message : String(cause),
+            });
+          }
+        };
         expire();
         void cleanup();
+        void renewTick();
         const timer = setInterval(expire, intervalMs);
         const cleanupTimer = setInterval(() => { void cleanup(); }, 60_000);
+        const renewTimer = setInterval(() => { void renewTick(); }, 3600_000);
         return { stop: () => {
           if (stopped) return;
           stopped = true;
           clearInterval(timer);
           clearInterval(cleanupTimer);
+          clearInterval(renewTimer);
         } };
       });
   const startConvergence = deps.startProvisioningConvergence
@@ -323,6 +354,7 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
   const handles = backgroundWorkers ? startBackgroundWorkers() : {};
   logMemoryProfile("background-workers-started", true);
   const trialJobWorker = backgroundWorkers && !selfHosted ? app.startTrialJobWorker?.() : undefined;
+  const attachmentReconciliation = backgroundWorkers && envName !== "test" ? startAttachmentReconciliation() : undefined;
   const provisioningConvergence = backgroundWorkers ? startConvergence() : undefined;
   const invitationConvergence = backgroundWorkers ? startInviteConvergence() : undefined;
   // 引用解析校对是可重放的派生数据，扫描全部引用需数分钟：放到监听之后由正式进程后台跑，桥接进程不跑。
@@ -338,16 +370,21 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
 
   return {
     server,
-    async shutdown(signal: string): Promise<void> {
+    async shutdown(signal: string, stage: (name: ShutdownStage) => void = () => {}): Promise<void> {
+      const started = performance.now();
       if (memoryProfileTimer) clearInterval(memoryProfileTimer);
       console.info("[server] shutting down", { signal });
+      flushSharedHttpLog();
       // 先以 1012 主动关闭存活流式连接：客户端立即重连（发布期间落到桥接），
       // 而不是挂到 drain 超时后被强制断开。帧带游标可续传，关闭无损。
       const closedStreams = closeStreamsForRestart();
       if (closedStreams > 0) console.info("[server] streams closed for restart", { count: closedStreams });
       // 再停监听并排空在途请求，再停后台循环、关数据库连接：关停窗口内的请求不会撞上已关闭的 root。
-      await drainServer(server, shutdownDrainMs);
+      stage("http-drain");
+      const finishHttp = await drainServer(server, Math.min(shutdownDrainMs, 10_000), stage);
+      stage("workers");
       trialJobWorker?.stop();
+      attachmentReconciliation?.stop();
       provisioningConvergence?.stop();
       invitationConvergence?.stop();
       reconcileLoop?.stop();
@@ -355,24 +392,39 @@ export async function startServer(deps: StartServerDeps = {}): Promise<RunningSe
       paddleReconciliation?.stop();
       paddleBillingCountry?.stop();
       chargebackAlerts?.stop();
+      stage("license");
       await licenseReminders?.stop();
+      stage("meeting-gc");
       await nativeMeetingGc?.stop();
       quotaRuntime.stop();
       testSubjectReaper?.stop();
       legalRetention?.stop();
       if (backgroundWorkers) {
+        stage("leases");
         await Promise.all([
           employeeReconciler?.stop(),
-          stopEmployeeTriggerRuntime({ deadlineMs: env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS }),
+          stopEmployeeTriggerRuntime({
+            deadlineMs: employeeDrainBudget(
+              performance.now() - started,
+              env.EMPLOYEE_RUNTIME_SHUTDOWN_DEADLINE_MS,
+              env.EMPLOYEE_SHUTDOWN_ABORT_GRACE_MS,
+            ),
+          }),
         ]);
+        stage("employees");
         await stopEmployeeRuntime();
       }
       citationReconcile?.abandon();
       contentCopyAudit?.abandon();
+      stage("publisher");
       await (deps.closeContentPublisherSession ?? closeContentPublisherSession)();
+      stage("projection");
       await (deps.closeContentProjectionSession ?? closeContentProjectionSession)();
+      stage("probe");
       await closeProbe();
+      stage("root");
       await closeRoot();
+      finishHttp?.();
     },
   };
 
@@ -480,17 +532,3 @@ type BackgroundWorkerHandles = {
   testSubjectReaper?: { stop(): void };
   employeeReconciler?: EmployeeReconcilerHandle;
 };
-
-async function drainServer(server: ServerHandle, drainMs: number): Promise<void> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const drained = Promise.resolve(server.stop()).then(() => true);
-  const timedOut = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), drainMs);
-  });
-  const finished = await Promise.race([drained, timedOut]);
-  clearTimeout(timer);
-  if (!finished) {
-    console.warn("[server] in-flight requests still open after drain window; closing them", { drainMs });
-    await server.stop(true);
-  }
-}

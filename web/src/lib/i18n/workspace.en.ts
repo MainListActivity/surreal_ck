@@ -23,7 +23,7 @@ export const workspaceEn = {
   accountError: "Could not change your sign-in status. Please try again.",
   trialTitle: "Start your 7-day Pro trial",
   checkingEligibility: "Checking trial eligibility…",
-  notEligible: "Your account doesn’t have a workspace yet.",
+  notEligible: "This account has no trial eligibility available.",
   trialExitHint: "Starting a trial requires trial eligibility; you can also be invited to join an existing workspace. If you have questions, reach the team via “Jiji Support” in the bottom-right corner.",
   trialExitLinkLabel: "Apply for a trial on our website",
   inviteHint: "If you’ve been invited, use the link from your inviter to join the workspace.",

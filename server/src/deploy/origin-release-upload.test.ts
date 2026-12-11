@@ -62,7 +62,7 @@ export function runUpload(failAt: number, workflowPath: string = WORKFLOW_PATH) 
   writeFileSync(join(work, "scripts", "deploy", "origin-release.sh"), readFileSync(SCRIPT_SOURCE));
   writeFileSync(
     join(bin, "scp"),
-    `#!/usr/bin/env bash\nn=$(cat "${countFile}" 2>/dev/null || echo 0)\nn=$((n+1))\necho "$n" > "${countFile}"\necho "scp #$n $*" >> "${callLog}"\nif [ "$n" = "${failAt}" ]; then exit 1; fi\nexit 0\n`,
+    `#!/usr/bin/env bash\nn=$(cat "${countFile}" 2>/dev/null || echo 0)\nn=$((n+1))\necho "$n" > "${countFile}"\necho "scp #$n $*" >> "${callLog}"\nif [ "$n" = "${failAt}" ]; then echo fixture-private-diagnostic >&2; exit 1; fi\nexit 0\n`,
   );
   writeFileSync(join(bin, "ssh"), `#!/usr/bin/env bash\necho "ssh $*" >> "${callLog}"\nexit 0\n`);
   chmodSync(join(bin, "scp"), 0o755);
@@ -78,6 +78,7 @@ export function runUpload(failAt: number, workflowPath: string = WORKFLOW_PATH) 
   return {
     exitCode: proc.exitCode ?? -1,
     calls: readCalls(callLog),
+    publicOutput: Buffer.concat([proc.stdout, proc.stderr]).toString(),
     workDir: work,
     stepBody,
   };
@@ -87,6 +88,8 @@ type UploadRun = ReturnType<typeof runUpload>;
 
 // 失败上传的清理断言：恰好一次远端清理，且清理的是本次三类暂存件。
 function assertFailedUploadCleaned(r: UploadRun) {
+  expect(r.publicOutput).toContain("stage=origin_upload status=failed");
+  expect(r.publicOutput).not.toContain("fixture-private-diagnostic");
   const ssh = r.calls.filter((c) => c.startsWith("ssh "));
   expect(ssh).toHaveLength(1);
   expect(ssh[0]).toContain(REMOTE_CLEANUP);
@@ -95,9 +98,9 @@ function assertFailedUploadCleaned(r: UploadRun) {
 describe("G2 上传步骤 scp 失败（执行级，真实上传步骤脚本体）", () => {
   test("提取到的步骤体包含三次上传与失败清理，且不含激活命令", () => {
     const body = uploadStepBody();
-    expect(body).toContain("scp -q env.additions");
-    expect(body).toContain("scp -q release.tar.gz");
-    expect(body).toContain("scp -q scripts/deploy/origin-release.sh");
+    expect(body).toContain("stage_upload env.additions");
+    expect(body).toContain("stage_upload release.tar.gz");
+    expect(body).toContain("stage_upload scripts/deploy/origin-release.sh");
     expect(body).toContain("trap cleanup_staged EXIT");
     expect(body).not.toMatch(/systemctl|--launch|--recover/);
   });

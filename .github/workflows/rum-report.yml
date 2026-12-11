@@ -4,30 +4,40 @@ on:
   workflow_dispatch:
     inputs:
       hours:
-        description: "回看小时数（默认 24）"
+        description: "最近一个完整 UTC 日（固定 24 小时）"
         required: false
+        type: choice
+        options: ["24"]
         default: "24"
 
 # 只读查询入口的生产执行路径：复用 CI 已有 CLOUDFLARE_* secrets，
-# 不经任何人手抄凭证；输出在 workflow 日志与 artifact。
+# 不经任何人手抄凭证；仅输出经小样本抑制的公开摘要；不上传 artifact。
 permissions:
   contents: read
 
 jobs:
   report:
+    if: github.ref == 'refs/heads/main' && github.ref_type == 'branch'
     runs-on: ubuntu-latest
     # CF secrets 为 production 环境作用域；workflow_dispatch 默认在 main 上运行，满足分支保护。
     environment:
       name: production
+    env:
+      REPORT_HOURS: ${{ inputs.hours }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate dispatch inputs offline
+        run: node scripts/ci/manual-report-input.mjs rum "$REPORT_HOURS"
       - name: Query RUM p75
         env:
           CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/rum-report.mjs --hours "${{ inputs.hours || '24' }}" | tee rum-report.txt
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
-        with:
-          name: rum-report
-          path: rum-report.txt
-          retention-days: 30
+        run: |
+          if ! (set -e; node scripts/rum-report.mjs --hours "$REPORT_HOURS") >"$RUNNER_TEMP/report.txt" 2>/dev/null; then
+            echo "stage=rum_report status=failed"; exit 1
+          fi
+          echo "stage=rum_report status=ok"
+          cat "$RUNNER_TEMP/report.txt"

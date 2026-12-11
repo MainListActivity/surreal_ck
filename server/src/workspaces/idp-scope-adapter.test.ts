@@ -16,6 +16,21 @@ async function expectUpstreamError(exchange: Promise<unknown>, details?: OidcUps
 }
 
 describe("IdP token scope adapter", () => {
+  test("workspace token exchange refuses reserved/configured content targets before any transport", async () => {
+    const previousEnv = { ...env };
+    const previousFetch = globalThis.fetch;
+    let calls = 0;
+    try {
+      overrideEnv({ CONTENT_DATABASE: "ws_library" });
+      stubFetch(async () => { calls++; throw new Error("unexpected transport"); });
+      for (const db of ["_system", "platform_content", "ws_library", "", "ws_x "]) {
+        await expect(createIdpTokenScopeAdapter().updateUserScope({ subjectToken: "synthetic", scope: { db, ac: "admin" } }))
+          .rejects.toThrow("Invalid workspace scope");
+      }
+      expect(calls).toBe(0);
+    } finally { overrideEnv(previousEnv); globalThis.fetch = previousFetch; }
+  });
+
   test("exchanges user subject_token with confidential client credentials", async () => {
     const previousEnv = { ...env };
     const previousFetch = globalThis.fetch;

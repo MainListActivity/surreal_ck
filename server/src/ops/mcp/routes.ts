@@ -542,6 +542,7 @@ function buildServer(
     testKitTool("test_kit_provision", "开通测试账号",
       "新建一个测试账号：IdP 用户 + trial workspace + 100 AI 额度，登记为 30 天到期的测试主体，并一次性返回激活链接（浏览器打开设置密码；接口不经手密码）。"
       + "入参 email（须匹配规则里的邮箱正则、从未用过；一个邮箱 = 一个账号，重复调用同一 email 是幂等的）、displayName、workspaceSlug（小写 kebab-case、未被占用）、可选 workspaceName。"
+      + "可选 trialReady=true：试用就绪模式——不建工作区/额度，只交付「已激活可登录、有试用资格、零工作区」的用户（前端 CreateWorkspaceDialog 开通流程实测用）。"
       + "返回 status=processing 时稍后用同一 email 调 test_kit_status。",
       (args) => testKitService.provision(operator, args));
     testKitTool("test_kit_status", "查询测试账号开通进度",
@@ -553,8 +554,11 @@ function buildServer(
     testKitTool("test_kit_add_member", "把测试账号加入测试 workspace",
       "入参 workspaceSlug、email、可选 isAdmin（默认 false）、displayName。被加入的 email 必须是本 agent 开的未到期测试账号；workspace 必须由本 agent 开的账号或运营登记的测试账号拥有（后者只能加普通成员）。被加入者首次登录后按邮箱绑定。",
       (args) => testKitService.addMember(operator, args));
+    testKitTool("test_kit_renew", "续期测试账号",
+      "入参 subject。把本 agent 开的测试账号（含其名下测试 workspace）到期时间顺延 30 天；到期前可反复续期——合成监控等长效主体用它避免被 30 天回收。",
+      (args) => testKitService.renew(operator, args));
     testKitTool("test_kit_purge", "立即清理测试账号",
-      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。",
+      "不可逆：删除本 agent 开的测试账号的登记与成员索引，并整库删除它自己拥有的 workspace（它加入的别人的 workspace 保留）。入参 subject 与 confirm=\"purge <subject>\"。成功返回 {subject, workspacesPurged, workspacesSkipped}；对已清理过的账号重复调用返回 {subject, alreadyPurged:true, ...}，是幂等结果不是报错。purge 开始前会打持久「清理中」标记（续期见到即拒）；中途失败的重试就是「继续清理」——直接重调本工具即可，幂等无副作用。",
       (args) => testKitService.purge(operator, args));
   }
 }

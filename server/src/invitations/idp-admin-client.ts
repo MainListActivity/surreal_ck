@@ -125,7 +125,12 @@ export class HttpIdpAdminClient {
     const timeout = input.cancellationToken ? AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS) : undefined;
     const signal = timeout && input.signal ? AbortSignal.any([timeout, input.signal]) : timeout ?? input.signal;
     const tenantId = await this.resolveTenantId(signal);
-    const res = await this.admin(`/admin/tenants/${tenantId}/users`, {
+    // test-kit 开通（cancellationToken 仅存在于该链路）走专用开户入口：
+    // 服务端据路径显式写固定测试标记——普通入口永不打标（dot 复核终版）。
+    const path = input.cancellationToken
+      ? `/admin/tenants/${tenantId}/users/test-provision`
+      : `/admin/tenants/${tenantId}/users`;
+    const res = await this.admin(path, {
       method: "POST",
       signal,
       body: JSON.stringify({
@@ -163,6 +168,68 @@ export class HttpIdpAdminClient {
       created: true,
       activationUrl: typeof body?.activation_url === "string" ? body.activation_url : null,
     };
+  }
+
+  /**
+   * 禁用用户：先 user.read 列表按 id 核对——已 disabled 幂等成功（无需写权）；
+   * active/provisioned 才 PATCH {status:"disabled"}。refresh 路径查账号状态，
+   * 禁用后立即拒绝；已签发 access token 最长存活一个 TTL（1h）后自然过期。
+   * PATCH 404 user_not_found 幂等视为已不存在（核对与写入之间的删除竞态）。
+   * 其他失败抛错——purge 链据此判失败并重试，不静默放过仍然可登录的主体。
+   */
+  async disableUser(userId: string): Promise<void> {
+    const signal = AbortSignal.timeout(IDP_ADMIN_TIMEOUT_MS);
+    const tenantId = await this.resolveTenantId(signal);
+    // 先用已有的 user.read 按 id 精确核对（老板裁决：production provision 主体不授予
+    // user.write——它无租户与用户范围，等于能停用任意租户任意用户）。
+    // 同租户同 id 且已是 disabled → 幂等成功，不发 PATCH、不需要写权；
+    // 查不到、查询失败、状态不明一律拒绝——purge 链 fail closed，不前进。
+    const listRes = await this.admin(`/admin/tenants/${tenantId}/users`, { signal });
+    const listBody = await listRes.json().catch(() => null) as { users?: unknown[] } | null;
+    if (!listRes.ok || !Array.isArray(listBody?.users)) {
+      throw new IdpAdminError(
+        "idp-admin-disable-precheck-failed",
+        `IdP 禁用前核对失败：用户列表不可用（${listRes.status}）——不按已禁用处理`,
+        listRes.status,
+      );
+    }
+    const existing = listBody.users.map(asUser).find((u) => u !== null && u.id === userId);
+    if (!existing) {
+      throw new IdpAdminError(
+        "idp-admin-disable-precheck-failed",
+        `IdP 禁用前核对失败：同租户按 id 查不到 ${userId}——不按已禁用处理`,
+      );
+    }
+    if (existing.status === "disabled") return;
+    if (existing.status !== "active" && existing.status !== "provisioned") {
+      throw new IdpAdminError(
+        "idp-admin-disable-precheck-failed",
+        `IdP 禁用前核对失败：用户 ${userId} 状态不明（${existing.status}）——不按已禁用处理`,
+      );
+    }
+    const res = await this.admin(`/admin/tenants/${tenantId}/users/${encodeURIComponent(userId)}`, {
+      method: "PATCH",
+      signal,
+      body: JSON.stringify({ status: "disabled" }),
+    });
+    if (res.status === 404) {
+      // 只把明确的 user_not_found 视作「已不存在、无物可禁」；租户级 404（tenant_not_found）
+      // 或无法解析的 404 说明路由/租户解析出错，禁用其实没生效——必须抛错而不是吞掉。
+      const body = await res.json().catch(() => null) as { error?: unknown } | null;
+      if (body?.error === "user_not_found") return;
+      throw new IdpAdminError(
+        "idp-admin-disable-failed",
+        `IdP 禁用用户返回非预期 404（${typeof body?.error === "string" ? body.error : "无错误码"}）——不按已禁用处理`,
+        res.status,
+      );
+    }
+    if (!res.ok) {
+      throw new IdpAdminError(
+        "idp-admin-disable-failed",
+        `IdP 禁用用户失败（${res.status}）——若为 403，服务主体缺 user.write scope，需管理员授权后重试`,
+        res.status,
+      );
+    }
   }
 
   async cancelProvision(cancellationToken: string): Promise<void> {
@@ -256,6 +323,15 @@ export function createIdpProvisionCancellation(source: IdpAdminClientSource) {
     const idp = await source();
     if (!idp) throw new Error("IdP provision token 未配置");
     await idp.cancelProvision(cancellationToken);
+  };
+}
+
+/** 由客户端来源装配禁用器；token 缺失时抛错（调用方 purge 链 fail closed）。 */
+export function createIdpDisableUser(source: IdpAdminClientSource) {
+  return async (userId: string): Promise<void> => {
+    const idp = await source();
+    if (!idp) throw new Error("IdP provision token 未配置");
+    await idp.disableUser(userId);
   };
 }
 

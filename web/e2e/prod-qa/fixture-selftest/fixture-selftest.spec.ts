@@ -10,6 +10,7 @@ const PORT = 18_791;
 
 test.beforeAll(async () => {
   process.env.QA_BASE_URL = `http://127.0.0.1:${PORT}`;
+  process.env.QA_FIXTURE = "1";
   server = await startFixtureServer(PORT);
 });
 

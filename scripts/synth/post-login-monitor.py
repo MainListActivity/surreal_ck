@@ -37,10 +37,14 @@ _spec.loader.exec_module(production_probe)  # type: ignore[union-attr]
 # origin 主机，用同一 source、以 key 区分事件类别（与公开面拨测同一先例）。
 ALERT_SOURCE = "surreal-ck-host"
 INCIDENT_KEY = "post-login-synth:monitor"
+# 演练与真实告警分 key（dot/老板复核）：演练 incident 不得吸收真实告警——
+# 共用 key 时真实故障会被合并进标题 [演练] 的任务，值班者会当演练忽略。
+DRILL_INCIDENT_KEY = "post-login-synth:drill"
 NOT_ENABLED_KEY = "post-login-synth:not-enabled"
 NOT_ENABLED_THRESHOLD = 2  # 连续 2 个调度日未启用即告警（监控没跑不能静默）
 STATE_DIR = Path(".synth-state")
-STATE_FILE = STATE_DIR / "state.json"
+# 演练与真实状态隔离（dot 复核）：drill_fail 走 state-drill.json——演练计数不污染真实 incident。
+STATE_FILE = STATE_DIR / os.environ.get("SYNTH_STATE_NAME", "state.json")
 SUMMARY_FILE = "synth-summary.jsonl"
 THRESHOLD = 2
 
@@ -76,9 +80,9 @@ def send_alert(alert: dict) -> None:
     production_probe.send_company_ops_alert(alert, {}, local=False)
 
 
-def build_alert(state: dict, *, title: str) -> dict:
+def build_alert(state: dict, *, title: str, key: str = INCIDENT_KEY) -> dict:
     return {
-        "key": INCIDENT_KEY,
+        "key": key,
         "severity": "warning",
         "title": title,
         "detail": {
@@ -189,6 +193,179 @@ def clear_not_enabled(state: dict) -> None:
     state["notEnabledAlerted"] = False
 
 
+def collect_cred_bases() -> list[str]:
+    """全部 QA 凭证原文（synth 用 LOGIN，prod-qa 还有 MEMBER/OPS 等角色）。"""
+    creds: dict[str, str] = {}
+    for key, value in os.environ.items():
+        if key.startswith("QA_") and (key.endswith("_EMAIL") or key.endswith("_PASSWORD")) and value:
+            creds[key] = value
+    bases: list[str] = []
+    for value in creds.values():
+        if len(value) >= 4 and value not in bases:
+            bases.append(value)
+    for key, value in creds.items():
+        if key.endswith("_EMAIL") and "@" in value:
+            local = value.split("@")[0]
+            if len(local) >= 4 and local not in bases:
+                bases.append(local)
+            pre = local.split("+")[0]
+            if len(pre) >= 4 and pre not in bases:
+                bases.append(pre)
+    return bases
+
+
+def build_needles(bases: list[str]) -> list[bytes]:
+    """len>=4 全前缀（含 HTML/URL 编码变体），最长优先。"""
+    from html import escape as html_escape
+    from urllib.parse import quote as url_quote
+
+    needles: list[bytes] = []
+    for base in bases:
+        for variant in {base, html_escape(base), url_quote(base)}:
+            encoded = variant.encode("utf-8")
+            for end in range(4, len(encoded) + 1):
+                prefix = encoded[:end]
+                if prefix not in needles:
+                    needles.append(prefix)
+    needles.sort(key=len, reverse=True)
+    return needles
+
+
+def iter_blob_entries(root: Path):
+    """产出 (名称, 字节)：普通文件原文 + zip 逐条目。png 也扫（编码内容可能有明文段）。"""
+    import zipfile as _zf
+
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        try:
+            if path.suffix == ".zip":
+                with _zf.ZipFile(path, "r") as archive:
+                    for name in archive.namelist():
+                        yield f"{path.name}:{name}", archive.read(name)
+            else:
+                yield str(path), path.read_bytes()
+        except (OSError, _zf.BadZipFile):
+            continue
+
+
+def verify_no_credentials(root: Path) -> list[str]:
+    """验证 root 下不存在任何凭证 len>=4 前缀。返回命中描述列表（空=通过）。"""
+    needles = build_needles(collect_cred_bases())
+    if not needles:
+        return ["无可用凭证 needle——无法验证，按失败处理"]
+    hits: list[str] = []
+    for name, data in iter_blob_entries(root):
+        for needle in needles:
+            if needle in data:
+                hits.append(f"{name} 含 len={len(needle)} 前缀命中")
+                break
+        if len(hits) >= 10:
+            break
+    return hits
+
+
+# artifact 白名单：只有这些类型允许离开 runner。png/zip/md/txt/json/jsonl 覆盖
+# 截图、trace、error-context、summary——其余一律不上传。
+ARTIFACT_WHITELIST_SUFFIXES = {".png", ".zip", ".md", ".txt", ".json", ".jsonl"}
+
+
+def stage_verify_artifacts(web_dir: Path, dest: Path) -> int:
+    """白名单 staging + 清洗 + 验证。验证不过返回非零——workflow 据此零上传。
+
+    SCRUB_DRILL_INJECT=1 时清洗后注入一段含邮箱原文的 canary 再验证——
+    验证必须失败，证明「脱敏失败=零上传」的闸口有效（故意失败演练）。
+    """
+    import shutil
+
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    copied = 0
+    for root_name in ("e2e/prod-qa/test-results", "test-results"):
+        root = web_dir / root_name
+        if not root.exists():
+            continue
+        for path in root.rglob("*"):
+            if not path.is_file() or path.suffix not in ARTIFACT_WHITELIST_SUFFIXES:
+                continue
+            rel = path.relative_to(web_dir)
+            target = dest / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, target)
+            copied += 1
+    summary = Path(SUMMARY_FILE)
+    if summary.exists():
+        shutil.copy2(summary, dest / SUMMARY_FILE)
+        copied += 1
+    print(f"[synth] staging 白名单拷贝 {copied} 个文件（其余类型不上传）")
+
+    # 对 staging 清洗（复用同一实现——把 dest 伪造成 web_dir 结构）
+    scrubbed_before = verify_no_credentials(dest)
+    if scrubbed_before:
+        # 有凭证命中才需要清洗；scrub_artifacts 走固定目录结构，这里直接对 dest 做
+        _scrub_tree(dest)
+    if os.environ.get("SCRUB_DRILL_INJECT") == "1":
+        email = os.environ.get("QA_LOGIN_EMAIL", "")
+        if email:
+            (dest / "drill-canary.txt").write_text(f"canary: {email}\n", encoding="utf-8")
+            print("[synth] [演练] 已注入未脱敏 canary——验证必须失败、artifact 必须零上传")
+    hits = verify_no_credentials(dest)
+    if hits:
+        print(f"::error::artifact 脱敏验证失败（{len(hits)} 处命中，零上传）：")
+        for hit in hits[:5]:
+            print(f"::error::  {hit}")
+        return 1
+    print("[synth] artifact 脱敏验证通过（len>=4 前缀零命中）")
+    return 0
+
+
+def _scrub_tree(root: Path) -> int:
+    """对任意目录树做凭证字节清洗（zip 逐条目重写）。返回清洗文件数。"""
+    import zipfile
+
+    needles = build_needles(collect_cred_bases())
+    if not needles:
+        return 0
+    replacement = b"***"
+
+    def scrub_bytes(data: bytes) -> bytes:
+        for needle in needles:
+            data = data.replace(needle, replacement)
+        return data
+
+    scrubbed = 0
+    for path in root.rglob("*"):
+        if not path.is_file():
+            continue
+        try:
+            if path.suffix == ".zip":
+                entries: list[tuple[str, bytes]] = []
+                changed = False
+                with zipfile.ZipFile(path, "r") as archive:
+                    for info in archive.infolist():
+                        raw = archive.read(info.filename)
+                        new = scrub_bytes(raw)
+                        if new != raw:
+                            changed = True
+                        entries.append((info.filename, new))
+                if changed:
+                    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+                        for name, data in entries:
+                            archive.writestr(name, data)
+                    scrubbed += 1
+            else:
+                raw = path.read_bytes()
+                new = scrub_bytes(raw)
+                if new != raw:
+                    path.write_bytes(new)
+                    scrubbed += 1
+        except (OSError, zipfile.BadZipFile):
+            continue
+    print(f"[synth] staging 清洗完成：{scrubbed} 个文件含凭证原文已抹除")
+    return scrubbed
+
+
 def scrub_artifacts(web_dir: Path) -> None:
     """artifact 泄露封堵的最后一道：上传前把邮箱/密码原文从 test-results 全盘抹除。
 
@@ -226,15 +403,7 @@ def scrub_artifacts(web_dir: Path) -> None:
                 bases.append(pre)
     if not bases:
         return
-    needles: list[bytes] = []
-    for base in bases:
-        for variant in {base, html_escape(base), url_quote(base)}:
-            encoded = variant.encode("utf-8")
-            for end in range(4, len(encoded) + 1):
-                prefix = encoded[:end]
-                if prefix not in needles:
-                    needles.append(prefix)
-    needles.sort(key=len, reverse=True)
+    needles = build_needles(bases)
     replacement = b"***"
 
     def scrub_bytes(data: bytes) -> bytes:
@@ -278,13 +447,42 @@ def scrub_artifacts(web_dir: Path) -> None:
 
 
 def validate_alert_path() -> int:
-    alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}")
+    alert = build_alert({"consecutiveFailures": THRESHOLD}, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
     try:
         send_alert(alert)
     except Exception as error:
         print(f"::error::演练告警投递失败：{type(error).__name__} {error}")
         return 1
-    print(f"[演练] 告警已投递：key={INCIDENT_KEY} source={ALERT_SOURCE} at={alert['occurred_at']}")
+    print(f"[演练] 告警已投递：key={DRILL_INCIDENT_KEY} source={ALERT_SOURCE} at={alert['occurred_at']}")
+    return 0
+
+
+def drill_failure_round() -> int:
+    """[演练] 一轮合成失败：与真实失败走同一状态机代码路径（计数、开单、重发），
+    只是不跑 playwright。连续两次 dispatch 即可实证跨轮状态保存——
+    第二次应开出 ops_alert（标题 [演练]）。恢复通知由下一轮真实 pass 自然触发，
+    同样作为证据。state 与真实监控共用一份——这正是演练的目的。
+    """
+    state = load_state()
+    state["consecutiveFailures"] += 1
+    print(f"[演练] 记一轮失败（连续第 {state['consecutiveFailures']} 次）")
+    if state["consecutiveFailures"] >= THRESHOLD:
+        if not state["incidentOpen"]:
+            state["incidentOpen"] = True
+            state["incidentStartedAt"] = iso_now()
+            state["incidentDelivered"] = False
+        if not state["incidentDelivered"]:
+            alert = build_alert(state, title=f"[演练] {failure_title()}", key=DRILL_INCIDENT_KEY)
+            try:
+                send_alert(alert)
+                state["incidentDelivered"] = True
+                print(f"[演练] 告警已投递：key={DRILL_INCIDENT_KEY} title={alert['title']}")
+            except Exception as error:
+                print(f"::error::[演练] 告警投递失败（下轮重发）：{type(error).__name__} {error}")
+    else:
+        print(f"[演练] 未达阈值 {THRESHOLD}——本轮不告警，状态已保存待下一轮累计")
+    save_state(state)
+    print(f"[演练] state 已写入：consecutiveFailures={state['consecutiveFailures']} incidentOpen={state['incidentOpen']}")
     return 0
 
 
@@ -293,6 +491,9 @@ def main() -> int:
     parser.add_argument("--validate-alert-path", action="store_true", help="立即发送一次 [演练] 告警验证链路，不触碰状态机")
     parser.add_argument("--mark-not-enabled", action="store_true", help="凭据未配置时记未启用天数并按需告警")
     parser.add_argument("--scrub-only", action="store_true", help="只对 test-results 做凭证清洗后退出（prod-qa 等外部调用）")
+    parser.add_argument("--stage-verify", metavar="DEST", help="白名单 staging + 清洗 + 脱敏验证，验证失败返回非零")
+    parser.add_argument("--drill-fail", action="store_true", help="[演练] 不跑流程直接记一轮失败走真实状态机——验证跨轮状态保存与连续失败告警")
+    parser.add_argument("--scrub-log", metavar="FILE", help="清洗单个日志文件（就地字节替换，公开仓库日志不外泄凭证）")
     args = parser.parse_args()
     if args.validate_alert_path:
         return validate_alert_path()
@@ -301,6 +502,24 @@ def main() -> int:
     if args.scrub_only:
         scrub_artifacts(Path("web"))
         return 0
+    if args.scrub_log:
+        target = Path(args.scrub_log)
+        if not target.exists():
+            print(f"[scrub-log] {target} 不存在——无需清洗")
+            return 0
+        needles = build_needles(collect_cred_bases())
+        raw = target.read_bytes()
+        new = raw
+        for needle in needles:
+            new = new.replace(needle, b"***")
+        if new != raw:
+            target.write_bytes(new)
+            print("[scrub-log] 日志含凭证片段已抹除")
+        return 0
+    if args.stage_verify:
+        return stage_verify_artifacts(Path("web"), Path(args.stage_verify))
+    if args.drill_fail:
+        return drill_failure_round()
 
     web_dir = Path("web")
     if not (web_dir / "node_modules").exists():

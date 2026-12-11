@@ -1,0 +1,68 @@
+name: Release admission
+on:
+  workflow_call:
+    inputs:
+      sha:
+        type: string
+        required: true
+
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    env:
+      RELEASE_SHA: ${{ inputs.sha }}
+    steps:
+      - name: Verify caller and target binding before checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          prod="$GITHUB_REPOSITORY/.github/workflows/deploy-production.yml@refs/heads/main"
+          manual="$GITHUB_REPOSITORY/.github/workflows/deploy-origin-manual.yml@refs/heads/main"
+          [[ "$GITHUB_REPOSITORY" == MainListActivity/surreal_ck && "$GITHUB_REF" == refs/heads/main ]]
+          [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          case "$GITHUB_EVENT_NAME:$GITHUB_WORKFLOW_REF" in
+            "workflow_dispatch:$manual") ;; # 包括经批准回滚到 main 的祖先；后续仍须核对精确 SHA 的质量门。
+            "workflow_dispatch:$prod") [[ "$RELEASE_SHA" == "$GITHUB_SHA" ]] ;;
+            "workflow_run:$prod")
+              jq -e --arg repo "$GITHUB_REPOSITORY" '
+                .workflow_run | .event == "push" and .head_branch == "main" and
+                .head_repository.full_name == $repo and (.head_sha | test("^[0-9a-f]{40}$")) and
+                .path == ".github/workflows/quality-gate.yml" and .conclusion == "success"
+              ' "$GITHUB_EVENT_PATH" >/dev/null ;;
+            *) exit 1 ;;
+          esac
+
+      - name: Checkout trusted admission tooling
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: scripts/deploy
+          persist-credentials: false
+
+      - name: Verify exact main Quality workflow and commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            trigger="$(jq -er '.workflow_run.head_sha | select(test("^[0-9a-f]{40}$"))' "$GITHUB_EVENT_PATH")"
+            if [[ "$trigger" != "$RELEASE_SHA" ]]; then
+              relation="$(gh api "repos/$GITHUB_REPOSITORY/compare/$trigger...$RELEASE_SHA" --jq .status)"
+              [[ "$relation" == ahead ]]
+            fi
+          fi
+          bash scripts/deploy/release-target-gate.sh
+          # 不以同名 check 代替固定 workflow；只认同仓 main push、同一 SHA 的最新运行。
+          gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/quality-gate.yml/runs?branch=main&event=push&head_sha=${RELEASE_SHA}&per_page=1" |
+            jq -e --arg sha "$RELEASE_SHA" --arg repo "$GITHUB_REPOSITORY" '
+              .workflow_runs[0] | .head_sha == $sha and .head_repository.full_name == $repo and
+              .event == "push" and .head_branch == "main" and .status == "completed" and
+              .path == ".github/workflows/quality-gate.yml" and .conclusion == "success"
+            ' >/dev/null

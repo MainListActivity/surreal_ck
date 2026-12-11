@@ -66,6 +66,7 @@ class FetchResponse:
     headers: Mapping[str, str]
     body: bytes
     url: str
+    header_counts: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,16 @@ def network_error_reason(error: BaseException) -> str:
     return type(error).__name__
 
 
+def header_counts(message: Any) -> dict[str, int]:
+    """同名头出现次数（小写归一）——dict(items()) 会折叠重复，重复检测必须走原始列表。"""
+    counts: dict[str, int] = {}
+    if message is None:
+        return counts
+    for key, _value in message.items():
+        counts[key.lower()] = counts.get(key.lower(), 0) + 1
+    return counts
+
+
 def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") -> FetchResponse:
     request = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT,
@@ -127,6 +138,7 @@ def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") 
                 headers=dict(response.headers.items()),
                 body=response.read(MAX_BODY_BYTES + 1),
                 url=response.url,
+                header_counts=header_counts(response.headers),
             )
     except urllib.error.HTTPError as error:
         body = error.read(MAX_BODY_BYTES + 1)
@@ -135,6 +147,7 @@ def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") 
             headers=dict(error.headers.items()) if error.headers else {},
             body=body,
             url=error.url or url,
+            header_counts=header_counts(error.headers),
         )
     except (OSError, urllib.error.URLError, TimeoutError) as error:
         raise ProbeError(network_error_reason(error)) from error
@@ -283,6 +296,9 @@ def websocket_handshake(url: str, timeout: float = WSS_TIMEOUT_SECONDS) -> Mappi
         f"Host: {parsed.hostname}\r\n"
         "Upgrade: websocket\r\n"
         "Connection: Upgrade\r\n"
+        # fork 服务端对无 sec-websocket-protocol 的升级连打三条 deprecation warn；
+        # 本拨测只验证握手，声明 cbor 与真实客户端一致，不改变探测语义。
+        "Sec-WebSocket-Protocol: cbor\r\n"
         f"Sec-WebSocket-Key: {key}\r\n"
         "Sec-WebSocket-Version: 13\r\n"
         f"User-Agent: {USER_AGENT}\r\n"
@@ -469,6 +485,103 @@ def check_security_headers(app_base_url: str) -> CheckResult:
     return contract_check("contract-security-headers", verify)
 
 
+def check_silent_callback_headers(app_base_url: str) -> CheckResult:
+    """静默回调落地页安全头（#776）：Pages clean-URL 把 .html 308 到无扩展名，
+    专用头必须跟着重定向链走到最终 200 断言——只看第一跳会漏掉真正带 code 的落地页。
+    合成查询串（假 code/state）：验证链不丢串、最终响应带强制 CSP/no-referrer/no-store。"""
+
+    CALLBACK_PATHS = {"/silent-callback.html", "/silent-callback"}
+    app_origin = urllib.parse.urlsplit(app_base_url).netloc
+    app_scheme = urllib.parse.urlsplit(app_base_url).scheme
+
+    def assert_callback_url(candidate: str, hop: int) -> urllib.parse.SplitResult:
+        """dot 口径：跟随前先校验同源 + 精确回调路径——链跳进任何其他路径
+        （SPA 兜底、外域）都是续期链破损，不得继续跟随。"""
+        parts = urllib.parse.urlsplit(candidate)
+        if parts.scheme != app_scheme or parts.netloc != app_origin:
+            raise ProbeError(f"第 {hop} 跳重定向离开应用源（{parts.scheme}://{parts.netloc}）")
+        if parts.path not in CALLBACK_PATHS:
+            raise ProbeError(f"第 {hop} 跳落到非回调路径 {parts.path!r}（疑似 SPA 兜底或异常跳转）")
+        query = urllib.parse.parse_qs(parts.query)
+        for param in ("code", "state"):
+            values = query.get(param, [])
+            if len(values) != 1:
+                raise ProbeError(f"第 {hop} 跳 {param} 出现 {len(values)} 次（必须恰好一次）")
+            if values[0] != "probe-synthetic":
+                raise ProbeError(f"第 {hop} 跳 {param} 值被改写")
+        return parts
+
+    def parse_csp_sources(csp: str, directive: str) -> list[str]:
+        """解析 CSP 指令的来源列表——只看指令名存在与否会放过空来源或错误来源。"""
+        for chunk in csp.split(";"):
+            tokens = chunk.strip().split()
+            if tokens and tokens[0].lower() == directive:
+                return tokens[1:]
+        return []
+
+    def verify() -> None:
+        url = join_url(app_base_url, "silent-callback.html?code=probe-synthetic&state=probe-synthetic")
+        assert_callback_url(url, 0)
+        hops = 0
+        while hops < 4:
+            response = fetch(url, accept="text/html")
+            if response.status in (301, 302, 303, 307, 308):
+                location = header_value(response.headers, "location")
+                if not location:
+                    raise ProbeError(f"第 {hops + 1} 跳 {response.status} 缺 location")
+                next_url = urllib.parse.urljoin(url, location)
+                assert_callback_url(next_url, hops + 1)
+                url = next_url
+                hops += 1
+                continue
+            if response.status != 200:
+                raise ProbeError(f"落地响应 HTTP {response.status}（经过 {hops} 跳）")
+            break
+        else:
+            raise ProbeError("重定向链超过 4 跳")
+
+        # 落地页必须是回调页本身而非 SPA 兜底——回调页是零依赖静态页，
+        # 带 oidc-client postMessage 契约；SPA index 没有这段标记。
+        body_text = response.body.decode("utf-8", "replace")
+        if "oidc-client" not in body_text:
+            raise ProbeError("最终 200 不是静默回调页（缺 oidc-client 契约标记，疑似 SPA 兜底）")
+
+        csp = header_value(response.headers, "content-security-policy")
+        csp_lower = csp.lower()
+        default_src = parse_csp_sources(csp_lower, "default-src")
+        if default_src != ["'none'"]:
+            raise ProbeError(f"最终 200 强制 CSP default-src 来源应为 ['\'none\'']，实际 {default_src!r}")
+        script_src = parse_csp_sources(csp_lower, "script-src")
+        # script-src 必须无外部源（否则 beacon 可加载）——允许 'unsafe-inline'（页内契约脚本）
+        # 与 'none'，禁止任何 host/scheme 来源。
+        for source in script_src:
+            if source not in ("'unsafe-inline'", "'none'", "'self'"):
+                raise ProbeError(f"script-src 含外部来源 {source}（beacon 可注入）")
+        if not script_src and default_src != ["'none'"]:
+            raise ProbeError("script-src 缺省且 default-src 非 'none'")
+        frame_ancestors = parse_csp_sources(csp_lower, "frame-ancestors")
+        if not frame_ancestors:
+            raise ProbeError("最终 200 强制 CSP 缺 frame-ancestors")
+        for source in frame_ancestors:
+            if source in ("*", "http:", "https:"):
+                raise ProbeError(f"frame-ancestors 含通配来源 {source}")
+        referrer = header_value(response.headers, "referrer-policy").lower()
+        if referrer != "no-referrer":
+            raise ProbeError(f"最终 200 Referrer-Policy 应为 no-referrer，实际 {referrer!r}")
+        cache = header_value(response.headers, "cache-control").lower()
+        if "no-store" not in cache:
+            raise ProbeError(f"最终 200 Cache-Control 缺 no-store，实际 {cache!r}")
+        if "no-transform" not in cache:
+            raise ProbeError(f"最终 200 Cache-Control 缺 no-transform，实际 {cache!r}")
+        # 同名头不得重复（/* 全站 strict-origin-when-cross-origin 必须被 ! 清除）——
+        # 两条冲突的 Referrer-Policy 让浏览器取哪个取决于实现，等于没保护。
+        counts = response.header_counts or {}
+        if counts.get("referrer-policy", 0) > 1:
+            raise ProbeError(f"最终 200 出现 {counts['referrer-policy']} 条 Referrer-Policy（互相冲突等于没保护）")
+
+    return contract_check("contract-silent-callback-headers", verify)
+
+
 def check_marketing_status(name: str, base_url: str, path: str) -> CheckResult:
     def verify() -> None:
         response = fetch(join_url(base_url, path), accept="text/html")
@@ -492,6 +605,7 @@ def run_contract_checks(targets: ProbeTargets, repo_root: Path, idp_base_url: st
         *[lambda template=template: check_claims_template_xlsx(app_base, repo_root, template) for template in CLAIMS_TEMPLATE_NAMES],
         lambda: check_meeting_guest_auth(app_base),
         lambda: check_security_headers(app_base),
+        lambda: check_silent_callback_headers(app_base),
         lambda: check_marketing_status("contract-marketing-en", targets.marketing_base_url, "/"),
         lambda: check_marketing_status("contract-marketing-zh", targets.marketing_base_url, "/zh/"),
     ]

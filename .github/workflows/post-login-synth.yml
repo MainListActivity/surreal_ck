@@ -17,8 +17,18 @@ on:
         required: false
         type: boolean
         default: false
+      drill_fail:
+        description: "[演练] 记一轮失败走真实状态机——连续两次 dispatch 验证跨轮状态保存与连续失败告警"
+        required: false
+        type: boolean
+        default: false
+      scrub_fail_drill:
+        description: "[演练] 注入未脱敏 canary——脱敏验证必须失败且 artifact 零上传"
+        required: false
+        type: boolean
+        default: false
 
-# 状态保存在 Actions cache；同一时刻只允许一轮，避免并发读写状态。
+# 状态保存在 synth-state 分支；同一时刻只允许一轮，避免并发读写状态。
 concurrency:
   group: post-login-synth-monitor
   cancel-in-progress: false
@@ -42,8 +52,8 @@ jobs:
       ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
       ORIGIN_USER: ${{ vars.ORIGIN_USER }}
     permissions:
-      actions: read
-      contents: read
+      actions: write
+      contents: write
     steps:
       - name: Harden the runner
         uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
@@ -107,14 +117,14 @@ jobs:
           echo "::warning::SYNTHETIC MONITOR NOT ENABLED——凭据未配置，监控未运行"
 
       - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
         with:
           node-version: "22"
-          cache: pnpm
+          package-manager-cache: false
       - name: Install dependencies and chromium
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' && inputs.drill_fail != true && github.event.inputs.drill_fail != 'true' }}
         run: |
           pnpm install --frozen-lockfile
           cd web && npx playwright install --with-deps chromium
@@ -142,45 +152,110 @@ jobs:
             ServerAliveInterval 15
           CFG
 
+      # 状态存专用分支 synth-state 的 synth-state.json（git contents API，无 secret）：
+      # actions/cache 的 runtime token 对 workflow_run 触发的运行没有写权限（run 48601036967
+      # 实证 "cache write denied: token has no writable scopes"）；variable API 在 GITHUB_TOKEN
+      # 下写失败（run 48606022348 实证）。contents API 只需 contents: write，对全部触发类型
+      # 确定性成立；分支不匹配任何 workflow 的 push 分支过滤（逐一核对），不产生 CI 噪音。
       - name: Restore synth state
         if: ${{ inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .synth-state
-          key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            post-login-synth-state-
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p .synth-state
+          ok=0
+          for pair in "synth-state.json:state.json" "synth-state-drill.json:state-drill.json"; do
+            remote="${pair%%:*}"; local="${pair##*:}"
+            if gh api "repos/${{ github.repository }}/contents/$remote?ref=synth-state" --jq .content 2>/dev/null | base64 -d > ".synth-state/$local" 2>/dev/null && [ -s ".synth-state/$local" ]; then
+              echo "$local 已恢复"
+              ok=1
+            else
+              rm -f ".synth-state/$local"
+            fi
+          done
+          [ "$ok" = "0" ] && echo "无既有状态——首轮" || true
 
       - name: Track not-enabled state
         if: ${{ steps.creds.outputs.ready == '0' && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
         run: python3 scripts/synth/post-login-monitor.py --mark-not-enabled
 
       - name: Run synthetic monitor
-        if: ${{ steps.creds.outputs.ready == '1' }}
+        if: ${{ steps.creds.outputs.ready == '1' || inputs.drill_fail == true || github.event.inputs.drill_fail == 'true' }}
         env:
           QA_BASE_URL: https://l.maplayer.top
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
           SYNTH_TRIGGER: ${{ github.event_name }}
-        run: python3 scripts/synth/post-login-monitor.py
+        run: |
+          if [ "${{ inputs.drill_fail == true || github.event.inputs.drill_fail == 'true' }}" = "true" ]; then
+            echo "[演练] drill_fail 模式：不跑流程，记一轮失败走同一状态机代码路径（隔离的 drill 状态文件）"
+            SYNTH_STATE_NAME=state-drill.json python3 scripts/synth/post-login-monitor.py --drill-fail
+          else
+            # 公开仓库日志面：驱动/playwright 输出先落盘、清洗凭证片段后再进日志。
+            set +e
+            python3 scripts/synth/post-login-monitor.py > /tmp/synth-out.txt 2>&1
+            rc=$?
+            set -e
+            python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/synth-out.txt
+            cat /tmp/synth-out.txt
+            exit $rc
+          fi
 
+      # 状态写专用分支：先确保分支存在，再 PUT contents（带 sha 则更新）。失败必须显眼——
+      # 状态不落地=连续失败计数失效。
       - name: Save synth state
         if: ${{ always() && inputs.validate_alert_path != true && github.event.inputs.validate_alert_path != 'true' }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: .synth-state
-          key: post-login-synth-state-${{ github.run_id }}-${{ github.run_attempt }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          if ! ls .synth-state/*.json >/dev/null 2>&1; then
+            echo "无状态文件——跳过保存"
+            exit 0
+          fi
+          if ! gh api "repos/$REPO/git/refs/heads/synth-state" --silent 2>/dev/null; then
+            MSHA=$(gh api "repos/$REPO/git/refs/heads/main" --jq .object.sha)
+            gh api -X POST "repos/$REPO/git/refs" -f ref=refs/heads/synth-state -f sha="$MSHA" --silent
+            echo "synth-state 分支已创建"
+          fi
+          fail=0
+          for pair in "state.json:synth-state.json" "state-drill.json:synth-state-drill.json"; do
+            local="${pair%%:*}"; remote="${pair##*:}"
+            [ -f ".synth-state/$local" ] || continue
+            B64=$(python3 scripts/ci/public-monitor-state.py synth ".synth-state/$local" | base64 -w0)
+            SHA=$(gh api "repos/$REPO/contents/$remote?ref=synth-state" --jq .sha 2>/dev/null || true)
+            if [ -n "$SHA" ]; then
+              gh api -X PUT "repos/$REPO/contents/$remote" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state -f sha="$SHA" --silent || fail=1
+            else
+              gh api -X PUT "repos/$REPO/contents/$remote" -f message="synth state $(date -u +%Y-%m-%dT%H:%M:%SZ)" -f content="$B64" -f branch=synth-state --silent || fail=1
+            fi
+          done
+          if [ "$fail" = "0" ]; then
+            echo "状态已写入 synth-state 分支"
+          else
+            echo "::error::状态写入失败——连续失败计数将无法跨轮累计"
+            exit 1
+          fi
+
+      # 白名单 staging + 清洗 + 脱敏验证：验证不过（或未运行）则上传步骤被闸口拦下——
+      # 脱敏失败=零上传，不是 always() 裸传。SCRUB_DRILL_INJECT 为演练注入。
+      - name: Stage and verify artifacts
+        id: scrub
+        if: ${{ always() && steps.creds.outputs.ready == '1' }}
+        env:
+          QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
+          QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
+          SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true || github.event.inputs.scrub_fail_drill == 'true') && '1' || '0' }}
+        run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
 
       - name: Upload artifacts
-        if: ${{ always() && steps.creds.outputs.ready == '1' }}
+        if: ${{ always() && steps.creds.outputs.ready == '1' && steps.scrub.outcome == 'success' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: synth-results-${{ github.event_name }}-${{ github.run_id }}
-          path: |
-            web/e2e/prod-qa/test-results/
-            web/test-results/
-            synth-summary.jsonl
+          path: artifact-staging/
           # 最短保留期：trace/截图虽经打码与快照关闭处理，仍最小化暴露窗口。
           retention-days: 1
 

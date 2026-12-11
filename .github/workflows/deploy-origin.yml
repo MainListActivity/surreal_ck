@@ -21,6 +21,9 @@ on:
       alert_on_failure:
         type: boolean
         default: false
+      meeting_override:
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -29,7 +32,18 @@ defaults:
 permissions: {}
 
 jobs:
+  release-admission:
+    name: Verify release source and target (no production environment)
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    uses: ./.github/workflows/release-admission.yml
+    with:
+      sha: ${{ inputs.sha }}
+
   origin:
+    needs: release-admission
     name: Hono origin (systemd)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -69,11 +83,11 @@ jobs:
           install -d -m 700 ~/.ssh
           printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/origin
           chmod 600 ~/.ssh/origin
-          if ! fingerprint="$(ssh-keygen -y -P '' -f ~/.ssh/origin 2>/dev/null | ssh-keygen -lf - 2>/dev/null)"; then
+          if ! ssh-keygen -y -P '' -f ~/.ssh/origin >/dev/null 2>&1; then
             echo "::error::SSH_KEY is not an unencrypted OpenSSH/PEM private key"
             exit 1
           fi
-          echo "deploy key: $fingerprint"
+          echo "stage=origin_ssh status=ok"
           printf '%s\n' "$ORIGIN_KNOWN_HOSTS" > ~/.ssh/known_hosts
           cat > ~/.ssh/config <<CFG
           Host origin
@@ -92,10 +106,47 @@ jobs:
           sparse-checkout: scripts/deploy
           persist-credentials: false
 
-      - name: Verify the release target (main ancestor and Quality gate)
+      - name: Meeting deploy gate (hold while meetings are in progress)
         env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash scripts/deploy/release-target-gate.sh
+          MEETING_OVERRIDE: ${{ inputs.meeting_override }}
+        run: |
+          set -euo pipefail
+          # 有进行中会议时延后发布。证据来自 LiveKit RoomService 实时清点，
+          # 独立于应用进程内存：数不到（不可达/未配置/认证失败/条目无效）一律按未知阻塞，
+          # 「数不到」不等于「没有会议」。激活临界点（停旧进程前）由 origin-release.sh 复验，
+          # 采样到切换的几秒残余窗口由会议重连机制兜底。紧急越过经手动派发 meeting_override。
+          # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
+          if [ "$MEETING_OVERRIDE" = "true" ]; then
+            echo "::warning::meeting deploy gate overridden by dispatch input"
+            exit 0
+          fi
+          scp -q scripts/deploy/meeting-deploy-gate.sh origin:/tmp/meeting-deploy-gate.sh
+          held=0
+          for attempt in $(seq 1 25); do
+            result="$(ssh -o BatchMode=yes -o ConnectTimeout=20 origin 'bash /tmp/meeting-deploy-gate.sh' 2>/dev/null || echo gate_state=unknown)"
+            if grep -q '^gate_state=unknown' <<<"$result"; then
+              echo "::error::meeting gate state unknown (LiveKit unreachable, env unconfigured, or host unreachable); investigate or dispatch with meeting_override"
+              exit 1
+            fi
+            # 与主机侧同一契约：唯一合法整行才算证据，畸形/缺行/重复行一律 unknown。
+            if [ "$(grep -cE '^active_rooms=[0-9]+$' <<<"$result" || true)" != "1" ]; then
+              echo "::error::meeting gate output malformed (no single valid count line); investigate or dispatch with meeting_override"
+              exit 1
+            fi
+            count="$(grep -oE '^active_rooms=[0-9]+$' <<<"$result" | cut -d= -f2)"
+            count="${count:-0}"
+            if [ "$count" = "0" ]; then
+              echo "meeting gate clear after ${held}s hold"
+              exit 0
+            fi
+            if [ "$attempt" -eq 25 ]; then
+              echo "::error::meeting gate held for 25 minutes with ${count} active room(s); retry after meetings end or dispatch with meeting_override"
+              exit 1
+            fi
+            echo "meeting gate: ${count} active room(s), holding (attempt ${attempt}/25)"
+            held=$((held + 60))
+            sleep 60
+          done
 
       - name: Checkout the CI-approved commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -148,7 +199,7 @@ jobs:
               exit 1
               ;;
           esac
-          echo "env keys: $(cut -d= -f1 env.additions | tr '\n' ' ')"
+          echo "stage=origin_bundle status=prepared"
           # Non-secret, release-local metadata rolls back with the artifact, never server.env.
           mkdir -p runtime-metadata/server
           jq -n --arg sha "$RELEASE_SHA" --arg deploymentId "$DEPLOYMENT_ID" \
@@ -172,12 +223,21 @@ jobs:
             fi
           }
           trap cleanup_staged EXIT
-          scp -q env.additions "origin:/tmp/surreal_ck-env-${RELEASE_ID}"
+          stage_upload() {
+            if ! scp -q "$1" "$2" >/dev/null 2>&1; then
+              echo "::error::stage=origin_upload status=failed"
+              return 1
+            fi
+          }
+          stage_upload env.additions "origin:/tmp/surreal_ck-env-${RELEASE_ID}"
           rm -f env.additions
-          scp -q release.tar.gz "origin:/tmp/surreal_ck-${RELEASE_ID}.tar.gz"
-          scp -q scripts/deploy/origin-release.sh "origin:/tmp/origin-release-${RELEASE_ID}.sh"
+          stage_upload release.tar.gz "origin:/tmp/surreal_ck-${RELEASE_ID}.tar.gz"
+          stage_upload scripts/deploy/origin-release.sh "origin:/tmp/origin-release-${RELEASE_ID}.sh"
+          echo "stage=origin_upload status=ok"
 
       - name: Activate release on origin (detached worker, bounded watch)
+        env:
+          MEETING_OVERRIDE: ${{ inputs.meeting_override }}
         run: |
           set -euo pipefail
           # 激活在 origin 分离的工作进程中完成；本步骤只登记并按主机状态文件收敛结果。

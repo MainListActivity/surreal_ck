@@ -16,10 +16,11 @@ export default defineConfig({
     ...(process.env.QA_SYNTH_UA ? { userAgent: process.env.QA_SYNTH_UA } : {}),
     browserName: "chromium",
     locale: "zh-CN",
-    screenshot: "only-on-failure",
-    // trace 关闭 DOM 快照：快照会把 input 当前值（含登录密码）序列化进 trace 文本。
-    // 失败排查仍有截图、action 日志与 console；凭证逐键输入见 helpers/auth.ts fillSecret。
-    trace: { mode: "retain-on-failure", snapshots: false, screenshots: true },
+    // 认证任务默认不产生自动取证数据（dot 公开仓库审计）：trace/截图/视频/HAR/storageState
+    // 全关——它们都可能序列化 input 当前值。外发的只有白名单结构化结果：spec 显式截图
+    //（page.screenshot 不受此配置影响）与 synth-summary.jsonl，均经脱敏验证闸口。
+    screenshot: "off",
+    trace: "off",
     video: "off",
   },
   outputDir: "test-results/prod-qa",

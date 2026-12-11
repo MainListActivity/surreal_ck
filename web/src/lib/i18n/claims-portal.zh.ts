@@ -15,6 +15,7 @@ export const claimsPortalZh = {
   chooseSupplementFile: "选择并上传补正附件",
   chooseFile: "选择并上传附件",
   replyUploadHint: "上传后自动关联到本次回复。",
+  uploadIncomplete: "上传未完成，请重试",
   uploadHint: "选中文件后自动上传。",
   brand: "吉吉 · 债权申报门户",
   progressSeparator: "：",

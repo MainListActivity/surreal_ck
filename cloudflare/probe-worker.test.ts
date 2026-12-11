@@ -100,3 +100,35 @@ describe("applyOutcome 状态机", () => {
     expect(rec.state.firstFailureAt).toBeNull();
   });
 });
+
+describe("checkWss 子协议", () => {
+  test("握手带上 cbor 子协议（fork 对无协议升级连打三条 deprecation warn）", async () => {
+    const { checkWss } = await import("./probe-worker");
+    const seen: unknown[][] = [];
+    class MockWebSocket {
+      constructor(...args: unknown[]) {
+        seen.push(args);
+        setTimeout(() => {
+          for (const [name, fn] of this.listeners) if (name === "open") fn();
+        }, 0);
+      }
+      listeners: [string, () => void][] = [];
+      addEventListener(name: string, fn: () => void) {
+        this.listeners.push([name, fn]);
+      }
+      close() {}
+      accept() {}
+    }
+    const original = globalThis.WebSocket;
+    (globalThis as { WebSocket?: unknown }).WebSocket = MockWebSocket;
+    try {
+      const result = await checkWss("wss://data.maplayer.top/rpc");
+      expect(result.ok).toBe(true);
+    } finally {
+      (globalThis as { WebSocket?: unknown }).WebSocket = original;
+    }
+    expect(seen.length).toBe(1);
+    expect(seen[0]?.[0]).toBe("wss://data.maplayer.top/rpc");
+    expect(seen[0]?.[1]).toBe("cbor");
+  });
+});

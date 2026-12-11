@@ -86,6 +86,39 @@ class ValidationTests(unittest.TestCase):
 
 
 class StateTests(unittest.TestCase):
+    def test_public_projection_ignores_diagnostics_and_adjacent_files(self):
+        stub = "SYNTHETIC_PRIVATE_MARKER"
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "state.json"
+            (path.parent / "trace.zip").write_text(stub)
+            (path.parent / "fake-credential").write_text(stub)
+            base = {"consecutiveFailures": 17, "incidentOpen": True, "incidentStartedAt": "2026-12-10T07:15:12Z"}
+            for kind, extra in (("probe", {"version": 1, "contract": {**base, "lastRunAt": None, "debug": stub}}),
+                                ("synth", {"incidentDelivered": False, "consecutiveNotEnabled": 9, "notEnabledAlerted": False})):
+                source = {**base, **extra, "diagnostic": stub}
+                path.write_text(json.dumps(source))
+                cmd = [sys.executable, str(HERE / "ci/public-monitor-state.py"), kind, str(path)]
+                run = subprocess.run(cmd, capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0)
+                result = json.loads(run.stdout)
+                self.assertEqual(result.keys(), (base | extra).keys())
+                self.assertEqual(result["consecutiveFailures"], 2)
+                self.assertNotIn(stub, run.stdout + run.stderr)
+                if kind == "probe":
+                    self.assertEqual(result["contract"].keys(), {*base, "lastRunAt"})
+                for field, bad in (("incidentStartedAt", stub), ("incidentStartedAt", "2026-02-31T00:00:00Z"),
+                                   ("consecutiveFailures", True), ("incidentOpen", stub)):
+                    path.write_text(json.dumps({**source, field: bad}))
+                    rejected = subprocess.run(cmd, capture_output=True, text=True)
+                    self.assertNotEqual(rejected.returncode, 0)
+                    self.assertEqual(rejected.stdout, "")
+                    self.assertEqual(rejected.stderr.strip(), "monitor_state=invalid")
+            alias = path.parent / "link.json"
+            alias.symlink_to(path)
+            failed = subprocess.run([*cmd[:-1], str(alias)], capture_output=True, text=True)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertEqual(failed.stdout, "")
+
     def test_state_roundtrip_and_invalid_fallback(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "state.json"
@@ -484,6 +517,30 @@ class ContractFixtureServerTests(unittest.TestCase):
                     if broken == "acao-star":
                         headers["access-control-allow-origin"] = "*"
                     return self.send_bytes(200, b"{}", headers)
+                path_only = self.path.split("?", 1)[0]
+                query = self.path.split("?", 1)[1] if "?" in self.path else ""
+                if path_only == "/silent-callback.html":
+                    # Pages clean-URL 语义：.html 308 到无扩展名、查询串保留。
+                    location = "/silent-callback" + (f"?{query}" if query else "")
+                    return self.send_bytes(308, b"", {"Location": location}, content_type="text/html")
+                if path_only == "/silent-callback":
+                    if broken == "callback-wrong-landing":
+                        # SPA 兜底：200 但不是回调页（无 oidc-client 契约标记）。
+                        return self.send_bytes(200, b"<html><body>spa shell</body></html>", content_type="text/html")
+                    body = b"<html><script>parent.postMessage({source:'oidc-client',url:location.href},'*')</script></html>"
+                    headers = {
+                        "cache-control": "no-store, no-transform",
+                        "referrer-policy": "no-referrer",
+                        "content-security-policy": "default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'self' https://www.maplayer.top",
+                    }
+                    if broken == "callback-weak-headers":
+                        # 弱安全头：缺 no-transform、CSP 放外部 script 源、referrer 松懈。
+                        headers = {
+                            "cache-control": "no-store",
+                            "referrer-policy": "strict-origin-when-cross-origin",
+                            "content-security-policy": "default-src 'none'; script-src 'unsafe-inline' https://static.cloudflareinsights.com; frame-ancestors 'self'",
+                        }
+                    return self.send_bytes(200, body, headers, content_type="text/html")
                 if self.path in ("/", "/zh/"):
                     return self.send_bytes(200, b"<html><title>fixture</title></html>", content_type="text/html")
                 return self.send_bytes(404, b"{}")
@@ -521,7 +578,7 @@ class ContractFixtureServerTests(unittest.TestCase):
                 results = probe.run_contract_checks(targets, HERE.parent, base)
             failures = [f"{r.name}: {r.error}" for r in results if not r.ok]
             self.assertEqual(failures, [], msg="; ".join(failures))
-            self.assertEqual(len(results), 11)
+            self.assertEqual(len(results), 12)
 
     def test_broken_meeting_guest_contract_escalates_to_contract_incident(self):
         # #557 回归演练：访客会议 API 未授权不再拒绝时，连续两轮后契约 incident 发出。
@@ -544,6 +601,8 @@ class ContractFixtureServerTests(unittest.TestCase):
             "idp-pkce": "contract-idp-metadata",
             "xlsx-sha256": "contract-claims-template-creditor-roster",
             "acao-star": "contract-security-headers",
+            "callback-wrong-landing": "contract-silent-callback-headers",
+            "callback-weak-headers": "contract-silent-callback-headers",
         }
         for broken, expected_check in cases.items():
             with self.subTest(broken=broken):

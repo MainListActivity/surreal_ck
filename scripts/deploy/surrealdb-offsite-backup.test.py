@@ -8,6 +8,7 @@ from pathlib import Path
 import stat
 import subprocess
 import sys
+import time
 import tarfile
 import tempfile
 import unittest
@@ -44,6 +45,28 @@ class RemoteDigestTests(unittest.TestCase):
             process.wait.return_value = 1
             with self.assertRaisesRegex(RuntimeError, "异地读取校验失败"):
                 backup.remote_digest(["rclone"], "backup:db/archive.cms")
+
+
+class ApprovalGateTests(unittest.TestCase):
+    """归档发布必须等父进程显式放行——无放行即超时失败，
+    放行出现即通过。上传与回执都在此门之后，门的两边都必须可证。"""
+
+    def test_missing_approval_times_out(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        approval = Path(directory.name) / "notify.approved"
+        started = time.monotonic()
+        with self.assertRaisesRegex(RuntimeError, "放行超时"):
+            backup.wait_for_approval(approval, 1.5)
+        self.assertGreaterEqual(time.monotonic() - started, 1.4)
+        self.assertFalse(approval.exists(), "超时路径不得意外制造放行文件")
+
+    def test_present_approval_passes_immediately(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        approval = Path(directory.name) / "notify.approved"
+        approval.write_text("7\n")
+        backup.wait_for_approval(approval, 30)  # 不应抛；抛即测试失败
 
 
 class ArchiveTests(unittest.TestCase):

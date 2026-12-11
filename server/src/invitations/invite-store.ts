@@ -25,17 +25,19 @@ export type InviteOutcome = Readonly<{
   idpUserId: string;
   idpUserStatus: string;
   userOutcome: "created" | "reused";
-  workspaceDb: string;
-  workspaceOutcome: "created" | "reused";
-  productRevision: string;
-  contentAssigned: boolean;
-  aiAllowance: {
+  /** trialReady 模式无工作区/权益/额度。 */
+  workspaceDb?: string;
+  workspaceOutcome?: "created" | "reused";
+  productRevision?: string;
+  contentAssigned?: boolean;
+  trialReady?: boolean;
+  aiAllowance?: {
     kind: string;
     amount: number;
     periodKey: string;
     expiresAt: string;
     bucket: string | null;
-  };
+  } | null;
   deliveryChannel: "activation_url" | "none";
   activationUrlIssued: boolean;
 }>;
@@ -130,33 +132,37 @@ export interface InviteAuditStore {
 
 function parseOutcome(row: Row): InviteOutcome | null {
   const ai = row.ai_allowance;
+  const trialReady = row.trial_ready === true;
   if (
     typeof row.idp_user_id !== "string"
     || typeof row.idp_user_status !== "string"
     || (row.user_outcome !== "created" && row.user_outcome !== "reused")
-    || typeof row.workspace_db !== "string"
-    || (row.workspace_outcome !== "created" && row.workspace_outcome !== "reused")
-    || typeof row.product_revision !== "string"
-    || !ai || typeof ai !== "object"
+    || (!trialReady && (
+      typeof row.workspace_db !== "string"
+      || (row.workspace_outcome !== "created" && row.workspace_outcome !== "reused")
+      || typeof row.product_revision !== "string"
+      || !ai || typeof ai !== "object"
+    ))
   ) {
     return null;
   }
-  const allowance = ai as Record<string, unknown>;
+  const allowance = (ai && typeof ai === "object" ? ai : {}) as Record<string, unknown>;
   return {
     idpUserId: row.idp_user_id,
     idpUserStatus: row.idp_user_status,
     userOutcome: row.user_outcome,
-    workspaceDb: row.workspace_db,
-    workspaceOutcome: row.workspace_outcome,
-    productRevision: row.product_revision,
+    workspaceDb: typeof row.workspace_db === "string" ? row.workspace_db : undefined,
+    workspaceOutcome: row.workspace_outcome === "created" || row.workspace_outcome === "reused" ? row.workspace_outcome : undefined,
+    productRevision: typeof row.product_revision === "string" ? row.product_revision : undefined,
     contentAssigned: row.content_assigned === true,
-    aiAllowance: {
+    trialReady,
+    aiAllowance: row.ai_allowance ? {
       kind: typeof allowance.kind === "string" ? allowance.kind : "",
       amount: typeof allowance.amount === "number" ? allowance.amount : 0,
       periodKey: typeof allowance.period_key === "string" ? allowance.period_key : "",
       expiresAt: toIsoDateTimeString(allowance.expires_at) ?? "",
       bucket: typeof allowance.bucket === "string" ? allowance.bucket : null,
-    },
+    } : null,
     deliveryChannel: row.delivery_channel === "activation_url" ? "activation_url" : "none",
     activationUrlIssued: row.activation_url_issued === true,
   };
@@ -250,7 +256,8 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
         idp_user_id = $userId, idp_user_status = $userStatus, user_outcome = $userOutcome,
         workspace_db = $dbName, workspace_outcome = $wsOutcome,
         product_revision = $revision, content_assigned = $assigned,
-        ai_allowance = { kind: $aiKind, amount: $aiAmount, period_key: $aiPeriod, expires_at: $aiExpires, bucket: $aiBucket },
+        trial_ready = $trialReady,
+        ai_allowance = IF $aiKind = NONE { NONE } ELSE { { kind: $aiKind, amount: $aiAmount, period_key: $aiPeriod, expires_at: $aiExpires, bucket: $aiBucket } },
         delivery_channel = $channel, activation_url_issued = $issued,
         test_kit_cancellation_token = NONE
         WHERE ${EXECUTION_FENCE} RETURN AFTER;`,
@@ -260,15 +267,19 @@ export class SurrealInviteAuditStore implements InviteAuditStore {
         userId: outcome.idpUserId,
         userStatus: outcome.idpUserStatus,
         userOutcome: outcome.userOutcome,
-        dbName: outcome.workspaceDb,
-        wsOutcome: outcome.workspaceOutcome,
-        revision: outcome.productRevision,
-        assigned: outcome.contentAssigned,
-        aiKind: outcome.aiAllowance.kind,
-        aiAmount: outcome.aiAllowance.amount,
-        aiPeriod: outcome.aiAllowance.periodKey,
-        aiExpires: new Date(outcome.aiAllowance.expiresAt),
-        aiBucket: toSurrealNone(outcome.aiAllowance.bucket),
+        // JS null 绑定进 SurrealQL 是 NULL 而非 NONE：NULL 不等于 NONE
+        // （$aiKind = NONE 判空失效），且写进 option<> 字段不是缺省值。
+        // 缺省一律走 toSurrealNone 映射为 undefined（= NONE）。
+        dbName: toSurrealNone(outcome.workspaceDb ?? null),
+        wsOutcome: toSurrealNone(outcome.workspaceOutcome ?? null),
+        revision: toSurrealNone(outcome.productRevision ?? null),
+        assigned: outcome.contentAssigned ?? false,
+        trialReady: outcome.trialReady ?? false,
+        aiKind: toSurrealNone(outcome.aiAllowance ? outcome.aiAllowance.kind : null),
+        aiAmount: toSurrealNone(outcome.aiAllowance ? outcome.aiAllowance.amount : null),
+        aiPeriod: toSurrealNone(outcome.aiAllowance ? outcome.aiAllowance.periodKey : null),
+        aiExpires: toSurrealNone(outcome.aiAllowance ? new Date(outcome.aiAllowance.expiresAt) : null),
+        aiBucket: outcome.aiAllowance ? toSurrealNone(outcome.aiAllowance.bucket) : null,
         channel: outcome.deliveryChannel,
         issued: outcome.activationUrlIssued,
       },

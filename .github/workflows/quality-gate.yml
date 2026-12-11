@@ -167,11 +167,14 @@ jobs:
         run: |
           python3 scripts/deploy/render-surrealdb-dropin.test.py
           python3 scripts/deploy/surrealdb-upgrade.test.py
+          python3 scripts/deploy/test_release_admission.py
+          node --test scripts/ci/manual-report-input.test.mjs scripts/ci/public-rum-reports.test.mjs scripts/ci/ensure-rum-d1.test.mjs
           python3 scripts/deploy/surrealdb-tikv-transfer.test.py
           python3 scripts/deploy/surrealdb-offsite-backup.test.py
           python3 scripts/deploy/delivery-state-backup.test.py
           python3 -B scripts/deploy/meeting-evidence-backup.test.py
           python3 scripts/deploy/ops-alert/sck-ops-alert.test.py
+          python3 scripts/deploy/gap-alert/evaluate_run_test.py
           python3 -m unittest discover -s scripts/deploy/backup-window -p "*_test.py" -v
           # TiKV 自检要求 fd 上限 ≥ 123880；runner 硬上限 65536 不可提权，
           # 故在途写边界模块单独以 sudo 运行（root 可提硬上限；非 root 运行时该模块自动 skip）。
@@ -499,7 +502,12 @@ jobs:
             ./src/lib/meeting/meeting-notes.integration.test.ts ./src/lib/case-dossier-export.test.ts \
             ./src/features/observer/observer-api.integration.test.ts
 
-      - name: TiKV+drain 开通回归（排水配置与生产一致）
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+
+      - name: TiKV+drain 开通与 WSS 到期回归（排水配置与生产一致）
         # 生产 fork 自 2026-12-05 开启 SURREAL_QUOTA_WRITE_FENCE_DRAIN=true（TiKV 后端）：
         # 该模式下 fork 拒绝写事务内的配额策略变更，rocksdb/memory 引擎有意豁免该检查，
         # 因此只有 TiKV 后端的集成测试能守住这条生产约束。fork 二进制提取自生产镜像
@@ -527,11 +535,14 @@ jobs:
           cd server
           # 两个文件各占独立夹具实例：system 迁移不可在同一 keyspace 重复应用。
           ../scripts/ci/tikv-drain-fixture.sh -- env \
-            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 \
-            bun test ./src/workspaces/create-workspace.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
+            RUN_LOCAL_SURREALDB_WORKSPACE_PROVISIONING_TESTS=1 SURREAL_PROVISIONING_TIKV=1 CLAIMS_DISPOSABLE_TIKV=1 \
+            bun test ./src/workspaces/create-workspace.integration.test.ts ./src/claims-portal/attachment-crash.integration.test.ts --preload ./test/setup-env.ts --timeout 60000
           ../scripts/ci/tikv-drain-fixture.sh -- env \
             RUN_LOCAL_SURREALDB_TEST_SUBJECT_TESTS=1 SURREAL_TEST_KIT_TIKV=1 \
             bun test ./src/test-kit/service.integration.test.ts --preload ./test/setup-env.ts --timeout 150000
+
+          node --test ../scripts/qa/wss-expiry.test.mjs
+          WSS_EXPIRY_TLS=1 ../scripts/ci/tikv-drain-fixture.sh -- node ../scripts/ci/wss-expiry-fixture.mjs
 
   browser-tests:
     name: Chromium browser tests
@@ -583,6 +594,35 @@ jobs:
       - name: Test shadcn interactions in Chromium
         id: shadcn-interaction-browser
         run: pnpm --filter @surreal-ck/web test:shadcn-interaction-browser
+
+      # iframe 静默续期真浏览器负例（dot 复核硬要求，2026-12-11）：错窗口/错 state/
+      # IdP 换人/丢 cookie/泄漏审计——不许只留在本地。real-idp 套件加载相邻公开仓库
+      # ma_hono 的真实 createApp（内存仓储+真实 RS256 签名）做授权→换票全链验证。
+      - name: Checkout ma_hono for real-IdP silent renewal tests
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: MainListActivity/ma_hono
+          # prompt=none / login_required 错误重定向已随 #52 进 main——丢 cookie 用例依赖它。
+          ref: main
+          persist-credentials: false
+          path: ma_hono
+
+      - name: Install ma_hono dependencies
+        run: |
+          set -euo pipefail
+          cd ma_hono
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Test silent renewal negatives in Chromium
+        id: silent-renew-browser
+        run: pnpm --filter @surreal-ck/web test:silent-renew-browser
+
+      - name: Test silent renewal against real ma_hono in Chromium
+        id: silent-renew-real-idp-browser
+        run: pnpm --filter @surreal-ck/web test:silent-renew-real-idp-browser
+        env:
+          MA_HONO_REPO: ${{ github.workspace }}/ma_hono
 
       - name: Upload office runtime traces
         if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}

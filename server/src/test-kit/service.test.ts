@@ -15,7 +15,7 @@ function service(extra: Partial<TestKitDeps> = {}) {
     getSystemDb: note("db") as never,
     idpFindUser: note("idp") as never,
     reaperDeps: note("reaper") as never,
-    emailPattern: "yyx6953119[+][a-z0-9-]+@gmail[.]com",
+    emailPattern: "kit[+][a-z0-9-]+@example[.]com",
     ...extra,
   });
 }
@@ -25,7 +25,7 @@ async function code(promise: Promise<unknown>): Promise<string> {
   throw new Error("expected rejection");
 }
 
-const args = (over: Record<string, unknown> = {}) => ({ email: "yyx6953119+kit-b@gmail.com", displayName: "B", workspaceSlug: "kit-b", ...over });
+const args = (over: Record<string, unknown> = {}) => ({ email: "kit+b@example.com", displayName: "B", workspaceSlug: "kit-b", ...over });
 
 describe("test kit gates", () => {
   test("every tool requires test.provision in the effective capabilities", async () => {
@@ -41,8 +41,8 @@ describe("test kit gates", () => {
   });
 
   test("emails must fully match the pattern; no pattern means disabled; nothing is touched", async () => {
-    expect(await code(service().provision(AGENT, args({ email: "someone@gmail.com" })))).toBe("email_not_allowed");
-    expect(await code(service().provision(AGENT, args({ email: "yyx6953119+x@gmail.com.evil.com" })))).toBe("email_not_allowed");
+    expect(await code(service().provision(AGENT, args({ email: "someone@evil.example.com" })))).toBe("email_not_allowed");
+    expect(await code(service().provision(AGENT, args({ email: "kit+x@example.com.evil.com" })))).toBe("email_not_allowed");
     expect(await code(service({ emailPattern: undefined }).provision(AGENT, args()))).toBe("disabled");
     expect(await code(service({ emailPattern: "(" }).provision(AGENT, args()))).toBe("disabled");
     expect(touched).toEqual([]);

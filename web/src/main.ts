@@ -5,7 +5,7 @@ import { browserChunkRecoveryEnv, recoverFromStaleChunks } from "./lib/chunk-rec
 import { setPageLocale } from "./lib/i18n/locale";
 import { resolvePublicLocale } from "./lib/i18n/public-locale";
 import { parseRosterInvitation } from "./lib/meeting/roster";
-import { RUM_PATH } from "@surreal-ck/shared/rum-constants";
+import { RUM_PATH, webRumRouteTemplate } from "@surreal-ck/shared/rum-constants";
 import { RUM_ERROR_PATH } from "@surreal-ck/shared/rum-constants";
 
 // 浏览器错误采集：在一切分包加载之前安装监听——chunk 加载失败本身就是重点采集对象。
@@ -15,11 +15,7 @@ void fetch("/runtime-version.json").then((r) => r.json()).then((v) => {
   if (v && typeof v.sha === "string") cachedReleaseSha = v.sha;
 }).catch(() => undefined);
 void import("@surreal-ck/shared/rum-error-client").then(({ initRumError }) => {
-  const pathname = window.location.pathname;
-  const template = pathname.startsWith("/auth/") ? pathname
-    : pathname.startsWith("/meeting/") ? "/meeting/..."
-    : pathname.startsWith("/ops") ? "/ops"
-    : "/app";
+  const template = webRumRouteTemplate(window.location.pathname);
   initRumError({
     endpoint: `${window.location.origin}${RUM_ERROR_PATH}`,
     pathTemplate: template,

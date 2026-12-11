@@ -35,6 +35,26 @@ def capability():
 
 
 class SafetyTests(unittest.TestCase):
+    def test_public_receipt_success_and_failure_are_closed(self):
+        marker = "PRIVATE_FIXTURE_NEVER_PRINT"
+        private = {"version": upgrade.TARGET, "running_argv": [marker], "capabilities": {"token": marker}}
+        for mode, result in (("check", private), ("upgrade", {"state": "database_ready_origin_stopped",
+                             "inspection": private, "backup": marker})):
+            public = upgrade.public_report(mode, result)
+            self.assertEqual(set(public), {"stage", "status", "version"})
+            self.assertNotIn(marker, json.dumps(public))
+            for wire, valid in ((public, True), ({**public, "unexpected": marker}, False),
+                                ({**public, "status": marker}, False), ({**public, "version": marker}, False)):
+                run = subprocess.run(["python3", upgrade.__file__, "public-receipt", mode],
+                                     input=json.dumps(wire), text=True, capture_output=True)
+                self.assertEqual(run.returncode == 0, valid)
+                if valid:
+                    self.assertEqual(json.loads(run.stdout), public)
+                else:
+                    self.assertEqual(run.stdout, "")
+                    self.assertEqual(run.stderr.strip(), "stage=maintenance status=failed")
+
+
     def test_transform_only_removes_top_level_redacted_access_keys(self):
         for algorithm in ("HS256", "HS384", "HS512"):
             with self.subTest(algorithm=algorithm), tempfile.TemporaryDirectory() as directory, patch.object(upgrade.os, "fchown"):
@@ -459,7 +479,7 @@ class SafetyTests(unittest.TestCase):
                 patch("builtins.print") as output, patch("builtins.open", side_effect=AssertionError("write")), \
                 patch.object(upgrade, "switch", side_effect=AssertionError("switch")):
             upgrade.main()
-            self.assertEqual(json.loads(output.call_args.args[0]), {"version": upgrade.SOURCE})
+            self.assertEqual(json.loads(output.call_args.args[0]), {"stage": "check", "status": "inspected", "version": upgrade.SOURCE})
 
 
 class ContainerSafetyTests(unittest.TestCase):

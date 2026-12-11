@@ -673,7 +673,7 @@ def _activate_quiesce(undo, quiesce, checkpoint):
     抛出——fence 回滚、备份不执行。成功后立即登记 state（含凭证路径——
     不是凭证本身——供崩溃恢复后的 unfence 解除）；登记前崩溃由 lease
     自动过期兜底。"""
-    auth = read_db_credentials(quiesce["credentials"])
+    auth = quiesce.get("auth") or read_db_credentials(quiesce["credentials"])
     token = quiesce_writes(quiesce["endpoint"], auth, quiesce["timeout"], quiesce["lease"])
     undo["quiesced"] = True
     undo["quiesce_endpoint"] = quiesce["endpoint"]
@@ -711,7 +711,7 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
             #（owner 被拉起、发布 reload caddy 等），等待后必须复核——
             # 被破坏即 fail-closed；围栏非本次建立，不拆解。
             if quiesce is not None:
-                auth = read_db_credentials(quiesce["credentials"])
+                auth = quiesce.get("auth") or read_db_credentials(quiesce["credentials"])
                 state["quiesce_token"] = quiesce_writes(
                     quiesce["endpoint"], auth, quiesce["timeout"], quiesce["lease"])
             else:
@@ -733,7 +733,7 @@ def fence(state_dir, flag_file=None, settle_seconds=0, quiesce=None):
     # 不进入围栏——围栏本身有成本，配置错误的机器上不应扰动写入路径。
     # quiesce 模式：凭证不可读/数据库不可达同样快速失败在围栏建立之前。
     if quiesce is not None:
-        auth = read_db_credentials(quiesce["credentials"])
+        auth = quiesce.get("auth") or read_db_credentials(quiesce["credentials"])
         sql_statement(quiesce["endpoint"], auth, "INFO FOR ROOT;")
         ensure_canary_store(quiesce["endpoint"], auth)
     else:
@@ -911,10 +911,35 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
     if quiesce is not None:
         try:
             probe_auth = read_db_credentials(quiesce["credentials"])
-        except RuntimeError:
-            probe_auth = None  # 凭证不可读由 fence 的预检 fail-closed，此处只是防御
+        except RuntimeError as error:
+            # 凭证是 canary 抽测与 epoch 核验的唯一前提：读不到则两者都无证据，
+            # 而屏障验证缺席的归档一致性不成立——fail-closed，连围栏都不建立。
+            # 单读共享：本读与 fence 内各读必须同一次（quiesce["auth"] 下传），
+            # 否则「首读失败、fence 重读成功」会让验证在静默中整体跳过。
+            receipt["credential_error"] = str(error)[:200]
+            print(f"屏障凭证不可读（{error}）——验证能力缺失，fail-closed 不备份",
+                  file=sys.stderr)
+            print(json.dumps(receipt, sort_keys=True))
+            return 2
+        quiesce = {**quiesce, "auth": probe_auth}
     captured = []
     token_mismatch = False
+    # 放行文件：归档发布（上传/回执）的父进程显式许可。无有效首尾令牌、
+    # 核验失败或屏障失效时永不写入——子进程在放行缺席下超时退出，正式
+    # 对象与成功回执都不存在。
+    approval = Path(str(notify) + ".approved")
+    approval.unlink(missing_ok=True)
+
+    def write_approval():
+        """核验通过后的放行：内容与本次屏障令牌绑定。必须在解围栏前写入——
+        解围栏后写恢复，放行的证据语义不再成立。"""
+        token = fenced_state.get("quiesce_token") if fenced_state else None
+        atomic_write(approval, str(token or 0).encode() + bytes([10]))
+
+    def refuse_approval(process):
+        receipt["approval_refused"] = round(time.monotonic(), 2)
+        print("屏障核验未通过——不放行，终止备份进程", file=sys.stderr)
+        _terminate_process_group(process)
 
     def verify_token_continuity():
         """导出结束端的屏障 epoch 核验：重发激活语句（屏障仍激活时幂等返回同一
@@ -957,6 +982,11 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
                 if notify.exists() and not unfenced:
                     receipt["export_done"] = round(time.monotonic(), 2)
                     verify_token_continuity()
+                    if quiesce is not None and (token_mismatch or barrier_lapsed):
+                        refuse_approval(process)
+                    else:
+                        write_approval()
+                        receipt["approved"] = round(time.monotonic(), 2)
                     try:
                         unfence(state_dir)
                     except Exception as error:  # noqa: BLE001 — 首次解围栏失败由 finally 重试
@@ -994,6 +1024,12 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
             if notify.exists() and "export_done" not in receipt:
                 receipt["export_done"] = receipt["backup_done"]
                 verify_token_continuity()
+                if quiesce is not None and (token_mismatch or barrier_lapsed):
+                    receipt.setdefault("approval_refused", round(time.monotonic(), 2))
+                    print("屏障核验未通过——不放行（备份进程已结束）", file=sys.stderr)
+                elif "approved" not in receipt:
+                    write_approval()
+                    receipt["approved"] = round(time.monotonic(), 2)
         finally:
             if not unfenced:
                 try:
@@ -1031,6 +1067,9 @@ def run(state_dir, notify, backup_command, settle_seconds=0, quiesce=None):
         problems.append("屏障 epoch 在导出开始与结束之间不连续或未证实——归档作废")
     if problems:
         receipt["invalidated"] = problems
+    # 放行文件一次性有效：归档发布窗口结束即清除，隔夜的陈旧放行
+    # 不得被下一晚的子进程误消费（启动处的 unlink 是第二道防线）。
+    approval.unlink(missing_ok=True)
     print(json.dumps(receipt, sort_keys=True))
     if problems:
         return 2

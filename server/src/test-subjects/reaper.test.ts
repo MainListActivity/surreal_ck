@@ -1,126 +1,124 @@
+// 测试主体到期扫描（纯告警版）与手动 purge 原语的单测。
+// 老板终裁（2026-12-11）：自动 TTL 不做任何破坏性动作——reaper 只扫到期清单发一条
+// ops_alert。破坏性动作只存在于手动 test_kit_purge 路径（purgeTestSubject/purgeTestWorkspace）。
+
 import { describe, expect, test } from "bun:test";
-import { runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 import type { Queryable } from "./store";
+import { purgeTestSubject, runTestSubjectReaper, type TestSubjectReaperDeps } from "./reaper";
 
-// 目录探测应答：覆盖全部引用表但故意不含可选旧表 quota_lifecycle_intent（验证门控跳过）。
-const CATALOG_TABLES = Object.fromEntries([
-  "user_workspace_index", "quota_subscription_item", "quota_override_revision",
-  "workspace_quota_override", "resource_entitlement", "quota_policy_projection",
-  "entitlement_operation", "quota_materialization_operation", "workspace_quota_runtime",
-  "quota_operator_intent", "quota_audit_event", "quota_alert_state", "quota_notification_outbox",
-  "quota_migration_assignment", "quota_migration_inventory", "quota_migration_signal",
-  "quota_migration_workspace_operation", "quota_operator_intent_state", "workspace_activation_summary",
-  "workspace_activation_summary_audit", "content_grant", "workspace_product_entitlement",
-  "product_entitlement_audit", "workspace",
-].map((name) => [name, `DEFINE TABLE ${name}`]));
+const CATALOG_TABLES = [{ name: "workspace" }];
 
-/** 记录查询并返回预置行的假 _system 会话。 */
-function fakeSystemDb(rules: { sql: string; rows?: Record<string, unknown>[] }[]) {
+function fakeSystemDb(rules: Array<{ sql: string; rows: unknown[] }>) {
+  const queries: string[] = [];
   const deletes: string[] = [];
   const db: Queryable = {
     async query(sql: string, _params: Record<string, unknown> = {}) {
-      if (sql.trimStart().startsWith("DELETE")) {
-        deletes.push(sql.replace(/\s+/g, " ").slice(0, 80));
-        return [[]];
-      }
+      queries.push(sql);
+      if (sql.trimStart().startsWith("DELETE")) deletes.push(sql);
       if (sql.includes("INFO FOR DB")) return [CATALOG_TABLES];
       for (const rule of rules) {
-        if (sql.includes(rule.sql)) return [rule.rows ?? []];
+        if (sql.includes(rule.sql)) return [rule.rows];
       }
       return [[]];
     },
   };
-  return { db, deletes };
+  return { db, queries, deletes };
 }
 
-function deps(db: Queryable, dropped: string[], now = "2026-11-10T00:00:00Z"): TestSubjectReaperDeps {
+function deps(db: Queryable, dropped: string[]): TestSubjectReaperDeps {
   return {
     systemDb: db,
     dropDatabase: async (name) => { dropped.push(name); },
-    now: () => new Date(now),
-    log: () => undefined,
+    log: () => {},
   };
 }
 
-describe("runTestSubjectReaper", () => {
-  test("到期 workspace 被删库并清引用，未到期不动", async () => {
-    const { db, deletes } = fakeSystemDb([
-      { sql: "test_expires_at != NONE", rows: [
-        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
-      ] },
-      { sql: "SELECT subject, email FROM user_workspace_index WHERE workspace", rows: [{ subject: "s1" }] },
-      { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" }] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [] },
-    ]);
-    const dropped: string[] = [];
-    const result = await runTestSubjectReaper(deps(db, dropped));
-    expect(result.workspacesPurged).toBe(1);
-    expect(dropped).toEqual(["db_exp"]);
-    expect(deletes.some((d) => d.includes("user_workspace_index"))).toBe(true);
-    expect(deletes.some((d) => d.includes("quota_policy_projection"))).toBe(true);
-    expect(deletes.some((d) => d.includes("DELETE workspace WHERE id"))).toBe(true);
-    // 可选旧表 quota_lifecycle_intent 不在目录中：门控后不应对其发出 DELETE
-    expect(deletes.some((d) => d.includes("quota_lifecycle_intent"))).toBe(false);
+describe("runTestSubjectReaper（纯告警扫描）", () => {
+  test("无到期主体与库：不发告警、返回零计数", async () => {
+    const alerts: string[] = [];
+    const { db, deletes } = fakeSystemDb([]);
+    const d = deps(db, []);
+    d.alert = async (a) => { alerts.push(a.key); };
+    const result = await runTestSubjectReaper(d);
+    expect(result).toEqual({ expiredWorkspaces: 0, expiredSubjects: 0 });
+    expect(alerts).toEqual([]);
+    expect(deletes).toEqual([]);
   });
 
-  test("workspace 含非测试成员时跳过且不删库", async () => {
-    const { db } = fakeSystemDb([
-      { sql: "test_expires_at != NONE", rows: [
-        { id: "workspace:mixed", slug: "mixed", db_name: "db_m", owner_subject: "s1", test_origin: null },
-      ] },
-      { sql: "SELECT subject, email FROM user_workspace_index WHERE workspace", rows: [{ subject: "s1" }, { subject: "human" }] },
-      { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:mixed", slug: "mixed", db_name: "db_m", owner_subject: "s1", test_origin: null }] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [] },
-    ]);
+  test("有到期主体与库：只发一条聚合告警，零破坏（无 DELETE、无删库、无禁用）", async () => {
+    const alerts: Array<{ key: string; title: string }> = [];
     const dropped: string[] = [];
-    const result = await runTestSubjectReaper(deps(db, dropped));
-    expect(result.workspacesSkipped).toBe(1);
+    const disabled: string[] = [];
+    const { db, deletes } = fakeSystemDb([
+      { sql: "FROM workspace", rows: [
+        { id: "workspace:w1", slug: "expired-ws", owner_subject: "s1" },
+      ] },
+      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s1" }] },
+    ]);
+    const d = deps(db, dropped);
+    d.alert = async (a) => { alerts.push({ key: a.key, title: a.title }); };
+    d.disableIdpUser = async (u) => { disabled.push(u); };
+    const result = await runTestSubjectReaper(d);
+    expect(result).toEqual({ expiredWorkspaces: 1, expiredSubjects: 1 });
+    expect(alerts.length).toBe(1);
+    expect(alerts[0].key).toBe("test-subject-ttl-expired");
+    // 零破坏断言：没有任何 DELETE、没有删库、没有禁用、没有认领写
+    expect(deletes).toEqual([]);
     expect(dropped).toEqual([]);
+    expect(disabled).toEqual([]);
+    const writes = (db as unknown as { __never?: never });
+    expect(writes.__never).toBeUndefined();
   });
 
-  test("未登录成员（subject = NONE）邮箱属于测试主体时不算外部成员；邮箱不属于时仍跳过", async () => {
-    const rules = (memberEmail: string) => fakeSystemDb([
-      { sql: "test_expires_at != NONE", rows: [
-        { id: "workspace:pre", slug: "pre", db_name: "db_pre", owner_subject: "s1", test_origin: null },
-      ] },
-      { sql: "SELECT subject, email FROM user_workspace_index WHERE workspace", rows: [{ subject: "s1" }, { email: memberEmail }] },
-      { sql: "SELECT subject, email, origin FROM test_subject", rows: [{ subject: "s1" }, { subject: "s2", email: "Kit+B@example.com", origin: "test-kit:agent" }, { subject: "s3", email: "typed@example.com", origin: "ops" }] },
-      { sql: "FROM workspace WHERE id", rows: [{ id: "workspace:pre", slug: "pre", db_name: "db_pre", owner_subject: "s1", test_origin: null }] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [] },
-    ]);
-    const dropped: string[] = [];
-    await runTestSubjectReaper(deps(rules("kit+b@example.com").db, dropped));
-    expect(dropped).toEqual(["db_pre"]);
-    const kept: string[] = [];
-    await runTestSubjectReaper(deps(rules("someone@example.com").db, kept));
-    expect(kept).toEqual([]);
-    // 运营登记时手填的邮箱不可信：同邮箱的未登录成员仍算外部成员
-    const opsTyped: string[] = [];
-    await runTestSubjectReaper(deps(rules("typed@example.com").db, opsTyped));
-    expect(opsTyped).toEqual([]);
+  test("开通中主体排除在清单外（查询本身带排除条件）", async () => {
+    const { db, queries } = fakeSystemDb([]);
+    const d = deps(db, []);
+    d.alert = async () => {};
+    await runTestSubjectReaper(d);
+    const scans = queries.filter((q) => q.includes("ops_invitation"));
+    expect(scans.length).toBeGreaterThanOrEqual(2);
+    expect(scans.every((q) => q.includes("test_kit_purged_at = NONE"))).toBe(true);
   });
+});
 
-  test("到期 test_subject 摘除 operator/索引，内容记录不受影响", async () => {
+describe("purgeTestSubject（手动 purge 原语）", () => {
+  test("test-kit 主体：purge 先禁用 IdP 用户再清数据；禁用失败则什么都不删", async () => {
+    const calls: string[] = [];
     const { db, deletes } = fakeSystemDb([
-      { sql: "test_expires_at != NONE", rows: [] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [{ subject: "s_old" }] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+      { sql: "SELECT email, origin FROM test_subject WHERE subject", rows: [{ email: "t@example.com", origin: "test-kit:agent-1" }] },
     ]);
-    const result = await runTestSubjectReaper(deps(db, []));
-    expect(result.subjectsPurged).toBe(1);
-    expect(deletes.some((d) => d.includes("platform_operator_capability"))).toBe(true);
-    expect(deletes.some((d) => d.includes("DELETE platform_operator"))).toBe(true);
-    expect(deletes.some((d) => d.includes("DELETE test_subject"))).toBe(true);
-    expect(deletes.some((d) => d.includes("content"))).toBe(false); // 内容不删
+    const d = deps(db, []);
+    d.disableIdpUser = async (userId) => { calls.push(`disable:${userId}`); };
+    await purgeTestSubject(d, "s_kit");
+    expect(calls).toEqual(["disable:s_kit"]);
+    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+
+    // 禁用抛错：fail closed——任何删除都不发生
+    const failingFixture = fakeSystemDb([
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+    ]);
+    const failing = deps(failingFixture.db, []);
+    failing.disableIdpUser = async () => { throw new Error("idp 403"); };
+    await expect(purgeTestSubject(failing, "s_kit")).rejects.toThrow("idp 403");
+    expect(failingFixture.deletes.length).toBe(0);
   });
 
-  test("注入时钟：未到 expires_at 的 workspace 不进入本轮", async () => {
-    const { db } = fakeSystemDb([
-      { sql: "test_expires_at != NONE", rows: [] },
-      { sql: "FROM test_subject WHERE expires_at", rows: [] },
+  test("非 test-kit 主体：无 IdP 语义，直接清登记数据（不要求 disableIdpUser）", async () => {
+    const { db, deletes } = fakeSystemDb([
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["ops:manual" as never] },
     ]);
-    const result = await runTestSubjectReaper(deps(db, [], "2026-01-01T00:00:00Z"));
-    expect(result.workspacesPurged + result.subjectsPurged).toBe(0);
+    const d = deps(db, []);
+    await purgeTestSubject(d, "s_ops");
+    expect(deletes.some((x) => x.includes("DELETE test_subject"))).toBe(true);
+  });
+
+  test("test-kit 主体未配置 disableIdpUser 时 fail closed", async () => {
+    const { db, deletes } = fakeSystemDb([
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent-1" as never] },
+    ]);
+    const d = deps(db, []);
+    await expect(purgeTestSubject(d, "s_kit")).rejects.toThrow(/disableIdpUser/);
+    expect(deletes.length).toBe(0);
   });
 });

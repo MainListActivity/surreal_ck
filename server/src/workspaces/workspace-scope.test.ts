@@ -3,6 +3,7 @@ import { DateTime } from "surrealdb";
 import { createWorkspaceScopeModule, type Queryable } from "./workspace-scope";
 
 const GATE_ELIGIBLE_WORKSPACE = {
+  db_name: "ws_abc",
   id: "workspace:1",
   status: "active",
   slug: "abc",
@@ -159,6 +160,37 @@ class ScopedFakeDb extends FakeDb {
     return [[]];
   }
 }
+
+describe("workspace scope target boundaries", () => {
+  test("cannot select a valid database under a different supplied workspace slug", async () => {
+    const db = new FakeDb();
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE } }];
+    const module = createWorkspaceScopeModule(db);
+    const target = { subject: "synthetic", dbName: "ws_abc", workspaceSlug: "different" };
+    expect(await module.switchWorkspace(target)).toEqual({ kind: "forbidden" });
+    expect(await module.resolveCollaborationScope(target)).toEqual({ kind: "forbidden" });
+    expect(db.useCalls.every(({database}) => database === "_system")).toBe(true);
+  });
+  test("rejects reserved and mismatched catalog rows on all lookup paths before any target connection", async () => {
+    for (const [indexDb, catalogDb] of [["_system", "_system"], ["platform_content", "platform_content"],
+      ["ws_first", "ws_other"], ["ws_first", "_system"], ["_system", "ws_first"], ["ws_first", undefined]]) {
+      const db = new FakeDb();
+      db.systemAdminRowCount = 1;
+      db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: indexDb, role: "admin",
+        workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: catalogDb } }];
+      const service = createWorkspaceScopeModule(db);
+      expect(await service.getDefaultScope({ subject: "synthetic" })).toEqual({ kind: "onboarding", canCreateWorkspace: true });
+      expect(await service.listWorkspaces({ subject: "synthetic" })).toEqual({ workspaces: [], canCreate: true });
+      for (const target of [{ workspaceSlug: "abc" }, { dbName: indexDb }]) {
+        expect(await service.switchWorkspace({ subject: "synthetic", ...target })).toEqual({ kind: "forbidden" });
+        expect(await service.resolveCollaborationScope({ subject: "synthetic", ...target })).toEqual({ kind: "forbidden" });
+      }
+      expect(db.queries.some(({ sql }) => /FROM user WHERE|UPDATE |workspace_quota_runtime/.test(sql))).toBe(false);
+      expect(db.useCalls.every(({ database }) => database === "_system")).toBe(true);
+    }
+  });
+});
 
 describe("WorkspaceScopeModule.switchWorkspace consistency & drift", () => {
   test("Scenario A: successful switch when user exists in target db and role aligns", async () => {
@@ -423,14 +455,14 @@ describe("WorkspaceScopeModule disabled member filtering", () => {
         role: "participant",
         last_selected_at: new DateTime("2026-05-22T01:00:00.000Z"),
         joined_at: new DateTime("2026-05-20T01:00:00.000Z"),
-        workspace: { ...GATE_ELIGIBLE_WORKSPACE, id: "workspace:older", slug: "older", name: "Older" },
+        workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_older", id: "workspace:older", slug: "older", name: "Older" },
       },
       {
         db_name: "ws_newer",
         role: "admin",
         last_selected_at: new DateTime("2026-05-23T01:00:00.000Z"),
         joined_at: new DateTime("2026-05-21T01:00:00.000Z"),
-        workspace: { ...GATE_ELIGIBLE_WORKSPACE, id: "workspace:newer", slug: "newer", name: "Newer" },
+        workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_newer", id: "workspace:newer", slug: "newer", name: "Newer" },
       },
     ];
     const module = createWorkspaceScopeModule(db);
@@ -468,7 +500,7 @@ describe("WorkspaceScopeModule disabled member filtering", () => {
         db_name: "ws_invited",
         role: "participant",
         email: "ada@example.test",
-        workspace: { ...GATE_ELIGIBLE_WORKSPACE, id: "workspace:invited", slug: "invited", name: "Invited" },
+        workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_invited", id: "workspace:invited", slug: "invited", name: "Invited" },
       },
     ];
     const module = createWorkspaceScopeModule(db);
@@ -497,7 +529,7 @@ describe("WorkspaceScopeModule disabled member filtering", () => {
         db_name: "ws_invited",
         role: "participant",
         email: "ada@example.test",
-        workspace: { ...GATE_ELIGIBLE_WORKSPACE, id: "workspace:invited", slug: "invited", name: "Invited" },
+        workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_invited", id: "workspace:invited", slug: "invited", name: "Invited" },
       },
     ];
     const module = createWorkspaceScopeModule(db);
@@ -559,7 +591,7 @@ describe("WorkspaceScopeModule.getDefaultScope system-admin creation switch", ()
     });
   });
 
-  test("user with no workspace and non-empty system_admin: falls back to _system admin scope", async () => {
+  test("user with no workspace and non-empty system_admin: onboarding capability only; no database scope", async () => {
     const db = new FakeDb();
     db.systemAdminRowCount = 1;
     const module = createWorkspaceScopeModule(db);
@@ -567,8 +599,7 @@ describe("WorkspaceScopeModule.getDefaultScope system-admin creation switch", ()
     const result = await module.getDefaultScope({ subject: "not-in-system-admin" });
 
     expect(result).toEqual({
-      kind: "scope",
-      scope: { db: "_system", ac: "admin" },
+      kind: "onboarding",
       canCreateWorkspace: true,
     });
   });
@@ -698,4 +729,58 @@ describe("WorkspaceScopeModule.resolveCollaborationScope", () => {
     });
     expect(result).toEqual({ kind: "switched", scope: { db: "ws_abc", ac: "admin" } });
   });
+});
+
+
+describe("resolveRenewalScope（静默续期只读重签）", () => {
+  test("保留成员真实角色且全程零写入（无 UPDATE/INSERT/CREATE）", async () => {
+    const db = new FakeDb();
+    db.defaultRuntime = { ...GATE_ELIGIBLE_RUNTIME, service_mode: "standard" } as typeof GATE_ELIGIBLE_RUNTIME;
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_abc" } }];
+    db.workspaceUserRows["ws_abc"] = [{ id: "user:1", subject: "synthetic", kind: "human", is_admin: true }];
+    const module = createWorkspaceScopeModule(db);
+    const result = await module.resolveRenewalScope({ subject: "synthetic", dbName: "ws_abc" });
+    expect(result).toEqual({ kind: "active", scope: { db: "ws_abc", ac: "admin" } });
+    const writes = db.queries.filter(({ sql }) => /UPDATE|INSERT|CREATE|DELETE|UPSERT/i.test(sql));
+    expect(writes).toEqual([]);
+  });
+
+  test("participant 成员保持 participant 不升级", async () => {
+    const db = new FakeDb();
+    db.defaultRuntime = { ...GATE_ELIGIBLE_RUNTIME, service_mode: "standard" } as typeof GATE_ELIGIBLE_RUNTIME;
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "participant",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_abc" } }];
+    db.workspaceUserRows["ws_abc"] = [{ id: "user:1", subject: "synthetic", kind: "human", is_admin: false }];
+    const module = createWorkspaceScopeModule(db);
+    const result = await module.resolveRenewalScope({ subject: "synthetic", dbName: "ws_abc" });
+    expect(result).toEqual({ kind: "active", scope: { db: "ws_abc", ac: "participant" } });
+  });
+
+  test("异库/保留库目标立即 forbidden 且不触及目标库", async () => {
+    const db = new FakeDb();
+    db.defaultRuntime = { ...GATE_ELIGIBLE_RUNTIME, service_mode: "standard" } as typeof GATE_ELIGIBLE_RUNTIME;
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role: "admin",
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: "ws_abc" } }];
+    const module = createWorkspaceScopeModule(db);
+    for (const dbName of ["ws_other", "_system", "platform_content"]) {
+      expect(await module.resolveRenewalScope({ subject: "synthetic", dbName })).toEqual({ kind: "forbidden" });
+    }
+  });
+});
+
+test("续期：双向角色冲突、角色缺失、父库错配、未知管理员服务模式都拒绝且零写", async () => {
+  for (const [role, actual, parent, mode] of [
+    ["admin", false, "ws_abc", "standard"], ["participant", true, "ws_abc", "standard"],
+    ["participant", undefined, "ws_abc", "standard"], ["admin", true, "ws_other", "standard"],
+    ["admin", true, "ws_abc", "read_only"], ["admin", true, "ws_abc", undefined],
+  ] as const) {
+    const db = new FakeDb();
+    db.defaultRuntime = { ...GATE_ELIGIBLE_RUNTIME, service_mode: mode } as typeof GATE_ELIGIBLE_RUNTIME;
+    db.indexRows = [{ id: "index:1", subject: "synthetic", db_name: "ws_abc", role,
+      workspace: { ...GATE_ELIGIBLE_WORKSPACE, db_name: parent } }];
+    db.workspaceUserRows.ws_abc = [{ id:"user:1", subject:"synthetic", kind:"human", is_admin:actual }];
+    expect(await createWorkspaceScopeModule(db).resolveRenewalScope({ subject:"synthetic", dbName:"ws_abc" })).toEqual({kind:"forbidden"});
+    expect(db.queries.some(q=>/UPDATE|INSERT|CREATE|DELETE|UPSERT/i.test(q.sql))).toBe(false);
+  }
 });

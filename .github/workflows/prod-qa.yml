@@ -13,12 +13,14 @@ on:
         required: true
         default: "fixture-and-anon"
         options:
+          - "wss-ticket-expiry"
           - "fixture-and-anon"
           - "anon-a11y"
           - "anon-seo-meta"
           - "all-readonly"
           - "all-including-write"
           - "d45-workspace-switcher"
+          - "d45-workspace-roundtrip"
           - "record-picker-580"
           - "live-cross-tab-07h"
           - "ai-silent-period"
@@ -37,6 +39,11 @@ on:
         type: boolean
         required: true
         default: false
+      scrub_fail_drill:
+        description: "[演练] 脱敏验证故意失败——证明零上传闸口"
+        type: boolean
+        required: true
+        default: false
       base_url:
         description: "目标 base URL（默认生产）"
         type: string
@@ -48,6 +55,7 @@ permissions:
 
 jobs:
   fixture-validation:
+    if: github.event_name != 'workflow_dispatch' || inputs.item != 'wss-ticket-expiry'
     # 假 IdP fixture：验证脚本逻辑（登录、导航、断言失败报错可读性）。无需任何 secret。
     runs-on: ubuntu-latest
     steps:
@@ -56,7 +64,7 @@ jobs:
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: "22"
-          cache: pnpm
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: cd web && npx playwright install --with-deps chromium
       - name: Run fixture self-tests
@@ -70,7 +78,7 @@ jobs:
 
   qa-acceptance:
     needs: fixture-validation
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.item != 'wss-ticket-expiry'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -78,7 +86,7 @@ jobs:
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
           node-version: "22"
-          cache: pnpm
+          package-manager-cache: false
       - run: pnpm install --frozen-lockfile
       - run: cd web && npx playwright install --with-deps chromium
       - name: Select test files
@@ -88,27 +96,64 @@ jobs:
         run: |
           case "$ITEM" in
             fixture-and-anon) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts" >> "$GITHUB_OUTPUT" ;;
-            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts" >> "$GITHUB_OUTPUT" ;;
+            all-readonly) echo "files=e2e/prod-qa/items/anon-i18n-577.spec.ts e2e/prod-qa/items/anon-a11y.spec.ts e2e/prod-qa/items/anon-seo-meta.spec.ts e2e/prod-qa/items/d45-workspace-switcher.spec.ts e2e/prod-qa/items/record-picker-580.spec.ts e2e/prod-qa/items/vo04-office-page.spec.ts e2e/prod-qa/items/ops-quota-readonly.spec.ts e2e/prod-qa/items/mcp-oauth.spec.ts e2e/prod-qa/items/claims-vertical-573.spec.ts e2e/prod-qa/items/ver-vo-579.spec.ts e2e/prod-qa/items/anon-silent-callback-leak.spec.ts" >> "$GITHUB_OUTPUT" ;;
             all-including-write) echo "files=e2e/prod-qa/items/" >> "$GITHUB_OUTPUT" ;;
             *) echo "files=e2e/prod-qa/items/${ITEM}.spec.ts" >> "$GITHUB_OUTPUT" ;;
           esac
+      - name: Require explicit D45 production selection
+        if: inputs.item == 'd45-workspace-roundtrip'
+        env:
+          QA_BASE_URL: ${{ inputs.base_url }}
+          QA_ENABLE_WRITE: ${{ inputs.enable_write }}
+          QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_D45_SECOND_SLUG: ${{ vars.QA_D45_SECOND_SLUG }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main && test "$QA_ENABLE_WRITE" = true || { echo 'D45_BLOCKED_NOT_ARMED'; exit 1; }
+          test "$QA_BASE_URL" = https://l.maplayer.top || { echo 'D45_BLOCKED_UNTRUSTED_TARGET'; exit 1; }
+          test -n "$QA_WORKSPACE_SLUG" && test "$QA_WORKSPACE_SLUG" != "$QA_D45_SECOND_SLUG" &&
+            [[ "$QA_D45_SECOND_SLUG" =~ ^(qa|kit)-d45-[a-z0-9-]{1,40}$ ]] || { echo 'D45_BLOCKED_CONFIGURE_TWO_QA_WORKSPACES'; exit 1; }
       - name: Run QA acceptance
         env:
+          ITEM: ${{ inputs.item }}
           QA_BASE_URL: ${{ inputs.base_url }}
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
           QA_WORKSPACE_SLUG: ${{ vars.QA_WORKSPACE_SLUG }}
+          QA_D45_SECOND_SLUG: ${{ inputs.item == 'd45-workspace-roundtrip' && vars.QA_D45_SECOND_SLUG || '' }}
+          QA_D45_EXPLICIT: ${{ github.ref == 'refs/heads/main' && inputs.item == 'd45-workspace-roundtrip' && '1' || '0' }}
           QA_MEMBER_EMAIL: ${{ secrets.QA_MEMBER_EMAIL }}
           QA_MEMBER_PASSWORD: ${{ secrets.QA_MEMBER_PASSWORD }}
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
           QA_CREDITOR_TOKEN: ${{ secrets.QA_CREDITOR_TOKEN }}
           QA_ENABLE_WRITE: ${{ inputs.enable_write && '1' || '0' }}
-        run: cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts ${{ steps.select.outputs.files }}
+        run: |
+          # 公开仓库：Actions 日志对任何人可读——playwright 输出（错误上下文、locator 解析
+          # 日志可能含渐进输入值）必须先清洗再进日志，artifact 清洗盖不住日志面。
+          set +e
+          cd web && node_modules/.bin/playwright test --config e2e/prod-qa/playwright.config.ts ${{ steps.select.outputs.files }} > /tmp/pw-out.txt 2>&1
+          rc=$?
+          set -e
+          cd "$GITHUB_WORKSPACE"
+          if test "$ITEM" = d45-workspace-roundtrip; then
+            if test "$rc" -eq 0 && grep -Eq '^[[:space:]]*1 passed' /tmp/pw-out.txt; then
+              echo 'D45_ROUNDTRIP_PASSED'
+              exit 0
+            fi
+            # Stage diagnostics are entire standalone stdout records. Never print matched log lines or arbitrary suffixes.
+            grep -xE 'D45_(START_(TRIGGER_FAILED|INITIAL_ROUTE_FAILED|RELOAD_(FAILED|REJECTED)|MEMBERSHIP_(WAIT_FAILED|STATUS_REJECTED|PARSE_FAILED|SHAPE_FAILED))|(START|OUTBOUND|RETURN|FALLBACK)_(UNCLASSIFIED|CLICK_FAILED|TOKEN_TIMEOUT|TOKEN_REJECTED|ROUTE_FAILED|ROUTE_CONNECTION_(OPEN|CLOSING|CLOSED|UNKNOWN)|PANEL_OPEN_FAILED|PANEL_SELECTED_FAILED|PANEL_(ROWS|TARGET_ROWS|SELECTED)_(ZERO|ONE|TWO_PLUS)|PANEL_RELATION_(NONE|AMBIGUOUS|TARGET|OTHER_DESIGNATED|NEITHER)|PANEL_STATE_(OPEN|CLOSED|MISSING|AMBIGUOUS)|PANEL_PHASE_(BEFORE_CLICK|AFTER_ROUTE)|PANEL_SNAPSHOT_UNAVAILABLE|PANEL_CLOSE_FAILED|CONNECTION_CLOSED|CONNECTION_CLOSING|CONNECTION_UNKNOWN)|FALLBACK_VERIFIED)' /tmp/pw-out.txt || true
+            grep -oE 'D45_(BLOCKED_NO_QA_ACCOUNT|BLOCKED_CONFIGURE_TWO_QA_WORKSPACES|BLOCKED_SECOND_NOT_SYNTHETIC|BLOCKED_START_OUTSIDE_QA_PAIR|BLOCKED_QA_SECOND_MEMBERSHIP_OR_PAIR_MISSING|BLOCKED_AMBIGUOUS_QA_FIXTURE|SWITCH_REJECTED|FAILED_RETURN_TO_ORIGINAL_UNCONFIRMED|BROWSER_ASSERTION_FAILED)' /tmp/pw-out.txt | sort -u || true
+            echo 'D45_ROUNDTRIP_NOT_VERIFIED'
+            exit 1
+          fi
+          python3 scripts/synth/post-login-monitor.py --scrub-log /tmp/pw-out.txt
+          cat /tmp/pw-out.txt
+          exit $rc
       # 上传前清洗凭证原文：error-context 快照会序列化 input 当前值，trace 解析日志
       # 记录渐进输入值——与合成监控同一泄露面，同一清洗实现（len>=4 前缀全覆盖）。
       - name: Scrub credentials from artifacts
-        if: always()
+        id: scrub
+        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' }}
         env:
           QA_LOGIN_EMAIL: ${{ secrets.QA_LOGIN_EMAIL }}
           QA_LOGIN_PASSWORD: ${{ secrets.QA_LOGIN_PASSWORD }}
@@ -116,12 +161,63 @@ jobs:
           QA_MEMBER_PASSWORD: ${{ secrets.QA_MEMBER_PASSWORD }}
           QA_OPS_EMAIL: ${{ secrets.QA_OPS_EMAIL }}
           QA_OPS_PASSWORD: ${{ secrets.QA_OPS_PASSWORD }}
-        run: python3 scripts/synth/post-login-monitor.py --scrub-only
+          SCRUB_DRILL_INJECT: ${{ (inputs.scrub_fail_drill == true) && '1' || '0' }}
+        run: python3 scripts/synth/post-login-monitor.py --stage-verify artifact-staging
+      # 脱敏验证不过=零上传（steps.scrub.outcome 非 success 即闸下）；只传白名单 staging。
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always()
+        if: ${{ always() && inputs.item != 'd45-workspace-roundtrip' && steps.scrub.outcome == 'success' }}
         with:
           name: qa-results-${{ inputs.item }}
-          path: |
-            web/e2e/prod-qa/test-results/
-            web/test-results/
+          path: artifact-staging/
           retention-days: 30
+
+  # 独立入口：不加入 all-*，不接公共 QA 凭证、reporter、trace 或 artifact。
+  wss-expiry-arm:
+    if: github.event_name == 'workflow_dispatch' && inputs.item == 'wss-ticket-expiry'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Refuse before secrets unless main and synthetic writes explicitly selected
+        env:
+          ALLOW: ${{ inputs.enable_write }}
+        run: |
+          test "$GITHUB_REF" = refs/heads/main && test "$ALLOW" = true || { echo 'wss-expiry status=blocked category=not_armed'; exit 1; }
+
+  wss-expiry-disable-ack:
+    needs: wss-expiry-arm
+    runs-on: ubuntu-latest
+    environment: wss-expiry-disable-ack
+    permissions: {}
+    steps:
+      - run: echo 'Manual checkpoint; only the matching run-bound review counts.'
+
+  wss-expiry-observe:
+    needs: wss-expiry-arm
+    runs-on: ubuntu-latest
+    timeout-minutes: 68
+    environment: production
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: Measure the original WSS connection without reauthentication
+        env:
+          QA_ENABLE_WRITE: ${{ inputs.enable_write }}
+          QA_APPROVALS_TOKEN: ${{ github.token }}
+          QA_EXPIRY_WEB_CLIENT_ID: ${{ vars.VITE_OIDC_CLIENT_ID }}
+          QA_EXPIRY_AUDIENCE: ${{ vars.VITE_OIDC_AUDIENCE }}
+          QA_EXPIRY_NS: ${{ vars.QA_EXPIRY_NS }}
+          QA_EXPIRY_DB: ${{ vars.QA_EXPIRY_DB }}
+          QA_EXPIRY_SUBJECT: ${{ vars.QA_EXPIRY_SUBJECT }}
+          QA_EXPIRY_WITNESS: ${{ vars.QA_EXPIRY_WITNESS }}
+          QA_EXPIRY_REVIEWER_ID: ${{ vars.QA_EXPIRY_REVIEWER_ID }}
+          QA_EXPIRY_SUBJECT_TICKET: ${{ secrets.QA_EXPIRY_SUBJECT_TICKET }}
+          QA_EXPIRY_WITNESS_TICKET: ${{ secrets.QA_EXPIRY_WITNESS_TICKET }}
+        run: node scripts/qa/wss-expiry-production.mjs

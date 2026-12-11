@@ -13,6 +13,8 @@ import {
 } from "../test-subjects/store";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { createIdpAdminClientFromEnv, createIdpDisableUser } from "../invitations/idp-admin-client";
+import { createPlatformSecretStore } from "../platform/secret-store";
 import type { WorkspaceCreator } from "../workspaces/create-workspace";
 import { env } from "../env";
 import { toSurrealNone, dateTimeTimestamp } from "../db/surreal-values";
@@ -59,6 +61,9 @@ export function createOpsTestSubjectsRoutes(input: Readonly<{
   const reaperDeps = async (): Promise<TestSubjectReaperDeps> => ({
     systemDb: await getSystemDb(),
     dropDatabase: input.dropDatabase ?? removeRootWorkspaceDatabase,
+    disableIdpUser: createIdpDisableUser(createIdpAdminClientFromEnv({
+      secretStore: createPlatformSecretStore(env.PLATFORM_SECRET_KEY),
+    })),
     now,
   });
 

@@ -7,6 +7,7 @@ import {
   resolveOidcUpstreamTimeoutMs,
   runOidcUpstreamTransport,
 } from "../oidc/upstream-fetch";
+import { isWorkspaceScopeTarget } from "./workspace-scope-target";
 import type { SurrealTokenScope } from "./workspace-scope";
 
 export type IdpScopeTokenResult = {
@@ -104,6 +105,9 @@ export function createIdpContentReaderScopeAdapter(): IdpContentReaderScopeAdapt
 export function createIdpTokenScopeAdapter(): IdpTokenScopeAdapter {
   return {
     async updateUserScope({ subjectToken, scope }) {
+      if (!isWorkspaceScopeTarget(scope.db) || (scope.ac !== "admin" && scope.ac !== "participant")) {
+        throw new Error("Invalid workspace scope");
+      }
       const { response, signal } = await requestScope(subjectToken, {
         db: scope.db,
         ac: scope.ac,

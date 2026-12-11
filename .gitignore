@@ -32,3 +32,7 @@ marketing/src/generated/font-manifest.ts
 wrangler.probe.generated.jsonc
 .wrangler/
 __pycache__/
+
+# 登录态验收 artifact 永不入仓（公开仓库——ff34e8f9 教训：git add -A 把本地 test-results 扫进公开仓库）
+web/e2e/prod-qa/test-results/
+test-results/

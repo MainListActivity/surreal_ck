@@ -1,5 +1,5 @@
 name: SurrealDB maintenance
-run-name: "SurrealDB ${{ inputs.mode }} ${{ inputs.target_release }} (approval ${{ inputs.approval_ref }})"
+run-name: SurrealDB maintenance
 
 on:
   workflow_dispatch:
@@ -53,12 +53,8 @@ jobs:
       contents: read
     env:
       MODE: ${{ inputs.mode }}
-      TARGET_RELEASE: ${{ inputs.target_release }}
-      TARGET_IMAGE: ${{ inputs.target_image }}
       STORAGE_ENGINE: ${{ inputs.storage_engine }}
       DEFER_ORIGIN_START: ${{ inputs.defer_origin_start }}
-      APPROVAL_REF: ${{ inputs.approval_ref }}
-      CONFIRMATION: ${{ inputs.confirmation }}
       ORIGIN_HOST: ${{ vars.ORIGIN_HOST }}
       ORIGIN_USER: ${{ vars.ORIGIN_USER }}
     steps:
@@ -73,6 +69,10 @@ jobs:
       - name: Validate dispatch
         run: |
           set -euo pipefail
+          TARGET_IMAGE="$(jq -er '.inputs.target_image // ""' "$GITHUB_EVENT_PATH")"
+          TARGET_RELEASE="$(jq -er '.inputs.target_release // ""' "$GITHUB_EVENT_PATH")"
+          APPROVAL_REF="$(jq -er '.inputs.approval_ref // ""' "$GITHUB_EVENT_PATH")"
+          CONFIRMATION="$(jq -er '.inputs.confirmation // ""' "$GITHUB_EVENT_PATH")"
           test "$GITHUB_REF" = refs/heads/main
           [[ "$APPROVAL_REF" =~ ^[A-Za-z0-9._:/-]{1,120}$ ]]
           [[ "$STORAGE_ENGINE" = surrealkv || "$STORAGE_ENGINE" = rocksdb ]]
@@ -93,6 +93,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          TARGET_RELEASE="$(jq -er '.inputs.target_release // ""' "$GITHUB_EVENT_PATH")"
           mkdir -p "$RUNNER_TEMP/surreal-release"
           gh release download "$TARGET_RELEASE" --repo MainListActivity/surrealdb \
             --pattern surreal-native-quota.linux-arm64.tgz \
@@ -117,6 +118,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          TARGET_IMAGE="$(jq -er '.inputs.target_image // ""' "$GITHUB_EVENT_PATH")"
+          TARGET_RELEASE="$(jq -er '.inputs.target_release // ""' "$GITHUB_EVENT_PATH")"
           gh release download "$TARGET_RELEASE" --repo MainListActivity/surrealdb \
             --pattern promotion-production.json --pattern promotion-production.sigstore.json --dir "$RUNNER_TEMP"
           cosign verify-blob --bundle "$RUNNER_TEMP/promotion-production.sigstore.json" \
@@ -135,6 +138,7 @@ jobs:
           SURREAL_UPGRADE_MEMORY_MAX_MIB: ${{ vars.SURREAL_UPGRADE_MEMORY_MAX_MIB || '6144' }}
         run: |
           set -euo pipefail
+          TARGET_IMAGE="$(jq -er '.inputs.target_image // ""' "$GITHUB_EVENT_PATH")"
           container="surreal-target-${GITHUB_RUN_ID}"
           created=false
           cleanup() {
@@ -217,13 +221,22 @@ jobs:
         if: inputs.mode == 'check'
         run: |
           set -euo pipefail
+          APPROVAL_REF="$(jq -er '.inputs.approval_ref // ""' "$GITHUB_EVENT_PATH")"
+          # 屏蔽传输诊断；失败只发布固定阶段，绝不透传远端 stdout/stderr。
+          exec >/dev/null 2>&1
+          umask 077
           # stdin 执行，不上传文件、不写检查报告到生产主机。
           ssh origin "sudo -n python3 -B - check --approval-ref '$APPROVAL_REF'" \
-            < scripts/deploy/surrealdb-upgrade.py > surrealdb-report.json
+            < scripts/deploy/surrealdb-upgrade.py > "$RUNNER_TEMP/maintenance-wire.json"
       - name: Stage and run offline upgrade
         if: inputs.mode == 'upgrade'
         run: |
           set -euo pipefail
+          TARGET_IMAGE="$(jq -er '.inputs.target_image // ""' "$GITHUB_EVENT_PATH")"
+          APPROVAL_REF="$(jq -er '.inputs.approval_ref // ""' "$GITHUB_EVENT_PATH")"
+          # 屏蔽传输诊断；失败只发布固定阶段，绝不透传远端 stdout/stderr。
+          exec >/dev/null 2>&1
+          umask 077
           stage="sck-surrealdb-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           ssh origin "umask 077; mkdir '/var/tmp/$stage'"
           scp scripts/deploy/surrealdb-upgrade.py scripts/deploy/render-surrealdb-dropin.py \
@@ -251,34 +264,27 @@ jobs:
             /usr/bin/python3 -B '/var/lib/surreal-ck/db-upgrades/$stage/upgrade.py' upgrade \
             $target_args \
             --storage-engine '$STORAGE_ENGINE' --approval-ref '$APPROVAL_REF' --confirmation 'UPGRADE 3.3 TO 4.0'" || {
-              ssh origin "sudo -n cat '/var/lib/surreal-ck/db-upgrades/$stage/error.log'" >&2 || true
               exit 1
             }
-          ssh origin "sudo -n cat '/var/lib/surreal-ck/db-upgrades/$stage/report.json'" > surrealdb-report.json
-      - name: Publish maintenance report
-        if: always()
+          ssh origin "sudo -n cat '/var/lib/surreal-ck/db-upgrades/$stage/report.json'" > "$RUNNER_TEMP/maintenance-wire.json"
+      - name: Validate public maintenance receipt
+        if: success()
         run: |
-          if [ -s surrealdb-report.json ]; then
-            printf '### SurrealDB maintenance\n```json\n' >> "$GITHUB_STEP_SUMMARY"
-            cat surrealdb-report.json >> "$GITHUB_STEP_SUMMARY"
-            printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
-            if [ "$(jq -r '.state // empty' surrealdb-report.json)" = database_ready_origin_stopped ]; then
-              echo '数据库阶段完成；origin 仍停止且写围栏保留。必须另行发布兼容 origin/前端、核验健康与版本，再人工解除围栏；不能据此宣布维护完成。' >> "$GITHUB_STEP_SUMMARY"
-            fi
-          else
-            echo '未取得成功检查/升级报告；查看失败步骤，禁止据此判断生产版本或重试升级。' >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ -s surrealdb-target-capabilities.json ]; then
-            printf '\n### Target engine preflight\n```json\n' >> "$GITHUB_STEP_SUMMARY"
-            cat surrealdb-target-capabilities.json >> "$GITHUB_STEP_SUMMARY"
-            printf '\n```\n' >> "$GITHUB_STEP_SUMMARY"
-          fi
+          set -euo pipefail
+          umask 077
+          python3 scripts/deploy/surrealdb-upgrade.py public-receipt "$MODE" \
+            < "$RUNNER_TEMP/maintenance-wire.json" > "$RUNNER_TEMP/maintenance-validated.json"
+      - name: Publish maintenance report
+        if: success()
+        run: |
+          cat "$RUNNER_TEMP/maintenance-validated.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish fixed failure status
+        if: failure()
+        run: echo 'stage=maintenance status=failed' >> "$GITHUB_STEP_SUMMARY"
       - name: Upload sanitized report
-        if: always()
+        if: success()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: surrealdb-maintenance-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            surrealdb-report.json
-            surrealdb-target-capabilities.json
-          if-no-files-found: ignore
+          path: ${{ runner.temp }}/maintenance-validated.json
+          if-no-files-found: error

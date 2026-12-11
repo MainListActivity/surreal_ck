@@ -23,8 +23,10 @@ import { TEST_KIT_KEY_PREFIX, TEST_KIT_STALE_MS, testKitInviteKey } from "./prov
 import { InviteError } from "../invitations/invite-service";
 import type { MemberManager } from "../workspaces/member-manager";
 import { findTestSubject, isExpired, type Queryable } from "../test-subjects/store";
+import { setTrialEligibility } from "../workspaces/pro-trial-store";
+import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
-import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
+import { PurgeIncompleteTransientError, purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
 import { dateTimeTimestamp } from "../db/surreal-values";
 import { DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION } from "../env";
@@ -34,6 +36,20 @@ export class TestKitError extends Error {
   constructor(readonly code: string, message: string, readonly retryable = false) {
     super(message);
     this.name = "TestKitError";
+  }
+}
+
+
+/** purge 链的禁用闸：缺依赖/IdP 拒绝/超时一律转为带明确错误码的可重试错误，不静默前进。 */
+async function disableOrThrow(deps: { disableIdpUser?: (userId: string) => Promise<void> }, subject: string): Promise<void> {
+  if (!deps.disableIdpUser) {
+    throw new TestKitError("idp_disable_unconfigured", "test-kit 主体 purge 需要 IdP 禁用器（IdP 管理端未配置）", true);
+  }
+  try {
+    await deps.disableIdpUser(subject);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new TestKitError("idp_disable_failed", `IdP 禁用失败，purge 未前进（重试安全）：${message}`, true);
   }
 }
 
@@ -71,6 +87,8 @@ type InviteRow = {
   idpUserId: string | null;
   purged: boolean;
   managed: boolean;
+  /** 试用就绪开通（无工作区）：完成后须确保个人计费账户 + 试用资格。 */
+  trialReady: boolean;
   /** 已按失败/中断收养：对外终态恒为 failed，之后哪怕后台执行完成也不改口。 */
   adopted: boolean;
 };
@@ -95,7 +113,7 @@ function str(args: Record<string, unknown>, name: string, required = true): stri
   return value.trim();
 }
 
-const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed";
+const INVITE_ROW_FIELDS = "idempotency_key, operator_subject, email, status, error_code, created_at, execution_until, idp_user_id, test_kit_purged_at, test_kit_adopted_at, test_kit_managed, trial_ready";
 
 function toInviteRow(row: Record<string, unknown>): InviteRow {
   return {
@@ -109,6 +127,7 @@ function toInviteRow(row: Record<string, unknown>): InviteRow {
     idpUserId: typeof row.idp_user_id === "string" && row.idp_user_id.length > 0 ? row.idp_user_id : null,
     purged: dateTimeTimestamp(row.test_kit_purged_at) > 0,
     managed: row.test_kit_managed === true,
+    trialReady: row.trial_ready === true,
     adopted: dateTimeTimestamp(row.test_kit_adopted_at) > 0,
   };
 }
@@ -169,6 +188,7 @@ export class TestKitService {
       return this.report(actor, db, existing);
     }
 
+    const trialReady = args.trialReady === true;
     const displayName = str(args, "displayName")!;
     const workspaceSlug = str(args, "workspaceSlug")!;
     const workspaceName = str(args, "workspaceName", false) ?? displayName;
@@ -200,6 +220,7 @@ export class TestKitService {
       displayName,
       workspaceSlug,
       workspaceName,
+      ...(trialReady ? { trialReady: true } : {}),
       planKey: "trial",
       quotaPlanRevisionId: this.deps.quotaPlanRevisionId ?? DEFAULT_TEST_SUBJECT_QUOTA_PLAN_REVISION,
       aiAllowance: {
@@ -317,6 +338,34 @@ export class TestKitService {
     return { workspaceSlug, email, role: isAdmin ? "admin" : "participant", added: true, next: "被加入者首次登录后自动绑定" };
   }
 
+  async renew(actor: TestKitActor, args: Record<string, unknown>) {
+    this.authorize(actor);
+    const subject = str(args, "subject")!;
+    const db = this.systemDb();
+    const mine = TestKitService.originFor(actor.subject);
+    const row = rows(await db.query(
+      `SELECT subject, expires_at, origin FROM test_subject WHERE subject = $subject LIMIT 1;`,
+      { subject },
+    ))[0];
+    if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
+    if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
+    const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
+    // 与手动 purge 互斥（老板终裁 2026-12-11）：手动 purge 开始前打持久
+    // purge_in_progress 标记（不自动过期、失败保留、重试幂等）；续期单事务内
+    // 条件 UPDATE 见到标记即拒。无租约无代际——标记本身即全部互斥语义。
+    let outcome: "ok" | "blocked";
+    try {
+      outcome = await renewSubjectTransaction(db, subject, next);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new TestKitError("db_error", `续期事务失败已回滚：${message}`, true);
+    }
+    if (outcome === "blocked") {
+      throw new TestKitError("purge_in_progress", "该主体正在人工 purge 清理中，续期被拒绝；若非预期请核查主体状态", true);
+    }
+    return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
+  }
+
   async purge(actor: TestKitActor, args: Record<string, unknown>) {
     this.authorize(actor);
     const subject = str(args, "subject")!;
@@ -341,6 +390,10 @@ export class TestKitService {
         { subject, agent: actor.subject },
       ))[0];
       if (purged) {
+        // 历史半态回填：早期 purge 不禁用 IdP（或禁用失败中断），主体可能仍可登录。
+        // 幂等返回前先补禁用——失败则整体报错（retryable），不放任「已清理」名义下仍可登录的主体。
+        const deps = await this.deps.reaperDeps();
+        await disableOrThrow(deps, subject);
         return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0 };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
@@ -348,28 +401,69 @@ export class TestKitService {
     if (row.origin !== TestKitService.originFor(actor.subject)) {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
-    // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
-    if (row.email) {
-      await db.query(
-        `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
-         AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
-        { key: testKitInviteKey(row.email) },
-      );
-    }
     const deps = await this.deps.reaperDeps();
-    // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
-    const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
-    let workspacesPurged = 0;
-    let workspacesSkipped = 0;
-    for (const ref of workspaces) {
-      if ((await purgeTestWorkspace(deps, String(ref))) === "purged") workspacesPurged += 1;
-      else workspacesSkipped += 1;
+    // 持久「清理中」标记（老板终裁 2026-12-11）：purge 的第一步就打 purge_in_progress——
+    // 不自动过期、失败保留、重试幂等；续期事务见到即拒。老板裁决：清理一旦开始只能
+    // 继续直到完成，没有中止动作，卡住就重调本方法（幂等）。purge 成功会删除主体行，
+    // 标记随行消亡。
+    await db.query(
+      `UPDATE test_subject SET purge_in_progress = true WHERE subject = $subject;`,
+      { subject },
+    );
+    {
+      // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
+      // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
+      // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
+      // purgeTestSubject 的二次调用无追加影响。
+      await disableOrThrow(deps, subject);
+      // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
+      if (row.email) {
+        await db.query(
+          `UPDATE ops_invitation SET test_kit_purged_at = time::now() WHERE idempotency_key = $key
+           AND (test_kit_managed = NONE OR test_kit_managed = false OR status = "completed");`,
+          { key: testKitInviteKey(row.email) },
+        );
+      }
+      // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
+      const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
+      let workspacesPurged = 0;
+      let workspacesSkipped = 0;
+      let transient = 0;
+      for (const ref of workspaces) {
+        const outcome = await purgeTestWorkspace(deps, String(ref));
+        if (outcome === "purged") workspacesPurged += 1;
+        else if (outcome === "transient") transient += 1;
+        else workspacesSkipped += 1;
+      }
+      // 暂态跳过即未完成（dot 复核）：provisioning 库随后会转 active——
+      // 主体行与清理标记必须保留，报可重试错误而不是完成；重调本方法即为继续清理。
+      if (transient > 0) {
+        throw new TestKitError(
+          "purge_incomplete_transient",
+          `${transient} 个 workspace 仍在 provisioning/provisioning_error 暂态，清理未完成；`
+          + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
+          true,
+        );
+      }
+      try {
+        await purgeTestSubject(deps, subject);
+      } catch (error) {
+        // 收尾第二遍扫描命中暂态（卡在两遍扫描之间登记的库）：同第一遍口径——
+        // 主体与清理标记保留，报可重试错误而不是完成。
+        if (error instanceof PurgeIncompleteTransientError) {
+          throw new TestKitError(
+            "purge_incomplete_transient",
+            `${error.transientCount} 个 workspace 在收尾扫描时仍在 provisioning/provisioning_error 暂态，清理未完成；`
+            + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
+            true,
+          );
+        }
+        throw error;
+      }
+      // 主体行删除即终结——purge_in_progress 标记随行消亡。
+      return { subject, workspacesPurged, workspacesSkipped };
     }
-    await purgeTestSubject(deps, subject);
-    return { subject, workspacesPurged, workspacesSkipped };
   }
-
-  // ---- internals ----
 
   private authorize(actor: TestKitActor): void {
     if (!actor.capabilities.includes("test.provision")) {
@@ -463,10 +557,32 @@ export class TestKitService {
     };
   }
 
+  /** 试用就绪主体：确保个人计费账户存在并授予试用资格（与 paddle-checkout 同形，幂等）。 */
+  private async ensureTrialEligibility(db: Queryable, userId: string, email: string) {
+    await db.query(`
+      BEGIN;
+      LET $account = (INSERT INTO billing_account {
+        account_key: "personal:" + $subject, name: $email, kind: "personal", status: "active",
+      } ON DUPLICATE KEY UPDATE account_key = account_key RETURN AFTER)[0];
+      INSERT INTO billing_account_member {
+        billing_account: $account.id, subject: $subject, role: "owner", status: "active",
+      } ON DUPLICATE KEY UPDATE role = role RETURN NONE;
+      COMMIT;
+    `, { subject: userId, email });
+    await setTrialEligibility(db, {
+      accountKey: `personal:${userId}`, enabled: true,
+      reason: "test-kit 试用就绪主体", subject: "test-kit",
+    });
+  }
+
   /** 把一次开通结果落成测试主体登记；任何结算错误都不吞掉已到手的一次性激活链接。 */
   private async settle(actor: TestKitActor, db: Queryable, row: InviteRow, result: InviteResult, activationUrl: string | null) {
     try {
-      return await this.settleInner(actor, db, row, result, activationUrl);
+      const settled = await this.settleInner(actor, db, row, result, activationUrl);
+      if (row.trialReady && settled.status === "completed" && result.user?.id) {
+        await this.ensureTrialEligibility(db, result.user.id, row.email);
+      }
+      return settled;
     } catch (error) {
       if (!activationUrl) throw error;
       return this.fallback(result, activationUrl);

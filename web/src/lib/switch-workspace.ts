@@ -9,7 +9,7 @@ export type { ListWorkspacesResponse, WorkspaceListItem };
 
 export type LoadWorkspacesResult = {
   workspaces: WorkspaceListItem[];
-  /** token scope 中 `db` claim 对应的当前 db；用于高亮当前项。 */
+  /** 已经在本标签认证并成功进入的目标库；单有一张票不算。 */
   currentDbName: string | null;
   /** 是否显示「新建 workspace」按钮，权威来自后端 `canCreate`。 */
   canCreate: boolean;
@@ -38,6 +38,7 @@ export type SwitchDeps = {
   enterWorkspace(input: EnterWorkspaceInput): Promise<void>;
   getToken(): string | null;
   navigate(url: string): void;
+  isEntered(target: WorkspaceListItem, token: string): boolean;
 };
 
 export type WorkspaceSwitcher = {
@@ -114,9 +115,11 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
   const switcher: WorkspaceSwitcher = {
     async loadWorkspaces() {
       const { workspaces, canCreate } = await deps.listWorkspaces();
+      const token = deps.getToken();
+      const entered = token && workspaces.find((ws) => tokenMatchesWorkspaceScope(token, ws) && deps.isEntered(ws, token));
       return {
         workspaces,
-        currentDbName: currentDbFromToken(deps.getToken()),
+        currentDbName: entered ? entered.dbName : null,
         canCreate,
       };
     },
@@ -128,8 +131,14 @@ export function createWorkspaceSwitcher(deps: SwitchDeps): WorkspaceSwitcher {
       if (!target) return { ok: false, reason: "forbidden" };
 
       // 已经在目标 workspace：短路，避免无谓的 switch / 换 token / 重连。
-      if (tokenMatchesWorkspaceScope(deps.getToken(), target)) {
-        return { ok: true, noop: true };
+      const cached = deps.getToken();
+      if (cached && tokenMatchesWorkspaceScope(cached, target)) {
+        if (deps.isEntered(target, cached)) return { ok: true, noop: true };
+        // A prior switch may have stored this ticket before its WSS handshake failed.
+        // Retry the handshake; never report success until the target is usable.
+        await deps.enterWorkspace({rawToken: cached, dbName: target.dbName, role: target.role, slug: target.slug, name: target.name});
+        deps.navigate(`/w/${target.slug}`);
+        return {ok: true};
       }
 
       let switched: SwitchResponse;
