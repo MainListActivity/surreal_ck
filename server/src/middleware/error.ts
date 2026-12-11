@@ -1,7 +1,7 @@
 import { ROSTER_VERIFY_DENIED, ROSTER_VERIFY_PATH, publicEntry, publicRateLimited } from "@surreal-ck/shared/public-entry";
 import type { ErrorHandler } from "hono";
 import type { ApiError } from "@surreal-ck/shared";
-import { HttpError } from "../http-error";
+import { HttpError, TokenExchangeBodyError } from "../http-error";
 import type { AppBindings } from "../hono-types";
 import {
   MAINTENANCE_RETRY_AFTER_SEC,
@@ -53,6 +53,22 @@ export const handleError: ErrorHandler<AppBindings> = (err, c) => {
     } else {
       clientErrorLogWindow.set(key, { at: entry0.at, suppressed: entry0.suppressed + 1 });
     }
+  } else if (c.req.method === "POST" && c.req.path === "/api/auth/token") {
+    // Never serialize the exception, request, response body or untrusted detail fields.
+    const exchangeFailure = isHttpError && status === 502 && code === "oidc-token-exchange-failed";
+    const details = exchangeFailure
+      ? err.details as { reason?: unknown; upstreamStatus?: unknown } | null | undefined : null;
+    const reason = details?.reason;
+    const upstream = err instanceof TokenExchangeBodyError ? err.receivedStatus : details?.upstreamStatus;
+    console.error(`[http] unhandled error ${JSON.stringify({
+      method: "POST",
+      path: "/api/auth/token",
+      status,
+      code: exchangeFailure ? "oidc-token-exchange-failed" : "internal",
+      reason: reason === "timeout" || reason === "network" || reason === "invalid_json" || reason === "upstream_status"
+        ? reason : "unknown",
+      upstreamStatus: typeof upstream === "number" && Number.isInteger(upstream) && upstream >= 100 && upstream <= 599 ? upstream : null,
+    })}`);
   } else if (!rosterVerify || code !== ROSTER_VERIFY_DENIED.code) {
     console.error(`[http] unhandled error ${JSON.stringify({
       method: c.req.method,
