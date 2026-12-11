@@ -1,5 +1,7 @@
 import { getUserClaims } from "./auth";
 import { loadCurrentUser } from "./profile-data";
+import { configureRenewalCapture, invalidateRenewal } from "./auth";
+import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
 import { connectSurreal, getSurreal } from "./surreal";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
 import {
@@ -49,6 +51,7 @@ const state = createWorkspaceState({
 });
 
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
+  invalidateRenewal();
   writeMonitor?.stop();
   writeStatus = "checking";
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
@@ -77,3 +80,26 @@ export function getCurrentWorkspace(): CurrentWorkspace | null {
 export function getConnectionState(): ConnectionState {
   return reactive.connectionState;
 }
+
+
+configureRenewalCapture((previous, subject) => {
+  const lockedDbName = reactive.currentWorkspace?.dbName;
+  if (!lockedDbName) return null;
+  const claims = workspaceClaims(previous);
+  if (!claims || claims.sub !== subject || claims.db !== lockedDbName || claims.ns !== "main"
+      || typeof claims.iss !== "string" || !claims.iss || (claims.ac !== "admin" && claims.ac !== "participant")) return null;
+  const expectedIssuer = claims.iss;
+  const expectedAccess = claims.ac;
+  try {
+    const conn = getSurreal();
+    const pin = conn.pinRenewal?.();
+    if (!pin?.current()) return null;
+    const current = () => reactive.currentWorkspace?.dbName === lockedDbName && pin.current();
+    return { current, finish: (commit) => pin.finish(commit), rescope: (candidateToken, valid, signal) => atomicRescopeRenewal({
+      candidateToken, lockedDbName, expectedSubject: subject, expectedNamespace: "main",
+      expectedAccess, expectedIssuer, current: valid, signal,
+      apiBase: (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, ""),
+      authenticateOnConnection: (token) => pin.authenticate(token, valid),
+    }) };
+  } catch { return null; }
+});

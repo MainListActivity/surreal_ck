@@ -209,6 +209,7 @@ export type AppOptions = {
   memberManager?: MemberManager;
   oidcTokenExchange?: OidcTokenExchangeOptions;
   oidcOpsBrowserProxy?: OidcOpsBrowserProxyOptions;
+  renewal?: Parameters<typeof createSessionRoutes>[3];
   requireUser?: () => MiddlewareHandler<AppBindings>;
   /** Mastra router workflow 启动 / 续跑服务。未注入时 /api/chat 返回 501（AI 装配在后续簇接线）。 */
   aiChatService?: AiChatService;
@@ -528,7 +529,7 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
       options.oidcOpsBrowserProxy ?? createOidcOpsBrowserProxyFromEnv(),
     ))
     .route("/", createInternalIdpRoutes(workspaceScope))
-    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser))
+    .route("/", createSessionRoutes(workspaceScope, idpTokenScopeAdapter, options.requireUser, options.renewal))
     .route("/", createMeetingIceRoutes({ workspaceScope, requireUser: options.requireUser }))
     .route("/", createMeetingSfuRoutes({
       assertWorkspaceWritable,

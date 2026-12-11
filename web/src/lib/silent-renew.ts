@@ -1,3 +1,4 @@
+import { requestSignal, retryAfterMs, timedOut } from "./renewal-http";
 /**
  * iframe 静默续期（P0，2026-12-11 dot 复核三项硬要求的手写实现）：
  *
@@ -18,6 +19,9 @@ export type SilentRenewalOutcome =
   | { kind: "renewed"; accessToken: string; expiresIn: number; idToken: string | null }
   /** IdP 明确要交互（login_required 等）或身份已换人——调用方走交互登录。 */
   | { kind: "login_required" }
+  | { kind: "throttled"; retryMs: number }
+  | { kind: "timeout" }
+  | { kind: "upstream" }
   /** 网络抖动/超时/上游 5xx——旧票余期内可重试。 */
   | { kind: "transient"; reason: string };
 
@@ -33,6 +37,7 @@ export interface SilentRenewalDeps {
   uiLocales?: string;
   timeoutMs?: number;
   fetchFn?: typeof fetch;
+  signal?: AbortSignal;
 }
 
 const base64url = (bytes: Uint8Array): string =>
@@ -90,7 +95,7 @@ export async function silentRenewal(deps: SilentRenewalDeps): Promise<SilentRene
   authorizeUrl.searchParams.set("audience", deps.audience);
   if (deps.uiLocales) authorizeUrl.searchParams.set("ui_locales", deps.uiLocales);
 
-  const callbackUrl = await listenForIframeCallback(authorizeUrl.toString(), state, timeoutMs);
+  const callbackUrl = await listenForIframeCallback(authorizeUrl.toString(), state, timeoutMs, deps.signal);
   if (callbackUrl.kind === "transient") return callbackUrl;
 
   const params = new URL(callbackUrl.url).searchParams;
@@ -106,6 +111,7 @@ export async function silentRenewal(deps: SilentRenewalDeps): Promise<SilentRene
   try {
     const response = await fetchFn(deps.tokenEndpoint, {
       method: "POST",
+      signal: requestSignal(deps.signal, timeoutMs),
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams({
         grant_type: "authorization_code",
@@ -114,9 +120,12 @@ export async function silentRenewal(deps: SilentRenewalDeps): Promise<SilentRene
         code_verifier: verifier,
       }).toString(),
     });
+    if (response.status === 429) return { kind: "throttled", retryMs: retryAfterMs(response.headers.get("Retry-After")) };
+    if (response.status >= 500) return {kind:"upstream"};
     if (!response.ok) return { kind: "transient", reason: `token_exchange_status:${response.status}` };
     tokenResponse = (await response.json()) as Record<string, unknown>;
-  } catch {
+  } catch (error) {
+    if (timedOut(error)) return {kind:"timeout"};
     return { kind: "transient", reason: "token_exchange_network" };
   }
 
@@ -157,14 +166,17 @@ async function listenForIframeCallback(
   authorizeUrl: string,
   expectedState: string,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<{ kind: "callback"; url: string } | { kind: "transient"; reason: string }> {
   return await new Promise((resolve) => {
+    if (signal?.aborted) { resolve({kind: "transient", reason: "cancelled"}); return; }
     const iframe = document.createElement("iframe");
     iframe.style.display = "none";
     iframe.setAttribute("aria-hidden", "true");
     iframe.setAttribute("title", "silent-renew");
 
     const cleanup = () => {
+      signal?.removeEventListener("abort", cancel);
       window.removeEventListener("message", listener);
       clearTimeout(timer);
       // 授权码尽快离场：先导航到 about:blank 再移除，iframe 文档不滞留码。
@@ -199,6 +211,8 @@ async function listenForIframeCallback(
       resolve({ kind: "callback", url: data.url });
     };
 
+    const cancel = () => { cleanup(); resolve({kind: "transient", reason: "cancelled"}); };
+    signal?.addEventListener("abort", cancel, { once: true });
     window.addEventListener("message", listener);
     iframe.src = authorizeUrl;
     document.body.appendChild(iframe);
