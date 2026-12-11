@@ -21,6 +21,9 @@ on:
       alert_on_failure:
         type: boolean
         default: false
+      meeting_override:
+        type: boolean
+        default: false
 
 defaults:
   run:
@@ -102,6 +105,43 @@ jobs:
         with:
           sparse-checkout: scripts/deploy
           persist-credentials: false
+
+      - name: Meeting deploy gate (hold while meetings are in progress)
+        env:
+          MEETING_OVERRIDE: ${{ inputs.meeting_override }}
+        run: |
+          set -euo pipefail
+          # 有进行中会议时延后发布。证据来自 LiveKit RoomService 实时清点，
+          # 独立于应用进程内存：数不到（不可达/未配置/认证失败/条目无效）一律按未知阻塞，
+          # 「数不到」不等于「没有会议」。激活临界点（停旧进程前）由 origin-release.sh 复验，
+          # 采样到切换的几秒残余窗口由会议重连机制兜底。紧急越过经手动派发 meeting_override。
+          # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
+          if [ "$MEETING_OVERRIDE" = "true" ]; then
+            echo "::warning::meeting deploy gate overridden by dispatch input"
+            exit 0
+          fi
+          scp -q scripts/deploy/meeting-deploy-gate.sh origin:/tmp/meeting-deploy-gate.sh
+          held=0
+          for attempt in $(seq 1 25); do
+            result="$(ssh -o BatchMode=yes -o ConnectTimeout=20 origin 'bash /tmp/meeting-deploy-gate.sh' 2>/dev/null || echo gate_state=unknown)"
+            if grep -q '^gate_state=unknown' <<<"$result"; then
+              echo "::error::meeting gate state unknown (LiveKit unreachable, env unconfigured, or host unreachable); investigate or dispatch with meeting_override"
+              exit 1
+            fi
+            count="$(grep -oE '^active_rooms=[0-9]+' <<<"$result" | cut -d= -f2)"
+            count="${count:-0}"
+            if [ "$count" = "0" ]; then
+              echo "meeting gate clear after ${held}s hold"
+              exit 0
+            fi
+            if [ "$attempt" -eq 25 ]; then
+              echo "::error::meeting gate held for 25 minutes with ${count} active room(s); retry after meetings end or dispatch with meeting_override"
+              exit 1
+            fi
+            echo "meeting gate: ${count} active room(s), holding (attempt ${attempt}/25)"
+            held=$((held + 60))
+            sleep 60
+          done
 
       - name: Checkout the CI-approved commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -191,6 +231,8 @@ jobs:
           echo "stage=origin_upload status=ok"
 
       - name: Activate release on origin (detached worker, bounded watch)
+        env:
+          MEETING_OVERRIDE: ${{ inputs.meeting_override }}
         run: |
           set -euo pipefail
           # 激活在 origin 分离的工作进程中完成；本步骤只登记并按主机状态文件收敛结果。

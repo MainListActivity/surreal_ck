@@ -25,6 +25,10 @@ on:
         description: 探针模式下持有 production-release 发布锁的秒数（0 至 900，仅 dry_run 生效；用于验证与其它入口的排队互斥）
         type: string
         default: "0"
+      meeting_override:
+        description: 紧急越过会议发布闸（有进行中会议或闸门状态未知时仍发布；常态勿用）
+        type: boolean
+        default: false
 
 # 与 release-frontend-recovery.yml、deploy-production.yml 共用顶层发布锁组，origin 发布与前端发布互斥。
 concurrency:
@@ -63,4 +67,5 @@ jobs:
     with:
       sha: ${{ inputs.sha }}
       approval_ref: ${{ inputs.approval_ref }}
+      meeting_override: ${{ inputs.meeting_override == true }}
     secrets: inherit

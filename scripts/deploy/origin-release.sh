@@ -428,6 +428,7 @@ write_state() {
     echo "env_additions=$env_additions"
     echo "approval_ref=$approval_ref"
     echo "deployment_id=$deployment_id"
+    echo "meeting_override=${meeting_override:-0}"
     echo "worker_pid=$worker_pid"
     echo "env_dirty=$env_dirty"
     echo "svc_touched=$svc_touched"
@@ -476,6 +477,7 @@ load_state() {
   env_dirty=0
   svc_touched=0
   switched=0
+  meeting_override=0
   created_at=""
   updated_at=""
   log_file=""
@@ -490,6 +492,7 @@ load_state() {
       env_additions) env_additions=$v ;;
       approval_ref) approval_ref=$v ;;
       deployment_id) deployment_id=$v ;;
+      meeting_override) meeting_override=$v ;;
       worker_pid) worker_pid=$v ;;
       env_dirty) env_dirty=$v ;;
       svc_touched) svc_touched=$v ;;
@@ -1360,6 +1363,36 @@ run_release() {
     fi
   fi
 
+  # 会议发布闸（激活临界点）：停旧进程/切换前最后一次清点进行中的会议。
+  # 采样到切换之间的几秒残余窗口已接受，由会议重连机制兜底；不禁止窗口期新会。
+  # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
+  if [ "${meeting_override:-0}" = "1" ]; then
+    echo "meeting gate: overridden by dispatch input"
+  else
+    local gate_script="$release/scripts/deploy/meeting-deploy-gate.sh" gate_output gate_count
+    gate_output=$(ORIGIN_ENV_FILE="$env_file" bash "$gate_script" 2>/dev/null || echo gate_state=unknown)
+    if grep -q '^gate_state=unknown' <<<"$gate_output"; then
+      if [ "$env_dirty" = 1 ]; then
+        phase=env-restore
+        restore_env
+        env_dirty=0
+      fi
+      settle failed "meeting gate state unknown at activation point (LiveKit unreachable or unconfigured); no service change" meeting_gate_unknown
+      exit 1
+    fi
+    gate_count=$(grep -oE '^active_rooms=[0-9]+' <<<"$gate_output" | cut -d= -f2)
+    if [ "${gate_count:-0}" != "0" ]; then
+      if [ "$env_dirty" = 1 ]; then
+        phase=env-restore
+        restore_env
+        env_dirty=0
+      fi
+      settle failed "meeting gate: $gate_count active meeting(s) at activation point; no service change; retry after meetings end or dispatch with meeting_override" meeting_gate_held
+      exit 1
+    fi
+    echo "meeting gate: clear at activation point"
+  fi
+
   if [ "$frozen_hook" = 1 ]; then
     svc_touched=1
     set_phase hook "stopping $service for pre-start hook"
@@ -1447,8 +1480,9 @@ env_lines_invalid() {
 }
 
 launch_main() {
-  local id=${1:-} archive_in=${2:-} env_in=${3:-} sha_in=${4:-} approval_in=${5:-} deploy_in=${6:-}
-  [ "$#" -eq 6 ] || reject "usage: --launch <release-id> <archive> <env-additions> <sha> <approval-ref> <deployment-id>"
+  local id=${1:-} archive_in=${2:-} env_in=${3:-} sha_in=${4:-} approval_in=${5:-} deploy_in=${6:-} meeting_override_in=${7:-0}
+  [ "$#" -ge 6 ] && [ "$#" -le 7 ] || reject "usage: --launch <release-id> <archive> <env-additions> <sha> <approval-ref> <deployment-id> [meeting-override]"
+  [[ "$meeting_override_in" =~ ^[01]$ ]] || reject "meeting-override must be 0 or 1"
   check_release_id "$id"
   [[ "$sha_in" =~ ^[0-9a-f]{40}$ ]] || reject "sha must be a full lowercase commit SHA"
   [[ "$approval_in" =~ ^[A-Za-z0-9._:/#-]{4,120}$ ]] || reject "approval-ref is missing or malformed"
@@ -1502,6 +1536,7 @@ launch_main() {
   svc_touched=0
   switched=0
   settled=0
+  meeting_override=$meeting_override_in
   phase=registered
   write_state running "registered by launch; detached worker starting"
   # 日志可能含工具输出，限制为本用户可读。

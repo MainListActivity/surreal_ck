@@ -93,7 +93,10 @@ trap cleanup EXIT
 
 launch_request() {
   local rc=0 out other
-  out=$(origin_run --launch "$release_id" "$archive" "$env_additions" "$sha" "$approval_ref" "$deployment_id" 2>&1) || rc=$?
+  # 会议发布闸紧急越过：仅手动派发显式勾选时置 1，随 launch 传给主机激活流程。
+  local meeting_override=0
+  [ "${MEETING_OVERRIDE:-false}" = "true" ] && meeting_override=1
+  out=$(origin_run --launch "$release_id" "$archive" "$env_additions" "$sha" "$approval_ref" "$deployment_id" "$meeting_override" 2>&1) || rc=$?
   case "$rc" in
     0) echo "activation registered on origin for $release_id" ;;
     2) fail "origin rejected the activation request for $release_id (validation)" ;;
