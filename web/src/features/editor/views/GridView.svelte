@@ -404,7 +404,17 @@
   }
   let sheetDrafts = $state<SheetDraftItem[]>([]);
 
-  async function refillDraft(item: SheetDraftItem): Promise<void> {
+  // 并行编辑冲突（老板裁决 2026-12-11）：「后到覆盖先到」不得静默——
+  // 回填前库值 ≠ 草稿锚点（进入编辑时的库值），说明离开期间这格被别人改过，
+  // 必须提示并让用户选：覆盖填入 / 保留库值丢弃草稿 / 取消。
+  let draftConflict = $state<{ item: SheetDraftItem; currentText: string } | null>(null);
+
+  function asCellText(value: unknown): string {
+    if (value === null || value === undefined) return "";
+    return typeof value === "string" ? value : String(value);
+  }
+
+  async function doRefill(item: SheetDraftItem): Promise<void> {
     const rowIndex = gridSource.findIndex(
       (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
     );
@@ -420,6 +430,42 @@
       // 回填成功即移除恢复条目——编辑器里的内容已由 live 捕获接管。
       sheetDrafts = sheetDrafts.filter((x) => x !== item);
     }
+  }
+
+  async function refillDraft(item: SheetDraftItem): Promise<void> {
+    const rowIndex = gridSource.findIndex(
+      (row) => isGridRecordRow(row) && typeof row._id === "string" && row._id === item.payload.rowId,
+    );
+    const row = gridSource[rowIndex];
+    if (rowIndex >= 0 && isGridRecordRow(row)) {
+      const currentText = asCellText(row[item.payload.columnKey]);
+      const anchor = item.payload.originalText;
+      // 锚点缺失（旧草稿）或库值已变——都要提示，不得静默覆盖。
+      if (anchor === undefined || currentText !== anchor) {
+        draftConflict = { item, currentText };
+        return;
+      }
+    }
+    await doRefill(item);
+  }
+
+  // 冲突选择：覆盖填入草稿
+  async function conflictOverwrite(): Promise<void> {
+    const pending = draftConflict;
+    draftConflict = null;
+    if (pending) await doRefill(pending.item);
+  }
+
+  // 冲突选择：保留库值，丢弃草稿
+  function conflictKeepCurrent(): void {
+    const pending = draftConflict;
+    draftConflict = null;
+    if (pending) discardDraft(pending.item);
+  }
+
+  // 冲突选择：取消（草稿保留，恢复条目不消失）
+  function conflictCancel(): void {
+    draftConflict = null;
   }
 
   function discardDraft(item: SheetDraftItem): void {
@@ -721,6 +767,24 @@
     {#if sheetDrafts.length > 0}
       <aside class="draft-restore" role="status" aria-label={copy.draftRestoreTitle}>
         <p class="draft-restore-title">{copy.draftRestoreTitle}（{sheetDrafts.length}）</p>
+        {#if draftConflict}
+          <div class="draft-conflict" role="alertdialog" aria-label={copy.draftConflictTitle}>
+            <p class="draft-conflict-title">{copy.draftConflictTitle}</p>
+            <div class="draft-conflict-row">
+              <span class="draft-conflict-label">{copy.draftConflictCurrent}</span>
+              <span class="draft-text">{draftConflict.currentText}</span>
+            </div>
+            <div class="draft-conflict-row">
+              <span class="draft-conflict-label">{copy.draftConflictYours}</span>
+              <span class="draft-text">{draftConflict.item.payload.text}</span>
+            </div>
+            <div class="draft-conflict-actions">
+              <button type="button" class="draft-refill" data-testid="draft-conflict-overwrite" onclick={() => void conflictOverwrite()}>{copy.draftConflictOverwrite}</button>
+              <button type="button" class="draft-discard" data-testid="draft-conflict-keep" onclick={conflictKeepCurrent}>{copy.draftConflictKeep}</button>
+              <button type="button" class="draft-discard" data-testid="draft-conflict-cancel" onclick={conflictCancel}>{copy.draftConflictCancel}</button>
+            </div>
+          </div>
+        {/if}
         <ul>
           {#each sheetDrafts as item (item.entry.key)}
             <li class="draft-restore-item">
@@ -888,6 +952,34 @@
   .draft-refill:hover,
   .draft-discard:hover {
     background: var(--surface-2, #f1f5f9);
+  }
+  .draft-conflict {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--warning-300, #fcd34d);
+    border-radius: 6px;
+    background: var(--warning-50, #fffbeb);
+  }
+  .draft-conflict-title {
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  .draft-conflict-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    margin-bottom: 4px;
+  }
+  .draft-conflict-label {
+    font-size: 12px;
+    color: var(--text-3, #64748b);
+    min-width: 72px;
+  }
+  .draft-conflict-actions {
+    display: flex;
+    gap: 8px;
+    margin-top: 6px;
+    flex-wrap: wrap;
   }
 
   .grid-empty {

@@ -57,6 +57,9 @@ export function createGridDraftCapture(grid: HTMLElement, deps: GridDraftCapture
         rowId: active.rowId,
         columnKey: active.columnKey,
         text,
+        // 进入编辑时的库值——回填冲突检测锚点：恢复时库值 ≠ originalText
+        // 即「别人在我离开期间改过这格」，必须提示让用户选，不得静默覆盖。
+        originalText: active.originalText,
       },
       pagePath: deps.pagePath(),
     });
@@ -133,6 +136,8 @@ export interface GridCellDraftPayload {
   rowId: string;
   columnKey: string;
   text: string;
+  /** 进入编辑时的库值（冲突检测锚点）；旧草稿可能缺失——缺失时按未知处理，同样要提示。 */
+  originalText?: string;
 }
 
 export function parseGridCellDraft(entry: DraftEntry): GridCellDraftPayload | null {
@@ -146,7 +151,13 @@ export function parseGridCellDraft(entry: DraftEntry): GridCellDraftPayload | nu
   ) {
     return null;
   }
-  return { sheetId: value.sheetId, rowId: value.rowId, columnKey: value.columnKey, text: value.text };
+  return {
+    sheetId: value.sheetId,
+    rowId: value.rowId,
+    columnKey: value.columnKey,
+    text: value.text,
+    ...(typeof value.originalText === "string" ? { originalText: value.originalText } : {}),
+  };
 }
 
 /**
