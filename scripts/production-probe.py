@@ -472,6 +472,48 @@ def check_security_headers(app_base_url: str) -> CheckResult:
     return contract_check("contract-security-headers", verify)
 
 
+def check_silent_callback_headers(app_base_url: str) -> CheckResult:
+    """静默回调落地页安全头（#776）：Pages clean-URL 把 .html 308 到无扩展名，
+    专用头必须跟着重定向链走到最终 200 断言——只看第一跳会漏掉真正带 code 的落地页。
+    合成查询串（假 code/state）：验证链不丢串、最终响应带强制 CSP/no-referrer/no-store。"""
+
+    def verify() -> None:
+        url = join_url(app_base_url, "silent-callback.html?code=probe-synthetic&state=probe-synthetic")
+        hops = 0
+        while hops < 4:
+            response = fetch(url, accept="text/html")
+            if response.status in (301, 302, 303, 307, 308):
+                location = header_value(response.headers, "location")
+                if not location:
+                    raise ProbeError(f"第 {hops + 1} 跳 {response.status} 缺 location")
+                next_url = urllib.parse.urljoin(url, location)
+                # 重定向链不许丢查询串（code/state 是续期链的命门）
+                if "code=probe-synthetic" not in next_url or "state=probe-synthetic" not in next_url:
+                    raise ProbeError(f"第 {hops + 1} 跳重定向丢失查询串：{next_url.split('?')[0]}")
+                url = next_url
+                hops += 1
+                continue
+            if response.status != 200:
+                raise ProbeError(f"落地响应 HTTP {response.status}（经过 {hops} 跳）")
+            break
+        else:
+            raise ProbeError("重定向链超过 4 跳")
+
+        csp = header_value(response.headers, "content-security-policy").lower()
+        if "default-src 'none'" not in csp:
+            raise ProbeError("最终 200 缺强制 CSP default-src 'none'（report-only 不算）")
+        if "frame-ancestors" not in csp:
+            raise ProbeError("最终 200 强制 CSP 缺 frame-ancestors")
+        referrer = header_value(response.headers, "referrer-policy").lower()
+        if referrer != "no-referrer":
+            raise ProbeError(f"最终 200 Referrer-Policy 应为 no-referrer，实际 {referrer!r}")
+        cache = header_value(response.headers, "cache-control").lower()
+        if "no-store" not in cache:
+            raise ProbeError(f"最终 200 Cache-Control 缺 no-store，实际 {cache!r}")
+
+    return contract_check("contract-silent-callback-headers", verify)
+
+
 def check_marketing_status(name: str, base_url: str, path: str) -> CheckResult:
     def verify() -> None:
         response = fetch(join_url(base_url, path), accept="text/html")
@@ -495,6 +537,7 @@ def run_contract_checks(targets: ProbeTargets, repo_root: Path, idp_base_url: st
         *[lambda template=template: check_claims_template_xlsx(app_base, repo_root, template) for template in CLAIMS_TEMPLATE_NAMES],
         lambda: check_meeting_guest_auth(app_base),
         lambda: check_security_headers(app_base),
+        lambda: check_silent_callback_headers(app_base),
         lambda: check_marketing_status("contract-marketing-en", targets.marketing_base_url, "/"),
         lambda: check_marketing_status("contract-marketing-zh", targets.marketing_base_url, "/zh/"),
     ]
