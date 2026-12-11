@@ -66,6 +66,7 @@ class FetchResponse:
     headers: Mapping[str, str]
     body: bytes
     url: str
+    header_counts: Mapping[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,16 @@ def network_error_reason(error: BaseException) -> str:
     return type(error).__name__
 
 
+def header_counts(message: Any) -> dict[str, int]:
+    """同名头出现次数（小写归一）——dict(items()) 会折叠重复，重复检测必须走原始列表。"""
+    counts: dict[str, int] = {}
+    if message is None:
+        return counts
+    for key, _value in message.items():
+        counts[key.lower()] = counts.get(key.lower(), 0) + 1
+    return counts
+
+
 def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") -> FetchResponse:
     request = urllib.request.Request(url, headers={
         "User-Agent": USER_AGENT,
@@ -127,6 +138,7 @@ def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") 
                 headers=dict(response.headers.items()),
                 body=response.read(MAX_BODY_BYTES + 1),
                 url=response.url,
+                header_counts=header_counts(response.headers),
             )
     except urllib.error.HTTPError as error:
         body = error.read(MAX_BODY_BYTES + 1)
@@ -135,6 +147,7 @@ def fetch(url: str, timeout: float = HTTP_TIMEOUT_SECONDS, accept: str = "*/*") 
             headers=dict(error.headers.items()) if error.headers else {},
             body=body,
             url=error.url or url,
+            header_counts=header_counts(error.headers),
         )
     except (OSError, urllib.error.URLError, TimeoutError) as error:
         raise ProbeError(network_error_reason(error)) from error
@@ -510,6 +523,13 @@ def check_silent_callback_headers(app_base_url: str) -> CheckResult:
         cache = header_value(response.headers, "cache-control").lower()
         if "no-store" not in cache:
             raise ProbeError(f"最终 200 Cache-Control 缺 no-store，实际 {cache!r}")
+        if "no-transform" not in cache:
+            raise ProbeError(f"最终 200 Cache-Control 缺 no-transform，实际 {cache!r}")
+        # 同名头不得重复（/* 全站 strict-origin-when-cross-origin 必须被 ! 清除）——
+        # 两条冲突的 Referrer-Policy 让浏览器取哪个取决于实现，等于没保护。
+        counts = response.header_counts or {}
+        if counts.get("referrer-policy", 0) > 1:
+            raise ProbeError(f"最终 200 出现 {counts['referrer-policy']} 条 Referrer-Policy（互相冲突等于没保护）")
 
     return contract_check("contract-silent-callback-headers", verify)
 

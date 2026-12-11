@@ -1,4 +1,5 @@
 import { getUserClaims } from "./auth";
+import { configureSessionDrafts } from "./session-draft";
 import { loadCurrentUser } from "./profile-data";
 import { connectSurreal, getSurreal } from "./surreal";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
@@ -45,6 +46,12 @@ const state = createWorkspaceState({
     reactive.currentUser = snapshot.currentUser;
     reactive.currentWorkspace = snapshot.currentWorkspace;
     reactive.connectionState = snapshot.connectionState;
+    // 草稿命名空间绑定用户+工作区（P0 保全链）；换账号在此清除他人草稿。
+    const subject = snapshot.currentUser?.subject;
+    const dbName = snapshot.currentWorkspace?.dbName;
+    if (subject && dbName) {
+      configureSessionDrafts(subject, dbName);
+    }
   },
 });
 

@@ -17,11 +17,13 @@
 # Pages clean-URL 会把 /silent-callback.html 308 到 /silent-callback（查询串保留）——
 # 真正带 code 的落地 200 在无扩展名路径上，专用头必须两条路径都下发。
 /silent-callback.html
-  Cache-Control: no-store
+  ! Referrer-Policy
+  Cache-Control: no-store, no-transform
   Referrer-Policy: no-referrer
   Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'self' https://www.maplayer.top
 /silent-callback
-  Cache-Control: no-store
+  ! Referrer-Policy
+  Cache-Control: no-store, no-transform
   Referrer-Policy: no-referrer
   Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'self' https://www.maplayer.top
 /auth/*
