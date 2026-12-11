@@ -46,7 +46,7 @@ function fakeJwt(claims: Record<string, unknown>): string {
 }
 
 /** 与连接 scope（main/workspace）一致的合法票。 */
-const scopedToken = (db = "workspace") => fakeJwt({ sub: "user-1", db, ac: "admin", RL: ["Owner"] });
+const scopedToken = (db = "workspace") => fakeJwt({ sub: "user-1", ns: "main", db, ac: "admin", RL: ["Owner"] });
 
 const config = { url: "ws://test/rpc", namespace: "main", dbName: "workspace", rawToken: scopedToken() };
 const networkFailure = new Error("Socket suddenly closed");
@@ -333,7 +333,7 @@ test("连接级防线：初始票 db 与目标库不符——拒用、引擎从�
 
 test("连接级防线：票缺 db 声明同样拒绝", async () => {
   const f = fixture();
-  const noDbToken = fakeJwt({ sub: "user-1", ac: "admin" });
+  const noDbToken = fakeJwt({ sub: "user-1", ns: "main", ac: "admin" });
   await expect(f.client.connectSurreal({ ...config, rawToken: noDbToken })).rejects.toThrow(/缺少 db/);
   expect(f.authTokens).toEqual([]);
 });
@@ -382,24 +382,13 @@ test("连接级防线：工作区票用于 _system 连接被拒（负例）", as
   expect(f.authTokens).toEqual([]);
 });
 
-test("连接级防线：认证后读回 session 库不符——拒用、terminal 不重试", async () => {
+test("连接级防线：票缺 ns 或 ns 不符同样拒绝", async () => {
   const f = fixture();
-  // claim 正确但引擎侧实际落错库（极端防御场景）
-  f.forceSessionDb("foreign-db");
-  await expect(f.client.connectSurreal(config)).rejects.toThrow(/不一致/);
-  f.page.setVisibility("hidden");
-  f.page.setVisibility("visible");
-  await f.clock.advance(600_000);
-  expect(f.dials).toHaveLength(1);
-});
-
-test("连接级防线：换票后读回不符——断开连接且抛错", async () => {
-  const f = fixture();
-  const conn = await f.client.connectSurreal(config);
-  expect(conn.status).toBe("connected");
-  f.forceSessionDb("foreign-db");
-  await expect(conn.authenticate(scopedToken())).rejects.toThrow(/不一致/);
-  await f.clock.advance(0);
-  expect(conn.status).not.toBe("connected");
-  await f.client.closeSurreal();
+  await expect(f.client.connectSurreal({
+    ...config, rawToken: fakeJwt({ sub: "user-1", db: "workspace", ac: "admin" }),
+  })).rejects.toThrow(/缺少 ns/);
+  await expect(f.client.connectSurreal({
+    ...config, rawToken: fakeJwt({ sub: "user-1", ns: "other-ns", db: "workspace", ac: "admin" }),
+  })).rejects.toThrow(/ns 与连接目标/);
+  expect(f.authTokens).toEqual([]);
 });
