@@ -24,6 +24,7 @@ import { InviteError } from "../invitations/invite-service";
 import type { MemberManager } from "../workspaces/member-manager";
 import { findTestSubject, isExpired, type Queryable } from "../test-subjects/store";
 import { setTrialEligibility } from "../workspaces/pro-trial-store";
+import { renewSubjectTransaction } from "./renewal-transaction";
 import { computeTestSubjectPreflight, lookupSubjectsByEmail } from "../test-subjects/preflight";
 import { purgeFailedTestKitInvitation, purgeTestSubject, purgeTestWorkspace, type TestSubjectReaperDeps } from "../test-subjects/reaper";
 import { isAtomicConflict, retryAtomicConflict } from "../db/atomic-conflict-retry";
@@ -356,41 +357,16 @@ export class TestKitService {
     // workspace——不再存在「主体续上但个别库仍被清」的半态。
     // 完成后按精确租约值释放：即使租约已自然过期且清理在此期间另行认领，
     // 精确等值条件也不会误清别人的栅栏。
-    // dot 复核项：续期不得只成功一半——认领 + 主体延期 + 全部 workspace 延期放进
-    // 单个事务，任何一步失败整体回滚（含认领本身，无半态、无需失败释放）。
-    // 认领是事务内条件更新 + THROW 中止：清理已持栅栏则条件更新为空、
-    // 校验查询命中不到租约、THROW 回滚整个事务——明确拒绝 purge_in_progress。
     const lease = new Date(this.now().getTime() + 2 * 60_000);
-    let committed = false;
+    let outcome: "ok" | "blocked";
     try {
-      await db.query(
-        `BEGIN TRANSACTION;
-         UPDATE test_subject SET purge_claimed_until = $lease
-         WHERE subject = $subject AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now());
-         LET $claimed = (SELECT VALUE subject FROM test_subject WHERE subject = $subject AND purge_claimed_until = $lease);
-         IF array::len($claimed) = 0 THEN THROW "renew_claim_blocked" END;
-         UPDATE test_subject SET expires_at = $next WHERE subject = $subject;
-         UPDATE workspace SET test_expires_at = $next
-         WHERE owner_subject = $subject AND test_expires_at != NONE;
-         COMMIT TRANSACTION;`,
-        { subject, lease, next },
-      );
-      committed = true;
+      outcome = await renewSubjectTransaction(db, subject, next, lease);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      if (message.includes("renew_claim_blocked")) {
-        throw new TestKitError("purge_in_progress", "TTL 清理已认领该主体，续期被拒绝；若非预期请核查主体状态", true);
-      }
       throw new TestKitError("db_error", `续期事务失败已回滚：${message}`, true);
     }
-    if (committed) {
-      // 提交成功后释放栅栏（精确租约值——即使租约已自然过期且清理在此期间另行
-      // 认领，等值条件也不会误清别人的栅栏）；释放失败无害，租约 2 分钟自然过期。
-      await db.query(
-        `UPDATE test_subject SET purge_claimed_until = NONE
-         WHERE subject = $subject AND purge_claimed_until = $lease;`,
-        { subject, lease },
-      ).catch(() => {});
+    if (outcome === "blocked") {
+      throw new TestKitError("purge_in_progress", "TTL 清理已认领该主体，续期被拒绝；若非预期请核查主体状态", true);
     }
     return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
   }

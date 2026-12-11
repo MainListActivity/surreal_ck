@@ -24,6 +24,7 @@ import { startNativeMeetingGc } from "./db/native-meeting-gc";
 import { startLegalRetention } from "./db/legal-retention";
 import { assertSelfHostedLicense } from "./self-host/license";
 import { runFailedTestKitInvitationReaper, runTestSubjectReaper, type TestSubjectReaperDeps } from "./test-subjects/reaper";
+import { runMonitorSubjectRenewal } from "./test-kit/monitor-renewal";
 import { createIdpAdminClientFromEnv, createIdpDisableUser, createIdpProvisionCancellation } from "./invitations/idp-admin-client";
 import { createPlatformSecretStore } from "./platform/secret-store";
 import { startFunnelLoop, type FunnelLoopHandle } from "./funnel/loop";
