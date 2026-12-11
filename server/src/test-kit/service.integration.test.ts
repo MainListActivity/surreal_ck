@@ -795,6 +795,30 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect(await codeOf(kit().renew(AGENT, { subject: "sub-order2" }))).toBe("not_found");
   });
 
+  localTest("暂态跳过不报完成（dot 复核）：provisioning → 续期被拒 → 转 active → 再清理收净", async () => {
+    await kit().provision(AGENT, provisionArgs("transient1"));
+    // 把名下 workspace 打成 provisioning 暂态（模拟开通未完成）
+    await db!.query(`UPDATE workspace SET status = "provisioning" WHERE owner_subject = "sub-transient1";`);
+    // 首次清理：遇暂态 → 可重试错误，不报完成
+    const code = await codeOf(kit().purge(AGENT, { subject: "sub-transient1", confirm: "purge sub-transient1" }));
+    expect(code).toBe("purge_incomplete_transient");
+    // 主体行与清理标记都保留——续期见到标记仍被拒
+    const subjectAlive = await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-transient1";`);
+    expect(subjectAlive).toEqual(["sub-transient1"]);
+    const mark = await q(`SELECT VALUE purge_in_progress FROM test_subject WHERE subject = "sub-transient1";`);
+    expect(mark).toEqual([true]);
+    expect(await codeOf(kit().renew(AGENT, { subject: "sub-transient1" }))).toBe("purge_in_progress");
+    // 库此时仍在（未删）
+    expect(await databases()).toContain("ws_kit_transient1");
+    // 转 active 后再清理：库和主体都删净
+    await db!.query(`UPDATE workspace SET status = "active" WHERE owner_subject = "sub-transient1";`);
+    const result = await kit().purge(AGENT, { subject: "sub-transient1", confirm: "purge sub-transient1" });
+    expect(result).toMatchObject({ workspacesPurged: 1 });
+    expect(await databases()).not.toContain("ws_kit_transient1");
+    const gone = await q(`SELECT VALUE subject FROM test_subject WHERE subject = "sub-transient1";`);
+    expect(gone).toEqual([]);
+  });
+
   localTest("清理已被会议清扫列出的测试库后，迟到的清扫不会重建它", async () => {
     const service = kit();
     await service.provision(AGENT, provisionArgs("meeting-gc-race"));

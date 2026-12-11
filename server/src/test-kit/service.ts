@@ -428,9 +428,22 @@ export class TestKitService {
       const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
       let workspacesPurged = 0;
       let workspacesSkipped = 0;
+      let transient = 0;
       for (const ref of workspaces) {
-        if ((await purgeTestWorkspace(deps, String(ref))) === "purged") workspacesPurged += 1;
+        const outcome = await purgeTestWorkspace(deps, String(ref));
+        if (outcome === "purged") workspacesPurged += 1;
+        else if (outcome === "transient") transient += 1;
         else workspacesSkipped += 1;
+      }
+      // 暂态跳过即未完成（dot 复核）：provisioning 库随后会转 active——
+      // 主体行与清理标记必须保留，报可重试错误而不是完成；重调本方法即为继续清理。
+      if (transient > 0) {
+        throw new TestKitError(
+          "purge_incomplete_transient",
+          `${transient} 个 workspace 仍在 provisioning/provisioning_error 暂态，清理未完成；`
+          + "主体与清理标记保留，待其转 active 后重调清理（幂等）即可收净",
+          true,
+        );
       }
       await purgeTestSubject(deps, subject);
       // 主体行删除即终结——purge_in_progress 标记随行消亡。

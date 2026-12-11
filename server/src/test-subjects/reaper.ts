@@ -90,7 +90,7 @@ function firstArray(result: unknown): Record<string, unknown>[] {
 export async function purgeTestWorkspace(
   deps: TestSubjectReaperDeps,
   workspaceId: string,
-): Promise<"purged" | "skipped"> {
+): Promise<"purged" | "skipped" | "transient"> {
   const log = deps.log ?? defaultLog;
 
   const wid = new StringRecordId(workspaceId);
@@ -119,8 +119,12 @@ export async function purgeTestWorkspace(
     { wid },
   )) as unknown as ExpiredWorkspaceRow[];
   if (workspace === undefined) return "purged";
+  // 暂态跳过（dot 复核 2026-12-11）：provisioning/provisioning_error 与「有外部成员、
+  // 刻意保留」必须分开——暂态库随后会转 active，若当跳过处理并删掉主体行，
+  // 转 active 后再清走 alreadyPurged，遗留库永远没人清。调用方对 transient
+  // 必须保留主体与清理标记、可重试，不得报完成。
   if (workspace.status === "provisioning" || workspace.status === "provisioning_error") {
-    return "skipped";
+    return "transient";
   }
 
   if (foreignMembers.length > 0) {
