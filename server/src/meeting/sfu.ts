@@ -109,6 +109,8 @@ type SfuParticipant = MeetingSfuParticipant & {
   speaking?: boolean;
   entered?: boolean;
   recordingConsent?: boolean;
+  /** 索引恢复标记：租约未重建、当前授权未核实——信令 503 可重试，重新取票后解除。 */
+  recoveryLease?: boolean;
 };
 
 type Admin = Pick<RoomServiceClient, "createRoom" | "listRooms" | "deleteRoom" | "removeParticipant" | "updateParticipant">
@@ -639,13 +641,13 @@ export class PrivateMeetingSfu {
   private membershipRecovery = new Map<string, Promise<boolean>>();
 
   /**
-   * 收养独立房成员册重建：证据即权威。快照参与者证据由服务端落盘，
-   * 成员资格/角色/租约/录制同意全部按其重建；上游 LiveKit 在场只是活性事实，
-   * 既不背书授权也不参与判定——媒体连接还在不等于授权仍有效。
-   * 缺证据不补权（含旧格式快照无参与者链：成员须由主持人重邀后重新取票入场）；
-   * 撤权证据是单向闸，撤权落盘即刻（kick 同步快照），在场也不复权。
-   * 租约原样恢复：崩溃时仍活的租约照常被重连命中，已死亡的保持死亡——
-   * 重启本身绝不改变任何成员的授权存续；死亡成员经重新取票（credentials 重发租约）入场。
+   * 收养独立房成员册重建：快照只作索引，不作授权终据。
+   * 索引回答「重启前谁曾在场、谁已被撤权、谁已授录制同意」，
+   * 但租约绝不随快照恢复——恢复成员一律 leaseUntil=0 + recoveryLease，
+   * 信令对其答 503 可重试（绝不误答 403 终结重连），必须经实时核验工作区权限的
+   * credentials 重新取票链复权；无法核实当前授权即 503。
+   * 撤权是单向闸：索引中 revoked 的成员不重建（缺席即终态），且撤权写盘原子化——
+   * 落盘失败整笔回滚、请求失败，绝无「踢人返回成功，重启又按旧快照放回来」。
    */
   private async recoverMembership(room: Room, evidence: PersistedSfuParticipant[] = []): Promise<boolean> {
     const pending = this.membershipRecovery.get(room.id);
@@ -655,13 +657,11 @@ export class PrivateMeetingSfu {
       // 上游在场只是活性事实，绝不背书授权。缺证据不补权，撤权证据单向闸。
       for (const claim of evidence) {
         if (claim.revoked || room.participants.has(claim.id)) continue;
-        // 租约随证据原样恢复：崩溃时仍活的租约（2 分钟窗远大于重启秒级耗时）照常通过重连，
-        // 已死亡的租约保持死亡——重启本身绝不改变任何成员的授权存续。
-        const leaseUntil = Math.min(claim.leaseUntil ?? 0, room.expiresAt);
+        // 索引不背书租约：恢复成员一律死租约+recoveryLease，须凭实时核验链重新取票复权。
         const participant: SfuParticipant = {
           id: claim.id, memberSubject: claim.subject, name: claim.name || "参会人",
           role: claim.role as MeetingSfuRole,
-          revoked: false, leaseUntil, pendingRemoval: false,
+          revoked: false, leaseUntil: 0, pendingRemoval: false, recoveryLease: true,
           ...(room.recording && claim.recordingConsent ? { recordingConsent: true } : {}),
         };
         room.participants.set(participant.id, participant);
@@ -1154,6 +1154,8 @@ export class PrivateMeetingSfu {
     return this.serial(async () => {
       await this.bindController(actor, roomId);
       const room = this.access(actor, roomId);
+      // 收养房成员册未重建完成：权威未明——重新取票同样 503 可重试，绝不误答 403 终结重进。
+      if (this.membershipPending(room)) throw unavailable();
       let participant = room.bySubject.get(actor.subject);
       if (participant?.externalSession) throw denied();
       if (room.managed && canHost(room, actor)) {
@@ -1194,6 +1196,8 @@ export class PrivateMeetingSfu {
     const token = await jwt.toJwt();
     const joinedRoster = participant.externalSession && participant.leaseUntil <= now;
     participant.leaseUntil = leaseExpiresAt;
+    // 重新取票即当前授权已核实（路由链实时验证工作区权限+撤权缺席闸）：索引恢复态解除。
+    delete participant.recoveryLease;
     if (joinedRoster) room.onRosterChange?.("admin");
     return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role,
       ...(room.recoveredAt ? { recoveredAt: room.recoveredAt } : {}) };
@@ -1365,12 +1369,27 @@ export class PrivateMeetingSfu {
       if (room.managed) throw denied();
       const target = room.participants.get(identity);
       if (!target || target.role === "host") throw denied();
-      target.revoked = true;
-      target.leaseUntil = 0;
-      await this.upstream(() => this.dropParticipant(room, target));
-      // 撤权是单向闸证据：必须即刻落盘——否则重启后证据缺失，在场的被撤权者会被误复权。
-      this.snapshot();
+      await this.revokeAtomically(room, target);
     });
+  }
+
+  /** 撤权原子化：内存标记→同步落盘→上游驱逐。落盘失败整笔回滚（内存标记撤销、上游不动）
+   * 并抛错让请求失败——踢人要么完整生效且持久，要么从未发生；
+   * 绝无「踢人返回成功，重启又按旧快照放回来」。 */
+  private async revokeAtomically(room: Room, target: SfuParticipant): Promise<void> {
+    const priorLease = target.leaseUntil;
+    target.revoked = true;
+    target.leaseUntil = 0;
+    this.snapshot();
+    try {
+      await this.persistence?.flush();
+    } catch {
+      target.revoked = false;
+      target.leaseUntil = priorLease;
+      this.snapshot();
+      throw unavailable();
+    }
+    await this.upstream(() => this.dropParticipant(room, target));
   }
 
   stopPublishing(actor: SfuActor, roomId: string, identity: string) {
@@ -1436,7 +1455,11 @@ export class PrivateMeetingSfu {
         microphoneOnly: Boolean(participant?.externalSession),
         screenOnly: participant?.role === "cohost",
       };
-      return this.findLease(lease) ? lease : undefined;
+      if (this.findLease(lease)) return lease;
+      // 索引恢复的成员租约未重建：当前授权未核实——503 可重试等待其重新取票，绝不误答 403 终结重连。
+      const entry = target?.participants.get(payload.sub);
+      if (entry?.recoveryLease === true && !entry.revoked && !entry.pendingRemoval) return "unavailable";
+      return;
     } catch {
       return undefined;
     }

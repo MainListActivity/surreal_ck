@@ -33,9 +33,19 @@ const startDaily = async () => ({
 
 const recordTrack = async () => undefined as never;
 
+// 撤权落盘故障注入：/aux/fail-flush 开/关。故障即真实 flush 抛错路径——
+// 撤权原子化必须回滚并让踢人请求失败。
+let flushFailing = false;
+const store = new SfuStateStore(stateDir);
+const flushOriginal = store.flush.bind(store);
+store.flush = async () => {
+  if (flushFailing) throw new Error("injected flush failure");
+  return flushOriginal();
+};
+
 const service = new PrivateMeetingSfu(
   { privateUrl: livekitUrl, signalUrl: "http://127.0.0.1:18783", key, secret, maxSeats: 64 },
-  undefined, Date.now, recordTrack, startDaily, undefined, new SfuStateStore(stateDir),
+  undefined, Date.now, recordTrack, startDaily, undefined, store,
 );
 void pepper;
 
@@ -86,7 +96,11 @@ const server = Bun.serve({
       return new Response(null, { status: ready ? 200 : 503 });
     }
     if (url.pathname === "/aux/flush" && req.method === "POST") {
-      await (service as unknown as { persistence?: { flush: () => Promise<void> } }).persistence?.flush();
+      await flushOriginal();
+      return new Response(null, { status: 200 });
+    }
+    if (url.pathname === "/aux/fail-flush" && req.method === "POST") {
+      flushFailing = url.searchParams.get("mode") !== "off";
       return new Response(null, { status: 200 });
     }
     return app.fetch(req);

@@ -520,16 +520,19 @@ function subOf(token: string): string {
   return JSON.parse(Buffer.from(token.split(".")[1]!, "base64url").toString()) as { sub: string };
 }
 
-test("独立房收养：在场+证据双齐的成员重建可过信令，权威未明窗先 503", async () => {
+test("独立房收养：快照只作索引——重新取票前 503 可重试，取票复权后过信令", async () => {
   const dir = await stateDir();
   const store = new SfuStateStore(dir);
   const upstream: Upstream = { rooms: [], deleted: [] };
-  const { room, grant, second } = await adoptIndependent(upstream, dir, store);
-  // 上游在场（身份与快照证据一致）
+  const { room, guest, grant, second } = await adoptIndependent(upstream, dir, store);
   upstreamJoin(upstream, room.id, subOf(grant.token).sub);
-  // 首次触发返回 unavailable（503 语义），后台重建后同一票可签发。
+  // 首次触发返回 unavailable（503 语义：恢复进行中），后台重建完成。
   expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
   await pump();
+  // 索引恢复完成但租约未重建：仍 503 可重试——快照不背书授权，必须实时核验链重新取票。
+  expect(await second.authorizeSignal(grant.token)).toBe("unavailable");
+  // 重新取票（生产客户端重连期补缴租约同路径）：租约重建，原票信令即放行。
+  await second.credentials(guest, room.id);
   const lease = await second.authorizeSignal(grant.token);
   expect(lease).toMatchObject({ roomId: room.id, publisher: true });
   second.close();
