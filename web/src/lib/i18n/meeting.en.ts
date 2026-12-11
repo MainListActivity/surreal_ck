@@ -588,6 +588,7 @@ export const meetingEn: MeetingMessages = {
     stopPublishing: "Stop their media",
     removeAndBlock: "Remove and prevent rejoining",
     continueInTeamMeeting: "You can return to the internal team meeting, invite members, and continue in text chat.",
+    mediaRecovered: "The meeting was restored after a service restart; transcription and recording around the restart may have gaps.",
   },
   rosterMeetingAdmin: {
     revoked: "Revoked",
@@ -956,6 +957,7 @@ export const meetingEn: MeetingMessages = {
     leave: "Leave",
     connectingMedia: "You've been admitted. Connecting to private media…",
     mediaDisconnected: "Audio and video are disconnected. You can still vote and submit written statements or questions. Reconnect before raising your hand to speak.",
+    mediaRecovered: "The meeting was restored after a service restart; transcription and recording around the restart may have gaps.",
     reconnect: "Reconnect",
     restoringSession: "Restoring your meeting session…",
     accessCode: "Access code",

@@ -5,11 +5,14 @@ import { evidenceJson } from "./evidence-vault";
 import type { DailyRecording } from "./sfu";
 
 export function dailyRecording(evidence: MeetingEvidenceArchive, recording: MeetingTrackRecording, jobs: EvidenceJobs): DailyRecording {
-  return async (workspace, room, actor, time) => {
+  return async (workspace, room, actor, time, resume = false) => {
     await recording.ready();
     const at = new Date(time).toISOString();
     const meeting = `daily:${room}`;
-    await evidence.append(workspace, meeting, { id: room, kind: "recording-started", at, payload: { actor, room } });
+    // 重启收养的录制房不重写起始事件：账本里已有 recording-started，重复会毁掉封存时间线。
+    if (!resume) {
+      await evidence.append(workspace, meeting, { id: room, kind: "recording-started", at, payload: { actor, room } });
+    }
     return {
       ready: () => recording.ready(),
       jobFailures: () => recording.dailyJobFailures(room),

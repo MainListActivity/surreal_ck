@@ -1,7 +1,7 @@
 import { api, OidcExpiredError } from "./api";
-import { getToken, refresh, storeAccessToken } from "./auth";
+import { invalidateRenewal, getToken, refresh, storeAccessToken } from "./auth";
 import { createBrowserNavigate } from "./browser-navigate";
-import { enterWorkspace } from "./workspace-store.svelte";
+import { isEnteredWorkspace, enterWorkspace } from "./workspace-store.svelte";
 import {
   createWorkspaceSwitcher,
   type BootstrapResult,
@@ -48,6 +48,7 @@ const switcher = createWorkspaceSwitcher({
   },
   storeAccessToken,
   enterWorkspace,
+  isEntered: isEnteredWorkspace,
   getToken,
   navigate: browserNavigate,
 });
@@ -57,6 +58,7 @@ export function loadWorkspaces(): Promise<LoadWorkspacesResult> {
 }
 
 export function switchWorkspace(slug: string): Promise<SwitchResult> {
+  invalidateRenewal();
   return switcher.switchWorkspace(slug);
 }
 

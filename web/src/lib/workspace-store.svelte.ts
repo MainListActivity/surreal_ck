@@ -1,6 +1,9 @@
+import { loginLoop } from "./login-loop";
 import { getUserClaims } from "./auth";
 import { configureSessionDrafts } from "./session-draft";
 import { loadCurrentUser } from "./profile-data";
+import { configureRenewalCapture, invalidateRenewal } from "./auth";
+import { atomicRescopeRenewal, workspaceClaims } from "./renewal-rescope";
 import { connectSurreal, getSurreal } from "./surreal";
 import { monitorWorkspaceWriteState, type WorkspaceWriteStatus } from "./workspace-write-state";
 import {
@@ -41,6 +44,7 @@ const state = createWorkspaceState({
   surrealUrl: import.meta.env.VITE_SURREAL_URL,
   namespace: "main",
   connect: connectSurreal,
+  onAuthenticatedEntry: loginLoop.workspaceEntered,
   loadCurrentUser,
   onChange(snapshot) {
     reactive.currentUser = snapshot.currentUser;
@@ -55,14 +59,49 @@ const state = createWorkspaceState({
   },
 });
 
+// A switch response only proves ticket issuance. Bind readiness to the actual
+// proxy, target, ticket and completed entry (including its initial write-state check).
+let entryEpoch = 0;
+let entered = $state.raw<{ conn: ReturnType<typeof getSurreal>; dbName: string; slug?: string } | null>(null);
+
+/** Display the last authenticated workspace while its same proxy retries. Never an authorization/no-op check. */
+export function getEnteredWorkspace(): CurrentWorkspace | null {
+  const ws = getCurrentWorkspace();
+  if (!entered || !ws?.slug || ws.slug !== entered.slug || ws.dbName !== entered.dbName) return null;
+  const state = getConnectionState();
+  try {
+    if (getSurreal() !== entered.conn) return null;
+    const status = entered.conn.status;
+    return (state === "open" && status === "connected") || (state === "closing" && status === "reconnecting") ? ws : null;
+  }
+  catch { return null; }
+}
+export function isEnteredWorkspace(target: {slug: string; dbName: string}, token: string): boolean {
+  if (!entered || entered.slug !== target.slug || entered.dbName !== target.dbName
+    || reactive.currentWorkspace?.slug !== target.slug || reactive.currentWorkspace.dbName !== target.dbName
+    || reactive.connectionState !== "open") return false;
+  try { return entered.conn === getSurreal() && entered.conn.isAuthenticatedWith?.(token) === true; }
+  catch { return false; }
+}
+
 export async function enterWorkspace(input: EnterWorkspaceInput): Promise<void> {
+  invalidateRenewal();
+  const epoch = ++entryEpoch;
+  entered = null;
+  const assertCurrent = () => { if (epoch !== entryEpoch) throw new DOMException("Workspace entry superseded", "AbortError"); };
   writeMonitor?.stop();
   writeStatus = "checking";
   // 先用登录身份显示默认名，连接建立后再读取工作区昵称。
   const user = input.user ?? (await getUserClaims(input.rawToken)) ?? undefined;
+  assertCurrent();
   await state.enterWorkspace({ ...input, user });
-  writeMonitor = monitorWorkspaceWriteState(getSurreal(), (status) => { writeStatus = status; });
+  assertCurrent();
+  const conn = getSurreal();
+  writeMonitor = monitorWorkspaceWriteState(conn, (status) => { writeStatus = status; });
   await writeMonitor.ready;
+  assertCurrent();
+  if (getSurreal() !== conn || conn.status !== "connected") throw new Error("Workspace connection unavailable");
+  entered = {conn, dbName: input.dbName, slug: input.slug};
 }
 
 export function setCurrentUserDisplayName(displayName: string | null): void {
@@ -84,3 +123,26 @@ export function getCurrentWorkspace(): CurrentWorkspace | null {
 export function getConnectionState(): ConnectionState {
   return reactive.connectionState;
 }
+
+
+configureRenewalCapture((previous, subject) => {
+  const lockedDbName = reactive.currentWorkspace?.dbName;
+  if (!lockedDbName) return null;
+  const claims = workspaceClaims(previous);
+  if (!claims || claims.sub !== subject || claims.db !== lockedDbName || claims.ns !== "main"
+      || typeof claims.iss !== "string" || !claims.iss || (claims.ac !== "admin" && claims.ac !== "participant")) return null;
+  const expectedIssuer = claims.iss;
+  const expectedAccess = claims.ac;
+  try {
+    const conn = getSurreal();
+    const pin = conn.pinRenewal?.();
+    if (!pin?.current()) return null;
+    const current = () => reactive.currentWorkspace?.dbName === lockedDbName && pin.current();
+    return { current, finish: (commit) => pin.finish(commit), rescope: (candidateToken, valid, signal) => atomicRescopeRenewal({
+      candidateToken, lockedDbName, expectedSubject: subject, expectedNamespace: "main",
+      expectedAccess, expectedIssuer, current: valid, signal,
+      apiBase: (import.meta.env.VITE_API_BASE_URL ?? "").replace(/\/+$/, ""),
+      authenticateOnConnection: (token) => pin.authenticate(token, valid),
+    }) };
+  } catch { return null; }
+});

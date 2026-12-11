@@ -174,7 +174,9 @@ function signal(scope: Scope, state: MeetingRoomState, local: Participant, comma
 export class MeetingV2 {
   readonly #queues = new Map<string, Promise<void>>();
   constructor(private readonly store: MeetingStore, private readonly key: string, private readonly clock = Date.now,
-    private readonly sfu?: PrivateMeetingSfu) {}
+    private readonly sfu?: PrivateMeetingSfu) {
+    sfu?.setControllerVerifier((workspace, roomId, subject) => this.verifyController(workspace, roomId, subject));
+  }
 
   async #serial<T>(scope: Scope, run: () => Promise<T>): Promise<T> {
     const key = scope.database + "." + scope.room;
@@ -186,21 +188,36 @@ export class MeetingV2 {
 
   #controller(scope: Scope, state: MeetingRoomState): SfuActor {
     // 只用于 origin 内部操作私有房；不给任何客户端签发该控制身份的凭证。
-    return { workspace: scope.database, subject: "v2-controller:" + this.digest(scope.database, scope.room),
+    // 身份绑定到具体会议房间：内嵌 v2 房间号供 SFU 侧反查数据库会议记录验证，
+    // HMAC 覆盖（库，房间）——A 房的控制身份在 B 房无效，伪造房间号过不了摘要核对。
+    return { workspace: scope.database, subject: "v2-controller:" + scope.room + ":" + this.digest(scope.database, scope.room),
       name: "会议控制面", expiresAt: state.expires };
+  }
+
+  /**
+   * SFU 侧 bridged 房控制身份的数据库验证链：解析身份内嵌的 v2 房间号，核对 HMAC 摘要，
+   * 再以数据库会议记录为准——会议存在、未结束、未过期，且其媒体房间正是被操作的 SFU 房。
+   */
+  async verifyController(workspace: string, sfuRoomId: string, subject: string): Promise<boolean> {
+    const [, room, mac, ...rest] = subject.split(":");
+    if (!subject.startsWith("v2-controller:") || !room || !mac || rest.length > 0 || !hex.test(room)) return false;
+    if (!equal(this.digest(workspace, room), mac)) return false;
+    const row = await this.store.read(workspace, room).catch(() => null);
+    if (!row || row.state.ended || row.state.expires <= this.clock()) return false;
+    return row.state.media?.topology !== "mesh" && row.state.media?.room === sfuRoomId;
   }
 
   #mediaSubject(scope: Scope, member: string, join: string): string {
     return "v2-peer:" + this.digest(scope.room, member + "/" + join);
   }
 
-  #snapshot(scope: Scope, state: MeetingRoomState, local: Participant, now: number, guest: boolean) {
+  async #snapshot(scope: Scope, state: MeetingRoomState, local: Participant, now: number, guest: boolean) {
     const result = snapshot(scope, state, local, now, guest);
     if (state.media?.topology === "sfu" && state.media.room) {
       // 在已有的 V2 心跳里读本进程 SFU 状态，不读 Egress API；全房可见 #609/#610 的录制中断通知。
       try {
         if (!this.sfu) throw noMedia();
-        const live = this.sfu.recordingState(this.#controller(scope, state), state.media.room);
+        const live = await this.sfu.recordingState(this.#controller(scope, state), state.media.room);
         result.media = { ...result.media, recording: live.recording, interrupted: !!live.interrupted, stopped: !!live.stopped };
       } catch { if (!result.media.stopped) result.media.interrupted = true; }
     }
@@ -214,7 +231,7 @@ export class MeetingV2 {
     if (state.ended) { await this.sfu.end(actor, id); return; }
     const current = new Set(state.members.filter((m) => m.lease > this.clock())
       .map((m) => this.#mediaSubject(scope, m.member, m.join_id)));
-    for (const participant of this.sfu.participants(actor, id)) {
+    for (const participant of await this.sfu.participants(actor, id)) {
       if (participant.role !== "host" && !current.has(participant.memberSubject)) {
         await this.sfu.releasePromoted(actor, id, participant.id);
       }
@@ -236,11 +253,16 @@ export class MeetingV2 {
     const persist = async () => {
       if (!await this.store.write(scope.database, scope.room, row.revision, state)) throw conflict();
     };
+    // 桥接期（发布切换只读副本）：媒体控制写（升级录制/停止/确认/准入取票的副作用）
+    // 在任何副作用前统一 503 可重试——心跳租约与 media_topology 状态同步不受影响。
+    if (op !== "media_topology" && this.sfu?.isReadonly) {
+      throw new HttpError(503, "meeting-sfu-readonly", "服务正在发布切换，请稍后重试");
+    }
     person.lease = meshLease(state, now, guest);
     if (op === "media_topology") {
       if (prior?.room && prior.topology === "sfu") {
         if (!this.sfu) throw noMedia();
-        const status = this.sfu.recordingState(control, prior.room);
+        const status = await this.sfu.recordingState(control, prior.room);
         prior.recording = status.recording; prior.interrupted = !!status.interrupted; prior.stopped = !!status.stopped;
       }
       await persist(); return publicMedia(prior);
@@ -265,7 +287,7 @@ export class MeetingV2 {
     if (!prior?.room || prior.topology === "mesh" || command.generation !== prior.generation) throw conflict();
     if (op === "cancel_promotion") {
       if (!host) throw denied();
-      if (prior.topology !== "switching" || this.sfu.recording(control, prior.room)) throw conflict();
+      if (prior.topology !== "switching" || await this.sfu.recording(control, prior.room)) throw conflict();
       state.media = { generation: prior.generation + 1, topology: "mesh" }; state.signals = {}; state.version++;
       // 先 CAS 提交安全回退；若事务冲突，旧的未录制私有房仍在，可以重试。此前从未向切换中房签媒体票。
       await persist();
@@ -292,7 +314,7 @@ export class MeetingV2 {
       await persist(); return publicMedia(prior);
     }
     if (op !== "media_credentials") throw denied();
-    const status = this.sfu.recordingState(control, prior.room);
+    const status = await this.sfu.recordingState(control, prior.room);
     if (status.recording && command.consent !== true) throw new HttpError(403, "meeting-recording-consent-required", "请先确认本场正在录制");
     const subject = this.#mediaSubject(scope, member, person.join_id);
     const actor = { workspace: scope.database, subject, name: guest?.name ?? identity!.name,
@@ -323,12 +345,12 @@ export class MeetingV2 {
       && equal(this.digest("cookie", `${scope}~${secret}`), mac) ? { ...parsed, digest: this.digest("guest", secret) } : null;
   }
 
-  async #change<T>(scope: Scope, action: (state: MeetingRoomState, now: number) => { value: T; write?: boolean }, missing = denied): Promise<T> {
+  async #change<T>(scope: Scope, action: (state: MeetingRoomState, now: number) => { value: T; write?: boolean } | Promise<{ value: T; write?: boolean }>, missing = denied): Promise<T> {
     for (let i = 0; i < 12; i++) {
       const row = await this.store.read(scope.database, scope.room);
       if (!row) throw missing();
       const now = this.clock();
-      const { value, write } = action(row.state, now);
+      const { value, write } = await action(row.state, now);
       if (!write || await this.store.write(scope.database, scope.room, row.revision, row.state)) return value;
       await Bun.sleep(2 * (i + 1));
     }
@@ -340,6 +362,15 @@ export class MeetingV2 {
     const room = command.op === "create" ? text(command.nonce) : command.op === "join"
       ? text(command.code).match(/^V2([0-9A-F]{64})$/u)?.[1]?.toLowerCase() ?? "" : text(command.room);
     if (!hex.test(room)) throw denied();
+    // 桥接期（发布切换只读副本）在命令分派处拦控制写：结束与访客主持动作（准入/撤销）
+    // 的确认依赖媒体收敛，只读副本执行会落库一半——在任何副作用前 503 让前端重试。
+    // end 一律拦截（它没有只读形态——带 status 的 end 仍是结束语义）；status 例外只属
+    // guest_host 的纯读轮询。心跳（renew/snapshot/信令）、进出与邀请照常服务。
+    const controlWrite = command.op === "end"
+      || (command.op === "guest_host" && command.action !== "status");
+    if (controlWrite && this.sfu?.isReadonly) {
+      throw new HttpError(503, "meeting-sfu-readonly", "服务正在发布切换，请稍后重试");
+    }
     const scope = { database, room };
     return this.#serial(scope, async () => {
       if (mediaOps.has(String(command.op))) {
@@ -347,7 +378,11 @@ export class MeetingV2 {
         return this.#mediaCommand(scope, member, command, identity);
       }
       const value = await this.#memberCommand(database, member, command);
-      if (["join", "guest_host", "leave", "end"].includes(String(command.op)) && command.action !== "status") await this.#syncMedia(scope);
+      // end 始终同步媒体——结束语义没有只读形态，库内已结束而媒体不收敛就是半完成。
+      // status 例外只属 guest_host 的纯读轮询；join/leave 本不是读操作，一律同步。
+      const syncAfter = command.op === "end" || command.op === "join" || command.op === "leave"
+        || (command.op === "guest_host" && command.action !== "status");
+      if (syncAfter) await this.#syncMedia(scope);
       return value;
     });
   }
@@ -507,7 +542,7 @@ export class MeetingV2 {
 
   async #guestCommand(session: GuestSession, command: Command): Promise<unknown> {
     const { op } = command;
-    return this.#change<unknown>(session, (state, now) => {
+    return this.#change<unknown>(session, async (state, now) => {
       const guest = state.guests[session.digest];
       if (state.ended || !state.invite || state.invite.expires <= now || !guest || guest.status === "revoked" || guest.expires <= now) throw revoked();
       if (op === "status") return { value: { status: guest.status } };
@@ -523,7 +558,7 @@ export class MeetingV2 {
         const local = { member, join_id: opaque(), name: guest.name, lease: meshLease(state, now, guest) };
         state.members = [...state.members.filter((p) => p.member !== member), local];
         state.version++;
-        return { value: { connection, snapshot: this.#snapshot(session, state, local, now, true) }, write: true };
+        return { value: { connection, snapshot: await this.#snapshot(session, state, local, now, true) }, write: true };
       }
       if (!current || !guest.connection || !equal(guest.connection, this.digest("connection", text(command.connection)))) throw revoked();
       if (op === "snapshot" || op === "renew") {

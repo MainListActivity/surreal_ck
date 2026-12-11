@@ -503,6 +503,7 @@ export const meetingZh = {
     stopPublishing: "停止其发布",
     removeAndBlock: "移出并禁重入",
     continueInTeamMeeting: "可返回团队内部会议，邀请成员入会后继续文字合议。",
+    mediaRecovered: "服务重启后会议已自动恢复；重启瞬间的转写与录音可能缺段",
   },
   rosterMeetingAdmin: {
     revoked: "已吊销",
@@ -871,6 +872,7 @@ export const meetingZh = {
     leave: "离开",
     connectingMedia: "已获准入，正在连接私有媒体…",
     mediaDisconnected: "音视频已断开，表决与书面发言/提问通道仍可正常使用；如需举手发言请先点击重新连接",
+    mediaRecovered: "服务重启后会议已自动恢复；重启瞬间的转写与录音可能缺段",
     reconnect: "重新连接",
     restoringSession: "正在恢复参会会话…",
     accessCode: "访问码",

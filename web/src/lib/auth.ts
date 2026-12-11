@@ -1,7 +1,9 @@
+import { sanitizeReturnTo } from "./auth-embed-protocol";
 import { OidcClient, UserManager, WebStorageStateStore } from "oidc-client-ts";
 import type { SigninRedirectArgs, SigninSilentArgs, SignoutRedirectArgs, User, UserManagerSettings } from "oidc-client-ts";
 import { get } from "svelte/store";
 import { silentRenewal, type SilentRenewalOutcome } from "./silent-renew";
+import { requestSignal, retryDelay } from "./renewal-http";
 import { locale, localeTag } from "./i18n/locale";
 
 export type AuthSession = {
@@ -18,8 +20,41 @@ type AuthClientOptions = {
   navigate?: (url: string) => void;
   /** 静默续期执行器（默认生产手写 iframe 实现；测试注入替身）。
    * 强制 iframe 一条路——不经 SDK refresh 分支。 */
-  silentRenew?: (expectedSubject: string) => Promise<SilentRenewalOutcome>;
+  silentRenew?: (expectedSubject: string, signal?: AbortSignal) => Promise<SilentRenewalOutcome>;
+  /** 注入续期重签器（测试隔离）；缺省回退模块级 configureRenewalRescoper 注册。 */
+  renewalCapture?: RenewalCapture;
+  renewalEnabled?: (signal?: AbortSignal) => Promise<boolean>;
 };
+
+/** 续期原子重签器：ok 才准落会话；failed 旧票不变。 */
+export type RenewalRescopeResult =
+  | { kind: "ok"; accessToken: string; expiresIn: number | null }
+  | { kind: "failed" | "timeout" | "upstream" }
+  | { kind: "rejected" }
+  | { kind: "throttled"; retryMs: number };
+export type RenewalPin = {
+  current(): boolean;
+  finish?(commit: boolean): void;
+  rescope(candidate: string, valid: () => boolean, signal: AbortSignal): Promise<RenewalRescopeResult>;
+};
+type RenewalCapture = (token: string, subject: string) => RenewalPin | null;
+let captureWorkspace: RenewalCapture | undefined;
+let renewalEpoch = 0;
+const activeRenewals = new Set<AbortController>();
+export function invalidateRenewal(): void {
+  renewalEpoch++;
+  for (const controller of activeRenewals) controller.abort();
+  activeRenewals.clear();
+}
+export function configureRenewalCapture(capture: RenewalCapture): void { captureWorkspace = capture; }
+
+async function runtimeRenewalEnabled(signal?: AbortSignal): Promise<boolean> {
+  const base = apiBaseUrl(viteEnv(), browserOrigin());
+  const r = await fetch(base + "/api/session/renewal-config", {
+    cache: "no-store", credentials: "omit", redirect: "error", signal: requestSignal(signal, 4000),
+  });
+  return r.ok && (await r.json())?.enabled === true;
+}
 
 export type AuthClient = {
   getToken(): string | null;
@@ -31,9 +66,10 @@ export type AuthClient = {
   storeAccessToken(accessToken: string, expiresIn?: number | null): string | null;
   logout(): Promise<void>;
   switchAccount(): Promise<void>;
+  prepareAccountSwitch(): Promise<void>;
   createAccountSwitchUrl(): Promise<string>;
   requireAuthenticatedRoute(path?: string): boolean;
-  login(returnTo?: string, options?: { force?: boolean }): Promise<void>;
+  login(returnTo?: string, options?: { force?: boolean; bypassLocalSession?: boolean }): Promise<void>;
 };
 
 export type AuthCallbackResult =
@@ -67,7 +103,7 @@ const SWITCH_ACCOUNT_URL = "/auth/login?switchAccount=1";
 const REFRESH_SKEW_MS = 5 * 60 * 1000;
 
 /** 生产默认静默续期执行器：手写 iframe 严格绑定实现（lib/silent-renew.ts）。 */
-function createBrowserSilentRenew(): ((expectedSubject: string) => Promise<SilentRenewalOutcome>) | undefined {
+function createBrowserSilentRenew(): ((expectedSubject: string, signal?: AbortSignal) => Promise<SilentRenewalOutcome>) | undefined {
   if (typeof window === "undefined") return undefined;
   const env = viteEnv();
   const issuer = env.VITE_OIDC_ISSUER?.replace(/\/+$/, "");
@@ -76,7 +112,8 @@ function createBrowserSilentRenew(): ((expectedSubject: string) => Promise<Silen
   if (!issuer || !clientId || !audience) return undefined;
   const origin = browserOrigin();
   const tokenEndpoint = `${apiBaseUrl(env, origin)}/api/auth/token`;
-  return async (expectedSubject: string) => await silentRenewal({
+  return async (expectedSubject: string, signal?: AbortSignal) => await silentRenewal({
+    signal,
     issuer,
     clientId,
     audience,
@@ -292,7 +329,7 @@ function runSessionPreservers(): void {
 function returnToFromState(state: unknown): string {
   if (!state || typeof state !== "object") return "/";
   const returnTo = (state as { returnTo?: unknown }).returnTo;
-  return typeof returnTo === "string" && returnTo.startsWith("/") ? returnTo : "/";
+  return sanitizeReturnTo(typeof returnTo === "string" ? returnTo : null);
 }
 
 function callbackErrorMessage(error: unknown): string {
@@ -347,6 +384,8 @@ function persistAccessToken(
 }
 
 export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
+  let pending: { epoch: number; token: string; promise: Promise<string | null> } | undefined;
+  let cooldown: { epoch: number; token: string; until: number } | undefined;
   const storage = options.storage ?? browserStorage();
   const now = options.now ?? (() => new Date());
   const userManager = options.userManager ?? createBrowserUserManager();
@@ -355,12 +394,18 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
   let sessionEnding = false;
 
   function endLocalSession(): void {
+    invalidateRenewal();
     sessionEnding = true;
     clearStoredSession(storage);
   }
 
   async function removeOidcUser(): Promise<void> {
     await userManager?.removeUser?.().catch(() => {});
+  }
+
+  async function prepareAccountSwitch(): Promise<void> {
+    endLocalSession();
+    await removeOidcUser();
   }
 
   function redirectToLogin(): void {
@@ -372,6 +417,65 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
     return Boolean(session && session.expiresAt * 1000 > now().getTime());
   }
 
+  async function refreshOnce(token: string, expiresAt: number, epoch: number, signal: AbortSignal): Promise<string | null> {
+    const same = () => !signal.aborted && !sessionEnding && epoch === renewalEpoch && storage?.getItem(ACCESS_TOKEN_KEY) === token;
+    const keep = async () => {
+      if (!same()) return null;
+      if (expiresAt > now().getTime()) return token;
+      runSessionPreservers();
+      endLocalSession();
+      await removeOidcUser();
+      redirectToLogin();
+      return null;
+    };
+    if (cooldown?.epoch === epoch && cooldown.token === token && cooldown.until > now().getTime()) return keep();
+    const delay = (ms: number) => {
+      if (same()) cooldown = { epoch, token, until: now().getTime() + ms };
+      return keep();
+    };
+    const subject = decodeJwtPayload(token)?.sub;
+    if (typeof subject !== "string") return keep();
+    // All identifiers are captured synchronously, before the first config/IdP request.
+    const pin = (options.renewalCapture ?? captureWorkspace)?.(token, subject);
+    if (!pin) return keep();
+    const valid = () => same() && pin.current();
+    let enabled: boolean;
+    try { enabled = await (options.renewalEnabled ?? runtimeRenewalEnabled)(signal); }
+    catch { enabled = false; }
+    if (!valid()) return same() ? keep() : null;
+    if (!enabled) return delay(30_000);
+    const renew = options.silentRenew ?? createBrowserSilentRenew();
+    if (!renew) return keep();
+    let outcome: SilentRenewalOutcome;
+    try { outcome = await renew(subject, signal); }
+    catch { return valid() ? delay(30_000) : null; }
+    if (!valid()) return null;
+    if (outcome.kind === "login_required") {
+      runSessionPreservers(); endLocalSession(); await removeOidcUser(); redirectToLogin(); return null;
+    }
+    if (outcome.kind === "timeout" || outcome.kind === "upstream") return delay(retryDelay(outcome.kind));
+    if (outcome.kind === "throttled") return delay(outcome.retryMs);
+    if (outcome.kind === "transient") {
+      if (outcome.reason === "iframe_timeout") return delay(retryDelay("timeout"));
+      const denied = /^authorize_error:|^token_exchange_status:40[013]/.test(outcome.reason);
+      return delay(retryDelay(denied ? "rejected" : "failed"));
+    }
+    let result: RenewalRescopeResult;
+    try { result = await pin.rescope(outcome.accessToken, valid, signal); }
+    catch { result = { kind: "failed" }; }
+    if (!valid()) { pin.finish?.(false); return null; }
+    if (result.kind === "throttled") return delay(result.retryMs);
+    if (result.kind !== "ok") return delay(retryDelay(result.kind));
+    // No await between final validation, session persistence and reconnect snapshot commit.
+    try {
+      const stored = persistAccessToken(storage, result.accessToken, now, result.expiresIn);
+      pin.finish?.(stored !== null);
+      return stored;
+    } catch (error) {
+      pin.finish?.(false);
+      throw error;
+    }
+  }
   return {
     getToken() {
       return storage?.getItem(ACCESS_TOKEN_KEY) ?? null;
@@ -441,55 +545,18 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       const expiresAt = exp * 1000;
       if (expiresAt - now().getTime() > REFRESH_SKEW_MS) return token;
 
-      const abandonToLogin = async (): Promise<null> => {
-        // 整页跳转丢内存态——先给各功能模块同步快照的机会（P0 老板要求）。
-        runSessionPreservers();
-        clearStoredSession(storage);
-        await removeOidcUser();
-        redirectToLogin();
-        return null;
-      };
-
-      // 强制 iframe 手写链路（dot 复核）：不经 SDK signinSilent——SDK 3.5 对窗口
-      // 与 state 是「其一匹配」，且可能被旧 refresh 分支接管。原身份 sub 取自当前
-      // access token 本身（应用里有旧 access token 即可锁定原身份，无需 OIDC User）。
-      const renew = options.silentRenew ?? createBrowserSilentRenew();
-      if (!renew) {
-        return await abandonToLogin();
-      }
-      const expectedSubject = decodeJwtPayload(token)?.sub;
-      if (typeof expectedSubject !== "string" || expectedSubject.length === 0) {
-        return await abandonToLogin();
-      }
-
-      let outcome: SilentRenewalOutcome;
-      try {
-        outcome = await renew(expectedSubject);
-      } catch {
-        outcome = { kind: "transient", reason: "silent_renew_exception" };
-      }
-      if (sessionEnding) {
-        await removeOidcUser();
-        return null;
-      }
-
-      if (outcome.kind === "renewed") {
-        // iss+sub+nonce 核验已在 silent-renew 模块内完成——写会话即安全。
-        return persistAccessToken(storage, outcome.accessToken, now, outcome.expiresIn);
-      }
-      if (outcome.kind === "login_required") {
-        // IdP 明确要求交互，或身份换人/缺失——交互登录（先保内容）。
-        return await abandonToLogin();
-      }
-      // 网络类失败（超时/断连/5xx）：旧票余期内继续有效——返回旧票，
-      // 下一分钟 refreshTimer 周期自然重试；只有旧票已耗尽才退场。
-      if (expiresAt - now().getTime() > 0) {
-        return token;
-      }
-      return await abandonToLogin();
+      const epoch = renewalEpoch;
+      if (pending?.epoch === epoch && pending.token === token) return pending.promise;
+      const controller = new AbortController();
+      activeRenewals.add(controller);
+      const promise = refreshOnce(token, expiresAt, epoch, controller.signal);
+      pending = { epoch, token, promise };
+      try { return await promise; }
+      finally { activeRenewals.delete(controller); if (pending?.promise === promise) pending = undefined; }
     },
     storeAccessToken(accessToken, expiresIn) {
       if (sessionEnding) return null;
+      invalidateRenewal();
       return persistAccessToken(storage, accessToken, now, expiresIn);
     },
     async logout() {
@@ -506,9 +573,9 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       }
       navigate(SIGNED_OUT_URL);
     },
+    prepareAccountSwitch,
     async switchAccount() {
-      endLocalSession();
-      await removeOidcUser();
+      await prepareAccountSwitch();
       navigate(SWITCH_ACCOUNT_URL);
     },
     async createAccountSwitchUrl() {
@@ -530,9 +597,9 @@ export function createAuthClient(options: AuthClientOptions = {}): AuthClient {
       navigate(loginUrl(path));
       return false;
     },
-    async login(returnTo = currentPath(), { force } = {}) {
-      const dest = returnTo.startsWith("/") && !isAuthRoute(returnTo) ? returnTo : "/";
-      if (!force && isCurrentAuthenticated()) {
+    async login(returnTo = currentPath(), { force, bypassLocalSession } = {}) {
+      const dest = sanitizeReturnTo(returnTo);
+      if (!force && !bypassLocalSession && isCurrentAuthenticated()) {
         navigate(dest);
         return;
       }
@@ -572,6 +639,10 @@ export function logout(): Promise<void> {
   return defaultAuth.logout();
 }
 
+export function prepareAccountSwitch(): Promise<void> {
+  return defaultAuth.prepareAccountSwitch();
+}
+
 export function switchAccount(): Promise<void> {
   return defaultAuth.switchAccount();
 }
@@ -584,7 +655,7 @@ export function requireAuthenticatedRoute(path?: string): boolean {
   return defaultAuth.requireAuthenticatedRoute(path);
 }
 
-export function login(returnTo?: string, options?: { force?: boolean }): Promise<void> {
+export function login(returnTo?: string, options?: { force?: boolean; bypassLocalSession?: boolean }): Promise<void> {
   return defaultAuth.login(returnTo, options);
 }
 

@@ -76,6 +76,7 @@
   let recordingInterrupted = $state(false);
   let connected = $state(false);
   let mediaDisconnected = $state(false);
+  let mediaRecovered = $state(false);
   let consent = $state(false);
   const needsConsent = $derived(!!(session?.recording && !consent && !session.ended));
   let audioOnly = $state(false);
@@ -155,6 +156,54 @@
     error = "";
   }
 
+  /**
+   * 非自愿掉线后的自动回卷：发布重启窗口约十几秒，服务端恢复后准入即重建。
+   * 限幅退避到 4 分钟上限，之后落回手动「重新连接」按钮；会议结束/被移出/
+   * 需要录制同意等需人介入的状态立即退出。
+   */
+  // 所有自动重进共用一个取消信号与总截止时间：媒体掉线置起，会议终态
+  // （session ended、被撤权、取票的终态 401/403/404）或用户退出即取消——
+  // 结束只表现为 403 时同样停止，绝不空转到截止。
+  let rejoinControl: { cancelled: boolean; deadline: number } | undefined;
+
+  function cancelRejoin() {
+    if (rejoinControl) rejoinControl.cancelled = true;
+  }
+
+  /**
+   * 重进终态（截止或终态错误）：停掉所有定时器与轮询入口——重进退避链、名册轮询、
+   * 名册流。页面保留断开提示与手动重连按钮，手动重连是用户重新发起，不属于后台活动。
+   */
+  function terminateRejoin() {
+    cancelRejoin();
+    poller?.stop();
+    stream?.stop();
+  }
+
+  function autoRejoinMedia() {
+    if (!rejoinControl || rejoinControl.cancelled || Date.now() >= rejoinControl.deadline) {
+      rejoinControl = { cancelled: false, deadline: Date.now() + 240_000 };
+    }
+    const control = rejoinControl;
+    let delay = 1_500;
+    const attemptRejoin = async () => {
+      for (;;) {
+        await new Promise((resolve) => { setTimeout(resolve, delay); });
+        if (control.cancelled || stopped || exit || !mediaDisconnected || room) return;
+        if (session?.state !== "admitted" || session.ended || needsConsent) return;
+        if (Date.now() >= control.deadline) {
+          terminateRejoin();
+          return;
+        }
+        allowJoin = true;
+        await syncMedia();
+        if (!mediaDisconnected || room) return;
+        delay = Math.min(delay * 2, 12_000);
+      }
+    };
+    void attemptRejoin();
+  }
+
   async function loadMyStatements(meetingId: string) {
     if (loadedStatementsFor === meetingId || stopped) return;
     loadedStatementsFor = meetingId;
@@ -179,6 +228,7 @@
       exit = message;
       error = "";
       allowJoin = false;
+      cancelRejoin();
       detach();
       poller?.stop();
       stream?.stop();
@@ -329,6 +379,7 @@
       if (room !== current) return;
       handleMediaDisconnect();
       requestRefresh();
+      autoRejoinMedia();
     });
     try {
       await current.connect(grant.url, grant.token, { autoSubscribe: false, maxRetries: 0 });
@@ -340,6 +391,7 @@
     allowJoin = false;
     connected = true;
     updateLease(grant.leaseExpiresAt);
+    if (grant.recoveredAt) mediaRecovered = true;
     mediaDisconnected = false;
     error = "";
     needsAudio = !current.canPlaybackAudio;
@@ -371,8 +423,12 @@
         if (room !== current) return;
         if (isTerminalPollingError(cause) || Date.now() >= leaseUntil) handleMediaDisconnect();
         else scheduleMedia(Math.min(10_000, leaseUntil - Date.now()));
+        if (isTerminalPollingError(cause)) terminateRejoin();
       } else if (allowJoin) {
-        if (isTerminalPollingError(cause)) handleMediaDisconnect();
+        if (isTerminalPollingError(cause)) {
+          handleMediaDisconnect();
+          terminateRejoin();
+        }
         else {
           error = rosterIssueText(cause, copy.waitingForMedia, $meetingCatalog.language, feedbackCopy);
           if (stream?.online && !(cause instanceof RosterRequestError && (cause.status === 409 || cause.status === 423))) {
@@ -387,6 +443,7 @@
 
   function sessionDenied() {
     if (!session) return;
+    cancelRejoin();
     syncError = "";
     polls = [];
     applySession({ ...session, state: "revoked" });
@@ -575,6 +632,9 @@
         {#if allowJoin}
           <p role="status">{copy.connectingMedia}</p>
         {:else}
+          {#if mediaRecovered}
+            <p role="status">{copy.mediaRecovered}</p>
+          {/if}
           {#if mediaDisconnected}
             <p role="alert">{copy.mediaDisconnected}</p>
           {/if}
