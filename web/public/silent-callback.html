@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>silent renew</title>
+<meta name="robots" content="noindex,nofollow">
+</head>
+<body>
+<script>
+// iframe 静默续期回调（独立极小页面，不加载应用）：
+// oidc-client-ts 的 IFrameNavigator 在父页监听 message——
+// 契约是 { source: "oidc-client", url: <完整回调 URL>, keepOpen: false }，
+// 目标源必须是父页源（同源部署 = window.location.origin）。
+// 本页零依赖实现该契约，不引包、不加载 SPA。
+(function () {
+  "use strict";
+  try {
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(
+        { source: "oidc-client", url: window.location.href, keepOpen: false },
+        window.location.origin
+      );
+    }
+  } catch {
+    // 跨域或父页已销毁：静默失败——父页续期超时按失败分级处理。
+  }
+})();
+</script>
+</body>
+</html>

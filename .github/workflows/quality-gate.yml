@@ -587,6 +587,35 @@ jobs:
         id: shadcn-interaction-browser
         run: pnpm --filter @surreal-ck/web test:shadcn-interaction-browser
 
+      # iframe 静默续期真浏览器负例（dot 复核硬要求，2026-12-11）：错窗口/错 state/
+      # IdP 换人/丢 cookie/泄漏审计——不许只留在本地。real-idp 套件加载相邻公开仓库
+      # ma_hono 的真实 createApp（内存仓储+真实 RS256 签名）做授权→换票全链验证。
+      - name: Checkout ma_hono for real-IdP silent renewal tests
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: MainListActivity/ma_hono
+          # prompt=none / login_required 错误重定向已随 #52 进 main——丢 cookie 用例依赖它。
+          ref: main
+          persist-credentials: false
+          path: ma_hono
+
+      - name: Install ma_hono dependencies
+        run: |
+          set -euo pipefail
+          cd ma_hono
+          corepack enable
+          pnpm install --frozen-lockfile
+
+      - name: Test silent renewal negatives in Chromium
+        id: silent-renew-browser
+        run: pnpm --filter @surreal-ck/web test:silent-renew-browser
+
+      - name: Test silent renewal against real ma_hono in Chromium
+        id: silent-renew-real-idp-browser
+        run: pnpm --filter @surreal-ck/web test:silent-renew-real-idp-browser
+        env:
+          MA_HONO_REPO: ${{ github.workspace }}/ma_hono
+
       - name: Upload office runtime traces
         if: ${{ !cancelled() && (steps.office-runtime-browser.outcome == 'success' || steps.office-runtime-browser.outcome == 'failure') }}
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0

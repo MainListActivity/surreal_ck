@@ -13,6 +13,11 @@
   Cache-Control: no-cache
 /runtime-version.json
   Cache-Control: no-store
+
+/silent-callback.html
+  Cache-Control: no-store
+  Referrer-Policy: no-referrer
+  Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; frame-ancestors 'self' https://www.maplayer.top
 /auth/*
   Content-Security-Policy: frame-ancestors 'self' https://www.maplayer.top
 /claims/*
