@@ -123,6 +123,8 @@ describe("runTestSubjectReaper", () => {
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2026-11-01T00:00:00Z"] },
+      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
       { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
@@ -148,6 +150,8 @@ describe("runTestSubjectReaper", () => {
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2026-11-01T00:00:00Z"] },
+      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
       { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
@@ -169,6 +173,8 @@ describe("runTestSubjectReaper", () => {
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2026-11-01T00:00:00Z"] },
+      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [{ subject: "s1" }] },
       // 重核查询返回空：续期已把 test_expires_at 展到未来
       { sql: "SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace", rows: [] },
@@ -189,7 +195,51 @@ describe("runTestSubjectReaper", () => {
         { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
       ] },
       { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2026-11-01T00:00:00Z"] },
+      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [] },
       { sql: "UPDATE test_subject SET purge_claimed_until", rows: [] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { calls.push(userId); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.workspacesPurged).toBe(0);
+    expect(result.workspacesSkipped).toBe(1);
+    expect(calls).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("登记主体属主：主体本身未到期 → 三条件缺一，不动（dot 限定）", async () => {
+    const calls: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      // 主体到期时间在未来（2027）——未到期，不得禁用也不得删库
+      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2027-01-01T00:00:00Z"] },
+      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [] },
+    ]);
+    const dropped: string[] = [];
+    const d = deps(db, dropped);
+    d.disableIdpUser = async (userId) => { calls.push(userId); };
+    const result = await runTestSubjectReaper(d);
+    expect(result.workspacesPurged).toBe(0);
+    expect(result.workspacesSkipped).toBe(1);
+    expect(calls).toEqual([]);
+    expect(dropped).toEqual([]);
+  });
+
+  test("登记主体属主：名下仍有未到期工作区 → 三条件缺一，不动（dot 限定）", async () => {
+    const calls: string[] = [];
+    const { db } = fakeSystemDb([
+      { sql: "test_expires_at != NONE AND test_expires_at <= $now\n     AND owner_subject NOT IN", rows: [
+        { id: "workspace:exp", slug: "exp", db_name: "db_exp", owner_subject: "s1", test_origin: "t" },
+      ] },
+      { sql: "SELECT VALUE origin FROM test_subject WHERE subject", rows: ["test-kit:agent"] },
+      { sql: "SELECT VALUE expires_at FROM test_subject WHERE subject", rows: ["2026-11-01T00:00:00Z"] },
+      // 名下还有未到期工作区——禁用会把活跃账号一起停掉，必须整组不动
+      { sql: "test_expires_at = NONE OR test_expires_at > $now", rows: [{ id: "workspace:active" }] },
     ]);
     const dropped: string[] = [];
     const d = deps(db, dropped);

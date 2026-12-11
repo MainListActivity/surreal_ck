@@ -484,7 +484,33 @@ export async function runTestSubjectReaper(
       ))[0] as unknown;
       const ownerTestKit = typeof ownerRow === "string" && ownerRow.startsWith("test-kit:");
 
+      // dot 复核限定：TTL 路径禁用 IdP 必须同时满足——受管主体 + 主体本身已到期 +
+      // 名下无未到期（或无期限）工作区，缺一不动（不禁用也不删库）。否则旧库到期可能
+      // 把仍有效、还有其它活跃库的账号一起停用。
+      // 每次调用都重读（栅栏外的 ownerRow 可能已被续期改写；栅栏内续期被互斥、读值稳定）
+      const retirementCheck = async (): Promise<{ ok: boolean; reason?: string }> => {
+        const fresh = firstArray(await deps.systemDb.query(
+          `SELECT VALUE expires_at FROM test_subject WHERE subject = $owner LIMIT 1;`,
+          { owner },
+        ))[0] as unknown;
+        const expired = fresh != null && new Date(fresh as string) <= now;
+        if (!expired) return { ok: false, reason: "subject_not_expired" };
+        const unexpired = firstArray(await deps.systemDb.query(
+          `SELECT VALUE id FROM workspace
+           WHERE owner_subject = $owner AND (test_expires_at = NONE OR test_expires_at > $now) LIMIT 1;`,
+          { owner, now: nowParam },
+        ));
+        if (unexpired.length > 0) return { ok: false, reason: "has_unexpired_workspaces" };
+        return { ok: true };
+      };
+
       if (ownerTestKit) {
+        const gate = await retirementCheck();
+        if (!gate.ok) {
+          workspacesSkipped += ownerWorkspaces.length;
+          log("workspace.ttl_skip_retirement_conditions", { owner, reason: gate.reason, workspaces: ownerWorkspaces.length });
+          continue;
+        }
         // 共用一把持久认领栅栏（dot 复核阻断项）：workspace 清理与主体续期共用
         // test_subject.purge_claimed_until。认领是单语句原子条件更新——
         // 续期先提交则此处认不到（或认到后重核到期发现已展期）、候选作废；
@@ -498,14 +524,21 @@ export async function runTestSubjectReaper(
           workspacesSkipped += ownerWorkspaces.length;
           continue;
         }
-        // 栅栏已持：续期无法插入，此后的普通读不存时序竞态。重核到期——
-        // 续期若已在认领前提交，test_expires_at 已展期，本组候选作废。
+        // 栅栏已持：续期无法插入（续期写 expires_at/test_expires_at 的唯一通道被互斥），
+        // 此后的普通读不存时序竞态。重核到期与退役三条件——续期若已在认领前提交，
+        // test_expires_at 已展期或主体不再到期，本组候选作废。
         const stillExpired = firstArray(await deps.systemDb.query(
           `SELECT id, slug, db_name, owner_subject, test_origin, status FROM workspace
            WHERE owner_subject = $owner AND test_expires_at != NONE AND test_expires_at <= $now;`,
           { owner, now: nowParam },
         )) as unknown as ExpiredWorkspaceRow[];
         if (stillExpired.length === 0) continue;
+        const regate = await retirementCheck();
+        if (!regate.ok) {
+          workspacesSkipped += stillExpired.length;
+          log("workspace.ttl_skip_retirement_conditions", { owner, reason: regate.reason, workspaces: stillExpired.length });
+          continue;
+        }
         // dot 阻断项：TTL 路径先禁用 IdP 再删任何库——否则数据已删、账号还开着。
         // 禁用失败则整组不前进（fail closed）；认领租约自然过期后下轮重试，禁用幂等。
         if (!deps.disableIdpUser) {

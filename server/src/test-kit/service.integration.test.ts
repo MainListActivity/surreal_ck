@@ -639,6 +639,60 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     expect((await fakeIdp.findUserByEmail("kit+backfill@example.com"))?.status).toBe("disabled");
   });
 
+  localTest("禁用失败的租户级 404 与超时形态：purge 中止、不打清理标记、不删库", async () => {
+    for (const [tag, message] of [
+      ["tenant404", "IdP 禁用用户失败（404）——响应无法解析为 user_not_found，按租户级错误处理"],
+      ["timeout", "IdP 禁用用户请求超时（30s）"],
+    ] as const) {
+      const slug = `chain${tag}`;
+      await kit().provision(AGENT, provisionArgs(slug));
+      expect(await databases()).toContain(`ws_kit_${slug}`);
+      const failing = kit(inviteService(), undefined, async () => { throw new Error(message); });
+      await expect(failing.purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` })).rejects.toThrow();
+      // 全链断言：库、workspace 行、主体行、清理标记全部原样——两种失败形态都不前进
+      expect(await databases()).toContain(`ws_kit_${slug}`);
+      expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-${slug}";`))[0]).toBe(`kit-${slug}`);
+      expect(await subjectRow(`sub-${slug}`)).not.toBeNull();
+      expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "kit+${slug}@example.com";`))[0] ?? null).toBeNull();
+      // 用健康的 kit 收尾 purge：不占用后续用例的名额
+      await kit().purge(AGENT, { subject: `sub-${slug}`, confirm: `purge sub-${slug}` });
+    }
+  });
+
+  localTest("反向同步点：到期候选已被快照选中后跨过一次真实续期，清理不得再动该属主", async () => {
+    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
+    await kit().provision(AGENT, provisionArgs("cross"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-cross";`);
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-cross";`);
+    // 包一层 systemDb：快照查询（expired-workspaces SELECT）返回的是「已过期」的原始行，
+    // 但在返回前真实提交一次续期——reaper 后续处理面对的是跨过一次续期的陈旧候选。
+    const real = queryClient();
+    let fired = false;
+    const wrapping = {
+      query: async (sql: string, vars?: Record<string, unknown>) => {
+        const res = await real.query(sql, vars);
+        if (!fired && typeof sql === "string" && sql.includes("FROM workspace") && sql.includes("test_expires_at != NONE")) {
+          fired = true;
+          await kit().renew(AGENT, { subject: "sub-cross" });
+        }
+        return res;
+      },
+    } as unknown as Parameters<typeof runTestSubjectReaper>[0]["systemDb"];
+    await runTestSubjectReaper({
+      systemDb: wrapping,
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp),
+      log: () => {},
+    });
+    expect(fired).toBe(true);
+    // 候选真实跨过了续期：库保留、主体保留、禁用从未发生
+    expect(await databases()).toContain("ws_kit_cross");
+    expect(await subjectRow("sub-cross")).not.toBeNull();
+    expect((await fakeIdp.findUserByEmail("kit+cross@example.com"))?.status).not.toBe("disabled");
+    // 收尾 purge 释放名额（不占用后续用例上限）
+    await kit().purge(AGENT, { subject: "sub-cross", confirm: "purge sub-cross" });
+  });
+
   localTest("幂等 purge 路径禁用失败即报错，不返回 alreadyPurged 假成功", async () => {
     await kit().provision(AGENT, provisionArgs("backfillfail"));
     await kit().purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" });
