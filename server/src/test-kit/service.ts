@@ -38,6 +38,20 @@ export class TestKitError extends Error {
   }
 }
 
+
+/** purge 链的禁用闸：缺依赖/IdP 拒绝/超时一律转为带明确错误码的可重试错误，不静默前进。 */
+async function disableOrThrow(deps: { disableIdpUser?: (userId: string) => Promise<void> }, subject: string): Promise<void> {
+  if (!deps.disableIdpUser) {
+    throw new TestKitError("idp_disable_unconfigured", "test-kit 主体 purge 需要 IdP 禁用器（IdP 管理端未配置）", true);
+  }
+  try {
+    await deps.disableIdpUser(subject);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new TestKitError("idp_disable_failed", `IdP 禁用失败，purge 未前进（重试安全）：${message}`, true);
+  }
+}
+
 export type TestKitActor = Readonly<{ subject: string; kind?: string; capabilities: readonly string[] }>;
 
 export const TEST_KIT_TTL_DAYS = 30;
@@ -335,9 +349,23 @@ export class TestKitService {
     if (!row) throw new TestKitError("not_found", "该主体不是登记在册的测试账号");
     if (row.origin !== mine) throw new TestKitError("not_owned", "只能续期本 agent 开的测试账号");
     const next = new Date(this.now().getTime() + TEST_KIT_TTL_DAYS * DAY_MS);
+    // 与 TTL 清理的持久认领互斥（dot 复核阻断项）：续期是单语句原子条件更新——
+    // reaper 已认领（purge_claimed_until 未过期）则更新不到行，明确拒绝；
+    // 续期先成功则 reaper 的认领条件（expires_at <= now）匹配不到，候选作废。
+    // workspace 侧同栅栏：已被认领的库不延期（它即将被清），但主体能续上——
+    // 此时主体存续而个别库被清属可预期降级，拒绝语义由主体行把关。
+    const updated = rows(await db.query(
+      `UPDATE test_subject SET expires_at = $next
+       WHERE subject = $subject AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
+      { subject, next },
+    ));
+    if (updated.length === 0) {
+      throw new TestKitError("purge_in_progress", "TTL 清理已认领该主体，续期被拒绝；若非预期请核查主体状态", true);
+    }
     await db.query(
-      `UPDATE test_subject SET expires_at = $next WHERE subject = $subject;
-       UPDATE workspace SET test_expires_at = $next WHERE owner_subject = $subject AND test_expires_at != NONE;`,
+      `UPDATE workspace SET test_expires_at = $next
+       WHERE owner_subject = $subject AND test_expires_at != NONE
+         AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now());`,
       { subject, next },
     );
     return { subject, expiresAt: next.toISOString(), note: `已续期 ${TEST_KIT_TTL_DAYS} 天（含其名下测试 workspace）；到期前可再次续期` };
@@ -367,6 +395,10 @@ export class TestKitService {
         { subject, agent: actor.subject },
       ))[0];
       if (purged) {
+        // 历史半态回填：早期 purge 不禁用 IdP（或禁用失败中断），主体可能仍可登录。
+        // 幂等返回前先补禁用——失败则整体报错（retryable），不放任「已清理」名义下仍可登录的主体。
+        const deps = await this.deps.reaperDeps();
+        await disableOrThrow(deps, subject);
         return { subject, alreadyPurged: true, workspacesPurged: 0, workspacesSkipped: 0 };
       }
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
@@ -374,6 +406,12 @@ export class TestKitService {
     if (row.origin !== TestKitService.originFor(actor.subject)) {
       throw new TestKitError("not_owned", "只能清理本 agent 经 test_kit_provision 开通的测试账号");
     }
+    const deps = await this.deps.reaperDeps();
+    // 轮换语义的安全顺序（dot 复核阻断项，2026-12-10 生产实证）：先确认 IdP 禁用成功，
+    // 再打清理标记、再删任何资源。禁用失败/超时/不可达时整体不前进——数据还在、账号也没被
+    // 误判为已清理，授权修复后重试即可。禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，
+    // purgeTestSubject 的二次调用无追加影响。
+    await disableOrThrow(deps, subject);
     // 先打清理标记（purgeTestSubject 末尾也会打）：中途失败也不会被对账登记回来。
     if (row.email) {
       await db.query(
@@ -382,12 +420,6 @@ export class TestKitService {
         { key: testKitInviteKey(row.email) },
       );
     }
-    const deps = await this.deps.reaperDeps();
-    // 轮换语义的安全顺序：先禁用 IdP 用户，再删任何资源。purgeTestSubject 内部同样先禁用，
-    // 但本函数的 workspace 删除循环在它之前——若不在此先禁用，禁用失败（如服务主体缺
-    // user.write 的 403）时资源已删、账号却仍能登录，泄露主体悬在空中（2026-12-10 生产实证）。
-    // 禁用幂等：重复 PATCH disabled 在 IdP 侧是 no-op，purgeTestSubject 的二次调用无追加影响。
-    if (deps.disableIdpUser) await deps.disableIdpUser(subject);
     // 只删该账号自己拥有的 workspace；它被加入的别人的测试 workspace 只摘成员索引（purgeTestSubject）。
     const workspaces = rows(await db.query(`SELECT VALUE id FROM workspace WHERE owner_subject = $subject;`, { subject }));
     let workspacesPurged = 0;

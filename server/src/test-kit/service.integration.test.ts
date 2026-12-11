@@ -64,6 +64,10 @@ const fakeIdp = {
     return { user, created: true, activationUrl: `https://auth.example/activate/${user.id}` };
   },
   async findUserByEmail(email: string) { return idpUsers.get(email.toLowerCase()) ?? null; },
+  setUserStatus(email: string, status: string) {
+    const u = idpUsers.get(email.toLowerCase());
+    if (u) u.status = status;
+  },
   async disableUser(userId: string) {
     // 与 HttpIdpAdminClient.disableUser 语义一致：查无此人幂等成功（开户中断无物可禁）
     for (const u of idpUsers.values()) if (u.id === userId) { u.status = "disabled"; return; }
@@ -613,15 +617,65 @@ describe("test kit on real fork SurrealDB with the real invite service", () => {
     // 模拟生产 2026-12-10 实证：provision 服务主体缺 user.write scope，PATCH 禁用 403
     const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
     await expect(failing.purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" })).rejects.toThrow("403");
-    // 安全顺序：禁用失败时 workspace 库、workspace 行、主体行全部原样保留，授权后重试可续
+    // 安全顺序：禁用失败时 workspace 库、workspace 行、主体行、清理标记全部原样保留，授权后重试可续
     expect(await databases()).toContain("ws_kit_nowrite");
     expect((await q(`SELECT VALUE slug FROM workspace WHERE slug = "kit-nowrite";`))[0]).toBe("kit-nowrite");
     expect(await subjectRow("sub-nowrite")).not.toBeNull();
+    expect((await q(`SELECT VALUE test_kit_purged_at FROM ops_invitation WHERE email = "kit+nowrite@example.com";`))[0] ?? null).toBeNull();
     // 授权到位后重试：禁用生效 + 资源清掉，双断言成立
     const out = await kit().purge(AGENT, { subject: "sub-nowrite", confirm: "purge sub-nowrite" });
     expect(out).toMatchObject({ workspacesPurged: 1 });
     expect((await fakeIdp.findUserByEmail("kit+nowrite@example.com"))?.status).toBe("disabled");
     expect(await databases()).not.toContain("ws_kit_nowrite");
+  });
+
+  localTest("幂等 purge 路径回填禁用：历史半态主体（库已删但 IdP 仍 active）再次 purge 后禁用生效", async () => {
+    await kit().provision(AGENT, provisionArgs("backfill"));
+    await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
+    // 模拟历史半态：库已删、行已清，但 IdP 账号仍是 active（#767 前的 purge 结果）
+    fakeIdp.setUserStatus("kit+backfill@example.com", "active");
+    const out = await kit().purge(AGENT, { subject: "sub-backfill", confirm: "purge sub-backfill" });
+    expect(out).toMatchObject({ alreadyPurged: true });
+    expect((await fakeIdp.findUserByEmail("kit+backfill@example.com"))?.status).toBe("disabled");
+  });
+
+  localTest("幂等 purge 路径禁用失败即报错，不返回 alreadyPurged 假成功", async () => {
+    await kit().provision(AGENT, provisionArgs("backfillfail"));
+    await kit().purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" });
+    const failing = kit(inviteService(), undefined, async () => { throw new Error("IdP 禁用用户失败（403）"); });
+    await expect(failing.purge(AGENT, { subject: "sub-backfillfail", confirm: "purge sub-backfillfail" })).rejects.toThrow("禁用失败");
+  });
+
+  localTest("续期与 TTL 清理互斥：清理先认领则续期明确拒绝；续期先成功则 reaper 候选作废", async () => {
+    // 情形一：reaper 认领在前 → renew 拒绝 purge_in_progress
+    await kit().provision(AGENT, provisionArgs("racea"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d, purge_claimed_until = time::now() + 10m WHERE subject = "sub-racea";`);
+    const renewErr = await kit().renew(AGENT, { subject: "sub-racea" }).then(() => null, (e) => e);
+    expect((renewErr as { code?: string })?.code).toBe("purge_in_progress");
+
+    // 情形二：到期主体成功续期 → reaper 认领条件匹配不到，库与主体都保留
+    await kit().provision(AGENT, provisionArgs("raceb"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-raceb";`);
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-raceb";`);
+    const out = await kit().renew(AGENT, { subject: "sub-raceb" });
+    expect(out).toMatchObject({ subject: "sub-raceb" });
+    // 情形三：过期未续期且无认领竞争的对照组 → reaper 认领栅栏不挡路，正常清理
+    await kit().provision(AGENT, provisionArgs("racec"));
+    await db!.query(`UPDATE test_subject SET expires_at = time::now() - 1d WHERE subject = "sub-racec";`);
+    await db!.query(`UPDATE workspace SET test_expires_at = time::now() - 1d WHERE owner_subject = "sub-racec";`);
+    const { runTestSubjectReaper } = await import("../test-subjects/reaper");
+    await runTestSubjectReaper({
+      systemDb: queryClient(),
+      dropDatabase: async (n) => { await db!.query(`REMOVE DATABASE IF EXISTS ${n};`); },
+      disableIdpUser: fakeIdp.disableUser.bind(fakeIdp), log: () => {},
+    });
+    // raceb 已续期：认领不到，库与主体都保留；racec 未续期：正常清掉
+    expect(await databases()).toContain("ws_kit_raceb");
+    expect((await subjectRow("sub-raceb"))).not.toBeNull();
+    expect(await databases()).not.toContain("ws_kit_racec");
+    expect((await fakeIdp.findUserByEmail("kit+racec@example.com"))?.status).toBe("disabled");
+    // 认领竞态事实核验：racec 认领后行被删除；racea 的活跃认领期内 reaper 不重入
+    expect(await databases()).toContain("ws_kit_racea");
   });
 
   localTest("清理：名下不可变控制面行随库一起删除，UPDATE 仍禁；重复 purge 返回幂等结果", async () => {

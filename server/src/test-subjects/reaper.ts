@@ -438,6 +438,19 @@ export async function runTestSubjectReaper(
 
   for (const workspace of expiredWorkspaces) {
     try {
+      // 持久认领栅栏（dot 复核阻断项）：选中与删除之间隔了网络往返，期间续期可能已成功。
+      // 认领是单语句原子条件更新——同时重核到期时间：续期先成功则此处更新不到行、候选作废；
+      // 此处先认领则续期侧的条件更新匹配不到行、明确拒绝。单纯删除前再读一次时间仍有竞态。
+      const claimed = firstArray(await deps.systemDb.query(
+        `UPDATE workspace SET purge_claimed_until = time::now() + 10m
+         WHERE id = $id AND test_expires_at != NONE AND test_expires_at <= $now
+           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
+        { id: workspace.id, now: nowParam },
+      ));
+      if (claimed.length === 0) {
+        workspacesSkipped += 1;
+        continue;
+      }
       const outcome = await purgeTestWorkspace(deps, workspace.id);
       if (outcome === "purged") workspacesPurged += 1;
       else workspacesSkipped += 1;
@@ -460,6 +473,15 @@ export async function runTestSubjectReaper(
 
   for (const row of expiredSubjects) {
     try {
+      // 与 workspace 循环同一栅栏：续期先成功则认领不到、主体作废候选；
+      // 认领先成功则续期明确拒绝（purge_in_progress）。
+      const claimed = firstArray(await deps.systemDb.query(
+        `UPDATE test_subject SET purge_claimed_until = time::now() + 10m
+         WHERE subject = $subject AND expires_at <= $now
+           AND (purge_claimed_until = NONE OR purge_claimed_until <= time::now()) RETURN AFTER;`,
+        { subject: row.subject, now: nowParam },
+      ));
+      if (claimed.length === 0) continue;
       await purgeTestSubject(deps, String(row.subject));
       subjectsPurged += 1;
     } catch (error) {
