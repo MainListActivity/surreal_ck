@@ -1,4 +1,5 @@
 import type { TranscriptStreamErrorCode } from "@surreal-ck/shared/meeting-presentation";
+import { join } from "node:path";
 import { SignalRequest, TrackSource, TrackType } from "@livekit/protocol";
 import {
   MEETING_SFU_SIGNAL_PATH,
@@ -15,6 +16,7 @@ import { HttpError } from "../http-error";
 import { TranscriptionQuotaLookupError, type HostedTranscriptionQuota } from "../meeting/hosted-transcription-quota";
 import { UNNAMED_PARTICIPANT } from "../meeting/minutes";
 import { isSfuRoomId, PrivateMeetingSfu, type SfuActor, type SignalLease, type TranscriptStreamLease } from "../meeting/sfu";
+import { SfuStateStore } from "../meeting/sfu-persistence";
 import {
   googleProvider, openAiProvider, parseServiceAccount, serviceAccountToken, STREAM_SAMPLE_RATE, type TranscribeProvider,
 } from "../meeting/transcribe-providers";
@@ -60,7 +62,8 @@ function allowsRosterSignal(data: string | ArrayBufferLike, screenOnly = false):
   }
 }
 type Config = Pick<ServerEnv, "MEETING_SFU_PRIVATE_URL" | "MEETING_SFU_SIGNAL_URL" | "MEETING_SFU_KEY"
-  | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV">;
+  | "MEETING_SFU_SECRET" | "MEETING_SFU_APP_ORIGIN" | "MEETING_SFU_MAX_SEATS" | "NODE_ENV"
+  | "MEETING_SFU_STATE_DIR" | "MEETING_EVIDENCE_DIR">;
 type Options = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
   config?: Config;
@@ -96,9 +99,25 @@ function resolveConfig(config: Config) {
 export function createPrivateMeetingSfu(config: Config = env, recordTrack?: ConstructorParameters<typeof PrivateMeetingSfu>[3],
   startDaily?: ConstructorParameters<typeof PrivateMeetingSfu>[4], readyForPromotion?: () => Promise<void>): PrivateMeetingSfu | undefined {
   const resolved = resolveConfig(config);
-  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily, readyForPromotion);
+  const sfu = resolved && new PrivateMeetingSfu(resolved, undefined, undefined, recordTrack, startDaily, readyForPromotion,
+    sfuStateStore());
   sfu?.setTranscribeRouter(meetingTranscribeRouterFromEnv());
   return sfu;
+}
+
+/**
+ * 控制面持久化目录：显式 MEETING_SFU_STATE_DIR 优先，未配时沿用存证目录下的 sfu-control 子目录。
+ * 两者都没有则持久化关闭（回退到重启即散会的旧行为），生产必须配其中之一。
+ */
+function sfuStateStore(source: Pick<ServerEnv, "MEETING_SFU_STATE_DIR" | "MEETING_EVIDENCE_DIR" | "NODE_ENV" | "MEETING_SFU_STATE_READONLY"> = env): SfuStateStore | undefined {
+  const directory = source.MEETING_SFU_STATE_DIR
+    ?? (source.MEETING_EVIDENCE_DIR ? join(source.MEETING_EVIDENCE_DIR, "sfu-control") : undefined);
+  if (!directory && source.NODE_ENV === "production") {
+    console.warn("[meeting-sfu] 未配置控制面持久化目录，发布重启将终结进行中会议");
+  }
+  // 桥接进程（发布切换期短暂并存）只读：收养照常以维持服务，但永不写盘——
+  // 快照写者全集群唯一（长期驻留的主进程），杜绝双进程互相覆盖。
+  return directory ? new SfuStateStore(directory, source.MEETING_SFU_STATE_READONLY === true) : undefined;
 }
 
 type TranscribeEnv = Pick<ServerEnv, "MEETING_TRANSCRIBE_PROVIDERS" | "MEETING_TRANSCRIBE_LANGUAGE" | "MEETING_OPENAI_API_KEY"

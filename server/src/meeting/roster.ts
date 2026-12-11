@@ -25,7 +25,7 @@ import type { EvidenceArtifact, EvidenceEvent } from "./evidence-ledger";
 import { callRosterGateway, getRosterMeetingSession, readRosterMeetingQuota, rosterRowsApi, type RosterQuery } from "./roster-gateway";
 import { RosterMeetingEvents } from "./roster-stream";
 import { castVote, participantPolls, publishPoll, readVoterStanding, receipt, recordDigest, voteAgendaSchema, voteResults, voteResultsWithAttendance } from "./roster-votes";
-import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RosterSfuEvent, type SfuActor } from "./sfu";
+import { rosterRoomLocked, SFU_ROOM_TTL_MS, type PrivateMeetingSfu, type RoomRecording, type RosterSfuEvent, type SfuActor } from "./sfu";
 
 const PASS_TABLE = "roster_meeting_pass";
 const MEETING_TABLE = "roster_meeting";
@@ -65,7 +65,8 @@ type LeaseState = "waiting" | "admitted" | "kicked";
 type Query = RosterQuery;
 type Media = Pick<PrivateMeetingSfu, "maxSeats" | "startRoster" | "endRoster" | "hasRosterRoom" | "rosterCredentials" | "dropRoster"
   | "isRosterLocked" | "rosterFocus" | "raiseRosterHand" | "rosterModeration" | "moderateRoster" | "assertRosterHost">
-  & Partial<Pick<PrivateMeetingSfu, "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused">>;
+  & Partial<Pick<PrivateMeetingSfu, "isRecordingInterrupted" | "setRosterEventSink" | "flushRosterEvents" | "isTranscribing" | "isTranscriptionPaused"
+  | "adoptedManagedRooms" | "attachRoster" | "whenReady">>;
 type Deps = {
   assertWorkspaceWritable?: (database: string) => Promise<void>;
   getSession?: (db: string) => Promise<Query>;
@@ -1455,7 +1456,7 @@ export class RosterMeetingService {
           append: async (id, kind, at, payload) => {
             await this.appendEvidence(actor.workspace, String(meeting.id), id, kind, at, { ...payload, room: room.id });
           },
-        }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience));
+        }, (audience) => this.events.publish(actor.workspace, String(meeting.id), audience), String(meeting.id));
       try {
         await this.appendEvidence(actor.workspace, String(meeting.id), room.id, "recording-started", this.now(),
           { actor: actor.subject, room: room.id, previousRoom: meeting.room_id ?? null, expiresAt: room.expiresAt });
@@ -1471,6 +1472,37 @@ export class RosterMeetingService {
       this.events.publish(actor.workspace, String(meeting.id), "all");
       return room;
     });
+  }
+
+  /**
+   * 发布重启后的媒体接线恢复：SFU 收养的存活管理房按会议重接存证与变更通知，
+   * 会议已关闭或房主不匹配则散房。重接线窗口内媒体准入由 SFU 侧 503 挡回，客户端退避重试。
+   */
+  async recoverMedia(): Promise<void> {
+    const media = this.media;
+    if (!media?.adoptedManagedRooms || !media.attachRoster) return;
+    await media.whenReady?.().catch(() => undefined);
+    for (const { workspace, roomId, meetingId } of media.adoptedManagedRooms()) {
+      try {
+        const db = await this.getSession(workspace);
+        const meeting = await this.requireMeeting(db, meetingId).catch(() => undefined);
+        if (!meeting || !this.open(meeting) || String(meeting.room_id) !== roomId) {
+          await media.endRoster(workspace, roomId);
+          continue;
+        }
+        const recording = this.evidence && {
+          ready: () => this.recording!.ready(),
+          append: async (id: string, kind: string, at: number, payload: Parameters<RoomRecording["append"]>[3]) => {
+            await this.appendEvidence(workspace, meetingId, id, kind, at, { ...payload, room: roomId });
+          },
+        };
+        media.attachRoster(workspace, roomId, recording || undefined, (audience) => this.events.publish(workspace, meetingId, audience));
+      } catch (error) {
+        console.error("[meeting-roster] 媒体接线恢复失败", {
+          workspace, roomId, errorName: error instanceof Error ? error.name : typeof error,
+        });
+      }
+    }
   }
 
   async end(actor: Actor, meetingId: string) {

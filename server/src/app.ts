@@ -502,6 +502,10 @@ function buildRoutes(options: AppOptions, aiStream: ReturnType<typeof createAiSt
   roster = new RosterMeetingService({ media: meetingSfu, evidence: meetingEvidence, recording, evidenceJobs,
     assertWorkspaceWritable,
     requireEvidence: env.NODE_ENV === "production" });
+  // 发布重启后恢复名册会议的媒体接线（存证/变更通知）；SFU 侧收养完成后逐房重接。
+  void roster.recoverMedia().catch((error: unknown) => {
+    console.error("[meeting-roster] 媒体接线恢复异常", { errorName: error instanceof Error ? error.name : typeof error });
+  });
   evidenceJobs?.start();
   if (env.DEPLOYMENT_MODE === "self-host") {
     for (const path of ["/api/ops/*", "/api/billing/*", "/api/pro-trial/*", "/api/workspaces/:slug/pro-trial", "/api/internal-ai/*", TRIAL_PATH]) {

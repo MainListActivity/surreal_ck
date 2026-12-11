@@ -13,8 +13,10 @@ import { jwtVerify } from "jose";
 import { AccessToken, RoomServiceClient, TrackSource, EgressStatus, type TrackInfo, type VideoGrant, type WebhookEvent } from "livekit-server-sdk";
 import { HttpError } from "../http-error";
 import type { TrackStartOutcome } from "./evidence-recording";
+import type { PersistedSfuRoom, SfuStateStore } from "./sfu-persistence";
 import type { TranscribeRouter } from "./transcribe-stream";
 import { RoomTranscript } from "./transcription";
+import { sendOpsAlert } from "../ops-alert/ops-alert";
 
 const ROOM_PREFIX = "ck-meeting-";
 const ROOM_SECONDS = 2 * 60 * 60;
@@ -53,6 +55,11 @@ type Room = MeetingSfuRoom & {
   closing: boolean;
   managed: boolean;
   bridged?: boolean;
+  /** 名册会议的数据库会议标识：重启恢复时由名册服务按它重新接线存证与变更通知。 */
+  meetingId?: string;
+  /** 重启收养的房间在名册服务重新接线前标记，避免半接线状态被当作无录制。 */
+  needsRewire?: boolean;
+  recoveredAt?: number;
   onRosterChange?: RosterRoomChange;
   egressStatus?: Map<string, EgressStatus>;
   recording?: RoomRecording;
@@ -81,7 +88,7 @@ export type RoomRecording = {
   ready?: () => Promise<void>;
   append: (id: string, kind: string, at: number, payload: RecordingPayload) => Promise<void>;
 };
-export type DailyRecording = (workspace: string, room: string, host: string, at: number) =>
+export type DailyRecording = (workspace: string, room: string, host: string, at: number, resume?: boolean) =>
   Promise<RoomRecording & { jobFailures?(): Promise<{ failed: boolean; notFound: string[] }>; close(at: number): Promise<void>; canStop(): Promise<boolean>; stop(): Promise<void>; resume(): void }>;
 type PublishedTrackSink = (room: string, track: string, audio: boolean, at: number) => Promise<TrackStartOutcome>;
 type ClosedRecording = { recording: RoomRecording; tracks: Set<string>; expiresAt: number };
@@ -150,6 +157,7 @@ export class PrivateMeetingSfu {
   private readonly admin: Admin;
   private readonly verifyKey: Uint8Array;
   private queue: Promise<unknown> = Promise.resolve();
+  private lastSnapshotSerialized?: string;
   private ready = false;
   private sweeping = false;
   private reconcilingDaily = false;
@@ -164,10 +172,65 @@ export class PrivateMeetingSfu {
     private readonly recordTrack?: PublishedTrackSink,
     private readonly startDaily?: DailyRecording,
     private readonly readyForPromotion?: () => Promise<void>,
+    private readonly persistence?: SfuStateStore,
   ) {
     this.signalUrl = new URL(MEETING_SFU_SIGNAL_PATH, config.signalUrl).toString();
     this.admin = admin ?? new RoomServiceClient(config.privateUrl, config.key, config.secret, { requestTimeout: 3 });
     this.verifyKey = new TextEncoder().encode(config.secret);
+    // 启动即恢复：发布重启后重连的信令与媒体 API 依赖收养完成的内存态；
+    // 恢复未就绪前准入返回 503（客户端退避重试），绝不误答 403。
+    void this.ensureInitialize().catch(() => undefined);
+  }
+
+  private snapshot(): void {
+    if (!this.persistence) return;
+    const rooms: PersistedSfuRoom[] = [...this.rooms.values()].filter((room) => !room.closing).map((room) => ({
+      id: room.id,
+      workspace: room.workspace,
+      host: room.host,
+      seats: room.seats,
+      expiresAt: room.expiresAt,
+      managed: room.managed,
+      ...(room.bridged ? { bridged: true } : {}),
+      ...(room.meetingId ? { meetingId: room.meetingId } : {}),
+      locked: room.locked,
+      focus: room.focus,
+      nextHand: room.nextHand,
+      ...(room.transcribing ? { transcribing: true } : {}),
+      ...(room.transcribing && room.transcript ? { transcriptSeq: room.transcript.latest } : {}),
+      ...(room.recording ? { recording: true } : {}),
+      ...(room.recordingInterrupted ? { recordingInterrupted: true } : {}),
+      ...(room.dailyRecording && !room.recording ? { recordingStopped: true } : {}),
+      // 撤权与待移除状态如实落盘：它们是安全敏感状态，重启后必须原样恢复，
+      // 不得因快照过滤或重建默认值而复活。
+      participants: [...room.participants.values()].map((p) => ({
+        id: p.id,
+        memberSubject: p.memberSubject,
+        name: p.name,
+        role: p.role,
+        leaseUntil: p.leaseUntil,
+        ...(p.externalSession ? { externalSession: p.externalSession } : {}),
+        ...(p.recordingConsent ? { recordingConsent: true } : {}),
+        ...(p.entered ? { entered: true } : {}),
+        ...(p.revoked ? { revoked: true } : {}),
+        ...(p.pendingRemoval ? { pendingRemoval: true } : {}),
+        ...(p.raisedAt !== undefined ? { raisedAt: p.raisedAt } : {}),
+        ...(p.handOrder !== undefined ? { handOrder: p.handOrder } : {}),
+      })),
+    }));
+    const presence = [...this.rosterPresence.entries()].filter(([, p]) => p.retiredAt === undefined).map(([identity, p]) => ({
+      identity,
+      roomId: p.roomId,
+      workspace: p.workspace,
+      pass: p.pass,
+      seen: [...p.seen],
+      ...(p.active ? { active: p.active } : {}),
+    }));
+    // 内容无变化不重写：清扫节拍每 5 秒经过这里，快照相同则跳过落盘。
+    const serialized = JSON.stringify({ version: 1, rooms, presence });
+    if (serialized === this.lastSnapshotSerialized) return;
+    this.lastSnapshotSerialized = serialized;
+    this.persistence.schedule(JSON.parse(serialized));
   }
 
   setRosterEventSink(sink: RosterEventSink): void {
@@ -343,6 +406,7 @@ export class PrivateMeetingSfu {
   private async interruptRecording(room: Room) {
     if (!room.recording) return;
     room.recordingInterrupted = true;
+    this.snapshot();
     room.onRosterChange?.("all");
     // 即便媒体控制面本身不可达，登录态 HTTP 状态仍反映中断。
     await this.publishRecording(room).catch(() => undefined);
@@ -392,24 +456,203 @@ export class PrivateMeetingSfu {
   }
 
   private serial<T>(operation: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(operation);
+    // 变更在队列内完成后立即写穿（去抖落盘）：操作 promise 兑现时快照已排期，
+    // 崩溃/重启后按快照收养；失败路径同样持久化部分变更。
+    const next = this.queue.then(async () => {
+      try {
+        return await operation();
+      } finally {
+        this.snapshot();
+        // 快照落盘完成后操作才算完结：撤权/踢人等安全敏感变更先于响应持久，
+        // 进程崩溃窗口内不会复活已失效的授权。落盘失败绝不静默：告警外发，
+        // 该变更在重启后可能丢失的事实必须可见。
+        await this.persistence?.flush().catch((error: unknown) => {
+          console.error("[meeting-sfu] 控制面快照落盘失败：本次变更重启后可能丢失", {
+            errorName: error instanceof Error ? error.name : typeof error,
+          });
+          void sendOpsAlert({
+            key: "meeting-sfu-snapshot-write",
+            severity: "critical",
+            title: "会议控制面快照落盘失败",
+            detail: { errorName: error instanceof Error ? error.name : typeof error },
+          }).catch(() => undefined);
+        });
+      }
+    });
     this.queue = next.catch(() => undefined);
     return next;
   }
 
-  private async initialize(): Promise<void> {
-    if (this.ready) return;
-    // 不在启动时删除上游房间：进程重启不等于会议终结，房间以 departureTimeout
-    // 2h 创建、空房由 emptyTimeout 自然回收。主动删房会把一次发布变成终结客户会议。
-    this.ready = true;
-    this.ticker = setInterval(() => {
-      void this.reconcileDailyJobs();
-      if (this.sweeping) return;
-      this.sweeping = true;
-      void this.serial(() => this.sweep())
-        .catch(() => undefined).finally(() => { this.sweeping = false; });
-    }, TICK_MS);
-    this.ticker.unref();
+  private initializing?: Promise<void>;
+
+  private ensureInitialize(): Promise<void> {
+    if (this.ready) return Promise.resolve();
+    this.initializing ??= this.recover().then(() => {
+      this.ready = true;
+      this.initializing = undefined;
+      this.ticker = setInterval(() => {
+        void this.reconcileDailyJobs();
+        if (this.sweeping) return;
+        this.sweeping = true;
+        void this.serial(() => this.sweep())
+          .catch(() => undefined).finally(() => { this.sweeping = false; });
+      }, TICK_MS);
+      this.ticker.unref();
+    }).catch((error: unknown) => {
+      this.initializing = undefined;
+      console.error("[meeting-sfu] 控制面恢复失败，下个请求触发重试", {
+        errorName: error instanceof Error ? error.name : typeof error,
+      });
+      throw error;
+    });
+    return this.initializing;
+  }
+
+  /** 恢复完成后再服务信令/准入：重连期间的 403 必须是真实终态，不是恢复竞态。 */
+  whenReady(): Promise<void> {
+    return this.ensureInitialize();
+  }
+
+  /**
+   * 重启恢复：收养上游仍存活的房间重建内存态，而不是全部销毁——
+   * 房间以 departureTimeout 2h 创建，专为穿越发布重启的重连设计。
+   * 不删除任何上游房间：状态未知时删除不可逆，空房由 emptyTimeout 自然回收。
+   */
+  private async recover(): Promise<void> {
+    const upstreamRooms = (await this.upstream(() => this.admin.listRooms())).filter((room) => room.name.startsWith(ROOM_PREFIX));
+    const upstreamNames = new Set(upstreamRooms.map((room) => room.name));
+    const loaded = await this.persistence?.load().catch(() => undefined);
+    const snapshot = loaded?.kind === "ok" ? loaded.snapshot : undefined;
+    const now = this.now();
+    if (snapshot) {
+      for (const record of snapshot.rooms) {
+        const alive = upstreamNames.has(ROOM_PREFIX + record.id);
+        if (alive && record.expiresAt > now) {
+          await this.adoptRoom(record).catch((error) => {
+            console.error("[meeting-sfu] 收养房间失败，按散房处理", {
+              roomId: record.id, errorName: error instanceof Error ? error.name : typeof error,
+            });
+          });
+        }
+        if (!this.rooms.has(record.id) && record.recording && !record.recordingStopped) {
+          // 房间在上游已散或收养失败：此前录制从未封口，补做封存入队。
+          await this.sealOrphanedRecording(record).catch(() => {
+            console.error("[meeting-sfu] 孤儿录制封存入队失败", { roomId: record.id });
+          });
+        }
+      }
+      const presences = (snapshot as { presence?: { identity: string; roomId: string; workspace: string; pass: string; seen: string[]; active?: { sid: string; connection: string; at: number } }[] }).presence ?? [];
+      for (const record of presences) {
+        if (!this.rooms.has(record.roomId)) continue;
+        // active 按原样恢复：重进的新 sid 触发 joined 前会先为旧会话补 left，
+        // 不再回来的参与者由租约到期清扫补 left；迟到红发的旧 left 被 seen 吸收。
+        this.rosterPresence.set(record.identity, {
+          roomId: record.roomId,
+          workspace: record.workspace,
+          pass: record.pass,
+          seen: new Set(record.seen),
+          ...(record.active ? { active: record.active } : {}),
+        });
+      }
+    }
+    // 恢复方绝不删除上游房间：快照缺失/损坏/不可读都是「未知」，
+    // 而即使快照健康，空房也由 emptyTimeout 2h 自然回收——主动删除没有任何收益，
+    // 误杀存活会议的代价不可逆。
+    await this.persistence?.flush().catch((error: unknown) => {
+      console.error("[meeting-sfu] 恢复收尾快照落盘失败", { errorName: error instanceof Error ? error.name : typeof error });
+    });
+  }
+
+  private async adoptRoom(record: PersistedSfuRoom): Promise<void> {
+    const now = this.now();
+    const room: Room = {
+      id: record.id,
+      seats: record.seats,
+      topology: "sfu",
+      workspace: record.workspace,
+      host: record.host,
+      expiresAt: record.expiresAt,
+      closing: false,
+      managed: record.managed,
+      bridged: record.bridged,
+      ...(record.meetingId ? { meetingId: record.meetingId } : {}),
+      locked: record.locked,
+      focus: record.focus,
+      nextHand: record.nextHand,
+      participants: new Map(),
+      bySubject: new Map(),
+      recordingWrites: new Set(),
+      publishedTracks: new Map(),
+      transcribing: record.transcribing,
+      recordingInterrupted: record.recordingInterrupted,
+      needsRewire: record.managed || undefined,
+      recoveredAt: now,
+    };
+    if (record.transcribing && record.transcriptSeq) {
+      room.transcript = new RoomTranscript();
+      room.transcript.seedSeq(record.transcriptSeq);
+    }
+    for (const p of record.participants) {
+      // 租约已到期的不复活：它们本应被清扫移除，收养不赋予新的存活。
+      if (p.leaseUntil <= now) continue;
+      // 移除在途的按原意图完成：上游还在就补移除，绝不按未移除恢复。
+      if (p.pendingRemoval) {
+        void this.ignoreNotFound(() => this.admin.removeParticipant(ROOM_PREFIX + record.id, p.id)).catch(() => undefined);
+        continue;
+      }
+      const participant: SfuParticipant = {
+        id: p.id,
+        memberSubject: p.memberSubject,
+        name: p.name,
+        role: p.role,
+        revoked: p.revoked ?? false,
+        leaseUntil: p.leaseUntil,
+        pendingRemoval: false,
+        ...(p.externalSession ? { externalSession: p.externalSession } : {}),
+        ...(p.recordingConsent ? { recordingConsent: true } : {}),
+        ...(p.entered ? { entered: true } : {}),
+        ...(p.raisedAt !== undefined ? { raisedAt: p.raisedAt } : {}),
+        ...(p.handOrder !== undefined ? { handOrder: p.handOrder } : {}),
+      };
+      room.participants.set(participant.id, participant);
+      room.bySubject.set(participant.memberSubject, participant);
+    }
+    if (!record.managed && record.recording && !record.recordingStopped && this.startDaily) {
+      room.recording = room.dailyRecording = await this.startDaily(record.workspace, record.id, record.host, this.now(), true);
+    }
+    this.rooms.set(room.id, room);
+  }
+
+  /** 上游已散的录制房：重建录制句柄立刻走关闭路径，把未封口的录制送入封存队列。 */
+  private async sealOrphanedRecording(record: PersistedSfuRoom): Promise<void> {
+    if (record.managed || !this.startDaily) return;
+    const handle = await this.startDaily(record.workspace, record.id, record.host, this.now(), true);
+    await handle.close(this.now());
+    await handle.stop().catch(() => undefined);
+    handle.resume();
+  }
+
+  /** 进行中的会议数（发布闸用）：含收养未重接线的，关闭中的不计。 */
+  get activeRoomCount(): number {
+    return [...this.rooms.values()].filter((room) => !room.closing && room.expiresAt > this.now()).length;
+  }
+
+  /** 名册服务重启后重新接线：返回收养的管理房（workspace/meetingId/roomId）。 */
+  adoptedManagedRooms(): { workspace: string; roomId: string; meetingId: string }[] {
+    return [...this.rooms.values()]
+      .filter((room) => room.managed && room.needsRewire && room.meetingId && !room.closing)
+      .map((room) => ({ workspace: room.workspace, roomId: room.id, meetingId: room.meetingId! }));
+  }
+
+  /** 名册服务按会议重新接上存证与变更通知；录制状态以快照为准恢复。 */
+  attachRoster(workspace: string, roomId: string, recording: RoomRecording | undefined, onChange: RosterRoomChange): boolean {
+    const room = this.rooms.get(roomId);
+    if (!room?.managed || room.workspace !== workspace || room.closing) return false;
+    room.onRosterChange = onChange;
+    if (recording) room.recording = recording;
+    room.needsRewire = undefined;
+    this.snapshot();
+    return true;
   }
 
   private async upstream<T>(operation: () => Promise<T>): Promise<T> {
@@ -453,6 +696,9 @@ export class PrivateMeetingSfu {
     const at = this.now();
     for (const participant of room.participants.values()) this.retireRoster(participant.id, at);
     this.rooms.delete(room.id);
+    if (this.persistence) {
+      this.snapshot();
+    }
   }
 
   private closeRecording(room: Room): void {
@@ -538,15 +784,15 @@ export class PrivateMeetingSfu {
     });
   }
 
-  startRoster(actor: SfuActor, seats: number, endsAt?: number, recording?: RoomRecording, onChange?: RosterRoomChange) {
+  startRoster(actor: SfuActor, seats: number, endsAt?: number, recording?: RoomRecording, onChange?: RosterRoomChange, meetingId?: string) {
     if (recording && !this.recordTrack) throw unavailable();
-    return this.createRoom(actor, seats, true, endsAt, recording, onChange);
+    return this.createRoom(actor, seats, true, endsAt, recording, onChange, false, meetingId);
   }
 
   private createRoom(actor: SfuActor, seats: number, managed: boolean, endsAt = Infinity, recording?: RoomRecording,
-    onRosterChange?: RosterRoomChange, bridged = false) {
+    onRosterChange?: RosterRoomChange, bridged = false, meetingId?: string) {
     return this.serial(async () => {
-      await this.initialize();
+      await this.ensureInitialize();
       if (Math.min(actor.expiresAt, endsAt) <= this.now()) throw expired();
       if (!Number.isInteger(seats) || seats < 1 || seats > this.config.maxSeats) throw full();
       const reserved = [...this.rooms.values()].reduce((sum, room) => sum + room.seats, 0);
@@ -555,6 +801,7 @@ export class PrivateMeetingSfu {
       const room: Room = {
         id, seats, topology: "sfu", workspace: actor.workspace, host: actor.subject,
         expiresAt: Math.min(endsAt, this.now() + SFU_ROOM_TTL_MS), closing: false, managed, bridged, onRosterChange, locked: false, focus: "auto",
+        ...(meetingId ? { meetingId } : {}),
         nextHand: 0, participants: new Map(), bySubject: new Map(), recording, recordingWrites: new Set(), publishedTracks: new Map(),
       };
       if (!bridged) this.addParticipant(room, actor.subject, actor.name, "host");
@@ -584,10 +831,14 @@ export class PrivateMeetingSfu {
   }
 
   private access(actor: SfuActor, roomId: string, host = false): Room {
+    // 恢复未就绪时绝不误答 403：发布重启后的重连窗口内，媒体 API 一律 503 让客户端退避重试。
+    if (!this.ready) throw unavailable();
     const room = this.rooms.get(roomId);
     if (actor.expiresAt <= this.now()) throw expired();
     if (!room || room.closing || room.expiresAt <= this.now() || room.workspace !== actor.workspace
       || (host && !canHost(room, actor))) throw denied();
+    // 名册服务重接线完成前，录制/同意状态未恢复，准入一律按暂不可用退避，绝不放行无同意入会。
+    if (room.needsRewire) throw unavailable();
     return room;
   }
 
@@ -630,6 +881,7 @@ export class PrivateMeetingSfu {
       if (on) room.transcript ??= new RoomTranscript();
       else room.transcript?.clearLive();
       room.onRosterChange?.("all");
+      this.snapshot();
     }
     return this.recordingState(actor, roomId);
   }
@@ -704,7 +956,9 @@ export class PrivateMeetingSfu {
     const name = this.transcriptSpeaker(lease, speaker);
     const room = this.rooms.get(lease.roomId);
     room?.transcript?.setLive(speaker, "", "", this.now());
-    if (name && text && room?.transcript) room.transcript.append(name, text, this.now(), speaker);
+    if (name && text && room?.transcript) {
+      room.transcript.append(name, text, this.now(), speaker);
+    }
   }
 
   startDailyRecording(actor: SfuActor, roomId: string, evidenceActor = actor.subject) {
@@ -822,7 +1076,8 @@ export class PrivateMeetingSfu {
     const joinedRoster = participant.externalSession && participant.leaseUntil <= now;
     participant.leaseUntil = leaseExpiresAt;
     if (joinedRoster) room.onRosterChange?.("admin");
-    return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role };
+    return { url: this.signalUrl, token, leaseExpiresAt, role: participant.role,
+      ...(room.recoveredAt ? { recoveredAt: room.recoveredAt } : {}) };
   }
 
   isRecordingInterrupted(workspace: string, roomId: string): boolean {
@@ -1017,6 +1272,9 @@ export class PrivateMeetingSfu {
   }
 
   async authorizeSignal(token: string): Promise<SignalLease | undefined> {
+    // 重连是恢复的关键路径：若启动恢复失败，信令准入主动触发重试而非静止等待。
+    await this.ensureInitialize().catch(() => undefined);
+    if (!this.ready) return;
     try {
       const { payload } = await jwtVerify(token, this.verifyKey, {
         algorithms: ["HS256"], issuer: this.config.key, requiredClaims: ["sub", "exp"], currentDate: new Date(this.now()),
@@ -1041,6 +1299,8 @@ export class PrivateMeetingSfu {
   private findLease({ roomId, identity, publisher }: SignalLease): SfuParticipant | undefined {
     const room = this.rooms.get(roomId);
     if (!room || room.closing || room.expiresAt <= this.now()) return;
+    // 名册服务重接线完成前信令同样不放行：持有效旧票重连的通道与取新票同等受控。
+    if (room.needsRewire) return;
     const participant = room.participants.get(identity);
     if (!participant || participant.revoked || participant.pendingRemoval || participant.leaseUntil <= this.now()
       || (participant.role === "listener" && publisher)) return;

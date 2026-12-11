@@ -820,6 +820,7 @@ start_bridge() {
     -p "StandardOutput=append:$bridge_log" -p "StandardError=append:$bridge_log" \
     --setenv=HOME="$HOME" --setenv=PATH="$PATH" \
     --setenv=HOST=127.0.0.1 --setenv=PORT="$bridge_port" --setenv=SERVER_BACKGROUND_WORKERS=off \
+    --setenv=MEETING_SFU_STATE_READONLY=1 \
     "$bun_bin" run --env-file="$env_file" "$release/server/src/index.ts"; then
     echo "bridge: systemd-run $bridge_unit failed; falling back to stop-and-restart" >&2
     return 2
