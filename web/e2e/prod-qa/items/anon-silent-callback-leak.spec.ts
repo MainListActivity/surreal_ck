@@ -1,38 +1,61 @@
 // 静默回调落地页泄漏面验收（生产真实浏览器）。
 // 背景：Cloudflare 默认给 Pages 注入 Web Analytics beacon，其 POST /cdn-cgi/rum
 // 的 Referer 携带完整查询串——静默回调的 code/state 会泄给边缘日志。
-// 裁决：最终 200 页面必须带强制 CSP（script-src 无外部源 → beacon 脚本被拦，
-// connect-src 落 default-src 'none' → POST 被拦）+ no-referrer + no-store,no-transform。
-// 本用例断言：加载带合成 code/state 的落地页时，真实浏览器对 /cdn-cgi/rum 零请求、
-// 对 static.cloudflareinsights.com 零请求；并断言最终响应头三件套齐全且无重复冲突。
+// dot 复核口径（2026-12-11）：
+// - 重定向白名单只放行「同源 + 两条精确回调路径」的导航；子资源与上报请求一律不放行
+// - 泄漏判定要看后续请求的 Referer 头，不能只查 URL
+// - 失败只报类别与计数——泄出的查询串本身不能再进 CI 日志
 import { expect, test } from "@playwright/test";
 import { qaEnv } from "../helpers/env";
+
+const CALLBACK_PATHS = new Set(["/silent-callback.html", "/silent-callback"]);
 
 test("anon-silent-callback-leak: 最终页零 RUM 请求且安全头齐全", async ({ page }) => {
   test.setTimeout(60_000);
   const env = qaEnv();
+  const appOrigin = new URL(env.baseUrl).origin;
   const marker = `probe-${Date.now()}`;
-  const rumRequests: string[] = [];
-  const beaconRequests: string[] = [];
-  const allUrls: string[] = [];
+
+  // 请求审计：不存完整 URL（可能带 marker），只存类别化事实。
+  interface RequestFact {
+    url: string;
+    isNavigation: boolean;
+    sameOrigin: boolean;
+    path: string;
+    referer: string | null;
+    urlHasMarker: boolean;
+    refererHasMarker: boolean;
+  }
+  const facts: RequestFact[] = [];
   page.on("request", (request) => {
-    const url = request.url();
-    allUrls.push(url);
-    if (url.includes("/cdn-cgi/rum")) rumRequests.push(url);
-    if (url.includes("cloudflareinsights.com")) beaconRequests.push(url);
+    let parsed: URL;
+    try {
+      parsed = new URL(request.url());
+    } catch {
+      return;
+    }
+    const referer = request.headers()["referer"] ?? null;
+    facts.push({
+      url: request.url(),
+      isNavigation: request.isNavigationRequest(),
+      sameOrigin: parsed.origin === appOrigin,
+      path: parsed.pathname,
+      referer,
+      urlHasMarker: request.url().includes(marker),
+      refererHasMarker: referer !== null && referer.includes(marker),
+    });
   });
 
   // 不带 Cookie/会话——code 是合成的，页面本身不消费它，只测头与注入行为。
   const target = `${env.baseUrl}/silent-callback.html?code=${marker}&state=${marker}`;
   const response = await page.goto(target, { waitUntil: "domcontentloaded", timeout: 30_000 });
-  // 等足 beacon 的异步窗口（rum 脚本 usually 在 load 后立即 POST）
+  // 等足 beacon 的异步窗口（rum 脚本通常在 load 后立即 POST）。
   await page.waitForTimeout(4_000);
 
   expect(response, "落地页无响应").not.toBeNull();
-  expect(response!.status(), "落地页必须是最终 200（clean-URL 重定向链应已被 Playwright 跟随）").toBe(200);
+  expect(response!.status(), "落地页必须是最终 200").toBe(200);
 
   const headers = response!.headers();
-  // 注意：playwright headers() 同名头合并为逗号串——出现逗号即重复冲突。
   const referrer = headers["referrer-policy"] ?? "";
   expect(referrer, "Referrer-Policy 必须是单一 no-referrer（重复即冲突）").toBe("no-referrer");
   const cache = headers["cache-control"] ?? "";
@@ -42,12 +65,42 @@ test("anon-silent-callback-leak: 最终页零 RUM 请求且安全头齐全", asy
   expect(csp, "最终 200 必须有强制 CSP（report-only 不算）").toContain("default-src 'none'");
   expect(csp).toContain("frame-ancestors");
 
-  // 核心断言：真实浏览器对 RUM 端点与 beacon 脚本域零请求。
-  expect(rumRequests, `命中 /cdn-cgi/rum（Referer 会带 code）：${rumRequests.join(";")}`).toEqual([]);
-  expect(beaconRequests, `命中 beacon 脚本域：${beaconRequests.join(";")}`).toEqual([]);
+  // ---- 泄漏审计（dot 口径）----
+  // 1) 带 marker 的请求：只允许「同源 + 精确回调路径 + 导航请求」这一白名单
+  //    （.html → 无扩展名的 308 是服务端导航重定向，Playwright 记为独立导航请求）。
+  const whitelistOk = (f: RequestFact) =>
+    f.sameOrigin && f.isNavigation && CALLBACK_PATHS.has(f.path);
+  const urlLeaks = facts.filter((f) => f.urlHasMarker && !whitelistOk(f));
+  const refererLeaks = facts.filter((f) => f.refererHasMarker && !whitelistOk(f));
 
-  // 合成标记泄漏审计：marker 只应出现在导航 URL 本身，
-  // 任何后续请求（beacon、子资源、上报）携带 marker 即查询串外泄。
-  const leaks = allUrls.filter((u) => u.includes(marker) && u !== target);
-  expect(leaks, `合成标记泄到后续请求：${leaks.join(";")}`).toEqual([]);
+  // 2) 失败只报类别与计数——绝不把带 marker 的 URL/Referer 打进日志。
+  const summarize = (leaks: RequestFact[]) => {
+    const categories = new Map<string, number>();
+    for (const leak of leaks) {
+      const category = leak.url.includes("/cdn-cgi/rum")
+        ? "cdn-cgi-rum"
+        : leak.url.includes("cloudflareinsights.com")
+          ? "beacon-script"
+          : leak.sameOrigin
+            ? `same-origin-${leak.isNavigation ? "navigation" : "subresource"}`
+            : `cross-origin-${leak.isNavigation ? "navigation" : "subresource"}`;
+      categories.set(category, (categories.get(category) ?? 0) + 1);
+    }
+    return [...categories.entries()].map(([k, n]) => `${k}×${n}`).join(",") || "none";
+  };
+
+  expect(
+    urlLeaks.length,
+    `marker 出现在非白名单请求 URL：${urlLeaks.length} 次（类别 ${summarize(urlLeaks)}）`,
+  ).toBe(0);
+  expect(
+    refererLeaks.length,
+    `marker 出现在非白名单请求 Referer：${refererLeaks.length} 次（类别 ${summarize(refererLeaks)}）`,
+  ).toBe(0);
+
+  // 3) RUM/beacon 零请求（类别计数，不含 URL）。
+  const rumCount = facts.filter((f) => f.url.includes("/cdn-cgi/rum")).length;
+  const beaconCount = facts.filter((f) => f.url.includes("cloudflareinsights.com")).length;
+  expect(rumCount, `/cdn-cgi/rum 请求 ${rumCount} 次`).toBe(0);
+  expect(beaconCount, `cloudflareinsights 请求 ${beaconCount} 次`).toBe(0);
 });

@@ -490,8 +490,38 @@ def check_silent_callback_headers(app_base_url: str) -> CheckResult:
     专用头必须跟着重定向链走到最终 200 断言——只看第一跳会漏掉真正带 code 的落地页。
     合成查询串（假 code/state）：验证链不丢串、最终响应带强制 CSP/no-referrer/no-store。"""
 
+    CALLBACK_PATHS = {"/silent-callback.html", "/silent-callback"}
+    app_origin = urllib.parse.urlsplit(app_base_url).netloc
+    app_scheme = urllib.parse.urlsplit(app_base_url).scheme
+
+    def assert_callback_url(candidate: str, hop: int) -> urllib.parse.SplitResult:
+        """dot 口径：跟随前先校验同源 + 精确回调路径——链跳进任何其他路径
+        （SPA 兜底、外域）都是续期链破损，不得继续跟随。"""
+        parts = urllib.parse.urlsplit(candidate)
+        if parts.scheme != app_scheme or parts.netloc != app_origin:
+            raise ProbeError(f"第 {hop} 跳重定向离开应用源（{parts.scheme}://{parts.netloc}）")
+        if parts.path not in CALLBACK_PATHS:
+            raise ProbeError(f"第 {hop} 跳落到非回调路径 {parts.path!r}（疑似 SPA 兜底或异常跳转）")
+        query = urllib.parse.parse_qs(parts.query)
+        for param in ("code", "state"):
+            values = query.get(param, [])
+            if len(values) != 1:
+                raise ProbeError(f"第 {hop} 跳 {param} 出现 {len(values)} 次（必须恰好一次）")
+            if values[0] != "probe-synthetic":
+                raise ProbeError(f"第 {hop} 跳 {param} 值被改写")
+        return parts
+
+    def parse_csp_sources(csp: str, directive: str) -> list[str]:
+        """解析 CSP 指令的来源列表——只看指令名存在与否会放过空来源或错误来源。"""
+        for chunk in csp.split(";"):
+            tokens = chunk.strip().split()
+            if tokens and tokens[0].lower() == directive:
+                return tokens[1:]
+        return []
+
     def verify() -> None:
         url = join_url(app_base_url, "silent-callback.html?code=probe-synthetic&state=probe-synthetic")
+        assert_callback_url(url, 0)
         hops = 0
         while hops < 4:
             response = fetch(url, accept="text/html")
@@ -500,9 +530,7 @@ def check_silent_callback_headers(app_base_url: str) -> CheckResult:
                 if not location:
                     raise ProbeError(f"第 {hops + 1} 跳 {response.status} 缺 location")
                 next_url = urllib.parse.urljoin(url, location)
-                # 重定向链不许丢查询串（code/state 是续期链的命门）
-                if "code=probe-synthetic" not in next_url or "state=probe-synthetic" not in next_url:
-                    raise ProbeError(f"第 {hops + 1} 跳重定向丢失查询串：{next_url.split('?')[0]}")
+                assert_callback_url(next_url, hops + 1)
                 url = next_url
                 hops += 1
                 continue
@@ -512,11 +540,31 @@ def check_silent_callback_headers(app_base_url: str) -> CheckResult:
         else:
             raise ProbeError("重定向链超过 4 跳")
 
-        csp = header_value(response.headers, "content-security-policy").lower()
-        if "default-src 'none'" not in csp:
-            raise ProbeError("最终 200 缺强制 CSP default-src 'none'（report-only 不算）")
-        if "frame-ancestors" not in csp:
+        # 落地页必须是回调页本身而非 SPA 兜底——回调页是零依赖静态页，
+        # 带 oidc-client postMessage 契约；SPA index 没有这段标记。
+        body_text = response.body.decode("utf-8", "replace")
+        if "oidc-client" not in body_text:
+            raise ProbeError("最终 200 不是静默回调页（缺 oidc-client 契约标记，疑似 SPA 兜底）")
+
+        csp = header_value(response.headers, "content-security-policy")
+        csp_lower = csp.lower()
+        default_src = parse_csp_sources(csp_lower, "default-src")
+        if default_src != ["'none'"]:
+            raise ProbeError(f"最终 200 强制 CSP default-src 来源应为 ['\'none\'']，实际 {default_src!r}")
+        script_src = parse_csp_sources(csp_lower, "script-src")
+        # script-src 必须无外部源（否则 beacon 可加载）——允许 'unsafe-inline'（页内契约脚本）
+        # 与 'none'，禁止任何 host/scheme 来源。
+        for source in script_src:
+            if source not in ("'unsafe-inline'", "'none'", "'self'"):
+                raise ProbeError(f"script-src 含外部来源 {source}（beacon 可注入）")
+        if not script_src and default_src != ["'none'"]:
+            raise ProbeError("script-src 缺省且 default-src 非 'none'")
+        frame_ancestors = parse_csp_sources(csp_lower, "frame-ancestors")
+        if not frame_ancestors:
             raise ProbeError("最终 200 强制 CSP 缺 frame-ancestors")
+        for source in frame_ancestors:
+            if source in ("*", "http:", "https:"):
+                raise ProbeError(f"frame-ancestors 含通配来源 {source}")
         referrer = header_value(response.headers, "referrer-policy").lower()
         if referrer != "no-referrer":
             raise ProbeError(f"最终 200 Referrer-Policy 应为 no-referrer，实际 {referrer!r}")
