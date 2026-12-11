@@ -21,6 +21,8 @@ export type MeetingSfuCredentials = {
   token: string;
   role: MeetingSfuRole;
   leaseExpiresAt: number;
+  /** 房间经服务重启收养恢复的时间（毫秒）；转写在重启窗口内的片段未持久，客户端应提示。 */
+  recoveredAt?: number;
 };
 
 export type MeetingSfuParticipant = {

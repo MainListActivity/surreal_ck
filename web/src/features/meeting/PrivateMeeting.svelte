@@ -35,6 +35,7 @@
     meetingTitle?: string;
   } = $props();
   let inputId = $state("");
+  let mediaRecovered = $state(false);
   let seats = $state(10);
   let roomId = $state("");
   let consentRoom = $state("");
@@ -267,6 +268,7 @@
   function applyLease(grant: MeetingSfuCredentials) {
     role = grant.role;
     leaseUntil = grant.leaseExpiresAt;
+    if (grant.recoveredAt) mediaRecovered = true;
   }
 
   async function refreshLease() {
@@ -353,17 +355,35 @@
           error = copy.sessionDisconnected;
           return;
         }
-        if (retry) {
-          error = copy.connectionLost;
-          return;
-        }
         status = "reconnecting";
-        void enter(id, ++attempt, true).catch((cause: unknown) => {
-          if (!destroyed) {
-            disconnect();
-            error = $meetingCatalog.language === "zh" && cause instanceof SfuRequestError ? cause.message : copy.connectionLost;
+        // 发布重启窗口约十几秒：限幅退避自动重进，越过服务端恢复窗口；
+        // 会议真结束（401）立即终态，其余错误重试到 90 秒上限再落回手动。
+        void (async () => {
+          const deadline = Date.now() + 90_000;
+          let delay = 1_500;
+          for (;;) {
+            await new Promise((resolve) => { setTimeout(resolve, delay); });
+            if (destroyed || room !== current && status !== "reconnecting") return;
+            try {
+              await enter(id, ++attempt, true);
+              return;
+            } catch (cause) {
+              if (destroyed) return;
+              // 终态错误（401/403/404）即停：会议结束只表现为 403 时同样不再重试。
+              if (cause instanceof SfuRequestError && (cause.status === 401 || cause.status === 403 || cause.status === 404)) {
+                disconnect();
+                error = copy.sessionDisconnected;
+                return;
+              }
+              if (Date.now() >= deadline) {
+                disconnect();
+                error = $meetingCatalog.language === "zh" && cause instanceof SfuRequestError ? cause.message : copy.connectionLost;
+                return;
+              }
+              delay = Math.min(delay * 2, 12_000);
+            }
           }
-        });
+        })();
       });
     const ice = await fetchMeetingIce().catch(() => undefined);
     if (room !== current) return;
@@ -606,6 +626,9 @@
         })}>{copy.endMeeting}</button>
       {/if}
     </div>
+    {#if mediaRecovered}
+      <p role="status">{copy.mediaRecovered}</p>
+    {/if}
     {#if transcribing || segments.length}
       <section class="transcript" aria-labelledby="transcript-title">
         <header>
