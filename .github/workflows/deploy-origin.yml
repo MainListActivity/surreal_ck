@@ -128,7 +128,12 @@ jobs:
               echo "::error::meeting gate state unknown (LiveKit unreachable, env unconfigured, or host unreachable); investigate or dispatch with meeting_override"
               exit 1
             fi
-            count="$(grep -oE '^active_rooms=[0-9]+' <<<"$result" | cut -d= -f2)"
+            # 与主机侧同一契约：唯一合法整行才算证据，畸形/缺行/重复行一律 unknown。
+            if [ "$(grep -cE '^active_rooms=[0-9]+$' <<<"$result" || true)" != "1" ]; then
+              echo "::error::meeting gate output malformed (no single valid count line); investigate or dispatch with meeting_override"
+              exit 1
+            fi
+            count="$(grep -oE '^active_rooms=[0-9]+$' <<<"$result" | cut -d= -f2)"
             count="${count:-0}"
             if [ "$count" = "0" ]; then
               echo "meeting gate clear after ${held}s hold"

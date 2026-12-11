@@ -1223,6 +1223,52 @@ install_origin_dependencies() {
 
 # run_release：转发激活主流程，工作进程与前台入口共用。停服、切换、env 写入之前，
 # 上传校验、解包、依赖安装与静态门禁已全部完成；每个可能中断的动作前标记已先落盘。
+
+# 会议发布闸清点：输出严格消费——唯一合法整行 ^active_rooms=[0-9]+$ 才算证据；
+# gate_state=unknown、畸形行、缺行、重复行一律 unknown（返回 1），绝不回退 0。
+meeting_gate_sample() {
+  local gate_script="$release/scripts/deploy/meeting-deploy-gate.sh" gate_output count_lines
+  gate_output=$(ORIGIN_ENV_FILE="$env_file" bash "$gate_script" 2>/dev/null || echo gate_state=unknown)
+  if grep -q '^gate_state=unknown' <<<"$gate_output"; then return 1; fi
+  count_lines=$(grep -cE '^active_rooms=[0-9]+$' <<<"$gate_output" || true)
+  [ "$count_lines" = "1" ] || return 1
+  grep -oE '^active_rooms=[0-9]+$' <<<"$gate_output" | cut -d= -f2
+}
+
+# 闸拦阻的统一中止：恢复 env（若写过）；stop_bridge 参数要求在桥接已拉起时收干净。
+meeting_gate_abort() {
+  local note="$1" reason="$2" bridge_cleanup="${3:-no}"
+  if [ "$bridge_cleanup" = yes ]; then
+    stop_bridge
+    bridge_up=0
+  fi
+  if [ "$env_dirty" = 1 ]; then
+    phase=env-restore
+    restore_env
+    env_dirty=0
+  fi
+  settle failed "$note" "$reason"
+  exit 1
+}
+
+# 一次闸检查；有会或 unknown 都中止。第二查（切换前）传 bridge-cleanup=yes：
+# 桥接已拉起时中止必须收干净桥接，正式服务未被触碰、current 不变。
+meeting_gate_check() {
+  local label="$1" bridge_cleanup="${2:-no}"
+  if [ "${meeting_override:-0}" = "1" ]; then
+    echo "meeting gate: overridden by dispatch input"
+    return 0
+  fi
+  local gate_count
+  if ! gate_count=$(meeting_gate_sample); then
+    meeting_gate_abort "meeting gate state unknown at $label (LiveKit unreachable or unconfigured); no service change" meeting_gate_unknown "$bridge_cleanup"
+  fi
+  if [ "$gate_count" != "0" ]; then
+    meeting_gate_abort "meeting gate: $gate_count active meeting(s) at $label; no service change; retry after meetings end or dispatch with meeting_override" meeting_gate_held "$bridge_cleanup"
+  fi
+  echo "meeting gate: clear at $label"
+}
+
 run_release() {
   # 运行时产物指纹短路：将部署的 server 运行时产物与当前已激活发布逐字节等价时
   # 跳过激活——不重启、不写 env、不跑迁移/漂移预检。等价性论证：指纹集合覆盖
@@ -1305,36 +1351,10 @@ run_release() {
     refuse_with_env_restore "feature configuration gate refused $release"
   fi
 
-  # 会议发布闸（激活临界点）：清点进行中的会议。必须在任何可能停服的步骤之前——
-  # 撤销兼容门禁在目标缺少过滤时会 systemctl stop 冻结写入，若闸在其后拦阻则服务已停、
-  # 中止即停机。闸提前后采样到切换的残余窗口拉大到数分钟级，已接受，由会议重连兜底；
-  # 不禁止窗口期新会。覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
-  if [ "${meeting_override:-0}" = "1" ]; then
-    echo "meeting gate: overridden by dispatch input"
-  else
-    local gate_script="$release/scripts/deploy/meeting-deploy-gate.sh" gate_output gate_count
-    gate_output=$(ORIGIN_ENV_FILE="$env_file" bash "$gate_script" 2>/dev/null || echo gate_state=unknown)
-    if grep -q '^gate_state=unknown' <<<"$gate_output"; then
-      if [ "$env_dirty" = 1 ]; then
-        phase=env-restore
-        restore_env
-        env_dirty=0
-      fi
-      settle failed "meeting gate state unknown at activation point (LiveKit unreachable or unconfigured); no service change" meeting_gate_unknown
-      exit 1
-    fi
-    gate_count=$(grep -oE '^active_rooms=[0-9]+' <<<"$gate_output" | cut -d= -f2)
-    if [ "${gate_count:-0}" != "0" ]; then
-      if [ "$env_dirty" = 1 ]; then
-        phase=env-restore
-        restore_env
-        env_dirty=0
-      fi
-      settle failed "meeting gate: $gate_count active meeting(s) at activation point; no service change; retry after meetings end or dispatch with meeting_override" meeting_gate_held
-      exit 1
-    fi
-    echo "meeting gate: clear at activation point"
-  fi
+  # 会议发布闸第一查（兼容分支保护）：必须在任何可能停服的步骤之前——撤销兼容门禁
+  # 在目标缺少过滤时会 systemctl stop 冻结写入，若闸在其后拦阻则服务已停、中止即停机。
+  # 覆盖范围仅 SFU 房间（ck-meeting-），纯 Mesh 不在范围内。
+  meeting_gate_check "pre-freeze checkpoint"
 
   # 撤销兼容门禁：可能停服冻结写入；拒绝时门禁已拉回服务，这里恢复 env 并以 refused 结束。
   svc_touched=1
@@ -1394,6 +1414,15 @@ run_release() {
     fi
   fi
 
+
+  # 会议发布闸第二查（普通分支临界点）：停旧服务/切换前最后一步。第一查到这里的
+  # 几分钟内可能新开会议（bridge 准备、漂移预检、钩子探测），残余窗口按批示压回秒级。
+  # 中止时桥接收干净、正式服务未被触碰、current 不变。
+  # 仅在服务仍活跃时查：兼容分支冻结后信令已断、会议中断已成事实，再拦只会延长停机，
+  # 该分支的保护由停服前的第一查承担。
+  if service_active; then
+    meeting_gate_check "pre-switch checkpoint" yes
+  fi
 
   if [ "$frozen_hook" = 1 ]; then
     svc_touched=1

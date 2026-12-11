@@ -835,6 +835,22 @@ describe("origin-release 生命周期（脚本级）", () => {
       expect(countPrefix(gateCalls(h), "systemctl:restart")).toBe(0);
     });
 
+    t("闸输出畸形：尾缀垃圾/重复行/缺计数行一律按 unknown 拦阻，绝不回退 0", async () => {
+      for (const [id, body] of [
+        ["rel-gate-junk", "#!/usr/bin/env bash\nprintf 'active_rooms=0junk\\n'\n"],
+        ["rel-gate-dup", "#!/usr/bin/env bash\nprintf 'active_rooms=0\\nactive_rooms=0\\n'\n"],
+        ["rel-gate-none", "#!/usr/bin/env bash\nprintf 'something_else=1\\n'\n"],
+      ] as const) {
+        const h = makeHarness();
+        stageRelease(h, id, { target: "explicit", filtered: true, extraFiles: { [GATE_PATH]: body } });
+        expect(launch(h, id).exitCode).toBe(0);
+        const s = await waitTerminal(h, id);
+        expect(s.state).toBe("failed");
+        expect(s.note).toContain("meeting gate state unknown");
+        expect(currentBasename(h)).toBe("rel-old");
+      }
+    });
+
     t("meeting_override=1 越过：有会照常激活健康", async () => {
       const h = makeHarness();
       appendFileSync(h.prelude, "\numask 000\n");

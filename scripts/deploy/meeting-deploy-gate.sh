@@ -69,19 +69,24 @@ try:
         name = room.get("name")
         if not isinstance(name, str) or not name:
             unknown()
+        def valid_count(value):
+            # 布尔不是整数；人数必须是非负整数且不超过 uint32（proto3 uint32 语义）。
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+            if isinstance(value, float) and not value.is_integer():
+                return False
+            return 0 <= value <= 4294967295
+
         has_camel = "numParticipants" in room
         has_snake = "num_participants" in room
+        # 两个别名各自独立校验：任何在场键的值畸形即证据不完整，不论另一键是否合法。
+        for alias_key in (["numParticipants"] if has_camel else []) + (["num_participants"] if has_snake else []):
+            if not valid_count(room[alias_key]):
+                unknown()
         if has_camel and has_snake and room["numParticipants"] != room["num_participants"]:
             unknown()
         if has_camel or has_snake:
-            count = room["numParticipants"] if has_camel else room["num_participants"]
-            if isinstance(count, bool) or not isinstance(count, (int, float)):
-                unknown()
-            if isinstance(count, float) and not count.is_integer():
-                unknown()
-            if count < 0:
-                unknown()
-            count = int(count)
+            count = int(room["numParticipants"] if has_camel else room["num_participants"])
         else:
             count = 0
         if name.startswith("ck-meeting-") and count > 0:
