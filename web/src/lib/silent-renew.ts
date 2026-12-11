@@ -84,7 +84,10 @@ export async function silentRenewal(deps: SilentRenewalDeps): Promise<SilentRene
   authorizeUrl.searchParams.set("code_challenge", challenge);
   authorizeUrl.searchParams.set("code_challenge_method", "S256");
   authorizeUrl.searchParams.set("prompt", "none");
-  authorizeUrl.searchParams.set("resource", deps.audience);
+  // 与网页交互登录完全相同的参数语义（dot 复核）：extraQueryParams.audience——
+  // 不是 resource。ma_hono 的 resource 只给已登记的 MCP 资源且与 profile/email
+  // 互斥，用 resource 会让生产静默换码直接失败。
+  authorizeUrl.searchParams.set("audience", deps.audience);
   if (deps.uiLocales) authorizeUrl.searchParams.set("ui_locales", deps.uiLocales);
 
   const callbackUrl = await listenForIframeCallback(authorizeUrl.toString(), state, timeoutMs);
@@ -122,13 +125,29 @@ export async function silentRenewal(deps: SilentRenewalDeps): Promise<SilentRene
   const idToken = typeof tokenResponse.id_token === "string" ? tokenResponse.id_token : null;
   if (!accessToken || !expiresIn) return { kind: "transient", reason: "token_response_incomplete" };
 
-  // 身份核验（dot 硬要求）：iss/sub/nonce 缺一或换人 → 交互登录，绝不写会话。
+  // 身份核验（dot 硬要求，两轮）：缺一或换人 → 交互登录，绝不写会话。
+  // 第一道 id_token：iss/sub/nonce/aud/exp 全核——aud 必须是本客户端，
+  // exp 过期即拒（换票响应里的 id_token 居然已过期说明上游或时钟有问题）。
   if (!idToken) return { kind: "login_required" };
   const claims = decodeJwtPayload(idToken);
   if (claims === null) return { kind: "login_required" };
-  if (claims.iss !== deps.issuer.replace(/\/+$/, "")) return { kind: "login_required" };
+  const issuer = deps.issuer.replace(/\/+$/, "");
+  if (claims.iss !== issuer) return { kind: "login_required" };
   if (claims.sub !== deps.expectedSubject) return { kind: "login_required" };
   if (claims.nonce !== nonce) return { kind: "login_required" };
+  const aud = claims.aud;
+  const audMatch = typeof aud === "string" ? aud === deps.clientId
+    : Array.isArray(aud) && aud.includes(deps.clientId);
+  if (!audMatch) return { kind: "login_required" };
+  if (typeof claims.exp !== "number" || claims.exp * 1000 <= Date.now()) return { kind: "login_required" };
+
+  // 第二道 access token（dot 二轮）：真正写进应用并用于 WSS 重认证的是它——
+  // 必须与 id_token 同一主体同一签发者，否则「id_token 正常、access token 被换
+  // 主体」的注入会静默换人。任一不符：零写入、零重认证，走交互登录。
+  const accessClaims = decodeJwtPayload(accessToken);
+  if (accessClaims === null) return { kind: "login_required" };
+  if (accessClaims.iss !== issuer) return { kind: "login_required" };
+  if (accessClaims.sub !== deps.expectedSubject) return { kind: "login_required" };
 
   return { kind: "renewed", accessToken, expiresIn, idToken };
 }

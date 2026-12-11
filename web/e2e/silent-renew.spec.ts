@@ -26,7 +26,7 @@ const ISSUER_PATH = "/idp";
 const ORIGINAL_SUB = "user-original";
 
 type IdpMode = "ok" | "wrong_state" | "login_required" | "hang";
-type TokenMode = "ok" | "switched_sub" | "network_error";
+type TokenMode = "ok" | "switched_sub" | "switched_access_only" | "network_error";
 
 const state = {
   idpMode: "ok" as IdpMode,
@@ -127,6 +127,8 @@ test.beforeAll(async () => {
         return;
       }
       const sub = state.tokenMode === "switched_sub" ? "user-intruder" : ORIGINAL_SUB;
+      // dot 二轮负例：id_token 正常但 access token 被换主体——写进应用的是 access token
+      const accessSub = state.tokenMode === "switched_access_only" ? "user-intruder" : sub;
       const now = Math.floor(Date.now() / 1000);
       const idToken = fakeJwt({
         iss: `${origin}${ISSUER_PATH}`,
@@ -136,7 +138,7 @@ test.beforeAll(async () => {
         iat: now,
         exp: now + 3600,
       });
-      const accessToken = fakeJwt({ sub, exp: now + 3600, iss: `${origin}${ISSUER_PATH}` });
+      const accessToken = fakeJwt({ sub: accessSub, exp: now + 3600, iss: `${origin}${ISSUER_PATH}` });
       res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({
         access_token: accessToken,
         id_token: idToken,
@@ -231,6 +233,13 @@ test("负例五·换票上游 5xx：归 transient 网络类，留给下周期重
   expect(result.reason).toContain("token_exchange");
 });
 
+test("负例六·id_token 正常但 access token 换主体：零写入、零重认证（dot 二轮）", async ({ page }) => {
+  state.tokenMode = "switched_access_only";
+  const result = await runInPage(page);
+  expect(result.kind).toBe("login_required");
+  expect(state.tokenRequests).toBe(1); // 票换了但 access 核验拦下——绝不写会话
+});
+
 test("合成标记泄漏审计：回调页除文档自身外零网络请求（无 RUM/边缘/应用回传）", async ({ page }) => {
   const marker = `leakprobe-${Date.now()}-xqz`;
   const requests: string[] = [];
@@ -243,4 +252,9 @@ test("合成标记泄漏审计：回调页除文档自身外零网络请求（�
   expect(outbound).toEqual([]);
   // 标记本身不出现在任何子资源请求里
   expect(requests.filter((u) => u.includes(marker) && !u.includes("/silent-callback.html"))).toEqual([]);
+  // 页面无外链脚本（CF Web Analytics 自动注入的 beacon 若存在会出现在 DOM）；
+  // 生产 _headers 的 CSP（script-src 'unsafe-inline'）进一步阻断一切外链脚本执行
+  const externalScripts = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("script[src]")).map((s) => (s as HTMLScriptElement).src));
+  expect(externalScripts).toEqual([]);
 });
