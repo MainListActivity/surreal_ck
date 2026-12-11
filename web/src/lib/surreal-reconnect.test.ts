@@ -40,7 +40,15 @@ class FakeClock {
   }
 }
 
-const config = { url: "ws://test/rpc", namespace: "main", dbName: "workspace", rawToken: "test" };
+function fakeJwt(claims: Record<string, unknown>): string {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${encode({ alg: "RS256", typ: "JWT" })}.${encode(claims)}.sig`;
+}
+
+/** 与连接 scope（main/workspace）一致的合法票。 */
+const scopedToken = (db = "workspace") => fakeJwt({ sub: "user-1", ns: "main", db, ac: "admin", RL: ["Owner"] });
+
+const config = { url: "ws://test/rpc", namespace: "main", dbName: "workspace", rawToken: scopedToken() };
 const networkFailure = new Error("Socket suddenly closed");
 
 function fixture() {
@@ -52,6 +60,7 @@ function fixture() {
   const handshake: string[] = [];
   const kills: string[] = [];
   const authTokens: string[] = [];
+  let sessionDbOverride: string | null = null;
   let connect = async () => {};
   let use = async () => {};
   let authenticate = async () => {};
@@ -59,6 +68,9 @@ function fixture() {
 
   class FakeSocket extends EventTarget {
     status: SurrealConn["status"] = "disconnected";
+    usedNamespace: string | null = null;
+    usedDatabase: string | null = null;
+    sessionDb: string | null = null;
     readonly handlers = new Map<string, (message: LiveMessage) => void>();
     readonly conn = this.createConn(this);
 
@@ -76,12 +88,20 @@ function fixture() {
         async use(scope) {
           handshake.push("use");
           expect(scope?.namespace).toBe("main");
+          socket.usedNamespace = scope?.namespace ?? null;
+          socket.usedDatabase = scope?.database ?? null;
           await use();
         },
         async authenticate(token) {
           handshake.push("auth");
           authTokens.push(token);
           await authenticate();
+          // 模拟引擎行为（dbe 实测）：异库有效票认证成功且**静默切库**——
+          // 会话 db 取票的 db claim，use() 的选择被覆盖。
+          try {
+            const payload = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()) as { db?: string };
+            if (typeof payload.db === "string") socket.sessionDb = payload.db;
+          } catch { /* 非 JWT 保持 use() 的库 */ }
         },
         close: async () => { this.cut(); return true; },
         subscribe: (event, listener) => {
@@ -95,7 +115,12 @@ function fixture() {
           await register(table, options?.signal);
           return () => { kills.push(table); };
         }) as SurrealConn["liveTable"],
-        async query<T>() { return [] as T[]; },
+        async query<T>(sql: string) {
+          if (sql.includes("session::db()")) {
+            return [{ ns: socket.usedNamespace, db: sessionDbOverride ?? socket.sessionDb ?? socket.usedDatabase }] as T[];
+          }
+          return [] as T[];
+        },
         async queryRaw() { return []; },
         async updateRecord<T>() { return {} as T; },
         async createRecord<T>() { return {} as T; },
@@ -125,6 +150,8 @@ function fixture() {
     setUse(fn: typeof use) { use = fn; },
     setAuthenticate(fn: typeof authenticate) { authenticate = fn; },
     setRegister(fn: typeof register) { register = fn; },
+    /** 强制 session::db() 读回值（模拟引擎侧异常落库）。 */
+    forceSessionDb(db: string | null) { sessionDbOverride = db; },
   };
 }
 
@@ -167,12 +194,11 @@ test("重新拨号持续退避；仅选库和认证全部成功才重置计数",
 test("authenticate 轮换 token 后，断线重拨使用新 token 而非初始 rawToken", async () => {
   const f = fixture();
   const conn = await f.client.connectSurreal(config);
-  expect(f.authTokens).toEqual(["test"]);
-  await conn.authenticate("rotated");
+  expect(f.authTokens).toEqual([scopedToken()]);
+  await conn.authenticate(scopedToken());
   f.sockets[0].cut();
   await f.clock.advance(1_000);
-  expect(f.authTokens.at(-1)).toBe("rotated");
-  expect(f.authTokens.filter((t) => t === "rotated").length).toBeGreaterThanOrEqual(2);
+  expect(f.authTokens.filter((t) => t === scopedToken()).length).toBeGreaterThanOrEqual(2);
   await f.client.closeSurreal();
 });
 
@@ -262,7 +288,7 @@ test("隐藏或切库时在途 LIVE 的迟到结果和事件不会触发补读",
   f.page.setVisibility("hidden");
   f.sockets[0].handlers.get("old")?.({ action: "CREATE", value: {} });
   f.page.setVisibility("visible");
-  const next = await f.client.connectSurreal({ ...config, dbName: "other" });
+  const next = await f.client.connectSurreal({ ...config, dbName: "other", rawToken: scopedToken("other") });
   expect(await live).toBeInstanceOf(DOMException);
   pending.resolve();
   await f.clock.advance(1_000);
@@ -290,4 +316,79 @@ test("隐藏和关闭能取消在途建连，迟到的 socket 不会选库或认
   await f.clock.advance(90_000);
   expect(f.sockets[1].status).toBe("disconnected");
   expect(f.handshake).toEqual(["connect", "use", "auth", "connect", "connect", "use", "auth"]);
+});
+
+
+test("连接级防线：初始票 db 与目标库不符——拒用、引擎从未收到、不拨第二次", async () => {
+  const f = fixture();
+  // 续期事故形态：票是别库（默认工作区）的有效票
+  const wrongDbToken = scopedToken("default-ws");
+  await expect(f.client.connectSurreal({ ...config, rawToken: wrongDbToken })).rejects.toThrow(/scope 不符/);
+  expect(f.authTokens).toEqual([]); // 引擎从未收到异库票
+  f.page.setVisibility("hidden");
+  f.page.setVisibility("visible");
+  await f.clock.advance(600_000);
+  expect(f.dials).toHaveLength(1); // terminal，不再重试
+});
+
+test("连接级防线：票缺 db 声明同样拒绝", async () => {
+  const f = fixture();
+  const noDbToken = fakeJwt({ sub: "user-1", ns: "main", ac: "admin" });
+  await expect(f.client.connectSurreal({ ...config, rawToken: noDbToken })).rejects.toThrow(/缺少 db/);
+  expect(f.authTokens).toEqual([]);
+});
+
+test("连接级防线：非 JWT 票拒绝（无法自证 scope）", async () => {
+  const f = fixture();
+  await expect(f.client.connectSurreal({ ...config, rawToken: "opaque-token" })).rejects.toThrow(/JWT/);
+  expect(f.authTokens).toEqual([]);
+});
+
+test("连接级防线：proxy authenticate 异库票——抛错、不发引擎、错误不含票", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal(config);
+  const wrongDbToken = scopedToken("default-ws");
+  let error: unknown;
+  try {
+    await conn.authenticate(wrongDbToken);
+  } catch (caught) { error = caught; }
+  expect(error).toBeInstanceOf(Error);
+  expect((error as Error).message).not.toContain(wrongDbToken);
+  expect((error as Error).message).not.toContain("default-ws"); // 声明值也不进错误
+  // 引擎只见过初始合法票
+  expect(f.authTokens).toEqual([scopedToken()]);
+  // activeToken 未更新：断线重拨仍用初始票而非异库票
+  f.sockets[0].cut();
+  await f.clock.advance(1_000);
+  expect(f.authTokens.filter((t) => t === wrongDbToken)).toEqual([]);
+  await f.client.closeSurreal();
+});
+
+test("连接级防线：合法 _system 平台库连接不误伤（scope 一致即放行）", async () => {
+  const f = fixture();
+  const conn = await f.client.connectSurreal({
+    ...config, dbName: "_system", rawToken: scopedToken("_system"),
+  });
+  expect(conn.status).toBe("connected");
+  expect(f.authTokens).toEqual([scopedToken("_system")]);
+  await f.client.closeSurreal();
+});
+
+test("连接级防线：工作区票用于 _system 连接被拒（负例）", async () => {
+  const f = fixture();
+  await expect(f.client.connectSurreal({
+    ...config, dbName: "_system", rawToken: scopedToken(),
+  })).rejects.toThrow(/scope 不符/);
+  expect(f.authTokens).toEqual([]);
+});
+
+test("连接级防线：票缺 ns 或 ns 不符同样拒绝", async () => {
+  const f = fixture();
+  await expect(f.client.connectSurreal({
+    ...config, rawToken: fakeJwt({ sub: "user-1", db: "workspace", ac: "admin" }),
+  })).rejects.toThrow(/缺少 ns/);
+  await expect(f.client.connectSurreal({
+    ...config, rawToken: fakeJwt({ sub: "user-1", ns: "other-ns", db: "workspace", ac: "admin" }),
+  })).rejects.toThrow(/ns 与连接目标/);
+  expect(f.authTokens).toEqual([]);
 });

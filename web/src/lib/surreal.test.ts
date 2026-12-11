@@ -9,6 +9,7 @@ function fakeSurreal(overrides: Partial<SurrealConn> = {}) {
   const authenticateCalls: string[] = [];
   const useCalls: unknown[] = [];
   let closed = false;
+  let sessionDb: string | undefined;
   let status: SurrealConn["status"] = "disconnected";
 
   let conn: SurrealConn;
@@ -23,6 +24,9 @@ function fakeSurreal(overrides: Partial<SurrealConn> = {}) {
     },
     async authenticate(token) {
       authenticateCalls.push(token);
+      try {
+        sessionDb = (JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString()) as { db?: string }).db ?? sessionDb;
+      } catch { /* 非 JWT 不改变会话 */ }
       return {};
     },
     async use(what) {
@@ -37,7 +41,10 @@ function fakeSurreal(overrides: Partial<SurrealConn> = {}) {
     subscribe() {
       return () => {};
     },
-    query() {
+    query(sql: string) {
+      if (typeof sql === "string" && sql.includes("session::db()")) {
+        return Promise.resolve([{ ns: "main", db: sessionDb }]);
+      }
       return Promise.resolve([]);
     },
     queryRaw() {
@@ -72,9 +79,14 @@ function fakeSurreal(overrides: Partial<SurrealConn> = {}) {
   };
 }
 
+const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+const fakeJwt = (claims: Record<string, unknown>) =>
+  `${encode({ alg: "RS256", typ: "JWT" })}.${encode(claims)}.sig`;
+const scopedJwt = (db: string) => fakeJwt({ sub: "user-1", ns: "main", db, ac: "admin", RL: ["Owner"] });
+
 const input: SurrealConnectInput = {
   url: "ws://localhost:8000/rpc",
-  rawToken: "raw.jwt.token",
+  rawToken: scopedJwt("ws_a1b2c3d4e5f6"),
   namespace: "main",
   dbName: "ws_a1b2c3d4e5f6",
 };
@@ -95,7 +107,7 @@ describe("SurrealDB 浏览器直连客户端", () => {
     });
     expect(fake.useCalls).toEqual([{ namespace: "main", database: "ws_a1b2c3d4e5f6" }]);
     expect(fake.connectCalls[0].opts).not.toHaveProperty("authentication");
-    expect(fake.authenticateCalls).toEqual(["raw.jwt.token"]);
+    expect(fake.authenticateCalls).toEqual([input.rawToken]);
     expect(connected.status).toBe("connected");
     expect(client.getSurreal()).toBe(connected);
   });
@@ -132,7 +144,7 @@ describe("SurrealDB 浏览器直连客户端", () => {
       return originalConnect(url, opts);
     };
 
-    const next = await client.connectSurreal({ ...input, dbName: "ws_999" });
+    const next = await client.connectSurreal({ ...input, dbName: "ws_999", rawToken: scopedJwt("ws_999") });
 
     expect(order).toEqual(["close-old", "connect-new"]);
     expect(next.status).toBe("connected");
@@ -150,7 +162,7 @@ describe("SurrealDB 浏览器直连客户端", () => {
 
     await client.connectSurreal(input);
     const started = performance.now();
-    const next = await client.connectSurreal({ ...input, dbName: "ws_999" });
+    const next = await client.connectSurreal({ ...input, dbName: "ws_999", rawToken: scopedJwt("ws_999") });
 
     expect(next.status).toBe("connected");
     expect(client.getSurreal()).toBe(next);
